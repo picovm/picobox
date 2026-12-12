@@ -131,22 +131,24 @@ macro_rules! unsupported {
 
 extern "C" fn kmain() -> ! {
     arch::init();
-    // The boot block, as the VMM wrote it, up to the hypercall's buffer.
-    let block = unsafe {
-        core::slice::from_raw_parts(phys(BOOT_ADDR), (HYPERCALL_BUF_ADDR - BOOT_ADDR) as usize)
-    };
+    // The boot block, as the VMM wrote it in the call area: read before
+    // the first call, which writes over it (none before the heap, and the
+    // log on only after: a debug build's allocation trace logs).
+    let (start, end) = HYPERCALL_AREA;
+    let block = unsafe { core::slice::from_raw_parts(phys(start), (end - start) as usize) };
     let (boot, strings) = read_boot(block);
-    *hypercall::LOGGING.get() = boot.log != 0;
     time::init(boot.boot_time_ns, boot.seed);
     let meta = unsafe { kernook_image::meta::Meta::at(phys(boot.ram + boot.meta)) };
-    fs::init(meta, frame::init(boot.ram, boot.meta + meta.span() as u64, meta.dinodes.len()));
+    let frames = frame::init(boot.ram, boot.meta + meta.span() as u64, meta.dinodes.len());
+    // The boot strings: argc arguments, envc environment entries, the cwd.
+    let (argc, envc) = (boot.argc as usize, boot.envc as usize);
+    let mut argv: Vec<Vec<u8>> = strings.take(argc + envc + 1).map(<[u8]>::to_vec).collect();
+    *hypercall::LOGGING.get() = boot.log != 0;
+    fs::init(meta, frames);
     process::init(fd::init());
     net::init();
     pseudo::init_proc(&meta);
 
-    // The boot strings: argc arguments, envc environment entries, the cwd.
-    let (argc, envc) = (boot.argc as usize, boot.envc as usize);
-    let mut argv: Vec<Vec<u8>> = strings.take(argc + envc + 1).map(<[u8]>::to_vec).collect();
     fd::set_cwd(&argv.pop().unwrap());
     let envp = argv.split_off(argc);
     let cmd = argv[0].clone();

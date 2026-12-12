@@ -76,11 +76,11 @@ impl Captured {
 }
 
 impl Source for Captured {
-    fn output(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()> {
-        let to = match channel {
-            STDOUT => &mut self.output,
-            STDERR => &mut self.errors,
-            _ => &mut self.log,
+    fn output(&mut self, stream: Stream, bytes: &[u8]) -> io::Result<()> {
+        let to = match stream {
+            Stream::Stdout => &mut self.output,
+            Stream::Stderr => &mut self.errors,
+            Stream::Log => &mut self.log,
         };
         to.extend(bytes);
         Ok(())

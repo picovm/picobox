@@ -130,7 +130,7 @@ fn profile_leaves_the_run_unchanged() {
         (out.stdout, out.stderr, counts)
     };
     let kernel = |samples: &[Vec<u64>]| {
-        let image = KERNEL_VIRT + KERNEL_ADDR..KERNEL_VIRT + BOOT_ADDR;
+        let image = KERNEL_VIRT + KERNEL_SLOT.0..KERNEL_VIRT + KERNEL_SLOT.1;
         let kernel: Vec<_> = samples.iter().filter(|s| s[0] >= KERNEL_VIRT).collect();
         assert!(kernel.iter().all(|s| image.contains(&s[0]) && (2..=18).contains(&s.len())));
         kernel.len()
@@ -621,8 +621,9 @@ fn a_stuck_command_ends_the_environment() {
     assert_eq!((status.status.success(), after.status.success()), (false, false));
 }
 
-/// A VM's RAM below 64 MiB, or a command past the boot block's 256 KiB,
-/// fails before the VM is made, saying why (`host::boot`).
+/// A VM's RAM below 64 MiB, or a command past the boot block's 512 KiB
+/// (the call area, HYPERCALL_AREA), fails before the VM is made, saying
+/// why (`host::boot`).
 #[test]
 fn ram_and_command_must_fit() {
     let fails = |args: &[&str]| {
@@ -632,10 +633,33 @@ fn ram_and_command_must_fit() {
     let (code, why) = fails(&["-m", "32m", &pinned("busybox"), "true"]);
     assert_eq!(code, Some(1));
     assert!(why.contains("a VM's RAM is 64 MiB or more"), "{why}");
-    let long = "x".repeat(100 << 10);
-    let (code, why) = fails(&[&pinned("busybox"), "true", &long, &long, &long]);
+    let long = "x".repeat(120 << 10); // under the host's MAX_ARG_STRLEN
+    let (code, why) = fails(&[&[&pinned("busybox")[..], "true"][..], &[&long[..]; 5]].concat());
     assert_eq!(code, Some(1));
     assert!(why.contains("the command and its environment are too long"), "{why}");
+}
+
+/// A command near the boot block's 512 KiB (four arguments of 120 KiB,
+/// each under Linux's MAX_ARG_STRLEN) boots, its program finding every
+/// byte: the kernel reads the boot block out of the call area before its
+/// first call writes there (here the log's, `--log`, and stdin's read,
+/// whose response is that read's alone); and its journal replays it the
+/// same.
+#[test]
+fn a_command_near_the_boot_limit() {
+    let journal = fresh(concat!(env!("CARGO_TARGET_TMPDIR"), "/long.nook"));
+    let args: Vec<String> =
+        (0..4u8).map(|i| ((b'a' + i) as char).to_string().repeat(120 << 10)).collect();
+    let script = "read line; echo $line $#; for a; do echo ${#a} $(printf %.1s \"$a\"); done";
+    let cmd = [&pinned("busybox"), "sh", "-c", script, "sh"];
+    let mut run = nook_command();
+    run.args(["run", "-i", "--log", "--record", journal]).args(cmd).args(&args);
+    let mut child = run.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(b"in\n").unwrap();
+    let out = String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap();
+    let each: String = "abcd".chars().map(|c| format!("122880 {c}\n")).collect();
+    assert_eq!(out, format!("in 4\n{each}"));
+    assert_eq!(nook(&["replay", journal]), out);
 }
 
 /// Out of memory (`-m 128m`), the run ends, killed (137), whether a

@@ -65,7 +65,7 @@ fn fork() {
     let cmd = ["sh", "-c", script];
     let mut vm = boot(busybox, &cmd, &["PATH=/bin"], "/");
     let mut host = Captured::lines(&["before\n"]);
-    assert_eq!(host::run(&mut vm, &mut host).unwrap(), Ran::Paused);
+    assert_eq!(host::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
 
     host.source.output.clear();
     let start = Instant::now();
@@ -142,7 +142,7 @@ for _ in range(3):
     let run = config(&python).run(cmd);
     let mut vm = host::boot(image(&python), &run, true).unwrap();
     let mut host = Captured::lines(&[]);
-    assert_eq!(host::run(&mut vm, &mut host).unwrap(), Ran::Paused);
+    assert_eq!(host::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
     let (mut conn, _) = echo.accept().unwrap();
 
     let (mut vm, pid, mut from_copy) = fork_copy(vm, &mut host, "go\n");
@@ -178,7 +178,7 @@ fn fork_keeps_the_pinned_cpuid() {
     let image = image_of("cpuid-fork", &[("prog", Content::File(&program, 0o755))]);
     let mut vm = boot(&image, &["/prog"], &[], "/");
     let mut host = Captured::lines(&[]);
-    assert_eq!(host::run(&mut vm, &mut host).unwrap(), Ran::Paused);
+    assert_eq!(host::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
 
     let (_, _, mut from_copy) = fork_copy(vm, &mut host, "");
     let mut theirs = Vec::new();

@@ -5,6 +5,7 @@
 
 use host::journal::{self, Header, Record, Replay};
 use host::{Exit, Live, Ran, Run, Source, Vm};
+use kernook_abi::Stream;
 use kernook_tests::{Captured, boot, image, kb, reference, smaps, test_run};
 use std::fs::File;
 use std::io::{self, Write};
@@ -27,7 +28,7 @@ fn an_idle_shell_is_small() {
     layers.pop(); // its metadata, for one with the files too
     layers.push(layer_of("many", &files));
     let mut vm = boot(&with_meta("many", layers), &["sh"], &["PATH=/bin"], "/");
-    assert_eq!(host::run(&mut vm, &mut Captured::lines(&[])).unwrap(), Ran::Paused);
+    assert_eq!(host::run(&mut vm, &mut Captured::lines(&[])).unwrap(), Ran::Stopped);
     let held = resident(&vm) >> 10;
     // Flaky under heavy load (a known gap): when it fails, say where.
     assert!(held < 2 << 10, "the host holds {held} KiB:\n{}", smaps(&vm));
@@ -62,8 +63,8 @@ impl Idle {
 }
 
 impl Source for Idle {
-    fn output(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()> {
-        self.lines.output(channel, bytes)
+    fn output(&mut self, stream: Stream, bytes: &[u8]) -> io::Result<()> {
+        self.lines.output(stream, bytes)
     }
     fn stdin(&mut self, buf: &mut [u8]) -> io::Result<Option<usize>> {
         let pausing = self.lines.input.front().is_none_or(Option::is_none);
@@ -103,13 +104,13 @@ fn files_are_in_ram() {
     let program = "dd if=/dev/zero of=/dev/null bs=200M count=1 2>/dev/null; echo $?\n";
     let mut host = Captured::lines(&[file, "echo $?\n"]);
     while !host.source.input.is_empty() {
-        assert_eq!(host::run(&mut vm, &mut host).unwrap(), Ran::Paused);
+        assert_eq!(host::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
     }
     assert_eq!(String::from_utf8_lossy(&host.source.output), "file\n0\n");
     assert!(resident(&vm) >> 20 > 150, "the file isn't in memory");
     let mut host = Idle::lines(&["rm /f\n", program], POLICY);
     while !host.source.lines.input.is_empty() {
-        assert_eq!(host::run(&mut vm, &mut host).unwrap(), Ran::Paused);
+        assert_eq!(host::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
     }
     assert_eq!(String::from_utf8_lossy(&host.source.lines.output), "0\n");
     let held = resident(&vm) >> 20;
@@ -204,7 +205,7 @@ fn run_and_idle(vm: &mut Vm, give_back: Option<Duration>) {
     let program = "dd if=/dev/zero of=/dev/null bs=150M count=1 2>/dev/null; echo $?\n";
     let mut host = Idle::lines(&[program, "echo $?\n"], give_back);
     while !host.source.lines.input.is_empty() {
-        assert_eq!(host::run(vm, &mut host).unwrap(), Ran::Paused);
+        assert_eq!(host::run(vm, &mut host).unwrap(), Ran::Stopped);
     }
     assert_eq!(String::from_utf8_lossy(&host.source.lines.output), "0\n0\n");
 }
@@ -230,7 +231,7 @@ fn a_second_layer_is_mapped_in_2_mib_pages() {
     unsafe { libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
     let mut vm = boot(&image, &["sh"], &["PATH=/bin"], "/");
     let mut host = Captured::lines(&["cat /big >/dev/null\n"]);
-    assert_eq!(host::run(&mut vm, &mut host).unwrap(), Ran::Paused);
+    assert_eq!(host::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
     let huge = kb(&smaps(&vm), "FilePmdMapped") >> 10;
     assert!(huge >= 4, "the host maps {huge} MiB of the image in 2 MiB pages");
 }

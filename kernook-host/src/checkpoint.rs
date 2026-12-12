@@ -86,7 +86,7 @@ pub fn read(input: &mut dyn Read, header: &Header, image: &[crate::Layer]) -> io
 }
 
 /// The vCPU's state as bytes: plain ones, its fields KVM's structs with
-/// no padding (arch.rs).
+/// no padding (kernook-vmm's lib.rs).
 fn bytes(cpu: &Cpu) -> &[u8] {
     unsafe { std::slice::from_raw_parts((cpu as *const Cpu).cast(), size_of::<Cpu>()) }
 }

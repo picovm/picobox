@@ -1,11 +1,11 @@
-//! Our layout: the kernel lives at KERNEL_VIRT + KERNEL_ADDR (the higher
+//! Our layout: the kernel lives at KERNEL_VIRT + KERNEL_SLOT.0 (the higher
 //! half, see kernook-abi), starting with `_start` (the .boot section), so the
 //! first byte of the image is the entry point.
 
 use kernook_abi::*;
 
 fn main() {
-    let addr = KERNEL_VIRT + KERNEL_ADDR;
+    let addr = KERNEL_VIRT + KERNEL_SLOT.0;
     // An ELF (kernook-host/build.rs copies the flat binary from it), at
     // page size 1: lld otherwise starts each segment on a page of its own,
     // padding the copy (its code 8 KiB further on than `--oformat=binary`).

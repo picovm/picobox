@@ -46,9 +46,12 @@ recorded, then exits by itself:
 - an exit while responses are left fails there, "the program exited
   early";
 - a response longer than the call's buffer fails, "a smaller buffer";
-- a RECV's response with more bytes than the run's RECV asks for fails
-  there, "position 9: the run asked for 2 bytes, the recording's response
-  has 3" (the kernel would copy them past its buffer);
+- a response that doesn't fit its call (the VMM's `check`: a read's count
+  past what it asked, which the kernel would copy past its buffer, an
+  accept onto another channel than it named, a WAIT's words not one a
+  pair, the host's time on a call that brings no input) fails there,
+  "position 9: a response to ReadStdin { most: 2 } the guest can't be
+  handed: ..." (a diverged run's, or a corrupted journal's);
 - a journal cut short inside a response (a run killed as it wrote) fails
   where it ends.
 
@@ -181,7 +184,7 @@ line per thing a person recognizes, each at its position (the
 responses before it, what `--at` takes, so `nook branch FILE --at` that
 number starts just before it): stdin's inputs with their text (a live
 environment's commands), a stdin with none yet (where a stop or a wait
-came), stdin's end ("stdin closed"), a DIAL's result, and each run of
+came), stdin's end ("stdin closed"), a CONNECT's, DATAGRAM's, or LISTEN's result, and each run of
 reads on one dialed channel as one line (count, bytes, time). WAITs and
 other empty responses are left out. The bytes are the responses' data as
 the guest got it: a peek (`MSG_PEEK`) and the read after it both count,

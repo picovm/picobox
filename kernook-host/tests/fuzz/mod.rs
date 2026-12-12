@@ -2,12 +2,14 @@
 //! fuzz target, kernook-vmm/fuzz) and replaying what it found (calls.rs's
 //! `found_by_fuzzing`): whatever the guest does, the VMM and a live host
 //! (`crate::respond`, the host's, which the fuzz target includes by path)
-//! respond or end the VM with an error, never a panic.
+//! respond or refuse it (`Exit::Refused`), never a panic or the host's
+//! error.
 
 use crate::respond::{Live, Source};
 use kernook_abi::*;
 use kernook_vmm::{GATEWAY, Mmap, Ran, hypercall};
 use std::io::{self, Write};
+use std::mem::offset_of;
 use std::net::{Ipv4Addr, Ipv6Addr, TcpListener, UdpSocket};
 use std::sync::OnceLock;
 
@@ -15,7 +17,7 @@ use std::sync::OnceLock;
 struct Stdin(usize);
 
 impl Source for Stdin {
-    fn output(&mut self, _: u32, _: &[u8]) -> io::Result<()> {
+    fn output(&mut self, _: Stream, _: &[u8]) -> io::Result<()> {
         Ok(())
     }
     fn stdin(&mut self, buf: &mut [u8]) -> io::Result<Option<usize>> {
@@ -46,16 +48,16 @@ fn peers() -> &'static (TcpListener, UdpSocket, u16) {
     })
 }
 
-/// Guest RAM: enough for the hypercall buffer, then a page no one may
-/// touch, where the image would start: a write past RAM faults.
+/// Guest RAM: enough for the call area, then a page no one may touch,
+/// where the image would start: a write past RAM faults.
 const RAM: usize = 2 << 20;
 
 /// `bytes` as one VM's steps, each a hypercall a guest chooses, after a
 /// byte that starts it (any: the found inputs begin each step with one):
 /// its port write (a length byte, below 9, and those bytes), then bytes
-/// written at HYPERCALL_BUF_ADDR (a u16 length, and those bytes; the rest
-/// of the buffer as the last step left it). The VM ends at its first exit
-/// or error; a stop is gone on from, as `Vm::run` does.
+/// written at the request area (a u16 length, and those bytes; the rest of
+/// the area as the last step left it). The VM ends at its first exit; a
+/// stop is gone on from, as `Vm::run` does; an error is the host's, a bug.
 pub fn steps(mut bytes: &[u8]) {
     let (tcp, _, peer) = peers();
     // Connections accepted before are bytes to read, then the end.
@@ -75,17 +77,19 @@ pub fn steps(mut bytes: &[u8]) {
         let port = take(&mut bytes, port_len).to_vec();
         let written = u16::from_le_bytes(word(&mut bytes)) as usize;
         let written = take(&mut bytes, written);
-        let buf = &mut memory.as_mut_slice()[HYPERCALL_BUF_ADDR as usize..][..HYPERCALL_BUF_SIZE];
+        let area = HYPERCALL_AREA.0 as usize;
+        let buf = &mut memory.as_mut_slice()[area..][..size_of::<Shared>()];
         buf[..written.len()].copy_from_slice(written);
         let Request { op, .. } = read_head(buf);
         let data = &mut buf[REQUEST_HEAD..];
-        // A sockaddr (sockaddr_in's, sockaddr_in6's) is the peers' port at
-        // the gateway (v4-mapped for IPv6), so the host's loopback; about
-        // one in eight (by its port's first byte) at an address `outside`
-        // refuses instead, so the refusal is fuzzed too. A WAIT waits a
-        // millisecond at most: one with no deadline (FOREVER) would block
-        // the fuzzer for good.
-        if matches!(op, DIAL | SEND) {
+        // A sockaddr is the peers' port at the gateway (v4-mapped for
+        // IPv6), so the host's loopback, of the guest's family (an internet
+        // one's bytes as `sockaddr` writes them: decode takes no other);
+        // about one in eight (by its port's first byte) at an address
+        // `outside` refuses instead, so the refusal is fuzzed too. A WAIT
+        // waits a millisecond at most: one with no deadline (FOREVER) would
+        // block the fuzzer for good.
+        if matches!(op, CONNECT | CONNECT_STATUS | SEND_TO) {
             let refused = data[2] % 8 == 0;
             let metadata = Ipv4Addr::new(169, 254, 169, 254);
             let v4 = if !refused {
@@ -96,9 +100,12 @@ pub fn steps(mut bytes: &[u8]) {
                 metadata
             };
             let v6 = if refused { Ipv6Addr::LOCALHOST } else { GATEWAY.to_ipv6_mapped() };
-            data[2..4].copy_from_slice(&peer.to_be_bytes());
-            data[4..8].copy_from_slice(&v4.octets());
-            data[8..24].copy_from_slice(&v6.octets());
+            let at = match u16::from_le_bytes([data[0], data[1]]) as i32 {
+                libc::AF_INET6 => (v6, *peer).into(),
+                _ => (v4, *peer).into(),
+            };
+            let at = sockaddr(at);
+            data[..at.len()].copy_from_slice(&at);
         }
         if op == WAIT {
             let timeout = u64::from_le_bytes(data[..8].try_into().unwrap());
@@ -106,10 +113,12 @@ pub fn steps(mut bytes: &[u8]) {
         }
         // A stop comes after a response: the VM goes on as from any.
         match hypercall(&mut memory, RAM as u64, &mut host, &port) {
-            Ok(None | Some(Ran::Paused | Ran::Probe(_) | Ran::Signal)) => {}
-            Ok(Some(Ran::Exited(_))) | Err(_) => return,
+            Ok(None | Some(Ran::Stopped | Ran::Probe(_) | Ran::Signal)) => {}
+            Ok(Some(Ran::Exited(_))) => return,
+            Err(e) => panic!("the host's error, not the guest's: {e}"),
         }
-        let Response { result, .. } = read_head(&memory[HYPERCALL_BUF_ADDR as usize..]);
+        let response = area + offset_of!(Shared, response);
+        let Response { result, .. } = read_head(&memory[response..]);
         assert!(result >= -4095, "{result}");
     }
 }

@@ -245,12 +245,12 @@ of `set_tid_address` (at exit), `CLONE_CHILD_SETTID`, and
 where nothing is absorbed, or ending the process or skipped rather than
 failing the syscall, so that no syscall that absorbed a fault ends its
 process. It reaches the
-VMM through `hypercall.rs`: a guest makes hypercalls, of seven kinds,
+VMM through `hypercall.rs`: a guest makes hypercalls, of sixteen kinds, each written by abi's `encode`,
 through the port, one per VM exit, a request and its response
 (`hypercall::call`), and over them output, the run's end, the kernel's log,
 frames given back, waits (`hypercall::wait`), and stdin, which
-`hypercall::stdin_read` keeps ahead of the reads (a live environment's RECV finds none yet (-EAGAIN) and the reader waits in a WAIT, other threads running; only `nook run -i` has the
-VM wait in the RECV); the network's calls are `net.rs`'s (`network.md`).
+`hypercall::stdin_read` keeps ahead of the reads (a live environment's READ_STDIN finds none yet (-EAGAIN) and the reader waits in a WAIT, other threads running; only `nook run -i` has the
+VM wait in the READ_STDIN); the network's calls are `net.rs`'s (`network.md`).
 
 ## Programs (`exec.rs`)
 

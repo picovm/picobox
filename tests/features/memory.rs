@@ -354,7 +354,7 @@ fn reused_memory_reads_zero() {
     let check = "python3 -c \"import mmap; print(mmap.mmap(-1, 256 << 20).find(b'x'))\"\n";
     let mut host = Captured::lines(&[fill, check]);
     while !host.source.input.is_empty() {
-        assert_eq!(host::run(&mut vm, &mut host).unwrap(), Ran::Paused);
+        assert_eq!(host::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
     }
     assert_eq!(String::from_utf8_lossy(&host.source.output), "-1\n");
 }
@@ -408,7 +408,7 @@ fn image_files_are_copied_not_written() {
         print(open('/etc/passwd', 'rb').read(4))\"\n";
     let mut host = Captured::lines(&[&write, map]);
     while !host.source.input.is_empty() {
-        assert_eq!(host::run(&mut vm, &mut host).unwrap(), Ran::Paused);
+        assert_eq!(host::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
     }
     assert_eq!(String::from_utf8_lossy(&host.source.output), "b'ROOT'\n");
     let copied = image_copies(&vm) >> 10;
@@ -426,7 +426,7 @@ fn image_files_are_copied_not_written() {
         print(m[:].count(0) == len(m))\"\n"
     );
     let mut host = Captured::lines(&[&check]);
-    assert_eq!(host::run(&mut vm, &mut host).unwrap(), Ran::Paused);
+    assert_eq!(host::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
     assert_eq!(String::from_utf8_lossy(&host.source.output), "True\n");
 }
 
@@ -520,25 +520,59 @@ print(mapped, same, free() - before)";
     assert!(all.contains(&mib(unmapped)), "freed {unmapped} MiB of {MIB} once unmapped");
 }
 
-/// A guest write to the image ends the run, a VM exit, where the host
-/// would have copied the page unseen: the image is in a read-only memory
-/// slot, mapped read-only. The guest is a "kernel" of three instructions
-/// that writes the image's first byte, through the boot page tables'
-/// direct map, then halts (an exit too, but only once the write went in).
+/// How a "kernel" of `code` (instructions the VMM starts at, which read no
+/// boot block) ends: refused, why.
+fn refused(code: &[u8]) -> String {
+    let memory = 64 << 20;
+    let run = Run { ram: memory, ..test_run(&[], &[], "/") };
+    let boot = run.boot_block(0, false);
+    let mut vm = Vm::new(code, &host::image(image(&reference("busybox"))), &boot).unwrap();
+    match host::run(&mut vm, &mut host::Live::new(Captured::default())).unwrap() {
+        Ran::Exited(Exit::Refused(why)) => why,
+        ran => panic!("{ran:?}"),
+    }
+}
+
+/// A guest write to the image ends the run, refused, a VM exit, where the
+/// host would have copied the page unseen: the image is in a read-only
+/// memory slot, mapped read-only. The guest is a "kernel" of three
+/// instructions that writes the image's first byte, through the boot page
+/// tables' direct map, then halts (an exit too, but only once the write
+/// went in).
 #[test]
 fn a_write_to_the_image_ends_the_run() {
-    let memory = 64 << 20;
     let mut code = vec![0x48, 0xb8]; // movabs rax, the image's first byte
-    code.extend((kernook_abi::DIRECT_MAP + memory).to_le_bytes());
+    code.extend((kernook_abi::DIRECT_MAP + (64 << 20)).to_le_bytes());
     code.extend([0xc6, 0x00, 0x01, 0xf4]); // mov byte [rax], 1; hlt
-    let run = Run { ram: memory, ..test_run(&[], &[], "/") };
-    let boot = run.boot_block(0, false); // the code reads no boot block
-    let mut vm = Vm::new(&code, &host::image(image(&reference("busybox"))), &boot).unwrap();
-    let exit = host::run(&mut vm, &mut host::Live::new(Captured::default()))
-        .map(|_| ())
-        .unwrap_err()
-        .to_string();
-    assert!(exit.starts_with("unexpected VM exit: MmioWrite"), "{exit}");
+    let why = refused(&code);
+    assert!(why.contains("an exit no guest of ours makes: MmioWrite"), "{why}");
+}
+
+/// The guest reads and writes its own MSRs only (`GUEST_MSRS`): a read of
+/// another (the APIC base's) is refused at the rdmsr, where KVM would
+/// have answered it, and so a copy's saved state has all the guest set;
+/// one of its own (EFER) goes on, to the halt.
+#[test]
+fn an_msr_not_the_guests_is_refused() {
+    let rdmsr = |msr: u32| [&[0xb9][..], &msr.to_le_bytes(), &[0x0f, 0x32, 0xf4]].concat(); // mov ecx; rdmsr; hlt
+    let why = refused(&rdmsr(0x1b));
+    assert!(why.contains("X86Rdmsr"), "{why}");
+    let why = refused(&rdmsr(kernook_abi::MSR_EFER));
+    assert!(why.contains("Hlt"), "{why}");
+}
+
+/// A guest whose request is none the kernel makes (here an op past the
+/// calls', 99) is refused at its call: the VM ends, why said, before the
+/// host is asked anything.
+#[test]
+fn a_request_the_kernel_never_makes_is_refused() {
+    let mut code = vec![0x48, 0xb8]; // movabs rax, the request's op, in the direct map
+    code.extend((kernook_abi::DIRECT_MAP + kernook_abi::HYPERCALL_AREA.0).to_le_bytes());
+    code.extend([0xc7, 0x00, 99, 0, 0, 0]); // mov dword [rax], 99
+    code.extend([0xba, 0x10, 0, 0, 0, 0xb8, 16, 0, 0, 0]); // mov edx, the port; mov eax, a head's length
+    code.extend([0xef, 0xf4]); // out dx, eax; hlt
+    let why = refused(&code);
+    assert!(why.starts_with("a request the kernel never makes: op 99"), "{why}");
 }
 
 /// The kernel's half of the address space is mapped global (with CR4.PGE),
@@ -554,7 +588,7 @@ fn kernel_pages_are_global() {
     let table = |phys: u64| unsafe {
         std::slice::from_raw_parts((ram + phys as usize) as *const u64, TABLE_ENTRIES)
     };
-    let pml4 = table(BOOT_PAGE_TABLES);
+    let pml4 = table(BOOT_PAGE_TABLES.0);
     let pages: Vec<u64> = (pml4[TABLE_ENTRIES / 2..].iter().filter(|e| *e & PRESENT != 0))
         .flat_map(|e| table(e & ADDR_MASK).iter().filter(|e| *e & PRESENT != 0).copied())
         .collect();

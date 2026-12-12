@@ -229,10 +229,11 @@ impl OpenFile {
             // Dropped: stdin's reopened to write (/proc/self/fd/0).
             Target::Stdio(STDIN) => return Ok((bytes.len() as u64, 0)),
             Target::Stdio(channel) => {
+                let stream = if *channel == STDOUT { Stream::Stdout } else { Stream::Stderr };
                 // A SEND at a time, none after one that absorbed a fault:
                 // a huge buffer over a gap would go out as zeros without end.
-                for chunk in bytes.chunks(hypercall::MAX_SEND).take_while(|_| !mm::absorbed()) {
-                    hypercall::output(*channel, chunk);
+                for chunk in bytes.chunks(MAX_SEND).take_while(|_| !mm::absorbed()) {
+                    hypercall::output(stream, chunk);
                 }
                 return Ok((bytes.len() as u64, 0));
             }

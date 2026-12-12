@@ -66,7 +66,7 @@ fn pte_flags(prot: u32) -> u64 {
 /// tables, the lower half empty.
 pub fn new_page_table() -> u64 {
     let pml4 = crate::frame::alloc(crate::frame::Pool::Programs);
-    let boot = table(BOOT_PAGE_TABLES);
+    let boot = table(BOOT_PAGE_TABLES.0);
     table(pml4)[USER_ENTRIES..].copy_from_slice(&boot[USER_ENTRIES..]);
     pml4
 }
@@ -164,7 +164,7 @@ fn walk_to_leaf(pml4: u64, addr: u64, create: bool) -> Option<u64> {
 /// alone, each to the frame `frame` gives: in the boot page tables, whose
 /// top level every new address space copies.
 pub fn map_kernel(addr: u64, count: u64, frame: &mut dyn FnMut() -> u64) {
-    let mut entry = entry_cursor(BOOT_PAGE_TABLES);
+    let mut entry = entry_cursor(BOOT_PAGE_TABLES.0);
     for page in (addr..).step_by(1 << PAGE_SHIFT).take(count as usize) {
         *entry(page) = frame() | PRESENT | WRITABLE | GLOBAL;
     }

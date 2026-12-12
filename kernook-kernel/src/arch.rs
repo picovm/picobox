@@ -162,7 +162,6 @@ pub fn init() {
         // cs (ss is it + 8), bits 48-63 the base of the user selectors
         // sysret sets; LSTAR where it enters; SFMASK the rflags bits it
         // clears on entry.
-        const MSR_EFER: u32 = 0xc000_0080;
         const EFER_SCE: u64 = 1 << 0;
         wrmsr(MSR_EFER, rdmsr(MSR_EFER) | EFER_SCE);
         wrmsr(MSR_STAR, USER32_CS << 48 | KERNEL_CS << 32);
@@ -224,7 +223,7 @@ macro_rules! saved {
 }
 
 /// The VMM starts the vCPU here (the .boot section is placed first, at
-/// KERNEL_ADDR: build.rs), with no stack. The kernel's one stack is the
+/// KERNEL_SLOT's start: build.rs), with no stack. The kernel's one stack is the
 /// RAM below its image (down toward the boot page tables), so rsp starts
 /// at the image's first byte; stacks grow down.
 #[unsafe(naked)]
@@ -494,14 +493,6 @@ pub struct Context {
     pub regs: Regs,
     gs_base: u64,
 }
-
-/// MSRs (model-specific registers) are CPU settings outside the usual
-/// registers, read and written by number with `rdmsr`/`wrmsr`. FS_BASE is
-/// where the fs segment starts, which programs use as their thread-local
-/// storage pointer; GS_BASE is gs's, which the kernel doesn't use (no
-/// swapgs), so it is the program's alone.
-const MSR_FS_BASE: u32 = 0xc000_0100;
-const MSR_GS_BASE: u32 = 0xc000_0101;
 
 /// arch_prctl's code for gs's base (Linux's asm/prctl.h; linux-raw-sys
 /// has only ARCH_SET_FS).

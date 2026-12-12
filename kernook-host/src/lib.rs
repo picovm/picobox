@@ -13,7 +13,7 @@ pub mod respond;
 pub mod store;
 
 use kernook_abi::*;
-pub use kernook_vmm::{Call, Exit, Host, Image, Mmap, Ran, State, Then, Vm, parse};
+pub use kernook_vmm::{Exit, Host, Image, Mmap, Ran, State, Then, Vm, check};
 pub use profile::Tracing;
 use profile::{Profile, Trace};
 pub use respond::{Live, Net, Source};
@@ -30,13 +30,15 @@ pub const KERNEL: &[u8] = include_bytes!(concat!(env!("KERNOOK_KERNEL_ELF"), ".b
 pub const KERNEL_ELF: &str = env!("KERNOOK_KERNEL_ELF");
 /// The commit this build is of (build.rs; `nook --version`).
 pub const COMMIT: &str = env!("KERNOOK_COMMIT");
-// The boot block follows the kernel.
-const _: () = assert!(KERNEL.len() <= (BOOT_ADDR - KERNEL_ADDR) as usize);
+// The kernel, its bss too (the flat binary holds it as zeros), fits its slot.
+const _: () = assert!(KERNEL.len() <= (KERNEL_SLOT.1 - KERNEL_SLOT.0) as usize);
 
 /// RAM unless a run asks for another size (`nook run -m`). The host
 /// allocates only what the guest touches. Files aren't in it: SWE-bench
 /// Multilingual's tokio builds and tests in 1 GiB, ruff in 2.
 pub const RAM_SIZE: u64 = 2 << 30;
+// The image starts on a 2 MiB boundary (`-m` is rounded up to one too).
+const _: () = assert!(RAM_SIZE.is_multiple_of(HUGE_PAGE_SIZE));
 
 /// What a VM runs: a command, as `docker run` gives it.
 #[derive(Clone, Debug, PartialEq)]
@@ -85,7 +87,7 @@ pub fn boot(layers: &[Layer], run: &Run, log: bool) -> Result<Vm, Box<dyn Error>
         return Err("a VM's RAM is 64 MiB or more, and 512 GiB at most with the image".into());
     }
     let boot = run.boot_block(meta, log);
-    if boot.len() > (HYPERCALL_BUF_ADDR - BOOT_ADDR) as usize {
+    if boot.len() > (HYPERCALL_AREA.1 - HYPERCALL_AREA.0) as usize {
         return Err("the command and its environment are too long".into());
     }
     Vm::new(KERNEL, &image(layers), &boot)
@@ -172,12 +174,12 @@ struct Counted<'a> {
 }
 
 impl Host for Counted<'_> {
-    fn output(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()> {
-        self.host.output(channel, bytes)
+    fn output(&mut self, stream: Stream, bytes: &[u8]) -> io::Result<()> {
+        self.host.output(stream, bytes)
     }
 
-    fn respond(&mut self, call: Call, response: &mut [u8]) -> io::Result<(usize, Then)> {
+    fn respond(&mut self, call: Hypercall, data: &mut [u8]) -> io::Result<(Response, usize, Then)> {
         self.responses += 1;
-        self.host.respond(call, response)
+        self.host.respond(call, data)
     }
 }

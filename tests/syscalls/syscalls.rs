@@ -7,6 +7,7 @@
 
 use host::journal::{Header, Record};
 use host::{Exit, Layer, Live, Source, Tracing};
+use kernook_abi::Stream;
 use kernook_tests::{BUILD, Captured, Content, Outcome, image_of, replay, run_on, test_run};
 use kernook_tests::{vm, vm_instructions, vm_log, vm_trace};
 use std::io::{self, Read, Write};
@@ -451,7 +452,7 @@ fn a_fault_absorbed_mid_copy_out() {
     // Between them, one SEND of zeros (the mapped page's, then the gap's).
     let zeros = before.trim_end_matches('\0');
     assert!(zeros.ends_with(first), "{out:?}");
-    let send = kernook_abi::HYPERCALL_BUF_SIZE - kernook_abi::REQUEST_HEAD;
+    let send = kernook_abi::MAX_SEND;
     assert_eq!(before.len() - zeros.len(), send, "{out:?}");
     assert_eq!(log.matches("absorbed: syscall 1's fault").count(), 3, "{log}");
 }
@@ -670,8 +671,8 @@ struct NothingYet {
 }
 
 impl Source for NothingYet {
-    fn output(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()> {
-        self.captured.output(channel, bytes)
+    fn output(&mut self, stream: Stream, bytes: &[u8]) -> io::Result<()> {
+        self.captured.output(stream, bytes)
     }
     fn stdin(&mut self, _: &mut [u8]) -> io::Result<Option<usize>> {
         Err(io::ErrorKind::WouldBlock.into())
@@ -702,7 +703,7 @@ fn zeroread() {
 }
 
 /// Only in the VM: natively nothing is refused (Linux has no such limit).
-/// 812 refusals, not 9,000 less 8,189: STDIN's entry takes one of the
+/// 810 refusals, not 9,000 less 8,191 (WAIT_ROOM): STDIN's entry takes one of the
 /// WAIT's places (a fact of the design), so a blocked stdin reader beside
 /// every channel awaited still fits (it overran the WAIT, a kernel panic,
 /// when STDIN's place wasn't counted). Logged once.
@@ -719,10 +720,10 @@ fn manychannels() {
     let first = run_on(&image, &header.run, true, record.unwrap(), finish);
     assert_eq!(first, replay(&image, &journal, true), "a run and its replay differ");
     let (out, log) = first;
-    assert_eq!(log.matches("missing more than 8189 host channels at once").count(), 1, "{log}");
+    assert_eq!(log.matches("missing more than 8190 host channels at once").count(), 1, "{log}");
     let mut expected: String =
         (0..8).map(|i| format!("process {i}: 0 connects EADDRNOTAVAIL\n")).collect();
-    expected += "process 8: 812 connects EADDRNOTAVAIL\n\
+    expected += "process 8: 810 connects EADDRNOTAVAIL\n\
         9 polls of 1000 sockets each at once found [0, 0, 0, 0, 0, 0, 0, 0, 0]\n\
         then a connect: 0\n\
         the reader killed: 0x9\n";

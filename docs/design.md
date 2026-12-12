@@ -29,7 +29,7 @@ images, mini-swe-agent's `docker run -d` and `docker exec`.
 `nook run` runs an OCI image in a micro-VM whose kernel is ours: a small
 Linux-compatible kernel written for this (its size held by
 `tests/repo/size.rs`), behind a VMM whose whole interface to the guest is one
-hypercall: bytes on numbered channels, by seven synchronous calls. Inside, a run is deterministic: one vCPU, threads switching
+hypercall: bytes on numbered channels, by sixteen synchronous calls. Inside, a run is deterministic: one vCPU, threads switching
 only at syscalls, virtual time, seeded randomness. Everything the run
 takes in from outside (stdin, the network, the host's time) comes in
 those calls' responses, so a journal of the responses replays the run
@@ -57,13 +57,14 @@ structures. So:
 - **Fork** is a copy of guest RAM (the host's copy-on-write `fork(2)`)
   and of the registers: processes, open files, and the clock come along
   without being named.
-- **The security boundary** is that hypercall: the VMM responds to its seven
-  calls and no other exit, bounds every number the guest gives before
-  it addresses host memory, and makes only internet sockets (it reads a
-  dial's family, and a listen's address, the host's 127.0.0.1 only,
-  which it moves to the environment's `--addr`; and each address a
-  socket goes to, the host's own only at the gateway, the rest the host's
-  Linux reads, as the program's own would): a guest can reach nothing else.
+- **The security boundary** is that hypercall: the VMM responds to its sixteen
+  calls and no other exit, reads each request only as abi's `decode`
+  makes it a `Hypercall` (refusing any the kernel never makes), bounds
+  every number the guest gives before it addresses host memory, and
+  makes only internet sockets (every address a request names is an
+  internet one, the host's own only at the gateway; a listen names only
+  its port, which the host binds at the environment's `--addr`): a guest
+  can reach nothing else.
 
 And because the kernel is ours, virtual time makes runs faster, not
 only repeatable: a `sleep` or a test's timeout returns at once when
@@ -154,7 +155,7 @@ interception.
   readiness, the host's time, and when the host wants memory back (a
   WAIT answered early: `memory.md`). Only one call waits (WAIT), for time
   to pass or for a host channel. A read of stdin with nothing read ahead
-  asks the host for the next input (a RECV of stdin; `nook run -i`'s
+  asks the host for the next input (a READ_STDIN; `nook run -i`'s
   host responds when input comes, the VM waiting); with none yet in a
   live environment (-EAGAIN), the thread waits as a host socket's reader does, other
   threads running, and the idle wait's WAIT awaits STDIN among the
@@ -333,7 +334,7 @@ that address too.
 
 | Document | What | Code |
 |---|---|---|
-| `vmm.md` | the boundary: one hypercall and its seven calls, memory map, boot, what the profiler and the trace read | `kernook-vmm`, `kernook-abi`, `kernook-host/src/respond.rs` |
+| `vmm.md` | the boundary: one hypercall and its sixteen calls, memory map, boot, what the profiler and the trace read | `kernook-vmm`, `kernook-abi`, `kernook-host/src/respond.rs` |
 | `kernel.md` | how syscalls are answered; starting programs | `kernook-kernel/src/main.rs`, `hypercall.rs`, `exec.rs`, `arch.rs` |
 | `memory.md` | frames, address spaces, page faults, copy-on-write | `frame.rs`, `mm.rs`, `paging.rs` |
 | `processes.md` | threads, scheduling at syscalls, blocking, signals, ids | `process.rs`, `sched.rs`, `signal.rs`, `arch.rs` |

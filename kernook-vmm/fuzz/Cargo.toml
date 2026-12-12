@@ -1,5 +1,5 @@
 # The VMM's fuzz targets (cargo-fuzz, on the tree's pinned nightly), outside
-# the workspace: `cargo fuzz run calls` and `cargo fuzz run parse` from
+# the workspace: `cargo fuzz run calls`, `decode`, and `vmm` from
 # kernook-vmm. What `calls` finds is kept in kernook-host/tests/found and
 # replayed by the host's calls.rs's `found_by_fuzzing`.
 [package]
@@ -27,8 +27,15 @@ doc = false
 bench = false
 
 [[bin]]
-name = "parse"
-path = "parse.rs"
+name = "decode"
+path = "decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vmm"
+path = "vmm.rs"
 test = false
 doc = false
 bench = false

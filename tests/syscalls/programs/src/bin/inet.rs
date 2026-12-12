@@ -13,6 +13,9 @@
 //! (the first argument is a host server's port, the third where the host
 //! is: the gateway in the VM, loopback natively); one given a bad
 //! sockaddr is EFAULT and kept. A connection has no IP options to read.
+//! A UDP socket's sendto to a Unix socket's path is EAFNOSUPPORT on IPv4
+//! and EINVAL on IPv6 (in the VM the kernel's answer: no call to the VMM
+//! can name a non-internet address).
 //! A non-blocking connect
 //! the host refuses (the second, a port closed) polls writable, with an
 //! error and a hangup (Rust std's connect_timeout looks for either), and
@@ -24,8 +27,8 @@
 use guest::errno::{ECONNREFUSED, EFAULT, EINPROGRESS, EINVAL, ENOTCONN, EPIPE};
 use guest::linux::*;
 use guest::net::{
-    AF_INET, AF_UNIX, IP_OPTIONS, IPPROTO_IP, MSG_DONTWAIT, MSG_NOSIGNAL, SO_ERROR, SOCK_STREAM,
-    SOL_SOCKET,
+    AF_INET, AF_INET6, AF_UNIX, IP_OPTIONS, IPPROTO_IP, MSG_DONTWAIT, MSG_NOSIGNAL, SO_ERROR,
+    SOCK_DGRAM, SOCK_STREAM, SOL_SOCKET,
 };
 use guest::{println, syscall3, syscall4, syscall6};
 
@@ -89,6 +92,16 @@ fn main() -> u64 {
     let msg = [addr, STORAGE + 1, iov.as_ptr() as u64, 1, 0, 0, 0];
     let cut = syscall4(__NR_sendmsg, client, msg.as_ptr() as u64, 0, 0);
     println!("sendto: {} bytes EINVAL {}; sendmsg's sent {cut}", STORAGE + 1, einval(long));
+
+    // A datagram to a Unix socket's path, /x, from each family's UDP socket.
+    let mut unix = [0u8; 16];
+    unix[..2].copy_from_slice(&(AF_UNIX as u16).to_le_bytes());
+    unix[2..4].copy_from_slice(b"/x");
+    for family in [AF_INET, AF_INET6] {
+        let udp = syscall4(__NR_socket, family as u64, SOCK_DGRAM as u64, 0, 0) as u64;
+        let sent = syscall6(__NR_sendto, udp, x, 1, 0, unix.as_ptr() as u64, unix.len() as u64);
+        println!("sendto a Unix path from UDP of family {family}: {sent}");
+    }
 
     // Never connected: POLLHUP whatever is asked, and POLLOUT.
     let s = inet();

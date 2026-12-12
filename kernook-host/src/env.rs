@@ -21,7 +21,7 @@
 //! (`checkpoint`); for a stop, `TAKEN` at once, then `STOPPED` once the
 //! journal is whole (the VM torn down after).
 //!
-//! A branch stops the VM between commands (`Ran::Paused`), reads its vCPU
+//! A branch stops the VM between commands (`Ran::Stopped`), reads its vCPU
 //! (`Vm::save`), and forks the process; the child resumes the VM in a KVM
 //! VM of its own (`State::resume`) and serves its own socket from then
 //! on (`serve`). A snapshot's child instead keeps it as a
@@ -33,6 +33,7 @@
 use crate::checkpoint;
 use crate::journal::Record;
 use crate::respond::{Live, Net, Source};
+use kernook_abi::Stream;
 use kernook_vmm::{Ran, Vm};
 use std::error::Error;
 use std::fs::{self, File};
@@ -216,10 +217,10 @@ impl Server {
 }
 
 impl Source for Server {
-    fn output(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()> {
-        match (channel, &mut self.log) {
-            (kernook_abi::STDOUT, _) => self.output(bytes),
-            (kernook_abi::STDERR, _) => self.errors(bytes),
+    fn output(&mut self, stream: Stream, bytes: &[u8]) -> io::Result<()> {
+        match (stream, &mut self.log) {
+            (Stream::Stdout, _) => self.output(bytes),
+            (Stream::Stderr, _) => self.errors(bytes),
             (_, Some(log)) => log.write_all(bytes),
             (_, None) => Ok(()),
         }

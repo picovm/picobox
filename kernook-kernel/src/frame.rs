@@ -133,7 +133,7 @@ pub fn init(ram: u64, image_len: u64, inodes: usize) -> &'static mut [crate::fs:
     *UNUSED_START.get() = (table + inodes as u64 * INODE_SLOT_BYTES).next_multiple_of(PAGE);
     // The large blocks' tables made before any address space copies the
     // top level: mapped later, they would be the boot tables' alone.
-    paging::leaf_table(kernook_abi::BOOT_PAGE_TABLES, HEAP_VIRT);
+    paging::leaf_table(kernook_abi::BOOT_PAGE_TABLES.0, HEAP_VIRT);
     unsafe { slice::from_raw_parts_mut(phys(table).cast(), inodes) }
 }
 
@@ -410,6 +410,6 @@ const ROOM_SUFFICES: () = {
 
 /// RELEASE `pages` (2 MiB pages' addresses).
 fn send(pages: &[u64]) {
-    let bytes = unsafe { slice::from_raw_parts(pages.as_ptr().cast::<u8>(), size_of_val(pages)) };
+    let bytes = unsafe { slice::from_raw_parts(pages.as_ptr().cast::<[u8; 8]>(), pages.len()) };
     crate::hypercall::give_back(bytes);
 }

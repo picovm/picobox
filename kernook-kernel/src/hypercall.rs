@@ -1,77 +1,44 @@
-//! The VMM, as the kernel sees it: its calls through HYPERCALL_BUF_ADDR and
-//! HYPERCALL_PORT (see kernook-abi), output, stdin, the end of the run, and the
+//! The VMM, as the kernel sees it: its calls through the call area (`Shared`)
+//! and HYPERCALL_PORT (see kernook-abi), output, stdin, the end of the run, and the
 //! kernel's own log and panics. The network's calls are net.rs's.
 
 use crate::{Global, Result, frame, log, net, phys, time};
 use alloc::collections::VecDeque;
+use alloc::vec::Vec;
 use core::fmt::{self, Write};
 use core::panic::PanicInfo;
-use core::slice;
-use kernook_abi::{
-    EXIT, HYPERCALL_BUF_SIZE, LOG, MAX_RECV, RECV, RELEASE, REQUEST_HEAD, RESPONSE_HEAD, Request,
-    Response, SEND, STDIN, WAIT,
-};
+use kernook_abi::{HYPERCALL_AREA, Hypercall, MAX_RECV, MAX_SEND, RESPONSE_HEAD, Response};
+use kernook_abi::{STDIN, Shared, Stream};
 use linux_raw_sys::errno::EAGAIN;
 use linux_raw_sys::general::POLLIN;
 
 // ## The calls
 
-/// The most one SEND carries.
-pub const MAX_SEND: usize = HYPERCALL_BUF_SIZE - REQUEST_HEAD;
-
-/// The most channels one WAIT carries (8,189), after its timeout: as many
-/// as can be dialed (`net.rs`'s `dial`), so a wait asks for all it awaits.
-pub const WAIT_ROOM: usize = (MAX_SEND - size_of::<u64>()) / 8;
-
 /// A call (docs/vmm.md's table): one VM exit. The result, and the response's
-/// data, in HYPERCALL_BUF_ADDR until the next call; the wall clock catches up
-/// to the host's time the response brings.
-pub fn call(
-    op: u32,
-    channel: u32,
-    arg: u32,
-    flags: u32,
-    data: &[&[u8]],
-) -> (Result<usize>, &'static [u8]) {
-    call_with(op, channel, arg, flags, |buf| {
-        let mut at = 0;
-        for d in data {
-            buf[at..at + d.len()].copy_from_slice(d);
-            at += d.len();
-        }
-        at
-    })
-}
-
-/// A call whose data `write` puts in place, after the head: how long.
-fn call_with(
-    op: u32,
-    channel: u32,
-    arg: u32,
-    flags: u32,
-    write: impl FnOnce(&mut [u8]) -> usize,
-) -> (Result<usize>, &'static [u8]) {
-    let buf = unsafe {
-        slice::from_raw_parts_mut(phys(kernook_abi::HYPERCALL_BUF_ADDR), HYPERCALL_BUF_SIZE)
-    };
-    kernook_abi::write_head(buf, Request { op, channel, arg, flags });
-    let at = REQUEST_HEAD + write(&mut buf[REQUEST_HEAD..]);
+/// data, in `Shared::response` until the next call; the wall clock catches
+/// up to the host's time the response brings.
+pub fn call(call: &Hypercall) -> (Result<usize>, &'static [u8]) {
+    let shared = unsafe { &mut *phys(HYPERCALL_AREA.0).cast::<Shared>() };
+    let len = call.encode(&mut shared.request);
     // Not `nomem`: the VMM reads the request and writes the response.
     unsafe {
-        core::arch::asm!("out dx, eax", in("dx") kernook_abi::HYPERCALL_PORT, in("eax") at as u32,
+        core::arch::asm!("out dx, eax", in("dx") kernook_abi::HYPERCALL_PORT, in("eax") len as u32,
             options(nostack, preserves_flags));
     }
-    let Response { op: answered, channel: on, result, time: now } = kernook_abi::read_head(buf);
-    debug_assert_eq!((answered, on), (op, channel), "a response to another call");
-    if op == WAIT {
+    let Response { result, time: now, .. } = kernook_abi::read_head(&shared.response);
+    if let Hypercall::Wait { .. } = call {
         // Its result is how long the host waited: that time passes first,
         // so the wall clock catches up to the host's time at the end.
         time::jump_to(time::monotonic() + result as u64);
     }
     time::catch_up_boot_time(now);
     let result = if result < 0 { Err(-result as u32) } else { Ok(result as usize) };
-    (result, &buf[RESPONSE_HEAD..])
+    (result, &shared.response[RESPONSE_HEAD..])
 }
+
+/// A WAIT's pairs, built here and copied into the request: kept, so a WAIT
+/// takes nothing from the heap once it has room for its pairs.
+static INTERESTS: Global<Vec<[u8; 8]>> = Global::new(Vec::new());
 
 /// Ask the VMM to wait, up to `timeout` ns (time passing as long as that
 /// took), until one of `channels` (each a channel, listed once, and the
@@ -80,35 +47,29 @@ fn call_with(
 /// to find), in their order: little-endian u32s, the response in place (a
 /// slice, so the caller may write to what `channels` borrowed); and the ns
 /// that passed, short of `timeout` with none ready if the host wants memory
-/// back (its policy weighs the `arg`, `frame::freed`).
+/// back (its policy weighs `freed`, `frame::freed`).
 pub fn wait(timeout: u64, channels: impl Iterator<Item = (u32, u32)>) -> (u64, &'static [[u8; 4]]) {
-    let mut n = 0;
-    let (waited, response) = call_with(WAIT, 0, frame::freed() as u32, 0, |buf| {
-        let (head, entries) = buf.split_at_mut(size_of::<u64>());
-        head.copy_from_slice(&timeout.to_le_bytes());
-        // Each entry a channel, then its events.
-        let entries = entries.as_chunks_mut::<4>().0.as_chunks_mut::<2>().0;
-        for (id, events) in channels {
-            entries[n] = [id.to_le_bytes(), events.to_le_bytes()];
-            n += 1;
-        }
-        size_of::<u64>() + n * 8
-    });
-    (waited.unwrap() as u64, &response.as_chunks::<4>().0[..n])
+    let interests = INTERESTS.get();
+    interests.clear();
+    let pair = |(id, events): (u32, u32)| (u64::from(events) << 32 | u64::from(id)).to_le_bytes();
+    interests.extend(channels.map(pair));
+    let freed = frame::freed() as u32;
+    let (waited, response) = call(&Hypercall::Wait { timeout, freed, interests });
+    (waited.unwrap() as u64, &response.as_chunks::<4>().0[..interests.len()])
 }
 
 /// Bytes out on STDOUT, STDERR, or LOG, all taken, a SEND per
-/// HYPERCALL_BUF_ADDR full.
-pub fn output(channel: u32, bytes: &[u8]) {
-    for chunk in bytes.chunks(MAX_SEND) {
-        let _ = call(SEND, channel, 0, 0, &[chunk]);
+/// request area full.
+pub fn output(stream: Stream, bytes: &[u8]) {
+    for bytes in bytes.chunks(MAX_SEND) {
+        let _ = call(&Hypercall::WriteOutput { stream, bytes });
     }
 }
 
-/// Give the host back free 2 MiB pages (their addresses, as u64s).
-pub fn give_back(pages: &[u8]) {
-    for chunk in pages.chunks(MAX_SEND / 8 * 8) {
-        let _ = call(RELEASE, 0, 0, 0, &[chunk]);
+/// Give the host back free 2 MiB pages (their addresses).
+pub fn give_back(pages: &[[u8; 8]]) {
+    for pages in pages.chunks(MAX_SEND / 8) {
+        let _ = call(&Hypercall::Release { pages });
     }
 }
 
@@ -127,7 +88,7 @@ static AHEAD: Global<VecDeque<u8>> = Global::new(VecDeque::new());
 pub fn stdin_read(buf: &mut [u8]) -> Result<usize> {
     let ahead = AHEAD.get();
     if ahead.is_empty() {
-        let (n, data) = call(RECV, STDIN, MAX_RECV as u32, 0, &[]);
+        let (n, data) = call(&Hypercall::ReadStdin { most: MAX_RECV });
         if n == Err(EAGAIN) {
             net::awaits(STDIN, POLLIN);
             return Err(crate::BLOCK);
@@ -145,13 +106,13 @@ pub fn stdin_read(buf: &mut [u8]) -> Result<usize> {
 /// The program's end, `code` its exit status: like Linux, only the low 8
 /// bits count.
 pub fn exit(code: u64) -> ! {
-    end((code & 0xff) as u32)
+    end(Hypercall::Exit { code: code as u8 })
 }
 
-/// The run's end (EXIT, with the exit code or EXIT_PANIC): the VMM stops
-/// the VM, so this never returns.
-fn end(how: u32) -> ! {
-    let _ = call(EXIT, 0, 0, how, &[]);
+/// The run's end (EXIT, or PANIC): the VMM stops the VM, so this never
+/// returns.
+fn end(how: Hypercall) -> ! {
+    let _ = call(&how);
     loop {
         core::hint::spin_loop();
     }
@@ -160,7 +121,7 @@ fn end(how: u32) -> ! {
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
     log!("kernel {info}");
-    end(kernook_abi::EXIT_PANIC)
+    end(Hypercall::Panic)
 }
 
 // ## The log
@@ -206,7 +167,7 @@ pub struct LogWriter;
 
 impl Write for LogWriter {
     fn write_str(&mut self, s: &str) -> fmt::Result {
-        output(LOG, s.as_bytes());
+        output(Stream::Log, s.as_bytes());
         Ok(())
     }
 }

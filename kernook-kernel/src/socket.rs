@@ -29,7 +29,7 @@ use alloc::rc::{Rc, Weak};
 use alloc::vec::Vec;
 use core::cell::RefCell;
 use core::mem::offset_of;
-use core::net::{IpAddr, Ipv4Addr, SocketAddr};
+use core::net::{Ipv4Addr, SocketAddr};
 use core::ops::Range;
 use kernook_abi::*;
 use linux_raw_sys::errno::*;
@@ -609,8 +609,8 @@ pub fn events(socket: &SocketRef) -> u64 {
 /// The host channel a poll of `socket` asks about (`net::ask`), if any.
 pub fn channel(socket: &SocketRef) -> Option<u32> {
     match &socket.borrow().state {
-        State::Host(host) => host.channel().map(|c| c.number),
-        State::Listening { host, .. } => host.as_ref().map(|c| c.number),
+        State::Host(host) => host.channel().map(|c| c.id.number()),
+        State::Listening { host, .. } => host.as_ref().map(|c| c.id.number()),
         _ => None,
     }
 }
@@ -792,7 +792,7 @@ fn pair(ty: u32) -> [Socket; 2] {
 
 /// The most of its buffers a send gathers: what a pipe holds, and a byte
 /// more, so that a seqpacket message too large for it is still EMSGSIZE
-/// (one SEND to the host carries less, `hypercall::MAX_SEND`). Gathered whole,
+/// (one SEND to the host carries no more, `MAX_SEND`). Gathered whole,
 /// a program's 64 MiB buffer was copied onto the heap at each call.
 const MOST_SENT: usize = crate::pipe::CAPACITY + 1;
 
@@ -840,7 +840,7 @@ pub fn recvmsg(fd: u64, msg: u64, flags: u64) -> Result<u64> {
         .map(|v| mm::bytes_mut(v.iov_base as u64, v.iov_len as usize))
         .collect::<Result<_>>()?;
     let room = bufs.iter().map(|b| b.len()).sum::<usize>();
-    let mut buf = alloc::vec![0; room.min(HYPERCALL_BUF_SIZE)];
+    let mut buf = alloc::vec![0; room.min(MAX_RECV)];
     let peek = flags as u32 & MSG_PEEK != 0;
     let Received { len, from, passed } = recv(&socket, &mut buf, nonblock, flags as u32)?;
     let mut full = len as usize == buf.len();
@@ -852,7 +852,7 @@ pub fn recvmsg(fd: u64, msg: u64, flags: u64) -> Result<u64> {
     while full && buf.len() < room && !peek {
         let State::Host(host) = &mut socket.borrow_mut().state else { break };
         let at = buf.len();
-        buf.resize(room.min(at + HYPERCALL_BUF_SIZE), 0);
+        buf.resize(room.min(at + MAX_RECV), 0);
         let len = host.recv(&mut buf, true, false, at)?.len as usize;
         full = len == buf.len();
         buf.truncate(len);
@@ -990,35 +990,6 @@ fn user_sockaddr(addr: u64, len: u64) -> Result<&'static [u8]> {
 
 /// Every sockaddr starts with its family, in this many bytes.
 const FAMILY_LEN: usize = 2;
-
-/// Where an internet sockaddr's port is (big-endian), the same in both,
-/// and each one's address.
-const SIN_PORT: usize = offset_of!(sockaddr_in, sin_port);
-const SIN_ADDR: usize = offset_of!(sockaddr_in, sin_addr);
-const SIN6_ADDR: usize = offset_of!(sockaddr_in6, sin6_addr);
-
-/// What a sockaddr_in or sockaddr_in6 says, or None (another family, or
-/// shorter than Linux takes: a sockaddr_in6 may leave out its scope id).
-pub(crate) fn inet_addr(sa: &[u8]) -> Option<SocketAddr> {
-    let port = u16::from_be_bytes(*sa.get(SIN_PORT..)?.first_chunk()?);
-    let ip = match u16::from_le_bytes(*sa.first_chunk()?) as u32 {
-        AF_INET if sa.len() >= size_of::<sockaddr_in>() => {
-            IpAddr::from(*sa.get(SIN_ADDR..)?.first_chunk::<4>()?)
-        }
-        AF_INET6 => IpAddr::from(*sa.get(SIN6_ADDR..)?.first_chunk::<16>()?),
-        _ => return None,
-    };
-    Some(SocketAddr::new(ip, port))
-}
-
-/// `at` as a sockaddr_in or a sockaddr_in6 (flow and scope 0).
-pub(crate) fn sockaddr(at: SocketAddr) -> Vec<u8> {
-    let head = |family: u32| [(family as u16).to_le_bytes(), at.port().to_be_bytes()].concat();
-    match at.ip() {
-        IpAddr::V4(ip) => [&head(AF_INET)[..], &ip.octets(), &[0; 8]].concat(),
-        IpAddr::V6(ip) => [&head(AF_INET6)[..], &[0; 4], &ip.octets(), &[0; 4]].concat(),
-    }
-}
 
 /// A sockaddr_un's family: all of an unnamed one's address.
 const UNNAMED_UNIX: [u8; 2] = (AF_UNIX as u16).to_le_bytes();

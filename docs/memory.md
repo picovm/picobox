@@ -29,10 +29,16 @@ reason: the next VM's memory, placed just below and one writable mapping
 until its image goes in, merged with it otherwise. On a host whose THP
 mode is "always", it also keeps the head off huge pages, as intended.
 
-The first 2 MiB hold the boot page tables, the kernel and its stack, the
-boot block, and `HYPERCALL_BUF_ADDR`. The kernel gets 512 KiB, which the host checks
-as it builds (an assert on `KERNEL`; an unoptimized kernel would outgrow it,
-so debug builds compile it with `opt-level = 1`). The rest is one pool.
+The first 2 MiB are the layout table in
+[kernook-abi](../kernook-abi/src/lib.rs) (its memory layout section,
+(start, end) pairs whose order a const assert checks), the one source
+of truth for them: the boot page tables (`BOOT_PAGE_TABLES`), the
+kernel's stack (`KERNEL_STACK`, all the room below the kernel), the
+kernel's 512 KiB slot (`KERNEL_SLOT`), and the 512 KiB call area
+(`HYPERCALL_AREA`: `Shared`, which holds the boot block at boot). The
+host checks the kernel fits its slot as it builds (an assert on
+`KERNEL`; an unoptimized kernel would outgrow it, so debug builds
+compile it with `opt-level = 1`). The rest, from `FRAME_LISTS`, is one pool.
 First come each frame's count and the free lists, each with room for
 all of RAM, and the table of the image's inodes (`fs::INODES`), then
 files' pages and the kernel heap's frames (and the kernel's own page

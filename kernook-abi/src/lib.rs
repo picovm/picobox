@@ -1,29 +1,25 @@
 //! The interface between the VMM and the guest kernel. Both depend on this
 //! crate, so they can't disagree about it.
 //!
-//! The guest and the host exchange bytes on numbered channels, by seven
-//! calls (docs/vmm.md), each synchronous: the request in HYPERCALL_BUF_ADDR, a
-//! `Request` head (op, channel, arg, flags: four u32s) then the op's
-//! data; the response in the same place, a `Response` head (the request's op
-//! and channel, kept where they were; the result, an i64 count or -errno;
-//! the host's time, a u64) then the op's data. WAIT waits, for time to
-//! pass or for a channel (STDIN's input too), and so does a RECV of STDIN
-//! from a host that reads it blocking (`nook run -i`). All little-endian
-//! (`read_head` and `write_head` read and write the heads). What each
-//! call's fields and data mean, and its response, is docs/vmm.md's table
-//! of the calls, the one reference for them.
+//! The guest and the host exchange bytes on numbered channels, by sixteen
+//! calls (docs/vmm.md), each synchronous: the guest's request in
+//! `Shared::request`, a `Request` head (op, channel, arg, flags: four u32s)
+//! then the op's data; the response in `Shared::response`, which the VMM
+//! writes, a `Response` head (the request's op and channel; the result, an
+//! i64 count or -errno; the host's time, a u64, only on a response that
+//! brings input) then the op's data. A request is a `Hypercall`: the kernel
+//! writes one only by `encode`, and the VMM reads one only by `decode`,
+//! which refuses any the kernel never makes, so every `Hypercall` is valid.
+//! All little-endian (`read_head` and `write_head` read and write the
+//! heads). What each call's fields and data mean, and its response, is
+//! docs/vmm.md's table of the calls, the one reference for them.
 //!
-//! Guest physical memory map:
+//! Guest physical memory map: the first 2 MiB are the layout table below,
+//! (start, end) pairs in order; then
 //!
 //! ```text
-//! 0x00_0000_0000  RAM, Boot::ram bytes
-//!   0x0000_1000    the boot page tables, written by the VMM
-//!   0x0010_0000    kernel, a flat binary; its stack grows down from here
-//!   0x0018_0000    BOOT_ADDR: boot information, written by the VMM (up to HYPERCALL_BUF_ADDR)
-//!   0x001c_0000    HYPERCALL_BUF_ADDR: what crosses the boundary, HYPERCALL_BUF_SIZE bytes
-//!   0x0020_0000    FRAME_LISTS: the kernel's frame lists, its inode table,
-//!                  then its heap and the rest, the kernel's to lay out
-//!                  (docs/memory.md)
+//! FRAME_LISTS     the kernel's frame lists, its inode table, then its
+//!                 heap and the rest, the kernel's to lay out (docs/memory.md)
 //! Boot::ram       the image: its layers (kernook-image), then its metadata,
 //!                 each from a HUGE_PAGE_SIZE boundary (the gaps between
 //!                 never used), mapped read-only (a guest write ends
@@ -32,64 +28,71 @@
 //! ```
 //!
 //! The kernel runs in the higher half: it is linked at
-//! KERNEL_VIRT + KERNEL_ADDR, and reaches physical address p at
+//! KERNEL_VIRT + KERNEL_SLOT's start, and reaches physical address p at
 //! DIRECT_MAP + p. The lower half belongs to the program.
 //!
 //! Boot information: a `Boot`, then argc + envc + 1 NUL-terminated
 //! strings: the command, its environment, and its working directory
-//! (`boot_block` writes it, `read_boot` reads it).
+//! (`boot_block` writes it, `read_boot` reads it), at HYPERCALL_AREA's
+//! start, which the kernel reads before its first call.
 //!
 //! Last, the CPU state both sides set up: the kernel's segment selectors,
-//! rflags' reserved bit, the extended state (XCR0), and the MSRs syscall
-//! uses.
+//! rflags' reserved bit, the extended state (XCR0), and the MSRs the kernel
+//! may use.
 
 #![no_std]
 
 extern crate alloc;
 
 use alloc::vec::Vec;
+use core::net::{IpAddr, SocketAddr};
 
 // ## The calls
-//
-// Each call's flags are its own (and so are its arg's): DIAL_AGAIN and
-// HANGUP_CLOSE are both 3, in two namespaces.
-
-/// Data goes through memory: a VM exit per write or read, not per 8 bytes.
-pub const HYPERCALL_BUF_ADDR: u64 = 0x1c_0000;
-pub const HYPERCALL_BUF_SIZE: usize = 64 << 10;
 
 /// The hypercall: an I/O port. Writing the length (u32, `out`) of a
-/// request in HYPERCALL_BUF_ADDR makes the call; when the write completes, any response
-/// is in HYPERCALL_BUF_ADDR. A port, not MMIO: KVM hands a port write over
-/// without decoding the instruction, a fifth of a call less (the measurements).
+/// request in `Shared::request` makes the call; when the write completes,
+/// its response is in `Shared::response`. A port, not MMIO: KVM hands a
+/// port write over without decoding the instruction, a fifth of a call less
+/// (the measurements).
 pub const HYPERCALL_PORT: u16 = 0x10;
 
-/// The calls' numbers.
-pub const DIAL: u32 = 1;
-pub const SEND: u32 = 2;
-pub const RECV: u32 = 3;
-pub const WAIT: u32 = 4;
-pub const HANGUP: u32 = 5;
-pub const RELEASE: u32 = 6;
-pub const EXIT: u32 = 7;
+/// The calls' numbers, an operation each (docs/vmm.md's table).
+pub const CONNECT: u32 = 1;
+pub const CONNECT_STATUS: u32 = 2;
+pub const DATAGRAM: u32 = 3;
+pub const LISTEN: u32 = 4;
+pub const ACCEPT: u32 = 5;
+pub const READ_STDIN: u32 = 6;
+pub const RECV: u32 = 7;
+pub const SEND: u32 = 8;
+pub const SEND_TO: u32 = 9;
+pub const WRITE_OUTPUT: u32 = 10;
+pub const SHUTDOWN: u32 = 11;
+pub const CLOSE: u32 = 12;
+pub const WAIT: u32 = 13;
+pub const RELEASE: u32 = 14;
+pub const EXIT: u32 = 15;
+pub const PANIC: u32 = 16;
 /// The calls' names, by number (0 none of them), for people reading them.
-pub const OP_NAMES: [&str; 8] = ["?", "DIAL", "SEND", "RECV", "WAIT", "HANGUP", "RELEASE", "EXIT"];
-
-/// DIAL's modes, in its flags: what to dial (a connection, a datagram
-/// socket, or a listener), or, on a stream dialed, how its connect goes.
-pub const DIAL_STREAM: u32 = 1;
-pub const DIAL_DATAGRAM: u32 = 2;
-pub const DIAL_AGAIN: u32 = 3;
-pub const DIAL_LISTEN: u32 = 4;
-pub const DIAL_PING: u32 = 5;
-
-/// HANGUP's hows, in its flags, past Linux's SHUT_RD, SHUT_WR, and
-/// SHUT_RDWR (0 to 2): the channel is gone.
-pub const HANGUP_CLOSE: u32 = 3;
-
-/// EXIT's flags past the program's exit code (0 to 255): the kernel
-/// panicked.
-pub const EXIT_PANIC: u32 = 256;
+pub const OP_NAMES: [&str; 17] = [
+    "?",
+    "CONNECT",
+    "CONNECT_STATUS",
+    "DATAGRAM",
+    "LISTEN",
+    "ACCEPT",
+    "READ_STDIN",
+    "RECV",
+    "SEND",
+    "SEND_TO",
+    "WRITE_OUTPUT",
+    "SHUTDOWN",
+    "CLOSE",
+    "WAIT",
+    "RELEASE",
+    "EXIT",
+    "PANIC",
+];
 
 /// WAIT's timeout for none: until a channel has an event.
 pub const FOREVER: u64 = u64::MAX;
@@ -98,40 +101,262 @@ pub const FOREVER: u64 = u64::MAX;
 /// it, even on a channel ready already: an edge for EPOLLET
 /// (docs/network.md).
 pub const EDGE: u32 = 1 << 16;
+/// What a WAIT may await of a channel: Linux's POLLIN and POLLOUT, and EDGE.
+const AWAITABLE: u32 = 0x1 | 0x4 | EDGE;
 
-/// The most one RECV brings, past a datagram's sender.
-pub const MAX_RECV: usize = HYPERCALL_BUF_SIZE - RESPONSE_HEAD - SOCKADDR_IN6_SIZE;
-/// A RECV's room for a datagram's sender: a sockaddr_in6's size.
+/// The most one SEND carries, and one RECV brings (past a datagram's
+/// sender: a sockaddr_in6's size).
+pub const MAX_SEND: usize = 64 << 10;
+pub const MAX_RECV: usize = RESPONSE_AREA - RESPONSE_HEAD - SOCKADDR_IN6_SIZE;
 pub const SOCKADDR_IN6_SIZE: usize = 28;
+const RESPONSE_AREA: usize = 64 << 10;
 
 /// The channels there from boot; dialed ones are numbered from
-/// FIRST_DIALED.
+/// FIRST_DIALED, at most WAIT_ROOM of them with STDIN (as many as one WAIT
+/// lists, after its timeout).
 pub const STDIN: u32 = 0;
 pub const STDOUT: u32 = 1;
 pub const STDERR: u32 = 2;
 pub const LOG: u32 = 3;
 pub const FIRST_DIALED: u32 = 4;
+pub const WAIT_ROOM: usize = (MAX_SEND - size_of::<u64>()) / 8;
+
+/// The call area at HYPERCALL_AREA: the guest writes `request`, the VMM
+/// `response`. A request's data is 64 KiB, so a program's power-of-two
+/// write goes out in whole SENDs.
+#[repr(C)]
+pub struct Shared {
+    pub request: [u8; REQUEST_HEAD + MAX_SEND],
+    pub response: [u8; RESPONSE_AREA],
+}
+
+/// A dialed channel's number (FIRST_DIALED to FIRST_DIALED + WAIT_ROOM),
+/// made only by `new`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Channel(u32);
+
+impl Channel {
+    pub fn new(number: u32) -> Option<Channel> {
+        let dialed = FIRST_DIALED..FIRST_DIALED + WAIT_ROOM as u32;
+        dialed.contains(&number).then_some(Channel(number))
+    }
+    pub fn number(self) -> u32 {
+        self.0
+    }
+}
+
+/// A datagram socket's protocol: UDP, or the family's ICMP (Linux's ping
+/// socket).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Protocol {
+    Udp,
+    Icmp,
+}
+
+/// Where output goes, by its channel's number.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Stream {
+    Stdout = STDOUT as isize,
+    Stderr = STDERR as isize,
+    Log = LOG as isize,
+}
+
+/// A shutdown's direction, Linux's SHUT_RD, SHUT_WR, and SHUT_RDWR.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum How {
+    Read,
+    Write,
+    Both,
+}
+
+/// A request, as `decode` reads it: each operation, its fields in range.
+/// `Connect` dials a stream to `to` (going on in the background), and
+/// `ConnectStatus` asks how that goes (`to` again, for the repeated
+/// connect(2)); `Datagram` makes a datagram socket; `Listen` a listener at
+/// `port` on the host's loopback, whose `Accept`s take each connection on
+/// a channel of the guest's choice; a `Wait` lists (channel, events) pairs,
+/// u32s, each channel once, and the frames `freed` since the last give-back
+/// (the host's policy's); `Release` gives back 2 MiB pages, by address.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Hypercall<'a> {
+    Connect { channel: Channel, to: SocketAddr },
+    ConnectStatus { channel: Channel, to: SocketAddr },
+    Datagram { channel: Channel, v6: bool, protocol: Protocol },
+    Listen { channel: Channel, port: u16 },
+    Accept { listener: Channel, into: Channel },
+    ReadStdin { most: usize },
+    Recv { channel: Channel, most: usize, peek: bool },
+    Send { channel: Channel, bytes: &'a [u8] },
+    SendTo { channel: Channel, to: SocketAddr, bytes: &'a [u8] },
+    WriteOutput { stream: Stream, bytes: &'a [u8] },
+    Shutdown { channel: Channel, how: How },
+    Close { channel: Channel },
+    Wait { timeout: u64, freed: u32, interests: &'a [[u8; 8]] },
+    Release { pages: &'a [[u8; 8]] },
+    Exit { code: u8 },
+    Panic,
+}
+
+use Hypercall::*;
+
+impl Hypercall<'_> {
+    /// Its request in `buf`: the head, then its data; returns its length.
+    pub fn encode(&self, buf: &mut [u8]) -> usize {
+        let (request, head, n, bytes) = self.parts();
+        write_head(buf, request);
+        let data = &mut buf[REQUEST_HEAD..];
+        data[..n].copy_from_slice(&head[..n]);
+        data[n..][..bytes.len()].copy_from_slice(bytes);
+        REQUEST_HEAD + n + bytes.len()
+    }
+
+    /// Its request's head, the data's fixed part (an address, a timeout:
+    /// so many bytes of the array), and the bytes after it.
+    fn parts(&self) -> (Request, [u8; SOCKADDR_IN6_SIZE], usize, &[u8]) {
+        let (address, timeout);
+        let (op, channel, arg, flags, head, bytes): (u32, u32, u32, u32, &[u8], &[u8]) = match *self
+        {
+            Connect { channel, to } => {
+                address = sockaddr(to);
+                (CONNECT, channel.0, 0, 0, &address, &[])
+            }
+            ConnectStatus { channel, to } => {
+                address = sockaddr(to);
+                (CONNECT_STATUS, channel.0, 0, 0, &address, &[])
+            }
+            Datagram { channel, v6, protocol } => {
+                (DATAGRAM, channel.0, v6 as u32, protocol as u32, &[], &[])
+            }
+            Listen { channel, port } => (LISTEN, channel.0, port.into(), 0, &[], &[]),
+            Accept { listener, into } => (ACCEPT, listener.0, into.0, 0, &[], &[]),
+            ReadStdin { most } => (READ_STDIN, STDIN, most as u32, 0, &[], &[]),
+            Recv { channel, most, peek } => (RECV, channel.0, most as u32, peek as u32, &[], &[]),
+            Send { channel, bytes } => (SEND, channel.0, 0, 0, &[], bytes),
+            SendTo { channel, to, bytes } => {
+                address = sockaddr(to);
+                (SEND_TO, channel.0, address.len() as u32, 0, &address, bytes)
+            }
+            WriteOutput { stream, bytes } => (WRITE_OUTPUT, stream as u32, 0, 0, &[], bytes),
+            Shutdown { channel, how } => (SHUTDOWN, channel.0, 0, how as u32, &[], &[]),
+            Close { channel } => (CLOSE, channel.0, 0, 0, &[], &[]),
+            Wait { timeout: ns, freed, interests } => {
+                timeout = ns.to_le_bytes();
+                (WAIT, 0, freed, 0, &timeout, interests.as_flattened())
+            }
+            Release { pages } => (RELEASE, 0, 0, 0, &[], pages.as_flattened()),
+            Exit { code } => (EXIT, 0, 0, code.into(), &[], &[]),
+            Panic => (PANIC, 0, 0, 0, &[], &[]),
+        };
+        let mut fixed = [0; SOCKADDR_IN6_SIZE];
+        fixed[..head.len()].copy_from_slice(head);
+        (Request { op, channel, arg, flags }, fixed, head.len(), bytes)
+    }
+
+    /// The request in `request` (a head at least), or why it is one the
+    /// kernel never makes (a field out of its range, a channel not dialed,
+    /// an address not an internet one, data cut short): the guest's kernel
+    /// is ours, but a program may have taken it over, so this is the
+    /// boundary's check, and the only way to a `Hypercall`.
+    pub fn decode(request: &[u8]) -> Result<Hypercall<'_>, alloc::string::String> {
+        let Request { op, channel: number, arg, flags } = read_head(request);
+        let data = &request[REQUEST_HEAD..];
+        let channel = Channel::new(number);
+        let flag = |n: u32| match n {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        };
+        let most = (arg as usize <= MAX_RECV).then_some(arg as usize);
+        let call = || {
+            Some(match op {
+                CONNECT => Connect { channel: channel?, to: inet_addr_exactly(data)? },
+                CONNECT_STATUS => ConnectStatus { channel: channel?, to: inet_addr_exactly(data)? },
+                DATAGRAM => {
+                    let protocol = [Protocol::Udp, Protocol::Icmp].get(flags as usize)?;
+                    Datagram { channel: channel?, v6: flag(arg)?, protocol: *protocol }
+                }
+                LISTEN => Listen { channel: channel?, port: arg.try_into().ok()? },
+                ACCEPT => Accept { listener: channel?, into: Channel::new(arg)? },
+                READ_STDIN if number == STDIN => ReadStdin { most: most? },
+                RECV => Recv { channel: channel?, most: most?, peek: flag(flags)? },
+                SEND => Send { channel: channel?, bytes: data },
+                SEND_TO => {
+                    let (to, bytes) = data.split_at_checked(arg as usize)?;
+                    SendTo { channel: channel?, to: inet_addr_exactly(to)?, bytes }
+                }
+                WRITE_OUTPUT => {
+                    let stream = match number {
+                        STDOUT => Stream::Stdout,
+                        STDERR => Stream::Stderr,
+                        LOG => Stream::Log,
+                        _ => return None,
+                    };
+                    WriteOutput { stream, bytes: data }
+                }
+                SHUTDOWN => {
+                    let how = *[How::Read, How::Write, How::Both].get(flags as usize)?;
+                    Shutdown { channel: channel?, how }
+                }
+                CLOSE => Close { channel: channel? },
+                WAIT => {
+                    let (timeout, pairs) = data.split_first_chunk()?;
+                    let (interests, []) = pairs.as_chunks() else { return None };
+                    let awaitable = |pair: &[u8; 8]| {
+                        let [number, events] = read_head::<[u32; 2]>(pair);
+                        let known = number == STDIN || Channel::new(number).is_some();
+                        known && events & !AWAITABLE == 0
+                    };
+                    if interests.is_empty() || !interests.iter().all(awaitable) {
+                        return None;
+                    }
+                    Wait { timeout: u64::from_le_bytes(*timeout), freed: arg, interests }
+                }
+                RELEASE => {
+                    let (pages, []) = data.as_chunks() else { return None };
+                    let aligned =
+                        |page: &[u8; 8]| u64::from_le_bytes(*page).is_multiple_of(HUGE_PAGE_SIZE);
+                    if !pages.iter().all(aligned) {
+                        return None;
+                    }
+                    Release { pages }
+                }
+                EXIT => Exit { code: flags.try_into().ok()? },
+                PANIC => Panic,
+                _ => return None,
+            })
+        };
+        call().ok_or_else(|| {
+            let len = data.len();
+            alloc::format!(
+                "a request the kernel never makes: op {op}, channel {number}, arg {arg}, flags {flags}, {len} bytes"
+            )
+        })
+    }
+
+    /// Whether its response brings input from outside (stdin, the
+    /// network), the only responses that carry the host's time.
+    pub fn brings_input(&self) -> bool {
+        matches!(self, ReadStdin { .. } | Recv { .. } | Accept { .. } | Wait { .. })
+    }
+}
 
 // ## The request and response heads
 
 /// A request's head; the op's data follows. `arg` and `flags` are each
-/// op's own (the calls above), 0 where it has none.
+/// op's own (`Hypercall::encode`), 0 where it has none.
 #[repr(C)]
 pub struct Request {
     pub op: u32,
     pub channel: u32,
-    /// SEND's destination sockaddr's length; RECV's most to take.
     pub arg: u32,
-    /// DIAL's DIAL_*; RECV's MSG_PEEK; HANGUP's SHUT_* or HANGUP_CLOSE;
-    /// and EXIT's exit code, or EXIT_PANIC.
     pub flags: u32,
 }
 
 /// A response's head: the call it responds to (its request's op and channel,
-/// where they were, so a journal of responses reads alone), the result (a
-/// count, or -errno), and the host's time (ns since 1970, or 0: the
-/// guest's wall clock catches up to it; the one place real time comes in;
-/// see the calls above); the op's data follows.
+/// so a journal of responses reads alone), the result (a count, or -errno),
+/// and the host's time (ns since 1970, or 0: the guest's wall clock catches
+/// up to it; the one place real time comes in); the op's data follows.
+#[derive(Clone, Copy, Debug, PartialEq)]
 #[repr(C)]
 pub struct Response {
     pub op: u32,
@@ -140,14 +365,17 @@ pub struct Response {
     pub time: u64,
 }
 
+impl Response {
+    /// The response to `call`: `time` kept only if it brings input, so no
+    /// other response carries the host's time.
+    pub fn to(call: &Hypercall, result: i64, time: u64) -> Response {
+        let (Request { op, channel, .. }, ..) = call.parts();
+        Response { op, channel, result, time: if call.brings_input() { time } else { 0 } }
+    }
+}
+
 pub const REQUEST_HEAD: usize = size_of::<Request>();
 pub const RESPONSE_HEAD: usize = size_of::<Response>();
-
-/// Respond to the request in `buf` with `result` and `time`: its op and
-/// channel, where the response's are, stay.
-pub fn write_response(buf: &mut [u8], result: i64, time: u64) {
-    write_head(buf, Response { result, time, ..read_head(buf) });
-}
 
 /// The head at the start of `buf`. Every head is integers alone, so any
 /// bytes are one; a `bool` or a reference in a head would make this UB.
@@ -160,20 +388,87 @@ pub fn write_head<T>(buf: &mut [u8], head: T) {
     unsafe { buf[..size_of::<T>()].as_mut_ptr().cast::<T>().write_unaligned(head) }
 }
 
+// ## Internet addresses, as sockaddrs
+
+/// A sockaddr's family (its first two bytes), and where an internet one's
+/// port (big-endian, the same in both) and address are.
+const AF_INET: u16 = 2;
+const AF_INET6: u16 = 10;
+const SIN_PORT: usize = 2;
+const SIN_ADDR: usize = 4;
+const SIN6_ADDR: usize = 8;
+const SOCKADDR_IN_SIZE: usize = 16;
+
+/// What a sockaddr_in or sockaddr_in6 says, or None (another family, or
+/// shorter than Linux takes: a sockaddr_in6 may leave out its scope id).
+pub fn inet_addr(sa: &[u8]) -> Option<SocketAddr> {
+    let port = u16::from_be_bytes(*sa.get(SIN_PORT..)?.first_chunk()?);
+    let ip = match u16::from_le_bytes(*sa.first_chunk()?) {
+        AF_INET if sa.len() >= SOCKADDR_IN_SIZE => {
+            IpAddr::from(*sa.get(SIN_ADDR..)?.first_chunk::<4>()?)
+        }
+        AF_INET6 => IpAddr::from(*sa.get(SIN6_ADDR..)?.first_chunk::<16>()?),
+        _ => return None,
+    };
+    Some(SocketAddr::new(ip, port))
+}
+
+/// `sa` as `sockaddr` writes it, or None: the only addresses a request holds.
+fn inet_addr_exactly(sa: &[u8]) -> Option<SocketAddr> {
+    inet_addr(sa).filter(|at| sockaddr(*at) == sa)
+}
+
+/// `at` as a sockaddr_in or a sockaddr_in6 (flow and scope 0).
+pub fn sockaddr(at: SocketAddr) -> Vec<u8> {
+    let head = |family: u16| [family.to_le_bytes(), at.port().to_be_bytes()].concat();
+    match at.ip() {
+        IpAddr::V4(ip) => [&head(AF_INET)[..], &ip.octets(), &[0; 8]].concat(),
+        IpAddr::V6(ip) => [&head(AF_INET6)[..], &[0; 4], &ip.octets(), &[0; 4]].concat(),
+    }
+}
+
 // ## The memory layout
+
+/// The first 2 MiB, (start, end) of each part in the order they lie, each
+/// ending at or before the next begins (asserted below): the boot page
+/// tables, which the VMM writes (a PML4 and two PDPTs) and the kernel
+/// extends; the kernel's one stack, down from the kernel; the kernel, a
+/// flat binary linked at its slot's start (kernook-kernel/build.rs), all
+/// of it and its bss within the slot (the host asserts it); and the call
+/// area, `Shared`, which holds the boot block at boot.
+pub const BOOT_PAGE_TABLES: (u64, u64) = (0x1000, 0x4000);
+pub const KERNEL_STACK: (u64, u64) = (KERNEL_SLOT.0 - KERNEL_STACK_SIZE, KERNEL_SLOT.0);
+pub const KERNEL_SLOT: (u64, u64) = (0x10_0000, 0x18_0000);
+pub const HYPERCALL_AREA: (u64, u64) = (KERNEL_SLOT.1, FRAME_LISTS);
+/// All the room below the kernel: the kernel recurses (an inode's parents
+/// let go, a path's walk), and 20,000 nested directories once overflowed
+/// a smaller one (tests/syscalls' deepdirs.rs).
+const KERNEL_STACK_SIZE: u64 = KERNEL_SLOT.0 - BOOT_PAGE_TABLES.1;
+const LAYOUT: [(u64, u64); 4] = [BOOT_PAGE_TABLES, KERNEL_STACK, KERNEL_SLOT, HYPERCALL_AREA];
+const _: () = {
+    let mut i = 1;
+    while i < LAYOUT.len() {
+        assert!(LAYOUT[i - 1].1 <= LAYOUT[i].0);
+        i += 1;
+    }
+    assert!(HYPERCALL_AREA.0 + size_of::<Shared>() as u64 <= HYPERCALL_AREA.1);
+};
 
 pub const PAGE_SIZE: u64 = 4096;
 /// The host's large pages, which back RAM above `small_pages_end`, and
-/// what RELEASE gives back; each of the image's files starts on one, so
-/// the host and KVM map its page cache's 2 MiB pieces whole.
+/// what RELEASE gives back; RAM is a whole number of them, so each of the
+/// image's files starts on one and the host and KVM map its page cache's
+/// 2 MiB pieces whole.
 pub const HUGE_PAGE_SIZE: u64 = 2 << 20;
-/// Where the kernel's frame counts start, then its free list, its table
-/// of the image's inodes, and its heap's frames, after the kernel and the
-/// boot block.
+/// Where the kernel's frame lists start, after the first 2 MiB: each
+/// frame's share count, then the free list's entries, then its table of
+/// the lower inodes' slots, then its heap's frames.
 pub const FRAME_LISTS: u64 = 2 << 20;
-/// The kernel's frame lists' bytes for each frame of RAM and the image: a
-/// frame's count (u32), and a free frame's address (u64).
-pub const FRAME_LIST_BYTES: u64 = 12;
+/// The frame lists' bytes for each frame of RAM and the image: a frame's
+/// share count, and a free frame's address.
+pub const SHARE_COUNT_BYTES: u64 = 4;
+pub const FREE_ENTRY_BYTES: u64 = 8;
+pub const FRAME_LIST_BYTES: u64 = SHARE_COUNT_BYTES + FREE_ENTRY_BYTES;
 /// The inode table's bytes for each of the image metadata's inodes: a
 /// pointer to the kernel's inode made of it, if one is.
 pub const INODE_SLOT_BYTES: u64 = 8;
@@ -186,9 +481,6 @@ pub const fn small_pages_end(ram_and_image: u64, inodes: u64) -> u64 {
     FRAME_LISTS + tables.next_multiple_of(HUGE_PAGE_SIZE) + HUGE_PAGE_SIZE
 }
 
-/// The boot page tables, which the VMM writes and the kernel extends: the
-/// format of their entries is shared too.
-pub const BOOT_PAGE_TABLES: u64 = 0x1000;
 /// A page-table entry's bits, and the entries in a table.
 pub const PRESENT: u64 = 1 << 0;
 pub const WRITABLE: u64 = 1 << 1;
@@ -196,8 +488,6 @@ pub const WRITABLE: u64 = 1 << 1;
 /// the same in every address space.
 pub const GLOBAL: u64 = 1 << 8;
 pub const TABLE_ENTRIES: usize = 512;
-/// The kernel's link address (see kernook-kernel/build.rs).
-pub const KERNEL_ADDR: u64 = 0x10_0000;
 
 /// RAM and the image together: the 512 GiB the kernel's direct map covers.
 pub const MEMORY_MAX: u64 = 512 << 30;
@@ -206,10 +496,9 @@ pub const DIRECT_MAP: u64 = 0xffff_8000_0000_0000;
 
 // ## The boot block, and the state the kernel starts in
 
-/// Below 2 MiB with the kernel, so that a run touches few of the host's
-/// 2 MiB pages, each of which the host zeroes on first touch.
-pub const BOOT_ADDR: u64 = 0x18_0000;
-/// The boot information's fixed part, at BOOT_ADDR, written by the VMM.
+/// The boot information's fixed part, at HYPERCALL_AREA's start, written
+/// by the VMM: below 2 MiB with the kernel, so that a run touches few of
+/// the host's 2 MiB pages, each of which the host zeroes on first touch.
 #[repr(C, packed)]
 pub struct Boot {
     /// Where in the image its metadata is: after its layers, oldest first,
@@ -266,8 +555,15 @@ pub const MSR_STAR: u32 = 0xc000_0081;
 pub const MSR_LSTAR: u32 = 0xc000_0082;
 pub const MSR_SFMASK: u32 = 0xc000_0084;
 /// The MSRs the kernel sets that a copy of the vCPU must keep (EFER and
-/// the FS base are in KVM's special registers).
+/// the FS and GS bases are in KVM's special registers).
 pub const KERNEL_MSRS: [u32; 3] = [MSR_STAR, MSR_LSTAR, MSR_SFMASK];
+/// All the MSRs the guest may read or write (the VMM's filter refuses any
+/// other): EFER, the three above, and the FS and GS bases.
+pub const MSR_EFER: u32 = 0xc000_0080;
+pub const MSR_FS_BASE: u32 = 0xc000_0100;
+pub const MSR_GS_BASE: u32 = 0xc000_0101;
+pub const GUEST_MSRS: [u32; 6] =
+    [MSR_EFER, MSR_STAR, MSR_LSTAR, MSR_SFMASK, MSR_FS_BASE, MSR_GS_BASE];
 
 /// The kernel's release and version as programs see them (uname, and
 /// /proc/version, our layer's file: the host's `import::ETC`, checked
@@ -291,5 +587,64 @@ mod tests {
         assert_eq!(fields, (1, 2, 3, 2, 1, 1, 4));
         let strings: Vec<&[u8]> = strings.collect();
         assert_eq!(strings, [&b"sh"[..], b"", b"A=b", b"/", b""]);
+    }
+
+    /// Every operation reads back as written: decode after encode is the
+    /// identity, and the bytes decode makes it from encode again.
+    #[test]
+    fn hypercalls_round_trip() {
+        let channel = Channel::new(FIRST_DIALED).unwrap();
+        let last = Channel::new(FIRST_DIALED + WAIT_ROOM as u32 - 1).unwrap();
+        let to: SocketAddr = "127.0.0.1:80".parse().unwrap();
+        let v6: SocketAddr = "[::1]:443".parse().unwrap();
+        let pairs = [[0, 0, 0, 0, 1, 0, 0, 0], [4, 0, 0, 0, 4, 0, 1, 0]];
+        let pages = [(4 * HUGE_PAGE_SIZE).to_le_bytes()];
+        let calls = [
+            Connect { channel, to },
+            ConnectStatus { channel: last, to: v6 },
+            Datagram { channel, v6: true, protocol: Protocol::Icmp },
+            Datagram { channel, v6: false, protocol: Protocol::Udp },
+            Listen { channel, port: 8080 },
+            Accept { listener: channel, into: last },
+            ReadStdin { most: MAX_RECV },
+            Recv { channel, most: 7, peek: true },
+            Send { channel, bytes: b"bytes" },
+            SendTo { channel, to: v6, bytes: b"datagram" },
+            WriteOutput { stream: Stream::Log, bytes: b"log" },
+            Shutdown { channel, how: How::Write },
+            Close { channel: last },
+            Wait { timeout: FOREVER, freed: 9, interests: &pairs },
+            Release { pages: &pages },
+            Exit { code: 255 },
+            Panic,
+        ];
+        for call in calls {
+            let mut buf = alloc::vec![0; 256];
+            let len = call.encode(&mut buf);
+            assert_eq!(Hypercall::decode(&buf[..len]), Ok(call));
+        }
+    }
+
+    /// A field out of its range is no `Hypercall`: a channel not dialed, a
+    /// RECV past what a response holds, an exit code past a byte, a WAIT
+    /// with no pairs, an event no WAIT awaits, a page not 2 MiB-aligned.
+    #[test]
+    fn hypercalls_out_of_range_are_refused() {
+        let request = |op, channel, arg, flags, data: &[u8]| {
+            let mut buf = alloc::vec![0; REQUEST_HEAD];
+            write_head(&mut buf, Request { op, channel, arg, flags });
+            buf.extend(data);
+            Hypercall::decode(&buf).is_err()
+        };
+        let forever = FOREVER.to_le_bytes();
+        assert!(request(CLOSE, STDOUT, 0, 0, &[]));
+        assert!(request(CLOSE, FIRST_DIALED + WAIT_ROOM as u32, 0, 0, &[]));
+        assert!(request(RECV, FIRST_DIALED, MAX_RECV as u32 + 1, 0, &[]));
+        assert!(request(EXIT, 0, 0, 256, &[]));
+        assert!(request(WAIT, 0, 0, 0, &forever));
+        assert!(request(WAIT, 0, 0, 0, &[&forever[..], &[4, 0, 0, 0, 2, 0, 0, 0]].concat()));
+        assert!(request(RELEASE, 0, 0, 0, &4096u64.to_le_bytes()));
+        assert!(request(CONNECT, FIRST_DIALED, 0, 0, &[1, 0, 0, 0]));
+        assert!(request(17, 0, 0, 0, &[]));
     }
 }

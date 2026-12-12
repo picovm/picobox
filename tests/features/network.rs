@@ -122,19 +122,20 @@ print(select.select(xs + fds[1:], [], [], 0)[0] == [xs[8], fds[1]])",
             .collect();
         talked
     });
+    use kernook_abi::{Hypercall, Response, Stream};
     /// Counts the WAITs a run makes.
     struct Waits<'a>(host::Live<Captured>, &'a mut usize);
     impl host::Host for Waits<'_> {
-        fn output(&mut self, channel: u32, bytes: &[u8]) -> std::io::Result<()> {
-            self.0.output(channel, bytes)
+        fn output(&mut self, stream: Stream, bytes: &[u8]) -> std::io::Result<()> {
+            self.0.output(stream, bytes)
         }
         fn respond(
             &mut self,
-            call: host::Call,
-            response: &mut [u8],
-        ) -> std::io::Result<(usize, host::Then)> {
-            *self.1 += matches!(call, host::Call::Wait { .. }) as usize;
-            self.0.respond(call, response)
+            call: Hypercall,
+            data: &mut [u8],
+        ) -> std::io::Result<(Response, usize, host::Then)> {
+            *self.1 += matches!(call, Hypercall::Wait { .. }) as usize;
+            self.0.respond(call, data)
         }
     }
     let reference = reference("python");

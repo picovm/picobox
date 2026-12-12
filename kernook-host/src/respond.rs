@@ -8,19 +8,16 @@
 //! sockets here, which we use on its behalf (the calls: docs/vmm.md's table).
 //! The host's TCP/IP does the protocol, and the host socket's buffers hold
 //! what is sent and what came; the guest keeps the sockets' state as
-//! programs see it. The kernel is ours and makes its calls right; the
-//! sockaddrs it gives go to the host's calls where `outside` says (the
-//! host's own addresses only at the gateway; a datagram's sendto's as its
-//! program gave it, which the host's Linux checks as the program's own
-//! would), only DIAL's family otherwise ours to check: an internet
-//! socket; where else they go is the host network's to say, as for a
-//! container.
+//! programs see it. Every address a call names is an internet one (abi's
+//! `decode` made it), passed to the host's calls as a sockaddr again,
+//! where `outside` says (the host's own addresses only at the gateway);
+//! where else they go is the host network's to say, as for a container.
 
 use kernook_abi::*;
-use kernook_vmm::{Call, Host, Then, outside};
+use kernook_vmm::{Host, Then, outside};
 use std::collections::BTreeMap;
 use std::io;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::time::{Duration, Instant};
 
@@ -35,14 +32,14 @@ pub fn host_time() -> u64 {
 
 /// Where a live host's output goes and its stdin comes from, and when.
 pub trait Source {
-    /// What the guest sends out on `channel` (`Host::output`).
-    fn output(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()>;
-    /// Read stdin, at most `buf`'s length (the RECV's `arg`), for a RECV
-    /// of it: 0 at its end (at once for a run with none). A source with an
+    /// What the guest sends out on `stream` (`Host::output`).
+    fn output(&mut self, stream: Stream, bytes: &[u8]) -> io::Result<()>;
+    /// Read stdin, at most `buf`'s length (the READ_STDIN's `most`), for
+    /// a READ_STDIN: 0 at its end (at once for a run with none). A source with an
     /// `stdin_fd` responds at once, `WouldBlock` for nothing yet, which the
     /// guest then awaits in a WAIT; one without blocks (the VM waits).
     /// `None` is nothing yet too, and the VM stops once that response is given
-    /// (`Ran::Paused`).
+    /// (`Ran::Stopped`).
     fn stdin(&mut self, _buf: &mut [u8]) -> io::Result<Option<usize>> {
         Ok(Some(0))
     }
@@ -89,45 +86,49 @@ impl<S> Live<S> {
 }
 
 impl<S: Source> Host for Live<S> {
-    fn output(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()> {
-        self.source.output(channel, bytes)
+    fn output(&mut self, stream: Stream, bytes: &[u8]) -> io::Result<()> {
+        self.source.output(stream, bytes)
     }
 
     /// A RECV of stdin, read by `stdin` (which may stop the VM), with the
     /// time from `now`; the rest from `net`, a WAIT polling `stdin_fd` for
     /// STDIN, cut short to `give_back` once at least `KEEP` frames were
     /// freed: if nothing came by then, the guest gives back.
-    fn respond(&mut self, mut call: Call, response: &mut [u8]) -> io::Result<(usize, Then)> {
+    fn respond(
+        &mut self,
+        mut call: Hypercall,
+        data: &mut [u8],
+    ) -> io::Result<(Response, usize, Then)> {
         self.source.responded();
-        if let Call::Wait { timeout, freed, .. } = &mut call
+        if let Hypercall::Wait { timeout, freed, .. } = &mut call
             && let Some(idle) = self.give_back.map(|idle| idle.as_nanos() as u64)
             && *freed >= KEEP
             && *timeout > idle
         {
             *timeout = idle;
         }
-        let Call::Stdin(most) = call else {
-            return Ok((self.net.respond(call, response, self.source.stdin_fd()), Then::Run));
+        let Hypercall::ReadStdin { most } = call else {
+            let (result, len) = self.net.respond(call, data, self.source.stdin_fd());
+            // With the host's time: a WAIT's, and a read's or accept's not -errno.
+            let input = result >= 0 || matches!(call, Hypercall::Wait { .. });
+            let time = if input { host_time() } else { 0 };
+            return Ok((Response::to(&call, result, time), len, Then::Run));
         };
         // Read into a buffer of ours, then copied: a pipe's read straight
         // into guest memory took 9% longer than the copy (the measurements).
         let mut bytes = [0; MAX_RECV];
-        let mut none_yet = || {
-            write_response(response, -libc::EAGAIN as i64, 0);
-            RESPONSE_HEAD
-        };
+        let none_yet = Response::to(&call, -libc::EAGAIN as i64, 0);
         let n = match self.source.stdin(&mut bytes[..most]) {
             Ok(Some(n)) => n,
-            Ok(None) => return Ok((none_yet(), Then::Stop)),
+            Ok(None) => return Ok((none_yet, 0, Then::Stop)),
             // A source with nothing to poll (`stdin_fd`) has no "none yet" else.
             Err(e) if e.kind() == io::ErrorKind::WouldBlock && self.source.stdin_fd() >= 0 => {
-                return Ok((none_yet(), Then::Run));
+                return Ok((none_yet, 0, Then::Run));
             }
             Err(e) => return Err(e),
         };
-        response[RESPONSE_HEAD..][..n].copy_from_slice(&bytes[..n]);
-        write_response(response, n as i64, self.source.now()?);
-        Ok((RESPONSE_HEAD + n, Then::Run))
+        data[..n].copy_from_slice(&bytes[..n]);
+        Ok((Response::to(&call, n as i64, self.source.now()?), n, Then::Run))
     }
 }
 
@@ -166,37 +167,39 @@ enum Kind {
 }
 
 impl Net {
-    /// On `channel`, a TCP connection to the sockaddr `at`, going on in
-    /// the background, or a datagram socket of `at`'s family and of
-    /// `protocol` (UDP's 0, or ICMP's), whose sends name where to (the host
-    /// binds it at its first); and its edges' epoll.
+    /// On `channel`, a TCP connection to `to`, going on in the background,
+    /// or (no `to`) a datagram socket of the family `v6` says and of
+    /// `protocol`, whose sends name where to (the host binds it at its
+    /// first); and its edges' epoll. Nothing raw: a ping socket is its
+    /// family's ICMP datagram socket.
     fn dial(
         &mut self,
         channel: u32,
-        datagram: bool,
-        protocol: i32,
-        family: i32,
-        at: &[u8],
+        to: Option<SocketAddr>,
+        v6: bool,
+        protocol: Protocol,
     ) -> Result<(), i64> {
-        let ty = if datagram { libc::SOCK_DGRAM } else { libc::SOCK_STREAM };
+        let family = if v6 { libc::AF_INET6 } else { libc::AF_INET };
+        let ty = if to.is_some() { libc::SOCK_STREAM } else { libc::SOCK_DGRAM };
+        let icmp = if v6 { libc::IPPROTO_ICMPV6 } else { libc::IPPROTO_ICMP };
+        let protocol = if protocol == Protocol::Icmp { icmp } else { 0 };
         let flags = ty | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC;
         let fd = os(unsafe { libc::socket(family, flags, protocol) })?;
         let socket = unsafe { OwnedFd::from_raw_fd(fd) };
-        let e = if datagram { 0 } else { connect(fd, at) };
+        let e = to.map_or(0, |to| connect(fd, to));
         if e != 0 && e != -libc::EINPROGRESS as i64 {
             return Err(e);
         }
-        self.watch(channel, socket, if datagram { Kind::Datagram } else { Kind::Stream })
+        self.watch(channel, socket, if to.is_some() { Kind::Stream } else { Kind::Datagram })
     }
 
-    /// On `channel`, a TCP listener at the sockaddr_in `at`'s port, on
-    /// `listen_at` (the kernel's 127.0.0.1 replaced), non-blocking: a RECV
-    /// accepts. SO_REUSEADDR, as servers set it, so a guest's server
-    /// listening again binds past its old connections' TIME_WAIT.
-    fn listen(&mut self, channel: u32, at: &[u8]) -> Result<(), i64> {
+    /// On `channel`, a TCP listener at `port` on `listen_at`, non-blocking:
+    /// an ACCEPT takes a connection. SO_REUSEADDR, as servers set it, so a
+    /// guest's server listening again binds past its old connections'
+    /// TIME_WAIT.
+    fn listen(&mut self, channel: u32, port: u16) -> Result<(), i64> {
         let address = self.listen_at.ok_or(-libc::EACCES as i64)?;
-        let mut at = at.to_vec();
-        at[4..8].copy_from_slice(&address.octets());
+        let at = sockaddr(SocketAddr::new(address.into(), port));
         let listeners = self.channels.values().filter(|d| d.kind == Kind::Listener).count();
         if listeners == MAX_LISTENERS {
             return Err(-libc::EMFILE as i64);
@@ -241,49 +244,59 @@ impl Net {
         Ok(())
     }
 
-    /// Serve a DIAL, a SEND or RECV on a dialed channel (a listener's RECV
-    /// accepts), a WAIT, or a HANGUP, the response in `response`; returns
-    /// its length. Responses that bring something from outside (a WAIT, a
-    /// RECV that isn't -errno) carry the host's time, the rest 0.
-    /// A WAIT polls `stdin` (`Source::stdin_fd`) for STDIN.
-    pub(crate) fn respond(&mut self, call: Call, response: &mut [u8], stdin: i32) -> usize {
-        let out = &mut response[RESPONSE_HEAD..];
-        let (wait, recv_) = (matches!(call, Call::Wait { .. }), matches!(call, Call::Recv { .. }));
+    /// Serve a call on the network, or a WAIT (polling `stdin`,
+    /// `Source::stdin_fd`, for STDIN), its response's data in `out`: the
+    /// result, and the data's length.
+    pub(crate) fn respond(&mut self, call: Hypercall, out: &mut [u8], stdin: i32) -> (i64, usize) {
         let reset = (-libc::ECONNRESET as i64, 0);
-        let (result, extra) = match call {
-            Call::Dial { channel, datagram, protocol, family, at } => {
-                (self.dial(channel, datagram, protocol, family, at).err().unwrap_or(0), 0)
+        let ok = |done: Result<(), i64>| (done.err().unwrap_or(0), 0);
+        match call {
+            Hypercall::Connect { channel, to } => {
+                ok(self.dial(channel.number(), Some(to), to.is_ipv6(), Protocol::Udp))
             }
-            Call::Listen { channel, at } => (self.listen(channel, at).err().unwrap_or(0), 0),
-            Call::Wait { timeout, listed, .. } => self.wait(timeout, listed, out, stdin),
-            Call::Hangup { channel, how: HANGUP_CLOSE } => {
-                self.channels.remove(&channel);
+            Hypercall::Datagram { channel, v6, protocol } => {
+                ok(self.dial(channel.number(), None, v6, protocol))
+            }
+            Hypercall::Listen { channel, port } => ok(self.listen(channel.number(), port)),
+            Hypercall::Wait { timeout, interests, .. } => self.wait(timeout, interests, out, stdin),
+            Hypercall::Close { channel } => {
+                self.channels.remove(&channel.number());
                 (0, 0)
             }
-            Call::DialAgain { channel, at } => {
-                self.dialed(channel).map_or(reset, |(fd, _)| (connect_again(fd, at), 0))
+            Hypercall::ConnectStatus { channel, to } => {
+                self.dialed(channel).map_or(reset, |(fd, _)| (connect_again(fd, to), 0))
             }
-            Call::Send { channel, to, bytes } => {
-                self.dialed(channel).map_or(reset, |(fd, _)| (send(fd, to, bytes), 0))
+            Hypercall::Send { channel, bytes } => {
+                self.dialed(channel).map_or(reset, |(fd, _)| (send(fd, None, bytes), 0))
             }
-            Call::Recv { channel, most, peek } => match self.dialed(channel) {
-                Some((fd, Kind::Listener)) => self.accept(fd, most as u32, out),
-                Some((fd, kind)) => recv(fd, kind == Kind::Datagram, most, peek, out),
+            Hypercall::SendTo { channel, to, bytes } => {
+                self.dialed(channel).map_or(reset, |(fd, _)| (send(fd, Some(to), bytes), 0))
+            }
+            Hypercall::Accept { listener, into } => match self.dialed(listener) {
+                Some((fd, Kind::Listener)) => self.accept(fd, into.number(), out),
+                Some(_) => (-libc::EINVAL as i64, 0),
                 None => reset,
             },
-            Call::Hangup { channel, how } => self.dialed(channel).map_or(reset, |(fd, _)| {
-                (check(unsafe { libc::shutdown(fd, how as i32) } as _), 0)
-            }),
+            Hypercall::Recv { channel, most, peek } => match self.dialed(channel) {
+                Some((fd, kind)) => {
+                    let flags = if peek { libc::MSG_PEEK } else { 0 };
+                    recv(fd, kind == Kind::Datagram, most, flags, out)
+                }
+                None => reset,
+            },
+            Hypercall::Shutdown { channel, how } => {
+                self.dialed(channel).map_or(reset, |(fd, _)| {
+                    (check(unsafe { libc::shutdown(fd, how as i32) } as _), 0)
+                })
+            }
             _ => unreachable!("a call `Vm::run` responds to itself"),
-        };
-        let outside = wait || recv_ && result >= 0;
-        write_response(response, result, if outside { host_time() } else { 0 });
-        RESPONSE_HEAD + extra
+        }
     }
 
     /// `channel`'s socket and what it is, if dialed.
-    fn dialed(&self, channel: u32) -> Option<(i32, Kind)> {
-        self.channels.get(&channel).map(|dialed| (dialed.socket.as_raw_fd(), dialed.kind))
+    fn dialed(&self, channel: Channel) -> Option<(i32, Kind)> {
+        let dialed = self.channels.get(&channel.number());
+        dialed.map(|dialed| (dialed.socket.as_raw_fd(), dialed.kind))
     }
 
     /// Wait until one of the channels listed has an event it awaits, or the
@@ -368,11 +381,12 @@ fn check(ret: isize) -> i64 {
     if ret < 0 { -io::Error::last_os_error().raw_os_error().unwrap() as i64 } else { ret as i64 }
 }
 
-/// Connect `fd` to the sockaddr `at` (where `outside` says), or ask again
-/// how its connect goes: Linux's answer, as the program's own repeated
-/// connect would get it.
-fn connect(fd: i32, at: &[u8]) -> i64 {
+/// Connect `fd` to `at` (where `outside` says), or ask again how its
+/// connect goes: Linux's answer, as the program's own repeated connect
+/// would get it.
+fn connect(fd: i32, at: SocketAddr) -> i64 {
     let Some(at) = outside(at) else { return -libc::EPERM as i64 };
+    let at = sockaddr(at);
     check(unsafe { libc::connect(fd, at.as_ptr().cast(), at.len() as libc::socklen_t) } as _)
 }
 
@@ -385,7 +399,7 @@ const TCP_CLOSE: u8 = 7;
 /// done, its bytes and the reset left for the reads, as a program asking
 /// when it was done would have found it; a connect() again disconnects a
 /// reset socket, dropping what came.
-fn connect_again(fd: i32, at: &[u8]) -> i64 {
+fn connect_again(fd: i32, at: SocketAddr) -> i64 {
     let mut info: libc::tcp_info = unsafe { std::mem::zeroed() };
     let mut len = size_of::<libc::tcp_info>() as libc::socklen_t;
     let (level, name, out) = (libc::IPPROTO_TCP, libc::TCP_INFO, (&raw mut info).cast());
@@ -394,10 +408,14 @@ fn connect_again(fd: i32, at: &[u8]) -> i64 {
     if reset { 0 } else { connect(fd, at) }
 }
 
-/// Bytes to a stream's peer, or a datagram to the sockaddr before them
-/// (where `outside` says; a stream's none): what the socket takes now.
-fn send(fd: i32, to: &[u8], bytes: &[u8]) -> i64 {
-    let Some(to) = outside(to) else { return -libc::EPERM as i64 };
+/// Bytes to a stream's peer, or a datagram to `to` (where `outside` says;
+/// a stream's none): what the socket takes now.
+fn send(fd: i32, to: Option<SocketAddr>, bytes: &[u8]) -> i64 {
+    let to = match to.map(outside) {
+        None => Vec::new(),
+        Some(None) => return -libc::EPERM as i64,
+        Some(Some(to)) => sockaddr(to),
+    };
     let to_len = to.len();
     let (bytes, len, flags) = (bytes.as_ptr().cast(), bytes.len(), libc::MSG_NOSIGNAL);
     check(unsafe {

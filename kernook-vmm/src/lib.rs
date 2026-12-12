@@ -1,117 +1,39 @@
 //! Minimal KVM VMM (x86-64). Maps guest RAM and a disk (the file system
 //! image, mapped private) into the guest, copies the kernel it is given
-//! and the command into guest RAM, and starts the kernel, which does everything else. The memory map and
-//! the hypercall's calls are defined in `kernook-abi`; arch.rs
-//! sets up the vCPU.
+//! and the command into guest RAM, and starts the kernel, which does
+//! everything else. The memory map and the calls are `kernook-abi`'s.
 //!
 //! Sections, in order:
-//! - Policy: a guest's request checked, and nothing else.
+//! - Policy: what the guest may do, checked, and nothing else.
 //! - The host and the run loop: `Host`, `Vm`, and each call answered.
 //! - Lifecycle: save, snapshot, resume.
 //! - Memory: guest RAM and the image, mapped.
+//! - x86 and KVM: the CPUID, a new vCPU in 64-bit mode, the MSR filter.
 //! - Debug hooks, the host's alone.
 
 use kernook_abi::*;
 use kvm_bindings::*;
-use kvm_ioctls::{Kvm, VcpuExit, VcpuFd, VmFd};
+use kvm_ioctls::{Kvm, MsrFilterDefaultAction, MsrFilterRange, MsrFilterRangeFlags};
+use kvm_ioctls::{VcpuExit, VcpuFd, VmFd};
 use std::error::Error;
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::os::fd::{AsRawFd, RawFd};
 use std::{ptr, slice};
 
-mod arch;
-
-pub use arch::Cpu;
 pub use kvm_bindings::kvm_regs;
 
 // ## Policy
 //
-// This section validates the guest's bytes and never acts on them: a
-// request becomes a `Call` (`request_len`, `parse`), RELEASE's pages
-// runs within RAM (`runs`), and a sockaddr where it goes on the host
-// (`outside`), before anything uses them. A security review
-// reads this section; the fuzzer's `parse` target drives its `parse`.
-
-/// A guest's request, parsed, its fields in range: each a thing the VMM
-/// does. The calls a `Host` responds to (`Host::respond`) are those but output,
-/// RELEASE, and EXIT. `Stdin` is a RECV of stdin, at most its most; a
-/// `Dial` a connect, or a datagram socket (of `protocol`: UDP's 0, or a
-/// ping socket's ICMP), to the sockaddr `at` of `family`; a `DialAgain`
-/// a dialed stream's connect asked again (`at`
-/// only to connect(2), on a socket `Dial` made, an internet one, which the
-/// host checks); a `Listen` a TCP listener at the sockaddr_in `at`, on
-/// the host's 127.0.0.1, whose RECVs accept; a `Send` `bytes`, a datagram's to the
-/// sockaddr `to` (a stream's empty); a `Recv` at most `most` (a
-/// listener's: the channel its accepted connection takes), `peek`
-/// MSG_PEEK or 0; a `Wait` the channels `listed`, each a channel and its events (u32s),
-/// and the frames `freed` since the last give-back (the host's policy's); a
-/// `Hangup` Linux's SHUT_* or HANGUP_CLOSE.
-pub enum Call<'a> {
-    Output { channel: u32, bytes: &'a [u8] },
-    Release(&'a [u8]),
-    Exit(Exit),
-    Stdin(usize),
-    Dial { channel: u32, datagram: bool, protocol: i32, family: i32, at: &'a [u8] },
-    DialAgain { channel: u32, at: &'a [u8] },
-    Listen { channel: u32, at: &'a [u8] },
-    Send { channel: u32, to: &'a [u8], bytes: &'a [u8] },
-    Recv { channel: u32, most: usize, peek: i32 },
-    Wait { timeout: u64, freed: u32, listed: &'a [[u8; 8]] },
-    Hangup { channel: u32, how: u32 },
-}
-
-/// `request` as a `Call`. The kernel is ours, but a program may have taken
-/// it over: a request the kernel never makes (an op it doesn't know, a
-/// SEND's sockaddr past its data, a RECV past the response, a WAIT with no
-/// timeout, or no pairs or one cut short, a DIAL of no internet family: the VMM makes only internet
-/// sockets, and the kernel checks a program's address first; a listen
-/// beyond 127.0.0.1) ends the
-/// VM, with an error, before any of it is used; fuzz/ holds it to that.
-pub fn parse(request: &[u8]) -> Result<Call<'_>, String> {
-    let Request { op, channel, arg, flags } = read_head(request);
-    let data = &request[REQUEST_HEAD..];
-    let most = arg as usize;
-    let family = data.first_chunk().map(|f| u16::from_le_bytes(*f) as i32);
-    let internet = family.filter(|&f| f == libc::AF_INET || f == libc::AF_INET6);
-    let ping = flags == DIAL_PING;
-    let datagram = flags == DIAL_DATAGRAM || ping;
-    // A listen is on the host's loopback only: nothing beyond it reaches in.
-    let loopback = family == Some(libc::AF_INET) && data.get(4..8) == Some(&[127, 0, 0, 1]);
-    let call = match (op, channel) {
-        (SEND, STDOUT | STDERR | LOG) => Some(Call::Output { channel, bytes: data }),
-        (RELEASE, _) => Some(Call::Release(data)),
-        (EXIT, _) if flags == EXIT_PANIC => Some(Call::Exit(Exit::KernelPanic)),
-        (EXIT, _) => Some(Call::Exit(Exit::Code(flags as u8))),
-        (RECV, STDIN) if most <= MAX_RECV => Some(Call::Stdin(most)),
-        (DIAL, _) if flags == DIAL_AGAIN => Some(Call::DialAgain { channel, at: data }),
-        (DIAL, _) if flags == DIAL_LISTEN => loopback.then_some(Call::Listen { channel, at: data }),
-        (DIAL, _) => internet.map(|family| {
-            // A ping socket is its family's ICMP; another the type's own
-            // (TCP, UDP), the host's 0: nothing raw.
-            let icmp =
-                if family == libc::AF_INET { libc::IPPROTO_ICMP } else { libc::IPPROTO_ICMPV6 };
-            let protocol = if ping { icmp } else { 0 };
-            Call::Dial { channel, datagram, protocol, family, at: data }
-        }),
-        (SEND, _) => {
-            data.split_at_checked(most).map(|(to, bytes)| Call::Send { channel, to, bytes })
-        }
-        (RECV, _) if most <= MAX_RECV => {
-            Some(Call::Recv { channel, most, peek: flags as i32 & libc::MSG_PEEK })
-        }
-        (WAIT, _) => data.split_first_chunk().and_then(|(timeout, listed)| {
-            let (listed @ [_, ..], []) = listed.as_chunks() else { return None };
-            Some(Call::Wait { timeout: u64::from_le_bytes(*timeout), freed: arg, listed })
-        }),
-        (HANGUP, _) => Some(Call::Hangup { channel, how: flags }),
-        _ => None,
-    };
-    let (len, never) = (data.len(), "a request the kernel never makes");
-    call.ok_or_else(|| {
-        format!("{never}: op {op}, channel {channel}, arg {arg}, flags {flags}, {len} bytes")
-    })
-}
+// What the guest may ask is a `Hypercall`, which only abi's
+// `Hypercall::decode` makes; this section checks what needs the VM's
+// facts, and never acts: the port write's length (`request_len`), each
+// response against its call before the guest sees it (`check`), RELEASE's
+// pages within RAM (`runs`), where a guest's address goes on the host
+// (`outside`: the host's own addresses only at the gateway), and the MSRs
+// the guest may touch (`GUEST_MSRS`, `msr_filter`'s). A security review
+// reads abi's `decode` and this section; the fuzzer's `decode` and `vmm`
+// targets drive them.
 
 /// The host's address on the guest's network (Docker's gateway): the one
 /// address of the host's the guest reaches, at its loopback.
@@ -120,31 +42,20 @@ pub const GATEWAY: Ipv4Addr = Ipv4Addr::new(172, 17, 0, 1);
 /// AWS's IPv6 instance metadata, unique-local where IPv4's is link-local.
 const AWS_METADATA_V6: Ipv6Addr = Ipv6Addr::new(0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x254);
 
-/// Where the guest's sockaddr `at` (a DIAL's, a DIAL again's, a
-/// datagram's SEND's) goes on the host: the gateway, IPv4 or v4-mapped, is
-/// the host's 127.0.0.1; the host's other own addresses are refused,
-/// None (EPERM, as a cgroup connect hook answers): loopback, any address,
+/// Where the guest's address `at` (a CONNECT's, a CONNECT_STATUS's, a
+/// SEND_TO's) goes on the host: the gateway, IPv4 or v4-mapped, is the
+/// host's 127.0.0.1; the host's other own addresses are refused, None
+/// (EPERM, as a cgroup connect hook answers): loopback, any address,
 /// link-local (cloud metadata at 169.254.169.254; AWS's IPv6 one at
-/// fd00:ec2::254 too), and the rest of
-/// 172.17/16 (other containers'). Any other address, family, or a
-/// sockaddr too short for one goes as it is, for the host's call to answer.
-pub fn outside(at: &[u8]) -> Option<Vec<u8>> {
-    let family = at.first_chunk().map(|f| u16::from_le_bytes(*f) as i32);
-    // The address: a sockaddr_in's at 4, a sockaddr_in6's at 8. An IPv4
-    // UDP socket's sendto reads AF_UNSPEC's as AF_INET's.
-    let v4 = at.get(4..8).and_then(|ip| <[u8; 4]>::try_from(ip).ok());
-    let v6 = at.get(8..24).and_then(|ip| <[u8; 16]>::try_from(ip).ok());
-    let ip = match (family, v4, v6) {
-        (Some(libc::AF_INET | libc::AF_UNSPEC), Some(v4), _) => IpAddr::from(v4),
-        (Some(libc::AF_INET6), _, Some(v6)) => IpAddr::from(v6),
-        _ => return Some(at.to_vec()),
-    };
-    let mut at = at.to_vec();
-    match ip.to_canonical() {
+/// fd00:ec2::254 too), and the rest of 172.17/16 (other containers').
+/// Any other goes as it is.
+pub fn outside(mut at: SocketAddr) -> Option<SocketAddr> {
+    match at.ip().to_canonical() {
         IpAddr::V4(GATEWAY) => {
-            // An IPv4 address's 4 bytes, or a v4-mapped one's last 4.
-            let start = if ip.is_ipv4() { 4 } else { 20 };
-            at[start..start + 4].copy_from_slice(&Ipv4Addr::LOCALHOST.octets());
+            let loopback = Ipv4Addr::LOCALHOST;
+            let host =
+                if at.is_ipv4() { loopback.into() } else { loopback.to_ipv6_mapped().into() };
+            at.set_ip(host);
         }
         IpAddr::V4(v4) if v4.is_link_local() || v4.octets()[..2] == [172, 17] => return None,
         IpAddr::V6(v6) if v6.is_unicast_link_local() || v6 == AWS_METADATA_V6 => return None,
@@ -155,19 +66,42 @@ pub fn outside(at: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// The request's length, from the hypercall's port write `port`: as the
-/// kernel writes it, 4 bytes, a head and at most the buffer. Any other
-/// write (a taken-over kernel's) ends the VM, with an error.
+/// kernel writes it, 4 bytes, a head and at most the request area. Any
+/// other write (a taken-over kernel's) is refused.
 fn request_len(port: &[u8]) -> Result<usize, String> {
-    let len = port.try_into().map(|bytes| u32::from_le_bytes(bytes) as usize);
-    let len = len.ok().filter(|len| (REQUEST_HEAD..=HYPERCALL_BUF_SIZE).contains(len));
+    let written = port.try_into().map(|bytes| u32::from_le_bytes(bytes) as usize);
+    let len = written.ok().filter(|len| (REQUEST_HEAD..=REQUEST_HEAD + MAX_SEND).contains(len));
     len.ok_or_else(|| format!("a hypercall write the kernel never makes: {port:?}"))
+}
+
+/// Whether `response` (its head, and `len` bytes of data) answers `call`
+/// as the guest may be handed it, a live host's or a journal's: a read's
+/// count at most what it asked, an accept's channel the one it named, a
+/// WAIT's data a word for each pair, and the host's time only where input
+/// comes (`Response::to`'s rule, which a journal's bytes must keep too).
+/// The host and its journals are trusted: one that doesn't fit is our
+/// side's error (a corrupted journal, a bug), which ends the run loudly
+/// before the guest sees it.
+pub fn check(call: &Hypercall, response: &Response, len: usize) -> Result<(), String> {
+    let result = response.result;
+    let fits = match *call {
+        Hypercall::ReadStdin { most } | Hypercall::Recv { most, .. } => result <= most as i64,
+        Hypercall::Accept { into, .. } => result < 0 || result == into.number() as i64,
+        Hypercall::Wait { interests, .. } => result >= 0 && len == 4 * interests.len(),
+        _ => true,
+    };
+    let timed = response.time == 0 || call.brings_input();
+    if fits && timed {
+        return Ok(());
+    }
+    Err(format!("a response to {call:?} the guest can't be handed: {response:?}"))
 }
 
 /// The guest's 2 MiB `pages` (from the guest: only aligned ones in its RAM
 /// count, each on its own; it frees none of the image's, never written) in
 /// runs of adjacent ones.
-pub fn runs(pages: &[u8], ram: u64) -> Vec<std::ops::Range<u64>> {
-    let mut pages: Vec<u64> = pages.as_chunks::<8>().0.iter().map(|f| read_head(f)).collect();
+pub fn runs(pages: &[[u8; 8]], ram: u64) -> Vec<std::ops::Range<u64>> {
+    let mut pages: Vec<u64> = pages.iter().map(|page| u64::from_le_bytes(*page)).collect();
     // Each page on its own, before runs: a run's end, summed, could wrap
     // past 2^64 and pass the bound.
     pages.retain(|&page| page % HUGE_PAGE_SIZE == 0 && page < ram && ram - page >= HUGE_PAGE_SIZE);
@@ -182,17 +116,16 @@ pub fn runs(pages: &[u8], ram: u64) -> Vec<std::ops::Range<u64>> {
 /// after boot. (A journal records a run by wrapping one, and a replay
 /// responds in its place.)
 pub trait Host {
-    /// What the guest sends out on `channel`: the program's output
-    /// (STDOUT, fd 1), its errors (STDERR, fd 2), or kernel messages (LOG).
-    fn output(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()>;
+    /// What the guest sends out: the program's output (STDOUT, fd 1), its
+    /// errors (STDERR, fd 2), or kernel messages (LOG).
+    fn output(&mut self, stream: Stream, bytes: &[u8]) -> io::Result<()>;
     /// A call whose response comes from outside the VM (all but output,
-    /// RELEASE, and EXIT), as `parse` made it: a live host's (the host
-    /// crate's `respond`), or a replay's from its journal. The response goes
-    /// in `response`, which holds the request as it came, so the response's
-    /// head keeps the request's op and channel where they are (and a
-    /// host reads them there); returns its length, and whether the VM
-    /// stops after it.
-    fn respond(&mut self, call: Call, response: &mut [u8]) -> io::Result<(usize, Then)>;
+    /// RELEASE, and the end): a live host's (the host crate's `respond`),
+    /// or a replay's from its journal. The response's data goes in
+    /// `data`; returns its head (`Response::to`'s), the data's length, and
+    /// whether the VM stops after it. The VMM checks it (`check`) and
+    /// writes it.
+    fn respond(&mut self, call: Hypercall, data: &mut [u8]) -> io::Result<(Response, usize, Then)>;
 }
 
 /// Whether the VM goes on or stops after a `Host`'s response (for a branch
@@ -211,7 +144,7 @@ pub enum Then {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Ran {
     Exited(Exit),
-    Paused,
+    Stopped,
     /// The guest is about to run the instruction at this address, one of
     /// `Vm::probe`'s; `run` goes on from there.
     Probe(u64),
@@ -226,6 +159,11 @@ pub enum Exit {
     /// The program exited with this code.
     Code(u8),
     KernelPanic,
+    /// The guest broke the contract (a request the kernel never makes, an
+    /// exit no guest of ours makes: a write to the image, an MSR not its
+    /// own, a triple fault): why. (A response that doesn't fit its call is
+    /// the host's error, not this.)
+    Refused(String),
 }
 
 /// A VM: its memory (RAM, then the image) and one vCPU. With no devices
@@ -250,11 +188,12 @@ impl Vm {
         let ram = read_head::<Boot>(boot).ram;
         let mut memory = Mmap::memory(ram as usize, image)?;
         let mem = memory.as_mut_slice();
-        mem[KERNEL_ADDR as usize..][..kernel.len()].copy_from_slice(kernel);
-        mem[BOOT_ADDR as usize..][..boot.len()].copy_from_slice(boot);
+        mem[KERNEL_SLOT.0 as usize..][..kernel.len()].copy_from_slice(kernel);
+        mem[HYPERCALL_AREA.0 as usize..][..boot.len()].copy_from_slice(boot);
+        assert!(ram.is_multiple_of(HUGE_PAGE_SIZE), "the image starts on a 2 MiB page");
 
         let vm = kvm_vm(&memory, ram)?;
-        let vcpu = arch::create_vcpu(&vm, memory.as_mut_slice())?;
+        let vcpu = create_vcpu(&vm, memory.as_mut_slice())?;
         Ok(Vm { vcpu, kvm: vm, memory, ram })
     }
 
@@ -296,42 +235,54 @@ impl Vm {
                     events.exception.has_error_code = 0;
                     self.vcpu.set_vcpu_events(&events)?;
                 }
-                exit => return Err(format!("unexpected VM exit: {exit:?}").into()),
+                exit => {
+                    let why = format!("an exit no guest of ours makes: {exit:?}");
+                    return Ok(Ran::Exited(Exit::Refused(why)));
+                }
             }
         }
     }
 }
 
 /// The guest's hypercall, `port` its port write (the request's length),
-/// on its `memory` (`ram` of it RAM): responded to (None), or the VM's end. A
-/// function of the memory alone, so fuzz/ drives one with no KVM.
+/// on its `memory` (`ram` of it RAM): responded to (None), or the VM's end
+/// (a request or response refused among them). A function of the memory
+/// alone, so fuzz/ drives one with no KVM.
 pub fn hypercall(
     memory: &mut Mmap,
     ram: u64,
     host: &mut dyn Host,
     port: &[u8],
 ) -> Result<Option<Ran>, Box<dyn Error>> {
-    let len = request_len(port)?;
-    let buf = &mut memory.as_mut_slice()[HYPERCALL_BUF_ADDR as usize..][..HYPERCALL_BUF_SIZE];
-    let request = &buf[..len];
+    let refused = |why| Ok(Some(Ran::Exited(Exit::Refused(why))));
+    // Guest RAM, which no reference of ours holds while it is used here.
+    let shared = unsafe { &mut *memory.ptr.add(HYPERCALL_AREA.0 as usize).cast::<Shared>() };
+    let request = request_len(port).map(|len| &shared.request[..len]);
+    let call = match request.and_then(Hypercall::decode) {
+        Ok(call) => call,
+        Err(why) => return refused(why),
+    };
     // Output, and pages given back: all taken, nothing from outside.
-    let taken = match parse(request)? {
-        Call::Output { channel, bytes } => host.output(channel, bytes).map(|_| bytes.len())?,
-        Call::Release(pages) => {
-            let pages = pages.to_vec(); // they are in guest RAM
-            release(&pages, memory, ram);
-            pages.len()
+    let (response, then) = match call {
+        Hypercall::WriteOutput { stream, bytes } => {
+            host.output(stream, bytes)?;
+            (Response::to(&call, bytes.len() as i64, 0), Then::Run)
         }
-        Call::Exit(exit) => return Ok(Some(Ran::Exited(exit))),
+        Hypercall::Release { pages } => {
+            release(pages, memory, ram);
+            (Response::to(&call, size_of_val(pages) as i64, 0), Then::Run)
+        }
+        Hypercall::Exit { code } => return Ok(Some(Ran::Exited(Exit::Code(code)))),
+        Hypercall::Panic => return Ok(Some(Ran::Exited(Exit::KernelPanic))),
         _ => {
-            let request = request.to_vec();
-            let (_, then) = host.respond(parse(&request)?, buf)?;
-            return Ok((then == Then::Stop).then_some(Ran::Paused));
+            let (response, len, then) =
+                host.respond(call, &mut shared.response[RESPONSE_HEAD..])?;
+            check(&call, &response, len)?; // the host's fault, not the guest's
+            (response, then)
         }
     };
-    let buf = &mut memory.as_mut_slice()[HYPERCALL_BUF_ADDR as usize..];
-    write_response(buf, taken as i64, 0);
-    Ok(None)
+    write_head(&mut shared.response, response);
+    Ok((then == Then::Stop).then_some(Ran::Stopped))
 }
 
 /// Give the host back the guest's free 2 MiB pages, lazily: the host takes
@@ -339,7 +290,7 @@ pub fn hypercall(
 /// costs no fault-in. So the guest zeroes a frame it reuses. Whole pages
 /// only: giving back part of one splits it into 4 KiB pages, which the next
 /// use pays for in EPT faults.
-fn release(pages: &[u8], memory: &Mmap, ram: u64) {
+fn release(pages: &[[u8; 8]], memory: &Mmap, ram: u64) {
     for run in runs(pages, ram) {
         let addr = unsafe { memory.ptr.add(run.start as usize) };
         unsafe { libc::madvise(addr.cast(), (run.end - run.start) as usize, libc::MADV_FREE) };
@@ -363,7 +314,7 @@ impl Vm {
     /// The state of this stopped VM's vCPU, read here, where its KVM VM
     /// was made.
     pub fn save(&mut self) -> Result<Cpu, Box<dyn Error>> {
-        arch::save(&mut self.vcpu)
+        save(&mut self.vcpu)
     }
 
     /// This VM in `state` (`save`'s), its KVM VM let go: in a forked
@@ -380,9 +331,62 @@ impl State {
     /// A VM again, in a KVM VM of its own.
     pub fn resume(self) -> Result<Vm, Box<dyn Error>> {
         let vm = kvm_vm(&self.memory, self.ram)?;
-        let vcpu = arch::restore(&vm, &self.cpu)?;
+        let vcpu = restore(&vm, &self.cpu)?;
         Ok(Vm { vcpu, kvm: vm, memory: self.memory, ram: self.ram })
     }
+}
+
+/// A vCPU's state: all a copy needs, as the guest has no devices. regs:
+/// the general registers, rip, and rflags; sregs: segments, control
+/// registers, and EFER (above); xsave: the x87, SSE, and AVX registers;
+/// xcrs: XCR0, which of those sets are on; msrs: the model-specific
+/// registers the kernel set for `syscall` (where it enters, and which
+/// rflags bits it clears: the kernel's arch.rs), which neither of the others holds.
+/// Plain bytes, with no padding (KVM's structs spell theirs out, and each
+/// is a multiple of 8 bytes long), so a checkpoint holds it as they are
+/// (the host's checkpoint.rs).
+#[repr(C)]
+pub struct Cpu {
+    regs: kvm_regs,
+    sregs: kvm_sregs,
+    xsave: kvm_xsave,
+    xcrs: kvm_xcrs,
+    msrs: [kvm_msr_entry; KERNEL_MSRS.len()],
+}
+
+/// The state of `vcpu`, stopped at an exit. A port write's instruction
+/// completes only at the next KVM_RUN (KVM leaves rip on the `out` until
+/// the VMM has responded), so run it once with `immediate_exit`, which
+/// finishes it and returns before running anything more; else a copy
+/// would execute the `out` again.
+fn save(vcpu: &mut VcpuFd) -> Result<Cpu, Box<dyn Error>> {
+    vcpu.set_kvm_immediate_exit(1);
+    let ran = vcpu.run().map(|_| ()).map_err(|e| e.errno());
+    vcpu.set_kvm_immediate_exit(0);
+    assert_eq!(ran, Err(libc::EINTR), "the vCPU didn't stop");
+    let entries = KERNEL_MSRS.map(|index| kvm_msr_entry { index, ..Default::default() });
+    let mut msrs = Msrs::from_entries(&entries)?;
+    vcpu.get_msrs(&mut msrs)?;
+    Ok(Cpu {
+        regs: vcpu.get_regs()?,
+        sregs: vcpu.get_sregs()?,
+        xsave: vcpu.get_xsave()?,
+        xcrs: vcpu.get_xcrs()?,
+        msrs: msrs.as_slice().try_into().unwrap(),
+    })
+}
+
+/// A new vCPU in `vm`, in `state`.
+fn restore(vm: &VmFd, state: &Cpu) -> Result<VcpuFd, Box<dyn Error>> {
+    let vcpu = new_vcpu(vm)?;
+    vcpu.set_sregs(&state.sregs)?;
+    vcpu.set_xcrs(&state.xcrs)?;
+    // Safe: no state component is enabled dynamically (XCR0 is x87, SSE,
+    // and AVX; AMX would be), so the classic 4 KiB area holds it all.
+    unsafe { vcpu.set_xsave(&state.xsave)? };
+    vcpu.set_msrs(&Msrs::from_entries(&state.msrs)?)?;
+    vcpu.set_regs(&state.regs)?;
+    Ok(vcpu)
 }
 
 // ## Memory
@@ -501,7 +505,205 @@ fn kvm_vm(memory: &Mmap, ram: u64) -> Result<VmFd, Box<dyn Error>> {
         };
         unsafe { vm.set_user_memory_region(region) }?;
     }
+    msr_filter(&vm)?;
     Ok(vm)
+}
+
+// ## x86 and KVM
+//
+// The VMM sets the registers directly, so the vCPU starts in long mode at
+// the kernel's first instruction, with no boot loader. Long mode needs
+// paging, so the VMM writes minimal page tables into guest RAM first (the
+// higher-half layout in kernook-abi). The rest of the CPU's setup, its
+// GDT, IDT, and TSS, is the kernel's (its `arch.rs`).
+
+/// The guest's CPU: a fixed CPUID, the same on every host, so that a run
+/// (and its journal's replay) takes the same code paths on any of them:
+/// glibc, OpenSSL, numpy, and OpenBLAS choose by CPUID. A Haswell's user
+/// features, all of which Intel's Core since Haswell and AMD's since Zen 3
+/// have: x86-64-v3 (AVX2, FMA, BMI2), AES, PCLMULQDQ, ERMS, XSAVEOPT. Hosts
+/// are assumed that recent, unchecked: on an older one a program would
+/// fault on an instruction it was told exists. Not AVX-512 or ADX, which
+/// hosts vary in having (Haswell lacks them); not RDRAND and RDSEED (KVM
+/// then makes them invalid instructions), the hypervisor bit, or KVM's
+/// paravirtual leaves (kvmclock reads host time): inputs the journal
+/// couldn't record.
+const PINNED: &[kvm_cpuid_entry2] = &[
+    // Leaf 0: the highest basic leaf there is, and the vendor string in
+    // ebx, edx, ecx: "Genu" "ineI" "ntel", as little-endian ASCII. Past
+    // the highest, KVM answers as Intel's CPUs do, with the highest's
+    // bytes, so it is 0x16, absent from the table, which makes every leaf
+    // past ours zero: 0x15 and 0x16 (the TSC's frequency, which programs
+    // then calibrate; with 0xd they said 832/7 on an 832 Hz crystal), the
+    // hypervisor leaves, and those past 0x8000_0008.
+    leaf(0, 0, [0x16, 0x756e_6547, 0x6c65_746e, 0x4965_6e69]),
+    // Leaf 1: eax is the CPU's version, ebx bits 8-15 clflush's line in
+    // 8-byte units (8: 64 bytes), ecx and edx the classic feature bits.
+    // Family 6, model 0x3f, stepping 2. ecx: SSE3,
+    // PCLMULQDQ, SSSE3, FMA, CMPXCHG16B, SSE4.1, SSE4.2, MOVBE, POPCNT, AES,
+    // XSAVE, AVX, F16C (KVM adds OSXSAVE once the kernel sets it). edx: FPU,
+    // DE, PSE, TSC, MSR, PAE, CX8, SEP, PGE, CMOV, PAT, PSE36, CLFSH, MMX,
+    // FXSR, SSE, SSE2.
+    leaf(1, 0, [0x0003_06f2, 0x0800, 0x36d8_3203, 0x078b_a97d]),
+    // Leaf 2, the old cache descriptors (the 01: one call gives all): L1
+    // data 0x2c, L1 instruction 0x30, and L2 0x21, the same caches as leaf
+    // 4's, then 0xff, "read leaf 4 for the rest" (L3, which no descriptor
+    // has). glibc asks for each cache's size, ways, and line apart, and
+    // finds L1's and L2's here: 16 fewer CPUID exits an exec than 0xff
+    // alone, which walks leaf 4 for every one.
+    leaf(2, 0, [0x2130_2c01, 0xff, 0, 0]),
+    // Leaf 4, one subleaf per cache: eax its type and level, ebx (ways - 1)
+    // << 22 | (line size - 1), ecx sets - 1; size = ways x sets x line.
+    // Unshared (eax's sharing bits 0): one core sees all of each. L1 data
+    // and instruction 32 KiB, 8 ways; L2 256 KiB, 8 ways; L3 25 MiB, 20
+    // ways; 64-byte lines. glibc sizes memcpy's thresholds by them, so they
+    // must be fixed too.
+    leaf(4, 0, [0x121, 0x01c0_003f, 0x3f, 0]),
+    leaf(4, 1, [0x122, 0x01c0_003f, 0x3f, 0]),
+    leaf(4, 2, [0x143, 0x01c0_003f, 0x1ff, 0]),
+    leaf(4, 3, [0x163, 0x04c0_003f, 0x4fff, 0]),
+    // Leaf 7: the newer feature bits. ebx: BMI1, AVX2, BMI2, ERMS (fast
+    // `rep movsb`, which glibc's memcpy then uses).
+    leaf(7, 0, [0, 0x328, 0, 0]),
+    // Leaf 0xd, xsave: which register sets the `xsave` instruction can save
+    // (the kernel's XCR0: x87, SSE, AVX) and the area's size (KVM sets ebx
+    // from the XCR0 the kernel sets); subleaf 1 its variants; subleaf 2
+    // where AVX's upper halves go in the area (256 bytes at offset 576).
+    leaf(XSAVE, 0, [XCR0 as u32, XSAVE_SIZE as u32, XSAVE_SIZE as u32, 0]),
+    leaf(XSAVE, 1, [XSAVEOPT, 0, 0, 0]),
+    leaf(XSAVE, 2, [0x100, 0x240, 0, 0]),
+    // Leaves from 0x8000_0000 are the extended ones; the first gives the
+    // highest of them.
+    leaf(EXT, 0, [EXT_ADDRESS_SIZES, 0, 0, 0]),
+    // ecx: LAHF in 64-bit mode, LZCNT. edx: syscall, NX (no-execute pages),
+    // 1 GiB pages (the boot page tables'), rdtscp, long mode.
+    leaf(EXT_FEATURES, 0, [0, 0, 0x21, 0x2c10_0800]),
+    // L2 again, in the extended leaf: OpenBLAS reads it there, and warns
+    // without.
+    leaf(EXT + 6, 0, [0, 0, 0x0100_6040, 0]),
+    // 48 bits virtual; physical, enough for RAM and the image (512 GiB), and
+    // as many as the x86-64-v3 CPU with the fewest has (Intel's client CPUs).
+    leaf(EXT_ADDRESS_SIZES, 0, [48 << 8 | PHYSICAL_BITS, 0, 0, 0]),
+];
+const XSAVE: u32 = 0xd;
+/// xsaveopt, in leaf 0xd's subleaf 1.
+const XSAVEOPT: u32 = 1 << 0;
+const EXT: u32 = 0x8000_0000;
+const EXT_FEATURES: u32 = EXT + 1;
+const EXT_ADDRESS_SIZES: u32 = EXT + 8;
+const PHYSICAL_BITS: u32 = 39;
+const _: () = assert!(MEMORY_MAX <= 1 << PHYSICAL_BITS);
+
+/// One answer: leaf `function`, subleaf `index`. KVM ignores the subleaf
+/// unless told the leaf has them (`SIGNIFCANT_INDEX`, KVM's spelling).
+const fn leaf(function: u32, index: u32, [eax, ebx, ecx, edx]: [u32; 4]) -> kvm_cpuid_entry2 {
+    let flags = match function {
+        4 | 7 | XSAVE => KVM_CPUID_FLAG_SIGNIFCANT_INDEX,
+        _ => 0,
+    };
+    kvm_cpuid_entry2 { function, index, flags, eax, ebx, ecx, edx, padding: [0; 3] }
+}
+
+/// One vCPU, in 64-bit mode at the kernel's start.
+fn create_vcpu(vm: &VmFd, ram: &mut [u8]) -> Result<VcpuFd, Box<dyn Error>> {
+    // A PML4 and two PDPTs of 1 GiB pages, a page each, no lower
+    // levels: the direct map of the first 512 GiB (RAM and the image, so the
+    // kernel reaches any physical address at DIRECT_MAP plus it) and the
+    // kernel's 1 GiB at KERNEL_VIRT (where it is linked). The kernel builds
+    // the program's half itself.
+    const HUGE: u64 = 1 << 7; // "PS": page table entry bits beside kernook-abi's
+    const ENTRY_SIZE: u64 = 8;
+    const PML4_SHIFT: u32 = 39;
+    const PDPT_SHIFT: u32 = 30;
+    let [direct, kernel] = [1, 2].map(|i| BOOT_PAGE_TABLES.0 + i * PAGE_SIZE);
+    let index = |virt: u64, shift: u32| (virt >> shift) % TABLE_ENTRIES as u64 * ENTRY_SIZE;
+    let mut write = |addr: u64, entry: u64| {
+        ram[addr as usize..][..ENTRY_SIZE as usize].copy_from_slice(&entry.to_le_bytes());
+    };
+    write(BOOT_PAGE_TABLES.0 + index(DIRECT_MAP, PML4_SHIFT), direct | PRESENT | WRITABLE);
+    for i in 0..TABLE_ENTRIES as u64 {
+        write(direct + i * ENTRY_SIZE, i << PDPT_SHIFT | PRESENT | WRITABLE | HUGE | GLOBAL);
+    }
+    write(BOOT_PAGE_TABLES.0 + index(KERNEL_VIRT, PML4_SHIFT), kernel | PRESENT | WRITABLE);
+    write(kernel + index(KERNEL_VIRT, PDPT_SHIFT), PRESENT | WRITABLE | HUGE | GLOBAL);
+
+    let vcpu = new_vcpu(vm)?;
+    let mut sregs = vcpu.get_sregs()?;
+    const CR0_PE: u64 = 1 << 0;
+    const CR0_NE: u64 = 1 << 5;
+    const CR0_WP: u64 = 1 << 16;
+    const CR0_PG: u64 = 1 << 31;
+    const CR4_PAE: u64 = 1 << 5;
+    const CR4_PGE: u64 = 1 << 7;
+    const EFER_LME: u64 = 1 << 8;
+    const EFER_LMA: u64 = 1 << 10;
+    // KVM sets a segment register's hidden descriptor directly, so these
+    // needn't be in a GDT until the kernel loads its own, at the same
+    // selectors (the kernel's arch.rs), which then needn't load any again:
+    // they already hold what its GDT says. A program still starts with null
+    // data segments, as on Linux: its first entry is by `iret` (arch.rs), which
+    // nulls those more privileged than the program (DPL 0, these).
+    let code = kvm_segment {
+        limit: 0xffff_ffff,
+        selector: KERNEL_CS as u16,
+        // Code, readable; "accessed" set in advance, so that the CPU needn't
+        // write the descriptor to set it on first use.
+        type_: 0xb,
+        present: 1,
+        s: 1,
+        l: 1,
+        g: 1,
+        ..Default::default()
+    };
+    // Data, writable, accessed.
+    let data = kvm_segment { selector: KERNEL_DS as u16, type_: 0x3, db: 1, l: 0, ..code };
+    sregs.cs = code;
+    // ss too: long mode still needs a valid data segment there.
+    (sregs.ds, sregs.es, sregs.fs, sregs.gs, sregs.ss) = (data, data, data, data, data);
+    // NE because VMX requires it; WP so that a syscall writing a program's
+    // memory in place faults on a page shared (after fork, or a file's)
+    // and copies it, as the program's own write does (fork.rs tests it).
+    sregs.cr0 = CR0_PE | CR0_NE | CR0_WP | CR0_PG;
+    sregs.cr3 = BOOT_PAGE_TABLES.0;
+    // PGE so that the kernel's GLOBAL mappings stay in the TLB across a
+    // switch between processes.
+    sregs.cr4 = CR4_PAE | CR4_PGE;
+    // The CPU sets LMA itself when paging goes on with LME; the vCPU starts
+    // with paging on, skipping that step, so LMA is set here.
+    sregs.efer = EFER_LME | EFER_LMA;
+    vcpu.set_sregs(&sregs)?;
+
+    // The kernel's _start (its arch.rs), which the build puts first.
+    let rip = KERNEL_VIRT + KERNEL_SLOT.0;
+    vcpu.set_regs(&kvm_regs { rip, rflags: RFLAGS_RESERVED, ..Default::default() })?;
+    Ok(vcpu)
+}
+
+/// The guest's MSRs, `GUEST_MSRS` and no other: its rdmsr or wrmsr of
+/// another exits here (`run`'s Refused) where KVM would have answered it,
+/// so a copy's saved state (`Cpu`) is all the guest could have set.
+fn msr_filter(vm: &VmFd) -> Result<(), Box<dyn Error>> {
+    const BASE: u32 = MSR_EFER; // the lowest; the bases the highest
+    const COUNT: u32 = MSR_GS_BASE - BASE + 1;
+    let mut bitmap = [0u8; COUNT.div_ceil(8) as usize];
+    for msr in GUEST_MSRS {
+        bitmap[(msr - BASE) as usize / 8] |= 1 << ((msr - BASE) % 8);
+    }
+    let flags = MsrFilterRangeFlags::READ | MsrFilterRangeFlags::WRITE;
+    let guest = MsrFilterRange { flags, base: BASE, msr_count: COUNT, bitmap: &bitmap };
+    let exit = kvm_enable_cap {
+        cap: KVM_CAP_X86_USER_SPACE_MSR,
+        args: [KVM_MSR_EXIT_REASON_FILTER as u64, 0, 0, 0],
+        ..Default::default()
+    };
+    vm.enable_cap(&exit)?;
+    Ok(vm.set_msr_filter(MsrFilterDefaultAction::DENY, &[guest])?)
+}
+
+fn new_vcpu(vm: &VmFd) -> Result<VcpuFd, Box<dyn Error>> {
+    let vcpu = vm.create_vcpu(0)?;
+    vcpu.set_cpuid2(&CpuId::from_entries(PINNED)?)?;
+    Ok(vcpu)
 }
 
 // ## Debug hooks, the host's alone (the profiler's): no guest call reaches them
@@ -551,6 +753,28 @@ impl Vm {
 mod tests {
     use super::*;
 
+    /// A response is handed to the guest only if it fits its call: a
+    /// read's count at most what it asked, an accept's channel the one it
+    /// named, a WAIT's data a word a pair, and the host's time only on a
+    /// call that brings input; any other is the host's error (`check`).
+    #[test]
+    fn a_response_must_fit_its_call() {
+        let [listener, into] = [4, 5].map(|n| Channel::new(n).unwrap());
+        let pairs = [[0; 8]; 2];
+        let fits = |call: Hypercall, result, time, len| {
+            check(&call, &Response::to(&call, result, 0), len).is_ok()
+                && check(&call, &Response { time, ..Response::to(&call, result, 0) }, len).is_ok()
+        };
+        let recv = Hypercall::Recv { channel: listener, most: 10, peek: false };
+        assert!(fits(recv, 10, 1, 10) && !fits(recv, 11, 1, 11));
+        let accept = Hypercall::Accept { listener, into };
+        assert!(fits(accept, 5, 1, 28) && fits(accept, -11, 0, 0) && !fits(accept, 6, 1, 28));
+        let wait = Hypercall::Wait { timeout: 0, freed: 0, interests: &pairs };
+        assert!(fits(wait, 0, 1, 8) && !fits(wait, 0, 1, 4) && !fits(wait, -1, 1, 8));
+        let close = Hypercall::Close { channel: into };
+        assert!(fits(close, 0, 0, 0) && !fits(close, 0, 1, 0));
+    }
+
     /// Every run of 1 to 4 2 MiB pages, from 4 pages below 2^64 to past
     /// the end of 4 pages of guest RAM: its pages in RAM, and nothing else,
     /// even where the run's end wraps past 2^64 to 0 (which would free the
@@ -566,12 +790,12 @@ mod tests {
                     (start..start + n).flat_map(|p| (p * page).to_le_bytes()).collect();
                 let (from, to) = (start.max(0), (start + n).min(PAGES));
                 let expected = (from < to).then_some((from * page) as u64..(to * page) as u64);
-                let runs = runs(&pages, (PAGES * page) as u64);
+                let runs = runs(pages.as_chunks().0, (PAGES * page) as u64);
                 assert_eq!(runs, Vec::from_iter(expected), "{start} {n}");
             }
         }
         // A page past a RAM that ends within it is not RAM's.
-        assert_eq!(runs(&(3 * page).to_le_bytes(), (3 * page + 4096) as u64), vec![]);
+        assert_eq!(runs(&[(3 * page).to_le_bytes()], (3 * page + 4096) as u64), vec![]);
     }
 
     /// What `release` gives back is whole 2 MiB pages, never part of one,
@@ -586,13 +810,13 @@ mod tests {
         let frames: Vec<u8> = (1..HUGE_PAGE_SIZE / PAGE_SIZE)
             .flat_map(|i| (HUGE_PAGE_SIZE + i * PAGE_SIZE).to_le_bytes())
             .collect();
-        assert_eq!(runs(&frames, ram), vec![]);
+        assert_eq!(runs(frames.as_chunks().0, ram), vec![]);
         let pages = [HUGE_PAGE_SIZE, 3 * HUGE_PAGE_SIZE, 2 * HUGE_PAGE_SIZE + PAGE_SIZE];
         let pages: Vec<u8> = pages.iter().flat_map(|p| p.to_le_bytes()).collect();
         let whole = |r: &std::ops::Range<u64>| {
             r.start.is_multiple_of(HUGE_PAGE_SIZE) && r.end.is_multiple_of(HUGE_PAGE_SIZE)
         };
-        let runs = runs(&pages, ram);
+        let runs = runs(pages.as_chunks().0, ram);
         assert!(runs.iter().all(whole), "{runs:x?}");
         assert_eq!(runs, vec![HUGE_PAGE_SIZE..2 * HUGE_PAGE_SIZE, 3 * HUGE_PAGE_SIZE..ram]);
     }

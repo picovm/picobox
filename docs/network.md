@@ -47,13 +47,17 @@ for an unnamed one, or an internet `SocketAddr`, its flow and scope 0),
 which the socket keeps as its own address and its peer's, and written
 as a sockaddr wherever one goes out (to the program, a sockaddr_in's or
 sockaddr_in6's length, or a Unix one's family, path, and NUL, whatever
-bind or connect was given, as Linux's; and to the VMM, a DIAL's peer and
-a connected datagram socket's, for its sends without an address); a
+bind or connect was given, as Linux's); to the VMM it goes as the
+`SocketAddr` itself (a CONNECT's peer, a SEND_TO's, a connected datagram
+socket's for its sends without an address), which abi's `encode` writes
+as a sockaddr and `decode` reads back; a
 datagram's sender from the host is
 read and written the same way. A program's address is at most a struct
 sockaddr_storage's 128 bytes (a longer one is `EINVAL` at bind, connect,
 and sendto, and cut at sendmsg, as Linux's), so none past it is copied;
-a sendto's goes to the host as it is.
+a sendto's that isn't an internet address fails in the kernel, as the
+host's Linux answers it (`EAFNOSUPPORT` on an IPv4 socket, `EINVAL` on an
+IPv6 one), as no request can carry one.
 
 Internet sockets go to the VMM at the socket level, as gVisor's host
 network and libkrun's TSI do: the VMM holds a host socket for each
@@ -61,7 +65,7 @@ connection, so the host's TCP/IP does the protocol, and there is no
 network stack in the guest and no network card. So an internet socket
 is TCP, UDP, or an ICMP datagram socket (Linux's ping socket, of
 ICMPv6 for IPv6: Wine's and iputils' `ping`), which is a UDP socket's
-twin: dialed `DIAL_PING` at its first send or connect, the host's own
+twin: dialed (`DATAGRAM`, `Protocol::Icmp`) at its first send or connect, the host's own
 ping socket, its echoes and replies its datagrams, the host's kernel
 setting each echo's identifier and checksum. The host's
 `net.ipv4.ping_group_range` must take nook's user, as for a `ping` run
@@ -70,15 +74,16 @@ Linux's `socket` would be. Another protocol is
 `EPROTONOSUPPORT`, logged as missing, and a raw socket `EINVAL` (so
 busybox's `ping`, which asks only for a raw one, fails).
 A reply's TTL, a control message (`IP_RECVTTL`) on the host, is not
-passed on: Wine and iputils print TTL 0. The VMM passes the
-sockaddrs it is given to the host's calls as they are (it reads only a
-dial's family: an internet socket), and a datagram's sender back as the
+passed on: Wine and iputils print TTL 0. Every address a request names
+is an internet one (`decode` refuses another), which the host passes to
+its calls as a sockaddr again, and a datagram's sender comes back as the
 host's recvfrom wrote it. `nook` gives every run
 the network, as Docker gives a container by default, and no option takes
 it away (an RL episode that must repeat exactly replays its journal, or
 uses no network). The calls are `vmm.md`'s: a connection is a channel
-the kernel numbers and DIALs, its bytes go out by SEND and come in by
-RECV, a WAIT says which are ready, and HANGUP ends it. Each socket call
+the kernel numbers and CONNECTs, its bytes go out by SEND (SEND_TO, a
+datagram's) and come in by RECV, a WAIT says which are ready, and
+SHUTDOWN and CLOSE end it. Each socket call
 is a call on its channel, responded to at once from the host's socket (only
 a WAIT waits), whose
 buffers hold the bytes both ways and do the flow control: the kernel
@@ -88,7 +93,7 @@ read stops it, as on Linux; a close returns at once, the host's socket
 sending what it holds as Linux's does). A stream's connect goes on in
 the background: a non-blocking one is `EINPROGRESS` (`EALREADY`
 again), its poll says when it is done (writable, or an error), and
-`SO_ERROR` how, which the kernel asks by a DIAL again (`DIAL_AGAIN`: as
+`SO_ERROR` how, which the kernel asks by a CONNECT_STATUS (as
 Linux's repeated connect answers it, `EALREADY` still going on, done, or
 the error); a blocking one blocks until then. Done means the peer
 acknowledged the SYN (`TCP_INFO`'s bytes acked, which the VMM reads
@@ -155,8 +160,8 @@ thread waits on while it blocks, and the VMM waits for what the blocked
 threads wait on when no thread can run (`wait`: a WAIT with the earliest
 timeout, so time passes for real only while a program waits on a
 channel; each channel once, for all its threads' events). There are
-only as many channels as one WAIT carries, 8,189, STDIN among them (a
-reader of stdin awaits it beside them), so 8,188 dialed: a dial past them is
+only as many channels as one WAIT carries, 8,191, STDIN among them (a
+reader of stdin awaits it beside them), so 8,190 dialed: a dial past them is
 `EADDRNOTAVAIL`, as a connect when local ports run out, logged as
 missing (`manychannels.rs`), so a wait asks for
 every channel awaited. A channel's
@@ -204,11 +209,10 @@ gateway, 172.17.0.1 (below).
 In an environment started with `nook run -d --addr 127.x.y.z`, a listen
 of an internet stream is also the host's, so a server in the guest is
 reached from the host (a GUI through noVNC, a dev server, Jupyter):
-`listen` DIALs a channel with `DIAL_LISTEN` and 127.0.0.1 at the
-guest's port, whatever address the guest bound, and the host binds that
-port at the environment's address instead (`Net`'s `listen_at`; loopback
-only: nothing beyond the host reaches in, and a DIAL_LISTEN of any
-address but 127.0.0.1 ends the VM), with SO_REUSEADDR, and
+`listen` LISTENs on a channel at the guest's port (the port alone
+crosses, whatever address the guest bound), and the host binds that
+port at the environment's address (`Net`'s `listen_at`; loopback
+only: nothing beyond the host reaches in), with SO_REUSEADDR, and
 listens, non-blocking. Without `--addr` (`listen_at` none) the host
 answers `EACCES` and the listener is the guest's alone, unlogged:
 benchmark runs stay apart. The address is in 127/8 outside
@@ -220,8 +224,8 @@ missing. A VM holds at most 64 host listeners
 (`MAX_LISTENERS`): a listen past them is `EMFILE`, as when out of fds,
 so a guest can't take the host's ports without end. `accept` takes the
 in-guest queue
-first, then RECVs on the listening channel, its `arg` the channel the
-kernel picked for the connection: the host `accept4`s onto that
+first, then ACCEPTs on the listening channel, naming the channel the
+kernel picked for the connection (`into`): the host `accept4`s onto that
 channel and responds with it and the peer's sockaddr (`-EAGAIN`: none
 yet, and the listener awaits POLLIN). The accepted socket is a host
 stream connected (`Outbound::Connected`), so it reads, writes, and polls
@@ -238,8 +242,8 @@ before taking it: the connection stays queued on the host, the listener
 readable, as Linux's at ENFILE. The listener's readiness is its queue's or its
 channel's POLLIN (the host's poll of a listening socket), its EPOLLET
 events the queue's count and the channel's edges, and its close the
-channel's HANGUP_CLOSE, which closes the host's socket. An accept's
-response is a RECV's, recorded in the journal, so a session with
+channel's CLOSE, which closes the host's socket. An accept's
+response is an input as a RECV's, recorded in the journal (the VMM checks it names the channel asked for: `check`), so a session with
 incoming connections replays. A branch's copy has lost the host's
 listener (the host's `ECONNRESET` at its next accept, which then waits
 or is `EAGAIN`): the copy's listener goes on in the guest alone. A
@@ -297,7 +301,7 @@ sender was bound.
 The VMM's sockets are the host's, and the host's own addresses are
 reached only at the gateway, 172.17.0.1 (Docker's, where a container
 finds its host), which the VMM maps to the host's 127.0.0.1 (IPv4 or
-v4-mapped). Every way out, a DIAL, a DIAL again, and a datagram's SEND,
+v4-mapped). Every way out, a CONNECT, a CONNECT_STATUS, and a datagram's SEND_TO,
 goes through one check (`outside`, the VMM's Policy section): any other
 loopback address (127/8, ::1), any address (0.0.0.0, ::), link-local
 ones (169.254/16, cloud metadata at 169.254.169.254, and fe80::/10),

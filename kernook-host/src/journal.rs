@@ -18,8 +18,7 @@
 use crate::Run;
 use crate::respond::Source;
 use kernook_abi::*;
-use kernook_vmm::{Call, Host, Then};
-use std::collections::BTreeSet;
+use kernook_vmm::{Host, Then, check};
 use std::error::Error;
 use std::fs;
 use std::io::{self, Write};
@@ -135,18 +134,20 @@ impl<H: Host, W: Write> Record<H, W> {
 }
 
 impl<H: Host, W: Write> Host for Record<H, W> {
-    fn output(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()> {
-        self.host.output(channel, bytes)
+    fn output(&mut self, stream: Stream, bytes: &[u8]) -> io::Result<()> {
+        self.host.output(stream, bytes)
     }
 
-    /// Every response, a stop's too.
-    fn respond(&mut self, call: Call, response: &mut [u8]) -> io::Result<(usize, Then)> {
-        let (n, then) = self.host.respond(call, response)?;
+    /// Every response, a stop's too: its head, then its data.
+    fn respond(&mut self, call: Hypercall, data: &mut [u8]) -> io::Result<(Response, usize, Then)> {
+        let (head, n, then) = self.host.respond(call, data)?;
+        let mut response = vec![0; RESPONSE_HEAD];
+        write_head(&mut response, head);
         // One write: a response is in the file whole or not at all.
-        let record = framed(&response[..n]);
+        let record = framed(&[&response, &data[..n]].concat());
         self.out.write_all(&record)?;
         self.end += record.len() as u64;
-        Ok((n, then))
+        Ok((head, n, then))
     }
 }
 
@@ -208,7 +209,7 @@ pub fn responses(mut records: &[u8]) -> usize {
 /// A journal as a person reads it (`nook journal`), with no VM: a line
 /// per thing to recognize, each at its position (the responses before it,
 /// as `--at` counts): stdin's inputs, a stdin with none yet (where a stop
-/// or a wait was), stdin's end, a DIAL's result, and each run of reads on
+/// or a wait was), stdin's end, a CONNECT's, DATAGRAM's, or LISTEN's result, and each run of reads on
 /// one dialed channel as one line (its bytes counting peeks and a
 /// datagram's sender too); WAITs and other empty responses left out.
 /// `verbose`: every response instead.
@@ -240,13 +241,15 @@ pub fn show(journal: &[u8], verbose: bool) -> Result<String, Box<dyn Error>> {
             continue;
         }
         let line = match (op, channel) {
-            (RECV, STDIN) if result > 0 => format!("stdin {:?}", String::from_utf8_lossy(data)),
-            (RECV, STDIN) if result == -libc::EAGAIN as i64 => {
+            (READ_STDIN, _) if result > 0 => format!("stdin {:?}", String::from_utf8_lossy(data)),
+            (READ_STDIN, _) if result == -libc::EAGAIN as i64 => {
                 "stdin none yet (a stop, or a wait)".into()
             }
-            (RECV, STDIN) if result == 0 => "stdin closed".into(),
-            (DIAL, _) => format!("DIAL on {channel}: {result}"),
-            (RECV, _) if result > 0 => {
+            (READ_STDIN, _) if result == 0 => "stdin closed".into(),
+            (CONNECT | DATAGRAM | LISTEN, _) => {
+                format!("{} on {channel}: {result}", OP_NAMES[op as usize])
+            }
+            (RECV | ACCEPT, _) if result > 0 => {
                 match &mut reads {
                     Some((_, c, n, b, _, t1)) if *c == channel => {
                         (*n, *b, *t1) = (*n + 1, *b + data.len(), time)
@@ -304,23 +307,12 @@ pub struct Replay<'a, H> {
     at: usize,
     /// The position the VM stops at (`until`).
     until: Option<usize>,
-    /// The channels the run listens on, whose RECVs accept: the
-    /// recording's response to one must be a connection.
-    listeners: BTreeSet<u32>,
 }
 
 impl<'a, H: Source> Replay<'a, H> {
     pub fn new(host: H, journal: &'a [u8]) -> Result<Self, Box<dyn Error>> {
         let (header, records) = parse(journal)?;
-        Ok(Replay {
-            host,
-            journal,
-            header,
-            records,
-            at: 0,
-            until: None,
-            listeners: BTreeSet::new(),
-        })
+        Ok(Replay { host, journal, header, records, at: 0, until: None })
     }
 
     /// The replay of a VM already at `position` (a checkpoint's): its
@@ -348,7 +340,7 @@ impl<'a, H: Source> Replay<'a, H> {
         Ok(Record { host, out, header: self.header, end })
     }
 
-    /// Stop the run after its `position`-th response (`Ran::Paused`), at
+    /// Stop the run after its `position`-th response (`Ran::Stopped`), at
     /// whatever call that was, the journal read up to it: then `rest` is
     /// what is left of it. A position is a count of responses (`responses`).
     pub fn until(self, position: usize) -> Self {
@@ -374,19 +366,20 @@ fn diverged(what: &str) -> io::Error {
 }
 
 impl<H: Source> Host for Replay<'_, H> {
-    fn output(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()> {
-        self.host.output(channel, bytes)
+    fn output(&mut self, stream: Stream, bytes: &[u8]) -> io::Result<()> {
+        self.host.output(stream, bytes)
     }
 
     /// From the journal, if it responds to this call (its op and channel, in
-    /// the response's head as the request left them): the VM's sockets are
-    /// never used (the outside world isn't there).
-    fn respond(&mut self, call: Call, response: &mut [u8]) -> io::Result<(usize, Then)> {
+    /// the response's head): the VM's sockets are never used (the outside
+    /// world isn't there); one that doesn't fit the call (`check`) is a
+    /// corrupted journal's, or a diverged run's.
+    fn respond(&mut self, call: Hypercall, data: &mut [u8]) -> io::Result<(Response, usize, Then)> {
         if self.records.is_empty() {
             return Err(diverged("the program asked for input past its end"));
         }
         let bytes = field(&mut self.records)?;
-        let (asked, got): (Response, Response) = (read_head(response), read_head(bytes));
+        let (asked, got): (Response, Response) = (Response::to(&call, 0, 0), read_head(bytes));
         if (asked.op, asked.channel) != (got.op, got.channel) {
             let (at, asked, got) =
                 (self.at, call_name(asked.op, asked.channel), call_name(got.op, got.channel));
@@ -394,38 +387,14 @@ impl<H: Source> Host for Replay<'_, H> {
                 "position {at}: the run asked {asked}, the recording's response was {got}"
             )));
         }
-        // A diverged run's RECV may ask for less than the recording's
-        // brought: the kernel copies `result` bytes into a buffer of `arg`.
-        let most = read_head::<Request>(response).arg;
-        if asked.op == RECV && got.result > most as i64 {
-            let (at, n) = (self.at, got.result);
-            return Err(diverged(&format!(
-                "position {at}: the run asked for {most} bytes, the recording's response has {n}"
-            )));
-        }
-        // An accept's response is the channel asked for and the peer, an
-        // IPv4 sockaddr (a diverged run's may be a stream's bytes).
-        let family = bytes.get(RESPONSE_HEAD..RESPONSE_HEAD + 2);
-        let connection =
-            got.result == most as i64 && family == Some(&(libc::AF_INET as u16).to_le_bytes());
-        match call {
-            Call::Listen { channel, .. } if got.result == 0 => _ = self.listeners.insert(channel),
-            Call::Hangup { channel, how: HANGUP_CLOSE } => _ = self.listeners.remove(&channel),
-            Call::Recv { channel, .. }
-                if self.listeners.contains(&channel) && got.result >= 0 && !connection =>
-            {
-                let at = self.at;
-                return Err(diverged(&format!(
-                    "position {at}: the run accepted on {channel}, the recording's response was no connection"
-                )));
-            }
-            _ => {}
-        }
+        let recorded = &bytes[RESPONSE_HEAD..];
+        let at = self.at;
+        check(&call, &got, recorded.len()).map_err(|e| diverged(&format!("position {at}: {e}")))?;
         self.at += 1;
-        let to = response.get_mut(..bytes.len()).ok_or_else(|| diverged("a smaller buffer"))?;
-        to.copy_from_slice(bytes);
+        let to = data.get_mut(..recorded.len()).ok_or_else(|| diverged("a smaller buffer"))?;
+        to.copy_from_slice(recorded);
         let then = if self.until == Some(self.at) { Then::Stop } else { Then::Run };
-        Ok((bytes.len(), then))
+        Ok((got, recorded.len(), then))
     }
 }
 
@@ -444,8 +413,8 @@ mod tests {
     }
 
     impl Source for Fake {
-        fn output(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()> {
-            if channel != LOG {
+        fn output(&mut self, stream: Stream, bytes: &[u8]) -> io::Result<()> {
+            if stream != Stream::Log {
                 self.output.extend(bytes);
             }
             Ok(())
@@ -457,28 +426,22 @@ mod tests {
         }
     }
 
-    /// A call's request: `op` on `channel`.
-    fn request(op: u32, channel: u32) -> [u8; size_of::<Request>()] {
-        let mut head = [0; size_of::<Request>()];
-        write_head(&mut head, Request { op, channel, arg: 16, flags: 0 });
-        head
-    }
+    /// A read of stdin, as the kernel asks for one.
+    const READ: Hypercall = Hypercall::ReadStdin { most: 16 };
 
-    /// A guest that echoes, prefixed, each response it gets (a RECV of
+    /// A guest that echoes, prefixed, each response it gets (a read of
     /// stdin's), until an empty one, or a pause.
     fn guest(host: &mut dyn Host) -> io::Result<Ran> {
         let mut buf = [0u8; 64];
         loop {
-            // The request in the buffer the response goes to, as the VMM has it.
-            buf[..REQUEST_HEAD].copy_from_slice(&request(RECV, STDIN));
-            let (n, Then::Run) = host.respond(Call::Stdin(16), &mut buf)? else {
-                return Ok(Ran::Paused);
+            let (_, n, Then::Run) = host.respond(READ, &mut buf)? else {
+                return Ok(Ran::Stopped);
             };
-            if n == RESPONSE_HEAD {
+            if n == 0 {
                 return Ok(Ran::Exited(Exit::Code(3)));
             }
-            host.output(STDOUT, b"> ")?;
-            host.output(STDOUT, &buf[RESPONSE_HEAD..n])?;
+            host.output(Stream::Stdout, b"> ")?;
+            host.output(Stream::Stdout, &buf[..n])?;
         }
     }
 
@@ -520,11 +483,11 @@ mod tests {
         framed(&response)
     }
 
-    /// One call of a replay of `records`, with a buffer of `size`.
+    /// One call of a replay of `records`, with a buffer of `size` for its
+    /// data: the data's length, and whether it stops.
     fn ask(replay: &mut Replay<Fake>, size: usize) -> io::Result<(usize, Then)> {
-        let mut buf = vec![0; size];
-        buf[..REQUEST_HEAD].copy_from_slice(&request(RECV, STDIN));
-        replay.respond(Call::Stdin(16), &mut buf)
+        let (_, n, then) = replay.respond(READ, &mut vec![0; size])?;
+        Ok((n, then))
     }
 
     /// No arguments, one empty one, and several read back as written.
@@ -562,7 +525,7 @@ mod tests {
     fn a_call_past_the_end_is_caught() {
         let journal = record();
         let mut replay = Replay::new(Fake::default(), &journal).unwrap();
-        let responded = [2, 3, 0].map(|n| (RESPONSE_HEAD + n, Then::Run));
+        let responded = [2, 3, 0].map(|n| (n, Then::Run));
         assert_eq!([0, 1, 2].map(|_| ask(&mut replay, 64).unwrap()), responded);
         let err = ask(&mut replay, 64).unwrap_err();
         assert!(err.to_string().ends_with("the program asked for input past its end"), "{err}");
@@ -583,22 +546,21 @@ mod tests {
     fn a_smaller_buffer_is_caught() {
         let journal = record();
         let mut replay = Replay::new(Fake::default(), &journal).unwrap();
-        let err = ask(&mut replay, RESPONSE_HEAD).unwrap_err();
+        let err = ask(&mut replay, 1).unwrap_err();
         assert!(err.to_string().ends_with("a smaller buffer"), "{err}");
     }
 
-    /// A recorded RECV that brought more than the run's RECV asks for is a
-    /// divergence there, not more bytes than the kernel's buffer holds.
+    /// A recorded read that brought more than the run's asks for is a
+    /// divergence there (or a corrupted journal), named with the call and
+    /// its position, not more bytes than the kernel's buffer holds.
     #[test]
     fn a_longer_receive_is_caught() {
         let journal = record();
         let mut replay = Replay::new(Fake::default(), &journal).unwrap();
         ask(&mut replay, 64).unwrap();
-        let mut buf = [0; 64];
-        write_head(&mut buf, Request { op: RECV, channel: STDIN, arg: 2, flags: 0 });
-        let err = replay.respond(Call::Stdin(2), &mut buf).unwrap_err();
-        let want = "position 1: the run asked for 2 bytes, the recording's response has 3";
-        assert!(err.to_string().ends_with(want), "{err}");
+        let err = replay.respond(Hypercall::ReadStdin { most: 2 }, &mut [0; 64]).unwrap_err();
+        let want = "position 1: a response to ReadStdin { most: 2 } the guest can't be handed";
+        assert!(err.to_string().contains(want), "{err}");
     }
 
     /// A replay stops after its n-th response when asked (a branch there),
@@ -609,7 +571,7 @@ mod tests {
         let journal = record();
         let records = parse(&journal).unwrap().1;
         let mut stopped = Replay::new(Fake::default(), &journal).unwrap().until(2);
-        assert_eq!(guest(&mut stopped).unwrap(), Ran::Paused);
+        assert_eq!(guest(&mut stopped).unwrap(), Ran::Stopped);
         assert_eq!(stopped.host.output, b"> x\n");
         assert_eq!(responses(stopped.rest()), 1);
         assert_eq!(responses(records), 3);
@@ -656,11 +618,9 @@ mod tests {
         responses.to_vec()
     }
 
-    /// One RECV of stdin, served by `host`.
+    /// One read of stdin, served by `host`.
     fn take_input(host: &mut dyn Host) {
-        let mut buf = [0u8; 64];
-        buf[..REQUEST_HEAD].copy_from_slice(&request(RECV, STDIN));
-        host.respond(Call::Stdin(16), &mut buf).unwrap();
+        host.respond(READ, &mut [0u8; 64]).unwrap();
     }
 
     /// A live branch's journal (a branch of a branch too) is a file of its
@@ -706,35 +666,29 @@ mod tests {
         let journal = record();
         let mut replay = Replay::new(Fake::default(), &journal).unwrap();
         ask(&mut replay, 64).unwrap();
-        let mut buf = [0; 64];
-        buf[..REQUEST_HEAD].copy_from_slice(&request(WAIT, 5));
-        let err =
-            replay.respond(Call::Wait { timeout: 0, freed: 0, listed: &[] }, &mut buf).unwrap_err();
-        let want = "position 1: the run asked WAIT on 5, the recording's response was RECV on 0";
+        let wait = Hypercall::Wait { timeout: 0, freed: 0, interests: &[] };
+        let err = replay.respond(wait, &mut [0; 64]).unwrap_err();
+        let want =
+            "position 1: the run asked WAIT on 0, the recording's response was READ_STDIN on 0";
         assert!(err.to_string().ends_with(want), "{err}");
     }
 
-    /// A diverged run that accepts on a listener where the recording
-    /// received a stream's bytes on that channel number fails there, not
-    /// handing the bytes to the kernel as a peer's address.
+    /// A corrupted journal whose accept took another channel than the
+    /// run named fails there, not handing the kernel a connection on a
+    /// channel it didn't open.
     #[test]
-    fn an_accept_given_no_connection_is_caught() {
+    fn an_accept_on_another_channel_is_caught() {
         let journal = [
             header_record(&header(), None),
-            response(DIAL, 4, 0, 1, b""),
-            response(RECV, 4, 5, 1, b"hello"),
+            response(LISTEN, 4, 0, 0, b""),
+            response(ACCEPT, 4, 6, 1, &[0; SOCKADDR_IN6_SIZE]),
         ]
         .concat();
         let mut replay = Replay::new(Fake::default(), &journal).unwrap();
-        let mut buf = [0; 64];
-        let mut ask = |op, arg, call| {
-            write_head(&mut buf, Request { op, channel: 4, arg, flags: 0 });
-            replay.respond(call, &mut buf).map(drop)
-        };
-        ask(DIAL, 0, Call::Listen { channel: 4, at: &[] }).unwrap();
-        let err = ask(RECV, 5, Call::Recv { channel: 4, most: 5, peek: 0 }).unwrap_err();
-        let want = "position 1: the run accepted on 4, the recording's response was no connection";
-        assert!(err.to_string().ends_with(want), "{err}");
+        let [listener, into] = [4, 5].map(|n| Channel::new(n).unwrap());
+        replay.respond(Hypercall::Listen { channel: listener, port: 80 }, &mut [0; 64]).unwrap();
+        let err = replay.respond(Hypercall::Accept { listener, into }, &mut [0; 64]).unwrap_err();
+        assert!(err.to_string().contains("position 1: a response to Accept"), "{err}");
     }
 
     /// What `nook journal` shows of a journal: its lines (WAITs left out,
@@ -745,17 +699,17 @@ mod tests {
         let s = 1_000_000_000;
         let journal = [
             header_record(&header(), None),
-            response(RECV, STDIN, 3, s, b"ls\n"),
-            response(DIAL, 4, 0, 0, b""),
+            response(READ_STDIN, STDIN, 3, s, b"ls\n"),
+            response(CONNECT, 4, 0, 0, b""),
             response(WAIT, 0, 0, 2 * s, &[1, 0, 0, 0]),
             response(RECV, 4, 5, 2 * s, b"hello"),
             response(RECV, 4, 2, 3 * s, b"!!"),
-            response(RECV, STDIN, -libc::EAGAIN as i64, 0, b""),
-            response(RECV, STDIN, 0, 0, b""),
+            response(READ_STDIN, STDIN, -libc::EAGAIN as i64, 0, b""),
+            response(READ_STDIN, STDIN, 0, 0, b""),
         ]
         .concat();
         let shown = "       0  stdin \"ls\\n\"
-       1  DIAL on 4: 0
+       1  CONNECT on 4: 0
        3  RECV on 4: 2 reads, 7 bytes, 1.000 s
        5  stdin none yet (a stop, or a wait)
        6  stdin closed

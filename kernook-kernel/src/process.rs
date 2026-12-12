@@ -477,7 +477,7 @@ pub(crate) fn end_process(status: u32) -> Result<u64> {
     sched::set_alarm(0);
     threads_of(p.pid).for_each(|t| t.run = Run::Exited); // their waits stale
     // Off its page tables first: the last to let go of its space frees them.
-    paging::activate(kernook_abi::BOOT_PAGE_TABLES);
+    paging::activate(kernook_abi::BOOT_PAGE_TABLES.0);
     p.state = State::Zombie(status);
     unpark(Key::Vfork { child: p.pid }, 1, Ok(p.pid as u64));
     // Its children go to pid 1, which hears of those ended already, as
