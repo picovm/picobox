@@ -378,6 +378,29 @@ fn main() -> u64 {
         "copy_file_range to an offset {more}: {:?}, the offset {to_off}",
         core::str::from_utf8(&both[..n.max(0) as usize])
     );
+    // From a regular file on to the count in one call, as Linux's (cp
+    // copies a file so): data/big's 64 pages and a bit, to its end.
+    let big = guest::open(c"data/big", O_RDONLY) as u64;
+    let whole = guest::open(c"data/whole", O_RDWR | O_CREAT | O_TRUNC) as u64;
+    let n = guest::syscall6(__NR_copy_file_range, big, 0, whole, 0, 1 << 20, 0);
+    let at = guest::syscall3(__NR_lseek, big, 0, SEEK_CUR as u64);
+    let end = guest::syscall3(__NR_lseek, whole, 0, SEEK_CUR as u64);
+    println!("copy_file_range of data/big: {n}, its position {at}, the out's {end}");
+    // Into a pipe no more than its room; from a sparse file of 1 TiB no
+    // more than Linux's most a call, 2 GiB less a page, not without end.
+    let (r, w) = guest::pipe(0);
+    let mut from = 0u64;
+    let piped = guest::syscall4(__NR_sendfile, w, big, &raw mut from as u64, 1 << 20);
+    let sparse = guest::open(c"data/sparse", O_RDWR | O_CREAT | O_TRUNC) as u64;
+    guest::syscall3(__NR_ftruncate, sparse, 1 << 40, 0);
+    let null = guest::open(c"/dev/null", O_WRONLY) as u64;
+    let most = guest::syscall4(__NR_sendfile, null, sparse, 0, 1 << 40);
+    println!("sendfile of data/big into a pipe: {piped}; of 1 TiB of holes: {most:#x}");
+    for fd in [r, w, sparse, null] {
+        guest::close(fd);
+    }
+    guest::close(big);
+    guest::close(whole);
     let at = AT_FDCWD as u64;
     let chmod = guest::syscall6(__NR_fchmodat2, at, c"data/copied".as_ptr() as u64, 0o600, 0, 0, 0);
     let mode = guest::stat(c"data/copied", 0).map(|st| st.st_mode & 0o777);

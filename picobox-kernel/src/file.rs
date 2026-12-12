@@ -506,6 +506,9 @@ pub fn truncate(path: u64, len: u64) -> Result<u64> {
     }
 }
 
+/// The most a copy call moves: Linux's MAX_RW_COUNT, INT_MAX down to a page.
+const MAX_RW_COUNT: u64 = 0x7fff_f000;
+
 /// Copy between fds, as read + write, with no pipe needed at either end,
 /// unlike Linux (GNU grep splices into /dev/null). An offset, if not NULL,
 /// stands for that file's position and moves on. A file's position moves
@@ -531,22 +534,41 @@ pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Re
     if room == 0 {
         return Err(would_block(out.borrow().nonblock()));
     }
+    // From a regular file on to the count a page a step (cp copies a file
+    // in one call), but no more than Linux's most a call, which a sparse
+    // file's huge count would pass without end; from anything else, a page.
+    let inode = input.borrow().inode().cloned();
+    let regular = inode.is_some_and(|inode| matches!(inode.borrow().body, Body::File(_)));
+    let most = if regular { MAX_RW_COUNT } else { PAGE };
+    let limit = count.min(room as u64).min(most);
     let mut buf = [0u8; PAGE as usize];
-    let len = (count as usize).min(buf.len()).min(room);
     let at = |file: &OpenFileRef| file.borrow_mut().pos().map_or(0, |pos| *pos);
     let pos = if in_off == 0 { at(&input) } else { offset(user::read_struct(in_off)?)? };
-    let n = input.borrow_mut().read_at(&mut buf[..len], Some(pos))?;
-    let bytes = &buf[..n as usize];
-    let to = if out_off == 0 { at(&out) } else { offset(user::read_struct(out_off)?)? };
-    let (written, to) = out.borrow_mut().write_at(bytes, Some(to))?;
+    let mut end = if out_off == 0 { at(&out) } else { offset(user::read_struct(out_off)?)? };
+    let mut written = 0;
+    while written < limit {
+        let len = (limit - written).min(PAGE) as usize;
+        let read = input.borrow_mut().read_at(&mut buf[..len], Some(pos + written));
+        let step = read.and_then(|n| out.borrow_mut().write_at(&buf[..n as usize], Some(end)));
+        // An error once some bytes moved is the next call's, as a writev's.
+        let (n, at) = match step {
+            Err(_) if written > 0 => break,
+            r => r?,
+        };
+        written += n;
+        end = at + n; // past an O_APPEND write's end
+        if n < len as u64 {
+            break;
+        }
+    }
     let moved = |file: &OpenFileRef, at| {
         if let Some(pos) = file.borrow_mut().pos() {
             *pos = at;
         }
     };
     match out_off {
-        0 => moved(&out, to + written),
-        _ => user::write_struct(out_off, &(to + written))?,
+        0 => moved(&out, end),
+        _ => user::write_struct(out_off, &end)?,
     }
     match in_off {
         0 => moved(&input, pos + written),
