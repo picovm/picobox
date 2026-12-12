@@ -322,8 +322,9 @@ it with `nook run -d`). Its command starts Xvfb, waits until it takes
 connections (Notepad++ started before that exits, "nodrv_CreateWindow"),
 then openbox, `x11vnc -noshm -localhost -rfbauth`, websockify on
 0.0.0.0:6080, and Notepad++. Every guest listener is on the host's
-loopback, where any local user can reach it, so the VNC server takes a
-password, which the host writes into the guest's `/root/vnc-password`
+loopback, where any local user can reach it: x11vnc's `-localhost`
+keeps it to the guest's loopback, but that listen is the host's too, so
+its 5900 is on the host's loopback beside noVNC's 6080. So the VNC server takes a password, which the host writes into the guest's `/root/vnc-password`
 (`nook exec -i`); x11vnc starts once it is there. A guest's randomness
 comes from its run's seed (`time.md`), so a secret made inside a guest
 (a key, a token, a password) is predictable to whoever knows or guesses
