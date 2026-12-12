@@ -1300,7 +1300,7 @@ pub fn readlinkat(dirfd: u64, path: u64, buf: u64, len: u64) -> Result<u64> {
 
 pub fn mkdirat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
     let mode = S_IFDIR | fd::umasked(mode as u32);
-    walk_arg(dirfd, path, |w| create(w, mode, Body::Dir(Dir::default())))?;
+    walk_arg(dirfd, user::path(path)?, |w| create(w, mode, Body::Dir(Dir::default())))?;
     Ok(0)
 }
 
@@ -1316,7 +1316,7 @@ pub fn mknodat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
         _ => return Err(missing!(EPERM, "mknod of a device or a socket")),
     };
     let mode = ty | fd::umasked(mode);
-    walk_arg(dirfd, path, |w| create(w, mode, body))?;
+    walk_arg(dirfd, user::path(path)?, |w| create(w, mode, body))?;
     Ok(0)
 }
 
@@ -1327,7 +1327,7 @@ pub fn symlinkat(target: u64, dirfd: u64, path: u64) -> Result<u64> {
         return Err(ENOENT);
     }
     let link = Body::Symlink(target.to_vec().into());
-    walk_arg(dirfd, path, |w| create(w, S_IFLNK | 0o777, link))?;
+    walk_arg(dirfd, user::path(path)?, |w| create(w, S_IFLNK | 0o777, link))?;
     Ok(0)
 }
 
@@ -1340,7 +1340,7 @@ pub fn linkat(olddirfd: u64, old: u64, newdirfd: u64, new: u64, flags: u64) -> R
     if !has_name(&inode) {
         return Err(EXDEV);
     }
-    walk_arg(newdirfd, new, |w| link(&inode, w))?;
+    walk_arg(newdirfd, user::path(new)?, |w| link(&inode, w))?;
     Ok(0)
 }
 
@@ -1365,8 +1365,9 @@ pub fn renameat2(olddirfd: u64, old: u64, newdirfd: u64, new: u64, flags: u64) -
         return Err(missing!(EINVAL, "renameat2's flags {flags:#x}"));
     }
     let noreplace = flags as u32 & RENAME_NOREPLACE != 0;
+    let (old, new) = (user::path(old)?, user::path(new)?);
     // A trailing slash on either name asks a directory of what moves.
-    let slashed = user::path(old)?.ends_with(b"/") || user::path(new)?.ends_with(b"/");
+    let slashed = old.ends_with(b"/") || new.ends_with(b"/");
     let rename = |from: &Walk| {
         if slashed {
             no_dir(from)?;
@@ -1377,11 +1378,11 @@ pub fn renameat2(olddirfd: u64, old: u64, newdirfd: u64, new: u64, flags: u64) -
     Ok(0)
 }
 
-/// Walk a path argument to its last name, a symlink there not followed:
-/// what a call that changes the name takes (`walk_to`). Lent, not
-/// moved out of the `Result`: moved, the walk's end is copied whole.
-fn walk_arg<T>(dirfd: u64, path: u64, last: impl FnOnce(&Walk) -> Result<T>) -> Result<T> {
-    walk_to(dirfd, user::path(path)?).as_ref().map_err(|&e| e).and_then(last)
+/// Walk a path argument, read, to its last name, a symlink there not
+/// followed: what a call that changes the name takes (`walk_to`). Lent,
+/// not moved out of the `Result`: moved, the walk's end is copied whole.
+fn walk_arg<T>(dirfd: u64, path: &[u8], last: impl FnOnce(&Walk) -> Result<T>) -> Result<T> {
+    walk_to(dirfd, path).as_ref().map_err(|&e| e).and_then(last)
 }
 
 /// ENOTDIR for a name to change that a trailing slash asks a directory of
