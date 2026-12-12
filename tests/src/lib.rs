@@ -11,14 +11,14 @@ use picobox_host::journal::{self, Header};
 use picobox_host::oci::EARLIEST;
 use picobox_host::record::Recorder;
 use picobox_host::replay::Replay;
-use picobox_host::{Exit, ImageFile, Input, Live, Ran, Responder, Run, Source, Vm};
+use picobox_host::{Exit, ImageFile, Input, Live, Ran, Responder, Run, Stdio, Vm};
 use picobox_image::{Changeset, Kind, LayerBuilder, Node};
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{self, Command};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
@@ -106,7 +106,7 @@ impl Captured {
     }
 }
 
-impl Source for Captured {
+impl Stdio for Captured {
     fn output(&mut self, channel: Channel, bytes: &[u8]) -> io::Result<()> {
         let to = match channel {
             Channel::STDOUT => &mut self.output,
@@ -568,7 +568,7 @@ fn bound_port(ip: std::net::Ipv4Addr) -> (std::os::fd::OwnedFd, u16) {
 /// starts thousands (the benchmarks); it ends with the thread that started it
 /// (PR_SET_PDEATHSIG), which must outlive its use.
 pub fn served(cmd: &mut Command) -> String {
-    let mut child = cmd.stdout(Stdio::piped()).spawn().unwrap();
+    let mut child = cmd.stdout(process::Stdio::piped()).spawn().unwrap();
     let mut name = String::new();
     child.stdout.take().unwrap().read_to_string(&mut name).unwrap();
     SERVERS.lock().unwrap().push(child);

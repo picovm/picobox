@@ -11,7 +11,7 @@ use crate::record::Recorder;
 use crate::stat::Count;
 use picobox_abi::Channel;
 use picobox_init::{HEAD, SIGNAL, STDIN};
-use picobox_vmm::live::{Input, Live, Net, Source, epoll_of};
+use picobox_vmm::live::{Input, Live, Net, Stdio, epoll_of};
 use picobox_vmm::{Ran, Vm};
 use serde_json::{Value, json};
 use std::error::Error;
@@ -27,7 +27,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// A forked child's answer to a client's ask of a paused VM: a copy's
 /// (`branch_child`) or a snapshot's (`snapshot_child`).
-type Answer = fn(picobox_vmm::Frozen, Served, UnixStream) -> Result<(), Box<dyn Error>>;
+type Answer = fn(picobox_vmm::Snapshot, Served, UnixStream) -> Result<(), Box<dyn Error>>;
 
 /// The host side of a live environment: commands from clients become the
 /// VM's stdin, and its output goes back to the client that asked.
@@ -433,7 +433,7 @@ enum Command {
     Cancelled,
 }
 
-impl Source for Server {
+impl Stdio for Server {
     fn output(&mut self, channel: Channel, bytes: &[u8]) -> io::Result<()> {
         match (channel, &mut self.console) {
             (Channel::STDOUT, _) => self.send(Reply::Stdout, bytes),
@@ -529,7 +529,7 @@ pub fn serve(mut vm: Vm, mut host: Served) -> Result<(), Box<dyn Error>> {
         // One pause for all the copies: each sets itself up in its own
         // process while the next is forked.
         if forked(copies) {
-            exit(answer(vm.freeze(state), host, client))
+            exit(answer(vm.into_snapshot(state), host, client))
         } // the parent's client dropped: the children's respond, or none did
     }
     let mut env = host.finish()?;
@@ -576,7 +576,7 @@ pub(super) fn exit(done: Result<(), Box<dyn Error>>) -> ! {
 /// (`Stderr`), and removes the file `Taken` named, as it does whenever
 /// no `Written` comes.
 fn write_checkpoint(
-    snapshot: picobox_vmm::Frozen,
+    snapshot: picobox_vmm::Snapshot,
     host: Served,
     mut client: UnixStream,
     name: &[u8],
@@ -592,7 +592,7 @@ fn write_checkpoint(
 
 /// `write_checkpoint`'s writing.
 fn checkpoint_beside(
-    snapshot: &picobox_vmm::Frozen,
+    snapshot: &picobox_vmm::Snapshot,
     host: &Served,
     client: &mut UnixStream,
     name: &[u8],
@@ -639,7 +639,7 @@ fn disown(host: &mut Served, kind: &str) -> io::Result<(PathBuf, (String, u64))>
 /// host's, are the host's again before it resumes, at an address of its
 /// own (`listen_again`).
 fn branch_child(
-    snapshot: picobox_vmm::Frozen,
+    snapshot: picobox_vmm::Snapshot,
     mut host: Served,
     client: UnixStream,
 ) -> Result<(), Box<dyn Error>> {
@@ -726,7 +726,7 @@ fn own(
 /// A snapshot of an environment (`pbox snapshot`), in its forked child:
 /// it serves `<name>.snap` beside the environment's API socket (`serve_snapshot`).
 fn snapshot_child(
-    snapshot: picobox_vmm::Frozen,
+    snapshot: picobox_vmm::Snapshot,
     mut host: Served,
     client: UnixStream,
 ) -> Result<(), Box<dyn Error>> {
@@ -745,7 +745,7 @@ fn snapshot_child(
 /// each copy's is a branch of it there (`own`), so a snapshot costs the
 /// same whatever the journal's size.
 pub(super) fn serve_snapshot(
-    snapshot: picobox_vmm::Frozen,
+    snapshot: picobox_vmm::Snapshot,
     mut host: Served,
 ) -> Result<(), Box<dyn Error>> {
     // As `serve`'s (a restore's or a replay's snapshot never ran it).

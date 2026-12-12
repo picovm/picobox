@@ -1,4 +1,4 @@
-//! Forking a VM (`Vm::save_cpu`, then `Frozen::resume` in the child): a
+//! Forking a VM (`Vm::save_cpu`, then `Snapshot::resume` in the child): a
 //! copy in a new process, its guest memory the host's copy-on-write copy.
 //! Its own binary, and its tests one at a time (`FORKING`), so that no
 //! other test's threads are running when the process forks.
@@ -35,7 +35,7 @@ fn fork_copy(
     let state = vm.save_cpu().unwrap();
     let pid = unsafe { libc::fork() };
     if pid == 0 {
-        let mut vm = vm.freeze(state).resume().unwrap();
+        let mut vm = vm.into_snapshot(state).resume().unwrap();
         host.net = picobox_host::Net::default(); // the original's sockets are not the copy's
         host.source.input.push_back(Some(input.as_bytes().to_vec()));
         let code = match picobox_host::run(&mut vm, host) {

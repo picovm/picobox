@@ -972,7 +972,7 @@ impl Served {
         dir: &Path,
         name: &str,
         header: Header,
-        snapshot: Option<picobox_host::Frozen>,
+        snapshot: Option<picobox_host::Snapshot>,
         listening: bool,
     ) -> Served {
         let socket = dir.join(format!("{name}.sock"));

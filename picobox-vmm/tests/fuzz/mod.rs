@@ -6,7 +6,7 @@
 //! error.
 
 use picobox_abi::*;
-use picobox_vmm::live::{Input, Live, Source};
+use picobox_vmm::live::{Input, Live, Stdio};
 use picobox_vmm::{Memory, Mmap, Ran, hypercall};
 use std::io::{self, Write};
 use std::mem::offset_of;
@@ -16,7 +16,7 @@ use std::sync::OnceLock;
 /// Stdin: a few bytes a read, every third read none, stopping the VM.
 struct Stdin(usize);
 
-impl Source for Stdin {
+impl Stdio for Stdin {
     fn output(&mut self, _: Channel, _: &[u8]) -> io::Result<()> {
         Ok(())
     }
@@ -39,7 +39,7 @@ fn peers() -> &'static (TcpListener, UdpSocket, u16) {
     static PEERS: OnceLock<(TcpListener, UdpSocket, u16)> = OnceLock::new();
     PEERS.get_or_init(|| {
         // The soft fd limit at the hard one, as `pbox` raises it: a POLL's
-        // pollfds past it are the host's error (live.rs's `wait`).
+        // pollfds past it are the host's error (live.rs's `poll`).
         let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
         unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) };
         limit.rlim_cur = limit.rlim_max;
@@ -76,8 +76,8 @@ pub fn steps(mut bytes: &[u8]) {
         Mmap::new(RAM_START as usize + RAM_LEN + PAGE_SIZE as usize, rw, private, -1).unwrap();
     // No image: a page reserved where it would be.
     let no_image = Mmap::new(PAGE_SIZE as usize, libc::PROT_NONE, private, -1).unwrap();
-    let mut memory = Memory::over(map, RAM_LEN as u64, no_image);
-    let guard = memory.writable_mut().as_mut_ptr_range().end;
+    let mut memory = Memory::from_map(map, RAM_LEN as u64, no_image);
+    let guard = memory.guest_bytes_mut().as_mut_ptr_range().end;
     assert_eq!(unsafe { libc::mprotect(guard.cast(), PAGE_SIZE as usize, libc::PROT_NONE) }, 0);
     let mut host = Live::new(Stdin(0));
     while let [_] = take(&mut bytes, 1) {
@@ -86,7 +86,7 @@ pub fn steps(mut bytes: &[u8]) {
         let written = u16::from_le_bytes(word(&mut bytes)) as usize;
         let written = take(&mut bytes, written);
         let area = HYPERCALL_AREA.0 as usize;
-        let buf = &mut memory.writable_mut()[area..][..size_of::<CallArea>()];
+        let buf = &mut memory.guest_bytes_mut()[area..][..size_of::<CallArea>()];
         buf[..written.len()].copy_from_slice(written);
         let Request { op, flags, .. } = Request::read(buf);
         let data = &mut buf[REQUEST_HEAD..];
@@ -114,7 +114,7 @@ pub fn steps(mut bytes: &[u8]) {
             Err(e) => panic!("the host's error, not the guest's: {e}"),
         }
         let response = area + offset_of!(CallArea, response);
-        let Response { result, .. } = Response::read(&memory.writable_mut()[response..]);
+        let Response { result, .. } = Response::read(&memory.guest_bytes_mut()[response..]);
         assert!(result >= -4095, "{result}");
     }
 }

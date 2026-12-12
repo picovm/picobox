@@ -323,7 +323,7 @@ onto the channel past those dialed (`net::PAST_DIALED`, never waited
 on) and hung up at once. Out of the host's own fds, the accept fails
 (`EMFILE`): with no fd for the connection, before taking it, which stays
 queued on the host, the listener readable, as Linux's at ENFILE; with
-one for it but none for its edges' epoll (live.rs's `watch`), after,
+one for it but none for its edges' epoll (live.rs's `add_socket`), after,
 the connection dropped (its peer reads the end). The listener's readiness is its queue's or its
 channel's POLLIN (the host's poll of a listening socket), its EPOLLET
 events the queue's count and the channel's edges, and its close the

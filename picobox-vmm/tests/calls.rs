@@ -1,11 +1,11 @@
 //! The calls as a live responder responds to them (`Live`'s `Responder::respond`): stdin,
 //! and the dialed channels as host sockets (`Net`). A POLL waits, for time
-//! or a channel (CONTROL too); a read of stdin is responded to by `Source::stdin` (here
+//! or a channel (CONTROL too); a read of stdin is responded to by `Stdio::stdin` (here
 //! at once, -EAGAIN for none yet); only responses that bring something from
 //! outside carry the host's time.
 
 use picobox_abi::*;
-use picobox_vmm::live::{self, Live, Source};
+use picobox_vmm::live::{self, Live, Stdio};
 use picobox_vmm::{Exit, Memory, Mmap, Ran, Responder, Then, hypercall};
 use std::io::{self, Read, Write};
 use std::mem::offset_of;
@@ -18,7 +18,7 @@ mod fuzz;
 /// reads counted, at time 7.
 struct Input(Vec<&'static [u8]>, usize);
 
-impl Source for Input {
+impl Stdio for Input {
     fn output(&mut self, _: Channel, _: &[u8]) -> io::Result<()> {
         Ok(())
     }
@@ -37,7 +37,7 @@ impl Source for Input {
 type Responded = (i64, u64, Vec<u8>);
 
 /// `call`, as `host` responds to it: its response's result, time, and data.
-fn call<S: Source>(host: &mut Live<S>, call: Hypercall) -> Responded {
+fn call<S: Stdio>(host: &mut Live<S>, call: Hypercall) -> Responded {
     let mut data = vec![0u8; MAX_RECV + SOCKADDR_IN6_SIZE];
     let (head, n, Then::Run) = host.respond(call, &mut data, &mut || {}).unwrap() else { panic!() };
     (head.result, head.time, data[..n].to_vec())
@@ -80,7 +80,7 @@ fn a_read_reads_stdin() {
 /// Stdin a pipe's read end, read without waiting.
 struct Piped(i32);
 
-impl Source for Piped {
+impl Stdio for Piped {
     fn output(&mut self, _: Channel, _: &[u8]) -> io::Result<()> {
         Ok(())
     }
@@ -188,7 +188,7 @@ fn the_largest_poll() {
     let map = Mmap::new(RAM_START as usize + ram, rw, private | libc::MAP_NORESERVE, -1).unwrap();
     // No image: a page reserved where it would be.
     let no_image = Mmap::new(PAGE_SIZE as usize, libc::PROT_NONE, private, -1).unwrap();
-    let mut memory = Memory::over(map, ram as u64, no_image);
+    let mut memory = Memory::from_map(map, ram as u64, no_image);
     let area = HYPERCALL_AREA.0 as usize;
     let mut host = Live::new(Input(vec![], 0));
     let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
@@ -202,10 +202,11 @@ fn the_largest_poll() {
         let port = (wait.len() as u32).to_le_bytes();
         let set = libc::rlimit { rlim_cur: soft, ..limit };
         assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &set) }, 0);
-        memory.writable_mut()[area..][..wait.len()].copy_from_slice(&wait);
+        memory.guest_bytes_mut()[area..][..wait.len()].copy_from_slice(&wait);
         let ran = hypercall(&mut memory, &mut host, &port).map_err(|e| e.to_string());
         assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) }, 0);
-        let response = Response::read(&memory.writable()[area + offset_of!(CallArea, response)..]);
+        let response =
+            Response::read(&memory.guest_bytes()[area + offset_of!(CallArea, response)..]);
         (ran, response)
     };
     let (ran, response) = poll_under(MAX_CHANNELS, limit.rlim_max);

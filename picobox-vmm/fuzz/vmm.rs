@@ -57,7 +57,7 @@ libfuzzer_sys::fuzz_target!(|bytes: &[u8]| {
     let map = Mmap::new(RAM_START as usize + RAM_LEN, rw, private, -1).unwrap();
     // No image: a page reserved where it would be.
     let no_image = Mmap::new(PAGE_SIZE as usize, libc::PROT_NONE, private, -1).unwrap();
-    let mut memory = Memory::over(map, RAM_LEN as u64, no_image);
+    let mut memory = Memory::from_map(map, RAM_LEN as u64, no_image);
     let area = HYPERCALL_AREA.0 as usize;
     let response_start = area + offset_of!(CallArea, response);
     let response = response_start..area + size_of::<CallArea>();
@@ -67,20 +67,20 @@ libfuzzer_sys::fuzz_target!(|bytes: &[u8]| {
         let port = take(&mut bytes, port_len % 9).to_vec();
         let written_len = u16::from_le_bytes(word(&mut bytes));
         let written = take(&mut bytes, written_len as usize);
-        memory.writable_mut()[area..][..written.len()].copy_from_slice(written);
+        memory.guest_bytes_mut()[area..][..written.len()].copy_from_slice(written);
         let len = <[u8; 4]>::try_from(&port[..]).map(u32::from_le_bytes);
         let request = len.ok().map(|len| len as usize).filter(|len| {
             (REQUEST_HEAD..=REQUEST_HEAD + MAX_SEND).contains(len)
         });
-        let request = request.map(|len| memory.writable()[area..][..len].to_vec());
+        let request = request.map(|len| memory.guest_bytes()[area..][..len].to_vec());
         let call = request.as_deref().map(Hypercall::decode);
-        let before = memory.writable()[..WATCHED].to_vec();
+        let before = memory.guest_bytes()[..WATCHED].to_vec();
         let mut host = Fake { bytes, given: None };
         let ran = hypercall(&mut memory, &mut host, &port);
         bytes = host.bytes;
         // Nothing past the response area changed.
         let outside = |m: &[u8]| [m[..response.start].to_vec(), m[response.end..].to_vec()];
-        let after = &memory.writable()[..WATCHED];
+        let after = &memory.guest_bytes()[..WATCHED];
         assert!(outside(after) == outside(&before), "a write outside the response");
         let Some(Ok(call)) = call else {
             assert!(matches!(ran, Ok(Some(Ran::Exited(Exit::Violation(_))))), "not refused");
@@ -96,7 +96,7 @@ libfuzzer_sys::fuzz_target!(|bytes: &[u8]| {
                 assert_eq!(ran.is_ok(), fits, "a response the guest got, or one refused, wrongly");
                 let Ok(ran) = ran else { return };
                 assert!(matches!(ran, None | Some(Ran::Stopped)), "{ran:?}");
-                let written = Response::read(&memory.writable()[response.clone()]);
+                let written = Response::read(&memory.guest_bytes()[response.clone()]);
                 assert_eq!(written, head, "the response's head as the responder gave it");
                 // What the guest was handed, judged apart from `check_response`: a
                 // RECV's count within what it asked, an accept's the channel

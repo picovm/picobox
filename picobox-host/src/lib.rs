@@ -22,8 +22,8 @@ mod symbols;
 
 use picobox_abi::*;
 use picobox_init::{COUNTS, FLAGS};
-pub use picobox_vmm::live::{Input, Live, Net, Source};
-pub use picobox_vmm::{Exit, Frozen, Ran, Responder, Then, Vm};
+pub use picobox_vmm::live::{Input, Live, Net, Stdio};
+pub use picobox_vmm::{Exit, Ran, Responder, Snapshot, Then, Vm};
 use picobox_vmm::{Image, Mmap};
 pub use profile::Tracing;
 use profile::{Profile, Trace};

@@ -6,15 +6,15 @@ use super::client::{Env, Snapshot};
 use super::list::{listed, listen_with_record, remove_with_record};
 use super::private_file;
 use super::server::{Held, Served, Server, exit, serve, serve_snapshot};
+use crate::ImageFile;
 use crate::checkpoint;
 use crate::journal::{self, Header, Prefix};
 use crate::oci;
 use crate::record::Recorder;
 use crate::replay::Replay;
 use crate::store;
-use crate::{Frozen, ImageFile};
 use picobox_abi::{Channel, HUGE_PAGE_SIZE};
-use picobox_vmm::live::{Live, Source};
+use picobox_vmm::live::{Live, Stdio};
 use picobox_vmm::{Ran, Vm};
 use std::error::Error;
 use std::fs::{self, File};
@@ -360,7 +360,7 @@ fn resume(
     let dir = data.join("run");
     fs::create_dir_all(&dir)?;
     let path = dir.join(format!("{}.snap", random_hex(6)?));
-    let ready = || -> Result<(Frozen, Served), Box<dyn Error>> {
+    let ready = || -> Result<(picobox_vmm::Snapshot, Served), Box<dyn Error>> {
         close_inherited()?;
         // Its image by its digest, all a journal or checkpoint names, and
         // no parent: neither names an environment.
@@ -372,7 +372,7 @@ fn resume(
         // listeners so far, never the host's here, are lost.
         kept.source.held = Held::Pending(Vec::new());
         kept.source.index = n; // its responses so far
-        let (frozen, end) = match &recorded {
+        let (snapshot, end) = match &recorded {
             None => state.expect("a checkpoint at `n`"),
             Some(recorded) => {
                 let mut vm = match state {
@@ -389,15 +389,15 @@ fn resume(
                     }
                 }
                 let cpu = vm.save_cpu()?;
-                (vm.freeze(cpu), replay.end())
+                (vm.into_snapshot(cpu), replay.end())
             }
         };
         // Its branches' recordings go on from what its VM was given.
         let journal = Some(Prefix { name: file.to_owned(), end });
         let header = header.clone();
-        Ok((frozen, Recorder { host: kept, out: self::journal(None)?, header, journal }))
+        Ok((snapshot, Recorder { host: kept, out: self::journal(None)?, header, journal }))
     };
-    forked(ready, |(frozen, host)| -> ! { exit(serve_snapshot(frozen, host)) })?;
+    forked(ready, |(snapshot, host)| -> ! { exit(serve_snapshot(snapshot, host)) })?;
     Ok(Snapshot { socket: path })
 }
 
@@ -523,7 +523,7 @@ fn close_inherited() -> io::Result<()> {
 /// A replay's host to its point (`replay`): output dropped, no stdin.
 struct Quiet;
 
-impl Source for Quiet {
+impl Stdio for Quiet {
     fn output(&mut self, _: Channel, _: &[u8]) -> io::Result<()> {
         Ok(())
     }

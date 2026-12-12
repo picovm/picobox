@@ -1,5 +1,5 @@
 //! Responding to a guest's calls live: what comes in
-//! from outside, stdin (a `Source`'s) and the network (`Net`, the VM's
+//! from outside, stdin (a `Stdio`'s) and the network (`Net`, the VM's
 //! host sockets), with the host's time. A journal records these responses
 //! by wrapping a `Live`, and a replay gives them in its place.
 //!
@@ -21,7 +21,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::time::Instant;
 
 /// The host's time, in ns since 1970: what responses that bring something
-/// from outside carry (a read of stdin's by `Source::now`), and what
+/// from outside carry (a read of stdin's by `Stdio::now`), and what
 /// a live environment's or a run's clock catches up to when input comes
 /// (see the kernel's time.rs, its clocks).
 fn host_time() -> u64 {
@@ -45,7 +45,7 @@ pub fn timed_out(call: &Hypercall, result: i64, data: &[u8]) -> bool {
     poll_done && data.iter().all(|&byte| byte == 0) // a RECV's data never scanned
 }
 
-/// What a read of stdin found (`Source::stdin`).
+/// What a read of stdin found (`Stdio::stdin`).
 pub enum Input {
     /// So many bytes: 0 at its end.
     Read(usize),
@@ -57,7 +57,7 @@ pub enum Input {
 }
 
 /// Where a live responder's output goes and its stdin comes from, and when.
-pub trait Source {
+pub trait Stdio {
     /// What the guest sends out on `stream` (`Responder::output`).
     fn output(&mut self, channel: Channel, bytes: &[u8]) -> io::Result<()>;
     /// Read stdin, at most `buf`'s length (the RECV's `most`), for a RECV
@@ -101,7 +101,7 @@ impl<S> Live<S> {
     }
 }
 
-impl<S: Source> Responder for Live<S> {
+impl<S: Stdio> Responder for Live<S> {
     fn output(&mut self, channel: Channel, bytes: &[u8]) -> io::Result<()> {
         self.source.output(channel, bytes)
     }
@@ -109,7 +109,7 @@ impl<S: Source> Responder for Live<S> {
     /// A RECV on CONTROL, read by `stdin` (which may stop the VM), with the
     /// time from `now`; the rest from `net`, a POLL polling `stdin_fd` for
     /// CONTROL, which gives back the guest's free memory once idle a while
-    /// (`Net::wait`).
+    /// (`Net::poll`).
     fn respond(
         &mut self,
         call: Hypercall,
@@ -202,7 +202,8 @@ impl Net {
                 return Err(e);
             }
         }
-        self.watch(channel, socket, if stream { SocketKind::Stream } else { SocketKind::Datagram })
+        let kind = if stream { SocketKind::Stream } else { SocketKind::Datagram };
+        self.add_socket(channel, socket, kind)
     }
 
     /// On `channel`, a TCP listener at `port` on `listen_at`, non-blocking:
@@ -222,7 +223,7 @@ impl Net {
         os(unsafe { libc::bind(fd, at.as_ptr().cast(), len as libc::socklen_t) })?;
         // SAFETY: no memory involved.
         os(unsafe { libc::listen(fd, libc::SOMAXCONN) })?;
-        self.watch(channel, socket, SocketKind::Listener { port })
+        self.add_socket(channel, socket, SocketKind::Listener { port })
     }
 
     /// The host's listeners: each one's channel and port.
@@ -249,7 +250,7 @@ impl Net {
             // SAFETY: a new fd, owned by nothing else.
             let socket = unsafe { OwnedFd::from_raw_fd(conn) };
             set_int(conn, NODELAY, 1)?;
-            self.watch(channel, socket, SocketKind::Stream)
+            self.add_socket(channel, socket, SocketKind::Stream)
         });
         match watched {
             Ok(()) => (channel as i64, SOCKADDR_IN6_SIZE),
@@ -258,7 +259,7 @@ impl Net {
     }
 
     /// `socket` on `channel`, with its edges' epoll.
-    fn watch(&mut self, channel: u32, socket: OwnedFd, kind: SocketKind) -> Result<(), i64> {
+    fn add_socket(&mut self, channel: u32, socket: OwnedFd, kind: SocketKind) -> Result<(), i64> {
         let both = (libc::EPOLLIN | libc::EPOLLOUT | libc::EPOLLET) as u32;
         let edges = epoll_of(&[socket.as_raw_fd()], both)?;
         self.channels.insert(channel, HostSocket { socket, edges, kind });
@@ -266,8 +267,8 @@ impl Net {
     }
 
     /// Serve a call on the network, or a POLL (polling `stdin`,
-    /// `Source::stdin_fd`, for CONTROL, and calling `give_back` once idle
-    /// a while: `wait`), its response's data in `out`: the result, and
+    /// `Stdio::stdin_fd`, for CONTROL, and calling `give_back` once idle
+    /// a while: `poll`), its response's data in `out`: the result, and
     /// the data's length.
     pub(crate) fn respond(
         &mut self,
@@ -280,7 +281,7 @@ impl Net {
         let ok = |done: Result<(), i64>| (done.err().unwrap_or(0), 0);
         match call {
             // On a channel dialed already, the host's connect again.
-            Hypercall::Dial { channel, kind } => match (self.dialed(channel), kind) {
+            Hypercall::Dial { channel, kind } => match (self.host_socket(channel), kind) {
                 (None, _) => ok(self.dial(channel.number(), kind)),
                 (Some((fd, _)), DialKind::Tcp { to } | DialKind::Udp { to: Some(to), .. }) => {
                     (connect_again(fd, to), 0)
@@ -289,21 +290,21 @@ impl Net {
             },
             Hypercall::Listen { channel, port } => ok(self.listen(channel.number(), port)),
             Hypercall::Poll { channels, timeout } => {
-                self.wait(timeout, channels, out, stdin, give_back)
+                self.poll(timeout, channels, out, stdin, give_back)
             }
             Hypercall::Hangup { channel, how: How::All } => {
                 self.channels.remove(&channel.number());
                 (0, 0)
             }
             Hypercall::Send { channel, to, bytes } => {
-                self.dialed(channel).map_or(reset, |(fd, _)| (send(fd, to, bytes), 0))
+                self.host_socket(channel).map_or(reset, |(fd, _)| (send(fd, to, bytes), 0))
             }
-            Hypercall::Accept { listener, into } => match self.dialed(listener) {
+            Hypercall::Accept { listener, into } => match self.host_socket(listener) {
                 Some((fd, SocketKind::Listener { .. })) => self.accept(fd, into.number(), out),
                 Some(_) => (-libc::EINVAL as i64, 0),
                 None => reset,
             },
-            Hypercall::Recv { channel, most, peek } => match self.dialed(channel) {
+            Hypercall::Recv { channel, most, peek } => match self.host_socket(channel) {
                 Some((fd, kind)) => {
                     let flags = if peek { libc::MSG_PEEK } else { 0 };
                     recv(fd, kind == SocketKind::Datagram, most, flags, out)
@@ -312,7 +313,7 @@ impl Net {
             },
             // A direction: Read, Write, and Both are SHUT_RD, SHUT_WR, and SHUT_RDWR.
             Hypercall::Hangup { channel, how } => {
-                self.dialed(channel).map_or(reset, |(fd, _)| {
+                self.host_socket(channel).map_or(reset, |(fd, _)| {
                     // SAFETY: no memory involved.
                     (result(unsafe { libc::shutdown(fd, how as i32) } as _), 0)
                 })
@@ -322,7 +323,7 @@ impl Net {
     }
 
     /// `channel`'s socket and what it is, if dialed.
-    fn dialed(&self, channel: Channel) -> Option<(i32, SocketKind)> {
+    fn host_socket(&self, channel: Channel) -> Option<(i32, SocketKind)> {
         let dialed = self.channels.get(&channel.number());
         dialed.map(|dialed| (dialed.socket.as_raw_fd(), dialed.kind))
     }
@@ -332,7 +333,7 @@ impl Net {
     /// ready `GIVE_BACK_AFTER_MS` into the wait (the host's time), the guest's free memory goes back
     /// (`give_back`), once, with the vCPU stopped here, and the wait goes
     /// on for the time left.
-    fn wait(
+    fn poll(
         &self,
         timeout: u64,
         listed: &[[u8; 8]],
@@ -431,7 +432,7 @@ impl Net {
 }
 
 /// A new epoll of `fds`, each awaited for `events`: a dialed socket's
-/// edges (`Net::watch`), or a live environment's idle wait (`env/server.rs`'s
+/// edges (`Net::add_socket`), or a live environment's idle wait (`env/server.rs`'s
 /// `waits`).
 pub fn epoll_of(fds: &[i32], events: u32) -> Result<OwnedFd, i64> {
     // SAFETY: no memory involved.
@@ -573,9 +574,9 @@ mod tests {
         };
         let (reader, _writer) = io::pipe().unwrap();
         let mut out = [0; 4];
-        Net::default().wait(0, &[awaiting(EDGE)], &mut out, reader.as_raw_fd(), &mut || {});
+        Net::default().poll(0, &[awaiting(EDGE)], &mut out, reader.as_raw_fd(), &mut || {});
         assert_eq!(u32::from_le_bytes(out), 0);
-        Net::default().wait(0, &[awaiting(libc::POLLIN as u32)], &mut out, -1, &mut || {});
+        Net::default().poll(0, &[awaiting(libc::POLLIN as u32)], &mut out, -1, &mut || {});
         assert_ne!(u32::from_le_bytes(out) & libc::POLLIN as u32, 0);
     }
 
@@ -602,7 +603,7 @@ mod tests {
                 });
                 let reader = reader.as_raw_fd();
                 let net = Net::default();
-                net.wait(timeout, &[pair], &mut out, reader, &mut || given_back += 1);
+                net.poll(timeout, &[pair], &mut out, reader, &mut || given_back += 1);
                 let took = start.elapsed().as_millis();
                 writing.join().unwrap();
                 let timed_out = out == [0; 4];

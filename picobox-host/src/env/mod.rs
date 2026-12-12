@@ -16,9 +16,9 @@
 //!
 //! A branch stops the VM between commands (`Ran::Stopped`), reads its vCPU
 //! (`Vm::save_cpu`), and forks the process; the child resumes the VM in a KVM
-//! VM of its own (`Frozen::resume`) and serves its own API socket from then
+//! VM of its own (`Snapshot::resume`) and serves its own API socket from then
 //! on (`serve`). A snapshot's child instead keeps it as a
-//! `picobox_vmm::Frozen`, answering with its name and serving `<name>.snap`
+//! `picobox_vmm::Snapshot`, answering with its name and serving `<name>.snap`
 //! (`snapshot_child`, `serve_snapshot`): `b` branches a new environment from it, `c` has a
 //! child write its checkpoint, pointing at the journal so far, into the
 //! file the client made, and `s` ends it (any other ask is dropped: a

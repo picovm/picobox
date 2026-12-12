@@ -6,7 +6,7 @@
 //! Sections, in order:
 //! - Policy: what the guest may do, checked, and nothing else.
 //! - The responder and the run loop: `Responder`, `Vm`, and each call answered.
-//! - Lifecycle: save, freeze, resume.
+//! - Lifecycle: save, snapshot, resume.
 //! - Memory: guest RAM and the image, mapped.
 //! - x86 and KVM: the CPUID, a new vCPU in 64-bit mode, the MSR filter.
 
@@ -182,7 +182,7 @@ impl Vm {
     /// here: the host checks both fit (`picobox_host::boot`).
     pub fn new(image: &Image, ram: u64, boot: &[u8]) -> Result<Self, Box<dyn Error>> {
         let mut memory = Memory::new(ram, image)?;
-        let mem = memory.writable_mut();
+        let mem = memory.guest_bytes_mut();
         mem[HYPERCALL_AREA.0 as usize..][..boot.len()].copy_from_slice(boot);
 
         let vm = kvm_vm(&memory)?;
@@ -254,7 +254,7 @@ pub fn hypercall(
     responder: &mut dyn Responder,
     port: &[u8],
 ) -> Result<Option<Ran>, Box<dyn Error>> {
-    // SAFETY: the call area is within `memory`'s kernel part (`Memory::over`),
+    // SAFETY: the call area is within `memory`'s kernel part (`Memory::from_map`),
     // mapped read-write (a VM's, or a fuzz target's), and CallArea is bytes
     // alone; the guest is stopped, and no reference of ours to RAM lives
     // across this call.
@@ -287,14 +287,14 @@ pub fn hypercall(
     Ok((then == Then::Stop).then_some(Ran::Stopped))
 }
 
-// ## Lifecycle: save, freeze, resume
+// ## Lifecycle: save, snapshot, resume
 
 /// A stopped VM without a KVM VM: its memory (as `Vm`'s), the
 /// vCPU's state; not its host sockets: in
 /// the VM `resume` makes, a call on a channel dialed before is ECONNRESET. A
 /// process holding one forks to `resume` it, so that it stays for the
 /// next; the host writes one out and reads it back as a checkpoint.
-pub struct Frozen {
+pub struct Snapshot {
     pub memory: Memory,
     pub cpu: Cpu,
 }
@@ -334,12 +334,12 @@ impl Vm {
     /// ours, a VM to `resume` there (KVM keeps a VM to the process that
     /// made it) or keep as a snapshot. The VM holds no host sockets: the
     /// CLI's copy lets go of its own (`picobox-host/src/env/server.rs`'s `disown`).
-    pub fn freeze(self, cpu: Cpu) -> Frozen {
-        Frozen { memory: self.memory, cpu }
+    pub fn into_snapshot(self, cpu: Cpu) -> Snapshot {
+        Snapshot { memory: self.memory, cpu }
     }
 }
 
-impl Frozen {
+impl Snapshot {
     /// A VM again, in a KVM VM of its own.
     pub fn resume(self) -> Result<Vm, Box<dyn Error>> {
         let vm = kvm_vm(&self.memory)?;
@@ -413,9 +413,9 @@ pub struct Mmap {
 /// Guest memory and RAM's size: the writable mapping's first part is the
 /// kernel's (abi's, below `RAM_START`), then RAM, `ram` bytes; the image in a
 /// mapping of its own from META, read-only (`new`). Its
-/// map and ram are private, so every Memory passes `over`'s check: both
+/// map and ram are private, so every Memory passes `from_map`'s check: both
 /// writable parts are within the mapping, which `give_back`'s madvise,
-/// `writable_mut`, the KVM slots, and `hypercall`'s call area rely on.
+/// `guest_bytes_mut`, the KVM slots, and `hypercall`'s call area rely on.
 pub struct Memory {
     map: Mmap,
     ram: u64,
@@ -440,7 +440,7 @@ pub struct Image {
 // SAFETY: the mapping is the Mmap's own, unmapped only by its drop; a
 // layer is mapped read-only, so VMs on several threads can share it, and
 // every write to guest RAM (the guest's in KVM_RUN, `hypercall`'s
-// response, `give_back`'s madvise, the copies through `Memory::writable_mut`) goes
+// response, `give_back`'s madvise, the copies through `Memory::guest_bytes_mut`) goes
 // through the `Memory` that owns it, under `&mut`.
 unsafe impl Send for Mmap {}
 // SAFETY: as Send's.
@@ -486,21 +486,21 @@ impl Memory {
         let slot = m.ptr.wrapping_add(KERNEL_SLOT.0 as usize).cast();
         // SAFETY: MAP_FIXED over the kernel's slot, which nothing has
         // touched: the kernel's bytes go where zeros were.
-        sys(unsafe { libc::mmap(slot, kernel_len, RW, FIXED, fd, 0) } == libc::MAP_FAILED)?;
-        Ok(Memory::over(m, ram, map_image(image)?))
+        mmap_result(unsafe { libc::mmap(slot, kernel_len, RW, FIXED, fd, 0) })?;
+        Ok(Memory::from_map(m, ram, map_image(image)?))
     }
 
     /// `map` as guest memory, the kernel's part and then `ram` bytes of
     /// RAM, and `image` from META: `new`'s, or a fuzz target's mapping of
     /// those alone, with a page reserved for its image. The one way to make
     /// a Memory.
-    pub fn over(map: Mmap, ram: u64, image: Mmap) -> Self {
+    pub fn from_map(map: Mmap, ram: u64, image: Mmap) -> Self {
         assert!((RAM_START + ram) as usize <= map.len, "RAM is in the mapping");
         Memory { map, ram, image, mapped: Vec::new() }
     }
 
     /// The kernel's part and RAM, all the guest writes, to read.
-    pub fn writable(&self) -> &[u8] {
+    pub fn guest_bytes(&self) -> &[u8] {
         &self.map[..(RAM_START + self.ram) as usize]
     }
 
@@ -528,7 +528,7 @@ impl Memory {
         let pages = (self.ram / HUGE_PAGE_SIZE) as usize;
         // SAFETY: the records, one for each of RAM's 2 MiB pages from
         // HUGE_PAGES (any bytes are one), lie in the kernel's part (abi's
-        // layout: room for the most RAM), which the mapping holds (`over`),
+        // layout: room for the most RAM), which the mapping holds (`from_map`),
         // past the call area a caller may hold.
         let records = unsafe {
             let at = self.map.ptr.add(HUGE_PAGES.0 as usize);
@@ -563,7 +563,7 @@ impl Memory {
         const PAGE_FRAMES: usize = (HUGE_PAGE_SIZE / PAGE_SIZE) as usize;
         let top = (self.ram / HUGE_PAGE_SIZE) as usize - 1;
         // A u16 of the guest's, or a link's low half: a link is below 513.
-        let words = self.writable();
+        let words = self.guest_bytes();
         let read = |at: usize| u16::from_le_bytes([words[at], words[at + 1]]) as usize;
         let record = HUGE_PAGES.0 as usize + top * HUGE_PAGE_BYTES as usize;
         let mut place = read(record + mem::offset_of!(HugePage, head));
@@ -585,18 +585,18 @@ impl Memory {
     /// RAM at `at`, copy-on-write: a checkpoint's pages (the host's
     /// checkpoint.rs).
     pub fn map_file(&mut self, at: usize, len: usize, fd: RawFd, offset: u64) -> io::Result<()> {
-        assert!(at + len <= self.writable().len(), "within the kernel's part and RAM");
+        assert!(at + len <= self.guest_bytes().len(), "within the kernel's part and RAM");
         let to = self.map.ptr.wrapping_add(at).cast();
         // SAFETY: MAP_FIXED over the mapping's own range (the assert), which
         // `&mut` says nothing else borrows.
-        sys(unsafe { libc::mmap(to, len, RW, FIXED, fd, offset as i64) } == libc::MAP_FAILED)?;
+        mmap_result(unsafe { libc::mmap(to, len, RW, FIXED, fd, offset as i64) })?;
         self.mapped.push(at..at + len);
         Ok(())
     }
 
     /// The kernel's part and RAM, to write.
-    pub fn writable_mut(&mut self) -> &mut [u8] {
-        // SAFETY: the mapping's first part (within it: `over`) lives as long
+    pub fn guest_bytes_mut(&mut self) -> &mut [u8] {
+        // SAFETY: the mapping's first part (within it: `from_map`) lives as long
         // as self and `&mut` borrows it alone; it is mapped read-write
         // (`new`'s, or a caller's of `Mmap::new` with PROT_WRITE).
         unsafe { slice::from_raw_parts_mut(self.map.ptr, (RAM_START + self.ram) as usize) }
@@ -636,7 +636,7 @@ fn map_image(image: &Image) -> io::Result<Mmap> {
         let to = m.ptr.wrapping_add(at).cast();
         // SAFETY: MAP_FIXED over the reservation's own range, which
         // nothing has touched.
-        sys(unsafe { libc::mmap(to, len, libc::PROT_READ, FIXED, fd, 0) } == libc::MAP_FAILED)?;
+        mmap_result(unsafe { libc::mmap(to, len, libc::PROT_READ, FIXED, fd, 0) })?;
         // SAFETY: a hint on the range just mapped.
         unsafe { libc::madvise(to, len, libc::MADV_HUGEPAGE) };
     }
@@ -649,14 +649,14 @@ impl Mmap {
         // SAFETY: a new mapping, where the kernel chooses (no MAP_FIXED from
         // our callers): it replaces nothing.
         let ptr = unsafe { libc::mmap(ptr::null_mut(), len, prot, flags, fd, 0) };
-        sys(ptr == libc::MAP_FAILED)?;
+        mmap_result(ptr)?;
         Ok(Mmap { ptr: ptr as *mut u8, len })
     }
 }
 
-/// The error of the libc call just made, if it `failed`.
-fn sys(failed: bool) -> io::Result<()> {
-    if failed { Err(io::Error::last_os_error()) } else { Ok(()) }
+/// What the mmap that returned `ptr` did: its error, if it failed.
+fn mmap_result(ptr: *mut libc::c_void) -> io::Result<()> {
+    if ptr == libc::MAP_FAILED { Err(io::Error::last_os_error()) } else { Ok(()) }
 }
 
 impl std::ops::Deref for Mmap {
@@ -933,7 +933,7 @@ mod tests {
     fn bare_vm() -> Vm {
         let huge = HUGE_PAGE_SIZE as usize;
         let map = reserve(RAM_START as usize + huge, RW).unwrap();
-        let memory = Memory::over(map, huge as u64, no_image());
+        let memory = Memory::from_map(map, huge as u64, no_image());
         let vcpu = create_vcpu(&kvm_vm(&memory).unwrap()).unwrap();
         Vm { vcpu, memory }
     }
@@ -945,7 +945,7 @@ mod tests {
         let mut vm = bare_vm();
         let mut cpu = vm.save_cpu().unwrap();
         cpu.msrs[KERNEL_MSRS.len() - 1].index = 0x1234_5678; // no MSR
-        let error = vm.freeze(cpu).resume().err().unwrap().to_string();
+        let error = vm.into_snapshot(cpu).resume().err().unwrap().to_string();
         assert!(error.contains(&format!("of {} MSRs", KERNEL_MSRS.len())), "{error}");
     }
 
@@ -957,7 +957,7 @@ mod tests {
     fn ram_past_the_mapping_is_refused() {
         let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
         let map = Mmap::new(RAM_START as usize, RW, flags, -1);
-        Memory::over(map.unwrap(), PAGE_SIZE, no_image());
+        Memory::from_map(map.unwrap(), PAGE_SIZE, no_image());
     }
 
     /// A response is handed to the guest only if it fits its call: a
@@ -1068,22 +1068,22 @@ mod tests {
         let huge = HUGE_PAGE_SIZE as usize;
         let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
         let map = Mmap::new(RAM_START as usize + PAGES * huge, RW, flags, -1);
-        let mut memory = Memory::over(map.unwrap(), (PAGES * huge) as u64, no_image());
-        memory.writable_mut()[..huge].fill(1);
-        memory.writable_mut()[RAM_START as usize..].fill(1);
+        let mut memory = Memory::from_map(map.unwrap(), (PAGES * huge) as u64, no_image());
+        memory.guest_bytes_mut()[..huge].fill(1);
+        memory.guest_bytes_mut()[RAM_START as usize..].fill(1);
         for (page, count) in [0, 1, 0, u16::MAX, 0, 0].into_iter().enumerate() {
             let at = HUGE_PAGES.0 as usize + page * HUGE_PAGE_BYTES as usize;
             // The list's fields all ones, which give_back never reads.
-            let record = &mut memory.writable_mut()[at..][..HUGE_PAGE_BYTES as usize];
+            let record = &mut memory.guest_bytes_mut()[at..][..HUGE_PAGE_BYTES as usize];
             record.fill(u8::MAX);
             record[..2].copy_from_slice(&count.to_le_bytes());
         }
         memory.give_back(libc::MADV_DONTNEED);
 
-        let page = |p: usize| &memory.writable()[RAM_START as usize + p * huge..][..huge];
+        let page = |p: usize| &memory.guest_bytes()[RAM_START as usize + p * huge..][..huge];
         let all_are = |byte: u8, bytes: &[u8]| bytes.iter().all(|&b| b == byte);
         assert!(all_are(1, page(1)) && all_are(1, page(3)), "a page kept is changed");
-        assert!(all_are(1, &memory.writable()[..huge]), "the kernel's part is changed");
+        assert!(all_are(1, &memory.guest_bytes()[..huge]), "the kernel's part is changed");
         let given = [0, 2, 4, 5].iter().all(|&p| all_are(0, page(p)));
         assert!(given, "a page not given back whole");
     }
@@ -1098,15 +1098,15 @@ mod tests {
         let huge = HUGE_PAGE_SIZE as usize;
         let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
         let map = Mmap::new(RAM_START as usize + huge, RW, flags, -1);
-        let mut memory = Memory::over(map.unwrap(), huge as u64, no_image());
+        let mut memory = Memory::from_map(map.unwrap(), huge as u64, no_image());
         // SAFETY: a new fd, owned by the File alone.
         let mut file =
             unsafe { std::fs::File::from_raw_fd(libc::memfd_create(c"page".as_ptr(), 0)) };
         file.write_all(&vec![2; huge]).unwrap();
         memory.map_file(RAM_START as usize, huge, file.as_raw_fd(), 0).unwrap();
-        memory.writable_mut()[RAM_START as usize..].fill(1);
+        memory.guest_bytes_mut()[RAM_START as usize..].fill(1);
         memory.give_back(libc::MADV_FREE);
-        let page = &memory.writable()[RAM_START as usize..];
+        let page = &memory.guest_bytes()[RAM_START as usize..];
         assert!(page.iter().all(|&b| b == 2), "the guest's copy kept");
     }
 
@@ -1124,21 +1124,22 @@ mod tests {
         let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
         let map = Mmap::new(RAM_START as usize + PAGES * HUGE_PAGE_SIZE as usize, RW, flags, -1);
         let mut memory =
-            Memory::over(map.unwrap(), (PAGES * HUGE_PAGE_SIZE as usize) as u64, no_image());
+            Memory::from_map(map.unwrap(), (PAGES * HUGE_PAGE_SIZE as usize) as u64, no_image());
         let head = HUGE_PAGES.0 as usize + (PAGES - 1) * HUGE_PAGE_BYTES as usize + 2;
         // The top page's places given back by a list of `links` (place to
         // place, each plus one), its head the first's.
         let walk = |memory: &mut Memory, links: &[(u32, u32)]| {
-            memory.writable_mut()[RAM_START as usize..].fill(1);
-            memory.writable_mut()[head..][..2].copy_from_slice(&(links[0].0 as u16).to_le_bytes());
+            memory.guest_bytes_mut()[RAM_START as usize..].fill(1);
+            memory.guest_bytes_mut()[head..][..2]
+                .copy_from_slice(&(links[0].0 as u16).to_le_bytes());
             for &(from, to) in links {
                 let at = FRAMES.0 as usize + (top + from as usize - 1) * FRAME_BYTES as usize;
-                memory.writable_mut()[at..][..4].copy_from_slice(&to.to_le_bytes());
+                memory.guest_bytes_mut()[at..][..4].copy_from_slice(&to.to_le_bytes());
             }
             memory.give_back_top();
             let frame = |index: usize| {
                 let at = RAM_START as usize + index * PAGE_SIZE as usize;
-                memory.writable()[at..][..PAGE_SIZE as usize].iter().all(|&b| b == 0)
+                memory.guest_bytes()[at..][..PAGE_SIZE as usize].iter().all(|&b| b == 0)
             };
             assert!(!frame(top - 1) && !frame(0), "another page's frame given back");
             (0..page_frames).filter(|&place| frame(top + place)).collect::<Vec<_>>()

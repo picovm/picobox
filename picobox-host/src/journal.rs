@@ -370,7 +370,7 @@ mod tests {
     use super::*;
     use crate::record::Recorder;
     use crate::replay::Replay;
-    use picobox_vmm::live::{Input, Live, Source};
+    use picobox_vmm::live::{Input, Live, Stdio};
     use picobox_vmm::{Exit, Ran, Responder, Then};
     use std::fs::File;
     use std::io::Write;
@@ -381,11 +381,11 @@ mod tests {
     struct Fake {
         inputs: Vec<&'static [u8]>,
         output: Vec<u8>,
-        /// What a POLL awaiting CONTROL polls (`Source::stdin_fd`).
+        /// What a POLL awaiting CONTROL polls (`Stdio::stdin_fd`).
         stdin_fd: Option<RawFd>,
     }
 
-    impl Source for Fake {
+    impl Stdio for Fake {
         fn output(&mut self, channel: Channel, bytes: &[u8]) -> io::Result<()> {
             if channel != Channel::CONSOLE {
                 self.output.extend(bytes);
