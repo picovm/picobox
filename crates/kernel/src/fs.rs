@@ -468,11 +468,9 @@ fn name_it(dir: &NodeRef, name: &[u8], node: NodeRef) {
     let ino = node.borrow().ino;
     let index = INDEX.get();
     match index.search(inode, name) {
-        Ok(at) if index.children(inode)[at].ino as u64 + 1 == ino => {
-            // A file unlinked but open, linked again, is in `NODES` again.
-            d.set_gone(inode, at, false);
-            NODES.get()[ino as usize - 1] = Some(node);
-        }
+        // Its own image name (renamed away and back): there again, its
+        // node still in `NODES`, as a node with no names left isn't linked.
+        Ok(at) if index.children(inode)[at].ino as u64 + 1 == ino => d.set_gone(inode, at, false),
         _ => drop(d.changes.get_or_insert_default().added.insert((key(name), name.into()), node)),
     }
 }
@@ -639,6 +637,11 @@ pub fn remove(dir: &NodeRef, name: &[u8], want_dir: bool) -> Result<()> {
 pub fn link(node: &NodeRef, dir: &NodeRef, name: &[u8]) -> Result<()> {
     if is_dir(node) {
         return Err(EPERM);
+    }
+    // One whose names are all gone, though open, stays gone, as on Linux
+    // (no O_TMPFILE here).
+    if node.borrow().inode.nlink == 0 {
+        return Err(ENOENT);
     }
     add(dir, name, || node.clone())?;
     node.borrow_mut().inode.nlink += 1;

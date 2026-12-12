@@ -196,6 +196,18 @@ fn names(dir: &str) {
     show(&p("sub/inner"));
     println!("one file: {}", ino(&p("sub/inner")) == inner && ino(&p("inner2")) == inner);
 
+    // A file whose names are all gone, though open, isn't linked again
+    // through /proc/self/fd (Linux's linkat, without O_TMPFILE).
+    let fd = guest::open(p("f").cstr(), O_RDONLY);
+    at(__NR_unlinkat, &p("f"), 0);
+    let (proc, f) = (path!("/proc/self/fd/{fd}"), p("f"));
+    let (from, to) = (proc.cstr().as_ptr() as u64, f.cstr().as_ptr() as u64);
+    let follow = AT_SYMLINK_FOLLOW as u64;
+    let again = guest::syscall6(__NR_linkat, AT_FDCWD as u64, from, AT_FDCWD as u64, to, follow, 0);
+    println!("linked again: {again}");
+    show(&p("f"));
+    guest::close(fd as u64);
+
     // The directory's link count, as subdirectories come and go over the
     // image's names and new ones.
     show(&path!("{dir}"));

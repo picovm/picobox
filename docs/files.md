@@ -32,7 +32,9 @@ which stay as the index has them (none for a directory the program
 made), so stat reads one `Inode` whatever made it. Deleting removes the
 name (an image name is marked removed), so the guest writes no
 whiteouts; a hard link is a second name for the same node, which counts
-its names, and the tree, being guest memory, will branch with the VM.
+its names (a file whose names are all gone, though open, isn't linked
+again: ENOENT, as Linux's `linkat` without O_TMPFILE), and the tree,
+being guest memory, will branch with the VM.
 Inode numbers are the index's inode indices plus one (a hard link's two
 names in the image are one inode there, and one node), then a counter
 from there, so an image's are the same whatever a run did first, and
