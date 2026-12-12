@@ -50,6 +50,13 @@ A browser: Chromium, from Selenium's image, loads a page and runs its script.
 nook run --entrypoint /usr/lib/chromium/chromium selenium/standalone-chromium --headless --no-sandbox --use-gl=disabled --log-level=3 --dump-dom 'data:text/html,<script>document.write(6*7)</script>'   # ...<body>42</body>...
 ```
 
+A Windows program: Notepad++ under Wine 8.0, running on Kernook's guest
+kernel in a live environment (here drawn on an Xvfb inside the guest; a
+GUI can also be viewed through noVNC). Its tab shows the guest's `uname`
+and process list; [`docs/programs.md`](docs/programs.md) has the Wine entry.
+
+![Notepad++ under Wine on Kernook](docs/images/wine-notepad.png)
+
 Each change is checked on the images and commands in
 [`tests/commands/commands.json`](tests/commands/commands.json) and
 [`tests/apps/apps.json`](tests/apps/apps.json), each with the output docker gives.
