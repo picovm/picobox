@@ -46,8 +46,8 @@ pub struct Pty {
     ino: u64,
     termios: termios,
     winsize: winsize,
-    /// The foreground group, which ^C interrupts; 0 for none.
-    pgrp: u32,
+    /// The foreground group, which ^C interrupts.
+    pgrp: Option<u32>,
     /// What is typed, and what is shown.
     input: PipeRef,
     output: PipeRef,
@@ -85,7 +85,7 @@ pub fn open_master() -> Result<End> {
         ino: 0,
         termios: NEW_TERMIOS,
         winsize: winsize { ws_row: 24, ws_col: 80, ws_xpixel: 0, ws_ypixel: 0 },
-        pgrp: 0,
+        pgrp: None,
         input: Pipe::fifo(),
         output: Pipe::fifo(),
     }));
@@ -183,8 +183,8 @@ impl End {
         }
         crate::pipe::put(&p.output, &echo);
         self.ends.send(&sent, Vec::new(), nonblock).map_err(eio)?;
-        if interrupt && p.pgrp != 0 {
-            let pgrp = p.pgrp as i64;
+        if interrupt && let Some(pgrp) = p.pgrp {
+            let pgrp = pgrp as i64;
             // kill's negative pid names a process group.
             let group = -pgrp as u64;
             let _ = crate::signal::kill(group, SIGINT as u64);
@@ -218,18 +218,17 @@ pub fn ioctl(end: &End, req: u32, arg: u64) -> Result<u64> {
         // one, or bash runs without job control and ^C reaches no one.
         TIOCSCTTY => {
             crate::proc::process().tty = Rc::downgrade(&end.pty);
-            p.pgrp = crate::proc::getpgid(0)? as u32;
+            p.pgrp = Some(crate::proc::getpgid(0)? as u32);
         }
         // None set: not its controlling terminal, as Linux says (bash then
         // runs without job control rather than waiting to be foreground);
         // not logged, as nothing is missing.
-        TIOCGPGRP if p.pgrp == 0 => return Err(ENOTTY),
-        TIOCGPGRP => mm::write_struct(arg, &p.pgrp)?,
+        TIOCGPGRP => mm::write_struct(arg, &p.pgrp.ok_or(ENOTTY)?)?,
         // A negative group is EINVAL, as Linux's (-1 once had ^C signal
-        // pid 1).
+        // pid 1); 0 sets none.
         TIOCSPGRP => {
             let group: i32 = mm::read_struct(arg)?;
-            p.pgrp = u32::try_from(group).map_err(|_| EINVAL)?;
+            p.pgrp = Some(u32::try_from(group).map_err(|_| EINVAL)?).filter(|&g| g != 0);
         }
         _ => return Err(crate::unsupported!(ENOTTY, "terminal ioctl {req:#x}")),
     }
