@@ -722,6 +722,7 @@ dependencies = [
  "tar",
  "toml",
  "worldline-host",
+ "worldline-image",
  "worldline-tests",
 ]
 
