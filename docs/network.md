@@ -207,16 +207,20 @@ as for containers. Refusing them would fail requests' timeout tests
 Netlink is route sockets alone (`socket.rs`'s `route`), enough for
 `getifaddrs` and `if_nameindex`: an `AF_NETLINK` socket of
 `NETLINK_ROUTE`, raw or datagram, answers each request sent in a packet
-pipe of its own, a message per send. The interfaces are a container's on
-Docker's network: lo (127.0.0.1/8) and eth0 (172.17.0.2/16, no broadcast
-address), up, running, and lower up, indexes 1 and 2; eth0's
-address is the guest's own, as loopback's (a bind to it stays in the
-guest, a connect to it reaches a listener there: gloo listens on the
-address it finds). An RTM_GETLINK dump lists them, an RTM_GETADDR dump
-their IPv4 addresses (none for an IPv6 dump: so glibc's `AI_ADDRCONFIG`
-finds IPv4 and no IPv6, as in a Docker container), each dump ended by
-NLMSG_DONE, with the request's sequence number, from port id 0 (the
-kernel's, as `bind` and `getsockname` name the socket too). As Linux's,
+pipe of its own, a message per send. The answers are canned: an
+RTM_GETLINK dump and an RTM_GETADDR dump of IPv4, each ended by
+NLMSG_DONE, are bytes captured once from a container on Docker's
+network (`crates/kernel/src/netlink/`; the comment above them gives the
+command that captures them again); only each message's sequence number
+is set, the request's, and its port id, the socket's own, 0 (as `bind`
+and `getsockname` name it, whatever port id the request put). So the interfaces are lo (127.0.0.1/8) and eth0
+(172.17.0.2/16), indexes 1 and 2, with all Docker's attributes (its
+counters too, as they were); eth0's address is the guest's own, as
+loopback's (a bind to it stays in the guest, a connect to it reaches a
+listener there: gloo listens on the address it finds). An IPv6 dump is
+NLMSG_DONE alone and an address dump of all families IPv4's: Docker's lo
+has ::1 as well, left out so glibc's `AI_ADDRCONFIG` finds IPv4 and no
+IPv6, as in a Docker container. As Linux's,
 a message whose length is wrong or without NLM_F_REQUEST gets no
 answer (only a send's first message is read, glibc sending one; more
 are logged as missing), and any other request (not a dump, or

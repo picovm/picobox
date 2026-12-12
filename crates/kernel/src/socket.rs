@@ -26,9 +26,6 @@ use core::ops::Range;
 use kernook_abi::HYPERCALL_BUF_SIZE;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
-// By name: if_arp's glob also has netlink's constants, ambiguous with netlink's.
-use linux_raw_sys::if_arp::{ARPHRD_ETHER, ARPHRD_LOOPBACK};
-use linux_raw_sys::net::net_device_flags::*;
 use linux_raw_sys::net::*;
 use linux_raw_sys::netlink::*;
 
@@ -954,24 +951,48 @@ fn unix_path(addr: &[u8]) -> Result<&[u8]> {
 /// network, its eth0's.
 const GUEST_IP: Ipv4Addr = Ipv4Addr::new(172, 17, 0, 2);
 
-/// The interfaces a route netlink socket lists, as a container on
-/// Docker's network has them: their names, hardware types, flags beyond
-/// up and running, addresses, and prefix lengths. glibc's AI_ADDRCONFIG
-/// then finds IPv4 and no IPv6, as there.
-const INTERFACES: [(&[u8], u32, u32, Ipv4Addr, u8); 2] = [
-    (b"lo\0", ARPHRD_LOOPBACK, IFF_LOOPBACK as u32, Ipv4Addr::LOCALHOST, 8),
-    (b"eth0\0", ARPHRD_ETHER, IFF_BROADCAST as u32 | IFF_MULTICAST as u32, GUEST_IP, 16),
-];
+/// A route netlink socket's dumps, as a container on Docker's network has
+/// them (Docker 29, Linux 7.0): lo (127.0.0.1/8, index 1) and eth0
+/// (172.17.0.2/16, index 2), each dump's messages then NLMSG_DONE.
+/// Captured by running, in crates/kernel/src/netlink, inside the first
+/// container on docker0 (the one given 172.17.0.2):
+///
+/// ```sh
+/// docker run --rm python:3-slim python3 -c '
+/// import socket, struct, sys
+/// s = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW)
+/// s.send(struct.pack("=IHHIIB3x", 20, int(sys.argv[1]), 0x301, 0, 0, int(sys.argv[2])))
+/// out = b""
+/// while out[-20:-14] != b"\x14\0\0\0\3\0":
+///     out += s.recv(65536)
+/// sys.stdout.buffer.write(out)' 18 17 > links.bin
+/// ```
+///
+/// for RTM_GETLINK (of AF_PACKET, as glibc asks; 0x301 is NLM_F_REQUEST
+/// and NLM_F_DUMP, and the loop reads up to NLMSG_DONE), and the same
+/// ending in `22 2 > addrs.bin` for RTM_GETADDR of IPv4 alone. Docker's lo
+/// also has ::1; it is left out because the guest has no IPv6. (If
+/// another container holds 172.17.0.2, add `--network container:<it>` to
+/// share its network.)
+const LINKS: &[u8] = include_bytes!("netlink/links.bin");
+const ADDRS: &[u8] = include_bytes!("netlink/addrs.bin");
 
 /// struct nlmsghdr's size.
 const NLMSG_HDRLEN: usize = 16;
+/// struct nlmsghdr's sequence number and port id.
+const NLMSG_SEQ: Range<usize> = 8..12;
+const NLMSG_PORT: Range<usize> = 12..16;
+/// NLMSG_DONE's message: a header and an error code, 0.
+const DONE_LEN: usize = NLMSG_HDRLEN + 4;
 
 /// A route netlink socket's answer to the request sent (a struct
 /// nlmsghdr, then its body): a dump of the interfaces (RTM_GETLINK) or of
-/// their IPv4 addresses (RTM_GETADDR), then NLMSG_DONE; any other an
-/// error, EOPNOTSUPP, logged as missing. As Linux's, nothing for a message
-/// whose length is wrong or without NLM_F_REQUEST. glibc sends one
-/// message at a time: those after it are logged and dropped.
+/// their IPv4 addresses (RTM_GETADDR; none for IPv6); any other an
+/// error, EOPNOTSUPP, logged as missing. As Linux's, nothing for a
+/// message whose length is wrong or without NLM_F_REQUEST, and each
+/// message carries the request's sequence number and the socket's own
+/// port id, 0, whatever port id the request put. glibc sends one message
+/// at a time: those after it are logged and dropped.
 fn route(sent: &[u8]) -> Vec<u8> {
     let len = sent.get(..4).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()) as usize);
     if len < NLMSG_HDRLEN || len > sent.len() {
@@ -986,50 +1007,28 @@ fn route(sent: &[u8]) -> Vec<u8> {
     if flags & NLM_F_REQUEST == 0 {
         return Vec::new();
     }
-    let seq = &request[8..12];
-    let message = |ty: u32, flags: u32, body: &[u8]| {
-        let len = (NLMSG_HDRLEN + body.len()) as u32;
-        let (ty, flags) = ((ty as u16).to_le_bytes(), (flags as u16).to_le_bytes());
-        [&len.to_le_bytes()[..], &ty, &flags, seq, &[0; 4], body].concat()
-    };
     let dump = flags & NLM_F_DUMP == NLM_F_DUMP;
-    let (link, addr) = (ty == RTM_GETLINK as u32, ty == RTM_GETADDR as u32);
-    if !dump || !link && !addr {
+    let mut answer = if dump && ty == RTM_GETLINK as u32 {
+        LINKS.to_vec()
+    } else if dump && ty == RTM_GETADDR as u32 {
+        // rtgenmsg's family: IPv6 has no addresses here, so NLMSG_DONE alone.
+        let ipv6 = request.get(NLMSG_HDRLEN) == Some(&(AF_INET6 as u8));
+        if ipv6 { ADDRS[ADDRS.len() - DONE_LEN..].to_vec() } else { ADDRS.to_vec() }
+    } else {
         crate::missing!("netlink route request {ty}, flags {flags:#x}");
+        // struct nlmsghdr (no flags; the sequence and port set below), then
+        // struct nlmsgerr: the error and the request echoed.
         let error = (-(EOPNOTSUPP as i32)).to_le_bytes();
-        return message(NLMSG_ERROR, 0, &[&error[..], request].concat());
+        let len = (NLMSG_HDRLEN + error.len() + len) as u32;
+        let ty = (NLMSG_ERROR as u16).to_le_bytes();
+        [&len.to_le_bytes()[..], &ty, &[0; 10], &error, request].concat()
+    };
+    let mut at = 0;
+    while at < answer.len() {
+        let message = &mut answer[at..];
+        message[NLMSG_SEQ].copy_from_slice(&request[NLMSG_SEQ]);
+        message[NLMSG_PORT].fill(0);
+        at += u32::from_le_bytes(message[..4].try_into().unwrap()) as usize;
     }
-    // An address dump asks for one family (rtgenmsg's), or all.
-    let family = request.get(NLMSG_HDRLEN).copied().unwrap_or(0) as u32;
-    let ipv4 = matches!(family, AF_UNSPEC | AF_INET | AF_PACKET);
-    let mut answer = Vec::new();
-    for (i, &(name, hardware, kind, ip, prefix)) in INTERFACES.iter().enumerate() {
-        let index = (i as u32 + 1).to_le_bytes();
-        if link {
-            let flags = IFF_UP as u32 | IFF_RUNNING as u32 | IFF_LOWER_UP as u32 | kind;
-            // struct ifinfomsg: family, padding, type, index, flags, change.
-            let head =
-                [&[0, 0][..], &(hardware as u16).to_le_bytes(), &index, &flags.to_le_bytes()];
-            let body = [&head.concat()[..], &[0; 4], &attr(IFLA_IFNAME as u32, name)].concat();
-            answer.extend(message(RTM_NEWLINK as u32, NLM_F_MULTI, &body));
-        } else if ipv4 {
-            let scope: u8 = if ip.is_loopback() { 254 } else { 0 }; // host, universe
-            // struct ifaddrmsg: family, prefix length, flags, scope, index.
-            let head = [AF_INET as u8, prefix, IFA_F_PERMANENT as u8, scope];
-            let mut body = [&head[..], &index].concat();
-            body.extend(attr(IFA_ADDRESS as u32, &ip.octets()));
-            body.extend(attr(IFA_LOCAL as u32, &ip.octets()));
-            body.extend(attr(IFA_LABEL as u32, name));
-            answer.extend(message(RTM_NEWADDR as u32, NLM_F_MULTI, &body));
-        }
-    }
-    answer.extend(message(NLMSG_DONE, NLM_F_MULTI, &[0; 4]));
     answer
-}
-
-/// A struct rtattr: its length, type, and data, padded to 4 bytes.
-fn attr(ty: u32, data: &[u8]) -> Vec<u8> {
-    let len = 4 + data.len();
-    let pad = &[0; 3][..len.next_multiple_of(4) - len];
-    [&(len as u16).to_le_bytes()[..], &(ty as u16).to_le_bytes(), data, pad].concat()
 }

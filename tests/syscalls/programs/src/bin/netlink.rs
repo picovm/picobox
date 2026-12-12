@@ -5,8 +5,10 @@
 //! loopback is compared: the host's other interfaces are its own. A
 //! message too short for its length is dropped, one without NLM_F_REQUEST
 //! passed over (nothing to read), and an unknown request is an
-//! NLMSG_ERROR of EOPNOTSUPP echoing it. A netlink stream is
-//! ESOCKTNOSUPPORT.
+//! NLMSG_ERROR of EOPNOTSUPP echoing it. Every message of an answer has
+//! the request's sequence number and the socket's own port id (as
+//! getsockname names it), whatever port id the request put. A netlink
+//! stream is ESOCKTNOSUPPORT.
 
 #![no_std]
 #![no_main]
@@ -34,13 +36,15 @@ const IFA_LABEL: u16 = 3;
 
 /// A request of `ty` with `flags` and a 1-byte rtgenmsg of `family`
 /// (padded to 4), as glibc's getifaddrs sends it, whose length field says
-/// `len` (20 if right).
+/// `len` (20 if right). Its port id is one no socket has: an answer
+/// carries the socket's own instead.
 fn send(fd: u64, ty: u16, flags: u16, family: u8, len: u32) -> i64 {
     let mut m = [0u8; 20];
     m[..4].copy_from_slice(&len.to_le_bytes());
     m[4..6].copy_from_slice(&ty.to_le_bytes());
     m[6..8].copy_from_slice(&flags.to_le_bytes());
     m[8..12].copy_from_slice(&7u32.to_le_bytes()); // seq
+    m[12..16].copy_from_slice(&4242u32.to_le_bytes()); // port id
     m[16] = family;
     syscall6(__NR_sendto, fd, m.as_ptr() as u64, 20, 0, 0, 0)
 }
@@ -69,15 +73,30 @@ fn name(b: &[u8]) -> &str {
     core::str::from_utf8(&b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())]).unwrap()
 }
 
-/// Every message of the answer up to NLMSG_DONE, each passed to `each`.
+/// The socket's port id, as getsockname names it (struct sockaddr_nl's
+/// nl_pid).
+fn port(fd: u64) -> u32 {
+    let mut addr = [0u8; 12];
+    let mut len = addr.len() as u32;
+    syscall6(__NR_getsockname, fd, addr.as_mut_ptr() as u64, &raw mut len as u64, 0, 0, 0);
+    u32_at(&addr, 4)
+}
+
+/// Every message of the answer up to NLMSG_DONE, each passed to `each`;
+/// then whether each had the request's sequence number and the socket's
+/// port id.
 fn messages(fd: u64, buf: &mut [u8], mut each: impl FnMut(u16, &[u8])) {
+    let port = port(fd);
+    let mut stamped = true;
     loop {
         let n = syscall6(__NR_recvfrom, fd, buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0, 0);
         let mut at = 0;
         while at + 16 <= n as usize {
             let (len, ty) = (u32_at(buf, at) as usize, u16_at(buf, at + 4));
+            let (seq, pid) = (u32_at(buf, at + 8), u32_at(buf, at + 12));
+            stamped &= seq == 7 && pid == port;
             if ty == NLMSG_DONE {
-                println!("done, seq {}", u32_at(buf, at + 8));
+                println!("done, seq {seq}; every message the request's seq, our port: {stamped}");
                 return;
             }
             each(ty, &buf[at..at + len]);
