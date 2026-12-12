@@ -472,7 +472,7 @@ pub(super) fn next_timer() -> Option<u64> {
 /// checks the target is there (a zombie still is, as a process); one past
 /// 64 is EINVAL once a target is found (a known difference from Linux).
 pub fn kill(pid: u64, sig: u64) -> Result<u64> {
-    let (pid, me) = (pid as i32, cur());
+    let pid = pid as i32;
     let leaders = THREADS.get().all.iter().filter(|t| t.tid == t.pid);
     let pids: Vec<u32> = match pid {
         1.. => leaders.filter(|t| t.pid as i32 == pid).map(|t| t.pid).collect(),
@@ -481,7 +481,7 @@ pub fn kill(pid: u64, sig: u64) -> Result<u64> {
             Vec::new()
         }
         _ => {
-            let group = if pid == 0 { me.pgid } else { pid.unsigned_abs() };
+            let group = if pid == 0 { cur().pgid } else { pid.unsigned_abs() };
             leaders.filter(|t| t.zombie.is_none() && t.pgid == group).map(|t| t.pid).collect()
         }
     };

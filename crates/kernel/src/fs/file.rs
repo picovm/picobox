@@ -84,12 +84,9 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
 }
 
 pub fn read(fd: u64, buf: u64, len: u64) -> Result<u64> {
-    read_into(&fd::get(fd)?, user::bytes_mut(buf, len as usize))
-}
-
-pub fn read_into(f: &FileRef, out: &mut [u8]) -> Result<u64> {
+    let f = fd::get(fd)?;
     let mut f = f.borrow_mut();
-    let n = read_at(&f, out, f.pos)?;
+    let n = read_at(&f, user::bytes_mut(buf, len as usize), f.pos)?;
     f.pos += n;
     Ok(n)
 }

@@ -206,7 +206,7 @@ impl Stream {
     /// means any write makes progress.
     pub fn send(&self, bytes: &[u8], files: Vec<FileRef>, nonblock: bool) -> Result<usize> {
         let mut pipe = self.tx.as_ref().ok_or(EBADF)?.borrow_mut();
-        if pipe.readers == 0 && pipe.had_reader {
+        if pipe.no_reader() {
             return Err(EPIPE); // and SIGPIPE: see signal::sigpipe
         }
         if pipe.packets && bytes.len() > CAPACITY {
