@@ -87,7 +87,7 @@ written a field at a time with no unsafe; `read_head` and
 references), so each call says so for its type. 95 blocks and 2 impls:
 `picobox-vmm` 36 and `Mmap`'s Send and Sync
 (guest memory through `Mmap`'s pointer: the call area, `give_back`'s
-counts and madvise, RAM's top 2 MiB's two madvises, the mapping itself and `Memory::writable_mut`, the kernel's first GiB and RAM alone, read-write;
+counts and madvise, RAM's top 2 MiB's madvise and its guard's mprotect, the mapping itself and `Memory::writable_mut`, the kernel's first GiB and RAM alone, read-write;
 kvm-ioctls' `set_xsave` and `set_user_memory_region`;
 and live.rs's 18, libc calls with no std wrapper,
 its sockets and epoll, and a new fd taken as owned), `picobox-abi` 4, all in boot.rs (`read_head`

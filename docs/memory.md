@@ -28,15 +28,14 @@ programs 10-20% faster, for about 15 MiB more host memory per VM. The
 guest sees them as 2 MiB pages only if RAM starts on a 2 MiB boundary in
 the VMM (KVM maps a host page whole only where guest and host addresses
 agree within it), so guest memory is mapped whole 2 MiB pages long,
-which Linux places so, and the tail past the image unmapped after
-(`Memory::new`): left, it merged with writable memory mapped next (another
-VM's RAM, in a test process), and smaps counted that as this VM's. Both
+which Linux places on a 2 MiB boundary. Both
 ends are marked `MADV_NOHUGEPAGE`, not only left out of `MADV_HUGEPAGE`,
-so a host whose THP mode is "always" keeps them off 2 MiB pages too. The
-mark also sets the head apart from the next VM's memory, placed just
-below and one writable mapping until its image goes in, which merged
-with it otherwise. The top is also marked `MADV_DONTDUMP` (first), only
-so its flags differ from the head of the VM above it.
+so a host whose THP mode is "always" keeps them off 2 MiB pages too. Past
+RAM is one more 2 MiB page, `PROT_NONE`, its guard (`Memory::new`): Linux
+places mappings top down, so the next VM's RAM comes just below, and
+without the guard RAM's top and the head of the VM above, of like flags,
+merged into one mapping; a VMM access past a VM's memory faults there,
+never reaching a neighbour's.
 
 The first GiB is the kernel's, laid out by the table in picobox-abi's
 [memory.rs](../picobox-abi/src/memory.rs) ((start, end) pairs whose
