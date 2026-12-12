@@ -365,12 +365,17 @@ fn dirent(rec: &mut [u8], ino: u64, next: u64, ty: u32, name: &[u8]) {
 }
 
 /// Copy between fds, as read + write, with no pipe needed at either end,
-/// unlike Linux (GNU grep splices into /dev/null). An offset, if not NULL,
-/// stands for that file's position and moves on. A file's position moves
-/// by what was written; a pipe's bytes are gone even if the write fails.
+/// unlike Linux (GNU grep splices into /dev/null). The input's offset, if
+/// not NULL, stands for that file's position and moves on; an output's
+/// offset isn't supported (cp, cat, and uv copy_file_range with NULL). A
+/// file's position moves by what was written; a pipe's bytes are gone even
+/// if the write fails.
 pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Result<u64> {
+    if out_off != 0 {
+        return Err(crate::unsupported!(EINVAL, "an output offset to splice"));
+    }
     let (out, input) = (fd::get(out)?, fd::get(input)?);
-    if in_off != 0 && input.borrow().is_stream() || out_off != 0 && out.borrow().is_stream() {
+    if in_off != 0 && input.borrow().is_stream() {
         return Err(ESPIPE);
     }
     if !out.borrow().writable() {
@@ -389,15 +394,7 @@ pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Re
     let len = (count as usize).min(buf.len()).min(room);
     let pos = at(in_off)?.unwrap_or(input.borrow().pos);
     let n = input.borrow().read_at(&mut buf[..len], pos)?;
-    let bytes = &buf[..n as usize];
-    let written = match at(out_off)? {
-        None => out.borrow_mut().write(bytes)?,
-        Some(to) => {
-            let w = out.borrow_mut().write_at(bytes, to)?;
-            mm::write_struct(out_off, &(to + w))?;
-            w
-        }
-    };
+    let written = out.borrow_mut().write(&buf[..n as usize])?;
     match in_off {
         0 => input.borrow_mut().pos = pos + written,
         _ => mm::write_struct(in_off, &(pos + written))?,

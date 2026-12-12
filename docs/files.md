@@ -133,8 +133,9 @@ a pipe, as without `-t`.
 `sendfile`, `splice`, and `copy_file_range` (cp tries it first) copy
 between fds as a read and a write (GNU grep drains its input into
 `/dev/null` with `splice`): a file's position moves by what was written,
-and a read takes no more than a pipe or socket out has room for (with
-none, it waits as a write would, for its reader). `readv`
+an output's offset is unsupported (`EINVAL`: cp, cat, and uv pass
+none), and a read takes no more than a pipe or socket out has room for
+(with none, it waits as a write would, for its reader). `readv`
 and `writev` take the buffers in turn and stop at a short transfer, as
 Linux does: a socket takes what it can, and the program writes the rest.
 

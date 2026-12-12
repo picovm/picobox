@@ -93,6 +93,7 @@ fn enosys() {
         "missing fcntl 9999",
         "missing prctl 47",
         "missing prctl 3", // PR_GET_DUMPABLE
+        "missing an output offset to splice",
         "missing renameat2's flags 0x2",
         "missing mknod of a device",
         "missing syscall 284", // eventfd
