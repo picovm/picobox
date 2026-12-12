@@ -161,9 +161,19 @@ impl Server {
     /// guest hasn't read of CONTROL (messages its command outran) is
     /// dropped.
     fn exited(&mut self, exited: &[u8]) {
-        self.request.clear();
+        // Buffers a large stdin or EXEC grew go back to the host, not only
+        // to the heap; a small command's stay (a trim each cost an exec 5 us).
+        let grown = self.from_client.capacity().max(self.request.capacity()) > MOST_STDIN;
+        if grown {
+            self.request = Vec::new();
+            self.from_client = Vec::new();
+            // SAFETY: glibc's trim of its own free memory; nothing of ours is freed.
+            unsafe { libc::malloc_trim(0) };
+        } else {
+            self.request.clear();
+            self.from_client.clear();
+        }
         self.given = 0;
-        self.from_client.clear();
         let command = std::mem::replace(&mut self.command, Command::Idle);
         let code = exited.get(HEAD..).unwrap_or_default(); // the guest's bytes
         // Noted before its client hears, so its end is there once it has.

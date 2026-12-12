@@ -1115,6 +1115,46 @@ fn started(image: &str) -> String {
     served(pbox.args(["run", "-d", "--end-with", &id, image]))
 }
 
+/// A command's large stdin leaves its server no bigger once it ends: what
+/// held its messages, from the client and to the guest, goes with it
+/// (they kept 8 MB's two 128 KiB buffers and more, 376 KiB). The server's
+/// own memory: smaps' Anonymous but the guest's mapping, the one past 64
+/// MiB; the guest's few frames in RAM's 4 KiB ends, mappings of their
+/// own, count too (+120 KiB in all), the same every run.
+#[test]
+fn a_large_stdin_leaves_its_server_no_bigger() {
+    let id = started(&reference("busybox"));
+    pbox(&["exec", &id, "true"]);
+    let listed = pbox(&["ps", "--json"]);
+    let mut lines = listed.lines().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap());
+    let pid = lines.find(|e| e["name"] == id.as_str()).unwrap()["pid"].as_u64().unwrap();
+    let own = || {
+        let (mut kb, mut guest) = (0, false);
+        for line in fs::read_to_string(format!("/proc/{pid}/smaps")).unwrap().lines() {
+            // A mapping's first line: its range, in hex.
+            let range = line.split_whitespace().next().and_then(|r| r.split_once('-'));
+            if let Some((from, to)) = range {
+                let size =
+                    u64::from_str_radix(to, 16).unwrap() - u64::from_str_radix(from, 16).unwrap();
+                guest = size > 64 << 20;
+            }
+            if let Some(n) = line.strip_prefix("Anonymous:").filter(|_| !guest) {
+                kb += n.trim().trim_end_matches(" kB").parse::<u64>().unwrap();
+            }
+        }
+        kb
+    };
+    let before = own();
+    let mut exec = Command::new(picobox_tests::pbox());
+    exec.args(["exec", "-i", &id, "sh", "-c", "cat > /dev/null"]);
+    let mut child = exec.stdin(std::process::Stdio::piped()).spawn().unwrap();
+    std::io::Write::write_all(&mut child.stdin.take().unwrap(), &vec![0; 8_000_000]).unwrap();
+    assert!(child.wait().unwrap().success());
+    let after = own();
+    pbox(&["stop", &id]);
+    assert!(after < before + 192, "the server grew from {before} to {after} KiB");
+}
+
 /// Environments started with `served` and stopped leave no zombie behind:
 /// a long-lived caller (the benchmarks, starting thousands) would fill its process
 /// table with them otherwise.

@@ -416,7 +416,13 @@ while the replies come) and no exec's stdin is held whole; an exec with
 no input (`Env::exec`'s none: `pbox exec` without `-i`, the binding's
 with no stdin) sends the empty STDIN with its EXEC, and makes no
 thread (one cost a warm exec of `true` a third: 196 to 133 µs). A message
-past `MOST_STDIN` ends the command as a hangup does. The server watches
+past `MOST_STDIN` ends the command as a hangup does. Nor is it kept after: a
+command whose messages, from the client or to the guest, grew a buffer
+past `MOST_STDIN` (a large stdin, or a large EXEC) ends with both
+buffers let go and glibc's free heap trimmed (`malloc_trim`), so an
+upload leaves the server no bigger (8 MB through `exec -i`: +120 KiB of
+its own memory, +376 when it kept them). A smaller command's buffers
+stay: a trim each cost the next exec 5 us. The server watches
 the client while its command runs (`Command`'s epoll, `watch`): for
 more while the client writes and init has taken its last STDIN, else
 for its hangup alone; it accepts no other client meanwhile. A request cut short (its client
