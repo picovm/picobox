@@ -87,9 +87,10 @@ of memory, and until then a step reusing them costs no fault-in (a
 repeated 256 MiB step: 270 ms, against 350 with `MADV_DONTNEED`). They
 may read as the old data or as zero, so the kernel zeroes every frame it
 reuses, which keeps runs the same either way. The 32 MiB freed last stay,
-since they are reused first: giving all back cost the next Python step
-9%. So an environment holds what it uses plus 32 MiB, not the most it
-ever used (the tests' `resident` counts what the host can't take back:
+RAM's and the disk's each, since they are reused first: giving all back
+cost the next Python step 9%, and a step writing and deleting a 32 MiB
+file 33 ms against 15. So an environment holds what it uses plus 64
+MiB, not the most it ever used (the tests' `resident` counts what the host can't take back:
 resident less `LazyFree`). Asking for memory needs no request: the host gives a
 page the first time the guest touches it.
 

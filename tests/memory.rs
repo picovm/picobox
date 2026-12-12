@@ -16,7 +16,7 @@ fn freed_memory_goes_back() {
     let dd = "dd if=/dev/zero of=/dev/null bs=128M count=1 2>/dev/null\n";
     assert_eq!(vm.run(&mut Captured::lines(&[dd])).unwrap(), Exit::Paused);
     let held = resident(&vm) >> 20;
-    assert!(held < 64, "the host holds {held} MiB");
+    assert!(held < 96, "the host holds {held} MiB");
 }
 
 /// A step fills 256 MiB and exits; the next maps 256 MiB, made of the
@@ -53,7 +53,8 @@ fn an_idle_shell_is_small() {
 /// Files are on the disk, not in RAM: with 256 MiB of RAM a 1 GiB file
 /// fits, and a program beside it can still have 200 MiB (`-m` limits
 /// programs, as docker's does), mostly in 2 MiB host pages. Deleted, its
-/// pages go back to the host.
+/// pages go back to the host, but the 32 MiB the disk keeps for the next
+/// step (`frame::give_back`).
 #[test]
 fn files_are_on_the_disk() {
     let busybox = image(&reference("busybox"));
@@ -82,5 +83,5 @@ fn files_are_on_the_disk() {
     assert!(huge >> 10 > 512, "the disk's new pages are in {} MiB of huge pages", huge >> 10);
     assert_eq!(vm.run(&mut Captured::lines(&["rm /f\n"])).unwrap(), Exit::Paused);
     let held = resident(&vm) >> 20;
-    assert!(held < 64, "the host holds {held} MiB");
+    assert!(held < 96, "the host holds {held} MiB");
 }

@@ -243,14 +243,14 @@ pub fn release(frame: u64) {
     }
 }
 
-/// Free frames kept back from the host (32 MiB), the last freed, which are
-/// reused first: a typical next step runs in them, without the host
-/// faulting pages in again (giving all back cost a Python step 9%).
+/// Free frames kept back from the host (32 MiB), RAM's and the disk's each,
+/// the last freed, which are reused first: a typical next step runs in
+/// them, without the host faulting pages in again (giving all back cost a
+/// Python step 9%, and a step writing and deleting a 32 MiB file 2x).
 const KEEP: usize = 8192;
 
-/// Give the host back the frames freed since the last time: RAM's but
-/// `KEEP`, the disk's all.
+/// Give the host back the frames freed since the last time, but `KEEP`.
 pub fn give_back() {
     FREE.get().give_back(KEEP);
-    DISK_FREE.get().give_back(0);
+    DISK_FREE.get().give_back(KEEP);
 }
