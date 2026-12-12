@@ -5,7 +5,7 @@
 //! (`Captured`).
 
 use host::store::EARLIEST;
-use host::{Exit, Host, Mmap, Net, Run, Vm};
+use host::{Exit, Host, Mmap, Run, Vm};
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
@@ -161,14 +161,13 @@ pub struct Outcome {
 
 /// A VM's host for tests: stdin from `input`, in chunks, where `None`
 /// pauses the VM (and none left is its end); the output, errors, and
-/// kernel's messages kept; and the network.
+/// kernel's messages kept; no real time (the network is the VM's).
 #[derive(Default)]
 pub struct Captured {
     pub input: VecDeque<Option<Vec<u8>>>,
     pub output: Vec<u8>,
     pub errors: Vec<u8>,
     pub log: Vec<u8>,
-    pub net: Net,
 }
 
 impl Captured {
@@ -206,8 +205,9 @@ impl Host for Captured {
         }
         Ok(n)
     }
-    fn net(&mut self, request: &[u8], answer: &mut [u8]) -> io::Result<usize> {
-        Ok(self.net.call(request, answer))
+    /// No real time: the same run twice reads the same clock.
+    fn now(&mut self) -> io::Result<u64> {
+        Ok(0)
     }
 }
 

@@ -2,10 +2,10 @@
 //! has the host sockets, and the host's TCP/IP does the protocol; we keep
 //! what programs see, so fds, poll, and epoll work as for any file.
 //!
-//! Loopback stays inside the guest, with or without the network, as a
-//! container's own localhost does: a socket bound to a loopback address
-//! (or any address) and listening takes connections to that port at
-//! 127.0.0.1, ::1, or any address, each a pair of pipes (`Stream`).
+//! Loopback stays inside the guest, as a container's own localhost does:
+//! a socket bound to a loopback address (or any address) and listening
+//! takes connections to that port at 127.0.0.1, ::1, or any address, each
+//! a pair of pipes (`Stream`).
 //! Unix stream sockets are the same, found by a socket file's path.
 //!
 //! Poll and epoll ask the VMM whether a host socket is ready (`ready`).
@@ -107,8 +107,8 @@ pub fn socket(domain: u64, ty: u64, protocol: u64) -> Result<u64> {
         // A Unix socket stays in the guest; a stream is all programs needed.
         (AF_UNIX, SOCK_STREAM) => None,
         (AF_INET | AF_INET6, SOCK_STREAM | SOCK_DGRAM) => {
-            // Without the network the VMM refuses, and the socket reaches
-            // only the guest's own loopback.
+            // If the host refuses the family, the socket reaches only the
+            // guest's own loopback.
             match host::call(NET_SOCKET, ty, &[&family.to_le_bytes()]).0 {
                 Ok(host) => Some(host as u32),
                 Err(EAFNOSUPPORT) => None,

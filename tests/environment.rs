@@ -2,10 +2,10 @@
 //! served in-process by `host::env::serve`. Its own binary: a fork forks
 //! the process, and no other test's threads may be running then.
 
+use host::Run;
 use host::env::{Env, Server};
 use host::journal::{self, Header, Record, Replay};
 use host::store::{DEFAULT_PATH, EARLIEST};
-use host::{Net, Run};
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::os::unix::net::UnixListener;
@@ -45,7 +45,7 @@ fn environment() {
         let socket = socket.clone();
         let record = record.clone();
         move || {
-            let env = Server::new(listener, socket, nonce, Net::default(), Box::new(io::sink()));
+            let env = Server::new(listener, socket, nonce, Box::new(io::sink()));
             let journal: Box<dyn Write> = Box::new(File::create(&record).unwrap());
             let host = Record::new(env, journal, &header).unwrap();
             let vm = host::boot(image(&header.image), &header.run, false).unwrap();

@@ -27,7 +27,7 @@ pub use net::{Net, socket_addr};
 /// The host's time, in ns since 1970: what the network's answers carry,
 /// and what a live environment's or a run's clock catches up to when input
 /// comes (see the kernel's time.rs).
-pub fn host_time() -> u64 {
+fn host_time() -> u64 {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
     now.map_or(0, |d| d.as_nanos() as u64)
 }
@@ -49,7 +49,8 @@ pub struct Run {
 }
 
 /// What the guest asks of the host while it runs: all of the boundary
-/// after boot. (A journal records a run by wrapping one.)
+/// after boot. (A journal records a run by wrapping one, and a replay
+/// answers in its place.)
 pub trait Host {
     /// The program's output (fd 1).
     fn stdout(&mut self, bytes: &[u8]) -> io::Result<()>;
@@ -66,11 +67,14 @@ pub trait Host {
     /// time: the guest's wall clock catches up to it (a live environment's
     /// clock moves on between commands, as real time does).
     fn now(&mut self) -> io::Result<u64> {
-        Ok(0)
+        Ok(host_time())
     }
-    /// A network request (`Net` serves them): the
-    /// answer goes in `answer`; returns its length.
-    fn net(&mut self, request: &[u8], answer: &mut [u8]) -> io::Result<usize>;
+    /// A network request, which the VM's host sockets, `net`, serve unless
+    /// the host answers it itself (a replay, from its journal): the answer
+    /// goes in `answer`; returns its length.
+    fn net(&mut self, net: &mut Net, request: &[u8], answer: &mut [u8]) -> io::Result<usize> {
+        Ok(net.call(request, answer))
+    }
 }
 
 /// How the guest ended.
@@ -175,9 +179,8 @@ impl Drop for Mmap {
     }
 }
 
-/// A VM: guest RAM, its disk, and one vCPU. With no devices or
-/// interrupts, this and its memory are all of its state (but for a run's
-/// host sockets, which its `Host` holds).
+/// A VM: guest RAM, its disk, one vCPU, and its host sockets. With no
+/// devices or interrupts, this and its memory are all of its state.
 pub struct Vm {
     // Dropped in this order: the vCPU and the VM before the memory they map.
     vcpu: VcpuFd,
@@ -185,6 +188,7 @@ pub struct Vm {
     _vm: VmFd,
     ram: Mmap,
     disk: Mmap,
+    net: Net,
     /// Paused at a read of stdin of at most this many bytes.
     paused: Option<usize>,
 }
@@ -224,7 +228,7 @@ impl Vm {
         let disk = Mmap::disk(image)?;
         let vm = kvm_vm(&ram, &disk)?;
         let vcpu = arch::create_vcpu(&vm, ram.as_mut_slice())?;
-        Ok(Vm { vcpu, _vm: vm, ram, disk, paused: None })
+        Ok(Vm { vcpu, _vm: vm, ram, disk, net: Net::default(), paused: None })
     }
 
     /// Where guest RAM and the disk are in this process, for measuring what
@@ -243,9 +247,11 @@ impl Vm {
     /// This VM in `state` (`save`'s), its KVM VM let go: in a forked
     /// process, whose guest RAM and disk are the host's copy-on-write copy
     /// of ours, a VM to `resume` there (KVM keeps a VM to the process that
-    /// made it) or keep as a checkpoint.
-    pub fn snapshot(self, state: State) -> Snapshot {
-        Snapshot { ram: self.ram, disk: self.disk, state, paused: self.paused }
+    /// made it) or keep as a checkpoint. Its host sockets are reset: their
+    /// connections stay the original's.
+    pub fn snapshot(mut self, state: State) -> Snapshot {
+        self.net.reset();
+        Snapshot { ram: self.ram, disk: self.disk, net: self.net, state, paused: self.paused }
     }
 
     /// Run until the program exits, the kernel panics, or `host` pauses
@@ -283,7 +289,7 @@ impl Vm {
                         (EXIT, code) => return Ok(Exit::Code(code as u8)),
                         (NET_SOCKET..=NET_WAIT, _) => {
                             let request = buf[..len].to_vec(); // the answer goes in buf
-                            host.net(&request, buf)?;
+                            host.net(&mut self.net, &request, buf)?;
                             continue;
                         }
                         _ => unreachable!("request op {op}"),
@@ -316,12 +322,13 @@ impl Vm {
     }
 }
 
-/// A paused VM without a KVM VM: guest RAM, the disk, and the vCPU's
-/// state. A process holding one forks to `resume` it, so that it stays
-/// for the next.
+/// A paused VM without a KVM VM: guest RAM, the disk, the vCPU's state,
+/// and its host sockets, reset. A process holding one forks to `resume`
+/// it, so that it stays for the next.
 pub struct Snapshot {
     ram: Mmap,
     disk: Mmap,
+    net: Net,
     state: State,
     paused: Option<usize>,
 }
@@ -331,7 +338,8 @@ impl Snapshot {
     pub fn resume(self) -> Result<Vm, Box<dyn Error>> {
         let vm = kvm_vm(&self.ram, &self.disk)?;
         let vcpu = arch::restore(&vm, &self.state)?;
-        Ok(Vm { vcpu, _vm: vm, ram: self.ram, disk: self.disk, paused: self.paused })
+        let Snapshot { ram, disk, net, paused, .. } = self;
+        Ok(Vm { vcpu, _vm: vm, ram, disk, net, paused })
     }
 }
 

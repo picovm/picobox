@@ -2,7 +2,8 @@
 
 The guest has no network stack: its socket calls go to the VMM, which
 makes them on host sockets, so the host's TCP/IP does the protocol.
-Loopback stays inside the guest. The VMM decides where the guest may go.
+Loopback stays inside the guest. The guest reaches wherever the host
+does, as a container does.
 
 ## How it works (`net.rs`, `net/msg.rs`; the VMM's `crates/vmm/src/net.rs`)
 
@@ -53,11 +54,6 @@ missing).
 A connect to `AF_UNSPEC` dissolves the association (getaddrinfo reuses
 its socket so); a connected stream socket is `EISCONN`.
 
-A VMM without the network (`Net::default()`, in tests and replays) opens
-no host socket, whatever the kernel asks (a program could take over the
-kernel, so the kernel can't be what decides), and the kernel's socket
-then reaches only the guest's own loopback.
-
 Loopback stays in the guest, as a container's own localhost does:
 binding is to a loopback address or any address (others
 `EADDRNOTAVAIL`), ports kept per family (port 0 picks one in
@@ -67,8 +63,7 @@ reaches an IPv6 listener when no IPv4 one is there): two pipes, one each
 way (`Stream`), the same as a socketpair. A client bound to any address
 is then from the address it reached, as Linux picks it (Redis lets only
 loopback peers in). With nothing listening there, the connect goes to
-the VMM, which refuses it (`ECONNREFUSED`); a VMM without the network
-refuses it too. Flattening
+the VMM, which refuses it (`ECONNREFUSED`). Flattening
 (`import.rs`) puts an `/etc/hosts` naming localhost in place of the
 image's, as Docker does in every container, so `localhost` resolves.
 
@@ -106,9 +101,9 @@ DNS is the program's own (libc reads `/etc/resolv.conf` and asks over
 UDP), so it needs only that file: flattening puts one in place of the
 image's, naming Docker's fallback resolvers, Google's 8.8.8.8 and
 8.8.4.4. Docker copies the host's instead, but those are often private
-addresses (a cloud network's resolver), which the policy would have to
-let through; public ones need no exception, and every run, wherever
-recorded, has the same file.
+addresses (a cloud network's resolver), which a replay's or another
+host's network may not reach; public ones work from anywhere, and every
+run, wherever recorded, has the same file.
 
 Open connections are host state, outside the VM: they won't survive a
 fork of the VM (in the copy each answers `ECONNRESET`, and poll reports

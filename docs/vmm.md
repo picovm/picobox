@@ -12,7 +12,7 @@ boundary's interface is the one `host` sees. About 600 lines of code:
 |---|---|
 | `crates/vmm/src/lib.rs` | `Vm`: guest RAM, the disk, the boot block, the run loop that answers the guest's calls, and the `Snapshot` a fork or checkpoint copies |
 | `crates/vmm/src/arch.rs` | the vCPU: boot page tables, 64-bit mode, CPUID, and its state for a fork |
-| `crates/vmm/src/net.rs` | `Net`: the guest's sockets as host sockets, and where they may reach |
+| `crates/vmm/src/net.rs` | `Net`: the guest's sockets as host sockets (reset in a fork's copy) |
 | `crates/abi` | what both sides share: the memory map, the boot block, the calls' byte layout, the MSRs the kernel sets, the boot page tables' entries |
 
 ## The boundary
@@ -60,20 +60,24 @@ VMM (bounds checks keep it safe); what its programs choose (a socket's
 family, an address) is, as `network.md` says.
 
 The VMM's state is one struct, `Vm` (`crates/vmm/src/lib.rs`): the vCPU,
-the KVM VM, guest RAM, and the disk. Everything else (the file
-tree, processes, time, even `IO_BUF`) is in guest RAM, but for a run's
-host sockets (`Net`, which the `Host` holds). `Vm::run` turns the exits
-into calls on a `Host` (stdout, stderr, log, read, net): the terminal for
-`wl run`, a buffer in tests, a journal wrapping either. It answers
-`WRITE`, `READ`, `RELEASE`, and `EXIT` through the `Host`'s methods; a
-`NET_*` request goes whole to `Host::net`, which passes it to
-`Net::call`, so that a journal wrapping the `Host` records the answer. A
+the KVM VM, guest RAM, the disk, and the guest's host sockets (`Net`).
+Everything else (the file tree, processes, time, even `IO_BUF`) is in
+guest RAM. `Vm::run` turns the exits into calls on a `Host` (stdout,
+stderr, log, read, now, net): the terminal for `wl run`, a live
+environment's server, a buffer in tests, a journal wrapping any of them.
+It answers `WRITE`, `READ`, `RELEASE`, and `EXIT` through the `Host`'s
+methods, a read's time from `Host::now` (the host's clock unless the
+`Host` says otherwise: tests say none); a `NET_*` request goes whole to
+`Host::net` with the VM's `Net`, which serves it unless the `Host`
+answers it itself: a journal wrapping the `Host` records the answer, and
+a replay gives the recorded one, the `Net` never used. So only the
+journals know of journals, and no `Host` holds sockets. A
 `Host` can pause the VM at a read of stdin (`Exit::Paused`); `run`
 resumes it with the read. A fork or checkpoint copies a paused VM:
 `Vm::save` reads the vCPU's state where its KVM VM was made (KVM keeps a
 VM to the process that made it), and in a forked process `Vm::snapshot`
 lets that KVM VM go, leaving a `Snapshot` (guest RAM, the disk, the
-state), which `Snapshot::resume` makes a VM again in the process that
+state, and the sockets, reset: their connections stay the original's), which `Snapshot::resume` makes a VM again in the process that
 calls it: the fork's child at once, a checkpoint's for each copy.
 
 CPUID is not the host's but a fixed table, `PINNED` in `arch.rs`, the

@@ -70,14 +70,14 @@ pub fn socket_addr(sa: &[u8]) -> Option<SocketAddr> {
 impl Net {
     /// In a forked copy of the VM: the parent's connections stay the
     /// parent's, so here they are reset.
-    pub fn reset(&mut self) {
+    pub(crate) fn reset(&mut self) {
         for socket in &mut self.sockets {
             *socket = Socket::Gone;
         }
     }
 
     /// Serve `request`, putting the answer in `answer`; returns its length.
-    pub fn call(&mut self, request: &[u8], answer: &mut [u8]) -> usize {
+    pub(crate) fn call(&mut self, request: &[u8], answer: &mut [u8]) -> usize {
         let now = crate::host_time();
         let out = &mut answer[ANSWER_HEAD..];
         let Request { op, handle: sock } = read_head(request);

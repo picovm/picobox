@@ -31,7 +31,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command};
-use worldline_vmm::{Exit, Host, Net, Vm};
+use worldline_vmm::{Exit, Host, Vm};
 
 /// The server: the environment's own command (as `docker run -d`'s) runs in
 /// the background with its output dropped, then each command in a
@@ -80,18 +80,11 @@ pub struct Server {
     /// What paused the VM, `f` (fork) or `c` (checkpoint), and the client
     /// that asked, answered by the copy.
     paused_by: Option<(u8, UnixStream)>,
-    net: Net,
     log: Box<dyn Write>,
 }
 
 impl Server {
-    pub fn new(
-        listener: UnixListener,
-        path: PathBuf,
-        nonce: &str,
-        net: Net,
-        log: Box<dyn Write>,
-    ) -> Self {
+    pub fn new(listener: UnixListener, path: PathBuf, nonce: &str, log: Box<dyn Write>) -> Self {
         Server {
             listener,
             path,
@@ -101,7 +94,6 @@ impl Server {
             out: Vec::new(),
             stopper: None,
             paused_by: None,
-            net,
             log,
         }
     }
@@ -177,14 +169,6 @@ impl Host for Server {
         buf[..n].copy_from_slice(&self.request[..n]);
         self.request.drain(..n);
         Ok(n)
-    }
-
-    fn net(&mut self, request: &[u8], answer: &mut [u8]) -> io::Result<usize> {
-        Ok(self.net.call(request, answer))
-    }
-
-    fn now(&mut self) -> io::Result<u64> {
-        Ok(worldline_vmm::host_time())
     }
 }
 
@@ -268,9 +252,8 @@ fn copy(
 
 /// In a new copy or snapshot (after `disown`): serve at `path` from now
 /// on, a new socket or, to `restore`, the environment's there
-/// (`take_over`), the parent's host connections reset, journaling to
-/// `journal` (`branch`'s); then answer `client` with the id, `path`'s
-/// stem.
+/// (`take_over`), journaling to `journal` (`branch`'s); then answer
+/// `client` with the id, `path`'s stem.
 fn own(
     host: &mut Served,
     journal: &Option<String>,
@@ -286,7 +269,6 @@ fn own(
     let server = host.host();
     server.listener = listener?;
     server.path = path;
-    server.net.reset();
     if let Some(journal) = journal {
         // Renamed: a predecessor restored from here too, killed, may still
         // be writing the one it replaces.

@@ -13,7 +13,7 @@ pub mod trace;
 use import::import;
 use std::error::Error;
 use worldline_abi::{BOOT, KERNEL_ADDR};
-pub use worldline_vmm::{Exit, Host, Mmap, Net, Run, Vm};
+pub use worldline_vmm::{Exit, Host, Mmap, Run, Vm};
 
 /// The guest kernel, built for its own target by build.rs: a `wl` always
 /// runs the kernel it was built with.

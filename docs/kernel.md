@@ -49,7 +49,7 @@ or else:
   page, which isn't mapped);
 - a no-op: `fsync`, `msync`, `fadvise64`;
 - the error Linux would give in our situation, when programs cope with
-  it: `rseq`; `socket` without the network; the `*xattr` calls, as on a
+  it: `rseq`; `socket` in a family the host lacks; the `*xattr` calls, as on a
   file system without extended attributes.
 
 A NULL path is `EFAULT`, as on Linux (Rust's standard library probes

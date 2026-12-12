@@ -11,7 +11,7 @@
 
 use std::error::Error;
 use std::io::{self, Write};
-use worldline_vmm::{Exit, Host, Run};
+use worldline_vmm::{Exit, Host, Net, Run};
 
 /// What a journal ran: enough, with the image, to run it again.
 #[derive(Debug, PartialEq)]
@@ -132,9 +132,9 @@ impl<H: Host, W: Write> Host for Record<H, W> {
         Ok(t)
     }
 
-    fn net(&mut self, request: &[u8], answer: &mut [u8]) -> io::Result<usize> {
+    fn net(&mut self, net: &mut Net, request: &[u8], answer: &mut [u8]) -> io::Result<usize> {
         self.sent.add(b'N', request);
-        let n = self.host.net(request, answer)?;
+        let n = self.host.net(net, request, answer)?;
         self.record(b'N', &[&answer[..n]])?;
         Ok(n)
     }
@@ -261,7 +261,8 @@ impl<H: Host> Host for Replay<'_, H> {
         Ok(u64::from_le_bytes(t.try_into().unwrap()))
     }
 
-    fn net(&mut self, request: &[u8], answer: &mut [u8]) -> io::Result<usize> {
+    /// From the journal: the VM's sockets are never used.
+    fn net(&mut self, _: &mut Net, request: &[u8], answer: &mut [u8]) -> io::Result<usize> {
         self.sent.add(b'N', request);
         let bytes = self.next(b'N', "the program used the network")?;
         Self::answer(bytes, answer)
@@ -293,7 +294,7 @@ mod tests {
             Ok(input.len())
         }
         /// Answers with the request reversed.
-        fn net(&mut self, request: &[u8], answer: &mut [u8]) -> io::Result<usize> {
+        fn net(&mut self, _: &mut Net, request: &[u8], answer: &mut [u8]) -> io::Result<usize> {
             for (a, r) in answer.iter_mut().zip(request.iter().rev()) {
                 *a = *r;
             }
@@ -314,7 +315,7 @@ mod tests {
             }
             host.stdout(say)?;
             host.stdout(&buf[..n])?;
-            let m = host.net(&buf[..n], &mut answer)?;
+            let m = host.net(&mut Net::default(), &buf[..n], &mut answer)?;
             host.stdout(&answer[..m])?;
         }
     }
