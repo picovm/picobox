@@ -98,7 +98,7 @@ pub fn file(inode: InodeRef) -> Target {
 /// The last number given a pipe or a socket (`object_ino`). Counted, not
 /// its address: a run's numbers, and so its journal, don't depend on the
 /// heap's layout, and no kernel address shows. From 2^32, past any tree
-/// file's (`fs::NEXT_INO` counts from the image's inodes).
+/// file's (`fs::Fs.next_ino` counts from the image's inodes).
 static OBJECT_INO: Global<u64> = Global::new(1 << 32);
 
 /// A new pipe's or socket's number, its own for its life.

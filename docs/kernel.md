@@ -93,7 +93,8 @@ unconnected socket names none, and is always ready (`POLLHUP`).
 
 ## Where state lives
 
-The kernel's state is its statics (`Global`s, each file's in one place),
+The kernel's state is its statics (`Global`s, each file's in one place, a
+struct a part where a file has several: `Frames`, `Fs`, `Clock`),
 and what they hold; "boot" is set at boot and never reset, only changed
 as the run goes:
 
@@ -106,14 +107,14 @@ as the run goes:
 | Record locks (`LOCKS`) | `fd.rs` | each lock's file (by inode number), process, byte range, and kind | boot; a lock goes at its unlock, or as its process closes any fd of the file (an exit closes them all) |
 | Absorbed faults (`ABSORBED`) | `mm.rs` | the running syscall's number, the pages it absorbed with the entries they replaced, the scratch frame | as each syscall returns, and as a process ends |
 | Object numbers (`OBJECT_INO`) | `file.rs` | the last number given a pipe or a socket | boot; it only moves on |
-| Frames and the kernel heap | `frame.rs` | the frames never handed out (`UNUSED_START`, `UNUSED_END`), RAM's and the image's end, the free frames, each frame's count, the heap | boot |
-| The file tree | `fs.rs` | the image's metadata, the root, the next inode number, the distinct modes and owners (`PERMS`), its inodes looked up (`INODES`, off the heap, after the frame lists), the last image directories made (`RECENT`) and the hints of those none holds (`HINTS`) | boot; an inode goes with its last holder unless it changed (a directory's names or time too), a changed one's with its last name and holder |
+| Frames and the kernel heap (`FRAMES`, `HEAP`) | `frame.rs` | `Frames`: the frames never handed out (`unused`), RAM's and the image's end, the free frames, each frame's count (`shares`); the heap's free lists and pages | boot |
+| The file tree (`FS`, `LOOKUP`) | `fs.rs` | `Fs`: the image's metadata (`lower`), the root, the next inode number, the distinct modes and owners (`perms`), its inodes looked up (`inodes`, off the heap, after the frame lists); `Lookup`, a cache: the last image directories made (`recent`) and the hints of those none holds (`hints`) | boot; an inode goes with its last holder unless it changed (a directory's names or time too), a changed one's with its last name and holder |
 | `/proc` | `pseudo.rs` | its inode numbers and its own names | boot |
 | Pseudo-terminals | `pty.rs` | the next one's number | boot |
 | Sockets inside the guest | `socket.rs` | the sockets bound to ports (`BOUND`: by family and port; a Unix one's name holds it), the next ephemeral port | boot; an entry goes with its socket (`Drop`) |
 | Host channels | `net.rs` | each dialed channel's last edge; the last WAIT's channels and responses | a channel at its hangup; the WAIT's lists at each WAIT |
-| Clocks and randomness | `time.rs` | time since boot, the boot time, the two generators' states | boot; they only move on |
-| The VMM's side | `hypercall.rs` | stdin read ahead, the log level, the hashes of what `missing` has logged | boot |
+| Clocks and randomness (`CLOCK`, `RANDOM`) | `time.rs` | `Clock`: time since boot, the boot time; `Random`: the two generators' states | boot; they only move on |
+| The VMM's side (`PORT`) | `hypercall.rs` | `Port`: a WAIT's pairs (kept for their room), stdin read ahead, the log level, the hashes of what `missing` has logged | boot |
 | The CPU's tables | `arch.rs` | GDT, TSS, IDT | boot |
 | Debug counters | `frame.rs` | for the trace line and the tests: allocations, frames taken (read by `kernook-cli/src/profile.rs`) | boot |
 
@@ -181,7 +182,7 @@ counter); `close_range`'s flags (`EINVAL`); `waitid` but for `P_PID` and `P_ALL`
 protocol not there (`EAFNOSUPPORT`, or `EOPNOTSUPP`, `EINVAL`; netlink's
 protocols but route's `EPROTONOSUPPORT`: `network.md`). What is approximated on
 purpose, without a log, is a known difference from Linux. The kernel sends its log only
-when the boot block's `log` (a bool, kept in `hypercall::LOGGING`) says so: true
+when the boot block's `log` (a bool, kept in `hypercall::Port.logging`) says so: true
 for `nook run --log`, the benchmark runners, and the tests; otherwise
 `log!` and `missing` do nothing, not even format their message. The log
 takes nothing from the heap (`missing` keeps 256 hashes, not strings,

@@ -12,24 +12,30 @@ pub const SEC: u64 = 1_000_000_000;
 
 // ## Clocks
 
-/// Time since boot: it advances 1 µs per read, so loops waiting
-/// for time to pass still finish, and jumps to the end of a sleep or
-/// timeout when every thread waits (sched.rs): waits take no real time.
-static MONOTONIC_NS: Global<u64> = Global::new(0);
-/// When the guest booted, in ns since 1970: at first the boot block's
-/// (the image's creation), then moved on, never back, by the host's time
-/// in each response that brings something from outside (a WAIT's, a RECV's
-/// of stdin or a connection; less time since boot), so that what comes from outside (certificates,
-/// signed package lists) is not from the future. Only those
-/// responses bring real time in, and they are journaled: runs stay
-/// reproducible.
-static BOOT_TIME_NS: Global<u64> = Global::new(0);
+/// The two numbers every clock is made of, in ns.
+#[repr(C)] // `monotonic` first: the host's trace reads it (host/src/profile.rs)
+struct Clock {
+    /// Time since boot: it advances 1 µs per read, so loops waiting for
+    /// time to pass still finish, and jumps to the end of a sleep or
+    /// timeout when every thread waits (sched.rs): waits take no real time.
+    monotonic: u64,
+    /// When the guest booted, since 1970: at first the boot block's (the
+    /// image's creation), then moved on, never back, by the host's time in
+    /// each response that brings something from outside (a WAIT's, a
+    /// RECV's of stdin or a connection; less time since boot), so that
+    /// what comes from outside (certificates, signed package lists) is not
+    /// from the future. Only those responses bring real time in, and they
+    /// are journaled: runs stay reproducible.
+    boot_time: u64,
+}
+
+static CLOCK: Global<Clock> = Global::new(Clock { monotonic: 0, boot_time: 0 });
 
 pub fn init(boot_time: u64, seed: u32) {
-    *BOOT_TIME_NS.get() = boot_time;
+    CLOCK.get().boot_time = boot_time;
     // A multiply by the golden ratio spreads nearby seeds over every bit;
     // no u32 makes the state 0, where xorshift would stay.
-    *RANDOM.get() ^= (seed as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    RANDOM.get().state ^= (seed as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
 }
 
 pub fn clock_gettime(clock: u64, ts: u64) -> Result<u64> {
@@ -62,43 +68,43 @@ pub fn clock_getres(res: u64) -> Result<u64> {
 /// A response from outside came at `host_ns` (ns since 1970): the boot
 /// time moves on so that the wall clock reads it now, if behind.
 pub fn catch_up_boot_time(host_ns: u64) {
-    let boot_time = BOOT_TIME_NS.get();
-    *boot_time = (*boot_time).max(host_ns.saturating_sub(monotonic()));
+    let Clock { monotonic, boot_time } = CLOCK.get();
+    *boot_time = (*boot_time).max(host_ns.saturating_sub(*monotonic));
 }
 
 /// Time since boot now, without advancing it.
 pub fn monotonic() -> u64 {
-    *MONOTONIC_NS.get()
+    CLOCK.get().monotonic
 }
 
 /// Time passes to `when` (a timeout ending while every thread waits).
 pub fn jump_to(when: u64) {
-    let now = MONOTONIC_NS.get();
+    let now = &mut CLOCK.get().monotonic;
     *now = (*now).max(when);
 }
 
 /// A clock read: time since boot, advanced by the read's 1 µs first.
 pub fn read_clock() -> u64 {
-    *MONOTONIC_NS.get() += 1000;
-    *MONOTONIC_NS.get()
+    CLOCK.get().monotonic += 1000;
+    CLOCK.get().monotonic
 }
 
 /// What rdtsc reads: virtual time plus under 1 µs of seeded noise (so it
 /// still only rises). A real TSC's steps vary, and aws-lc's jitter entropy
 /// (hf_xet's TLS, with no RDRAND) aborts on a timer whose steps don't.
 pub fn tsc() -> u64 {
-    read_clock() + xorshift(NOISE.get()) % 1000
+    read_clock() + xorshift(&mut RANDOM.get().noise) % 1000
 }
 
 /// The wall clock (CLOCK_REALTIME) now, in ns since 1970 (a file's times).
 pub fn realtime_ns() -> i64 {
-    (read_clock() + *BOOT_TIME_NS.get()) as i64
+    (read_clock() + CLOCK.get().boot_time) as i64
 }
 
 /// What `clock` adds to time since boot: the wall clock's offset, or 0.
 fn offset(clock: u32) -> u64 {
     match clock {
-        CLOCK_REALTIME | CLOCK_REALTIME_COARSE => *BOOT_TIME_NS.get(),
+        CLOCK_REALTIME | CLOCK_REALTIME_COARSE => CLOCK.get().boot_time,
         _ => 0,
     }
 }
@@ -157,11 +163,17 @@ pub fn deadline(ns: Option<u64>, absolute: bool, clock: u32) -> Option<u64> {
 
 // ## Randomness
 
-/// rdtsc's noise's own state, so that how often a program reads rdtsc
-/// doesn't change what getrandom gives.
-static NOISE: Global<u64> = Global::new(0x9e37_79b9_7f4a_7c15);
-/// `random`'s generator.
-static RANDOM: Global<u64> = Global::new(0x2545_f491_4f6c_dd1d);
+/// The two generators' states (xorshift's).
+struct Random {
+    /// rdtsc's noise's own, so that how often a program reads rdtsc
+    /// doesn't change what getrandom gives.
+    noise: u64,
+    /// `random`'s.
+    state: u64,
+}
+
+static RANDOM: Global<Random> =
+    Global::new(Random { noise: 0x9e37_79b9_7f4a_7c15, state: 0x2545_f491_4f6c_dd1d });
 
 pub fn getrandom(buf: u64, len: u64, flags: u64) -> Result<u64> {
     if flags & !(GRND_NONBLOCK | GRND_RANDOM | GRND_INSECURE) as u64 != 0 {
@@ -178,7 +190,7 @@ pub fn getrandom(buf: u64, len: u64, flags: u64) -> Result<u64> {
 pub fn random(out: &mut [u8]) {
     for page in out.chunks_mut(crate::frame::PAGE as usize).take_while(|_| !mm::absorbed()) {
         for b in page {
-            *b = xorshift(RANDOM.get()) as u8;
+            *b = xorshift(&mut RANDOM.get().state) as u8;
         }
     }
 }

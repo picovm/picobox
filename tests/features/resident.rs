@@ -17,7 +17,7 @@ use std::time::Duration;
 /// RAM where its pages start, would hold alone. (Usually about 470 KiB;
 /// over 1 MiB, now and then, under a full test run.) However many files
 /// its image has: here busybox's and 300,000 empty ones, whose inodes'
-/// table (2.4 MB, `fs::INODES`) the host backs only where it holds one.
+/// table (2.4 MB, `fs::Fs.inodes`) the host backs only where it holds one.
 #[test]
 fn an_idle_shell_is_small() {
     use kernook_tests::{Content, layer_of, with_meta};

@@ -4,7 +4,7 @@
 //! ```text
 //! 0 .. FRAME_LISTS  boot page tables, the kernel and its stack, the boot block
 //! FRAME_LISTS ..    each frame's count, the free lists, the image's inodes
-//!                   (`fs::INODES`), then files' and the heap's frames, growing up
+//!                   (`fs::Fs.inodes`), then files' and the heap's frames, growing up
 //!          .. RAM   programs' pages and page tables, growing down
 //! RAM .. END        the image: its files' pages, never written
 //! ```
@@ -18,6 +18,7 @@
 
 use crate::{Global, paging, phys};
 use core::alloc::{GlobalAlloc, Layout};
+use core::ops::Range;
 use core::ptr;
 use core::slice;
 use kernook_abi::*;
@@ -40,24 +41,28 @@ pub enum Pool {
 const BOTTOM: usize = 0;
 const TOP: usize = 1;
 
-/// The lowest frame handed out from the top so far: those past it are
-/// the top's.
-static UNUSED_END: Global<u64> = Global::new(0);
-/// The next frame from the bottom: from it up to UNUSED_END, frames
-/// never were handed out.
-static UNUSED_START: Global<u64> = Global::new(0);
-/// RAM's size, from the boot block: where the image starts.
-static RAM: Global<u64> = Global::new(0);
-/// The image's end, page-aligned.
-static END: Global<u64> = Global::new(0);
-static FREE: Global<FreeLists> = Global::new(FreeLists::new());
-/// How many hold each frame, less one, from END down (the image's, then
-/// programs' from RAM's top): a file's frame counts the file (`fs::Pages`)
-/// and each mapping. Less one, so that an image page, held by its file
-/// (or the image, once its file is copied: never freed) until a mapping
-/// shares it, needs no count written: the host gave them all zero. At FRAME_LISTS, not on the
-/// heap, which counts the frames it takes.
-static EXTRA_REFS: Global<&mut [u32]> = Global::new(&mut []);
+/// RAM's frames and their counts, from the boot block (`init`).
+struct Frames {
+    /// The frames never handed out: from the bottom's next up to the
+    /// lowest the top has handed out (those past it are the top's).
+    unused: Range<u64>,
+    /// RAM's size: where the image starts.
+    ram: u64,
+    /// The image's end, page-aligned.
+    end: u64,
+    free: FreeLists,
+    /// How many hold each frame, less one, from `end` down (the image's,
+    /// then programs' from RAM's top): a file's frame counts the file
+    /// (`fs::Pages`) and each mapping. Less one, so that an image page,
+    /// held by its file (or the image, once its file is copied: never
+    /// freed) until a mapping shares it, needs no count written: the host
+    /// gave them all zero. At FRAME_LISTS, not on the heap, which counts
+    /// the frames it takes.
+    shares: &'static mut [u32],
+}
+
+static FRAMES: Global<Frames> =
+    Global::new(Frames { unused: 0..0, ram: 0, end: 0, free: FreeLists::new(), shares: &mut [] });
 const _: () = assert!(size_of::<u64>() + size_of::<u32>() == FRAME_LIST_BYTES as usize);
 
 /// The frames handed out but the heap's so far, counted in debug builds only (0 in
@@ -105,9 +110,10 @@ impl FreeLists {
         Some(frame)
     }
 
-    /// `frame` freed: to the list of the end it came from.
-    fn push(&mut self, frame: u64) {
-        let end = (frame >= *UNUSED_END.get()) as usize;
+    /// `frame` freed: to the list of the end it came from, the top's
+    /// from `top` up.
+    fn push(&mut self, frame: u64, top: u64) {
+        let end = (frame >= top) as usize;
         let len = self.len[end];
         *self.slot(end, len) = frame;
         self.len[end] = len + 1;
@@ -115,22 +121,22 @@ impl FreeLists {
 }
 
 /// RAM of `ram` bytes, then the image, `image_len` bytes, whose metadata has
-/// `inodes` dinodes; returns their table (`fs::INODES`), zeroed as the host
+/// `inodes` dinodes; returns their table (`fs::Fs.inodes`), zeroed as the host
 /// left it.
 pub fn init(ram: u64, image_len: u64, inodes: usize) -> &'static mut [crate::fs::Slot] {
-    *RAM.get() = ram;
-    *UNUSED_END.get() = ram;
-    *END.get() = ram + image_len.next_multiple_of(PAGE);
-    let frames = (*END.get() / PAGE) as usize;
-    *EXTRA_REFS.get() = unsafe { slice::from_raw_parts_mut(phys(FRAME_LISTS).cast(), frames) };
+    let f = FRAMES.get();
+    f.ram = ram;
+    f.end = ram + image_len.next_multiple_of(PAGE);
+    let frames = (f.end / PAGE) as usize;
+    f.shares = unsafe { slice::from_raw_parts_mut(phys(FRAME_LISTS).cast(), frames) };
     // The free lists after the counts (FRAME_LIST_BYTES a frame in all,
     // which the VMM's small_pages_end counts on), off the heap too: it takes
     // freed frames. A slot for every frame, in memory the allocator never
     // gave. The host backs only the pages that fill.
     let list = FRAME_LISTS + (frames * size_of::<u32>()).next_multiple_of(size_of::<u64>()) as u64;
-    FREE.get().slots = unsafe { slice::from_raw_parts_mut(phys(list).cast(), frames) };
+    f.free.slots = unsafe { slice::from_raw_parts_mut(phys(list).cast(), frames) };
     let table = list + (frames * size_of::<u64>()) as u64;
-    *UNUSED_START.get() = (table + inodes as u64 * INODE_SLOT_BYTES).next_multiple_of(PAGE);
+    f.unused = (table + inodes as u64 * INODE_SLOT_BYTES).next_multiple_of(PAGE)..ram;
     // The large blocks' tables made before any address space copies the
     // top level: mapped later, they would be the boot tables' alone.
     paging::leaf_table(kernook_abi::BOOT_PAGE_TABLES.0, HEAP_VIRT);
@@ -138,7 +144,7 @@ pub fn init(ram: u64, image_len: u64, inodes: usize) -> &'static mut [crate::fs:
 }
 
 pub fn ram() -> u64 {
-    *RAM.get()
+    FRAMES.get().ram
 }
 
 /// Whether `frame` is the image's, which is never written (I1:
@@ -153,7 +159,8 @@ pub fn bytes(frame: u64) -> &'static mut [u8] {
 
 /// RAM not in use: never handed out, and freed.
 pub fn free_bytes() -> u64 {
-    *UNUSED_END.get() - *UNUSED_START.get() + FREE.get().total() as u64 * PAGE
+    let Frames { unused, free, .. } = FRAMES.get();
+    unused.end - unused.start + free.total() as u64 * PAGE
 }
 
 /// A zeroed frame for `pool`.
@@ -176,7 +183,7 @@ fn take(pool: Pool, zero: bool) -> u64 {
     let end = if pool == Pool::Programs { TOP } else { BOTTOM };
     // Its count is 0 (one holder) either way: never written, or set back
     // when freed.
-    FREE.get().pop(end, zero).unwrap_or_else(|| fresh(end, zero))
+    FRAMES.get().free.pop(end, zero).unwrap_or_else(|| fresh(end, zero))
 }
 
 /// None freed at `end`: one never handed out, else (the ends met) one
@@ -184,23 +191,23 @@ fn take(pool: Pool, zero: bool) -> u64 {
 /// stays small where it is inlined.
 #[inline(never)]
 fn fresh(end: usize, zero: bool) -> u64 {
-    let other = || FREE.get().pop(1 - end, zero);
+    let other = || FRAMES.get().free.pop(1 - end, zero);
     unused(end).or_else(other).unwrap_or_else(|| out_of_memory())
 }
 
 /// A frame never handed out, so still zero, as the host gave it, from
 /// `end`; none once the ends meet.
 fn unused(end: usize) -> Option<u64> {
-    let (start, top) = (UNUSED_START.get(), UNUSED_END.get());
-    if *start == *top {
+    let unused = &mut FRAMES.get().unused;
+    if unused.is_empty() {
         return None;
     }
     if end == TOP {
-        *top -= PAGE;
-        return Some(*top);
+        unused.end -= PAGE;
+        return Some(unused.end);
     }
-    *start += PAGE;
-    Some(*start - PAGE)
+    unused.start += PAGE;
+    Some(unused.start - PAGE)
 }
 
 /// One more mapping of `frame`.
@@ -223,12 +230,14 @@ pub fn put(frame: u64) {
     *refs = refs.wrapping_sub(1);
     if *refs == u32::MAX {
         *refs = 0;
-        FREE.get().push(frame);
+        let Frames { free, unused, .. } = FRAMES.get();
+        free.push(frame, unused.end);
     }
 }
 
 fn extra_refs(frame: u64) -> &'static mut u32 {
-    &mut EXTRA_REFS.get()[((*END.get() - frame) / PAGE - 1) as usize]
+    let Frames { end, shares, .. } = FRAMES.get();
+    &mut shares[((*end - frame) / PAGE - 1) as usize]
 }
 
 /// RAM is all used, by programs or the kernel: the run ends, killed (137,
@@ -354,7 +363,7 @@ fn map_heap(addr: u64, len: u64) {
 /// each WAIT tells the host (its policy decides when: docs/memory.md).
 /// Only the kernel sees a frame reused between two WAITs.
 pub fn freed() -> usize {
-    let free = FREE.get();
+    let free = &FRAMES.get().free;
     free.total() - free.released
 }
 
@@ -372,7 +381,7 @@ const HUGE_FRAMES: u16 = (HUGE / PAGE) as u16;
 /// must not depend on them (the kernel showed them, in wait keys and
 /// pipes' numbers, until both were counted: `file::object_ino`).
 pub fn give_back() {
-    let lists = FREE.get();
+    let lists = &mut FRAMES.get().free;
     let pages = ram().div_ceil(HUGE) as usize;
     // Each page's free frames, counted in the room between the two lists
     // (`ROOM_SUFFICES`).

@@ -103,7 +103,7 @@ pub fn would_block(nonblock: bool) -> u32 {
 macro_rules! log {
     ($($arg:tt)*) => {{
         use core::fmt::Write as _;
-        if *$crate::hypercall::LOGGING.get() {
+        if $crate::hypercall::PORT.get().logging {
             let _ = writeln!($crate::hypercall::LogWriter, $($arg)*);
         }
     }};
@@ -143,7 +143,7 @@ extern "C" fn kmain() -> ! {
     // The boot strings: argc arguments, envc environment entries, the cwd.
     let (argc, envc) = (boot.argc as usize, boot.envc as usize);
     let mut argv: Vec<Vec<u8>> = strings.take(argc + envc + 1).map(<[u8]>::to_vec).collect();
-    *hypercall::LOGGING.get() = boot.log != 0;
+    hypercall::PORT.get().logging = boot.log != 0;
     fs::init(meta, frames);
     process::init(fd::init());
     net::init();

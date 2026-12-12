@@ -40,7 +40,7 @@ host checks the kernel fits its slot as it builds (an assert on
 `KERNEL`; an unoptimized kernel would outgrow it, so debug builds
 compile it with `opt-level = 1`). The rest, from `FRAME_LISTS`, is one pool.
 First come each frame's count and the free lists, each with room for
-all of RAM, and the table of the image's inodes (`fs::INODES`), then
+all of RAM, and the table of the image's inodes (`fs::Fs.inodes`), then
 files' pages and the kernel heap's frames (and the kernel's own page
 tables), growing up; programs' pages and their page tables are handed
 out from the top of RAM down (RAM's size comes in the boot block: 2 GiB,
@@ -96,7 +96,7 @@ list's pages cost startup 4% in guest instructions). They have room for
 all of RAM (`FRAME_LIST_BYTES`, 12 bytes a frame, which `small_pages_end`
 counts on; the host backs only what they fill), so the list never grows:
 a doubling would need a new buffer while the old is held, when a process
-frees GBs at once. The inode table (`fs::INODES`) is outside too: 8
+frees GBs at once. The inode table (`fs::Fs.inodes`) is outside too: 8
 bytes (`INODE_SLOT_BYTES`) for each of the metadata's dinodes, whose count
 the VMM reads from the metadata's header for `small_pages_end`. Left as the
 host zeroed it, every slot reads empty, and only pages of slots an inode
@@ -206,7 +206,7 @@ Image files changed in place). When RAM is all used, a write is
 program's page ends the run (and a shared mapping's write fault that
 can't copy). No RAM is kept back for the steps after an `ENOSPC` (a pipe
 buffer, the kernel's heap), so one may end the run: no task has needed
-such a step. An image file's inode (`fs::INODES`, by inode number, above)
+such a step. An image file's inode (`fs::Fs.inodes`, by inode number, above)
 lives while something holds it or it differs from the image's, a
 directory's until its name goes (`files.md`): a walk that stats every
 name (`find -ls`) leaves the directories' nodes alone, 1.3 MB on a

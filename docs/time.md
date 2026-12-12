@@ -36,7 +36,7 @@ deadline (`time::deadline`): it waits for good, as on Linux, and time
 never jumps there.
 
 The wall clock (`CLOCK_REALTIME`) is that counter plus the boot time
-(`BOOT_TIME_NS`): when the guest booted, on the wall clock. Both are
+(`time::Clock.boot_time`): when the guest booted, on the wall clock. Both are
 virtual. The boot time starts at the image's creation (its config's `created`, but not before
 2026-01-01; the boot block carries it), so no file in the image is from
 the future and a run with no network repeats exactly. Every response

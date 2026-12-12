@@ -63,7 +63,7 @@ names), so its `..`, and the inode made for it, read its dinode's
 metadata, its parent the directory its name was found in. The `Dinode` is 32 bytes (its `Stat`, `off`, `parent`), 128 a page: its mode, uid, and gid
 are one `u32`, a place in a table of each distinct (mode, uid, gid), as
 an image has few (13 to 27 the benchmark images': metadata -10 to
--11%). One table for the lower and the upper (`fs::PERMS`): the
+-11%). One table for the lower and the upper (`fs::Fs.perms`): the
 metadata's triples first, copied at boot, then each one a chmod, chown,
 or new inode makes that isn't there, appended (`fs::perm_at`, a scan;
 `Inode::perm`, `set_perm`), so a lower dinode and an upper one are one
@@ -154,7 +154,7 @@ their bytes (a memcmp call per compare had been most of the cost of
 looking up or adding a name: see the measurements); a lookup borrows the
 name it looks up, copying nothing (`fs::Named`). The inodes made of the
 image's dinodes are one table for the whole tree, by the dinode's place in
-the metadata, its inode number (`INODES`, slot 0 unused; 8 bytes for each of the metadata's dinodes, off the
+the metadata, its inode number (`fs::Fs.inodes`, slot 0 unused; 8 bytes for each of the metadata's dinodes, off the
 heap: `memory.md`), each there while it lives, so a hard link's names,
 one dinode, find one inode, and an inode made twice can't free its
 pages twice. Only the image's inodes are found by number: a file the run
@@ -173,7 +173,7 @@ data and `fs::change` for its stat (mode, ids, time, count of names),
 and in a debug build an inode freed unkept that differs from the image's
 (its stat, pages copied up, or a directory's changed names) panics, so
 a path that forgot is caught. The last 16 image directories made are held
-a while (`fs::RECENT`): fts (rm -rf, find) opens each directory it reads
+a while (`fs::Lookup.recent`): fts (rm -rf, find) opens each directory it reads
 twice, closing the first fd before the second, and each was made twice
 (rm conda about +4%). An inode holds where its name is (`fs::Name`: the
 root's; `In` a directory, its parent, strong, and the dentry it was found by;
@@ -669,7 +669,7 @@ Three kinds of state, by where they live:
 |---|---|---|---|
 | **Lower** | in the image and never changed: an inode's number and type (chmod can't change `S_IFMT`, so a lower dentry's `ty` holds while it is visible), a file's extent, a symlink's target (a new target is a new symlink, so symlinks are never copied), a lower directory's first parent | no | no |
 | **Upper** | the run's file-system content, copied up from the lower or created: the 32-byte record's `Stat` copied once, whole (its perm, nlink, mtime, size), a file's contents copied up whole, a directory's names as a delta (a flag byte per lower name removed, and a map of the names added), new inodes and their data | yes | yes |
-| **Runtime** | running processes' state: an in-memory inode's count of holders (which decides its life), opens, mappings, cwd and root, deleted-but-open; open files (position, flags, cursor); fd tables; pipes, sockets, eventfd, epoll, special files' objects; frames and mappings; caches (`/proc`, hints, `INODES`) | no | yes |
+| **Runtime** | running processes' state: an in-memory inode's count of holders (which decides its life), opens, mappings, cwd and root, deleted-but-open; open files (position, flags, cursor); fd tables; pipes, sockets, eventfd, epoll, special files' objects; frames and mappings; caches (`/proc`, `fs::Lookup`, `fs::Fs.inodes`) | no | yes |
 
 ### An inode's place and name
 

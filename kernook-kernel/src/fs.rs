@@ -39,7 +39,7 @@ pub type InodeRef = Rc<RefCell<Inode>>;
 pub struct Inode {
     pub ino: u64,
     /// What stat says of it, an image inode's copied from its dinode: its
-    /// mode and ids (by their index in `PERMS`), its count of names (a
+    /// mode and ids (by their index in `Fs.perms`), its count of names (a
     /// directory's: its name, its ".", and each subdirectory's ".."); its
     /// last change (written, truncated, or, for a directory, a name added
     /// or removed; atime and ctime say the same); a file's or a symlink's
@@ -48,7 +48,7 @@ pub struct Inode {
     pub stat: Stat,
     /// Where its name is (`Name`).
     name: Name,
-    /// Whether its slot in `INODES` holds a count of it too, so that it
+    /// Whether its slot in `Fs.inodes` holds a count of it too, so that it
     /// lives on: an image inode once changed (`keep`), a directory's names
     /// or time too, until its last name goes. Here, not in the slot: a
     /// slot is a pointer, 8 bytes, with no room but a tag in its low bits.
@@ -99,7 +99,7 @@ enum Name {
 }
 
 /// A directory: its children in the metadata (sorted by name, read in
-/// place: `Inode::image`; their inodes, once made, are `INODES`'), and the
+/// place: `Inode::image`; their inodes, once made, are `Fs.inodes`'), and the
 /// program's changes, made when first needed, so that an inode stays in a
 /// 128-byte block.
 #[derive(Default)]
@@ -189,7 +189,7 @@ impl Dir {
 
     /// Its children in the metadata, `stat` its inode's.
     fn image(&self, stat: &Stat) -> &'static [Dentry] {
-        &META.get().dentries[self.first as usize..][..stat.size as usize]
+        &FS.get().lower.dentries[self.first as usize..][..stat.size as usize]
     }
 
     /// Mark the image's name `at` among its `children` ones removed, or
@@ -211,7 +211,7 @@ impl Dir {
         image: &'static [Dentry],
         after: Option<&[u8]>,
     ) -> impl Iterator<Item = (&'a [u8], u64, u32)> + use<'a> {
-        let meta: &'static Meta = META.get();
+        let meta: &'static Meta = &FS.get().lower;
         // The image's names past `after`: from the one after it, or from
         // where it would be if it isn't one of them.
         let skip = match after.map(|name| meta.search(image, name)) {
@@ -265,39 +265,50 @@ pub enum Pages {
 
 // ## The tree and its inodes
 
-/// The image's metadata, where the boot block says.
-static META: Global<Meta<'static>> = Global::new(Meta::EMPTY);
-static ROOT: Global<Option<InodeRef>> = Global::new(None);
-static NEXT_INO: Global<u64> = Global::new(0);
-/// Each distinct (mode, uid, gid) an inode has, by index: the image's
-/// (its metadata's perms, copied at boot), then those a program made.
-static PERMS: Global<Vec<Perm>> = Global::new(Vec::new());
+/// The tree, from the boot block (`init`).
+struct Fs {
+    /// The image's metadata, where the boot block says.
+    lower: Meta<'static>,
+    root: Option<InodeRef>,
+    next_ino: u64,
+    /// Each distinct (mode, uid, gid) an inode has, by index: the image's
+    /// (its metadata's perms, copied at boot), then those a program made.
+    perms: Vec<Perm>,
+    /// The inodes made of the image's dinodes, by their index in the
+    /// metadata, their number (slot 0, no inode, unused), each there while
+    /// it lives, so that a name's lookup finds the one inode of its file (a
+    /// hard link's names are one dinode): one held (open, mapped, a cwd, a
+    /// child's parent, one of `Lookup.recent`), or changed from the image's
+    /// (`keep`: a directory's names too). Any other is freed when its last
+    /// holder lets go, clearing its slot (`Inode`'s `Drop`), and made again
+    /// by the next lookup. Off the heap, in memory the host zeroed
+    /// (`frame::init`): a slot reads `None` (zero) until written, and a
+    /// page of slots never written is never backed.
+    inodes: &'static mut [Slot],
+}
 
-/// The inodes made of the image's dinodes, by their index in the
-/// metadata, their number (slot 0, no inode, unused), each there while it
-/// lives, so that a name's lookup finds the one inode of its file (a hard
-/// link's names are one dinode): one held (open, mapped, a cwd, a child's
-/// parent, one of `RECENT`), or changed from the image's (`keep`: a
-/// directory's names too). Any other is freed when its last holder lets go,
-/// clearing its slot (`Inode`'s `Drop`), and made again by the next
-/// lookup. Off the heap, in memory the host zeroed (`frame::init`): a
-/// slot reads `None` (zero) until written, and a page of slots never
-/// written is never backed.
-static INODES: Global<&mut [Slot]> = Global::new(&mut []);
+static FS: Global<Fs> = Global::new(Fs {
+    lower: Meta::EMPTY,
+    root: None,
+    next_ino: 0,
+    perms: Vec::new(),
+    inodes: &mut [],
+});
 const _: () = assert!(size_of::<Slot>() == kernook_abi::INODE_SLOT_BYTES as usize);
 
 /// The tree of the image's `meta`, `inodes` its inodes' table, all `None`.
 pub fn init(meta: Meta<'static>, inodes: &'static mut [Slot]) {
-    *META.get() = meta;
-    *PERMS.get() = meta.perms.to_vec();
+    let fs = FS.get();
+    fs.lower = meta;
+    fs.perms = meta.perms.to_vec();
     // The next number: the metadata's inodes' are their places (`from_lower`).
-    *NEXT_INO.get() = meta.dinodes.len() as u64;
-    *INODES.get() = inodes;
-    *ROOT.get() = Some(from_lower(kernook_image::meta::ROOT, Name::Root));
+    fs.next_ino = meta.dinodes.len() as u64;
+    fs.inodes = inodes;
+    fs.root = Some(from_lower(kernook_image::meta::ROOT, Name::Root));
 }
 
 pub fn tree_root() -> InodeRef {
-    ROOT.get().clone().unwrap()
+    FS.get().root.clone().unwrap()
 }
 
 /// An inode not (yet) in the tree, root's.
@@ -313,19 +324,19 @@ pub fn object_inode(ino: u64, stat: Stat, file: crate::file::OpenFileRef) -> Ino
 }
 
 pub fn perm(at: u32) -> Perm {
-    PERMS.get()[at as usize]
+    FS.get().perms[at as usize]
 }
 
-/// The index of `perm` in `PERMS`, added if new: a scan, as there are few.
+/// The index of `perm` in `Fs.perms`, added if new: a scan, as there are few.
 pub fn perm_at(perm: Perm) -> u32 {
-    let perms = PERMS.get();
+    let perms = &mut FS.get().perms;
     let at = perms.iter().position(|&p| p == perm).unwrap_or_else(|| {
         perms.push(perm);
         perms.len() - 1
     });
     at as u32
 }
-/// An image inode's index in `INODES`: the inode made of it, if one lives.
+/// An image inode's index in `Fs.inodes`: the inode made of it, if one lives.
 pub type Slot = Option<core::ptr::NonNull<RefCell<Inode>>>;
 
 /// A directory, of the tree or of /proc: its mode says (every directory
@@ -345,7 +356,7 @@ pub fn change(inode: &InodeRef) -> RefMut<'_, Inode> {
 /// The metadata's dinode `ino`, read in place: a `Found::Lower`'s, as no
 /// inode of it lives.
 pub fn dinode(ino: u32) -> &'static Dinode {
-    &META.get().dinodes[ino as usize]
+    &FS.get().lower.dinodes[ino as usize]
 }
 
 impl Inode {
@@ -369,7 +380,7 @@ impl Inode {
     pub fn keep(&mut self) {
         if !self.kept
             && self.stat.nlink > 0
-            && let Some(Some(slot)) = INODES.get().get(self.ino as usize)
+            && let Some(Some(slot)) = FS.get().inodes.get(self.ino as usize)
         {
             self.kept = true;
             unsafe { Rc::increment_strong_count(slot.as_ptr()) };
@@ -401,11 +412,11 @@ impl Drop for Inode {
         }
         // An image inode's slot is its alone: no other is made of its
         // dinode while it lives (and none once its last name is gone).
-        if let Some(slot) = INODES.get().get_mut(self.ino as usize) {
+        if let Some(slot) = FS.get().inodes.get_mut(self.ino as usize) {
             // One not kept is made again as the image has it: a change made
             // without keeping it (`change`, `copy_up`) would be lost.
             // (A closure, so that a release build reads nothing.)
-            let image = || META.get().dinodes[self.ino as usize].stat;
+            let image = || FS.get().lower.dinodes[self.ino as usize].stat;
             let copied = match &self.body {
                 Body::File(Pages::Upper(frames)) => !frames.is_empty(),
                 Body::Dir(dir) => dir.changes.is_some(),
@@ -429,11 +440,11 @@ impl Drop for Inode {
 }
 
 /// An inode made of the metadata's dinode `ino`, found by `dentry`, in
-/// `INODES`: its number is its place there (from 1, as 0 is no inode, which
+/// `Fs.inodes`: its number is its place there (from 1, as 0 is no inode, which
 /// glibc's readdir skips), and its slot's (a kernel-made inode's is past the
 /// table's end).
 fn from_lower(ino: u32, name: Name) -> InodeRef {
-    let meta = *META.get();
+    let meta = FS.get().lower;
     let dinode = &meta.dinodes[ino as usize];
     let body = match perm(dinode.stat.perm).mode & S_IFMT {
         S_IFDIR => Body::Dir(Dir { first: dinode.off, ..Dir::default() }),
@@ -443,9 +454,9 @@ fn from_lower(ino: u32, name: Name) -> InodeRef {
     };
     let n = Inode { ino: ino as u64, stat: dinode.stat, name, kept: false, body };
     let inode = Rc::new(RefCell::new(n));
-    INODES.get()[ino as usize] = core::ptr::NonNull::new(Rc::as_ptr(&inode).cast_mut());
+    FS.get().inodes[ino as usize] = core::ptr::NonNull::new(Rc::as_ptr(&inode).cast_mut());
     if is_dir(&inode) {
-        let (dirs, last) = RECENT.get();
+        let (dirs, last) = &mut LOOKUP.get().recent;
         *last = (*last + 1) % dirs.len();
         dirs[*last] = Some(inode.clone());
     }
@@ -453,8 +464,9 @@ fn from_lower(ino: u32, name: Name) -> InodeRef {
 }
 
 fn new_owned(perm: Perm, body: Body) -> InodeRef {
-    let ino = *NEXT_INO.get();
-    *NEXT_INO.get() += 1;
+    let next_ino = &mut FS.get().next_ino;
+    let ino = *next_ino;
+    *next_ino += 1;
     let nlink = if matches!(body, Body::Dir(_)) { 2 } else { 1 };
     let size = if let Body::Symlink(target) = &body { target.len() as u64 } else { 0 };
     let perm = perm_at(perm);
@@ -670,7 +682,7 @@ impl Found {
     fn made(self, parent: impl FnOnce() -> InodeRef) -> InodeRef {
         match self {
             Found::Inode(inode) => inode,
-            Found::Lower { ino, dentry, .. } => match INODES.get()[ino as usize] {
+            Found::Lower { ino, dentry, .. } => match FS.get().inodes[ino as usize] {
                 Some(p) => alive(p),
                 None => from_lower(ino, Name::In { dir: parent(), entry: dentry }),
             },
@@ -738,7 +750,7 @@ impl Found {
                 _ => None,
             },
             Found::Lower { ino, ty, .. } => {
-                (ty == S_IFLNK).then(|| META.get().target(dinode(ino)).into())
+                (ty == S_IFLNK).then(|| FS.get().lower.target(dinode(ino)).into())
             }
         }
     }
@@ -756,15 +768,21 @@ enum Spot {
     Lower(u32),
 }
 
-/// The image directories made last, held a while: fts (rm -rf, find)
-/// opens each directory it reads twice, the first fd closed before the
-/// second, and a directory none holds is freed (rm conda +4% made again).
-static RECENT: Global<([Option<InodeRef>; 16], usize)> = Global::new(([const { None }; 16], 0));
+/// What lookups keep to go faster: a cache, which nothing else reads.
+struct Lookup {
+    /// The image directories made last, held a while, and the last's
+    /// place: fts (rm -rf, find) opens each directory it reads twice, the
+    /// first fd closed before the second, and a directory none holds is
+    /// freed (rm conda +4% made again).
+    recent: ([Option<InodeRef>; 16], usize),
+    /// The image name last looked up in a directory none holds, by its
+    /// dinode's index in the metadata (`HINTS_LEN` of them, a dinode the
+    /// one at its index modulo that): its dinode and the name's position.
+    hints: [(u32, u32); HINTS_LEN],
+}
 
-/// The image name last looked up in a directory none holds, by its
-/// dinode's index in the metadata (`HINTS_LEN` of them, a dinode the one
-/// at its index modulo that): its dinode and the name's position.
-static HINTS: Global<[(u32, u32); HINTS_LEN]> = Global::new([(0, 0); HINTS_LEN]);
+static LOOKUP: Global<Lookup> =
+    Global::new(Lookup { recent: ([const { None }; 16], 0), hints: [(0, 0); HINTS_LEN] });
 const HINTS_LEN: usize = 256;
 
 /// `dir`'s entry `name` and its spot: the program's, else the metadata's,
@@ -792,16 +810,16 @@ fn lookup_one(dir: &Found, name: &[u8]) -> Option<(Spot, Option<Found>)> {
             (*first, children, changes.as_deref(), hint)
         }
         Found::Lower { ino, .. } if dir.is_dir() => {
-            let (of, hint) = &mut HINTS.get()[ino as usize % HINTS_LEN];
+            let (of, hint) = &mut LOOKUP.get().hints[ino as usize % HINTS_LEN];
             if *of != ino {
                 (*of, *hint) = (ino, u32::MAX);
             }
             let dinode = dinode(ino);
-            (dinode.off, META.get().children(dinode), None, hint)
+            (dinode.off, FS.get().lower.children(dinode), None, hint)
         }
         Found::Lower { .. } => return None,
     };
-    let meta: &'static Meta = META.get();
+    let meta: &'static Meta = &FS.get().lower;
     let at = match children.get(*hint as usize).filter(|e| meta.order(e, key, name).is_eq()) {
         Some(_) => Ok(*hint as usize),
         None => meta.search(children, name),
@@ -819,7 +837,7 @@ fn lookup_one(dir: &Found, name: &[u8]) -> Option<(Spot, Option<Found>)> {
 /// The metadata's dinode `ino`, of type `ty`, found by `dentry` (0 for
 /// none): its inode if one lives, else itself.
 fn lower(ino: u32, dentry: u32, ty: u32) -> Found {
-    match INODES.get()[ino as usize] {
+    match FS.get().inodes[ino as usize] {
         Some(p) => Found::Inode(alive(p)),
         None => Found::Lower { ino, dentry, ty },
     }
@@ -840,7 +858,7 @@ fn name_it(dir: &InodeRef, bytes: &[u8], spot: Spot, inode: InodeRef) {
     let ino = inode.borrow().ino;
     match spot {
         // Its own image name (renamed away and back): there again, its
-        // inode still in `INODES`, as an inode with no names left isn't linked.
+        // inode still in `Fs.inodes`, as an inode with no names left isn't linked.
         Spot::Lower(at) if d.image(stat)[at as usize].ino() as u64 == ino => {
             d.set_gone(stat.size as usize, at as usize, false)
         }
@@ -1025,7 +1043,7 @@ pub fn walk_at<T>(
     let walked = walk(Found::Inode(start), path, follow, &mut 0, last);
     // The log asked first: ENOENT is the commonest answer (PATH, imports).
     let logged = || [&b"/proc/"[..], b"/sys/", b"/dev/"].iter().any(|dir| path.starts_with(dir));
-    if *crate::hypercall::LOGGING.get() && matches!(walked, Err(ENOENT)) && logged() {
+    if crate::hypercall::PORT.get().logging && matches!(walked, Err(ENOENT)) && logged() {
         crate::missing!("{}", path.escape_ascii());
     }
     walked
@@ -1290,7 +1308,8 @@ fn push_name(path: &mut Vec<u8>, parent: &InodeRef, inode: &InodeRef) {
     let found = p.image().get(at).filter(|_| !d.is_gone(at));
     // Named here since, or that name gone: another name here for it.
     let walk = || p.names(None).unwrap().find(|&(_, ino, _)| ino == n.ino).map(|(name, ..)| name);
-    path.extend_from_slice(found.map(|e| META.get().name(e)).or_else(walk).unwrap_or(b"(deleted)"));
+    let name = found.map(|e| FS.get().lower.name(e));
+    path.extend_from_slice(name.or_else(walk).unwrap_or(b"(deleted)"));
 }
 
 /// A program's path (/proc/self/exe), " (deleted)" after it once its names

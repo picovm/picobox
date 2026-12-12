@@ -44,6 +44,7 @@ const fn address(text: &str) -> u64 {
 
 /// Where the kernel dispatches a syscall, `handle_syscall`.
 pub const HANDLE_SYSCALL: u64 = address(env!("KERNOOK_HANDLE_SYSCALL"));
+/// The kernel's `time::CLOCK`, whose first word is time since boot.
 const MONOTONIC_NS: u64 = address(env!("KERNOOK_MONOTONIC_NS"));
 /// The kernel's `TASKS`, whose first word is the running thread's slot.
 const TASKS: u64 = address(env!("KERNOOK_TASKS"));

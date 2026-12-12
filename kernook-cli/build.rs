@@ -63,7 +63,7 @@ fn main() {
     // always (profile.rs's `env!` stops the build without one).
     for (env, path) in [
         ("HANDLE_SYSCALL", "kernook_kernel::handle_syscall"),
-        ("MONOTONIC_NS", "kernook_kernel::time::MONOTONIC_NS"),
+        ("MONOTONIC_NS", "kernook_kernel::time::CLOCK"),
         ("TASKS", "kernook_kernel::process::TASKS"),
         ("RESCHEDULE", "kernook_kernel::sched::reschedule"),
         ("FRAMES_TAKEN", "kernook_kernel::frame::FRAMES_TAKEN"),

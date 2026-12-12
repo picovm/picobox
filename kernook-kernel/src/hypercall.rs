@@ -14,6 +14,32 @@ use linux_raw_sys::general::POLLIN;
 
 // ## The calls
 
+/// The kernel's side of the port: what it keeps between calls.
+pub struct Port {
+    /// A WAIT's pairs, built here and copied into the request: kept, so a
+    /// WAIT takes nothing from the heap once it has room for its pairs.
+    interests: Vec<[u8; 8]>,
+    /// Stdin that came and isn't read yet: a shell's `read` takes a byte
+    /// at a time (it must not take past the line), and a READ_STDIN each
+    /// cost 17 µs a byte of a live environment's command.
+    stdin_ahead: VecDeque<u8>,
+    /// Whether the kernel logs (the boot block's `log`).
+    pub logging: bool,
+    /// The hashes of what `missing` has logged: a table, not a set of
+    /// strings, so the log takes nothing from the heap and a run is the
+    /// same at any log level. Two lines with one hash mean a line that is
+    /// not logged; one not in the table once it is full is logged each
+    /// time it comes (repeats, not silence); nothing else depends on it.
+    logged: [u64; 256],
+}
+
+pub static PORT: Global<Port> = Global::new(Port {
+    interests: Vec::new(),
+    stdin_ahead: VecDeque::new(),
+    logging: false,
+    logged: [0; 256],
+});
+
 /// A call (docs/vmm.md's table): one VM exit. The result, and the response's
 /// data, in `Shared::response` until the next call; the wall clock catches
 /// up to the host's time the response brings.
@@ -36,10 +62,6 @@ pub fn call(call: &Hypercall) -> (Result<usize>, &'static [u8]) {
     (result, &shared.response[RESPONSE_HEAD..])
 }
 
-/// A WAIT's pairs, built here and copied into the request: kept, so a WAIT
-/// takes nothing from the heap once it has room for its pairs.
-static INTERESTS: Global<Vec<[u8; 8]>> = Global::new(Vec::new());
-
 /// Ask the VMM to wait, up to `timeout` ns (time passing as long as that
 /// took), until one of `channels` (each a channel, listed once, and the
 /// events awaited: POLL*, and EDGE) is ready: what each is ready for (an
@@ -49,7 +71,7 @@ static INTERESTS: Global<Vec<[u8; 8]>> = Global::new(Vec::new());
 /// that passed, short of `timeout` with none ready if the host wants memory
 /// back (its policy weighs `freed`, `frame::freed`).
 pub fn wait(timeout: u64, channels: impl Iterator<Item = (u32, u32)>) -> (u64, &'static [[u8; 4]]) {
-    let interests = INTERESTS.get();
+    let interests = &mut PORT.get().interests;
     interests.clear();
     let pair = |(id, events): (u32, u32)| {
         let mut pair = [0; 8];
@@ -80,18 +102,13 @@ pub fn give_back(pages: &[[u8; 8]]) {
 
 // ## Stdin
 
-/// Stdin that came and isn't read yet: a shell's `read` takes a byte at a
-/// time (it must not take past the line), and a READ_STDIN each cost 17 µs a
-/// byte of a live environment's command.
-static AHEAD: Global<VecDeque<u8>> = Global::new(VecDeque::new());
-
 /// Read stdin into `buf`: 0 at its end. With nothing ahead, the READ_STDIN
 /// finds none yet (-EAGAIN) and the thread waits as a host socket's reader
 /// does, the idle wait's WAIT awaiting STDIN (`net::wait`), other threads
 /// running meanwhile. O_NONBLOCK is ignored: a poll says stdin is always
 /// readable, so a non-blocking reader would spin.
 pub fn stdin_read(buf: &mut [u8]) -> Result<usize> {
-    let ahead = AHEAD.get();
+    let ahead = &mut PORT.get().stdin_ahead;
     if ahead.is_empty() {
         let (n, data) = call(&Hypercall::ReadStdin { most: MAX_RECV });
         if n == Err(EAGAIN) {
@@ -131,15 +148,6 @@ fn panic(info: &PanicInfo) -> ! {
 
 // ## The log
 
-/// Whether the kernel logs (the boot block's `log`).
-pub static LOGGING: Global<bool> = Global::new(false);
-/// The hashes of what `missing` has logged: a table, not a set of strings,
-/// so the log takes nothing from the heap and a run is the same at any log
-/// level. Two lines with one hash mean a line that is not logged; one not in
-/// the table once it is full is logged each time it comes (repeats, not
-/// silence); nothing else depends on it.
-static SEEN: Global<[u64; 256]> = Global::new([0; 256]);
-
 /// FNV-1a of what is written.
 struct Hash(u64);
 
@@ -156,13 +164,14 @@ impl Write for Hash {
 /// /proc or /sys, a flag; see kernel.md), logged the first time only: a
 /// run's log says what to add next.
 pub fn missing(what: fmt::Arguments) {
-    if !*LOGGING.get() {
+    let Port { logging, logged, .. } = PORT.get();
+    if !*logging {
         return;
     }
     let mut hash = Hash(0xcbf2_9ce4_8422_2325);
     let _ = hash.write_fmt(what);
     let hash = hash.0 | 1; // an empty slot is 0
-    let slot = SEEN.get().iter_mut().find(|s| **s == 0 || **s == hash);
+    let slot = logged.iter_mut().find(|s| **s == 0 || **s == hash);
     if slot.is_none_or(|slot| core::mem::replace(slot, hash) != hash) {
         log!("missing {what}");
     }
