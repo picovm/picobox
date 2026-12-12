@@ -5,11 +5,12 @@
 //! found the pipe ready first, and its own mask came back) goes to
 //! another thread that doesn't block it, ending that one's sleep. One
 //! sent while a thread that doesn't block it runs (an alarm while it
-//! spins on sched_yield) goes to that one, leaving another's sleep be.
+//! spins on sched_yield) goes to that one, leaving another's wait be.
 
 #![no_std]
 #![no_main]
 
+use guest::errno::EINTR;
 use guest::linux::*;
 use guest::{println, syscall3, syscall4, syscall6};
 
@@ -23,7 +24,9 @@ static mut HANDLED_ON: i64 = 0;
 /// What the ppoll of the second case returned, once it has.
 static mut POLLED: u32 = 0;
 static mut PIPE: (u64, u64) = (0, 0);
-/// The third case's sleeper's result, and that it has one.
+/// The third case's: set once the alarm's handler ran (the sleeper's
+/// wait ends then), the sleeper's wait's result, and that it has one.
+static mut WOKE: u32 = 0;
 static mut SLEPT: i64 = 0;
 static mut DONE: u32 = 0;
 
@@ -84,9 +87,13 @@ extern "C" fn sleeps() {
     syscall3(__NR_exit_group, 0, 0, 0);
 }
 
-/// The third case's sleeper: its 200 ms sleep's result, then DONE.
+/// The third case's sleeper: a wait, SIGALRM not blocked, that only the
+/// spinner ends, once its handler ran (WOKE: a 10 s bound), so on Linux too
+/// this thread reaches no return to the program while the alarm is
+/// pending; then its result and DONE.
 extern "C" fn sleeps_through() {
-    let r = sleep_ms(200);
+    let ten_s = [10u64, 0];
+    let r = guest::futex(&raw const WOKE, FUTEX_WAIT, 0, ten_s.as_ptr() as u64);
     unsafe { (&raw mut SLEPT).write_volatile(r) };
     unsafe { (&raw mut DONE).write_volatile(1) };
     guest::futex(&raw const DONE, FUTEX_WAKE, 1, 0);
@@ -152,11 +159,17 @@ fn main() -> u64 {
             syscall3(__NR_sched_yield, 0, 0, 0);
         }
         let took = handled_on() == gettid();
+        unsafe { (&raw mut WOKE).write_volatile(1) };
+        guest::futex(&raw const WOKE, FUTEX_WAKE, 1, 0);
         while done() == 0 {
             guest::futex(&raw const DONE, FUTEX_WAIT, 0, 0);
         }
         let slept = unsafe { (&raw const SLEPT).read_volatile() };
-        println!("an alarm while this thread runs: it takes it: {took}, another's sleep: {slept}");
+        // Woken (0), or not yet waiting (EAGAIN): either way not cut short.
+        let cut_short = slept == -(EINTR as i64);
+        println!(
+            "an alarm while this thread runs: it takes it: {took}, another's wait cut short: {cut_short}"
+        );
         syscall3(__NR_exit_group, 0, 0, 0);
     }
     guest::wait(-1);
