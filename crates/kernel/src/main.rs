@@ -232,7 +232,6 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_getitimer => signal::setitimer(a0, 0, a1),
             __NR_alarm => signal::alarm(a0),
             __NR_pause => signal::rt_sigsuspend(None),
-            __NR_rt_sigtimedwait => signal::sigtimedwait(a0, a1, a2),
             __NR_sigaltstack => signal::sigaltstack(a0, a1),
             __NR_tgkill => signal::tkill(a1, a2),
             __NR_tkill => signal::tkill(a0, a1),

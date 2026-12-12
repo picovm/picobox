@@ -183,7 +183,6 @@ fn run(frame: &mut TrapFrame, sig: u32) {
             nr,
             __NR_pause
                 | __NR_rt_sigsuspend
-                | __NR_rt_sigtimedwait
                 | __NR_poll
                 | __NR_ppoll
                 | __NR_select
@@ -314,7 +313,7 @@ fn send(pid: u32, sig: u32, tid: Option<u32>) -> Option<usize> {
     let first = list.iter().position(live)?;
     // rt_sigaction leaves SIGKILL's action the default. An ignored signal
     // is dropped, but a blocked one waits: its handler may change before it
-    // is unblocked (sigtimedwait takes it so).
+    // is unblocked.
     let handler = list[first].actions.borrow().0[sig as usize - 1].0[0];
     let blocked = list[first].sigmask & bit(sig) != 0;
     if !blocked && (handler == 1 || handler == 0 && (!fatal(sig) || pid == 1)) {
@@ -403,28 +402,6 @@ pub fn alarm(secs: u64) -> Result<u64> {
     let (left, _) = timer();
     arm(secs as u32 as u64 * SEC, 0);
     Ok(left.div_ceil(SEC))
-}
-
-/// rt_sigtimedwait: take a pending signal in `set` and return its number,
-/// or wait for one until the timeout (EAGAIN).
-pub fn sigtimedwait(set: u64, info: u64, timeout: u64) -> Result<u64> {
-    let set = crate::user_u64(set) & !UNBLOCKABLE;
-    // On any thread of the process: one blocking it may have it (OCaml's
-    // waits on a thread of its own, the others blocking it too).
-    let pid = cur().pid;
-    let mine = |t: &&mut Thread| t.pid == pid && !t.exited && t.pending & set != 0;
-    if let Some(t) = PROCS.get().list.iter_mut().find(mine) {
-        let sig = (t.pending & set).trailing_zeros() + 1;
-        t.pending &= !bit(sig);
-        crate::write_u64s(info, &[sig as u64, 0, 0, 0]); // si_signo; si_code SI_USER
-        return Ok(sig as u64);
-    }
-    let wait = time::timeout(timeout);
-    if wait == Some(0) || timed_out() {
-        return Err(EAGAIN);
-    }
-    set_timeout(wait.map(|ns| time::deadline(ns, false, CLOCK_MONOTONIC)));
-    Err(BLOCK)
 }
 
 /// SIGALRM for each timer due; it fires again after its interval, if any.

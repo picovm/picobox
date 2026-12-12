@@ -11,7 +11,7 @@
 #![no_std]
 #![no_main]
 
-use guest::errno::{EAGAIN, EINTR, EPIPE, ESRCH};
+use guest::errno::{EINTR, EPIPE, ESRCH};
 use guest::linux::*;
 use guest::{println, syscall6};
 
@@ -402,8 +402,7 @@ fn main() -> u64 {
         left > 0 && left <= 1_000_000_000 // in virtual time, maybe all of it
     );
 
-    // Process groups (dune puts each job in its own and kills it whole),
-    // and sigtimedwait (OCaml's Thread.wait_signal).
+    // Process groups (dune puts each job in its own and kills it whole).
     let pid = syscall6(__NR_clone, SIGCHLD as u64, 0, 0, 0, 0, 0);
     if pid == 0 {
         syscall6(__NR_setpgid, 0, 0, 0, 0, 0, 0);
@@ -439,26 +438,16 @@ fn main() -> u64 {
     let priority = syscall6(__NR_getpriority, PRIO_PROCESS as u64, 0, 0, 0, 0, 0);
     let set = syscall6(__NR_setpriority, PRIO_PROCESS as u64, 0, 0, 0, 0, 0);
     println!("getsid {}, getpriority {}, setpriority {set}", sid > 0, (1..=40).contains(&priority));
-    let usr2 = 1u64 << (SIGUSR2 - 1);
-    mask(SIG_BLOCK, usr2);
-    let me = syscall6(__NR_getpid, 0, 0, 0, 0, 0, 0) as u64;
-    syscall6(__NR_kill, me, SIGUSR2 as u64, 0, 0, 0, 0);
-    let mut info = [0u64; 16];
-    let zero = [0u64, 0];
-    let (set, inf, tmo) = (&raw const usr2 as u64, info.as_mut_ptr() as u64, zero.as_ptr() as u64);
-    let got = syscall6(__NR_rt_sigtimedwait, set, inf, tmo, 8, 0, 0);
-    let again = syscall6(__NR_rt_sigtimedwait, set, inf, tmo, 8, 0, 0);
-    println!(
-        "sigtimedwait: {got}, si_signo {}; again: EAGAIN {}",
-        info[0] as u32,
-        -again == EAGAIN as i64
-    );
-    // A signal ignored by default but blocked waits, not dropped.
+    // A signal ignored by default but blocked waits, not dropped: its
+    // handler may change before it is unblocked, and then it runs.
     let winch = 1u64 << (SIGWINCH - 1);
     mask(SIG_BLOCK, winch);
+    let me = syscall6(__NR_getpid, 0, 0, 0, 0, 0, 0) as u64;
     syscall6(__NR_kill, me, SIGWINCH as u64, 0, 0, 0, 0);
-    let w = &raw const winch as u64;
-    let kept = syscall6(__NR_rt_sigtimedwait, w, inf, tmo, 8, 0, 0);
-    println!("blocked SIGWINCH kept: {}", kept == SIGWINCH as i64);
+    let before = unsafe { CAUGHT };
+    let act = [count as *const () as u64, SA_RESTORER as u64, restorer, 0];
+    syscall6(__NR_rt_sigaction, SIGWINCH as u64, act.as_ptr() as u64, 0, 8, 0, 0);
+    mask(SIG_UNBLOCK, winch);
+    println!("blocked SIGWINCH kept, then handled: {}", unsafe { CAUGHT } == before + 1);
     0
 }
