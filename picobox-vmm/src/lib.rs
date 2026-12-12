@@ -209,10 +209,11 @@ impl Vm {
                 Err(e) if e.errno() == libc::EINTR => return Ok(Ran::Signal),
                 // KVM can't fault in the image's room no file fills, kept
                 // unreadable (`map_image`): the guest's bad access, refused
-                // as one outside its memory is (or, rarely, the host out of
-                // memory under RAM, which ends the VM all the same).
+                // as one outside its memory is; or the host can't back guest
+                // memory (out of memory under RAM), which ends the VM all the
+                // same.
                 Err(e) if e.errno() == libc::EFAULT => {
-                    let why = "a guest access to the image's unmapped room (KVM_RUN's EFAULT)";
+                    let why = "KVM_RUN's EFAULT: a guest access to the image's unmapped room, or the host unable to back guest memory";
                     return Ok(Ran::Exited(Exit::Refused(why.into())));
                 }
                 exit => exit?,
@@ -356,8 +357,8 @@ impl Frozen {
 /// rflags bits it clears: `create_vcpu`), which neither of the others
 /// holds.
 /// Plain bytes, with no padding (KVM's structs spell theirs out, and each
-/// is a multiple of 8 bytes long), so a checkpoint holds it as they are
-/// (the CLI's checkpoint.rs).
+/// is a multiple of 8 bytes long: the assert below), so a checkpoint
+/// holds it as they are (the CLI's checkpoint.rs).
 #[repr(C)]
 pub struct Cpu {
     regs: kvm_regs,
@@ -366,6 +367,10 @@ pub struct Cpu {
     xcrs: kvm_xcrs,
     msrs: [kvm_msr_entry; KERNEL_MSRS.len()],
 }
+// Its fields' sizes add up to its own: no padding between or after them.
+const REGISTERS: usize = size_of::<kvm_regs>() + size_of::<kvm_sregs>() + size_of::<kvm_xsave>();
+const MSRS: usize = size_of::<kvm_msr_entry>() * KERNEL_MSRS.len();
+const _: () = assert!(size_of::<Cpu>() == REGISTERS + size_of::<kvm_xcrs>() + MSRS);
 
 /// A new vCPU in `vm`, in `state`.
 fn restore(vm: &VmFd, state: &Cpu) -> Result<VcpuFd, Box<dyn Error>> {
