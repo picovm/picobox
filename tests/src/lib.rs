@@ -272,10 +272,9 @@ pub fn record(
 pub const LISTEN_AT: std::net::Ipv4Addr = std::net::Ipv4Addr::new(127, 0, 9, 9);
 
 /// A free port on the host's `LISTEN_AT`, for a guest to listen on: a
-/// bound socket's, never listening. A listener's, though dropped, took
-/// connections while a child another test spawned meanwhile
-/// (`docker_bridge`'s `ip`, curl) held its fd, until its exec: a
-/// `connect_to_guest` then reached it, not the guest, which waited.
+/// bound socket's, never listening, since a child another test spawns
+/// meanwhile keeps the fd until its exec, and a listener's copy would
+/// take a `connect_to_guest` meant for the guest.
 pub fn free_port() -> u16 {
     bound_port(LISTEN_AT).1
 }
