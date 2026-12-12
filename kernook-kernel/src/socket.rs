@@ -825,6 +825,8 @@ const MOST_SENT: usize = crate::pipe::CAPACITY + 1;
 
 /// A struct cmsghdr's length, level, and type, before its data.
 const CMSG_HEAD: usize = size_of::<cmsghdr>();
+/// An fd in SCM_RIGHTS' data: an int.
+const FD_SIZE: usize = size_of::<i32>();
 
 /// Control messages start at multiples of this (Linux's CMSG_ALIGN, a
 /// long's size): each one's length rounds up to it.
@@ -909,7 +911,7 @@ pub fn recvmsg(fd: u64, msg: u64, flags: u64) -> Result<u64> {
         truncated |= !put_cmsg(control, &mut used, SCM_CREDENTIALS, &ucred_bytes(cred));
     }
     let sent = passed.files.len();
-    let fit = (control.len().saturating_sub(used + CMSG_HEAD) / 4).min(sent);
+    let fit = (control.len().saturating_sub(used + CMSG_HEAD) / FD_SIZE).min(sent);
     let cloexec = flags as u32 & MSG_CMSG_CLOEXEC != 0;
     let mut fds = Vec::new();
     for file in passed.files.into_iter().take(fit) {
@@ -920,7 +922,7 @@ pub fn recvmsg(fd: u64, msg: u64, flags: u64) -> Result<u64> {
     if !fds.is_empty() {
         put_cmsg(control, &mut used, SCM_RIGHTS, &fds);
     }
-    let control_cut = if truncated || fds.len() / 4 < sent { MSG_CTRUNC } else { 0 };
+    let control_cut = if truncated || fds.len() / FD_SIZE < sent { MSG_CTRUNC } else { 0 };
     let msg_flags = control_cut | if cut { MSG_TRUNC } else { 0 };
     user::write_struct(msg + offset_of!(msghdr, msg_controllen) as u64, &used)?;
     user::write_struct(msg + offset_of!(msghdr, msg_flags) as u64, &msg_flags)?;

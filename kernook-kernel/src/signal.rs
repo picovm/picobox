@@ -36,14 +36,17 @@ struct Action {
     mask: u64,
 }
 
+/// The signals are 1 to NSIG (Linux's _NSIG), a bit each in a mask.
+const NSIG: u32 = 64;
+
 /// Every signal's action (Default isn't derived for arrays over 32, hence
 /// the impl).
 #[derive(Clone, Copy)]
-pub(crate) struct SigActions([Action; 64]);
+pub(crate) struct SigActions([Action; NSIG as usize]);
 
 impl Default for SigActions {
     fn default() -> Self {
-        SigActions([Action::default(); 64])
+        SigActions([Action::default(); NSIG as usize])
     }
 }
 
@@ -82,7 +85,7 @@ const UNBLOCKABLE: u64 = bit(SIGKILL) | bit(SIGSTOP);
 
 pub fn rt_sigaction(sig: u64, new: u64, old: u64) -> Result<u64> {
     let sig = sig as u32;
-    if !(1..=64).contains(&sig) || (new != 0 && bit(sig) & UNBLOCKABLE != 0) {
+    if !(1..=NSIG).contains(&sig) || (new != 0 && bit(sig) & UNBLOCKABLE != 0) {
         return Err(EINVAL);
     }
     let new = if new == 0 { None } else { Some(user::read_struct::<Action>(new)?) };
@@ -287,9 +290,9 @@ pub fn sigpipe(ret: Result<u64>) -> Result<u64> {
     ret
 }
 
-/// Signal 0 only checks the target is there; one past 64 is EINVAL.
+/// Signal 0 only checks the target is there; one past NSIG is EINVAL.
 fn signal_to(pid: u32, sig: u64, tid: Option<u32>) -> Result<u64> {
-    if sig > 64 {
+    if sig > NSIG as u64 {
         return Err(EINVAL);
     }
     if sig != 0 {
@@ -337,8 +340,10 @@ impl AltStack {
 /// oldmask, cr2, fpstate, reserved), the mask.
 const UC_STACK: usize = 2;
 const UC_MCONTEXT: usize = 5;
-const MC_SEGMENTS: usize = UC_MCONTEXT + 18;
-const MC_ERR: usize = UC_MCONTEXT + 19;
+/// The sigcontext's registers before cs and ss (`Regs::sigcontext`'s).
+const MC_REGS: usize = 18;
+const MC_SEGMENTS: usize = UC_MCONTEXT + MC_REGS;
+const MC_ERR: usize = MC_SEGMENTS + 1;
 const MC_FPSTATE: usize = UC_MCONTEXT + 23;
 const UC_SIGMASK: usize = UC_MCONTEXT + 32;
 const UCONTEXT_SIZE: u64 = (UC_SIGMASK as u64 + 1) * 8;
@@ -364,7 +369,7 @@ pub fn rt_sigreturn(regs: &mut Regs) -> Result<u64> {
     let Some(ucontext) = user::read_if_mapped::<[u64; UCONTEXT_SIZE as usize / 8]>(uc) else {
         return end_process(SIGSEGV); // as for a frame that can't be written
     };
-    regs.set_sigcontext(ucontext[UC_MCONTEXT..][..18].try_into().unwrap());
+    regs.set_sigcontext(ucontext[UC_MCONTEXT..][..MC_REGS].try_into().unwrap());
     let t = current();
     t.signals.mask = ucontext[UC_SIGMASK] & !UNBLOCKABLE;
     let restored = match ucontext[MC_FPSTATE] {
@@ -469,7 +474,7 @@ fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) {
     words[0] = restorer;
     let ucontext = &mut words[1..];
     ucontext[UC_STACK..][..3].copy_from_slice(&[alt.sp, alt.flags, alt.size]);
-    ucontext[UC_MCONTEXT..][..18].copy_from_slice(&regs.sigcontext());
+    ucontext[UC_MCONTEXT..][..MC_REGS].copy_from_slice(&regs.sigcontext());
     // cs, gs, fs, ss, 16 bits each from the low end (gs and fs 0).
     ucontext[MC_SEGMENTS] = (crate::arch::USER_DS << 48) | crate::arch::USER_CS;
     // A fault's error code, trap number (its vector), and a page fault's
