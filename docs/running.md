@@ -156,11 +156,7 @@ snapshot stays for the next:
   (or that runs a command that never ends) is stopped (a busy one killed
   after `stop`'s second),
   and a branch of the snapshot before the step goes on in its place,
-  with a new id. A restore in place, keeping the id, was built and
-  removed (2026-11-12, so that `nook branch` is
-  the one command that makes an environment): it took over the live
-  environment's socket and killed its process, which raced with a stop
-  and with a second restore.
+  with a new id. Not a restore in place, keeping the id (P?).
 - **checkpoint** (`Env::checkpoint`, `nook checkpoint <snapshot> <file>`):
   it writes itself to the client as a checkpoint (Checkpoint, below).
 - **stop** (`Env::stop`, `nook stop <snapshot>`; never busy, so never

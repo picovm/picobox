@@ -6,7 +6,7 @@ through which the guest asks the host for anything. It is the security
 boundary: whatever the guest does, it reaches the host only through that
 hypercall. Only `crates/host` uses it, re-exporting what `nook`, the tests,
 and the benchmarks need (`Vm`, `Host`, `Run`, `Exit`, `Mmap`), so the
-boundary's interface is the one `host` sees. About 600 lines of code:
+boundary's interface is the one `host` sees. Its code:
 
 | File | Its job |
 |---|---|
@@ -42,8 +42,8 @@ port `HYPERCALL` (`crates/abi`). The guest puts a request in
 one VM exit, and when the write completes, any answer is in
 `HYPERCALL_BUF`. A port, not an MMIO address: KVM hands a port write to
 the VMM from the exit's own information, where an MMIO write is a fault
-whose instruction it decodes and emulates first, so a call costs about
-2.3 µs (a fifth) less on a Haswell host (the measurements). Not
+whose instruction it decodes and emulates first, so a call costs about a
+fifth less (the measurements). Not
 `vmcall` either: KVM handles that in the host kernel, and a port write
 reaches the userspace VMM with no decoding at all.
 
@@ -239,10 +239,8 @@ grace period, below).
 
 A slot's cost grows with its size on Ubuntu 24.04's stock 6.8, built
 with KVMGT (Intel GPU virtualization), which keeps two bytes for each
-page of every slot: about 0.19 ms a GiB a start. Sized to RAM and the
-image (2 GiB and busybox's), a start here took 6.7 ms (median of 41,
-pinned, under the timing lock, load 17-20 of 32) where the 128 GiB disk's
-slot made it 36.1. On Linux 7.0 a slot takes about 45 µs whatever its size, most of it
+page of every slot, so a start pays for the slots' size (more history
+in an earlier measurement). On Linux 7.0 a slot takes about 45 µs whatever its size, most of it
 an SRCU grace period KVM waits out, asleep, with the callback on CPU 0
 (the measurements, on a branch's slot).
 

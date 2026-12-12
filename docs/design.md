@@ -27,8 +27,8 @@ images, mini-swe-agent's `docker run -d` and `docker exec`.
 ## What Kernook is
 
 `nook run` runs an OCI image in a micro-VM whose kernel is ours: a small
-Linux-compatible kernel written for this (about 5,700 lines of Rust code),
-behind a VMM (about 600) whose whole interface to the guest is one
+Linux-compatible kernel written for this (its size held by
+`tests/repo/size.rs`), behind a VMM whose whole interface to the guest is one
 hypercall: bytes on numbered channels, by seven synchronous calls. Inside, a run is deterministic: one vCPU, threads switching
 only at syscalls, virtual time, seeded randomness. Everything the run
 takes in from outside (stdin, the network, the host's time) comes in
@@ -247,8 +247,8 @@ frames, and the file system the guest sees is the image plus its own
 writes, in its memory, which branches with it. Files' new pages and
 copies are RAM's, so `-m` bounds programs and files together, as
 Docker's memory cgroup counts tmpfs and the page cache (decided,
-2026-11-06, over a disk of its own: a slot sized to RAM and the image
-starts in 6.7 ms on 6.8, against 36 with the 128 GiB disk).
+2026-11-06, over a disk of its own, whose large KVM slot cost most of a
+start on Linux 6.8).
 
 ### Docker's interface, kept outside the kernel
 

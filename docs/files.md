@@ -317,7 +317,7 @@ on, and one that copy-up and checkpoints rest on:
   `MAP_SHARED` mapping made before the copy keeps the old pages, as
   overlayfs's does (a known difference from Linux).
 
-Three kinds of state, by where they live (2026-11-11):
+Three kinds of state, by where they live:
 
 | | What | In a commit | In a checkpoint |
 |---|---|---|---|
