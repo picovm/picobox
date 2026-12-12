@@ -50,9 +50,8 @@ structures. So:
 - **Fork** is a copy of guest RAM (the host's copy-on-write `fork(2)`)
   and of the registers: processes, open files, and the clock come along
   without being named.
-- **The security boundary and the egress policy** are the same
-  register: the VMM checks every request that crosses it, and a
-  guest can reach nothing else.
+- **The security boundary** is that register: the VMM checks every
+  request that crosses it, and a guest can reach nothing else.
 
 And because the kernel is ours, virtual time makes runs faster, not
 only repeatable: a `sleep` or a test's timeout returns at once when
@@ -219,9 +218,10 @@ one run: journaled, replayable, and forkable like any other.
 The guest has no network stack and no network card: its socket calls go
 to the VMM, which makes them on host sockets, so the host's TCP/IP does
 the protocol (as gVisor's host network and libkrun's TSI do). Loopback
-stays in the guest, as a container's localhost does. The VMM decides
-where the guest may go: the internet, not the host's own addresses,
-private networks, or cloud metadata.
+stays in the guest, as a container's localhost does, so the host's own
+addresses are refused; the rest of the network is open, as docker's is
+(cloud metadata too, as there: a host that runs untrusted code firewalls
+it, for containers as for `wl`).
 
 ## The parts
 
@@ -233,7 +233,7 @@ private networks, or cloud metadata.
 | `processes.md` | threads, scheduling at syscalls, blocking, signals, ids | `proc.rs`, `proc/signal.rs`, `proc/cred.rs`, `arch/trap.rs` |
 | `files.md` | the file tree over the image, fds, pipes, polling | `fs.rs`, `fs/file.rs`, `fs/fd.rs`, `fs/pipe.rs`, `fs/poll.rs` |
 | `time.md` | virtual time; real time from the network | `time.rs` |
-| `network.md` | sockets at the VMM, loopback, egress policy, DNS | `net.rs`, `net/msg.rs`, `crates/vmm/src/net.rs` |
+| `network.md` | sockets at the VMM, loopback, the host's addresses, DNS | `net.rs`, `net/msg.rs`, `crates/vmm/src/net.rs` |
 | `images.md` | pulling, flattening, the image format | `crates/image`, `crates/host/src/{store,import}.rs` |
 | `journals.md` | record and replay | `crates/host/src/journal.rs` |
 | `running.md` | `wl run`, live environments, fork | `crates/host` |

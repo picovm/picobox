@@ -63,7 +63,7 @@ way (`Stream`), the same as a socketpair. A client bound to any address
 is then from the address it reached, as Linux picks it (Redis lets only
 loopback peers in). With nothing listening there, the connect goes to
 the VMM, which refuses it (`ECONNREFUSED`); a VMM without the network
-refuses it too, and other addresses are `ENETUNREACH`. Flattening
+refuses it too. Flattening
 (`import.rs`) puts an `/etc/hosts` naming localhost in place of the
 image's, as Docker does in every container, so `localhost` resolves.
 
@@ -81,14 +81,17 @@ to the X server's path (Xvfb binds both); both are logged as missing.
 Datagrams, and the abstract name Linux binds an unbound socket to at
 `listen`, aren't there either.
 
-The VMM is the boundary, so it decides where the guest may go: the
-internet only. Loopback and unspecified addresses answer `ECONNREFUSED`,
-as a container's own localhost does with nothing listening, and
-link-local (cloud metadata at 169.254.169.254), private, shared (CGNAT),
-and broadcast addresses `ENETUNREACH` (an IPv4-mapped IPv6 address
-counts as IPv4). Every connect and every send naming an address is
-checked. (`Reach::AlsoHost` lets a test's guest reach a server on the
-host's loopback.)
+The VMM's sockets are the host's, so a loopback or unspecified address
+the guest's own listeners don't take would be the host's: it answers
+`ECONNREFUSED`, as a container's own localhost does with nothing
+listening (an IPv4-mapped IPv6 address counts as IPv4; every connect and
+every send naming an address is checked). The rest of the network is
+open, as docker's is: private and link-local networks, and cloud
+metadata at 169.254.169.254, as in a container (a host running
+untrusted code firewalls it). It used to refuse those too, which failed
+requests' timeout tests (they connect to 10.255.255.1, which drops it,
+and expect the timeout). (`Reach::AlsoHost` lets a test's guest reach a
+server on the host's loopback.)
 
 There is no netlink: an `AF_NETLINK` socket is `EAFNOSUPPORT`, logged as
 missing, so `getifaddrs` and `if_nameindex` fail, and glibc's

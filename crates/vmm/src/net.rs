@@ -3,7 +3,7 @@
 //! The host's TCP/IP does the protocol; the guest keeps the sockets' state
 //! as programs see it. The kernel is ours and makes its requests right;
 //! what its programs choose (a socket's family, an address) is checked,
-//! and the guest reaches only the addresses it may (see `Net::refuse`).
+//! and the host's own addresses are refused (`Net::refuse`).
 
 use std::io;
 use std::mem::offset_of;
@@ -30,9 +30,9 @@ pub enum Reach {
     /// thinks.
     #[default]
     Nothing,
-    /// The internet, but not what is behind the VMM (`Net::refuse`).
+    /// Every address but the host's own (`Net::refuse`), as `docker run`.
     Internet,
-    /// Everything, the host's own addresses too (tests' servers).
+    /// The host's own addresses too (tests' servers on its loopback).
     AlsoHost,
 }
 
@@ -86,33 +86,16 @@ impl Net {
         Net { reach, sockets: Vec::new() }
     }
 
-    /// Why the guest may not reach `addr`, if it may not. The
-    /// host's own addresses answer as if nothing listened there (as a
-    /// container's own localhost would), and link-local (cloud metadata),
-    /// private, and shared (CGNAT) networks are unreachable: the VMM is
-    /// the boundary, and these are behind it.
+    /// Why the guest may not reach `addr`, if it may not: the VMM's
+    /// sockets are the host's, so the guest's loopback (one its own
+    /// listeners don't take) would be the host's, which answers as if
+    /// nothing listened there, as a container's own localhost would. The
+    /// rest of the network is open, as docker's is.
     fn refuse(&self, addr: SocketAddr) -> Option<i64> {
-        if self.reach == Reach::AlsoHost {
-            return None;
-        }
         // An IPv4-mapped IPv6 address is the IPv4 one.
         let ip = addr.ip().to_canonical();
-        let local = match ip {
-            IpAddr::V4(a) => {
-                let [x, y, ..] = a.octets();
-                // 100.64.0.0/10, shared address space (CGNAT).
-                let shared = x == 100 && y & 0xc0 == 64;
-                a.is_private() || a.is_link_local() || a.is_broadcast() || shared
-            }
-            IpAddr::V6(a) => a.is_unicast_link_local() || a.is_unique_local(),
-        };
-        if ip.is_loopback() || ip.is_unspecified() {
-            Some(-libc::ECONNREFUSED as i64)
-        } else if local {
-            Some(-libc::ENETUNREACH as i64)
-        } else {
-            None
-        }
+        let own = ip.is_loopback() || ip.is_unspecified();
+        (own && self.reach != Reach::AlsoHost).then_some(-libc::ECONNREFUSED as i64)
     }
 
     /// In a forked copy of the VM: the parent's connections stay the
@@ -269,6 +252,23 @@ mod tests {
         let mut answer = [0u8; 64];
         net.call(&request, &mut answer);
         (read_head::<Answer>(&answer).result, answer)
+    }
+
+    /// Only the host's own addresses are refused, as a container's own
+    /// localhost isn't the host's: private and link-local networks are
+    /// open, as docker's are (requests' timeout tests time out on one).
+    #[test]
+    fn only_the_host_refuses() {
+        let net = Net::new(Reach::Internet);
+        let refused = |a: &str| net.refuse(a.parse().unwrap());
+        let host = Some(-libc::ECONNREFUSED as i64);
+        assert_eq!(refused("127.0.0.1:80"), host);
+        assert_eq!(refused("[::ffff:127.0.0.1]:80"), host);
+        assert_eq!(refused("0.0.0.0:80"), host);
+        for open in ["10.255.255.1:80", "192.168.0.1:80", "169.254.169.254:80", "1.1.1.1:53"] {
+            assert_eq!(refused(open), None, "{open}");
+        }
+        assert_eq!(Net::new(Reach::AlsoHost).refuse("127.0.0.1:80".parse().unwrap()), None);
     }
 
     /// Without the network, the VMM opens no socket, whatever the guest's
