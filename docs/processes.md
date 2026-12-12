@@ -252,12 +252,18 @@ A fault in a program is a signal (`signal::fault`): a page fault the memory
 map doesn't resolve is SIGSEGV with its address, `SEGV_MAPERR` for a page
 not present (a `PROT_NONE` one too: a known gap) and `SEGV_ACCERR` for one
 whose protection forbids the access; a general protection fault (`int3` too, as Chrome crashes)
-SIGSEGV with `SI_KERNEL`; a division by zero SIGFPE. Its handler runs if
+SIGSEGV with `SI_KERNEL`; a stack fault (a stack pointer not
+canonical, as a sigreturn may set it) SIGBUS with `SI_KERNEL`; a division by zero SIGFPE; a step with the
+trap flag set (by `popf`, or a frame `rt_sigreturn` restores) SIGTRAP,
+`TRAP_TRACE`. Its handler runs if
 the program has one and doesn't block the signal (the JVM reads address
 0 for its null checks and moves the handler's saved rip on); otherwise
 the process ends, killed by it, as Linux forces the default. Any other
 exception, an undefined instruction among them, still panics the
-kernel: RDRAND, which Intel's KVM traps, must not pass unnoticed. A
+kernel: RDRAND, which Intel's KVM traps, must not pass unnoticed. The
+exception entry clears the direction flag a program may have set
+(`iretq` gives it back), as the syscall entry's SFMASK does: the
+kernel's copies would run backwards. A
 syscall returns by `iretq` when rcx and r11 must keep their own values
 (`sysretq` loads rip and rflags from them), as Linux decides: back from a
 handler, into one, or a new program. A rip the program sets that isn't

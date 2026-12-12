@@ -341,6 +341,7 @@ extern "C" fn exception_stubs() -> ! {
 extern "C" fn exception_entry() -> ! {
     naked_asm!(
         saved!(push),
+        "cld", // the program's DF, which iretq gives back: the kernel's copies want it clear
         "mov rdi, rsp", // 22 words on a 16-byte aligned stack
         "call {handle_exception}",
         saved!(pop),
@@ -571,6 +572,8 @@ fn canonical(rip: u64) -> u64 {
 }
 
 const DIVIDE_ERROR: u64 = 0;
+const DEBUG: u64 = 1;
+const STACK_SEGMENT: u64 = 12;
 const GENERAL_PROTECTION: u64 = 13;
 const PAGE_FAULT: u64 = 14;
 /// A page fault's error code: the page was present (a protection fault);
@@ -616,6 +619,8 @@ extern "C" fn handle_exception(regs: &mut Regs) {
     if regs.in_user_mode() {
         let fault = match regs.vector {
             DIVIDE_ERROR => Some((SIGFPE, FPE_INTDIV, regs.rip)),
+            DEBUG => Some((SIGTRAP, TRAP_TRACE, regs.rip)), // the trap flag (popf, sigreturn)
+            STACK_SEGMENT => Some((SIGBUS, SI_KERNEL, 0)),  // a stack pointer not canonical
             GENERAL_PROTECTION => Some((SIGSEGV, SI_KERNEL, 0)),
             PAGE_FAULT if regs.error & PF_PROT == 0 => Some((SIGSEGV, SEGV_MAPERR, cr2)),
             PAGE_FAULT => Some((SIGSEGV, SEGV_ACCERR, cr2)),

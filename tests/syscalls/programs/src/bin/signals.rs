@@ -562,5 +562,30 @@ fn main() -> u64 {
     }
     let child = guest::wait(pid);
     println!("alarm: the child's {child:#x}, ours {}", syscall6(__NR_alarm, 0, 0, 0, 0, 0, 0));
+
+    // The trap flag set (as a sigreturn can set it too): the next
+    // instruction traps, and the process ends, SIGTRAP.
+    let pid = guest::fork();
+    if pid == 0 {
+        unsafe { core::arch::asm!("pushfq", "or qword ptr [rsp], 0x100", "popfq", "nop") };
+        guest::exit(0);
+    }
+    println!("the trap flag set: killed by {}", guest::wait(pid) & 0x7f);
+    // The direction flag set at a fault (a sigreturn can set it too): the
+    // kernel's copies go forward all the same, and the process ends, SIGSEGV.
+    let pid = guest::fork();
+    if pid == 0 {
+        unsafe { core::arch::asm!("std", "mov rax, [0]", out("rax") _) };
+        guest::exit(0);
+    }
+    println!("the direction flag set at a fault: killed by {}", guest::wait(pid) & 0x7f);
+    // A stack pointer that isn't canonical (as a sigreturn can set it):
+    // the push is a stack fault, and the process ends, SIGBUS.
+    let pid = guest::fork();
+    if pid == 0 {
+        unsafe { core::arch::asm!("mov rsp, {}", "push rax", in(reg) 0x4141_4141_4141_4141u64) };
+        guest::exit(0);
+    }
+    println!("a stack pointer not canonical: killed by {}", guest::wait(pid) & 0x7f);
     0
 }
