@@ -28,7 +28,7 @@ use alloc::vec::Vec;
 use core::cell::{RefCell, RefMut};
 use core::mem::ManuallyDrop;
 use core::ops::{Bound, Range};
-use kernook_image::tree::{Dentry, Dinode, Perm, Stat, Tree, key};
+use kernook_image::tree::{Dentry, Dinode, MAX_SYMLINKS, Perm, Stat, Tree, key};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
@@ -891,9 +891,6 @@ pub fn parent(inode: &InodeRef) -> InodeRef {
 }
 
 // ## Path walks
-
-/// Symlinks one path may pass through, as Linux.
-const MAX_SYMLINKS: u32 = 40;
 
 /// Where a walk ended: what every call that takes a path asks, whether
 /// it uses the inode or changes the name.

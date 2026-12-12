@@ -60,13 +60,14 @@ impl Parent {
 
 /// `header` as a journal's first record, framed by its length (u32): the
 /// image, NUL-ended, then the boot block the run hands its guest first
-/// (abi's bytes, `Run::boot_block`), but for two fields that aren't the
-/// run's: the metadata's place (the image names it) and the log level (a
-/// replay logs as it asks), each 0; then `parent`'s name, NUL-ended, and
+/// (abi's bytes, `Run::boot_block`), but for three fields that aren't the
+/// run's: the metadata's place and the program's path (the image gives
+/// both: a replay finds them again) and the log level (a replay logs as it
+/// asks), each 0 or empty; then `parent`'s name, NUL-ended, and
 /// its end (none: empty, and 0).
 pub(crate) fn header_record(header: &Header, parent: Option<&Parent>) -> Vec<u8> {
     let (name, end) = parent.map_or(("", 0), |p| (p.name.as_str(), p.end));
-    let boot = header.run.boot_block(0, false);
+    let boot = header.run.boot_block(0, false, "");
     let parts: [&[u8]; 6] =
         [header.image.as_bytes(), &[0], &boot, name.as_bytes(), &[0], &end.to_le_bytes()];
     framed(&parts.concat())
@@ -213,6 +214,7 @@ pub(crate) fn header(bytes: &[u8]) -> Result<(Header, Option<Parent>), Box<dyn E
         seed: boot.seed,
         ram: boot.ram,
     };
+    take(1)?; // the program's path, empty
     let name = take(1)?.concat();
     let parent = (!name.is_empty()).then(|| Parent { name, end: u64::from_le_bytes(*end) });
     Ok((Header { image: String::from_utf8(bytes[..nul].to_vec())?, run }, parent))

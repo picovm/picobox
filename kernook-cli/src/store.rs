@@ -1155,6 +1155,6 @@ mod tests {
             include_str!("import.rs"),
         ];
         assert_eq!((CHANGESET, digest(&layer).as_str()), (15, "9ad9dd0779efe35f"));
-        assert_eq!((TREE, digest(&tree).as_str()), (31, "31e2202a749d1212"));
+        assert_eq!((TREE, digest(&tree).as_str()), (31, "e1e44348033d01c0"));
     }
 }

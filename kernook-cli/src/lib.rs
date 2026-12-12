@@ -18,6 +18,8 @@ pub mod store;
 mod symbols;
 
 use kernook_abi::*;
+use kernook_image::tree::{MAX_SYMLINKS, ROOT, Tree};
+use kernook_image::{S_IFDIR, S_IFLNK, S_IFMT, S_IFREG};
 pub use kernook_vmm::{Exit, Host, Ran, State, Then, Vm};
 use kernook_vmm::{Image, Mmap};
 pub use profile::Tracing;
@@ -67,8 +69,9 @@ pub struct Run {
 
 impl Run {
     /// The boot block that starts this run, on an image whose metadata is
-    /// at `meta` (past its layers), the kernel logging as `log` says.
-    pub fn boot_block(&self, meta: u64, log: bool) -> Vec<u8> {
+    /// at `meta` (past its layers), its command the program at `program`
+    /// (`cli::program`), the kernel logging as `log` says.
+    pub fn boot_block(&self, meta: u64, log: bool, program: &str) -> Vec<u8> {
         let head = Boot {
             meta,
             boot_time_ns: self.boot_time_ns,
@@ -78,7 +81,8 @@ impl Run {
             log: log as u8,
             ram: self.ram,
         };
-        boot_block(head, self.cmd.iter().chain(&self.env).chain([&self.cwd]))
+        let strings = self.cmd.iter().chain(&self.env).chain([&self.cwd]).map(String::as_str);
+        boot_block(head, strings.chain([program]))
     }
 }
 
@@ -95,11 +99,79 @@ pub fn boot(layers: &[Layer], run: &Run, log: bool) -> Result<Vm, Box<dyn Error>
     if run.ram < 64 << 20 || run.ram + image_len > MEMORY_MAX {
         return Err("a VM's RAM is 64 MiB or more, and 512 GiB at most with the image".into());
     }
-    let boot = run.boot_block(meta, log);
+    let tree = Tree::new(layers.last().unwrap());
+    let boot = run.boot_block(meta, log, &program(&tree, run));
     if boot.len() > (HYPERCALL_AREA.1 - HYPERCALL_AREA.0) as usize {
         return Err("the command and its environment are too long".into());
     }
     Vm::new(KERNEL, &image(layers), &boot)
+}
+
+/// The path of the program `run`'s command names in the image `tree`: a
+/// command with a slash as it is; otherwise the first of `PATH`'s entries
+/// (in `run.env`) whose `<entry>/<command>` is a regular file with an
+/// exec bit, relative entries from the working directory (an empty entry
+/// is then `/<command>`, not the working directory's, as the kernel's
+/// search was); empty if none, which the kernel can't exec (ENOENT: exit
+/// 127, a shell's "command not found"). Done on the host, as the image's
+/// files are all there is at boot.
+fn program(tree: &Tree, run: &Run) -> String {
+    let cmd = &run.cmd[0];
+    if cmd.contains('/') {
+        return cmd.clone();
+    }
+    let path = run.env.iter().find_map(|e| e.strip_prefix("PATH=")).unwrap_or("");
+    // None if the working directory is missing: the kernel makes it, empty.
+    let cwd = walk(tree, ROOT, run.cwd.as_bytes(), &mut 0);
+    let is_program = |candidate: &String| {
+        let from = if candidate.starts_with('/') { Some(ROOT) } else { cwd };
+        let found = from.and_then(|from| walk(tree, from, candidate.as_bytes(), &mut 0));
+        let mode = found.map(|ino| mode(tree, ino));
+        mode.is_some_and(|mode| mode & S_IFMT == S_IFREG && mode & 0o111 != 0)
+    };
+    let mut candidates = path.split(':').map(|dir| format!("{dir}/{cmd}"));
+    candidates.find(is_program).unwrap_or_default()
+}
+
+/// The inode `path` names in `tree` from the directory `dir`, as the
+/// kernel's `fs::walk` finds it: each symlink followed, `links` of them
+/// so far (`MAX_SYMLINKS` in all at most); `..` is a directory's parent,
+/// the root's itself; a trailing slash wants a directory.
+fn walk(tree: &Tree, mut dir: u32, path: &[u8], links: &mut u32) -> Option<u32> {
+    if path.is_empty() {
+        return None;
+    }
+    for name in path.split(|&b| b == b'/').filter(|name| !name.is_empty()) {
+        if mode(tree, dir) & S_IFMT != S_IFDIR {
+            return None;
+        }
+        let inode = &tree.dinodes[dir as usize];
+        dir = match name {
+            b"." => dir,
+            b".." => inode.parent,
+            _ => {
+                let children = tree.children(inode);
+                let found = children[tree.search(children, name).ok()?];
+                if found.ty() != S_IFLNK {
+                    found.ino()
+                } else if *links == MAX_SYMLINKS {
+                    return None;
+                } else {
+                    *links += 1;
+                    let target = tree.target(tree.inode(&found));
+                    let from = if target.starts_with(b"/") { ROOT } else { dir };
+                    walk(tree, from, target, links)?
+                }
+            }
+        };
+    }
+    let is_dir = mode(tree, dir) & S_IFMT == S_IFDIR;
+    (is_dir || !path.ends_with(b"/")).then_some(dir)
+}
+
+/// Inode `ino`'s mode, its type and permissions.
+fn mode(tree: &Tree, ino: u32) -> u32 {
+    tree.perm(&tree.dinodes[ino as usize]).mode
 }
 
 /// An image's file (a layer, or its metadata), open and mapped read-only,

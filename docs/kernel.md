@@ -306,7 +306,9 @@ left as the caller's bytes, as Linux's.
 
 ## Programs (`exec.rs`)
 
-`exec` finds the program (on `PATH` for the boot command), follows a `#!`
+`exec` runs the program at the path it is given (for the boot command,
+the path the host found on `PATH` in the image's tree, `cli::program`),
+follows a `#!`
 line to its interpreter (4 deep at most, then `ELOOP`), checks the ELF
 file and its interpreter can be loaded (`ENOEXEC` if not, before the old
 program is gone; another machine's too), places them (`exec::place`: each

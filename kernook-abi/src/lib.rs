@@ -31,8 +31,9 @@
 //! KERNEL_VIRT + KERNEL_SLOT's start, and reaches physical address p at
 //! DIRECT_MAP + p. The lower half belongs to the program.
 //!
-//! Boot information: a `Boot`, then argc + envc + 1 NUL-terminated
-//! strings: the command, its environment, and its working directory
+//! Boot information: a `Boot`, then argc + envc + 2 NUL-terminated
+//! strings: the command, its environment, its working directory, and the
+//! path of the program to run, which the host found on PATH
 //! (`boot_block` writes it, `read_boot` reads it), at HYPERCALL_AREA's
 //! start, which the kernel reads before its first call.
 //!
@@ -557,8 +558,8 @@ pub struct Boot {
 }
 
 /// The boot block: `head`, then each of `strings` (the command, its
-/// environment, its working directory) NUL-ended, which no argument or
-/// variable can hold.
+/// environment, its working directory, the program's path) NUL-ended,
+/// which no argument or variable can hold.
 pub fn boot_block(head: Boot, strings: impl IntoIterator<Item = impl AsRef<[u8]>>) -> Vec<u8> {
     let mut block = alloc::vec![0; size_of::<Boot>()];
     // SAFETY: a Boot is integers alone (packed: no padding; `log` a byte).

@@ -346,12 +346,13 @@ fn command_found_on_path() {
 }
 
 /// The search skips a name that is no program (a file without an exec bit,
-/// a directory, a dangling symlink), follows a symlinked directory, takes
-/// the first of two, and runs the path as it built it (a script's `$0`):
-/// relative entries from the working directory, `..` too; a command with
-/// a slash isn't searched for, and one that isn't a program is EACCES.
+/// a directory, a dangling symlink, a symlink to a file with a trailing
+/// slash), follows a symlinked directory, takes the first of two, and runs
+/// the path as it built it (a script's `$0`): relative entries from the
+/// working directory, `..` too; a command with a slash isn't searched
+/// for, and one that isn't a program is EACCES.
 #[test]
-fn the_path_search_s_rules() {
+fn path_search_rules() {
     use kernook_tests::{Content::*, layer_of};
     let (_, mut layers) =
         cli::store::image(&cli::store::data_dir(), &reference("busybox")).unwrap();
@@ -362,6 +363,7 @@ fn the_path_search_s_rules() {
         ("plain/hello", File(b"#!/bin/sh\necho plain\n", 0o644)),
         ("dir/hello", Dir(0o755)),
         ("dangling/hello", Symlink("/nowhere")),
+        ("slash/hello", Symlink("/second/hello/")),
         ("link", Symlink("first")),
     ];
     layers.push(layer_of("path-search", &files));
@@ -370,7 +372,7 @@ fn the_path_search_s_rules() {
         let env = [&format!("PATH={path}")[..]];
         vm_log(&layers, &[cmd], &env, cwd, None)
     };
-    let skipped = "/missing:/plain:/dir:/dangling:/link:/second";
+    let skipped = "/missing:/plain:/dir:/dangling:/slash:/link:/second";
     assert_eq!(run("hello", skipped, "/").0.output, "first /link/hello\n");
     assert_eq!(run("hello", "/second:/first", "/").0.output, "second /second/hello\n");
     assert_eq!(run("hello", ":first", "/").0.output, "first first/hello\n");
@@ -379,7 +381,11 @@ fn the_path_search_s_rules() {
     let (none, log) = run("hello", "/plain:/dir:/dangling", "/");
     assert_eq!((none.exit, log.contains("hello: errno 2\n")), (Exit::Code(127), true), "{log}");
     let (plain, log) = run("/plain/hello", "/first", "/");
-    assert_eq!((plain.exit, log.contains("/plain/hello: errno 13\n")), (Exit::Code(127), true));
+    assert_eq!(
+        (plain.exit, log.contains("/plain/hello: errno 13\n")),
+        (Exit::Code(127), true),
+        "{log}"
+    );
 }
 
 /// Ubuntu 26.04's coreutils, uutils': one Rust program for all, which
@@ -393,7 +399,7 @@ fn uutils_coreutils() {
     let script = "cat /etc/hostname; head -c 4 /etc/os-release; echo";
     let out = vm(ubuntu, &["sh", "-c", script]);
     assert_eq!((&out.output[..], out.exit), ("localhost.localdomain\nPRET\n", Exit::Code(0)));
-    // The first command, found on PATH by the kernel, not a shell.
+    // The first command, found on PATH by the host (`cli::program`), not a shell.
     let date = vm(ubuntu, &["date", "-u", "-d", "@0", "+%F"]);
     assert_eq!((&date.output[..], date.exit), ("1970-01-01\n", Exit::Code(0)));
 }

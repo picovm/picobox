@@ -24,7 +24,7 @@ pub fn execve(regs: &mut Regs, path: u64, argv: u64, envp: u64) -> Result<u64> {
     let mut room = mm::STACK_SIZE as usize / 4;
     let argv = user_strings(argv, &mut room)?;
     let envp = user_strings(envp, &mut room)?;
-    let Some((entry, sp)) = exec(user::path(path)?, argv, envp, false)? else {
+    let Some((entry, sp)) = exec(user::path(path)?, argv, envp)? else {
         return process::end_process(SIGSEGV); // killed by it, as Linux's
     };
     process::begin_new_exec();
@@ -32,19 +32,14 @@ pub fn execve(regs: &mut Regs, path: u64, argv: u64, envp: u64) -> Result<u64> {
     Ok(0)
 }
 
-/// Replace the current program with `path` (searched on PATH if asked
-/// and it has no slash) and return its entry point and stack pointer.
-/// Errors come before the old program is gone; None if the program can't
-/// be loaded where Linux has given the old one up (`place`): the process
-/// dies.
-pub fn exec(
-    path: &[u8],
-    mut argv: Vec<Vec<u8>>,
-    envp: Vec<Vec<u8>>,
-    search: bool,
-) -> Result<Option<(u64, u64)>> {
-    let (mut program, mut found) = find_program(path, &envp, search)?;
-    let execfn = found.clone(); // AT_EXECFN's: a script's path, not its interpreter's
+/// Replace the current program with the one at `path` and return its
+/// entry point and stack pointer. Errors come before the old program is
+/// gone; None if the program can't be loaded where Linux has given the
+/// old one up (`place`): the process dies.
+pub fn exec(path: &[u8], mut argv: Vec<Vec<u8>>, envp: Vec<Vec<u8>>) -> Result<Option<(u64, u64)>> {
+    let mut program = program_file(path)?;
+    let execfn = path.to_vec(); // AT_EXECFN's: a script's path, not its interpreter's
+    let mut found = execfn.clone();
     // A script names its interpreter on a `#!` line: run that, with the
     // script's path as an argument.
     let mut depth = 0;
@@ -65,7 +60,8 @@ pub fn exec(
         new.push(found.clone());
         new.extend(argv.into_iter().skip(1)); // argv may be empty
         argv = new;
-        (program, found) = find_program(interp, &envp, false)?;
+        program = program_file(interp)?;
+        found = interp.to_vec();
     }
     let elf = parse(program.file.clone()).ok_or(ENOEXEC)?;
     let interp = |path| parse(fs::path_at(AT_FDCWD as u64, path, true)?).ok_or(ENOEXEC);
@@ -114,31 +110,12 @@ fn user_strings(mut ptr: u64, room: &mut usize) -> Result<Vec<Vec<u8>>> {
     Ok(strings)
 }
 
-/// The program file and its path, searching PATH if asked and the command
-/// has no slash.
-fn find_program(cmd: &[u8], envp: &[Vec<u8>], search: bool) -> Result<(Program, Vec<u8>)> {
-    let is_program = |path: &[u8]| {
-        let program = fs::program_at(path)?;
-        let mode = program.file.borrow().mode();
-        let ok = mode & S_IFMT == S_IFREG && mode & 0o111 != 0;
-        ok.then(|| (program, path.to_vec())).ok_or(EACCES)
-    };
-    if !search || cmd.contains(&b'/') {
-        return is_program(cmd);
-    }
-    let path = envp.iter().find_map(|e| e.strip_prefix(b"PATH=")).unwrap_or(b"");
-    // One buffer for every entry's candidate, not a path made for each:
-    // most miss (busybox's `true` is in the default PATH's sixth).
-    let mut candidate = Vec::new();
-    path.split(|&b| b == b':')
-        .find_map(|dir| {
-            candidate.clear();
-            candidate.extend_from_slice(dir);
-            candidate.push(b'/');
-            candidate.extend_from_slice(cmd);
-            is_program(&candidate).ok()
-        })
-        .ok_or(ENOENT)
+/// The program file at `path`, if it is a regular file with an exec bit.
+fn program_file(path: &[u8]) -> Result<Program> {
+    let program = fs::program_at(path)?;
+    let mode = program.file.borrow().mode();
+    let ok = mode & S_IFMT == S_IFREG && mode & 0o111 != 0;
+    ok.then_some(program).ok_or(EACCES)
 }
 
 /// The file's first page, where a #! line is, read where it is.

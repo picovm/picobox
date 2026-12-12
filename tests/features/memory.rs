@@ -524,7 +524,7 @@ print(mapped, same, free() - before)";
 fn refused(code: &[u8]) -> String {
     let memory = 64 << 20;
     let run = Run { ram: memory, ..test_run(&[], &[], "/") };
-    let boot = run.boot_block(0, false);
+    let boot = run.boot_block(0, false, "");
     let mut vm = Vm::new(code, &cli::image(image(&reference("busybox"))), &boot).unwrap();
     match cli::run(&mut vm, &mut cli::Live::new(Captured::default())).unwrap() {
         Ran::Exited(Exit::Refused(why)) => why,

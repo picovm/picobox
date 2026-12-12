@@ -184,15 +184,18 @@ extern "C" fn kmain() -> ! {
     // and never written while the run lasts.
     let meta = unsafe { kernook_image::tree::Tree::at(phys(boot.ram + boot.meta)) };
     let inodes = frame::init(boot.ram, boot.meta + meta.span() as u64, meta.dinodes.len());
-    // The boot strings: argc arguments, envc environment entries, the cwd.
+    // The boot strings: argc arguments, envc environment entries, the cwd,
+    // and the program's path, which the host found on PATH (`cli::program`;
+    // empty if none: ENOENT).
     let (argc, envc) = (boot.argc as usize, boot.envc as usize);
-    let mut argv: Vec<Vec<u8>> = strings.take(argc + envc + 1).map(<[u8]>::to_vec).collect();
+    let mut argv: Vec<Vec<u8>> = strings.take(argc + envc + 2).map(<[u8]>::to_vec).collect();
     hypercall::PORT.get().logging = boot.log != 0;
     fs::init(meta, inodes);
     process::init(fd::init());
     net::init();
     pseudo::init_proc(&meta);
 
+    let program = argv.pop().unwrap();
     let cwd = argv.pop().unwrap();
     if let Err(e) = fd::set_cwd(&cwd) {
         let why = match e {
@@ -206,7 +209,7 @@ extern "C" fn kmain() -> ! {
     }
     let envp = argv.split_off(argc);
     let cmd = argv[0].clone();
-    match exec::exec(&cmd, argv, envp, true).and_then(|loaded| loaded.ok_or(ENOEXEC)) {
+    match exec::exec(&program, argv, envp).and_then(|loaded| loaded.ok_or(ENOEXEC)) {
         Ok((entry, sp)) => arch::enter_user(&Regs::new(entry, sp)),
         Err(e) => {
             log!("{}: errno {e}", core::str::from_utf8(&cmd).unwrap_or("?"));

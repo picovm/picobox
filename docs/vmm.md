@@ -34,8 +34,12 @@ reading but for RAM's size (the host's `Run`, the command, its
 environment and directory, the wall clock at boot, the random seed, and
 RAM's size, and whether the kernel sends its log, written by `Run::boot_block`:
 abi's `Boot` head, where the image's metadata is among it, then argv,
-envp, and cwd as NUL-ended strings, by abi's `boot_block`; the kernel
-reads it back with abi's `read_boot` before its first call, which writes over it), and the image's files: its
+envp, cwd, and the program's path as NUL-ended strings, by abi's
+`boot_block`; the host finds the program by searching `PATH` for argv[0]
+in the image's tree (`cli::program`: an argv[0] with a slash as it is;
+else the first entry's `<entry>/<argv[0]>` that is a regular file with an
+exec bit, symlinks followed, an empty entry meaning `/`; empty if none,
+which the kernel fails to exec, exit 127); the kernel reads it back with abi's `read_boot` before its first call, which writes over it), and the image's files: its
 layers, then its metadata, as `Image` (each file's fd and length, and
 the metadata's inode count, which the host reads: the host's `Layer`
 holds each open and mapped), which the VMM maps without reading. The
