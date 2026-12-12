@@ -146,6 +146,27 @@ echo data | pbox exec -i $back sh -c 'cat > /tmp/in'  # a file in: stdin
 pbox stop $snap; pbox stop $back; pbox stop $copy
 ```
 
+### Watching a desktop
+
+Selenium's Firefox image, with its web viewer (noVNC) built in, runs
+unchanged but for one exec: x11vnc needs SysV shared memory, which pbox
+lacks, and `noshm` in its `~/.x11vncrc` turns it off.
+`--addr` puts the guest's listeners on the host at that address.
+
+```sh
+img=selenium/standalone-firefox@sha256:e85b262cd5e07a7dbaf9f871a2476263ff24b4dc5d0969f58cb52d15d18dba07
+pbox run -d --name browser --addr 127.0.81.60 -m 4g $img
+sleep 15   # supervisord starts X, VNC, noVNC, and Selenium
+pbox exec browser bash -c 'echo noshm > ~/.x11vncrc &&
+  /home/seluser/venv/bin/supervisorctl -c /etc/supervisord.conf restart vnc'
+```
+
+From a laptop, `ssh -L 7900:127.0.81.60:7900 <host>`, then open
+http://localhost:7900/vnc.html (password `secret`): the desktop, with the
+Firefox that WebDriver at 127.0.81.60:4444 drives (forward 4444 too to
+drive it from there). `pbox stop browser` ends it. A branch of it keeps
+no address, and its desktop doesn't answer yet (a known gap).
+
 ### From agent harnesses
 
 `pbox` takes docker's arguments for these commands, so harnesses that drive
