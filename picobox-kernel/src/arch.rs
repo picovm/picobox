@@ -183,7 +183,7 @@ macro_rules! saved {
 
 /// The VMM starts the vCPU here (the .boot section is placed first, at
 /// KERNEL_SLOT's start: build.rs), with no stack. The kernel's one stack is the
-/// RAM below its image (down toward the boot page tables), so rsp starts
+/// RAM below its image (down to the first GiB's second page), so rsp starts
 /// at the image's first byte; stacks grow down.
 ///
 /// The naked functions here (`#[unsafe(naked)]`) are asm alone, with no

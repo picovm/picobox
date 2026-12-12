@@ -41,11 +41,11 @@ const LINE: usize = 8;
 pub const HIDDEN: u64 = PRESENT | WRITABLE | ACCESSED | DIRTY;
 
 /// The bytes an entry at `level` maps.
-fn span(level: u32) -> u64 {
+const fn span(level: u32) -> u64 {
     1 << (PAGE_SHIFT + LEVEL_BITS * level)
 }
 
-fn index(addr: u64, level: u32) -> usize {
+const fn index(addr: u64, level: u32) -> usize {
     (addr >> (PAGE_SHIFT + LEVEL_BITS * level)) as usize % ENTRIES
 }
 
@@ -70,6 +70,35 @@ fn pte_flags(prot: u32) -> u64 {
     let present = if prot != PROT_NONE { PRESENT | USER } else { 0 };
     let writable = if prot & PROT_WRITE != 0 { WRITABLE } else { 0 };
     ACCESSED | DIRTY | present | writable
+}
+
+// ## The boot page tables
+
+/// The boot page tables, at `BOOT_PAGE_TABLES` in the kernel's file
+/// (build.rs places `.boot_tables` there), so the VMM writes none and VMs
+/// share the pages the kernel never writes: a PML4 and two PDPTs of 1 GiB
+/// pages, no lower levels: the direct map of the first 512 GiB (RAM and
+/// the image, so the kernel reaches any physical address at DIRECT_MAP
+/// plus it) and the kernel's 1 GiB at KERNEL_VIRT (where it is linked).
+/// The kernel extends them through `BOOT_PAGE_TABLES`, never this name.
+#[used]
+#[unsafe(link_section = ".boot_tables")]
+static mut BOOT_TABLES: [[u64; ENTRIES]; 3] = boot_tables();
+
+const fn boot_tables() -> [[u64; ENTRIES]; 3] {
+    const HUGE: u64 = 1 << 7; // "PS": a 1 GiB page here
+    let (direct, kernel) = (BOOT_PAGE_TABLES.0 + PAGE_SIZE, BOOT_PAGE_TABLES.0 + 2 * PAGE_SIZE);
+    let gib = PRESENT | WRITABLE | HUGE | GLOBAL;
+    let mut tables = [[0; ENTRIES]; 3];
+    tables[0][index(DIRECT_MAP, TOP)] = direct | PRESENT | WRITABLE;
+    tables[0][index(KERNEL_VIRT, TOP)] = kernel | PRESENT | WRITABLE;
+    let mut i = 0;
+    while i < ENTRIES {
+        tables[1][i] = (i as u64 * span(2)) | gib;
+        i += 1;
+    }
+    tables[2][index(KERNEL_VIRT, 2)] = gib;
+    tables
 }
 
 // ## An address space

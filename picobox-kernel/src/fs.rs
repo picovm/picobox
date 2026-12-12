@@ -277,7 +277,7 @@ pub enum Pages {
     /// A lower file's: its pages in the image from this one, as many as its
     /// size has.
     Lower(u32),
-    /// Each page's frame, if it has one (frame 0 is the boot page tables',
+    /// Each page's frame, if it has one (frame 0 is never a page's, below the kernel's stack,
     /// so the option takes no room).
     Upper(Vec<Option<NonZeroU64>>),
 }

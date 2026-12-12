@@ -23,18 +23,20 @@ use crate::Shared;
 
 /// The kernel's part, (start, end) of each piece in the order they lie,
 /// each ending at or before the next begins (asserted below). In the first
-/// 2 MiB: the boot page tables, which the VMM writes (a PML4 and two
-/// PDPTs) and the kernel extends; the kernel's one stack, down from the
-/// kernel; the kernel, a flat binary linked at its slot's start
-/// (picobox-kernel/build.rs), all of it and its bss within the slot (the
-/// host asserts it); and the call area, `Shared`, which holds the boot
+/// 2 MiB: the kernel's one stack, down from the kernel; the kernel, a flat
+/// binary linked at its slot's start (picobox-kernel/build.rs), all of it
+/// and its bss within the slot (the host asserts it), the boot page
+/// tables among it (a PML4 and two PDPTs in its file, which the kernel
+/// extends); and the call area, `Shared`, which holds the boot
 /// block at boot. Then, from 2 MiB, the kernel's tables of RAM's frames,
 /// off its heap, which counts the frames it takes, and reached through
 /// the direct map, so boot maps nothing for them; each has room for the
 /// limits, and the host backs only the pages written.
-pub const BOOT_PAGE_TABLES: (u64, u64) = (0x1000, 0x4000);
 pub const KERNEL_STACK: (u64, u64) = (KERNEL_SLOT.0 - KERNEL_STACK_SIZE, KERNEL_SLOT.0);
 pub const KERNEL_SLOT: (u64, u64) = (0x10_0000, 0x18_0000);
+/// Inside the kernel's slot, past `_start`'s page: the kernel's file
+/// holds them (picobox-kernel's paging.rs).
+pub const BOOT_PAGE_TABLES: (u64, u64) = (KERNEL_SLOT.0 + PAGE_SIZE, KERNEL_SLOT.0 + 4 * PAGE_SIZE);
 pub const HYPERCALL_AREA: (u64, u64) = (KERNEL_SLOT.1, FREE_COUNTS.0);
 /// Each 2 MiB page of RAM's frames on the kernel's free lists, a u16 a
 /// page, kept as frames are freed and taken: a page whose count is
@@ -58,17 +60,9 @@ pub const INODE_SLOTS: (u64, u64) = table(512 << 20, INODES_MAX, INODE_SLOT_BYTE
 /// All the room below the kernel: the kernel recurses (an inode's parents
 /// let go, a path's walk), and 20,000 nested directories once overflowed
 /// a smaller one (tests/syscalls' deepdirs.rs).
-const KERNEL_STACK_SIZE: u64 = KERNEL_SLOT.0 - BOOT_PAGE_TABLES.1;
-const LAYOUT: [(u64, u64); 8] = [
-    BOOT_PAGE_TABLES,
-    KERNEL_STACK,
-    KERNEL_SLOT,
-    HYPERCALL_AREA,
-    FREE_COUNTS,
-    SHARE_COUNTS,
-    FREE_SLOTS,
-    INODE_SLOTS,
-];
+const KERNEL_STACK_SIZE: u64 = KERNEL_SLOT.0 - PAGE_SIZE;
+const LAYOUT: [(u64, u64); 7] =
+    [KERNEL_STACK, KERNEL_SLOT, HYPERCALL_AREA, FREE_COUNTS, SHARE_COUNTS, FREE_SLOTS, INODE_SLOTS];
 const _: () = {
     let mut i = 1;
     while i < LAYOUT.len() {

@@ -662,7 +662,8 @@ print(mapped, same, free() - before)";
 }
 
 /// How a "kernel" of `code` (instructions the VMM starts at, which read no
-/// boot block) ends: refused, why.
+/// boot block; at most a page, then the real kernel's boot page tables)
+/// ends: refused, why.
 fn refused(code: &[u8]) -> String {
     let memory = 64 << 20;
     let run = Run { ram: memory, ..test_run(&[], &[], "/") };
@@ -678,8 +679,13 @@ fn refused(code: &[u8]) -> String {
         .open(&path)
         .unwrap();
     std::fs::remove_file(&path).unwrap();
-    let len = code.len().next_multiple_of(4096);
-    std::io::Write::write_all(&mut file, &[code, &vec![0; len - code.len()]].concat()).unwrap();
+    let slot = picobox_abi::KERNEL_SLOT.0;
+    let (start, end) = picobox_abi::BOOT_PAGE_TABLES;
+    let tables = &picobox_host::KERNEL[(start - slot) as usize..(end - slot) as usize];
+    let padding = vec![0; (start - slot) as usize - code.len()];
+    let kernel = [code, &padding, tables].concat();
+    let len = kernel.len();
+    std::io::Write::write_all(&mut file, &kernel).unwrap();
     let mut image = picobox_host::image(image(&reference("busybox"))).unwrap();
     image.kernel = (std::os::fd::AsRawFd::as_raw_fd(&file), len);
     let mut vm = Vm::new(&image, memory, &boot).unwrap();

@@ -176,7 +176,6 @@ impl Vm {
         let mut memory = Memory::new(ram, image)?;
         let mem = memory.writable_mut();
         mem[HYPERCALL_AREA.0 as usize..][..boot.len()].copy_from_slice(boot);
-        boot_page_tables(mem);
 
         let vm = kvm_vm(&memory)?;
         let vcpu = create_vcpu(&vm)?;
@@ -705,32 +704,6 @@ const fn leaf(function: u32, index: u32, [eax, ebx, ecx, edx]: [u32; 4]) -> kvm_
         _ => 0,
     };
     kvm_cpuid_entry2 { function, index, flags, eax, ebx, ecx, edx, padding: [0; 3] }
-}
-
-/// The boot page tables, in `ram`: a PML4 and two PDPTs of 1 GiB pages, a
-/// page each, no lower levels: the direct map of the first 512 GiB (RAM and
-/// the image, so the kernel reaches any physical address at DIRECT_MAP plus
-/// it) and the kernel's 1 GiB at KERNEL_VIRT (where it is linked). The
-/// kernel builds the program's half itself.
-fn boot_page_tables(ram: &mut [u8]) {
-    const HUGE: u64 = 1 << 7; // "PS": page table entry bits beside picobox-abi's
-    const ENTRY_SIZE: u64 = 8;
-    const PML4_SHIFT: u32 = 39;
-    const PDPT_SHIFT: u32 = 30;
-    let [direct, kernel] = [1, 2].map(|i| BOOT_PAGE_TABLES.0 + i * PAGE_SIZE);
-    let index = |virt: u64, shift: u32| {
-        let entry = (virt >> shift) % TABLE_ENTRIES as u64;
-        entry * ENTRY_SIZE
-    };
-    let mut write = |addr: u64, entry: u64| {
-        ram[addr as usize..][..ENTRY_SIZE as usize].copy_from_slice(&entry.to_le_bytes());
-    };
-    write(BOOT_PAGE_TABLES.0 + index(DIRECT_MAP, PML4_SHIFT), direct | PRESENT | WRITABLE);
-    for i in 0..TABLE_ENTRIES as u64 {
-        write(direct + i * ENTRY_SIZE, (i << PDPT_SHIFT) | PRESENT | WRITABLE | HUGE | GLOBAL);
-    }
-    write(BOOT_PAGE_TABLES.0 + index(KERNEL_VIRT, PML4_SHIFT), kernel | PRESENT | WRITABLE);
-    write(kernel + index(KERNEL_VIRT, PDPT_SHIFT), PRESENT | WRITABLE | HUGE | GLOBAL);
 }
 
 /// One vCPU, in 64-bit mode at the kernel's start, on the boot page tables.

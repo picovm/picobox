@@ -2,7 +2,7 @@
 //! for the kernel heap, programs, and files from RAM's two ends:
 //!
 //! ```text
-//! 0 .. RAM_START    boot page tables, the kernel and its stack, the boot
+//! 0 .. RAM_START    the kernel, its boot page tables and its stack, the boot
 //!                   block, then each 2 MiB page's free frames, each
 //!                   frame's count, the free lists, the image's inodes
 //!                   (`fs::Fs.inodes`), each at abi's fixed base
