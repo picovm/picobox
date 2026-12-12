@@ -1038,7 +1038,11 @@ refused: none of them uses it). In order:
   bare `pbox gc` removes other builds' caches. The key covers the kernel
   and init, not the host's journal format: a change to that format makes
   the step cache's journals unreadable ("not a journal" when a cached
-  RUN's layer is remade), so delete `builds/cache` with it.
+  RUN's layer is remade), so delete `builds/cache` with it, in every
+  store a build of pbox with the old format wrote to: the user's data
+  directory, the tests' store (`picobox-test-store` beside its real path,
+  which `tests/data.sh` shares across every tree on the host), and any
+  tree's own `PBOX_DATA`.
   `<b>/<key>/` holds
   `entry`, the journal index after the command and the layer's digest
   and size, and `journal`, written aside
