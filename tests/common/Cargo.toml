@@ -23,7 +23,7 @@ picobox-image = { workspace = true, features = ["std"] }
 libc = "0.2"
 
 [build-dependencies]
-picobox-syscall-programs = { path = "../syscalls/programs", artifact = "bin", target = "x86_64-unknown-none" }
+tests-syscalls = { path = "../syscalls", artifact = "bin", target = "x86_64-unknown-none", features = ["programs"] }
 
 [lints]
 workspace = true

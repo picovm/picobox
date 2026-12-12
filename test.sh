@@ -58,7 +58,7 @@ on() { [ "$tier" = all ] || [ "$tier" = "$1" ]; }
 if on lint; then
 	cargo fmt --all --check
 	cargo clippy --release --all-targets -- -D warnings
-	cargo clippy -p picobox-kernel -p picobox-syscall-programs --target x86_64-unknown-none -- -D warnings
+	cargo clippy -p picobox-kernel -p tests-syscalls --features tests-syscalls/programs --target x86_64-unknown-none -- -D warnings
 fi
 if on unit; then
 	cargo test --release --lib --bins --test docs --test calls

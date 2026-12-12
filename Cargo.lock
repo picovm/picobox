@@ -249,13 +249,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "picobox-syscall-programs"
-version = "0.1.0"
-dependencies = [
- "linux-raw-sys",
-]
-
-[[package]]
 name = "picobox-vmm"
 version = "0.1.0"
 dependencies = [
@@ -497,8 +490,8 @@ dependencies = [
  "picobox-abi",
  "picobox-host",
  "picobox-image",
- "picobox-syscall-programs",
  "serde_json",
+ "tests-syscalls",
 ]
 
 [[package]]
@@ -529,6 +522,7 @@ name = "tests-syscalls"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "linux-raw-sys",
  "picobox-abi",
  "picobox-host",
  "tests-common",

@@ -269,6 +269,8 @@ pub fn aux(key: u64) -> Option<u64> {
     }
 }
 
+// Not in the host's build, which the tests beside the programs link with std.
+#[cfg(target_os = "none")]
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
     use core::fmt::Write as _;

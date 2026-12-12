@@ -1,4 +1,4 @@
-//! The test programs (tests/syscalls/programs/src/bin, `guest`): cargo
+//! The test programs (tests/syscalls/src/bin, `guest`): cargo
 //! builds them for the bare-metal target (Cargo.toml's artifact
 //! dependency), and only when they change; here they are linked into one
 //! directory, by name (cargo keeps each in a directory of its own).
@@ -8,7 +8,7 @@ fn main() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir(&dir).unwrap();
     for (key, path) in std::env::vars() {
-        if let Some(name) = key.strip_prefix("CARGO_BIN_FILE_PICOBOX_SYSCALL_PROGRAMS_") {
+        if let Some(name) = key.strip_prefix("CARGO_BIN_FILE_TESTS_SYSCALLS_") {
             std::os::unix::fs::symlink(path, dir.join(name)).unwrap();
         }
     }

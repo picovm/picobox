@@ -333,7 +333,7 @@ couldn't record; the hypervisor bit and KVM's paravirtual leaves
 calibrate. Hiding a feature doesn't disable it, but for AVX-512, whose
 registers XCR0 leaves off. The VMM enables the extended state the table
 has (picobox-abi's `XCR0`: x87, SSE, AVX), so programs can use AVX.
-`tests/syscalls/main.rs` checks every leaf a program sees, and
+`tests/syscalls/tests/main.rs` checks every leaf a program sees, and
 `tests/pbox/features/branch.rs` that a branch (a new vCPU) sees them too.
 
 ## Memory map and boot

@@ -1,5 +1,5 @@
 //! Reading the file system: files, directories, symlinks, `..`, and errors.
-//! Uses relative paths into the test fixture (see tests/syscalls/main.rs), so
+//! Uses relative paths into the test fixture (see tests/syscalls/tests/main.rs), so
 //! that it runs natively too.
 
 #![no_std]

@@ -1,4 +1,4 @@
-//! Runs the test programs (tests/syscalls/programs/src/bin/, built for their own
+//! Runs the test programs (tests/syscalls/src/bin/, built for their own
 //! target: `tests_common::guest`) in the VM, against what they give natively.
 //!
 //! In the VM, a program runs as /prog on an image that also holds FIXTURE

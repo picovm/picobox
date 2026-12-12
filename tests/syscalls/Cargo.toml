@@ -8,13 +8,550 @@ repository.workspace = true
 readme.workspace = true
 publish.workspace = true
 
-# The test programs (programs/) in the VM, against their native output
-# (expected/).
+# The test programs (src/bin/), no_std static executables built for the
+# bare-metal target, run in the VM against their native output
+# (expected/) by tests/main.rs; src/lib.rs is what they share, used as
+# `guest::...`.
+[lib]
+name = "guest"
+test = false
+doctest = false
+
+# The programs are built only as tests-common's artifact dependency, which
+# turns this on: the tests, built for the host, can't link them.
+[features]
+programs = []
+
+[[bin]]
+name = "alarmdue"
+path = "src/bin/alarmdue.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "alarmmax"
+path = "src/bin/alarmmax.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "allblocked"
+path = "src/bin/allblocked.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "anyaddr"
+path = "src/bin/anyaddr.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "autoreap"
+path = "src/bin/autoreap.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "avx"
+path = "src/bin/avx.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "backlog"
+path = "src/bin/backlog.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "badptr"
+path = "src/bin/badptr.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "bigwrite"
+path = "src/bin/bigwrite.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "chargeonce"
+path = "src/bin/chargeonce.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "childinfo"
+path = "src/bin/childinfo.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "clone3"
+path = "src/bin/clone3.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "cloneparent"
+path = "src/bin/cloneparent.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "closedwait"
+path = "src/bin/closedwait.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "copyup"
+path = "src/bin/copyup.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "cpuid"
+path = "src/bin/cpuid.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "deadlinekept"
+path = "src/bin/deadlinekept.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "deadlineorder"
+path = "src/bin/deadlineorder.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "deepdirs"
+path = "src/bin/deepdirs.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "elfbounds"
+path = "src/bin/elfbounds.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "enosys"
+path = "src/bin/enosys.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "epoll"
+path = "src/bin/epoll.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "epollnest"
+path = "src/bin/epollnest.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "exec"
+path = "src/bin/exec.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "faultctx"
+path = "src/bin/faultctx.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "fdloop"
+path = "src/bin/fdloop.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "files"
+path = "src/bin/files.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "fork"
+path = "src/bin/fork.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "fpe"
+path = "src/bin/fpe.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "freedfault"
+path = "src/bin/freedfault.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "futexbitset"
+path = "src/bin/futexbitset.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "futexrestart"
+path = "src/bin/futexrestart.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "futexshared"
+path = "src/bin/futexshared.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "futexsig"
+path = "src/bin/futexsig.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "futexwakeop"
+path = "src/bin/futexwakeop.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "ifconf"
+path = "src/bin/ifconf.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "inet"
+path = "src/bin/inet.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "inotify"
+path = "src/bin/inotify.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "int3"
+path = "src/bin/int3.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "killmany"
+path = "src/bin/killmany.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "layerdirs"
+path = "src/bin/layerdirs.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "limits"
+path = "src/bin/limits.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "locks"
+path = "src/bin/locks.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "loneyield"
+path = "src/bin/loneyield.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "manychannels"
+path = "src/bin/manychannels.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "maskretry"
+path = "src/bin/maskretry.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "meminfo"
+path = "src/bin/meminfo.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "mmap"
+path = "src/bin/mmap.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "msgtrunc"
+path = "src/bin/msgtrunc.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "netlink"
+path = "src/bin/netlink.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "nodump"
+path = "src/bin/nodump.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "nofile"
+path = "src/bin/nofile.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "openat2"
+path = "src/bin/openat2.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "ownevent"
+path = "src/bin/ownevent.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "paths"
+path = "src/bin/paths.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "pgrpwait"
+path = "src/bin/pgrpwait.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "pid1orphan"
+path = "src/bin/pid1orphan.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "pid1signals"
+path = "src/bin/pid1signals.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "pidwrap"
+path = "src/bin/pidwrap.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "pingpong"
+path = "src/bin/pingpong.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "pipecap"
+path = "src/bin/pipecap.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "pipehup"
+path = "src/bin/pipehup.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "pipewake"
+path = "src/bin/pipewake.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "pollhandoff"
+path = "src/bin/pollhandoff.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "procpid"
+path = "src/bin/procpid.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "procstat"
+path = "src/bin/procstat.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "ptmxlink"
+path = "src/bin/ptmxlink.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "pty"
+path = "src/bin/pty.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "ptydrop"
+path = "src/bin/ptydrop.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "ptyecho"
+path = "src/bin/ptyecho.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "ptyintr"
+path = "src/bin/ptyintr.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "ptyslot"
+path = "src/bin/ptyslot.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "rdrand"
+path = "src/bin/rdrand.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "rdtsc"
+path = "src/bin/rdtsc.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "reparented"
+path = "src/bin/reparented.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "scmchain"
+path = "src/bin/scmchain.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "scmmax"
+path = "src/bin/scmmax.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "select"
+path = "src/bin/select.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "sentsiginfo"
+path = "src/bin/sentsiginfo.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "sharedmap"
+path = "src/bin/sharedmap.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "signals"
+path = "src/bin/signals.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "sigshared"
+path = "src/bin/sigshared.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "sigthread"
+path = "src/bin/sigthread.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "sigunblock"
+path = "src/bin/sigunblock.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "slice"
+path = "src/bin/slice.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "slotreuse"
+path = "src/bin/slotreuse.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "spinsleeper"
+path = "src/bin/spinsleeper.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "splicekeeps"
+path = "src/bin/splicekeeps.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "splicepart"
+path = "src/bin/splicepart.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "staleawait"
+path = "src/bin/staleawait.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "stdinpoll"
+path = "src/bin/stdinpoll.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "symlinkmax"
+path = "src/bin/symlinkmax.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "syscallregs"
+path = "src/bin/syscallregs.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "syscallslice"
+path = "src/bin/syscallslice.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "sysvshm"
+path = "src/bin/sysvshm.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "threads"
+path = "src/bin/threads.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "timeoutonce"
+path = "src/bin/timeoutonce.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "tls"
+path = "src/bin/tls.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "udf"
+path = "src/bin/udf.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "unix"
+path = "src/bin/unix.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "vforksig"
+path = "src/bin/vforksig.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "waitmask"
+path = "src/bin/waitmask.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "writes"
+path = "src/bin/writes.rs"
+required-features = ["programs"]
+
+[[bin]]
+name = "zeroread"
+path = "src/bin/zeroread.rs"
+required-features = ["programs"]
+
 [[test]]
 name = "syscalls"
-path = "main.rs"
+path = "tests/main.rs"
 
-[dev-dependencies]
+[dependencies]
+linux-raw-sys = { version = "0.12.1", default-features = false, features = ["auxvec", "errno", "general", "ioctl", "net", "no_std", "system"] }
+
+# The tests' alone: cargo test also builds the programs (tests-common's
+# artifact dependency) with the dev-dependencies of the package it tests.
+[target.'cfg(not(target_os = "none"))'.dev-dependencies]
 tests-common = { path = "../common" }
 picobox-host = { path = "../../picobox-host" }
 picobox-abi.workspace = true

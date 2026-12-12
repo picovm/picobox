@@ -447,7 +447,7 @@ pub const PINNED_CPUID: &str = "\
     0x80000008.0: 3027 0 0 0\n\
     xcr0: 0x7\n";
 
-/// A test program of tests/syscalls/programs/src/bin (files, threads, ...): its path.
+/// A test program of tests/syscalls/src/bin (files, threads, ...): its path.
 /// Cargo builds them for the bare-metal target; build.rs links them by name.
 pub fn guest(name: &str) -> PathBuf {
     PathBuf::from(env!("PICOBOX_GUEST")).join(name)
