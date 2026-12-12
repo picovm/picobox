@@ -6,30 +6,20 @@
 set -e
 cd "$(dirname "$0")"
 
-# /dev/kvm this user's, with no group to join and no new login. A rule,
-# not a chown: udev sets the node's owner again on each change event, and
-# KVM sends one per VM. Its group and mode stay. Without udev, a chown
-# until reboot, and the kvm group, where there is one, from the next login.
+# /dev/kvm this user's, with no group to join and no new login. Where
+# udev runs, a rule keeps it so: udev sets the node's owner again on each
+# change event (KVM sends one per VM) and at boot; without udev, the
+# chown holds until a reboot.
 kvm() {
 	if ! [ -e /dev/kvm ]; then
 		echo "setup: no /dev/kvm: virtualization is off in the firmware, or kvm_intel/kvm_amd isn't loaded" >&2
 		exit 1
 	fi
 	[ -w /dev/kvm ] && return # already: the kvm group, or a seat's uaccess
-	if ! command -v udevadm >/dev/null; then # no udev (a container, WSL): nothing resets the owner
-		sudo chown "$(id -un)" /dev/kvm
-		if getent group kvm >/dev/null; then
-			sudo usermod -aG kvm "$(id -un)"
-			echo "setup: /dev/kvm yours until reboot, then the kvm group's (from your next login)" >&2
-		else
-			echo "setup: /dev/kvm yours until reboot (no kvm group: run ./setup.sh again after one)" >&2
-		fi
-		return
-	fi
+	sudo chown "$(id -un)" /dev/kvm
+	[ -d /etc/udev/rules.d ] || return 0 # no udev: a container, WSL
 	echo "KERNEL==\"kvm\", OWNER=\"$(id -un)\"" | sudo tee /etc/udev/rules.d/60-picobox-kvm.rules >/dev/null
 	sudo udevadm control --reload
-	sudo udevadm trigger --settle --name-match=kvm
-	[ -w /dev/kvm ] || { echo "setup: /dev/kvm still not writable" >&2 && exit 1; }
 }
 
 # Counting the guest's instructions needs perf_event_paranoid 1 or less; a
