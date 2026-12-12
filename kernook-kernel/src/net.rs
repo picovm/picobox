@@ -63,8 +63,8 @@ struct Known {
     error: Option<u32>,
 }
 
-/// A channel dialed, hung up and let go when dropped.
-pub struct Dialed {
+/// A host channel the kernel holds, hung up and let go when dropped.
+pub struct HostChannel {
     pub(crate) id: Channel,
 }
 
@@ -78,14 +78,14 @@ fn known(id: u32) -> &'static mut Known {
     CHANNELS.get()[id as usize].as_mut().unwrap()
 }
 
-impl Dialed {
+impl HostChannel {
     /// A connection the host's listener on this channel accepted, on a new
     /// channel, and its peer; EAGAIN (awaiting one) if none waits.
     /// With no channel free for it (`new_channel` logs it), it is dropped,
     /// ENFILE, as one with no fd for it is (`socket::accept4`): left
     /// queued, the listener would be readable again at once, and a
     /// server's poll loop spin.
-    pub fn accept(&self) -> Result<(Dialed, SocketAddr)> {
+    pub fn accept(&self) -> Result<(HostChannel, SocketAddr)> {
         let take = |into| {
             let (accepted, from) = hypercall::call(&Hypercall::Accept { listener: self.id, into });
             if accepted == Err(EAGAIN) {
@@ -115,7 +115,7 @@ impl Dialed {
     }
 }
 
-impl Drop for Dialed {
+impl Drop for HostChannel {
     fn drop(&mut self) {
         let _ = hypercall::call(&Hypercall::Close { channel: self.id });
         CHANNELS.get()[self.id.number() as usize] = None;
@@ -127,7 +127,7 @@ impl Drop for Dialed {
 /// than one WAIT carries (`WAIT_ROOM`): one past them could never be waited
 /// on (a reader of stdin awaits STDIN beside them). Refused as a connect is
 /// when Linux's local ports run out.
-fn dial(call: impl FnOnce(Channel) -> Hypercall<'static>) -> Result<Dialed> {
+fn dial(call: impl FnOnce(Channel) -> Hypercall<'static>) -> Result<HostChannel> {
     new_channel(|id| hypercall::call(&call(id)).0).map(|(channel, _)| channel)
 }
 
@@ -138,7 +138,7 @@ const PAST_DIALED: u32 = FIRST_DIALED + WAIT_ROOM as u32 - 1;
 
 /// The lowest channel free, once `open` (a dial or an accept on it) made
 /// it the VMM's, and what `open` brought; an error opens none.
-fn new_channel<T>(open: impl FnOnce(Channel) -> Result<T>) -> Result<(Dialed, T)> {
+fn new_channel<T>(open: impl FnOnce(Channel) -> Result<T>) -> Result<(HostChannel, T)> {
     let channels = CHANNELS.get();
     let free = |id: &u32| channels.get(*id as usize).is_none_or(Option::is_none);
     let Some(id) = (FIRST_DIALED..PAST_DIALED).find(free) else {
@@ -149,7 +149,7 @@ fn new_channel<T>(open: impl FnOnce(Channel) -> Result<T>) -> Result<(Dialed, T)
     let opened = open(channel)?;
     channels.resize_with(channels.len().max(id as usize + 1), || None);
     channels[id as usize] = Some(Known::default());
-    Ok((Dialed { id: channel }, opened))
+    Ok((HostChannel { id: channel }, opened))
 }
 
 // ## Connections
@@ -163,19 +163,19 @@ pub enum Outbound {
     /// A stream's connect whose outcome the program hasn't had yet (a poll
     /// finding it `established`, connect again, or SO_ERROR tells it): not
     /// connected, though the host's may be, its bytes coming already.
-    Connecting(Dialed, SocketAddr),
-    Connected(Dialed, SocketAddr),
+    Connecting(HostChannel, SocketAddr),
+    Connected(HostChannel, SocketAddr),
     /// A stream whose connect failed, and the program told: no peer, its
     /// channel the host's socket still (a receive, send, or poll asks it)
     /// until a connect again dials anew.
-    Failed(Dialed),
+    Failed(HostChannel),
     /// A datagram socket: a channel once it sends or connects, and the
     /// peer a connect named, for sends without an address. Until it has a
     /// channel its receivers and pollers wait on its socket's number (`ino`),
     /// and the send (another thread's) that dials the channel wakes them.
     /// `ping`: an ICMP datagram socket (Linux's ping socket), not UDP.
     Datagram {
-        channel: Option<Dialed>,
+        channel: Option<HostChannel>,
         peer: Option<SocketAddr>,
         ino: u64,
         ping: bool,
@@ -187,7 +187,7 @@ pub enum Outbound {
 /// taken, logged), the listener then the guest's alone; none, unlogged,
 /// for a VM whose listeners are its own (EACCES: no `--addr`); EMFILE
 /// past the VMM's most listeners.
-pub fn listen(port: u16) -> Result<Option<Dialed>> {
+pub fn listen(port: u16) -> Result<Option<HostChannel>> {
     match dial(|channel| Hypercall::Listen { channel, port }) {
         Ok(listener) => Ok(Some(listener)),
         Err(EMFILE) => Err(EMFILE),
@@ -207,7 +207,7 @@ impl Outbound {
         }
     }
 
-    pub fn channel(&self) -> Option<&Dialed> {
+    pub fn channel(&self) -> Option<&HostChannel> {
         match self {
             Outbound::Connecting(c, _) | Outbound::Connected(c, _) | Outbound::Failed(c) => Some(c),
             Outbound::Datagram { channel, .. } => channel.as_ref(),
@@ -460,7 +460,7 @@ fn datagram_to(family: u32, to: &[u8]) -> Result<Option<SocketAddr>> {
 fn datagram_channel(
     family: u32,
     ping: bool,
-    channel: &mut Option<Dialed>,
+    channel: &mut Option<HostChannel>,
     ino: u64,
 ) -> Result<Channel> {
     if channel.is_none() {
