@@ -792,14 +792,14 @@ fn snapshot_and_branch() {
         String::from_utf8(out).unwrap()
     };
     run(&env, "echo kept > /f");
-    let snapshot = env.client.copy(b'k').unwrap().client;
-    // Only an environment runs commands: a snapshot drops them.
+    let snapshot = env.client.snapshot().unwrap();
+    // Only an environment runs commands: a snapshot's id is none.
     let ran = nook_command().args(["exec", snapshot.id(), "true"]).output().unwrap();
     let err = String::from_utf8_lossy(&ran.stderr);
-    assert!(!ran.status.success() && err.contains("runs none"), "{err}");
+    assert!(!ran.status.success() && err.contains("no such environment"), "{err}");
     let pid = run(&env, "echo $$; echo changed > /f");
     let id = env.client.id().to_owned();
-    let copy = snapshot.copy(b'b').unwrap();
+    let copy = snapshot.branch().unwrap();
     assert_eq!(run(&copy, "echo $$; cat /f"), format!("{pid}kept\n"));
     run(&copy, "echo copy > /f");
     assert_eq!(run(&env, "cat /f"), "changed\n");
@@ -810,7 +810,7 @@ fn snapshot_and_branch() {
 
     snapshot.stop().unwrap();
     assert!(cli::env::Client::open(&data, snapshot.id()).is_err(), "the snapshot is left");
-    assert!(snapshot.copy(b'b').is_err(), "a stopped snapshot branched");
+    assert!(snapshot.branch().is_err(), "a stopped snapshot branched");
     assert_eq!(run(&copy, "cat /f"), "copy\n");
     copy.client.stop().unwrap();
     env.client.stop().unwrap();

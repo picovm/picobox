@@ -90,14 +90,14 @@ fn the_background_runs_between_commands() {
     let pipeline = ["sh", "-c", "(yes | cat) >/dev/null 2>&1 &"];
     assert_eq!(run(env, "", &pipeline), out("", 0));
     thread::sleep(std::time::Duration::from_millis(200));
-    let copy = env.client.copy(b'b').unwrap();
+    let copy = env.client.branch().unwrap();
     assert_eq!(run(&copy, "", &["echo", "copy"]), out("copy\n", 0));
     copy.client.stop().unwrap();
     assert_eq!(run(env, "", &["echo", "next"]), out("next\n", 0));
     let busy = ["sh", "-c", "(while :; do echo; done) >/dev/null 2>&1 &"];
     assert_eq!(run(env, "", &busy), out("", 0));
     thread::sleep(std::time::Duration::from_millis(200));
-    env.client.copy(b'b').unwrap().client.stop().unwrap();
+    env.client.branch().unwrap().client.stop().unwrap();
     assert_eq!(run(env, "", &["echo", "next"]), out("next\n", 0));
     let record = served.record.clone();
     served.stop();
@@ -139,14 +139,14 @@ fn branches() {
     let echo = ["sh", "-c", "echo out; echo err >&2; exit 3"];
     assert_eq!(run(env, "", &echo), out("out\n", 3));
     assert_eq!(run(env, "", &["sh", "-c", "echo kept > /tmp/f"]), out("", 0));
-    let copy = env.client.copy(b'b').unwrap();
+    let copy = env.client.branch().unwrap();
     let id = copy.client.id().to_owned();
     assert_eq!(run(&copy, "", &["sh", "-c", "echo copy > /tmp/f"]), out("", 0));
     assert_eq!(run(env, "", &["cat", "/tmp/f"]), out("kept\n", 0));
     // The copy's kernel log is its own: a missing /proc path, logged.
     assert_eq!(run(&copy, "", &["cat", "/proc/in-the-copy"]).1, 1);
     assert_eq!(run(&copy, "", &["cat", "/tmp/f"]), out("copy\n", 0));
-    let copy2 = copy.client.copy(b'b').unwrap();
+    let copy2 = copy.client.branch().unwrap();
     let id2 = copy2.client.id().to_owned();
     copy2.client.stop().unwrap();
     copy.client.stop().unwrap();
@@ -222,7 +222,7 @@ fn a_failed_branch_leaves_no_journal() {
     let served = Served::start(&"x".repeat(100 - "/env.sock".len() - prefix.len()));
     let env = &served.env;
     assert_eq!(run(env, "", &["echo", "before"]), out("before\n", 0));
-    let Err(err) = env.client.copy(b'b') else { panic!("the copy served") };
+    let Err(err) = env.client.branch() else { panic!("the copy served") };
     assert!(err.to_string().contains("the branch failed"), "{err}");
     assert_eq!(run(env, "", &["echo", "after"]), out("after\n", 0));
     let entries = fs::read_dir(&served.dir).unwrap();

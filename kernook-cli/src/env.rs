@@ -510,9 +510,17 @@ pub struct Env {
 }
 
 impl Env {
-    /// The live environment `id`, in the data directory `data`.
+    /// The live environment `id`, in the data directory `data` (a
+    /// snapshot's id is none).
     pub fn open(data: &Path, id: &str) -> io::Result<Env> {
-        Ok(Env { client: Client::open(data, id)? })
+        let socket = data.join("run").join(format!("{id}.sock"));
+        if !socket.exists() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("no such environment: {id}"),
+            ));
+        }
+        Ok(Env { client: Client { socket } })
     }
 
     /// Run `argv` in directory `cwd` (empty: the environment's), `stdin`
@@ -530,7 +538,7 @@ impl Env {
         let mut tag = [0u8];
         let mut word = [0u8; 4];
         loop {
-            let ended = "the command ended unfinished (or a snapshot's: it runs none)";
+            let ended = "the command ended unfinished";
             s.read_exact(&mut tag).map_err(|_| io::Error::other(ended))?;
             s.read_exact(&mut word)?;
             if tag[0] == EXITED {
@@ -562,14 +570,23 @@ impl Client {
         self.socket.file_stem().unwrap().to_str().unwrap()
     }
 
-    /// As `ask` says, `b'b'`: a new environment beside this one, in its
-    /// state between commands, or in the snapshot's; `b'k'`: a snapshot of
-    /// the environment, which makes environments in this state.
-    pub fn copy(&self, ask: u8) -> io::Result<Env> {
-        let (kind, what) = if ask == b'k' { ("snap", "snapshot") } else { ("sock", "branch") };
+    /// A new environment beside this one, in its state between commands,
+    /// or in the snapshot's.
+    pub fn branch(&self) -> io::Result<Env> {
+        Ok(Env { client: self.copy(b'b', "sock", "branch")? })
+    }
+
+    /// A snapshot of the environment, which makes environments in this
+    /// state: it can be branched, checkpointed, or stopped, and runs no
+    /// command.
+    pub fn snapshot(&self) -> io::Result<Client> {
+        self.copy(b'k', "snap", "snapshot")
+    }
+
+    /// `ask`'s answer, the id of a copy whose socket is `<id>.<kind>`.
+    fn copy(&self, ask: u8, kind: &str, what: &str) -> io::Result<Client> {
         let id = answered(self::ask(&self.socket, &[ask])?, &format!("the {what} failed"))?;
-        let socket = self.socket.with_file_name(format!("{id}.{kind}"));
-        Ok(Env { client: Client { socket } })
+        Ok(Client { socket: self.socket.with_file_name(format!("{id}.{kind}")) })
     }
 
     /// Write the environment's state, between commands (it goes on once

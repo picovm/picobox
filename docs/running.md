@@ -64,11 +64,11 @@ and no `head` run); after its output
 the script prints a random per-environment nonce and the exit code,
 which the host strips. The client side is `cli::env`'s: a `Client`
 (`Client::open`, which finds `<id>.sock` or `<id>.snap` by id) copies
-(`copy`: `b'b'` a branch, `b'k'` a snapshot, `<id>.snap`, below),
-checkpoints, and stops either, and an `Env` (`Env::open`, its `client`)
+(`branch`, an `Env`; `snapshot`, a `Client` of `<id>.snap`, below),
+checkpoints, and stops either, and an `Env` (`Env::open`, `<id>.sock` alone; its `client`)
 runs commands (`exec`): a request on the socket each. `nook exec`,
 `nook branch`, and the others are they, from the command line; a
-snapshot drops a command, so `nook exec` of its id fails. `exec` sends a command and its stdin, after their length (a client
+snapshot is no `Env` (`Client::snapshot` returns a `Client`), so `nook exec` of its id says no such environment. `exec` sends a command and its stdin, after their length (a client
 killed while writing leaves a request short of it, which the server
 drops, not taking the next client's bytes as its rest; a client whose
 read fails is dropped too), and gets
@@ -140,7 +140,7 @@ it: for those milliseconds the stopped VM's memory is still the host's
 signal the guest while it runs, which the boundary has no way to do:
 only the guest makes requests.
 
-## Branch (`Client::copy`, `nook branch`)
+## Branch (`Client::branch`, `nook branch`)
 
 `nook branch <state>` is the one command that makes an environment from
 a state, as `nook run -d` makes one from an image: from a live
@@ -204,7 +204,7 @@ the original as in the copy; reading costs nothing extra. So a copy
 costs what it writes, and an original that only serves as a template,
 never run again, costs nothing.
 
-## Snapshot (`Client::copy(b'k')`, `nook snapshot`)
+## Snapshot (`Client::snapshot`, `nook snapshot`)
 
 `snapshot` keeps an environment's state, between commands, to come back
 to: what assistants (taking back a step), RL, and tree search want. It
@@ -219,7 +219,7 @@ serves `<id>.snap` beside the environment's socket (`keep`), not a
 requests, a branch in a child it forks, so the snapshot stays for the
 next:
 
-- **branch** (`Client::copy(b'b')`, `nook branch <snapshot>`): a new environment in
+- **branch** (`Client::branch`, `nook branch <snapshot>`): a new environment in
   its state, as `nook branch` of the environment would have made then.
   Taking a step back is this and a stop: the environment the step broke
   (or that runs a command that never ends) is stopped (a busy one killed
