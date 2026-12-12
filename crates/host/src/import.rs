@@ -51,7 +51,8 @@ pub fn layer(data: &Path, descriptor: &Value, out: &mut File) -> Result<(), Box<
 
         let header = entry.header();
         let (mode, uid, gid) = (header.mode()?, header.uid()?, header.gid()?);
-        let mtime = (header.mtime()? as i64).checked_mul(SEC).ok_or("an mtime past 2262")?;
+        let ns = i64::try_from(header.mtime()?).ok().and_then(|secs| secs.checked_mul(SEC));
+        let mtime = ns.ok_or("an mtime past 2262")?;
         let ty = header.entry_type();
         let link = entry.link_name_bytes().map(|t| t.into_owned()).unwrap_or_default();
         let kind = match ty {
@@ -585,6 +586,22 @@ mod tests {
         let index = img.index();
         let a = index.find(&index.inodes[0], b"a").unwrap();
         assert_eq!(index.inode(a).nlink, 1);
+    }
+
+    /// A time past what ns since 1970 hold in an `i64` (2262) fails the
+    /// conversion, saying so, rather than wrapping: tar's base-256 times
+    /// reach 2^64 (a cast to `i64` would read the last as -1 s).
+    #[test]
+    fn mtime_past_2262_fails() {
+        for secs in [10_000_000_000, u64::MAX] {
+            let layer = tar_layer(|t| {
+                let mut h = header(tar::EntryType::Regular, 1, 0o644);
+                h.set_mtime(secs);
+                t.append_data(&mut h, "f", &b"x"[..]).unwrap();
+            });
+            let err = build("mtime", GZIP, &[layer]).err().unwrap();
+            assert!(err.contains("past 2262"), "{secs}: {err}");
+        }
     }
 
     #[test]

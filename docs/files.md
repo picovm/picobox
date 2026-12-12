@@ -1,78 +1,84 @@
 # Files
 
 The file system a program sees is the image plus its own writes: a tree
-that starts as the image and fills in on first use, over the VM's own
-disk, where files are written in place. No overlay file system at run
-time (the host merged the layers into the image's index, once, at
-import, and copy-up is per page, by the host), no host files, and
-since it is the VM's memory, it branches with the VM. Pipes, sockets' readiness,
-and polling live here too.
+that starts as the image and fills in on first use, over the image's
+pages, mapped into guest memory after RAM, where files are written in
+place. No overlay file system at run time (the host merged the layers
+into the image's index, once, at import, and copy-up is per page, by the
+host), no host files, and since it is the VM's memory, it branches with
+the VM. Pipes, sockets' readiness, and polling live here too.
 
 ## Files (`fs.rs`, `file.rs`, `fd.rs`, `pipe.rs`)
 
 One in-memory tree that starts as the image and fills in lazily: a
 directory's names are the image's index's (its layers merged:
-`images.md`), read in place, under the program's changes; a lookup
-finds its one name there by binary search (`fs::child`; below) and
-makes that node alone, so running `/bin/sh` doesn't make busybox's 400
-others (startup 0.9M to 0.1M guest instructions), and a listing makes
-none; and a file's data is its pages on the disk: a file from the image is written
-in its pages there, and its pages past them, or a new file's, are frames
-of its own (`fs::Data`; mappings of the file map them: see memory.md). Deleting removes the name (an image name is marked removed), so the guest writes no
+`images.md`), read in place, under the program's changes; a lookup finds
+its one name there by binary search (`fs::child`; below) and makes that
+node alone, so running `/bin/sh` doesn't make busybox's 400 others
+(startup 0.9M to 0.1M guest instructions), and a listing makes none; and
+a file's data is its pages: a file from the image is written in its
+pages where the image is mapped, and its pages past them, or a new
+file's, are frames of its own (`fs::Data`, the node's methods over it;
+mappings of the file map them: see memory.md). A node holds its inode
+number and the index's own `Inode`, an image node's copied whole when it
+is made, a new node's set then: its mode, ids, link count, and time, a
+file's first page in the image (`off`) and its length (`size`), a
+symlink's target's length, and a directory's children in the index,
+which stay as the index has them (none for a directory the program
+made), so stat reads one `Inode` whatever made it. Deleting removes the
+name (an image name is marked removed), so the guest writes no
 whiteouts; a hard link is a second name for the same node, which counts
-its names, and the tree, being guest memory, will branch with the VM. Inode
-numbers are the index's inode indices plus one (a hard link's two
+its names, and the tree, being guest memory, will branch with the VM.
+Inode numbers are the index's inode indices plus one (a hard link's two
 names in the image are one inode there, and one node), then a counter
-from there, so an
-image's are the same whatever a run did first, and small (git keeps 32 bits of them). A
-directory is an overlay (`fs::Dir`): its children in the index, sorted
-by name and read where they are mapped; and, made on the first change,
-what the program changed (`Changes`: the image's names removed, by
-position, and a `BTreeMap` of the names it added, to their nodes; an
-image name there is one removed and named again, to another node); a
-directory the program made has only the added names. The nodes made of
-the image's inodes are one table for the whole tree, by the inode's
-place in the index (`NODES`, a `Vec` as long as the index's inodes, 8
-bytes each), each kept until its last name goes (a directory, its one
-name): a name not looked up yet holds no node, so a node made twice
-would free its pages twice, and a hard link's names, one inode, find
-one node. A lookup tries the added names, then binary-searches the
-index's children (the last position found first, `hint`), comparing
-each entry's first eight name bytes (`index::key`, kept in the entry,
-bbtree's inline keys) before the name, and goes from the entry's inode
-to its node in the table, made there if it isn't (an image symlink's
-target borrowed from the index, not copied). A directory lists in
-order of name, the same everywhere: `getdents64` merges the index's
-children with the map, giving inode and type from the index's entry
-for an image name (reading no inode, making no node), and goes on after
-the last name it gave (`DirCursor`; from the start, counting, at a
-position sought to), so entries removed meanwhile (`rm -r` deleting as it reads) don't
-make it skip others, and a name added meanwhile is listed if it sorts
-after that one. A directory's link count is kept on its node (the
-index's, then one more or fewer as a subdirectory is named or not);
-`.` carries its
-directory's inode (glibc's readdir skips inode 0 as deleted). `/dev/null`, `/dev/zero`, `/dev/random`, and
-`/dev/urandom` (`getrandom`'s bytes, the same every run) are added at boot,
-and `/dev/shm`, where glibc keeps POSIX semaphores (Python's
-`multiprocessing`; joblib falls back to serial without it). The
-devices seek to 0, as Linux's do (Python's `open(os.devnull, "r+b")`
-checks that it can).
+from there, so an image's are the same whatever a run did first, and
+small (git keeps 32 bits of them). A directory is an overlay
+(`fs::Dir`): its children in the index, sorted by name and read where
+they are mapped; and, made on the first change, what the program changed
+(`Changes`: the image's names removed, by position, and a `BTreeMap` of
+the names it added, to their nodes; an image name there is one removed
+and named again, to another node); a directory the program made has only
+the added names. The nodes made of the image's inodes are one table for
+the whole tree, by the inode's place in the index (`NODES`, a `Vec` as
+long as the index's inodes, 8 bytes each), each kept until its last name
+goes (a directory, its one name): a name not looked up yet holds no
+node, so a node made twice would free its pages twice, and a hard link's
+names, one inode, find one node. A lookup tries the added names, then
+binary-searches the index's children (the last position found first,
+`hint`), comparing each entry's first eight name bytes (`index::key`,
+kept in the entry, bbtree's inline keys) before the name, and goes from
+the entry's inode to its node in the table, made there if it isn't (an
+image symlink's target borrowed from the index, not copied). A directory
+lists in order of name, the same everywhere: `getdents64` merges the
+index's children with the map, giving inode and type from the index's
+entry for an image name (reading no inode, making no node), and goes on
+after the last name it gave (`DirCursor`; from the start, counting, at a
+position sought to), so entries removed meanwhile (`rm -r` deleting as
+it reads) don't make it skip others, and a name added meanwhile is
+listed if it sorts after that one. A directory's link count is kept on
+its node (the index's, then one more or fewer as a subdirectory is named
+or not); `.` carries its directory's inode (glibc's readdir skips inode
+0 as deleted). `/dev/null`, `/dev/zero`, `/dev/random`, and
+`/dev/urandom` (`getrandom`'s bytes, the same every run) are added at
+boot, and `/dev/shm`, where glibc keeps POSIX semaphores (Python's
+`multiprocessing`; joblib falls back to serial without it). The devices
+seek to 0, as Linux's do (Python's `open(os.devnull, "r+b")` checks that
+it can).
 
-The tree is `fs.rs`; pipes, and in-guest sockets' streams,
-`pipe.rs`; open files and their syscalls, and syscalls on a file
-itself (its names and metadata), `file.rs`; and each process's file
-table (fds, at
-most 1024, else `EMFILE`; working directory; root, `/` until `chroot`,
-where absolute paths start and `..` stops, as Terminal-Bench's
-path-tracing tasks jail their program; umask; a process's, shared by
-its threads, copied by `fork`) `fd.rs`. An open file's
-operations (`OpenFile`'s reading, writing, readiness, `FIONREAD`'s
-count, room for a write) each match once on its node's kind, and call
-that kind's own code, beside its type: a regular file's `Data` and a
-device's `Dev` in `fs.rs`, a pipe's `Stream` in `pipe.rs`, a
-socket's in `net.rs`, an eventfd's `EventFd` in `poll.rs`. Open files are
-shared by `dup` and `fork`, offset included, as in Linux; each fd also
-has a close-on-exec flag (`dup2` onto the same fd keeps it; `dup3` so is
+The tree is `fs.rs`; pipes, and in-guest sockets' streams, `pipe.rs`;
+open files and their syscalls, and syscalls on a file itself (its names
+and metadata), `file.rs`; and each process's file table (fds, at most
+1024, else `EMFILE`; working directory; root, `/` until `chroot`, where
+absolute paths start and `..` stops, as Terminal-Bench's path-tracing
+tasks jail their program; umask; a process's, shared by its threads,
+copied by `fork`) `fd.rs`. An open file's operations (`OpenFile`'s
+reading, writing, readiness, `FIONREAD`'s count, room for a write) each
+match once on its node's kind, and call that kind's own code, beside its
+type: a regular file's `Node` methods over its `Data` and a device's
+`Dev` in `fs.rs`, a pipe's `Stream` in `pipe.rs`, a socket's in
+`net.rs`, an eventfd's `EventFd` in `poll.rs`. Open files are shared by
+`dup` and `fork`, offset included, as in Linux; each fd also has a
+close-on-exec flag (`dup2` onto the same fd keeps it; `dup3` so is
 `EINVAL`). An open fd a call names is an int: its register's upper half
 is ignored (`fd::slot`, `fd::close`; Chromium's shared memory `mmap`
 leaves garbage there).
@@ -249,8 +255,8 @@ says which is next; the measurements are kept elsewhere.
 - **One `Inode`, the index's and the node's:** the format's `Inode`
   holds mode, uid, and gid inline, mtime in ns (the importer multiplies
   tar's whole seconds: the `tar` crate ignores PAX's fraction), and each
-  entry its inode's type (4b5e470); next, the node holding it whole, its
-  `size` a file's length.
+  entry its inode's type (4b5e470); and the node holds it whole, no
+  field dead (`Files` above), a file's `size` its length.
 - **(3), stat without a node:** stat, lstat, statx, access, and
   readlink of an unchanged image name make no node: a lookup yields an
   `&Inode` from the index or a node, and only calls that change or hold

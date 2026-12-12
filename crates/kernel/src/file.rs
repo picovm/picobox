@@ -6,7 +6,8 @@
 //!
 //! An open file's operations (`OpenFile`'s read_at, write, ready, waiting,
 //! room) each match once on its node's `Kind`, and what each kind does is
-//! with its type: a regular file's `Data` and a device's `Dev` in fs.rs, a
+//! with its type: a regular file's `Node` methods over its `Data` and a
+//! device's `Dev` in fs.rs, a
 //! pipe's `Stream` in pipe.rs, a socket's in net.rs, an eventfd's in
 //! poll.rs.
 
@@ -18,6 +19,7 @@ use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 use core::mem::offset_of;
+use kernook_image::index::Inode;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
@@ -48,8 +50,9 @@ impl OpenFile {
             return Err(EBADF);
         }
         let nonblock = self.nonblock();
-        let n = match &mut self.node.borrow_mut().kind {
-            Kind::File(data) => data.read(off, out),
+        let mut node = self.node.borrow_mut();
+        let n = match &mut node.kind {
+            Kind::File(_) => node.read(off, out),
             Kind::Dev(dev) => dev.read(out),
             Kind::Pipe(stream) => stream.recv(out, nonblock, false)?.0,
             Kind::Socket(socket) => net::recv(socket, out, nonblock, false)?.len as usize,
@@ -69,10 +72,10 @@ impl OpenFile {
         let nonblock = self.nonblock();
         let mut node = self.node.borrow_mut();
         let n = match &mut node.kind {
-            Kind::File(data) => {
-                let pos = if self.flags & O_APPEND != 0 { data.len() } else { self.pos };
-                let n = data.write(pos, bytes)? as u64;
-                node.mtime = crate::time::realtime_ns();
+            Kind::File(_) => {
+                let pos = if self.flags & O_APPEND != 0 { node.inode.size } else { self.pos };
+                let n = node.write(pos, bytes)? as u64;
+                node.inode.mtime = crate::time::realtime_ns();
                 self.pos = pos + n;
                 n
             }
@@ -175,9 +178,9 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
         Kind::Symlink(_) | Kind::Proc(ProcFile::Exe) => return Err(ELOOP),
         Kind::Dir(_) if writable => return Err(EISDIR),
         _ if flags & O_DIRECTORY != 0 && !dir => return Err(ENOTDIR),
-        Kind::File(d) if writable && flags & O_TRUNC != 0 => {
-            d.truncate(0);
-            n.mtime = crate::time::realtime_ns();
+        Kind::File(_) if writable && flags & O_TRUNC != 0 => {
+            n.truncate(0);
+            n.inode.mtime = crate::time::realtime_ns();
         }
         _ => {}
     }
@@ -243,7 +246,7 @@ pub fn lseek(fd: u64, off: u64, whence: u64) -> Result<u64> {
     let f = fd::get(fd)?;
     let mut f = f.borrow_mut();
     let size = match &f.node.borrow().kind {
-        Kind::File(d) => d.len() as i64,
+        Kind::File(_) => f.node.borrow().inode.size as i64,
         Kind::Dir(_) => 0,
         // As Linux's: at 0, whatever was asked (Python checks that it can).
         Kind::Dev(Dev::Null | Dev::Zero | Dev::Random) => return Ok(0),
@@ -265,10 +268,10 @@ pub fn ftruncate(fd: u64, len: u64) -> Result<u64> {
     let f = f.borrow();
     let mut node = f.node.borrow_mut();
     match &mut node.kind {
-        Kind::File(d) if f.writable() => d.truncate(len),
+        Kind::File(_) if f.writable() => node.truncate(len),
         _ => return Err(EINVAL),
     }
-    node.mtime = crate::time::realtime_ns();
+    node.inode.mtime = crate::time::realtime_ns();
     Ok(0)
 }
 
@@ -285,14 +288,15 @@ pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
     let (dir_ino, parent_ino) = (dir.borrow().ino, fs::parent(&dir).borrow().ino);
     // /proc/self/fd's: the fds open as it is read, as Linux lists them
     // (this one among them, so before it is borrowed for writing).
+    let n = dir.borrow();
     let links;
-    let dir_names;
-    let names: &fs::Dir = if matches!(dir.borrow().kind, Kind::Proc(ProcFile::Fd)) {
-        links = fs::proc_fd_entries();
-        &links
-    } else {
-        dir_names = fs::dir_of(&dir)?;
-        &dir_names
+    let names = match &n.kind {
+        Kind::Proc(ProcFile::Fd) => {
+            links = fs::proc_fd_entries();
+            &links
+        }
+        Kind::Dir(names) => names,
+        _ => return Err(ENOTDIR),
     };
     let f = &mut *file.borrow_mut();
     // Going on where it was; else from the start, to the position sought.
@@ -300,7 +304,7 @@ pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
         Some(c) if c.pos == f.pos => (c.last, 0),
         _ => (None, f.pos.saturating_sub(DOTS) as usize),
     };
-    let mut rest = names.list(last.as_deref()).skip(skip);
+    let mut rest = names.list(&n.inode, last.as_deref()).skip(skip);
     let out = user::bytes_mut(buf, len as usize)?;
     let mut used = 0;
     let mut given = None;
@@ -440,29 +444,23 @@ fn stat_node(dirfd: u64, path: u64, flags: u64) -> Result<NodeRef> {
     }
 }
 
-/// What stat says of `node`.
-fn stat(node: &NodeRef) -> stat {
+/// What stat says of inode `ino`.
+fn stat(ino: u64, inode: &Inode) -> stat {
     let mut st: stat = unsafe { core::mem::zeroed() };
-    let n = node.borrow();
     st.st_dev = 1;
-    st.st_ino = n.ino;
-    st.st_nlink = n.nlink as _;
-    st.st_mode = n.mode as _;
-    st.st_uid = n.uid as _;
-    st.st_gid = n.gid as _;
+    st.st_ino = ino;
+    st.st_nlink = inode.nlink as _;
+    st.st_mode = inode.mode as _;
+    st.st_uid = inode.uid as _;
+    st.st_gid = inode.gid as _;
     st.st_blksize = 4096;
-    let secs = n.mtime.div_euclid(SEC as i64);
-    let nsec = n.mtime.rem_euclid(SEC as i64);
+    let secs = inode.mtime.div_euclid(SEC as i64);
+    let nsec = inode.mtime.rem_euclid(SEC as i64);
     (st.st_atime, st.st_mtime, st.st_ctime) = (secs as _, secs as _, secs as _);
     (st.st_atime_nsec, st.st_mtime_nsec, st.st_ctime_nsec) = (nsec as _, nsec as _, nsec as _);
-    match &n.kind {
-        Kind::File(d) => st.st_size = d.len() as _,
-        Kind::Symlink(t) => st.st_size = t.len() as _,
-        Kind::Dir(_) => st.st_size = 4096,
-        // 2 and one per thread, as Linux's.
-        Kind::Proc(ProcFile::Task) => st.st_nlink = 2 + crate::proc::threads() as u64,
-        _ => {}
-    }
+    // A directory's size is a block's, as ext4's (its inode's `size` is
+    // its children in the index).
+    st.st_size = if inode.mode & S_IFMT == S_IFDIR { 4096 } else { inode.size as _ };
     // Blocks of 512 bytes, as allocated in 4 KiB ones (a short symlink's
     // target is kept in its inode): ls -l's total counts them.
     if st.st_mode & S_IFMT != S_IFLNK {
@@ -471,19 +469,33 @@ fn stat(node: &NodeRef) -> stat {
     st
 }
 
+/// What stat says of `node`: /proc's files have no size, as Linux's, and
+/// /proc/self/task's link count is 2 and one per thread.
+fn stat_of(node: &NodeRef) -> stat {
+    let n = node.borrow();
+    let mut st = stat(n.ino, &n.inode);
+    if let Kind::Proc(file) = n.kind {
+        (st.st_size, st.st_blocks) = (0, 0);
+        if let ProcFile::Task = file {
+            st.st_nlink = 2 + crate::proc::threads() as u64;
+        }
+    }
+    st
+}
+
 pub fn fstat(fd: u64, buf: u64) -> Result<u64> {
-    user::write_struct(buf, &stat(&fd::get(fd)?.borrow().node))?;
+    user::write_struct(buf, &stat_of(&fd::get(fd)?.borrow().node))?;
     Ok(0)
 }
 
 pub fn newfstatat(dirfd: u64, path: u64, buf: u64, flags: u64) -> Result<u64> {
-    user::write_struct(buf, &stat(&stat_node(dirfd, path, flags)?))?;
+    user::write_struct(buf, &stat_of(&stat_node(dirfd, path, flags)?))?;
     Ok(0)
 }
 
 /// stat's information in statx's form (all it asks for, and no more).
 pub fn statx(dirfd: u64, path: u64, flags: u64, buf: u64) -> Result<u64> {
-    let st = stat(&stat_node(dirfd, path, flags)?);
+    let st = stat_of(&stat_node(dirfd, path, flags)?);
     let time =
         |secs, nsec| statx_timestamp { tv_sec: secs as i64, tv_nsec: nsec as u32, __reserved: 0 };
     let mut x: statx = unsafe { core::mem::zeroed() };
@@ -520,7 +532,7 @@ pub fn readlinkat(dirfd: u64, path: u64, buf: u64, len: u64) -> Result<u64> {
 /// We run as root: only execute permission can be missing.
 pub fn faccessat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
     let node = lookup(dirfd, user::path(path)?, true)?;
-    let m = node.borrow().mode;
+    let m = node.borrow().inode.mode;
     if mode as u32 & X_OK != 0 && m & S_IFMT != S_IFDIR && m & 0o111 == 0 {
         return Err(EACCES);
     }
@@ -531,7 +543,7 @@ pub fn mkdirat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
     // ".", "..", and "/" exist (tar makes "." first).
     let (dir, name) = parent_of(dirfd, path).map_err(|e| if e == EINVAL { EEXIST } else { e })?;
     let mode = S_IFDIR | mode as u32 & 0o7777 & !files().umask;
-    fs::insert(&dir, name, mode, fs::empty_dir())?;
+    fs::insert(&dir, name, mode, Kind::Dir(fs::Dir::default()))?;
     Ok(0)
 }
 
@@ -579,7 +591,7 @@ pub fn fchmod(fd: u64, mode: u64) -> Result<u64> {
 
 fn chmod(node: &NodeRef, mode: u64) -> Result<u64> {
     let mut n = node.borrow_mut();
-    n.mode = n.mode & S_IFMT | mode as u32 & 0o7777;
+    n.inode.mode = n.inode.mode & S_IFMT | mode as u32 & 0o7777;
     Ok(0)
 }
 
@@ -603,8 +615,8 @@ pub fn utimensat(dirfd: u64, path: u64, times: u64, flags: u64) -> Result<u64> {
     let mut n = node.borrow_mut();
     match nsec as u32 {
         UTIME_OMIT => {}
-        UTIME_NOW => n.mtime = crate::time::realtime_ns(),
-        _ => n.mtime = secs * SEC as i64 + nsec,
+        UTIME_NOW => n.inode.mtime = crate::time::realtime_ns(),
+        _ => n.inode.mtime = secs * SEC as i64 + nsec,
     }
     Ok(0)
 }
@@ -619,7 +631,7 @@ pub fn fchown(fd: u64, uid: u64, gid: u64) -> Result<u64> {
 
 /// No permission checks, as for root; -1 leaves an id as it is.
 fn chown(node: &NodeRef, uid: u64, gid: u64) -> Result<u64> {
-    let n = &mut *node.borrow_mut();
+    let n = &mut node.borrow_mut().inode;
     for (id, new) in [(&mut n.uid, uid as u32), (&mut n.gid, gid as u32)] {
         if new != u32::MAX {
             *id = new;

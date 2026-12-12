@@ -44,7 +44,7 @@ pub struct Entry {
 
 /// A file, symlink, or directory: 40 bytes.
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub struct Inode {
     /// Type and permissions, as in `st_mode` (a layer's: with flags).
     pub mode: u32,
@@ -53,7 +53,7 @@ pub struct Inode {
     /// A file's or symlink's names; a directory's 2 and one per
     /// subdirectory.
     pub nlink: u32,
-    /// A file's first page on the disk (a layer's: in the layer), a
+    /// A file's first page in the image's layers (a layer's: in the layer), a
     /// symlink's target in the names, a directory's first child entry.
     pub off: u32,
     /// Padding made a field, so that writing the struct's bytes writes no
@@ -146,6 +146,11 @@ impl<'a> Index<'a> {
     /// Where `name` is among `dir`'s children (sorted by name), or would
     /// be, by binary search, comparing keys before names.
     pub fn search(&self, dir: &Inode, name: &[u8]) -> Result<usize, usize> {
+        // No children (as every directory a program made has): no key to
+        // make (startup -1.6% of guest instructions).
+        if dir.children() == 0 {
+            return Err(0);
+        }
         let key = key(name);
         self.children(dir).binary_search_by(|e| self.order(e, key, name))
     }

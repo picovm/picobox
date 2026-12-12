@@ -3,10 +3,10 @@
 An OCI image (layers of tarballs) is pulled once and each of its layers
 converted to our own format, once whatever images share it, and the
 layers merged once into the image's index; a VM maps an image's layers
-and its index privately, one after another, as its disk, and the kernel
-reads the index for names and metadata and the layers for files' data:
-no unpacking per run, and VMs share one copy of a layer in the host's
-page cache, whatever image they run.
+and its index privately, one after another, into guest memory after its
+RAM, and the kernel reads the index for names and metadata and the
+layers for files' data: no unpacking per run, and VMs share one copy of
+a layer in the host's page cache, whatever image they run.
 
 ## How images work
 
@@ -83,48 +83,47 @@ is a `u64` at the layer's start, written last (the first file's data is
 from the first page boundary).
 
 Once an image's layers are converted, `store::layers` merges them into
-its index (`kernook_image::write_index`, `merge.rs`), cached beside the layers
-by the manifest's digest (and `LAYER`), so every way an image comes in
-(a pull, an adopted layout, a build loaded by `nook load`) gets its
-index before its first run; the importer's tests check the index against
-the merge. A cached index points into its layers' files, so it holds as
-long as converting a layer again gives the same bytes (it does: the
-importer's tests convert one twice). The
-merge is the OCI image spec's (`kernook_image::merge`): a name is the
-newest layer's, a whiteout hides it in the layers below, and a
-directory's entries are those of every layer down to one that hides what
-is below (an opaque directory, or one made again after a whiteout). A
-directory a layer only implies, holding entries of its own under it,
-keeps a lower layer's metadata, so a layer adding to /tmp leaves it
-1777. A hard link to a lower layer's file fails the conversion (docker
-writes none: its layers' links are within the layer). The index is the
-merged tree, breadth first, with no whiteouts or flags, in the format
+its index (`kernook_image::write_index`, `merge.rs`), cached beside the
+layers by the manifest's digest (and `LAYER`), so every way an image
+comes in (a pull, an adopted layout, a build loaded by `nook load`) gets
+its index before its first run; the importer's tests check the index
+against the merge. A cached index points into its layers' files, so it
+holds as long as converting a layer again gives the same bytes (it does:
+the importer's tests convert one twice). The merge is the OCI image
+spec's (`kernook_image::merge`): a name is the newest layer's, a
+whiteout hides it in the layers below, and a directory's entries are
+those of every layer down to one that hides what is below (an opaque
+directory, or one made again after a whiteout). A directory a layer only
+implies, holding entries of its own under it, keeps a lower layer's
+metadata, so a layer adding to /tmp leaves it 1777. A hard link to a
+lower layer's file fails the conversion (docker writes none: its layers'
+links are within the layer). The index is the merged tree, breadth
+first, with no whiteouts or flags, in the format
 `crates/image/src/index.rs` describes, which the kernel reads where it
 is mapped, each part a slice of `repr(C)` structs cast from the bytes,
 no field decoded: directory entries apart from inodes, an entry (24
 bytes, a page holds 170) a name, its inode's place in the inodes, and
 its type (so a listing reads no inode), and an inode (40 bytes) mode,
 uid, gid, link count, mtime (in ns, as the kernel keeps it: tar's
-seconds multiplied at import), size, and where the data is; so
-a hard link is two entries of one inode, its link count the names that
-show of it (one an upper layer whites out is gone from it); an image
-past the index's `u32` counts and offsets fails its import (none has
-come near); and the names (and symlinks' targets) each stored once. A directory's children are
-contiguous and in order of name (each entry holds its name's first
-eight bytes, `key`), so
-the kernel finds one name by binary search, comparing those before the
-name, and lists a directory in the same order everywhere (`files.md`);
-a directory's link count is counted (2 and one per subdirectory), so
-`stat` of one needs no listing; a file's data is where it is on the
-disk, in its layer, by its first page (the layers are one after
-another, each from a page boundary, and the index after them, so a
-layer's place is the sum of the spans before it); and a name's inode
-number is its inode's place, plus one (a hard link's two names one
-inode). Merging at
-import, once, replaced the kernel merging each directory of several
-layers as it first read it: git's and
-startup's cost of an image in layers went (the measurements), and the
-inode numbers became small and stable.
+seconds multiplied at import), size, and where the data is; so a hard
+link is two entries of one inode, its link count the names that show of
+it (one an upper layer whites out is gone from it); an image past the
+index's `u32` counts and offsets fails its import (none has come near);
+and the names (and symlinks' targets) each stored once. A directory's
+children are contiguous and in order of name (each entry holds its
+name's first eight bytes, `key`), so the kernel finds one name by binary
+search, comparing those before the name, and lists a directory in the
+same order everywhere (`files.md`); a directory's link count is counted
+(2 and one per subdirectory), so `stat` of one needs no listing; a
+file's data is where it is in its layer, by its first page counted from
+the first layer's start (the layers are one after another, each from a
+page boundary, and the index after them, so a layer's place is the sum
+of the spans before it); and a name's inode number is its inode's place,
+plus one (a hard link's two names one inode). The layers are merged at
+import, once, so the kernel reads one tree however many layers an image
+has: its layers add nothing to git's or
+startup's cost (the measurements), and its inode numbers are small and
+stable.
 
 The image's config (entrypoint, command, environment, working directory,
 and creation time) is read on the host by `store::config` and passed in

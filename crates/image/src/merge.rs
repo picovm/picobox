@@ -142,11 +142,11 @@ pub fn merge<'a>(layers: &[Index<'a>], sources: &[At], mut each: impl FnMut(&'a 
 }
 
 /// Write the index of `layers` (each a layer's whole file, oldest first,
-/// as they lie on the disk) to `out`: the tree `merge` gives, breadth
+/// as they lie one after another) to `out`: the tree `merge` gives, breadth
 /// first, so that each directory's children are contiguous, in order of
 /// name (`merge`'s).
 pub fn write_index(layers: &[impl Deref<Target = [u8]>], mut out: impl Write) -> io::Result<()> {
-    // Where each layer starts on the disk, in pages.
+    // Where each layer starts, in pages from the first's start.
     let mut bases = Vec::new();
     let mut at = 0;
     for layer in layers {

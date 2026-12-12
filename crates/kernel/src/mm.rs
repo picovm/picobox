@@ -242,15 +242,15 @@ fn fault(addr: u64, write: bool) -> bool {
         return true;
     }
     if let Some(f) = &v.file {
-        let Kind::File(data) = &mut f.node.borrow_mut().kind else { unreachable!("mapped") };
+        let mut file = f.node.borrow_mut();
         let at = f.offset + page - v.start;
         if f.shared {
-            let frame = data.frame(at / PAGE).unwrap_or_else(|| frame::out_of_memory());
+            let frame = file.frame(at / PAGE).unwrap_or_else(|| frame::out_of_memory());
             frame::share(frame);
             paging::map(space.pml4, page, frame, v.prot);
-        } else if write || data.page(at / PAGE).is_none() {
+        } else if write || file.page(at / PAGE).is_none() {
             let frame = frame::alloc();
-            data.read(at, frame::bytes(frame));
+            file.read(at, frame::bytes(frame));
             paging::map(space.pml4, page, frame, v.prot);
             return true;
         }
@@ -261,8 +261,9 @@ fn fault(addr: u64, write: bool) -> bool {
         if !write {
             let around = page & !(FAULT_AROUND - 1);
             let pages = around.max(v.start)..(around + FAULT_AROUND).min(v.end);
+            let page_of = file.pages();
             for p in pages.step_by(PAGE as usize) {
-                if let Some(frame) = data.page((f.offset + p - v.start) / PAGE)
+                if let Some(frame) = page_of((f.offset + p - v.start) / PAGE)
                     && paging::map_new(space.pml4, p, frame, v.prot & !PROT_WRITE)
                 {
                     frame::share(frame);

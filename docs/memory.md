@@ -103,7 +103,7 @@ short. A frame's count is its holders less one (the file, each mapping),
 so an image page, its file's alone until a program maps it, needs no
 count written, at boot or when its node is made: the host gave every
 count zero. A file's pages past those, or a new file's, are RAM's
-(`fs::Data::frame`), so `-m` bounds programs and files together, as
+(`fs::Node::frame`), so `-m` bounds programs and files together, as
 Docker's memory cgroup counts tmpfs and the page cache; when RAM is all
 used, a write is `ENOSPC`, where a program's page ends the run. No RAM
 is kept back for the steps after an `ENOSPC` (a pipe buffer, the

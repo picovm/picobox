@@ -94,8 +94,9 @@ fn exe_path(found: Vec<u8>) -> Vec<u8> {
 /// The file's first page, where a #! line is.
 fn head(node: &NodeRef) -> Vec<u8> {
     let mut head = vec![0; frame::PAGE as usize];
-    let Kind::File(data) = &node.borrow().kind else { return Vec::new() };
-    let n = data.read(0, &mut head);
+    let node = node.borrow();
+    let Kind::File(_) = node.kind else { return Vec::new() };
+    let n = node.read(0, &mut head);
     head.truncate(n);
     head
 }
@@ -105,7 +106,7 @@ fn head(node: &NodeRef) -> Vec<u8> {
 fn find_program(cmd: &[u8], envp: &[Vec<u8>], search: bool) -> Result<(NodeRef, Vec<u8>)> {
     let is_program = |path: &[u8]| {
         let node = fs::lookup(AT_FDCWD as u64, path, true)?;
-        let mode = node.borrow().mode;
+        let mode = node.borrow().inode.mode;
         if mode & S_IFMT == S_IFREG && mode & 0o111 != 0 {
             Ok((node, path.to_vec()))
         } else {
@@ -248,13 +249,13 @@ struct Elf {
 /// trip on: its headers in the file, a segment to load, and its program
 /// headers found in memory (a broken file is ENOEXEC, not a kernel panic).
 fn parse(node: NodeRef) -> Option<Elf> {
-    let n = node.borrow();
-    let Kind::File(data) = &n.kind else { return None };
-    let h: elf64_hdr = read(data, 0);
-    if data.len() < size_of::<elf64_hdr>() as u64 || !h.e_ident.starts_with(b"\x7fELF\x02") {
+    let file = node.borrow();
+    let Kind::File(_) = file.kind else { return None };
+    let h: elf64_hdr = read(&file, 0);
+    if file.inode.size < size_of::<elf64_hdr>() as u64 || !h.e_ident.starts_with(b"\x7fELF\x02") {
         return None;
     }
-    let in_file = |end: Option<u64>| end.is_some_and(|end| end <= data.len());
+    let in_file = |end: Option<u64>| end.is_some_and(|end| end <= file.inode.size);
     let (size, n) = (h.e_phentsize as u64, h.e_phnum as u64);
     if !matches!(h.e_type as u32, ET_EXEC | ET_DYN)
         || size < size_of::<elf64_phdr>() as u64
@@ -262,7 +263,7 @@ fn parse(node: NodeRef) -> Option<Elf> {
     {
         return None;
     }
-    let phdrs: Vec<elf64_phdr> = (0..n).map(|i| read(data, h.e_phoff + i * size)).collect();
+    let phdrs: Vec<elf64_phdr> = (0..n).map(|i| read(&file, h.e_phoff + i * size)).collect();
     let segment_in_file = |ph: &elf64_phdr| in_file(ph.p_offset.checked_add(ph.p_filesz));
     let headers_mapped =
         |ph: &elf64_phdr| ph.p_type == PT_PHDR || ph.p_type == PT_LOAD && ph.p_offset == 0;
@@ -274,7 +275,7 @@ fn parse(node: NodeRef) -> Option<Elf> {
     }
     let interp = phdrs.iter().find(|ph| ph.p_type == PT_INTERP).map(|ph| {
         let mut path = vec![0; ph.p_filesz as usize];
-        data.read(ph.p_offset, &mut path);
+        file.read(ph.p_offset, &mut path);
         path.pop_if(|b| *b == 0);
         path
     });
@@ -282,11 +283,11 @@ fn parse(node: NodeRef) -> Option<Elf> {
 }
 
 /// The struct at `offset` in an ELF file: a header, all integers.
-fn read<T: Copy>(data: &fs::Data, offset: u64) -> T {
+fn read<T: Copy>(file: &fs::Node, offset: u64) -> T {
     let mut value = unsafe { core::mem::zeroed::<T>() };
     let bytes =
         unsafe { core::slice::from_raw_parts_mut((&raw mut value).cast::<u8>(), size_of::<T>()) };
-    data.read(offset, bytes);
+    file.read(offset, bytes);
     value
 }
 
