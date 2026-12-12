@@ -1141,13 +1141,17 @@ macro_rules! same_as_host {
 
 same_as_host!(bounds busy sender childinfo wakeop regs faultctx bigwrite files locks paths tls writes mmap sharedmap fork exec threads clone3 avx select signals unix badptr ignored bitset spin procpid waitmask maskretry pipehup pty netlink ifconf msgtrunc reused fpe int3 deepdirs sigthread reparented sigshared backlog procstat meminfo ptyecho anyaddr groups splicekeeps pidwrap);
 
-/// inotify.rs against the host; its watches never report an event, which
-/// the log says.
+/// inotify.rs, against fixed text, not the host's: an inotify fd, never
+/// ready, whose watches are refused as if out of them (ENOSPC, which the
+/// log says), so callers fall back to polling; no watch to remove (EINVAL).
 #[test]
 fn inotify() {
-    assert_same_as_host(&program("inotify"));
-    let (_, log) = vm_console(image(&program("inotify")), &["/prog"], &[], "/", None);
-    assert!(log.contains("missing inotify's events (watches taken, none reported)\n"), "{log}");
+    let (out, log) = vm_console(image(&program("inotify")), &["/prog"], &[], "/", None);
+    let expected = "init1: nonblock true, cloexec true\nwatch: -28\nread: -11\n\
+        poll: 0 0x0\nepoll: added 0, ready 0\nrm_watch: -22\nclose: 0\ninit: nonblock false\n";
+    assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(0)));
+    assert!(log.contains("missing inotify watches (refused, ENOSPC)\n"), "{log}");
+    assert!(!log.contains("absorbed: "), "{log}");
 }
 
 /// epoll.rs, given a host server's port and where the host is

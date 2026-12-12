@@ -393,31 +393,8 @@ impl EventFd {
 
 // ## inotify
 
-/// inotify_init1, and inotify_init with no flags: an fd that takes watches
-/// but reports no event (a known difference from Linux), so is never readable.
+/// inotify_init1, and inotify_init with no flags: an fd that is never
+/// readable, its every watch refused (main.rs), so no event ever comes.
 pub fn inotify_init1(flags: u64) -> Result<u64> {
-    fd::install_target(Target::Inotify(0), O_RDONLY, flags as u32)
-}
-
-/// A watch of any path, never checked: the next watch descriptor. Gradle's
-/// file watching aborts its daemon if it can't watch, and does without
-/// the events.
-pub fn inotify_add_watch(fd: u64) -> Result<u64> {
-    match &mut fd::get(fd)?.borrow_mut().target {
-        Target::Inotify(watches) => {
-            missing!("inotify's events (watches taken, none reported)");
-            *watches += 1;
-            Ok(*watches)
-        }
-        _ => Err(EINVAL),
-    }
-}
-
-/// 0 for a watch descriptor `fd` gave, EINVAL for any other.
-pub fn inotify_rm_watch(fd: u64, wd: u64) -> Result<u64> {
-    let wd = wd as u32 as u64; // an int
-    match &fd::get(fd)?.borrow().target {
-        Target::Inotify(watches) if (1..=*watches).contains(&wd) => Ok(0),
-        _ => Err(EINVAL),
-    }
+    fd::install_target(Target::Inotify, O_RDONLY, flags as u32)
 }

@@ -604,7 +604,7 @@ reports `POLLERR`, as Linux's does: asyncio learns
 from it that a child closed its stdin; a socket's doesn't, as on Linux),
 a stream socket never connected hung up (`POLLHUP`) and writable, as
 Linux's, an eventfd (a counter) readable with a count, an inotify fd never
-(it reports no event: a known difference from Linux), a host socket as
+(its watches refused: a known difference from Linux), a host socket as
 `network.md` says, everything else always. As on Linux, poll and epoll
 report `POLLERR` and `POLLHUP` whether asked for or not (a one-shot
 epoll entry only until it reports), and select counts either as

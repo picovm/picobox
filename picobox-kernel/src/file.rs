@@ -77,9 +77,9 @@ pub enum Target {
     Pty(PtyEnd),
     EventFd(EventFd),
     Epoll(Epoll),
-    /// An inotify fd: the watch descriptors it gave, from 1. It reports
-    /// no event, so is never ready (`poll::inotify_add_watch`).
-    Inotify(u64),
+    /// An inotify fd, which has no watches (main.rs's table refuses them;
+    /// a known difference), so is never ready.
+    Inotify,
 }
 
 pub type OpenFileRef = Rc<RefCell<OpenFile>>;
@@ -183,7 +183,7 @@ impl OpenFile {
             Target::Pty(end) => return Ok(end.read(out, nonblock)? as u64),
             Target::EventFd(eventfd) => return Ok(eventfd.read(out, nonblock)? as u64),
             // No event ever comes: a blocking read waits for a signal.
-            Target::Inotify(_) => return Err(would_block(nonblock)),
+            Target::Inotify => return Err(would_block(nonblock)),
             Target::Epoll(_) => return Err(EINVAL),
         };
         pseudo::make_maps(file)?;
@@ -227,7 +227,7 @@ impl OpenFile {
             Target::Pty(end) => return Ok((end.write(bytes, nonblock)? as u64, 0)),
             Target::EventFd(eventfd) => return Ok((eventfd.write(bytes)? as u64, 0)),
             // A directory isn't open to write (`openat`'s EISDIR).
-            Target::Dir { .. } | Target::Epoll(_) | Target::Inotify(_) => return Err(EINVAL),
+            Target::Dir { .. } | Target::Epoll(_) | Target::Inotify => return Err(EINVAL),
         };
         let start = at.unwrap_or(*pos);
         let inode = file.borrow();
@@ -256,7 +256,7 @@ impl OpenFile {
             Target::Socket(socket) => socket::ready(socket),
             Target::EventFd(eventfd) => (eventfd.ready(), 0),
             Target::Epoll(epoll) => ((epoll.ready(0), false), 0),
-            Target::Inotify(_) => ((false, false), 0),
+            Target::Inotify => ((false, false), 0),
             _ => ((true, true), 0),
         };
         let readable = if read && self.readable() { POLLIN } else { 0 };

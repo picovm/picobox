@@ -339,8 +339,9 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_eventfd2 => poll::eventfd2(a0, a1),
         __NR_inotify_init1 => poll::inotify_init1(a0),
         __NR_inotify_init => poll::inotify_init1(0),
-        __NR_inotify_add_watch => poll::inotify_add_watch(a0),
-        __NR_inotify_rm_watch => poll::inotify_rm_watch(a0, a1),
+        // Refused as when out of watches (max_user_watches).
+        __NR_inotify_add_watch => Err(missing!(ENOSPC, "inotify watches (refused, ENOSPC)")),
+        __NR_inotify_rm_watch => Err(EINVAL), // no watch to remove
 
         // The network: socket.rs
         __NR_socket => socket::socket(a0, a1, a2),
