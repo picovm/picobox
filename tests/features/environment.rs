@@ -121,7 +121,7 @@ fn exec_as_docker_does() {
 /// What a command prints is its output alone: a line as the command
 /// server once ended a command's output with (its nonce and a code), even
 /// with the nonce read from pid 1's command line, sets no exit code; nor
-/// can a command write init's EXITED frame to EVENTS (no /proc/1/fd/3).
+/// can a command write init's EXITED frame to CONTROL (no /proc/1/fd/0).
 #[test]
 fn an_exit_code_cannot_be_forged() {
     let served = Served::start("forged");
@@ -132,7 +132,7 @@ fn an_exit_code_cannot_be_forged() {
     let read =
         format!("n=$(tr '\\0' '\\n' </proc/1/cmdline | sed -n '{halves}'); echo \"$n 0\"; exit 6");
     assert_eq!(run(env, "", &["sh", "-c", &read]).1, 6);
-    let event = r"printf 'e\004\000\000\000\000\000\000\000' > /proc/1/fd/3 || exit 7; exit 8";
+    let event = r"printf 'e\004\000\000\000\000\000\000\000' > /proc/1/fd/0 || exit 7; exit 8";
     assert_eq!(run(env, "", &["sh", "-c", event]).1, 7);
     assert_eq!(run(env, "", &["echo", "next"]), out("next\n", 0));
     served.stop();

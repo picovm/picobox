@@ -288,14 +288,14 @@ a call, and a READ each cost 17 us a byte; with none yet
 threads running (`running.md`), or with O_NONBLOCK gets EAGAIN,
 and a poll asks the host whether it is readable (its channel is
 CONTROL). What came is all a journal needs, the guest asking the same
-in replay. 1, 2 and 3 are WRITEs on the VMM's `STDOUT`, `STDERR`, and
-`EVENTS`, all taken, kept apart as `docker run` keeps stdout and stderr,
+in replay. Init's writes to 0, and 1 and 2, are WRITEs on the VMM's
+`CONTROL`, `STDOUT`, and `STDERR`, all taken, kept apart as `docker run` keeps stdout and stderr,
 as without `-t`. A program run by `nook run` has 0 to 2 as init left
 them (0 the rest of CONTROL: its stdin); a live environment's command,
 1 and 2, and 0 a pipe of its own. /proc/self/fd/1 and 2 (`/dev/stdout`,
 `/dev/stderr`) and 0 (`/dev/stdin`) open as the same socket again
 (`socket::reopens`; another socket's is `ENXIO`, as Linux's). /proc has
-no other process's fds, so nothing but init reaches its CONTROL and EVENTS.
+no other process's fds, so nothing but init reaches its CONTROL.
 
 ### Copy calls
 

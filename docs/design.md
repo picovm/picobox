@@ -448,7 +448,7 @@ Decided (moved from the known gaps, 2026-11-14):
 - **A command's output can be forged** by a process an earlier command
   left behind: a leftover job holding stdout writes into later commands'
   output. Its exit code can't be: our init sends it out of band, on
-  EVENTS, which no other process can open (`running.md`), where the sh command server's marker in the
+  CONTROL, which no other process can open (`running.md`), where the sh command server's marker in the
   output could be printed by any process that read its nonce. Guest
   userspace is trusted, so nothing more is built
   for the output; a later change would have closed it.

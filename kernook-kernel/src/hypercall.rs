@@ -87,7 +87,7 @@ pub fn wait(timeout: u64, channels: impl Iterator<Item = (u32, u32)>) -> (u64, &
     (waited.unwrap() as u64, &response.as_chunks::<4>().0[..interests.len()])
 }
 
-/// Bytes out on STDOUT, STDERR, EVENTS, or LOG, all taken, a WRITE per
+/// Bytes out on CONTROL, STDOUT, STDERR, or LOG, all taken, a WRITE per
 /// request area full.
 pub fn output(stream: Stream, bytes: &[u8]) {
     for bytes in bytes.chunks(MAX_WRITE) {

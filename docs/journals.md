@@ -167,7 +167,7 @@ given), so it replays from the start and branches in turn. At 0 it boots
 and replays nothing.
 `nook exec --position <file>` reports the position after its command
 (the responses the VM had been given when the kernel sent the command's
-exit code on EVENTS: `running.md`),
+exit code on CONTROL: `running.md`),
 which a harness keeps for `--at` (the benchmark harness, the `cli` test); a
 journal read after the command may hold more (the idle guest's waits),
 and a checkpoint or branch taken after it is always past it (the stop is

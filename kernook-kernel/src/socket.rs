@@ -80,9 +80,10 @@ enum State {
     /// own, each request's one message.
     Netlink(PipeEnd),
     /// The VMM's CONTROL, our init's fd 0 (a run's program's stdin): read
-    /// as a host socket is, its first frame the boot's (`net::read_control`).
+    /// as a host socket is, its first frame the boot's (`net::read_control`),
+    /// and written as output is (init's frames back).
     Control,
-    /// The VMM's STDOUT, STDERR, or EVENTS: written, all taken.
+    /// The VMM's STDOUT or STDERR: written, all taken.
     Output(Stream),
     /// The VMM's: where an internet socket starts, its connection a
     /// channel the VMM dials. It is hung up once the socket listens or
@@ -451,13 +452,12 @@ pub fn getsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<
 }
 
 /// An open file of the VMM's `channel` from boot, a Unix stream socket's
-/// (CONTROL, STDOUT, STDERR, or EVENTS: pid 1's, `fd::init`).
+/// (CONTROL, STDOUT, or STDERR: pid 1's, `fd::init`).
 pub fn boot_channel(channel: u32) -> OpenFileRef {
     let state = match channel {
         CONTROL => State::Control,
         STDOUT => State::Output(Stream::Stdout),
-        STDERR => State::Output(Stream::Stderr),
-        _ => State::Output(Stream::Events),
+        _ => State::Output(Stream::Stderr),
     };
     let socket = Socket::new(SOCK_STREAM, AF_UNIX, state, crate::file::object_ino());
     crate::file::open_file(Target::Socket(Rc::new(RefCell::new(socket))), O_RDWR)
@@ -466,7 +466,7 @@ pub fn boot_channel(channel: u32) -> OpenFileRef {
 /// Whether /proc/self/fd/N of `socket` opens it again: a VMM channel's
 /// (`/dev/stdin`, `/dev/stdout`, which scripts use); no other socket, as
 /// Linux's. (/proc/<pid>/fd is the caller's alone, so no command reaches
-/// init's EVENTS.)
+/// init's CONTROL.)
 pub fn reopens(socket: &SocketRef) -> bool {
     matches!(socket.borrow().state, State::Control | State::Output(_))
 }
@@ -543,17 +543,21 @@ pub fn send(
         }
         State::Connected { ends, .. } => ends.send(bytes, files, nonblock).map(|n| n as u64),
         State::Host(host) => host.send(s.family, bytes, to, nonblock),
-        State::Output(stream) => {
-            // A WRITE at a time, none after one that absorbed a fault: a
-            // huge buffer over a gap would go out as zeros without end.
-            for chunk in bytes.chunks(MAX_WRITE).take_while(|_| !user::absorbed()) {
-                crate::hypercall::output(*stream, chunk);
-            }
-            Ok(bytes.len() as u64)
-        }
+        State::Control => output(Stream::Control, bytes),
+        State::Output(stream) => output(*stream, bytes),
         _ => Err(if to.is_empty() { ENOTCONN } else { ENETUNREACH }),
     };
     if flags as u32 & MSG_NOSIGNAL != 0 { sent } else { crate::signal::sigpipe(sent) }
+}
+
+/// Bytes out on a VMM channel from boot, all taken: a WRITE at a time, none
+/// after one that absorbed a fault (a huge buffer over a gap would go out
+/// as zeros without end).
+fn output(stream: Stream, bytes: &[u8]) -> Result<u64> {
+    for chunk in bytes.chunks(MAX_WRITE).take_while(|_| !user::absorbed()) {
+        crate::hypercall::output(stream, chunk);
+    }
+    Ok(bytes.len() as u64)
 }
 
 /// A receive: the bytes, who sent them, and what came with them; a peek
@@ -631,7 +635,7 @@ pub fn ready(socket: &SocketRef) -> ((bool, bool), u32) {
         }
         State::Unconnected | State::Host(Outbound::Unconnected) => ((false, true), POLLHUP),
         State::Host(host) => host.ready(),
-        State::Control => ((net::control_ready(), false), 0),
+        State::Control => ((net::control_ready(), true), 0),
         State::Output(_) => ((false, true), 0),
     }
 }

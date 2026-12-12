@@ -86,10 +86,10 @@ reaps). Every boot pays for init, about 25k guest instructions
 is in its .bss, and what RUN touches starts in the page tables of its
 code, since RUN's exec walks and frees each page table init made,
 about 1.1k instructions a table. Its fds are the VM's channels from boot, as sockets: 0 CONTROL
-(channel 0), 1 and 2 stdout and stderr, 3 EVENTS (channel 4); 0 and 3
-close-on-exec, and /proc/<pid>/fd is the caller's alone, so no other
-process can reach CONTROL or EVENTS. CONTROL brings frames (a type byte, a u32 length, the payload;
-`kernook-init/src/lib.rs`): the first, the boot block's, is the run's
+(channel 0), close-on-exec, and 1 and 2 stdout and stderr; /proc/<pid>/fd
+is the caller's alone, so no other process can reach CONTROL. CONTROL
+goes both ways, the host's frames in and init's out (a type byte, a u32
+length, the payload; `kernook-init/src/lib.rs`). The host's first, the boot block's, is the run's
 own command, its environment and its directory, `RUN` for `nook run`
 (init makes the directory if missing, then execs the program in its own
 place, pid 1 as under docker, the rest of CONTROL its stdin) or `SERVE`
@@ -118,7 +118,7 @@ program too: no /bin/sh retry, as runc's; and E2BIG's, a command of
 more strings, or longer ones, than an exec takes, which fails alone).
 When it ends (128 + the
 signal for one killed, as a shell reports it), init sends an `EXITED`
-frame with its code on EVENTS (`Stream::Events`), out of band: no output
+frame with its code on CONTROL (`Stream::Control`), out of band: no output
 can forge it, as a marker in the output could be (the sh command
 server's nonce was readable in /proc/1/cmdline). A command whose client
 hangs up (a harness's timeout, a killed `nook exec`) is cancelled: the
@@ -246,7 +246,7 @@ watches the client for a hangup (`Command`'s epoll), and accepts no
 other. A body
 shorter than its length (its client killed while writing) is dropped,
 and a request the server doesn't know closes with no reply. The exit
-code is the command's, as EVENTS brought it, and `nook exec` exits with
+code is the command's, as init's EXITED brought it, and `nook exec` exits with
 its low byte, as the Python binding returns it. The position counts the
 responses the VM had been given when init sent the exit
 (`Server::at`), what `nook branch <journal> --at` takes (above): a count

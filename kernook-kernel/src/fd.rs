@@ -49,12 +49,12 @@ pub struct Files {
 }
 
 /// pid 1's, our init's: the VMM's channels as sockets
-/// (`socket::boot_channel`), 0 CONTROL and 3 EVENTS close-on-exec, 1 and 2
-/// stdout and stderr.
+/// (`socket::boot_channel`), 0 CONTROL close-on-exec, 1 and 2 stdout and
+/// stderr.
 pub fn init() -> Files {
     let fd = |channel, cloexec| Some(Fd { file: crate::socket::boot_channel(channel), cloexec });
     Files {
-        fds: alloc::vec![fd(CONTROL, true), fd(STDOUT, false), fd(STDERR, false), fd(EVENTS, true)],
+        fds: alloc::vec![fd(CONTROL, true), fd(STDOUT, false), fd(STDERR, false)],
         cwd: fs::tree_root(),
         root: fs::tree_root(),
         umask: 0o022,

@@ -1,7 +1,7 @@
 //! The control protocol between the host and our init (src/main.rs):
 //! frames, each its type (a byte), its payload's length (a u32), and the
-//! payload; numbers little-endian. CONTROL (channel 0) brings the host's,
-//! EVENTS (channel 4) takes init's.
+//! payload; numbers little-endian. CONTROL (channel 0, init's fd 0) brings
+//! the host's and takes init's.
 
 #![no_std]
 
@@ -19,7 +19,7 @@ pub const SERVE: u8 = b's';
 pub const EXEC: u8 = b'x';
 /// No payload: kill the command running, its process group.
 pub const CANCEL: u8 = b'c';
-/// On EVENTS: the command ended, its code (an i32: its own, or 128 + the
+/// Init's: the command ended, its code (an i32: its own, or 128 + the
 /// signal that killed it).
 pub const EXITED: u8 = b'e';
 

@@ -64,15 +64,15 @@ const RESPONSE_AREA: usize = 64 << 10;
 
 /// The channels there from boot; dialed ones are numbered from
 /// FIRST_DIALED, at most POLL_ROOM of them with CONTROL (as many as one POLL
-/// lists, after its timeout). CONTROL: a live environment's frames, and a
-/// run's stdin after its first (kernook-init's), our init's fd 0.
+/// lists, after its timeout). CONTROL: our init's fd 0, both ways: the
+/// host's frames in (a run's stdin after its first) and init's out (a
+/// command's exit), out of band, as no other process can reach it
+/// (kernook-init's).
 pub const CONTROL: u32 = 0;
 pub const STDOUT: u32 = 1;
 pub const STDERR: u32 = 2;
 pub const LOG: u32 = 3;
-/// Our init's frames back (kernook-init's: a command's exit), its fd 3.
-pub const EVENTS: u32 = 4;
-pub const FIRST_DIALED: u32 = 5;
+pub const FIRST_DIALED: u32 = 4;
 pub const POLL_ROOM: usize = (MAX_WRITE - size_of::<u64>()) / PAIR_SIZE;
 /// A POLL's pair: a channel and its events, u32s.
 const PAIR_SIZE: usize = 2 * size_of::<u32>();
@@ -126,7 +126,7 @@ pub enum Stream {
     Log = LOG as isize,
     /// Init's frames (a command's exit), out of band: no output can forge
     /// them.
-    Events = EVENTS as isize,
+    Control = CONTROL as isize,
 }
 
 /// What a HANGUP ends: a direction, Linux's SHUT_RD, SHUT_WR, and SHUT_RDWR
@@ -277,7 +277,7 @@ impl Hypercall<'_> {
                     (STDOUT, 0) => WriteOutput { stream: Stream::Stdout, bytes: data },
                     (STDERR, 0) => WriteOutput { stream: Stream::Stderr, bytes: data },
                     (LOG, 0) => WriteOutput { stream: Stream::Log, bytes: data },
-                    (EVENTS, 0) => WriteOutput { stream: Stream::Events, bytes: data },
+                    (CONTROL, 0) => WriteOutput { stream: Stream::Control, bytes: data },
                     (_, 0) => Write { channel: channel?, to: None, bytes: data },
                     (_, TO) => {
                         let to = inet_addr(data)?;
@@ -511,7 +511,7 @@ mod tests {
         assert!(request(LISTEN, d, 1 << 16, 0, &[]) && request(ACCEPT, d, CONTROL, 0, &[]));
         assert!(request(READ, CONTROL, 0, 1, &[]) && request(READ, STDOUT, 0, 0, &[]));
         let to = sockaddr("10.0.0.1:53".parse().unwrap());
-        assert!(request(WRITE, CONTROL, 0, 0, b"x") && request(WRITE, STDOUT, 0, TO, &to));
+        assert!(request(WRITE, CONTROL, 0, TO, &to) && request(WRITE, STDOUT, 0, TO, &to));
         assert!(request(WRITE, d, 0, TO, &to[..15]) && request(WRITE, d, 0, 2, b"x"));
         assert!(request(WRITE, STDERR, 0, TO, &to) && request(WRITE, LOG, 0, TO, &to));
         assert!(request(DIAL, d, 0, TCP | IPV6, &to));

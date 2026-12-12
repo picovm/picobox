@@ -118,7 +118,7 @@ impl Server {
         }
     }
 
-    /// The command's end (`Stream::Events`' EXITED frame, its i32 code),
+    /// The command's end (init's EXITED frame on `Stream::Control`, its i32 code),
     /// after its output: its client's answer ends. What the guest hasn't
     /// read of CONTROL (a CANCEL its command outran) is dropped.
     fn exited(&mut self, event: &[u8]) {
@@ -199,7 +199,7 @@ impl Source for Server {
         match (stream, &mut self.log) {
             (Stream::Stdout, _) => self.send(ExecReply::Stdout, bytes),
             (Stream::Stderr, _) => self.send(ExecReply::Stderr, bytes),
-            (Stream::Events, _) => self.exited(bytes),
+            (Stream::Control, _) => self.exited(bytes),
             (_, Some(log)) => log.write_all(bytes)?,
             (_, None) => {}
         }

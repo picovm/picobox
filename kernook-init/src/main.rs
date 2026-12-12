@@ -1,11 +1,11 @@
 //! Our init, /kernook-init (docs/running.md, "init"): pid 1, which the
 //! kernel boots with no arguments. Its fds: 0 CONTROL, the host's frames
-//! (lib.rs), 1 and 2 the stdout and stderr channels, 3 EVENTS, its own
-//! answers; 0 and 3 close-on-exec, and no other process can open them
-//! (the kernel's /proc refuses them). The first frame says what to do:
+//! in and its own answers out (lib.rs), close-on-exec, which no other
+//! process can open (the kernel's /proc refuses it); 1 and 2 the stdout
+//! and stderr channels. The first frame says what to do:
 //! RUN, become its program (`nook run`); SERVE, start it in the background
 //! and run each EXEC's command after, one at a time, sending how it ended
-//! on EVENTS, until CONTROL ends (a stop). Commands write to fds 1 and 2,
+//! on CONTROL, until CONTROL ends (a stop). Commands write to fds 1 and 2,
 //! init's; each reads its stdin from a pipe of its own, which init fills
 //! from its EXEC, so a job a command left reads none of the next one's.
 
@@ -19,7 +19,6 @@ use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
 const CONTROL: usize = 0;
-const EVENTS: usize = 3;
 
 /// The most of a command's strings (each with its NUL and its pointer):
 /// Linux's ARG_MAX, the kernel's execve room.
@@ -130,7 +129,7 @@ extern "C" fn main() -> ! {
 }
 
 /// `nook run -d`'s pid 1: the entrypoint in the background, then each
-/// EXEC's command, its end said on EVENTS; orphans reaped; at CONTROL's
+/// EXEC's command, its end said on CONTROL; orphans reaped; at CONTROL's
 /// end (a stop), the VM's end at once.
 fn serve(memory: &mut Memory) -> ! {
     // SIGCHLD ends ppoll's wait (with a handler: ignored, it wouldn't);
@@ -325,12 +324,12 @@ fn drop_bytes(mut len: usize, chunk: &mut [u8]) {
     }
 }
 
-/// The command's end, `code`, on EVENTS.
+/// The command's end, `code`, on CONTROL.
 fn exited(code: u32) {
     let mut event = [0u8; HEAD + 4];
     event[..HEAD].copy_from_slice(&head(EXITED, 4));
     event[HEAD..].copy_from_slice(&code.to_le_bytes());
-    write_all(EVENTS, &event);
+    write_all(CONTROL, &event);
 }
 
 /// A child of `spawn` (made as SPAWN says), on `stack`: its pid.
