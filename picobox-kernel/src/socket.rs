@@ -1056,9 +1056,6 @@ fn put_cmsg(control: &mut [u8], used: &mut usize, ty: u32, data: &[u8]) -> bool 
 // Socket addresses as programs give and get them: their family, any
 // address of one, an internet one's port and IP, a Unix one's path.
 
-/// Every sockaddr starts with its family, in this many bytes.
-pub const FAMILY_LEN: usize = 2;
-
 /// Whether `addr` is of `family` (AF_*).
 fn is_family(addr: &[u8], family: u32) -> bool {
     addr.get(..FAMILY_LEN) == Some(&(family as u16).to_le_bytes())

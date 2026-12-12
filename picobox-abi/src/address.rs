@@ -2,9 +2,10 @@
 
 use core::net::{IpAddr, SocketAddr};
 
-/// A sockaddr's family (its first two bytes), and where an internet one's
-/// port (big-endian, the same in both) and address are.
-const FAMILY_LEN: usize = 2;
+/// Every sockaddr starts with its family, in this many bytes.
+pub const FAMILY_LEN: usize = 2;
+/// The families here, and where an internet sockaddr's port (big-endian,
+/// the same in both) and address are.
 const AF_INET: u16 = 2;
 const AF_INET6: u16 = 10;
 const SIN_PORT: usize = 2;

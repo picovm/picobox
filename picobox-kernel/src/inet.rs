@@ -14,7 +14,7 @@
 //! - Waiting: what blocked threads await, and the POLL that asks for it.
 
 use crate::pipe::{Received, copy_front};
-use crate::socket::{FAMILY_LEN, is_own_addr};
+use crate::socket::is_own_addr;
 use crate::wait::{self, BLOCK, Key, would_block};
 use crate::{Errno, OneCpu, Result, Unchecked, hypercall};
 use alloc::collections::VecDeque;
@@ -25,7 +25,7 @@ use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::net::*;
 use picobox_abi::{Channel, EDGE, FIRST_DIALED, FOREVER, How, Hypercall, MAX_RECV, MAX_SEND};
-use picobox_abi::{DialKind, MAX_CHANNELS, SOCKADDR_IN6_SIZE, inet_addr};
+use picobox_abi::{DialKind, FAMILY_LEN, MAX_CHANNELS, SOCKADDR_IN6_SIZE, inet_addr};
 
 // ## Channels
 
@@ -527,7 +527,8 @@ fn datagram_to(family: u32, to: &[u8]) -> Result<Option<SocketAddr>> {
         return Err(EINVAL);
     }
     let mut to = to.to_vec();
-    match (family, u16::from_le_bytes([to[0], to[1]]) as u32) {
+    let given = u16::from_le_bytes(to[..FAMILY_LEN].try_into().unwrap()) as u32;
+    match (family, given) {
         (AF_INET6, AF_UNSPEC) => return Ok(None),
         (AF_INET, AF_UNSPEC) => to[..FAMILY_LEN].copy_from_slice(&(AF_INET as u16).to_le_bytes()),
         (_, AF_INET | AF_INET6) => {}
