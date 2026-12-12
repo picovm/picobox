@@ -39,12 +39,8 @@ pub enum Kind {
         unread: Option<u32>,
     },
     Dev(Dev),
-    /// A pipe's end reads or writes its buffer; a socketpair's end reads
-    /// one and writes the other's.
-    Pipe {
-        rx: Option<Rc<RefCell<Pipe>>>,
-        tx: Option<Rc<RefCell<Pipe>>>,
-    },
+    /// A pipe's end, or a socketpair's.
+    Pipe(Stream),
     /// An internet socket.
     Inet(crate::net::SocketRef),
     /// /proc/self/exe: a symlink to the running program's file.
@@ -61,13 +57,75 @@ pub struct Pipe {
     pub writers: usize,
 }
 
+pub type PipeRef = Rc<RefCell<Pipe>>;
+
 impl Pipe {
-    pub fn new() -> Rc<RefCell<Pipe>> {
+    pub fn new() -> PipeRef {
         Rc::new(RefCell::new(Pipe {
             buf: VecDeque::new(),
             readers: 1,
             writers: 1,
         }))
+    }
+}
+
+/// One end of a byte stream inside the guest: a pipe's end reads or writes
+/// its buffer; a socketpair's end, or a loopback connection's, reads one
+/// and writes the other's. Pipes have unbounded buffers, so writers never
+/// block.
+pub struct Stream {
+    pub rx: Option<PipeRef>,
+    pub tx: Option<PipeRef>,
+}
+
+impl Stream {
+    /// Read into `out`; None if nothing is there yet but may come.
+    pub fn read(&self, out: &mut [u8]) -> Option<usize> {
+        let Some(pipe) = &self.rx else {
+            return Some(0);
+        };
+        let mut pipe = pipe.borrow_mut();
+        if pipe.buf.is_empty() {
+            return if pipe.writers > 0 { None } else { Some(0) };
+        }
+        let n = pipe.buf.len().min(out.len());
+        for (o, b) in out.iter_mut().zip(pipe.buf.drain(..n)) {
+            *o = b;
+        }
+        Some(n)
+    }
+
+    pub fn write(&self, bytes: &[u8]) -> Result<usize> {
+        let mut pipe = self.tx.as_ref().ok_or(EBADF)?.borrow_mut();
+        if pipe.readers == 0 {
+            return Err(EPIPE); // no SIGPIPE yet
+        }
+        pipe.buf.extend(bytes);
+        crate::proc::event();
+        Ok(bytes.len())
+    }
+
+    /// Whether a read, and a write, would go ahead now.
+    pub fn ready(&self) -> (bool, bool) {
+        let read = self.rx.as_ref().is_some_and(|p| {
+            let p = p.borrow();
+            !p.buf.is_empty() || p.writers == 0
+        });
+        let write = self.tx.as_ref().is_some_and(|p| p.borrow().readers > 0);
+        (read, write)
+    }
+}
+
+/// Closing an end may unblock a reader or writer on the other.
+impl Drop for Stream {
+    fn drop(&mut self) {
+        if let Some(rx) = &self.rx {
+            rx.borrow_mut().readers -= 1;
+        }
+        if let Some(tx) = &self.tx {
+            tx.borrow_mut().writers -= 1;
+        }
+        crate::proc::event();
     }
 }
 

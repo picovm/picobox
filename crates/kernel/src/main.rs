@@ -110,6 +110,9 @@ extern "C" fn kmain() -> ! {
     if let resolv @ [_, ..] = strings[argc + envc + 1] {
         fs::replace_file(b"/etc", b"resolv.conf", resolv);
     }
+    // As docker writes it, so that localhost resolves (loopback is ours).
+    let hosts = b"127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n";
+    fs::replace_file(b"/etc", b"hosts", hosts);
     let cmd = argv[0].clone();
     match exec::exec(&cmd, argv, envp, true) {
         Ok((entry, sp, exe)) => {
@@ -196,6 +199,9 @@ fn syscall(frame: &mut TrapFrame) {
             __NR_socket => net::socket(a0, a1),
             __NR_connect => net::connect(a0, a1, a2),
             __NR_bind => net::bind(a0, a1, a2),
+            __NR_listen => net::listen(a0),
+            __NR_accept => net::accept4(a0, a1, a2, 0),
+            __NR_accept4 => net::accept4(a0, a1, a2, a3),
             __NR_sendto => net::sendto(a0, a1, a2, a3, a4, a5),
             __NR_recvfrom => net::recvfrom(a0, a1, a2, a3, a4, a5),
             __NR_sendmmsg => net::sendmmsg(a0, a1, a2, a3),

@@ -15,13 +15,7 @@ use linux_raw_sys::general::*;
 /// What `f` is ready for, as POLL* bits (the same values as EPOLL*).
 fn ready(f: &OpenFile) -> u32 {
     let (read, write) = match &f.node.borrow().kind {
-        Kind::Pipe { rx, tx } => (
-            rx.as_ref().is_some_and(|p| {
-                let p = p.borrow();
-                !p.buf.is_empty() || p.writers == 0
-            }),
-            tx.as_ref().is_some_and(|p| p.borrow().readers > 0),
-        ),
+        Kind::Pipe(stream) => stream.ready(),
         Kind::EventFd(count, _) => (*count > 0, true),
         Kind::Inet(s) => crate::net::ready(s),
         _ => (true, true),
@@ -45,6 +39,17 @@ fn wait(timeout: Option<u64>) -> Result<u64> {
 }
 
 pub fn ppoll(fds: u64, count: u64, timeout: u64) -> Result<u64> {
+    poll_for(fds, count, (timeout != 0).then(|| time::timespec(timeout)))
+}
+
+/// x86-64's poll: the timeout in ms, negative for none.
+pub fn poll(fds: u64, count: u64, ms: u64) -> Result<u64> {
+    let ms = ms as i32;
+    poll_for(fds, count, (ms >= 0).then(|| ms as u64 * 1_000_000))
+}
+
+/// Wait for any of `count` struct pollfds, at most `timeout` ns (if any).
+fn poll_for(fds: u64, count: u64, timeout: Option<u64>) -> Result<u64> {
     let mut found = 0;
     // struct pollfd: fd (i32), events (i16), revents (i16).
     for p in user_bytes_mut(fds, count as usize * 8).chunks_mut(8) {
@@ -61,11 +66,9 @@ pub fn ppoll(fds: u64, count: u64, timeout: u64) -> Result<u64> {
         found += (revents != 0) as u64;
     }
     match (found, timeout) {
-        (0, 0) => wait(None),
-        (0, t) => match time::timespec(t) {
-            0 => Ok(0),
-            ns => wait(Some(time::deadline(ns, false, CLOCK_MONOTONIC))),
-        },
+        (0, None) => wait(None),
+        (0, Some(0)) => Ok(0),
+        (0, Some(ns)) => wait(Some(time::deadline(ns, false, CLOCK_MONOTONIC))),
         _ => Ok(found),
     }
 }

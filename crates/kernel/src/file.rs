@@ -33,22 +33,6 @@ pub fn open_file(node: NodeRef, flags: u32) -> FileRef {
     }))
 }
 
-/// Closing a pipe's last read or write end may unblock a process.
-impl Drop for OpenFile {
-    fn drop(&mut self) {
-        let Kind::Pipe { rx, tx } = &self.node.borrow().kind else {
-            return;
-        };
-        if let Some(rx) = rx {
-            rx.borrow_mut().readers -= 1;
-        }
-        if let Some(tx) = tx {
-            tx.borrow_mut().writers -= 1;
-        }
-        crate::proc::event();
-    }
-}
-
 static UMASK: Global<u32> = Global::new(0o022);
 
 /// Resolve a path argument relative to `dirfd`.
@@ -128,17 +112,10 @@ fn read_at(f: &OpenFile, out: &mut [u8], off: u64) -> Result<u64> {
             out[..n].copy_from_slice(&data[..n]);
             n
         }
-        Kind::Pipe { rx: Some(pipe), .. } => {
-            let mut pipe = pipe.borrow_mut();
-            if pipe.buf.is_empty() {
-                return if pipe.writers > 0 { wait() } else { Ok(0) };
-            }
-            let n = pipe.buf.len().min(out.len());
-            for (o, b) in out.iter_mut().zip(pipe.buf.drain(..n)) {
-                *o = b;
-            }
-            n
-        }
+        Kind::Pipe(stream) => match stream.read(out) {
+            Some(n) => n,
+            None => return wait(),
+        },
         Kind::EventFd(count, semaphore) => {
             if out.len() < 8 {
                 return Err(EINVAL);
@@ -156,7 +133,9 @@ fn read_at(f: &OpenFile, out: &mut [u8], off: u64) -> Result<u64> {
             crate::sys::random(out);
             out.len()
         }
-        Kind::Inet(s) => return crate::net::read(s, out, f.flags & O_NONBLOCK != 0),
+        Kind::Inet(s) => {
+            return crate::net::recv(s, out, f.flags & O_NONBLOCK != 0).map(|(n, _)| n);
+        }
         Kind::Dir { .. } => return Err(EISDIR),
         _ => 0,
     };
@@ -197,13 +176,8 @@ fn write_bytes(f: &FileRef, bytes: &[u8]) -> Result<u64> {
             drop(node);
             f.pos = (pos + bytes.len()) as u64;
         }
-        Kind::Pipe { tx: Some(pipe), .. } => {
-            let mut pipe = pipe.borrow_mut();
-            if pipe.readers == 0 {
-                return Err(EPIPE); // no SIGPIPE yet
-            }
-            pipe.buf.extend(bytes); // unbounded: writers never block
-            crate::proc::event();
+        Kind::Pipe(stream) => {
+            stream.write(bytes)?;
         }
         Kind::EventFd(count, _) => {
             let add = u64::from_le_bytes(bytes.get(..8).ok_or(EINVAL)?.try_into().unwrap());
@@ -211,7 +185,7 @@ fn write_bytes(f: &FileRef, bytes: &[u8]) -> Result<u64> {
             crate::proc::event();
         }
         Kind::Dev(Dev::Console) => console_write(bytes),
-        Kind::Inet(s) => return crate::net::write(s, bytes, f.flags & O_NONBLOCK != 0),
+        Kind::Inet(s) => return crate::net::send(s, bytes, &[], f.flags & O_NONBLOCK != 0),
         _ => {}
     }
     Ok(bytes.len() as u64)
@@ -442,17 +416,13 @@ pub fn socketpair(domain: u64, ty: u64, sv: u64) -> Result<u64> {
     install_pair(S_IFSOCK | 0o777, ends, ty, sv)
 }
 
-type End = (
-    Option<Rc<RefCell<fs::Pipe>>>,
-    Option<Rc<RefCell<fs::Pipe>>>,
-    u32,
-);
+type End = (Option<fs::PipeRef>, Option<fs::PipeRef>, u32);
 
 /// Give each end an fd, and write the two to `out`.
 fn install_pair(mode: u32, ends: [End; 2], flags: u32, out: u64) -> Result<u64> {
     let (cloexec, nonblock) = (flags & O_CLOEXEC != 0, flags & O_NONBLOCK);
     for (i, (rx, tx, access)) in ends.into_iter().enumerate() {
-        let node = fs::new_node(mode, Kind::Pipe { rx, tx });
+        let node = fs::new_node(mode, Kind::Pipe(fs::Stream { rx, tx }));
         let fd = install(open_file(node, access | nonblock), 0, cloexec)?;
         user_bytes_mut(out + 4 * i as u64, 4).copy_from_slice(&(fd as u32).to_le_bytes());
     }

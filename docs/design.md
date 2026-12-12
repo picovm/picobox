@@ -58,8 +58,8 @@ The lower half of every address space belongs to the program.
 
 The kernel (`main.rs`) installs its GDT, TSS, and IDT, enables `syscall`,
 sets up the heap, physical frames, the file tree, pid 1, and runs the
-command from the boot block. `CR4.TSD` makes `rdtsc` fault in user mode;
-the kernel emulates it from virtual time.
+command from the boot block. `CR4.TSD` makes `rdtsc` and `rdtscp` fault
+in user mode; the kernel emulates them from virtual time.
 
 ## Physical memory (`frame.rs`)
 
@@ -119,8 +119,9 @@ and marks the thread blocked; when the thread runs again, it simply
 retries (a thread woken from a futex or a timeout returns the result it
 was given instead). So there are no kernel threads and one kernel stack
 serves all. Which blocked threads are worth retrying comes from an event
-count, bumped whenever a pipe is written or closed, a process exits, or
-a socket becomes ready. Waits with a timeout end when virtual time
+count, bumped whenever a pipe or an eventfd is written, a pipe is closed,
+a thread or process exits, a socket becomes ready, or a connection waits
+to be accepted. Waits with a timeout end when virtual time
 reaches it (a retried wait keeps its first deadline). When no thread can
 run and a program waits for a socket, the VMM waits for the network, up
 to the earliest timeout, and time moves as far as that took; otherwise
@@ -180,23 +181,26 @@ close-on-exec flag. fd 0 is `/dev/null`, or with
 the answer, so nothing runs meanwhile and the run doesn't depend on when
 input comes (poll says it is always readable). 1 and 2 share the console,
 which looks like a pipe, as under `docker run` without `-t`.
-Pipes have unbounded buffers, so writers never block; a read blocks while
-the pipe is empty and has writers (or fails with `EAGAIN` with
-`O_NONBLOCK`, set at open, by `fcntl`, or by `ioctl(FIONBIO)`). `ioctl`
-says nothing is a terminal. A `socketpair` (Unix, stream) is two pipes,
-one each way: an end reads one buffer and writes the other, where a
-pipe's read end has only the first and its write end only the second. Some answers are fixed: `flock` always succeeds (one
+Pipes have unbounded buffers, so writers never block, and writing with no
+readers left is `EPIPE` (no `SIGPIPE` yet); a read blocks while the pipe
+is empty and has writers (or fails with `EAGAIN` with `O_NONBLOCK`, set at
+open, by `fcntl`, or by `ioctl(FIONBIO)`). `ioctl` says nothing is a
+terminal. A `socketpair` (Unix, stream) is two pipes, one each way: an end
+(a `Stream`) reads one buffer and writes the other, where a pipe's read
+end has only the first and its write end only the second. Some answers are fixed: `flock` always succeeds (one
 environment, few contenders), `statfs` describes a tmpfs, `fallocate` is
 unsupported (callers fall back), and `utimensat` does nothing (a file's time is
 its creation's). `/proc/self/exe` is a symlink to the running
 program's file, the only file in `/proc` so far.
 
-`poll.rs` has readiness: a pipe (or a socket's incoming one) is readable
-with data or no writers left,
-an eventfd (a counter) with a count, everything else always. `ppoll` and
-`epoll_pwait` report it, and wait (blocking, with a timeout in virtual
-time) when nothing is ready; epoll's `EPOLLET` entries report only what
-became ready since their last report.
+`poll.rs` has readiness: a pipe's or socketpair's end is readable with
+data or no writers left and writable with readers left, an eventfd (a
+counter) readable with a count, an internet socket as the network section
+says, everything else always. `ppoll`, `poll` (x86-64's, with a timeout
+in ms), and `epoll_pwait` report it, and wait (blocking, with a timeout in
+virtual time) when nothing is ready; epoll's `EPOLLET` entries report only
+what became ready since their last report, and `EPOLLONESHOT` ones report
+once.
 
 ## Programs (`exec.rs`)
 
@@ -255,22 +259,31 @@ in place). The format is described in `crates/image/src/lib.rs`.
 Internet sockets go to the VMM at the socket level, as gVisor's host
 network and libkrun's TSI do: the VMM makes the calls on host sockets, so
 the host's TCP/IP does the protocol, and there is no network stack in the
-guest and no network card. Each guest socket is a host socket; the VMM's
-connect blocks (the whole VM waits), and its sends and receives don't. A
-send can name an address and a receive reports the sender, so UDP works
-connected or not; `sendmmsg` and `recvmsg` (the resolvers' calls) are
-`sendto` and `recvfrom` over iovecs. The kernel keeps what programs see:
-the fd, the peer, and readiness: poll and epoll ask the VMM (a wait with
-no time to wait), a receive or send that would block marks the socket not
-ready, and the VMM's answer to a wait marks it ready again. Options are
-accepted and ignored; the local address reads as any address, port 0, and
-binding is only to that. Clients only so far: no `listen` or `accept`.
-Without `--net` there are no internet sockets (`EAFNOSUPPORT`), and not
-only because the kernel says so: the VMM opens none either, since a
-program could take over the kernel.
+guest and no network card. With `--net` each guest socket has a host
+socket; the VMM's connect blocks (the whole VM waits), and its sends and
+receives don't. A send can name an address and a receive reports the
+sender, so UDP works connected or not; `sendmmsg` and `recvmsg` (the
+resolvers' calls) are `sendto` and `recvfrom` over iovecs. The kernel
+keeps what programs see: the fd, the addresses, and readiness: poll and
+epoll ask the VMM (a wait with no time to wait), and what a program found
+not ready (a poll, or a receive or send that would block) is what the VMM
+waits for when no thread can run. Options are accepted and ignored.
+Without `--net` the kernel asks for no host sockets, and the VMM opens
+none anyway, since a program could take over the kernel.
+
+Loopback stays in the guest, with or without `--net`, as a container's
+own localhost does: binding is to a loopback address or any address (port
+0 picks one from 32768), `listen` makes a queue, and a connect to that
+port at 127.0.0.1, ::1, or any address puts a connection in it: two
+pipes, one each way (`Stream`), the same as a socketpair. With nothing
+listening there, the connect goes to the VMM, which refuses it
+(`ECONNREFUSED`) but with `--net=host`, where loopback is the host's, as
+under docker; without `--net` it is `ECONNREFUSED`, and other addresses
+`ENETUNREACH`. The kernel puts an `/etc/hosts` naming localhost in place
+of the image's at boot, as Docker does, so `localhost` resolves.
 
 The VMM is the boundary, so it decides where the guest may go: the
-internet only. The host's own addresses (loopback, any address) answer
+internet only. Loopback and unspecified addresses answer
 `ECONNREFUSED`, as a container's own localhost does with nothing
 listening, and link-local (cloud metadata at 169.254.169.254), private,
 and shared (CGNAT) addresses `ENETUNREACH`, but for the nameservers in

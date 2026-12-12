@@ -113,7 +113,6 @@ pub fn translate(nr: u32, a: [u64; 6]) -> (u32, [u64; 6]) {
             __NR_clone,
             [(CLONE_VM | CLONE_VFORK | SIGCHLD) as u64, 0, 0, 0, 0, 0],
         ),
-        __NR_poll => (__NR_ppoll, [a[0], a[1], 0, 0, 0, 0]), // the timeout never matters
         _ => (nr, a),
     }
 }
@@ -123,6 +122,7 @@ pub fn syscall(nr: u32, a: [u64; 6]) -> Option<crate::Result<u64>> {
     match nr {
         __NR_arch_prctl => Some(arch_prctl(a[0], a[1])),
         __NR_time => Some(crate::time::time(a[0])),
+        __NR_poll => Some(crate::poll::poll(a[0], a[1], a[2])),
         _ => None,
     }
 }

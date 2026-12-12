@@ -42,6 +42,13 @@ fn main() -> u64 {
     let mut buf = [0u8; 8];
     println!("empty read: {}", -guest::read(r, &mut buf) == EAGAIN as i64);
 
+    // poll (x86-64's own) with nothing ready: 0 at once, or after its timeout.
+    let mut pfd = [0u8; 8];
+    pfd[..4].copy_from_slice(&(r as i32).to_le_bytes());
+    pfd[4..6].copy_from_slice(&(POLLIN as u16).to_le_bytes());
+    let poll_ms = |ms: i32| syscall3(__NR_poll, pfd.as_ptr() as u64, 1, ms as u64);
+    println!("poll, no wait: {}; 10 ms: {}", poll_ms(0), poll_ms(10));
+
     let ep = syscall3(__NR_epoll_create1, 0, 0, 0) as u64;
     println!("add: {}", add(ep, r, EPOLLIN, 7));
     println!("before a write: {:?}", poll(ep));
