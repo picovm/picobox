@@ -67,8 +67,6 @@ struct Thread {
     pending: u64,
     /// For a SIGCHLD waiting: the child that exited.
     child: ChildExit,
-    /// The FPU state of each handler it is in, to restore at its return.
-    handler_fpus: Vec<FpuState>,
     /// The mask before rt_sigsuspend, for the handler it ends in to restore.
     suspend_mask: Option<u64>,
     frame: TrapFrame,
@@ -100,7 +98,6 @@ impl Thread {
             sigmask: 0,
             pending: 0,
             child: ChildExit::default(),
-            handler_fpus: Vec::new(),
             suspend_mask: None,
             frame: TrapFrame::default(),
             fpu: FpuState::default(),

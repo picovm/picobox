@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::user;
+use kernook_abi::{XCR0, XSAVE_SIZE};
 
 /// A thread's stack for handlers (sigaltstack's stack_t, a word per
 /// field, as the program wrote them): none at first (SS_DISABLE).
@@ -147,14 +148,37 @@ const UC_STACK: usize = 2;
 const UC_MCONTEXT: usize = 5;
 const MC_SEGMENTS: usize = UC_MCONTEXT + 18;
 const MC_OLDMASK: usize = UC_MCONTEXT + 21;
+const MC_FPSTATE: usize = UC_MCONTEXT + 23;
 const UC_SIGMASK: usize = UC_MCONTEXT + 32;
 const UCONTEXT: u64 = (UC_SIGMASK as u64 + 1) * 8;
 /// The signal frame: the return address, the ucontext, a siginfo.
 const FRAME: u64 = 8 + UCONTEXT + 128;
+/// Above it, 64-byte aligned, the FPU state (the fpstate the sigcontext
+/// points to): xsave's area, Linux's software bytes in its legacy part
+/// saying it is one (struct _fpx_sw_bytes: magic1, the size with magic2,
+/// the register sets, the area's size), and magic2 after it.
+const FPSTATE: usize = XSAVE_SIZE + 4;
+const SW_BYTES: usize = 464;
+const XSAVE_HEADER: usize = 512;
+const FP_XSTATE_MAGIC1: u32 = 0x4650_5853;
+const FP_XSTATE_MAGIC2: u32 = 0x4650_5845;
+
+fn fpstate(fpu: &FpuState) -> [u8; FPSTATE] {
+    let mut area = [0; FPSTATE];
+    area[..XSAVE_SIZE].copy_from_slice(fpu.area());
+    let sw = &mut area[SW_BYTES..XSAVE_HEADER];
+    sw.fill(0); // xsave leaves these bytes; the program may have written them
+    sw[..4].copy_from_slice(&FP_XSTATE_MAGIC1.to_le_bytes());
+    sw[4..8].copy_from_slice(&(FPSTATE as u32).to_le_bytes());
+    sw[8..16].copy_from_slice(&XCR0.to_le_bytes());
+    sw[16..20].copy_from_slice(&(XSAVE_SIZE as u32).to_le_bytes());
+    area[XSAVE_SIZE..].copy_from_slice(&FP_XSTATE_MAGIC2.to_le_bytes());
+    area
+}
 
 /// On the way back to the program: if a signal waits that it doesn't
-/// block, run its handler. The frame goes on the program's stack, below its
-/// red zone, as Linux lays it out; the FPU state stays here.
+/// block, run its handler. The frame, with the FPU state, goes on the
+/// program's stack, below its red zone, as Linux lays it out.
 pub fn deliver(frame: &mut TrapFrame) {
     let t = cur();
     let ready = t.pending & !t.sigmask;
@@ -219,7 +243,6 @@ fn act_on(frame: &mut TrapFrame, sig: u32, code: u32, addr: u64) {
     }
     let old_mask = t.saved_mask();
     t.fpu.save();
-    t.handler_fpus.push(t.fpu.clone());
     // On the alternate stack if the handler asks (SA_ONSTACK) and there is
     // one (Go's handlers insist), unless already on it.
     let alt = &t.sigaltstack;
@@ -230,7 +253,8 @@ fn act_on(frame: &mut TrapFrame, sig: u32, code: u32, addr: u64) {
     } else {
         frame.rsp.wrapping_sub(128) // below the red zone
     };
-    let sp = (top.wrapping_sub(FRAME) & !15).wrapping_sub(8);
+    let fp = top.wrapping_sub(FPSTATE as u64) & !63;
+    let sp = (fp.wrapping_sub(FRAME) & !15).wrapping_sub(8);
     let uc = sp + 8;
     let info = uc + UCONTEXT;
     let mut words = [0u64; FRAME as usize / 8];
@@ -241,6 +265,7 @@ fn act_on(frame: &mut TrapFrame, sig: u32, code: u32, addr: u64) {
     // cs, gs, fs, ss, 16 bits each from the low end (gs and fs 0).
     ucontext[MC_SEGMENTS] = crate::arch::USER_DS << 48 | crate::arch::USER_CS;
     ucontext[MC_OLDMASK] = old_mask;
+    ucontext[MC_FPSTATE] = fp;
     ucontext[UC_SIGMASK] = old_mask;
     let siginfo = &mut words[1 + UCONTEXT as usize / 8..];
     siginfo[0] = sig as u64; // si_signo, si_errno
@@ -250,7 +275,8 @@ fn act_on(frame: &mut TrapFrame, sig: u32, code: u32, addr: u64) {
     });
     // A stack the frame can't go on (overflowed, or never set up): the
     // process is killed by SIGSEGV, as Linux's force_sigsegv does.
-    if user::write_struct(sp, &words).is_err() {
+    let written = user::write_struct(sp, &words).and(user::write_struct(fp, &fpstate(&t.fpu)));
+    if written.is_err() {
         return killed(frame, SIGSEGV);
     }
     frame.enter_handler(handler, sp, [sig as u64, info, uc]);
@@ -266,7 +292,10 @@ fn killed(frame: &mut TrapFrame, sig: u32) {
 }
 
 /// Back from a handler: the program's registers and mask as the frame
-/// holds them (a handler may change them), and its FPU state as it was.
+/// holds them (a handler may change them), the FPU state too: xsave's area
+/// at the sigcontext's fpstate (none: the initial state), whatever its
+/// software bytes say; one xrstor would fault on ends the process,
+/// SIGSEGV, as on Linux (which takes a misaligned one too).
 pub fn rt_sigreturn(frame: &mut TrapFrame) -> Result<u64> {
     let uc = frame.rsp; // the handler returned: sp is at uc
     let Ok(ucontext) = user::read_struct::<[u64; UCONTEXT as usize / 8]>(uc) else {
@@ -275,10 +304,14 @@ pub fn rt_sigreturn(frame: &mut TrapFrame) -> Result<u64> {
     frame.set_sigcontext(ucontext[UC_MCONTEXT..][..18].try_into().unwrap());
     let t = cur();
     t.sigmask = ucontext[UC_SIGMASK] & !UNBLOCKABLE;
-    if let Some(fpu) = t.handler_fpus.pop() {
-        t.fpu = fpu;
-        t.fpu.restore();
+    let restored = match ucontext[MC_FPSTATE] {
+        0 => t.fpu.set_area(None),
+        fp => user::read_struct(fp).is_ok_and(|area| t.fpu.set_area(Some(area))),
+    };
+    if !restored {
+        return end_process(SIGSEGV);
     }
+    t.fpu.restore();
     Ok(frame.rax) // the syscall's result becomes rax: keep the restored one
 }
 

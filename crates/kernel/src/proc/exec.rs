@@ -310,7 +310,6 @@ pub fn execve(frame: &mut TrapFrame, path: u64, argv: u64, envp: u64) -> Result<
     threads_of(p.pid).filter(|other| other.tid != t.tid).for_each(|other| other.run = Run::Exited);
     fd::close_on_exec();
     p.actions = signal::after_exec(&p.actions);
-    t.handler_fpus = Vec::new();
     t.suspend_mask = None;
     // The old program's alternate stack and tid word are gone with it.
     t.sigaltstack = AltStack::default();

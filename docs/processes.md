@@ -135,9 +135,14 @@ signal); any other sent signal's siginfo has `SI_USER` and no sender
 (`raise`'s too, where Linux has `SI_TKILL`). On the way back from any syscall, a signal the thread doesn't
 block runs its handler: the kernel puts Linux's x86-64 frame on the
 program's stack (the restorer to return to, a ucontext with the
-registers and the old mask, a siginfo), or on the alternate stack
-(`sigaltstack`) if the handler asks (`SA_ONSTACK`: Go's do), and keeps
-the FPU state itself until `rt_sigreturn` restores it all.
+registers and the old mask, a siginfo, and above them, 64-byte aligned,
+the FPU state: xsave's area with Linux's magic numbers, which the
+sigcontext's `fpstate`, glibc's `uc_mcontext.fpregs`, points to), or on
+the alternate stack (`sigaltstack`) if the handler asks (`SA_ONSTACK`:
+Go's do), and `rt_sigreturn` restores it all from the frame, as the
+handler may have changed it (an area xrstor would fault on ends the
+process, SIGSEGV, as on Linux; a misaligned one is taken, as Linux takes
+it; a null `fpstate` is the initial state).
 `rt_sigsuspend` waits until one comes, as busybox sh's `wait` does for
 SIGCHLD. `ppoll`, `pselect6`, and `epoll_pwait` wait with the mask they
 are given the same way (`signal::with_sigmask`: GNU make lets SIGCHLD in

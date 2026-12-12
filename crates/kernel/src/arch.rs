@@ -430,15 +430,22 @@ pub struct FpuState {
 /// ZF, AF, PF, CF, RF.
 const FIX_EFLAGS: u64 = 0x50dd5;
 
+/// Offsets in the xsave area: MXCSR, SSE's control and status register (its
+/// upper 16 bits reserved), in the legacy part; the header's XSTATE_BV (the
+/// register sets the area holds) and XCOMP_BV (0: the standard form), then
+/// a reserved word.
+const MXCSR: usize = 24;
+const XSTATE_BV: usize = 512;
+const XCOMP_BV: usize = 520;
+
 impl Default for FpuState {
     /// As after exec: every component in its initial state (the header's
     /// bitmap is zero), and SSE's reset control word.
     fn default() -> Self {
         let mut xsave = [0; XSAVE_SIZE];
-        // MXCSR, SSE's control and status register, at offset 24 in the
-        // area: its reset value, every float exception masked, round to
+        // MXCSR's reset value: every float exception masked, round to
         // nearest.
-        xsave[24..][..4].copy_from_slice(&0x1f80u32.to_le_bytes());
+        xsave[MXCSR..][..4].copy_from_slice(&0x1f80u32.to_le_bytes());
         FpuState { xsave, fs_base: 0 }
     }
 }
@@ -449,6 +456,29 @@ impl FpuState {
     pub fn save(&mut self) {
         let p = self.xsave.as_mut_ptr();
         unsafe { asm!("xsave64 [{}]", in(reg) p, in("eax") -1, in("edx") -1) };
+    }
+
+    /// The registers as a signal frame holds them: the xsave area.
+    pub fn area(&self) -> &[u8; XSAVE_SIZE] {
+        &self.xsave
+    }
+
+    /// The registers a signal frame gives back (none: the initial state),
+    /// if xrstor would take them; false for an area it would fault on,
+    /// which Linux's rt_sigreturn ends with SIGSEGV.
+    pub fn set_area(&mut self, area: Option<[u8; XSAVE_SIZE]>) -> bool {
+        let Some(area) = area else {
+            self.xsave = FpuState::default().xsave;
+            return true;
+        };
+        let word = |at: usize| u64::from_le_bytes(area[at..][..8].try_into().unwrap());
+        let mxcsr = u32::from_le_bytes(area[MXCSR..][..4].try_into().unwrap());
+        let reserved = word(XCOMP_BV) | word(XCOMP_BV + 8);
+        if mxcsr >> 16 != 0 || word(XSTATE_BV) & !XCR0 != 0 || reserved != 0 {
+            return false;
+        }
+        self.xsave = area;
+        true
     }
 
     pub fn restore(&self) {
