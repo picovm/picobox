@@ -1,5 +1,5 @@
 #!/bin/sh
-# Install build dependencies (Ubuntu, arm64 host with KVM).
+# Install build dependencies (Ubuntu host with KVM).
 set -e
 
 sudo apt-get update
@@ -12,4 +12,4 @@ fi
 # Installs the toolchain and targets pinned in rust-toolchain.toml.
 (cd "$(dirname "$0")" && cargo --version)
 
-[ -w /dev/kvm ] || echo "warning: no access to /dev/kvm; run: sudo usermod -aG kvm $USER (then log in again)"
+sudo chmod 666 /dev/kvm  # until the next reboot
