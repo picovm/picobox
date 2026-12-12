@@ -338,10 +338,16 @@ impl Ends {
 /// makes into the receiver's queue.
 pub fn write(tx: &PipeRef, bytes: &[u8], files: Vec<FileRef>, nonblock: bool) -> Result<usize> {
     let mut pipe = tx.borrow_mut();
+    let packets = matches!(pipe.shape, Shape::Packets(_));
+    // Nothing to write is no event, and no reader is missed: Linux's
+    // pipe_write, and a stream socket's send, return 0 before they look
+    // (a datagram's empty message is one).
+    if bytes.is_empty() && !packets {
+        return Ok(0);
+    }
     if pipe.no_reader() {
         return Err(EPIPE); // and SIGPIPE: see signal::sigpipe
     }
-    let packets = matches!(pipe.shape, Shape::Packets(_));
     if packets && bytes.len() > CAPACITY {
         return Err(EMSGSIZE);
     }

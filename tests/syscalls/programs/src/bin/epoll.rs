@@ -169,6 +169,12 @@ fn main() -> u64 {
     println!("eventfd sum: {}", u64::from_le_bytes(buf));
     // Another file's writes are no edge of the pipe's, unread since.
     println!("edge, not after another file's writes: {:?}", poll(ep2));
+    // A write of nothing is no event, and finds no reader missing: Linux's
+    // pipe_write returns 0 before it looks.
+    println!("an empty write: {}, edge {:?}", guest::write(w, b""), poll(ep2));
+    let (gone, broken) = guest::pipe(O_NONBLOCK);
+    guest::close(gone);
+    println!("an empty write with no reader: {}", guest::write(broken, b""));
 
     // A writer's EPOLLET entry, reported writable, then filled to EAGAIN,
     // reports again once a read makes room (Go's netpoller and tokio

@@ -499,7 +499,9 @@ connections. On Linux each new event is an edge, even on a file already
 ready (mio's waker writes an eventfd it never reads, and tokio programs
 slept through it to their timeouts), so an eventfd, and a pipe's or an
 in-guest socket's read side, is waited on even while readable; another
-file's event is no edge of this one's, as on Linux. A writer told it is
+file's event is no edge of this one's, as on Linux, nor is a write of
+nothing to a pipe or a stream socket, which returns 0 before it looks
+for a reader (`pipe::write`, Linux's `pipe_write`). A writer told it is
 writable, then filled to `EAGAIN` before it looked again, is told again
 once a read makes room (Go's netpoller and tokio write so). (A pipe's write side has a
 key of its own, `pipe::write_side`, as Linux's pipe has two wait queues:
