@@ -19,6 +19,9 @@ jobs:
       - name: programs
         if: ${{ !cancelled() }}
         run: cargo test --release --test programs
+      - name: docs
+        if: ${{ !cancelled() }}
+        run: cargo test --release --test docs
       - name: unit
         if: ${{ !cancelled() }}
         run: cargo test --release --lib

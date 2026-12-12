@@ -57,7 +57,7 @@ memory-heavy programs run 10-20% faster, for about 18 MiB more host memory
 per VM) at 0, MMIO at 256 GiB and the image at 384 GiB, out of RAM's way
 (the image is a read-only memory slot: the VMM gets the image file
 mapped, so its pages load on first touch and VMs share them in the host's
-page cache). The VMM writes boot page tables at `PAGE_TABLES` that map the
+page cache). The VMM (`arch.rs`) writes boot page tables at `PAGE_TABLES` that map the
 kernel at `KERNEL_VIRT` (the top 2 GiB) and all physical memory at
 `DIRECT_MAP`, and starts the vCPU in 64-bit mode at the kernel's entry.
 The lower half of every address space belongs to the program.

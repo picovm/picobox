@@ -1,0 +1,121 @@
+//! The docs (README.md, docs/*.md) name only what exists: every
+//! path they put in backticks is a file or directory, every Rust item
+//! (`a::b`) is defined, and every source file is named by some doc. What
+//! they say about it is for review to check.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
+}
+
+/// The docs, with their text.
+fn docs() -> Vec<(PathBuf, String)> {
+    let root = root();
+    let mut paths = vec![root.join("README.md"), root.join("AGENTS.md")];
+    for entry in fs::read_dir(root.join("docs")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|e| e == "md") {
+            paths.push(path);
+        }
+    }
+    let read = |p: PathBuf| (fs::read_to_string(&p).unwrap(), p);
+    paths.into_iter().map(read).map(|(s, p)| (p, s)).collect()
+}
+
+/// Files under `dir`, recursively, but for build output and data.
+fn files(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy();
+        if name.starts_with('.') || ["target", "data", "related"].contains(&&*name) {
+            continue;
+        }
+        match path.is_dir() {
+            true => files(&path, out),
+            false => out.push(path),
+        }
+    }
+}
+
+/// What the docs put in backticks.
+fn quoted(text: &str) -> impl Iterator<Item = &str> {
+    text.split("```")
+        .step_by(2) // not code blocks
+        .flat_map(|t| t.split('`').skip(1).step_by(2))
+}
+
+#[test]
+fn docs_name_what_exists() {
+    let root = root();
+    let mut all = Vec::new();
+    files(&root, &mut all);
+    let rust: Vec<String> = (all.iter())
+        .filter(|p| p.extension().is_some_and(|e| e == "rs"))
+        .map(|p| fs::read_to_string(p).unwrap())
+        .collect();
+    let exists = |path: &str| {
+        let path = path.trim_end_matches('/');
+        root.join(path).exists() || all.iter().any(|f| f.ends_with(path))
+    };
+    let defined = |name: &str| {
+        let kinds = [
+            "fn", "struct", "enum", "const", "static", "mod", "type", "trait",
+        ];
+        rust.iter().any(|src| {
+            kinds.iter().any(|k| src.contains(&format!("{k} {name}")))
+                || src.contains(&format!("    {name}(")) // an enum variant
+                || src.contains(&format!("    {name},"))
+        })
+    };
+    let mut wrong = Vec::new();
+    for (doc, text) in docs() {
+        let doc = doc.strip_prefix(&root).unwrap().display().to_string();
+        for q in quoted(&text) {
+            let q = q.trim_end_matches("()");
+            let word = |c: char| c.is_alphanumeric() || "_/.-".contains(c);
+            let is_path = q.chars().all(word)
+                && !q.starts_with(['/', '-', '.'])
+                && (q.contains('/')
+                    || [".rs", ".md", ".sh", ".json", ".toml", ".py"]
+                        .iter()
+                        .any(|e| q.ends_with(e)));
+            // Ours: under a top-level directory of the repo (not data/, made at
+            // run time), or a source file; other projects' paths are not.
+            let first = q.split('/').next().unwrap();
+            let ours = match q.contains('/') {
+                true => first != "data" && root.join(first).is_dir(),
+                false => q.ends_with(".rs") || root.join(q).exists(),
+            };
+            if is_path && ours && !exists(q) {
+                wrong.push(format!("{doc}: no file {q}"));
+            }
+            let is_item = q.contains("::")
+                && q.split("::")
+                    .all(|s| !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == '_'));
+            if is_item && !defined(q.rsplit("::").next().unwrap()) {
+                wrong.push(format!("{doc}: nothing defines {q}"));
+            }
+        }
+    }
+    // And every source file is some doc's business.
+    let text: String = docs().into_iter().map(|(_, t)| t).collect();
+    for f in all
+        .iter()
+        .filter(|p| p.extension().is_some_and(|e| e == "rs"))
+    {
+        let rel = f.strip_prefix(&root).unwrap();
+        if !rel.starts_with("crates")
+            || ["lib.rs", "main.rs", "mod.rs", "build.rs"]
+                .contains(&&*f.file_name().unwrap().to_string_lossy())
+        {
+            continue;
+        }
+        let name = f.file_name().unwrap().to_string_lossy().into_owned();
+        if !text.contains(&name) {
+            wrong.push(format!("no doc names {}", rel.display()));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

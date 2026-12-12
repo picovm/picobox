@@ -22,9 +22,10 @@ data/oci/blobs/sha256/<hex>  manifests, configs, layers
 data/images/<hex>            our image of manifest <hex>; delete to rebuild
 ```
 
-Flattening (`import.rs`) applies the layers in order, streaming, honoring
-whiteouts (which delete from lower layers only); the VMM never parses an
-image. The format (`crates/image/src/lib.rs`, the contract between
+`store.rs` pulls and resolves references; flattening (`import.rs`)
+applies the layers in order, streaming, honoring whiteouts (which delete
+from lower layers only), into a `Builder` (`builder.rs`), which writes
+the format; the VMM never parses an image. The format (`crates/image/src/lib.rs`, the contract between
 flattener and kernel): a header, then file data, names, and symlink
 targets, then the entries last, so the writer can stream data as layers
 are read and add the entries once the tree is final. Each entry has a
