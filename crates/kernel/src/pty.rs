@@ -58,9 +58,9 @@ pub struct Pty {
 pub struct End {
     pub ends: Ends,
     pty: Rc<RefCell<Pty>>,
-    master: bool,
-    /// The device number its fstat gives: /dev/ptmx's, /dev/pts/N's, or
-    /// /dev/tty's, as it was opened.
+    /// The device number its fstat gives, as it was opened: /dev/ptmx's
+    /// for the master (so it says which end it is), else /dev/pts/N's or
+    /// /dev/tty's.
     pub rdev: u32,
 }
 
@@ -93,27 +93,27 @@ pub fn open_master() -> Result<End> {
     }));
     node.borrow_mut().dinode.off = TERMINAL_RDEV | n;
     node.borrow_mut().kind = Kind::Terminal(Rc::downgrade(&pty));
-    Ok(open(&pty, true, DEV_PTMX))
+    Ok(open(&pty, DEV_PTMX))
 }
 
 /// /dev/pts/N opened: its terminal end.
 pub fn open_terminal(pty: &Weak<RefCell<Pty>>) -> Result<End> {
     let pty = pty.upgrade().ok_or(EIO)?;
-    Ok(open(&pty, false, TERMINAL_RDEV | pty.borrow().n))
+    Ok(open(&pty, TERMINAL_RDEV | pty.borrow().n))
 }
 
 /// /dev/tty opened: the caller's controlling terminal's terminal end;
 /// with none, ENXIO, as Linux's.
 pub fn open_tty() -> Result<End> {
     let tty = crate::proc::process().tty.upgrade().ok_or(ENXIO)?;
-    Ok(open(&tty, false, DEV_TTY))
+    Ok(open(&tty, DEV_TTY))
 }
 
 /// An end of `pty`, an object of its own, as a pipe's ends are.
-fn open(pty: &Rc<RefCell<Pty>>, master: bool, rdev: u32) -> End {
+fn open(pty: &Rc<RefCell<Pty>>, rdev: u32) -> End {
     let p = pty.borrow();
-    let (rx, tx) = if master { (&p.output, &p.input) } else { (&p.input, &p.output) };
-    End { ends: Ends::open(rx, tx), pty: pty.clone(), master, rdev }
+    let (rx, tx) = if rdev == DEV_PTMX { (&p.output, &p.input) } else { (&p.input, &p.output) };
+    End { ends: Ends::open(rx, tx), pty: pty.clone(), rdev }
 }
 
 /// Both ends closed: /dev/pts/N goes.
@@ -127,27 +127,27 @@ impl End {
     /// The terminal's end again, through /proc/self/fd/N, as Linux opens
     /// its /dev/pts/N; a master's is /dev/ptmx's, a new terminal (not here).
     pub fn reopen(&self) -> Result<End> {
-        if self.master {
+        if self.rdev == DEV_PTMX {
             return Err(crate::unsupported!(ENXIO, "a terminal master's /proc/self/fd reopened"));
         }
-        Ok(open(&self.pty, false, self.rdev))
+        Ok(open(&self.pty, self.rdev))
     }
 
     /// The terminal's inode number, which its fstat gives (`Pty::ino`).
     pub fn ino(&self) -> Option<u64> {
-        (!self.master).then(|| self.pty.borrow().ino)
+        (self.rdev != DEV_PTMX).then(|| self.pty.borrow().ino)
     }
 
     /// The terminal's path, /dev/pts/N (readlink of its fd: ttyname).
     pub fn path(&self) -> Option<Vec<u8>> {
-        (!self.master).then(|| path(self.pty.borrow().n))
+        (self.rdev != DEV_PTMX).then(|| path(self.pty.borrow().n))
     }
 
     /// A read, as a pipe's; but the terminal closed, the master's is EIO,
     /// as Linux's (Python's pty and pexpect take it for the end).
     pub fn read(&self, out: &mut [u8], nonblock: bool) -> Result<usize> {
         let n = self.ends.recv(out, nonblock, false, false)?.0;
-        if n == 0 && self.master && !out.is_empty() { Err(EIO) } else { Ok(n) }
+        if n == 0 && self.rdev == DEV_PTMX && !out.is_empty() { Err(EIO) } else { Ok(n) }
     }
 
     /// Write `bytes` through the line discipline: typed at the master, or
@@ -170,7 +170,7 @@ impl End {
         let t = &p.termios;
         let (mut sent, mut echo, mut interrupt) = (Vec::new(), Vec::new(), false);
         for &b in bytes {
-            if !self.master {
+            if self.rdev != DEV_PTMX {
                 p.show(&mut sent, b);
             } else if t.c_lflag & ISIG != 0 && b == t.c_cc[VINTR as usize] {
                 interrupt = true;
@@ -213,8 +213,8 @@ pub fn ioctl(end: &End, req: u32, arg: u64) -> Result<u64> {
         TCSETS | TCSETSW | TCSETSF => p.termios = mm::read_struct(arg)?,
         TIOCGWINSZ => mm::write_struct(arg, &p.winsize)?,
         TIOCSWINSZ => p.winsize = mm::read_struct(arg)?,
-        TIOCGPTN if end.master => mm::write_struct(arg, &p.n)?,
-        TIOCSPTLCK if end.master => {} // never locked
+        TIOCGPTN if end.rdev == DEV_PTMX => mm::write_struct(arg, &p.n)?,
+        TIOCSPTLCK if end.rdev == DEV_PTMX => {} // never locked
         // The caller's controlling terminal, and its group the foreground
         // one, or bash runs without job control and ^C reaches no one.
         TIOCSCTTY => {
