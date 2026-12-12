@@ -358,7 +358,6 @@ dependencies = [
  "picobox-vmm",
  "serde",
  "serde_json",
- "study",
  "tar",
  "toml",
 ]
