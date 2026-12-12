@@ -122,8 +122,14 @@ first, with no whiteouts or flags, in the format
 `crates/image/src/meta.rs` describes, which the kernel reads where it
 is mapped, each part a slice of `repr(C)` structs cast from the bytes,
 no field decoded: directory entries (dentries, `meta::Dentry`) apart
-from inodes, a dentry (24 bytes, a page holds 170) a name, its inode's
-place in the inodes, and its type (so a listing reads no inode), and an
+from inodes, a dentry 16 bytes (a page holds 256,
+2026-11-14), its name's first eight bytes as a number (`key`), then
+one word of the name's place in the names (24 bits: no image's names
+table has come near 16 MiB, the store's largest 1.71 MB) and its length
+(8 bits, so a search reads no name of up to eight bytes), then one of
+its inode's place in the inodes (28 bits) and its type (the top 4, so a
+listing reads no inode; `Dentry::ino`, `ty`, `name_len` unpack them),
+and an
 inode (32 bytes) its mode, uid, and gid as a place in the
 metadata's table of each distinct (mode, uid, gid) (12 bytes each,
 after the inodes; an image has 13 to 27), link count, mtime (in ns, as the kernel keeps it: tar's

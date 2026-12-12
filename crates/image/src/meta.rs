@@ -5,7 +5,7 @@
 //!
 //! ```text
 //! Header
-//! dentries  24 bytes each, names; dentry 0 is the root directory
+//! dentries  16 bytes each, names; dentry 0 is the root directory
 //! inodes    32 bytes each, what the dentries name
 //! perms     12 bytes each, the distinct (mode, uid, gid) the inodes have
 //! names     names and symlinks' targets, each once
@@ -24,7 +24,7 @@ pub struct Header {
     pub perms: u32,
 }
 
-/// A name in a directory: 24 bytes, so a page holds 170.
+/// A name in a directory: 16 bytes, so a page holds 256.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Dentry {
@@ -32,14 +32,39 @@ pub struct Dentry {
     /// (`key`): a search compares them before the name, which it reads
     /// only on a tie (bbtree's inline keys).
     pub key: u64,
-    /// The name, in the names.
-    pub name: u32,
-    pub name_len: u32,
-    /// What it names, in the inodes: two dentries of one inode are hard links.
-    pub ino: u32,
-    /// Its inode's type, the mode's `S_IFMT` bits, so that a listing
-    /// (getdents' `d_type`) reads dentries and names alone.
-    pub ty: u32,
+    /// The name: its place in the names (the low 24 bits) and its length
+    /// (the top 8), so that a search reads no name of up to eight bytes.
+    name: u32,
+    /// What it names, in the inodes (the low 28 bits: two dentries of one
+    /// inode are hard links), and its inode's type (the top 4, the mode's
+    /// `S_IFMT` bits), so that a listing (getdents' `d_type`) reads
+    /// dentries and names alone.
+    ino_ty: u32,
+}
+
+/// The dentry's bits that hold its inode, and its name's place.
+const INO_BITS: u32 = 28;
+const NAME_BITS: u32 = 24;
+
+impl Dentry {
+    pub fn new(key: u64, name: u32, name_len: usize, ino: u32, ty: u32) -> Dentry {
+        assert!(ino < 1 << INO_BITS, "an image of 2^28 inodes or more");
+        assert!(name < 1 << NAME_BITS, "an image's names past 16 MiB");
+        let name_len: u32 = name_len.try_into().ok().filter(|&n| n < 256).expect("a 255-byte name");
+        Dentry { key, name: name | name_len << NAME_BITS, ino_ty: ino | (ty >> 12) << INO_BITS }
+    }
+
+    pub fn name_len(&self) -> usize {
+        (self.name >> NAME_BITS) as usize
+    }
+
+    pub fn ino(&self) -> u32 {
+        self.ino_ty & ((1 << INO_BITS) - 1)
+    }
+
+    pub fn ty(&self) -> u32 {
+        (self.ino_ty >> INO_BITS) << 12
+    }
 }
 
 /// A file, symlink, directory, or character device: 32 bytes, so a page
@@ -77,7 +102,7 @@ pub struct Perm {
     pub gid: u32,
 }
 
-const _: () = assert!(size_of::<Dentry>() == 24 && size_of::<Dinode>() == 32);
+const _: () = assert!(size_of::<Dentry>() == 16 && size_of::<Dinode>() == 32);
 
 #[derive(Clone, Copy)]
 pub struct Meta<'a> {
@@ -138,7 +163,7 @@ impl<'a> Meta<'a> {
     }
 
     pub fn inode(&self, e: &Dentry) -> &'a Dinode {
-        &self.inodes[e.ino as usize]
+        &self.inodes[e.ino() as usize]
     }
 
     pub fn perm(&self, i: &Dinode) -> &'a Perm {
@@ -147,7 +172,8 @@ impl<'a> Meta<'a> {
 
     #[inline]
     pub fn name(&self, e: &Dentry) -> &'a [u8] {
-        &self.names[e.name as usize..][..e.name_len as usize]
+        let at = e.name & ((1 << NAME_BITS) - 1);
+        &self.names[at as usize..][..e.name_len()]
     }
 
     /// A symlink's target.
@@ -176,7 +202,7 @@ impl<'a> Meta<'a> {
     /// most eight bytes with one key are the same, unread.
     #[inline]
     pub fn order(&self, e: &Dentry, key: u64, name: &[u8]) -> Ordering {
-        e.key.cmp(&key).then_with(|| match name.len() <= 8 && e.name_len <= 8 {
+        e.key.cmp(&key).then_with(|| match name.len() <= 8 && e.name_len() <= 8 {
             true => Ordering::Equal,
             false => self.name(e).cmp(name),
         })
@@ -233,8 +259,7 @@ impl<'a> Tables<'a> {
     pub fn dentry(&mut self, name: &'a [u8], ino: u32) {
         let at = self.name(name);
         let ty = self.perms[self.inodes[ino as usize].perm as usize].mode & crate::S_IFMT;
-        let dentry = Dentry { key: key(name), name: at, name_len: fits(name.len()), ino, ty };
-        self.dentries.push(dentry);
+        self.dentries.push(Dentry::new(key(name), at, name.len(), ino, ty));
     }
 
     /// Where `perm` is in the perms, added if new.

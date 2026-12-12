@@ -313,24 +313,24 @@ mod tests {
             assert_eq!(names, entries.iter().map(|(n, _)| n.as_bytes()).collect::<Vec<_>>());
             assert!(meta.children(at).iter().all(|e| e.key == key(meta.name(e))));
             assert!(
-                meta.children(at).iter().all(|e| e.ty == meta.perm(meta.inode(e)).mode & S_IFMT)
+                meta.children(at).iter().all(|e| e.ty() == meta.perm(meta.inode(e)).mode & S_IFMT)
             );
             let dirs = entries.iter().filter(|(_, m)| m.is_dir()).count();
             assert_eq!(at.nlink as usize, 2 + dirs);
             for ((name, m), e) in entries.iter().zip(meta.children(at)) {
-                assert_eq!(*seen.inode_of.entry(m.at).or_insert(e.ino), e.ino, "{name}");
-                assert_eq!(*seen.at_of.entry(e.ino).or_insert(m.at), m.at, "{name}");
+                assert_eq!(*seen.inode_of.entry(m.at).or_insert(e.ino()), e.ino(), "{name}");
+                assert_eq!(*seen.at_of.entry(e.ino()).or_insert(m.at), m.at, "{name}");
                 let inode = meta.inode(e);
                 let p = meta.perm(inode);
                 assert_eq!((p.mode, p.uid, p.gid, inode.mtime), self.shown(m), "{name}");
                 match p.mode & S_IFMT {
                     S_IFCHR => assert_eq!(inode.off, self.inode(m.at).off, "{name}"),
-                    S_IFDIR => self.check(m, e.ino, seen),
+                    S_IFDIR => self.check(m, e.ino(), seen),
                     S_IFLNK => assert_eq!(meta.target(inode), self.data_of(m), "{name}"),
                     _ => {
                         let on_disk = self.disk(inode.off as usize * PAGE, inode.size as usize);
                         assert_eq!(on_disk, self.data_of(m), "{name}");
-                        *seen.names.entry(e.ino).or_default() += 1;
+                        *seen.names.entry(e.ino()).or_default() += 1;
                     }
                 }
             }
@@ -351,7 +351,7 @@ mod tests {
             dirs.sort_by_key(|&i| meta.inodes[i as usize].off);
             for dir in dirs {
                 for e in meta.children(&meta.inodes[dir as usize]) {
-                    parent[e.ino as usize].get_or_insert(dir);
+                    parent[e.ino() as usize].get_or_insert(dir);
                 }
             }
             for (i, inode) in meta.inodes.iter().enumerate() {
@@ -464,7 +464,7 @@ mod tests {
         assert_eq!((bb, img.inode(bb).nlink), (sh, 2));
         let meta = img.meta();
         let bin = meta.inode(child(&meta, &meta.inodes[0], b"bin"));
-        let [bb, sh] = [&b"busybox"[..], b"sh"].map(|name| child(&meta, bin, name).ino);
+        let [bb, sh] = [&b"busybox"[..], b"sh"].map(|name| child(&meta, bin, name).ino());
         assert_eq!((bb, meta.inodes[bb as usize].nlink), (sh, 2), "in the metadata too");
         // Every file has pages of its own: it starts on a page boundary,
         // and zeros follow it to the next one (the guest writes it there).
@@ -671,7 +671,7 @@ mod tests {
         let meta = img.meta();
         let ino = |dir, name| {
             let dir = meta.inode(child(&meta, &meta.inodes[0], dir));
-            child(&meta, dir, name).ino
+            child(&meta, dir, name).ino()
         };
         let [ax, cy, bx, dy] = [(b"a", b"x"), (b"c", b"y"), (b"b", b"x"), (b"d", b"y")]
             .map(|(dir, name)| ino(&dir[..], &name[..]));
@@ -694,7 +694,7 @@ mod tests {
         let meta = img.meta();
         let b = child(&meta, &meta.inodes[0], b"b");
         let f = child(&meta, meta.inode(b), b"f");
-        assert_eq!(meta.inode(f).parent, b.ino);
+        assert_eq!(meta.inode(f).parent, b.ino());
     }
 
     /// A hard link's name an upper layer whites out is gone from its link

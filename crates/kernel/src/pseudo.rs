@@ -70,9 +70,9 @@ static PROC: Global<[u64; 2]> = Global::new([0; 2]);
 pub fn init_proc(meta: &Meta) {
     let child = |dir: u32, name: &[u8]| {
         let dir = &meta.inodes[dir as usize];
-        meta.children(dir)[meta.search(dir, name).unwrap()].ino
+        meta.children(dir)[meta.search(dir, name).unwrap()].ino()
     };
-    let proc = child(meta.dentries[0].ino, b"proc");
+    let proc = child(meta.dentries[0].ino(), b"proc");
     *PROC.get() = [proc as u64 + 1, child(proc, b"self") as u64 + 1];
 }
 

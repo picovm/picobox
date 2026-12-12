@@ -210,7 +210,7 @@ impl Dir {
                 return Some((&name[..], n.ino, n.mode() & S_IFMT));
             }
             let (_, e) = image.next().unwrap();
-            Some((meta.name(e), ino_of(e.ino), e.ty))
+            Some((meta.name(e), ino_of(e.ino()), e.ty()))
         })
     }
 }
@@ -495,7 +495,7 @@ pub fn init(meta: Meta<'static>, inodes: &'static mut [Slot]) {
     // The metadata's dinodes are inodes 1 on (`from_image`); then the kernel's.
     *NEXT_INO.get() = meta.inodes.len() as u64;
     *INODES.get() = inodes;
-    *ROOT.get() = Some(from_image(meta.dentries[0].ino, Place::Root));
+    *ROOT.get() = Some(from_image(meta.dentries[0].ino(), Place::Root));
 }
 
 /// Where a symlink points: an image symlink's target borrowed, not
@@ -689,7 +689,7 @@ fn lookup_one(dir: &Found, name: &[u8]) -> Option<(Spot, Option<Found>)> {
     }
     *hint = at as u32;
     let e = &children[at];
-    Some((place, Some(image(e.ino, dinode.off + at as u32, e.ty))))
+    Some((place, Some(image(e.ino(), dinode.off + at as u32, e.ty()))))
 }
 
 /// The image name last looked up in a directory none holds, by its
@@ -820,7 +820,7 @@ fn name_it(dir: &InodeRef, name: &[u8], place: Spot, inode: InodeRef) {
     match place {
         // Its own image name (renamed away and back): there again, its
         // inode still in `INODES`, as an inode with no names left isn't linked.
-        Spot::Image(at) if ino_of(META.get().children(dinode)[at as usize].ino) == ino => {
+        Spot::Image(at) if ino_of(META.get().children(dinode)[at as usize].ino()) == ino => {
             d.set_gone(dinode, at as usize, false)
         }
         _ => drop(d.changes.get_or_insert_default().added.insert((key(name), name.into()), inode)),

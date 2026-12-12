@@ -104,7 +104,7 @@ pub fn merge<'a>(layers: &[Meta<'a>], sources: &[At], mut each: impl FnMut(&'a [
         let meta = layers[layer];
         let dentries = meta.children(&meta.inodes[dir as usize]).iter();
         dentries.map(move |e| {
-            let at = (layer, e.ino);
+            let at = (layer, e.ino());
             (meta.name(e), Merged::new(at, mode(layers, at)))
         })
     };

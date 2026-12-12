@@ -156,7 +156,7 @@ fn inode_numbers_are_meta_inodes() {
     let root = &meta.inodes[0];
     let (bin, etc) = (at(root, "bin"), at(root, "etc"));
     let inos = [at(meta.inode(etc), "hosts"), at(meta.inode(bin), "sh"), bin];
-    let inos = inos.map(|e| e.ino + 1);
+    let inos = inos.map(|e| e.ino() + 1);
     let out = vm(busybox(), &["stat", "-c", "%i", "/etc/hosts", "/bin/sh", "/bin"]);
     assert_eq!(out.output, inos.map(|i| format!("{i}\n")).concat());
 }
