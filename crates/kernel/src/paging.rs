@@ -70,23 +70,12 @@ fn leaf_table(pml4: u64, addr: u64, create: bool) -> Option<u64> {
     Some(t)
 }
 
-/// The page table entry for `addr`, creating missing tables if `create`;
-/// else only a present one.
-fn entry(pml4: u64, addr: u64, create: bool) -> Option<&'static mut u64> {
-    let e = &mut table(leaf_table(pml4, addr, create)?)[index(addr, 0)];
-    (create || *e & PRESENT != 0).then_some(e)
-}
-
 /// PROT_NONE keeps the page but makes it the kernel's, so the program
 /// faults on it.
 fn flags(prot: u32) -> u64 {
     let user = if prot != PROT_NONE { USER } else { 0 };
     let writable = if prot & PROT_WRITE != 0 { WRITABLE } else { 0 };
     PRESENT | ACCESSED | DIRTY | user | writable
-}
-
-pub fn map(pml4: u64, addr: u64, frame: u64, prot: u32) {
-    set(entry(pml4, addr, true).unwrap(), addr, frame, prot);
 }
 
 /// The leaf table holding `addr`'s entry, made if missing: a page fault
@@ -131,7 +120,7 @@ pub fn map_kernel(addr: u64, count: u64, frame: &mut dyn FnMut() -> u64) {
 
 /// The frame mapped at `addr`, if any.
 pub fn translate(pml4: u64, addr: u64) -> Option<u64> {
-    entry(pml4, addr, false).map(|e| *e & ADDR_MASK)
+    mapped(table(leaf_table(pml4, addr, false)?)[index(addr, 0)])
 }
 
 /// Call `f` with the address and entry of each page mapped in [start,
@@ -199,7 +188,23 @@ pub fn protect_range(pml4: u64, start: u64, end: u64, prot: &dyn Fn(u64) -> u32)
 /// Unmap the pages in [start, end) of the active space, handing each
 /// page's address and frame to `free`.
 pub fn unmap(pml4: u64, start: u64, end: u64, free: &mut dyn FnMut(u64, u64)) {
-    change(pml4, start, end, |addr, e| free(addr, core::mem::take(e) & ADDR_MASK));
+    change(pml4, start, end, |addr, e| free(addr, core::mem::replace(e, 0) & ADDR_MASK));
+}
+
+/// Move the pages of [start, end) of the active space to the range from
+/// `to`, which has none mapped, each with the protection `prot` says for
+/// its frame.
+pub fn move_pages(pml4: u64, start: u64, end: u64, to: u64, prot: &dyn Fn(u64) -> u32) {
+    // The new range's leaf table for the 2 MiB the last page went to: one
+    // walk a run, not one a page, as share_pages.
+    let (mut run, mut leaf) = (u64::MAX, 0);
+    unmap(pml4, start, end, &mut |addr, frame| {
+        let addr = to + (addr - start);
+        if addr / span(1) != run {
+            (run, leaf) = (addr / span(1), leaf_table(pml4, addr, true).unwrap());
+        }
+        table(leaf)[index(addr, 0)] = frame | flags(prot(frame));
+    });
 }
 
 /// Free the program's half of an inactive space: its pages and tables,

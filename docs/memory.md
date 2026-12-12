@@ -195,7 +195,9 @@ and `brk` split VMAs, and private anonymous memory mapped next to
 private anonymous memory alike joins its VMA, but the stack's, as on
 Linux (malloc maps each big block: 12,000 of them took Python 1.5 s, now
 0.1 s); `mremap` shrinks a mapping, grows it in place, or moves its page
-table entries to a new range, in the walk that unmaps them. Walks of
+table entries to a new range, in the walk that unmaps them, filling the
+new range's a leaf table at a time (one walk of its tables a 2 MiB run,
+as fork's). Walks of
 the page tables (unmapping, `mprotect`, `mremap`) visit only the entries in their range and skip missing
 tables; the space's pages and page tables go, in one walk, when the last
 process holding it exits or execs. That walk passes over each cache

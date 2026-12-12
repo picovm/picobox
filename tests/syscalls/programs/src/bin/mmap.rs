@@ -166,6 +166,21 @@ fn main() -> u64 {
     let last = unsafe { grown.byte_add(3 * 4096) };
     unsafe { last.write(7) };
     guest::println!("grown: {} {}", unsafe { grown.read() }, unsafe { last.read() });
+    // A move of more than 2 MiB with a hole of more than 2 MiB in it: so
+    // the new range has a 2 MiB run whose first pages are missing, wherever
+    // it goes. Every page written reads as written, the rest as zero.
+    const MOVED: u64 = 1200;
+    let pages = mmap(MOVED * 4096) as u64;
+    let written = |i: u64| !(300..900).contains(&i);
+    (0..MOVED)
+        .filter(|&i| written(i))
+        .for_each(|i| unsafe { *((pages + i * 4096) as *mut u64) = i });
+    let _blocker = mmap(4096);
+    let flags = MREMAP_MAYMOVE as u64;
+    let moved = guest::syscall6(__NR_mremap, pages, MOVED * 4096, MOVED * 4096 + 4096, flags, 0, 0);
+    let read = |i: u64| unsafe { *((moved as u64 + i * 4096) as *const u64) };
+    let right = (0..MOVED).filter(|&i| read(i) == if written(i) { i } else { 0 }).count();
+    guest::println!("moved {}: {right} of {MOVED} pages as they were", moved as u64 != pages);
     let shrunk = guest::syscall6(__NR_mremap, grown as u64, 4 * 4096, 4096, 0, 0, 0);
     guest::println!("shrunk in place: {}, still {}", shrunk == grown as i64, unsafe {
         grown.read()

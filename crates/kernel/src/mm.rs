@@ -428,10 +428,7 @@ pub fn mremap(old: u64, old_len: u64, new_len: u64, flags: u64) -> Result<u64> {
     split(old, old_end);
     let i = space.vmas.partition_point(|v| v.start < old);
     let mut v = space.vmas.remove(i);
-    // The frames move, not free.
-    paging::unmap(space.pml4, old, old_end, &mut |addr, frame| {
-        paging::map(space.pml4, new + (addr - old), frame, page_prot(&v, frame));
-    });
+    paging::move_pages(space.pml4, old, old_end, new, &|frame| page_prot(&v, frame));
     (v.start, v.end) = (new, new + new_len);
     insert(v.start, v.end, v.prot, v.file);
     Ok(new)
