@@ -22,7 +22,7 @@
 //! 0x40_0000_0020  NET: a network request (see below) of the u64 written
 //!                 bytes in IO_BUF; the VMM puts the answer there
 //! 0x40_0000_0028  RELEASE: free frames the host may take back (they read as
-//!                 zero after): the u64 written is how many bytes of their
+//!                 their old data or zero after): the u64 written is how many bytes of their
 //!                 addresses (u64s) are in IO_BUF
 //! 0x40_0000_0030  STDERR: like STDOUT, for fd 2
 //! 0x60_0000_0000  IMAGE: the file system image (worldline-image), read-only

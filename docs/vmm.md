@@ -4,7 +4,7 @@
 vCPU, guest RAM, the image mapped read-only, and seven registers through
 which the guest asks the host for anything. It is the security boundary:
 whatever the guest does, it reaches the host only through those
-registers. About 600 lines; `crates/abi` holds the constants both sides
+registers. About 750 lines; `crates/abi` holds the constants both sides
 share.
 
 ## The boundary
@@ -16,12 +16,14 @@ for the host, but a program that took over the kernel could break
 determinism, e.g. by reading the real time stamp counter.
 
 Before the guest starts, the host gives it the kernel binary, the boot
-block (the image's length, flags, argv, envp, and cwd), and the image. The image is the only host
+block (the image's length, the wall clock at boot, flags, argv, envp, and
+cwd), and the image. The image is the only host
 data the guest reads, by design: no host mounts or shared directories. A
 program's files are the image plus what it writes, all in guest memory, so
 nothing on the host changes under it and a fork of the VM forks its files.
 At run time the guest writes output, kernel messages, and its exit, reads
-stdin (only with `wl run -i`), and uses the network.
+stdin (with `wl run -i`, and in a live environment, where stdin carries
+the commands), uses the network, and gives freed memory back.
 That is the VMM's whole interface: seven MMIO registers (`crates/abi`),
 with data passed in `IO_BUF` (64 KiB of guest RAM), so each request is one
 VM exit:
@@ -62,8 +64,9 @@ per VM) at 0, MMIO at 256 GiB and the image at 384 GiB, out of RAM's way
 (the image is a read-only memory slot: the VMM gets the image file
 mapped, so its pages load on first touch and VMs share them in the host's
 page cache). The VMM (`arch.rs`) writes boot page tables at `PAGE_TABLES` that map the
-kernel at `KERNEL_VIRT` (the top 2 GiB) and all physical memory at
-`DIRECT_MAP`, and starts the vCPU in 64-bit mode at the kernel's entry.
+kernel's 1 GiB at `KERNEL_VIRT` (the top 2 GiB of the address space)
+and the first 512 GiB of physical memory (RAM, MMIO, the image) at
+`DIRECT_MAP`, in 1 GiB pages, and starts the vCPU in 64-bit mode at the kernel's entry.
 The lower half of every address space belongs to the program.
 
 The kernel (`main.rs`) installs its GDT, TSS, and IDT, enables `syscall`,

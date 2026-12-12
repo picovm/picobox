@@ -18,8 +18,8 @@ without waiting, so it reports what is ready by then, and select empties
 its sets). So there are no kernel threads and one kernel stack
 serves all. Which blocked threads are worth retrying comes from an event
 count, bumped whenever a pipe or an eventfd is written, a pipe is closed,
-a thread or process exits, a socket becomes ready, or a connection waits
-to be accepted. Waits with a timeout end when virtual time
+a thread or process exits, a socket becomes ready, a connection waits
+to be accepted, or a signal is sent. Waits with a timeout end when virtual time
 reaches it (a retried wait keeps its first deadline). When no thread can
 run and a program waits for a socket, the VMM waits for the network, up
 to the earliest timeout, and time moves as far as that took; otherwise
@@ -49,49 +49,65 @@ a thread in another address space loads its page tables.
 `fork` creates a process with a copy of the memory; `vfork` and
 `posix_spawn` (`CLONE_VM`) one sharing it, as in Linux, so the child's
 writes (glibc's report of a failed exec) reach the parent, which waits
-until the child execs or exits; `clone` with `CLONE_VM | CLONE_THREAD` creates a thread.
+(`CLONE_VFORK`) until the child execs or exits; `clone` with
+`CLONE_VM | CLONE_THREAD` creates a thread. `CLONE_SETTLS` and
+`CLONE_PARENT_SETTID` are as Linux's; `CLONE_CHILD_SETTID`'s tid is
+written when the child first runs, so it lands in the child's memory.
 `futex` wait and wake work per process; a thread's exit zeroes and wakes
 its `CLONE_CHILD_CLEARTID` word (pthread_join), and the last thread's exit
 ends the process; `exit_group` ends them all. `execve` replaces the
 program after checking it can (errors leave the old one), ends the other
-threads, and closes fds marked close-on-exec. An exited process stays a
-zombie for `wait4`; when pid 1 exits, the VM does, as a container does
-with its main process. `setsid` returns the pid (there is one session),
-and `getpgrp` and `getpgid` 1 (one process group).
+threads, closes fds marked close-on-exec, and starts with the initial
+FPU state and no TLS pointer. An exited process stays a zombie for
+`wait4` (a pid, or any child for pid ≤ 0, and `WNOHANG`), and its
+children go to pid 1. When pid 1 exits, the VM does, as a container does
+with its main process: with its exit code, or 128 + the signal that
+killed it, as a shell reports it. `setsid` returns the pid (there is one
+session), and `getpgrp` and `getpgid` 1 (one process group).
+
 Signals (`proc/signal.rs`, a part of `proc.rs` that sees its threads)
-go as far as programs have needed: `rt_sigaction` records a
-process's handlers (shared by its threads, copied by `fork`, reset by
-`exec` but for ignored ones), `rt_sigprocmask` each thread's mask, and a
-child's exit makes SIGCHLD pending on its parent if it has a handler. On
-the way back from any syscall, a signal the thread doesn't block runs its
-handler: the kernel puts Linux's x86-64 frame on the program's stack (the
-restorer to return to, a ucontext with the registers and the old mask, a
-siginfo), or on the alternate stack (`sigaltstack`) if the handler asks
-(`SA_ONSTACK`: Go's do), and keeps the FPU state itself until
-`rt_sigreturn` restores it all. `rt_sigsuspend` waits until one comes, as
-busybox sh's `wait` does for SIGCHLD. A thread the signal goes to while it
-waits in a futex or sleeps stops waiting, runs the handler, and makes the
-syscall again (tokio's runtime waits so while its self-pipe's reader waits
-for the handler). One woken from a wait ends that syscall before the
-handler runs, so that the handler's first syscall (Go's `rt_sigreturn`)
-doesn't end with its result. A fault in a program is a signal (`proc::fault`): a page fault nothing
-maps is SIGSEGV with its address and `SEGV_MAPERR` or `SEGV_ACCERR`, a
-general protection fault (`int3` too, as Chrome crashes) SIGSEGV with
-`SI_KERNEL`, a division by zero SIGFPE. Its handler runs if the program
-has one and doesn't block the signal (the JVM reads address 0 for its
-null checks and moves the handler's saved rip on); otherwise the process
-ends, killed by it, as Linux forces the default. An undefined instruction
-still panics the kernel: RDRAND, which Intel's KVM traps, must not pass
-unnoticed. A syscall returns by `iretq`
-when rcx and r11 must keep their own values (`sysretq` loads rip and
-rflags from them), as Linux decides: back from a handler, into one, or a
-new program. A rip the program sets that isn't canonical becomes 0, where
-it faults. `kill` sends a signal to a process (pid > 0: process groups aren't
-kept, and one holding every process would take in pid 1, so a group is
+go as far as programs have needed. `rt_sigaction` records a process's
+handlers (shared by its threads, copied by `fork`, reset by `exec` but
+for ignored ones), with their `sa_mask`, `SA_NODEFER`, and
+`SA_RESETHAND` as Linux's, and `rt_sigprocmask` each thread's mask;
+SIGKILL and SIGSTOP can't be caught or blocked, and a signal the process
+ignores is dropped when sent. A child's exit makes SIGCHLD pending on its
+parent if it has a handler. On the way back from any syscall, a signal
+the thread doesn't block runs its handler: the kernel puts Linux's
+x86-64 frame on the program's stack (the restorer to return to, a
+ucontext with the registers and the old mask, a siginfo), or on the
+alternate stack (`sigaltstack`) if the handler asks (`SA_ONSTACK`: Go's
+do), and keeps the FPU state itself until `rt_sigreturn` restores it
+all. `rt_sigsuspend` waits until one comes, as busybox sh's `wait` does
+for SIGCHLD. A thread the signal goes to while it waits in a futex or
+sleeps stops waiting, runs the handler, and makes the syscall again
+(tokio's runtime waits so while its self-pipe's reader waits for the
+handler). One woken from a wait ends that syscall before the handler
+runs, so that the handler's first syscall (Go's `rt_sigreturn`) doesn't
+end with its result.
+
+A fault in a program is a signal (`proc::fault`): a page fault the memory
+map doesn't resolve is SIGSEGV with its address, `SEGV_MAPERR` for a page
+not present and `SEGV_ACCERR` for one whose protection forbids the
+access; a general protection fault (`int3` too, as Chrome crashes)
+SIGSEGV with `SI_KERNEL`; a division by zero SIGFPE. Its handler runs if
+the program has one and doesn't block the signal (the JVM reads address
+0 for its null checks and moves the handler's saved rip on); otherwise
+the process ends, killed by it, as Linux forces the default. Any other
+exception, an undefined instruction among them, still panics the
+kernel: RDRAND, which Intel's KVM traps, must not pass unnoticed. A
+syscall returns by `iretq` when rcx and r11 must keep their own values
+(`sysretq` loads rip and rflags from them), as Linux decides: back from a
+handler, into one, or a new program. A rip the program sets that isn't
+canonical becomes 0, where it faults.
+
+`kill` sends a signal to a process (pid > 0: process groups aren't kept,
+and one holding every process would take in pid 1, so a group is
 `ESRCH`; signal 0 checks it is there), `tgkill` and `tkill` to a thread
 (glibc's `raise` and `abort`). It goes to the current thread if that is
 one of the process's and doesn't block it, else to one that doesn't, and
 stops a futex wait or a sleep as for SIGCHLD; with no handler, a signal
 whose default is to end the process ends it when one of its threads next
 runs, with that signal as its wait status (SIGKILL always does), but pid
-1, which Linux spares as a namespace's init.
+1, which Linux spares as a namespace's init. There are no timers
+(`alarm`, `setitimer`, `timer_create`) and no SIGPIPE yet.

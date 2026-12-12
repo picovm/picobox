@@ -33,8 +33,8 @@ struct Vma {
     file: Option<(NodeRef, u64)>,
     /// MAP_SHARED: it maps the file's own frames (`Node::pages`), as every
     /// shared mapping of the file does, in any process; writable, they are
-    /// written back to the file when it is unmapped (not earlier: read()
-    /// meanwhile sees the old data).
+    /// written back to the file when it is unmapped or made read-only (not
+    /// earlier: read() meanwhile sees the old data).
     shared: bool,
 }
 

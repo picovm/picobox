@@ -21,8 +21,10 @@ and our images flattened from them (a cache):
 ```text
 oci/index.json          reference (as given, e.g. busybox:musl) -> manifest digest
 oci/blobs/sha256/<hex>  manifests, configs, layers
+oci/.lock               held while skopeo pulls
 images/<hex>            our image of manifest <hex>; delete to rebuild
 run/<id>.sock           a live environment's (wl run -d)
+run/<id>.log            its kernel messages, with WL_LOG=1
 ```
 
 `store.rs` pulls and resolves references (one pull at a time, under a
@@ -35,8 +37,8 @@ flattener and kernel): a header, then file data, names, and symlink
 targets, then the entries last, so the writer can stream data as layers
 are read and add the entries once the tree is final. Each entry has a
 mode, owner, parent, name, link count, mtime, size, offset, and inode; a
-directory's children are consecutive entries sorted by name (lookup is a
-binary search); a file of 4 KiB or more starts on a page boundary, so its
+directory's children are consecutive entries sorted by name (the kernel
+reads them all into its tree on the directory's first use); a file of 4 KiB or more starts on a page boundary, so its
 pages map straight into programs; hard links share an inode.
 
 The image's config (entrypoint, command, environment, working directory,

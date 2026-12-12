@@ -50,15 +50,17 @@ python:3-slim` is enough, the image's `python3` exiting at once.
 
 Commands run one at a time, in arrival order. While the server waits for
 the next one, the whole VM waits (a read of stdin is a call to the host),
-so nothing in the background runs between commands, and virtual time
-doesn't pass; a command a client gave up on (a harness's timeout) runs
+so nothing in the background runs between commands and the monotonic
+clock doesn't move, but the wall clock catches up to the host's time
+when the next command arrives (`time.md`); a command a client gave up on (a harness's timeout) runs
 to its end, its output dropped, and the commands after it wait. One that
 never ends (a server, a loop) would hold the environment, so `wl stop`
 gives an environment a second to take its request and then kills its
 process (the socket's owner, from `SO_PEERCRED`; the serving process
 binds it, not the `wl run -d` that exits once it is up): a harness that times
 out a step can always stop the environment and start another. Ending
-just the command needs signals in the guest.
+just the command would need the host to signal the guest while it runs,
+which the boundary has no register for.
 
 ## Fork (`Vm::fork`, `wl fork`)
 

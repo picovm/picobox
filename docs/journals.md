@@ -12,8 +12,8 @@ command, environment, and directory as resolved from its config, whether
 it had stdin, and the wall clock at boot), then a record per read of
 stdin (`I`, then `T`: the host's time when it came) and per network
 answer (`N`), each a tag, a u32 length, and the bytes, and at the end `E`, the exit (u16; 256 for a kernel panic),
-and a hash (u64, FNV-1a) of all the run sent out: its output and network
-requests, each tagged with its length. It wraps the `Host`, so it sees
+and a hash (u64, FNV-1a) of all the run sent out: its output, errors,
+and network requests, each tagged with its length. It wraps the `Host`, so it sees
 exactly what crosses the boundary, but for kernel messages (`LOG`),
 which it neither keeps nor hashes. Output is not kept: the guest is
 deterministic, so the replay makes it again. A run with no input records
@@ -32,7 +32,8 @@ A journal is inputs and a hash, not readable on its own; `wl replay
 --trace FILE` replays it and prints, as JSON lines, everything that
 crosses the boundary: the header, each read of stdin (a live
 environment's commands), each write to stdout or stderr, each network
-request decoded (socket, address, the bytes, the answer), and the exit.
+request decoded (socket, address, the bytes, cut at 400, the answer),
+and the exit.
 The replay makes all of it again from the inputs, and the hash at the end
 proves it is the run that was recorded: a complete, checked account of an
 episode, for people or for an agent auditing another's.

@@ -18,16 +18,20 @@ numbers are image entry indices (a hard link's are its first entry's),
 then a counter; directory order is by
 name, and `getdents64` resumes after the last name it returned, so
 entries removed meanwhile (`rm -r` deleting as it reads) don't make it
-skip others. `/dev/null`, `/dev/zero`, `/dev/random`, and `/dev/urandom` (`getrandom`'s
-bytes, the same every run) are added at boot.
+skip others; `.` carries its directory's inode (glibc's readdir skips
+inode 0 as deleted). `/dev/null`, `/dev/zero`, `/dev/random`, and
+`/dev/urandom` (`getrandom`'s bytes, the same every run) are added at
+boot.
 
 The tree is `fs.rs`; open files and their syscalls are `fs/file.rs`, and each
-process's file table (fds, working directory, umask; shared under
-`CLONE_FILES`, copied by `fork`) `fs/fd.rs`. Open files are shared by
+process's file table (fds, at most 1024, else `EMFILE`; working
+directory; umask; shared under `CLONE_FILES` until exec, copied by
+`fork`) `fs/fd.rs`. Open files are shared by
 `dup` and `fork`, offset included, as in Linux; each fd also has a
 close-on-exec flag (`dup2` onto the same fd keeps it; `dup3` so is
 `EINVAL`). fd 0 is `/dev/null`, or with
-`wl run -i` a pipe whose reads ask the VMM (`STDIN`); the whole VM waits for
+`wl run -i` and in a live environment a pipe whose reads ask the VMM
+(`STDIN`; `FIONREAD` on it is `ENOTTY`); the whole VM waits for
 the answer, so nothing runs meanwhile and the run doesn't depend on when
 input comes (poll says it is always readable). 1 and 2 are the VMM's
 `STDOUT` and `STDERR`, kept apart as `docker run` keeps them, each like a
@@ -55,15 +59,17 @@ unsupported (callers fall back), and `utimensat` sets the modification
 time and fails on a missing file (busybox's `touch` creates one then). A
 node keeps one time, in nanoseconds (stat's atime and ctime say the
 same): set when it is made, written, or truncated, or for a directory
-when a name is added or removed. Without it, `git status` missed a
+when a name is created or unlinked (`link`, `rename`, and
+`RENAME_EXCHANGE` don't set it yet). Without it, `git status` missed a
 same-size edit (its index trusts the times) and `make` rebuilt nothing;
 nanoseconds because virtual time moves slowly (a session can sit within
 one second), and build tools compare to the nanosecond. A file's blocks are
-counted as a disk allocates them, in 4 KiB (a short symlink, none), so
+counted as a disk allocates them, in 4 KiB (a symlink, none), so
 `ls -l`'s total is as docker's. `statx` is `stat` in
 its form. `fchdir` and `close_range` are as Linux's. `chown` and `chmod` change the
 node as for root, with no permission checks (none are made anywhere,
-but on changing ids). A thread has a user and a group id, each real,
+but on changing ids, and `access(X_OK)`, which fails on a file with no
+execute bit). A thread has a user and a group id, each real,
 effective, and saved, and supplementary groups (root at first, copied by
 `clone`); the set*id calls follow Linux's rules, so a process that drops
 root can switch back only while an id it kept is 0 (apt drops to `_apt`

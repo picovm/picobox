@@ -19,16 +19,23 @@ resolvers' calls) are `sendto` and `recvfrom` over iovecs. The kernel
 keeps what programs see: the fd, the addresses, and readiness: poll and
 epoll ask the VMM (a wait with no time to wait), and what a program found
 not ready (a poll, or a receive or send that would block) is what the VMM
-waits for when no thread can run. Options are accepted and ignored.
+waits for when no thread can run; a host socket's error or hangup makes
+it readable and writable, for the next call to find. Options are
+accepted and ignored; `getsockopt` gives `SO_TYPE`, and 0 for anything
+else (`SO_ERROR`: connecting finishes at once). A connect to
+`AF_UNSPEC` dissolves the association (getaddrinfo reuses its socket
+so); a connected stream socket is `EISCONN`.
 A VMM without the network (`Net::default()`, in tests and replays)
 opens no host socket, whatever the kernel asks (a program could take over
 the kernel, so the kernel can't be what decides), and the kernel's socket
 then reaches only the guest's own loopback.
 
 Loopback stays in the guest, as a container's
-own localhost does: binding is to a loopback address or any address (port
-0 picks one from 32768), `listen` makes a queue, and a connect to that
-port at 127.0.0.1, ::1, or any address puts a connection in it: two
+own localhost does: binding is to a loopback address or any address
+(others `EADDRNOTAVAIL`), ports kept per family (port 0 picks one in
+32768-60999), `listen` makes a queue, and a connect to that port at
+127.0.0.1, ::1, or any address puts a connection in it (an IPv4 connect
+reaches an IPv6 listener when no IPv4 one is there): two
 pipes, one each way (`Stream`), the same as a socketpair. With nothing
 listening there, the connect goes to the VMM, which refuses it
 (`ECONNREFUSED`); a VMM without the network refuses it too, and other
@@ -39,7 +46,8 @@ The VMM is the boundary, so it decides where the guest may go: the
 internet only. Loopback and unspecified addresses answer
 `ECONNREFUSED`, as a container's own localhost does with nothing
 listening, and link-local (cloud metadata at 169.254.169.254), private,
-and shared (CGNAT) addresses `ENETUNREACH`. Every connect and every send
+shared (CGNAT), and broadcast addresses `ENETUNREACH` (an IPv4-mapped
+IPv6 address counts as IPv4). Every connect and every send
 naming an address is checked.
 (`Net::new`'s `host` lets a test's guest reach a server on the host's
 loopback.)
@@ -53,4 +61,6 @@ let through; public ones need no exception, and every run, wherever
 recorded, has the same file.
 
 Open connections are host state, outside the VM: they won't survive a
-fork of the VM, and a replay never opens them (the journal answers).
+fork of the VM (in the copy each answers `ECONNRESET`, and poll reports
+it ready at once so the program finds out), and a replay never opens
+them (the journal answers).

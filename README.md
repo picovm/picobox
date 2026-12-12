@@ -10,7 +10,7 @@ micro-VM with our own small kernel instead of Linux. Unlike a container:
   run: time, randomness, and scheduling are the kernel's.
 - **Recordable.** A run's inputs go in a journal that replays offline.
 - **Forkable.** A live environment copies itself in 2 ms.
-- **Fast and small.** Starts in 4 ms. The kernel is ~5,000 lines, the VMM
+- **Fast and small.** Starts in 6 ms. The kernel is ~5,000 lines, the VMM
   ~800, and their whole interface is seven registers.
 
 ## Numbers
@@ -19,7 +19,7 @@ Milliseconds, medians (the benchmark harness); lower is better.
 
 | | `wl` | native (chroot) | crun | gVisor | podman |
 |---|---|---|---|---|---|
-| Cold start (`busybox true`) | **4** | 11 | 10 | 68 | 540 |
+| Cold start (`busybox true`) | **6** | 11 | 10 | 68 | 540 |
 | Run a command in a live environment | **2.5** | — | — | — | 770 |
 | Fork a live environment | **2.2** | — | — | — | 1,440 (files only) |
 | 200 × `echo \| cat` (fork, exec, pipe) | **43** | 130 | 120 | 730 | 620 |
@@ -146,7 +146,7 @@ wl stop $id
 | `wl pull <image>` | Fetch an image (or refresh a tag) and print its digest. |
 
 Options of `wl run`: `-i` (our stdin), `-d`, `--name <id>`, `-w <dir>`,
-`--entrypoint <cmd>`, `--record <file>`, `--rm`
+`--network none`, `--entrypoint <cmd>`, `--record <file>`, `--rm`
 (accepted; an environment leaves nothing behind).
 
 `WL_LOG=1` shows the kernel's messages, among them each syscall it doesn't
@@ -183,7 +183,7 @@ the related work.
 | `crates/vmm` | the VMM, the whole boundary between guest and host; embeds the kernel | ~800 |
 | `crates/abi` | the memory map and registers, shared by VMM and kernel | ~100 |
 | `crates/image` | our read-only image format, written on the host, read in place by the kernel | ~450 |
-| `crates/wl` | the `wl` command: images, runs, live environments, journals | ~1,600 |
+| `crates/wl` | the `wl` command: images, runs, live environments, journals | ~1,800 |
 
 `./test.sh` runs everything that must pass before a push; the repository's rules and
 the task list say how to work here and what is next.

@@ -25,24 +25,24 @@ images, mini-swe-agent's `docker run -d` and `docker exec`.
 ## What Worldline is
 
 `wl run` runs an OCI image in a micro-VM whose kernel is ours: a small
-Linux-compatible kernel written for this (about 3,600 lines of Rust),
-behind a VMM (about 600 lines) whose whole interface to the guest is seven
+Linux-compatible kernel written for this (about 5,000 lines of Rust),
+behind a VMM (about 750 lines) whose whole interface to the guest is seven
 registers. Inside, a run is deterministic: one vCPU, threads switching
 only at syscalls, virtual time, seeded randomness. Everything the run
 takes in from outside (stdin, network answers) crosses those registers,
 so a journal of it replays the run exactly. A live environment can be
-forked: the whole VM, copy-on-write, in under a millisecond.
+forked: the whole VM, copy-on-write, in about 2 ms.
 
 ## How it differs
 
 | | Containers (runc, crun) | gVisor | Firecracker, Kata | rr, Hermit, DetTrace | Worldline |
 |---|---|---|---|---|---|
 | Kernel the program sees | the host's Linux | the Sentry (Go), in user space | a full Linux guest | the host's Linux, intercepted | ours, in a VM |
-| Boundary | the host kernel's syscalls | Sentry + seccomp | a VMM with virtio devices | none (a debugger, a test tool) | 5 MMIO registers |
+| Boundary | the host kernel's syscalls | Sentry + seccomp | a VMM with virtio devices | none (a debugger, a test tool) | 7 MMIO registers |
 | Deterministic | no | no | no | yes (by intercepting, at a cost) | yes, by construction |
 | Record and replay | no | no | no | rr: yes, for debugging | yes: inputs only, offline |
-| Fork a live environment | no (CRIU checkpoints) | checkpoint/restore | restore from a snapshot | no | yes: 0.3 ms + 0.8 ms |
-| Start (`busybox true`) | 11 ms (crun) | 67 ms | ~125 ms (a Linux boot) | — | 4 ms |
+| Fork a live environment | no (CRIU checkpoints) | checkpoint/restore | restore from a snapshot | no | yes: about 2 ms |
+| Start (`busybox true`) | 11 ms (crun) | 67 ms | ~125 ms (a Linux boot) | — | 6 ms |
 | Overhead on real work | 1.0× (pip) | 1.2× (pip) | ~1× | DetTrace: 3.5× on builds (ptrace) | 1.0× (pip) |
 
 (Measured with the benchmark harness where a number names a
@@ -78,7 +78,8 @@ returns `ENOSYS` (logged once) for the rest; which come next is driven by
 real images (`eval/containers.json`, SWE-bench). It is not the security
 boundary: it trusts the program, checks no pointers, and runs in the
 same VM. The boundary is the VMM: the guest can write output, read
-stdin, ask for network operations, and exit, and nothing else; any other
+stdin, ask for network operations, give memory back, and exit, and
+nothing else; any other
 VM exit ends the VM. There are no devices, no host mounts, no shared
 directories: the image is the only host data the guest reads. A program
 that took over our kernel could break its own determinism, not the host.
@@ -203,8 +204,9 @@ private networks, or cloud metadata.
 
 ## Limits
 
-One vCPU per environment; signals only as far as a shell's `wait` needs
-(SIGCHLD; not yet pytest's `SIGALRM` timeouts or `kill`); no preemption, so a spinning thread is stopped only
+One vCPU per environment; signals as far as programs have needed
+(handlers, `kill`, faults as SIGSEGV and SIGFPE), but no timers (so no
+pytest `SIGALRM` timeouts), process groups, or SIGPIPE; no preemption, so a spinning thread is stopped only
 from outside; CPU time not counted; no permission checks inside (it's
 one user's sandbox); x86-64 with KVM only. The syscalls are the ones
 real images have needed: `wl` logs each missing one once, and the

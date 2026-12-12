@@ -9,14 +9,16 @@ too. Randomness is seeded. Why it is done this way, and what it costs:
 ## How time works
 
 Time inside the VM is virtual, so runs repeat; real time enters only
-through the network, the one place it matters.
+through the network and stdin, where it matters.
 
 Time since boot (`CLOCK_MONOTONIC` and the other boot clocks) is a
 counter that advances 1 µs per read (`clock_gettime`, `gettimeofday`,
-`time`, emulated `rdtsc`, a new file's mtime), so loops waiting for time
-to pass still end. Sleeping (`nanosleep`, `clock_nanosleep`) and every
-wait with a timeout let other threads run, and when none can, the
-counter jumps to the earliest deadline: waits take no real time.
+`time`, `sysinfo`, emulated `rdtsc` and `rdtscp`, and every file time
+set), so loops waiting for time to pass still end. Sleeping
+(`nanosleep`, `clock_nanosleep`) and every wait with a timeout let other
+threads run, and when none can, the counter jumps to the earliest
+deadline: waits take no real time, but a wait for a host socket, which
+takes real time, and the counter moves on by as much.
 
 The wall clock (`CLOCK_REALTIME`) is that counter plus an offset. It
 starts at the image's creation (its config's `created`, but not before
@@ -38,4 +40,5 @@ progress are untouched (as when NTP sets a Linux clock at boot).
 
 CPU time is not counted: a loop that never reads the clock or makes a
 syscall takes no time. There is no vDSO, so libc asks the kernel.
-`getrandom` and `AT_RANDOM` give the same bytes every run.
+`getrandom`, `/dev/urandom`, and `AT_RANDOM` give the same bytes every
+run (a fixed seed).
