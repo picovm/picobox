@@ -493,8 +493,8 @@ Signals as far as programs have needed
 in virtual time, process groups); no preemption between syscalls, so a
 thread spinning without them is stopped only from outside, and a command
 sent to a live environment waits while its programs compute without
-syscalls (the kernel looks at its control channel every 1,000 syscalls
-and when every thread waits: an `exec` behind a 10 s pure-Python loop
+syscalls (the kernel looks at its control channel every 10 ms of
+virtual time, 1,000 syscalls, and when every thread waits: an `exec` behind a 10 s pure-Python loop
 waits the 10 s); CPU work between syscalls not counted; x86-64
 with KVM only, on a host no older than Intel's Core Haswell or AMD's Zen 3,
 of which the guest sees a fixed model (agents' images are amd64 first).

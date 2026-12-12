@@ -225,7 +225,7 @@ in the background the VM sleeps in that one POLL, and 10 s into it
 with no command the host takes its free memory back (`memory.md`).
 `pbox run -i` waits for its stdin in the same POLL, so an
 interactive run left idle gives its memory back too. A busy job is no bar:
-every 1,000 syscalls, a thread's or those of threads that hand the CPU
+every 10 ms of virtual time (1,000 syscalls), a thread's or threads' that hand the CPU
 to each other (a pipeline's ends), the scheduler looks at the awaited
 channels (a POLL with a timeout of 0, a journal event each while a
 busy job runs beside the wait). A job that makes no syscalls holds out
@@ -410,8 +410,8 @@ stops the VM (its `stdin`'s `None`), so each side goes on waiting for a
 command, the journal holding that response as any.
 Asked for while a busy job runs, the request wakes init's read at
 the next look, as a command does (above), and the read runs once the
-threads ahead of it have had their turns: up to a slice of 1,000
-syscalls each (1.7 ms of busybox `echo`s). `serve` reads the vCPU's state (`Vm::save_cpu`) and forks the host process:
+threads ahead of it have had their turns: up to a slice of 10 ms of
+virtual time (1,000 syscalls) each (1.7 ms of busybox `echo`s). `serve` reads the vCPU's state (`Vm::save_cpu`) and forks the host process:
 the copy's guest RAM is the host's copy-on-write copy, so branching copies
 nothing, and a page is copied when either side writes it. KVM keeps a VM
 to the process that made it, so the copy makes its own KVM VM over that

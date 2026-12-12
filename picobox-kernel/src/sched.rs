@@ -3,7 +3,7 @@
 //! are due. Where a thread is in its wait, what it waits on, and the wakes
 //! that make it runnable all live in wait.rs.
 //! There is one CPU, and scheduling is cooperative: a thread runs until a
-//! syscall blocks, it yields, or a slice of `SLICE` syscalls is up. The
+//! syscall blocks, it yields, or a slice of virtual time (`SLICE`) is up. The
 //! scheduler drives virtual time (time.rs), advancing it when every thread
 //! waits.
 //!
@@ -50,9 +50,9 @@ struct Sched {
     /// by a `wait::futex_wake` that woke someone (processes.md's table lists
     /// the reasons a thread switches).
     yielded: Cell<bool> = Cell::new(false),
-    /// Syscalls since the host channels were last looked at (`poll_blocked`),
-    /// whichever threads made them (see `SLICE`).
-    syscalls: Cell<u32> = Cell::new(0),
+    /// Virtual time at the last look at the host channels (`poll_blocked`),
+    /// where the slice begins, whichever threads run in it (see `SLICE`).
+    slice_start: Cell<u64> = Cell::new(0),
 }
 
 static SCHED: OneCpu<Sched> = OneCpu(Sched { .. });
@@ -73,13 +73,15 @@ pub(crate) fn queue(i: usize) {
 
 // ## Scheduling
 
-/// A slice: after this many syscalls since the last look at the host
-/// channels, made by any threads, a thread that never blocks lets the
-/// others run, as Linux would preempt it (tox's output readers spin on a
-/// `select` that returns at once). Syscalls are counted as each ends, so a
-/// thread that yielded at its slice's end and ran on is past the slice,
-/// not at it.
-const SLICE: u32 = 1000;
+/// A slice: once this much virtual time has passed since the last look at
+/// the host channels, whichever threads ran, a thread that never blocks
+/// lets the others run (tox's output readers spin on a `select` that
+/// returns at once). Time moves by its charges (`time::CHARGE` a syscall
+/// or rdtsc), so a slice ends at a syscall's end or an rdtsc, and a thread
+/// that yielded at its slice's end and ran on is past the slice, not at it.
+/// Its length, 10 ms, is the 1,000 syscalls the slice once counted: tox's
+/// spinners ran alike from a tenth of it to ten times it.
+const SLICE: u64 = 1000 * time::CHARGE;
 
 /// How long a thread that yielded, with nothing else to run, waits for the
 /// host sockets that others await before it goes on, and how much virtual
@@ -104,7 +106,6 @@ pub fn after_syscall(regs: &mut Regs, ret: Result<u64>) {
         // The syscall is done, so its time is charged once, however
         // many tries it took.
         time::advance_clock();
-        SCHED.syscalls.update(|n| n + 1);
         t
     };
     if !t.is_ready() || SCHED.yielded.get() || switch_due(t) {
@@ -114,12 +115,10 @@ pub fn after_syscall(regs: &mut Regs, ret: Result<u64>) {
 }
 
 /// After an emulated rdtsc or rdtscp (from main.rs's `handle_exception`).
-/// It moved time as a syscall does, so it counts toward the slice, and a
-/// switch due then is taken as it would be after a syscall. Whatever moves
-/// virtual time goes through the slice, so a thread spinning on rdtsc
-/// while it waits for another (a timing loop) lets that one run.
+/// It moved time as a syscall does, so a switch due then (its slice up,
+/// say) is taken as it would be after a syscall: a thread spinning on
+/// rdtsc while it waits for another (a timing loop) lets that one run.
 pub fn after_rdtsc(regs: &mut Regs) {
-    SCHED.syscalls.update(|n| n + 1);
     if switch_due(current()) {
         reschedule(regs);
         signal::deliver(regs);
@@ -132,7 +131,7 @@ pub fn after_rdtsc(regs: &mut Regs) {
 fn switch_due(t: &Thread) -> bool {
     let alarm = time::next_alarm().is_some_and(|w| w <= time::monotonic());
     let signal = t.pending() & !t.signals.mask != 0;
-    alarm || signal || SCHED.syscalls.get() >= SLICE
+    alarm || signal || time::monotonic() - SCHED.slice_start.get() >= SLICE
 }
 
 /// If the current thread can't go on (or yielded), switch to the next one
@@ -149,7 +148,7 @@ pub fn reschedule(regs: &mut Regs) {
     fire_alarms();
     let wakes_before = wait::wakes();
     let yielded = SCHED.yielded.take();
-    let slice_up = SCHED.syscalls.get() >= SLICE;
+    let slice_up = time::monotonic() - SCHED.slice_start.get() >= SLICE;
     // Busy threads never let the CPU idle, so at a slice's end the awaited
     // channels (a live environment's next command, a socket's bytes) are
     // looked at, whichever threads made the slice's syscalls (a pipeline's
@@ -173,6 +172,8 @@ pub fn reschedule(regs: &mut Regs) {
             break TASKS.get().current.get();
         }
         let yielder_goes_on = idle_until_event(yielded);
+        // No thread ran while the CPU idled, so the slice starts after it.
+        SCHED.slice_start.set(time::monotonic());
         if yielder_goes_on {
             break TASKS.get().current.get();
         }
@@ -268,7 +269,7 @@ fn idle_until_event(yielded: bool) -> bool {
 /// blocked threads await, and wake the threads whose channels are ready
 /// (`net::poll_host`).
 fn poll_blocked(wait: Option<u64>) -> net::Waited {
-    SCHED.syscalls.set(0);
+    SCHED.slice_start.set(time::monotonic());
     net::poll_host(wait, wait::awaited())
 }
 

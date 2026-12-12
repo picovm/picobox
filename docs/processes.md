@@ -149,7 +149,7 @@ registers while it is off the CPU (`arch::Context`, the thread's
 `context`). After each syscall, a thread goes on unless it has a reason
 to switch. The six reasons are this document's grouping; the code keeps
 one flag for the first three, that the thread yielded (`Sched.yielded`),
-beside its `Run`, the slice's count, and the signal and alarm check
+beside its `Run`, the slice's start, and the signal and alarm check
 (`sched::after_syscall`):
 
 | Reason | When | Then |
@@ -158,12 +158,12 @@ beside its `Run`, the slice's count, and the signal and alarm check
 | Idle | a `poll`, `select` or `epoll_wait` (and their `p` forms) with a zero timeout found nothing ready, another thread queued (`sched::yield_if_others`) | as Yield. A pipe write doesn't yield to the reader it wakes, so a poller spinning for another's write ran out its slice each handoff: LMbench's `benchmp` child, polling its pipe for its parent's bytes, reran its setup 263 times a process of `lat_mem_rd 64m` against 5 natively (`handoff.rs`: up to 995 polls a handoff before, one after). A lone poller goes on, as a yield with nothing else to run would wait `YIELD_WAIT` (`handoff.rs` times 100 such polls); a thread queued that can no longer run (it exited) makes the poller wait it once |
 | Handoff | it woke a futex waiter (`FUTEX_WAKE`: `wait::futex_wake`; every other wake leaves the waker running) | as Yield, the woken first: without it, a waker that computes on without syscalls kept them waiting, and node ran twice the instructions, its optimizing compiler's thread never getting to run |
 | Block | it can't go on: waiting, or exited | the next that can, or `idle_until_event` until one can |
-| Slice | 1,000 syscalls (`SLICE`; an emulated rdtsc or rdtscp, which moves time as one does, counts as one: `after_rdtsc`) since the host channels were last looked at | a look, without waiting, at the host channels blocked threads await (`sched::poll_blocked`), then the next thread, as Linux would preempt it |
+| Slice | 10 ms of virtual time (`SLICE`: 1,000 syscalls, or emulated rdtscs and rdtscps, at 10 µs each: `after_rdtsc`) since the host channels were last looked at | a look, without waiting, at the host channels blocked threads await (`sched::poll_blocked`), then the next thread, as Linux would preempt it |
 | Signal | a signal it doesn't block, or an alarm, is due | it goes on, and `signal::deliver` acts |
 
 Giving way (the first three) takes the yield path even if the thread
 also can't go on (an exit wakes its `clear_child_tid` waiter); and the
-slice's look is taken whenever the count is up, a thread that yielded
+slice's look is taken whenever the slice is up, a thread that yielded
 at its slice's end looking too. The next thread is chosen round robin:
 the threads that
 can run, but the running one, wait in a run queue (`Sched.candidates`), joining its end as they come to (made, woken by a change,
@@ -185,11 +185,15 @@ tox's output readers loop on `select` of a pipe at its end, which returns
 at once, and its main thread waited forever to see the command exit
 (SWE-bench's sphinx tasks run their tests through tox). The look is
 what lets a live environment's next command (and a branch's or a
-snapshot's request) in beside a busy job, so the slice is one count of
-syscalls since the last look, whichever threads made them: threads
+snapshot's request) in beside a busy job, so the slice is the virtual
+time since the last look, whichever threads spent it: threads
 that hand the CPU to each other (`yes | cat`) still end one, though
 they never let the CPU idle; and a thread switched to has what is
-left of the slice, not a slice of its own.
+left of the slice, not a slice of its own. A slice starts afresh after
+every idle, so time that jumps while no thread runs (to a deadline, or
+a lone yielder's wait with nothing awaited) is not spent from one. Every charge is the same 10 µs, so the slice is a count of
+syscalls and rdtscs (and syscalls a signal ends) read off the clock;
+its length is the one that count had.
 
 A thread that computes without syscalls keeps the CPU, the others
 waiting until it makes one (a Python thread spinning while its GIL's

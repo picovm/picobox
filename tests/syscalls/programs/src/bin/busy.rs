@@ -1,7 +1,7 @@
 //! Two busy threads, neither of which blocks: each makes syscalls
 //! (getppid) and counts them until both have made `ROUNDS`. Both must
 //! progress: a thread that never blocks gives the CPU up after a slice's
-//! worth of syscalls (`sched::SLICE`), so the other gets its turns. A run
+//! worth of syscalls (`sched::SLICE`, 10 µs of virtual time each), so the other gets its turns. A run
 //! that never gives one a turn makes the other stop at `MOST`.
 
 #![no_std]
