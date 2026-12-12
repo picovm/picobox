@@ -888,61 +888,6 @@ fn rams_top_and_the_kernels_tables_are_not_huge_pages() {
     }
 }
 
-/// A VM's memory is mappings of its own, so smaps (`resident`) counts its
-/// pages alone: the tail that rounds it up to 2 MiB, writable, merged with
-/// the next VM's RAM, mapped just past it, and an idle shell beside a
-/// busybox VM held 4,112 KiB, its neighbour's kernel too.
-#[test]
-fn a_vms_mappings_are_its_own() {
-    let image = image(&reference("busybox"));
-    let vms: Vec<_> = (0..2).map(|_| boot(image, &["true"], &[], "/")).collect();
-    vms.iter().for_each(mappings_are_its_own);
-}
-
-/// Nor does a VM's lowest mapping (RAM's, or the image's, mapped after
-/// it) merge with the next VM's memory, which Linux places just below it:
-/// a VM was seen with its low 12 MiB merged with the next VM's 2 GiB of
-/// RAM and its image. Here a page mapped as that is.
-/// A test running at once in this process may hold the page below; that VM
-/// is then dropped and another made, at a new address.
-#[test]
-fn the_next_vms_memory_is_not_its_own() {
-    let prot = libc::PROT_READ | libc::PROT_WRITE;
-    let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
-    let fixed = flags | libc::MAP_FIXED_NOREPLACE;
-    const TRIES: usize = 8;
-    for _ in 0..TRIES {
-        let vm = boot(image(&reference("busybox")), &["true"], &[], "/");
-        let lowest = picobox_tests::places(&vm).iter().map(|p| p.start).min().unwrap();
-        let below = lowest - 4096;
-        let at = unsafe { libc::mmap(below as _, 4096, prot, fixed, -1, 0) };
-        if at == libc::MAP_FAILED {
-            let error = std::io::Error::last_os_error();
-            assert_eq!(error.raw_os_error(), Some(libc::EEXIST), "{error}");
-            continue;
-        }
-        assert_eq!(at as usize, below);
-        mappings_are_its_own(&vm);
-        unsafe { libc::munmap(at, 4096) };
-        return;
-    }
-    panic!("the page below each of {TRIES} VMs' memory was another mapping's");
-}
-
-/// Every mapping smaps gives for `vm` lies in one of its own.
-fn mappings_are_its_own(vm: &Vm) {
-    let places = picobox_tests::places(vm);
-    for line in smaps(vm).lines() {
-        let Some((from, to)) = line.split_whitespace().next().unwrap().split_once('-') else {
-            continue;
-        };
-        let range =
-            usize::from_str_radix(from, 16).unwrap()..usize::from_str_radix(to, 16).unwrap();
-        let within = |p: &std::ops::Range<usize>| p.start <= range.start && range.end <= p.end;
-        assert!(places.iter().any(within), "{line} in {places:x?}");
-    }
-}
-
 /// The kernel is mapped into its slot copy-on-write from its file, not
 /// copied at each start: after a run, the mapping holds the pages the
 /// guest wrote (.data, .bss) as copies, and its code as the file's.

@@ -1,7 +1,11 @@
 //! What the host holds of a VM's memory (smaps), and what it gets back:
 //! these measure the host, whose memory pressure and 2 MiB pages a loaded
 //! machine changes, so test.sh runs them alone, a case at a time, after
-//! the other tests.
+//! the other tests. A case at a time also keeps one VM in the process
+//! while smaps is read: smaps counts a mapping whole, and in a process
+//! with several VMs, RAM's top and the head of the VM placed just above
+//! may merge into one (docs/memory.md). `--test-threads=1` (test.sh)
+//! keeps it true; a case that makes a second VM reads smaps before.
 
 use picobox_abi::{Channel, Hypercall, Response};
 use picobox_host::journal::{self, Header};

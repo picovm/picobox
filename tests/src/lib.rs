@@ -476,7 +476,7 @@ pub fn place(vm: &Vm) -> std::ops::Range<usize> {
 
 /// Where each of `vm`'s mappings is in this process: the writable part,
 /// the image.
-pub fn places(vm: &Vm) -> [std::ops::Range<usize>; 2] {
+fn places(vm: &Vm) -> [std::ops::Range<usize>; 2] {
     let image = vm.image_place();
     [place(vm), image.start as usize..image.end as usize]
 }

@@ -34,12 +34,11 @@ the VMM (KVM maps a host page whole only where guest and host addresses
 agree within it), so guest memory is mapped whole 2 MiB pages long,
 which Linux places on a 2 MiB boundary. The 4 KiB parts
 are marked `MADV_NOHUGEPAGE`, not only left out of `MADV_HUGEPAGE`,
-so a host whose THP mode is "always" keeps them off 2 MiB pages too. Past
-RAM is one more 2 MiB page, `PROT_NONE`, its guard (`Memory::new`): Linux
-places mappings top down, so the next VM's RAM comes just below, and
-without the guard RAM's top and the head of the VM above, of like flags,
-merged into one mapping; a VMM access past a VM's memory faults there,
-never reaching a neighbour's.
+so a host whose THP mode is "always" keeps them off 2 MiB pages too. In a
+process with several VMs (tests, benchmarks), RAM's top and the head of the VM
+placed just above, of like flags, may merge into one mapping, which
+smaps counts whole: what measures a VM's memory by smaps
+(tests/features/resident.rs) runs with one VM in the process.
 
 The first GiB is the kernel's, laid out by the table in picobox-abi's
 [memory.rs](../picobox-abi/src/memory.rs) ((start, end) pairs whose

@@ -383,9 +383,6 @@ fn restore(vm: &VmFd, state: &Cpu) -> Result<VcpuFd, Box<dyn Error>> {
 pub struct Mmap {
     ptr: *mut u8,
     len: usize,
-    /// The bytes past `len` the mapping holds too, `PROT_NONE`: its guard
-    /// (`Memory::new`'s, past RAM).
-    guard: usize,
 }
 
 /// Guest memory and RAM's size: the writable mapping's first part is the
@@ -443,19 +440,7 @@ impl Memory {
         let huge = HUGE_PAGE_SIZE as usize;
         let ram_end = (RAM_START + ram) as usize;
         let prot = libc::PROT_READ | libc::PROT_WRITE;
-        // Past RAM, one more 2 MiB page, `PROT_NONE`, its guard: Linux places
-        // mappings top down, so the next VM's RAM comes just below this
-        // one's, and the guard keeps them apart (RAM's two ends, of like
-        // flags, would merge into one mapping, which smaps counts as one
-        // VM's), and a VMM access past a VM's memory faults, never reaching
-        // a neighbour's.
-        let mut m = reserve(ram_end + huge, prot)?;
-        m.len -= huge;
-        m.guard = huge;
-        // SAFETY: the mapping's own last 2 MiB, which nothing has touched.
-        if unsafe { libc::mprotect(m.ptr.wrapping_add(m.len).cast(), huge, libc::PROT_NONE) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
+        let m = reserve(ram_end, prot)?;
         let low = HEAP_HUGE_PAGES as usize;
         let high = ram_end - huge;
         // SAFETY: a hint on the mapping's own range; nothing in it changes.
@@ -614,7 +599,7 @@ impl Mmap {
         if ptr == libc::MAP_FAILED {
             return Err(io::Error::last_os_error());
         }
-        Ok(Mmap { ptr: ptr as *mut u8, len, guard: 0 })
+        Ok(Mmap { ptr: ptr as *mut u8, len })
     }
 }
 
@@ -630,7 +615,7 @@ impl std::ops::Deref for Mmap {
 impl Drop for Mmap {
     fn drop(&mut self) {
         // SAFETY: the mapping is self's, and no borrow of it outlives self.
-        unsafe { libc::munmap(self.ptr.cast(), self.len + self.guard) };
+        unsafe { libc::munmap(self.ptr.cast(), self.len) };
     }
 }
 
