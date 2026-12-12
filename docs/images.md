@@ -208,7 +208,10 @@ left beside their place (`.tmp<pid>-<n>`, of a process gone; a live
 writer's stays), and `meta/`, whole, the trees from before a later change. A
 blob whose lock is held, a layer being converted (`layer` holds its
 blob's lock), stays, though no name reaches it (a conversion of an
-image forgotten meanwhile). `--blobs` sweeps too the blobs of named
+image forgotten meanwhile); the sweep takes the lock of each file it
+removes and holds it until the file is gone, and a conversion that
+waited on it finds the blob gone and fails ("pull the image again"),
+never converting from a blob that goes under it. `--blobs` sweeps too the blobs of named
 layers already converted: a changeset holds all a tree needs, so
 only a `CHANGESET` bump needs them again, and pulls them; a config's
 blob and an unconverted layer's stay. It holds the names' lock, so

@@ -618,8 +618,12 @@ fn layer(data: &Path, descriptor: &Value) -> Result<Layer, Box<dyn Error>> {
         let gone = || format!("layer {hex} gone: pull the image again (or load its build)");
         let lock = if_there(File::open(blob(data, hex)))?.ok_or_else(gone)?;
         lock.lock()?;
-        // Converted by another while this one waited.
+        // Converted by another while this one waited; or not, and its blob
+        // swept by a gc meanwhile (`sweep` holds the lock until it is gone).
         if !path.exists() {
+            if !blob(data, hex).exists() {
+                return Err(gone().into());
+            }
             eprintln!("nook: converting a layer to our format (once per layer)");
             let media_type = descriptor["mediaType"].as_str().unwrap_or("");
             convert(&path, |f| import::layer(&blob(data, hex), media_type, f))?;
@@ -691,10 +695,10 @@ pub fn gc(
             keep.extend([changeset(&blocks), blocks]);
         }
     }
-    let mut gone = Vec::new();
+    let (mut gone, mut locks) = (Vec::new(), Vec::new());
     for dir in ["oci", "layers", "tree", "meta"] {
         if let Some(entries) = if_there(fs::read_dir(data.join(dir)))? {
-            sweep(entries, &dirs, &keep, &mut gone)?;
+            sweep(entries, &dirs, &keep, &mut gone, &mut locks)?;
         }
     }
     if dry_run {
@@ -716,18 +720,26 @@ pub fn gc(
 
 /// Into `gone`, with its size on disk, each of `entries` that isn't one of
 /// `dirs` (which it sweeps in turn), in `keep`, a live writer's file, or a
-/// file whose lock another holds.
+/// file whose lock another holds (a layer's blob, while it is converted:
+/// `layer`); into `locks`, each one's lock, held until it is removed.
 fn sweep(
     entries: fs::ReadDir,
     dirs: &[PathBuf],
     keep: &HashSet<PathBuf>,
     gone: &mut Vec<(PathBuf, u64)>,
+    locks: &mut Vec<File>,
 ) -> io::Result<()> {
     for entry in entries {
         let path = entry?.path();
         if dirs.contains(&path) {
-            sweep(fs::read_dir(&path)?, dirs, keep, gone)?;
-        } else if !keep.contains(&path) && !writing(&path) && !held(&path) {
+            sweep(fs::read_dir(&path)?, dirs, keep, gone, locks)?;
+        } else if !keep.contains(&path) && !writing(&path) {
+            let lock = File::open(&path)?;
+            match lock.try_lock() {
+                Ok(()) => locks.push(lock),
+                Err(fs::TryLockError::WouldBlock) => continue,
+                Err(fs::TryLockError::Error(e)) => return Err(e),
+            }
             gone.push((path.clone(), disk_size(&path)?));
         }
     }
@@ -741,13 +753,6 @@ fn writing(path: &Path) -> bool {
     let Some((_, tmp)) = name.rsplit_once(".tmp") else { return false };
     let pid = tmp.split_once('-').and_then(|(pid, _)| pid.parse::<u32>().ok());
     pid.is_some_and(|pid| Path::new(&format!("/proc/{pid}")).exists())
-}
-
-/// Whether another holds `path`'s lock: a layer's blob, while it is
-/// converted (`layer`).
-fn held(path: &Path) -> bool {
-    let file = File::open(path);
-    file.is_ok_and(|f| matches!(f.try_lock(), Err(fs::TryLockError::WouldBlock)))
 }
 
 /// The bytes `path` takes on disk, a directory's all its files'.
