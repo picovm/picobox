@@ -770,16 +770,19 @@ fn end_process(status: u32) -> Result<u64> {
     Ok(0)
 }
 
-/// A fault in the program: its handler runs, if it has one and doesn't
-/// block the signal.
-pub fn fault(sig: u32, code: u32, addr: u64, frame: &mut TrapFrame) -> bool {
+/// A fault in the program: its handler runs if it has one and doesn't
+/// block the signal; otherwise the process ends, killed by it (Linux
+/// forces the default action so).
+pub fn fault(sig: u32, code: u32, addr: u64, frame: &mut TrapFrame) {
     let t = cur();
-    if t.actions.borrow()[sig as usize - 1].0[0] <= 1 || t.sigmask & bit(sig) != 0 {
-        return false;
+    let mut actions = t.actions.borrow_mut();
+    let action = &mut actions[sig as usize - 1];
+    if action.0[0] <= 1 || t.sigmask & bit(sig) != 0 {
+        *action = Action::default();
     }
+    drop(actions);
     t.fault = (code, addr);
     run(frame, sig);
-    true
 }
 
 /// Whether a signal's default action ends the process (the rest's ignore

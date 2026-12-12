@@ -3,7 +3,7 @@
 
 use super::{rdmsr, wrmsr};
 use core::arch::{asm, global_asm};
-use linux_raw_sys::general::{SEGV_ACCERR, SEGV_MAPERR, SI_KERNEL, SIGSEGV};
+use linux_raw_sys::general::{FPE_INTDIV, SEGV_ACCERR, SEGV_MAPERR, SI_KERNEL, SIGFPE, SIGSEGV};
 
 global_asm!(
     r#"
@@ -289,7 +289,7 @@ struct ExceptionFrame {
 
 impl ExceptionFrame {
     /// As a TrapFrame, changed by `f`, and back.
-    fn as_trap(&mut self, f: impl FnOnce(&mut TrapFrame) -> bool) -> bool {
+    fn as_trap(&mut self, f: impl FnOnce(&mut TrapFrame)) {
         let mut t = TrapFrame::default();
         let (mine, theirs) = (
             (&raw mut *self).cast::<[u64; 15]>(),
@@ -297,10 +297,9 @@ impl ExceptionFrame {
         );
         unsafe { *theirs = *mine };
         (t.rip, t.rflags, t.rsp) = (self.rip, self.rflags, self.rsp);
-        let handled = f(&mut t);
+        f(&mut t);
         unsafe { *mine = *theirs };
         (self.rip, self.rflags, self.rsp) = (t.rip, t.rflags, t.rsp);
-        handled
     }
 }
 
@@ -331,22 +330,20 @@ extern "C" fn handle_exception(frame: &mut ExceptionFrame) {
             return;
         }
     }
-    // Other faults in the program are SIGSEGV, if it handles that (the
-    // JVM reads address 0 for its null checks).
-    if frame.cs & 3 == 3 && matches!(frame.vector, 13 | 14) {
-        let (addr, code) = match frame.vector {
-            14 => (
-                cr2,
-                if frame.error & 1 == 0 {
-                    SEGV_MAPERR
-                } else {
-                    SEGV_ACCERR
-                },
-            ),
-            _ => (0, SI_KERNEL),
+    // Other faults in the program are signals: its handler runs (the JVM
+    // reads address 0 for its null checks), or the process ends. An
+    // undefined instruction still panics: RDRAND, which Intel's KVM traps,
+    // must not pass unnoticed.
+    if frame.cs & 3 == 3 {
+        let fault = match frame.vector {
+            0 => Some((SIGFPE, FPE_INTDIV, frame.rip)),
+            13 => Some((SIGSEGV, SI_KERNEL, 0)),
+            14 if frame.error & 1 == 0 => Some((SIGSEGV, SEGV_MAPERR, cr2)),
+            14 => Some((SIGSEGV, SEGV_ACCERR, cr2)),
+            _ => None,
         };
-        if frame.as_trap(|t| crate::proc::fault(SIGSEGV, code, addr, t)) {
-            return;
+        if let Some((sig, code, addr)) = fault {
+            return frame.as_trap(|t| crate::proc::fault(sig, code, addr, t));
         }
     }
     let mode = if frame.cs & 3 == 3 { "user" } else { "kernel" };

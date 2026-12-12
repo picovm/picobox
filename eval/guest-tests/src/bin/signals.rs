@@ -380,5 +380,32 @@ fn main() -> u64 {
         "killed, through its second thread: status {:#x}",
         threads(false)
     );
+
+    // A fault with no handler ends only its process, killed by the signal.
+    let crash = |code: fn()| {
+        let pid = syscall6(__NR_clone, SIGCHLD as u64, 0, 0, 0, 0, 0);
+        if pid == 0 {
+            let act = [0u64, 0, 0, 0]; // the default, as a new program has
+            syscall6(
+                __NR_rt_sigaction,
+                SIGSEGV as u64,
+                act.as_ptr() as u64,
+                0,
+                8,
+                0,
+                0,
+            );
+            code();
+            guest::exit(0);
+        }
+        status(pid as u64) & 0x7f // not the core dump bit, which the host's ulimit sets
+    };
+    let null = || unsafe {
+        core::ptr::read_volatile(core::ptr::null::<u64>());
+    };
+    let divide = || unsafe {
+        core::arch::asm!("xor ecx, ecx", "div ecx", out("eax") _, out("ecx") _, out("edx") _)
+    };
+    println!("crashed: signals {} {}", crash(null), crash(divide));
     0
 }

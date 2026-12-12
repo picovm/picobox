@@ -72,12 +72,15 @@ waits in a futex or sleeps stops waiting, runs the handler, and makes the
 syscall again (tokio's runtime waits so while its self-pipe's reader waits
 for the handler). One woken from a wait ends that syscall before the
 handler runs, so that the handler's first syscall (Go's `rt_sigreturn`)
-doesn't end with its result. A fault in a program is SIGSEGV if the program handles it and doesn't
-block it (`proc::fault`): a page fault nothing maps, with its address and
-`SEGV_MAPERR` or `SEGV_ACCERR`, or a general protection fault, with
-`SI_KERNEL`. The JVM reads address 0 for its null checks and moves the
-handler's saved rip on. Otherwise (no handler, blocked, a fault in the
-handler itself) it still panics the kernel. A syscall returns by `iretq`
+doesn't end with its result. A fault in a program is a signal (`proc::fault`): a page fault nothing
+maps is SIGSEGV with its address and `SEGV_MAPERR` or `SEGV_ACCERR`, a
+general protection fault (`int3` too, as Chrome crashes) SIGSEGV with
+`SI_KERNEL`, a division by zero SIGFPE. Its handler runs if the program
+has one and doesn't block the signal (the JVM reads address 0 for its
+null checks and moves the handler's saved rip on); otherwise the process
+ends, killed by it, as Linux forces the default. An undefined instruction
+still panics the kernel: RDRAND, which Intel's KVM traps, must not pass
+unnoticed. A syscall returns by `iretq`
 when rcx and r11 must keep their own values (`sysretq` loads rip and
 rflags from them), as Linux decides: back from a handler, into one, or a
 new program. A rip the program sets that isn't canonical becomes 0, where
