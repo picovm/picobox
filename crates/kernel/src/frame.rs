@@ -10,7 +10,7 @@
 //! RAM .. END        the image: its files' pages, never written
 //! ```
 //!
-//! The heap is mapped at HEAP_VIRT a page at a time, from any free frame.
+//! The heap's pages are any free frames, its large blocks mapped at HEAP_VIRT.
 //! Frames are counted (fork shares them), freed ones are reused first, and
 //! they go back to the host while the program waits for input
 //! (`give_back`). docs/memory.md says why each is so.
@@ -18,15 +18,16 @@
 use crate::{Global, paging, phys};
 use alloc::vec::Vec;
 use core::alloc::{GlobalAlloc, Layout};
-use core::ptr::{self, NonNull};
+use core::ptr;
 use core::slice;
-use kernook_abi::{FRAME_LIST_BYTES, FRAME_LISTS, INODE_SLOT_BYTES};
-use linked_list_allocator::Heap;
+use kernook_abi::{FRAME_LIST_BYTES, FRAME_LISTS, INODE_SLOT_BYTES, MEMORY_MAX};
 
 pub const PAGE: u64 = kernook_abi::PAGE_SIZE;
 /// Where the kernel heap is mapped: a top-level page table entry of its
 /// own in the kernel's half, which every address space shares.
 const HEAP_VIRT: u64 = 0xffff_c000_0000_0000;
+/// That entry's end (it maps 512 GiB).
+const HEAP_END: u64 = HEAP_VIRT + (1 << 39);
 
 /// The lowest frame handed out from the top so far.
 static UNUSED_END: Global<u64> = Global::new(0);
@@ -76,49 +77,56 @@ fn extra_refs(frame: u64) -> &'static mut u32 {
     &mut EXTRA_REFS.get()[((*END.get() - frame) / PAGE - 1) as usize]
 }
 
-/// Small allocations come from a free list for their size class
-/// (`CLASSES`), else cut from a page of its own; the rest, first fit from
-/// the bottom (docs/memory.md says why).
+/// Each allocation comes from a free list for its size class (`CLASSES`),
+/// else is a new block: one of up to a page is cut from a page of its
+/// class's own, a frame reached through the direct map; a larger one is
+/// whole pages mapped at the heap's top, kept mapped when it is freed
+/// (unmapped, a directory's listing copying its names cost rm conda 0.8%:
+/// docs/memory.md says why).
 struct KernelHeap {
-    heap: Global<Heap>,
     /// Each class's free blocks, each holding the next's address.
     free: Global<[*mut u8; CLASSES]>,
     /// Each class's page being cut, as needed (threading a fresh page's
     /// blocks into the free list at once cost startup 3.3%): its next
     /// block and its end.
     fresh: Global<[(*mut u8, *mut u8); CLASSES]>,
+    /// Where the next large block goes: past it, nothing is mapped.
+    top: Global<u64>,
 }
 
-/// Size classes: powers of two from SMALLEST to SMALLEST << (CLASSES - 1).
-/// A block cut from a page is aligned to its size.
-const CLASSES: usize = 9;
+/// Size classes: powers of two from SMALLEST, up to all the memory the
+/// kernel maps. The first SMALL, up to a page, are cut from a page; every
+/// block is aligned to its size.
 const SMALLEST: usize = 16;
+const CLASSES: usize = (MEMORY_MAX.trailing_zeros() - SMALLEST.trailing_zeros() + 1) as usize;
+const SMALL: usize = (PAGE.trailing_zeros() - SMALLEST.trailing_zeros() + 1) as usize;
 
-/// `layout`'s size class, unless it is larger than the largest.
-fn class(layout: Layout) -> Option<usize> {
+fn class(layout: Layout) -> usize {
     let size = layout.size().max(layout.align()).max(SMALLEST).next_power_of_two();
-    let class = (size.trailing_zeros() - SMALLEST.trailing_zeros()) as usize;
-    (class < CLASSES).then_some(class)
+    (size.trailing_zeros() - SMALLEST.trailing_zeros()) as usize
 }
 
 #[global_allocator]
 static HEAP: KernelHeap = KernelHeap {
-    heap: Global::new(Heap::empty()),
     free: Global::new([ptr::null_mut(); CLASSES]),
     fresh: Global::new([(ptr::null_mut(), ptr::null_mut()); CLASSES]),
+    top: Global::new(HEAP_VIRT),
 };
 
 impl KernelHeap {
-    fn first_fit(&self, layout: Layout) -> *mut u8 {
-        let heap = self.heap.get();
-        loop {
-            if let Ok(p) = heap.allocate_first_fit(layout) {
-                return p.as_ptr();
-            }
-            let by = (layout.size() + layout.align()).next_multiple_of(PAGE as usize);
-            map_heap(heap.top() as u64, by as u64);
-            unsafe { heap.extend(by) };
+    /// A new large block of `size` bytes, mapped at the top: apart from
+    /// `alloc`, which is inlined at every allocation (inlined too, it made
+    /// rm conda +0.4%).
+    #[inline(never)]
+    fn large(&self, size: u64) -> *mut u8 {
+        let top = self.top.get();
+        let block = top.next_multiple_of(size);
+        *top = block + size;
+        if *top > HEAP_END {
+            out_of_memory();
         }
+        map_heap(block, size);
+        block as *mut u8
     }
 }
 
@@ -131,46 +139,49 @@ unsafe impl GlobalAlloc for KernelHeap {
         if cfg!(debug_assertions) {
             *HEAP_ALLOCS.get() += 1;
         }
-        let Some(class) = class(layout) else { return self.first_fit(layout) };
+        let class = class(layout);
         let free = &mut self.free.get()[class];
         if !free.is_null() {
             let block = *free;
             *free = unsafe { block.cast::<*mut u8>().read() };
             return block;
         }
+        let size = (SMALLEST << class) as u64;
+        if class >= SMALL {
+            return self.large(size);
+        }
         let (next, end) = &mut self.fresh.get()[class];
         if *next == *end {
-            *next = self.first_fit(Layout::from_size_align(PAGE as usize, PAGE as usize).unwrap());
+            *next = phys(heap_frame());
             *end = unsafe { next.add(PAGE as usize) };
         }
         let block = *next;
-        *next = unsafe { next.add(SMALLEST << class) };
+        *next = unsafe { next.add(size as usize) };
         block
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        let Some(class) = class(layout) else {
-            return unsafe { self.heap.get().deallocate(NonNull::new_unchecked(ptr), layout) };
-        };
-        let free = &mut self.free.get()[class];
+        let free = &mut self.free.get()[class(layout)];
         unsafe { ptr.cast::<*mut u8>().write(*free) };
         *free = ptr;
     }
 }
 
-/// Map [addr, addr + len) of the heap, each page to a freed frame, else the
-/// next from the bottom.
+/// A frame for the heap: a freed one, else the next from the bottom.
+fn heap_frame() -> u64 {
+    FREE.get().pop(false).unwrap_or_else(|| {
+        let bottom = UNUSED_START.get();
+        if *bottom == *UNUSED_END.get() {
+            out_of_memory();
+        }
+        *bottom += PAGE;
+        *bottom - PAGE
+    })
+}
+
+/// Map [addr, addr + len) of the heap, each page to a heap frame.
 fn map_heap(addr: u64, len: u64) {
-    paging::map_kernel(addr, len / PAGE, &mut || {
-        FREE.get().pop(true).unwrap_or_else(|| {
-            let bottom = UNUSED_START.get();
-            if *bottom == *UNUSED_END.get() {
-                out_of_memory();
-            }
-            *bottom += PAGE;
-            *bottom - PAGE
-        })
-    });
+    paging::map_kernel(addr, len / PAGE, &mut heap_frame);
 }
 
 /// RAM of `ram` bytes, then the image, `image_len` bytes, whose metadata has
@@ -191,8 +202,9 @@ pub fn init(ram: u64, image_len: u64, inodes: usize) -> &'static mut [crate::fs:
     FREE.get().free = unsafe { Vec::from_raw_parts(phys(list).cast(), 0, frames) };
     let table = list + (frames * size_of::<u64>()) as u64;
     *UNUSED_START.get() = (table + inodes as u64 * INODE_SLOT_BYTES).next_multiple_of(PAGE);
-    map_heap(HEAP_VIRT, PAGE);
-    unsafe { HEAP.heap.get().init(HEAP_VIRT as *mut u8, PAGE as usize) };
+    // The large blocks' tables made before any address space copies the
+    // top level: mapped later, they would be the boot tables' alone.
+    paging::leaf_table(kernook_abi::BOOT_PAGE_TABLES, HEAP_VIRT);
     unsafe { slice::from_raw_parts_mut(phys(table).cast(), inodes) }
 }
 

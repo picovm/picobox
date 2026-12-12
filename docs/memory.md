@@ -27,19 +27,23 @@ First come each frame's count and the list of free frames, each with
 room for all of RAM, and the table of the image's inodes (`fs::INODES`),
 then the kernel heap's frames, growing up; page frames for programs and page tables are
 handed out from the top of RAM down (RAM's size comes in the boot block:
-2 GiB, or `nook run -m`). The kernel heap (`linked_list_allocator`, which
-carves allocations from the bottom; a buddy allocator writes into every
-half it splits) holds the file tree (but not files' data, which is in frames). Allocations of up to 4 KiB come
-from a free list for their size class (powers of two from 16 bytes),
-else are cut, one at a time, from a page the heap gave the class, never
-given back to it (threading a whole page into the list at once cost
-startup 3.3% of its guest instructions): first fit scans the heap's free list, so its cost grew with how
-fragmented earlier allocations had left it, and every workload's
-instruction count moved with the order of a few of them. It is mapped at its own place in the kernel's half, a page at a
-time, so a page of it can be any frame: freed ones first, as programs'
-are, else the next from the bottom. Mapped straight from physical memory,
-it could grow only into frames never handed out, and after a program of
-110 MiB ended in 128 MiB the kernel ran out with most of RAM free.
+2 GiB, or `nook run -m`). The kernel heap holds the file tree (but not
+files' data, which is in frames). Every allocation comes from a free list
+for its size class (powers of two from 16 bytes), so its cost doesn't
+move with the order of earlier ones, as first fit's did
+(`linked_list_allocator`, gone). With none free, one of up to 4 KiB is
+cut from a page of its class's own, a frame reached through the direct
+map, one block at a time (threading a whole page into the list at once
+cost startup 3.3% of its guest instructions). A larger one is whole
+pages mapped at the heap's own place in the kernel's half, as many as
+its class, and they stay mapped when it is freed, so a block reused needs
+no mapping (unmapping them at each free cost rm conda 0.8%: a
+directory's listing copies its names past 4 KiB). Either way a page of
+it can be any frame: freed ones first, as programs' are, else the next
+from the bottom (grown straight from physical memory, the heap could take
+only frames never handed out, and after a program of 110 MiB ended in 128
+MiB the kernel ran out with most of RAM free). It keeps what it was
+given: a class's pages, and a large block's, never go back (a known gap).
 
 Hot paths don't allocate: a syscall a program makes over and over (a
 read or write of a file, a pipe, or `/dev/null`, `newfstatat` and
