@@ -360,7 +360,7 @@ fn resume(
                         Err(e) => return Err(format!("replaying to event {n}: {e}").into()),
                     }
                 }
-                let cpu = vm.save()?;
+                let cpu = vm.save_cpu()?;
                 (vm.freeze(cpu), replay.end())
             }
         };

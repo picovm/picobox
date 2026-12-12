@@ -359,7 +359,7 @@ page the first time the guest touches it.
 A branch gives back first: fork shares the free frames, and a lazily
 freed page another process maps stays (MADV_FREE skips it), so each
 copy's first write to one would copy it, 4 KiB at a time, splitting the
-host's 2 MiB page. So `Vm::save`, which every fork for a branch or a
+host's 2 MiB page. So `Vm::save_cpu`, which every fork for a branch or a
 snapshot follows (a checkpoint is a snapshot's; a restore's or a
 replay's snapshot is saved too), drops every page counted free
 (`MADV_DONTNEED`) first, with the VM stopped; the next touch is a

@@ -1,4 +1,4 @@
-//! Forking a VM (`Vm::save`, then `Frozen::resume` in the child): a
+//! Forking a VM (`Vm::save_cpu`, then `Frozen::resume` in the child): a
 //! copy in a new process, its guest memory the host's copy-on-write copy.
 //! Its own binary, and its tests one at a time (`FORKING`), so that no
 //! other test's threads are running when the process forks.
@@ -32,7 +32,7 @@ fn fork_copy(
     input: &str,
 ) -> (Vm, libc::pid_t, UnixStream) {
     let (from_copy, mut to_original) = UnixStream::pair().unwrap();
-    let state = vm.save().unwrap();
+    let state = vm.save_cpu().unwrap();
     let pid = unsafe { libc::fork() };
     if pid == 0 {
         let mut vm = vm.freeze(state).resume().unwrap();

@@ -518,7 +518,7 @@ command, the journal holding that response as any.
 Asked for while a busy job runs, the request wakes init's read at
 the next look, as a command does (above), and the read runs once the
 threads ahead of it have had their turns: up to a slice of 1,000
-syscalls each (1.7 ms of busybox `echo`s). `serve` reads the vCPU's state (`Vm::save`) and forks the host process:
+syscalls each (1.7 ms of busybox `echo`s). `serve` reads the vCPU's state (`Vm::save_cpu`) and forks the host process:
 the copy's guest RAM is the host's copy-on-write copy, so branching copies
 nothing, and a page is copied when either side writes it. KVM keeps a VM
 to the process that made it, so the copy makes its own KVM VM over that
@@ -580,7 +580,7 @@ to: what assistants (taking back a step), RL, and tree search want. A
 snapshot is the hub of a state's forms (`design.md`): a
 checkpoint is written from one and restored to one, and a recording
 replayed to one. The environment stops as for a
-branch, `Vm::save` reads its vCPU there, and `serve` forks the process; the
+branch, `Vm::save_cpu` reads its vCPU there, and `serve` forks the process; the
 child, the snapshot, instead of resuming, keeps guest RAM and the image (shared copy-on-write
 with the environment, which goes on) and the vCPU's state, and lets the
 KVM VM go (`Vm::freeze`), so it holds no VM and runs nothing. It

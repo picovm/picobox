@@ -345,7 +345,7 @@ index:
 
 | Pair | Keep | Use | Host (`picobox-host/src/env/`) | VMM |
 |---|---|---|---|---|
-| snapshot & branch | `pbox snapshot`: a live environment → a snapshot | `pbox branch`: a snapshot (or a live environment, a checkpoint, a journal `--at`) → a live environment | `Env::snapshot` → `Snapshot`; `Snapshot::branch`, `Env::branch` → `Env` | `Vm::save`, `Vm::freeze` → `Frozen`; a branch forks, then `Frozen::resume` |
+| snapshot & branch | `pbox snapshot`: a live environment → a snapshot | `pbox branch`: a snapshot (or a live environment, a checkpoint, a journal `--at`) → a live environment | `Env::snapshot` → `Snapshot`; `Snapshot::branch`, `Env::branch` → `Env` | `Vm::save_cpu`, `Vm::freeze` → `Frozen`; a branch forks, then `Frozen::resume` |
 | checkpoint & restore | `pbox checkpoint`: a snapshot (or a live environment) → bytes | `pbox restore`: bytes → a snapshot | `Snapshot::checkpoint`, `Env::checkpoint`; `start::restore` → `Snapshot` | the same `Frozen`, written and read |
 | record & replay | every run (`--journal` keeps it) | `pbox replay <journal> --at <index>`: a journal's first events → a snapshot | `record::Record`; `replay::Replay`, `start::replay` → `Snapshot` | none |
 

@@ -122,7 +122,7 @@ pub enum Then {
 }
 
 /// How a run stopped: the guest ended, or the host stopped it after a
-/// response (`run` goes on from there, and `save` reads it for a branch or
+/// response (`run` goes on from there, and `save_cpu` reads it for a branch or
 /// snapshot).
 #[derive(Debug, PartialEq, Eq)]
 pub enum Ran {
@@ -291,16 +291,17 @@ pub struct Frozen {
 }
 
 impl Vm {
-    /// The state of this stopped VM's vCPU, read here, where its KVM VM
-    /// was made. A port write's instruction completes only at the next
-    /// KVM_RUN (KVM leaves rip on the `out` until the VMM has responded),
-    /// so run it once with `immediate_exit`, which finishes it and returns
-    /// before running anything more; else a copy would execute the `out`
-    /// again. A save is for a fork (a branch, a snapshot), so the guest's
-    /// free memory is dropped first (`Memory::give_back`, MADV_DONTNEED):
-    /// shared after it, a copy's write would copy it, and MADV_FREE later
-    /// skips a page another process maps.
-    pub fn save(&mut self) -> Result<Cpu, Box<dyn Error>> {
+    /// The state of this stopped VM's vCPU, read out of KVM here, where its
+    /// KVM VM was made (`restore_cpu` sets it into a new vCPU). As a fork
+    /// (a branch, a snapshot) follows, two jobs come first. The guest's free
+    /// memory is dropped, by MADV_DONTNEED (`Memory::give_back`): shared
+    /// after the fork, a copy's write would copy it, and MADV_FREE later
+    /// skips a page another process maps. And the port write is finished: its
+    /// instruction completes only at the next KVM_RUN (KVM leaves rip on the
+    /// `out` until the VMM has responded), so the vCPU runs once with
+    /// `immediate_exit`, which finishes it and returns before running
+    /// anything more; else a copy would execute the `out` again.
+    pub fn save_cpu(&mut self) -> Result<Cpu, Box<dyn Error>> {
         self.memory.give_back(libc::MADV_DONTNEED);
         let vcpu = &mut self.vcpu;
         vcpu.set_kvm_immediate_exit(1);
@@ -319,7 +320,7 @@ impl Vm {
         })
     }
 
-    /// This VM in `state` (`save`'s), its KVM VM let go: in a forked
+    /// This VM in `state` (`save_cpu`'s), its KVM VM let go: in a forked
     /// process, whose guest memory is the host's copy-on-write copy of
     /// ours, a VM to `resume` there (KVM keeps a VM to the process that
     /// made it) or keep as a snapshot. The VM holds no host sockets: the
@@ -333,7 +334,7 @@ impl Frozen {
     /// A VM again, in a KVM VM of its own.
     pub fn resume(self) -> Result<Vm, Box<dyn Error>> {
         let vm = kvm_vm(&self.memory)?;
-        let vcpu = restore(&vm, &self.cpu)?;
+        let vcpu = restore_cpu(&vm, &self.cpu)?;
         Ok(Vm { vcpu, memory: self.memory })
     }
 }
@@ -362,7 +363,7 @@ const MSRS: usize = size_of::<kvm_msr_entry>() * KERNEL_MSRS.len();
 const _: () = assert!(size_of::<Cpu>() == REGISTERS + size_of::<kvm_xcrs>() + MSRS);
 
 /// A new vCPU in `vm`, in `state`.
-fn restore(vm: &VmFd, state: &Cpu) -> Result<VcpuFd, Box<dyn Error>> {
+fn restore_cpu(vm: &VmFd, state: &Cpu) -> Result<VcpuFd, Box<dyn Error>> {
     let vcpu = new_vcpu(vm)?;
     vcpu.set_sregs(&state.sregs)?;
     vcpu.set_xcrs(&state.xcrs)?;

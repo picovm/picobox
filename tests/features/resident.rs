@@ -358,7 +358,7 @@ fn files_removed_keep_none_of_their_memory() {
 }
 
 /// The VM's shell, in a branch's copy as `env::serve` forks it (saved, which drops its free
-/// memory first: `Vm::save`), runs `command`, journaled as a
+/// memory first: `Vm::save_cpu`), runs `command`, journaled as a
 /// live environment's: the original, and what `held` says of the copy
 /// after, or None if it failed. No panic in the copy (not back into the
 /// harness): a copy that fails says none. It forks with no other test
@@ -366,7 +366,7 @@ fn files_removed_keep_none_of_their_memory() {
 fn in_a_copy(mut vm: Vm, command: &str, held: fn(&Vm, &str) -> usize) -> (Vm, Option<usize>) {
     let mut fds = [0; 2];
     assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
-    let cpu = vm.save().unwrap();
+    let cpu = vm.save_cpu().unwrap();
     if unsafe { libc::fork() } == 0 {
         let live = Captured::lines(&[command]);
         let header = Header { image: String::new(), run: test_run(&["sh"], &[], "/") };

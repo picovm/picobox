@@ -456,7 +456,7 @@ pub fn serve(mut vm: Vm, mut host: Served) -> Result<(), Box<dyn Error>> {
         let (answer, client, copies) = paused_by.expect("paused by a client");
         // A request that fails fails alone: its client, dropped
         // unanswered, hears so, and the environment goes on.
-        let Ok(state) = vm.save() else { continue };
+        let Ok(state) = vm.save_cpu() else { continue };
         // One pause for all the copies: each sets itself up in its own
         // process while the next is forked.
         if forked(copies) {
