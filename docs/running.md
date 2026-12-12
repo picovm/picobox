@@ -247,9 +247,9 @@ run -d` does. Only these explicit commands make one. A stream, written
 in one pass and read in one, so anything that holds a stream holds it (a
 file, a pipe, `aws s3 cp - s3://...` in theory). The format is
 `checkpoint.rs`'s module comment: the run's journal header (`Header`:
-the image's digest, the command, and the rest), RAM's size as the VMM
-rounded it, the vCPU's state (`kernook_vmm::State`, KVM's structs as they
-are), the RECV the VM is paused at, then extents of guest memory
+the image's digest, the command, and the rest, RAM's size among them),
+the vCPU's state (`kernook_vmm::State`, KVM's structs as they
+are), then extents of guest memory
 (address, page count, bytes). The image isn't in it: the target maps its
 own copy by digest, which must be in its store (`nook pull
 <name>@sha256:<digest>`: the checkpoint has no repository name to pull

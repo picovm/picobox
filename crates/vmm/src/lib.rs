@@ -230,8 +230,9 @@ pub struct Guest {
     /// RAM's size: where the image starts.
     pub ram: u64,
     pub net: Net,
-    /// Paused at this RECV of stdin.
-    pub paused: Option<Vec<u8>>,
+    /// Paused at a RECV of stdin (a head alone), still in the buffer:
+    /// nothing writes there before the resume answers it.
+    pub paused: bool,
 }
 
 impl Vm {
@@ -269,7 +270,7 @@ impl Vm {
 
         let vm = kvm_vm(&memory, ram)?;
         let vcpu = arch::create_vcpu(&vm, memory.as_mut_slice())?;
-        let guest = Guest { memory, ram, net: Net::default(), paused: None };
+        let guest = Guest { memory, ram, net: Net::default(), paused: false };
         Ok(Vm { vcpu, _vm: vm, guest, samples: None })
     }
 
@@ -292,8 +293,8 @@ impl Vm {
     /// made it) or keep as a snapshot. Its host sockets close here: their
     /// connections stay the original's.
     pub fn snapshot(self, state: State) -> Snapshot {
-        let paused = self.guest.paused.expect("the VM isn't paused");
-        Snapshot { memory: self.guest.memory, ram: self.guest.ram, state, paused }
+        assert!(self.guest.paused, "the VM isn't paused");
+        Snapshot { memory: self.guest.memory, ram: self.guest.ram, state }
     }
 
     /// Profile the guest: from now on, a SIGPROF sent to this thread (by
@@ -329,9 +330,7 @@ impl Vm {
     /// Run until the program exits, the kernel panics, or `host` pauses
     /// the VM, asking `host` for what the guest needs.
     pub fn run(&mut self, host: &mut dyn Host) -> Result<Exit, Box<dyn Error>> {
-        if let Some(request) = self.guest.paused.take()
-            && !self.guest.call(host, request)?
-        {
+        if std::mem::take(&mut self.guest.paused) && !self.guest.call(host, REQUEST_HEAD)? {
             return Ok(Exit::Paused);
         }
         loop {
@@ -377,8 +376,7 @@ impl Guest {
             _ => {
                 // Before any `Host` sees it, so none can skip the check.
                 net::well_made(&buf[..len])?;
-                let request = buf[..len].to_vec();
-                return Ok((!self.call(host, request)?).then_some(Exit::Paused));
+                return Ok((!self.call(host, len)?).then_some(Exit::Paused));
             }
         }
         // Output, and frames given back: all taken, nothing from outside.
@@ -388,14 +386,15 @@ impl Guest {
         Ok(None)
     }
 
-    /// Answer the guest's call, `request`, by `host`; false if `host`
-    /// paused the VM instead (at a RECV of stdin).
-    pub fn call(&mut self, host: &mut dyn Host, request: Vec<u8>) -> Result<bool, Box<dyn Error>> {
+    /// Answer the guest's call, the buffer's first `len` bytes, by `host`;
+    /// false if `host` paused the VM instead (at a RECV of stdin).
+    pub fn call(&mut self, host: &mut dyn Host, len: usize) -> Result<bool, Box<dyn Error>> {
         let buf = &mut self.memory.as_mut_slice()[HYPERCALL_BUF as usize..][..HYPERCALL_BUF_SIZE];
+        let request = buf[..len].to_vec();
         match host.call(&mut self.net, &request, buf) {
             Ok(_) => Ok(true),
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {
-                self.paused = Some(request);
+                self.paused = true;
                 Ok(false)
             }
             Err(e) => Err(e.into()),
@@ -447,7 +446,7 @@ fn sigprof() -> libc::sigset_t {
 }
 
 /// A paused VM without a KVM VM: its memory (RAM, then the image), the
-/// vCPU's state, and the RECV of stdin it is paused at; not its host sockets: in
+/// vCPU's state (paused at a RECV of stdin); not its host sockets: in
 /// the VM `resume` makes, a call on a channel dialed before is ECONNRESET. A
 /// process holding one forks to `resume` it, so that it stays for the
 /// next; the host writes one out and reads it back as a checkpoint.
@@ -455,7 +454,6 @@ pub struct Snapshot {
     pub memory: Mmap,
     pub ram: u64,
     pub state: State,
-    pub paused: Vec<u8>,
 }
 
 impl Snapshot {
@@ -463,8 +461,8 @@ impl Snapshot {
     pub fn resume(self) -> Result<Vm, Box<dyn Error>> {
         let vm = kvm_vm(&self.memory, self.ram)?;
         let vcpu = arch::restore(&vm, &self.state)?;
-        let Snapshot { memory, ram, paused, .. } = self;
-        let guest = Guest { memory, ram, net: Net::default(), paused: Some(paused) };
+        let Snapshot { memory, ram, .. } = self;
+        let guest = Guest { memory, ram, net: Net::default(), paused: true };
         Ok(Vm { vcpu, _vm: vm, guest, samples: None })
     }
 }

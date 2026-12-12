@@ -303,7 +303,7 @@ impl Served {
     /// An environment from the checkpoint `input`, `name` in `dir`.
     fn restore(dir: &Path, name: &str, input: &mut dyn Read) -> Served {
         let header = checkpoint::header(input).unwrap();
-        let snapshot = checkpoint::read(input, image(&header.image)).unwrap();
+        let snapshot = checkpoint::read(input, &header, image(&header.image)).unwrap();
         Served::serve(dir, name, header, Some(snapshot))
     }
 

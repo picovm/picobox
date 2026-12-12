@@ -59,7 +59,7 @@ pub fn steps(mut bytes: &[u8]) {
     let (rw, private) =
         (libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS);
     let memory = Mmap::new(RAM + PAGE_SIZE as usize, rw, private, -1).unwrap();
-    let mut guest = Guest { memory, ram: RAM as u64, net: Net::default(), paused: None };
+    let mut guest = Guest { memory, ram: RAM as u64, net: Net::default(), paused: false };
     let guard = unsafe { guest.memory.as_mut_slice().as_mut_ptr().add(RAM) };
     assert_eq!(unsafe { libc::mprotect(guard.cast(), PAGE_SIZE as usize, libc::PROT_NONE) }, 0);
     let mut host = Stdin(0);
@@ -91,8 +91,8 @@ pub fn steps(mut bytes: &[u8]) {
         match guest.hypercall(&mut host, &port) {
             Ok(None) => {}
             Ok(Some(Exit::Paused)) => {
-                while let Some(request) = guest.paused.take() {
-                    if guest.call(&mut host, request).is_err() {
+                while std::mem::take(&mut guest.paused) {
+                    if guest.call(&mut host, REQUEST_HEAD).is_err() {
                         return;
                     }
                 }

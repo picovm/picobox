@@ -2,15 +2,15 @@
 //! written in one pass and read in one, so that a file, a pipe, or
 //! anything that holds a stream can take a VM to another machine. In
 //! order: the run's journal header (a u32 length, then `journal`'s `H`
-//! record, `Header`: the image's digest, the command, and the rest),
-//! RAM's size as the VMM rounded it (u64), the vCPU's state and the RECV
-//! the VM is paused at (each a u32 length and its bytes), then extents of
-//! guest memory, each its guest physical address and page count (u64s)
-//! and those pages' bytes, ended by `END`, an extent of no pages at an
-//! address no extent has, so that a client sees a stream cut short. The
-//! extents are RAM's present pages but those all zeros (a restored VM's
-//! RAM starts zeroed). The image isn't in it (the guest never writes it,
-//! `files.md`'s I1): the target maps its own copy, by digest.
+//! record, `Header`: the image's digest, the command, and the rest, RAM's
+//! size among them), the vCPU's state (a u32 length and its bytes), then
+//! extents of guest memory, each its guest physical address and page
+//! count (u64s) and those pages' bytes, ended by `END`, an extent of no
+//! pages at an address no extent has, so that a client sees a stream cut
+//! short. The extents are RAM's present pages but those all zeros (a
+//! restored VM's RAM starts zeroed). The image isn't in it (the guest
+//! never writes it, `files.md`'s I1): the target maps its own copy, by
+//! digest.
 //! No journal either, and a restored environment isn't recorded (the
 //! user's call, 2026-11-12). Nothing checks a checkpoint came from this
 //! build: one from another may misbehave (by design).
@@ -36,9 +36,7 @@ pub fn write(out: &mut dyn Write, header: &Header, snapshot: &Snapshot) -> io::R
     let extents = extents(ram)?;
     let mut out = io::BufWriter::new(out);
     field(&mut out, &journal::header_record(header))?;
-    out.write_all(&snapshot.ram.to_le_bytes())?;
     field(&mut out, bytes(&snapshot.state))?;
-    field(&mut out, &snapshot.paused)?;
     for extent in extents {
         out.write_all(&(extent.start as u64).to_le_bytes())?;
         out.write_all(&((extent.len() / PAGE) as u64).to_le_bytes())?;
@@ -60,12 +58,12 @@ pub fn header(input: &mut dyn Read) -> Result<Header, Box<dyn Error>> {
 }
 
 /// The rest of a checkpoint (after its `header`): the snapshot, in fresh
-/// memory over `image`, read in eagerly (pages mapped from the stream
-/// would split RAM's 2 MiB pages on the guest's next writes).
-pub fn read(input: &mut dyn Read, image: &[Mmap]) -> io::Result<Snapshot> {
-    let ram = u64_of(input)?;
+/// memory over `image`, of the size `header` gives, read in eagerly
+/// (pages mapped from the stream would split RAM's 2 MiB pages on the
+/// guest's next writes).
+pub fn read(input: &mut dyn Read, header: &Header, image: &[Mmap]) -> io::Result<Snapshot> {
+    let ram = header.run.memory.next_multiple_of(PAGE_SIZE); // as `Vm::new` rounds it
     let state = from_bytes(&read_field(input)?);
-    let paused = read_field(input)?;
     let mut memory = Mmap::memory(ram as usize, image)?;
     loop {
         let at = u64_of(input)? as usize;
@@ -75,7 +73,7 @@ pub fn read(input: &mut dyn Read, image: &[Mmap]) -> io::Result<Snapshot> {
         }
         input.read_exact(&mut memory.as_mut_slice()[at..][..pages * PAGE])?;
     }
-    Ok(Snapshot { memory, ram, state, paused })
+    Ok(Snapshot { memory, ram, state })
 }
 
 /// The vCPU's state as bytes: plain ones, its fields KVM's structs with
