@@ -65,18 +65,21 @@ the kernel's log, sent only if the boot block's `log` (a level: `Off`, `On`, or 
 --log` shows it on stderr, so a program's output is its own, as under
 docker). The guest numbers the connections it dials, the lowest number
 from 4 (`FIRST_DIALED`) it isn't using, so a DIAL's answer carries no
-number, and a replay, which dials nothing, numbers them the same. The
-bytes of each call are in `crates/abi`'s module doc, their one home:
+number, and a replay, which dials nothing, numbers them the same.
 
-| Call | Request | Answer |
-|---|---|---|
-| `DIAL` | channel; `DIAL_STREAM` or `DIAL_DATAGRAM`; the program's sockaddr | 0 (a TCP connect goes on in the background), or -errno (no channel then); a UDP socket uses only the sockaddr's family: its sends name their destination. With `DIAL_AGAIN` on a stream dialed, how its connect goes, as Linux's repeated connect answers: `-EALREADY` (going on), 0 or `-EISCONN` (done), or its error |
-| `SEND` | channel; `arg`, a datagram's destination sockaddr's length; that sockaddr, then the bytes | how many the host's socket took now (`-EAGAIN`: none); stdout, stderr, and the log take all. |
-| `RECV` | channel; `arg`, the most to take; `MSG_PEEK` or not | how many came, a datagram's after its sender's sockaddr (0: the end; `-EAGAIN`: none yet); a connection's never waits. Stdin's is the guest asking for its next input: the host reads it then (at most `arg`), the whole VM waiting as long as that takes, with the host's time; a live environment pauses there for a branch or a snapshot; never `-EAGAIN` |
-| `WAIT` | a timeout (ns, or `FOREVER`), then dialed channels, each once, and the events awaited (`POLL*`, and `EDGE`) | the ns that passed, and each channel's events, once one has one or the timeout passes (one with an error or hung up: all it awaits, for its reader or writer to find); `EDGE`, if awaited, once something came on it (bytes, a datagram, room to send, an error) since a WAIT last answered `EDGE` for it, ready already or not: EPOLLET's edges, from an epoll per host socket, and at once for a channel the host doesn't know (`network.md`) |
-| `HANGUP` | channel; Linux's `SHUT_RD`, `SHUT_WR`, `SHUT_RDWR`, or `HANGUP_CLOSE` | 0 or -errno; after `HANGUP_CLOSE` the channel is gone (the host socket closes as Linux's does: what it holds still goes out) |
-| `RELEASE` | free frames' addresses | how many bytes (ignored): the host may take them back (`memory.md`) |
-| `EXIT` | the exit code (or `EXIT_PANIC`), in `flags` | none: the VM is done (`EXIT_PANIC`: the kernel panicked, after logging why; `nook` then exits 255) |
+What each call's request and answer hold is stated once, in `crates/abi`'s
+module doc, beside the heads and constants both sides compile against:
+a table here was a second copy, which drifted. Why these calls: the
+network is at the socket level (`design.md`), so DIAL, SEND, RECV, WAIT,
+and HANGUP are a host socket's connect, send, receive, poll, and
+shutdown or close, the kernel's sockets each one call from the host's;
+output is a SEND on a channel from boot, so a program's stdout and a
+connection's bytes cross the same way; RELEASE gives memory back, the
+one thing the host takes that isn't bytes; and EXIT ends the VM
+(`EXIT_PANIC` makes `nook` exit 255). A connection's RECV never waits,
+so the VM waits in two places only, WAIT for time and a RECV of stdin
+for input. WAIT's `EDGE` is
+EPOLLET's edges, from an epoll per host socket (`network.md`).
 
 A call on a channel the host doesn't know (a branch's copy's, or one a
 replay dialed, once the run goes on live) is `-ECONNRESET` (a `HANGUP_CLOSE`,
