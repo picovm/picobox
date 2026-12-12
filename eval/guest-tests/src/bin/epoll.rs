@@ -205,5 +205,18 @@ fn main() -> u64 {
     );
     guest::close(stop_w);
     sys(__NR_wait4, u64::MAX, 0, 0, 0);
+
+    // A closed file leaves epoll: its fd, reused, can be added again (mio
+    // and asyncio reuse fds).
+    let ep = syscall3(__NR_epoll_create1, 0, 0, 0) as u64;
+    let mut fds = [0u32; 2];
+    syscall3(__NR_pipe2, fds.as_mut_ptr() as u64, 0, 0);
+    add(ep, fds[0] as u64, EPOLLIN, 0);
+    guest::close(fds[0] as u64);
+    guest::close(fds[1] as u64);
+    let mut again = [0u32; 2];
+    syscall3(__NR_pipe2, again.as_mut_ptr() as u64, 0, 0);
+    let r = add(ep, again[0] as u64, EPOLLIN, 0);
+    println!("reused fd {}: added {r}", again[0] == fds[0]);
     0
 }

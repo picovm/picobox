@@ -136,6 +136,9 @@ fn interests(epfd: u64) -> Result<Rc<RefCell<BTreeMap<i32, Interest>>>> {
 pub fn epoll_ctl(epfd: u64, op: u64, fd: u64, event: u64) -> Result<u64> {
     let map = interests(epfd)?;
     let mut map = map.borrow_mut();
+    // A file closed for good left the set, as on Linux: its fd may be
+    // another file's now.
+    map.retain(|_, i| i.file.strong_count() > 0);
     let file: FileRef = fd::file(fd)?;
     let fd = fd as i32;
     // struct epoll_event, packed on x86-64: events (u32), data (u64).

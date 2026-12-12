@@ -89,4 +89,6 @@ that may unblock a thread happened since (`proc::event`). On Linux each
 new event is an edge, even on a file already ready (mio's waker writes an
 eventfd it never reads, and tokio programs slept through it to their
 timeouts); this reports more edges than Linux, never fewer.
-`EPOLLONESHOT` entries report once.
+`EPOLLONESHOT` entries report once. An entry holds its file weakly: once
+the file is closed for good it is gone, so its fd, reused, can be added
+again.
