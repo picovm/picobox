@@ -204,6 +204,16 @@ read the clock appears to take no time.
 
 ### Journals hold inputs
 
+In state machine replication's terms, the guest is a deterministic state
+machine, the image and the boot block its initial state, and the journal
+its input log; replay is a replica rebuilt from the log, a checkpoint a
+snapshot with the log's suffix after it, and a branch a replica that
+forks. One difference: the machine pulls its inputs. Each arrives as the
+response to the guest's own call, at a quiescent point, so the log needs
+no timestamps or instruction counts (rr's and QEMU's replay inject
+events into a running machine and must). The code says request and
+response; an input is what a response brings from outside.
+
 A journal is the abi's messages to the guest, in order: the header (the
 image digest, then the boot block, abi's bytes: command, environment,
 directory, start time, seed), then each
