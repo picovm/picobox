@@ -491,7 +491,7 @@ fn stat_of(inode: &InodeRef) -> stat {
     if let Kind::Proc(file) = n.kind {
         (st.st_size, st.st_blocks) = (0, 0);
         if let ProcFile::Task = file {
-            st.st_nlink = 2 + crate::proc::threads() as u64;
+            st.st_nlink = 2 + crate::proc::thread_count() as u64;
         }
     }
     st

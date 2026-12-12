@@ -289,7 +289,7 @@ pub fn write_with_len(bytes: &[u8], buf: u64, len: u64) -> Result<()> {
 
 /// Where `addr` is for every process, if it is in a shared mapping and
 /// mapped: its frame's physical address (a shared futex's key).
-pub fn futex_key(addr: u64) -> Option<u64> {
+pub fn shared_phys(addr: u64) -> Option<u64> {
     let mm = mm();
     vma_at(&mm.vmas, addr).filter(|v| v.shared())?;
     paging::translate(mm.pml4, addr & !(PAGE - 1)).map(|frame| frame + addr % PAGE)

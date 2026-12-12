@@ -8,7 +8,7 @@
 
 use crate::arch::{FpuState, Regs};
 use crate::fs::Inode;
-use crate::sched::{On, Run, alarms_changed, futex_at, futex_wake, unpark, wake_all};
+use crate::sched::{ParkedOn, Run, alarms_changed, futex_key, futex_wake, unpark, wake_all};
 use crate::signal::{self, AltStack, SigActions};
 use crate::{BLOCK, Global, Result, fd, mm, paging, vmm};
 use alloc::rc::Rc;
@@ -151,7 +151,7 @@ pub fn init(files: fd::Files) {
 
 /// A new try of the current thread's syscall, which finds anew what isn't
 /// ready.
-pub fn new_try() {
+pub fn reset_waits() {
     let t = current();
     t.awaits.clear();
     t.wake_mask = 0;
@@ -196,7 +196,7 @@ pub fn files() -> &'static mut fd::Files {
 }
 
 /// How many threads the current process has.
-pub fn threads() -> usize {
+pub fn thread_count() -> usize {
     threads_of(process().pid).count()
 }
 
@@ -286,7 +286,7 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
     t.set_child_tid = if has(CLONE_CHILD_SETTID) { ctid } else { 0 };
     t.sigmask = me.sigmask;
     if has(CLONE_VFORK) {
-        me.run = Run::Parked { on: On::Vfork { child: tid }, deadline: None };
+        me.run = Run::Parked { on: ParkedOn::Vfork { child: tid }, deadline: None };
     }
     tasks.threads.push(t);
     // After the table's last borrow: a fault writing the program enters it.
@@ -338,7 +338,7 @@ pub fn begin_new_exec() {
     t.clear_child_tid = 0;
     t.fpu = FpuState::default();
     t.fpu.restore();
-    unpark(On::Vfork { child: p.pid }, 1, Ok(p.pid as u64));
+    unpark(ParkedOn::Vfork { child: p.pid }, 1, Ok(p.pid as u64));
 }
 
 /// exit: the thread ends, and its process with its last thread.
@@ -347,10 +347,10 @@ pub fn exit(code: u64) -> Result<u64> {
     if me.clear_child_tid != 0 {
         // At a bad address, the tid stays, as on Linux.
         let _ = mm::write_struct(me.clear_child_tid, &0u32);
-        futex_wake(futex_at(me.clear_child_tid, 0), 1);
+        futex_wake(futex_key(me.clear_child_tid, 0), 1);
     }
     me.run = Run::Exited;
-    if threads() > 0 {
+    if thread_count() > 0 {
         wake_all();
         return Ok(0);
     }
@@ -379,7 +379,7 @@ pub(crate) fn end_process(status: u32) -> Result<u64> {
     // Off its page tables first: the last to let go of its space frees them.
     paging::activate(kernook_abi::PAGE_TABLES);
     p.state = State::Zombie(status);
-    unpark(On::Vfork { child: p.pid }, 1, Ok(p.pid as u64));
+    unpark(ParkedOn::Vfork { child: p.pid }, 1, Ok(p.pid as u64));
     processes().filter(|c| c.ppid == p.pid).for_each(|c| c.ppid = 1);
     signal::sigchld(p.ppid, p.pid, status);
     wake_all();

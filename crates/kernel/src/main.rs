@@ -146,7 +146,7 @@ extern "C" fn kmain() -> ! {
 
 /// Called by arch.rs's `syscall_entry` for every syscall.
 extern "C" fn handle_syscall(regs: &mut Regs) {
-    proc::new_try();
+    proc::reset_waits();
     let ret = syscall(regs);
     if *vmm::LOG_LEVEL.get() == kernook_abi::Log::Trace {
         trace(regs, ret);

@@ -122,7 +122,7 @@ as Linux's.
 `CLONE_CHILD_SETTID`'s tid is written when the child first runs, so it
 lands in the child's memory. A futex is its address in its process,
 unless it is in a shared mapping and not `FUTEX_PRIVATE_FLAG`: then its
-physical address (`mm::futex_key`), so a wake in one process reaches a
+physical address (`mm::shared_phys`), so a wake in one process reaches a
 waiter in another, as Linux keys it by its page (glibc's process-shared
 semaphores, which Python's multiprocessing locks are, in `/dev/shm`). A
 thread's exit zeroes and wakes its `CLONE_CHILD_CLEARTID` word
