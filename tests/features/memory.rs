@@ -794,9 +794,10 @@ fn a_vms_mappings_are_its_own() {
     vms.iter().for_each(mappings_are_its_own);
 }
 
-/// Nor does RAM's head merge with the next VM's memory, which Linux
-/// places just below it: a VM was seen with its low 12 MiB merged with the
-/// next VM's 2 GiB of RAM and its image. Here a page mapped as that is.
+/// Nor does a VM's lowest mapping (RAM's, or the image's, mapped after
+/// it) merge with the next VM's memory, which Linux places just below it:
+/// a VM was seen with its low 12 MiB merged with the next VM's 2 GiB of
+/// RAM and its image. Here a page mapped as that is.
 /// A test running at once in this process may hold the page below; that VM
 /// is then dropped and another made, at a new address.
 #[test]
@@ -807,7 +808,8 @@ fn the_next_vms_memory_is_not_its_own() {
     const TRIES: usize = 8;
     for _ in 0..TRIES {
         let vm = boot(image(&reference("busybox")), &["true"], &[], "/");
-        let below = place(&vm).start - 4096;
+        let lowest = picobox_tests::places(&vm).iter().map(|p| p.start).min().unwrap();
+        let below = lowest - 4096;
         let at = unsafe { libc::mmap(below as _, 4096, prot, fixed, -1, 0) };
         if at == libc::MAP_FAILED {
             let error = std::io::Error::last_os_error();
