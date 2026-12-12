@@ -94,9 +94,7 @@ or `-` for stdin (Checkpoint, below), or `<journal> --at <k>`
 (`journals.md`); it prints the new environment's id. An argument that is
 `-` or a file that exists is a checkpoint, any other an id (random hex,
 or `nook run -d --name`'s), so a file wins over an environment of the
-same name. There is no restore in place: to take a step back, branch the
-snapshot taken before it and stop the old environment (its id goes with
-it).
+same name. There is no restore in place (Snapshot's branch, below).
 
 `nook branch <id>` copies a live environment between commands: the copy is a
 new environment, with a new id and socket, in the state the original was
