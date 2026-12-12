@@ -47,8 +47,8 @@ which stay as the metadata has them (none for a directory the program
 made), and the image's directory of it (`parent`: a directory's is read,
 for its `..` and the inode made for a directory nobody holds yet,
 `Found::into_dir` and `Found::parent`; a file's is written by the
-importer and never read, since a file's path comes from its inode's
-`parent`, the directory it was found in), so stat reads one `Dinode` whatever
+importer and never read, since a file's path is where it was opened:
+`fs::At`, below), so stat reads one `Dinode` whatever
 made it. The `Dinode` is 32 bytes, 128 a page: its mode, uid, and gid
 are one `u32`, a place in a table of each distinct (mode, uid, gid), as
 an image has few (13 to 27 the benchmark images': metadata -10 to
@@ -71,8 +71,7 @@ whiteouts; a hard link is a second name for the same inode, which counts
 its names (a file whose names are all gone, though open, isn't linked
 again: ENOENT, as Linux's `linkat` without O_TMPFILE), and the tree,
 being guest memory, will branch with the VM.
-Every call that takes a path walks it with `fs::walk` (exec walks the
-program's again for /proc/self/exe), from the cwd or
+Every call that takes a path walks it with `fs::walk`, from the cwd or
 a dirfd's, or the root's for an absolute path (its dirfd ignored, open or
 not, as Linux's), following the symlinks on
 the way (40 in all, as Linux; the only place one is followed), and one
@@ -158,8 +157,9 @@ and in a debug build an inode freed unkept that differs from the image's
 a path that forgot is caught. The last 16 image directories made are held
 a while (`fs::RECENT`): fts (rm -rf, find) opens each directory it reads
 twice, closing the first fd before the second, and each was made twice
-(rm conda about +4%). An inode holds its parent (`Inode::parent`, strong),
-so a directory freed is never a parent gone. A lookup tries the added names, then
+(rm conda about +4%). A directory's inode holds its parent
+(`Inode::parent`, strong), so a directory freed is never a parent gone; a
+file's has none (its names may be many). A lookup tries the added names, then
 binary-searches the metadata's children (the last position found first:
 a held directory's `hint`, and one none holds the slot of its dinode's
 place modulo 256 in `fs::HINTS`, its dinode and the position; with no
@@ -382,13 +382,16 @@ image: but for `cpuinfo` and `version`, files of our layer, each name in
 match on the name (`pseudo::lookup_proc` for /proc's processes,
 `pseudo::pid_file` for /proc/<pid>'s), /proc/self's as /proc/<pid>'s
 for the running process, and /proc/self's listing looks up the kernel's
-list of its names (`pseudo::SELF_NAMES`). `/proc/self/exe` is a symlink to the running program's file, by the path
-exec found it at, made absolute; through a symlink at its end, the
-file's own path, its directory's from the tree (`fs::path_of`), as
-Linux gives any ($ORIGIN in a venv's python's RPATH is the real
-python's directory; a known difference from Linux). The path is resolved before the old program is gone, so an
-exec of `/proc/self/exe` names the old program's file (Chrome execs its
-helpers so, and finds its data files beside that path).
+list of its names (`pseudo::SELF_NAMES`). `/proc/self/exe` is a symlink to the running program's file, by
+where exec found it, as an open file is (below: its directory's path by
+the tree's names and the name the walk ended at, symlinks resolved, as
+Linux's `d_path`; $ORIGIN in a venv's python's RPATH is the real
+python's directory): exec opens the program (`Mm::exe`, Linux's
+`exe_file`), so its path is the open file's, and the process's name
+(`stat`, `status`, `PR_GET_NAME`) that name. It is opened before the
+old program is gone, so an exec of `/proc/self/exe` names the old
+program's file (Chrome execs its helpers so, and finds its data files
+beside that path).
 `/proc/self/fd/N` followed (an open, a stat, an exec, a name past it)
 is fd N's file itself, not its path walked (bash's `<(...)` hands a pipe
 on as `/dev/fd/N`), and `/dev/fd`,
@@ -400,7 +403,7 @@ to read too, as Linux's); a socket's doesn't (`ENXIO`, as Linux's), nor
 an eventfd's or an epoll's (`EACCES`, as Linux's
 anonymous inode).
 Where a walk ends without following it (`lstat`, `readlink`), it is a
-link, as Linux's, to the file's path (by `fs::path_of`) or, for a
+link, as Linux's, to the file's path (`OpenFile::path`, below) or, for a
 nameless one, its kind and inode (`pipe:[ino]`, `socket:[ino]`,
 `anon_inode:[ino]`, an object's number its fstat's; an opened FIFO is a
 pipe): systemd finds an fd's
@@ -440,9 +443,9 @@ first read (`OpenFile::make_maps`), so an open never read makes nothing
 (chromedriver's thread that forks Chrome opens it and closes it
 unread); stat gives it no size before, as Linux's. Read, it is a file made then from the
 address space (`mm::maps`: each mapping, its permissions, offset, and
-file, by `fs::path_of`, which names a file whose name in its directory is gone
-`(deleted)`, and shared anonymous memory's, which has none, `/dev/zero
-(deleted)`, as Linux does; glibc finds the main thread's stack there,
+file, by the open file it maps (`FileMap::file`, Linux's `vm_file`:
+mmap's fd's, exec's program's and interpreter's), and shared anonymous
+memory's, which has none, `/dev/zero (deleted)`, as Linux does; glibc finds the main thread's stack there,
 GraalVM's native images their heap). Those are the only files in
 `/proc`; its listing is `self`, `cpuinfo`, `version`, and each process's
 directory (`pseudo::proc_entries`). `renameat2` takes `RENAME_NOREPLACE` (uv installs so); neither
@@ -552,25 +555,28 @@ Three kinds of state, by where they live:
 | **Runtime** | running processes' state: an in-memory inode's count of holders (which decides its life), opens, mappings, cwd and root, deleted-but-open; open files (position, flags, cursor); fd tables; pipes, sockets, eventfd, epoll, special files' objects; frames and mappings; caches (`/proc`, hints, `INODES`) | no | yes |
 
 An in-memory inode must exist when its file has upper state or is
-held, and may exist as a cache (one of the last 16 directories made). Its parent field is exact for a directory (its one parent: `..`,
-getcwd, rename's loop check); for a file it is the directory it was made
-in, first looked up in (an image file's), or last linked or renamed
-into (`fs::name_it`, which gives every name, and `from_image`),
-and unlink leaves it, used only to print an open or mapped file's path (a known difference from Linux:
-a hard-linked file may print by another of its names, or as deleted
-once that directory's name for it is gone though another names it). A
-path is printed (`fs::path_of`) parent by parent, each inode's name in
-its parent being the metadata's dentry it was first found by
-(`Inode::dentry`, set once, as the inode is made) while that dentry is
-the parent's and not removed, else whichever of the parent's names has
-its inode number, found by walking them (a file named by the program, or
-renamed, or an image directory made as another's ancestor, which has no
-dentry: a known gap): so an image file's own name, /proc/self/maps'
-commonest, costs no walk (Chrome's libraries' 593-name directory had made
-it half the kernel's instructions at Chrome's start: see the measurements). Keeping a name in each open file instead (Linux's
-`f_path`) was considered and not taken: copied at open, it goes stale on
-a rename, so a file moved while open (log rotation) would read as
-deleted.
+held, and may exist as a cache (one of the last 16 directories made). Its parent field is a directory's one parent (`..`,
+getcwd, rename's loop check), and none for a file. A directory's path is
+printed (`fs::path_of`) parent by parent, each one's name in its parent
+being the metadata's dentry it was first found by (`Inode::dentry`, set
+once, as the inode is made) while that dentry is the parent's and not
+removed, else whichever of the parent's names has its inode number,
+found by walking them (a directory named by the program, or renamed, or
+an image directory made as another's ancestor, which has no dentry:
+a known gap). A file's path is where it was opened: an open file of
+a regular file keeps its directory and its name there (`fs::At`, Linux's
+`f_path`), the name an image name's place among the directory's children
+(its bytes read from the metadata only when printed: no allocation) or a
+copy of a name the run made; the path is the directory's and the name,
+made only when read (`OpenFile::path`), " (deleted)" after it once the
+file has no names left (its count 0). So a hard-linked file reads by the
+name it was opened by (conda's packages are hard links into its pkgs/,
+django-16493's image), and a directory above it renamed shows the new
+path; a file renamed while open still reads by its old name, where
+Linux's follows it (2026-11-13: an open file
+isn't moved). A string made at open instead (V2) cost grep +10.95%
+and the directory's parent and
+dentry in `Kind::Dir`, not the inode, rm conda +1.17%.
 
 A directory is its lower range plus a delta in two parts: a flag byte
 per lower name removed, and an ordered map of the names added, asked

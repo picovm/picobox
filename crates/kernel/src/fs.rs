@@ -1252,17 +1252,16 @@ impl At {
         }
     }
 
-    /// The absolute path of the file `ino` found here, " (deleted)" after it
-    /// once the name no longer names it.
-    pub fn path(&self, ino: u64) -> Vec<u8> {
+    /// The absolute path of `file`, found here, " (deleted)" after it once
+    /// its names are all gone. One renamed while open keeps this path
+    /// (an open file isn't moved).
+    pub fn path(&self, file: &InodeRef) -> Vec<u8> {
         let mut path = path_of(&self.dir);
         if path.len() > 1 {
             path.push(b'/');
         }
-        let name = self.name();
-        path.extend_from_slice(&name);
-        let named = lookup_one(&Found::Inode(self.dir.clone()), &name);
-        if !matches!(named, Some((_, Some(f))) if f.ino() == ino) {
+        path.extend_from_slice(&self.name());
+        if file.borrow().dinode.nlink == 0 {
             path.extend_from_slice(b" (deleted)");
         }
         path

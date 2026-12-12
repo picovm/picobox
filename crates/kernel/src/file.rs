@@ -87,7 +87,7 @@ impl OpenFile {
     /// parents, if it has a name; none for an object.
     pub fn path(&self) -> Option<Vec<u8>> {
         match &self.target {
-            Target::File { inode, at: Some(at), .. } => Some(at.path(inode.borrow().ino)),
+            Target::File { inode, at: Some(at), .. } => Some(at.path(inode)),
             Target::Dir { inode, .. } if fs::has_name(inode) => Some(fs::path_of(inode)),
             _ => None,
         }
