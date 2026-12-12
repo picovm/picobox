@@ -115,14 +115,31 @@ handled in the guest cost about 33 ns and a VM exit about 31 µs.
 ./wl.sh run <image> [cmd]  # build wl if needed and run the image in a fresh VM
 ```
 
-For example:
+For example (images are pulled into `data/` on first use; `wl run` takes
+the same arguments as `docker run`):
 
 ```sh
-./wl.sh run busybox:musl ls -l /etc                     # pulls into data/ on first use
-./wl.sh run python:3-slim python3 -c 'print(1)'
-./wl.sh run --profile python:3-slim pip --version          # also log where the kernel's time went
-./wl.sh pull busybox:musl                              # refresh a tag; prints the digest
+./wl.sh run busybox:musl sh -c 'echo hello | tr a-z A-Z'      # HELLO
+./wl.sh run ubuntu:24.04 bash -c 'for i in 1 2 3; do echo $((i * i)); done'
+./wl.sh run python:3-slim python3 -c 'import sqlite3; print(sqlite3.sqlite_version)'
+
+# Time is virtual: an hour's sleep returns at once, and every run starts
+# at the same moment.
+./wl.sh run python:3-slim python3 -c 'import time; time.sleep(3600); print("done")'
+./wl.sh run busybox:musl date                                 # Thu Jan  1 00:00:00 UTC 2026
+
+# So runs are reproducible: this prints the same commit hash every time
+# (under docker it changes, with the clock).
+./wl.sh run --entrypoint sh alpine/git:latest -c 'cd /tmp && git init -q r && cd r &&
+  echo hi > f && git add f && git -c user.name=me -c user.email=me@x commit -qm first &&
+  git log --oneline'
+
+./wl.sh run --profile python:3-slim pip --version             # also log where the kernel's time went
+./wl.sh pull busybox:musl                                     # refresh a tag; prints the digest
 ```
+
+The kernel logs syscalls it doesn't implement to stderr (`unimplemented
+syscall N`); most programs carry on without them.
 
 `data/oci/` is one OCI layout holding every pulled image (compressed, the
 source of truth); `data/images/<digest>` is each flattened for the
