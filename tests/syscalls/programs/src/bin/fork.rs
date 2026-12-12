@@ -1,6 +1,7 @@
 //! fork, pipe, and wait4: the child writes to a pipe and exits with a
 //! code; the parent reads until EOF (the child's end closes when it exits)
-//! and collects the code; a variable both write stays separate, and so
+//! and collects the code; a variable both write stays separate (a
+//! syscall's write into a page they share copies it too), and so
 //! does the umask the child sets. Then many
 //! short-lived children: their memory must be freed, or the VM runs out.
 //! A pipe holds 64 KiB. Then a parent spinning on sched_yield must not keep a sleeping child
@@ -65,6 +66,26 @@ fn main() -> u64 {
     println!("waited for the child: {}, status {:#x}", waited == pid, status);
     let again = guest::syscall6(__NR_wait4, u64::MAX, 0, 0, 0, 0, 0);
     println!("no more children: {}", -again == guest::errno::ECHILD as i64);
+
+    // A syscall writing a page the child shares with its parent (read into
+    // it) copies it first, as the child's own write would: the parent's
+    // copy keeps its bytes. The page is its own, so nothing else the parent
+    // writes copies it before.
+    #[repr(align(4096))]
+    struct Page([u8; 4096]);
+    static mut SHARED: Page = Page([0; 4096]);
+    unsafe { SHARED.0[0] = b'p' };
+    let (r, w) = guest::pipe(0);
+    guest::write(w, b"c");
+    let pid = guest::fork();
+    if pid == 0 {
+        guest::read(r, unsafe { &mut SHARED.0[..1] });
+        guest::exit(0);
+    }
+    guest::wait(pid);
+    println!("the parent's page after the child read into it: {}", unsafe { SHARED.0[0] } as char);
+    guest::close(r);
+    guest::close(w);
 
     let mut reaped = 0;
     for _ in 0..5000 {
