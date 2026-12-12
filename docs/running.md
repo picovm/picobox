@@ -588,6 +588,8 @@ is in 2 MiB host pages, mostly zeros at first); not the image's, which
 the guest never writes (`files.md`'s I1). The stream ends in a mark
 (`checkpoint::END`), which the client checks: one cut short (the writer
 failed, or was killed) fails `pbox checkpoint`, which removes the file.
+`checkpoint::pages` reads one's pages back without a VM, each with its
+guest address (the benchmark harness diffs successive checkpoints by them).
 
 Costs: the measurements ("Checkpoints").
 

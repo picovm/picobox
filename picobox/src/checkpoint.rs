@@ -74,16 +74,33 @@ pub fn read(input: &mut dyn Read, header: &Header, image: &[crate::Layer]) -> io
     input.read_exact(&mut cpu)?;
     let cpu = from_bytes(&cpu);
     let mut memory = Memory::new(ram, &crate::image(image, ram)?)?;
-    loop {
-        let at = u64_of(input)? as usize;
-        let pages = u64_of(input)? as usize;
-        if pages == 0 {
-            break;
-        }
+    while let Some((at, pages)) = extent(input)? {
         let guest = memory.ram_mut();
         input.read_exact(&mut guest[at..][..pages * PAGE])?;
     }
     Ok(Frozen { memory, cpu })
+}
+
+/// The rest of a checkpoint (after its `header`) as pages: each one's
+/// guest address and bytes to `page`, in order, the vCPU's state skipped
+/// (the benchmark harness diffs successive checkpoints' pages).
+pub fn pages(input: &mut dyn Read, mut page: impl FnMut(usize, &[u8])) -> io::Result<()> {
+    input.read_exact(&mut [0; size_of::<Cpu>()])?;
+    let mut bytes = [0; PAGE];
+    while let Some((at, pages)) = extent(input)? {
+        for i in 0..pages {
+            input.read_exact(&mut bytes)?;
+            page(at + i * PAGE, &bytes);
+        }
+    }
+    Ok(())
+}
+
+/// The next extent's guest address and page count, or none at `END`.
+fn extent(input: &mut dyn Read) -> io::Result<Option<(usize, usize)>> {
+    let at = u64_of(input)? as usize;
+    let pages = u64_of(input)? as usize;
+    Ok((pages != 0).then_some((at, pages)))
 }
 
 /// The vCPU's state as bytes: plain ones, its fields KVM's structs with
