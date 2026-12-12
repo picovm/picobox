@@ -657,6 +657,10 @@ extern "C" fn handle_exception(regs: &mut Regs) {
         if let Some((sig, code, addr)) = signal {
             return crate::signal::fault(sig, code, addr, regs);
         }
+        // The VMM's watchdog: the program ran on without a syscall.
+        if regs.vector == PREEMPT_VECTOR as u64 {
+            return crate::sched::preempted(regs);
+        }
     }
     let mode = if regs.in_user_mode() { "user" } else { "kernel" };
     panic!(

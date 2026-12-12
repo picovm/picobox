@@ -4,6 +4,7 @@
 //! (start, end) pairs in order; then
 //!
 //! ```text
+//! PUBLISHED       what the kernel publishes for the host (its clock)
 //! FRAME_LISTS     the kernel's frame lists, its inode table, then its
 //!                 heap and the rest, the kernel's to lay out (docs/memory.md)
 //! Boot::ram       the image: its layers (picobox-image), then its metadata,
@@ -29,7 +30,7 @@ use crate::Shared;
 pub const BOOT_PAGE_TABLES: (u64, u64) = (0x1000, 0x4000);
 pub const KERNEL_STACK: (u64, u64) = (KERNEL_SLOT.0 - KERNEL_STACK_SIZE, KERNEL_SLOT.0);
 pub const KERNEL_SLOT: (u64, u64) = (0x10_0000, 0x18_0000);
-pub const HYPERCALL_AREA: (u64, u64) = (KERNEL_SLOT.1, FRAME_LISTS);
+pub const HYPERCALL_AREA: (u64, u64) = (KERNEL_SLOT.1, PUBLISHED);
 /// All the room below the kernel: the kernel recurses (an inode's parents
 /// let go, a path's walk), and 20,000 nested directories once overflowed
 /// a smaller one (tests/syscalls' deepdirs.rs).
@@ -50,10 +51,20 @@ pub const PAGE_SIZE: u64 = 4096;
 /// image's files starts on one and the host and KVM map its page cache's
 /// 2 MiB pieces whole.
 pub const HUGE_PAGE_SIZE: u64 = 2 << 20;
-/// Where the kernel's frame lists start, after the first 2 MiB: each
+/// What the kernel publishes for the host, after the first 2 MiB, in
+/// whole pages of its own (the host reads them while the guest runs, the
+/// call area only while it is stopped): `CLOCK`, its clock.
+pub const PUBLISHED: u64 = 2 << 20;
+const PUBLISHED_SIZE: u64 = PAGE_SIZE;
+/// The kernel's time since boot, in ns, a u64: its counter itself
+/// (picobox-kernel's time.rs), which every syscall moves, so a host's
+/// watchdog sees a program running on without one (picobox-host's
+/// preempt.rs). Read as the guest's word alone, never trusted.
+pub const CLOCK: u64 = PUBLISHED;
+/// Where the kernel's frame lists start, after what it publishes: each
 /// frame's share count, then the free list's entries, then its table of
 /// the lower inodes' slots, then its heap's frames.
-pub const FRAME_LISTS: u64 = 2 << 20;
+pub const FRAME_LISTS: u64 = PUBLISHED + PUBLISHED_SIZE;
 /// The frame lists' bytes for each frame of RAM and the image: a frame's
 /// share count, and a free frame's address.
 pub const SHARE_COUNT_BYTES: u64 = 4;
@@ -68,7 +79,7 @@ pub const INODE_SLOT_BYTES: u64 = 8;
 /// and the heap's next 2 MiB touch little of theirs.
 pub const fn small_pages_end(ram_and_image: u64, inodes: u64) -> u64 {
     let tables = ram_and_image / PAGE_SIZE * FRAME_LIST_BYTES + inodes * INODE_SLOT_BYTES;
-    FRAME_LISTS + tables.next_multiple_of(HUGE_PAGE_SIZE) + HUGE_PAGE_SIZE
+    (FRAME_LISTS + tables).next_multiple_of(HUGE_PAGE_SIZE) + HUGE_PAGE_SIZE
 }
 
 /// A page-table entry's bits, and the entries in a table.

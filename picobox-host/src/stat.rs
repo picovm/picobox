@@ -59,6 +59,20 @@ impl<H> Counting<H> {
     }
 }
 
+impl<H: crate::preempt::Preempts> crate::preempt::Preempts for Counting<H> {
+    fn next_stop(&mut self) -> crate::preempt::Next {
+        self.host.next_stop()
+    }
+
+    fn preempted(&mut self, stop: &crate::preempt::Stop, clock: u64) -> io::Result<()> {
+        self.host.preempted(stop, clock)
+    }
+
+    fn settle(&mut self, clock: u64) -> io::Result<()> {
+        self.host.settle(clock)
+    }
+}
+
 impl<H: Host> Host for Counting<H> {
     fn output(&mut self, channel: Channel, bytes: &[u8]) -> io::Result<()> {
         self.calls.kinds[SEND as usize] += 1;

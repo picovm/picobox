@@ -38,7 +38,9 @@ kernel's 512 KiB slot (`KERNEL_SLOT`), and the 512 KiB call area
 (`HYPERCALL_AREA`: `Shared`, which holds the boot block at boot). The
 host checks the kernel fits its slot as it builds (an assert on
 `KERNEL`; an unoptimized kernel would outgrow it, so debug builds
-compile it with `opt-level = 1`). The rest, from `FRAME_LISTS`, is one pool.
+compile it with `opt-level = 1`). At 2 MiB, a page of what the kernel
+publishes for the host (`PUBLISHED`: its clock, `CLOCK`, which a
+watchdog reads while the guest runs). The rest, from `FRAME_LISTS`, is one pool.
 First come each frame's count and the free lists, each with room for
 all of RAM, and the table of the image's inodes (`fs::Fs.inodes`), then
 files' pages and the kernel heap's frames (and the kernel's own page

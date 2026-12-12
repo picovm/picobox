@@ -128,6 +128,9 @@ pub struct Options<'a> {
     pub seed: u32,
     /// `--console`: the kernel's console, in `run/<name>.console` (a run's: on stderr).
     pub console: bool,
+    /// `--preempt`: a thread that runs on without a syscall is preempted
+    /// (`preempt.rs`), its branches counted (`Header::counter`).
+    pub preempt: bool,
     /// `--end-with`: the starter's pid, this process's parent. This process
     /// serves the environment itself (no fork), printing its name on stdout
     /// once it is up and never returning, and it, its branches, and its
@@ -173,7 +176,8 @@ pub fn plan(
     {
         return Err(format!("{file} exists: a journal is recorded to a new name").into());
     }
-    Ok(Some((image, Header { image: hex, run })))
+    let counter = opts.preempt.then(crate::preempt::event).transpose()?;
+    Ok(Some((image, Header { image: hex, run, counter })))
 }
 
 /// `pbox run -d`: a new environment of the run `header` (`plan`'s of
@@ -220,7 +224,8 @@ pub fn start(
         let server = Server::new(listener, path.clone(), console, owner, reference.to_owned())?;
         let mut env = Live::new(server);
         env.net.listen_at = listen_at;
-        Ok((crate::boot(image, &header.run, opts.console)?, Record::new(env, out, &header)?))
+        let vm = crate::boot_counted(image, &header, opts.console)?;
+        Ok((vm, Record::new(env, out, &header)?))
     };
     // A journal begun for a start that failed goes with it.
     let ready = || booted().inspect_err(|_| _ = journal.as_deref().map(fs::remove_file));
@@ -346,6 +351,7 @@ fn snapshot_at(
             Some((state, at)) => (state.resume()?, at),
             None => (crate::boot(image, &header.run, false)?, 0),
         };
+        crate::preempt::count(&mut vm, header.counter)?;
         let mut replay = Replay::new(Quiet, journal)?.from(at)?.until(n);
         if n > at {
             match crate::run(&mut vm, &mut replay) {
@@ -354,6 +360,7 @@ fn snapshot_at(
                 Err(e) => return Err(format!("replaying to event {n}: {e}").into()),
             }
         }
+        crate::preempt::saving(&mut vm)?;
         let cpu = vm.save()?;
         let frozen = vm.freeze(cpu);
         // Its branches' recordings go on from what its VM was given.

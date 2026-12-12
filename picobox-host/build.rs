@@ -75,7 +75,6 @@ fn main() {
     // always (profile.rs's `env!` stops the build without one).
     for (env, path) in [
         ("HANDLE_SYSCALL", "picobox_kernel::handle_syscall"),
-        ("MONOTONIC_NS", "picobox_kernel::time::CLOCK"),
         ("TASKS", "picobox_kernel::process::TASKS"),
         ("RESCHEDULE", "picobox_kernel::sched::reschedule"),
         ("FRAMES_TAKEN", "picobox_kernel::frame::FRAMES_TAKEN"),

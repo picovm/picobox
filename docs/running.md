@@ -38,7 +38,9 @@ the data directory by `oci::config`; the kernel never sees it) gives
 the entrypoint and command, which `--entrypoint` and the command line
 override (`Config::argv`), and the rest of the run (`Config::run`, which
 the tests use too): RAM (2 GiB, or `-m` as `512m` or `8g`; files are
-not in it), the random seed (0, or `--seed N`: `time.md`), the
+not in it), the random seed (0, or `--seed N`: `time.md`), preemption (off, or
+`--preempt`: `processes.md`; refused on a CPU whose branch counter
+isn't known, and with `--trace`, whose breakpoints both would take), the
 environment (the image's, each `-e K=V` setting K; init adds Docker's
 defaults: below), and the working directory, which the boot block
 passes to the kernel (created if missing). Destroying a VM takes
@@ -720,7 +722,7 @@ ABI, one build for every Python from 3.9), so a Python harness drives
 environments with the client `pbox` is, no protocol of its own:
 
 - `picobox.run(image, args=[], *, memory=, publish=, seed=, journal=, cwd=,
-  name=, entrypoint=, console=, detach=False, timeout=None) -> Env`, `pbox
+  name=, entrypoint=, console=, preempt=False, detach=False, timeout=None) -> Env`, `pbox
   run -d`'s flags (`memory` in bytes, or a size as `-m` takes it: `8g`;
   `publish` a free address by default, an address as `--publish` takes
   it, `False` for `--no-publish`);

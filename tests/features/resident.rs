@@ -67,6 +67,8 @@ impl Idle {
     }
 }
 
+impl picobox_host::Preempts for Idle {}
+
 impl Host for Idle {
     fn output(&mut self, channel: Channel, bytes: &[u8]) -> io::Result<()> {
         self.live.output(channel, bytes)
@@ -191,7 +193,7 @@ fn a_second_programs_memory_goes_back_too() {
 fn a_recorded_give_back_replays() {
     let busybox = image(&reference("busybox"));
     let run = test_run(&["sh"], &["PATH=/bin"], "/");
-    let header = Header { image: String::new(), run: run.clone() };
+    let header = Header { image: String::new(), run: run.clone(), counter: None };
     let program = "dd if=/dev/zero of=/dev/null bs=150M count=1 2>/dev/null; echo $?\n";
     let mut live = Idle::lines(&[program]);
     live.live.source.input.pop_back(); // the end, not a pause: sh exits
@@ -339,7 +341,8 @@ fn a_branchs_copy_drops_its_free_memory() {
         // here (not back into the harness): a copy that fails says none.
         let mut live = Captured::lines(&["true\n"]);
         live.after_branch = AfterBranch::Cut;
-        let header = Header { image: String::new(), run: test_run(&["sh"], &[], "/") };
+        let header =
+            Header { image: String::new(), run: test_run(&["sh"], &[], "/"), counter: None };
         let held = vm.freeze(cpu).resume().ok().and_then(|mut copy| {
             let mut host = Record::new(live, Vec::new(), &header).ok()?;
             let stopped = picobox_host::run(&mut copy, &mut host).ok()? == Ran::Stopped;

@@ -188,7 +188,8 @@ interception.
 
 What this costs: one core per environment, and preemption only at
 syscalls (a thread switches out after 1,000 in a row while another can
-run; one that spins without syscalls runs until it stops).
+run; one that spins without syscalls runs until it stops, unless the
+run asked for `--preempt`, live only for now: `processes.md`).
 
 ### Nothing in flight: every response is a quiescent point
 
@@ -519,7 +520,8 @@ Decided, and not reopened without a new reason:
   output could be printed by any process that read its nonce. Guest
   userspace is trusted, so nothing more is built for the output.
 
-Not now, beside what is out of scope above: multiple vCPUs; preemption;
+Not now, beside what is out of scope above: multiple vCPUs; preemption
+in a replay (`--preempt` is a live run's);
 `timer_create`; budgets in guest instructions; lazy or shared image
 layers; an OCI runtime shim; re-grading recorded episodes; a journal
 replayed on a second kind of CPU; sandboxing the importer; an outside

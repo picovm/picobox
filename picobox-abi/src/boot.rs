@@ -82,6 +82,11 @@ pub const KERNEL_DS: u64 = 0x18;
 /// sets): the 32-bit code segment, then the kernel's user data and code
 /// (its arch.rs).
 pub const USER32_CS: u64 = 0x23;
+/// The exception the VMM raises in a thread that ran on in user mode
+/// without a call to the host (its watchdog): one of the vectors Intel
+/// reserves, so no CPU raises it; the kernel switches threads there.
+pub const PREEMPT_VECTOR: u8 = 22;
+
 /// rflags' bit 1, always set: the VMM starts the vCPU with it, the kernel
 /// a program.
 pub const RFLAGS_RESERVED: u64 = 1 << 1;

@@ -20,6 +20,7 @@ use kvm_ioctls::{Kvm, MsrFilterDefaultAction, MsrFilterRange, MsrFilterRangeFlag
 use kvm_ioctls::{VcpuExit, VcpuFd, VmFd};
 use picobox_abi::*;
 use std::error::Error;
+use std::fs::File;
 use std::io;
 use std::os::fd::RawFd;
 use std::{ptr, slice};
@@ -153,6 +154,20 @@ pub struct Vm {
     #[expect(dead_code, reason = "kept open: the vCPU belongs to it")]
     kvm: VmFd,
     memory: Memory,
+    /// The host's count of the guest's branches (picobox-host's
+    /// preempt.rs), kept with the VM it counts, across a save.
+    pub branches: Branches,
+    /// Whether `run` stops after each guest instruction (`step`).
+    stepping: bool,
+}
+
+/// The host's counter of the guest's user-mode conditional branches, if
+/// it counts them, and those counted before it: in the VMs this one was
+/// saved from (`Cpu`, which carries `before`).
+#[derive(Default)]
+pub struct Branches {
+    pub counter: Option<File>,
+    pub before: u64,
 }
 
 impl Vm {
@@ -171,7 +186,16 @@ impl Vm {
 
         let vm = kvm_vm(&memory)?;
         let vcpu = create_vcpu(&vm)?;
-        Ok(Vm { vcpu, kvm: vm, memory })
+        Ok(Vm { vcpu, kvm: vm, memory, branches: Branches::default(), stepping: false })
+    }
+
+    /// Stop `run` (`Ran::Probe`) after each guest instruction while `on`
+    /// (a host's replay, landing within a `rep` string instruction, whose
+    /// iterations a step each are). Any probes go.
+    pub fn step(&mut self, on: bool) -> io::Result<()> {
+        let control = if on { KVM_GUESTDBG_ENABLE | KVM_GUESTDBG_SINGLESTEP } else { 0 };
+        self.stepping = on;
+        Ok(self.vcpu.set_guest_debug(&kvm_guest_debug { control, ..Default::default() })?)
     }
 
     /// The guest's memory (RAM, then the image), as this process has it:
@@ -203,7 +227,7 @@ impl Vm {
                         return Ok(exit);
                     }
                 }
-                VcpuExit::Debug(debug) if debug.dr6 & DR6_BREAKPOINTS != 0 => {
+                VcpuExit::Debug(debug) if self.stepping || debug.dr6 & DR6_BREAKPOINTS != 0 => {
                     // A probe's: its instruction runs on resuming (RF).
                     let mut regs = self.vcpu.get_regs()?;
                     regs.rflags |= RFLAGS_RF;
@@ -323,6 +347,7 @@ impl Vm {
             xsave: vcpu.get_xsave()?,
             xcrs: vcpu.get_xcrs()?,
             msrs: msrs.as_slice().try_into().unwrap(),
+            branches: self.branches.before,
         })
     }
 
@@ -341,7 +366,8 @@ impl Frozen {
     pub fn resume(self) -> Result<Vm, Box<dyn Error>> {
         let vm = kvm_vm(&self.memory)?;
         let vcpu = restore(&vm, &self.cpu)?;
-        Ok(Vm { vcpu, kvm: vm, memory: self.memory })
+        let branches = Branches { counter: None, before: self.cpu.branches };
+        Ok(Vm { vcpu, kvm: vm, memory: self.memory, branches, stepping: false })
     }
 }
 
@@ -351,7 +377,8 @@ impl Frozen {
 /// xcrs: XCR0, which of those sets are on; msrs: the model-specific
 /// registers `syscall` uses (where it enters, the kernel's, and which
 /// rflags bits it clears: `create_vcpu`), which neither of the others
-/// holds.
+/// holds; and the host's count of the guest's branches (`Branches`),
+/// set before the save.
 /// Plain bytes, with no padding (KVM's structs spell theirs out, and each
 /// is a multiple of 8 bytes long), so a checkpoint holds it as they are
 /// (the CLI's checkpoint.rs).
@@ -362,6 +389,7 @@ pub struct Cpu {
     xsave: kvm_xsave,
     xcrs: kvm_xcrs,
     msrs: [kvm_msr_entry; KERNEL_MSRS.len()],
+    branches: u64,
 }
 
 /// A new vCPU in `vm`, in `state`.

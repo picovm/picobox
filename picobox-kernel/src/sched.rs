@@ -1,8 +1,8 @@
 //! Scheduling and waiting: where a thread is (`Run`), blocking and waking,
 //! choosing the next thread and switching to it, futexes, sleeps, and
 //! interval timers (SIGALRM at a process's deadline). One CPU,
-//! cooperative: a thread runs until a syscall blocks, it yields, or a slice
-//! of `SLICE` syscalls is up. Virtual time (time.rs) is the scheduler's: it
+//! cooperative: a thread runs until a syscall blocks, it yields, a slice
+//! of `SLICE` syscalls is up, or the VMM preempts it (`preempted`). Virtual time (time.rs) is the scheduler's: it
 //! advances time when every thread waits.
 //!
 //! Sections, in order:
@@ -410,6 +410,27 @@ pub fn reschedule(regs: &mut Regs) {
         }
     };
     switch(regs, next);
+}
+
+/// The VMM stopped a thread that ran on in user mode without a call to
+/// the host (abi's `PREEMPT_VECTOR`, which `handle_exception` passes on,
+/// only where the host asked for it):
+/// it yields, as `sched_yield` would, so another thread runs, or time
+/// passes for one waiting with a deadline, charged as a syscall is (the
+/// host, seeing the clock move, journals it). With neither, it goes on at
+/// once, as if never stopped, writing nothing: no time passes, no host
+/// channel is looked at; so a journal need not hold it, and a replay that
+/// doesn't stop there runs the same.
+pub fn preempted(regs: &mut Regs) {
+    let sched = SCHED.get();
+    let waiting_on_time = sched.soonest.is_some() || sched.next_alarm.is_some();
+    if QUEUE.get().is_empty() && !waiting_on_time {
+        return;
+    }
+    time::charge();
+    sched.yielded = true;
+    reschedule(regs);
+    signal::deliver(regs);
 }
 
 pub fn sched_yield() -> Result<u64> {

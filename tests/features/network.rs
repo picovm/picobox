@@ -152,6 +152,8 @@ print(select.select(xs + fds[1:], [], [], 0)[0] == [xs[8], fds[1]])",
     use picobox_abi::{Channel, Hypercall, Response};
     /// Counts the POLLs a run makes, and its DIALs.
     struct Waits<'a>(picobox_host::Live<Captured>, &'a mut [usize; 2]);
+    impl picobox_host::Preempts for Waits<'_> {}
+
     impl picobox_host::Host for Waits<'_> {
         fn output(&mut self, channel: Channel, bytes: &[u8]) -> std::io::Result<()> {
             self.0.output(channel, bytes)
@@ -219,7 +221,7 @@ print(select.select([s], [], [], 1)[0] == [s], s.recv(1))",
     });
     let reference = reference("python");
     let run = picobox_tests::config(&reference).run(vec!["python3".into(), "-c".into(), script]);
-    let header = Header { image: String::new(), run };
+    let header = Header { image: String::new(), run, counter: None };
     let (got, journal) = record(image(&reference), &header, Captured::default(), true);
     drop(serving.join().unwrap());
     assert_eq!(got, replay(image(&reference), &journal, true), "its replay differs");
@@ -240,6 +242,8 @@ print(select.select([s], [], [], 1)[0] == [s], s.recv(1))",
 fn a_connect_whose_channel_is_gone_fails() {
     use picobox_abi::{Channel, Hypercall, Response};
     struct Undialed(picobox_host::Live<Captured>);
+    impl picobox_host::Preempts for Undialed {}
+
     impl picobox_host::Host for Undialed {
         fn output(&mut self, channel: Channel, bytes: &[u8]) -> std::io::Result<()> {
             self.0.output(channel, bytes)
@@ -1057,7 +1061,7 @@ fn record_all<const N: usize>(
                     image(&reference); // pulled first
                     let config = picobox_tests::config(&reference);
                     let run = config.run(cmd.iter().map(|s| s.to_string()).collect());
-                    let header = Header { image: reference, run };
+                    let header = Header { image: reference, run, counter: None };
                     let ((got, log), journal) =
                         record(image(&header.image), &header, Captured::default(), true);
                     assert_eq!(got, want, "{log}");

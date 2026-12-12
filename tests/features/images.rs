@@ -507,7 +507,7 @@ fn a_seed_per_run() {
         let cmd = ["sh", "-c", "head -c 8 /dev/urandom | od -An -tx1"];
         let path = format!("PATH={}", picobox_host::oci::DEFAULT_PATH);
         let run = picobox_host::Run { seed, ..picobox_tests::test_run(&cmd, &[&path], "/") };
-        let header = picobox_host::journal::Header { image: String::new(), run };
+        let header = picobox_host::journal::Header { image: String::new(), run, counter: None };
         let (first, journal) = picobox_tests::record(busybox(), &header, Default::default(), true);
         assert_eq!(picobox_tests::replay(busybox(), &journal, true), first, "a replay differs");
         first.0.output

@@ -107,6 +107,8 @@ impl<S> Live<S> {
     }
 }
 
+impl<S: Source> crate::preempt::Preempts for Live<S> {}
+
 impl<S: Source> Host for Live<S> {
     fn output(&mut self, channel: Channel, bytes: &[u8]) -> io::Result<()> {
         self.source.output(channel, bytes)

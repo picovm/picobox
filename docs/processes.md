@@ -171,6 +171,43 @@ that hand the CPU to each other (`yes | cat`) still end one, though
 they never let the CPU idle; and a thread switched to has what is
 left of the slice, not a slice of its own.
 
+A thread that computes without syscalls keeps the CPU, the others
+waiting until it makes one (a Python thread spinning while its GIL's
+waiter sleeps on a timed futex: pytest's capture test). A run with
+`--preempt` (`picobox.run(preempt=True)`) stops it from outside
+(`picobox-host/src/preempt.rs`): the host counts the guest's user-mode
+conditional branches for the VM's life (the CPU model's PMU event,
+`profile::conditional_branches`, recorded in the journal's header; the
+count carried by a snapshot, branch or checkpoint in the vCPU's state),
+and a watchdog thread reads the kernel's clock where it publishes it
+(abi's `CLOCK`, which every syscall and emulated rdtsc
+moves) every 50 ms of wall time, without stopping the guest. A clock
+that hasn't moved since its last look, while the host isn't serving a
+call, is a program running on: the watchdog signals the vCPU's thread
+out of KVM_RUN, and there, in user mode with no exception of its own
+pending, the host raises one of the kernel's own through the vCPU
+(`preempt::raise`, abi's `PREEMPT_VECTOR`, a vector Intel reserves).
+The kernel's handler (`sched::preempted`) yields as `sched_yield` does,
+charged as a syscall: another thread runs, or, with none, up to 1 ms of
+time passes for one waiting with a deadline, so a spinner waited on by
+a timed wait lets it run within a few ticks; with no thread to run and
+none waiting on time, it goes on at once, writing nothing (a lone
+thread's preemptions change nothing it sees: `lone.rs`). So the clock
+moved since says the kernel yielded, and only then is the stop (the
+count and the registers, `preempt::Stop`) a journal event
+(`journals.md`): the host looks before the guest's next call, or at a
+breakpoint where the program goes on, a journal holding the raised one
+until then. A replay lands there again, as rr does: before the guest
+runs on past the response before it, the counter is armed to overflow
+200 branches short of the count (the overflow is seen up to 78
+branches late on Ice Lake), then a breakpoint at the stop's rip is hit
+until count and registers are the stop's; at its count and rip with
+rcx above the stop's, a `rep` string instruction the run stopped
+partway (no iteration is a conditional branch), the guest is stepped
+an iteration at a time (`Vm::step`) to it; and the same exception is
+raised. A run's points are wall time's, so two live runs differ; each
+replays exactly.
+
 `fork` creates a process with a copy of the memory; `vfork` and
 `posix_spawn` (`CLONE_VM`) one sharing it, as in Linux, so the child's
 writes (glibc's report of a failed exec) reach the parent, which waits

@@ -286,7 +286,8 @@ fn marked(name: &str) -> Option<Vec<String>> {
 #[test]
 fn a_trace_changes_nothing() {
     let image = image(&program("signals"));
-    let header = Header { image: String::new(), run: test_run(&["/prog"], &[], "/") };
+    let header =
+        Header { image: String::new(), run: test_run(&["/prog"], &[], "/"), counter: None };
     let record = |traced: bool| {
         let mut journal = Vec::new();
         let mut record =
@@ -648,6 +649,192 @@ fn undefined_instruction_ends_the_program() {
     assert_eq!(run_in_vm(&program("udf")).exit, Exit::Code(132));
 }
 
+/// Under --preempt (a VM counting its branches) a thread that spins
+/// without a syscall is stopped by the watchdog, and the thread beside it
+/// runs: spinner.rs sees its flag set before its tries run out. Where it
+/// was preempted is in the journal, and its replays land there: the same
+/// output each time, every preemption taken.
+#[test]
+fn a_spinner_is_preempted_with_preempt_and_replays() {
+    let image = image(&program("spinner"));
+    let Ok(event) = picobox_host::preempt::event() else {
+        return eprintln!("no conditional-branch event known for this CPU: not run");
+    };
+    let run = test_run(&["/prog"], &[], "/");
+    let header = Header { image: String::new(), run, counter: Some(event) };
+    let mut journal = Vec::new();
+    let mut record = Record::new(Live::new(Captured::default()), &mut journal, &header).unwrap();
+    let mut vm = picobox_host::boot_counted(image, &header, false).unwrap();
+    let exit = picobox_tests::exited(picobox_host::run(&mut vm, &mut record).unwrap());
+    let output = String::from_utf8(record.finish().unwrap().source.output).unwrap();
+    let ran = "the thread ran while the spinner spun: true\n";
+    assert_eq!((output.as_str(), exit), (ran, Exit::Code(0)));
+    let (_, events) = picobox_host::journal::parse(&journal).unwrap();
+    let preemption =
+        |e: &picobox_host::journal::Event| matches!(e, picobox_host::journal::Event::Preemption(_));
+    assert!(picobox_host::journal::events(events).any(|e| preemption(&e)));
+    for _ in 0..3 {
+        let (again, _) = replay(image, &journal, false);
+        assert_eq!((again.output.as_str(), again.exit), (ran, Exit::Code(0)));
+    }
+}
+
+/// A lone thread computing without a syscall is preempted under
+/// --preempt, but with nothing else to run and none waiting on time the
+/// kernel goes on at once, writing nothing the program can see: its
+/// result and the time it read are those of a run without (lone.rs),
+/// and its journal holds no preemption.
+#[test]
+fn a_lone_thread_preempted_sees_nothing_and_journals_nothing() {
+    let Some((out, raised, yielded, preemptions)) = under_preempt("lone") else { return };
+    assert!(raised > 0, "never preempted");
+    assert_eq!((yielded, preemptions), (0, 0));
+    let without = run_in_vm(&program("lone"));
+    assert_eq!(out, without);
+}
+
+/// The watchdog stops only a program whose clock stands still: one
+/// timing on rdtsc (tscspin.rs) or making syscalls the kernel answers
+/// itself for seconds (getpids.rs) moves it, and is never preempted.
+#[test]
+fn a_program_moving_the_clock_isnt_preempted() {
+    for program in ["tscspin", "getpids"] {
+        let Some((_, raised, _, _)) = under_preempt(program) else { return };
+        assert_eq!(raised, 0, "{program}");
+    }
+}
+
+/// A preemption that stops a `rep movsb` partway (repspin.rs's copies,
+/// 64 KiB each, nearly all its time) replays exactly: the replay's
+/// breakpoint finds the instruction's start at the stop's count, and
+/// steps its iterations to the stop's registers. Three replays, each
+/// the run's output.
+#[test]
+fn a_preemption_partway_through_a_rep_replays() {
+    let image = image(&program("repspin"));
+    let Ok(event) = picobox_host::preempt::event() else {
+        return eprintln!("no conditional-branch event known for this CPU: not run");
+    };
+    let run = test_run(&["/prog"], &[], "/");
+    let header = Header { image: String::new(), run, counter: Some(event) };
+    let mut journal = Vec::new();
+    let mut record = Record::new(Live::new(Captured::default()), &mut journal, &header).unwrap();
+    let mut vm = picobox_host::boot_counted(image, &header, false).unwrap();
+    let exit = picobox_tests::exited(picobox_host::run(&mut vm, &mut record).unwrap());
+    let output = String::from_utf8(record.finish().unwrap().source.output).unwrap();
+    assert_eq!((output.as_str(), exit), ("copied 917504\n", Exit::Code(0)));
+    const LEN: u64 = 64 << 10; // repspin.rs's copy
+    const RCX: usize = 4;
+    let (_, events) = picobox_host::journal::parse(&journal).unwrap();
+    let stops: Vec<_> = picobox_host::journal::events(events)
+        .filter_map(|e| match e {
+            picobox_host::journal::Event::Preemption(stop) => Some(stop),
+            _ => None,
+        })
+        .collect();
+    let partway = stops.iter().filter(|stop| (1..LEN).contains(&stop.regs[RCX])).count();
+    eprintln!("{} preemptions, {partway} partway through a rep movsb", stops.len());
+    assert!(partway > 0, "no stop partway through a copy");
+    for _ in 0..3 {
+        let (again, _) = replay(image, &journal, false);
+        assert_eq!((&again.output, again.exit), (&output, Exit::Code(0)));
+    }
+}
+
+/// A trace and --preempt both stop the guest at breakpoints: together,
+/// refused, not a trace that misses lines.
+#[test]
+fn a_trace_with_preempt_is_refused() {
+    let Ok(event) = picobox_host::preempt::event() else { return };
+    let image = image(&program("lone"));
+    let header =
+        Header { image: String::new(), run: test_run(&["/prog"], &[], "/"), counter: Some(event) };
+    let mut vm = picobox_host::boot_counted(image, &header, false).unwrap();
+    let mut trace = Vec::new();
+    let traced = Some((Tracing::Lines, &mut trace as &mut dyn Write));
+    let ran = picobox_host::run_with(&mut vm, &mut Live::new(Captured::default()), traced, None);
+    assert_eq!(ran.unwrap_err().to_string(), "--trace with --preempt: not supported");
+}
+
+/// `program` recorded under --preempt (None where no branch event is
+/// known): its outcome, the preemptions raised and those the kernel
+/// yielded at, and the journal's preemption events.
+fn under_preempt(program: &str) -> Option<(Outcome, usize, usize, usize)> {
+    let image = image(&self::program(program));
+    let Ok(event) = picobox_host::preempt::event() else {
+        eprintln!("no conditional-branch event known for this CPU: not run");
+        return None;
+    };
+    let run = test_run(&["/prog"], &[], "/");
+    let header = Header { image: String::new(), run, counter: Some(event) };
+    let mut journal = Vec::new();
+    let record = Record::new(Live::new(Captured::default()), &mut journal, &header).unwrap();
+    let mut host = Settled { host: record, raised: 0, yielded: 0, clock: None };
+    let mut vm = picobox_host::boot_counted(image, &header, false).unwrap();
+    let exit = picobox_tests::exited(picobox_host::run(&mut vm, &mut host).unwrap());
+    let (raised, yielded) = (host.raised, host.yielded);
+    let output = String::from_utf8(host.host.finish().unwrap().source.output).unwrap();
+    let (_, events) = picobox_host::journal::parse(&journal).unwrap();
+    let preemption =
+        |e: &picobox_host::journal::Event| matches!(e, picobox_host::journal::Event::Preemption(_));
+    let preemptions = picobox_host::journal::events(events).filter(preemption).count();
+    Some((Outcome { output, exit }, raised, yielded, preemptions))
+}
+
+/// `host`, the preemptions raised and those the kernel yielded at (its
+/// clock moved since: `clock`, the last raised one's) counted.
+struct Settled<H> {
+    host: H,
+    raised: usize,
+    yielded: usize,
+    clock: Option<u64>,
+}
+
+impl<H: picobox_host::Host> picobox_host::Host for Settled<H> {
+    fn output(&mut self, channel: picobox_abi::Channel, bytes: &[u8]) -> io::Result<()> {
+        self.host.output(channel, bytes)
+    }
+
+    fn respond(
+        &mut self,
+        call: picobox_abi::Hypercall,
+        data: &mut [u8],
+    ) -> io::Result<(picobox_abi::Response, usize, picobox_host::Then)> {
+        self.host.respond(call, data)
+    }
+
+    fn drop_released(&self) -> bool {
+        self.host.drop_released()
+    }
+}
+
+impl<H: picobox_host::Preempts> picobox_host::Preempts for Settled<H> {
+    fn next_stop(&mut self) -> picobox_host::preempt::Next {
+        self.host.next_stop()
+    }
+
+    fn preempted(&mut self, stop: &picobox_host::preempt::Stop, clock: u64) -> io::Result<()> {
+        self.raised += 1;
+        self.clock = Some(clock);
+        self.host.preempted(stop, clock)
+    }
+
+    fn settle(&mut self, clock: u64) -> io::Result<()> {
+        let raised = self.clock.take();
+        self.yielded += raised.is_some_and(|then| then != clock) as usize;
+        self.host.settle(clock)
+    }
+}
+
+/// Without it, as before: the spinner keeps the vCPU until its tries run
+/// out, and only then does the other thread get a turn.
+#[test]
+fn a_spinner_keeps_the_vcpu_without_preempt() {
+    let out = run_in_vm(&program("spinner"));
+    let expected = "the thread ran while the spinner spun: false\n";
+    assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(0)));
+}
+
 /// Every thread blocked for good ends the stuck processes, not the VM's
 /// kernel: the children first (one whose first thread has exited too),
 /// then pid 1 (exit 137, as killed).
@@ -866,7 +1053,8 @@ impl Source for NothingYet {
 /// environment's between commands) and natively (an empty pipe).
 #[test]
 fn zeroread() {
-    let header = Header { image: String::new(), run: test_run(&["/prog"], &[], "/") };
+    let header =
+        Header { image: String::new(), run: test_run(&["/prog"], &[], "/"), counter: None };
     let image = image(&program("zeroread"));
     let (input, _writer) = io::pipe().unwrap();
     let host = NothingYet { captured: Captured::default(), input, _writer };
@@ -886,7 +1074,8 @@ fn zeroread() {
 /// when CONTROL's place wasn't counted). Logged once.
 #[test]
 fn manychannels() {
-    let header = Header { image: String::new(), run: test_run(&["/prog"], &[], "/") };
+    let header =
+        Header { image: String::new(), run: test_run(&["/prog"], &[], "/"), counter: None };
     let image = image(&program("manychannels"));
     let (input, _writer) = io::pipe().unwrap();
     let host = NothingYet { captured: Captured::default(), input, _writer };

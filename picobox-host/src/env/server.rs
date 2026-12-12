@@ -440,6 +440,9 @@ pub fn serve(mut vm: Vm, mut host: Served, journal: Option<String>) -> Result<()
         let (answer, client, copies) = paused_by.expect("paused by a client");
         // A request that fails fails alone: its client, dropped
         // unanswered, hears so, and the environment goes on.
+        if crate::preempt::saving(&mut vm).is_err() {
+            continue;
+        }
         let Ok(state) = vm.save() else { continue };
         // The original and each copy give back their free memory at once,
         // dropping it (`AfterBranch`).
@@ -535,7 +538,8 @@ fn copy(
 ) -> Result<(), Box<dyn Error>> {
     let (path, parent) = disown(&mut host, "sock")?;
     let unreachable = listen_again(&mut host.host().net);
-    let vm = snapshot.resume()?;
+    let mut vm = snapshot.resume()?;
+    crate::preempt::count(&mut vm, host.header().counter)?;
     // Its own, not interleaved with the original's.
     let console = path.with_extension("console");
     let journal = own(&mut host, from, path, client, parent, &unreachable)?;

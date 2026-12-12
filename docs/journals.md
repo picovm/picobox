@@ -17,8 +17,11 @@ random seed, `time.md`, and RAM's size; the metadata's place, the
 program's path, and the console flag, which aren't the run's, as 0 or
 empty: a replay finds the first two in the image again), read back by
 abi's decoder, so the journal has no encoding of its own, then its parent (a branch's, below;
-empty and 0 for a run's; a checkpoint starts with the same record);
-then each response from outside, as written into the
+empty and 0 for a run's; a checkpoint starts with the same record),
+then the PMU event its guest user-mode conditional branches were
+counted by (a run with `--preempt`, `processes.md`; 0 if they
+weren't);
+then the events: each response from outside, as written into the
 hypercall buffer, a length and the bytes (one kind for every call's,
 `Host::respond`'s, `vmm.md`: a RECV's (on CONTROL or a dialed channel), a
 DIAL's, LISTEN's, ACCEPT's, SEND's, POLL's, or HANGUP's result and bytes, and the host's time, 0
@@ -33,6 +36,11 @@ channels), and a POLL awaiting another count fails there as a response
 that doesn't fit its call (below). It keeps its event, so indexes count
 it as before: 8 bytes with its length, not 28 and a word a channel, so
 a desktop's journal is about a quarter smaller.
+A run with `--preempt` has one more kind: where the watchdog preempted
+it and the kernel yielded (`processes.md`), a u32 no call's op is (`journal::PREEMPTION`), then
+its `Stop`, the guest's user-mode conditional branches and 18 registers,
+152 bytes in all; a replay lands on it before it goes on (`Replay`'s
+`Preempts::next_stop`), and an index counts it as any event.
 Output, pages given back (RELEASE), the calls'
 requests, and the exit aren't recorded; a give-back follows from a POLL's
 response (its timeout passed, its channel count alone, or the host's early

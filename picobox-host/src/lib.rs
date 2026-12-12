@@ -13,6 +13,7 @@ pub mod checkpoint;
 pub mod env;
 pub mod journal;
 pub mod oci;
+pub mod preempt;
 pub mod profile;
 pub mod respond;
 pub mod stat;
@@ -22,6 +23,8 @@ mod symbols;
 use picobox_abi::*;
 pub use picobox_vmm::{Exit, Frozen, Host, Ran, Then, Vm};
 use picobox_vmm::{Image, Mmap};
+pub use preempt::Preempts;
+use preempt::{Next, Preempting};
 pub use profile::Tracing;
 use profile::{Profile, Trace};
 pub use respond::{Input, ListenAt, Live, Net, Source};
@@ -30,7 +33,8 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::{AsRawFd, RawFd};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 
 /// The guest kernel, built for its own target and copied flat by build.rs:
 /// a `pbox` always runs the kernel it was built with.
@@ -227,10 +231,22 @@ pub fn image(layers: &[Layer], ram: u64) -> io::Result<Image> {
     Ok(Image { files, small_pages_end, kernel: kernel()? })
 }
 
+/// `boot`, for `header`'s run, counting the guest's branches if it was
+/// counted (`--preempt`: `preempt::count`).
+pub fn boot_counted(
+    layers: &[Layer],
+    header: &journal::Header,
+    console: bool,
+) -> Result<Vm, Box<dyn Error>> {
+    let mut vm = boot(layers, &header.run, console)?;
+    preempt::count(&mut vm, header.counter)?;
+    Ok(vm)
+}
+
 /// `vm.run` until it ends or `host` stops it: a signal that interrupted
 /// it (`Ran::Signal`: one of no concern here, a terminal's Ctrl-Z and
 /// `fg`, SIGSTOP and SIGCONT) is run on from.
-pub fn run(vm: &mut Vm, host: &mut dyn Host) -> Result<Ran, Box<dyn Error>> {
+pub fn run(vm: &mut Vm, host: &mut dyn Preempts) -> Result<Ran, Box<dyn Error>> {
     run_with(vm, host, None, None)
 }
 
@@ -242,17 +258,40 @@ pub fn run(vm: &mut Vm, host: &mut dyn Host) -> Result<Ran, Box<dyn Error>> {
 /// where the guest was goes to stderr first (`profile::report`).
 pub fn run_with(
     vm: &mut Vm,
-    host: &mut dyn Host,
+    host: &mut dyn Preempts,
     trace: Option<(Tracing, &mut dyn Write)>,
     mut profile: Option<&mut Profile>,
 ) -> Result<Ran, Box<dyn Error>> {
     let mut trace = trace.map(|(tracing, out)| Trace::start(vm, tracing, out)).transpose()?;
-    let mut host = Counted { host, responses: 0 };
+    // A VM counting its branches is one run with --preempt.
+    let counted = vm.branches.counter.is_some();
+    let clock = vm.guest_memory().as_ptr() as usize + profile::CLOCK_AT;
+    let serving = Arc::new(AtomicBool::new(false));
+    let mut host =
+        Counted { host, responses: 0, serving: serving.clone(), clock: counted.then_some(clock) };
+    if counted && trace.is_some() {
+        // Both stop the guest at breakpoints, which each would take.
+        return Err("--trace with --preempt: not supported".into());
+    }
+    let mut preempting = Preempting::Idle;
     loop {
+        if counted {
+            preempting = preempting.next(vm, host.host, &serving)?;
+        }
         let ran = vm.run(&mut host);
         let failed = matches!(ran, Err(_) | Ok(Ran::Exited(Exit::KernelPanic | Exit::Refused(_))));
         if failed && let Ok(report) = profile::report(vm) {
             eprint!("pbox: where the guest was:\n{report}");
+        }
+        let preemption = match ran {
+            Ok(Ran::Signal) => preempting.signal(vm, host.host)?,
+            Ok(Ran::Probe(_)) => preempting.probe(vm, host.host)?,
+            // A replay's stop before a preemption it lands on next.
+            Ok(Ran::Stopped) => matches!(host.host.next_stop(), Next::At(_)),
+            _ => false,
+        };
+        if preemption {
+            continue;
         }
         match ran {
             Ok(Ran::Probe(at)) if let Some(trace) = &mut trace => {
@@ -261,6 +300,9 @@ pub fn run_with(
             Ok(Ran::Signal) if let Some(profile) = &mut profile => profile.sample(vm)?,
             Ok(Ran::Signal) => {}
             ran => {
+                if counted {
+                    host.host.settle(preempt::clock(vm))?;
+                }
                 // A failed run's summary too: it is the one to look at.
                 trace.map(Trace::finish).transpose()?;
                 return ran;
@@ -269,20 +311,40 @@ pub fn run_with(
     }
 }
 
-/// A host counting its responses: the journal's index, for a trace's lines.
+/// A host counting its responses (the journal's index, for a trace's
+/// lines), and, for a VM counting its branches (`clock`: the kernel's
+/// clock's address in this process), settling a preemption raised before
+/// each call (`Preempts::settle`: one the kernel yielded at is journaled
+/// before the call's response) and saying when it is `serving` one (the
+/// watchdog leaves the vCPU alone then).
 struct Counted<'a> {
-    host: &'a mut dyn Host,
+    host: &'a mut dyn Preempts,
     responses: usize,
+    serving: Arc<AtomicBool>,
+    clock: Option<usize>,
+}
+
+impl Counted<'_> {
+    fn settle(&mut self) -> io::Result<()> {
+        let Some(at) = self.clock else { return Ok(()) };
+        // SAFETY: the clock's word in the guest's memory, stopped here.
+        self.host.settle(unsafe { std::ptr::read(at as *const u64) })
+    }
 }
 
 impl Host for Counted<'_> {
     fn output(&mut self, channel: Channel, bytes: &[u8]) -> io::Result<()> {
+        self.settle()?;
         self.host.output(channel, bytes)
     }
 
     fn respond(&mut self, call: Hypercall, data: &mut [u8]) -> io::Result<(Response, usize, Then)> {
+        self.settle()?;
         self.responses += 1;
-        self.host.respond(call, data)
+        self.serving.store(true, Ordering::Relaxed);
+        let responded = self.host.respond(call, data);
+        self.serving.store(false, Ordering::Relaxed);
+        responded
     }
 
     fn drop_released(&self) -> bool {

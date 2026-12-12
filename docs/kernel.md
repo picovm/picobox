@@ -173,7 +173,8 @@ faults in the kernel), and arch.rs's five `#[unsafe(naked)]` entry stubs
 
 What nothing checks, stated plainly:
 
-- `Global`'s rule: one CPU, no preemption, no interrupts, and no `&mut`
+- `Global`'s rule: one CPU, no preemption in the kernel (the VMM's,
+  with `--preempt`, comes only in user mode), no interrupts, and no `&mut`
   from `get` held across a call that may `get` the same state again (a
   page fault counts as such a call, as it takes the space, `mm()`, so no
   syscall holds the space across an access to the program's memory:

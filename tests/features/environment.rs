@@ -838,6 +838,7 @@ impl Served {
                 serve: true,
                 ..test_run(&[], &[&format!("PATH={DEFAULT_PATH}")], "/")
             },
+            counter: None,
         };
         Served { _one: Some(one), ..Served::serve(&dir, "env", header, None, listening) }
     }
