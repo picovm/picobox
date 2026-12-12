@@ -37,6 +37,34 @@ fn decoded_slices_within_request() {
     assert!(within.start <= at.start && at.end <= within.end);
 }
 
+/// What a fixed channel takes, whatever the request: output on any (a
+/// SEND with no address), and CONTROL read (no peek) and awaited; every
+/// other call is on a dialed channel. So a taken-over kernel can't make the
+/// host treat its output or commands as a socket.
+#[kani::proof]
+#[kani::unwind(65)]
+#[kani::stub(alloc::fmt::format, no_message)]
+fn fixed_channels_take_only_their_calls() {
+    let bytes: [u8; 64] = kani::any();
+    let Ok(call) = Hypercall::decode(any_request(&bytes)) else { return };
+    let awaitable =
+        |number| number == CONTROL || Channel::new(number).is_some_and(Channel::is_dialed);
+    // The fixed channels' calls are reached, so the assertion isn't vacuous for them.
+    kani::cover!(matches!(call, Recv { channel: Channel::CONTROL, .. }));
+    kani::cover!(matches!(call, Send { channel: Channel::STDOUT, .. }));
+    kani::cover!(matches!(call, Poll { channels, .. } if unpair(&channels[0]).0 == CONTROL));
+    let allowed = match call {
+        Dial { channel, .. } | Listen { channel, .. } | Hangup { channel, .. } => {
+            channel.is_dialed()
+        }
+        Accept { listener, into } => listener.is_dialed() && into.is_dialed(),
+        Recv { channel, peek, .. } => channel.is_dialed() || (channel == Channel::CONTROL && !peek),
+        Send { channel, to, .. } => channel.is_dialed() || to.is_none(),
+        Poll { channels, .. } => channels.iter().all(|pair| awaitable(unpair(pair).0)),
+    };
+    assert!(allowed);
+}
+
 /// Any channel `Channel::new` makes, any dialed one, and any internet
 /// address.
 fn any_channel() -> Channel {

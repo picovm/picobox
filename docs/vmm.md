@@ -340,7 +340,8 @@ memory by them (no fuzz target reaches `give_back`: the fake host never
 calls it). Kani proves what `decode` samples
 for every request up to 64 bytes, op by op, and that a decoded call's
 slices lie within its request, up to 64 bytes too (an IPv6 SEND's head and
-address are 44), and the round trip within
+address are 44), that a fixed channel takes only its calls (output, and
+CONTROL read and awaited), and the round trip within
 small bounds (`picobox-abi/src/proofs.rs`, `#[cfg(kani)]`; run by hand, not by the tests). A request only a taken-over kernel sends harms only its
 own guest: a DIAL of one kind on a channel of another is the host's connect again on whatever socket it is, or -EISCONN for one naming no peer. What its
 programs choose is checked as Linux would: a connect's or bind's
