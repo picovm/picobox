@@ -232,9 +232,14 @@ pub fn set_alarm(pid: u32, value: u64) {
     CLOCK.next_alarm.set(alarms.iter().map(|&(_, when)| when).min());
 }
 
-/// When process `pid`'s alarm is due, if it has one.
-pub fn alarm_of(pid: u32) -> Option<u64> {
-    CLOCK.alarms.get().iter().find(|&&(of, _)| of == pid).map(|&(_, when)| when)
+/// A process whose alarm is due, its alarm taken, in the order the
+/// alarms were set; none once none is due.
+pub fn take_due() -> Option<u32> {
+    let alarms = CLOCK.alarms.get();
+    let due = alarms.iter().position(|&(_, when)| when <= monotonic())?;
+    let (pid, _) = alarms.remove(due);
+    CLOCK.next_alarm.set(alarms.iter().map(|&(_, when)| when).min());
+    Some(pid)
 }
 
 /// The earliest process's alarm: the exit path's one load.
@@ -245,5 +250,6 @@ pub fn next_alarm() -> Option<u64> {
 
 /// What is left of process `pid`'s alarm.
 fn alarm_left(pid: u32) -> u64 {
-    alarm_of(pid).map_or(0, |when| when.saturating_sub(monotonic()))
+    let alarm = CLOCK.alarms.get().iter().find(|&&(of, _)| of == pid);
+    alarm.map_or(0, |&(_, when)| when.saturating_sub(monotonic()))
 }

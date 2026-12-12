@@ -252,7 +252,7 @@ compiler update or an inlining change could end, not a guarantee.
   `fire_alarms` held the process list across `signal::send`; and
   `end_process` held its process across `set_alarm` and across
   `processes()`, which yields it too. Fixed: clone takes its thread from the table it
-  holds; `fire_alarms` finds each due process afresh; the others use
+  holds; `fire_alarms` takes each due pid from time.rs, holding nothing; the others use
   what they hold before the call (reschedule reads `SCHED`'s cells
   before them, `end_process` a copy of its pid and its own exit,
   switch its thread, enqueued last) and take the state again after it.

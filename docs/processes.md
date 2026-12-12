@@ -432,7 +432,8 @@ again, otherwise. Timers:
 time per process, firing once (an interval is logged as missing;
 the deadlines are time.rs's, by pid (`time::set_alarm`, which never
 asks for the process: its callers pass the pid), and `sched::fire_alarms`
-sends SIGALRM for those due, in the processes' order; the earliest is
+sends SIGALRM for those due (`time::take_due`), in the order they were
+set; the earliest is
 kept (`time::next_alarm`), found again when one is set, fires, or its
 process exits; the scheduler jumps time
 to it when every thread waits; one too far off to come, past
