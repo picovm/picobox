@@ -44,8 +44,8 @@ datagram socket may connect again), a listening one's `EINVAL`, and so is
 listening once connected inside the guest. The type, family, own address
 once bound, and options are the socket's in every state. The end of
 `socket.rs` reads and writes addresses: a program's sockaddr is read
-once, at bind and connect, into an `Addr` (a Unix socket's path, empty
-for an unnamed one, or an internet `SocketAddr`, its flow and scope 0),
+once, at bind and connect, into an `Addr` (a Unix socket's path, `Unnamed` for an unnamed
+one, or an internet `SocketAddr`, its flow and scope 0),
 which the socket keeps as its own address and its peer's, and written
 as a sockaddr wherever one goes out (to the program, a sockaddr_in's or
 sockaddr_in6's length, or a Unix one's family, path, and NUL, whatever

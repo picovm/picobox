@@ -531,7 +531,7 @@ pub fn recv(socket: &SocketRef, out: &mut [u8], nonblock: bool, flags: u32) -> R
     let passcred = s.options.get(&(SOL_SOCKET, SO_PASSCRED)).is_some_and(|&on| on != 0);
     let (ends, from) = match &mut s.state {
         // An unnamed sender's address is empty, as Linux gives it.
-        State::Connected { ends, peer } if *peer == Addr::Unix(Vec::new()) => (ends, Vec::new()),
+        State::Connected { ends, peer } if *peer == Addr::Unnamed => (ends, Vec::new()),
         State::Connected { ends, peer } => (ends, peer.bytes()),
         // A datagram's sender is not kept: unnamed too.
         State::Datagram { ends, .. } => (ends, Vec::new()),
@@ -785,7 +785,7 @@ fn connect_inside(
     let pipe = || if s.family == AF_UNIX { Pipe::socket(false) } else { Pipe::new() };
     let (to_server, to_client) = (pipe(), pipe());
     let server_ends = PipeEnd::open(Some(&to_server), Some(&to_client));
-    let client_address = s.local.clone().unwrap_or(Addr::Unix(Vec::new()));
+    let client_address = s.local.clone().unwrap_or(Addr::Unnamed);
     let server_state = State::Connected { ends: server_ends, peer: client_address };
     let mut server = Socket::new(s.ty, s.family, server_state);
     server.local = l.local.clone();
@@ -804,7 +804,7 @@ fn pair(ty: u32) -> [Socket; 2] {
     let (a, b) = (Pipe::socket(seqpacket), Pipe::socket(seqpacket));
     [(&a, &b), (&b, &a)].map(|(rx, tx)| {
         let ends = PipeEnd::open(Some(rx), Some(tx));
-        Socket::new(ty, AF_UNIX, State::Connected { ends, peer: Addr::Unix(Vec::new()) })
+        Socket::new(ty, AF_UNIX, State::Connected { ends, peer: Addr::Unnamed })
     })
 }
 
@@ -985,13 +985,15 @@ fn put_cmsg(control: &mut [u8], used: &mut usize, ty: u32, data: &[u8]) -> bool 
 // address of one, an internet one's port and IP, a Unix one's path.
 
 /// A socket's own address, or its peer's, read once from the program's
-/// sockaddr: a Unix socket's path (empty: unnamed, a socketpair's ends'
-/// or an unbound client's), or an internet one (a sockaddr_in6's flow and
-/// scope read as 0: the guest's own addresses have none, and a link-local
-/// peer's scope is lost, a known gap).
+/// sockaddr: a Unix socket's path or none, or an internet one (a
+/// sockaddr_in6's flow and scope read as 0: the guest's own addresses
+/// have none, and a link-local peer's scope is lost, a known gap).
 #[derive(Clone, PartialEq)]
 enum Addr {
+    /// A Unix socket's path, never empty.
     Unix(Vec<u8>),
+    /// An unnamed Unix socket's: a socketpair's ends', an unbound client's.
+    Unnamed,
     Inet(SocketAddr),
     /// The kernel's, port id 0: a netlink socket's peer, and its own name.
     Netlink,
@@ -1002,7 +1004,7 @@ impl Addr {
     /// sockaddr_in, or a sockaddr_in6.
     fn bytes(&self) -> Vec<u8> {
         match self {
-            Addr::Unix(path) if path.is_empty() => UNNAMED_UNIX.to_vec(),
+            Addr::Unnamed => UNNAMED_UNIX.to_vec(),
             Addr::Unix(path) => [&UNNAMED_UNIX[..], path, b"\0"].concat(),
             Addr::Inet(at) => sockaddr(*at),
             // struct sockaddr_nl: family, padding, port id, groups.
@@ -1040,7 +1042,7 @@ fn any_ip(family: u32) -> SocketAddr {
 fn unbound_name(family: u32, peer: Option<Addr>) -> Addr {
     let v4_peer = matches!(peer, Some(Addr::Inet(at)) if at.ip().to_canonical().is_ipv4());
     match family {
-        AF_UNIX => Addr::Unix(Vec::new()),
+        AF_UNIX => Addr::Unnamed,
         AF_NETLINK => Addr::Netlink,
         AF_INET6 if v4_peer => Addr::Inet((Ipv4Addr::UNSPECIFIED.to_ipv6_mapped(), 0).into()),
         _ => Addr::Inet(any_ip(family)),
