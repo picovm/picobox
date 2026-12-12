@@ -25,6 +25,7 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 | `fs/poll.rs` | `poll`, `select`, `epoll`, `eventfd` | `files.md` |
 | `net.rs` | sockets: internet ones through the VMM, loopback and Unix ones inside | `network.md` |
 | `net/msg.rs` | `sendmsg`, `recvmsg`, and control messages | `network.md` |
+| `net/route.rs` | netlink's route dumps: the interfaces and their addresses | `network.md` |
 | `time.rs` | virtual clocks, and the random source | `time.md` |
 | `arch/mod.rs` | the CPU's setup: GDT, TSS, IDT with Linux's selectors, `syscall`, FPU and AVX state | here |
 | `arch/trap.rs` | entering and leaving the kernel: syscalls, faults, the saved registers | `processes.md` |
@@ -63,7 +64,9 @@ under `/proc` or `/sys` not there (`ENOENT`); `kill(-1)` (`ESRCH`);
 `arch_prctl` but for fs's and gs's base (`EINVAL`); `SA_NODEFER` and `SA_RESETHAND`
 (ignored); a repeating `setitimer` (fires once); `EFD_SEMAPHORE` (a plain
 counter); `close_range`'s flags (`EINVAL`); `MSG_PEEK` on an in-guest stream
-(`EINVAL`). What is approximated on
+or a netlink socket (`EINVAL`); a socket of a family, type, or protocol
+not there (`EAFNOSUPPORT`, or `EOPNOTSUPP`, `EINVAL`); a netlink request
+but the route dumps (an `EOPNOTSUPP` answer). What is approximated on
 purpose, without a log, is a known difference from Linux. The kernel sends its log only
 when the boot block asks (`host::LOGGING`: `wl run --log`, the benchmark
 runners, and the tests); otherwise `log!` and `missing` do nothing, not

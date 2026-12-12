@@ -232,7 +232,7 @@ private networks, or cloud metadata.
 | `processes.md` | threads, scheduling at syscalls, blocking, signals, ids | `proc.rs`, `proc/signal.rs`, `proc/cred.rs`, `arch/trap.rs` |
 | `files.md` | the file tree over the image, fds, pipes, polling | `fs.rs`, `fs/file.rs`, `fs/fd.rs`, `fs/pipe.rs`, `fs/poll.rs` |
 | `time.md` | virtual time; real time from the network | `time.rs` |
-| `network.md` | sockets at the VMM, loopback, egress policy, DNS | `net.rs`, `net/msg.rs`, `crates/vmm/src/net.rs` |
+| `network.md` | sockets at the VMM, loopback, interfaces (netlink), egress policy, DNS | `net.rs`, `net/msg.rs`, `net/route.rs`, `crates/vmm/src/net.rs` |
 | `images.md` | pulling, flattening, the image format | `crates/image`, `crates/host/src/{store,import}.rs` |
 | `journals.md` | record and replay | `crates/host/src/journal.rs` |
 | `running.md` | `wl run`, live environments, fork | `crates/host` |

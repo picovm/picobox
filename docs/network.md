@@ -4,7 +4,7 @@ The guest has no network stack: its socket calls go to the VMM, which
 makes them on host sockets, so the host's TCP/IP does the protocol.
 Loopback stays inside the guest. The VMM decides where the guest may go.
 
-## How it works (`net.rs`, `net/msg.rs`; the VMM's `crates/vmm/src/net.rs`)
+## How it works (`net.rs`, `net/msg.rs`, `net/route.rs`; the VMM's `crates/vmm/src/net.rs`)
 
 Internet sockets go to the VMM at the socket level, as gVisor's host
 network and libkrun's TSI do: the VMM makes the calls on host sockets,
@@ -78,6 +78,24 @@ and broadcast addresses `ENETUNREACH` (an IPv4-mapped IPv6 address
 counts as IPv4). Every connect and every send naming an address is
 checked. (`Reach::AlsoHost` lets a test's guest reach a server on the
 host's loopback.)
+
+The interfaces are a container's on Docker's default network: `lo`
+(127.0.0.1/8 and ::1) and `eth0` (172.17.0.2/16), which stands for the
+host's network the VMM reaches. Programs find them over netlink, which
+stays in the guest (`net/route.rs`): a `NETLINK_ROUTE` socket answers
+the dumps of the interfaces (`RTM_GETLINK`) and of their addresses
+(`RTM_GETADDR`) that glibc's `getifaddrs`, `if_nameindex`, and
+getaddrinfo's `AI_ADDRCONFIG` make (Postfix lists the interfaces so), each
+ending `NLMSG_DONE`, and anything else with an `EOPNOTSUPP` error (logged
+as missing). The answers wait in a pipe, a message to a receive, so
+`recvmsg` and poll work as on any socket. eth0 is there for
+`AI_ADDRCONFIG`, which counts no loopback address: with lo alone,
+resolving a name for IPv4 only would fail. With no IPv6 address but
+::1, `AI_ADDRCONFIG` asks for IPv4 only (as in a Docker container;
+before netlink, glibc assumed both). eth0's address is the guest's own,
+as loopback's are: it binds, and a connect to it reaches a listener on
+its port (programs that pick a non-loopback address from `getifaddrs`,
+as gloo and MPI do, then listen there).
 
 DNS is the program's own (libc reads `/etc/resolv.conf` and asks over
 UDP), so it needs only that file: flattening puts one in place of the

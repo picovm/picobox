@@ -245,7 +245,7 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_rt_sigreturn => signal::rt_sigreturn(frame),
 
             // Sockets: net.rs
-            __NR_socket => net::socket(a0, a1),
+            __NR_socket => net::socket(a0, a1, a2),
             __NR_connect => net::connect(a0, a1, a2),
             __NR_bind => net::bind(a0, a1, a2),
             __NR_listen => net::listen(a0),
