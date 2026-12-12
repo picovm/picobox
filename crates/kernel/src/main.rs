@@ -307,10 +307,7 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_eventfd => poll::eventfd2(a0, 0),
             __NR_pipe => file::pipe2(a0, 0),
             __NR_fork => proc::clone(frame, SIGCHLD as u64, 0, 0, 0, 0),
-            __NR_vfork => {
-                let flags = (CLONE_VM | CLONE_VFORK | SIGCHLD) as u64;
-                proc::clone(frame, flags, 0, 0, 0, 0)
-            }
+            __NR_vfork => proc::clone(frame, (CLONE_VM | CLONE_VFORK | SIGCHLD) as u64, 0, 0, 0, 0),
             __NR_poll => poll::poll(a0, a1, poll::from_ms(a2)),
             __NR_select => poll::select(a0, [a1, a2, a3], (a4 != 0).then(|| time::timeval(a4))),
             __NR_time => time::time(a0),
@@ -353,10 +350,7 @@ fn user_bytes(addr: u64, len: usize) -> &'static [u8] {
 }
 
 fn user_bytes_mut(addr: u64, len: usize) -> &'static mut [u8] {
-    match len {
-        0 => &mut [],
-        _ => unsafe { slice::from_raw_parts_mut(addr as *mut u8, len) },
-    }
+    if len == 0 { &mut [] } else { unsafe { slice::from_raw_parts_mut(addr as *mut u8, len) } }
 }
 
 /// Write to an optional (non-NULL) user pointer.

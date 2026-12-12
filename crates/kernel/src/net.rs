@@ -50,6 +50,8 @@ pub struct Socket {
     queue: Option<VecDeque<SocketRef>>,
     /// The POLL* events a program found the host socket not ready for.
     awaited: u32,
+    /// An error a receive took from the host socket after data, for the next.
+    error: Option<u32>,
     /// Options set, by level and name: they change nothing here, but read
     /// back as set (gRPC checks TCP_NODELAY so).
     options: BTreeMap<(u32, u32), u32>,
@@ -69,6 +71,7 @@ impl Socket {
             stream: None,
             queue: None,
             awaited: 0,
+            error: None,
             options,
         }
     }
@@ -354,20 +357,51 @@ pub fn recv(socket: &SocketRef, out: &mut [u8], nonblock: bool) -> Result<(u64, 
         let n = stream.read(out).ok_or(would_block(nonblock))?;
         return Ok((n as u64, s.peer.clone().unwrap_or_default()));
     }
-    let max = out.len().min(IO_BUF_SIZE - 16 - 4 - NET_ADDR_SIZE) as u32;
-    match call(NET_RECV, s.host.ok_or(ENOTCONN)?, &[&max.to_le_bytes()]) {
-        (Err(EAGAIN), _) => {
-            s.awaited |= POLLIN;
-            Err(would_block(nonblock))
-        }
-        (Err(e), _) => Err(e),
-        (Ok(n), data) => {
-            let (from, bytes) = data.split_at(4 + NET_ADDR_SIZE);
-            out[..n].copy_from_slice(&bytes[..n]);
-            let from_len = u32::from_le_bytes(from[..4].try_into().unwrap()) as usize;
-            Ok((n as u64, from[4..4 + from_len.min(NET_ADDR_SIZE)].to_vec()))
+    if let Some(e) = s.error.take() {
+        return Err(e);
+    }
+    let host = s.host.ok_or(ENOTCONN)?;
+    let mut got = 0;
+    let mut from = Vec::new();
+    // A stream's receive takes all there is, up to `out`, as Linux's: tokio
+    // takes a short read as the socket drained (and waits for more), so
+    // what crosses the VMM at once mustn't cut it short. A datagram is one.
+    loop {
+        let max = (out.len() - got).min(IO_BUF_SIZE - 16 - 4 - NET_ADDR_SIZE);
+        let (n, data) = match call(NET_RECV, host, &[&(max as u32).to_le_bytes()]) {
+            (Ok(n), data) => (n, data),
+            (Err(EAGAIN), _) if got == 0 => {
+                // A thread about to block gains nothing by the event, and two
+                // would wake each other for good.
+                if nonblock {
+                    crate::proc::event();
+                }
+                s.awaited |= POLLIN;
+                return Err(would_block(nonblock));
+            }
+            (Err(EAGAIN), _) => break,
+            (Err(e), _) if got == 0 => return Err(e),
+            // Taken from the host socket: Linux's comes with the next receive.
+            (Err(e), _) => {
+                s.error = Some(e);
+                break;
+            }
+        };
+        let (addr, bytes) = data.split_at(4 + NET_ADDR_SIZE);
+        out[got..got + n].copy_from_slice(&bytes[..n]);
+        got += n;
+        let addr_len = u32::from_le_bytes(addr[..4].try_into().unwrap()) as usize;
+        from = addr[4..4 + addr_len.min(NET_ADDR_SIZE)].to_vec();
+        if n < max || got == out.len() || s.ty != SOCK_STREAM {
+            break;
         }
     }
+    // Read dry: what comes next is a new edge for EPOLLET, even before the
+    // next epoll_wait looks (as on Linux).
+    if got < out.len() {
+        crate::proc::event();
+    }
+    Ok((got as u64, from))
 }
 
 /// How much a send may put in now (the in-guest stream's room).
@@ -618,10 +652,7 @@ pub fn ready(socket: &SocketRef) -> (bool, bool) {
 /// What the VMM said a socket is ready for: an error or a hangup is for
 /// whoever reads or writes to find.
 fn ready_for(events: u32) -> u32 {
-    match events & (POLLERR | POLLHUP) {
-        0 => events,
-        _ => POLLIN | POLLOUT,
-    }
+    if events & (POLLERR | POLLHUP) == 0 { events } else { POLLIN | POLLOUT }
 }
 
 /// When no thread can run: wait until a socket a program found not ready

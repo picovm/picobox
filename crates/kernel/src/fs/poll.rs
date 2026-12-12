@@ -25,14 +25,9 @@ fn ready(f: &OpenFile) -> u32 {
         Kind::Inet(s) => crate::net::ready(s),
         _ => (true, true),
     };
-    let mut events = 0;
-    if read && f.flags & O_ACCMODE != O_WRONLY {
-        events |= POLLIN;
-    }
-    if write && f.flags & O_ACCMODE != O_RDONLY {
-        events |= POLLOUT;
-    }
-    events
+    let readable = if read && f.flags & O_ACCMODE != O_WRONLY { POLLIN } else { 0 };
+    let writable = if write && f.flags & O_ACCMODE != O_RDONLY { POLLOUT } else { 0 };
+    readable | writable
 }
 
 /// A timeout in ms, negative for none (x86-64's poll), in ns.
@@ -76,10 +71,7 @@ pub fn poll(fds: u64, count: u64, timeout: Option<u64>) -> Result<u64> {
 /// and come back holding what is ready. Waits up to `timeout` ns, if any.
 pub fn select(n: u64, sets: [u64; 3], timeout: Option<u64>) -> Result<u64> {
     let len = (n as usize).div_ceil(64) * 8;
-    let get = |addr: u64| match addr {
-        0 => vec![0; len],
-        _ => user_bytes(addr, len).to_vec(),
-    };
+    let get = |addr: u64| if addr == 0 { vec![0; len] } else { user_bytes(addr, len).to_vec() };
     let want = sets.map(get);
     let mut got = [vec![0u8; len], vec![0; len], vec![0; len]];
     let mut found = 0;

@@ -13,8 +13,15 @@ guest and no network card. `wl` gives every run the network, as Docker
 gives a container by default, and with `--network none`, none (the VMM
 opens no socket; loopback in the guest still works: an RL episode that
 must repeat exactly runs this way); each guest socket has a host socket; the VMM's connect blocks (the whole VM waits), and its sends and
-receives don't. A send can name an address and a receive reports the
-sender, so UDP works connected or not; `sendmmsg` and `recvmsg` (the
+receives don't. A stream's receive takes all there is up to its buffer,
+in as many VMM calls as that takes, as Linux's does (tokio takes a short
+read as the socket drained and waits for an edge; uv's downloads timed
+out so); one that leaves the host socket empty (a short read, or none
+without blocking) is an event (`proc::event`), so EPOLLET reports bytes
+that come before the next epoll_wait, as a new edge on Linux (a receive
+about to block makes none: two would wake each other for good). An error
+the host gives after data waits in the socket for the next receive. A send can name an address and a
+receive reports the sender, so UDP works connected or not; `sendmmsg` and `recvmsg` (the
 resolvers' calls) are `sendto` and `recvfrom` over iovecs. The kernel
 keeps what programs see: the fd, the addresses, and readiness: poll and
 epoll ask the VMM (a wait with no time to wait), and what a program found

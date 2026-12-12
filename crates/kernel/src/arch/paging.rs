@@ -48,14 +48,9 @@ fn entry(pml4: u64, addr: u64, create: bool) -> Option<&'static mut u64> {
 /// PROT_NONE keeps the page but makes it the kernel's, so the program
 /// faults on it.
 fn flags(prot: u32) -> u64 {
-    let mut flags = PRESENT;
-    if prot != PROT_NONE {
-        flags |= USER;
-    }
-    if prot & PROT_WRITE != 0 {
-        flags |= WRITABLE;
-    }
-    flags
+    let user = if prot != PROT_NONE { USER } else { 0 };
+    let writable = if prot & PROT_WRITE != 0 { WRITABLE } else { 0 };
+    PRESENT | user | writable
 }
 
 pub fn map(pml4: u64, addr: u64, frame: u64, prot: u32) {
