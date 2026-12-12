@@ -1,8 +1,10 @@
 //! Set the thread pointer (x86-64: arch_prctl ARCH_SET_FS) and read
 //! through it, as libc does for errno and thread-local variables. Then
 //! gs's base (ARCH_SET_GS), which Thunderbird's wasm2c sandboxes
-//! ("segue") point at their memory: read through it, and kept across a
-//! switch to a forked child, which inherits it.
+//! ("segue") point at their memory: read through it, inherited by a forked
+//! child, and kept across the switch to it, though the child sets its own.
+//! An address outside the program's half is EPERM, for either base (the
+//! kernel's wrmsr of a non-canonical one would fault).
 
 #![no_std]
 #![no_main]
@@ -17,6 +19,7 @@ const ARCH_SET_FS: u64 = 0x1002;
 
 static mut TLS: u64 = 0x1234_5678;
 static mut SEGUE: u64 = 0x9abc_def0;
+static mut CHILDS: u64 = 0x1111_2222;
 
 fn gs0() -> u64 {
     let value: u64;
@@ -35,9 +38,16 @@ fn main() -> u64 {
     let child = guest::fork();
     if child == 0 {
         println!("child: gs:0 = {:#x}", gs0());
+        syscall3(__NR_arch_prctl, ARCH_SET_GS, &raw mut CHILDS as u64, 0);
+        println!("child, its own: gs:0 = {:#x}", gs0());
         guest::exit(0);
     }
     guest::wait(child);
     println!("after the child: gs:0 = {:#x}", gs0());
+    for code in [ARCH_SET_FS, ARCH_SET_GS] {
+        let kernel_half = syscall3(__NR_arch_prctl, code, 1 << 63, 0);
+        let past_the_end = syscall3(__NR_arch_prctl, code, 1 << 47, 0);
+        println!("{code:#x} outside: {kernel_half} {past_the_end}");
+    }
     0
 }

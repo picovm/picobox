@@ -37,6 +37,8 @@ const MSR_GS_BASE: u32 = 0xc000_0101;
 /// arch_prctl's code for gs's base (Linux's asm/prctl.h; linux-raw-sys
 /// has only ARCH_SET_FS).
 const ARCH_SET_GS: u32 = 0x1001;
+/// Linux's highest user address plus one, less a guard page.
+const TASK_SIZE_MAX: u64 = (1 << 47) - 4096;
 
 /// rflags bits: TF single-steps (a trap after each instruction); IF lets
 /// interrupts in; DF makes string instructions run backwards; IOPL is a
@@ -353,6 +355,11 @@ extern "C" fn exception_entry() -> ! {
 /// too: with CR4.FSGSBASE off, only this and clone set them, so a switch
 /// needn't read them back.
 pub fn arch_prctl(arch: &mut Context, code: u64, addr: u64) -> crate::Result<u64> {
+    // Past the program's half, as Linux refuses it: a non-canonical base
+    // would fault our wrmsr.
+    if addr >= TASK_SIZE_MAX {
+        return Err(linux_raw_sys::errno::EPERM);
+    }
     match code as u32 {
         ARCH_SET_FS => arch.fs_base = addr,
         ARCH_SET_GS => arch.gs_base = addr,
