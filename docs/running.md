@@ -335,3 +335,13 @@ The window manager is for Wine: without one, winex11 waits up to 2 s
 for a WM_STATE change only a window manager sends, so typing lagged by
 seconds; with openbox a key reaches the window in about 25 ms
 (2026-11-14).
+a benchmark image is a Linux desktop the same way: Xfce 4.18 (its
+session, xfwm4, the panel, xfdesktop, on a D-Bus session bus) and
+Firefox ESR opening a local page, then a site, run with `-m 4g` and
+otherwise started as `wine-gui` is. The desktop, the pages, and typing
+and clicks through VNC are as under docker, the captures the same pixels
+but a scrollbar's (2026-11-14), with no kernel change. xfwm4 runs
+without its compositor: one coming up after Firefox's window has Firefox
+reset its renderer, after which the window stays black or empty, under
+docker 1 start in 3, here every start (the schedule is the same each
+time).
