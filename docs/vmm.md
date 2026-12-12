@@ -115,8 +115,10 @@ terminal is read blocking still (`Source::stdin_fd` none): its whole VM
 waits at the RECV, as before. A live environment stops after a RECV of
 stdin it responds to with -EAGAIN; poll says stdin is always readable (a known gap).
 Frames go back by RELEASE, a call of its own (a list of frame
-addresses, wherever they are), not with an input. There is no listen
-or accept: no inbound connections, by decision (`design.md`); loopback
+addresses, wherever they are), not with an input. A listen is a DIAL
+(`DIAL_LISTEN`: the host listens on its 127.0.0.1) and an accept a RECV
+on it, whose response is the new channel and the peer, an input as any
+RECV's (`network.md`); a connection from the guest to its own listener
 stays in the guest.
 
 Any other exit (another port, MMIO, a read) ends the VM with an error.
@@ -130,7 +132,7 @@ variant per thing the VMM does, each field in range, which is all a
 `Host` is handed: a live host hands `Net` the `Call`, whose functions
 take its fields and read the bytes no more): an
 op it knows, a SEND's sockaddr within its data, a RECV's most within the
-response, a WAIT's timeout, and a DIAL's family an internet one. Any other
+response, a WAIT's timeout, and a DIAL's family an internet one (a listen's too). Any other
 request ends the VM, with an error saying what it was.
 So a guest's request ends its VM, with an error, and never panics the
 VMM; the fuzzer holds it to that (below). A RELEASE's frames outside

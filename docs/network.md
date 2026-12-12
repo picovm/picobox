@@ -4,7 +4,9 @@ The guest has no network stack: an internet socket's connection is a
 byte channel the VMM dials on a host socket, so the host's TCP/IP does
 the protocol.
 Loopback stays inside the guest. The guest reaches wherever the host
-does, as a container does.
+does, as a container does, and a guest's TCP listener is one on the
+host's 127.0.0.1 too, as `docker run -p 127.0.0.1:P:P` would
+make it for each port.
 
 ## How it works (`socket.rs`, `net.rs`; the host's `crates/host/src/respond/net.rs`)
 
@@ -13,8 +15,10 @@ call matches on it:
 
 - `Unconnected`: inside the guest, neither listening nor connected,
   where a Unix socket starts.
-- `Listening`: its queue of connections for `accept` (`accept4`'s flags
-  but SOCK_NONBLOCK and SOCK_CLOEXEC are EINVAL first, as Linux's).
+- `Listening`: its queue of connections from inside the guest for
+  `accept` (`accept4`'s flags but SOCK_NONBLOCK and SOCK_CLOEXEC are
+  EINVAL first, as Linux's), and an internet socket's listening channel
+  on the host (below), if the host could listen.
 - `Connected`: a stream connected inside the guest (loopback,
   Unix, a socketpair), its `Ends` and the peer's address.
 - `Datagram`: a Unix datagram socket, its `Ends` (below) and the peer it
@@ -180,7 +184,31 @@ is then from the address it reached, as Linux picks it (Redis lets only
 loopback peers in). A socket's own address (`Local`) is unbound, bound
 with its key in the table, or, an accepted one's, its listener's, not in
 the table. With nothing listening there, a stream's connect goes to
-the host's same port (`ECONNREFUSED` if nothing listens there either). A datagram socket's connect
+the host's same port (`ECONNREFUSED` if nothing listens there either).
+
+A listen of an internet stream is also the host's, so a server in the
+guest is reached from the host (a GUI through noVNC, a dev server,
+Jupyter): `listen` DIALs a channel with `DIAL_LISTEN`, and the host
+binds 127.0.0.1 at the guest's port, whatever address the guest bound
+(loopback only: nothing beyond the host reaches in), with SO_REUSEADDR,
+and listens, non-blocking. A port the host can't take (another
+environment's, a host service's: `EADDRINUSE`) leaves the listener the
+guest's alone, logged as missing. `accept` takes the in-guest queue
+first, then RECVs on the listening channel, its `arg` the channel the
+kernel picked for the connection: the host `accept4`s onto that
+channel and responds with it and the peer's sockaddr (`-EAGAIN`: none
+yet, and the listener awaits POLLIN). The accepted socket is a host
+stream connected (`Outbound::Connected`), so it reads, writes, and polls
+as an outbound one; an IPv6 listener's IPv4 peer is IPv4-mapped, as
+Linux gives it. The listener's readiness is its queue's or its
+channel's POLLIN (the host's poll of a listening socket), its EPOLLET
+events the queue's count and the channel's edges, and its close the
+channel's HANGUP_CLOSE, which closes the host's socket. An accept's
+response is a RECV's, recorded in the journal, so a session with
+incoming connections replays. A branch's copy has lost the host's
+listener (`ECONNRESET` at its next accept): the copy's listener goes on
+in the guest alone. A client in the guest connecting to its own
+listener stays inside, as before. A datagram socket's connect
 goes to the VMM always, having no listener to reach. Its bind stays in
 the guest (`getsockname` reads it back), but its sends and receives go
 through its host socket, on a port the host picks: nothing sent to the
