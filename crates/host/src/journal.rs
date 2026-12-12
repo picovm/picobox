@@ -242,8 +242,7 @@ pub struct Replay<'a, H> {
 
 /// A call as a person reads it: its op's name, and its channel.
 pub fn call(op: u32, channel: u32) -> String {
-    let ops = ["?", "DIAL", "SEND", "RECV", "WAIT", "HANGUP", "RELEASE", "EXIT"];
-    format!("{} on {channel}", ops.get(op as usize).unwrap_or(&"?"))
+    format!("{} on {channel}", OP_NAMES.get(op as usize).unwrap_or(&"?"))
 }
 
 fn diverged(what: &str) -> io::Error {

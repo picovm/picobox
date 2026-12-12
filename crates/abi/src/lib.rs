@@ -213,6 +213,8 @@ pub const HANGUP: u32 = 5;
 pub const RELEASE: u32 = 6;
 pub const EXIT: u32 = 7;
 pub const EXIT_PANIC: u32 = 256;
+/// The calls' names, by number (0 none of them), for people reading them.
+pub const OP_NAMES: [&str; 8] = ["?", "DIAL", "SEND", "RECV", "WAIT", "HANGUP", "RELEASE", "EXIT"];
 
 /// The channels there from boot; dialed ones are numbered from
 /// FIRST_DIALED.
