@@ -7,7 +7,7 @@
 
 use picobox_host::journal::Header;
 use picobox_host::record::Recorder;
-use picobox_host::{Exit, ImageFile, Input, Live, Source, Tracing};
+use picobox_host::{Counted, Exit, ImageFile, Input, Live, Source, Tracing};
 use picobox_tests::{BUILD, Captured, Content, Outcome, image_of, replay, run_on, test_run};
 use picobox_tests::{vm, vm_console, vm_instructions, vm_trace};
 use std::collections::BTreeMap;
@@ -397,6 +397,118 @@ fn a_trace_counts_allocations() {
     let counted = log.lines().filter(|l| l.contains(" allocs "));
     let allocating = counted.filter(|l| !l.ends_with(" allocs 0")).count();
     assert!(allocating > 0, "{log}");
+}
+
+/// `name` run with the trace `tracing`: its rows (a count, then the
+/// row), the header past, once it exited 0.
+fn trace_rows(name: &str, tracing: Tracing) -> Vec<(u64, String)> {
+    let (out, log) = picobox_tests::vm_traced(image(&program(name)), &["/prog"], tracing);
+    assert_eq!(out.exit, Exit::Code(0), "{log}");
+    let rows = log.lines().filter_map(|l| l.split_once(' '));
+    let counted = rows.filter_map(|(n, row)| Some((n.parse().ok()?, row.to_string())));
+    counted.collect()
+}
+
+/// The trace kinds a debug kernel alone has places for, which a release
+/// build refuses, saying why: hot.rs, run with each.
+fn refused_in_release(tracing: Tracing) -> bool {
+    if cfg!(debug_assertions) {
+        return false;
+    }
+    let image = image(&program("hot"));
+    let mut vm = picobox_host::boot(image, &test_run(&["/prog"], &[], "/"), false).unwrap();
+    let mut host = Live::new(Captured::default());
+    let mut out = Vec::new();
+    let traced = picobox_host::run_with(&mut vm, &mut host, Some((tracing, &mut out)), None);
+    let why = traced.err().map(|e| e.to_string()).unwrap_or_default();
+    assert!(why.contains("needs a debug pbox"), "{why}");
+    true
+}
+
+/// `--trace=allocs` names each allocation by the kernel function it is
+/// inlined in: hot.rs opens files, and its warm-up makes a pipe and a
+/// socket, each allocating in its own (a watchpoint on the debug kernel's
+/// count; in release, refused).
+#[test]
+fn a_trace_of_allocs_names_their_sites() {
+    if refused_in_release(Tracing::Counts(Counted::Allocs)) {
+        return;
+    }
+    let rows = trace_rows("hot", Tracing::Counts(Counted::Allocs));
+    let at = |site: &str| rows.iter().any(|(n, row)| *n > 0 && row == site);
+    let sites = [
+        "picobox_kernel::file::open_file",
+        "<picobox_kernel::pipe::Pipe>::with",
+        "picobox_kernel::socket::socket",
+    ];
+    for site in sites {
+        assert!(at(site), "{site}: {rows:#?}");
+    }
+}
+
+/// `--trace=frames` names each frame's taker, with its pool, and each
+/// freer: hot.rs's fresh anonymous pages are a program's, taken at its
+/// faults (`mm::page_fault`, inlined in `handle_exception`), and given
+/// back as it unmaps them; files.rs's files' pages are the kernel's own,
+/// lasting (in release, refused).
+#[test]
+fn a_trace_of_frames_names_takers_and_freers() {
+    if refused_in_release(Tracing::Counts(Counted::Frames)) {
+        return;
+    }
+    let rows = trace_rows("hot", Tracing::Counts(Counted::Frames));
+    let taken = rows.iter().find(|(_, row)| row == "picobox_kernel::handle_exception program");
+    assert!(taken.is_some_and(|(n, _)| *n >= 20), "{rows:#?}");
+    assert!(rows.iter().any(|(_, row)| row.ends_with(" freed")), "{rows:#?}");
+    assert!(rows.iter().all(|(_, row)| !row.starts_with("? ")), "{rows:#?}");
+    let files = trace_rows("files", Tracing::Counts(Counted::Frames));
+    assert!(files.iter().any(|(_, row)| row.ends_with(" lasting")), "{files:#?}");
+}
+
+/// `--trace=faults` counts the page faults by where, mode, access and
+/// page, in release as in debug: hot.rs touches a fresh anonymous page
+/// each round (a program's write, its page missing), and reads its code
+/// and data in as it starts.
+#[test]
+fn a_trace_of_faults_sorts_them() {
+    let rows = trace_rows("hot", Tracing::Counts(Counted::Faults));
+    let count = |end: &str| {
+        let ending = rows.iter().filter(|(_, row)| row.ends_with(end));
+        ending.map(|(n, _)| n).sum::<u64>()
+    };
+    assert!(count(" user write missing") >= 20, "{rows:#?}");
+    assert!(count(" user read missing") > 0, "{rows:#?}");
+}
+
+/// Every kind of trace changes nothing the guest does: signals.rs (its
+/// trap flag's #DB among them) recorded plain and under each, the same
+/// journal, output, exit, and guest instructions.
+#[test]
+fn every_trace_kind_changes_nothing() {
+    let image = image(&program("signals"));
+    let header = Header { image: String::new(), run: test_run(&["/prog"], &[], "/") };
+    let record = |tracing: Option<Tracing>| {
+        let mut journal = Vec::new();
+        let mut record =
+            Recorder::new(Live::new(Captured::default()), &mut journal, &header, None).unwrap();
+        let mut vm = picobox_host::boot(image, &header.run, false).unwrap();
+        let mut trace = Vec::new();
+        let counter = picobox_host::profile::counter(0).unwrap();
+        let traced = tracing.map(|tracing| (tracing, &mut trace as &mut dyn Write));
+        let (ran, _) = picobox_host::run_with(&mut vm, &mut record, traced, None).unwrap();
+        let instructions = picobox_host::profile::count(&counter).unwrap();
+        let picobox_host::Ran::Exited(exit) = ran else { panic!("paused") };
+        let output = record.finish().unwrap().source.output;
+        (journal, output, exit, instructions)
+    };
+    let plain = record(None);
+    let mut kinds = vec![Tracing::Counts(Counted::Faults)];
+    if cfg!(debug_assertions) {
+        kinds.extend([Tracing::Counts(Counted::Allocs), Tracing::Counts(Counted::Frames)]);
+    }
+    for tracing in kinds {
+        assert!(record(Some(tracing)) == plain, "a trace changed the run");
+    }
 }
 
 /// A wait past its deadline ends once, with its result, and isn't tried

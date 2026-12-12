@@ -25,7 +25,7 @@ use picobox_init::{COUNTS, FLAGS};
 pub use picobox_vmm::live::{Input, Live, Net, Source};
 pub use picobox_vmm::{Exit, Frozen, Ran, Responder, Then, Vm};
 use picobox_vmm::{Image, Mmap};
-pub use profile::Tracing;
+pub use profile::{Counted, Tracing};
 use profile::{Profile, Trace};
 use stat::{Calls, Counting};
 use std::error::Error;

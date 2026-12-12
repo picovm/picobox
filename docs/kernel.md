@@ -150,7 +150,7 @@ field: boot makes its vnode and holds it for good, so its slot in
 | The random generator (`RANDOM`) | `pseudo.rs` | its state | boot; it only moves on |
 | The hypercall's side (`CALLS`) | `hypercall.rs` | `Calls`: a POLL's pairs (kept for their room), whether it logs, the hashes of what `missing` has logged | boot |
 | The CPU's tables | `arch.rs` | GDT, TSS, IDT | boot |
-| Debug counters | `heap.rs`, `frame.rs` | for the trace line and the tests: allocations, frames taken (read by `picobox-host/src/profile.rs`) | boot |
+| Debug counters | `heap.rs`, `frame.rs` | for the trace line and the tests: allocations, frames taken (read by `picobox-host/src/profile.rs`, the allocations' also by `--trace=allocs`'s watchpoint) | boot |
 
 **unsafe.** Each unsafe operation is its own block with a `// SAFETY:`
 comment naming what it relies on; `main.rs` denies `unsafe_op_in_unsafe_fn`

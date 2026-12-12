@@ -71,13 +71,17 @@ fn main() {
     // Where the kernel's trace probes (src/profile.rs): the addresses of
     // symbols, by their demangled paths.
     let symbols = symbols::symbols(section(symtab), section(strtab));
-    // The debug counters only where a debug kernel has them; the others
+    // The debug counters, and the frames' take and free (the release
+    // kernel inlines them), only where a debug kernel has them; the others
     // always (profile.rs's `env!` stops the build without one).
     for (env, path) in [
         ("HANDLE_SYSCALL", "picobox_kernel::handle_syscall"),
         ("MONOTONIC_NS", "picobox_kernel::time::CLOCK"),
         ("TASKS", "picobox_kernel::process::TASKS"),
         ("RESCHEDULE", "picobox_kernel::sched::reschedule"),
+        ("EXCEPTION_STUBS", "picobox_kernel::arch::exception_stubs"),
+        ("TRY_ALLOC", "picobox_kernel::frame::try_alloc"),
+        ("FRAMES_PUSH", "<picobox_kernel::frame::Frames>::push"),
         ("FRAMES_TAKEN", "picobox_kernel::frame::FRAMES_TAKEN"),
         ("HEAP_ALLOCS", "picobox_kernel::heap::HEAP_ALLOCS"),
     ] {
