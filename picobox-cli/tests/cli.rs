@@ -2997,3 +2997,61 @@ fn the_ui_replays_a_recording_to_a_command() {
     let gone: Value = serde_json::from_slice(&gone).unwrap();
     assert_eq!(gone["commands"].as_array().unwrap().len(), 3, "{gone}");
 }
+
+/// Watching an environment changes nothing it runs: its screen is taken
+/// in a branch (here busybox, nc on 5900 standing in for a desktop's
+/// VNC server, with no xwd, so each take fails in the branch), so its
+/// command list and its journal's commands stay as they were (each
+/// branch's request wakes it, a few reads with no input in its journal),
+/// and no branch or branch journal is left.
+#[test]
+fn watching_adds_no_command() {
+    use serde_json::{Value, json};
+    let _alone = sweeps_alone();
+    let image = pinned("busybox");
+    let journal = fresh(concat!(env!("CARGO_TARGET_TMPDIR"), "/watched.pbox"));
+    let env = Stopping::run(&["--journal", journal, &image]);
+    let listen = "(sleep 60 | nc -l -p 5900) > /dev/null 2>&1 &";
+    pbox(&["exec", &env, "sh", "-c", listen]);
+    let (_ui, addr, token) = ui(None);
+    let post = |action: &str, body: Value| -> (u32, Vec<u8>) {
+        http(&addr, &format!("/api/{action}"), Some(&token), Some(&body.to_string()))
+    };
+    let ours = || -> Value {
+        let (_, envs) = http(&addr, "/api/envs", Some(&token), None);
+        let envs: Vec<Value> = serde_json::from_slice(&envs).unwrap();
+        envs.into_iter().find(|r| r["name"] == *env).unwrap()
+    };
+    let started = std::time::Instant::now();
+    while ours()["screen"] != true && started.elapsed().as_secs() < 30 {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(ours()["screen"], true, "nc on 5900");
+    // Its journal's commands, each where it began (the last one's
+    // `after`, the journal's end, moves with the branches' wakes).
+    let commands = || -> Vec<(Value, Value)> {
+        let (_, timeline) = post("timeline", json!({"journal": journal}));
+        let timeline: Value = serde_json::from_slice(&timeline).unwrap();
+        let commands = timeline["commands"].as_array().unwrap().iter();
+        commands.map(|c| (c["at"].clone(), c["argv"].clone())).collect()
+    };
+    let done = ours()["doing"]["done"].clone();
+    let recorded = commands();
+    // Its copies, by their records' parent (others' tests run beside).
+    let copies = || {
+        let lines = pbox(&["ps", "--json"]);
+        let records = lines.lines().map(|line| serde_json::from_str::<Value>(line).unwrap());
+        records.filter(|r| r["parent"]["name"] == *env).count()
+    };
+    for _ in 0..3 {
+        let (status, why) = post("screen", json!({"name": *env}));
+        assert_eq!(status, 500, "{}", String::from_utf8_lossy(&why)); // no xwd in busybox
+    }
+    assert_eq!(ours()["doing"]["done"], done);
+    assert_eq!(commands(), recorded);
+    assert_eq!(copies(), 0, "a branch left");
+    let dir = std::path::Path::new(journal).parent().unwrap();
+    let entries = std::fs::read_dir(dir).unwrap().flatten();
+    let left = entries.filter(|e| e.file_name().to_string_lossy().starts_with("watched.pbox."));
+    assert_eq!(left.count(), 0, "a branch's journal left");
+}

@@ -463,10 +463,11 @@ its original's. The server writes the file as it starts serving, as it
 gives a command to init, and as the command exits, the owner's alone
 (0600: arguments can hold what a journal does), as `<name>.doing.new`
 renamed into place; `unpublish` removes both with the record. It is a
-file and not a request for the reason above: a request would wake the
-guest into its journal, and one sent while a command runs would wait for
-it to end (the server accepts no other client meanwhile). A snapshot
-has none: it runs nothing.
+file and not a request: reading a
+file perturbs nothing, where a request would wake the guest into its
+journal (above), and one sent while a command runs would wait for it to
+end (the server accepts no other client meanwhile). A snapshot has
+none: it runs nothing.
 
 ## pbox ui (`picobox-cli/src/ui.rs`)
 
@@ -480,8 +481,9 @@ within ten seconds), the page (`ui.html`, plain HTML and JavaScript
 embedded by `include_str!`) polling `GET /api/envs` once a second, each
 poll once the one before has answered. Every route but the page, its fonts, and
 noVNC's files takes the token, as a query's `token=` or an `X-Token`
-header (403 without, an unknown path too): any local user reaches the
-loopback, and the actions run commands in the environments.
+header (403 without, an unknown path too). The token is there because
+the loopback is every local user's, and the actions run commands in the
+environments.
 
 | Route | Answer |
 |---|---|
@@ -492,7 +494,7 @@ loopback, and the actions run commands in the environments.
 | `POST /api/branch`, `/api/snapshot` | `{"name"}`: the request `pbox branch` (of an environment or a snapshot) or `pbox snapshot` makes; `{"name"}` of the copy |
 | `POST /api/stop` | `{"name"}`: `pbox stop`'s request, of an environment or a snapshot; `{}` |
 | `POST /api/checkpoint` | `{"name"}`, a recorded environment's: its checkpoint written beside its journal, `<journal>.<seconds>.checkpoint`, where `pbox replay --at` finds it; `{"file"}` |
-| `POST /api/screen` | `{"name"}`: a desktop's screen, `xwd -root -display :0` run in it (an exec, so in its journal), the XWD file as it is, which the page draws |
+| `POST /api/screen` | `{"name"}`: a desktop's screen from a copy, never the environment itself, as watching must not change what is watched: a branch of it (between commands, copy-on-write: the request waits while a command runs, so the page takes none then), `xwd -root -display :0` in the branch, the branch stopped and its journal removed; the XWD file as it is, which the page draws. The environment's commands, its `doing` and its journal's, are as they were; the branch's request wakes it, a few reads with no input in its journal (as any request's, above) |
 | `POST /api/timeline` | `{"journal"}`, a recording's journal (a live environment's, read as far as it is whole, or one gone): `{"events", "commands", "frames"}`, its events' count; its commands (`journal::commands`), each `{"argv", "at", "after"}`, the index of init's read of its EXEC and the next one's (the events' count for the last), where replayed the environment is as the command left it; and the frames kept so far, their files' names, `<after>.txt` or `<after>.xwd` |
 | `POST /api/frame` | `{"journal", "after", "kind"}`: the recording at `after` (1 to its events' count, else 500) as a picture, made once and kept beside the journal, `<journal>.frames/<after>.<kind>` (written aside under a name of its own, then renamed; one that can't be written is answered all the same), read from there after. `"txt"` (the default) is its output so far, stdout and stderr, from the journal replayed offline from its boot to `after` (as `pbox replay`, its output kept: a checkpoint holds none); `"xwd"`, a desktop's screen there: `pbox branch <journal> --at <after>` (from the nearest checkpoint, a process of its own as it forks), `xwd` in the branch, the branch stopped and its journal removed, the screen taken or not |
 | `POST /api/branch-at` | `{"journal", "after"}`: `pbox branch <journal> --at <after>`'s branch, kept; `{"name"}` |
@@ -513,8 +515,12 @@ its RssAnon, RssFile, journal and its growth, the actions (a snapshot's
 branch and stop; checkpoint for a recorded environment), a box for a
 command to exec (one at a time) and its output, its commands, and for a
 desktop (`screen`) a link to noVNC's `vnc_lite.html` at `/vnc/<name>`
-and its screen, taken every five seconds while it is picked; a VNC
-password the desktop asks for is typed in noVNC. The card is built when
+and its screen, taken at most every ten seconds while its card is on
+screen (the page not hidden), one at a time and not while a command runs; a VNC password the desktop asks for is
+typed in noVNC. Interacting through noVNC is input to the guest, so
+journaled; viewing a still thumbnail runs nothing in it, only its
+branch's wake (`watching_adds_no_command`; a known gap).
+An empty or blank command is not sent. The card is built when
 it is picked or an action answers, its figures redrawn each poll, so
 typing, a selection, and the output stay. A recorded environment's card,
 and a recording opened by its journal's path (the box in the header,
