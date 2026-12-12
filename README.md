@@ -14,8 +14,8 @@ kernel and **0.8 kLoC** VMM.
   replay offline or rewind to any step.
 - **Branchable:** Fork a running environment copy-on-write in **2.3–3.4 ms**
   (**0.78 MB** per branch).
-- **Linux-compatible:** Runs unmodified Docker/OCI images, including Python,
-  Node, Go, Chrome, VS Code, and LibreOffice.
+- **Linux-compatible:** Runs unmodified OCI images (Python, Node, Chrome, VS
+  Code, LibreOffice).
 
 Read the preprint: [PicoVMs: Deterministic, Branchable Agent Environments via Kernel–VMM Co-Design](https://arxiv.org/abs/2612.16603).
 
