@@ -500,6 +500,8 @@ fn a_batch_of_branches() {
     let served = Served::start("batch");
     let env = &served.env;
     assert_eq!(run(env, "", &["sh", "-c", "echo kept > /tmp/f"]), out("", 0));
+    let none = env.branches(0).map(|_| ()).unwrap_err();
+    assert_eq!(none.kind(), io::ErrorKind::InvalidInput, "{none}");
     let copies: Vec<Branch> = env.branches(3).unwrap().into_iter().map(Branch).collect();
     let index_after_true = |env: &Env| {
         let argv = ["true".to_string()];

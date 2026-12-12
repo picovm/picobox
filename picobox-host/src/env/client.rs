@@ -209,10 +209,14 @@ pub(super) fn name_of(socket: &Path) -> &str {
 /// once each has answered with its name, a line (a copy's socket is
 /// `<name>.sock`): the server forks them all at one point. If fewer
 /// answer (a fork or a copy failed), those that did are stopped, and the
-/// branch fails.
+/// branch fails. None asked for is refused before the server pauses.
 fn branches(socket: &Path, copies: u32) -> io::Result<Vec<Env>> {
+    if copies == 0 {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "a branch of no copies"));
+    }
+    let mut s = ask(socket, Ask::Branch, &copies.to_le_bytes())?;
     let mut names = String::new();
-    ask(socket, Ask::Branch, &copies.to_le_bytes())?.read_to_string(&mut names)?;
+    s.read_to_string(&mut names)?;
     let copy = |name: &str| Env { socket: socket.with_file_name(format!("{name}.sock")) };
     let made: Vec<Env> = names.lines().map(copy).collect();
     if made.len() < copies as usize {

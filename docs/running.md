@@ -406,7 +406,7 @@ message, then reads the reply until the server closes:
 |---|---|---|
 | exec | init's `EXEC` (`x`), then `STDIN` messages (`i`), at most `MOST_STDIN` (64 KiB) each, an empty one last, and any `SIGNAL` (`k`) | messages `o` (output) or `e` (errors), the bytes, in the order the command wrote them; then `x`, the exit code (i32) and the journal index (u64), and with `--stat` (the EXEC's flag `COUNTED`) the count: a tag byte, 0 then the instructions (u64), 1 unavailable, 2 multiplexed |
 | branch | `b`, how many copies (u32) | each copy's name, a line each, once all have answered (a copy's socket `<name>.sock`); fewer if a fork or a copy failed |
-| snapshot | `k` | the snapshot's name (its socket `<name>.snap`); nothing if it failed |
+| snapshot | `k` | the snapshot's name, a line (its socket `<name>.snap`); nothing if it failed |
 | checkpoint | `c` | the checkpoint's stream (`checkpoint.rs`), ending in `checkpoint::END`; cut short if refused (unrecorded) or failed |
 | stop | `s` | `t` once the server takes it (a server that doesn't within ten seconds is killed, and the stop fails: below), then `s` once the journal is whole and the socket gone |
 
@@ -659,8 +659,9 @@ once, and each writes its name, a line, to the one connection the
 client reads to its end. Each copy is a branch as above, its journal a
 branch of the original's at the same index. If fewer names come than
 were asked for (a fork failed, which ends the loop, or a copy did), the
-client stops those that came, and the branch fails. Only the fork is
-the original's, about 0.15 ms each: 64 copies of a warm Python
+client stops those that came, and the branch fails; none asked for is
+refused before the ask. Of each copy only its fork is the original's,
+about 0.15 ms; the pause and the resume are once a batch: 64 copies of a warm Python
 environment are ready in 14 ms on 15 cores (73 ms on one), and 1,000 in
 0.33 s (2.3 s on one; the measurements).
 
