@@ -47,6 +47,10 @@ pub const FLAGS: usize = 1;
 /// environment's, each a u32.
 pub const COUNTS: usize = 8;
 
+/// The strings of a command's payload before its arguments: the
+/// directory and the user.
+pub const LEADING_STRINGS: usize = 2;
+
 /// A command's payload: its argv's and environment's counts, and its
 /// strings (the directory, the user, the arguments, the variables, each
 /// NUL-ended), the rest of the payload.

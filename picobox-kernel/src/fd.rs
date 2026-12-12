@@ -287,16 +287,6 @@ fn set_cloexec(fd: u64, cloexec: bool) -> Result<u64> {
     Ok(0)
 }
 
-/// A lock needs the matching access mode, as on Linux (SQLite deletes the
-/// WAL if a read-only connection gets a write lock as it closes).
-fn access_for(f: &OpenFile, l_type: u32) -> Result<()> {
-    match l_type {
-        F_WRLCK if !f.writable() => Err(EBADF),
-        F_RDLCK if !f.readable() => Err(EBADF),
-        _ => Ok(()),
-    }
-}
-
 // ## Record locks
 
 /// A process's record lock (fcntl's) on bytes [start, end) of a file of
@@ -358,8 +348,15 @@ fn record_lock(f: &OpenFile, cmd: u32, arg: u64) -> Result<u64> {
     if !matches!(l_type, F_RDLCK | F_WRLCK) && !unlock {
         return Err(EINVAL);
     }
-    if cmd != F_GETLK {
-        access_for(f, l_type)?;
+    // A lock needs the matching access mode, as on Linux (SQLite deletes the
+    // WAL if a read-only connection gets a write lock as it closes).
+    let wrong_mode = match l_type {
+        F_WRLCK => !f.writable(),
+        F_RDLCK => !f.readable(),
+        _ => false,
+    };
+    if cmd != F_GETLK && wrong_mode {
+        return Err(EBADF);
     }
     let (pid, ino) = (process::process().pid, f.inode().map(|inode| inode.borrow().ino));
     let base = match (asked.l_whence as u32, &f.target) {

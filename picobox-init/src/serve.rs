@@ -175,7 +175,7 @@ fn start(
     // Counts of more strings than it holds (each NUL-ended, the directory
     // and the user first).
     let nuls = strings.iter().filter(|&&b| b == 0).count();
-    if too_many || nuls < 2 + argc + envc {
+    if too_many || nuls < LEADING_STRINGS + argc + envc {
         exited(126);
         return None;
     }
@@ -191,9 +191,7 @@ fn start(
             return None;
         };
         memory.user = found;
-        let ours = &memory.envp[..envc];
-        let has_home = ours.iter().any(|&p| cstr(p as *const u8).starts_with(b"HOME="));
-        if !home_set && !has_home {
+        if !home_set && !sets(&memory.envp[..envc], b"HOME=") {
             memory.envp[n] = memory.user.home.as_ptr() as usize;
             n += 1;
         }
@@ -204,8 +202,7 @@ fn start(
     for i in 0..base_envc {
         let var = cstr(memory.base_env[i] as *const u8);
         let name = &var[..var.iter().position(|&b| b == b'=').map_or(var.len(), |i| i + 1)];
-        let ours = &memory.envp[..own];
-        if !ours.iter().any(|&p| cstr(p as *const u8).starts_with(name)) {
+        if !sets(&memory.envp[..own], name) {
             memory.envp[n] = memory.base_env[i];
             n += 1;
         }
@@ -213,8 +210,7 @@ fn start(
     // A terminal's TERM, as tmux needs: docker's `xterm` (ncurses-base's, so
     // in an image's terminfo where a client's may not be), unless its
     // variables set one.
-    let has_term = memory.envp[..n].iter().any(|&p| cstr(p as *const u8).starts_with(b"TERM="));
-    if terminal && !has_term {
+    if terminal && !sets(&memory.envp[..n], b"TERM=") {
         memory.envp[n] = c"TERM=xterm".as_ptr() as usize;
         n += 1;
     }

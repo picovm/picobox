@@ -483,7 +483,7 @@ pub(crate) fn wait_child(pid: i32, options: u32) -> Result<Option<ChildExit>> {
 /// si_status: the exit code, or the signal that killed it.
 pub(crate) fn child_info(ChildExit { pid, uid, status }: ChildExit) -> [u64; 4] {
     let signo = SIGCHLD as u64; // si_errno 0
-    let pid_and_uid = pid as u64 | (uid as u64) << 32;
+    let pid_and_uid = signal::sender(pid, uid);
     match status & TERMSIG {
         0 => [signo, CLD_EXITED as u64, pid_and_uid, status as u64 >> EXIT_SHIFT],
         sig => [signo, CLD_KILLED as u64, pid_and_uid, sig as u64],

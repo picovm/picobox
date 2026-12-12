@@ -1406,7 +1406,8 @@ pub fn utimensat(dirfd: u64, path: u64, times: u64, flags: u64) -> Result<u64> {
         _ => {
             // The second timespec: modification. Past the address space's
             // top it wraps, to no address here (EFAULT), as utimes's.
-            let t: timespec = user::read_struct(times.wrapping_add(size_of::<timespec>() as u64))?;
+            let second = times.wrapping_add(size_of::<timespec>() as u64);
+            let t: timespec = user::read_struct(second)?;
             (t.tv_sec, t.tv_nsec)
         }
     };

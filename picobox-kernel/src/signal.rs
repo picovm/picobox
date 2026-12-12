@@ -76,6 +76,10 @@ pub(crate) struct ProcessSignals {
 /// child's; an alarm's and SIGPIPE's are SI_USER from none).
 type Sender = u64;
 
+pub(crate) fn sender(pid: u32, uid: u32) -> Sender {
+    pid as u64 | (uid as u64) << 32
+}
+
 /// A thread's: those it blocks (`mask`), and those sent to it alone
 /// (tkill, tgkill, SIGPIPE), a bit per signal, which go with it.
 pub(crate) struct ThreadSignals {
@@ -319,7 +323,8 @@ fn signal_to(pid: u32, sig: u64, tid: Option<u32>) -> Result<u64> {
     }
     if sig != 0 {
         let me = process();
-        send(pid, sig as u32, tid, me.pid as u64 | (me.cred.ruid as u64) << 32);
+        let from = sender(me.pid, me.cred.ruid);
+        send(pid, sig as u32, tid, from);
     }
     Ok(0)
 }
@@ -452,7 +457,8 @@ pub fn fault(sig: u32, code: u32, addr: u64, regs: &mut Regs) {
 
 /// Act on `sig` for the current thread: run its handler, or end the
 /// process if that is the default. `code` and `addr` are its siginfo's
-/// si_code and si_addr (a fault's; a sent signal's are SI_USER and 0).
+/// si_code and third word: a fault's si_addr, or a sent signal's sender
+/// (si_pid and si_uid, `Sender`) with `take`'s SI_USER or SI_TKILL.
 fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) {
     let t = current();
     let Action { handler, flags, restorer, mask } = *process().signals.actions.get(sig);
@@ -514,7 +520,7 @@ fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) {
     let siginfo = &mut words[1 + UCONTEXT_SIZE as usize / 8..];
     siginfo[..4].copy_from_slice(&match sig {
         SIGCHLD => child_info(t.process.get().signals.child_exit),
-        _ => [sig as u64, code as u64, addr, 0], // si_signo and si_errno, si_code, si_addr
+        _ => [sig as u64, code as u64, addr, 0], // si_signo and si_errno, si_code, si_addr or sender
     });
     // A stack the frame can't go on (overflowed, or never set up): the
     // process is killed by SIGSEGV, as Linux's force_sigsegv does.

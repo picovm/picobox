@@ -140,6 +140,12 @@ pub fn parse<'a>(
     (cwd, user, envc)
 }
 
+/// Whether variables `vars` (pointers to their strings) set `name`
+/// (`NAME=`), even empty.
+pub fn sets(vars: &[usize], name: &[u8]) -> bool {
+    vars.iter().any(|&p| cstr(p as *const u8).starts_with(name))
+}
+
 /// How many variables `defaults` may add.
 pub const DEFAULTS: usize = 3;
 /// Room for the strings `defaults` makes, PATH's and HOSTNAME's: under
@@ -154,16 +160,16 @@ pub fn defaults(envp: &mut [usize], mut envc: usize, room: &mut [u8; DEFAULTS_RO
     let mut uts = [0u8; 6 * UTS_FIELD];
     let mut at = 0;
     for name in [&b"PATH="[..], b"HOME=", b"HOSTNAME="] {
-        if envp[..envc].iter().any(|&p| cstr(p as *const u8).starts_with(name)) {
-            continue;
-        }
-        if name == b"HOME=" {
-            envp[envc] = user.home.as_ptr() as usize;
-            envc += 1;
+        if sets(&envp[..envc], name) {
             continue;
         }
         let value = match name {
             b"PATH=" => DEFAULT_PATH.as_bytes(),
+            b"HOME=" => {
+                envp[envc] = user.home.as_ptr() as usize;
+                envc += 1;
+                continue;
+            }
             _ => nodename(&mut uts), // HOSTNAME='s
         };
         envp[envc] = room[at..].as_ptr() as usize;

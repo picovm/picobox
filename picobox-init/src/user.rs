@@ -5,8 +5,10 @@
 use crate::sys::*;
 use linux_raw_sys::general::*;
 
+/// A user's `HOME=` variable's name.
+const HOME_NAME: &[u8] = b"HOME=";
 /// A user's `HOME=` variable: the name, a path of PATH_MAX at most, its NUL.
-const HOME_VAR: usize = b"HOME=".len() + 4096 + 1;
+const HOME_VAR: usize = HOME_NAME.len() + PATH_MAX as usize + 1;
 
 /// A user found: its ids, and its home as a variable (`HOME=`, the path,
 /// a NUL), an environment's pointer to it as it is.
@@ -38,8 +40,8 @@ pub fn find(spec: &[u8], buf: &mut [u8]) -> Result<User, ()> {
     let mut user = User { uid: 0, gid: 0, home: [0; HOME_VAR] };
     // name:password:uid:gid:gecos:home:shell
     let home = match entry(c"/etc/passwd", name, buf) {
-        Some(fields) => {
-            user.uid = number(fields[2]).unwrap();
+        Some((uid, fields)) => {
+            user.uid = uid;
             user.gid = number(fields[3]).unwrap_or(0);
             fields[5]
         }
@@ -48,13 +50,13 @@ pub fn find(spec: &[u8], buf: &mut [u8]) -> Result<User, ()> {
             b"/"
         }
     };
-    let home = if home.len() < 4096 { home } else { b"/" };
-    user.home[..5].copy_from_slice(b"HOME=");
-    user.home[5..5 + home.len()].copy_from_slice(home);
+    let home = if home.len() < PATH_MAX as usize { home } else { b"/" };
+    user.home[..HOME_NAME.len()].copy_from_slice(HOME_NAME);
+    user.home[HOME_NAME.len()..][..home.len()].copy_from_slice(home);
     // name:password:gid:members
     if let Some(group) = group {
         user.gid = match entry(c"/etc/group", group, buf) {
-            Some(fields) => number(fields[2]).unwrap(),
+            Some((gid, _)) => gid,
             None => number(group).ok_or_else(|| unknown(b"group ", group, b"group"))?,
         };
     }
@@ -73,8 +75,12 @@ fn unknown(what: &[u8], name: &[u8], file: &[u8]) {
 
 /// The fields of the first line of `path` (a passwd or group file, read
 /// into `buf`: what one read gives, to its last whole line) whose name
-/// or id (its third field, a number) is `key`.
-fn entry<'a>(path: &core::ffi::CStr, key: &[u8], buf: &'a mut [u8]) -> Option<[&'a [u8]; 7]> {
+/// or id (its third field, a number) is `key`, with that id.
+fn entry<'a>(
+    path: &core::ffi::CStr,
+    key: &[u8],
+    buf: &'a mut [u8],
+) -> Option<(usize, [&'a [u8]; 7])> {
     let flags = (O_RDONLY | O_CLOEXEC) as usize;
     let fd = syscall(__NR_open, [path.as_ptr() as usize, flags, 0, 0, 0, 0]);
     if fd < 0 {
@@ -94,8 +100,8 @@ fn entry<'a>(path: &core::ffi::CStr, key: &[u8], buf: &'a mut [u8]) -> Option<[&
             *field = part;
         }
         let named = fields[0] == key || fields[2] == key;
-        if named && number(fields[2]).is_some() {
-            return Some(fields);
+        if named && let Some(id) = number(fields[2]) {
+            return Some((id, fields));
         }
     }
     None

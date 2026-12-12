@@ -522,9 +522,9 @@ pub fn send(
         // A request's answer, into the socket's own pipe; files passed go
         // nowhere.
         Link::Connected { ends, peer: Addr::Netlink } => {
-            // Past what a send gathers (sendmsg's stops at `MAX_SEND`); Linux's
-            // limit is its send buffer's, 208 KiB, and no request is near.
-            // A bound: an error's answer echoes the request.
+            // A bound on the heap: an error's answer echoes the request.
+            // Linux's limit is its send buffer's, 208 KiB, and no request
+            // is near.
             if bytes.len() >= MAX_SEND {
                 return Err(EMSGSIZE);
             }
