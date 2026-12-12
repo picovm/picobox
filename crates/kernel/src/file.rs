@@ -33,7 +33,7 @@ pub struct OpenFile {
     /// name it gave, so it goes on after that name though names were
     /// removed meanwhile (`rm -r` deleting as it reads); none once lseek
     /// moves it.
-    last: Option<Vec<u8>>,
+    last_name: Option<Vec<u8>>,
 }
 
 impl OpenFile {
@@ -97,7 +97,7 @@ impl OpenFile {
             Kind::Pipe(ends) => {
                 crate::signal::sigpipe(ends.send(bytes, Vec::new(), nonblock).map(|n| n as u64))?
             }
-            Kind::Socket(socket) => socket::send_to(socket, nonblock, bytes, &[], Vec::new(), 0)?,
+            Kind::Socket(socket) => socket::send(socket, nonblock, bytes, &[], Vec::new(), 0)?,
             Kind::EventFd(eventfd) => eventfd.write(bytes)? as u64,
             // An epoll fd's (a directory isn't opened to write).
             _ => return Err(EINVAL),
@@ -162,7 +162,7 @@ impl OpenFile {
 pub type FileRef = Rc<RefCell<OpenFile>>;
 
 pub fn open_file(inode: InodeRef, flags: u32) -> FileRef {
-    Rc::new(RefCell::new(OpenFile { inode, pos: 0, flags, last: None }))
+    Rc::new(RefCell::new(OpenFile { inode, pos: 0, flags, last_name: None }))
 }
 
 /// open: the file at `path`, made if missing with O_CREAT, as `flags` ask.
@@ -277,7 +277,7 @@ pub fn lseek(fd: u64, off: u64, whence: u64) -> Result<u64> {
     };
     let pos = base.checked_add(off as i64).filter(|&p| p >= 0).ok_or(EINVAL)?;
     f.pos = pos as u64;
-    f.last = None;
+    f.last_name = None;
     Ok(pos as u64)
 }
 
@@ -295,7 +295,7 @@ pub fn ftruncate(fd: u64, len: u64) -> Result<u64> {
 /// Positions 0 and 1 are "." and "..", then the entries in order.
 const DOTS: u64 = 2;
 /// Where a getdents64 record's name starts, after its fixed fields.
-const NAME: usize = offset_of!(linux_dirent64, d_name);
+const D_NAME: usize = offset_of!(linux_dirent64, d_name);
 
 pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
     let file = fd::get(fd)?;
@@ -321,7 +321,7 @@ pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
     };
     let f = &mut *file.borrow_mut();
     // Going on where it was; else from the start, to the position sought.
-    let mut last = f.last.take();
+    let mut last = f.last_name.take();
     let skip = if last.is_some() { 0 } else { f.pos.saturating_sub(DOTS) as usize };
     let mut rest = names.list(&n.dinode, last.as_deref()).skip(skip);
     let out = mm::bytes_mut(buf, len as usize)?;
@@ -337,7 +337,7 @@ pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
             },
         };
         // The name ends in a NUL, and records are padded to 8 bytes.
-        let reclen = (NAME + name.len() + 1).next_multiple_of(8);
+        let reclen = (D_NAME + name.len() + 1).next_multiple_of(8);
         if used + reclen > out.len() {
             break true;
         }
@@ -351,7 +351,7 @@ pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
     if let Some(name) = given {
         last = Some(name.to_vec());
     }
-    f.last = last;
+    f.last_name = last;
     if full && used == 0 { Err(EINVAL) } else { Ok(used as u64) }
 }
 
@@ -364,7 +364,7 @@ fn dirent(rec: &mut [u8], ino: u64, next: u64, ty: u32, name: &[u8]) {
     rec[offset_of!(linux_dirent64, d_off)..][..8].copy_from_slice(&next.to_le_bytes());
     rec[offset_of!(linux_dirent64, d_reclen)..][..2].copy_from_slice(&reclen.to_le_bytes());
     rec[offset_of!(linux_dirent64, d_type)] = (ty >> 12) as u8; // DT_* is the S_IF* type, shifted
-    rec[NAME..][..name.len()].copy_from_slice(name);
+    rec[D_NAME..][..name.len()].copy_from_slice(name);
 }
 
 /// Copy between fds, as read + write, with no pipe needed at either end,

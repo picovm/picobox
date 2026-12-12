@@ -59,7 +59,7 @@ fn check(ret: i32) -> i64 {
 /// Connect `fd` to `at`, or ask again how its connect goes: Linux's
 /// answer, as the program's own repeated connect would get it.
 fn connect(fd: i32, at: SocketAddr) -> i64 {
-    let (sa, len) = sockaddr(at);
+    let (sa, len) = to_sockaddr(at);
     check(unsafe { libc::connect(fd, sa.as_ptr().cast(), len as libc::socklen_t) })
 }
 
@@ -120,7 +120,7 @@ impl Net {
         // The VMM is the boundary: whatever the guest asks, it dials only
         // internet addresses. The kernel checks a program's first, so a
         // DIAL of none is a bad kernel's, and the unwraps end its VM.
-        let to = socket_addr(data);
+        let to = parse_sockaddr(data);
         let (result, extra) = match (op, self.channels.get(&channel).map(|(ch, _)| ch)) {
             (DIAL, _) if flags != DIAL_AGAIN => match dial(flags, to.unwrap()) {
                 Ok(dialed) => {
@@ -206,7 +206,7 @@ fn send(ch: &Channel, to_len: usize, data: &[u8]) -> i64 {
     let (to, bytes) = data.split_at(to_len);
     match ch {
         Channel::Stream(socket) => result((&*socket).write(bytes)),
-        Channel::Datagram(socket) => match socket_addr(to) {
+        Channel::Datagram(socket) => match parse_sockaddr(to) {
             Some(to) => result(socket.send_to(bytes, to)),
             None => -libc::EAFNOSUPPORT as i64,
         },
@@ -228,7 +228,7 @@ fn recv(ch: &Channel, max: usize, peek: bool, out: &mut [u8]) -> (i64, usize) {
             let buf = &mut buf[..max];
             match if peek { socket.peek_from(buf) } else { socket.recv_from(buf) } {
                 Ok((n, at)) => {
-                    from.copy_from_slice(&sockaddr(at).0);
+                    from.copy_from_slice(&to_sockaddr(at).0);
                     (n as i64, SOCKADDR_IN6_SIZE + n)
                 }
                 Err(e) => (result(Err(e)), 0),

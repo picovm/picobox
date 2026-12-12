@@ -35,7 +35,7 @@ pub struct Pipe {
     /// A Unix socket's: each write's message, in order (a pipe keeps none).
     messages: Option<VecDeque<Message>>,
     /// SOCK_SEQPACKET's: a read takes one message, dropping what doesn't fit.
-    packets: bool,
+    seqpacket: bool,
 }
 
 /// What a Unix socket's write sent besides its bytes: the files it passed
@@ -84,10 +84,10 @@ impl Pipe {
     }
 
     /// One direction of a Unix socket's connection: its writes are messages.
-    pub fn socket(packets: bool) -> PipeRef {
+    pub fn socket(seqpacket: bool) -> PipeRef {
         let pipe = Pipe::new();
         pipe.borrow_mut().messages = Some(VecDeque::new());
-        pipe.borrow_mut().packets = packets;
+        pipe.borrow_mut().seqpacket = seqpacket;
         pipe
     }
 
@@ -172,13 +172,13 @@ impl Ends {
             sched::waits_on(wake_bit(rx));
             return Err(would_block(nonblock));
         }
-        let Pipe { buf, messages, packets, .. } = &mut *pipe;
+        let Pipe { buf, messages, seqpacket, .. } = &mut *pipe;
         let end = match messages {
             Some(messages) => {
                 let cred = messages.front().unwrap().cred;
                 let mut end = 0;
                 for (i, m) in messages.iter().enumerate() {
-                    if i > 0 && (*packets || passcred && !same_sender(&m.cred, &cred)) {
+                    if i > 0 && (*seqpacket || passcred && !same_sender(&m.cred, &cred)) {
                         break;
                     }
                     end += m.len;
@@ -196,7 +196,7 @@ impl Ends {
             return Ok((n, Default::default()));
         }
         // A seqpacket's message goes whole, what didn't fit dropped.
-        let taken = if *packets { end } else { n };
+        let taken = if *seqpacket { end } else { n };
         let mut passed = Passed::default();
         if let Some(messages) = messages {
             passed.cred = passcred.then_some(messages.front().unwrap().cred);
@@ -230,11 +230,11 @@ impl Ends {
         if pipe.no_reader() {
             return Err(EPIPE); // and SIGPIPE: see signal::sigpipe
         }
-        if pipe.packets && bytes.len() > CAPACITY {
+        if pipe.seqpacket && bytes.len() > CAPACITY {
             return Err(EMSGSIZE);
         }
         let room = CAPACITY - pipe.buf.len();
-        let whole = pipe.packets || bytes.len() <= PIPE_BUF;
+        let whole = pipe.seqpacket || bytes.len() <= PIPE_BUF;
         if room == 0 || whole && bytes.len() > room {
             sched::waits_on(wake_bit(tx));
             return Err(would_block(nonblock));

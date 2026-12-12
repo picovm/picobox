@@ -57,7 +57,7 @@ fn wait(channel: u32, events: i16) -> Vec<u8> {
 }
 
 fn sockaddr_of(at: &str) -> Vec<u8> {
-    let (sa, len) = sockaddr(at.parse().unwrap());
+    let (sa, len) = to_sockaddr(at.parse().unwrap());
     sa[..len].to_vec()
 }
 

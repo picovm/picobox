@@ -23,7 +23,7 @@ use core::cell::RefCell;
 use core::mem::offset_of;
 use core::net::SocketAddr;
 use core::ops::Range;
-use kernook_abi::{HYPERCALL_BUF_SIZE, SIN_ADDR, SIN_PORT, SIN6_ADDR, socket_addr};
+use kernook_abi::{HYPERCALL_BUF_SIZE, SIN_ADDR, SIN_PORT, SIN6_ADDR, parse_sockaddr};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::net::{
@@ -129,7 +129,7 @@ pub fn bind(fd: u64, addr: u64, len: u64) -> Result<u64> {
     if s.local.is_some() {
         return Err(EINVAL);
     }
-    let addr = sockaddr(addr, len)?;
+    let addr = user_sockaddr(addr, len)?;
     if s.family == AF_UNIX {
         bind_path(&socket, &mut s, addr)?;
     } else {
@@ -195,7 +195,7 @@ pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
         State::Listening(_) => return Err(EINVAL),
         _ => {}
     }
-    let addr = sockaddr(addr, len)?;
+    let addr = user_sockaddr(addr, len)?;
     if is_family(addr, AF_UNSPEC) {
         // Dissolving the association (glibc's getaddrinfo does, to reuse a
         // socket); the next connect makes a new one.
@@ -210,7 +210,7 @@ pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
         connect_inside(&socket, &mut s, &listener, addr)?;
         return Ok(0);
     }
-    let at = socket_addr(addr).ok_or(EAFNOSUPPORT)?;
+    let at = parse_sockaddr(addr).ok_or(EAFNOSUPPORT)?;
     // Only a stream has a listener to reach (a datagram goes to the host).
     if is_own_addr(at)
         && s.ty == SOCK_STREAM
@@ -226,8 +226,8 @@ pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
 pub fn sendto(fd: u64, buf: u64, len: u64, flags: u64, addr: u64, addr_len: u64) -> Result<u64> {
     let (socket, nonblock) = socket_of(fd, flags)?;
     let bytes = mm::bytes(buf, len as usize)?;
-    let to = sockaddr(addr, addr_len)?;
-    send_to(&socket, nonblock, bytes, to, Vec::new(), flags)
+    let to = user_sockaddr(addr, addr_len)?;
+    send(&socket, nonblock, bytes, to, Vec::new(), flags)
 }
 
 pub fn recvfrom(fd: u64, buf: u64, len: u64, flags: u64, addr: u64, addr_len: u64) -> Result<u64> {
@@ -327,7 +327,7 @@ pub fn getsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<
 
 /// A send, to `to` if not empty, or else to the peer, and SIGPIPE if the
 /// reader is gone, unless `flags` has MSG_NOSIGNAL.
-pub fn send_to(
+pub fn send(
     socket: &SocketRef,
     nonblock: bool,
     bytes: &[u8],
@@ -460,7 +460,7 @@ fn bind_path(socket: &SocketRef, s: &mut Socket, addr: &[u8]) -> Result<()> {
 /// Bind `socket` (whose fields are `s`) to a port at one of the guest's
 /// own addresses, `addr`; port 0 picks a free one.
 fn bind_port(socket: &SocketRef, s: &mut Socket, addr: &[u8]) -> Result<()> {
-    let at = socket_addr(addr).ok_or(EAFNOSUPPORT)?;
+    let at = parse_sockaddr(addr).ok_or(EAFNOSUPPORT)?;
     if !is_own_addr(at) {
         return Err(EADDRNOTAVAIL);
     }
@@ -558,8 +558,8 @@ fn connect_inside(
 /// Two Unix sockets connected to each other, each reading what the other
 /// writes: SOCK_STREAM, or SOCK_SEQPACKET's messages.
 fn pair(ty: u32) -> [Socket; 2] {
-    let packets = ty == SOCK_SEQPACKET;
-    let (a, b) = (Pipe::socket(packets), Pipe::socket(packets));
+    let seqpacket = ty == SOCK_SEQPACKET;
+    let (a, b) = (Pipe::socket(seqpacket), Pipe::socket(seqpacket));
     [(a.clone(), b.clone()), (b, a)].map(|(rx, tx)| {
         let ends = Ends { rx: Some(rx), tx: Some(tx) };
         Socket::new(ty, AF_UNIX, State::Connected { ends, peer: UNNAMED_UNIX.to_vec() })
@@ -574,7 +574,7 @@ fn pair(ty: u32) -> [Socket; 2] {
 /// A send from a struct msghdr `m`: its iovecs, to its address, passing
 /// the files its control messages name (SCM_RIGHTS: on a Unix socket; a
 /// sender's own credentials go without being sent).
-fn send_msg(socket: &SocketRef, nonblock: bool, m: &msghdr, flags: u64) -> Result<u64> {
+fn send_msghdr(socket: &SocketRef, nonblock: bool, m: &msghdr, flags: u64) -> Result<u64> {
     let control = mm::bytes(m.msg_control as u64, m.msg_controllen)?;
     let mut files = Vec::new();
     let mut at = 0;
@@ -604,7 +604,7 @@ fn send_msg(socket: &SocketRef, nonblock: bool, m: &msghdr, flags: u64) -> Resul
         let iov = mm::bytes(v.iov_base as u64, v.iov_len as usize)?;
         bytes.extend_from_slice(&iov[..iov.len().min(room)]);
     }
-    send_to(socket, nonblock, &bytes, to, files, flags)
+    send(socket, nonblock, &bytes, to, files, flags)
 }
 
 /// The most of its buffers a send gathers: what a pipe holds, and a byte
@@ -618,7 +618,7 @@ const CMSG_HEAD: usize = size_of::<cmsghdr>();
 
 pub fn sendmsg(fd: u64, msg: u64, flags: u64) -> Result<u64> {
     let (socket, nonblock) = socket_of(fd, flags)?;
-    send_msg(&socket, nonblock, &mm::read_struct(msg)?, flags)
+    send_msghdr(&socket, nonblock, &mm::read_struct(msg)?, flags)
 }
 
 /// Several sends, each a struct mmsghdr: a struct msghdr, and how much was
@@ -628,7 +628,7 @@ pub fn sendmmsg(fd: u64, msgs: u64, count: u64, flags: u64) -> Result<u64> {
     let mut sent = 0;
     for i in 0..count {
         let at = msgs + i * size_of::<mmsghdr>() as u64;
-        match send_msg(&socket, nonblock, &mm::read_struct::<mmsghdr>(at)?.msg_hdr, flags) {
+        match send_msghdr(&socket, nonblock, &mm::read_struct::<mmsghdr>(at)?.msg_hdr, flags) {
             Ok(n) => mm::write_struct(at + offset_of!(mmsghdr, msg_len) as u64, &(n as u32))?,
             Err(e) if sent == 0 => return Err(e),
             Err(_) => break,
@@ -726,7 +726,7 @@ const SOCKADDR_STORAGE: usize = 128;
 
 /// The sockaddr a program gives bind, connect, or sendto: EINVAL if longer
 /// than SOCKADDR_STORAGE, as Linux's, so none past it is copied.
-fn sockaddr(addr: u64, len: u64) -> Result<&'static [u8]> {
+fn user_sockaddr(addr: u64, len: u64) -> Result<&'static [u8]> {
     let len = len as u32 as usize; // a socklen_t
     if len > SOCKADDR_STORAGE {
         return Err(EINVAL);
@@ -802,7 +802,7 @@ fn fill_unspecified_ip(local: &mut [u8], to: &[u8]) {
         SIN6_ADDR..SIN6_ADDR + size_of::<in6_addr>()
     };
     let unspecified = local[ip.clone()].iter().all(|&b| b == 0);
-    // `to` holds its family's IP (`connect` read it with `socket_addr`).
+    // `to` holds its family's IP (`connect` read it with `parse_sockaddr`).
     let same_family = local[..FAMILY_LEN] == to[..FAMILY_LEN];
     if unspecified && same_family {
         local[ip.clone()].copy_from_slice(&to[ip]);

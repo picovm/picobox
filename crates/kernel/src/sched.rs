@@ -25,9 +25,9 @@ pub(crate) enum Run {
     /// Its registers are at a syscall that blocked, to run again once `woken`
     /// (by a `wake` of what it waits on, or a switch to it) or past
     /// its `deadline`, which a retried wait keeps (its first).
-    /// `restarts`: a handler with SA_RESTART runs it again, as a read; a
+    /// `restartable`: a handler with SA_RESTART runs it again, as a read; a
     /// wait for an event or a time (`wait_until`'s) ends, EINTR.
-    Blocked { woken: bool, deadline: Option<u64>, restarts: bool },
+    Blocked { woken: bool, deadline: Option<u64>, restartable: bool },
     /// Its registers at a syscall woken by `unpark`, which writes its result: a
     /// futex wait's by a wake of it, a vfork parent's by its child's exec
     /// or exit. A futex wait also runs again past its deadline (its retry
@@ -139,7 +139,7 @@ pub fn wait_until(deadline: Option<u64>) -> Result<()> {
     if deadline.is_some() && t.wake_mask == 0 {
         t.wake_mask = TIME_ONLY;
     }
-    t.run = Run::Blocked { woken: false, deadline, restarts: false };
+    t.run = Run::Blocked { woken: false, deadline, restartable: false };
     Err(BLOCK)
 }
 
@@ -171,7 +171,7 @@ pub fn syscall_done(regs: &mut Regs, ret: Result<u64>) {
             match &mut t.run {
                 Run::Blocked { woken, .. } => *woken = false,
                 Run::Parked { .. } => {} // until unparked
-                run => *run = Run::Blocked { woken: false, deadline: None, restarts: true },
+                run => *run = Run::Blocked { woken: false, deadline: None, restartable: true },
             }
         }
         _ => {

@@ -2,7 +2,7 @@
 //! half (1 GiB pages) comes from the boot page tables.
 
 use core::arch::asm;
-use kernook_abi::{GLOBAL, PAGE_TABLES, PRESENT, TABLE_ENTRIES as ENTRIES, WRITABLE};
+use kernook_abi::{BOOT_PAGE_TABLES, GLOBAL, PRESENT, TABLE_ENTRIES as ENTRIES, WRITABLE};
 use linux_raw_sys::general::*;
 
 /// A page-table entry's bit (with kernook-abi's).
@@ -41,7 +41,7 @@ fn index(addr: u64, level: u32) -> usize {
 /// tables, the lower half empty.
 pub fn new_page_table() -> u64 {
     let pml4 = crate::frame::alloc();
-    let boot = table(PAGE_TABLES);
+    let boot = table(BOOT_PAGE_TABLES);
     table(pml4)[USER_ENTRIES..].copy_from_slice(&boot[USER_ENTRIES..]);
     pml4
 }
@@ -122,7 +122,7 @@ pub fn set_entry(e: &mut u64, addr: u64, frame: u64, prot: u32) {
 /// alone, each to the frame `frame` gives: in the boot page tables, whose
 /// top level every new address space copies.
 pub fn map_kernel(addr: u64, count: u64, frame: &mut dyn FnMut() -> u64) {
-    let mut entry = entry_cursor(PAGE_TABLES);
+    let mut entry = entry_cursor(BOOT_PAGE_TABLES);
     for page in (addr..).step_by(1 << PAGE_SHIFT).take(count as usize) {
         *entry(page) = frame() | PRESENT | WRITABLE | GLOBAL;
     }

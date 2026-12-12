@@ -14,6 +14,7 @@ extern crate alloc;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::ptrace::PTRACE_TRACEME;
+use linux_raw_sys::system::{__NEW_UTS_LEN, new_utsname};
 
 /// The kernel's address for physical address `p`.
 const fn phys(p: u64) -> *mut u8 {
@@ -402,7 +403,7 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_rt_sigreturn => signal::rt_sigreturn(regs),
         __NR_rt_sigsuspend => signal::rt_sigsuspend(Some(mm::read_struct::<u64>(a0)?)),
         __NR_pause => signal::rt_sigsuspend(None),
-        __NR_rt_sigtimedwait => signal::sigtimedwait(a0, a1, a2),
+        __NR_rt_sigtimedwait => signal::rt_sigtimedwait(a0, a1, a2),
         __NR_sigaltstack => signal::sigaltstack(a0, a1),
         __NR_kill => signal::kill(a0, a1),
         __NR_tgkill => signal::tkill(a1, a2),
@@ -442,9 +443,9 @@ pub const UTS_VERSION: &str = "#1 SMP";
 /// The system, as programs ask about it.
 fn uname(buf: u64) -> Result<u64> {
     let fields = ["Linux", "kernook", UTS_RELEASE, UTS_VERSION, "x86_64", "(none)"];
-    let out = mm::bytes_mut(buf, 6 * 65)?; // struct new_utsname
+    let out = mm::bytes_mut(buf, size_of::<new_utsname>())?;
     out.fill(0);
-    for (field, f) in out.chunks_mut(65).zip(fields) {
+    for (field, f) in out.chunks_mut(__NEW_UTS_LEN as usize + 1).zip(fields) {
         field[..f.len()].copy_from_slice(f.as_bytes());
     }
     Ok(0)

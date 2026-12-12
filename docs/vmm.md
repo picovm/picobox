@@ -249,7 +249,7 @@ in an earlier measurement). On Linux 7.0 a slot takes about 45 µs whatever its 
 an SRCU grace period KVM waits out, asleep, with the callback on CPU 0
 (the measurements, on a branch's slot).
 
-The VMM (`arch.rs`) writes boot page tables at `PAGE_TABLES` that map
+The VMM (`arch.rs`) writes boot page tables at `BOOT_PAGE_TABLES` that map
 the kernel's 1 GiB at `KERNEL_VIRT` (the top 2 GiB of the address space)
 and the first 512 GiB of physical memory (RAM and the image) at
 `DIRECT_MAP`, in 1 GiB pages, global (`CR4.PGE`), so the TLB keeps them

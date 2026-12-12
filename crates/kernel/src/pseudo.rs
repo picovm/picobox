@@ -73,6 +73,9 @@ pub enum ProcFile {
     Pid(u32),
 }
 
+/// A task's name's room in Linux, its NUL included (comm).
+const TASK_COMM_LEN: usize = 16;
+
 /// The inode numbers of /proc and /proc/self (compared, as a getdents or a
 /// missed name asks), and /proc's own names (`init`'s): its listing adds
 /// each process's.
@@ -145,7 +148,7 @@ fn pid_file(pid: u32, name: &[u8]) -> Result<InodeRef> {
     let (exe, argv) = mm.map_or_else(Default::default, |s| (s.exe.clone(), s.argv.clone()));
     // Its program's file's name, at most 15 bytes (none once it exits).
     let comm = exe.rsplit(|&b| b == b'/').next().unwrap();
-    let comm = core::str::from_utf8(&comm[..comm.len().min(15)]).unwrap_or("?");
+    let comm = core::str::from_utf8(&comm[..comm.len().min(TASK_COMM_LEN - 1)]).unwrap_or("?");
     // A zombie, or else sleeping (ps's own too: no task asks).
     let state = if matches!(p.state, proc::State::Zombie(_)) { 'Z' } else { 'S' };
     let (ppid, pgid, threads) = (p.ppid, p.pgid, proc::threads_of(pid).count());

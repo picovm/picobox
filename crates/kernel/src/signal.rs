@@ -141,26 +141,26 @@ const MC_SEGMENTS: usize = UC_MCONTEXT + 18;
 const MC_OLDMASK: usize = UC_MCONTEXT + 21;
 const MC_FPSTATE: usize = UC_MCONTEXT + 23;
 const UC_SIGMASK: usize = UC_MCONTEXT + 32;
-const UCONTEXT: u64 = (UC_SIGMASK as u64 + 1) * 8;
+const UCONTEXT_SIZE: u64 = (UC_SIGMASK as u64 + 1) * 8;
 /// The signal frame: the return address, the ucontext, a siginfo.
-const SIGFRAME: u64 = 8 + UCONTEXT + 128;
+const SIGFRAME_SIZE: u64 = 8 + UCONTEXT_SIZE + 128;
 /// Above it, 64-byte aligned, the FPU state (the fpstate the sigcontext
 /// points to): xsave's area, Linux's software bytes in its legacy part
 /// saying it is one (struct _fpx_sw_bytes: magic1, the size with magic2,
 /// the register sets, the area's size), and magic2 after it.
-const FPSTATE: usize = XSAVE_SIZE + 4;
+const FPSTATE_SIZE: usize = XSAVE_SIZE + 4;
 const SW_BYTES: usize = 464;
 const XSAVE_HEADER: usize = 512;
 const FP_XSTATE_MAGIC1: u32 = 0x4650_5853;
 const FP_XSTATE_MAGIC2: u32 = 0x4650_5845;
 
-fn fpstate(arch: &ArchState) -> [u8; FPSTATE] {
-    let mut area = [0; FPSTATE];
+fn fpstate(arch: &ArchState) -> [u8; FPSTATE_SIZE] {
+    let mut area = [0; FPSTATE_SIZE];
     area[..XSAVE_SIZE].copy_from_slice(arch.area());
     let sw = &mut area[SW_BYTES..XSAVE_HEADER];
     sw.fill(0); // xsave leaves these bytes; the program may have written them
     sw[..4].copy_from_slice(&FP_XSTATE_MAGIC1.to_le_bytes());
-    sw[4..8].copy_from_slice(&(FPSTATE as u32).to_le_bytes());
+    sw[4..8].copy_from_slice(&(FPSTATE_SIZE as u32).to_le_bytes());
     sw[8..16].copy_from_slice(&XCR0.to_le_bytes());
     sw[16..20].copy_from_slice(&(XSAVE_SIZE as u32).to_le_bytes());
     area[XSAVE_SIZE..].copy_from_slice(&FP_XSTATE_MAGIC2.to_le_bytes());
@@ -205,14 +205,14 @@ fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) {
     // futex wait without a timeout does (one with would start it again), a
     // wait for an event or a time (`wait_until`'s: a poll, a wait for a
     // signal, a sleep) doesn't.
-    let restarts = match t.run {
-        Run::Blocked { restarts, .. } => Some(restarts),
+    let restartable = match t.run {
+        Run::Blocked { restartable, .. } => Some(restartable),
         Run::Parked { deadline, .. } => Some(deadline.is_none()),
         _ => None,
     };
-    if let Some(restarts) = restarts {
+    if let Some(restartable) = restartable {
         t.run = Run::Ready;
-        if flags & SA_RESTART as u64 == 0 || !restarts {
+        if flags & SA_RESTART as u64 == 0 || !restartable {
             regs.finish_syscall(Err(EINTR));
         }
     }
@@ -228,11 +228,11 @@ fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) {
     } else {
         regs.rsp.wrapping_sub(128) // below the red zone
     };
-    let fp = top.wrapping_sub(FPSTATE as u64) & !63;
-    let sp = (fp.wrapping_sub(SIGFRAME) & !15).wrapping_sub(8);
+    let fp = top.wrapping_sub(FPSTATE_SIZE as u64) & !63;
+    let sp = (fp.wrapping_sub(SIGFRAME_SIZE) & !15).wrapping_sub(8);
     let uc = sp + 8;
-    let info = uc + UCONTEXT;
-    let mut words = [0u64; SIGFRAME as usize / 8];
+    let info = uc + UCONTEXT_SIZE;
+    let mut words = [0u64; SIGFRAME_SIZE as usize / 8];
     words[0] = restorer;
     let ucontext = &mut words[1..];
     ucontext[UC_STACK..][..3].copy_from_slice(&[alt.sp, alt.flags, alt.size]);
@@ -242,7 +242,7 @@ fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) {
     ucontext[MC_OLDMASK] = old_mask;
     ucontext[MC_FPSTATE] = fp;
     ucontext[UC_SIGMASK] = old_mask;
-    let siginfo = &mut words[1 + UCONTEXT as usize / 8..];
+    let siginfo = &mut words[1 + UCONTEXT_SIZE as usize / 8..];
     siginfo[0] = sig as u64; // si_signo, si_errno
     siginfo[1..4].copy_from_slice(&match sig {
         SIGCHLD => child_info(t.process.get().child_exit),
@@ -273,7 +273,7 @@ fn killed(regs: &mut Regs, sig: u32) {
 /// SIGSEGV, as on Linux (which takes a misaligned one too).
 pub fn rt_sigreturn(regs: &mut Regs) -> Result<u64> {
     let uc = regs.rsp; // the handler returned: sp is at uc
-    let Ok(ucontext) = mm::read_struct::<[u64; UCONTEXT as usize / 8]>(uc) else {
+    let Ok(ucontext) = mm::read_struct::<[u64; UCONTEXT_SIZE as usize / 8]>(uc) else {
         return end_process(SIGSEGV); // as for a frame that can't be written
     };
     regs.set_sigcontext(ucontext[UC_MCONTEXT..][..18].try_into().unwrap());
@@ -368,7 +368,7 @@ pub fn sigpipe(ret: Result<u64>) -> Result<u64> {
 
 /// rt_sigtimedwait: take a pending signal in `set` and return its number,
 /// or wait for one until the timeout (EAGAIN).
-pub fn sigtimedwait(set: u64, info: u64, timeout: u64) -> Result<u64> {
+pub fn rt_sigtimedwait(set: u64, info: u64, timeout: u64) -> Result<u64> {
     let set = mm::read_struct::<u64>(set)? & !UNBLOCKABLE;
     // On any thread of the process: one blocking it may have it (OCaml's
     // waits on a thread of its own, the others blocking it too).

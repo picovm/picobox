@@ -377,7 +377,7 @@ pub(crate) fn end_process(status: u32) -> Result<u64> {
     alarms_changed();
     threads_of(p.pid).for_each(|t| t.run = Run::Exited);
     // Off its page tables first: the last to let go of its space frees them.
-    paging::activate(kernook_abi::PAGE_TABLES);
+    paging::activate(kernook_abi::BOOT_PAGE_TABLES);
     p.state = State::Zombie(status);
     unpark(ParkedOn::Vfork { child: p.pid }, 1, Ok(p.pid as u64));
     processes().filter(|c| c.ppid == p.pid).for_each(|c| c.ppid = 1);
@@ -508,7 +508,7 @@ pub fn setsid() -> Result<u64> {
 pub fn prlimit64(resource: u64, old: u64) -> Result<u64> {
     let (cur, max) = match resource as u32 {
         RLIMIT_STACK => (mm::STACK_SIZE, u64::MAX),
-        RLIMIT_NOFILE => (1024, 1024),
+        RLIMIT_NOFILE => (fd::MAX_FDS as u64, fd::MAX_FDS as u64),
         _ => (u64::MAX, u64::MAX),
     };
     mm::write_unless_null(old, &[cur, max])?;

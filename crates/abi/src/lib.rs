@@ -75,7 +75,7 @@
 //! that bring something from outside carry the host's time: a WAIT's, and
 //! a RECV's that isn't -errno; the rest, 0. errnos are
 //! Linux's, and so are sockaddrs (sockaddr_in and sockaddr_in6, which
-//! `socket_addr` reads for both sides).
+//! `parse_sockaddr` reads for both sides).
 //!
 //! Last, the CPU state both sides set up: the kernel's segment selectors,
 //! rflags' reserved bit, the extended state (XCR0), and the MSRs syscall
@@ -108,7 +108,7 @@ pub const fn small_pages_end(ram_and_image: u64) -> u64 {
 
 /// The boot page tables, which the VMM writes and the kernel extends: the
 /// format of their entries is shared too.
-pub const PAGE_TABLES: u64 = 0x1000;
+pub const BOOT_PAGE_TABLES: u64 = 0x1000;
 /// A page-table entry's bits, and the entries in a table.
 pub const PRESENT: u64 = 1 << 0;
 pub const WRITABLE: u64 = 1 << 1;
@@ -259,7 +259,7 @@ pub const SOCKADDR_IN6_SIZE: usize = 28;
 
 /// What a sockaddr_in or sockaddr_in6 says, or None (another family, or
 /// shorter than Linux takes): for the kernel's sockets and the VMM's.
-pub fn socket_addr(sa: &[u8]) -> Option<SocketAddr> {
+pub fn parse_sockaddr(sa: &[u8]) -> Option<SocketAddr> {
     let port = u16::from_be_bytes(*sa.get(SIN_PORT..)?.first_chunk()?);
     let ip = match u16::from_le_bytes(*sa.first_chunk()?) {
         AF_INET if sa.len() >= SOCKADDR_IN_SIZE => {
@@ -273,7 +273,7 @@ pub fn socket_addr(sa: &[u8]) -> Option<SocketAddr> {
 
 /// `at` as Linux's sockaddr: a sockaddr_in or a sockaddr_in6, and its
 /// length.
-pub fn sockaddr(at: SocketAddr) -> ([u8; SOCKADDR_IN6_SIZE], usize) {
+pub fn to_sockaddr(at: SocketAddr) -> ([u8; SOCKADDR_IN6_SIZE], usize) {
     let mut sa = [0; SOCKADDR_IN6_SIZE];
     sa[SIN_PORT..SIN_PORT + 2].copy_from_slice(&at.port().to_be_bytes());
     let len = match at.ip() {

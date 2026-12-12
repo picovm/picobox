@@ -134,7 +134,7 @@ fn build_stack(
     envp: &[Vec<u8>],
     execfn: &[u8],
     elf: &Loaded,
-    interp: u64,
+    interp_base: u64,
 ) -> u64 {
     let top = mm::STACK_TOP;
     let random = top - 16;
@@ -156,7 +156,7 @@ fn build_stack(
         (AT_PHENT, size_of::<elf64_phdr>() as u64),
         (AT_PHNUM, elf.phnum),
         (AT_PAGESZ, frame::PAGE),
-        (AT_BASE, interp),
+        (AT_BASE, interp_base),
         (AT_ENTRY, elf.entry),
         (AT_UID, cred.ruid as u64),
         (AT_EUID, cred.euid as u64),
