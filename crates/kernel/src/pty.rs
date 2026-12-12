@@ -39,6 +39,9 @@ static NEXT: Global<u32> = Global::new(0);
 
 pub struct Pty {
     n: u32,
+    /// /dev/pts/N's inode number, which its terminal end's fstat gives
+    /// (ttyname compares them).
+    ino: u64,
     termios: termios,
     winsize: winsize,
     /// The foreground group, which ^C interrupts; 0 for none.
@@ -74,6 +77,7 @@ pub fn open_master() -> Result<InodeRef> {
     *NEXT.get() += 1;
     let pty = Rc::new(RefCell::new(Pty {
         n,
+        ino: 0,
         termios: NEW_TERMIOS,
         winsize: winsize { ws_row: 24, ws_col: 80, ws_xpixel: 0, ws_ypixel: 0 },
         pgrp: 0,
@@ -82,16 +86,14 @@ pub fn open_master() -> Result<InodeRef> {
     }));
     let node = at_pts(n, |w| fs::create(&w, S_IFCHR | 0o620, Kind::Terminal(Rc::downgrade(&pty))))?;
     node.borrow_mut().dinode.off = TERMINAL_RDEV | n;
+    pty.borrow_mut().ino = node.borrow().ino;
     Ok(open(&pty, true, DEV_PTMX))
 }
 
-/// /dev/pts/N (inode `ino`) opened: its terminal end, with its inode
-/// number, as ttyname compares them.
-pub fn open_terminal(pty: &Weak<RefCell<Pty>>, ino: u64) -> Result<InodeRef> {
+/// /dev/pts/N opened: its terminal end.
+pub fn open_terminal(pty: &Weak<RefCell<Pty>>) -> Result<InodeRef> {
     let pty = pty.upgrade().ok_or(EIO)?;
-    let inode = open(&pty, false, TERMINAL_RDEV | pty.borrow().n);
-    inode.borrow_mut().ino = ino;
-    Ok(inode)
+    Ok(open(&pty, false, TERMINAL_RDEV | pty.borrow().n))
 }
 
 /// An end of `pty`, a node of its own, as a pipe's ends are.
@@ -112,6 +114,11 @@ impl Drop for Pty {
 }
 
 impl End {
+    /// The terminal's inode number, which its fstat gives (`Pty::ino`).
+    pub fn ino(&self) -> Option<u64> {
+        (!self.master).then(|| self.pty.borrow().ino)
+    }
+
     /// The terminal's path, /dev/pts/N (readlink of its fd: ttyname).
     pub fn path(&self) -> Option<Vec<u8>> {
         (!self.master).then(|| path(self.pty.borrow().n))

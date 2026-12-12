@@ -191,14 +191,14 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
     // its first read (`make_text`); a named pipe as an end of its pipe;
     // /dev/ptmx as a new pseudo-terminal's master, /dev/pts/N as its
     // terminal (pty.rs).
-    let (off, ino) = (inode.borrow().dinode.off, inode.borrow().ino);
+    let off = inode.borrow().dinode.off;
     let inode = match &mut inode.borrow_mut().kind {
         Kind::Proc(text @ ProcFile::Text(_)) => fs::new_inode(S_IFREG | 0o444, Kind::Proc(*text)),
         Kind::Fifo(pipe) => {
             fs::new_inode(S_IFIFO | 0o600, crate::pipe::open_fifo(pipe, flags & O_ACCMODE))
         }
         Kind::Dev if off == DEV_PTMX => crate::pty::open_master()?,
-        Kind::Terminal(pty) => crate::pty::open_terminal(pty, ino)?,
+        Kind::Terminal(pty) => crate::pty::open_terminal(pty)?,
         _ => inode.clone(),
     };
     let writable = flags & O_ACCMODE != O_RDONLY;
@@ -514,6 +514,11 @@ fn stat_of(inode: &InodeRef) -> stat {
         if let ProcFile::Task = file {
             st.st_nlink = 2 + crate::proc::thread_count() as u64;
         }
+    }
+    if let Kind::Pty(end) = &n.kind
+        && let Some(ino) = end.ino()
+    {
+        st.st_ino = ino;
     }
     st
 }

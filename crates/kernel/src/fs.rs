@@ -412,6 +412,8 @@ impl Drop for Inode {
             let copied = matches!(&self.kind, Kind::File(data) if !data.frames.is_empty());
             debug_assert!(self.kept || (self.dinode == image() && !copied), "{} lost", self.ino);
             *slot = None;
+        } else if let Some(slot) = MADE.get().get_mut(made_of(self.ino)) {
+            *slot = None;
         }
     }
 }
@@ -445,6 +447,12 @@ static NEXT_INO: Global<u64> = Global::new(0);
 /// written is never backed.
 static INODES: Global<&mut [Slot]> = Global::new(&mut []);
 const _: () = assert!(size_of::<Slot>() == kernook_abi::INODE_SLOT_BYTES as usize);
+/// The files the run made in the tree, numbers past the image's
+/// (`made_of`), each there from its creation while it lives, as `INODES`
+/// holds the image's; a pipe's, a socket's, or another object's number is
+/// a slot never set. A slot a number, never reused, so 8 bytes of heap for
+/// each number up to the last file made.
+static MADE: Global<Vec<Slot>> = Global::new(Vec::new());
 
 /// The inode number of the metadata's dinode at `at`: its place there,
 /// from 1, since 0 is no inode (glibc's readdir skips an entry with 0).
@@ -456,6 +464,11 @@ fn ino_of(at: u32) -> u64 {
 /// kernel-made inode's is past the table's end).
 fn slot_of(ino: u64) -> usize {
     ino as usize - 1
+}
+
+/// A run-made inode's slot in `MADE`: its number past the image's.
+fn made_of(ino: u64) -> usize {
+    slot_of(ino) - INODES.get().len()
 }
 
 pub fn tree_root() -> InodeRef {
@@ -821,7 +834,12 @@ pub fn create(w: &Walk, mode: u32, kind: Kind) -> Result<InodeRef> {
     if inherit && mode & S_IFMT == S_IFDIR {
         n.dinode.mode |= S_ISGID;
     }
+    let at = made_of(n.ino);
     drop(n);
+    // Reachable by its number from now on (`MADE`).
+    let made = MADE.get();
+    made.resize(made.len().max(at + 1), None);
+    made[at] = core::ptr::NonNull::new(Rc::as_ptr(&inode).cast_mut());
     name_it(&w.dir, w.name, place, inode.clone());
     Ok(inode)
 }

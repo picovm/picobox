@@ -98,7 +98,12 @@ image's dinodes are one table for the whole tree, by the dinode's place in
 the metadata (`INODES`, 8 bytes for each of the metadata's dinodes, off the
 heap: `memory.md`), each there while it lives, so a hard link's names,
 one dinode, find one inode, and an inode made twice can't free its
-pages twice. A slot holds no count of its own: a file merely looked up
+pages twice; the files the run made in the tree, past the image's
+numbers, are a second table by number on the heap (`MADE`, set when the
+file is created, cleared by its `Drop`; 8 bytes a number up to the last
+file made, a pipe's, a socket's, or another object's never set, so that
+startup, which makes three channels and no file, writes none), so every
+live file of the tree is found from its number (nothing asks yet). A slot holds no count of its own: a file merely looked up
 (a stat, a lookup on the way) is freed when its last holder (an open
 file, a mapping, a cwd, a directory's added names) lets go, its `Drop`
 clearing the slot, and the next lookup makes it again from its dinode.
