@@ -161,8 +161,10 @@ fn start(memory: &mut Memory, len: usize, base_envc: usize, null: usize) -> Opti
     let size = &memory.exec[FLAGS..at];
     let payload = &memory.exec[at..len];
     let (argc, envc, strings) = command(payload);
-    // More pointers than its arrays hold, the environment's variables too.
-    let too_many = argc >= memory.argv.len() || envc + base_envc >= memory.envp.len();
+    // More pointers than its arrays hold, the environment's variables and
+    // a terminal's TERM too.
+    let most_envc = envc + base_envc + usize::from(terminal);
+    let too_many = argc >= memory.argv.len() || most_envc >= memory.envp.len();
     // Counts of more strings than it holds (each NUL-ended, the directory
     // first).
     let nuls = strings.iter().filter(|&&b| b == 0).count();
@@ -181,6 +183,14 @@ fn start(memory: &mut Memory, len: usize, base_envc: usize, null: usize) -> Opti
             memory.envp[n] = memory.base_env[i];
             n += 1;
         }
+    }
+    // A terminal's TERM, as tmux needs: docker's `xterm` (ncurses-base's, so
+    // in an image's terminfo where a client's may not be), unless its
+    // variables set one.
+    let has_term = memory.envp[..n].iter().any(|&p| cstr(p as *const u8).starts_with(b"TERM="));
+    if terminal && !has_term {
+        memory.envp[n] = c"TERM=xterm".as_ptr() as usize;
+        n += 1;
     }
     memory.envp[n] = 0;
     // Its stdio a terminal, typed on through a dup of its master; or its

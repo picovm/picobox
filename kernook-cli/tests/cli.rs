@@ -997,28 +997,25 @@ fn exec_t_without_a_tty() {
     assert_eq!(t.status.code(), Some(0));
 }
 
-/// `nook exec -t`'s command has a TERM, as tmux needs: the client's, or
-/// `xterm` when it has none; an `-e TERM=` wins; without `-t`, none.
+/// `nook exec -t`'s command has a TERM, as tmux needs, docker's: `xterm`
+/// unless the environment sets one, the client's never passed; an `-e
+/// TERM=` wins; without `-t`, none.
 #[test]
-fn exec_t_passes_term() {
-    let id = nook(&["run", "-d", &pinned("busybox")]);
-    let id = id.trim();
-    let term = |client: Option<&str>, options: &[&str]| {
+fn exec_t_term_as_docker() {
+    let plain = Stopping::start(&["run", "-d", &pinned("busybox")]);
+    // A run's `-e` is the environment's, as an image's Env is.
+    let own = Stopping::start(&["run", "-d", "-e", "TERM=vt100", &pinned("busybox")]);
+    let term = |id: &str, options: &[&str]| {
         let mut exec = nook_command();
-        match client {
-            Some(term) => exec.env("TERM", term),
-            None => exec.env_remove("TERM"),
-        };
+        exec.env("TERM", "screen");
         let args = [&["exec"], options, &[id, "sh", "-c", "echo \"[$TERM]\""]].concat();
         String::from_utf8(exec.args(args).output().unwrap().stdout).unwrap()
     };
-    let client = term(Some("screen"), &["-t"]);
-    let unset = term(None, &["-t"]);
-    let explicit = term(Some("screen"), &["-t", "-e", "TERM=foo"]);
-    let no_tty = term(Some("screen"), &[]);
-    nook(&["stop", id]);
-    assert_eq!((client.as_str(), unset.as_str()), ("[screen]\r\n", "[xterm]\r\n"));
-    assert_eq!((explicit.as_str(), no_tty.as_str()), ("[foo]\r\n", "[]\n"));
+    assert_eq!(term(&plain, &["-t"]), "[xterm]\r\n");
+    assert_eq!(term(&own, &["-t"]), "[vt100]\r\n");
+    assert_eq!(term(&plain, &["-t", "-e", "TERM=foo"]), "[foo]\r\n");
+    assert_eq!(term(&own, &["-t", "-e", "TERM=foo"]), "[foo]\r\n");
+    assert_eq!(term(&plain, &[]), "[]\n");
 }
 
 /// All a terminal shows arrives, what is still in it at its command's end
