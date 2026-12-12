@@ -169,9 +169,12 @@ fn boots_through_an_absolute_symlink() {
     assert_eq!(out.exit, Exit::Code(0), "{out:?}");
 }
 
-/// Run `cmd` on the host with `stdin` as its input.
+/// Run `cmd` on the host with `stdin` as its input. Its stderr is a pipe,
+/// whatever the test's is (a socket, a log file, closed): files.rs opens
+/// /dev/stderr, which on Linux is fd 2's file opened again.
 pub fn native(cmd: &mut Command, stdin: &str) -> Outcome {
-    let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let cmd = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd.spawn().unwrap();
     child.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
     let result = child.wait_with_output().unwrap();
     let code = result.status.code().expect("killed by a signal");

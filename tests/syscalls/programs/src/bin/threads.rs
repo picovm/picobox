@@ -5,7 +5,9 @@
 //! its optimizing compiler's work to a thread so). /proc/self/task's link
 //! count is 2 and one per thread (Chrome's sandbox counts threads so), and
 //! /proc/self/task/TID is there while that thread lives (Chrome's sandbox
-//! waits for a stopped thread's to go).
+//! waits for a stopped thread's to go). Threads share the process's fds:
+//! one the thread opened, the main thread reads through; a fork's copy
+//! doesn't see one opened after it.
 
 #![no_std]
 #![no_main]
@@ -17,6 +19,7 @@ use guest::{futex, println};
 guest::entry!(main);
 
 static mut SHARED: u64 = 0;
+static mut OPENED: i64 = -1;
 static mut TID: u32 = 0;
 static mut STACK: [u64; 2048] = [0; 2048];
 static mut STACK2: [u64; 2048] = [0; 2048];
@@ -32,6 +35,7 @@ extern "C" fn waiter() {
 
 extern "C" fn child() {
     unsafe { SHARED = 42 };
+    unsafe { OPENED = guest::open(c"data/hello.txt", O_RDONLY) };
 }
 
 /// /proc/self/task's link count: 2, and one per thread.
@@ -66,6 +70,22 @@ fn main() -> u64 {
         futex(&raw const TID, FUTEX_WAIT, t, 0);
     }
     println!("joined, shared = {}", unsafe { SHARED });
+    let mut buf = [0u8; 16];
+    let n = guest::read(unsafe { OPENED } as u64, &mut buf);
+    println!("read through the thread's fd: {:?}", core::str::from_utf8(&buf[..n.max(0) as usize]));
+    // The fd is opened after the fork, so the child learns it by the pipe.
+    let (r, w) = guest::pipe(0);
+    let pid = guest::fork();
+    if pid == 0 {
+        let mut fd = [0u8; 8];
+        guest::read(r, &mut fd);
+        let fd = u64::from_le_bytes(fd);
+        let none = -guest::syscall3(__NR_fcntl, fd, F_GETFD as u64, 0) == EBADF as i64;
+        guest::exit(if none { 0 } else { 1 });
+    }
+    let after = guest::open(c"data/hello.txt", O_RDONLY);
+    guest::write(w, &after.to_le_bytes());
+    println!("a fork's copy lacks a later open: {}", guest::wait(pid) == 0);
     // Linux wakes a joiner before the thread's directory goes, so poll (as
     // Chrome does).
     let me = guest::syscall3(__NR_gettid, 0, 0, 0);

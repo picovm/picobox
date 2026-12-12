@@ -105,6 +105,15 @@ fn main() -> u64 {
 
     let mkdir = |p: &core::ffi::CStr| guest::syscall3(__NR_mkdir, p.as_ptr() as u64, 0o755, 0);
     println!("mkdir . and data/..: {} {}", mkdir(c"."), mkdir(c"data/.."));
+    let link = |from: &core::ffi::CStr, to: &core::ffi::CStr| {
+        let at = AT_FDCWD as u64;
+        guest::syscall6(__NR_linkat, at, from.as_ptr() as u64, at, to.as_ptr() as u64, 0, 0)
+    };
+    println!(
+        "link onto a name: EEXIST {}; of a directory: EPERM {}",
+        -link(c"data/hello.txt", c"data/link") == EEXIST as i64,
+        -link(c"data/sub", c"data/sub2") == EPERM as i64
+    );
 
     // Record locks (dpkg's): granted, and F_GETLK finds nothing in the
     // way. struct flock: l_type, l_whence (i16), l_start, l_len (i64),
@@ -310,6 +319,26 @@ fn main() -> u64 {
         core::str::from_utf8(&buf[..n.max(0) as usize]),
         stdout >= 0
     );
+    // stdin is empty in both runs (natively, so is the stderr pipe).
+    let same_file = |fd: i64, as_fd: u64| {
+        let mut a: stat = unsafe { core::mem::zeroed() };
+        let mut b: stat = unsafe { core::mem::zeroed() };
+        guest::syscall3(__NR_fstat, fd.max(0) as u64, &raw mut a as u64, 0);
+        guest::syscall3(__NR_fstat, as_fd, &raw mut b as u64, 0);
+        fd >= 0 && (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
+    };
+    let stdin = guest::open(c"/dev/stdin", O_RDONLY);
+    let stderr = guest::open(c"/dev/stderr", O_WRONLY);
+    println!(
+        "/dev/stdin fd 0's {}, reads {}; /dev/stderr fd 2's {}, writes {}",
+        same_file(stdin, 0),
+        guest::read(stdin.max(0) as u64, &mut buf),
+        same_file(stderr, 2),
+        guest::write(stderr.max(0) as u64, b"to stderr\n")
+    );
+    // Closed, for the listing below to fit its buffer.
+    guest::close(stdin as u64);
+    guest::close(stderr as u64);
     // Its link names the fd's file (systemd finds an fd's path so).
     let hello = guest::open(c"data/hello.txt", O_RDONLY);
     let mut target = [0u8; 256];

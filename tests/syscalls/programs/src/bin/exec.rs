@@ -1,12 +1,13 @@
 //! execve replaces the program and closes the fds marked close-on-exec,
 //! keeping the others. Runs itself again with an argument, by a relative
-//! path to a symlink to a hard link: /proc/self/exe is still absolute
-//! (glibc's ld.so asserts it), and names the file. A thread other than the first execs, after writing through
-//! a shared file mapping: the new program reads what it wrote, and has no
-//! alternate signal stack, and AT_RANDOM bytes of its own. It execs
-//! /proc/self/exe, and that names the file still (Chrome starts its
-//! helpers so). Arguments past a quarter of the stack rlimit together are
-//! E2BIG, and the caller goes on (xargs sizes its batches by that limit).
+//! path to a chain of symlinks to a hard link: /proc/self/exe is still
+//! absolute (glibc's ld.so asserts it), and names the file. A thread other
+//! than the first execs, after writing through a shared file mapping: the
+//! new program reads what it wrote, and has no alternate signal stack, and
+//! AT_RANDOM bytes of its own. It execs /proc/self/exe, and that names the
+//! file still (Chrome starts its helpers so). Arguments past a quarter of
+//! the stack rlimit together are E2BIG, and the caller goes on (xargs sizes
+//! its batches by that limit).
 
 #![no_std]
 #![no_main]
@@ -133,9 +134,10 @@ fn main() -> u64 {
     guest::syscall6(__NR_linkat, at, a, at, b, 0, 0);
     syscall3(__NR_unlinkat, at, a, 0);
     syscall3(__NR_chdir, c"data/sub".as_ptr() as u64, 0, 0);
-    // Run through a symlink: /proc/self/exe names the file ($ORIGIN in a
-    // venv's python's RPATH is the real python's directory).
+    // Run through symlinks, m to l to b: /proc/self/exe names the file
+    // ($ORIGIN in a venv's python's RPATH is the real python's directory).
     syscall3(__NR_symlinkat, c"b".as_ptr() as u64, AT_FDCWD as u64, c"l".as_ptr() as u64);
+    syscall3(__NR_symlinkat, c"l".as_ptr() as u64, AT_FDCWD as u64, c"m".as_ptr() as u64);
     let (at, path) = (AT_FDCWD as u64, c"../shared".as_ptr() as u64);
     let shared = guest::syscall4(__NR_openat, at, path, (O_RDWR | O_CREAT) as u64, 0o644) as u64;
     guest::write(shared, b"old\n");
@@ -154,7 +156,7 @@ extern "C" fn thread() {
     let stack = [(&raw mut ALT_STACK) as u64, 0, 16384];
     syscall3(__NR_sigaltstack, stack.as_ptr() as u64, 0, 0);
     unsafe { core::ptr::copy_nonoverlapping(b"new\n".as_ptr(), MAP as *mut u8, 4) };
-    let me = c"./l";
+    let me = c"./m";
     let random = at_random();
     let argv = [me.as_ptr(), random.as_ptr().cast(), core::ptr::null()];
     let envp = [core::ptr::null::<u8>()];

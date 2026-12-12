@@ -166,12 +166,16 @@ print(ep.poll(5) == [(s.fileno(), select.EPOLLIN)], s.recv(10))",
         }
     });
     // A peek leaves the bytes for the next receive: wget reads a
-    // response's head so, and lost the status line when it was taken.
+    // response's head so, and lost the status line when it was taken. A
+    // connected stream doesn't connect again: EISCONN.
     let hello = TcpListener::bind("127.0.0.1:0").unwrap();
     let peek = format!(
-        "import socket
-s = socket.create_connection(('127.0.0.1', {}))
-print(s.recv(5, socket.MSG_PEEK), s.recv(5))",
+        "import errno, socket
+P = {}
+s = socket.create_connection(('127.0.0.1', P))
+print(s.recv(5, socket.MSG_PEEK), s.recv(5))
+try: s.connect(('127.0.0.1', P))
+except OSError as e: print(errno.errorcode[e.errno])",
         hello.local_addr().unwrap().port()
     );
     let greeting = thread::spawn(move || {
@@ -181,7 +185,7 @@ print(s.recv(5, socket.MSG_PEEK), s.recv(5))",
     let runs = [
         ("busybox", vec!["wget", "-qO-", &url], "hello\n"),
         ("python", vec!["python3", "-c", &edge], "True b'a'\nTrue b'b'\n"),
-        ("python", vec!["python3", "-c", &peek], "b'hello' b'hello'\n"),
+        ("python", vec!["python3", "-c", &peek], "b'hello' b'hello'\nEISCONN\n"),
         ("python", vec!["python3", "-c", &big_recv], "True\n"),
         ("python", vec!["python3", "-c", &writev], "200000 true\n"),
         ("python", vec!["python3", "-c", &urllib], "hello\n"),
