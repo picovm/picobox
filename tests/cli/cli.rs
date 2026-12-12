@@ -1,5 +1,6 @@
 //! `pbox` as a command.
 
+use picobox_tests::reference;
 use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::process::{Child, Command, Output, Stdio};
@@ -128,18 +129,11 @@ impl Drop for Stopping {
     }
 }
 
-/// An image, pinned as the tests pin it.
-fn pinned(name: &str) -> String {
-    let spec: serde_json::Value =
-        serde_json::from_str(include_str!("../images/commands.json")).unwrap();
-    spec[name]["image"].as_str().unwrap().into()
-}
-
 /// The kernel's console comes only with `--console`: without it, a program's
 /// stderr is its own and nothing missing is reported.
 #[test]
 fn console_only_when_asked() {
-    let image = pinned("busybox");
+    let image = reference("busybox");
     let stderr = |flags: &[&str]| {
         let args = [&["run"], flags, &[&image, "cat", "/proc/no-such-file"]].concat();
         String::from_utf8(pbox_command().args(args).output().unwrap().stderr).unwrap()
@@ -154,7 +148,7 @@ fn console_only_when_asked() {
 fn an_interactive_run_waits_for_stdin_in_poll() {
     let script = "(sleep 1; printf slept) & read line; echo \" got $line\"; wait";
     let mut command = pbox_command();
-    command.args(["run", "-i", &pinned("busybox"), "sh", "-c", script]);
+    command.args(["run", "-i", &reference("busybox"), "sh", "-c", script]);
     command.stdin(Stdio::piped()).stdout(Stdio::piped());
     let mut child = command.spawn().map(Owned::new).unwrap();
     let mut stdin = child.stdin.take().unwrap();
@@ -189,7 +183,7 @@ fn an_interactive_run_waits_for_stdin_in_poll() {
 /// an environment (`-d`) refuses it.
 #[test]
 fn trace_only_when_asked() {
-    let image = pinned("busybox");
+    let image = reference("busybox");
     let journal = fresh(concat!(env!("CARGO_TARGET_TMPDIR"), "/trace.pbox"));
     let stderr = |args: &[&str]| {
         String::from_utf8(pbox_command().args(args).output().unwrap().stderr).unwrap()
@@ -213,7 +207,7 @@ fn trace_only_when_asked() {
 /// cut short says where the guest was when it failed.
 #[test]
 fn a_trace_line_joins_its_journal() {
-    let image = pinned("busybox");
+    let image = reference("busybox");
     let journal = fresh(concat!(env!("CARGO_TARGET_TMPDIR"), "/joined.pbox"));
     let args = ["run", "-i", "--trace", "--journal", journal, &image, "cat"];
     let mut command = pbox_command();
@@ -253,7 +247,7 @@ fn a_trace_line_joins_its_journal() {
 /// (perf_event_paranoid, no PMU) they are null. `-d` refuses it.
 #[test]
 fn stat_counts_a_run_from_the_host() {
-    let image = pinned("busybox");
+    let image = reference("busybox");
     let journal = fresh(concat!(env!("CARGO_TARGET_TMPDIR"), "/stat.pbox"));
     // cat's 3 bytes from stdin, to stdout.
     let stat = |flags: &[&str]| {
@@ -333,7 +327,7 @@ fn stat_counts_a_run_from_the_host() {
 /// loop that runs once more counts more. Null without a branch counter.
 #[test]
 fn stat_counts_a_runs_branches() {
-    let image = pinned("busybox");
+    let image = reference("busybox");
     let branches = |iterations: u32| {
         let script = format!("i=0; while [ $i -lt {iterations} ]; do i=$((i+1)); done");
         let run = ["run", "--stat=json", &image, "sh", "-c", &script];
@@ -359,7 +353,7 @@ fn stat_counts_a_runs_branches() {
 /// a plain exec prints no stat.
 #[test]
 fn exec_stat_counts_a_command() {
-    let env = Stopping::run(&[&pinned("busybox")]);
+    let env = Stopping::run(&[&reference("busybox")]);
     let stderr = |args: &[&str]| {
         let out = pbox_command().arg("exec").args(args).output().unwrap();
         assert!(out.status.success(), "{args:?}");
@@ -396,7 +390,7 @@ fn exec_stat_counts_a_command() {
 
 /// Whether `pbox run --stat` counts the guest's instructions on this host.
 fn can_count() -> bool {
-    let run = ["run", "--stat=json", &pinned("busybox"), "true"];
+    let run = ["run", "--stat=json", &reference("busybox"), "true"];
     let out = pbox_command().args(run).output().unwrap();
     let stderr = String::from_utf8(out.stderr).unwrap();
     let stat: serde_json::Value = serde_json::from_str(stderr.lines().last().unwrap()).unwrap();
@@ -436,7 +430,7 @@ fn pbox_alone_names_the_kernels_functions() {
     // Its last response the end of its stdin, which the replay asks past
     // once the journal is cut short.
     let forks = "for i in $(seq 20); do echo $i | cat >/dev/null; done; cat";
-    let run = ["run", "-i", "--journal", &journal, &pinned("busybox"), "sh", "-c", forks];
+    let run = ["run", "-i", "--journal", &journal, &reference("busybox"), "sh", "-c", forks];
     assert!(alone(&run).status.success());
     // The journal less its last event (each a u32 length, then bytes).
     let mut bytes = std::fs::read(&journal).unwrap();
@@ -455,8 +449,8 @@ fn pbox_alone_names_the_kernels_functions() {
 /// A run's directory is the image's (golang's WORKDIR), or `-w`'s.
 #[test]
 fn working_directory() {
-    assert_eq!(pbox(&["run", &pinned("golang"), "pwd"]), "/go\n");
-    assert_eq!(pbox(&["run", "-w", "/tmp", &pinned("busybox"), "pwd"]), "/tmp\n");
+    assert_eq!(pbox(&["run", &reference("golang"), "pwd"]), "/go\n");
+    assert_eq!(pbox(&["run", "-w", "/tmp", &reference("busybox"), "pwd"]), "/tmp\n");
 }
 
 /// `-e K=V` overrides the image's variable K (golang's GOPATH) or adds
@@ -464,7 +458,7 @@ fn working_directory() {
 /// others stay.
 #[test]
 fn run_environment() {
-    let golang = pinned("golang");
+    let golang = reference("golang");
     let run = ["run", "-e", "GOPATH=/x", "-e", "GOPATH=/elsewhere", "-e", "NEW=a=b", &golang];
     let shown = pbox(&[&run[..], &["sh", "-c", "echo $GOPATH $NEW $GOLANG_VERSION"]].concat());
     let words: Vec<&str> = shown.split_whitespace().collect();
@@ -476,7 +470,7 @@ fn run_environment() {
 /// Docker's WORKDIR.
 #[test]
 fn a_missing_working_directory_is_made() {
-    let run = ["run", "-w", "/made/on/start", &pinned("busybox"), "pwd"];
+    let run = ["run", "-w", "/made/on/start", &reference("busybox"), "pwd"];
     assert_eq!(pbox(&run), "/made/on/start\n");
 }
 
@@ -485,7 +479,7 @@ fn a_missing_working_directory_is_made() {
 #[test]
 fn a_working_directory_through_a_file() {
     for path in ["/etc/passwd/x", "/etc/passwd"] {
-        let run = ["run", "--console", "-w", path, &pinned("busybox"), "true"];
+        let run = ["run", "--console", "-w", path, &reference("busybox"), "true"];
         let ran = pbox_command().args(run).output().unwrap();
         let why = String::from_utf8(ran.stderr).unwrap();
         assert_eq!(ran.status.code(), Some(125), "{why}");
@@ -497,14 +491,14 @@ fn a_working_directory_through_a_file() {
 /// uname's node name is the project's (a container's is its id).
 #[test]
 fn hostname() {
-    assert_eq!(pbox(&["run", &pinned("busybox"), "uname", "-n"]), "picobox\n");
+    assert_eq!(pbox(&["run", &reference("busybox"), "uname", "-n"]), "picobox\n");
 }
 
 /// `pbox replay --console` shows the kernel's console, as `pbox run --console` does.
 #[test]
 fn replay_console() {
     let journal = fresh(concat!(env!("CARGO_TARGET_TMPDIR"), "/missing.pbox"));
-    pbox(&["run", "--journal", journal, &pinned("busybox"), "cat", "/proc/no-such-file"]);
+    pbox(&["run", "--journal", journal, &reference("busybox"), "cat", "/proc/no-such-file"]);
     let replay = pbox_command().args(["replay", "--console", journal]).output().unwrap();
     let stderr = String::from_utf8(replay.stderr).unwrap();
     assert!(stderr.contains("missing /proc/no-such-file"), "{stderr}");
@@ -525,7 +519,7 @@ for line in sys.stdin:
         except OSError: pass
     held.append(b'x' * (1 << 20))
     print(len(held), flush=True)";
-    let image = pinned("python");
+    let image = reference("python");
     let args =
         ["run", "-i", "--console", "--journal", journal, "-m", "128m", &image, "python3", "-c"];
     let mut run = pbox_command()
@@ -552,7 +546,7 @@ for line in sys.stdin:
 #[test]
 fn stop_a_busy_environment() {
     let name = format!("busy-{}", std::process::id());
-    let id = Stopping::start(&["run", "-d", "--name", &name, &pinned("busybox")]);
+    let id = Stopping::start(&["run", "-d", "--name", &name, &reference("busybox")]);
     let endless = pbox_command()
         .args(["exec", &id, "sh", "-c", "cat /dev/zero > /dev/null"])
         .spawn()
@@ -585,7 +579,7 @@ fn stop_a_busy_environment() {
 #[test]
 fn a_stop_waits_for_no_entrypoint() {
     let script = "trap '' TERM; while :; do echo > /dev/null; done";
-    let name = Stopping::run(&[&pinned("busybox"), "sh", "-c", script]);
+    let name = Stopping::run(&[&reference("busybox"), "sh", "-c", script]);
     std::thread::sleep(std::time::Duration::from_millis(300)); // the trap set
     let mut stop = pbox_command().args(["stop", &name]).spawn().map(Owned::new).unwrap();
     let start = std::time::Instant::now();
@@ -608,7 +602,7 @@ fn a_stop_waits_for_no_entrypoint() {
 /// killed), and the environment goes on with nothing of it left.
 #[test]
 fn a_cancelled_command_ends_alone() {
-    let name = Stopping::run(&[&pinned("busybox")]);
+    let name = Stopping::run(&[&reference("busybox")]);
     let endless = pbox_command()
         .args(["exec", &name, "sh", "-c", "sleep 1000 & sleep 1000"])
         .spawn()
@@ -644,7 +638,7 @@ fn stop_and_go(pid: u32) {
 #[test]
 fn a_stopped_run_goes_on() {
     let run = pbox_command()
-        .args(["run", &pinned("busybox"), "sh", "-c", LOOP.0])
+        .args(["run", &reference("busybox"), "sh", "-c", LOOP.0])
         .stdout(Stdio::piped())
         .spawn()
         .map(Owned::new)
@@ -659,7 +653,7 @@ fn a_stopped_run_goes_on() {
 #[test]
 fn a_stopped_environment_goes_on() {
     let name = format!("stopped-{}", std::process::id());
-    let id = Stopping::run(&["--name", &name, &pinned("busybox")]);
+    let id = Stopping::run(&["--name", &name, &reference("busybox")]);
     let pattern = format!("--name {name} ");
     let found = Command::new("pgrep").args(["-f", "--", &pattern]).output().unwrap();
     let pid: u32 = String::from_utf8_lossy(&found.stdout).trim().parse().unwrap();
@@ -704,7 +698,7 @@ fn a_failed_stop_fails() {
     mkfifo(&fifo);
     let out = std::fs::File::create(&read).unwrap();
     let reader = Command::new("cat").arg(&fifo).stdout(out).spawn().map(Owned::new).unwrap();
-    let name = Stopping::start(&["run", "-d", "--journal", &fifo, &pinned("busybox")]);
+    let name = Stopping::start(&["run", "-d", "--journal", &fifo, &reference("busybox")]);
     until_waiting(|journal| *journal = std::fs::read(&read).unwrap());
     // With the reader stopped and the FIFO full, the stop is taken and its
     // next record waits until the reader is gone.
@@ -777,7 +771,7 @@ fn a_killed_stop_fails_its_socket_swept() {
 fn stop_answers_before_the_teardown() {
     use std::os::fd::AsRawFd;
     let name = format!("teardown-{}", std::process::id());
-    let env = start(&["--name", &name, &pinned("busybox")]);
+    let env = start(&["--name", &name, &reference("busybox")]);
     let _env = Stopping(name.clone());
     // The server, as `Env::stop` finds it; the connection, empty, it ignores.
     let s = std::os::unix::net::UnixStream::connect(&env.socket).unwrap();
@@ -798,7 +792,7 @@ fn stop_answers_before_the_teardown() {
     };
     let ram = maps.lines().any(|line| size(line) >= 1 << 30);
     assert!(ram, "the VM was gone when the stop returned:\n{maps}");
-    start(&["--name", &name, &pinned("busybox")]).stop().unwrap();
+    start(&["--name", &name, &reference("busybox")]).stop().unwrap();
 }
 
 /// A name holding '/' is refused before anything is made: its socket and
@@ -808,7 +802,8 @@ fn a_name_with_a_slash_is_refused() {
     let data = picobox_host::store::data_dir();
     let outside = format!("../slashed-{}", std::process::id());
     for name in [&*outside, "/slashed"] {
-        let run = pbox_command().args(["run", "-d", "--name", name, &pinned("busybox")]).output();
+        let run =
+            pbox_command().args(["run", "-d", "--name", name, &reference("busybox")]).output();
         let run = run.unwrap();
         let why = String::from_utf8_lossy(&run.stderr);
         assert!(!run.status.success() && why.contains("'/'"), "{name}: {why}");
@@ -825,7 +820,7 @@ fn recording_to_a_fifo(fifo: &str) -> (Stopping, std::fs::File, Vec<u8>) {
     mkfifo(fifo);
     let mut ends = std::fs::File::options();
     let pipe = ends.read(true).write(true).custom_flags(libc::O_NONBLOCK).open(fifo).unwrap();
-    let name = Stopping::start(&["run", "-d", "--journal", fifo, &pinned("busybox")]);
+    let name = Stopping::start(&["run", "-d", "--journal", fifo, &reference("busybox")]);
     let journal = until_waiting(|journal| drain(&pipe, journal));
     (name, pipe, journal)
 }
@@ -881,7 +876,7 @@ fn drain(mut pipe: &std::fs::File, into: &mut Vec<u8>) {
 #[test]
 fn commands_bring_the_time() {
     let name = format!("clock-{}", std::process::id());
-    let _env = Stopping::run(&["--name", &name, &pinned("busybox")]);
+    let _env = Stopping::run(&["--name", &name, &reference("busybox")]);
     let date: u64 = pbox(&["exec", &name, "date", "+%s"]).trim().parse().unwrap();
     pbox(&["stop", &name]);
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
@@ -894,7 +889,7 @@ fn commands_bring_the_time() {
 #[test]
 fn a_request_cut_short_is_dropped() {
     let id = format!("cut-{}", std::process::id());
-    let _env = Stopping::run(&["--name", &id, &pinned("busybox")]);
+    let _env = Stopping::run(&["--name", &id, &reference("busybox")]);
     let socket = picobox_host::store::data_dir().join(format!("run/{id}.sock"));
     let request = b"\n2\necho\ncut\n0\n";
     let mut cut = std::os::unix::net::UnixStream::connect(&socket).unwrap();
@@ -928,7 +923,7 @@ fn a_request_cut_short_is_dropped() {
 fn many_sockets_under_a_low_fd_limit() {
     use std::os::unix::process::CommandExt;
     let id = format!("fds-{}", std::process::id());
-    let mut run = detached(&["--name", &id, &pinned("python")]);
+    let mut run = detached(&["--name", &id, &reference("python")]);
     let _env = Stopping(id.clone());
     let soft_limit = || {
         let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
@@ -980,7 +975,7 @@ fn an_environment_drops_inherited_fds() {
     let id = format!("inherited-{}", std::process::id());
     let file = format!("{}/{id}", env!("CARGO_TARGET_TMPDIR"));
     std::fs::File::create(&file).unwrap();
-    let mut run = detached(&["--name", &id, &pinned("busybox")]);
+    let mut run = detached(&["--name", &id, &reference("busybox")]);
     let _env = Stopping(id.clone());
     const INHERITED: i32 = 77; // not one a launcher's shell picks (10 up)
     // Opened in pbox's process alone, so no fork of ours has it.
@@ -1013,7 +1008,7 @@ fn an_environment_drops_inherited_fds() {
 #[test]
 fn exec_options() {
     let name = format!("exec-{}", std::process::id());
-    let _env = Stopping::run(&["--name", &name, &pinned("busybox")]);
+    let _env = Stopping::run(&["--name", &name, &reference("busybox")]);
     let script = "pwd; echo \"$A,$B\"";
     let options = ["exec", "-w", "/tmp", "-e", "A=1", "-e", "B=two words", &name, "sh", "-c"];
     let set = pbox(&[&options[..], &[script]].concat());
@@ -1040,7 +1035,7 @@ fn exec_options() {
 fn exec_on_a_terminal() {
     let journal = format!("{}/terminal-{}.pbox", env!("CARGO_TARGET_TMPDIR"), std::process::id());
     fresh(&journal);
-    let name = Stopping::run(&["--journal", &journal, &pinned("busybox")]);
+    let name = Stopping::run(&["--journal", &journal, &reference("busybox")]);
     let name: &str = &name;
     let script = "tty; stty size; read line; echo \"got $line\"; exit 3";
     let terminal = Terminal::new(&["exec", "-it", name, "sh", "-c", script], [30, 100]);
@@ -1059,7 +1054,7 @@ fn exec_on_a_terminal() {
 /// SIGINT, and the code is 128 + 2.
 #[test]
 fn a_typed_interrupt_ends_the_command() {
-    let name = Stopping::run(&[&pinned("busybox")]);
+    let name = Stopping::run(&[&reference("busybox")]);
     let name: &str = &name;
     let script = "echo ready; exec sleep 100";
     let terminal = Terminal::new(&["exec", "-it", name, "sh", "-c", script], [24, 80]);
@@ -1075,7 +1070,7 @@ fn a_typed_interrupt_ends_the_command() {
 #[test]
 fn a_signalled_exec_restores_the_tty() {
     use std::os::unix::process::ExitStatusExt;
-    let name = Stopping::run(&[&pinned("busybox")]);
+    let name = Stopping::run(&[&reference("busybox")]);
     let name: &str = &name;
     for signal in [libc::SIGTERM, libc::SIGHUP] {
         let script = "echo ready; exec sleep 100";
@@ -1093,7 +1088,7 @@ fn a_signalled_exec_restores_the_tty() {
 /// on a terminal with nothing typed, 24x80.
 #[test]
 fn exec_t_without_a_tty() {
-    let name = Stopping::run(&[&pinned("busybox")]);
+    let name = Stopping::run(&[&reference("busybox")]);
     let name: &str = &name;
     let it = pbox_command().args(["exec", "-it", name, "true"]).output().unwrap();
     let t = pbox_command().args(["exec", "-t", name, "sh", "-c", "tty; stty size"]).output();
@@ -1111,9 +1106,9 @@ fn exec_t_without_a_tty() {
 /// without `-t`, none.
 #[test]
 fn exec_t_term_as_docker() {
-    let plain = Stopping::run(&[&pinned("busybox")]);
+    let plain = Stopping::run(&[&reference("busybox")]);
     // A run's `-e` is the environment's, as an image's Env is.
-    let own = Stopping::run(&["-e", "TERM=vt100", &pinned("busybox")]);
+    let own = Stopping::run(&["-e", "TERM=vt100", &reference("busybox")]);
     let term = |name: &str, options: &[&str]| {
         let mut exec = pbox_command();
         exec.env("TERM", "screen");
@@ -1131,7 +1126,7 @@ fn exec_t_term_as_docker() {
 /// command ends: 1 MiB in one write, dd exiting right after.
 #[test]
 fn exec_t_shows_all_of_a_large_output() {
-    let name = Stopping::run(&[&pinned("busybox")]);
+    let name = Stopping::run(&[&reference("busybox")]);
     let name: &str = &name;
     let dd = "exec dd if=/dev/zero bs=1048576 count=1 2>/dev/null";
     let shown = pbox_command().args(["exec", "-t", name, "sh", "-c", dd]).output().unwrap();
@@ -1228,7 +1223,7 @@ fn pid_1_is_our_init() {
         "-d",
         "--name",
         &name,
-        &pinned("busybox"),
+        &reference("busybox"),
         "sh",
         "-c",
         entrypoint,
@@ -1240,7 +1235,7 @@ fn pid_1_is_our_init() {
     let out = String::from_utf8_lossy(&shown.stdout);
     assert_eq!(out, "/pbox-init\0\n1\nPPid:\t1\nstarted\n");
     assert_eq!((shown.stderr.as_slice(), shown.status.code()), (&b""[..], Some(0)));
-    let none = Stopping::start(&["run", "-d", &pinned("busybox"), "nosuch"]);
+    let none = Stopping::start(&["run", "-d", &reference("busybox"), "nosuch"]);
     let next = pbox_command().args(["exec", &none, "echo", "next"]).output().unwrap();
     pbox(&["stop", &none]);
     assert_eq!((next.stdout.as_slice(), next.stderr.as_slice()), (&b"next\n"[..], &b""[..]));
@@ -1251,7 +1246,7 @@ fn pid_1_is_our_init() {
 /// gives up, the command is cancelled and the next one runs.
 #[test]
 fn a_stuck_command_is_cancelled() {
-    let name = Stopping::run(&[&pinned("python")]);
+    let name = Stopping::run(&[&reference("python")]);
     let stuck = "import threading; l = threading.Lock(); l.acquire(); l.acquire()";
     let client = pbox_command().args(["exec", &name, "python3", "-c", stuck]).spawn();
     let client = client.map(Owned::new).unwrap();
@@ -1305,14 +1300,14 @@ fn ram_and_command_must_fit() {
         let out = pbox_command().arg("run").args(args).output().unwrap();
         (out.status.code(), String::from_utf8(out.stderr).unwrap())
     };
-    let (code, why) = fails(&["-m", "32m", &pinned("busybox"), "true"]);
+    let (code, why) = fails(&["-m", "32m", &reference("busybox"), "true"]);
     assert_eq!(code, Some(1));
     assert!(why.contains("a VM's RAM is 64 MiB or more"), "{why}");
-    let (code, why) = fails(&["-m", "64g", &pinned("busybox"), "true"]);
+    let (code, why) = fails(&["-m", "64g", &reference("busybox"), "true"]);
     assert_eq!(code, Some(1));
     assert!(why.contains("and 63 GiB at most"), "{why}");
     let long = "x".repeat(120 << 10); // under the host's MAX_ARG_STRLEN
-    let (code, why) = fails(&[&[&pinned("busybox")[..], "true"][..], &[&long[..]; 5]].concat());
+    let (code, why) = fails(&[&[&reference("busybox")[..], "true"][..], &[&long[..]; 5]].concat());
     assert_eq!(code, Some(1));
     assert!(why.contains("the command and its environment are too long"), "{why}");
 }
@@ -1326,7 +1321,7 @@ fn a_command_near_the_boot_limit() {
     let args: Vec<String> =
         (0..4u8).map(|i| ((b'a' + i) as char).to_string().repeat(120 << 10)).collect();
     let script = "read line; echo $line $#; for a; do echo ${#a} $(printf %.1s \"$a\"); done";
-    let cmd = [&pinned("busybox"), "sh", "-c", script, "sh"];
+    let cmd = [&reference("busybox"), "sh", "-c", script, "sh"];
     let mut run = pbox_command();
     run.args(["run", "-i", "--console", "--journal", journal]).args(cmd).args(&args);
     let mut child =
@@ -1348,7 +1343,7 @@ fn out_of_memory() {
     // kernel gives memory back at each read.
     let run_in = |memory: &str, command: &[&str], stdin: &str| {
         let mut child = pbox_command()
-            .args(["run", "-i", "-m", memory, &pinned("python")])
+            .args(["run", "-i", "-m", memory, &reference("python")])
             .args(command)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -1395,7 +1390,7 @@ fn out_of_memory() {
 #[test]
 fn the_heaps_end_ends_the_run() {
     let make = "import os\nos.mkdir('/d')\ni = 0\nwhile True:\n    open('/d/%d' % i, 'w').close()\n    i += 1";
-    let args = ["run", "--console", "-m", "64m", &pinned("python"), "python3", "-c", make];
+    let args = ["run", "--console", "-m", "64m", &reference("python"), "python3", "-c", make];
     let out = pbox_command().args(args).output().unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(137), "{stderr}");
@@ -1408,7 +1403,7 @@ fn the_heaps_end_ends_the_run() {
 #[test]
 fn pid_1_out_of_memory_says_why() {
     let grab = "x = bytearray(300 << 20); x[::4096] = b'x' * len(x[::4096])";
-    let args = ["run", "--console", "-m", "128m", &pinned("python"), "python3", "-c", grab];
+    let args = ["run", "--console", "-m", "128m", &reference("python"), "python3", "-c", grab];
     let out = pbox_command().args(args).output().unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(137), "{stderr}");
@@ -1422,7 +1417,7 @@ fn pid_1_out_of_memory_says_why() {
 fn snapshot_and_branch() {
     use picobox_host::env::Env;
     let data = picobox_host::store::data_dir();
-    let env = start(&[&pinned("busybox")]);
+    let env = start(&[&reference("busybox")]);
     let _env = Stopping(env.name().to_owned());
     let run = |env: &Env, cmd: &str| {
         let mut out = Vec::new();
@@ -1481,7 +1476,7 @@ fn snapshot_and_branch() {
 #[test]
 fn a_snapshot_stops_by_name() {
     let _alone = sweeps_alone(); // `pbox ps` sweeps run/
-    let env = Stopping::run(&[&pinned("busybox")]);
+    let env = Stopping::run(&[&reference("busybox")]);
     let snapshot = Stopping::start(&["snapshot", &env]);
     assert!(pbox(&["ps"]).contains(&*snapshot), "the snapshot isn't listed");
     let stopped = pbox_command().args(["stop", &snapshot]).output().unwrap();
@@ -1495,7 +1490,7 @@ fn a_snapshot_stops_by_name() {
 #[test]
 fn a_snapshot_out_of_fds_waits_idle() {
     let data = picobox_host::store::data_dir();
-    let env = start(&[&pinned("busybox")]);
+    let env = start(&[&reference("busybox")]);
     let _env = Stopping(env.name().to_owned());
     let snapshot = env.snapshot().unwrap();
     let _snapshot = Stopping(snapshot.name().to_owned());
@@ -1539,7 +1534,7 @@ fn a_snapshot_out_of_fds_waits_idle() {
 #[test]
 fn ps_lists_each_with_its_source() {
     let _alone = sweeps_alone();
-    let image = pinned("busybox");
+    let image = reference("busybox");
     let env = served(&mut detached(&[&image]));
     let _env = Stopping(env.clone());
     pbox(&["exec", &env, "true"]);
@@ -1602,7 +1597,7 @@ fn line_of<'a>(lines: &'a str, name: &str) -> &'a str {
 fn snapshot_journals() {
     let journal = format!("{}/snapshot-{}.pbox", env!("CARGO_TARGET_TMPDIR"), std::process::id());
     fresh(&journal);
-    let name = Stopping::run(&["--journal", &journal, &pinned("busybox")]);
+    let name = Stopping::run(&["--journal", &journal, &reference("busybox")]);
     let name: &str = &name;
     pbox(&["exec", name, "echo", "before"]);
     let snapshot = Stopping::start(&["snapshot", name]);
@@ -1631,7 +1626,7 @@ fn snapshot_journals() {
 fn branches_point_at_their_parents() {
     let journal = format!("{}/chain-{}.pbox", env!("CARGO_TARGET_TMPDIR"), std::process::id());
     fresh(&journal);
-    let name = Stopping::run(&["--journal", &journal, &pinned("busybox")]);
+    let name = Stopping::run(&["--journal", &journal, &reference("busybox")]);
     let name: &str = &name;
     pbox(&["exec", name, "echo", "one"]);
     let a = Stopping::start(&["branch", name]);
@@ -1673,7 +1668,7 @@ fn branches_point_at_their_parents() {
 fn restore_a_checkpoint() {
     let (tmp, pid) = (env!("CARGO_TARGET_TMPDIR"), std::process::id());
     let journal = format!("{tmp}/checkpointed-{pid}.pbox");
-    let name = Stopping::run(&["--journal", fresh(&journal), &pinned("busybox")]);
+    let name = Stopping::run(&["--journal", fresh(&journal), &reference("busybox")]);
     let name: &str = &name;
     pbox(&["exec", name, "sh", "-c", "echo kept > /f"]);
     let file = pbox(&["checkpoint", name, "kept"]).trim().to_owned();
@@ -1713,7 +1708,7 @@ fn restore_a_checkpoint() {
     let why = String::from_utf8_lossy(&missing.stderr);
     assert!(!missing.status.success() && why.contains(&journal), "{why}");
     std::fs::remove_file(&file).unwrap();
-    let unrecorded = Stopping::run(&[&pinned("busybox")]);
+    let unrecorded = Stopping::run(&[&reference("busybox")]);
     let snapshot = Stopping::start(&["snapshot", &unrecorded]);
     for env in [&*snapshot, &*unrecorded] {
         let none = pbox_command().args(["checkpoint", env, "kept"]).output().unwrap();
@@ -1744,7 +1739,7 @@ fn restore_a_checkpoint() {
 fn a_copys_checkpoint_is_of_its_journal() {
     let (tmp, pid) = (env!("CARGO_TARGET_TMPDIR"), std::process::id());
     let journal = format!("{tmp}/copied-{pid}.pbox");
-    let name = Stopping::run(&["--journal", fresh(&journal), &pinned("busybox")]);
+    let name = Stopping::run(&["--journal", fresh(&journal), &reference("busybox")]);
     let copy = Stopping::start(&["branch", &name]);
     pbox(&["exec", &copy, "echo", "before-it"]);
     let file = pbox(&["checkpoint", &copy, "of-copy"]).trim().to_owned();
@@ -1773,7 +1768,7 @@ fn a_copys_checkpoint_is_of_its_journal() {
 fn a_restores_checkpoint_is_the_one_it_restored() {
     let (tmp, pid) = (env!("CARGO_TARGET_TMPDIR"), std::process::id());
     let journal = format!("{tmp}/remapped-{pid}.pbox");
-    let name = Stopping::run(&["--journal", fresh(&journal), &pinned("busybox")]);
+    let name = Stopping::run(&["--journal", fresh(&journal), &reference("busybox")]);
     let name: &str = &name;
     pbox(&["exec", name, "sh", "-c", "head -c 3000000 /dev/urandom > /f; md5sum /f > /sum"]);
     let file = pbox(&["checkpoint", name, "mapped"]).trim().to_owned();
@@ -1839,7 +1834,7 @@ fn a_checkpoint_moves_with_its_journal() {
         let _ = std::fs::remove_dir_all(dir);
     }
     std::fs::create_dir_all(&dir).unwrap();
-    let name = Stopping::run(&["--journal", &format!("{dir}/journal"), &pinned("busybox")]);
+    let name = Stopping::run(&["--journal", &format!("{dir}/journal"), &reference("busybox")]);
     pbox(&["exec", &name, "sh", "-c", "echo kept > /f"]);
     pbox(&["checkpoint", &name, "kept"]);
     pbox(&["stop", &name]);
@@ -1872,7 +1867,7 @@ fn a_checkpoint_moves_with_its_journal() {
 fn a_snapshots_checkpoint_is_its_environments() {
     let (tmp, pid) = (env!("CARGO_TARGET_TMPDIR"), std::process::id());
     let journal = format!("{tmp}/snapshotted-{pid}.pbox");
-    let name = Stopping::run(&["--journal", fresh(&journal), &pinned("busybox")]);
+    let name = Stopping::run(&["--journal", fresh(&journal), &reference("busybox")]);
     let name: &str = &name;
     pbox(&["exec", name, "sh", "-c", "echo kept > /f"]);
     let snapshot = Stopping::start(&["snapshot", name]);
@@ -1913,7 +1908,7 @@ fn a_snapshots_checkpoint_is_its_environments() {
 fn only_a_kept_restore_maps_its_checkpoint() {
     let (tmp, pid) = (env!("CARGO_TARGET_TMPDIR"), std::process::id());
     let journal = format!("{tmp}/only-kept-{pid}.pbox");
-    let name = Stopping::run(&["--journal", fresh(&journal), &pinned("busybox")]);
+    let name = Stopping::run(&["--journal", fresh(&journal), &reference("busybox")]);
     pbox(&["exec", &name, "sh", "-c", "echo kept > /f"]);
     let file = pbox(&["checkpoint", &name, "kept"]).trim().to_owned();
     let path = std::fs::canonicalize(&file).unwrap().to_string_lossy().into_owned();
@@ -2000,7 +1995,7 @@ fn branches_of(journal: &str) -> Vec<std::ffi::OsString> {
 fn replay_a_recording_at() {
     let journal = format!("{}/branch-{}.pbox", env!("CARGO_TARGET_TMPDIR"), std::process::id());
     fresh(&journal);
-    let name = Stopping::run(&["--journal", &journal, &pinned("busybox")]);
+    let name = Stopping::run(&["--journal", &journal, &reference("busybox")]);
     let name: &str = &name;
     let one = exec_at(name, "echo one > /f");
     // A live copy counts on from its original's, as its journal does.
@@ -2053,7 +2048,7 @@ fn replay_a_recording_at() {
     // The journal of a `pbox run` without -d can't go on live.
     let run = format!("{journal}.run");
     fresh(&run);
-    pbox(&["run", "--journal", &run, &pinned("busybox"), "echo", "hi"]);
+    pbox(&["run", "--journal", &run, &reference("busybox"), "echo", "hi"]);
     let not = pbox_command().args(["replay", &run, "--at", "0"]).output().unwrap();
     let why = String::from_utf8_lossy(&not.stderr);
     assert!(why.contains("not a live environment's journal"), "{why}");
@@ -2069,7 +2064,7 @@ fn a_journal_is_never_recorded_over() {
     for file in [&journal, &again] {
         fresh(file);
     }
-    let name = Stopping::run(&["--journal", &journal, &pinned("busybox")]);
+    let name = Stopping::run(&["--journal", &journal, &reference("busybox")]);
     let name: &str = &name;
     pbox(&["exec", name, "sh", "-c", "echo one > /f"]);
     let checkpoint = pbox(&["checkpoint", name, "one"]).trim().to_owned();
@@ -2077,11 +2072,11 @@ fn a_journal_is_never_recorded_over() {
     pbox(&["stop", name]);
     let why = String::from_utf8_lossy(&onto.stderr);
     assert!(!onto.status.success() && why.contains("written to a new name"), "{why}");
-    let over = ["run", "--journal", &journal, &pinned("busybox"), "true"];
+    let over = ["run", "--journal", &journal, &reference("busybox"), "true"];
     let over = pbox_command().args(over).output().unwrap();
     let why = String::from_utf8_lossy(&over.stderr);
     assert!(!over.status.success() && why.contains("exists"), "{why}");
-    pbox(&["run", "--journal", &again, &pinned("busybox"), "echo", "two"]);
+    pbox(&["run", "--journal", &again, &reference("busybox"), "echo", "two"]);
     let branch = Stopping::start(&["branch", &checkpoint]);
     let branch: &str = &branch;
     assert_eq!(pbox(&["exec", branch, "cat", "/f"]), "one\n");
@@ -2100,7 +2095,7 @@ fn a_journal_is_never_recorded_over() {
 fn replay_at_a_checkpoint() {
     let journal = format!("{}/recorded-{}.pbox", env!("CARGO_TARGET_TMPDIR"), std::process::id());
     fresh(&journal);
-    let id = Stopping::run(&["--journal", &journal, &pinned("busybox")]);
+    let id = Stopping::run(&["--journal", &journal, &reference("busybox")]);
     let id: &str = &id;
     let one = pbox(&["exec", id, "sh", "-c", "echo one > /f; cat /f"]);
     let checkpoint = format!("{journal}.one.checkpoint");
@@ -2161,7 +2156,7 @@ fn replay_at_a_checkpoint() {
 fn replay_at_a_checkpoints_index_reads_no_journal() {
     let (tmp, pid) = (env!("CARGO_TARGET_TMPDIR"), std::process::id());
     let journal = format!("{tmp}/unread-{pid}.pbox");
-    let id = Stopping::run(&["--journal", fresh(&journal), &pinned("busybox")]);
+    let id = Stopping::run(&["--journal", fresh(&journal), &reference("busybox")]);
     pbox(&["exec", &id, "sh", "-c", "echo kept > /f"]);
     let checkpoint = pbox(&["checkpoint", &id, "kept"]).trim().to_owned();
     pbox(&["exec", &id, "sh", "-c", "echo changed > /f"]);
@@ -2196,7 +2191,7 @@ fn stdin_read_ahead() {
     // Lines to 20000 (109 KB) by `read`, the rest by `cat`, to the end.
     let script = r#"while read -r l && [ "$l" != 20000 ]; do echo "$l"; done; echo $l; cat"#;
     let mut child = pbox_command()
-        .args(["run", "-i", "--journal", journal, &pinned("busybox"), "sh", "-c", script])
+        .args(["run", "-i", "--journal", journal, &reference("busybox"), "sh", "-c", script])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -2235,7 +2230,7 @@ fn events_of(events: &[u8]) -> Vec<(i64, Vec<u8>)> {
 fn one_event_per_input() {
     let journal = fresh(concat!(env!("CARGO_TARGET_TMPDIR"), "/input.pbox"));
     let child = pbox_command()
-        .args(["run", "-i", "--journal", journal, &pinned("busybox"), "cat"])
+        .args(["run", "-i", "--journal", journal, &reference("busybox"), "cat"])
         .stdin(ready_stdin(b"x\n"))
         .stdout(Stdio::piped())
         .spawn()
@@ -2254,7 +2249,7 @@ fn one_event_per_input() {
 fn no_stdin_ends_at_once() {
     let journal = fresh(concat!(env!("CARGO_TARGET_TMPDIR"), "/no-stdin.pbox"));
     let mut child = pbox_command()
-        .args(["run", "--journal", journal, &pinned("busybox"), "cat"])
+        .args(["run", "--journal", journal, &reference("busybox"), "cat"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -2279,7 +2274,7 @@ fn no_stdin_ends_at_once() {
 fn stdin_is_read_only() {
     let script = "echo x 2>&1 >&0; echo rc $?; cat";
     let mut child = pbox_command()
-        .args(["run", "-i", &pinned("busybox"), "sh", "-c", script])
+        .args(["run", "-i", &reference("busybox"), "sh", "-c", script])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -2502,7 +2497,7 @@ fn a_server_is_not_in_its_starters_group() {
     use std::os::unix::process::CommandExt;
     // Forked: `--end-with`'s server is its starter's process.
     let mut run = pbox_command();
-    run.args(["run", "-d", &pinned("busybox")]).process_group(0).stdout(Stdio::piped());
+    run.args(["run", "-d", &reference("busybox")]).process_group(0).stdout(Stdio::piped());
     let mut starter = run.spawn().unwrap();
     let group = starter.id() as i32;
     let mut name = String::new();
@@ -2524,7 +2519,7 @@ fn a_killed_servers_socket_is_removed() {
     let _alone = sweeps_alone();
     let name = format!("killed-{}", std::process::id());
     let ours = ["run", "-d", "--name", &name];
-    let _env = Stopping::start(&[&ours[..], &[&pinned("busybox")]].concat());
+    let _env = Stopping::start(&[&ours[..], &[&reference("busybox")]].concat());
     // The server: the one process with this command line.
     let mut servers = std::fs::read_dir("/proc").unwrap().flatten().filter(|proc| {
         let cmdline = std::fs::read(proc.path().join("cmdline")).unwrap_or_default();
@@ -2572,7 +2567,7 @@ fn journals_and_checkpoints_are_private() {
     std::fs::create_dir_all(&dir).unwrap();
     let journal = format!("{dir}/journal");
     fresh(&journal);
-    let name = Stopping::run(&["--journal", &journal, &pinned("busybox")]);
+    let name = Stopping::run(&["--journal", &journal, &reference("busybox")]);
     let name: &str = &name;
     pbox(&["exec", name, "true"]);
     let branch = Stopping::start(&["branch", name]);
@@ -2602,7 +2597,7 @@ fn inbound_only_at_an_environments_own_addr() {
     let start = |name: &str, addr: Option<&str>| {
         let id = format!("{name}-{pid}");
         let addr = addr.map_or(vec!["--no-publish"], |a| vec!["--publish", a]);
-        let image = pinned("python");
+        let image = reference("python");
         let args = [&["run", "-d", "--name", &id][..], &addr, &[&image]].concat();
         let out = pbox_command().args(args).output().unwrap();
         (id, out.status.success(), String::from_utf8(out.stderr).unwrap())
@@ -2701,7 +2696,7 @@ while True:
 #[test]
 fn environments_get_addresses_of_their_own() {
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    let image = pinned("python");
+    let image = reference("python");
     let envs = [(); 2].map(|_| Stopping::start(&["run", "-d", &image]));
     let addr = |name: &str| {
         let record = record(name);
@@ -2735,7 +2730,7 @@ fn environments_get_addresses_of_their_own() {
 #[test]
 fn a_copy_whose_port_is_taken_serves_it_guest_only_and_says_why() {
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    let env = Stopping::start(&["run", "-d", &pinned("python")]);
+    let env = Stopping::start(&["run", "-d", &reference("python")]);
     serve_in(&env, port, "guest");
     let ask = format!(
         "import socket, time

@@ -1,12 +1,12 @@
-//! Running a tier's cases (tests/images/commands.json, tests/images/apps.json):
-//! each a command of a real image (pinned by digest) in the VM, its output
-//! and exit what the case expects (what docker gives for it).
+//! Running tests/images/images.json's cases: each a command of a real
+//! image (pinned by digest) in the VM, its output and exit what the case
+//! expects (what docker gives for it).
 //!
-//! Each case's run goes to target/tmp/<tier>/<image>-<name>.out (its
+//! Each case's run goes to target/tmp/images/<image>-<name>.out (its
 //! output, exit, and what the kernel lacked; and .want beside it, what it
-//! expected, if it failed), and the tier's table to target/tmp/<tier>.md.
+//! expected, if it failed), and the table to target/tmp/images.md.
 //! `PBOX_CASE=<part of image/name>` runs only the cases it names, slow ones
-//! too: `PBOX_CASE=golang cargo test --release --test commands`.
+//! too: `PBOX_CASE=golang cargo test --release --test images`.
 
 use crate::{Outcome, image, root, vm_console};
 use picobox_host::Exit;
@@ -65,9 +65,9 @@ fn full_name(case: &Case) -> String {
     format!("{}/{}", case.image, case.name)
 }
 
-/// A tier's test: its cases (all but the slow, or with `slow` the slow
-/// ones; or those PBOX_CASE names), all at once, each named uniquely.
-pub fn check(tier: &str, json: &str, slow: bool) {
+/// The cases in `json` (all but the slow, or with `slow` the slow ones;
+/// or those PBOX_CASE names), all at once, each named uniquely.
+pub fn check(json: &str, slow: bool) {
     let cases = cases(json);
     let mut names: Vec<String> = cases.iter().map(full_name).collect();
     names.sort();
@@ -75,15 +75,15 @@ pub fn check(tier: &str, json: &str, slow: bool) {
     names.dedup();
     assert_eq!(names.len(), all, "two cases share a name");
     match (std::env::var("PBOX_CASE"), slow) {
-        (Ok(only), false) => run(tier, cases, |c| full_name(c).contains(&only)),
+        (Ok(only), false) => run(cases, |c| full_name(c).contains(&only)),
         (Ok(_), true) => {} // the named cases ran in the other
-        (Err(_), slow) => run(tier, cases, |c| c.slow == slow),
+        (Err(_), slow) => run(cases, |c| c.slow == slow),
     }
 }
 
-fn run(tier: &str, cases: Vec<Case>, chosen: impl Fn(&Case) -> bool) {
+fn run(cases: Vec<Case>, chosen: impl Fn(&Case) -> bool) {
     let cases: Vec<Case> = cases.into_iter().filter(chosen).collect();
-    let dir = root().join("target/tmp").join(tier);
+    let dir = root().join("target/tmp/images");
     fs::create_dir_all(&dir).unwrap();
     let results: Vec<(bool, String)> = thread::scope(|s| {
         let runs: Vec<_> = (cases.iter()).map(|case| s.spawn(|| run_one(case, &dir))).collect();

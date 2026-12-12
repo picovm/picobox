@@ -10,8 +10,8 @@ publish.workspace = true
 
 # The system's tests beyond the unit tests, a directory per thing tested
 # (test.sh runs them by tier): syscalls/, the test programs in the VM
-# against their native output; images/, images' commands and applications
-# (commands.json, apps.json, scripts/), each case with its expected output;
+# against their native output; images/, base images' commands and
+# applications (images.json, scripts/), each case with its expected output;
 # features/, pbox's own; cli/, the `pbox` command; repo/, the repository's
 # checks. src/ is what they share; build.rs finds the test programs.
 [lib]
@@ -24,12 +24,8 @@ name = "syscalls"
 path = "syscalls/syscalls.rs"
 
 [[test]]
-name = "commands"
-path = "images/commands.rs"
-
-[[test]]
-name = "apps"
-path = "images/apps.rs"
+name = "images"
+path = "images/images.rs"
 
 [[test]]
 name = "cli"
@@ -44,8 +40,8 @@ name = "teardown"
 path = "cli/teardown.rs"
 
 [[test]]
-name = "images"
-path = "features/images.rs"
+name = "layers"
+path = "features/layers.rs"
 
 [[test]]
 name = "environment"

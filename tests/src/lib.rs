@@ -1,6 +1,6 @@
 //! What the tests share: the images (pulled and mapped as `pbox run`
 //! does), running a VM in-process with a host that feeds it input and
-//! keeps its output (`Captured`), and running a tier's cases (`cases`).
+//! keeps its output (`Captured`), and running images.json's cases (`cases`).
 
 pub mod cases;
 
@@ -20,12 +20,11 @@ use std::process::{self, Command};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-/// An image's pinned reference, by its name in commands.json or apps.json.
+/// An image's pinned reference, by its name in images.json.
 pub fn reference(name: &str) -> String {
-    let tiers = [include_str!("../images/commands.json"), include_str!("../images/apps.json")];
-    let mut image =
-        tiers.iter().map(|t| serde_json::from_str::<Value>(t).unwrap()[name]["image"].clone());
-    image.find_map(|i| i.as_str().map(String::from)).unwrap_or_else(|| panic!("no image {name}"))
+    let images: Value = serde_json::from_str(include_str!("../images/images.json")).unwrap();
+    let image = images[name]["image"].as_str();
+    image.unwrap_or_else(|| panic!("no image {name}")).into()
 }
 
 /// The repository.

@@ -1,7 +1,7 @@
 # test.sh's unit and syscalls tiers on each push and pull request to
 # main: formatting, clippy, the unit tests, the repository's checks, and
 # each system call program against the host's own output. The other
-# tiers (commands, apps, features, kani, trinity, the fuzzer) need a host
+# tiers (images, features, kani, trinity, the fuzzer) need a host
 # with the images and setup.sh's tools, so they run by hand on one.
 name: ci
 on:

@@ -1,4 +1,4 @@
-//! Real images in the VM, beyond the tiers' cases: busybox's files,
+//! Real images in the VM, beyond images.json's cases: busybox's files,
 //! layers merged as the kernel sees them, two runs the same, the streams
 //! apart, Ubuntu 26.04's uutils coreutils, an image built from a
 //! Dockerfile (`pbox build`), and an image's USER.

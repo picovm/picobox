@@ -15,9 +15,7 @@ fn the_teardown_child_runs_idle_last_and_anywhere() {
     assert_eq!(unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1) }, 0);
     let ours = allowed("self");
     two_cores();
-    let spec: serde_json::Value =
-        serde_json::from_str(include_str!("../images/commands.json")).unwrap();
-    let busybox = spec["busybox"]["image"].as_str().unwrap();
+    let busybox = &picobox_tests::reference("busybox");
     for _ in 0..50 {
         let mut run = Command::new(picobox_tests::pbox())
             .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/.."))

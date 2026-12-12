@@ -11,9 +11,7 @@ use std::process::{Command, Stdio};
 /// until it closes, and would wait out the teardown).
 #[test]
 fn output_ends_with_pbox() {
-    let spec: serde_json::Value =
-        serde_json::from_str(include_str!("../images/commands.json")).unwrap();
-    let busybox = spec["busybox"]["image"].as_str().unwrap();
+    let busybox = &picobox_tests::reference("busybox");
     let mut child = Command::new(picobox_tests::pbox())
         .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/.."))
         .args(["run", busybox, "echo", "hi"])

@@ -110,7 +110,7 @@ the host. A VNC client reaches it through an ssh tunnel
 (`ssh -L 5900:<its address>:5900`), and a browser through noVNC in the
 image ([docs/running.md](docs/running.md#seeing-a-gui-program)). Each
 change is checked against a list of images and commands, compared with
-the output docker gives ([tests/images](tests/images/commands.json)).
+the output docker gives ([tests/images](tests/images/images.json)).
 
 ## Limits
 
@@ -183,12 +183,12 @@ Line counts here are of code only, in `picobox-kernel/src` and
 ## Testing
 
 `./test.sh` runs the unit tier: the tests beside the code, and the
-repository's own checks. `./test.sh all` runs every tier but the proofs
-and the syscall fuzzer, and `./test.sh <tier>` runs one; the script's
-header lists them. Every tier runs guests, the unit tier too, so each
-needs KVM. Images are pulled on first use into the tests' own store,
-`~/.local/share/picobox-test-store`: several GB for the commands and apps
-tiers. The Python binding's tests need Python 3.12 or newer.
+repository's own checks. `./test.sh all` runs every tier but the
+proofs, the fuzzers, and Trinity, and `./test.sh <tier>` runs one; the
+script's header lists them. Every tier runs guests, the unit tier too,
+so each needs KVM. Images are pulled on first use into the tests' own
+store, `~/.local/share/picobox-test-store`: several GB for the images
+tier. The Python binding's tests need Python 3.12 or newer.
 
 ## License
 

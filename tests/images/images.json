@@ -1,0 +1,127 @@
+{
+  "busybox": {
+    "image": "busybox@sha256:0bea5460e5899381903a36e09247aa910cbe7df2e3cea9c57a0448ae518700a2",
+    "cases": [
+      {"name": "image-owners-and-times", "cmd": ["sh", "-c", "stat -c '%u %g %y %n' /home /var/spool/mail"], "out": "65534 65534 2026-05-13 02:21:49.000000000 +0000 /home\n8 8 2026-05-13 02:21:49.000000000 +0000 /var/spool/mail\n"},
+      {"name": "stat-sizes-and-blocks", "cmd": ["sh", "-c", "head -c 100 /dev/zero > /tmp/f; ln -s abcdef /tmp/l; mkdir /tmp/d; echo hi >> /tmp/f; stat -c '%s %b %n' /tmp/f /tmp/l /tmp/d; stat -c '%s %n' /bin/sh"], "out": "103 8 /tmp/f\n6 0 /tmp/l\n4096 8 /tmp/d\n1239304 /bin/sh\n"},
+      {"name": "write-changes-mtime", "cmd": ["sh", "-c", "echo aaaa > /tmp/f; a=$(stat -c %y /tmp/f); echo bbbb > /tmp/f; b=$(stat -c %y /tmp/f); [ \"$a\" != \"$b\" ] && echo changed"], "out": "changed\n"},
+      {"name": "chown-keeps-group", "cmd": ["sh", "-c", "touch /tmp/f && chown 1:2 /tmp/f && chown -h 3 /tmp/f && stat -c '%u %g' /tmp/f"], "out": "3 2\n"},
+      {"name": "chroot-root-and-dotdot", "cmd": ["sh", "-c", "mkdir /jail && cp /bin/busybox /jail/ && echo in > /jail/f && chroot /jail /busybox cat /f /../f && chroot /jail /busybox pwd"], "out": "in\nin\n/\n"},
+      {"name": "wait-exit-status", "cmd": ["sh", "-c", "echo a & wait; (exit 7) & wait $!; echo $?"], "out": "a\n7\n"},
+      {"name": "arithmetic-exit-code", "cmd": ["sh", "-c", "x=6; echo $((x * 7)); exit 3"], "out": "42\n", "exit": 3},
+      {"name": "read-then-cat-stdin", "cmd": ["sh", "-c", "read a; read b; echo \"$b $a\"; cat"], "stdin": "x\ny\nrest\n", "out": "y x\nrest\n"},
+      {"name": "urandom-reads-whole", "cmd": ["sh", "-c", "head -c 100 /dev/urandom | wc -c"], "out": "100\n"},
+      {"name": "dev-zero-reads-and-writes", "cmd": ["sh", "-c", "head -c 3 /dev/zero | od -An -tx1; echo x > /dev/zero && echo written"], "out": " 00 00 00\nwritten\n"},
+      {"name": "od-reads-a-pipe", "cmd": ["sh", "-c", "printf abc | od -An -c"], "out": "   a   b   c\n"},
+      {"name": "tar-keeps-owners-and-times", "cmd": ["sh", "-s"], "stdin_file": "tar-keeps-owners-and-times.sh", "out": "7:8 640\n7:8 640\n2020-01-02\n1\n"},
+      {"name": "append-then-read-lines", "cmd": ["sh", "-c", "echo hi > /tmp/x; echo more >> /tmp/x; while read l; do echo \"<$l>\"; done < /tmp/x"], "out": "<hi>\n<more>\n"},
+      {"name": "proc-status-capbnd", "cmd": ["sh", "-c", "grep -c '^CapBnd:' /proc/self/status"], "out": "1\n"},
+      {"name": "find-walks-proc", "cmd": ["sh", "-c", "timeout 5 find /proc 2>/dev/null | tail -1"], "out": "/proc/version\n"},
+      {"name": "proc-listing-order", "cmd": ["sh", "-c", "exec 9>/dev/null; find /proc/self/fd /proc/self/ -maxdepth 1 | tr '\\n' ' '; sleep 1 & sleep 1 & find /proc -maxdepth 1 -name '[0-9]*' | tr '\\n' ' '"], "out": "/proc/self/fd /proc/self/fd/0 /proc/self/fd/1 /proc/self/fd/2 /proc/self/fd/3 /proc/self/fd/9 /proc/self/ /proc/self/cmdline /proc/self/comm /proc/self/exe /proc/self/fd /proc/self/maps /proc/self/mountinfo /proc/self/mounts /proc/self/stat /proc/self/status /proc/self/task /proc/1 /proc/4 /proc/5 /proc/6 /proc/7 "},
+      {"name": "sort-awk-pipeline", "cmd": ["sh", "-c", "printf 'b 2\\na 1\\n' | sort | awk '{s += $2} END {print s}'"], "out": "3\n"}
+    ]
+  },
+  "git": {
+    "image": "alpine/git@sha256:a0a417df5d855143303637b7aa85e248281294cb3554f0f1e9c5bbc83417e764",
+    "cases": [
+      {"name": "status-sees-same-size-change", "entrypoint": "sh", "cmd": ["-s"], "stdin_file": "status-sees-same-size-change.sh", "out": " M f\n"},
+      {"name": "commit-and-log", "entrypoint": "sh", "cmd": ["-s"], "stdin_file": "commit-and-log.sh", "out": "first\n"}
+    ]
+  },
+  "debian": {
+    "image": "debian@sha256:a4672c0cb26fbdde88e38fa2dfb6c681942306680e41e4378b28770b6e79ee91",
+    "cases": [
+      {"name": "device-numbers-and-modes", "cmd": ["stat", "-c", "%F %t:%T %a %n", "/dev/null", "/dev/zero", "/dev/random", "/dev/urandom"], "out": "character special file 1:3 666 /dev/null\ncharacter special file 1:5 666 /dev/zero\ncharacter special file 1:8 666 /dev/random\ncharacter special file 1:9 666 /dev/urandom\n"},
+      {"name": "empty-dir-dots", "cmd": ["sh", "-c", "mkdir /tmp/d && ls -a /tmp/d"], "out": ".\n..\n"},
+      {"name": "find-relative-and-absolute", "cmd": ["sh", "-c", "cd / && find usr/share/doc/apt -maxdepth 0 && find /usr/lib -maxdepth 1 -name os-release"], "out": "usr/share/doc/apt\n/usr/lib/os-release\n"},
+      {"name": "grep-counts-lines", "cmd": ["grep", "-c", "root", "/etc/passwd"], "out": "1\n"},
+      {"name": "hostname-resolves", "cmd": ["sh", "-c", "getent hosts \"$HOSTNAME\" > /dev/null && [ \"$HOSTNAME\" = \"$(hostname)\" ] && echo resolves"], "out": "resolves\n"},
+      {"name": "root-uid-and-wc", "cmd": ["sh", "-c", "id -u; echo a b | wc -w"], "out": "0\n2\n"},
+      {"name": "touch-dash-is-stdout", "cmd": ["sh", "-c", "touch - && echo stdout; (touch - && echo a pipe) | cat"], "out": "stdout\na pipe\n"},
+      {"name": "bash-arithmetic", "cmd": ["bash", "-c", "echo $((2**10))"], "out": "1024\n"},
+      {"name": "perl-runs", "cmd": ["perl", "-e", "print 6*7, \"\\n\""], "out": "42\n"},
+      {"name": "mount-table", "cmd": ["sh", "-c", "df --output=source,fstype,target /; mount | wc -l; findmnt -n -o FSTYPE /dev/shm"], "out": "Filesystem     Type  Mounted on\noverlay        tmpfs /\n5\ntmpfs\n"}
+    ]
+  },
+  "python": {
+    "image": "python@sha256:a83d68dc3d8f1048ff5628bc6f8c9f859938eb5add44ca947b70105b0383e961",
+    "cases": [
+      {"name": "new-files-owner-and-group", "cmd": ["python3", "-c", "import os\nos.mkdir(\"/m\"); os.chown(\"/m\", 0, 12); os.chmod(\"/m\", 0o2775)\nif os.fork() == 0:\n    os.setgid(5); os.setuid(1000)\n    open(\"/m/f\", \"w\").close(); os.mkdir(\"/m/d\"); open(\"/tmp/g\", \"w\").close()\n    os._exit(0)\nos.wait()\nfor p in (\"/m/f\", \"/m/d\", \"/tmp/g\"):\n    st = os.stat(p); print(p, st.st_uid, st.st_gid, oct(st.st_mode & 0o2000))\n"], "out": "/m/f 1000 12 0o0\n/m/d 1000 12 0o2000\n/tmp/g 1000 5 0o0\n"},
+      {"name": "unix-peer-credentials", "cmd": ["python3", "-"], "stdin_file": "unix-peer-credentials.py", "out": "client sees 0 0\nserver sees 1000 5\npair sees 0 0\n"},
+      {"name": "posix-fadvise", "cmd": ["python3", "-c", "import os; print(os.posix_fadvise(os.open('/etc/passwd', 0), 0, 0, os.POSIX_FADV_SEQUENTIAL))"], "out": "None\n"},
+      {"name": "cwd-ids-usage-sysconf", "cmd": ["python3", "-"], "stdin_file": "cwd-ids-usage-sysconf.py", "out": "/\n(0, 0, 0)\nTrue True\n"},
+      {"name": "daemon-detaches", "cmd": ["sh", "-c", "python3 -c \"import ctypes; d = ctypes.CDLL(None, use_errno=True).daemon(1, 0); open('/tmp/r', 'w').write(f'{d} {ctypes.get_errno()}\\\\n')\"; while [ ! -s /tmp/r ]; do sleep 0.01; done; cat /tmp/r"], "out": "0 0\n"},
+      {"name": "subprocess-run", "cmd": ["python3", "-c", "import subprocess; print(subprocess.run(['echo', 'hi'], capture_output=True, text=True).stdout, end='')"], "out": "hi\n"},
+      {"name": "sqlite-wal", "cmd": ["python3", "-"], "stdin_file": "sqlite-wal.py", "out": "wal\n42\n42 wal\nFalse\n"},
+      {"name": "sqlite-locks", "cmd": ["python3", "-"], "stdin_file": "sqlite-locks.py", "out": "delete begin | database is locked | inserted\nwal begin | inserted | inserted\nwal begin immediate | database is locked | inserted\n"},
+      {"name": "copy2-copies-times-and-mode", "cmd": ["python3", "-c", "import shutil; shutil.copy2('/etc/hostname', '/tmp/h'); print('copied')"], "out": "copied\n"},
+      {"name": "fchmod-and-fchown", "cmd": ["python3", "-"], "stdin_file": "fchmod-and-fchown.py", "out": "0o600 5 0\n"},
+      {"name": "root-drops-ids-for-good", "cmd": ["python3", "-"], "stdin_file": "root-drops-ids-for-good.py", "out": "0 0\n(0, 42, 0) (42, 42, 42) []\n(42, 42, 42)\nno way back\nno groups either\nchild 42\n"},
+      {"name": "setuid-exec-ids", "cmd": ["python3", "-"], "stdin_file": "setuid-exec-ids.py", "out": "True\n[42, 42, 5, 5, 0] (42, 42, 42)\n[42, 7, 5, 5, 1] (42, 7, 7)\n"},
+      {"name": "minsigstksz", "cmd": ["python3", "-c", "import ctypes; libc = ctypes.CDLL(None); libc.getauxval.restype = ctypes.c_ulong; print(libc.getauxval(51), libc.sysconf(249))  # AT_MINSIGSTKSZ, _SC_MINSIGSTKSZ"], "out": "1362 1362\n"},
+      {"name": "mkdtemp-listdir", "cmd": ["python3", "-c", "import os, tempfile; d = tempfile.mkdtemp(); open(d + '/f', 'w').write('x'); print(os.listdir(d))"], "out": "['f']\n"},
+      {"name": "unlink-while-listing", "cmd": ["python3", "-"], "stdin_file": "unlink-while-listing.py", "out": "[]\n"},
+      {"name": "posix-spawn-missing", "cmd": ["python3", "-c", "import os\ntry: os.posix_spawn('/missing', ['x'], {})\nexcept FileNotFoundError: print('not found')"], "out": "not found\n"},
+      {"name": "compileall", "cmd": ["sh", "-c", "python3 -m compileall -q /usr/local/lib/python3.15/json && echo ok"], "out": "ok\n"},
+      {"name": "sleep-monotonic", "cmd": ["python3", "-c", "import time; t = time.monotonic(); time.sleep(2); print(round(time.monotonic() - t))"], "out": "2\n"},
+      {"name": "bind-v4-v6", "cmd": ["python3", "-"], "stdin_file": "bind-v4-v6.py", "out": "both bound\n"},
+      {"name": "tcp-loopback-both-ways", "cmd": ["python3", "-"], "stdin_file": "tcp-loopback-both-ways.py", "out": "b'ping'\nb'pong'\nb''\n"},
+      {"name": "poller-starves-no-waiter", "cmd": ["python3", "-"], "stdin_file": "poller-starves-no-waiter.py", "out": "ok\n"},
+      {"name": "multiprocessing-semaphore", "cmd": ["python3", "-c", "import multiprocessing as mp; s = mp.Semaphore(); s.acquire(); s.release(); print('ok')"], "out": "ok\n"},
+      {"name": "long-argument", "cmd": ["sh", "-c", "x=$(head -c 100000 /dev/zero | tr '\\0' a); env echo \"$x\" | wc -c"], "out": "100001\n"},
+      {"name": "sum-stdin-lines", "cmd": ["python3", "-c", "import sys; print(sum(map(int, sys.stdin)))"], "stdin": "1\n2\n3\n", "out": "6\n"},
+      {"name": "ephemeral-ports-differ", "cmd": ["python3", "-c", "import socket\ndef port():\n    with socket.socket() as s:\n        s.bind(('127.0.0.1', 0))\n        return s.getsockname()[1]\nprint(port() != port())"], "out": "True\n"},
+      {"name": "asyncio-subprocess-exit", "cmd": ["python3", "-c", "import asyncio\nasync def main():\n    p = await asyncio.create_subprocess_exec('sh', '-c', 'exit 3')\n    print(await p.wait())\nasyncio.run(main())"], "out": "3\n"},
+      {"name": "asyncio-pipe-and-clock", "cmd": ["python3", "-c", "import asyncio, time\nprint(time.get_clock_info('monotonic').resolution)\nasync def main():\n    p = await asyncio.create_subprocess_exec('cat', stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)\n    p.stdin.write(b'hi\\n')\n    print(await asyncio.wait_for(p.stdout.readline(), 5))\nasyncio.run(main())"], "out": "1e-09\nb'hi\\n'\n"},
+      {"name": "waitid", "cmd": ["python3", "-"], "stdin_file": "waitid.py", "out": "None\nTrue 0 True 3 True\n3\nTrue 9 True\n"}
+    ]
+  },
+  "node": {
+    "image": "node@sha256:efd0ab5780c2d9ab1f0f869571a00d5edb17793bff4cce4a2792e3eb0ffc7562",
+    "cases": [
+      {"name": "v8-starts", "cmd": ["node", "-e", "console.log(1+1)"], "out": "2\n"}
+    ]
+  },
+  "golang": {
+    "image": "golang@sha256:e87b2a5f6df2dff71ea330d55d54f4979eb380ae58a7e3aabc9d53121243e689",
+    "cases": [
+      {"name": "gcc-compiles-and-runs", "cmd": ["sh", "-c", "cd /tmp && printf '#include <stdio.h>\\nint main(void) { printf(\"%%d\\\\n\", 6 * 7); }\\n' > m.c && gcc -O2 -o m m.c && ./m"], "out": "42\n"},
+      {"name": "go-builds-and-runs", "cmd": ["sh", "-s"], "stdin_file": "go-builds-and-runs.sh", "out": "built and ran\n", "slow": true},
+      {"name": "pthread-cancel", "cmd": ["sh", "-s"], "stdin_file": "pthread-cancel.sh", "out": "canceled 1\n"}
+    ]
+  },
+  "playwright": {
+    "image": "apify/actor-python-playwright-chrome@sha256:6baff5dae5ed12545ef9e5be048c9bc4ea58c1ea49777268db2029e0600f7d64",
+    "cases": [
+      {"name": "chrome-dumps-dom", "entrypoint": "sh", "cmd": ["-c", "google-chrome --headless --no-sandbox --dump-dom 'data:text/html,<p%20id=x></p><script>x.textContent=6*7</script>' 2>/dev/null"], "out": "<html><head></head><body><p id=\"x\">42</p><script>x.textContent=6*7</script></body></html>\n", "slow": true},
+      {"name": "browse-fill-screenshot", "entrypoint": "python3", "cmd": ["-"], "stdin_file": "browse-fill-screenshot.py", "out": "Orders ['42', '49']\nhello world\nb'\\x89PNG' (320, 200)\n", "slow": true}
+    ]
+  },
+  "code-interpreter": {
+    "image": "e2bdev/code-interpreter@sha256:51d4a96504de6dead7741af8f8d6b88d52cbda3ad2c2c71a5672013e1c6fc90e",
+    "cases": [
+      {"name": "jupyter-kernel-runs-cell", "entrypoint": "python3", "cmd": ["-"], "stdin_file": "jupyter-kernel-runs-cell.py", "out": "stream 3628800\nresult 42\n"},
+      {"name": "docx-and-xlsx-round-trip", "entrypoint": "python3", "cmd": ["-"], "stdin_file": "docx-and-xlsx-round-trip.py", "out": "['Report', 'Sales rose 6 by 7.'] ['a', '', '', 'b']\n[('item', 'n', '=B2*B3'), ('x', 6, None), ('y', 7, None)]\n"},
+      {"name": "matplotlib-png", "entrypoint": "python3", "cmd": ["-"], "stdin_file": "matplotlib-png.py", "out": "{'x': 4.5, 'y': 28.5}\nb'\\x89PNG\\r\\n\\x1a\\n' 7450 fa672941134d557c\n"},
+      {"name": "imagemagick-converts", "entrypoint": "sh", "cmd": ["-s"], "stdin_file": "imagemagick-converts.sh", "out": "PNG 120x80\nJPEG 40x60\n7e906be837e59e177afbac8e2266e6e0\n"}
+    ]
+  },
+  "poppler": {
+    "image": "minidocks/poppler@sha256:053eca6f3da150fa1d061109ed0e347308e60a7007783d04e3ffe9b98a7a7659",
+    "cases": [
+      {"name": "pdf-text-and-info", "entrypoint": "sh", "cmd": ["-s"], "stdin_file": "pdf-text-and-info.sh", "out": "Invoice 42: total 6 x 7\nDue 2026-10-20\n\fPages:           1\nPage size:       612 x 792 pts (letter)\n"}
+    ]
+  },
+  "ffmpeg": {
+    "image": "jrottenberg/ffmpeg@sha256:23a4e95246a707c5c866ebb630e73f9596ea52d99613151ef1cc4928b98d9afa",
+    "cases": [
+      {"name": "encode-and-probe", "entrypoint": "sh", "cmd": ["-s"], "stdin_file": "encode-and-probe.sh", "out": "h264,128,96,20\naac,88\n6b75dcbe3b041408044bb8c0bddea7d2\n"}
+    ]
+  },
+  "libreoffice": {
+    "image": "gotenberg/gotenberg@sha256:8df3b4afe2b0db4ee090caea2cf74c2ae9854c30a69d8de67a83d8e836a64126",
+    "cases": [
+      {"name": "convert-docx-pdf-csv", "entrypoint": "sh", "cmd": ["-s"], "stdin_file": "convert-docx-pdf-csv.sh", "out": "['Report', 'Sales rose 6 by 7.']\n%PDF-1.7\n1\nitem,n\nx,6\ny,7\n", "slow": true}
+    ]
+  }
+}

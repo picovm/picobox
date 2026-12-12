@@ -72,7 +72,7 @@ structures. So:
 
 - **Determinism** needs only that the kernel be deterministic and that
   what comes in through the hypercalls be recorded: there is nothing else.
-  `tests/features/images.rs`'s `two_runs_are_the_same` checks it on a Python
+  `tests/features/layers.rs`'s `two_runs_are_the_same` checks it on a Python
   program printing what differs between two runs under Linux (clocks,
   randomness, hash seeds, addresses, temporary names, directory order,
   threads' interleaving, children's exit order); every test's run is
@@ -137,7 +137,7 @@ branching simple, while running unmodified images.
 
 The guest kernel implements Linux's syscalls as programs need them, and
 returns `ENOSYS` (logged once) for the rest; which it implements is
-decided by real images (`tests/images/commands.json` and `apps.json`). It is not the
+decided by real images (`tests/images/images.json`). It is not the
 security boundary: it trusts the program (its pointers are used
 unchecked, a bad one's fault absorbed for EFAULT: [kernel.md](kernel.md)), and runs
 in the same VM. The boundary is the VMM: the guest can send bytes
