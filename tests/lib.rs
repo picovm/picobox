@@ -111,9 +111,16 @@ impl Host for Captured<'_> {
 /// A fresh VM to run `cmd` on `image`, as a test does: the earliest wall
 /// clock, the usual RAM, stdin if `stdin`, and the kernel's log (tests read it).
 pub fn boot<'a>(image: &'a Mmap, cmd: &[&str], env: &[&str], cwd: &str, stdin: bool) -> Vm<'a> {
-    let run =
-        Run { cmd, env, cwd, time: EARLIEST, stdin, memory: worldline_vmm::RAM_SIZE, log: true };
-    Vm::new(host::KERNEL, image, &run).unwrap()
+    let strings = |v: &[&str]| v.iter().map(|s| s.to_string()).collect();
+    let run = Run {
+        cmd: strings(cmd),
+        env: strings(env),
+        cwd: cwd.into(),
+        time: EARLIEST,
+        stdin,
+        memory: worldline_vmm::RAM_SIZE,
+    };
+    host::boot(image, &run, true).unwrap()
 }
 
 /// Run `cmd` on `image` in the VM twice; both runs must match exactly.

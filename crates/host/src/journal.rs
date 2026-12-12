@@ -11,7 +11,7 @@
 
 use std::error::Error;
 use std::io::{self, Write};
-use worldline_vmm::{Exit, Host, Mmap, Run, Vm};
+use worldline_vmm::{Exit, Host, Run};
 
 /// What a journal ran: enough, with the image, to run it again.
 #[derive(Debug, PartialEq)]
@@ -19,32 +19,7 @@ pub struct Header {
     /// The image: its manifest digest (hex), as `wl run` records it, or a
     /// reference.
     pub image: String,
-    pub cmd: Vec<String>,
-    pub env: Vec<String>,
-    pub cwd: String,
-    pub stdin: bool,
-    /// The wall clock at boot, in ns since 1970 (see the kernel's time.rs).
-    pub time: u64,
-    /// RAM's size, in bytes.
-    pub memory: u64,
-}
-
-impl Header {
-    /// A fresh VM to run it, on `image`; the kernel sends its log if `log`.
-    pub fn boot<'a>(&self, image: &'a Mmap, log: bool) -> Result<Vm<'a>, Box<dyn Error>> {
-        let cmd: Vec<&str> = self.cmd.iter().map(String::as_str).collect();
-        let env: Vec<&str> = self.env.iter().map(String::as_str).collect();
-        let run = Run {
-            cmd: &cmd,
-            env: &env,
-            cwd: &self.cwd,
-            time: self.time,
-            stdin: self.stdin,
-            memory: self.memory,
-            log,
-        };
-        Vm::new(crate::KERNEL, image, &run)
-    }
+    pub run: Run,
 }
 
 /// FNV-1a over what a run sends out, each piece tagged and with its length.
@@ -85,17 +60,17 @@ impl<H: Host, W: Write> Record<H, W> {
         // Each string ends in a NUL, which no argument or variable can hold.
         let strings =
             |v: &[String]| v.iter().flat_map(|s| s.bytes().chain([0])).collect::<Vec<_>>();
-        let h = header;
+        let run = &header.run;
         record.record(
             b'H',
             &[
-                h.image.as_bytes(),
-                &strings(&h.cmd),
-                &strings(&h.env),
-                h.cwd.as_bytes(),
-                &[h.stdin as u8],
-                &h.time.to_le_bytes(),
-                &h.memory.to_le_bytes(),
+                header.image.as_bytes(),
+                &strings(&run.cmd),
+                &strings(&run.env),
+                run.cwd.as_bytes(),
+                &[run.stdin as u8],
+                &run.time.to_le_bytes(),
+                &run.memory.to_le_bytes(),
             ],
         )?;
         Ok(record)
@@ -178,8 +153,8 @@ pub fn parse(journal: &[u8]) -> Result<(Header, &[u8]), Box<dyn Error>> {
         strings.pop(); // after the last NUL
         strings.into_iter().map(string).collect::<Result<Vec<_>, _>>()
     };
-    let header = Header {
-        image: string(field()?)?,
+    let image = string(field()?)?;
+    let run = Run {
         cmd: strings(field()?)?,
         env: strings(field()?)?,
         cwd: string(field()?)?,
@@ -187,6 +162,7 @@ pub fn parse(journal: &[u8]) -> Result<(Header, &[u8]), Box<dyn Error>> {
         time: u64::from_le_bytes(field()?.try_into()?),
         memory: u64::from_le_bytes(field()?.try_into()?),
     };
+    let header = Header { image, run };
     Ok((header, records))
 }
 
@@ -344,15 +320,15 @@ mod tests {
     }
 
     fn header() -> Header {
-        Header {
-            image: "ab".into(),
+        let run = Run {
             cmd: vec!["sh".into()],
             env: vec!["A=b".into()],
             cwd: "/".into(),
             stdin: true,
             time: 7,
             memory: 1 << 30,
-        }
+        };
+        Header { image: "ab".into(), run }
     }
 
     fn record() -> Vec<u8> {
@@ -376,7 +352,8 @@ mod tests {
     #[test]
     fn header_round_trips() {
         for cmd in [vec![], vec![String::new()], vec!["a b".into(), String::new()]] {
-            let h = Header { cmd, ..header() };
+            let mut h = header();
+            h.run.cmd = cmd;
             let mut journal = Vec::new();
             Record::new(Fake::default(), &mut journal, &h).unwrap();
             assert_eq!(parse(&journal).unwrap().0, h);

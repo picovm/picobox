@@ -36,22 +36,20 @@ pub fn host_time() -> u64 {
     now.map_or(0, |d| d.as_nanos() as u64)
 }
 
-/// What a VM runs, and how.
-#[derive(Clone, Copy)]
-pub struct Run<'r> {
+/// What a VM runs: a command, as `docker run` gives it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Run {
     /// The command (argv), its environment, and its directory (created if
     /// missing).
-    pub cmd: &'r [&'r str],
-    pub env: &'r [&'r str],
-    pub cwd: &'r str,
+    pub cmd: Vec<String>,
+    pub env: Vec<String>,
+    pub cwd: String,
     /// The wall clock at boot, in ns since 1970.
     pub time: u64,
     /// Whether fd 0 reads the host's stdin; otherwise it is /dev/null.
     pub stdin: bool,
     /// RAM, in bytes: 64 MiB at least; `RAM_SIZE` is the usual.
     pub memory: u64,
-    /// Whether the kernel sends its log (`Host::log`).
-    pub log: bool,
 }
 
 /// What the guest asks of the host while it runs: all of the boundary
@@ -171,9 +169,15 @@ pub struct Vm<'a> {
 
 impl<'a> Vm<'a> {
     /// A fresh VM about to start `kernel` (a flat binary), which will do
-    /// `run` on the file system `image` (worldline-image format).
-    pub fn new(kernel: &[u8], image: &'a Mmap, run: &Run) -> Result<Self, Box<dyn Error>> {
-        let Run { cmd, env, cwd, time, stdin, memory, log } = *run;
+    /// `run` on the file system `image` (worldline-image format), and send
+    /// its log (`Host::log`) if `log`.
+    pub fn new(
+        kernel: &[u8],
+        image: &'a Mmap,
+        run: &Run,
+        log: bool,
+    ) -> Result<Self, Box<dyn Error>> {
+        let memory = run.memory;
         if !(64 << 20..=CALL).contains(&memory) {
             return Err("a VM's memory is 64 MiB to 256 GiB (MMIO is above)".into());
         }
@@ -186,16 +190,16 @@ impl<'a> Vm<'a> {
         mem[KERNEL_ADDR as usize..][..kernel.len()].copy_from_slice(kernel);
         let head = Boot {
             image_len: image.len() as u64,
-            wall_ns: time,
-            argc: cmd.len() as u32,
-            envc: env.len() as u32,
-            stdin,
+            wall_ns: run.time,
+            argc: run.cmd.len() as u32,
+            envc: run.env.len() as u32,
+            stdin: run.stdin,
             log,
             memory: mem.len() as u64,
         };
         let head = unsafe { slice::from_raw_parts((&raw const head).cast(), size_of::<Boot>()) };
         let mut boot = head.to_vec();
-        for s in cmd.iter().chain(env).chain([&cwd]) {
+        for s in run.cmd.iter().chain(&run.env).chain([&run.cwd]) {
             boot.extend(s.as_bytes());
             boot.push(0);
         }
