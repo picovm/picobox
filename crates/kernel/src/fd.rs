@@ -14,6 +14,8 @@ use linux_raw_sys::ioctl::*;
 
 /// The most fds a process can have open, as Linux's default RLIMIT_NOFILE.
 pub const MAX_FDS: usize = 1024;
+/// The type byte of a socket's own ioctls (<linux/sockios.h>).
+const SOCK_IOC_TYPE: u32 = 0x89;
 
 #[derive(Clone)]
 struct Fd {
@@ -203,6 +205,11 @@ pub fn ioctl(fd: u64, req: u64, arg: u64) -> Result<u64> {
         FIOASYNC => Ok(0),
         _ => match &f.borrow().target {
             Target::Pty(end) => crate::pty::ioctl(end, req as u32, arg),
+            // A socket's own requests (network devices, routes: Wine's
+            // ipconfig asks a device's address so), none of them here.
+            Target::Socket(_) if req as u32 >> 8 == SOCK_IOC_TYPE => {
+                Err(crate::unsupported!(ENOTTY, "ioctl {req:#x} on a socket"))
+            }
             _ => Err(ENOTTY), // only pseudo-terminals are terminals
         },
     }

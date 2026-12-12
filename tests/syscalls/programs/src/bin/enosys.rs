@@ -30,6 +30,12 @@ fn main() -> u64 {
     addr[4..8].copy_from_slice(&[127, 0, 0, 1]);
     let udp = guest::syscall3(__NR_socket, inet, SOCK_DGRAM as u64, 0) as u64;
     let _ = guest::syscall3(__NR_bind, udp, addr.as_ptr() as u64, 16);
+    // A network device's hardware address, asked of a socket (Wine's
+    // ipconfig): a struct ifreq, the device's name first.
+    const SIOCGIFHWADDR: u64 = 0x8927;
+    let mut ifreq = [0u8; 40];
+    ifreq[..2].copy_from_slice(b"lo");
+    let _ = guest::syscall3(__NR_ioctl, udp, SIOCGIFHWADDR, ifreq.as_mut_ptr() as u64);
     // An ICMP datagram socket (Wine's ping), which would be a UDP one
     // here; the host may make it, and it is left open.
     const IPPROTO_ICMP: u64 = 1;

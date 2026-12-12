@@ -333,6 +333,9 @@ it). `ioctl(FIOASYNC)` and
 `fcntl(F_SETOWN)` succeed, though no SIGIO ever comes (nginx's master
 spawns no worker without them). A terminal ioctl is `ENOTTY` on
 anything but a pseudo-terminal (every `isatty` asks one: not logged).
+A socket's own ioctls (network devices and routes: `SIOCGIFHWADDR`,
+`SIOCGIFFLAGS`, which Wine's `ipconfig` asks) are `ENOTTY` too, logged
+as missing.
 
 A `socketpair` (Unix, stream or seqpacket; `socket::socketpair`) is two
 connected sockets, as `network.md` has them, over two pipes, one each

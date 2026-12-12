@@ -115,6 +115,7 @@ fn enosys() {
         "missing /dev/no-such-device",
         "missing socket(17, 3, 0)",
         "missing socket(2, 2, 1)",
+        "missing ioctl 0x8927 on a socket",
         "missing socketpair(2, 1)",
         "missing a datagram socket's bind (datagrams to it are lost)",
         "missing fallocate",
