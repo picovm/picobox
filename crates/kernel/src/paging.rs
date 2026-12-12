@@ -23,9 +23,9 @@ const LEVEL_BITS: u32 = ENTRIES.ilog2();
 const TOP: u32 = 3;
 /// The top level's lower half: the program's.
 const USER_ENTRIES: usize = ENTRIES / 2;
-/// Past this many pages, an unmap flushes the TLB once (all but the
-/// kernel's global entries) rather than page by page, as Linux does past
-/// 33 (`tlb_single_page_flush_ceiling`).
+/// Past this many pages, an unmap or mprotect flushes the TLB once (all
+/// but the kernel's global entries) rather than page by page, as Linux
+/// does past 33 (`tlb_single_page_flush_ceiling`).
 const FLUSH_ALL_PAST: usize = 32;
 
 /// The bytes an entry at `level` maps.
@@ -173,31 +173,33 @@ pub fn share_pages(from: u64, to: u64, start: u64, end: u64, writable: bool) {
     });
 }
 
+/// `f` changing the entry of each page mapped in [start, end) of the
+/// active space, which is then flushed from the TLB: page by page, or
+/// past FLUSH_ALL_PAST pages all at once.
+fn change(pml4: u64, start: u64, end: u64, mut f: impl FnMut(u64, &mut u64)) {
+    let mut changed = 0;
+    walk(pml4, TOP, 0, start, end, &mut |addr, e| {
+        f(addr, e);
+        changed += 1;
+        if changed <= FLUSH_ALL_PAST {
+            unsafe { asm!("invlpg [{}]", in(reg) addr) };
+        }
+    });
+    if changed > FLUSH_ALL_PAST {
+        activate(pml4);
+    }
+}
+
 /// Give each page mapped in [start, end) of the active space the
 /// protection `prot` says for its frame.
 pub fn protect_range(pml4: u64, start: u64, end: u64, prot: &dyn Fn(u64) -> u32) {
-    walk(pml4, TOP, 0, start, end, &mut |addr, e| {
-        *e = *e & ADDR_MASK | flags(prot(*e & ADDR_MASK));
-        unsafe { asm!("invlpg [{}]", in(reg) addr) };
-    });
+    change(pml4, start, end, |_, e| *e = *e & ADDR_MASK | flags(prot(*e & ADDR_MASK)));
 }
 
 /// Unmap the pages in [start, end) of the active space, handing each
 /// page's address and frame to `free`.
 pub fn unmap(pml4: u64, start: u64, end: u64, free: &mut dyn FnMut(u64, u64)) {
-    let mut unmapped = 0;
-    walk(pml4, TOP, 0, start, end, &mut |addr, e| {
-        let frame = *e & ADDR_MASK;
-        *e = 0;
-        free(addr, frame);
-        unmapped += 1;
-        if unmapped <= FLUSH_ALL_PAST {
-            unsafe { asm!("invlpg [{}]", in(reg) addr) };
-        }
-    });
-    if unmapped > FLUSH_ALL_PAST {
-        activate(pml4);
-    }
+    change(pml4, start, end, |addr, e| free(addr, core::mem::take(e) & ADDR_MASK));
 }
 
 /// Free the program's half of an inactive space: its pages and tables,

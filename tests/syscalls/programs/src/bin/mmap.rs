@@ -17,12 +17,53 @@ guest::entry!(main);
 
 const SIZE: u64 = 1 << 30;
 
+// Writes 1 at rdi and returns 0; the SIGSEGV handler below skips the
+// 3-byte store and returns 1.
+core::arch::global_asm!(".global poke", "poke:", "xor eax, eax", "mov byte ptr [rdi], 1", "ret");
+core::arch::global_asm!(".global restorer", "restorer:", "mov eax, 15", "syscall");
+unsafe extern "C" {
+    fn poke(at: *mut u8) -> u64;
+    fn restorer();
+}
+
+extern "C" fn skip(_: i32, _: *const u64, uc: *mut u64) {
+    // mcontext's rax and rip.
+    unsafe {
+        *uc.add(5 + 13) = 1;
+        *uc.add(5 + 16) += 3;
+    }
+}
+
+/// `pages` pages written, then made read-only: a write to each faults,
+/// none through a stale writable TLB entry. Prints how many faulted.
+fn read_only(pages: u64) {
+    let (prot, flags) = (PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS);
+    let at = guest::syscall6(__NR_mmap, 0, pages * 4096, prot as u64, flags as u64, !0, 0) as u64;
+    let page = |i: u64| (at + i * 4096) as *mut u8;
+    (0..pages).for_each(|i| unsafe { page(i).write_volatile(1) });
+    let sigaction = |act: [u64; 4]| {
+        guest::syscall6(__NR_rt_sigaction, SIGSEGV as u64, act.as_ptr() as u64, 0, 8, 0, 0)
+    };
+    let (skip, restorer) = (skip as *const () as u64, restorer as *const () as u64);
+    sigaction([skip, (SA_SIGINFO | SA_RESTORER) as u64, restorer, 0]);
+    guest::syscall3(__NR_mprotect, at, pages * 4096, PROT_READ as u64);
+    let faulted = (0..pages).filter(|&i| unsafe { poke(page(i)) } == 1).count();
+    sigaction([0, 0, 0, 0]); // SIG_DFL
+    guest::syscall3(__NR_munmap, at, pages * 4096, 0);
+    guest::println!("{pages} pages made read-only, written: {faulted} faulted");
+}
+
 fn main() -> u64 {
     let (prot, flags) = (PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS);
     let mmap =
         |len: u64| guest::syscall6(__NR_mmap, 0, len, prot as u64, flags as u64, u64::MAX, 0);
     // The first mapping, kept: right below the stack here.
     mmap(4096);
+    // Under the TLB's page-by-page flush and past it. Past it, the 32
+    // `invlpg`s before the one flush seem to drop the other pages' entries
+    // too on our host, so a missing flush passes here (a known gap).
+    read_only(4);
+    read_only(64);
     // More than 1 GiB touched (cargo building tokio needs it).
     let big = mmap(5 << 28) as *mut u8;
     let mut i = 0;
