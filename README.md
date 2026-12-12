@@ -121,10 +121,11 @@ the output docker gives ([tests/commands](tests/commands/commands.json), [tests/
 - One vCPU per environment. Threads switch at system calls; a thread that
   spins without making one keeps the CPU until it does. CPU time is not
   counted: a program timing its own computation sees it take none.
-- Picobox implements the part of the Linux interface that programs were
-  found to need, not all of it. Its kernel handles 195 of the 382 system
-  calls x86-64 Linux numbers, a few of them only by refusing. A missing
-  call fails as an older Linux would, and is logged.
+- Picobox covers the part of the Linux interface that programs were
+  found to need, not all of it. Its kernel implements about 165 Linux
+  system calls; about 30 more are accepted and do nothing, or refused
+  with Linux's error. A missing call fails as an older Linux would, and
+  is logged.
 - Files an environment writes live in its memory. One user per environment:
   file permissions are kept and reported but not enforced. No inotify.
 - The VMM is the isolation boundary. Its decoding of the guest's
