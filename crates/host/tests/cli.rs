@@ -122,7 +122,8 @@ fn output_ends_with_nook() {
 
 /// A command stuck for good (a thread waiting on a lock it holds, nothing
 /// else to run) ends the environment, as killed (the client sees it gone:
-/// exit code 1): environments are short-lived.
+/// exit code 1): every thread blocked for good ends the VM, by decision
+/// (the repository's rules), as running out of memory does.
 #[test]
 fn a_stuck_command_ends_the_environment() {
     let id = nook(&["run", "-d", &pinned("python")]).trim().to_owned();
