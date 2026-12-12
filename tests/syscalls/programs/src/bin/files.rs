@@ -270,6 +270,17 @@ fn main() -> u64 {
         guest::syscall6(__NR_copy_file_range, file, &raw mut from_off as u64, to, 0, 64, 0);
     let mut buf = [0u8; 8];
     let got = guest::syscall4(__NR_pread64, to, buf.as_mut_ptr() as u64, 8, 0);
+    // To an output offset too (Python's shutil.copy2 copies so), which
+    // moves on.
+    let (mut from, mut to_off) = (0u64, 3u64);
+    let (from_ptr, to_ptr) = (&raw mut from as u64, &raw mut to_off as u64);
+    let more = guest::syscall6(__NR_copy_file_range, file, from_ptr, to, to_ptr, 2, 0);
+    let mut both = [0u8; 8];
+    let n = guest::syscall4(__NR_pread64, to, both.as_mut_ptr() as u64, 8, 0);
+    println!(
+        "copy_file_range to an offset {more}: {:?}, the offset {to_off}",
+        core::str::from_utf8(&both[..n.max(0) as usize])
+    );
     let at = AT_FDCWD as u64;
     let chmod = guest::syscall6(__NR_fchmodat2, at, c"data/copied".as_ptr() as u64, 0o600, 0, 0, 0);
     let mode = guest::stat(c"data/copied", 0).map(|st| st.st_mode & 0o777);

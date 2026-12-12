@@ -96,7 +96,6 @@ fn enosys() {
         "missing getpgid of a pid not a process (or a thread)",
         "missing prctl 47",
         "missing prctl 3", // PR_GET_DUMPABLE
-        "missing an output offset to splice",
         "missing MAP_FIXED_NOREPLACE",
         "missing renameat2's flags 0x2",
         "missing mknod of a device",
