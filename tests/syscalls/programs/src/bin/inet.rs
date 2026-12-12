@@ -8,7 +8,8 @@
 //! its send EPIPE; so is a Unix stream's poll. poll and epoll report a
 //! hangup or an error unasked (but a one-shot entry once), select as
 //! readable. A host stream dissolved (connect to AF_UNSPEC) is hung up
-//! (the first argument is a host server's port). A non-blocking connect
+//! (the first argument is a host server's port); one given a bad
+//! sockaddr is EFAULT and kept. A non-blocking connect
 //! the host refuses (the second, a port closed) polls writable, with an
 //! error and a hangup (Rust std's connect_timeout looks for either), and
 //! SO_ERROR says so once (then hung up and writable alone).
@@ -16,10 +17,10 @@
 #![no_std]
 #![no_main]
 
-use guest::errno::{ECONNREFUSED, EINPROGRESS, EINVAL, ENOTCONN, EPIPE};
+use guest::errno::{ECONNREFUSED, EFAULT, EINPROGRESS, EINVAL, ENOTCONN, EPIPE};
 use guest::linux::*;
 use guest::net::{AF_INET, AF_UNIX, MSG_DONTWAIT, MSG_NOSIGNAL, SO_ERROR, SOCK_STREAM, SOL_SOCKET};
-use guest::{println, syscall4, syscall6};
+use guest::{println, syscall3, syscall4, syscall6};
 
 guest::entry!(main);
 
@@ -111,6 +112,14 @@ fn main() -> u64 {
     // a known gap), and a connect after makes a new connection.
     let s = inet();
     let connected = syscall4(__NR_connect, s, addr, 16, 0);
+    // A connect given a bad sockaddr is EFAULT, the connection kept (its
+    // bytes aren't read as AF_UNSPEC's zeros).
+    let anon = (MAP_PRIVATE | MAP_ANONYMOUS) as u64;
+    let gap = syscall6(__NR_mmap, 0, 4096, (PROT_READ | PROT_WRITE) as u64, anon, u64::MAX, 0);
+    syscall3(__NR_munmap, gap as u64, 4096, 0);
+    let bad = -syscall4(__NR_connect, s, gap as u64, 16, 0) == EFAULT as i64;
+    let kept = syscall6(__NR_sendto, s, x, 1, MSG_NOSIGNAL as u64, 0, 0);
+    println!("connect from a gap: EFAULT {bad}; a send after {kept}");
     let unspec = [0u8; 16];
     let dissolved = syscall4(__NR_connect, s, unspec.as_ptr() as u64, 16, 0);
     let send = syscall6(__NR_sendto, s, x, 1, MSG_NOSIGNAL as u64, 0, 0);

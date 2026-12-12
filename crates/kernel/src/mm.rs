@@ -205,9 +205,9 @@ fn mapped(addr: u64, len: u64, write: bool) -> bool {
 // no look at the mappings. An address no mapping allows for the access
 // faults (but a touched page made PROT_NONE: a known gap), and the fault is
 // absorbed (`absorb`): the syscall goes on, and fails with EFAULT as it
-// returns (`restore`). Only NULL and what is past
-// the program's half are EFAULT at once: Rust has no reference at NULL,
-// and the kernel's own memory wouldn't fault.
+// returns (`absorbing`). Only NULL and what is past the program's half
+// are EFAULT at once: Rust has no reference at NULL, and the kernel's own
+// memory wouldn't fault.
 
 /// EFAULT unless [addr, addr + len) is in the program's half, past NULL
 /// (an empty range may come with a NULL pointer).
@@ -257,6 +257,17 @@ pub fn read_struct<T>(addr: u64) -> Result<T> {
     check(addr, size_of::<T>())?;
     let value = unsafe { (addr as *const T).read_unaligned() };
     if absorbed() { Err(EFAULT) } else { Ok(value) }
+}
+
+/// `len` bytes from the program's memory at `addr`, read through now as
+/// `read_struct` reads a struct (a sockaddr): EFAULT if a fault was
+/// absorbed, before the syscall acts on the zeros.
+pub fn read_bytes(addr: u64, len: usize) -> Result<&'static [u8]> {
+    let bytes = bytes(addr, len)?;
+    for b in bytes {
+        unsafe { core::ptr::read_volatile(b) };
+    }
+    if absorbed() { Err(EFAULT) } else { Ok(bytes) }
 }
 
 /// Write `value` at `addr` if it is mapped for it: outside a syscall,
@@ -407,7 +418,7 @@ struct Absorbed {
     kept: [(u64, u64); MAX_ABSORBED],
     count: usize,
     /// The frame mapped there for the kernel alone (made at the first
-    /// absorb), zeroed after each syscall that used it.
+    /// absorb), zeroed as each syscall that used it returns (`absorbing`).
     scratch: Option<u64>,
 }
 

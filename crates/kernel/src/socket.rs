@@ -596,7 +596,7 @@ fn send_msghdr(socket: &SocketRef, nonblock: bool, m: &msghdr, flags: u64) -> Re
     }
     // Cut, not refused, as Linux's sendmsg does.
     let len = (m.msg_namelen as u32 as usize).min(SOCKADDR_STORAGE);
-    let to = mm::bytes(m.msg_name as u64, len)?;
+    let to = mm::read_bytes(m.msg_name as u64, len)?;
     let mut bytes = Vec::new();
     for v in mm::iovecs(m.msg_iov as u64, m.msg_iovlen)? {
         let room = MOST_SENT - bytes.len();
@@ -733,7 +733,7 @@ fn user_sockaddr(addr: u64, len: u64) -> Result<&'static [u8]> {
     if len > SOCKADDR_STORAGE {
         return Err(EINVAL);
     }
-    mm::bytes(addr, len)
+    mm::read_bytes(addr, len)
 }
 
 /// Every sockaddr starts with its family, in this many bytes.

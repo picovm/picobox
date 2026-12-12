@@ -190,16 +190,17 @@ address), so a kernel bug's wild access shows in the run's log, and the
 syscall tests fail on one but in the programs that probe on purpose. As
 the syscall returns (`mm::absorbing`, around every syscall: a result or
 a wait), and as a process ends (`proc::end_process`, before its space
-is let go or handed back to a vfork parent), the entries are put back,
-the frame zeroed, and the syscall fails, `EFAULT`. The record holds 8
+is let go or handed back to a vfork parent), the entries are put back;
+as it returns, the frame is zeroed too (but not after a process ended
+in it: a known gap), and the syscall fails, `EFAULT`. The record holds 8
 (`MAX_ABSORBED`): past them the oldest is put back to make room, and the
 process ends instead, SIGSEGV (logged), so a huge bad buffer costs a
 fault a page, no more record, and leaves nothing mapped (a known difference from Linux).
 A syscall about to act for good on what it read fails first:
-`read_struct` and `cstr` are `EFAULT` once a fault was absorbed (a signal
-mask, an action, an address, clone3's arguments, exec's argv, a path cut
-short), and a file's write, its page holding zeros from the first bad
-byte, stops there; the rest may have acted before it fails
+`read_struct`, `read_bytes`, and `cstr` are `EFAULT` once a fault was
+absorbed (a signal mask, an action, an address, clone3's arguments, a
+sockaddr, exec's argv, a path cut short), and a file's write, its page
+holding zeros from the first bad byte, stops there; the rest may have acted before it fails
 (a known difference from Linux). A fault in the kernel outside a syscall, or at a kernel
 address, is a kernel bug, and panics. A signal frame the program's stack
 has no room for (`signal.rs`), or a `rt_sigreturn` from one that can't
