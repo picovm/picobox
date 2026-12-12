@@ -542,7 +542,7 @@ Pro, Multi-SWE-bench, and OSWorld-Verified's
 tasks (no OSWorld pass rate is claimed, since its
 community solutions edit files with no GUI and a model's replayed clicks
 would be fragile; OSWorld stands in the evaluation as its 8 apps' checks,
-E2's sessions, and Figure 1's task d681960f); the RL training
+the desktop sessions, and Figure 1's task d681960f); the RL training
 sets. Multiple vCPUs; preemption; `timer_create`; budgets in guest instructions;
 Firecracker beyond the benchmark harness; lazy or shared image layers; an OCI runtime
 shim; re-grading recorded episodes; a journal replayed on a second kind

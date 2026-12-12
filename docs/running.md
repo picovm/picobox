@@ -950,7 +950,7 @@ users, so a desktop without a password is open to every one of them.
 The desktops' Firefox reaches the internet as it starts, unless told
 not to: its background services (telemetry, updates, safe browsing)
 resolve names at the image's resolver (8.8.8.8) and fetch over TLS,
-24 MB in a two-minute session (E2, 2026-11-17, a recording discarded
+24 MB in a two-minute session (the desktop sessions, 2026-11-17, a recording discarded
 for it). A measured session first points the guest's DNS at its own
 loopback, where nothing answers (`echo nameserver 127.0.0.1 >
 /etc/resolv.conf` before start.sh), and gives Firefox a profile

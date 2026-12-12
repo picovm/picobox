@@ -32,7 +32,7 @@ response again (the timeout passed, nothing ready on that many
 channels), and a POLL awaiting another count fails there as a response
 that doesn't fit its call (below). It keeps its event, so indexes count
 it as before: 8 bytes with its length, not 28 and a word a channel, so
-a desktop's journal is about a quarter smaller (E2's sessions,
+a desktop's journal is about a quarter smaller (the desktop sessions,
 the measurements).
 Output, pages given back (RELEASE), the calls'
 requests, and the exit aren't recorded; a give-back follows from a POLL's
