@@ -156,13 +156,14 @@ pub fn vm_log(
     first
 }
 
-/// Run `cmd` on `image` once, with the host's trace (`host::trace`): a line per
+/// Run `cmd` on `image` once, with the host's trace (`host::Tracing`): a line per
 /// syscall after the kernel's log: the outcome, and the log.
 pub fn vm_trace(image: &[Layer], cmd: &[&str]) -> (Outcome, String) {
     let mut host = Live::new(Captured::default());
     let mut vm = host::boot(image, &test_run(cmd, &[], "/"), true).unwrap();
     let mut trace = Vec::new();
-    let exit = exited(host::run_with(&mut vm, &mut host, Some(&mut trace), None).unwrap());
+    let trace_to = Some((host::Tracing::Lines, &mut trace as &mut dyn io::Write));
+    let exit = exited(host::run_with(&mut vm, &mut host, trace_to, None).unwrap());
     let (outcome, log) = outcome(host.source, exit);
     (outcome, log + &String::from_utf8_lossy(&trace))
 }
@@ -174,11 +175,9 @@ pub fn vm_instructions(image: &[Layer], cmd: &[&str]) -> (Outcome, u64) {
     let env = [&format!("PATH={}", host::store::DEFAULT_PATH)[..]];
     let mut host = Live::new(Captured::default());
     let mut vm = host::boot(image, &test_run(cmd, &env, "/"), true).unwrap();
-    let mut counter = host::profile::counter(0).expect("perf's counter (./setup.sh allows it)");
+    let counter = host::profile::counter(0).expect("perf's counter (./setup.sh allows it)");
     let exit = exited(host::run(&mut vm, &mut host).unwrap());
-    let mut count = [0; 8];
-    io::Read::read_exact(&mut counter, &mut count).unwrap();
-    (outcome(host.source, exit).0, u64::from_le_bytes(count))
+    (outcome(host.source, exit).0, host::profile::count(&counter).unwrap())
 }
 
 /// Run `run` on `image`, served by `host`, a live `Captured` or a journal

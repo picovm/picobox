@@ -14,6 +14,7 @@ pub mod store;
 
 use kernook_abi::*;
 pub use kernook_vmm::{Call, Exit, Host, Image, Mmap, Ran, State, Then, Vm, parse};
+pub use profile::Tracing;
 use profile::{Profile, Trace};
 pub use respond::{Live, Net, Source};
 use std::error::Error;
@@ -128,22 +129,43 @@ pub fn run(vm: &mut Vm, host: &mut dyn Host) -> Result<Ran, Box<dyn Error>> {
     run_with(vm, host, None, None)
 }
 
-/// `run`, with a line per syscall to `trace` if it is given (`trace.rs`),
+/// `run`, traced as `trace` says if it is given (profile.rs's `Trace`),
 /// and a sample at each SIGPROF if `profile` is (any other signal run on
 /// from too).
 pub fn run_with(
     vm: &mut Vm,
     host: &mut dyn Host,
-    trace: Option<&mut dyn Write>,
+    trace: Option<(Tracing, &mut dyn Write)>,
     mut profile: Option<&mut Profile>,
 ) -> Result<Ran, Box<dyn Error>> {
-    let mut trace = trace.map(|out| Trace::start(vm, out)).transpose()?;
+    let mut trace = trace.map(|(tracing, out)| Trace::start(vm, tracing, out)).transpose()?;
+    let mut host = Counted { host, responses: 0 };
     loop {
-        match vm.run(host)? {
-            Ran::Probe(at) if let Some(trace) = &mut trace => trace.hit(vm, at)?,
+        match vm.run(&mut host)? {
+            Ran::Probe(at) if let Some(trace) = &mut trace => trace.hit(vm, at, host.responses)?,
             Ran::Signal if let Some(profile) = &mut profile => profile.sample(vm)?,
             Ran::Signal => {}
-            ran => return Ok(ran),
+            ran => {
+                trace.map(Trace::finish).transpose()?;
+                return Ok(ran);
+            }
         }
+    }
+}
+
+/// A host counting its responses: the journal's position, for a trace's lines.
+struct Counted<'a> {
+    host: &'a mut dyn Host,
+    responses: usize,
+}
+
+impl Host for Counted<'_> {
+    fn output(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()> {
+        self.host.output(channel, bytes)
+    }
+
+    fn respond(&mut self, call: Call, response: &mut [u8]) -> io::Result<(usize, Then)> {
+        self.responses += 1;
+        self.host.respond(call, response)
     }
 }

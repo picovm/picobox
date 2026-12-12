@@ -34,8 +34,8 @@ and before booting closes every other fd it inherited (those without
 close-on-exec: a caller's flock'd lock stayed held as long as the
 environment lived) (with `--log`, the kernel's log goes to `run/<id>.log` beside it; `--trace`,
 a line per syscall from outside the guest, is for `nook run` and `nook
-replay`, not `-d`: replay a daemon's journal with `--trace` instead; its
-thread is the kernel's slot, and `exit_group` has no line: `kernel.md`). Each guest socket
+replay`, not `-d`: replay a daemon's journal with `--trace` instead;
+`debugging.md`). Each guest socket
 is two host fds (the socket and its epoll) in that process, so `nook`
 raises its soft `RLIMIT_NOFILE` to the hard limit at start, as docker
 and Go do: under systemd's default soft limit of 1024 a guest ran out

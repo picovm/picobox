@@ -6,7 +6,7 @@
 //! relative paths, so both see the same files.
 
 use host::journal::{Header, Record};
-use host::{Exit, Layer, Live, Source};
+use host::{Exit, Layer, Live, Source, Tracing};
 use kernook_tests::{BUILD, Captured, Content, Outcome, image_of, replay, run_on, test_run};
 use kernook_tests::{vm, vm_instructions, vm_log, vm_trace};
 use std::io::{self, Read, Write};
@@ -222,7 +222,7 @@ fn marked(name: &str) -> Option<Vec<String>> {
     }
     let (out, log) = vm_trace(&image(&program(name)), &["/prog"]);
     assert_eq!(out.exit, Exit::Code(0), "{log}");
-    let marker = |l: &str| l.split(' ').nth(2) == Some("110"); // getppid
+    let marker = |l: &str| l.split(' ').nth(3) == Some("getppid");
     let lines: Vec<&str> = log.lines().filter(|l| l.contains(" = ")).collect();
     let marks: Vec<usize> = (0..lines.len()).filter(|&i| marker(lines[i])).collect();
     Some(lines[marks[0]..=marks[1]].iter().map(|l| l.to_string()).collect())
@@ -244,7 +244,7 @@ fn a_trace_changes_nothing() {
         let mut vm = host::boot(&image, &header.run, false).unwrap();
         let mut trace = Vec::new();
         let ran = if traced {
-            host::run_with(&mut vm, &mut record, Some(&mut trace), None)
+            host::run_with(&mut vm, &mut record, Some((Tracing::Lines, &mut trace)), None)
         } else {
             host::run(&mut vm, &mut record)
         };
@@ -270,21 +270,22 @@ fn a_trace_changes_nothing() {
 fn a_trace_follows_thread_switches() {
     let (out, trace) = vm_trace(&image(&program("pingpong")), &["/prog"]);
     assert_eq!(out.exit, Exit::Code(0), "{trace}");
-    // Lines: time, thread, number, three arguments, "=", the result.
+    // Lines: position, time, thread, name, three arguments, "=", the result.
     let lines = trace.lines().map(|l| l.split(' ').collect::<Vec<_>>());
-    let pipes = lines.filter(|w| w.len() > 7 && w[6] == "=" && ["0", "1"].contains(&w[2]));
+    let pipes = lines.filter(|w| w.len() > 8 && w[7] == "=" && ["read", "write"].contains(&w[3]));
     let pipes: Vec<Vec<&str>> =
-        pipes.filter(|w| ["0x3", "0x4", "0x5", "0x6"].contains(&w[3])).collect();
+        pipes.filter(|w| ["0x3", "0x4", "0x5", "0x6"].contains(&w[4])).collect();
     let count = |fd: &str| if ["0x3", "0x4"].contains(&fd) { "0x3" } else { "0x5" };
+    let blocked = |w: &Vec<&str>| w[3] == "read" && w[8] == "wait";
     let wrong: Vec<&Vec<&str>> =
-        pipes.iter().filter(|w| w[7] != count(w[3]) && !(w[2] == "0" && w[7] == "wait")).collect();
+        pipes.iter().filter(|w| w[8] != count(w[4]) && !blocked(w)).collect();
     assert!(wrong.is_empty(), "results not their thread's: {wrong:?}\n{trace}");
-    let main_thread = |w: &&Vec<&str>| ["0x4", "0x5"].contains(&w[3]);
+    let main_thread = |w: &&Vec<&str>| ["0x4", "0x5"].contains(&w[4]);
     let (main, other): (Vec<_>, Vec<_>) = pipes.iter().partition(main_thread);
-    assert!(main.iter().all(|w| w[1] == main[0][1]) && other.iter().all(|w| w[1] == other[0][1]));
-    assert_ne!(main[0][1], other[0][1]);
-    let switches = pipes.windows(2).filter(|p| p[0][1] != p[1][1]).count();
-    let waits = pipes.iter().filter(|w| w[7] == "wait").count();
+    assert!(main.iter().all(|w| w[2] == main[0][2]) && other.iter().all(|w| w[2] == other[0][2]));
+    assert_ne!(main[0][2], other[0][2]);
+    let switches = pipes.windows(2).filter(|p| p[0][2] != p[1][2]).count();
+    let waits = pipes.iter().filter(|w| w[8] == "wait").count();
     assert!(switches >= 20 && waits >= 20, "{switches} switches, {waits} waits:\n{trace}");
 }
 
@@ -308,12 +309,12 @@ fn hot_paths_allocate_nothing() {
 #[test]
 fn a_timed_out_wait_ends_once() {
     let Some(lines) = marked("timedout") else { return };
-    // A line: time, tid, number, three arguments, "=", the result.
+    // A line: position, time, tid, name, three arguments, "=", the result.
     let fields = lines.iter().map(|l| l.split(' ').collect::<Vec<_>>());
-    let others = fields.filter(|f| f[1] != "0");
-    let tries: Vec<String> = others.map(|f| format!("{} {} {}", f[1], f[2], f[7])).collect();
-    // tid, then ppoll (271) or futex (202), and its result.
-    let expected = ["1 271 0x0", "1 202 wait", "2 202 -110", "2 202 wait"];
+    let others = fields.filter(|f| f[2] != "0");
+    let tries: Vec<String> = others.map(|f| format!("{} {} {}", f[2], f[3], f[8])).collect();
+    // tid, then ppoll or futex, and its result.
+    let expected = ["1 ppoll 0x0", "1 futex wait", "2 futex -110", "2 futex wait"];
     assert_eq!(tries, expected, "{lines:#?}");
 }
 
@@ -325,11 +326,11 @@ fn a_timed_out_wait_ends_once() {
 fn a_wait_wakes_for_its_own_event() {
     let Some(lines) = marked("unrelated") else { return };
     let fields = lines.iter().map(|l| l.split(' ').collect::<Vec<_>>());
-    let waiters = fields.filter(|f| ["1", "2"].contains(&f[1]));
-    let tries: Vec<String> = waiters.map(|f| format!("{} {} {}", f[1], f[2], f[7])).collect();
-    // tid, then epoll_pwait (281) or accept4 (288), and its result; then
-    // each parks on a futex (202).
-    let expected = ["1 281 0x1", "1 202 wait", "2 288 0x8", "2 202 wait"];
+    let waiters = fields.filter(|f| ["1", "2"].contains(&f[2]));
+    let tries: Vec<String> = waiters.map(|f| format!("{} {} {}", f[2], f[3], f[8])).collect();
+    // tid, then epoll_pwait or accept4, and its result; then each parks
+    // on a futex.
+    let expected = ["1 epoll_pwait 0x1", "1 futex wait", "2 accept4 0x8", "2 futex wait"];
     assert_eq!(tries, expected, "{lines:#?}");
 }
 
@@ -340,10 +341,10 @@ fn a_wait_wakes_for_its_own_event() {
 #[test]
 fn an_alarm_fires_when_due() {
     let Some(lines) = marked("alarmdue") else { return };
-    let nr = |l: &String| l.split(' ').nth(2).unwrap().to_owned();
-    let from = lines.iter().position(|l| nr(l) == "38").unwrap(); // setitimer
-    let to = lines.iter().position(|l| nr(l) == "39").unwrap(); // getpid, in the handler
-    let reads = lines[from..to].iter().filter(|l| nr(l) == "228").count();
+    let name = |l: &String| l.split(' ').nth(3).unwrap().to_owned();
+    let from = lines.iter().position(|l| name(l) == "setitimer").unwrap();
+    let to = lines.iter().position(|l| name(l) == "getpid").unwrap(); // in the handler
+    let reads = lines[from..to].iter().filter(|l| name(l) == "clock_gettime").count();
     assert_eq!(reads, 100, "{lines:#?}");
 }
 
@@ -366,11 +367,11 @@ fn a_lone_yield_lets_a_millisecond_pass() {
 #[test]
 fn a_change_wakes_its_waiters() {
     let Some(lines) = marked("wakes") else { return };
-    let tries = |nr: &str| {
-        let others = lines.iter().filter(|l| l.split(' ').nth(1) != Some("0"));
-        others.filter(|l| l.split(' ').nth(2) == Some(nr)).count()
+    let tries = |name: &str| {
+        let others = lines.iter().filter(|l| l.split(' ').nth(2) != Some("0"));
+        others.filter(|l| l.split(' ').nth(3) == Some(name)).count()
     };
-    assert_eq!((tries("0"), tries("35")), (2, 2), "{lines:#?}"); // read, nanosleep
+    assert_eq!((tries("read"), tries("nanosleep")), (2, 2), "{lines:#?}");
 }
 
 /// What a try found not ready is forgotten once the try is over, run
@@ -380,8 +381,9 @@ fn a_change_wakes_its_waiters() {
 #[test]
 fn a_try_over_forgets_its_waits() {
     let Some(lines) = marked("staleawait") else { return };
-    let others = lines.iter().filter(|l| l.split(' ').nth(1) != Some("0"));
-    let waits = others.filter(|l| matches!(l.split(' ').nth(2), Some("232" | "7"))).count();
+    let others = lines.iter().filter(|l| l.split(' ').nth(2) != Some("0"));
+    let waits = others.filter(|l| matches!(l.split(' ').nth(3), Some("epoll_wait" | "poll")));
+    let waits = waits.count();
     // A's removal, C's write; the first poll; the second, F's
     assert_eq!(waits, 5, "{lines:#?}");
 }
@@ -742,7 +744,7 @@ fn copyup() {
     }
     let (out, log) = vm_trace(&image(&program("copyup")), &["/prog", "frames"]);
     assert_eq!(out.exit, Exit::Code(0), "{log}");
-    let marked = log.lines().filter(|l| l.split(' ').nth(2) == Some("110")); // getppid
+    let marked = log.lines().filter(|l| l.split(' ').nth(3) == Some("getppid"));
     let frames = marked.map(|l| {
         let count = l.split(" frames ").nth(1).unwrap().split(' ').next().unwrap();
         count.parse::<u64>().unwrap()

@@ -43,10 +43,41 @@ fn trace_only_when_asked() {
     let stderr = |args: &[&str]| {
         String::from_utf8(nook_command().args(args).output().unwrap().stderr).unwrap()
     };
-    let write = " 1 0x1 "; // echo's write(1, ...): syscall 1, fd 1
+    let write = " write 0x1 "; // echo's write(1, ...)
     assert!(!stderr(&["run", "--log", "--record", journal, &image, "echo", "hi"]).contains(write));
     assert!(stderr(&["run", "--trace", &image, "echo", "hi"]).contains(write));
     assert!(stderr(&["replay", "--trace", journal]).contains(write));
+}
+
+/// A trace's line joins its journal: cat's two sendfiles from stdin, at
+/// positions 0 and 1, are the journal's responses 0 and 1 (its 3 bytes,
+/// then the end); each line has the instructions it took, and
+/// `--trace=summary` counts the two as one row.
+#[test]
+fn a_trace_line_joins_its_journal() {
+    let image = pinned("busybox");
+    let journal = fresh(concat!(env!("CARGO_TARGET_TMPDIR"), "/joined.nook"));
+    let traced = |flag: &str| {
+        let args = ["run", "-i", flag, "--record", journal, &image, "cat"];
+        let mut command = nook_command();
+        command.args(args).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
+        let mut child = command.spawn().unwrap();
+        child.stdin.take().unwrap().write_all(b"hi\n").unwrap();
+        String::from_utf8(child.wait_with_output().unwrap().stderr).unwrap()
+    };
+    let trace = traced("--trace");
+    let lines = trace.lines().map(|l| l.split(' ').collect::<Vec<_>>());
+    let sendfiles: Vec<Vec<&str>> = lines.filter(|w| w[3] == "sendfile").collect();
+    let joined: Vec<(&str, &str)> = sendfiles.iter().map(|w| (w[0], w[8])).collect();
+    assert_eq!(joined, [("0", "0x3"), ("1", "0x0")], "{trace}");
+    assert!(sendfiles.iter().all(|w| w[9] == "ins" && w[10].parse::<u64>().unwrap() > 0));
+    let shown = nook(&["journal", "-v", journal]);
+    let responses: Vec<Vec<&str>> = shown.lines().map(|l| l.split_whitespace().collect()).collect();
+    let recvs: Vec<(&str, &str)> = responses.iter().map(|w| (w[0], w[5])).collect();
+    assert_eq!((responses[0][2], recvs), ("RECV", vec![("0", "3"), ("1", "0")]), "{shown}");
+    fresh(journal);
+    let summary = traced("--trace=summary");
+    assert!(summary.lines().any(|l| l.starts_with("sendfile 2 ")), "{summary}");
 }
 
 /// A profiled run is the run unprofiled: its output, trace, and guest

@@ -15,6 +15,7 @@
 
 use crate::Vm;
 use kernook_abi::*;
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -61,11 +62,34 @@ const RSI: u64 = 4;
 const RDI: u64 = 5;
 const RIP: u64 = 17;
 
+/// x86-64's syscall names, a line each at its number (linux-raw-sys's
+/// `__NR_*`), empty where a number has none.
+const NAMES: &str = include_str!("syscalls.txt");
+
+/// A syscall's name, or its number where it has none.
+pub fn name(nr: u64) -> String {
+    let named = NAMES.lines().nth(nr as usize).filter(|name| !name.is_empty());
+    named.map_or_else(|| nr.to_string(), str::to_string)
+}
+
+/// What a trace writes: a line per syscall, or, at the run's end, a
+/// count and the instructions per syscall (`nook run --trace=summary`).
+#[derive(Clone, Copy)]
+pub enum Tracing {
+    Lines,
+    Summary,
+}
+
 /// A trace under way (`host::run_with`'s): a line to `out` for each syscall:
-/// virtual time (ns), the thread (its slot in the kernel's table: its tid
-/// less one until a slot is reused), the number, the first three
-/// arguments, and the result (an errno negative; "wait" if it must wait, as
-/// each retry is a line of its own), and in a debug build the frames taken
+/// the journal's position at its entry (the responses before it: its
+/// first response, if it has one, is the journal's at that index, and
+/// `nook branch --at` it stops just before it), virtual time (ns), the
+/// thread (its slot in the kernel's table: its tid less one until a slot
+/// is reused), the name, the first three arguments, the result (an errno
+/// negative; "wait" if it must wait, as each retry is a line of its own),
+/// and the guest's instructions from entry to there ("ins", perf's
+/// `instructions:G`: the kernel's work for it, and in a switch the next
+/// thread's too, up to `reschedule`); in a debug build the frames taken
 /// so far and the heap allocations since the previous line.
 ///
 /// A line is written where the syscall is over and its thread goes on
@@ -74,27 +98,37 @@ const RIP: u64 = 17;
 /// the result is in that frame either way. What the registers point at
 /// outside the kernel's memory costs its line, nothing else.
 ///
-/// It holds the syscall entered and not yet written, and the heap's count
-/// at the last line.
+/// It holds the syscall entered and not yet written, the heap's count
+/// at the last line, the counter of guest instructions, and, summing up,
+/// each name's lines and instructions in place of the lines.
 pub struct Trace<'a> {
     pending: Option<Entry>,
     allocs_before: u64,
+    instructions: File,
+    summary: Option<BTreeMap<String, (u64, u64)>>,
     out: &'a mut dyn Write,
 }
 
 impl<'a> Trace<'a> {
     /// Trace `vm` from now on, to `out`: its probe armed at the syscall's entry.
-    pub fn start(vm: &mut Vm, out: &'a mut dyn Write) -> io::Result<Self> {
+    pub fn start(vm: &mut Vm, tracing: Tracing, out: &'a mut dyn Write) -> io::Result<Self> {
         vm.probe(&[HANDLE_SYSCALL])?;
-        Ok(Trace { pending: None, allocs_before: 0, out })
+        let summary = match tracing {
+            Tracing::Lines => None,
+            Tracing::Summary => Some(BTreeMap::new()),
+        };
+        let instructions = counter(0)?;
+        Ok(Trace { pending: None, allocs_before: 0, instructions, summary, out })
     }
 
-    /// `vm` stopped at the probe `at` (`Ran::Probe`): a syscall's entry,
-    /// its return, or a switch, where its line is written.
-    pub fn hit(&mut self, vm: &mut Vm, at: u64) -> Result<(), Box<dyn Error>> {
+    /// `vm` stopped at the probe `at` (`Ran::Probe`), at the journal's
+    /// `position`: a syscall's entry, its return, or a switch, where its
+    /// line is written.
+    pub fn hit(&mut self, vm: &mut Vm, at: u64, position: usize) -> Result<(), Box<dyn Error>> {
         let regs = vm.regs()?;
+        let instructions = count(&self.instructions)?;
         if at == HANDLE_SYSCALL {
-            self.pending = entry(vm, regs.rdi);
+            self.pending = entry(vm, regs.rdi, position, instructions);
             match word(vm, regs.rsp).filter(|_| self.pending.is_some()) {
                 Some(returns) => vm.probe(&[HANDLE_SYSCALL, returns, RESCHEDULE])?,
                 None => vm.probe(&[HANDLE_SYSCALL])?,
@@ -106,19 +140,47 @@ impl<'a> Trace<'a> {
         let frame = if at == RESCHEDULE { regs.rdi } else { regs.rsp };
         vm.probe(&[HANDLE_SYSCALL])?;
         let Some(entry) = self.pending.take() else { return Ok(()) };
-        if let Some(line) = line(vm, &entry, frame, &mut self.allocs_before) {
+        let spent = instructions - entry.instructions;
+        if let Some(summary) = &mut self.summary {
+            let (lines, sum) = summary.entry(name(entry.nr)).or_default();
+            (*lines, *sum) = (*lines + 1, *sum + spent);
+        } else if let Some(line) = line(vm, &entry, frame, spent, &mut self.allocs_before) {
             writeln!(self.out, "{line}")?;
+        }
+        Ok(())
+    }
+
+    /// The run is over: the summary, if summing up, a syscall a line (its
+    /// name, lines, and instructions), the most instructions first.
+    pub fn finish(self) -> io::Result<()> {
+        let Some(summary) = self.summary else { return Ok(()) };
+        let mut rows: Vec<_> = summary.into_iter().collect();
+        rows.sort_by_key(|(_, (_, instructions))| std::cmp::Reverse(*instructions));
+        writeln!(self.out, "syscall calls instructions")?;
+        for (name, (lines, instructions)) in rows {
+            writeln!(self.out, "{name} {lines} {instructions}")?;
         }
         Ok(())
     }
 }
 
-/// A syscall in flight: its thread, where its instruction was, and what it asked.
+/// A syscall in flight: the journal's position and the guest's
+/// instructions at its entry, its thread, where its instruction was, and
+/// what it asked.
 struct Entry {
+    position: usize,
+    instructions: u64,
     thread: u64,
     rip: u64,
     nr: u64,
     args: [u64; 3],
+}
+
+/// What `counter` counted so far.
+pub fn count(mut counter: &File) -> io::Result<u64> {
+    let mut count = [0; 8];
+    counter.read_exact(&mut count)?;
+    Ok(u64::from_le_bytes(count))
 }
 
 /// The kernel's word at `at` in `vm`, if there is one (`kernel_word`): a
@@ -132,17 +194,20 @@ fn reg(vm: &Vm, frame: u64, i: u64) -> Option<u64> {
     word(vm, frame.wrapping_add(8 * i))
 }
 
-/// The syscall the frame at `frame`, `handle_syscall`'s, asks for.
-fn entry(vm: &Vm, frame: u64) -> Option<Entry> {
+/// The syscall the frame at `frame`, `handle_syscall`'s, asks for, at the
+/// journal's `position` and the guest's `instructions`.
+fn entry(vm: &Vm, frame: u64, position: usize, instructions: u64) -> Option<Entry> {
     let reg = |i| reg(vm, frame, i);
     let args = [reg(RDI)?, reg(RSI)?, reg(RDX)?];
-    Some(Entry { thread: word(vm, TASKS)?, rip: reg(RIP)?, nr: reg(RAX)?, args })
+    let (thread, rip, nr) = (word(vm, TASKS)?, reg(RIP)?, reg(RAX)?);
+    Some(Entry { position, instructions, thread, rip, nr, args })
 }
 
-/// `entry`'s line, its result in the frame at `frame`; `allocs_before` is the
-/// heap allocations at the last line.
-fn line(vm: &Vm, entry: &Entry, frame: u64, allocs_before: &mut u64) -> Option<String> {
-    let Entry { thread, rip, nr, args: [a0, a1, a2] } = *entry;
+/// `entry`'s line, its result in the frame at `frame`, `spent` guest
+/// instructions after its entry; `allocs_before` is the heap allocations
+/// at the last line.
+fn line(vm: &Vm, entry: &Entry, frame: u64, spent: u64, allocs_before: &mut u64) -> Option<String> {
+    let Entry { position, thread, rip, nr, args: [a0, a1, a2], .. } = *entry;
     let result = reg(vm, frame, RAX)? as i64;
     let result = match result {
         // A syscall that waits is retried: its rip is put back to its syscall.
@@ -151,7 +216,9 @@ fn line(vm: &Vm, entry: &Entry, frame: u64, allocs_before: &mut u64) -> Option<S
         _ => format!("{result:#x}"),
     };
     let time = word(vm, MONOTONIC_NS)?;
-    let mut line = format!("{time} {thread} {nr} {a0:#x} {a1:#x} {a2:#x} = {result}");
+    let name = name(nr);
+    let mut line =
+        format!("{position} {time} {thread} {name} {a0:#x} {a1:#x} {a2:#x} = {result} ins {spent}");
     if let Some((frames, allocs)) = COUNTERS {
         let allocs = word(vm, allocs)?;
         let frames = word(vm, frames)?;
@@ -210,9 +277,7 @@ impl Profile {
         let words = std::iter::once(hash(crate::KERNEL)).chain(words);
         std::fs::write(file, words.flat_map(u64::to_le_bytes).collect::<Vec<_>>())?;
         let ([_, total], period) = &self.counters;
-        let mut instructions = [0; 8];
-        (&*total).read_exact(&mut instructions)?;
-        let due = u64::from_le_bytes(instructions) / period;
+        let due = count(total)? / period;
         if samples.len() as u64 * 10 < due * 9 {
             eprintln!(
                 "nook: {} samples where {due} were due: perf throttled the counter \
@@ -342,6 +407,18 @@ mod tests {
         for addr in outside.into_iter().chain(wrapping) {
             assert_eq!(kernel_word(&memory, addr), None, "{addr:#x}");
         }
+    }
+
+    /// A syscall's name is linux-raw-sys's at its number, and a number with
+    /// none (a gap, or past the last) is itself.
+    #[test]
+    fn a_syscall_is_named_by_its_number() {
+        use linux_raw_sys::general::*;
+        let named = [(__NR_read, "read"), (__NR_getppid, "getppid"), (__NR_clone3, "clone3")];
+        for (nr, expected) in named.into_iter().chain([(__NR_file_setattr, "file_setattr")]) {
+            assert_eq!(name(nr.into()), expected);
+        }
+        assert_eq!((name(400), name(470)), ("400".to_string(), "470".to_string()));
     }
 
     /// Over wild registers (a taken-over kernel's: any rip, rsp, and rbp),

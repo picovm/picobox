@@ -335,6 +335,7 @@ that address too.
 | `network.md` | sockets at the VMM, loopback, the host's addresses, DNS | `socket.rs`, `net.rs`, `kernook-host/src/respond.rs` |
 | `images.md` | pulling, converting layers, the image format | `kernook-image`, `kernook-host/src/{store,import}.rs` |
 | `journals.md` | record and replay | `kernook-host/src/journal.rs` |
+| `debugging.md` | tracing a run's syscalls | `kernook-host/src/profile.rs` |
 | `running.md` | `nook run`, live environments, branches, snapshots, checkpoints, seeing a GUI program | `kernook-host` |
 | `plans/` | open proposals, numbered, a page each | |
 | `rl.md` | Kernook as an RL environment: reset, step, branch, snapshot, what is missing | |

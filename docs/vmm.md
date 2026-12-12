@@ -85,7 +85,7 @@ debugging; `run` returns `Ran::Probe` and goes on from there with the
 instruction run once, so a probe's exit adds no guest instruction). With a
 probe armed KVM sends every debug exception to the VMM, a program's own trap
 flag's too, which it injects back into the guest. `host/src/profile.rs`'s
-syscall trace is two or three of them (`running.md`). The guest numbers the connections it dials, the lowest number
+syscall trace is two or three of them (`debugging.md`). The guest numbers the connections it dials, the lowest number
 from 4 (`FIRST_DIALED`) it isn't using, so a DIAL's response carries no
 number, and a replay, which dials nothing, numbers them the same.
 
