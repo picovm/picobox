@@ -1,6 +1,7 @@
-# The VMM's fuzz target (cargo-fuzz, on the tree's pinned nightly), outside
-# the workspace: `cargo fuzz run calls` from kernook-vmm. What it finds is kept in
-# kernook-host/tests/found and replayed by the host's calls.rs's `found_by_fuzzing`.
+# The VMM's fuzz targets (cargo-fuzz, on the tree's pinned nightly), outside
+# the workspace: `cargo fuzz run calls` and `cargo fuzz run parse` from
+# kernook-vmm. What `calls` finds is kept in kernook-host/tests/found and
+# replayed by the host's calls.rs's `found_by_fuzzing`.
 [package]
 name = "kernook-fuzz"
 version = "0.0.0"
@@ -21,6 +22,13 @@ kernook-vmm = { path = ".." }
 [[bin]]
 name = "calls"
 path = "calls.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "parse"
+path = "parse.rs"
 test = false
 doc = false
 bench = false

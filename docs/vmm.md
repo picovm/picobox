@@ -191,9 +191,17 @@ end, summed, could wrap past 2^64 to 0 and pass the bound). The sites:
 | `release` (RELEASE) | each 2 MiB page's address | aligned, and a whole page below RAM's end, each before runs are made |
 | the host's `kernel_word` (the profiler's `walk`, the trace) | an address in the kernel's half | within `Vm::guest_memory`, or None |
 
-`kernook-vmm/fuzz` is a cargo-fuzz target (libFuzzer, under
+`kernook-vmm/fuzz` holds two cargo-fuzz targets (libFuzzer, under
 AddressSanitizer, outside the workspace, on the tree's pinned nightly:
-`cargo fuzz run calls` in kernook-vmm) that makes bytes all a guest hands the
+`cargo fuzz run parse` or `cargo fuzz run calls` in kernook-vmm). `parse`
+is the Policy section alone, no host and no sockets: any bytes, the
+first eight RAM's size and the rest a request of a length `request_len`
+lets through, `parse` into a `Call` whose slices all lie within the
+request, or an error, and a RELEASE's `runs` whole 2 MiB pages within
+RAM: what `calls` can't see (a slice past the request would read the
+buffer's other bytes unnoticed, and `release`'s MADV_FREE is lazy),
+with no host's cost a request.
+`calls` makes bytes all a guest hands the
 VMM and a live host but the exit's kind, with no KVM (`kernook-host/tests/fuzz`,
 and the host's `src/respond.rs` included by path, since the fuzz cannot
 depend on the host crate, whose build.rs refuses the sanitizer's
@@ -205,7 +213,7 @@ HYPERCALL_BUF, then `hypercall`, a stop gone on from as
 walk is the host's now, through `kernel_word`). Every sockaddr points
 at its own loopback peers, so nothing dials out (a network namespace
 needs privileges here), and a WAIT waits a millisecond at most. Each
-response is checked, and the VM's sockets are all closed after. What it
+response is checked, and the VM's sockets are all closed after. What `calls`
 found is kept in `kernook-host/tests/found` (the inputs that panicked the
 VMM before the check that is now `parse`, and a corpus covering what the target reaches),
 which the host's `calls.rs`'s `found_by_fuzzing` replays on stable in the unit

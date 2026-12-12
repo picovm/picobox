@@ -116,7 +116,7 @@ fn request_len(port: &[u8]) -> Result<usize, String> {
 /// The guest's 2 MiB `pages` (from the guest: only aligned ones in its RAM
 /// count, each on its own; it frees none of the image's, never written) in
 /// runs of adjacent ones.
-fn runs(pages: &[u8], ram: u64) -> Vec<std::ops::Range<u64>> {
+pub fn runs(pages: &[u8], ram: u64) -> Vec<std::ops::Range<u64>> {
     let mut pages: Vec<u64> = pages.as_chunks::<8>().0.iter().map(|f| read_head(f)).collect();
     // Each page on its own, before runs: a run's end, summed, could wrap
     // past 2^64 and pass the bound.
