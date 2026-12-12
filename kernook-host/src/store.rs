@@ -385,8 +385,8 @@ fn write_aside(
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let mut tmp = OsString::from(path);
     tmp.push(format!(".tmp{}-{}", process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
-    // A conversion that loses a race to one at once fails part way: its
-    // file goes, not left beside ours.
+    // A write that fails part way (a layer that can't be converted)
+    // leaves no file beside its place.
     if let Err(e) = write(&mut File::create(&tmp)?) {
         fs::remove_file(&tmp)?;
         return Err(e);
@@ -522,29 +522,18 @@ pub fn meta_path(data: &Path, hex: &str) -> PathBuf {
 /// Our files of the image of manifest `hex`, mapped, as a VM boots from
 /// them: its layers, oldest first, then ours (`import::ours`), then its
 /// metadata (last, as the VMM lays them out in the guest); each made unless
-/// already there.
+/// already there, the layers at once.
 pub fn layers(data: &Path, hex: &str) -> Result<Vec<Layer>, Box<dyn Error>> {
     let manifest: Value = serde_json::from_slice(&fs::read(blob(data, hex))?)?;
     // First: it makes the versions' directories.
     let ours = ours(data)?;
-    let mut files = Vec::new();
-    for descriptor in manifest["layers"].as_array().ok_or("manifest without layers")? {
-        let hex = sha256_hex(digest(descriptor)?)?;
-        let path = converted(data, hex);
-        if !path.exists() {
-            if !blob(data, hex).exists() {
-                let error = format!("layer {hex} gone: pull the image again (or load its build)");
-                return Err(error.into());
-            }
-            eprintln!("nook: converting a layer to our format (once per layer)");
-            let media_type = descriptor["mediaType"].as_str().unwrap_or("");
-            let written = write_aside(&path, |f| import::layer(&blob(data, hex), media_type, f));
-            if !path.exists() {
-                written?;
-            }
-        }
-        files.push(Layer::open(&path)?);
-    }
+    let descriptors = manifest["layers"].as_array().ok_or("manifest without layers")?;
+    let mut files = thread::scope(|s| {
+        let conversions: Vec<_> = (descriptors.iter())
+            .map(|descriptor| s.spawn(move || layer(data, descriptor).map_err(|e| e.to_string())))
+            .collect();
+        conversions.into_iter().map(|c| c.join().unwrap()).collect::<Result<Vec<_>, _>>()
+    })?;
     files.push(ours);
     let meta = meta_path(data, hex);
     if !meta.exists() {
@@ -552,6 +541,29 @@ pub fn layers(data: &Path, hex: &str) -> Result<Vec<Layer>, Box<dyn Error>> {
     }
     files.push(Layer::open(&meta)?);
     Ok(files)
+}
+
+/// Our layer of the layer `descriptor` names, mapped, converted unless
+/// already there: under a lock on its blob, so that runs at once (two
+/// trials of a new image) convert it once.
+fn layer(data: &Path, descriptor: &Value) -> Result<Layer, Box<dyn Error>> {
+    let hex = sha256_hex(digest(descriptor)?)?;
+    let path = converted(data, hex);
+    if !path.exists() {
+        let Some(lock) = if_there(File::open(blob(data, hex)))? else {
+            return Err(
+                format!("layer {hex} gone: pull the image again (or load its build)").into()
+            );
+        };
+        lock.lock()?;
+        // Converted by another while this one waited.
+        if !path.exists() {
+            eprintln!("nook: converting a layer to our format (once per layer)");
+            let media_type = descriptor["mediaType"].as_str().unwrap_or("");
+            write_aside(&path, |f| import::layer(&blob(data, hex), media_type, f))?;
+        }
+    }
+    Ok(Layer::open(&path)?)
 }
 
 /// Our layer over every image (`import::ours`), mapped, written unless
@@ -989,7 +1001,7 @@ mod tests {
             include_str!("../../kernook-image/src/merge.rs"),
             include_str!("import.rs"),
         ];
-        assert_eq!((LAYER, digest(&layer).as_str()), (14, "e062bd0117a3f81c"));
-        assert_eq!((META, digest(&meta).as_str()), (30, "578fcc2f67baea28"));
+        assert_eq!((LAYER, digest(&layer).as_str()), (14, "dd7cb7a9677c33e3"));
+        assert_eq!((META, digest(&meta).as_str()), (30, "3d531e2519d55ff3"));
     }
 }

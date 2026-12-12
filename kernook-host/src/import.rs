@@ -459,6 +459,40 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Runs at once of an image not yet converted (two trials of a new
+    /// image) convert each layer once: each one maps the file the others
+    /// do, none written again after it.
+    #[test]
+    fn layers_at_once_convert_once() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = scratch("at-once");
+        let big = |name: &str| tar_layer(|t| file(t, name, &[1; 8 << 20]));
+        let manifest = layout(&dir, GZIP, &[big("a"), big("b")]);
+        let named: serde_json::Value =
+            serde_json::from_slice(&fs::read(crate::store::blob(&dir, &manifest)).unwrap())
+                .unwrap();
+        let paths: Vec<_> = (named["layers"].as_array().unwrap().iter())
+            .map(|l| crate::store::converted(&dir, &l["digest"].as_str().unwrap()[7..]))
+            .collect();
+        let inodes = || paths.iter().map(|p| fs::metadata(p).unwrap().ino()).collect::<Vec<_>>();
+        let start = std::sync::Barrier::new(8);
+        let seen: Vec<Vec<u64>> = std::thread::scope(|s| {
+            let runs: Vec<_> = (0..8)
+                .map(|_| {
+                    s.spawn(|| {
+                        start.wait();
+                        crate::store::layers(&dir, &manifest).unwrap();
+                        inodes()
+                    })
+                })
+                .collect();
+            runs.into_iter().map(|r| r.join().unwrap()).collect()
+        });
+        let last = inodes();
+        assert!(seen.iter().all(|s| *s == last), "a layer converted again: {seen:?}");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn layers_and_whiteouts() {
         let lower = tar_layer(|t| {

@@ -107,6 +107,10 @@ as the layer is read and add the tree once it is final; where it starts
 is a `u64` at the layer's start, written last (the first file's data is
 from the first page boundary).
 
+`store::layers` converts an image's layers at once, a thread each, each
+under an flock on its layer's blob, checking again once it holds it
+whether another converted it meanwhile: runs at once of an image not
+yet converted (trials of a new image) convert each layer once.
 Once an image's layers are converted, `store::layers` merges them into
 its metadata (`kernook_image::write_meta`, `merge.rs`), cached beside the
 layers by the manifest's digest (and `LAYER`), so every way an image
