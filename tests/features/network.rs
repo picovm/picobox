@@ -3,6 +3,7 @@
 
 use host::Exit;
 use host::journal::{self, Header, Record, Replay};
+use kernook_abi::{Request, WAIT, read_head};
 use kernook_tests::{Captured, Outcome, image, reference, run_on, vm};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -46,6 +47,80 @@ print('slept')",
     assert_eq!(got, Outcome { output: "slept\n".into(), exit: Exit::Code(0) });
     let took = start.elapsed();
     assert!(took < Duration::from_secs(20), "{took:?}");
+}
+
+/// A poll, select, or epoll_wait over many host sockets asks the VMM once
+/// (one WAIT, a VM exit), not once per socket: idle Chromes' network
+/// threads retry epoll_waits over ten each, and those exits were nearly
+/// all the VM did (the measurements, "An idle Chrome").
+#[test]
+fn one_wait_per_poll() {
+    let quiet = TcpListener::bind("127.0.0.1:0").unwrap();
+    // Each poller's answers by channel: a new connection, readable, and a
+    // dup of it, among the quiet ones (a channel no earlier poll asked).
+    let talker = TcpListener::bind("127.0.0.1:0").unwrap();
+    let script = format!(
+        "import os, select, socket
+ss = [socket.create_connection(('127.0.0.1', {})) for _ in range(16)]
+p = select.poll()
+ep = select.epoll()
+for s in ss: p.register(s, select.POLLIN); ep.register(s, select.EPOLLIN)
+for _ in range(100): p.poll(0); ep.poll(0); select.select(ss, [], [], 0)
+print(len(p.poll(0)), len(ep.poll(0)), len(select.select(ss, ss, [], 0)[1]))
+def talking():
+    r = socket.create_connection(('127.0.0.1', {})); r.recv(1, socket.MSG_PEEK)
+    return [r.fileno(), os.dup(r.fileno())], ss[:8] + [r] + ss[8:]
+fds, xs = talking(); p = select.poll()
+for s in xs + fds[1:]: p.register(s, select.POLLIN)
+print(sorted(fd for fd, _ in p.poll(0)) == fds)
+fds, xs = talking(); ep = select.epoll()
+for s in xs + fds[1:]: ep.register(s, select.EPOLLIN)
+print(sorted(fd for fd, _ in ep.poll(0)) == fds)
+fds, xs = talking()
+print(select.select(xs + fds[1:], [], [], 0)[0] == [xs[8], fds[1]])",
+        quiet.local_addr().unwrap().port(),
+        talker.local_addr().unwrap().port()
+    );
+    let talking = thread::spawn(move || {
+        let talked: Vec<TcpStream> = (0..3)
+            .map(|_| {
+                let (mut conn, _) = talker.accept().unwrap();
+                conn.write_all(b"x").unwrap();
+                conn
+            })
+            .collect();
+        talked
+    });
+    /// Counts the WAITs a run makes.
+    struct Waits<'a>(Captured, &'a mut usize);
+    impl host::Host for Waits<'_> {
+        fn stdout(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+            self.0.stdout(bytes)
+        }
+        fn log(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+            self.0.log(bytes)
+        }
+        fn call(
+            &mut self,
+            net: &mut host::Net,
+            request: &[u8],
+            answer: &mut [u8],
+        ) -> std::io::Result<usize> {
+            *self.1 += (read_head::<Request>(request).op == WAIT) as usize;
+            self.0.call(net, request, answer)
+        }
+    }
+    let reference = reference("python");
+    let run = kernook_tests::config(&reference).run(vec!["python3".into(), "-c".into(), script]);
+    let mut waits = 0;
+    let counting = Waits(Captured::default(), &mut waits);
+    let (got, log) = run_on(image(&reference), &run, counting, |host, _| Ok(host.0));
+    let want = "0 0 16\nTrue\nTrue\nTrue\n";
+    assert_eq!(got, Outcome { output: want.into(), exit: Exit::Code(0) }, "{log}");
+    drop(talking.join().unwrap());
+    // 306 polls, and the connects' and peeks' waits: 16 a poll would be
+    // 4,848.
+    assert!(waits < 400, "{waits} WAITs");
 }
 
 /// The network: fetching from a server on the host with busybox's wget

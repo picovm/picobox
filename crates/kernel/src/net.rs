@@ -399,6 +399,14 @@ pub fn ready(socket: &SocketRef) -> (bool, bool) {
     }
 }
 
+/// The host channel a poll of `socket` asks about (`host::ask`), if any.
+pub fn channel(socket: &SocketRef) -> Option<u32> {
+    match &socket.borrow().state {
+        State::Host(host) => host.channel,
+        _ => None,
+    }
+}
+
 /// An fd for `socket`; `flags` may have SOCK_NONBLOCK and SOCK_CLOEXEC.
 fn install(socket: SocketRef, flags: u32) -> Result<u64> {
     fd::install_node(fs::new_node(S_IFSOCK | 0o777, Kind::Socket(socket)), O_RDWR, flags)

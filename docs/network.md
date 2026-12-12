@@ -61,7 +61,10 @@ takes all there is up to its buffer, a RECV per 64 KiB while each came
 full, as Linux's does (tokio takes a short read as the socket drained
 and waits for an edge; uv's downloads timed out so). Read dry, a
 socket's next bytes are a new edge for EPOLLET (`proc::notify`), as on
-Linux. A connection's error comes after the bytes before it, once, as
+Linux; but not read dry, they aren't: a WAIT is level-triggered, the
+socket is readable already, and nothing moves the event count when more
+comes, so an epoll_wait waits out its timeout where Linux reports each
+arrival (left for later). A connection's error comes after the bytes before it, once, as
 the host's socket gives it (one the stream's loop met after bytes is
 kept for the next receive): then reads find the end and sends `EPIPE`.
 On loopback or a Unix socket or a socketpair a peek copies what waits in
@@ -75,7 +78,10 @@ which also read
 and writes the control messages a Unix socket passes).
 
 The kernel keeps what programs see: the fd, the addresses, and, for
-readiness, a WAIT that doesn't wait; what a syscall found not ready (a
+readiness, a WAIT that doesn't wait, one for all the host channels a
+poll, select, or epoll_wait looks at (`ask`), each socket's `ready`
+taking its answer: a WAIT each was a VM exit per socket per retried
+poll (the measurements, "An idle Chrome"). What a syscall found not ready (a
 poll, or a receive, send, or connect that would block) is what its
 thread waits on while it blocks, and the VMM waits for what the blocked
 threads wait on when no thread can run (`wait`: a WAIT with the earliest

@@ -10,6 +10,7 @@
 use crate::fd;
 use crate::file::OpenFile;
 use crate::fs::{self, Kind};
+use crate::net::host;
 use crate::{Result, proc, user, would_block};
 use alloc::collections::BTreeMap;
 use alloc::rc::{Rc, Weak};
@@ -31,9 +32,17 @@ fn found_or_wait(found: u64, timeout: Option<u64>) -> Result<u64> {
 /// poll and ppoll: wait for any of `count` struct pollfds, at most
 /// `timeout` ns (if any).
 pub fn poll(fds: u64, count: u64, timeout: Option<u64>) -> Result<u64> {
+    // EFAULT before the ask, which reads them all, and not past a bad one.
+    let len = (count as usize).checked_mul(size_of::<pollfd>()).ok_or(EINVAL)?;
+    user::bytes(fds, len)?;
+    let at = |i| fds + i * size_of::<pollfd>() as u64;
+    host::ask((0..count).filter_map(|i| {
+        let p: pollfd = user::read_struct(at(i)).ok()?;
+        fd::get(p.fd as u64).ok()?.borrow().channel()
+    }));
     let mut found = 0;
     for i in 0..count {
-        let at = fds + i * size_of::<pollfd>() as u64;
+        let at = at(i);
         let p: pollfd = user::read_struct(at)?;
         let events = p.events as u16 as u32;
         let revents = match p.fd {
@@ -62,12 +71,12 @@ pub fn select(n: u64, sets: [u64; 3], timeout: Option<u64>) -> Result<u64> {
         }
     }
     let mut got = [[0u8; fd::MAX_FDS / 8]; 3];
+    let wanted = |&fd: &usize| want.iter().any(|s| s[fd / 8] & 1 << (fd % 8) != 0);
+    let channel = |fd: usize| fd::get(fd as u64).ok()?.borrow().channel();
+    host::ask((0..n).filter(wanted).filter_map(channel));
     let mut found = 0;
-    for fd in 0..n {
+    for fd in (0..n).filter(wanted) {
         let (byte, bit) = (fd / 8, 1 << (fd % 8));
-        if want.iter().all(|s| s[byte] & bit == 0) {
-            continue;
-        }
         let ready = fd::get(fd as u64)?.borrow().ready();
         for (i, event) in [POLLIN, POLLOUT].into_iter().enumerate() {
             if want[i][byte] & bit != 0 && ready & event != 0 {
@@ -139,6 +148,7 @@ pub fn epoll_pwait(epfd: u64, events: u64, max: u64, timeout: u64) -> Result<u64
     let mut map = map.borrow_mut();
     // EFAULT before any interest is marked reported.
     user::bytes_mut(events, max as usize * EVENT_SIZE)?;
+    host::ask(map.values().filter_map(|i| i.file.upgrade()?.borrow().channel()));
     let mut n = 0;
     for interest in map.values_mut() {
         if n == max as usize {

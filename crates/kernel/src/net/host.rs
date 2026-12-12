@@ -24,6 +24,14 @@ use linux_raw_sys::net::{AF_INET, MSG_PEEK, SOCK_STREAM};
 /// The channels dialed.
 static CHANNELS: Global<BTreeSet<u32>> = Global::new(BTreeSet::new());
 
+/// The host channels the current poll looks at, sorted, and what each is
+/// ready for: `ask` makes one WAIT for all of them, and each socket's
+/// `ready` takes its answer. A WAIT is a VM exit, and one per socket was
+/// most of what idle Chromes' VM did (their epoll_waits retried over ten
+/// sockets each: the measurements, "An idle Chrome").
+static ASKED: Global<Vec<u32>> = Global::new(Vec::new());
+static ANSWERS: Global<Vec<u32>> = Global::new(Vec::new());
+
 /// The longest sockaddr Linux takes (a struct sockaddr_storage): a longer
 /// one is EINVAL, not a request past the VMM's buffer.
 const SOCKADDR_STORAGE: usize = 128;
@@ -37,7 +45,7 @@ fn awaits(channel: u32, events: u32) {
 /// An internet socket's connection, which the VMM holds: a channel once
 /// it connects (or, a datagram socket's, once it sends), hung up with it.
 pub struct HostSocket {
-    channel: Option<u32>,
+    pub(super) channel: Option<u32>,
     pub(super) stream: bool,
     family: u32,
     /// The peer's address, once connected (or connecting).
@@ -231,11 +239,13 @@ impl HostSocket {
         vmm::call(HANGUP, id, 0, how, &[]).0.map(drop)
     }
 
-    /// Whether it can be read, and written, now; what it can't be is kept,
-    /// for `wait` (a poller that found it not ready waits for either).
+    /// Whether it can be read, and written, now (its channel's answer to
+    /// the poll's `ask`); what it can't be is kept, for `wait` (a poller
+    /// that found it not ready waits for either).
     pub fn ready(&mut self) -> (bool, bool) {
         let Some(id) = self.channel else { return (self.stream, true) };
-        let events = vmm::wait(0, [(id, POLLIN | POLLOUT)].into_iter()).next().unwrap();
+        let at = ASKED.get().binary_search(&id).unwrap();
+        let events = ANSWERS.get()[at];
         awaits(id, (POLLIN | POLLOUT) & !events);
         (events & POLLIN != 0, events & POLLOUT != 0)
     }
@@ -253,6 +263,21 @@ impl Drop for HostSocket {
     fn drop(&mut self) {
         self.hangup();
     }
+}
+
+/// Ask the VMM once what `channels` (a poll's, a channel maybe more than
+/// once) are ready for now, for their sockets' `ready`.
+pub fn ask(channels: impl Iterator<Item = u32>) {
+    let (asked, answers) = (ASKED.get(), ANSWERS.get());
+    asked.clear();
+    asked.extend(channels);
+    if asked.is_empty() {
+        return;
+    }
+    asked.sort_unstable();
+    asked.dedup();
+    answers.clear();
+    answers.extend(vmm::wait(0, asked.iter().map(|&id| (id, POLLIN | POLLOUT))));
 }
 
 /// When no thread can run: wait until a channel the blocked threads wait

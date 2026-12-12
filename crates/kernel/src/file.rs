@@ -102,7 +102,7 @@ impl OpenFile {
 
     /// What the file is ready for, as POLL* bits (the same values as
     /// EPOLL*); anything but a pipe, a socket, or an eventfd is always
-    /// ready.
+    /// ready. A host socket's comes from its poll's `net::host::ask`.
     pub fn ready(&self) -> u32 {
         let ((read, write), broken) = match &self.node.borrow().kind {
             Kind::Pipe(stream) => (stream.ready(), stream.broken()),
@@ -114,6 +114,15 @@ impl OpenFile {
         let writable = if write && self.writable() { POLLOUT } else { 0 };
         let error = if broken && self.writable() { POLLERR } else { 0 };
         readable | writable | error
+    }
+
+    /// The host channel a poll of the file asks about (`net::host::ask`),
+    /// if any.
+    pub fn channel(&self) -> Option<u32> {
+        match &self.node.borrow().kind {
+            Kind::Socket(socket) => net::channel(socket),
+            _ => None,
+        }
     }
 
     /// What a read would get now (FIONREAD): from a pipe, or a socket
