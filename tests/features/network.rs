@@ -185,6 +185,52 @@ print(select.select(xs + fds[1:], [], [], 0)[0] == [xs[8], fds[1]])",
     assert_eq!(dials, 19, "DIALs");
 }
 
+/// A poll asking only to read a writable stream asks the host only to
+/// read: with nothing come, each of 1,000 selects is a POLL's own
+/// timeout, 8 bytes in the journal, not a response saying writable
+/// (x11vnc's selects were most of a desktop's journal so), and so is each
+/// of 1,000 epoll_waits; a poll of the socket for writing beside an
+/// epoll holding it for reading finds it writable (the epoll's look, asked
+/// to read alone, once took that away); and a select that blocks awaits
+/// only reading, so its wait is one POLL, not one that writable answers
+/// at once, again and again.
+#[test]
+fn a_poll_to_read_asks_the_host_only_to_read() {
+    let host = host_address();
+    let server = TcpListener::bind((host, 0)).unwrap();
+    let script = format!(
+        "import select, socket
+s = socket.create_connection(('{host}', {}))
+print(any(select.select([s], [], [], 0)[0] for _ in range(1000)))
+ep = select.epoll(); ep.register(s, select.EPOLLIN)
+print(any(ep.poll(0) for _ in range(1000)))
+s.send(b'x')
+p = select.poll(); p.register(ep.fileno(), select.POLLIN); p.register(s, select.POLLOUT)
+print(p.poll(0) == [(s.fileno(), select.POLLOUT)])
+print(select.select([s], [], [], 1)[0] == [s], s.recv(1))",
+        server.local_addr().unwrap().port()
+    );
+    let serving = thread::spawn(move || {
+        let (mut s, _) = server.accept().unwrap();
+        thread::sleep(Duration::from_millis(500));
+        s.write_all(b"x").unwrap();
+        s
+    });
+    let reference = reference("python");
+    let run = picobox_tests::config(&reference).run(vec!["python3".into(), "-c".into(), script]);
+    let header = Header { image: String::new(), run };
+    let (got, journal) = record(image(&reference), &header, Captured::default(), true);
+    drop(serving.join().unwrap());
+    assert_eq!(got, replay(image(&reference), &journal, true), "its replay differs");
+    let (got, log) = got;
+    let want = "False\nFalse\nTrue\nTrue b'x'\n";
+    assert_eq!(got, Outcome { output: want.into(), exit: Exit::Code(0) }, "{log}");
+    let shown = picobox::journal::show(&journal, true).unwrap();
+    let polls = shown.lines().filter(|line| line.contains("POLL on"));
+    let answered = polls.filter(|line| !line.contains("timeout")).count();
+    assert!(answered < 50, "{answered} POLLs not their own timeouts");
+}
+
 /// A connect whose channel the host doesn't know (a branch's copy's, its
 /// socket gone) fails, ECONNRESET: its POLL's POLLOUT comes with POLLNVAL,
 /// gone, not established, and asks no DIAL again (one would dial anew).

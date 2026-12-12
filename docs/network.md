@@ -172,8 +172,15 @@ The kernel keeps what programs see: the fd, the addresses, and, for
 readiness, a POLL that doesn't wait, one for all the host channels a
 poll, select, or epoll_wait looks at (`ask`), each socket's `ready`
 taking its response: a POLL each was a VM exit per socket per retried
-poll (the measurements, "An idle Chrome"). What a syscall found not ready (a
-poll, or a receive, send, or connect that would block) is what its
+poll (the measurements, "An idle Chrome"). It asks each channel only what
+its fds ask (POLLIN, POLLOUT, or both; both for one that asks neither,
+which still hears of an error or hangup; an EPOLLET entry's edge too),
+and a poller that blocks awaits only what was asked and isn't ready: a
+select for reading a writable socket with nothing come is then the
+POLL's own timeout, 8 bytes in a journal, where it was a response
+saying writable (x11vnc's, most of a desktop's journal). What a
+syscall found not ready (a poll, or a receive, send, or connect that
+would block) is what its
 thread waits on while it blocks, and the VMM waits for what the blocked
 threads wait on when no thread can run (`wait`: a POLL with the earliest
 timeout, so time passes for real only while a program waits on a

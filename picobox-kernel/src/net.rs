@@ -24,9 +24,9 @@ use core::net::SocketAddr;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::net::*;
-use picobox_abi::{AWAITABLE, Kind, POLL_ROOM, SOCKADDR_IN6_SIZE, inet_addr};
 use picobox_abi::{Channel, EDGE, FIRST_DIALED, FOREVER, How, Hypercall, MAX_RECV, MAX_SEND};
 use picobox_abi::{FAMILY_LEN, is_own_addr};
+use picobox_abi::{Kind, POLL_ROOM, SOCKADDR_IN6_SIZE, inet_addr};
 
 // ## Channels
 
@@ -60,8 +60,12 @@ struct Known {
     gone: bool,
     /// The events the next POLL awaits of it (0: it isn't listed).
     asked: u32,
-    /// What it was ready for at the last POLL that listed it.
+    /// What it was ready for at the last POLL that listed it, of what that
+    /// POLL asked (`answered`).
     response: u32,
+    /// What that POLL asked of it: a poller awaits only what was asked and
+    /// isn't ready.
+    answered: u32,
     /// An error a stream's receive took after bytes, for the next.
     error: Option<u32>,
 }
@@ -152,8 +156,10 @@ impl HostChannel {
     /// Whether a connection waits on this listening channel (its response to
     /// the poll's `ask`), awaited if not.
     pub fn acceptable(&self) -> bool {
-        let waits = known(self.id).response & POLLIN != 0;
-        if !waits {
+        let known = known(self.id);
+        let waits = known.response & POLLIN != 0;
+        // Not if unasked: a poll for POLLOUT alone, never ready, waits it out.
+        if !waits && known.answered & POLLIN != 0 {
             awaits(self.id, POLLIN);
         }
         waits
@@ -481,7 +487,8 @@ impl Dialed {
         if matches!(self, Dialed::Connecting(..)) && established(events) {
             let _ = self.connected();
         }
-        awaits(id, (POLLIN | POLLOUT) & !events);
+        let unanswered = known(id).answered & (POLLIN | POLLOUT) & !events;
+        awaits(id, unanswered);
         ((events & POLLIN != 0, events & POLLOUT != 0), events & (POLLERR | POLLHUP))
     }
 }
@@ -538,9 +545,20 @@ pub fn awaits(channel: Channel, events: u32) {
 }
 
 /// Ask the VMM once what `channels` (a poll's, a channel maybe more than
-/// once) are ready for now, for their sockets' `ready`.
-pub fn ask(channels: impl Iterator<Item = Channel>) {
-    channels.for_each(|id| known(id).asked = AWAITABLE);
+/// once, each with the POLL* events its fd asks for) are ready for, of
+/// what their fds ask, for their sockets' `ready`: a select for reading
+/// a writable socket is then a timeout, not an answer (network.md). An
+/// EPOLLET entry's takes its edge too.
+pub fn ask(channels: impl Iterator<Item = (Channel, u32)>) {
+    for (id, events) in channels {
+        // Asked for neither (an error or hangup alone), the host is asked both.
+        let wanted = match events & (POLLIN | POLLOUT) {
+            0 => POLLIN | POLLOUT,
+            wanted => wanted,
+        };
+        let edge = if events & EPOLLET != 0 { EDGE } else { 0 };
+        known(id).asked |= wanted | edge;
+    }
     wait_for(0, false);
 }
 
@@ -603,6 +621,7 @@ fn wait_for(timeout: u64, wake: bool) -> Option<(u64, bool)> {
     let mut ready = false;
     for ((id, channel), response) in asked().zip(responses) {
         let events = u32::from_le_bytes(*response);
+        channel.answered = channel.asked;
         channel.asked = 0;
         channel.response = events;
         // A thread may wait for an edge (an EPOLLET entry, poll.rs), which
