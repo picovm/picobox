@@ -508,7 +508,8 @@ pub fn getpgid(pid: u64) -> Result<u64> {
     if pid == 0 {
         return Ok(process().pgid as u64);
     }
-    let missing = || crate::unsupported!(ESRCH, "getpgid of {pid}, not a process (or a thread)");
+    // Without the pid, so a run logs it once.
+    let missing = || crate::unsupported!(ESRCH, "getpgid of a pid not a process (or a thread)");
     Ok(find(pid as u32).ok_or_else(missing)?.pgid as u64)
 }
 
