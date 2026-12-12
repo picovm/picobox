@@ -19,7 +19,7 @@ data the guest reads, by design: no host mounts or shared directories. A
 program's files are the image plus what it writes, all in guest memory, so
 nothing on the host changes under it and a fork of the VM forks its files.
 At run time the guest writes output, kernel messages, and its exit, reads
-stdin (only with `wl run -i`), and uses the network (only with `--net`).
+stdin (only with `wl run -i`), and uses the network.
 That is the VMM's whole interface: five MMIO registers (`crates/abi`),
 with data passed in `IO_BUF` (64 KiB of guest RAM), so each request is one
 VM exit:
@@ -263,8 +263,8 @@ in place). The format is described in `crates/image/src/lib.rs`.
 Internet sockets go to the VMM at the socket level, as gVisor's host
 network and libkrun's TSI do: the VMM makes the calls on host sockets, so
 the host's TCP/IP does the protocol, and there is no network stack in the
-guest and no network card. With `--net` each guest socket has a host
-socket; the VMM's connect blocks (the whole VM waits), and its sends and
+guest and no network card. `wl` gives every run the network, as Docker
+gives a container by default; each guest socket has a host socket; the VMM's connect blocks (the whole VM waits), and its sends and
 receives don't. A send can name an address and a receive reports the
 sender, so UDP works connected or not; `sendmmsg` and `recvmsg` (the
 resolvers' calls) are `sendto` and `recvfrom` over iovecs. The kernel
@@ -272,19 +272,19 @@ keeps what programs see: the fd, the addresses, and readiness: poll and
 epoll ask the VMM (a wait with no time to wait), and what a program found
 not ready (a poll, or a receive or send that would block) is what the VMM
 waits for when no thread can run. Options are accepted and ignored.
-Without `--net` the VMM opens no host socket (a program could take over
-the kernel, so the kernel can't be what decides): it refuses, and the
-kernel's socket then reaches only the guest's own loopback.
+A VMM without the network (`Net::default()`, in tests and replays)
+opens no host socket, whatever the kernel asks (a program could take over
+the kernel, so the kernel can't be what decides), and the kernel's socket
+then reaches only the guest's own loopback.
 
-Loopback stays in the guest, with or without `--net`, as a container's
+Loopback stays in the guest, as a container's
 own localhost does: binding is to a loopback address or any address (port
 0 picks one from 32768), `listen` makes a queue, and a connect to that
 port at 127.0.0.1, ::1, or any address puts a connection in it: two
 pipes, one each way (`Stream`), the same as a socketpair. With nothing
 listening there, the connect goes to the VMM, which refuses it
-(`ECONNREFUSED`) but with `--net=host`, where loopback is the host's, as
-under docker; without `--net` it is `ECONNREFUSED`, and other addresses
-`ENETUNREACH`. The kernel puts an `/etc/hosts` naming localhost in place
+(`ECONNREFUSED`); a VMM without the network refuses it too, and other
+addresses are `ENETUNREACH`. The kernel puts an `/etc/hosts` naming localhost in place
 of the image's at boot, as Docker does, so `localhost` resolves.
 
 The VMM is the boundary, so it decides where the guest may go: the
@@ -294,11 +294,11 @@ listening, and link-local (cloud metadata at 169.254.169.254), private,
 and shared (CGNAT) addresses `ENETUNREACH`, but for the nameservers in
 the guest's `/etc/resolv.conf` on port 53, which are often private or
 link-local. Every connect and every send naming an address is checked.
-`--net=host` lets the guest reach whatever the host can, as `docker run
---net=host` does.
+(`Net::new`'s `host` lets a test's guest reach a server on the host's
+loopback.)
 
 DNS is the program's own (libc reads `/etc/resolv.conf` and asks over
-UDP), so it needs only that file: with `--net`, `wl` puts one in place of
+UDP), so it needs only that file: `wl` puts one in place of
 the image's, as Docker does, from the host's (without loopback
 nameservers; on systemd hosts the upstream ones), or Google's when the
 host has none. It is in the boot block and the journal's header, so a

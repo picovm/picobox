@@ -22,8 +22,7 @@ pub struct Header {
     pub env: Vec<String>,
     pub cwd: String,
     pub stdin: bool,
-    pub net: bool,
-    /// /etc/resolv.conf, if the program has the network (else empty).
+    /// /etc/resolv.conf (the host's nameservers).
     pub resolv_conf: String,
 }
 
@@ -255,7 +254,6 @@ mod tests {
             env: vec!["A=b".into()],
             cwd: "/".into(),
             stdin: true,
-            net: true,
             resolv_conf: "nameserver 1.1.1.1\n".into(),
         }
     }

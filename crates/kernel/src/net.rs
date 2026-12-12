@@ -197,7 +197,7 @@ fn would_block(nonblock: bool) -> u32 {
 /// Connecting is done at once, even for a non-blocking socket: inside the
 /// guest, to a listener's queue; outside, the VMM's connect waits. Our own
 /// address with no listener on the port goes to the VMM too, which refuses
-/// it but with `--net=host`, where it is the host's, as under docker.
+/// it (but in tests that reach a server on the host's loopback).
 pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
     let (socket, _) = socket_of(fd, 0)?;
     let mut s = socket.borrow_mut();

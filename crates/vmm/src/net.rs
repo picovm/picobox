@@ -22,7 +22,7 @@ pub struct Net {
     sockets: Vec<Option<Socket>>,
     /// The nameservers its /etc/resolv.conf names: reachable on port 53.
     nameservers: Vec<IpAddr>,
-    /// Everything is reachable, as with `docker run --net=host`.
+    /// Everything is reachable, the host's own addresses too (tests' servers).
     host: bool,
 }
 
