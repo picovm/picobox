@@ -110,7 +110,7 @@ fn files_are_on_the_disk() {
         stdin: true,
         memory: 256 << 20,
     };
-    let mut vm = host::boot(busybox, &run, true).unwrap();
+    let mut vm = host::boot(busybox, &run, host::Log::On).unwrap();
     let file = "dd if=/dev/zero of=/f bs=1M count=1024 2>/dev/null && echo file\n";
     let program = "dd if=/dev/zero of=/dev/null bs=200M count=1 2>/dev/null; echo $?\n";
     let mut host = Captured::lines(&[file, program]);

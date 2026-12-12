@@ -32,6 +32,16 @@ fn host_time() -> u64 {
     now.map_or(0, |d| d.as_nanos() as u64)
 }
 
+/// What the kernel logs (`Host::log`): nothing, its messages, or those
+/// and a line per syscall.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Log {
+    #[default]
+    Off,
+    On,
+    Trace,
+}
+
 /// What a VM runs: a command, as `docker run` gives it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Run {
@@ -235,13 +245,8 @@ impl Vm {
     /// A fresh VM about to start `kernel` (a flat binary), which will do
     /// `run` on the file system of `image` (kernook-image format: its
     /// layers, oldest first, then its index), and send its log
-    /// (`Host::log`) if `log`.
-    pub fn new(
-        kernel: &[u8],
-        image: &[Mmap],
-        run: &Run,
-        log: bool,
-    ) -> Result<Self, Box<dyn Error>> {
+    /// (`Host::log`) as `log` says.
+    pub fn new(kernel: &[u8], image: &[Mmap], run: &Run, log: Log) -> Result<Self, Box<dyn Error>> {
         if kernel.len() > (BOOT - KERNEL_ADDR) as usize {
             return Err("the kernel overruns the boot block, which follows it".into());
         }
@@ -258,7 +263,8 @@ impl Vm {
             argc: run.cmd.len() as u32,
             envc: run.env.len() as u32,
             stdin: run.stdin,
-            log,
+            log: log != Log::Off,
+            trace: log == Log::Trace,
             memory: mem.len() as u64,
         };
         let head = unsafe { slice::from_raw_parts((&raw const head).cast(), size_of::<Boot>()) };
@@ -438,7 +444,7 @@ mod tests {
             memory: 64 << 20,
         };
         let kernel = vec![0; (BOOT - KERNEL_ADDR) as usize + 1];
-        let err = Vm::new(&kernel, &[image.unwrap()], &run, false).err().unwrap();
+        let err = Vm::new(&kernel, &[image.unwrap()], &run, Log::Off).err().unwrap();
         assert!(err.to_string().contains("boot block"), "{err}");
     }
 }

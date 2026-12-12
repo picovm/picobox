@@ -9,7 +9,7 @@ mod import;
 pub mod journal;
 pub mod store;
 
-pub use kernook_vmm::{Exit, Host, Mmap, Run, Vm};
+pub use kernook_vmm::{Exit, Host, Log, Mmap, Run, Vm};
 use std::error::Error;
 
 /// The guest kernel, built for its own target by build.rs: a `nook` always
@@ -22,8 +22,8 @@ pub const KERNEL: &[u8] = include_bytes!(env!("KERNOOK_KERNEL"));
 pub const RAM_SIZE: u64 = 2 << 30;
 
 /// A fresh VM, with our kernel, to do `run` on an image's files `layers`
-/// (its layers, oldest first, then its index); the kernel sends its log if
-/// `log`.
-pub fn boot(layers: &[Mmap], run: &Run, log: bool) -> Result<Vm, Box<dyn Error>> {
+/// (its layers, oldest first, then its index); the kernel sends its log as
+/// `log` says.
+pub fn boot(layers: &[Mmap], run: &Run, log: Log) -> Result<Vm, Box<dyn Error>> {
     Vm::new(KERNEL, layers, run, log)
 }

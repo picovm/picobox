@@ -34,6 +34,21 @@ fn log_only_when_asked() {
     assert!(stderr(&["--log"]).contains("missing /proc/no-such-file"));
 }
 
+/// `--log=trace` adds a line per syscall, which `--log` doesn't, and a
+/// journal recorded without it replays with it: the log isn't journaled.
+#[test]
+fn trace_only_when_asked() {
+    let image = pinned("busybox");
+    let journal = concat!(env!("CARGO_TARGET_TMPDIR"), "/trace.nook");
+    let stderr = |args: &[&str]| {
+        String::from_utf8(nook_command().args(args).output().unwrap().stderr).unwrap()
+    };
+    let write = " 1 0x1 "; // echo's write(1, ...): syscall 1, fd 1
+    assert!(!stderr(&["run", "--log", "--record", journal, &image, "echo", "hi"]).contains(write));
+    assert!(stderr(&["run", "--log=trace", &image, "echo", "hi"]).contains(write));
+    assert!(stderr(&["replay", "--log=trace", journal]).contains(write));
+}
+
 /// A run's directory is the image's (golang's WORKDIR), or `-w`'s.
 #[test]
 fn working_directory() {

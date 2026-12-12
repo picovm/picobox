@@ -132,6 +132,9 @@ pub fn stdin_read(buf: &mut [u8]) -> usize {
 /// Whether the kernel sends its log: only when the host reads it (the
 /// boot block's `log`), so a run nobody watches spends nothing on it.
 pub static LOGGING: Global<bool> = Global::new(false);
+/// Whether the log has a line per syscall too (`--log=trace`; main.rs's
+/// `trace`).
+pub static TRACING: Global<bool> = Global::new(false);
 
 /// Something a program asked for that isn't there (a syscall, a path under
 /// /proc or /sys, a flag; see kernel.md), logged the first time only: a

@@ -120,6 +120,8 @@ pub struct Boot {
     /// Whether the kernel sends its log (channel LOG): only when someone
     /// reads it.
     pub log: bool,
+    /// Whether the log has a line per syscall (`nook run --log=trace`).
+    pub trace: bool,
     /// RAM, in bytes.
     pub memory: u64,
 }

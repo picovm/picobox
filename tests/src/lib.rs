@@ -116,7 +116,7 @@ impl Host for Captured {
 /// A fresh VM to run `cmd` on `image`, as a test does: the earliest wall
 /// clock, the usual RAM, stdin if `stdin`, and the kernel's log (tests read it).
 pub fn boot(image: &[Mmap], cmd: &[&str], env: &[&str], cwd: &str, stdin: bool) -> Vm {
-    host::boot(image, &test_run(cmd, env, cwd, stdin), true).unwrap()
+    host::boot(image, &test_run(cmd, env, cwd, stdin), host::Log::On).unwrap()
 }
 
 fn test_run(cmd: &[&str], env: &[&str], cwd: &str, stdin: bool) -> Run {
@@ -170,7 +170,7 @@ pub fn run_on<H: Host>(
     mut host: H,
     finish: impl FnOnce(H, &Exit) -> io::Result<Captured>,
 ) -> (Outcome, String) {
-    let mut vm = host::boot(image, run, true).unwrap();
+    let mut vm = host::boot(image, run, host::Log::On).unwrap();
     let exit = vm.run(&mut host).unwrap();
     let host = finish(host, &exit).unwrap();
     let output = String::from_utf8_lossy(&host.output).into();

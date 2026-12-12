@@ -83,7 +83,13 @@ protocol not there (`EAFNOSUPPORT`, or `EOPNOTSUPP`, `EINVAL`; netlink's
 purpose, without a log, is a known difference from Linux. The kernel sends its log only
 when the boot block asks (`vmm::LOGGING`: `nook run --log`, the benchmark
 runners, and the tests); otherwise `log!` and `missing` do nothing, not
-even format their message.
+even format their message. With `--log=trace` (the boot block's `trace`,
+`vmm::TRACING`) `handle_syscall` logs a line per syscall: virtual time
+in ns, the thread, the number, the first three arguments in hex, and the
+result (an errno negative, `wait` for a syscall that must wait, each
+retry a line of its own; execve's and rt_sigreturn's show the frame
+they loaded), in one SEND. The log isn't journaled, so a
+journal recorded without the trace replays with it.
 
 Numbers, errno values, and structs come from `linux-raw-sys`. A syscall
 reads and writes the program's memory only through `user.rs`'s helpers,

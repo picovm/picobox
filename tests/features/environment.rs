@@ -180,7 +180,7 @@ impl Served {
                 let env = Server::new(listener, socket, NONCE, Some(log));
                 let journal: Box<dyn Write> = Box::new(File::create(&record).unwrap());
                 let host = Record::new(env, journal, &header).unwrap();
-                let vm = host::boot(image(&header.image), &header.run, true).unwrap();
+                let vm = host::boot(image(&header.image), &header.run, host::Log::On).unwrap();
                 host::env::serve(vm, host, Some(record)).unwrap();
                 if process::id() != pid {
                     unsafe { libc::_exit(0) }; // a copy: not back into the harness

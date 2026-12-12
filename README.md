@@ -172,6 +172,9 @@ of it, a process is killed, 137), `--entrypoint <cmd>`, `--record <file>`, `--rm
 each syscall it doesn't implement (`missing syscall N`) and each `/proc`
 or `/sys` path that isn't there (`missing /proc/...`); most programs
 carry on without them. Without `--log` the kernel doesn't send it at all.
+`--log=trace` adds a line per syscall (virtual time in ns, thread,
+number, three arguments, result), for a run that hangs or spins; a
+journal recorded without it replays with it (`nook replay --log=trace`).
 
 ## How it works
 

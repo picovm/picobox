@@ -88,6 +88,7 @@ extern "C" fn kmain() -> ! {
     arch::init();
     let boot = boot();
     *vmm::LOGGING.get() = boot.log;
+    *vmm::TRACING.get() = boot.trace;
     time::init(boot.boot_time_ns);
     let index = unsafe { kernook_image::index::Index::at(phys(kernook_abi::DISK + boot.index)) };
     frame::init(boot.memory, boot.index + index.span() as u64);
@@ -124,6 +125,9 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
         Some(ret) => ret,
         None => syscall(frame),
     };
+    if *vmm::TRACING.get() {
+        trace(frame, ret);
+    }
     match ret {
         Err(BLOCK) => proc::block(frame),
         _ => {
@@ -133,6 +137,25 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
     }
     proc::reschedule(frame);
     signal::deliver(frame); // a handler first, if a signal waits
+}
+
+/// A syscall's line in the log, with `--log=trace`: virtual time (ns), the
+/// thread, the number, the first three arguments, and the result (an errno
+/// negative; "wait" if it must wait, as each retry is a line of its own).
+/// Read from the frame after the syscall, not saved before it (with the
+/// trace off, fork's guest instructions +2.7% saved, +2.4% this way): so
+/// execve's and rt_sigreturn's line shows the frame they loaded.
+#[cold]
+fn trace(frame: &TrapFrame, ret: Result<u64>) {
+    let (nr, [a0, a1, a2, ..]) = (frame.rax, frame.args());
+    let ret = match ret {
+        Ok(v) => alloc::format!("{v:#x}"),
+        Err(BLOCK) => "wait".into(),
+        Err(e) => alloc::format!("-{e}"),
+    };
+    let (now, tid) = (time::monotonic(), proc::gettid().unwrap());
+    let line = alloc::format!("{now} {tid} {nr} {a0:#x} {a1:#x} {a2:#x} = {ret}\n");
+    vmm::out(kernook_abi::LOG, line.as_bytes()); // one call, where log! makes several
 }
 
 /// The syscall `frame` asks for, by its number in rax.

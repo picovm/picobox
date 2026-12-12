@@ -29,7 +29,8 @@ forks a process that boots the VM, listens on `run/<id>.sock` in the
 data directory, and serves the environment (`host::env::serve`); `nook`
 prints the id once the VM is up. The child lets go of the terminal at
 once, since harnesses read `docker run -d`'s output until it closes
-(with `--log`, the kernel's log goes to `run/<id>.log` beside it).
+(with `--log`, the kernel's log goes to `run/<id>.log` beside it; with
+`--log=trace`, a line per syscall too: `kernel.md`).
 
 The kernel knows nothing of this: the VM's program is a small POSIX `sh`
 script, the command server, which starts the environment's own command
