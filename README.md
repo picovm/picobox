@@ -245,27 +245,13 @@ carry on without them. Without `--log` the kernel doesn't send it at all.
 
 ## How it works
 
-- **The work goes into the kernel, not the VMM.** Others (Firecracker, Kata
-  Containers, libkrun) build a VMM and boot Linux. Owning the kernel makes
-  determinism natural: we decide scheduling, time, and randomness, and
-  fork knows which memory to copy.
-- **The VMM is the security boundary, not the guest kernel.** The kernel
-  trusts the program; the VMM checks everything that crosses to the host.
-- **One narrow boundary.** Output, stdin, and the network cross one MMIO
-  register, as synchronous requests. The network crosses at the socket
-  level: no TCP/IP stack in the guest and no emulated network card. That
-  boundary is also what the journal records: the answers that came in,
-  not the guest's syscalls.
-- **The file system is memory.** An image is flattened once into a
-  format each VM maps privately as its disk, shared between VMs until
-  one writes a page; writes live in the VM's memory, so fork covers
-  files too.
-- **Cooperative scheduling and virtual time.** Threads switch only at
-  syscalls, which are deterministic points; time advances as the program
-  reads it and jumps when everything waits.
-
-`docs/design.md` has the ideas and how they compare, and lists a document
-per part (the VMM, memory, files, time, the network, ...); the related-work notes
+Our own small kernel, not Linux, runs in a KVM VM behind a VMM that is the
+security boundary; everything that crosses to the host (output, stdin,
+the network at the socket level) crosses one MMIO register, and that is
+what a journal records. An image is mapped in place as each VM's disk,
+so all state is guest RAM and a fork is the host's copy-on-write `fork`.
+Threads switch only at syscalls and time is virtual. `docs/design.md`
+has the ideas, how they compare, and a document per part; related work
 the related work.
 
 ## The repository
