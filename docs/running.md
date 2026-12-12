@@ -182,9 +182,8 @@ remove the parent's on its way out. With `--log`, each copy (of an
 environment or a snapshot) writes its kernel's log to its own
 `run/<id>.log`; a snapshot runs nothing, so it logs nothing.
 
-Costs: a snapshot's and a branch's of it, measured on the old host
-only, are the measurements' (A start, a step, and a branch on Linux
-7.0).
+Costs: a snapshot's and a branch's of it were measured on the old host
+only, to measure again here.
 
 ## Checkpoint (`Env::checkpoint`, `nook checkpoint`, `nook branch <file>`)
 
