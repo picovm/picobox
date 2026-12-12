@@ -44,24 +44,18 @@ pub enum Pool {
     Lasting,
 }
 
-/// The two ends, each with its lists of 2 MiB pages (`Frames.lists`).
+/// The two ends, each with its list of 2 MiB pages (`Frames.lists`).
 const BOTTOM: usize = 0;
 const TOP: usize = 1;
 
-/// Where an end's two lists of pages are in `Frames.lists`, by end: the
-/// pages with frames taken and a free one listed, reused first, and those
-/// with none taken, which the host may have taken back, so that a frame
-/// comes from a page already backed while there is one. (Where the ends
-/// meet, one end's empty page can have a frame `fresh` took for the other;
-/// its next take or free puts it right.)
-const PARTIAL: usize = 0;
-const EMPTY: usize = 2;
-
 /// A 2 MiB page's frames.
 const PAGE_FRAMES: usize = (HUGE_PAGE_SIZE / PAGE) as usize;
-// A page's index plus one, and a frame's place in its page plus one, fit
-// a u16 (`HugePage`).
-const _: () = assert!(RAM_MAX / HUGE_PAGE_SIZE < u16::MAX as u64);
+/// What a link names for the bottom's list's own record, the top's next
+/// (`Frames.lists`): past every page's index.
+const LIST: u16 = u16::MAX - 1;
+// A page's index, and a frame's place in its page plus one, fit a u16
+// below the lists' (`HugePage`).
+const _: () = assert!(RAM_MAX / HUGE_PAGE_SIZE < LIST as u64);
 
 /// RAM's frames and their counts, from the boot block (`init`).
 struct Frames {
@@ -69,9 +63,21 @@ struct Frames {
     /// to the lowest the top has handed out (those from `unused.end` up
     /// are the top's).
     unused: Range<usize> = 0..0,
-    /// The first of each list of pages with a free frame listed, by
-    /// `PARTIAL` or `EMPTY` plus the end: its index plus one, 0 for none.
-    lists: [u16; 4] = [0; 4],
+    /// Each end's list of the pages with a free frame listed: its own
+    /// record, by end, which the links name by `LIST` (`linked`), so the
+    /// list is circular and a page leaves it by its neighbours alone;
+    /// empty, before and after itself, until a page joins. Here, not in
+    /// abi's `HUGE_PAGES`: past RAM's pages' there, it would back a host
+    /// page of its own (an idle shell 176 to 180 KiB). The pages with
+    /// frames taken first, reused first, and those with none taken after
+    /// them, which the host may have taken back, so that a frame comes
+    /// from a page already backed while there is one. (Where the ends
+    /// meet, a page among those with none can have a frame `fresh` took:
+    /// only the choice is off.)
+    lists: [HugePage; 2] = [
+        HugePage { used: 0, head: 0, prev: LIST, next: LIST },
+        HugePage { used: 0, head: 0, prev: LIST + 1, next: LIST + 1 },
+    ],
     /// The free frames on the pages' lists, for `free_bytes`, which each
     /// file page written asks (`fs::Pages`): kept, as summing the pages'
     /// records there cost untar +3.2% guest instructions.
@@ -104,23 +110,24 @@ const _: () = assert!(size_of::<u32>() == FRAME_BYTES as usize);
 pub static FRAMES_TAKEN: OneCpu<Cell<u64>> = OneCpu(Cell::new(0));
 
 impl Frames {
-    /// A frame freed at `end`, from its first page with frames taken, else
-    /// its first with none; zeroed if `zero`: given back or not, it may
-    /// hold old data.
+    /// A frame freed at `end`, from its list's first page; zeroed if
+    /// `zero`: given back or not, it may hold old data.
     fn pop(&mut self, end: usize, zero: bool) -> Option<u64> {
-        let list = if self.lists[PARTIAL + end] != 0 { PARTIAL + end } else { EMPTY + end };
-        let page = self.lists[list].checked_sub(1)? as usize;
+        let page = self.lists[end].next;
+        if page >= LIST {
+            return None;
+        }
+        let page = page as usize;
         let place = self.record(page).head as usize - 1;
         let index = page * PAGE_FRAMES + place;
         // The link out, and the ref count back to 0 (one holder) for its taker.
         let next = mem::take(&mut self.frames[index]) as u16;
         self.record(page).head = next;
         self.listed -= 1;
-        // A page moves only as its class changes: none left listed, or an
-        // empty one now with a frame taken.
-        let to = (next != 0).then_some(PARTIAL + end);
-        if to != Some(list) {
-            self.moves(page, true, to);
+        // The page stays first: if it had none taken, neither has any after
+        // it (but where the ends met: `lists`).
+        if next == 0 {
+            self.unlink(page);
         }
         let frame = RAM_START + index as u64 * PAGE;
         if zero {
@@ -129,10 +136,8 @@ impl Frames {
         Some(frame)
     }
 
-    /// `frame` freed: to its page's list, the page onto a list of the end
-    /// the frame came from (the top's from the lowest frame the top handed
-    /// out up) as it changes class: a page partly `unused` joins one only
-    /// once a frame of it is freed.
+    /// `frame` freed: to its page's list, and the page to its place on its
+    /// end's as it changes class (`reclass`).
     fn push(&mut self, frame: u64) {
         let index = ref_index(frame);
         let page = index / PAGE_FRAMES;
@@ -140,56 +145,51 @@ impl Frames {
         let first = mem::replace(&mut record.head, (index % PAGE_FRAMES) as u16 + 1);
         record.used -= 1;
         let all_free = record.used == 0;
-        let had_listed = first != 0;
         self.frames[index] = first as u32;
         self.listed += 1;
-        if all_free || !had_listed {
-            let end = (index >= self.unused.end) as usize;
-            let to = if all_free { EMPTY + end } else { PARTIAL + end };
-            self.moves(page, had_listed, Some(to));
+        if all_free || first == 0 {
+            self.reclass(index, first != 0);
         }
     }
 
-    /// `page` off its list if `listed`, and onto `to` if one: apart from
-    /// `pop` and `push`, which a page's move to another class rarely
-    /// reaches (fork: 9 of 35,000), so that they stay small where they are
-    /// inlined (with the moves in them, `release` and `pop` were calls:
-    /// fork +2.8% guest instructions).
+    /// The page of the frame at `index`, just freed, onto its end's list
+    /// (the top's from the lowest frame the top handed out up), off its
+    /// place first if it was `listed`: first if it has frames taken, else
+    /// last. A page partly `unused` joins one only once a frame of it is
+    /// freed. Apart from `push`, which a page's move rarely reaches (fork:
+    /// 9 of 35,000), so that it stays small where it is inlined (with the
+    /// moves in, `release` and `pop` were calls: fork +2.8% guest
+    /// instructions).
     #[inline(never)]
-    fn moves(&mut self, page: usize, listed: bool, to: Option<usize>) {
+    fn reclass(&mut self, index: usize, listed: bool) {
+        let page = index / PAGE_FRAMES;
         if listed {
             self.unlink(page);
         }
-        if let Some(list) = to {
-            self.link(page, list);
-        }
-    }
-
-    /// `page` first on `list`.
-    fn link(&mut self, page: usize, list: usize) {
-        let next = self.lists[list];
-        self.pages[page].prev = 0;
+        let end = (index >= self.unused.end) as usize;
+        let list = LIST + end as u16;
+        let after = if self.pages[page].used == 0 { self.lists[end].prev } else { list };
+        let next = self.linked(after).next;
+        self.pages[page].prev = after;
         self.pages[page].next = next;
-        if let Some(after) = next.checked_sub(1) {
-            self.pages[after as usize].prev = page as u16 + 1;
-        }
-        self.lists[list] = page as u16 + 1;
+        self.linked(next).prev = page as u16;
+        self.linked(after).next = page as u16;
     }
 
     /// `page` off its list.
     fn unlink(&mut self, page: usize) {
         let HugePage { prev, next, .. } = self.pages[page];
-        if let Some(after) = next.checked_sub(1) {
-            self.pages[after as usize].prev = prev;
+        self.linked(prev).next = next;
+        self.linked(next).prev = prev;
+    }
+
+    /// The record a link names: a page's, or from `LIST` up, an end's
+    /// list's own.
+    fn linked(&mut self, link: u16) -> &mut HugePage {
+        match link.checked_sub(LIST) {
+            Some(end) => &mut self.lists[end as usize],
+            None => &mut self.pages[link as usize],
         }
-        let this = page as u16 + 1;
-        // First on its list, found by its head: the frame doesn't say which
-        // end's, as the page where the ends met has both ends'.
-        let slot = match prev.checked_sub(1) {
-            Some(before) => &mut self.pages[before as usize].next,
-            None => self.lists.iter_mut().find(|head| **head == this).expect("a page off no list"),
-        };
-        *slot = next;
     }
 
     /// The record of the 2 MiB page `page`, a page of a frame taken or

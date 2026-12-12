@@ -92,20 +92,25 @@ are listed by their 2 MiB page, each page's reused last freed first
 (linked through the reference counts, which a free frame doesn't use:
 each free frame's holds the next's place in the page, so the lists take
 no room of their own and never run out of it; not through the free
-frames themselves, which give-back zeroes). Each end has two lists of
-the pages with a frame listed, doubly linked: those with frames taken,
-and those with none, which the host may have taken back. An end takes
-from its first page with frames taken, else from its first with none,
-so a frame comes from a page already backed while there is one (a
-branch's copy, whose give-back took back the pages its original's last
-step freed, then backs no new 2 MiB page for its first command:
-`a_copys_first_frames_are_from_pages_it_holds`). A page moves between
-the lists only as it changes class (its first frame listed, its last
-taken, its count of frames taken to 0 or from it), never a frame at a
-time. A freed frame's page goes on its end's list (one compare, with
-the lowest frame handed out from the top); a page partly never handed
-out joins one only once a frame of it is freed. An end takes the
-other's freed frames only once the two ends meet. The kernel heap holds the file tree (but not
+frames themselves, which give-back zeroes). Each end has a list of the
+pages with a frame listed, doubly linked and circular through a record
+of its own (so a page leaves it by its neighbours alone; in `Frames`,
+not past RAM's pages' records, where it would back a host page of its
+own): those with frames taken first, then those with none, which the
+host may have taken back. An end takes from its list's first page, so a
+frame comes from a page already backed while there is one (a branch's
+copy, whose give-back took back the pages its original's last step
+freed, then backs no new 2 MiB page for its first command:
+`a_copys_first_frames_are_from_pages_it_holds`). A page moves only as
+it changes class, never a frame at a time: it joins its list with its
+first frame listed (first, or last with none taken), goes last as its
+count of frames taken falls to 0, and leaves as its last listed frame
+is taken. One with none taken that an end takes from stays first, as
+every page after it has none taken too. A freed frame's page goes on
+its end's list (one compare, with the lowest frame handed out from the
+top); a page partly never handed out joins one only once a frame of it
+is freed. An end takes the other's freed frames only once the two ends
+meet. The kernel heap holds the file tree (but not
 files' data, which is in frames). It is the first GiB's last piece
 (`HEAP`, from past the tables to RAM's start, 926 MiB), reached
 through the direct map, so nothing is mapped for it, and
@@ -178,7 +183,7 @@ its limit at a fixed base (8 bytes for each 2 MiB page of RAM, its count and its
 list; 4, a reference count less one, for each of RAM's frames, by its
 place past RAM's start, `frame::refs`, a free frame's the next free
 one's place in its page: 252 KiB and 63 MiB at RAM's most), and the
-host backs only what they fill; the lists take no room of their own, so
+host backs only what they fill; the free frames' lists take no room of their own, so
 nothing grows when a process frees GBs at once (a doubling would need a
 new buffer while the old is held). The vnode table (`fs::Fs.image_vnodes`) is outside too: 8
 bytes (`IMAGE_VNODES_BYTES`) for each of the metadata's inodes. Left as the
