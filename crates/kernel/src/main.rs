@@ -49,7 +49,6 @@ mod vmm;
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use arch::TrapFrame;
-use cred::{EFFECTIVE, GROUP, REAL, USER};
 
 /// Kernel state: the statics, and what is shared behind an `Rc`: a process
 /// (by its threads), its space (by vfork children). Safe to hand out as
@@ -345,21 +344,21 @@ fn syscall(frame: &mut TrapFrame) -> Result<u64> {
         __NR_arch_prctl => arch::arch_prctl(proc::fpu(), a0, a1),
 
         // User and group ids: cred.rs
-        __NR_getuid => cred::getid(USER, REAL),
-        __NR_geteuid => cred::getid(USER, EFFECTIVE),
-        __NR_getgid => cred::getid(GROUP, REAL),
-        __NR_getegid => cred::getid(GROUP, EFFECTIVE),
-        __NR_getresuid => cred::getresid(USER, [a0, a1, a2]),
-        __NR_getresgid => cred::getresid(GROUP, [a0, a1, a2]),
-        __NR_setuid => cred::setid(USER, a0),
-        __NR_setgid => cred::setid(GROUP, a0),
-        __NR_setresuid => cred::setresid(USER, [a0, a1, a2]),
-        __NR_setresgid => cred::setresid(GROUP, [a0, a1, a2]),
+        __NR_getuid => Ok(proc::process().ids.ruid as u64),
+        __NR_geteuid => Ok(proc::process().ids.euid as u64),
+        __NR_getgid => Ok(proc::process().ids.rgid as u64),
+        __NR_getegid => Ok(proc::process().ids.egid as u64),
+        __NR_getresuid => cred::getresid(cred::uids, [a0, a1, a2]),
+        __NR_getresgid => cred::getresid(cred::gids, [a0, a1, a2]),
+        __NR_setuid => cred::setid(cred::uids, a0),
+        __NR_setgid => cred::setid(cred::gids, a0),
+        __NR_setresuid => cred::setresid(cred::uids, [a0, a1, a2]),
+        __NR_setresgid => cred::setresid(cred::gids, [a0, a1, a2]),
         // No supplementary groups: getgroups gives none, and root's
         // setgroups keeps none (apt checks only that it is in no group but
         // its own).
         __NR_getgroups => Ok(0),
-        __NR_setgroups if cred::getid(USER, EFFECTIVE) == Ok(0) => {
+        __NR_setgroups if proc::process().ids.euid == 0 => {
             missing!("supplementary groups (not kept)");
             Ok(0)
         }

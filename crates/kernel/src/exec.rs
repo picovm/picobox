@@ -137,9 +137,7 @@ fn build_stack(argv: &[Vec<u8>], envp: &[Vec<u8>], elf: &Loaded, interp: u64) ->
     let strings: usize = argv.iter().chain(envp).map(|s| s.len() + 1).sum();
     let mut str_at = random - strings as u64;
     // The ids as exec's set-user-ID step left them.
-    let id = |id, which| cred::getid(id, which).unwrap();
-    let (uid, euid) = (id(cred::USER, cred::REAL), id(cred::USER, cred::EFFECTIVE));
-    let (gid, egid) = (id(cred::GROUP, cred::REAL), id(cred::GROUP, cred::EFFECTIVE));
+    let ids = proc::process().ids;
     let auxv = [
         (AT_PHDR, elf.phdr),
         (AT_PHENT, size_of::<elf64_phdr>() as u64),
@@ -147,13 +145,13 @@ fn build_stack(argv: &[Vec<u8>], envp: &[Vec<u8>], elf: &Loaded, interp: u64) ->
         (AT_PAGESZ, frame::PAGE),
         (AT_BASE, interp),
         (AT_ENTRY, elf.entry),
-        (AT_UID, uid),
-        (AT_EUID, euid),
-        (AT_GID, gid),
-        (AT_EGID, egid),
+        (AT_UID, ids.ruid as u64),
+        (AT_EUID, ids.euid as u64),
+        (AT_GID, ids.rgid as u64),
+        (AT_EGID, ids.egid as u64),
         // glibc's secure mode, for a set-user-ID program (sudo): ld.so
         // ignores LD_PRELOAD and the like.
-        (AT_SECURE, (uid != euid || gid != egid) as u64),
+        (AT_SECURE, (ids.ruid != ids.euid || ids.rgid != ids.egid) as u64),
         (AT_CLKTCK, 100),
         (AT_RANDOM, random),
         (AT_NULL, 0),
