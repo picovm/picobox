@@ -26,20 +26,24 @@
 //! write the file there.
 //!
 //! Entry fields (little-endian): mode (type and permissions), uid, gid,
-//! parent index, name offset and length, link count, mtime, size, `off`,
-//! inode, and flags. For a file or symlink, `size` bytes of data (the
-//! contents or the target) start at offset `off`; for a directory, its
-//! `size` children are entries `off..`, sorted by name. Hard links are
-//! entries with the same inode: the index of the first of them.
+//! the name's hash, name offset and length, link count, mtime, size,
+//! `off`, inode, and flags. For a file or symlink, `size` bytes of data
+//! (the contents or the target) start at offset `off`; for a directory,
+//! its `size` children are entries `off..`. Hard links are entries with
+//! the same inode: the index of the first of them.
 //!
-//! In a layer, `off` is in the layer, and a hard link's first entry too. A
-//! whiteout (an entry of no type, mode 0) hides its name in lower layers;
-//! a directory's flags say whether it hides what lower layers have under
-//! it (`OPAQUE`), and whether the layer only implies it, holding entries
-//! under it, so its metadata is a lower layer's (`IMPLIED`).
+//! In a layer, a directory's children are sorted by name (`merge` reads
+//! them in step), the hash is 0, `off` is in the layer, and a hard link's
+//! first entry too. A whiteout (an entry of no type, mode 0) hides its
+//! name in lower layers; a directory's flags say whether it hides what
+//! lower layers have under it (`OPAQUE`), and whether the layer only
+//! implies it, holding entries under it, so its metadata is a lower
+//! layer's (`IMPLIED`).
 //!
 //! An index is the image as the guest sees it, its layers merged as the
-//! OCI image spec merges them (`merge`): no whiteouts and no flags. Its
+//! OCI image spec merges them (`merge`): no whiteouts and no flags, and a
+//! directory's children sorted by their names' hash (`hash`), then name,
+//! as ext4 orders a directory, so a search compares hashes first. Its
 //! files' data is the layers': a file's or symlink's `off` is on the disk,
 //! where the layers lie one after another, each from a page boundary, and
 //! the index after them. A directory's link count is 2 and one for each
@@ -82,7 +86,8 @@ pub struct Entry {
     pub mode: u32,
     pub uid: u32,
     pub gid: u32,
-    pub parent: u32,
+    /// In an index, `hash` of the name.
+    pub hash: u32,
     name_off: u64,
     name_len: u32,
     /// Names (entries) of this inode; a directory's, as the format says.
@@ -112,7 +117,7 @@ impl Entry {
         out.extend(self.mode.to_le_bytes());
         out.extend(self.uid.to_le_bytes());
         out.extend(self.gid.to_le_bytes());
-        out.extend(self.parent.to_le_bytes());
+        out.extend(self.hash.to_le_bytes());
         out.extend(self.name_off.to_le_bytes());
         out.extend(self.name_len.to_le_bytes());
         out.extend(self.nlink.to_le_bytes());
@@ -166,7 +171,7 @@ impl<'a> Image<'a> {
             mode: self.u32_at(o),
             uid: self.u32_at(o + 4),
             gid: self.u32_at(o + 8),
-            parent: self.u32_at(o + 12),
+            hash: self.u32_at(o + 12),
             name_off: self.u64_at(o + 16),
             name_len: self.u32_at(o + 24),
             nlink: self.u32_at(o + 28),
@@ -196,14 +201,26 @@ impl<'a> Image<'a> {
         (dir.off as u32..(dir.off + dir.size) as u32).map(move |i| img.entry(i))
     }
 
-    /// `dir`'s child `name`, by binary search: children are sorted by name.
+    /// A layer's `dir`'s child `name`, by binary search.
     pub fn child(&self, dir: &Entry, name: &[u8]) -> Option<Entry> {
+        self.search(dir, |e| self.name(e).cmp(name))
+    }
+
+    /// An index's `dir`'s child `name`, whose `hash` is `hash`, by binary
+    /// search.
+    pub fn find(&self, dir: &Entry, hash: u32, name: &[u8]) -> Option<Entry> {
+        self.search(dir, |e| e.hash.cmp(&hash).then_with(|| self.name(e).cmp(name)))
+    }
+
+    /// The child of `dir` for which `order` (of a child to the one sought)
+    /// is equal.
+    fn search(&self, dir: &Entry, order: impl Fn(&Entry) -> Ordering) -> Option<Entry> {
         let mut low = dir.off as u32;
         let mut high = (dir.off + dir.size) as u32;
         while low < high {
             let mid = low + (high - low) / 2;
             let e = self.entry(mid);
-            match self.name(&e).cmp(name) {
+            match order(&e) {
                 Ordering::Less => low = mid + 1,
                 Ordering::Greater => high = mid,
                 Ordering::Equal => return Some(e),
@@ -211,4 +228,13 @@ impl<'a> Image<'a> {
         }
         None
     }
+}
+
+/// A name's hash, the order of an index's directory: FxHash's, unseeded,
+/// so the same in every build and run.
+pub fn hash(name: &[u8]) -> u32 {
+    use core::hash::Hasher;
+    let mut hasher = rustc_hash::FxHasher::default();
+    hasher.write(name);
+    (hasher.finish() >> 32) as u32
 }

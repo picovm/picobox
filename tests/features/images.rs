@@ -3,7 +3,7 @@
 //! streams apart.
 
 use host::{Exit, Mmap};
-use kernook_image::{Image, merge, root};
+use kernook_image::{Image, hash, merge, root};
 use kernook_tests::{Captured, boot, image, reference, vm, vm_log, with_index};
 
 fn busybox() -> &'static [Mmap] {
@@ -130,7 +130,7 @@ fn busybox_files() {
 fn inode_numbers_are_index_entries() {
     let (index, _) = busybox().split_last().unwrap();
     let index = Image::new(index);
-    let at = |dir, name: &str| index.child(&dir, name.as_bytes()).unwrap();
+    let at = |dir, name: &str| index.find(&dir, hash(name.as_bytes()), name.as_bytes()).unwrap();
     let (bin, etc) = (at(index.root(), "bin"), at(index.root(), "etc"));
     let inos = [at(etc, "hosts"), at(bin, "sh"), bin].map(|e| e.ino + 1);
     let out = vm(busybox(), &["stat", "-c", "%i", "/etc/hosts", "/bin/sh", "/bin"]);
@@ -153,26 +153,32 @@ fn two_runs_are_the_same() {
     assert_eq!(run(), first);
 }
 
-/// A directory lists by name (a hash map underneath): one read from the
-/// layers as the listing reads it, one after a lookup in it, one changed
-/// since it was read, and one made here (not docker's: its order is the
-/// file system's).
+/// A directory lists in order of its names' hash, then name, as ext4's
+/// (not docker's: its order is the file system's): one read from the
+/// index as the listing reads it, one after a lookup in it, one changed
+/// since it was read, and one made here.
 #[test]
-fn directories_list_by_name() {
+fn directories_list_by_hash() {
     let python = image(&reference("python"));
     let script = "import os\n\
-        s = lambda d: os.listdir(d) == sorted(os.listdir(d))\n\
-        print(s('/etc'))\n\
+        print(*os.listdir('/etc'))\n\
         os.stat('/usr/local/bin/python3')\n\
-        print(s('/usr/local/bin'))\n\
+        print(*os.listdir('/usr/local/bin'))\n\
         open('/etc/0new', 'w').close()\n\
-        print(s('/etc'))\n\
+        print(*os.listdir('/etc'))\n\
         os.mkdir('/tmp/d')\n\
         for n in ['b', 'a', '10', '2']: open('/tmp/d/' + n, 'w').close()\n\
-        print(os.listdir('/tmp/d'))\n";
+        print(*os.listdir('/tmp/d'))\n";
     let env = [&format!("PATH={}", host::store::DEFAULT_PATH)[..]];
     let out = vm_log(python, &["python3", "-"], &env, "/", Some(script.as_bytes())).0;
-    assert_eq!(out.output, "True\nTrue\nTrue\n['10', '2', 'a', 'b']\n");
+    let lists: Vec<Vec<&str>> = out.output.lines().map(|l| l.split(' ').collect()).collect();
+    assert_eq!(lists.len(), 4, "{}", out.output);
+    for list in &lists {
+        let mut ordered = list.clone();
+        ordered.sort_by_key(|n| (hash(n.as_bytes()), *n));
+        assert_eq!(*list, ordered);
+    }
+    assert!(lists[2].contains(&"0new") && lists[3].len() == 4, "{}", out.output);
 }
 
 /// fd 1 and fd 2 reach the host apart, as `docker run` keeps them.

@@ -14,7 +14,7 @@ One in-memory tree that starts as the image and fills in lazily: a
 directory's entries are read from the image's index (its layers merged:
 `images.md`) the first time it is listed or changed; a lookup before
 then finds its one name there by binary search (`fs::child`; a
-directory's children are sorted) and makes that node alone, so running
+directory's children are in order, below) and makes that node alone, so running
 `/bin/sh` doesn't make busybox's 400 others (startup 0.9M to 0.1M guest
 instructions), and a read later keeps the nodes made; `stat` of a
 directory not read yet takes its link count from the index; and
@@ -25,15 +25,19 @@ whiteouts; a hard link is a second name for the same node, which counts
 its names, and the tree, being guest memory, will branch with the VM. Inode
 numbers are the index's entry indices plus one (a hard link's are its
 first entry's), then a counter from there, so an image's are the same
-whatever a run did first, and small (git keeps 32 bits of them); a directory's
-entries are a hash map (`hashbrown`, with `rustc-hash`'s fixed hasher,
-so runs repeat; `fs::Entries`) for lookups, and `getdents64` lists them
-by name from the copy of the names it takes as a listing starts (at 0,
-or a position sought to: `DirCursor`; a directory read from the index by that listing gives them in order,
-otherwise they are sorted), skipping names removed since, so entries
-removed meanwhile (`rm -r` deleting as it reads) don't make it skip
-others, and names added meanwhile wait for the next listing; `.` carries its directory's inode (glibc's readdir skips
-inode 0 as deleted). `/dev/null`, `/dev/zero`, `/dev/random`, and
+whatever a run did first, and small (git keeps 32 bits of them). A
+directory lists in order of its names' hash, then name, as ext4 orders a
+directory (`kernook_image::hash`, FxHash's, unseeded, so runs repeat),
+the index's order, in which a lookup there compares hashes before
+names. In the tree a directory's entries are a hash map (`hashbrown`,
+with `rustc-hash`'s fixed hasher; `fs::Entries`) for lookups, and
+`getdents64` lists them from the copy of the names it takes as a
+listing starts (at 0, or a position sought to: `DirCursor`; a directory
+read from the index by that listing gives them in order, otherwise they
+are sorted so), skipping names removed since, so entries removed
+meanwhile (`rm -r` deleting as it reads) don't make it skip others, and
+names added meanwhile wait for the next listing; `.` carries its
+directory's inode (glibc's readdir skips inode 0 as deleted). `/dev/null`, `/dev/zero`, `/dev/random`, and
 `/dev/urandom` (`getrandom`'s bytes, the same every run) are added at boot,
 and `/dev/shm`, where glibc keeps POSIX semaphores (Python's
 `multiprocessing`; joblib falls back to serial without it). The

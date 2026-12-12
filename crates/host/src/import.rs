@@ -111,7 +111,7 @@ fn apply_layer<W: Write + Seek>(
 /// (`kernook_image::merge`), as their index has them.
 #[cfg(test)]
 mod tests {
-    use kernook_image::{Entry, Image, Merged, S_IFLNK, S_IFMT, merge, root};
+    use kernook_image::{Entry, Image, Merged, S_IFLNK, S_IFMT, hash, merge, root};
     use std::fs;
     use std::io::Write;
     use std::path::{Path, PathBuf};
@@ -226,9 +226,11 @@ mod tests {
         /// first entry, the same file).
         fn check(&self, dir: &Merged, at: &Entry) {
             let index = Image::new(&self.1);
-            let entries = self.entries(dir);
+            let mut entries = self.entries(dir);
+            entries.sort_by_key(|(n, _)| (hash(n.as_bytes()), n.clone()));
             let names: Vec<&[u8]> = index.children(at).map(|e| index.name(&e)).collect();
             assert_eq!(names, entries.iter().map(|(n, _)| n.as_bytes()).collect::<Vec<_>>());
+            assert!(index.children(at).all(|e| e.hash == hash(index.name(&e))));
             let dirs = entries.iter().filter(|(_, m)| m.entry.is_dir()).count();
             assert_eq!(at.nlink as usize, 2 + dirs);
             for ((name, m), e) in entries.iter().zip(index.children(at)) {
@@ -315,9 +317,11 @@ mod tests {
         let (bb, sh) = (img.lookup(&["bin", "busybox"]).entry, img.lookup(&["bin", "sh"]).entry);
         assert_eq!((bb.ino, bb.nlink), (sh.ino, 2));
         let index = Image::new(&img.1);
-        let bin = index.child(&index.root(), b"bin").unwrap();
-        let [bb, sh] = [&b"busybox"[..], b"sh"].map(|name| index.child(&bin, name).unwrap());
-        assert_eq!((bb.ino, sh.ino), (bb.index, bb.index), "in the index too");
+        let bin = index.find(&index.root(), hash(b"bin"), b"bin").unwrap();
+        let [bb, sh] = [&b"busybox"[..], b"sh"].map(|name| index.find(&bin, hash(name), name));
+        let [bb, sh] = [bb.unwrap(), sh.unwrap()];
+        assert_eq!(bb.ino, sh.ino, "in the index too");
+        assert_eq!(bb.ino, bb.index.min(sh.index), "its first entry");
         // Every file has pages of its own: it starts on a page boundary,
         // and zeros follow it to the next one (the guest writes it there).
         for path in [&["bin", "big"][..], &["bin", "sh"], &["etc", "passwd"]] {

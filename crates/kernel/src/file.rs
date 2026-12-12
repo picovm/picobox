@@ -137,7 +137,8 @@ impl OpenFile {
 }
 
 /// A listing of a directory by getdents64: its names as the listing
-/// started (at `pos` 0, or a position sought to), sorted, and the next
+/// started (at `pos` 0, or a position sought to), in order (by hash, then
+/// name: `kernook_image::hash`), and the next
 /// one at `pos`, so entries removed meanwhile don't make it skip others.
 struct DirCursor {
     pos: u64,
@@ -254,7 +255,7 @@ pub fn ftruncate(fd: u64, len: u64) -> Result<u64> {
     Ok(0)
 }
 
-/// Positions 0 and 1 are "." and "..", then the entries in name order.
+/// Positions 0 and 1 are "." and "..", then the entries in order.
 const DOTS: u64 = 2;
 /// Where a getdents64 record's name starts, after its fixed fields.
 const NAME: usize = offset_of!(linux_dirent64, d_name);
@@ -279,10 +280,11 @@ pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
     };
     let f = &mut *file.borrow_mut();
     if !f.cursor.as_ref().is_some_and(|c| c.pos == f.pos) {
-        // Merged just now, the directory gave every name, in order.
+        // Read from the index just now, the directory gave every name, in
+        // order; else they are sorted so: by hash, then name.
         if sorted.len() != entries.len() {
             sorted = entries.keys().cloned().collect();
-            sorted.sort_unstable();
+            sorted.sort_by_cached_key(|name| (kernook_image::hash(name), name.clone()));
         }
         let next = f.pos.saturating_sub(DOTS) as usize;
         f.cursor = Some(DirCursor { pos: f.pos, names: sorted, next });

@@ -11,3 +11,6 @@ std = []
 [lib]
 test = false
 doctest = false
+
+[dependencies]
+rustc-hash = { version = "2.1.3", default-features = false }

@@ -93,9 +93,11 @@ keeps a lower layer's metadata, so a layer adding to /tmp leaves it
 1777. A hard link to a lower layer's file fails the conversion (docker
 writes none: its layers' links are within the layer). The index is the
 merged tree, breadth first, in the layers' entry format with no
-whiteouts or flags: a directory's children contiguous and sorted by name,
-so the kernel finds one name by binary search and lists a directory in
-the same order everywhere (`files.md`); a directory's link count
+whiteouts or flags: a directory's children contiguous and in order of
+their name's hash, then name (each entry holds its name's hash), so the
+kernel finds one name by binary search, comparing hashes first, and
+lists a directory in the same order everywhere (`files.md`); a
+directory's link count
 counted (2 and one per subdirectory), so `stat` of one needs no listing;
 a file's or symlink's data where it is on the disk, in its layer (the
 layers are one after another, each from a page boundary, and the index

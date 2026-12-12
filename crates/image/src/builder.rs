@@ -194,16 +194,12 @@ impl<W: Write + Seek> Builder<W> {
             children.entry(parent(path)).or_default().push(path);
         }
         let mut order: Vec<&str> = vec![""];
-        let mut parents: Vec<u32> = vec![0];
         let mut first_child = Vec::new();
         let mut i = 0;
         while i < order.len() {
             let kids = children.get(order[i]).map_or(&[][..], |v| v);
             first_child.push(order.len() as u64);
-            for kid in kids {
-                order.push(kid);
-                parents.push(i as u32);
-            }
+            order.extend(kids);
             i += 1;
         }
 
@@ -241,7 +237,7 @@ impl<W: Write + Seek> Builder<W> {
                 mode: ty | node.mode & 0o7777,
                 uid: node.uid,
                 gid: node.gid,
-                parent: parents[i],
+                hash: 0,
                 name_off,
                 name_len: name.len() as u32,
                 nlink,

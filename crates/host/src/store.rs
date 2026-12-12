@@ -541,7 +541,7 @@ pub fn image(data: &Path, reference: &str) -> Result<(String, Vec<PathBuf>), Box
 
 /// What conversion writes: bump it when that changes (the format, or what
 /// `import` adds), since layers are kept under it.
-const LAYER: u32 = 5;
+const LAYER: u32 = 6;
 
 /// Our layer of the layer blob `hex` (or `etc`).
 fn converted(data: &Path, hex: &str) -> PathBuf {

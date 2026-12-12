@@ -2,7 +2,7 @@
 //! index (`index`): once, on the host, when the image is imported.
 
 use crate::builder::push;
-use crate::{ENTRY, Entry, IMPLIED, Image, OPAQUE};
+use crate::{ENTRY, Entry, IMPLIED, Image, OPAQUE, hash};
 use std::collections::HashMap;
 use std::io::{self, Write};
 use std::vec;
@@ -129,7 +129,8 @@ pub fn merge<'a>(layers: &[Image<'a>], sources: &[At], mut each: impl FnMut(&'a 
 
 /// Write the index of `layers` (each a layer's whole file, oldest first,
 /// as they lie on the disk) to `out`: the tree `merge` gives, breadth
-/// first, so that each directory's children are contiguous, in its order.
+/// first, so that each directory's children are contiguous, in order of
+/// hash and name.
 pub fn index(layers: &[Image], mut out: impl Write) -> io::Result<()> {
     // Where each layer starts on the disk.
     let mut bases = Vec::new();
@@ -138,15 +139,16 @@ pub fn index(layers: &[Image], mut out: impl Write) -> io::Result<()> {
         bases.push(at);
         at += layer.span() as u64;
     }
-    // Each name, what shows of it, and its parent's index; each
-    // directory's first child and how many it has.
-    let mut tree: Vec<(&[u8], Merged, u32)> = vec![(b"", root(layers), 0)];
+    // Each name's hash, the name, and what shows of it; each directory's
+    // children.
+    let mut tree: Vec<(u32, &[u8], Merged)> = vec![(hash(b""), b"", root(layers))];
     let mut children = Vec::new();
     let mut i = 0;
     while i < tree.len() {
         let first = tree.len();
-        let sources = core::mem::take(&mut tree[i].1.sources);
-        merge(layers, &sources, |name, m| tree.push((name, m, i as u32)));
+        let sources = core::mem::take(&mut tree[i].2.sources);
+        merge(layers, &sources, |name, m| tree.push((hash(name), name, m)));
+        tree[first..].sort_unstable_by_key(|&(hash, name, _)| (hash, name));
         children.push(first..tree.len());
         i += 1;
     }
@@ -156,11 +158,11 @@ pub fn index(layers: &[Image], mut out: impl Write) -> io::Result<()> {
     // Hard links' inodes: their first entry, by layer and the layer's inode.
     let mut inodes = HashMap::new();
     let mut entries = Vec::with_capacity(tree.len() * ENTRY);
-    for (i, (name, m, parent)) in tree.iter().enumerate() {
+    for (i, &(hash, name, ref m)) in tree.iter().enumerate() {
         let e = m.entry;
         let (nlink, size, off, ino) = if e.is_dir() {
             let kids = &tree[children[i].clone()];
-            let dirs = kids.iter().filter(|(_, m, _)| m.entry.is_dir()).count() as u32;
+            let dirs = kids.iter().filter(|(_, _, m)| m.entry.is_dir()).count() as u32;
             (2 + dirs, kids.len() as u64, children[i].start as u64, i as u32)
         } else {
             let ino = *inodes.entry((m.layer, e.ino)).or_insert(i as u32);
@@ -168,7 +170,7 @@ pub fn index(layers: &[Image], mut out: impl Write) -> io::Result<()> {
         };
         let entry = Entry {
             index: i as u32,
-            parent: *parent,
+            hash,
             name_off: push(&mut stored, &mut names, &mut end, name)?,
             name_len: name.len() as u32,
             nlink,

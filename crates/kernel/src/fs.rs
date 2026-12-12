@@ -68,7 +68,8 @@ pub enum Kind {
 }
 
 /// A directory's entries, by hash: lookups are most of a directory's use
-/// (the measurements). `getdents` lists a copy of the names, sorted. The
+/// (the measurements). `getdents` lists a copy of the names, in order (by
+/// hash, then name, as the index). The
 /// hasher is fixed, so runs repeat.
 pub type Entries = hashbrown::HashMap<Rc<[u8]>, NodeRef, BuildHasherDefault<rustc_hash::FxHasher>>;
 
@@ -384,7 +385,9 @@ pub fn child(dir: &NodeRef, name: &[u8]) -> Result<NodeRef> {
         return Ok(child.clone());
     }
     let index = *INDEX.get();
-    let e = unread.and_then(|at| index.child(&index.entry(at), name)).ok_or(ENOENT)?;
+    let e = unread
+        .and_then(|at| index.find(&index.entry(at), kernook_image::hash(name), name))
+        .ok_or(ENOENT)?;
     let child = from_image(e, Rc::downgrade(dir));
     entries.insert(name.into(), child.clone());
     Ok(child)
