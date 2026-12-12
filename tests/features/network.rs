@@ -1,5 +1,6 @@
-//! The network through real servers: the internet's (example.com, DNS,
-//! PyPI) and one on the host, its answers journaled and replayed.
+//! The network through real servers on the host, their answers journaled
+//! and replayed; the internet's (DNS upstream, PyPI) in `the_internet`,
+//! which ./test.sh leaves out (its header says when to run it).
 
 use host::Exit;
 use host::journal::Header;
@@ -20,10 +21,16 @@ use std::time::Duration;
 /// run and its replay, which `vm` compares.
 #[test]
 fn replay_repeats_the_network() {
-    let lookup = "import socket, time
-socket.getaddrinfo('example.com', 80)
-print(time.time_ns())";
-    vm(image(&reference("python")), &["python3", "-c", lookup]);
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let receive = format!(
+        "import socket, time
+socket.create_connection(('127.0.0.1', {})).recv(1)
+print(time.time_ns())",
+        server.local_addr().unwrap().port()
+    );
+    let serving = thread::spawn(move || server.accept().unwrap().0.write_all(b"x").unwrap());
+    vm(image(&reference("python")), &["python3", "-c", &receive]);
+    serving.join().unwrap();
 }
 
 /// A program that read a connection dry, and no longer waits on it,
@@ -150,11 +157,10 @@ print(a.recvmsg_into([bytearray(100), bytearray(200000)])[0] > 65536)",
 
 /// The network: fetching from a server on the host with busybox's wget
 /// and Python's urllib (the server answers late, so the guest waits for
-/// its socket; the guest reaches wherever the host does); DNS
-/// lookups with musl and glibc (over the internet, through the resolvers
-/// the kernel names), and `pip install`
-/// from PyPI over HTTPS. Each run is
-/// recorded, and replays the same offline, once the server is gone.
+/// its socket; the guest reaches wherever the host does), DNS lookups
+/// with musl and glibc through the host's systemd-resolved, and the calls' edge
+/// cases. Each run is recorded, and replays the same offline, once the
+/// servers are gone.
 #[test]
 fn network() {
     let server = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -206,13 +212,6 @@ except OSError as e: print(e)",
         full.local_addr().unwrap().port()
     );
     let urllib_timeout = urllib.replace(&format!("('{url}')"), &format!("('{url}', timeout=5)"));
-    // Both families: glibc sorts them, through a connected socket's name.
-    let getaddrinfo = "import socket; print(sorted({a[4][0] for a in \
-                       socket.getaddrinfo('one.one.one.one', 80)}))";
-    let nslookup = "nslookup -type=a one.one.one.one | grep '^Address: 1\\.' | sort";
-    let pip = "pip install -q --no-cache-dir --disable-pip-version-check \
-               --root-user-action=ignore six==1.17.0 && \
-               python3 -c 'import six; print(six.__version__)'";
     // A writev more than a socket takes at once: its short write must
     // stop it (the program writes the rest), not skip to the next buffer.
     let sink = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -512,6 +511,12 @@ print(time.time() - before < 5)",
         silent.local_addr().unwrap().port()
     );
     let deafening = thread::spawn(move || deaf.accept().unwrap().0);
+    // DNS asks the host's systemd-resolved stub (the run's resolv.conf
+    // naming it in place of our layer's), which answers a name under
+    // .localhost itself (RFC 6761): the host must run it.
+    let stub = "echo nameserver 127.0.0.53 > /etc/resolv.conf && ";
+    let getaddrinfo = format!("{stub}python3 -c \"{GETADDRINFO}\" nook.localhost");
+    let nslookup = format!("{stub}nslookup nook.localhost | {ANSWERS}");
     let runs = [
         ("python", vec!["python3", "-c", &close], "True\n"),
         ("python", vec!["python3", "-c", &window], "full\nTrue\n"),
@@ -544,13 +549,8 @@ print(time.time() - before < 5)",
             vec!["python3", "-c", &connect_timeout],
             "EINPROGRESS\nENOTCONN\nTrue\nEALREADY\ntimed out\n",
         ),
-        (
-            "python",
-            vec!["python3", "-c", getaddrinfo],
-            "['1.0.0.1', '1.1.1.1', '2606:4700:4700::1001', '2606:4700:4700::1111']\n",
-        ),
-        ("busybox", vec!["sh", "-c", nslookup], "Address: 1.0.0.1\nAddress: 1.1.1.1\n"),
-        ("python", vec!["sh", "-c", pip], "1.17.0\n"),
+        ("python", vec!["sh", "-c", &getaddrinfo], "['127.0.0.1', '::1']\n"),
+        ("busybox", vec!["sh", "-c", &nslookup], "Address: 127.0.0.1\nAddress: ::1\n"),
     ];
     let serving = thread::spawn(move || {
         for _ in 0..4 {
@@ -565,8 +565,57 @@ print(time.time() - before < 5)",
             conn.write_all(b"HTTP/1.0 200 OK\r\nContent-Length: 6\r\n\r\nhello\n").unwrap();
         }
     });
-    // In parallel: each run waits on the network.
-    let journals: Vec<(String, Vec<u8>, Outcome)> = thread::scope(|s| {
+    let journals = record_all(runs);
+    serving.join().unwrap(); // the servers are gone
+    sinking.join().unwrap();
+    blasting.join().unwrap();
+    echoing.join().unwrap();
+    lagging.join().unwrap();
+    draining.join().unwrap();
+    drop(hanging_up.join().unwrap());
+    greeting.join().unwrap();
+    slowing.join().unwrap();
+    lating.join().unwrap();
+    drop(deafening.join().unwrap());
+    resetting.join().unwrap();
+    aborting.join().unwrap();
+    replay_all(&journals);
+}
+
+/// A lookup with glibc of the name in argv[1], both families: glibc sorts
+/// them, through a connected socket's name.
+const GETADDRINFO: &str = "import socket, sys
+print(sorted({a[4][0] for a in socket.getaddrinfo(sys.argv[1], 80)}))";
+
+/// nslookup's answers, sorted (the server's own line has a tab).
+const ANSWERS: &str = "grep '^Address: ' | sort";
+
+/// The internet's servers: DNS upstream, through the resolvers our layer
+/// names (Google's), with glibc and musl, and `pip install` from PyPI over
+/// HTTPS; recorded, and replayed offline.
+#[test]
+#[ignore = "the internet"]
+fn the_internet() {
+    let nslookup = format!("nslookup one.one.one.one | {ANSWERS}");
+    let pip = "pip install -q --no-cache-dir --disable-pip-version-check \
+               --root-user-action=ignore six==1.17.0 && \
+               python3 -c 'import six; print(six.__version__)'";
+    let cloudflare = "['1.0.0.1', '1.1.1.1', '2606:4700:4700::1001', '2606:4700:4700::1111']\n";
+    let answers = "Address: 1.0.0.1\nAddress: 1.1.1.1\n\
+                   Address: 2606:4700:4700::1001\nAddress: 2606:4700:4700::1111\n";
+    replay_all(&record_all([
+        ("python", vec!["python3", "-c", GETADDRINFO, "one.one.one.one"], cloudflare),
+        ("busybox", vec!["sh", "-c", &nslookup], answers),
+        ("python", vec!["sh", "-c", pip], "1.17.0\n"),
+    ]));
+}
+
+/// Each run (its image's name, command, and output) recorded, all at once:
+/// each waits on the network. Each one's reference, journal, and outcome.
+fn record_all<const N: usize>(
+    runs: [(&str, Vec<&str>, &str); N],
+) -> Vec<(String, Vec<u8>, Outcome)> {
+    thread::scope(|s| {
         let runs: Vec<_> = (runs.into_iter())
             .map(|(name, cmd, output)| {
                 s.spawn(move || {
@@ -589,22 +638,13 @@ print(time.time() - before < 5)",
             })
             .collect();
         runs.into_iter().map(|r| r.join().unwrap()).collect()
-    });
-    serving.join().unwrap(); // the servers are gone
-    sinking.join().unwrap();
-    blasting.join().unwrap();
-    echoing.join().unwrap();
-    lagging.join().unwrap();
-    draining.join().unwrap();
-    drop(hanging_up.join().unwrap());
-    greeting.join().unwrap();
-    slowing.join().unwrap();
-    lating.join().unwrap();
-    drop(deafening.join().unwrap());
-    resetting.join().unwrap();
-    aborting.join().unwrap();
+    })
+}
+
+/// Each journal replayed: the same outcome, offline.
+fn replay_all(journals: &[(String, Vec<u8>, Outcome)]) {
     thread::scope(|s| {
-        for (reference, journal, want) in &journals {
+        for (reference, journal, want) in journals {
             s.spawn(move || {
                 let (got, log) = replay(image(reference), journal);
                 assert_eq!(&got, want, "{log}");

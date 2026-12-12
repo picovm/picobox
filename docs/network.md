@@ -178,6 +178,12 @@ addresses (a cloud network's resolver), which a replay's or another
 host's network may not reach; public ones work from anywhere, and every
 run, wherever recorded, has the same file.
 
+The tests (network.rs) name the host's systemd-resolved stub, 127.0.0.53,
+there instead: it answers a name under `.localhost` itself (RFC 6761), so
+the default tier reaches nothing beyond the host. Lookups upstream, and
+pip's from PyPI, are the ignored `the_internet` (test.sh's header says
+when to run it).
+
 Open connections are host state, outside the VM: they won't survive a
 branch of the VM (in the copy, a call on each channel is `ECONNRESET`,
 and WAIT answers at once that it is ready for what it awaits, an `EDGE`
