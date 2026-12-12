@@ -228,8 +228,6 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_getresgid => cred::getresid([a0, a1, a2], true),
             __NR_setuid => cred::setid(a0, false),
             __NR_setgid => cred::setid(a0, true),
-            __NR_setreuid => cred::setreid(a0, a1, false),
-            __NR_setregid => cred::setreid(a0, a1, true),
             __NR_setresuid => cred::setresid([a0, a1, a2], false),
             __NR_setresgid => cred::setresid([a0, a1, a2], true),
             __NR_getgroups => cred::getgroups(a0, a1),
