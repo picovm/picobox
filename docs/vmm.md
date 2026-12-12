@@ -180,7 +180,9 @@ with KVMGT (Intel GPU virtualization), which keeps two bytes for each
 page of every slot: about 0.19 ms a GiB a start. Sized to RAM and the
 image (2 GiB and busybox's), a start here took 6.7 ms (median of 41,
 pinned, under the timing lock, load 17-20 of 32) where the 128 GiB disk's
-slot made it 36.1. On Linux 7.0 a slot takes about 45 µs whatever its size.
+slot made it 36.1. On Linux 7.0 a slot takes about 45 µs whatever its size, most of it
+an SRCU grace period KVM waits out, asleep, with the callback on CPU 0
+(the measurements, on a branch's slot).
 
 The VMM (`arch.rs`) writes boot page tables at `PAGE_TABLES` that map
 the kernel's 1 GiB at `KERNEL_VIRT` (the top 2 GiB of the address space)
