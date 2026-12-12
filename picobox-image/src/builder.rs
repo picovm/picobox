@@ -21,7 +21,7 @@ pub type Changeset = BTreeMap<String, Node>;
 /// bytes. Hard links share one: `id` tells them from other files (empty
 /// ones may have the same `off`).
 #[derive(Clone, Copy, Serialize, Deserialize)]
-pub struct Blob {
+pub struct Extent {
     pub(crate) off: u64,
     pub(crate) len: u64,
     pub(crate) id: u32,
@@ -29,7 +29,7 @@ pub struct Blob {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub enum Kind {
-    File(Blob),
+    File(Extent),
     /// Older layers' entries under it are hidden (`opaque`); the layer has
     /// it only as the parent of its entries, so its metadata is an older
     /// layer's (`implied`).
@@ -104,7 +104,7 @@ impl<W: Write> LayerBuilder<W> {
         let len = io::copy(&mut data, &mut self.out)?;
         self.end += len;
         self.files += 1;
-        Ok(Kind::File(Blob { off, len, id: self.files }))
+        Ok(Kind::File(Extent { off, len, id: self.files }))
     }
 
     pub fn get(&self, path: &str) -> Option<&Node> {
