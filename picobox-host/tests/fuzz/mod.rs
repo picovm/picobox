@@ -1,12 +1,12 @@
 //! Bytes as all a guest hands the VMM, with no KVM, for fuzzing (the
 //! fuzz target, picobox-vmm/fuzz) and replaying what it found (calls.rs's
 //! `found_by_fuzzing`): whatever the guest does, the VMM and a live host
-//! (`crate::respond`, the host's, which the fuzz target includes by path)
+//! (`picobox_vmm::respond`)
 //! respond or refuse it (`Exit::Refused`), never a panic or the host's
 //! error.
 
-use crate::respond::{Input, Live, Source};
 use picobox_abi::*;
+use picobox_vmm::respond::{Input, Live, Source};
 use picobox_vmm::{Memory, Mmap, Ran, hypercall};
 use std::io::{self, Write};
 use std::mem::offset_of;

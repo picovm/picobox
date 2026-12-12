@@ -11,7 +11,7 @@ one on the host too, at its environment's own loopback address,
 as `docker run -p 127.x.y.z:P:P` would make it for each port; with
 `--no-publish`, none.
 
-## How it works (`socket.rs`, `net.rs`; the host's `picobox-host/src/respond.rs`)
+## How it works (`socket.rs`, `net.rs`; the VMM's `picobox-vmm/src/respond.rs`)
 
 A socket is in one of six states (`socket.rs`'s `State`), and each socket
 call matches on it:

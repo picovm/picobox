@@ -134,7 +134,7 @@ fn an_ended_programs_memory_goes_back() {
 }
 
 /// A live host's wait, in real time, gives back once the guest has waited
-/// idle 10 s (picobox-host's `GIVE_BACK_AFTER_MS`), and goes on waiting:
+/// idle 10 s (picobox-vmm's `GIVE_BACK_AFTER_MS`), and goes on waiting:
 /// the next command, 14 s on, runs as it would have; one that comes 1 s
 /// on finds the ended program's 150 MiB still there.
 #[test]

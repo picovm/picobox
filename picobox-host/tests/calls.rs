@@ -12,7 +12,7 @@ use std::mem::offset_of;
 use std::net::{SocketAddr, TcpListener, UdpSocket};
 use std::os::fd::AsRawFd;
 
-use picobox_host::respond;
+use picobox_vmm::respond;
 mod fuzz;
 
 /// Stdin a chunk at a time (as much of it as a read has room for), its

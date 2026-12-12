@@ -1,4 +1,4 @@
-//! Responding to a guest's calls live, the VMM's other half: what comes in
+//! Responding to a guest's calls live: what comes in
 //! from outside, stdin (a `Source`'s) and the network (`Net`, the VM's
 //! host sockets), with the host's time. A journal records these responses
 //! by wrapping a `Live` host, and a replay gives them in its place.
@@ -12,8 +12,8 @@
 //! it is: where it goes is the host network's to say (design.md's
 //! "Limits").
 
+use crate::{Host, Then};
 use picobox_abi::*;
-use picobox_vmm::{Host, Then};
 use std::collections::BTreeMap;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
@@ -40,7 +40,7 @@ const GIVE_BACK_AFTER_MS: i32 = 10_000;
 /// it, so it carries no host time, and a journal holds it as its channel
 /// count alone, which a replay makes a response again
 /// (`journal::timeout_event`).
-pub(crate) fn timed_out(call: &Hypercall, result: i64, data: &[u8]) -> bool {
+pub fn timed_out(call: &Hypercall, result: i64, data: &[u8]) -> bool {
     let nothing_ready = data.iter().all(|&byte| byte == 0);
     matches!(call, Hypercall::Poll { .. }) && result == 0 && nothing_ready
 }
@@ -96,8 +96,6 @@ impl<S> Live<S> {
         Live { source, net: Net::default() }
     }
 }
-
-impl<S: Source> crate::preempt::Preempts for Live<S> {}
 
 impl<S: Source> Host for Live<S> {
     fn output(&mut self, channel: Channel, bytes: &[u8]) -> io::Result<()> {
@@ -221,7 +219,7 @@ impl Net {
     /// an ACCEPT takes a connection. SO_REUSEADDR, as servers set it, so a
     /// guest's server listening again binds past its old connections'
     /// TIME_WAIT.
-    pub(crate) fn listen(&mut self, channel: u32, port: u16) -> Result<(), i64> {
+    pub fn listen(&mut self, channel: u32, port: u16) -> Result<(), i64> {
         let ListenAt::At(address, _) = self.listen_at else { return Err(-libc::EACCES as i64) };
         let at = sockaddr(SocketAddr::new(address.into(), port));
         if self.listeners().len() == MAX_LISTENERS {
@@ -238,7 +236,7 @@ impl Net {
     }
 
     /// The host's listeners: each one's channel and port.
-    pub(crate) fn listeners(&self) -> Vec<(u32, u16)> {
+    pub fn listeners(&self) -> Vec<(u32, u16)> {
         let port = |(&channel, dialed): (&u32, &Dialed)| match dialed.kind {
             Socket::Listener { port } => Some((channel, port)),
             _ => None,
@@ -443,7 +441,7 @@ impl Net {
 /// A new epoll of `fds`, each awaited for `events`: a dialed socket's
 /// edges (`Net::watch`), or a live environment's idle wait (`env/server.rs`'s
 /// `waits`).
-pub(crate) fn epoll_of(fds: &[i32], events: u32) -> Result<OwnedFd, i64> {
+pub fn epoll_of(fds: &[i32], events: u32) -> Result<OwnedFd, i64> {
     // SAFETY: no memory involved.
     let epoll = os(unsafe { libc::epoll_create1(libc::EPOLL_CLOEXEC) })?;
     // SAFETY: a new fd, owned by nothing else.

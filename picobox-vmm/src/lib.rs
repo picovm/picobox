@@ -15,6 +15,8 @@
 // (docs/vmm.md, "unsafe").
 #![deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)]
 
+pub mod respond;
+
 use kvm_bindings::*;
 use kvm_ioctls::{Kvm, MsrFilterDefaultAction, MsrFilterRange, MsrFilterRangeFlags};
 use kvm_ioctls::{VcpuExit, VcpuFd, VmFd};

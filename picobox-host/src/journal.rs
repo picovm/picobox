@@ -23,8 +23,8 @@
 
 use crate::Run;
 use crate::preempt::{Next, Preempts, Stop};
-use crate::respond::{Source, timed_out};
 use picobox_abi::*;
+use picobox_vmm::respond::{Source, timed_out};
 use picobox_vmm::{Host, Then, check_response};
 use std::borrow::Cow;
 use std::error::Error;
@@ -662,7 +662,7 @@ impl<H: Source> Host for Replay<'_, H> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::respond::{Input, Live};
+    use picobox_vmm::respond::{Input, Live};
     use picobox_vmm::{Exit, Ran};
     use std::fs::File;
     use std::os::fd::{AsRawFd, RawFd};
