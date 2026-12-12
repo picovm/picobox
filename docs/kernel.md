@@ -8,19 +8,18 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 
 | File | Job | Document |
 |---|---|---|
-| `main.rs` | `kmain`, and the syscall dispatch: a table of contents, each group naming its file; what the files share (`Global`, `Result`, `BLOCK`, `log!`, `copy_front`) | here |
+| `main.rs` | `kmain`, and the syscall dispatch: a table of contents by subject, I/O first, each group naming its file; the system's answers (`uname`, `sysinfo`, the release strings); what the files share (`Global`, `Result`, `BLOCK`, `log!`, `copy_front`) | here |
 | `vmm.rs` | the VMM as the kernel reaches it: the calls, output, stdin, the end, the log | here, `vmm.md` |
-| `proc.rs` | threads and processes: clone, exec's part, exit, wait, ids of process and group; whom a process acts as, its user and group ids | `processes.md` |
-| `sched.rs` | where a thread is (`Run`), blocking and waking, the scheduler and switching, futexes, sleeps, interval timers | `processes.md` |
+| `proc.rs` | threads and processes: clone, exec's part, exit, wait, ids of process and group, limits, usage, `prctl`; whom a process acts as, its user and group ids | `processes.md` |
+| `sched.rs` | where a thread is (`Run`), blocking and waking, the scheduler and switching, futexes, sleeps, interval timers; the one CPU (`sched_getaffinity`, `sched_getparam`, `getcpu`) | `processes.md` |
 | `exec.rs` | starting a program: its ELF file and first stack; `execve` | here |
 | `signal.rs` | signals | `processes.md` |
-| `fixed.rs` | the fixed answers, known differences from Linux: `uname`, `sysinfo` (RAM, free and total), limits, usage, `prctl`, the scheduling priority, the one CPU, `statfs` | here |
 | `frame.rs` | physical frames and the kernel heap | `memory.md` |
 | `mm.rs` | a process's address space: VMAs, `mmap`, page faults, `brk`; the program's memory as syscalls read and write it, checked against the mappings | `memory.md`, here |
 | `fs.rs` | the file tree over the image, and path lookup | `files.md` |
 | `procfs.rs` | `/proc`'s files, made by the kernel (`/proc/self`'s, `cpuinfo`, `version`, each process's `/proc/<pid>`) | `files.md` |
 | `dev.rs` | devices: `/dev`'s files, and the program's stdin, stdout, and stderr | `files.md` |
-| `file.rs` | files' syscalls: open files (open, read, write, seek, `getdents64`, `splice`), and a file itself, its names (`mkdir`, `link`, `rename`, ...) and metadata (`stat`, `chmod`, ...) | `files.md` |
+| `file.rs` | files' syscalls: open files (open, read, write, seek, `getdents64`, `splice`), and a file itself, its names (`mkdir`, `link`, `rename`, ...) and metadata (`stat`, `chmod`, `statfs`, ...) | `files.md` |
 | `fd.rs` | a process's fd table and working directory, `ioctl`, `fcntl` | `files.md` |
 | `pipe.rs` | pipes, and the streams of sockets connected in the guest | `files.md` |
 | `poll.rs` | `poll`, `select`, `epoll`, `eventfd` | `files.md` |
@@ -86,7 +85,7 @@ being guest RAM; the one thing outside is the host's side of the
 channels, the VMM's sockets, which a branch's copy starts without
 (`vmm.md`).
 
-## Syscalls (`main.rs`, `fixed.rs`, `mm.rs`, `vmm.rs`)
+## Syscalls (`main.rs`, `mm.rs`, `vmm.rs`)
 
 `handle_syscall` dispatches on the number, in groups that each name the
 file handling them; x86-64's older calls (`open`, `creat`, `stat`,
@@ -96,7 +95,8 @@ with a positive size), but those no program in use calls (`eventfd`:
 glibc and musl call `eventfd2`), which are missing. A syscall returns a value or an errno, or `BLOCK`. Each is real,
 or else:
 
-- a fixed answer (`fixed.rs`, and the dispatch's one-liners: `getpriority`,
+- a fixed answer, each beside its subject's calls (a list of known differences from Linux lists
+  them; among them the dispatch's one-liners, `getpriority`,
   `sched_getscheduler`): `uname`, `prlimit64` (and `getrlimit`),
   `sysinfo` with the RAM and what is free, `getrusage` with nothing
   counted, `prctl`'s settings accepted (EINVAL for an option not there),

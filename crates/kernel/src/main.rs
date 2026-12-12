@@ -27,7 +27,6 @@ mod dev;
 mod exec;
 mod fd;
 mod file;
-mod fixed;
 mod frame;
 mod fs;
 mod mm;
@@ -225,13 +224,20 @@ fn syscall(frame: &mut TrapFrame) -> Result<u64> {
         // sendfile(out, in, offset, count)
         __NR_sendfile => file::splice(a1, a2, a0, 0, a3),
         __NR_splice | __NR_copy_file_range => file::splice(a0, a1, a2, a3, a4),
+        // Optional for a file system; callers fall back (Go's linker
+        // ftruncates instead).
+        __NR_fallocate => Err(unsupported!(EOPNOTSUPP, "fallocate")),
+        // flock is always granted (one environment, few contenders), there
+        // is nothing to persist, and advice is only advice.
+        __NR_flock | __NR_fsync | __NR_fdatasync | __NR_fadvise64 => Ok(0),
 
-        // Files themselves, their names and metadata: file.rs too
+        // Names and metadata: file.rs too
         __NR_fstat => file::fstat(a0, a1),
         __NR_newfstatat => file::newfstatat(a0, a1, a2, a3),
         __NR_stat => file::newfstatat(CWD, a0, a1, 0),
         __NR_lstat => file::newfstatat(CWD, a0, a1, AT_SYMLINK_NOFOLLOW as u64),
         __NR_statx => file::statx(a0, a1, a2, a4),
+        __NR_statfs | __NR_fstatfs => file::statfs(a1),
         __NR_faccessat | __NR_faccessat2 => file::faccessat(a0, a1, a2),
         __NR_access => file::faccessat(CWD, a0, a1),
         __NR_readlinkat => file::readlinkat(a0, a1, a2, a3),
@@ -259,8 +265,12 @@ fn syscall(frame: &mut TrapFrame) -> Result<u64> {
         __NR_chown => file::fchownat(CWD, a0, a1, a2, 0),
         __NR_lchown => file::fchownat(CWD, a0, a1, a2, AT_SYMLINK_NOFOLLOW as u64),
         __NR_utimensat => file::utimensat(a0, a1, a2, a3),
+        // No extended attributes, as on a file system without them.
+        __NR_getxattr | __NR_lgetxattr | __NR_fgetxattr | __NR_listxattr | __NR_llistxattr
+        | __NR_flistxattr | __NR_setxattr | __NR_lsetxattr | __NR_fsetxattr | __NR_removexattr
+        | __NR_lremovexattr | __NR_fremovexattr => Err(EOPNOTSUPP),
 
-        // File descriptors: fd.rs
+        // File descriptors, and the cwd, root, and umask: fd.rs
         __NR_close => fd::close(a0),
         __NR_close_range => fd::close_range(a0, a1, a2),
         __NR_dup => fd::dup(a0),
@@ -277,6 +287,25 @@ fn syscall(frame: &mut TrapFrame) -> Result<u64> {
         // Pipes: pipe.rs
         __NR_pipe2 => pipe::pipe2(a0, a1),
         __NR_pipe => pipe::pipe2(a0, 0),
+
+        // Sockets: socket.rs
+        __NR_socket => socket::socket(a0, a1, a2),
+        __NR_socketpair => socket::socketpair(a0, a1, a3),
+        __NR_bind => socket::bind(a0, a1, a2),
+        __NR_listen => socket::listen(a0),
+        __NR_accept4 => socket::accept4(a0, a1, a2, a3),
+        __NR_accept => socket::accept4(a0, a1, a2, 0),
+        __NR_connect => socket::connect(a0, a1, a2),
+        __NR_sendto => socket::sendto(a0, a1, a2, a3, a4, a5),
+        __NR_recvfrom => socket::recvfrom(a0, a1, a2, a3, a4, a5),
+        __NR_sendmsg => socket::sendmsg(a0, a1, a2),
+        __NR_sendmmsg => socket::sendmmsg(a0, a1, a2, a3),
+        __NR_recvmsg => socket::recvmsg(a0, a1, a2),
+        __NR_shutdown => socket::shutdown(a0, a1),
+        __NR_getsockname => socket::getsockname(a0, a1, a2),
+        __NR_getpeername => socket::getpeername(a0, a1, a2),
+        __NR_setsockopt => socket::setsockopt(a0, a1, a2, a3, a4),
+        __NR_getsockopt => socket::getsockopt(a0, a1, a2, a3, a4),
 
         // Waiting on files: poll.rs
         __NR_ppoll => signal::with_sigmask(a3, poll::poll(a0, a1, time::timeout(a2)?)),
@@ -305,19 +334,9 @@ fn syscall(frame: &mut TrapFrame) -> Result<u64> {
         __NR_mprotect => mm::mprotect(a0, a1, a2),
         __NR_madvise => mm::madvise(a0, a1, a2),
         __NR_mincore => mm::mincore(a0, a1, a2),
+        __NR_msync => Ok(0), // nothing to persist
 
-        // Time and randomness: time.rs; sleeping and timers, sched.rs
-        __NR_clock_gettime => time::clock_gettime(a0, a1),
-        __NR_gettimeofday => time::gettimeofday(a0),
-        __NR_time => time::time(a0),
-        __NR_clock_getres => time::clock_getres(a1),
-        __NR_clock_nanosleep => sched::clock_nanosleep(a0, a1, a2),
-        __NR_nanosleep => sched::clock_nanosleep(CLOCK_MONOTONIC as u64, 0, a0),
-        __NR_setitimer => sched::setitimer(a0, a1, a2),
-        __NR_alarm => sched::alarm(a0),
-        __NR_getrandom => time::getrandom(a0, a1),
-
-        // Processes and threads: proc.rs, sched.rs, exec.rs
+        // Processes and threads: proc.rs, exec.rs, arch.rs
         __NR_clone => proc::clone(frame, a0 & proc::CLONE_FLAGS, a1, a2, a3, a4),
         __NR_clone3 => proc::clone3(frame, a0, a1),
         __NR_fork => proc::clone(frame, SIGCHLD as u64, 0, 0, 0, 0),
@@ -327,8 +346,6 @@ fn syscall(frame: &mut TrapFrame) -> Result<u64> {
         __NR_exit_group => proc::end_process(proc::exited_with(a0)), // every thread
         __NR_wait4 => proc::wait4(a0, a1, a2),
         __NR_waitid => proc::waitid(a0, a1, a2, a3),
-        __NR_futex => sched::futex(a0, a1, a2, a3),
-        __NR_sched_yield => sched::sched_yield(),
         __NR_set_tid_address => proc::set_tid_address(a0),
         __NR_getpid => proc::getpid(),
         __NR_gettid => proc::gettid(),
@@ -340,6 +357,19 @@ fn syscall(frame: &mut TrapFrame) -> Result<u64> {
         __NR_setpgid => proc::setpgid(a0, a1),
         __NR_setsid => proc::setsid(),
         __NR_arch_prctl => arch::arch_prctl(&mut proc::cur().fpu, a0, a1),
+        // PTRACE_TRACEME succeeds, as there is no tracer: anti-debugging
+        // checks read its failure as a debugger. Tracing another process
+        // isn't supported.
+        __NR_ptrace if a0 == PTRACE_TRACEME as u64 => Ok(0),
+        __NR_ptrace => Err(EPERM),
+        __NR_rseq | __NR_set_robust_list => Err(ENOSYS), // glibc copes
+        // A process's limits and usage, and its settings (root has every
+        // capability already).
+        __NR_prlimit64 => proc::prlimit64(a1, a3),
+        __NR_getrlimit => proc::prlimit64(a0, a1),
+        __NR_getrusage => proc::getrusage(a1),
+        __NR_prctl => proc::prctl(a0, a1),
+        __NR_capset => Ok(0),
 
         // User and group ids: proc.rs
         __NR_getuid => Ok(proc::process().ids.ruid as u64),
@@ -362,6 +392,24 @@ fn syscall(frame: &mut TrapFrame) -> Result<u64> {
         }
         __NR_setgroups => Err(EPERM),
 
+        // Scheduling, sleeping, and timers: sched.rs
+        __NR_futex => sched::futex(a0, a1, a2, a3),
+        __NR_sched_yield => sched::sched_yield(),
+        __NR_clock_nanosleep => sched::clock_nanosleep(a0, a1, a2),
+        __NR_nanosleep => sched::clock_nanosleep(CLOCK_MONOTONIC as u64, 0, a0),
+        __NR_setitimer => sched::setitimer(a0, a1, a2),
+        __NR_alarm => sched::alarm(a0),
+        // The one CPU. Every process has nice 0, which getpriority gives as
+        // 20 - nice, and setting it changes nothing (CPU time isn't
+        // counted).
+        __NR_sched_getaffinity => sched::sched_getaffinity(a1, a2),
+        __NR_sched_getparam => sched::sched_getparam(a1),
+        __NR_sched_getscheduler => Ok(SCHED_NORMAL as u64),
+        __NR_sched_setscheduler => Ok(0),
+        __NR_getcpu => sched::getcpu(a0, a1),
+        __NR_getpriority => Ok(20),
+        __NR_setpriority => Ok(0),
+
         // Signals: signal.rs
         __NR_rt_sigaction => signal::rt_sigaction(a0, a1, a2),
         __NR_rt_sigprocmask => signal::rt_sigprocmask(a0, a1, a2),
@@ -374,66 +422,16 @@ fn syscall(frame: &mut TrapFrame) -> Result<u64> {
         __NR_tgkill => signal::tkill(a1, a2),
         __NR_tkill => signal::tkill(a0, a1),
 
-        // Sockets: socket.rs
-        __NR_socket => socket::socket(a0, a1, a2),
-        __NR_socketpair => socket::socketpair(a0, a1, a3),
-        __NR_bind => socket::bind(a0, a1, a2),
-        __NR_listen => socket::listen(a0),
-        __NR_accept4 => socket::accept4(a0, a1, a2, a3),
-        __NR_accept => socket::accept4(a0, a1, a2, 0),
-        __NR_connect => socket::connect(a0, a1, a2),
-        __NR_sendto => socket::sendto(a0, a1, a2, a3, a4, a5),
-        __NR_recvfrom => socket::recvfrom(a0, a1, a2, a3, a4, a5),
-        __NR_sendmsg => socket::sendmsg(a0, a1, a2),
-        __NR_sendmmsg => socket::sendmmsg(a0, a1, a2, a3),
-        __NR_recvmsg => socket::recvmsg(a0, a1, a2),
-        __NR_shutdown => socket::shutdown(a0, a1),
-        __NR_getsockname => socket::getsockname(a0, a1, a2),
-        __NR_getpeername => socket::getpeername(a0, a1, a2),
-        __NR_setsockopt => socket::setsockopt(a0, a1, a2, a3, a4),
-        __NR_getsockopt => socket::getsockopt(a0, a1, a2, a3, a4),
+        // Time and randomness: time.rs
+        __NR_clock_gettime => time::clock_gettime(a0, a1),
+        __NR_gettimeofday => time::gettimeofday(a0),
+        __NR_time => time::time(a0),
+        __NR_clock_getres => time::clock_getres(a1),
+        __NR_getrandom => time::getrandom(a0, a1),
 
-        // Fixed answers, by subject as in fixed.rs. The system:
-        __NR_uname => fixed::uname(a0),
-        __NR_sysinfo => fixed::sysinfo(a0),
-        // PTRACE_TRACEME succeeds, as there is no tracer: anti-debugging
-        // checks read its failure as a debugger. Tracing another process
-        // isn't supported.
-        __NR_ptrace if a0 == PTRACE_TRACEME as u64 => Ok(0),
-        __NR_ptrace => Err(EPERM),
-        __NR_rseq | __NR_set_robust_list => Err(ENOSYS), // glibc copes
-
-        // A process's limits and usage, and its settings (root has every
-        // capability already).
-        __NR_prlimit64 => fixed::prlimit64(a1, a3),
-        __NR_getrlimit => fixed::prlimit64(a0, a1),
-        __NR_getrusage => fixed::getrusage(a1),
-        __NR_prctl => fixed::prctl(a0, a1),
-        __NR_capset => Ok(0),
-
-        // The one CPU. Every process has nice 0, which getpriority gives as
-        // 20 - nice, and setting it changes nothing (CPU time isn't
-        // counted).
-        __NR_sched_getaffinity => fixed::sched_getaffinity(a1, a2),
-        __NR_sched_getparam => fixed::sched_getparam(a1),
-        __NR_sched_getscheduler => Ok(SCHED_NORMAL as u64),
-        __NR_sched_setscheduler => Ok(0),
-        __NR_getcpu => fixed::getcpu(a0, a1),
-        __NR_getpriority => Ok(20),
-        __NR_setpriority => Ok(0),
-
-        // The file system.
-        __NR_statfs | __NR_fstatfs => fixed::statfs(a1),
-        // Optional for a file system; callers fall back (Go's linker
-        // ftruncates instead).
-        __NR_fallocate => Err(unsupported!(EOPNOTSUPP, "fallocate")),
-        // No extended attributes, as on a file system without them.
-        __NR_getxattr | __NR_lgetxattr | __NR_fgetxattr | __NR_listxattr | __NR_llistxattr
-        | __NR_flistxattr | __NR_setxattr | __NR_lsetxattr | __NR_fsetxattr | __NR_removexattr
-        | __NR_lremovexattr | __NR_fremovexattr => Err(EOPNOTSUPP),
-        // flock is always granted (one environment, few contenders), there
-        // is nothing to persist, and advice is only advice.
-        __NR_flock | __NR_fsync | __NR_fdatasync | __NR_msync | __NR_fadvise64 => Ok(0),
+        // The system: below
+        __NR_uname => uname(a0),
+        __NR_sysinfo => sysinfo(a0),
 
         // Programs often try one and fall back.
         nr => Err(unsupported!(ENOSYS, "syscall {nr}")),
@@ -446,4 +444,35 @@ pub const BLOCK: u32 = u32::MAX;
 /// What a call that would block does: fail, or wait.
 pub fn would_block(nonblock: bool) -> u32 {
     if nonblock { EAGAIN } else { BLOCK }
+}
+
+// The system.
+
+/// The kernel's release and version as programs see them (uname,
+/// /proc/version): a Linux new enough for what they check.
+pub const RELEASE: &str = "6.8.0";
+pub const VERSION: &str = "#1 SMP";
+
+/// The system, as programs ask about it.
+fn uname(buf: u64) -> Result<u64> {
+    let fields = ["Linux", "kernook", RELEASE, VERSION, "x86_64", "(none)"];
+    let out = mm::bytes_mut(buf, 6 * 65)?; // struct new_utsname
+    out.fill(0);
+    for (field, f) in out.chunks_mut(65).zip(fields) {
+        field[..f.len()].copy_from_slice(f.as_bytes());
+    }
+    Ok(0)
+}
+
+/// Uptime, total and free RAM (bytes), and one process: what programs size
+/// caches and worker pools by.
+fn sysinfo(info: u64) -> Result<u64> {
+    let mut si: linux_raw_sys::system::sysinfo = unsafe { core::mem::zeroed() };
+    si.uptime = (time::read_clock() / time::SEC) as _;
+    si.totalram = frame::ram();
+    si.freeram = frame::free_bytes();
+    si.procs = 1;
+    si.mem_unit = 1;
+    mm::write_struct(info, &si)?;
+    Ok(0)
 }

@@ -1,7 +1,7 @@
 //! Files' syscalls. Open files: opening, reading and writing, seeking,
 //! a directory's entries. Then a file itself, by path or fd: its names
 //! (mkdir, mknod, symlink, link, unlink, rename, readlink), its metadata
-//! (stat, access, chmod, chown, utimensat). The fd table is in fd.rs.
+//! (stat, access, chmod, chown, utimensat, statfs). The fd table is in fd.rs.
 //!
 //! An open file's operations (`OpenFile`'s read_at, write, ready, waiting,
 //! room) each match once on its node's `Kind`, and what each kind does is
@@ -525,6 +525,21 @@ pub fn statx(dirfd: u64, path: u64, flags: u64, buf: u64) -> Result<u64> {
     x.stx_mtime = time(st.st_mtime, st.st_mtime_nsec);
     x.stx_dev_minor = st.st_dev as u32;
     mm::write_struct(buf, &x)?;
+    Ok(0)
+}
+
+/// File system statistics: a tmpfs-like answer, the same everywhere.
+pub fn statfs(buf: u64) -> Result<u64> {
+    let mut st: statfs = unsafe { core::mem::zeroed() };
+    st.f_type = TMPFS_MAGIC as _;
+    st.f_bsize = 4096;
+    st.f_frsize = 4096;
+    st.f_namelen = 255;
+    // 4 GiB in 4 KiB blocks, half of them free.
+    st.f_blocks = 1 << 20;
+    st.f_bfree = 1 << 19;
+    st.f_bavail = 1 << 19;
+    mm::write_struct(buf, &st)?;
     Ok(0)
 }
 

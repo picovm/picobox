@@ -7,9 +7,8 @@
 //! Only what programs read is here.
 
 use crate::file::FileRef;
-use crate::fixed::{RELEASE, VERSION};
 use crate::fs::{self, Data, Dir, Kind, NodeRef, mkdir_p, new_node};
-use crate::{Global, Result, fd, mm, proc};
+use crate::{Global, RELEASE, Result, VERSION, fd, mm, proc};
 use alloc::vec::Vec;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;

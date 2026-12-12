@@ -492,3 +492,33 @@ fn fire_timers() {
 fn next_timer() -> Option<u64> {
     TASKS.get().alarm
 }
+
+// The one CPU.
+
+/// Every thread runs under SCHED_NORMAL, at its only priority, 0, and
+/// setting them changes nothing (ZeroMQ's threads read them and set them
+/// back, through pthread_{get,set}schedparam).
+pub fn sched_getparam(param: u64) -> Result<u64> {
+    mm::write_struct(param, &0i32)?;
+    Ok(0)
+}
+
+/// One CPU: CPU 0, into a mask of whole longs.
+pub fn sched_getaffinity(len: u64, mask: u64) -> Result<u64> {
+    if len == 0 || !len.is_multiple_of(8) {
+        return Err(EINVAL);
+    }
+    let len = len.min(8);
+    let out = mm::bytes_mut(mask, len as usize)?;
+    out.fill(0);
+    out[0] = 1;
+    Ok(out.len() as u64)
+}
+
+/// One CPU, on node 0.
+pub fn getcpu(cpu: u64, node: u64) -> Result<u64> {
+    for p in [cpu, node].into_iter().filter(|&p| p != 0) {
+        mm::bytes_mut(p, 4)?.fill(0);
+    }
+    Ok(0)
+}

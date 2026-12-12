@@ -1,5 +1,5 @@
-//! Processes and threads (scheduling them is sched.rs's), and whom a
-//! process acts as.
+//! Processes and threads (scheduling them is sched.rs's), their limits,
+//! usage, and settings, and whom a process acts as.
 //!
 //! A `Process` is what its threads share: its pid (its first thread's
 //! tid), parent, group, handlers, alarm timer, address space, and files,
@@ -16,6 +16,7 @@ use alloc::vec::Vec;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::net::ucred;
+use linux_raw_sys::prctl::*;
 
 /// What a process's threads share (Linux's signal_struct and sighand, and
 /// the mm and files its threads point to).
@@ -509,6 +510,50 @@ pub fn getpgid(pid: u64) -> Result<u64> {
 pub fn setsid() -> Result<u64> {
     setpgid(0, 0)?;
     getpid()
+}
+
+// A process's limits and usage, and its settings.
+
+/// Limits are fixed: an 8 MiB stack (its VMA's size), 1024 files, the
+/// rest unlimited. They can't be changed.
+pub fn prlimit64(resource: u64, old: u64) -> Result<u64> {
+    let (cur, max) = match resource as u32 {
+        RLIMIT_STACK => (mm::STACK_SIZE, u64::MAX),
+        RLIMIT_NOFILE => (1024, 1024),
+        _ => (u64::MAX, u64::MAX),
+    };
+    mm::write_unless_null(old, &[cur, max])?;
+    Ok(0)
+}
+
+/// struct rusage: no usage counted (the benchmarks count instructions).
+pub fn getrusage(usage: u64) -> Result<u64> {
+    mm::bytes_mut(usage, size_of::<rusage>())?.fill(0);
+    Ok(0)
+}
+
+/// A thread's name's size, its NUL included (Linux's).
+const TASK_COMM_LEN: usize = 16;
+
+/// prctl: settings that change nothing here (a thread's name, a signal at
+/// the parent's exit, no new privileges, ...) succeed, as on Linux for
+/// root; what isn't here is EINVAL, as for an option Linux lacks.
+pub fn prctl(option: u64, arg: u64) -> Result<u64> {
+    match option as u32 {
+        PR_SET_PDEATHSIG | PR_SET_DUMPABLE | PR_SET_NAME | PR_SET_NO_NEW_PRIVS => Ok(0),
+        PR_GET_DUMPABLE => Ok(1),
+        PR_GET_NAME => {
+            // A thread's name isn't kept: the program file's.
+            let exe = mm::exe();
+            let name = exe.rsplit(|&b| b == b'/').next().unwrap_or(&[]);
+            let n = name.len().min(TASK_COMM_LEN - 1); // and a NUL
+            let out = mm::bytes_mut(arg, TASK_COMM_LEN)?;
+            out.fill(0);
+            out[..n].copy_from_slice(&name[..n]);
+            Ok(0)
+        }
+        _ => Err(crate::unsupported!(EINVAL, "prctl {option}")),
+    }
 }
 
 // Whom a process acts as: its user and group ids (real, effective, and
