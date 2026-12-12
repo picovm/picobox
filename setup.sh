@@ -20,9 +20,6 @@ fi
 # The toolchain pinned in rust-toolchain.toml, plus bare-metal targets.
 cd "$(dirname "$0")"
 rustup toolchain install
-case "$(uname -m)" in
-x86_64) rustup target add x86_64-unknown-none ;;
-aarch64) rustup target add aarch64-unknown-none-softfloat aarch64-unknown-none ;;
-esac
+rustup target add x86_64-unknown-none
 
 [ -w /dev/kvm ] || sudo chmod 666 /dev/kvm  # until the next reboot

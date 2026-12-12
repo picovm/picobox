@@ -1,7 +1,7 @@
 //! A tiny guest "OS": runs Linux programs from the file system image in
 //! user mode (static or dynamically linked; processes and threads), and
-//! implements their syscalls. Architecture-specific
-//! code (entry, traps, entering user mode) is in arch/; the VMM enters
+//! implements their syscalls. The CPU's own code (entry, traps, entering
+//! user mode, page tables) is in arch/; the VMM enters
 //! `_start` there. The VMM's boot information (see worldline-abi) gives the
 //! command and its environment.
 
@@ -29,8 +29,6 @@ const LOG: *mut u8 = phys(worldline_abi::LOG);
 const READ: *mut u8 = phys(worldline_abi::READ);
 const BOOT: *mut u8 = phys(worldline_abi::BOOT);
 
-#[cfg_attr(target_arch = "x86_64", path = "arch/x86_64/mod.rs")]
-#[cfg_attr(target_arch = "aarch64", path = "arch/aarch64.rs")]
 mod arch;
 mod exec;
 mod fd;

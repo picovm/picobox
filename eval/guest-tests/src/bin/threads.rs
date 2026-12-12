@@ -19,7 +19,6 @@ extern "C" fn child() {
     unsafe { SHARED = 42 };
 }
 
-#[cfg(target_arch = "x86_64")]
 core::arch::global_asm!(
     r#"
     // spawn(flags, stack, ptid, ctid, f): clone a thread that runs f() on

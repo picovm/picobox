@@ -8,7 +8,6 @@
 
 guest::entry!(main);
 
-#[cfg(target_arch = "x86_64")]
 fn main() -> u64 {
     let xcr0: u64;
     unsafe {
@@ -49,10 +48,5 @@ fn main() -> u64 {
         );
     }
     guest::println!("ymm0 survives a syscall and a fork: {}", after == ours);
-    0
-}
-
-#[cfg(target_arch = "aarch64")]
-fn main() -> u64 {
     0
 }

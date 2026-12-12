@@ -7,13 +7,7 @@
 
 guest::entry!(main);
 
-#[cfg(target_arch = "x86_64")]
 fn main() -> u64 {
     unsafe { core::arch::asm!("rdrand rax", out("rax") _) };
-    0
-}
-
-#[cfg(target_arch = "aarch64")]
-fn main() -> u64 {
     0
 }

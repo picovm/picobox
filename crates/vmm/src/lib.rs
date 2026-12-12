@@ -1,4 +1,4 @@
-//! Minimal KVM VMM (x86-64; arm64 as a second backend). Maps a file system
+//! Minimal KVM VMM (x86-64). Maps a file system
 //! image read-only into the guest, copies our guest kernel and the command
 //! into guest RAM, and starts the kernel, which does everything else. The
 //! memory map and devices are defined in `worldline-abi`; arch/ sets up the
@@ -18,8 +18,6 @@ use worldline_abi::{
     READ,
 };
 
-#[cfg_attr(target_arch = "x86_64", path = "arch/x86_64.rs")]
-#[cfg_attr(target_arch = "aarch64", path = "arch/aarch64.rs")]
 mod arch;
 mod net;
 

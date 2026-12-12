@@ -24,8 +24,7 @@
 //!
 //! On x86-64 the kernel runs in the higher half: it is linked at
 //! KERNEL_VIRT + KERNEL_ADDR, and reaches physical address p at
-//! DIRECT_MAP + p. The lower half belongs to the program. (arm64 runs with
-//! the MMU off: virtual == physical.)
+//! DIRECT_MAP + p. The lower half belongs to the program.
 //!
 //! A network request is an op (u32, `NET_*`), a socket (u32), and the op's
 //! data; the answer is a result (i64: >= 0, or -errno) and the op's data:

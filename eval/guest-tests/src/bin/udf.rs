@@ -6,13 +6,6 @@
 guest::entry!(main);
 
 fn main() -> u64 {
-    #[cfg(target_arch = "x86_64")]
-    unsafe {
-        core::arch::asm!("ud2")
-    };
-    #[cfg(target_arch = "aarch64")]
-    unsafe {
-        core::arch::asm!("udf #0")
-    };
+    unsafe { core::arch::asm!("ud2") };
     0
 }

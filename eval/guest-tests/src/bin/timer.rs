@@ -7,7 +7,6 @@
 
 guest::entry!(main);
 
-#[cfg(target_arch = "x86_64")]
 fn main() -> u64 {
     let rdtsc = || {
         let (lo, hi): (u32, u32);
@@ -16,10 +15,5 @@ fn main() -> u64 {
     };
     let (a, b) = (rdtsc(), rdtsc());
     guest::println!("advances: {}", b > a);
-    0
-}
-
-#[cfg(target_arch = "aarch64")]
-fn main() -> u64 {
     0
 }

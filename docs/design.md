@@ -81,7 +81,7 @@ freed ones are reused first, so the same run gets the same addresses;
 they carry a reference count, since fork shares them. The image's pages
 are mapped in place and never counted. `busybox true` touches 3 of the host's 2 MiB pages.
 
-## Virtual memory (`mm.rs`, `arch/x86_64/paging.rs`)
+## Virtual memory (`mm.rs`, `arch/paging.rs`)
 
 A process's address space (`Space`) is its page table plus a sorted `Vec`
 of VMAs: a range, its protection, and optionally a file and offset (for
@@ -112,7 +112,7 @@ position-independent one at `0x5555_5555_4000`, as Linux does without
 address randomization, with its brk heap after it; its ELF interpreter
 wherever `mmap` puts it.
 
-## Processes and threads (`proc.rs`, `arch/x86_64/trap.rs`)
+## Processes and threads (`proc.rs`, `arch/trap.rs`)
 
 One vCPU and cooperative scheduling: a thread runs until a syscall blocks
 or it exits. A blocking syscall (a read of an empty pipe, `wait4`, `poll`
