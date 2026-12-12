@@ -54,6 +54,9 @@ wl run rust:1 sh -c 'echo "fn main() { println!(\"hello from rust\"); }" > /tmp/
 wl run redis:7 sh -c 'redis-server --daemonize yes; sleep 1; redis-cli set k hello; redis-cli get k'   # OK, hello
 ```
 
+Each change is checked against podman on the images and commands in
+[`eval/containers.json`](eval/containers.json).
+
 ### The same every time
 
 Run any of these twice: under docker the output changes every time, here
