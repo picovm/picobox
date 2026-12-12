@@ -6,6 +6,7 @@
 //! is a request on that socket, in this process.
 
 use picobox_host::env;
+use picobox_host::stat::Count;
 use pyo3::create_exception;
 use pyo3::exceptions::{PyOSError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
@@ -58,13 +59,16 @@ struct Snapshot {
 }
 
 /// A command's output, errors, exit code, and the journal index after
-/// it (`pbox replay <journal> --at` and `replay`'s `at`).
+/// it (`pbox replay <journal> --at` and `replay`'s `at`), and with
+/// `stat`, its guest instructions (`pbox exec --stat`'s; None without it,
+/// or where this host has no counter or it shared the PMU).
 #[pyclass(frozen, get_all, name = "Result", module = "picobox")]
 struct Ran {
     stdout: Py<PyBytes>,
     stderr: Py<PyBytes>,
     exit_code: i32,
     index: u64,
+    instructions: Option<u64>,
 }
 
 /// The environments and snapshots there are (`pbox ps`), live and
@@ -100,7 +104,8 @@ impl Env {
     /// the environment (a busy loop under a guest
     /// timer). A command that didn't finish
     /// raises with its `stdout` and `stderr` as far as they came.
-    #[pyo3(signature = (argv, cwd=None, env=None, stdin=Vec::new(), timeout=None, user=None))]
+    /// With `stat`, its guest instructions are counted (`instructions`).
+    #[pyo3(signature = (argv, cwd=None, env=None, stdin=Vec::new(), timeout=None, user=None, stat=false))]
     #[allow(clippy::too_many_arguments)] // Python's keywords, each its own
     fn exec(
         &self,
@@ -111,6 +116,7 @@ impl Env {
         stdin: Vec<u8>,
         timeout: Option<f64>,
         user: Option<String>,
+        stat: bool,
     ) -> PyResult<Ran> {
         let cwd = cwd.unwrap_or_default();
         let user = user.unwrap_or_default();
@@ -121,19 +127,26 @@ impl Env {
             return Err(PyOSError::new_err((E2BIG, "Argument list too long")));
         }
         let within = limit(timeout)?;
+        let flags = if stat { env::COUNTED } else { 0 };
         let env = self.env.clone();
         let (ran, out, err) = py.detach(|| match within {
-            None => exec(&env, &cwd, &user, &argv, &vars, &stdin),
-            Some(limit) => exec_within(env, cwd, user, argv, vars, stdin, limit, self.server_pid()),
+            None => exec(&env, &cwd, &user, &argv, &vars, &stdin, flags),
+            Some(limit) => {
+                exec_within(env, cwd, user, argv, vars, stdin, flags, limit, self.server_pid())
+            }
         });
         let failed = match ran {
-            Ok((code, index)) => {
+            Ok((code, index, count)) => {
                 return Ok(Ran {
                     stdout: PyBytes::new(py, &out).unbind(),
                     stderr: PyBytes::new(py, &err).unbind(),
                     // Its low byte, as `pbox exec`'s exit leaves it.
                     exit_code: code & 0xFF,
                     index,
+                    instructions: match count {
+                        Some(Count::Counted(n)) => Some(n),
+                        _ => None,
+                    },
                 });
             }
             Err(e) if e.kind() == io::ErrorKind::TimedOut => {
@@ -424,9 +437,9 @@ fn pbox(py: Python<'_>) -> PyResult<PathBuf> {
     Ok(if beside.exists() { beside } else { "pbox".into() })
 }
 
-/// A command's exit code and journal index, and its output and errors,
-/// as far as they came if it failed.
-type Exec = (io::Result<(i32, u64)>, Vec<u8>, Vec<u8>);
+/// A command's exit code, journal index, and count, and its output and
+/// errors, as far as they came if it failed.
+type Exec = (io::Result<env::Exited>, Vec<u8>, Vec<u8>);
 
 /// Run a command in `env` (`Env::exec`), `vars` added to its variables.
 fn exec(
@@ -436,10 +449,11 @@ fn exec(
     argv: &[String],
     vars: &[String],
     stdin: &[u8],
+    flags: u8,
 ) -> Exec {
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let stdin = Box::new(std::io::Cursor::new(stdin.to_vec()));
-    let ran = env.exec(cwd, user, argv, vars, false, stdin, &mut out, &mut err);
+    let ran = env.exec(cwd, user, argv, vars, flags, stdin, &mut out, &mut err);
     (ran, out, err)
 }
 
@@ -456,13 +470,14 @@ fn exec_within(
     argv: Vec<String>,
     vars: Vec<String>,
     stdin: Vec<u8>,
+    flags: u8,
     limit: Duration,
     server: Option<u32>,
 ) -> Exec {
     let (done, ran) = mpsc::channel();
     let command = {
         let env = env.clone();
-        thread::spawn(move || done.send(exec(&env, &cwd, &user, &argv, &vars, &stdin)))
+        thread::spawn(move || done.send(exec(&env, &cwd, &user, &argv, &vars, &stdin, flags)))
     };
     if let Ok(ran) = ran.recv_timeout(limit) {
         return ran;

@@ -37,5 +37,7 @@ pub(crate) use client::stale;
 pub use client::{Env, Snapshot};
 pub(crate) use list::listed;
 pub use list::{Status, list};
+pub use picobox_init::TERMINAL;
+pub use protocol::{COUNTED, Exited};
 pub use server::{Server, serve};
 pub use start::{Addr, Options, journal, plan, replay, restore, start};

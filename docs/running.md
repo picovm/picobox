@@ -97,11 +97,18 @@ part in it. The fields, in order:
 Guest virtual time isn't among them: the host doesn't hold the guest's
 clock. A replay counts as its run did (the same responses), its parent's
 prefix too for a branch's journal, which it replays from boot. `pbox
-run -d` refuses `--stat`, and `pbox exec` has none: a command's own
-count would be the server's counter read at its EXEC and its EXITED,
-sent beside the journal index, a change to the reply a later change rewrites
-(a known gap). A branch's server, a fork, would open its own counter, so
-its count would start at the branch.
+run -d` refuses `--stat`; `pbox exec --stat[=json]` prints the
+`instructions` line alone, as above: the environment's server opens the
+counter on its thread, the vCPU's, as it takes a counted EXEC (a flag
+of the API socket's, `COUNTED`; init ignores it, and it is taken off
+before the guest is given the EXEC, so a counted command's journal is
+byte for byte an uncounted one's), and reads it once it has taken the
+EXITED, sending it after the journal index in `Exited`; an uncounted
+exec opens none and its `Exited` has no count. It is the vCPU's guest
+instructions from just before the EXEC is handed to the guest to once
+the host has taken the EXITED: everything the guest runs meanwhile, its
+kernel's own instructions too (init, the entrypoint, any background
+process), not the command's alone, and not the host's.
 
 ## Live environments (`picobox-host/src/env/`)
 
@@ -371,7 +378,7 @@ message, then reads the reply until the server closes:
 
 | Request | Messages | Reply |
 |---|---|---|
-| exec | init's `EXEC` (`x`), then `STDIN` messages (`i`), at most `MOST_STDIN` (64 KiB) each, an empty one last, and any `SIGNAL` (`k`) | messages `o` (output) or `e` (errors), the bytes, in the order the command wrote them; then `x`, the exit code (i32) and the journal index (u64) |
+| exec | init's `EXEC` (`x`), then `STDIN` messages (`i`), at most `MOST_STDIN` (64 KiB) each, an empty one last, and any `SIGNAL` (`k`) | messages `o` (output) or `e` (errors), the bytes, in the order the command wrote them; then `x`, the exit code (i32) and the journal index (u64), and with `--stat` (the EXEC's flag `COUNTED`) the count: a tag byte, 0 then the instructions (u64), 1 unavailable, 2 multiplexed |
 | branch | `b` | the copy's name (its socket `<name>.sock`); nothing if the branch failed |
 | snapshot | `k` | the snapshot's name (its socket `<name>.snap`); nothing if it failed |
 | checkpoint | `c` | the checkpoint's stream (`checkpoint.rs`), ending in `checkpoint::END`; cut short if refused (unrecorded) or failed |
@@ -663,9 +670,11 @@ environments with the client `pbox` is, no protocol of its own:
   --at`), each a `Snapshot`, which lives until dropped or until this
   process ends;
 - `Env.open(name)`, `.name`; `.exec(argv, cwd=None, env=None, stdin=b"",
-  timeout=None)` returns a `Result` (`stdout`, `stderr`, bytes;
+  timeout=None, user=None, stat=False)` returns a `Result` (`stdout`, `stderr`, bytes;
   `exit_code`, the low byte as `pbox exec` exits with it; `index`,
-  `--at`'s); `.branch() -> Env` (a port its copy couldn't take on the host is
+  `--at`'s; `instructions`, with `stat`, `pbox exec --stat`'s count, an
+  int, or None without `stat`, or where the count is unavailable or
+  multiplexed); `.branch() -> Env` (a port its copy couldn't take on the host is
   served guest-only; the reason is not printed, only in its record's
   `unreachable`, as `picobox.list()` shows), `.snapshot() -> Snapshot`,
   `.checkpoint(path)`, `.stop()`, and `with ... as env:`, which stops

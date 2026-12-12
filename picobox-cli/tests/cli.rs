@@ -292,6 +292,52 @@ fn stat_counts_a_run_from_the_host() {
     assert_eq!(replayed["instructions"], *instructions);
 }
 
+/// `pbox exec --stat[=json]` prints, on stderr, the guest's instructions
+/// from the EXEC to the EXITED: a busy loop's more than `true`'s, before
+/// it and after (a counter that ran from the server's start would count
+/// the second `true` past the loop), and `--stat` the same field as a
+/// line. Where `pbox run --stat` counts, so does exec; where it doesn't
+/// (the host has no counter), each is unavailable (null). A plain exec
+/// prints no stat.
+#[test]
+fn exec_stat_counts_a_command() {
+    let env = Stopping::run(&[&pinned("busybox")]);
+    let stderr = |args: &[&str]| {
+        let out = pbox_command().arg("exec").args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}");
+        String::from_utf8(out.stderr).unwrap()
+    };
+    let instructions = |script| {
+        let json = stderr(&["--stat=json", &env, "sh", "-c", script]);
+        let stat: serde_json::Value = serde_json::from_str(&json).expect("one JSON line");
+        assert_eq!(stat.as_object().unwrap().len(), 1, "{json}");
+        stat["instructions"].as_u64()
+    };
+    let busy_loop = "i=0; while [ $i -lt 20000 ]; do i=$((i+1)); done";
+    let counts = ["true", busy_loop, "true"].map(instructions);
+    let text = stderr(&["--stat", &env, "true"]);
+    let line = text.strip_prefix("pbox stat:\n").expect(&text).trim_start();
+    let (value, name) = line.split_once("  ").expect(&text);
+    assert_eq!(name, "instructions\n");
+    assert_eq!(stderr(&[&env, "true"]), "", "a plain exec's");
+    if !run_counts() {
+        assert_eq!((counts, value), ([None; 3], "unavailable"), "the host has no counter");
+        return;
+    }
+    let [before, busy, after] = counts.map(|count| count.expect("counted, as a run is"));
+    assert!(before < busy && after < busy, "{counts:?}");
+    assert!(value.parse::<u64>().is_ok(), "{text}");
+}
+
+/// Whether `pbox run --stat` counts the guest's instructions on this host.
+fn run_counts() -> bool {
+    let run = ["run", "--stat=json", &pinned("busybox"), "true"];
+    let out = pbox_command().args(run).output().unwrap();
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    let stat: serde_json::Value = serde_json::from_str(stderr.lines().last().unwrap()).unwrap();
+    !stat["instructions"].is_null()
+}
+
 /// Two runs of one loop retire the same guest branches and conditional
 /// branches, exactly, where instructions differ by about 1 ppm
 /// (docs/running.md, "A run's counts"). Where the host has no counter
@@ -1413,8 +1459,8 @@ fn snapshot_and_branch() {
     let run = |env: &Env, cmd: &str| {
         let mut out = Vec::new();
         let argv = ["sh".into(), "-c".into(), cmd.into()];
-        let (code, _) = env
-            .exec("", "", &argv, &[], false, Box::new(io::empty()), &mut out, &mut io::sink())
+        let (code, ..) = env
+            .exec("", "", &argv, &[], 0, Box::new(io::empty()), &mut out, &mut io::sink())
             .unwrap();
         assert_eq!(code, 0, "{cmd}");
         String::from_utf8(out).unwrap()

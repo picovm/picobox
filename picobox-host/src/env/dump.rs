@@ -67,11 +67,11 @@ impl Env {
         let mut listing = Vec::new();
         let argv = dump(&["--changed", "/"]);
         let ran = File::create(&aside).and_then(|mut out| {
-            self.exec("/", "", &argv, &[], false, Box::new(io::empty()), &mut out, &mut listing)
+            self.exec("/", "", &argv, &[], 0, Box::new(io::empty()), &mut out, &mut listing)
         });
         let made = match ran {
-            Ok((0, _)) => File::open(&aside).map_err(Box::from).and_then(|f| then(f, &listing)),
-            Ok((code, _)) => Err(failed(code, &listing).into()),
+            Ok((0, ..)) => File::open(&aside).map_err(Box::from).and_then(|f| then(f, &listing)),
+            Ok((code, ..)) => Err(failed(code, &listing).into()),
             Err(e) => Err(e.into()),
         };
         let _ = fs::remove_file(&aside);
@@ -86,15 +86,14 @@ impl Env {
         let argv = dump(&[path]);
         std::thread::scope(|s| {
             let unpacking = s.spawn(|| unpack(tar, path, dest).map_err(|e| e.to_string()));
-            let ran =
-                self.exec("/", "", &argv, &[], false, Box::new(io::empty()), &mut out, &mut err);
+            let ran = self.exec("/", "", &argv, &[], 0, Box::new(io::empty()), &mut out, &mut err);
             drop(out); // the tar's end, for `unpack`
             let unpacked = unpacking.join().unwrap();
             // A dump that failed cut its tar short; an unpack that failed
             // stopped reading it, so the exec's output found no reader.
             match (ran, unpacked) {
-                (Ok((0, _)), unpacked) => Ok(unpacked?),
-                (Ok((code, _)), _) => Err(failed(code, &err).into()),
+                (Ok((0, ..)), unpacked) => Ok(unpacked?),
+                (Ok((code, ..)), _) => Err(failed(code, &err).into()),
                 (Err(_), Err(why)) => Err(why.into()),
                 (Err(e), Ok(())) => Err(e.into()),
             }

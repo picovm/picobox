@@ -2,7 +2,7 @@
 //! socket.
 
 use super::list::{Status, listed, unpublish};
-use super::protocol::{self, Ask, MOST_STDIN, Reply, message, read_message};
+use super::protocol::{self, Ask, Exited, MOST_STDIN, Reply, message, read_message};
 use super::server::readable;
 use super::start::private_file;
 use crate::checkpoint;
@@ -49,10 +49,11 @@ impl Env {
     /// Run `argv` in directory `cwd`, as `user` (docker's `--user`; each
     /// empty: the environment's), with `env` added to the environment's
     /// variables, `stdin` its input, sent as it is read, writing its output
-    /// to `out` and its errors to `err` as they come; returns its exit code
-    /// and the journal index after it (`Server::at`). With `terminal`, it runs on a
-    /// terminal (`pbox exec -t`): `stdin` is typed there, and what it
-    /// shows, its output and errors, is `out`'s.
+    /// to `out` and its errors to `err` as they come; returns its exit code,
+    /// the journal index after it (`Server::at`), and with `COUNTED` among
+    /// `flags` (`pbox exec --stat`) its guest instructions (else none). With
+    /// `TERMINAL`, it runs on a terminal (`pbox exec -t`): `stdin` is typed
+    /// there, and what it shows, its output and errors, is `out`'s.
     #[allow(clippy::too_many_arguments)] // an exec's parts, each its own
     pub fn exec(
         &self,
@@ -60,13 +61,13 @@ impl Env {
         user: &str,
         argv: &[String],
         env: &[String],
-        terminal: bool,
+        flags: u8,
         mut stdin: Box<dyn Read + Send>,
         out: &mut dyn Write,
         err: &mut dyn Write,
-    ) -> io::Result<(i32, u64)> {
+    ) -> io::Result<Exited> {
         let mut s = connect(&self.socket)?;
-        s.write_all(&protocol::exec(cwd, user, argv, env, terminal)?)?;
+        s.write_all(&protocol::exec(cwd, user, argv, env, flags)?)?;
         // Its stdin, on a thread of its own, so its output never waits for
         // it, in STDIN messages, an empty one last; it ends early once the
         // connection does (the command ended without reading it all).
@@ -206,16 +207,14 @@ fn copy_of(socket: &Path, ask: Ask) -> io::Result<PathBuf> {
 }
 
 /// A command's replies on `s`, its output to `out` and its errors to `err`
-/// as they come, until its exit code and journal index.
-fn replies(s: &mut UnixStream, out: &mut dyn Write, err: &mut dyn Write) -> io::Result<(i32, u64)> {
+/// as they come, until its exit code, journal index, and count, if any.
+fn replies(s: &mut UnixStream, out: &mut dyn Write, err: &mut dyn Write) -> io::Result<Exited> {
     loop {
         let ended = || io::Error::other("the command ended unfinished");
         let (kind, payload) = read_message(s).map_err(|_| ended())?;
         let to: &mut dyn Write = match Reply::from(kind) {
             Some(Reply::Exited) => {
-                let (code, index) = payload.split_first_chunk().ok_or_else(ended)?;
-                let index = index.try_into().map_err(|_| ended())?;
-                return Ok((i32::from_le_bytes(*code), u64::from_le_bytes(index)));
+                return protocol::read_exited(&payload).ok_or_else(ended);
             }
             Some(Reply::Stderr) => err,
             _ => out,

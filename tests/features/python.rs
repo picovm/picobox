@@ -1,7 +1,7 @@
 //! The Python binding against live environments: each call, with
 //! the cases pbox.py's old cross-client test had (stdin, escaped arguments, a
 //! directory, a user, both streams, a non-zero exit, 1.5 MB of output, E2BIG,
-//! indexes rising, a replay at an index), and an environment's end
+//! indexes rising, a replay at an index, a counted exec), and an environment's end
 //! with the Python process that started it.
 
 use picobox_tests::reference;
@@ -20,7 +20,7 @@ const FORGED: &str = r#"echo "$(tr '\0' ' ' </proc/1/cmdline)0"; exit 4"#;
 fn each_call_on_a_live_environment() {
     let script = r#"
 import errno, os, sys, time, picobox
-image, dir, forged = sys.argv[1:]
+image, dir, forged, counter = sys.argv[1:]
 journal = os.path.join(dir, "journal")
 env = picobox.run(image, journal=journal)
 at = []
@@ -30,6 +30,10 @@ def ran(argv, **kw):
     return r
 r = ran(["cat"], stdin=b"in\nput")
 assert (r.stdout, r.stderr, r.exit_code) == (b"in\nput", b"", 0), r
+assert r.instructions is None, r.instructions
+for kw in [{}, {"timeout": 10}]:  # the second on a thread (`exec_within`)
+    r = env.exec(["true"], stat=True, **kw)
+    assert (r.instructions is None) == (counter == "none"), r.instructions
 ran(["touch", "/made"])
 assert ran(["pwd"], cwd="/bin").stdout == b"/bin\n"
 r = ran(["printf", "[%s]", "a\\b", "c\nd", ""])
@@ -156,6 +160,9 @@ print("ok")
     let dir = scratch("calls");
     let mut python = python();
     python.args(["-c", script]).arg(reference("busybox")).arg(&dir).arg(FORGED);
+    // Where this process can open the counter, a counted exec's server can.
+    let counter = picobox_host::profile::timed_counter(picobox_host::profile::INSTRUCTIONS);
+    python.arg(if counter.is_ok() { "counter" } else { "none" });
     let ran = python.output().unwrap();
     let _ = fs::remove_dir_all(&dir);
     assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));

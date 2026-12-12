@@ -3,11 +3,13 @@
 
 use super::client::name_of;
 use super::list::{published, unpublish};
-use super::protocol::{Ask, MOST_STDIN, Reply, message, read_message};
+use super::protocol::{self, Ask, MOST_STDIN, Reply, message, read_message};
 use super::start::{address, free_address, private_file, random_hex};
 use crate::checkpoint;
 use crate::journal::Record;
+use crate::profile;
 use crate::respond::{AfterBranch, Input, ListenAt, Live, Net, Source, epoll_of};
+use crate::stat::Count;
 use picobox_abi::Channel;
 use picobox_init::{HEAD, SIGNAL, STDIN};
 use picobox_vmm::{Ran, Vm};
@@ -140,9 +142,10 @@ impl Server {
         self.given = 0;
         self.from_client.clear();
         let command = std::mem::replace(&mut self.command, Command::Idle);
-        if let Command::For { mut client, .. } = command {
+        if let Command::For { mut client, counter, .. } = command {
             let code = exited.get(HEAD..).unwrap_or_default(); // the guest's bytes
-            let reply = [code, &self.at.to_le_bytes()].concat();
+            let count = counter.map(|counter| Count::read(&counter));
+            let reply = protocol::exited(code, self.at, count);
             let _ = client.write_all(&message(Reply::Exited as u8, &reply));
         }
     }
@@ -162,14 +165,22 @@ impl Server {
                 // limit): the client waits, and the guest runs on.
                 return Ok(Some(Input::NoneYet));
             };
-            let Ok((kind, payload)) = read_message(&mut client) else {
+            let Ok((kind, mut payload)) = read_message(&mut client) else {
                 continue; // a client gone, or its ask cut short: the next one's
             };
             let answer: Answer = match Ask::from(kind) {
                 Some(Ask::Exec) => {
                     let wait = epoll(&[client.as_raw_fd()], libc::EPOLLIN as u32)?;
+                    // Init ignores the flag; it goes so that a counted EXEC's
+                    // journal is byte for byte an uncounted one's.
+                    let counted = protocol::uncounted(&mut payload);
+                    // This thread is the vCPU's: the guest's instructions
+                    // from here until its EXITED.
+                    let open = || profile::timed_counter(profile::INSTRUCTIONS).ok();
+                    let counter = counted.then(open);
                     self.give(&message(kind, &payload));
-                    self.command = Command::For { client, wait, writing: true, feeding: false };
+                    self.command =
+                        Command::For { client, wait, writing: true, feeding: false, counter };
                     return Ok(None);
                 }
                 Some(Ask::Stop) => {
@@ -193,7 +204,7 @@ impl Server {
     fn take_from_client(&mut self) -> io::Result<Option<Input>> {
         let mut chunk = [0; 1 << 16];
         loop {
-            let Command::For { client, wait, writing, feeding } = &mut self.command else {
+            let Command::For { client, wait, writing, feeding, .. } = &mut self.command else {
                 unreachable!()
             };
             if let Some(head) = self.from_client.first_chunk::<HEAD>() {
@@ -259,11 +270,14 @@ enum Command {
     Idle,
     /// Running, for `client`; `feeding`: init holds a STDIN of its client's
     /// not yet taken, and its next waits (init's flow control).
+    /// `counter`: with `pbox exec --stat`, the guest instructions' counter
+    /// (none inside: this host has none), read at its end.
     For {
         client: UnixStream,
         wait: OwnedFd,
         writing: bool,
         feeding: bool,
+        counter: Option<Option<File>>,
     },
     /// Its client gone: SIGKILL is the guest's next read.
     Gone(OwnedFd),
@@ -275,7 +289,7 @@ impl Command {
     /// Its client watched for more while it writes and init can take more
     /// (EPOLLIN), else for its hangup alone.
     fn watch(&mut self) -> io::Result<()> {
-        if let Command::For { client, wait, writing, feeding } = self {
+        if let Command::For { client, wait, writing, feeding, .. } = self {
             let events = if *writing && !*feeding { libc::EPOLLIN as u32 } else { 0 };
             *wait = epoll(&[client.as_raw_fd()], events)?;
         }

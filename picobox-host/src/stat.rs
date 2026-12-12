@@ -1,5 +1,6 @@
 //! A run's counts, from the host alone (`pbox run --stat`, `pbox replay
-//! --stat`; docs/running.md, "A run's counts"): the guest's instructions
+//! --stat`, and a command's instructions alone, `pbox exec --stat`'s, its
+//! server's; docs/running.md, "A run's counts"): the guest's instructions
 //! and branches (`profile::timed_counter` on the vCPU's thread), wall and
 //! CPU time and peak memory (the process's), the calls the host saw
 //! (`Counting`), and KVM's own counters of the vCPU (its binary stats
@@ -114,8 +115,48 @@ impl<H: Host> Host for Counting<H> {
     }
 }
 
-/// A field's value, or why it has none (text's word for JSON's null).
-type Value = Result<u64, &'static str>;
+/// A field's value, or why a guest counter's has none (text's word for
+/// JSON's null): this host lacks the counter, or it shared the PMU.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Count {
+    Counted(u64),
+    Unavailable,
+    Multiplexed,
+}
+
+impl Count {
+    /// What `counter` (a `timed_counter`, if this host has one) counted.
+    pub fn read(counter: &Option<File>) -> Count {
+        match counter.as_ref().map(profile::timed_count) {
+            Some(Ok(Some(count))) => Count::Counted(count),
+            Some(Ok(None)) => Count::Multiplexed,
+            _ => Count::Unavailable,
+        }
+    }
+}
+
+/// `fields` to stderr in `form`, after a run or a command (`pbox exec
+/// --stat`).
+pub fn print(form: Form, fields: &[(String, Count)]) -> io::Result<()> {
+    let text = match form {
+        Form::Lines => {
+            let line = |(name, count): &(String, Count)| match count {
+                Count::Counted(value) => format!("{value:>16}  {name}\n"),
+                Count::Unavailable => format!("{:>16}  {name}\n", "unavailable"),
+                Count::Multiplexed => format!("{:>16}  {name}\n", "multiplexed"),
+            };
+            format!("pbox stat:\n{}", fields.iter().map(line).collect::<String>())
+        }
+        Form::Json => {
+            let pair = |(name, count): &(String, Count)| match count {
+                Count::Counted(value) => format!("\"{name}\":{value}"),
+                _ => format!("\"{name}\":null"),
+            };
+            format!("{{{}}}\n", fields.iter().map(pair).collect::<Vec<_>>().join(","))
+        }
+    };
+    io::stderr().write_all(text.as_bytes())
+}
 
 /// A run being counted (`--stat`): since `started`, its guest
 /// instructions, branches, and conditional branches by the counters, if
@@ -147,48 +188,26 @@ impl Stat {
     /// be read is left out (KVM's) or unavailable (the guest counters',
     /// as is one that shared the PMU): the run's exit stays the guest's.
     pub fn print(self, calls: &Calls, journal: Option<u64>) -> io::Result<()> {
-        let fields = self.fields(calls, journal);
-        let text = match self.form {
-            Form::Lines => {
-                let line = |(name, value): &(String, Value)| match value {
-                    Ok(value) => format!("{value:>16}  {name}\n"),
-                    Err(why) => format!("{why:>16}  {name}\n"),
-                };
-                format!("pbox stat:\n{}", fields.iter().map(line).collect::<String>())
-            }
-            Form::Json => {
-                let pair = |(name, value): &(String, Value)| match value {
-                    Ok(value) => format!("\"{name}\":{value}"),
-                    Err(_) => format!("\"{name}\":null"),
-                };
-                format!("{{{}}}\n", fields.iter().map(pair).collect::<Vec<_>>().join(","))
-            }
-        };
-        io::stderr().write_all(text.as_bytes())
+        print(self.form, &self.fields(calls, journal))
     }
 
     /// The fields, in their order: why there is no value where there is
     /// none (a guest counter this host lacks, or one that shared the PMU).
-    fn fields(&self, calls: &Calls, journal: Option<u64>) -> Vec<(String, Value)> {
-        let read = |counter: &Option<File>| match counter.as_ref().map(profile::timed_count) {
-            Some(Ok(Some(count))) => Ok(count),
-            Some(Ok(None)) => Err("multiplexed"),
-            _ => Err("unavailable"),
-        };
+    fn fields(&self, calls: &Calls, journal: Option<u64>) -> Vec<(String, Count)> {
         let usage = rusage();
         let us = |t: libc::timeval| t.tv_sec as u64 * 1_000_000 + t.tv_usec as u64;
         let mut fields = vec![
-            ("instructions".to_string(), read(&self.instructions)),
-            ("branches".into(), read(&self.branches)),
-            ("conditional_branches".into(), read(&self.conditional_branches)),
-            ("wall_us".into(), Ok(self.started.elapsed().as_micros() as u64)),
-            ("user_us".into(), Ok(us(usage.ru_utime))),
-            ("system_us".into(), Ok(us(usage.ru_stime))),
-            ("max_rss_kib".into(), Ok(usage.ru_maxrss as u64)),
-            ("hypercalls".into(), Ok(calls.kinds.iter().sum())),
+            ("instructions".to_string(), Count::read(&self.instructions)),
+            ("branches".into(), Count::read(&self.branches)),
+            ("conditional_branches".into(), Count::read(&self.conditional_branches)),
+            ("wall_us".into(), Count::Counted(self.started.elapsed().as_micros() as u64)),
+            ("user_us".into(), Count::Counted(us(usage.ru_utime))),
+            ("system_us".into(), Count::Counted(us(usage.ru_stime))),
+            ("max_rss_kib".into(), Count::Counted(usage.ru_maxrss as u64)),
+            ("hypercalls".into(), Count::Counted(calls.kinds.iter().sum())),
         ];
         for (kind, n) in KINDS.iter().zip(calls.kinds) {
-            fields.push((format!("hypercalls_{kind}"), Ok(n)));
+            fields.push((format!("hypercalls_{kind}"), Count::Counted(n)));
         }
         let bytes = [
             ("stdin_bytes", calls.stdin),
@@ -197,14 +216,14 @@ impl Stat {
             ("net_sent_bytes", calls.sent),
             ("net_received_bytes", calls.received),
         ];
-        fields.extend(bytes.map(|(name, n)| (name.to_string(), Ok(n))));
+        fields.extend(bytes.map(|(name, n)| (name.to_string(), Count::Counted(n))));
         let kvm = self.kvm.as_ref().and_then(|stats| kvm_counters(stats).ok());
         for (name, n) in kvm.unwrap_or_default() {
-            fields.push((format!("kvm_{name}"), Ok(n)));
+            fields.push((format!("kvm_{name}"), Count::Counted(n)));
         }
         if let Some(bytes) = journal {
-            fields.push(("journal_events".into(), Ok(calls.responses)));
-            fields.push(("journal_bytes".into(), Ok(bytes)));
+            fields.push(("journal_events".into(), Count::Counted(calls.responses)));
+            fields.push(("journal_bytes".into(), Count::Counted(bytes)));
         }
         fields
     }

@@ -329,12 +329,12 @@ impl Building<'_> {
         let out = &mut io::stderr(); // stdout is the image's digest
         let err = &mut io::stderr();
         let user = self.image.config["config"]["User"].as_str().unwrap_or_default();
-        let ran = env.exec("", user, argv, vars, false, Box::new(io::empty()), out, err);
+        let ran = env.exec("", user, argv, vars, 0, Box::new(io::empty()), out, err);
         let at = match ran {
-            Ok((0, at)) => at,
+            Ok((0, at, _)) => at,
             failed => {
                 let _ = env.stop();
-                let (code, _) = failed?; // an exec's own error as it is
+                let (code, ..) = failed?; // an exec's own error as it is
                 // Where `build` keeps it, with the image it ran on.
                 let build = self.record.file_name().unwrap();
                 let name = Path::new(journal).file_name().unwrap();
