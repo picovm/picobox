@@ -682,7 +682,9 @@ environments with the client `pbox` is, no protocol of its own:
   `.checkpoint(path)`, `.stop()`, and `with ... as env:`, which stops
   it; `Snapshot.start() -> Env`, `.checkpoint(path)`, `.drop()`, `.name`; `picobox.list()`,
   every environment and snapshot there is, this process's or not, a
-  dict each: its record as `pbox ps --json` prints it (above). `exec` with `env`
+  dict each: its record as `pbox ps --json` prints it (above);
+  `picobox.digest(image)`, the manifest digest (`sha256:<hex>`) a start
+  of `image` runs, from the store's names, or None. `exec` with `env`
   runs the command under `env K=V...`, as `pbox exec -e`; an argument
   (or `cwd`) of 128 KiB or more is `OSError` E2BIG, as `pbox exec`'s
   execve refuses it; past `timeout` seconds the environment is stopped

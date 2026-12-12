@@ -82,6 +82,16 @@ fn list(py: Python<'_>) -> PyResult<Vec<Bound<'_, PyAny>>> {
     all.iter().map(|status| loads.call1((status.json().to_string(),))).collect()
 }
 
+/// `image`'s manifest digest (`sha256:<hex>`) in pbox's store, the one a
+/// start of it runs; None if it isn't there.
+#[pyfunction]
+fn digest(image: &str) -> PyResult<Option<String>> {
+    let data = picobox_host::store::data_dir();
+    let hex =
+        picobox_host::oci::resolve(&data, image).map_err(|e| Error::new_err(e.to_string()))?;
+    Ok(hex.map(|hex| format!("sha256:{hex}")))
+}
+
 #[pymethods]
 impl Env {
     /// The live environment `name`, started elsewhere (`pbox run -d`).
@@ -534,5 +544,5 @@ fn ended(e: io::Error) -> PyErr {
 #[pymodule(name = "picobox")]
 mod python {
     #[pymodule_export]
-    use super::{Env, Error, Ran, Snapshot, Timeout, list, replay, restore, run};
+    use super::{Env, Error, Ran, Snapshot, Timeout, digest, list, replay, restore, run};
 }
