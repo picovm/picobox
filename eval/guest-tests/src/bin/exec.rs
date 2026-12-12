@@ -1,7 +1,8 @@
 //! execve replaces the program and closes the fds marked close-on-exec,
 //! keeping the others. Runs itself again with an argument, by a relative
 //! path to a hard link: /proc/self/exe is still absolute (glibc's ld.so
-//! asserts it).
+//! asserts it). A thread other than the first execs, after writing through
+//! a shared file mapping: the new program reads what it wrote.
 
 #![no_std]
 #![no_main]
@@ -10,6 +11,9 @@ use guest::linux::*;
 use guest::{println, syscall3};
 
 guest::entry!(main);
+
+static mut STACK: [u64; 2048] = [0; 2048];
+static mut MAP: u64 = 0;
 
 fn main() -> u64 {
     let fd_open = |fd| syscall3(__NR_fcntl, fd, F_GETFD as u64, 0) >= 0;
@@ -24,6 +28,13 @@ fn main() -> u64 {
         let at = AT_FDCWD as u64;
         let n = guest::syscall4(__NR_readlinkat, at, exe, link.as_mut_ptr() as u64, 256);
         println!("exe absolute: {}", n > 0 && link[0] == b'/');
+        let mut buf = [0u8; 4];
+        let fd = guest::open(c"../shared", O_RDONLY) as u64;
+        guest::read(fd, &mut buf);
+        println!(
+            "the shared mapping's write: {:?}",
+            core::str::from_utf8(&buf)
+        );
         return 0;
     }
     let cloexec = guest::open(c"data/hello.txt", O_RDONLY | O_CLOEXEC);
@@ -49,6 +60,22 @@ fn main() -> u64 {
     guest::syscall6(__NR_linkat, at, a, at, b, 0, 0);
     syscall3(__NR_unlinkat, at, a, 0);
     syscall3(__NR_chdir, c"data/sub".as_ptr() as u64, 0, 0);
+    let (at, path) = (AT_FDCWD as u64, c"../shared".as_ptr() as u64);
+    let shared = guest::syscall4(__NR_openat, at, path, (O_RDWR | O_CREAT) as u64, 0o644) as u64;
+    guest::write(shared, b"old\n");
+    let (rw, flags) = ((PROT_READ | PROT_WRITE) as u64, MAP_SHARED as u64);
+    unsafe { MAP = guest::syscall6(__NR_mmap, 0, 4096, rw, flags, shared, 0) as u64 };
+    let flags = CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD | CLONE_SYSVSEM;
+    let top = unsafe { (&raw mut STACK).cast::<u64>().add(2048) } as u64;
+    let null = core::ptr::null_mut();
+    unsafe { guest::spawn(flags as u64, top, null, null, thread) };
+    loop {
+        syscall3(__NR_sched_yield, 0, 0, 0); // until the thread's exec ends this
+    }
+}
+
+extern "C" fn thread() {
+    unsafe { core::ptr::copy_nonoverlapping(b"new\n".as_ptr(), MAP as *mut u8, 4) };
     let me = c"./b";
     let argv = [me.as_ptr(), c"again".as_ptr(), core::ptr::null()];
     let envp = [core::ptr::null::<u8>()];
@@ -59,5 +86,5 @@ fn main() -> u64 {
         envp.as_ptr() as u64,
     );
     println!("execve failed: {ret}");
-    1
+    guest::exit(1);
 }

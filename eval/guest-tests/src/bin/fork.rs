@@ -1,6 +1,7 @@
 //! fork, pipe, and wait4: the child writes to a pipe and exits with a
 //! code; the parent reads until EOF (the child's end closes when it exits)
-//! and collects the code; a variable both write stays separate. Then many
+//! and collects the code; a variable both write stays separate, and so
+//! does the umask the child sets. Then many
 //! short-lived children: their memory must be freed, or the VM runs out.
 //! Last, a parent spinning on sched_yield must not keep a sleeping child
 //! from waking. First, getpgid(0) answers as getpgrp, and FIONREAD on a
@@ -35,12 +36,14 @@ fn main() -> u64 {
     guest::read(r, &mut buf);
     println!("FIONREAD: {n}");
     unsafe { VALUE = 2 };
+    syscall3(__NR_umask, 0o022, 0, 0);
     let pid = guest::syscall6(__NR_clone, SIGCHLD as u64, 0, 0, 0, 0, 0);
     if pid == 0 {
         // After fork, writes are private: the child sees 2 whatever the
         // parent writes, and the parent keeps its own value.
         let seen = unsafe { VALUE };
         unsafe { VALUE = 3 };
+        syscall3(__NR_umask, 0o077, 0, 0);
         guest::close(r);
         guest::write(w, b"from the child");
         guest::exit(seen + 5);
@@ -57,6 +60,10 @@ fn main() -> u64 {
     }
     println!("read {:?}", core::str::from_utf8(&buf[..n]).unwrap());
     println!("parent's value: {}", unsafe { VALUE });
+    println!(
+        "parent's umask kept: {}",
+        syscall3(__NR_umask, 0o022, 0, 0) == 0o022
+    );
     let mut status = 0u32;
     let waited = guest::syscall6(
         __NR_wait4,

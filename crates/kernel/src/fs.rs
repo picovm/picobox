@@ -213,7 +213,7 @@ pub fn init() {
 pub fn link_target(node: &NodeRef) -> Option<Vec<u8>> {
     match &node.borrow().kind {
         Kind::Symlink(t) => Some(t.bytes().to_vec()),
-        Kind::SelfExe => Some(crate::proc::exe()),
+        Kind::SelfExe => Some(crate::mm::exe()),
         _ => None,
     }
 }

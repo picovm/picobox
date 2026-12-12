@@ -22,7 +22,8 @@ skip others. `/dev/null`, `/dev/zero`, `/dev/random`, and `/dev/urandom` (`getra
 bytes, the same every run) are added at boot.
 
 The tree is `fs.rs`; open files and their syscalls are `file.rs`, and each
-process's fd table and working directory `fd.rs`. Open files are shared by
+process's file table (fds, working directory, umask; shared under
+`CLONE_FILES`, copied by `fork`) `fd.rs`. Open files are shared by
 `dup` and `fork`, offset included, as in Linux; each fd also has a
 close-on-exec flag. fd 0 is `/dev/null`, or with
 `wl run -i` a pipe whose reads ask the VMM (`STDIN`); the whole VM waits for

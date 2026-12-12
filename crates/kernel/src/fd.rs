@@ -4,6 +4,7 @@
 use crate::file::{FileRef, lookup, open_file};
 use crate::fs::{self, Dev, Kind, NodeRef};
 use crate::{Global, Result, user_bytes, user_bytes_mut, user_cstr};
+use alloc::rc::Rc;
 use alloc::vec::Vec;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
@@ -15,35 +16,33 @@ struct Fd {
     cloexec: bool,
 }
 
-/// A process's fd table and cwd.
+/// A process's fd table, cwd, and umask (Linux's files and fs), shared by
+/// its threads (CLONE_FILES), copied by fork.
 #[derive(Clone)]
 pub struct Files {
     fds: Vec<Option<Fd>>,
-    cwd: Option<NodeRef>,
+    cwd: NodeRef,
+    pub umask: u32,
 }
 
-impl Files {
-    /// Stands in for the running process's files in its process slot.
-    pub const EMPTY: Files = Files {
-        fds: Vec::new(),
-        cwd: None,
-    };
-}
+pub type FilesRef = Rc<Global<Files>>;
 
 /// The running process's files.
-static FILES: Global<Files> = Global::new(Files::EMPTY);
+pub fn files() -> &'static mut Files {
+    crate::proc::files().as_ref().unwrap().get()
+}
 
 fn fds() -> &'static mut Vec<Option<Fd>> {
-    &mut FILES.get().fds
+    &mut files().fds
 }
 
 pub fn cwd() -> NodeRef {
-    FILES.get().cwd.clone().unwrap()
+    files().cwd.clone()
 }
 
 /// stdin is the VMM's (a pipe, as under `docker run -i`) or else empty
 /// (/dev/null); stdout and stderr are the VMM's, apart.
-pub fn init(stdin: bool) {
+pub fn init(stdin: bool) -> FilesRef {
     let out = |dev| open_file(fs::new_node(S_IFIFO | 0o600, Kind::Dev(dev)), O_WRONLY);
     let stdin = match stdin {
         true => fs::new_node(S_IFIFO | 0o600, Kind::Dev(Dev::Stdin)),
@@ -56,27 +55,34 @@ pub fn init(stdin: bool) {
             cloexec: false,
         })
     };
-    *FILES.get() = Files {
+    Rc::new(Global::new(Files {
         fds: alloc::vec![fd(stdin), fd(out(Dev::Stdout)), fd(out(Dev::Stderr))],
-        cwd: Some(fs::root()),
-    };
+        cwd: fs::root(),
+        umask: 0o022,
+    }))
 }
 
 /// The working directory at boot, created if missing, as docker does.
 pub fn set_cwd(path: &[u8]) {
-    FILES.get().cwd = Some(fs::mkdir_p(path, 0o755));
+    files().cwd = fs::mkdir_p(path, 0o755);
 }
 
-pub fn swap(other: &mut Files) {
-    core::mem::swap(FILES.get(), other);
+pub fn fork() -> FilesRef {
+    Rc::new(Global::new(files().clone()))
 }
 
-pub fn fork() -> Files {
-    FILES.get().clone()
+/// At exec, a table shared with another process (CLONE_FILES) becomes
+/// the process's own, as in Linux.
+pub fn unshare() {
+    let files = crate::proc::files();
+    if Rc::strong_count(files.as_ref().unwrap()) > 1 {
+        *files = Some(fork());
+    }
 }
 
-pub fn exit() {
-    *FILES.get() = Files::EMPTY;
+pub fn umask(mask: u64) -> Result<u64> {
+    let old = core::mem::replace(&mut files().umask, mask as u32 & 0o777);
+    Ok(old as u64)
 }
 
 pub fn close_on_exec() {
@@ -125,7 +131,7 @@ pub fn chdir(path: u64) -> Result<u64> {
     if !fs::is_dir(&node) {
         return Err(ENOTDIR);
     }
-    FILES.get().cwd = Some(node);
+    files().cwd = node;
     Ok(0)
 }
 
@@ -134,7 +140,7 @@ pub fn fchdir(fd: u64) -> Result<u64> {
     if !fs::is_dir(&node) {
         return Err(ENOTDIR);
     }
-    FILES.get().cwd = Some(node);
+    files().cwd = node;
     Ok(0)
 }
 

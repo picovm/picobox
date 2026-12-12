@@ -83,10 +83,8 @@ extern "C" fn kmain() -> ! {
     let flags = unsafe { BOOT.add(24).cast::<u32>().read() };
     time::init(unsafe { BOOT.add(8).cast::<u64>().read() });
     frame::init();
-    mm::init();
     fs::init();
-    fd::init(flags & worldline_abi::BOOT_STDIN != 0);
-    proc::init();
+    proc::init(fd::init(flags & worldline_abi::BOOT_STDIN != 0));
 
     // The boot strings: argc arguments, envc environment entries, the cwd.
     let argc = unsafe { BOOT.add(16).cast::<u32>().read() } as usize;
@@ -111,10 +109,7 @@ extern "C" fn kmain() -> ! {
     fs::replace_file(b"/etc", b"resolv.conf", resolv);
     let cmd = argv[0].clone();
     match exec::exec(&cmd, argv, envp, true) {
-        Ok((entry, sp, exe)) => {
-            proc::set_exe(exe);
-            arch::enter_user(&TrapFrame::new(entry, sp))
-        }
+        Ok((entry, sp)) => arch::enter_user(&TrapFrame::new(entry, sp)),
         Err(e) => {
             log!("{}: errno {e}", core::str::from_utf8(&cmd).unwrap_or("?"));
             sys_exit(127) // like a shell's "command not found"
@@ -169,7 +164,7 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_fchmod => file::fchmod(a0, a1),
             __NR_fchownat => file::fchownat(a0, a1, a2, a3, a4),
             __NR_fchown => file::fchown(a0, a1, a2),
-            __NR_umask => file::umask(a0),
+            __NR_umask => fd::umask(a0),
             __NR_chdir => fd::chdir(a0),
             __NR_fchdir => fd::fchdir(a0),
             __NR_close_range => fd::close_range(a0, a1, a2),

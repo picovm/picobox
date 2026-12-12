@@ -5,14 +5,12 @@
 //!
 //! A process is a group of threads sharing an address space and files; its
 //! pid is its first thread's tid. A CLONE_VM child (vfork) shares its
-//! parent's address space too, until it execs or exits. The running
-//! thread's address space and files live in mm and file; mm keeps the
-//! others, and the other processes' files wait in `files`.
+//! parent's address space too, until it execs or exits. Each thread holds
+//! its address space and files; the running thread's are the ones in use.
 
 use crate::arch::{Cpu, TrapFrame};
 use crate::{BLOCK, Global, Result, exec, fd, mm, net, sys_exit, time};
 use crate::{user_bytes, user_bytes_mut, user_cstr};
-use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::cell::RefCell;
@@ -79,16 +77,15 @@ struct Thread {
     suspend_mask: Option<u64>,
     /// A vfork parent waits until this child execs or exits.
     vfork_child: Option<u32>,
-    /// Its program's file (/proc/self/exe).
-    exe: Vec<u8>,
-    /// Its address space (see mm).
-    mm: u32,
+    /// Its address space and files; none once its process exits.
+    mm: Option<mm::SpaceRef>,
+    files: Option<fd::FilesRef>,
     frame: TrapFrame,
     cpu: Cpu,
 }
 
 impl Thread {
-    fn new(tid: u32, pid: u32, ppid: u32, mm: u32, frame: TrapFrame, cpu: Cpu) -> Self {
+    fn new(tid: u32, pid: u32, ppid: u32, files: fd::FilesRef, frame: TrapFrame, cpu: Cpu) -> Self {
         Thread {
             ids: Ids::default(),
             tid,
@@ -113,8 +110,8 @@ impl Thread {
             handler_cpus: Vec::new(),
             suspend_mask: None,
             vfork_child: None,
-            exe: Vec::new(),
-            mm,
+            mm: None,
+            files: Some(files),
             frame,
             cpu,
         }
@@ -133,8 +130,6 @@ struct Procs {
     current: usize,
     next_tid: u32,
     events: u64,
-    /// The files of the processes not running, by pid.
-    files: BTreeMap<u32, fd::Files>,
 }
 
 static PROCS: Global<Procs> = Global::new(Procs {
@@ -142,18 +137,28 @@ static PROCS: Global<Procs> = Global::new(Procs {
     current: 0,
     next_tid: 2,
     events: 0,
-    files: BTreeMap::new(),
 });
 
 /// The first process, pid 1, is the one running at boot.
-pub fn init() {
-    let first = Thread::new(1, 1, 0, mm::id(), TrapFrame::default(), Cpu::default());
+/// Its space comes with the program it execs.
+pub fn init(files: fd::FilesRef) {
+    let first = Thread::new(1, 1, 0, files, TrapFrame::default(), Cpu::default());
     PROCS.get().list.push(first);
 }
 
 fn cur() -> &'static mut Thread {
     let procs = PROCS.get();
     &mut procs.list[procs.current]
+}
+
+/// The running thread's address space.
+pub fn mm() -> &'static mut Option<mm::SpaceRef> {
+    &mut cur().mm
+}
+
+/// The running thread's files.
+pub fn files() -> &'static mut Option<fd::FilesRef> {
+    &mut cur().files
 }
 
 /// Something happened that may unblock a thread: a pipe was written or
@@ -173,15 +178,6 @@ pub fn getpid() -> Result<u64> {
 
 pub fn gettid() -> Result<u64> {
     Ok(cur().tid as u64)
-}
-
-pub fn exe() -> Vec<u8> {
-    cur().exe.clone()
-}
-
-/// The program pid 1 runs, from boot.
-pub fn set_exe(exe: Vec<u8>) {
-    (cur().exe, cur().mm) = (exe, mm::id());
 }
 
 /// getuid and geteuid, getgid and getegid: `which` is 0 for the real id,
@@ -576,23 +572,20 @@ fn wake(t: &mut Thread, result: Result<u64>) {
 
 fn switch(frame: &mut TrapFrame, next: usize) {
     let procs = PROCS.get();
-    let (old_pid, new_pid) = (procs.list[procs.current].pid, procs.list[next].pid);
     if next != procs.current {
         let me = &mut procs.list[procs.current];
         if !me.exited {
             me.frame = frame.clone();
             me.cpu.save();
         }
-        if old_pid != new_pid {
-            if procs.list.iter().any(|t| t.pid == old_pid && !t.exited) {
-                let mut files = fd::Files::EMPTY;
-                fd::swap(&mut files);
-                procs.files.insert(old_pid, files);
-            }
-            fd::swap(&mut procs.files.remove(&new_pid).unwrap());
-        }
+        let old = me.mm.clone();
         let t = &mut procs.list[next];
-        mm::switch_to(t.mm);
+        let new = t.mm.as_ref().unwrap();
+        if !old.is_some_and(|old| Rc::ptr_eq(&old, new)) {
+            new.get().activate();
+        }
+        // Current from here: a fault writing its memory is in its space.
+        procs.current = next;
         if t.set_tid != 0 {
             user_bytes_mut(core::mem::take(&mut t.set_tid), 4)
                 .copy_from_slice(&t.tid.to_le_bytes());
@@ -607,9 +600,9 @@ fn switch(frame: &mut TrapFrame, next: usize) {
     procs.current = procs.list.iter().position(|t| t.tid == tid).unwrap();
 }
 
-/// fork, vfork, and threads (clone with CLONE_THREAD). A new process gets
-/// a copy of the memory (or with CLONE_VM shares it) and of the fd table,
-/// sharing the open files; a thread shares both.
+/// fork, vfork, and threads (clone with CLONE_THREAD). The child gets a
+/// copy of the memory (with CLONE_VM, the same) and of the file table (with
+/// CLONE_FILES, the same), sharing the open files.
 pub fn clone(
     frame: &TrapFrame,
     flags: u64,
@@ -634,19 +627,21 @@ pub fn clone(
         cpu.set_tls(tls);
     }
     let me = cur();
-    let mm = match (share_vm, thread) {
-        (false, _) => mm::fork(),
-        (true, false) => mm::share(),
-        (true, true) => me.mm,
+    let files = match flags & CLONE_FILES != 0 {
+        true => me.files.clone().unwrap(),
+        false => fd::fork(),
     };
     let mut t = match thread {
-        true => Thread::new(tid, me.pid, me.ppid, mm, child, cpu),
-        false => Thread::new(tid, tid, me.pid, mm, child, cpu),
+        true => Thread::new(tid, me.pid, me.ppid, files, child, cpu),
+        false => Thread::new(tid, tid, me.pid, files, child, cpu),
     };
+    t.mm = Some(match share_vm {
+        true => me.mm.clone().unwrap(),
+        false => mm::fork(),
+    });
     if flags & CLONE_CHILD_CLEARTID != 0 {
         t.clear_tid = ctid;
     }
-    t.exe = me.exe.clone();
     t.ids = me.ids.clone();
     t.sigmask = me.sigmask;
     t.actions = match thread {
@@ -658,9 +653,6 @@ pub fn clone(
     }
     if flags & CLONE_CHILD_SETTID != 0 {
         t.set_tid = ctid;
-    }
-    if !thread {
-        procs.files.insert(tid, fd::fork());
     }
     if flags & CLONE_VFORK != 0 {
         me.vfork_child = Some(tid);
@@ -693,15 +685,19 @@ pub fn execve(frame: &mut TrapFrame, path: u64, argv: u64, envp: u64) -> Result<
         Ok(list)
     };
     let (argv, envp) = (strings(argv)?, strings(envp)?);
-    let (entry, sp, exe) = exec::exec(user_cstr(path)?, argv, envp, false)?;
-    (cur().exe, cur().mm) = (exe, mm::id());
-    // The process's other threads end (it keeps its pid).
+    let (entry, sp) = exec::exec(user_cstr(path)?, argv, envp, false)?;
+    // The process's other threads end (it keeps its pid), letting go of
+    // the old space, now that the new one is active.
     let (me, pid) = (cur().tid, cur().pid);
+    let mut gone = Vec::new();
     for t in PROCS.get().list.iter_mut() {
         if t.pid == pid && t.tid != me {
             t.exited = true;
+            gone.push((t.mm.take(), t.files.take()));
         }
     }
+    drop(gone); // out of the loop: dropping files may call event()
+    fd::unshare();
     fd::close_on_exec();
     let t = cur();
     let actions = *t.actions.borrow();
@@ -753,8 +749,14 @@ fn end_process(status: u32) -> Result<u64> {
             sig => 128 + sig,
         } as u64);
     }
-    mm::exit();
-    fd::exit();
+    // Its memory and files go now, the zombie's too, once off its page
+    // tables, and out of the loop: dropping files may call event().
+    crate::arch::activate(worldline_abi::PAGE_TABLES);
+    let gone: Vec<_> = (PROCS.get().list.iter_mut())
+        .filter(|t| t.pid == pid)
+        .map(|t| (t.mm.take(), t.files.take()))
+        .collect();
+    drop(gone);
     release_vfork_parent();
     let parent = cur().ppid;
     for t in &mut PROCS.get().list {

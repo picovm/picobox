@@ -8,7 +8,7 @@
 use crate::frame::{self, PAGE};
 use crate::fs::{Data, Kind, NodeRef};
 use crate::{Global, Result, arch, phys, user_bytes_mut};
-use alloc::collections::BTreeMap;
+use alloc::rc::Rc;
 use alloc::vec;
 use alloc::vec::Vec;
 use linux_raw_sys::errno::*;
@@ -37,38 +37,26 @@ struct Vma {
 }
 
 /// An address space, shared by a process's threads and by processes made
-/// with CLONE_VM (vfork, posix_spawn).
+/// with CLONE_VM (vfork, posix_spawn): each holds a `SpaceRef`, and the
+/// last to let go frees it.
 pub struct Space {
-    id: u32,
-    /// The processes using it; the last one to exit or exec frees it.
-    users: u32,
     pml4: u64,
+    /// Its program's file (/proc/self/exe), as exec found it.
+    exe: Vec<u8>,
     /// Sorted, non-overlapping.
     vmas: Vec<Vma>,
     brk_start: u64,
     brk: u64,
 }
 
-/// The running thread's address space; the others wait in PARKED.
-static SPACE: Global<Space> = Global::new(Space::EMPTY);
-static PARKED: Global<BTreeMap<u32, Space>> = Global::new(BTreeMap::new());
-static NEXT_ID: Global<u32> = Global::new(1);
+pub type SpaceRef = Rc<Global<Space>>;
 
-pub fn init() {
-    *SPACE.get() = Space::new();
-    arch::activate(SPACE.get().pml4);
+/// The running thread's space.
+fn space() -> &'static mut Space {
+    crate::proc::mm().as_ref().unwrap().get()
 }
 
 impl Space {
-    const EMPTY: Space = Space {
-        id: 0,
-        users: 0,
-        pml4: 0,
-        vmas: Vec::new(),
-        brk_start: 0,
-        brk: 0,
-    };
-
     fn new() -> Space {
         let stack = Vma {
             start: STACK_TOP - STACK_SIZE,
@@ -77,19 +65,23 @@ impl Space {
             file: None,
             shared: false,
         };
-        *NEXT_ID.get() += 1;
         Space {
-            id: *NEXT_ID.get(),
-            users: 1,
             pml4: arch::new_page_table(),
+            exe: Vec::new(),
             vmas: vec![stack],
             brk_start: 0,
             brk: 0,
         }
     }
 
+    pub fn activate(&self) {
+        arch::activate(self.pml4);
+    }
+}
+
+impl Drop for Space {
     /// Free its pages and page tables. It must not be the active one.
-    fn free(self) {
+    fn drop(&mut self) {
         for v in &self.vmas {
             write_back(self.pml4, v);
         }
@@ -100,35 +92,12 @@ impl Space {
     }
 }
 
-/// The running thread's space.
-pub fn id() -> u32 {
-    SPACE.get().id
-}
-
-/// Run in space `id`, parking the current one (if it is still in use).
-pub fn switch_to(id: u32) {
-    if SPACE.get().id == id {
-        return;
-    }
-    let old = core::mem::replace(SPACE.get(), PARKED.get().remove(&id).unwrap());
-    arch::activate(SPACE.get().pml4);
-    if old.users > 0 {
-        PARKED.get().insert(old.id, old);
-    }
-}
-
-/// One more process uses the current space (CLONE_VM).
-pub fn share() -> u32 {
-    SPACE.get().users += 1;
-    id()
-}
-
 /// A copy of the current space, for fork: both share its pages, read-only,
 /// until one of them writes; a shared mapping's stay writable in both.
-pub fn fork() -> u32 {
-    let cur = SPACE.get();
+pub fn fork() -> SpaceRef {
+    let cur = space();
     let mut new = Space::new();
-    (new.brk_start, new.brk) = (cur.brk_start, cur.brk);
+    (new.brk_start, new.brk, new.exe) = (cur.brk_start, cur.brk, cur.exe.clone());
     new.vmas = cur.vmas.clone();
     for v in &cur.vmas {
         arch::fork(
@@ -140,34 +109,24 @@ pub fn fork() -> u32 {
             &mut frame::share,
         );
     }
-    arch::activate(cur.pml4); // flush the TLB of the pages made read-only
-    let id = new.id;
-    PARKED.get().insert(id, new);
-    id
+    cur.activate(); // flush the TLB of the pages made read-only
+    Rc::new(Global::new(new))
 }
 
 /// A fresh space for exec. The old one is freed, unless another process
 /// still uses it (a vfork parent).
 pub fn reset() {
-    let mut old = core::mem::replace(SPACE.get(), Space::new());
-    arch::activate(SPACE.get().pml4);
-    old.users -= 1;
-    match old.users {
-        0 => old.free(),
-        _ => _ = PARKED.get().insert(old.id, old),
-    }
+    let new = Space::new();
+    new.activate();
+    *crate::proc::mm() = Some(Rc::new(Global::new(new)));
 }
 
-/// The running process exits: free its space, unless another process still
-/// uses it, switching to the boot page tables (the kernel's half) until the
-/// next process runs.
-pub fn exit() {
-    let space = SPACE.get();
-    space.users -= 1;
-    if space.users == 0 {
-        arch::activate(worldline_abi::PAGE_TABLES);
-        core::mem::replace(space, Space::EMPTY).free();
-    }
+pub fn exe() -> Vec<u8> {
+    space().exe.clone()
+}
+
+pub fn set_exe(exe: Vec<u8>) {
+    space().exe = exe;
 }
 
 /// The page at `page`, writable and this space's alone: copied if shared.
@@ -184,7 +143,7 @@ fn unshare(pml4: u64, page: u64, frame: u64, prot: u32) -> u64 {
 }
 
 fn insert(start: u64, end: u64, prot: u32, file: Option<(NodeRef, u64)>, shared: bool) {
-    let vmas = &mut SPACE.get().vmas;
+    let vmas = &mut space().vmas;
     let i = vmas.partition_point(|v| v.start < start);
     let v = Vma {
         start,
@@ -198,7 +157,7 @@ fn insert(start: u64, end: u64, prot: u32, file: Option<(NodeRef, u64)>, shared:
 
 /// Make `addr` a VMA boundary.
 fn split(addr: u64) {
-    let vmas = &mut SPACE.get().vmas;
+    let vmas = &mut space().vmas;
     if let Some(i) = vmas.iter().position(|v| v.start < addr && addr < v.end) {
         let v = &vmas[i];
         let file = v
@@ -219,7 +178,7 @@ fn split(addr: u64) {
 fn unmap(start: u64, end: u64) {
     split(start);
     split(end);
-    let space = SPACE.get();
+    let space = space();
     let (gone, kept) = core::mem::take(&mut space.vmas)
         .into_iter()
         .partition(|v| start <= v.start && v.end <= end);
@@ -260,7 +219,7 @@ fn write_back(pml4: u64, v: &Vma) {
 /// The page tables follow VMAs lazily: the first touch of a page faults
 /// here. Returns false if the access is not allowed.
 pub fn page_fault(addr: u64, write: bool) -> bool {
-    let space = SPACE.get();
+    let space = space();
     let i = space.vmas.partition_point(|v| v.end <= addr);
     let Some(v) = space.vmas.get(i).filter(|v| v.start <= addr) else {
         return false;
@@ -385,7 +344,7 @@ pub fn mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -> Re
 
 /// The highest free range of `len` bytes below the stack.
 pub fn find_gap(len: u64) -> Result<u64> {
-    let mm = SPACE.get();
+    let mm = space();
     let mut top = MMAP_TOP;
     for v in mm.vmas.iter().rev() {
         if v.start >= top {
@@ -411,7 +370,7 @@ pub fn madvise(addr: u64, len: u64, advice: u64) -> Result<u64> {
     if !matches!(advice as u32, MADV_DONTNEED | MADV_FREE) {
         return Ok(0);
     }
-    let space = SPACE.get();
+    let space = space();
     for v in (space.vmas.iter()).filter(|v| v.start < end && addr < v.end && !v.shared) {
         arch::unmap(
             space.pml4,
@@ -426,7 +385,7 @@ pub fn madvise(addr: u64, len: u64, advice: u64) -> Result<u64> {
 /// /proc/self/maps's lines: each mapping, its permissions, and its file.
 pub fn maps() -> Vec<u8> {
     let mut out = Vec::new();
-    for v in &SPACE.get().vmas {
+    for v in &space().vmas {
         let bit = |b: u32, c: char| if v.prot & b != 0 { c } else { '-' };
         let (r, w, x) = (
             bit(PROT_READ, 'r'),
@@ -453,7 +412,7 @@ pub fn mincore(addr: u64, len: u64, vec: u64) -> Result<u64> {
         return Err(EINVAL);
     }
     let end = addr.checked_add(len.next_multiple_of(PAGE)).ok_or(ENOMEM)?;
-    let space = SPACE.get();
+    let space = space();
     let pages = || (addr..end).step_by(PAGE as usize);
     let mapped = |p: u64| space.vmas.iter().any(|v| v.start <= p && p < v.end);
     if !pages().all(mapped) {
@@ -485,7 +444,7 @@ pub fn mremap(old: u64, old_len: u64, new_len: u64, flags: u64) -> Result<u64> {
         return Err(EINVAL);
     }
     let old_end = old + old_len;
-    let space = SPACE.get();
+    let space = space();
     let i = space.vmas.partition_point(|v| v.end <= old);
     let v = space
         .vmas
@@ -522,7 +481,7 @@ pub fn mprotect(addr: u64, len: u64, prot: u64) -> Result<u64> {
     let end = addr.saturating_add(len.next_multiple_of(PAGE));
     split(addr);
     split(end);
-    let space = SPACE.get();
+    let space = space();
     for v in space
         .vmas
         .iter_mut()
@@ -552,7 +511,7 @@ fn page_prot(v: &Vma, frame: u64) -> u32 {
 
 /// Nothing is mapped in [start, end), and it is below the mmap area's top.
 fn is_free(start: u64, end: u64) -> bool {
-    let vmas = &SPACE.get().vmas;
+    let vmas = &space().vmas;
     end <= MMAP_TOP && !vmas.iter().any(|v| v.start < end && start < v.end)
 }
 
@@ -565,13 +524,13 @@ pub fn map_fixed(start: u64, end: u64, prot: u32, file: Option<(NodeRef, u64)>) 
 
 /// The brk heap starts at `end`, after the program.
 pub fn set_brk(end: u64) {
-    let mm = SPACE.get();
+    let mm = space();
     mm.brk_start = end.next_multiple_of(PAGE);
     mm.brk = mm.brk_start;
 }
 
 pub fn brk(addr: u64) -> Result<u64> {
-    let mm = SPACE.get();
+    let mm = space();
     let (old, new) = (mm.brk.next_multiple_of(PAGE), addr.next_multiple_of(PAGE));
     if addr >= mm.brk_start && (new <= old || is_free(old, new)) {
         if new > old {

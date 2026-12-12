@@ -46,8 +46,8 @@ when no mapping maps them), as every shared mapping of the file does, in
 any process and across `fork`: they see each other's writes (mvnd's
 client and its daemon meet in a shared file), and `write`, `ftruncate`,
 and `O_TRUNC` update them (`mm::refresh`). A writable one copies its
-touched pages back into the file when it is unmapped (`munmap`, exit,
-exec) or made read-only, which is enough for Go's linker, which writes its
+touched pages back into the file when it is unmapped (`munmap`, or the
+last exit or exec of the processes sharing the space) or made read-only, which is enough for Go's linker, which writes its
 output that way; a `read` before then sees the old data. Pages are allocated on first touch, in the page fault
 handler:
 
@@ -65,7 +65,8 @@ it any more (copy-on-write). `mmap` places mappings top-down below an 8 MiB
 stack that ends at `0x7fff_ffff_f000` (or at a fixed address); `munmap`,
 `mprotect`, and `brk` split VMAs; `mremap` shrinks a mapping, grows it in
 place, or moves its page table entries to a new range. Walks of the page tables (unmapping,
-`mprotect`) visit only the entries in their range and skip missing tables; exit and exec free the page tables too. `madvise(MADV_DONTNEED)`
+`mprotect`) visit only the entries in their range and skip missing tables; the space's page tables go when the last thread
+holding it exits or execs. `madvise(MADV_DONTNEED)`
 (and `MADV_FREE`) drops a private mapping's pages, so they read as zeros,
 or the file, again, as allocators expect (jemalloc checks); `mincore`
 says which pages are present, and `ENOMEM` past a mapping (GNU grep finds

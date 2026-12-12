@@ -1,10 +1,10 @@
 //! Open files and the file syscalls: paths, reading and writing, metadata,
 //! directories, pipes and socketpairs. The fd table is in fd.rs.
 
-use crate::fd::{cwd, file, install};
+use crate::fd::{cwd, file, files, install};
 use crate::fs::{self, Data, Dev, Kind, NodeRef};
 use crate::{
-    BLOCK, Global, Result, STDERR, STDOUT, out, user_bytes, user_bytes_mut, user_cstr, write_struct,
+    BLOCK, Result, STDERR, STDOUT, out, user_bytes, user_bytes_mut, user_cstr, write_struct,
 };
 use alloc::rc::Rc;
 use alloc::vec::Vec;
@@ -35,8 +35,6 @@ pub fn open_file(node: NodeRef, flags: u32) -> FileRef {
     }))
 }
 
-static UMASK: Global<u32> = Global::new(0o022);
-
 /// Resolve a path argument relative to `dirfd`.
 pub fn lookup(dirfd: u64, path: &[u8], follow: bool) -> Result<NodeRef> {
     if path.is_empty() {
@@ -65,7 +63,7 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
         Ok(node) => node,
         Err(ENOENT) if flags & O_CREAT != 0 => {
             let (dir, name) = fs::resolve_parent(&start(dirfd)?, path)?;
-            let mode = S_IFREG | mode as u32 & 0o7777 & !*UMASK.get();
+            let mode = S_IFREG | mode as u32 & 0o7777 & !files().umask;
             fs::insert(&dir, name, mode, Kind::File(Data::Owned(Vec::new())))?
         }
         Err(e) => return Err(e),
@@ -373,7 +371,7 @@ pub fn faccessat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
 pub fn mkdirat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
     // ".", "..", and "/" exist (tar makes "." first).
     let (dir, name) = parent_of(dirfd, path).map_err(|e| if e == EINVAL { EEXIST } else { e })?;
-    let mode = S_IFDIR | mode as u32 & 0o7777 & !*UMASK.get();
+    let mode = S_IFDIR | mode as u32 & 0o7777 & !files().umask;
     fs::insert(&dir, &name, mode, fs::empty_dir())?;
     Ok(0)
 }
@@ -488,11 +486,6 @@ fn chown(node: &NodeRef, uid: u64, gid: u64) -> Result<u64> {
         }
     }
     Ok(0)
-}
-
-pub fn umask(mask: u64) -> Result<u64> {
-    let old = core::mem::replace(UMASK.get(), mask as u32 & 0o777);
-    Ok(old as u64)
 }
 
 /// Copy from a file to any fd, as read + write. `offset`, if not NULL,

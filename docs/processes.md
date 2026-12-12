@@ -32,18 +32,19 @@ waiting, since what it waits for may be no socket. (A thread woken by a
 ready socket runs: it is not yielding, though no other thread can run.)
 
 A process is a group of threads (its pid is its first thread's tid)
-sharing an address space and fd table. An address space has an id and a
-count of the processes using it (more than one after a `CLONE_VM` clone,
-i.e. vfork); a thread names its space by id, and the last process to exit
-or exec frees it. The running thread's space and fd table live in `mm` and
-`file`; `mm` parks the other spaces, and `proc` the other processes' fd
-tables. The syscall entry saves all
+sharing an address space and a file table (fds, cwd, umask). Each thread
+holds both as reference-counted handles, as Linux's tasks hold their mm
+and files: `CLONE_VM` (threads, vfork) shares the space and `CLONE_FILES`
+the files, otherwise the child gets a copy; the running thread's are the
+ones in use, and the last handle to go frees them (exec lets go of the
+other threads', and makes a file table shared with another process its
+own). The syscall entry saves all
 of a thread's registers (`TrapFrame`); with the FPU, SSE, and AVX state
 (saved by `xsave`) and the TLS pointer (`Cpu`), that is all of its CPU
 state. After each syscall, if
 the current thread can't go on (blocked, exited, a vfork parent, or it
 yielded), the next one that can runs, in round-robin order; switching to
-another process swaps the address space and fd table too.
+a thread in another address space loads its page tables.
 
 `fork` creates a process with a copy of the memory; `vfork` and
 `posix_spawn` (`CLONE_VM`) one sharing it, as in Linux, so the child's

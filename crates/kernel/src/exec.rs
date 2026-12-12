@@ -18,7 +18,7 @@ pub fn exec(
     mut argv: Vec<Vec<u8>>,
     envp: Vec<Vec<u8>>,
     search: bool,
-) -> Result<(u64, u64, Vec<u8>)> {
+) -> Result<(u64, u64)> {
     let envp: Vec<&[u8]> = envp.iter().map(Vec::as_slice).collect();
     let mut path = path.to_vec();
     let mut search = search;
@@ -68,7 +68,8 @@ pub fn exec(
         true => found,
         false => [crate::fs::path_of(&crate::fd::cwd()), b"/".to_vec(), found].concat(),
     };
-    Ok((entry, sp, exe))
+    crate::mm::set_exe(exe);
+    Ok((entry, sp))
 }
 
 fn bytes(node: &NodeRef) -> &'static [u8] {
