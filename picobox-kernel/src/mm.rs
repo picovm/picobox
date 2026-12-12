@@ -466,7 +466,7 @@ pub fn page_fault(addr: u64, write: bool) -> Result<()> {
     }
     let leaf = paging::leaf_table(mm.pml4, page).ok_or(SIGKILL)?;
     let e = paging::entry_in(leaf, page);
-    if let Some(frame) = paging::mapped(*e) {
+    if let Some(frame) = paging::entry_frame(*e) {
         // Already mapped, so a write to a read-only page: copy-on-write
         // (after fork, or from the image), or a page to make writable (a
         // shared mapping's, or one no longer shared), but a shared
@@ -573,7 +573,7 @@ fn map_around(
     let pages = around.max(v.start)..(around + FAULT_AROUND).min(v.end);
     for p in pages.step_by(PAGE as usize) {
         let e = paging::entry_in(leaf, p);
-        if paging::mapped(*e).is_none()
+        if paging::entry_frame(*e).is_none()
             && let Some(frame) = page_of((offset + p - v.start) / PAGE)
         {
             paging::set_entry(e, p, frame, v.prot & !PROT_WRITE);

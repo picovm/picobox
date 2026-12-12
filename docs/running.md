@@ -705,7 +705,7 @@ kernel's, and RAM), before it writes anything: pages
 present or swapped out, not the shared zero page nor a file's (the
 kernel's slot's pages never written, still its file's, mapped again on a
 restore), but every page a restore mapped from its checkpoint, touched
-or not (`Memory::mapped`: one not touched is in no page table), and not all zeros (RAM
+or not (`Memory.mapped`: one not touched is in no page table), and not all zeros (RAM
 is in 2 MiB host pages, mostly zeros at first); not the image's, which
 the guest never writes (`files.md`'s I1). The extents' count and table
 go before them, and a restore checks the file holds them all, so a

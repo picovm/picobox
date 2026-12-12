@@ -394,7 +394,7 @@ public, and the vCPU's state is plain bytes (`Cpu` is `repr(C)`), so the host
 writes one out as a checkpoint and builds one again over fresh memory
 (`Memory::new`), the checkpoint's pages mapped over it from its file
 (`Memory::map_file`, which keeps the ranges for the next checkpoint's
-`Memory::mapped`), to resume (`running.md`).
+`Memory.mapped`), to resume (`running.md`).
 
 
 CPUID is not the host's but a fixed table, `PINNED` in lib.rs's x86 and KVM section, the

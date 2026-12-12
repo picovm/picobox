@@ -150,7 +150,7 @@ pub fn entry_in(leaf: &mut [u64; ENTRIES], addr: u64) -> &mut u64 {
 }
 
 /// The frame an entry maps, if any (a PROT_NONE page's too).
-pub fn mapped(e: u64) -> Option<u64> {
+pub fn entry_frame(e: u64) -> Option<u64> {
     (e != 0).then_some(e & ADDR_MASK)
 }
 
@@ -189,7 +189,7 @@ fn flush(addr: u64) {
 
 /// The frame mapped at `addr`, if any.
 pub fn translate(pml4: u64, addr: u64) -> Option<u64> {
-    mapped(table(walk_to_leaf(pml4, addr, false)?)[index(addr, 0)])
+    entry_frame(table(walk_to_leaf(pml4, addr, false)?)[index(addr, 0)])
 }
 
 /// The last-level table for `addr`, creating missing tables if `create`
