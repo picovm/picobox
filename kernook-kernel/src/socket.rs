@@ -1027,7 +1027,8 @@ pub fn recvmsg(fd: u64, msg: u64, flags: u64) -> Result<u64> {
         let State::Host(host) = &mut socket.borrow_mut().state else { break };
         let at = buf.len();
         buf.resize(room.min(at + MAX_READ), 0);
-        let len = host.recv(&mut buf, true, false, at)?.len as usize;
+        // Non-blocking: only what is there now.
+        let len = host.recv(&mut buf, true, peek, at)?.len as usize;
         full = len == buf.len();
         buf.truncate(len);
     }
