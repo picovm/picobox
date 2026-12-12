@@ -13,7 +13,7 @@ pub const SEC: u64 = 1_000_000_000;
 // ## Clocks
 
 /// The two numbers every clock is made of, in ns.
-#[repr(C)] // `monotonic` first: the host's trace reads it (host/src/profile.rs)
+#[repr(C)] // `monotonic` first: the host's trace reads it (kernook-cli/src/profile.rs)
 struct Clock {
     /// Time since boot: it advances 1 µs per read, so loops waiting for
     /// time to pass still finish, and jumps to the end of a sleep or

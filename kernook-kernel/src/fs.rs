@@ -563,11 +563,11 @@ impl Inode {
         Some(frames[index])
     }
 
-    /// Its first page in the image and how many of its pages are there: 0
-    /// for a file changed or new.
-    pub fn lower_extent(&self) -> (u32, u32) {
-        let Pages::Lower(first) = *self.data() else { return (0, 0) };
-        (first, self.stat.size.div_ceil(PAGE) as u32)
+    /// Its first page in the image and how many of its pages are there:
+    /// none for a file changed or new.
+    pub fn lower_extent(&self) -> Option<(u32, u32)> {
+        let Pages::Lower(first) = *self.data() else { return None };
+        Some((first, self.stat.size.div_ceil(PAGE) as u32))
     }
 
     /// Page `index`, if the file has it: in the image, or a frame.

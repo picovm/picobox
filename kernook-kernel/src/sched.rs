@@ -592,6 +592,11 @@ pub(crate) fn unpark(what: Key, n: u64, ret: Result<u64>) -> u64 {
 /// setitimer(ITIMER_REAL): SIGALRM in virtual time, once (a repeating timer
 /// is logged as missing). The timers of CPU time are EINVAL: it isn't
 /// counted.
+/// A process's real-time timer (setitimer's ITIMER_REAL, alarm): when it
+/// fires, in virtual time, once.
+#[derive(Default)]
+pub(crate) struct Alarm(Option<u64>);
+
 pub fn setitimer(which: u64, new: u64, old: u64) -> Result<u64> {
     if which != ITIMER_REAL as u64 {
         return Err(EINVAL);
@@ -616,26 +621,27 @@ pub fn alarm(secs: u64) -> Result<u64> {
 }
 
 pub(crate) fn set_alarm(value: u64) {
-    process().alarm = if value == 0 { None } else { Some(time::monotonic().saturating_add(value)) };
+    process().alarm.0 =
+        if value == 0 { None } else { Some(time::monotonic().saturating_add(value)) };
     alarms_changed();
 }
 
 /// What is left of the current process's alarm.
 fn alarm_left() -> u64 {
-    process().alarm.map_or(0, |when| when.saturating_sub(time::monotonic()))
+    process().alarm.0.map_or(0, |when| when.saturating_sub(time::monotonic()))
 }
 
 /// A process's alarm was set or cleared: find the earliest again.
 fn alarms_changed() {
-    SCHED.get().next_alarm = processes().filter_map(|p| p.alarm).min();
+    SCHED.get().next_alarm = processes().filter_map(|p| p.alarm.0).min();
 }
 
 /// SIGALRM for each alarm due. Only off the exit path's common case,
 /// which tests `next_alarm` itself.
 fn fire_alarms() {
     let now = time::monotonic();
-    for p in processes().filter(|p| p.alarm.is_some_and(|when| when <= now)) {
-        p.alarm = None;
+    for p in processes().filter(|p| p.alarm.0.is_some_and(|when| when <= now)) {
+        p.alarm.0 = None;
         signal::send(p.pid, SIGALRM, None);
         alarms_changed();
     }

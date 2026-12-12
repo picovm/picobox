@@ -52,9 +52,9 @@ pub enum Map {
     /// MAP_PRIVATE of a file. `extent`: if the file was unchanged when it
     /// was mapped, its first page in the image and how many it has there,
     /// so that a fault finds its page by arithmetic, borrowing no inode.
-    /// It keeps them if the file changes later. 0 pages:
+    /// It keeps them if the file changes later. None:
     /// through the inode.
-    Private { inode: InodeRef, offset: u64, extent: (u32, u32) },
+    Private { inode: InodeRef, offset: u64, extent: Option<(u32, u32)> },
     /// MAP_SHARED: it maps the file's own frames (`fs::Pages`), writable,
     /// as every shared mapping of the file does, in any process, so they
     /// and read() and write() see one another at once. `may_write` false
@@ -481,9 +481,7 @@ pub fn page_fault(addr: u64, write: bool) -> core::result::Result<(), u32> {
         }
         frame::put(frame);
     }
-    if let Map::Private { offset, extent: (first_page, image_pages), .. } = v.map
-        && image_pages > 0
-    {
+    if let Map::Private { offset, extent: Some((first_page, image_pages)), .. } = v.map {
         let image = |index| {
             (index < image_pages as u64).then(|| frame::ram() + (first_page as u64 + index) * PAGE)
         };
@@ -709,8 +707,8 @@ pub fn write_with_len(bytes: &[u8], buf: u64, len: u64) -> Result<()> {
 /// What a syscall's faults at addresses no mapping allows replaced
 /// (`absorb`), put back as it returns (`absorbing`).
 struct Absorbed {
-    /// The running syscall's number: only its faults are absorbed.
-    syscall: Option<u64>,
+    /// Whether a syscall runs: only its faults are absorbed.
+    in_syscall: bool,
     /// The pages absorbed, each with the entry it had: 16 bytes a page, so
     /// 4 MiB for a 1 GiB bad buffer, back to the heap as they are put back.
     kept: Vec<(u64, u64)>,
@@ -720,7 +718,7 @@ struct Absorbed {
 }
 
 static ABSORBED: Global<Absorbed> =
-    Global::new(Absorbed { syscall: None, kept: Vec::new(), scratch: None });
+    Global::new(Absorbed { in_syscall: false, kept: Vec::new(), scratch: None });
 
 /// The kernel's fault at `addr`, in the program's half, that `page_fault`
 /// refused (no mapping allows the access): during a syscall, the scratch
@@ -730,7 +728,7 @@ static ABSORBED: Global<Absorbed> =
 /// the program's half.
 pub fn absorb(addr: u64) -> bool {
     let a = ABSORBED.get();
-    if a.syscall.is_none() || addr >= TASK_SIZE_MAX {
+    if !a.in_syscall || addr >= TASK_SIZE_MAX {
         return false;
     }
     let scratch = *a.scratch.get_or_insert_with(|| frame::alloc(frame::Pool::Programs));
@@ -752,9 +750,9 @@ pub fn put_all_back() {
 /// as it returns (or stops to wait) its pages are put back as they were,
 /// and it fails with EFAULT.
 pub fn absorbing(nr: u64, syscall: impl FnOnce() -> Result<u64>) -> Result<u64> {
-    ABSORBED.get().syscall = Some(nr);
+    ABSORBED.get().in_syscall = true;
     let ret = syscall();
-    seen().syscall = None;
+    seen().in_syscall = false;
     if !absorbed() {
         return ret; // nearly every syscall: put_all_back not called
     }

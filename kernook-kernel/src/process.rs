@@ -37,9 +37,9 @@ pub(crate) struct Process {
     /// Its group (kill(-pgid)).
     pub(crate) pgid: u32,
     pub(crate) actions: SigActions,
-    /// Its real-time timer (setitimer's ITIMER_REAL, alarm): when it fires,
-    /// in virtual time, once. A fork's child has none; exec keeps it.
-    pub(crate) alarm: Option<u64>,
+    /// Its real-time timer (sched.rs's): a fork's child has none; exec
+    /// keeps it.
+    pub(crate) alarm: sched::Alarm,
     /// For a SIGCHLD waiting: the child that exited last.
     pub(crate) child_exit: ChildExit,
     pub(crate) state: State,
@@ -184,7 +184,7 @@ pub fn init(files: fd::Files) {
         ppid: 0,
         pgid: 1,
         actions,
-        alarm: None,
+        alarm: sched::Alarm::default(),
         child_exit: ChildExit::default(),
         state,
         cred,
@@ -308,7 +308,7 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
             ppid: p.pid,
             pgid: p.pgid,
             actions: if clear { signal::after_exec(&p.actions) } else { p.actions },
-            alarm: None,
+            alarm: sched::Alarm::default(),
             child_exit: ChildExit::default(),
             state: State::Live { mm: forked.or_else(|| mm.clone()), files: files.clone() },
             cred: p.cred,
