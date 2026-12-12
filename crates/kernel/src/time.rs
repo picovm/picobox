@@ -36,9 +36,19 @@ pub fn uptime_ns() -> u64 {
 
 /// A timespec at `addr`, in nanoseconds.
 pub fn timespec(addr: u64) -> u64 {
+    let [secs, ns] = pair(addr);
+    secs * 1_000_000_000 + ns
+}
+
+/// A timeval (seconds, microseconds) at `addr`, in nanoseconds.
+pub fn timeval(addr: u64) -> u64 {
+    let [secs, us] = pair(addr);
+    secs * 1_000_000_000 + us * 1000
+}
+
+fn pair(addr: u64) -> [u64; 2] {
     let t = user_bytes(addr, 16);
-    let secs = u64::from_le_bytes(t[..8].try_into().unwrap());
-    secs * 1_000_000_000 + u64::from_le_bytes(t[8..].try_into().unwrap())
+    [&t[..8], &t[8..]].map(|b| u64::from_le_bytes(b.try_into().unwrap()))
 }
 
 /// When a wait for `ns` ends: `ns` from now, or with `absolute` the time

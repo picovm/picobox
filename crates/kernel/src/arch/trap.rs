@@ -3,7 +3,6 @@
 
 use super::{rdmsr, wrmsr};
 use core::arch::{asm, global_asm};
-use linux_raw_sys::general::*;
 
 global_asm!(
     r#"
@@ -82,64 +81,8 @@ unsafe extern "C" {
     pub fn exception_stubs();
 }
 
-/// x86-64's older syscalls, as the calls that replaced them.
-pub fn translate(nr: u32, a: [u64; 6]) -> (u32, [u64; 6]) {
-    let cwd = AT_FDCWD as u64;
-    match nr {
-        __NR_open => (__NR_openat, [cwd, a[0], a[1], a[2], 0, 0]),
-        __NR_stat => (__NR_newfstatat, [cwd, a[0], a[1], 0, 0, 0]),
-        __NR_lstat => (
-            __NR_newfstatat,
-            [cwd, a[0], a[1], AT_SYMLINK_NOFOLLOW as u64, 0, 0],
-        ),
-        __NR_readlink => (__NR_readlinkat, [cwd, a[0], a[1], a[2], 0, 0]),
-        __NR_access => (__NR_faccessat, [cwd, a[0], a[1], 0, 0, 0]),
-        __NR_mkdir => (__NR_mkdirat, [cwd, a[0], a[1], 0, 0, 0]),
-        __NR_symlink => (__NR_symlinkat, [a[0], cwd, a[1], 0, 0, 0]),
-        __NR_unlink => (__NR_unlinkat, [cwd, a[0], 0, 0, 0, 0]),
-        __NR_rmdir => (__NR_unlinkat, [cwd, a[0], AT_REMOVEDIR as u64, 0, 0, 0]),
-        __NR_rename => (__NR_renameat, [cwd, a[0], cwd, a[1], 0, 0]),
-        __NR_chmod => (__NR_fchmodat, [cwd, a[0], a[1], 0, 0, 0]),
-        __NR_dup2 => (__NR_dup3, [a[0], a[1], 0, 0, 0, 0]),
-        __NR_getrlimit => (__NR_prlimit64, [0, a[0], 0, a[1], 0, 0]),
-        __NR_faccessat2 => (__NR_faccessat, [a[0], a[1], a[2], 0, 0, 0]),
-        __NR_epoll_create => (__NR_epoll_create1, [0; 6]),
-        __NR_epoll_wait => (__NR_epoll_pwait, [a[0], a[1], a[2], a[3], 0, 0]),
-        __NR_eventfd => (__NR_eventfd2, [a[0], 0, 0, 0, 0, 0]),
-        __NR_pipe => (__NR_pipe2, [a[0], 0, 0, 0, 0, 0]),
-        __NR_link => (__NR_linkat, [cwd, a[0], cwd, a[1], 0, 0]),
-        __NR_fork => (__NR_clone, [SIGCHLD as u64, 0, 0, 0, 0, 0]),
-        __NR_vfork => (
-            __NR_clone,
-            [(CLONE_VM | CLONE_VFORK | SIGCHLD) as u64, 0, 0, 0, 0, 0],
-        ),
-        _ => (nr, a),
-    }
-}
-
-/// Syscalls only x86-64 has.
-pub fn syscall(nr: u32, a: [u64; 6]) -> Option<crate::Result<u64>> {
-    match nr {
-        __NR_arch_prctl => Some(arch_prctl(a[0], a[1])),
-        __NR_time => Some(crate::time::time(a[0])),
-        __NR_poll => Some(crate::poll::poll(a[0], a[1], a[2])),
-        __NR_select => Some(select(a)),
-        _ => None,
-    }
-}
-
-/// x86-64's select: pselect6 with a timeval (seconds, microseconds).
-fn select(a: [u64; 6]) -> crate::Result<u64> {
-    let timeout = (a[4] != 0).then(|| {
-        let tv = crate::user_bytes(a[4], 16);
-        let [secs, us] = [&tv[..8], &tv[8..]].map(|b| u64::from_le_bytes(b.try_into().unwrap()));
-        secs * 1_000_000_000 + us * 1000
-    });
-    crate::poll::select(a[0], [a[1], a[2], a[3]], timeout)
-}
-
 /// Only setting the TLS pointer (fs base).
-fn arch_prctl(code: u64, addr: u64) -> crate::Result<u64> {
+pub fn arch_prctl(code: u64, addr: u64) -> crate::Result<u64> {
     match code {
         0x1002 => unsafe { wrmsr(FS_BASE, addr) }, // ARCH_SET_FS
         _ => return Err(linux_raw_sys::errno::EINVAL),

@@ -126,8 +126,9 @@ extern "C" fn kmain() -> ! {
 
 /// Called by the arch code for every syscall.
 fn syscall(frame: &mut TrapFrame) {
-    let (nr, a) = arch::translate(frame.syscall_nr() as u32, frame.args());
-    let [a0, a1, a2, a3, a4, a5] = a;
+    let nr = frame.syscall_nr() as u32;
+    let [a0, a1, a2, a3, a4, a5] = frame.args();
+    const CWD: u64 = AT_FDCWD as u64;
     // A thread woken from a wait finishes the syscall it blocked in.
     let ret = match proc::woken() {
         Some(ret) => ret,
@@ -228,14 +229,43 @@ fn syscall(frame: &mut TrapFrame) {
             __NR_wait4 => proc::wait4(a0, a1, a2),
             __NR_exit => proc::exit(a0),
             __NR_exit_group => proc::exit_group(a0),
-            nr => arch::syscall(nr, a).unwrap_or_else(|| {
+            // x86-64's older calls, as the ones that replaced them.
+            __NR_open => file::openat(CWD, a0, a1, a2),
+            __NR_stat => file::newfstatat(CWD, a0, a1, 0),
+            __NR_lstat => file::newfstatat(CWD, a0, a1, AT_SYMLINK_NOFOLLOW as u64),
+            __NR_readlink => file::readlinkat(CWD, a0, a1, a2),
+            __NR_access => file::faccessat(CWD, a0, a1),
+            __NR_faccessat2 => file::faccessat(a0, a1, a2),
+            __NR_mkdir => file::mkdirat(CWD, a0, a1),
+            __NR_symlink => file::symlinkat(a0, CWD, a1),
+            __NR_unlink => file::unlinkat(CWD, a0, 0),
+            __NR_rmdir => file::unlinkat(CWD, a0, AT_REMOVEDIR as u64),
+            __NR_rename => file::renameat(CWD, a0, CWD, a1),
+            __NR_link => file::linkat(CWD, a0, CWD, a1, 0),
+            __NR_chmod => file::fchmodat(CWD, a0, a1),
+            __NR_dup2 => fd::dup3(a0, a1, 0),
+            __NR_getrlimit => sys::prlimit64(a0, a1),
+            __NR_epoll_create => poll::epoll_create1(0),
+            __NR_epoll_wait => poll::epoll_pwait(a0, a1, a2, a3),
+            __NR_eventfd => poll::eventfd2(a0, 0),
+            __NR_pipe => file::pipe2(a0, 0),
+            __NR_fork => proc::clone(frame, SIGCHLD as u64, 0, 0, 0, 0),
+            __NR_vfork => {
+                let flags = (CLONE_VM | CLONE_VFORK | SIGCHLD) as u64;
+                proc::clone(frame, flags, 0, 0, 0, 0)
+            }
+            __NR_poll => poll::poll(a0, a1, a2),
+            __NR_select => poll::select(a0, [a1, a2, a3], (a4 != 0).then(|| time::timeval(a4))),
+            __NR_time => time::time(a0),
+            __NR_arch_prctl => arch::arch_prctl(a0, a1),
+            nr => {
                 // Once each: programs often try one and fall back.
                 static LOGGED: Global<[bool; 512]> = Global::new([false; 512]);
                 if !core::mem::replace(&mut LOGGED.get()[nr as usize % 512], true) {
                     log!("unimplemented syscall {nr}");
                 }
                 Err(ENOSYS)
-            }),
+            }
         },
     };
     match ret {
