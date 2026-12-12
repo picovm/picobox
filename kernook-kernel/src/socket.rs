@@ -1028,23 +1028,8 @@ fn user_sockaddr(addr: u64, len: u64) -> Result<&'static [u8]> {
     user::read_bytes(addr, len)
 }
 
-/// Every sockaddr starts with its family, in this many bytes.
-pub(crate) const FAMILY_LEN: usize = 2;
-
 /// A sockaddr_un's family: all of an unnamed one's address.
 const UNNAMED_UNIX: [u8; 2] = (AF_UNIX as u16).to_le_bytes();
-
-/// Whether `addr` is of `family` (AF_*).
-fn is_family(addr: &[u8], family: u32) -> bool {
-    addr.get(..FAMILY_LEN) == Some(&(family as u16).to_le_bytes())
-}
-
-/// Whether `at` is the guest's own address: a loopback address, any
-/// address, or its address on Docker's network (`GUEST_IP`).
-pub fn is_own_addr(at: SocketAddr) -> bool {
-    let ip = at.ip().to_canonical();
-    ip.is_loopback() || ip.is_unspecified() || ip == GUEST_IP
-}
 
 /// Any internet address of `family`, port 0.
 fn any_ip(family: u32) -> SocketAddr {
@@ -1085,7 +1070,3 @@ fn unix_path(addr: &[u8]) -> Result<&[u8]> {
     }
     if path.is_empty() { Err(EINVAL) } else { Ok(path) }
 }
-
-/// The guest's own address beside loopback: a container's on Docker's
-/// network, its eth0's.
-const GUEST_IP: Ipv4Addr = Ipv4Addr::new(172, 17, 0, 2);

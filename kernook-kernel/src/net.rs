@@ -15,12 +15,13 @@
 //! - Waiting: what blocked threads await, and the POLL that asks for it.
 
 use crate::sched::{self, Key};
-use crate::socket::{FAMILY_LEN, Received, is_own_addr};
+use crate::socket::Received;
 use crate::{Global, Result, frame, hypercall, process, would_block};
 use alloc::vec::Vec;
 use core::net::SocketAddr;
 use kernook_abi::{AWAITABLE, Kind, POLL_ROOM, SOCKADDR_IN6_SIZE, inet_addr};
 use kernook_abi::{Channel, EDGE, FIRST_DIALED, FOREVER, How, Hypercall, MAX_READ, MAX_WRITE};
+use kernook_abi::{FAMILY_LEN, is_own_addr};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::net::*;

@@ -1,7 +1,7 @@
 //! Internet addresses, as sockaddrs.
 
 use alloc::vec::Vec;
-use core::net::{IpAddr, SocketAddr};
+use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 /// A sockaddr's family (its first two bytes), and where an internet one's
 /// port (big-endian, the same in both) and address are.
@@ -39,3 +39,22 @@ pub fn sockaddr(at: SocketAddr) -> Vec<u8> {
         IpAddr::V6(ip) => [&head(AF_INET6)[..], &[0; 4], &ip.octets(), &[0; 4]].concat(),
     }
 }
+
+/// Every sockaddr starts with its family, in this many bytes.
+pub const FAMILY_LEN: usize = 2;
+
+/// Whether `addr` is of `family` (AF_*).
+pub fn is_family(addr: &[u8], family: u32) -> bool {
+    addr.get(..FAMILY_LEN) == Some(&(family as u16).to_le_bytes())
+}
+
+/// Whether `at` is the guest's own address: a loopback address, any
+/// address, or its address on Docker's network (`GUEST_IP`).
+pub fn is_own_addr(at: SocketAddr) -> bool {
+    let ip = at.ip().to_canonical();
+    ip.is_loopback() || ip.is_unspecified() || ip == GUEST_IP
+}
+
+/// The guest's own address beside loopback: a container's on Docker's
+/// network, its eth0's.
+pub const GUEST_IP: Ipv4Addr = Ipv4Addr::new(172, 17, 0, 2);
