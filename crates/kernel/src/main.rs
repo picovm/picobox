@@ -65,12 +65,6 @@ impl<T> Global<T> {
 /// A syscall's result: a value or an errno.
 pub type Result<T> = core::result::Result<T, u32>;
 
-/// One CPU and no preemption, so the lock is never contended. It carves
-/// allocations from the bottom of the heap, which touches few of the
-/// host's 2 MiB pages (a buddy allocator writes into each half it splits).
-#[global_allocator]
-static HEAP: linked_list_allocator::LockedHeap = linked_list_allocator::LockedHeap::empty();
-
 /// Kernel messages, which are not program output.
 #[macro_export]
 macro_rules! log {
@@ -83,10 +77,6 @@ macro_rules! log {
 #[unsafe(no_mangle)]
 extern "C" fn kmain() -> ! {
     arch::init();
-    unsafe {
-        HEAP.lock()
-            .init(phys(frame::HEAP_START), frame::HEAP_SIZE as usize)
-    };
     frame::init();
     mm::init();
     fs::init();
@@ -151,7 +141,7 @@ fn syscall(frame: &mut TrapFrame) {
             // Optional for a file system; callers fall back (Go's linker
             // ftruncates instead).
             __NR_fallocate => Err(EOPNOTSUPP),
-            __NR_utimensat => Ok(0), // file times are not kept
+            __NR_utimensat => Ok(0), // file times stay their creation's
             __NR_fstat => file::fstat(a0, a1),
             __NR_newfstatat => file::newfstatat(a0, a1, a2, a3),
             __NR_getdents64 => file::getdents64(a0, a1, a2),

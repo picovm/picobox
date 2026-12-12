@@ -15,6 +15,10 @@ determinism, e.g. by reading the real time stamp counter.
 Everything the guest gets from the host is fixed before it starts: the
 kernel binary, the boot block (argv, envp, cwd, flags), and the image. At run time the
 guest only writes: program output, kernel messages, the exit code, a panic.
+The image is the only host data the guest reads, by design: no host
+mounts or shared directories. A program's files are the image plus what it
+writes, all in guest memory, so nothing on the host changes under it and a
+fork of the VM forks its files.
 The VMM's whole interface is four MMIO registers (`crates/abi`):
 
 | Register | Meaning |
@@ -54,14 +58,15 @@ the kernel emulates it from virtual time.
 The host backs guest RAM with 2 MiB pages and zeroes each the first time
 it is touched, so the layout keeps a run's memory together. The first
 2 MiB hold the boot page tables, the kernel and its stack, the boot block,
-and `OUT_BUF`; then comes a 256 MiB kernel heap (`linked_list_allocator`,
-which carves allocations from the bottom; a buddy allocator writes into
-every half it splits), which holds the file tree and written file data;
-the rest is page frames. Frames are handed out from the bottom up (never
-used ones need no zeroing) and freed ones again first, so the same run
-gets the same addresses; they carry a reference count, since fork shares
-them. The image's pages are mapped in place and never counted. Running
-out of frames panics. `busybox true` touches 3 of the host's 2 MiB pages.
+and `OUT_BUF`. The rest is one pool: the kernel heap
+(`linked_list_allocator`, which carves allocations from the bottom; a
+buddy allocator writes into every half it splits), holding the file tree
+and written file data, grows up from 2 MiB, 2 MiB at a time, and page
+frames are handed out from the top of RAM down; RAM runs out (a panic)
+when they meet, whatever the mix. Never used frames need no zeroing, and
+freed ones are reused first, so the same run gets the same addresses;
+they carry a reference count, since fork shares them. The image's pages
+are mapped in place and never counted. `busybox true` touches 3 of the host's 2 MiB pages.
 
 ## Virtual memory (`mm.rs`, `arch/x86_64/paging.rs`)
 
@@ -149,10 +154,11 @@ Pipes have unbounded buffers, so writers never block; a read blocks while
 the pipe is empty and has writers (or fails with `EAGAIN` with
 `O_NONBLOCK`, set at open, by `fcntl`, or by `ioctl(FIONBIO)`). `ioctl`
 says nothing is a terminal. A `socketpair` (Unix, stream) is two pipes,
-one each way. Some answers are fixed: `flock` always succeeds (one
+one each way: an end reads one buffer and writes the other, where a
+pipe's read end has only the first and its write end only the second. Some answers are fixed: `flock` always succeeds (one
 environment, few contenders), `statfs` describes a tmpfs, `fallocate` is
-unsupported (callers fall back), and `utimensat` does nothing, as file
-times are not kept. `/proc/self/exe` is a symlink to the running
+unsupported (callers fall back), and `utimensat` does nothing (a file's time is
+its creation's). `/proc/self/exe` is a symlink to the running
 program's file, the only file in `/proc` so far.
 
 `poll.rs` has readiness: a pipe (or a socket's incoming one) is readable

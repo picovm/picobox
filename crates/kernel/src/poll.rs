@@ -14,14 +14,13 @@ use linux_raw_sys::general::*;
 /// What `f` is ready for, as POLL* bits (the same values as EPOLL*).
 fn ready(f: &OpenFile) -> u32 {
     let (read, write) = match &f.node.borrow().kind {
-        Kind::Pipe(pipe) => {
-            let pipe = pipe.borrow();
-            (!pipe.buf.is_empty() || pipe.writers == 0, pipe.readers > 0)
-        }
-        Kind::Socket { rx, tx } => {
-            let (rx, tx) = (rx.borrow(), tx.borrow());
-            (!rx.buf.is_empty() || rx.writers == 0, tx.readers > 0)
-        }
+        Kind::Pipe { rx, tx } => (
+            rx.as_ref().is_some_and(|p| {
+                let p = p.borrow();
+                !p.buf.is_empty() || p.writers == 0
+            }),
+            tx.as_ref().is_some_and(|p| p.borrow().readers > 0),
+        ),
         Kind::EventFd(count, _) => (*count > 0, true),
         _ => (true, true),
     };

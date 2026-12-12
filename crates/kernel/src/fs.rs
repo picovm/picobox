@@ -39,11 +39,11 @@ pub enum Kind {
         unread: Option<u32>,
     },
     Dev(Dev),
-    Pipe(Rc<RefCell<Pipe>>),
-    /// One end of a socketpair: it reads one pipe and writes the other.
-    Socket {
-        rx: Rc<RefCell<Pipe>>,
-        tx: Rc<RefCell<Pipe>>,
+    /// A pipe's end reads or writes its buffer; a socketpair's end reads
+    /// one and writes the other's.
+    Pipe {
+        rx: Option<Rc<RefCell<Pipe>>>,
+        tx: Option<Rc<RefCell<Pipe>>>,
     },
     /// /proc/self/exe: a symlink to the running program's file.
     SelfExe,
@@ -57,6 +57,16 @@ pub struct Pipe {
     pub buf: VecDeque<u8>,
     pub readers: usize,
     pub writers: usize,
+}
+
+impl Pipe {
+    pub fn new() -> Rc<RefCell<Pipe>> {
+        Rc::new(RefCell::new(Pipe {
+            buf: VecDeque::new(),
+            readers: 1,
+            writers: 1,
+        }))
+    }
 }
 
 pub enum Data {

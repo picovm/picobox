@@ -1,34 +1,65 @@
-//! Physical memory. RAM:
+//! Physical memory, one pool for the kernel heap and page frames. RAM:
 //!
 //! ```text
 //! 0 .. HEAP_START   boot page tables, the kernel and its stack, the boot block
-//! HEAP_START        the kernel heap, HEAP_SIZE bytes
-//! FRAMES ..         page frames for programs and page tables
+//! HEAP_START ..     the kernel heap, growing up as needed
+//!          .. top   page frames for programs and page tables, growing down
 //! ```
 //!
-//! The host backs RAM with 2 MiB pages and zeroes each on first touch, so
-//! frames are handed out from the bottom up, and freed ones again first
-//! (LIFO): a run touches few host pages, and addresses are the same every
-//! run. Frames are counted: fork shares them until one side writes. The
-//! image's pages (above RAM) are mapped in place, never counted or freed.
+//! They meet when RAM runs out. The host backs RAM with 2 MiB pages and
+//! zeroes each on first touch, so both stay packed at their ends, and freed
+//! frames are reused first (LIFO): a run touches few host pages, and
+//! addresses are the same every run. Frames are counted: fork shares them
+//! until one side writes. The image's pages (above RAM) are mapped in
+//! place, never counted or freed.
 
 use crate::{Global, phys};
 use alloc::vec;
 use alloc::vec::Vec;
+use core::alloc::{GlobalAlloc, Layout};
+use core::ptr::NonNull;
+use linked_list_allocator::Heap;
 
 pub const PAGE: u64 = 4096;
-pub const HEAP_START: u64 = 2 << 20;
-pub const HEAP_SIZE: u64 = 256 << 20;
-const FRAMES: u64 = HEAP_START + HEAP_SIZE;
+const HEAP_START: u64 = 2 << 20;
+/// The heap grows a host page at a time.
+const HEAP_GROWTH: usize = 2 << 20;
 const RAM_PAGES: usize = (worldline_abi::RAM_SIZE / PAGE) as usize;
 
-/// Frames from here up have never been handed out.
-static NEXT: Global<u64> = Global::new(FRAMES);
+/// The lowest frame handed out so far; below it, frames never were.
+static NEXT: Global<u64> = Global::new(worldline_abi::RAM_SIZE);
 static FREE: Global<Vec<u64>> = Global::new(Vec::new());
 /// How many mappings share each frame of RAM.
 static REFS: Global<Vec<u16>> = Global::new(Vec::new());
 
+/// It carves allocations from the bottom, which touches few host pages (a
+/// buddy allocator writes into each half it splits).
+struct KernelHeap(Global<Heap>);
+
+#[global_allocator]
+static HEAP: KernelHeap = KernelHeap(Global::new(Heap::empty()));
+
+unsafe impl GlobalAlloc for KernelHeap {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let heap = self.0.get();
+        loop {
+            if let Ok(p) = heap.allocate_first_fit(layout) {
+                return p.as_ptr();
+            }
+            let by = (layout.size() + layout.align()).next_multiple_of(HEAP_GROWTH);
+            let top = heap.top() as u64 - crate::arch::DIRECT_MAP;
+            assert!(top + by as u64 <= *NEXT.get(), "out of memory");
+            unsafe { heap.extend(by) };
+        }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe { self.0.get().deallocate(NonNull::new_unchecked(ptr), layout) };
+    }
+}
+
 pub fn init() {
+    unsafe { HEAP.0.get().init(phys(HEAP_START), HEAP_GROWTH) };
     *REFS.get() = vec![0; RAM_PAGES];
 }
 
@@ -42,9 +73,10 @@ pub fn alloc() -> u64 {
         // Never used, so still zero, as the host gave it.
         None => {
             let next = NEXT.get();
-            assert!(*next < worldline_abi::RAM_SIZE, "out of memory");
-            *next += PAGE;
-            *next - PAGE
+            *next -= PAGE;
+            let top = HEAP.0.get().top() as u64 - crate::arch::DIRECT_MAP;
+            assert!(*next >= top, "out of memory");
+            *next
         }
     };
     REFS.get()[(frame / PAGE) as usize] = 1;

@@ -1,11 +1,12 @@
 //! Event loops: a non-blocking pipe, epoll (level- and edge-triggered),
-//! and an eventfd.
+//! an eventfd, and a socketpair.
 
 #![no_std]
 #![no_main]
 
 use guest::errno::*;
 use guest::linux::*;
+use guest::net::{AF_UNIX, SOCK_STREAM};
 use guest::{println, syscall3};
 
 guest::entry!(main);
@@ -62,5 +63,28 @@ fn main() -> u64 {
     guest::write(efd, &4u64.to_le_bytes());
     guest::read(efd, &mut buf);
     println!("eventfd sum: {}", u64::from_le_bytes(buf));
+
+    // Each end of a socketpair reads what the other writes.
+    let ty = (SOCK_STREAM | O_NONBLOCK) as u64;
+    let pair = sys(
+        __NR_socketpair,
+        AF_UNIX as u64,
+        ty,
+        0,
+        fds.as_mut_ptr() as u64,
+    );
+    let (a, b) = (fds[0] as u64, fds[1] as u64);
+    guest::write(a, b"ab");
+    guest::write(b, b"ba");
+    let n = guest::read(b, &mut buf);
+    println!(
+        "socketpair {pair}: b got {:?}",
+        core::str::from_utf8(&buf[..n as usize])
+    );
+    let n = guest::read(a, &mut buf);
+    println!("a got {:?}", core::str::from_utf8(&buf[..n as usize]));
+    println!("a empty: {}", -guest::read(a, &mut buf) == EAGAIN as i64);
+    guest::close(b);
+    println!("a after b closed: {}", guest::read(a, &mut buf));
     0
 }
