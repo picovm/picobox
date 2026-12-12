@@ -656,8 +656,9 @@ pub fn ours(data: &Path) -> Result<Layer, Box<dyn Error>> {
 /// reaches (an image forgotten, a pull killed part way), and the files a
 /// killed write left (`write_aside`'s, of a process gone). Older versions'
 /// directories, and meta/ (a store's from before a later change), go whole, but only
-/// with no `images`: they are every image's, not those names'. Under the names' lock, so nothing
-/// gc takes is named meanwhile (a pull at once fetches again: `pull`); a
+/// with no `images`: they are every image's, not those names'. Under the
+/// names' lock, so nothing gc takes is named meanwhile (a pull at once
+/// fetches again: `pull`); a
 /// blob a conversion holds the lock of (`layer`) stays. Returns each path
 /// that goes and its size on disk, removed (and the names forgotten)
 /// unless `dry_run`.
