@@ -118,9 +118,10 @@ pub fn read_control(out: &mut [u8], nonblock: bool) -> Result<usize> {
     Ok(n)
 }
 
-/// Whether CONTROL can be read now (bytes ahead, or the last POLL's
-/// response since a read found none), awaited if not: a poll asks nothing
-/// of it, so the read before the idle wait is its last response.
+/// Whether CONTROL can be read now: bytes are ahead, or the last POLL's
+/// response said POLLIN and no read has found it empty since. If not, it is
+/// awaited. A poll of CONTROL makes no hypercall of its own, so all it knows
+/// is that last response.
 pub fn control_ready() -> bool {
     let ready = !AHEAD.get().is_empty() || readiness(Channel::CONTROL).ready & POLLIN != 0;
     if !ready {

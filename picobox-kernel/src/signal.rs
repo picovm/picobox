@@ -462,7 +462,9 @@ pub fn deliver(regs: &mut Regs) {
     // the same thread's next signal is looked at (sigscan.rs).
     loop {
         let t = current();
-        t.reset_waits(); // `syscall_done` did, but for a thread that ran again
+        // `syscall_done` resets a finished syscall's waits; a thread just
+        // switched to, about to try its syscall again, needs them reset too.
+        t.reset_waits();
         let ready = t.pending() & !t.signals.mask;
         // A thread just switched to, at a syscall that waits, runs the
         // syscall again first, as Linux checks again before it gives EINTR
