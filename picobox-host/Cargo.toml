@@ -3,6 +3,10 @@ name = "picobox-host"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish.workspace = true
 
 # The host's side but for the VMM: images (pulling them and converting their layers,
 # src/oci/ and src/store.rs), journals, live environments, and the

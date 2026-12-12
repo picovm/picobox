@@ -3,6 +3,10 @@ name = "picobox-kernel"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish.workspace = true
 
 # Its build settings live where Cargo takes them: its profile (opt-level 1
 # in dev builds, one codegen unit, its target features, the build-override's

@@ -3,6 +3,10 @@ name = "picobox-init"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish.workspace = true
 
 # The guest's init, /pbox-init (docs/environments.md, "init"): a static
 # program built for the bare-metal target, as the test programs are, which
