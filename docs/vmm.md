@@ -118,7 +118,9 @@ disk as it does RAM; files' new pages are in 2 MiB host pages
 whole at boot, which `Snapshot::resume` registers again.
 
 The host needs a kernel where a memory slot's cost doesn't grow with its
-size: Linux 7.0, where a slot takes about 45 µs whatever its size. Not
+size: Linux 7.0, where a slot takes about 45 µs whatever its size, and
+KVM's bookkeeping for it is 4 bytes a 2 MiB page (0.25 MB a VM for the
+disk). Not
 Ubuntu 24.04's stock 6.8: built with KVMGT (Intel GPU virtualization),
 it keeps two bytes for each page of every slot, used or not, so the
 disk alone would cost 20 ms a start and 70 MB a VM.
@@ -127,8 +129,8 @@ The VMM (`arch.rs`) writes boot page tables at `PAGE_TABLES` that map
 the kernel's 1 GiB at `KERNEL_VIRT` (the top 2 GiB of the address space)
 and the first 512 GiB of physical memory (RAM, MMIO, the disk) at
 `DIRECT_MAP`, in 1 GiB pages, global (`CR4.PGE`), so the TLB keeps them
-when the kernel switches between processes' page tables (a pipe's round
-trip between two processes 24% fewer guest cycles, a fork 10%), and
+when the kernel switches between processes' page tables (what that saves:
+the measurements), and
 starts the vCPU in 64-bit mode at the kernel's entry. The lower half of
 every address space belongs to the program.
 

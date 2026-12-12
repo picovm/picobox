@@ -148,23 +148,13 @@ Programs read clocks constantly, and real time is the most common source
 of nondeterminism; but some things need real dates: a TLS certificate is
 valid from a date, apt rejects package lists signed "in the future", and
 cloud APIs reject requests whose clock is off. The resolution: everything
-that needs real time arrives over the network, so real time enters there
-and only there.
-
-- **Inside, time is virtual.** Time since boot advances 1 µs per clock
-  read, so a loop waiting for time to pass still ends; when every thread
-  waits, it jumps to the earliest deadline, so `sleep 3600` returns at
-  once and a test's timeout costs nothing. Durations and timeouts are the
-  same every run.
-- **The wall clock starts at the image's creation,** so no file in the
-  image is from the future, and a run that never uses the network
-  repeats exactly, dates included.
-- **Each network answer carries the host's time,** and the wall clock
-  moves forward to it (never back). By the time a certificate is checked,
-  the DNS answer before it has set the clock. Since network answers are
-  journaled, a replay sees exactly the same times.
-- **Only the wall clock steps;** the clocks timeouts use don't, so a
-  timeout in progress is untouched (as when NTP sets a clock at boot).
+that needs real time arrives over the network (or with stdin), so real
+time enters there and only there, journaled with the answers that bring
+it. Inside, time is virtual: it advances as programs read it and jumps
+to the next deadline when every thread waits, so a `sleep` or a test's
+timeout costs nothing and durations repeat; the wall clock starts at the
+image's creation and only steps forward to the host's time an answer
+carries (`time.md` has how).
 
 What this costs: CPU time is not counted, so a computation that doesn't
 read the clock appears to take no time. Counting guest instructions
@@ -188,8 +178,8 @@ An environment pauses between commands (at its read of the next one), and
 `wl fork` copies the VMM process with `fork(2)`: guest RAM becomes the
 host's copy-on-write copy, and the copy makes its own KVM VM with the same
 vCPU state. Because all guest state (processes, files, the clock) lives
-in guest RAM, nothing else needs copying: 0.3 ms to fork, 0.8 ms until the
-copy runs, and each side pays only for the pages it writes. Each branch's
+in guest RAM, nothing else needs copying, and each side pays only for
+the pages it writes (the costs: `running.md`). Each branch's
 journal continues from the original's, so every branch replays from the
 start. A checkpoint is a fork kept idle, with no KVM VM: it runs nothing,
 but forks new environments in its state or restores one in place (the

@@ -70,10 +70,9 @@ pages (an idle Python environment holds the same 14.5 MB). A full disk
 is `ENOSPC` to the write.
 
 The VMM maps the whole disk at boot, as one KVM memory slot, and the
-kernel may use all of it from the start: on the hosts we support (Linux
-7.0, `vmm.md`) a slot costs about 45 µs whatever its size, and the host
-backs only the pages the guest touches. KVM's own bookkeeping for the
-slot is 4 bytes a 2 MiB page, 0.25 MB of host kernel memory a VM.
+kernel may use all of it from the start: on the hosts we support a
+slot's cost doesn't grow with its size (`vmm.md`), and the host backs
+only the pages the guest touches.
 
 A shell waiting for its first command holds about 2.5 MB of
 guest RAM: one 2 MiB page at the top, and the few 4 KiB pages of the
