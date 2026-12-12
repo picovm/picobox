@@ -442,6 +442,18 @@ fn main() -> u64 {
     let entry = guest::path!("/proc/self/fd/{dir}/");
     let slashed =
         -guest::syscall4(__NR_readlinkat, AT_FDCWD as u64, entry.cstr().as_ptr() as u64, ptr, len);
+    // Without the slash, a link to the directory: lstat sees the link (find
+    // descends no further), stat the directory, as /dev/fd/N's.
+    let kind_of = |path: &str, flags| {
+        guest::stat(guest::path!("{path}").cstr(), flags).map(|st| kind(st.st_mode))
+    };
+    for at in ["/proc/self/fd", "/dev/fd"] {
+        let path = guest::path!("{at}/{dir}");
+        let path = path.cstr().to_str().unwrap();
+        let (l, s) = (kind_of(path, AT_SYMLINK_NOFOLLOW), kind_of(path, 0));
+        println!("a dir's fd in {at}: lstat {l:?}, stat {s:?}");
+    }
+    println!("lstat /dev/stdin: {:?}", kind_of("/dev/stdin", AT_SYMLINK_NOFOLLOW));
     guest::close(fds);
     guest::close(dir as u64);
     let pid = guest::syscall3(__NR_getpid, 0, 0, 0);

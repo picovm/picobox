@@ -614,7 +614,8 @@ fn walk<T>(
             b".." => (Err(EINVAL), Some(parent(&dir))),
             // A process's names: none to make (ENOENT) or remove (EPERM), as Linux.
             _ if matches!(dir.borrow().kind, Kind::Proc(_)) => {
-                (Err(EPERM), Some(pseudo::proc_child(&dir, name)?))
+                let link = !follow && names.peek().is_none();
+                (Err(EPERM), Some(pseudo::proc_child(&dir, name, link)?))
             }
             _ => match lookup_one(&dir, name) {
                 (_, None) if let Some(at) = pseudo::proc_which(dir.borrow().ino) => {

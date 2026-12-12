@@ -269,17 +269,19 @@ Linux gives any ($ORIGIN in a venv's python's RPATH is the real
 python's directory; a known difference from Linux). The path is resolved before the old program is gone, so an
 exec of `/proc/self/exe` names the old program's file (Chrome execs its
 helpers so, and finds its data files beside that path).
-`/proc/self/fd/N` is fd N's file, opened again (a pipe's end is the same
+`/proc/self/fd/N` followed (an open, a stat, an exec, a name past it)
+is fd N's file itself, not its path walked (a pipe's end is the same
 end: bash's `<(...)` hands a pipe on as `/dev/fd/N`), and `/dev/fd`,
 `/dev/stdin`, `/dev/stdout`, and `/dev/stderr` are links into it.
-`readlink` of `/proc/self/fd/N` gives the file's path (by `fs::path_of`)
-or, for a nameless one, its kind and inode (`pipe:[ino]`,
-`socket:[ino]`, `anon_inode:[ino]`; an opened FIFO is a pipe), as
-Linux's link does (systemd finds an fd's path so), though `lstat` sees
-the file; `/proc/self/fd`, read as a directory, lists the fds open as it
-is read, each a link (`pseudo::fd_entries`; Chromium's crash reporter lists it,
-and logged an error). `/proc/self/task` is a directory with a link
-count, 2 and one per thread of the process (`file.rs`'s `stat`), as
+Where a walk ends without following it (`lstat`, `readlink`), it is a
+link, as Linux's, to the file's path (by `fs::path_of`) or, for a
+nameless one, its kind and inode (`pipe:[ino]`, `socket:[ino]`,
+`anon_inode:[ino]`; an opened FIFO is a pipe): systemd finds an fd's
+path so, and `find /proc` (busybox's) doesn't descend into its own fd
+of a directory there without end. `/proc/self/fd`, read as a directory,
+lists the fds open as it is read, each such a link (`pseudo::fd_link`;
+Chromium's crash reporter lists it, and logged an error).
+`/proc/self/task` is a directory with a link count, 2 and one per thread of the process (`file.rs`'s `stat`), as
 Linux's: Chrome's sandbox checks a process is single-threaded so. It
 lists no entries, but a live thread's `TID` is there, an empty directory
 (`pseudo::proc_child`; Chrome's sandbox waits for a stopped thread's to

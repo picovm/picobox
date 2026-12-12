@@ -176,8 +176,9 @@ fn pid_file(pid: u32, name: &[u8]) -> Result<InodeRef> {
     Ok(inode)
 }
 
-/// `name` in /proc/self/fd or /proc/self/task (`dir`).
-pub fn proc_child(dir: &InodeRef, name: &[u8]) -> Result<InodeRef> {
+/// `name` in /proc/self/fd or /proc/self/task (`dir`); in fd, a `link`
+/// unless the walk follows it on.
+pub fn proc_child(dir: &InodeRef, name: &[u8], link: bool) -> Result<InodeRef> {
     let name = core::str::from_utf8(name).ok();
     let Kind::Proc(file) = dir.borrow().kind else { unreachable!() };
     match file {
@@ -185,7 +186,8 @@ pub fn proc_child(dir: &InodeRef, name: &[u8]) -> Result<InodeRef> {
         ProcFile::Fd => {
             let fd = name.and_then(|n| n.parse().ok());
             let file = fd.and_then(|fd| fd::get(fd).ok()).ok_or(ENOENT)?;
-            Ok(file.borrow().inode.clone())
+            let inode = file.borrow().inode.clone();
+            Ok(if link { fd_link(&inode) } else { inode })
         }
         _ => {
             let tid = name.and_then(|n| n.parse().ok());
@@ -198,21 +200,23 @@ pub fn proc_child(dir: &InodeRef, name: &[u8]) -> Result<InodeRef> {
 /// /proc/self/fd's entries: each open fd, as it is read, a link to its
 /// file (Chromium's crash reporter lists them).
 pub fn fd_entries() -> Dir {
-    let link =
-        |f: &FileRef| new_inode(S_IFLNK | 0o777, Kind::Symlink(fd_link(&f.borrow().inode).into()));
+    let link = |f: &FileRef| fd_link(&f.borrow().inode);
     let fds = fd::open_fds().map(|(n, f)| (alloc::format!("{n}").into_bytes().into(), link(f)));
     Dir::of(fds)
 }
 
-/// What /proc/self/fd/N links to: its file's path, or Linux's
-/// "kind:[inode]" for a nameless file.
-pub fn fd_link(inode: &InodeRef) -> Vec<u8> {
+/// /proc/self/fd/N where a walk ends without following it (lstat,
+/// readlink, a listing), as Linux's: a link to its file's path, or to
+/// "kind:[inode]" for a nameless file. Followed, it is the file itself
+/// (a pipe's end the same end), not its path walked.
+fn fd_link(inode: &InodeRef) -> InodeRef {
     let named = fs::has_name(inode);
     let n = inode.borrow();
-    match n.kind {
+    let target = match n.kind {
         _ if named => fs::path_of(inode),
         Kind::Pipe(_) => alloc::format!("pipe:[{}]", n.ino).into_bytes(),
         Kind::Socket(_) => alloc::format!("socket:[{}]", n.ino).into_bytes(),
         _ => alloc::format!("anon_inode:[{}]", n.ino).into_bytes(),
-    }
+    };
+    new_inode(S_IFLNK | 0o777, Kind::Symlink(target.into()))
 }

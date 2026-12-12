@@ -564,15 +564,7 @@ pub fn readlinkat(dirfd: u64, path: u64, buf: u64, len: u64) -> Result<u64> {
     // an fd's too: to its file, no link.
     let slash = name.ends_with(b"/");
     let target = fs::walk_at(dirfd, name, slash, |w| {
-        let inode = w.inode.ok_or(ENOENT)?;
-        let fd = !slash
-            && matches!(w.dir.borrow().kind, Kind::Proc(ProcFile::Fd))
-            && !matches!(w.name, b"." | b"..");
-        match fs::link_target(&inode) {
-            Some(target) => Ok(target),
-            None if fd => Ok(pseudo::fd_link(&inode).into()),
-            None => Err(EINVAL),
-        }
+        fs::link_target(&w.inode.ok_or(ENOENT)?).ok_or(EINVAL)
     })?;
     let n = target.len().min(len as usize);
     mm::bytes_mut(buf, n)?.copy_from_slice(&target[..n]);
