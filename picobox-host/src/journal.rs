@@ -125,6 +125,17 @@ fn read_below(path: &Path, below: &mut Vec<FileId>) -> Result<Vec<u8>, Box<dyn E
     Ok(journal)
 }
 
+/// Where a branch's file's own events begin in the journal `read` gives
+/// (its parent's end), or None for a journal from boot: picobox-ui shows a
+/// branch's own events.
+pub fn parent_end(file: &[u8]) -> Result<Option<usize>, Box<dyn Error>> {
+    let mut responses = file;
+    Ok(match origin(field(&mut responses)?)? {
+        Origin::Branch(parent) => Some(parent.end as usize),
+        Origin::Boot(_) => None,
+    })
+}
+
 /// Split a journal (as `read` gives it, starting with its chain's boot)
 /// into its header and the responses after.
 pub fn parse(journal: &[u8]) -> Result<(Header, &[u8]), Box<dyn Error>> {
@@ -745,6 +756,8 @@ mod tests {
         assert!(file.starts_with(&frame(&Origin::Branch(parent))));
         let boot = header().run.boot_block(false);
         assert!(!file.windows(boot.len()).any(|bytes| bytes == boot), "the run in a branch");
+        assert_eq!(parent_end(&file).unwrap(), Some(end as usize));
+        assert_eq!(parent_end(&fs::read(&p).unwrap()).unwrap(), None);
         let flat = read(&a).unwrap();
         assert!(flat.starts_with(&boot_frame()));
         let (found, rest) = parse(&flat).unwrap();
