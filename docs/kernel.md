@@ -106,7 +106,7 @@ as the run goes:
 | Clocks and randomness | `time.rs` | time since boot, the boot time, the two generators' states | boot; they only move on |
 | The VMM's side | `vmm.rs` | stdin read ahead, the log level, the hashes of what `missing` has logged | boot |
 | The CPU's tables | `arch.rs` | GDT, TSS, IDT | boot |
-| Debug counters | `frame.rs`, `main.rs` | for the trace line and the tests: allocations, frames taken, allocations traced | boot |
+| Debug counters | `frame.rs` | for the trace line and the tests: allocations, frames taken (read by `host/src/trace.rs`) | boot |
 
 Pipes, sockets, and open file descriptions are no static's: their
 holders' `Rc`s keep them. A checkpoint or a branch carries all of it,
@@ -170,20 +170,17 @@ counter); `close_range`'s flags (`EINVAL`); `waitid` but for `P_PID` and `P_ALL`
 protocol not there (`EAFNOSUPPORT`, or `EOPNOTSUPP`, `EINVAL`; netlink's
 protocols but route's `EPROTONOSUPPORT`: `network.md`). What is approximated on
 purpose, without a log, is a known difference from Linux. The kernel sends its log only
-when the boot block's level asks (its `log`, a `Log`, kept in
-`vmm::LOG_LEVEL`: `On` for `nook run --log`, the benchmark runners, and
-the tests); otherwise `log!` and `missing` do nothing, not even format
-their message. At `Trace` (`--log=trace`) `handle_syscall` logs a line per syscall: virtual time
-in ns, the thread, the number, the first three arguments in hex, and the
-result (an errno negative, `wait` for a syscall that must wait, each
-retry a line of its own, but for a futex wait a wake ends, which has
-none; execve's and rt_sigreturn's show the registers they loaded), and in a
-debug build the frames taken so far (`frames`) and the heap allocations
-since the previous line, the page faults' between them included
-(`allocs 0`: `memory.md`), in one SEND, from a buffer on the stack. The log takes nothing from
-the heap (`missing` keeps 256 hashes, not strings), so it is no part
-of a run: a journal recorded without it replays the same with it, at any
-level (`memory.rs`'s `the_log_is_no_part_of_a_run`).
+when the boot block's `log` (a bool, kept in `vmm::LOGGING`) says so: true
+for `nook run --log`, the benchmark runners, and the tests; otherwise
+`log!` and `missing` do nothing, not even format their message. The log
+takes nothing from the heap (`missing` keeps 256 hashes, not strings), so
+it is no part of a run: a journal recorded without it replays the same
+with it (`memory.rs`'s `the_log_is_no_part_of_a_run`). A line per syscall
+is not the kernel's: `nook run --trace` (and `nook replay --trace`) has
+the VMM stop the guest at `handle_syscall` and where it returns and
+reads the line from guest memory (`host/src/trace.rs`, `vmm.md`), so the
+kernel runs and allocates the same traced or not.
+
 
 Numbers, errno values, and structs come from `linux-raw-sys`. A syscall
 reads and writes the program's memory only through `mm.rs`'s helpers

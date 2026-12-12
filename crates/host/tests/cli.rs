@@ -34,9 +34,8 @@ fn log_only_when_asked() {
     assert!(stderr(&["--log"]).contains("missing /proc/no-such-file"));
 }
 
-/// `--log=trace` adds a line per syscall, which `--log` doesn't, and a
-/// journal recorded without it replays with it: the log isn't journaled,
-/// only how much there was (`a_logged_run_replays_unlogged`).
+/// `--trace` prints a line per syscall, which `--log` doesn't, and a
+/// journal recorded without it replays with it (`a_trace_changes_nothing`).
 #[test]
 fn trace_only_when_asked() {
     let image = pinned("busybox");
@@ -46,8 +45,8 @@ fn trace_only_when_asked() {
     };
     let write = " 1 0x1 "; // echo's write(1, ...): syscall 1, fd 1
     assert!(!stderr(&["run", "--log", "--record", journal, &image, "echo", "hi"]).contains(write));
-    assert!(stderr(&["run", "--log=trace", &image, "echo", "hi"]).contains(write));
-    assert!(stderr(&["replay", "--log=trace", journal]).contains(write));
+    assert!(stderr(&["run", "--trace", &image, "echo", "hi"]).contains(write));
+    assert!(stderr(&["replay", "--trace", journal]).contains(write));
 }
 
 /// A profiled run is the run unprofiled: its output, trace, and guest
@@ -68,7 +67,7 @@ fn profile_leaves_the_run_unchanged() {
         let mut perf = Command::new("perf");
         perf.args(["stat", "-x,", "-o", &counted, "-e", "instructions:G,branches:G", "--"]);
         perf.arg(env!("CARGO_BIN_EXE_nook")).current_dir(nook_command().get_current_dir().unwrap());
-        let args = [&["run", "--log=trace"], profile, &[&image, "sh", "-c", forks]].concat();
+        let args = [&["run", "--trace"], profile, &[&image, "sh", "-c", forks]].concat();
         let out = perf.args(args).env("NOOK_PROFILE_EVERY", every).output().unwrap();
         assert!(out.status.success());
         let perf = std::fs::read_to_string(&counted).unwrap();

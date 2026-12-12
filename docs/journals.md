@@ -77,7 +77,8 @@ came in another order, its threads read /proc in another.
 A replay's kernel logs as `--log` asks, whatever the run's did: the log
 takes no heap (`kernel.md`), so a run is the same at any level, and the
 header doesn't record it. A journal recorded without the log replays
-exactly with `--log` and `--log=trace` (`the_log_is_no_part_of_a_run`).
+exactly with `--log` (`the_log_is_no_part_of_a_run`) and `--trace`
+(`a_trace_changes_nothing`: the VMM's probes add no guest instruction).
 
 A journal starts at boot. An environment branched from a checkpoint
 (`running.md`) isn't recorded (2026-11-12): its journal would

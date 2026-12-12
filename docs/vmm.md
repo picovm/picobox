@@ -73,9 +73,15 @@ a channel (STDIN too). There are no messages and no queues: a channel's bytes wa
 the host socket's own buffers, which also do the flow control, until a
 call takes them. Channels 0 to 3 exist from boot: `STDIN`, `STDOUT`,
 `STDERR` (`nook run` keeps them apart, as `docker run` does), and `LOG`,
-the kernel's log, sent only if the boot block's `log` (a level: `Off`, `On`, or `Trace`) asks (`nook run
+the kernel's log, sent only if the boot block's `log` (a bool) asks (`nook run
 --log` shows it on stderr, so a program's output is its own, as under
-docker). The guest numbers the connections it dials, the lowest number
+docker). The VMM can also stop the guest where it is about to run an address
+(`Vm::probe`: the CPU's four breakpoint registers, set through KVM's guest
+debugging; `run` returns `Ran::Probe` and goes on from there with the
+instruction run once, so a probe's exit adds no guest instruction). With a
+probe armed KVM sends every debug exception to the VMM, a program's own trap
+flag's too, which it injects back into the guest. `host/src/trace.rs`'s
+syscall trace is two or three of them (`running.md`). The guest numbers the connections it dials, the lowest number
 from 4 (`FIRST_DIALED`) it isn't using, so a DIAL's answer carries no
 number, and a replay, which dials nothing, numbers them the same.
 
