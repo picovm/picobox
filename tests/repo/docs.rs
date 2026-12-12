@@ -121,3 +121,17 @@ fn docs_name_what_exists() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// No merge or patch leftover is tracked: 2793a4ff committed a
+/// `.merge_file_*` copy of the kernel's main.rs by mistake.
+#[test]
+fn no_merge_leftovers_tracked() {
+    let out = std::process::Command::new("git").args(["ls-files"]).current_dir(root()).output();
+    let listed = String::from_utf8(out.unwrap().stdout).unwrap();
+    let leftover = |path: &&str| {
+        let name = path.rsplit('/').next().unwrap();
+        name.starts_with(".merge_file_") || name.ends_with(".orig") || name.ends_with(".rej")
+    };
+    let found: Vec<&str> = listed.lines().filter(leftover).collect();
+    assert!(found.is_empty(), "tracked leftovers: {found:?}");
+}
