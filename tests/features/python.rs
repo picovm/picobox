@@ -294,10 +294,9 @@ print("ok")
 /// Files in and out with init's own binary, in an environment with no
 /// sh, cat or tar: a tree uploaded (its modes and mtimes, a symlink as a
 /// link, root's as docker cp makes them, a fifo skipped and named in the
-/// error), a file uploaded and one written, read back, a user's own, and
-/// the tree downloaded whole; a file and a symlink there replaced (the
-/// symlink not followed), a directory there kept, a mode past the umask,
-/// and load's own error a `picobox.Error`.
+/// error), a file uploaded, and the tree downloaded whole; a file there
+/// replaced, a directory there kept, and load's own error a
+/// `picobox.Error`.
 #[test]
 fn files_in_and_out_without_the_image_s_tools() {
     let script = r#"
@@ -329,45 +328,29 @@ with picobox.run(image) as env:
             assert "fifo" in str(e), e
     env.upload(one, "/up/one")
     env.upload(one, "/up/one")  # a file there replaced
-    env.write("/up/w", b"written", mode=0o600)
-    assert env.read("/up/w") == b"written"
-    env.write("/up/open", b"", mode=0o777)  # past the umask
-    env.exec(["ln", "-s", "a", "/up/over"])
-    env.write("/up/over", b"over")  # a symlink there replaced, not followed
-    assert env.read("/up/a") == b"a" and env.read("/up/over") == b"over"
     try:
-        env.write("/up/a/x", b"")
+        env.upload(one, "/up/a/x")
         raise AssertionError("a file in a file")
     except picobox.Error as e:
         assert "/pbox-init: /up/a: errno 20" in str(e), e
-    env.write("/tmp/mine", b"mine", user="1000:1000")
-    env.upload(one, "/tmp/mine-too", user="1000:1000")
-    paths = ["/up/a", "/up/sub", "/up/sub/x", "/up/one", "/up/w", "/up/open", "/up/over"]
-    paths += ["/tmp/mine", "/tmp/mine-too"]
+    paths = ["/up/a", "/up/sub", "/up/sub/x", "/up/one"]
     stat = env.exec(["stat", "-c", "%n %a %u %g", *paths]).stdout.decode()
     times = env.exec(["stat", "-c", "%Y", "/up/sub/x", "/up/sub"]).stdout.split()
     link = env.exec(["readlink", "/up/link"]).stdout
     env.download("/up", os.path.join(dir, "down"))
-    env.download("/up/w", os.path.join(dir, "w"))
-    try:
-        env.read("/up")
-        raise AssertionError("a directory read")
-    except picobox.Error:
-        pass
-want = ("/up/a 640 0 0\n/up/sub 750 0 0\n/up/sub/x 755 0 0\n/up/one 600 0 0\n"
-        "/up/w 600 0 0\n/up/open 777 0 0\n/up/over 644 0 0\n/tmp/mine 644 1000 1000\n"
-        "/tmp/mine-too 600 1000 1000\n")
+    env.download("/up/one", os.path.join(dir, "copy"))
+want = "/up/a 640 0 0\n/up/sub 750 0 0\n/up/sub/x 755 0 0\n/up/one 600 0 0\n"
 assert stat == want, stat
 assert times == [b"1000000000", b"1100000000"], times
 assert link == b"a\n", link
 down = os.path.join(dir, "down")
-assert sorted(os.listdir(down)) == ["a", "link", "one", "open", "over", "sub", "w"], os.listdir(down)
+assert sorted(os.listdir(down)) == ["a", "link", "one", "sub"], os.listdir(down)
 assert open(os.path.join(down, "sub", "x")).read() == "x"
 assert os.readlink(os.path.join(down, "link")) == "a"
 assert os.stat(os.path.join(down, "sub", "x")).st_mode & 0o7777 == 0o755
 assert os.stat(os.path.join(down, "sub", "x")).st_mtime == 1000000000
 assert os.stat(os.path.join(down, "sub")).st_mode & 0o7777 == 0o750
-assert open(os.path.join(dir, "w")).read() == "written"
+assert open(os.path.join(dir, "copy")).read() == "one"
 print("ok")
 "#;
     let dir = scratch("files");

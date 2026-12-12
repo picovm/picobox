@@ -155,12 +155,31 @@ impl Env {
         if argv.iter().chain(&vars).chain([&cwd]).any(|arg| arg.len() >= MAX_ARG_STRLEN) {
             return Err(PyOSError::new_err((E2BIG, "Argument list too long")));
         }
-        let within = limit(timeout)?;
+        let deadline = limit(timeout)?.and_then(|limit| Instant::now().checked_add(limit));
         let flags = if stat { env::COUNTED } else { 0 };
-        let env = self.env.clone();
-        let server = self.server_pid();
-        let (ran, out, err) =
-            py.detach(|| exec(&env, &cwd, &user, &argv, &vars, &stdin, flags, within, server));
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let ran = py.detach(|| {
+            // None for no input: no thread to send it.
+            let stdin = (!stdin.is_empty()).then(|| Box::new(io::Cursor::new(stdin)) as _);
+            let ran = self
+                .env
+                .exec(&cwd, &user, &argv, &vars, flags, deadline, stdin, &mut out, &mut err);
+            match ran {
+                // Past its limit: what the server's threads (if this
+                // process started it) were doing, then the environment
+                // stopped (`pbox stop` kills one too busy to answer),
+                // which ends the command.
+                Err(e) if e.kind() == io::ErrorKind::TimedOut => {
+                    let threads = self.server_pid().map_or_default(threads);
+                    let _ = self.env.stop();
+                    self.reap();
+                    let why =
+                        format!("Command timed out after {} seconds{threads}", timeout.unwrap());
+                    Err(Timeout::new_err(why))
+                }
+                ran => ran.map_err(ended),
+            }
+        });
         let failed = match ran {
             Ok((code, index, count)) => {
                 return Ok(Ran {
@@ -175,14 +194,7 @@ impl Env {
                     },
                 });
             }
-            Err(e) if e.kind() == io::ErrorKind::TimedOut => {
-                py.detach(|| self.reap());
-                // The server's threads, if this process started it.
-                let threads = e.to_string();
-                let why = format!("Command timed out after {} seconds{threads}", timeout.unwrap());
-                Timeout::new_err(why)
-            }
-            Err(e) => ended(e),
+            Err(failed) => failed,
         };
         // What the command printed before it ended, which an agent reads next.
         let raised = failed.value(py);
@@ -191,42 +203,11 @@ impl Env {
         Err(failed)
     }
 
-    /// The bytes of the environment's file `path`.
-    fn read(&self, py: Python<'_>, path: &str) -> PyResult<Py<PyBytes>> {
-        let read = py.detach(|| self.env.read(path).map_err(|e| e.to_string()));
-        Ok(PyBytes::new(py, &read.map_err(Error::new_err)?).unbind())
-    }
-
-    /// `data` as the environment's file `path`, of `mode`, owned by `user`
-    /// (a name or uid:gid, as `exec`'s; None, root).
-    #[pyo3(signature = (path, data, mode=0o644, user=None))]
-    fn write(
-        &self,
-        py: Python<'_>,
-        path: &str,
-        data: Vec<u8>,
-        mode: u32,
-        user: Option<String>,
-    ) -> PyResult<()> {
-        let user = user.unwrap_or_default();
-        let wrote =
-            py.detach(|| self.env.write(path, &data, mode, &user).map_err(|e| e.to_string()));
-        wrote.map_err(Error::new_err)
-    }
-
     /// The host's `local` copied into the environment at `path`, owned
-    /// by `user` (as `write`'s): a file as the file, a directory's
-    /// contents into the directory, made if missing.
-    #[pyo3(signature = (local, path, user=None))]
-    fn upload(
-        &self,
-        py: Python<'_>,
-        local: PathBuf,
-        path: &str,
-        user: Option<String>,
-    ) -> PyResult<()> {
-        let user = user.unwrap_or_default();
-        let copied = py.detach(|| self.env.upload(&local, path, &user).map_err(|e| e.to_string()));
+    /// by root: a file as the file, a directory's contents into the
+    /// directory, made if missing.
+    fn upload(&self, py: Python<'_>, local: PathBuf, path: &str) -> PyResult<()> {
+        let copied = py.detach(|| self.env.upload(&local, path).map_err(|e| e.to_string()));
         copied.map_err(Error::new_err)
     }
 
@@ -362,7 +343,7 @@ impl Snapshot {
 #[pyfunction]
 #[pyo3(signature = (
     image, args=Vec::new(), *, memory=None, publish=None, journal=None,
-    cwd=None, name=None, entrypoint=None, console=false, detach=false, timeout=None,
+    name=None, entrypoint=None, console=false, detach=false, timeout=None,
 ))]
 #[allow(clippy::too_many_arguments)] // Python's keywords, `pbox run`'s flags
 fn run(
@@ -372,7 +353,6 @@ fn run(
     memory: Option<Bound<'_, PyAny>>,
     publish: Option<Bound<'_, PyAny>>,
     journal: Option<PathBuf>,
-    cwd: Option<String>,
     name: Option<String>,
     entrypoint: Option<String>,
     console: bool,
@@ -397,7 +377,6 @@ fn run(
         ("-m", memory),
         ("--publish", addr),
         ("--journal", journal.map(|path| path.to_string_lossy().into_owned())),
-        ("-w", cwd),
         ("--name", name),
         ("--entrypoint", entrypoint),
     ];
@@ -410,7 +389,7 @@ fn run(
         flags.push("--console".into());
     }
     let rest = [flags, vec![image], args].concat();
-    started(py, &["run", "-d"], rest, detach, limit(timeout)?)
+    started(py, rest, detach, limit(timeout)?)
 }
 
 /// A snapshot of the checkpoint at `path` (`Env.checkpoint`), as `pbox
@@ -444,13 +423,12 @@ fn kept(py: Python<'_>, args: &[std::ffi::OsString]) -> PyResult<Snapshot> {
     })
 }
 
-/// The environment `pbox <subcommand> <rest>` starts (`run -d` or
-/// `branch`), with `--end-with` this process unless `detach`: then `pbox`
-/// serves it itself, this process's child to its end, which it ends with.
-/// Past `limit`, the `pbox` is killed and the error is `Timeout`.
+/// The environment `pbox run -d <rest>` starts, with `--end-with` this
+/// process unless `detach`: then `pbox` serves it itself, this process's
+/// child to its end, which it ends with. Past `limit`, the `pbox` is
+/// killed and the error is `Timeout`.
 fn started(
     py: Python<'_>,
-    subcommand: &[&str],
     rest: Vec<String>,
     detach: bool,
     limit: Option<Duration>,
@@ -460,7 +438,7 @@ fn started(
     let pbox = pbox(py)?;
     py.detach(|| {
         let mut command = Command::new(&pbox);
-        command.args(subcommand).args(ends_with).args(rest);
+        command.args(["run", "-d"]).args(ends_with).args(rest);
         command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut server = spawn(command)?;
         // To its end: the name once the environment is up (the server's
@@ -474,7 +452,7 @@ fn started(
         });
         let Ok(name) = said.recv_timeout(limit.unwrap_or(Duration::MAX)) else {
             let seconds = limit.unwrap().as_secs_f64();
-            let why = format!("pbox {} passed {seconds} s{}", subcommand[0], threads(server.id()));
+            let why = format!("pbox run passed {seconds} s{}", threads(server.id()));
             let _ = server.kill();
             server.wait()?;
             return Err(Timeout::new_err(why));
@@ -529,42 +507,6 @@ fn pbox(py: Python<'_>) -> PyResult<PathBuf> {
     let module: PathBuf = py.import("picobox")?.getattr("__file__")?.extract()?;
     let beside = module.with_file_name("pbox");
     Ok(if beside.exists() { beside } else { "pbox".into() })
-}
-
-/// A command's exit code, journal index, and count, and its output and
-/// errors, as far as they came if it failed.
-type Exec = (io::Result<env::Exited>, Vec<u8>, Vec<u8>);
-
-/// Run a command in `env` (`Env::exec`), `vars` added to its variables,
-/// on the caller's thread, for at most `limit`: past it the environment is
-/// stopped (`pbox stop` kills one too busy to answer), which ends the
-/// command, and the error is `TimedOut`, with what the command printed
-/// until then and, its message, what each thread of the `server` (its pid,
-/// if this process started it) was doing.
-#[allow(clippy::too_many_arguments)] // an exec's parts, and its limit
-fn exec(
-    env: &env::Env,
-    cwd: &str,
-    user: &str,
-    argv: &[String],
-    vars: &[String],
-    stdin: &[u8],
-    flags: u8,
-    limit: Option<Duration>,
-    server: Option<u32>,
-) -> Exec {
-    let (mut out, mut err) = (Vec::new(), Vec::new());
-    // None for no input: no thread to send it.
-    let input = || Box::new(std::io::Cursor::new(stdin.to_vec())) as Box<dyn std::io::Read + Send>;
-    let stdin = (!stdin.is_empty()).then(input);
-    let deadline = limit.and_then(|limit| Instant::now().checked_add(limit));
-    let ran = env.exec(cwd, user, argv, vars, flags, deadline, stdin, &mut out, &mut err);
-    if ran.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::TimedOut) {
-        let threads = server.map_or_default(threads);
-        let _ = env.stop();
-        return (Err(io::Error::new(io::ErrorKind::TimedOut, threads)), out, err);
-    }
-    (ran, out, err)
 }
 
 /// `timeout` seconds, if given.

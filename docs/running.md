@@ -146,7 +146,7 @@ process), not the command's alone, and not the host's.
 ABI, one build for every Python from 3.9), so a Python harness drives
 environments with the client `pbox` is, no protocol of its own:
 
-- `picobox.run(image, args=[], *, memory=, publish=, journal=, cwd=,
+- `picobox.run(image, args=[], *, memory=, publish=, journal=,
   name=, entrypoint=, console=, detach=False, timeout=None) -> Env`, `pbox
   run -d`'s flags (`memory` in bytes, or a size as `-m` takes it: `8g`;
   `publish` a free address by default, an address as `--publish` takes
@@ -165,8 +165,7 @@ environments with the client `pbox` is, no protocol of its own:
   served guest-only; the reason is not printed, only in its record's
   `unreachable`, as `picobox.list()` shows), `.branches(n) -> list[Env]`
   (n copies at one pause), `.snapshot() -> Snapshot`,
-  `.checkpoint(name) -> path`, `.read(path) -> bytes`, `.write(path,
-  data, mode=0o644, user=None)`, `.upload(local, path, user=None)` and
+  `.checkpoint(name) -> path`, `.upload(local, path)` and
   `.download(path, local)` (below, "Files in and out"), `.stop()`, and
   `with ... as env:`, which stops it; `Snapshot.start() -> Env`, `.checkpoint(name) -> path`, `.drop()`, `.name`; `picobox.list()`,
   every environment and snapshot there is, this process's or not, a
@@ -226,7 +225,7 @@ features tier) builds the module as an artifact of the test and runs
 each call against live environments, and a killed Python process's
 end of its environments.
 
-## Files in and out (`Env::read`, `Env::write`, `Env::upload`, `Env::download`, `pbox cp`: `picobox-host/src/env/dump.rs`)
+## Files in and out (`Env::upload`, `Env::download`, `pbox cp`: `picobox-host/src/env/dump.rs`)
 
 An assistant's uploads and results go over the command channel, with no
 host mount, as commands of our init's own binary, its tool modes
@@ -282,10 +281,7 @@ kind fails it. Either tool's error (a path that vanished, one past
 code 2.
 
 On the host, as docker cp copies but with no rule of its own for a
-destination that is a directory: `Env::read(path)` is a file's bytes
-(`dump <path>`'s one entry, which must be a file); `Env::write(path,
-data, mode, user)` writes one (an entry of the file, `load` of its
-directory); `Env::upload(local, path, user)` copies the host's file to
+destination that is a directory: `Env::upload(local, path)` copies the host's file to
 the file `path`, or a directory's contents into the directory `path`
 (each entry's mode and mtime the host's, a symlink as a link, never
 followed; a directory's own entry sent twice, first writable, so a user
@@ -297,7 +293,7 @@ all in it is written, so one without write permission is filled first;
 symlinks and hard links as links; nothing goes outside `local`: an
 entry through a symlink the stream made, or with `..`, fails the copy).
 The dumps and loads run as root (uid 0, so an image with no
-/etc/passwd takes them) unless a user is named. A device or fifo is
+/etc/passwd takes them). A device or fifo is
 skipped either way (on upload a socket too), an error naming it once the
 rest is copied; a socket in the environment is left out of the dump, as
 any is; a host's hard link is uploaded as a copy.

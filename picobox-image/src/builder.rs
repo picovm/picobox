@@ -3,7 +3,7 @@
 //! Contents the layer later replaces stay in its blocks, unreferenced, and
 //! so does the padding that page-aligns every file (6% of python:3-slim).
 
-use crate::PAGE;
+use picobox_abi::PAGE_SIZE;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::format;
@@ -91,10 +91,10 @@ impl<W: Write> LayerBuilder<W> {
     pub fn new(mut out: W) -> io::Result<Self> {
         // The first page is empty: a layer's blocks are never empty, as a
         // VM maps each (and mmap maps no empty file).
-        out.write_all(&[0; PAGE as usize])?;
+        out.write_all(&[0; PAGE_SIZE as usize])?;
         let mut nodes = BTreeMap::new();
         nodes.insert(String::new(), Node::new(Kind::Dir { opaque: false, implied: true }, 0o755));
-        Ok(LayerBuilder { nodes, out, end: PAGE, files: 0 })
+        Ok(LayerBuilder { nodes, out, end: PAGE_SIZE, files: 0 })
     }
 
     /// Write `data` out, for a file node.
@@ -154,33 +154,26 @@ impl<W: Write> LayerBuilder<W> {
 
     /// An opaque directory: what older layers have under `path` is hidden.
     pub fn opaque(&mut self, path: &str) {
-        let path = normalize(path);
-        if !self.nodes.get(&path).is_some_and(Node::is_dir) {
-            self.insert(&path, Node::new(Kind::Dir { opaque: false, implied: true }, 0o755));
+        match self.nodes.get_mut(&normalize(path)) {
+            Some(Node { kind: Kind::Dir { opaque, .. }, .. }) => *opaque = true,
+            _ => self.insert(path, Node::new(Kind::Dir { opaque: true, implied: true }, 0o755)),
         }
-        let Some(Node { kind: Kind::Dir { opaque, .. }, .. }) = self.nodes.get_mut(&path) else {
-            unreachable!("a directory now")
-        };
-        *opaque = true;
     }
 
     /// Remove everything under `path` (normalized), keeping `path` itself.
     fn clear_dir(&mut self, path: &str) {
-        for k in self.under(path) {
-            self.nodes.remove(&k);
-        }
-    }
-
-    /// The paths under `path` (normalized), not `path` itself.
-    fn under(&self, path: &str) -> Vec<String> {
         let prefix = if path.is_empty() { String::new() } else { format!("{path}/") };
-        self.nodes
+        let under: Vec<String> = self
+            .nodes
             .range(prefix.clone()..)
             .map(|(k, _)| k)
             .take_while(|k| k.starts_with(&prefix))
             .filter(|k| !k.is_empty())
             .cloned()
-            .collect()
+            .collect();
+        for k in under {
+            self.nodes.remove(&k);
+        }
     }
 
     /// The blocks' last page written out, and the changeset.
@@ -196,7 +189,7 @@ impl<W: Write> LayerBuilder<W> {
 /// file's pages are its own, so the kernel maps them in place (the rest of
 /// its last page is zeros, as a file's page past its end must be).
 fn pad(out: &mut impl Write, end: u64) -> io::Result<u64> {
-    let to = end.next_multiple_of(PAGE);
+    let to = end.next_multiple_of(PAGE_SIZE);
     io::copy(&mut io::repeat(0).take(to - end), out)?;
     Ok(to)
 }

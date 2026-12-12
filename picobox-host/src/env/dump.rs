@@ -2,8 +2,8 @@
 //! load.rs): `dump [--changed] <path>` writes the path's files to stdout
 //! as the file stream (`picobox_init::Head`), for a RUN's layer of its
 //! changes (`pbox build`'s, by `Env::changes_then_stop`) and a copy of its files out
-//! (`Env::read`, `Env::download`, `pbox cp`); `load <dir>` reads one on
-//! stdin, for files in (`Env::write`, `Env::upload`). Each is init's own
+//! (`Env::download`, `pbox cp`); `load <dir>` reads one on stdin, for
+//! files in (`Env::upload`). Each is init's own
 //! binary, so an image without a shell, cat or tar takes them; what goes
 //! in is a command's stdin, so the journal keeps it.
 
@@ -18,7 +18,7 @@ use std::io::{self, BufReader, Read};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, UNIX_EPOCH};
 
 /// Init's tool `args`, as a command.
 fn tool(args: &[&str]) -> Vec<String> {
@@ -56,51 +56,20 @@ impl Env {
         Ok(made)
     }
 
-    /// The bytes of the environment's file `path` (`dump <path>`'s one
-    /// entry, which must be a file).
-    pub fn read(&self, path: &str) -> Result<Vec<u8>, Box<dyn Error>> {
-        let (mut out, mut err) = (Vec::new(), Vec::new());
-        match self.exec("/", "0", &tool(&["dump", path]), &[], 0, None, None, &mut out, &mut err)? {
-            (0, ..) => {}
-            (code, ..) => return Err(failed("dump", code, &err).into()),
-        }
-        let mut stream = &out[..];
-        match read_entry(&mut stream)? {
-            Some(Entry { head, .. }) if head.kind == FILE => Ok(bytes(&mut stream, head.len)?),
-            _ => Err(format!("{path}: not a file").into()),
-        }
-    }
-
-    /// `data` as the environment's file `path`, of `mode`, owned by `user`
-    /// (as `exec`'s; empty, root), its directory made if missing (`load`).
-    pub fn write(
-        &self,
-        path: &str,
-        data: &[u8],
-        mode: u32,
-        user: &str,
-    ) -> Result<(), Box<dyn Error>> {
-        let (dir, name) = dir_and_name(path);
-        let mut stream = Vec::new();
-        let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-        put(&mut stream, FILE, mode, now, name.as_bytes(), data);
-        self.load(dir, user, stream)
-    }
-
-    /// The host's `local` into the environment at `path`, owned by `user`
-    /// (as `write`'s): a file as the file `path`, a directory's contents
-    /// into the directory `path`, made if missing (`pack`, then `load`).
+    /// The host's `local` into the environment at `path`, owned by root:
+    /// a file as the file `path`, a directory's contents into the
+    /// directory `path`, made if missing (`pack`, then `load`).
     /// Modes and mtimes are the host's; a hard link arrives as a copy; a
     /// device, fifo or socket is skipped, an error naming it once the rest
     /// is in.
-    pub fn upload(&self, local: &Path, path: &str, user: &str) -> Result<(), Box<dyn Error>> {
+    pub fn upload(&self, local: &Path, path: &str) -> Result<(), Box<dyn Error>> {
         // `local` itself followed, if a symlink: what it names is copied.
         let local = fs::canonicalize(local)?;
         let (dir, name) = if local.is_dir() { (path, "") } else { dir_and_name(path) };
         let mut stream = Vec::new();
         let mut skipped = Vec::new();
         pack(&local, name.as_bytes(), &mut stream, &mut skipped)?;
-        self.load(dir, user, stream)?;
+        self.load(dir, stream)?;
         none_skipped(&skipped)
     }
 
@@ -127,16 +96,15 @@ impl Env {
         })
     }
 
-    /// Init's `load <dir>` of `stream` (its end added) as `user` (or root).
-    fn load(&self, dir: &str, user: &str, mut stream: Vec<u8>) -> Result<(), Box<dyn Error>> {
+    /// Init's `load <dir>` of `stream` (its end added), as root (as docker
+    /// cp's), by its uid: an image may have no /etc/passwd.
+    fn load(&self, dir: &str, mut stream: Vec<u8>) -> Result<(), Box<dyn Error>> {
         stream.extend([END; ENTRY]);
         let input = Box::new(io::Cursor::new(stream));
         let argv = tool(&["load", dir]);
         let mut err = Vec::new();
         let sink = &mut io::sink();
-        // Root (as docker cp's) unless named, by its uid: an image may have no /etc/passwd.
-        let user = if user.is_empty() { "0" } else { user };
-        match self.exec("/", user, &argv, &[], 0, None, Some(input), sink, &mut err)? {
+        match self.exec("/", "0", &argv, &[], 0, None, Some(input), sink, &mut err)? {
             (0, ..) => Ok(()),
             (code, ..) => Err(failed("load", code, &err).into()),
         }

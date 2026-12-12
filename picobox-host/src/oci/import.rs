@@ -229,7 +229,7 @@ pub fn ours(out: &mut File) -> io::Result<Changeset> {
 /// (`picobox_image::merge`), as their metadata has them.
 #[cfg(test)]
 mod tests {
-    use picobox_abi::HUGE_PAGE_SIZE;
+    use picobox_abi::{HUGE_PAGE_SIZE, PAGE_SIZE};
     use picobox_image::meta::{Dirent, Inode, Meta, MetaBuilder, ROOT, key};
     use picobox_image::{
         IMPLIED, LayerIno, Merged, OPAQUE, S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, layer_meta, merge,
@@ -237,7 +237,7 @@ mod tests {
     };
     use std::collections::HashMap;
 
-    const PAGE: usize = picobox_image::PAGE as usize;
+    const PAGE: usize = PAGE_SIZE as usize;
     use std::fs;
     use std::io::Write;
     use std::path::{Path, PathBuf};

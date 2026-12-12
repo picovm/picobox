@@ -53,7 +53,6 @@
 extern crate std;
 
 pub mod meta;
-pub use meta::{Dirent, Superblock};
 
 #[cfg(feature = "std")]
 mod builder;
@@ -63,10 +62,6 @@ mod merge;
 pub use builder::{Changeset, Kind, LayerBuilder, Node};
 #[cfg(feature = "std")]
 pub use merge::{LayerIno, Merged, layer_meta, merge, root, write_meta};
-
-/// A page, the guest's (the kernel maps the image's pages as they are):
-/// where each file's data and an image's layers start.
-pub const PAGE: u64 = picobox_abi::PAGE_SIZE;
 
 pub const S_IFMT: u32 = 0o170000;
 pub const S_IFDIR: u32 = 0o040000;

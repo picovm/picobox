@@ -28,11 +28,11 @@ pub const MAX_SYMLINKS: u32 = 40;
 
 /// At the metadata's start (a page boundary, so every part is aligned).
 #[repr(C)]
-pub struct Superblock {
-    pub dirents: u32,
-    pub inodes: u32,
-    pub names: u32,
-    pub perms: u32,
+struct Superblock {
+    dirents: u32,
+    inodes: u32,
+    names: u32,
+    perms: u32,
 }
 
 /// A name in a directory: 16 bytes, so a page holds 256.
@@ -134,8 +134,6 @@ pub struct Meta<'a> {
     pub inodes: &'a [Inode],
     pub perms: &'a [Perm],
     names: &'a [u8],
-    /// Its length in bytes.
-    len: usize,
 }
 
 impl Superblock {
@@ -151,8 +149,7 @@ impl Superblock {
 
 impl Meta<'static> {
     /// No files: the kernel's metadata until boot reads the image's.
-    pub const EMPTY: Meta<'static> =
-        Meta { dirents: &[], inodes: &[], perms: &[], names: &[], len: 0 };
+    pub const EMPTY: Meta<'static> = Meta { dirents: &[], inodes: &[], perms: &[], names: &[] };
 
     /// The metadata at `at`.
     ///
@@ -176,12 +173,7 @@ impl<'a> Meta<'a> {
         let inodes = table(&mut rest, sb.inodes);
         let perms = table(&mut rest, sb.perms);
         let names = table(&mut rest, sb.names);
-        Meta { dirents, inodes, perms, names, len: sb.len() }
-    }
-
-    /// Its length to its last page's end.
-    pub fn span(&self) -> usize {
-        self.len.next_multiple_of(crate::PAGE as usize)
+        Meta { dirents, inodes, perms, names }
     }
 
     pub fn inode(&self, e: &Dirent) -> &'a Inode {
@@ -359,15 +351,13 @@ impl<'a> MetaBuilder<'a> {
         fits(self.inodes.len() - 1)
     }
 
-    /// Them, read as mapped metadata is (a layer's, for `merge`: never
-    /// mapped, so no length).
+    /// Them, read as mapped metadata is (a layer's, for `merge`).
     pub fn meta(&self) -> Meta<'_> {
         Meta {
             dirents: &self.dirents,
             inodes: &self.inodes,
             perms: &self.perms,
             names: &self.names,
-            len: 0,
         }
     }
 

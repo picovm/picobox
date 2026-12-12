@@ -4,8 +4,8 @@
 
 use crate::builder::{Changeset, Kind, parent};
 use crate::meta::{Inode, Meta, MetaBuilder, NAME_BITS, Perm, ROOT, Stat, fits};
-use crate::{IMPLIED, OPAQUE, PAGE, S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG};
-use picobox_abi::HUGE_PAGE_SIZE;
+use crate::{IMPLIED, OPAQUE, S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG};
+use picobox_abi::{HUGE_PAGE_SIZE, PAGE_SIZE};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{self, Write};
 use std::vec;
@@ -187,21 +187,17 @@ pub fn layer_meta(changeset: &Changeset) -> MetaBuilder<'_> {
         }
         let (ty, size, off) = match &node.kind {
             Kind::Whiteout => (0, 0, 0),
-            Kind::File(b) => (S_IFREG, b.len, fits(b.off / PAGE)),
+            Kind::File(b) => (S_IFREG, b.len, fits(b.off / PAGE_SIZE)),
             Kind::Symlink(target) => (S_IFLNK, target.len() as u64, t.name(target.as_bytes())),
             &Kind::Device(number) => (S_IFCHR, 0, number),
-            Kind::Dir { .. } => {
+            &Kind::Dir { opaque, implied } => {
                 let n = children.get(path).map_or(0, |v| v.len());
-                (S_IFDIR, n as u64, first_child[i])
+                let opaque = if opaque { OPAQUE } else { 0 };
+                let implied = if implied { IMPLIED } else { 0 };
+                (S_IFDIR | opaque | implied, n as u64, first_child[i])
             }
         };
-        let (opaque, implied) = match node.kind {
-            Kind::Dir { opaque, implied } => (opaque, implied),
-            _ => (false, false),
-        };
-        let opaque = if opaque { OPAQUE } else { 0 };
-        let implied = if implied { IMPLIED } else { 0 };
-        let mode = ty | (node.mode & 0o7777) | opaque | implied;
+        let mode = ty | (node.mode & 0o7777);
         let perm_index = t.perm(Perm { mode, uid: node.uid, gid: node.gid });
         let stat = Stat { perm_index, nlink: 1, mtime: node.mtime, size };
         let ino = t.inode(Inode { stat, off, parent: 0 });
@@ -239,7 +235,7 @@ pub fn write_meta(layers: &[(u64, &Changeset)], out: impl Write) -> io::Result<(
     let mut bases = Vec::new();
     let mut at = 0;
     for (blocks, _) in layers {
-        bases.push(at / PAGE);
+        bases.push(at / PAGE_SIZE);
         at += blocks.next_multiple_of(HUGE_PAGE_SIZE);
     }
     let tables: Vec<MetaBuilder> =

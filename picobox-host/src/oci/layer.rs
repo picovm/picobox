@@ -7,9 +7,9 @@ use super::{blob, complete, edit_names, lock_names, name, sha256_hex};
 use crate::ImageFile;
 use crate::env::{Entry, bytes, read_entry};
 use crate::store::{self, write_aside};
-use picobox_abi::HUGE_PAGE_SIZE;
+use picobox_abi::{HUGE_PAGE_SIZE, PAGE_SIZE};
 use picobox_image::meta::{Inode, Meta, Perm, ROOT};
-use picobox_image::{PAGE, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG};
+use picobox_image::{S_IFDIR, S_IFLNK, S_IFMT, S_IFREG};
 use picobox_init::{DIR, FILE, LINK, SYMLINK};
 use ring::digest::{Context, SHA256};
 use serde_json::{Value, json};
@@ -90,7 +90,7 @@ impl Base<'_> {
     /// layer's start, each layer from a 2 MiB boundary.
     fn data(&self, inode: &Inode) -> &[u8] {
         let len = inode.stat.size as usize;
-        let mut off = inode.off as usize * PAGE as usize;
+        let mut off = inode.off as usize * PAGE_SIZE as usize;
         for layer in self.blocks {
             let span = layer.len().next_multiple_of(HUGE_PAGE_SIZE as usize);
             if off < span {
