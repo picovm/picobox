@@ -652,28 +652,64 @@ fn end_process(status: u32) -> Result<u64> {
 }
 
 pub fn wait4(pid: u64, status: u64, options: u64) -> Result<u64> {
+    let Some((child, code)) = wait_child(pid as i32, options as u32)? else {
+        return Ok(0);
+    };
+    if status != 0 {
+        user::write_struct(status, &code);
+    }
+    Ok(child as u64)
+}
+
+/// waitid, for a child (P_PID) or any (P_ALL) that exited (WEXITED: no
+/// child stops), as asyncio's child watcher waits, with WNOWAIT before it
+/// reaps with waitpid. Linux writes only the fields up to si_status, all
+/// zeros when WNOHANG finds none; so does this.
+pub fn waitid(idtype: u64, id: u64, info: u64, options: u64) -> Result<u64> {
+    let pid = match idtype as u32 {
+        P_ALL => -1,
+        P_PID => id as i32,
+        _ => {
+            host::missing(format_args!("waitid's idtype {idtype}"));
+            return Err(EINVAL);
+        }
+    };
+    let mut siginfo = [0u64; 4];
+    if let Some((child, status)) = wait_child(pid, options as u32)? {
+        siginfo[0] = SIGCHLD as u64; // si_signo, si_errno
+        siginfo[1..].copy_from_slice(&signal::child_info(child, status));
+    }
+    if info != 0 {
+        user::write_u64s(info, &siginfo);
+    }
+    Ok(0)
+}
+
+/// A child that has ended (`pid`, or any if it is 0 or less) and its wait
+/// status, reaped unless WNOWAIT; None if WNOHANG finds none.
+fn wait_child(pid: i32, options: u32) -> Result<Option<(u32, u32)>> {
     let me = process().pid;
     let table = &mut TASKS.get().processes;
     let wanted = |p: &ProcessRef| {
         let p = p.get();
-        p.ppid == me && (pid as i32 <= 0 || p.pid == pid as u32)
+        p.ppid == me && (pid <= 0 || p.pid == pid as u32)
     };
     let zombie = table.iter().position(|p| wanted(p) && p.get().exit.is_some());
     let Some(i) = zombie else {
         return if !table.iter().any(wanted) {
             Err(ECHILD)
-        } else if options as u32 & WNOHANG != 0 {
-            Ok(0)
+        } else if options & WNOHANG != 0 {
+            Ok(None)
         } else {
             Err(BLOCK)
         };
     };
-    let child = table.remove(i);
-    let child = child.get();
-    if status != 0 {
-        user::write_struct(status, &child.exit.unwrap());
+    let child = table[i].get();
+    let found = (child.pid, child.exit.unwrap());
+    if options & WNOWAIT == 0 {
+        table.remove(i);
     }
-    Ok(child.pid as u64)
+    Ok(Some(found))
 }
 
 // Ids and groups.

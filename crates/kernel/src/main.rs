@@ -217,6 +217,7 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_clone => proc::clone(frame, a0, a1, a2, a3, a4),
             __NR_execve => proc::execve(frame, a0, a1, a2),
             __NR_wait4 => proc::wait4(a0, a1, a2),
+            __NR_waitid => proc::waitid(a0, a1, a2, a3),
             __NR_exit => proc::exit(a0),
             __NR_exit_group => proc::exit_group(a0),
 

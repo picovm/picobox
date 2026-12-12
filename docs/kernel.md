@@ -70,7 +70,8 @@ under `/proc` or `/sys` not there (`ENOENT`); `kill(-1)` (`ESRCH`);
 `arch_prctl` but for fs's base (`EINVAL`); a thread (`CLONE_THREAD`)
 without `CLONE_VM` or `CLONE_FILES` (it shares them); `SA_NODEFER` and `SA_RESETHAND`
 (ignored); a repeating `setitimer` (fires once); `EFD_SEMAPHORE` (a plain
-counter); `close_range`'s flags (`EINVAL`); `SO_PASSCRED` before
+counter); `close_range`'s flags (`EINVAL`); `waitid` but for `P_PID` and `P_ALL`
+(`EINVAL`); `SO_PASSCRED` before
 connecting (no effect); a socket of a family (netlink's too), type, or
 protocol not there (`EAFNOSUPPORT`, or `EOPNOTSUPP`, `EINVAL`); a terminal
 ioctl but those `fs/pty.rs` has (`ENOTTY`). What is approximated on

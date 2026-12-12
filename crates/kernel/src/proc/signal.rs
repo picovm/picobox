@@ -243,12 +243,7 @@ fn act_on(frame: &mut TrapFrame, sig: u32, code: u32, addr: u64) {
     let siginfo = &mut words[1 + UCONTEXT as usize / 8..];
     siginfo[0] = sig as u64; // si_signo, si_errno
     siginfo[1..4].copy_from_slice(&match sig {
-        // si_code, then si_pid and si_uid, si_status: the exit code, or
-        // the signal that killed it.
-        SIGCHLD => match t.child.status & TERMSIG {
-            0 => [CLD_EXITED as u64, t.child.pid as u64, t.child.status as u64 >> EXIT_SHIFT],
-            sig => [CLD_KILLED as u64, t.child.pid as u64, sig as u64],
-        },
+        SIGCHLD => child_info(t.child.pid, t.child.status),
         _ => [code as u64, addr, 0], // si_code, si_addr
     });
     user::write_u64s(sp, &words);
@@ -333,6 +328,16 @@ fn send(pid: u32, sig: u32, tid: Option<u32>) -> Option<usize> {
     }
     notify();
     Some(i)
+}
+
+/// A child's end as SIGCHLD's siginfo words after si_signo (and waitid's):
+/// si_code, then si_pid and si_uid, si_status: the exit code, or the signal
+/// that killed it.
+pub(super) fn child_info(pid: u32, status: u32) -> [u64; 3] {
+    match status & TERMSIG {
+        0 => [CLD_EXITED as u64, pid as u64, status as u64 >> EXIT_SHIFT],
+        sig => [CLD_KILLED as u64, pid as u64, sig as u64],
+    }
 }
 
 /// SIGCHLD for `parent`, if it handles it: by default it is ignored.

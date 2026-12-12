@@ -94,7 +94,9 @@ thread's exit zeroes and wakes its `CLONE_CHILD_CLEARTID` word
 it can (errors leave the old one), ends the other threads, closes fds
 marked close-on-exec, and starts with the initial FPU state and no TLS
 pointer. An exited process stays a zombie for `wait4` (a pid, or any
-child for pid ≤ 0, and `WNOHANG`), and its children go to pid 1. When
+child for pid ≤ 0, and `WNOHANG`) or `waitid` (`P_PID` or `P_ALL`, and
+`WNOWAIT`, which leaves it there: asyncio's child watcher waits so before
+it reaps), and its children go to pid 1. When
 pid 1 exits, the VM does, as a container does with its main process:
 with its exit code, or 128 + the signal that killed it, as a shell
 reports it. `setsid` returns the pid (there is one session), and process
