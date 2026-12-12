@@ -311,24 +311,18 @@ fn kills(pid: u32, sig: u32) -> bool {
 
 /// A thread's stack for handlers (sigaltstack's stack_t, a word per
 /// field, as the program wrote them): none at first (SS_DISABLE).
-#[derive(Clone)]
+#[derive(Clone, Default)]
 #[repr(C)]
 pub(crate) struct AltStack {
-    sp: u64,
-    flags: u64,
-    size: u64,
+    sp: u64 = 0,
+    flags: u64 = SS_DISABLE as u64,
+    size: u64 = 0,
 }
 
 impl AltStack {
     /// Whether `sp` is on it, as Linux's on_sig_stack.
     fn holds(&self, sp: u64) -> bool {
         sp.wrapping_sub(self.sp) < self.size
-    }
-}
-
-impl Default for AltStack {
-    fn default() -> Self {
-        AltStack { sp: 0, flags: SS_DISABLE as u64, size: 0 }
     }
 }
 

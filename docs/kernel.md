@@ -109,8 +109,10 @@ struct a part where a file has several: `Frames`, `Fs`, `Clock`),
 and what they hold; "boot" is set at boot and never reset, only changed
 as the run goes. A state struct's fields carry their starting values
 (the unstable `default_field_values`: rust-toolchain.toml), so its static
-is `Global::new(Sched { .. })`. What exists only once boot makes it (`FRAMES`, `FS`, the
-root, /proc's numbers) is a `Late`, set once, with no placeholder or
+is `Global::new(Sched { .. })`; so do the fields of any struct whose
+start is constants (`AltStack`, its `Default` derived). What exists only
+once boot makes it (`FRAMES`, `FS`, the root, /proc's numbers) is a
+`Late`, set once, with no placeholder or
 `Option` before; boot sets each before anything reads it:
 
 | State | File | Holds | Reset |
