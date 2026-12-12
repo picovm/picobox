@@ -303,11 +303,22 @@ for two: RAM's limit is the VM's (out of memory ends the run; a harness
 gives more with `-m`), and so is every thread blocked for good. The speed
 of preparing an image (pull, convert) is not a goal.
 
-One vCPU per environment; signals as far as programs have needed
+What the kernel assumes of the machine and the system it presents,
+true today and relied on: one file system and no mounts (every path's
+`st_dev` is 1, `statfs` the same tmpfs answer everywhere, `rename` and
+`link` never `EXDEV`, `mount` `ENOSYS`); no `/sys` (a path under it is
+`ENOENT`, logged); no terminal (no /dev/tty or /dev/pts, every terminal
+ioctl `ENOTTY`); one user (ids kept and permission bits reported, but
+none enforced, it being one user's sandbox, but for an execute bit at
+exec and `access(X_OK)`, and only root taking ids it lacks); and one CPU
+(one vCPU per environment: CPU 0 in `sched_getaffinity` and `getcpu`,
+one processor in /proc/cpuinfo).
+
+Signals as far as programs have needed
 (handlers, `kill`, faults as SIGSEGV and SIGFPE, `alarm` and `setitimer`
 in virtual time, process groups); no preemption between syscalls, so a
 thread spinning without them is stopped only from outside; CPU time not
-counted; no permission checks inside (it's one user's sandbox); x86-64
+counted; x86-64
 with KVM only, on a host no older than Intel's Core Haswell or AMD's Zen 3,
 of which the guest sees a fixed model (agents' images are amd64 first,
 SWE-bench's amd64 only; the
