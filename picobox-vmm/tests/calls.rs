@@ -498,14 +498,13 @@ fn a_reset_before_the_connect_is_asked_again_keeps_the_bytes() {
 }
 
 /// What fuzzing found (picobox-vmm/fuzz's `calls` target), kept in
-/// tests/fuzz/found: the inputs that panicked the VMM before `decode` (rewritten
+/// fuzz/found: the inputs that panicked the VMM before `decode` (rewritten
 /// in its format), and a corpus that covers what the target reached, as
 /// a guest's steps (tests/fuzz), each responded to or the VM refused,
 /// never a panic or an error of the host's.
 #[test]
 fn found_by_fuzzing() {
-    let found =
-        std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fuzz/found")).unwrap();
+    let found = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/fuzz/found")).unwrap();
     for input in found {
         fuzz::steps(&std::fs::read(input.unwrap().path()).unwrap());
     }

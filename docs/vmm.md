@@ -323,7 +323,7 @@ the request area, then `hypercall`, a stop gone on from as
 at its own loopback peers, so nothing dials out (a network namespace
 needs privileges here), and a POLL waits a millisecond at most. Each
 step is responded to or Refused, an `Err` from the host there a bug, and the VM's sockets are all closed after. What `calls`
-found is kept in `picobox-vmm/tests/fuzz/found` (inputs that panicked a VMM
+found is kept in `picobox-vmm/fuzz/found` (inputs that panicked a VMM
 without `decode`'s checks, and a corpus covering what the target reaches),
 which `picobox-vmm/tests/calls.rs`'s `found_by_fuzzing` replays on stable in the unit
 tier; abi's unit tests round-trip every operation through `encode` and
