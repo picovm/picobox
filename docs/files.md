@@ -337,12 +337,13 @@ A directory is its lower range plus a delta in two parts: a flag byte
 per lower name removed, and an ordered map of the names added, asked
 before the lower range (an image name there is one removed and named
 again). The measurement chose it (2026-11-11, the measurements,
-Measured, not adopted; on a branch): one ordered map from a
+Measured, not adopted; a branch and, judged on real
+commands, on a branch, 2026-11-12): one ordered map from a
 name to a node or a whiteout, a layer's directory exactly, put every
 lookup in a changed lower directory through a search of its whiteouts
-and cost about 95 bytes a whiteout against a byte, so `rm -r` of an
-image directory of 10,000 names took 36% more guest instructions, for 23
-lines fewer. An opaque directory stores nothing: rmdir then mkdir names
+and cost about 95 bytes a whiteout against a byte, so `rm -rf` of a
+SWE-bench image's conda package cache took 15% more guest instructions
+(pip and git checkout the same), for 19 lines fewer. An opaque directory stores nothing: rmdir then mkdir names
 a new inode whose lower range is empty. What is shared between the
 layers is the `Inode` record (whole, since stage 2) and the meaning of a
 directory and of a file's data, not the containers: the lower one is
