@@ -43,17 +43,21 @@ accessors (`process()`, `current()`, `files()`, `mm()`), which come in
 by name; a glob brings a crate's constants, and its types with them
 (`use kernook_abi::*`); and an inline path (`crate::fs::Inode` written
 in the code) only breaks a clash of two names. The code doesn't follow
-it everywhere yet (a known gap: imports not yet by the rule). The lowest (`arch.rs`, `paging.rs`, `frame.rs`, `hypercall.rs`)
-call nothing above them but `main.rs`'s shared items, except the clocks
+it everywhere yet (a known gap: imports not yet by the rule).
+
+The lowest files (`arch.rs`, `paging.rs`, `frame.rs`, `hypercall.rs`)
+call
+nothing above them but `main.rs`'s shared items, except the clocks
 (`sched.rs`'s: a response's time moves them on, `hypercall::call`, and
 rdtsc reads them, `arch.rs`), stdin's read (`hypercall::stdin_read`
-records the channel its thread waits on with `net::awaits`), where the CPU enters the kernel (`arch.rs` hands a page
-fault to `mm::page_fault` and a program's fault to `signal::fault`, and
-a syscall to `main.rs`'s `handle_syscall`) and where they read or write
-the program's memory (`arch.rs`'s look at a faulting instruction), through `user.rs`.
-Threads and processes (`TASKS`) are touched only in `process.rs`,
-`sched.rs`, and `signal.rs`, the scheduler's (`SCHED`) only in `sched.rs`;
-the rest go through their functions.
+records the channel its thread waits on with `net::awaits`), where the
+CPU enters the kernel (`arch.rs` hands a page fault to `mm::page_fault`
+and a program's fault to `signal::fault`, and a syscall to `main.rs`'s
+`handle_syscall`) and where they read or write the program's memory
+(`arch.rs`'s look at a faulting instruction), through `user.rs`. Threads
+and processes (`TASKS`) are touched only in `process.rs`, `sched.rs`,
+and `signal.rs`, the scheduler's (`SCHED`) only in `sched.rs`; the rest
+go through their functions.
 
 Shared kernel state is a table and a number where a thing's identity
 outlives its holders and something finds it by that identity (inodes,
