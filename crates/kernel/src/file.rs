@@ -606,6 +606,13 @@ pub fn writev(fd: u64, iov: u64, count: u64) -> Result<u64> {
     vectored(iov, count, |base, len| write(fd, base, len))
 }
 
+/// preadv and pwritev (`io` pread64 or pwrite64): readv or writev at
+/// `off`, the file's own position not moved.
+pub fn at_offset(fd: u64, iov: u64, count: u64, mut off: u64, io: Io) -> Result<u64> {
+    vectored(iov, count, |base, len| io(fd, base, len, off).inspect(|n| off += n))
+}
+type Io = fn(u64, u64, u64, u64) -> Result<u64>;
+
 /// Each buffer in turn, as Linux does: a short transfer ends the call (a
 /// socket takes what it can). An error once some bytes moved is the next
 /// call's, so that they don't move twice when a blocked call restarts; so

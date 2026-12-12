@@ -165,6 +165,14 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_writev => file::writev(a0, a1, a2),
         __NR_pread64 => file::pread64(a0, a1, a2, a3),
         __NR_pwrite64 => file::pwrite64(a0, a1, a2, a3),
+        __NR_preadv => file::at_offset(a0, a1, a2, a3, file::pread64),
+        __NR_pwritev => file::at_offset(a0, a1, a2, a3, file::pwrite64),
+        // With no flags and an offset (not -1, the file's position: none
+        // needed it yet, so it is logged below), as preadv and pwritev.
+        __NR_preadv2 if a5 == 0 && a3 as i64 >= 0 => file::at_offset(a0, a1, a2, a3, file::pread64),
+        __NR_pwritev2 if a5 == 0 && a3 as i64 >= 0 => {
+            file::at_offset(a0, a1, a2, a3, file::pwrite64)
+        }
         __NR_lseek => file::lseek(a0, a1, a2),
         __NR_ftruncate => file::ftruncate(a0, a1),
         __NR_truncate => file::truncate(a0, a1),

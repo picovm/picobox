@@ -255,6 +255,22 @@ fn main() -> u64 {
     guest::close(fd);
     at(__NR_unlinkat, c"data/w/new.bin", 0);
 
+    // preadv and pwritev: readv and writev at a position, the file's own
+    // not moved; their -2 forms so with no flags (stress-ng's hdd).
+    let fd = new(c"data/w/v.bin", O_CREAT | O_RDWR);
+    let out = [b"abc".as_ptr() as u64, 3, b"de".as_ptr() as u64, 2];
+    let wrote = guest::syscall6(__NR_pwritev, fd, out.as_ptr() as u64, 2, 5, 0, 0);
+    let wrote2 = guest::syscall6(__NR_pwritev2, fd, out.as_ptr() as u64, 2, 20, 0, 0);
+    let (mut x, mut y) = ([0u8; 4], [0u8; 4]);
+    let into = [x.as_mut_ptr() as u64, 4, y.as_mut_ptr() as u64, 4];
+    let read = guest::syscall6(__NR_preadv, fd, into.as_ptr() as u64, 2, 4, 0, 0);
+    println!("pwritev {wrote}, pwritev2 {wrote2}; preadv {read}: {x:?} {y:?}");
+    let read2 = guest::syscall6(__NR_preadv2, fd, into.as_ptr() as u64, 2, 19, 0, 0);
+    let pos = syscall3(__NR_lseek, fd, 0, SEEK_CUR as u64);
+    println!("preadv2 {read2}: {x:?} {y:?}; position {pos}");
+    guest::close(fd);
+    at(__NR_unlinkat, c"data/w/v.bin", 0);
+
     // A file from the image, cut and grown, then emptied by O_TRUNC.
     let fd = new(c"data/sub/inner.txt", O_RDWR);
     syscall3(__NR_ftruncate, fd, 2, 0);
