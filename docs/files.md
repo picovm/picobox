@@ -208,11 +208,12 @@ absolute paths start and `..` stops, as Terminal-Bench's path-tracing
 tasks jail their program; umask; a process's, shared by its threads,
 copied by `fork`) `fd.rs`. An open file is its status flags (`F_GETFL`'s,
 the one thing every kind has) and a `Target`: a file of the tree (its
-inode and position, `Target::File`), a directory (its inode, position,
-and listing's last name, `Target::Dir`; the kind fixed at the open), or
-an object no path names, which has no inode,
-no record, and no inode number (a VMM channel's end, fd 0 to 2's; a pipe's end; a socket; a pseudo-terminal's end; an eventfd; an epoll
-others a kind at a time). An object's fstat is made from its kind, as
+inode and position, `Target::File`), a directory
+(its inode, position, and listing's last name, `Target::Dir`; the kind
+fixed at the open), or an object no path names, which has no inode, no
+record, and no inode number of the tree's: a VMM channel's end (fd 0 to
+2's), a pipe's end, a socket, a pseudo-terminal's end, an eventfd, or an
+epoll, each kind's state its own. An object's fstat is made from its kind, as
 Linux's anonymous inode answers (`OpenFile::object_record`): a channel a
 pipe of its own (`S_IFIFO` 0600, its link `pipe:[N]`), a pipe's end its
 pipe's (`S_IFIFO` 0600, one number for both its ends, as Linux's: the
