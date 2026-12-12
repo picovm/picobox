@@ -43,6 +43,8 @@ pub struct Server {
     given: usize,
     /// What came from the command's client and is no whole message yet.
     from_client: Vec<u8>,
+    /// What a read of the client takes, kept so that no call zeroes one.
+    chunk: Vec<u8>,
     /// The command running, if one is, and its client.
     command: Command,
     /// The client that asked to stop, told `Stopped` once the journal is
@@ -87,6 +89,7 @@ impl Server {
             request: Vec::new(),
             given: 0,
             from_client: Vec::new(),
+            chunk: vec![0; 1 << 16],
             command: Command::Idle,
             stopper: None,
             paused_by: None,
@@ -236,7 +239,6 @@ impl Server {
     /// has taken the one before (`feeding`); else none yet. Its client hung
     /// up, or sending a message past `MOST_STDIN`, the command is killed.
     fn take_from_client(&mut self) -> io::Result<Option<Input>> {
-        let mut chunk = [0; 1 << 16];
         loop {
             let Command::For { client, wait, writing, feeding, .. } = &mut self.command else {
                 unreachable!()
@@ -264,7 +266,7 @@ impl Server {
                 self.cancel(true);
                 return Ok(None);
             }
-            match client.read(&mut chunk) {
+            match client.read(&mut self.chunk) {
                 // Its writing ended, and its command's input with it, as an
                 // empty STDIN would end it; mid-message, the command is
                 // killed, as no more of that message can come.
@@ -277,7 +279,7 @@ impl Server {
                     self.from_client.extend(message(STDIN, &[]));
                     self.command.watch()?;
                 }
-                Ok(n) => self.from_client.extend(&chunk[..n]),
+                Ok(n) => self.from_client.extend(&self.chunk[..n]),
                 Err(_) => {
                     self.cancel(true);
                     return Ok(None);

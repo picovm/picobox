@@ -89,11 +89,15 @@ pub trait Source {
 pub struct Live<S> {
     pub source: S,
     pub net: Net,
+    /// What a RECV on CONTROL reads stdin into, then copies into guest
+    /// memory (a pipe's read straight into it took 9% longer). Kept, not
+    /// made each call: a fresh one is `MAX_RECV` zeroed each time.
+    stdin: Vec<u8>,
 }
 
 impl<S> Live<S> {
     pub fn new(source: S) -> Self {
-        Live { source, net: Net::default() }
+        Live { source, net: Net::default(), stdin: vec![0; MAX_RECV] }
     }
 }
 
@@ -126,16 +130,13 @@ impl<S: Source> Host for Live<S> {
                 return Ok((Response::to(&call, result, time), len, Then::Run));
             }
         };
-        // Read into a buffer of ours, then copied: a pipe's read straight
-        // into guest memory took 9% longer than the copy.
-        let mut bytes = [0; MAX_RECV];
         let none_yet = Response::to(&call, -libc::EAGAIN as i64, 0);
-        let n = match self.source.stdin(&mut bytes[..most])? {
+        let n = match self.source.stdin(&mut self.stdin[..most])? {
             Input::Read(n) => n,
             Input::NoneYet => return Ok((none_yet, 0, Then::Run)),
             Input::Pause => return Ok((none_yet, 0, Then::Stop)),
         };
-        data[..n].copy_from_slice(&bytes[..n]);
+        data[..n].copy_from_slice(&self.stdin[..n]);
         Ok((Response::to(&call, n as i64, self.source.now()?), n, Then::Run))
     }
 }

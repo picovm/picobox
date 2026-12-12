@@ -119,6 +119,20 @@ fn stdin_is_waited_for() {
     writer.join().unwrap();
 }
 
+/// A read of stdin takes no buffer of `MAX_RECV` from the stack, which
+/// each read would zero: it runs in a thread with less stack than that.
+#[test]
+fn a_read_of_stdin_takes_no_buffer_from_the_stack() {
+    let mut fds = [0; 2];
+    assert_eq!(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK) }, 0);
+    assert_eq!(unsafe { libc::write(fds[1], b"abc".as_ptr().cast(), 3) }, 3);
+    let mut host = Live::new(Piped(fds[0]));
+    let recv = Hypercall::Recv { channel: Channel::CONTROL, most: MAX_RECV, peek: false };
+    let small = std::thread::Builder::new().stack_size(MAX_RECV / 2);
+    let read = small.spawn(move || call(&mut host, recv).2).unwrap();
+    assert_eq!(read.join().unwrap(), b"abc");
+}
+
 /// A POLL for CONTROL up to `timeout`: its result, and the pair's events.
 fn wait_up_to(host: &mut Live<Piped>, timeout: u64) -> (i64, Vec<u8>) {
     let channels = &pair(CONTROL, libc::POLLIN);
