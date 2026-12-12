@@ -1052,7 +1052,7 @@ pub fn walk_at<T>(
     let walked = walk(Found::Inode(start), path, follow, &mut 0, last);
     // The log asked first: ENOENT is the commonest answer (PATH, imports).
     let logged = || [&b"/proc/"[..], b"/sys/", b"/dev/"].iter().any(|dir| path.starts_with(dir));
-    if crate::hypercall::PORT.get().logging && matches!(walked, Err(ENOENT)) && logged() {
+    if crate::hypercall::logging() && matches!(walked, Err(ENOENT)) && logged() {
         missing!("{}", path.escape_ascii());
     }
     walked

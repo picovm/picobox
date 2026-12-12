@@ -35,6 +35,11 @@ pub struct Port {
 
 pub static PORT: Global<Port> = Global::new(Port { .. });
 
+/// Whether the kernel logs (`Port.logging`).
+pub fn logging() -> bool {
+    PORT.get().logging
+}
+
 /// A call (docs/vmm.md's table): one VM exit. The result, and the response's
 /// data, in `Shared::response` until the next call; the wall clock catches
 /// up to the host's time the response brings.

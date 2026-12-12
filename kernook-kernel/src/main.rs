@@ -32,7 +32,7 @@ use linux_raw_sys::ptrace::PTRACE_TRACEME;
 macro_rules! log {
     ($($arg:tt)*) => {{
         use core::fmt::Write as _;
-        if $crate::hypercall::PORT.get().logging {
+        if $crate::hypercall::logging() {
             let _ = writeln!($crate::hypercall::LogWriter, $($arg)*);
         }
     }};
