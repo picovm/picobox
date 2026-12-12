@@ -113,7 +113,7 @@ impl Net {
         time.copy_from_slice(&(now.unwrap().as_nanos() as u64).to_le_bytes());
         let (value, extra) = match (u32_at(request, 0), u32_at(request, 4)) {
             (Some(NET_SOCKET), Some(ty)) => (self.socket(ty, u32_at(request, 8)), 0),
-            (Some(NET_WAIT), _) => self.wait(&request[8..], out),
+            (Some(NET_WAIT), Some(_)) => self.wait(&request[8..], out),
             (Some(op), Some(sock)) => {
                 match (op, self.sockets.get(sock as usize).and_then(Option::as_ref)) {
                     (_, None) => (-libc::EBADF as i64, 0),
@@ -249,6 +249,21 @@ mod tests {
         let mut answer = [0u8; 64];
         net.call(&request, &mut answer);
         (i64::from_le_bytes(answer[..8].try_into().unwrap()), answer)
+    }
+
+    /// A request too short for its operation is refused, not a panic: the
+    /// guest writes it.
+    #[test]
+    fn short_requests() {
+        let mut net = Net::new(false);
+        for words in [&[][..], &[NET_WAIT], &[NET_RECV], &[NET_SOCKET]] {
+            assert_eq!(call(&mut net, words).0, EINVAL, "{words:?}");
+        }
+        // A socket's operations with none of their arguments.
+        let sock = call(&mut net, &[NET_SOCKET, libc::SOCK_DGRAM as u32, libc::AF_INET as u32]).0;
+        for op in [NET_CONNECT, NET_SEND, NET_RECV, NET_SHUTDOWN, NET_WAIT] {
+            assert!(call(&mut net, &[op, sock as u32]).0 < 0, "{op}");
+        }
     }
 
     /// Without the network, the VMM opens no socket, whatever the guest's
