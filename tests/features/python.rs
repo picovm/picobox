@@ -247,7 +247,8 @@ time.sleep(600)
 /// What a harness asked the CLI for: the commit (`pbox --version`'s), a
 /// file and a tree copied out (`download`, as `pbox cp`), a path not there an Error,
 /// and an image's name forgotten and its files removed (`pbox gc`): one
-/// made here from a live environment (`pbox image`), so no other test's.
+/// made here from a live environment (`pbox image`), in a store of the
+/// test's own (`store_of`), so its gc can take no other test's files.
 #[test]
 fn commit_download_and_gc() {
     let script = r#"
@@ -271,13 +272,17 @@ assert open(os.path.join(dir, "out", "d", "b")).read() == "two\n"
 assert picobox.digest(made) is not None
 assert picobox.gc(made) > 0, "nothing removed"
 assert picobox.digest(made) is None, "its name is left"
+assert picobox.digest(image) is not None, "the image it was made from forgotten"
 print("ok")
 "#;
     let dir = scratch("cp");
+    let busybox = reference("busybox");
+    let store = store_of(&busybox);
     let mut python = python();
-    python.args(["-c", script]).arg(reference("busybox")).arg(&dir);
+    python.env("PBOX_DATA", &store).args(["-c", script]).arg(&busybox).arg(&dir);
     let ran = python.arg(picobox_host::COMMIT).output().unwrap();
     let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&store);
     assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
     assert_eq!(String::from_utf8_lossy(&ran.stdout).trim(), "ok");
 }
@@ -464,4 +469,42 @@ fn scratch(name: &str) -> PathBuf {
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
+}
+
+/// A store of its own holding the image `reference` alone: its name, its
+/// manifest, config and converted layers, and the kernel, hard-linked
+/// from the tests' store (beside it, on its file system, a short path
+/// for the sockets), its metadata made as it starts.
+fn store_of(reference: &str) -> PathBuf {
+    let shared = picobox_host::store::data_dir();
+    let hex = picobox_host::oci::resolve(&shared, reference).unwrap().unwrap();
+    // The test binary's data directory links the store's directories.
+    let shared = fs::canonicalize(shared.join("oci")).unwrap().parent().unwrap().to_owned();
+    let store = shared.with_extension(format!("py-gc-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&store);
+    let link = |rel: PathBuf| {
+        fs::create_dir_all(store.join(&rel).parent().unwrap()).unwrap();
+        fs::hard_link(shared.join(&rel), store.join(&rel)).unwrap();
+    };
+    let blob = |hex: &str| PathBuf::from(format!("oci/blobs/sha256/{hex}"));
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(shared.join(blob(&hex))).unwrap()).unwrap();
+    link(blob(&hex));
+    link(blob(&manifest["config"]["digest"].as_str().unwrap()["sha256:".len()..]));
+    for layer in manifest["layers"].as_array().unwrap() {
+        let layer = &layer["digest"].as_str().unwrap()["sha256:".len()..];
+        for version in fs::read_dir(shared.join("layers")).unwrap() {
+            let version = Path::new("layers").join(version.unwrap().file_name());
+            for name in [layer.to_owned(), format!("{layer}.json")] {
+                if shared.join(version.join(&name)).exists() {
+                    link(version.join(name));
+                }
+            }
+        }
+    }
+    for kernel in fs::read_dir(shared.join("kernel")).unwrap() {
+        link(Path::new("kernel").join(kernel.unwrap().file_name()));
+    }
+    fs::write(store.join("oci/names"), format!("{reference} {hex}\n")).unwrap();
+    store
 }
