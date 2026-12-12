@@ -38,12 +38,15 @@ is empty and has writers (or fails with `EAGAIN` with `O_NONBLOCK`, set at
 open, by `fcntl`, or by `ioctl(FIONBIO)`); `ioctl(FIONREAD)` says how
 much a read would get from a pipe (the JDK's `available()` asks), and
 is `ENOTTY` for anything else (glibc's resolver asks a UDP socket, and
-copes; an answer of 0 broke it). `ioctl` says nothing is a terminal. A `socketpair` (Unix, stream, or seqpacket as a stream: Rust's
+copes; an answer of 0 broke it). `ioctl` says nothing is a terminal. A
+`socketpair` (Unix, stream, or seqpacket as a stream: Rust's
 spawning sends its few bytes so) is two pipes, one each way: an end (a
 `Stream`) reads one buffer and writes the other, where a pipe's read end
 has only the first and its write end only the second; the send and
 receive calls (`sendmsg`, `recvmsg`, ...) read and write it as the file
-it is. Some answers are fixed: `flock` and `fcntl`'s record
+it is, and `getsockname`, `getpeername`, and `getsockopt(SO_TYPE)` answer
+for an unnamed Unix stream socket (Python's asyncio wraps its self-pipe's
+ends as sockets, and asks). Some answers are fixed: `flock` and `fcntl`'s record
 locks always succeed (one environment, few contenders; `F_GETLK` finds
 nothing in the way), `statfs` describes a tmpfs, `fallocate` is
 unsupported (callers fall back), and `utimensat` sets the modification

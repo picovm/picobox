@@ -6,7 +6,7 @@
 
 use guest::errno::*;
 use guest::linux::*;
-use guest::net::{AF_UNIX, MSG_DONTWAIT, SOCK_SEQPACKET, SOCK_STREAM};
+use guest::net::{AF_UNIX, MSG_DONTWAIT, SO_TYPE, SOCK_SEQPACKET, SOCK_STREAM, SOL_SOCKET};
 use guest::{println, syscall3};
 
 guest::entry!(main);
@@ -102,6 +102,28 @@ fn main() -> u64 {
     let n = guest::read(a, &mut buf);
     println!("a got {:?}", core::str::from_utf8(&buf[..n as usize]));
     println!("a empty: {}", -guest::read(a, &mut buf) == EAGAIN as i64);
+    // An unnamed Unix socket (asyncio wraps its self-pipe's fds so).
+    let mut name = [0u8; 16];
+    let mut len = 16u32;
+    let (np, lp) = (name.as_mut_ptr() as u64, &raw mut len as u64);
+    let r = guest::syscall6(__NR_getsockname, a, np, lp, 0, 0, 0);
+    println!(
+        "getsockname {r}: {len} bytes, AF_UNIX {}",
+        name[..2] == (AF_UNIX as u16).to_le_bytes()
+    );
+    let r = guest::syscall6(__NR_getpeername, a, np, lp, 0, 0, 0);
+    println!("getpeername {r}: {len} bytes");
+    let (mut ty, mut ty_len) = (0u32, 4u32);
+    let r = guest::syscall6(
+        __NR_getsockopt,
+        a,
+        SOL_SOCKET as u64,
+        SO_TYPE as u64,
+        &raw mut ty as u64,
+        &raw mut ty_len as u64,
+        0,
+    );
+    println!("SO_TYPE {r}: {}", ty == SOCK_STREAM);
     guest::close(b);
     println!("a after b closed: {}", guest::read(a, &mut buf));
 
