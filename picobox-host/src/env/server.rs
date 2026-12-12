@@ -469,7 +469,7 @@ pub fn serve(mut vm: Vm, mut host: Served) -> Result<(), Box<dyn Error>> {
     if let Some(mut stopper) = stopper {
         let _ = stopper.write_all(&message(Reply::Stopped as u8, &[]));
     } // the stop's connection ended: it returns
-    // KVM's teardown (closing the VM's fd waits for RCU, 15-20 ms) after
+    // KVM's teardown (closing the vCPU's fd waits for RCU, 15-20 ms) after
     // the answer, as `pbox run` exits before it.
     drop(vm);
     Ok(())

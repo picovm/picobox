@@ -160,10 +160,10 @@ pub enum Exit {
 /// layers) and one vCPU. With no devices
 /// or interrupts, this and its memory are all of its state.
 pub struct Vm {
-    // Dropped in this order: the vCPU and the VM before the memory they map.
+    // Dropped in this order: the vCPU before the memory it maps. The KVM
+    // VM's fd closes once the vCPU is made: the vCPU's fd holds the VM (its
+    // slots and MSR filter), as the VM holds KVM, whose fd `kvm_vm` closes.
     vcpu: VcpuFd,
-    #[expect(dead_code, reason = "kept open: the vCPU belongs to it")]
-    kvm: VmFd,
     memory: Memory,
 }
 
@@ -180,7 +180,7 @@ impl Vm {
 
         let vm = kvm_vm(&memory)?;
         let vcpu = create_vcpu(&vm)?;
-        Ok(Vm { vcpu, kvm: vm, memory })
+        Ok(Vm { vcpu, memory })
     }
 
     /// The memory the guest writes (the kernel's part and RAM), as this
@@ -334,7 +334,7 @@ impl Frozen {
     pub fn resume(self) -> Result<Vm, Box<dyn Error>> {
         let vm = kvm_vm(&self.memory)?;
         let vcpu = restore(&vm, &self.cpu)?;
-        Ok(Vm { vcpu, kvm: vm, memory: self.memory })
+        Ok(Vm { vcpu, memory: self.memory })
     }
 }
 
@@ -630,7 +630,8 @@ fn kvm_vm(memory: &Memory) -> Result<VmFd, Box<dyn Error>> {
             userspace_addr: map.ptr as u64,
         };
         // SAFETY: `memory` outlives the VM: a VM's are both `Vm`'s, its
-        // fds dropped first, and a teardown child's forgotten together.
+        // vCPU's fd (the VM's last) dropped first, and a teardown child's
+        // forgotten together.
         unsafe { vm.set_user_memory_region(region) }?;
     }
     Ok(vm)
