@@ -680,7 +680,7 @@ fn refused(code: &[u8]) -> String {
     std::fs::remove_file(&path).unwrap();
     let len = code.len().next_multiple_of(4096);
     std::io::Write::write_all(&mut file, &[code, &vec![0; len - code.len()]].concat()).unwrap();
-    let mut image = picobox_host::image(image(&reference("busybox")), memory).unwrap();
+    let mut image = picobox_host::image(image(&reference("busybox"))).unwrap();
     image.kernel = (std::os::fd::AsRawFd::as_raw_fd(&file), len);
     let mut vm = Vm::new(&image, &boot).unwrap();
     match picobox_host::run(&mut vm, &mut picobox_host::Live::new(Captured::default())).unwrap() {
@@ -698,7 +698,7 @@ fn refused(code: &[u8]) -> String {
 #[test]
 fn a_write_to_the_image_ends_the_run() {
     let mut code = vec![0x48, 0xb8]; // movabs rax, the image's first byte
-    code.extend((picobox_abi::DIRECT_MAP + (64 << 20)).to_le_bytes());
+    code.extend((picobox_abi::DIRECT_MAP + picobox_abi::RAM + (64 << 20)).to_le_bytes());
     code.extend([0xc6, 0x00, 0x01, 0xf4]); // mov byte [rax], 1; hlt
     let why = refused(&code);
     assert!(why.contains("an exit no guest of ours makes: MmioWrite"), "{why}");

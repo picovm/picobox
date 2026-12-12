@@ -54,9 +54,10 @@ fn peers() -> &'static (TcpListener, UdpSocket, u16) {
     })
 }
 
-/// Guest RAM: enough for the call area, then a page no one may touch,
-/// where the image would start: a write past RAM faults.
-const RAM: usize = 2 << 20;
+/// Guest RAM's size, past the kernel's part (with the call area), then a
+/// page no one may touch, where the image would start: a write past RAM
+/// faults.
+const RAM_LEN: usize = 2 << 20;
 
 /// `bytes` as one VM's steps, each a hypercall a guest chooses, after a
 /// byte that starts it (any: the found inputs begin each step with one):
@@ -70,11 +71,11 @@ pub fn steps(mut bytes: &[u8]) {
     while let Ok((mut peer, _)) = tcp.accept() {
         let _ = peer.write_all(&[7; 100]);
     }
-    let (rw, private) =
-        (libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS);
-    let map = Mmap::new(RAM + PAGE_SIZE as usize, rw, private, -1).unwrap();
-    let mut memory = Memory::over(map, RAM as u64);
-    let guard = memory.ram_mut().as_mut_ptr_range().end;
+    let rw = libc::PROT_READ | libc::PROT_WRITE;
+    let private = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
+    let map = Mmap::new(RAM as usize + RAM_LEN + PAGE_SIZE as usize, rw, private, -1).unwrap();
+    let mut memory = Memory::over(map, RAM_LEN as u64);
+    let guard = memory.writable_mut().as_mut_ptr_range().end;
     assert_eq!(unsafe { libc::mprotect(guard.cast(), PAGE_SIZE as usize, libc::PROT_NONE) }, 0);
     let mut host = Live::new(Stdin(0));
     while let [_] = take(&mut bytes, 1) {
@@ -83,7 +84,7 @@ pub fn steps(mut bytes: &[u8]) {
         let written = u16::from_le_bytes(word(&mut bytes)) as usize;
         let written = take(&mut bytes, written);
         let area = HYPERCALL_AREA.0 as usize;
-        let buf = &mut memory.ram_mut()[area..][..size_of::<Shared>()];
+        let buf = &mut memory.writable_mut()[area..][..size_of::<Shared>()];
         buf[..written.len()].copy_from_slice(written);
         let Request { op, flags, .. } = Request::read(buf);
         let data = &mut buf[REQUEST_HEAD..];
@@ -111,7 +112,7 @@ pub fn steps(mut bytes: &[u8]) {
             Err(e) => panic!("the host's error, not the guest's: {e}"),
         }
         let response = area + offset_of!(Shared, response);
-        let Response { result, .. } = Response::read(&memory.ram_mut()[response..]);
+        let Response { result, .. } = Response::read(&memory.writable_mut()[response..]);
         assert!(result >= -4095, "{result}");
     }
 }

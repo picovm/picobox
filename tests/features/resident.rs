@@ -145,11 +145,11 @@ fn a_wait_gives_back_after_its_delay() {
     assert!(kept > 150, "the host holds {kept} MiB after 1 s");
 }
 
-/// A VM of 256 GiB with little of it in use gives back as a small one
-/// does: its free counts, a u16 a 2 MiB page, take 256 KiB of it.
+/// A VM of the most RAM, 64 GiB, with little of it in use gives back as
+/// a small one does: its free counts, a u16 a 2 MiB page, take 64 KiB.
 #[test]
 fn a_large_vm_gives_back() {
-    let (vm, _) = give_back_in(256 << 30);
+    let (vm, _) = give_back_in(picobox_abi::RAM_MAX);
     let held = resident(&vm) >> 20;
     assert!(held < 64, "the host holds {held} MiB:\n{}", smaps(&vm));
 }

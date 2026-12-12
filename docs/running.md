@@ -677,7 +677,8 @@ environment checkpointed goes on after the ~1 ms its snapshot takes,
 having dropped its free memory before the fork, as for any snapshot
 (`memory.md`).
 The child finds the pages with `PAGEMAP_SCAN` (Linux
-6.7) over its own copy of guest RAM, before it writes anything: pages
+6.7) over its own copy of the guest's writable memory (its first GiB, the
+kernel's, and RAM), before it writes anything: pages
 present or swapped out, not the shared zero page, and not all zeros (RAM
 is in 2 MiB host pages, mostly zeros at first); not the image's, which
 the guest never writes (`files.md`'s I1). The stream ends in a mark

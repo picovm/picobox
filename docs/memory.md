@@ -1,7 +1,8 @@
 # Memory
 
-Guest physical memory is one pool of frames, RAM and then the image,
-which the kernel splits between its heap, programs, and files: the
+Guest physical memory is the kernel's first GiB, then one pool of
+frames, RAM from a fixed base (`RAM`, 1 GiB) and the image right after
+it, which the kernel splits between its heap, programs, and files: the
 image's files start as its frames, never written, and files' copies and
 new pages are RAM's. Each process gets an address space whose pages
 arrive on first touch: zeroed, copied, or, for a file's pages, mapped in
@@ -12,11 +13,11 @@ run gets the same addresses.
 ## Physical memory (`frame.rs`)
 
 The host backs guest RAM with 2 MiB pages and zeroes each the first time
-it is touched, so the layout keeps a run's memory together. Two ends use
-4 KiB pages instead: below `small_pages_end` (10 MiB with 2 GiB), where the
-kernel, the frame lists, the inode table, and the start of the heap touch little, and the
-top 2 MiB, where programs' frames start (an idle shell's few hundred KB
-would take a whole 2 MiB page). The 2 MiB pages make memory-heavy
+it is touched, so the layout keeps a run's memory together. The kernel's
+first GiB and RAM's two ends use 4 KiB pages instead: the first GiB,
+whose tables the kernel writes sparsely, RAM's first 2 MiB, where the
+heap starts, and its top 2 MiB, where programs' frames start (an idle
+shell's few hundred KB would take a whole 2 MiB page). The 2 MiB pages make memory-heavy
 programs 10-20% faster, for about 15 MiB more host memory per VM. The
 guest sees them as 2 MiB pages only if RAM starts on a 2 MiB boundary in
 the VMM (KVM maps a host page whole only where guest and host addresses
@@ -24,15 +25,15 @@ agree within it), so guest memory is mapped whole 2 MiB pages long,
 which Linux places so, and the tail past the image unmapped after
 (`Memory::new`): left, it merged with writable memory mapped next (another
 VM's RAM, in a test process), and smaps counted that as this VM's. The
-head below `small_pages_end` is marked `MADV_NOHUGEPAGE` for the same
+first GiB and RAM's first 2 MiB are marked `MADV_NOHUGEPAGE` for the same
 reason: the next VM's memory, placed just below and one writable mapping
 until its image goes in, merged with it otherwise. On a host whose THP
 mode is "always", it also keeps the head off huge pages, as intended.
 
-The first 2 MiB are the layout table in picobox-abi's
+The first GiB is the kernel's, laid out by the table in picobox-abi's
 [memory.rs](../picobox-abi/src/memory.rs) ((start, end) pairs whose
 order a const assert checks), the one source
-of truth for them: the boot page tables (`BOOT_PAGE_TABLES`), the
+of truth for it. In its first 2 MiB: the boot page tables (`BOOT_PAGE_TABLES`), the
 kernel's stack (`KERNEL_STACK`, all the room below the kernel), the
 kernel's 512 KiB slot (`KERNEL_SLOT`), and the 512 KiB call area
 (`HYPERCALL_AREA`: `Shared`, which holds the boot block at boot). The
@@ -40,14 +41,18 @@ host checks the kernel fits its slot as it builds (an assert on
 `KERNEL`; an unoptimized kernel would outgrow it, so debug builds
 compile it with `opt-level = 1`). At 2 MiB, a page of what the kernel
 publishes for the host (`PUBLISHED`: its clock, `CLOCK`, which a
-watchdog reads while the guest runs). The rest, from `FRAME_LISTS`, is one pool.
-First come each 2 MiB page's free count (`FREE_COUNTS`), then each
-frame's count and the free lists, with room for every frame of RAM and
-the image, then the table of the image's inodes (`fs::Fs.inodes`), then
-files' pages and the kernel heap's frames (and the kernel's own page
-tables, and the scratch frame an absorbed fault maps), growing up;
-programs' pages and their page tables are handed out from the top of
-RAM down (RAM's size comes in the boot block: 2 GiB,
+watchdog reads while the guest runs). Then the kernel's tables of RAM's
+frames, each at a fixed base with room for the limits (RAM 64 GiB, the
+image's layers 128 GiB and its metadata 128 GiB, 64 million inodes,
+which the host checks before a boot: `picobox_host::boot`): each 2 MiB
+page's free count just past that page (`FREE_COUNTS`), each frame's share count at
+4 MiB (`SHARE_COUNTS`), the free lists' slots at 256 MiB
+(`FREE_SLOTS`), and the image's inodes' at 512 MiB (`INODE_SLOTS`).
+RAM starts at 1 GiB (`RAM`), past all the boot page tables map at
+`KERNEL_VIRT`: files' pages and the kernel heap's frames (and the
+kernel's own page tables, and the scratch frame an absorbed fault maps)
+grow up from its bottom; programs' pages and their page tables are
+handed out from its top down (RAM's size comes in the boot block: 2 GiB,
 or `pbox run -m`). The caller says which (`frame::Pool`). Files' pages,
 not the heap, are what kept 2 MiB pages from going back: the files a
 step writes outlive the programs that wrote them, and from the same end
@@ -96,16 +101,16 @@ page before a round's syscalls), failing on any allocation once warm.
 The counts and the free lists are outside the heap, since the heap counts
 the frames it takes and takes freed ones; they are reached through the
 direct map, so boot maps nothing for them (on the heap, mapping the
-list's pages cost startup 4% in guest instructions). They have room for
-all of RAM (12 bytes for each frame of RAM and the image, and 2 for each 2 MiB page's free count;
-the host backs only what they fill), laid out by abi's `frame_lists`,
-which the kernel's `frame::init` and the host's `small_pages_end` both
-call, so the list never grows:
+list's pages cost startup 4% in guest instructions). Each has room for
+its limit at a fixed base (2 bytes for each 2 MiB page of RAM; 4, a
+share count, for each frame of RAM and of the layers, the layers' right
+after RAM's last, so that programs' frames, from RAM's top, and the
+image's share the pages they touch, `frame::extra_refs`; 8, a frame's
+address, for each frame of RAM in the free lists), and the host backs only what
+they fill, so the list never grows:
 a doubling would need a new buffer while the old is held, when a process
 frees GBs at once. The inode table (`fs::Fs.inodes`) is outside too: 8
-bytes (`INODE_SLOT_BYTES`) for each of the metadata's dinodes, whose count
-the host reads from the metadata's header for `small_pages_end`
-(`picobox_host::image`), which it hands the VMM. Left as the
+bytes (`INODE_SLOT_BYTES`) for each of the metadata's dinodes. Left as the
 host zeroed it, every slot reads empty, and only pages of slots an inode
 was made in are backed; on the heap, written at boot, it had been all of
 an idle shell's heap (552 KB on a SWE-bench django image).
@@ -177,8 +182,8 @@ and 16 GiB, and a branch of it 2.2-2.4 ms at both, with the same host
 kernel instructions. KVM's own memory with 20 idle environments moved
 `VmallocUsed` by -590 to +860 kB at 2 GiB and +480 to +990 at 16 GiB,
 the host's noise: under 50 kB an environment. What grows with `-m` is
-virtual only: the frame lists (12 bytes a frame, 48 MiB at 16 GiB,
-backed as filled) and so `small_pages_end` (52 MiB at 16 GiB, 10 at 2).
+virtual only: the part of the kernel's tables RAM's frames fill (12 bytes
+a frame, 48 MiB at 16 GiB, backed as filled).
 What a larger `-m` does cost is the limit: past the host's memory over
 the environments running at once (62 GB here, four 16 GiB ones), the
 host's OOM killer, not the guest's, ends a run that grows.
@@ -191,8 +196,8 @@ says why): 32 bits, as one page mapped 65,536 times wrapped a
 
 ## The image's frames
 
-The image sits in physical memory right after RAM (`vmm.md`): its
-layers, then its metadata, each from a 2 MiB boundary (the VMM maps each file
+The image sits in physical memory right after RAM's end, `RAM` plus
+RAM's size (`vmm.md`): its layers, then its metadata, each from a 2 MiB boundary (the VMM maps each file
 private and read-only, so its pages stay shared with other VMs in the
 host's page cache, and a write to one ends the run: `vmm.md`). The
 boundaries, with `MADV_HUGEPAGE`, let the host map the page cache's 2 MiB
@@ -203,9 +208,8 @@ memory and address space: one cold SWE-bench trial left
 105 MB (about 4 times as much; shared by every VM that maps the layer,
 and evictable as any clean page cache); and the gaps between files
 (under 2 MiB a file: 1.39 GiB over the 129 images in the old host's store,
-56 MiB at most for one) are guest address space the host never backs,
-but for their frames' 12 bytes each in the kernel's frame lists (168 KiB
-at most), untouched. The kernel never writes them (`files.md`'s I1):
+56 MiB at most for one) are guest address space the host never backs
+(their frames' share counts, in the tables' fixed room, never written). The kernel never writes them (`files.md`'s I1):
 conversion gives every file pages of its own, which a file from the
 image is until its first change copies it whole into RAM's frames
 (`fs::Pages`: a write, a write to a shared mapping, or a truncate, which
@@ -238,14 +242,20 @@ A shell waiting for its first command holds about 470 KiB of guest RAM
 with busybox's image, 556 KiB with python's or a SWE-bench django
 image's: the few 4 KiB pages it touches at the bottom and at the top
 (whole 2 MiB pages there made it 6 MB), however many files the image has
-(`an_idle_shell_is_small` boots one with 300,000).
+(`an_idle_shell_is_small` boots one with 300,000). The kernel's tables
+at fixed bases cost it about 12 KB of the serving process's memory at 2
+GiB and 4 KB at 16 GiB against their packed layout before (two 4 KiB
+pages of the guest's at 2 GiB): the tables no longer share pages, and
+RAM's top frames' share counts end on a page's end, so the image's
+start the next. The clock's page, which only `--preempt`'s watchdog
+reads, is one of them.
 
 Memory goes back to the host when the VM has been idle a while (a live
 environment between commands), and before a branch or a snapshot, both the host's
 doing, which the guest never sees: nothing of it is journaled, and a
 replay has nothing to do for it. The kernel counts each 2 MiB page's
 frames on its free lists as it frees and takes them (abi's
-`FREE_COUNTS`, a u16 a page at FRAME_LISTS, `FreeLists::count`), and
+`FREE_COUNTS`, a u16 a page past the clock's, `FreeLists::count`), and
 a page whose count is all its frames is free whole. When no thread can
 run, the scheduler POLLs for the host channels its threads await, stdin
 among them, until its soonest timer (`net::wait`); a live host's wait
@@ -258,8 +268,8 @@ an allocation, so the counts are a finished state (the VMM's
 `Memory::give_back` takes `&mut`, which only the run loop, through
 `Host::respond`'s `give_back`, and a host holding a stopped VM have; the
 preemption watchdog has neither). The counts are the guest's words: the
-host makes each address from a count's index, within RAM, and never
-the first 2 MiB, the call area's. Ten seconds outlasts an agent's
+host makes each address from a count's index, within RAM, never the
+kernel's part (the call area's among it). Ten seconds outlasts an agent's
 wait between commands: a model's turn is seconds (Crab's median 3.34 s), so the
 next command finds its pages whole (a 300 MiB toucher after 3 s idle
 took 275 ms, 147 with none), and memory still goes back soonest.

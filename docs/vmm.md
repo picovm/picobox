@@ -14,9 +14,9 @@ live, stdin and the network, is the VMM's too (`picobox-vmm/src/respond.rs`), wh
 
 | File | Its job |
 |---|---|
-| `picobox-vmm/src/lib.rs` | in this order: the Policy section (the port write's length, `request_len`; each response against its call, `check_response`; the pages the guest's free counts say it gives back, `free_runs`; the MSRs the guest may touch are abi's `GUEST_MSRS`, which the x86 section's `msr_filter` installs), which checks what needs the VM's facts and never acts: with abi's `decode`, what a security review reads; the `Host` and `Vm`'s run loop, which hands the guest's calls to it (output to its `output`, the rest to its `respond`), with `hypercall`; the lifecycle (`save`, `freeze`, the `Frozen` a branch or snapshot copies, `Frozen::resume`); memory (guest RAM and the image, `Memory`, over an `Mmap`, with `give_back`, the free 2 MiB pages back to the host by the kernel's counts, and `Image`, and the KVM VM's slots, `kvm_vm`); x86 and KVM (the CPUID, `PINNED`; the boot page tables, `boot_page_tables`; the vCPU in 64-bit mode, `create_vcpu`, and its state for a branch; `msr_filter`); last, the constants the run loop uses on a probe's exit (the host arms the probes, sets the signal mask, and reads the registers itself, in `picobox-host/src/profile.rs`, through `Vm::vcpu`) |
+| `picobox-vmm/src/lib.rs` | in this order: the Policy section (the port write's length, `request_len`; each response against its call, `check_response`; the pages the guest's free counts say it gives back, `free_runs`; the MSRs the guest may touch are abi's `GUEST_MSRS`, which the x86 section's `msr_filter` installs), which checks what needs the VM's facts and never acts: with abi's `decode`, what a security review reads; the `Host` and `Vm`'s run loop, which hands the guest's calls to it (output to its `output`, the rest to its `respond`), with `hypercall`; the lifecycle (`save`, `freeze`, the `Frozen` a branch or snapshot copies, `Frozen::resume`); memory (the kernel's first GiB, guest RAM and the image, `Memory`, over an `Mmap`, with `give_back`, the free 2 MiB pages back to the host by the kernel's counts, and `Image`, and the KVM VM's slots, `kvm_vm`); x86 and KVM (the CPUID, `PINNED`; the boot page tables, `boot_page_tables`; the vCPU in 64-bit mode, `create_vcpu`, and its state for a branch; `msr_filter`); last, the constants the run loop uses on a probe's exit (the host arms the probes, sets the signal mask, and reads the registers itself, in `picobox-host/src/profile.rs`, through `Vm::vcpu`) |
 | `picobox-vmm/src/respond.rs` | `Live`, a live host: a `Source`'s output and stdin (`output`, `stdin`, `stdin_fd`, `now`), the VM's sockets, responding to a read of stdin itself and the rest by `Net`; and `Net`: the guest's dialed channels as host sockets, each call on one passed to its socket, and POLL's poll of them, of their edges, and of stdin's fd, polled again for the time left after a signal, and after giving back the guest's free memory once idle 10 s (`GIVE_BACK_AFTER_MS`; a branch's copy starts with no sockets) |
-| `picobox-abi` | what both sides share, in four modules that lib.rs re-exports (every path `picobox_abi::X`): `hypercall.rs`, the calls (the port; the op numbers and `OP_NAMES`, made together from one list by `operations!`; POLL's constants, `MAX_SEND` and `MAX_RECV`, the fixed channels and `POLL_ROOM`; the call area, `Shared`; `Channel` (one from boot or dialed: `dialed` says which), `Kind`, `How`; and `Hypercall`, with `encode`, `decode`, and `brings_input`, the time rule, but for a POLL's own timeout, which picobox-vmm's respond.rs tells by `timed_out`) and the request and response heads (`Request` and `Response`, each read and written a field at a time, little-endian, by `read` and `write`, with no unsafe; the live host's constructor `Response::to`; a POLL pair, made by `pair` and read by `unpair`); `address.rs`, internet addresses as sockaddrs (`inet_addr`, `sockaddr`; a sockaddr's family, `FAMILY_LEN` and `is_family`) and the guest's own (`GUEST_IP` and its network's `GUEST_PREFIX`, `is_own_addr`); `memory.rs`, the memory layout (the first 2 MiB's table, `FRAME_LISTS`, the free counts at `FREE_COUNTS`, and `frame_lists`, the one layout of the kernel's tables both sides call, the page tables' entry bits); and `boot.rs`, the boot block (with `read_head` and `write_head`, unsafe, for it and the kernel's own structs) and the state the kernel starts in (the CPU state both set up: segment selectors, XCR0, the syscall MSRs and `GUEST_MSRS`, all the guest may touch; the release programs see); Kani's proofs in `proofs.rs` |
+| `picobox-abi` | what both sides share, in four modules that lib.rs re-exports (every path `picobox_abi::X`): `hypercall.rs`, the calls (the port; the op numbers and `OP_NAMES`, made together from one list by `operations!`; POLL's constants, `MAX_SEND` and `MAX_RECV`, the fixed channels and `POLL_ROOM`; the call area, `Shared`; `Channel` (one from boot or dialed: `dialed` says which), `Kind`, `How`; and `Hypercall`, with `encode`, `decode`, and `brings_input`, the time rule, but for a POLL's own timeout, which picobox-vmm's respond.rs tells by `timed_out`) and the request and response heads (`Request` and `Response`, each read and written a field at a time, little-endian, by `read` and `write`, with no unsafe; the live host's constructor `Response::to`; a POLL pair, made by `pair` and read by `unpair`); `address.rs`, internet addresses as sockaddrs (`inet_addr`, `sockaddr`; a sockaddr's family, `FAMILY_LEN` and `is_family`) and the guest's own (`GUEST_IP` and its network's `GUEST_PREFIX`, `is_own_addr`); `memory.rs`, the memory layout (the table of the kernel's first GiB, its tables at fixed bases among it, the free counts at `FREE_COUNTS`; RAM's base, `RAM`; the limits the tables have room for, `RAM_MAX`, `LAYERS_MAX`, `META_MAX`, `INODES_MAX`; the page tables' entry bits); and `boot.rs`, the boot block (with `read_head` and `write_head`, unsafe, for it and the kernel's own structs) and the state the kernel starts in (the CPU state both set up: segment selectors, XCR0, the syscall MSRs and `GUEST_MSRS`, all the guest may touch; the release programs see); Kani's proofs in `proofs.rs` |
 
 ## The boundary
 
@@ -34,8 +34,8 @@ as a file, `Image::kernel` (written once per kernel into the data
 directory, `picobox_host::kernel`), which the VMM maps copy-on-write over
 `KERNEL_SLOT`'s start (`Memory::new`, a checkpoint's memory too): a
 start copies none of it, the guest's writes (.data, .bss) copy a page
-each, its code never does, and it stays RAM in one KVM slot with the
-rest, shared by a branch's fork, its touched pages in a checkpoint
+each, its code never does, and it stays in the read-write KVM slot with
+the rest of the first GiB and RAM, shared by a branch's fork, its touched pages in a checkpoint
 (the rest mapped from the file again when it is read),
 the boot block as abi encodes it, which the VMM copies to `HYPERCALL_AREA`'s start without
 reading but for RAM's size (the host's `Run`, the command, its
@@ -45,15 +45,15 @@ abi's `Boot` head, where the image's metadata is among it, then
 CONTROL's first message, the entrypoint's EXEC (its flags, then the
 command, its environment and directory, `picobox-init`), by abi's `boot_block`; init searches `PATH`, in the
 guest; the kernel reads it back with abi's `read_boot` before its first call, which writes over it), and the image's files: its
-layers, then its metadata, as `Image` (each file's fd and length, and
-where guest memory's 4 KiB pages end, which the host works out from
-RAM's size, the image's length and the metadata's inode count, abi's `small_pages_end`: the
+layers, then its metadata, as `Image` (each file's fd and length: the
 host's `Layer` holds each open and mapped), which the VMM maps without reading. The
-host checks RAM's size (64 MiB at least, `MEMORY_MAX` with the image)
+host checks RAM's size (64 MiB to 64 GiB), the image's within the
+kernel's tables' room (its layers and its metadata 128 GiB each, 64
+million inodes: abi's limits, `picobox_host::within_limits`)
 and the boot block's length (`picobox_host::boot`: the whole call area, 512 KiB, at most); the VMM takes them as given. The
 image is the only host data the guest reads, by design: no host mounts or
 shared directories. A program's files are the image plus what it writes,
-in the VM's own RAM (the image's files mapped private and read-only after it, each from a 2 MiB boundary), so nothing on the host changes under it and
+in the VM's own RAM (the image's files mapped private and read-only after it, each from a 2 MiB boundary; the kernel's first GiB before it), so nothing on the host changes under it and
 a branch of the VM copies its files.
 At run time the guest writes output, kernel messages, and its exit, reads
 stdin (with `pbox run -i`, and in a live environment, where stdin carries
@@ -61,7 +61,7 @@ the commands; the host responds with the end at once for a run with none), and u
 
 That is the VMM's whole interface: eight hypercalls, each an `out` to the I/O
 port `HYPERCALL_PORT` (`picobox-abi`). The call area, abi's `Shared` at
-`HYPERCALL_AREA`'s start in guest RAM, is a request area (a `Request`
+`HYPERCALL_AREA`'s start in the kernel's first GiB, is a request area (a `Request`
 head and `MAX_SEND`, 256 KiB, of data) and then a response area (256 KiB
 less the request's head, a `Response` head and its data): 512 KiB, all of
 `HYPERCALL_AREA`, so a larger call moves the layout. 256 KiB, not 64: one
@@ -86,7 +86,7 @@ written a field at a time with no unsafe; `read_head` and
 references), so each call says so for its type. 104 blocks and 2 impls:
 `picobox-vmm` 34 and `Mmap`'s Send and Sync
 (guest memory through `Mmap`'s pointer: the call area, `give_back`'s
-counts and madvise, the mapping itself and `Memory::ram_mut`, its RAM alone, read-write;
+counts and madvise, the mapping itself and `Memory::writable_mut`, the kernel's first GiB and RAM alone, read-write;
 kvm-ioctls' `set_xsave` and `set_user_memory_region`;
 the boot block's head; and respond.rs's 18, libc calls with no std wrapper,
 its sockets and epoll, and a new fd taken as owned), `picobox-abi` 4, all in boot.rs (`read_head`
@@ -285,7 +285,7 @@ Every number the guest gives that addresses
 host memory is checked without overflow first: by `request_len`, by
 `decode`, or by slicing; the free counts `give_back` reads address
 nothing: a page's address is the host's, from the count's index, within
-RAM and past the call area's 2 MiB. The sites:
+RAM, never the kernel's first GiB (the call area's among it). The sites:
 
 | Site | The guest's number | Checked by |
 |---|---|---|
@@ -352,12 +352,13 @@ never asks for (`network.md`; `design.md`'s Limits says what a guest
 reaches).
 
 The VMM's state is one struct, `Vm` (`picobox-vmm/src/lib.rs`): the vCPU,
-the KVM VM, and guest memory (RAM and the image, with RAM's size:
-`Memory`, its fields private, so `Memory::over` checks once that RAM is
-within the mapping and holds the call area); a hypercall is a function
+the KVM VM, and guest memory (the kernel's first GiB, RAM and the
+image, with RAM's size: `Memory`, its fields private, so `Memory::over`
+checks once that the first GiB, which holds the call area, and RAM are
+within the mapping); a hypercall is a function
 of the memory alone (`hypercall`), so the fuzzer drives one with no vCPU
 (the guest's dialed channels are a live host's, below). Everything else
-(the file tree, processes, time, even the call area) is in guest RAM. `Vm::run` hands a hypercall's exit to `hypercall`,
+(the file tree, processes, time, even the call area) is in the guest memory the guest writes, its first GiB and RAM. `Vm::run` hands a hypercall's exit to `hypercall`,
 which turns it into calls on a `Host`: a SEND on CONTROL, STDOUT, STDERR, or CONSOLE goes to its `output`, with the channel
 (the terminal for `pbox run`, a live environment's server, a buffer in
 tests, a journal wrapping any of them), and the VMM responds to it; every
@@ -413,7 +414,7 @@ for none: 22 CPUID exits a glibc exec, against 55 with leaf 2 as 0xff
 alone (measured with Ubuntu 24.04's `/bin/true`),
 and the highest leaf below 0x14 and `AT_MINSIGSTKSZ` one fewer each); 48
 virtual and 39 physical address bits (the fewest such a CPU has, and
-enough for `MEMORY_MAX`, 512 GiB, the most RAM and the image take together). Hosts are assumed at least that recent, Intel's Core since Haswell
+enough for `MEMORY_MAX`, 512 GiB, the direct map's, which the kernel's first GiB, the most RAM and the most image fit in). Hosts are assumed at least that recent, Intel's Core since Haswell
 or AMD's since Zen 3, which have all of it; nothing checks: on an older
 host a program would fault on an instruction the guest was told exists.
 Left out: AVX-512, ADX, and the like, which current hosts vary in having
@@ -481,8 +482,8 @@ sample costs a return to the VMM, about a call's cost.
 
 ## Memory map and boot
 
-Guest physical memory (`picobox-abi`) is RAM at 0, then the image, right
-after it: one host mapping (`Memory::new`), anonymous and
+Guest physical memory (`picobox-abi`) is the kernel's first GiB, RAM at
+1 GiB (`RAM`), then the image, right after it: one host mapping (`Memory::new`), anonymous and
 `MAP_NORESERVE`, with the image's layers' files and its metadata mapped
 private and read-only over the range past RAM, each from a 2 MiB
 boundary (the gaps between, under 2 MiB each, never backed) and with
@@ -503,11 +504,11 @@ there, a kernel bug, ends the run (the image's KVM slot is read-only,
 where the host would have made a private copy unseen. RAM is 2 GiB (`-m`), and
 files' copies and new pages are RAM's, so `-m` bounds programs
 and files together, as Docker's memory cgroup counts tmpfs and the page
-cache. The kernel's frame lists take room for RAM and the image, and its
-inode table for the metadata's inodes (the VMM reads their count from the
-metadata's header), but the host backs only what they fill. Most of RAM is in 2 MiB host pages
-(`memory.md` says where, and why). RAM and the image are two KVM memory
-slots, the image's read-only, registered at boot and again by
+cache. The kernel's tables, in its first GiB, have room for the limits
+(`memory.md`), but the host backs only what they fill. Most of RAM is in 2 MiB host pages
+(`memory.md` says where, and why). The kernel's first GiB and RAM, one
+read-write host mapping, are one KVM memory slot, and the image another,
+read-only, registered at boot and again by
 `Frozen::resume`; the second costs each about 30 us (under strace, 23
 to 65, ten starts at load ~7: a slot's registration waits out an SRCU
 grace period, below).
@@ -528,7 +529,7 @@ start (median of 30).
 
 The VMM (`boot_page_tables`) writes boot page tables at `BOOT_PAGE_TABLES` that map
 the kernel's 1 GiB at `KERNEL_VIRT` (the top 2 GiB of the address space)
-and the first 512 GiB of physical memory (RAM and the image) at
+and the first 512 GiB of physical memory (the kernel's first GiB, RAM, and the image) at
 `DIRECT_MAP`, in 1 GiB pages, global (`CR4.PGE`), so the TLB keeps them
 when the kernel switches between processes' page tables, and
 starts the vCPU in 64-bit mode at the kernel's entry. The kernel adds

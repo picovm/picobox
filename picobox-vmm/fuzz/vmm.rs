@@ -14,8 +14,11 @@ use picobox_vmm::{Exit, Host, Memory, Mmap, Ran, Then, check_response, hypercall
 use std::io;
 use std::mem::offset_of;
 
-/// RAM: the call area, below 2 MiB, in RAM's first 2 MiB page.
-const RAM: usize = 2 << 20;
+/// RAM's size, one 2 MiB page (the call area is in the kernel's part).
+const RAM_LEN: usize = 2 << 20;
+/// What a step could write: the first 2 MiB, where the call area is; the
+/// VMM writes neither the rest of the kernel's part nor RAM.
+const WATCHED: usize = HUGE_PAGE_SIZE as usize;
 
 /// The response a fake host gives: its result, time, data (length and
 /// bytes), and whether it stops.
@@ -50,9 +53,9 @@ impl Host for Fake<'_> {
 libfuzzer_sys::fuzz_target!(|bytes: &[u8]| {
     let mut bytes = bytes;
     let rw = libc::PROT_READ | libc::PROT_WRITE;
-    let private = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS;
-    let map = Mmap::new(RAM, rw, private, -1).unwrap();
-    let mut memory = Memory::over(map, RAM as u64);
+    let private = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
+    let map = Mmap::new(RAM as usize + RAM_LEN, rw, private, -1).unwrap();
+    let mut memory = Memory::over(map, RAM_LEN as u64);
     let area = HYPERCALL_AREA.0 as usize;
     let response_start = area + offset_of!(Shared, response);
     let response = response_start..area + size_of::<Shared>();
@@ -62,20 +65,21 @@ libfuzzer_sys::fuzz_target!(|bytes: &[u8]| {
         let port = take(&mut bytes, port_len % 9).to_vec();
         let written_len = u16::from_le_bytes(word(&mut bytes));
         let written = take(&mut bytes, written_len as usize);
-        memory.ram_mut()[area..][..written.len()].copy_from_slice(written);
+        memory.writable_mut()[area..][..written.len()].copy_from_slice(written);
         let len = <[u8; 4]>::try_from(&port[..]).map(u32::from_le_bytes);
         let request = len.ok().map(|len| len as usize).filter(|len| {
             (REQUEST_HEAD..=REQUEST_HEAD + MAX_SEND).contains(len)
         });
-        let request = request.map(|len| memory.ram()[area..][..len].to_vec());
+        let request = request.map(|len| memory.writable()[area..][..len].to_vec());
         let call = request.as_deref().map(Hypercall::decode);
-        let before = memory.ram().to_vec();
+        let before = memory.writable()[..WATCHED].to_vec();
         let mut host = Fake { bytes, given: None };
         let ran = hypercall(&mut memory, &mut host, &port);
         bytes = host.bytes;
         // Nothing past the response area changed.
         let outside = |m: &[u8]| [m[..response.start].to_vec(), m[response.end..].to_vec()];
-        assert!(outside(memory.ram()) == outside(&before), "a write outside the response");
+        let after = &memory.writable()[..WATCHED];
+        assert!(outside(after) == outside(&before), "a write outside the response");
         let Some(Ok(call)) = call else {
             assert!(matches!(ran, Ok(Some(Ran::Exited(Exit::Refused(_))))), "not refused");
             return;
@@ -90,7 +94,7 @@ libfuzzer_sys::fuzz_target!(|bytes: &[u8]| {
                 assert_eq!(ran.is_ok(), fits, "a response the guest got, or one refused, wrongly");
                 let Ok(ran) = ran else { return };
                 assert!(matches!(ran, None | Some(Ran::Stopped)), "{ran:?}");
-                let written = Response::read(&memory.ram()[response.clone()]);
+                let written = Response::read(&memory.writable()[response.clone()]);
                 assert_eq!(written, head, "the response's head as the host gave it");
                 // What the guest was handed, judged apart from `check_response`: a
                 // RECV's count within what it asked, an accept's the channel

@@ -1,13 +1,14 @@
-//! Physical memory: RAM, then the image, frames for the kernel heap,
-//! programs, and files from RAM's two ends:
+//! Physical memory: the kernel's first GiB, RAM, then the image; frames
+//! for the kernel heap, programs, and files from RAM's two ends:
 //!
 //! ```text
-//! 0 .. FRAME_LISTS  boot page tables, the kernel and its stack, the boot block
-//! FRAME_LISTS ..    each 2 MiB page's free frames, each frame's count, the
-//!                   free lists, the image's inodes (`fs::Fs.inodes`), then
-//!                   files' and the heap's frames, growing up
-//!          .. RAM   programs' pages and page tables, growing down
-//! RAM .. END        the image: its files' pages, never written
+//! 0 .. RAM          boot page tables, the kernel and its stack, the boot
+//!                   block, then each 2 MiB page's free frames, each
+//!                   frame's count, the free lists, the image's inodes
+//!                   (`fs::Fs.inodes`), each at abi's fixed base
+//! RAM ..            files' and the heap's frames, growing up
+//!     .. RAM + ram  programs' pages and page tables, growing down
+//! RAM + ram ..      the image: its files' pages, never written
 //! ```
 //!
 //! Files' pages outlive the programs that wrote them, so they are kept
@@ -55,18 +56,15 @@ struct Frames {
     /// The frames never handed out: from the bottom's next up to the
     /// lowest the top has handed out (those past it are the top's).
     unused: Range<u64> = 0..0,
-    /// RAM's size: where the image starts.
     ram: u64 = 0,
-    /// The image's end, page-aligned.
-    image_end: u64 = 0,
     free: FreeLists,
-    /// How many hold each frame, less one, from `image_end` down (the image's,
-    /// then programs' from RAM's top): a file's frame counts the file
-    /// (`fs::Pages`) and each mapping. Less one, so that an image page,
-    /// held by its file (or the image, once its file is copied: never
-    /// freed) until a mapping shares it, needs no count written: the host
-    /// gave them all zero. At FRAME_LISTS, not on the heap, which counts
-    /// the frames it takes.
+    /// How many hold each frame, less one, RAM's and then the image's
+    /// (`extra_refs`): a file's frame counts the file (`fs::Pages`) and
+    /// each mapping. Less one, so that an image page, held by its file (or
+    /// the image, once its file is copied: never freed) until a mapping
+    /// shares it, needs no count written: the host gave them all zero. At
+    /// abi's SHARE_COUNTS, not on the heap, which counts the frames it
+    /// takes.
     extra_refs: &'static mut [u32],
 }
 
@@ -77,7 +75,7 @@ static FRAMES: Global<Frames> = Global::new(Frames {
     ..
 });
 const _: () = assert!(size_of::<u32>() == SHARE_COUNT_BYTES as usize);
-const _: () = assert!(size_of::<u64>() == FREE_ENTRY_BYTES as usize);
+const _: () = assert!(size_of::<u64>() == FREE_SLOT_BYTES as usize);
 const _: () = assert!(size_of::<u16>() == FREE_COUNT_BYTES as usize);
 
 /// The frames handed out so far, counted in debug builds only (0 in
@@ -87,9 +85,11 @@ const _: () = assert!(size_of::<u16>() == FREE_COUNT_BYTES as usize);
 pub static FRAMES_TAKEN: Global<u64> = Global::new(0);
 
 /// Freed frames, each end's reused last freed first: two stacks in one
-/// buffer with a slot for every frame, the bottom's from its start, the
-/// top's from its end, so neither ever runs out of room.
+/// buffer with a slot for every frame of RAM, the bottom's from its start,
+/// the top's from its end, so neither ever runs out of room.
 struct FreeLists {
+    /// Each a frame's address: a frame number would cost a shift at each
+    /// push and pop.
     slots: &'static mut [u64],
     /// Each 2 MiB page of RAM's frames on the lists (abi's `FREE_COUNTS`).
     counts: &'static mut [u16],
@@ -132,7 +132,7 @@ impl FreeLists {
     /// frame on the lists is RAM's (the image's are never freed: `put`),
     /// whose pages `counts` covers.
     fn count(&mut self, frame: u64) -> &mut u16 {
-        let page = (frame / HUGE_PAGE_SIZE) as usize;
+        let page = ((frame - RAM) / HUGE_PAGE_SIZE) as usize;
         debug_assert!(page < self.counts.len(), "{frame:#x} past RAM");
         // SAFETY: a frame on the lists is RAM's (above), and `counts` has
         // a u16 for each of RAM's 2 MiB pages (RAM is a whole number of
@@ -141,48 +141,48 @@ impl FreeLists {
     }
 }
 
-/// RAM of `ram` bytes, then the image, `image_len` bytes, whose metadata has
-/// `inodes` dinodes; returns their table's address and slot count
-/// (`fs::Fs.inodes`, which `fs::init` makes), zeroed as the host left it.
-pub fn init(ram: u64, image_len: u64, inodes: usize) -> (u64, usize) {
-    let image_end = ram + image_len.next_multiple_of(PAGE);
-    let frames = (image_end / PAGE) as usize;
-    let at = frame_lists(ram, image_len, inodes as u64);
+/// RAM of `ram` bytes (within abi's limits, which the host checks), and
+/// its tables, zeroed as the host left them.
+pub fn init(ram: u64) {
+    let frames = (ram / PAGE) as usize;
     let pages = (ram / HUGE_PAGE_SIZE) as usize;
+    let all_counted = ((SHARE_COUNTS.1 - SHARE_COUNTS.0) / SHARE_COUNT_BYTES) as usize;
     // Off the heap, which takes freed frames; the host backs only the
     // pages that fill.
-    // SAFETY: of the tables here and the inodes' past them (which
-    // `fs::init` makes), abi's `frame_lists`: RAM from FRAME_LISTS on is
-    // the kernel's alone (picobox-abi's layout), below `first_frame`,
-    // which the allocator never hands out; the ranges are disjoint,
-    // aligned, each made once, at boot; zeros (as the host gave them) are
-    // values.
-    let counts = unsafe { slice::from_raw_parts_mut(phys(FREE_COUNTS).cast(), pages) };
+    // SAFETY: each table within its room in abi's layout, the kernel's
+    // alone below RAM; the rooms are disjoint, aligned, each made once, at
+    // boot; zeros (as the host gave them) are values.
+    let counts = unsafe { slice::from_raw_parts_mut(phys(FREE_COUNTS.0).cast(), pages) };
     // SAFETY: as above.
-    let extra_refs = unsafe { slice::from_raw_parts_mut(phys(at.share_counts).cast(), frames) };
+    let extra_refs = unsafe { slice::from_raw_parts_mut(phys(SHARE_COUNTS.0).cast(), all_counted) };
     // SAFETY: as above.
-    let slots = unsafe { slice::from_raw_parts_mut(phys(at.free_slots).cast(), frames) };
+    let slots = unsafe { slice::from_raw_parts_mut(phys(FREE_SLOTS.0).cast(), frames) };
     let free = FreeLists { slots, counts, .. };
-    *FRAMES.get() = Frames { unused: at.first_frame..ram, ram, image_end, free, extra_refs };
+    *FRAMES.get() = Frames { unused: RAM..RAM + ram, ram, free, extra_refs };
     // The large blocks' tables made before any address space copies the
     // top level: mapped later, they would be the boot tables' alone.
     paging::leaf_table(picobox_abi::BOOT_PAGE_TABLES.0, HEAP_VIRT).unwrap();
-    (at.inode_slots, inodes)
 }
 
+/// RAM's size.
 pub fn ram() -> u64 {
     FRAMES.get().ram
+}
+
+/// Where the image starts: RAM's end.
+fn image_start() -> u64 {
+    RAM + ram()
 }
 
 /// Whether `frame` is the image's, which is never written (I1:
 /// `docs/files.md`).
 pub fn in_image(frame: u64) -> bool {
-    frame >= ram()
+    frame >= image_start()
 }
 
 /// Page `index` in the image of a lower file whose pages start at `first`.
 pub fn image_page(first: u32, index: u64) -> u64 {
-    ram() + (first as u64 + index) * PAGE
+    image_start() + (first as u64 + index) * PAGE
 }
 
 /// A frame's bytes, for its owner (the entry or table that holds it, the
@@ -267,9 +267,12 @@ pub fn put(frame: u64) {
     }
 }
 
+/// `frame`'s share count: RAM's frames from the first, the image's right
+/// after RAM's last, so programs' (from RAM's top) and the image's share
+/// the pages they touch.
 fn extra_refs(frame: u64) -> &'static mut u32 {
-    let Frames { image_end, extra_refs, .. } = FRAMES.get();
-    &mut extra_refs[((*image_end - frame) / PAGE - 1) as usize]
+    let index = (frame - RAM) / PAGE;
+    &mut FRAMES.get().extra_refs[index as usize]
 }
 
 /// RAM is all used, by the kernel (its heap, page tables made outside a

@@ -8,8 +8,9 @@
 //! guest memory, each its guest physical address and page count (u64s)
 //! and those pages' bytes, ended by `END`, an extent of no pages at an
 //! address no extent has, so that a client sees a stream cut short. The
-//! extents are RAM's present pages but those all zeros (a restored VM's
-//! RAM starts zeroed) outside the kernel's slot (which starts as the
+//! extents are the present pages of the kernel's first GiB and RAM but
+//! those all zeros (a restored VM's memory starts zeroed) outside the
+//! kernel's slot (which starts as the
 //! kernel's file, `picobox_host::kernel`: its pages never touched aren't in it).
 //! The image isn't in it (the guest never writes it, `files.md`'s I1):
 //! the target maps its own copy, by digest; nor its journal, which must be at its path there
@@ -43,7 +44,7 @@ pub(crate) fn write(
     journal: &Parent,
     snapshot: &Frozen,
 ) -> io::Result<()> {
-    let ram = snapshot.memory.ram();
+    let ram = snapshot.memory.writable();
     let extents = extents(ram)?;
     let mut out = io::BufWriter::new(out);
     out.write_all(&journal::header_frame(header, Some(journal)))?;
@@ -73,9 +74,9 @@ pub fn read(input: &mut dyn Read, header: &Header, image: &[crate::Layer]) -> io
     let mut cpu = [0; size_of::<Cpu>()];
     input.read_exact(&mut cpu)?;
     let cpu = from_bytes(&cpu);
-    let mut memory = Memory::new(ram, &crate::image(image, ram)?)?;
+    let mut memory = Memory::new(ram, &crate::image(image)?)?;
     while let Some((at, pages)) = extent(input)? {
-        let guest = memory.ram_mut();
+        let guest = memory.writable_mut();
         input.read_exact(&mut guest[at..][..pages * PAGE])?;
     }
     Ok(Frozen { memory, cpu })
@@ -132,7 +133,8 @@ fn read_field(input: &mut dyn Read) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// The pages of guest `ram` (in this process) a checkpoint holds, as
+/// The pages of guest memory `ram` (in this process: the kernel's first
+/// GiB and RAM, `Memory::writable`) a checkpoint holds, as
 /// ranges of it: by `PAGEMAP_SCAN` (Linux 6.7), those present or swapped
 /// out, not the shared zero page; then not those all zeros, as RAM's 2 MiB
 /// pages are mostly.

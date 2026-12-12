@@ -299,9 +299,9 @@ struct Fs {
     /// child's parent, one of `Lookup.recent`), or changed from the image's
     /// (`make_upper`: a directory's names too). Any other is freed when its last
     /// holder lets go, clearing its slot (`Inode`'s `Drop`), and made again
-    /// by the next lookup. Off the heap, in memory the host zeroed
-    /// (`frame::init`): a slot reads `None` (zero) until written, and a
-    /// page of slots never written is never backed.
+    /// by the next lookup. Off the heap, at abi's INODE_SLOTS, which the
+    /// host zeroed: a slot reads `None` (zero) until written, and a page
+    /// of slots never written is never backed.
     inodes: &'static mut [Slot],
 }
 
@@ -312,13 +312,15 @@ static FS: Global<Fs> = Global::new(Fs { inodes: &mut [], .. });
 pub type Slot = Option<core::ptr::NonNull<RefCell<Inode>>>;
 const _: () = assert!(size_of::<Slot>() == picobox_abi::INODE_SLOT_BYTES as usize);
 
-/// The tree of the image `lower`, its inodes' table of `len` slots at
-/// `table` (`frame::init`'s), every slot `None`.
-pub fn init(lower: Meta<'static>, (table, len): (u64, usize)) {
-    // SAFETY: the table is `frame::init`'s (its SAFETY), made only here;
-    // zeros are values: a `Slot` is a word, aligned as one (asserted
-    // above), and zero is `None`.
-    let inodes = unsafe { core::slice::from_raw_parts_mut(crate::paging::phys(table).cast(), len) };
+/// The tree of the image `lower`, its inodes' table a slot for each of
+/// its dinodes, every slot `None`.
+pub fn init(lower: Meta<'static>) {
+    let table = crate::paging::phys(picobox_abi::INODE_SLOTS.0).cast();
+    // SAFETY: the table's room in abi's layout, the kernel's alone, has a
+    // slot for each of the most dinodes the host boots with, made only
+    // here; zeros are values: a `Slot` is a word, aligned as one
+    // (asserted above), and zero is `None`.
+    let inodes = unsafe { core::slice::from_raw_parts_mut(table, lower.dinodes.len()) };
     // The next number: the metadata's inodes' are their places (`from_lower`).
     let next_ino = lower.dinodes.len() as u64;
     *FS.get() = Fs { lower, next_ino, perms: lower.perms.to_vec(), inodes };

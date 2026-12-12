@@ -128,8 +128,8 @@ field: boot makes its inode and holds it for good, so its slot in
 | Record locks (`LOCKS`) | `fd.rs` | each lock's file (by inode number, the list sorted by it), process, byte range, and kind | boot; a lock goes at its unlock, or as its process closes any fd of the file (an exit closes them all) |
 | Absorbed faults (`ABSORBED`) | `user.rs` | whether a syscall runs, the pages it absorbed with the entries they replaced, the scratch frame | as each syscall returns, and as a process ends |
 | Object numbers (`OBJECT_INO`) | `file.rs` | the last number given a pipe or a socket | boot; it only moves on |
-| Frames and the kernel heap (`FRAMES`, `HEAP`) | `frame.rs` | `Frames`: the frames never handed out (`unused`), RAM's and the image's end, the free frames, each frame's holders less one (`extra_refs`); the heap's free lists and pages | boot |
-| The file tree (`FS`, `LOOKUP`) | `fs.rs` | `Fs`: the image's metadata (`lower`), the next inode number, the distinct modes and owners (`perms`), its inodes looked up (`inodes`, off the heap, after the frame lists); `Lookup`, a cache: the last image directories made (`recent`) and the hints of those none holds (`hints`) | boot; an inode goes with its last holder unless it changed (a directory's names or time too), a changed one's with its last name and holder |
+| Frames and the kernel heap (`FRAMES`, `HEAP`) | `frame.rs` | `Frames`: the frames never handed out (`unused`), RAM's size, the free frames, each frame's holders less one (`extra_refs`); the heap's free lists and pages | boot |
+| The file tree (`FS`, `LOOKUP`) | `fs.rs` | `Fs`: the image's metadata (`lower`), the next inode number, the distinct modes and owners (`perms`), its inodes looked up (`inodes`, off the heap, at abi's `INODE_SLOTS`); `Lookup`, a cache: the last image directories made (`recent`) and the hints of those none holds (`hints`) | boot; an inode goes with its last holder unless it changed (a directory's names or time too), a changed one's with its last name and holder |
 | `/proc` | `pseudo.rs` | its inode numbers and its own names | boot |
 | Pseudo-terminals | `pty.rs` | the next one's number | boot |
 | Sockets inside the guest | `socket.rs` | the sockets bound to ports (`BOUND`: by family and port; a Unix one's name holds it), the next ephemeral port | boot; an entry goes with its socket (`Drop`) |
@@ -158,9 +158,9 @@ blocks, by what they touch:
   port's `out`; the response's head is read by abi's safe `Response::read`).
 - The statics, 1: `Global::get`.
 - Raw pointers and plain data, 19: `time.rs`'s clock at KERNEL_VIRT, 1;
-  RAM through the direct map, 8
+  guest memory through the direct map, 8
   (`frame.rs`'s free counts and frame tables and `fs.rs`'s inode table,
-  carved past FRAME_LISTS at boot, and a frame's bytes; `paging.rs`'s
+  each at its fixed base in the kernel's first GiB, and a frame's bytes; `paging.rs`'s
   page table; `hypercall.rs`'s boot block and `main.rs`'s image
   metadata); a free count's index, unchecked, 1 (`frame.rs`'s
   `FreeLists::count`, on the paths that take and free every frame); the

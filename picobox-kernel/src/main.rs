@@ -93,14 +93,15 @@ extern "C" fn kmain() -> ! {
     arch::init();
     let (boot, control) = read_boot(hypercall::boot_block());
     time::init_clock(boot.boot_time_ns);
-    // SAFETY: the image's metadata is where the boot block says, whole,
-    // and never written while the run lasts.
-    let meta = unsafe { picobox_image::meta::Meta::at(paging::phys(boot.ram + boot.meta)) };
-    let inodes = frame::init(boot.ram, boot.meta + meta.span() as u64, meta.dinodes.len());
+    let meta_at = picobox_abi::RAM + boot.ram + boot.meta;
+    // SAFETY: the image's metadata is where the boot block says, past
+    // RAM, whole, and never written while the run lasts.
+    let meta = unsafe { picobox_image::meta::Meta::at(paging::phys(meta_at)) };
+    frame::init(boot.ram);
     // Copied before the first call, which writes over the boot block.
     let control = control.to_vec();
     hypercall::CALLS.get().logging = boot.console != 0;
-    fs::init(meta, inodes);
+    fs::init(meta);
     net::init(control);
     process::init(fd::init());
     pseudo::init_proc(&meta);

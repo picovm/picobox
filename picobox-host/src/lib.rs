@@ -131,18 +131,36 @@ pub fn exec_message(flags: u8, cwd: &str, user: &str, argv: &[String], env: &[St
 
 /// A fresh VM, with our kernel, to do `run` on an image's files `layers`
 /// (its layers, oldest first, then its metadata); the kernel sends its log as
-/// `log` says. Its RAM and command must fit in guest memory.
+/// `log` says. Its RAM and image must be within abi's limits
+/// (`within_limits`), and its command within the call area.
 pub fn boot(layers: &[Layer], run: &Run, console: bool) -> Result<Vm, Box<dyn Error>> {
-    let meta = files_end(&layers[..layers.len() - 1]).next_multiple_of(HUGE_PAGE_SIZE);
-    let image_len = files_end(layers);
-    if run.ram < 64 << 20 || run.ram + image_len > MEMORY_MAX {
-        return Err("a VM's RAM is 64 MiB or more, and 512 GiB at most with the image".into());
-    }
-    let boot = run.boot_block(meta, console);
+    let (meta_file, layer_files) = layers.split_last().unwrap();
+    let layers_len = files_end(layer_files);
+    // SAFETY: the metadata is mapped from its start (a page boundary), and
+    // `layers` holds it while it is read.
+    let inodes = unsafe { picobox_image::meta::Meta::at(meta_file.as_ptr()) }.dinodes.len();
+    within_limits(run.ram, layers_len, meta_file.len() as u64, inodes as u64)?;
+    let boot = run.boot_block(layers_len.next_multiple_of(HUGE_PAGE_SIZE), console);
     if boot.len() > (HYPERCALL_AREA.1 - HYPERCALL_AREA.0) as usize {
         return Err("the command and its environment are too long".into());
     }
-    Vm::new(&image(layers, run.ram)?, &boot)
+    Vm::new(&image(layers)?, &boot)
+}
+
+/// Whether `ram` bytes of RAM, and an image whose layers lie `layers` bytes
+/// long and whose metadata is `meta` bytes of `inodes` inodes, are within
+/// the limits the kernel's tables have room for (abi's).
+fn within_limits(ram: u64, layers: u64, meta: u64, inodes: u64) -> Result<(), &'static str> {
+    if !(64 << 20..=RAM_MAX).contains(&ram) {
+        return Err("a VM's RAM is 64 MiB or more, and 64 GiB at most");
+    }
+    let image_fits = layers <= LAYERS_MAX && meta <= META_MAX && inodes <= INODES_MAX;
+    if !image_fits {
+        return Err(
+            "an image's layers are 128 GiB at most, its metadata 128 GiB, its inodes 64 million",
+        );
+    }
+    Ok(())
 }
 
 /// Where an image's `files` end in its disk, each from a 2 MiB boundary (the
@@ -212,18 +230,11 @@ impl std::ops::Deref for Layer {
     }
 }
 
-/// An image's files `layers` (its layers, then its metadata) as a VM of
-/// `ram` bytes of RAM maps them: each one's fd and length, where guest
-/// memory's 4 KiB pages end (`small_pages_end`, past the kernel's table
-/// of the metadata's inodes), and the kernel's file (`kernel`).
-pub fn image(layers: &[Layer], ram: u64) -> io::Result<Image> {
-    // SAFETY: the last layer is the metadata, mapped from its start (a page
-    // boundary), and `layers` holds it while `meta` is read.
-    let meta = unsafe { picobox_image::meta::Meta::at(layers.last().unwrap().as_ptr()) };
+/// An image's files `layers` (its layers, then its metadata) as a VM maps
+/// them: each one's fd and length, and the kernel's file (`kernel`).
+pub fn image(layers: &[Layer]) -> io::Result<Image> {
     let files = layers.iter().map(|layer| (layer.file.as_raw_fd(), layer.len())).collect();
-    let inodes = meta.dinodes.len() as u64;
-    let small_pages_end = picobox_abi::small_pages_end(ram, files_end(layers), inodes);
-    Ok(Image { files, small_pages_end, kernel: kernel()? })
+    Ok(Image { files, kernel: kernel()? })
 }
 
 /// `boot`, for `header`'s run, counting the guest's branches if it was
@@ -345,5 +356,23 @@ impl Host for Counted<'_> {
         let responded = self.host.respond(call, data, give_back);
         self.serving.end();
         responded
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each limit is the most it takes, and one past it is refused.
+    #[test]
+    fn a_vm_fits_up_to_each_limit() {
+        let most = (RAM_MAX, LAYERS_MAX, META_MAX, INODES_MAX);
+        assert_eq!(within_limits(most.0, most.1, most.2, most.3), Ok(()));
+        assert!(within_limits(64 << 20, 0, 0, 0).is_ok());
+        assert!(within_limits((64 << 20) - 1, 0, 0, 0).is_err());
+        assert!(within_limits(most.0 + 1, 0, 0, 0).is_err());
+        assert!(within_limits(most.0, most.1 + 1, 0, 0).is_err());
+        assert!(within_limits(most.0, 0, most.2 + 1, 0).is_err());
+        assert!(within_limits(most.0, 0, 0, most.3 + 1).is_err());
     }
 }

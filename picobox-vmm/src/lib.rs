@@ -76,11 +76,11 @@ pub fn check_response(call: &Hypercall, response: &Response, len: usize) -> Resu
 
 /// The guest's 2 MiB pages its free `counts` (one a page of RAM, the
 /// guest's words) say are all free, in runs of adjacent ones, by byte
-/// range: whole pages of RAM, never the first, whatever the counts
-/// (`free_runs_are_whole_pages_of_ram_past_the_first`).
+/// range from RAM's start: whole pages of RAM, whatever the counts
+/// (`free_runs_are_whole_pages_of_ram`).
 fn free_runs(counts: &[[u8; 2]]) -> Vec<std::ops::Range<usize>> {
     let free = |&page: &usize| u16::from_le_bytes(counts[page]) == HUGE_PAGE_FRAMES;
-    let free_pages: Vec<usize> = (1..counts.len()).filter(free).collect();
+    let free_pages: Vec<usize> = (0..counts.len()).filter(free).collect();
     let huge = HUGE_PAGE_SIZE as usize;
     let runs = free_pages.chunk_by(|a, b| b - a == 1);
     runs.map(|run| run[0] * huge..(run[run.len() - 1] + 1) * huge).collect()
@@ -184,7 +184,7 @@ impl Vm {
         // SAFETY: a Boot is integers alone (packed: no padding; `console` a byte).
         let ram = unsafe { read_head::<Boot>(boot) }.ram;
         let mut memory = Memory::new(ram, image)?;
-        let mem = memory.ram_mut();
+        let mem = memory.writable_mut();
         mem[HYPERCALL_AREA.0 as usize..][..boot.len()].copy_from_slice(boot);
         boot_page_tables(mem);
 
@@ -265,7 +265,7 @@ pub fn hypercall(
     host: &mut dyn Host,
     port: &[u8],
 ) -> Result<Option<Ran>, Box<dyn Error>> {
-    // SAFETY: the call area is within `memory`'s RAM (`Memory::over`),
+    // SAFETY: the call area is within `memory`'s kernel part (`Memory::over`),
     // mapped read-write (a VM's, or a fuzz target's), and Shared is bytes
     // alone; the guest is stopped, and no reference of ours to RAM lives
     // across this call.
@@ -401,23 +401,21 @@ pub struct Mmap {
     len: usize,
 }
 
-/// Guest memory and RAM's size: the mapping's first `ram` bytes are RAM,
-/// the image past them (`new`). Its fields are private, so every Memory
-/// passes `over`'s checks: RAM is within the mapping, which `give_back`'s
-/// madvise, `ram_mut`, and the KVM slots rely on, and holds the call
-/// area, which `hypercall` relies on.
+/// Guest memory and RAM's size: the mapping's first part is the kernel's
+/// (abi's, below `RAM`), then RAM, `ram` bytes, both read-write; the image
+/// past them (`new`). Its fields are private, so every Memory passes
+/// `over`'s check: both parts are within the mapping, which `give_back`'s
+/// madvise, `writable_mut`, the KVM slots, and `hypercall`'s call area rely
+/// on.
 pub struct Memory {
     map: Mmap,
     ram: u64,
 }
 
 /// An image as a VM maps it into its disk: each of its files (its layers,
-/// oldest first, then its metadata) by fd and length, and where guest
-/// memory's 4 KiB pages end (abi's `small_pages_end`, which the host
-/// works out).
+/// oldest first, then its metadata) by fd and length.
 pub struct Image {
     pub files: Vec<(RawFd, usize)>,
-    pub small_pages_end: u64,
     /// The kernel, a flat binary in a file, by fd and page-padded length.
     pub kernel: (RawFd, usize),
 }
@@ -425,33 +423,33 @@ pub struct Image {
 // SAFETY: the mapping is the Mmap's own, unmapped only by its drop; a
 // layer is mapped read-only, so VMs on several threads can share it, and
 // every write to guest RAM (the guest's in KVM_RUN, `hypercall`'s
-// response, `give_back`'s madvise, the copies through `Memory::ram_mut`) goes
+// response, `give_back`'s madvise, the copies through `Memory::writable_mut`) goes
 // through the `Memory` that owns it, under `&mut`.
 unsafe impl Send for Mmap {}
 // SAFETY: as Send's.
 unsafe impl Sync for Mmap {}
 
 impl Memory {
-    /// A VM's memory: `ram` bytes of zeroed RAM (but the kernel's slot, its
-    /// file's, copy-on-write), then each of an image's
+    /// A VM's memory: the kernel's part and `ram` bytes of RAM, zeroed (but
+    /// the kernel's slot, its file's, copy-on-write), then each of an image's
     /// files (its layers, then its metadata), each from a 2 MiB boundary,
     /// read-only: the guest copies a file into RAM before it changes it
     /// (files.md's I1), so its pages load on first touch, VMs share them in
     /// the host's page cache (any image with the layer), and a guest write
     /// to one ends the run (`kvm_vm`'s read-only slot) where the host would
     /// have copied it. RAM is in 2 MiB host pages where possible: shorter
-    /// EPT walks make memory-heavy programs up to 20% faster. Not below
-    /// `small_pages_end`, where the kernel touches little, nor in RAM's top
-    /// `SMALL_TOP`, where program pages start (frames go from the top down)
-    /// and an idle shell holds a few hundred KB: whole 2 MiB pages there
-    /// would cost each VM MBs for nothing.
+    /// EPT walks make memory-heavy programs up to 20% faster. Not the
+    /// kernel's part, whose tables are written sparsely, nor RAM's first
+    /// 2 MiB, where the heap starts, nor its top 2 MiB, where program pages
+    /// start (frames go from the top down) and an idle shell holds a few
+    /// hundred KB: whole 2 MiB pages there would cost each VM MBs for
+    /// nothing.
     pub fn new(ram: u64, image: &Image) -> io::Result<Self> {
-        const SMALL_TOP: usize = HUGE_PAGE_SIZE as usize;
-        let ram_len = ram as usize;
         let huge = HUGE_PAGE_SIZE as usize;
+        let ram_end = (RAM + ram) as usize;
         let image_len =
             image.files.iter().fold(0usize, |end, (_, len)| end.next_multiple_of(huge) + len);
-        let len = ram_len + image_len;
+        let len = ram_end + image_len;
         let prot = libc::PROT_READ | libc::PROT_WRITE;
         let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
         // Whole 2 MiB pages, which Linux (6.7 on) places on a 2 MiB
@@ -463,8 +461,8 @@ impl Memory {
         // SAFETY: the tail past `len` is the mapping's own, and no one's.
         unsafe { libc::munmap(m.ptr.wrapping_add(len).cast(), m.len - len) };
         m.len = len;
-        let low = image.small_pages_end as usize;
-        let high = ram_len - SMALL_TOP;
+        let low = RAM as usize + huge;
+        let high = ram_end - huge;
         // SAFETY: a hint on the mapping's own range; nothing in it changes.
         unsafe { libc::madvise(m.ptr.wrapping_add(low).cast(), high - low, libc::MADV_HUGEPAGE) };
         // Flags of its own, too: the next VM's memory, placed just below
@@ -473,11 +471,11 @@ impl Memory {
         unsafe { libc::madvise(m.ptr.cast(), low, libc::MADV_NOHUGEPAGE) };
         // The kernel in its slot, copy-on-write from its file: the guest's
         // writes (.data, .bss) copy a page, its code never does, and a
-        // start copies none of it. Still RAM, one KVM slot with the rest.
+        // start copies none of it. In the kernel's part, one KVM slot with RAM.
         let (fd, kernel_len) = image.kernel;
         let slot = m.ptr.wrapping_add(KERNEL_SLOT.0 as usize).cast();
         let flags = libc::MAP_PRIVATE | libc::MAP_FIXED;
-        // SAFETY: MAP_FIXED over RAM's kernel slot, which nothing has
+        // SAFETY: MAP_FIXED over the kernel's slot, which nothing has
         // touched: the kernel's bytes go where zeros were.
         if unsafe { libc::mmap(slot, kernel_len, prot, flags, fd, 0) } == libc::MAP_FAILED {
             return Err(io::Error::last_os_error());
@@ -486,7 +484,7 @@ impl Memory {
         for &(fd, len) in &image.files {
             at = at.next_multiple_of(huge);
             let flags = libc::MAP_PRIVATE | libc::MAP_FIXED;
-            let to = m.ptr.wrapping_add(ram_len + at).cast();
+            let to = m.ptr.wrapping_add(ram_end + at).cast();
             // SAFETY: MAP_FIXED over the mapping's own range past RAM, which
             // nothing has touched: the file's bytes go where zeros were.
             if unsafe { libc::mmap(to, len, libc::PROT_READ, flags, fd, 0) } == libc::MAP_FAILED {
@@ -500,17 +498,17 @@ impl Memory {
         Ok(Memory::over(m, ram))
     }
 
-    /// `map` as guest memory, its first `ram` bytes RAM: `new`'s, or a
-    /// fuzz target's mapping of RAM alone. The one way to make a Memory.
+    /// `map` as guest memory, the kernel's part and then `ram` bytes of
+    /// RAM: `new`'s, or a fuzz target's mapping of those alone. The one way
+    /// to make a Memory.
     pub fn over(map: Mmap, ram: u64) -> Self {
-        assert!(ram as usize <= map.len, "RAM is in the mapping");
-        assert!(ram >= HYPERCALL_AREA.1, "the call area is in RAM");
+        assert!((RAM + ram) as usize <= map.len, "RAM is in the mapping");
         Memory { map, ram }
     }
 
-    /// RAM, to read.
-    pub fn ram(&self) -> &[u8] {
-        &self.map[..self.ram as usize]
+    /// The kernel's part and RAM, all the guest writes, to read.
+    pub fn writable(&self) -> &[u8] {
+        &self.map[..(RAM + self.ram) as usize]
     }
 
     /// Give the host back each 2 MiB page of RAM whose frames are all
@@ -521,8 +519,8 @@ impl Memory {
     /// holding a stopped VM have. Whole pages only: giving back part of
     /// one splits it into 4 KiB pages, which the next use pays for in EPT
     /// faults. The counts are the guest's words: an address is the host's,
-    /// from a count's index, and within RAM; not the first 2 MiB, the call
-    /// area's, whose request a host's wait still reads. A page given back
+    /// from a count's index, and within RAM, never the kernel's part (the
+    /// call area's request a host's wait still reads). A page given back
     /// twice, or one the guest still uses (a kernel's bug), is the guest's
     /// loss alone: it reads zeros or its old data. `advice` is madvise's:
     /// MADV_FREE, lazily (the host takes the pages when it is short of
@@ -532,29 +530,29 @@ impl Memory {
     /// skips a page another process maps).
     pub fn give_back(&mut self, advice: libc::c_int) {
         let pages = (self.ram / HUGE_PAGE_SIZE) as usize;
-        let counts_end = FREE_COUNTS + pages as u64 * FREE_COUNT_BYTES;
-        assert!(counts_end <= self.ram, "the free counts are in RAM");
         // SAFETY: the counts, a u16 for each of RAM's 2 MiB pages from
-        // FREE_COUNTS, lie in RAM (asserted), past the call area a
+        // FREE_COUNTS, lie in the kernel's part (abi's layout: room for the
+        // most RAM), which the mapping holds (`over`), past the call area a
         // caller may hold.
         let counts = unsafe {
-            let at = self.map.ptr.add(FREE_COUNTS as usize);
+            let at = self.map.ptr.add(FREE_COUNTS.0 as usize);
             slice::from_raw_parts(at.cast::<[u8; 2]>(), pages)
         };
         for run in free_runs(counts) {
+            let at = RAM as usize + run.start;
             // SAFETY: the run is RAM's (`free_runs`), the guest's to give
             // up; no reference of ours reads it after.
-            unsafe { libc::madvise(self.map.ptr.add(run.start).cast(), run.len(), advice) };
+            unsafe { libc::madvise(self.map.ptr.add(at).cast(), run.len(), advice) };
         }
     }
 
-    /// RAM, to write: the image past it is read-only, so no `&mut`
-    /// reaches it.
-    pub fn ram_mut(&mut self) -> &mut [u8] {
-        // SAFETY: the mapping's first `ram` bytes (within it: `over`) live
-        // as long as self and `&mut` borrows them alone; RAM is mapped
-        // read-write (`new`'s, or a caller's of `Mmap::new` with PROT_WRITE).
-        unsafe { slice::from_raw_parts_mut(self.map.ptr, self.ram as usize) }
+    /// The kernel's part and RAM, to write: the image past them is
+    /// read-only, so no `&mut` reaches it.
+    pub fn writable_mut(&mut self) -> &mut [u8] {
+        // SAFETY: the mapping's first part (within it: `over`) lives as long
+        // as self and `&mut` borrows it alone; it is mapped read-write
+        // (`new`'s, or a caller's of `Mmap::new` with PROT_WRITE).
+        unsafe { slice::from_raw_parts_mut(self.map.ptr, (RAM + self.ram) as usize) }
     }
 }
 
@@ -587,8 +585,8 @@ impl Drop for Mmap {
     }
 }
 
-/// A KVM VM with `memory`: its RAM one memory slot, and the image another,
-/// read-only, so that a guest write to it is an exit (`run`'s unexpected
+/// A KVM VM with `memory`: the kernel's part and RAM one memory slot, and
+/// the image another, read-only, so that a guest write to it is an exit (`run`'s unexpected
 /// one, `MmioWrite`) where the host would make a private copy (a slot's
 /// cost grows with its size on 6.8, not on 7.0: `docs/vmm.md`).
 fn kvm_vm(memory: &Memory) -> Result<VmFd, Box<dyn Error>> {
@@ -597,8 +595,8 @@ fn kvm_vm(memory: &Memory) -> Result<VmFd, Box<dyn Error>> {
     // a VM with none yet is expedited (40 us); after the slots' it was a
     // normal one, 4 ms of every start (`vmm.md`).
     msr_filter(&vm)?;
-    let ram = memory.ram;
-    let slots = [(0, 0, 0..ram), (1, KVM_MEM_READONLY, ram..memory.map.len as u64)];
+    let ram_end = RAM + memory.ram;
+    let slots = [(0, 0, 0..ram_end), (1, KVM_MEM_READONLY, ram_end..memory.map.len as u64)];
     for (slot, flags, range) in slots {
         let region = kvm_userspace_memory_region {
             slot,
@@ -859,23 +857,15 @@ const DR6_BREAKPOINTS: u64 = 0xf;
 mod tests {
     use super::*;
 
-    /// No Memory has RAM past its mapping: `give_back`'s madvise would reach
-    /// beyond it.
+    /// No Memory has RAM past its mapping, which RAM's size alone would
+    /// fit, as the kernel's part comes first: `give_back`'s madvise would
+    /// reach beyond it.
     #[test]
     #[should_panic(expected = "RAM is in the mapping")]
     fn ram_past_the_mapping_is_refused() {
         let rw = libc::PROT_READ | libc::PROT_WRITE;
-        let map = Mmap::new(PAGE_SIZE as usize, rw, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1);
-        Memory::over(map.unwrap(), 2 * PAGE_SIZE);
-    }
-
-    /// No Memory has RAM ending before the call area's end: `hypercall`
-    /// reads and writes there.
-    #[test]
-    #[should_panic(expected = "the call area is in RAM")]
-    fn ram_short_of_the_call_area_is_refused() {
-        let rw = libc::PROT_READ | libc::PROT_WRITE;
-        let map = Mmap::new(PAGE_SIZE as usize, rw, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1);
+        let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
+        let map = Mmap::new(RAM as usize, rw, flags, -1);
         Memory::over(map.unwrap(), PAGE_SIZE);
     }
 
@@ -927,10 +917,10 @@ mod tests {
     /// For every way of 12 pages' counts being all free or not (all
     /// `free_runs` looks at: a count is 512 or it isn't; the others here
     /// 0, 511, 513 and u16::MAX in turn), the runs are each page counted
-    /// free but the first, exactly, as whole 2 MiB pages within RAM, and
-    /// as few as can be (no two adjacent).
+    /// free, exactly, as whole 2 MiB pages within RAM, and as few as can
+    /// be (no two adjacent).
     #[test]
-    fn free_runs_are_whole_pages_of_ram_past_the_first() {
+    fn free_runs_are_whole_pages_of_ram() {
         const PAGES: usize = 12;
         let huge = HUGE_PAGE_SIZE as usize;
         let others = [0, HUGE_PAGE_FRAMES - 1, HUGE_PAGE_FRAMES + 1, u16::MAX];
@@ -942,44 +932,43 @@ mod tests {
             let runs = free_runs(&counts);
             for run in &runs {
                 let whole = run.start.is_multiple_of(huge) && run.end.is_multiple_of(huge);
-                assert!(
-                    whole && huge <= run.start && run.start < run.end && run.end <= PAGES * huge
-                );
+                assert!(whole && run.start < run.end && run.end <= PAGES * huge);
             }
             let given: Vec<usize> =
                 runs.iter().flat_map(|run| run.start / huge..run.end / huge).collect();
-            let expected: Vec<usize> = (1..PAGES).filter(|&page| is_free(page)).collect();
+            let expected: Vec<usize> = (0..PAGES).filter(|&page| is_free(page)).collect();
             assert_eq!(given, expected, "{free:#b}");
             assert!(runs.windows(2).all(|pair| pair[0].end < pair[1].start), "{free:#b}");
         }
     }
 
-    /// What `give_back` gives back is the 2 MiB pages whose free count is
-    /// all their frames, dropped whole, and nothing else: not a page one
-    /// frame short, nor one whose count is past any page's (the guest's
-    /// word), nor the first 2 MiB, the call area's, whatever its count.
+    /// What `give_back` gives back is the 2 MiB pages of RAM whose free
+    /// count is all their frames, dropped whole, and nothing else: not a
+    /// page one frame short, nor one whose count is past any page's (the
+    /// guest's word), nor the kernel's part (the call area's first 2 MiB
+    /// here).
     #[test]
     fn give_back_takes_only_pages_counted_all_free() {
         const PAGES: usize = 6;
         let huge = HUGE_PAGE_SIZE as usize;
         let rw = libc::PROT_READ | libc::PROT_WRITE;
-        let map = Mmap::new(PAGES * huge, rw, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1);
+        let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
+        let map = Mmap::new(RAM as usize + PAGES * huge, rw, flags, -1);
         let mut memory = Memory::over(map.unwrap(), (PAGES * huge) as u64);
-        memory.ram_mut().fill(1);
+        memory.writable_mut()[..huge].fill(1);
+        memory.writable_mut()[RAM as usize..].fill(1);
         let all = HUGE_PAGE_FRAMES;
-        for (page, count) in [all, all - 1, all, all, u16::MAX, all].into_iter().enumerate() {
-            let at = FREE_COUNTS as usize + page * FREE_COUNT_BYTES as usize;
-            memory.ram_mut()[at..][..2].copy_from_slice(&count.to_le_bytes());
+        for (page, count) in [all, all - 1, all, u16::MAX, all, all].into_iter().enumerate() {
+            let at = FREE_COUNTS.0 as usize + page * FREE_COUNT_BYTES as usize;
+            memory.writable_mut()[at..][..2].copy_from_slice(&count.to_le_bytes());
         }
         memory.give_back(libc::MADV_DONTNEED);
 
-        let page = |p: usize| &memory.ram()[p * huge..][..huge];
+        let page = |p: usize| &memory.writable()[RAM as usize + p * huge..][..huge];
         let all_are = |byte: u8, bytes: &[u8]| bytes.iter().all(|&b| b == byte);
-        // Page 1's bytes past the counts, which hold other values.
-        let past_counts = FREE_COUNTS as usize + PAGES * FREE_COUNT_BYTES as usize - huge;
-        let kept =
-            all_are(1, page(0)) && all_are(1, &page(1)[past_counts..]) && all_are(1, page(4));
-        assert!(kept, "a page kept is changed");
-        assert!([2, 3, 5].iter().all(|&p| all_are(0, page(p))), "a page not given back whole");
+        assert!(all_are(1, page(1)) && all_are(1, page(3)), "a page kept is changed");
+        assert!(all_are(1, &memory.writable()[..huge]), "the kernel's part is changed");
+        let given = [0, 2, 4, 5].iter().all(|&p| all_are(0, page(p)));
+        assert!(given, "a page not given back whole");
     }
 }

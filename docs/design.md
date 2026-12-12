@@ -300,7 +300,7 @@ An environment stops between commands (after its read of the next one), and
 `pbox branch` copies the VMM process with `fork(2)`: guest RAM becomes the
 host's copy-on-write copy, and the copy makes its own KVM VM with the same
 vCPU state. Because all guest state (processes, files, the clock) lives
-in guest RAM, nothing else needs copying, and each side pays only for
+in guest memory, nothing else needs copying, and each side pays only for
 the pages it writes (the costs: `running.md`). Each branch's
 journal continues from the original's, so every branch replays from the
 start. A snapshot is a branch kept idle, with no KVM VM: it runs nothing,

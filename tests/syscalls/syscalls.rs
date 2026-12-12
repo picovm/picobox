@@ -358,6 +358,11 @@ fn a_trace_follows_thread_switches() {
     let switches = pipes.windows(2).filter(|p| p[0][2] != p[1][2]).count();
     let waits = pipes.iter().filter(|w| w[8] == "wait").count();
     assert!(switches >= 20 && waits >= 20, "{switches} switches, {waits} waits:\n{trace}");
+    // The lines' time is the kernel's clock, read where its symbol is: it
+    // only moves on, and moves.
+    let times: Vec<u64> = pipes.iter().map(|w| w[1].parse().unwrap()).collect();
+    let rising = times.windows(2).all(|t| t[0] <= t[1]);
+    assert!(rising && times[0] < times[times.len() - 1], "{times:?}");
 }
 
 /// The hot syscalls and page faults allocate nothing in the kernel, once
@@ -529,7 +534,7 @@ fn the_scratch_page_holds_no_programs_page() {
         let ran = picobox_host::run(&mut vm, &mut host).unwrap();
         assert_eq!(picobox_tests::exited(ran), Exit::Code(0));
         let len = (picobox_host::RAM_SIZE / HUGE_PAGE_SIZE * FREE_COUNT_BYTES) as usize;
-        let bytes = &vm.guest_memory()[FREE_COUNTS as usize..][..len];
+        let bytes = &vm.guest_memory()[FREE_COUNTS.0 as usize..][..len];
         let (counts, _) = bytes.as_chunks::<2>();
         let free = counts.iter().filter(|&&c| u16::from_le_bytes(c) == HUGE_PAGE_FRAMES);
         let absorbed = String::from_utf8_lossy(&host.source.console).contains("absorbed: ");

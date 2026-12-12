@@ -84,7 +84,7 @@ pub fn call(call: &Hypercall) -> (Result<usize>, &'static [u8]) {
 /// before the log is on: no line logged meanwhile can reach it).
 pub fn boot_block() -> &'static [u8] {
     let (start, end) = HYPERCALL_AREA;
-    // SAFETY: the call area is RAM in the direct map, which the VMM wrote
+    // SAFETY: the call area is the kernel's part of guest memory, in the direct map, which the VMM wrote
     // and nothing else writes before the first call.
     unsafe { core::slice::from_raw_parts(paging::phys(start), (end - start) as usize) }
 }

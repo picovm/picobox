@@ -184,7 +184,8 @@ fn the_largest_poll() {
     let rw = libc::PROT_READ | libc::PROT_WRITE;
     let private = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS;
     let ram = 2 << 20;
-    let mut memory = Memory::over(Mmap::new(ram, rw, private, -1).unwrap(), ram as u64);
+    let map = Mmap::new(RAM as usize + ram, rw, private | libc::MAP_NORESERVE, -1).unwrap();
+    let mut memory = Memory::over(map, ram as u64);
     let most = (MAX_SEND - size_of::<u64>()) / size_of::<[u8; 8]>();
     let pairs = pair(5, libc::POLLIN).repeat(most);
     let wait = request(POLL, 0, 0, 0, &[&FOREVER.to_le_bytes()[..], pairs.as_flattened()].concat());
@@ -197,10 +198,10 @@ fn the_largest_poll() {
     let mut poll_under = |soft| {
         let set = libc::rlimit { rlim_cur: soft, ..limit };
         assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &set) }, 0);
-        memory.ram_mut()[area..][..wait.len()].copy_from_slice(&wait);
+        memory.writable_mut()[area..][..wait.len()].copy_from_slice(&wait);
         let ran = hypercall(&mut memory, &mut host, &port).map_err(|e| e.to_string());
         assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) }, 0);
-        let response = Response::read(&memory.ram()[area + offset_of!(Shared, response)..]);
+        let response = Response::read(&memory.writable()[area + offset_of!(Shared, response)..]);
         (ran, response)
     };
     let (ran, response) = poll_under(limit.rlim_max);
