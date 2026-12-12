@@ -133,96 +133,14 @@ nook stop $id
 
 ## Numbers
 
-Each workload cold, under `nook` and other runtimes, each on one core.
-The benchmark harness measures them and writes these
-tables; the commands are in the benchmark harness. Native can't run
-images whose working directory isn't `/`.
-
-<!-- benchmark macro -->
-
-Time (ms, median; the least in bold):
-
-| | `nook` | native (chroot) | crun | gVisor | gVisor (KVM) | podman |
-|---|---|---|---|---|---|---|
-| startup | **4** | 14 | 14 | 112 | 129 | 934 |
-| python | **47** | 56 | 55 | 209 | 218 | 783 |
-| pip | **2,161** | 2,210 | 2,189 | 2,960 | 2,851 | 3,326 |
-| memory | **1,051** | 1,081 | 1,179 | 1,393 | 1,369 | 1,993 |
-| fork | **61** | 232 | 183 | 2,050 | 870 | 1,363 |
-| imports | **1,197** | 1,267 | 1,229 | 1,653 | 1,611 | 2,088 |
-| sqlite | **574** | 644 | 618 | 820 | 885 | 1,675 |
-| node | 271 | 252 | **247** | 563 | 447 | 1,180 |
-| ruby | **113** | 130 | 123 | 350 | 361 | 898 |
-| grep | **68** | **68** | **68** | 506 | 519 | 838 |
-| tar | 3,281 | 3,189 | **3,151** | 4,059 | 4,188 | 4,259 |
-| find | **23** | 49 | 48 | 534 | 437 | 804 |
-| git | **9** | — | 25 | 176 | 195 | 1,024 |
-| go run | **8,439** | — | 8,708 | 12,323 | 11,379 | 16,264 |
-
-Peak memory (MB, all a run starts, in a cgroup of its own; the least in bold):
-
-| | `nook` | native (chroot) | crun | gVisor | gVisor (KVM) | podman |
-|---|---|---|---|---|---|---|
-| startup | 8 | **2** | **2** | 19 | 38 | 23 |
-| python | 12 | **6** | **6** | 21 | 42 | 22 |
-| pip | 40 | 34 | **33** | 54 | 77 | 46 |
-| memory | 118 | **113** | **113** | 129 | 152 | 125 |
-| fork | 8 | 3 | **2** | 20 | 41 | 22 |
-| imports | 30 | **24** | **24** | 42 | 62 | 35 |
-| sqlite | 16 | 12 | **11** | 27 | 46 | 23 |
-| node | 18 | 13 | **11** | 26 | 48 | 22 |
-| ruby | 12 | **7** | **7** | 24 | 46 | 23 |
-| grep | 8 | 3 | **2** | 24 | 42 | 24 |
-| tar | 84 | **14** | **14** | 35 | 54 | 34 |
-| find | 8 | **2** | **2** | 21 | 39 | 22 |
-| git | 7 | — | **2** | 18 | 37 | 22 |
-| go run | 597 | — | **253** | 262 | 285 | 272 |
-
-<!-- /benchmark macro -->
-
-`nook`'s memory includes its own kernel and the VM (about 5 MB) and the
-files a run writes (on its disk, in memory: the host copies an image's
-page when it is written).
-
-Kernel operations (the benchmarks), each many times in a tiny static
-program (`tests/guest/src/bin/ops.rs`), in `nook` and natively on this host,
-both on one core. Native pays this CPU's Meltdown mitigation (page-table
-isolation, a Xeon E5-2660 v3) on every kernel entry; our kernel needs none:
-
-<!-- benchmark kernel -->
-
-Time per operation (ns; the least in bold):
-
-| | `nook` | native |
-|---|---|---|
-| syscall | **58** | 528 |
-| fork | **7,012** | 69,530 |
-| fault | **1,779** | 2,692 |
-| pipe | **2,360** | 7,354 |
-| futex | **944** | 6,479 |
-
-<!-- /benchmark kernel -->
-
-A live environment's operations (the benchmarks):
-
-<!-- benchmark micro -->
-
-| | `nook` | podman |
-|---|---|---|
-| Start one | **5.5** | 488 |
-| Run a command in one (`true`; `python3 -c 'print(1)'`) | **1.6**; **16.7** | 442; 407 |
-| The same by the client (a request on its socket, not a `nook exec` process) | 0.5; 15.3 | — |
-| Branch one (podman: `commit` and `run`, files only) | **3.1** | 1,069 |
-| Stop one | **20** | 812 |
-| A SWE-bench task's tests (astropy-12907) | 94,600 | **92,200** (gVisor: 116,500) |
-| Memory each holds, idle after a Python step (MB) | 23 | **0.8** |
-
-<!-- /benchmark micro -->
-
-An idle podman container holds its `sleep` alone; an idle `nook`
-environment, its own kernel, the files programs wrote (on its disk, in
-memory), and up to 64 MiB they freed (32 of RAM's, 32 of the disk's), kept so that the next step starts without the
-host faulting pages in.
+The benchmark harness measures `nook` against native Linux, containers (crun,
+docker, podman), and gVisor, each on one core: commands cold (`macro`;
+the commands are in the benchmark harness), kernel operations
+(`kernel`: LMbench, from one image), and a live environment's operations
+(`micro`). The benchmark harness writes what this host measured to
+`data/report.js`; open the report page for its charts and tables.
+How each is measured, and what changed the numbers, is in
+the measurements.
 
 ## Commands
 

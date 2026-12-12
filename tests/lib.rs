@@ -347,7 +347,7 @@ pub const PINNED_CPUID: &str = "\
     0x80000008.0: 3027 0 0 0\n\
     xcr0: 0x7\n";
 
-/// A guest program of tests/guest/src/bin (ops, files, ...): its path.
+/// A guest program of tests/guest/src/bin (files, threads, ...): its path.
 /// build.rs builds them, for the bare-metal target.
 pub fn guest(name: &str) -> PathBuf {
     PathBuf::from(env!("KERNOOK_GUEST")).join(name)
