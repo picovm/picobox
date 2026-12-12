@@ -1199,25 +1199,34 @@ pub fn rename(from: &Walk, to: &Walk, noreplace: bool) -> Result<()> {
 /// The absolute path of an inode, from its parents: a loop up them, not a
 /// call a level (the kernel's one stack has no guard below it).
 pub fn path_of(inode: &InodeRef) -> Vec<u8> {
-    let mut names = Vec::new();
+    // Each named inode from this one up, with room for a library's path at
+    // once: maps prints one for every mapping of a file.
+    let mut named = Vec::with_capacity(8);
     let mut inode = inode.clone();
     loop {
         let parent = parent(&inode);
         if Rc::ptr_eq(&parent, &inode) || Rc::ptr_eq(&inode, &crate::fd::root_dir()) {
             break;
         }
-        names.push(name_in(&parent, &inode));
+        named.push(inode);
         inode = parent;
     }
-    if names.is_empty() {
+    if named.is_empty() {
         return b"/".to_vec();
     }
-    names.iter().rev().flat_map(|name| [&b"/"[..], name]).flatten().copied().collect()
+    // Each name copied once, straight into the path.
+    let mut path = Vec::new();
+    for inode in named.iter().rev() {
+        path.push(b'/');
+        push_name(&mut path, &parent(inode), inode);
+    }
+    path
 }
 
-/// `inode`'s name in `parent`, where it was made or last moved to; its
-/// name there may be gone (removed, though open or still linked elsewhere).
-fn name_in(parent: &InodeRef, inode: &InodeRef) -> Vec<u8> {
+/// Appends `inode`'s name in `parent`, where it was made or last moved to;
+/// its name there may be gone (removed, though open or still linked
+/// elsewhere).
+fn push_name(path: &mut Vec<u8>, parent: &InodeRef, inode: &InodeRef) {
     let (p, n) = (parent.borrow(), inode.borrow());
     let Kind::Dir(d) = &p.kind else { unreachable!() };
     let Place::Named { dentry, .. } = n.place else { unreachable!("named: it has a parent") };
@@ -1225,7 +1234,7 @@ fn name_in(parent: &InodeRef, inode: &InodeRef) -> Vec<u8> {
     let found = meta.children(&p.dinode).get(at).filter(|_| !d.is_gone(at));
     // Named here since, or that name gone: another name here for it.
     let walk = || p.names(None).unwrap().find(|&(_, ino, _)| ino == n.ino).map(|(name, ..)| name);
-    found.map(|e| meta.name(e)).or_else(walk).unwrap_or(b"(deleted)").to_vec()
+    path.extend_from_slice(found.map(|e| meta.name(e)).or_else(walk).unwrap_or(b"(deleted)"));
 }
 
 /// Where exec found a program: its directory and its name there, for
