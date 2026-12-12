@@ -3,7 +3,9 @@
 //! program gets again reads as zero, whatever the host did with it.
 
 use picobox_host::{Exit, Ran, Run, Vm};
-use picobox_tests::{Captured, boot, image, place, record, reference, replay, smaps, test_run, vm};
+use picobox_tests::{
+    Captured, Outcome, boot, image, place, record, reference, replay, smaps, test_run, vm,
+};
 
 /// The kernel heap reuses what it frees: making and removing a thousand
 /// files and directories again and again, after a first round, leaves the
@@ -443,6 +445,48 @@ print(os.pwrite(fd, b'x', 4096))";
 fn more_than_a_gib_is_there() {
     let out = vm(image(&reference("python")), &["python3", "-c", "b'x' * (5 << 28)"]);
     assert_eq!(out.exit, Exit::Code(0), "{}", out.output);
+}
+
+/// A program's page fault that finds RAM all used ends its process, as
+/// SIGKILL would (137), not the run: under a shell in 128 MiB,
+/// a child filling a GiB dies, and the shell prints its next line and
+/// runs a second command.
+#[test]
+fn out_of_memory_kills_the_faulter() {
+    let script = "python3 -c \"b'x' * (1 << 30)\"; echo $?; python3 -c 'print(6 * 7)'";
+    assert_eq!(in_128_mib(script), Outcome { output: "137\n42\n".into(), exit: Exit::Code(0) });
+}
+
+/// The one that dies is the one that faulted, not the largest, as Linux's
+/// OOM killer would pick: a hog fills memory to 4 MiB of free and sleeps,
+/// and a second shell that then grows a string to 8 MiB is killed; the hog
+/// sleeps on and ends as it would have.
+#[test]
+fn out_of_memory_kills_the_faulter_not_the_hog() {
+    let script = "python3 -c \"import os, time
+b = b'x' * (os.sysconf('SC_AVPHYS_PAGES') * 4096 - (4 << 20))
+print('full', flush=True)
+time.sleep(10)\" &
+sleep 1
+sh -c 's=x; for i in $(seq 23); do s=$s$s; done; echo touched'
+echo toucher $?
+wait $!
+echo hog $?";
+    let expected = "full\ntoucher 137\nhog 0\n";
+    assert_eq!(in_128_mib(script), Outcome { output: expected.into(), exit: Exit::Code(0) });
+}
+
+/// `script` run by sh on the python image in 128 MiB, recorded and
+/// replayed: the replay must match, the same process killed.
+fn in_128_mib(script: &str) -> Outcome {
+    let env = [&format!("PATH={}", picobox_host::oci::DEFAULT_PATH)[..]];
+    let run = Run { ram: 128 << 20, ..test_run(&["sh", "-c", script], &env, "/") };
+    let header = picobox_host::journal::Header { image: String::new(), run };
+    let python = image(&reference("python"));
+    let ((first, log), journal) = record(python, &header, Captured::default(), true);
+    println!("{}{log}[{:?}]", first.output, first.exit);
+    assert_eq!(replay(python, &journal, true).0, first, "a run and its replay differ");
+    first
 }
 
 /// A file from the image is never written where the image is (files.md's
