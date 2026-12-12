@@ -17,8 +17,9 @@ if ! command -v rustup >/dev/null; then
 	curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
 	. "$HOME/.cargo/env"
 fi
-# The toolchain pinned in rust-toolchain.toml, with its target.
-rustup toolchain install
+# The toolchain pinned in rust-toolchain.toml, with its target (a rustup
+# before 1.28 wants it named: Ubuntu hosts came with 1.27).
+rustup toolchain install || { rustup self update && rustup toolchain install; }
 
 [ -w /dev/kvm ] || sudo chmod 666 /dev/kvm # until the next reboot
 # perf may count the guest's instructions (the instruction count; until the next

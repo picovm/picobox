@@ -23,7 +23,7 @@ nook run busybox:musl echo hello           # pulls the image, runs it: hello
 
 Images go in `~/.local/share/kernook`, pulled on first use; `data` in
 the checkout links there. the benchmark setup adds what the benchmarks
-compare against: docker (the reference), podman, gVisor,
+compare against: docker (the reference), gVisor,
 and Kata on QEMU, Cloud Hypervisor, and Firecracker (on a containerd of
 its own, as its users run it), and Harbor.
 
@@ -135,8 +135,8 @@ nook stop $id
 
 ## Numbers
 
-The benchmark harness measures `nook` against native Linux, containers (docker,
-podman), gVisor, and Kata (on QEMU and Cloud Hypervisor), each on one
+The benchmark harness measures `nook` against native Linux, docker, gVisor, and
+Kata (on QEMU, Cloud Hypervisor, and Firecracker), each on one
 core, at three levels: the
 kernel's operations (`syscall`: LMbench, from one image), commands
 (`commands`: each cold, in a fresh environment, and warm, in a live one;

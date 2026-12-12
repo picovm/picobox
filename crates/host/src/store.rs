@@ -5,8 +5,7 @@
 //! image's index, which merges its layers.
 //!
 //! ```text
-//! oci/                   an OCI image layout, which other tools read too
-//!                        (`podman pull oci:<dir>:<reference>`):
+//! oci/                   an OCI image layout:
 //!   index.json           each reference in full (docker.io/library/
 //!                        busybox:musl) and its manifest's descriptor
 //!   blobs/sha256/<hex>   manifests, configs, layers, by their digest
@@ -101,7 +100,8 @@ fn edit_index(data: &Path, edit: impl FnOnce(&mut Vec<Value>)) -> Result<(), Box
 }
 
 /// Take in the image another tool wrote as an OCI layout of its own at
-/// `layout` (`podman push <image> oci:<dir>`, whose one manifest it is):
+/// `layout` (`nook load`'s, or the benchmarks' from `docker save`, whose one
+/// manifest it is):
 /// its blobs move into the store's and its manifest is named `reference`,
 /// as a pull names it, under the index's lock (so an eviction at once
 /// can't take a blob moved in before it is named).
@@ -386,7 +386,7 @@ pub(crate) fn sha256_hex(digest: &str) -> Result<&str, Box<dyn Error>> {
     hex.ok_or_else(|| format!("not a sha256 digest: {digest}").into())
 }
 
-/// `reference` in full (`docker.io/library/busybox:musl`), as podman takes it.
+/// `reference` in full (`docker.io/library/busybox:musl`), as the index names it.
 pub fn qualified(reference: &str) -> Result<String, Box<dyn Error>> {
     Ok(Reference::parse(reference)?.qualified())
 }

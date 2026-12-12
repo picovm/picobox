@@ -15,7 +15,7 @@ page cache, whatever image they run.
 directory `nook` runs in), and converts its layers to our format there.
 The registry's files (manifests, configs, and layers, as served and named
 by their digest) are the source of truth, kept as an OCI image layout
-(`oci/`) so other tools read them too (`podman pull oci:<dir>:<reference>`); our layers are a
+(`oci/`); our layers are a
 cache, one per layer blob, and an index per image (per manifest), versioned by `LAYER` in their file names. The layout is in
 `store.rs`'s module comment; live environments' sockets and logs go in
 `run/` beside it (`running.md`).
@@ -36,10 +36,7 @@ renamed into place, so pulls at once (every `nook` shares the store) see
 whole files; the layout's index.json, which every pull (and `remove`) changes, is changed
 under a lock held for that alone, and for `remove` (readers need none). Docker, the
 tests' and the benchmarks' reference, reads no layout: it pulls each image from
-its registry by digest (`runtimes::pull`). The benchmarks'
-podman runs take their images from the layout (the same `pull`), so they download nothing `nook` has, but
-for images whose manifest is Docker's: podman reads those only from a registry, and
-converting one would change its digest. An image built locally goes
+its registry by digest (`runtimes::pull`). An image built locally goes
 into the store with no import of ours: `docker save --platform
 linux/amd64 <image>` writes it as a layout of its own (a tar, its one
 manifest the image's, its layers gzip), which `store::adopt` takes in, its
