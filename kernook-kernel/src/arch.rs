@@ -487,16 +487,17 @@ pub fn arch_prctl(arch: &mut Context, code: u64, addr: u64) -> crate::Result<u64
         crate::user::write_struct(addr, &arch.gs_base)?;
         return Ok(0);
     }
+    let base = match code as u32 {
+        ARCH_SET_FS => &mut arch.fs_base,
+        ARCH_SET_GS => &mut arch.gs_base,
+        _ => return Err(crate::unsupported!(linux_raw_sys::errno::EINVAL, "arch_prctl {code:#x}")),
+    };
     // Past the program's half, as Linux refuses it: a non-canonical base
     // would fault our wrmsr.
     if addr >= TASK_SIZE_MAX {
         return Err(linux_raw_sys::errno::EPERM);
     }
-    match code as u32 {
-        ARCH_SET_FS => arch.fs_base = addr,
-        ARCH_SET_GS => arch.gs_base = addr,
-        _ => return Err(crate::unsupported!(linux_raw_sys::errno::EINVAL, "arch_prctl {code:#x}")),
-    }
+    *base = addr;
     arch.write_bases();
     Ok(0)
 }

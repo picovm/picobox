@@ -172,6 +172,7 @@ fn enosys() {
         "missing a datagram socket's bind (datagrams to it are lost)",
         "missing fallocate",
         "missing arch_prctl 0x9999",
+        "missing arch_prctl 0x9998",
         "missing futex op 99",
         "missing a futex bitset 0x1 (taken as any)",
         "missing lseek's whence 99",
@@ -181,6 +182,7 @@ fn enosys() {
         "missing prctl 47",
         "missing prctl 2", // PR_GET_PDEATHSIG
         "missing renameat2's flags 0x2",
+        "missing faccessat2's flags 0x100", // AT_SYMLINK_NOFOLLOW
         "missing mknod of a device or a socket",
         "missing syscall 197", // removexattr
         "missing syscall 284", // eventfd
@@ -197,6 +199,7 @@ fn enosys() {
     ] {
         assert!(log.lines().any(|l| l == line), "{line}: {log}");
     }
+    assert!(!log.contains("faccessat2's flags 0x200"), "AT_EACCESS: {log}");
 }
 
 /// elfbounds.rs's executables that Linux won't map (a segment in the

@@ -46,6 +46,11 @@ fn main() -> u64 {
     // On no fd, so the host allocates nothing.
     let _ = guest::syscall6(__NR_fallocate, u64::MAX, 0, 0, 4096, 0, 0);
     let _ = guest::syscall3(__NR_arch_prctl, 0x9999, 0, 0);
+    // The same with an address past the program's half: EINVAL still, as
+    // Linux checks the address only for a code that sets a base.
+    if -guest::syscall3(__NR_arch_prctl, 0x9998, u64::MAX, 0) != EINVAL as i64 {
+        return 7;
+    }
     let _ = guest::syscall6(__NR_futex, 0, 99, 0, 0, 0, 0);
     // A wake of bit 1 alone, taken as of any (none waits: 0 either way).
     let word = 0u32;
@@ -72,6 +77,12 @@ fn main() -> u64 {
         exchange,
         0,
     );
+    // faccessat2's flags: AT_SYMLINK_NOFOLLOW is ignored, AT_EACCESS changes
+    // nothing (no ids are checked), so only the first is logged.
+    let root = c"/".as_ptr() as u64;
+    for flag in [AT_SYMLINK_NOFOLLOW, AT_EACCESS] {
+        let _ = guest::syscall4(__NR_faccessat2, at, root, F_OK as u64, flag as u64);
+    }
     // A device, which mknod doesn't make (a FIFO and a regular file it
     // does). Its directory isn't there, so the host makes no file either.
     let _ = guest::syscall6(

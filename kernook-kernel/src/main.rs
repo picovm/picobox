@@ -367,6 +367,12 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         // The one answer, of a path or an fd that is there.
         __NR_statfs => fs::found_at(CWD, user::path(a0)?, true).and_then(|_| file::statfs(a1)),
         __NR_fstatfs => fd::get(a0).and_then(|_| file::statfs(a1)),
+        // Its flags are ignored: AT_EACCESS changes nothing (no ids are
+        // checked; glibc's eaccess asks for it), the others are logged.
+        __NR_faccessat2 if a3 & !(AT_EACCESS as u64) != 0 => {
+            missing!("faccessat2's flags {a3:#x}");
+            file::faccessat(a0, a1, a2)
+        }
         __NR_faccessat | __NR_faccessat2 => file::faccessat(a0, a1, a2),
         __NR_access => file::faccessat(CWD, a0, a1),
         __NR_readlinkat => file::readlinkat(a0, a1, a2, a3),
