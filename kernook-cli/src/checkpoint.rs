@@ -73,7 +73,7 @@ pub fn read(input: &mut dyn Read, header: &Header, image: &[crate::Layer]) -> io
     let mut cpu = [0; size_of::<Cpu>()];
     input.read_exact(&mut cpu)?;
     let cpu = from_bytes(&cpu);
-    let mut memory = Mmap::memory(ram as usize, &crate::image(image)?)?;
+    let mut memory = Mmap::memory(ram as usize, &crate::image(image, ram)?)?;
     loop {
         let at = u64_of(input)? as usize;
         let pages = u64_of(input)? as usize;

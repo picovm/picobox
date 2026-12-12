@@ -91,12 +91,8 @@ impl Run {
 /// (its layers, oldest first, then its metadata); the kernel sends its log as
 /// `log` says. Its RAM and command must fit in guest memory.
 pub fn boot(layers: &[Layer], run: &Run, log: bool) -> Result<Vm, Box<dyn Error>> {
-    // Each file starts on a 2 MiB boundary (the VMM's `Mmap::memory`).
-    let end = |files: &[Layer]| {
-        files.iter().fold(0u64, |end, f| end.next_multiple_of(HUGE_PAGE_SIZE) + f.len() as u64)
-    };
-    let meta = end(&layers[..layers.len() - 1]).next_multiple_of(HUGE_PAGE_SIZE);
-    let image_len = end(layers);
+    let meta = files_end(&layers[..layers.len() - 1]).next_multiple_of(HUGE_PAGE_SIZE);
+    let image_len = files_end(layers);
     if run.ram < 64 << 20 || run.ram + image_len > MEMORY_MAX {
         return Err("a VM's RAM is 64 MiB or more, and 512 GiB at most with the image".into());
     }
@@ -105,7 +101,13 @@ pub fn boot(layers: &[Layer], run: &Run, log: bool) -> Result<Vm, Box<dyn Error>
     if boot.len() > (HYPERCALL_AREA.1 - HYPERCALL_AREA.0) as usize {
         return Err("the command and its environment are too long".into());
     }
-    Vm::new(&image(layers)?, &boot)
+    Vm::new(&image(layers, run.ram)?, &boot)
+}
+
+/// Where an image's `files` end in its disk, each from a 2 MiB boundary (the
+/// VMM's `Mmap::memory`).
+fn files_end(files: &[Layer]) -> u64 {
+    files.iter().fold(0u64, |end, f| end.next_multiple_of(HUGE_PAGE_SIZE) + f.len() as u64)
 }
 
 /// KERNEL's length in its file, page-padded.
@@ -195,15 +197,18 @@ impl std::ops::Deref for Layer {
     }
 }
 
-/// An image's files `layers` (its layers, then its metadata) as a VM maps
-/// them: each one's fd and length, the metadata's inode count, and the
-/// kernel's file (`kernel`).
-pub fn image(layers: &[Layer]) -> io::Result<Image> {
+/// An image's files `layers` (its layers, then its metadata) as a VM of
+/// `ram` bytes of RAM maps them: each one's fd and length, where guest
+/// memory's 4 KiB pages end (`small_pages_end`, past the kernel's table
+/// of the metadata's inodes), and the kernel's file (`kernel`).
+pub fn image(layers: &[Layer], ram: u64) -> io::Result<Image> {
     // SAFETY: the last layer is the metadata, mapped from its start (a page
     // boundary), and `layers` holds it while `meta` is read.
     let meta = unsafe { kernook_image::tree::Tree::at(layers.last().unwrap().as_ptr()) };
     let files = layers.iter().map(|layer| (layer.file.as_raw_fd(), layer.len())).collect();
-    Ok(Image { files, dinodes: meta.dinodes.len() as u64, kernel: kernel()? })
+    let inodes = meta.dinodes.len() as u64;
+    let small_pages_end = kernook_abi::small_pages_end(ram + files_end(layers), inodes);
+    Ok(Image { files, small_pages_end, kernel: kernel()? })
 }
 
 /// `vm.run` until it ends or `host` stops it: a signal that interrupted

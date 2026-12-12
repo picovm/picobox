@@ -540,7 +540,7 @@ fn refused(code: &[u8]) -> String {
     std::fs::remove_file(&path).unwrap();
     let len = code.len().next_multiple_of(4096);
     std::io::Write::write_all(&mut file, &[code, &vec![0; len - code.len()]].concat()).unwrap();
-    let mut image = cli::image(image(&reference("busybox"))).unwrap();
+    let mut image = cli::image(image(&reference("busybox")), memory).unwrap();
     image.kernel = (std::os::fd::AsRawFd::as_raw_fd(&file), len);
     let mut vm = Vm::new(&image, &boot).unwrap();
     match cli::run(&mut vm, &mut cli::Live::new(Captured::default())).unwrap() {

@@ -125,7 +125,7 @@ pub fn init(ram: u64, image_len: u64, inodes: usize) -> &'static mut [crate::fs:
     // (a `Slot` is a word, aligned as one: fs.rs asserts it; zero, `None`).
     let extra_refs = unsafe { slice::from_raw_parts_mut(phys(FRAME_LISTS).cast(), frames) };
     // The free lists after the counts (FRAME_LIST_BYTES a frame in all,
-    // which the VMM's small_pages_end counts on), off the heap too: it takes
+    // which abi's small_pages_end counts on), off the heap too: it takes
     // freed frames. A slot for every frame, in memory the allocator never
     // gave. The host backs only the pages that fill.
     let list = FRAME_LISTS + (frames * size_of::<u32>()).next_multiple_of(size_of::<u64>()) as u64;

@@ -47,8 +47,9 @@ else the first entry's `<entry>/<argv[0]>` that is a regular file with an
 exec bit, symlinks followed, an empty entry meaning `/`; empty if none,
 which the kernel fails to exec, exit 127); the kernel reads it back with abi's `read_boot` before its first call, which writes over it), and the image's files: its
 layers, then its metadata, as `Image` (each file's fd and length, and
-the metadata's inode count, which the host reads: the host's `Layer`
-holds each open and mapped), which the VMM maps without reading. The
+where guest memory's 4 KiB pages end, which the host works out from
+RAM's size and the metadata's inode count, abi's `small_pages_end`: the
+host's `Layer` holds each open and mapped), which the VMM maps without reading. The
 host checks RAM's size (64 MiB at least, `MEMORY_MAX` with the image)
 and the boot block's length (`cli::boot`: the whole call area, 512 KiB, at most); the VMM takes them as given. The
 image is the only host data the guest reads, by design: no host mounts or

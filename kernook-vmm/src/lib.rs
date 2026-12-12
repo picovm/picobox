@@ -385,11 +385,12 @@ pub struct Mmap {
 }
 
 /// An image as a VM maps it into its disk: each of its files (its layers,
-/// oldest first, then its metadata) by fd and length, and the metadata's
-/// inode count, which sizes the kernel's inode table (`small_pages_end`).
+/// oldest first, then its metadata) by fd and length, and where guest
+/// memory's 4 KiB pages end (abi's `small_pages_end`, which the host
+/// works out).
 pub struct Image {
     pub files: Vec<(RawFd, usize)>,
-    pub dinodes: u64,
+    pub small_pages_end: u64,
     /// The kernel, a flat binary in a file, by fd and page-padded length.
     pub kernel: (RawFd, usize),
 }
@@ -434,7 +435,7 @@ impl Mmap {
         // SAFETY: the tail past `len` is the mapping's own, and no one's.
         unsafe { libc::munmap(m.ptr.wrapping_add(len).cast(), m.len - len) };
         m.len = len;
-        let low = kernook_abi::small_pages_end(len as u64, image.dinodes) as usize;
+        let low = image.small_pages_end as usize;
         let high = ram - SMALL_TOP;
         // SAFETY: a hint on the mapping's own range; nothing in it changes.
         unsafe { libc::madvise(m.ptr.wrapping_add(low).cast(), high - low, libc::MADV_HUGEPAGE) };
