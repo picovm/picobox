@@ -1,8 +1,7 @@
-//! Minimal KVM VMM (x86-64). Maps a file system
-//! image read-only into the guest, copies our guest kernel and the command
-//! into guest RAM, and starts the kernel, which does everything else. The
-//! memory map and devices are defined in `worldline-abi`; arch/ sets up the
-//! vCPU.
+//! Minimal KVM VMM (x86-64). Maps a file system image read-only into the
+//! guest, copies our guest kernel and the command into guest RAM, and
+//! starts the kernel, which does everything else. The memory map and
+//! devices are defined in `worldline-abi`; arch.rs sets up the vCPU.
 
 use kvm_bindings::*;
 use kvm_ioctls::{Kvm, VcpuExit, VcpuFd, VmFd};
@@ -39,8 +38,8 @@ pub trait Host {
     /// Read stdin (asked only if the VM has it): 0 at its end. An
     /// `Interrupted` error pauses the VM there (`Exit::Paused`).
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize>;
-    /// A network request (asked only if the VM has the network; `Net`
-    /// serves them): the answer goes in `answer`; returns its length.
+    /// A network request (`Net` serves them, or refuses: no network): the
+    /// answer goes in `answer`; returns its length.
     fn net(&mut self, request: &[u8], answer: &mut [u8]) -> io::Result<usize>;
 }
 
@@ -123,7 +122,8 @@ impl Drop for Mmap {
 pub struct Vm<'a> {
     // Dropped in this order: the vCPU and the VM before the memory they map.
     vcpu: VcpuFd,
-    kvm: (Kvm, VmFd),
+    /// Kept open: the vCPU belongs to it.
+    _vm: VmFd,
     ram: Mmap,
     /// The VM must not outlive the image it maps.
     image: &'a Mmap,
@@ -135,8 +135,7 @@ impl<'a> Vm<'a> {
     /// A fresh VM about to start the kernel, which will run `cmd` (argv)
     /// with environment `env` in directory `cwd` (created if missing), on
     /// the file system `image` (worldline-image format). `flags` are
-    /// `BOOT_*`: whether the
-    /// program has stdin and the network.
+    /// `BOOT_*`: whether the program has stdin.
     pub fn new(
         image: &'a Mmap,
         cmd: &[&str],
@@ -164,7 +163,7 @@ impl<'a> Vm<'a> {
         let vcpu = arch::create_vcpu(&kvm, &vm, ram.as_mut_slice(), KERNEL_ADDR)?;
         Ok(Vm {
             vcpu,
-            kvm: (kvm, vm),
+            _vm: vm,
             ram,
             image,
             paused: None,
@@ -186,7 +185,7 @@ impl<'a> Vm<'a> {
             0 => {
                 let (kvm, vm) = kvm_vm(&self.ram, self.image)?;
                 self.vcpu = arch::restore(&kvm, &vm, &state)?;
-                self.kvm = (kvm, vm);
+                self._vm = vm;
                 Ok(true)
             }
             _ => Ok(false),

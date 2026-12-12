@@ -64,7 +64,7 @@ pub const KERNEL_ADDR: u64 = 0x10_0000;
 /// 2 MiB pages, each of which the host zeroes on first touch.
 pub const BOOT: u64 = 0x18_0000;
 /// Boot flag: fd 0 reads from READ; otherwise it is /dev/null.
-pub const BOOT_STDIN: u32 = 2;
+pub const BOOT_STDIN: u32 = 1;
 /// Data goes through memory: a VM exit per write or read, not per 8 bytes.
 pub const IO_BUF: u64 = 0x1c_0000;
 pub const IO_BUF_SIZE: usize = 64 << 10;
