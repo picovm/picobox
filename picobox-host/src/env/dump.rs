@@ -42,7 +42,7 @@ impl Env {
         let data = self.data();
         let record = listed(&self.socket.with_extension("json"));
         let image = record.ok_or_else(|| format!("{}: no record", self.name()))?.image;
-        // A replay's or a restore's is its digest (`Status::image`).
+        // A replay's or a restore's is its digest (`Listing::image`).
         let base = match image.strip_prefix("sha256:") {
             Some(hex) => hex.to_owned(),
             None => oci::resolve(data, &image)?.ok_or_else(|| format!("{image}: not pulled"))?,

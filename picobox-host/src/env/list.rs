@@ -29,7 +29,7 @@ fn listen(path: &Path) -> io::Result<UnixListener> {
 
 /// An environment's or a snapshot's record, `<name>.json` beside its API
 /// socket (`write_record`), with its server's memory as it is listed (`list`).
-pub struct Status {
+pub struct Listing {
     pub name: String,
     /// Its image's reference (`pbox run`'s), or `sha256:<digest>` for a
     /// replay or a restore (all a journal or checkpoint names); a copy's
@@ -59,7 +59,7 @@ pub struct Status {
     pub doing: Value,
 }
 
-impl Status {
+impl Listing {
     /// Its record, as its file holds it (`write_record`, its `memory` 0 there:
     /// `listed` reads it from /proc) and `pbox ps --json` gives it.
     pub fn json(&self) -> Value {
@@ -86,7 +86,7 @@ fn write_record(
     unreachable: &[String],
 ) -> io::Result<()> {
     let pid = process::id();
-    let status = Status {
+    let status = Listing {
         name: name_of(socket).to_owned(),
         image: image.to_owned(),
         pid,
@@ -135,7 +135,7 @@ pub(super) fn remove_with_record(socket: &Path) -> io::Result<()> {
 /// records (`run/<name>.json`), those whose servers are there (`listed`): a
 /// record whose server has gone is removed with its socket, as `ask`
 /// removes a refused socket.
-pub fn list(data: &Path) -> io::Result<Vec<Status>> {
+pub fn list(data: &Path) -> io::Result<Vec<Listing>> {
     let run = data.join("run");
     let mut all = Vec::new();
     if !run.exists() {
@@ -183,7 +183,7 @@ pub(crate) fn gone(data: &Path) -> io::Result<Vec<PathBuf>> {
 /// the socket would wake the guest, a few responses in its journal. One
 /// whose socket isn't bound yet, its server starting, is there. None for
 /// one removed since too.
-pub(crate) fn listed(path: &Path) -> Option<Status> {
+pub(crate) fn listed(path: &Path) -> Option<Listing> {
     let json: Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
     let pid = u32::try_from(json["pid"].as_u64()?).ok()?;
     let started_at = json["pid_start"].as_u64()?;
@@ -196,7 +196,7 @@ pub(crate) fn listed(path: &Path) -> Option<Status> {
         parent => Some((parent["name"].as_str()?.to_owned(), parent["index"].as_u64()?)),
     };
     let text = |key: &str| Some(json[key].as_str()?.to_owned());
-    Some(Status {
+    Some(Listing {
         name: text("name")?,
         image: text("image")?,
         pid,

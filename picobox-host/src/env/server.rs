@@ -603,7 +603,7 @@ fn copy(
 /// port, so the guest sees no change. One the host can't take there (or
 /// each, with no address free) is the guest's alone, as a lost listener
 /// is (`network.md`), so a branch never fails for a port: returned, why
-/// each is (`Status::unreachable`).
+/// each is (`Listing::unreachable`).
 fn listen_again(net: &mut Net, held: &mut Held) -> Vec<String> {
     let Held::Pending(listeners) = mem::take(held) else { return Vec::new() };
     let unreachable =

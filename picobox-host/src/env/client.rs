@@ -1,7 +1,7 @@
 //! The client: requests on an environment's or a snapshot's API
 //! socket.
 
-use super::list::{Status, listed, remove_with_record};
+use super::list::{Listing, listed, remove_with_record};
 use super::protocol::{self, Ask, Exited, MOST_STDIN, Reply, message, read_message};
 use super::{name_of, readable};
 use picobox_init::{HEAD, STDIN, head};
@@ -43,7 +43,7 @@ impl Env {
     }
 
     /// Its record (`pbox ps`'s), if its server is there.
-    pub fn status(&self) -> Option<Status> {
+    pub fn status(&self) -> Option<Listing> {
         listed(&self.socket.with_extension("json"))
     }
 

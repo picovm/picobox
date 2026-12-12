@@ -36,7 +36,7 @@ mod start;
 pub use client::{Env, Snapshot, api_socket, branches, stop};
 pub use dump::{Entry, bytes, read_entry};
 pub(crate) use list::gone;
-pub use list::{Status, list, read_doing};
+pub use list::{Listing, list, read_doing};
 pub use picobox_init::{DIR, END, ENTRY, FILE, Head, TERMINAL};
 pub use protocol::{COUNTED, Exited};
 pub use server::{Server, serve};
