@@ -64,8 +64,14 @@ the way (40 in all, as Linux; the only place one is followed), and one
 at its end if the call follows it (a lookup's trailing slash does, and
 wants a directory), and hands where it ended to the call: the directory,
 the last name, that name's place there (the metadata's child it is, there
-or removed, or the added names, where a new one goes), and the inode, if
-any. A lookup takes the inode (`fs::path_at`); a call that makes or
+or removed, or the added names, where a new one goes), and what it names,
+if anything (`fs::Found`): an inode, or an image file none holds, by its
+dinode, its inode made only for a call that wants one. A lookup takes the
+inode (`fs::path_at`); stat, statx, access, and readlink of a path take
+what it names (`fs::found_at`) and read an unheld image file's record in
+place (`fs::record`), making no inode for it (`find / -xdev -ls` in ubuntu: 8,759
+kernel allocations to 2,548), and the removal of such a file's last
+name only unnames it (`fs::remove`: none of it but the name changes); a call that makes or
 changes a name takes the place too (`fs::create`, `link`, `remove`,
 `rename`), so the metadata is searched once a name. The metadata never changes, so a place stays good
 while other names come and go (rename's two, across its removal of what
@@ -104,7 +110,7 @@ file is created, cleared by its `Drop`; 8 bytes a number up to the last
 file made, a pipe's, a socket's, or another object's never set, so that
 startup, which makes three channels and no file, writes none), so every
 live file of the tree is found from its number (nothing asks yet). A slot holds no count of its own: a file merely looked up
-(a stat, a lookup on the way) is freed when its last holder (an open
+(a call that took its inode and let go: `path_at`) is freed when its last holder (an open
 file, a mapping, a cwd, a directory's added names) lets go, its `Drop`
 clearing the slot, and the next lookup makes it again from its dinode.
 A directory, and a file at its first change from the image, is held by
@@ -116,8 +122,10 @@ and in a debug build an inode freed unkept that differs from the image's
 binary-searches the metadata's children (the last position found first,
 `hint`), comparing each dentry's first eight name bytes (`meta::key`,
 kept in the dentry, bbtree's inline keys) before the name, and goes from
-the dentry's dinode to its inode in the table, made there if it isn't (an
-image symlink's target borrowed from the metadata, not copied). A directory
+the dentry's dinode to its inode in the table, if one lives (made there
+by the call that wants it, if not: a name on the way is made at once; an
+image symlink's target borrowed from the metadata, not copied, and one
+on the way read from its record, its inode not made). A directory
 lists in order of name, the same everywhere: `getdents64` merges the
 metadata's children with the map, giving inode and type from the metadata's
 dentry for an image name (reading no dinode, making no inode), and goes on

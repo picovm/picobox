@@ -10,7 +10,7 @@ micro-VM with our own small kernel instead of Linux. Unlike a container:
   run: time, randomness, and scheduling are the kernel's.
 - **Recordable.** A run's inputs go in a journal that replays offline.
 - **Branchable.** A live environment copies itself in milliseconds.
-- **Fast and small.** Starts in milliseconds. The kernel is ~6,100 lines, the VMM
+- **Fast and small.** Starts in milliseconds. The kernel is ~6,400 lines, the VMM
   ~600, and their whole interface is one hypercall.
 
 ## Quick start

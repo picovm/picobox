@@ -1,8 +1,9 @@
 //! The file system: one in-memory tree that starts as the image (the
 //! image's metadata, which merges its layers, after them past RAM's end)
 //! and is filled in lazily. A directory is its names in the metadata, read
-//! in place, under the program's changes to them (`Dir`); a lookup makes
-//! only the inode it finds (`lookup_one`); a file's data is its pages, a
+//! in place, under the program's changes to them (`Dir`); a lookup finds
+//! one name (`lookup_one`), and a call makes the inode only if it wants it
+//! (`Found`); a file's data is its pages, a
 //! layer's until its first change copies it into RAM's frames (`Pages`). Deleting just removes the name, so
 //! the guest writes no whiteouts, and since the tree lives in guest
 //! memory, a fork of the VM copies it too.
@@ -590,14 +591,18 @@ enum Place {
 }
 
 /// `dir`'s entry `name` and its place: the program's, else the metadata's,
-/// by binary search there, its inode made now and kept (none for the
-/// names beside it); none if `dir` is no `Kind::Dir`. One borrow of `dir`.
-fn lookup_one(dir: &InodeRef, name: &[u8]) -> Option<(Place, Option<InodeRef>)> {
+/// by binary search there (its inode made only when a call needs one:
+/// `Found`); none if `dir` is no `Kind::Dir`. One borrow of `dir`.
+/// Inlined into the walk: its answer returned through memory cost a walk
+/// about 40 instructions (rm conda +1.3%). Not in a debug build, whose
+/// kernel has little room (inlined, it took 10 KB more of it).
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn lookup_one(dir: &InodeRef, name: &[u8]) -> Option<(Place, Option<Found>)> {
     let mut n = dir.borrow_mut();
     let Inode { dinode, kind: Kind::Dir(d), .. } = &mut *n else { return None };
     let key = key(name);
     if let Some(inode) = d.changes.as_ref().and_then(|c| c.added.get(&(key, name) as &dyn Named)) {
-        return Some((Place::Added, Some(inode.clone())));
+        return Some((Place::Added, Some(Found::Inode(inode.clone()))));
     }
     let meta: &'static Meta = META.get();
     let children = meta.children(dinode);
@@ -611,13 +616,73 @@ fn lookup_one(dir: &InodeRef, name: &[u8]) -> Option<(Place, Option<InodeRef>)> 
         return Some((place, None));
     }
     d.hint = at as u32;
-    let ino = children[at].ino;
-    let inode = match INODES.get()[ino as usize] {
-        // Alive (its `Drop` clears the slot): one holder more.
-        Some(p) => Rc::clone(&ManuallyDrop::new(unsafe { Rc::from_raw(p.as_ptr()) })),
-        None => from_image(ino, dinode.off + at as u32, Rc::downgrade(dir)),
+    let (ino, dentry) = (children[at].ino, dinode.off + at as u32);
+    let found = match INODES.get()[ino as usize] {
+        Some(p) => Found::Inode(alive(p)),
+        None => Found::Image { dinode: ino, dentry },
     };
-    Some((place, Some(inode)))
+    Some((place, Some(found)))
+}
+
+/// The inode a slot holds (its `Drop` clears the slot): one holder more.
+fn alive(p: core::ptr::NonNull<RefCell<Inode>>) -> InodeRef {
+    Rc::clone(&ManuallyDrop::new(unsafe { Rc::from_raw(p.as_ptr()) }))
+}
+
+/// What a name names: an inode, or an image file none holds, by its dinode
+/// and the dentry it was found by, made into an inode only for a call that
+/// needs one; stat, statx, access, and readlink read its record (`record`).
+#[derive(Clone)]
+pub enum Found {
+    Inode(InodeRef),
+    Image { dinode: u32, dentry: u32 },
+}
+
+impl Found {
+    /// Its inode, an image file's made now, `dir` its parent, unless one
+    /// lives since the walk (a call's first walk made it: rename's two).
+    fn into_inode(self, dir: &InodeRef) -> InodeRef {
+        match self {
+            Found::Inode(inode) => inode,
+            Found::Image { dinode, dentry } => match INODES.get()[dinode as usize] {
+                Some(p) => alive(p),
+                None => from_image(dinode, dentry, Rc::downgrade(dir)),
+            },
+        }
+    }
+
+    pub fn ino(&self) -> u64 {
+        match *self {
+            Found::Inode(ref inode) => inode.borrow().ino,
+            Found::Image { dinode, .. } => ino_of(dinode),
+        }
+    }
+
+    pub fn mode(&self) -> u32 {
+        match *self {
+            Found::Inode(ref inode) => inode.borrow().dinode.mode,
+            Found::Image { dinode, .. } => record(dinode).mode,
+        }
+    }
+
+    /// Where it points, if it is a symlink (`link_target`): inlined into
+    /// the walk as `lookup_one` is, for each name on the way.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub fn target(&self) -> Option<Cow<'static, [u8]>> {
+        match *self {
+            Found::Inode(ref inode) => link_target(inode),
+            Found::Image { dinode, .. } => {
+                let dinode = record(dinode);
+                (dinode.mode & S_IFMT == S_IFLNK).then(|| META.get().target(dinode).into())
+            }
+        }
+    }
+}
+
+/// The metadata's dinode `dinode`, read in place: a `Found::Image`'s
+/// record, as no inode of it lives.
+pub fn record(dinode: u32) -> &'static Dinode {
+    &META.get().inodes[dinode as usize]
 }
 
 /// Give `inode` the name `name` in `dir`, free at `place`: `dir` its
@@ -642,9 +707,9 @@ fn name_it(dir: &InodeRef, name: &[u8], place: Place, inode: InodeRef) {
     }
 }
 
-/// Take away `dir`'s name `name`, at `place`, which names `inode`: its
-/// time now.
-fn unname(dir: &InodeRef, name: &[u8], place: Place, inode: &InodeRef) {
+/// Take away `dir`'s name `name`, at `place`, which names a directory if
+/// `is_dir`: its time now.
+fn unname(dir: &InodeRef, name: &[u8], place: Place, is_dir: bool) {
     touch(dir);
     let mut n = dir.borrow_mut();
     let (dinode, d) = n.dir().unwrap();
@@ -653,7 +718,7 @@ fn unname(dir: &InodeRef, name: &[u8], place: Place, inode: &InodeRef) {
         _ => drop(d.changes.as_mut().unwrap().added.remove(&(key(name), name) as &dyn Named)),
     }
     drop(n);
-    if is_dir(inode) {
+    if is_dir {
         dir.borrow_mut().dinode.nlink -= 1;
     }
 }
@@ -679,7 +744,14 @@ pub struct Walk<'a> {
     /// /proc (EPERM, Linux's unlink there).
     place: Result<Place>,
     /// What it names, if anything.
-    pub inode: Option<InodeRef>,
+    pub found: Option<Found>,
+}
+
+impl Walk<'_> {
+    /// The inode of what it names, if anything, made if none lives.
+    pub fn inode(&self) -> Option<InodeRef> {
+        Some(self.found.clone()?.into_inode(&self.dir))
+    }
 }
 
 /// Walk `path` from `start` (the root, for an absolute path), following
@@ -707,7 +779,7 @@ pub fn walk<T>(
             rest.split_at(rest.iter().position(|&b| b == b'/').unwrap_or(rest.len()));
         rest = skip_slashes(after);
         let end = rest.is_empty();
-        let (place, inode) = match name {
+        let (place, found) = match name {
             // "/" alone ("") is the root, as "." is the directory; the
             // root's ".." is the root.
             b"." | b"" | b".." => {
@@ -715,30 +787,31 @@ pub fn walk<T>(
                     return Err(ENOTDIR);
                 }
                 let up = name == b".." && !Rc::ptr_eq(&dir, &fd::root_dir());
-                (Err(EINVAL), Some(if up { parent(&dir) } else { dir.clone() }))
+                (Err(EINVAL), Some(Found::Inode(if up { parent(&dir) } else { dir.clone() })))
             }
             // A process's names in /proc: none to make (ENOENT) or remove
             // (EPERM), as Linux.
             _ => match lookup_one(&dir, name) {
-                Some((place, Some(inode))) => (Ok(place), Some(inode)),
+                Some((place, Some(found))) => (Ok(place), Some(found)),
                 // Not there: in /proc, a process's directory; in
                 // /proc/self, the running process's file (`lookup_proc`).
                 Some((place, None)) => match pseudo::proc_which(dir.borrow().ino) {
-                    Some(at) => (Err(EPERM), Some(pseudo::lookup_proc(at, name)?)),
+                    Some(at) => (Err(EPERM), Some(Found::Inode(pseudo::lookup_proc(at, name)?))),
                     None => (Ok(place), None),
                 },
                 // None: `dir` is no `Kind::Dir`: a process's directory,
                 // /proc/self/fd or /proc/self/task, whose names `proc_child`
                 // makes; or no directory at all.
-                None if is_dir(&dir) => {
-                    (Err(EPERM), Some(pseudo::proc_child(&dir, name, !follow && end)?))
-                }
+                None if is_dir(&dir) => (
+                    Err(EPERM),
+                    Some(Found::Inode(pseudo::proc_child(&dir, name, !follow && end)?)),
+                ),
                 None => return Err(ENOTDIR),
             },
         };
         // A symlink is followed on the way, and at the end if asked.
         let follows_link = !end || follow;
-        let target = if follows_link { inode.as_ref().and_then(link_target) } else { None };
+        let target = if follows_link { found.as_ref().and_then(Found::target) } else { None };
         if let Some(target) = target {
             if *links == MAX_SYMLINKS {
                 return Err(ELOOP);
@@ -755,12 +828,15 @@ pub fn walk<T>(
         } else if end {
             // A lookup's trailing slash wants a directory (`path_at` follows
             // then); a name to change ignores it (a known gap).
-            if follow && path.ends_with(b"/") && inode.as_ref().is_some_and(|i| !is_dir(i)) {
+            if follow
+                && path.ends_with(b"/")
+                && found.as_ref().is_some_and(|f| f.mode() & S_IFMT != S_IFDIR)
+            {
                 return Err(ENOTDIR);
             }
-            return last(Walk { dir, name, place, inode });
+            return last(Walk { dir, name, place, found });
         } else {
-            dir = inode.ok_or(ENOENT)?;
+            dir = found.ok_or(ENOENT)?.into_inode(&dir);
         }
     }
 }
@@ -773,7 +849,7 @@ fn skip_slashes(path: &[u8]) -> &[u8] {
 /// closure's type would carry `walk`'s parameters, so `walk` calling
 /// itself through a symlink would instantiate without end.
 fn inode_of(w: Walk) -> Result<InodeRef> {
-    w.inode.ok_or(ENOENT)
+    w.inode().ok_or(ENOENT)
 }
 
 /// Walk a path argument relative to `dirfd` (`walk`). A path in /proc,
@@ -804,6 +880,12 @@ pub fn walk_at<T>(
 /// followed if `follow` or a trailing slash wants a directory.
 pub fn path_at(dirfd: u64, path: &[u8], follow: bool) -> Result<InodeRef> {
     walk_at(dirfd, path, follow || path.ends_with(b"/"), inode_of)
+}
+
+/// What a path argument names, as `path_at` finds it, its inode not made:
+/// for a call that reads its record.
+pub fn found_at(dirfd: u64, path: &[u8], follow: bool) -> Result<Found> {
+    walk_at(dirfd, path, follow || path.ends_with(b"/"), |w| w.found.ok_or(ENOENT))
 }
 
 /// The directory at `path`, made with `mode` where missing, as `mkdir -p`.
@@ -846,7 +928,7 @@ pub fn create(w: &Walk, mode: u32, kind: Kind) -> Result<InodeRef> {
 
 /// The place of the walk's last name, if it names nothing.
 fn free(w: &Walk) -> Result<Place> {
-    if w.inode.is_some() { Err(EEXIST) } else { w.place }
+    if w.found.is_some() { Err(EEXIST) } else { w.place }
 }
 
 pub fn touch(inode: &InodeRef) {
@@ -856,7 +938,17 @@ pub fn touch(inode: &InodeRef) {
 /// Remove the walk's last name: a directory (which must be empty) if
 /// `want_dir`, anything else otherwise.
 pub fn remove(w: &Walk, want_dir: bool) -> Result<()> {
-    let inode = w.inode.as_ref().ok_or(ENOENT)?;
+    // An image file none holds, its last name going: nothing of it but the
+    // name changes, so no inode is made (rm conda's unlinks: 23% of them).
+    if let Some(Found::Image { dinode, .. }) = w.found
+        && !want_dir
+        && record(dinode).mode & S_IFMT != S_IFDIR
+        && record(dinode).nlink == 1
+    {
+        unname(&w.dir, w.name, w.place?, false);
+        return Ok(());
+    }
+    let inode = &w.inode().ok_or(ENOENT)?;
     let place = w.place?;
     match (is_dir(inode), want_dir) {
         (true, false) => return Err(EISDIR),
@@ -864,7 +956,7 @@ pub fn remove(w: &Walk, want_dir: bool) -> Result<()> {
         (true, true) if inode.borrow().names(None)?.next().is_some() => return Err(ENOTEMPTY),
         _ => {}
     }
-    unname(&w.dir, w.name, place, inode);
+    unname(&w.dir, w.name, place, is_dir(inode));
     let mut n = inode.borrow_mut();
     n.dinode.nlink -= 1;
     // A directory has one name, whatever its count says. Its last gone, a
@@ -912,18 +1004,18 @@ fn under(dir: &InodeRef, inode: &InodeRef) -> bool {
 /// unless `noreplace` (EEXIST). Both places stay good across the change
 /// (`Place`).
 pub fn rename(from: &Walk, to: &Walk, noreplace: bool) -> Result<()> {
-    let inode = from.inode.clone().ok_or(ENOENT)?;
+    let inode = from.inode().ok_or(ENOENT)?;
     let (old, new) = (from.place?, to.place?);
     if is_dir(&inode) && under(&to.dir, &inode) {
         return Err(EINVAL);
     }
-    match &to.inode {
+    match &to.found {
         Some(_) if noreplace => return Err(EEXIST),
-        Some(existing) if Rc::ptr_eq(existing, &inode) => return Ok(()),
+        Some(existing) if existing.ino() == inode.borrow().ino => return Ok(()),
         Some(_) => remove(to, is_dir(&inode))?,
         None => {}
     }
-    unname(&from.dir, from.name, old, &inode);
+    unname(&from.dir, from.name, old, is_dir(&inode));
     name_it(&to.dir, to.name, new, inode);
     Ok(())
 }

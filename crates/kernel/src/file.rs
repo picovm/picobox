@@ -12,7 +12,7 @@
 //! poll.rs.
 
 use crate::fd::{self, install};
-use crate::fs::{self, InodeRef, Kind, Pages, Walk, path_at};
+use crate::fs::{self, Found, InodeRef, Kind, Pages, Walk, path_at};
 use crate::poll::{Epoll, EventFd};
 use crate::proc::files;
 use crate::pseudo::{self, ProcFile};
@@ -288,8 +288,8 @@ fn find_or_create(dirfd: u64, path: &[u8], flags: u32, mode: u32) -> Result<Inod
         return Err(EISDIR);
     }
     let mode = S_IFREG | mode & 0o7777 & !files().umask;
-    fs::walk_at(dirfd, path, flags & (O_EXCL | O_NOFOLLOW) == 0, |w| match &w.inode {
-        Some(inode) if flags & O_EXCL == 0 => Ok(inode.clone()),
+    fs::walk_at(dirfd, path, flags & (O_EXCL | O_NOFOLLOW) == 0, |w| match w.found {
+        Some(_) if flags & O_EXCL == 0 => w.inode().ok_or(ENOENT),
         _ => fs::create(&w, mode, Kind::File(Pages::default())),
     })
 }
@@ -516,23 +516,39 @@ fn walk<T>(dirfd: u64, path: u64, last: impl FnOnce(Walk) -> Result<T>) -> Resul
     fs::walk_at(dirfd, mm::path(path)?, false, last)
 }
 
-/// What stat and statx describe: the file at `path` from `dirfd`, or
-/// `dirfd`'s with AT_EMPTY_PATH and no path (an object's made for the call,
-/// `pseudo::as_inode`).
-fn lookup_at_flags(dirfd: u64, path: u64, flags: u64) -> Result<InodeRef> {
+/// What stat and statx describe: `record_at`'s file, its inode not made
+/// for an image file none holds.
+fn found_at_flags(dirfd: u64, path: u64, flags: u64) -> Result<Found> {
     let flags = flags as u32;
     let path = mm::path(path)?;
     if path.is_empty() && flags & AT_EMPTY_PATH != 0 {
-        Ok(pseudo::as_inode(fd::file(dirfd)?))
+        Ok(Found::Inode(pseudo::as_inode(fd::file(dirfd)?)))
     } else {
-        path_at(dirfd, path, flags & AT_SYMLINK_NOFOLLOW == 0)
+        fs::found_at(dirfd, path, flags & AT_SYMLINK_NOFOLLOW == 0)
     }
 }
 
-/// The file whose mode, ids, or time a call changes (`lookup_at_flags`'s):
-/// an object has none to change, EOPNOTSUPP, as Linux's anonymous inode.
+/// What stat says of what a walk found: an inode (`stat_of`), or an image
+/// file none holds, from its record.
+fn stat_found(found: &Found) -> stat {
+    match *found {
+        Found::Inode(ref inode) => stat_of(inode),
+        Found::Image { dinode, .. } => stat(found.ino(), fs::record(dinode)),
+    }
+}
+
+/// The file whose mode, ids, or time a call changes: the file at `path`
+/// from `dirfd`, or `dirfd`'s with AT_EMPTY_PATH and no path (an object's
+/// made for the call, `pseudo::as_inode`); an object has none to change,
+/// EOPNOTSUPP, as Linux's anonymous inode.
 fn record_at(dirfd: u64, path: u64, flags: u64) -> Result<InodeRef> {
-    let inode = lookup_at_flags(dirfd, path, flags)?;
+    let flags = flags as u32;
+    let path = mm::path(path)?;
+    let inode = if path.is_empty() && flags & AT_EMPTY_PATH != 0 {
+        pseudo::as_inode(fd::file(dirfd)?)
+    } else {
+        path_at(dirfd, path, flags & AT_SYMLINK_NOFOLLOW == 0)?
+    };
     if let Kind::Object = inode.borrow().kind {
         return Err(EOPNOTSUPP);
     }
@@ -597,13 +613,13 @@ pub fn fstat(fd: u64, buf: u64) -> Result<u64> {
 }
 
 pub fn newfstatat(dirfd: u64, path: u64, buf: u64, flags: u64) -> Result<u64> {
-    mm::write_struct(buf, &stat_of(&lookup_at_flags(dirfd, path, flags)?))?;
+    mm::write_struct(buf, &stat_found(&found_at_flags(dirfd, path, flags)?))?;
     Ok(0)
 }
 
 /// stat's information in statx's form (all it asks for, and no more).
 pub fn statx(dirfd: u64, path: u64, flags: u64, buf: u64) -> Result<u64> {
-    let st = stat_of(&lookup_at_flags(dirfd, path, flags)?);
+    let st = stat_found(&found_at_flags(dirfd, path, flags)?);
     let time =
         |secs, nsec| statx_timestamp { tv_sec: secs as i64, tv_nsec: nsec as u32, __reserved: 0 };
     let mut x: statx = unsafe { core::mem::zeroed() };
@@ -642,12 +658,9 @@ pub fn statfs(buf: u64) -> Result<u64> {
 
 pub fn readlinkat(dirfd: u64, path: u64, buf: u64, len: u64) -> Result<u64> {
     let name = mm::path(path)?;
-    // A trailing slash follows the link, as for any lookup (`fs::path_at`),
+    // A trailing slash follows the link, as for any lookup (`fs::found_at`),
     // an fd's too: to its file, no link.
-    let slash = name.ends_with(b"/");
-    let target = fs::walk_at(dirfd, name, slash, |w| {
-        fs::link_target(&w.inode.ok_or(ENOENT)?).ok_or(EINVAL)
-    })?;
+    let target = fs::found_at(dirfd, name, false)?.target().ok_or(EINVAL)?;
     let n = target.len().min(len as usize);
     mm::bytes_mut(buf, n)?.copy_from_slice(&target[..n]);
     Ok(n as u64)
@@ -655,8 +668,7 @@ pub fn readlinkat(dirfd: u64, path: u64, buf: u64, len: u64) -> Result<u64> {
 
 /// We run as root: only execute permission can be missing.
 pub fn faccessat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
-    let inode = path_at(dirfd, mm::path(path)?, true)?;
-    let m = inode.borrow().dinode.mode;
+    let m = fs::found_at(dirfd, mm::path(path)?, true)?.mode();
     if mode as u32 & X_OK != 0 && m & S_IFMT != S_IFDIR && m & 0o111 == 0 {
         return Err(EACCES);
     }

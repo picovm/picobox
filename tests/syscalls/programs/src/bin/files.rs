@@ -581,5 +581,15 @@ fn main() -> u64 {
     let st = guest::stat(path, 0).unwrap();
     println!("utimes {set}: mtime {}.{:09}", st.st_mtime, st.st_mtime_nsec);
     guest::syscall3(__NR_unlinkat, AT_FDCWD as u64, path.as_ptr() as u64, 0);
+    // An image file's two names, nothing holding it: renaming one onto the
+    // other does nothing, both stay. Execute permission of image files
+    // nothing holds: a 0644 file's missing, a directory's there.
+    let (one, two) = (c"data/one".as_ptr() as u64, c"data/two".as_ptr() as u64);
+    let renamed = guest::syscall4(__NR_renameat, AT_FDCWD as u64, one, AT_FDCWD as u64, two);
+    let both = guest::stat(c"data/one", 0).is_ok() && guest::stat(c"data/two", 0).is_ok();
+    println!("rename onto its other name: {renamed}, both there: {both}");
+    let x_ok =
+        |path: &core::ffi::CStr| guest::syscall3(__NR_access, path.as_ptr() as u64, X_OK as u64, 0);
+    println!("X_OK: hello.txt {}, sub {}", x_ok(c"data/hello.txt"), x_ok(c"data/sub"));
     0
 }
