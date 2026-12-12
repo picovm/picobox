@@ -60,7 +60,11 @@ call is the one it names (its op and channel), and neither the request's
 arguments nor output is compared, so a replay that diverged (another
 kernel, a changed image, a bug) but makes the same calls on the same
 channels passes, and one that makes another call fails at the first,
-not necessarily where it went wrong
+not necessarily where it went wrong; but a RECV on a channel the run
+listens on must find an accept's response there (the channel asked
+for, and an IPv4 peer), or the replay fails at it, where a stream's
+bytes recorded on that channel number would have reached the kernel as
+a peer's address
 (a known gap; an earlier change removed the hashes that
 compared it).
 

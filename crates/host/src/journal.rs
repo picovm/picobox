@@ -16,6 +16,7 @@ use crate::Run;
 use crate::respond::Source;
 use kernook_abi::*;
 use kernook_vmm::{Call, Host, Then};
+use std::collections::BTreeSet;
 use std::error::Error;
 use std::io::{self, Write};
 
@@ -243,6 +244,9 @@ pub struct Replay<'a, H> {
     at: usize,
     /// The position the VM stops at (`until`).
     until: Option<usize>,
+    /// The channels the run listens on, whose RECVs accept: the
+    /// recording's response to one must be a connection.
+    listeners: BTreeSet<u32>,
 }
 
 /// A call as a person reads it: its op's name, and its channel.
@@ -257,7 +261,15 @@ fn diverged(what: &str) -> io::Error {
 impl<'a, H: Source> Replay<'a, H> {
     pub fn new(host: H, journal: &'a [u8]) -> Result<Self, Box<dyn Error>> {
         let (header, records) = parse(journal)?;
-        Ok(Replay { host, journal, header, records, at: 0, until: None })
+        Ok(Replay {
+            host,
+            journal,
+            header,
+            records,
+            at: 0,
+            until: None,
+            listeners: BTreeSet::new(),
+        })
     }
 
     /// The replay of a VM already at `position` (a checkpoint's): its
@@ -307,7 +319,7 @@ impl<H: Source> Host for Replay<'_, H> {
     /// From the journal, if it responds to this call (its op and channel, in
     /// the response's head as the request left them): the VM's sockets are
     /// never used (the outside world isn't there).
-    fn respond(&mut self, _: Call, response: &mut [u8]) -> io::Result<(usize, Then)> {
+    fn respond(&mut self, call: Call, response: &mut [u8]) -> io::Result<(usize, Then)> {
         if self.records.is_empty() {
             return Err(diverged("the program asked for input past its end"));
         }
@@ -328,6 +340,24 @@ impl<H: Source> Host for Replay<'_, H> {
             return Err(diverged(&format!(
                 "position {at}: the run asked for {most} bytes, the recording's response has {n}"
             )));
+        }
+        // An accept's response is the channel asked for and the peer, an
+        // IPv4 sockaddr (a diverged run's may be a stream's bytes).
+        let family = bytes.get(RESPONSE_HEAD..RESPONSE_HEAD + 2);
+        let connection =
+            got.result == most as i64 && family == Some(&(libc::AF_INET as u16).to_le_bytes());
+        match call {
+            Call::Listen { channel, .. } if got.result == 0 => _ = self.listeners.insert(channel),
+            Call::Hangup { channel, how: HANGUP_CLOSE } => _ = self.listeners.remove(&channel),
+            Call::Recv { channel, .. }
+                if self.listeners.contains(&channel) && got.result >= 0 && !connection =>
+            {
+                let at = self.at;
+                return Err(diverged(&format!(
+                    "position {at}: the run accepted on {channel}, the recording's response was no connection"
+                )));
+            }
+            _ => {}
         }
         self.at += 1;
         let to = response.get_mut(..bytes.len()).ok_or_else(|| diverged("a smaller buffer"))?;
@@ -540,6 +570,32 @@ mod tests {
         buf[..REQUEST_HEAD].copy_from_slice(&request(WAIT, 5));
         let err = replay.respond(Call::Wait { timeout: 0, listed: &[] }, &mut buf).unwrap_err();
         let want = "position 1: the run asked WAIT on 5, the recording's response was RECV on 0";
+        assert!(err.to_string().ends_with(want), "{err}");
+    }
+
+    /// A diverged run that accepts on a listener where the recording
+    /// received a stream's bytes on that channel number fails there, not
+    /// handing the bytes to the kernel as a peer's address.
+    #[test]
+    fn an_accept_given_no_connection_is_caught() {
+        let response = |op, channel, result: i64, data: &[u8]| {
+            let mut response = vec![0; RESPONSE_HEAD];
+            write_head(&mut response, Response { op, channel, result, time: 1 });
+            response.extend(data);
+            framed(&response)
+        };
+        let journal =
+            [header_record(&header()), response(DIAL, 4, 0, b""), response(RECV, 4, 5, b"hello")]
+                .concat();
+        let mut replay = Replay::new(Fake::default(), &journal).unwrap();
+        let mut buf = [0; 64];
+        let mut ask = |op, arg, call| {
+            write_head(&mut buf, Request { op, channel: 4, arg, flags: 0 });
+            replay.respond(call, &mut buf).map(drop)
+        };
+        ask(DIAL, 0, Call::Listen { channel: 4, at: &[] }).unwrap();
+        let err = ask(RECV, 5, Call::Recv { channel: 4, most: 5, peek: 0 }).unwrap_err();
+        let want = "position 1: the run accepted on 4, the recording's response was no connection";
         assert!(err.to_string().ends_with(want), "{err}");
     }
 
