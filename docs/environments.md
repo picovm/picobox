@@ -218,7 +218,7 @@ process started (`/proc/<pid>/stat`'s ticks since boot), its start in
 seconds since 1970, and a copy's (a branch's or a snapshot's)
 `parent`, `{"name", "index"}`, its source and the index it was
 copied at, or null, and `addr`, where its servers are on the host
-([running.md](running.md)'s "Seeing a GUI program"), or null (`--no-publish`, a snapshot), and
+([network.md](network.md)'s "Addresses on the host"), or null (`--no-publish`, a snapshot), and
 `unreachable`, a branch's listeners the host couldn't take at its
 address, a line each saying why ([network.md](network.md); `pbox branch` prints
 them on stderr), empty for any other, and `memory` 0

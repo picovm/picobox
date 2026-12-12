@@ -77,10 +77,9 @@ and exits with the command's exit code (how it works:
   clients may get different ones, each right for its journal.
 - `--stat[=json]`: the guest's instructions meanwhile (below).
 
-A command that can't start ends with Docker's codes: 2 for a directory
-missing, 127 for a program not found, 126 for one that can't run. An
-exec whose server went away mid-command fails, "the command ended
-unfinished".
+A command that can't start ends with Docker's codes
+([environments.md](environments.md)'s "init"). An exec whose server
+went away mid-command fails, "the command ended unfinished".
 
 ## A run's counts (`--stat`, `picobox-host/src/counts.rs`)
 
@@ -462,45 +461,18 @@ and this build's step cache; it removes other builds' step caches
 
 ## Seeing a GUI program
 
-A GUI program's display lives in the guest: an X server and a VNC server
-on it (the desktops' Xvnc, both in one, on 5900; the Wine image's Xvfb and
-x11vnc, with noVNC serving that to a browser on 6080). A guest's TCP
-listener is also one on the host at its environment's address
-([network.md](network.md)), which `pbox ls` shows: with 127.0.81.1 there, from a
-laptop `ssh -L 5900:127.0.81.1:5900 <dev machine>` and a VNC client at
-localhost:5900 show a desktop (for the Wine image, `ssh -L
-6080:127.0.81.1:6080` and http://localhost:6080/vnc.html). Each `pbox run -d` and each branch takes the first address
-from 127.0.81.1 to 127.0.255.255 that no live environment holds
-(`env/start.rs`'s `free_address`); `pbox run -d --publish 127.x.y.z` names one, in 127/8
-but not 127.0.0.0/24 (127.0.0.1 is where the host's services are, out
-of a guest's reach), and no other live environment's (`hold_address`).
-A UDP socket bound at its port 65535 holds an address, freed as the
-environment's process ends, so a stopped environment's is free again.
-With `--no-publish` an environment's servers are its own: no host
-listeners, so benchmark runs on a shared host stay apart (with
-`--publish` too, or either twice, `pbox run` exits 2, as for an unknown
-option).
-Otherwise an environment's servers are on the host's loopback, where every
-local user of the host reaches them (below): on a shared machine, start
-environments with `--no-publish`, a harness reaching its guest through exec.
-The Wine image (Notepad++ under Wine) and the Linux desktops (Xfce 4.18
-with Firefox ESR, and an Ubuntu 24.04 desktop with Mozilla's Firefox)
-each run with `pbox run -d`, the desktops with `-m 4g`. As any local user reaches a guest's
-listeners, the VNC server takes a password, which the host writes into
-the guest's `/root/vnc-password` (`pbox exec -i`) before the server
-starts: a guest's randomness is one stream from a fixed state
-([time.md](time.md)), so a secret made inside a guest (a key, a token, a
-password) is predictable to whoever knows the image and the run's
-inputs, and secrets a guest needs come in from the host. What comes in
-is input, kept in the journal, so `pbox` creates journals and
-checkpoints for their owner alone (0600, whatever the umask). The
-desktops take `-e SCREEN=WxH` (1280x800 without), `-e DPI=N` (96
-without), and `-e VNC_PASSWORD=none`, which starts Xvnc with no
-password, open to every local user. Their Firefox reaches the internet
-as it starts (telemetry, updates, safe browsing: tens of MB, which a
-recording keeps), unless the guest's DNS is first pointed at its own
-loopback, where nothing answers (`echo nameserver 127.0.0.1 >
-/etc/resolv.conf`).
+A GUI program's display lives in the guest: an X server and a VNC
+server in the image. A guest's TCP listener is also one on the host at
+its environment's address ([network.md](network.md)'s "Addresses on the
+host"), which `pbox ls` shows: with 127.0.81.1 there, from a laptop
+`ssh -L 5900:127.0.81.1:5900 <dev machine>` and a VNC client at
+localhost:5900 show the display. As every local user of the host
+reaches a guest's listeners, a VNC server should take a password, written into
+the guest from the host (`pbox exec -i`) before the server starts: a
+secret made inside a guest is predictable ([design.md](design.md)'s "Determinism by
+construction"). What comes in is input, kept in the journal, so
+`pbox` creates journals and checkpoints for their owner alone (0600,
+whatever the umask).
 A screenshot is taken in the guest and copied out:
 `pbox exec <name> sh -c 'xwd -root -display :0 | xwdtopnm | pnmtopng > /tmp/shot.png'`
 (the image's netpbm), then `pbox exec <name> cat /tmp/shot.png > shot.png`.

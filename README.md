@@ -108,8 +108,8 @@ Java, C), databases, headless Chrome, desktop programs (Xfce, Firefox,
 GIMP, LibreOffice), and Windows programs under Wine. A desktop's
 display is a VNC server in the guest, at the environment's address on
 the host. A VNC client reaches it through an ssh tunnel
-(`ssh -L 5900:<its address>:5900`), and a browser through noVNC in the
-image ([docs/running.md](docs/running.md#seeing-a-gui-program)). Each
+(`ssh -L 5900:<its address>:5900`,
+[docs/running.md](docs/running.md#seeing-a-gui-program)). Each
 change is checked against a list of images and commands, compared with
 the output docker gives ([tests/images](tests/images/images.json)).
 

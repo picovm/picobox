@@ -362,10 +362,9 @@ touch, and VMs share them in the host's page cache, as the guest never
 writes them (it copies a file into RAM first: [files.md](files.md)'s I1); a write
 there, a kernel bug, ends the run (the image's KVM slot is read-only,
 `KVM_MEM_READONLY`, so the write is an `MmioWrite` exit at its address)
-where the host would have made a private copy unseen. RAM is 2 GiB (`-m`), and
-files' copies and new pages are RAM's, so `-m` bounds programs
-and files together, as Docker's memory cgroup counts tmpfs and the page
-cache. The kernel's tables, in its first GiB, have room for the limits
+where the host would have made a private copy unseen. RAM is 2 GiB (`-m`),
+which bounds programs and files together ([memory.md](memory.md)).
+The kernel's tables, in its first GiB, have room for the limits
 ([memory.md](memory.md)), but the host backs only what they fill. Most of RAM is in 2 MiB host pages
 ([memory.md](memory.md) says where, and why). The kernel's first GiB and RAM, one
 read-write host mapping, are one KVM memory slot, and the image

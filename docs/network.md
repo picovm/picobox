@@ -200,8 +200,7 @@ non-blocking Unix one is `EAGAIN`, and a non-blocking TCP one joins the
 queue anyway, where Linux's stays `EINPROGRESS`.
 
 A listen of an internet stream is also the host's, at the environment's
-own loopback address ([running.md](running.md)'s "Seeing a GUI program"
-says which, and the risk on a shared host), so a server in the guest is
+own loopback address (below), so a server in the guest is
 reached from the host: the port alone crosses, whatever address the
 guest bound. With `--no-publish` the host answers `EACCES` and the
 listener is the guest's alone, unlogged. A port the host can't take
@@ -213,6 +212,23 @@ input, journaled, so a session with incoming connections replays. An
 accept with no fd left (`EMFILE`) or no channel left (`ENFILE`) drops
 the connection it took (its peer reads the end), logged as missing,
 where Linux's stays queued, so a server's poll loop doesn't spin.
+
+### Addresses on the host
+
+Each `pbox run -d` and each branch takes the first address from
+127.0.81.1 to 127.0.255.255 that no live environment holds
+(`env/start.rs`'s `free_address`); `pbox run -d --publish 127.x.y.z`
+names one, in 127/8 but not 127.0.0.0/24 (127.0.0.1 is where the
+host's services are, out of a guest's reach), and no other live
+environment's (`hold_address`). The environment's process holds its
+address with a host UDP socket at port 65535, freed as the process ends, so a stopped
+environment's is free again. With `--no-publish` an environment's
+servers are its own: no host listeners, so benchmark runs on a shared
+host stay apart (with `--publish` too, or either twice, `pbox run`
+exits 2, as for an unknown option). Otherwise an environment's servers
+are on the host's loopback, where every local user of the host reaches
+them: on a shared machine, start environments with `--no-publish`, a
+harness reaching its guest through exec.
 
 A branch's copy takes an address of its own and, before its VM resumes,
 listens again at each of the original's ports, so the guest sees no

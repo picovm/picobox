@@ -354,12 +354,9 @@ while the model thinks.
 
 The guest has no network stack and no network card: an internet
 socket's connection is a byte channel the VMM dials on a host socket, so
-the host's TCP/IP does the protocol (as gVisor's host network and libkrun's TSI do). Loopback
-stays in the guest, as a container's localhost does, so the host's
-127.0.0.1 is out of reach; every other address goes where the host's
-sockets go, unfiltered ("Limits" says what that reaches); a
-guest's TCP listener is one on the host too, at its environment's own
-loopback address (none with `--no-publish`).
+the host's TCP/IP does the protocol (as gVisor's host network and
+libkrun's TSI do). What a guest reaches, and where its listeners are on
+the host: [network.md](network.md).
 
 ## What it is for
 

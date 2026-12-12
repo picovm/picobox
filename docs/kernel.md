@@ -249,11 +249,9 @@ for `pbox run --console` and the tests; otherwise
 takes nothing from the heap (`missing` keeps 256 hashes, not strings,
 and past them logs each line every time it comes), so
 it is no part of a run: a journal recorded without it replays the same
-with it (`memory.rs`'s `the_console_is_no_part_of_a_run`). A line per syscall
-is not the kernel's: `pbox run --trace` (and `pbox replay --trace`) has
-the VMM stop the guest at `handle_syscall` and where it returns and
-reads the line from guest memory (`picobox-host/src/trace.rs`, [vmm.md](vmm.md)), so the
-kernel runs and allocates the same traced or not ([running.md](running.md)).
+with it (`memory.rs`'s `the_console_is_no_part_of_a_run`). A line per
+syscall is not the kernel's: `--trace` reads it from outside the guest
+([running.md](running.md)'s "A line per syscall").
 
 
 Numbers, errno values, and structs come from `linux-raw-sys`. A syscall
