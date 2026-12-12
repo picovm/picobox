@@ -122,7 +122,9 @@ command's. Init says each STDIN taken (an empty STDIN of its own, on
 CONTROL, once the pipe has it all), and the server gives the next only
 then, so a command that reads slowly holds back its client while init
 still reads CONTROL: a hung-up client's SIGKILL never waits behind
-stdin the command doesn't take. It runs in the directory asked for, with the environment's
+stdin the command doesn't take (without the ack the server queued it
+behind more stdin, the wedge `a_hung_up_client_kills_a_command_that_reads_nothing`
+catches). It runs in the directory asked for, with the environment's
 variables (Docker's: no PWD or OLDPWD of ours; busybox sh's SHLVL is
 its own), found down PATH as execvp finds it. One that can't start ends
 with Docker's codes, unsaid: 2 for a directory missing, 127 for a
