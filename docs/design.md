@@ -119,8 +119,10 @@ or it exits. A blocking syscall (a read of an empty pipe, `wait4`, `poll`
 with nothing ready, a futex wait, a sleep) doesn't wait inside the kernel:
 it rewinds the program's instruction pointer to its `syscall` instruction
 and marks the thread blocked; when the thread runs again, it simply
-retries (a thread woken from a futex or a timeout returns the result it
-was given instead). So there are no kernel threads and one kernel stack
+retries (a thread woken from a futex, or a sleep that timed out, returns
+the result it was given instead; a poll that timed out retries once more
+without waiting, so it reports what is ready by then, and select empties
+its sets). So there are no kernel threads and one kernel stack
 serves all. Which blocked threads are worth retrying comes from an event
 count, bumped whenever a pipe or an eventfd is written, a pipe is closed,
 a thread or process exits, a socket becomes ready, or a connection waits
@@ -202,7 +204,8 @@ program's file, the only file in `/proc` so far.
 data or no writers left and writable with readers left, an eventfd (a
 counter) readable with a count, an internet socket as the network section
 says, everything else always. `ppoll`, `poll` (x86-64's, with a timeout
-in ms), and `epoll_pwait` report it, and wait (blocking, with a timeout in
+in ms), `pselect6`, `select` (x86-64's, with a timeval; neither writes back
+the time left), and `epoll_pwait` report it, and wait (blocking, with a timeout in
 virtual time) when nothing is ready; epoll's `EPOLLET` entries report only
 what became ready since their last report, and `EPOLLONESHOT` ones report
 once.

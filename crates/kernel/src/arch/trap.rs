@@ -123,8 +123,19 @@ pub fn syscall(nr: u32, a: [u64; 6]) -> Option<crate::Result<u64>> {
         __NR_arch_prctl => Some(arch_prctl(a[0], a[1])),
         __NR_time => Some(crate::time::time(a[0])),
         __NR_poll => Some(crate::poll::poll(a[0], a[1], a[2])),
+        __NR_select => Some(select(a)),
         _ => None,
     }
+}
+
+/// x86-64's select: pselect6 with a timeval (seconds, microseconds).
+fn select(a: [u64; 6]) -> crate::Result<u64> {
+    let timeout = (a[4] != 0).then(|| {
+        let tv = crate::user_bytes(a[4], 16);
+        let [secs, us] = [&tv[..8], &tv[8..]].map(|b| u64::from_le_bytes(b.try_into().unwrap()));
+        secs * 1_000_000_000 + us * 1000
+    });
+    crate::poll::select(a[0], [a[1], a[2], a[3]], timeout)
 }
 
 /// Only setting the TLS pointer (fs base).

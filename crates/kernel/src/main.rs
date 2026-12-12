@@ -166,6 +166,7 @@ fn syscall(frame: &mut TrapFrame) {
             __NR_sendfile => file::sendfile(a0, a1, a2, a3),
             __NR_ioctl => fd::ioctl(a0, a1, a2),
             __NR_ppoll => poll::ppoll(a0, a1, a2),
+            __NR_pselect6 => poll::select(a0, [a1, a2, a3], (a4 != 0).then(|| time::timespec(a4))),
             __NR_epoll_create1 => poll::epoll_create1(a0),
             __NR_epoll_ctl => poll::epoll_ctl(a0, a1, a2, a3),
             __NR_epoll_pwait => poll::epoll_pwait(a0, a1, a2, a3),

@@ -1,4 +1,4 @@
-//! Waiting for files to be ready: ppoll, epoll, and eventfd. Readiness is
+//! Waiting for files to be ready: poll, select, epoll, and eventfd. Readiness is
 //! level-triggered except for epoll's EPOLLET entries, which report only
 //! what became ready since their last report.
 
@@ -8,6 +8,7 @@ use crate::fs::{self, Kind};
 use crate::{BLOCK, Result, proc, time, user_bytes, user_bytes_mut};
 use alloc::collections::BTreeMap;
 use alloc::rc::{Rc, Weak};
+use alloc::vec;
 use core::cell::RefCell;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
@@ -32,10 +33,14 @@ fn ready(f: &OpenFile) -> u32 {
     bits
 }
 
-/// Block until something happens, or until `timeout` (if any) passes.
-fn wait(timeout: Option<u64>) -> Result<u64> {
-    proc::set_timeout(timeout);
-    Err(BLOCK)
+/// `found` things ready, or with none, block until something happens or
+/// `timeout` ns pass (none: no limit; 0: don't wait), then look again.
+fn found_or_wait(found: u64, timeout: Option<u64>) -> Result<u64> {
+    if found == 0 && timeout != Some(0) && !proc::timed_out() {
+        proc::set_timeout(timeout.map(|ns| time::deadline(ns, false, CLOCK_MONOTONIC)));
+        return Err(BLOCK);
+    }
+    Ok(found)
 }
 
 pub fn ppoll(fds: u64, count: u64, timeout: u64) -> Result<u64> {
@@ -65,12 +70,41 @@ fn poll_for(fds: u64, count: u64, timeout: Option<u64>) -> Result<u64> {
         p[6..].copy_from_slice(&(revents as u16).to_le_bytes());
         found += (revents != 0) as u64;
     }
-    match (found, timeout) {
-        (0, None) => wait(None),
-        (0, Some(0)) => Ok(0),
-        (0, Some(ns)) => wait(Some(time::deadline(ns, false, CLOCK_MONOTONIC))),
-        _ => Ok(found),
+    found_or_wait(found, timeout)
+}
+
+/// select and pselect6: three fd sets (bitmaps of `n` bits: to read, to
+/// write, exceptional conditions, which never come) are what to wait for,
+/// and come back holding what is ready. Waits up to `timeout` ns, if any.
+pub fn select(n: u64, sets: [u64; 3], timeout: Option<u64>) -> Result<u64> {
+    let len = (n as usize).div_ceil(64) * 8;
+    let get = |addr: u64| match addr {
+        0 => vec![0; len],
+        _ => user_bytes(addr, len).to_vec(),
+    };
+    let want = sets.map(get);
+    let mut got = [vec![0u8; len], vec![0; len], vec![0; len]];
+    let mut found = 0;
+    for fd in 0..n as usize {
+        let (byte, bit) = (fd / 8, 1 << (fd % 8));
+        if want.iter().all(|s| s[byte] & bit == 0) {
+            continue;
+        }
+        let ready = ready(&fd::file(fd as u64)?.borrow());
+        for (i, event) in [POLLIN, POLLOUT, 0].into_iter().enumerate() {
+            if want[i][byte] & bit != 0 && ready & event != 0 {
+                got[i][byte] |= bit;
+                found += 1;
+            }
+        }
     }
+    found_or_wait(found, timeout)?;
+    for (addr, set) in sets.into_iter().zip(got) {
+        if addr != 0 {
+            user_bytes_mut(addr, len).copy_from_slice(&set);
+        }
+    }
+    Ok(found)
 }
 
 /// An epoll instance: what it watches, by fd.
@@ -161,16 +195,8 @@ pub fn epoll_pwait(epfd: u64, events: u64, max: u64, timeout: u64) -> Result<u64
             n += 1;
         }
     }
-    match (n, timeout as i32) {
-        (0, 0) => Ok(0),
-        (0, ..0) => wait(None),
-        (0, ms) => wait(Some(time::deadline(
-            ms as u64 * 1_000_000,
-            false,
-            CLOCK_MONOTONIC,
-        ))),
-        _ => Ok(n as u64),
-    }
+    let ms = timeout as i32;
+    found_or_wait(n as u64, (ms >= 0).then(|| ms as u64 * 1_000_000))
 }
 
 pub fn eventfd2(initval: u64, flags: u64) -> Result<u64> {

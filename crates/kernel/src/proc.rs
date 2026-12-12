@@ -41,6 +41,8 @@ struct Thread {
     timeout: Option<u64>,
     /// What the blocked syscall returns when retried, once woken.
     woken: Option<Result<u64>>,
+    /// A poll's timeout passed: its retry looks once more, without waiting.
+    timed_out: bool,
     /// Gave the CPU away (sched_yield): others go first.
     yielded: bool,
     /// Zeroed and woken at exit (set_tid_address, CLONE_CHILD_CLEARTID).
@@ -72,6 +74,7 @@ impl Thread {
             wait: None,
             timeout: None,
             woken: None,
+            timed_out: false,
             yielded: false,
             clear_tid: 0,
             set_tid: 0,
@@ -185,7 +188,12 @@ pub fn set_timeout(timeout: Option<u64>) {
 
 /// The current thread's syscall is done: no wait to end.
 pub fn clear_timeout() {
-    cur().timeout = None;
+    (cur().timeout, cur().timed_out) = (None, false);
+}
+
+/// Whether the current thread's poll timed out (see `time_out`).
+pub fn timed_out() -> bool {
+    cur().timed_out
 }
 
 /// The result for a syscall being retried after its thread was woken.
@@ -253,11 +261,13 @@ pub fn reschedule(frame: &mut TrapFrame) {
 }
 
 fn time_out(t: &mut Thread) {
-    let result = match t.wait {
-        Some(Wait::Futex(_)) => Err(ETIMEDOUT),
-        _ => Ok(0),
-    };
-    wake(t, result);
+    match t.wait {
+        Some(Wait::Futex(_)) => wake(t, Err(ETIMEDOUT)),
+        Some(Wait::Sleep) => wake(t, Ok(0)),
+        // A poll: it reports what is ready by now (select also empties its
+        // sets), so it runs again.
+        None => (t.timeout, t.blocked, t.timed_out) = (None, None, true),
+    }
 }
 
 /// End `t`'s wait: its syscall returns `result` when retried.
