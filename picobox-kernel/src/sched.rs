@@ -95,6 +95,8 @@ pub fn syscall_done(regs: &mut Regs, ret: Result<u64>) {
             wait::end(t);
             regs.set_result(ret);
             t.reset_waits();
+            // Done: it takes its time, once, however many tries it took.
+            time::charge();
             SCHED.syscalls.update(|n| n + 1);
             t
         }

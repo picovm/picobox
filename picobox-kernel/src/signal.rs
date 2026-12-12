@@ -490,10 +490,12 @@ fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) -> bool {
         }
         return true;
     }
-    // Waiting in a syscall that would run again: Linux ends it, EINTR,
-    // unless the handler asks it restarted (SA_RESTART) and it restarts.
+    // Waiting in a syscall that would run again: it ends, EINTR, unless
+    // the handler asks it restarted (SA_RESTART) and it restarts. Ended
+    // here, not in `syscall_done`, it takes its time here.
     if end_for_signal(t, flags & SA_RESTART as u64 != 0) {
         regs.finish_syscall(Err(EINTR));
+        time::charge();
     }
     let old_mask = t.sigmask_to_save();
     t.context.save_fpu();

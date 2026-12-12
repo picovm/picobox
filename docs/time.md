@@ -9,10 +9,16 @@ too. Randomness is one stream from a fixed state. Why it is done this way, and w
 ## How time works
 
 Time since boot (`CLOCK_MONOTONIC` and the other boot clocks) is a
-counter that advances 10 µs (`time::CHARGE`) at every syscall and every
-emulated `rdtsc` and `rdtscp`, as the call starts; nothing inside a
-call moves it, so a clock read and a file time set read the call's
-time. A program's work so takes time by its own calls, the same on
+counter that advances 10 µs (`time::CHARGE`) as each syscall is done
+(`sched::syscall_done`, with the slice's count) and at every emulated
+`rdtsc` and `rdtscp`; nothing inside a call moves it, so a clock read
+and a file time set read the time before the call's own charge. A call
+that waits is charged once, as it is done, however many times the
+kernel ran it again meanwhile (a futex wait's or a vfork parent's retry
+for a wake's answer, a pipe read's for a write), so a program's clock
+doesn't depend on how it was woken (an `exit` too is charged as it is
+done, as its thread ends, and a wait a signal ends with EINTR as the
+handler is set up; one whose process is killed meanwhile isn't). A program's work so takes time by its own calls, the same on
 every replay: loops waiting for time to pass end, a loop of syscalls
 (a zero-timeout `select`, as tox's output readers spin on while its
 main thread sleeps: `spin.rs`; a non-blocking read answering `EAGAIN`)

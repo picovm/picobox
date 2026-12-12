@@ -116,7 +116,9 @@ pub fn jump_to(when: u64) {
 /// for it. At least rdtsc's noise (under 1 µs), so rdtsc still only rises.
 pub const CHARGE: u64 = 10_000;
 
-/// A syscall, rdtsc or rdtscp: time since boot advances by `CHARGE`.
+/// A syscall done (once, however many times it was run again while it
+/// waited: `sched::syscall_done`), an rdtsc or an rdtscp: time since boot
+/// advances by `CHARGE`.
 pub fn charge() {
     CLOCK.monotonic.update(|now| now + CHARGE);
 }

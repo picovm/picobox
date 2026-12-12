@@ -435,7 +435,9 @@ fn a_wait_wakes_for_its_own_event() {
 /// An alarm due fires at the first syscall past it, even in a run of
 /// syscalls that never block, where the exit path tests what is due
 /// itself (`sched::syscall_done`): alarmdue.rs's 100 us alarm, then
-/// clock reads, each a syscall of `time::CHARGE` (10 us), until its handler's getpid: 10.
+/// clock reads, each a syscall of `time::CHARGE` (10 us), until its
+/// handler's getpid: 9, as setitimer arms it from the time before its own
+/// charge, which it takes as it is done.
 #[test]
 fn an_alarm_fires_when_due() {
     let Some(lines) = marked("alarmdue") else { return };
@@ -443,7 +445,7 @@ fn an_alarm_fires_when_due() {
     let from = lines.iter().position(|l| name(l) == "setitimer").unwrap();
     let to = lines.iter().position(|l| name(l) == "getpid").unwrap(); // in the handler
     let reads = lines[from..to].iter().filter(|l| name(l) == "clock_gettime").count();
-    assert_eq!(reads, 10, "{lines:#?}");
+    assert_eq!(reads, 9, "{lines:#?}");
 }
 
 /// A yield with nothing else to run lets 1 ms of virtual time pass, not
@@ -500,6 +502,24 @@ fn a_try_over_forgets_its_waits() {
     let waits = waits.count();
     // A's removal, C's write; the first poll; the second, F's
     assert_eq!(waits, 5, "{lines:#?}");
+}
+
+/// A futex wake's retry, which hands the woken waiter its answer, moves no
+/// clock: a call is charged once, as it is done, however many times it ran.
+/// 100 handoffs cost the wakes and the waiter's waits, 10 µs a call, and
+/// the first clock read's and the waiter's exit; a vfork parent's retry,
+/// which returns its child's pid, is free too; a sleep a handler ends with
+/// EINTR is charged as it ends.
+#[test]
+fn a_wakes_retry_moves_no_clock() {
+    let out = run_in_vm(&program("futexclock"));
+    assert_eq!(
+        (out.output.as_str(), out.exit),
+        (
+            "100 rounds: 2020 us\nvfork: 30 us, its pid the child's: true\na sleep the alarm ends: 1000030 us, EINTR: true\n",
+            Exit::Code(0)
+        )
+    );
 }
 
 /// A futex wait an ignored signal made look again, ending in EAGAIN, is
