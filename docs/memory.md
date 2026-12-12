@@ -190,7 +190,10 @@ Linux (malloc maps each big block: 12,000 of them took Python 1.5 s, now
 table entries to a new range, in the walk that unmaps them. Walks of
 the page tables (unmapping, `mprotect`, `mremap`) visit only the entries in their range and skip missing
 tables; the space's pages and page tables go, in one walk, when the last
-process holding it exits or execs. A page table entry is flushed from the
+process holding it exits or execs. That walk passes over each cache
+line of eight empty entries with one OR of them, and leaves the entries
+as they are (every table is freed, and a freed frame is zeroed, or
+written whole, before it is read again). A page table entry is flushed from the
 TLB only if it was present, and an unmap of more than 32 pages flushes
 the whole TLB once (`FLUSH_ALL_PAST`; the kernel's entries are global
 and stay) rather than page by page. Entries are made with their

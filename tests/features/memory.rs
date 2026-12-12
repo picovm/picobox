@@ -37,6 +37,53 @@ print(a - free(), z - a)";
     assert!(kib[0] < kib[1] / 4, "the heap grew {} KiB in three rounds", kib[0]);
 }
 
+/// A process's pages and page tables are freed when it ends, wherever in
+/// the program's half they are: 200 children, each writing a page at the
+/// bottom of it (entry 0 of every upper table), on each side of a leaf
+/// table's boundary (entry 511 of one, 0 of the next), and in the top
+/// table's last entry, with the stack, leave the free memory (sysinfo's)
+/// where it was. Prints the pages lost, then what a child held while
+/// alive (which shows the measure sees one).
+#[test]
+fn an_ended_process_is_freed() {
+    let script = "import ctypes, os
+libc = ctypes.CDLL(None)
+libc.mmap.restype = ctypes.c_void_p
+libc.mmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_long]
+PROT_RW, MAP_PRIVATE_ANONYMOUS_FIXED = 3, 0x32
+free = lambda: os.sysconf('SC_AVPHYS_PAGES')
+def child(w):
+    for at in (0x10000, 0x1ff000, 0x200000, 0x7fff_0000_0000):
+        ctypes.memset(libc.mmap(at, 4096, PROT_RW, MAP_PRIVATE_ANONYMOUS_FIXED, -1, 0), 1, 1)
+    os.write(w, b'.')
+    os.read(0, 1)
+    os._exit(0)
+def run():
+    r, w = os.pipe()
+    stdin, go = os.pipe()
+    before = free()
+    pid = os.fork()
+    if pid == 0:
+        os.dup2(stdin, 0)
+        child(w)
+    os.close(w)
+    os.read(r, 1)
+    held = before - free()
+    os.write(go, b'.')
+    os.waitpid(pid, 0)
+    for fd in (r, stdin, go):
+        os.close(fd)
+    return held
+run()
+z = free()
+held = max(run() for _ in range(200))
+print(z - free(), held)";
+    let out = vm(image(&reference("python")), &["python3", "-c", script]);
+    let pages: Vec<i64> = out.output.split_whitespace().map(|n| n.parse().unwrap()).collect();
+    assert!(pages[1] >= 8, "a child held {} pages: the measure sees nothing", pages[1]);
+    assert!(pages[0] < 50, "200 children lost {} pages", pages[0]);
+}
+
 /// One file page mapped 70,000 times (more than a u16 counts), then
 /// 4,999 of them unmapped: the page stays the file's, and a file written
 /// next gets frames of its own. With 16-bit counts this one wrapped,
