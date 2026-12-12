@@ -11,7 +11,7 @@ use picobox_abi::*;
 const PRESENT: u64 = 1 << 0;
 const WRITABLE: u64 = 1 << 1;
 const USER: u64 = 1 << 2;
-/// Set in every entry made, because the kernel never reads the bit, and
+/// Set in every entry the kernel makes, because it never reads the bit, and
 /// the CPU setting it on a first access takes a microcode assist per page,
 /// dearer under EPT (LMbench's lat_pagefault).
 const ACCESSED: u64 = 1 << 5;
@@ -73,10 +73,13 @@ fn pte_flags(prot: u32) -> u64 {
 // ## The boot page tables
 
 /// The boot page tables, at `BOOT_PAGE_TABLES` in the kernel's file
-/// (build.rs places `.boot_tables` there), so the VMM writes none and VMs
-/// share them. A PML4 and two PDPTs of 1 GiB pages: the direct map of the
-/// first 512 GiB at DIRECT_MAP, and the kernel's 1 GiB at KERNEL_VIRT. The
-/// kernel never writes them: a new space copies their upper half.
+/// (build.rs places `.boot_tables` there), so the VMM writes none: a PML4
+/// and two PDPTs of 1 GiB pages, the direct map of the first 512 GiB at
+/// DIRECT_MAP and the kernel's 1 GiB at KERNEL_VIRT. The kernel never
+/// writes them: a new space copies their upper half. Each VM still copies
+/// their 3 pages (12 kB) on first use, with or without their entries'
+/// accessed and dirty bits set, as something writes them (seen in the
+/// host's pagemap; KVM's EPT dirty logging of page walks is a guess).
 #[used]
 #[unsafe(link_section = ".boot_tables")]
 static mut BOOT_TABLES: [[u64; ENTRIES]; 3] = boot_tables();
