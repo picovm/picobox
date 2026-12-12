@@ -192,12 +192,6 @@ impl<'a> core::borrow::Borrow<dyn Named + 'a> for (u64, Box<[u8]>) {
 }
 
 impl Dir {
-    /// Where `dentry`, a child's (`Name::In`'s, looked for), is among its
-    /// image names: none for NO_DENTRY.
-    fn image_index(&self, dentry: u32) -> Option<usize> {
-        (dentry != NO_DENTRY).then(|| (dentry - self.first) as usize)
-    }
-
     /// A directory whose added names are `names` (/proc/self/fd's as it is
     /// read; /proc's processes, beside its names in the metadata).
     pub fn of(names: impl Iterator<Item = (Box<[u8]>, InodeRef)>) -> Dir {
@@ -1551,8 +1545,12 @@ fn push_name(path: &mut Vec<u8>, inode: &InodeRef) {
     if dentry.get() == UNSEARCHED {
         dentry.set(scan().map_or(NO_DENTRY, |at| d.first + at as u32));
     }
-    let at = d.image_index(dentry.get());
-    let gone = at.is_some_and(|at| d.changes.as_ref().is_some_and(|c| c.is_gone(at)));
+    // Where its dentry is among the image names here.
+    let at = (dentry.get() != NO_DENTRY).then(|| (dentry.get() - d.first) as usize);
+    let gone = match (at, &d.changes) {
+        (Some(at), Some(changes)) => changes.is_gone(at),
+        _ => false,
+    };
     let name = at.and_then(|at| lower.get(at)).filter(|_| !gone).map(|e| FS.get().lower.name(e));
     // Named here since, or that name gone: another name here for it.
     let walk = || d.list(lower, None).find(|&(_, ino, _)| ino == n.ino).map(|(name, ..)| name);

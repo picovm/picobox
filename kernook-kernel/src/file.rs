@@ -97,9 +97,6 @@ pub fn open_file(target: Target, flags: u32) -> OpenFileRef {
 /// file's (`fs::Fs.next_ino` counts from the image's inodes).
 static OBJECT_INO: Global<u64> = Global::new(1 << 32);
 
-/// An eventfd's and an epoll's number: Linux's anonymous inode's, one for
-/// them all.
-const ANON_INO: u64 = u64::MAX;
 /// Stdio's channel 0's number, channel N's N less.
 const STDIO_INO: u64 = u64::MAX - 1;
 
@@ -142,8 +139,8 @@ impl OpenFile {
     /// docker; a pipe's end its pipe's; a socket its own; a terminal's end a
     /// character device's; an eventfd or an epoll Linux's anonymous inode,
     /// one number for them all. One name, no size, time 0. The numbers are
-    /// `object_ino`'s, or near `u64::MAX` (ANON_INO, STDIO_INO), so none
-    /// meets a tree file's.
+    /// `object_ino`'s, or `u64::MAX` (the anonymous inode's) and STDIO_INO's
+    /// below it, so none meets a tree file's.
     fn object_stat(&self) -> (u64, Stat, u32) {
         // A device's number is a terminal's alone.
         let (ino, mode, rdev) = match &self.target {
@@ -155,7 +152,7 @@ impl OpenFile {
             Target::Socket(socket) => (socket.borrow().ino, S_IFSOCK | 0o777, 0),
             // A terminal's its /dev/pts/N's, a master's its pipe's (pty.rs).
             Target::Pty(end) => (end.ino(), S_IFCHR | 0o620, end.rdev),
-            Target::EventFd(_) | Target::Epoll(_) => (ANON_INO, S_IFREG | 0o600, 0),
+            Target::EventFd(_) | Target::Epoll(_) => (u64::MAX, S_IFREG | 0o600, 0),
             Target::File { .. } | Target::Dir { .. } => unreachable!("a file of the tree"),
         };
         // Root's, as its index in the perms.
