@@ -117,15 +117,16 @@ impl FreeLists {
 }
 
 /// RAM of `ram` bytes, then the image, `image_len` bytes, whose metadata has
-/// `inodes` dinodes; returns the room for their table (`fs::Fs.inodes`), a
-/// word each, zeroed as the host left it.
-pub fn init(ram: u64, image_len: u64, inodes: usize) -> &'static mut [u64] {
+/// `inodes` dinodes; returns their table (`fs::Fs.inodes`), zeroed as the
+/// host left it: every slot `None`.
+pub fn init(ram: u64, image_len: u64, inodes: usize) -> &'static mut [crate::fs::Slot] {
     let end = ram + image_len.next_multiple_of(PAGE);
     let frames = (end / PAGE) as usize;
     // SAFETY: of the three tables here: RAM from FRAME_LISTS on is the
     // kernel's alone (kernook-abi's layout), below `start`, which the
     // allocator never hands out; the three ranges are disjoint, aligned,
-    // each made once, at boot; zeros (as the host gave them) are values.
+    // each made once, at boot; zeros (as the host gave them) are values
+    // (a `Slot` is a word, aligned as one: fs.rs asserts it; zero, `None`).
     let shares = unsafe { slice::from_raw_parts_mut(phys(FRAME_LISTS).cast(), frames) };
     // The free lists after the counts (FRAME_LIST_BYTES a frame in all,
     // which the VMM's small_pages_end counts on), off the heap too: it takes
@@ -319,12 +320,10 @@ unsafe impl GlobalAlloc for KernelHeap {
         let (next, end) = &mut self.fresh.get()[class];
         if *next == *end {
             *next = phys(heap_frame());
-            // SAFETY: the page's end, one past its last byte.
-            *end = unsafe { next.add(PAGE as usize) };
+            *end = next.wrapping_add(PAGE as usize);
         }
         let block = *next;
-        // SAFETY: at most the page's end: blocks of a size dividing the page.
-        *next = unsafe { next.add(size as usize) };
+        *next = next.wrapping_add(size as usize);
         block
     }
 
@@ -409,18 +408,19 @@ pub fn give_back() {
     for &frame in bottom.iter().chain(top.iter()) {
         free[(frame / HUGE) as usize] += 1;
     }
-    // Sent a batch at a time, from the stack.
-    let mut batch = [0u64; 64];
+    // Sent a batch at a time, from the stack: the 2 MiB pages' addresses,
+    // as RELEASE takes them.
+    let mut batch = [[0u8; 8]; 64];
     let mut n = 0;
     for (page, _) in free.iter().enumerate().filter(|(_, count)| **count == HUGE_FRAMES) {
-        batch[n] = page as u64 * HUGE;
+        batch[n] = (page as u64 * HUGE).to_le_bytes();
         n += 1;
         if n == batch.len() {
-            send(&batch);
+            crate::hypercall::give_back(&batch);
             n = 0;
         }
     }
-    send(&batch[..n]);
+    crate::hypercall::give_back(&batch[..n]);
     lists.released = lists.total();
 }
 
@@ -432,10 +432,3 @@ const ROOM_SUFFICES: () = {
     let list_frames_per_page = FRAME_LIST_BYTES * HUGE_FRAMES as u64 / PAGE;
     assert!(list_frames_per_page * size_of::<u64>() as u64 >= size_of::<u16>() as u64);
 };
-
-/// RELEASE `pages` (2 MiB pages' addresses).
-fn send(pages: &[u64]) {
-    // SAFETY: the same memory, a u64 as its 8 bytes; [u8; 8]'s alignment is 1.
-    let bytes = unsafe { slice::from_raw_parts(pages.as_ptr().cast::<[u8; 8]>(), pages.len()) };
-    crate::hypercall::give_back(bytes);
-}

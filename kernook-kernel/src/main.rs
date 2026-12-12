@@ -182,12 +182,12 @@ extern "C" fn kmain() -> ! {
     // SAFETY: the image's metadata is where the boot block says, whole,
     // and never written while the run lasts.
     let meta = unsafe { kernook_image::tree::Tree::at(phys(boot.ram + boot.meta)) };
-    let frames = frame::init(boot.ram, boot.meta + meta.span() as u64, meta.dinodes.len());
+    let inodes = frame::init(boot.ram, boot.meta + meta.span() as u64, meta.dinodes.len());
     // The boot strings: argc arguments, envc environment entries, the cwd.
     let (argc, envc) = (boot.argc as usize, boot.envc as usize);
     let mut argv: Vec<Vec<u8>> = strings.take(argc + envc + 1).map(<[u8]>::to_vec).collect();
     hypercall::PORT.get().logging = boot.log != 0;
-    fs::init(meta, frames);
+    fs::init(meta, inodes);
     process::init(fd::init());
     net::init();
     pseudo::init_proc(&meta);
