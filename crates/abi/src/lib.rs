@@ -16,8 +16,9 @@
 //!                 code, or EXIT_PANIC if the kernel panicked (after logging why)
 //! 0x40_0000_0010  LOG: kernel messages, like STDOUT but not the program's
 //! 0x40_0000_0018  STDIN: read stdin, at most the u64 written; the VMM puts
-//!                 how much it read (u64, 0 at the end) and then the bytes
-//!                 in IO_BUF
+//!                 how much it read (u64, 0 at the end), the host's time
+//!                 when it came (u64 ns since 1970, or 0 for none), and then
+//!                 the bytes in IO_BUF
 //! 0x40_0000_0020  NET: a network request (see below) of the u64 written
 //!                 bytes in IO_BUF; the VMM puts the answer there
 //! 0x40_0000_0028  RELEASE: free frames the host may take back (they read as

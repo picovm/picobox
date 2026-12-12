@@ -1,7 +1,7 @@
 //! Journals: what a run took in, to replay it. A journal is a JSON header
 //! line (what ran, and when: see `Header`), then a record per read of
-//! stdin (`I`) and per network answer (`N`), each the tag, a length (u32),
-//! and the bytes; at the end come `E`, the exit (u16: the code, or 256 for
+//! stdin (`I`, then `T`: when it came) and per network answer (`N`), each
+//! the tag, a length (u32), and the bytes; at the end come `E`, the exit (u16: the code, or 256 for
 //! a kernel panic), and a hash (u64) of all the run sent out: its output,
 //! errors, and network requests. The guest is deterministic, so the same image,
 //! command, and inputs give the same output and requests: replay answers
@@ -120,6 +120,12 @@ impl<H: Host, W: Write> Host for Record<H, W> {
         Ok(n)
     }
 
+    fn now(&mut self) -> io::Result<u64> {
+        let t = self.host.now()?;
+        self.record(b'T', &[&t.to_le_bytes()])?;
+        Ok(t)
+    }
+
     fn net(&mut self, request: &[u8], answer: &mut [u8]) -> io::Result<usize> {
         self.sent.add(b'N', request);
         let n = self.host.net(request, answer)?;
@@ -226,6 +232,13 @@ impl<H: Host> Host for Replay<'_, H> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let bytes = self.next(b'I', "the program read input")?;
         Self::answer(bytes, buf)
+    }
+
+    fn now(&mut self) -> io::Result<u64> {
+        let t = self.next(b'T', "the program read input")?;
+        Ok(u64::from_le_bytes(
+            t.try_into().map_err(|_| diverged("a bad time"))?,
+        ))
     }
 
     fn net(&mut self, request: &[u8], answer: &mut [u8]) -> io::Result<usize> {

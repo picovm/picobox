@@ -376,11 +376,12 @@ fn stdin_read(buf: &mut [u8]) -> usize {
     // The program waits for input (a live environment, for its next
     // command): a time to give memory back, at no cost to running.
     frame::give_back();
-    let max = buf.len().min(worldline_abi::IO_BUF_SIZE - 8);
+    let max = buf.len().min(worldline_abi::IO_BUF_SIZE - 16);
     unsafe {
         STDIN.cast::<u64>().write_volatile(max as u64);
         let n = (IO_BUF.cast::<u64>().read_volatile() as usize).min(max);
-        buf[..n].copy_from_slice(slice::from_raw_parts(IO_BUF.add(8), n));
+        time::sync(IO_BUF.add(8).cast::<u64>().read_volatile());
+        buf[..n].copy_from_slice(slice::from_raw_parts(IO_BUF.add(16), n));
         n
     }
 }

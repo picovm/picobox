@@ -10,8 +10,8 @@ A journal holds what a run took in, no more: `wl run --record FILE`
 writes a JSON header line with what ran (the image's manifest digest, the
 command, environment, and directory as resolved from its config, whether
 it had stdin, and the wall clock at boot), then a record per read of
-stdin (`I`) and per network answer (`N`), each a tag, a u32 length, and
-the bytes, and at the end `E`, the exit (u16; 256 for a kernel panic),
+stdin (`I`, then `T`: the host's time when it came) and per network
+answer (`N`), each a tag, a u32 length, and the bytes, and at the end `E`, the exit (u16; 256 for a kernel panic),
 and a hash (u64, FNV-1a) of all the run sent out: its output and network
 requests, each tagged with its length. It wraps the `Host`, so it sees
 exactly what crosses the boundary, but for kernel messages (`LOG`),

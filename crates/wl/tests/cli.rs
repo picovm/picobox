@@ -65,3 +65,16 @@ fn stop_a_busy_environment() {
     let left = Command::new("pgrep").args(["-f", "--", &pattern]).status();
     assert!(!left.unwrap().success(), "its VM is left running");
 }
+
+/// A live environment's clock catches up to the host's when a command
+/// comes, as real time passes between an agent's steps.
+#[test]
+fn commands_bring_the_time() {
+    let id = format!("clock-{}", std::process::id());
+    wl(&["run", "-d", "--network", "none", "--name", &id, &busybox()]);
+    let date: u64 = wl(&["exec", &id, "date", "+%s"]).trim().parse().unwrap();
+    wl(&["stop", &id]);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let now = now.unwrap().as_secs();
+    assert!(date + 5 >= now && date <= now, "date {date}, host {now}");
+}

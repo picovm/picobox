@@ -42,6 +42,12 @@ pub trait Host {
     /// Read stdin (asked only if the VM has it): 0 at its end. An
     /// `Interrupted` error pauses the VM there (`Exit::Paused`).
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize>;
+    /// When the input just read came, in ns since 1970, or 0 for no real
+    /// time: the guest's wall clock catches up to it (a live environment's
+    /// clock moves on between commands, as real time does).
+    fn now(&mut self) -> io::Result<u64> {
+        Ok(0)
+    }
     /// A network request (`Net` serves them, or refuses: no network): the
     /// answer goes in `answer`; returns its length.
     fn net(&mut self, request: &[u8], answer: &mut [u8]) -> io::Result<usize>;
@@ -263,9 +269,12 @@ impl<'a> Vm<'a> {
     /// `host` paused the VM instead.
     fn read(&mut self, host: &mut dyn Host, len: usize) -> Result<bool, Box<dyn Error>> {
         let buf = &mut self.ram.as_mut_slice()[IO_BUF as usize..][..IO_BUF_SIZE];
-        let (count, bytes) = buf.split_at_mut(8);
-        match host.read(&mut bytes[..len.min(IO_BUF_SIZE - 8)]) {
-            Ok(n) => count.copy_from_slice(&(n as u64).to_le_bytes()),
+        let (head, bytes) = buf.split_at_mut(16);
+        match host.read(&mut bytes[..len.min(IO_BUF_SIZE - 16)]) {
+            Ok(n) => {
+                head[..8].copy_from_slice(&(n as u64).to_le_bytes());
+                head[8..].copy_from_slice(&host.now()?.to_le_bytes());
+            }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {
                 self.paused = Some(len);
                 return Ok(false);

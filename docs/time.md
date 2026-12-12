@@ -26,7 +26,13 @@ answer carries the host's time, and the offset moves forward (never
 back) to it. What comes from outside has real dates (TLS certificates'
 validity, signed package lists, tokens, servers checking our clock), and
 by the time any of it is checked, the first DNS answer has set the clock.
-Those answers are journaled, so a replay sees the same times. Only the
+Input brings it too: a read of stdin from a host that keeps real time
+(`wl run -i`, a live environment's commands) carries the host's time,
+so between an agent's commands the clock moves on as real time did
+(seconds of the model's thinking), and file times, `date`, and Python's
+cached bytecode behave across steps as under docker. Hosts that keep no
+real time (tests) give 0, and nothing moves. These answers and times
+are journaled, so a replay sees the same times. Only the
 wall clock steps; the boot clocks don't, so timeouts and durations in
 progress are untouched (as when NTP sets a Linux clock at boot).
 

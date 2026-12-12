@@ -179,6 +179,10 @@ impl Host for Env {
     fn net(&mut self, request: &[u8], answer: &mut [u8]) -> io::Result<usize> {
         Ok(self.net.call(request, answer))
     }
+
+    fn now(&mut self) -> io::Result<u64> {
+        Ok(crate::host_time())
+    }
 }
 
 impl Drop for Env {

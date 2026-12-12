@@ -31,7 +31,7 @@ VM exit:
 | `STDOUT` | the program's output (fd 1): the u64 written is how much of `IO_BUF` to print |
 | `STDERR` | its errors (fd 2), the same way: `wl run` keeps them apart, as `docker run` does |
 | `LOG` | kernel messages, the same way; `wl` shows them on stderr only with `WL_LOG=1`, so a program's output is its own, as under docker |
-| `STDIN` | read stdin: at most the u64 written; the VMM puts the count (u64, 0 at the end) and the bytes in `IO_BUF` |
+| `STDIN` | read stdin: at most the u64 written; the VMM puts the count (u64, 0 at the end), the host's time when it came (or 0), and the bytes in `IO_BUF` |
 | `NET` | a network request (connect, send, receive, shut down, close, wait) of the u64 written bytes in `IO_BUF`; the VMM puts the answer there, with the host's time |
 | `RELEASE` | free frames the host may take back: the u64 written is how many bytes of their addresses are in `IO_BUF` (see `memory.md`) |
 | `EXIT` | the VM is done: the u64 written is the program's exit code, or 256 if the kernel panicked (after logging why; `wl` then exits 255) |
