@@ -1,4 +1,4 @@
-//! Internet sockets, at the socket level (see worldline-abi's NET): the VMM
+//! Sockets, internet ones at the socket level (see worldline-abi's NET): the VMM
 //! has the host sockets, and the host's TCP/IP does the protocol; we keep
 //! what programs see, so fds, poll, and epoll work as for any file.
 //!
@@ -6,6 +6,7 @@
 //! container's own localhost does: a socket bound to a loopback address
 //! (or any address) and listening takes connections to that port at
 //! 127.0.0.1, ::1, or any address, each a pair of pipes (`Stream`).
+//! Unix stream sockets are the same, found by a socket file's path.
 //!
 //! Poll and epoll ask the VMM whether a host socket is ready (`ready`).
 //! What a program found not ready (a poll, or a receive or send that would
@@ -73,6 +74,8 @@ static SOCKETS: Global<Vec<Weak<RefCell<Socket>>>> = Global::new(Vec::new());
 /// frees its port).
 type Ports = BTreeMap<(u32, u16), Weak<RefCell<Socket>>>;
 static PORTS: Global<Ports> = Global::new(BTreeMap::new());
+/// Unix sockets bound to a path, by the socket file's inode.
+static UNIX: Global<BTreeMap<u64, Weak<RefCell<Socket>>>> = Global::new(BTreeMap::new());
 
 /// A request to the VMM: the result, and the answer's data, in IO_BUF
 /// until the next request.
@@ -97,19 +100,22 @@ fn call(op: u32, sock: u32, data: &[&[u8]]) -> (Result<usize>, &'static [u8]) {
 
 pub fn socket(domain: u64, ty: u64) -> Result<u64> {
     let (family, flags) = (domain as u32, ty as u32);
-    if !matches!(family, AF_INET | AF_INET6) {
-        return Err(EAFNOSUPPORT);
-    }
     let ty = flags & 0xf;
-    if !matches!(ty, SOCK_STREAM | SOCK_DGRAM) {
-        return Err(EINVAL);
-    }
-    // Without the network the VMM refuses, and the socket reaches only
-    // the guest's own loopback.
-    let host = match call(NET_SOCKET, ty, &[&family.to_le_bytes()]).0 {
-        Ok(host) => Some(host as u32),
-        Err(EAFNOSUPPORT) => None,
-        Err(e) => return Err(e),
+    let host = match (family, ty) {
+        // A Unix socket stays in the guest; a stream is all programs needed.
+        (AF_UNIX, SOCK_STREAM) => None,
+        (AF_UNIX, _) => return Err(EOPNOTSUPP),
+        (AF_INET | AF_INET6, SOCK_STREAM | SOCK_DGRAM) => {
+            // Without the network the VMM refuses, and the socket reaches
+            // only the guest's own loopback.
+            match call(NET_SOCKET, ty, &[&family.to_le_bytes()]).0 {
+                Ok(host) => Some(host as u32),
+                Err(EAFNOSUPPORT) => None,
+                Err(e) => return Err(e),
+            }
+        }
+        (AF_INET | AF_INET6, _) => return Err(EINVAL),
+        _ => return Err(EAFNOSUPPORT),
     };
     let socket = Rc::new(RefCell::new(Socket::new(ty, family, host)));
     let sockets = SOCKETS.get();
@@ -143,6 +149,16 @@ fn parse(addr: &[u8]) -> Result<(u16, bool)> {
 /// Bind `socket` (whose fields are `s`) to `addr`, one of the guest's own;
 /// port 0 picks a free one, from Linux's ephemeral range.
 fn bind_to(socket: &SocketRef, s: &mut Socket, addr: &[u8]) -> Result<()> {
+    if s.family == AF_UNIX {
+        // A socket file at the path, which connects find the socket by.
+        let (dir, name) = fs::resolve_parent(&fd::cwd(), unix_path(addr)?)?;
+        let mode = S_IFSOCK | 0o777 & !fd::files().umask;
+        let file = fs::insert(&dir, name, mode, Kind::File(fs::Data::Owned(Vec::new())));
+        let file = file.map_err(|e| if e == EEXIST { EADDRINUSE } else { e })?;
+        UNIX.get().insert(file.borrow().ino, Rc::downgrade(socket));
+        s.local = Some([&addr[..2], unix_path(addr)?, b"\0"].concat());
+        return Ok(());
+    }
     let (port, own) = parse(addr)?;
     if !own {
         return Err(EADDRNOTAVAIL);
@@ -163,9 +179,21 @@ fn bind_to(socket: &SocketRef, s: &mut Socket, addr: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// Any address of `family`, port 0.
+/// A sockaddr_un's path (an abstract name, with a leading NUL, nothing
+/// has needed).
+fn unix_path(addr: &[u8]) -> Result<&[u8]> {
+    if addr.len() > 110 || addr.get(..2) != Some(&UNNAMED) {
+        return Err(EINVAL);
+    }
+    let path = &addr[2..];
+    let path = &path[..path.iter().position(|&b| b == 0).unwrap_or(path.len())];
+    if path.is_empty() { Err(EINVAL) } else { Ok(path) }
+}
+
+/// Any address of `family`, port 0 (a Unix socket's: unnamed).
 fn any(family: u32) -> Vec<u8> {
     let mut addr = match family {
+        AF_UNIX => alloc::vec![0; 2],
         AF_INET => alloc::vec![0; 16],
         _ => alloc::vec![0; 28],
     };
@@ -211,6 +239,15 @@ pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
         s.peer = None;
         return Ok(0);
     }
+    if s.family == AF_UNIX {
+        let file = crate::file::lookup(AT_FDCWD as u64, unix_path(addr)?, true)?;
+        let listener = UNIX.get().get(&file.borrow().ino).and_then(Weak::upgrade);
+        let listening = |l: &SocketRef| !Rc::ptr_eq(l, &socket) && l.borrow().queue.is_some();
+        let listener = listener.filter(listening).ok_or(ECONNREFUSED)?;
+        join(&mut s, &listener);
+        s.peer = Some(addr.to_vec());
+        return Ok(0);
+    }
     let (port, own) = parse(addr)?;
     // An IPv4 address reaches an IPv4 listener, or else an IPv6 one, which
     // takes IPv4 connections too (as Linux's do unless IPv6 only).
@@ -228,15 +265,17 @@ pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
                 local[2..4].fill(0);
                 bind_to(&socket, &mut s, &local)?;
             }
-            let (to_server, to_client) = (Pipe::new(), Pipe::new());
-            s.stream = Some(Stream { rx: Some(to_client.clone()), tx: Some(to_server.clone()) });
-            let mut l = listener.borrow_mut();
-            let mut server = Socket::new(s.ty, s.family, None);
-            (server.local, server.peer) = (l.local.clone(), s.local.clone());
-            server.stream = Some(Stream { rx: Some(to_server), tx: Some(to_client) });
-            let server = Rc::new(RefCell::new(server));
-            l.queue.as_mut().unwrap().push_back(server);
-            crate::proc::event();
+            // Bound to any address: it is from the one it reaches, as
+            // Linux picks it (Redis lets only loopback peers in).
+            let ip = if s.family == AF_INET { 4..8 } else { 8..24 };
+            if let Some(local) = &mut s.local
+                && local.get(ip.clone()).is_some_and(|b| b.iter().all(|&b| b == 0))
+                && addr.len() >= ip.end
+                && local[..2] == addr[..2]
+            {
+                local[ip.clone()].copy_from_slice(&addr[ip]);
+            }
+            join(&mut s, &listener);
         }
         None => {
             let none = if own { ECONNREFUSED } else { ENETUNREACH };
@@ -245,6 +284,20 @@ pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
     }
     s.peer = Some(addr.to_vec());
     Ok(0)
+}
+
+/// Connect `s` to `listener`: two pipes, one each way, and the server's
+/// end in the listener's queue for `accept`.
+fn join(s: &mut Socket, listener: &SocketRef) {
+    let (to_server, to_client) = (Pipe::new(), Pipe::new());
+    s.stream = Some(Stream { rx: Some(to_client.clone()), tx: Some(to_server.clone()) });
+    let mut l = listener.borrow_mut();
+    let mut server = Socket::new(s.ty, s.family, None);
+    (server.local, server.peer) =
+        (l.local.clone(), Some(s.local.clone().unwrap_or(UNNAMED.to_vec())));
+    server.stream = Some(Stream { rx: Some(to_server), tx: Some(to_client) });
+    l.queue.as_mut().unwrap().push_back(Rc::new(RefCell::new(server)));
+    crate::proc::event();
 }
 
 /// Only to the guest's own addresses (binding to any address and port 0,
@@ -265,7 +318,7 @@ pub fn listen(fd: u64) -> Result<u64> {
     if s.ty != SOCK_STREAM {
         return Err(EOPNOTSUPP);
     }
-    if s.local.is_none() {
+    if s.local.is_none() && s.family != AF_UNIX {
         let any = any(s.family);
         bind_to(&socket, &mut s, &any)?;
     }

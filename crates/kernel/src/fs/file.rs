@@ -156,10 +156,14 @@ pub fn write_from(fd: u64, bytes: &[u8]) -> Result<u64> {
 
 /// A write at `off`, leaving the file position alone.
 pub fn pwrite64(fd: u64, buf: u64, len: u64, off: u64) -> Result<u64> {
-    let f = file(fd)?;
-    let pos = core::mem::replace(&mut f.borrow_mut().pos, off);
-    let n = write_bytes(&f, user_bytes(buf, len as usize));
-    f.borrow_mut().pos = pos;
+    write_at(&file(fd)?, user_bytes(buf, len as usize), off)
+}
+
+/// A write at `pos`, the file's position unchanged.
+fn write_at(f: &FileRef, bytes: &[u8], pos: u64) -> Result<u64> {
+    let old = core::mem::replace(&mut f.borrow_mut().pos, pos);
+    let n = write_bytes(f, bytes);
+    f.borrow_mut().pos = old;
     n
 }
 
@@ -462,22 +466,45 @@ fn chown(node: &NodeRef, uid: u64, gid: u64) -> Result<u64> {
 /// Copy from a file to any fd, as read + write. `offset`, if not NULL,
 /// replaces the file position.
 pub fn sendfile(out: u64, input: u64, offset: u64, count: u64) -> Result<u64> {
+    splice(input, offset, out, 0, count)
+}
+
+/// Copy between fds, as read + write (Linux wants a pipe at one end; GNU
+/// grep drains its input into /dev/null so). An offset, if not NULL,
+/// stands for that file's position and moves on. A file's position moves
+/// by what was written; a pipe's bytes are gone even if the write fails.
+pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Result<u64> {
     let (out, input) = (file(out)?, file(input)?);
+    let pipe = |f: &FileRef| matches!(f.borrow().node.borrow().kind, Kind::Pipe(_));
+    if in_off != 0 && pipe(&input) || out_off != 0 && pipe(&out) {
+        return Err(ESPIPE);
+    }
+    if out.borrow().flags & O_ACCMODE == O_RDONLY {
+        return Err(EBADF);
+    }
+    if count == 0 {
+        return Ok(0);
+    }
+    let at =
+        |off: u64| (off != 0).then(|| u64::from_le_bytes(user_bytes(off, 8).try_into().unwrap()));
     let mut buf = [0u8; 4096];
     let len = (count as usize).min(buf.len());
-    let n = if offset == 0 {
-        let mut f = input.borrow_mut();
-        let n = read_at(&f, &mut buf[..len], f.pos)?;
-        f.pos += n;
-        n
-    } else {
-        let off = user_bytes_mut(offset, 8);
-        let pos = u64::from_le_bytes(off[..].try_into().unwrap());
-        let n = read_at(&input.borrow(), &mut buf[..len], pos)?;
-        off.copy_from_slice(&(pos + n).to_le_bytes());
-        n
+    let pos = at(in_off).unwrap_or(input.borrow().pos);
+    let n = read_at(&input.borrow(), &mut buf[..len], pos)?;
+    let bytes = &buf[..n as usize];
+    let written = match at(out_off) {
+        None => write_bytes(&out, bytes)?,
+        Some(to) => {
+            let w = write_at(&out, bytes, to)?;
+            crate::write_u64s(out_off, &[to + w]);
+            w
+        }
     };
-    write_bytes(&out, &buf[..n as usize])
+    match in_off {
+        0 => input.borrow_mut().pos = pos + written,
+        _ => crate::write_u64s(in_off, &[pos + written]),
+    }
+    Ok(written)
 }
 
 pub fn pipe2(fds: u64, flags: u64) -> Result<u64> {

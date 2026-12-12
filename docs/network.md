@@ -36,7 +36,13 @@ own localhost does: binding is to a loopback address or any address
 32768-60999), `listen` makes a queue, and a connect to that port at
 127.0.0.1, ::1, or any address puts a connection in it (an IPv4 connect
 reaches an IPv6 listener when no IPv4 one is there): two
-pipes, one each way (`Stream`), the same as a socketpair. With nothing
+pipes, one each way (`Stream`), the same as a socketpair. A client bound
+to any address is then from the address it reached, as Linux picks it
+(Redis lets only loopback peers in). Unix stream sockets work the same
+way, by path: `bind` makes a socket file, `connect` finds its listener
+by the file's inode (`ENOENT` with no file, `ECONNREFUSED` with no
+listener); abstract names, datagrams, and the abstract name Linux binds
+an unbound socket to at `listen` aren't there. With nothing
 listening there, the connect goes to the VMM, which refuses it
 (`ECONNREFUSED`); a VMM without the network refuses it too, and other
 addresses are `ENETUNREACH`. The kernel puts an `/etc/hosts` naming localhost in place

@@ -6,7 +6,9 @@
 
 use guest::errno::*;
 use guest::linux::*;
-use guest::net::{AF_UNIX, MSG_DONTWAIT, SO_TYPE, SOCK_SEQPACKET, SOCK_STREAM, SOL_SOCKET};
+use guest::net::{
+    AF_INET, AF_UNIX, MSG_DONTWAIT, SO_TYPE, SOCK_SEQPACKET, SOCK_STREAM, SOL_SOCKET,
+};
 use guest::{println, syscall3};
 
 guest::entry!(main);
@@ -170,5 +172,65 @@ fn main() -> u64 {
     syscall3(__NR_pipe2, again.as_mut_ptr() as u64, 0, 0);
     let r = add(ep, again[0] as u64, EPOLLIN, 0);
     println!("reused fd {}: added {r}", again[0] == fds[0]);
+
+    // A Unix socket bound to a path (redis-server's unixsocket): a socket
+    // file, listened on, connected to, and talked over both ways.
+    let mut name = [0u8; 110];
+    name[..2].copy_from_slice(&(AF_UNIX as u16).to_le_bytes());
+    name[2..11].copy_from_slice(b"data/sock");
+    let unix = || sys(__NR_socket, AF_UNIX as u64, SOCK_STREAM as u64, 0, 0) as u64;
+    let (server, client) = (unix(), unix());
+    let (addr, len) = (name.as_ptr() as u64, 2 + 10);
+    let bound = sys(__NR_bind, server, addr, len, 0);
+    let is_socket = guest::stat(c"data/sock", 0).is_ok_and(|st| st.st_mode & S_IFMT == S_IFSOCK);
+    sys(__NR_listen, server, 8, 0, 0);
+    let connected = sys(__NR_connect, client, addr, len, 0);
+    let conn = sys(__NR_accept4, server, 0, 0, 0) as u64;
+    guest::write(client, b"ping");
+    let n = guest::read(conn, &mut buf);
+    guest::write(conn, b"pong");
+    let m = guest::read(client, &mut buf[4..]);
+    println!(
+        "unix socket: bind {bound}, a socket file {is_socket}, connect {connected}, {:?}",
+        core::str::from_utf8(&buf[..(n + m) as usize])
+    );
+    name[2..13].copy_from_slice(b"data/nosock");
+    let missing = sys(__NR_connect, unix(), name.as_ptr() as u64, 2 + 12, 0);
+    println!("no such socket: ENOENT {}", -missing == ENOENT as i64);
+    // Bound, not listening, connecting to its own path; bound again.
+    name[2..13].copy_from_slice(b"data/sock2\0");
+    let lone = unix();
+    sys(__NR_bind, lone, name.as_ptr() as u64, 2 + 11, 0);
+    let own = sys(__NR_connect, lone, name.as_ptr() as u64, 2 + 11, 0);
+    let again = sys(__NR_bind, unix(), name.as_ptr() as u64, 2 + 11, 0);
+    println!(
+        "to itself: ECONNREFUSED {}; bound again: EADDRINUSE {}",
+        -own == ECONNREFUSED as i64,
+        -again == EADDRINUSE as i64
+    );
+    syscall3(__NR_unlinkat, AT_FDCWD as u64, c"data/sock2".as_ptr() as u64, 0);
+    syscall3(__NR_unlinkat, AT_FDCWD as u64, c"data/sock".as_ptr() as u64, 0);
+
+    // A client bound to any address connects from the one it reaches
+    // (Redis lets only loopback peers in).
+    let inet = || sys(__NR_socket, AF_INET as u64, SOCK_STREAM as u64, 0, 0) as u64;
+    let sockaddr = |ip: [u8; 4]| {
+        let mut a = [0u8; 16];
+        a[..2].copy_from_slice(&(AF_INET as u16).to_le_bytes());
+        a[4..8].copy_from_slice(&ip);
+        a
+    };
+    let (server, client) = (inet(), inet());
+    let mut at = sockaddr([127, 0, 0, 1]);
+    sys(__NR_bind, server, at.as_ptr() as u64, 16, 0);
+    sys(__NR_listen, server, 8, 0, 0);
+    let mut len = 16u32;
+    sys(__NR_getsockname, server, at.as_mut_ptr() as u64, &raw mut len as u64, 0);
+    let any = sockaddr([0, 0, 0, 0]);
+    sys(__NR_bind, client, any.as_ptr() as u64, 16, 0);
+    sys(__NR_connect, client, at.as_ptr() as u64, 16, 0);
+    let mut peer = [0u8; 16];
+    let conn = sys(__NR_accept4, server, peer.as_mut_ptr() as u64, &raw mut len as u64, 0);
+    println!("accepted {}, from {:?}", conn >= 0, &peer[4..8]);
     0
 }

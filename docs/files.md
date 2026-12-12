@@ -37,7 +37,10 @@ the answer, so nothing runs meanwhile and the run doesn't depend on when
 input comes (poll says it is always readable). 1 and 2 are the VMM's
 `STDOUT` and `STDERR`, kept apart as `docker run` keeps them, each like a
 pipe, as without `-t`.
-`readv` and `writev` take the buffers in turn and stop at a short
+`sendfile` and `splice` copy between fds as a read and a write (GNU grep
+drains its input into `/dev/null` with `splice`): a file's position moves
+by what was written, but a pipe's bytes are gone if the write fails. `readv` and `writev`
+take the buffers in turn and stop at a short
 transfer, as Linux does: a socket takes what it can, and the program
 writes the rest. Pipes have unbounded buffers, so writers never block, and writing with no
 readers left is `EPIPE` and SIGPIPE to the writer (`proc::sigpipe`; a

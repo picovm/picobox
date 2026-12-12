@@ -178,6 +178,7 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_close_range => fd::close_range(a0, a1, a2),
             __NR_getcwd => fd::getcwd(a0, a1),
             __NR_sendfile => file::sendfile(a0, a1, a2, a3),
+            __NR_splice => file::splice(a0, a1, a2, a3, a4),
             __NR_ioctl => fd::ioctl(a0, a1, a2),
             __NR_ppoll => poll::poll(a0, a1, (a2 != 0).then(|| time::timespec(a2))),
             __NR_pselect6 => poll::select(a0, [a1, a2, a3], (a4 != 0).then(|| time::timespec(a4))),

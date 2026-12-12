@@ -151,5 +151,29 @@ fn main() -> u64 {
         same == fd as i64,
         -dup3 == EINVAL as i64
     );
+    // splice: a pipe's bytes into a file, back from it at an offset, and
+    // into /dev/null (GNU grep drains its input so when its output is it).
+    let mut pipe = [0u32; 2];
+    guest::syscall3(__NR_pipe2, pipe.as_mut_ptr() as u64, 0, 0);
+    let (r, w) = (pipe[0] as u64, pipe[1] as u64);
+    guest::write(w, b"hello");
+    let file = guest::open(c"data/spliced", O_RDWR | O_CREAT | O_TRUNC) as u64;
+    let into = guest::syscall6(__NR_splice, r, 0, file, 0, 5, 0);
+    let mut off = 1u64;
+    let back = guest::syscall6(__NR_splice, file, &raw mut off as u64, w, 0, 64, 0);
+    let mut buf = [0u8; 8];
+    let n = guest::read(r, &mut buf);
+    guest::write(w, b"drained");
+    let null = guest::open(c"/dev/null", O_WRONLY) as u64;
+    let drained = guest::syscall6(__NR_splice, r, 0, null, 0, 64, 0);
+    // Nothing asked of an empty pipe is nothing, at once; an offset on a
+    // pipe is ESPIPE.
+    let nothing = guest::syscall6(__NR_splice, r, 0, null, 0, 0, 0);
+    let piped = guest::syscall6(__NR_splice, r, &raw mut off as u64, null, 0, 1, 0);
+    println!("splice of 0: {nothing}; an offset on a pipe: ESPIPE {}", -piped == ESPIPE as i64);
+    println!(
+        "splice: {into}, back {back} {:?} to offset {off}, to /dev/null {drained}",
+        core::str::from_utf8(&buf[..n.max(0) as usize])
+    );
     0
 }
