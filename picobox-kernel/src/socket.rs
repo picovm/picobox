@@ -183,7 +183,7 @@ pub fn socketpair(domain: u64, type_and_flags: u64, sv: u64) -> Result<u64> {
 /// socket's bind never reaches the VMM (binding to any address and port 0,
 /// as resolvers do before sending, is what the host does anyway).
 pub fn bind(fd: u64, addr: u64, len: u64) -> Result<u64> {
-    let (socket, _) = socket_of(fd, 0)?;
+    let socket = socket_of(fd)?;
     let mut s = socket.borrow_mut();
     if let State::Connected { peer: Addr::Netlink, .. } = s.state {
         // Port id 0, the kernel's, which its answers carry too: its name
@@ -212,7 +212,7 @@ pub fn bind(fd: u64, addr: u64, len: u64) -> Result<u64> {
 /// host's 127.0.0.1, at the same port; a host socket is closed. Listening
 /// again keeps the queue, with the new backlog.
 pub fn listen(fd: u64, backlog: u64) -> Result<u64> {
-    let (socket, _) = socket_of(fd, 0)?;
+    let socket = socket_of(fd)?;
     let mut s = socket.borrow_mut();
     if s.ty != SOCK_STREAM {
         return Err(EOPNOTSUPP);
@@ -250,7 +250,7 @@ pub fn accept4(fd: u64, addr: u64, addr_len: u64, flags: u64) -> Result<u64> {
     if flags & !((O_NONBLOCK | O_CLOEXEC) as u64) != 0 {
         return Err(EINVAL);
     }
-    let (socket, nonblock) = socket_of(fd, 0)?;
+    let (socket, nonblock) = io_socket(fd, 0)?;
     let s = &mut *socket.borrow_mut();
     let State::Listening { queue, host, .. } = &mut s.state else { return Err(EINVAL) };
     wait::wait_on(wait::Key::Ino(s.ino)); // a connect wakes it
@@ -294,7 +294,7 @@ pub fn accept4(fd: u64, addr: u64, addr_len: u64, flags: u64) -> Result<u64> {
 /// address with no listener on the port is refused: the guest's loopback
 /// is its own, as a container's, never the host's.
 pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
-    let (socket, nonblock) = socket_of(fd, 0)?;
+    let (socket, nonblock) = io_socket(fd, 0)?;
     let s = &mut *socket.borrow_mut();
     let addr = user_sockaddr(addr, len)?;
     if is_family(addr, AF_UNSPEC) && matches!(s.state, State::Host(_)) {
@@ -347,15 +347,17 @@ pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
 }
 
 pub fn sendto(fd: u64, buf: u64, len: u64, flags: u64, addr: u64, addr_len: u64) -> Result<u64> {
-    let (socket, nonblock) = socket_of(fd, flags)?;
+    let flags = flags as u32;
+    let (socket, nonblock) = io_socket(fd, flags)?;
     let bytes = user::bytes(buf, len as usize)?;
     let to = user_sockaddr(addr, addr_len)?;
     send(&socket, nonblock, bytes, to, Vec::new(), flags)
 }
 
 pub fn recvfrom(fd: u64, buf: u64, len: u64, flags: u64, addr: u64, addr_len: u64) -> Result<u64> {
-    let (socket, nonblock) = socket_of(fd, flags)?;
-    let received = recv(&socket, user::bytes_mut(buf, len as usize)?, nonblock, flags as u32)?;
+    let flags = flags as u32;
+    let (socket, nonblock) = io_socket(fd, flags)?;
+    let received = recv(&socket, user::bytes_mut(buf, len as usize)?, nonblock, flags)?;
     if addr != 0 {
         user::write_with_len(&received.from, addr, addr_len)?;
     }
@@ -363,7 +365,7 @@ pub fn recvfrom(fd: u64, buf: u64, len: u64, flags: u64, addr: u64, addr_len: u6
 }
 
 pub fn shutdown(fd: u64, how: u64) -> Result<u64> {
-    let (socket, _) = socket_of(fd, 0)?;
+    let socket = socket_of(fd)?;
     let how = how as u32;
     if how > SHUT_RDWR {
         return Err(EINVAL);
@@ -384,7 +386,7 @@ pub fn shutdown(fd: u64, how: u64) -> Result<u64> {
 
 /// Where bound, or else any address (`unbound_name`).
 pub fn getsockname(fd: u64, addr: u64, addr_len: u64) -> Result<u64> {
-    let (socket, _) = socket_of(fd, 0)?;
+    let socket = socket_of(fd)?;
     let s = socket.borrow();
     let name = s.local.clone().unwrap_or_else(|| unbound_name(s.family, s.peer()));
     user::write_with_len(&name.bytes(), addr, addr_len)?;
@@ -392,7 +394,7 @@ pub fn getsockname(fd: u64, addr: u64, addr_len: u64) -> Result<u64> {
 }
 
 pub fn getpeername(fd: u64, addr: u64, addr_len: u64) -> Result<u64> {
-    let (socket, _) = socket_of(fd, 0)?;
+    let socket = socket_of(fd)?;
     let s = socket.borrow();
     let name = match &s.state {
         // Connecting isn't connected, as Linux's SYN_SENT.
@@ -409,7 +411,7 @@ pub fn getpeername(fd: u64, addr: u64, addr_len: u64) -> Result<u64> {
 /// sets it on a socketpair, and finds a zygote child's pid that way). Each
 /// is logged as missing, once, except those that are harmless to leave.
 pub fn setsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<u64> {
-    let (socket, _) = socket_of(fd, 0)?;
+    let socket = socket_of(fd)?;
     let key = (level as u32, name as u32);
     match key {
         // Harmless: Nagle is off on the host's streams always (live.rs),
@@ -434,7 +436,7 @@ pub fn setsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<
 /// as 0, logged as missing, because Linux has its own (iperf3 reads
 /// TCP_MAXSEG's 0 as "nonsense").
 pub fn getsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<u64> {
-    let (socket, _) = socket_of(fd, 0)?;
+    let socket = socket_of(fd)?;
     let mut s = socket.borrow_mut();
     let key = (level as u32, name as u32);
     let set = s.options.get(&key).copied();
@@ -488,12 +490,17 @@ fn install(socket: SocketRef, flags: u32) -> Result<u64> {
     fd::install_backing(Backing::Socket(socket), O_RDWR, flags)
 }
 
+/// An fd's socket.
+fn socket_of(fd: u64) -> Result<SocketRef> {
+    Ok(io_socket(fd, 0)?.0)
+}
+
 /// An fd's socket, and whether a call on it that would block fails
 /// instead (O_NONBLOCK, or `flags`' MSG_DONTWAIT).
-fn socket_of(fd: u64, flags: u64) -> Result<(SocketRef, bool)> {
+fn io_socket(fd: u64, flags: u32) -> Result<(SocketRef, bool)> {
     let file = fd::hold(fd)?;
     let open = file.borrow();
-    let nonblock = open.nonblock() || flags as u32 & MSG_DONTWAIT != 0;
+    let nonblock = open.nonblock() || flags & MSG_DONTWAIT != 0;
     let Backing::Socket(socket) = &open.backing else { return Err(ENOTSOCK) };
     Ok((socket.clone(), nonblock))
 }
@@ -520,7 +527,7 @@ pub fn send(
     bytes: &[u8],
     to: &[u8],
     files: Vec<OpenFileRef>,
-    flags: u64,
+    flags: u32,
 ) -> Result<u64> {
     let s = &mut *socket.borrow_mut();
     let sent = match &mut s.state {
@@ -557,7 +564,7 @@ pub fn send(
         State::Fixed(channel) => output(*channel, bytes),
         _ => Err(if to.is_empty() { ENOTCONN } else { ENETUNREACH }),
     };
-    if flags as u32 & MSG_NOSIGNAL != 0 { sent } else { crate::signal::sigpipe(sent) }
+    if flags & MSG_NOSIGNAL != 0 { sent } else { crate::signal::sigpipe(sent) }
 }
 
 /// Send bytes out on a VMM channel from boot, all of them taken, a SEND at
@@ -587,7 +594,7 @@ pub fn recv(socket: &SocketRef, out: &mut [u8], nonblock: bool, flags: u32) -> R
         State::Connected { ends, peer, .. } => (ends, peer.bytes()),
         // A datagram's sender is not kept: unnamed too.
         State::Datagram { ends, .. } => (ends, Vec::new()),
-        State::Host(host) => return host.recv(out, nonblock, flags & MSG_PEEK != 0, 0, s.ino),
+        State::Host(host) => return host.recv(out, nonblock, flags, 0, s.ino),
         State::Fixed(Channel::CONTROL) => {
             let len = net::read_control(out, nonblock)? as u64;
             return Ok(Received { len, ..Default::default() });
@@ -1102,7 +1109,8 @@ const MAX_PASSED: usize = 253;
 const CMSG_ALIGN: usize = 8;
 
 pub fn sendmsg(fd: u64, msg: u64, flags: u64) -> Result<u64> {
-    let (socket, nonblock) = socket_of(fd, flags)?;
+    let flags = flags as u32;
+    let (socket, nonblock) = io_socket(fd, flags)?;
     send_msghdr(&socket, nonblock, &user::read_struct(msg)?, flags)
 }
 
@@ -1112,7 +1120,8 @@ pub fn sendmsg(fd: u64, msg: u64, flags: u64) -> Result<u64> {
 /// its two queries this way.
 pub fn sendmmsg(fd: u64, msgs: u64, count: u64, flags: u64) -> Result<u64> {
     let count = count as u32;
-    let (socket, nonblock) = socket_of(fd, flags)?;
+    let flags = flags as u32;
+    let (socket, nonblock) = io_socket(fd, flags)?;
     let mut sent = 0;
     for i in 0..count.min(UIO_MAXIOV) as u64 {
         let at = msgs + i * size_of::<mmsghdr>() as u64;
@@ -1133,7 +1142,8 @@ pub fn sendmmsg(fd: u64, msgs: u64, count: u64, flags: u64) -> Result<u64> {
 /// control buffer is dropped, with MSG_CTRUNC. musl's resolver receives
 /// this way, as do Rust's spawning and Chrome's processes from each other.
 pub fn recvmsg(fd: u64, msg: u64, flags: u64) -> Result<u64> {
-    let (socket, nonblock) = socket_of(fd, flags)?;
+    let flags = flags as u32;
+    let (socket, nonblock) = io_socket(fd, flags)?;
     let m: msghdr = user::read_struct(msg)?;
     let iovs = user::iovecs(m.msg_iov as u64, m.msg_iovlen, EMSGSIZE)?;
     let bufs: Vec<_> = iovs
@@ -1141,9 +1151,9 @@ pub fn recvmsg(fd: u64, msg: u64, flags: u64) -> Result<u64> {
         .collect::<Result<_>>()?;
     let room = bufs.iter().map(|b| b.len()).sum::<usize>();
     let mut buf = alloc::vec![0; room.min(MAX_RECV)];
-    let peek = flags as u32 & MSG_PEEK != 0;
+    let peek = flags & MSG_PEEK != 0;
     // Asked with MSG_TRUNC, a datagram's whole length, for msg_flags.
-    let whole = flags as u32 | MSG_TRUNC;
+    let whole = flags | MSG_TRUNC;
     let Received { len, from, passed } = recv(&socket, &mut buf, nonblock, whole)?;
     let cut = len as usize > buf.len();
     let mut full = len as usize == buf.len();
@@ -1161,13 +1171,12 @@ pub fn recvmsg(fd: u64, msg: u64, flags: u64) -> Result<u64> {
         let at = buf.len();
         buf.resize(room.min(at + MAX_RECV), 0);
         // Non-blocking: only what is there now.
-        let len = host.recv(&mut buf, true, false, at, ino)?.len as usize;
+        let len = host.recv(&mut buf, true, 0, at, ino)?.len as usize;
         full = len == buf.len();
         buf.truncate(len);
     }
     // What was copied, or a datagram's whole length, past it (MSG_TRUNC).
-    let n =
-        if flags as u32 & MSG_TRUNC != 0 { (buf.len() as u64).max(len) } else { buf.len() as u64 };
+    let n = if flags & MSG_TRUNC != 0 { (buf.len() as u64).max(len) } else { buf.len() as u64 };
     let mut rest = &buf[..];
     for b in bufs {
         let k = rest.len().min(b.len());
@@ -1179,7 +1188,7 @@ pub fn recvmsg(fd: u64, msg: u64, flags: u64) -> Result<u64> {
         user::write_with_len(&from, m.msg_name as u64, name_len)?;
     }
     let control = user::bytes_mut(m.msg_control as u64, m.msg_controllen)?;
-    let cloexec = flags as u32 & MSG_CMSG_CLOEXEC != 0;
+    let cloexec = flags & MSG_CMSG_CLOEXEC != 0;
     let (used, control_cut) = put_control(control, passed, cloexec);
     let msg_flags = control_cut | if cut { MSG_TRUNC } else { 0 };
     user::write_struct(msg + offset_of!(msghdr, msg_controllen) as u64, &used)?;
@@ -1215,7 +1224,7 @@ fn put_control(control: &mut [u8], passed: pipe::Passed, cloexec: bool) -> (usiz
 /// A send from a struct msghdr `m`: its iovecs, to its address, passing
 /// the files its control messages name (SCM_RIGHTS: on a Unix socket; a
 /// sender's own credentials go without being sent).
-fn send_msghdr(socket: &SocketRef, nonblock: bool, m: &msghdr, flags: u64) -> Result<u64> {
+fn send_msghdr(socket: &SocketRef, nonblock: bool, m: &msghdr, flags: u32) -> Result<u64> {
     let control = user::bytes(m.msg_control as u64, m.msg_controllen)?;
     let mut files = Vec::new();
     let mut at = 0;

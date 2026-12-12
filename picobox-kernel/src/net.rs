@@ -364,10 +364,11 @@ impl Inet {
         &mut self,
         out: &mut [u8],
         nonblock: bool,
-        peek: bool,
+        flags: u32,
         mut got: usize,
         ino: u64,
     ) -> Result<Received> {
+        let peek = flags & MSG_PEEK != 0;
         let stream = !matches!(self, Inet::Datagram { .. });
         let Some(channel) = self.channel() else {
             // A stream never connected; a datagram socket waits for one sent to it.
