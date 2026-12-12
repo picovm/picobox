@@ -59,6 +59,33 @@ the kernel again: `mincore`, a read into the program's own mapping).
 Two live `&mut` to the same state are undefined behavior even when
 nothing goes wrong today; the places known to break it are in the known gaps.
 
+## Where state lives
+
+The kernel's state is its statics (`Global`s, each file's at its top),
+and what they hold; "boot" is set at boot and never reset, only changed
+as the run goes:
+
+| State | File | Holds | Reset |
+|---|---|---|---|
+| Threads and processes (`TASKS`) | `proc.rs` | each thread's registers, FPU, signals, and what its syscall waits on (`awaits`, `waits`); each process's ids, handlers, alarm, space, and fds; the running thread and the scheduler's counts | pid 1 at boot; a thread's waits at each try of its syscall; at exec, the handlers, the other threads, the FPU, the alternate stack; at exit, the threads, a zombie until waited for |
+| Address spaces (`Space`, a process's `SpaceRef`) | `mm.rs` | VMAs and page tables | replaced at exec; freed by the last process or thread holding it |
+| Fd tables (`Files`, the process's) | `fd.rs` | each fd's open file and close-on-exec, the working and root directories, the umask | close-on-exec fds at exec; dropped at exit |
+| Frames and the kernel heap | `frame.rs` | the frames never handed out (`BOTTOM`, `NEXT`), RAM's and the image's end, the free frames, each frame's count, the heap | boot |
+| The file tree | `fs.rs` | the image's index, the root, its nodes looked up, the next inode | boot; a node goes with its last name and holder |
+| `/proc` | `procfs.rs` | its inode numbers and its own names | boot |
+| Sockets inside the guest | `socket.rs` | bound ports, the next ephemeral port, Unix sockets by inode | boot; a port or path is free once its socket is gone |
+| Host channels | `outbound.rs` | each dialed channel's last edge; the last WAIT's channels and answers | a channel at its hangup; the WAIT's lists at each WAIT |
+| Clocks and randomness | `time.rs` | time since boot, the boot time, the two generators' states | boot; they only move on |
+| The VMM's side | `vmm.rs` | stdin read ahead, the log level, what `missing` has logged | boot |
+| The CPU's tables | `arch.rs` | GDT, TSS, IDT | boot |
+| Debug counters | `sched.rs`, `frame.rs`, `main.rs` | for the trace line and the tests: threads scanned, allocations, frames taken, allocations traced | boot |
+
+Pipes, sockets, and open file descriptions are no static's: their
+holders' `Rc`s keep them. A checkpoint or a branch carries all of it,
+being guest RAM; the one thing outside is the host's side of the
+channels, the VMM's sockets, which a branch's copy starts without
+(`vmm.md`).
+
 ## Syscalls (`main.rs`, `fixed.rs`, `mm.rs`, `vmm.rs`)
 
 `handle_syscall` dispatches on the number, in groups that each name the
