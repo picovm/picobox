@@ -319,7 +319,7 @@ impl Vm {
         assert_eq!(ran, Err(libc::EINTR), "the vCPU didn't stop");
         let entries = KERNEL_MSRS.map(|index| kvm_msr_entry { index, ..Default::default() });
         let mut msrs = Msrs::from_entries(&entries)?;
-        vcpu.get_msrs(&mut msrs)?;
+        all_msrs(vcpu.get_msrs(&mut msrs)?, &msrs)?;
         Ok(Cpu {
             regs: vcpu.get_regs()?,
             sregs: vcpu.get_sregs()?,
@@ -379,7 +379,8 @@ fn restore_cpu(vm: &VmFd, state: &Cpu) -> Result<VcpuFd, Box<dyn Error>> {
     // SAFETY: no state component is enabled dynamically (XCR0 is x87,
     // SSE, and AVX; AMX would be), so the classic 4 KiB area holds it all.
     unsafe { vcpu.set_xsave(&state.xsave)? };
-    vcpu.set_msrs(&Msrs::from_entries(&state.msrs)?)?;
+    let msrs = Msrs::from_entries(&state.msrs)?;
+    all_msrs(vcpu.set_msrs(&msrs)?, &msrs)?;
     vcpu.set_regs(&state.regs)?;
     Ok(vcpu)
 }
@@ -855,7 +856,7 @@ fn create_vcpu(vm: &VmFd) -> Result<VcpuFd, Box<dyn Error>> {
     let mask = RFLAGS_TF | RFLAGS_IF | RFLAGS_DF | RFLAGS_IOPL | RFLAGS_NT | RFLAGS_AC;
     let entry = |index, data| kvm_msr_entry { index, data, ..Default::default() };
     let msrs = Msrs::from_entries(&[entry(MSR_STAR, star), entry(MSR_SFMASK, mask)])?;
-    vcpu.set_msrs(&msrs)?;
+    all_msrs(vcpu.set_msrs(&msrs)?, &msrs)?;
 
     // The kernel's _start (its arch.rs), which the build puts first.
     let rip = KERNEL_VIRT + KERNEL_SLOT.0;
@@ -884,6 +885,16 @@ fn msr_filter(vm: &VmFd) -> Result<(), Box<dyn Error>> {
     Ok(vm.set_msr_filter(MsrFilterDefaultAction::DENY, &[guest])?)
 }
 
+/// KVM_GET/SET_MSRS's count of MSRs done, which stops at the first one KVM
+/// refuses: an error short of all those `asked`.
+fn all_msrs(done: usize, asked: &Msrs) -> Result<(), Box<dyn Error>> {
+    let asked = asked.as_slice().len();
+    if done != asked {
+        return Err(format!("KVM did {done} of {asked} MSRs").into());
+    }
+    Ok(())
+}
+
 fn new_vcpu(vm: &VmFd) -> Result<VcpuFd, Box<dyn Error>> {
     let vcpu = vm.create_vcpu(0)?;
     vcpu.set_cpuid2(&CpuId::from_entries(PINNED)?)?;
@@ -893,6 +904,28 @@ fn new_vcpu(vm: &VmFd) -> Result<VcpuFd, Box<dyn Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A VM over 2 MiB of RAM and no kernel or image: its vCPU `create_vcpu`'s,
+    /// at the kernel's start, never run.
+    fn bare_vm() -> Vm {
+        let huge = HUGE_PAGE_SIZE as usize;
+        let map = reserve(RAM_START as usize + huge, RW).unwrap();
+        let image = Some(reserve(huge, RW).unwrap());
+        let memory = Memory { image, ..Memory::over(map, huge as u64) };
+        let vcpu = create_vcpu(&kvm_vm(&memory).unwrap()).unwrap();
+        Vm { vcpu, memory }
+    }
+
+    /// An MSR KVM doesn't take fails the restore: KVM_SET_MSRS sets those
+    /// before it and says how many.
+    #[test]
+    fn a_restore_of_an_msr_kvm_refuses_is_an_error() {
+        let mut vm = bare_vm();
+        let mut cpu = vm.save_cpu().unwrap();
+        cpu.msrs[KERNEL_MSRS.len() - 1].index = 0x1234_5678; // no MSR
+        let error = vm.freeze(cpu).resume().err().unwrap().to_string();
+        assert!(error.contains(&format!("of {} MSRs", KERNEL_MSRS.len())), "{error}");
+    }
 
     /// No Memory has RAM past its mapping, which RAM's size alone would
     /// fit, as the kernel's part comes first: `give_back`'s madvise would
