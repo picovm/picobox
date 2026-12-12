@@ -480,7 +480,7 @@ waker writes an eventfd it never reads, and tokio programs slept
 through it to their timeouts), so an eventfd, and a pipe's or an
 in-guest socket's read side, is waited on even while readable; this
 reports more edges than Linux, never fewer. (A pipe's write side has a
-bit of its own, `pipe::write_bit`, as Linux's pipe has two wait queues:
+key of its own, `pipe::write_side`, as Linux's pipe has two wait queues:
 always waited on, it is woken by its last reader's close (asyncio
 watches a child's stdin for `EPOLLIN` alone, beside its self-pipe, to
 see the `POLLERR` of the child closing it) and by a read only where a
