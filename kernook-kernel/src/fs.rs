@@ -109,7 +109,7 @@ enum Name {
 }
 
 /// A directory: its children in the metadata (sorted by name, read in
-/// place: `Inode::image`; their inodes, once made, are `Fs.inodes`'), and the
+/// place: `Inode::lower_dentries`; their inodes, once made, are `Fs.inodes`'), and the
 /// program's changes, made when first needed, so that an inode stays in a
 /// 128-byte block.
 #[derive(Default)]
@@ -194,7 +194,7 @@ impl Dir {
     }
 
     /// Its children in the metadata, `stat` its inode's.
-    fn image(&self, stat: &Stat) -> &'static [Dentry] {
+    fn lower_dentries(&self, stat: &Stat) -> &'static [Dentry] {
         &FS.get().lower.dentries[self.first as usize..][..stat.size as usize]
     }
 
@@ -400,11 +400,11 @@ impl Inode {
         }
     }
 
-    /// A directory's children in the metadata (`Dir::image`); none for
+    /// A directory's children in the metadata (`Dir::lower_dentries`); none for
     /// anything else.
-    pub fn image(&self) -> &'static [Dentry] {
+    pub fn lower_dentries(&self) -> &'static [Dentry] {
         let Body::Dir(dir) = &self.body else { return &[] };
-        dir.image(&self.stat)
+        dir.lower_dentries(&self.stat)
     }
 
     /// A directory's names in order, after `after` (`Dir::list`).
@@ -413,7 +413,7 @@ impl Inode {
         after: Option<&[u8]>,
     ) -> Result<impl Iterator<Item = (&'a [u8], u64, u32)> + use<'a>> {
         let Body::Dir(dir) = &self.body else { return Err(ENOTDIR) };
-        Ok(dir.list(self.image(), after))
+        Ok(dir.list(self.lower_dentries(), after))
     }
 }
 
@@ -818,7 +818,7 @@ fn lookup_one(dir: &Found, name: &[u8]) -> Option<(Spot, Option<Found>)> {
             if let Some(inode) = added {
                 return Some((Spot::Upper, Some(Found::Inode(inode.clone()))));
             }
-            let children = d.image(stat);
+            let children = d.lower_dentries(stat);
             let Dir { first, hint, changes } = d;
             (*first, children, changes.as_deref(), hint)
         }
@@ -872,7 +872,7 @@ fn name_it(dir: &InodeRef, bytes: &[u8], spot: Spot, inode: InodeRef) {
     match spot {
         // Its own image name (renamed away and back): there again, its
         // inode still in `Fs.inodes`, as an inode with no names left isn't linked.
-        Spot::Lower(at) if d.image(stat)[at as usize].ino() as u64 == ino => {
+        Spot::Lower(at) if d.lower_dentries(stat)[at as usize].ino() as u64 == ino => {
             d.set_gone(stat.size as usize, at as usize, false)
         }
         _ => {
@@ -1517,12 +1517,12 @@ fn push_name(path: &mut Vec<u8>, inode: &InodeRef) {
     let Name::In { dir, dentry } = &n.name else { unreachable!("named: it has a parent") };
     let p = dir.borrow();
     let Body::Dir(d) = &p.body else { unreachable!("a parent is a directory") };
-    let image = d.image(&p.stat);
+    let lower = d.lower_dentries(&p.stat);
     let at = dentry.wrapping_sub(d.first) as usize;
     let gone = d.changes.as_ref().is_some_and(|c| c.is_gone(at));
-    let name = image.get(at).filter(|_| !gone).map(|e| FS.get().lower.name(e));
+    let name = lower.get(at).filter(|_| !gone).map(|e| FS.get().lower.name(e));
     // Named here since, or that name gone: another name here for it.
-    let walk = || d.list(image, None).find(|&(_, ino, _)| ino == n.ino).map(|(name, ..)| name);
+    let walk = || d.list(lower, None).find(|&(_, ino, _)| ino == n.ino).map(|(name, ..)| name);
     path.extend_from_slice(name.or_else(walk).unwrap_or(b"(deleted)"));
 }
 
