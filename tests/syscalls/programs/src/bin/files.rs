@@ -155,6 +155,16 @@ fn main() -> u64 {
     let ptr = lock.as_mut_ptr() as u64;
     let set = guest::syscall3(__NR_fcntl, fd, F_OFD_SETLKW as u64, ptr);
     println!("open file description lock: {set}");
+    // statfs (apt-get's room to download) and fstatfs (rm -rf's fts):
+    // struct statfs's f_bsize, f_blocks, and f_bavail are its second to
+    // fifth u64s.
+    let mut st = [0u64; 15];
+    let by_path = guest::syscall3(__NR_statfs, c"data".as_ptr() as u64, st.as_mut_ptr() as u64, 0);
+    let fits = |st: &[u64; 15]| st[1] > 0 && st[4] > 0 && st[4] <= st[2];
+    let path_fits = fits(&st);
+    st.fill(0);
+    let by_fd = guest::syscall3(__NR_fstatfs, fd, st.as_mut_ptr() as u64, 0);
+    println!("statfs {by_path} {path_fits}, fstatfs {by_fd} {}", fits(&st));
     guest::close(fd);
 
     // statx, and a NULL path (Rust's standard library probes so: EFAULT).
