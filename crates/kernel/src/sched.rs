@@ -271,34 +271,51 @@ fn next_runnable() -> Option<usize> {
     others.find(|&i| tasks.threads[i].runnable())
 }
 
+/// How long a thread that yielded, with nothing else to run, waits for the
+/// host sockets others await before it goes on, that time passing: as on
+/// Linux, where the network's answers come while it spins.
+const YIELD_WAIT: u64 = 1_000_000;
+
 /// No thread can run: wait for the host sockets programs wait on, up to the
 /// earliest timeout or timer (time passes as long as that took), or else
 /// jump to it and `expire`; then None, to look again. A yielding thread
-/// only looks at the sockets (it may be waiting on none) and goes on. With no timeout, every thread is blocked
-/// for good (nothing will wake them): the run ends, as killed, as a
-/// harness's timeout would end it (decided, as running out of memory is:
-/// the repository's rules).
+/// waits on them `YIELD_WAIT` at most and goes on, time jumping only if
+/// none is awaited (it may be waiting on none): jumping to the soonest
+/// deadline after a look timed out a read whose bytes were real
+/// milliseconds away (a resolver's lookup beside uv's spinning threads),
+/// and waiting to the deadline would stall a yielder that has work. With
+/// no timeout, every thread is blocked for good (nothing will wake them):
+/// the run ends, as killed, as a harness's timeout would end it (decided,
+/// as running out of memory is: the repository's rules).
 fn idle(yielded: bool, frame: &mut TrapFrame) -> Option<usize> {
     let tasks = TASKS.get();
     let earliest = tasks.threads.iter().filter_map(Thread::deadline).min();
     let soonest = [earliest, next_timer()].into_iter().flatten().min();
     let left = soonest.map(|when| when.saturating_sub(time::monotonic()));
-    // A yielding thread may wait on no socket: look, but don't wait.
-    let wait = if yielded { Some(0) } else { left };
+    let wait = if yielded { Some(left.unwrap_or(YIELD_WAIT).min(YIELD_WAIT)) } else { left };
     let blocked = tasks.threads.iter().filter(|t| matches!(t.run, Run::Blocked { .. }));
     let awaited = blocked.flat_map(|t| t.awaits.iter().copied());
-    let ready = outbound::wait(wait, awaited);
+    let Some(ready) = outbound::wait(wait, awaited) else { return jump(yielded, soonest, frame) };
     if ready != 0 {
         notify_key(ready);
         return None; // a socket is ready
     }
+    if yielded {
+        return Some(tasks.current);
+    }
+    jump(yielded, soonest, frame)
+}
+
+/// Nothing came (or nothing was awaited): time jumps to the soonest
+/// deadline, or a yielder goes on, or every thread is blocked for good.
+fn jump(yielded: bool, soonest: Option<u64>, frame: &mut TrapFrame) -> Option<usize> {
     if let Some(when) = soonest {
         time::jump_to(when);
         expire(frame);
         return None;
     }
     if yielded {
-        return Some(tasks.current);
+        return Some(TASKS.get().current);
     }
     crate::log!("every thread is blocked for good: the run ends, killed");
     vmm::exit(128 + SIGKILL as u64)

@@ -262,9 +262,11 @@ pub fn ask(channels: impl Iterator<Item = u32>) {
 /// When no thread can run: wait until a channel the blocked threads wait
 /// on (`awaited`, theirs together) is ready, or `timeout` ns (if any)
 /// pass. The ready ones' keys (`sched::key`; 0: none), whose waiters the
-/// scheduler wakes.
-pub fn wait(timeout: Option<u64>, awaited: impl Iterator<Item = (u32, u32)>) -> u64 {
-    wait_for(timeout.unwrap_or(FOREVER), awaited.filter(|(id, _)| CHANNELS.get().contains_key(id)))
+/// scheduler wakes; None if no channel was awaited (no WAIT made).
+pub fn wait(timeout: Option<u64>, awaited: impl Iterator<Item = (u32, u32)>) -> Option<u64> {
+    let awaited = awaited.filter(|(id, _)| CHANNELS.get().contains_key(id));
+    let ready = wait_for(timeout.unwrap_or(FOREVER), awaited);
+    (!ASKED.get().is_empty()).then_some(ready)
 }
 
 /// One WAIT for `channels` and the events each awaits, a channel listed

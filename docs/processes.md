@@ -43,11 +43,17 @@ to the earliest timeout, and time moves as far as that took; otherwise
 time jumps to the earliest timeout, and with none the threads are stuck
 for good: the run ends, as killed (137), as a harness's timeout would
 end it (by decision, as running out of memory does). A thread that yields (`sched_yield`) while no other can run
-counts as waiting too, until something happens: time jumps to the
-earliest timeout, so a thread spinning on `sched_yield` until a sleeper
-wakes doesn't spin forever; it only looks at the network, without
-waiting, since what it waits for may be no socket. (A thread woken by a
-ready socket runs: it is not yielding, though no other thread can run.)
+counts as waiting too, until something happens: if no thread waits on
+the network, time jumps to the earliest timeout, so a thread spinning on
+`sched_yield` until a sleeper wakes doesn't spin forever; if one does,
+the yielder waits for its sockets 1 ms at most (`sched::YIELD_WAIT`, up
+to the earliest timeout), that time passing, and goes on, as a spinner
+on Linux lets the network's answers come in real time. Looking without
+waiting and then jumping timed out reads whose bytes were real
+milliseconds away (a resolver's 5 s poll beside uv's spinning threads,
+filter-js-from-html's lookup); waiting out the whole timeout would stall
+a yielder that has work. (A thread woken by a ready socket runs: it is
+not yielding, though no other thread can run.)
 
 A process (`Process`) is what its threads share, as Linux's
 signal_struct and sighand are with the mm and files its tasks point to:

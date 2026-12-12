@@ -391,6 +391,29 @@ print(int(s.recv(20)) == sent)",
         assert!(got.iter().all(|&b| b == b'w'));
         write!(conn, "{}", got.len()).unwrap();
     });
+    // A read with a timeout on a host socket while another thread spins on
+    // sched_yield: the bytes the host sends 300 ms later come, as they do
+    // on Linux, where the yield had let the read's 5 s pass at once (a
+    // resolver's lookup timed out so beside uv's idle threads).
+    let late = TcpListener::bind("127.0.0.1:0").unwrap();
+    let yielding = format!(
+        "import os, socket, threading
+s = socket.create_connection(('127.0.0.1', {}))
+done = False
+def spin():
+    while not done: os.sched_yield()
+t = threading.Thread(target=spin); t.start()
+s.settimeout(5)
+try: print(s.recv(10))
+except TimeoutError: print('timed out')
+done = True; t.join()",
+        late.local_addr().unwrap().port()
+    );
+    let lating = thread::spawn(move || {
+        let (mut conn, _) = late.accept().unwrap();
+        thread::sleep(Duration::from_millis(300));
+        conn.write_all(b"late").unwrap();
+    });
     // A refused non-blocking connect: poll says it is done, SO_ERROR says
     // how, once, and then it is not connected; a blocking one is refused.
     let closed = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
@@ -470,6 +493,7 @@ print(time.time() - before < 5)",
     let runs = [
         ("python", vec!["python3", "-c", &close], "True\n"),
         ("python", vec!["python3", "-c", &window], "full\nTrue\n"),
+        ("python", vec!["python3", "-c", &yielding], "b'late'\n"),
         (
             "python",
             vec!["python3", "-c", &refused],
@@ -551,6 +575,7 @@ print(time.time() - before < 5)",
     drop(hanging_up.join().unwrap());
     greeting.join().unwrap();
     slowing.join().unwrap();
+    lating.join().unwrap();
     deafening.join().unwrap();
     resetting.join().unwrap();
     aborting.join().unwrap();
