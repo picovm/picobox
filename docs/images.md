@@ -35,9 +35,8 @@ renamed into place, so pulls at once (every `nook` shares the store) see
 whole files; the layout's index.json, which every pull (and `remove`) changes, is changed
 under a lock held for that alone, and for `remove` (readers need none). Docker, the
 tests' and the benchmarks' reference, reads no layout: it pulls each image from
-its registry by digest (`backends::container_pull`). The benchmarks'
-podman runs (the benchmark harness) take their images from the layout
-(`backends::podman_pull`), so they download nothing `nook` has, but
+its registry by digest (`runtimes::pull`). The benchmarks'
+podman runs take their images from the layout (the same `pull`), so they download nothing `nook` has, but
 for images whose manifest is Docker's: podman reads those only from a registry, and
 converting one would change its digest. An image built locally goes
 into the store with no import of ours: `docker save --platform
