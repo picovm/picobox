@@ -3,10 +3,10 @@
 //! layer's changeset made a layer's metadata (`layer`).
 
 use crate::builder::{Changeset, Kind, parent};
-use crate::meta::{Inode, Meta, MetaBuilder, Perm, ROOT, Stat, fits};
+use crate::meta::{Inode, Meta, MetaBuilder, NAME_BITS, Perm, ROOT, Stat, fits};
 use crate::{IMPLIED, OPAQUE, PAGE, S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG};
 use picobox_abi::HUGE_PAGE_SIZE;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{self, Write};
 use std::vec;
 use std::vec::Vec;
@@ -218,6 +218,23 @@ pub fn layer_meta(changeset: &Changeset) -> MetaBuilder<'_> {
 /// `out`: the metadata `merge` gives, breadth first, so that each directory's
 /// children are contiguous, in order of name (`merge`'s).
 pub fn write_meta(layers: &[(u64, &Changeset)], out: impl Write) -> io::Result<()> {
+    // Every layer's names and symlink targets, each once, as the names
+    // hold them: a dirent's place in them has 24 bits (`Dirent::new`), so
+    // an image past that is refused here, before any metadata is made.
+    let mut names = HashSet::new();
+    for (_, changeset) in layers {
+        for (path, node) in changeset.iter() {
+            names.insert(path.rsplit('/').next().unwrap());
+            if let Kind::Symlink(target) = &node.kind {
+                names.insert(target);
+            }
+        }
+    }
+    let bytes: usize = names.iter().map(|name| name.len()).sum();
+    if bytes > 1 << NAME_BITS {
+        let why = std::format!("{bytes} bytes of names: an image's names past 16 MiB");
+        return Err(io::Error::new(io::ErrorKind::InvalidData, why));
+    }
     // Where each layer starts, in pages from the first's start.
     let mut bases = Vec::new();
     let mut at = 0;
@@ -309,5 +326,20 @@ mod tests {
         t.inodes.push(Inode::default());
         let why = write_tables(&t, io::sink()).unwrap_err().to_string();
         assert!(why.contains("an image holds 4194304 at most"), "{why}");
+    }
+
+    /// An image whose names, each held once, are past what a dirent's
+    /// place in them reaches (16 MiB) is refused, saying why, not a panic.
+    #[test]
+    fn an_image_past_16_mib_of_names_is_refused() {
+        use crate::builder::Node;
+        let dir = || Node::new(Kind::Dir { opaque: false, implied: false }, 0o755);
+        let mut changeset = Changeset::new();
+        changeset.insert(std::string::String::new(), dir());
+        for n in 0..(16 << 20) / 250 + 2 {
+            changeset.insert(std::format!("{n:0>250}"), dir());
+        }
+        let why = write_meta(&[(0, &changeset)], io::sink()).unwrap_err().to_string();
+        assert!(why.contains("names past 16 MiB"), "{why}");
     }
 }

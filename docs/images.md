@@ -242,7 +242,9 @@ rounded up to 2 MiB); and a name's inode number is its inode's place
 nothing names, as 0 is no inode (glibc's readdir skips it), and the root
 inode 1 (`meta::ROOT`), in a layer's metadata as in an image's. The layers are merged at
 import, once (an image of more than 4 Mi inodes, abi's `INODES_MAX`, the
-kernel's table of them, is refused there: picobox-image's `write_meta`), so
+kernel's table of them, or one whose names and symlink targets, each
+counted once, pass 16 MiB, a dirent's 24 bits of place in them, is
+refused there: picobox-image's `write_meta`), so
 the kernel reads one image's metadata however many layers it
 has: its layers add nothing to git's or
 startup's cost, and its inode numbers are small and

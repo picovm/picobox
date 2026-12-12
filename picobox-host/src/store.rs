@@ -848,6 +848,6 @@ mod tests {
             include_str!("oci/import.rs"),
         ];
         assert_eq!((CHANGESET, digest(&layer).as_str()), (15, "e4389554383fbed2"));
-        assert_eq!((META, digest(&meta).as_str()), (39, "559b5e0afddd0812"));
+        assert_eq!((META, digest(&meta).as_str()), (39, "2c64d0cb062359f0"));
     }
 }

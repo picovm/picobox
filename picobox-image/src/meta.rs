@@ -55,7 +55,7 @@ pub struct Dirent {
 
 /// The dirent's bits that hold its inode, and its name's place.
 const INO_BITS: u32 = 28;
-const NAME_BITS: u32 = 24;
+pub(crate) const NAME_BITS: u32 = 24;
 /// Where a mode's type (`S_IFMT`) starts, shifted down to fit `ino_ty`'s top.
 const TYPE_SHIFT: u32 = crate::S_IFMT.trailing_zeros();
 
