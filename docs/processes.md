@@ -38,7 +38,10 @@ thread goes back to the program, its waits are forgotten
 (`Thread::reset_waits`, with the awaited host channels), and an entry
 is stale once its thread waits no more (its `Run` neither blocked nor
 parked) or waits again under a new number, dropped at its list's next
-walk, or when a push would grow the list; so a syscall that never
+walk, or when a push would grow the list (the number is 32 bits, so a
+`Thread` fits 1,216 bytes: after a wrap an older entry may look live,
+which costs a retry, as `unpark` acts only on a thread parked on its
+key); so a syscall that never
 waits (a stat, a getdents) pays nothing for the lists at its end.
 Nothing wakes every thread: each wait is woken by its own event, and
 one that names no key only by its deadline or a signal (a later change's
@@ -116,7 +119,7 @@ the parent's: `CLONE_FILES` for a new process, which no program in use
 asks for, is `EINVAL` and logged as missing. A new thread
 (`CLONE_THREAD`) uses its process's space and files (one asking for its
 own, which no program has, is logged as missing). A thread (`Thread`) holds what is its own: its tid, registers, signal mask
-and pending signals, alternate stack, and where it
+and pending signals, alternate stack, name (`comm`: `files.md`), and where it
 is (`Run`), which the scheduler and everything that wakes a thread match
 on: ready; blocked at a syscall to retry once woken (by a change it
 waits on, or once switched to) or past its deadline, with the deadline its

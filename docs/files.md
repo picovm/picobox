@@ -440,8 +440,13 @@ made only when read (`fs::program_path`): the directory's path by the
 tree's names and the name, symlinks resolved, as Linux's `d_path`
 ($ORIGIN in a venv's python's RPATH is the real python's directory), so a
 hard-linked program reads by the name it was run by (busybox's applets),
-" (deleted)" after it once its names are all gone; the process's name
-(`stat`, `status`, `PR_GET_NAME`) is that name. exec's one walk finds
+" (deleted)" after it once its names are all gone. A process's name
+(`comm`, `stat`, `status`) is its first thread's (`Thread.comm`; once
+that thread has exited, another's): the basename of the path exec was
+given, a script's and not its interpreter's, a symlink's and not its
+target's, as Linux names it (`pgrep` and `killall` find a script by it),
+or what `PR_SET_NAME` set (`PR_GET_NAME` reads the thread's own), cut to
+15 bytes; a fork's or a new thread's is its creator's. exec's one walk finds
 the program and where it is (`fs::program_at`; it had walked the path
 again for the string: startup -2%, fork -0.5%). It is found before
 the old program is gone, so an exec of `/proc/self/exe` names the old

@@ -64,6 +64,8 @@ pub fn exec(
     };
 
     let argv = Rc::new(argv);
+    // From the old space, before it goes (`path` is in it).
+    proc::set_comm(path.rsplit(|&b| b == b'/').next().unwrap());
     mm::new_space(Rc::new(program), argv.clone());
     proc::exec_ids(&elf.inode.borrow());
     let program = load_elf(&elf, at);

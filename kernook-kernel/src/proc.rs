@@ -83,10 +83,16 @@ pub(crate) struct Thread {
     pub(crate) waits: Vec<sched::Key>,
     /// Its last wait's number (`sched::listen`; 0: none yet): its entries
     /// in the waiters' lists with another, or once it waits no more, are
-    /// stale.
-    pub(crate) wait: u64,
+    /// stale. 32 bits, so the thread fits 1,216 bytes: a wrap makes an
+    /// older entry look live, which costs a retry, never a wrong wake, as
+    /// `unpark` checks the key the thread is parked on.
+    pub(crate) wait: u32,
     /// In the run queue (`Sched.queue`).
     pub(crate) queued: bool,
+    /// Its name (comm), NUL-padded, its NUL left to its readers: its creator's, then the basename of
+    /// the path exec was given (a script's, not its interpreter's: pgrep
+    /// finds it so), or what PR_SET_NAME set (Python's thread names).
+    pub(crate) comm: [u8; COMM_LEN],
     pub(crate) arch: Context,
 }
 
@@ -113,7 +119,7 @@ impl Thread {
         self.waits.clear();
     }
 
-    fn new(tid: u32, process: ProcessRef) -> Thread {
+    fn new(tid: u32, process: ProcessRef, comm: [u8; COMM_LEN]) -> Thread {
         Thread {
             tid,
             process,
@@ -129,6 +135,7 @@ impl Thread {
             waits: Vec::new(),
             wait: 0,
             queued: false,
+            comm,
             arch: Context::default(),
         }
     }
@@ -179,7 +186,7 @@ pub fn init(files: fd::Files) {
     let first = Rc::new(Global::new(first));
     let tasks = TASKS.get();
     tasks.processes.push(first.clone());
-    tasks.threads.push(Thread::new(1, first));
+    tasks.threads.push(Thread::new(1, first, [0; COMM_LEN]));
 }
 
 /// The running thread.
@@ -302,7 +309,7 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
         tasks.processes.push(child.clone());
         child
     };
-    let mut t = Thread::new(tid, process);
+    let mut t = Thread::new(tid, process, me.comm);
     me.arch.save();
     t.arch = me.arch.clone();
     t.arch.regs = regs.clone();
@@ -622,25 +629,38 @@ pub fn capget(header: u64, data: u64) -> Result<u64> {
     Ok(0)
 }
 
-/// A thread's name's size, its NUL included (Linux's).
-const TASK_COMM_LEN: usize = 16;
+/// A thread's name's room: Linux's TASK_COMM_LEN, 16, less its NUL,
+/// which its readers (/proc, PR_GET_NAME) add as they copy it out.
+pub(crate) const COMM_LEN: usize = 15;
 
-/// prctl: settings that change nothing here (a thread's name, a signal at
-/// the parent's exit, no new privileges, ...) succeed, as on Linux for
-/// root; what isn't here is EINVAL, as for an option Linux lacks.
+/// Name the running thread `name`, cut to fit `comm`.
+pub(crate) fn set_comm(name: &[u8]) {
+    let n = name.len().min(COMM_LEN);
+    let comm = &mut current().comm;
+    *comm = [0; COMM_LEN];
+    comm[..n].copy_from_slice(&name[..n]);
+}
+
+/// prctl: a thread's name is kept; other settings change nothing here (a
+/// signal at the parent's exit, no new privileges, ...) and succeed, as
+/// on Linux for root; what isn't here is EINVAL, as for an option Linux
+/// lacks.
 pub fn prctl(option: u64, arg: u64) -> Result<u64> {
     match option as u32 {
-        PR_SET_PDEATHSIG | PR_SET_DUMPABLE | PR_SET_NAME | PR_SET_NO_NEW_PRIVS
-        | PR_SET_KEEPCAPS => Ok(0),
+        PR_SET_NAME => {
+            // Its first 15 bytes if it is longer, as Linux's strncpy_from_user.
+            let name = match mm::cstr(arg, COMM_LEN, ENAMETOOLONG) {
+                Err(ENAMETOOLONG) => mm::read_bytes(arg, COMM_LEN)?,
+                name => name?,
+            };
+            set_comm(name);
+            Ok(0)
+        }
+        PR_SET_PDEATHSIG | PR_SET_DUMPABLE | PR_SET_NO_NEW_PRIVS | PR_SET_KEEPCAPS => Ok(0),
         PR_GET_DUMPABLE => Ok(1),
         PR_GET_NAME => {
-            // A thread's name isn't kept: the program file's.
-            let name = crate::fs::program_name(&mm::exe());
-            let n = name.len().min(TASK_COMM_LEN - 1); // and a NUL
-            let out = mm::bytes_mut(arg, TASK_COMM_LEN)?;
-            out.fill(0);
-            out[..n].copy_from_slice(&name[..n]);
-            Ok(0)
+            mm::write_struct(arg, &current().comm)?;
+            mm::write_struct(arg + COMM_LEN as u64, &0u8).map(|_| 0)
         }
         _ => Err(crate::unsupported!(EINVAL, "prctl {option}")),
     }

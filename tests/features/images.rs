@@ -242,7 +242,7 @@ fn boot_files() {
     let out = vm(&layers, &["sh", "-c", script]);
     let expected = "/dev:\nfd\nnull\nptmx\npts\nrandom\nshm\nstderr\nstdin\nstdout\ntty\nurandom\nzero\n\n\
         /proc:\n1\n2\ncpuinfo\nfilesystems\nmounts\nnet\nself\nversion\n\n\
-        /proc/self:\ncmdline\nexe\nfd\nmaps\nmountinfo\nmounts\nstat\nstatus\ntask\n\
+        /proc/self:\ncmdline\ncomm\nexe\nfd\nmaps\nmountinfo\nmounts\nstat\nstatus\ntask\n\
         character special file\nLinux version 6.8.0 #1 SMP\nprocessor\t: 0\nflags\t\t: pni\n\n\
         4 drwxr-xr-x 4096 /dev\n2 drwxrwxrwt 4096 /dev/shm\n1 crw-rw-rw- 0 /dev/null\n\
         1 lrwxrwxrwx 13 /dev/fd\n4 dr-xr-xr-x 4096 /proc\n2 dr-xr-xr-x 4096 /proc/self\n\

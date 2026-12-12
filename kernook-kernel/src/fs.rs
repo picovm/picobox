@@ -1247,7 +1247,7 @@ fn push_name(path: &mut Vec<u8>, parent: &InodeRef, inode: &InodeRef) {
 }
 
 /// Where exec found a program: its directory and its name there, for
-/// /proc/self/exe and its process's name, made only when read (Linux's
+/// /proc/self/exe, made only when read (Linux's
 /// `d_path` of its `exe_file`): a hard-linked program reads by the name it
 /// was run by (busybox's applets), symlinks resolved.
 #[derive(Clone)]
@@ -1272,12 +1272,4 @@ pub fn program_path((inode, at): &Program) -> Vec<u8> {
         path.extend_from_slice(b" (deleted)");
     }
     path
-}
-
-/// A program's name, its process's (`stat`, `status`, `PR_GET_NAME`).
-pub fn program_name(program: &Program) -> Vec<u8> {
-    match &program.1 {
-        Some(at) => at.name.to_vec(),
-        None => program_path(program).rsplit(|&b| b == b'/').next().unwrap().to_vec(),
-    }
 }

@@ -28,7 +28,7 @@ struct Sched {
     /// allocates nothing once warm.
     waiters: [VecDeque<Waiter>; BUCKETS],
     /// The last wait's number (`Thread.wait`).
-    waits: u64,
+    waits: u32,
     /// Bumped by anything that may unblock a thread (`wake`).
     wakes: u64,
     /// The running thread gave the CPU away (sched_yield): others go first.
@@ -115,7 +115,7 @@ pub(crate) enum Key {
 /// goes at the list's next walk (`live`).
 struct Waiter {
     slot: usize,
-    wait: u64,
+    wait: u32,
     on: Key,
 }
 
@@ -169,26 +169,26 @@ pub fn wake(key: Key) {
 }
 
 /// Blocked thread `i` looks again, if not woken already (then queued, or
-/// running: `switch`).
-fn rouse(i: usize) {
+/// running: `switch`); its entry is taken either way (`walk`).
+fn rouse(i: usize) -> bool {
     if let Run::Blocked { woken, .. } = &mut TASKS.get().threads[i].run
         && !*woken
     {
         *woken = true;
         enqueue(i);
     }
+    true
 }
 
 /// `woken` is called for up to `n` threads waiting on `key`, the first to
-/// wait first, each then out of the list: how many. The list's stale
-/// waiters go as it is walked.
-fn walk(key: Key, n: u64, mut woken: impl FnMut(usize)) -> u64 {
+/// wait first, each then out of the list: how many it took (it says
+/// whether it did). The list's stale waiters go as it is walked.
+fn walk(key: Key, n: u64, mut woken: impl FnMut(usize) -> bool) -> u64 {
     let mut count = 0;
     SCHED.get().waiters[bucket(key)].retain(|w| {
         let live = live(w);
         let wake = live && w.on == key && count < n;
-        if wake {
-            woken(w.slot);
+        if wake && woken(w.slot) {
             count += 1;
         }
         live && !wake
@@ -251,7 +251,7 @@ pub fn wait_on(key: Key) {
 #[inline(never)]
 fn listen(slot: usize, t: &mut Thread) {
     let sched = SCHED.get();
-    sched.waits += 1;
+    sched.waits = sched.waits.wrapping_add(1);
     t.wait = sched.waits;
     let parked = if let Run::Parked { on, .. } = t.run { Some(on) } else { None };
     let channels = t.awaits.iter().map(|a| Key::Channel(a.channel));
@@ -563,9 +563,15 @@ pub(crate) fn futex_wake(futex: FutexKey, n: u64) -> u64 {
 pub(crate) fn unpark(what: Key, n: u64, ret: Result<u64>) -> u64 {
     walk(what, n, |i| {
         let t = &mut TASKS.get().threads[i];
+        // An entry whose number matches after `Thread.wait` wrapped may be
+        // an older wait's: only a thread parked on `what` is its waiter.
+        if !matches!(t.run, Run::Parked { on, .. } if on == what) {
+            return false;
+        }
         t.run = Run::Ready;
         t.arch.regs.finish_syscall(ret);
         enqueue(i);
+        true
     })
 }
 

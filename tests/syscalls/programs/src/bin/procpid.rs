@@ -60,8 +60,8 @@ fn show(pid: i64, when: &str) {
     // This program's name, as it was run (the VM runs it as another).
     let me = guest::args().next().unwrap().to_bytes();
     let name = me.rsplit(|&b| b == b'/').next().unwrap();
-    // Its name only while it runs: nook's is its program file's, gone with
-    // its memory.
+    // Its name only while it runs: nook's is its threads', gone with them
+    // (a known difference from Linux).
     let stat = read(pid, "stat", &mut buf).map(|s| {
         let named = path!("{pid} ({})", core::str::from_utf8(name).unwrap());
         let zombie = state(s) == 'Z';

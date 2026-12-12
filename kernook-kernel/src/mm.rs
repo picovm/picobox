@@ -137,10 +137,6 @@ pub fn new_space(exe: Rc<crate::fs::Program>, argv: Rc<Vec<Vec<u8>>>) {
     *crate::proc::mm_slot() = Some(Rc::new(Global::new(new)));
 }
 
-pub fn exe() -> Rc<crate::fs::Program> {
-    mm().exe.clone()
-}
-
 fn insert(start: u64, end: u64, prot: u32, map: Map) {
     let vmas = &mut mm().vmas;
     let i = vmas.partition_point(|v| v.start < start);

@@ -12,6 +12,10 @@
 //! its batches by that limit). The new program has the default handlers
 //! but for the ignored, and the default FPU state (MXCSR, x87's control
 //! word). A vfork parent goes on at its child's exec, not its exit.
+//! The new program's name (/proc/self/comm) is the basename of the path
+//! exec was given: a script's, not its interpreter's, and a symlink's,
+//! not its target's (pgrep and killall find a script so); PR_SET_NAME
+//! sets it, cut to 15 bytes, PR_GET_NAME reads it back, and a fork keeps it.
 
 #![no_std]
 #![no_main]
@@ -52,6 +56,14 @@ fn exe(link: &mut [u8; 256]) -> &[u8] {
     &link[..n.max(0) as usize]
 }
 
+/// /proc/self/comm, its newline left out.
+fn comm(buf: &mut [u8; 32]) -> &[u8] {
+    let fd = guest::open(c"/proc/self/comm", O_RDONLY) as u64;
+    let n = guest::read(fd, buf);
+    guest::close(fd);
+    &buf[..n.max(1) as usize - 1]
+}
+
 /// The SSE and x87 control words.
 fn fpu_controls() -> (u32, u16) {
     let (mut mxcsr, mut fcw) = (0u32, 0u16);
@@ -80,6 +92,20 @@ fn main() -> u64 {
     }
     if guest::args().count() > 2 {
         println!("after exec of /proc/self/exe, the file: {}", exe(&mut [0; 256]).ends_with(b"/b"));
+        println!("its name: {:?}", core::str::from_utf8(comm(&mut [0; 32])));
+        const PR_SET_NAME: u64 = 15;
+        const PR_GET_NAME: u64 = 16;
+        syscall3(__NR_prctl, PR_SET_NAME, c"a-name-of-twenty-bytes".as_ptr() as u64, 0);
+        let mut got = [0xffu8; 16];
+        syscall3(__NR_prctl, PR_GET_NAME, got.as_mut_ptr() as u64, 0);
+        let mut buf = [0; 32];
+        let set = core::str::from_utf8(comm(&mut buf));
+        println!("PR_SET_NAME: PR_GET_NAME {:?}, its name {set:?}", core::str::from_utf8(&got));
+        if guest::fork() == 0 {
+            println!("its fork's name: {:?}", core::str::from_utf8(comm(&mut buf)));
+            guest::exit(0);
+        }
+        guest::wait(-1);
         return 0;
     }
     if guest::args().count() > 1 {
@@ -90,6 +116,7 @@ fn main() -> u64 {
         let execfn = guest::aux(AT_EXECFN as u64);
         let execfn = execfn.map(|p| unsafe { core::ffi::CStr::from_ptr(p as *const _) });
         println!("AT_EXECFN: {execfn:?}");
+        println!("its name: {:?}", core::str::from_utf8(comm(&mut [0; 32])));
         // stack_t: sp, flags (then padding), size.
         let mut old = [0u64; 3];
         syscall3(__NR_sigaltstack, 0, old.as_mut_ptr() as u64, 0);

@@ -56,10 +56,8 @@ pub enum ProcFile {
 
 /// The names /proc/self lists: those `pid_file` answers (`boot_files`
 /// checks them).
-const SELF_NAMES: [&[u8]; 7] = [b"cmdline", b"exe", b"fd", b"maps", b"stat", b"status", b"task"];
-
-/// A task's name's room in Linux, its NUL included (comm).
-const TASK_COMM_LEN: usize = 16;
+const SELF_NAMES: [&[u8]; 8] =
+    [b"cmdline", b"comm", b"exe", b"fd", b"maps", b"stat", b"status", b"task"];
 
 /// The inode numbers of /proc and /proc/self, our layer's
 /// (compared, as a getdents or a missed name asks).
@@ -140,9 +138,13 @@ fn pid_file(pid: u32, name: &[u8]) -> Result<InodeRef> {
 /// space is `space` (none for a zombie), as a file of its text.
 fn pid_text(p: &proc::Process, space: Option<&mm::Mm>, name: &[u8]) -> Result<InodeRef> {
     let pid = p.pid;
-    // Its program's file's name, at most 15 bytes (none once it exits).
-    let comm = space.map(|s| fs::program_name(&s.exe)).unwrap_or_default();
-    let comm = core::str::from_utf8(&comm[..comm.len().min(TASK_COMM_LEN - 1)]).unwrap_or("?");
+    // Its first thread's name (once that has exited, another's, where
+    // Linux keeps the first's; none once all have).
+    let first = proc::threads_of(pid).find(|t| t.tid == pid);
+    let thread = first.or_else(|| proc::threads_of(pid).next());
+    let comm = thread.map(|t| t.comm).unwrap_or_default();
+    let comm = comm.split(|&b| b == 0).next().unwrap();
+    let comm = core::str::from_utf8(comm).unwrap_or("?");
     // A zombie, or else sleeping (ps's own too: no task asks).
     let state = if matches!(p.state, proc::State::Zombie(_)) { 'Z' } else { 'S' };
     let (ppid, pgid, threads) = (p.ppid, p.pgid, proc::threads_of(pid).count());
@@ -150,6 +152,7 @@ fn pid_text(p: &proc::Process, space: Option<&mm::Mm>, name: &[u8]) -> Result<In
     let text = match name {
         // Each argument ended by a NUL.
         b"cmdline" => argv.iter().flat_map(|a| a.iter().chain(&[0])).copied().collect(),
+        b"comm" => alloc::format!("{comm}\n").into_bytes(),
         // Linux's 52 fields, those it counts here 0.
         b"stat" => alloc::format!(
             "{pid} ({comm}) {state} {ppid} {pgid} {pgid} 0 -1 0 0 0 0 0 0 0 0 0 20 0 {threads} {}\n",
