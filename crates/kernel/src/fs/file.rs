@@ -12,6 +12,7 @@ use core::ops::Bound::{Excluded, Included, Unbounded};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::net::{AF_UNIX, SOCK_SEQPACKET, SOCK_STREAM};
+use worldline_abi::{STDERR, STDOUT, WRITE};
 
 pub struct OpenFile {
     pub node: NodeRef,
@@ -180,8 +181,8 @@ pub fn write_bytes(f: &FileRef, bytes: &[u8]) -> Result<u64> {
             *count = count.checked_add(add).ok_or(EAGAIN)?;
             crate::proc::notify();
         }
-        Kind::Dev(Dev::Stdout) => host::out(worldline_abi::STDOUT, bytes),
-        Kind::Dev(Dev::Stderr) => host::out(worldline_abi::STDERR, bytes),
+        Kind::Dev(Dev::Stdout) => host::out(WRITE, STDOUT, bytes),
+        Kind::Dev(Dev::Stderr) => host::out(WRITE, STDERR, bytes),
         Kind::Socket(s) => {
             return crate::signal::sigpipe(crate::net::send(s, bytes, &[], nonblock));
         }

@@ -3,7 +3,7 @@
 //! selectors so that programs see the same cs and ss.
 
 use core::arch::asm;
-use worldline_abi::{KERNEL_CS, KERNEL_DS};
+use worldline_abi::{KERNEL_CS, KERNEL_DS, MSR_LSTAR, MSR_SFMASK, MSR_STAR};
 
 /// sysret loads cs = this + 16 and ss = this + 8, with RPL 3.
 const USER32_CS: u64 = 0x23;
@@ -12,9 +12,6 @@ pub const USER_CS: u64 = USER32_CS + 16; // 0x33
 const TSS_SEL: u64 = 0x40;
 
 const MSR_EFER: u32 = 0xc000_0080;
-const MSR_STAR: u32 = 0xc000_0081;
-const MSR_LSTAR: u32 = 0xc000_0082;
-const MSR_SFMASK: u32 = 0xc000_0084;
 const MSR_FS_BASE: u32 = 0xc000_0100;
 const EFER_SCE: u64 = 1 << 0;
 

@@ -9,7 +9,8 @@
 //!   0x0010_0000    kernel, a flat binary; its stack grows down from here
 //!   0x0018_0000    BOOT: boot information, written by the VMM (up to IO_BUF)
 //!   0x001c_0000    IO_BUF: what crosses the boundary, IO_BUF_SIZE bytes
-//!   0x0020_0000    the rest: the kernel's to lay out (docs/memory.md)
+//!   0x0020_0000    HEAP_START: the rest, the kernel's to lay out
+//!                  (docs/memory.md)
 //! 0x40_0000_0000  CALL: the one register. Writing the length (u64) of a
 //!                 request in IO_BUF asks the VMM for it; when the write
 //!                 completes, the answer is in IO_BUF
@@ -23,7 +24,9 @@
 //! A request is an op (u32), a handle (u32: a stream, a socket, or an exit
 //! code), and the op's data; the answer is a result (i64: >= 0, or -errno),
 //! the host's time (u64 ns since 1970, or 0: the guest's wall clock catches
-//! up to it; only READ and the NET ops bring it), and the op's data:
+//! up to it; only READ and the NET ops bring it), and the op's data, all
+//! little-endian (`request_head` and `answer_head` read the heads, and
+//! `set_request_head` and `set_answer_head` write them):
 //!
 //! ```text
 //! WRITE         handle: STDOUT, STDERR, or LOG; data: the bytes
@@ -55,11 +58,21 @@
 
 #![no_std]
 
+pub const PAGE_SIZE: u64 = 4096;
+/// The host's large pages, which back RAM above `small_pages`.
+pub const HUGE_PAGE_SIZE: u64 = 2 << 20;
+/// Where the kernel's heap starts, after the kernel and the boot block.
+pub const HEAP_START: u64 = 2 << 20;
+/// The kernel's frame lists' bytes for each frame of RAM: a free frame's
+/// address (u64) and a frame's count (u16). The heap's first allocations.
+pub const FRAME_LIST_BYTES: u64 = 10;
+
 /// The host backs RAM above this with 2 MiB pages, below it with 4 KiB
-/// ones: the kernel, its frame lists (10 bytes a frame, the heap's first
-/// allocations), and the heap's next 2 MiB touch little of theirs.
+/// ones: the kernel, its frame lists, and the heap's next 2 MiB touch
+/// little of theirs.
 pub const fn small_pages(ram: u64) -> u64 {
-    (4 << 20) + (ram / 4096 * 10).next_multiple_of(2 << 20)
+    let frame_lists = (ram / PAGE_SIZE * FRAME_LIST_BYTES).next_multiple_of(HUGE_PAGE_SIZE);
+    HEAP_START + frame_lists + HUGE_PAGE_SIZE
 }
 
 pub const PAGE_TABLES: u64 = 0x1000;
@@ -113,6 +126,33 @@ pub const EXIT_PANIC: u32 = 256;
 pub const REQUEST_HEAD: usize = 8;
 /// An answer's result and the host's time, before the op's data.
 pub const ANSWER_HEAD: usize = 16;
+
+/// A request's op, handle, and data; None if it is shorter than its head.
+pub fn request_head(request: &[u8]) -> Option<(u32, u32, &[u8])> {
+    let (op, rest) = request.split_first_chunk()?;
+    let (handle, data) = rest.split_first_chunk()?;
+    Some((u32::from_le_bytes(*op), u32::from_le_bytes(*handle), data))
+}
+
+/// Start a request in `buf`: its data follows, at REQUEST_HEAD.
+pub fn set_request_head(buf: &mut [u8], op: u32, handle: u32) {
+    buf[..4].copy_from_slice(&op.to_le_bytes());
+    buf[4..REQUEST_HEAD].copy_from_slice(&handle.to_le_bytes());
+}
+
+/// An answer's result, the host's time, and data; None if it is shorter
+/// than its head.
+pub fn answer_head(answer: &[u8]) -> Option<(i64, u64, &[u8])> {
+    let (result, rest) = answer.split_first_chunk()?;
+    let (time, data) = rest.split_first_chunk()?;
+    Some((i64::from_le_bytes(*result), u64::from_le_bytes(*time), data))
+}
+
+/// Start an answer in `buf`: its data follows, at ANSWER_HEAD.
+pub fn set_answer_head(buf: &mut [u8], result: i64, time: u64) {
+    buf[..8].copy_from_slice(&result.to_le_bytes());
+    buf[8..ANSWER_HEAD].copy_from_slice(&time.to_le_bytes());
+}
 /// Room for a sockaddr_in6, the largest internet address.
 pub const NET_ADDR_SIZE: usize = 28;
 
@@ -122,6 +162,14 @@ pub const IMAGE: u64 = 0x60_0000_0000;
 /// the vCPU in them, and the kernel's GDT has them.
 pub const KERNEL_CS: u64 = 0x10;
 pub const KERNEL_DS: u64 = 0x18;
+
+/// The MSRs that syscall uses, which the kernel sets.
+pub const MSR_STAR: u32 = 0xc000_0081;
+pub const MSR_LSTAR: u32 = 0xc000_0082;
+pub const MSR_SFMASK: u32 = 0xc000_0084;
+/// The MSRs the kernel sets that a copy of the vCPU must keep (EFER and
+/// the FS base are in KVM's special registers).
+pub const KERNEL_MSRS: [u32; 3] = [MSR_STAR, MSR_LSTAR, MSR_SFMASK];
 
 pub const KERNEL_VIRT: u64 = 0xffff_ffff_8000_0000;
 pub const DIRECT_MAP: u64 = 0xffff_8000_0000_0000;

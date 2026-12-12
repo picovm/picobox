@@ -64,7 +64,7 @@ listening, and link-local (cloud metadata at 169.254.169.254), private,
 shared (CGNAT), and broadcast addresses `ENETUNREACH` (an IPv4-mapped
 IPv6 address counts as IPv4). Every connect and every send
 naming an address is checked.
-(`Net::new`'s `host` lets a test's guest reach a server on the host's
+(`Reach::AlsoHost` lets a test's guest reach a server on the host's
 loopback.)
 
 DNS is the program's own (libc reads `/etc/resolv.conf` and asks over

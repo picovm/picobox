@@ -6,27 +6,38 @@
 //! the addresses it may (see `Net::refuse`).
 
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::mem::offset_of;
+use std::net::{IpAddr, SocketAddr};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::time::Instant;
 use worldline_abi::{
     ANSWER_HEAD, NET_ADDR_SIZE, NET_CLOSE, NET_CONNECT, NET_RECV, NET_SEND, NET_SHUTDOWN,
-    NET_SOCKET, NET_WAIT, REQUEST_HEAD,
+    NET_SOCKET, NET_WAIT, request_head, set_answer_head,
 };
 
 /// A guest's host sockets, by the number the guest knows them by, and
-/// where it may connect and send. `Net::default()` is no network: the
-/// guest may not open a socket, whatever its kernel thinks.
+/// where it may connect and send. `Net::default()` is no network.
 #[derive(Default)]
 pub struct Net {
-    on: bool,
+    reach: Reach,
     sockets: Vec<Option<Socket>>,
-    /// Everything is reachable, the host's own addresses too (tests' servers).
-    host: bool,
+}
+
+/// Where the guest may connect and send.
+#[derive(Default, PartialEq)]
+pub enum Reach {
+    /// No network: the guest may not open a socket, whatever its kernel
+    /// thinks.
+    #[default]
+    Nothing,
+    /// The internet, but not what is behind the VMM (`Net::refuse`).
+    Internet,
+    /// Everything, the host's own addresses too (tests' servers).
+    AlsoHost,
 }
 
 enum Socket {
-    Host(OwnedFd),
+    Open(OwnedFd),
     /// The parent's connection, in a forked copy: it stays the parent's.
     Reset,
 }
@@ -44,44 +55,55 @@ fn check(ret: isize) -> i64 {
     if ret < 0 { errno() } else { ret as i64 }
 }
 
-/// An internet address (sockaddr_in or sockaddr_in6), or None.
-fn sockaddr(addr: &[u8]) -> Option<&[u8]> {
-    let family = u16::from_le_bytes(addr.get(..2)?.try_into().unwrap()) as i32;
-    match family {
-        libc::AF_INET => addr.get(..size_of::<libc::sockaddr_in>()),
-        libc::AF_INET6 => addr.get(..size_of::<libc::sockaddr_in6>()),
-        _ => None,
-    }
+/// An internet address (a whole sockaddr_in or sockaddr_in6) and what it
+/// says, or None.
+fn sockaddr(sa: &[u8]) -> Option<(&[u8], SocketAddr)> {
+    let addr = socket_addr(sa)?;
+    let len = match addr {
+        SocketAddr::V4(_) => size_of::<libc::sockaddr_in>(),
+        SocketAddr::V6(_) => size_of::<libc::sockaddr_in6>(),
+    };
+    Some((sa.get(..len)?, addr))
 }
 
-const EINVAL: i64 = -libc::EINVAL as i64;
+/// Where a sockaddr_in's or sockaddr_in6's port is (the same place in
+/// both), and its address.
+const PORT: usize = offset_of!(libc::sockaddr_in, sin_port);
+const IPV4: usize = offset_of!(libc::sockaddr_in, sin_addr);
+const IPV6: usize = offset_of!(libc::sockaddr_in6, sin6_addr);
+
+/// What a sockaddr_in or sockaddr_in6 says, or None (another family, or
+/// too short for its address).
+pub fn socket_addr(sa: &[u8]) -> Option<SocketAddr> {
+    let port = u16::from_be_bytes(*sa.get(PORT..)?.first_chunk()?);
+    let ip = match u16::from_le_bytes(*sa.first_chunk()?) as i32 {
+        libc::AF_INET => IpAddr::from(*sa.get(IPV4..)?.first_chunk::<4>()?),
+        libc::AF_INET6 => IpAddr::from(*sa.get(IPV6..)?.first_chunk::<16>()?),
+        _ => return None,
+    };
+    Some(SocketAddr::new(ip, port))
+}
 
 impl Net {
-    /// The network; with `host`, the host's own and private addresses are
-    /// reachable too.
-    pub fn new(host: bool) -> Self {
-        Net { on: true, host, ..Net::default() }
+    pub fn new(reach: Reach) -> Self {
+        Net { reach, sockets: Vec::new() }
     }
 
-    /// Why the guest may not reach `addr` (a sockaddr), if it may not. The
+    /// Why the guest may not reach `addr`, if it may not. The
     /// host's own addresses answer as if nothing listened there (as a
     /// container's own localhost would), and link-local (cloud metadata),
     /// private, and shared (CGNAT) networks are unreachable: the VMM is
     /// the boundary, and these are behind it.
-    fn refuse(&self, addr: &[u8]) -> Option<i64> {
-        if self.host {
+    fn refuse(&self, addr: SocketAddr) -> Option<i64> {
+        if self.reach == Reach::AlsoHost {
             return None;
         }
-        // sin_addr, or sin6_addr (an IPv4 address there is one).
-        let ip = if addr.len() == size_of::<libc::sockaddr_in>() {
-            IpAddr::V4(Ipv4Addr::from(<[u8; 4]>::try_from(&addr[4..8]).unwrap()))
-        } else {
-            let v6 = Ipv6Addr::from(<[u8; 16]>::try_from(&addr[8..24]).unwrap());
-            v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4)
-        };
+        // An IPv4-mapped IPv6 address is the IPv4 one.
+        let ip = addr.ip().to_canonical();
         let local = match ip {
             IpAddr::V4(a) => {
                 let [x, y, ..] = a.octets();
+                // 100.64.0.0/10, shared address space (CGNAT).
                 let shared = x == 100 && y & 0xc0 == 64;
                 a.is_private() || a.is_link_local() || a.is_broadcast() || shared
             }
@@ -106,13 +128,12 @@ impl Net {
 
     /// Serve `request`, putting the answer in `answer`; returns its length.
     pub fn call(&mut self, request: &[u8], answer: &mut [u8]) -> usize {
-        let (head, out) = answer.split_at_mut(ANSWER_HEAD);
-        head[8..].copy_from_slice(&crate::host_time().to_le_bytes());
-        let data = request.get(REQUEST_HEAD..).unwrap_or_default();
-        let (result, extra) = match (u32_at(request, 0), u32_at(request, 4)) {
-            (Some(NET_SOCKET), Some(ty)) => (self.socket(ty, u32_at(data, 0)), 0),
-            (Some(NET_WAIT), Some(_)) => self.wait(data, out),
-            (Some(op), Some(sock)) => {
+        let now = crate::host_time();
+        let out = &mut answer[ANSWER_HEAD..];
+        let (result, extra) = match request_head(request) {
+            Some((NET_SOCKET, ty, data)) => (self.socket(ty, u32_at(data, 0)), 0),
+            Some((NET_WAIT, _, data)) => self.wait(data, out),
+            Some((op, sock, data)) => {
                 match self.sockets.get(sock as usize).and_then(Option::as_ref) {
                     None => (-libc::EBADF as i64, 0),
                     // A reset socket can still be closed.
@@ -121,19 +142,19 @@ impl Net {
                         (0, 0)
                     }
                     Some(Socket::Reset) => (-libc::ECONNRESET as i64, 0),
-                    Some(Socket::Host(fd)) => self.use_socket(fd.as_raw_fd(), op, data, out),
+                    Some(Socket::Open(fd)) => self.use_socket(fd.as_raw_fd(), op, data, out),
                 }
             }
-            _ => (EINVAL, 0),
+            None => (-libc::EINVAL as i64, 0),
         };
-        head[..8].copy_from_slice(&result.to_le_bytes());
+        set_answer_head(answer, result, now);
         ANSWER_HEAD + extra
     }
 
     /// A new socket: SOCK_STREAM or SOCK_DGRAM, AF_INET or AF_INET6.
     fn socket(&mut self, ty: u32, family: Option<u32>) -> i64 {
         let (ty, family) = (ty as i32, family.unwrap_or(0) as i32);
-        let ok = self.on
+        let ok = self.reach != Reach::Nothing
             && matches!(ty, libc::SOCK_STREAM | libc::SOCK_DGRAM)
             && matches!(family, libc::AF_INET | libc::AF_INET6);
         if !ok {
@@ -144,7 +165,7 @@ impl Net {
             return errno();
         }
         let fd = unsafe { OwnedFd::from_raw_fd(fd) };
-        self.sockets.push(Some(Socket::Host(fd)));
+        self.sockets.push(Some(Socket::Open(fd)));
         self.sockets.len() as i64 - 1
     }
 
@@ -152,20 +173,20 @@ impl Net {
     fn use_socket(&self, fd: i32, op: u32, data: &[u8], out: &mut [u8]) -> (i64, usize) {
         match op {
             NET_CONNECT => match sockaddr(data) {
-                Some(addr) if let Some(e) = self.refuse(addr) => (e, 0),
-                Some(addr) => {
-                    let len = addr.len() as libc::socklen_t;
-                    (check(unsafe { libc::connect(fd, addr.as_ptr().cast(), len) } as isize), 0)
+                Some((_, addr)) if let Some(e) = self.refuse(addr) => (e, 0),
+                Some((sa, _)) => {
+                    let len = sa.len() as libc::socklen_t;
+                    (check(unsafe { libc::connect(fd, sa.as_ptr().cast(), len) } as isize), 0)
                 }
                 None => (-libc::EAFNOSUPPORT as i64, 0),
             },
             NET_SEND => {
                 let split = u32_at(data, 0).and_then(|n| data[4..].split_at_checked(n as usize));
-                let Some((addr, bytes)) = split else { return (EINVAL, 0) };
+                let Some((addr, bytes)) = split else { return (-libc::EINVAL as i64, 0) };
                 let (to, to_len) = match (addr.len(), sockaddr(addr)) {
                     (0, _) => (std::ptr::null(), 0),
-                    (_, Some(a)) if let Some(e) = self.refuse(a) => return (e, 0),
-                    (_, Some(a)) => (a.as_ptr(), a.len() as libc::socklen_t),
+                    (_, Some((_, a))) if let Some(e) = self.refuse(a) => return (e, 0),
+                    (_, Some((sa, _))) => (sa.as_ptr(), sa.len() as libc::socklen_t),
                     (_, None) => return (-libc::EAFNOSUPPORT as i64, 0),
                 };
                 let flags = libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL;
@@ -199,14 +220,14 @@ impl Net {
     /// passes; the answer is the time that passed and each one's events.
     fn wait(&self, data: &[u8], out: &mut [u8]) -> (i64, usize) {
         let Some(timeout) = data.get(..8).map(|t| u64::from_le_bytes(t.try_into().unwrap())) else {
-            return (EINVAL, 0);
+            return (-libc::EINVAL as i64, 0);
         };
         let (awaited, _) = data[8..].as_chunks::<8>();
         let mut fds: Vec<libc::pollfd> = awaited
             .iter()
             .map(|p| {
                 let (fd, revents) = match self.sockets.get(u32_at(p, 0).unwrap() as usize) {
-                    Some(Some(Socket::Host(fd))) => (fd.as_raw_fd(), 0),
+                    Some(Some(Socket::Open(fd))) => (fd.as_raw_fd(), 0),
                     // A reset socket is ready for its reader or writer to find.
                     Some(Some(Socket::Reset)) => (-1, libc::POLLERR | libc::POLLHUP),
                     _ => (-1, 0),
@@ -246,21 +267,22 @@ impl Net {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use worldline_abi::answer_head;
 
     fn call(net: &mut Net, words: &[u32]) -> (i64, [u8; 64]) {
         let request: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
         let mut answer = [0u8; 64];
         net.call(&request, &mut answer);
-        (i64::from_le_bytes(answer[..8].try_into().unwrap()), answer)
+        (answer_head(&answer).unwrap().0, answer)
     }
 
     /// A request too short for its operation is refused, not a panic: the
     /// guest writes it.
     #[test]
     fn short_requests() {
-        let mut net = Net::new(false);
+        let mut net = Net::new(Reach::Internet);
         for words in [&[][..], &[NET_WAIT], &[NET_RECV], &[NET_SOCKET]] {
-            assert_eq!(call(&mut net, words).0, EINVAL, "{words:?}");
+            assert_eq!(call(&mut net, words).0, -libc::EINVAL as i64, "{words:?}");
         }
         // A socket's operations with none of their arguments.
         let sock = call(&mut net, &[NET_SOCKET, libc::SOCK_DGRAM as u32, libc::AF_INET as u32]).0;
@@ -275,14 +297,14 @@ mod tests {
     fn no_network_without_net() {
         let socket = [NET_SOCKET, libc::SOCK_STREAM as u32, libc::AF_INET as u32];
         assert_eq!(call(&mut Net::default(), &socket).0, -libc::EAFNOSUPPORT as i64);
-        assert!(call(&mut Net::new(false), &socket).0 >= 0);
+        assert!(call(&mut Net::new(Reach::Internet), &socket).0 >= 0);
     }
 
     /// In a forked copy, the parent's sockets answer as reset, and a wait
     /// for them returns at once, so the program finds out.
     #[test]
     fn reset() {
-        let mut net = Net::new(false);
+        let mut net = Net::new(Reach::Internet);
         let ty = [libc::SOCK_DGRAM as u32, libc::AF_INET as u32];
         let sock = call(&mut net, &[NET_SOCKET, ty[0], ty[1]]).0 as u32;
         net.reset();
@@ -292,7 +314,7 @@ mod tests {
         let events = libc::POLLIN as u32;
         let wait = [NET_WAIT, 0, u32::MAX, u32::MAX, sock, events];
         let (_, answer) = call(&mut net, &wait);
-        let revents = u32::from_le_bytes(answer[16..20].try_into().unwrap());
+        let revents = u32::from_le_bytes(answer[ANSWER_HEAD..][..4].try_into().unwrap());
         assert_eq!(revents as i16, libc::POLLERR | libc::POLLHUP);
     }
 }

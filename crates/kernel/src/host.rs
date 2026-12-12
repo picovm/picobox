@@ -30,28 +30,27 @@ fn end(how: u32) -> ! {
 /// the answer's data, in IO_BUF until the next request.
 pub fn call(op: u32, handle: u32, data: &[&[u8]]) -> (Result<usize>, &'static [u8]) {
     let buf = unsafe { slice::from_raw_parts_mut(phys(worldline_abi::IO_BUF), IO_BUF_SIZE) };
-    buf[..4].copy_from_slice(&op.to_le_bytes());
-    buf[4..8].copy_from_slice(&handle.to_le_bytes());
+    worldline_abi::set_request_head(buf, op, handle);
     let mut len = REQUEST_HEAD;
     for d in data {
         buf[len..len + d.len()].copy_from_slice(d);
         len += d.len();
     }
     unsafe { phys(worldline_abi::CALL).cast::<u64>().write_volatile(len as u64) };
-    // The answer's head: the result, then the host's time.
-    let result = i64::from_le_bytes(*buf.first_chunk().unwrap());
-    time::catch_up_wall(u64::from_le_bytes(*buf[size_of::<i64>()..].first_chunk().unwrap()));
+    let (result, host_time, answer) = worldline_abi::answer_head(buf).unwrap();
+    time::catch_up_wall(host_time);
     let result = match result {
         ..0 => Err(-result as u32),
         n => Ok(n as usize),
     };
-    (result, &buf[ANSWER_HEAD..])
+    (result, answer)
 }
 
-/// Output to `stream` (STDOUT, STDERR, or LOG), a VM exit per IO_BUF full.
-pub fn out(stream: u32, bytes: &[u8]) {
+/// Bytes to the host with nothing to answer (WRITE to STDOUT, STDERR, or
+/// LOG; RELEASE), a VM exit per IO_BUF full.
+pub fn out(op: u32, handle: u32, bytes: &[u8]) {
     for chunk in bytes.chunks(IO_BUF_SIZE - REQUEST_HEAD) {
-        let _ = call(WRITE, stream, &[chunk]); // nothing to answer
+        let _ = call(op, handle, &[chunk]);
     }
 }
 
@@ -86,7 +85,7 @@ pub struct Log;
 
 impl Write for Log {
     fn write_str(&mut self, s: &str) -> fmt::Result {
-        out(LOG, s.as_bytes());
+        out(WRITE, LOG, s.as_bytes());
         Ok(())
     }
 }

@@ -4,8 +4,14 @@
 vCPU, guest RAM, the image mapped read-only, and one register through
 which the guest asks the host for anything. It is the security boundary:
 whatever the guest does, it reaches the host only through that
-register. About 750 lines; `crates/abi` holds the constants both sides
-share.
+register. About 800 lines:
+
+| File | Its job |
+|---|---|
+| `crates/vmm/src/lib.rs` | `Vm`: guest RAM, the boot block, the run loop that answers the guest's calls, and `fork` |
+| `crates/vmm/src/arch.rs` | the vCPU: boot page tables, 64-bit mode, CPUID, and its state for a fork |
+| `crates/vmm/src/net.rs` | `Net`: the guest's sockets as host sockets, and where they may reach |
+| `crates/abi` | what both sides share: the memory map, the boot block, the calls' byte layout, the MSRs the kernel sets |
 
 ## The boundary
 
@@ -33,7 +39,8 @@ completes, the answer is in `IO_BUF`. Every call is synchronous, so
 what comes from outside arrives only when the guest asked for it, at a
 point a replay repeats. A request is an op, a handle, and the op's data;
 an answer is a result (or -errno), the host's time (only input carries
-it), and the op's data:
+it), and the op's data (the bytes of each are in `crates/abi`'s module
+doc, their one home):
 
 | Op | Meaning |
 |---|---|
@@ -41,7 +48,7 @@ it), and the op's data:
 | `READ` | read stdin, at most the size given: the count (0 at the end), the host's time when it came (or 0), and the bytes |
 | `NET_*` | a network request (socket, connect, send, receive, shut down, close, wait), answered with the host's time (`network.md`) |
 | `RELEASE` | free frames the host may take back: their addresses (see `memory.md`) |
-| `EXIT` | the VM is done: the handle is the program's exit code, or 256 if the kernel panicked (after logging why; `wl` then exits 255) |
+| `EXIT` | the VM is done: the handle is the program's exit code, or `EXIT_PANIC` if the kernel panicked (after logging why; `wl` then exits 255) |
 
 Any other exit (another address, port I/O, a read) or op ends the VM
 with an error. The VMM's state is one struct, `Vm` (`crates/vmm/src/lib.rs`): the
@@ -50,7 +57,10 @@ file tree, processes, time, even `IO_BUF`) is in guest RAM, but for the
 host sockets of a run with the network (`Net`, which the `Host` holds).
 `Vm::run` turns the exits into calls on a `Host` (stdout, stderr, log, read,
 net): the terminal for `wl run`, a buffer in tests, a journal wrapping
-either. A `Host` can pause the VM at a read of stdin (`Exit::Paused`);
+either. It answers `WRITE`, `READ`, `RELEASE`, and `EXIT` itself, through
+the `Host`'s methods; a `NET_*` request goes whole to `Host::net`, which
+passes it to `Net::call`, so that a journal wrapping the `Host` can
+record the answer. A `Host` can pause the VM at a read of stdin (`Exit::Paused`);
 `run` resumes it with the read, and `Vm::fork` copies it. CPUID is the host's, minus RDRAND, RDSEED, the hypervisor bit,
 and KVM's paravirtual leaves (on AMD, RDRAND still works; see the README's risks). As on Linux,
 the kernel enables the extended state the CPU has (`CR4.OSXSAVE`; XCR0:
@@ -59,23 +69,24 @@ x87, SSE, AVX, AVX-512), so programs can use AVX and read XCR0 with
 
 ## Memory map and boot
 
-Guest physical memory (`crates/abi`): RAM (8 GiB, of which the host
+Guest physical memory (`crates/abi`) is RAM at 0, MMIO at 256 GiB, and
+the image at 384 GiB, out of RAM's way. RAM is 8 GiB, of which the host
 allocates only what is touched, but KVM's bookkeeping for the memory slot
 grows with its size: 0.16 ms a GiB, so a start takes 6.0 ms, not 4.9 ms
-with 1 GiB, which cargo builds outgrow; the kernel's frame lists take
-room for all of RAM, but the host backs only what they fill; in 2 MiB
-host pages above `small_pages`, 24 MiB with 8 GiB, but for the top
-2 MiB: memory-heavy programs run 10-20% faster, for about 15 MiB more
-host memory per VM) at 0, MMIO at 256 GiB and the image at 384 GiB, out of RAM's way
-(the image is a read-only memory slot: the VMM gets the image file
-mapped, so its pages load on first touch and VMs share them in the host's
-page cache). The VMM (`arch.rs`) writes boot page tables at `PAGE_TABLES` that map the
+with 1 GiB, which cargo builds outgrow. The kernel's frame lists take
+room for all of RAM, but the host backs only what they fill. RAM is in
+2 MiB host pages above `small_pages` (24 MiB with 8 GiB), but for the
+top 2 MiB: memory-heavy programs run 10-20% faster, for about 15 MiB
+more host memory per VM. The image is a read-only memory slot: the VMM
+gets the image file mapped, so its pages load on first touch and VMs
+share them in the host's page cache. The VMM (`arch.rs`) writes boot page tables at `PAGE_TABLES` that map the
 kernel's 1 GiB at `KERNEL_VIRT` (the top 2 GiB of the address space)
 and the first 512 GiB of physical memory (RAM, MMIO, the image) at
 `DIRECT_MAP`, in 1 GiB pages, and starts the vCPU in 64-bit mode at the kernel's entry.
 The lower half of every address space belongs to the program.
 
-The kernel (`arch/mod.rs`) installs its GDT, TSS, and IDT, enables `syscall`,
+The kernel (`arch/mod.rs`) installs its GDT, TSS, and IDT, enables `syscall`
+(the MSRs it sets are `KERNEL_MSRS`, which `Vm::fork` copies),
 sets up the heap, physical frames, the file tree, pid 1, and runs the
 command from the boot block. `CR4.TSD` makes `rdtsc` and `rdtscp` fault
 in user mode; the kernel emulates them from virtual time.

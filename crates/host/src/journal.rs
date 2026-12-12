@@ -2,7 +2,7 @@
 //! a tag, then its fields, each a length (u32) and the bytes: first `H`,
 //! what ran and when (see `Header`), then a record per read of
 //! stdin (`I`, then `T`: when it came) and per network answer (`N`); at
-//! the end come `E`, the exit (u16: the code, or 256 for
+//! the end come `E`, the exit (u16: the code, or EXIT_PANIC, 256, for
 //! a kernel panic), and a hash (u64) of all the run sent out: its output,
 //! errors, and network requests. The guest is deterministic, so the same image,
 //! command, and inputs give the same output and requests: replay answers
@@ -41,7 +41,7 @@ impl Sent {
 pub fn exit_code(exit: &Exit) -> u16 {
     match exit {
         Exit::Code(c) => *c as u16,
-        Exit::KernelPanic => 256,
+        Exit::KernelPanic => worldline_abi::EXIT_PANIC as u16,
         Exit::Paused => unreachable!("a run ends at an exit, not a pause"),
     }
 }

@@ -14,7 +14,8 @@ use std::path::Path;
 use std::{ptr, slice};
 use worldline_abi::{
     ANSWER_HEAD, BOOT, Boot, CALL, EXIT, EXIT_PANIC, IMAGE, IO_BUF, IO_BUF_SIZE, KERNEL_ADDR, LOG,
-    NET_SOCKET, NET_WAIT, READ, RELEASE, REQUEST_HEAD, STDERR, STDOUT, WRITE,
+    NET_SOCKET, NET_WAIT, PAGE_SIZE, READ, RELEASE, STDERR, STDOUT, WRITE, request_head,
+    set_answer_head,
 };
 
 mod arch;
@@ -26,7 +27,7 @@ mod net;
 /// GiB). Large cargo builds need more than 1 GiB; Docker sets no limit.
 pub const RAM_SIZE: u64 = 8 << 30;
 
-pub use net::Net;
+pub use net::{Net, Reach, socket_addr};
 
 /// The host's time, in ns since 1970: what the network's answers carry,
 /// and what a live environment's or a run's clock catches up to when input
@@ -126,7 +127,7 @@ impl Mmap {
     }
 
     fn new(len: usize, prot: i32, flags: i32, fd: i32) -> io::Result<Self> {
-        let len = len.next_multiple_of(4096);
+        let len = len.next_multiple_of(PAGE_SIZE as usize);
         let ptr = unsafe { libc::mmap(ptr::null_mut(), len, prot, flags, fd, 0) };
         if ptr == libc::MAP_FAILED {
             return Err(io::Error::last_os_error());
@@ -254,18 +255,15 @@ impl<'a> Vm<'a> {
                 VcpuExit::MmioWrite(CALL, data) => {
                     let len = (u64::from_le_bytes(data.try_into()?) as usize).min(IO_BUF_SIZE);
                     let buf = &mut self.ram.as_mut_slice()[IO_BUF as usize..][..IO_BUF_SIZE];
-                    if len < REQUEST_HEAD {
+                    let Some((op, handle, data)) = request_head(&buf[..len]) else {
                         return Err("a request shorter than its head".into());
-                    }
-                    let op = u32::from_le_bytes(buf[..4].try_into()?);
-                    let handle = u32::from_le_bytes(buf[4..8].try_into()?);
-                    let data = REQUEST_HEAD..len;
+                    };
                     match (op, handle) {
-                        (WRITE, STDOUT) => host.stdout(&buf[data])?,
-                        (WRITE, STDERR) => host.stderr(&buf[data])?,
-                        (WRITE, LOG) => host.log(&buf[data])?,
+                        (WRITE, STDOUT) => host.stdout(data)?,
+                        (WRITE, STDERR) => host.stderr(data)?,
+                        (WRITE, LOG) => host.log(data)?,
                         (READ, _) => {
-                            let size = buf[data].get(..4).ok_or("a READ without its size")?;
+                            let size = data.get(..4).ok_or("a READ without its size")?;
                             let max = u32::from_le_bytes(size.try_into()?);
                             if !self.read(host, max as usize)? {
                                 return Ok(Exit::Paused);
@@ -273,7 +271,7 @@ impl<'a> Vm<'a> {
                             continue;
                         }
                         (RELEASE, _) => {
-                            let frames = buf[data].as_chunks::<8>().0.iter();
+                            let frames = data.as_chunks::<8>().0.iter();
                             release(frames.map(|f| u64::from_le_bytes(*f)).collect(), &self.ram);
                         }
                         (EXIT, EXIT_PANIC) => return Ok(Exit::KernelPanic),
@@ -287,7 +285,7 @@ impl<'a> Vm<'a> {
                     }
                     // Nothing to answer: a result of 0, and no time, or the
                     // kernel would take the request's bytes for the host's.
-                    self.ram.as_mut_slice()[IO_BUF as usize..][..ANSWER_HEAD].fill(0);
+                    set_answer_head(&mut self.ram.as_mut_slice()[IO_BUF as usize..], 0, 0);
                 }
                 exit => return Err(format!("unexpected VM exit: {exit:?}").into()),
             }
@@ -298,12 +296,8 @@ impl<'a> Vm<'a> {
     /// `host` paused the VM instead.
     fn read(&mut self, host: &mut dyn Host, len: usize) -> Result<bool, Box<dyn Error>> {
         let buf = &mut self.ram.as_mut_slice()[IO_BUF as usize..][..IO_BUF_SIZE];
-        let (head, bytes) = buf.split_at_mut(ANSWER_HEAD);
-        match host.read(&mut bytes[..len.min(IO_BUF_SIZE - ANSWER_HEAD)]) {
-            Ok(n) => {
-                head[..8].copy_from_slice(&(n as u64).to_le_bytes());
-                head[8..].copy_from_slice(&host.now()?.to_le_bytes());
-            }
+        match host.read(&mut buf[ANSWER_HEAD..][..len.min(IO_BUF_SIZE - ANSWER_HEAD)]) {
+            Ok(n) => set_answer_head(buf, n as i64, host.now()?),
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {
                 self.paused = Some(len);
                 return Ok(false);
@@ -320,12 +314,12 @@ impl<'a> Vm<'a> {
 /// the guest's next use costs no fault-in. What they read after is the old
 /// data or zeros, so the guest zeroes a frame it reuses.
 fn release(mut frames: Vec<u64>, ram: &Mmap) {
-    frames.retain(|&f| f % 4096 == 0 && f < ram.len as u64);
+    frames.retain(|&f| f % PAGE_SIZE == 0 && f < ram.len as u64);
     frames.sort_unstable();
-    let mut runs = frames.chunk_by(|a, b| b - a == 4096);
+    let mut runs = frames.chunk_by(|a, b| b - a == PAGE_SIZE);
     for run in &mut runs {
         let addr = unsafe { ram.ptr.add(run[0] as usize) };
-        unsafe { libc::madvise(addr.cast(), run.len() * 4096, libc::MADV_FREE) };
+        unsafe { libc::madvise(addr.cast(), run.len() * PAGE_SIZE as usize, libc::MADV_FREE) };
     }
 }
 

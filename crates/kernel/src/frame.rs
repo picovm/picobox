@@ -20,11 +20,11 @@ use alloc::vec::Vec;
 use core::alloc::{GlobalAlloc, Layout};
 use core::ptr::NonNull;
 use linked_list_allocator::Heap;
+use worldline_abi::{FRAME_LIST_BYTES, HEAP_START, HUGE_PAGE_SIZE};
 
-pub const PAGE: u64 = 4096;
-const HEAP_START: u64 = 2 << 20;
+pub const PAGE: u64 = worldline_abi::PAGE_SIZE;
 /// The heap grows a host page at a time.
-const HEAP_GROWTH: usize = 2 << 20;
+const HEAP_GROWTH: usize = HUGE_PAGE_SIZE as usize;
 
 /// The lowest frame handed out so far; below it, frames never were.
 static NEXT: Global<u64> = Global::new(0);
@@ -38,6 +38,7 @@ static RELEASED: Global<usize> = Global::new(0);
 /// down; a file's frame for shared mappings counts one more, the file's
 /// own (see `Node::shared_frames`).
 static REFS: Global<Vec<u16>> = Global::new(Vec::new());
+const _: () = assert!(size_of::<u64>() + size_of::<u16>() == FRAME_LIST_BYTES as usize);
 
 /// `frame`'s place in REFS; None above RAM (the image's pages).
 fn refs(frame: u64) -> Option<&'static mut u16> {
@@ -81,9 +82,10 @@ pub fn init(ram: u64) {
     *NEXT.get() = ram;
     unsafe { HEAP.0.get().init(phys(HEAP_START), HEAP_GROWTH) };
     // Room for every frame, reserved now, on the heap where the VMM's
-    // small_pages expects it: growing by doubling later would hold two
-    // buffers at once, more than the reserve when a killed process frees
-    // GBs. The host backs only the pages that fill.
+    // small_pages expects it (FRAME_LIST_BYTES a frame): growing by
+    // doubling later would hold two buffers at once, more than the reserve
+    // when a killed process frees GBs. The host backs only the pages that
+    // fill.
     FREE.get().reserve_exact((ram / PAGE) as usize);
     REFS.get().reserve_exact((ram / PAGE) as usize);
 }
@@ -200,8 +202,6 @@ pub fn give_back() {
     let frames = &free[released..to];
     let bytes =
         unsafe { core::slice::from_raw_parts(frames.as_ptr().cast::<u8>(), frames.len() * 8) };
-    for chunk in bytes.chunks(worldline_abi::IO_BUF_SIZE - worldline_abi::REQUEST_HEAD) {
-        let _ = crate::host::call(worldline_abi::RELEASE, 0, &[chunk]); // nothing to answer
-    }
+    crate::host::out(worldline_abi::RELEASE, 0, bytes);
     *RELEASED.get() = to;
 }
