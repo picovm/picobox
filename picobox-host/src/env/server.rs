@@ -20,12 +20,10 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::process;
 
-/// What paused an environment's VM (`Server::paused_by`), which a forked
-/// child answers (`copy`, `keep`).
-enum Pause {
-    Branch,
-    Snapshot,
-}
+/// A forked child's answer to a client's ask of a paused VM (`copy`,
+/// `keep`) or of a snapshot (`copy`, `write_checkpoint`).
+type Answer =
+    fn(picobox_vmm::Frozen, Served, Option<String>, UnixStream) -> Result<(), Box<dyn Error>>;
 
 /// The host side of a live environment: commands from clients become the
 /// VM's stdin, and its output goes back to the client that asked.
@@ -46,9 +44,9 @@ pub struct Server {
     /// The client that asked to stop, told `Stopped` once the journal is
     /// whole.
     stopper: Option<UnixStream>,
-    /// What paused the VM, a branch or a snapshot, and the client that
-    /// asked, answered by the copy.
-    paused_by: Option<(Pause, UnixStream)>,
+    /// What paused the VM, a branch or a snapshot, as the copy's answer
+    /// to the client that asked.
+    paused_by: Option<(Answer, UnixStream)>,
     /// The kernel's console, with `--console`: `<name>.console` beside the API socket.
     console: Option<File>,
     /// The responses the VM has been given, its journal's (`--at`'s)
@@ -96,10 +94,10 @@ impl Server {
         self.owner.as_ref().is_some_and(|owner| readable(owner.as_raw_fd(), 0))
     }
 
-    /// Nothing yet, and the VM stops for `pause`, which `client` asked
+    /// Nothing yet, and the VM stops for `answer`, which `client` asked
     /// for: it goes on waiting after.
-    fn pause(&mut self, pause: Pause, client: UnixStream) -> Input {
-        self.paused_by = Some((pause, client));
+    fn pause(&mut self, answer: Answer, client: UnixStream) -> Input {
+        self.paused_by = Some((answer, client));
         Input::Pause
     }
 
@@ -167,7 +165,7 @@ impl Server {
             let Ok((kind, payload)) = read_message(&mut client) else {
                 continue; // a client gone, or its ask cut short: the next one's
             };
-            let pause = match Ask::from(kind) {
+            let answer: Answer = match Ask::from(kind) {
                 Some(Ask::Exec) => {
                     let wait = epoll(&[client.as_raw_fd()], libc::EPOLLIN as u32)?;
                     self.give(&message(kind, &payload));
@@ -179,12 +177,12 @@ impl Server {
                     self.stopper = Some(client);
                     return Ok(Some(Input::Read(0))); // end of input: the server exits, and the VM
                 }
-                Some(Ask::Branch) => Pause::Branch,
-                Some(Ask::Snapshot) => Pause::Snapshot,
+                Some(Ask::Branch) => copy,
+                Some(Ask::Snapshot) => keep,
                 // A snapshot's alone (`Env::checkpoint` snapshots first).
                 Some(Ask::Checkpoint) | None => continue,
             };
-            return Ok(Some(self.pause(pause, client)));
+            return Ok(Some(self.pause(answer, client)));
         }
     }
 
@@ -366,7 +364,7 @@ pub fn serve(mut vm: Vm, mut host: Served, journal: Option<String>) -> Result<()
         if let Ran::Exited(_) = crate::run(&mut vm, &mut host)? {
             break;
         }
-        let (pause, client) = host.host().source.paused_by.take().expect("paused by a client");
+        let (answer, client) = host.host().source.paused_by.take().expect("paused by a client");
         // A request that fails fails alone: its client, dropped
         // unanswered, hears so, and the environment goes on.
         let Ok(state) = vm.save() else { continue };
@@ -378,10 +376,6 @@ pub fn serve(mut vm: Vm, mut host: Served, journal: Option<String>) -> Result<()
         if unsafe { libc::fork() } == 0 {
             // The child answers and exits, never returning into our code
             // with our socket to remove.
-            let answer = match pause {
-                Pause::Branch => copy,
-                Pause::Snapshot => keep,
-            };
             exit(answer(vm.freeze(state), host, journal.clone(), client))
         } // the parent's client dropped: the child's responds, or none did
     }
@@ -414,11 +408,10 @@ fn write_checkpoint(
     mut client: UnixStream,
 ) -> Result<(), Box<dyn Error>> {
     // Never dropped: its socket and journal are the snapshot's.
-    let host = std::mem::ManuallyDrop::new(host);
+    let host = mem::ManuallyDrop::new(host);
     let from = from.ok_or("not recorded")?;
     let journal = host.so_far(&from);
-    checkpoint::write(&mut client, host.header(), &journal, &snapshot)?;
-    Ok(())
+    Ok(checkpoint::write(&mut client, host.header(), &journal, &snapshot)?)
 }
 
 /// In a forked child, first: the parent's socket is not ours to remove

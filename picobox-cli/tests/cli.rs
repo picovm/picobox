@@ -2462,15 +2462,11 @@ for at in ('127.0.0.1', '{b_at}', '172.17.0.1'):
 /// answers at its own.
 #[test]
 fn environments_get_addresses_of_their_own() {
-    let _alone = sweeps_alone(); // its `pbox ps`
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let image = pinned("python");
     let envs = [(); 2].map(|_| Stopping::start(&["run", "-d", &image]));
-    let records = pbox(&["ps", "--json"]);
-    let records: Vec<serde_json::Value> =
-        records.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
     let addr = |name: &str| {
-        let record = records.iter().find(|r| r["name"] == name).unwrap();
+        let record = record(name);
         record["addr"].as_str().unwrap_or_else(|| panic!("no addr: {record}")).to_owned()
     };
     let at = envs.each_ref().map(|env| addr(env));
@@ -2508,7 +2504,6 @@ while True:
 /// (Here every address a copy is given first, 127.0.81.x, holds the port.)
 #[test]
 fn a_copy_whose_port_is_taken_serves_it_guest_only_and_says_why() {
-    let _alone = sweeps_alone(); // its `pbox ps`
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let env = Stopping::start(&["run", "-d", &pinned("python")]);
     let server = format!(
@@ -2533,17 +2528,13 @@ for _ in range(200):
     let out = pbox_command().args(["branch", &env]).output().unwrap();
     let copy = Stopping(String::from_utf8(out.stdout).unwrap().trim().to_owned());
     let stderr = String::from_utf8(out.stderr).unwrap();
-    let records = pbox(&["ps", "--json"]);
-    let record = records
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .find(|r: &serde_json::Value| !copy.is_empty() && r["name"] == *copy);
+    let copied = (!copy.is_empty()).then(|| record(&copy));
     let answered = pbox(&["exec", &copy, "python3", "-c", &ask]);
     drop(taken);
     assert!(out.status.success(), "{stderr}");
     let why = format!("port {port} isn't reachable in the copy: ");
     assert!(stderr.starts_with(&why), "{stderr}");
-    let record = record.expect("the copy's record");
+    let record = copied.expect("the copy's record");
     let unreachable = record["unreachable"][0].as_str().unwrap_or_default();
     assert!(unreachable.starts_with(&why), "{record}");
     assert_eq!(answered, "guest\n");
