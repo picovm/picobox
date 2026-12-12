@@ -465,8 +465,7 @@ fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) {
     if handler == SIG_DFL || handler == SIG_IGN {
         // SIG_DFL (one that does nothing) or SIG_IGN; a wait's mask goes,
         // and a futex wait runs again (`futex`).
-        t.signals.mask = t.sigmask_to_save();
-        return;
+        return unmask();
     }
     // Blocked in a syscall that would run again: Linux ends it, EINTR,
     // unless the handler asks it restarted (SA_RESTART) and it restarts: a
