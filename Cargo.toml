@@ -25,6 +25,9 @@ panic = "abort"
 # and debug assertions stay on.
 [profile.dev.package.kernook-kernel]
 opt-level = 1
+# One unit, as release: its 16 left the debug kernel 295 bytes of its room;
+# one, 442,528 bytes with it (-81 KB).
+codegen-units = 1
 
 [profile.release]
 panic = "abort"
