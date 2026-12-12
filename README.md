@@ -41,8 +41,15 @@ We do the opposite: the VMM stays trivial, and the work goes into the guest
 kernel. Owning the kernel makes the three priorities natural:
 
 - Determinism by construction: our kernel decides scheduling, time, and
-  randomness, instead of making Linux deterministic from below.
-- Fork copies a small memory image, not a Linux kernel and its page cache.
+  randomness. Time is virtual from the start (no trapping of counter reads),
+  and threads can usually switch deterministically at syscalls and futex
+  waits. Making Linux deterministic from below instead means timer
+  interrupts at exact instruction counts and deterministic devices.
+- Fork knows what to copy: the kernel knows which memory is in use and which
+  process it belongs to, where a hypervisor must copy-on-write everything,
+  including Linux's page cache and the virtual disk.
+- Inputs are logged at the syscall level ("`recv` returned these bytes"),
+  which is compact, instead of as device-level packets and interrupts.
 - The VMM has almost nothing in it to attack.
 
 This is not unexplored ground, though, and the projects that tried it are
@@ -99,7 +106,13 @@ The vision is plausible, but these points decide whether it holds up.
    number of instructions, which needs a virtual PMU. This development host
    has none (`KVM_CAP_ARM_PMU_V3` is 0). The options: support only
    single-threaded execution; switch threads only at syscalls (a thread that
-   spin-waits for another then hangs); or require hosts with a PMU.
+   spin-waits for another then hangs); or require hosts with a PMU. Kernel
+   support makes the hang case rare (most waiting goes through `futex`),
+   but programs that synchronize purely in user space (spinlocks, the Go
+   runtime, JITs) still need preemption. On arm64 there is a further catch:
+   a store-exclusive (`stxr`) can fail spuriously, e.g. after a VM exit, so
+   `ldxr`/`stxr` retry loops run a varying number of instructions. LSE
+   atomics (`cas` and friends) avoid this; glibc uses them when available.
 
 4. **Replay time grows with history.** Restoring an environment after a
    10-minute `pip install` means re-running 10 minutes of work. Record/replay
@@ -133,8 +146,11 @@ The vision is plausible, but these points decide whether it holds up.
    Antithesis runs real Linux and containers under a deterministic
    hypervisor (one vCPU, deterministic devices, timer interrupts by
    instruction count). That gives full OCI compatibility and moves all the
-   difficulty into the VMM, at the cost of memory and startup. Related
-   projects: gVisor, Kata Containers, libkrun, Hyperlight, Firecracker.
+   difficulty into the VMM, at the cost of memory and startup. We chose
+   against it: determinism and fork are expensive to retrofit below an OS
+   and natural inside one (see "Why build the OS"), so we accept the
+   compatibility work instead. Related projects: gVisor, Kata Containers,
+   libkrun, Hyperlight, Firecracker.
 
 ## Open questions
 
