@@ -2,7 +2,7 @@
 //! at HEAP_VIRT. docs/memory.md says why.
 
 use crate::Global;
-use crate::frame::{PAGE, Pool, alloc, out_of_memory};
+use crate::frame::{PAGE, kernel, out_of_memory};
 use crate::paging::{self, phys};
 use core::alloc::{GlobalAlloc, Layout};
 use core::ptr;
@@ -77,7 +77,7 @@ unsafe impl GlobalAlloc for KernelHeap {
         }
         let (next, end) = &mut self.cutting.get()[class];
         if *next == *end {
-            *next = phys(heap_frame());
+            *next = phys(kernel());
             *end = next.wrapping_add(PAGE as usize);
         }
         let block = *next;
@@ -111,12 +111,7 @@ impl KernelHeap {
         if *top > HEAP_END {
             out_of_memory();
         }
-        paging::map_kernel(block, size / PAGE, &mut heap_frame);
+        paging::map_kernel(block, size / PAGE, &mut kernel);
         block as *mut u8
     }
-}
-
-/// A frame for the heap, which needn't be zeroed.
-fn heap_frame() -> u64 {
-    alloc(Pool::Kept, false)
 }

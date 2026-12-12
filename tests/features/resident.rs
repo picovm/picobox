@@ -328,6 +328,30 @@ fn a_file_written_beside_a_program_keeps_none_of_its_memory() {
     assert!(held < 78 + 32, "the host holds {held} MiB:\n{}", smaps(&vm));
 }
 
+/// 20,000 small files written and removed (an install undone) leave the
+/// host none of their pages: the heap's frames, their inodes among them,
+/// are taken from 2 MiB pages of the kernel's own. Taken among files'
+/// pages, a few kept each 2 MiB page the files had: 84 MiB held.
+#[test]
+fn files_removed_keep_none_of_their_memory() {
+    let busybox = image(&reference("busybox"));
+    let run = Run { ram: 512 << 20, ..test_run(&["sh"], &["PATH=/bin"], "/") };
+    let mut vm = picobox_host::boot(busybox, &run, true).unwrap();
+    let write = "mkdir /d && awk 'BEGIN { for (i = 0; i < 20000; i++) \
+        { f = \"/d/\" i; printf \"%4000s\", i > f; close(f) } }'; echo $?\n";
+    let mut host = Idle::lines(&["echo $?\n", write, "rm -r /d; echo $?\n", "echo $?\n"]);
+    assert_eq!(picobox_host::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
+    let before = resident(&vm) >> 20;
+    while !host.input().is_empty() {
+        assert_eq!(picobox_host::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
+    }
+    assert_eq!(host.printed(), "0\n0\n0\n0\n");
+    // The heap's peak (it keeps it: the inodes', the listing's) in its
+    // own few 2 MiB pages: 11 MiB more.
+    let held = (resident(&vm) >> 20) - before;
+    assert!(held < 16, "the host holds {held} MiB more:\n{}", smaps(&vm));
+}
+
 /// The VM's shell, in a branch's copy as `env::serve` forks it (saved, which drops its free
 /// memory first: `Vm::save`), runs `command`, journaled as a
 /// live environment's: the original, and what `held` says of the copy

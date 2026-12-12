@@ -52,12 +52,13 @@ counts of RAM's 2 MiB pages at 2 MiB (`FREE_COUNTS`), each frame's share count a
 4 MiB (`SHARE_COUNTS`), the free lists' slots at 256 MiB
 (`FREE_SLOTS`), and the image's inodes' at 512 MiB (`INODE_SLOTS`).
 RAM starts at 1 GiB (`RAM_START`), past all the boot page tables map at
-`KERNEL_VIRT`: files' pages and the kernel heap's frames (and the
-kernel's own page tables, and the scratch frame an absorbed fault maps)
-grow up from its bottom; programs' pages and their page tables are
+`KERNEL_VIRT`: files' pages and the kernel's own page tables, and in
+runs of their own the kernel heap's frames (and the scratch frame an
+absorbed fault maps), grow up from its bottom; programs' pages and their page tables are
 handed out from its top down (RAM's size comes in the boot block: 2 GiB,
-or `pbox run -m`). The caller says which (`frame::Pool`). Files' pages,
-not the heap, are what kept 2 MiB pages from going back: the files a
+or `pbox run -m`). The caller says which (`frame::Pool`). Files' pages
+are what kept 2 MiB pages from going back (and then the heap's frames
+among them, below): the files a
 step writes outlive the programs that wrote them, and from the same end
 they sat among the programs' freed pages (an allocation trace, since
 removed, showed it). Held after give-back, then the peak,
@@ -82,11 +83,28 @@ pages mapped at the heap's own place in the kernel's half, as many as
 its class, and they stay mapped when it is freed, so a block reused needs
 no mapping (unmapping them at each free cost rm conda 0.8%: a
 directory's listing copies its names past 4 KiB). Either way a page of
-it is a frame of the bottom's: freed ones first, else the next
-from the bottom (grown straight from physical memory, the heap could take
-only frames never handed out, and after a program of 110 MiB ended in 128
-MiB the kernel ran out with most of RAM free). It keeps what it was
-given: a class's pages, and a large block's, never go back (not fixed).
+it is a frame of the kernel's own run at the bottom (`frame::kernel`),
+apart from files' pages: the heap never frees its frames, so taken
+among files' (freed ones first, as before), a few of them kept each
+2 MiB page a step's files had once the step deleted them. The first run
+is 64 frames at RAM's start (an idle shell's, beside files' first, in
+the 2 MiB page the host backs by 4 KiB pages). Each time a run is used
+up, the next is the rest of the 2 MiB page files have reached and the
+whole page after it, taken from its end down, so that the page it
+shares with files is the last taken; files take theirs past it. Once
+the two ends meet, the heap takes a frame as files do. (Grown straight
+from physical memory, the heap could take only frames never handed
+out, and after a program of 110 MiB ended in 128 MiB the kernel ran out
+with most of RAM free.) Held after give-back, before and now: `pip
+install` of numpy and requests then `pip uninstall` 95.4 MB to 53.4;
+django-16493's `pip install sympy` then its `rm -rf` 110.2 to 32.6; a
+venv made, `pip install requests` in it, and removed 32.2 to 21.7; the
+pip install alone 124.5 to 126.6 (+2%, the run's page). Files' freed
+frames now go back to files, which zero them, where the heap had taken
+them unzeroed and files had fresh ones: reading /proc/self/maps 300
+times (a file made at each read) costs 0.17% more guest instructions.
+It keeps what it was given: a class's pages, and a large block's,
+never go back (not fixed).
 
 Hot paths don't allocate: a syscall a program makes over and over (a
 read or write of a file, a pipe, or `/dev/null`, `newfstatat` and

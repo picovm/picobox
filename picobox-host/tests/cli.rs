@@ -1475,10 +1475,13 @@ fn out_of_memory() {
     let read = "open('/dev/zero', 'rb', buffering=0).readinto(bytearray(200 << 20))";
     assert_eq!(run(read), (Some(137), String::new()));
     // Shared anonymous memory counts too (a file, but in RAM), and its
-    // frames are freed when its last mapping goes.
+    // frames are freed when its last mapping goes. A page it can't be given
+    // fails the process (the copy's EFAULT, as memory.md's shared mapping's
+    // SIGBUS), and the run goes on; the heap's own end is
+    // `the_heaps_end_ends_the_run`'s.
     let shared =
         "import mmap; open('/dev/zero', 'rb', buffering=0).readinto(mmap.mmap(-1, 200 << 20))";
-    assert_eq!(run(shared), (Some(137), String::new()));
+    assert_eq!(run(shared), (Some(1), String::new()));
     let again = "import mmap\nfor i in range(5):\n    m = mmap.mmap(-1, 64 << 20)\n    m[::4096] = b'x' * (16 << 10)\n    m.close()\nprint('ok')";
     assert_eq!(run(again), (Some(0), "ok\n".into()));
     // A file that fills it: ENOSPC (28), and once it is deleted its pages
@@ -1497,6 +1500,20 @@ fn out_of_memory() {
     let files = "for i in range(150000): open('/tmp/f%d' % i, 'w').close()";
     let then = format!("python3 -c \"{big}\"\npython3 -c \"{files}\"\necho $?\n");
     assert_eq!(run_in("128m", &["sh"], &then), (Some(0), "0\n".into()));
+}
+
+/// The kernel's heap out of RAM ends the run, killed (137), and the console
+/// says why: empty files made until it is full, each a node and a name on
+/// the heap and no page of its own.
+#[test]
+fn the_heaps_end_ends_the_run() {
+    let make = "mkdir /d && awk 'BEGIN { for (i = 0; ; i++) \
+        { f = \"/d/\" i; printf \"\" > f; close(f) } }'";
+    let args = ["run", "--console", "-m", "64m", &pinned("busybox"), "sh", "-c", make];
+    let out = pbox_command().args(args).output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(137), "{stderr}");
+    assert!(stderr.contains("out of memory: the run ends, killed"), "{stderr}");
 }
 
 /// Pid 1 (`pbox run`'s program, exec'd in init's place) out of memory at

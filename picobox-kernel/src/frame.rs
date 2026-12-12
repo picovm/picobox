@@ -6,14 +6,17 @@
 //!                   block, then each 2 MiB page's free frames, each
 //!                   frame's count, the free lists, the image's inodes
 //!                   (`fs::Fs.inodes`), each at abi's fixed base
-//! RAM_START ..      files' and the heap's frames, growing up
+//! RAM_START ..      files' pages and the kernel's page tables, and the
+//!                   heap's frames in runs of their own, growing up
 //!   .. RAM_START + ram  programs' pages and page tables, growing down
 //! META ..           the image's metadata
 //! LAYERS ..         its layers: its files' pages, never written
 //! ```
 //!
 //! Files' pages outlive the programs that wrote them, so they are kept
-//! apart, and what a step frees leaves whole 2 MiB pages to give back.
+//! apart, and what a step frees leaves whole 2 MiB pages to give back;
+//! the heap's frames, never freed, are kept apart from files' for the
+//! same reason.
 //! Frames are counted (fork shares them), each end's freed ones reused
 //! first, and each 2 MiB page's free ones counted where the host reads
 //! them, which takes back the pages all free (abi's `FREE_COUNTS`).
@@ -37,11 +40,16 @@ pub fn page_start(addr: u64) -> u64 {
 pub enum Pool {
     /// A program's pages and its page tables, which go with them: the top.
     Programs,
-    /// What outlives a program: files' pages, the heap's (which it never
-    /// frees), the kernel's page tables, and the scratch frame an absorbed
-    /// fault maps (`user::absorb`): the bottom.
+    /// What outlives a program: files' pages and the kernel's page tables
+    /// (the heap's large blocks', a few: taken from the kernel's runs, fork
+    /// took 0.5% more guest instructions): the bottom. The heap's frames
+    /// come from the bottom too, but in runs of their own (`kernel`).
     Kept,
 }
+
+/// The kernel's first run, at RAM's start: an idle shell's few frames,
+/// beside files' first, in the 2 MiB page the host backs by 4 KiB pages.
+const FIRST_KERNEL_RUN: u64 = 64 * PAGE;
 
 /// The two ends, each frame's list.
 const BOTTOM: usize = 0;
@@ -52,6 +60,8 @@ struct Frames {
     /// The frames never handed out: from the bottom's next up to the
     /// lowest the top has handed out (those past it are the top's).
     unused: Range<u64> = 0..0,
+    /// The kernel's run's frames not yet taken (`kernel`).
+    kernel: Range<u64> = 0..0,
     ram: u64 = 0,
     free: FreeLists,
     /// How many hold each frame, less one, RAM's and then the image's
@@ -74,8 +84,8 @@ const _: () = assert!(size_of::<u32>() == SHARE_COUNT_BYTES as usize);
 const _: () = assert!(size_of::<u64>() == FREE_SLOT_BYTES as usize);
 const _: () = assert!(size_of::<u16>() == FREE_COUNT_BYTES as usize);
 
-/// The frames handed out so far, counted in debug builds only (0 in
-/// release), for the host's syscall trace (`picobox-host/src/profile.rs`),
+/// The frames `take` handed out so far (not the kernel's runs'), counted
+/// in debug builds only (0 in release), for the host's syscall trace (`picobox-host/src/profile.rs`),
 /// whose lines the copyup test counts: a truncate of a file from the
 /// image copies only what it keeps (files.md).
 pub static FRAMES_TAKEN: Global<u64> = Global::new(0);
@@ -154,7 +164,9 @@ pub fn init(ram: u64) {
     // SAFETY: as above.
     let slots = unsafe { slice::from_raw_parts_mut(phys(FREE_SLOTS.0).cast(), frames) };
     let free = FreeLists { slots, counts, .. };
-    *FRAMES.get() = Frames { unused: RAM_START..RAM_START + ram, ram, free, extra_refs };
+    let kernel = RAM_START..RAM_START + FIRST_KERNEL_RUN;
+    let unused = kernel.end..RAM_START + ram;
+    *FRAMES.get() = Frames { unused, kernel, ram, free, extra_refs };
 }
 
 /// RAM's size.
@@ -181,7 +193,8 @@ pub fn bytes(frame: u64) -> &'static mut [u8] {
     unsafe { slice::from_raw_parts_mut(phys(frame), PAGE as usize) }
 }
 
-/// RAM not in use: never handed out, and freed.
+/// RAM a file or program can have: never handed out, and freed (not the
+/// kernel's run's, which only the kernel takes).
 pub fn free_bytes() -> u64 {
     let Frames { unused, free, .. } = FRAMES.get();
     let listed = free.len[BOTTOM] + free.len[TOP];
@@ -213,6 +226,29 @@ pub fn take(pool: Pool, zero: bool) -> Option<u64> {
 fn fresh(end: usize, zero: bool) -> Option<u64> {
     let other = || FRAMES.get().free.pop(1 - end, zero);
     unused(end).or_else(other)
+}
+
+/// A frame for the kernel's own, never freed (the heap's, and the scratch
+/// frame an absorbed fault maps), apart from files', so that files removed
+/// leave their 2 MiB pages whole. From the kernel's run, never
+/// handed out, so zero, from its end down; a new run once it is used up:
+/// the rest of the 2 MiB page `unused` starts in and the whole page after
+/// it (files take theirs past them), so that the page files share is the
+/// run's last taken. Once the ends meet, a frame as files take one,
+/// zeroed; the VM's run ends once RAM is all used.
+pub fn kernel() -> u64 {
+    let Frames { unused, kernel, .. } = FRAMES.get();
+    if kernel.is_empty() {
+        let page_end = unused.start.next_multiple_of(HUGE_PAGE_SIZE);
+        let end = (page_end + HUGE_PAGE_SIZE).min(unused.end);
+        *kernel = unused.start..end;
+        unused.start = end;
+    }
+    if kernel.is_empty() {
+        return alloc(Pool::Kept, true);
+    }
+    kernel.end -= PAGE;
+    kernel.end
 }
 
 /// A frame never handed out, so still zero, as the host gave it, from

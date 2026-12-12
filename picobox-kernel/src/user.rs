@@ -205,7 +205,7 @@ pub fn absorb(addr: u64) -> bool {
     if !a.in_syscall || addr >= TASK_SIZE_MAX {
         return false;
     }
-    let scratch = *a.scratch.get_or_insert_with(|| frame::alloc(frame::Pool::Kept, true));
+    let scratch = *a.scratch.get_or_insert_with(frame::kernel);
     let page = frame::page_start(addr);
     a.kept.push((page, paging::put_entry(mm().pml4, page, scratch | paging::HIDDEN)));
     true
