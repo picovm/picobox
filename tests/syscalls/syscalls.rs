@@ -199,6 +199,7 @@ fn enosys() {
         "missing socket(17, 3, 0)",
         "missing socket(2, 1, 1)",
         "missing ioctl 0x8927 on a socket",
+        "missing ioctl 0xc020660b",
         "missing socketpair(2, 1)",
         "missing a datagram socket's bind (datagrams to it are lost)",
         "missing fallocate",

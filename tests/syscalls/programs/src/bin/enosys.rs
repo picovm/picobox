@@ -1,7 +1,7 @@
 //! An unknown syscall must fail with -ENOSYS, each time: exits with 38.
 //! A path under /proc that isn't there is asked for twice too, and a
 //! socket of a family not there, an internet socketpair, a datagram
-//! socket's bind (it stays in the guest), fallocate, an
+//! socket's bind (it stays in the guest), an ioctl of a file, fallocate, an
 //! arch_prctl code not there, and the options, flags, and commands of
 //! other calls that aren't there (clone's and clone3's among them); a
 //! clone whose parent's tid is at a bad address makes the child anyway;
@@ -41,6 +41,11 @@ fn main() -> u64 {
     let mut ifreq = [0u8; 40];
     ifreq[..2].copy_from_slice(b"lo");
     let _ = guest::syscall3(__NR_ioctl, udp, SIOCGIFHWADDR, ifreq.as_mut_ptr() as u64);
+    // A request of none of the kernel's on a file not a terminal
+    // (FS_IOC_FIEMAP, Terminal-Bench's cp), ENOTTY.
+    const FS_IOC_FIEMAP: u64 = 0xc020660b;
+    let file = guest::open(c"/dev/null", O_RDONLY) as u64;
+    let _ = guest::syscall3(__NR_ioctl, file, FS_IOC_FIEMAP, 0);
     // An ICMP stream, which would be a TCP one here (an ICMP datagram
     // socket is a ping socket, the host's).
     const IPPROTO_ICMP: u64 = 1;

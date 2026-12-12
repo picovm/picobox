@@ -282,7 +282,10 @@ it (`missing!(EINVAL, ...)` logs and gives the errno); where nothing fails, a no
 (`(ignored)`, `(shares them)`). Logged, among others (each `missing!` in the code is one): a syscall not there (`ENOSYS`), and `rseq` and `set_robust_list`, which glibc does without (`ENOSYS`); a path
 under `/proc`, `/sys`, or `/dev` not there (`ENOENT`); `kill(-1)` (`ESRCH`);
 `arch_prctl` but setting fs's or gs's base or reading gs's (`EINVAL`, at any address); `faccessat2`'s flags but `AT_EACCESS` (ignored); a `prctl` option, `fcntl`
-command, `lseek` whence, or `renameat2` flag not there (`EINVAL`); a
+command, `lseek` whence, or `renameat2` flag not there (`EINVAL`); an
+`ioctl` request of none of fd.rs's on an fd not a terminal or socket
+(`ENOTTY`: isatty's `TCGETS` of a pipe too, which Linux refuses
+alike); a
 `futex` op but for wait and wake (`ENOSYS`); `mknod` but of a FIFO
 (`EPERM`); a thread (`CLONE_THREAD`)
 without `CLONE_VM` or `CLONE_FILES` (it shares them), and `CLONE_FILES`

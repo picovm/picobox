@@ -278,7 +278,8 @@ pub fn ioctl(fd: u64, req: u64, arg: u64) -> Result<u64> {
             Target::Socket(_) if req as u32 >> 8 == SOCK_IOC_TYPE => {
                 crate::socket::device_ioctl(req as u32, arg)
             }
-            _ => Err(ENOTTY), // only pseudo-terminals are terminals
+            // Only pseudo-terminals are terminals.
+            _ => Err(missing!(ENOTTY, "ioctl {req:#x}")),
         },
     }
 }
