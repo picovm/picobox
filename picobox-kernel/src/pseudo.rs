@@ -126,35 +126,35 @@ pub fn init_proc(meta: &Meta) {
     PROC_INOS.set([ino(b"proc"), ino(b"proc/self")]);
 }
 
-/// Whether inode number `ino` is /proc (0) or /proc/self (1).
-pub fn proc_which(ino: u64) -> Option<usize> {
-    PROC_INOS.get().iter().position(|&proc| proc == ino)
+/// Whether inode number `ino` is /proc/self, if it is it or /proc.
+pub fn proc_which(ino: u64) -> Option<bool> {
+    PROC_INOS.get().iter().position(|&proc| proc == ino).map(|at| at == 1)
 }
 
-/// The listing of /proc (`which` 0) or /proc/self (1): its names in the
+/// The listing of /proc, or /proc/self if `is_self`: its names in the
 /// metadata (`image`) and what it adds to them: in /proc, each process's directory; in
 /// /proc/self, its files, each looked up to be listed (so its stat's text
 /// is made too; with RAM full, a file whose text can't be made isn't
 /// listed). It returns a `Dir`, not a `Result`, because getdents64's `?`
 /// on it cost every directory's listing (rm conda +0.20%).
-fn proc_entries(which: usize, image: &'static [Dirent]) -> Dir {
-    if which == 0 {
+fn proc_entries(is_self: bool, image: &'static [Dirent]) -> Dir {
+    if !is_self {
         let pid_name = |pid| alloc::format!("{pid}").into_bytes().into();
         let pids = task::processes().map(|p| (pid_name(p.pid), pid_dir(p.pid)));
         // Their texts made only when looked up: ps lists /proc often.
         let unmade = |name: &[u8]| (name.into(), new_vnode(S_IFREG | 0o444, Body::EMPTY_FILE));
         return Dir::of(image, pids.chain([unmade(b"meminfo"), unmade(b"uptime")]));
     }
-    let file = |&name: &&[u8]| Some((name.into(), lookup_proc(which, name).ok()?));
+    let file = |&name: &&[u8]| Some((name.into(), lookup_proc(true, name).ok()?));
     Dir::of(image, SELF_NAMES.iter().filter_map(file))
 }
 
-/// A name not in the metadata: in /proc (`which` 0), meminfo, uptime, or
-/// the directory of the process it numbers; in /proc/self (1), the running
-/// process's file.
-pub fn lookup_proc(which: usize, name: &[u8]) -> Result<VnodeRef> {
-    match (which, name) {
-        (1, _) => pid_file(task::process().pid, name),
+/// A name not in the metadata: in /proc, meminfo, uptime, or the
+/// directory of the process it numbers; in /proc/self (`is_self`), the
+/// running process's file.
+pub fn lookup_proc(is_self: bool, name: &[u8]) -> Result<VnodeRef> {
+    match (is_self, name) {
+        (true, _) => pid_file(task::process().pid, name),
         (_, b"meminfo") => meminfo(),
         (_, b"uptime") => uptime(),
         _ => {

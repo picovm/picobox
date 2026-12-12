@@ -895,7 +895,7 @@ pub fn walk<T>(
                     // `lookup_proc` makes the name.
                     let ino = dir.borrow().ino;
                     match pseudo::proc_which(ino) {
-                        Some(at) => (Err(EPERM), Some(pseudo::lookup_proc(at, name)?)),
+                        Some(is_self) => (Err(EPERM), Some(pseudo::lookup_proc(is_self, name)?)),
                         None => (Ok(spot), None),
                     }
                 }
