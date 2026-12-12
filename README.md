@@ -203,8 +203,8 @@ killed, 137), `--network none`, `--entrypoint <cmd>`, `--record <file>`, `--rm`
 (accepted; an environment leaves nothing behind).
 
 `WL_LOG=1` shows the kernel's messages, among them each syscall it doesn't
-implement (`unimplemented syscall N`) and each `/proc` or `/sys` path that
-isn't there (`missing ...`); most programs carry on without them.
+implement (`missing syscall N`) and each `/proc` or `/sys` path that isn't
+there (`missing /proc/...`); most programs carry on without them.
 
 ## How it works
 

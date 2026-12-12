@@ -29,11 +29,11 @@ node 0: without it the JVM calls the vsyscall page, which isn't mapped), a no-op
 (`rseq`; `socket` without the network; the `*xattr` calls, as on a file
 system without extended attributes) when programs cope with it.
 A NULL path is `EFAULT`, as on Linux (Rust's standard library probes
-`statx` and `fstatat` so). Anything else returns `ENOSYS` and logs it, once per syscall (programs
+`statx` and `fstatat` so). Anything else returns `ENOSYS` (programs
 often try one and fall back, as glibc does from `clone3` to `clone`).
-Other things a program asks for that aren't there are logged once each
-too (`missing`): a path under `/proc` or `/sys`, and control messages on a
-socket, which are dropped; a run's log says what to add next.
+What a program asks for that isn't there is logged once each
+(`missing`): a syscall, a path under `/proc` or `/sys`, and control
+messages on a socket, which are dropped; a run's log says what to add next.
 Numbers, errno values, and structs come from `linux-raw-sys`.
 
 ## Programs (`proc/exec.rs`)

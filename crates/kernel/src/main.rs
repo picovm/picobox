@@ -323,11 +323,8 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_time => time::time(a0),
             __NR_arch_prctl => arch::arch_prctl(a0, a1),
             nr => {
-                // Once each: programs often try one and fall back.
-                static LOGGED: Global<[bool; 512]> = Global::new([false; 512]);
-                if !core::mem::replace(&mut LOGGED.get()[nr as usize % 512], true) {
-                    log!("unimplemented syscall {nr}");
-                }
+                // Programs often try one and fall back.
+                missing(alloc::format!("syscall {nr}"));
                 Err(ENOSYS)
             }
         },
@@ -449,9 +446,9 @@ fn unreachable_vm_stopped() -> ! {
     }
 }
 
-/// Something a program asked for that isn't there (a path under /proc or
-/// /sys, control messages), logged the first time only, as unimplemented
-/// syscalls are: a run's log says what to add next.
+/// Something a program asked for that isn't there (a syscall, a path under
+/// /proc or /sys, control messages), logged the first time only: a run's
+/// log says what to add next.
 pub fn missing(what: alloc::string::String) {
     static SEEN: Global<alloc::collections::BTreeSet<alloc::string::String>> =
         Global::new(alloc::collections::BTreeSet::new());
