@@ -3,6 +3,7 @@
 
 use super::{MSR_FS_BASE, RFLAGS_DF, RFLAGS_IF, wrmsr};
 use core::arch::{asm, global_asm};
+use core::mem::offset_of;
 use linux_raw_sys::general::{
     ARCH_SET_FS, FPE_INTDIV, SEGV_ACCERR, SEGV_MAPERR, SI_KERNEL, SIGFPE, SIGKILL, SIGSEGV,
 };
@@ -48,12 +49,12 @@ syscall_return:
     .irp    r, rax,rbx,rcx,rdx,rsi,rdi,rbp,r8,r9,r10,r11,r12,r13,r14,r15
     pop     \r
     .endr
-    add     rsp, 16             // vector and error code
+    add     rsp, {rip} - {vector}  // to the CPU's frame
     cmp     rcx, [rsp]          // rip
     jne     by_iret
-    cmp     r11, [rsp + 16]     // rflags
+    cmp     r11, [rsp + {rflags} - {rip}]
     jne     by_iret
-    mov     rsp, [rsp + 24]     // rsp
+    mov     rsp, [rsp + {rsp} - {rip}]
     sysretq
 
     // One 16-byte stub per CPU exception: push an error code if the CPU
@@ -81,7 +82,7 @@ exception:
     .irp    r, rax,rbx,rcx,rdx,rsi,rdi,rbp,r8,r9,r10,r11,r12,r13,r14,r15
     pop     \r
     .endr
-    add     rsp, 16             // vector and error code
+    add     rsp, {rip} - {vector}
 by_iret:
     iretq
 
@@ -91,6 +92,10 @@ user_rsp:
 "#,
     user_cs = const super::USER_CS,
     user_ds = const super::USER_DS,
+    vector = const offset_of!(TrapFrame, vector),
+    rip = const offset_of!(TrapFrame, rip),
+    rflags = const offset_of!(TrapFrame, rflags),
+    rsp = const offset_of!(TrapFrame, rsp),
 );
 
 unsafe extern "C" {
