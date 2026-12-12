@@ -71,8 +71,6 @@ replay without a network:
 $ url='https://www.random.org/integers/?num=1&min=1&max=1000000&col=1&base=10&format=plain'
 $ pbox run --journal r.pbox curlimages/curl -s "$url"
 88460
-$ pbox run curlimages/curl -s "$url"        # live again: a new number
-815362
 $ pbox replay r.pbox                        # offline: the recorded one
 88460
 ```
