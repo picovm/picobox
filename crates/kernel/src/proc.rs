@@ -249,12 +249,19 @@ pub fn sched_yield() -> Result<u64> {
     Ok(0)
 }
 
-/// The current thread's wait ends at `timeout`, if any. A retried wait
-/// keeps the deadline it got first: recomputing a relative timeout on every
-/// retry would push it later each time.
-pub fn set_timeout(timeout: Option<u64>) {
+/// A wait (poll's, sigtimedwait's) of at most `timeout` ns (none: no
+/// limit): `Err(BLOCK)` to wait, or `Ok` once the time is up (at once for
+/// 0), for the retry `time_out` allows to give up. A retried wait keeps
+/// the deadline it got first: recomputing a relative timeout on every retry
+/// would push it later each time.
+pub fn wait_until(timeout: Option<u64>) -> Result<()> {
     let t = cur();
-    t.timeout = t.timeout.or(timeout);
+    if timeout == Some(0) || t.timeout.is_some_and(|when| when <= time::now()) {
+        return Ok(());
+    }
+    let deadline = timeout.map(|ns| time::deadline(ns, false, CLOCK_MONOTONIC));
+    t.timeout = t.timeout.or(deadline);
+    Err(BLOCK)
 }
 
 /// The current thread's syscall ended (not to run again): no wait.
@@ -262,12 +269,6 @@ pub fn clear_timeout() {
     let t = cur();
     t.timeout = None;
     t.retry = false;
-}
-
-/// Whether the current thread's poll timed out: its retry looks once
-/// more, without waiting (see `time_out`).
-pub fn timed_out() -> bool {
-    cur().timeout.is_some_and(|when| when <= time::now())
 }
 
 /// The result for a syscall being retried after its thread was woken.

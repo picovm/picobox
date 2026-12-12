@@ -16,7 +16,7 @@
 
 pub mod msg;
 
-use crate::file::{FileRef, open_file};
+use crate::file::FileRef;
 use crate::fs::pipe::{Pipe, Stream};
 use crate::fs::{self, Kind};
 use crate::{Global, Result, fd, host, user, would_block};
@@ -24,15 +24,17 @@ use alloc::collections::{BTreeMap, VecDeque};
 use alloc::rc::{Rc, Weak};
 use alloc::vec::Vec;
 use core::cell::RefCell;
-use core::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use core::mem::offset_of;
+use core::net::IpAddr;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::net::{
     AF_INET, AF_INET6, AF_UNIX, AF_UNSPEC, MSG_DONTWAIT, MSG_NOSIGNAL, MSG_PEEK, SHUT_RD, SHUT_WR,
     SO_PASSCRED, SO_PEERCRED, SO_TYPE, SOCK_DGRAM, SOCK_SEQPACKET, SOCK_STREAM, SOL_SOCKET,
+    sockaddr_in, sockaddr_in6,
 };
 use worldline_abi::{
-    ANSWER_HEAD, IO_BUF_SIZE, NET_ADDR_SIZE, NET_CLOSE, NET_CONNECT, NET_RECV, NET_SEND,
+    ANSWER_HEAD, IO_BUF_SIZE, NET_CLOSE, NET_CONNECT, NET_RECV, NET_RECV_HEAD, NET_SEND,
     NET_SHUTDOWN, NET_SOCKET, NET_WAIT, REQUEST_HEAD,
 };
 
@@ -128,25 +130,30 @@ pub fn socket(domain: u64, ty: u64, protocol: u64) -> Result<u64> {
     install(socket, flags)
 }
 
-/// An fd for `socket`; `flags` may have SOCK_NONBLOCK and SOCK_CLOEXEC,
-/// which are O_NONBLOCK and O_CLOEXEC.
+/// An fd for `socket`; `flags` may have SOCK_NONBLOCK and SOCK_CLOEXEC.
 fn install(socket: SocketRef, flags: u32) -> Result<u64> {
-    let node = fs::new_node(S_IFSOCK | 0o777, Kind::Socket(socket));
-    let file = open_file(node, O_RDWR | flags & O_NONBLOCK);
-    fd::install(file, 0, flags & O_CLOEXEC != 0)
+    fd::install_node(fs::new_node(S_IFSOCK | 0o777, Kind::Socket(socket)), O_RDWR, flags)
 }
+
+/// Where a sockaddr_in's or sockaddr_in6's port is (the same place in
+/// both), and its address.
+const PORT: usize = offset_of!(sockaddr_in, sin_port);
+const IPV4: usize = offset_of!(sockaddr_in, sin_addr);
+const IPV6: usize = offset_of!(sockaddr_in6, sin6_addr);
+/// An IPv4-mapped IPv6 address's first 12 bytes (::ffff:a.b.c.d).
+const V4_MAPPED: [u8; 12] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff];
 
 /// A sockaddr's port, and whether it is the guest's own address: a
 /// loopback address, or any address.
 fn parse(addr: &[u8]) -> Result<(u16, bool)> {
     let family = u16::from_le_bytes(*addr.first_chunk().ok_or(EINVAL)?);
     let ip = match (family as u32, addr.len()) {
-        (AF_INET, 16..) => IpAddr::from(Ipv4Addr::from_octets(addr[4..8].try_into().unwrap())),
-        (AF_INET6, 24..) => IpAddr::from(Ipv6Addr::from_octets(addr[8..24].try_into().unwrap())),
+        (AF_INET, 16..) => IpAddr::from(*addr[IPV4..].first_chunk::<4>().unwrap()),
+        (AF_INET6, 24..) => IpAddr::from(*addr[IPV6..].first_chunk::<16>().unwrap()),
         _ => return Err(EAFNOSUPPORT),
     }
     .to_canonical();
-    let port = u16::from_be_bytes([addr[2], addr[3]]);
+    let port = u16::from_be_bytes(*addr[PORT..].first_chunk().unwrap());
     Ok((port, ip.is_loopback() || ip.is_unspecified()))
 }
 
@@ -181,7 +188,7 @@ fn bind_to(socket: &SocketRef, s: &mut Socket, addr: &[u8]) -> Result<()> {
     };
     ports.insert((s.family, port), Rc::downgrade(socket));
     let mut local = addr.to_vec();
-    local[2..4].copy_from_slice(&port.to_be_bytes());
+    local[PORT..PORT + 2].copy_from_slice(&port.to_be_bytes());
     s.local = Some(local);
     Ok(())
 }
@@ -223,7 +230,7 @@ fn any(family: u32) -> Vec<u8> {
 fn socket_of(fd: u64, flags: u64) -> Result<(SocketRef, bool)> {
     let file = fd::get(fd)?;
     let open = file.borrow();
-    let nonblock = open.flags & O_NONBLOCK != 0 || flags as u32 & MSG_DONTWAIT != 0;
+    let nonblock = open.nonblock() || flags as u32 & MSG_DONTWAIT != 0;
     let Kind::Socket(socket) = &open.node.borrow().kind else { return Err(ENOTSOCK) };
     Ok((socket.clone(), nonblock))
 }
@@ -299,12 +306,12 @@ pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
             if s.local.is_none() {
                 // At the address it connects to, as Linux picks the source.
                 let mut local = addr.to_vec();
-                local[2..4].fill(0);
+                local[PORT..PORT + 2].fill(0);
                 bind_to(&socket, &mut s, &local)?;
             }
             // Bound to any address: it is from the one it reaches, as
             // Linux picks it (Redis lets only loopback peers in).
-            let ip = if s.family == AF_INET { 4..8 } else { 8..24 };
+            let ip = if s.family == AF_INET { IPV4..IPV4 + 4 } else { IPV6..IPV6 + 16 };
             if let Some(local) = &mut s.local
                 && local.get(ip.clone()).is_some_and(|b| b.iter().all(|&b| b == 0))
                 && addr.len() >= ip.end
@@ -406,7 +413,7 @@ pub fn recv(socket: &SocketRef, out: &mut [u8], nonblock: bool, peek: bool) -> R
     // edge-triggered readers (tokio) take a short read as drained, so the
     // VMM's per-call limit mustn't cut it short. A datagram is one call.
     loop {
-        let max = (out.len() - got).min(IO_BUF_SIZE - ANSWER_HEAD - 4 - NET_ADDR_SIZE);
+        let max = (out.len() - got).min(IO_BUF_SIZE - ANSWER_HEAD - NET_RECV_HEAD);
         let flags = if peek { MSG_PEEK } else { 0 };
         let asked: [&[u8]; 2] = [&(max as u32).to_le_bytes(), &flags.to_le_bytes()];
         let (n, data) = match host::call(NET_RECV, host, &asked) {
@@ -429,7 +436,7 @@ pub fn recv(socket: &SocketRef, out: &mut [u8], nonblock: bool, peek: bool) -> R
                 break;
             }
         };
-        let (addr, bytes) = data.split_at(4 + NET_ADDR_SIZE);
+        let (addr, bytes) = data.split_at(NET_RECV_HEAD);
         out[got..got + n].copy_from_slice(&bytes[..n]);
         got += n;
         let addr_len = u32::from_le_bytes(*addr.first_chunk().unwrap()) as usize;
@@ -550,10 +557,10 @@ pub fn getsockname(fd: u64, addr: u64, addr_len: u64) -> Result<u64> {
         // A dual-stack socket takes IPv4 peers as sockaddr_in or mapped.
         let v4 = |a: &[u8]| {
             a.get(..2) == Some(&(AF_INET as u16).to_le_bytes())
-                || a.get(8..20) == Some(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff])
+                || a.get(IPV6..IPV6 + 12) == Some(&V4_MAPPED)
         };
         if s.family == AF_INET6 && s.peer.as_deref().is_some_and(v4) {
-            local[18..20].fill(0xff);
+            local[IPV6..IPV6 + 12].copy_from_slice(&V4_MAPPED);
         }
         local
     });

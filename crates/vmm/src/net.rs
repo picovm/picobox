@@ -11,8 +11,8 @@ use std::net::{IpAddr, SocketAddr};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::time::Instant;
 use worldline_abi::{
-    ANSWER_HEAD, Answer, NET_ADDR_SIZE, NET_CLOSE, NET_CONNECT, NET_RECV, NET_SEND, NET_SHUTDOWN,
-    NET_SOCKET, NET_WAIT, REQUEST_HEAD, Request, read_head, write_head,
+    ANSWER_HEAD, Answer, NET_ADDR_SIZE, NET_CLOSE, NET_CONNECT, NET_RECV, NET_RECV_HEAD, NET_SEND,
+    NET_SHUTDOWN, NET_SOCKET, NET_WAIT, REQUEST_HEAD, Request, read_head, write_head,
 };
 
 /// A guest's host sockets, by the number the guest knows them by. They
@@ -141,7 +141,7 @@ impl Net {
                 (check(n), 0)
             }
             NET_RECV => {
-                let (from, bytes) = out.split_at_mut(4 + NET_ADDR_SIZE);
+                let (from, bytes) = out.split_at_mut(NET_RECV_HEAD);
                 let [max, flags]: [u32; 2] = read_head(data);
                 // Only MSG_PEEK passes: other flags a program chose
                 // (MSG_WAITALL) would block the VMM.
@@ -155,7 +155,7 @@ impl Net {
                 };
                 from[..4].copy_from_slice(&addr_len.to_le_bytes());
                 from[4..].copy_from_slice(&addr);
-                (check(n), 4 + NET_ADDR_SIZE + n.max(0) as usize)
+                (check(n), NET_RECV_HEAD + n.max(0) as usize)
             }
             NET_SHUTDOWN => {
                 let how: u32 = read_head(data);

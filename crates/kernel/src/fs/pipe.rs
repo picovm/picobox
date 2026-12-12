@@ -3,8 +3,8 @@
 //! what a Unix socket's write passes besides (files, credentials).
 
 use super::Kind;
-use crate::fd::install;
-use crate::file::{FileRef, open_file};
+use crate::fd::install_node;
+use crate::file::FileRef;
 use crate::{Result, user, would_block};
 use alloc::collections::VecDeque;
 use alloc::rc::Rc;
@@ -16,6 +16,10 @@ use linux_raw_sys::net::ucred;
 
 /// What a pipe holds, as Linux's.
 pub const CAPACITY: usize = 64 << 10;
+
+/// The largest write that goes in whole (POSIX's), and the room poll calls
+/// writable.
+const PIPE_BUF: usize = 4096;
 
 /// The counts are of open files (shared by dup and fork) on each end. A
 /// named pipe's ends open one at a time: until a writer has, a read waits
@@ -39,6 +43,11 @@ pub struct Pipe {
 impl Pipe {
     fn no_reader(&self) -> bool {
         self.readers == 0 && self.had_reader
+    }
+
+    /// No writer left: once empty, a read is the end.
+    fn no_writer(&self) -> bool {
+        self.writers == 0 && self.had_writer
     }
 
     /// How much a peek could take now: all there is, or a seqpacket's
@@ -129,7 +138,7 @@ pub fn pipe2(fds: u64, flags: u64) -> Result<u64> {
     let ends = [(Some(pipe.clone()), None, O_RDONLY), (None, Some(pipe), O_WRONLY)];
     for (i, (rx, tx, access)) in ends.into_iter().enumerate() {
         let node = super::new_node(S_IFIFO | 0o600, Kind::Pipe(Stream { rx, tx }));
-        let fd = install(open_file(node, access | flags & O_NONBLOCK), 0, flags & O_CLOEXEC != 0)?;
+        let fd = install_node(node, access, flags)?;
         user::write_struct(fds + 4 * i as u64, &(fd as u32));
     }
     Ok(0)
@@ -161,8 +170,7 @@ impl Stream {
         let Some(pipe) = &self.rx else { return Ok(0) };
         let pipe = pipe.borrow();
         if pipe.buf.is_empty() {
-            let more = pipe.writers > 0 || !pipe.had_writer;
-            return if more { Err(would_block(nonblock)) } else { Ok(0) };
+            return if pipe.no_writer() { Ok(0) } else { Err(would_block(nonblock)) };
         }
         let n = pipe.next().min(out.len());
         copy_front(&pipe.buf, &mut out[..n]);
@@ -179,8 +187,8 @@ impl Stream {
         let Some(pipe) = &self.rx else { return Ok((0, Default::default())) };
         let mut pipe = pipe.borrow_mut();
         if pipe.buf.is_empty() {
-            let more = pipe.writers > 0 || !pipe.had_writer;
-            return if more { Err(would_block(nonblock)) } else { Ok((0, Default::default())) };
+            let end = Ok((0, Default::default()));
+            return if pipe.no_writer() { end } else { Err(would_block(nonblock)) };
         }
         let Pipe { buf, messages, packets, passcred, .. } = &mut *pipe;
         let mut n = buf.len().min(out.len());
@@ -222,10 +230,10 @@ impl Stream {
     }
 
     /// A write, passing `files` too. A writer ahead of its reader waits (or
-    /// fails, if `nonblock`) once the pipe holds `CAPACITY`. Writes up to 4
-    /// KiB go in whole (POSIX's PIPE_BUF), a seqpacket one whatever its
-    /// size; larger ones take what fits, so poll's writable (4 KiB free)
-    /// means any write makes progress.
+    /// fails, if `nonblock`) once the pipe holds `CAPACITY`. Writes up to
+    /// `PIPE_BUF` go in whole, a seqpacket one whatever its size; larger
+    /// ones take what fits, so poll's writable (`PIPE_BUF` free) means any
+    /// write makes progress.
     pub fn send(&self, bytes: &[u8], files: Vec<FileRef>, nonblock: bool) -> Result<usize> {
         let mut pipe = self.tx.as_ref().ok_or(EBADF)?.borrow_mut();
         if pipe.no_reader() {
@@ -235,7 +243,7 @@ impl Stream {
             return Err(EMSGSIZE);
         }
         let room = CAPACITY - pipe.buf.len();
-        let whole = pipe.packets || bytes.len() <= 4096;
+        let whole = pipe.packets || bytes.len() <= PIPE_BUF;
         if room == 0 || whole && bytes.len() > room {
             return Err(would_block(nonblock));
         }
@@ -274,9 +282,9 @@ impl Stream {
     pub fn ready(&self) -> (bool, bool) {
         let read = self.rx.as_ref().is_some_and(|p| {
             let p = p.borrow();
-            !p.buf.is_empty() || p.writers == 0 && p.had_writer
+            !p.buf.is_empty() || p.no_writer()
         });
-        let write = self.room() >= 4096; // or no reader left: EPIPE
+        let write = self.room() >= PIPE_BUF; // or no reader left: EPIPE
         (read, write)
     }
 }

@@ -128,6 +128,14 @@ pub fn install(file: FileRef, min: usize, cloexec: bool) -> Result<u64> {
     Ok(fd as u64)
 }
 
+/// An fd for a new file of `node`, opened for `access`; `flags` may have
+/// O_NONBLOCK and O_CLOEXEC, which are also socket's SOCK_NONBLOCK and
+/// SOCK_CLOEXEC, eventfd2's EFD_NONBLOCK and EFD_CLOEXEC, and
+/// epoll_create1's EPOLL_CLOEXEC.
+pub fn install_node(node: NodeRef, access: u32, flags: u32) -> Result<u64> {
+    install(open_file(node, access | flags & O_NONBLOCK), 0, flags & O_CLOEXEC != 0)
+}
+
 /// Put `file` at `fd`, growing the table.
 fn put(fd: usize, file: FileRef, cloexec: bool) {
     let fds = fds();

@@ -46,7 +46,7 @@
 //! NET_RECV      data: the most to receive (u32) and flags (u32: MSG_PEEK,
 //!               to leave the bytes, or 0); result: how many; data: the
 //!               sender's sockaddr's length (u32) and the sockaddr (in
-//!               NET_ADDR_SIZE bytes), then the bytes
+//!               NET_ADDR_SIZE bytes: NET_RECV_HEAD in all), then the bytes
 //! NET_SHUTDOWN  data: how (u32)
 //! NET_CLOSE
 //! NET_WAIT      data: a timeout (u64 ns, u64::MAX for none), then sockets and
@@ -160,6 +160,10 @@ pub fn write_head<T>(buf: &mut [u8], head: T) {
 
 /// Room for a sockaddr_in6, the largest internet address.
 pub const NET_ADDR_SIZE: usize = 28;
+
+/// NET_RECV's answer before its bytes: the sender's sockaddr's length (u32)
+/// and the sockaddr.
+pub const NET_RECV_HEAD: usize = 4 + NET_ADDR_SIZE;
 
 pub const DISK: u64 = 0x60_0000_0000;
 /// To the end of the 512 GiB the kernel's direct map covers.

@@ -7,9 +7,9 @@
 //! come without one for this file, which edge-triggered users allow.
 
 use crate::fd;
-use crate::file::{self, OpenFile};
+use crate::file::OpenFile;
 use crate::fs::{self, Kind};
-use crate::{BLOCK, Result, proc, time, user};
+use crate::{Result, proc, user};
 use alloc::collections::BTreeMap;
 use alloc::rc::{Rc, Weak};
 use alloc::vec;
@@ -42,9 +42,8 @@ pub fn from_ms(ms: u64) -> Option<u64> {
 /// `found` things ready, or with none, block until something happens or
 /// `timeout` ns pass (none: no limit; 0: don't wait), then look again.
 fn found_or_wait(found: u64, timeout: Option<u64>) -> Result<u64> {
-    if found == 0 && timeout != Some(0) && !proc::timed_out() {
-        proc::set_timeout(timeout.map(|ns| time::deadline(ns, false, CLOCK_MONOTONIC)));
-        return Err(BLOCK);
+    if found == 0 {
+        proc::wait_until(timeout)?;
     }
     Ok(found)
 }
@@ -117,8 +116,7 @@ struct Interest {
 
 pub fn epoll_create1(flags: u64) -> Result<u64> {
     let node = fs::new_node(S_IFREG | 0o600, Kind::Epoll(Epoll(Default::default())));
-    let cloexec = flags as u32 & EPOLL_CLOEXEC != 0;
-    fd::install(file::open_file(node, O_RDWR), 0, cloexec)
+    fd::install_node(node, O_RDWR, flags as u32 & EPOLL_CLOEXEC)
 }
 
 fn interests(epfd: u64) -> Result<Rc<RefCell<BTreeMap<i32, Interest>>>> {
@@ -185,6 +183,5 @@ pub fn eventfd2(initval: u64, flags: u64) -> Result<u64> {
         crate::host::missing(format_args!("EFD_SEMAPHORE (a plain counter)"));
     }
     let node = fs::new_node(S_IFREG | 0o600, Kind::EventFd(initval));
-    let open = file::open_file(node, O_RDWR | flags & O_NONBLOCK);
-    fd::install(open, 0, flags & EFD_CLOEXEC != 0)
+    fd::install_node(node, O_RDWR, flags)
 }

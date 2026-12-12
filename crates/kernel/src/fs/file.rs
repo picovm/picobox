@@ -28,6 +28,10 @@ impl OpenFile {
     pub fn writable(&self) -> bool {
         self.flags & O_ACCMODE != O_RDONLY
     }
+
+    pub fn nonblock(&self) -> bool {
+        self.flags & O_NONBLOCK != 0
+    }
 }
 
 /// Where getdents64 left off in a directory: it resumes after the last
@@ -109,7 +113,7 @@ fn read_at(f: &OpenFile, out: &mut [u8], off: u64) -> Result<u64> {
     if !f.readable() {
         return Err(EBADF);
     }
-    let nonblock = f.flags & O_NONBLOCK != 0;
+    let nonblock = f.nonblock();
     let n = match &mut f.node.borrow_mut().kind {
         Kind::File(d) => d.read(off, out),
         Kind::Pipe(stream) => stream.recv(out, nonblock)?.0,
@@ -165,7 +169,7 @@ pub fn write_bytes(f: &FileRef, bytes: &[u8]) -> Result<u64> {
     if !f.writable() {
         return Err(EBADF);
     }
-    let nonblock = f.flags & O_NONBLOCK != 0;
+    let nonblock = f.nonblock();
     let mut node = f.node.borrow_mut();
     match &mut node.kind {
         Kind::File(d) => {
@@ -511,7 +515,7 @@ pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Re
         _ => usize::MAX,
     };
     if room == 0 {
-        return Err(would_block(out.borrow().flags & O_NONBLOCK != 0));
+        return Err(would_block(out.borrow().nonblock()));
     }
     let mut buf = [0u8; 4096];
     let len = (count as usize).min(buf.len()).min(room);

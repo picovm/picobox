@@ -429,12 +429,8 @@ pub fn sigtimedwait(set: u64, info: u64, timeout: u64) -> Result<u64> {
         user::write_u64s(info, &[sig as u64, 0, 0, 0]); // si_signo; si_code SI_USER
         return Ok(sig as u64);
     }
-    let wait = time::timeout(timeout);
-    if wait == Some(0) || timed_out() {
-        return Err(EAGAIN);
-    }
-    set_timeout(wait.map(|ns| time::deadline(ns, false, CLOCK_MONOTONIC)));
-    Err(BLOCK)
+    wait_until(time::timeout(timeout))?;
+    Err(EAGAIN)
 }
 
 /// SIGALRM for each timer due.
