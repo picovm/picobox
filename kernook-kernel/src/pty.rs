@@ -57,7 +57,7 @@ pub struct Pty {
 
 /// An open end of a pseudo-terminal: its pipes' ends, read and polled as a
 /// pipe's (the master reads `output` and writes `input`).
-pub struct End {
+pub struct PtyEnd {
     pub pipes: PipeEnd,
     pty: Rc<RefCell<Pty>>,
     /// The device number its fstat gives, as it was opened: /dev/ptmx's
@@ -70,7 +70,7 @@ pub struct End {
 
 /// /dev/ptmx opened: a new pseudo-terminal, /dev/pts/N made for it, and its
 /// master end.
-pub fn open_master() -> Result<End> {
+pub fn open_master() -> Result<PtyEnd> {
     let n = *NEXT.get();
     *NEXT.get() += 1;
     // The node first, for its number (`Pty::ino`); its terminal once made.
@@ -89,23 +89,23 @@ pub fn open_master() -> Result<End> {
 }
 
 /// /dev/pts/N opened: its terminal end.
-pub fn open_terminal(pty: &Weak<RefCell<Pty>>) -> Result<End> {
+pub fn open_terminal(pty: &Weak<RefCell<Pty>>) -> Result<PtyEnd> {
     let pty = pty.upgrade().ok_or(EIO)?;
     Ok(open(&pty, TERMINAL_RDEV | pty.borrow().n))
 }
 
 /// /dev/tty opened: the caller's controlling terminal's terminal end;
 /// with none, ENXIO, as Linux's.
-pub fn open_tty() -> Result<End> {
+pub fn open_tty() -> Result<PtyEnd> {
     let tty = crate::process::process().tty.upgrade().ok_or(ENXIO)?;
     Ok(open(&tty, DEV_TTY))
 }
 
 /// An end of `pty`, an object of its own, as a pipe's ends are.
-fn open(pty: &Rc<RefCell<Pty>>, rdev: u32) -> End {
+fn open(pty: &Rc<RefCell<Pty>>, rdev: u32) -> PtyEnd {
     let p = pty.borrow();
     let (rx, tx) = if rdev == DEV_PTMX { (&p.output, &p.input) } else { (&p.input, &p.output) };
-    End { pipes: PipeEnd::open(Some(rx), Some(tx)), pty: pty.clone(), rdev }
+    PtyEnd { pipes: PipeEnd::open(Some(rx), Some(tx)), pty: pty.clone(), rdev }
 }
 
 /// Both ends closed: /dev/pts/N goes, if it is still ours (a program may
@@ -133,7 +133,7 @@ fn at_pts<T>(n: u32, last: impl FnOnce(fs::Walk) -> Result<T>) -> Result<T> {
 
 // ## Reading and writing
 
-impl End {
+impl PtyEnd {
     /// The master's end: /dev/ptmx's open.
     fn is_master(&self) -> bool {
         self.rdev == DEV_PTMX
@@ -141,7 +141,7 @@ impl End {
 
     /// The terminal's end again, through /proc/self/fd/N, as Linux opens
     /// its /dev/pts/N; a master's is /dev/ptmx's, a new terminal (not here).
-    pub fn reopen(&self) -> Result<End> {
+    pub fn reopen(&self) -> Result<PtyEnd> {
         if self.is_master() {
             return Err(missing!(ENXIO, "a terminal master's /proc/self/fd reopened"));
         }
@@ -226,7 +226,7 @@ impl Pty {
 
 /// The terminal ioctls, on either end (fd::ioctl has the others); others
 /// are logged and ENOTTY.
-pub fn ioctl(end: &End, req: u32, arg: u64) -> Result<u64> {
+pub fn ioctl(end: &PtyEnd, req: u32, arg: u64) -> Result<u64> {
     let mut p = end.pty.borrow_mut();
     match req {
         TCGETS => user::write_struct(arg, &p.termios)?,

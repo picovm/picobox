@@ -25,7 +25,7 @@ use crate::pipe::PipeEnd;
 use crate::poll::{Epoll, EventFd};
 use crate::process;
 use crate::pseudo::{self, ProcFile};
-use crate::pty::End;
+use crate::pty::PtyEnd;
 use crate::sched::SEC;
 use crate::{Global, Result, hypercall, socket, user, would_block};
 use alloc::boxed::Box;
@@ -76,7 +76,7 @@ pub enum Target {
     /// An internet socket, or a Unix one (a socketpair's end too).
     Socket(socket::SocketRef),
     /// A pseudo-terminal's end: its master, or its terminal.
-    Pty(End),
+    Pty(PtyEnd),
     EventFd(EventFd),
     Epoll(Epoll),
 }
@@ -261,7 +261,7 @@ impl OpenFile {
     /// an epoll (`Epoll::ready`) is always ready. A host socket's comes from its poll's `net::ask`.
     pub fn ready(&self) -> u32 {
         let ((read, write), extra) = match &self.target {
-            Target::Pipe(ends) | Target::Pty(End { pipes: ends, .. }) => self.ends_ready(ends),
+            Target::Pipe(ends) | Target::Pty(PtyEnd { pipes: ends, .. }) => self.ends_ready(ends),
             Target::Socket(socket) => socket::ready(socket),
             Target::EventFd(eventfd) => (eventfd.ready(), 0),
             Target::Epoll(epoll) => ((epoll.ready(0), false), 0),
@@ -290,7 +290,7 @@ impl OpenFile {
     /// entry reports when moved; none for a file always ready.
     pub fn events(&self) -> u64 {
         match &self.target {
-            Target::Pipe(ends) | Target::Pty(End { pipes: ends, .. }) => ends.events(),
+            Target::Pipe(ends) | Target::Pty(PtyEnd { pipes: ends, .. }) => ends.events(),
             Target::Socket(socket) => socket::events(socket),
             Target::EventFd(eventfd) => eventfd.writes.get(),
             _ => 0,
@@ -311,7 +311,7 @@ impl OpenFile {
     /// asks a UDP socket, and copes).
     pub fn unread(&self) -> Result<usize> {
         match &self.target {
-            Target::Pipe(ends) | Target::Pty(End { pipes: ends, .. }) => Ok(ends.unread()),
+            Target::Pipe(ends) | Target::Pty(PtyEnd { pipes: ends, .. }) => Ok(ends.unread()),
             Target::Socket(socket) => socket::unread(socket).ok_or(ENOTTY),
             _ => Err(ENOTTY),
         }
@@ -321,7 +321,7 @@ impl OpenFile {
     /// no limit for anything else.
     fn room(&self) -> usize {
         match &self.target {
-            Target::Pipe(ends) | Target::Pty(End { pipes: ends, .. }) => ends.room(),
+            Target::Pipe(ends) | Target::Pty(PtyEnd { pipes: ends, .. }) => ends.room(),
             Target::Socket(socket) => socket::room(socket),
             _ => usize::MAX,
         }
