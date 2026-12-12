@@ -465,20 +465,29 @@ fn page_prot(vma: &Vma, frame: u64) -> u32 {
 
 // ## Page faults
 
+/// Why a page can't be mapped at a fault: no mapping allows the access
+/// (SIGSEGV's), a shared mapping's file page can't be made (SIGBUS's), or
+/// RAM can't hold the page (`page_frame`).
+#[derive(PartialEq)]
+pub enum Fault {
+    Segv,
+    Bus,
+    OutOfMemory,
+}
+
 /// The page tables follow the VMAs lazily: the first touch of a page faults
-/// here. Returns the signal for an access that isn't allowed, or SIGKILL
-/// where RAM can't hold the page (`page_frame`); otherwise none.
-pub fn page_fault(addr: u64, write: bool) -> Result<()> {
+/// here. Returns why it can't be mapped, if it can't.
+pub fn page_fault(addr: u64, write: bool) -> core::result::Result<(), Fault> {
     let mm = mm();
-    let Some(vma) = vma_at(&mm.vmas, addr) else { return Err(SIGSEGV) };
+    let Some(vma) = vma_at(&mm.vmas, addr) else { return Err(Fault::Segv) };
     let page = frame::page_start(addr);
     // Any of these bits permits the access (a read of an execute-only page
     // goes ahead, as on x86).
     let needed = if write { PROT_WRITE } else { PROT_READ | PROT_EXEC };
     if vma.prot & needed == 0 {
-        return Err(SIGSEGV);
+        return Err(Fault::Segv);
     }
-    let leaf = paging::leaf_table(mm.pml4, page).ok_or(SIGKILL)?;
+    let leaf = paging::leaf_table(mm.pml4, page).ok_or(Fault::OutOfMemory)?;
     let e = paging::entry_in(leaf, page);
     if let Some(frame) = paging::entry_frame(*e) {
         // Already mapped, so this is a write to a read-only page. It is
@@ -487,7 +496,7 @@ pub fn page_fault(addr: u64, write: bool) -> Result<()> {
         // a shared mapping's page of the image, whose file is copied to RAM
         // below.
         if !write {
-            return Err(SIGSEGV);
+            return Err(Fault::Segv);
         }
         if !vma.map.is_shared() && frame::has_other_holders(frame) {
             let copy = page_frame(false)?;
@@ -534,7 +543,7 @@ pub fn page_fault(addr: u64, write: bool) -> Result<()> {
             // None where RAM can't hold it (a page far past the file's end,
             // or RAM full). The process gets SIGBUS, as on Linux past a
             // file's end, and the environment goes on.
-            let frame = vnode.page_for_write(index).ok_or(SIGBUS)?;
+            let frame = vnode.page_for_write(index).ok_or(Fault::Bus)?;
             frame::hold(frame);
             paging::set_entry(e, page, frame, vma.prot);
         } else if !write && held.is_none() && at < vnode.stat.size {
@@ -542,7 +551,7 @@ pub fn page_fault(addr: u64, write: bool) -> Result<()> {
             // mapped in place, so a later write through a shared mapping
             // shows here, as on Linux (Wine's session memory). A file in
             // the image has every page, so this copies nothing to RAM.
-            vnode.page_for_write(index).ok_or(SIGBUS)?;
+            vnode.page_for_write(index).ok_or(Fault::Bus)?;
         } else if write || held.is_none() {
             let frame = page_frame(true)?;
             vnode.read(at, frame::bytes(frame));
@@ -566,8 +575,8 @@ pub fn page_fault(addr: u64, write: bool) -> Result<()> {
 /// A frame for a program's page, zeroed if `zero`. With RAM all used, the
 /// process that faulted ends, as SIGKILL ends it. No victim is looked for,
 /// so a hog that is asleep lives on and a newcomer touching a page dies.
-fn page_frame(zero: bool) -> Result<u64> {
-    frame::try_alloc(frame::Pool::Program, zero).ok_or(SIGKILL)
+fn page_frame(zero: bool) -> core::result::Result<u64, Fault> {
+    frame::try_alloc(frame::Pool::Program, zero).ok_or(Fault::OutOfMemory)
 }
 
 /// A read fault in a file mapping maps the file's pages in this aligned

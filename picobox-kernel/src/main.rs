@@ -55,6 +55,7 @@ mod wait;
 
 use alloc::vec::Vec;
 use arch::Regs;
+use mm::Fault;
 use picobox_abi::*;
 
 // ## What every file shares
@@ -445,7 +446,7 @@ extern "C" fn handle_exception(regs: &mut Regs) {
     // RAM can't hold the page. In a syscall, which can't be abandoned half
     // done, the run ends; otherwise the process is killed below (and pid
     // 1's end is the run's end), with the log saying why.
-    if paged == Some(Err(SIGKILL)) {
+    if paged == Some(Err(Fault::OutOfMemory)) {
         if !regs.in_user_mode() {
             frame::out_of_memory();
         }
@@ -498,8 +499,8 @@ extern "C" fn handle_exception(regs: &mut Regs) {
             }
             STACK_SEGMENT => Some((SIGBUS, SI_KERNEL, 0)), // a stack pointer not canonical
             GENERAL_PROTECTION => Some((SIGSEGV, SI_KERNEL, 0)),
-            PAGE_FAULT if paged == Some(Err(SIGBUS)) => Some((SIGBUS, BUS_ADRERR, cr2)),
-            PAGE_FAULT if paged == Some(Err(SIGKILL)) => Some((SIGKILL, SI_KERNEL, 0)),
+            PAGE_FAULT if paged == Some(Err(Fault::Bus)) => Some((SIGBUS, BUS_ADRERR, cr2)),
+            PAGE_FAULT if paged == Some(Err(Fault::OutOfMemory)) => Some((SIGKILL, SI_KERNEL, 0)),
             PAGE_FAULT if regs.error & PF_PROT == 0 => Some((SIGSEGV, SEGV_MAPERR, cr2)),
             PAGE_FAULT => Some((SIGSEGV, SEGV_ACCERR, cr2)),
             _ => None,
