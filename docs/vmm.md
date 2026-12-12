@@ -180,7 +180,11 @@ paravirtual leaves (kvmclock reads host time); a brand string, which
 nothing has needed; and the TSC's frequency (leaves 0x15 and 0x16, zero:
 not enumerated, so programs calibrate). Past the highest leaf KVM
 answers as Intel's CPUs do, with the highest's bytes, so leaf 0 names
-0x16, a leaf the table hasn't, and every leaf past the table's is zero. Hiding a feature doesn't disable it, but for
+0x16, a leaf the table hasn't, and every leaf past the table's is zero.
+A Haswell's own highest is 0xd; leaf 0 says 0x16 on purpose, and set
+back to 0xd it would give leaf 0xd's bytes again for 0xe on, the TSC's
+leaves among them (`tests/syscalls`' `cpuid_is_pinned` fails then);
+leaves 0xe to 0x16 read zeros. Hiding a feature doesn't disable it, but for
 AVX-512, whose registers XCR0 leaves off: a program that uses ADX or SHA
 without asking CPUID still runs where the host has them, and faults
 where it doesn't. The table is fixed per build, as the kernel
