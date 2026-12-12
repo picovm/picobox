@@ -98,6 +98,17 @@ pub fn rt_sigsuspend(mask: u64) -> Result<u64> {
     Err(EINTR)
 }
 
+/// A wait that passes a mask (ppoll, pselect6, epoll_pwait: a sigset at
+/// `set`, or none): while it would block, a signal the mask lets in ends
+/// it, EINTR, and the handler runs, the old mask back after, as for
+/// rt_sigsuspend (GNU make lets SIGCHLD in only so, waiting for a job).
+pub fn masked(set: u64, ret: Result<u64>) -> Result<u64> {
+    if set == 0 || ret != Err(BLOCK) {
+        return ret;
+    }
+    rt_sigsuspend(set)
+}
+
 /// Linux's x86-64 ucontext, in words: flags, link, the stack_t, the
 /// sigcontext (32 words: the registers, then cs and ss, err, trapno,
 /// oldmask, cr2, fpstate, reserved), the mask.
@@ -137,7 +148,11 @@ fn run(frame: &mut TrapFrame, sig: u32) {
         return deliver(frame);
     }
     if handler <= 1 {
-        return; // SIG_DFL (one that does nothing) or SIG_IGN
+        // SIG_DFL (one that does nothing) or SIG_IGN; a wait's mask goes.
+        if let Some(old) = t.suspend_mask.take() {
+            t.sigmask = old;
+        }
+        return;
     }
     // Woken from a wait, the thread's syscall ends first; else the handler's
     // first syscall (Go's rt_sigreturn) would end with its result.

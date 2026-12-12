@@ -180,11 +180,24 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_sendfile => file::sendfile(a0, a1, a2, a3),
             __NR_splice => file::splice(a0, a1, a2, a3, a4),
             __NR_ioctl => fd::ioctl(a0, a1, a2),
-            __NR_ppoll => poll::poll(a0, a1, (a2 != 0).then(|| time::timespec(a2))),
-            __NR_pselect6 => poll::select(a0, [a1, a2, a3], (a4 != 0).then(|| time::timespec(a4))),
+            __NR_ppoll => {
+                proc::masked(a3, poll::poll(a0, a1, (a2 != 0).then(|| time::timespec(a2))))
+            }
+            __NR_pselect6 => {
+                // Its sigmask argument is a struct: the sigset's address, then size.
+                let set = if a5 == 0 {
+                    0
+                } else {
+                    u64::from_le_bytes(user_bytes(a5, 8).try_into().unwrap())
+                };
+                proc::masked(
+                    set,
+                    poll::select(a0, [a1, a2, a3], (a4 != 0).then(|| time::timespec(a4))),
+                )
+            }
             __NR_epoll_create1 => poll::epoll_create1(a0),
             __NR_epoll_ctl => poll::epoll_ctl(a0, a1, a2, a3),
-            __NR_epoll_pwait => poll::epoll_pwait(a0, a1, a2, a3),
+            __NR_epoll_pwait => proc::masked(a4, poll::epoll_pwait(a0, a1, a2, a3)),
             __NR_eventfd2 => poll::eventfd2(a0, a1),
             __NR_pipe2 => file::pipe2(a0, a1),
             __NR_fcntl => fd::fcntl(a0, a1, a2),

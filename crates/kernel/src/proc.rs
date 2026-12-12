@@ -22,8 +22,8 @@ use linux_raw_sys::general::*;
 mod signal;
 use signal::{Actions, AltStack, sigchld};
 pub use signal::{
-    deliver, fault, kill, rt_sigaction, rt_sigprocmask, rt_sigreturn, rt_sigsuspend, sigaltstack,
-    sigpipe, tkill,
+    deliver, fault, kill, masked, rt_sigaction, rt_sigprocmask, rt_sigreturn, rt_sigsuspend,
+    sigaltstack, sigpipe, tkill,
 };
 
 #[derive(Clone, Copy, PartialEq)]

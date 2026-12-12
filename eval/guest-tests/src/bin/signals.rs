@@ -300,5 +300,34 @@ fn main() -> u64 {
         status(pid as u64)
     };
     println!("SIGPIPE: status {:#x}, ignored {:#x}", broken(false) & 0x7f, broken(true));
+
+    // pselect6 and ppoll wait with the mask they're given: GNU make blocks
+    // SIGCHLD but in its wait for a job, which a child's exit ends.
+    let act = [handler, (SA_SIGINFO | SA_RESTORER) as u64, restorer, 0];
+    syscall6(__NR_rt_sigaction, SIGCHLD as u64, act.as_ptr() as u64, 0, 8, 0, 0);
+    mask(SIG_BLOCK, chld);
+    let mut fds = [0u32; 2];
+    syscall6(__NR_pipe2, fds.as_mut_ptr() as u64, 0, 0, 0, 0, 0);
+    let empty = 0u64;
+    let waits = |ppoll: bool| {
+        unsafe { GOT = [0; 4] };
+        let pid = syscall6(__NR_clone, SIGCHLD as u64, 0, 0, 0, 0, 0);
+        if pid == 0 {
+            guest::exit(4);
+        }
+        let r = if ppoll {
+            let pfd = [fds[0] as u64]; // fd, events 0: never ready
+            syscall6(__NR_ppoll, pfd.as_ptr() as u64, 1, 0, &raw const empty as u64, 8, 0)
+        } else {
+            let set = 1u64 << fds[0];
+            let sigmask = [&raw const empty as u64, 8];
+            let (s, m) = (&raw const set as u64, sigmask.as_ptr() as u64);
+            syscall6(__NR_pselect6, fds[0] as u64 + 1, s, 0, 0, 0, m)
+        };
+        syscall6(__NR_wait4, pid as u64, 0, 0, 0, 0, 0);
+        let [sig, _, status, _] = unsafe { GOT };
+        (-r == EINTR as i64, sig, status, mask(u32::MAX, 0) & chld != 0)
+    };
+    println!("pselect6 with a mask: {:?}; ppoll: {:?}", waits(false), waits(true));
     0
 }
