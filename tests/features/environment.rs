@@ -189,6 +189,28 @@ fn checkpoints() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A copy that fails before it serves (here its socket's path is too long
+/// to bind: the original's `env.sock` fits, a copy's 12-hex id doesn't)
+/// leaves no journal, and the original goes on.
+#[test]
+fn a_failed_branch_leaves_no_journal() {
+    // `<dir>/env.sock` 100 bytes, so `<dir>/<id>.sock` is 109: past the 107
+    // a socket's path may have.
+    let prefix = format!("/tmp/nook-env-{}-", process::id());
+    let served = Served::start(&"x".repeat(100 - "/env.sock".len() - prefix.len()));
+    let env = &served.env;
+    assert_eq!(run(env, "", &["echo", "before"]), out("before\n", 0));
+    let Err(err) = env.branch() else { panic!("the copy served") };
+    assert!(err.to_string().contains("the branch failed"), "{err}");
+    assert_eq!(run(env, "", &["echo", "after"]), out("after\n", 0));
+    let entries = fs::read_dir(&served.dir).unwrap();
+    let names: Vec<_> = entries.map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    assert!(!names.iter().any(|n| n.starts_with("journal.")), "{names:?}");
+    let dir = served.dir.clone();
+    served.stop();
+    fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A checkpoint cut short (its writer failed, or was killed) fails, though
 /// bytes came: it lacks the stream's end.
 #[test]

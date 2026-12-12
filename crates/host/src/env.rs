@@ -283,15 +283,15 @@ pub fn serve(mut vm: Vm, mut host: Served, record: Option<String>) -> Result<(),
         let kind = if ask == b'b' { "sock" } else { "snap" };
         let path = host.host().path.with_file_name(format!("{}.{kind}", random_hex(6)?));
         // Here, before we go on and may journal more.
-        let journal = if ask == b'c' { None } else { new_journal(&record, &path)? };
+        let from = if ask == b'c' { None } else { so_far(&record)? };
         let state = vm.save()?;
         match unsafe { libc::fork() } {
             -1 => return Err(io::Error::last_os_error().into()),
             0 => {
                 let snapshot = vm.snapshot(state);
                 let done = match ask {
-                    b'b' => copy(snapshot, host, journal, path, client),
-                    b'k' => keep(snapshot, host, journal, path, client),
+                    b'b' => copy(snapshot, host, from, path, client),
+                    b'k' => keep(snapshot, host, from, path, client),
                     // Not `?`: an error here must exit, not return into
                     // the parent's code with its socket to remove.
                     _ => {
@@ -316,15 +316,10 @@ fn disown(host: &mut Served) {
     server.path = PathBuf::new();
 }
 
-/// The journal of a new copy or snapshot served at `path`: `record`'s (if
-/// any) so far, copied to `<record>.<id>`, which a branch of it copies in
-/// turn.
-fn new_journal(record: &Option<String>, path: &Path) -> io::Result<Option<String>> {
-    let Some(file) = record else { return Ok(None) };
-    let id = path.file_stem().unwrap().to_string_lossy();
-    let journal = format!("{file}.{id}");
-    fs::copy(file, &journal)?;
-    Ok(Some(journal))
+/// The journal `record` (if any) and its length now, which a new copy's
+/// or snapshot's journal starts as (`own`).
+fn so_far(record: &Option<String>) -> io::Result<Option<(String, u64)>> {
+    record.as_ref().map(|file| Ok((file.clone(), fs::metadata(file)?.len()))).transpose()
 }
 
 /// A forked child's copy: `snapshot` a VM again, serving `path`, a new
@@ -332,13 +327,13 @@ fn new_journal(record: &Option<String>, path: &Path) -> io::Result<Option<String
 fn copy(
     snapshot: kernook_vmm::Snapshot,
     mut host: Served,
-    journal: Option<String>,
+    from: Option<(String, u64)>,
     path: PathBuf,
     client: UnixStream,
 ) -> Result<(), Box<dyn Error>> {
     disown(&mut host);
     let vm = snapshot.resume()?;
-    own(&mut host, &journal, path, client)?;
+    let journal = own(&mut host, from, path, client)?;
     let server = host.host();
     if server.log.is_some() {
         // Its own, not interleaved with the original's.
@@ -348,23 +343,33 @@ fn copy(
 }
 
 /// In a new copy or snapshot (after `disown`): serve at `path`, a new
-/// socket, from now on, journaling to `journal` (`new_journal`'s); then
-/// answer `client` with the id, `path`'s stem.
+/// socket, from now on, journaling to `<journal>.<id>` (returned), which
+/// starts as `from`'s journal up to its length (`so_far`'s) and which a
+/// branch of it starts from in turn; then answer `client` with the id,
+/// `path`'s stem. The journal is written once the socket is ours, so a
+/// copy that fails before it serves leaves none.
 fn own(
     host: &mut Served,
-    journal: &Option<String>,
+    from: Option<(String, u64)>,
     path: PathBuf,
     mut client: UnixStream,
-) -> io::Result<()> {
+) -> io::Result<Option<String>> {
     let id = path.file_stem().unwrap().to_string_lossy().into_owned();
     let server = host.host();
     server.listener = UnixListener::bind(&path)?;
     server.path = path;
-    if let Some(journal) = journal {
-        host.set_out(Box::new(File::options().append(true).open(journal)?));
-    }
+    let journal = match from {
+        Some((file, len)) => {
+            let journal = format!("{file}.{id}");
+            let mut out = File::create(&journal)?;
+            io::copy(&mut File::open(file)?.take(len), &mut out)?;
+            host.set_out(Box::new(out));
+            Some(journal)
+        }
+        None => None,
+    };
     let _ = client.write_all(id.as_bytes());
-    Ok(())
+    Ok(journal)
 }
 
 /// A snapshot's process: it holds `snapshot` (guest RAM and the disk,
@@ -376,12 +381,12 @@ fn own(
 fn keep(
     snapshot: kernook_vmm::Snapshot,
     mut host: Served,
-    record: Option<String>,
+    from: Option<(String, u64)>,
     path: PathBuf,
     client: UnixStream,
 ) -> Result<(), Box<dyn Error>> {
     disown(&mut host);
-    own(&mut host, &record, path, client)?;
+    let record = own(&mut host, from, path, client)?;
     loop {
         let Ok((mut client, _)) = host.host().listener.accept() else { continue };
         let mut ask = Vec::new();
@@ -392,11 +397,11 @@ fn keep(
             b"b" => {
                 let Ok(id) = random_hex(6) else { continue };
                 let path = host.host().path.with_file_name(format!("{id}.sock"));
-                let Ok(journal) = new_journal(&record, &path) else { continue };
+                let Ok(from) = so_far(&record) else { continue };
                 match unsafe { libc::fork() } {
                     -1 => {} // the client answered with nothing: failed
                     0 => {
-                        let done = copy(snapshot, host, journal, path, client);
+                        let done = copy(snapshot, host, from, path, client);
                         process::exit(if done.is_ok() { 0 } else { 1 })
                     }
                     _ => {} // the copy answers

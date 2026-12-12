@@ -120,7 +120,10 @@ between commands, not inside a download.
 The journal (with `--record`) is copied as it stands to `<file>.<id>`,
 which the copy goes on writing (and a branch of the copy copies that), so
 each branch's journal replays it from the start; a journal is written a
-record at a time, so the copy has all of it. A recorded environment can also be branched
+record at a time, so the copy has all of it. The original takes its
+length at the pause (`so_far`), and the copy copies that much once its
+socket is bound (`own`), so a copy that fails before it serves leaves no
+journal. A recorded environment can also be branched
 after it is gone, from its journal at any step (`nook branch <journal>
 --at <k>`, `journals.md`).
 
@@ -168,8 +171,8 @@ snapshot stays for the next:
 A copy made from a snapshot is the environment of a branch in all else:
 host connections reset (`ECONNRESET`), and a journal of its own (with
 `--record`): the snapshot's (`<file>.<snapshot>`, the environment's up to
-the snapshot) copied (`new_journal`, by the process forking, before it
-journals more) to `<file>.<snapshot>.<id>`; so a branch of a snapshot
+the snapshot) copied (as a branch's is, `own`) to
+`<file>.<snapshot>.<id>`; so a branch of a snapshot
 replays from the start, without the commands the environment ran after
 the snapshot. The processes that serve environments
 and snapshots ignore `SIGCHLD`, so the copies they fork, ended, leave
