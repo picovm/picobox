@@ -119,11 +119,6 @@ impl<'a> Image<'a> {
         (dir.off as u32..(dir.off + dir.size) as u32).map(|i| self.entry(i))
     }
 
-    pub fn nth_child(&self, dir: &Entry, n: u64) -> Option<Entry> {
-        assert!(dir.is_dir());
-        (n < dir.size).then(|| self.entry((dir.off + n) as u32))
-    }
-
     pub fn child(&self, dir: &Entry, name: &[u8]) -> Option<Entry> {
         let (mut lo, mut hi) = (dir.off as u32, (dir.off + dir.size) as u32);
         while lo < hi {
