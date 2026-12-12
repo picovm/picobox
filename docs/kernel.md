@@ -9,7 +9,7 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 | File | Job | Document |
 |---|---|---|
 | `main.rs` | `kmain`, and the syscall dispatch: a table of contents, each group naming its file | here |
-| `host.rs` | the VMM as the kernel reaches it: requests, output, stdin, the end, the log | here, `vmm.md` |
+| `vmm.rs` | the VMM as the kernel reaches it: requests, output, stdin, the end, the log | here, `vmm.md` |
 | `sys.rs` | syscalls with fixed answers (`uname`, `prlimit64`, `prctl`, ...) | here |
 | `proc.rs` | threads and processes, the scheduler, blocking, clone, exit, wait, futexes | `processes.md` |
 | `proc/exec.rs` | starting a program: its ELF file and first stack | here |
@@ -27,14 +27,14 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 | `net/local.rs` | connections inside the guest: loopback, Unix sockets, socketpairs | `network.md` |
 | `net/host.rs` | internet sockets through the VMM, and waiting for them | `network.md` |
 | `time.rs` | virtual clocks, and the random source | `time.md` |
-| `arch.rs` | the CPU's setup: GDT, TSS, IDT with Linux's selectors, `syscall`, FPU and AVX state | here |
-| `arch/trap.rs` | entering and leaving the kernel: syscalls, faults, the saved registers | `processes.md` |
-| `arch/paging.rs` | page tables | `memory.md` |
+| `cpu.rs` | the CPU's setup: GDT, TSS, IDT with Linux's selectors, `syscall`, FPU and AVX state | here |
+| `trap.rs` | entering and leaving the kernel: syscalls, faults, the saved registers | `processes.md` |
+| `paging.rs` | page tables | `memory.md` |
 
 `main.rs` names the parts inside the directories crate-wide by their short
 names (`fd`, `file`, `pipe`, `poll`, `cred`, `exec`, `signal`).
 
-## Syscalls (`main.rs`, `sys.rs`, `user.rs`, `host.rs`)
+## Syscalls (`main.rs`, `sys.rs`, `user.rs`, `vmm.rs`)
 
 `handle_syscall` dispatches on the number, in groups that each name the
 file handling them; x86-64's older calls (`open`, `creat`, `stat`,
@@ -62,7 +62,7 @@ try one and fall back, as glibc does from `clone3` to `clone`).
 
 What a program asks for that isn't there fails as Linux would fail it
 (`ENOSYS`, `EINVAL`), or, where the program may well work without it, is
-ignored; either way it is logged once (`host::missing`), so a run's log
+ignored; either way it is logged once (`vmm::missing`), so a run's log
 says what to add next. Logged: a syscall not there (`ENOSYS`); a path
 under `/proc`, `/sys`, or `/dev` not there (`ENOENT`: a terminal's
 `/dev/ptmx`, `/dev/tty`); `kill(-1)` (`ESRCH`);
@@ -75,7 +75,7 @@ connecting (no effect); a socket of a family, type, or
 protocol not there (`EAFNOSUPPORT`, or `EOPNOTSUPP`, `EINVAL`; netlink's
 `EINVAL`, for ZeroMQ: `network.md`). What is approximated on
 purpose, without a log, is a known difference from Linux. The kernel sends its log only
-when the boot block asks (`host::LOGGING`: `wl run --log`, the benchmark
+when the boot block asks (`vmm::LOGGING`: `wl run --log`, the benchmark
 runners, and the tests); otherwise `log!` and `missing` do nothing, not
 even format their message.
 
@@ -92,7 +92,7 @@ stack has no room for (`proc/signal.rs`), or a `rt_sigreturn` from one
 that can't be read, kills the process with SIGSEGV, as on Linux; the
 tid writes of `set_tid_address` and `CLONE_CHILD_SETTID` at a bad address
 are skipped, as Linux skips them. It reaches the
-VMM through `host.rs`: `host::call`, one request per VM exit, and over it
+VMM through `vmm.rs`: `vmm::call`, one request per VM exit, and over it
 output, stdin, the run's end, and the kernel's log.
 
 ## Programs (`proc/exec.rs`)

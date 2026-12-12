@@ -1,8 +1,8 @@
 //! A tiny guest "OS": runs Linux programs from the file system image in
 //! user mode (static or dynamically linked; processes and threads), and
-//! implements their syscalls. The CPU's own code (entry, traps, entering
-//! user mode, page tables) is in arch/; the VMM enters
-//! `_start` there. The VMM's boot information (see worldline-abi) gives the
+//! implements their syscalls. The CPU's own code is in cpu.rs (its setup),
+//! trap.rs (entry, traps, entering user mode; the VMM enters `_start`
+//! there), and paging.rs. The VMM's boot information (see worldline-abi) gives the
 //! command and its environment.
 
 #![no_std]
@@ -22,25 +22,27 @@ const fn phys(p: u64) -> *mut u8 {
 
 const BOOT: *mut u8 = phys(worldline_abi::BOOT);
 
-mod arch;
+mod cpu;
 mod fd;
 mod file;
 mod frame;
 mod fs;
-mod host;
 mod mm;
 mod net;
+mod paging;
 mod pipe;
 mod poll;
 mod proc;
 mod sys;
 mod time;
+mod trap;
 mod user;
+mod vmm;
 use proc::cred::{self, EFFECTIVE, Id, REAL};
 use proc::{exec, signal};
 
 use alloc::vec::Vec;
-use arch::TrapFrame;
+use trap::TrapFrame;
 
 /// Kernel state: the statics, and what is shared behind an `Rc`: a process
 /// (by its threads), its space and files (by vfork and CLONE_FILES
@@ -72,8 +74,8 @@ pub type Result<T> = core::result::Result<T, u32>;
 macro_rules! log {
     ($($arg:tt)*) => {{
         use core::fmt::Write as _;
-        if *$crate::host::LOGGING.get() {
-            let _ = writeln!($crate::host::Log, $($arg)*);
+        if *$crate::vmm::LOGGING.get() {
+            let _ = writeln!($crate::vmm::Log, $($arg)*);
         }
     }};
 }
@@ -85,9 +87,9 @@ fn boot() -> worldline_abi::Boot {
 
 #[unsafe(no_mangle)]
 extern "C" fn kmain() -> ! {
-    arch::init();
+    cpu::init();
     let boot = boot();
-    *host::LOGGING.get() = boot.log;
+    *vmm::LOGGING.get() = boot.log;
     time::init(boot.boot_time_ns);
     frame::init(boot.memory, boot.image_len);
     fs::init();
@@ -108,15 +110,15 @@ extern "C" fn kmain() -> ! {
     let envp = argv.split_off(argc);
     let cmd = argv[0].clone();
     match exec::exec(&cmd, argv, envp, true) {
-        Ok((entry, sp)) => arch::enter_user(&TrapFrame::new(entry, sp)),
+        Ok((entry, sp)) => trap::enter_user(&TrapFrame::new(entry, sp)),
         Err(e) => {
             log!("{}: errno {e}", core::str::from_utf8(&cmd).unwrap_or("?"));
-            host::exit(127) // like a shell's "command not found"
+            vmm::exit(127) // like a shell's "command not found"
         }
     }
 }
 
-/// Called by the arch code for every syscall.
+/// Called by trap.rs's `syscall_entry` for every syscall.
 #[unsafe(no_mangle)]
 extern "C" fn handle_syscall(frame: &mut TrapFrame) {
     // A thread woken from a wait finishes the syscall it blocked in.
@@ -358,10 +360,10 @@ fn syscall(frame: &mut TrapFrame) -> Result<u64> {
         __NR_poll => poll::poll(a0, a1, poll::from_ms(a2)),
         __NR_select => poll::select(a0, [a1, a2, a3], time::timeval(a4)?),
         __NR_time => time::time(a0),
-        __NR_arch_prctl => arch::arch_prctl(proc::fpu(), a0, a1),
+        __NR_arch_prctl => trap::arch_prctl(proc::fpu(), a0, a1),
         nr => {
             // Programs often try one and fall back.
-            host::missing(format_args!("syscall {nr}"));
+            vmm::missing(format_args!("syscall {nr}"));
             Err(ENOSYS)
         }
     }

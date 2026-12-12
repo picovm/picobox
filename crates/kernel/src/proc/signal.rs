@@ -81,7 +81,7 @@ pub fn rt_sigaction(sig: u64, new: u64, old: u64) -> Result<u64> {
     if let Some(new) = &new
         && new.flags & (SA_NODEFER | SA_RESETHAND) as u64 != 0
     {
-        crate::host::missing(format_args!("SA_NODEFER and SA_RESETHAND (ignored)"));
+        crate::vmm::missing(format_args!("SA_NODEFER and SA_RESETHAND (ignored)"));
     }
     let action = process().actions.get_mut(sig);
     if old != 0 {
@@ -233,7 +233,7 @@ fn act_on(frame: &mut TrapFrame, sig: u32, code: u32, addr: u64) {
     ucontext[UC_STACK..][..3].copy_from_slice(&[alt.sp, alt.flags, alt.size]);
     ucontext[UC_MCONTEXT..][..18].copy_from_slice(&frame.sigcontext());
     // cs, gs, fs, ss, 16 bits each from the low end (gs and fs 0).
-    ucontext[MC_SEGMENTS] = crate::arch::USER_DS << 48 | crate::arch::USER_CS;
+    ucontext[MC_SEGMENTS] = crate::cpu::USER_DS << 48 | crate::cpu::USER_CS;
     ucontext[MC_OLDMASK] = old_mask;
     ucontext[UC_SIGMASK] = old_mask;
     let siginfo = &mut words[1 + UCONTEXT as usize / 8..];
@@ -388,7 +388,7 @@ pub fn setitimer(which: u64, new: u64, old: u64) -> Result<u64> {
     if new != 0 {
         let [is, ius, vs, vus]: [u64; 4] = user::read_struct(new)?;
         if is != 0 || ius != 0 {
-            crate::host::missing(format_args!("setitimer's interval (fires once)"));
+            crate::vmm::missing(format_args!("setitimer's interval (fires once)"));
         }
         arm(vs.saturating_mul(SEC).saturating_add(vus.saturating_mul(1000)));
     }
@@ -444,7 +444,7 @@ pub fn kill(pid: u64, sig: u64) -> Result<u64> {
     let pids: Vec<u32> = match pid {
         1.. => processes().filter(|p| p.pid as i32 == pid).map(|p| p.pid).collect(),
         -1 => {
-            crate::host::missing(format_args!("kill(-1) (ESRCH)"));
+            crate::vmm::missing(format_args!("kill(-1) (ESRCH)"));
             Vec::new()
         }
         _ => {

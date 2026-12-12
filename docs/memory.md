@@ -100,7 +100,7 @@ MiB, not the most it ever used (the tests' `resident` counts what the host can't
 resident less `LazyFree`). Asking for memory needs no request: the host gives a
 page the first time the guest touches it.
 
-## Virtual memory (`mm.rs`, `arch/paging.rs`)
+## Virtual memory (`mm.rs`, `paging.rs`)
 
 A process's address space (`Space`) is its page table plus a sorted
 `Vec` of VMAs: a range, its protection, and optionally a file and offset

@@ -211,7 +211,7 @@ impl Dev {
                 crate::time::random(out);
                 out.len()
             }
-            Dev::Stdin => crate::host::stdin_read(out),
+            Dev::Stdin => crate::vmm::stdin_read(out),
             Dev::Null | Dev::Stdout | Dev::Stderr => 0,
         }
     }
@@ -220,8 +220,8 @@ impl Dev {
     /// dropped; all of it is taken.
     pub fn write(self, bytes: &[u8]) -> usize {
         match self {
-            Dev::Stdout => crate::host::out(WRITE, STDOUT, bytes),
-            Dev::Stderr => crate::host::out(WRITE, STDERR, bytes),
+            Dev::Stdout => crate::vmm::out(WRITE, STDOUT, bytes),
+            Dev::Stderr => crate::vmm::out(WRITE, STDERR, bytes),
             Dev::Null | Dev::Zero | Dev::Random | Dev::Stdin => {}
         }
         bytes.len()
@@ -239,7 +239,7 @@ static NEXT_INO: Global<u64> = Global::new(0);
 /// Image files with hard links, by inode: their names share one node.
 static LINKED: Global<BTreeMap<u32, Weak<RefCell<Node>>>> = Global::new(BTreeMap::new());
 
-pub fn root() -> NodeRef {
+pub fn tree_root() -> NodeRef {
     ROOT.get().clone().unwrap()
 }
 
@@ -359,7 +359,7 @@ pub fn lookup(dirfd: u64, path: &[u8], follow: bool) -> Result<NodeRef> {
     let found = resolve(&start(dirfd)?, path, follow);
     let logged = [&b"/proc/"[..], b"/sys/", b"/dev/"].iter().any(|dir| path.starts_with(dir));
     if matches!(found, Err(ENOENT)) && logged {
-        crate::host::missing(format_args!("{}", alloc::string::String::from_utf8_lossy(path)));
+        crate::vmm::missing(format_args!("{}", alloc::string::String::from_utf8_lossy(path)));
     }
     found
 }
@@ -376,7 +376,7 @@ pub fn resolve(start: &NodeRef, path: &[u8], follow: bool) -> Result<NodeRef> {
 }
 
 fn resolve_depth(start: &NodeRef, path: &[u8], follow: bool, depth: u32) -> Result<NodeRef> {
-    let mut cur = if path.starts_with(b"/") { crate::fd::root() } else { start.clone() };
+    let mut cur = if path.starts_with(b"/") { crate::fd::root_dir() } else { start.clone() };
     let mut parts = path.split(|&b| b == b'/').filter(|c| !c.is_empty()).peekable();
     while let Some(name) = parts.next() {
         let last = parts.peek().is_none();
@@ -385,7 +385,7 @@ fn resolve_depth(start: &NodeRef, path: &[u8], follow: bool, depth: u32) -> Resu
         }
         cur = match name {
             b"." => cur,
-            b".." if Rc::ptr_eq(&cur, &crate::fd::root()) => cur,
+            b".." if Rc::ptr_eq(&cur, &crate::fd::root_dir()) => cur,
             b".." => parent(&cur),
             _ if matches!(cur.borrow().kind, Kind::Proc(_)) => proc_lookup(&cur, name)?,
             _ => {
@@ -426,7 +426,7 @@ pub fn resolve_parent<'a>(start: &NodeRef, path: &'a [u8]) -> Result<(NodeRef, &
 
 /// The directory at `path`, made with `mode` where missing, as `mkdir -p`.
 pub fn mkdir_p(path: &[u8], mode: u32) -> NodeRef {
-    let mut dir = root();
+    let mut dir = tree_root();
     for name in path.split(|&b| b == b'/').filter(|n| !n.is_empty()) {
         dir = resolve(&dir, name, true)
             .or_else(|_| insert(&dir, name, S_IFDIR | mode, empty_dir()))
@@ -523,7 +523,7 @@ pub fn rename(from: &NodeRef, old: &[u8], to: &NodeRef, new: &[u8]) -> Result<()
 /// The absolute path of a directory, from its parents.
 pub fn path_of(dir: &NodeRef) -> Vec<u8> {
     let parent = parent(dir);
-    if Rc::ptr_eq(&parent, dir) || Rc::ptr_eq(dir, &crate::fd::root()) {
+    if Rc::ptr_eq(&parent, dir) || Rc::ptr_eq(dir, &crate::fd::root_dir()) {
         return b"/".to_vec();
     }
     let mut path = path_of(&parent);
@@ -625,7 +625,7 @@ pub fn proc_fd_entries() -> BTreeMap<Vec<u8>, NodeRef> {
 /// What /proc/self/fd/N links to: its file's path, or Linux's
 /// "kind:[inode]" for a nameless file.
 pub fn fd_link(node: &NodeRef) -> Vec<u8> {
-    let named = node.borrow().parent.upgrade().is_some() || Rc::ptr_eq(node, &root());
+    let named = node.borrow().parent.upgrade().is_some() || Rc::ptr_eq(node, &tree_root());
     let n = node.borrow();
     match n.kind {
         _ if named => path_of(node),

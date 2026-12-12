@@ -51,8 +51,8 @@ pub fn cwd() -> NodeRef {
 }
 
 /// Where the running process's paths start: `/` unless it chroot'ed.
-pub fn root() -> NodeRef {
-    if crate::proc::started() { files().root.clone() } else { fs::root() }
+pub fn root_dir() -> NodeRef {
+    if crate::proc::started() { files().root.clone() } else { fs::tree_root() }
 }
 
 /// stdin is the VMM's (a pipe, as under `docker run -i`) or /dev/null;
@@ -68,8 +68,8 @@ pub fn init(stdin: bool) -> FilesRef {
     let fd = |file| Some(Fd { file, cloexec: false });
     Rc::new(Global::new(Files {
         fds: alloc::vec![fd(stdin), fd(out(Dev::Stdout)), fd(out(Dev::Stderr))],
-        cwd: fs::root(),
-        root: fs::root(),
+        cwd: fs::tree_root(),
+        root: fs::tree_root(),
         umask: 0o022,
     }))
 }
@@ -171,7 +171,7 @@ fn dir(node: NodeRef) -> Result<NodeRef> {
 /// the child's so). Its flags (CLOSE_RANGE_CLOEXEC, ...) aren't there.
 pub fn close_range(first: u64, last: u64, flags: u64) -> Result<u64> {
     if flags != 0 {
-        crate::host::missing(format_args!("close_range's flags (EINVAL)"));
+        crate::vmm::missing(format_args!("close_range's flags (EINVAL)"));
         return Err(EINVAL);
     }
     if first > last {

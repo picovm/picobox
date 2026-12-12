@@ -9,7 +9,7 @@
 //! jumps as usual.
 
 use super::{Received, Socket, SocketRef, State};
-use crate::{Global, Result, host, would_block};
+use crate::{Global, Result, vmm, would_block};
 use alloc::rc::{Rc, Weak};
 use alloc::vec::Vec;
 use core::cell::RefCell;
@@ -46,7 +46,7 @@ impl HostSocket {
     /// A host socket of `family` and `ty`, or None if the host refuses the
     /// family.
     pub fn open(family: u32, ty: u32) -> Result<Option<HostSocket>> {
-        let id = match host::call(NET_SOCKET, ty, &[&family.to_le_bytes()]).0 {
+        let id = match vmm::call(NET_SOCKET, ty, &[&family.to_le_bytes()]).0 {
             Ok(id) => id as u32,
             Err(EAFNOSUPPORT) => return Ok(None),
             Err(e) => return Err(e),
@@ -83,7 +83,7 @@ impl HostSocket {
     /// (requests' connect timeouts wait so).
     pub fn connect(&mut self, addr: &[u8], nonblock: bool) -> Result<u64> {
         let dont_wait: u32 = if nonblock { 1 } else { 0 };
-        let r = host::call(NET_CONNECT, self.id, &[&dont_wait.to_le_bytes(), addr]).0;
+        let r = vmm::call(NET_CONNECT, self.id, &[&dont_wait.to_le_bytes(), addr]).0;
         self.connecting = matches!(r, Err(EINPROGRESS | EALREADY));
         // EISCONN: asked again, a connect that went on is done.
         let connected = r.is_ok() || r == Err(EISCONN);
@@ -117,7 +117,7 @@ impl HostSocket {
         loop {
             let max = (out.len() - got).min(MAX_RECV);
             let asked: [&[u8]; 2] = [&(max as u32).to_le_bytes(), &flags.to_le_bytes()];
-            let (n, data) = match host::call(NET_RECV, self.id, &asked) {
+            let (n, data) = match vmm::call(NET_RECV, self.id, &asked) {
                 (Ok(n), data) => (n, data),
                 (Err(EAGAIN), _) if got == 0 => {
                     // Read dry (see below); but only a non-blocking receive
@@ -164,7 +164,7 @@ impl HostSocket {
         let room = IO_BUF_SIZE - REQUEST_HEAD - ADDR_LEN - to.len();
         let bytes = &bytes[..bytes.len().min(room)];
         let to_len = (to.len() as u32).to_le_bytes();
-        match host::call(NET_SEND, self.id, &[&to_len, to, bytes]).0 {
+        match vmm::call(NET_SEND, self.id, &[&to_len, to, bytes]).0 {
             Err(EAGAIN) => {
                 self.awaited |= POLLOUT;
                 Err(would_block(nonblock))
@@ -174,7 +174,7 @@ impl HostSocket {
     }
 
     pub fn shutdown(&self, how: u32) -> Result<()> {
-        host::call(NET_SHUTDOWN, self.id, &[&how.to_le_bytes()]).0.map(drop)
+        vmm::call(NET_SHUTDOWN, self.id, &[&how.to_le_bytes()]).0.map(drop)
     }
 
     /// Whether it can be read, and written, now; what it can't be is kept,
@@ -188,7 +188,7 @@ impl HostSocket {
 
 impl Drop for HostSocket {
     fn drop(&mut self) {
-        let _ = host::call(NET_CLOSE, self.id, &[]);
+        let _ = vmm::call(NET_CLOSE, self.id, &[]);
     }
 }
 
@@ -201,7 +201,7 @@ fn net_wait(timeout: u64, sockets: &[(u32, u32)]) -> (Result<usize>, Vec<u32>) {
         data.extend(id.to_le_bytes());
         data.extend(events.to_le_bytes());
     }
-    let (passed, answer) = host::call(NET_WAIT, 0, &[&data]);
+    let (passed, answer) = vmm::call(NET_WAIT, 0, &[&data]);
     let ready = answer.as_chunks::<4>().0.iter().map(|e| ready_for(u32::from_le_bytes(*e)));
     (passed, ready.collect())
 }

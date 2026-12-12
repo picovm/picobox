@@ -7,7 +7,7 @@
 
 use crate::frame::{self, PAGE};
 use crate::fs::{Data, Kind, NodeRef};
-use crate::{Global, Result, arch, user};
+use crate::{Global, Result, paging, user};
 use alloc::rc::Rc;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -75,14 +75,14 @@ fn space() -> &'static mut Space {
 
 impl Space {
     pub fn activate(&self) {
-        arch::activate(self.pml4);
+        paging::activate(self.pml4);
     }
 }
 
 impl Drop for Space {
     /// Free its pages and page tables. It must not be the active one.
     fn drop(&mut self) {
-        arch::free_tables(self.pml4);
+        paging::free_tables(self.pml4);
         frame::release(self.pml4);
     }
 }
@@ -92,14 +92,14 @@ impl Drop for Space {
 pub fn fork() -> SpaceRef {
     let cur = space();
     let new = Space {
-        pml4: arch::new_page_table(),
+        pml4: paging::new_page_table(),
         exe: cur.exe.clone(),
         vmas: cur.vmas.clone(),
         brk_start: cur.brk_start,
         brk: cur.brk,
     };
     for v in &cur.vmas {
-        arch::share_pages(cur.pml4, new.pml4, v.start, v.end, v.shared());
+        paging::share_pages(cur.pml4, new.pml4, v.start, v.end, v.shared());
     }
     cur.activate(); // flush the TLB of the pages made read-only
     Rc::new(Global::new(new))
@@ -109,7 +109,7 @@ pub fn fork() -> SpaceRef {
 /// still uses it (a vfork parent).
 pub fn new_space() {
     let stack = Vma { start: STACK_TOP - STACK_SIZE, end: STACK_TOP, prot: RW, file: None };
-    let pml4 = arch::new_page_table();
+    let pml4 = paging::new_page_table();
     let new = Space { pml4, exe: Vec::new(), vmas: vec![stack], brk_start: 0, brk: 0 };
     new.activate();
     *crate::proc::space_slot() = Some(Rc::new(Global::new(new)));
@@ -126,12 +126,12 @@ pub fn set_exe(exe: Vec<u8>) {
 /// The page at `page`, writable and this space's alone: copied if shared.
 fn unshare(pml4: u64, page: u64, frame: u64, prot: u32) -> u64 {
     if !frame::needs_copy(frame) {
-        arch::protect(pml4, page, prot);
+        paging::protect(pml4, page, prot);
         return frame;
     }
     let copy = frame::alloc();
     frame::bytes(copy).copy_from_slice(frame::bytes(frame));
-    arch::map(pml4, page, copy, prot);
+    paging::map(pml4, page, copy, prot);
     frame::release(frame);
     copy
 }
@@ -175,7 +175,7 @@ fn unmap(start: u64, end: u64) {
     let space = space();
     let gone = overlapping(&space.vmas, start, end);
     for v in space.vmas.drain(gone) {
-        arch::unmap(space.pml4, v.start, v.end, &mut frame::release);
+        paging::unmap(space.pml4, v.start, v.end, &mut frame::release);
     }
 }
 
@@ -217,7 +217,7 @@ pub fn accessible(addr: u64, len: u64, write: bool) -> u64 {
 pub fn futex_key(addr: u64) -> Option<u64> {
     let space = space();
     vma_at(&space.vmas, addr).filter(|v| v.shared())?;
-    arch::translate(space.pml4, addr & !(PAGE - 1)).map(|frame| frame + addr % PAGE)
+    paging::translate(space.pml4, addr & !(PAGE - 1)).map(|frame| frame + addr % PAGE)
 }
 
 /// The page tables follow VMAs lazily: the first touch of a page faults
@@ -229,7 +229,7 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
     if v.prot & permits(write) == 0 {
         return false;
     }
-    if let Some(frame) = arch::translate(space.pml4, page) {
+    if let Some(frame) = paging::translate(space.pml4, page) {
         // Already mapped, so a write to a read-only page: copy-on-write
         // (after fork, or from the image), or a shared mapping's page to
         // make writable.
@@ -237,7 +237,7 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
             return false;
         }
         if v.shared() {
-            arch::protect(space.pml4, page, v.prot);
+            paging::protect(space.pml4, page, v.prot);
         } else {
             unshare(space.pml4, page, frame, v.prot);
         }
@@ -250,7 +250,7 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
         if f.shared {
             let frame = data.frame(at / PAGE).unwrap_or_else(|| frame::out_of_memory());
             frame::share(frame);
-            arch::map(space.pml4, page, frame, v.prot);
+            paging::map(space.pml4, page, frame, v.prot);
             return true;
         }
         // A read maps the file's page in place, read-only (a write faults
@@ -260,7 +260,7 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
             let pages = around.max(v.start)..(around + FAULT_AROUND).min(v.end);
             for p in pages.step_by(PAGE as usize) {
                 if let Some(frame) = data.page((f.offset + p - v.start) / PAGE)
-                    && arch::map_new(space.pml4, p, frame, v.prot & !PROT_WRITE)
+                    && paging::map_new(space.pml4, p, frame, v.prot & !PROT_WRITE)
                 {
                     frame::share(frame);
                 }
@@ -269,10 +269,10 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
         }
         let frame = frame::alloc();
         data.read(at, frame::bytes(frame));
-        arch::map(space.pml4, page, frame, v.prot);
+        paging::map(space.pml4, page, frame, v.prot);
         return true;
     }
-    arch::map(space.pml4, page, frame::alloc(), v.prot);
+    paging::map(space.pml4, page, frame::alloc(), v.prot);
     true
 }
 
@@ -337,7 +337,7 @@ pub fn madvise(addr: u64, len: u64, advice: u64) -> Result<u64> {
     }
     let space = space();
     for v in space.vmas[overlapping(&space.vmas, addr, end)].iter().filter(|v| !v.shared()) {
-        arch::unmap(space.pml4, v.start.max(addr), v.end.min(end), &mut frame::release);
+        paging::unmap(space.pml4, v.start.max(addr), v.end.min(end), &mut frame::release);
     }
     Ok(0)
 }
@@ -378,7 +378,7 @@ pub fn mincore(addr: u64, len: u64, vec: u64) -> Result<u64> {
     }
     let out = user::bytes_mut(vec, ((end - addr) / PAGE) as usize)?;
     for (b, page) in out.iter_mut().zip(pages()) {
-        *b = arch::translate(space.pml4, page).is_some() as u8;
+        *b = paging::translate(space.pml4, page).is_some() as u8;
     }
     Ok(0)
 }
@@ -424,10 +424,10 @@ pub fn mremap(old: u64, old_len: u64, new_len: u64, flags: u64) -> Result<u64> {
     split(old_end);
     let i = space.vmas.partition_point(|v| v.start < old);
     let mut v = space.vmas.remove(i);
-    let pages = arch::pages(space.pml4, old, old_end);
-    arch::unmap(space.pml4, old, old_end, &mut |_| {}); // the frames move, not free
+    let pages = paging::pages(space.pml4, old, old_end);
+    paging::unmap(space.pml4, old, old_end, &mut |_| {}); // the frames move, not free
     for (addr, frame) in pages {
-        arch::map(space.pml4, new + (addr - old), frame, page_prot(&v, frame));
+        paging::map(space.pml4, new + (addr - old), frame, page_prot(&v, frame));
     }
     (v.start, v.end) = (new, new + new_len);
     insert(v.start, v.end, v.prot, v.file);
@@ -442,8 +442,8 @@ pub fn mprotect(addr: u64, len: u64, prot: u64) -> Result<u64> {
     let range = overlapping(&space.vmas, addr, end);
     for v in &mut space.vmas[range] {
         v.prot = prot as u32;
-        for (addr, frame) in arch::pages(space.pml4, v.start, v.end) {
-            arch::protect(space.pml4, addr, page_prot(v, frame));
+        for (addr, frame) in paging::pages(space.pml4, v.start, v.end) {
+            paging::protect(space.pml4, addr, page_prot(v, frame));
         }
     }
     Ok(0)

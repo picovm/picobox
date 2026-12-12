@@ -222,9 +222,9 @@ that runs untrusted code firewalls what it must).
 | Document | What | Code |
 |---|---|---|
 | `vmm.md` | the boundary: one register, memory map, boot | `crates/vmm`, `crates/abi` |
-| `kernel.md` | how syscalls are answered; starting programs | `crates/kernel/src/main.rs`, `host.rs`, `sys.rs`, `user.rs`, `proc/exec.rs`, `arch.rs` |
-| `memory.md` | frames, address spaces, page faults, copy-on-write | `frame.rs`, `mm.rs`, `arch/paging.rs` |
-| `processes.md` | threads, scheduling at syscalls, blocking, signals, ids | `proc.rs`, `proc/signal.rs`, `proc/cred.rs`, `arch/trap.rs` |
+| `kernel.md` | how syscalls are answered; starting programs | `crates/kernel/src/main.rs`, `vmm.rs`, `sys.rs`, `user.rs`, `proc/exec.rs`, `cpu.rs` |
+| `memory.md` | frames, address spaces, page faults, copy-on-write | `frame.rs`, `mm.rs`, `paging.rs` |
+| `processes.md` | threads, scheduling at syscalls, blocking, signals, ids | `proc.rs`, `proc/signal.rs`, `proc/cred.rs`, `trap.rs` |
 | `files.md` | the file tree over the image, fds, pipes, polling | `fs.rs`, `file.rs`, `fd.rs`, `pipe.rs`, `poll.rs` |
 | `time.md` | virtual time; real time from the network | `time.rs` |
 | `network.md` | sockets at the VMM, loopback, the host's addresses, DNS | `net.rs`, `net/{local,host}.rs`, `crates/vmm/src/net.rs` |

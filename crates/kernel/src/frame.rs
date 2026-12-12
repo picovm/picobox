@@ -21,7 +21,7 @@
 //! new pages, handed out from the image's end up, counted, and given back
 //! as RAM's are.
 
-use crate::{Global, arch, phys};
+use crate::{Global, paging, phys};
 use alloc::vec::Vec;
 use core::alloc::{GlobalAlloc, Layout};
 use core::ptr::NonNull;
@@ -88,7 +88,7 @@ impl Pool {
         let frames = &self.free[self.released..to];
         let bytes =
             unsafe { core::slice::from_raw_parts(frames.as_ptr().cast::<u8>(), frames.len() * 8) };
-        crate::host::out(worldline_abi::RELEASE, 0, bytes);
+        crate::vmm::out(worldline_abi::RELEASE, 0, bytes);
         self.released = to;
     }
 }
@@ -130,7 +130,7 @@ unsafe impl GlobalAlloc for KernelHeap {
 /// Map [addr, addr + len) of the heap, each page to a freed frame, else the
 /// next from the bottom.
 fn map_heap(addr: u64, len: u64) {
-    arch::map_kernel(addr, len / PAGE, &mut || {
+    paging::map_kernel(addr, len / PAGE, &mut || {
         FREE.get().pop().unwrap_or_else(|| {
             let bottom = BOTTOM.get();
             if *bottom == *NEXT.get() {
@@ -169,7 +169,7 @@ pub fn ram() -> u64 {
 /// that needs more raises `-m`.
 pub fn out_of_memory() -> ! {
     crate::log!("out of memory: the run ends, killed");
-    crate::host::exit(137)
+    crate::vmm::exit(137)
 }
 
 /// A frame's bytes.

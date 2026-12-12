@@ -1,7 +1,7 @@
 //! Entering and leaving the kernel: the entry points, the program's saved
 //! state, and exceptions.
 
-use super::{MSR_FS_BASE, RFLAGS_DF, RFLAGS_IF, wrmsr};
+use crate::cpu::{MSR_FS_BASE, RFLAGS_DF, RFLAGS_IF, USER_CS, USER_DS, wrmsr};
 use core::arch::{asm, global_asm};
 use core::mem::offset_of;
 use linux_raw_sys::general::{
@@ -90,8 +90,8 @@ by_iret:
 user_rsp:
     .quad   0
 "#,
-    user_cs = const super::USER_CS,
-    user_ds = const super::USER_DS,
+    user_cs = const USER_CS,
+    user_ds = const USER_DS,
     vector = const offset_of!(TrapFrame, vector),
     rip = const offset_of!(TrapFrame, rip),
     rflags = const offset_of!(TrapFrame, rflags),
@@ -109,7 +109,7 @@ unsafe extern "C" {
 /// needn't read it back.
 pub fn arch_prctl(fpu: &mut FpuState, code: u64, addr: u64) -> crate::Result<u64> {
     if code != u64::from(ARCH_SET_FS) {
-        crate::host::missing(format_args!("arch_prctl {code:#x} (EINVAL)"));
+        crate::vmm::missing(format_args!("arch_prctl {code:#x} (EINVAL)"));
         return Err(linux_raw_sys::errno::EINVAL);
     }
     fpu.fs_base = addr;
@@ -162,10 +162,10 @@ impl TrapFrame {
         let rflags = RFLAGS_IF | RFLAGS_RESERVED;
         TrapFrame {
             rip: canonical(entry),
-            cs: super::USER_CS,
+            cs: USER_CS,
             rflags,
             rsp: sp,
-            ss: super::USER_DS,
+            ss: USER_DS,
             ..Default::default()
         }
     }

@@ -12,8 +12,8 @@ pub mod cred;
 pub mod exec;
 pub mod signal;
 
-use crate::arch::{FpuState, TrapFrame};
-use crate::{BLOCK, Global, Result, fd, host, mm, net, time, user};
+use crate::trap::{FpuState, TrapFrame};
+use crate::{BLOCK, Global, Result, fd, mm, net, time, user, vmm};
 
 use alloc::rc::Rc;
 use alloc::vec::Vec;
@@ -206,7 +206,7 @@ pub fn init(files: fd::FilesRef) {
 
 /// Whether pid 1 is there yet: fs::init's lookups come before it, and an
 /// absolute symlink on their way (some images' /dev/shm) is followed from
-/// `fd::root`, which then has no process to ask.
+/// `fd::root_dir`, which then has no process to ask.
 pub fn started() -> bool {
     !TASKS.get().threads.is_empty()
 }
@@ -237,7 +237,7 @@ fn find(pid: u32) -> Option<&'static mut Process> {
     processes().find(|p| p.pid == pid)
 }
 
-/// The running thread's FPU state, with its TLS pointer (`arch::arch_prctl`).
+/// The running thread's FPU state, with its TLS pointer (`trap::arch_prctl`).
 pub fn fpu() -> &'static mut FpuState {
     &mut cur().fpu
 }
@@ -430,7 +430,7 @@ fn idle(yielded: bool) -> Option<usize> {
         return Some(tasks.current);
     }
     crate::log!("every thread is blocked for good: the run ends, killed");
-    host::exit(128 + SIGKILL as u64)
+    vmm::exit(128 + SIGKILL as u64)
 }
 
 /// Run thread `next`: save the current one's registers, load `next`'s, and
@@ -489,7 +489,7 @@ pub fn clone(
     let me = cur();
     let process = if has(CLONE_THREAD) {
         if !has(CLONE_VM) || !has(CLONE_FILES) {
-            host::missing(format_args!("a thread without CLONE_VM or CLONE_FILES (shares them)"));
+            vmm::missing(format_args!("a thread without CLONE_VM or CLONE_FILES (shares them)"));
         }
         me.process.clone()
     } else {
@@ -612,7 +612,7 @@ fn exited_with(code: u64) -> u32 {
 fn end_process(status: u32) -> Result<u64> {
     let p = process();
     if p.pid == 1 {
-        host::exit(match status & TERMSIG {
+        vmm::exit(match status & TERMSIG {
             0 => status >> EXIT_SHIFT,
             sig => 128 + sig,
         } as u64);
@@ -620,7 +620,7 @@ fn end_process(status: u32) -> Result<u64> {
     p.alarm = None;
     threads_of(p.pid).for_each(|t| t.run = Run::Exited);
     // Off this process's page tables before its space is freed.
-    crate::arch::activate(worldline_abi::PAGE_TABLES);
+    crate::paging::activate(worldline_abi::PAGE_TABLES);
     p.mm = None;
     p.files = None;
     release_vfork_parent();
@@ -652,7 +652,7 @@ pub fn waitid(idtype: u64, id: u64, info: u64, options: u64) -> Result<u64> {
         P_ALL => -1,
         P_PID => id as i32,
         _ => {
-            host::missing(format_args!("waitid's idtype {idtype}"));
+            vmm::missing(format_args!("waitid's idtype {idtype}"));
             return Err(EINVAL);
         }
     };

@@ -104,7 +104,7 @@ pub fn socket(domain: u64, type_and_flags: u64, protocol: u64) -> Result<u64> {
                 AF_NETLINK => EINVAL,
                 _ => EAFNOSUPPORT,
             };
-            crate::host::missing(format_args!("socket({family}, {ty}, {protocol}) (errno {e})"));
+            crate::vmm::missing(format_args!("socket({family}, {ty}, {protocol}) (errno {e})"));
             return Err(e);
         }
     };
@@ -291,7 +291,7 @@ pub fn setsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<
             if let State::Connected { stream: Stream { rx: Some(rx), .. }, .. } = &s.state {
                 rx.borrow_mut().passcred = value != 0;
             } else {
-                crate::host::missing(format_args!("SO_PASSCRED before connecting (no effect)"));
+                crate::vmm::missing(format_args!("SO_PASSCRED before connecting (no effect)"));
             }
         }
         s.options.insert(key, value);
@@ -605,7 +605,7 @@ fn fill_unspecified_ip(local: &mut [u8], to: &[u8]) {
 fn is_abstract_unix(addr: &[u8]) -> bool {
     let named = addr.len() > SUN_PATH + 1 && addr[SUN_PATH] == 0;
     if named {
-        crate::host::missing(format_args!("abstract Unix socket names"));
+        crate::vmm::missing(format_args!("abstract Unix socket names"));
     }
     named
 }
