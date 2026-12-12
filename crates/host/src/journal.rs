@@ -1,12 +1,12 @@
 //! Journals: what a run took in, to replay it. A journal is records, each
 //! a tag, then its fields, each a length (u32) and the bytes: first `H`,
-//! what ran and when (see `Header`), then a record per RECV's answer
-//! (`R`: all that comes in, stdin and the network, and the host's time),
-//! and in a live environment's a `C`, with no fields, where each wait for a
-//! command begins (a step: `Record::mark`, where a replay can stop); at
-//! the end `E`: the exit (u32: the code, or the abi's `EXIT_PANIC` for a
-//! kernel panic) and a hash (u64) of all the run sent out: its output,
-//! errors, and network calls (DIAL, SEND, HANGUP). The guest is
+//! what ran and when (see `Header`), then a record per answer from outside
+//! (`R`: `Host::call`'s, all that comes in, stdin and the network, each
+//! with the host's time), and in a live environment's a `C`, with no
+//! fields, where each wait for a command begins (a step: `Record::mark`,
+//! where a replay can stop); at the end `E`: the exit (u32: the code, or
+//! the abi's `EXIT_PANIC` for a kernel panic) and a hash (u64) of all the
+//! run sent out: its output, errors, and those calls' requests. The guest is
 //! deterministic, so the same image, command, and inputs give the same
 //! output and calls: replay answers from the journal and checks the hash.
 //! Output isn't kept: the replay makes it again.
@@ -133,13 +133,10 @@ impl<H: Host, W: Write> Host for Record<H, W> {
         self.host.log(bytes)
     }
 
-    fn net(&mut self, net: &mut Net, request: &[u8]) -> io::Result<()> {
+    /// Once answered (a call that pauses the VM comes again on resuming).
+    fn call(&mut self, net: &mut Net, request: &[u8], answer: &mut [u8]) -> io::Result<usize> {
+        let n = self.host.call(net, request, answer)?;
         self.sent.add(b'N', request);
-        self.host.net(net, request)
-    }
-
-    fn recv(&mut self, net: &mut Net, request: &[u8], answer: &mut [u8]) -> io::Result<usize> {
-        let n = self.host.recv(net, request, answer)?;
         self.record(b'R', &[&answer[..n]])?;
         Ok(n)
     }
@@ -272,15 +269,10 @@ impl<H: Host> Host for Replay<'_, H> {
         self.host.log(bytes)
     }
 
-    /// Not made: the outside world isn't there.
-    fn net(&mut self, _: &mut Net, request: &[u8]) -> io::Result<()> {
-        self.sent.add(b'N', request);
-        Ok(())
-    }
-
-    /// From the journal: the VM's sockets are never used. A step's mark
-    /// comes before the RECV that waits for its command.
-    fn recv(&mut self, _: &mut Net, _: &[u8], answer: &mut [u8]) -> io::Result<usize> {
+    /// From the journal: the VM's sockets are never used (the outside
+    /// world isn't there). A step's mark comes before the RECV that waits
+    /// for its command.
+    fn call(&mut self, _: &mut Net, request: &[u8], answer: &mut [u8]) -> io::Result<usize> {
         while self.records.first() == Some(&b'C') {
             self.take(1)?;
             self.steps += 1;
@@ -288,7 +280,8 @@ impl<H: Host> Host for Replay<'_, H> {
                 return Err(io::ErrorKind::Interrupted.into()); // pause here
             }
         }
-        let bytes = self.next(b'R', "the program waited for input past its end")?;
+        let bytes = self.next(b'R', "the program asked for input past its end")?;
+        self.sent.add(b'N', request);
         Self::answer(bytes, answer)
     }
 }
@@ -312,30 +305,27 @@ mod tests {
         fn log(&mut self, _: &[u8]) -> io::Result<()> {
             Ok(())
         }
-        fn net(&mut self, _: &mut Net, _: &[u8]) -> io::Result<()> {
-            Ok(())
-        }
-        fn recv(&mut self, _: &mut Net, _: &[u8], answer: &mut [u8]) -> io::Result<usize> {
+        fn call(&mut self, _: &mut Net, _: &[u8], answer: &mut [u8]) -> io::Result<usize> {
             let input = self.inputs.remove(0);
             answer[..input.len()].copy_from_slice(input);
             Ok(input.len())
         }
     }
 
-    /// A guest that echoes, prefixed, each answer it receives, and sends it
-    /// on, reversed, until an empty one; `say` changes what it prints, as
+    /// A guest that echoes, prefixed, each answer it gets, and asks with
+    /// it, reversed, until an empty one; `say` changes what it prints, as
     /// a guest that diverged would.
     fn guest(host: &mut dyn Host, say: &[u8]) -> io::Result<Exit> {
         let mut buf = [0u8; 16];
+        let mut request = Vec::new();
         loop {
-            let n = host.recv(&mut Net::default(), &[], &mut buf)?;
+            let n = host.call(&mut Net::default(), &request, &mut buf)?;
             if n == 0 {
                 return Ok(Exit::Code(3));
             }
             host.stdout(say)?;
             host.stdout(&buf[..n])?;
-            buf[..n].reverse();
-            host.net(&mut Net::default(), &buf[..n])?;
+            request = buf[..n].iter().rev().copied().collect();
         }
     }
 

@@ -35,36 +35,36 @@ the network, as Docker gives a container by default, and no option takes
 it away (an RL episode that must repeat exactly replays its journal, or
 uses no network). The calls are `vmm.md`'s: a connection is a channel
 the kernel numbers and DIALs, its bytes go out by SEND and come in by
-RECV, and HANGUP ends it. A stream's connect goes on in the background:
-a non-blocking one is `EINPROGRESS` (`EALREADY` again), its poll says
-when it is done (`CONNECTED` or `REFUSED` came), and `SO_ERROR` how;
-a blocking one blocks until then. Requests' connect timeouts wait so,
+RECV, a WAIT says which are ready, and HANGUP ends it. Each socket call
+is a call on its channel, answered at once from the host's socket, whose
+buffers hold the bytes both ways and do the flow control: the kernel
+keeps no bytes, and a send takes what the host's socket takes now, at
+most one SEND (64 KiB), and would block if none (a peer that doesn't
+read stops it, as on Linux; a close returns at once, the host's socket
+sending what it holds as Linux's does). A stream's connect goes on in
+the background: a non-blocking one is `EINPROGRESS` (`EALREADY`
+again), its poll says when it is done (writable, or an error), and
+`SO_ERROR` how, which the kernel asks by a DIAL again (`AGAIN`: as
+Linux's repeated connect answers it, `EALREADY` still going on, done, or
+the error); a blocking one blocks until then. Requests' connect timeouts wait so,
 where a connect that waited on the host's two minutes of retries failed
 instead. A datagram socket's channel is dialed at its first send or
 connect, only for its family; a datagram the host's socket can't send at
-once is lost, as on a network.
+once is `EAGAIN`.
 
-The kernel keeps each channel's state as RECV's messages left it
-(`net/host.rs`'s `Channel`): the bytes that came and aren't read yet
-(at most 256 KiB, or 64 datagrams: a RECV gives a channel no more credit
-than its room), whether it is connected or refused, its end (`CLOSED`)
-or how it broke (`RESET`), and how much of the send window is used. A
-receive or poll that finds nothing there looks first (a RECV with no
-wait, listing every channel that may bring something), so most reads of
-a busy connection, and polls of a ready one, cost no VM exit. A stream's
-receive takes all there is up to its buffer, looking again while a RECV
-filled a channel's credit, as Linux's does (tokio takes a short read as
-the socket drained and waits for an edge; uv's downloads timed out so).
-Each message that comes is an event (`proc::notify`), so EPOLLET
-reports bytes as a new edge. A connection's error comes after the bytes
-before it, once, as Linux gives it: the next receive or send finds it,
-then reads find the end and sends `EPIPE`. A send takes what fits in
-the window (`SEND_WINDOW`, 1 MiB, less what the host hasn't sent on)
-and one SEND (64 KiB), and with none left, would block until `SENT`
-gives room back. A peek (`MSG_PEEK`, how wget reads a response's head)
-copies what is in the channel and leaves it; on loopback or a Unix
-socket or a socketpair it copies what waits in the stream and leaves it
-(`pipe::Stream::recv`; Chromium and chromedriver peek so).
+A receive is a RECV (`MSG_PEEK` passed on: how wget reads a response's
+head), so a read of a busy connection is a VM exit, as each read of a
+host socket was before channels (the measurements). A stream's receive
+takes all there is up to its buffer, a RECV per 64 KiB while each came
+full, as Linux's does (tokio takes a short read as the socket drained
+and waits for an edge; uv's downloads timed out so). Read dry, a
+socket's next bytes are a new edge for EPOLLET (`proc::notify`), as on
+Linux. A connection's error comes after the bytes before it, once, as
+the host's socket gives it (one the stream's loop met after bytes is
+kept for the next receive): then reads find the end and sends `EPIPE`.
+On loopback or a Unix socket or a socketpair a peek copies what waits in
+the stream and leaves it (`pipe::Stream::recv`; Chromium and
+chromedriver peek so).
 
 A send can name an address and a receive reports the sender, so UDP
 works connected or not; `sendmmsg` and `recvmsg` (the resolvers' calls)
@@ -72,14 +72,14 @@ are `sendto` and `recvfrom` over iovecs (`net.rs`'s `sendmsg` and `recvmsg`,
 which also read
 and writes the control messages a Unix socket passes).
 
-The kernel keeps what programs see: the fd, the addresses, and
-readiness, from the channel's state; what a program found not ready (a
-poll, or a receive, send, or connect that would block) is what the VMM
-waits for when no thread can run (`wait`: a RECV with the earliest
+The kernel keeps what programs see: the fd, the addresses, and, for
+readiness, a WAIT that doesn't wait; what a syscall found not ready (a
+poll, or a receive, send, or connect that would block) is what its
+thread waits on while it blocks, and the VMM waits for what the blocked
+threads wait on when no thread can run (`wait`: a WAIT with the earliest
 timeout, so time passes for real only while a program waits on a
-channel); a channel's
-error makes it readable and writable, and its end readable, for the next
-call to find.
+channel); a channel's error or hangup makes it readable and writable,
+for the next call to find.
 Options are accepted, changing nothing, but kept: `getsockopt`
 reads one back as set (gRPC checks `TCP_NODELAY` so), `SO_TYPE` as the
 type, `SO_ERROR` how a non-blocking connect went, and 0 for anything
@@ -146,8 +146,8 @@ host's network may not reach; public ones work from anywhere, and every
 run, wherever recorded, has the same file.
 
 Open connections are host state, outside the VM: they won't survive a
-branch of the VM (in the copy, RECV says each channel is `RESET`,
-`ECONNRESET`, at once, so the program finds out: a connect still going
-on fails with it; a datagram socket's channel is dialed again at its
-next send, so a resolver's retry gets through), and a replay never
-opens them (the journal has what RECV brought).
+branch of the VM (in the copy, a call on each channel is `ECONNRESET`,
+and WAIT says it has an error, at once, so the program finds out: a
+connect still going on fails with it; a datagram socket's channel is
+dialed again at its next send, so a resolver's retry gets through), and
+a replay never opens them (the journal has what their calls brought).

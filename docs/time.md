@@ -25,9 +25,9 @@ The wall clock (`CLOCK_REALTIME`) is that counter plus the boot time
 (`BOOT_TIME_NS`): when the guest booted, on the wall clock. Both are
 virtual. The boot time starts at the image's creation (its config's `created`, but not before
 2026-01-01; the boot block carries it), so no file in the image is from
-the future and a run with no network repeats exactly. Every RECV's
-answer carries the host's time (`Received::now`): stdin's (below), and
-every network RECV's, a look that doesn't wait too, so the wall clock
+the future and a run with no network repeats exactly. Every answer
+from outside carries the host's time (`Answer::time`): stdin's (below),
+and every network call's, a look that doesn't wait too, so the wall clock
 catches up to real time whenever the network is used, not only when
 bytes come (journaled with the answer, so a replay sees the same), and the boot time moves forward (never
 back) so that the wall clock reads it (`catch_up_boot_time`). What comes from outside has real dates (TLS certificates'

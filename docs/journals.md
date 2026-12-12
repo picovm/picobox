@@ -1,8 +1,9 @@
 # Journals: record and replay
 
-A journal holds what a run took in (RECV's answers: stdin, the network,
-the host's time) and a hash of what it sent out; since the guest is deterministic, that is enough to
-run it again, offline, and check it.
+A journal holds what a run took in (the calls' answers that come from
+outside: stdin, the network, the host's time) and a hash of what it sent
+out; since the guest is deterministic, that is enough to run it again,
+offline, and check it.
 
 ## How journals work
 
@@ -10,15 +11,16 @@ run it again, offline, and check it.
 comment has the bytes): a header of what ran (the image's manifest digest,
 the command and environment as resolved from its config, the directory,
 whether it had stdin, the wall clock at boot, and RAM's size); then a
-record per RECV the host answers (`R`: everything that comes in, by the
-one call that brings anything, `vmm.md`: stdin's bytes, the network's
-bytes and events, how long the host waited, and its time; a RECV listing
-no channel only gives frames back, and isn't recorded), and in a recorded
+record per answer from outside (`R`, one kind for every call's,
+`Host::call`'s, `vmm.md`: stdin's bytes, a connect's, send's, receive's,
+wait's, or hangup's result and bytes, and the host's time; output, frames given
+back, and the exit aren't recorded), and in a recorded
 live environment a mark where each wait for a command begins (below);
 and at the end, a record like the others (`E`) of the exit (the code,
 or the abi's `EXIT_PANIC` for a kernel panic) and a hash (FNV-1a) of all
 the run sent out:
-its output, errors, and network calls (DIAL, SEND, HANGUP). It wraps the
+its output, errors, and the requests of the calls answered from
+outside. It wraps the
 `Host`, so it sees exactly what crosses the boundary, but for kernel
 messages (`LOG`), which it neither keeps nor hashes. Output is not kept:
 the guest is deterministic, so the replay makes it again. A run with no
@@ -27,12 +29,12 @@ it prints. Without `--record`, `nook` records the run to nowhere, so both
 run the same code.
 
 `nook replay FILE` boots the same image and command at the same time,
-answers each RECV from the journal in order, dialing and sending
+answers each such call from the journal in order, dialing and sending
 nothing (so it runs offline), and checks the exit and the hash: any
 difference (another kernel, a changed image, a bug) fails the replay, at
 the end, or at once if the run asks for more than the journal has (what
-the guest asks of RECV, its timeout and channels, isn't checked: a
-difference there shows in what it sends after). A replay on another machine should run
+the guest asks isn't checked as it goes, only hashed: a difference there
+fails at the end). A replay on another machine should run
 the same: the guest's CPUID is a fixed table, not the host's (`vmm.md`),
 so programs pick the same code there (no second kind of CPU has
 replayed a journal yet).
@@ -62,7 +64,7 @@ replays from the start and branches in turn. Replay waits for nothing
 recorded (a model's thinking, the network), so reaching step k costs
 only the compute of the first k commands. Connections the run made before
 the mark are channels the guest numbered, which the VMM never dialed: in
-the branch RECV says they are `RESET` (`ECONNRESET`), as a branch's
+the branch a call on one is `ECONNRESET`, as a branch's
 copy's are (`running.md`), and new ones take numbers the guest isn't
 using. Nothing
 checks the replay against the recording before the mark: the hash is

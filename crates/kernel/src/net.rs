@@ -235,6 +235,9 @@ pub fn recvfrom(fd: u64, buf: u64, len: u64, flags: u64, addr: u64, addr_len: u6
 pub fn shutdown(fd: u64, how: u64) -> Result<u64> {
     let (socket, _) = socket_of(fd, 0)?;
     let how = how as u32;
+    if how > SHUT_RDWR {
+        return Err(EINVAL);
+    }
     match &mut socket.borrow_mut().state {
         // Closing a direction is dropping that half of the stream: as a
         // Stream of its own, whose drop counts that end closed.

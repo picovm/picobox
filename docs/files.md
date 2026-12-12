@@ -65,7 +65,7 @@ leaves garbage there).
 
 fd 0 is `/dev/null`, or with `nook run -i` and in a live environment
 the VMM's channel `STDIN` (`FIONREAD` on it is `ENOTTY`): a read that
-finds nothing ahead is a RECV listing stdin alone, and the whole VM
+finds nothing ahead is a RECV of stdin, and the whole VM
 waits for its answer, so nothing runs meanwhile (a background job or a
 daemon's timer would otherwise keep a live environment's next command
 out) and the run doesn't depend on when input comes (poll says it is

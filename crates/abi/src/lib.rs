@@ -21,48 +21,48 @@
 //! KERNEL_VIRT + KERNEL_ADDR, and reaches physical address p at
 //! DIRECT_MAP + p. The lower half belongs to the program.
 //!
-//! The guest and the host exchange bytes on numbered channels, by five
-//! calls (docs/vmm.md). A call is a request in HYPERCALL_BUF, a `Request`
-//! head (the op, a channel, its flags) and the op's data; only RECV
-//! answers, in HYPERCALL_BUF, so a journal records its answers alone. All
-//! little-endian (`read_head` and `write_head` read and write the heads):
+//! The guest and the host exchange bytes on numbered channels, by seven
+//! calls (docs/vmm.md), each synchronous: a request in HYPERCALL_BUF, a
+//! `Request` head (the op, a channel, a length, flags) and the op's data;
+//! the answer in HYPERCALL_BUF, an `Answer` head (a result: a count, or
+//! -errno; the host's time) and the op's data. All little-endian
+//! (`read_head` and `write_head` read and write the heads):
 //!
 //! ```text
-//! DIAL    channel: a free one, >= FIRST_DIALED, the guest's choice;
-//!         flags: STREAM (TCP) or DATAGRAM (UDP); data: an `Addr`, the
-//!         peer (a datagram channel's: only its family counts). How it
-//!         went comes by RECV (CONNECTED, REFUSED: EAFNOSUPPORT for
-//!         another family)
-//! SEND    channel: STDOUT, STDERR, LOG, or a dialed one; data: a
-//!         datagram channel's destination `Addr`, then the bytes. The host
-//!         takes all of them: a stream's, the guest sends no more than
-//!         SEND_WINDOW beyond what SENT messages gave back
-//! HANGUP  channel; flags: Linux's SHUT_RD (0), SHUT_WR (1), or SHUT_RDWR
-//!         (2); with SHUT_RDWR, the channel is gone (its queued bytes
-//!         sent first)
-//! EXIT    channel: the program's exit code, or EXIT_PANIC if the kernel
-//!         panicked (after logging why); the VM is done
-//! RECV    data: a timeout (u64 ns: 0 to look, FOREVER for none), the
-//!         number of credits (u32) and the credits (`Credit`s: a channel
-//!         and how many bytes the guest can take on it), then freed frames
-//!         (u64s), which the host may take back (they read as their old
-//!         data or zero after). Waits until a channel listed has a
-//!         message, or the timeout passes. Answer: a `Received`, then its
-//!         messages, each a `Message` head and its bytes, padded to
-//!         MESSAGE_ALIGN; none: the timeout passed. A RECV listing STDIN
-//!         lists it alone, with FOREVER: the VM waits for input (a live
-//!         environment pauses there); one listing nothing gives frames
-//!         back, and returns at once with nothing
+//! DIAL     channel: a free one, >= FIRST_DIALED, the guest's choice;
+//!          flags: STREAM (TCP) or DATAGRAM (UDP); data: a sockaddr, the
+//!          peer (a datagram channel's: only its family counts). Result:
+//!          0 (a stream's connect goes on in the background), or -errno
+//!          (no channel then). With flags AGAIN, on a stream dialed: how
+//!          its connect goes, as Linux's repeated connect answers it
+//!          (-EALREADY going on, 0 or -EISCONN done, or its error)
+//! SEND     channel: STDOUT, STDERR, LOG, or a dialed one; len: the
+//!          destination sockaddr's length (a datagram channel's; 0 for
+//!          none); data: that sockaddr, then the bytes. Result: how many
+//!          the host took, or -errno (-EAGAIN: none fit)
+//! RECV     channel: STDIN or a dialed one; len: the most to take; flags:
+//!          Linux's MSG_PEEK or 0. Result: how many came (0: the end),
+//!          or -errno (-EAGAIN: none yet). Data: a datagram channel's
+//!          sender, a sockaddr in SOCKADDR_IN6_SIZE bytes, then the bytes.
+//!          STDIN's waits for input (a live environment pauses there)
+//! WAIT     data: a timeout (u64 ns, FOREVER for none), then channels and
+//!          the POLL* events awaited (u32 pairs); waits until one has
+//!          one. Result: the ns that passed; data: each one's events
+//!          (u32s; one with an error or hung up, or that the host doesn't
+//!          know, a branch's copy's or a replay's, all it awaits, at once:
+//!          for its reader or writer to find)
+//! HANGUP   channel; flags: Linux's SHUT_RD, SHUT_WR, or SHUT_RDWR, or
+//!          CLOSE, after which the channel is gone. Result: 0 or -errno
+//! RELEASE  data: free frames' addresses (u64s), which the host may take
+//!          back (they read as their old data or zero after)
+//! EXIT     flags: the program's exit code, or EXIT_PANIC if the kernel
+//!          panicked (after logging why); the VM is done
 //! ```
 //!
-//! Messages: DATA (bytes, no more than the channel's credit; a datagram
-//! channel's start with the sender's `Addr`; STDIN's are stdin's),
-//! CONNECTED, REFUSED (an errno, u32: the connect failed), RESET (an
-//! errno: the connection failed after connecting; a channel the host
-//! doesn't know, a branch's copy's or a replay's, is ECONNRESET), CLOSED
-//! (the peer's end, or stdin's), and SENT (u32: how many of a stream's
-//! bytes reached the host's socket: room for as many more). errnos are
-//! Linux's.
+//! A call on a channel the host doesn't know is -ECONNRESET (but a CLOSE,
+//! 0). Output and RELEASE answer how many bytes they took, time 0. errnos are
+//! Linux's, and so are sockaddrs (sockaddr_in and sockaddr_in6, which
+//! `socket_addr` reads for both sides).
 //!
 //! Boot information: a `Boot`, then argc + envc + 1 NUL-terminated
 //! strings: the command, its environment, and its working directory.
@@ -139,8 +139,10 @@ pub const HYPERCALL: u16 = 0x10;
 pub const DIAL: u32 = 1;
 pub const SEND: u32 = 2;
 pub const RECV: u32 = 3;
-pub const HANGUP: u32 = 4;
-pub const EXIT: u32 = 5;
+pub const WAIT: u32 = 4;
+pub const HANGUP: u32 = 5;
+pub const RELEASE: u32 = 6;
+pub const EXIT: u32 = 7;
 pub const EXIT_PANIC: u32 = 256;
 
 /// The channels there from boot; dialed ones are numbered from
@@ -154,60 +156,34 @@ pub const FIRST_DIALED: u32 = 4;
 /// DIAL's flags: what to dial.
 pub const STREAM: u32 = 1;
 pub const DATAGRAM: u32 = 2;
+/// DIAL's flags on a stream dialed: how its connect goes.
+pub const AGAIN: u32 = 3;
+/// HANGUP's flags past Linux's SHUT_*: the channel is gone.
+pub const CLOSE: u32 = 3;
 
-/// RECV's timeout for none: until something comes.
+/// WAIT's timeout for none: until a channel has an event.
 pub const FOREVER: u64 = u64::MAX;
-/// How many of a stream's bytes the guest may have sent that the host's
-/// socket hasn't taken yet: what the host queues, at most.
-pub const SEND_WINDOW: usize = 1 << 20;
 
 /// A request's head; the op's data follows.
 #[repr(C)]
 pub struct Request {
     pub op: u32,
     pub channel: u32,
+    pub len: u32,
     pub flags: u32,
 }
 
-/// RECV's credit for a channel: how many bytes the guest can take on it.
+/// An answer's head: the result (a count, or -errno) and the host's time
+/// (ns since 1970, or 0: the guest's wall clock catches up to it; the one
+/// place real time comes in); the op's data follows.
 #[repr(C)]
-pub struct Credit {
-    pub channel: u32,
-    pub bytes: u32,
+pub struct Answer {
+    pub result: i64,
+    pub time: u64,
 }
-
-/// RECV's answer's head: how long the host waited (ns: the timeout, if
-/// nothing came), the host's time when it answered (ns since 1970, or 0:
-/// the guest's wall clock catches up to it; the one place real time comes
-/// in), and how many messages follow.
-#[repr(C)]
-pub struct Received {
-    pub waited: u64,
-    pub now: u64,
-    pub count: u32,
-    pub _pad: u32,
-}
-
-/// A message's head; its `len` bytes follow, then padding to
-/// MESSAGE_ALIGN.
-#[repr(C)]
-pub struct Message {
-    pub channel: u32,
-    pub kind: u16,
-    pub len: u16,
-}
-
-pub const DATA: u16 = 1;
-pub const CONNECTED: u16 = 2;
-pub const REFUSED: u16 = 3;
-pub const RESET: u16 = 4;
-pub const CLOSED: u16 = 5;
-pub const SENT: u16 = 6;
-pub const MESSAGE_ALIGN: usize = 8;
 
 pub const REQUEST_HEAD: usize = size_of::<Request>();
-pub const RECEIVED_HEAD: usize = size_of::<Received>();
-pub const MESSAGE_HEAD: usize = size_of::<Message>();
+pub const ANSWER_HEAD: usize = size_of::<Answer>();
 
 /// The head at the start of `buf`.
 pub fn read_head<T>(buf: &[u8]) -> T {
@@ -217,115 +193,6 @@ pub fn read_head<T>(buf: &[u8]) -> T {
 /// Put `head` at the start of `buf`; its data follows.
 pub fn write_head<T>(buf: &mut [u8], head: T) {
     unsafe { buf[..size_of::<T>()].as_mut_ptr().cast::<T>().write_unaligned(head) }
-}
-
-/// A RECV's answer as it is written: a `Received`, then the messages.
-pub struct Messages<'a> {
-    buf: &'a mut [u8],
-    len: usize,
-    count: u32,
-}
-
-impl<'a> Messages<'a> {
-    pub fn new(buf: &'a mut [u8]) -> Self {
-        Messages { buf, len: RECEIVED_HEAD, count: 0 }
-    }
-
-    pub fn count(&self) -> u32 {
-        self.count
-    }
-
-    /// How many bytes the next message can have.
-    pub fn room(&self) -> usize {
-        (self.buf.len() - self.len).saturating_sub(MESSAGE_HEAD)
-    }
-
-    /// Where the next message's bytes go, to write them in place.
-    pub fn bytes(&mut self) -> &mut [u8] {
-        &mut self.buf[self.len + MESSAGE_HEAD..]
-    }
-
-    /// The next message, its `len` bytes written in place.
-    pub fn add(&mut self, channel: u32, kind: u16, len: usize) {
-        write_head(&mut self.buf[self.len..], Message { channel, kind, len: len as u16 });
-        self.len += (MESSAGE_HEAD + len).next_multiple_of(MESSAGE_ALIGN);
-        self.count += 1;
-    }
-
-    /// The next message, if there is room for it (its head too, though it
-    /// has no bytes).
-    pub fn put(&mut self, channel: u32, kind: u16, bytes: &[u8]) -> bool {
-        if self.len + MESSAGE_HEAD + bytes.len() > self.buf.len() {
-            return false;
-        }
-        self.bytes()[..bytes.len()].copy_from_slice(bytes);
-        self.add(channel, kind, bytes.len());
-        true
-    }
-
-    /// The answer, after the host waited `waited` ns, at `now`: its length.
-    pub fn finish(self, waited: u64, now: u64) -> usize {
-        write_head(self.buf, Received { waited, now, count: self.count, _pad: 0 });
-        self.len
-    }
-}
-
-/// A RECV's answer's messages: each one's channel, kind, and bytes.
-pub fn messages(answer: &[u8]) -> impl Iterator<Item = (u32, u16, &[u8])> {
-    let Received { count, .. } = read_head(answer);
-    let mut at = RECEIVED_HEAD;
-    (0..count).map(move |_| {
-        let Message { channel, kind, len } = read_head(&answer[at..]);
-        let bytes = &answer[at + MESSAGE_HEAD..][..len as usize];
-        at += (MESSAGE_HEAD + len as usize).next_multiple_of(MESSAGE_ALIGN);
-        (channel, kind, bytes)
-    })
-}
-
-/// An internet address as the calls carry it: the family (4 or 6), the
-/// port (big-endian), and the IP (an IPv4 one in its first 4 bytes). The
-/// kernel turns programs' sockaddrs into these and back, the VMM checks
-/// only these.
-#[repr(C)]
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub struct Addr {
-    pub family: u8,
-    pub _pad: u8,
-    pub port: [u8; 2],
-    pub ip: [u8; 16],
-}
-
-pub const ADDR_SIZE: usize = size_of::<Addr>();
-
-impl Addr {
-    pub fn new(at: SocketAddr) -> Addr {
-        let mut ip = [0; 16];
-        let family = match at.ip() {
-            IpAddr::V4(v4) => {
-                ip[..4].copy_from_slice(&v4.octets());
-                4
-            }
-            IpAddr::V6(v6) => {
-                ip = v6.octets();
-                6
-            }
-        };
-        Addr { family, _pad: 0, port: at.port().to_be_bytes(), ip }
-    }
-
-    /// What it says, or None for another family.
-    pub fn get(&self) -> Option<SocketAddr> {
-        let ip = match self.family {
-            4 => IpAddr::from(*self.ip.first_chunk::<4>().unwrap()),
-            6 => IpAddr::from(self.ip),
-            _ => return None,
-        };
-        Some(SocketAddr::new(ip, u16::from_be_bytes(self.port)))
-    }
-
-    pub fn bytes(&self) -> &[u8] {
-        unsafe { core::slice::from_raw_parts((self as *const Addr).cast(), ADDR_SIZE) }
-    }
 }
 
 /// Linux's internet sockaddrs, as programs give them: the family (u16),

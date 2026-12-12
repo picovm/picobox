@@ -5,9 +5,9 @@
 //! sets up the vCPU.
 
 use kernook_abi::{
-    BOOT, Boot, CLOSED, Credit, DATA, DIAL, DISK, DISK_SIZE, EXIT, EXIT_PANIC, HANGUP,
-    HUGE_PAGE_SIZE, HYPERCALL, HYPERCALL_BUF, HYPERCALL_BUF_SIZE, KERNEL_ADDR, LOG, Messages,
-    PAGE_SIZE, RECV, REQUEST_HEAD, Request, SEND, STDERR, STDIN, STDOUT, read_head,
+    ANSWER_HEAD, Answer, BOOT, Boot, DISK, DISK_SIZE, EXIT, EXIT_PANIC, HUGE_PAGE_SIZE, HYPERCALL,
+    HYPERCALL_BUF, HYPERCALL_BUF_SIZE, KERNEL_ADDR, LOG, PAGE_SIZE, RECV, RELEASE, REQUEST_HEAD,
+    Request, SEND, STDERR, STDIN, STDOUT, read_head, write_head,
 };
 use kvm_bindings::*;
 use kvm_ioctls::{Kvm, VcpuExit, VcpuFd, VmFd};
@@ -24,7 +24,8 @@ mod net;
 pub use arch::State;
 pub use net::Net;
 
-/// The host's time, in ns since 1970: what RECV's answers carry, and what
+/// The host's time, in ns since 1970: what every answer from outside
+/// carries (stdin's by `Host::now`), and what
 /// a live environment's or a run's clock catches up to when input comes
 /// (see the kernel's time.rs).
 fn host_time() -> u64 {
@@ -83,36 +84,20 @@ pub trait Host {
     fn now(&mut self) -> io::Result<u64> {
         Ok(host_time())
     }
-    /// A DIAL, a SEND on a dialed channel, or a HANGUP, which the VM's host
-    /// sockets, `net`, serve unless the host doesn't (a replay: the
-    /// outside world isn't there).
-    fn net(&mut self, net: &mut Net, request: &[u8]) -> io::Result<()> {
-        net.call(request);
-        Ok(())
+    /// A call whose answer comes from outside the VM (all but output,
+    /// RELEASE, and EXIT), unless the host answers it itself (a replay,
+    /// from its journal): a RECV of stdin from `read`, which blocks, and
+    /// may pause the VM there; the rest from the VM's host sockets, `net`.
+    /// The answer goes in `answer`; returns its length.
+    fn call(&mut self, net: &mut Net, request: &[u8], answer: &mut [u8]) -> io::Result<usize> {
+        let Request { op, channel, len, .. } = read_head(request);
+        if (op, channel) != (RECV, STDIN) {
+            return Ok(net.call(request, answer));
+        }
+        let n = self.read(&mut answer[ANSWER_HEAD..][..len as usize])?;
+        write_head(answer, Answer { result: n as i64, time: self.now()? });
+        Ok(ANSWER_HEAD + n)
     }
-    /// A RECV, all that comes in, unless the host answers it itself (a
-    /// replay, from its journal): stdin from `read`, which blocks, and may
-    /// pause the VM there, if it lists stdin (alone); or else what `net`
-    /// brings. The answer goes in `answer`; returns its length.
-    fn recv(&mut self, net: &mut Net, request: &[u8], answer: &mut [u8]) -> io::Result<usize> {
-        let (timeout, credits, _) = recv_request(request);
-        let [Credit { channel: STDIN, bytes }] = credits[..] else {
-            return Ok(net.recv(timeout, &credits, Messages::new(answer)));
-        };
-        let mut messages = Messages::new(answer);
-        let n = self.read(&mut messages.bytes()[..bytes as usize])?;
-        messages.add(STDIN, if n == 0 { CLOSED } else { DATA }, n);
-        Ok(messages.finish(0, self.now()?))
-    }
-}
-
-/// A RECV's request: its timeout, its credits, and the frames given back.
-fn recv_request(request: &[u8]) -> (u64, Vec<Credit>, &[u8]) {
-    let data = &request[REQUEST_HEAD..];
-    let timeout: u64 = read_head(data);
-    let count = read_head::<u32>(&data[8..]) as usize;
-    let (credits, frames) = data[12..].split_at(count * size_of::<Credit>());
-    (timeout, credits.as_chunks::<8>().0.iter().map(|c| read_head(c)).collect(), frames)
 }
 
 /// How the guest ended.
@@ -311,7 +296,7 @@ impl Vm {
     /// the VM, asking `host` for what the guest needs.
     pub fn run(&mut self, host: &mut dyn Host) -> Result<Exit, Box<dyn Error>> {
         if let Some(request) = self.paused.take()
-            && !self.recv(host, request)?
+            && !self.call(host, request)?
         {
             return Ok(Exit::Paused);
         }
@@ -321,41 +306,42 @@ impl Vm {
                     let len = u32::from_le_bytes(data.try_into().unwrap()) as usize;
                     let buf = &mut self.ram.as_mut_slice()[HYPERCALL_BUF as usize..]
                         [..HYPERCALL_BUF_SIZE];
-                    let Request { op, channel, .. } = read_head(buf);
+                    let Request { op, channel, flags, .. } = read_head(buf);
                     let data = &buf[REQUEST_HEAD..len];
                     match (op, channel) {
                         (SEND, STDOUT) => host.stdout(data)?,
                         (SEND, STDERR) => host.stderr(data)?,
                         (SEND, LOG) => host.log(data)?,
-                        (DIAL | SEND | HANGUP, _) => host.net(&mut self.net, &buf[..len])?,
-                        (RECV, _) => {
+                        (RELEASE, _) => {
+                            let frames = data.to_vec(); // they are in guest RAM
+                            release(&frames, &self.ram, &self.disk)
+                        }
+                        (EXIT, _) if flags == EXIT_PANIC => return Ok(Exit::KernelPanic),
+                        (EXIT, _) => return Ok(Exit::Code(flags as u8)),
+                        _ => {
                             let request = buf[..len].to_vec();
-                            if !self.recv(host, request)? {
+                            if !self.call(host, request)? {
                                 return Ok(Exit::Paused);
                             }
+                            continue;
                         }
-                        (EXIT, EXIT_PANIC) => return Ok(Exit::KernelPanic),
-                        (EXIT, code) => return Ok(Exit::Code(code as u8)),
-                        _ => unreachable!("request op {op}"),
                     }
+                    // Output, and frames given back: all taken, nothing
+                    // from outside.
+                    let result = (len - REQUEST_HEAD) as i64;
+                    let buf = &mut self.ram.as_mut_slice()[HYPERCALL_BUF as usize..];
+                    write_head(buf, Answer { result, time: 0 });
                 }
                 exit => return Err(format!("unexpected VM exit: {exit:?}").into()),
             }
         }
     }
 
-    /// Answer the guest's RECV, `request`, giving back the frames it frees;
-    /// false if `host` paused the VM instead. One listing no channel only
-    /// gives frames back: nothing comes, so the host isn't asked.
-    fn recv(&mut self, host: &mut dyn Host, request: Vec<u8>) -> Result<bool, Box<dyn Error>> {
-        let (_, credits, frames) = recv_request(&request);
-        release(frames, &self.ram, &self.disk);
+    /// Answer the guest's call, `request`, by `host`; false if `host`
+    /// paused the VM instead (at a RECV of stdin).
+    fn call(&mut self, host: &mut dyn Host, request: Vec<u8>) -> Result<bool, Box<dyn Error>> {
         let buf = &mut self.ram.as_mut_slice()[HYPERCALL_BUF as usize..][..HYPERCALL_BUF_SIZE];
-        if credits.is_empty() {
-            Messages::new(buf).finish(0, 0);
-            return Ok(true);
-        }
-        match host.recv(&mut self.net, &request, buf) {
+        match host.call(&mut self.net, &request, buf) {
             Ok(_) => Ok(true),
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {
                 self.paused = Some(request);

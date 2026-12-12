@@ -28,11 +28,11 @@ images, mini-swe-agent's `docker run -d` and `docker exec`.
 
 `nook run` runs an OCI image in a micro-VM whose kernel is ours: a small
 Linux-compatible kernel written for this (about 5,400 lines of Rust code),
-behind a VMM (about 750) whose whole interface to the guest is one
-hypercall: bytes on numbered channels, by five calls. Inside, a run is deterministic: one vCPU, threads switching
+behind a VMM (about 650) whose whole interface to the guest is one
+hypercall: bytes on numbered channels, by seven synchronous calls. Inside, a run is deterministic: one vCPU, threads switching
 only at syscalls, virtual time, seeded randomness. Everything the run
-takes in from outside (stdin, the network, the host's time) comes by one
-of those calls, RECV, so a journal of its answers replays the run
+takes in from outside (stdin, the network, the host's time) comes in
+those calls' answers, so a journal of the answers replays the run
 exactly. A live environment can be
 branched: the whole VM, copy-on-write, in milliseconds.
 
@@ -51,16 +51,16 @@ structures. So:
   randomness, hash seeds, addresses, temporary names, directory order,
   threads' interleaving, children's exit order); every test's run is
   also replayed from its journal and compared.
-- **A journal** is what came in (RECV's answers: stdin, the network,
+- **A journal** is what came in (the calls' answers: stdin, the network,
   the host's time),
   and a hash of what went out: a run's complete record, small, written
   at no cost per syscall.
 - **Fork** is a copy of guest RAM (the host's copy-on-write `fork(2)`)
   and of the registers: processes, open files, and the clock come along
   without being named.
-- **The security boundary** is that hypercall: the VMM answers its five
-  calls and no other exit, checking what programs choose (a dial's
-  address family), and a guest can reach nothing else.
+- **The security boundary** is that hypercall: the VMM answers its seven
+  calls and no other exit, checking what programs choose (an address's
+  family, at a dial or a datagram's send), and a guest can reach nothing else.
 
 And because the kernel is ours, virtual time makes runs faster, not
 only repeatable: a `sleep` or a test's timeout returns at once when
@@ -145,8 +145,8 @@ interception.
   no address randomization; inode numbers, directory order, and page
   frames are allocated in a fixed order.
 - **Inputs are explicit.** Everything nondeterministic enters through
-  the VMM, by RECV: stdin, the network's bytes and events, and the host's
-  time. A read of stdin with nothing read ahead blocks the whole VM
+  the VMM, in the calls' answers: stdin, the network's bytes and
+  readiness, and the host's time. A read of stdin with nothing read ahead blocks the whole VM
   until input comes (poll says stdin is always readable), so where input
   arrives doesn't depend on timing. The guest is a function of the
   image, the command, and those inputs.
@@ -162,7 +162,7 @@ of nondeterminism; but some things need real dates: a TLS certificate is
 valid from a date, apt rejects package lists signed "in the future", and
 cloud APIs reject requests whose clock is off. The resolution: everything
 that needs real time arrives over the network (or with stdin), so real
-time enters there and only there, in RECV's answers, journaled with
+time enters there and only there, in the calls' answers, journaled with
 what they bring. Inside, time is virtual: it advances as programs read it and jumps
 to the next deadline when every thread waits, so a `sleep` or a test's
 timeout costs nothing and durations repeat; the wall clock starts at the
@@ -175,10 +175,10 @@ read the clock appears to take no time.
 ### Journals hold inputs, and a hash
 
 A journal is the header (image digest, command, environment, directory,
-start time), each RECV's answer (stdin and the network: all that comes
-in), a mark at each wait for a command in a recorded environment, the
-exit, and one hash of everything the run sent out (output and its
-network calls). Output is
+start time), each answer from outside (stdin and the network: all that
+comes in), a mark at each wait for a command in a recorded environment, the
+exit, and one hash of everything the run sent out (output and the requests
+of its calls answered from outside). Output is
 not stored: replay produces it again, and the hash proves it is the same.
 A run with no input journals in a few hundred bytes, however much it prints;
 a run that fetched from the internet replays offline, years later. The
@@ -252,7 +252,7 @@ that runs untrusted code firewalls what it must).
 
 | Document | What | Code |
 |---|---|---|
-| `vmm.md` | the boundary: one hypercall and its five calls, memory map, boot | `crates/vmm`, `crates/abi` |
+| `vmm.md` | the boundary: one hypercall and its seven calls, memory map, boot | `crates/vmm`, `crates/abi` |
 | `kernel.md` | how syscalls are answered; starting programs | `crates/kernel/src/main.rs`, `vmm.rs`, `user.rs`, `proc/exec.rs`, `arch.rs` |
 | `memory.md` | frames, address spaces, page faults, copy-on-write | `frame.rs`, `mm.rs`, `paging.rs` |
 | `processes.md` | threads, scheduling at syscalls, blocking, signals, ids | `proc.rs`, `proc/sched.rs`, `proc/signal.rs`, `proc/cred.rs`, `arch.rs` |

@@ -24,6 +24,29 @@ print(time.time_ns())";
     vm(image(&reference("python")), &["python3", "-c", lookup]);
 }
 
+/// A program that read a connection dry, and no longer waits on it,
+/// doesn't make time pass for real: its sleep is virtual, a jump (the
+/// idle wait waits only on what a blocked thread waits for).
+#[test]
+fn a_sleep_after_a_dry_read_is_virtual() {
+    let quiet = TcpListener::bind("127.0.0.1:0").unwrap();
+    let script = format!(
+        "import socket, time
+s = socket.create_connection(('127.0.0.1', {}))
+s.setblocking(False)
+try: s.recv(10)
+except BlockingIOError: pass
+time.sleep(30)
+print('slept')",
+        quiet.local_addr().unwrap().port()
+    );
+    let start = std::time::Instant::now();
+    let got = vm(image(&reference("python")), &["python3", "-c", &script]);
+    assert_eq!(got, Outcome { output: "slept\n".into(), exit: Exit::Code(0) });
+    let took = start.elapsed();
+    assert!(took < Duration::from_secs(20), "{took:?}");
+}
+
 /// The network: fetching from a server on the host with busybox's wget
 /// and Python's urllib (the server answers late, so the guest waits for
 /// its socket; the guest reaches wherever the host does); DNS
@@ -85,6 +108,7 @@ print(errno.errorcode[s.connect_ex(('127.0.0.1', P))])
 try: s.getpeername()
 except OSError as e: print(errno.errorcode[e.errno])
 print(select.select([], [s], [], 0.5)[1] == [])
+print(errno.errorcode[s.connect_ex(('127.0.0.1', P))])
 try: socket.create_connection(('127.0.0.1', P), timeout=0.5)
 except OSError as e: print(e)",
         full.local_addr().unwrap().port()
@@ -182,8 +206,8 @@ except OSError as e: print(errno.errorcode[e.errno])",
         let (mut conn, _) = hello.accept().unwrap();
         conn.write_all(b"hello").unwrap();
     });
-    // A peer that doesn't read: sends stop at the window (what the host
-    // queues is bounded), and go on once it reads, as SENT gives room back.
+    // A peer that doesn't read: sends stop once the host socket's buffers
+    // are full, and go on once it reads.
     let slow = TcpListener::bind("127.0.0.1:0").unwrap();
     let window = format!(
         "import socket
@@ -245,6 +269,31 @@ except BrokenPipeError: print('EPIPE')",
         let set = (libc::SOL_SOCKET, libc::SO_LINGER, (&raw const linger).cast());
         assert_eq!(unsafe { libc::setsockopt(fd, set.0, set.1, set.2, len) }, 0);
     });
+    // A reset just after as many bytes as one RECV brings (64 KiB less the
+    // heads and a sockaddr's room): the read gets them all and meets the
+    // reset, which the next call finds, a send too (ECONNRESET, as Linux
+    // keeps it), not lost to the read.
+    let abrupt = TcpListener::bind("127.0.0.1:0").unwrap();
+    let after_bytes = format!(
+        "import select, socket
+s = socket.create_connection(('127.0.0.1', {}))
+quiet = socket.create_connection(('127.0.0.1', {}))
+select.select([quiet], [], [], 0.5)
+print(len(s.recv(1 << 20)))
+try: s.send(b'x')
+except ConnectionResetError: print('reset')",
+        abrupt.local_addr().unwrap().port(),
+        silent.local_addr().unwrap().port()
+    );
+    let aborting = thread::spawn(move || {
+        let (mut conn, _) = abrupt.accept().unwrap();
+        conn.write_all(&vec![b'r'; 65536 - 16 - 28]).unwrap();
+        let linger = libc::linger { l_onoff: 1, l_linger: 0 };
+        let len = size_of::<libc::linger>() as libc::socklen_t;
+        let fd = std::os::fd::AsRawFd::as_raw_fd(&conn);
+        let set = (libc::SOL_SOCKET, libc::SO_LINGER, (&raw const linger).cast());
+        assert_eq!(unsafe { libc::setsockopt(fd, set.0, set.1, set.2, len) }, 0);
+    });
     // A close with bytes queued for a peer that stopped reading returns at
     // once, as Linux's: the VMM sends them on in the background, and the
     // VM goes on (the next connect brings the host's time).
@@ -276,6 +325,7 @@ print(time.time() - before < 5)",
             "EINPROGRESS\nTrue\nECONNREFUSED\n0\nrefused\n",
         ),
         ("python", vec!["python3", "-c", &reset], "reset\nb''\nEPIPE\n"),
+        ("python", vec!["python3", "-c", &after_bytes], "65492\nreset\n"),
         ("busybox", vec!["wget", "-qO-", &url], "hello\n"),
         ("python", vec!["python3", "-c", &edge], "True b'a'\nTrue b'b'\n"),
         ("python", vec!["python3", "-c", &peek], "b'hello' b'hello'\nEISCONN\n"),
@@ -288,7 +338,7 @@ print(time.time() - before < 5)",
         (
             "python",
             vec!["python3", "-c", &connect_timeout],
-            "EINPROGRESS\nENOTCONN\nTrue\ntimed out\n",
+            "EINPROGRESS\nENOTCONN\nTrue\nEALREADY\ntimed out\n",
         ),
         (
             "python",
@@ -342,6 +392,7 @@ print(time.time() - before < 5)",
     slowing.join().unwrap();
     deafening.join().unwrap();
     resetting.join().unwrap();
+    aborting.join().unwrap();
     thread::scope(|s| {
         for (journal, want) in &journals {
             s.spawn(move || {

@@ -370,7 +370,8 @@ fn stdin_read_ahead() {
     let out = child.wait_with_output().unwrap();
     writer.join().unwrap();
     assert_eq!((out.status.code(), out.stdout == input.as_bytes()), (Some(0), true));
-    // Each RECV the host answered is a record (R) after the header.
+    // Each answer from outside is a record (R) after the header: here,
+    // a read of the host's stdin.
     let journal = std::fs::read(journal).unwrap();
     let mut records = host::journal::parse(&journal).unwrap().1;
     let mut reads = 0;

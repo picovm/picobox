@@ -1,200 +1,55 @@
 //! Host channels: internet sockets' connections, which the VMM dials
 //! (kernook-abi), a socket of the host's each, so the host's TCP/IP does
-//! the protocol. Bytes go out by SEND; all that comes in, bytes, a
-//! connection made or refused, a peer's end, room to send, comes by RECV,
-//! into each one's `Channel` here, where reads and polls find it.
+//! the protocol and its buffers hold the bytes both ways. A socket call is
+//! a call on its channel, answered at once.
 //!
-//! A receive or poll that finds a channel with nothing looks (a RECV that
-//! doesn't wait); what a program found not ready is awaited, and when no
-//! thread can run, `wait` asks the VMM to wait for that, so only such
-//! channels make time pass for real; with none, time jumps as usual.
+//! What a syscall found not ready (a poll, or a receive, send, or connect
+//! that would block) is kept for its thread while it blocks, and when no
+//! thread can run, `wait` asks the VMM to wait for what the blocked
+//! threads wait on, so only such channels make time pass for real; with
+//! none, time jumps as usual.
 
 use super::Received;
 use crate::{Global, Result, vmm, would_block};
-use alloc::collections::{BTreeMap, VecDeque};
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 use kernook_abi::{
-    ADDR_SIZE, Addr, CLOSED, CONNECTED, Credit, DATA, DATAGRAM, FIRST_DIALED, FOREVER, REFUSED,
-    RESET, SEND_WINDOW, SENT, STREAM, read_head, sockaddr, socket_addr,
+    AGAIN, CLOSE, DATAGRAM, DIAL, FIRST_DIALED, FOREVER, HANGUP, RECV, SEND, SOCKADDR_IN_SIZE,
+    SOCKADDR_IN6_SIZE, STREAM, WAIT,
 };
 use linux_raw_sys::errno::*;
-use linux_raw_sys::net::{AF_INET, SHUT_RD, SHUT_RDWR, SHUT_WR, SOCK_STREAM};
+use linux_raw_sys::general::{POLLIN, POLLOUT};
+use linux_raw_sys::net::{AF_INET, MSG_PEEK, SOCK_STREAM};
 
-/// What a stream channel holds of bytes that came, at most: a RECV gives
-/// it no more credit than its room.
-const RECV_BUF: usize = 256 << 10;
-/// Datagrams a channel holds, at most.
-const DATAGRAMS: usize = 64;
+/// The channels dialed.
+static CHANNELS: Global<BTreeSet<u32>> = Global::new(BTreeSet::new());
 
-/// A host channel, as RECV's messages left it.
-#[derive(Default)]
-struct Channel {
-    stream: bool,
-    dial: Dial,
-    /// A stream's bytes that came, not yet read.
-    bytes: VecDeque<u8>,
-    /// A datagram channel's datagrams: the sender's sockaddr, the bytes.
-    datagrams: VecDeque<(Vec<u8>, Vec<u8>)>,
-    /// After the bytes, their end (CLOSED, or reads shut down: 0) or how
-    /// the connection broke (RESET: an errno).
-    end: Option<u32>,
-    /// What SEND sent that the host hasn't sent on yet (SENT says): at
-    /// most SEND_WINDOW.
-    unsent: usize,
-    /// Writes shut down.
-    shut_write: bool,
-    /// The last RECV's DATA took all the credit it gave: the host may have
-    /// more (a stream's read takes all there is).
-    full: bool,
-    /// A program found it not ready: `wait` waits for it.
-    awaited: bool,
+/// What the current syscall found not ready: channels, and POLL* events.
+static FOUND: Global<Vec<(u32, u32)>> = Global::new(Vec::new());
+/// What each blocked thread (by tid) waits on, for `wait`.
+static WAITING: Global<BTreeMap<u32, Vec<(u32, u32)>>> = Global::new(BTreeMap::new());
+
+/// The longest sockaddr Linux takes (a struct sockaddr_storage): a longer
+/// one is EINVAL, not a request past the VMM's buffer.
+const SOCKADDR_STORAGE: usize = 128;
+
+/// The current syscall found `channel` not ready for `events`.
+fn awaits(channel: u32, events: u32) {
+    FOUND.get().push((channel, events));
 }
 
-#[derive(Default)]
-enum Dial {
-    Connecting,
-    #[default]
-    Connected,
-    Refused(u32),
-}
-
-static CHANNELS: Global<BTreeMap<u32, Channel>> = Global::new(BTreeMap::new());
-
-fn channel(id: u32) -> &'static mut Channel {
-    CHANNELS.get().get_mut(&id).unwrap()
-}
-
-impl Channel {
-    /// How the connection broke, for the first read or write to find, as
-    /// Linux gives it: after it, reads find the end and writes EPIPE.
-    fn take_error(&mut self) -> Option<u32> {
-        let e = self.end.filter(|&e| e != 0)?;
-        self.end = Some(0);
-        self.shut_write = true;
-        Some(e)
+/// Thread `tid`'s syscall ended, or `blocked`: then it waits on what it
+/// found not ready, until it runs again.
+pub fn syscall_end(tid: u32, blocked: bool) {
+    // Every syscall ends here: most found nothing, and no thread waits.
+    if FOUND.get().is_empty() && WAITING.get().is_empty() {
+        return;
     }
-
-    fn has_bytes(&self) -> bool {
-        !self.bytes.is_empty() || !self.datagrams.is_empty()
-    }
-
-    /// The credit for a RECV: room for what comes, if anything can.
-    fn credit(&self) -> u32 {
-        let room = if self.end.is_some() {
-            0
-        } else if self.stream {
-            RECV_BUF - self.bytes.len()
-        } else if self.datagrams.len() < DATAGRAMS {
-            vmm::MAX_RECV - ADDR_SIZE
-        } else {
-            0
-        };
-        room.min(vmm::MAX_RECV) as u32
-    }
-
-    /// Whether a RECV lists it: it may still bring a message.
-    fn listed(&self) -> bool {
-        match self.dial {
-            Dial::Connecting => true,
-            Dial::Refused(_) => false,
-            Dial::Connected => self.credit() > 0 || self.unsent > 0 && !self.shut_write,
-        }
-    }
-
-    /// A message RECV brought for it.
-    fn take(&mut self, kind: u16, bytes: &[u8]) {
-        let errno = || read_head::<u32>(bytes);
-        match kind {
-            // The credit as the RECV gave it: DATA comes before the end.
-            DATA if self.stream => {
-                self.full = bytes.len() == self.credit() as usize;
-                self.bytes.extend(bytes);
-            }
-            DATA => {
-                let (from, bytes) = bytes.split_at(ADDR_SIZE);
-                let (sa, len) = sockaddr(read_head::<Addr>(from).get().unwrap());
-                self.datagrams.push_back((sa[..len].to_vec(), bytes.to_vec()));
-            }
-            CONNECTED => self.dial = Dial::Connected,
-            REFUSED => self.dial = Dial::Refused(errno()),
-            // A connect a branch's copy lost (the host doesn't know it).
-            RESET if matches!(self.dial, Dial::Connecting) => self.dial = Dial::Refused(errno()),
-            // Gone: nothing more comes, and what was sent is let go.
-            RESET => {
-                self.end = self.end.or(Some(errno()));
-                self.unsent = 0;
-            }
-            CLOSED => self.end = self.end.or(Some(0)),
-            SENT => self.unsent -= errno() as usize,
-            _ => unreachable!("message {kind}"),
-        }
-        self.awaited = false;
-    }
-}
-
-/// RECV for every channel that may bring something, waiting up to
-/// `timeout` ns (0: only look; FOREVER: for good), and each message to its
-/// channel. Returns whether it asked.
-fn receive(timeout: u64) -> bool {
-    let mut credits = Vec::new();
-    for (&id, ch) in CHANNELS.get().iter_mut() {
-        if ch.listed() {
-            ch.full = false;
-            credits.push(Credit { channel: id, bytes: ch.credit() });
-        }
-    }
-    if credits.is_empty() {
-        return false;
-    }
-    for (id, kind, bytes) in vmm::recv(timeout, &credits, &[]) {
-        channel(id).take(kind, bytes);
-        crate::proc::notify();
-    }
-    true
-}
-
-/// When no thread can run: wait until a channel a program found not ready
-/// has a message, or `timeout` ns (if any) pass, time passing as long as
-/// that took. False if no channel is awaited.
-pub fn wait(timeout: Option<u64>) -> bool {
-    let awaited = CHANNELS.get().values().any(|ch| ch.awaited && ch.listed());
-    awaited && receive(timeout.unwrap_or(FOREVER))
-}
-
-/// Read a stream channel's bytes into `out` (or with `peek`, copy them),
-/// having looked if none came. A receive takes all there is, up to `out`,
-/// as Linux's: edge-triggered readers (tokio) take a short read as
-/// drained, so RECV's per-call limit mustn't cut it short. Then the end: 0, or how the
-/// connection broke, once, as Linux gives it.
-fn read_stream(id: u32, out: &mut [u8], nonblock: bool, peek: bool) -> Result<usize> {
-    let mut got = 0;
-    loop {
-        let ch = channel(id);
-        let n = ch.bytes.len().min(out.len() - got);
-        crate::pipe::copy_front(&ch.bytes, &mut out[got..got + n]);
-        if !peek {
-            ch.bytes.drain(..n);
-        }
-        got += n;
-        // A peek copies what is here; more would come after it.
-        if got == out.len() || peek || !ch.full {
-            break;
-        }
-        receive(0);
-    }
-    let ch = channel(id);
-    if got > 0 {
-        return Ok(got);
-    }
-    if let Some(e) = ch.take_error() {
-        return Err(e);
-    }
-    match ch.end {
-        Some(_) => Ok(0),
-        None => {
-            ch.awaited = true;
-            Err(would_block(nonblock))
-        }
+    let found = core::mem::take(FOUND.get());
+    if blocked {
+        WAITING.get().insert(tid, found);
+    } else {
+        WAITING.get().remove(&tid);
     }
 }
 
@@ -209,38 +64,35 @@ pub struct HostSocket {
     /// A connect whose outcome the program hasn't had yet (connect again,
     /// or SO_ERROR, tells it).
     pub(super) connecting: bool,
+    /// An error a receive took after bytes, for the next.
+    error: Option<u32>,
 }
 
 impl HostSocket {
     pub fn new(family: u32, ty: u32) -> HostSocket {
         let stream = ty == SOCK_STREAM;
-        HostSocket { channel: None, stream, family, peer: None, connecting: false }
+        HostSocket { channel: None, stream, family, peer: None, connecting: false, error: None }
     }
 
-    /// A new channel, the lowest free one, dialed to `to`.
-    fn dial(&mut self, to: Addr) -> u32 {
+    /// Dial `to` on a new channel, the lowest free one (a stream's connect
+    /// goes on); an error dials nothing.
+    fn dial(&mut self, to: &[u8]) -> Result<()> {
         let channels = CHANNELS.get();
-        let id = (FIRST_DIALED..).find(|id| !channels.contains_key(id)).unwrap();
+        let id = (FIRST_DIALED..).find(|id| !channels.contains(id)).unwrap();
         let kind = if self.stream { STREAM } else { DATAGRAM };
-        vmm::dial(id, kind, to);
-        let dial = if self.stream { Dial::Connecting } else { Dial::Connected };
-        channels.insert(id, Channel { stream: self.stream, dial, ..Default::default() });
+        vmm::call(DIAL, id, 0, kind, &[to]).0?;
+        channels.insert(id);
         self.channel = Some(id);
-        id
+        Ok(())
     }
 
     /// A datagram socket's channel, dialed at its first send or connect,
-    /// and again if a branch's copy lost it (RESET): datagrams have no
-    /// connection to lose, so a resolver's retry gets through.
-    fn datagram_channel(&mut self) -> u32 {
-        match self.channel {
-            Some(id) if channel(id).end.is_none() => id,
-            _ => {
-                self.hangup();
-                let any = if self.family == AF_INET { "0.0.0.0:0" } else { "[::]:0" };
-                self.dial(Addr::new(any.parse().unwrap()))
-            }
+    /// for its family only: its sends name where to.
+    fn datagram_channel(&mut self) -> Result<u32> {
+        if self.channel.is_none() {
+            self.dial(&super::any_addr(self.family))?;
         }
+        Ok(self.channel.unwrap())
     }
 
     /// A stream's connect goes on in the background: a non-blocking one's
@@ -248,154 +100,172 @@ impl HostSocket {
     /// timeouts wait so); a blocking one waits for it. A datagram socket's
     /// only names the peer, for sends without an address.
     pub fn connect(&mut self, addr: &[u8], nonblock: bool) -> Result<u64> {
-        let to = Addr::new(socket_addr(addr).ok_or(EAFNOSUPPORT)?);
+        if addr.len() > SOCKADDR_STORAGE {
+            return Err(EINVAL);
+        }
         if !self.stream {
-            self.datagram_channel();
+            self.datagram_channel()?;
             self.peer = Some(addr.to_vec());
             return Ok(0);
         }
-        let Some(id) = self.channel.filter(|_| self.connecting) else {
+        if !self.connecting {
             // A first connect, or one after a failure: a new connection.
             self.hangup();
+            self.dial(addr)?;
             self.peer = Some(addr.to_vec());
             self.connecting = true;
-            let id = self.dial(to);
-            channel(id).awaited = true;
+            awaits(self.channel.unwrap(), POLLOUT);
             return Err(if nonblock { EINPROGRESS } else { crate::BLOCK });
-        };
-        if let Dial::Connecting = channel(id).dial {
-            channel(id).awaited = true;
-            return Err(if nonblock { EALREADY } else { crate::BLOCK });
         }
-        // A blocking connect's retry finds it done.
-        match self.connect_error() {
-            0 if nonblock => Err(EISCONN),
-            0 => Ok(0),
-            e => Err(e),
+        // Asked again; a blocking connect's retry finds it done.
+        match self.connected() {
+            Ok(false) => Err(if nonblock { EALREADY } else { crate::BLOCK }),
+            Ok(true) if nonblock => Err(EISCONN),
+            r => r.map(|_| 0),
+        }
+    }
+
+    /// How a connect that went on is going: done, going on, or failed (and
+    /// then not connected): a DIAL again asks the host, as Linux's
+    /// repeated connect answers it.
+    fn connected(&mut self) -> Result<bool> {
+        let id = self.channel.unwrap();
+        let peer = self.peer.clone().unwrap();
+        match vmm::call(DIAL, id, 0, AGAIN, &[&peer]).0 {
+            Err(EALREADY) => {
+                awaits(id, POLLOUT);
+                Ok(false)
+            }
+            Ok(_) | Err(EISCONN) => {
+                self.connecting = false;
+                Ok(true)
+            }
+            Err(e) => {
+                self.connecting = false;
+                self.peer = None;
+                Err(e)
+            }
         }
     }
 
     /// How a connect that went on went (SO_ERROR): 0 if done or still going
     /// on, or else its error, and then not connected.
     pub fn connect_error(&mut self) -> u32 {
-        let Some(id) = self.channel.filter(|_| self.connecting) else { return 0 };
-        if let Dial::Connecting = channel(id).dial {
-            receive(0);
-        }
-        match channel(id).dial {
-            Dial::Connecting => 0,
-            Dial::Connected => {
-                self.connecting = false;
-                0
-            }
-            Dial::Refused(e) => {
-                self.connecting = false;
-                self.peer = None;
-                e
-            }
-        }
+        if self.connecting { self.connected().err().unwrap_or(0) } else { 0 }
     }
 
-    /// A receive (see `super::recv`): a stream's bytes (`read_stream`), or
-    /// a datagram.
+    /// A receive (see `super::recv`): a datagram and its sender, or a
+    /// stream's bytes, all there are, up to `out`, as Linux's:
+    /// edge-triggered readers (tokio) take a short read as drained, so the
+    /// VMM's per-call limit mustn't cut it short.
     pub fn recv(&mut self, out: &mut [u8], nonblock: bool, peek: bool) -> Result<Received> {
         let Some(id) = self.channel else { return Err(would_block(nonblock)) };
-        if let Dial::Refused(e) = channel(id).dial {
+        if let Some(e) = self.error.take() {
             return Err(e);
         }
-        if !channel(id).has_bytes() {
-            receive(0);
+        let flags = if peek { MSG_PEEK } else { 0 };
+        let from_len = if self.stream { 0 } else { SOCKADDR_IN6_SIZE };
+        let mut got = 0;
+        loop {
+            let max = (out.len() - got).min(vmm::MAX_RECV);
+            let n = match vmm::call(RECV, id, max as u32, flags, &[]) {
+                (Ok(n), data) => {
+                    let (from, bytes) = data.split_at(from_len);
+                    out[got..got + n].copy_from_slice(&bytes[..n]);
+                    if !self.stream {
+                        let v4 = super::is_family(from, AF_INET);
+                        let from = from[..if v4 { SOCKADDR_IN_SIZE } else { from_len }].to_vec();
+                        return Ok(Received { len: n as u64, from, passed: Default::default() });
+                    }
+                    n
+                }
+                // A branch's copy lost a datagram channel: nothing comes on
+                // it, and the next send dials again.
+                (Err(ECONNRESET), _) if !self.stream => {
+                    self.hangup();
+                    return Err(would_block(nonblock));
+                }
+                (Err(EAGAIN), _) if got == 0 => {
+                    // Read dry (see below); but only a non-blocking receive
+                    // makes the event: two blocked receivers would wake
+                    // each other forever.
+                    if nonblock {
+                        crate::proc::notify();
+                    }
+                    awaits(id, POLLIN);
+                    return Err(would_block(nonblock));
+                }
+                (Err(EAGAIN), _) => break,
+                (Err(e), _) if got == 0 => return Err(e),
+                // An error after bytes: the bytes now and the error on the
+                // next receive or send, as Linux gives them.
+                (Err(e), _) => {
+                    self.error = Some(e);
+                    break;
+                }
+            };
+            got += n;
+            // A peek would see the same bytes again.
+            if n < max || got == out.len() || peek {
+                break;
+            }
         }
-        if self.stream {
-            let len = read_stream(id, out, nonblock, peek)? as u64;
-            return Ok(Received { len, ..Default::default() });
+        // Read dry: what comes next is a new edge for EPOLLET, even before
+        // the next epoll_wait looks (as on Linux). A peek leaves the bytes.
+        if got < out.len() && !peek {
+            crate::proc::notify();
         }
-        let ch = channel(id);
-        let Some((from, bytes)) = ch.datagrams.front() else {
-            ch.awaited = true;
-            return Err(would_block(nonblock));
-        };
-        let len = bytes.len().min(out.len());
-        out[..len].copy_from_slice(&bytes[..len]);
-        let from = from.clone();
-        if !peek {
-            ch.datagrams.pop_front();
-        }
-        Ok(Received { len: len as u64, from, passed: Default::default() })
+        Ok(Received { len: got as u64, ..Default::default() })
     }
 
-    /// A send, to `to` if not empty, or else to the peer: what fits in the
-    /// stream's window and one SEND.
+    /// A send, to `to` if not empty (a datagram's), or else to the peer:
+    /// what the host's socket takes now, of what fits in one SEND.
     pub fn send(&mut self, bytes: &[u8], to: &[u8], nonblock: bool) -> Result<u64> {
-        if !self.stream {
-            let to = if to.is_empty() { self.peer.as_deref().ok_or(EDESTADDRREQ)? } else { to };
-            let to = Addr::new(socket_addr(to).ok_or(EAFNOSUPPORT)?);
-            let id = self.datagram_channel();
-            let bytes = &bytes[..bytes.len().min(vmm::MAX_SEND - ADDR_SIZE)];
-            vmm::send(id, &[to.bytes(), bytes]);
-            return Ok(bytes.len() as u64);
-        }
-        let Some(id) = self.channel else { return Err(ENOTCONN) };
-        let ch = channel(id);
-        if let Some(e) = ch.take_error() {
+        if let Some(e) = self.error.take() {
             return Err(e);
         }
-        if ch.shut_write || matches!(ch.dial, Dial::Refused(_)) {
-            return Err(EPIPE);
+        let to = match () {
+            _ if self.stream => Vec::new(),
+            _ if to.is_empty() => self.peer.clone().ok_or(EDESTADDRREQ)?,
+            _ if to.len() > SOCKADDR_STORAGE => return Err(EINVAL),
+            _ => to.to_vec(),
+        };
+        let bytes = &bytes[..bytes.len().min(vmm::MAX_SEND - to.len())];
+        loop {
+            let id =
+                if self.stream { self.channel.ok_or(ENOTCONN)? } else { self.datagram_channel()? };
+            match vmm::call(SEND, id, to.len() as u32, 0, &[&to, bytes]).0 {
+                // A branch's copy lost a datagram channel: dialed again,
+                // datagrams having no connection to lose, so a resolver's
+                // retry gets through.
+                Err(ECONNRESET) if !self.stream => self.hangup(),
+                Err(EAGAIN) => {
+                    awaits(id, POLLOUT);
+                    return Err(would_block(nonblock));
+                }
+                r => return r.map(|n| n as u64),
+            }
         }
-        if ch.unsent == SEND_WINDOW {
-            receive(0);
-        }
-        let ch = channel(id);
-        if !matches!(ch.dial, Dial::Connected) || ch.unsent == SEND_WINDOW {
-            ch.awaited = true;
-            return Err(would_block(nonblock));
-        }
-        let n = bytes.len().min(SEND_WINDOW - ch.unsent).min(vmm::MAX_SEND);
-        ch.unsent += n;
-        vmm::send(id, &[&bytes[..n]]);
-        Ok(n as u64)
     }
 
-    /// Shutting reads is their end; shutting writes, EPIPE for the next.
-    pub fn shutdown(&mut self, how: u32) -> Result<()> {
+    pub fn shutdown(&self, how: u32) -> Result<()> {
         let id = self.channel.ok_or(ENOTCONN)?;
-        let ch = channel(id);
-        if !matches!(ch.dial, Dial::Connected) {
-            return Err(ENOTCONN);
-        }
-        if how != SHUT_WR {
-            ch.end = ch.end.or(Some(0));
-        }
-        ch.shut_write |= how != SHUT_RD;
-        vmm::hangup(id, how);
-        Ok(())
+        vmm::call(HANGUP, id, 0, how, &[]).0.map(drop)
     }
 
-    /// Whether it can be read, and written, now, looking first if not; a
-    /// poller that found it not ready awaits it. An error or the peer's
-    /// end is for whoever reads or writes to find.
+    /// Whether it can be read, and written, now; what it can't be is kept,
+    /// for `wait` (a poller that found it not ready waits for either).
     pub fn ready(&mut self) -> (bool, bool) {
         let Some(id) = self.channel else { return (self.stream, true) };
-        let ready = |ch: &Channel| {
-            let failed = matches!(ch.dial, Dial::Refused(_)) || ch.end.is_some_and(|e| e != 0);
-            let connected = matches!(ch.dial, Dial::Connected);
-            let read = ch.has_bytes() || ch.end.is_some() || failed;
-            let write = failed || connected && (ch.unsent < SEND_WINDOW || !ch.stream);
-            (read, write)
-        };
-        if ready(channel(id)) != (true, true) {
-            receive(0);
-        }
-        let (read, write) = ready(channel(id));
-        channel(id).awaited = !(read && write);
-        (read, write)
+        let events = net_wait(0, &[(id, POLLIN | POLLOUT)])[0];
+        awaits(id, (POLLIN | POLLOUT) & !events);
+        (events & POLLIN != 0, events & POLLOUT != 0)
     }
 
-    /// Hang up the channel, both ways, and let it go.
+    /// Hang up the channel, and let it go.
     fn hangup(&mut self) {
         if let Some(id) = self.channel.take() {
-            vmm::hangup(id, SHUT_RDWR);
+            let _ = vmm::call(HANGUP, id, 0, CLOSE, &[]);
             CHANNELS.get().remove(&id);
         }
     }
@@ -405,4 +275,42 @@ impl Drop for HostSocket {
     fn drop(&mut self) {
         self.hangup();
     }
+}
+
+/// Ask the VMM to wait, up to `timeout` ns (time passing as long as that
+/// took), until one of `channels` (each a channel and the POLL* events
+/// awaited) is ready: what each is ready for (an error or a hangup counts
+/// as what it awaits, for whoever reads or writes to find).
+fn net_wait(timeout: u64, channels: &[(u32, u32)]) -> Vec<u32> {
+    let mut data = timeout.to_le_bytes().to_vec();
+    for (id, events) in channels {
+        data.extend(id.to_le_bytes());
+        data.extend(events.to_le_bytes());
+    }
+    let (_, answer) = vmm::call(WAIT, 0, 0, 0, &[&data]);
+    let events = answer.as_chunks::<4>().0[..channels.len()].iter();
+    events.map(|e| u32::from_le_bytes(*e)).collect()
+}
+
+/// When no thread can run: wait until a channel one of the threads
+/// `blocked` (by tid) waits on is ready, or `timeout` ns (if any) pass.
+/// False if they wait on none.
+pub fn wait(timeout: Option<u64>, blocked: &[u32]) -> bool {
+    let waiting = WAITING.get();
+    waiting.retain(|tid, _| blocked.contains(tid));
+    let mut awaited = BTreeMap::new();
+    for &(id, events) in waiting.values().flatten() {
+        if CHANNELS.get().contains(&id) {
+            *awaited.entry(id).or_insert(0) |= events;
+        }
+    }
+    if awaited.is_empty() {
+        return false;
+    }
+    let awaited: Vec<(u32, u32)> = awaited.into_iter().collect();
+    let ready = net_wait(timeout.unwrap_or(FOREVER), &awaited);
+    if ready.iter().any(|&ready| ready != 0) {
+        crate::proc::notify();
+    }
+    true
 }

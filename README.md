@@ -11,7 +11,7 @@ micro-VM with our own small kernel instead of Linux. Unlike a container:
 - **Recordable.** A run's inputs go in a journal that replays offline.
 - **Branchable.** A live environment copies itself in milliseconds.
 - **Fast and small.** Starts in milliseconds. The kernel is ~5,400 lines, the VMM
-  ~750, and their whole interface is one hypercall.
+  ~650, and their whole interface is one hypercall.
 
 ## Quick start
 
@@ -181,8 +181,8 @@ journal recorded without it replays with it (`nook replay --log=trace`).
 Our own small kernel, not Linux, runs in a KVM VM behind a VMM that is the
 security boundary; everything that crosses to the host (output, stdin,
 the network at the socket level) crosses one hypercall (an `out` to an
-I/O port), bytes on numbered channels, and what comes in, all by one of
-its calls (RECV), is what a journal records. An image is mapped in place as each VM's disk,
+I/O port), bytes on numbered channels, each call one request and one
+answer, and the answers that come from outside are what a journal records. An image is mapped in place as each VM's disk,
 so all state is guest RAM and a branch is the host's copy-on-write `fork`.
 Threads switch only at syscalls and time is virtual. `docs/design.md`
 has the ideas, how they compare, and a document per part; related work
@@ -193,8 +193,8 @@ the related work.
 | Part | What | Lines of code |
 |---|---|---|
 | `crates/kernel` | the guest kernel (`no_std`): the Linux syscalls programs need | ~5,400 |
-| `crates/vmm` | the VMM, the whole boundary between guest and host; starts the kernel it is given | ~750 |
-| `crates/abi` | the memory map, the hypercall's five calls and their messages, and how an internet address reads, shared by VMM and kernel | ~200 |
+| `crates/vmm` | the VMM, the whole boundary between guest and host; starts the kernel it is given | ~650 |
+| `crates/abi` | the memory map, the hypercall's seven calls and their heads, and how an internet address reads, shared by VMM and kernel | ~120 |
 | `crates/image` | our layer format, and an image's index, its layers merged: written on the host, mapped privately one after another into each VM's disk | ~450 |
 | `crates/host` | the host's side but for the VMM: images, journals, live environments, and the `nook` command over them | ~1,800 |
 | `tests/` | testing it, by tier (`./test.sh <tier>`): syscalls (test programs, `tests/syscalls/programs`, in the VM against the host), commands of base images and applications (`tests/commands`, `tests/apps`: each case with its expected output), nook's features (images' files and layers, live environments, branches, memory, the network), and the docs' and the core's size checks | ~3,700 |
