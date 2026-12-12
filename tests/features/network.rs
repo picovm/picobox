@@ -1214,7 +1214,9 @@ print(a.recv(6).decode())"
 }
 
 /// Closing a guest's listener closes the host's: once the guest closed
-/// it (an accepted connection still open), the host binds its port.
+/// it (an accepted connection still open), the host binds its port,
+/// within a second: a child another test forks meanwhile (curl's) holds
+/// a copy of the host's listener until its exec closes it.
 #[test]
 fn closing_a_guest_listener_releases_the_host_port() {
     let port = free_port();
@@ -1231,8 +1233,14 @@ print(a.recv(10).decode())"
         let mut conn = connect_to_guest(port);
         let mut closed = [0; 7];
         conn.read_exact(&mut closed).unwrap();
-        let bound = TcpListener::bind((LISTEN_AT, port)).map(drop);
-        conn.write_all(if bound.is_ok() { b"bound" } else { b"in use" }).unwrap();
+        let bound = (0..100).any(|_| {
+            let bound = TcpListener::bind((LISTEN_AT, port)).is_ok();
+            if !bound {
+                thread::sleep(Duration::from_millis(10));
+            }
+            bound
+        });
+        conn.write_all(if bound { b"bound" } else { b"in use" }).unwrap();
     });
     let got = vm(image(&reference("python")), &["python3", "-c", &server]);
     host.join().unwrap();
