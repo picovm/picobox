@@ -91,8 +91,6 @@ pub fn proc_which(ino: u64) -> Option<usize> {
 /// not a `Result`: getdents64's `?` on it cost every directory's listing
 /// (rm conda +0.20%).
 pub fn proc_entries(which: usize) -> Dir {
-    #[cfg(debug_assertions)]
-    let _cache = crate::alloc_trace::cache();
     if which == 0 {
         let pid_name = |pid| alloc::format!("{pid}").into_bytes().into();
         return Dir::of(process::processes().map(|p| (pid_name(p.pid), pid_dir(p.pid))));
@@ -104,8 +102,6 @@ pub fn proc_entries(which: usize) -> Dir {
 /// A name not in the metadata: in /proc (`which` 0), the directory of the
 /// process it numbers; in /proc/self (1), the running process's file.
 pub fn lookup_proc(which: usize, name: &[u8]) -> Result<InodeRef> {
-    #[cfg(debug_assertions)]
-    let _cache = crate::alloc_trace::cache();
     if which == 1 {
         return pid_file(process::process().pid, name);
     }

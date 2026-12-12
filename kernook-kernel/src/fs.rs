@@ -372,8 +372,6 @@ impl Inode {
             && let Some(Some(slot)) = INODES.get().get(self.ino as usize)
         {
             self.kept = true;
-            #[cfg(debug_assertions)]
-            crate::alloc_trace::kept(self);
             unsafe { Rc::increment_strong_count(slot.as_ptr()) };
         }
     }
@@ -435,8 +433,6 @@ impl Drop for Inode {
 /// glibc's readdir skips), and its slot's (a kernel-made inode's is past the
 /// table's end).
 fn from_lower(ino: u32, name: Name) -> InodeRef {
-    #[cfg(debug_assertions)]
-    let _cache = crate::alloc_trace::cache();
     let meta = *META.get();
     let dinode = &meta.dinodes[ino as usize];
     let body = match perm(dinode.stat.perm).mode & S_IFMT {

@@ -22,8 +22,6 @@ use linux_raw_sys::general::*;
 use linux_raw_sys::ptrace::PTRACE_TRACEME;
 use linux_raw_sys::system::{__NEW_UTS_LEN, new_utsname};
 
-#[cfg(debug_assertions)]
-mod alloc_trace;
 mod arch;
 mod exec;
 mod fd;

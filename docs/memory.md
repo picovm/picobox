@@ -41,8 +41,13 @@ out from the top of RAM down (RAM's size comes in the boot block: 2 GiB,
 or `nook run -m`). The caller says which (`frame::Pool`). Files' pages,
 not the heap, are what kept 2 MiB pages from going back: the files a
 step writes outlive the programs that wrote them, and from the same end
-they sat among the programs' freed pages (a trace; held after
-SWE-bench django-16493's patch and tests, 94 MB, now 23). Each end has
+they sat among the programs' freed pages (an allocation trace, since
+removed: a tag). Held after give-back, then the peak,
+before and now: SWE-bench django-16493's patch and tests 94 MB to 23
+(peak 102 to 105, +2%), pip installing numpy and requests twice 229 to
+192 (peak 250 to 268, +7%); the soak, whose steps never idle long
+enough to give back, peaks 75 to 79 (+6%): two ends touch more 2 MiB
+pages before either's freed frames are reused. Each end has
 its free list, reused last freed first (two stacks in one buffer, the
 bottom's from its start, the top's from its end, so neither runs out of
 room); a freed frame goes to its end's (one compare, with the lowest
@@ -77,23 +82,6 @@ were made since the previous line: the syscall's, and the page faults'
 before it. The syscalls tier's `hot_paths_allocate_nothing` runs a
 program doing each of them many times (`hot.rs`, which touches a fresh
 page before a round's syscalls), failing on any allocation once warm.
-
-A debug kernel also traces allocation (`alloc_trace.rs`, compiled out of
-the release kernel, which `size.rs` doesn't count): each frame taken and
-freed and what for (a program's page, a file's copy or new page, a page
-table, the heap's, told by the file of `frame::alloc`'s caller), each heap
-block allocated and freed with its size class and whether it is cache (an
-image inode made by a lookup and not changed since, a /proc inode) or
-state, and each WAIT, in a fixed buffer sent on LOG in batches when the
-log is on (`nook run -d --log`, so a live environment's `<id>.log`; the
-hypercall buffer saved and put back around each batch, which may come in
-the middle of another call). Only a kernel built with `KERNOOK_ALLOC_TRACE` set sends it, so a debug
-build's log stays text. Debug assertions in an optimized kernel
-(`KERNOOK_ALLOC_TRACE=1 cargo build --release --config
-'profile.release.package.kernook-kernel.debug-assertions=true'`) trace at
-release speed. the benchmark harness replays a trace through candidate frame
-allocators and heaps, today's handing out the very frames the trace shows
-(the measurements have the tables).
 
 The counts and the free lists are outside the heap, since the heap counts
 the frames it takes and takes freed ones; they are reached through the
