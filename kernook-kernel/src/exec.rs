@@ -206,7 +206,10 @@ fn parse(inode: InodeRef) -> Option<Elf> {
 
 /// The struct at `offset` in an ELF file: a header, all integers.
 fn read<T: Copy>(file: &fs::Inode, offset: u64) -> T {
+    // SAFETY: `T` is an ELF header, integers alone, so zeros and any bytes
+    // read into it are values (and below, the slice is `value`'s own bytes).
     let mut value = unsafe { core::mem::zeroed::<T>() };
+    // SAFETY: as above.
     let bytes =
         unsafe { core::slice::from_raw_parts_mut((&raw mut value).cast::<u8>(), size_of::<T>()) };
     file.read(offset, bytes);

@@ -123,6 +123,30 @@ root, /proc's numbers) is a `Late`, set once, with no placeholder or
 | The CPU's tables | `arch.rs` | GDT, TSS, IDT | boot |
 | Debug counters | `frame.rs` | for the trace line and the tests: allocations, frames taken (read by `kernook-cli/src/profile.rs`) | boot |
 
+**unsafe.** Each unsafe operation is its own block with a `// SAFETY:`
+comment naming what it relies on; `main.rs` denies `unsafe_op_in_unsafe_fn`
+and clippy's `undocumented_unsafe_blocks`, so a new one without its comment
+fails the lints. 47 blocks: `frame.rs` 10 (the frame tables and the inode
+table carved from RAM past FRAME_LISTS at boot, a frame's bytes, the heap's
+free lists and pages), `arch.rs` 9 (the boot setup of GDT, TSS, IDT, MSRs
+and CR4 in one; rdmsr/wrmsr, xsave/xrstor, cr2, `enter_user`), `user.rs` 7
+(the program's memory, in a range `check` passed: in the program's half,
+where a bad access is absorbed; the compiler barrier `seen`), `main.rs` 5
+(`Global::get`, `Late::get`, the boot block and the image's metadata, a
+zeroed sysinfo), `paging.rs` 5 (a page table through the direct map, cr3,
+invlpg), `fs.rs` 4 (the inode slots' raw `Rc` counts, the slots' table),
+`file.rs` 3 (zeroed C structs), `exec.rs` 2 (an ELF header read as bytes),
+`hypercall.rs` 2 (the call area as `Shared`, the port's `out`). Besides:
+`unsafe impl Sync for Global` and `GlobalAlloc for KernelHeap` (its two
+`unsafe fn`s), `rdmsr`/`wrmsr` (unsafe: an MSR or value the CPU refuses
+faults in the kernel), and arch.rs's five `#[unsafe(naked)]` entry stubs
+(asm alone, typed as functions) and `_start`'s `no_mangle` and
+`link_section`. What most rely on is `Global`'s rule (one CPU, no
+preemption, no `&mut` from `get` held across a call that may take it
+again); a page fault counts as such a call, as it takes the space
+(`mm()`), so no syscall holds the space across an access to the
+program's memory (`mincore` lets it go for each byte it writes).
+
 Pipes, sockets, and open file descriptions are no static's: their
 holders' `Rc`s keep them. A checkpoint or a branch carries all of it,
 being guest RAM; the one thing outside is the host's side of the

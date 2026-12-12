@@ -39,9 +39,14 @@ pub static PORT: Global<Port> = Global::new(Port { .. });
 /// data, in `Shared::response` until the next call; the wall clock catches
 /// up to the host's time the response brings.
 pub fn call(call: &Hypercall) -> (Result<usize>, &'static [u8]) {
+    // SAFETY: the call area holds a `Shared` (kernook-abi asserts it fits),
+    // in the direct map, used only here; the response returned is read
+    // before the next call (`absorbing` logs its fault late for that).
     let shared = unsafe { &mut *phys(HYPERCALL_AREA.0).cast::<Shared>() };
     let len = call.encode(&mut shared.request);
-    // Not `nomem`: the VMM reads the request and writes the response.
+    // SAFETY: the VMM handles the port's exit before the guest goes on,
+    // touching only the call area. Not `nomem`: it reads the request and
+    // writes the response.
     unsafe {
         core::arch::asm!("out dx, eax", in("dx") kernook_abi::HYPERCALL_PORT, in("eax") len as u32,
             options(nostack, preserves_flags));

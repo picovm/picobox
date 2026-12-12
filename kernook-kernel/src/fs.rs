@@ -295,6 +295,8 @@ const _: () = assert!(size_of::<Slot>() == kernook_abi::INODE_SLOT_BYTES as usiz
 /// a word a slot, all zero.
 pub fn init(lower: Tree<'static>, room: &'static mut [u64]) {
     // A slot is a word (the assert above), and zero is `None`.
+    // SAFETY: the same memory, borrowed whole; a `Slot` is a word, aligned
+    // as one, and zero is `None`.
     let inodes = unsafe { core::slice::from_raw_parts_mut(room.as_mut_ptr().cast(), room.len()) };
     // The next number: the metadata's inodes' are their places (`from_lower`).
     let next_ino = lower.dinodes.len() as u64;
@@ -378,6 +380,8 @@ impl Inode {
             && let Some(Some(slot)) = FS.get().inodes.get(self.ino as usize)
         {
             self.kept = true;
+            // SAFETY: a slot holds a live inode's `Rc` pointer: `Drop`
+            // clears it before the inode goes.
             unsafe { Rc::increment_strong_count(slot.as_ptr()) };
         }
     }
@@ -472,6 +476,8 @@ fn new_owned(perm: Perm, body: Body) -> InodeRef {
 
 /// The inode a slot holds (its `Drop` clears the slot): one holder more.
 fn alive(p: core::ptr::NonNull<RefCell<Inode>>) -> InodeRef {
+    // SAFETY: as `keep`'s; `ManuallyDrop`, so the slot's pointer is
+    // borrowed, not its count taken.
     Rc::clone(&ManuallyDrop::new(unsafe { Rc::from_raw(p.as_ptr()) }))
 }
 
@@ -1168,6 +1174,8 @@ pub fn remove(w: &Walk, want_dir: bool) -> Result<()> {
     if n.stat.nlink > 0 {
         n.keep();
     } else if core::mem::take(&mut n.kept) {
+        // SAFETY: the count `keep` added; `inode` holds another, so this
+        // doesn't free it.
         unsafe { Rc::decrement_strong_count(Rc::as_ptr(inode)) };
     }
     Ok(())

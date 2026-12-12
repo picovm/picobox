@@ -48,6 +48,10 @@ fn index(addr: u64, level: u32) -> usize {
 }
 
 fn table(phys: u64) -> &'static mut [u64; ENTRIES] {
+    // SAFETY: `phys` is a page table's frame (the boot tables', an Mm's
+    // top one, or one an entry above holds, which owns it): a page in the
+    // direct map, aligned, any bits a value. Tables a walk holds at once
+    // are different frames: no frame is two entries' table.
     unsafe { &mut *crate::phys(phys).cast() }
 }
 
@@ -72,6 +76,8 @@ pub fn new_page_table() -> u64 {
 }
 
 pub fn activate(pml4: u64) {
+    // SAFETY: `pml4` is a top table whose kernel half is the boot tables'
+    // (`new_page_table`), so the kernel's code, stack, and data stay mapped.
     unsafe { asm!("mov cr3, {}", in(reg) pml4) };
 }
 
@@ -122,6 +128,7 @@ pub fn set_entry(e: &mut u64, addr: u64, frame: u64, prot: u32) {
     let old = core::mem::replace(e, frame | pte_flags(prot));
     // The TLB holds only what was mapped.
     if old & PRESENT != 0 {
+        // SAFETY: invlpg only drops a TLB entry (any address).
         unsafe { asm!("invlpg [{}]", in(reg) addr) };
     }
 }
@@ -130,6 +137,7 @@ pub fn set_entry(e: &mut u64, addr: u64, frame: u64, prot: u32) {
 /// for it; returns the entry it replaced.
 pub fn put_entry(pml4: u64, addr: u64, value: u64) -> u64 {
     let old = core::mem::replace(entry_in(leaf_table(pml4, addr), addr), value);
+    // SAFETY: as `set_entry`'s.
     unsafe { asm!("invlpg [{}]", in(reg) addr) };
     old
 }
@@ -262,6 +270,7 @@ fn update_range(pml4: u64, start: u64, end: u64, mut f: impl FnMut(u64, &mut u64
         f(addr, e);
         changed += 1;
         if changed <= FLUSH_ALL_PAST {
+            // SAFETY: as `set_entry`'s.
             unsafe { asm!("invlpg [{}]", in(reg) addr) };
         }
     });

@@ -26,6 +26,13 @@ use linux_raw_sys::general::*;
 // returns (`absorbing`). Only NULL and what is past the program's half
 // are EFAULT at once: Rust has no reference at NULL, and the kernel's own
 // memory wouldn't fault.
+//
+// What the unsafe blocks below rely on: a range `check` passed is in the
+// program's half, where an access either reaches a mapped page or faults
+// and is absorbed (`absorb`: the scratch page mapped there; outside a
+// syscall, callers check the mapping first), never reaching the kernel's
+// memory; and the program doesn't run while a
+// syscall holds the slice (one CPU), so its bytes change only through it.
 
 /// EFAULT unless [addr, addr + len) is in the program's half, past NULL
 /// (an empty range may come with a NULL pointer).
@@ -36,6 +43,7 @@ fn check(addr: u64, len: usize) -> Result<()> {
 
 /// [addr, addr + len), already checked.
 fn memory(addr: u64, len: usize) -> &'static mut [u8] {
+    // SAFETY: a checked range (above).
     if len == 0 { &mut [] } else { unsafe { slice::from_raw_parts_mut(addr as *mut u8, len) } }
 }
 
@@ -60,6 +68,9 @@ pub fn write_unless_null<T: ?Sized>(addr: u64, value: &T) -> Result<()> {
 /// Copy `value` (a number, an array, a C struct) to the program's memory
 /// at `addr`.
 pub fn write_struct<T: ?Sized>(addr: u64, value: &T) -> Result<()> {
+    // SAFETY: `value`'s own bytes, read for as long as it is borrowed.
+    // Callers pass integers and C structs; a struct with padding is made
+    // zeroed (`mem::zeroed`), so that the padding reads as zeros.
     let bytes =
         unsafe { slice::from_raw_parts((value as *const T).cast::<u8>(), size_of_val(value)) };
     bytes_mut(addr, bytes.len())?.copy_from_slice(bytes);
@@ -72,6 +83,8 @@ pub fn write_struct<T: ?Sized>(addr: u64, value: &T) -> Result<()> {
 /// address, clone3's arguments).
 pub fn read_struct<T>(addr: u64) -> Result<T> {
     check(addr, size_of::<T>())?;
+    // SAFETY: a checked range (above); `T` is plain data, integers, for
+    // which any bytes are a value (as each caller's is).
     let value = unsafe { (addr as *const T).read_unaligned() };
     if absorbed() { Err(EFAULT) } else { Ok(value) }
 }
@@ -82,6 +95,7 @@ pub fn read_struct<T>(addr: u64) -> Result<T> {
 pub fn read_bytes(addr: u64, len: usize) -> Result<&'static [u8]> {
     let bytes = bytes(addr, len)?;
     for b in bytes {
+        // SAFETY: a reference's byte; volatile, so the read isn't dropped.
         unsafe { core::ptr::read_volatile(b) };
     }
     if absorbed() { Err(EFAULT) } else { Ok(bytes) }
@@ -109,6 +123,8 @@ pub fn iovecs(addr: u64, count: usize, too_many: u32) -> Result<impl Iterator<It
         return Err(too_many);
     }
     check(addr, count * size_of::<iovec>())?;
+    // SAFETY: a checked range (above), `count` iovecs long; an iovec is
+    // two integers.
     let at = move |i| unsafe { (addr as *const iovec).add(i).read_unaligned() };
     Ok((0..count).map(at))
 }
@@ -127,6 +143,8 @@ pub fn cstr(addr: u64, max: usize, too_long: u32) -> Result<&'static [u8]> {
     check(addr, 1)?;
     let room = (TASK_SIZE_MAX - addr).min(max as u64) as usize;
     let at = addr as *const u8;
+    // SAFETY: each byte read is below `room`, so in the program's half: a
+    // checked range, a byte at a time.
     match (0..room).position(|i| unsafe { at.add(i).read() } == 0) {
         Some(_) if absorbed() => Err(EFAULT),
         Some(len) => Ok(memory(addr, len)),
@@ -217,6 +235,9 @@ pub fn absorbed() -> bool {
 /// so without the barrier it may read the record before the access that
 /// faults.
 fn seen() -> &'static mut Absorbed {
+    // SAFETY: no instructions; not `nomem`, so the compiler takes it as
+    // reading and writing any memory (a compiler barrier, Linux's
+    // `barrier()`).
     unsafe { core::arch::asm!("", options(nostack, preserves_flags)) };
     ABSORBED.get()
 }

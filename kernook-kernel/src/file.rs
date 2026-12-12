@@ -687,6 +687,7 @@ pub fn statx(dirfd: u64, path: u64, flags: u64, buf: u64) -> Result<u64> {
     let st = stat_found(&found_at_flags(dirfd, path, flags)?);
     let time =
         |secs, nsec| statx_timestamp { tv_sec: secs as i64, tv_nsec: nsec as u32, __reserved: 0 };
+    // SAFETY: a C struct of integers: all zeros is a value.
     let mut x: statx = unsafe { core::mem::zeroed() };
     x.stx_mask = STATX_BASIC_STATS;
     x.stx_blksize = st.st_blksize as u32;
@@ -708,6 +709,7 @@ pub fn statx(dirfd: u64, path: u64, flags: u64, buf: u64) -> Result<u64> {
 
 /// File system statistics: a tmpfs-like answer, the same everywhere.
 pub fn statfs(buf: u64) -> Result<u64> {
+    // SAFETY: a C struct of integers: all zeros is a value.
     let mut st: statfs = unsafe { core::mem::zeroed() };
     st.f_type = TMPFS_MAGIC as _;
     st.f_bsize = 4096;
@@ -756,6 +758,7 @@ fn stat_found(found: &Found) -> stat {
 
 /// What stat says of inode `ino`, a device's number `rdev`.
 fn stat(ino: u64, of: &Stat, rdev: u32) -> stat {
+    // SAFETY: a C struct of integers: all zeros is a value.
     let mut st: stat = unsafe { core::mem::zeroed() };
     st.st_dev = 1;
     st.st_ino = ino;

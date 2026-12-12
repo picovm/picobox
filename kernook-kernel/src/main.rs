@@ -14,7 +14,11 @@
 #![no_std]
 #![feature(default_field_values)] // a state static's fields say their start
 #![no_main]
-#![allow(non_upper_case_globals)] // linux-raw-sys names, e.g. __NR_read
+#![allow(non_upper_case_globals)]
+// linux-raw-sys names, e.g. __NR_read
+// Each unsafe operation in its own block, each block with a `// SAFETY:`
+// comment saying what it relies on (docs/kernel.md, "unsafe").
+#![deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)]
 
 extern crate alloc;
 
@@ -59,11 +63,14 @@ const fn phys(p: u64) -> *mut u8 {
 /// (by its threads), its space (by vfork children). Safe to hand out as
 /// `&mut`: one CPU and no preemption, so nothing else runs while a syscall
 /// uses it, and callers don't hold it across calls that change what they
-/// use. Not a `RefCell`:
+/// use: no `&mut` from `get` is held across a call that may `get` it
+/// again. Every `Global::get` relies on this. Not a `RefCell`:
 /// a page fault while a syscall writes to the program takes the space the
 /// syscall may hold (`mincore`), which a `RefCell` would refuse.
 pub struct Global<T>(core::cell::UnsafeCell<T>);
 
+// SAFETY: one CPU, no preemption, no interrupts: no two threads ever
+// reach a static at once.
 unsafe impl<T> Sync for Global<T> {}
 
 impl<T> Global<T> {
@@ -73,6 +80,7 @@ impl<T> Global<T> {
 
     #[allow(clippy::mut_from_ref)]
     pub fn get(&self) -> &mut T {
+        // SAFETY: `Global`'s invariant (above).
         unsafe { &mut *self.0.get() }
     }
 }
@@ -100,6 +108,8 @@ impl<T> Late<T> {
 
     pub fn get(&self) -> &mut T {
         debug_assert!(*self.set.get(), "used before boot set it");
+        // SAFETY: boot sets every `Late` before anything reads it (the
+        // debug build's assert above); then as `Global::get`.
         unsafe { self.value.get().assume_init_mut() }
     }
 }
@@ -163,10 +173,14 @@ extern "C" fn kmain() -> ! {
     // the first call, which writes over it (none before the heap, nor
     // before the log is on: no line logged meanwhile can reach it).
     let (start, end) = HYPERCALL_AREA;
+    // SAFETY: the call area is RAM in the direct map, which the VMM wrote
+    // and nothing else writes before the first call.
     let block = unsafe { core::slice::from_raw_parts(phys(start), (end - start) as usize) };
     let (boot, strings) = read_boot(block);
     sched::init_clock(boot.boot_time_ns);
     pseudo::seed(boot.seed);
+    // SAFETY: the image's metadata is where the boot block says, whole,
+    // and never written while the run lasts.
     let meta = unsafe { kernook_image::tree::Tree::at(phys(boot.ram + boot.meta)) };
     let frames = frame::init(boot.ram, boot.meta + meta.span() as u64, meta.dinodes.len());
     // The boot strings: argc arguments, envc environment entries, the cwd.
@@ -453,6 +467,8 @@ fn uname(buf: u64) -> Result<u64> {
 /// Uptime, total and free RAM (bytes), and one process: what programs size
 /// caches and worker pools by.
 fn sysinfo(info: u64) -> Result<u64> {
+    // SAFETY: a C struct of integers: all zeros is a value (and zeroes its
+    // padding, which `write_struct` copies out).
     let mut si: linux_raw_sys::system::sysinfo = unsafe { core::mem::zeroed() };
     si.uptime = (sched::read_clock() / sched::SEC) as _;
     si.totalram = frame::ram();

@@ -122,12 +122,17 @@ impl FreeLists {
 pub fn init(ram: u64, image_len: u64, inodes: usize) -> &'static mut [u64] {
     let end = ram + image_len.next_multiple_of(PAGE);
     let frames = (end / PAGE) as usize;
+    // SAFETY: of the three tables here: RAM from FRAME_LISTS on is the
+    // kernel's alone (kernook-abi's layout), below `start`, which the
+    // allocator never hands out; the three ranges are disjoint, aligned,
+    // each made once, at boot; zeros (as the host gave them) are values.
     let shares = unsafe { slice::from_raw_parts_mut(phys(FRAME_LISTS).cast(), frames) };
     // The free lists after the counts (FRAME_LIST_BYTES a frame in all,
     // which the VMM's small_pages_end counts on), off the heap too: it takes
     // freed frames. A slot for every frame, in memory the allocator never
     // gave. The host backs only the pages that fill.
     let list = FRAME_LISTS + (frames * size_of::<u32>()).next_multiple_of(size_of::<u64>()) as u64;
+    // SAFETY: as above.
     let slots = unsafe { slice::from_raw_parts_mut(phys(list).cast(), frames) };
     let table = list + (frames * size_of::<u64>()) as u64;
     let start = (table + inodes as u64 * INODE_SLOT_BYTES).next_multiple_of(PAGE);
@@ -136,6 +141,7 @@ pub fn init(ram: u64, image_len: u64, inodes: usize) -> &'static mut [u64] {
     // The large blocks' tables made before any address space copies the
     // top level: mapped later, they would be the boot tables' alone.
     paging::leaf_table(kernook_abi::BOOT_PAGE_TABLES.0, HEAP_VIRT);
+    // SAFETY: as above.
     unsafe { slice::from_raw_parts_mut(phys(table).cast(), inodes) }
 }
 
@@ -149,7 +155,11 @@ pub fn in_image(frame: u64) -> bool {
     frame >= ram()
 }
 
+/// A frame's bytes, for its owner (the entry or table that holds it, the
+/// heap, the scratch page) to use while it holds the frame.
 pub fn bytes(frame: u64) -> &'static mut [u8] {
+    // SAFETY: a frame is a page of RAM in the direct map; its owner
+    // doesn't keep two of these at once.
     unsafe { slice::from_raw_parts_mut(phys(frame), PAGE as usize) }
 }
 
@@ -284,6 +294,11 @@ static HEAP: KernelHeap = KernelHeap { .. };
 /// release): hot paths make none (memory.md), as the trace's lines show.
 pub static HEAP_ALLOCS: Global<u64> = Global::new(0);
 
+// SAFETY: a block is at least its layout's size and aligned to it (a
+// class's size is a power of two at least both, and every block is aligned
+// to its class's size), and no block is handed out twice before it is
+// freed: a free list's blocks came back through `dealloc`, a fresh page's
+// are cut once each.
 unsafe impl GlobalAlloc for KernelHeap {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         if cfg!(debug_assertions) {
@@ -293,6 +308,7 @@ unsafe impl GlobalAlloc for KernelHeap {
         let free = &mut self.free.get()[class];
         if !free.is_null() {
             let block = *free;
+            // SAFETY: a free block holds the next's address (`dealloc`).
             *free = unsafe { block.cast::<*mut u8>().read() };
             return block;
         }
@@ -303,15 +319,19 @@ unsafe impl GlobalAlloc for KernelHeap {
         let (next, end) = &mut self.fresh.get()[class];
         if *next == *end {
             *next = phys(heap_frame());
+            // SAFETY: the page's end, one past its last byte.
             *end = unsafe { next.add(PAGE as usize) };
         }
         let block = *next;
+        // SAFETY: at most the page's end: blocks of a size dividing the page.
         *next = unsafe { next.add(size as usize) };
         block
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
         let free = &mut self.free.get()[class(layout)];
+        // SAFETY: `ptr` is a block of this class (`alloc`'s), now unused,
+        // and at least SMALLEST bytes, room for the address.
         unsafe { ptr.cast::<*mut u8>().write(*free) };
         *free = ptr;
     }
@@ -381,6 +401,9 @@ pub fn give_back() {
     let () = ROOM_SUFFICES;
     let (bottom, rest) = lists.slots.split_at_mut(lists.len[BOTTOM]);
     let (room, top) = rest.split_at_mut(rest.len() - lists.len[TOP]);
+    // SAFETY: `room` is the free lists' unused slots, borrowed whole, and
+    // has room for `pages` u16s (`ROOM_SUFFICES`); a u64's alignment is a
+    // u16's too.
     let free = unsafe { slice::from_raw_parts_mut(room.as_mut_ptr().cast::<u16>(), pages) };
     free.fill(0);
     for &frame in bottom.iter().chain(top.iter()) {
@@ -412,6 +435,7 @@ const ROOM_SUFFICES: () = {
 
 /// RELEASE `pages` (2 MiB pages' addresses).
 fn send(pages: &[u64]) {
+    // SAFETY: the same memory, a u64 as its 8 bytes; [u8; 8]'s alignment is 1.
     let bytes = unsafe { slice::from_raw_parts(pages.as_ptr().cast::<[u8; 8]>(), pages.len()) };
     crate::hypercall::give_back(bytes);
 }

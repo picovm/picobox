@@ -122,6 +122,12 @@ pub fn init() {
     // The one kernel stack, below the kernel's image (_start, below).
     let stack = _start as *const () as u64;
     let tss = &raw mut TSS as u64;
+    // SAFETY: once, at boot, before anything else uses the tables (no
+    // reference to the `static mut`s is made, only their places written
+    // and their addresses taken). The tables are then valid for lgdt,
+    // lidt and ltr: the GDT's entries match the selectors in use, each
+    // gate points at its stub; the MSRs exist and get what they take; CR4
+    // and XCR0 turn on only what the CPU has (the VMM's CPUID).
     unsafe {
         TSS.rsp0 = stack;
         // The TSS descriptor, two entries: limit, base bits 0-23, its type,
@@ -197,14 +203,18 @@ pub fn init() {
 }
 
 // rdmsr and wrmsr: the MSR's number in ecx, its value split in edx:eax.
+// Unsafe: an MSR the CPU lacks, or a value it refuses (a non-canonical
+// base), faults in the kernel.
 
 unsafe fn rdmsr(msr: u32) -> u64 {
     let (lo, hi): (u32, u32);
+    // SAFETY: the caller's (above).
     unsafe { asm!("rdmsr", in("ecx") msr, out("eax") lo, out("edx") hi) };
     (hi as u64) << 32 | lo as u64
 }
 
 unsafe fn wrmsr(msr: u32, value: u64) {
+    // SAFETY: the caller's (above).
     unsafe { asm!("wrmsr", in("ecx") msr, in("eax") value as u32, in("edx") (value >> 32) as u32) };
 }
 
@@ -226,6 +236,10 @@ macro_rules! saved {
 /// KERNEL_SLOT's start: build.rs), with no stack. The kernel's one stack is the
 /// RAM below its image (down toward the boot page tables), so rsp starts
 /// at the image's first byte; stacks grow down.
+///
+/// The naked functions here (`#[unsafe(naked)]`) are asm alone, with no
+/// prologue: each relies on the CPU's state at its entry (said above
+/// each) and on Regs's layout (`saved!`, the offsets it names).
 #[unsafe(naked)]
 #[unsafe(no_mangle)] // the linker's entry, which keeps what it reaches
 #[unsafe(link_section = ".boot")]
@@ -356,6 +370,9 @@ extern "C" fn exception_entry() -> ! {
 
 /// Start running the program `regs` describes, in user mode.
 pub fn enter_user(regs: &Regs) -> ! {
+    // SAFETY: syscall_return pops a Regs from rsp and leaves for user
+    // mode; the kernel's stack above is abandoned, as the kernel enters
+    // again at its top (TSS rsp0, `syscall_entry`).
     unsafe { asm!("mov rsp, {}", "jmp {}", in(reg) regs, sym syscall_return, options(noreturn)) }
 }
 
@@ -550,6 +567,8 @@ impl Context {
     // every set XCR0 has on. The area must be 64-byte aligned (`align(64)`).
     pub fn save(&mut self) {
         let p = self.xsave.as_mut_ptr();
+        // SAFETY: the area is 64-byte aligned and XSAVE_SIZE, all that
+        // XCR0's sets take; xsave writes only it.
         unsafe { asm!("xsave64 [{}]", in(reg) p, in("eax") -1, in("edx") -1) };
     }
 
@@ -578,12 +597,17 @@ impl Context {
 
     pub fn restore(&self) {
         let p = self.xsave.as_ptr();
+        // SAFETY: as `save`'s; and the area is one xsave wrote, the initial
+        // one, or one `set_area` checked has nothing xrstor faults on.
         unsafe { asm!("xrstor64 [{}]", in(reg) p, in("eax") -1, in("edx") -1) };
         self.write_bases();
     }
 
     fn write_bases(&self) {
+        // SAFETY: both bases are canonical: 0, or an address in the
+        // program's half (`arch_prctl` and clone's CLONE_SETTLS refuse others).
         unsafe { wrmsr(MSR_FS_BASE, self.fs_base) };
+        // SAFETY: as above.
         unsafe { wrmsr(MSR_GS_BASE, self.gs_base) };
     }
 }
@@ -608,6 +632,7 @@ const PF_WRITE: u64 = 1 << 1;
 
 extern "C" fn handle_exception(regs: &mut Regs) {
     let cr2: u64;
+    // SAFETY: reads a register (the faulting address), no memory.
     unsafe { asm!("mov {}, cr2", out(reg) cr2) };
     // One `page_fault` refuses during a syscall (the kernel's, as no program
     // code runs then), in the program's half, is absorbed (`user::absorb`).
