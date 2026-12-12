@@ -126,7 +126,6 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_writev => file::writev(a0, a1, a2),
             __NR_pread64 => file::pread64(a0, a1, a2, a3),
             __NR_pwrite64 => file::pwrite64(a0, a1, a2, a3),
-            __NR_socketpair => file::socketpair(a0, a1, a3),
             __NR_statfs | __NR_fstatfs => file::statfs(a1),
             __NR_openat => file::openat(a0, a1, a2, a3),
             __NR_lseek => file::lseek(a0, a1, a2),
@@ -247,6 +246,7 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
 
             // Sockets: net.rs
             __NR_socket => net::socket(a0, a1, a2),
+            __NR_socketpair => net::socketpair(a0, a1, a3),
             __NR_connect => net::connect(a0, a1, a2),
             __NR_bind => net::bind(a0, a1, a2),
             __NR_listen => net::listen(a0),

@@ -26,14 +26,13 @@ to block makes none: two would wake each other for good). An error the
 host gives after data waits in the socket for the next receive.
 A peek (`MSG_PEEK`, how wget reads a response's head) is one VMM call
 that leaves the bytes in the host socket; on loopback or a Unix socket
-it copies what waits in the stream and leaves it (`pipe::Stream::peek`;
-Chromium and chromedriver peek so), and on a socketpair it is `EINVAL`,
-logged as missing.
+or a socketpair it copies what waits in the stream and leaves it
+(`pipe::Stream::peek`; Chromium and chromedriver peek so).
 
 A send can name an address and a receive reports the sender, so UDP
 works connected or not; `sendmmsg` and `recvmsg` (the resolvers' calls)
 are `sendto` and `recvfrom` over iovecs (`net/msg.rs`, which also reads
-and writes the control messages a socketpair passes).
+and writes the control messages a Unix socket passes).
 
 The kernel keeps what programs see: the fd, the addresses, and
 readiness: poll and epoll ask the VMM (a wait with no time to wait), and
@@ -42,7 +41,10 @@ block) is what the VMM waits for when no thread can run; a host socket's
 error or hangup makes it readable and writable, for the next call to
 find. Options are accepted, changing nothing, but kept: `getsockopt`
 reads one back as set (gRPC checks `TCP_NODELAY` so), `SO_TYPE` as the
-type, and 0 for anything else (`SO_ERROR`: connecting finishes at once).
+type, and 0 for anything else (`SO_ERROR`: connecting finishes at once);
+`SO_PASSCRED` on a connected Unix socket also gives its reads the
+sender's credentials (set before connecting, it does nothing, logged as
+missing).
 A connect to `AF_UNSPEC` dissolves the association (getaddrinfo reuses
 its socket so); a connected stream socket is `EISCONN`.
 
@@ -68,9 +70,12 @@ image's, as Docker does in every container, so `localhost` resolves.
 Unix stream sockets work the same way, by path: `bind` makes a socket
 file, `connect` finds its listener by the file's inode (`ENOENT` with no
 file, `ECONNREFUSED` with no listener), and once connected they pass
-files as a socketpair does (Wine's processes to wineserver); abstract names, datagrams, and
-the abstract name Linux binds an unbound socket to at `listen` aren't
-there.
+files as a socketpair does (Wine's processes to wineserver). A
+`socketpair` is two Unix sockets, stream or seqpacket, connected at
+once (`files.md` has the rest). An unnamed sender (a socketpair's end,
+an unbound client) has an empty address in a receive. Abstract names,
+datagrams, and the abstract name Linux binds an unbound socket to at
+`listen` aren't there.
 
 The VMM is the boundary, so it decides where the guest may go: the
 internet only. Loopback and unspecified addresses answer `ECONNREFUSED`,

@@ -28,9 +28,9 @@ and `/dev/shm`, where glibc keeps POSIX semaphores (Python's
 devices seek to 0, as Linux's do (Python's `open(os.devnull, "r+b")`
 checks that it can).
 
-The tree is `fs.rs`; pipes and socketpairs `fs/pipe.rs`; pseudo-terminals
-`fs/pty.rs` (below); open files and
-their syscalls are `fs/file.rs`, and each process's file table (fds, at
+The tree is `fs.rs`; pipes, and in-guest sockets' streams,
+`fs/pipe.rs`; pseudo-terminals `fs/pty.rs` (below); open files and their
+syscalls are `fs/file.rs`, and each process's file table (fds, at
 most 1024, else `EMFILE`; working directory; root, `/` until `chroot`,
 where absolute paths start and `..` stops, as Terminal-Bench's
 path-tracing tasks jail their program; umask; shared under
@@ -89,21 +89,23 @@ write of up to 4 KiB goes in whole or waits for room (`EAGAIN` with
 unbounded, a writer running ahead of its reader filled memory, and
 `yes | head` never let `head` run (the scheduler switches only when a thread
 blocks). Writing with no readers left is `EPIPE` and SIGPIPE to the
-writer (`signal::sigpipe`; a `send` with `MSG_NOSIGNAL` on an internet
-socket gets none, on a socketpair one still); a read blocks while the
+writer (`signal::sigpipe`; a `send` with `MSG_NOSIGNAL` gets none); a
+read blocks while the
 pipe is empty and has writers (or fails with `EAGAIN` with `O_NONBLOCK`,
 set at open, by `fcntl`, or by `ioctl(FIONBIO)`); `ioctl(FIONREAD)` says
-how much a read would get from a pipe (the JDK's `available()` asks),
-and is `ENOTTY` for anything else (glibc's resolver asks a UDP socket,
-and copes; an answer of 0 broke it). `ioctl(FIOASYNC)` and
+how much a read would get from a pipe or a socket connected in the guest
+(the JDK's `available()` asks a pipe), and is `ENOTTY` for anything else
+(glibc's resolver asks a UDP socket, and copes; an answer of 0 broke
+it). `ioctl(FIOASYNC)` and
 `fcntl(F_SETOWN)` succeed, though no SIGIO ever comes (nginx's master
 spawns no worker without them). Only pseudo-terminals are terminals: on
 anything else a terminal ioctl is `ENOTTY`.
 
-A `socketpair` (Unix, stream or seqpacket) is two pipes, one each way:
-an end (a `Stream`) reads one buffer and writes the other, where a
+A `socketpair` (Unix, stream or seqpacket; `net::socketpair`) is two
+connected sockets, as `network.md` has them, over two pipes, one each
+way: an end (a `Stream`) reads one buffer and writes the other, where a
 pipe's read end has only the first and its write end only the second. A
-socketpair's pipe also keeps each write as a message
+Unix socket's pipe also keeps each write as a message
 (`pipe::Pipe::socket`): its length, the files it passed (`SCM_RIGHTS`,
 from `sendmsg`'s control messages), and the sender's pid, uid, and gid.
 `recvmsg` gives a message's files with its first byte, each a new fd, as
@@ -114,11 +116,9 @@ but stops before one with files, or another sender's if credentials are
 asked for; a seqpacket read takes one message and drops the rest of it,
 and a seqpacket write goes in whole. Python's multiprocessing, PyTorch's
 DataLoader, and headless Chrome's processes pass fds so (Chrome finds a
-zygote child's pid in its credentials). `getsockname`, `getpeername`,
-and `getsockopt(SO_TYPE)` answer for an unnamed Unix stream socket
-(Python's asyncio wraps its self-pipe's ends as sockets, and asks);
-`setsockopt` keeps only `SO_PASSCRED`, and `shutdown` drops the end's
-halves it names, as a loopback stream's.
+zygote child's pid in its credentials). The rest (`getsockname`,
+`getpeername`, `getsockopt`, `shutdown`, which Python's asyncio asks of
+its self-pipe's ends) is as for any socket.
 
 Some answers are fixed: `flock` and `fcntl`'s record locks always
 succeed (one environment, few contenders; `F_GETLK` finds nothing in the
@@ -174,12 +174,13 @@ stack there, GraalVM's native images their heap). Those are the only
 files in `/proc`. `renameat2` takes `RENAME_NOREPLACE` (uv installs so);
 neither it nor `rename` moves a directory under itself (EINVAL).
 
-`fs/poll.rs` has readiness: a pipe's or socketpair's end is readable
-with data or no writers left and writable with 4 KiB of room or no
-readers left (`EPIPE`; a pipe's write end then also reports `POLLERR`,
-as Linux's does, whatever was asked: asyncio learns from it that a child
-closed its stdin), an eventfd (a counter) readable with a count, an
-internet socket as `network.md` says, everything else always.
+`fs/poll.rs` has readiness: a pipe's end, or a socket's connected in
+the guest, is readable with data or no writers left and writable with 4
+KiB of room or no readers left (`EPIPE`; a pipe's write end then also
+reports `POLLERR`, as Linux's does, whatever was asked: asyncio learns
+from it that a child closed its stdin; a socket's doesn't, as on Linux),
+an eventfd (a counter) readable with a count, a host socket as
+`network.md` says, everything else always.
 `ppoll`, `poll` (x86-64's, with a timeout in ms), `pselect6`, `select`
 (x86-64's, with a timeval; neither writes back the time left), and
 `epoll_pwait` report it, and wait (blocking, with a timeout in virtual

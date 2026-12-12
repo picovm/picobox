@@ -136,6 +136,24 @@ fn main() -> u64 {
     println!("seqpacket: sent {sent}, got {:?}", core::str::from_utf8(&got[..n]));
     let empty = sys(__NR_recvfrom, b, got.as_mut_ptr() as u64, 8, MSG_DONTWAIT as u64);
     println!("MSG_DONTWAIT: EAGAIN {}", -empty == EAGAIN as i64);
+    // Its type, what waits (FIONREAD: both messages), a peek
+    // that leaves the message for the read, and the unnamed sender's
+    // address, empty.
+    let (mut ty, mut ty_len) = (0u32, 4u32);
+    let (tp, lp) = (&raw mut ty as u64, &raw mut ty_len as u64);
+    guest::syscall6(__NR_getsockopt, b, SOL_SOCKET as u64, SO_TYPE as u64, tp, lp, 0);
+    sys(__NR_sendto, a, b"xyz".as_ptr() as u64, 3, 0);
+    sys(__NR_sendto, a, b"w".as_ptr() as u64, 1, 0);
+    let mut waiting = 0u32;
+    sys(__NR_ioctl, b, guest::ioctl::FIONREAD as u64, &raw mut waiting as u64, 0);
+    let peeked = sys(__NR_recvfrom, b, got.as_mut_ptr() as u64, 8, MSG_PEEK as u64);
+    let (mut from, mut from_len) = ([0u8; 16], 16u32);
+    let (fp, flp) = (from.as_mut_ptr() as u64, &raw mut from_len as u64);
+    let n = guest::syscall6(__NR_recvfrom, b, got.as_mut_ptr() as u64, 8, 0, fp, flp);
+    println!(
+        "SOCK_SEQPACKET {}, FIONREAD {waiting}, peeked {peeked}, then read {n} from {from_len} bytes",
+        ty == SOCK_SEQPACKET
+    );
 
     // A timeout counts from the start of the wait, even while unrelated
     // events wake it to check again: a child writes to a pipe and reads the

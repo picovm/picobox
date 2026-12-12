@@ -21,7 +21,7 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 | `fs.rs` | the file tree over the image, and path lookup | `files.md` |
 | `fs/file.rs` | open files and the file syscalls | `files.md` |
 | `fs/fd.rs` | a process's fd table and working directory, `ioctl`, `fcntl` | `files.md` |
-| `fs/pipe.rs` | pipes and socketpairs | `files.md` |
+| `fs/pipe.rs` | pipes, and the streams of sockets connected in the guest | `files.md` |
 | `fs/poll.rs` | `poll`, `select`, `epoll`, `eventfd` | `files.md` |
 | `net.rs` | sockets: internet ones through the VMM, loopback and Unix ones inside | `network.md` |
 | `net/msg.rs` | `sendmsg`, `recvmsg`, and control messages | `network.md` |
@@ -66,8 +66,8 @@ says what to add next. Logged: a syscall not there (`ENOSYS`); a path
 under `/proc` or `/sys` not there (`ENOENT`); `kill(-1)` (`ESRCH`);
 `arch_prctl` but for fs's and gs's base (`EINVAL`); `SA_NODEFER` and `SA_RESETHAND`
 (ignored); a repeating `setitimer` (fires once); `EFD_SEMAPHORE` (a plain
-counter); `close_range`'s flags (`EINVAL`); `MSG_PEEK` on a socketpair
-or a netlink socket (`EINVAL`); a socket of a family, type, or protocol
+counter); `close_range`'s flags (`EINVAL`); `SO_PASSCRED` before
+connecting (no effect); a socket of a family, type, or protocol
 not there (`EAFNOSUPPORT`, or `EOPNOTSUPP`, `EINVAL`); a netlink request
 but the route dumps (an `EOPNOTSUPP` answer); a terminal ioctl but those
 `fs/pty.rs` has (`ENOTTY`). What is approximated on

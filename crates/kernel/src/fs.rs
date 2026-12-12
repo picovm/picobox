@@ -53,9 +53,10 @@ pub enum Kind {
         unread: Option<u32>,
     },
     Dev(Dev),
-    /// A pipe's end, or a socketpair's.
+    /// A pipe's end.
     Pipe(pipe::Stream),
-    /// A socket: an internet one, or a Unix one not of a socketpair.
+    /// A socket: an internet one, a Unix one (a socketpair's end too), or
+    /// a netlink one.
     Socket(crate::net::SocketRef),
     /// /proc/self/exe: a symlink to the running program's file.
     SelfExe,

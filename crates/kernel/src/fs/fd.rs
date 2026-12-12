@@ -193,7 +193,8 @@ pub fn ioctl(fd: u64, req: u64, arg: u64) -> Result<u64> {
         // What a read would get now (the JDK's available() asks a pipe).
         FIONREAD => {
             let n = match &f.borrow().node.borrow().kind {
-                Kind::Pipe(s) => s.rx.as_ref().map_or(0, |p| p.borrow().buf.len()),
+                Kind::Pipe(s) => s.waiting(),
+                Kind::Socket(s) => crate::net::waiting(s).ok_or(ENOTTY)?,
                 _ => return Err(ENOTTY), // glibc's resolver asks a UDP socket, and copes
             };
             user::bytes_mut(arg, 4).copy_from_slice(&(n as u32).to_le_bytes());

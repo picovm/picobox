@@ -1,6 +1,6 @@
 //! Open files and the file syscalls: paths, reading and writing, metadata,
-//! directories, and making pipes and socketpairs (which pipe.rs has). The
-//! fd table is in fd.rs.
+//! directories, and making pipes (which pipe.rs has). The fd table is in
+//! fd.rs.
 
 use crate::fd::{self, files, install};
 use crate::fs::{self, Data, Dev, Kind, NodeRef, lookup, start};
@@ -12,7 +12,6 @@ use core::cell::RefCell;
 use core::ops::Bound::{Excluded, Included, Unbounded};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
-use linux_raw_sys::net::{AF_UNIX, SOCK_SEQPACKET, SOCK_STREAM};
 use worldline_abi::{STDERR, STDOUT, WRITE};
 
 pub struct OpenFile {
@@ -179,7 +178,7 @@ pub fn write_bytes(f: &FileRef, bytes: &[u8]) -> Result<u64> {
         Kind::Dev(Dev::Stdout) => host::out(WRITE, STDOUT, bytes),
         Kind::Dev(Dev::Stderr) => host::out(WRITE, STDERR, bytes),
         Kind::Socket(s) => {
-            return crate::signal::sigpipe(crate::net::send(s, bytes, &[], Vec::new(), nonblock));
+            return crate::net::send_to(s, nonblock, bytes, &[], Vec::new(), 0);
         }
         Kind::Pty(end) => {
             let n = end.write(bytes).map_err(|e| if e == BLOCK && nonblock { EAGAIN } else { e });
@@ -464,8 +463,9 @@ fn chown(node: &NodeRef, uid: u64, gid: u64) -> Result<u64> {
 /// by what was written; a pipe's bytes are gone even if the write fails.
 pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Result<u64> {
     let (out, input) = (fd::get(out)?, fd::get(input)?);
-    let pipe = |f: &FileRef| matches!(f.borrow().node.borrow().kind, Kind::Pipe(_));
-    if in_off != 0 && pipe(&input) || out_off != 0 && pipe(&out) {
+    let stream =
+        |f: &FileRef| matches!(f.borrow().node.borrow().kind, Kind::Pipe(_) | Kind::Socket(_));
+    if in_off != 0 && stream(&input) || out_off != 0 && stream(&out) {
         return Err(ESPIPE);
     }
     if out.borrow().flags & O_ACCMODE == O_RDONLY {
@@ -518,36 +518,13 @@ pub fn mknodat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
 }
 
 pub fn pipe2(fds: u64, flags: u64) -> Result<u64> {
+    let flags = flags as u32;
     let pipe = fs::pipe::Pipe::new();
     let ends = [(Some(pipe.clone()), None, O_RDONLY), (None, Some(pipe), O_WRONLY)];
-    install_pair(S_IFIFO | 0o600, ends, flags as u32, fds)
-}
-
-/// Two connected ends, each reading what the other writes: AF_UNIX
-/// SOCK_STREAM (node uses them for its children's stdio), or SOCK_SEQPACKET
-/// as a stream (Rust's spawning sends its few bytes so, read at once).
-pub fn socketpair(domain: u64, ty: u64, sv: u64) -> Result<u64> {
-    let ty = ty as u32;
-    if domain as u32 != AF_UNIX || !matches!(ty & 0xf, SOCK_STREAM | SOCK_SEQPACKET) {
-        return Err(EOPNOTSUPP);
-    }
-    let packets = ty & 0xf == SOCK_SEQPACKET;
-    let (a, b) = (fs::pipe::Pipe::socket(packets), fs::pipe::Pipe::socket(packets));
-    let ends = [(Some(a.clone()), Some(b.clone()), O_RDWR), (Some(b), Some(a), O_RDWR)];
-    // SOCK_CLOEXEC and SOCK_NONBLOCK are O_CLOEXEC and O_NONBLOCK.
-    install_pair(S_IFSOCK | 0o777, ends, ty, sv)
-}
-
-type End = (Option<fs::pipe::PipeRef>, Option<fs::pipe::PipeRef>, u32);
-
-/// Give each end an fd, and write the two to `out`.
-fn install_pair(mode: u32, ends: [End; 2], flags: u32, out: u64) -> Result<u64> {
-    let cloexec = flags & O_CLOEXEC != 0;
-    let nonblock = flags & O_NONBLOCK;
     for (i, (rx, tx, access)) in ends.into_iter().enumerate() {
-        let node = fs::new_node(mode, Kind::Pipe(fs::pipe::Stream { rx, tx }));
-        let fd = install(open_file(node, access | nonblock), 0, cloexec)?;
-        user::bytes_mut(out + 4 * i as u64, 4).copy_from_slice(&(fd as u32).to_le_bytes());
+        let node = fs::new_node(S_IFIFO | 0o600, Kind::Pipe(fs::pipe::Stream { rx, tx }));
+        let fd = install(open_file(node, access | flags & O_NONBLOCK), 0, flags & O_CLOEXEC != 0)?;
+        user::write_struct(fds + 4 * i as u64, &(fd as u32))?;
     }
     Ok(0)
 }

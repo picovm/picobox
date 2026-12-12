@@ -1,6 +1,6 @@
-//! Pipes and socketpairs: byte streams inside the guest, with what a
-//! socketpair's write passes besides (files, credentials); named pipes
-//! open onto one.
+//! Pipes: byte streams inside the guest, for pipes and named pipes, and
+//! for sockets connected inside it (a socketpair, loopback, Unix), with
+//! what a Unix socket's write passes besides (files, credentials).
 
 use super::Kind;
 use crate::file::FileRef;
@@ -27,7 +27,7 @@ pub struct Pipe {
     pub writers: usize,
     had_reader: bool,
     had_writer: bool,
-    /// A socketpair's: each write's message, in order (a pipe keeps none).
+    /// A Unix socket's: each write's message, in order (a pipe keeps none).
     messages: Option<VecDeque<Message>>,
     /// SOCK_SEQPACKET's: a read takes one message, dropping what doesn't fit.
     packets: bool,
@@ -39,9 +39,18 @@ impl Pipe {
     fn no_reader(&self) -> bool {
         self.readers == 0 && self.had_reader
     }
+
+    /// How much a peek could take now: all there is, or a seqpacket's
+    /// next message.
+    fn next(&self) -> usize {
+        match &self.messages {
+            Some(messages) if self.packets => messages.front().map_or(0, |m| m.len),
+            _ => self.buf.len(),
+        }
+    }
 }
 
-/// What a socketpair's write sent besides its bytes: the files it passed
+/// What a Unix socket's write sent besides its bytes: the files it passed
 /// (SCM_RIGHTS) and its sender's credentials.
 struct Message {
     /// Its bytes not yet read.
@@ -71,7 +80,7 @@ impl Pipe {
         pipe
     }
 
-    /// One direction of a socketpair: its writes are messages.
+    /// One direction of a Unix socket's connection: its writes are messages.
     pub fn socket(packets: bool) -> PipeRef {
         let pipe = Pipe::new();
         pipe.borrow_mut().messages = Some(VecDeque::new());
@@ -125,8 +134,8 @@ fn copy_front(buf: &VecDeque<u8>, out: &mut [u8]) {
 }
 
 /// One end of a byte stream inside the guest: a pipe's end reads or writes
-/// its buffer; a socketpair's end, or a loopback connection's, reads one
-/// and writes the other's.
+/// its buffer; a connected socket's (a socketpair's, a loopback or Unix
+/// connection's) reads one and writes the other.
 pub struct Stream {
     pub rx: Option<PipeRef>,
     pub tx: Option<PipeRef>,
@@ -142,7 +151,7 @@ impl Stream {
             let more = pipe.writers > 0 || !pipe.had_writer;
             return if more { Err(would_block(nonblock)) } else { Ok(0) };
         }
-        let n = pipe.buf.len().min(out.len());
+        let n = pipe.next().min(out.len());
         copy_front(&pipe.buf, &mut out[..n]);
         Ok(n)
     }
@@ -226,6 +235,12 @@ impl Stream {
         }
         crate::proc::notify();
         Ok(n)
+    }
+
+    /// How much waits to be read (all of it, a seqpacket's too, as Linux's
+    /// FIONREAD says).
+    pub fn waiting(&self) -> usize {
+        self.rx.as_ref().map_or(0, |p| p.borrow().buf.len())
     }
 
     /// How much a write may put in now (no limit with no reader left: it
