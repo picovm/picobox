@@ -557,7 +557,7 @@ macro_rules! same_as_host {
     )*};
 }
 
-same_as_host!(bounds regs faultctx bigwrite files locks paths tls writes mmap sharedmap fork exec threads clone3 avx select signals unix badptr ignored bitset spin procpid waitmask maskretry pipehup pty netlink msgtrunc reused fpe int3 deepdirs sigthread);
+same_as_host!(bounds regs faultctx bigwrite files locks paths tls writes mmap sharedmap fork exec threads clone3 avx select signals unix badptr ignored bitset spin procpid waitmask maskretry pipehup pty netlink msgtrunc reused fpe int3 deepdirs sigthread reparented);
 
 /// epoll.rs, given a host server's port: each connection answered once
 /// the program has written 8 bytes to it, after the epoll_ctl that adds

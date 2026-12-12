@@ -436,15 +436,23 @@ pub(crate) fn end_process(status: u32) -> Result<u64> {
     paging::activate(kernook_abi::BOOT_PAGE_TABLES);
     p.state = State::Zombie(status);
     unpark(Key::Vfork { child: p.pid }, 1, Ok(p.pid as u64));
-    let orphaned = processes().any(|c| c.ppid == p.pid);
-    processes().filter(|c| c.ppid == p.pid).for_each(|c| c.ppid = 1);
-    if signal::sigchld(p.ppid, p.pid, status) {
-        TASKS.get().processes.retain(|c| c.get().pid != p.pid);
+    // Its children go to pid 1, which hears of those ended already, as
+    // Linux's reparent_leader tells it (dumb-init reaps only on the SIGCHLD
+    // it waits for); then its parent hears of it. Each child is reaped now
+    // if its parent ignores SIGCHLD.
+    let mut ended = Vec::new(); // allocated only for an ended child
+    for c in processes().filter(|c| c.ppid == p.pid) {
+        c.ppid = 1;
+        if let State::Zombie(status) = c.state {
+            ended.push((1, c.pid, status));
+        }
     }
-    sched::wake(Key::Process(p.ppid));
-    // Pid 1, their new parent, may reap those already ended.
-    if orphaned {
-        sched::wake(Key::Process(1));
+    let own = (p.ppid, p.pid, status);
+    for (parent, child, status) in ended.into_iter().chain([own]) {
+        if signal::sigchld(parent, child, status) {
+            TASKS.get().processes.retain(|c| c.get().pid != child);
+        }
+        sched::wake(Key::Process(parent));
     }
     Ok(0)
 }

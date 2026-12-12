@@ -46,7 +46,7 @@ one that names no key only by its deadline or a signal (the audit of
 
 | Wait | What ends it |
 |---|---|
-| `wait4`, `waitid` (a child not yet exited) | `Key::Process` of the waiter, named only as it blocks: a child's end (`end_process`, which wakes pid 1's too when it leaves orphans, pid 1 their new parent) |
+| `wait4`, `waitid` (a child not yet exited) | `Key::Process` of the waiter, named only as it blocks: a child's end (`end_process`, which wakes pid 1's too when it leaves orphans that have ended, pid 1 their new parent) |
 | `accept`, or a poll of a listener | the listener's `Key::Object`: a connect (`socket::connect_inside`) |
 | `sigtimedwait` | `Key::Process` of its process, named only as it blocks: a signal sent to it (`signal::send`), whichever thread it went to; its deadline |
 | `pause`, `rt_sigsuspend`, a wait's mask (ppoll's, pselect6's, epoll_pwait's), or any wait a signal it doesn't block ends | that signal: `signal::send` queues the thread it goes to |
@@ -209,7 +209,9 @@ it reaps), but when its parent ignores SIGCHLD (`SIG_IGN`, or
 `SA_NOCLDWAIT`): then it is reaped at exit, as Linux does, so a daemon
 that forks per request and never waits keeps no zombies, and a `wait4`
 waits for the children left, then gives `ECHILD`. Its children go to
-pid 1. When
+pid 1, and pid 1 is sent SIGCHLD for each that has ended already (reaped
+then if pid 1 ignores SIGCHLD), as Linux's `reparent_leader` does:
+dumb-init reaps only on the SIGCHLD it waits for. When
 pid 1 exits, the VM does, as a container does with its main process:
 with its exit code, or 128 + the signal that killed it, as a shell
 reports it. `setsid` returns the pid (there is one session), and process
