@@ -252,10 +252,8 @@ fn a_trace_line_joins_its_journal() {
 
 /// `--stat`'s fields after the run, on stderr: `--stat` a line each
 /// (the value, then the name), `--stat=json` one JSON line, the same
-/// names; stdout and the exit code the program's. Two runs of one
-/// program count the same instructions, and so does a replay of its
-/// journal; stdin's and stdout's bytes, the journal's responses (as
-/// `pbox journal -v` lists them) and its length are as counted. Where
+/// names; stdout and the exit code the program's. A run and a replay of
+/// its journal count the same instructions; its times are in order. Where
 /// the host has no counter (perf_event_paranoid, no PMU) `instructions`
 /// is unavailable (null), and the counts that need it aren't compared.
 /// An environment (`-d`) refuses it.
@@ -263,7 +261,7 @@ fn a_trace_line_joins_its_journal() {
 fn stat_counts_a_run_from_the_host() {
     let image = pinned("busybox");
     let journal = fresh(concat!(env!("CARGO_TARGET_TMPDIR"), "/stat.pbox"));
-    // cat's 3 bytes from stdin, then its end: two reads.
+    // cat's 3 bytes from stdin, to stdout.
     let stat = |flags: &[&str]| {
         let args = [&["run", "-i"], flags, &[&image, "sh", "-c", "cat; exit 3"]].concat();
         let mut command = pbox_command();
@@ -287,7 +285,6 @@ fn stat_counts_a_run_from_the_host() {
         })
         .collect();
     let field = |name| fields.iter().find(|(n, _)| *n == name).map(|(_, value)| *value);
-    assert_eq!((field("stdin_bytes"), field("stdout_bytes")), (Some("3"), Some("3")), "{text}");
     let json = stat(&["--stat=json", "--journal", journal]);
     let parsed = |json: &str| -> serde_json::Value {
         serde_json::from_str(json.lines().last().unwrap()).expect("one JSON line")
@@ -296,15 +293,11 @@ fn stat_counts_a_run_from_the_host() {
     // The JSON's keys come sorted (serde_json's map).
     let keys: Vec<&str> = recorded.as_object().unwrap().keys().map(String::as_str).collect();
     let mut names: Vec<&str> = fields.iter().map(|(name, _)| *name).collect();
-    names.extend(["journal_events", "journal_bytes"]);
     names.sort();
     assert_eq!(keys, names, "{text}{json}");
-    let journal_len = std::fs::metadata(journal).unwrap().len();
-    assert_eq!(recorded["journal_bytes"], journal_len);
-    let responses = pbox(&["journal", "-v", journal]).lines().count() as u64;
+    let all = ["first_output_us", "instructions", "started_unix_us", "vm_us", "wall_us"];
+    assert_eq!(keys, all, "its fields");
     let calls = |name: &str| recorded[name].as_u64().unwrap();
-    assert_eq!(calls("journal_events"), responses, "{json}");
-    assert!(calls("hypercalls_recv") >= 2, "{json}");
     // The VM made within the run, which started a moment ago.
     assert!(0 < calls("vm_us") && calls("vm_us") < calls("wall_us"), "{json}");
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
@@ -319,7 +312,6 @@ fn stat_counts_a_run_from_the_host() {
     let replay = pbox_command().args(["replay", "--stat=json", journal]).output().unwrap();
     assert_eq!(replay.status.code(), Some(3));
     let replayed = parsed(&String::from_utf8(replay.stderr).unwrap());
-    assert_eq!(replayed["hypercalls"], recorded["hypercalls"]);
     let detached = pbox_command().args(["run", "-d", "--stat", &image]).output().unwrap();
     if detached.status.success() {
         pbox(&["stop", String::from_utf8_lossy(&detached.stdout).trim()]);
@@ -380,26 +372,6 @@ fn run_counts() -> bool {
     let stderr = String::from_utf8(out.stderr).unwrap();
     let stat: serde_json::Value = serde_json::from_str(stderr.lines().last().unwrap()).unwrap();
     !stat["instructions"].is_null()
-}
-
-/// Two runs of one loop retire the same guest branches, exactly, where
-/// instructions differ by about 1 ppm (docs/running.md, "A run's
-/// counts"). Where the host has no counter they are unavailable (null).
-#[test]
-fn stat_branches_repeat_exactly() {
-    let image = pinned("busybox");
-    let run = || {
-        let loop_ = "i=0; while [ $i -lt 2000 ]; do i=$((i+1)); echo $i | cat >/dev/null; done";
-        let args = ["run", "--stat=json", &image, "sh", "-c", loop_];
-        let out = pbox_command().args(args).output().unwrap();
-        assert!(out.status.success());
-        let stderr = String::from_utf8(out.stderr).unwrap();
-        let stat: serde_json::Value = serde_json::from_str(stderr.lines().last().unwrap()).unwrap();
-        stat.get("branches").cloned().expect("branches")
-    };
-    let (first, second) = (run(), run());
-    assert!(first.is_null() || first.as_u64().unwrap() > 0, "{first:?}");
-    assert_eq!(first, second);
 }
 
 /// pbox needs nothing but itself to name the kernel's functions: a copy

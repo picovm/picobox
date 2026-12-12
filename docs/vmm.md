@@ -82,7 +82,7 @@ lints. The calls' heads (`Request`, `Response`, a POLL's pairs) are read and
 written a field at a time with no unsafe; `read_head`, left for the
 boot block and the kernel's own structs, is an `unsafe fn` (its `T`
 integers alone: no padding, bool, or references), so each call says so
-for its type. 92 blocks and 2 impls:
+for its type. 83 blocks and 2 impls:
 `picobox-vmm` 36 and `Mmap`'s Send and Sync
 (guest memory through `Mmap`'s pointer: the call area, `give_back`'s
 madvise, the madvise of RAM's 4 KiB and 2 MiB parts, the mapping itself and `Memory::guest_bytes_mut`, the kernel's first GiB and RAM alone, read-write;
@@ -91,11 +91,10 @@ bytes and back, a checkpoint's (`Cpu::as_bytes`, `from_bytes`);
 and live.rs's 18, libc calls with no std wrapper,
 its sockets and epoll, and a new fd taken as owned), `picobox-abi` 3, all in boot.rs (`read_head`,
 and the boot block's read and write), `picobox-image` 4 (the metadata read in place,
-`Tree::at` and `table`, and written out, `as_bytes`), `picobox-host` 42: libc calls with no std
+`Tree::at` and `table`, and written out, `as_bytes`), `picobox-host` 40 (pbox.rs 14, env/ 21, build.rs 2, profile.rs 2, checkpoint.rs 1): libc calls with no std
 wrapper (fork and stdio in pbox.rs and
-env/, perf in profile.rs,
-`getrusage` and KVM_GET_STATS_FD on the vCPU's fd in stat.rs), a new fd taken as owned, the metadata's `Tree::at`, build.rs's ELF
-headers. env/'s 17 (start.rs 8, server.rs 5, client.rs 3, mod.rs 1): three forks
+env/, perf in profile.rs), a new fd taken as owned, the metadata's `Tree::at`, build.rs's ELF
+headers. env/'s 21 (start.rs 12, server.rs 5, client.rs 3, mod.rs 1): three forks
 (relying on the server being one thread, so the child has every lock as
 it was), the child's `setpgid` and `dup2` onto stdio (std's handles go on
 using fds 0-2, now /dev/null), SIGCHLD ignored, the inherited fds'

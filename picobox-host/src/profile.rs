@@ -183,27 +183,20 @@ fn kernel_symbols() -> Vec<Symbol> {
     symbols.into_iter().filter(|s| s.addr >= KERNEL_VIRT).collect()
 }
 
-/// A perf event, as perf_event_attr's type and config.
-pub type Event = (u64, u64);
-const PERF_TYPE_HARDWARE: u64 = 0;
-pub const INSTRUCTIONS: Event = (PERF_TYPE_HARDWARE, 1); // PERF_COUNT_HW_INSTRUCTIONS
-pub const BRANCHES: Event = (PERF_TYPE_HARDWARE, 4); // PERF_COUNT_HW_BRANCH_INSTRUCTIONS
-
 /// A counter of this thread's guest instructions (perf's `instructions:G`),
 /// a read giving the count (tests bound a run's cost so).
 pub fn counter() -> io::Result<File> {
     let count_alone = 0;
-    open(INSTRUCTIONS, count_alone)
+    open(count_alone)
 }
 
-/// A counter of this thread's guest `event`s, whose
-/// read gives beside the count how long it was enabled and how long it
+/// A counter of this thread's guest instructions, whose read gives beside the count how long it was enabled and how long it
 /// had one of the PMU's counters (`--stat`'s, read by `timed_count`).
-pub fn timed_counter(event: Event) -> io::Result<File> {
+pub fn timed_counter() -> io::Result<File> {
     const PERF_FORMAT_TOTAL_TIME_ENABLED: u64 = 1 << 0;
     const PERF_FORMAT_TOTAL_TIME_RUNNING: u64 = 1 << 1;
     let times = PERF_FORMAT_TOTAL_TIME_ENABLED | PERF_FORMAT_TOTAL_TIME_RUNNING;
-    open(event, times)
+    open(times)
 }
 
 /// What a `timed_counter` counted, or None if it was without a PMU
@@ -220,21 +213,23 @@ pub fn timed_count(mut counter: &File) -> io::Result<Option<u64>> {
     Ok(ran_throughout.then_some(count))
 }
 
-/// perf_event_open of this thread's guest `event`s, a read giving
+/// perf_event_open of this thread's guest instructions, a read giving
 /// `read_format`'s fields.
-fn open((kind, config): Event, read_format: u64) -> io::Result<File> {
+fn open(read_format: u64) -> io::Result<File> {
     const ATTR_SIZE: u64 = 64; // the first version of perf_event_attr: its words below
     const EXCLUDE_HOST: u64 = 1 << 19;
     const PERF_FLAG_FD_CLOEXEC: u64 = 1 << 3;
+    const PERF_TYPE_HARDWARE: u64 = 0;
+    const PERF_COUNT_HW_INSTRUCTIONS: u64 = 1;
     let attr: [u64; 8] = [
-        kind | ATTR_SIZE << 32,
-        config,
+        PERF_TYPE_HARDWARE | ATTR_SIZE << 32,
+        PERF_COUNT_HW_INSTRUCTIONS,
         0, // sample_period: never overflowing
         0, // sample_type: nothing recorded
         read_format,
         EXCLUDE_HOST,
-        0,
-        0,
+        0, // wakeup_events and bp_type: no signal
+        0, // bp_addr: no breakpoint
     ];
     let (this_thread, any_cpu, no_group) = (0, -1, -1);
     // SAFETY: the kernel reads `attr`'s 64 bytes, the size it names.

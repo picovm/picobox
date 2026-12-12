@@ -43,11 +43,6 @@ impl<H: Responder, W: Write> Recorder<H, W> {
         Ok(())
     }
 
-    /// The journal recorded, if any, and its length so far (`journal`).
-    pub fn journal(&self) -> Option<&Prefix> {
-        self.journal.as_ref()
-    }
-
     /// The run ended; returns the responder it wrapped.
     pub fn finish(mut self) -> io::Result<H> {
         self.out.flush()?;

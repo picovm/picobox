@@ -85,44 +85,21 @@ part in it. The fields, in order:
   pinned one would read nothing once it lost its counter). It is opened
   only under `--stat`, as opening and reading it adds to a short run's
   time.
-- `branches`: the guest's branches retired
-  (`profile::BRANCHES`, perf's `branches:G`), by a counter opened as the instructions' is, and
-  unavailable where it is. Branches repeat exactly from run to run, the
-  instructions only to about 1 ppm: a host interrupt inside a `rep`
-  string instruction counts it twice, where no branch retires twice
-  (eight runs of one busybox loop).
 - `wall_us`: from the command's start (before the image is read) to
-  the stat's printing (after the journal's flush); `started_unix_us`, that start on the host's clock (µs since the
-  epoch, where other processes' logs are); `vm_us`,
-  from the start to the run's own start: the image read, the VM made (its
-  kernel copied in, KVM's VM, slots and vCPU), and the journal opened, before the counters are opened;
-  `first_output_us`, from the start to the guest's first write to stdout,
-  left out if it wrote none; `user_us`, `system_us`, and
-  `max_rss_kib`, the process's `getrusage` (the vCPU runs on its main
-  thread; guest RAM touched is in its resident peak).
-- `hypercalls`, and `hypercalls_<kind>` for dial, listen, accept,
-  recv, send, hangup, and poll: the calls the host answers or takes
-  output from (`stat::Counting`, around the host; a SEND the kernel's
-  console's too, with `--console`; KVM's `io_exits` has every call,
-  and its `halt_exits` the run's end).
-- `stdin_bytes`, `stdout_bytes`, `stderr_bytes`, `net_sent_bytes`,
-  `net_received_bytes`: from the output calls and the responses'
-  results (a peek's bytes not counted).
-- `kvm_exits`, `kvm_io_exits`, `kvm_mmio_exits`, `kvm_halt_exits`,
-  `kvm_irq_exits`, `kvm_signal_exits`, `kvm_pf_taken` (the EPT faults
-  KVM's MMU handled): KVM's own counters of the vCPU, read from its
-  binary stats fd (`KVM_GET_STATS_FD`); one this KVM lacks is left out,
-  all of them without the fd. These may differ run to run (host
-  interrupts, signals); the branches, the calls, and the bytes are
-  the same every run, the instructions to about 1 ppm (a counter that
-  can't be read leaves its fields out, or the guest's counts
-  unavailable: the exit stays the guest's).
-- `journal_events` and `journal_bytes`, with `pbox run --journal`: its
-  responses and its length.
+  the stat's printing (after the journal's flush).
+- `started_unix_us`: that start on the host's clock (µs since the
+  epoch, where other processes' logs are).
+- `vm_us`: from the start to the run's own start: the image read, the
+  VM made (its kernel copied in, KVM's VM, slots and vCPU), and the
+  journal opened, before the counter is opened.
+- `first_output_us`: from the start to the guest's first write to
+  stdout (`stat::Counting`, around the host), left out if it wrote none.
 
 Guest virtual time isn't among them: the host doesn't hold the guest's
-clock. A replay counts as its run did (the same responses), its parent's
-prefix too for a branch's journal, which it replays from boot. `pbox
+clock. A replay counts the instructions as its run did, to about 1 ppm
+(a host interrupt inside a `rep` string instruction counts it twice),
+its parent's prefix too for a branch's journal, which it replays from
+boot. `pbox
 run -d` refuses `--stat`; `pbox exec --stat[=json]` prints the
 `instructions` line alone, as above: the environment's server opens the
 counter on its thread, the vCPU's, as it takes a counted EXEC (a flag

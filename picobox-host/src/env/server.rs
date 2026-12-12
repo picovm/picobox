@@ -244,7 +244,7 @@ impl Server {
                     let counted = protocol::uncounted(&mut payload);
                     // This thread is the vCPU's: the guest's instructions
                     // from here until its EXITED.
-                    let open = || profile::timed_counter(profile::INSTRUCTIONS).ok();
+                    let open = || profile::timed_counter().ok();
                     let counter = counted.then(open);
                     self.command = Command::For { client, writing: true, feeding: false, counter };
                     // Its watch failed (no memory for it): the client let

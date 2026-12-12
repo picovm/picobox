@@ -691,7 +691,7 @@ mod tests {
         let out = File::create(&p).unwrap();
         let mut rec = Recorder::new(Live::new(fake), out, &header(), Some(name(&p))).unwrap();
         take_input(&mut rec);
-        let end = rec.journal().unwrap().end;
+        let end = rec.journal.as_ref().unwrap().end;
         rec.branch(File::create(&a).unwrap(), name(&a)).unwrap();
         let Ran::Exited(_) = guest(&mut rec).unwrap() else { panic!("paused") };
         rec.finish().unwrap();
