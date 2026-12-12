@@ -98,13 +98,13 @@ commands in it, each seeing what the last left. A fork is a second
 machine: it starts with everything the original had, then goes its own way.
 
 ```sh
-id=$(wl run -d busybox:musl)               # start one; prints its id
-wl exec $id sh -c 'echo hi > /tmp/note'    # each command sees what the last left
-copy=$(wl fork $id)                        # copy it, in 2 ms
-wl exec $copy sh -c 'echo bye > /tmp/note' # change the copy
-wl exec $id cat /tmp/note                  # hi: the original is untouched
-wl exec $copy cat /tmp/note                # bye
-wl stop $id; wl stop $copy
+orig=$(wl run -d busybox:musl)               # start one; prints its id
+wl exec $orig sh -c 'echo orig > /tmp/name'  # each command sees what the last left
+copy=$(wl fork $orig)                        # copy it, in 2 ms
+wl exec $copy sh -c 'echo copy > /tmp/name'  # change the copy
+wl exec $orig cat /tmp/name                  # orig: untouched
+wl exec $copy cat /tmp/name                  # copy
+wl stop $orig; wl stop $copy
 ```
 
 ### From agent harnesses
