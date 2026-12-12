@@ -40,8 +40,9 @@ fn now_ns() -> u64 {
     *NOW_NS.get()
 }
 
-pub fn now_secs() -> i64 {
-    ((now_ns() + *WALL_NS.get()) / 1_000_000_000) as i64
+/// The wall clock now, in ns since 1970 (a file's times).
+pub fn wall_ns() -> i64 {
+    (now_ns() + *WALL_NS.get()) as i64
 }
 
 pub fn uptime_ns() -> u64 {

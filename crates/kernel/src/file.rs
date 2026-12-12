@@ -83,6 +83,7 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
         Kind::File(d) if writable && flags & O_TRUNC != 0 => {
             d.owned().clear();
             crate::mm::refresh(&mut n, 0, u64::MAX);
+            n.mtime = crate::time::wall_ns();
         }
         _ => {}
     }
@@ -196,6 +197,7 @@ fn write_bytes(f: &FileRef, bytes: &[u8]) -> Result<u64> {
             }
             data[pos..pos + bytes.len()].copy_from_slice(bytes);
             crate::mm::refresh(&mut node, pos as u64, (pos + bytes.len()) as u64);
+            node.mtime = crate::time::wall_ns();
             drop(node);
             f.pos = (pos + bytes.len()) as u64;
         }
@@ -246,6 +248,7 @@ pub fn ftruncate(fd: u64, len: u64) -> Result<u64> {
         _ => return Err(EINVAL),
     }
     crate::mm::refresh(&mut node, len, u64::MAX);
+    node.mtime = crate::time::wall_ns();
     Ok(0)
 }
 
@@ -266,9 +269,9 @@ fn stat_node(dirfd: u64, path: u64, flags: u64) -> Result<NodeRef> {
 /// stat's information in statx's form (all it asks for, and no more).
 pub fn statx(dirfd: u64, path: u64, flags: u64, buf: u64) -> Result<u64> {
     let st = fs::stat(&stat_node(dirfd, path, flags)?);
-    let time = |secs: u64| statx_timestamp {
+    let time = |secs: u64, nsec: u64| statx_timestamp {
         tv_sec: secs as i64,
-        tv_nsec: 0,
+        tv_nsec: nsec as u32,
         __reserved: 0,
     };
     let mut x: statx = unsafe { core::mem::zeroed() };
@@ -276,8 +279,9 @@ pub fn statx(dirfd: u64, path: u64, flags: u64, buf: u64) -> Result<u64> {
     (x.stx_blksize, x.stx_nlink) = (st.st_blksize as u32, st.st_nlink as u32);
     (x.stx_uid, x.stx_gid, x.stx_mode) = (st.st_uid, st.st_gid, st.st_mode as u16);
     (x.stx_ino, x.stx_size, x.stx_blocks) = (st.st_ino, st.st_size as u64, st.st_blocks as u64);
-    (x.stx_atime, x.stx_ctime) = (time(st.st_atime), time(st.st_ctime));
-    x.stx_mtime = time(st.st_mtime);
+    x.stx_atime = time(st.st_atime as u64, st.st_atime_nsec as u64);
+    x.stx_ctime = time(st.st_ctime as u64, st.st_ctime_nsec as u64);
+    x.stx_mtime = time(st.st_mtime as u64, st.st_mtime_nsec as u64);
     x.stx_dev_minor = st.st_dev as u32;
     write_struct(buf, &x);
     Ok(0)
@@ -453,8 +457,8 @@ pub fn utimensat(dirfd: u64, path: u64, times: u64, flags: u64) -> Result<u64> {
     let mut n = node.borrow_mut();
     match nsec as u32 {
         UTIME_OMIT => {}
-        UTIME_NOW => n.mtime = crate::time::now_secs(),
-        _ => n.mtime = secs,
+        UTIME_NOW => n.mtime = crate::time::wall_ns(),
+        _ => n.mtime = secs * 1_000_000_000 + nsec,
     }
     Ok(0)
 }

@@ -50,8 +50,13 @@ ends as sockets, and asks). Some answers are fixed: `flock` and `fcntl`'s record
 locks always succeed (one environment, few contenders; `F_GETLK` finds
 nothing in the way), `statfs` describes a tmpfs, `fallocate` is
 unsupported (callers fall back), and `utimensat` sets the modification
-time, the only one kept (`make` and `tar -x` count on it), and fails on a
-missing file (busybox's `touch` creates one then). `statx` is `stat` in
+time and fails on a missing file (busybox's `touch` creates one then). A
+node keeps one time, in nanoseconds (stat's atime and ctime say the
+same): set when it is made, written, or truncated, or for a directory
+when a name is added or removed. Without it, `git status` missed a
+same-size edit (its index trusts the times) and `make` rebuilt nothing;
+nanoseconds because virtual time moves slowly (a session can sit within
+one second), and build tools compare to the nanosecond. `statx` is `stat` in
 its form. `fchdir` and `close_range` are as Linux's. `chown` and `chmod` change the
 node as for root, with no permission checks (none are made anywhere,
 but on changing ids). A thread has a user and a group id, each real,

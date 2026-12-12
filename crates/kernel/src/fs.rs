@@ -24,6 +24,8 @@ pub struct Node {
     pub mode: u32,
     pub uid: u32,
     pub gid: u32,
+    /// Its last change, in ns since 1970: written, truncated, or (for a
+    /// directory) a name added or removed. Atime and ctime say the same.
     pub mtime: i64,
     /// Dangling for the root, whose parent is itself.
     parent: Weak<RefCell<Node>>,
@@ -235,7 +237,7 @@ fn from_image(img: &Image<'static>, e: Entry, parent: Weak<RefCell<Node>>) -> No
         mode: e.mode,
         uid: e.uid,
         gid: e.gid,
-        mtime: e.mtime,
+        mtime: e.mtime * 1_000_000_000,
         parent,
         kind,
         pages: BTreeMap::new(),
@@ -263,7 +265,7 @@ pub fn new_node(mode: u32, kind: Kind) -> NodeRef {
         mode,
         uid: 0,
         gid: 0,
-        mtime: crate::time::now_secs(),
+        mtime: crate::time::wall_ns(),
         parent: Weak::new(),
         kind,
         pages: BTreeMap::new(),
@@ -387,7 +389,14 @@ pub fn insert(dir: &NodeRef, name: &[u8], mode: u32, kind: Kind) -> Result<NodeR
     let node = new_node(mode, kind);
     node.borrow_mut().parent = Rc::downgrade(dir);
     entries.insert(name.to_vec(), node.clone());
+    drop(entries);
+    touch(dir);
     Ok(node)
+}
+
+/// `node` changed now.
+pub fn touch(node: &NodeRef) {
+    node.borrow_mut().mtime = crate::time::wall_ns();
 }
 
 /// Remove `name` from `dir`: a directory (which must be empty) if
@@ -401,6 +410,7 @@ pub fn remove(dir: &NodeRef, name: &[u8], want_dir: bool) -> Result<()> {
         _ => {}
     }
     entries(dir)?.remove(name);
+    touch(dir);
     let mut n = node.borrow_mut();
     n.nlink = n.nlink.saturating_sub(1);
     Ok(())
@@ -504,8 +514,12 @@ pub fn stat(node: &NodeRef) -> stat {
         let n = node.borrow();
         (st.st_ino, st.st_mode, st.st_uid, st.st_gid) =
             (n.ino, n.mode as _, n.uid as _, n.gid as _);
-        let t = n.mtime as _;
-        (st.st_atime, st.st_mtime, st.st_ctime) = (t, t, t);
+        let (t, ns) = (
+            n.mtime.div_euclid(1_000_000_000),
+            n.mtime.rem_euclid(1_000_000_000),
+        );
+        (st.st_atime, st.st_mtime, st.st_ctime) = (t as _, t as _, t as _);
+        (st.st_atime_nsec, st.st_mtime_nsec, st.st_ctime_nsec) = (ns as _, ns as _, ns as _);
         if let Kind::File(d) | Kind::Symlink(d) = &n.kind {
             st.st_size = d.bytes().len() as _;
         }
