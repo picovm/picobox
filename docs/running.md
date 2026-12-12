@@ -125,6 +125,11 @@ the copy. Writing 16 MB takes 9 ms before a branch and 63 ms after, and
 leaves each side with about 33 MB of its own; reading costs nothing
 extra. So a copy costs what it writes, and an original that only serves
 as a template, never run again, costs nothing.
+Those are the old 6.8 host's; on this 7.0 host (2026-11-09, loaded) the
+fork takes 0.7 to 2.7 ms with 256 MB in use, the copy is ready 2.1 to
+4.5 ms after the pause (its memory slot alone 1.0-1.4 ms), and a first
+write about 10 us a page (the measurements, A start, a step, and a
+branch on Linux 7.0).
 
 ## Snapshot and restore (`Env::snapshot`, `Env::restore`)
 
