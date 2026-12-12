@@ -5,9 +5,10 @@
 //! sets up the vCPU.
 
 use kernook_abi::{
-    ANSWER_HEAD, Answer, BOOT, Boot, EXIT, EXIT_PANIC, HYPERCALL, HYPERCALL_BUF,
-    HYPERCALL_BUF_SIZE, KERNEL_ADDR, KERNEL_VIRT, LOG, MAX_RECV, MEMORY_MAX, PAGE_SIZE, RECV,
-    RELEASE, REQUEST_HEAD, Request, SEND, STDERR, STDIN, STDOUT, read_head, write_head,
+    ANSWER_HEAD, Answer, BOOT, Boot, DIAL, DIAL_AGAIN, DIAL_DATAGRAM, EXIT, EXIT_PANIC, HANGUP,
+    HYPERCALL, HYPERCALL_BUF, HYPERCALL_BUF_SIZE, KERNEL_ADDR, KERNEL_VIRT, LOG, MAX_RECV,
+    MEMORY_MAX, PAGE_SIZE, RECV, RELEASE, REQUEST_HEAD, Request, SEND, STDERR, STDIN, STDOUT, WAIT,
+    read_head, write_head,
 };
 use kvm_bindings::*;
 use kvm_ioctls::{Kvm, VcpuExit, VcpuFd, VmFd};
@@ -93,15 +94,14 @@ pub trait Host {
     /// `net`, the VM's host sockets, a WAIT polling `input` for STDIN. The answer goes in `answer`;
     /// returns its length.
     fn call(&mut self, net: &mut Net, request: &[u8], answer: &mut [u8]) -> io::Result<usize> {
-        net::well_made(request)?;
-        let Request { op, channel, arg, .. } = read_head(request);
-        if (op, channel) != (RECV, STDIN) {
-            return Ok(net.call(request, answer, self.input()));
-        }
+        let call = parse(request).map_err(io::Error::other)?;
+        let Call::Stdin { most } = call else {
+            return Ok(net.call(call, answer, self.input()));
+        };
         // Read into a buffer of ours, then copied: a pipe's read straight
         // into guest memory took 9% longer than the copy (the measurements).
         let mut bytes = [0; MAX_RECV];
-        let n = match self.read(&mut bytes[..arg as usize]) {
+        let n = match self.read(&mut bytes[..most]) {
             // A host with nothing to poll (`input`) has no "none yet".
             Err(e) if e.kind() == io::ErrorKind::WouldBlock && self.input() >= 0 => {
                 write_head(answer, Answer { result: -libc::EAGAIN as i64, time: 0 });
@@ -370,26 +370,22 @@ impl Guest {
     ) -> Result<Option<Exit>, Box<dyn Error>> {
         let len = request_len(port)?;
         let buf = &mut self.memory.as_mut_slice()[HYPERCALL_BUF as usize..][..HYPERCALL_BUF_SIZE];
-        let Request { op, channel, flags, .. } = read_head(buf);
-        let data = &buf[REQUEST_HEAD..len];
-        match (op, channel) {
-            (SEND, STDOUT | STDERR | LOG) => host.out(channel, data)?,
-            (RELEASE, _) => {
-                let frames = data.to_vec(); // they are in guest RAM
-                release(&frames, &self.memory, self.ram)
+        let request = &buf[..len];
+        // Output, and frames given back: all taken, nothing from outside.
+        let taken = match parse(request)? {
+            Call::Output { channel, bytes } => host.out(channel, bytes).map(|_| bytes.len())?,
+            Call::Release(frames) => {
+                let frames = frames.to_vec(); // they are in guest RAM
+                release(&frames, &self.memory, self.ram);
+                frames.len()
             }
-            (EXIT, _) if flags == EXIT_PANIC => return Ok(Some(Exit::KernelPanic)),
-            (EXIT, _) => return Ok(Some(Exit::Code(flags as u8))),
+            Call::Exit(exit) => return Ok(Some(exit)),
             _ => {
-                // Before any `Host` sees it, so none can skip the check.
-                net::well_made(&buf[..len])?;
                 return Ok((!self.call(host, len)?).then_some(Exit::Paused));
             }
-        }
-        // Output, and frames given back: all taken, nothing from outside.
-        let result = (len - REQUEST_HEAD) as i64;
+        };
         let buf = &mut self.memory.as_mut_slice()[HYPERCALL_BUF as usize..];
-        write_head(buf, Answer { result, time: 0 });
+        write_head(buf, Answer { result: taken as i64, time: 0 });
         Ok(None)
     }
 
@@ -434,6 +430,97 @@ pub fn walk(memory: &[u8], rip: u64, rsp: u64, rbp: u64) -> Vec<u64> {
         }
     }
     sample
+}
+
+/// A guest's request, parsed, its fields in range: each a thing the VMM
+/// does. The calls a `Host` answers (`Host::call`) are those but output,
+/// RELEASE, and EXIT.
+pub enum Call<'a> {
+    Output {
+        channel: u32,
+        bytes: &'a [u8],
+    },
+    Release(&'a [u8]),
+    Exit(Exit),
+    /// A RECV of stdin, at most `most`.
+    Stdin {
+        most: usize,
+    },
+    /// A connect, or a datagram socket, to the sockaddr `at` of `family`.
+    Dial {
+        channel: u32,
+        datagram: bool,
+        family: i32,
+        at: &'a [u8],
+    },
+    /// A dialed stream's connect asked again (`at` only to connect(2), on
+    /// a socket `Dial` made, an internet one, which the host checks).
+    DialAgain {
+        channel: u32,
+        at: &'a [u8],
+    },
+    /// `bytes`, a datagram to the sockaddr `to` (a stream's empty).
+    Send {
+        channel: u32,
+        to: &'a [u8],
+        bytes: &'a [u8],
+    },
+    /// At most `most`, `peek` MSG_PEEK or 0.
+    Recv {
+        channel: u32,
+        most: usize,
+        peek: i32,
+    },
+    /// The channels `listed`, each a channel and its events (u32s).
+    Wait {
+        timeout: u64,
+        listed: &'a [[u8; 8]],
+    },
+    /// Linux's SHUT_* or HANGUP_CLOSE.
+    Hangup {
+        channel: u32,
+        how: u32,
+    },
+}
+
+/// `request` as a `Call`. The kernel is ours, but a program may have taken
+/// it over: a request the kernel never makes (an op it doesn't know, a
+/// SEND's sockaddr past its data, a RECV past the answer, a WAIT with no
+/// timeout, a DIAL of no internet family: the VMM makes only internet
+/// sockets, and the kernel checks a program's address first) ends the
+/// VM, with an error, before any of it is used; fuzz/ holds it to that.
+pub fn parse(request: &[u8]) -> Result<Call<'_>, String> {
+    let Request { op, channel, arg, flags } = read_head(request);
+    let data = &request[REQUEST_HEAD..];
+    let most = arg as usize;
+    let family = data.first_chunk().map(|f| u16::from_le_bytes(*f) as i32);
+    let internet = family.filter(|&f| f == libc::AF_INET || f == libc::AF_INET6);
+    let datagram = flags == DIAL_DATAGRAM;
+    let call = match (op, channel) {
+        (SEND, STDOUT | STDERR | LOG) => Some(Call::Output { channel, bytes: data }),
+        (RELEASE, _) => Some(Call::Release(data)),
+        (EXIT, _) if flags == EXIT_PANIC => Some(Call::Exit(Exit::KernelPanic)),
+        (EXIT, _) => Some(Call::Exit(Exit::Code(flags as u8))),
+        (RECV, STDIN) if most <= MAX_RECV => Some(Call::Stdin { most }),
+        (DIAL, _) if flags == DIAL_AGAIN => Some(Call::DialAgain { channel, at: data }),
+        (DIAL, _) => internet.map(|family| Call::Dial { channel, datagram, family, at: data }),
+        (SEND, _) => {
+            data.split_at_checked(most).map(|(to, bytes)| Call::Send { channel, to, bytes })
+        }
+        (RECV, _) if most <= MAX_RECV => {
+            Some(Call::Recv { channel, most, peek: flags as i32 & libc::MSG_PEEK })
+        }
+        (WAIT, _) => data.split_first_chunk().map(|(timeout, listed)| Call::Wait {
+            timeout: u64::from_le_bytes(*timeout),
+            listed: listed.as_chunks().0,
+        }),
+        (HANGUP, _) => Some(Call::Hangup { channel, how: flags }),
+        _ => None,
+    };
+    let what = || format!("op {op}, channel {channel}, arg {arg}, flags {flags}");
+    call.ok_or_else(|| {
+        format!("a request the kernel never makes: {}, {} bytes", what(), data.len())
+    })
 }
 
 /// The request's length, from the hypercall's port write `port`: as the

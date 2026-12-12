@@ -245,7 +245,7 @@ fn a_reset_before_the_connect_is_asked_again_keeps_the_bytes() {
 }
 
 /// What fuzzing found (crates/vmm/fuzz's cargo-fuzz target), kept in
-/// tests/found: the inputs that panicked the VMM before `well_made`, and
+/// tests/found: the inputs that panicked the VMM before `parse`, and
 /// a corpus that covers what the target reached, as a guest's steps
 /// (tests/fuzz), each answered or the VM's end with an error, never a
 /// panic.

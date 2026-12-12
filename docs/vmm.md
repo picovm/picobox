@@ -104,26 +104,28 @@ The kernel is ours, built with the VMM, but a program may have taken it
 over (above), so `Guest::hypercall` takes nothing on trust. It decodes
 the port write once (`request_len`): one of other than 4 bytes, or a
 length short of a head or past the buffer, ends the VM with an error.
-Then it checks a request before any `Host` sees it (`net.rs`'s
-`well_made`), so that none, a replay's, can skip it (`Host::call`'s
-default checks again, for its other callers), for all the VMM reads of
-it: an op it knows, a SEND's sockaddr within its data, a RECV's most
-within the answer, a WAIT's timeout, and a DIAL's family an internet
-one. Any other request ends the VM, with an error saying what it was.
+Then it parses the request once, before any `Host` sees it, so that
+none, a replay's, can skip it (`parse`, into a `Call`: a plain enum, a
+variant per thing the VMM does, each field in range; `Host::call`'s
+default parses again, for its other callers, and hands `Net` the
+`Call`, whose functions take its fields and read the bytes no more): an
+op it knows, a SEND's sockaddr within its data, a RECV's most within the
+answer, a WAIT's timeout, and a DIAL's family an internet one. Any other
+request ends the VM, with an error saying what it was.
 So a guest's request ends its VM, with an error, and never panics the
 VMM; the fuzzer holds it to that (below). A RELEASE's frames outside
 guest memory are skipped. Every number the guest gives that addresses
 host memory is checked without overflow first: by `request_len`, by
-`well_made`, or by slicing, or, where `release` makes a raw pointer,
+`parse`, or by slicing, or, where `release` makes a raw pointer,
 each frame against memory's end before runs of them are made (a run's
 end, summed, could wrap past 2^64 to 0 and pass the bound). The sites:
 
 | Site | The guest's number | Checked by |
 |---|---|---|
 | `Guest::hypercall` | the port's length, the request's | `request_len`: 4 bytes, a head to HYPERCALL_BUF's 64 KiB |
-| `Host::call`, a RECV of stdin | `arg`, the most to read | `well_made`: at most MAX_RECV |
-| `net.rs`'s `send` | `arg`, a datagram's sockaddr's length | `well_made`: within the request's data |
-| `net.rs`'s `recv` | `arg`, the most to take | `well_made`: at most MAX_RECV, the answer's room past a datagram's sender's |
+| `Host::call`, a RECV of stdin | `arg`, the most to read | `parse`: at most MAX_RECV |
+| `net.rs`'s `send` | `arg`, a datagram's sockaddr's length | `parse`: within the request's data |
+| `net.rs`'s `recv` | `arg`, the most to take | `parse`: at most MAX_RECV, the answer's room past a datagram's sender's |
 | `release` (RELEASE) | each frame's address | aligned and below RAM's end, each before runs are made |
 | `walk` (profiling) | rip, rsp, rbp, and the frames they chain | each word within the kernel's image and stack, below BOOT |
 
@@ -139,7 +141,7 @@ at its own loopback peers, so nothing dials out (a network namespace
 needs privileges here), and a WAIT waits a millisecond at most. Each
 answer is checked, and the VM's sockets are all closed after. What it
 found is kept in `crates/vmm/tests/found` (the inputs that panicked the
-VMM before `well_made`, and a corpus covering what the target reaches),
+VMM before the check that is now `parse`, and a corpus covering what the target reaches),
 which `calls.rs`'s `found_by_fuzzing` replays on stable in the unit
 tier; a unit test in `lib.rs` releases every short run of frames around
 guest
