@@ -399,8 +399,7 @@ print(ctypes.string_at(base, 1))";
 }
 
 /// A step fills 256 MiB and exits; the next maps 256 MiB, made of the
-/// frames it freed (given back lazily, so the host may still hold the
-/// old data), and finds no trace of it.
+/// frames it freed, and finds no trace of it.
 #[test]
 fn reused_memory_reads_zero() {
     let python = image(&reference("python"));

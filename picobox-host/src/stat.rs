@@ -31,8 +31,7 @@ const KVM: [&str; 7] =
     ["exits", "io_exits", "mmio_exits", "halt_exits", "irq_exits", "signal_exits", "pf_taken"];
 
 /// What a host saw of the guest's calls (`Counting`): each kind's count
-/// by its op (DIAL to POLL: a RELEASE, the EXIT, and a PANIC are the
-/// VMM's alone), the responses (a journal's events), and the bytes of
+/// by its op (DIAL to POLL: the EXIT and a PANIC are the VMM's alone), the responses (a journal's events), and the bytes of
 /// stdin, stdout, stderr, and the network's each way.
 #[derive(Default)]
 pub struct Calls {
@@ -91,8 +90,13 @@ impl<H: Host> Host for Counting<H> {
         self.host.output(channel, bytes)
     }
 
-    fn respond(&mut self, call: Hypercall, data: &mut [u8]) -> io::Result<(Response, usize, Then)> {
-        let (response, n, then) = self.host.respond(call, data)?;
+    fn respond(
+        &mut self,
+        call: Hypercall,
+        data: &mut [u8],
+        give_back: &mut dyn FnMut(),
+    ) -> io::Result<(Response, usize, Then)> {
+        let (response, n, then) = self.host.respond(call, data, give_back)?;
         self.calls.responses += 1;
         self.calls.kinds[response.op as usize] += 1;
         // A result is a length, or an errno negative.
@@ -111,10 +115,6 @@ impl<H: Host> Host for Counting<H> {
             _ => {}
         }
         Ok((response, n, then))
-    }
-
-    fn drop_released(&self) -> bool {
-        self.host.drop_released()
     }
 }
 

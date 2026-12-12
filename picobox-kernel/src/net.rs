@@ -17,7 +17,7 @@
 use crate::pipe::copy_front;
 use crate::sched::{self, BLOCK, Key, would_block};
 use crate::socket::Received;
-use crate::{Global, Result, frame, hypercall, process};
+use crate::{Global, Result, hypercall, process};
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use core::cell::Cell;
@@ -566,15 +566,9 @@ pub fn ask(channels: impl Iterator<Item = (Channel, u32)> + Clone) {
     }
 }
 
-/// How long an idle guest with `frame::enough_freed` waits before it gives
-/// back: past a model's turn, so the next command finds its memory as it
-/// left it (docs/memory.md).
-const GIVE_BACK_AFTER: u64 = 10_000_000_000;
-
 /// What a `wait` came to.
 pub enum Waited {
-    /// A channel was ready, or memory went back: look again, for the time
-    /// left.
+    /// A channel was ready: look again, for the time left.
     Ready,
     /// The timeout passed, nothing ready.
     TimedOut,
@@ -584,11 +578,7 @@ pub enum Waited {
 
 /// When no thread can run: wait until a channel the blocked threads wait
 /// on (`awaited`, theirs together) is ready, or `timeout` ns (if any)
-/// pass, waking the ready ones' waiters. With enough freed and no
-/// deadline sooner, the POLL waits `GIVE_BACK_AFTER` at most, and nothing
-/// ready by then, the free memory goes back; after a branch too, when the
-/// host answers at once with nothing ready. The POLL's response
-/// decides, so a replay gives back where the run did.
+/// pass, waking the ready ones' waiters.
 pub fn wait(timeout: Option<u64>, awaited: impl Iterator<Item = Await>) -> Waited {
     for Await { channel: id, events } in awaited {
         // Hung up since; or gone, its reset, taken, all it had (an EPOLLET
@@ -597,31 +587,24 @@ pub fn wait(timeout: Option<u64>, awaited: impl Iterator<Item = Await>) -> Waite
             channel.asked |= events;
         }
     }
-    let timeout = timeout.unwrap_or(FOREVER);
-    let giving_back = timeout > GIVE_BACK_AFTER && frame::enough_freed();
-    let capped = if giving_back { GIVE_BACK_AFTER } else { timeout };
-    let Some((waited, ready)) = wait_for(capped, true) else { return Waited::NothingAwaited };
-    let early = waited < capped;
-    let give_back = !ready && (giving_back || early);
-    // Only now, the responses read: RELEASE writes where they are.
-    if give_back {
-        frame::give_back();
-    }
-    if ready || give_back { Waited::Ready } else { Waited::TimedOut }
+    let Some(ready) = wait_for(timeout.unwrap_or(FOREVER), true) else {
+        return Waited::NothingAwaited;
+    };
+    if ready { Waited::Ready } else { Waited::TimedOut }
 }
 
 /// One POLL for the channels asked about, each for the events asked; their
 /// responses kept, and the ready ones' waiters woken if `wake` (those of an
-/// edge whatever it is). The ns that passed, and whether any was ready;
-/// None if none was asked about (no POLL made).
-fn wait_for(timeout: u64, wake: bool) -> Option<(u64, bool)> {
+/// edge whatever it is). Whether any was ready; None if none was asked
+/// about (no POLL made).
+fn wait_for(timeout: u64, wake: bool) -> Option<bool> {
     let asked = || {
         let numbered = CHANNELS.get().iter_mut().zip(0..);
         let held = numbered.filter_map(|(c, id)| Some((id, c.as_mut()?)));
         held.filter(|(_, c)| c.asked != 0)
     };
     asked().next()?;
-    let (waited, responses) = hypercall::wait(timeout, asked().map(|(id, c)| (id, c.asked)));
+    let responses = hypercall::wait(timeout, asked().map(|(id, c)| (id, c.asked)));
     let mut ready = false;
     for ((id, channel), response) in asked().zip(responses) {
         let events = u32::from_le_bytes(*response);
@@ -642,7 +625,7 @@ fn wait_for(timeout: u64, wake: bool) -> Option<(u64, bool)> {
         }
         ready |= events != 0;
     }
-    Some((waited, ready))
+    Some(ready)
 }
 
 /// Channel `id`'s last edge's number: an EPOLLET entry on its socket

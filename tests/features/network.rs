@@ -162,13 +162,11 @@ print(select.select(xs + fds[1:], [], [], 0)[0] == [xs[8], fds[1]])",
             &mut self,
             call: Hypercall,
             data: &mut [u8],
+            give_back: &mut dyn FnMut(),
         ) -> std::io::Result<(Response, usize, picobox_host::Then)> {
             self.1[0] += matches!(call, Hypercall::Poll { .. }) as usize;
             self.1[1] += matches!(call, Hypercall::Dial { .. }) as usize;
-            self.0.respond(call, data)
-        }
-        fn drop_released(&self) -> bool {
-            self.0.drop_released()
+            self.0.respond(call, data, give_back)
         }
     }
     let reference = reference("python");
@@ -252,16 +250,14 @@ fn a_connect_whose_channel_is_gone_fails() {
             &mut self,
             call: Hypercall,
             data: &mut [u8],
+            give_back: &mut dyn FnMut(),
         ) -> std::io::Result<(Response, usize, picobox_host::Then)> {
             match call {
                 Hypercall::Dial { .. } => {
                     Ok((Response::to(&call, 0, 0), 0, picobox_host::Then::Run))
                 }
-                _ => self.0.respond(call, data),
+                _ => self.0.respond(call, data, give_back),
             }
-        }
-        fn drop_released(&self) -> bool {
-            self.0.drop_released()
         }
     }
     let script = format!(

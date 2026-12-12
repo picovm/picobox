@@ -40,7 +40,7 @@ type Responded = (i64, u64, Vec<u8>);
 /// `call`, as `host` responds to it: its response's result, time, and data.
 fn call<S: Source>(host: &mut Live<S>, call: Hypercall) -> Responded {
     let mut data = vec![0u8; MAX_RECV + SOCKADDR_IN6_SIZE];
-    let (head, n, Then::Run) = host.respond(call, &mut data).unwrap() else { panic!() };
+    let (head, n, Then::Run) = host.respond(call, &mut data, &mut || {}).unwrap() else { panic!() };
     (head.result, head.time, data[..n].to_vec())
 }
 
@@ -128,8 +128,7 @@ fn wait_up_to(host: &mut Live<Piped>, timeout: u64) -> (i64, Vec<u8>) {
 
 /// A signal to the host mid-POLL (SIGWINCH, its handler a no-op, so the
 /// poll is interrupted) is no answer: the POLL waits out its time, as the
-/// guest reads one with nothing ready as its timeout passed (and may give
-/// memory back).
+/// guest reads one with nothing ready as its timeout passed.
 #[test]
 fn a_signal_mid_wait_is_no_answer() {
     extern "C" fn nothing(_: i32) {}
@@ -145,7 +144,9 @@ fn a_signal_mid_wait_is_no_answer() {
         assert_eq!(unsafe { libc::pthread_kill(me as libc::pthread_t, libc::SIGWINCH) }, 0);
     });
     let ms = 1_000_000;
-    assert_eq!(wait_up_to(&mut host, 100 * ms), (100 * ms as i64, vec![0; 4]));
+    let start = std::time::Instant::now();
+    assert_eq!(wait_up_to(&mut host, 100 * ms), (0, vec![0; 4]));
+    assert!(start.elapsed().as_millis() >= 100, "answered at {:?}", start.elapsed());
     signal.join().unwrap();
 }
 

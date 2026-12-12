@@ -861,12 +861,9 @@ impl<H: picobox_host::Host> picobox_host::Host for Settled<H> {
         &mut self,
         call: picobox_abi::Hypercall,
         data: &mut [u8],
+        give_back: &mut dyn FnMut(),
     ) -> io::Result<(picobox_abi::Response, usize, picobox_host::Then)> {
-        self.host.respond(call, data)
-    }
-
-    fn drop_released(&self) -> bool {
-        self.host.drop_released()
+        self.host.respond(call, data, give_back)
     }
 }
 

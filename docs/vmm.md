@@ -1,7 +1,7 @@
 # The VMM: the boundary
 
 `picobox-vmm` turns KVM into the smallest machine our kernel needs: one
-vCPU, guest RAM, the image mapped read-only after it, and nine hypercalls,
+vCPU, guest RAM, the image mapped read-only after it, and eight hypercalls,
 each a write to one I/O port, through which the guest asks the host for anything. It is the security
 boundary: whatever the guest does, it reaches the host only through that
 hypercall, the first of the three interfaces (`design.md`): **the
@@ -14,9 +14,9 @@ counted with the VMM. Its code:
 
 | File | Its job |
 |---|---|
-| `picobox-vmm/src/lib.rs` | in this order: the Policy section (the port write's length, `request_len`; each response against its call, `check_response`; RELEASE's range check, `runs`; the MSRs the guest may touch are abi's `GUEST_MSRS`, which the x86 section's `msr_filter` installs), which checks what needs the VM's facts and never acts: with abi's `decode`, what a security review reads; the `Host` and `Vm`'s run loop, which hands the guest's calls to it (output to its `output`, the rest to its `respond`), with `hypercall` and `release`; the lifecycle (`save`, `freeze`, the `Frozen` a branch or snapshot copies, `Frozen::resume`); memory (guest RAM and the image, `Memory`, over an `Mmap`, and `Image`, and the KVM VM's slots, `kvm_vm`); x86 and KVM (the CPUID, `PINNED`; the boot page tables, `boot_page_tables`; the vCPU in 64-bit mode, `create_vcpu`, and its state for a branch; `msr_filter`); last, the constants the run loop uses on a probe's exit (the host arms the probes, sets the signal mask, and reads the registers itself, in `picobox-host/src/profile.rs`, through `Vm::vcpu`) |
-| `picobox-host/src/respond.rs` | `Live`, a live host: a `Source`'s output and stdin (`output`, `stdin`, `stdin_fd`, `now`), the VM's sockets, and a branch's give-back (`AfterBranch`), responding to a read of stdin itself and the rest by `Net` (a POLL after a branch answered at once); and `Net`: the guest's dialed channels as host sockets, each call on one passed to its socket, and POLL's poll of them, of their edges, and of stdin's fd, polled again for the time left after a signal (a branch's copy starts with none) |
-| `picobox-abi` | what both sides share, in four modules that lib.rs re-exports (every path `picobox_abi::X`): `hypercall.rs`, the calls (the port; the op numbers and `OP_NAMES`, made together from one list by `operations!`; POLL's constants, `MAX_SEND` and `MAX_RECV`, the fixed channels and `POLL_ROOM`; the call area, `Shared`; `Channel` (one from boot or dialed: `dialed` says which), `Kind`, `How`; and `Hypercall`, with `encode`, `decode`, and `brings_input`, the time rule, but for a POLL's own timeout, which picobox-host's respond.rs tells by `timed_out`) and the request and response heads (`Request` and `Response`, each read and written a field at a time, little-endian, by `read` and `write`, with no unsafe; the live host's constructor `Response::to`; a POLL pair, made by `pair` and read by `unpair`); `address.rs`, internet addresses as sockaddrs (`inet_addr`, `sockaddr`; a sockaddr's family, `FAMILY_LEN` and `is_family`) and the guest's own (`GUEST_IP` and its network's `GUEST_PREFIX`, `is_own_addr`); `memory.rs`, the memory layout (the first 2 MiB's table, `FRAME_LISTS` and its parts, the page tables' entry bits); and `boot.rs`, the boot block (with `read_head` and `write_head`, unsafe, for it and the kernel's own structs) and the state the kernel starts in (the CPU state both set up: segment selectors, XCR0, the syscall MSRs and `GUEST_MSRS`, all the guest may touch; the release programs see); Kani's proofs in `proofs.rs` |
+| `picobox-vmm/src/lib.rs` | in this order: the Policy section (the port write's length, `request_len`; each response against its call, `check_response`; the pages the guest's free counts say it gives back, `free_runs`; the MSRs the guest may touch are abi's `GUEST_MSRS`, which the x86 section's `msr_filter` installs), which checks what needs the VM's facts and never acts: with abi's `decode`, what a security review reads; the `Host` and `Vm`'s run loop, which hands the guest's calls to it (output to its `output`, the rest to its `respond`), with `hypercall`; the lifecycle (`save`, `freeze`, the `Frozen` a branch or snapshot copies, `Frozen::resume`); memory (guest RAM and the image, `Memory`, over an `Mmap`, with `give_back`, the free 2 MiB pages back to the host by the kernel's counts, and `Image`, and the KVM VM's slots, `kvm_vm`); x86 and KVM (the CPUID, `PINNED`; the boot page tables, `boot_page_tables`; the vCPU in 64-bit mode, `create_vcpu`, and its state for a branch; `msr_filter`); last, the constants the run loop uses on a probe's exit (the host arms the probes, sets the signal mask, and reads the registers itself, in `picobox-host/src/profile.rs`, through `Vm::vcpu`) |
+| `picobox-host/src/respond.rs` | `Live`, a live host: a `Source`'s output and stdin (`output`, `stdin`, `stdin_fd`, `now`), the VM's sockets, responding to a read of stdin itself and the rest by `Net`; and `Net`: the guest's dialed channels as host sockets, each call on one passed to its socket, and POLL's poll of them, of their edges, and of stdin's fd, polled again for the time left after a signal, and after giving back the guest's free memory once idle 10 s (`GIVE_BACK_AFTER_MS`; a branch's copy starts with no sockets) |
+| `picobox-abi` | what both sides share, in four modules that lib.rs re-exports (every path `picobox_abi::X`): `hypercall.rs`, the calls (the port; the op numbers and `OP_NAMES`, made together from one list by `operations!`; POLL's constants, `MAX_SEND` and `MAX_RECV`, the fixed channels and `POLL_ROOM`; the call area, `Shared`; `Channel` (one from boot or dialed: `dialed` says which), `Kind`, `How`; and `Hypercall`, with `encode`, `decode`, and `brings_input`, the time rule, but for a POLL's own timeout, which picobox-host's respond.rs tells by `timed_out`) and the request and response heads (`Request` and `Response`, each read and written a field at a time, little-endian, by `read` and `write`, with no unsafe; the live host's constructor `Response::to`; a POLL pair, made by `pair` and read by `unpair`); `address.rs`, internet addresses as sockaddrs (`inet_addr`, `sockaddr`; a sockaddr's family, `FAMILY_LEN` and `is_family`) and the guest's own (`GUEST_IP` and its network's `GUEST_PREFIX`, `is_own_addr`); `memory.rs`, the memory layout (the first 2 MiB's table, `FRAME_LISTS`, the free counts at `FREE_COUNTS`, and `frame_lists`, the one layout of the kernel's tables both sides call, the page tables' entry bits); and `boot.rs`, the boot block (with `read_head` and `write_head`, unsafe, for it and the kernel's own structs) and the state the kernel starts in (the CPU state both set up: segment selectors, XCR0, the syscall MSRs and `GUEST_MSRS`, all the guest may touch; the release programs see); Kani's proofs in `proofs.rs` |
 
 ## The boundary
 
@@ -47,7 +47,7 @@ command, its environment and directory, `picobox-init`), by abi's `boot_block`; 
 guest; the kernel reads it back with abi's `read_boot` before its first call, which writes over it), and the image's files: its
 layers, then its metadata, as `Image` (each file's fd and length, and
 where guest memory's 4 KiB pages end, which the host works out from
-RAM's size and the metadata's inode count, abi's `small_pages_end`: the
+RAM's size, the image's length and the metadata's inode count, abi's `small_pages_end`: the
 host's `Layer` holds each open and mapped), which the VMM maps without reading. The
 host checks RAM's size (64 MiB at least, `MEMORY_MAX` with the image)
 and the boot block's length (`picobox_host::boot`: the whole call area, 512 KiB, at most); the VMM takes them as given. The
@@ -57,9 +57,9 @@ in the VM's own RAM (the image's files mapped private and read-only after it, ea
 a branch of the VM copies its files.
 At run time the guest writes output, kernel messages, and its exit, reads
 stdin (with `pbox run -i`, and in a live environment, where stdin carries
-the commands; the host responds with the end at once for a run with none), uses the network, and gives freed memory back.
+the commands; the host responds with the end at once for a run with none), and uses the network; the host takes freed memory back by the kernel's counts, with the guest stopped (`memory.md`).
 
-That is the VMM's whole interface: nine hypercalls, each an `out` to the I/O
+That is the VMM's whole interface: eight hypercalls, each an `out` to the I/O
 port `HYPERCALL_PORT` (`picobox-abi`). The call area, abi's `Shared` at
 `HYPERCALL_AREA`'s start in guest RAM, is a request area (a `Request`
 head and `MAX_SEND`, 256 KiB, of data) and then a response area (256 KiB
@@ -82,10 +82,10 @@ lints. The calls' heads (`Request`, `Response`, a POLL's pairs) are read and
 written a field at a time with no unsafe; `read_head` and
 `write_head`, left for the boot block and the kernel's own structs, are
 `unsafe fn`s (their `T` integers alone: no padding, bool, or
-references), so each call says so for its type. 103 blocks and 2 impls:
-`picobox-vmm` 15 and `Mmap`'s Send and Sync
-(guest memory through `Mmap`'s pointer: the call area, RELEASE's
-madvise, the mapping itself and `Memory::ram_mut`, its RAM alone, read-write;
+references), so each call says so for its type. 104 blocks and 2 impls:
+`picobox-vmm` 16 and `Mmap`'s Send and Sync
+(guest memory through `Mmap`'s pointer: the call area, `give_back`'s
+counts and madvise, the mapping itself and `Memory::ram_mut`, its RAM alone, read-write;
 kvm-ioctls' `set_xsave` and `set_user_memory_region`;
 the boot block's head), `picobox-abi` 4, all in boot.rs (`read_head`
 and `write_head`, and the boot block's read and write), `picobox-image` 4 (the metadata read in place,
@@ -130,7 +130,7 @@ the guest's side has its own list (`kernel.md`, "unsafe").
 
 ## The calls: byte channels
 
-The guest and the host exchange bytes on numbered channels, by nine
+The guest and the host exchange bytes on numbered channels, by eight
 calls, one operation each, each synchronous: the guest stops while the host acts, and a VM
 stops (for a branch, a snapshot, or a replay's end) only after a
 response, so a stopped one has no call in flight; every call is one
@@ -188,7 +188,7 @@ outside (a RECV's, on CONTROL or a dialed channel, or an ACCEPT's, none an
 -errno, and a POLL's but its own timeout's), 0 on the rest. A call on
 a channel the host doesn't know (a branch's copy's, one a replay dialed)
 is -ECONNRESET, but a HANGUP's of all of it, 0, and a DIAL's, which dials it. errnos are Linux's, and so are
-sockaddrs in responses (sockaddr_in and sockaddr_in6, from the host's calls as they are). The VMM responds to a SEND on CONTROL, STDOUT, STDERR, or CONSOLE and to RELEASE
+sockaddrs in responses (sockaddr_in and sockaddr_in6, from the host's calls as they are). The VMM responds to a SEND on CONTROL, STDOUT, STDERR, or CONSOLE
 itself, and EXIT has no response; a `Host` responds to the rest.
 
 | op | channel | arg | flags | data | Response |
@@ -199,31 +199,27 @@ itself, and EXIT has no response; a `Host` responds to the rest.
 | RECV (4) | a dialed one, a stream's or a datagram one's; or `CONTROL` | the most to take, at most `MAX_RECV` | 1 to peek (Linux's MSG_PEEK), or 0; on `CONTROL` 0 | - | how many came (0: the end), at most the most, then the bytes, on a datagram channel after the sender in `SOCKADDR_IN6_SIZE` bytes; or -errno (-EAGAIN: none yet); never waits. On `CONTROL`: with the time of `Source::now`, -EAGAIN for none yet (a live environment's, for a POLL on CONTROL; `pbox run -i` reads blocking), and the host may stop the VM after it |
 | SEND (5) | a dialed one; or one from boot, `CONTROL`, `STDOUT`, `STDERR`, or `CONSOLE` | - | 1 (TO) for an address first (a dialed one's alone: the kernel's, a datagram's), or 0 | the destination if TO, a sockaddr (its family says its length), then the bytes | how many the socket took, or -errno (-EAGAIN: none fit; a stream's with an address the host socket's own answer, Linux's -EISCONN); on `CONTROL`, `STDOUT`, `STDERR`, or `CONSOLE` their count, all taken (`Host::output`) |
 | HANGUP (6) | a dialed one | - | 0, 1, 2: a direction, Linux's SHUT_RD, SHUT_WR, SHUT_RDWR, the channel staying; 3: all of it, the channel gone (`How`) | - | a direction: the host's shutdown's 0 or -errno (a listener's, or an unconnected datagram socket's, -ENOTCONN, as Linux's); all of it: 0 |
-| POLL (7) | - | - | - | `Poll { channels, timeout }` (poll(2)'s order); on the wire the timeout first: a timeout (u64 ns, `FOREVER` for none), then a (channel, events) pair of u32s for each channel awaited (dialed ones, CONTROL), each once (the kernel's; `decode` doesn't check for repeats, harmless to the host), one at least; events: POLLIN, POLLOUT, and `EDGE` | the ns that passed, then a u32 of events for each pair, in its order (0: none yet); a channel with an error or hung up, or unknown (CONTROL never is), has all it awaits at once with POLLERR and POLLHUP, and an unknown one POLLNVAL too, and `EDGE` if it awaits one; none ready by the timeout, or sooner after a branch (`AfterBranch`): the kernel may then give memory back (RELEASE: `memory.md`); a host poll that fails (more pollfds, two a pair, than the host's soft RLIMIT_NOFILE: a POLL our kernel never makes) answers its -errno, which `check_response` refuses: the host's error, ending the VM |
-| RELEASE (8) | - | - | - | the addresses (u64s) of free whole 2 MiB pages (`HUGE_PAGE_SIZE`), each 2 MiB-aligned | the data's length, all taken; the pages read as their old data or zero after, and those not whole pages of RAM are skipped |
-| EXIT (9) | - | the program's exit code, its low byte (at most 255); or `KERNEL_PANIC` (256), a kernel panic, its line on the console before | - | - | none: the VM is done (after a panic `pbox` exits 255) |
+| POLL (7) | - | - | - | `Poll { channels, timeout }` (poll(2)'s order); on the wire the timeout first: a timeout (u64 ns, `FOREVER` for none), then a (channel, events) pair of u32s for each channel awaited (dialed ones, CONTROL), each once (the kernel's; `decode` doesn't check for repeats, harmless to the host), one at least; events: POLLIN, POLLOUT, and `EDGE` | 0, then a u32 of events for each pair, in its order (0: none yet); a channel with an error or hung up, or unknown (CONTROL never is), has all it awaits at once with POLLERR and POLLHUP, and an unknown one POLLNVAL too, and `EDGE` if it awaits one; a host poll that fails (more pollfds, two a pair, than the host's soft RLIMIT_NOFILE: a POLL our kernel never makes) answers its -errno, which `check_response` refuses: the host's error, ending the VM |
+| EXIT (8) | - | the program's exit code, its low byte (at most 255); or `KERNEL_PANIC` (256), a kernel panic, its line on the console before | - | - | none: the VM is done (after a panic `pbox` exits 255) |
 
 Why these calls: the
 network is at the socket level (`design.md`), so DIAL,
 LISTEN, ACCEPT, RECV, SEND, HANGUP, and POLL are a host
 socket's socket and connect, listen, accept, receive, send or sendto, shutdown or close, and poll, the kernel's sockets each one call from the host's;
 output is a call on a channel from boot, so a program's stdout and a
-connection's bytes cross the same way; RELEASE gives memory back, the
-one thing the host takes that isn't bytes; and EXIT ends the VM
+connection's bytes cross the same way; and EXIT ends the VM
 (a kernel panic's makes `pbox` exit 255, after the registers and the rip's
 function: `debugging.md`). A connection's RECV never waits,
 so the VM waits only in POLL, and in a RECV on CONTROL from a host that
 reads it blocking (`pbox run -i`). POLL's `EDGE` is
-EPOLLET's edges, from an epoll per host socket (`network.md`). When the
-guest gives memory back is its own call (`memory.md`): an idle POLL
-that times out with enough freed; and after a branch the host's, which
-answers the next POLL at once (`AfterBranch`), the kernel, finding
-nothing ready before its timeout, giving back, and `Host::drop_released`
-(true only from that answer to the next call) has `release` drop the
-pages (`MADV_DONTNEED`), shared with the other copy, rather than free
-them lazily (`MADV_FREE`, which skips a page another process maps).
+EPOLLET's edges, from an epoll per host socket (`network.md`). Memory
+is no call: the kernel counts each 2 MiB page's free frames where the
+host reads them (abi's `FREE_COUNTS`), and the host takes back the
+pages counted free, with the vCPU stopped, in a POLL's wait idle 10 s
+(lazily, `MADV_FREE`) and before a branch's or a snapshot's fork, in `Vm::save` (`MADV_DONTNEED`:
+`memory.md`).
 
-The responses of all but output (a SEND on CONTROL, STDOUT, STDERR, or CONSOLE), RELEASE,
+The responses of all but output (a SEND on CONTROL, STDOUT, STDERR, or CONSOLE)
 and EXIT come from outside the VM: those are the inputs a journal
 records, one event each, whatever the call. A RECV on CONTROL is made
 when a read of stdin finds nothing the kernel read ahead; with nothing
@@ -233,8 +229,7 @@ socket), so between commands the guest runs on. `pbox run -i`'s
 terminal is read blocking still (`Source::stdin_fd` none): its whole VM
 waits at the RECV on CONTROL, as before. A live environment stops after a RECV on CONTROL
 it responds to with -EAGAIN; poll says stdin is always readable (not yet fixed).
-Memory goes back by RELEASE, a call of its own (a list of free 2 MiB
-pages' addresses), not with an input. A LISTEN crosses only its port: the host listens at the environment's address, or
+A LISTEN crosses only its port: the host listens at the environment's address, or
 answers `EACCES` with `--no-publish` (at most 64 a VM, `MAX_LISTENERS`, a
 listen past them `EMFILE`), and an ACCEPT on it
 takes a connection, whose response is the new channel and the peer, an input as any
@@ -258,14 +253,14 @@ op it knows, each channel as its row says (a dialed one a `Channel`), each
 sockaddr an internet one exactly as `sockaddr` writes it (a SEND's at its data's start), a
 most at most `MAX_RECV`, a port within a u16, an exit code within a byte (or `KERNEL_PANIC`), flags within
 what their row has, a POLL's timeout and whole pairs (one at least, each
-CONTROL or a dialed channel, its events within POLLIN, POLLOUT, and `EDGE`),
-and a RELEASE's whole aligned u64s. Any other
+CONTROL or a dialed channel, its events within POLLIN, POLLOUT, and `EDGE`).
+Any other
 request ends the VM, `Exit::Refused`, saying what it was (`pbox` reports it and exits 255).
 So a guest's request ends its VM, Refused, and never panics the
 VMM; the fuzzer holds it to that (below). A security review reads abi's
 `decode` and `picobox-vmm/src/lib.rs`'s Policy section (with what holds the
 rest to them: `hypercall`'s one cast to `Shared`, `run`'s catch-all exit
-Refused, `release`'s `madvise` of `runs`' pages, and the x86 section's
+Refused, `give_back`'s `madvise` of the pages it counts free, and the x86 section's
 `msr_filter`).
 
 `Exit::Refused` is the guest's breach of the contract; the host's own
@@ -284,12 +279,11 @@ the filter) makes any other rdmsr or wrmsr an exit, Refused, so a copy's
 saved state (`Cpu`, the syscall MSRs `KERNEL_MSRS`, with EFER and the bases in
 the special registers) is all the guest could have set.
 
-A RELEASE's pages not whole
-2 MiB pages of RAM are skipped. Every number the guest gives that addresses
+Every number the guest gives that addresses
 host memory is checked without overflow first: by `request_len`, by
-`decode`, or by slicing, or, where `release` makes a raw pointer,
-each page against RAM's end before runs of them are made (a run's
-end, summed, could wrap past 2^64 to 0 and pass the bound). The sites:
+`decode`, or by slicing; the free counts `give_back` reads address
+nothing: a page's address is the host's, from the count's index, within
+RAM and past the call area's 2 MiB. The sites:
 
 | Site | The guest's number | Checked by |
 |---|---|---|
@@ -298,20 +292,19 @@ end, summed, could wrap past 2^64 to 0 and pass the bound). The sites:
 | `respond.rs`'s `send` (a SEND with an address) | the destination, at the data's start | `decode`: within the request's data, an internet sockaddr exactly as `sockaddr` writes it (its family says its length) |
 | `respond.rs`'s `recv` | `arg`, the most to take | `decode`: at most MAX_RECV, the response's room past a datagram's sender's |
 | `respond.rs`'s `wait` | the pairs' channels | `decode`: whole pairs, each CONTROL or a `Channel` |
-| `release` (RELEASE) | each 2 MiB page's address | `decode`: aligned; `runs`: a whole page below RAM's end, each before runs are made |
+| `Memory::give_back` | the free counts, a u16 a 2 MiB page of RAM | `free_runs`: only whether each is 512; an address from the count's index, whole pages within RAM, never the first |
 | `picobox-host/src/profile.rs`'s `kernel_word` (by its `word`: the trace, and `report`, where a failed run's guest was) | an address in the kernel's half | within `Vm::guest_memory`, or None |
 
 `picobox-vmm/fuzz` holds three cargo-fuzz targets (libFuzzer, under
 AddressSanitizer, outside the workspace, on the tree's pinned nightly:
 `cargo fuzz run calls`, `decode`, or `vmm` in picobox-vmm). `decode`
-is abi's `decode` and the Policy's `runs` alone, no VMM, no host, and no
-sockets: any bytes, the first eight RAM's size and the rest a request of
+is abi's `decode` alone, no VMM, no host, and no
+sockets: any bytes, a request of
 a length `request_len` lets through, `decode` into a `Hypercall` whose
 slices all lie within the request and which `encode` writes back to
-bytes that decode to it again, or an error, and a RELEASE's `runs` whole
-2 MiB pages within RAM: what the others can't see (a slice past the
-request would read the area's other bytes unnoticed, and `release`'s
-MADV_FREE is lazy), with no host's cost a request.
+bytes that decode to it again, or an error: what the others can't see
+(a slice past the request would read the area's other bytes
+unnoticed), with no host's cost a request.
 `vmm` is the VMM alone, with no host code: a fake `Host` in the fuzz
 crate responds with a response of the bytes' choosing, of any size and
 content, and now and then a stop; whatever comes, `hypercall` never
@@ -334,8 +327,12 @@ found is kept in `picobox-host/tests/fuzz/found` (the inputs that panicked the
 VMM before the checks that are now `decode`, rewritten in the new format, with a corpus covering what the target reaches),
 which `picobox-host/tests/calls.rs`'s `found_by_fuzzing` replays on stable in the unit
 tier; abi's unit tests round-trip every operation through `encode` and
-`decode` and refuse each field out of its range, and `lib.rs`'s release every short run of 2 MiB pages around
-RAM's ends, and no part of a page. Kani proves what `decode` samples
+`decode` and refuse each field out of its range, and `lib.rs`'s
+`free_runs_are_whole_pages_of_ram_past_the_first` tries every way 12
+pages' counts can be (all `free_runs` looks at is whether each is
+512), and `give_back_takes_only_pages_counted_all_free` madvises a VM's
+memory by them (no fuzz target reaches `give_back`: the fake host never
+calls it). Kani proves what `decode` samples
 for every request up to 64 bytes, op by op (that a decoded call's
 slices lie within its request, up to 32 bytes), and the round trip within
 small bounds (`picobox-abi/src/proofs.rs`, `#[cfg(kani)]`; run by hand, not by the tests). A request only a taken-over kernel sends harms only its
@@ -362,8 +359,9 @@ of the memory alone (`hypercall`), so the fuzzer drives one with no vCPU
 which turns it into calls on a `Host`: a SEND on CONTROL, STDOUT, STDERR, or CONSOLE goes to its `output`, with the channel
 (the terminal for `pbox run`, a live environment's server, a buffer in
 tests, a journal wrapping any of them), and the VMM responds to it; every
-other call but RELEASE and EXIT goes to `Host::respond` as its `Hypercall`,
-with the response area's data, where the response's data goes; the
+other call but EXIT goes to `Host::respond` as its `Hypercall`,
+with the response area's data, where the response's data goes, and
+`give_back`, which a live host's wait calls once idle; the
 host returns the response's head (`Response::to`'s), its data's length,
 and whether to stop, and the VMM checks it and writes the head. A live host
 (`Live`, the picobox-host crate's) responds to it: a RECV on CONTROL by its

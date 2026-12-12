@@ -30,7 +30,6 @@ fn decoded_slices_within_request() {
     let slice = match call {
         Send { bytes, .. } => bytes,
         Poll { channels, .. } => channels.as_flattened(),
-        Release { pages } => pages.as_flattened(),
         _ => return,
     };
     let within = request.as_ptr_range();
@@ -60,10 +59,9 @@ fn any_address() -> SocketAddr {
 }
 
 /// decode(encode(call)) is the call, for every operation with its
-/// fields anywhere in their ranges, its bytes up to 8, one POLL pair,
-/// and RELEASE pages up to two (a second pair took it to 7.6 GiB of its
-/// 8 GiB cap, one 6.4 GiB; 16 bytes and an unwind of 65 passed
-/// 5 GB; an unwind of 25 leaves a memcmp unwound).
+/// fields anywhere in their ranges, its bytes up to 8, and one POLL pair
+/// (a second pair took it to 7.6 GiB of its 8 GiB cap; 16 bytes and an
+/// unwind of 65 passed 5 GB; an unwind of 25 leaves a memcmp unwound).
 #[kani::proof]
 #[kani::unwind(33)]
 #[kani::stub(alloc::fmt::format, no_message)]
@@ -78,11 +76,6 @@ fn hypercalls_round_trip() {
         let events = u32::from_le_bytes(events.try_into().unwrap());
         kani::assume(number == CONTROL || Channel::new(number).is_some_and(Channel::dialed));
         kani::assume(events & !AWAITABLE == 0);
-    }
-    let addresses = kani::any::<[u64; 2]>().map(u64::to_le_bytes);
-    let pages = &addresses[..kani::any_where(|&n: &usize| n <= 2)];
-    for page in pages {
-        kani::assume(u64::from_le_bytes(*page).is_multiple_of(HUGE_PAGE_SIZE));
     }
     let channel = any_dialed();
     let most = kani::any_where(|&most: &usize| most <= MAX_RECV);
@@ -107,8 +100,7 @@ fn hypercalls_round_trip() {
             Hangup { channel, how: how[kani::any_where(|&i: &usize| i < 4)] }
         }
         10 => Poll { channels, timeout: kani::any() },
-        11 => Release { pages },
-        12 => Exit { code: kani::any() },
+        11 => Exit { code: kani::any() },
         _ => Panic,
     };
     let mut buf = [0u8; REQUEST_HEAD + SOCKADDR_IN6_SIZE + 8];
@@ -132,7 +124,7 @@ macro_rules! per_op {
     ($n:literal, $unwind:literal) => {
         use super::*;
         per_op!(@ $n, $unwind, dial = DIAL, listen = LISTEN, accept = ACCEPT,
-            recv = RECV, send = SEND, hangup = HANGUP, poll = POLL, release = RELEASE, exit = EXIT,
+            recv = RECV, send = SEND, hangup = HANGUP, poll = POLL, exit = EXIT,
             unknown = kani::any_where(|&op: &u32| op == 0 || op > EXIT));
     };
     (@ $n:literal, $unwind:literal, $($name:ident = $op:expr),*) => {$(

@@ -186,8 +186,13 @@ impl<H: Host, W: Write> Host for Record<H, W> {
     /// Every response, a stop's too: its head, then its data; a POLL's own
     /// timeout as its channel count alone (`timed_out`), the guest's, which
     /// a replay makes again.
-    fn respond(&mut self, call: Hypercall, data: &mut [u8]) -> io::Result<(Response, usize, Then)> {
-        let (head, n, then) = self.host.respond(call, data)?;
+    fn respond(
+        &mut self,
+        call: Hypercall,
+        data: &mut [u8],
+        give_back: &mut dyn FnMut(),
+    ) -> io::Result<(Response, usize, Then)> {
+        let (head, n, then) = self.host.respond(call, data, give_back)?;
         let mut head_bytes = [0; RESPONSE_HEAD];
         head.write(&mut head_bytes);
         let channels;
@@ -216,10 +221,6 @@ impl<H: Host, W: Write> Host for Record<H, W> {
         }
         self.end += (len.len() + event_len) as u64;
         Ok((head, n, then))
-    }
-
-    fn drop_released(&self) -> bool {
-        self.host.drop_released()
     }
 }
 
@@ -566,14 +567,12 @@ fn timeout_channels(event: &[u8]) -> Option<u32> {
 }
 
 /// The bytes a POLL's own timeout's event stands for (`timed_out`):
-/// nothing ready on its `channels`, the timeout passed, no host time. A
-/// POLL awaiting another count fails `check_response`; a call other than a
-/// POLL, given a POLL's on channel 0 still, fails as another call.
-fn timeout_event(call: &Hypercall, channels: u32) -> Vec<u8> {
-    let timeout = if let Hypercall::Poll { timeout, .. } = *call { timeout } else { 0 };
+/// nothing ready on its `channels`, no host time. A POLL awaiting another
+/// count fails `check_response`; a call other than a POLL, given a POLL's
+/// on channel 0 still, fails as another call.
+fn timeout_event(channels: u32) -> Vec<u8> {
     let mut event = vec![0; RESPONSE_HEAD + channels as usize * size_of::<u32>()];
-    let result = timeout as i64; // FOREVER's is -1, which `check_response` refuses
-    Response { op: POLL, channel: 0, result, time: 0 }.write(&mut event);
+    Response { op: POLL, channel: 0, result: 0, time: 0 }.write(&mut event);
     event
 }
 
@@ -614,7 +613,12 @@ impl<H: Source> Host for Replay<'_, H> {
     /// world isn't there); one that doesn't fit the call (`check_response`) is a
     /// corrupted journal's, or a diverged run's. A POLL's own timeout's
     /// event, its channel count, is made a response here (`timeout_event`).
-    fn respond(&mut self, call: Hypercall, data: &mut [u8]) -> io::Result<(Response, usize, Then)> {
+    fn respond(
+        &mut self,
+        call: Hypercall,
+        data: &mut [u8],
+        _: &mut dyn FnMut(),
+    ) -> io::Result<(Response, usize, Then)> {
         if self.events.is_empty() {
             return Err(diverged("the program asked for input past its end"));
         }
@@ -627,7 +631,7 @@ impl<H: Source> Host for Replay<'_, H> {
         }
         let event = field(&mut self.events)?;
         let bytes: Cow<[u8]> = match timeout_channels(event) {
-            Some(channels) => timeout_event(&call, channels).into(),
+            Some(channels) => timeout_event(channels).into(),
             None => event.into(),
         };
         let (asked, got) = (Response::to(&call, 0, 0), Response::read(&bytes));
@@ -652,11 +656,6 @@ impl<H: Source> Host for Replay<'_, H> {
         let preemption_next = matches!(self.next_stop(), Next::At(_));
         let then = if stopped || preemption_next { Then::Stop } else { Then::Run };
         Ok((got, recorded.len(), then))
-    }
-
-    /// Never: a replay gives back lazily where the run did (memory only).
-    fn drop_released(&self) -> bool {
-        false
     }
 }
 
@@ -707,7 +706,7 @@ mod tests {
     fn guest(host: &mut dyn Host) -> io::Result<Ran> {
         let mut buf = [0u8; 64];
         loop {
-            let (_, n, Then::Run) = host.respond(STDIN_READ, &mut buf)? else {
+            let (_, n, Then::Run) = host.respond(STDIN_READ, &mut buf, &mut || {})? else {
                 return Ok(Ran::Stopped);
             };
             if n == 0 {
@@ -761,7 +760,7 @@ mod tests {
     /// One call of a replay of `events`, with a buffer of `size` for its
     /// data: the data's length, and whether it stops.
     fn ask(replay: &mut Replay<Fake>, size: usize) -> io::Result<(usize, Then)> {
-        let (_, n, then) = replay.respond(STDIN_READ, &mut vec![0; size])?;
+        let (_, n, then) = replay.respond(STDIN_READ, &mut vec![0; size], &mut || {})?;
         Ok((n, then))
     }
 
@@ -930,7 +929,7 @@ mod tests {
         let journal = record();
         let mut replay = Replay::new(Fake::default(), &journal).unwrap();
         ask(&mut replay, 64).unwrap();
-        let err = replay.respond(stdin_read(2), &mut [0; 64]).unwrap_err();
+        let err = replay.respond(stdin_read(2), &mut [0; 64], &mut || {}).unwrap_err();
         let want = "event 1: a response to Recv { channel: Channel(0), most: 2, peek: false } the guest can't be handed";
         assert!(err.to_string().contains(want), "{err}");
     }
@@ -992,7 +991,7 @@ mod tests {
 
     /// One read of stdin, served by `host`.
     fn take_input(host: &mut dyn Host) {
-        host.respond(STDIN_READ, &mut [0u8; 64]).unwrap();
+        host.respond(STDIN_READ, &mut [0u8; 64], &mut || {}).unwrap();
     }
 
     /// A live branch's journal (a branch of a branch too) is a file of its
@@ -1039,7 +1038,7 @@ mod tests {
         let mut replay = Replay::new(Fake::default(), &journal).unwrap();
         ask(&mut replay, 64).unwrap();
         let wait = Hypercall::Poll { channels: &[], timeout: 0 };
-        let err = replay.respond(wait, &mut [0; 64]).unwrap_err();
+        let err = replay.respond(wait, &mut [0; 64], &mut || {}).unwrap_err();
         let want = "event 1: the run asked POLL on 0, the recording's response was RECV on 0";
         assert!(err.to_string().ends_with(want), "{err}");
     }
@@ -1057,8 +1056,12 @@ mod tests {
         .concat();
         let mut replay = Replay::new(Fake::default(), &journal).unwrap();
         let [listener, into] = [5, 6].map(|n| Channel::new(n).unwrap());
-        replay.respond(Hypercall::Listen { channel: listener, port: 80 }, &mut [0; 64]).unwrap();
-        let err = replay.respond(Hypercall::Accept { listener, into }, &mut [0; 64]).unwrap_err();
+        replay
+            .respond(Hypercall::Listen { channel: listener, port: 80 }, &mut [0; 64], &mut || {})
+            .unwrap();
+        let err = replay
+            .respond(Hypercall::Accept { listener, into }, &mut [0; 64], &mut || {})
+            .unwrap_err();
         assert!(err.to_string().contains("event 1: a response to Accept"), "{err}");
     }
 
@@ -1115,7 +1118,7 @@ mod tests {
         let channels = [pair((CONTROL, 1))]; // POLLIN
         let wait = Hypercall::Poll { channels: &channels, timeout: 1_000_000 };
         let mut words = [9; 4];
-        let (head, n, _) = host.respond(wait, &mut words).unwrap();
+        let (head, n, _) = host.respond(wait, &mut words, &mut || {}).unwrap();
         (head, words[..n].to_vec())
     }
 
@@ -1137,7 +1140,7 @@ mod tests {
         let ran: Vec<_> = (0..3).map(|_| poll_once(&mut rec)).collect();
         let Ran::Exited(_) = guest(&mut rec).unwrap() else { panic!("paused") };
         rec.finish().unwrap();
-        let timed_out = Response { op: POLL, channel: 0, result: 1_000_000, time: 0 };
+        let timed_out = Response { op: POLL, channel: 0, result: 0, time: 0 };
         assert_eq!(ran, vec![(timed_out, vec![0; 4]); 3]);
         let events = parse(&journal).unwrap().1;
         assert_eq!(events[..24], [4, 0, 0, 0, 1, 0, 0, 0].repeat(3));
@@ -1163,7 +1166,7 @@ mod tests {
         let two = [pair((CONTROL, 1)), pair((FIRST_DIALED, 1))];
         let diverged = Hypercall::Poll { channels: &two, timeout: 1_000_000 };
         let mut replay = Replay::new(Fake::default(), &journal).unwrap();
-        let err = replay.respond(diverged, &mut [0; 8]).unwrap_err();
+        let err = replay.respond(diverged, &mut [0; 8], &mut || {}).unwrap_err();
         let want = "event 0: a response to Poll";
         assert!(err.to_string().contains(want), "{err}");
     }

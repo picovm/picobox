@@ -28,7 +28,12 @@ impl Host for Fake<'_> {
     fn output(&mut self, _: Channel, _: &[u8]) -> io::Result<()> {
         Ok(())
     }
-    fn respond(&mut self, call: Hypercall, data: &mut [u8]) -> io::Result<(Response, usize, Then)> {
+    fn respond(
+        &mut self,
+        call: Hypercall,
+        data: &mut [u8],
+        _: &mut dyn FnMut(),
+    ) -> io::Result<(Response, usize, Then)> {
         let result = i64::from_le_bytes(word(&mut self.bytes));
         let time = u64::from_le_bytes(word(&mut self.bytes));
         let len = u16::from_le_bytes(word(&mut self.bytes)) as usize % (data.len() + 1);
@@ -39,9 +44,6 @@ impl Host for Fake<'_> {
         let response = Response { time, ..Response::to(&call, result, 0) };
         self.given = Some((response, len));
         Ok((response, len, if stop { Then::Stop } else { Then::Run }))
-    }
-    fn drop_released(&self) -> bool {
-        false
     }
 }
 
@@ -71,12 +73,9 @@ libfuzzer_sys::fuzz_target!(|bytes: &[u8]| {
         let mut host = Fake { bytes, given: None };
         let ran = hypercall(&mut memory, &mut host, &port);
         bytes = host.bytes;
-        // Nothing past the response area changed (but what RELEASE gave
-        // back, which may read as zeros).
-        let released = matches!(call, Some(Ok(Hypercall::Release { .. })));
+        // Nothing past the response area changed.
         let outside = |m: &[u8]| [m[..response.start].to_vec(), m[response.end..].to_vec()];
-        let unchanged = outside(memory.ram()) == outside(&before);
-        assert!(released || unchanged, "a write outside the response");
+        assert!(outside(memory.ram()) == outside(&before), "a write outside the response");
         let Some(Ok(call)) = call else {
             assert!(matches!(ran, Ok(Some(Ran::Exited(Exit::Refused(_))))), "not refused");
             return;
@@ -85,7 +84,6 @@ libfuzzer_sys::fuzz_target!(|bytes: &[u8]| {
             (Hypercall::Exit { code }, Ok(Some(Ran::Exited(Exit::Code(c))))) => assert_eq!(c, code),
             (Hypercall::Panic, Ok(Some(Ran::Exited(Exit::KernelPanic)))) => {}
             (Hypercall::Send { channel, .. }, Ok(None)) if !channel.dialed() => {}
-            (Hypercall::Release { .. }, Ok(None)) => {}
             (call, ran) => {
                 let (head, len) = host.given.expect("the host was asked");
                 let fits = check_response(&call, &head, len).is_ok();

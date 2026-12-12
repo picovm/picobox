@@ -3,7 +3,7 @@
 use core::mem::offset_of;
 use core::net::SocketAddr;
 
-use crate::{HUGE_PAGE_SIZE, inet_addr, inet_addr_exactly, sockaddr};
+use crate::{inet_addr, inet_addr_exactly, sockaddr};
 
 // ## The calls
 
@@ -34,8 +34,7 @@ operations! {
     SEND = 5,
     HANGUP = 6,
     POLL = 7,
-    RELEASE = 8,
-    EXIT = 9,
+    EXIT = 8,
 }
 
 /// EXIT's code for a kernel panic (its console says why): past any program's,
@@ -161,8 +160,7 @@ enum Fixed {
 /// connection on a channel of the guest's choice; a `Send` goes to its
 /// channel's peer, or `to` (a datagram's), as write(2) and sendto(2); a
 /// `Hangup` ends a direction or the channel; a `Poll` lists its channels,
-/// (channel, events) pairs, u32s, each channel once, after its timeout; `Release`
-/// gives back 2 MiB pages, by address. A RECV and a SEND take a fixed
+/// (channel, events) pairs, u32s, each channel once, after its timeout. A RECV and a SEND take a fixed
 /// channel as a dialed one, by `decode`'s rule of which takes which;
 /// every other call, a dialed one alone. `Panic` is an EXIT whose code
 /// is `KERNEL_PANIC`.
@@ -175,7 +173,6 @@ pub enum Hypercall<'a> {
     Send { channel: Channel, to: Option<SocketAddr>, bytes: &'a [u8] },
     Hangup { channel: Channel, how: How },
     Poll { channels: &'a [[u8; PAIR_SIZE]], timeout: u64 },
-    Release { pages: &'a [[u8; 8]] },
     Exit { code: u8 },
     Panic,
 }
@@ -232,7 +229,6 @@ impl Hypercall<'_> {
             Poll { channels, timeout } => {
                 (POLL, 0, 0, 0, Fixed::Timeout(timeout), channels.as_flattened())
             }
-            Release { pages } => (RELEASE, 0, 0, 0, Fixed::None, pages.as_flattened()),
             Exit { code } => (EXIT, 0, code.into(), 0, Fixed::None, none),
             Panic => (EXIT, 0, KERNEL_PANIC, 0, Fixed::None, none),
         };
@@ -301,15 +297,6 @@ impl Hypercall<'_> {
                     }
                     let timeout = u64::from_le_bytes(*timeout);
                     Poll { channels, timeout }
-                }
-                RELEASE => {
-                    let (pages, []) = data.as_chunks() else { return None };
-                    let aligned =
-                        |page: &[u8; 8]| u64::from_le_bytes(*page).is_multiple_of(HUGE_PAGE_SIZE);
-                    if !pages.iter().all(aligned) {
-                        return None;
-                    }
-                    Release { pages }
                 }
                 EXIT if arg == KERNEL_PANIC => Panic,
                 EXIT => Exit { code: arg.try_into().ok()? },
@@ -441,7 +428,6 @@ mod tests {
         let to: SocketAddr = "127.0.0.1:80".parse().unwrap();
         let v6: SocketAddr = "[::1]:443".parse().unwrap();
         let pairs = [[0, 0, 0, 0, 1, 0, 0, 0], [5, 0, 0, 0, 4, 0, 1, 0]];
-        let pages = [(4 * HUGE_PAGE_SIZE).to_le_bytes()];
         let calls = [
             Dial { channel, kind: Kind::Tcp { to } },
             Dial { channel: last, kind: Kind::Tcp { to: v6 } },
@@ -459,7 +445,6 @@ mod tests {
             Hangup { channel, how: How::Write },
             Hangup { channel: last, how: How::All },
             Poll { channels: &pairs, timeout: FOREVER },
-            Release { pages: &pages },
             Exit { code: 255 },
             Panic,
         ];
@@ -483,8 +468,8 @@ mod tests {
 
     /// A field out of its range is no `Hypercall`: a channel not dialed, a
     /// RECV past what a response holds, an exit code past a byte, a POLL
-    /// with no pairs, an event no POLL awaits, a page not 2 MiB-aligned, a
-    /// fixed channel read, written, or dialed against its rules, an
+    /// with no pairs, an event no POLL awaits, a fixed channel read,
+    /// written, or dialed against its rules, an
     /// address cut short.
     #[test]
     fn hypercalls_out_of_range_are_refused() {
@@ -501,7 +486,6 @@ mod tests {
         assert!(request(EXIT, 0, KERNEL_PANIC + 1, 0, &[]));
         assert!(request(POLL, 0, 0, 0, &forever));
         assert!(request(POLL, 0, 0, 0, &[&forever[..], &[4, 0, 0, 0, 2, 0, 0, 0]].concat()));
-        assert!(request(RELEASE, 0, 0, 0, &4096u64.to_le_bytes()));
         assert!(request(DIAL, FIRST_DIALED, 0, TCP, &[1, 0, 0, 0]));
         assert!(request(17, 0, 0, 0, &[]));
         let d = FIRST_DIALED;

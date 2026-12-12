@@ -41,11 +41,10 @@ it and the kernel yielded (`processes.md`), a u32 no call's op is (`journal::PRE
 its `Stop`, the guest's user-mode conditional branches and 18 registers,
 152 bytes in all; a replay lands on it before it goes on (`Replay`'s
 `Preempts::next_stop`), and an index counts it as any event.
-Output, pages given back (RELEASE), the calls'
-requests, and the exit aren't recorded; a give-back follows from a POLL's
-response (its timeout passed, its channel count alone, or the host's early
-answer after a branch, nothing ready, recorded whole: `memory.md`), so a replay gives back where the
-run did. It wraps the `Host`, so it sees
+Output, the calls' requests, and the exit aren't recorded, nor the
+host's give-backs, which the guest never sees (`memory.md`). A journal
+replays under the build that recorded it: nothing marks a journal's
+build, and none is kept working across a change to the calls. It wraps the `Host`, so it sees
 exactly what crosses the boundary. Each response is one writev (its
 length, head, and data, the data not copied; a timeout's, its
 length and channel count), made before the guest is
@@ -135,10 +134,6 @@ journal's full path (a checkpoint may be written anywhere). The parent
 may go on growing (a live environment appends after a branch), and the
 prefix up to the end never changes, since a journal only appends. The
 response count isn't stored: it is the reading's (`journal::events`).
-After a live branch or snapshot, the original's and each copy's journal
-hold at most one response more than the run would have unbranched: the POLL the
-host answers at once there for the guest to give back (`memory.md`), recorded and replayed like any, and counted in
-`Server::at`; a replay gives it as recorded.
 
 One reader, `journal::read`, gives a journal's bytes as one file
 holding it all would: the parent's, read so in turn (a branch of a

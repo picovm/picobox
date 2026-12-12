@@ -143,7 +143,7 @@ field: boot makes its inode and holds it for good, so its slot in
 **unsafe.** Each unsafe operation is its own block with a `// SAFETY:`
 comment naming what it relies on; `main.rs` denies `unsafe_op_in_unsafe_fn`
 and clippy's `undocumented_unsafe_blocks`, so a new one without its comment
-fails the lints. A comment is a claim, not a proof: nothing checks it. 38
+fails the lints. A comment is a claim, not a proof: nothing checks it. 40
 blocks, by what they touch:
 
 - System registers and instructions, 11: `arch.rs` 8 (the boot setup of
@@ -157,12 +157,14 @@ blocks, by what they touch:
 - The hypercall port, 2 (`hypercall.rs`: the call area as `Shared`, and the
   port's `out`; the response's head is read by abi's safe `Response::read`).
 - The statics, 1: `Global::get`.
-- Raw pointers and plain data, 17: RAM through the direct map, 8
-  (`frame.rs`'s frame tables and `fs.rs`'s inode table, carved past
-  FRAME_LISTS at boot, a frame's bytes, the give-back's counts in the
-  free lists' unused slots; `paging.rs`'s page table; `hypercall.rs`'s
-  boot block and `main.rs`'s image metadata); the heap's free lists, 2
-  (`frame.rs`); the inode slots' raw `Rc` counts, 3 (`fs.rs`); C
+- Raw pointers and plain data, 19: `time.rs`'s clock at KERNEL_VIRT, 1;
+  RAM through the direct map, 8
+  (`frame.rs`'s free counts and frame tables and `fs.rs`'s inode table,
+  carved past FRAME_LISTS at boot, and a frame's bytes; `paging.rs`'s
+  page table; `hypercall.rs`'s boot block and `main.rs`'s image
+  metadata); a free count's index, unchecked, 1 (`frame.rs`'s
+  `FreeLists::count`, on the paths that take and free every frame); the
+  heap's free lists, 2 (`frame.rs`); the inode slots' raw `Rc` counts, 3 (`fs.rs`); C
   structs zeroed or read as bytes, 4 (`file.rs` 2, `exec.rs` 1, `user.rs`'s `write_struct`).
 
 Besides: `unsafe impl Sync for Global` and `GlobalAlloc for KernelHeap`
@@ -366,10 +368,11 @@ syscall too (`user::write_if_mapped`, `read_if_mapped`): each fault is
 put back at once and the access fails, so no syscall around them fails
 for it. A page no mapping gives (a shared mapping's far past its
 file's end, SIGBUS's) so kills the process or is skipped, not a panic. It reaches the
-VMM through `hypercall.rs`: a guest makes hypercalls, of nine kinds, each written by abi's `encode`,
+VMM through `hypercall.rs`: a guest makes hypercalls, of eight kinds,
+each written by abi's `encode`,
 one per VM exit, a request and its response
 (`hypercall::call`), and over them output, the run's end, the kernel's console,
-frames given back, and waits (`hypercall::wait`); CONTROL's reads,
+and waits (`hypercall::wait`); CONTROL's reads,
 kept ahead of the reader (`net::read_control`), and the network's calls are `net.rs`'s (`network.md`).
 
 `write_struct` copies a value's bytes, padding too, which Rust leaves

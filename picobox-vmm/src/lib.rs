@@ -30,13 +30,14 @@ use std::{ptr, slice};
 // What the guest may ask is a `Hypercall`, which only abi's
 // `Hypercall::decode` makes; this section checks what needs the VM's
 // facts, and never acts: the port write's length (`request_len`), each
-// response against its call before the guest sees it (`check_response`), RELEASE's
-// pages within RAM (`runs`); the MSRs the guest may touch are abi's
-// `GUEST_MSRS`, which the x86 section's `msr_filter` installs. (A guest's
-// addresses are not checked: they go to the host's sockets as they are,
-// docs/design.md's "Limits" says why.) A security review
-// reads abi's `decode` and this section; the fuzzer's `decode` and `vmm`
-// targets drive them.
+// response against its call before the guest sees it (`check_response`); the
+// MSRs the guest may touch are abi's `GUEST_MSRS`, which the x86 section's
+// `msr_filter` installs; and the pages the guest's free counts say it
+// gives back (`free_runs`). (A guest's addresses are not checked: they go
+// to the host's sockets as they are, docs/design.md's "Limits" says why.)
+// A security review reads abi's `decode` and this section; the fuzzer's
+// `decode` and `vmm` targets drive them, and `free_runs`'s test tries
+// every way its counts can be.
 
 /// The request's length, from the hypercall's port write `port`: as the
 /// kernel writes it, 4 bytes, a head and at most the request area. Any
@@ -71,17 +72,16 @@ pub fn check_response(call: &Hypercall, response: &Response, len: usize) -> Resu
     Err(format!("a response to {call:?} the guest can't be handed: {response:?}"))
 }
 
-/// The guest's 2 MiB `pages` (each aligned: `decode` refuses any other;
-/// from the guest: only those in its RAM count, each on its own; it frees
-/// none of the image's, never written) in runs of adjacent ones.
-pub fn runs(pages: &[[u8; 8]], ram: u64) -> Vec<std::ops::Range<u64>> {
-    let mut pages: Vec<u64> = pages.iter().map(|page| u64::from_le_bytes(*page)).collect();
-    // Each page on its own, before runs: a run's end, summed, could wrap
-    // past 2^64 and pass the bound.
-    pages.retain(|&page| page < ram && ram - page >= HUGE_PAGE_SIZE);
-    pages.sort_unstable();
-    let runs = pages.chunk_by(|a, b| b - a == HUGE_PAGE_SIZE);
-    runs.map(|run| run[0]..run[run.len() - 1] + HUGE_PAGE_SIZE).collect()
+/// The guest's 2 MiB pages its free `counts` (one a page of RAM, the
+/// guest's words) say are all free, in runs of adjacent ones, by byte
+/// range: whole pages of RAM, never the first, whatever the counts
+/// (`free_runs_are_whole_pages_of_ram_past_the_first`).
+fn free_runs(counts: &[[u8; 2]]) -> Vec<std::ops::Range<usize>> {
+    let free = |&page: &usize| u16::from_le_bytes(counts[page]) == HUGE_PAGE_FRAMES;
+    let free_pages: Vec<usize> = (1..counts.len()).filter(free).collect();
+    let huge = HUGE_PAGE_SIZE as usize;
+    let runs = free_pages.chunk_by(|a, b| b - a == 1);
+    runs.map(|run| run[0] * huge..(run[run.len() - 1] + 1) * huge).collect()
 }
 
 // ## The host and the run loop
@@ -94,18 +94,20 @@ pub trait Host {
     /// output (STDOUT, fd 1), its errors (STDERR, fd 2), kernel messages
     /// (CONSOLE), or init's messages (CONTROL).
     fn output(&mut self, channel: Channel, bytes: &[u8]) -> io::Result<()>;
-    /// A call whose response comes from outside the VM (all but output,
-    /// RELEASE, and the end): a live host's (the picobox-host crate's `respond`),
+    /// A call whose response comes from outside the VM (all but output
+    /// and the end): a live host's (the picobox-host crate's `respond`),
     /// or a replay's from its journal. The response's data goes in
     /// `data`; returns its head (`Response::to`'s), the data's length, and
     /// whether the VM stops after it. The VMM checks it (`check_response`) and
-    /// writes it.
-    fn respond(&mut self, call: Hypercall, data: &mut [u8]) -> io::Result<(Response, usize, Then)>;
-    /// Whether RELEASE's pages go at once (`release`), not lazily: after a
-    /// branch, where they are shared with the other copy, which MADV_FREE
-    /// leaves (docs/memory.md). Every host says, so a wrapper can't drop
-    /// it.
-    fn drop_released(&self) -> bool;
+    /// writes it. `give_back` gives the host the guest's free memory
+    /// lazily (`Memory::give_back`): a live host's wait calls it once the
+    /// guest has waited idle a while; a wrapper passes it on.
+    fn respond(
+        &mut self,
+        call: Hypercall,
+        data: &mut [u8],
+        give_back: &mut dyn FnMut(),
+    ) -> io::Result<(Response, usize, Then)>;
 }
 
 /// Whether the VM goes on or stops after a `Host`'s response (for a branch
@@ -272,45 +274,24 @@ pub fn hypercall(
         Err(why) => return Ok(Some(Ran::Exited(Exit::Refused(why)))),
     };
     // Output (a SEND on a channel from boot: `decode` gives it no
-    // address), and pages given back: all taken, nothing from outside.
+    // address): all taken, nothing from outside.
     let (response, then) = match call {
         Hypercall::Send { channel, bytes, .. } if !channel.dialed() => {
             host.output(channel, bytes)?;
             (Response::to(&call, bytes.len() as i64, 0), Then::Run)
         }
-        Hypercall::Release { pages } => {
-            release(pages, memory, host.drop_released());
-            (Response::to(&call, size_of_val(pages) as i64, 0), Then::Run)
-        }
         Hypercall::Exit { code } => return Ok(Some(Ran::Exited(Exit::Code(code)))),
         Hypercall::Panic => return Ok(Some(Ran::Exited(Exit::KernelPanic))),
         _ => {
+            let data = &mut shared.response[RESPONSE_HEAD..];
             let (response, len, then) =
-                host.respond(call, &mut shared.response[RESPONSE_HEAD..])?;
+                host.respond(call, data, &mut || memory.give_back(libc::MADV_FREE))?;
             check_response(&call, &response, len)?; // the host's fault, not the guest's
             (response, then)
         }
     };
     response.write(&mut shared.response);
     Ok((then == Then::Stop).then_some(Ran::Stopped))
-}
-
-/// Give the host back the guest's free 2 MiB pages, lazily: the host takes
-/// them when it is short of memory, and until then the guest's next use
-/// costs no fault-in. So the guest zeroes a frame it reuses. Whole pages
-/// only: giving back part of one splits it into 4 KiB pages, which the next
-/// use pays for in EPT faults. `drop`: dropped at once
-/// (MADV_DONTNEED), for pages a fork shares, which MADV_FREE leaves and
-/// a write then copies; the next use is a fresh page.
-fn release(pages: &[[u8; 8]], memory: &Memory, drop: bool) {
-    let advice = if drop { libc::MADV_DONTNEED } else { libc::MADV_FREE };
-    for run in runs(pages, memory.ram) {
-        let addr = memory.map.ptr.wrapping_add(run.start as usize);
-        // SAFETY: the run is RAM's (`runs`), the guest's to give up; no
-        // reference of ours reads it after (the call area's bytes, if the
-        // guest gave those, are read already).
-        unsafe { libc::madvise(addr.cast(), (run.end - run.start) as usize, advice) };
-    }
 }
 
 // ## Lifecycle: save, freeze, resume
@@ -331,8 +312,12 @@ impl Vm {
     /// KVM_RUN (KVM leaves rip on the `out` until the VMM has responded),
     /// so run it once with `immediate_exit`, which finishes it and returns
     /// before running anything more; else a copy would execute the `out`
-    /// again.
+    /// again. A save is for a fork (a branch, a snapshot), so the guest's
+    /// free memory is dropped first (`Memory::give_back`, MADV_DONTNEED):
+    /// shared after it, a copy's write would copy it, and MADV_FREE later
+    /// skips a page another process maps.
     pub fn save(&mut self) -> Result<Cpu, Box<dyn Error>> {
+        self.memory.give_back(libc::MADV_DONTNEED);
         let vcpu = &mut self.vcpu;
         vcpu.set_kvm_immediate_exit(1);
         let ran = vcpu.run().map(|_| ()).map_err(|e| e.errno());
@@ -416,7 +401,7 @@ pub struct Mmap {
 
 /// Guest memory and RAM's size: the mapping's first `ram` bytes are RAM,
 /// the image past them (`new`). Its fields are private, so every Memory
-/// passes `over`'s checks: RAM is within the mapping, which RELEASE's
+/// passes `over`'s checks: RAM is within the mapping, which `give_back`'s
 /// madvise, `ram_mut`, and the KVM slots rely on, and holds the call
 /// area, which `hypercall` relies on.
 pub struct Memory {
@@ -438,7 +423,7 @@ pub struct Image {
 // SAFETY: the mapping is the Mmap's own, unmapped only by its drop; a
 // layer is mapped read-only, so VMs on several threads can share it, and
 // every write to guest RAM (the guest's in KVM_RUN, `hypercall`'s
-// response, `release`'s madvise, the copies through `Memory::ram_mut`) goes
+// response, `give_back`'s madvise, the copies through `Memory::ram_mut`) goes
 // through the `Memory` that owns it, under `&mut`.
 unsafe impl Send for Mmap {}
 // SAFETY: as Send's.
@@ -524,6 +509,41 @@ impl Memory {
     /// RAM, to read.
     pub fn ram(&self) -> &[u8] {
         &self.map[..self.ram as usize]
+    }
+
+    /// Give the host back each 2 MiB page of RAM whose frames are all
+    /// free, by the kernel's free counts (abi's `FREE_COUNTS`). Only ever
+    /// with the vCPU stopped at a call, never inside an allocation, so the
+    /// counts are a finished state: `&mut`, which only the run loop (a
+    /// host's wait, through `Host::respond`'s `give_back`) and the host
+    /// holding a stopped VM have. Whole pages only: giving back part of
+    /// one splits it into 4 KiB pages, which the next use pays for in EPT
+    /// faults. The counts are the guest's words: an address is the host's,
+    /// from a count's index, and within RAM; not the first 2 MiB, the call
+    /// area's, whose request a host's wait still reads. A page given back
+    /// twice, or one the guest still uses (a kernel's bug), is the guest's
+    /// loss alone: it reads zeros or its old data. `advice` is madvise's:
+    /// MADV_FREE, lazily (the host takes the pages when it is short of
+    /// memory, and until then the guest's next use costs no fault-in, so
+    /// the kernel zeroes a frame it reuses), or MADV_DONTNEED, at once
+    /// (before a branch's fork, which would share the pages, and MADV_FREE
+    /// skips a page another process maps).
+    pub fn give_back(&mut self, advice: libc::c_int) {
+        let pages = (self.ram / HUGE_PAGE_SIZE) as usize;
+        let counts_end = FREE_COUNTS + pages as u64 * FREE_COUNT_BYTES;
+        assert!(counts_end <= self.ram, "the free counts are in RAM");
+        // SAFETY: the counts, a u16 for each of RAM's 2 MiB pages from
+        // FREE_COUNTS, lie in RAM (asserted), past the call area a
+        // caller may hold.
+        let counts = unsafe {
+            let at = self.map.ptr.add(FREE_COUNTS as usize);
+            slice::from_raw_parts(at.cast::<[u8; 2]>(), pages)
+        };
+        for run in free_runs(counts) {
+            // SAFETY: the run is RAM's (`free_runs`), the guest's to give
+            // up; no reference of ours reads it after.
+            unsafe { libc::madvise(self.map.ptr.add(run.start).cast(), run.len(), advice) };
+        }
     }
 
     /// RAM, to write: the image past it is read-only, so no `&mut`
@@ -837,7 +857,7 @@ const DR6_BREAKPOINTS: u64 = 0xf;
 mod tests {
     use super::*;
 
-    /// No Memory has RAM past its mapping: RELEASE's madvise would reach
+    /// No Memory has RAM past its mapping: `give_back`'s madvise would reach
     /// beyond it.
     #[test]
     #[should_panic(expected = "RAM is in the mapping")]
@@ -902,55 +922,62 @@ mod tests {
         assert!(request_len(short).is_err() && request_len(&long).is_err());
     }
 
-    /// Every run of 1 to 4 2 MiB pages, from 4 pages below 2^64 to past
-    /// the end of 4 pages of guest RAM: its pages in RAM, and nothing else,
-    /// even where the run's end wraps past 2^64 to 0 (which would free the
-    /// VMM's memory below the guest's). (The fuzzer can't see what
-    /// `release` gives back: MADV_FREE is lazy.)
+    /// For every way of 12 pages' counts being all free or not (all
+    /// `free_runs` looks at: a count is 512 or it isn't; the others here
+    /// 0, 511, 513 and u16::MAX in turn), the runs are each page counted
+    /// free but the first, exactly, as whole 2 MiB pages within RAM, and
+    /// as few as can be (no two adjacent).
     #[test]
-    fn release_only_guest_memory() {
-        const PAGES: i64 = 4;
-        let page = HUGE_PAGE_SIZE as i64;
-        for start in -PAGES..2 * PAGES {
-            for n in 1..=4 {
-                let pages: Vec<u8> =
-                    (start..start + n).flat_map(|p| (p * page).to_le_bytes()).collect();
-                let (from, to) = (start.max(0), (start + n).min(PAGES));
-                let expected = (from < to).then_some((from * page) as u64..(to * page) as u64);
-                let runs = runs(pages.as_chunks().0, (PAGES * page) as u64);
-                assert_eq!(runs, Vec::from_iter(expected), "{start} {n}");
+    fn free_runs_are_whole_pages_of_ram_past_the_first() {
+        const PAGES: usize = 12;
+        let huge = HUGE_PAGE_SIZE as usize;
+        let others = [0, HUGE_PAGE_FRAMES - 1, HUGE_PAGE_FRAMES + 1, u16::MAX];
+        for free in 0..1u32 << PAGES {
+            let is_free = |page: usize| free & (1 << page) != 0;
+            let count =
+                |page: usize| if is_free(page) { HUGE_PAGE_FRAMES } else { others[page % 4] };
+            let counts: Vec<[u8; 2]> = (0..PAGES).map(|page| count(page).to_le_bytes()).collect();
+            let runs = free_runs(&counts);
+            for run in &runs {
+                let whole = run.start.is_multiple_of(huge) && run.end.is_multiple_of(huge);
+                assert!(
+                    whole && huge <= run.start && run.start < run.end && run.end <= PAGES * huge
+                );
             }
+            let given: Vec<usize> =
+                runs.iter().flat_map(|run| run.start / huge..run.end / huge).collect();
+            let expected: Vec<usize> = (1..PAGES).filter(|&page| is_free(page)).collect();
+            assert_eq!(given, expected, "{free:#b}");
+            assert!(runs.windows(2).all(|pair| pair[0].end < pair[1].start), "{free:#b}");
         }
-        // A page past a RAM that ends within it is not RAM's.
-        assert_eq!(runs(&[(3 * page).to_le_bytes()], (3 * page + 4096) as u64), vec![]);
     }
 
-    /// What `release` gives back is whole 2 MiB pages, never part of one,
-    /// which would split the host's page: a RELEASE naming a 2 MiB
-    /// page's 4 KiB frame past its first, or any address not on a 2 MiB
-    /// boundary, is refused (`decode`), so `runs` sees only whole pages.
-    /// What the host then does with the pages (keeps them huge, splits or
-    /// reclaims them under pressure) is its own; this is all of ours.
+    /// What `give_back` gives back is the 2 MiB pages whose free count is
+    /// all their frames, dropped whole, and nothing else: not a page one
+    /// frame short, nor one whose count is past any page's (the guest's
+    /// word), nor the first 2 MiB, the call area's, whatever its count.
     #[test]
-    fn release_only_whole_2_mib_pages() {
-        let ram = 4 * HUGE_PAGE_SIZE;
-        let decoded_runs = |pages: &[u64]| {
-            let mut request = vec![0; REQUEST_HEAD];
-            Request { op: RELEASE, channel: 0, arg: 0, flags: 0 }.write(&mut request);
-            request.extend(pages.iter().flat_map(|page| page.to_le_bytes()));
-            match Hypercall::decode(&request) {
-                Ok(Hypercall::Release { pages }) => Some(runs(pages, ram)),
-                _ => None,
-            }
-        };
-        for frame in 1..HUGE_PAGE_SIZE / PAGE_SIZE {
-            assert_eq!(decoded_runs(&[HUGE_PAGE_SIZE + frame * PAGE_SIZE]), None);
+    fn give_back_takes_only_pages_counted_all_free() {
+        const PAGES: usize = 6;
+        let huge = HUGE_PAGE_SIZE as usize;
+        let rw = libc::PROT_READ | libc::PROT_WRITE;
+        let map = Mmap::new(PAGES * huge, rw, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1);
+        let mut memory = Memory::over(map.unwrap(), (PAGES * huge) as u64);
+        memory.ram_mut().fill(1);
+        let all = HUGE_PAGE_FRAMES;
+        for (page, count) in [all, all - 1, all, all, u16::MAX, all].into_iter().enumerate() {
+            let at = FREE_COUNTS as usize + page * FREE_COUNT_BYTES as usize;
+            memory.ram_mut()[at..][..2].copy_from_slice(&count.to_le_bytes());
         }
-        assert_eq!(decoded_runs(&[HUGE_PAGE_SIZE, 2 * HUGE_PAGE_SIZE + PAGE_SIZE]), None);
-        let runs = decoded_runs(&[HUGE_PAGE_SIZE, 3 * HUGE_PAGE_SIZE]);
-        assert_eq!(runs, Some(vec![HUGE_PAGE_SIZE..2 * HUGE_PAGE_SIZE, 3 * HUGE_PAGE_SIZE..ram]));
+        memory.give_back(libc::MADV_DONTNEED);
+
+        let page = |p: usize| &memory.ram()[p * huge..][..huge];
+        let all_are = |byte: u8, bytes: &[u8]| bytes.iter().all(|&b| b == byte);
+        // Page 1's bytes past the counts, which hold other values.
+        let past_counts = FREE_COUNTS as usize + PAGES * FREE_COUNT_BYTES as usize - huge;
+        let kept =
+            all_are(1, page(0)) && all_are(1, &page(1)[past_counts..]) && all_are(1, page(4));
+        assert!(kept, "a page kept is changed");
+        assert!([2, 3, 5].iter().all(|&p| all_are(0, page(p))), "a page not given back whole");
     }
 }
-
-#[cfg(kani)]
-mod proofs;

@@ -8,7 +8,7 @@ use super::start::{address, free_address, private_file, random_hex};
 use crate::checkpoint;
 use crate::journal::{Parent, Record};
 use crate::profile;
-use crate::respond::{AfterBranch, Input, ListenAt, Live, Net, Source, epoll_of};
+use crate::respond::{Input, ListenAt, Live, Net, Source, epoll_of};
 use crate::stat::Count;
 use picobox_abi::Channel;
 use picobox_init::{HEAD, SIGNAL, STDIN};
@@ -444,9 +444,6 @@ pub fn serve(mut vm: Vm, mut host: Served, journal: Option<String>) -> Result<()
             continue;
         }
         let Ok(state) = vm.save() else { continue };
-        // The original and each copy give back their free memory at once,
-        // dropping it (`AfterBranch`).
-        host.host().after_branch = AfterBranch::Cut;
         // One pause for all the copies: each sets itself up in its own
         // process while the next is forked.
         if forked(copies) {
@@ -648,7 +645,6 @@ pub(super) fn hold(
     // As `serve`'s (a restore's or a replay's snapshot never ran it).
     // SAFETY: SIG_IGN, no handler to run.
     unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
-    host.host().after_branch = AfterBranch::Cut;
     loop {
         let server = &host.host().source;
         if !readable(server.wait.as_raw_fd(), -1) {

@@ -94,15 +94,13 @@ pub fn boot_block() -> &'static [u8] {
 /// events awaited: POLL*, and EDGE) is ready: what each is ready for (an
 /// error or a hangup counts as what it awaits, for whoever reads or writes
 /// to find), in their order: little-endian u32s, the response in place (a
-/// slice, so the caller may write to what `channels` borrowed); and the ns
-/// that passed: none ready, `timeout`, but after a branch, when the host
-/// answers at once for memory back (docs/memory.md).
-pub fn wait(timeout: u64, channels: impl Iterator<Item = (u32, u32)>) -> (u64, &'static [[u8; 4]]) {
+/// slice, so the caller may write to what `channels` borrowed).
+pub fn wait(timeout: u64, channels: impl Iterator<Item = (u32, u32)>) -> &'static [[u8; 4]] {
     let pairs = &mut CALLS.get().pairs;
     pairs.clear();
     pairs.extend(channels.map(picobox_abi::pair));
-    let (waited, response) = call(&Hypercall::Poll { channels: pairs, timeout });
-    (waited.unwrap() as u64, &response.as_chunks::<4>().0[..pairs.len()])
+    let (_, response) = call(&Hypercall::Poll { channels: pairs, timeout });
+    &response.as_chunks::<4>().0[..pairs.len()]
 }
 
 /// Bytes out on CONTROL, STDOUT, STDERR, or CONSOLE, all taken, a SEND per
@@ -110,13 +108,6 @@ pub fn wait(timeout: u64, channels: impl Iterator<Item = (u32, u32)>) -> (u64, &
 pub fn output(channel: Channel, bytes: &[u8]) {
     for bytes in bytes.chunks(MAX_SEND) {
         let _ = call(&Hypercall::Send { channel, to: None, bytes });
-    }
-}
-
-/// Give the host back free 2 MiB pages (their addresses).
-pub fn give_back(pages: &[[u8; 8]]) {
-    for pages in pages.chunks(MAX_SEND / size_of::<[u8; 8]>()) {
-        let _ = call(&Hypercall::Release { pages });
     }
 }
 

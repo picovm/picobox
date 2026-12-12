@@ -29,16 +29,20 @@ fn host_time() -> u64 {
     now.map_or(0, |d| d.as_nanos() as u64)
 }
 
-/// Whether a response (its result and data) is a POLL's own timeout:
-/// nothing ready and the timeout passed (a zero one's look finding
-/// nothing too). The guest can predict it, so it carries no host time,
-/// and a journal holds it as its channel count alone, which a replay
-/// makes a response again (`journal::timeout_event`). The early
-/// answer after a branch (result 0, its timeout not passed) is not one.
+/// How long a guest waits idle before its free memory goes back: past a
+/// model's turn, so the next command finds its memory as it left it
+/// (docs/memory.md).
+const GIVE_BACK_AFTER_MS: i32 = 10_000;
+
+/// Whether a response (its result and data) is a POLL's own timeout: no
+/// error and nothing ready, which a POLL answers only once its timeout
+/// passed (a zero one's look finding nothing too). The guest can predict
+/// it, so it carries no host time, and a journal holds it as its channel
+/// count alone, which a replay makes a response again
+/// (`journal::timeout_event`).
 pub(crate) fn timed_out(call: &Hypercall, result: i64, data: &[u8]) -> bool {
-    let Hypercall::Poll { timeout, .. } = *call else { return false };
     let nothing_ready = data.iter().all(|&byte| byte == 0);
-    result as u64 == timeout && nothing_ready
+    matches!(call, Hypercall::Poll { .. }) && result == 0 && nothing_ready
 }
 
 /// What a read of stdin found (`Source::stdin`).
@@ -81,29 +85,15 @@ pub trait Source {
 
 /// A live host: `source`'s output and stdin, `net`, the VM's sockets
 /// (none in a new one: in a branch's or a restored VM, a call on a channel
-/// dialed before is ECONNRESET), and `after_branch`, a branch's give-back.
+/// dialed before is ECONNRESET).
 pub struct Live<S> {
     pub source: S,
     pub net: Net,
-    pub after_branch: AfterBranch,
-}
-
-/// A live host after a branch (`env::serve` marks each copy): its next
-/// POLL with a timeout is `Cut`, answered at once with nothing ready and
-/// none of the time passed, unpolled, so the guest gives back every free
-/// 2 MiB page before its next command; from that answer to the next call
-/// it is `Dropping`, and the VMM drops the pages (`Host::drop_released`)
-/// rather than leave them shared, for the next write to copy.
-#[derive(Clone, Copy, PartialEq)]
-pub enum AfterBranch {
-    No,
-    Cut,
-    Dropping,
 }
 
 impl<S> Live<S> {
     pub fn new(source: S) -> Self {
-        Live { source, net: Net::default(), after_branch: AfterBranch::No }
+        Live { source, net: Net::default() }
     }
 }
 
@@ -116,28 +106,21 @@ impl<S: Source> Host for Live<S> {
 
     /// A RECV on CONTROL, read by `stdin` (which may stop the VM), with the
     /// time from `now`; the rest from `net`, a POLL polling `stdin_fd` for
-    /// CONTROL; after a branch, the next POLL with a timeout at once
-    /// (`AfterBranch`).
-    fn respond(&mut self, call: Hypercall, data: &mut [u8]) -> io::Result<(Response, usize, Then)> {
+    /// CONTROL, which gives back the guest's free memory once idle a while
+    /// (`Net::wait`).
+    fn respond(
+        &mut self,
+        call: Hypercall,
+        data: &mut [u8],
+        give_back: &mut dyn FnMut(),
+    ) -> io::Result<(Response, usize, Then)> {
         self.source.responded();
-        if self.after_branch == AfterBranch::Dropping {
-            self.after_branch = AfterBranch::No;
-        }
-        if let Hypercall::Poll { channels, timeout } = call
-            && timeout > 0
-            && self.after_branch == AfterBranch::Cut
-        {
-            self.after_branch = AfterBranch::Dropping;
-            let len = channels.len() * size_of::<u32>();
-            data[..len].fill(0);
-            return Ok((Response::to(&call, 0, host_time()), len, Then::Run));
-        }
         let most = match call {
             Hypercall::Recv { channel, most, .. } if channel == Channel::CONTROL => most,
             _ => {
                 // No stdin fd is -1, which a poll skips.
                 let stdin = self.source.stdin_fd().unwrap_or(-1);
-                let (result, len) = self.net.respond(call, data, stdin);
+                let (result, len) = self.net.respond(call, data, stdin, give_back);
                 // With the host's time where input came: a result not -errno,
                 // nor a POLL's own timeout, which brings nothing.
                 let came = result >= 0 && !timed_out(&call, result, &data[..len]);
@@ -156,10 +139,6 @@ impl<S: Source> Host for Live<S> {
         };
         data[..n].copy_from_slice(&bytes[..n]);
         Ok((Response::to(&call, n as i64, self.source.now()?), n, Then::Run))
-    }
-
-    fn drop_released(&self) -> bool {
-        self.after_branch == AfterBranch::Dropping
     }
 }
 
@@ -297,9 +276,16 @@ impl Net {
     }
 
     /// Serve a call on the network, or a POLL (polling `stdin`,
-    /// `Source::stdin_fd`, for CONTROL), its response's data in `out`: the
-    /// result, and the data's length.
-    pub(crate) fn respond(&mut self, call: Hypercall, out: &mut [u8], stdin: i32) -> (i64, usize) {
+    /// `Source::stdin_fd`, for CONTROL, and calling `give_back` once idle
+    /// a while: `wait`), its response's data in `out`: the result, and
+    /// the data's length.
+    pub(crate) fn respond(
+        &mut self,
+        call: Hypercall,
+        out: &mut [u8],
+        stdin: i32,
+        give_back: &mut dyn FnMut(),
+    ) -> (i64, usize) {
         let reset = (-libc::ECONNRESET as i64, 0);
         let ok = |done: Result<(), i64>| (done.err().unwrap_or(0), 0);
         match call {
@@ -312,7 +298,9 @@ impl Net {
                 (Some(_), _) => (-libc::EISCONN as i64, 0),
             },
             Hypercall::Listen { channel, port } => ok(self.listen(channel.number(), port)),
-            Hypercall::Poll { channels, timeout } => self.wait(timeout, channels, out, stdin),
+            Hypercall::Poll { channels, timeout } => {
+                self.wait(timeout, channels, out, stdin, give_back)
+            }
             Hypercall::Hangup { channel, how: How::All } => {
                 self.channels.remove(&channel.number());
                 (0, 0)
@@ -350,8 +338,18 @@ impl Net {
     }
 
     /// Wait until one of the channels listed has an event it awaits, or the
-    /// timeout passes: the ns that passed, and each one's events.
-    fn wait(&self, timeout: u64, listed: &[[u8; 8]], out: &mut [u8], stdin: i32) -> (i64, usize) {
+    /// timeout passes: 0, and each one's events. Nothing
+    /// ready `GIVE_BACK_AFTER_MS` into the wait (the host's time), the guest's free memory goes back
+    /// (`give_back`), once, with the vCPU stopped here, and the wait goes
+    /// on for the time left.
+    fn wait(
+        &self,
+        timeout: u64,
+        listed: &[[u8; 8]],
+        out: &mut [u8],
+        stdin: i32,
+        give_back: &mut dyn FnMut(),
+    ) -> (i64, usize) {
         // Two each: the socket, for the POLL* events awaited (EDGE, past
         // them, cut off), and its edges' epoll, for EDGE.
         let pollfd = |fd, events| libc::pollfd { fd, events, revents: 0 };
@@ -390,14 +388,20 @@ impl Net {
         };
         let start = Instant::now();
         let all = fds.as_flattened_mut();
-        // A signal to the host (EINTR) waits again for the time left: an
-        // answer early with nothing ready is the guest's cue to give back,
-        // and one at the timeout its own (if it capped it).
+        // A signal to the host (EINTR) waits again for the time left, as
+        // does a give-back: an answer before the timeout would be input.
+        // Until then, the wait polls only to the give-back's time.
+        let mut give_back_at = (ms == -1 || ms > GIVE_BACK_AFTER_MS).then_some(GIVE_BACK_AFTER_MS);
         let n = loop {
             let passed = start.elapsed().as_millis().min(i32::MAX as u128) as i32;
             let left = if ms < 0 { ms } else { (ms - passed).max(0) };
+            let wait = give_back_at.map_or(left, |at| (at - passed).max(0));
             // SAFETY: the kernel reads and writes `all`'s pollfds, its length.
-            let n = unsafe { libc::poll(all.as_mut_ptr(), all.len() as libc::nfds_t, left) };
+            let n = unsafe { libc::poll(all.as_mut_ptr(), all.len() as libc::nfds_t, wait) };
+            if n == 0 && give_back_at.take().is_some() {
+                give_back();
+                continue;
+            }
             if n >= 0 || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
                 break n;
             }
@@ -408,11 +412,7 @@ impl Net {
         if n < 0 {
             return (result(n as isize), 0);
         }
-        // Timed out: exactly the timeout passed, as far as the guest knows.
-        let waited = match n {
-            0 if !any_gone => timeout,
-            _ => (start.elapsed().as_nanos() as u64).min(timeout),
-        };
+
         let (words, _) = out.as_chunks_mut::<4>();
         for ((o, [socket, edges]), entry) in words.iter_mut().zip(&fds).zip(listed) {
             // A channel gone (EDGE too), or with an error or a hangup, is
@@ -436,7 +436,7 @@ impl Net {
             let word = revents as u16 as u32 | edge_bit;
             *o = word.to_le_bytes();
         }
-        (waited.min(i64::MAX as u64) as i64, fds.len() * size_of::<u32>())
+        (0, fds.len() * size_of::<u32>())
     }
 }
 
@@ -584,9 +584,48 @@ mod tests {
         };
         let (reader, _writer) = io::pipe().unwrap();
         let mut out = [0; 4];
-        Net::default().wait(0, &[awaiting(EDGE)], &mut out, reader.as_raw_fd());
+        Net::default().wait(0, &[awaiting(EDGE)], &mut out, reader.as_raw_fd(), &mut || {});
         assert_eq!(u32::from_le_bytes(out), 0);
-        Net::default().wait(0, &[awaiting(libc::POLLIN as u32)], &mut out, -1);
+        Net::default().wait(0, &[awaiting(libc::POLLIN as u32)], &mut out, -1, &mut || {});
         assert_ne!(u32::from_le_bytes(out) & libc::POLLIN as u32, 0);
+    }
+
+    /// A wait gives back once, `GIVE_BACK_AFTER_MS` into it with nothing
+    /// ready, and goes on to its end: a POLL on stdin with no timeout,
+    /// its input 10.5 s on, gives back once and ends ready then; one of
+    /// 10.4 s gives back once and times out at 10.4 s; one of 9.9 s never
+    /// gives back. The three wait side by side.
+    #[test]
+    fn a_wait_gives_back_once_past_its_delay() {
+        let waits = [(FOREVER, true), (10_400_000_000, false), (9_900_000_000, false)];
+        let waits = waits.map(|(timeout, input)| {
+            std::thread::spawn(move || {
+                let (reader, mut writer) = io::pipe().unwrap();
+                let pair = pair((CONTROL, libc::POLLIN as u32));
+                let mut out = [0; 4];
+                let mut given_back = 0;
+                let start = Instant::now();
+                let writing = std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(10_500));
+                    if input {
+                        io::Write::write_all(&mut writer, b"x").unwrap();
+                    }
+                });
+                let reader = reader.as_raw_fd();
+                let net = Net::default();
+                net.wait(timeout, &[pair], &mut out, reader, &mut || given_back += 1);
+                let took = start.elapsed().as_millis();
+                writing.join().unwrap();
+                let timed_out = out == [0; 4];
+                (given_back, timed_out, took)
+            })
+        });
+        let [forever, past, before] = waits.map(|wait| wait.join().unwrap());
+        assert!(
+            forever.0 == 1 && !forever.1 && (10_500..11_500).contains(&forever.2),
+            "{forever:?}"
+        );
+        assert!(past.0 == 1 && past.1 && (10_400..10_500).contains(&past.2), "{past:?}");
+        assert!(before.0 == 0 && before.1 && (9_900..10_000).contains(&before.2), "{before:?}");
     }
 }

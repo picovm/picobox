@@ -3,8 +3,9 @@
 //!
 //! ```text
 //! 0 .. FRAME_LISTS  boot page tables, the kernel and its stack, the boot block
-//! FRAME_LISTS ..    each frame's count, the free lists, the image's inodes
-//!                   (`fs::Fs.inodes`), then files' and the heap's frames, growing up
+//! FRAME_LISTS ..    each 2 MiB page's free frames, each frame's count, the
+//!                   free lists, the image's inodes (`fs::Fs.inodes`), then
+//!                   files' and the heap's frames, growing up
 //!          .. RAM   programs' pages and page tables, growing down
 //! RAM .. END        the image: its files' pages, never written
 //! ```
@@ -13,8 +14,9 @@
 //! apart, and what a step frees leaves whole 2 MiB pages to give back.
 //! The heap's large blocks are mapped at HEAP_VIRT. Frames are
 //! counted (fork shares them), each end's freed ones reused first, and
-//! they go back to the host while the program waits for input
-//! (`give_back`). docs/memory.md says why each is so.
+//! each 2 MiB page's free ones counted where the host reads them, which
+//! takes back the pages all free (abi's `FREE_COUNTS`). docs/memory.md
+//! says why each is so.
 
 use crate::Global;
 use crate::paging::{self, phys};
@@ -68,9 +70,14 @@ struct Frames {
 }
 
 // No RAM until boot's: every allocation fails as out of memory.
-static FRAMES: Global<Frames> =
-    Global::new(Frames { free: FreeLists { slots: &mut [], .. }, extra_refs: &mut [], .. });
-const _: () = assert!(size_of::<u64>() + size_of::<u32>() == FRAME_LIST_BYTES as usize);
+static FRAMES: Global<Frames> = Global::new(Frames {
+    free: FreeLists { slots: &mut [], counts: &mut [], .. },
+    extra_refs: &mut [],
+    ..
+});
+const _: () = assert!(size_of::<u32>() == SHARE_COUNT_BYTES as usize);
+const _: () = assert!(size_of::<u64>() == FREE_ENTRY_BYTES as usize);
+const _: () = assert!(size_of::<u16>() == FREE_COUNT_BYTES as usize);
 
 /// The frames handed out so far, counted in debug builds only (0 in
 /// release), for the host's syscall trace (`picobox-host/src/profile.rs`),
@@ -83,10 +90,10 @@ pub static FRAMES_TAKEN: Global<u64> = Global::new(0);
 /// top's from its end, so neither ever runs out of room.
 struct FreeLists {
     slots: &'static mut [u64],
+    /// Each 2 MiB page of RAM's frames on the lists (abi's `FREE_COUNTS`).
+    counts: &'static mut [u16],
     /// Each list's length, by end.
     len: [usize; 2] = [0; 2],
-    /// `freed`'s count.
-    freed: usize = 0,
 }
 
 impl FreeLists {
@@ -102,7 +109,7 @@ impl FreeLists {
         let len = self.len[end].checked_sub(1)?;
         self.len[end] = len;
         let frame = *self.slot(end, len);
-        self.freed = self.freed.saturating_sub(1);
+        *self.count(frame) -= 1;
         if zero {
             bytes(frame).fill(0);
         }
@@ -116,7 +123,20 @@ impl FreeLists {
         let len = self.len[end];
         *self.slot(end, len) = frame;
         self.len[end] = len + 1;
-        self.freed += 1;
+        *self.count(frame) += 1;
+    }
+
+    /// The free count of the 2 MiB page `frame` is in. Unchecked, as it
+    /// is on the paths that take and free every frame (fork, exit): a
+    /// frame on the lists is RAM's (the image's are never freed: `put`),
+    /// whose pages `counts` covers.
+    fn count(&mut self, frame: u64) -> &mut u16 {
+        let page = (frame / HUGE_PAGE_SIZE) as usize;
+        debug_assert!(page < self.counts.len(), "{frame:#x} past RAM");
+        // SAFETY: a frame on the lists is RAM's (above), and `counts` has
+        // a u16 for each of RAM's 2 MiB pages (RAM is a whole number of
+        // them: the host's).
+        unsafe { self.counts.get_unchecked_mut(page) }
     }
 }
 
@@ -126,27 +146,27 @@ impl FreeLists {
 pub fn init(ram: u64, image_len: u64, inodes: usize) -> (u64, usize) {
     let image_end = ram + image_len.next_multiple_of(PAGE);
     let frames = (image_end / PAGE) as usize;
-    // SAFETY: of the two tables here and the inodes' past them (which
-    // `fs::init` makes): RAM from FRAME_LISTS on is the kernel's alone
-    // (picobox-abi's layout), below `start`, which the allocator never
-    // hands out; the three ranges are disjoint, aligned, each made once,
-    // at boot; zeros (as the host gave them) are values.
-    let extra_refs = unsafe { slice::from_raw_parts_mut(phys(FRAME_LISTS).cast(), frames) };
-    // The free lists after the counts (FRAME_LIST_BYTES a frame in all,
-    // which abi's small_pages_end counts on), off the heap too: it takes
-    // freed frames. A slot for every frame, in memory the allocator never
-    // gave. The host backs only the pages that fill.
-    let list = FRAME_LISTS + (frames * size_of::<u32>()).next_multiple_of(size_of::<u64>()) as u64;
+    let at = frame_lists(ram, image_len, inodes as u64);
+    let pages = (ram / HUGE_PAGE_SIZE) as usize;
+    // Off the heap, which takes freed frames; the host backs only the
+    // pages that fill.
+    // SAFETY: of the tables here and the inodes' past them (which
+    // `fs::init` makes), abi's `frame_lists`: RAM from FRAME_LISTS on is
+    // the kernel's alone (picobox-abi's layout), below `first_frame`,
+    // which the allocator never hands out; the ranges are disjoint,
+    // aligned, each made once, at boot; zeros (as the host gave them) are
+    // values.
+    let counts = unsafe { slice::from_raw_parts_mut(phys(FREE_COUNTS).cast(), pages) };
     // SAFETY: as above.
-    let slots = unsafe { slice::from_raw_parts_mut(phys(list).cast(), frames) };
-    let table = list + (frames * size_of::<u64>()) as u64;
-    let start = (table + inodes as u64 * INODE_SLOT_BYTES).next_multiple_of(PAGE);
-    let free = FreeLists { slots, .. };
-    *FRAMES.get() = Frames { unused: start..ram, ram, image_end, free, extra_refs };
+    let extra_refs = unsafe { slice::from_raw_parts_mut(phys(at.share_counts).cast(), frames) };
+    // SAFETY: as above.
+    let slots = unsafe { slice::from_raw_parts_mut(phys(at.free_slots).cast(), frames) };
+    let free = FreeLists { slots, counts, .. };
+    *FRAMES.get() = Frames { unused: at.first_frame..ram, ram, image_end, free, extra_refs };
     // The large blocks' tables made before any address space copies the
     // top level: mapped later, they would be the boot tables' alone.
     paging::leaf_table(picobox_abi::BOOT_PAGE_TABLES.0, HEAP_VIRT).unwrap();
-    (table, inodes)
+    (at.inode_slots, inodes)
 }
 
 pub fn ram() -> u64 {
@@ -369,69 +389,3 @@ impl KernelHeap {
 fn heap_frame() -> u64 {
     alloc(Pool::Kept, false)
 }
-
-// ## Giving frames back
-
-/// Frames (32 MiB) a give-back waits for: a step that frees less doesn't
-/// cost an idle VM one.
-const KEEP: usize = 8192;
-
-/// Whether a give-back now would be worth one: at least `KEEP` frames
-/// freed since the last, less those taken again since (docs/memory.md).
-pub fn enough_freed() -> bool {
-    FRAMES.get().free.freed >= KEEP
-}
-
-/// The frames in one of the host's 2 MiB pages, what give-back gives
-/// back whole.
-const HUGE_FRAMES: u16 = (HUGE_PAGE_SIZE / PAGE) as u16;
-
-/// Give the host back each 2 MiB page whose frames are all free: giving
-/// back part of one splits the host's page, and the next step pays an EPT
-/// fault for each 4 KiB of it (a 300 MiB toucher's 70,000); a page
-/// given back whole costs it one. Again each time, those given back before
-/// too: the host may hold them again since (a frame reused, then freed).
-/// The free lists stay as they were, and nothing comes from the heap: which
-/// frames the heap gets moves its blocks' addresses, and a run's journal
-/// must not depend on them (the kernel showed them, in wait keys and
-/// pipes' numbers, until both were counted: `file::object_ino`).
-pub fn give_back() {
-    let lists = &mut FRAMES.get().free;
-    let pages = ram().div_ceil(HUGE_PAGE_SIZE) as usize;
-    // Each page's free frames, counted in the room between the two lists
-    // (`ROOM_SUFFICES`).
-    let () = ROOM_SUFFICES;
-    let (bottom, rest) = lists.slots.split_at_mut(lists.len[BOTTOM]);
-    let (room, top) = rest.split_at_mut(rest.len() - lists.len[TOP]);
-    // SAFETY: `room` is the free lists' unused slots, borrowed whole, and
-    // has room for `pages` u16s (`ROOM_SUFFICES`); a u64's alignment is a
-    // u16's too.
-    let free = unsafe { slice::from_raw_parts_mut(room.as_mut_ptr().cast::<u16>(), pages) };
-    free.fill(0);
-    for &frame in bottom.iter().chain(top.iter()) {
-        free[(frame / HUGE_PAGE_SIZE) as usize] += 1;
-    }
-    // Sent a batch at a time, from the stack: the 2 MiB pages' addresses,
-    // as RELEASE takes them.
-    let mut batch = [[0u8; 8]; 64];
-    let mut n = 0;
-    for (page, _) in free.iter().enumerate().filter(|(_, count)| **count == HUGE_FRAMES) {
-        batch[n] = (page as u64 * HUGE_PAGE_SIZE).to_le_bytes();
-        n += 1;
-        if n == batch.len() {
-            crate::hypercall::give_back(&batch);
-            n = 0;
-        }
-    }
-    crate::hypercall::give_back(&batch[..n]);
-    lists.freed = 0;
-}
-
-/// The free lists have a slot for every frame, and the frames the lists
-/// themselves take (`FRAME_LIST_BYTES` a frame) are never on them: their
-/// slots alone hold a count for every 2 MiB page, whatever RAM's size and
-/// however much of it is free.
-const ROOM_SUFFICES: () = {
-    let list_frames_per_page = FRAME_LIST_BYTES * HUGE_FRAMES as u64 / PAGE;
-    assert!(list_frames_per_page * size_of::<u64>() as u64 >= size_of::<u16>() as u64);
-};

@@ -5,13 +5,13 @@
 
 use picobox_abi::{Channel, Hypercall, Response};
 use picobox_host::journal::{self, Header, Record, Replay};
-use picobox_host::respond::AfterBranch;
-use picobox_host::{Exit, Host, Live, Ran, Run, Then, Vm};
+use picobox_host::{Exit, Host, Input, Live, Ran, Run, Source, Then, Vm};
 use picobox_tests::{Captured, boot, image, kb, reference, smaps, test_run};
 use std::collections::VecDeque;
 use std::fs::File;
-use std::io;
-use std::os::fd::AsRawFd;
+use std::io::{self, Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd, RawFd};
+use std::time::Duration;
 
 /// A shell waiting for its first command holds little: less than one 2 MiB
 /// host page, which where the kernel and its heap start, or at the top of
@@ -38,24 +38,19 @@ fn an_idle_shell_is_small() {
 
 /// A test's host that waits idle once, as a live environment does between
 /// commands, in no real time: before its pause (or its end), a read of
-/// stdin finds nothing yet, and the guest waits for it in a POLL. The
-/// guest caps that POLL at `GIVE_BACK_AFTER` only to give back
-/// (`net::wait`), and the host answers it at once as timed out with
-/// nothing ready (the guest's time is the responses'), counting it in
-/// `capped`; or, `early`, as stdin come before it.
-/// The kernel's `net::GIVE_BACK_AFTER`: 10 s.
-const GIVE_BACK_AFTER: u64 = 10_000_000_000;
-
+/// stdin finds nothing yet, and the guest waits for it in a POLL with no
+/// timeout, which gives back as a live host's wait does once it passes
+/// its delay (`a_wait_gives_back_after_its_delay` waits it in real time),
+/// counted in `gave_back`.
 struct Idle {
     live: Live<Captured>,
-    early: bool,
     idled: bool,
-    capped: usize,
+    gave_back: usize,
 }
 
 impl Idle {
     fn lines(lines: &[&str]) -> Idle {
-        Idle { live: Captured::lines(lines), early: false, idled: false, capped: 0 }
+        Idle { live: Captured::lines(lines), idled: false, gave_back: 0 }
     }
 
     fn input(&self) -> &VecDeque<Option<Vec<u8>>> {
@@ -73,7 +68,12 @@ impl Host for Idle {
     fn output(&mut self, channel: Channel, bytes: &[u8]) -> io::Result<()> {
         self.live.output(channel, bytes)
     }
-    fn respond(&mut self, call: Hypercall, data: &mut [u8]) -> io::Result<(Response, usize, Then)> {
+    fn respond(
+        &mut self,
+        call: Hypercall,
+        data: &mut [u8],
+        give_back: &mut dyn FnMut(),
+    ) -> io::Result<(Response, usize, Then)> {
         match call {
             Hypercall::Recv { channel, .. } if channel == Channel::CONTROL => {
                 let pausing = self.input().front().is_none_or(Option::is_none);
@@ -81,20 +81,13 @@ impl Host for Idle {
                     return Ok((Response::to(&call, -libc::EAGAIN as i64, 0), 0, Then::Run));
                 }
             }
-            Hypercall::Poll { channels, timeout } if timeout == GIVE_BACK_AFTER => {
-                self.capped += 1;
-                if !self.early {
-                    let len = channels.len() * size_of::<u32>();
-                    data[..len].fill(0);
-                    return Ok((Response::to(&call, timeout as i64, 0), len, Then::Run));
-                }
+            Hypercall::Poll { timeout: picobox_abi::FOREVER, .. } => {
+                give_back();
+                self.gave_back += 1;
             }
             _ => {}
         }
-        self.live.respond(call, data)
-    }
-    fn drop_released(&self) -> bool {
-        self.live.drop_released()
+        self.live.respond(call, data, give_back)
     }
 }
 
@@ -102,7 +95,7 @@ impl Host for Idle {
 /// 150 MiB file fits, mostly in 2 MiB host pages, and a program of 200 MiB
 /// fits once it is deleted. Once the program has exited and the shell has
 /// waited idle a while, their pages go back to the host, but those in
-/// 2 MiB pages still partly in use (`frame::give_back`).
+/// 2 MiB pages still partly in use (abi's `FREE_COUNTS`).
 #[test]
 fn files_are_in_ram() {
     let busybox = image(&reference("busybox"));
@@ -125,72 +118,59 @@ fn files_are_in_ram() {
     assert!(held < 64, "the host holds {held} MiB");
 }
 
-/// A program of 150 MiB ends, the shell waits idle past the guest's
-/// `GIVE_BACK_AFTER`, and its memory goes back to the host: what the host
-/// holds and can't take back (`resident`) is under 64 MiB. That what goes
-/// back is whole 2 MiB pages is the VMM's to say
-/// (`release_only_whole_2_mib_pages`); whether the host keeps them huge
-/// after is the host's (its memory pressure, khugepaged), which made a
-/// check of AnonHugePages here fail under load.
+/// A program of 150 MiB ends, the shell waits idle, and its memory goes
+/// back to the host: what the host holds and can't take back
+/// (`resident`) is under 64 MiB. That what goes back is whole 2 MiB pages
+/// is the VMM's to say (`give_back_takes_only_pages_counted_all_free`);
+/// whether the host keeps them huge after is the host's (its memory
+/// pressure, khugepaged), which made a check of AnonHugePages here fail
+/// under load.
 #[test]
 fn an_ended_programs_memory_goes_back() {
-    let (vm, capped) = give_back_in(256 << 20, false);
-    assert_eq!(capped, 1);
+    let (vm, gave_back) = give_back_in(256 << 20);
+    assert_eq!(gave_back, 1);
     let held = resident(&vm) >> 20;
     assert!(held < 64, "the host holds {held} MiB:\n{}", smaps(&vm));
 }
 
-/// A guest gives back only once its idle POLL times out: stdin
-/// come before then, it keeps the ended program's 150 MiB.
+/// A live host's wait, in real time, gives back once the guest has waited
+/// idle 10 s (picobox-host's `GIVE_BACK_AFTER_MS`), and goes on waiting:
+/// the next command, 14 s on, runs as it would have; one that comes 1 s
+/// on finds the ended program's 150 MiB still there.
 #[test]
-fn a_command_before_the_delay_keeps_the_memory() {
-    let (vm, capped) = give_back_in(256 << 20, true);
-    assert_eq!(capped, 1);
-    let held = resident(&vm) >> 20;
-    assert!(held > 150, "the host holds {held} MiB");
+fn a_wait_gives_back_after_its_delay() {
+    let given = held_after_waiting(14);
+    assert!(given < 64, "the host holds {given} MiB after 14 s");
+    let kept = held_after_waiting(1);
+    assert!(kept > 150, "the host holds {kept} MiB after 1 s");
 }
 
-/// A timer sooner than `GIVE_BACK_AFTER` (a sleep left running) keeps the
-/// idle POLL to its own deadline: no POLL is capped, and the memory stays.
-#[test]
-fn a_sooner_timer_waits_as_any() {
-    let busybox = image(&reference("busybox"));
-    let run = Run { ram: 256 << 20, ..test_run(&["sh"], &["PATH=/bin"], "/") };
-    let mut vm = picobox_host::boot(busybox, &run, true).unwrap();
-    assert_eq!(run_and_idle(&mut vm, &format!("{}; sleep 3 & true", dd(150)), false), 0);
-    let held = resident(&vm) >> 20;
-    assert!(held > 150, "the host holds {held} MiB");
-}
-
-/// A VM of 256 GiB with little of it in use gives back as a small one does:
-/// give-back counts each 2 MiB page's free frames in the free list's room,
-/// which the lists' own frames ensure whatever the size
-/// (`frame::ROOM_SUFFICES`).
+/// A VM of 256 GiB with little of it in use gives back as a small one
+/// does: its free counts, a u16 a 2 MiB page, take 256 KiB of it.
 #[test]
 fn a_large_vm_gives_back() {
-    let (vm, _) = give_back_in(256 << 30, false);
+    let (vm, _) = give_back_in(256 << 30);
     let held = resident(&vm) >> 20;
     assert!(held < 64, "the host holds {held} MiB:\n{}", smaps(&vm));
 }
 
-/// Each give-back counts from the last, the frames reused since too
-/// (`frame::enough_freed`): a second program of 150 MiB takes again the
-/// frames the first's gave back, and its memory goes back too, though the
-/// free count ends where the last give-back left it.
+/// A second program of 150 MiB takes again the frames the first's gave
+/// back, and its memory goes back too: the counts say what is free now,
+/// whatever went back before. (Twice: the VM resumes in the POLL its
+/// first run paused before, and idles once more.)
 #[test]
 fn a_second_programs_memory_goes_back_too() {
-    let (mut vm, _) = give_back_in(256 << 20, false);
-    assert_eq!(run_and_idle(&mut vm, &dd(150), false), 1);
+    let (mut vm, _) = give_back_in(256 << 20);
+    assert_eq!(run_and_idle(&mut vm, &dd(150)), 2);
     let held = resident(&vm) >> 20;
     assert!(held < 64, "the host holds {held} MiB:\n{}", smaps(&vm));
 }
 
-/// A give-back follows from a POLL's response the journal records (its
-/// timeout passed, nothing ready), so a recorded one replays at the same
-/// point: the same output, every response taken, and the memory given back
-/// in the replay too.
+/// A give-back is the host's alone, never the guest's to see: a run that
+/// gave back through its journal's host (which passes it on) replays from
+/// the journal with the same output, every response taken.
 #[test]
-fn a_recorded_give_back_replays() {
+fn a_give_back_is_not_in_the_journal() {
     let busybox = image(&reference("busybox"));
     let run = test_run(&["sh"], &["PATH=/bin"], "/");
     let header = Header { image: String::new(), run: run.clone(), counter: None };
@@ -202,39 +182,24 @@ fn a_recorded_give_back_replays() {
     let mut vm = picobox_host::boot(busybox, &run, true).unwrap();
     assert_eq!(picobox_host::run(&mut vm, &mut record).unwrap(), Ran::Exited(Exit::Code(0)));
     let idle = record.finish().unwrap();
-    assert_eq!((idle.printed().as_str(), idle.capped), ("0\n", 1));
+    assert_eq!((idle.printed().as_str(), idle.gave_back), ("0\n", 1));
+    let held = resident(&vm) >> 20;
+    assert!(held < 64, "the recording's host holds {held} MiB");
     let (header, _) = journal::parse(&journal).unwrap();
     let mut replay = Replay::new(Captured::default(), &journal).unwrap();
     let mut vm = picobox_host::boot(busybox, &header.run, true).unwrap();
     assert_eq!(picobox_host::run(&mut vm, &mut replay).unwrap(), Ran::Exited(Exit::Code(0)));
     assert_eq!(String::from_utf8_lossy(&replay.finish().unwrap().output), "0\n");
-    let held = resident(&vm) >> 20;
-    assert!(held < 64, "the replay's host holds {held} MiB");
-}
-
-/// What a give-back waits for is `KEEP` frames (32 MiB) freed since the
-/// last, less those taken again (`frame::enough_freed`): two programs of
-/// 20 MiB, the second taking the first's frames again, leave about 20 MiB
-/// freed, and the idle POLL waits as any (40, a take not counted, would
-/// give back); one of 40 MiB after leaves about 40, and it gives back.
-/// The guest's POLLs alone: it measures no memory.
-#[test]
-fn the_freed_count_takes_off_frames_taken_again() {
-    let busybox = image(&reference("busybox"));
-    let run = Run { ram: 256 << 20, ..test_run(&["sh"], &["PATH=/bin"], "/") };
-    let mut vm = picobox_host::boot(busybox, &run, true).unwrap();
-    assert_eq!(run_and_idle(&mut vm, &format!("{}; {}", dd(20), dd(20)), false), 0);
-    assert_eq!(run_and_idle(&mut vm, &dd(40), false), 1);
 }
 
 /// A shell on busybox with `ram` runs a program of 150 MiB, then waits
-/// idle (`Idle`, `early` or not): the VM after, and the POLLs capped.
-fn give_back_in(ram: u64, early: bool) -> (Vm, usize) {
+/// idle (`Idle`): the VM after, and the give-backs.
+fn give_back_in(ram: u64) -> (Vm, usize) {
     let busybox = image(&reference("busybox"));
     let run = Run { ram, ..test_run(&["sh"], &["PATH=/bin"], "/") };
     let mut vm = picobox_host::boot(busybox, &run, true).unwrap();
-    let capped = run_and_idle(&mut vm, &dd(150), early);
-    (vm, capped)
+    let gave_back = run_and_idle(&mut vm, &dd(150));
+    (vm, gave_back)
 }
 
 /// A program of `mib` MiB, run once.
@@ -242,17 +207,65 @@ fn dd(mib: u32) -> String {
     format!("dd if=/dev/zero of=/dev/null bs={mib}M count=1 2>/dev/null")
 }
 
-/// The shell in `vm` runs `programs`, then waits idle (`Idle`, `early` or
-/// not): the POLLs capped.
-fn run_and_idle(vm: &mut Vm, programs: &str, early: bool) -> usize {
+/// The shell in `vm` runs `programs`, then waits idle (`Idle`): the
+/// give-backs.
+fn run_and_idle(vm: &mut Vm, programs: &str) -> usize {
     let program = format!("{programs}; echo $?\n");
     let mut host = Idle::lines(&[&program, "echo $?\n"]);
-    host.early = early;
     while !host.input().is_empty() {
         assert_eq!(picobox_host::run(vm, &mut host).unwrap(), Ran::Stopped);
     }
     assert_eq!(host.printed(), "0\n0\n");
-    host.capped
+    host.gave_back
+}
+
+/// A live host's stdin from a pipe, as a live environment's is: the
+/// guest's POLL for it waits in real time (`Net::wait`).
+struct Piped {
+    stdin: File,
+    output: Vec<u8>,
+}
+
+impl Source for Piped {
+    fn output(&mut self, channel: Channel, bytes: &[u8]) -> io::Result<()> {
+        if channel == Channel::STDOUT {
+            self.output.extend(bytes);
+        }
+        Ok(())
+    }
+    fn stdin(&mut self, buf: &mut [u8]) -> io::Result<Input> {
+        match self.stdin.read(buf) {
+            Ok(n) => Ok(Input::Read(n)),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(Input::NoneYet),
+            Err(e) => Err(e),
+        }
+    }
+    fn stdin_fd(&self) -> Option<RawFd> {
+        Some(self.stdin.as_raw_fd())
+    }
+}
+
+/// A shell runs a program of 150 MiB, and `secs` later its next command
+/// and its stdin's end come: what the host holds then, in MiB.
+fn held_after_waiting(secs: u64) -> usize {
+    let busybox = image(&reference("busybox"));
+    let run = Run { ram: 256 << 20, ..test_run(&["sh"], &["PATH=/bin"], "/") };
+    let mut vm = picobox_host::boot(busybox, &run, true).unwrap();
+    let mut fds = [0; 2];
+    assert_eq!(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK) }, 0);
+    let [stdin, mut commands] = fds.map(|fd| unsafe { File::from_raw_fd(fd) });
+    commands.write_all(format!("{}; echo $?\n", dd(150)).as_bytes()).unwrap();
+    let later = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(secs));
+        commands.write_all(b"echo $?\n").unwrap();
+    });
+    let mut host = Live::new(Piped { stdin, output: Vec::new() });
+    // The end comes as `commands` goes, with the thread.
+    let ran = picobox_host::run(&mut vm, &mut host).unwrap();
+    later.join().unwrap();
+    assert_eq!(ran, Ran::Exited(Exit::Code(0)));
+    assert_eq!(String::from_utf8_lossy(&host.source.output), "0\n0\n");
+    resident(&vm) >> 20
 }
 
 /// Each of the image's files starts on a 2 MiB boundary of guest memory,
@@ -315,14 +328,44 @@ fn a_file_written_beside_a_program_keeps_none_of_its_memory() {
     assert!(held < 78 + 32, "the host holds {held} MiB:\n{}", smaps(&vm));
 }
 
-/// A branch's copy drops the free memory it shares with its original
-/// rather than copy it as it writes: a step frees 24 MiB, under
-/// what the guest's own give-back waits for (`frame::KEEP`), the VM forks
-/// as `env::serve` forks it (marked `AfterBranch::Cut`), and once the copy
-/// has run `true` the host holds at least 16 MiB less of it than of the
-/// original before the fork: the host's early answer alone gives back. (Lazily given back, the shared pages
-/// stay: MADV_FREE skips a page another process maps.) It forks with no
-/// other test running: test.sh runs resident's cases one at a time.
+/// The VM's shell, in a branch's copy as `env::serve` forks it (saved, which drops its free
+/// memory first: `Vm::save`), runs `command`, journaled as a
+/// live environment's: the original, and what `held` says of the copy
+/// after, or None if it failed. No panic in the copy (not back into the
+/// harness): a copy that fails says none. It forks with no other test
+/// running: test.sh runs resident's cases one at a time.
+fn in_a_copy(mut vm: Vm, command: &str, held: fn(&Vm, &str) -> usize) -> (Vm, Option<usize>) {
+    let mut fds = [0; 2];
+    assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+    let cpu = vm.save().unwrap();
+    if unsafe { libc::fork() } == 0 {
+        let live = Captured::lines(&[command]);
+        let header =
+            Header { image: String::new(), run: test_run(&["sh"], &[], "/"), counter: None };
+        let said = vm.freeze(cpu).resume().ok().and_then(|mut copy| {
+            let mut host = Record::new(live, Vec::new(), &header).ok()?;
+            let stopped = picobox_host::run(&mut copy, &mut host).ok()? == Ran::Stopped;
+            let live = host.finish().ok()?;
+            let output = String::from_utf8_lossy(&live.source.output).into_owned();
+            stopped.then(|| held(&copy, &output))
+        });
+        let said = said.unwrap_or(usize::MAX);
+        unsafe { libc::write(fds[1], (&raw const said).cast(), size_of::<usize>()) };
+        unsafe { libc::_exit(0) };
+    }
+    unsafe { libc::close(fds[1]) }; // a copy gone unwritten reads as the end
+    let mut said = usize::MAX;
+    let read = unsafe { libc::read(fds[0], (&raw mut said).cast(), size_of::<usize>()) };
+    assert_eq!(read, size_of::<usize>() as isize, "the copy said nothing");
+    (vm, (said != usize::MAX).then_some(said))
+}
+
+/// A branch's copy holds none of the free memory it shares with its
+/// original, for its writes to copy: a step frees 24 MiB, the VM drops
+/// its free pages and forks, and once the copy has run `true` the host
+/// holds at least 16 MiB less of it than of the original before. (Lazily
+/// given back, the shared pages would stay: MADV_FREE skips a page
+/// another process maps.)
 #[test]
 fn a_branchs_copy_drops_its_free_memory() {
     let busybox = image(&reference("busybox"));
@@ -333,29 +376,38 @@ fn a_branchs_copy_drops_its_free_memory() {
     assert_eq!(picobox_host::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
     assert_eq!(String::from_utf8_lossy(&host.source.output), "0\n");
     let before = resident(&vm) >> 20;
-    let mut fds = [0; 2];
-    assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
-    let cpu = vm.save().unwrap();
-    if unsafe { libc::fork() } == 0 {
-        // The copy's host as a live environment's, journaled; no panic
-        // here (not back into the harness): a copy that fails says none.
-        let mut live = Captured::lines(&["true\n"]);
-        live.after_branch = AfterBranch::Cut;
-        let header =
-            Header { image: String::new(), run: test_run(&["sh"], &[], "/"), counter: None };
-        let held = vm.freeze(cpu).resume().ok().and_then(|mut copy| {
-            let mut host = Record::new(live, Vec::new(), &header).ok()?;
-            let stopped = picobox_host::run(&mut copy, &mut host).ok()? == Ran::Stopped;
-            stopped.then(|| resident(&copy) >> 20)
-        });
-        let held = held.unwrap_or(usize::MAX);
-        unsafe { libc::write(fds[1], (&raw const held).cast(), size_of::<usize>()) };
-        unsafe { libc::_exit(0) };
-    }
-    unsafe { libc::close(fds[1]) }; // a copy gone unwritten reads as the end
-    let mut held = usize::MAX;
-    let read = unsafe { libc::read(fds[0], (&raw mut held).cast(), size_of::<usize>()) };
-    assert_eq!(read, size_of::<usize>() as isize, "the copy said nothing");
-    assert_ne!(held, usize::MAX, "the copy failed");
+    let (_, held) = in_a_copy(vm, "true\n", |copy, _| resident(copy) >> 20);
+    let held = held.expect("the copy failed");
     assert!(held + 16 <= before, "the copy holds {held} MiB, the original {before} MiB");
+}
+
+/// What goes back is what the kernel counts free, and only that, read with
+/// the guest stopped, never inside an allocation: files written in frames
+/// freed before, then half deleted (among wholly free pages a program
+/// left too), keep their bytes once the free
+/// pages are dropped, and the first step after,
+/// in the VM and in a branch's copy, writes 150 MiB at once and reads back
+/// what it wrote. (A page taken back that the kernel still used would read
+/// zeros.)
+#[test]
+fn memory_given_back_is_used_again_at_once() {
+    let busybox = image(&reference("busybox"));
+    let run = Run { ram: 512 << 20, ..test_run(&["sh"], &["PATH=/bin"], "/") };
+    let mut vm = picobox_host::boot(busybox, &run, true).unwrap();
+    let files = "for i in $(seq 100); do head -c 1048576 /dev/urandom > /a$i; done; rm /a*; \
+        for i in $(seq 100); do head -c 1048576 /dev/urandom > /k$i; done; \
+        for i in $(seq 51 100); do rm /k$i; done; cat /k* | md5sum > /sum";
+    let first = format!("{files}; {}; echo $?\n", dd(150));
+    let mut host = Captured::lines(&[&first]);
+    assert_eq!(picobox_host::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
+    assert_eq!(String::from_utf8_lossy(&host.source.output), "0\n");
+    let check = "[ \"$(cat /k* | md5sum)\" = \"$(cat /sum)\" ] && echo kept; \
+        head -c 157286400 /dev/urandom | tee /big | md5sum > /wrote; \
+        [ \"$(md5sum < /big)\" = \"$(cat /wrote)\" ] && echo same; rm /big\n";
+    let (mut vm, copy) = in_a_copy(vm, check, |_, output| (output == "kept\nsame\n") as usize);
+
+    assert_eq!(copy, Some(1), "the copy's files changed");
+    let mut host = Captured::lines(&[check]);
+    assert_eq!(picobox_host::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
+    assert_eq!(String::from_utf8_lossy(&host.source.output), "kept\nsame\n");
 }

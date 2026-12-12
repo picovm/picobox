@@ -41,8 +41,9 @@ host checks the kernel fits its slot as it builds (an assert on
 compile it with `opt-level = 1`). At 2 MiB, a page of what the kernel
 publishes for the host (`PUBLISHED`: its clock, `CLOCK`, which a
 watchdog reads while the guest runs). The rest, from `FRAME_LISTS`, is one pool.
-First come each frame's count and the free lists, each with room for
-all of RAM, and the table of the image's inodes (`fs::Fs.inodes`), then
+First come each 2 MiB page's free count (`FREE_COUNTS`), then each
+frame's count and the free lists, with room for every frame of RAM and
+the image, then the table of the image's inodes (`fs::Fs.inodes`), then
 files' pages and the kernel heap's frames (and the kernel's own page
 tables), growing up; programs' pages and their page tables are handed
 out from the top of RAM down (RAM's size comes in the boot block: 2 GiB,
@@ -95,8 +96,10 @@ The counts and the free lists are outside the heap, since the heap counts
 the frames it takes and takes freed ones; they are reached through the
 direct map, so boot maps nothing for them (on the heap, mapping the
 list's pages cost startup 4% in guest instructions). They have room for
-all of RAM (`FRAME_LIST_BYTES`, 12 bytes a frame, which `small_pages_end`
-counts on; the host backs only what they fill), so the list never grows:
+all of RAM (12 bytes for each frame of RAM and the image, and 2 for each 2 MiB page's free count;
+the host backs only what they fill), laid out by abi's `frame_lists`,
+which the kernel's `frame::init` and the host's `small_pages_end` both
+call, so the list never grows:
 a doubling would need a new buffer while the old is held, when a process
 frees GBs at once. The inode table (`fs::Fs.inodes`) is outside too: 8
 bytes (`INODE_SLOT_BYTES`) for each of the metadata's dinodes, whose count
@@ -237,24 +240,25 @@ image's: the few 4 KiB pages it touches at the bottom and at the top
 (`an_idle_shell_is_small` boots one with 300,000).
 
 Memory goes back to the host when the VM has been idle a while (a live
-environment between commands), when the guest decides (as
-free page reporting in Linux's virtio-balloon): its own state says when,
-so a replay gives back where the run did with nothing journaled for it;
-after a branch, when the host says (below).
-When no thread can run, the scheduler POLLs for the host channels its
-threads await, stdin among them, until its soonest timer
-(`net::wait`). With at least 32 MiB (`frame::KEEP`) freed since the last
-give-back, less those taken again since (only the kernel sees a frame
-reused between two POLLs: `frame::enough_freed`), and no timer sooner
-than 10 s (`net::GIVE_BACK_AFTER`), that POLL waits 10 s at most; if
-nothing is ready by then, the kernel sends the 2 MiB pages whose frames
-are all free and POLLs again for the time left. So a timer sooner, or a
-yielding thread's 1 ms, never gives back. The delay is the guest's
-time, which the POLL's response brings (its timeout passed, nothing
-ready): a journal records only its channel count (the guest's own:
-`journals.md`), and a replay makes it again and gives back at the same point; the host answers that POLL as any, after
-its timeout (a signal to the host, its poll interrupted, is no early
-answer: it polls again for the time left). Ten seconds outlasts an agent's
+environment between commands), and before a branch or a snapshot, both the host's
+doing, which the guest never sees: nothing of it is journaled, and a
+replay has nothing to do for it. The kernel counts each 2 MiB page's
+frames on its free lists as it frees and takes them (abi's
+`FREE_COUNTS`, a u16 a page at FRAME_LISTS, `FreeLists::count`), and
+a page whose count is all its frames is free whole. When no thread can
+run, the scheduler POLLs for the host channels its threads await, stdin
+among them, until its soonest timer (`net::wait`); a live host's wait
+(`Net::wait`) that passes 10 s of the host's time (`GIVE_BACK_AFTER_MS`; the guest's time plays no part) with nothing
+ready gives back every page counted free, once, and waits on for the
+time left. So a timer sooner, or a yielding thread's 1 ms, never gives
+back. The host reads the counts only with the vCPU stopped at that
+POLL, on its own thread, before it answers: the guest is never inside
+an allocation, so the counts are a finished state (the VMM's
+`Memory::give_back` takes `&mut`, which only the run loop, through
+`Host::respond`'s `give_back`, and a host holding a stopped VM have; the
+preemption watchdog has neither). The counts are the guest's words: the
+host makes each address from a count's index, within RAM, and never
+the first 2 MiB, the call area's. Ten seconds outlasts an agent's
 wait between commands: a model's turn is seconds (Crab's median 3.34 s), so the
 next command finds its pages whole (a 300 MiB toucher after 3 s idle
 took 275 ms, 147 with none), and memory still goes back soonest.
@@ -264,15 +268,8 @@ it is in, and the next step pays an EPT fault for each 4 KiB of it (a
 is a terminal or a file
 (`pbox run -i`, a one-shot run) waits for its input in the host, not
 in a POLL, so it never gives back: left idle it keeps its memory
-(`pbox run -d` for a long-lived one). The kernel sends the pages (RELEASE, a
-call of its own, `hypercall::give_back`: a list of 2 MiB pages' addresses,
-found by counting each page's free frames in the room between the two
-free lists; the lists themselves, and what is allocated from them, stay as they
-were, and nothing comes from the heap, since which frames the heap gets
-moves its blocks' addresses, on which a journal must not depend (the
-kernel showed them, in wait keys and pipes' numbers, until both were
-counted)), and the VMM frees
-them lazily (`madvise(MADV_FREE)`): the host takes them when it is short
+(`pbox run -d` for a long-lived one). The VMM frees
+the pages lazily (`madvise(MADV_FREE)`): the host takes them when it is short
 of memory, and until then a step reusing them costs no fault-in (a
 repeated 256 MiB step: 270 ms, against 350 with `MADV_DONTNEED`). They
 may read as the old data or as zero, so the kernel zeroes every frame it
@@ -280,33 +277,22 @@ reuses (but copy-on-write's copy, which overwrites it whole:
 `frame::alloc`'s `zero` false), which keeps runs the same either way. So
 an environment holds what it uses and the rest of the 2 MiB pages that
 holds, not the most it ever used (the tests' `resident` counts what the
-host can't take back: resident less `LazyFree`; their host answers the
-capped POLL at once as timed out, the guest's time passing in no real
-time). Files' pages are at the
+host can't take back: resident less `LazyFree`; their host gives back at
+an idle POLL at once, and `a_wait_gives_back_after_its_delay` waits the
+10 s). Files' pages are at the
 other end from programs', so a long-lived file keeps no program's 2 MiB
 page partial (`resident.rs`'s `a_file_written_beside_a_program_keeps_none_of_its_memory`;
 pip's did). Asking for memory needs no request: the host gives a
 page the first time the guest touches it.
 
-A branch gives back at once, in each copy: fork shares the free
-frames, and a lazily freed page another process maps stays (MADV_FREE
-skips it), so each copy's first write to one copied it, 4 KiB at a time,
-splitting the host's 2 MiB page, and a give-back later freed none of them.
-The guest can't see a branch, so the host says: `env::serve` marks it
-(`respond::AfterBranch`) before it forks for a branch or a snapshot
-(not a checkpoint, whose child exits); in each copy, the original too,
-the next POLL with a timeout is answered at once, unpolled, with nothing
-ready and no time passed. An answer before its timeout with nothing
-ready is the kernel's other cue (`net::wait`): it gives back every whole
-free 2 MiB page, however few were freed, before its next command unless
-a thread still runs (it reads stdin only after a POLL says so; a busy
-guest's polls, timeout 0, aren't cut), and until the next call the VMM
-drops them (`Host::drop_released`: `MADV_DONTNEED`), so the copy's next
-touch is a fresh page, one fault, not a copy. The answer is a response
-like any, so a journal records it and a replay gives back at the same
-point; a replay's host never drops (the kernel gives back, lazily). A
-snapshot and a checkpoint still hold the free frames: the drop is after
-the fork.
+A branch gives back first: fork shares the free frames, and a lazily
+freed page another process maps stays (MADV_FREE skips it), so each
+copy's first write to one would copy it, 4 KiB at a time, splitting the
+host's 2 MiB page. So `Vm::save`, which every fork for a branch or a
+snapshot follows (a checkpoint is a snapshot's; a restore's or a
+replay's snapshot is saved too), drops every page counted free
+(`MADV_DONTNEED`) first, with the VM stopped; the next touch is a
+fresh page, one fault, not a copy.
 
 ## Virtual memory (`mm.rs`, `paging.rs`)
 

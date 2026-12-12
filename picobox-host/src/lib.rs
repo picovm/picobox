@@ -226,7 +226,7 @@ pub fn image(layers: &[Layer], ram: u64) -> io::Result<Image> {
     let meta = unsafe { picobox_image::meta::Meta::at(layers.last().unwrap().as_ptr()) };
     let files = layers.iter().map(|layer| (layer.file.as_raw_fd(), layer.len())).collect();
     let inodes = meta.dinodes.len() as u64;
-    let small_pages_end = picobox_abi::small_pages_end(ram + files_end(layers), inodes);
+    let small_pages_end = picobox_abi::small_pages_end(ram, files_end(layers), inodes);
     Ok(Image { files, small_pages_end, kernel: kernel()? })
 }
 
@@ -337,16 +337,17 @@ impl Host for Counted<'_> {
         self.host.output(channel, bytes)
     }
 
-    fn respond(&mut self, call: Hypercall, data: &mut [u8]) -> io::Result<(Response, usize, Then)> {
+    fn respond(
+        &mut self,
+        call: Hypercall,
+        data: &mut [u8],
+        give_back: &mut dyn FnMut(),
+    ) -> io::Result<(Response, usize, Then)> {
         self.settle()?;
         self.responses += 1;
         self.serving.begin();
-        let responded = self.host.respond(call, data);
+        let responded = self.host.respond(call, data, give_back);
         self.serving.end();
         responded
-    }
-
-    fn drop_released(&self) -> bool {
-        self.host.drop_released()
     }
 }

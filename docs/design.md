@@ -28,7 +28,7 @@ images, mini-swe-agent's `docker run -d` and `docker exec`.
 
 `pbox run` runs an OCI image in a micro-VM whose kernel is ours: a small
 Linux-compatible kernel written for this (its size held by
-`tests/repo/size.rs`), behind a VMM whose whole interface to the guest is nine
+`tests/repo/size.rs`), behind a VMM whose whole interface to the guest is eight
 hypercalls, each a write to one I/O port: bytes on numbered channels, each call synchronous. Inside, a run is deterministic: one vCPU, threads switching
 only at syscalls, virtual time, seeded randomness. Everything the run
 takes in from outside (stdin, the network, the host's time) comes in
@@ -59,7 +59,7 @@ server to init as they are. The kernel's console, on CONSOLE, is output alone.
 
 Most of what Picobox does follows from one decision: **all of an
 environment's state is guest RAM and one vCPU's registers, and
-everything else crosses nine hypercalls.** Processes, files, sockets'
+everything else crosses eight hypercalls.** Processes, files, sockets'
 guest side, the clock: all live in guest memory, in our kernel's data
 structures. So:
 
@@ -76,7 +76,7 @@ structures. So:
 - **Fork** is a copy of guest RAM (the host's copy-on-write `fork(2)`)
   and of the registers: processes, open files, and the clock come along
   without being named.
-- **The security boundary** is those hypercalls: the VMM responds to the nine
+- **The security boundary** is those hypercalls: the VMM responds to the eight
   and no other exit, reads each request only as abi's `decode`
   makes it a `Hypercall` (refusing any the kernel never makes), bounds
   every number the guest gives before it addresses host memory, and
@@ -135,8 +135,10 @@ security boundary: it trusts the program (its pointers are used
 unchecked, a bad one's fault absorbed for EFAULT: `kernel.md`), and runs
 in the same VM. The boundary is the VMM: the guest can send bytes
 (output, its console, a dialed channel's), dial and hang up connections, receive
-what came in (stdin, the network), give memory back, and exit, and
-nothing else; any other VM exit ends the VM. There are no devices, no
+what came in (stdin, the network), and exit, and
+nothing else (the host takes free memory back by the kernel's counts,
+with the guest stopped);
+any other VM exit ends the VM. There are no devices, no
 host mounts, no shared directories: the image is the only host data the
 guest reads. A program that took over our kernel could break its own
 determinism, not the host. Programs still run in user mode (ring 3), for
@@ -171,8 +173,7 @@ interception.
   its run's seed; secrets a guest needs come in from the host.
 - **Inputs are explicit.** Everything nondeterministic enters through
   the VMM, in the calls' responses: stdin, the network's bytes and
-  readiness, the host's time (when the guest gives memory back follows from
-  them), and a branch (a POLL answered early: `memory.md`). Only one call waits (POLL), for time
+  readiness, and the host's time. Only one call waits (POLL), for time
   to pass or for a host channel; one that waited out its timeout with
   nothing ready brought nothing, so its response carries no host time
   and its event holds only its channel count (`journals.md`): the journal holds what the
@@ -388,7 +389,7 @@ loopback address (none with `--no-publish`).
 
 | Document | What | Code |
 |---|---|---|
-| `vmm.md` | the boundary: the nine hypercalls, memory map, boot, what the profiler and the trace read | `picobox-vmm`, `picobox-abi`, `picobox-host/src/respond.rs` |
+| `vmm.md` | the boundary: the eight hypercalls, memory map, boot, what the profiler and the trace read | `picobox-vmm`, `picobox-abi`, `picobox-host/src/respond.rs` |
 | `kernel.md` | how syscalls are answered; starting programs | `picobox-kernel/src/main.rs`, `hypercall.rs`, `exec.rs`, `arch.rs` |
 | `memory.md` | frames, address spaces, page faults, copy-on-write | `frame.rs`, `mm.rs`, `paging.rs` |
 | `processes.md` | threads, scheduling at syscalls, blocking, signals, ids | `process.rs`, `sched.rs`, `signal.rs`, `arch.rs` |

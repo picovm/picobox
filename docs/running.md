@@ -103,7 +103,7 @@ part in it. The fields, in order:
 - `hypercalls`, and `hypercalls_<kind>` for dial, listen, accept,
   recv, send, hangup, and poll: the calls the host answers or takes
   output from (`stat::Counting`, around the host; a SEND the kernel's
-  console's too, with `--console`; a RELEASE, the EXIT,
+  console's too, with `--console`; the EXIT
   and a PANIC are the VMM's alone, so not among them; KVM's `io_exits`
   has every call).
 - `stdin_bytes`, `stdout_bytes`, `stderr_bytes`, `net_sent_bytes`,
@@ -340,9 +340,9 @@ the idle wait's POLL awaiting CONTROL (the server's listening socket) and
 taking real time to the soonest deadline, so a job in the background
 (an entrypoint's setup, a pane's command under tmux, a daemon's timer)
 runs while the model thinks, its sleeps taking real time; with nothing
-in the background the VM sleeps in that one POLL, after a first one of
-10 s with no command that has it give its free memory back
-(`memory.md`). `pbox run -i` reads its stdin in the host, so an
+in the background the VM sleeps in that one POLL, and 10 s into it
+with no command the host takes its free memory back (`memory.md`).
+`pbox run -i` reads its stdin in the host, so an
 interactive run left idle keeps its memory: `-d` for a long-lived one. A busy job is no bar:
 every 1,000 syscalls, a thread's or those of threads that hand the CPU
 to each other (a pipeline's ends), the scheduler looks at the awaited
@@ -671,8 +671,9 @@ between our own components, so one from another build may misbehave), and nothin
 Writing: the snapshot's child writes the checkpoint to the client and
 exits (`write_checkpoint`), so an
 environment checkpointed goes on after the ~1 ms its snapshot takes,
-then gives back its free memory as after any snapshot (`AfterBranch`,
-Branch above). The child finds the pages with `PAGEMAP_SCAN` (Linux
+having dropped its free memory before the fork, as for any snapshot
+(`memory.md`).
+The child finds the pages with `PAGEMAP_SCAN` (Linux
 6.7) over its own copy of guest RAM, before it writes anything: pages
 present or swapped out, not the shared zero page, and not all zeros (RAM
 is in 2 MiB host pages, mostly zeros at first); not the image's, which
