@@ -213,7 +213,6 @@ impl Dump {
         if h.len > 0 {
             let mut pax = [0; BLOCK];
             pax[..14].copy_from_slice(b"././@PaxHeader");
-            octal(&mut pax, 100, 8, 0o644);
             octal(&mut pax, 124, 12, h.len as u64);
             pax[156] = b'x';
             self.put(seal(&mut pax));
