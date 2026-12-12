@@ -223,7 +223,7 @@ impl OpenFile {
                 }
                 return Ok((bytes.len() as u64, 0));
             }
-            // SIGPIPE if no reader is left (a socket's is `socket::send_to`'s,
+            // SIGPIPE if no reader is left (a socket's is `socket::send`'s,
             // which may not want it).
             Target::Pipe(ends) => {
                 let sent = ends.send(bytes, Vec::new(), nonblock).map(|n| n as u64);
