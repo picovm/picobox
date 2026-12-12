@@ -318,6 +318,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tar",
+ "worldline-abi",
  "worldline-image",
  "worldline-vmm",
 ]
