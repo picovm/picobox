@@ -131,8 +131,8 @@ pub enum Ran {
         pc: u64,
         dr6: u64,
     },
-    /// A signal interrupted the guest (the profiler's: picobox-host's `profile::signal_mask`;
-    /// a wall limit's); `run` goes on from there.
+    /// A signal interrupted the guest (a wall limit's); `run` goes on from
+    /// there.
     Signal,
 }
 
@@ -156,12 +156,11 @@ pub struct Vm {
     // Dropped in this order: the vCPU before the memory it maps. The KVM
     // VM's fd closes once the vCPU is made: the vCPU's fd holds the VM (its
     // slots and MSR filter), as the VM holds KVM, whose fd `kvm_vm` closes.
-    /// The vCPU: the host's profiler and trace (`picobox-host/src/profile.rs`)
-    /// arm its probes, set its signal mask, and read its registers where
-    /// `run` returned.
+    /// The vCPU: the host's trace (`picobox-host/src/profile.rs`) arms its
+    /// probes and reads its registers where `run` returned.
     pub vcpu: VcpuFd,
     /// The memory the guest writes (the kernel's part and RAM): the host
-    /// reads the kernel's words in it (a trace's, a profile's) and
+    /// reads the kernel's words in it (a trace's) and
     /// measures what it holds of it.
     pub memory: Memory,
 }
