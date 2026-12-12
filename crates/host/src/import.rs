@@ -10,6 +10,12 @@ use std::io::{Read, Seek, Write};
 use std::path::Path;
 use worldline_image::{Builder, Kind, Node};
 
+/// The files every image gets, in place of its own.
+const ETC: [(&str, &[u8]); 2] = [
+    ("etc/hosts", b"127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n"),
+    ("etc/resolv.conf", b"nameserver 8.8.8.8\nnameserver 8.8.4.4\n"),
+];
+
 /// Write `out` the image whose manifest has digest sha256:`manifest`, in the
 /// store `data` (see `store`).
 pub fn import<W: Write + Seek>(data: &Path, manifest: &str, out: W) -> Result<W, Box<dyn Error>> {
@@ -29,6 +35,15 @@ pub fn import<W: Write + Seek>(data: &Path, manifest: &str, out: W) -> Result<W,
         let hex = store::sha256_hex(layer["digest"].as_str().unwrap_or(""))?;
         tree.new_layer();
         apply_layer(&mut tree, flate2::read::GzDecoder::new(blob(hex)?))?;
+    }
+    // As docker writes them into every container, whatever the image has
+    // (ubuntu's are empty, busybox has neither): localhost resolves
+    // (loopback is the guest's), and names go to docker's fallback
+    // resolvers, Google's, which are public, so the VMM's policy needs no
+    // exception for them.
+    for (path, data) in ETC {
+        let kind = tree.file(data)?;
+        tree.insert(path, Node { kind, mode: 0o644, uid: 0, gid: 0, mtime: 0 });
     }
     Ok(tree.finish()?)
 }
@@ -205,7 +220,7 @@ mod tests {
         let img = Image::new(&bytes).unwrap();
         assert_eq!(names(&img, &[]), ["bin", "etc", "opaque"]);
         assert_eq!(names(&img, &["bin"]), ["big", "busybox", "ls", "sh"]);
-        assert_eq!(names(&img, &["etc"]), ["passwd"]);
+        assert_eq!(names(&img, &["etc"]), ["hosts", "passwd", "resolv.conf"]); // and docker's
         assert_eq!(names(&img, &["opaque"]), ["new"]);
 
         let etc = img.child(&img.root(), b"etc").unwrap();
@@ -270,7 +285,7 @@ mod tests {
         });
         let bytes = build("types", GZIP, &[lower, upper]).unwrap();
         let img = Image::new(&bytes).unwrap();
-        assert_eq!(names(&img, &[]), ["p", "q"]);
+        assert_eq!(names(&img, &[]), ["etc", "p", "q"]); // etc: docker's files
         let p = img.child(&img.root(), b"p").unwrap();
         assert_eq!(img.data(&p), b"a file");
         assert_eq!(names(&img, &["q"]), ["z"]);
@@ -292,6 +307,32 @@ mod tests {
         let img = build("docker", docker, &[layer]).unwrap();
         let img = Image::new(&img).unwrap();
         assert!(img.child(&img.root(), b"f").is_some());
+    }
+
+    /// /etc/hosts and /etc/resolv.conf are docker's in every image: added
+    /// where missing, and in place of the image's own.
+    #[test]
+    fn docker_etc_files() {
+        let read = |img: &Image, path: &[&[u8]]| {
+            let mut node = img.root();
+            for name in path {
+                node = img.child(&node, name).unwrap();
+            }
+            img.data(&node).to_vec()
+        };
+        let bare = build("bare", GZIP, &[tar_layer(|t| file(t, "f", b"x"))]).unwrap();
+        let bare = Image::new(&bare).unwrap();
+        assert!(read(&bare, &[b"etc", b"hosts"]).starts_with(b"127.0.0.1\tlocalhost"));
+        let own = tar_layer(|t| {
+            dir(t, "etc");
+            file(t, "etc/resolv.conf", b"nameserver 1.1.1.1\n");
+        });
+        let own = build("own", GZIP, &[own]).unwrap();
+        let own = Image::new(&own).unwrap();
+        assert_eq!(
+            read(&own, &[b"etc", b"resolv.conf"]),
+            b"nameserver 8.8.8.8\nnameserver 8.8.4.4\n"
+        );
     }
 
     #[test]

@@ -95,16 +95,6 @@ static PORTS: Global<Ports> = Global::new(BTreeMap::new());
 /// Unix sockets bound to a path, by the socket file's inode.
 static UNIX: Global<BTreeMap<u64, Weak<RefCell<Socket>>>> = Global::new(BTreeMap::new());
 
-/// /etc/hosts and /etc/resolv.conf, in place of the image's, as docker
-/// writes them: localhost resolves (loopback is ours), and names go to
-/// docker's fallback resolvers, Google's, which are public, so the VMM's
-/// policy needs no exception for them.
-pub fn init() {
-    let hosts = b"127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n";
-    fs::replace_file(b"/etc", b"hosts", hosts);
-    fs::replace_file(b"/etc", b"resolv.conf", b"nameserver 8.8.8.8\nnameserver 8.8.4.4\n");
-}
-
 pub fn socket(domain: u64, ty: u64) -> Result<u64> {
     let (family, flags) = (domain as u32, ty as u32);
     let ty = flags & 0xf;

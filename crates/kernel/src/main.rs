@@ -99,7 +99,6 @@ extern "C" fn kmain() -> ! {
         .collect();
     fd::set_cwd(&argv.pop().unwrap());
     let envp = argv.split_off(argc);
-    net::init();
     let cmd = argv[0].clone();
     match exec::exec(&cmd, argv, envp, true) {
         Ok((entry, sp)) => arch::enter_user(&TrapFrame::new(entry, sp)),

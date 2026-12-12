@@ -7,8 +7,9 @@
 //! refs/<reference>  a reference in full (docker.io/library/busybox:musl)
 //!                   -> the hex of its manifest's sha256 digest
 //! blobs/<hex>       manifests, configs, layers, by their sha256 digest
-//! images/<hex>      our image of manifest <hex>; delete to rebuild (e.g.
-//!                   after the format changes)
+//! images/<hex>.<v>  our image of manifest <hex>, as flattening version <v>
+//!                   (`FLATTENED`) writes it: a cache, rebuilt when it
+//!                   changes
 //! ```
 //!
 //! Every `wl` shares the store, so each file is written aside and renamed
@@ -341,9 +342,13 @@ pub fn image(data: &Path, reference: &str) -> Result<(String, PathBuf), Box<dyn 
     Ok((hex, path))
 }
 
+/// What flattening writes: bump it when that changes (the format, or what
+/// `import` adds), since images are kept under it.
+const FLATTENED: u32 = 2;
+
 /// Flatten manifest `hex` into images/, unless already there.
 pub fn flatten(data: &Path, hex: &str) -> Result<PathBuf, Box<dyn Error>> {
-    let path = data.join("images").join(hex);
+    let path = data.join("images").join(format!("{hex}.{FLATTENED}"));
     if !path.exists() {
         eprintln!("wl: converting it to our image format (once per image)");
         fs::create_dir_all(data.join("images"))?;

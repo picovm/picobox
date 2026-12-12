@@ -340,15 +340,6 @@ pub fn resolve_parent<'a>(start: &NodeRef, path: &'a [u8]) -> Result<(NodeRef, &
     }
 }
 
-/// Put a file with `data` at `dir`/`name`, in place of what was there, as
-/// Docker does with /etc/resolv.conf; `dir` is created if missing.
-pub fn replace_file(dir: &[u8], name: &[u8], data: &[u8]) {
-    let d = mkdir_p(dir, 0o755);
-    entries(&d).unwrap().remove(name);
-    let file = Kind::File(Data::Owned(data.to_vec()));
-    insert(&d, name, S_IFREG | 0o644, file).unwrap();
-}
-
 /// The directory at `path`, made with `mode` where missing, as `mkdir -p`.
 pub fn mkdir_p(path: &[u8], mode: u32) -> NodeRef {
     let mut dir = root();

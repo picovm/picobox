@@ -92,9 +92,13 @@ pub fn close_on_exec() {
     }
 }
 
+/// fd's entry, if it is open.
+fn slot(fd: u64) -> Result<&'static mut Fd> {
+    fds().get_mut(fd as usize).and_then(Option::as_mut).ok_or(EBADF)
+}
+
 pub fn get(fd: u64) -> Result<FileRef> {
-    let slot = fds().get(fd as usize).and_then(Option::as_ref);
-    slot.map(|f| f.file.clone()).ok_or(EBADF)
+    Ok(slot(fd)?.file.clone())
 }
 
 /// Put `file` at the lowest free fd >= `min`.
@@ -118,8 +122,8 @@ fn put(fd: usize, file: FileRef, cloexec: bool) {
 }
 
 pub fn close(fd: u64) -> Result<u64> {
-    let slot = fds().get_mut(fd as usize).ok_or(EBADF)?;
-    slot.take().ok_or(EBADF)?;
+    slot(fd)?;
+    fds()[fd as usize] = None;
     Ok(0)
 }
 
@@ -143,8 +147,9 @@ fn dir(node: NodeRef) -> Result<NodeRef> {
 pub fn close_range(first: u64, last: u64, flags: u64) -> Result<u64> {
     if flags != 0 {
         crate::host::missing(format_args!("close_range's flags (EINVAL)"));
+        return Err(EINVAL);
     }
-    if first > last || flags != 0 {
+    if first > last {
         return Err(EINVAL);
     }
     let fds = fds();
@@ -183,18 +188,21 @@ pub fn ioctl(fd: u64, req: u64, arg: u64) -> Result<u64> {
             user::bytes_mut(arg, 4).copy_from_slice(&(n as u32).to_le_bytes());
             Ok(0)
         }
+        // Succeeds (as F_SETOWN does) though SIGIO is never sent: nginx
+        // spawns no workers if it fails.
+        FIOASYNC => {
+            get(fd)?;
+            Ok(0)
+        }
         _ => {
             get(fd)?;
-            // FIOASYNC (and F_SETOWN) succeed though SIGIO is never sent:
-            // nginx spawns no workers if they fail.
-            if req as u32 == FIOASYNC { Ok(0) } else { Err(ENOTTY) } // nothing is a terminal
+            Err(ENOTTY) // nothing is a terminal
         }
     }
 }
 
 fn set_cloexec(fd: u64, cloexec: bool) -> Result<u64> {
-    let slot = fds().get_mut(fd as usize).and_then(Option::as_mut);
-    slot.ok_or(EBADF)?.cloexec = cloexec;
+    slot(fd)?.cloexec = cloexec;
     Ok(0)
 }
 
@@ -203,10 +211,7 @@ pub fn fcntl(fd: u64, cmd: u64, arg: u64) -> Result<u64> {
     match cmd as u32 {
         F_DUPFD => install(f, arg as usize, false),
         F_DUPFD_CLOEXEC => install(f, arg as usize, true),
-        F_GETFD => {
-            let cloexec = fds()[fd as usize].as_ref().unwrap().cloexec;
-            Ok(if cloexec { FD_CLOEXEC as u64 } else { 0 })
-        }
+        F_GETFD => Ok(if slot(fd)?.cloexec { FD_CLOEXEC as u64 } else { 0 }),
         F_SETFD => set_cloexec(fd, arg as u32 & FD_CLOEXEC != 0),
         F_SETFL => {
             let mut f = f.borrow_mut();

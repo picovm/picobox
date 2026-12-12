@@ -54,8 +54,8 @@ listener); abstract names, datagrams, and the abstract name Linux binds
 an unbound socket to at `listen` aren't there. With nothing
 listening there, the connect goes to the VMM, which refuses it
 (`ECONNREFUSED`); a VMM without the network refuses it too, and other
-addresses are `ENETUNREACH`. The kernel (`net::init`) puts an `/etc/hosts` naming localhost in place
-of the image's at boot, as Docker does, so `localhost` resolves.
+addresses are `ENETUNREACH`. Flattening (`import.rs`) puts an `/etc/hosts` naming localhost in place
+of the image's, as Docker does in every container, so `localhost` resolves.
 
 The VMM is the boundary, so it decides where the guest may go: the
 internet only. Loopback and unspecified addresses answer
@@ -68,8 +68,8 @@ naming an address is checked.
 loopback.)
 
 DNS is the program's own (libc reads `/etc/resolv.conf` and asks over
-UDP), so it needs only that file: the kernel puts one in place of the
-image's at boot, naming Docker's fallback resolvers, Google's 8.8.8.8 and
+UDP), so it needs only that file: flattening puts one in place of the
+image's, naming Docker's fallback resolvers, Google's 8.8.8.8 and
 8.8.4.4. Docker copies the host's instead, but those are often private
 addresses (a cloud network's resolver), which the policy would have to
 let through; public ones need no exception, and every run, wherever
