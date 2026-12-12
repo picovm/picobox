@@ -483,7 +483,7 @@ fn page_prot(v: &Vma, frame: u64) -> u32 {
 pub fn page_fault(addr: u64, write: bool) -> Result<()> {
     let mm = mm();
     let Some(v) = vma_at(&mm.vmas, addr) else { return Err(SIGSEGV) };
-    let page = addr & !(PAGE - 1);
+    let page = frame::page_start(addr);
     // Any of these bits permits the access (a read of an execute-only page
     // goes ahead, as on x86).
     let needed = if write { PROT_WRITE } else { PROT_READ | PROT_EXEC };
@@ -607,5 +607,5 @@ fn map_around(
 pub fn shared_phys(addr: u64) -> Option<u64> {
     let mm = mm();
     vma_at(&mm.vmas, addr).filter(|v| v.map.is_shared())?;
-    paging::translate(mm.pml4, addr & !(PAGE - 1)).map(|frame| frame + addr % PAGE)
+    paging::translate(mm.pml4, frame::page_start(addr)).map(|frame| frame + addr % PAGE)
 }

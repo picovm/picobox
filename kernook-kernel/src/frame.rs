@@ -25,6 +25,11 @@ use kernook_abi::*;
 
 pub const PAGE: u64 = kernook_abi::PAGE_SIZE;
 
+/// The start of the page `addr` is in.
+pub fn page_start(addr: u64) -> u64 {
+    addr & !(PAGE - 1)
+}
+
 // ## Frames
 
 /// What a frame is for, which says its end of RAM.

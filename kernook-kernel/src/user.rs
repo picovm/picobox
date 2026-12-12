@@ -8,7 +8,6 @@
 //! - Absorbed faults: a syscall's fault at a bad address, then EFAULT.
 
 use crate::arch::TASK_SIZE_MAX;
-use crate::frame::PAGE;
 use crate::mm::mm;
 use crate::{Global, Result, frame, paging};
 use alloc::vec::Vec;
@@ -192,7 +191,7 @@ pub fn absorb(addr: u64) -> bool {
         return false;
     }
     let scratch = *a.scratch.get_or_insert_with(|| frame::alloc(frame::Pool::Programs));
-    let page = addr & !(PAGE - 1);
+    let page = frame::page_start(addr);
     a.kept.push((page, paging::put_entry(mm().pml4, page, scratch | paging::HIDDEN)));
     true
 }
