@@ -219,7 +219,7 @@ pub fn hold(frame: u64) {
 
 /// Whether a write must copy `frame` first (a shared mapping's never is):
 /// an image frame always, the image holding it.
-pub fn is_shared(frame: u64) -> bool {
+pub fn has_other_holders(frame: u64) -> bool {
     in_image(frame) || *refs(frame) > 0
 }
 
