@@ -57,8 +57,8 @@ libfuzzer_sys::fuzz_target!(|bytes: &[u8]| {
     let map = Mmap::new(RAM_START as usize + RAM_LEN, rw, private, -1).unwrap();
     let mut memory = Memory::over(map, RAM_LEN as u64);
     let area = HYPERCALL_AREA.0 as usize;
-    let response_start = area + offset_of!(Shared, response);
-    let response = response_start..area + size_of::<Shared>();
+    let response_start = area + offset_of!(CallArea, response);
+    let response = response_start..area + size_of::<CallArea>();
     while let [_] = take(&mut bytes, 1) {
         // A port write of 0 to 8 bytes (the VMM takes only 4).
         let port_len = take(&mut bytes, 1).first().map_or(0, |&n| n as usize);

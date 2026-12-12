@@ -255,10 +255,10 @@ pub fn hypercall(
     port: &[u8],
 ) -> Result<Option<Ran>, Box<dyn Error>> {
     // SAFETY: the call area is within `memory`'s kernel part (`Memory::over`),
-    // mapped read-write (a VM's, or a fuzz target's), and Shared is bytes
+    // mapped read-write (a VM's, or a fuzz target's), and CallArea is bytes
     // alone; the guest is stopped, and no reference of ours to RAM lives
     // across this call.
-    let shared = unsafe { &mut *memory.map.ptr.add(HYPERCALL_AREA.0 as usize).cast::<Shared>() };
+    let shared = unsafe { &mut *memory.map.ptr.add(HYPERCALL_AREA.0 as usize).cast::<CallArea>() };
     let request = request_len(port).map(|len| &shared.request[..len]);
     let call = match request.and_then(Hypercall::decode) {
         Ok(call) => call,

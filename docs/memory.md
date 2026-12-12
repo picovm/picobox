@@ -51,7 +51,7 @@ the second page: an overflow runs into page 0, which holds nothing, then
 past the kernel's mapping, a fault that ends the VM, where it once
 overwrote the boot page tables below the stack), the
 kernel's 512 KiB slot (`KERNEL_SLOT`, the boot page tables, `BOOT_PAGE_TABLES`, among its file's pages), and the 512 KiB call area
-(`HYPERCALL_AREA`: `Shared`, which holds the boot block at boot). The
+(`HYPERCALL_AREA`: `CallArea`, which holds the boot block at boot). The
 host checks the kernel fits its slot as it builds (an assert on
 `KERNEL`; an unoptimized kernel would outgrow it, so debug builds
 compile it with `opt-level = 1`). From 2 MiB, the kernel's tables of RAM's

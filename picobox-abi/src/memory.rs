@@ -19,7 +19,7 @@
 //! KERNEL_VIRT + KERNEL_SLOT's start, and reaches physical address p at
 //! DIRECT_MAP + p. The lower half belongs to the program.
 
-use crate::Shared;
+use crate::CallArea;
 
 /// The kernel's part, (start, end) of each piece in the order they lie,
 /// each ending at or before the next begins (asserted below). In the first
@@ -27,7 +27,7 @@ use crate::Shared;
 /// binary linked at its slot's start (picobox-kernel/build.rs), all of it
 /// and its bss within the slot (the host asserts it), the boot page
 /// tables among it (a PML4 and two PDPTs in its file, which the kernel
-/// extends); and the call area, `Shared`, which holds the boot
+/// extends); and the call area, `CallArea`, which holds the boot
 /// block at boot. Then, from 2 MiB, the kernel's tables of RAM's frames,
 /// reached through the direct map, so boot maps nothing for them; each
 /// has room for the limits, from the page after the last's end (no two
@@ -84,7 +84,7 @@ const _: () = {
     // The heap starts past the tables' end: past RAM's start, the tables
     // would overlap RAM.
     assert!(HEAP.0 < HEAP.1);
-    assert!(HYPERCALL_AREA.0 + size_of::<Shared>() as u64 <= HYPERCALL_AREA.1);
+    assert!(HYPERCALL_AREA.0 + size_of::<CallArea>() as u64 <= HYPERCALL_AREA.1);
     assert!(LAYERS + LAYERS_MAX <= MEMORY_MAX);
 };
 

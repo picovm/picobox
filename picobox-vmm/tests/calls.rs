@@ -203,7 +203,7 @@ fn the_largest_poll() {
         memory.writable_mut()[area..][..wait.len()].copy_from_slice(&wait);
         let ran = hypercall(&mut memory, &mut host, &port).map_err(|e| e.to_string());
         assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) }, 0);
-        let response = Response::read(&memory.writable()[area + offset_of!(Shared, response)..]);
+        let response = Response::read(&memory.writable()[area + offset_of!(CallArea, response)..]);
         (ran, response)
     };
     let (ran, response) = poll_under(POLL_ROOM, limit.rlim_max);

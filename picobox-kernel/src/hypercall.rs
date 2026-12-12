@@ -1,4 +1,4 @@
-//! The VMM, as the kernel sees it: its calls through the call area (`Shared`)
+//! The VMM, as the kernel sees it: its calls through the call area (`CallArea`)
 //! and HYPERCALL_PORT (see picobox-abi), output, the end of the run, and the
 //! kernel's own log and panics. The network's calls are net.rs's.
 
@@ -6,7 +6,9 @@ use crate::{OneCpu, Result, Unchecked, arch, time};
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
 use core::{cell::Cell, panic::PanicInfo};
-use picobox_abi::{Channel, HYPERCALL_AREA, Hypercall, MAX_SEND, RESPONSE_HEAD, Response, Shared};
+use picobox_abi::{
+    CallArea, Channel, HYPERCALL_AREA, Hypercall, MAX_SEND, RESPONSE_HEAD, Response,
+};
 
 // ## The log macros (main.rs declares this module first, so every file has them)
 
@@ -52,13 +54,13 @@ pub struct Calls {
 pub static CALLS: OneCpu<Calls> = OneCpu(Calls { .. });
 
 /// A call (docs/vmm.md's table): one VM exit. The result, and the response's
-/// data, in `Shared::response` until the next call; the wall clock catches
+/// data, in `CallArea::response` until the next call; the wall clock catches
 /// up to the host's time the response brings.
 pub fn call(call: &Hypercall) -> (Result<usize>, &'static [u8]) {
-    // SAFETY: the call area holds a `Shared` (picobox-abi asserts it fits),
+    // SAFETY: the call area holds a `CallArea` (picobox-abi asserts it fits),
     // in the direct map, used only here; the response returned is read
     // before the next call (`absorbing` logs its fault late for that).
-    let shared = unsafe { &mut *arch::phys(HYPERCALL_AREA.0).cast::<Shared>() };
+    let shared = unsafe { &mut *arch::phys(HYPERCALL_AREA.0).cast::<CallArea>() };
     let len = call.encode(&mut shared.request);
     // SAFETY: the VMM handles the port's exit before the guest goes on,
     // touching only the call area. Not `nomem`: it reads the request and

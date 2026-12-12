@@ -84,7 +84,7 @@ pub fn steps(mut bytes: &[u8]) {
         let written = u16::from_le_bytes(word(&mut bytes)) as usize;
         let written = take(&mut bytes, written);
         let area = HYPERCALL_AREA.0 as usize;
-        let buf = &mut memory.writable_mut()[area..][..size_of::<Shared>()];
+        let buf = &mut memory.writable_mut()[area..][..size_of::<CallArea>()];
         buf[..written.len()].copy_from_slice(written);
         let Request { op, flags, .. } = Request::read(buf);
         let data = &mut buf[REQUEST_HEAD..];
@@ -111,7 +111,7 @@ pub fn steps(mut bytes: &[u8]) {
             Ok(Some(Ran::Exited(_))) => return,
             Err(e) => panic!("the host's error, not the guest's: {e}"),
         }
-        let response = area + offset_of!(Shared, response);
+        let response = area + offset_of!(CallArea, response);
         let Response { result, .. } = Response::read(&memory.writable_mut()[response..]);
         assert!(result >= -4095, "{result}");
     }

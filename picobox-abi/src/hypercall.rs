@@ -8,8 +8,8 @@ use crate::{SOCKADDR_IN6_SIZE, inet_addr, inet_addr_exactly, sockaddr};
 // ## The calls
 
 /// The hypercall: an I/O port. Writing the length (u32, `out`) of a
-/// request in `Shared::request` makes the call; when the write completes,
-/// its response is in `Shared::response`. A port, not MMIO: KVM hands a
+/// request in `CallArea::request` makes the call; when the write completes,
+/// its response is in `CallArea::response`. A port, not MMIO: KVM hands a
 /// port write over without decoding the instruction, a fifth of a call less.
 pub const HYPERCALL_PORT: u16 = 0x10;
 
@@ -83,7 +83,7 @@ const PAIR_SIZE: usize = 2 * size_of::<u32>();
 /// `response`. A request's data is 256 KiB, so a program's power-of-two
 /// write goes out in whole SENDs.
 #[repr(C)]
-pub struct Shared {
+pub struct CallArea {
     pub request: [u8; REQUEST_HEAD + MAX_SEND],
     pub response: [u8; RESPONSE_AREA],
 }

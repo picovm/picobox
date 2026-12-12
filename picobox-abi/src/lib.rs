@@ -3,8 +3,8 @@
 //!
 //! The guest and the host exchange bytes on numbered channels, by eight
 //! calls (docs/vmm.md), each synchronous: the guest's request in
-//! `Shared::request`, a `Request` head (op, channel, arg, flags: four u32s)
-//! then the op's data; the response in `Shared::response`, which the VMM
+//! `CallArea::request`, a `Request` head (op, channel, arg, flags: four u32s)
+//! then the op's data; the response in `CallArea::response`, which the VMM
 //! writes, a `Response` head (the request's op and channel; the result, an
 //! i64 count or -errno; the host's time, a u64, only on a response that
 //! brings input) then the op's data. A request is a `Hypercall`: the kernel

@@ -167,7 +167,7 @@ blocks, by what they touch:
   iovec's read, a C string's words, the touch that faults a page in, all
   in a range `check` passed: in the program's half, where a bad access is
   absorbed) and `poll.rs` 2 (a program's pollfds by `read_head`).
-- The hypercall port, 2 (`hypercall.rs`: the call area as `Shared`, and the
+- The hypercall port, 2 (`hypercall.rs`: the call area as `CallArea`, and the
   port's `out`; the response's head is read by abi's safe `Response::read`).
 - The statics, 1: `Unchecked::get`.
 - Raw pointers and plain data, 18: guest memory through the direct map, 7
