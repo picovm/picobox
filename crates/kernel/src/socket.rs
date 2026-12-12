@@ -44,8 +44,8 @@ enum State {
     /// Inside the guest, neither listening nor connected: where a Unix
     /// socket starts.
     Unconnected,
-    /// Connections waiting for `accept`.
-    Listening(VecDeque<SocketRef>),
+    /// Connections waiting for `accept`, and how many ever came.
+    Listening { queue: VecDeque<SocketRef>, connections: u64 },
     /// A stream connected inside the guest (below), to `peer`.
     Connected { ends: Ends, peer: Addr },
     /// A Unix datagram socket: its pipe its own queue of datagrams, which a
@@ -193,7 +193,7 @@ pub fn listen(fd: u64) -> Result<u64> {
         return Err(EOPNOTSUPP);
     }
     match s.state {
-        State::Listening(_) => return Ok(0),
+        State::Listening { .. } => return Ok(0),
         State::Unconnected | State::Host(_) => {}
         _ => return Err(EINVAL),
     }
@@ -203,7 +203,7 @@ pub fn listen(fd: u64) -> Result<u64> {
         bind_port(&socket, &mut s, any)?;
     }
     // Replacing a host socket closes it.
-    s.state = State::Listening(VecDeque::new());
+    s.state = State::Listening { queue: VecDeque::new(), connections: 0 };
     Ok(0)
 }
 
@@ -215,7 +215,7 @@ pub fn accept4(fd: u64, addr: u64, addr_len: u64, flags: u64) -> Result<u64> {
     }
     let (socket, nonblock) = socket_of(fd, 0)?;
     let mut s = socket.borrow_mut();
-    let State::Listening(queue) = &mut s.state else { return Err(EINVAL) };
+    let State::Listening { queue, .. } = &mut s.state else { return Err(EINVAL) };
     let conn = queue.pop_front().ok_or(would_block(nonblock))?;
     if addr != 0 {
         mm::write_with_len(&conn.borrow().peer().unwrap().bytes(), addr, addr_len)?;
@@ -248,7 +248,7 @@ pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
         // again, to another peer.
         State::Connected { .. } | State::Netlink(_) => return Err(EISCONN),
         State::Host(Outbound::Connected(..)) => return Err(EISCONN),
-        State::Listening(_) => return Err(EINVAL),
+        State::Listening { .. } => return Err(EINVAL),
         _ => {}
     }
     if s.family == AF_UNIX {
@@ -484,9 +484,21 @@ pub fn ready(socket: &SocketRef) -> ((bool, bool), u32) {
         // which asks the connected peer's).
         State::Datagram { ends, .. } => ((ends.ready().0, true), 0),
         State::Connected { ends, .. } | State::Netlink(ends) => (ends.ready(), 0),
-        State::Listening(queue) => ((!queue.is_empty(), false), 0),
+        State::Listening { queue, .. } => ((!queue.is_empty(), false), 0),
         State::Unconnected | State::Host(Outbound::Unconnected) => ((false, true), POLLHUP),
         State::Host(host) => host.ready(),
+    }
+}
+
+/// The events that ever came to `socket` (`OpenFile::events`).
+pub fn events(socket: &SocketRef) -> u64 {
+    match &mut socket.borrow_mut().state {
+        State::Connected { ends, .. } | State::Datagram { ends, .. } | State::Netlink(ends) => {
+            ends.writes()
+        }
+        State::Listening { connections, .. } => *connections,
+        State::Host(host) => host.channel().map_or(0, |c| crate::net::edges(c.id)),
+        State::Unconnected => 0,
     }
 }
 
@@ -596,7 +608,7 @@ fn free_port(taken: impl Fn(u16) -> bool) -> Result<u16> {
 
 /// Whether `socket` can connect to `listener`: it listens, and is another.
 fn can_accept(socket: &SocketRef, listener: &SocketRef) -> bool {
-    !Rc::ptr_eq(listener, socket) && matches!(listener.borrow().state, State::Listening(_))
+    !Rc::ptr_eq(listener, socket) && matches!(listener.borrow().state, State::Listening { .. })
 }
 
 /// The listener at a Unix socket's path: ENOENT with no file there,
@@ -679,8 +691,9 @@ fn connect_inside(
     let server_state = State::Connected { ends: server_ends, peer: client_address };
     let mut server = Socket::new(s.ty, s.family, server_state);
     server.local = l.local.addr().cloned().map_or(Local::Unbound, Local::Named);
-    let State::Listening(queue) = &mut l.state else { unreachable!() };
+    let State::Listening { queue, connections } = &mut l.state else { unreachable!() };
     queue.push_back(Rc::new(RefCell::new(server)));
+    *connections += 1;
     let client_ends = Ends { rx: Some(to_client), tx: Some(to_server) };
     s.state = State::Connected { ends: client_ends, peer };
     sched::wake_all();

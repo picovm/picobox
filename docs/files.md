@@ -473,13 +473,17 @@ all wait in `poll::found_or_wait`, with a mask as `rt_sigsuspend`
 glibc widens -1 with its sign) are `EINVAL`, as Linux's. Epoll's
 `EPOLLET` entries report what
 became ready since their last look, or all that is ready if an event
-came since: for a host socket, an edge the VMM saw on it (`network.md`);
-for any other file, any change a thread may wait on (`sched::wake`). On
-Linux each new event is an edge, even on a file already ready (mio's
-waker writes an eventfd it never reads, and tokio programs slept
-through it to their timeouts), so an eventfd, and a pipe's or an
-in-guest socket's read side, is waited on even while readable; this
-reports more edges than Linux, never fewer. (A pipe's write side has a
+came since, by the file's own count of what ever arrived
+(`OpenFile::events`): a host socket's edges the VMM saw
+(`network.md`), a pipe's writes (`Pipe::writes`: an in-guest socket's
+and a terminal's read pipes too), an eventfd's writes, a listener's
+connections. On Linux each new event is an edge, even on a file already
+ready (mio's waker writes an eventfd it never reads, and tokio programs
+slept through it to their timeouts), so an eventfd, and a pipe's or an
+in-guest socket's read side, is waited on even while readable; another
+file's event is no edge of this one's, as on Linux. A writer keeps no
+count: room comes only to one that lacked it, new readiness, as a
+close's hangup or error is. (A pipe's write side has a
 key of its own, `pipe::write_side`, as Linux's pipe has two wait queues:
 always waited on, it is woken by its last reader's close (asyncio
 watches a child's stdin for `EPOLLIN` alone, beside its self-pipe, to
@@ -489,8 +493,8 @@ a read gives a writable pipe no edge, as on Linux; a Unix stream's,
 a known gap.) An
 epoll is itself waited on: its waiters name its key (`Key::Epoll`,
 by its set's address), and every `epoll_ctl` that changes the set
-wakes them (`sched::wake`, the wake count left alone for that key, so
-no `EPOLLET` entry takes it for an edge), so a thread blocked in `epoll_wait` looks
+wakes them (`sched::wake`, no file's count moved, so no `EPOLLET`
+entry takes it for an edge), so a thread blocked in `epoll_wait` looks
 again at a file another thread added, changed, or removed, and waits on
 what the set holds now, a host socket's channel too (tokio registers a
 connection from a worker while its driver waits).

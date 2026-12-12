@@ -31,6 +31,10 @@ pub struct Pipe {
     readers: Option<usize>,
     writers: Option<usize>,
     shape: Shape,
+    /// The writes that ever came, what an EPOLLET reader reports when
+    /// moved. A writer needs no count: room comes only to one that lacked
+    /// it, so it is new readiness, as is a close's hangup or error.
+    writes: u64,
 }
 
 /// What a pipe's writes are besides its bytes: nothing, or each one's
@@ -94,7 +98,8 @@ impl Pipe {
 
     /// A pipe of `shape` with its ends open (None: none yet).
     fn with(shape: Shape, readers: Option<usize>, writers: Option<usize>) -> PipeRef {
-        Rc::new(RefCell::new(Pipe { buf: VecDeque::new(), readers, writers, shape }))
+        let pipe = Pipe { buf: VecDeque::new(), readers, writers, shape, writes: 0 };
+        Rc::new(RefCell::new(pipe))
     }
 
     pub fn new() -> PipeRef {
@@ -300,6 +305,11 @@ impl Ends {
         tx.borrow().no_reader()
     }
 
+    /// The writes that ever came to what it reads (`Pipe::writes`).
+    pub fn writes(&self) -> u64 {
+        self.rx.as_ref().map_or(0, |p| p.borrow().writes)
+    }
+
     /// Whether a read, and a write, would go ahead now; each side waited on
     /// whatever it finds, as an EPOLLET entry that reported it waits for
     /// its next write (or for room).
@@ -336,6 +346,7 @@ pub fn write(tx: &PipeRef, bytes: &[u8], files: Vec<FileRef>, nonblock: bool) ->
     {
         messages.push_back(Message { len: n, files, cred: proc::ucred() });
     }
+    pipe.writes += 1;
     sched::wake(read_side(tx));
     Ok(n)
 }
@@ -344,6 +355,7 @@ pub fn write(tx: &PipeRef, bytes: &[u8], files: Vec<FileRef>, nonblock: bool) ->
 /// until it is read below): a terminal's echo.
 pub fn put(pipe: &PipeRef, bytes: &[u8]) {
     pipe.borrow_mut().buf.extend(bytes);
+    pipe.borrow_mut().writes += 1;
     sched::wake(read_side(pipe));
 }
 

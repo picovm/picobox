@@ -91,9 +91,8 @@ pub(crate) enum Key {
     /// An epoll's set, by its address: a change of it wakes its waiters,
     /// to look at what they should wait on now (another thread's
     /// epoll_ctl: tokio registers a connection from a worker while its
-    /// driver waits); the wake count left alone, as nothing they may
-    /// report changed (its new entries report anyway), so EPOLLET entries
-    /// see no edge.
+    /// driver waits); no file's count moves, so EPOLLET entries see no
+    /// edge (its new entries report anyway).
     Epoll(usize),
     /// A host channel, by its number.
     Channel(u32),
@@ -163,9 +162,7 @@ pub fn wake_all() {
 /// lack room, an eventfd written, a host channel ready, an epoll's set):
 /// the blocked threads waiting on it look again.
 pub fn wake(key: Key) {
-    if !matches!(key, Key::Epoll(_)) {
-        SCHED.get().wakes += 1;
-    }
+    SCHED.get().wakes += 1;
     walk(key, u64::MAX, rouse);
 }
 
@@ -262,12 +259,6 @@ fn listen(slot: usize, t: &mut Thread) {
         }
         list.push_back(Waiter { slot, wait: t.wait, on });
     }
-}
-
-/// The wake count, moved by every `wake` but an epoll's: whether anything
-/// happened (a yield's, an epoll edge's).
-pub fn wake_count() -> u64 {
-    SCHED.get().wakes
 }
 
 /// A wait (poll's, sigtimedwait's, a sleep's) until `deadline` (none: no

@@ -56,10 +56,9 @@ an in-guest socket's sides, an eventfd, a host channel (a stream's
 connect and receive, a send's room, stdin), a datagram socket's
 channel still to come (`net::unsent`: its first send, another
 thread's, dials it), an epoll's set. Woken (a blocked `Run`'s `woken`: by a change it waits on, or a
-switch to it), or past its deadline, it retries. Every wake but an
-epoll's also moves the wake count (`wake_count`), which only says
-whether anything happened: a yield's (below), an epoll edge's
-(`files.md`). Waits with a timeout end when virtual time
+switch to it), or past its deadline, it retries. Every wake also
+moves the wake count, which only says whether anything happened, for a
+yield (below); epoll's edges are each file's own count (`files.md`). Waits with a timeout end when virtual time
 reaches it (a retried wait keeps its first deadline): a thread waiting
 past its deadline is runnable, as one woken is, and the scheduler looks
 at deadlines only where it looks for a thread to run, never after a

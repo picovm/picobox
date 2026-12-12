@@ -4,10 +4,9 @@
 //! became ready since their last look, or all that is ready if an event
 //! (a write, data arriving) came since: as Linux, where each new event is
 //! an edge, even on a file already ready (mio's waker, an eventfd it never
-//! reads, counts on it). A host socket's events are its own, the edges the
-//! VMM saw (`net::edges`); the rest are counted for all files
-//! together, so a report may come without one for this file, which
-//! edge-triggered users allow.
+//! reads, counts on it). Each file counts its own events
+//! (`OpenFile::events`): a host socket the edges the VMM saw
+//! (`net::edges`), the rest where they wake their readers.
 
 use crate::fd;
 use crate::file::{OpenFile, Target};
@@ -136,8 +135,8 @@ struct Interest {
     file: Weak<RefCell<OpenFile>>,
     events: u32,
     data: u64,
-    /// Ready at the last epoll_wait, and the count then (a host socket's
-    /// last edge, any other file's the event count), for EPOLLET.
+    /// Ready at the last epoll_wait, and the file's count of events then,
+    /// for EPOLLET.
     reported: u32,
     seen: u64,
 }
@@ -211,10 +210,7 @@ pub fn epoll_pwait(epfd: u64, events: u64, max: u64, wait: Wait) -> Result<u64> 
         let f = interest.file.upgrade().unwrap();
         let now = f.borrow().ready() & interest.events;
         let channel = f.borrow().channel();
-        let count = match channel {
-            Some(id) => net::edges(id),
-            None => sched::wake_count(),
-        };
+        let count = f.borrow().events();
         let edge = interest.events & EPOLLET != 0;
         let nothing_new = count == interest.seen;
         let report = if edge && nothing_new { now & !interest.reported } else { now };
@@ -239,11 +235,12 @@ pub fn eventfd2(initval: u64, flags: u64) -> Result<u64> {
     if flags & EFD_SEMAPHORE != 0 {
         crate::missing!("EFD_SEMAPHORE (a plain counter)");
     }
-    fd::install_target(Target::EventFd(EventFd(Cell::new(initval))), O_RDWR, flags)
+    fd::install_target(Target::EventFd(EventFd(Cell::new(initval), Cell::new(0))), O_RDWR, flags)
 }
 
-/// An eventfd: a counter, which a write adds to and a read takes whole.
-pub struct EventFd(Cell<u64>);
+/// An eventfd: a counter, which a write adds to and a read takes whole;
+/// and how many writes ever came.
+pub struct EventFd(Cell<u64>, pub Cell<u64>);
 
 impl EventFd {
     /// Take the count: none yet waits, or fails if `nonblock`.
@@ -265,6 +262,7 @@ impl EventFd {
             return Err(EINVAL);
         }
         self.0.set(self.0.get().checked_add(add).ok_or(EAGAIN)?);
+        self.1.set(self.1.get() + 1);
         sched::wake(self.key());
         Ok(bytes.len())
     }

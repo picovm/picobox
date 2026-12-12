@@ -167,6 +167,8 @@ fn main() -> u64 {
     guest::write(efd, &4u64.to_le_bytes());
     guest::read(efd, &mut buf);
     println!("eventfd sum: {}", u64::from_le_bytes(buf));
+    // Another file's writes are no edge of the pipe's, unread since.
+    println!("edge, not after another file's writes: {:?}", poll(ep2));
 
     // Edge-triggered reports each new event, even on a file that was
     // already ready: a waker (mio's) writes to an eventfd it never reads.

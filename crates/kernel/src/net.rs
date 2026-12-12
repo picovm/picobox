@@ -35,9 +35,9 @@ static CHANNELS: Global<Vec<Option<Known>>> = Global::new(Vec::new());
 /// A channel as `CHANNELS` knows it.
 #[derive(Default)]
 struct Known {
-    /// When it had its last edge (WAIT's EDGE), for EPOLLET: an edge on a
-    /// channel ready already is new bytes (or room), which no change of
-    /// what it is ready for shows.
+    /// Its edges so far (WAIT's EDGE), for EPOLLET: an edge on a channel
+    /// ready already is new bytes (or room), which no change of what it
+    /// is ready for shows.
     edge: u64,
     /// The VMM no longer knows it (a branch's copy of one): its reset's
     /// EDGE was its last edge. The VMM answers EDGE for it at every WAIT
@@ -389,7 +389,7 @@ fn wait_for(timeout: u64, wake: bool) -> Option<bool> {
         }
         if edge {
             if !channel.gone {
-                channel.edge = sched::wake_count();
+                channel.edge += 1;
             }
             channel.gone |= events & POLLNVAL != 0;
         }
@@ -398,9 +398,8 @@ fn wait_for(timeout: u64, wake: bool) -> Option<bool> {
     Some(ready)
 }
 
-/// When channel `id` had its last edge (the event count then, so a
-/// channel dialed again doesn't repeat one): an EPOLLET entry on its
-/// socket reports what is ready again once it moved.
+/// Channel `id`'s edges so far: an EPOLLET entry on its socket reports
+/// what is ready again once they moved.
 pub fn edges(id: u32) -> u64 {
     CHANNELS.get()[id as usize].as_ref().unwrap().edge
 }

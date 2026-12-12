@@ -269,6 +269,18 @@ impl OpenFile {
         (ends.ready(), if broken { POLLERR } else { 0 })
     }
 
+    /// The events that ever came to it (bytes, room, a connection, a
+    /// writer's or reader's close, a host socket's edge), which an EPOLLET
+    /// entry reports when moved; none for a file always ready.
+    pub fn events(&self) -> u64 {
+        match &self.target {
+            Target::Pipe(ends) | Target::Pty(End { ends, .. }) => ends.writes(),
+            Target::Socket(socket) => socket::events(socket),
+            Target::EventFd(eventfd) => eventfd.1.get(),
+            _ => 0,
+        }
+    }
+
     /// The host channel a poll of the file asks about (`net::ask`),
     /// if any.
     pub fn channel(&self) -> Option<u32> {
