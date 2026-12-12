@@ -306,7 +306,8 @@ fn note_replayed(cmd: &[String]) {
     let binary = stem.split('-').next().unwrap();
     let profile = if cfg!(debug_assertions) { "debug" } else { "release" };
     let thread = std::thread::current();
-    let test = thread.name().unwrap_or("main");
+    // A case of commands or apps runs on a thread of no name.
+    let test = thread.name().unwrap_or("-");
     let line = format!("{binary} {profile} {test} {cmd:?}\n");
     let dir = root().join("target/tmp/test");
     fs::create_dir_all(&dir).unwrap();
