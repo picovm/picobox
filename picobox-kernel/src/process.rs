@@ -450,7 +450,7 @@ pub(crate) fn end_process(status: u32) -> Result<u64> {
     let p = process();
     p.state = State::Zombie(status);
     // Before `processes()`, which takes `p` again.
-    let own = (p.ppid, ChildExit { pid, uid: p.cred.ruid, status });
+    let own = (p.ppid, child_exit(p).unwrap()); // a zombie now
     unpark(Key::Vfork(pid), 1, Ok(pid as u64));
     // Its children go to pid 1, which hears of those ended already, as
     // Linux's reparent_leader tells it (dumb-init reaps only on the SIGCHLD
@@ -459,9 +459,7 @@ pub(crate) fn end_process(status: u32) -> Result<u64> {
     let mut ended = Vec::new(); // allocated only for an ended child
     for c in processes().filter(|c| c.ppid == pid) {
         c.ppid = 1;
-        if let State::Zombie(status) = c.state {
-            ended.push((1, ChildExit { pid: c.pid, uid: c.cred.ruid, status }));
-        }
+        ended.extend(child_exit(c).map(|child| (1, child)));
     }
     for (parent, child) in ended.into_iter().chain([own]) {
         if signal::sigchld(parent, child) {
@@ -488,13 +486,8 @@ pub(crate) fn wait_child(pid: i32, options: u32) -> Result<Option<ChildExit>> {
         };
         p.ppid == me && named
     };
-    let zombie = table.iter().enumerate().find_map(|(i, p)| match p.get().state {
-        State::Zombie(status) if wanted(p) => {
-            let c = p.get();
-            Some((i, ChildExit { pid: c.pid, uid: c.cred.ruid, status }))
-        }
-        _ => None,
-    });
+    let exit = |(i, p): (usize, &ProcessRef)| Some((i, child_exit(p.get())?));
+    let zombie = table.iter().enumerate().filter(|(_, p)| wanted(p)).find_map(exit);
     let Some((i, found)) = zombie else {
         return if !table.iter().any(wanted) {
             Err(ECHILD)
@@ -509,6 +502,12 @@ pub(crate) fn wait_child(pid: i32, options: u32) -> Result<Option<ChildExit>> {
         table.remove(i);
     }
     Ok(Some(found))
+}
+
+/// `p`'s end, once it has exited (a zombie).
+fn child_exit(p: &Process) -> Option<ChildExit> {
+    let State::Zombie(status) = p.state else { return None };
+    Some(ChildExit { pid: p.pid, uid: p.cred.ruid, status })
 }
 
 /// A child's end as SIGCHLD's siginfo, its first four words (waitid's
