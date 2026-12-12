@@ -1,7 +1,7 @@
 //! The boot block, and the state the kernel starts in.
 //!
 //! Boot information: a `Boot`, then CONTROL's first message (`Boot::control`
-//! long), our init's START (`/kernook-init`, a file of our layer, which the
+//! long), our init's first EXEC (`/kernook-init`, a file of our layer, which the
 //! kernel boots): what to run, its environment, its directory;
 //! `boot_block` writes it, `read_boot` reads it, at HYPERCALL_AREA's
 //! start, which the kernel reads before its first call.

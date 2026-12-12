@@ -9,7 +9,7 @@ use crate::checkpoint;
 use crate::journal::Record;
 use crate::respond::{AfterBranch, Input, Live, Net, Source, epoll_of};
 use kernook_abi::{CONTROL, STDERR, STDOUT};
-use kernook_init::{HEAD, SIGNAL};
+use kernook_init::{HEAD, SIGNAL, STDIN};
 use kernook_vmm::{Ran, Vm};
 use std::error::Error;
 use std::fs::File;
@@ -170,9 +170,7 @@ impl Server {
             };
             let pause = match Ask::from(kind) {
                 Some(Ask::Exec) => {
-                    let errno = |e: i64| io::Error::from_raw_os_error(-e as i32);
-                    let events = libc::EPOLLIN as u32;
-                    let wait = epoll_of(&[client.as_raw_fd()], events).map_err(errno)?;
+                    let wait = epoll(&[client.as_raw_fd()], libc::EPOLLIN as u32)?;
                     self.give(&message(kind, &payload));
                     self.command = Command::For { client, wait, writing: true };
                     return Ok(None);
@@ -219,11 +217,19 @@ impl Server {
                 return Ok(None);
             }
             match client.read(&mut chunk) {
-                // Its writing ended: from here, its wait is for its hangup.
+                // Its writing ended: from here, its wait is for its hangup,
+                // and its command's input ends with it, as an empty STDIN
+                // would end it; mid-message, the command is killed, as no
+                // more of that message can come.
                 Ok(0) => {
-                    let errno = |e: i64| io::Error::from_raw_os_error(-e as i32);
-                    *wait = epoll_of(&[client.as_raw_fd()], 0).map_err(errno)?;
+                    *wait = epoll(&[client.as_raw_fd()], 0)?;
                     *writing = false;
+                    if !self.from_client.is_empty() {
+                        self.cancel(true);
+                        return Ok(None);
+                    }
+                    self.give(&message(STDIN, &[]));
+                    return Ok(None);
                 }
                 Ok(n) => self.from_client.extend(&chunk[..n]),
                 Err(_) => {
@@ -514,8 +520,7 @@ fn keep(
 fn waits(listener: &UnixListener, owner: Option<&OwnedFd>) -> io::Result<OwnedFd> {
     let owner = owner.map(|owner| owner.as_raw_fd());
     let fds: Vec<i32> = [Some(listener.as_raw_fd()), owner].into_iter().flatten().collect();
-    let errno = |e: i64| io::Error::from_raw_os_error(-e as i32);
-    epoll_of(&fds, libc::EPOLLIN as u32).map_err(errno)
+    epoll(&fds, libc::EPOLLIN as u32)
 }
 
 /// Whether `fd` is readable within `ms` milliseconds (-1: waiting as long
@@ -524,4 +529,9 @@ pub(super) fn readable(fd: i32, ms: i32) -> bool {
     let mut ready = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
     // SAFETY: one pollfd, `ready`.
     unsafe { libc::poll(&mut ready, 1, ms) > 0 }
+}
+
+/// `epoll_of`, its -errno an `io::Error`.
+fn epoll(fds: &[i32], events: u32) -> io::Result<OwnedFd> {
+    epoll_of(fds, events).map_err(|e| io::Error::from_raw_os_error(-e as i32))
 }

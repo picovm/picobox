@@ -1,26 +1,25 @@
 //! The exec protocol between the host and our init (src/main.rs):
 //! messages, each its type (a byte), its payload's length (a u32), and the
 //! payload; numbers little-endian. CONTROL (channel 0, init's fd 0) brings
-//! the host's and takes init's.
+//! the host's (EXEC, STDIN, SIGNAL) and takes init's (EXITED).
 
 #![no_std]
 
 /// A message's head: its type and its payload's length.
 pub const HEAD: usize = 5;
 
-/// The first message, in the boot block: its flags (a byte: ATTACH), then
-/// a command's payload (`command`), the entrypoint, which init starts as
-/// its child, in its directory, and the VM ends when it does.
-pub const START: u8 = b's';
-/// START's flag: the entrypoint attached (`nook run`), its fds 1 and 2
-/// init's, its stdin STDIN's; without it (`nook run -d`), its stdio
-/// /dev/null.
-pub const ATTACH: u8 = 1;
-/// A command's payload: run it, its directory empty for the environment's,
-/// its variables added to the environment's; its stdin comes in STDIN.
+/// A command: its flags (a byte: BACKGROUND, the first's alone), then its
+/// payload (`command`). The first, the boot block's, is the entrypoint,
+/// its variables the environment every later command's; a later one runs
+/// in its directory, empty for the environment's, its variables added to
+/// the environment's, its stdin in STDIN.
 pub const EXEC: u8 = b'x';
-/// Bytes of stdin for the command running, or else the attached
-/// entrypoint; empty, the end of its input.
+/// The entrypoint's flag: in the background (`nook run -d`), init's child,
+/// its stdio /dev/null, while init serves the EXECs after it; without it
+/// (`nook run`), init's own program, exec'd in its place, the rest of
+/// CONTROL its stdin.
+pub const BACKGROUND: u8 = 1;
+/// Bytes of stdin for the command running; empty, the end of its input.
 pub const STDIN: u8 = b'i';
 /// A signal's number (a u32), for the command running: its process group.
 pub const SIGNAL: u8 = b'k';
@@ -34,6 +33,8 @@ pub fn head(kind: u8, len: usize) -> [u8; HEAD] {
     [kind, len[0], len[1], len[2], len[3]]
 }
 
+/// An EXEC's payload before its command's: its flags.
+pub const FLAGS: usize = 1;
 /// A command's payload's counts, before its strings: argv's and the
 /// environment's, each a u32.
 pub const COUNTS: usize = 8;

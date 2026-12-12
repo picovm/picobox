@@ -6,16 +6,17 @@ use kernook_init::{EXEC, HEAD, head};
 use std::io::{self, Read};
 
 /// A command's ask: init's EXEC message (the directory, empty for the
-/// environment's; the arguments; no variables), which the server puts
-/// through to init as it is, as it does the STDIN messages after it on the
-/// connection (its stdin, at most `MOST_STDIN` bytes each, an empty one
-/// last). A NUL in an argument or the directory is EINVAL, as execve has
-/// no way to pass one.
-pub(super) fn exec(cwd: &str, argv: &[String]) -> io::Result<Vec<u8>> {
-    if [cwd].into_iter().chain(argv.iter().map(String::as_str)).any(|s| s.contains('\0')) {
+/// environment's; the arguments; the variables to add), which the server
+/// puts through to init as it is, as it does the STDIN messages after it
+/// on the connection (its stdin, at most `MOST_STDIN` bytes each, an empty
+/// one last). A NUL in a string is EINVAL, as execve has no way to pass
+/// one.
+pub(super) fn exec(cwd: &str, argv: &[String], env: &[String]) -> io::Result<Vec<u8>> {
+    let mut strings = [cwd].into_iter().chain(argv.iter().chain(env).map(String::as_str));
+    if strings.any(|s| s.contains('\0')) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    Ok(crate::message(EXEC, &[], cwd, argv, &[]))
+    Ok(crate::exec_message(0, cwd, argv, env))
 }
 
 /// The most bytes a client's STDIN message carries: the server reads each
@@ -28,11 +29,21 @@ pub(super) fn message(kind: u8, payload: &[u8]) -> Vec<u8> {
     [&head(kind, payload.len())[..], payload].concat()
 }
 
-/// The next message from `from`, its type and payload.
+/// The most a message's payload holds on the control socket: an EXEC's
+/// strings fill init's 2 MiB room at most; one longer is refused before
+/// anything is taken for it.
+const MOST_PAYLOAD: usize = 4 << 20;
+
+/// The next message from `from`, its type and payload; one past
+/// `MOST_PAYLOAD` is an error.
 pub(super) fn read_message(from: &mut impl Read) -> io::Result<(u8, Vec<u8>)> {
     let mut head = [0u8; HEAD];
     from.read_exact(&mut head)?;
-    let mut payload = vec![0; u32::from_le_bytes(head[1..].try_into().unwrap()) as usize];
+    let len = u32::from_le_bytes(head[1..].try_into().unwrap()) as usize;
+    if len > MOST_PAYLOAD {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut payload = vec![0; len];
     from.read_exact(&mut payload)?;
     Ok((head[0], payload))
 }

@@ -39,20 +39,22 @@ impl Env {
         id(&self.socket)
     }
 
-    /// Run `argv` in directory `cwd` (empty: the environment's), `stdin`
-    /// its input, sent as it is read, writing its output to `out` and its
-    /// errors to `err` as they come; returns its exit code and the journal
+    /// Run `argv` in directory `cwd` (empty: the environment's), with `env`
+    /// added to the environment's variables, `stdin` its input, sent as it
+    /// is read, writing its output to `out` and its errors to `err` as they
+    /// come; returns its exit code and the journal
     /// position after it (`Server::at`).
     pub fn exec(
         &self,
         cwd: &str,
         argv: &[String],
+        env: &[String],
         mut stdin: Box<dyn Read + Send>,
         out: &mut dyn Write,
         err: &mut dyn Write,
     ) -> io::Result<(i32, u64)> {
         let mut s = connect(&self.socket)?;
-        s.write_all(&protocol::exec(cwd, argv)?)?;
+        s.write_all(&protocol::exec(cwd, argv, env)?)?;
         // Its stdin, on a thread of its own, so its output never waits for
         // it, in STDIN messages, an empty one last; it ends early once the
         // connection does (the command ended without reading it all).
@@ -61,7 +63,12 @@ impl Env {
             let mut buf = vec![0; HEAD + MOST_STDIN];
             loop {
                 // A read that fails ends the input, as its end does.
-                let n = stdin.read(&mut buf[HEAD..]).unwrap_or(0);
+                let n = loop {
+                    match stdin.read(&mut buf[HEAD..]) {
+                        Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                        read => break read.unwrap_or(0),
+                    }
+                };
                 buf[..HEAD].copy_from_slice(&head(STDIN, n));
                 if to.write_all(&buf[..HEAD + n]).is_err() || n == 0 {
                     break;

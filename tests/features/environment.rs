@@ -40,7 +40,7 @@ fn commands() {
     let mut out_half = Both(&both);
     let mut err_half = Both(&both);
     let interleaved = ["sh", "-c", "echo 1; echo 2 >&2; echo 3; echo 4 >&2"].map(String::from);
-    env.exec("", &interleaved, Box::new(io::empty()), &mut out_half, &mut err_half).unwrap();
+    env.exec("", &interleaved, &[], Box::new(io::empty()), &mut out_half, &mut err_half).unwrap();
     assert_eq!(both.into_inner(), b"1\n2\n3\n4\n");
     // Stdin, read or not (the next command still starts where it should),
     // and in a directory that isn't there.
@@ -152,17 +152,18 @@ fn too_many_arguments_fail_alone() {
 }
 
 /// An EXEC message whose counts promise more strings than it carries, or
-/// whose strings aren't NUL-ended (a client's bytes, which the server
-/// passes on unread), fails alone, 126; the environment goes on.
+/// one shorter than its counts (a client's bytes, which the server passes
+/// on unread), fails alone, 126; the environment goes on.
 #[test]
 fn a_malformed_exec_fails_alone() {
     let served = Served::start("malformed");
-    // An EXEC (b'x') of no arguments, its strings the directory alone,
-    // then one byte made wrong: past the message's head (5), the
-    // arguments' count (+0) five, or the directory's NUL (+8) a 'd'.
-    for (at, wrong) in [(5, 5), (13, 100)] {
-        let mut ask = kernook::message(b'x', &[], "", &[], &[]);
-        ask[at] = wrong;
+    // An EXEC (b'x') of no arguments, its strings the directory alone, its
+    // arguments' count (past the head, 5, and the flags, 1) made five; and
+    // an EXEC of three bytes, short of its flags and counts' nine.
+    let mut counted = kernook::exec_message(0, "", &[], &[]);
+    counted[6] = 5;
+    let short = [b'x', 3, 0, 0, 0, 0, 0, 0].to_vec();
+    for ask in [counted, short] {
         let socket = served.dir.join("env.sock");
         let mut s = std::os::unix::net::UnixStream::connect(socket).unwrap();
         s.write_all(&ask).unwrap();
@@ -172,9 +173,104 @@ fn a_malformed_exec_fails_alone() {
         // Exited's type (b'x') and length, the code, then the journal's
         // position.
         let exited = [b'x', 12, 0, 0, 0, 126, 0, 0, 0];
-        assert_eq!(reply.get(..9), Some(&exited[..]), "{at}: {reply:?}");
+        assert_eq!(reply.get(..9), Some(&exited[..]), "{ask:?}: {reply:?}");
         assert_eq!(run(&served.env, "", &["echo", "next"]), out("next\n", 0));
     }
+    served.stop();
+}
+
+/// A client's stdin streams: each STDIN message reaches the command as it
+/// comes, so a command can answer a line before the next is sent; a
+/// client that shuts its writing without an empty STDIN ends the input as
+/// one would; and a STDIN message past 64 KiB ends its command, the
+/// environment going on.
+#[test]
+fn stdin_streams_as_it_comes() {
+    let served = Served::start("streaming");
+    let script = r#"read l; echo "got $l"; read m; echo "got $m"; cat; echo end"#;
+    let argv = ["sh".to_owned(), "-c".to_owned(), script.to_owned()];
+    let mut s = connected(&served);
+    s.write_all(&kernook::exec_message(0, "", &argv, &[])).unwrap();
+    s.write_all(&stdin(b"a\n")).unwrap();
+    assert_eq!(next_reply(&mut s), (b'o', b"got a\n".to_vec()));
+    s.write_all(&stdin(b"b\n")).unwrap();
+    assert_eq!(next_reply(&mut s), (b'o', b"got b\n".to_vec()));
+    s.shutdown(std::net::Shutdown::Write).unwrap();
+    assert_eq!(next_reply(&mut s), (b'o', b"end\n".to_vec()));
+    assert_eq!(next_reply(&mut s).0, b'x');
+    let mut s = connected(&served);
+    s.write_all(&kernook::exec_message(0, "", &["cat".to_owned()], &[])).unwrap();
+    s.write_all(&head(b'i', (64 << 10) + 1)).unwrap();
+    let mut rest = Vec::new();
+    s.read_to_end(&mut rest).unwrap(); // the server lets the client go
+    assert_eq!(rest, b"", "a reply to an ask past its bound");
+    assert_eq!(run(&served.env, "", &["echo", "next"]), out("next\n", 0));
+    served.stop();
+}
+
+/// A connection to `served`'s control socket.
+fn connected(served: &Served) -> std::os::unix::net::UnixStream {
+    std::os::unix::net::UnixStream::connect(served.dir.join("env.sock")).unwrap()
+}
+
+/// A STDIN message of `bytes`.
+fn stdin(bytes: &[u8]) -> Vec<u8> {
+    [head(b'i', bytes.len()), bytes.to_vec()].concat()
+}
+
+/// A message's head (kernook-init's): its type (b'i', STDIN), its
+/// length.
+fn head(kind: u8, len: usize) -> Vec<u8> {
+    [&[kind][..], &(len as u32).to_le_bytes()].concat()
+}
+
+/// The next reply message on `s`: its type and payload.
+fn next_reply(s: &mut impl Read) -> (u8, Vec<u8>) {
+    let mut head = [0u8; 5];
+    s.read_exact(&mut head).unwrap();
+    let mut payload = vec![0; u32::from_le_bytes(head[1..].try_into().unwrap()) as usize];
+    s.read_exact(&mut payload).unwrap();
+    (head[0], payload)
+}
+
+/// A command's variables (`nook exec -e`'s) are added to the
+/// environment's, the image's Config Env that the entrypoint's EXEC
+/// brought, and override one of the same name.
+#[test]
+fn exec_variables_add_to_the_images() {
+    let served = Served::start("variables");
+    let variables = |vars: &[&str]| {
+        // By its path: PATH may be the command's.
+        let argv = ["/bin/env".to_owned()];
+        let vars: Vec<String> = vars.iter().map(|v| v.to_string()).collect();
+        let mut out = Vec::new();
+        let empty = Box::new(io::empty());
+        served.env.exec("", &argv, &vars, empty, &mut out, &mut io::sink()).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        let mut got: Vec<String> = out.lines().map(String::from).collect();
+        got.retain(|v| !v.starts_with("SHLVL="));
+        got.sort();
+        got
+    };
+    assert_eq!(variables(&["A=1"]), ["A=1".to_owned(), format!("PATH={DEFAULT_PATH}")]);
+    assert_eq!(variables(&["PATH=/x"]), ["PATH=/x"]);
+    served.stop();
+}
+
+/// A control-socket message longer than any ask (past 4 MiB) is refused
+/// before it is read, its client let go with no reply; the environment
+/// goes on.
+#[test]
+fn an_ask_past_its_bound_is_dropped() {
+    let served = Served::start("bound");
+    let mut s = connected(&served);
+    // Its writing left open: a server that waited for the payload would
+    // hold the connection, and the environment, for good.
+    s.write_all(&head(b'x', (4 << 20) + 1)).unwrap();
+    let mut rest = Vec::new();
+    s.read_to_end(&mut rest).unwrap();
+    assert_eq!(rest, b"", "a reply to an ask past its bound");
+    assert_eq!(run(&served.env, "", &["echo", "next"]), out("next\n", 0));
     served.stop();
 }
 
@@ -505,7 +601,7 @@ fn streams(env: &Env, cwd: &str, argv: &[&str], stdin: &[u8]) -> (String, String
     let mut out = Vec::new();
     let mut err = Vec::new();
     let stdin = Box::new(io::Cursor::new(stdin.to_vec()));
-    let (code, _) = env.exec(cwd, &argv, stdin, &mut out, &mut err).unwrap();
+    let (code, _) = env.exec(cwd, &argv, &[], stdin, &mut out, &mut err).unwrap();
     (String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap(), code)
 }
 
@@ -523,13 +619,13 @@ fn out(s: &str, code: i32) -> (String, i32) {
 fn run_with(env: &Env, cwd: &str, argv: &[&str], stdin: &[u8]) -> i32 {
     let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
     let stdin = Box::new(io::Cursor::new(stdin.to_vec()));
-    env.exec(cwd, &argv, stdin, &mut io::sink(), &mut io::sink()).unwrap().0
+    env.exec(cwd, &argv, &[], stdin, &mut io::sink(), &mut io::sink()).unwrap().0
 }
 
 /// A command's output, any bytes.
 fn output(env: &Env, argv: &[&str]) -> Vec<u8> {
     let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
     let mut out = Vec::new();
-    env.exec("", &argv, Box::new(io::empty()), &mut out, &mut io::sink()).unwrap();
+    env.exec("", &argv, &[], Box::new(io::empty()), &mut out, &mut io::sink()).unwrap();
     out
 }

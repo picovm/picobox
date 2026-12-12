@@ -510,6 +510,9 @@ mod tests {
         assert!(request(WRITE, STDERR, 0, TO, &to) && request(WRITE, LOG, 0, TO, &to));
         assert!(request(DIAL, d, 0, TCP | IPV6, &to));
         assert!(request(DIAL, LOG, 0, ICMP, &[]) && request(LISTEN, CONTROL, 80, 0, &[]));
+        assert!(request(HANGUP, CONTROL, 0, 3, &[]) && request(ACCEPT, CONTROL, d, 0, &[]));
+        assert!(request(READ, LOG, 1, 0, &[]) && request(READ, STDERR, 1, 0, &[]));
+        assert!(request(POLL, 0, 0, 0, &[&forever[..], &pair((STDOUT, 1))].concat()));
     }
 
     /// A request's bytes, as the VMM reads them: the head's four words,

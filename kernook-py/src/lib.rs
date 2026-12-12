@@ -106,16 +106,17 @@ impl Env {
         timeout: Option<f64>,
     ) -> PyResult<Ran> {
         let cwd = cwd.unwrap_or_default();
-        let argv = with_env(argv, env.unwrap_or_default());
+        let vars: Vec<String> =
+            env.into_iter().flatten().map(|(k, v)| format!("{k}={v}")).collect();
         // As the host's execve of `nook exec` refused it.
-        if argv.iter().chain([&cwd]).any(|arg| arg.len() >= MAX_ARG_STRLEN) {
+        if argv.iter().chain(&vars).chain([&cwd]).any(|arg| arg.len() >= MAX_ARG_STRLEN) {
             return Err(PyOSError::new_err((E2BIG, "Argument list too long")));
         }
         let within = limit(timeout)?;
         let env = self.env.clone();
         let (ran, out, err) = py.detach(|| match within {
-            None => exec(&env, &cwd, &argv, &stdin),
-            Some(limit) => exec_within(env, cwd, argv, stdin, limit, self.server_pid()),
+            None => exec(&env, &cwd, &argv, &vars, &stdin),
+            Some(limit) => exec_within(env, cwd, argv, vars, stdin, limit, self.server_pid()),
         });
         let failed = match ran {
             Ok((code, position)) => {
@@ -387,24 +388,15 @@ fn nook(py: Python<'_>) -> PyResult<PathBuf> {
     Ok(if beside.exists() { beside } else { "nook".into() })
 }
 
-/// `argv` under `env` setting `vars`, if any, as `nook exec -e` runs it.
-fn with_env(argv: Vec<String>, vars: BTreeMap<String, String>) -> Vec<String> {
-    if vars.is_empty() {
-        return argv;
-    }
-    let vars = vars.into_iter().map(|(key, value)| format!("{key}={value}"));
-    ["env".to_owned()].into_iter().chain(vars).chain(argv).collect()
-}
-
 /// A command's exit code and journal position, and its output and errors,
 /// as far as they came if it failed.
 type Exec = (io::Result<(i32, u64)>, Vec<u8>, Vec<u8>);
 
-/// Run a command in `env` (`Env::exec`).
-fn exec(env: &env::Env, cwd: &str, argv: &[String], stdin: &[u8]) -> Exec {
+/// Run a command in `env` (`Env::exec`), `vars` added to its variables.
+fn exec(env: &env::Env, cwd: &str, argv: &[String], vars: &[String], stdin: &[u8]) -> Exec {
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let stdin = Box::new(std::io::Cursor::new(stdin.to_vec()));
-    let ran = env.exec(cwd, argv, stdin, &mut out, &mut err);
+    let ran = env.exec(cwd, argv, vars, stdin, &mut out, &mut err);
     (ran, out, err)
 }
 
@@ -417,6 +409,7 @@ fn exec_within(
     env: env::Env,
     cwd: String,
     argv: Vec<String>,
+    vars: Vec<String>,
     stdin: Vec<u8>,
     limit: Duration,
     server: Option<u32>,
@@ -424,7 +417,7 @@ fn exec_within(
     let (done, ran) = mpsc::channel();
     let command = {
         let env = env.clone();
-        thread::spawn(move || done.send(exec(&env, &cwd, &argv, &stdin)))
+        thread::spawn(move || done.send(exec(&env, &cwd, &argv, &vars, &stdin)))
     };
     if let Ok(ran) = ran.recv_timeout(limit) {
         return ran;

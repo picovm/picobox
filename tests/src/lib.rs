@@ -80,11 +80,15 @@ impl Source for Captured {
         let to = match channel {
             STDOUT => &mut self.output,
             STDERR => &mut self.errors,
-            // A served command's end (init's EXITED message), shown in the output as a line of its
-            // own (the real host's is out of band: `kernook::env`).
+            // A served command's end (init's EXITED message, its code
+            // last), shown in the output as a line of its own (the real
+            // host's is out of band: `kernook::env`); a run's program's
+            // write to its fd 0, anything shorter, dropped.
             CONTROL => {
-                let code = i32::from_le_bytes(bytes[bytes.len() - 4..].try_into().unwrap()); // EXITED's
-                self.output.extend(format!("= {code}\n").as_bytes());
+                if let Some(code) = bytes.last_chunk::<4>() {
+                    let code = i32::from_le_bytes(*code);
+                    self.output.extend(format!("= {code}\n").as_bytes());
+                }
                 return Ok(());
             }
             _ => &mut self.log, // LOG
@@ -98,13 +102,9 @@ impl Source for Captured {
             self.input.pop_front();
             return Ok(Input::Pause);
         };
-        let mut taken = 0;
-        let n = kernook::stdin_message(buf, |bytes| {
-            taken = bytes.len().min(chunk.len());
-            bytes[..taken].copy_from_slice(&chunk[..taken]);
-            Ok(taken)
-        })?;
-        chunk.drain(..taken);
+        let n = buf.len().min(chunk.len());
+        buf[..n].copy_from_slice(&chunk[..n]);
+        chunk.drain(..n);
         if chunk.is_empty() {
             self.input.pop_front();
         }

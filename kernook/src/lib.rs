@@ -85,9 +85,10 @@ pub struct Run {
     pub seed: u32,
     /// RAM, in bytes, a whole number of pages: 64 MiB at least.
     pub ram: u64,
-    /// A live environment's (`nook run -d`): our init runs `cmd` detached,
-    /// its stdio /dev/null, and serves commands on CONTROL (`env/`); else
-    /// `cmd` is attached, its stdin and output the run's.
+    /// A live environment's (`nook run -d`): our init runs `cmd` in the
+    /// background, its stdio /dev/null, and serves commands on CONTROL
+    /// (`env/`); else init execs `cmd` in its place, its stdin and output
+    /// the run's.
     pub serve: bool,
 }
 
@@ -95,44 +96,32 @@ impl Run {
     /// The boot block that starts this run, on an image whose metadata is
     /// at `meta` (past its layers), the kernel logging as `log` says.
     pub fn boot_block(&self, meta: u64, log: bool) -> Vec<u8> {
-        let flags = if self.serve { 0 } else { kernook_init::ATTACH };
-        let start = message(kernook_init::START, &[flags], &self.cwd, &self.cmd, &self.env);
+        let flags = if self.serve { kernook_init::BACKGROUND } else { 0 };
+        let entry = exec_message(flags, &self.cwd, &self.cmd, &self.env);
         let head = Boot {
             meta,
             boot_time_ns: self.boot_time_ns,
             seed: self.seed,
-            control: start.len() as u32,
+            control: entry.len() as u32,
             log: log as u8,
             ram: self.ram,
         };
-        boot_block(head, &start)
+        boot_block(head, &entry)
     }
 }
 
-/// A message of `kind` for our init (kernook-init's): `before` (START's
-/// flags), then a command's payload, its directory `cwd`, `argv`, and its
-/// variables `env`.
-pub fn message(kind: u8, before: &[u8], cwd: &str, argv: &[String], env: &[String]) -> Vec<u8> {
+/// An EXEC for our init (kernook-init's): its `flags`, then a command's
+/// payload, its directory `cwd`, `argv`, and its variables `env`.
+pub fn exec_message(flags: u8, cwd: &str, argv: &[String], env: &[String]) -> Vec<u8> {
     let mut strings = Vec::new();
     for s in [cwd].into_iter().chain(argv.iter().chain(env).map(String::as_str)) {
         strings.extend(s.as_bytes());
         strings.push(0);
     }
     let counts = [argv.len(), env.len()].map(|n| (n as u32).to_le_bytes());
-    let len = before.len() + kernook_init::COUNTS + strings.len();
-    [&kernook_init::head(kind, len)[..], before, counts.as_flattened(), &strings].concat()
-}
-
-/// A run's stdin as our init takes it: a STDIN message in `buf` of what
-/// `read` puts after its head, its length; 0, `read`'s end, is CONTROL's.
-pub fn stdin_message(
-    buf: &mut [u8],
-    read: impl FnOnce(&mut [u8]) -> io::Result<usize>,
-) -> io::Result<usize> {
-    let (head, bytes) = buf.split_at_mut(kernook_init::HEAD);
-    let n = read(bytes)?;
-    head.copy_from_slice(&kernook_init::head(kernook_init::STDIN, n));
-    Ok(if n == 0 { 0 } else { kernook_init::HEAD + n })
+    let len = kernook_init::FLAGS + kernook_init::COUNTS + strings.len();
+    let head = kernook_init::head(kernook_init::EXEC, len);
+    [&head[..], &[flags], counts.as_flattened(), &strings].concat()
 }
 
 /// A fresh VM, with our kernel, to do `run` on an image's files `layers`

@@ -83,27 +83,31 @@ the kernel is), a file of our layer over every image, `/kernook-init`
 `ps` and /proc/1/cmdline show it; an orphan's new parent, which it
 reaps). Every boot pays for init, about 25k guest instructions
 (the measurements, "Costs kept on purpose", have the parts); its memory
-is in its .bss. Its fds are the VM's channels from boot, as sockets: 0
+is in its .bss, and what a foreground entrypoint touches starts in the
+page tables of its code, since that entrypoint's exec walks and frees
+each page table init made, about 1.1k instructions a table. Its fds
+are the VM's channels from boot, as sockets: 0
 CONTROL (channel 0), close-on-exec, and 1 and 2 stdout and stderr;
 /proc/<pid>/fd is the caller's alone, so no other process can reach
 CONTROL. CONTROL carries **the exec protocol** (the third of
 `design.md`'s three interfaces) both ways, the host's messages in and
 init's out (a type byte, a u32 length, the payload;
-`kernook-init/src/lib.rs`). The host's first, the boot block's, is
-`START`: its flags (`ATTACH`, for `nook run`; none for `nook run -d`,
-`Run::serve`), then the run's own command, its environment and its
-directory. Init makes the directory if missing, then starts the
-command, found down PATH, as its child (pid 2), and stays pid 1 beside
-it, reaping, in both modes; the VM ends when that entrypoint does, with
-its code (128 + the signal for one killed), as a container ends with
-its entrypoint. Attached, the entrypoint's fds 1 and 2 are init's and
-its stdin is a pipe init fills from `STDIN` messages (the CLI's stdin
-for `nook run -i`, the run's input as it comes); detached, its stdio is
+`kernook-init/src/lib.rs`). The host's first, the boot block's, is the
+entrypoint's `EXEC`: its flags (`BACKGROUND` for `nook run -d`,
+`Run::serve`; none for `nook run`), then the run's own command, its
+environment (the image's Config Env with `-e`'s, PATH among it: every
+later command's) and its directory. Init makes the directory if
+missing; then, in the foreground, it execs the program in its own
+place, pid 1 as under docker, the rest of CONTROL its stdin (no
+messages: the bytes as they come); in the background, it starts the
+environment's own command as its child, found down PATH, its stdio
 /dev/null (its output dropped, as `docker run -d` keeps it out of
-`exec`'s). Then init reads an `EXEC` message for each command: argv's
-and the variables' counts, then the directory (empty: the
-environment's), the arguments and the variables to add (none from
-today's clients), each NUL-ended, the message's length their bound: no
+`exec`'s), and serves, the environment living on whatever that command
+does, until it is stopped. Serving, init reads an `EXEC` message for
+each command: its flags (none), argv's and the variables' counts, then
+the directory (empty: the environment's), the arguments and the
+variables to add (`nook exec -e`'s, the binding's `env`), each
+NUL-ended, the message's length their bound: no
 escaping, as no shell parses it (a NUL in an argument is EINVAL at the
 client, as execve can't pass one). No command waits for the image's.
 Each command is a vfork'd child (`SPAWN`; fork took more instructions)
@@ -140,9 +144,7 @@ gave the image's command after a SIGTERM made a stop wait whenever that
 command ignored it (one spinning on syscalls, its virtual clock never
 reaching the deadline, kept the stop waiting for good). What would
 bring the grace back is keeping a stopped environment's files, such as
-a commit on stop. For an attached entrypoint, CONTROL's end is its
-input's end, and init goes on until the entrypoint ends.
-The client side is `kernook::env`'s: an `Env`
+a commit on stop. The client side is `kernook::env`'s: an `Env`
 (`Env::open`, `<id>.sock`) runs commands (`exec`), copies (`branch`, an
 `Env`; `snapshot`, a `Snapshot`, below), checkpoints, and stops, a
 request on the control socket each, and a `Snapshot` (`Snapshot::open`,
