@@ -517,7 +517,7 @@ fn from_image(ino: u32, dentry: u32, parent: Option<InodeRef>) -> InodeRef {
     let n = Inode { ino: ino_of(ino), dinode, parent, dentry, kept: false, kind };
     let inode = Rc::new(RefCell::new(n));
     INODES.get()[ino as usize] = core::ptr::NonNull::new(Rc::as_ptr(&inode).cast_mut());
-    if dinode.mode & S_IFMT == S_IFDIR {
+    if is_dir(&inode) {
         let (dirs, last) = RECENT.get();
         *last = (*last + 1) % dirs.len();
         dirs[*last] = Some(inode.clone());
@@ -548,11 +548,10 @@ pub fn object_inode(ino: u64, dinode: Dinode, file: crate::file::FileRef) -> Ino
     Rc::new(RefCell::new(Inode { ino, dinode, parent: None, dentry: 0, kept: false, kind }))
 }
 
+/// A directory, of the tree or of /proc: its mode says (every directory
+/// kind is made with S_IFDIR, and nothing else is).
 pub fn is_dir(inode: &InodeRef) -> bool {
-    matches!(
-        inode.borrow().kind,
-        Kind::Dir(_) | Kind::Proc(ProcFile::Fd | ProcFile::Task | ProcFile::Pid(_))
-    )
+    inode.borrow().dinode.mode & S_IFMT == S_IFDIR
 }
 
 /// `inode`'s record to change (its mode, ids, time, or count of names):
@@ -629,7 +628,7 @@ fn lookup_one(dir: &Found, name: &[u8]) -> Option<(Place, Option<Found>)> {
             let Dir { hint, changes } = d;
             (&*dinode, changes.as_deref(), hint)
         }
-        Found::Image { dinode, .. } if record(dinode).mode & S_IFMT == S_IFDIR => {
+        Found::Image { dinode, .. } if dir.is_dir() => {
             let (of, hint) = &mut HINTS.get()[dinode as usize % HINTS_LEN];
             if *of != dinode {
                 (*of, *hint) = (dinode, u32::MAX);
@@ -710,9 +709,7 @@ impl Found {
     fn into_inode(self, dir: &Found) -> InodeRef {
         match self {
             Found::Inode(inode) => inode,
-            Found::Image { dinode, .. } if record(dinode).mode & S_IFMT == S_IFDIR => {
-                self.into_dir()
-            }
+            Found::Image { .. } if self.is_dir() => self.into_dir(),
             Found::Image { .. } => self.made(|| dir.clone().into_dir()),
         }
     }
@@ -737,6 +734,10 @@ impl Found {
             Found::Inode(ref inode) => inode.borrow().dinode.mode,
             Found::Image { dinode, .. } => record(dinode).mode,
         }
+    }
+
+    pub fn is_dir(&self) -> bool {
+        self.mode() & S_IFMT == S_IFDIR
     }
 
     /// Where it points, if it is a symlink (`link_target`): inlined into
@@ -867,7 +868,7 @@ pub fn walk<T>(
             // "/" alone ("") is the root, as "." is the directory; the
             // root's ".." is the root.
             b"." | b"" | b".." => {
-                if dir.mode() & S_IFMT != S_IFDIR {
+                if !dir.is_dir() {
                     return Err(ENOTDIR);
                 }
                 let up = name == b".." && dir.ino() != fd::root_dir().borrow().ino;
@@ -914,10 +915,7 @@ pub fn walk<T>(
         } else if end {
             // A lookup's trailing slash wants a directory (`path_at` follows
             // then); a name to change ignores it (a known gap).
-            if follow
-                && path.ends_with(b"/")
-                && found.as_ref().is_some_and(|f| f.mode() & S_IFMT != S_IFDIR)
-            {
+            if follow && path.ends_with(b"/") && found.as_ref().is_some_and(|f| !f.is_dir()) {
                 return Err(ENOTDIR);
             }
             return last(Walk { dir, name, place, found });
@@ -1047,9 +1045,9 @@ fn touch(inode: &InodeRef) {
 pub fn remove(w: &Walk, want_dir: bool) -> Result<()> {
     // An image file none holds, its last name going: nothing of it but the
     // name changes, so no inode is made (rm conda's unlinks: 23% of them).
-    if let Some(Found::Image { dinode, .. }) = w.found
+    if let Some(found @ &Found::Image { dinode, .. }) = w.found.as_ref()
         && !want_dir
-        && record(dinode).mode & S_IFMT != S_IFDIR
+        && !found.is_dir()
         && record(dinode).nlink == 1
     {
         unname(&w.dir(), w.name, w.place?, false);
