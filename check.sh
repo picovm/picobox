@@ -1,8 +1,8 @@
 #!/bin/sh
-# Everything that must pass before a push (CI runs it too): formatting,
-# lints for each target, and the tests in release and, for the kernel's
-# own tests, debug (overflow and UB checks; the container cases take a
-# minute there, against seconds in release).
+# Everything that must pass before a push: formatting, lints for each
+# target, and the tests in release and, but for the container cases (a
+# minute there, against seconds in release), debug (overflow and UB
+# checks). CI runs the release tests.
 set -e
 cd "$(dirname "$0")"
 cargo fmt --all --check

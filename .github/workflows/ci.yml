@@ -12,4 +12,17 @@ jobs:
           path: data/oci
           key: oci-${{ hashFiles('crates/wl/tests/containers.json') }}
           restore-keys: oci-
-      - run: ./check.sh
+      # The tests in release, a step per suite, each run even if one before
+      # failed. check.sh also checks formatting, lints, and debug builds.
+      - name: programs
+        if: ${{ !cancelled() }}
+        run: cargo test --release --test programs
+      - name: import
+        if: ${{ !cancelled() }}
+        run: cargo test --release --test import
+      - name: containers
+        if: ${{ !cancelled() }}
+        run: cargo test --release --test containers -- --show-output
+      - name: containers report
+        if: ${{ !cancelled() }}
+        run: cat target/tmp/containers.md >> "$GITHUB_STEP_SUMMARY"
