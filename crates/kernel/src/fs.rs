@@ -114,11 +114,14 @@ impl Pipe {
     }
 }
 
-/// Opening a named pipe: an end of its pipe, as `access` asks, a new pipe
-/// when no end is open (each opening starts afresh, as on Linux).
+/// Opening a named pipe: an end of its pipe, as `access` asks. A new pipe
+/// once both ends have opened and all have closed, as on Linux; not
+/// before, since our open doesn't wait for the other end: a writer done
+/// before the reader opens (`echo hi > p & cat p`) leaves what it wrote,
+/// and the end, for the reader, as Linux's waiting open would.
 pub fn open_fifo(pipe: &mut PipeRef, access: u32) -> Kind {
-    let idle = |p: &Pipe| p.readers == 0 && p.writers == 0;
-    if idle(&pipe.borrow()) {
+    let done = |p: &Pipe| p.readers == 0 && p.writers == 0 && p.had_reader && p.had_writer;
+    if done(&pipe.borrow()) {
         *pipe = Pipe::fifo();
     }
     let (read, write) = (access != O_WRONLY, access != O_RDONLY);

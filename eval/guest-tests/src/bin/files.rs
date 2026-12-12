@@ -252,9 +252,30 @@ fn main() -> u64 {
     let r = guest::open(c"data/fifo", O_RDONLY) as u64;
     let m = guest::read(r, &mut buf[2..]);
     guest::syscall6(__NR_wait4, pid as u64, 0, 0, 0, 0, 0);
+    guest::close(r);
     println!(
         "mknod fifo {made}, a fifo {fifo}: {:?}",
         core::str::from_utf8(&buf[..(n.max(0) + m.max(0)) as usize])
+    );
+    // The writer first (`echo hi > p & cat p`): in the VM it opens, writes,
+    // and exits while the reader sleeps; on Linux its open waits for the
+    // reader. Either way the reader reads what was written, then the end.
+    let pid = guest::syscall6(__NR_clone, SIGCHLD as u64, 0, 0, 0, 0, 0);
+    if pid == 0 {
+        let w = guest::open(c"data/fifo", O_WRONLY) as u64;
+        guest::write(w, b"yo");
+        guest::exit(0);
+    }
+    let ten_ms = [0u64, 10_000_000];
+    guest::syscall6(__NR_nanosleep, ten_ms.as_ptr() as u64, 0, 0, 0, 0, 0);
+    let r = guest::open(c"data/fifo", O_RDONLY) as u64;
+    let n = guest::read(r, &mut buf);
+    let end = guest::read(r, &mut buf[2..]);
+    guest::syscall6(__NR_wait4, pid as u64, 0, 0, 0, 0, 0);
+    guest::close(r);
+    println!(
+        "a fifo's writer first: {:?}, then {end}",
+        core::str::from_utf8(&buf[..n.max(0) as usize])
     );
     // /proc/self/fd/N is fd N's file (bash's <(...) hands a pipe on so,
     // as /dev/fd/N); /dev/stdout is fd 1's.
