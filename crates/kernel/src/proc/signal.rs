@@ -219,11 +219,12 @@ fn act_on(frame: &mut TrapFrame, sig: u32, code: u32, addr: u64) {
     }
     // Blocked in a syscall that would run again: Linux ends it, EINTR,
     // unless the handler asks it restarted (SA_RESTART) and it restarts: a
-    // futex wait does, a sleep or a wait for an event (`wait_until`'s: a
-    // poll, a wait for a signal) doesn't.
+    // futex wait without a timeout does (one with would start it again), a
+    // sleep or a wait for an event (`wait_until`'s: a poll, a wait for a
+    // signal) doesn't.
     let restarts = match t.run {
         Run::Blocked { restarts, .. } => Some(restarts),
-        Run::Futex { .. } => Some(true),
+        Run::Futex { deadline, .. } => Some(deadline.is_none()),
         Run::Sleep { .. } => Some(false),
         _ => None,
     };
@@ -357,14 +358,9 @@ pub(super) fn send(pid: u32, sig: u32, tid: Option<u32>) -> Option<usize> {
     } else {
         list.iter().position(open).unwrap_or(first)
     };
-    let wakes = open(&list[i]);
-    let t = &mut list[i];
-    t.pending |= bit(sig);
-    // A futex wait or sleep ends for the handler: the syscall gives EINTR
-    // or restarts (`act_on`). A blocked thread looks again.
-    if wakes && let Run::Futex { .. } | Run::Sleep { .. } = t.run {
-        t.run = Run::Blocked { since: None, deadline: t.deadline(), restarts: false };
-    }
+    // A wait it doesn't block ends (`Thread::runnable`): the syscall gives
+    // EINTR or restarts (`act_on`).
+    list[i].pending |= bit(sig);
     notify();
     Some(i)
 }

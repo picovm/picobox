@@ -453,10 +453,12 @@ fn main() -> u64 {
         -slept == EINTR as i64,
     );
     // With SA_RESTART, a read the handler interrupted runs again, and
-    // gets what is written after; a poll and a sleep don't: EINTR.
+    // gets what is written after; a poll, a sleep, and a futex wait with a
+    // timeout don't: EINTR (the timeout isn't started again).
     let act = [count as *const () as u64, (SA_RESTART | SA_RESTORER) as u64, restorer, 0];
     syscall6(__NR_rt_sigaction, SIGUSR1 as u64, act.as_ptr() as u64, 0, 8, 0, 0);
     let me = syscall6(__NR_getpid, 0, 0, 0, 0, 0, 0) as u64;
+    mask(SIG_BLOCK, chld); // the child's exit mustn't end the wait instead
     let restarted = |wait: &str| {
         unsafe { CAUGHT = 0 };
         let (r, w) = guest::pipe(0);
@@ -470,7 +472,9 @@ fn main() -> u64 {
         }
         let pfd = [r | (POLLIN as u64) << 32]; // struct pollfd: fd, events
         let one = [1u64, 0];
+        let word = 0u32;
         let got = match wait {
+            "futex" => guest::futex(&raw const word, FUTEX_WAIT, 0, one.as_ptr() as u64),
             "read" => guest::read(r, &mut [0u8; 1]),
             "poll" => syscall6(__NR_poll, pfd.as_ptr() as u64, 1, u64::MAX, 0, 0, 0),
             _ => syscall6(__NR_nanosleep, one.as_ptr() as u64, 0, 0, 0, 0, 0),
@@ -482,11 +486,13 @@ fn main() -> u64 {
         (got, caught)
     };
     println!(
-        "SA_RESTART: read {:?}, poll {:?}, sleep {:?}",
+        "SA_RESTART: read {:?}, poll {:?}, sleep {:?}, futex {:?}",
         restarted("read"),
         restarted("poll"),
-        restarted("sleep")
+        restarted("sleep"),
+        restarted("futex")
     );
+    mask(SIG_UNBLOCK, chld);
 
     // Process groups (dune puts each job in its own and kills it whole),
     // and sigtimedwait (OCaml's Thread.wait_signal).
