@@ -155,7 +155,7 @@ same name. There is no restore in place (Snapshot's branch, below).
 new environment, with a new id and socket, in the state the original was
 in, and the two go on apart. The environment stops at the server's read
 of its next command: its `Server` responds to it with -EAGAIN, nothing yet, and
-stops the VM (`read`'s `None`), so each side goes on waiting for a
+stops the VM (its `stdin`'s `None`), so each side goes on waiting for a
 command, the journal holding that response as any.
 Asked for while a busy job runs, the request wakes the server's read at
 the next look, as a command does (above), and the read runs once the

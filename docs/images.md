@@ -56,7 +56,7 @@ served so that its digest is the registry's. Then it fetches the config
 and the layers it names that aren't there yet, at once, each checked
 against its digest as it streams in. Every file is written aside and
 renamed into place, so pulls at once (every `nook` shares the store) see
-whole files; `names`, which every pull (and `nook gc <image>`) changes, is changed
+whole files; `names`, which every pull and load (and `nook gc <image>`) changes, is changed
 under a lock held for that alone, and for `nook gc` (readers need none). Docker, the
 tests' and the benchmarks' reference, reads no layout: it pulls each image from
 its registry by digest (`runtimes::pull`). An image built locally goes
@@ -96,7 +96,8 @@ keeps the changeset, whiteouts and opaque directories in it; every image
 gets one more layer, ours, written once for all, over the image's: the
 kernel's /dev (null, zero, random, urandom, ptmx, and tty as character
 devices, an empty `pts`, `shm`, and the links into /proc/self/fd) and
-/proc (`cpuinfo`, `version`, and an empty `self`; the kernel answers
+/proc (`cpuinfo`, `version`, `filesystems`, `net`'s `dev` and `route`, `self`'s
+`mounts` and `mountinfo`, and `mounts` a link to `self/mounts`; the kernel answers
 every other name there as it is looked up: `files.md`), both opaque, so
 an image's names there are hidden, as docker's mounts hide them; and
 docker's `/etc/hosts` and `/etc/resolv.conf` (`network.md`), in place of
@@ -132,7 +133,8 @@ changesets into its tree (`kernook_image::write_tree`, `merge.rs`): each
 changeset made a layer's tree in memory (`kernook_image::layer`, in the
 tree's format, with what only layers have: whiteouts, an inode of mode
 0, and a directory's flags, opaque and implied, as bits above a mode's),
-then merged, cached by the manifest's digest (and the three versions), so
+then merged, cached by the manifest's digest (and the two versions, `CHANGESET` and
+`TREE`), so
 every way an image comes in (a pull, a build loaded by `nook load`) gets
 its tree before its first run; the importer's tests check the tree
 against the merge. A cached tree points into its layers' blocks, so it
