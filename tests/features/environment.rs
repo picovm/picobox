@@ -13,7 +13,7 @@ use picobox_tests::{LISTEN_AT, free_port, image, reference, test_run};
 use std::cell::RefCell;
 use std::ffi::OsStr;
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::io::{self, BufReader, Read, Write};
 use std::ops::Deref;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
@@ -673,7 +673,7 @@ while True:
 fn restored(served: &Served) -> Served {
     let file = served.dir.join("checkpoint");
     served.env.checkpoint(&file).unwrap();
-    Served::restore(&served.dir, "copy", &mut File::open(&file).unwrap())
+    Served::restore(&served.dir, "copy", &mut BufReader::new(File::open(&file).unwrap()))
 }
 
 /// What the guest's server on `port` sends a connection from the host at
@@ -738,7 +738,8 @@ fn checkpoints() {
     let original = go_on(env);
     assert_eq!(original[1], out("a 100000\nb 100000\n", 0));
 
-    let from_file = Served::restore(&served.dir, "file", &mut File::open(&file).unwrap());
+    let from_file =
+        Served::restore(&served.dir, "file", &mut BufReader::new(File::open(&file).unwrap()));
     assert_eq!(go_on(&from_file.env), original);
 
     from_file.stop();
@@ -866,10 +867,12 @@ impl Served {
         Served { _one: Some(one), ..Served::serve(&dir, "env", header, None, listening) }
     }
 
-    /// An environment from the checkpoint `input`, `name` in `dir`.
-    fn restore(dir: &Path, name: &str, input: &mut dyn Read) -> Served {
+    /// An environment from the checkpoint `input`, `name` in `dir`, its
+    /// pages mapped (`kept`), so the checkpoints of it here go through a
+    /// mapped restore.
+    fn restore(dir: &Path, name: &str, input: &mut BufReader<File>) -> Served {
         let (header, _, _) = checkpoint::header(input).unwrap();
-        let snapshot = checkpoint::read(input, &header, image(&header.image)).unwrap();
+        let snapshot = checkpoint::read(input, &header, image(&header.image), true).unwrap();
         Served::serve(dir, name, header, Some(snapshot), false)
     }
 

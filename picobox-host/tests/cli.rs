@@ -1921,6 +1921,76 @@ fn a_copys_checkpoint_is_of_its_journal() {
     }
 }
 
+/// A restore maps its checkpoint's pages from the file (`checkpoint::read`):
+/// the restored snapshot's own checkpoint, with no step between, holds
+/// the same pages, those never touched too, and a branch's after a write,
+/// each page once, the written and the untouched; a copy of it cut short
+/// by whole pages fails its restore, as nothing would back them; a
+/// checkpoint is a new file, never through a link to one not there; and a
+/// second checkpoint written to the first one's name, once it is removed,
+/// is a new file, so the restore of the first goes on with its memory;
+/// `pbox branch <checkpoint>`, whose snapshot ends with the call, reads
+/// its pages in, owing the file nothing after.
+#[test]
+fn a_restores_checkpoint_is_the_one_it_restored() {
+    let (tmp, pid) = (env!("CARGO_TARGET_TMPDIR"), std::process::id());
+    let journal = format!("{tmp}/remapped-{pid}.pbox");
+    let (file, again) = (format!("{tmp}/mapped-{pid}"), format!("{tmp}/mapped-again-{pid}"));
+    let name = Stopping::run(&["--journal", fresh(&journal), &pinned("busybox")]);
+    let name: &str = &name;
+    pbox(&["exec", name, "sh", "-c", "head -c 3000000 /dev/urandom > /f; md5sum /f > /sum"]);
+    pbox(&["checkpoint", name, fresh(&file)]);
+    let restored = Stopping::start(&["restore", &file]);
+    pbox(&["checkpoint", &restored, fresh(&again)]);
+    let pages = |file: &str| {
+        let mut input = std::fs::File::open(file).unwrap();
+        picobox_host::checkpoint::header(&mut input).unwrap();
+        let mut pages = Vec::new();
+        picobox_host::checkpoint::pages(&mut input, |at, bytes| pages.push((at, bytes.to_vec())))
+            .unwrap();
+        pages
+    };
+    assert!(pages(&file) == pages(&again), "the restore's checkpoint differs");
+    let (touched, cut) = (format!("{tmp}/touched-{pid}"), format!("{tmp}/cut-{pid}"));
+    let written = Stopping::start(&["branch", &restored]);
+    let write = "dd if=/dev/zero of=/f bs=4096 count=10 conv=notrunc 2>/dev/null; md5sum /f > /sum";
+    pbox(&["exec", &written, "sh", "-c", write]);
+    pbox(&["checkpoint", &written, fresh(&touched)]);
+    let addresses: Vec<usize> = pages(&touched).into_iter().map(|(at, _)| at).collect();
+    assert!(addresses.windows(2).all(|pair| pair[0] < pair[1]), "a page twice, or out of order");
+    let from_touched = Stopping::start(&["branch", &touched]);
+    assert!(pbox(&["exec", &from_touched, "md5sum", "-c", "/sum"]).ends_with(": OK\n"));
+    let bytes = std::fs::read(&file).unwrap();
+    std::fs::write(fresh(&cut), &bytes[..bytes.len() - 2 * 4096]).unwrap();
+    let restore_cut = pbox_command().args(["restore", &cut]).output().unwrap();
+    assert!(!restore_cut.status.success(), "a checkpoint cut short restored");
+    let (link, missing) = (format!("{tmp}/link-{pid}"), format!("{tmp}/missing-{pid}"));
+    std::os::unix::fs::symlink(&missing, fresh(&link)).unwrap();
+    let through = pbox_command().args(["checkpoint", name, &link]).output().unwrap();
+    let why = String::from_utf8_lossy(&through.stderr);
+    assert!(!through.status.success() && why.contains("a new name"), "{why}");
+    assert!(!std::path::Path::new(&missing).exists(), "a checkpoint through a link");
+    std::fs::remove_file(&file).unwrap();
+    pbox(&["exec", name, "sh", "-c", "echo changed > /f"]);
+    pbox(&["checkpoint", name, &file]);
+    let branch = Stopping::start(&["branch", &restored]);
+    assert!(pbox(&["exec", &branch, "md5sum", "-c", "/sum"]).ends_with(": OK\n"));
+    // One step, its snapshot gone: read in, so the file emptied after
+    // takes nothing from it (a mapped page would end it, SIGBUS).
+    let changed = Stopping::start(&["branch", &file]);
+    std::fs::write(&file, b"").unwrap();
+    assert_eq!(pbox(&["exec", &changed, "cat", "/f"]), "changed\n");
+    for env in [name, &restored, &branch, &changed, &written, &from_touched] {
+        pbox(&["stop", env]);
+    }
+    for file in branches_of(&journal) {
+        std::fs::remove_file(std::path::Path::new(&journal).with_file_name(file)).unwrap();
+    }
+    for file in [journal, file, again, touched, cut, link] {
+        std::fs::remove_file(file).unwrap();
+    }
+}
+
 /// A snapshot's checkpoint (`pbox checkpoint <snapshot> <file>`) restores
 /// to the state the live environment's checkpoint taken at that point
 /// does: its files and its next pid, whatever the environment did after;

@@ -777,7 +777,7 @@ fn replay_run(
     let (header, _) = journal::parse(&journal::read(journal)?)?;
     let journal = journal.to_str().ok_or("a data directory not UTF-8")?;
     one_thread()?;
-    let snapshot = env::replay(data, journal, at, None)?;
+    let snapshot = env::replay(data, journal, at, None, false)?;
     let env = snapshot.branch();
     let stopped = snapshot.stop();
     let env = env?;

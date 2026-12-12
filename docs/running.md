@@ -648,15 +648,18 @@ these explicit commands make one. Files only, and always pointing at a
 journal (no pipe through stdin and stdout, and no checkpoint of an
 unrecorded environment); an
 unrecorded environment's, or its snapshot's, is refused, leaving no file.
-Written in one pass and read in one. The format is
+Written in one pass. The format is
 `checkpoint.rs`'s module comment: the run's journal header (`Header`:
 the image's digest, the command, and the rest, RAM's size among them),
 pointing, as a branch's journal's does, at the environment's journal so
 far (its full path, the checkpoint being written anywhere, and its
 end), its index there (the events the VM had been given, as `pbox exec
 --index` counts them), the vCPU's state (`picobox_vmm::Cpu`, KVM's
-structs as they are), then the count of extents of guest memory and the extents
-(address, page count, bytes). The journal isn't in it: a checkpoint of
+structs as they are), then the count of extents of guest memory, their
+table (address and page count each), and from the file's next 4 KiB
+on the extents' bytes, each at a page's offset, so a restore may map
+them (Restore, below).
+The journal isn't in it: a checkpoint of
 a recorded environment needs its journal at the same path, there or on
 another machine, since its branches' journals point at it; the restore
 doesn't read it, but fails naming it if it isn't there; `pbox journal --flatten
@@ -667,8 +670,10 @@ own copy by digest, which must be in its store (`pbox pull
 from). Nothing checks it came from the same build of `pbox` (no versions
 between our own components, so one from another build may misbehave), and nothing calls `fsync`.
 
-Writing: the client makes the file (its owner's alone, as a journal),
-and the snapshot's child opens it by the path the client sent, writes
+Writing: the client makes the file new (`O_EXCL`; its owner's alone,
+as a journal), never one there: a checkpoint once written is never
+written into or cut, as a restore kept for branching maps its pages
+(Restore, below), and one removed lives on for those restores. The snapshot's child opens it by the path the client sent, writes
 the checkpoint into it, answers `w`, and exits (`write_checkpoint`), so
 the bytes go once, from the snapshot's memory to the file; and an
 environment checkpointed goes on after the ~1 ms its snapshot takes,
@@ -679,10 +684,12 @@ The child finds the pages with `PAGEMAP_SCAN` (Linux
 kernel's, and RAM), before it writes anything: pages
 present or swapped out, not the shared zero page nor a file's (the
 kernel's slot's pages never written, still its file's, mapped again on a
-restore), and not all zeros (RAM
+restore), but every page a restore mapped from its checkpoint, touched
+or not (`Memory::mapped`: one not touched is in no page table), and not all zeros (RAM
 is in 2 MiB host pages, mostly zeros at first); not the image's, which
-the guest never writes (`files.md`'s I1). The extents' count goes
-before them, so a file cut short fails its read (`checkpoint::read`). A
+the guest never writes (`files.md`'s I1). The extents' count and table
+go before them, and a restore checks the file holds them all, so a
+file cut short fails its read (`checkpoint::read`). A
 checkpoint without its `w` (the writer failed, was killed, or refused),
 or with no snapshot to answer, fails `pbox checkpoint`, which removes
 the file.
@@ -693,15 +700,35 @@ Costs: busybox after `echo hi > /tmp/f` checkpoints to 0.85 MB in 7-12
 ms, a branch from it 7.5-11.5 ms, most of it the processes, as a
 start's (measured when the client copied the checkpoint into the
 file); python:3-slim holding 256 MiB, 274 MB in 79-98 ms (median 83,
-15 runs), a branch from it 104-170 ms, most of it reading the memory
-back.
+15 runs); its restore 2.3 ms (median of 20, mapped; read, 68 ms, 67 of
+them the read: half zeroing the new 2 MiB pages, half copying), and a
+branch of the snapshot a restore made 2.0 ms; `pbox branch` of the file,
+read, 75 ms. A branch's first commands take as long from a mapped
+restore as from one read (pip install, git status, a sqlite insert),
+and a program rewriting all 256 MiB 10% longer, its pages copied from
+the file; from `pbox branch` of the file, read, the rewrite keeps its
+2 MiB pages, 110 ms where a mapped branch took 680.
 
 ## Restore (`picobox_host::env::restore`, `pbox restore <file>`)
 
 `pbox restore <file>` makes a snapshot of a checkpoint, its image
-already pulled, and prints its name. It reads the file eagerly into a
-fresh VM's memory (`checkpoint::read`; mapping the file instead would
-split RAM's 2 MiB pages into 4 KiB ones on the guest's writes), a
+already pulled, and prints its name. The rule for a checkpoint's
+pages (`checkpoint::read`'s `kept`): a state kept for branching is
+mapped, so its branches share it; a state that becomes one environment
+is read, so it owns its 2 MiB pages. `pbox restore` (and `pbox replay
+--at`) keeps a snapshot, so it maps the file's extents copy-on-write
+(`MAP_PRIVATE`, `Memory::map_file`) over a fresh VM's memory and reads
+nothing: a page loads from the page cache when first touched, and every
+restore of one file shares its clean pages there, written ones copied
+4 KiB at a time. `pbox branch <checkpoint>` (and `pbox branch <journal>
+--at`), whose snapshot ends with the call, reads them into RAM's 2 MiB pages instead, which its writes keep whole,
+no other holder sharing them (`memory.md`). Only the host touches checkpoints, and never
+one written (Checkpoint, above); one cut short under a live restore
+anyway ends that VM's process (SIGBUS) at the first touch past its end,
+the restore's alone. Its free memory given back is the mapped pages
+dropped at once (`Memory::give_back`: MADV_FREE takes anonymous memory
+alone), a frame then reading the file's bytes again, which the kernel
+allows of a free frame (it zeroes one it reuses: `memory.md`). A
 `picobox_vmm::Frozen`, which a forked process holds as `pbox snapshot`'s
 does (`resume`), reading no journal, only checking it is there:
 the checkpoint holds its

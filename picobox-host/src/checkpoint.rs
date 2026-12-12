@@ -1,6 +1,5 @@
 //! Checkpoints: a recorded environment's snapshot (`picobox_vmm::Frozen`)
-//! as a file, written in one pass and read in one, to take a VM to
-//! another machine. In order: the environment's journal header (a journal's
+//! as a file, written in one pass, to take a VM to another machine. In order: the environment's journal header (a journal's
 //! first frame, a u32 length and its bytes, `Header`: the image's digest and
 //! the run's boot block, RAM's size among it, and as its parent, as a
 //! branch's journal's header has, the journal so far: `Parent`, its full
@@ -8,9 +7,11 @@
 //! been given, so a restore reads no journal), the vCPU's state (`Cpu`'s
 //! bytes), then how many
 //! extents of guest memory follow (a u64), each its guest physical address
-//! and page count (u64s) and those pages' bytes, so that a file cut short
-//! fails its read. The
-//! extents are the present pages of the kernel's first GiB and RAM but
+//! and page count (u64s), then zeros to the next 4 KiB of the file and
+//! the extents' pages, each at a page's offset, so a restore kept for
+//! branching maps them (`read`; and checks the file is long enough for them). The
+//! extents are the present pages of the kernel's first GiB and RAM, and
+//! those a restore mapped (`Memory::mapped`), but
 //! those all zeros (a restored VM's memory starts zeroed) outside the
 //! kernel's slot (which starts as the
 //! kernel's file, `picobox_host::kernel`: its pages never written aren't in it).
@@ -29,7 +30,7 @@ use picobox_abi::*;
 use picobox_vmm::{Cpu, Frozen, Memory};
 use std::error::Error;
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{self, BufReader, Read, Seek, Write};
 use std::ops::Range;
 use std::os::fd::AsRawFd;
 
@@ -39,22 +40,27 @@ const PAGE: usize = PAGE_SIZE as usize;
 /// its index there, to `out`. The pages are found before anything is
 /// written.
 pub(crate) fn write(
-    out: &mut dyn Write,
+    out: &mut File,
     header: &Header,
     journal: &Parent,
     at: u64,
     snapshot: &Frozen,
 ) -> io::Result<()> {
     let memory = snapshot.memory.writable();
-    let extents = extents(memory)?;
+    let extents = extents(memory, snapshot.memory.mapped())?;
     let mut out = io::BufWriter::new(out);
     out.write_all(&journal::header_frame(header, Some(journal)))?;
     out.write_all(&at.to_le_bytes())?;
     out.write_all(bytes(&snapshot.cpu))?;
     out.write_all(&(extents.len() as u64).to_le_bytes())?;
-    for extent in extents {
+    for extent in &extents {
         out.write_all(&(extent.start as u64).to_le_bytes())?;
         out.write_all(&((extent.len() / PAGE) as u64).to_le_bytes())?;
+    }
+    // The bytes from a page's offset in the file, so a restore maps them.
+    let table_end = out.stream_position()? as usize;
+    out.write_all(&vec![0; table_end.next_multiple_of(PAGE) - table_end])?;
+    for extent in extents {
         out.write_all(&memory[extent])?;
     }
     out.flush()
@@ -69,19 +75,36 @@ pub fn header(input: &mut dyn Read) -> Result<(Header, Parent, u64), Box<dyn Err
 }
 
 /// The rest of a checkpoint (after its `header`): the snapshot, in fresh
-/// memory over `image`, of the size `header` gives, read in eagerly
-/// (pages mapped from the stream would split RAM's 2 MiB pages on the
-/// guest's next writes).
-pub fn read(input: &mut dyn Read, header: &Header, image: &[crate::Layer]) -> io::Result<Frozen> {
+/// memory over `image`, of the size `header` gives. A snapshot `kept` for
+/// branching has its extents mapped copy-on-write from the file: a page
+/// loads on first touch, its branches sharing it in the page cache. One
+/// that becomes one environment has them read in, its own 2 MiB pages,
+/// which its writes keep whole (no other holder shares them).
+pub fn read(
+    input: &mut BufReader<File>,
+    header: &Header,
+    image: &[crate::Layer],
+    kept: bool,
+) -> io::Result<Frozen> {
     let ram = header.run.ram;
     let mut cpu = [0; size_of::<Cpu>()];
     input.read_exact(&mut cpu)?;
     let cpu = from_bytes(&cpu);
     let mut memory = Memory::new(ram, &crate::image(image)?)?;
-    for _ in 0..u64_of(input)? {
-        let (at, pages) = extent(input)?;
-        let guest = memory.writable_mut();
-        input.read_exact(&mut guest[at..][..pages * PAGE])?;
+    let (extents, mut offset) = table(input)?;
+    input.seek(io::SeekFrom::Start(offset))?;
+    for (at, pages) in extents {
+        let len = pages * PAGE;
+        if kept {
+            memory.map_file(at, len, input.get_ref().as_raw_fd(), offset)?;
+        } else {
+            input.read_exact(&mut memory.writable_mut()[at..][..len])?;
+        }
+        offset += len as u64;
+    }
+    // Pages past a file cut short would fault the VM's process when touched.
+    if offset > input.get_ref().metadata()?.len() {
+        return Err(io::ErrorKind::UnexpectedEof.into());
     }
     Ok(Frozen { memory, cpu })
 }
@@ -89,17 +112,25 @@ pub fn read(input: &mut dyn Read, header: &Header, image: &[crate::Layer]) -> io
 /// The rest of a checkpoint (after its `header`) as pages: each one's
 /// guest address and bytes to `page`, in order, the vCPU's state skipped
 /// (the benchmark harness diffs successive checkpoints' pages).
-pub fn pages(input: &mut dyn Read, mut page: impl FnMut(usize, &[u8])) -> io::Result<()> {
+pub fn pages(input: &mut (impl Read + Seek), mut page: impl FnMut(usize, &[u8])) -> io::Result<()> {
     input.read_exact(&mut [0; size_of::<Cpu>()])?;
     let mut bytes = [0; PAGE];
-    for _ in 0..u64_of(input)? {
-        let (at, pages) = extent(input)?;
+    let (extents, data) = table(input)?;
+    input.seek(io::SeekFrom::Start(data))?;
+    for (at, pages) in extents {
         for i in 0..pages {
             input.read_exact(&mut bytes)?;
             page(at + i * PAGE, &bytes);
         }
     }
     Ok(())
+}
+
+/// The extents' table, each one's guest address and page count, and the
+/// file offset their bytes start at, the next page's.
+fn table(input: &mut (impl Read + Seek)) -> io::Result<(Vec<(usize, usize)>, u64)> {
+    let extents = (0..u64_of(input)?).map(|_| extent(input)).collect::<io::Result<_>>()?;
+    Ok((extents, input.stream_position()?.next_multiple_of(PAGE as u64)))
 }
 
 /// The next extent's guest address and page count.
@@ -142,9 +173,10 @@ fn read_field(input: &mut dyn Read) -> io::Result<Vec<u8>> {
 /// GiB and RAM, `Memory::writable`) a checkpoint holds, as
 /// ranges of it: by `PAGEMAP_SCAN` (Linux 6.7), those present or swapped
 /// out, not the shared zero page nor a file's (the kernel's slot's pages
-/// never written, still its file's, which a restore maps again); then not
-/// those all zeros, as RAM's 2 MiB pages are mostly.
-fn extents(memory: &[u8]) -> io::Result<Vec<Range<usize>>> {
+/// never written, still its file's, which a restore maps again), and
+/// those `mapped` from a restore's file, touched or not; then not those
+/// all zeros, as RAM's 2 MiB pages are mostly.
+fn extents(memory: &[u8], mapped: &[Range<usize>]) -> io::Result<Vec<Range<usize>>> {
     let pagemap = File::open("/proc/self/pagemap")?;
     let base = memory.as_ptr() as u64;
     let end = base + memory.len() as u64;
@@ -174,8 +206,12 @@ fn extents(memory: &[u8]) -> io::Result<Vec<Range<usize>>> {
         scanned.extend(found.map(|r| offset(r.start)..offset(r.end)));
         start = arg.walk_end;
     }
+    scanned.extend_from_slice(mapped);
+    let mut pages: Vec<usize> = scanned.into_iter().flat_map(|r| r.step_by(PAGE)).collect();
+    pages.sort_unstable();
+    pages.dedup();
     let mut extents: Vec<Range<usize>> = Vec::new();
-    for page in scanned.into_iter().flat_map(|r| r.step_by(PAGE)) {
+    for page in pages {
         // The kernel's slot starts as its file, not zeros (`Memory::new`).
         let kernel = (KERNEL_SLOT.0..KERNEL_SLOT.1).contains(&(page as u64));
         if !kernel && memory[page..][..PAGE] == [0; PAGE] {

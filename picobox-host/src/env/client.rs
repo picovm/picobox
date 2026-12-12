@@ -4,7 +4,6 @@
 use super::list::{Status, listed, remove_with_record};
 use super::protocol::{self, Ask, Exited, MOST_STDIN, Reply, message, read_message};
 use super::server::readable;
-use super::start::private_file;
 use picobox_init::{HEAD, STDIN, head};
 use std::fs;
 use std::io::{self, Read, Write};
@@ -157,17 +156,22 @@ impl Snapshot {
     /// a journal is (it may be one): `pbox checkpoint`'s. The client makes
     /// the file and the snapshot's child writes it, saying `Written` once
     /// it is whole; without that (refused, an unrecorded environment's, or
-    /// the writer failed or was killed) the file is removed. One there
-    /// already is an error of kind Other (not AlreadyExists, which the
-    /// binding would raise as FileExistsError, not picobox.Error).
+    /// the writer failed or was killed) the file is removed. Made new
+    /// (O_EXCL), never into one there, which a restore may map
+    /// (`checkpoint::read`): one there is an error of kind Other (not
+    /// AlreadyExists, which the binding would raise as FileExistsError,
+    /// not picobox.Error).
     pub fn checkpoint(&self, file: &Path) -> io::Result<()> {
-        if file.exists() {
-            let exists =
-                format!("{} exists: a checkpoint is written to a new name", file.display());
-            return Err(io::Error::other(exists));
-        }
+        use std::os::unix::fs::OpenOptionsExt;
+        match fs::File::options().write(true).create_new(true).mode(0o600).open(file) {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                let exists =
+                    format!("{} exists: a checkpoint is written to a new name", file.display());
+                return Err(io::Error::other(exists));
+            }
+            made => made?,
+        };
         let path = std::path::absolute(file)?;
-        private_file(file)?;
         let mut reply = Vec::new();
         let asked = ask(&self.socket, Ask::Checkpoint, path.as_os_str().as_bytes());
         let answered = asked.and_then(|mut s| s.read_to_end(&mut reply));

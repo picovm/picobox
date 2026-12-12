@@ -316,7 +316,11 @@ may read as the old data or as zero, so the kernel zeroes every frame it
 reuses, which keeps runs the same either way, but one about to be
 overwritten whole (`zero` false): copy-on-write's copy, a private
 mapping's copy of an image page, and a file's copy of its image pages;
-and the heap's, whose blocks the kernel writes before it reads them. So
+and the heap's, whose blocks the kernel writes before it reads them.
+A restore's pages mapped from its checkpoint (`running.md`) go back at
+once whatever the advice (MADV_FREE takes anonymous memory alone, so
+`give_back` drops them with MADV_DONTNEED), and read as the file's
+bytes again, which the zeroing covers as well. So
 an environment holds what it uses and the rest of the 2 MiB pages that
 holds, not the most it ever used (the tests' `resident` counts what the
 host can't take back: resident less `LazyFree`; their host gives back at
@@ -334,7 +338,15 @@ host's 2 MiB page. So `Vm::save`, which every fork for a branch or a
 snapshot follows (a checkpoint is a snapshot's; a restore's or a
 replay's snapshot is saved too), drops every page counted free
 (`MADV_DONTNEED`) first, with the VM stopped; the next touch is a
-fresh page, one fault, not a copy.
+fresh page, one fault, not a copy. The pages in use stay shared, and
+while another holder shares a 2 MiB page (the environment branched, or
+a held snapshot) each copy's first write to it copies 4 KiB at a time,
+splitting the page in that copy: a toucher writing 256 MiB in a branch
+of a live environment or of a held snapshot split all 128 of its pages
+(`thp_split_pmd`), 613-620 ms, where in the VM never forked it kept
+them, 107 ms. A page with no other holder stays whole through a write:
+`pbox branch <checkpoint>`'s branch, its snapshot gone, owns the pages
+the checkpoint was read into (`running.md`).
 
 ## Virtual memory (`mm.rs`, `paging.rs`)
 

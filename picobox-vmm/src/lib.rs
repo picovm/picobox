@@ -22,6 +22,7 @@ use kvm_ioctls::{VcpuExit, VcpuFd, VmFd};
 use picobox_abi::*;
 use std::error::Error;
 use std::io;
+use std::ops::Range;
 use std::os::fd::RawFd;
 use std::{ptr, slice};
 
@@ -395,6 +396,9 @@ pub struct Memory {
     ram: u64,
     /// From META: none in a fuzz target's (`over`).
     image: Option<Mmap>,
+    /// The ranges `map_file` mapped (a restore's), whose pages untouched
+    /// are the file's: a checkpoint reads them in (`mapped`).
+    mapped: Vec<Range<usize>>,
 }
 
 /// An image as a VM maps it: its layers' files, oldest first, and its
@@ -463,7 +467,12 @@ impl Memory {
     /// to make a Memory.
     pub fn over(map: Mmap, ram: u64) -> Self {
         assert!((RAM_START + ram) as usize <= map.len, "RAM is in the mapping");
-        Memory { map, ram, image: None }
+        Memory { map, ram, image: None, mapped: Vec::new() }
+    }
+
+    /// What `map_file` mapped.
+    pub fn mapped(&self) -> &[Range<usize>] {
+        &self.mapped
     }
 
     /// The kernel's part and RAM, all the guest writes, to read.
@@ -482,12 +491,15 @@ impl Memory {
     /// from a count's index, and within RAM, never the kernel's part (the
     /// call area's request a host's wait still reads). A page given back
     /// twice, or one the guest still uses (a kernel's bug), is the guest's
-    /// loss alone: it reads zeros or its old data. `advice` is madvise's:
+    /// loss alone: it reads zeros, its old data, or a restore's file's
+    /// bytes (`map_file`). `advice` is madvise's:
     /// MADV_FREE, lazily (the host takes the pages when it is short of
     /// memory, and until then the guest's next use costs no fault-in, so
     /// the kernel zeroes a frame it reuses), or MADV_DONTNEED, at once
     /// (before a branch's fork, which would share the pages, and MADV_FREE
-    /// skips a page another process maps).
+    /// skips a page another process maps). MADV_FREE takes anonymous
+    /// memory alone, so a range with a restore's file-mapped pages goes at
+    /// once.
     pub fn give_back(&mut self, advice: libc::c_int) {
         let pages = (self.ram / HUGE_PAGE_SIZE) as usize;
         // SAFETY: the counts, a u16 for each of RAM's 2 MiB pages from
@@ -499,11 +511,32 @@ impl Memory {
             slice::from_raw_parts(at.cast::<[u8; 2]>(), pages)
         };
         for range in free_ranges(counts) {
-            let at = RAM_START as usize + range.start;
+            let to = self.map.ptr.wrapping_add(RAM_START as usize + range.start).cast();
             // SAFETY: the range is RAM's (`free_ranges`), the guest's to give
             // up; no reference of ours reads it after.
-            unsafe { libc::madvise(self.map.ptr.add(at).cast(), range.len(), advice) };
+            let given = unsafe { libc::madvise(to, range.len(), advice) };
+            if given != 0 {
+                // SAFETY: as above.
+                unsafe { libc::madvise(to, range.len(), libc::MADV_DONTNEED) };
+            }
         }
+    }
+
+    /// `len` bytes of the file `fd` from `offset` over the kernel's part and
+    /// RAM at `at`, copy-on-write: a checkpoint's pages (the host's
+    /// checkpoint.rs).
+    pub fn map_file(&mut self, at: usize, len: usize, fd: RawFd, offset: u64) -> io::Result<()> {
+        assert!(at + len <= self.writable().len(), "within the kernel's part and RAM");
+        let (prot, flags) =
+            (libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_FIXED);
+        let to = self.map.ptr.wrapping_add(at).cast();
+        // SAFETY: MAP_FIXED over the mapping's own range (the assert), which
+        // `&mut` says nothing else borrows.
+        if unsafe { libc::mmap(to, len, prot, flags, fd, offset as i64) } == libc::MAP_FAILED {
+            return Err(io::Error::last_os_error());
+        }
+        self.mapped.push(at..at + len);
+        Ok(())
     }
 
     /// The kernel's part and RAM, to write.
@@ -931,5 +964,30 @@ mod tests {
         assert!(all_are(1, &memory.writable()[..huge]), "the kernel's part is changed");
         let given = [0, 2, 4, 5].iter().all(|&p| all_are(0, page(p)));
         assert!(given, "a page not given back whole");
+    }
+
+    /// A free 2 MiB page a restore mapped from its file (`map_file`), and
+    /// the guest wrote, goes back at an idle wait's MADV_FREE, which file
+    /// mappings refuse: its copy dropped, it reads the file's bytes again.
+    #[test]
+    fn give_back_takes_a_restores_mapped_page() {
+        use std::io::Write;
+        use std::os::fd::{AsRawFd, FromRawFd};
+        let huge = HUGE_PAGE_SIZE as usize;
+        let rw = libc::PROT_READ | libc::PROT_WRITE;
+        let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
+        let map = Mmap::new(RAM_START as usize + huge, rw, flags, -1);
+        let mut memory = Memory::over(map.unwrap(), huge as u64);
+        // SAFETY: a new fd, owned by the File alone.
+        let mut file =
+            unsafe { std::fs::File::from_raw_fd(libc::memfd_create(c"page".as_ptr(), 0)) };
+        file.write_all(&vec![2; huge]).unwrap();
+        memory.map_file(RAM_START as usize, huge, file.as_raw_fd(), 0).unwrap();
+        memory.writable_mut()[RAM_START as usize..].fill(1);
+        let at = HUGE_FREE.0 as usize;
+        memory.writable_mut()[at..][..2].copy_from_slice(&HUGE_PAGE_FRAMES.to_le_bytes());
+        memory.give_back(libc::MADV_FREE);
+        let page = &memory.writable()[RAM_START as usize..];
+        assert!(page.iter().all(|&b| b == 2), "the guest's copy kept");
     }
 }

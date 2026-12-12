@@ -25,7 +25,7 @@ use std::path::Path;
 use std::process;
 
 /// A new file at `path` (emptied if there) that only its owner reads,
-/// whatever the umask: a journal or checkpoint, which holds all that came
+/// whatever the umask: a journal, which holds all that came
 /// in (a password written through `pbox exec -i` too).
 pub(super) fn private_file(path: impl AsRef<Path>) -> io::Result<File> {
     use std::os::unix::fs::OpenOptionsExt;
@@ -237,12 +237,14 @@ pub fn start(
 /// nearest checkpoint of the journal at or before there (a file beside it
 /// named `<journal>.<anything>.checkpoint` pointing at this journal),
 /// or a boot, the journal replayed on to there. With `end_with`
-/// (`--end-with`), it and its branches end when that process does.
+/// (`--end-with`), it and its branches end when that process does;
+/// `kept`, as `resume`'s.
 pub fn replay(
     data: &Path,
     file: &str,
     n: usize,
     end_with: Option<u32>,
+    kept: bool,
 ) -> Result<Snapshot, Box<dyn Error>> {
     let n = n as u64; // an index, as a checkpoint's
     let file = full(file)?;
@@ -265,7 +267,7 @@ pub fn replay(
             nearest = Some((input, header, parent, at));
         }
     }
-    resume(data, &file, nearest, n, end_with)
+    resume(data, &file, nearest, n, end_with, kept)
 }
 
 /// `path` in full: an environment's journal is named so, as a checkpoint
@@ -278,12 +280,18 @@ pub fn full(path: &str) -> io::Result<String> {
 /// (`resume`), in the image it names (which must be in the store: it names
 /// only the digest), at the end of the journal the checkpoint points at,
 /// which must be there (its branches' journals point at it) but isn't
-/// read: the checkpoint holds its index. With `end_with`, as `replay`'s.
-pub fn restore(data: &Path, file: &str, end_with: Option<u32>) -> Result<Snapshot, Box<dyn Error>> {
+/// read: the checkpoint holds its index. With `end_with` and `kept`, as
+/// `replay`'s.
+pub fn restore(
+    data: &Path,
+    file: &str,
+    end_with: Option<u32>,
+    kept: bool,
+) -> Result<Snapshot, Box<dyn Error>> {
     let mut input = BufReader::new(File::open(file).map_err(|e| format!("{file}: {e}"))?);
     let (header, parent, at) = checkpoint::header(&mut input)?;
     let journal = parent.name.clone();
-    resume(data, &journal, Some((input, header, parent, at)), at, end_with)
+    resume(data, &journal, Some((input, header, parent, at)), at, end_with, kept)
 }
 
 /// A checkpoint read as far as its header (`checkpoint::header`): its
@@ -298,13 +306,16 @@ type Opened = (BufReader<File>, Header, Parent, u64);
 /// checkpoint's own index, the checkpoint holds all. Each branch of it
 /// journals to `<file>.<name>`, a branch of the journal there; it opens
 /// none itself. Its owner, if any, is `end_with` (a pidfd of it, as
-/// `Server::owner`).
+/// `Server::owner`). `kept`: the snapshot outlives its caller, held for
+/// branching, so a checkpoint's pages are mapped, not read
+/// (`checkpoint::read`).
 fn resume(
     data: &Path,
     file: &str,
     checkpoint: Option<Opened>,
     n: u64,
     end_with: Option<u32>,
+    kept: bool,
 ) -> Result<Snapshot, Box<dyn Error>> {
     // There, read or not: its branches' journals point at it.
     fs::metadata(file).map_err(|e| format!("{file}: {e}"))?;
@@ -321,7 +332,7 @@ fn resume(
     let image = store::local_layers(data, &header.image)?;
     let state = match checkpoint {
         Some((mut input, _, parent, _)) => {
-            Some((checkpoint::read(&mut input, &header, &image)?, parent.end))
+            Some((checkpoint::read(&mut input, &header, &image, kept)?, parent.end))
         }
         None => None,
     };
