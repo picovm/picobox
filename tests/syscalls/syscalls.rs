@@ -114,6 +114,27 @@ fn hot_paths_allocate_nothing() {
     assert!(allocating.is_empty(), "{allocating:#?}");
 }
 
+/// A wait that timed out, its thread waiting its turn behind a running
+/// one, doesn't make each of that one's syscalls look at every thread's
+/// deadline again: timedout.rs's 500 between its two getppid calls, the
+/// threads looked at counted in its debug build's trace.
+#[test]
+fn a_timed_out_wait_is_looked_at_once() {
+    assert_same_as_host(&program("timedout"));
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    let (out, log) = vm_trace(&image(&program("timedout")), &["/prog"]);
+    assert_eq!(out.exit, Exit::Code(0), "{log}");
+    let marked = log.lines().filter(|l| l.split(' ').nth(2) == Some("110")); // getppid
+    let scanned = marked.map(|l| {
+        let count = l.split(" scanned ").nth(1).unwrap().split(' ').next().unwrap();
+        count.parse::<u64>().unwrap()
+    });
+    let [before, after] = scanned.collect::<Vec<_>>()[..] else { panic!("{log}") };
+    assert!(after - before <= 2 * 2, "{} looked at: {log}", after - before);
+}
+
 #[test]
 fn undefined_instruction_panics_kernel() {
     assert_eq!(run_in_vm(&program("udf")).exit, Exit::KernelPanic);

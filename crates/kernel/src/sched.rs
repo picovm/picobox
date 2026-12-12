@@ -7,7 +7,7 @@
 use crate::arch::TrapFrame;
 use crate::proc::{TASKS, Thread, cur, process, processes};
 use crate::time::{self, SEC};
-use crate::{BLOCK, Result, mm, net_host, signal, user, vmm};
+use crate::{BLOCK, Global, Result, mm, net_host, signal, user, vmm};
 use alloc::rc::Rc;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
@@ -176,10 +176,16 @@ pub fn reschedule(frame: &mut TrapFrame) {
     fire_timers();
     let now = time::monotonic();
     if tasks.soonest <= now {
+        if cfg!(debug_assertions) {
+            *SCANNED.get() += tasks.threads.len() as u64;
+        }
         for t in tasks.threads.iter_mut().filter(|t| t.deadline().is_some_and(|w| w <= now)) {
             time_out(t);
         }
-        tasks.soonest = tasks.threads.iter().filter_map(Thread::deadline).min().unwrap_or(u64::MAX);
+        // Not the deadlines passed, which those waits keep until they run
+        // again (to see they passed): each syscall would look again.
+        let later = tasks.threads.iter().filter_map(Thread::deadline).filter(|&w| w > now);
+        tasks.soonest = later.min().unwrap_or(u64::MAX);
     }
     let events_before = tasks.events;
     let yielded = core::mem::take(&mut tasks.yielded);
@@ -209,6 +215,11 @@ pub fn reschedule(frame: &mut TrapFrame) {
     };
     switch(frame, next);
 }
+
+/// The threads `reschedule` has looked at for a passed deadline, counted
+/// in debug builds only (0 in release), for the trace: once a deadline
+/// passes, they are looked at once, not again until the next.
+pub static SCANNED: Global<u64> = Global::new(0);
 
 /// The next thread after the current one, round robin, that can run.
 fn next_runnable(events: u64) -> Option<usize> {

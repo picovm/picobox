@@ -22,7 +22,10 @@ a thread or process exits, a socket becomes ready, a connection waits
 to be accepted, or a signal is sent. Waits with a timeout end when virtual time
 reaches it (a retried wait keeps its first deadline); the scheduler keeps
 the soonest deadline as each wait starts (`wait_as`), and looks at the
-threads only once it has passed, not after every syscall. When no thread can
+threads only once it has passed, not after every syscall; then it keeps
+the soonest still to come, not the passed deadlines that timed-out waits
+keep until they run again (keeping those, every syscall while one waited
+its turn looked at every thread again: `sched::SCANNED`). When no thread can
 run and a program waits for a socket, the VMM waits for the network, up
 to the earliest timeout, and time moves as far as that took; otherwise
 time jumps to the earliest timeout, and with none the threads are stuck

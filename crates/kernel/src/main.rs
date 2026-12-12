@@ -196,7 +196,7 @@ fn trace(frame: &TrapFrame, ret: Result<u64>) {
     let (now, tid) = (time::monotonic(), proc::gettid().unwrap());
     let mut line = alloc::format!("{now} {tid} {nr} {a0:#x} {a1:#x} {a2:#x} = {ret}");
     if cfg!(debug_assertions) {
-        line += &alloc::format!(" allocs {allocs}");
+        line += &alloc::format!(" scanned {} allocs {allocs}", *sched::SCANNED.get());
     }
     line.push('\n');
     vmm::out(kernook_abi::LOG, line.as_bytes()); // one call, where log! makes several
