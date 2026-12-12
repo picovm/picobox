@@ -716,7 +716,7 @@ impl Found {
     /// Whether it is the image's as the image has it: an image file's vnode never
     /// pinned, with a name (statx's NODUMP). The kernel's own are
     /// numbered past the image's; one with no name left isn't pinned.
-    pub fn unchanged(&self) -> bool {
+    pub fn is_as_image(&self) -> bool {
         match self {
             Found::Vnode(vnode) => {
                 let n = vnode.borrow();
@@ -730,7 +730,7 @@ impl Found {
 
     /// Its vnode, made now with the parent `parent` makes, unless one lives
     /// since the walk (a call's first walk made it: rename's two).
-    fn made(self, parent: impl FnOnce() -> VnodeRef) -> VnodeRef {
+    fn into_vnode_with(self, parent: impl FnOnce() -> VnodeRef) -> VnodeRef {
         match self {
             Found::Vnode(vnode) => vnode,
             Found::Image { ino, dirent, .. } => match FS.get().image_vnodes[ino as usize] {
@@ -745,9 +745,9 @@ impl Found {
     fn into_dir(self) -> VnodeRef {
         match self {
             Found::Vnode(vnode) => vnode,
-            Found::Image { ino, .. } => {
-                self.made(|| found_image(image_inode(ino).parent, UNSEARCHED, S_IFDIR).into_dir())
-            }
+            Found::Image { ino, .. } => self.into_vnode_with(|| {
+                found_image(image_inode(ino).parent, UNSEARCHED, S_IFDIR).into_dir()
+            }),
         }
     }
 
@@ -757,7 +757,7 @@ impl Found {
         match self {
             Found::Vnode(vnode) => vnode,
             Found::Image { .. } if self.is_dir() => self.into_dir(),
-            Found::Image { .. } => self.made(|| dir.clone().into_dir()),
+            Found::Image { .. } => self.into_vnode_with(|| dir.clone().into_dir()),
         }
     }
 

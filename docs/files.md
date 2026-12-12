@@ -487,7 +487,7 @@ rebuilt nothing; nanoseconds because virtual time moves slowly (a
 session can sit within one second), and build tools compare to the
 nanosecond. A file's blocks are counted from its size, in 4 KiB as a disk
 allocates them, holes too (a symlink, none), so `ls -l`'s total is as docker's. `statx` is
-`stat` in its form, and marks an image file's vnode not changed (`Found::unchanged`)
+`stat` in its form, and marks an image file's vnode not changed (`Found::is_as_image`)
 with `STATX_ATTR_NODUMP`, the mark init's `dump --changed` reads
 for `pbox image` (`running.md`). `fchdir` is as Linux's, and `close_range` closes
 (its flags aren't there). `chown` and `chmod` (and `fchmodat2`, which
