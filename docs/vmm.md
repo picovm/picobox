@@ -252,7 +252,7 @@ end, summed, could wrap past 2^64 to 0 and pass the bound). The sites:
 | `respond.rs`'s `recv` | `arg`, the most to take | `decode`: at most MAX_RECV, the response's room past a datagram's sender's |
 | `respond.rs`'s `wait` | the pairs' channels | `decode`: whole pairs, each STDIN or a `Channel` |
 | `release` (RELEASE) | each 2 MiB page's address | `decode`: aligned; `runs`: a whole page below RAM's end, each before runs are made |
-| the host's `kernel_word` (the profiler's `walk`, the trace) | an address in the kernel's half | within `Vm::guest_memory`, or None |
+| `kernook-cli/src/profile.rs`'s `kernel_word` (by its `word`: the trace, and `report`, where a failed run's guest was) | an address in the kernel's half | within `Vm::guest_memory`, or None |
 
 `kernook-vmm/fuzz` holds three cargo-fuzz targets (libFuzzer, under
 AddressSanitizer, outside the workspace, on the tree's pinned nightly:
@@ -273,7 +273,7 @@ request `decode` refuses is Refused, and every response `check` refuses
 is an `Err`, never handed to the guest.
 `calls` makes bytes all a guest hands the
 VMM and a live host but the exit's kind, with no KVM (`kernook-cli/tests/fuzz`,
-and the host's `src/respond.rs` included by path, since the fuzz cannot
+and `kernook-cli/src/respond.rs` included by path, since the fuzz cannot
 depend on the cli crate, whose build.rs refuses the sanitizer's
 RUSTFLAGS): a
 memory of 2 MiB of RAM, a page no one may touch past it, and steps,
@@ -285,11 +285,12 @@ needs privileges here), and a WAIT waits a millisecond at most. Each
 step is responded to or Refused, an `Err` from the host there a bug, and the VM's sockets are all closed after. What `calls`
 found is kept in `kernook-cli/tests/fuzz/found` (the inputs that panicked the
 VMM before the checks that are now `decode`, rewritten in the new format, with a corpus covering what the target reaches),
-which the host's `calls.rs`'s `found_by_fuzzing` replays on stable in the unit
+which `kernook-cli/tests/calls.rs`'s `found_by_fuzzing` replays on stable in the unit
 tier; abi's unit tests round-trip every operation through `encode` and
 `decode` and refuse each field out of its range, and `lib.rs`'s release every short run of 2 MiB pages around
 RAM's ends, and no part of a page. Kani proves what `decode` samples
-for every request up to 64 bytes, op by op, and the round trip within
+for every request up to 64 bytes, op by op (that a decoded call's
+slices lie within its request, up to 32 bytes), and the round trip within
 small bounds (`kernook-abi/src/proofs.rs`, `#[cfg(kani)]`; a one-time
 result, rerun on the cutoff). A request only a taken-over kernel sends harms only its
 own guest: a CONNECT_STATUS on a datagram channel `connect`s the host's
