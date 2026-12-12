@@ -2,7 +2,8 @@
 //! touched: pages are allocated on first use. /proc/self/maps lists the
 //! mappings (glibc finds the main thread's stack there, GraalVM its image).
 //! Two processes mapping a file shared see each other's writes (mvnd's
-//! client and daemon meet so). An address given without MAP_FIXED is taken
+//! client and daemon meet so), and so do a process and its fork sharing
+//! anonymous memory. An address given without MAP_FIXED is taken
 //! when free, and moved when not, as Linux does.
 
 #![no_std]
@@ -204,6 +205,28 @@ fn main() -> u64 {
     let mut back = [0u64; 3];
     guest::syscall4(__NR_pread64, fd, back.as_mut_ptr() as u64, 24, 0);
     guest::println!("written back: {back:?}");
+
+    // Shared anonymous memory is shared across fork, pages touched before
+    // it and after (Python's mmap.mmap(-1, n), then os.fork), and
+    // /proc/self/maps names it as Linux does.
+    let anon = (MAP_SHARED | MAP_ANONYMOUS) as u64;
+    let both = guest::syscall6(__NR_mmap, 0, 2 * 4096, shared, anon, u64::MAX, 0) as *mut u64;
+    unsafe { both.write_volatile(1) };
+    let pid = guest::syscall6(__NR_clone, SIGCHLD as u64, 0, 0, 0, 0, 0);
+    if pid == 0 {
+        unsafe { both.write_volatile(both.read_volatile() + 1) };
+        unsafe { both.byte_add(4096).write_volatile(3) };
+        guest::exit(0);
+    }
+    guest::syscall6(__NR_wait4, pid as u64, 0, 0, 0, 0, 0);
+    let seen = unsafe { [both.read_volatile(), both.byte_add(4096).read_volatile()] };
+    guest::println!("shared anonymous mapping, after the child's writes: {seen:?}");
+    let mut maps = [0u8; 8192];
+    let fd = guest::open(c"/proc/self/maps", O_RDONLY) as u64;
+    let n = guest::read(fd, &mut maps).max(0) as usize;
+    guest::close(fd);
+    let named = maps[..n].split(|&b| b == b'\n').any(|l| l.ends_with(b" /dev/zero (deleted)"));
+    guest::println!("in maps as /dev/zero (deleted): {named}");
 
     // A read of one page of a private file mapping maps those around it
     // too, read-only (as Linux's fault-around does; natively, mincore

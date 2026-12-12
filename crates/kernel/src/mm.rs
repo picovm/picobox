@@ -6,7 +6,7 @@
 //! grows down from below the stack.
 
 use crate::frame::{self, PAGE};
-use crate::fs::{Kind, NodeRef};
+use crate::fs::{Data, Kind, NodeRef};
 use crate::{Global, Result, arch, user};
 use alloc::rc::Rc;
 use alloc::vec;
@@ -128,7 +128,7 @@ fn unshare(pml4: u64, page: u64, frame: u64, prot: u32) -> u64 {
         arch::protect(pml4, page, prot);
         return frame;
     }
-    let copy = frame::alloc_user();
+    let copy = frame::alloc_user().unwrap_or_else(frame::killed);
     frame::bytes(copy).copy_from_slice(frame::bytes(frame));
     arch::map(pml4, page, copy, prot);
     frame::release(frame);
@@ -250,12 +250,12 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
             }
             return true;
         }
-        let frame = frame::alloc_user();
+        let frame = frame::alloc_user().unwrap_or_else(frame::killed);
         data.read(at, frame::bytes(frame));
         arch::map(space.pml4, page, frame, v.prot);
         return true;
     }
-    arch::map(space.pml4, page, frame::alloc_user(), v.prot);
+    arch::map(space.pml4, page, frame::alloc_user().unwrap_or_else(frame::killed), v.prot);
     true
 }
 
@@ -266,10 +266,15 @@ pub fn mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -> Re
     }
     let len = len.checked_next_multiple_of(PAGE).ok_or(ENOMEM)?;
     let shared = flags & MAP_SHARED != 0;
-    let file = match flags & MAP_ANONYMOUS {
-        0 => Some(FileMap { node: crate::file::node(fd)?, offset: off, shared }),
+    let node = match flags & MAP_ANONYMOUS {
+        0 => Some(crate::file::node(fd)?),
+        // Shared anonymous memory is a file of its own that no directory
+        // holds, as Linux's shmem, so fork shares its pages as any shared
+        // file mapping's (Python's mmap.mmap(-1, n), then os.fork).
+        _ if shared => Some(crate::fs::new_node(S_IFREG | 0o600, Kind::File(Data::in_ram()))),
         _ => None,
     };
+    let file = node.map(|node| FileMap { node, offset: off, shared });
     // Without MAP_FIXED, `addr` is a hint, taken if the range is free, as
     // Linux takes it; MAP_FIXED_NOREPLACE is one too.
     let end = addr.checked_add(len).filter(|&e| e <= USER_END);
@@ -327,6 +332,11 @@ pub fn maps() -> Vec<u8> {
         let bit = |b: u32, c: char| if v.prot & b != 0 { c } else { '-' };
         let (r, w, x) = (bit(PROT_READ, 'r'), bit(PROT_WRITE, 'w'), bit(PROT_EXEC, 'x'));
         let (off, ino, path) = match &v.file {
+            // Shared anonymous memory's file has no parent, and Linux names
+            // it so (as is, here, a file whose directory is gone).
+            Some(f) if Rc::ptr_eq(&crate::fs::parent(&f.node), &f.node) => {
+                (f.offset, f.node.borrow().ino, b"/dev/zero (deleted)".to_vec())
+            }
             Some(f) => (f.offset, f.node.borrow().ino, crate::fs::path_of(&f.node)),
             None if v.end == STACK_TOP => (0, 0, b"[stack]".to_vec()),
             None => (0, 0, Vec::new()),

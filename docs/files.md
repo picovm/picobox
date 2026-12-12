@@ -153,29 +153,30 @@ the file ($ORIGIN in a venv's python's RPATH is the real python's
 directory). The path is resolved before the old program is gone, so an
 exec of `/proc/self/exe` names the old program's file (Chrome execs its
 helpers so, and finds its data files beside that path).
-`/proc/self/fd/N` is fd N's file, opened again (a pipe's end
-is the same end: bash's `<(...)` hands a pipe on as `/dev/fd/N`), and
-`/dev/fd`, `/dev/stdin`, `/dev/stdout`, and `/dev/stderr` are links into
-it. `readlink` of `/proc/self/fd/N` gives the file's path (by
-`fs::path_of`) or, for a nameless one, its kind and inode (`pipe:[ino]`,
+`/proc/self/fd/N` is fd N's file, opened again (a pipe's end is the same
+end: bash's `<(...)` hands a pipe on as `/dev/fd/N`), and `/dev/fd`,
+`/dev/stdin`, `/dev/stdout`, and `/dev/stderr` are links into it.
+`readlink` of `/proc/self/fd/N` gives the file's path (by `fs::path_of`)
+or, for a nameless one, its kind and inode (`pipe:[ino]`,
 `socket:[ino]`, `anon_inode:[ino]`; an opened FIFO is a pipe), as
 Linux's link does (systemd finds an fd's path so), though `lstat` sees
-the file; `/proc/self/fd`, read as a directory, lists the fds open as
-it is read, each a link (`fd::links`; Chromium's crash reporter
-lists it, and logged an error). `/proc/self/task`
-is a directory with a link count, 2 and one per thread of the process
-(`proc::threads`), as Linux's: Chrome's sandbox checks a process is
-single-threaded so. It lists no entries, but a live thread's `TID` is
-there, an empty directory (`proc::is_thread`; Chrome's sandbox waits for
-a stopped thread's to go). `/proc/cpuinfo`, made at boot, is CPU 0
-and, of its flags, only SSE3's, `pni` (`arch::cpuinfo`; Debian's
-chromium launcher won't start without it). `/proc/self/maps`, opened,
-is a file made then from the address space (`mm::maps`: each mapping,
-its permissions, offset, and file, by `fs::path_of`, which names a file
-whose first name is gone `(deleted)`; glibc finds the main thread's
-stack there, GraalVM's native images their heap). Those are the only
-files in `/proc`. `renameat2` takes `RENAME_NOREPLACE` (uv installs so);
-neither it nor `rename` moves a directory under itself (EINVAL).
+the file; `/proc/self/fd`, read as a directory, lists the fds open as it
+is read, each a link (`fd::links`; Chromium's crash reporter lists it,
+and logged an error). `/proc/self/task` is a directory with a link
+count, 2 and one per thread of the process (`proc::threads`), as
+Linux's: Chrome's sandbox checks a process is single-threaded so. It
+lists no entries, but a live thread's `TID` is there, an empty directory
+(`proc::is_thread`; Chrome's sandbox waits for a stopped thread's to
+go). `/proc/cpuinfo`, made at boot, is CPU 0 and, of its flags, only
+SSE3's, `pni` (`arch::cpuinfo`; Debian's chromium launcher won't start
+without it). `/proc/self/maps`, opened, is a file made then from the
+address space (`mm::maps`: each mapping, its permissions, offset, and
+file, by `fs::path_of`, which names a file whose first name is gone
+`(deleted)`, and shared anonymous memory's, which has none, `/dev/zero
+(deleted)`, as Linux does; glibc finds the main thread's stack there,
+GraalVM's native images their heap). Those are the only files in
+`/proc`. `renameat2` takes `RENAME_NOREPLACE` (uv installs so); neither
+it nor `rename` moves a directory under itself (EINVAL).
 
 `fs/poll.rs` has readiness: a pipe's end, or a socket's connected in
 the guest, is readable with data or no writers left and writable with 4

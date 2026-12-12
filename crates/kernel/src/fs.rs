@@ -82,7 +82,8 @@ pub enum Kind {
 /// A regular file's contents, in pages on the disk, which mappings of the
 /// file map too: a file from the image starts as its pages there (its
 /// own, as the flattener page-aligns every file), written in place, and
-/// pages past them are frames of its own, given back when it is deleted.
+/// pages past them are frames of its own, given back when it is deleted
+/// (shared anonymous memory's, in RAM, when its last mapping goes).
 /// A page's bytes past the end are zeros; a page it has none of reads as
 /// zeros.
 #[derive(Default)]
@@ -94,9 +95,16 @@ pub struct Data {
     /// Page index to frame, for pages past the image's.
     frames: BTreeMap<u64, u64>,
     len: u64,
+    /// Its frames are RAM's, not the disk's: shared anonymous memory's, so
+    /// `-m` counts it, as Linux's memory cgroup counts shmem.
+    ram: bool,
 }
 
 impl Data {
+    pub fn in_ram() -> Data {
+        Data { image: 0, image_pages: 0, frames: BTreeMap::new(), len: 0, ram: true }
+    }
+
     pub fn len(&self) -> u64 {
         self.len
     }
@@ -155,10 +163,10 @@ impl Data {
     }
 
     /// Page `index`, made (zeroed) if the file has none; None if the disk
-    /// is full.
+    /// (or RAM, for one `in_ram`) is full.
     pub fn frame(&mut self, index: u64) -> Option<u64> {
         self.page(index).or_else(|| {
-            let frame = frame::alloc_disk()?;
+            let frame = if self.ram { frame::alloc_user() } else { frame::alloc_disk() }?;
             self.frames.insert(index, frame);
             Some(frame)
         })
@@ -288,6 +296,7 @@ fn from_image(img: &Image<'static>, e: Entry, parent: Weak<RefCell<Node>>) -> No
                 image_pages: len.div_ceil(PAGE),
                 frames: BTreeMap::new(),
                 len,
+                ram: false,
             })
         }
     };

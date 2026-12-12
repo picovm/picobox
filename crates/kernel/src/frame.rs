@@ -35,7 +35,7 @@ static NEXT: Global<u64> = Global::new(0);
 static RAM: Global<u64> = Global::new(0);
 static FREE: Global<Pool> = Global::new(Pool::new());
 /// How many mappings share each frame handed out, from the top of RAM
-/// down.
+/// down; a file's frame (shared anonymous memory's) counts one more.
 static REFS: Global<Vec<u16>> = Global::new(Vec::new());
 const _: () = assert!(size_of::<u64>() + size_of::<u16>() == FRAME_LIST_BYTES as usize);
 
@@ -180,10 +180,10 @@ pub fn alloc_disk() -> Option<u64> {
     Some(frame)
 }
 
-/// A frame for a program's page. With RAM down to the reserve, the
-/// process is out of memory (`killed`).
-pub fn alloc_user() -> u64 {
-    if free_bytes() >= RESERVE { alloc() } else { killed() }
+/// A frame for a program's page; None with RAM down to the reserve, when
+/// the process is out of memory (`killed`).
+pub fn alloc_user() -> Option<u64> {
+    (free_bytes() >= RESERVE).then(alloc)
 }
 
 /// The process is out of memory: it is killed, as Linux's OOM killer

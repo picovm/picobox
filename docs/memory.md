@@ -2,10 +2,11 @@
 
 Guest RAM is one pool the kernel splits between its heap and programs'
 page frames; files' pages are on the disk, a second region that starts
-as the image. Each process gets an address space whose pages arrive on
-first touch: zeroed, copied, or, for a file's pages, mapped in place.
-`fork` shares everything copy-on-write. Allocation is in a fixed order,
-so the same run gets the same addresses.
+as the image (but shared anonymous memory's, a file in RAM). Each
+process gets an address space whose pages arrive on first touch:
+zeroed, copied, or, for a file's pages, mapped in place. `fork` shares
+everything copy-on-write. Allocation is in a fixed order, so the same
+run gets the same addresses.
 
 ## Physical memory (`frame.rs`)
 
@@ -47,15 +48,16 @@ fork shares them.
 
 ## The disk
 
-Files' pages are not in RAM: `-m` limits programs, as docker's does, and
-a task can write more than RAM holds. The disk (`DISK` in `crates/abi`,
-up to 128 GiB) is the image, then room for files' new pages, and it is
-the VM's own: the VMM maps the image file private, so a page the guest
-only reads stays shared with other VMs in the host's page cache, and one
-it writes is copied by the host, for this VM (and its forks) alone. The
-flattener gives every file pages of its own, so a file from the image is
-written in place, in its pages (`fs::Data`); a file's pages past those,
-or a new file's, are frames the kernel hands out from the image's end up
+Files' pages are not in RAM (but shared anonymous memory's: below): `-m`
+limits programs, as docker's does, and a task can write more than RAM
+holds. The disk (`DISK` in `crates/abi`, up to 128 GiB) is the image,
+then room for files' new pages, and it is the VM's own: the VMM maps the
+image file private, so a page the guest only reads stays shared with
+other VMs in the host's page cache, and one it writes is copied by the
+host, for this VM (and its forks) alone. The flattener gives every file
+pages of its own, so a file from the image is written in place, in its
+pages (`fs::Data`); a file's pages past those, or a new file's, are
+frames the kernel hands out from the image's end up
 (`frame::alloc_disk`), counted (a file's frame counts one more, the
 file's own), freed when the file goes, and given back to the host as
 RAM's are. The image's pages are never counted or freed: a deleted
@@ -63,9 +65,9 @@ file's stay, and so does the host's copy of any written. Past the image,
 from the next 2 MiB boundary, the host backs the disk with 2 MiB pages
 (`MADV_HUGEPAGE`), so a write of many pages faults once for each 512 (a
 512 MB file 602 to 241 ms, a copy of Python's standard library 77 to 54
-ms); a small file a step writes lands below that boundary, in 4 KiB pages
-(an idle Python environment holds the same 14.5 MB). A full disk is
-`ENOSPC` to the write.
+ms); a small file a step writes lands below that boundary, in 4 KiB
+pages (an idle Python environment holds the same 14.5 MB). A full disk
+is `ENOSPC` to the write.
 
 The VMM maps the whole disk at boot, as one KVM memory slot, and the
 kernel may use all of it from the start: on the hosts we support (Linux
@@ -102,7 +104,12 @@ A process's address space (`Space`) is its page table plus a sorted
 Linux's page cache does: a `MAP_SHARED` mapping maps them writable, in
 any process and across `fork`, so the mappings, `read`, and `write` see
 each other at once (mvnd's client and its daemon meet in a shared file;
-Go's linker writes its output so). Pages are allocated on first touch, in
+Go's linker writes its output so). Shared anonymous memory is such a
+file too, one no directory holds (as Linux's shmem; `/dev/zero
+(deleted)` in `/proc/self/maps`), so a process and its forks share it
+(Python's `mmap.mmap(-1, n)` before `os.fork`); its pages are RAM's,
+not the disk's (`Data::in_ram`), so `-m` counts them, as Linux's memory
+cgroup counts shmem. Pages are allocated on first touch, in
 the page fault handler:
 
 - anonymous: a zeroed frame;
@@ -124,11 +131,11 @@ shared mapping's, which stay writable), with one TLB flush; a write
 fault on a shared page copies it, or just makes it writable if no one
 else maps it any more (copy-on-write). `mmap` places mappings top-down
 below an 8 MiB stack that ends at `0x7fff_ffff_f000`, at a fixed
-address, or at the address hinted if that range is free, as Linux
-does (added for Wine, kept when it went;
-`MAP_FIXED_NOREPLACE` is a hint too, a known difference from Linux);
-`munmap`, `mprotect`, and `brk` split VMAs, and anonymous memory mapped
-next to anonymous memory alike joins its VMA, but the stack's, as on
+address, or at the address hinted if that range is free, as Linux does
+(added for Wine, kept when it went;
+`MAP_FIXED_NOREPLACE` is a hint too, a known difference from Linux); `munmap`, `mprotect`,
+and `brk` split VMAs, and private anonymous memory mapped next to
+private anonymous memory alike joins its VMA, but the stack's, as on
 Linux (malloc maps each big block: 12,000 of them took Python 1.5 s, now
 0.1 s); `mremap` shrinks a mapping, grows it in place, or moves its page
 table entries to a new range. Walks of the page tables (unmapping,

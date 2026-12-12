@@ -154,9 +154,15 @@ fn out_of_memory() {
     let grab = "x = bytearray(300 << 20); x[::4096] = b'x' * len(x[::4096])";
     assert_eq!(run(grab), (Some(137), String::new()));
     // The kernel's copy into fresh memory (a read) runs out instead.
-    let read =
-        "import mmap; open('/dev/zero', 'rb', buffering=0).readinto(mmap.mmap(-1, 200 << 20))";
+    let read = "open('/dev/zero', 'rb', buffering=0).readinto(bytearray(200 << 20))";
     assert_eq!(run(read), (Some(137), String::new()));
+    // Shared anonymous memory counts too (a file, but in RAM), and its
+    // frames are freed when its last mapping goes.
+    let shared =
+        "import mmap; open('/dev/zero', 'rb', buffering=0).readinto(mmap.mmap(-1, 200 << 20))";
+    assert_eq!(run(shared), (Some(137), String::new()));
+    let again = "import mmap\nfor i in range(5):\n    m = mmap.mmap(-1, 64 << 20)\n    m[::4096] = b'x' * (16 << 10)\n    m.close()\nprint('ok')";
+    assert_eq!(run(again), (Some(0), "ok\n".into()));
     let fill = "import os\nf = open('/tmp/f', 'wb')\nfor i in range(300): f.write(b'x' * (1 << 20))\nf.close()\nprint(os.path.getsize('/tmp/f') >> 20)";
     assert_eq!(run(fill), (Some(0), "300\n".into()));
     // The VM goes on after a big process is killed: its frames, freed at
