@@ -24,7 +24,12 @@ use linux_raw_sys::general::*;
 
 /// `found` things ready, or with none, block until something happens or
 /// `timeout` ns pass (none: no limit; 0: don't wait), then look again.
+/// Every poll, select, and epoll_wait reads the clock, as one with a
+/// timeout must for its deadline: a read's 1 µs, so a loop of zero-timeout
+/// ones lets time pass, and a sleeper beside it wakes (tox's readers:
+/// spin.rs).
 fn found_or_wait(found: u64, timeout: Option<u64>) -> Result<u64> {
+    time::read_clock();
     if found == 0 {
         sched::wait_until(timeout.and_then(|ns| time::deadline(ns, false, CLOCK_MONOTONIC)))?;
     }

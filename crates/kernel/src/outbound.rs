@@ -35,6 +35,10 @@ static CHANNELS: Global<BTreeMap<u32, u64>> = Global::new(BTreeMap::new());
 static ASKED: Global<Vec<(u32, u32)>> = Global::new(Vec::new());
 static ANSWERS: Global<Vec<u32>> = Global::new(Vec::new());
 
+/// The longest sockaddr Linux takes (a struct sockaddr_storage): a longer
+/// one is EINVAL, not a request past the VMM's buffer.
+const SOCKADDR_STORAGE: usize = 128;
+
 /// The current syscall found `channel` not ready for `events` (or awaits
 /// its next EDGE): what its thread waits on if it blocks (`wait`).
 pub fn awaits(channel: u32, events: u32) {
@@ -89,6 +93,9 @@ impl Outbound {
     /// timeouts wait so); a blocking one waits for it. A datagram socket's
     /// only names the peer, for sends without an address.
     pub fn connect(&mut self, addr: &[u8], nonblock: bool) -> Result<u64> {
+        if addr.len() > SOCKADDR_STORAGE {
+            return Err(EINVAL);
+        }
         if !self.stream {
             self.datagram_channel()?;
             self.peer = Some(addr.to_vec());
@@ -197,6 +204,8 @@ impl Outbound {
             Vec::new()
         } else if to.is_empty() {
             self.peer.clone().ok_or(EDESTADDRREQ)?
+        } else if to.len() > SOCKADDR_STORAGE {
+            return Err(EINVAL);
         } else {
             to.to_vec()
         };

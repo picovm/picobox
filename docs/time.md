@@ -10,8 +10,16 @@ too. Randomness is seeded. Why it is done this way, and what it costs:
 
 Time since boot (`CLOCK_MONOTONIC` and the other boot clocks) is a
 counter that advances 1 µs per read (`clock_gettime`, `gettimeofday`,
-`time`, `sysinfo`, emulated `rdtsc` and `rdtscp`, and every file time
-set), so loops waiting for time to pass still end. `clock_getres` says
+`time`, `sysinfo`, emulated `rdtsc` and `rdtscp`, every file time set,
+and every `poll`, `select`, and `epoll_wait`), so loops waiting for time
+to pass still end. A wait for readiness reads the clock whatever its
+timeout: one with a timeout must, for its deadline, and a zero one does
+too (`poll::found_or_wait`, which all of them pass through), so a loop
+of zero-timeout polls lets time pass and a sleeper beside it wakes
+(tox's output readers spin on such a `select` while its main thread
+sleeps: `spin.rs`). A loop that neither polls nor reads a clock (a
+non-blocking read answering `EAGAIN`, `sched_yield`) still lets no time
+pass, and starves a sleeper beside it (a known difference from Linux). `clock_getres` says
 every clock reads to the nanosecond: asyncio fires each timer due within
 the resolution, so a wrong one fires every timeout at once (a garbage
 resolution made Terminal-Bench's chess-best-move time out). `rdtsc` (and `rdtscp`)

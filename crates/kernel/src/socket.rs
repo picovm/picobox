@@ -129,7 +129,7 @@ pub fn bind(fd: u64, addr: u64, len: u64) -> Result<u64> {
     if s.local.is_some() {
         return Err(EINVAL);
     }
-    let addr = sockaddr(addr, len)?;
+    let addr = mm::bytes(addr, len as usize)?;
     if s.family == AF_UNIX {
         bind_path(&socket, &mut s, addr)?;
     } else {
@@ -195,7 +195,7 @@ pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
         State::Listening(_) => return Err(EINVAL),
         _ => {}
     }
-    let addr = sockaddr(addr, len)?;
+    let addr = mm::bytes(addr, len as usize)?;
     if is_family(addr, AF_UNSPEC) {
         // Dissolving the association (glibc's getaddrinfo does, to reuse a
         // socket); the next connect makes a new one.
@@ -226,7 +226,7 @@ pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
 pub fn sendto(fd: u64, buf: u64, len: u64, flags: u64, addr: u64, addr_len: u64) -> Result<u64> {
     let (socket, nonblock) = socket_of(fd, flags)?;
     let bytes = mm::bytes(buf, len as usize)?;
-    let to = sockaddr(addr, addr_len)?;
+    let to = mm::bytes(addr, addr_len as usize)?;
     send_to(&socket, nonblock, bytes, to, Vec::new(), flags)
 }
 
@@ -595,9 +595,7 @@ fn send_msg(socket: &SocketRef, nonblock: bool, m: &msghdr, flags: u64) -> Resul
         }
         at += len.next_multiple_of(8);
     }
-    // Cut, not refused, as Linux's sendmsg does.
-    let len = (m.msg_namelen as u32 as usize).min(SOCKADDR_STORAGE);
-    let to = mm::bytes(m.msg_name as u64, len)?;
+    let to = mm::bytes(m.msg_name as u64, m.msg_namelen as u32 as usize)?;
     let mut bytes = Vec::new();
     for v in mm::iovecs(m.msg_iov as u64, m.msg_iovlen)? {
         bytes.extend_from_slice(mm::bytes(v.iov_base as u64, v.iov_len as usize)?);
@@ -697,19 +695,6 @@ fn put_cmsg(control: &mut [u8], used: &mut usize, ty: u32, data: &[u8]) -> bool 
 
 // Socket addresses as programs give and get them: their family, any
 // address of one, an internet one's port and IP, a Unix one's path.
-
-/// The longest sockaddr Linux takes (a struct sockaddr_storage).
-const SOCKADDR_STORAGE: usize = 128;
-
-/// The sockaddr a program gives bind, connect, or sendto: EINVAL if longer
-/// than SOCKADDR_STORAGE, as Linux's, so none past it is copied.
-fn sockaddr(addr: u64, len: u64) -> Result<&'static [u8]> {
-    let len = len as u32 as usize; // a socklen_t
-    if len > SOCKADDR_STORAGE {
-        return Err(EINVAL);
-    }
-    mm::bytes(addr, len)
-}
 
 /// Every sockaddr starts with its family, in this many bytes.
 const FAMILY_LEN: usize = 2;
