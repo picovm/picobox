@@ -23,7 +23,7 @@ use crate::fd::{self, install};
 use crate::fs::{self, Body, Found, InodeRef, Pages, path_at};
 use crate::pipe::PipeEnd;
 use crate::poll::{Epoll, EventFd};
-use crate::process::{self, files};
+use crate::process;
 use crate::pseudo::{self, ProcFile};
 use crate::pty::End;
 use crate::sched::SEC;
@@ -417,7 +417,7 @@ fn find_or_create(dirfd: u64, path: &[u8], flags: u32, mode: u32) -> Result<Inod
     if path.ends_with(b"/") {
         return Err(EISDIR);
     }
-    let mode = S_IFREG | mode & 0o7777 & !files().umask;
+    let mode = S_IFREG | fd::umasked(mode);
     let excl = flags & O_EXCL != 0;
     fs::walk_at(dirfd, path, flags & (O_EXCL | O_NOFOLLOW) == 0, |w| match &w.found {
         Some(found) if !excl && found.is_dir() => Err(EISDIR),

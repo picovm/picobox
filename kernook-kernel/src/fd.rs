@@ -175,6 +175,11 @@ pub fn umask(mask: u64) -> Result<u64> {
     Ok(old as u64)
 }
 
+/// `mode`'s permission bits as a new file gets them, under the umask.
+pub fn umasked(mode: u32) -> u32 {
+    mode & 0o7777 & !files().umask
+}
+
 pub fn chdir(path: u64) -> Result<u64> {
     files().cwd = dir(fs::path_at(AT_FDCWD as u64, user::path(path)?, true)?)?;
     Ok(0)

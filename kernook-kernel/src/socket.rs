@@ -22,7 +22,7 @@ use crate::file::{OpenFileRef, Target};
 use crate::fs::{self, Body};
 use crate::net::{self, Dialed, Outbound};
 use crate::pipe::{self, Pipe, PipeEnd, PipeRef};
-use crate::{Global, Result, fd, process, sched, user, would_block};
+use crate::{Global, Result, fd, sched, user, would_block};
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::rc::{Rc, Weak};
 use alloc::vec::Vec;
@@ -648,7 +648,7 @@ static NEXT_PORT: Global<u16> = Global::new(EPHEMERAL.start);
 fn bind_path(socket: &SocketRef, s: &mut Socket, addr: &[u8]) -> Result<()> {
     // An abstract name's bind fails too (`unix_path`).
     let path = unix_path(addr).map_err(|_| EINVAL)?;
-    let mode = S_IFSOCK | (0o777 & !process::files().umask);
+    let mode = S_IFSOCK | fd::umasked(0o777);
     fs::walk_to(AT_FDCWD as u64, path)
         .and_then(|w| fs::create(&w, mode, Body::Socket(Rc::downgrade(socket))))
         .map_err(|e| if e == EEXIST { EADDRINUSE } else { e })?;

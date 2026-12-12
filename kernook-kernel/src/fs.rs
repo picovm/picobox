@@ -22,7 +22,6 @@
 //! - Paths from inodes: `path_of`, and a program's path.
 use crate::file::as_inode;
 use crate::frame::{self, PAGE};
-use crate::process::files;
 use crate::pseudo::{self, ProcFile};
 use crate::sched::SEC;
 use crate::{Global, Late, Result, fd, user};
@@ -1271,7 +1270,7 @@ pub fn readlinkat(dirfd: u64, path: u64, buf: u64, len: u64) -> Result<u64> {
 }
 
 pub fn mkdirat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
-    let mode = S_IFDIR | mode as u32 & 0o7777 & !files().umask;
+    let mode = S_IFDIR | fd::umasked(mode as u32);
     walk_arg(dirfd, path, |w| create(w, mode, Body::Dir(Dir::default())))?;
     Ok(0)
 }
@@ -1287,7 +1286,7 @@ pub fn mknodat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
         0 | S_IFREG => (S_IFREG, Body::File(Pages::Upper(Vec::new()))),
         _ => return Err(missing!(EPERM, "mknod of a device or a socket")),
     };
-    let mode = ty | mode & 0o7777 & !files().umask;
+    let mode = ty | fd::umasked(mode);
     walk_arg(dirfd, path, |w| create(w, mode, body))?;
     Ok(0)
 }
