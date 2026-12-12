@@ -62,7 +62,7 @@ pub fn header(input: &mut dyn Read) -> Result<Header, Box<dyn Error>> {
 /// (pages mapped from the stream would split RAM's 2 MiB pages on the
 /// guest's next writes).
 pub fn read(input: &mut dyn Read, header: &Header, image: &[Mmap]) -> io::Result<Snapshot> {
-    let ram = header.run.memory.next_multiple_of(PAGE_SIZE); // as `Vm::new` rounds it
+    let ram = header.run.ram();
     let state = from_bytes(&read_field(input)?);
     let mut memory = Mmap::memory(ram as usize, image)?;
     loop {

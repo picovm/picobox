@@ -48,6 +48,13 @@ pub struct Run {
     pub memory: u64,
 }
 
+impl Run {
+    /// The VM's RAM, `memory` rounded up to a page.
+    pub fn ram(&self) -> u64 {
+        self.memory.next_multiple_of(PAGE_SIZE)
+    }
+}
+
 /// What the guest asks of the host while it runs: all of the boundary
 /// after boot. (A journal records a run by wrapping one, and a replay
 /// answers in its place.)
@@ -241,7 +248,7 @@ impl Vm {
     /// layers, oldest first, then its metadata), and send its log
     /// (`Host::out` on LOG) as `log` says.
     pub fn new(kernel: &[u8], image: &[Mmap], run: &Run, log: Log) -> Result<Self, Box<dyn Error>> {
-        let ram = run.memory.next_multiple_of(PAGE_SIZE);
+        let ram = run.ram();
         let image_len: u64 = image.iter().map(|f| f.len as u64).sum();
         if ram < 64 << 20 || ram + image_len > MEMORY_MAX {
             return Err("a VM's RAM is 64 MiB or more, and 512 GiB at most with the image".into());
@@ -461,8 +468,7 @@ impl Snapshot {
     pub fn resume(self) -> Result<Vm, Box<dyn Error>> {
         let vm = kvm_vm(&self.memory, self.ram)?;
         let vcpu = arch::restore(&vm, &self.state)?;
-        let Snapshot { memory, ram, .. } = self;
-        let guest = Guest { memory, ram, net: Net::default(), paused: true };
+        let guest = Guest { memory: self.memory, ram: self.ram, net: Net::default(), paused: true };
         Ok(Vm { vcpu, _vm: vm, guest, samples: None })
     }
 }
