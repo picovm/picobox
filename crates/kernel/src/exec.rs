@@ -90,14 +90,12 @@ fn exe_path(found: Vec<u8>) -> Vec<u8> {
     path
 }
 
-/// The file's first page, where a #! line is.
-fn head(node: &NodeRef) -> Vec<u8> {
-    let mut head = vec![0; frame::PAGE as usize];
+/// The file's first page, where a #! line is, read where it is.
+fn head(node: &NodeRef) -> &'static [u8] {
     let node = node.borrow();
-    let Kind::File(_) = node.kind else { return Vec::new() };
-    let n = node.read(0, &mut head);
-    head.truncate(n);
-    head
+    let Kind::File(_) = node.kind else { return &[] };
+    let len = node.inode.size.min(frame::PAGE) as usize;
+    node.page(0).map_or(&[], |page| &frame::bytes(page)[..len])
 }
 
 /// The program file and its path, searching PATH if asked and the command
