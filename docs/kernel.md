@@ -209,10 +209,16 @@ as it returns, the frame is zeroed too (but not after a process ended
 in it: a known gap), and the syscall fails, `EFAULT`, however many pages
 it faulted on: the record is a list of 16 bytes a page (a 1 GiB bad
 buffer's 4 MiB, back to the kernel heap as the pages are put back), and nothing is left
-mapped (a known difference from Linux). A syscall that fills a buffer whose length the
-program alone bounds (`/dev/zero`'s read, `getrandom`'s) fills it a page
-at a time and stops at the first page absorbed (`mm::absorbed`), or a huge
-buffer over a gap would grow the record until RAM ran out.
+mapped (a known difference from Linux). An absorbed page is tolerated within one bounded
+copy, never iterated over: a syscall that copies from or to the program
+in a loop over a length the program chose checks `mm::absorbed` a page
+(or a chunk) at a time and stops at the first absorbed fault, or a huge
+buffer over a gap would grow the record until RAM ran out, or go out
+as zeros without end. So do `/dev/zero`'s read and `getrandom`'s (a
+page at a time), a file's read (`fs::read_pages`, a page; a hole of a
+TiB too) and write (`fs::write`, a page), and a write to stdout or
+stderr (a SEND, 64 KiB); a pipe's or a socket's write, and every read
+but those, copy at most a buffer's or a SEND's worth, bounded already.
 A syscall about to act for good on what it read fails first:
 `read_struct`, `read_bytes`, and `cstr` are `EFAULT` once a fault was
 absorbed (a signal mask, an action, an address, clone3's arguments, a

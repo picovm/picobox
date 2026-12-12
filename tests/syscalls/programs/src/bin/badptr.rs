@@ -32,6 +32,13 @@ fn main() -> u64 {
         let mut held = 0u32;
         syscall3(__NR_ioctl, r, guest::ioctl::FIONREAD as u64, &raw mut held as u64);
         println!("a pipe from a buffer into a gap: EFAULT {}, it holds {held}", efault(into));
+        // 256 MiB to stdout from a page before a gap (at 1 << 44, where
+        // the length stays in the program's half): the chunk the gap
+        // begins in goes out, its rest as zeros, and none after it.
+        let fixed = anon | MAP_FIXED as u64;
+        let page = syscall6(__NR_mmap, (1 << 44) - 4096, 4096, rw, fixed, u64::MAX, 0) as u64;
+        let huge = syscall3(__NR_write, 1, page + 4000, 1 << 28);
+        println!("\nstdout of 256 MiB from a buffer into a gap: EFAULT {}", efault(huge));
         return 0;
     }
     let clock = syscall3(__NR_clock_gettime, CLOCK_MONOTONIC as u64, BAD, 0);
@@ -227,6 +234,21 @@ fn main() -> u64 {
     }
     let status = guest::wait(pid);
     println!("a read of 512 GiB into a gap: EFAULT {}", status == 0);
+    // A file of 1 TiB, all a hole, read 512 GiB into the gap: EFAULT at
+    // its first page, not every page absorbed until RAM runs out.
+    let path = c"data/sparse";
+    let flags = (O_RDWR | O_CREAT | O_TRUNC) as u64;
+    let sparse = syscall4(__NR_openat, AT_FDCWD as u64, path.as_ptr() as u64, flags, 0o644) as u64;
+    syscall3(__NR_ftruncate, sparse, 1 << 40, 0);
+    let pid = guest::fork();
+    if pid == 0 {
+        let huge = syscall3(__NR_read, sparse, 1 << 44, 1 << 39);
+        guest::exit(if efault(huge) { 0 } else { 1 });
+    }
+    let status = guest::wait(pid);
+    println!("a read of a 1 TiB hole into a gap: EFAULT {}", status == 0);
+    syscall3(__NR_unlink, path.as_ptr() as u64, 0, 0);
+    guest::close(sparse);
     // A vfork child's read of 10 pages into a gap between pages in use,
     // its space its parent's: EFAULT, as on Linux; after, the parent's read
     // there is EFAULT too (nothing left mapped) and the pages beside the

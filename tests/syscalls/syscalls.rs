@@ -94,10 +94,10 @@ fn assert_same_as_host(program: &str) {
     let absorbed = log.contains("absorbed: ");
     let on_purpose = program.ends_with("/badptr") || program.ends_with("/mmap");
     assert_eq!(absorbed, on_purpose, "{program}'s log:\n{log}");
-    // badptr's read of 512 GiB into a gap (at 1 << 44) is EFAULT, its
-    // first fault logged.
+    // badptr's two reads of 512 GiB into a gap (at 1 << 44), of /dev/zero
+    // and of a hole, are EFAULT, each its first fault logged.
     let huge = log.matches("fault at 0x1000000").count();
-    assert_eq!(huge, program.ends_with("/badptr") as usize, "{program}'s log:\n{log}");
+    assert_eq!(huge, 2 * program.ends_with("/badptr") as usize, "{program}'s log:\n{log}");
 }
 
 #[test]
@@ -267,8 +267,9 @@ fn a_freed_slot_is_nobody_elses() {
 /// A fault absorbed while the kernel copies a program's bytes into the
 /// hypercall buffer (a write to stdout) is logged as the syscall returns,
 /// not through that buffer in the middle of the copy: the run goes on.
-/// And a write from a buffer into a gap writes it all, the gap as zeros,
-/// then is EFAULT, where Linux writes none (a known difference from Linux).
+/// And a write from a buffer into a gap writes the chunk it copied, the
+/// gap as zeros, then is EFAULT, where Linux writes none (a known difference from Linux); a
+/// huge one stops there, not sending every page of the gap as zeros.
 #[test]
 fn a_fault_absorbed_mid_copy_out() {
     // An image of its own: badptr's test makes one of that name at once.
@@ -276,10 +277,17 @@ fn a_fault_absorbed_mid_copy_out() {
     let image = image_of("badptr-in-vm", &[("prog", Content::File(&bytes, 0o755))]);
     let (out, log) = vm_log(&image, &["/prog", "in-vm"], &[], "/", None);
     assert_eq!(out.exit, Exit::Code(0), "{log}");
-    let expected = "stdout from a buffer into a gap: EFAULT true\n\
+    assert!(out.output.len() < 1 << 20, "{} bytes out", out.output.len());
+    let first = "stdout from a buffer into a gap: EFAULT true\n\
         a pipe from a buffer into a gap: EFAULT true, it holds 5000\n";
-    assert!(out.output.ends_with(expected), "{out:?}");
-    assert_eq!(log.matches("absorbed: syscall 1's fault").count(), 2, "{log}");
+    let last = "\nstdout of 256 MiB from a buffer into a gap: EFAULT true\n";
+    let (before, _) = out.output.rsplit_once(last).expect("the huge write's line");
+    // Between them, one SEND of zeros (the mapped page's, then the gap's).
+    let zeros = before.trim_end_matches('\0');
+    assert!(zeros.ends_with(first), "{out:?}");
+    let send = kernook_abi::HYPERCALL_BUF_SIZE - kernook_abi::REQUEST_HEAD;
+    assert_eq!(before.len() - zeros.len(), send, "{out:?}");
+    assert_eq!(log.matches("absorbed: syscall 1's fault").count(), 3, "{log}");
 }
 
 /// pid 1 ends too, killed by SIGILL (exit 132): signals.rs has the rest.

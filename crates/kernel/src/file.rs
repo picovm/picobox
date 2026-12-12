@@ -195,7 +195,14 @@ impl OpenFile {
             Target::Dir { .. } => return Err(EINVAL), // not opened to write
             // Dropped: stdin's reopened to write (/proc/self/fd/0).
             Target::Channel(STDIN) => return Ok((bytes.len() as u64, 0)),
-            Target::Channel(channel) => return Ok((vmm::out(*channel, bytes) as u64, 0)),
+            Target::Channel(channel) => {
+                // A SEND at a time, none after one that absorbed a fault:
+                // a huge buffer over a gap would go out as zeros without end.
+                for chunk in bytes.chunks(vmm::MAX_SEND).take_while(|_| !mm::absorbed()) {
+                    vmm::out(*channel, chunk);
+                }
+                return Ok((bytes.len() as u64, 0));
+            }
             // SIGPIPE if no reader is left (a socket's is `socket::send_to`'s,
             // which may not want it).
             Target::Pipe(ends) => {
