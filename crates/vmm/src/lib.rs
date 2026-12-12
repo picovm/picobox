@@ -95,7 +95,7 @@ pub trait Host {
     /// returns its length.
     fn call(&mut self, net: &mut Net, request: &[u8], answer: &mut [u8]) -> io::Result<usize> {
         let call = parse(request).map_err(io::Error::other)?;
-        let Call::Stdin { most } = call else {
+        let Call::Stdin(most) = call else {
             return Ok(net.call(call, answer, self.input()));
         };
         // Read into a buffer of ours, then copied: a pipe's read straight
@@ -434,53 +434,25 @@ pub fn walk(memory: &[u8], rip: u64, rsp: u64, rbp: u64) -> Vec<u64> {
 
 /// A guest's request, parsed, its fields in range: each a thing the VMM
 /// does. The calls a `Host` answers (`Host::call`) are those but output,
-/// RELEASE, and EXIT.
+/// RELEASE, and EXIT. `Stdin` is a RECV of stdin, at most its most; a
+/// `Dial` a connect, or a datagram socket, to the sockaddr `at` of
+/// `family`; a `DialAgain` a dialed stream's connect asked again (`at`
+/// only to connect(2), on a socket `Dial` made, an internet one, which the
+/// host checks); a `Send` `bytes`, a datagram's to the sockaddr `to` (a
+/// stream's empty); a `Recv` at most `most`, `peek` MSG_PEEK or 0; a
+/// `Wait` the channels `listed`, each a channel and its events (u32s); a
+/// `Hangup` Linux's SHUT_* or HANGUP_CLOSE.
 pub enum Call<'a> {
-    Output {
-        channel: u32,
-        bytes: &'a [u8],
-    },
+    Output { channel: u32, bytes: &'a [u8] },
     Release(&'a [u8]),
     Exit(Exit),
-    /// A RECV of stdin, at most `most`.
-    Stdin {
-        most: usize,
-    },
-    /// A connect, or a datagram socket, to the sockaddr `at` of `family`.
-    Dial {
-        channel: u32,
-        datagram: bool,
-        family: i32,
-        at: &'a [u8],
-    },
-    /// A dialed stream's connect asked again (`at` only to connect(2), on
-    /// a socket `Dial` made, an internet one, which the host checks).
-    DialAgain {
-        channel: u32,
-        at: &'a [u8],
-    },
-    /// `bytes`, a datagram to the sockaddr `to` (a stream's empty).
-    Send {
-        channel: u32,
-        to: &'a [u8],
-        bytes: &'a [u8],
-    },
-    /// At most `most`, `peek` MSG_PEEK or 0.
-    Recv {
-        channel: u32,
-        most: usize,
-        peek: i32,
-    },
-    /// The channels `listed`, each a channel and its events (u32s).
-    Wait {
-        timeout: u64,
-        listed: &'a [[u8; 8]],
-    },
-    /// Linux's SHUT_* or HANGUP_CLOSE.
-    Hangup {
-        channel: u32,
-        how: u32,
-    },
+    Stdin(usize),
+    Dial { channel: u32, datagram: bool, family: i32, at: &'a [u8] },
+    DialAgain { channel: u32, at: &'a [u8] },
+    Send { channel: u32, to: &'a [u8], bytes: &'a [u8] },
+    Recv { channel: u32, most: usize, peek: i32 },
+    Wait { timeout: u64, listed: &'a [[u8; 8]] },
+    Hangup { channel: u32, how: u32 },
 }
 
 /// `request` as a `Call`. The kernel is ours, but a program may have taken
@@ -501,7 +473,7 @@ pub fn parse(request: &[u8]) -> Result<Call<'_>, String> {
         (RELEASE, _) => Some(Call::Release(data)),
         (EXIT, _) if flags == EXIT_PANIC => Some(Call::Exit(Exit::KernelPanic)),
         (EXIT, _) => Some(Call::Exit(Exit::Code(flags as u8))),
-        (RECV, STDIN) if most <= MAX_RECV => Some(Call::Stdin { most }),
+        (RECV, STDIN) if most <= MAX_RECV => Some(Call::Stdin(most)),
         (DIAL, _) if flags == DIAL_AGAIN => Some(Call::DialAgain { channel, at: data }),
         (DIAL, _) => internet.map(|family| Call::Dial { channel, datagram, family, at: data }),
         (SEND, _) => {
@@ -517,9 +489,9 @@ pub fn parse(request: &[u8]) -> Result<Call<'_>, String> {
         (HANGUP, _) => Some(Call::Hangup { channel, how: flags }),
         _ => None,
     };
-    let what = || format!("op {op}, channel {channel}, arg {arg}, flags {flags}");
+    let (len, never) = (data.len(), "a request the kernel never makes");
     call.ok_or_else(|| {
-        format!("a request the kernel never makes: {}, {} bytes", what(), data.len())
+        format!("{never}: op {op}, channel {channel}, arg {arg}, flags {flags}, {len} bytes")
     })
 }
 
