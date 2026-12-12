@@ -42,8 +42,8 @@ pub(crate) struct Process {
 }
 
 pub(crate) enum State {
-    /// Its space (a vfork child shares its parent's; pid 1's is its exec's) and files.
-    Live { mm: Option<mm::MmRef>, files: fd::Files },
+    /// Its space (a vfork child shares its parent's) and files.
+    Live { mm: mm::MmRef, files: fd::Files },
     /// Its wait status, once it has exited: a zombie until waited for.
     Zombie(u32),
 }
@@ -138,9 +138,9 @@ pub(crate) static TASKS: Global<Tasks> =
     Global::new(Tasks { threads: Vec::new(), processes: Vec::new(), current: 0, next_tid: 2 });
 
 /// The first process, pid 1, is the one running at boot.
-/// Its space comes with the program it execs.
+/// Its space is empty until it execs a program.
 pub fn init(files: fd::Files) {
-    let state = State::Live { mm: None, files };
+    let state = State::Live { mm: mm::fresh(Vec::new(), Rc::default()), files };
     let (actions, cred) = (SigActions::default(), Cred::default());
     let first = Process {
         pid: 1,
@@ -186,7 +186,7 @@ pub(crate) fn find(pid: u32) -> Option<&'static mut Process> {
 }
 
 /// The running process's address space (`mm::mm` is the space itself).
-pub fn mm_slot() -> &'static mut Option<mm::MmRef> {
+pub fn mm_slot() -> &'static mut mm::MmRef {
     let State::Live { mm, .. } = &mut process().state else { unreachable!() };
     mm
 }
@@ -270,7 +270,7 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
             actions: if clear { signal::after_exec(&p.actions) } else { p.actions },
             alarm: None,
             child_exit: (0, 0),
-            state: State::Live { mm: forked.or_else(|| mm.clone()), files: files.clone() },
+            state: State::Live { mm: forked.unwrap_or_else(|| mm.clone()), files: files.clone() },
             cred: p.cred,
             tty: p.tty.clone(),
         };

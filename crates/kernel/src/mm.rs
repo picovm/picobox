@@ -88,7 +88,7 @@ pub type MmRef = Rc<Global<Mm>>;
 
 /// The running process's space.
 fn mm() -> &'static mut Mm {
-    crate::proc::mm_slot().as_ref().unwrap().get()
+    crate::proc::mm_slot().get()
 }
 
 impl Mm {
@@ -124,15 +124,13 @@ pub fn fork() -> MmRef {
     Rc::new(Global::new(new))
 }
 
-/// A fresh space for exec, of the program file `exe`. The old one is
-/// freed, unless another process still uses it (a vfork parent).
-pub fn new_space(exe: Vec<u8>, argv: Rc<Vec<Vec<u8>>>) {
+/// A space with only a stack, of the program file `exe`: exec's, and pid
+/// 1's at boot (no program yet).
+pub fn fresh(exe: Vec<u8>, argv: Rc<Vec<Vec<u8>>>) -> MmRef {
     let (start, end) = (STACK_TOP - STACK_SIZE, STACK_TOP);
     let stack = Vma { start, end, prot: RW, shared: false, may_write: true, file: None };
     let pml4 = paging::new_page_table();
-    let new = Mm { pml4, exe, argv, vmas: vec![stack], start_brk: 0, brk: 0 };
-    new.activate();
-    *crate::proc::mm_slot() = Some(Rc::new(Global::new(new)));
+    Rc::new(Global::new(Mm { pml4, exe, argv, vmas: vec![stack], start_brk: 0, brk: 0 }))
 }
 
 pub fn exe() -> Vec<u8> {
