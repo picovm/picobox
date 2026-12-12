@@ -763,7 +763,7 @@ anyway ends that VM's process (SIGBUS) at the first touch past its end,
 the restore's alone. Its free memory given back is the mapped pages
 dropped at once (`Memory::give_back`: MADV_FREE takes anonymous memory
 alone), a frame then reading the file's bytes again, which the kernel
-allows of a free frame (it zeroes one it reuses: `memory.md`). A
+allows of a freed frame (it zeroes one it reuses: `memory.md`). A
 `picobox_vmm::Frozen`, which a forked process holds as `pbox snapshot`'s
 does (`resume`), reading no journal, only checking it is there, beside
 the checkpoint by the file name it holds:

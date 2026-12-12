@@ -547,9 +547,9 @@ impl Vnode {
             let mut frames: Vec<Option<NonZeroU64>> = Vec::with_capacity(pages as usize);
             for index in 0..pages {
                 let Some(frame) = frame::try_alloc(frame::Pool::Lasting, false) else {
-                    // All or none: the frames taken so far go back.
-                    for taken in frames.into_iter().flatten() {
-                        frame::release(taken.get());
+                    // All or none: the frames allocated so far go back.
+                    for allocated in frames.into_iter().flatten() {
+                        frame::release(allocated.get());
                     }
                     return None;
                 };

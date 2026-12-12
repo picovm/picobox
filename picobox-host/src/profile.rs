@@ -12,7 +12,7 @@
 //! no instruction is added: a traced run is the run, its journal the same.
 //! The addresses are the kernel's symbols, found when it is built
 //! (build.rs). Or, summed up (`--trace=summary`), a row per syscall at the
-//! end. Or another kind, one a run: the heap's allocations, frames taken
+//! end. Or another kind, one a run: the heap's allocations, frames allocated
 //! and freed, or page faults, each a row summed at the end by what
 //! caused it (`Counted`). And where a failed run's guest was (`report`).
 //! docs/debugging.md has them all.
@@ -54,14 +54,14 @@ const MONOTONIC_NS: u64 = address(env!("PICOBOX_MONOTONIC_NS"));
 const TASKS: u64 = address(env!("PICOBOX_TASKS"));
 /// Where the kernel switches threads, `reschedule`.
 const RESCHEDULE: u64 = address(env!("PICOBOX_RESCHEDULE"));
-/// The kernel's debug counters (frames taken, heap allocations): only
+/// The kernel's debug counters (frames allocated, heap allocations): only
 /// there in a debug build.
 const COUNTERS: Option<(u64, u64)> =
-    match (option_env!("PICOBOX_FRAMES_TAKEN"), option_env!("PICOBOX_HEAP_ALLOCS")) {
+    match (option_env!("PICOBOX_FRAMES_ALLOCATED"), option_env!("PICOBOX_HEAP_ALLOCS")) {
         (Some(frames), Some(allocs)) => Some((address(frames), address(allocs))),
         _ => None,
     };
-/// Where a frame is taken, `frame::try_alloc`, and where one is freed,
+/// Where a frame is allocated, `frame::try_alloc`, and where one is freed,
 /// `Frames::push`: only in a debug build, as release inlines them.
 const FRAME_POINTS: Option<[u64; 2]> =
     match (option_env!("PICOBOX_TRY_ALLOC"), option_env!("PICOBOX_FRAMES_PUSH")) {
@@ -108,7 +108,7 @@ pub enum Counted {
     /// in: a watchpoint on the debug kernel's count (`COUNTERS`), whose
     /// trap is just past the count's write, in that function.
     Allocs,
-    /// Frames taken, by caller and pool, and freed, by caller (`FRAME_POINTS`).
+    /// Frames allocated, by caller and pool, and freed, by caller (`FRAME_POINTS`).
     Frames,
     /// Page faults, by where, the CPU's mode, the access, and whether the
     /// page was there (`fault`).
@@ -124,7 +124,7 @@ pub enum Counted {
 /// negative; "wait" if it must wait, as each retry is a line of its own),
 /// and the guest's instructions from entry to there ("ins", perf's
 /// `instructions:G`: the kernel's work for it, and in a switch the next
-/// thread's too, up to `reschedule`); in a debug build the frames taken
+/// thread's too, up to `reschedule`); in a debug build the frames allocated
 /// so far and the heap allocations since the previous line.
 ///
 /// A line is written where the syscall is over and its thread goes on

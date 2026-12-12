@@ -105,7 +105,7 @@ const _: () = assert!(size_of::<u32>() == FRAME_BYTES as usize);
 /// in debug builds only (0 in release), for the host's syscall trace (`picobox-host/src/profile.rs`),
 /// whose lines the copyup test counts: a truncate of a file from the
 /// image copies only what it keeps (files.md).
-pub static FRAMES_TAKEN: OneCpu<Cell<u64>> = OneCpu(Cell::new(0));
+pub static FRAMES_ALLOCATED: OneCpu<Cell<u64>> = OneCpu(Cell::new(0));
 
 impl Frames {
     /// A frame freed at `end`, from its list's first page; zeroed if
@@ -263,7 +263,7 @@ pub fn alloc(pool: Pool, zero: bool) -> u64 {
 /// once RAM is all used.
 pub fn try_alloc(pool: Pool, zero: bool) -> Option<u64> {
     if cfg!(debug_assertions) {
-        FRAMES_TAKEN.update(|n| n + 1);
+        FRAMES_ALLOCATED.update(|n| n + 1);
     }
     let end = if pool == Pool::Program { TOP } else { BOTTOM };
     // Its ref count is 0 (one holder) either way: never written, or its

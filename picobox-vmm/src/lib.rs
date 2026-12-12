@@ -33,7 +33,7 @@ use std::{mem, ptr, slice};
 // facts, and never acts: the port write's length (`request_len`), each
 // response against its call before the guest sees it (`check_response`); the
 // MSRs the guest may touch are abi's `GUEST_MSRS`, which the x86 section's
-// `msr_filter` installs; and the pages the guest's counts of frames taken say it
+// `msr_filter` installs; and the pages the guest's counts of frames allocated say it
 // gives back (`free_ranges`). (A guest's addresses are not checked: they go
 // to the host's sockets as they are, docs/design.md's "Limits" says why.)
 // A security review reads abi's `decode` and this section; the fuzzer's
@@ -487,7 +487,7 @@ impl Memory {
     }
 
     /// Give the host back each 2 MiB page of RAM whose frames are all
-    /// free, by the kernel's counts of frames taken (abi's `HUGE_PAGES`). Only ever
+    /// free, by the kernel's counts of frames allocated (abi's `HUGE_PAGES`). Only ever
     /// with the vCPU stopped at a call, never inside an allocation, so the
     /// counts are a finished state: `&mut`, which only the run loop (a live
     /// responder's wait, through `Responder::respond`'s `give_back`) and the host
@@ -528,11 +528,11 @@ impl Memory {
         }
     }
 
-    /// Give the host back the free frames of RAM's top 2 MiB, which 4 KiB
+    /// Give the host back the freed frames of RAM's top 2 MiB, which 4 KiB
     /// host pages back (`new`), one by one, with MADV_DONTNEED (MADV_FREE's
     /// would stay charged to the host's count of the VM until it reclaims
     /// them): the idle wait's alone, after `give_back` (before a branch's
-    /// fork a free frame costs nothing until a copy writes it). They are
+    /// fork a freed frame costs nothing until a copy writes it). They are
     /// the page's own free list, from its record's `head` through `FRAMES`,
     /// the guest's words: so the walk takes at most a page's frames and
     /// ends at a place past the page, and a bad list gives back only frames

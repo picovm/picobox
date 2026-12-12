@@ -235,11 +235,11 @@ fn run_and_idle(vm: &mut Vm, programs: &str) -> usize {
     host.gave_back
 }
 
-/// A 2 MiB page the top end's hand-out reached only in part (below its
-/// lowest frame handed out, frames never taken) goes back once the
-/// frames taken from it are freed: the kernel counts each page's frames
-/// taken, so its count comes back to 0, where a count of its free
-/// frames never reached all of them and it was kept for good.
+/// A 2 MiB page the top end reached only in part (below its lowest frame
+/// allocated, frames untouched) goes back once the frames allocated from
+/// it are freed: the kernel counts each page's frames allocated, so its
+/// count comes back to 0, where a count of its freed frames never reached
+/// all of them and it was kept for good.
 #[test]
 fn a_page_the_top_reached_in_part_goes_back() {
     let busybox = image(&reference("busybox"));
@@ -390,7 +390,7 @@ fn a_file_written_beside_a_program_keeps_none_of_its_memory() {
 
 /// 20,000 small files written and removed (an install undone) leave the
 /// host none of their pages: the kernel heap, their inodes among them,
-/// is outside RAM, in the kernel's first GiB. Its frames taken among
+/// is outside RAM, in the kernel's first GiB. Its frames allocated among
 /// files' pages, a few kept each 2 MiB page the files had: 84 MiB held.
 #[test]
 fn files_removed_keep_none_of_their_memory() {

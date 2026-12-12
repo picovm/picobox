@@ -559,8 +559,8 @@ echo hog $?";
 
 /// Once the two ends meet, a program takes the frames files freed at the
 /// other end: in 128 MiB, a 48 MiB file written and removed leaves its
-/// frames on the bottom's list, and a program then taking all but 24 MiB
-/// of what is free, more than was never handed out, gets them, reads back
+/// frames on the bottom's list, and a program then allocating all but 24 MiB
+/// of what is free, more than is untouched, gets them, reads back
 /// what it wrote, and leaves as much free as before (the page where the
 /// ends met counted once), the same in the replay.
 #[test]

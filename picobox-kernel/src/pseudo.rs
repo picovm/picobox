@@ -230,7 +230,7 @@ fn fd_entries() -> Dir {
 pub fn make_maps(file: &VnodeRef) -> Result<()> {
     let Body::Proc(ProcNode::Maps) = file.borrow().body else { return Ok(()) };
     file.borrow_mut().body = Body::EMPTY_FILE;
-    // RAM full (no frame taken): the next read tries again, not an EOF.
+    // RAM full (no frame allocated): the next read tries again, not an EOF.
     let undo = |_: &_| file.borrow_mut().body = Body::Proc(ProcNode::Maps);
     fs::write(file, 0, &maps()).map(drop).inspect_err(undo)
 }

@@ -1248,8 +1248,8 @@ fn copyup() {
     let [start, read, emptied, cut, warm, written] = frames.collect::<Vec<_>>()[..] else {
         panic!("{log}")
     };
-    let taken = (read - start, emptied - read, cut - emptied, written - warm);
-    assert_eq!(taken, (0, 0, 2, 1), "frames taken: read, emptied, cut, written");
+    let allocated = (read - start, emptied - read, cut - emptied, written - warm);
+    assert_eq!(allocated, (0, 0, 2, 1), "frames allocated: read, emptied, cut, written");
 }
 
 /// copyup.rs's `full`: a write through a shared mapping to a page of the

@@ -63,7 +63,7 @@ million inodes, which an
 image is refused past as it is imported, picobox-image's `write_meta`): the counts
 of frames allocated of RAM's 2 MiB pages at 2 MiB (`HUGE_PAGES`, a record
 of 8 bytes a page: the count, which the host reads, and the head of
-the page's free frames and its place on its list of pages, the
+the page's freed frames and its place on its list of pages, the
 kernel's alone; one record, as allocating and freeing a frame use both),
 each frame's reference count less one (`FRAMES`, through which each
 page's freed frames are linked), and a
@@ -183,11 +183,11 @@ places with room for their limits; they are reached through
 the direct map, so boot maps nothing for them (on the heap, mapping the
 lists' pages, when they had a table of their own, cost startup 4% in
 guest instructions). Each has room for
-its limit at a fixed base (8 bytes for each 2 MiB page of RAM, its count and its free frames'
+its limit at a fixed base (8 bytes for each 2 MiB page of RAM, its count and its freed frames'
 list; 4, a reference count less one, for each of RAM's frames, by its
-place past RAM's start, `frame::refs`, a free frame's the next free
+place past RAM's start, `frame::refs`, a freed frame's the next freed
 one's place in its page: 252 KiB and 63 MiB at RAM's most), and the
-host backs only what they fill; the free frames' lists take no room of their own, so
+host backs only what they fill; the freed frames' lists take no room of their own, so
 nothing grows when a process frees GBs at once (a doubling would need a
 new buffer while the old is held). The vnode table (`fs::Fs.image_vnodes`) is outside too: 8
 bytes (`IMAGE_VNODES_BYTES`) for each of the metadata's inodes. Left as the
@@ -368,7 +368,7 @@ it is in, and the next step pays an EPT fault for each 4 KiB of it (a
 300 MiB toucher's second run 70,000 of them, 352 ms against 167); a page given back whole costs one.
 But RAM's top 2 MiB, which 4 KiB host pages back (`Memory::new`), at
 the idle wait's give-back goes back a frame at a time too
-(`Memory::give_back_top`): its free frames are its own free list, from
+(`Memory::give_back_top`): its freed frames are its own free list, from
 its record's `head` through `FRAMES`, walked at most 512 links, each
 checked within the page (the guest's words: a bad list gives back only
 its own top page's frames), and given back with MADV_DONTNEED a frame
@@ -400,7 +400,7 @@ page partial (`resident.rs`'s `a_file_written_beside_a_program_keeps_none_of_its
 pip's did). Asking for memory needs no request: the host gives a
 page the first time the guest touches it.
 
-A branch gives back first: fork shares the free frames, and a lazily
+A branch gives back first: fork shares the freed frames, and a lazily
 freed page another process maps stays (MADV_FREE skips it), so each
 copy's first write to one would copy it, 4 KiB at a time, splitting the
 host's 2 MiB page. So `Vm::save_cpu`, which every fork for a branch or a

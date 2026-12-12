@@ -151,7 +151,7 @@ field: boot makes its vnode and holds it for good, so its slot in
 | The random generator (`RANDOM`) | `pseudo.rs` | its state | boot; it only moves on |
 | The hypercall's side (`CALLS`) | `hypercall.rs` | `Calls`: a POLL's pairs (kept for their room), whether it logs, the hashes of what `missing` has logged | boot |
 | The CPU's tables | `arch.rs` | GDT, TSS, IDT | boot |
-| Debug counters | `heap.rs`, `frame.rs` | for the trace line and the tests: allocations, frames taken (read by `picobox-host/src/profile.rs`, the allocations' also by `--trace=allocs`'s watchpoint) | boot |
+| Debug counters | `heap.rs`, `frame.rs` | for the trace line and the tests: allocations, frames allocated (read by `picobox-host/src/profile.rs`, the allocations' also by `--trace=allocs`'s watchpoint) | boot |
 
 **unsafe.** Each unsafe operation is its own block with a `// SAFETY:`
 comment naming what it relies on; `main.rs` denies `unsafe_op_in_unsafe_fn`
@@ -176,7 +176,7 @@ blocks, by what they touch:
   each at its fixed base in the kernel's first GiB, and a frame's bytes; `paging.rs`'s
   page table; `hypercall.rs`'s boot block and `main.rs`'s image
   metadata); a 2 MiB page's record's index, unchecked, 1 (`frame.rs`'s
-  `Frames::record`, on the paths that take and free every frame); the
+  `Frames::record`, on the paths that allocate and free every frame); the
   heap's free lists, 2 (`heap.rs`), and the scratch page's allocation, 1
   (`user.rs`); `Fs.image_vnodes`'s raw `Rc` counts, 3 (`fs.rs`); C
   structs zeroed or read as bytes, 4 (`file.rs` 2, `exec.rs` 1, `user.rs`'s `write_struct`).

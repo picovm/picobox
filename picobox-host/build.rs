@@ -82,7 +82,7 @@ fn main() {
         ("EXCEPTION_STUBS", "picobox_kernel::arch::exception_stubs"),
         ("TRY_ALLOC", "picobox_kernel::frame::try_alloc"),
         ("FRAMES_PUSH", "<picobox_kernel::frame::Frames>::push"),
-        ("FRAMES_TAKEN", "picobox_kernel::frame::FRAMES_TAKEN"),
+        ("FRAMES_ALLOCATED", "picobox_kernel::frame::FRAMES_ALLOCATED"),
         ("HEAP_ALLOCS", "picobox_kernel::heap::HEAP_ALLOCS"),
     ] {
         if let Some(symbol) = symbols.iter().find(|s| s.name == path) {

@@ -57,7 +57,7 @@ pub const HUGE_PAGES: (u64, u64) = table(2 << 20, RAM_MAX / HUGE_PAGE_SIZE, HUGE
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct HugePage {
-    /// The frames allocated (not untouched, not freed).
+    /// The frames allocated.
     pub allocated: u16,
     /// Its first freed frame's place in it, plus one (0 for none).
     pub head: u16,
@@ -68,7 +68,7 @@ pub struct HugePage {
 }
 /// A u32 for each of RAM's frames, by its place past RAM's start
 /// (picobox-kernel's frame.rs): a held frame's holders less one, a free
-/// frame's the next free frame's place in its 2 MiB page plus one (0 for
+/// frame's the next freed frame's place in its 2 MiB page plus one (0 for
 /// none). The image's frames, never freed, have none.
 pub const FRAMES: (u64, u64) = table(HUGE_PAGES.1, RAM_MAX / PAGE_SIZE, FRAME_BYTES);
 /// A slot for each of the metadata's inodes, by its number: a pointer to
