@@ -99,7 +99,7 @@ env/, perf, signals, and KVM_SET_SIGNAL_MASK on the vCPU's fd in profile.rs,
 checkpoint's `Cpu` as bytes, the metadata's `Tree::at`, build.rs's ELF
 headers. env/'s 17 (start.rs 8, server.rs 4, client.rs 3, mod.rs 1, dump.rs 1): three forks
 (relying on the server being one thread, so the child has every lock as
-it was), the child's `setsid` and `dup2` onto stdio (std's handles go on
+it was), the child's `setpgid` and `dup2` onto stdio (std's handles go on
 using fds 0-2, now /dev/null), SIGCHLD ignored, the inherited fds'
 `fcntl` and `close` (an fd without close-on-exec is no handle of ours),
 PR_SET_PDEATHSIG, `stop`'s SO_PEERPIDFD `getsockopt` (the kernel writes

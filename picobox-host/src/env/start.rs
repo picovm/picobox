@@ -415,12 +415,18 @@ fn forked<T>(
     }
 }
 
-/// A server lets go of its starter's terminal: a session of its own, so
-/// nothing sent to the starter's process group reaches it, and stdio
-/// /dev/null (a harness reads its starter's output until it closes).
+/// A server lets go of its starter's terminal as its stdio and its group:
+/// a process group of its own, so a Ctrl-C to the starter's group, or a
+/// shell's SIGHUP to its jobs, doesn't reach it, and stdio /dev/null (a
+/// harness reads its starter's output until it closes). Not a session of
+/// its own (setsid): it never opens a terminal, and with autogroups on
+/// (Linux's sched_autogroup_enabled, most distributions' default) a
+/// session gets a scheduler task group, a cfs_rq and a sched entity for
+/// each host CPU. So the servers one session starts share its autogroup's
+/// CPU share, as its other processes do.
 fn let_go() -> io::Result<()> {
-    // SAFETY: no memory involved; this process's own session.
-    unsafe { libc::setsid() };
+    // SAFETY: no memory involved; this process's own group.
+    unsafe { libc::setpgid(0, 0) };
     let null = File::options().read(true).write(true).open("/dev/null")?;
     for fd in 0..3 {
         // SAFETY: stdio's fds, which std's handles go on using: now

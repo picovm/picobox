@@ -2690,6 +2690,29 @@ fn pbox_is_static_pie() {
     assert!(!kinds.contains(&PT_INTERP), "pbox names an interpreter: not static");
 }
 
+/// A server is in a process group of its own, not its starter's: a Ctrl-C
+/// or a hangup to the starter's group (a shell's job, its terminal gone)
+/// doesn't reach it, and the environment serves on.
+#[test]
+fn a_server_is_not_in_its_starters_group() {
+    use std::os::unix::process::CommandExt;
+    // Forked: `--end-with`'s server is its starter's process.
+    let mut run = pbox_command();
+    run.args(["run", "-d", &pinned("busybox")]).process_group(0).stdout(Stdio::piped());
+    let mut starter = run.spawn().unwrap();
+    let group = starter.id() as i32;
+    let mut name = String::new();
+    io::Read::read_to_string(&mut starter.stdout.take().unwrap(), &mut name).unwrap();
+    let env = Stopping(name.trim().to_owned());
+    let server = record(&env)["pid"].as_i64().unwrap() as i32;
+    assert_ne!(unsafe { libc::getpgid(server) }, group, "in its starter's group");
+    for signal in [libc::SIGINT, libc::SIGHUP] {
+        unsafe { libc::kill(-group, signal) };
+    }
+    starter.wait().unwrap();
+    assert_eq!(pbox(&["exec", &env, "echo", "up"]), "up\n");
+}
+
 /// A server killed (SIGKILL, as an `--end-with` server's end is) can't
 /// remove its API socket or its record: `pbox gc` would sweep both
 /// (here only listed: `--dry-run`, the store being the user's), `pbox ps`

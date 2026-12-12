@@ -164,7 +164,11 @@ command ends. `pbox replay <journal> --at` and `pbox restore
 forks; with `--end-with <pid>` its process holds a pidfd of `<pid>` as
 an owner, as a copy's, so it and its branches end once that process
 does; without, it lives until it is stopped. The child lets go of the terminal at
-once, since harnesses read `docker run -d`'s output until it closes,
+once, since harnesses read `docker run -d`'s output until it closes: its
+stdio /dev/null, in a process group of its own (a Ctrl-C or a hangup to
+its starter's group misses it; not a session, which with Linux's
+scheduler autogroups held about 1 KiB a host CPU, 64 KiB on a 64-CPU
+host; so the servers one session starts share its CPU share),
 and before booting closes every other fd it inherited (those without
 close-on-exec: a caller's flock'd lock stayed held as long as the
 environment lived) (with `--console`, the kernel's console goes to `run/<name>.console` beside it; `--trace`,
