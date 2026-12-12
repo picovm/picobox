@@ -17,12 +17,9 @@ use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command};
 
-/// Where images live: `~/.local/share/worldline` (under `$XDG_DATA_HOME`
-/// if set), one place whatever directory `wl` runs in, as docker's.
+/// Where images live: one place whatever directory `wl` runs in, as docker's.
 pub fn data_dir() -> PathBuf {
-    let home = || PathBuf::from(std::env::var_os("HOME").expect("HOME")).join(".local/share");
-    let share = std::env::var_os("XDG_DATA_HOME").map_or_else(home, PathBuf::from);
-    share.join("worldline")
+    PathBuf::from(std::env::var_os("HOME").expect("HOME")).join(".local/share/worldline")
 }
 
 /// What Docker sets when an image doesn't.

@@ -3,23 +3,15 @@
 Run container images in a tiny, deterministic, forkable VM, built for the
 programs AI agents run.
 
-`wl run` takes an OCI image (anything `docker run` takes) and runs it in a
-micro-VM with our own small kernel instead of Linux. Programs run
-unmodified: busybox, Debian and Ubuntu tools, Python and pip, Node, Go,
-gcc, git, and SWE-bench's task images. What makes it different from a
-container:
+`wl run` takes any image `docker run` takes and runs it, unmodified, in a
+micro-VM with our own small kernel instead of Linux. Unlike a container:
 
-- **Deterministic.** Time, randomness, and scheduling are the kernel's, so
-  the same image and inputs give the same output, every run.
-- **Recordable.** A run's inputs (stdin, network answers) go in a journal
-  that replays offline and checks the output is the same.
-- **Forkable.** A live environment copies itself, copy-on-write, in under
-  a millisecond.
-- **Small.** One vCPU, no emulated devices, and a VMM whose whole interface
-  is seven registers.
-
-It is a research prototype: x86-64 Linux with KVM, and only the syscalls
-real programs have needed so far.
+- **Deterministic.** The same image and inputs give the same output, every
+  run: time, randomness, and scheduling are the kernel's.
+- **Recordable.** A run's inputs go in a journal that replays offline.
+- **Forkable.** A live environment copies itself in under a millisecond.
+- **Fast and small.** Starts in 4 ms. The kernel is ~5,000 lines, the VMM
+  ~800, and their whole interface is seven registers.
 
 ## Numbers
 
@@ -55,10 +47,10 @@ wl run ubuntu:24.04 bash -c 'for i in 1 2 3; do echo $((i * i)); done'
 wl run python:3-slim python3 -c 'import sqlite3; print(sqlite3.sqlite_version)'
 wl run node:22-slim node -e 'console.log("node", process.version)'
 wl run ruby:3-slim ruby -e 'puts "ruby #{RUBY_VERSION}"'
-wl run golang:1.23 sh -c 'cd /tmp && echo "package main; import \"fmt\"; func main() { fmt.Println(\"hello from go\") }" > m.go && go run m.go'
-wl run gcc:14 sh -c 'echo "int main(){puts(\"hello from C\");}" | gcc -x c -include stdio.h - -o /tmp/a && /tmp/a'
-wl run rust:1 sh -c 'echo "fn main() { println!(\"hello from rust\"); }" > /tmp/m.rs && rustc -o /tmp/m /tmp/m.rs && /tmp/m'
 wl run php:8-cli php -r 'echo "php ", PHP_VERSION, "\n";'
+wl run gcc:14 sh -c 'echo "int main(){puts(\"hello from C\");}" | gcc -x c -include stdio.h - -o /tmp/a && /tmp/a'
+wl run golang:1.23 sh -c 'cd /tmp && echo "package main; import \"fmt\"; func main() { fmt.Println(\"hello from go\") }" > m.go && go run m.go'
+wl run rust:1 sh -c 'echo "fn main() { println!(\"hello from rust\"); }" > /tmp/m.rs && rustc -o /tmp/m /tmp/m.rs && /tmp/m'
 wl run redis:7 sh -c 'redis-server --daemonize yes; sleep 1; redis-cli set k hello; redis-cli get k'   # OK, hello
 ```
 
@@ -179,20 +171,13 @@ the related work.
 
 ## The repository
 
-- `crates/vmm`: the VMM, the whole boundary between guest and host; the
-  kernel is embedded in it.
-- `crates/kernel`: the guest kernel, `no_std` Rust: the Linux syscalls
-  programs need.
-- `crates/wl`: the `wl` command: images, runs, live environments,
-  journals.
-- `crates/image`: our read-only image format, written on the host, read in
-  place by the kernel.
-- `crates/abi`: the memory map and registers, shared by VMM and kernel.
-- `eval/`: measuring it: test programs run in the VM and natively, commands
-  from real images checked against podman (`containers.json`), the
-  benchmark (run after `eval/setup.sh`:
-  against native, crun, gVisor, and podman, in `src/backends.rs`), and
-  SWE-bench parity against podman and gVisor (`eval/swebench`).
+| Part | What | Lines of Rust |
+|---|---|---|
+| `crates/kernel` | the guest kernel (`no_std`): the Linux syscalls programs need | ~5,000 |
+| `crates/vmm` | the VMM, the whole boundary between guest and host; embeds the kernel | ~800 |
+| `crates/abi` | the memory map and registers, shared by VMM and kernel | ~100 |
+| `crates/image` | our read-only image format, written on the host, read in place by the kernel | ~450 |
+| `crates/wl` | the `wl` command: images, runs, live environments, journals | ~1,600 |
 
 `./test.sh` runs everything that must pass before a push; the repository's rules and
 the task list say how to work here and what is next.

@@ -25,14 +25,8 @@ rustup toolchain install
 cargo build --release -q -p worldline-wl
 mkdir -p "$HOME/.local/bin"
 ln -sf "$PWD/target/release/wl" "$HOME/.local/bin/wl"
-# Images live in ~/.local/share/worldline, and data/ here links to them
-# (a checkout's own data/, from before, moves there).
-share="${XDG_DATA_HOME:-$HOME/.local/share}/worldline"
-mkdir -p "$(dirname "$share")"
-if [ -d data ] && [ ! -L data ] && [ ! -e "$share" ]; then
-	mv data "$share"
-fi
-mkdir -p "$share"
-[ -e data ] || ln -s "$share" data
+# Images live in ~/.local/share/worldline; data/ here links to them.
+mkdir -p ~/.local/share/worldline
+ln -sfn ~/.local/share/worldline data
 
 [ -w /dev/kvm ] || sudo chmod 666 /dev/kvm  # until the next reboot
