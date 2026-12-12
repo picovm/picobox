@@ -2,7 +2,8 @@
 //! pull token), and what a pull fetches into the store's oci/blobs/, each
 //! blob checked against its digest.
 
-use crate::store::{blob, complete, here, hex, hexes, sha256, sha256_hex, write_aside};
+use super::{blob, complete, here, hex, hexes, sha256, sha256_hex};
+use crate::store::write_aside;
 use ring::digest::{Context, SHA256};
 use serde_json::Value;
 use std::error::Error;
@@ -235,7 +236,7 @@ pub(crate) fn write_blob(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::qualified;
+    use crate::oci::qualified;
     use std::process;
 
     #[test]

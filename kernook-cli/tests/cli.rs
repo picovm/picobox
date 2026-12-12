@@ -1570,7 +1570,7 @@ fn remove_an_image() {
     // The blobs as pulled, unconverted, in a store of the test's own: the
     // shared store's converted layers' blobs go with `nook gc --blobs`.
     let pulled = home.join("pulled");
-    kernook::store::pull(&pulled, &pinned).unwrap();
+    kernook::oci::pull(&pulled, &pinned).unwrap();
     let blobs = pulled.join("oci/blobs/sha256");
     let manifest = std::fs::read(blobs.join(hex)).unwrap();
     let parsed: serde_json::Value = serde_json::from_slice(&manifest).unwrap();
@@ -1624,7 +1624,7 @@ fn remove_an_image() {
     let trees = left(kernook::store::tree_path(&store, ""));
     let ours = trees.first().filter(|name| name.starts_with("ours-")).expect("our layer");
     assert_eq!(trees, [ours.clone(), format!("{ours}.json")], "a tree is left");
-    assert_eq!(left(kernook::store::blob(&store, "")), Vec::<String>::new(), "a blob is left");
+    assert_eq!(left(kernook::oci::blob(&store, "")), Vec::<String>::new(), "a blob is left");
     assert!(!nook(&["run", "localhost/built", "true"]).status.success(), "a removed image ran");
     assert!(!nook(&["gc", "localhost/built"]).status.success(), "no such image, removed");
     assert!(nook(&["gc"]).status.success());
@@ -1670,7 +1670,7 @@ fn load(home: &std::path::Path, reference: &str, save: &[u8]) -> std::process::O
 fn a_bad_manifest_fails_the_load() {
     let home = std::env::temp_dir().join(format!("nook-bad-manifest-{}", std::process::id()));
     let manifest = b"{}";
-    let hex = kernook::store::sha256(manifest);
+    let hex = kernook::oci::sha256(manifest);
     let files = vec![(format!("blobs/sha256/{hex}"), manifest.to_vec())];
     let media_type = serde_json::json!("application/vnd.oci.image.manifest.v1+json");
     let loaded = load(&home, "localhost/bad", &docker_save(&media_type, &hex, 2, files));
@@ -1678,7 +1678,7 @@ fn a_bad_manifest_fails_the_load() {
     assert_eq!(loaded.status.code(), Some(1), "{why}");
     assert!(why.contains("manifest without"), "{why}");
     let store = home.join(".local/share/kernook");
-    assert_eq!(kernook::store::resolve(&store, "localhost/bad").unwrap(), None, "named");
+    assert_eq!(kernook::oci::resolve(&store, "localhost/bad").unwrap(), None, "named");
     std::fs::remove_dir_all(&home).unwrap();
 }
 
@@ -1687,7 +1687,7 @@ fn a_bad_manifest_fails_the_load() {
 #[test]
 fn a_pinned_load_is_of_its_digest() {
     let home = std::env::temp_dir().join(format!("nook-pinned-load-{}", std::process::id()));
-    let sha256 = kernook::store::sha256;
+    let sha256 = kernook::oci::sha256;
     let config = br#"{"config":{}}"#;
     let manifest = format!(r#"{{"layers":[],"config":{{"digest":"sha256:{}"}}}}"#, sha256(config));
     let hex = sha256(manifest.as_bytes());
@@ -1703,11 +1703,11 @@ fn a_pinned_load_is_of_its_digest() {
     assert_eq!(loaded.status.code(), Some(1), "{why}");
     assert!(why.contains(&format!("what was loaded is sha256:{hex}")), "{why}");
     let store = home.join(".local/share/kernook");
-    assert_eq!(kernook::store::resolve(&store, &other).unwrap(), None, "named");
+    assert_eq!(kernook::oci::resolve(&store, &other).unwrap(), None, "named");
     let own = format!("localhost/pinned@sha256:{hex}");
     let loaded = load(&home, &own, &save);
     assert!(loaded.status.success(), "{}", String::from_utf8_lossy(&loaded.stderr));
-    assert_eq!(kernook::store::resolve(&store, &own).unwrap(), Some(hex));
+    assert_eq!(kernook::oci::resolve(&store, &own).unwrap(), Some(hex));
     std::fs::remove_dir_all(&home).unwrap();
 }
 

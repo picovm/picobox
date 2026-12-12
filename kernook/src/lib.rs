@@ -10,10 +10,9 @@
 
 pub mod checkpoint;
 pub mod env;
-mod import;
 pub mod journal;
+pub mod oci;
 pub mod profile;
-mod registry;
 pub mod respond;
 pub mod store;
 mod symbols;

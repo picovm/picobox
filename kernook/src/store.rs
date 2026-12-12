@@ -29,22 +29,26 @@
 //!                          bytes alone change no tree (`INIT_ROOM`)
 //! ```
 //!
+//! oci/ is the OCI image format's, kept by `oci`; the rest is ours, here.
+//!
 //! Every `nook` shares the store, so each file is written aside and renamed
 //! into place: no reader, or pull at once, sees one partly written; and
 //! the names, which every pull changes, are changed under a lock
 //! (names.lock), held only for that and for `gc`. A version
 //! is a directory, so `gc` removes an older one's files at once.
 
-use crate::registry::{Reference, Version, fetch, write_blob};
-use crate::{Layer, RAM_SIZE, Run, import};
+use crate::oci::{
+    blob, digest, import, lock_names, named, names, pull, qualified, resolve, sha256_hex,
+    write_names,
+};
+use crate::{Layer, RAM_SIZE, Run};
 use kernook_image::Changeset;
-use ring::digest::SHA256;
 use serde_json::Value;
 use std::collections::HashSet;
 use std::error::Error;
 use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io::{self, BufWriter, Read, Write};
+use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -57,163 +61,6 @@ pub fn data_dir() -> PathBuf {
 
 /// What Docker sets when an image doesn't.
 pub const DEFAULT_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
-
-/// Fetch `reference` (e.g. `busybox:musl`, or pinned: `busybox@sha256:...`)
-/// for linux/amd64, and return its manifest digest.
-pub fn pull(data: &Path, reference: &str) -> Result<String, Box<dyn Error>> {
-    let reference = Reference::parse(reference)?;
-    eprintln!("nook: pulling {}", reference.qualified());
-    fs::create_dir_all(data.join("oci/blobs/sha256"))?;
-    loop {
-        let hex = fetch(data, &reference)?;
-        // A gc at once may have taken a layer the fetch
-        // found here: then it fetches again.
-        let _lock = lock_names(data)?;
-        if complete(data, &hex)? {
-            edit_names(data, |manifests| name(manifests, &reference.qualified(), &hex))?;
-            return Ok(hex);
-        }
-    }
-}
-
-/// Name manifest `hex` `name`, in place of what had that name.
-fn name(names: &mut Vec<(String, String)>, name: &str, hex: &str) {
-    names.retain(|(n, _)| n != name);
-    names.push((name.into(), hex.into()));
-}
-
-/// The names' lock, held until dropped: for each change to them, and for
-/// `gc`.
-fn lock_names(data: &Path) -> io::Result<File> {
-    let lock = File::create(data.join("oci/names.lock"))?;
-    lock.lock()?;
-    Ok(lock)
-}
-
-/// The names, each a reference and its manifest's hex (none before the
-/// first pull).
-fn names(data: &Path) -> io::Result<Vec<(String, String)>> {
-    let text = if_there(fs::read_to_string(data.join("oci/names")))?.unwrap_or_default();
-    let split = |line: &str| line.split_once(' ').map(|(n, h)| (n.into(), h.into())).unwrap();
-    Ok(text.lines().map(split).collect())
-}
-
-/// Change the names with `edit` (their lock held).
-fn edit_names(
-    data: &Path,
-    edit: impl FnOnce(&mut Vec<(String, String)>),
-) -> Result<(), Box<dyn Error>> {
-    let mut names = names(data)?;
-    edit(&mut names);
-    write_names(data, &names)
-}
-
-/// Write `names` in place of the names (their lock held).
-fn write_names(data: &Path, names: &[(String, String)]) -> Result<(), Box<dyn Error>> {
-    let text: String = names.iter().map(|(name, hex)| format!("{name} {hex}\n")).collect();
-    write_aside(&data.join("oci/names"), |f| Ok(f.write_all(text.as_bytes())?))
-}
-
-/// `nook load`: the image `docker save --platform linux/amd64` writes to
-/// `save` (an OCI layout as a tar, its one manifest the image's), its
-/// blobs that aren't here written into the store's as they come, each
-/// checked against its digest (a stream cut short ends in a short entry,
-/// not an error), and its manifest named `reference`, as a pull names it
-/// (a reference with a digest must be the manifest's), once all it names
-/// is here (a `gc` at once may have taken a blob before it was named: then
-/// it fails, to be loaded again).
-pub fn load(data: &Path, save: impl Read, reference: &str) -> Result<(), Box<dyn Error>> {
-    let parsed = Reference::parse(reference)?;
-    let reference = parsed.qualified();
-    fs::create_dir_all(data.join("oci/blobs/sha256"))?;
-    let mut index = None;
-    for entry in tar::Archive::new(save).entries()? {
-        let mut entry = entry?;
-        let path = entry.path()?.to_str().ok_or("non-UTF-8 path")?.to_owned();
-        if path == "index.json" {
-            index = Some(serde_json::from_reader::<_, Value>(&mut entry)?);
-        } else if let Some(name) = path.strip_prefix("blobs/sha256/")
-            && entry.header().entry_type().is_file()
-        {
-            let digest = format!("sha256:{name}");
-            let hex = sha256_hex(&digest)?;
-            if !here(data, hex) {
-                write_blob(data, hex, &mut entry, "docker save wrote")?;
-            }
-        }
-    }
-    let index = index.ok_or("no index.json: not what docker save writes")?;
-    let digest = index["manifests"][0]["digest"].as_str().ok_or("a manifest without a digest")?;
-    let hex = sha256_hex(digest)?;
-    if let Version::Digest(pinned) = &parsed.version
-        && pinned != hex
-    {
-        return Err(format!("{reference}: what was loaded is {digest}").into());
-    }
-    let _lock = lock_names(data)?;
-    if !complete(data, hex)? {
-        return Err(format!("{reference}: a blob it names is gone: load it again").into());
-    }
-    edit_names(data, |manifests| name(manifests, &reference, hex))
-}
-
-/// The blobs (hex) manifest `hex` names, its config and layers; None if
-/// the manifest isn't here.
-fn named(data: &Path, hex: &str) -> Result<Option<Vec<String>>, Box<dyn Error>> {
-    let Some(bytes) = if_there(fs::read(blob(data, hex)))? else { return Ok(None) };
-    let manifest: Value = serde_json::from_slice(&bytes)?;
-    Ok(Some(hexes(&manifest)?.into_iter().map(str::to_owned).collect()))
-}
-
-/// The blobs (hex) `manifest` names, its layers and config.
-pub(crate) fn hexes(manifest: &Value) -> Result<Vec<&str>, Box<dyn Error>> {
-    let layers = manifest["layers"].as_array().ok_or("manifest without layers")?;
-    layers.iter().chain([&manifest["config"]]).map(|d| sha256_hex(digest(d)?)).collect()
-}
-
-/// A descriptor's digest, checked: a manifest is the registry's, or a
-/// loaded one's (`load`), as docker wrote it.
-fn digest(descriptor: &Value) -> Result<&str, Box<dyn Error>> {
-    Ok(descriptor["digest"].as_str().ok_or("manifest without a config or a layer's digest")?)
-}
-
-/// Whether manifest `hex` and all it names are here.
-pub(crate) fn complete(data: &Path, hex: &str) -> Result<bool, Box<dyn Error>> {
-    let named = named(data, hex)?;
-    Ok(named.is_some_and(|hexes| hexes.iter().all(|h| here(data, h))))
-}
-
-/// Whether blob `hex` is here: as pulled, or, a layer, as we converted it.
-pub(crate) fn here(data: &Path, hex: &str) -> bool {
-    blob(data, hex).exists() || converted(data, hex).exists()
-}
-
-/// The hex of the sha256 of `bytes`.
-pub fn sha256(bytes: &[u8]) -> String {
-    hex(ring::digest::digest(&SHA256, bytes))
-}
-
-pub(crate) fn hex(digest: ring::digest::Digest) -> String {
-    digest.as_ref().iter().map(|b| format!("{b:02x}")).collect()
-}
-
-/// The hex of a sha256 digest (`sha256:<hex>`), which names its blob.
-pub(crate) fn sha256_hex(digest: &str) -> Result<&str, Box<dyn Error>> {
-    let hex = digest.strip_prefix("sha256:").filter(|h| {
-        h.len() == 64 && h.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    });
-    hex.ok_or_else(|| format!("not a sha256 digest: {digest}").into())
-}
-
-/// `reference` in full (`docker.io/library/busybox:musl`), as the names have it.
-pub fn qualified(reference: &str) -> Result<String, Box<dyn Error>> {
-    Ok(Reference::parse(reference)?.qualified())
-}
-
-/// Where the blob of sha256 digest `hex` is kept.
-pub fn blob(data: &Path, hex: &str) -> PathBuf {
-    data.join("oci/blobs/sha256").join(hex)
-}
 
 /// Write `path` with `write`, into a file of this writer's alone beside it
 /// and then renamed into place.
@@ -231,16 +78,6 @@ pub(crate) fn write_aside(
         return Err(e);
     }
     Ok(fs::rename(&tmp, path)?)
-}
-
-/// The manifest digest of `reference`, if pulled: its line found in the
-/// names' text, not `names`' pairs made of every line (85 us of a start
-/// with 356 names, the measurements).
-pub fn resolve(data: &Path, reference: &str) -> Result<Option<String>, Box<dyn Error>> {
-    let name = Reference::parse(reference)?.qualified();
-    let text = if_there(fs::read_to_string(data.join("oci/names")))?.unwrap_or_default();
-    let hex = text.lines().find_map(|line| line.strip_prefix(name.as_str())?.strip_prefix(' '));
-    Ok(hex.map(str::to_owned))
 }
 
 /// How an image says to start it (the OCI image config).
@@ -626,7 +463,7 @@ fn disk_size(path: &Path) -> io::Result<u64> {
 }
 
 /// `result`, with None for a file that isn't there.
-fn if_there<T>(result: io::Result<T>) -> io::Result<Option<T>> {
+pub(crate) fn if_there<T>(result: io::Result<T>) -> io::Result<Option<T>> {
     match result {
         Ok(t) => Ok(Some(t)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -637,97 +474,8 @@ fn if_there<T>(result: io::Result<T>) -> io::Result<Option<T>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::oci::{complete, here, sha256};
     use serde_json::json;
-
-    /// `resolve` finds a name's own line, not one whose name it begins.
-    #[test]
-    fn resolve_finds_the_whole_name() {
-        let data = std::env::temp_dir().join(format!("nook-resolve-{}", process::id()));
-        fs::create_dir_all(data.join("oci")).unwrap();
-        let latest = "docker.io/library/busybox:latest";
-        let names = [(format!("{latest}2"), "b".into()), (latest.into(), "a".into())];
-        write_names(&data, &names).unwrap();
-        assert_eq!(resolve(&data, "busybox").unwrap().as_deref(), Some("a"));
-        assert_eq!(resolve(&data, "busybox:latest2").unwrap().as_deref(), Some("b"));
-        assert_eq!(resolve(&data, "busybox:musl").unwrap(), None);
-        fs::remove_dir_all(&data).unwrap();
-    }
-
-    /// Pulls at once each name their image, and none is lost
-    /// (it is changed under a lock).
-    #[test]
-    fn names_at_once_all_land() {
-        let data = std::env::temp_dir().join(format!("nook-index-{}", process::id()));
-        fs::create_dir_all(data.join("oci")).unwrap();
-        let hex = |i: usize| format!("{i:064x}");
-        thread::scope(|s| {
-            for i in 0..32 {
-                let data = &data;
-                s.spawn(move || {
-                    let name_it = |m: &mut Vec<(String, String)>| {
-                        name(m, &qualified(&format!("busybox:{i}")).unwrap(), &hex(i))
-                    };
-                    let _lock = lock_names(data).unwrap();
-                    edit_names(data, name_it).unwrap()
-                });
-            }
-        });
-        for i in 0..32 {
-            assert_eq!(
-                resolve(&data, &format!("busybox:{i}")).unwrap(),
-                Some(hex(i)),
-                "busybox:{i}"
-            );
-        }
-        fs::remove_dir_all(&data).unwrap();
-    }
-
-    /// Among SWE-bench's many images, each name finds its own digest: not
-    /// one whose name begins with it, nor one it was named before.
-    #[test]
-    fn a_name_among_many_finds_its_own() {
-        let data = std::env::temp_dir().join(format!("nook-many-{}", process::id()));
-        fs::create_dir_all(data.join("oci")).unwrap();
-        let hex = |i: usize| format!("{i:064x}");
-        let n = 2500;
-        edit_names(&data, |m| {
-            for i in 0..n {
-                name(m, &qualified(&format!("sweb.eval:{i}")).unwrap(), &hex(i));
-            }
-            name(m, &qualified("sweb.eval:7").unwrap(), &hex(n));
-        })
-        .unwrap();
-        for i in [0, 1, 7, 10, 70, 1234, n - 1] {
-            let found = resolve(&data, &format!("sweb.eval:{i}")).unwrap();
-            assert_eq!(found, Some(hex(if i == 7 { n } else { i })), "sweb.eval:{i}");
-        }
-        assert_eq!(resolve(&data, &format!("sweb.eval:{n}")).unwrap(), None);
-        assert_eq!(resolve(&data, "sweb.eval").unwrap(), None);
-        fs::remove_dir_all(&data).unwrap();
-    }
-
-    /// A pull pinned to a manifest already stored names it without asking
-    /// the registry (this digest isn't on Docker Hub, so a request would
-    /// fail), as a line of the name and the digest.
-    #[test]
-    fn pinned_and_here_pulls_offline() {
-        let data = std::env::temp_dir().join(format!("nook-pinned-{}", process::id()));
-        fs::create_dir_all(data.join("oci/blobs/sha256")).unwrap();
-        let config = sha256(b"{}");
-        fs::write(blob(&data, &config), b"{}").unwrap();
-        let manifest = format!(
-            r#"{{"mediaType":"application/vnd.oci.image.manifest.v1+json","layers":[],"config":{{"digest":"sha256:{config}"}}}}"#
-        );
-        let manifest = manifest.as_bytes();
-        let hex = sha256(manifest);
-        fs::write(blob(&data, &hex), manifest).unwrap();
-        let pinned = format!("busybox@sha256:{hex}");
-        assert_eq!(pull(&data, &pinned).unwrap(), hex);
-        assert_eq!(resolve(&data, &pinned).unwrap(), Some(hex.clone()));
-        let names = fs::read_to_string(data.join("oci/names")).unwrap();
-        assert_eq!(names, format!("{} {hex}\n", qualified(&pinned).unwrap()));
-        fs::remove_dir_all(&data).unwrap();
-    }
 
     /// A manifest of `layers` and `config` (each a blob's hex).
     fn manifest(layers: &[&str], config: &str) -> Value {
@@ -927,16 +675,6 @@ mod tests {
     }
 
     #[test]
-    fn digests() {
-        assert_eq!(
-            sha256(b"abc"),
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-        );
-        assert!(sha256_hex(&format!("sha256:{}", sha256(b""))).is_ok());
-        assert!(sha256_hex(&format!("sha512:{}", sha256(b""))).is_err());
-    }
-
-    #[test]
     fn rfc3339() {
         assert_eq!(unix_ns("1970-01-01T00:00:00Z"), Some(0));
         assert_eq!(unix_ns("2026-01-01T00:00:00Z"), Some(EARLIEST));
@@ -957,16 +695,17 @@ mod tests {
         let digest = |sources: &[&str]| sha256(sources.concat().as_bytes())[..16].to_owned();
         // A layer's blocks and changeset: the kernel's format is not here,
         // so a change to it makes trees again, converting no layer.
-        let layer = [include_str!("../../kernook-image/src/builder.rs"), include_str!("import.rs")];
+        let layer =
+            [include_str!("../../kernook-image/src/builder.rs"), include_str!("oci/import.rs")];
         // import.rs too: our layer is kept under TREE (`ours`), so a change
         // to it alone needs `TREE`'s bump, not `CHANGESET`'s.
         let tree = [
             include_str!("../../kernook-image/src/lib.rs"),
             include_str!("../../kernook-image/src/tree.rs"),
             include_str!("../../kernook-image/src/merge.rs"),
-            include_str!("import.rs"),
+            include_str!("oci/import.rs"),
         ];
-        assert_eq!((CHANGESET, digest(&layer).as_str()), (15, "a1e392c8d777831e"));
-        assert_eq!((TREE, digest(&tree).as_str()), (33, "cf1154e69475572d"));
+        assert_eq!((CHANGESET, digest(&layer).as_str()), (15, "3d9834325cc8766c"));
+        assert_eq!((TREE, digest(&tree).as_str()), (33, "c544e5c38f4489ae"));
     }
 }

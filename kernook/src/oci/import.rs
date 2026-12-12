@@ -279,7 +279,7 @@ mod tests {
     fn blob(dir: &Path, data: &[u8]) -> String {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let hex = format!("{:064x}", NEXT.fetch_add(1, Ordering::Relaxed));
-        fs::write(crate::store::blob(dir, &hex), data).unwrap();
+        fs::write(crate::oci::blob(dir, &hex), data).unwrap();
         hex
     }
 
@@ -293,7 +293,7 @@ mod tests {
     /// `media_type`); returns its manifest digest.
     fn layout(dir: &Path, media_type: &str, layers: &[Vec<u8>]) -> String {
         let _ = fs::remove_dir_all(dir);
-        fs::create_dir_all(crate::store::blob(dir, "")).unwrap();
+        fs::create_dir_all(crate::oci::blob(dir, "")).unwrap();
         let layers: Vec<String> =
             layers.iter().map(|l| descriptor(media_type, &blob(dir, l))).collect();
         let config = descriptor("application/vnd.oci.image.config.v1+json", &blob(dir, b"{}"));
@@ -305,7 +305,7 @@ mod tests {
     /// The layers' hex `manifest` names, in the store at `dir`.
     fn layer_hexes(dir: &Path, manifest: &str) -> Vec<String> {
         let named: serde_json::Value =
-            serde_json::from_slice(&fs::read(crate::store::blob(dir, manifest)).unwrap()).unwrap();
+            serde_json::from_slice(&fs::read(crate::oci::blob(dir, manifest)).unwrap()).unwrap();
         let digests = named["layers"].as_array().unwrap().iter().map(|l| l["digest"].as_str());
         digests.map(|d| d.unwrap().strip_prefix("sha256:").unwrap().to_owned()).collect()
     }
@@ -500,8 +500,8 @@ mod tests {
         let manifest = layout(&dir, GZIP, &[tar_layer(|t| file(t, "a", b"x"))]);
         let hex = &layer_hexes(&dir, &manifest)[0];
         crate::store::layers(&dir, &manifest).unwrap();
-        assert!(crate::store::blob(&dir, hex).exists(), "the layer's blob is gone");
-        fs::remove_file(crate::store::blob(&dir, hex)).unwrap();
+        assert!(crate::oci::blob(&dir, hex).exists(), "the layer's blob is gone");
+        fs::remove_file(crate::oci::blob(&dir, hex)).unwrap();
         fs::remove_file(crate::store::converted(&dir, hex)).unwrap();
         let error = crate::store::layers(&dir, &manifest).err().unwrap().to_string();
         assert!(error.contains("pull the image again"), "{error}");
@@ -519,7 +519,7 @@ mod tests {
         crate::store::layers(&dir, &manifest).unwrap();
         let first = fs::read(&tree).unwrap();
         for hex in layer_hexes(&dir, &manifest) {
-            fs::remove_file(crate::store::blob(&dir, &hex)).unwrap();
+            fs::remove_file(crate::oci::blob(&dir, &hex)).unwrap();
         }
         fs::remove_file(&tree).unwrap();
         crate::store::layers(&dir, &manifest).unwrap();
@@ -965,7 +965,7 @@ mod tests {
         );
         // /proc/version says what uname's canned answer does (the kernel's
         // `pseudo::UNAME`: six fields of 65 bytes, each its text and NULs).
-        let uname = include_bytes!("../../kernook-kernel/data/uname.bin");
+        let uname = include_bytes!("../../../kernook-kernel/data/uname.bin");
         let field = |n: usize| {
             let bytes = &uname[n * 65..(n + 1) * 65];
             str::from_utf8(bytes).unwrap().trim_end_matches('\0')
@@ -1006,7 +1006,7 @@ mod tests {
             let mut save = tar::Builder::new(Vec::new());
             save.append_dir("blobs/sha256", ".").unwrap();
             let mut blob = |bytes: &[u8], wrote: &[u8]| {
-                let hex = crate::store::sha256(bytes);
+                let hex = crate::oci::sha256(bytes);
                 let mut h = header(tar::EntryType::Regular, wrote.len(), 0o644);
                 save.append_data(&mut h, format!("blobs/sha256/{hex}"), wrote).unwrap();
                 hex
@@ -1025,12 +1025,12 @@ mod tests {
         };
         let layer = plain_layer(|t| file(t, "a", b"x"));
         let (_, cut) = save(&layer, &layer[..layer.len() / 2]);
-        let error = crate::store::load(&dir, &cut[..], "localhost/cut").unwrap_err().to_string();
+        let error = crate::oci::load(&dir, &cut[..], "localhost/cut").unwrap_err().to_string();
         assert!(error.contains("docker save wrote other bytes"), "{error}");
-        assert_eq!(crate::store::resolve(&dir, "localhost/cut").unwrap(), None);
+        assert_eq!(crate::oci::resolve(&dir, "localhost/cut").unwrap(), None);
         let (hex, whole) = save(&layer, &layer);
-        crate::store::load(&dir, &whole[..], "localhost/built/one").unwrap();
-        let named = crate::store::resolve(&dir, "localhost/built/one").unwrap();
+        crate::oci::load(&dir, &whole[..], "localhost/built/one").unwrap();
+        let named = crate::oci::resolve(&dir, "localhost/built/one").unwrap();
         assert_eq!(named, Some(hex.clone()));
         let mut files = crate::store::layers(&dir, &hex).unwrap();
         let meta = files.pop().unwrap();

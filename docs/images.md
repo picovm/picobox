@@ -26,7 +26,7 @@ converts from them; from 2026-11-13 until
 then they had been removed, which took the host's free disk from 102 to
 172 GB, and a layer converted in that time has no blob: it is pulled,
 or for an image built here loaded, again). A layer counts as here, for
-a pull, if either is (`store::here`): a pull fetches only what neither
+a pull, if either is (`oci::here`): a pull fetches only what neither
 has. A run of an image a layer of which has neither fails, saying to
 pull it again. Each cached format has a version (`store.rs`):
 `CHANGESET`, what conversion writes (blocks and changeset), a bump of
@@ -43,8 +43,16 @@ their directories. The layout is in
 `store.rs`'s module comment; live environments' sockets, records, and
 logs go in `run/` beside it (`running.md`).
 
-`store.rs` pulls and resolves references with its own client
-(`registry.rs`: HTTPS with `ureq`, sha256 with `ring`), for Docker Hub,
+The code is in two halves. The OCI image format's is `oci`
+(kernook/src/oci/): the names and blobs under `oci/`, manifests, a pull
+(`oci/registry.rs`) and a load, and the conversion of a layer's blob to
+our format (`oci/import.rs`). Our own store's is `store` (store.rs): our
+layers, the trees, our layer over every image, `gc`, and, until a later change's
+env/ settles, the image config (`store::config`, which `env/start.rs`
+calls by that path).
+
+`oci` (kernook/src/oci/) pulls and resolves references with its own client
+(`oci/registry.rs`: HTTPS with `ureq`, sha256 with `ring`), for Docker Hub,
 where most images the benchmarks use are, GitHub's (`ghcr.io`, which
 has AppWorld's), and
 registries that let anyone pull without a token (Microsoft's,
@@ -65,7 +73,7 @@ into the store with no import of ours: `docker save --platform
 linux/amd64 <image>` writes it as a layout of its own (a tar, its one
 manifest the image's; its layers gzip, or tars, `rootfs.diff.tar`, for
 an image docker built, which conversion reads as they are), which
-`store::load` (`nook load <image>`, on its stdin, as `docker load`)
+`oci::load` (`nook load <image>`, on its stdin, as `docker load`)
 reads as a stream, its blobs not here written into the store's as they
 come, each checked against its digest as a pull's are (a stream cut
 short ends in a short entry, not an error), and its manifest named as a
@@ -73,7 +81,7 @@ pull names it (a name with a digest must be that manifest's, or the
 load fails and names nothing), once all it names is here (the
 kernel benchmarks' images, the benchmarks' `from_docker`, and the
 Harbor environment's builds); nothing is unpacked on the way. Its
-manifest is checked where it is read, as a pull's is (`store::digest`):
+manifest is checked where it is read, as a pull's is (`oci::digest`):
 one without layers, a config, or a descriptor's digest (a `docker save`
 whose `manifests[0]` is an index, as containerd's image store writes)
 fails `nook load` with a message. Other registries, and logins to
@@ -92,7 +100,7 @@ auth. Without docker, write that file by hand:
 fails the pull with Docker Hub's 401: log in again, or remove it.
 `nook` never logs or stores the login.
 
-Conversion (`import.rs`) reads a layer's tar, streaming, into a
+Conversion (`oci/import.rs`) reads a layer's tar, streaming, into a
 `Builder` (`builder.rs`), which writes the blocks as the files come and
 keeps the changeset, whiteouts and opaque directories in it; every image
 gets one more layer, ours, written once for each init (by its digest),

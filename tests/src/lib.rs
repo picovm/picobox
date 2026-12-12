@@ -33,7 +33,7 @@ pub fn root() -> PathBuf {
 
 /// The config of `reference`, which must have been pulled.
 pub fn config(reference: &str) -> kernook::store::Config {
-    let hex = kernook::store::resolve(&kernook::store::data_dir(), reference).unwrap().unwrap();
+    let hex = kernook::oci::resolve(&kernook::store::data_dir(), reference).unwrap().unwrap();
     kernook::store::config(&kernook::store::data_dir(), &hex).unwrap()
 }
 
