@@ -69,6 +69,8 @@ struct Thread {
     pending: u64,
     /// For a SIGCHLD waiting: the child's pid and wait status.
     child: (u32, u32),
+    /// For a fault's signal: its siginfo's code and address.
+    fault: (u32, u64),
     /// The process's handlers, shared by its threads (Linux's sighand).
     actions: Actions,
     /// The FPU state of each handler it is in, to restore at its return.
@@ -106,6 +108,7 @@ impl Thread {
             sigmask: 0,
             pending: 0,
             child: (0, 0),
+            fault: (0, 0),
             actions: Rc::new(RefCell::new([Action::default(); 64])),
             handler_cpus: Vec::new(),
             suspend_mask: None,
@@ -402,9 +405,11 @@ pub fn deliver(frame: &mut TrapFrame) {
     words[1 + UCONTEXT as usize / 8 - 1] = old_mask; // uc_sigmask
     let i = (info - sp) as usize / 8;
     words[i] = sig as u64; // si_signo, si_errno
-    words[i + 1] = CLD_EXITED as u64; // si_code
-    words[i + 2] = t.child.0 as u64; // si_pid, si_uid
-    words[i + 3] = t.child.1 as u64 >> 8; // si_status
+    words[i + 1..][..3].copy_from_slice(&match sig {
+        // si_code, then si_pid and si_uid, si_status
+        SIGCHLD => [CLD_EXITED as u64, t.child.0 as u64, t.child.1 as u64 >> 8],
+        _ => [t.fault.0 as u64, t.fault.1, 0], // si_code, si_addr
+    });
     let out = user_bytes_mut(sp, FRAME as usize);
     for (o, w) in out.chunks_mut(8).zip(words) {
         o.copy_from_slice(&w.to_le_bytes());
@@ -739,6 +744,19 @@ fn end_process(code: u64) -> Result<u64> {
     sigchld(parent, pid, status);
     event();
     Ok(0)
+}
+
+/// A fault in the program: its handler runs, if it has one and doesn't
+/// block the signal.
+pub fn fault(sig: u32, code: u32, addr: u64, frame: &mut TrapFrame) -> bool {
+    let t = cur();
+    if t.actions.borrow()[sig as usize - 1].0[0] <= 1 || t.sigmask & bit(sig) != 0 {
+        return false;
+    }
+    t.pending |= bit(sig);
+    t.fault = (code, addr);
+    deliver(frame);
+    true
 }
 
 /// SIGCHLD for `parent` (to a thread that doesn't block it, else its

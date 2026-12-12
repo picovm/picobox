@@ -3,7 +3,9 @@
 //! and after the handler the program's mask is back. Asked for, the
 //! handler runs on the alternate signal stack (Go's do). Last, a handler
 //! writing to a pipe (tokio's self-pipe) runs though its thread waits in a
-//! futex, and one runs as its thread wakes from a futex wait.
+//! futex, and one runs as its thread wakes from a futex wait. A read of
+//! address 0 is a SIGSEGV whose handler can skip it (the JVM's null
+//! checks), all registers kept.
 
 #![no_std]
 #![no_main]
@@ -75,6 +77,33 @@ extern "C" fn reader() {
         0,
         0,
     );
+}
+
+static mut FAULT: [u64; 2] = [0; 2];
+
+// Reads address 0 with rcx and r11 set (sysret would lose them); the
+// handler skips the 8-byte load and sets rax.
+core::arch::global_asm!(
+    ".global probe",
+    "probe:",
+    "mov rcx, 0x1234",
+    "mov r11, 0x5678",
+    "mov rax, qword ptr [0]",
+    "add rax, rcx",
+    "add rax, r11",
+    "ret"
+);
+unsafe extern "C" {
+    fn probe() -> u64;
+}
+
+extern "C" fn segv(_: i32, info: *const u64, uc: *mut u64) {
+    // siginfo: si_code at 8, si_addr at 16; mcontext's rax and rip.
+    unsafe {
+        FAULT = [*info.add(1) & 0xffff_ffff, *info.add(2)];
+        *uc.add(5 + 13) = 42;
+        *uc.add(5 + 16) += 8;
+    }
 }
 
 // Where the handler returns: rt_sigreturn.
@@ -216,5 +245,50 @@ fn main() -> u64 {
         );
     }
     println!("handler ran, after the wake: {}", unsafe { CAUGHT });
+
+    let act = [
+        segv as *const () as u64,
+        (SA_SIGINFO | SA_RESTORER) as u64,
+        restorer,
+        0,
+    ];
+    syscall6(
+        __NR_rt_sigaction,
+        SIGSEGV as u64,
+        act.as_ptr() as u64,
+        0,
+        8,
+        0,
+        0,
+    );
+    // While a SIGCHLD waits, blocked: it keeps its own siginfo.
+    let act = [handler, (SA_SIGINFO | SA_RESTORER) as u64, restorer, 0];
+    syscall6(
+        __NR_rt_sigaction,
+        SIGCHLD as u64,
+        act.as_ptr() as u64,
+        0,
+        8,
+        0,
+        0,
+    );
+    mask(SIG_BLOCK, chld);
+    let pid = syscall6(__NR_clone, SIGCHLD as u64, 0, 0, 0, 0, 0);
+    if pid == 0 {
+        guest::exit(3);
+    }
+    syscall6(__NR_wait4, pid as u64, 0, 0, 0, 0, 0);
+    let got = unsafe { probe() };
+    let [code, addr] = unsafe { FAULT };
+    println!(
+        "SIGSEGV: code {code}, address {addr}, then {}",
+        got == 42 + 0x1234 + 0x5678
+    );
+    mask(SIG_UNBLOCK, chld);
+    let [sig, from, status, _] = unsafe { GOT };
+    println!(
+        "then SIGCHLD: signal {sig}, from the child: {}, status {status}",
+        from == pid
+    );
     0
 }

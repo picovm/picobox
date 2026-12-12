@@ -3,6 +3,7 @@
 
 use super::{rdmsr, wrmsr};
 use core::arch::{asm, global_asm};
+use linux_raw_sys::general::{SEGV_ACCERR, SEGV_MAPERR, SI_KERNEL, SIGSEGV};
 
 global_asm!(
     r#"
@@ -30,9 +31,18 @@ syscall_entry:
     .endr
     mov     rdi, rsp            // 18 words on a 16-byte aligned stack
     call    handle_syscall
-    // Return to the program the TrapFrame at rsp describes.
+    // Return to the program the TrapFrame at rsp describes: by sysret,
+    // which loads rip from rcx and rflags from r11, unless those must keep
+    // other values (back from a signal handler), as Linux decides; then by
+    // iret, through a frame built in iret_frame.
     .global syscall_return
 syscall_return:
+    mov     rax, [rsp + 2*8]
+    cmp     rax, [rsp + 15*8]
+    jne     1f
+    mov     rax, [rsp + 10*8]
+    cmp     rax, [rsp + 16*8]
+    jne     1f
     .irp    r, rax,rbx,rcx,rdx,rsi,rdi,rbp,r8,r9,r10,r11,r12,r13,r14,r15
     pop     \r
     .endr
@@ -40,6 +50,20 @@ syscall_return:
     pop     r11                 // rflags
     pop     rsp
     sysretq
+1:
+    mov     rax, [rsp + 15*8]
+    mov     [rip + iret_frame], rax
+    mov     qword ptr [rip + iret_frame + 8], 0x33      // user cs
+    mov     rax, [rsp + 16*8]
+    mov     [rip + iret_frame + 16], rax
+    mov     rax, [rsp + 17*8]
+    mov     [rip + iret_frame + 24], rax
+    mov     qword ptr [rip + iret_frame + 32], 0x2b     // user ss
+    .irp    r, rax,rbx,rcx,rdx,rsi,rdi,rbp,r8,r9,r10,r11,r12,r13,r14,r15
+    pop     \r
+    .endr
+    lea     rsp, [rip + iret_frame]
+    iretq
 
     // One 16-byte stub per CPU exception: push an error code if the CPU
     // didn't, and the vector number. Then save the registers as an
@@ -72,6 +96,8 @@ exception:
     .bss
 user_rsp:
     .quad   0
+iret_frame:
+    .quad   0, 0, 0, 0, 0
 "#
 );
 
@@ -124,7 +150,7 @@ impl TrapFrame {
     /// A new program: zeroed registers, as Linux does, and IF.
     pub fn new(entry: u64, sp: u64) -> Self {
         TrapFrame {
-            rip: entry,
+            rip: canonical(entry),
             rsp: sp,
             rflags: 0x202,
             ..Default::default()
@@ -180,12 +206,13 @@ impl TrapFrame {
             s.rdx, s.rax, s.rcx, s.rsp, s.rip,
         ] = r[..17].try_into().unwrap();
         s.rflags = rflags;
+        s.rip = canonical(s.rip);
     }
 
     /// Enter `handler(sig, info, uc)` with the stack at `sp`, which holds the
     /// address to return to; DF clear, as the ABI wants at a call.
     pub fn enter_handler(&mut self, handler: u64, sp: u64, args: [u64; 3]) {
-        (self.rip, self.rsp, self.rax) = (handler, sp, 0);
+        (self.rip, self.rsp, self.rax) = (canonical(handler), sp, 0);
         [self.rdi, self.rsi, self.rdx] = args;
         self.rflags &= !(1 << 10);
     }
@@ -234,6 +261,17 @@ impl Cpu {
     }
 }
 
+/// A rip the program set: if not canonical, 0, where the program faults
+/// (sysret and iret would fault in the kernel, sysret on the user's stack).
+fn canonical(rip: u64) -> u64 {
+    if (rip as i64) << 16 >> 16 == rip as i64 {
+        rip
+    } else {
+        0
+    }
+}
+
+/// The registers as a TrapFrame's first 15, then the CPU's frame.
 #[repr(C)]
 struct ExceptionFrame {
     rax: u64,
@@ -245,6 +283,25 @@ struct ExceptionFrame {
     error: u64,
     rip: u64,
     cs: u64,
+    rflags: u64,
+    rsp: u64,
+}
+
+impl ExceptionFrame {
+    /// As a TrapFrame, changed by `f`, and back.
+    fn as_trap(&mut self, f: impl FnOnce(&mut TrapFrame) -> bool) -> bool {
+        let mut t = TrapFrame::default();
+        let (mine, theirs) = (
+            (&raw mut *self).cast::<[u64; 15]>(),
+            (&raw mut t).cast::<[u64; 15]>(),
+        );
+        unsafe { *theirs = *mine };
+        (t.rip, t.rflags, t.rsp) = (self.rip, self.rflags, self.rsp);
+        let handled = f(&mut t);
+        unsafe { *mine = *theirs };
+        (self.rip, self.rflags, self.rsp) = (t.rip, t.rflags, t.rsp);
+        handled
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -271,6 +328,24 @@ extern "C" fn handle_exception(frame: &mut ExceptionFrame) {
             let ns = crate::time::uptime_ns();
             (frame.rax, frame.rdx) = (ns & 0xffff_ffff, ns >> 32);
             frame.rip += len;
+            return;
+        }
+    }
+    // Other faults in the program are SIGSEGV, if it handles that (the
+    // JVM reads address 0 for its null checks).
+    if frame.cs & 3 == 3 && matches!(frame.vector, 13 | 14) {
+        let (addr, code) = match frame.vector {
+            14 => (
+                cr2,
+                if frame.error & 1 == 0 {
+                    SEGV_MAPERR
+                } else {
+                    SEGV_ACCERR
+                },
+            ),
+            _ => (0, SI_KERNEL),
+        };
+        if frame.as_trap(|t| crate::proc::fault(SIGSEGV, code, addr, t)) {
             return;
         }
     }
