@@ -26,8 +26,6 @@
 use crate::{Mmap, RAM_SIZE, Run, import};
 use kernook_image::Image;
 use ring::digest::{Context, SHA256};
-use serde::Deserialize;
-use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::error::Error;
@@ -93,8 +91,10 @@ fn lock_index(data: &Path) -> io::Result<File> {
 
 /// Change the manifests index.json names with `edit` (its lock held).
 fn edit_index(data: &Path, edit: impl FnOnce(&mut Vec<Value>)) -> Result<(), Box<dyn Error>> {
-    let mut index: Value =
-        index(data)?.unwrap_or_else(|| json!({"schemaVersion": 2, "manifests": []}));
+    let mut index = match index(data)? {
+        Some(index) => serde_json::from_str(&index)?,
+        None => json!({"schemaVersion": 2, "manifests": []}),
+    };
     edit(index["manifests"].as_array_mut().unwrap());
     write_aside(&data.join("oci/index.json"), |f| Ok(f.write_all(&serde_json::to_vec(&index)?)?))
 }
@@ -136,13 +136,13 @@ fn complete(data: &Path, hex: &str) -> Result<bool, Box<dyn Error>> {
     Ok(named.is_some_and(|hexes| hexes.iter().all(|h| blob(data, h).exists())))
 }
 
-/// The OCI layout's index.json as `T` (only nook writes it); None if no
-/// image was pulled yet.
-fn index<T: DeserializeOwned>(data: &Path) -> Result<Option<T>, Box<dyn Error>> {
-    match fs::read(data.join("oci/index.json")) {
-        Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
+/// The OCI layout's index.json (only nook writes it); None if no image was
+/// pulled yet.
+fn index(data: &Path) -> io::Result<Option<String>> {
+    match fs::read_to_string(data.join("oci/index.json")) {
+        Ok(index) => Ok(Some(index)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e.into()),
+        Err(e) => Err(e),
     }
 }
 
@@ -408,32 +408,17 @@ fn write_aside(
     Ok(fs::rename(&tmp, path)?)
 }
 
-/// The manifest digest of `reference`, if pulled. Every run asks, so only
-/// names and digests are read out of index.json (parsed whole, its 350
-/// images took a tenth of a start).
+/// The manifest digest of `reference`, if pulled. Every run asks, so its
+/// name is looked for in index.json's text, not parsed out of it (parsed,
+/// 2,320 images took 2.5 ms): as `name` and serde_json write it, a
+/// descriptor's annotations are its name alone, and its first key (keys
+/// sorted), its digest after them.
 pub fn resolve(data: &Path, reference: &str) -> Result<Option<String>, Box<dyn Error>> {
-    #[derive(Deserialize)]
-    struct Index {
-        manifests: Vec<Named>,
-    }
-    #[derive(Deserialize)]
-    struct Named {
-        digest: String,
-        annotations: Option<Annotations>,
-    }
-    #[derive(Deserialize)]
-    struct Annotations {
-        #[serde(rename = "org.opencontainers.image.ref.name")]
-        name: Option<String>,
-    }
-    let name = Reference::parse(reference)?.qualified();
-    let Some(index) = index::<Index>(data)? else { return Ok(None) };
-    let named = index
-        .manifests
-        .iter()
-        .find(|m| m.annotations.as_ref().and_then(|a| a.name.as_ref()) == Some(&name));
-    let Some(manifest) = named else { return Ok(None) };
-    Ok(Some(sha256_hex(&manifest.digest)?.to_owned()))
+    let annotations = json!({ REF_NAME: Reference::parse(reference)?.qualified() }).to_string();
+    let Some(index) = index(data)? else { return Ok(None) };
+    let Some(at) = index.find(&annotations) else { return Ok(None) };
+    let (_, digest) = index[at..].split_once(r#""digest":""#).unwrap();
+    Ok(Some(sha256_hex(digest.split('"').next().unwrap())?.to_owned()))
 }
 
 /// How an image says to start it (the OCI image config).
@@ -688,6 +673,34 @@ mod tests {
                 "busybox:{i}"
             );
         }
+        fs::remove_dir_all(&data).unwrap();
+    }
+
+    /// Among SWE-bench's many images, each name finds its own digest: not
+    /// one whose name begins with it, nor one it was named before.
+    #[test]
+    fn a_name_among_many_finds_its_own() {
+        let data = std::env::temp_dir().join(format!("nook-many-{}", process::id()));
+        fs::create_dir_all(data.join("oci")).unwrap();
+        let hex = |i: usize| format!("{i:064x}");
+        let descriptor = |i: usize| {
+            let digest = format!("sha256:{}", hex(i));
+            json!({ "mediaType": OCI_MANIFEST, "digest": digest, "size": i })
+        };
+        let n = 2500;
+        edit_index(&data, |m| {
+            for i in 0..n {
+                name(m, &qualified(&format!("sweb.eval:{i}")).unwrap(), descriptor(i));
+            }
+            name(m, &qualified("sweb.eval:7").unwrap(), descriptor(n));
+        })
+        .unwrap();
+        for i in [0, 1, 7, 10, 70, 1234, n - 1] {
+            let found = resolve(&data, &format!("sweb.eval:{i}")).unwrap();
+            assert_eq!(found, Some(hex(if i == 7 { n } else { i })), "sweb.eval:{i}");
+        }
+        assert_eq!(resolve(&data, &format!("sweb.eval:{n}")).unwrap(), None);
+        assert_eq!(resolve(&data, "sweb.eval").unwrap(), None);
         fs::remove_dir_all(&data).unwrap();
     }
 
