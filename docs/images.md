@@ -259,7 +259,14 @@ Harbor job's `gc <image>` once took the shared store's, 21.3 GiB on
 a bare `nook gc` also removes the control sockets in `run/` no server
 listens on any more, and the records (`<id>.json`) whose servers have gone
 (a server killed by SIGKILL, as `--end-with`'s are, can't remove its
-own; `running.md`). A
+own; `running.md`), and every kernel in `kernel/` but its own build's.
+Each nook build that runs writes its kernel there once, about 360 KB
+(`kernook::kernel`; 381 of them, 143 MiB, on the user's store on
+2026-11-16). Removing another build's is safe: a VM keeps its mapping
+and its process the open file, a checkpoint maps the kernel of the
+build that restores it, and that build's next run writes its file
+again; only its first run, at the very moment gc removes the file it
+has just written, fails. A
 blob whose lock is held, a layer being converted (`layer` holds its
 blob's lock), stays, though no name reaches it (a conversion of an
 image forgotten meanwhile); the sweep takes the lock of each file it

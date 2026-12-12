@@ -167,7 +167,7 @@ fn kernel() -> io::Result<(RawFd, usize)> {
 /// synced, then renamed: runs and threads at once each write their own,
 /// and every rename has the same bytes).
 fn kernel_file() -> io::Result<File> {
-    let path = store::data_dir().join(format!("kernel/{KERNEL_DIGEST}"));
+    let path = store::kernel_path(&store::data_dir());
     if let Ok(file) = File::open(&path) {
         return Ok(file);
     }

@@ -27,6 +27,8 @@
 //!                          trees again, converting no layer; and by
 //!                          our init's digest <i> (`INIT_DIGEST`), whose
 //!                          bytes alone change no tree (`INIT_ROOM`)
+//! kernel/<k>               the kernel of digest <k> (`KERNEL_DIGEST`),
+//!                          which VMs map (`kernook::kernel`)
 //! ```
 //!
 //! oci/ is the OCI image format's, kept by `oci`; the rest is ours, here.
@@ -214,6 +216,11 @@ fn ours_path(data: &Path) -> PathBuf {
     tree_path(data, &format!("ours-{:016x}", crate::INIT_DIGEST))
 }
 
+/// Where this build's kernel is kept (`kernook::kernel`), by its digest.
+pub(crate) fn kernel_path(data: &Path) -> PathBuf {
+    data.join("kernel").join(crate::KERNEL_DIGEST)
+}
+
 /// Our layer over every image (`import::ours`), mapped, written unless
 /// already there: kept under `TREE`, so a change to it makes trees again,
 /// and no image's layer is converted again for it.
@@ -237,8 +244,9 @@ pub fn ours(data: &Path) -> Result<Layer, Box<dyn Error>> {
 /// reaches (an image forgotten, a pull killed part way), and the files a
 /// killed write left (`write_aside`'s, of a process gone). Older versions'
 /// directories, and meta/ (a store's from before a later change), go whole, but only
-/// with no `images`: they are every image's, not those names'. Under the
-/// names' lock, so nothing gc takes is named meanwhile (a pull at once
+/// with no `images`: they are every image's, not those names'; so do other
+/// builds' kernels (`kernel_path`), which are no image's. Under the names'
+/// lock, so nothing gc takes is named meanwhile (a pull at once
 /// fetches again: `pull`); a
 /// blob a conversion holds the lock of (`layer`) stays. Returns each path
 /// that goes and its size on disk, removed (and the names forgotten)
@@ -261,8 +269,14 @@ pub fn gc(
     }
     let dirs = [data.join("oci/blobs"), blob(data, ""), converted(data, ""), tree_path(data, "")];
     let ours = ours_path(data);
-    let mut keep: HashSet<PathBuf> =
-        [data.join("oci/names"), data.join("oci/names.lock"), changeset(&ours), ours].into();
+    let mut keep: HashSet<PathBuf> = [
+        data.join("oci/names"),
+        data.join("oci/names.lock"),
+        changeset(&ours),
+        ours,
+        kernel_path(data),
+    ]
+    .into();
     for (_, hex) in &names {
         keep.extend([blob(data, hex), tree_path(data, hex)]);
         for named in named(data, hex)?.unwrap_or_default() {
@@ -275,8 +289,10 @@ pub fn gc(
         }
     }
     let (mut gone, mut locks) = (Vec::new(), Vec::new());
+    // Another build's kernel goes: a VM keeps its mapping, a process its
+    // open file, and a checkpoint maps the reader's own kernel.
     let roots = if images.is_empty() {
-        ["oci", "layers", "tree", "meta"].map(|dir| data.join(dir)).to_vec()
+        ["oci", "layers", "tree", "meta", "kernel"].map(|dir| data.join(dir)).to_vec()
     } else {
         vec![data.join("oci"), converted(data, ""), tree_path(data, "")]
     };
@@ -534,8 +550,8 @@ mod tests {
 
     /// `nook gc` keeps what the names reach at the current versions and
     /// removes the rest: an older version's directory, an image no name
-    /// has, and a killed write's file, but not a live one's; a dry run
-    /// removes nothing.
+    /// has, another build's kernel, and a killed write's file, but not a
+    /// live one's nor this build's kernel; a dry run removes nothing.
     #[test]
     fn gc_keeps_what_the_names_reach() {
         let data = std::env::temp_dir().join(format!("nook-gc-{}", process::id()));
@@ -563,9 +579,15 @@ mod tests {
         let live = converted(&data, &format!("{layer}.tmp{}-0", process::id()));
         fs::write(&killed, b"").unwrap();
         fs::write(&live, b"").unwrap();
+        let stale_kernel = data.join("kernel/0123456789abcdef");
+        let ours_kernel = kernel_path(&data);
+        fs::create_dir_all(data.join("kernel")).unwrap();
+        fs::write(&stale_kernel, b"kernel").unwrap();
+        fs::write(&ours_kernel, b"kernel").unwrap();
         let mut goes: Vec<PathBuf> = old.into();
         let unnamed_blocks = converted(&data, &unnamed);
         goes.extend([blob(&data, &unnamed), changeset(&unnamed_blocks), unnamed_blocks, killed]);
+        goes.push(stale_kernel);
         goes.sort();
         let mut gone: Vec<PathBuf> =
             gc(&data, &[], true, false).unwrap().into_iter().map(|g| g.0).collect();
@@ -578,7 +600,7 @@ mod tests {
         assert!(kept.iter().all(|path| path.exists()));
         assert!(converted(&data, &layer).exists() && tree_path(&data, &named).exists());
         assert!(changeset(&converted(&data, &layer)).exists());
-        assert!(ours_path(&data).exists() && live.exists());
+        assert!(ours_path(&data).exists() && live.exists() && ours_kernel.exists());
         assert!(complete(&data, &named).unwrap());
         fs::remove_dir_all(&data).unwrap();
     }
