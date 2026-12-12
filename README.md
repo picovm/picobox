@@ -178,7 +178,7 @@ kernel's operations (`syscall`: LMbench, from one image), commands
 the commands are in the benchmark harness), and benchmarks' tasks
 (`tasks`), each run kept in the data directory; `replay` replays
 recorded tasks offline; the benchmark harness prints the suites'
-agreement with docker (a table).
+agreement with docker (a table) from the results store.
 How each is measured is in the benchmark documents; what changed the
 numbers, in the measurements.
 
