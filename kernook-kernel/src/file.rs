@@ -699,19 +699,20 @@ pub fn statx(dirfd: u64, path: u64, flags: u64, buf: u64) -> Result<u64> {
     Ok(0)
 }
 
-/// File system statistics: a tmpfs-like answer, the same everywhere.
+/// File system statistics: a tmpfs-like answer, the same everywhere, as
+/// x86-64's struct statfs (fifteen 8-byte words): 4 GiB in 4 KiB blocks,
+/// half of them free. Made, in kernook-kernel/data, by
+///
+/// ```sh
+/// # f_type (TMPFS_MAGIC), f_bsize, f_blocks, f_bfree, f_bavail, f_files,
+/// # f_ffree, f_fsid, f_namelen, f_frsize; then f_flags and f_spare, 0
+/// perl -e 'print pack "q<10 x40", 0x01021994, 4096, 1 << 20, 1 << 19, 1 << 19,
+///     0, 0, 0, 255, 4096' > statfs.bin
+/// ```
+const STATFS: &[u8; 120] = include_bytes!("../data/statfs.bin");
+
 pub fn statfs(buf: u64) -> Result<u64> {
-    // SAFETY: a C struct of integers: all zeros is a value.
-    let mut st: statfs = unsafe { core::mem::zeroed() };
-    st.f_type = TMPFS_MAGIC as _;
-    st.f_bsize = 4096;
-    st.f_frsize = 4096;
-    st.f_namelen = 255;
-    // 4 GiB in 4 KiB blocks, half of them free.
-    st.f_blocks = 1 << 20;
-    st.f_bfree = 1 << 19;
-    st.f_bavail = 1 << 19;
-    user::write_struct(buf, &st)?;
+    user::write_struct(buf, STATFS)?;
     Ok(0)
 }
 

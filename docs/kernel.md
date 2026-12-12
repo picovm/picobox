@@ -137,7 +137,7 @@ root, /proc's numbers) is a `Late`, set once, with no placeholder or
 **unsafe.** Each unsafe operation is its own block with a `// SAFETY:`
 comment naming what it relies on; `main.rs` denies `unsafe_op_in_unsafe_fn`
 and clippy's `undocumented_unsafe_blocks`, so a new one without its comment
-fails the lints. A comment is a claim, not a proof: nothing checks it. 42
+fails the lints. A comment is a claim, not a proof: nothing checks it. 41
 blocks, by what they touch:
 
 - System registers and instructions, 11: `arch.rs` 8 (the boot setup of
@@ -151,13 +151,13 @@ blocks, by what they touch:
 - The hypercall port, 3 (`hypercall.rs`: the call area as `Shared`, the
   port's `out`, the response's head by abi's `read_head`).
 - The statics, 2: `Global::get` and `Late::get` (`assume_init_mut`).
-- Raw pointers and plain data, 19: RAM through the direct map, 8
+- Raw pointers and plain data, 18: RAM through the direct map, 8
   (`frame.rs`'s frame tables and the inode table carved past FRAME_LISTS
   at boot, a frame's bytes, the give-back's counts in the free lists'
   unused slots; `paging.rs`'s page table; `main.rs`'s boot block and the
   image's metadata); the heap's free lists, 2 (`frame.rs`); the inode
   slots' raw `Rc` counts, 3 (`fs.rs`); C structs zeroed or read as bytes,
-  6 (`file.rs` 3, `exec.rs` 2, `user.rs`'s `write_struct`).
+  5 (`file.rs` 2, `exec.rs` 2, `user.rs`'s `write_struct`).
 
 Besides: `unsafe impl Sync for Global` and `GlobalAlloc for KernelHeap`
 (its two `unsafe fn`s), `wrmsr` (unsafe: an MSR or value the CPU refuses
