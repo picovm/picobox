@@ -61,13 +61,21 @@ Peak memory (MB, all a run starts, in a cgroup of its own; the least in bold):
 `wl`'s memory includes its own kernel and the VM (about 5 MB) and the
 files a run writes (in memory, as in a tmpfs).
 
-Live environments, milliseconds:
+Live environments (the benchmarks), milliseconds:
 
 | | `wl` | podman |
 |---|---|---|
-| Run a command in one | **2.5** | 770 |
-| Fork one | **2.2** | 1,440 (files only) |
+| Start one | **5.5** | 488 |
+| Run a command in one (`true`; `python3 -c 'print(1)'`) | **1.6**; **16.7** | 442; 407 |
+| Fork one (podman: `commit` and `run`, files only) | **3.1** | 1,069 |
+| Stop one | **20** | 812 |
 | A SWE-bench task's tests (astropy-12907) | 94,600 | **92,200** (gVisor: 116,500) |
+| Memory each holds, idle after a Python step (MB) | 23 | **0.8** |
+
+An idle podman container holds its `sleep` alone; an idle `wl`
+environment, its own kernel, the files programs wrote (in memory), and
+up to 32 MiB they freed, kept so that the next step starts without the
+host faulting pages in.
 
 ## Quick start
 
