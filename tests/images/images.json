@@ -73,12 +73,6 @@
       {"name": "waitid", "cmd": ["python3", "-"], "stdin_file": "waitid.py", "out": "None\nTrue 0 True 3 True\n3\nTrue 9 True\n"}
     ]
   },
-  "node": {
-    "image": "node@sha256:efd0ab5780c2d9ab1f0f869571a00d5edb17793bff4cce4a2792e3eb0ffc7562",
-    "cases": [
-      {"name": "v8-starts", "cmd": ["node", "-e", "console.log(1+1)"], "out": "2\n"}
-    ]
-  },
   "golang": {
     "image": "golang@sha256:e87b2a5f6df2dff71ea330d55d54f4979eb380ae58a7e3aabc9d53121243e689",
     "cases": [
@@ -100,7 +94,8 @@
       {"name": "jupyter-kernel-runs-cell", "entrypoint": "python3", "cmd": ["-"], "stdin_file": "jupyter-kernel-runs-cell.py", "out": "stream 3628800\nresult 42\n"},
       {"name": "docx-and-xlsx-round-trip", "entrypoint": "python3", "cmd": ["-"], "stdin_file": "docx-and-xlsx-round-trip.py", "out": "['Report', 'Sales rose 6 by 7.'] ['a', '', '', 'b']\n[('item', 'n', '=B2*B3'), ('x', 6, None), ('y', 7, None)]\n"},
       {"name": "matplotlib-png", "entrypoint": "python3", "cmd": ["-"], "stdin_file": "matplotlib-png.py", "out": "{'x': 4.5, 'y': 28.5}\nb'\\x89PNG\\r\\n\\x1a\\n' 7450 fa672941134d557c\n"},
-      {"name": "imagemagick-converts", "entrypoint": "sh", "cmd": ["-s"], "stdin_file": "imagemagick-converts.sh", "out": "PNG 120x80\nJPEG 40x60\n7e906be837e59e177afbac8e2266e6e0\n"}
+      {"name": "imagemagick-converts", "entrypoint": "sh", "cmd": ["-s"], "stdin_file": "imagemagick-converts.sh", "out": "PNG 120x80\nJPEG 40x60\n7e906be837e59e177afbac8e2266e6e0\n"},
+      {"name": "v8-starts", "entrypoint": "node", "cmd": ["-e", "console.log(1+1)"], "out": "2\n"}
     ]
   },
   "poppler": {
