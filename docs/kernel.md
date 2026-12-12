@@ -42,6 +42,11 @@ is checked against its mappings (`user.rs`, by `mm::accessible`).
 Threads and processes (`TASKS`) are touched only in `proc.rs`,
 `sched.rs`, and `signal.rs`; the rest go through `proc.rs`'s functions.
 
+New shared kernel state is a table and a number (a Copy index or
+inode number), not a new reference-counted type. The `Rc` types there
+are (nodes, open files, pipes, sockets, processes, address spaces) are
+replaced when their code is next rewritten, not for their own sake.
+
 ## Syscalls (`main.rs`, `fixed.rs`, `user.rs`, `vmm.rs`)
 
 `handle_syscall` dispatches on the number, in groups that each name the
