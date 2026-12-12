@@ -842,7 +842,7 @@ mod tests {
     /// one an accept names.
     #[test]
     fn an_accept_never_answers_stdin() {
-        let [listener, into] = [4, 5].map(|n| Channel::new(n).unwrap());
+        let [listener, into] = [5, 6].map(|n| Channel::new(n).unwrap());
         let accept = Hypercall::Accept { listener, into };
         assert!(check_response(&accept, &Response::to(&accept, 0, 0), 28).is_err());
     }
