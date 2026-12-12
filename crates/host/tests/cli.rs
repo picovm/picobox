@@ -186,7 +186,8 @@ copy.stop(); env.stop()
 "#;
     let python = concat!(env!("CARGO_MANIFEST_DIR"), "/../../python");
     let wl = env!("CARGO_BIN_EXE_wl");
-    let out = Command::new("python3").args(["-c", script, python, wl, &pinned("busybox")]).output();
+    let out =
+        Command::new("python3").args(["-B", "-c", script, python, wl, &pinned("busybox")]).output();
     let out = out.unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let expected = "(3, b'out\\nerr\\n')\n(0, b'a\\nb\\n')\n(0, b'a\\n')\n";
