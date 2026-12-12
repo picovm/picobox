@@ -20,15 +20,16 @@ use linux_raw_sys::general::*;
 
 /// What `f` is ready for, as POLL* bits (the same values as EPOLL*).
 fn ready(f: &OpenFile) -> u32 {
-    let (read, write) = match &f.node.borrow().kind {
-        Kind::Pipe(stream) => stream.ready(),
-        Kind::EventFd(count) => (*count > 0, true),
-        Kind::Socket(s) => crate::net::ready(s),
-        _ => (true, true),
+    let ((read, write), broken) = match &f.node.borrow().kind {
+        Kind::Pipe(stream) => (stream.ready(), stream.broken()),
+        Kind::EventFd(count) => ((*count > 0, true), false),
+        Kind::Socket(s) => (crate::net::ready(s), false),
+        _ => ((true, true), false),
     };
     let readable = if read && f.flags & O_ACCMODE != O_WRONLY { POLLIN } else { 0 };
     let writable = if write && f.flags & O_ACCMODE != O_RDONLY { POLLOUT } else { 0 };
-    readable | writable
+    let error = if broken && f.flags & O_ACCMODE != O_RDONLY { POLLERR } else { 0 };
+    readable | writable | error
 }
 
 /// A timeout in ms, negative for none (x86-64's poll), in ns.

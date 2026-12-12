@@ -34,6 +34,12 @@ pub struct Pipe {
     pub passcred: bool,
 }
 
+impl Pipe {
+    fn no_reader(&self) -> bool {
+        self.readers == 0 && self.had_reader
+    }
+}
+
 /// What a socketpair's write sent besides its bytes: the files it passed
 /// (SCM_RIGHTS) and its sender's credentials.
 struct Message {
@@ -207,9 +213,15 @@ impl Stream {
     /// How much a write may put in now (no limit with no reader left: it
     /// fails, EPIPE).
     pub fn room(&self) -> usize {
-        let gone = |p: &Pipe| p.readers == 0 && p.had_reader;
-        let room = |p: &Pipe| if gone(p) { usize::MAX } else { CAPACITY - p.buf.len() };
+        let room = |p: &Pipe| if p.no_reader() { usize::MAX } else { CAPACITY - p.buf.len() };
         self.tx.as_ref().map_or(0, |p| room(&p.borrow()))
+    }
+
+    /// Whether what this writes to has no reader left: poll's POLLERR, by
+    /// which asyncio learns a child's stdin closed (python-chess waits for
+    /// that after its engine quits).
+    pub fn broken(&self) -> bool {
+        self.tx.as_ref().is_some_and(|p| p.borrow().no_reader())
     }
 
     /// Whether a read, and a write, would go ahead now.

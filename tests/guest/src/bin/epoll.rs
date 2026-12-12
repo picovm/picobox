@@ -1,5 +1,6 @@
 //! Event loops: a non-blocking pipe, epoll (level- and edge-triggered),
-//! an eventfd, a socketpair, and a poll timeout.
+//! an eventfd, a socketpair, a poll timeout, and a pipe whose reader has
+//! gone.
 
 #![no_std]
 #![no_main]
@@ -267,5 +268,18 @@ fn main() -> u64 {
     let nodelay = opt(IPPROTO_TCP as u32, TCP_NODELAY, &mut got, &mut len);
     let reuse = opt(SOL_SOCKET, SO_REUSEADDR, &mut got, &mut len);
     println!("options read back: TCP_NODELAY {nodelay}, SO_REUSEADDR {reuse}");
+
+    // A pipe whose reader has gone reports EPOLLERR on its write end, even
+    // to EPOLLIN alone: how asyncio learns a child closed its stdin.
+    let mut fds = [0u32; 2];
+    syscall3(__NR_pipe2, fds.as_mut_ptr() as u64, 0, 0);
+    let ep4 = syscall3(__NR_epoll_create1, 0, 0, 0) as u64;
+    add(ep4, fds[1] as u64, EPOLLIN, 4);
+    println!("write end, reader open: {:?}", poll(ep4));
+    guest::close(fds[0] as u64);
+    let mut event = [0u8; 12];
+    let n = sys(__NR_epoll_pwait, ep4, event.as_mut_ptr() as u64, 1, 0);
+    let got = u32::from_le_bytes(event[..4].try_into().unwrap());
+    println!("write end, reader gone: {n}, EPOLLERR {}", got & EPOLLERR != 0);
     0
 }
