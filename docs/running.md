@@ -43,7 +43,11 @@ environment (the image's, each `-e K=V` setting K; init adds Docker's
 defaults: below), and the working directory, which the boot block
 passes to the kernel (created if missing). Destroying a VM takes
 about 10 ms (KVM waits for RCU grace periods), so `pbox run` exits
-first: a child inherits the VM and tears it down once `pbox` is gone.
+first: a child inherits the VM and tears it down once every thread of
+`pbox` is gone (a pidfd of it; on Linux 6.x a pidfd of a process is
+readable once its whole thread group has exited, and KVM's huge-page
+recovery thread is in that group: were the child gone before it,
+`pbox`'s exit would wait out the teardown).
 The child shares `pbox`'s memory (`CLONE_VM`; a fork copied guest
 RAM's page tables, 2 ms), and `pbox` closes its stdio before making
 it, so a harness reading the output until it closes doesn't wait out
