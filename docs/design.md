@@ -298,15 +298,27 @@ that runs untrusted code firewalls what it must).
 
 ## Limits
 
-Out of scope on purpose (a task that needs one stays
-unsupported, its note in the benchmark notes saying why): servers and daemons
-run for others, inbound connections (they would arrive as one more kind
-of input, if ever needed), distributed training, and architectures and
-hosts other than x86-64 no older than Intel's Haswell or AMD's Zen 3 (no
-checks for older hosts). A failure ends the process that caused it, but
-for two: RAM's limit is the VM's (out of memory ends the run; a harness
-gives more with `-m`), and so is every thread blocked for good. The speed
-of preparing an image (pull, convert) is not a goal.
+In scope (2026-11-12): daemons run for clients inside the
+environment, on loopback or Unix sockets (a mail system, sshd for git
+pushes, a web server the tests fetch from). A daemon runs only while a
+command runs: between commands the whole VM is paused at its read of
+the next one, so nothing runs and no virtual time passes; its processes
+wait in guest memory, as they are, until the next command, whose own
+waits (a test's retries and sleeps, its connections to the daemon) let
+the daemon run. So mailman's Postfix and Mailman, started by the
+solution's command, deliver the verifier's mail during the verifier's
+command, the mail queued then and delivered before its retries run out.
+
+Out of scope on purpose (a task that needs one
+stays unsupported, its note saying why): inbound
+connections from outside the environment and servers run for others
+(they would arrive as one more kind of input, if ever needed),
+distributed training, and architectures and hosts other than x86-64 no
+older than Intel's Haswell or AMD's Zen 3 (no checks for older hosts). A
+failure ends the process that caused it, but for two: RAM's limit is the
+VM's (out of memory ends the run; a harness gives more with `-m`), and
+so is every thread blocked for good. The speed of preparing an image
+(pull, convert) is not a goal.
 
 What the kernel assumes of the machine and the system it presents,
 true today and relied on: one file system and no mounts (every path's

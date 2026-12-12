@@ -89,8 +89,16 @@ pub fn socket(domain: u64, type_and_flags: u64, protocol: u64) -> Result<u64> {
     let state = match (family, ty) {
         // A Unix socket stays in the guest; a stream is all programs needed.
         (AF_UNIX, SOCK_STREAM) => State::Unconnected,
+        // A Unix datagram socket's pipe is its own queue of datagrams,
+        // which a send puts in the one bound at its address
+        // (`unix_datagram`), or at the path it connected to.
+        (AF_UNIX, SOCK_DGRAM) => {
+            let pipe = Pipe::socket(true);
+            let ends = Ends { rx: Some(pipe.clone()), tx: Some(pipe) };
+            State::Connected { ends, peer: Addr::Unix(Vec::new()) }
+        }
         (AF_INET | AF_INET6, SOCK_STREAM | SOCK_DGRAM) => State::Host(Outbound::new(family, ty)),
-        // Unix datagrams, raw IP, netlink, other families.
+        // Raw sockets, netlink, other families.
         _ => {
             let e = match family {
                 AF_UNIX => EOPNOTSUPP,
@@ -192,6 +200,13 @@ pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
         // Dissolving the association (glibc's getaddrinfo does, to reuse a
         // socket), its channel hung up; the next connect makes a new one.
         s.state = State::Host(Outbound::new(s.family, s.ty));
+        return Ok(0);
+    }
+    if s.family == AF_UNIX && s.ty == SOCK_DGRAM {
+        // Connecting only names the peer.
+        unix_datagram(&socket, addr)?;
+        let State::Connected { peer, .. } = &mut s.state else { unreachable!("a datagram socket") };
+        *peer = Addr::Unix(unix_path(addr)?.to_vec());
         return Ok(0);
     }
     match &s.state {
@@ -342,7 +357,28 @@ pub fn send(
     files: Vec<FileRef>,
     flags: u64,
 ) -> Result<u64> {
-    let sent = match &mut socket.borrow_mut().state {
+    let s = &mut *socket.borrow_mut();
+    let sent = match &mut s.state {
+        State::Connected { ends, peer } if s.family == AF_UNIX && s.ty == SOCK_DGRAM => {
+            if to.is_empty() && *peer == Addr::Unix(Vec::new()) {
+                return Err(ENOTCONN);
+            }
+            if s.local.is_some() {
+                crate::missing!("a Unix datagram's sender (received as unnamed)");
+            }
+            let to = if to.is_empty() { peer.bytes() } else { to.to_vec() };
+            let target = unix_datagram(socket, &to)?;
+            let sent = if Rc::ptr_eq(&target, socket) {
+                ends.send(bytes, files, nonblock)
+            } else {
+                let State::Connected { ends, .. } = &target.borrow().state else {
+                    unreachable!("a datagram socket")
+                };
+                ends.send(bytes, files, nonblock)
+            };
+            // A receiver gone or shut is refused, not a broken pipe.
+            return sent.map(|n| n as u64).map_err(|e| if e == EPIPE { ECONNREFUSED } else { e });
+        }
         State::Connected { ends, .. } => ends.send(bytes, files, nonblock).map(|n| n as u64),
         State::Host(host) => host.send(bytes, to, nonblock),
         _ => Err(if to.is_empty() { ENOTCONN } else { ENETUNREACH }),
@@ -359,7 +395,10 @@ pub fn recv(socket: &SocketRef, out: &mut [u8], nonblock: bool, peek: bool) -> R
     match &mut s.state {
         State::Connected { ends, peer } => {
             // An unnamed sender's address is empty, as Linux gives it.
-            let from = if *peer == Addr::Unix(Vec::new()) { Vec::new() } else { peer.bytes() };
+            // A datagram's sender is not kept: unnamed too.
+            let datagram = s.family == AF_UNIX && s.ty == SOCK_DGRAM;
+            let unnamed = *peer == Addr::Unix(Vec::new()) || datagram;
+            let from = if unnamed { Vec::new() } else { peer.bytes() };
             let (n, passed) = ends.recv(out, nonblock, peek, passcred)?;
             Ok(Received { len: n as u64, from, passed })
         }
@@ -388,7 +427,10 @@ pub fn unread(socket: &SocketRef) -> Option<usize> {
 
 /// How much a send may put in now (the in-guest stream's room).
 pub fn room(socket: &SocketRef) -> usize {
-    match &socket.borrow().state {
+    let s = socket.borrow();
+    match &s.state {
+        // A Unix datagram socket sends into others' pipes, not its own.
+        State::Connected { .. } if s.family == AF_UNIX && s.ty == SOCK_DGRAM => usize::MAX,
         State::Connected { ends, .. } => ends.room(),
         _ => usize::MAX,
     }
@@ -399,7 +441,13 @@ pub fn room(socket: &SocketRef) -> usize {
 /// receive is ENOTCONN, a host stream's send EPIPE), or a host socket's
 /// error or hangup.
 pub fn ready(socket: &SocketRef) -> ((bool, bool), u32) {
-    match &mut socket.borrow_mut().state {
+    let s = &mut *socket.borrow_mut();
+    match &mut s.state {
+        // Writable always, sending into others' pipes (not as Linux's,
+        // which asks the connected peer's).
+        State::Connected { ends, .. } if s.family == AF_UNIX && s.ty == SOCK_DGRAM => {
+            ((ends.ready().0, true), 0)
+        }
         State::Connected { ends, .. } => (ends.ready(), 0),
         State::Listening(queue) => ((!queue.is_empty(), false), 0),
         State::Host(host) if host.stream && host.channel.is_none() => ((false, true), POLLHUP),
@@ -506,12 +554,25 @@ fn can_accept(socket: &SocketRef, listener: &SocketRef) -> bool {
 /// listens: refused, as Linux's answer for one no one bound, after which
 /// libxcb tries the X server's path.
 fn unix_listener(socket: &SocketRef, addr: &[u8]) -> Result<SocketRef> {
+    unix_bound(addr)?.filter(|listener| can_accept(socket, listener)).ok_or(ECONNREFUSED)
+}
+
+/// The Unix datagram socket bound at a path, as `unix_listener` finds a
+/// listener: `EPROTOTYPE` if a stream's.
+fn unix_datagram(socket: &SocketRef, addr: &[u8]) -> Result<SocketRef> {
+    let bound = unix_bound(addr)?.ok_or(ECONNREFUSED)?;
+    let datagram = Rc::ptr_eq(&bound, socket) || bound.borrow().ty == SOCK_DGRAM;
+    if datagram { Ok(bound) } else { Err(EPROTOTYPE) }
+}
+
+/// The socket bound at a Unix address's path, if any: ENOENT with no file
+/// there. No abstract name is bound, so none is found.
+fn unix_bound(addr: &[u8]) -> Result<Option<SocketRef>> {
     if is_abstract_unix(addr) {
         return Err(ECONNREFUSED);
     }
     let inode = fs::path_at(AT_FDCWD as u64, unix_path(addr)?, true)?;
-    let listener = UNIX.get().get(&inode.borrow().ino).and_then(Weak::upgrade);
-    listener.filter(|listener| can_accept(socket, listener)).ok_or(ECONNREFUSED)
+    Ok(UNIX.get().get(&inode.borrow().ino).and_then(Weak::upgrade))
 }
 
 /// The listener on `at`'s port, `at` being one of the guest's own

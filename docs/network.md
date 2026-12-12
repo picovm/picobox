@@ -179,8 +179,23 @@ an unbound client) has an empty address in a receive. Abstract names (a
 leading NUL) aren't there: binding one is `EINVAL`, and connecting to one
 is refused, as Linux answers for a name no one bound, so libxcb goes on
 to the X server's path (Xvfb binds both); both are logged as missing.
-Datagrams, and the abstract name Linux binds an unbound socket to at
-`listen`, aren't there either.
+The abstract name Linux binds an unbound socket to at `listen` isn't
+there either.
+
+A Unix datagram socket (Postfix's master and its postlogd, syslog's
+`/dev/log`) is its own queue of datagrams, a packet pipe (`pipe::Ends`
+whose two ends are the same pipe): a read takes one datagram, dropping
+what doesn't fit, and waits on the pipe's read side; `bind` names it by
+path as a stream's. A send goes into the queue of the datagram socket
+bound at its address, or at the path it connected to (connecting only
+names the path, found again at each send): `ECONNREFUSED` with none
+bound there or its reader gone or shut (no SIGPIPE), `EPROTOTYPE` at a
+stream's, `ENOTCONN` with neither address nor peer. A sender to a full
+queue waits on that pipe's write side, which the receiver's read wakes
+(a packet pipe's read always does). It polls writable always (Linux's
+asks the connected peer's queue: a known difference from Linux). A datagram's sender is
+not kept: a receive reports it unnamed, logged as missing when the
+sender was bound.
 
 The VMM's sockets are the host's, and nothing limits where they go: the
 host's own addresses (a loopback port no listener in the guest takes is

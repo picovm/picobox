@@ -14,11 +14,11 @@
 #![no_std]
 #![no_main]
 
-use guest::errno::{EADDRINUSE, ECONNREFUSED, EINVAL, EPIPE};
+use guest::errno::{EADDRINUSE, EAGAIN, ECONNREFUSED, EINVAL, ENOTCONN, EPIPE, EPROTOTYPE};
 use guest::linux::*;
 use guest::net::{
     AF_UNIX, MSG_CTRUNC, MSG_DONTWAIT, MSG_NOSIGNAL, MSG_PEEK, SCM_CREDENTIALS, SCM_RIGHTS,
-    SO_PASSCRED, SO_PEERCRED, SOCK_SEQPACKET, SOCK_STREAM, SOL_SOCKET,
+    SHUT_RD, SO_PASSCRED, SO_PEERCRED, SOCK_DGRAM, SOCK_SEQPACKET, SOCK_STREAM, SOL_SOCKET,
 };
 use guest::{println, syscall6};
 
@@ -212,5 +212,67 @@ fn main() -> u64 {
     let total: i64 = (0..30).map(|_| recv(t, &mut got, &mut [], 0).0).sum();
     guest::wait(child);
     println!("seqpacket messages past the room: {total} bytes read");
+
+    // Datagrams (Postfix's master and postlogd, syslog's /dev/log): to the
+    // socket bound at a path, by sendto or once connected; a read takes
+    // one, what doesn't fit dropped; none there, EAGAIN. To a path with no
+    // datagram socket bound, refused (a stream's, EPROTOTYPE); with no
+    // address and no peer, ENOTCONN. It polls writable.
+    let dgram = || syscall6(__NR_socket, AF_UNIX as u64, SOCK_DGRAM as u64, 0, 0, 0, 0) as u64;
+    addr[2..12].copy_from_slice(b"data/dgrm\0");
+    let at = addr.as_ptr() as u64;
+    let (d, c) = (dgram(), dgram());
+    syscall6(__NR_bind, d, at, 16, 0, 0, 0);
+    let to = syscall6(__NR_sendto, c, b"one".as_ptr() as u64, 3, 0, at, 16);
+    let connected = syscall6(__NR_connect, c, at, 16, 0, 0, 0);
+    let sent = syscall6(__NR_sendto, c, b"twotwo".as_ptr() as u64, 6, 0, 0, 0);
+    let mut four = [0u8; 4];
+    let (b4, n4) = (four.as_mut_ptr() as u64, four.len() as u64);
+    let first = syscall6(__NR_recvfrom, d, b4, n4, MSG_DONTWAIT as u64, 0, 0);
+    let second = syscall6(__NR_recvfrom, d, b4, n4, MSG_DONTWAIT as u64, 0, 0);
+    let none = syscall6(__NR_recvfrom, d, b4, n4, MSG_DONTWAIT as u64, 0, 0);
+    println!("datagrams: sendto {to}, connect {connected}, send {sent}; read {first}, {second}");
+    println!("then EAGAIN {}; it reads {:?}", -none == EAGAIN as i64, core::str::from_utf8(&four));
+    let mut p = [c as u32 as u64 | ((POLLIN | POLLOUT) as u64) << 32];
+    guest::syscall3(__NR_poll, p.as_mut_ptr() as u64, 1, 0);
+    let stream = socket();
+    addr[2..12].copy_from_slice(b"data/strm\0");
+    syscall6(__NR_bind, stream, at, 16, 0, 0, 0);
+    let refused = syscall6(__NR_sendto, dgram(), b"x".as_ptr() as u64, 1, 0, at, 16);
+    let alone = syscall6(__NR_sendto, dgram(), b"x".as_ptr() as u64, 1, 0, 0, 0);
+    println!(
+        "polls {}; to a stream EPROTOTYPE {}; no peer ENOTCONN {}",
+        p[0] >> 48,
+        -refused == EPROTOTYPE as i64,
+        -alone == ENOTCONN as i64
+    );
+
+    // Waits: a blocked receive woken by a send from another process, a
+    // poller woken by one, and a sender to a full receiver going on as it
+    // reads (Linux's queue holds 10 datagrams, ours 64 KiB of them: both
+    // block a sender of 100 of 1,000 bytes).
+    let kilo = [7u8; 1000];
+    if guest::fork() == 0 {
+        for _ in 0..100 {
+            syscall6(__NR_sendto, c, kilo.as_ptr() as u64, 1000, 0, 0, 0);
+        }
+        guest::exit(0);
+    }
+    let mut p = [d as u32 as u64 | (POLLIN as u64) << 32];
+    let polled = guest::syscall3(__NR_poll, p.as_mut_ptr() as u64, 1, u64::MAX);
+    let mut got = 0;
+    for _ in 0..100 {
+        got += syscall6(__NR_recvfrom, d, four.as_mut_ptr() as u64, 4, 0, 0, 0);
+    }
+    guest::wait(-1);
+    println!("waited: poll {polled}, then 100 reads of {got} bytes");
+
+    // Shut for reading, it takes no more (Linux's EPIPE, ours ECONNREFUSED).
+    syscall6(__NR_shutdown, d, SHUT_RD as u64, 0, 0, 0, 0);
+    let shut = syscall6(__NR_sendto, c, b"x".as_ptr() as u64, 1, MSG_NOSIGNAL as u64, 0, 0);
+    println!("to one shut for reading: fails {}", shut < 0);
+    for path in [c"data/dgrm", c"data/strm"] {
+        guest::syscall3(__NR_unlinkat, AT_FDCWD as u64, path.as_ptr() as u64, 0);
+    }
     0
 }
