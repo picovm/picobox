@@ -154,7 +154,10 @@ impl<H: Host, W: Write> Host for Record<H, W> {
         let mut event = [IoSlice::new(&len), IoSlice::new(&response), IoSlice::new(&data[..n])];
         let mut parts = &mut event[..];
         while !parts.is_empty() {
-            let written = self.out.write_vectored(parts)?;
+            let written = match self.out.write_vectored(parts) {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                written => written?,
+            };
             if written == 0 {
                 return Err(io::ErrorKind::WriteZero.into());
             }
@@ -609,6 +612,40 @@ mod tests {
         assert_eq!(parse(&console).unwrap().0, header());
         let short = &frame[4..boot + size_of::<Boot>() - 1];
         assert!(super::header(short).is_err());
+    }
+
+    /// A file that takes 3 bytes a write, after an interrupted one each
+    /// time: what a signal to the VMM (--sample, stop) and a short write do.
+    #[derive(Default)]
+    struct Choppy {
+        bytes: Vec<u8>,
+        interrupted: bool,
+    }
+
+    impl Write for Choppy {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.interrupted = !self.interrupted;
+            if self.interrupted {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            let n = buf.len().min(3);
+            self.bytes.extend(&buf[..n]);
+            Ok(n)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Interrupted and short writes make the journal a whole one does.
+    #[test]
+    fn an_interrupted_write_is_retried() {
+        let host = Live::new(Fake { inputs: vec![b"x\n", b"yz\n", b""], ..Fake::default() });
+        let mut choppy = Choppy::default();
+        let mut rec = Record::new(host, &mut choppy, &header()).unwrap();
+        let Ran::Exited(_) = guest(&mut rec).unwrap() else { panic!("paused") };
+        rec.finish().unwrap();
+        assert_eq!(replay(&choppy.bytes).unwrap(), b"> x\n> yz\n");
     }
 
     #[test]
