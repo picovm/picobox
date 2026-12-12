@@ -170,7 +170,9 @@ no record, and no inode number (a VMM channel's end, fd 0 to 2's; a pipe's end; 
 others a kind at a time). An object's fstat is made from its kind, as
 Linux's anonymous inode answers (`OpenFile::object_record`): a channel a
 pipe of its own (`S_IFIFO` 0600, its link `pipe:[N]`), a pipe's end its
-pipe's (`S_IFIFO` 0600, one number for both its ends, as Linux's), an eventfd
+pipe's (`S_IFIFO` 0600, one number for both its ends, as Linux's: the
+pipe's address in the kernel's heap, the same in every run and replay,
+since the heap's allocations come in one order), an eventfd
 or an epoll `S_IFREG` 0600, one name, no size, time 0, and one number for them all
 (Linux's one inode), past any tree file's. A change of its mode, ids,
 or time (`fchmod`, `fchown`, `futimens`) is `EOPNOTSUPP`, as Linux's.
