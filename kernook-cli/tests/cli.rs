@@ -72,7 +72,8 @@ fn log_only_when_asked() {
 }
 
 /// `--trace` prints a line per syscall, which `--log` doesn't, and a
-/// journal recorded without it replays with it (`a_trace_changes_nothing`).
+/// journal recorded without it replays with it (`a_trace_changes_nothing`);
+/// an environment (`-d`) refuses it, as it does `--profile`.
 #[test]
 fn trace_only_when_asked() {
     let image = pinned("busybox");
@@ -84,6 +85,9 @@ fn trace_only_when_asked() {
     assert!(!stderr(&["run", "--log", "--record", journal, &image, "echo", "hi"]).contains(write));
     assert!(stderr(&["run", "--trace", &image, "echo", "hi"]).contains(write));
     assert!(stderr(&["replay", "--trace", journal]).contains(write));
+    let detached = nook_command().args(["run", "-d", "--trace", &image]).output().unwrap();
+    let why = String::from_utf8_lossy(&detached.stderr);
+    assert!(!detached.status.success() && why.contains("--trace"), "{why}");
 }
 
 /// A trace's line joins its journal: cat's two sendfiles from stdin, at
