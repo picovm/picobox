@@ -619,9 +619,10 @@ pub fn channel(socket: &SocketRef) -> Option<u32> {
 /// socket's name holds it instead (`bind_path`).
 static BOUND: Global<BTreeMap<Port, Weak<RefCell<Socket>>>> = Global::new(BTreeMap::new());
 
-/// A bound socket's key in `BOUND`: its family and port (an alias, as
-/// clippy finds the map's type too complex without it).
-type Port = (u32, u16);
+/// A bound socket's key in `BOUND`: its family, type, and port, as each
+/// protocol has its own ports (an alias, as clippy finds the map's type
+/// too complex without it).
+type Port = (u32, u32, u16);
 
 /// A socket bound to a port lets it go as it drops: the port's entry is its
 /// own if dead now (an `Rc`'s count is 0 while its value drops, and only a
@@ -631,7 +632,7 @@ impl Drop for Socket {
     fn drop(&mut self) {
         let Some(Addr::Inet(at)) = &self.local else { return };
         let bound = BOUND.get();
-        let port = (self.family, at.port());
+        let port = (self.family, self.ty, at.port());
         if bound.get(&port).is_some_and(|entry| entry.strong_count() == 0) {
             bound.remove(&port);
         }
@@ -663,15 +664,15 @@ fn bind_port(socket: &SocketRef, s: &mut Socket, at: SocketAddr) -> Result<()> {
         return Err(EADDRNOTAVAIL);
     }
     // Per family, as Linux keeps them when IPv6 is IPv6 only (Redis binds
-    // 0.0.0.0 and [::] to one port).
+    // 0.0.0.0 and [::] to one port), and per type.
     let bound = BOUND.get();
-    let taken = |port| bound.contains_key(&(s.family, port));
+    let taken = |port| bound.contains_key(&(s.family, s.ty, port));
     let port = match at.port() {
         0 => free_port(taken)?,
         p if taken(p) => return Err(EADDRINUSE),
         p => p,
     };
-    bound.insert((s.family, port), Rc::downgrade(socket));
+    bound.insert((s.family, s.ty, port), Rc::downgrade(socket));
     s.local = Some(Addr::Inet(SocketAddr::new(at.ip(), port)));
     Ok(())
 }
@@ -723,7 +724,7 @@ fn port_listener(socket: &SocketRef, at: SocketAddr) -> Option<SocketRef> {
     let bound = BOUND.get();
     families
         .iter()
-        .filter_map(|&family| bound.get(&(family, at.port()))?.upgrade())
+        .filter_map(|&family| bound.get(&(family, SOCK_STREAM, at.port()))?.upgrade())
         .find(|listener| can_accept(socket, listener))
 }
 

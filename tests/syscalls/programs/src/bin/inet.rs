@@ -4,8 +4,9 @@
 //! cuts it to 128; a bound socket's name is its family's sockaddr,
 //! however long the one bind was given, and an accepted one's is its
 //! listener's; an accepted one's close leaves its listener's port bound,
-//! a bound one's frees its own; accept4's flags other than SOCK_NONBLOCK
-//! and SOCK_CLOEXEC are EINVAL. A stream never connected is hung
+//! a bound one's frees its own; a TCP listener's port is UDP's to bind
+//! too; accept4's flags other than SOCK_NONBLOCK and SOCK_CLOEXEC are
+//! EINVAL. A stream never connected is hung
 //! up and writable to poll, select, and epoll, and its receive is
 //! ENOTCONN, blocking or not,
 //! its send EPIPE; so is a Unix stream's poll. poll and epoll report a
@@ -28,7 +29,7 @@
 #![no_std]
 #![no_main]
 
-use guest::errno::{ECONNREFUSED, EFAULT, EINPROGRESS, EINVAL, ENOTCONN, EPIPE};
+use guest::errno::{EADDRINUSE, ECONNREFUSED, EFAULT, EINPROGRESS, EINVAL, ENOTCONN, EPIPE};
 use guest::linux::*;
 use guest::net::{
     AF_INET, AF_INET6, AF_UNIX, IP_OPTIONS, IPPROTO_IP, MSG_DONTWAIT, MSG_NOSIGNAL, SO_ERROR,
@@ -115,6 +116,32 @@ fn main() -> u64 {
     syscall3(__NR_close, first, 0, 0);
     let again = syscall4(__NR_bind, inet(), own_addr, 16, 0);
     println!("its port bound again after its close: {again}");
+    // A TCP listener's port is free for UDP, as each protocol has its
+    // ports (a resolver's UDP socket beside a server's), but not for more
+    // UDP until that one closes. Natively the host's other sockets may
+    // hold the port TCP picked for UDP: up to 10 tries, each a new port.
+    let udp = || syscall4(__NR_socket, AF_INET as u64, SOCK_DGRAM as u64, 0, 0) as u64;
+    let (mut first, mut udp_bound) = (0, 0);
+    for _ in 0..10 {
+        own[2..4].fill(0);
+        let mut len = own.len() as u32;
+        let tcp = inet();
+        syscall4(__NR_bind, tcp, own_addr, 16, 0);
+        syscall4(__NR_listen, tcp, 8, 0, 0);
+        syscall4(__NR_getsockname, tcp, own_addr, &raw mut len as u64, 0);
+        first = udp();
+        udp_bound = syscall4(__NR_bind, first, own_addr, 16, 0);
+        if udp_bound == 0 {
+            break;
+        }
+    }
+    let udp_again = syscall4(__NR_bind, udp(), own_addr, 16, 0);
+    syscall3(__NR_close, first, 0, 0);
+    let after_close = syscall4(__NR_bind, udp(), own_addr, 16, 0);
+    println!(
+        "a TCP port: UDP binds {udp_bound}, again EADDRINUSE {}, after its close {after_close}",
+        -udp_again == EADDRINUSE as i64
+    );
 
     // A datagram to a Unix socket's path, /x, from each family's UDP socket.
     let mut unix = [0u8; 16];
