@@ -294,6 +294,20 @@ pub fn resolve_parent<'a>(start: &NodeRef, path: &'a [u8]) -> Result<(NodeRef, &
     }
 }
 
+/// Put a file with `data` at `dir`/`name`, in place of what was there, as
+/// Docker does with /etc/resolv.conf; `dir` is created if missing.
+pub fn replace_file(dir: &[u8], name: &[u8], data: &[u8]) {
+    let mut d = root();
+    for part in dir.split(|&b| b == b'/').filter(|p| !p.is_empty()) {
+        d = resolve(&d, part, true)
+            .or_else(|_| insert(&d, part, S_IFDIR | 0o755, empty_dir()))
+            .unwrap();
+    }
+    entries(&d).unwrap().remove(name);
+    let file = Kind::File(Data::Owned(data.to_vec()));
+    insert(&d, name, S_IFREG | 0o644, file).unwrap();
+}
+
 /// Add a new node named `name` to `dir`.
 pub fn insert(dir: &NodeRef, name: &[u8], mode: u32, kind: Kind) -> Result<NodeRef> {
     let mut entries = entries(dir)?;

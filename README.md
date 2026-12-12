@@ -140,9 +140,8 @@ the same arguments as `docker run`):
 echo 'print(6 * 7)' | ./wl.sh run -i --record j.wl python:3-slim python3   # 42
 ./wl.sh replay j.wl                                           # 42 again
 
-# With --net its sockets are ours (no DNS yet: use an address). A recorded
-# fetch replays offline.
-./wl.sh run --net --record f.wl busybox:musl wget -qO- http://1.1.1.1/cdn-cgi/trace
+# With --net its sockets are ours. A recorded run replays offline.
+./wl.sh run --net --record f.wl python:3-slim pip install six
 ./wl.sh replay f.wl
 
 ./wl.sh run --profile python:3-slim pip --version             # also log where the kernel's time went

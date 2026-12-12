@@ -31,9 +31,14 @@
 //! data; the answer is a result (i64: >= 0, or -errno) and the op's data:
 //!
 //! ```text
-//! NET_CONNECT   socket: the type (SOCK_*), data: a sockaddr; result: a socket
-//! NET_SEND      data: the bytes; result: how many were sent
-//! NET_RECV      data: the most to receive (u32); result: how many; data: them
+//! NET_SOCKET    socket: the type (SOCK_STREAM or SOCK_DGRAM), data: the
+//!               family (u32, AF_INET or AF_INET6); result: a new socket
+//! NET_CONNECT   data: a sockaddr (connecting waits)
+//! NET_SEND      data: a sockaddr's length (u32: 0 for none, to send to the
+//!               peer) and the sockaddr, then the bytes; result: how many sent
+//! NET_RECV      data: the most to receive (u32); result: how many; data: the
+//!               sender's sockaddr's length (u32) and the sockaddr (in
+//!               NET_ADDR_SIZE bytes), then the bytes
 //! NET_SHUTDOWN  data: how (u32)
 //! NET_CLOSE
 //! NET_WAIT      data: a timeout (u64 ns, u64::MAX for none), then sockets and
@@ -41,11 +46,12 @@
 //!               passed; data: each socket's events that came (u32s)
 //! ```
 //!
-//! Sockets are the VMM's host sockets, non-blocking once connected.
+//! Sockets are the VMM's host sockets; only connecting waits.
 //!
 //! Boot information, little-endian: the image's length (u64), argc (u32),
-//! envc (u32), flags (u32, `BOOT_*`), then argc + envc + 1 NUL-terminated
-//! strings: the command, its environment, and its working directory.
+//! envc (u32), flags (u32, `BOOT_*`), then argc + envc + 2 NUL-terminated
+//! strings: the command, its environment, its working directory, and an
+//! /etc/resolv.conf to put in place of the image's (empty for none).
 
 #![no_std]
 
@@ -78,12 +84,15 @@ pub const READ: u64 = 0x40_0000_0018;
 pub const NET: u64 = 0x40_0000_0020;
 pub const EXIT_PANIC: u64 = 256;
 
-pub const NET_CONNECT: u32 = 1;
-pub const NET_SEND: u32 = 2;
-pub const NET_RECV: u32 = 3;
-pub const NET_SHUTDOWN: u32 = 4;
-pub const NET_CLOSE: u32 = 5;
-pub const NET_WAIT: u32 = 6;
+pub const NET_SOCKET: u32 = 1;
+pub const NET_CONNECT: u32 = 2;
+pub const NET_SEND: u32 = 3;
+pub const NET_RECV: u32 = 4;
+pub const NET_SHUTDOWN: u32 = 5;
+pub const NET_CLOSE: u32 = 6;
+pub const NET_WAIT: u32 = 7;
+/// Room for a sockaddr_in6, the largest internet address.
+pub const NET_ADDR_SIZE: usize = 28;
 
 pub const IMAGE: u64 = 0x60_0000_0000;
 

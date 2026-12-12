@@ -22,6 +22,8 @@ pub struct Header {
     pub cwd: String,
     pub stdin: bool,
     pub net: bool,
+    /// /etc/resolv.conf, if the program has the network (else empty).
+    pub resolv_conf: String,
 }
 
 impl Header {
@@ -29,6 +31,7 @@ impl Header {
         json!({
             "image": self.image, "cmd": self.cmd, "env": self.env,
             "cwd": self.cwd, "stdin": self.stdin, "net": self.net,
+            "resolv_conf": self.resolv_conf,
         })
     }
 
@@ -46,6 +49,7 @@ impl Header {
             cwd: v["cwd"].as_str()?.into(),
             stdin: v["stdin"].as_bool()?,
             net: v["net"].as_bool()?,
+            resolv_conf: v["resolv_conf"].as_str()?.into(),
         })
     }
 }
@@ -270,6 +274,7 @@ mod tests {
             cwd: "/".into(),
             stdin: true,
             net: true,
+            resolv_conf: "nameserver 1.1.1.1\n".into(),
         }
     }
 

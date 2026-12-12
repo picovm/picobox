@@ -104,7 +104,7 @@ pub fn vm_log(
 ) -> (Outcome, String) {
     let run = || {
         let flags = if stdin.is_some() { BOOT_STDIN } else { 0 };
-        let mut vm = Vm::new(image, cmd, env, cwd, flags).unwrap();
+        let mut vm = Vm::new(image, cmd, env, cwd, "", flags).unwrap();
         let mut host = Captured {
             stdin: stdin.unwrap_or_default(),
             ..Captured::default()

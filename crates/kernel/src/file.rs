@@ -156,7 +156,7 @@ fn read_at(f: &OpenFile, out: &mut [u8], off: u64) -> Result<u64> {
             crate::sys::random(out);
             out.len()
         }
-        Kind::Inet(s) => return crate::net::recv(s, out, f.flags & O_NONBLOCK != 0),
+        Kind::Inet(s) => return crate::net::read(s, out, f.flags & O_NONBLOCK != 0),
         Kind::Dir { .. } => return Err(EISDIR),
         _ => 0,
     };
@@ -211,7 +211,7 @@ fn write_bytes(f: &FileRef, bytes: &[u8]) -> Result<u64> {
             crate::proc::event();
         }
         Kind::Dev(Dev::Console) => console_write(bytes),
-        Kind::Inet(s) => return crate::net::send(s, bytes, f.flags & O_NONBLOCK != 0),
+        Kind::Inet(s) => return crate::net::write(s, bytes, f.flags & O_NONBLOCK != 0),
         _ => {}
     }
     Ok(bytes.len() as u64)

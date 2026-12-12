@@ -23,7 +23,7 @@ fn ready(f: &OpenFile) -> u32 {
             tx.as_ref().is_some_and(|p| p.borrow().readers > 0),
         ),
         Kind::EventFd(count, _) => (*count > 0, true),
-        Kind::Inet(s) => (s.borrow().readable, s.borrow().writable),
+        Kind::Inet(s) => crate::net::ready(s),
         _ => (true, true),
     };
     let readable = f.flags & O_ACCMODE != O_WRONLY && read;

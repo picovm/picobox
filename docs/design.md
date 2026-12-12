@@ -250,16 +250,24 @@ in place). The format is described in `crates/image/src/lib.rs`.
 Internet sockets go to the VMM at the socket level, as gVisor's host
 network and libkrun's TSI do: the VMM makes the calls on host sockets, so
 the host's TCP/IP does the protocol, and there is no network stack in the
-guest and no network card. A guest socket gets a host socket when it
-connects; the VMM's connect blocks (the whole VM waits), and after that
-the host socket is non-blocking. The kernel keeps what programs see: the
-fd, the peer, and readiness for poll and epoll, which is what the VMM
-last said: it starts as ready, a receive or send that would block clears
-it, and the VMM's answer to a wait sets it again. Options are accepted and
-ignored; the local address reads as any address, port 0. Only connected
-sockets so far (TCP clients, and UDP that connects or sends to an
-address); no `bind`, `listen`, or `accept`, and no DNS configuration.
+guest and no network card. Each guest socket is a host socket; the VMM's
+connect blocks (the whole VM waits), and its sends and receives don't. A
+send can name an address and a receive reports the sender, so UDP works
+connected or not; `sendmmsg` and `recvmsg` (the resolvers' calls) are
+`sendto` and `recvfrom` over iovecs. The kernel keeps what programs see:
+the fd, the peer, and readiness: poll and epoll ask the VMM (a wait with
+no time to wait), a receive or send that would block marks the socket not
+ready, and the VMM's answer to a wait marks it ready again. Options are
+accepted and ignored; the local address reads as any address, port 0, and
+binding is only to that. Clients only so far: no `listen` or `accept`.
 Without `--net` there are no internet sockets (`EAFNOSUPPORT`).
+
+DNS is the program's own (libc reads `/etc/resolv.conf` and asks over
+UDP), so it needs only that file: with `--net`, `wl` puts one in place of
+the image's, as Docker does, from the host's (without loopback
+nameservers; on systemd hosts the upstream ones), or Google's when the
+host has none. It is in the boot block and the journal's header, so a
+replay has the same.
 
 Open connections are host state, outside the VM: they won't survive a
 fork of the VM, and a replay never opens them (the journal answers).
@@ -268,8 +276,8 @@ fork of the VM, and a replay never opens them (the journal answers).
 
 `wl run --record FILE` writes a run's transcript: a JSON header line with
 what ran (the image's manifest digest, the command, environment, and
-directory as resolved from its config, and whether it had stdin and the
-network), then a record per read of stdin (`I`), per write of output
+directory as resolved from its config, whether it had stdin and the
+network, and its `/etc/resolv.conf`), then a record per read of stdin (`I`), per write of output
 (`O`), and per network request (`N`: the request, then its answer), each
 a tag and then a u32 length and bytes, and at the end `E` and the exit
 (u16; 256 for a kernel panic). It wraps the `Host`, so it sees exactly

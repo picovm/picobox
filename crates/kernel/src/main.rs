@@ -89,13 +89,14 @@ extern "C" fn kmain() -> ! {
     net::init(flags & worldline_abi::BOOT_NET != 0);
     prof::init(flags & worldline_abi::BOOT_PROFILE != 0);
 
-    // The boot strings: argc arguments, envc environment entries, the cwd.
+    // The boot strings: argc arguments, envc environment entries, the cwd,
+    // and /etc/resolv.conf.
     let argc = unsafe { BOOT.add(8).cast::<u32>().read() } as usize;
     let envc = unsafe { BOOT.add(12).cast::<u32>().read() } as usize;
     assert!(argc >= 1 && argc + envc <= 256, "bad boot command");
     let mut next = BOOT.wrapping_add(20);
-    let strings: [&[u8]; 257] = core::array::from_fn(|i| {
-        if i > argc + envc {
+    let strings: [&[u8]; 258] = core::array::from_fn(|i| {
+        if i > argc + envc + 1 {
             return &[][..];
         }
         let s = unsafe { core::ffi::CStr::from_ptr(next.cast()) }.to_bytes();
@@ -108,6 +109,9 @@ extern "C" fn kmain() -> ! {
         .map(|s| s.to_vec())
         .collect();
     fd::set_cwd(strings[argc + envc]);
+    if let resolv @ [_, ..] = strings[argc + envc + 1] {
+        fs::replace_file(b"/etc", b"resolv.conf", resolv);
+    }
     let cmd = argv[0].clone();
     match exec::exec(&cmd, argv, envp, true) {
         Ok((entry, sp, exe)) => {
@@ -194,8 +198,11 @@ fn syscall(frame: &mut TrapFrame) {
             __NR_rseq | __NR_set_robust_list => Err(ENOSYS), // glibc copes
             __NR_socket => net::socket(a0, a1),
             __NR_connect => net::connect(a0, a1, a2),
-            __NR_sendto => net::sendto(a0, a1, a2, a4, a5),
-            __NR_recvfrom => net::recvfrom(a0, a1, a2, a4, a5),
+            __NR_bind => net::bind(a0, a1, a2),
+            __NR_sendto => net::sendto(a0, a1, a2, a3, a4, a5),
+            __NR_recvfrom => net::recvfrom(a0, a1, a2, a3, a4, a5),
+            __NR_sendmmsg => net::sendmmsg(a0, a1, a2, a3),
+            __NR_recvmsg => net::recvmsg(a0, a1, a2),
             __NR_shutdown => net::shutdown(a0, a1),
             __NR_getsockname => net::getsockname(a0, a1, a2),
             __NR_getpeername => net::getpeername(a0, a1, a2),
