@@ -49,7 +49,7 @@ mod vmm;
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use arch::TrapFrame;
-use cred::{EFFECTIVE, Id, REAL};
+use cred::{EFFECTIVE, GROUP, REAL, USER};
 
 /// Kernel state: the statics, and what is shared behind an `Rc`: a process
 /// (by its threads), its space (by vfork children). Safe to hand out as
@@ -344,18 +344,25 @@ fn syscall(frame: &mut TrapFrame) -> Result<u64> {
         __NR_arch_prctl => arch::arch_prctl(proc::fpu(), a0, a1),
 
         // User and group ids: cred.rs
-        __NR_getuid => cred::getid(Id::User, REAL),
-        __NR_geteuid => cred::getid(Id::User, EFFECTIVE),
-        __NR_getgid => cred::getid(Id::Group, REAL),
-        __NR_getegid => cred::getid(Id::Group, EFFECTIVE),
-        __NR_getresuid => cred::getresid(Id::User, [a0, a1, a2]),
-        __NR_getresgid => cred::getresid(Id::Group, [a0, a1, a2]),
-        __NR_setuid => cred::setid(Id::User, a0),
-        __NR_setgid => cred::setid(Id::Group, a0),
-        __NR_setresuid => cred::setresid(Id::User, [a0, a1, a2]),
-        __NR_setresgid => cred::setresid(Id::Group, [a0, a1, a2]),
-        __NR_getgroups => Ok(0), // no supplementary groups (cred::setgroups)
-        __NR_setgroups => cred::setgroups(),
+        __NR_getuid => cred::getid(USER, REAL),
+        __NR_geteuid => cred::getid(USER, EFFECTIVE),
+        __NR_getgid => cred::getid(GROUP, REAL),
+        __NR_getegid => cred::getid(GROUP, EFFECTIVE),
+        __NR_getresuid => cred::getresid(USER, [a0, a1, a2]),
+        __NR_getresgid => cred::getresid(GROUP, [a0, a1, a2]),
+        __NR_setuid => cred::setid(USER, a0),
+        __NR_setgid => cred::setid(GROUP, a0),
+        __NR_setresuid => cred::setresid(USER, [a0, a1, a2]),
+        __NR_setresgid => cred::setresid(GROUP, [a0, a1, a2]),
+        // No supplementary groups: getgroups gives none, and root's
+        // setgroups keeps none (apt checks only that it is in no group but
+        // its own).
+        __NR_getgroups => Ok(0),
+        __NR_setgroups if cred::getid(USER, EFFECTIVE) == Ok(0) => {
+            missing!("supplementary groups (not kept)");
+            Ok(0)
+        }
+        __NR_setgroups => Err(EPERM),
 
         // Signals: signal.rs
         __NR_rt_sigaction => signal::rt_sigaction(a0, a1, a2),

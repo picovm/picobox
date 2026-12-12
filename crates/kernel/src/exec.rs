@@ -2,7 +2,6 @@
 //! stack.
 
 use crate::arch::TrapFrame;
-use crate::cred::Id;
 use crate::fs::{self, Kind, NodeRef};
 use crate::{Result, cred, frame, mm, proc, user};
 use alloc::vec;
@@ -133,8 +132,8 @@ fn build_stack(argv: &[Vec<u8>], envp: &[Vec<u8>], elf: &Loaded, interp: u64) ->
     let mut str_at = random - strings as u64;
     // The ids as exec's set-user-ID step left them.
     let id = |id, which| cred::getid(id, which).unwrap();
-    let (uid, euid) = (id(Id::User, cred::REAL), id(Id::User, cred::EFFECTIVE));
-    let (gid, egid) = (id(Id::Group, cred::REAL), id(Id::Group, cred::EFFECTIVE));
+    let (uid, euid) = (id(cred::USER, cred::REAL), id(cred::USER, cred::EFFECTIVE));
+    let (gid, egid) = (id(cred::GROUP, cred::REAL), id(cred::GROUP, cred::EFFECTIVE));
     let auxv = [
         (AT_PHDR, elf.phdr),
         (AT_PHENT, size_of::<elf64_phdr>() as u64),
