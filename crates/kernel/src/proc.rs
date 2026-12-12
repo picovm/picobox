@@ -376,13 +376,8 @@ pub fn exit(code: u64) -> Result<u64> {
     end_process(exited_with(code))
 }
 
-/// exit_group: every thread of the process ends.
-pub fn exit_group(code: u64) -> Result<u64> {
-    end_process(exited_with(code))
-}
-
 /// The wait status of a process that exited with `code`.
-fn exited_with(code: u64) -> u32 {
+pub(crate) fn exited_with(code: u64) -> u32 {
     (code as u32 & 0xff) << EXIT_SHIFT
 }
 

@@ -324,7 +324,7 @@ fn syscall(frame: &mut TrapFrame) -> Result<u64> {
         __NR_vfork => proc::clone(frame, (CLONE_VM | CLONE_VFORK | SIGCHLD) as u64, 0, 0, 0, 0),
         __NR_execve => exec::execve(frame, a0, a1, a2),
         __NR_exit => proc::exit(a0),
-        __NR_exit_group => proc::exit_group(a0),
+        __NR_exit_group => proc::end_process(proc::exited_with(a0)), // every thread
         __NR_wait4 => proc::wait4(a0, a1, a2),
         __NR_waitid => proc::waitid(a0, a1, a2, a3),
         __NR_futex => sched::futex(a0, a1, a2, a3),

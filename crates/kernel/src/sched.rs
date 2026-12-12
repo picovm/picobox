@@ -143,7 +143,7 @@ pub fn syscall_done() {
 }
 
 /// A wait (poll's, sigtimedwait's, a sleep's) until `deadline` (none: no
-/// limit): `Err(BLOCK)` to wait, `Ok` once it has passed (`time_out`
+/// limit): `Err(BLOCK)` to wait, `Ok` once it has passed (`expire`
 /// retries the thread then). A retry keeps the first deadline: the
 /// callers' come from now, so would be later each time.
 pub fn wait_until(deadline: Option<u64>) -> Result<()> {
@@ -166,24 +166,6 @@ fn wait_as(run: Run) {
     t.run = run;
     let soonest = &mut TASKS.get().soonest;
     *soonest = t.deadline().map_or(*soonest, |when| when.min(*soonest));
-}
-
-/// Thread `i`'s wait, if its deadline has passed: a futex wait ends,
-/// ETIMEDOUT written into its registers (`frame`, if it is the running
-/// thread, else its saved ones).
-fn time_out(i: usize, frame: &mut TrapFrame) {
-    let (tasks, now) = (TASKS.get(), time::monotonic());
-    let t = &mut tasks.threads[i];
-    match &mut t.run {
-        Run::Parked { deadline: Some(when), .. } if *when <= now => {
-            t.run = Run::Ready;
-            if i == tasks.current { frame } else { &mut t.frame }.finish_syscall(Err(ETIMEDOUT));
-        }
-        // A `wait_until`'s: it runs again, its deadline past (a poll reports
-        // what is ready by now, select also emptying its sets).
-        Run::Blocked { woken, deadline: Some(when), .. } if *when <= now => *woken = true,
-        _ => {}
-    }
 }
 
 pub fn sched_yield() -> Result<u64> {
@@ -248,8 +230,21 @@ fn expire(frame: &mut TrapFrame) {
         if cfg!(debug_assertions) {
             *SCANNED.get() += tasks.threads.len() as u64;
         }
-        for i in 0..tasks.threads.len() {
-            time_out(i, frame);
+        let current = tasks.current;
+        for (i, t) in tasks.threads.iter_mut().enumerate() {
+            match &mut t.run {
+                // A futex wait ends, ETIMEDOUT in its registers (`frame`'s,
+                // if it is the running thread).
+                Run::Parked { deadline: Some(when), .. } if *when <= now => {
+                    t.run = Run::Ready;
+                    let regs = if i == current { &mut *frame } else { &mut t.frame };
+                    regs.finish_syscall(Err(ETIMEDOUT));
+                }
+                // A `wait_until`'s runs again, its deadline past (a poll
+                // reports what is ready by now, select also emptying its sets).
+                Run::Blocked { woken, deadline: Some(when), .. } if *when <= now => *woken = true,
+                _ => {}
+            }
         }
         // Not the deadlines passed, which those waits keep until they run
         // again (to see they passed): each syscall would look again.
@@ -465,11 +460,10 @@ pub fn setitimer(which: u64, new: u64, old: u64) -> Result<u64> {
     let left = timer();
     mm::write_unless_null(old, &[0, 0, left / SEC, left % SEC / 1000])?;
     if new != 0 {
-        let [is, ius, vs, vus]: [u64; 4] = mm::read_struct(new)?;
-        if is != 0 || ius != 0 {
+        if time::timeval(new)? != Some(0) {
             crate::missing!("setitimer's interval (fires once)");
         }
-        arm(vs.saturating_mul(SEC).saturating_add(vus.saturating_mul(1000)));
+        arm(time::timeval(new + size_of::<timeval>() as u64)?.unwrap());
     }
     Ok(0)
 }
