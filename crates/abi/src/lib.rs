@@ -69,11 +69,11 @@ use core::net::{IpAddr, SocketAddr};
 pub const PAGE_SIZE: u64 = 4096;
 /// The host's large pages, which back RAM above `small_pages`.
 pub const HUGE_PAGE_SIZE: u64 = 2 << 20;
-/// Where the kernel's frame counts start, then its heap's frames, after
-/// the kernel and the boot block.
+/// Where the kernel's frame counts start, then its free list and its
+/// heap's frames, after the kernel and the boot block.
 pub const HEAP_START: u64 = 2 << 20;
 /// The kernel's frame lists' bytes for each frame of RAM: a frame's count
-/// (u16), and a free frame's address (u64), the heap's first allocation.
+/// (u16), and a free frame's address (u64).
 pub const FRAME_LIST_BYTES: u64 = 10;
 
 /// The host backs RAM above this with 2 MiB pages, below it with 4 KiB

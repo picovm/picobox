@@ -3,7 +3,8 @@
 //!
 //! ```text
 //! 0 .. HEAP_START   boot page tables, the kernel and its stack, the boot block
-//! HEAP_START ..     each frame's count, then the kernel heap's frames, growing up
+//! HEAP_START ..     each frame's count, the free list, then the kernel heap's
+//!                   frames, growing up
 //!          .. top   page frames for programs and page tables, growing down
 //! ```
 //!
@@ -146,18 +147,17 @@ pub fn init(ram: u64, image_len: u64) {
     *NEXT.get() = ram;
     let frames = (ram / PAGE) as usize;
     *REFS.get() = unsafe { core::slice::from_raw_parts_mut(phys(HEAP_START).cast(), frames) };
-    *BOTTOM.get() = HEAP_START + (frames * size_of::<u16>()).next_multiple_of(PAGE as usize) as u64;
+    // The free list after the counts (FRAME_LIST_BYTES a frame in all,
+    // which the VMM's small_pages counts on), off the heap too: it takes
+    // freed frames. A Vec over memory the allocator never gave, with room
+    // for every frame, so it never grows (which would free it to the
+    // heap). The host backs only the pages that fill.
+    let list = HEAP_START + (frames * size_of::<u16>()).next_multiple_of(size_of::<u64>()) as u64;
+    FREE.get().free = unsafe { Vec::from_raw_parts(phys(list).cast(), 0, frames) };
+    *BOTTOM.get() = (list + (frames * size_of::<u64>()) as u64).next_multiple_of(PAGE);
     *DISK_START.get() = DISK + image_len.next_multiple_of(PAGE);
-    // The heap's first allocation is the free list, with room for every
-    // frame (with the counts, FRAME_LIST_BYTES a frame, which the VMM's
-    // small_pages counts on): grown later, it would need a new buffer
-    // while the old is held, when a process frees GBs, and the heap's
-    // growth for it would pop the list mid-push. The host backs only the
-    // pages that fill.
-    let first = (frames * size_of::<u64>() + PAGE as usize).next_multiple_of(PAGE as usize);
-    map_heap(HEAP_VIRT, first as u64);
-    unsafe { HEAP.0.get().init(HEAP_VIRT as *mut u8, first) };
-    FREE.get().free.reserve_exact(frames);
+    map_heap(HEAP_VIRT, PAGE);
+    unsafe { HEAP.0.get().init(HEAP_VIRT as *mut u8, PAGE as usize) };
 }
 
 pub fn ram() -> u64 {
