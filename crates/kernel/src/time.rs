@@ -9,16 +9,17 @@ use linux_raw_sys::general::*;
 static NOW_NS: Global<u64> = Global::new(0);
 /// The wall clock less time since boot: at first the boot block's time
 /// (the image's creation), then moved on, never back, by the host's time
-/// in each network answer, so that what comes from outside (certificates,
-/// signed package lists) is not from the future. Only the network brings
-/// real time in, and its answers are journaled: runs stay reproducible.
+/// in each network and stdin answer, so that what comes from outside
+/// (certificates, signed package lists) is not from the future. Only those
+/// answers bring real time in, and they are journaled: runs stay
+/// reproducible.
 static WALL_NS: Global<u64> = Global::new(0);
 
 pub fn init(wall: u64) {
     *WALL_NS.get() = wall;
 }
 
-/// A network answer came at `host` (ns since 1970).
+/// A network or stdin answer came at `host` (ns since 1970).
 pub fn sync(host: u64) {
     let wall = WALL_NS.get();
     *wall = (*wall).max(host.saturating_sub(now()));
@@ -35,7 +36,8 @@ pub fn jump_to(when: u64) {
     *now = (*now).max(when);
 }
 
-fn now_ns() -> u64 {
+/// Virtual time since boot, advancing it.
+pub fn now_ns() -> u64 {
     *NOW_NS.get() += 1000;
     *NOW_NS.get()
 }
@@ -43,10 +45,6 @@ fn now_ns() -> u64 {
 /// The wall clock now, in ns since 1970 (a file's times).
 pub fn wall_ns() -> i64 {
     (now_ns() + *WALL_NS.get()) as i64
-}
-
-pub fn uptime_ns() -> u64 {
-    now_ns()
 }
 
 /// A timespec at `addr`, in nanoseconds.
@@ -92,14 +90,14 @@ pub fn clock_gettime(clock: u64, ts: u64) -> Result<u64> {
 
 /// No vDSO, so glibc asks the kernel.
 pub fn gettimeofday(tv: u64) -> Result<u64> {
-    let us = (now_ns() + *WALL_NS.get()) / 1000;
+    let us = wall_ns() as u64 / 1000;
     write_u64s(tv, &[us / 1_000_000, us % 1_000_000]);
     Ok(0)
 }
 
 /// No vDSO, so glibc's time() asks the kernel too.
 pub fn time(t: u64) -> Result<u64> {
-    let secs = (now_ns() + *WALL_NS.get()) / 1_000_000_000;
+    let secs = wall_ns() as u64 / 1_000_000_000;
     write_u64s(t, &[secs]);
     Ok(secs)
 }

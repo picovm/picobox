@@ -78,8 +78,8 @@ impl Drop for Socket {
 
 /// Every socket, for `wait`.
 static SOCKETS: Global<Vec<Weak<RefCell<Socket>>>> = Global::new(Vec::new());
-/// The guest's bound ports (a socket that is gone frees its port).
-/// Bound sockets, by family and port.
+/// The guest's bound sockets, by family and port (a socket that is gone
+/// frees its port).
 type Ports = BTreeMap<(u32, u16), Weak<RefCell<Socket>>>;
 static PORTS: Global<Ports> = Global::new(BTreeMap::new());
 
@@ -186,26 +186,18 @@ fn any(family: u32) -> Vec<u8> {
     addr
 }
 
-/// An fd's socket, and whether it is non-blocking (or `flags` has
-/// MSG_DONTWAIT).
-fn socket_of(fd: u64, flags: u64) -> Result<(SocketRef, bool)> {
-    let file = fd::file(fd)?;
-    let file = file.borrow();
-    let nonblock = file.flags & O_NONBLOCK != 0 || flags as u32 & MSG_DONTWAIT != 0;
-    match &file.node.borrow().kind {
-        Kind::Inet(s) => Ok((s.clone(), nonblock)),
-        _ => Err(ENOTSOCK),
+/// An fd's socket, and whether it is non-blocking.
+fn socket_of(fd: u64) -> Result<(SocketRef, bool)> {
+    match peer(fd, 0)? {
+        Peer::Inet(s, nonblock) => Ok((s, nonblock)),
+        Peer::Pair(..) => Err(ENOTSOCK),
     }
 }
 
 /// Whether `fd` is a socketpair's end (a pipe each way): to the calls
 /// that name sockets, an unnamed Unix stream socket.
 fn pair_end(fd: u64) -> bool {
-    fd::file(fd).is_ok_and(|f| {
-        let node = &f.borrow().node;
-        let node = node.borrow();
-        node.mode & S_IFMT == S_IFSOCK && matches!(node.kind, Kind::Pipe(_))
-    })
+    matches!(peer(fd, 0), Ok(Peer::Pair(..)))
 }
 
 const UNNAMED: [u8; 2] = (AF_UNIX as u16).to_le_bytes();
@@ -220,7 +212,7 @@ fn would_block(nonblock: bool) -> u32 {
 /// address with no listener on the port goes to the VMM too, which refuses
 /// it (but in tests that reach a server on the host's loopback).
 pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
-    let (socket, _) = socket_of(fd, 0)?;
+    let (socket, _) = socket_of(fd)?;
     let mut s = socket.borrow_mut();
     if s.peer.is_some() && s.ty == SOCK_STREAM {
         return Err(EISCONN);
@@ -277,7 +269,7 @@ pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
 /// Only to the guest's own addresses (binding to any address and port 0,
 /// as resolvers do before sending, is what the host does anyway).
 pub fn bind(fd: u64, addr: u64, len: u64) -> Result<u64> {
-    let (socket, _) = socket_of(fd, 0)?;
+    let (socket, _) = socket_of(fd)?;
     let mut s = socket.borrow_mut();
     if s.local.is_some() {
         return Err(EINVAL);
@@ -287,7 +279,7 @@ pub fn bind(fd: u64, addr: u64, len: u64) -> Result<u64> {
 }
 
 pub fn listen(fd: u64) -> Result<u64> {
-    let (socket, _) = socket_of(fd, 0)?;
+    let (socket, _) = socket_of(fd)?;
     let mut s = socket.borrow_mut();
     if s.ty != SOCK_STREAM {
         return Err(EOPNOTSUPP);
@@ -301,7 +293,7 @@ pub fn listen(fd: u64) -> Result<u64> {
 }
 
 pub fn accept4(fd: u64, addr: u64, addr_len: u64, flags: u64) -> Result<u64> {
-    let (socket, nonblock) = socket_of(fd, 0)?;
+    let (socket, nonblock) = socket_of(fd)?;
     let conn = (socket.borrow_mut().queue.as_mut().ok_or(EINVAL)?)
         .pop_front()
         .ok_or(would_block(nonblock))?;
@@ -488,7 +480,7 @@ pub fn getpeername(fd: u64, addr: u64, addr_len: u64) -> Result<u64> {
         write_addr(&UNNAMED, addr, addr_len);
         return Ok(0);
     }
-    let (socket, _) = socket_of(fd, 0)?;
+    let (socket, _) = socket_of(fd)?;
     write_addr(
         socket.borrow().peer.as_ref().ok_or(ENOTCONN)?,
         addr,
@@ -505,7 +497,7 @@ pub fn getsockname(fd: u64, addr: u64, addr_len: u64) -> Result<u64> {
         write_addr(&UNNAMED, addr, addr_len);
         return Ok(0);
     }
-    let (socket, _) = socket_of(fd, 0)?;
+    let (socket, _) = socket_of(fd)?;
     let s = socket.borrow();
     let local = s.local.clone().unwrap_or_else(|| {
         let mut local = any(s.family);
@@ -524,7 +516,7 @@ pub fn getsockname(fd: u64, addr: u64, addr_len: u64) -> Result<u64> {
 }
 
 pub fn shutdown(fd: u64, how: u64) -> Result<u64> {
-    let (socket, _) = socket_of(fd, 0)?;
+    let (socket, _) = socket_of(fd)?;
     let mut s = socket.borrow_mut();
     if let Some(stream) = &mut s.stream {
         // Closing a direction is dropping that half of the stream.
@@ -546,7 +538,7 @@ pub fn shutdown(fd: u64, how: u64) -> Result<u64> {
 
 /// Options are accepted and ignored: the host socket keeps its defaults.
 pub fn setsockopt(fd: u64) -> Result<u64> {
-    socket_of(fd, 0).map(|_| 0)
+    socket_of(fd).map(|_| 0)
 }
 
 /// SO_TYPE is the type; any other option reads as 0 (SO_ERROR: no error,
@@ -554,7 +546,7 @@ pub fn setsockopt(fd: u64) -> Result<u64> {
 pub fn getsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<u64> {
     let ty = match pair_end(fd) {
         true => SOCK_STREAM,
-        false => socket_of(fd, 0)?.0.borrow().ty,
+        false => socket_of(fd)?.0.borrow().ty,
     };
     let value = match (level as u32, name as u32) {
         (SOL_SOCKET, SO_TYPE) => ty,
@@ -574,10 +566,13 @@ pub fn ready(socket: &SocketRef) -> (bool, bool) {
         _ => return (false, false),
     };
     drop(s);
-    let mut data = 0u64.to_le_bytes().to_vec(); // no time to wait
-    data.extend(host.to_le_bytes());
-    data.extend((POLLIN | POLLOUT).to_le_bytes());
-    let (_, events) = call(NET_WAIT, 0, &[&data]);
+    let no_wait = 0u64.to_le_bytes();
+    let want = [
+        &no_wait[..],
+        &host.to_le_bytes(),
+        &(POLLIN | POLLOUT).to_le_bytes(),
+    ];
+    let (_, events) = call(NET_WAIT, 0, &want);
     let events = ready_for(u32::from_le_bytes(events[..4].try_into().unwrap()));
     socket.borrow_mut().awaited = (POLLIN | POLLOUT) & !events;
     (events & POLLIN != 0, events & POLLOUT != 0)

@@ -324,7 +324,7 @@ extern "C" fn handle_exception(frame: &mut ExceptionFrame) {
             _ => 0,
         };
         if len > 0 {
-            let ns = crate::time::uptime_ns();
+            let ns = crate::time::now_ns();
             (frame.rax, frame.rdx) = (ns & 0xffff_ffff, ns >> 32);
             frame.rip += len;
             return;

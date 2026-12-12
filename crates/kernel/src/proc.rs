@@ -543,15 +543,11 @@ pub fn exit(code: u64) -> Result<u64> {
 
 /// exit_group: every thread of the process ends.
 pub fn exit_group(code: u64) -> Result<u64> {
-    let pid = cur().pid;
-    for t in PROCS.get().list.iter_mut().filter(|t| t.pid == pid) {
-        t.exited = true;
-    }
     end_process((code as u32 & 0xff) << 8)
 }
 
-/// The current process ends with wait `status`: an exit code, or the
-/// signal that killed it. When pid 1 ends, the VM does (128 + the signal,
+/// The current process ends, all its threads, with wait `status`: an exit
+/// code, or the signal that killed it. When pid 1 ends, the VM does (128 + the signal,
 /// as a shell reports it).
 fn end_process(status: u32) -> Result<u64> {
     let pid = cur().pid;
@@ -566,7 +562,10 @@ fn end_process(status: u32) -> Result<u64> {
     crate::arch::activate(worldline_abi::PAGE_TABLES);
     let gone: Vec<_> = (PROCS.get().list.iter_mut())
         .filter(|t| t.pid == pid)
-        .map(|t| (t.mm.take(), t.files.take()))
+        .map(|t| {
+            t.exited = true;
+            (t.mm.take(), t.files.take())
+        })
         .collect();
     drop(gone);
     release_vfork_parent();

@@ -135,7 +135,6 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_pwrite64 => file::pwrite64(a0, a1, a2, a3),
             __NR_socketpair => file::socketpair(a0, a1, a3),
             __NR_statfs | __NR_fstatfs => file::statfs(a1),
-            __NR_flock => Ok(0), // always granted: one environment, few contenders
             __NR_openat => file::openat(a0, a1, a2, a3),
             __NR_close => fd::close(a0),
             __NR_lseek => file::lseek(a0, a1, a2),
@@ -152,7 +151,7 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_newfstatat => file::newfstatat(a0, a1, a2, a3),
             __NR_getdents64 => file::getdents64(a0, a1, a2),
             __NR_readlinkat => file::readlinkat(a0, a1, a2, a3),
-            __NR_faccessat => file::faccessat(a0, a1, a2),
+            __NR_faccessat | __NR_faccessat2 => file::faccessat(a0, a1, a2),
             __NR_mkdirat => file::mkdirat(a0, a1, a2),
             __NR_symlinkat => file::symlinkat(a0, a1, a2),
             __NR_unlinkat => file::unlinkat(a0, a1, a2),
@@ -181,14 +180,17 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_fcntl => fd::fcntl(a0, a1, a2),
             __NR_dup => fd::dup(a0),
             __NR_dup3 => fd::dup3(a0, a1, a2),
-            __NR_fsync | __NR_fdatasync | __NR_sync_file_range => Ok(0), // nothing to persist
+            // flock is always granted (one environment, few contenders),
+            // there is nothing to persist, and advice is only advice.
+            __NR_flock | __NR_fsync | __NR_fdatasync | __NR_sync_file_range | __NR_fadvise64 => {
+                Ok(0)
+            }
             __NR_brk => mm::brk(a0),
             __NR_mmap => mm::mmap(a0, a1, a2, a3, a4, a5),
             __NR_munmap => mm::munmap(a0, a1),
             __NR_mremap => mm::mremap(a0, a1, a2, a3),
             __NR_mprotect => mm::mprotect(a0, a1, a2),
             __NR_madvise => mm::madvise(a0, a1, a2),
-            __NR_fadvise64 => Ok(0), // only advice
             __NR_clock_gettime => time::clock_gettime(a0, a1),
             __NR_nanosleep => proc::clock_nanosleep(CLOCK_MONOTONIC as u64, 0, a0),
             __NR_clock_nanosleep => proc::clock_nanosleep(a0, a1, a2),
@@ -260,7 +262,6 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_lstat => file::newfstatat(CWD, a0, a1, AT_SYMLINK_NOFOLLOW as u64),
             __NR_readlink => file::readlinkat(CWD, a0, a1, a2),
             __NR_access => file::faccessat(CWD, a0, a1),
-            __NR_faccessat2 => file::faccessat(a0, a1, a2),
             __NR_mkdir => file::mkdirat(CWD, a0, a1),
             __NR_symlink => file::symlinkat(a0, CWD, a1),
             __NR_unlink => file::unlinkat(CWD, a0, 0),

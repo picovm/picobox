@@ -53,12 +53,7 @@ pub fn rt_sigaction(sig: u64, new: u64, old: u64) -> Result<u64> {
     let words = |addr| u64s(user_bytes(addr, 32));
     let new = (new != 0).then(|| Action(words(new).try_into().unwrap()));
     let actions = &mut cur().actions.borrow_mut()[sig as usize - 1];
-    if old != 0 {
-        let out = user_bytes_mut(old, 32);
-        for (o, w) in out.chunks_mut(8).zip(actions.0) {
-            o.copy_from_slice(&w.to_le_bytes());
-        }
-    }
+    crate::write_u64s(old, &actions.0);
     if let Some(new) = new {
         *actions = new;
     }
@@ -77,9 +72,7 @@ pub fn rt_sigprocmask(how: u64, set: u64, old: u64) -> Result<u64> {
             _ => return Err(EINVAL),
         } & !UNBLOCKABLE;
     }
-    if old != 0 {
-        user_bytes_mut(old, 8).copy_from_slice(&mask.to_le_bytes());
-    }
+    crate::write_u64s(old, &[mask]);
     Ok(0)
 }
 
@@ -123,10 +116,6 @@ fn run(frame: &mut TrapFrame, sig: u32) {
     if handler == 0 && fatal(sig) {
         // Killed: the process ends, and the next thread runs (and maybe
         // gets a signal of its own).
-        let pid = t.pid;
-        for t in PROCS.get().list.iter_mut().filter(|t| t.pid == pid) {
-            t.exited = true;
-        }
         let _ = end_process(sig);
         reschedule(frame);
         return deliver(frame);
@@ -169,10 +158,7 @@ fn run(frame: &mut TrapFrame, sig: u32) {
         SIGCHLD => [CLD_EXITED as u64, t.child.0 as u64, t.child.1 as u64 >> 8],
         _ => [t.fault.0 as u64, t.fault.1, 0], // si_code, si_addr
     });
-    let out = user_bytes_mut(sp, FRAME as usize);
-    for (o, w) in out.chunks_mut(8).zip(words) {
-        o.copy_from_slice(&w.to_le_bytes());
-    }
+    crate::write_u64s(sp, &words);
     frame.enter_handler(handler, sp, [sig as u64, info, uc]);
     if flags & SA_NODEFER as u64 == 0 {
         t.sigmask |= bit(sig);
