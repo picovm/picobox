@@ -120,6 +120,15 @@ pub fn rt_sigsuspend(mask: Option<u64>) -> Result<u64> {
     Err(EINTR)
 }
 
+impl Thread {
+    /// The mask a handler's return brings back (Linux's sigmask_to_save):
+    /// the one before a wait's (rt_sigsuspend's), which goes, or the
+    /// thread's own.
+    fn saved_mask(&mut self) -> u64 {
+        self.suspend_mask.take().unwrap_or(self.sigmask)
+    }
+}
+
 /// A wait that passes a sigmask (ppoll, pselect6, epoll_pwait; `set` 0
 /// for none): if it would block, it waits as rt_sigsuspend with that mask,
 /// so a signal the mask lets in ends it with EINTR and the old mask is
@@ -164,7 +173,7 @@ pub fn deliver(frame: &mut TrapFrame) {
     let p = process();
     if p.pid == 1 && p.actions.get(sig).handler == SIG_DFL && fatal(sig) {
         // A wait's mask goes, as in `act_on`.
-        t.sigmask = t.suspend_mask.take().unwrap_or(t.sigmask);
+        t.sigmask = t.saved_mask();
         return;
     }
     act_on(frame, sig, SI_USER, 0);
@@ -181,7 +190,7 @@ fn act_on(frame: &mut TrapFrame, sig: u32, code: u32, addr: u64) {
     }
     if handler == SIG_DFL || handler == SIG_IGN {
         // SIG_DFL (one that does nothing) or SIG_IGN; a wait's mask goes.
-        t.sigmask = t.suspend_mask.take().unwrap_or(t.sigmask);
+        t.sigmask = t.saved_mask();
         return;
     }
     // Blocked in a syscall that would run again: Linux ends it, EINTR,
@@ -208,7 +217,7 @@ fn act_on(frame: &mut TrapFrame, sig: u32, code: u32, addr: u64) {
             frame.finish_syscall(Err(EINTR));
         }
     }
-    let old_mask = t.suspend_mask.take().unwrap_or(t.sigmask);
+    let old_mask = t.saved_mask();
     t.fpu.save();
     t.handler_fpus.push(t.fpu.clone());
     // On the alternate stack if the handler asks (SA_ONSTACK) and there is
