@@ -111,7 +111,7 @@ impl Host for Captured<'_> {
 /// A fresh VM to run `cmd` on `image`, as a test does: the earliest wall
 /// clock, the usual RAM, and stdin if `stdin`.
 pub fn boot<'a>(image: &'a Mmap, cmd: &[&str], env: &[&str], cwd: &str, stdin: bool) -> Vm<'a> {
-    Vm::new(image, cmd, env, cwd, EARLIEST, stdin, worldline_vmm::RAM_SIZE).unwrap()
+    Vm::new(host::KERNEL, image, cmd, env, cwd, EARLIEST, stdin, worldline_vmm::RAM_SIZE).unwrap()
 }
 
 /// Run `cmd` on `image` in the VM twice; both runs must match exactly.

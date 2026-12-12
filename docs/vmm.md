@@ -15,7 +15,9 @@ are not checked, and the program could take over the kernel. That is safe
 for the host, but a program that took over the kernel could break
 determinism, e.g. by reading the real time stamp counter.
 
-Before the guest starts, the host gives it the kernel binary, the boot
+Before the guest starts, the host gives it the kernel binary (`wl`
+embeds it, `host::KERNEL`, and passes it to `Vm::new`: the VMM doesn't build or
+choose the guest), the boot
 block (the image's length, the wall clock at boot, flags, argv, envp, and
 cwd), and the image. The image is the only host
 data the guest reads, by design: no host mounts or shared directories. A

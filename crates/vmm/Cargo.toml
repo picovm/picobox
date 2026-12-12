@@ -12,6 +12,3 @@ kvm-bindings = "0.14.2"
 kvm-ioctls = "0.25.1"
 libc = "0.2"
 worldline-abi.workspace = true
-
-# The kernel is embedded in the VMM (see KERNEL in lib.rs).
-worldline-kernel = { path = "../kernel", artifact = "bin", target = "x86_64-unknown-none" }

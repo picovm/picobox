@@ -519,6 +519,7 @@ dependencies = [
  "ureq",
  "worldline-abi",
  "worldline-image",
+ "worldline-kernel",
  "worldline-vmm",
 ]
 
@@ -557,7 +558,6 @@ dependencies = [
  "kvm-ioctls",
  "libc",
  "worldline-abi",
- "worldline-kernel",
 ]
 
 [[package]]

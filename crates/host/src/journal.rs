@@ -34,7 +34,7 @@ impl Header {
     pub fn boot<'a>(&self, image: &'a Mmap) -> Result<Vm<'a>, Box<dyn Error>> {
         let cmd: Vec<&str> = self.cmd.iter().map(String::as_str).collect();
         let env: Vec<&str> = self.env.iter().map(String::as_str).collect();
-        Vm::new(image, &cmd, &env, &self.cwd, self.time, self.stdin, self.memory)
+        Vm::new(crate::KERNEL, image, &cmd, &env, &self.cwd, self.time, self.stdin, self.memory)
     }
 }
 

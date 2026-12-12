@@ -4,7 +4,7 @@
 [target.x86_64-unknown-none]
 rustflags = ["-C", "relocation-model=static"]
 
-# Artifact dependencies (nightly): the VMM embeds the kernel, and the tests
+# Artifact dependencies (nightly): wl embeds the kernel, and the tests
 # run the guest test programs, each built for its own target.
 [unstable]
 bindeps = true

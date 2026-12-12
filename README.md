@@ -234,7 +234,7 @@ the related work.
 | Part | What | Lines of Rust |
 |---|---|---|
 | `crates/kernel` | the guest kernel (`no_std`): the Linux syscalls programs need | ~5,000 |
-| `crates/vmm` | the VMM, the whole boundary between guest and host; embeds the kernel | ~800 |
+| `crates/vmm` | the VMM, the whole boundary between guest and host; starts the kernel it is given | ~800 |
 | `crates/abi` | the memory map and the register's requests, shared by VMM and kernel | ~100 |
 | `crates/image` | our read-only image format, written on the host, read in place by the kernel | ~450 |
 | `crates/host` | the host's side but for the VMM: images, journals, live environments, and the `wl` command over them | ~2,100 |

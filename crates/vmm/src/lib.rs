@@ -1,5 +1,5 @@
 //! Minimal KVM VMM (x86-64). Maps a file system image read-only into the
-//! guest, copies our guest kernel and the command into guest RAM, and
+//! guest, copies the guest kernel it is given and the command into guest RAM, and
 //! starts the kernel, which does everything else. The memory map and
 //! the one register's requests are defined in `worldline-abi`; arch.rs
 //! sets up the vCPU.
@@ -35,12 +35,6 @@ pub fn host_time() -> u64 {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
     now.map_or(0, |d| d.as_nanos() as u64)
 }
-
-/// The guest kernel, built by cargo as an artifact dependency for its own
-/// target. It is part of the VMM: a VMM version always runs the same kernel.
-const KERNEL: &[u8] = include_bytes!(env!("CARGO_BIN_FILE_WORLDLINE_KERNEL"));
-// The boot block follows it in guest RAM.
-const _: () = assert!(KERNEL.len() <= (BOOT - KERNEL_ADDR) as usize);
 
 /// What the guest asks of the host while it runs: all of the boundary
 /// after boot. (A journal records a run by wrapping one.)
@@ -158,13 +152,15 @@ pub struct Vm<'a> {
 }
 
 impl<'a> Vm<'a> {
-    /// A fresh VM about to start the kernel, which will run `cmd` (argv)
+    /// A fresh VM about to start `kernel` (a flat binary), which will run `cmd` (argv)
     /// with environment `env` in directory `cwd` (created if missing), on
     /// the file system `image` (worldline-image format), with the wall clock
     /// at `time` (ns since 1970), and `memory` bytes of RAM (64 MiB at
     /// least; `RAM_SIZE` is the usual). With `stdin`, fd 0 reads the
     /// host's; without, it is /dev/null.
+    #[allow(clippy::too_many_arguments)] // each is one fact of the run
     pub fn new(
+        kernel: &[u8],
         image: &'a Mmap,
         cmd: &[&str],
         env: &[&str],
@@ -176,9 +172,13 @@ impl<'a> Vm<'a> {
         if !(64 << 20..=CALL).contains(&memory) {
             return Err("a VM's memory is 64 MiB to 256 GiB (MMIO is above)".into());
         }
+        // The boot block follows the kernel in guest RAM.
+        if kernel.len() > (BOOT - KERNEL_ADDR) as usize {
+            return Err("the kernel is too large for its place in guest RAM".into());
+        }
         let mut ram = Mmap::anon(memory as usize)?;
         let mem = ram.as_mut_slice();
-        mem[KERNEL_ADDR as usize..][..KERNEL.len()].copy_from_slice(KERNEL);
+        mem[KERNEL_ADDR as usize..][..kernel.len()].copy_from_slice(kernel);
         let head = Boot {
             image_len: image.len() as u64,
             wall_ns: time,

@@ -9,3 +9,7 @@ pub mod store;
 pub mod trace;
 
 use import::import;
+
+/// The guest kernel, built by cargo as an artifact dependency for its own
+/// target: a `wl` always runs the kernel it was built with.
+pub const KERNEL: &[u8] = include_bytes!(env!("CARGO_BIN_FILE_WORLDLINE_KERNEL"));
