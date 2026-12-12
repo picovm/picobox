@@ -45,6 +45,7 @@ unlink of a path into a gap: EFAULT true
 the file it would name: still there true
 access of a path ending at a gap: 0
 utimensat of times at 2^64 - 16: EFAULT true
+setitimer of an itimerval at 2^64 - 16: EFAULT true
 execve of a bad argv: EFAULT true
 clone3 of bad args: EFAULT true, no child true
 a read of 512 GiB into a gap: EFAULT true

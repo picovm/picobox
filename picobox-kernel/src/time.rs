@@ -181,9 +181,12 @@ pub fn timeout(addr: u64) -> Result<Option<u64>> {
 /// select's timeval (seconds, microseconds) at `addr`, in nanoseconds, or
 /// none (NULL means wait for good).
 pub fn timeval(addr: u64) -> Result<Option<u64>> {
-    // Microseconds past a second are seconds, as on Linux.
-    let ns = |t: timeval| nanos(t.tv_sec, t.tv_usec.saturating_mul(1000));
-    (addr != 0).then(|| user::read_struct(addr).and_then(ns)).transpose()
+    (addr != 0).then(|| user::read_struct(addr).and_then(timeval_ns)).transpose()
+}
+
+/// `t` in nanoseconds; microseconds past a second are seconds, as on Linux.
+fn timeval_ns(t: timeval) -> Result<u64> {
+    nanos(t.tv_sec, t.tv_usec.saturating_mul(1000))
 }
 
 /// A deadline from here on never comes (292 years of virtual time), so a
@@ -213,10 +216,11 @@ pub fn setitimer(pid: u32, which: u64, new: u64, old: u64) -> Result<u64> {
     let left = alarm_left(pid);
     user::write_unless_null(old, &[0, 0, left / SEC, left % SEC / 1000])?;
     if new != 0 {
-        if timeval(new)? != Some(0) {
+        let new: itimerval = user::read_struct(new)?;
+        if timeval_ns(new.it_interval)? != 0 {
             missing!("setitimer's interval (fires once)");
         }
-        set_alarm(pid, timeval(new + size_of::<timeval>() as u64)?.unwrap());
+        set_alarm(pid, timeval_ns(new.it_value)?);
     }
     Ok(0)
 }
