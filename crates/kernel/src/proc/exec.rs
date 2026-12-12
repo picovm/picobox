@@ -25,7 +25,6 @@ pub fn exec(
     envp: Vec<Vec<u8>>,
     mut search: bool,
 ) -> Result<(u64, u64)> {
-    let envp: Vec<&[u8]> = envp.iter().map(Vec::as_slice).collect();
     let mut path = path.to_vec();
     // A script names its interpreter on a `#!` line: run that, with the
     // script's path as an argument.
@@ -64,7 +63,6 @@ pub fn exec(
     // which maps the libraries.
     let ld = ld.map(|ld| load_elf(&ld, |span| mm::find_gap(span).unwrap()));
     let (entry, interp_base) = ld.map_or((program.entry, 0), |ld| (ld.entry, ld.base));
-    let argv: Vec<&[u8]> = argv.iter().map(Vec::as_slice).collect();
     let sp = build_stack(&argv, &envp, &program, interp_base);
     Ok((entry, sp))
 }
@@ -103,7 +101,7 @@ fn head(node: &NodeRef) -> Vec<u8> {
 
 /// The program file and its path, searching PATH if asked and the command
 /// has no slash.
-fn find_program(cmd: &[u8], envp: &[&[u8]], search: bool) -> Result<(NodeRef, Vec<u8>)> {
+fn find_program(cmd: &[u8], envp: &[Vec<u8>], search: bool) -> Result<(NodeRef, Vec<u8>)> {
     let is_program = |path: &[u8]| {
         let node = fs::lookup(AT_FDCWD as u64, path, true)?;
         let mode = node.borrow().mode;
@@ -125,7 +123,7 @@ fn find_program(cmd: &[u8], envp: &[&[u8]], search: bool) -> Result<(NodeRef, Ve
 /// Linux starts a program with sp at argc, then argv, envp, and auxv, each
 /// NULL-terminated, with the strings and the 16 AT_RANDOM bytes above them.
 /// Build that below the stack's top.
-fn build_stack(argv: &[&[u8]], envp: &[&[u8]], elf: &Loaded, interp: u64) -> u64 {
+fn build_stack(argv: &[Vec<u8>], envp: &[Vec<u8>], elf: &Loaded, interp: u64) -> u64 {
     let top = mm::STACK_TOP;
     let random = top - 16;
     crate::time::random(user::bytes_mut(random, 16).unwrap());
@@ -135,7 +133,7 @@ fn build_stack(argv: &[&[u8]], envp: &[&[u8]], elf: &Loaded, interp: u64) -> u64
         (AT_PHDR, elf.phdr),
         (AT_PHENT, size_of::<elf64_phdr>() as u64),
         (AT_PHNUM, elf.phnum),
-        (AT_PAGESZ, 4096),
+        (AT_PAGESZ, frame::PAGE),
         (AT_BASE, interp),
         (AT_ENTRY, elf.entry),
         (AT_UID, 0),
@@ -202,24 +200,23 @@ fn load_elf(elf: &Elf, dyn_base: impl FnOnce(u64) -> u64) -> Loaded {
         let bit = |pf, prot| if ph.p_flags & pf != 0 { prot } else { 0 };
         let prot = bit(PF_R, PROT_READ) | bit(PF_W, PROT_WRITE) | bit(PF_X, PROT_EXEC);
         let addr = base + ph.p_vaddr;
-        let (offset, filesz, memsz) = (ph.p_offset, ph.p_filesz, ph.p_memsz);
         let start = addr & !(frame::PAGE - 1);
         // A .bss-only segment has filesz 0, and its offset may be past EOF.
-        let file_end =
-            if filesz > 0 { (addr + filesz).next_multiple_of(frame::PAGE) } else { start };
-        let end = (addr + memsz).next_multiple_of(frame::PAGE);
-        if file_end > start {
-            let offset = offset - (addr - start);
+        let mut file_end = start;
+        if ph.p_filesz > 0 {
+            file_end = (addr + ph.p_filesz).next_multiple_of(frame::PAGE);
+            let offset = ph.p_offset - (addr - start);
             let file = mm::FileMap { node: elf.node.clone(), offset, shared: false };
             mm::map_fixed(start, file_end, prot, Some(file));
         }
+        let end = (addr + ph.p_memsz).next_multiple_of(frame::PAGE);
         if end > file_end {
             mm::map_fixed(file_end, end, prot, None);
         }
         // .bss starting mid-page: the rest of that page is zeros, not what
         // follows in the file.
-        if memsz > filesz && filesz > 0 {
-            let tail = addr + filesz;
+        if ph.p_memsz > ph.p_filesz && ph.p_filesz > 0 {
+            let tail = addr + ph.p_filesz;
             user::bytes_mut(tail, (file_end - tail) as usize).unwrap().fill(0);
         }
     }

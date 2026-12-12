@@ -119,19 +119,6 @@ pub fn exe() -> Vec<u8> {
     space().exe.clone()
 }
 
-/// The page at `page`, writable and this space's alone: copied if shared.
-fn unshare(pml4: u64, page: u64, frame: u64, prot: u32) -> u64 {
-    if !frame::needs_copy(frame) {
-        paging::protect(pml4, page, prot);
-        return frame;
-    }
-    let copy = frame::alloc();
-    frame::bytes(copy).copy_from_slice(frame::bytes(frame));
-    paging::map(pml4, page, copy, prot);
-    frame::release(frame);
-    copy
-}
-
 fn insert(start: u64, end: u64, prot: u32, file: Option<FileMap>) {
     let vmas = &mut space().vmas;
     let i = vmas.partition_point(|v| v.start < start);
@@ -151,23 +138,24 @@ fn insert(start: u64, end: u64, prot: u32, file: Option<FileMap>) {
     }
 }
 
-/// Make `addr` a VMA boundary.
-fn split(addr: u64) {
+/// Make `start` and `end` VMA boundaries.
+fn split(start: u64, end: u64) {
     let vmas = &mut space().vmas;
-    let i = vmas.partition_point(|v| v.end <= addr);
-    if vmas.get(i).is_some_and(|v| v.start < addr) {
-        let v = &vmas[i];
-        let file = v.file.clone().map(|f| FileMap { offset: f.offset + addr - v.start, ..f });
-        let tail = Vma { start: addr, file, ..v.clone() };
-        vmas[i].end = addr;
-        vmas.insert(i + 1, tail);
+    for addr in [start, end] {
+        let i = vmas.partition_point(|v| v.end <= addr);
+        if vmas.get(i).is_some_and(|v| v.start < addr) {
+            let v = &vmas[i];
+            let file = v.file.clone().map(|f| FileMap { offset: f.offset + addr - v.start, ..f });
+            let tail = Vma { start: addr, file, ..v.clone() };
+            vmas[i].end = addr;
+            vmas.insert(i + 1, tail);
+        }
     }
 }
 
 /// Unmap [start, end) and free its pages.
 fn unmap(start: u64, end: u64) {
-    split(start);
-    split(end);
+    split(start, end);
     let space = space();
     let gone = overlapping(&space.vmas, start, end);
     for v in space.vmas.drain(gone) {
@@ -227,21 +215,23 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
     }
     if let Some(frame) = paging::translate(space.pml4, page) {
         // Already mapped, so a write to a read-only page: copy-on-write
-        // (after fork, or from the image), or a shared mapping's page to
-        // make writable.
+        // (after fork, or from the image), or a page to make writable (a
+        // shared mapping's, or one no longer shared).
         if !write {
             return false;
         }
-        if v.shared() {
+        if v.shared() || !frame::needs_copy(frame) {
             paging::protect(space.pml4, page, v.prot);
         } else {
-            unshare(space.pml4, page, frame, v.prot);
+            let copy = frame::alloc();
+            frame::bytes(copy).copy_from_slice(frame::bytes(frame));
+            paging::map(space.pml4, page, copy, v.prot);
+            frame::release(frame);
         }
         return true;
     }
-    if let Some(f) = &v.file
-        && let Kind::File(data) = &mut f.node.borrow_mut().kind
-    {
+    if let Some(f) = &v.file {
+        let Kind::File(data) = &mut f.node.borrow_mut().kind else { unreachable!("mapped") };
         let at = f.offset + page - v.start;
         if f.shared {
             let frame = data.frame(at / PAGE).unwrap_or_else(|| frame::out_of_memory());
@@ -413,8 +403,7 @@ pub fn mremap(old: u64, old_len: u64, new_len: u64, flags: u64) -> Result<u64> {
         return Err(ENOMEM);
     }
     let new = find_gap(new_len)?;
-    split(old);
-    split(old_end);
+    split(old, old_end);
     let i = space.vmas.partition_point(|v| v.start < old);
     let mut v = space.vmas.remove(i);
     let pages = paging::pages(space.pml4, old, old_end);
@@ -429,8 +418,7 @@ pub fn mremap(old: u64, old_len: u64, new_len: u64, flags: u64) -> Result<u64> {
 
 pub fn mprotect(addr: u64, len: u64, prot: u64) -> Result<u64> {
     let end = page_end(addr, len)?;
-    split(addr);
-    split(end);
+    split(addr, end);
     let space = space();
     let range = overlapping(&space.vmas, addr, end);
     for v in &mut space.vmas[range] {

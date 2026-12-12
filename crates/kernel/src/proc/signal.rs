@@ -50,11 +50,7 @@ impl Default for SigActions {
 }
 
 impl SigActions {
-    fn get(&self, sig: u32) -> &Action {
-        &self.0[sig as usize - 1]
-    }
-
-    fn get_mut(&mut self, sig: u32) -> &mut Action {
+    fn get(&mut self, sig: u32) -> &mut Action {
         &mut self.0[sig as usize - 1]
     }
 }
@@ -83,7 +79,7 @@ pub fn rt_sigaction(sig: u64, new: u64, old: u64) -> Result<u64> {
     {
         crate::vmm::missing(format_args!("SA_NODEFER and SA_RESETHAND (ignored)"));
     }
-    let action = process().actions.get_mut(sig);
+    let action = process().actions.get(sig);
     user::write_unless_null(old, action)?;
     if let Some(new) = new {
         *action = new;

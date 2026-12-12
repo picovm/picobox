@@ -198,8 +198,7 @@ pub fn free_tables(pml4: u64) {
 }
 
 pub fn protect(pml4: u64, addr: u64, prot: u32) {
-    if let Some(e) = entry(pml4, addr, false) {
-        *e = *e & ADDR_MASK | flags(prot);
-        unsafe { asm!("invlpg [{}]", in(reg) addr) };
-    }
+    let e = entry(pml4, addr, false).unwrap();
+    *e = *e & ADDR_MASK | flags(prot);
+    unsafe { asm!("invlpg [{}]", in(reg) addr) };
 }

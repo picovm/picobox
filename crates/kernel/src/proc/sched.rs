@@ -62,7 +62,7 @@ impl Thread {
     }
 
     /// When its wait ends anyway, in virtual time.
-    pub(super) fn deadline(&self) -> Option<u64> {
+    fn deadline(&self) -> Option<u64> {
         match self.run {
             Run::Blocked { deadline, .. } | Run::Futex { deadline, .. } => deadline,
             Run::Sleep { deadline } => Some(deadline),

@@ -147,7 +147,7 @@ pub fn random(out: &mut [u8]) {
 }
 
 /// xorshift64's next state: cheap, and looks random.
-pub fn xorshift(state: &mut u64) -> u64 {
+fn xorshift(state: &mut u64) -> u64 {
     *state ^= *state << 13;
     *state ^= *state >> 7;
     *state ^= *state << 17;

@@ -30,12 +30,12 @@ pub const USER_CS: u64 = USER32_CS + 16; // 0x33
 /// registers, read and written by number with `rdmsr`/`wrmsr`. FS_BASE is
 /// where the fs segment starts, which programs use as their thread-local
 /// storage pointer.
-pub const MSR_FS_BASE: u32 = 0xc000_0100;
+const MSR_FS_BASE: u32 = 0xc000_0100;
 
 /// rflags bits: IF lets interrupts in; DF makes string instructions run
 /// backwards.
-pub const RFLAGS_IF: u64 = 1 << 9;
-pub const RFLAGS_DF: u64 = 1 << 10;
+const RFLAGS_IF: u64 = 1 << 9;
+const RFLAGS_DF: u64 = 1 << 10;
 
 /// The GDT, the table segment selectors index. Linux's layout: entries 2,
 /// 3, 5, 6 are kernel code, kernel data, user data, user code (64-bit);
@@ -98,7 +98,7 @@ fn table_pointer<T>(table: *const T) -> TablePointer {
 }
 
 pub fn init() {
-    // The one kernel stack, below the kernel's image (trap.rs's _start).
+    // The one kernel stack, below the kernel's image (_start, below).
     let stack = _start as *const () as u64;
     let tss = &raw mut TSS as u64;
     unsafe {
@@ -110,7 +110,7 @@ pub fn init() {
         GDT[8] = limit | (tss & 0xff_ffff) << 16 | 0x89 << 40 | (tss >> 24 & 0xff) << 56;
         GDT[9] = tss >> 32;
         for v in 0..32 {
-            // Each exception's stub, 16 bytes apart (trap.rs).
+            // Each exception's stub, 16 bytes apart (exception_stubs, below).
             let h = exception_stubs as *const () as u64 + 16 * v as u64;
             // A gate: handler bits 0-15, its cs, type 0x8e (present, DPL 0,
             // an interrupt gate: it also clears IF on entry, though nothing
@@ -121,7 +121,7 @@ pub fn init() {
         }
         let (gdt, idt) = (table_pointer(&raw const GDT), table_pointer(&raw const IDT));
         // Load the tables and the TSS (by its selector: entry 8). The
-        // segment registers stay as the VMM set them (arch.rs): they already
+        // segment registers stay as the VMM set them (crates/vmm/src/arch.rs): they already
         // hold what this GDT's entries say. A program starts with null data
         // segments anyway: iret into user mode nulls the kernel's.
         asm!(
@@ -153,7 +153,8 @@ pub fn init() {
         // float exceptions; OSXSAVE (bit 18) enables `xsave` and `xgetbv`,
         // and with XCR0 below, AVX: the extended state the guest's CPU has,
         // as Linux does (programs read XCR0 with xgetbv). TSD (bit 2) makes
-        // rdtsc in user mode fault, so that it reads virtual time (trap.rs).
+        // rdtsc in user mode fault, so that it reads virtual time
+        // (`handle_exception`).
         asm!(
             "mov {t}, cr4",
             "or {t}, {bits}",
@@ -175,7 +176,7 @@ unsafe fn rdmsr(msr: u32) -> u64 {
     (hi as u64) << 32 | lo as u64
 }
 
-pub unsafe fn wrmsr(msr: u32, value: u64) {
+unsafe fn wrmsr(msr: u32, value: u64) {
     unsafe { asm!("wrmsr", in("ecx") msr, in("eax") value as u32, in("edx") (value >> 32) as u32) };
 }
 
@@ -191,7 +192,7 @@ _start:
     call    kmain               // main.rs
 
     .text
-    // A program's `syscall` lands here (LSTAR, cpu.rs) in kernel mode, but
+    // A program's `syscall` lands here (LSTAR, `init`) in kernel mode, but
     // the CPU does little else: rcx = the program's rip, r11 = its rflags,
     // and rsp still its stack (an exception would have switched to TSS
     // rsp0 and pushed the frame itself). One CPU and one kernel stack, so
@@ -241,7 +242,7 @@ syscall_return:
     sysretq
 
     // One 16-byte stub per CPU exception (vector n at exception_stubs +
-    // 16n, which cpu.rs puts in the IDT): push an error code if the CPU
+    // 16n, which `init` puts in the IDT): push an error code if the CPU
     // didn't, and the vector number. Then save the registers as a
     // TrapFrame and handle it; if that returns (a page fault was
     // resolved), resume. A fault in user mode switches to the kernel stack

@@ -10,19 +10,10 @@
 //! RAM .. END        the image: its files' pages, theirs from the start
 //! ```
 //!
-//! The heap is mapped at HEAP_VIRT a page at a time, so it takes freed
-//! frames as programs do, and the two ends meet only when RAM is all used.
-//! The host backs RAM with 2 MiB pages (above `small_pages`) and zeroes
-//! each on first touch, so both regions stay packed at their ends, and
-//! freed frames are reused first (LIFO): a run touches few host pages, and
-//! addresses are the same every run. Freed frames go back to the host
-//! (`give_back`) while the program waits for input, so a live environment
-//! holds what it uses, not its peak. Frames are counted: fork shares them
-//! until one side writes. An image file's pages are frames like any other,
-//! holding its data and counted as its file's from the start (a count of
-//! 0, as the host gave it), and freed when the file is: a freed one reads
-//! as the image again once given back, and is zeroed for reuse as any
-//! freed frame is.
+//! The heap is mapped at HEAP_VIRT a page at a time, from any free frame.
+//! Frames are counted (fork shares them), freed ones are reused first, and
+//! they go back to the host while the program waits for input
+//! (`give_back`). docs/memory.md says why each is so.
 
 use crate::{Global, paging, phys};
 use alloc::vec::Vec;
@@ -75,33 +66,15 @@ impl Pool {
         bytes(frame).fill(0);
         Some(frame)
     }
-
-    /// Give the host back the frames freed since the last time, but the
-    /// last `keep`.
-    fn give_back(&mut self, keep: usize) {
-        let to = self.free.len().saturating_sub(keep).max(self.released);
-        if to == self.released {
-            return;
-        }
-        // The addresses as they are in memory (little-endian u64s), not a
-        // copy: after a process of GBs ends, that would be MBs of heap.
-        let frames = &self.free[self.released..to];
-        let bytes =
-            unsafe { core::slice::from_raw_parts(frames.as_ptr().cast::<u8>(), frames.len() * 8) };
-        crate::vmm::give_back(bytes);
-        self.released = to;
-    }
 }
 
 fn refs(frame: u64) -> &'static mut u32 {
     &mut REFS.get()[((*END.get() - frame) / PAGE - 1) as usize]
 }
 
-/// It carves allocations from the bottom, which touches few host pages (a
-/// buddy allocator writes into each half it splits). Small ones come from
-/// a free list for their size (`CLASSES`), each refilled a page at a time:
-/// first fit scans the heap's free list, so its cost grew with how
-/// fragmented the allocations before had left it.
+/// Small allocations come from a free list for their size class
+/// (`CLASSES`), refilled a page at a time; the rest, first fit from the
+/// bottom (docs/memory.md says why).
 struct KernelHeap {
     heap: Global<Heap>,
     /// Each class's free blocks, each holding the next's address.
@@ -267,7 +240,18 @@ const KEEP: usize = 8192;
 
 /// Give the host back the frames freed since the last time, but `KEEP`.
 pub fn give_back() {
-    FREE.get().give_back(KEEP);
+    let pool = FREE.get();
+    let to = pool.free.len().saturating_sub(KEEP).max(pool.released);
+    if to == pool.released {
+        return;
+    }
+    // The addresses as they are in memory (little-endian u64s), not a
+    // copy: after a process of GBs ends, that would be MBs of heap.
+    let frames = &pool.free[pool.released..to];
+    let bytes =
+        unsafe { core::slice::from_raw_parts(frames.as_ptr().cast::<u8>(), frames.len() * 8) };
+    crate::vmm::give_back(bytes);
+    pool.released = to;
 }
 
 /// Uptime, total and free RAM (bytes), and one process: what programs size

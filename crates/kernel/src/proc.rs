@@ -84,6 +84,8 @@ struct ChildExit {
 /// A wait status: the signal that killed the process in its low bits, or
 /// else its exit code above them.
 const TERMSIG: u32 = 0x7f;
+/// A thread's name's size, its NUL included (Linux's).
+const TASK_COMM_LEN: usize = 16;
 const EXIT_SHIFT: u32 = 8;
 
 impl Thread {
@@ -454,7 +456,7 @@ pub fn prlimit64(resource: u64, old: u64) -> Result<u64> {
 
 /// struct rusage: no usage counted (the benchmarks count instructions).
 pub fn getrusage(usage: u64) -> Result<u64> {
-    user::bytes_mut(usage, 144)?.fill(0);
+    user::bytes_mut(usage, size_of::<rusage>())?.fill(0);
     Ok(0)
 }
 
@@ -477,8 +479,8 @@ pub fn prctl(option: u64, arg: u64) -> Result<u64> {
             // A thread's name isn't kept: the program file's.
             let exe = mm::exe();
             let name = exe.rsplit(|&b| b == b'/').next().unwrap_or(&[]);
-            let n = name.len().min(15);
-            let out = user::bytes_mut(arg, 16)?;
+            let n = name.len().min(TASK_COMM_LEN - 1); // and a NUL
+            let out = user::bytes_mut(arg, TASK_COMM_LEN)?;
             out.fill(0);
             out[..n].copy_from_slice(&name[..n]);
             Ok(0)
