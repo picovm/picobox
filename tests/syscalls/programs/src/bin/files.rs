@@ -247,6 +247,21 @@ fn main() -> u64 {
     let on_fd = guest::syscall6(__NR_fchmodat2, to, c"".as_ptr() as u64, 0o640, empty, 0, 0);
     let fd_mode = guest::stat(c"data/copied", 0).map(|st| st.st_mode & 0o777);
     println!("fchmodat2 of an fd {on_fd}: {:o}", fd_mode.unwrap_or(0));
+    // A symlink's own mode can't change: EOPNOTSUPP, its target untouched,
+    // there or not (GNU tar -x chmods a link so, before its target may be
+    // extracted, and ignores that error).
+    let nofollow = AT_SYMLINK_NOFOLLOW as u64;
+    for (link, target) in [(c"data/copied-link", c"copied"), (c"data/dangling", c"nowhere")] {
+        let link = link.as_ptr() as u64;
+        guest::syscall3(__NR_symlinkat, target.as_ptr() as u64, at, link);
+        let r = guest::syscall6(__NR_fchmodat2, at, link, 0o777, nofollow, 0, 0);
+        let mode = guest::stat(c"data/copied", 0).map(|st| st.st_mode & 0o777);
+        println!(
+            "fchmodat2 of a symlink: EOPNOTSUPP {}, {:o}",
+            -r == EOPNOTSUPP as i64,
+            mode.unwrap_or(0)
+        );
+    }
     const PR_SET_PDEATHSIG: u64 = 1;
     const PR_SET_NAME: u64 = 15;
     let named = guest::syscall3(__NR_prctl, PR_SET_NAME, c"worker".as_ptr() as u64, 0);

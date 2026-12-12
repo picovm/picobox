@@ -594,17 +594,21 @@ pub fn renameat2(olddirfd: u64, old: u64, newdirfd: u64, new: u64, flags: u64) -
     Ok(0)
 }
 
-/// A symlink's target changes, AT_SYMLINK_NOFOLLOW or not.
 pub fn fchmodat(dirfd: u64, path: u64, mode: u64, flags: u64) -> Result<u64> {
-    chmod(&stat_node(dirfd, path, flags & AT_EMPTY_PATH as u64)?, mode)
+    chmod(&stat_node(dirfd, path, flags)?, mode)
 }
 
 pub fn fchmod(fd: u64, mode: u64) -> Result<u64> {
     chmod(&fd::get(fd)?.borrow().node, mode)
 }
 
+/// A symlink's mode can't change: EOPNOTSUPP, as Linux's (GNU tar -x
+/// ignores it).
 fn chmod(node: &NodeRef, mode: u64) -> Result<u64> {
     let mut n = node.borrow_mut();
+    if n.inode.mode & S_IFMT == S_IFLNK {
+        return Err(EOPNOTSUPP);
+    }
     n.inode.mode = n.inode.mode & S_IFMT | mode as u32 & 0o7777;
     Ok(0)
 }

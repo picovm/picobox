@@ -203,10 +203,10 @@ KiB (a symlink, none), so `ls -l`'s total is as docker's. `statx` is
 `stat` in its form. `fchdir` is as Linux's, and `close_range` closes
 (its flags aren't there). `chown` and `chmod` (and `fchmodat2`, which
 glibc tries first, and which takes `AT_EMPTY_PATH` for an fd itself; a
-symlink's target changes even with `AT_SYMLINK_NOFOLLOW`) change the
-node as for root, with no permission checks (none are made anywhere, but
-on changing ids, and `access(X_OK)`, which fails on a file with no
-execute bit). Files are created as root, whatever ids a process took
+symlink's mode can't change, `EOPNOTSUPP` as Linux's) change the node as
+for root, with no permission checks (none are made anywhere, but on
+changing ids, and `access(X_OK)`, which fails on a file with no execute
+bit). Files are created as root, whatever ids a process took
 (`processes.md`).
 
 `/proc`'s files are made by the kernel (`procfs.rs`), not read from
