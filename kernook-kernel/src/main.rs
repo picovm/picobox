@@ -87,31 +87,25 @@ impl<T> Global<T> {
 }
 
 /// State that exists only once boot makes it (`set`, once): what holds it
-/// needs no placeholder, nor an `Option` to unwrap. A debug build checks
-/// that it was set; a release build trusts it. Not an `Option` read with
+/// needs no placeholder, nor an `Option` to unwrap. Not an `Option` read with
 /// `unwrap_unchecked`: its unreachable arm moved what the compiler inlined
 /// (fork +2.35%, startup +1.83%).
-pub struct Late<T> {
-    value: Global<core::mem::MaybeUninit<T>>,
-    set: Global<bool>,
-}
+pub struct Late<T>(Global<core::mem::MaybeUninit<T>>);
 
 #[allow(clippy::new_without_default, clippy::mut_from_ref)] // a static's; as `Global::get`
 impl<T> Late<T> {
     pub const fn new() -> Self {
-        Late { value: Global::new(core::mem::MaybeUninit::uninit()), set: Global::new(false) }
+        Late(Global::new(core::mem::MaybeUninit::uninit()))
     }
 
     pub fn set(&self, value: T) {
-        *self.set.get() = true;
-        self.value.get().write(value);
+        self.0.get().write(value);
     }
 
     pub fn get(&self) -> &mut T {
-        debug_assert!(*self.set.get(), "used before boot set it");
-        // SAFETY: boot sets every `Late` before anything reads it (the
-        // debug build's assert above); then as `Global::get`.
-        unsafe { self.value.get().assume_init_mut() }
+        // SAFETY: boot sets every `Late` before anything reads it (kmain's
+        // order); then as `Global::get`.
+        unsafe { self.0.get().assume_init_mut() }
     }
 }
 

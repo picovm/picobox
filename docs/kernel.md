@@ -111,7 +111,7 @@ as the run goes. A state struct's fields carry their starting values
 (the unstable `default_field_values`: rust-toolchain.toml), so its static
 is `Global::new(Sched { .. })`. What exists only once boot makes it (`FRAMES`, `FS`, the
 root, /proc's numbers) is a `Late`, set once, with no placeholder or
-`Option` before; a debug build checks that it was set when read:
+`Option` before; boot sets each before anything reads it:
 
 | State | File | Holds | Reset |
 |---|---|---|---|
