@@ -184,7 +184,7 @@ pub fn start(
     if path.exists() || json.exists() {
         return Err(format!("{name} exists (pbox rm -f {name})").into());
     }
-    let journal = opts.journal.map(full).transpose()?;
+    let journal = opts.journal.map(absolute).transpose()?;
     // Held here, so a taken address fails before the fork; the child keeps it.
     let (addr, held) = listen_at(opts.addr)?;
     // The environment ready to serve: its VM booted, its socket bound (so
@@ -240,7 +240,7 @@ pub fn replay(
     kept: bool,
 ) -> Result<Snapshot, Box<dyn Error>> {
     let n = n as u64; // an index, as a checkpoint's
-    let file = full(file)?;
+    let file = absolute(file)?;
     let path = Path::new(&file);
     let journal = path.file_name().unwrap().to_string_lossy();
     let name = format!("{journal}.");
@@ -266,7 +266,7 @@ pub fn replay(
 
 /// `path` in full: an environment's journal is named so, as its
 /// branches' and checkpoints' files are named after it.
-pub fn full(path: &str) -> io::Result<String> {
+pub fn absolute(path: &str) -> io::Result<String> {
     Ok(std::path::absolute(path)?.to_string_lossy().into_owned())
 }
 
@@ -284,7 +284,7 @@ pub fn restore(
 ) -> Result<Snapshot, Box<dyn Error>> {
     let mut input = BufReader::new(File::open(file).map_err(|e| format!("{file}: {e}"))?);
     let (header, parent, at) = checkpoint::header(&mut input)?;
-    let journal = full(&Path::new(file).with_file_name(&parent.name).to_string_lossy())?;
+    let journal = absolute(&Path::new(file).with_file_name(&parent.name).to_string_lossy())?;
     resume(data, &journal, Some((input, header, parent, at)), at, end_with, kept)
 }
 
