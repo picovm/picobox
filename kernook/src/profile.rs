@@ -285,9 +285,9 @@ impl<'a> Profile<'a> {
     /// counted give: perf stops a counter that interrupts more often than
     /// kernel.perf_event_max_sample_rate allows, for the rest of the tick,
     /// so what ran then has none.
-    pub fn write(&self) -> io::Result<()> {
+    pub fn write(&self, commit: &str) -> io::Result<()> {
         let samples = &self.samples;
-        let header = format!("nook {} kernel {}\n", crate::COMMIT, crate::KERNEL_DIGEST);
+        let header = format!("nook {} kernel {}\n", commit, crate::KERNEL_DIGEST);
         let mut bytes = header.into_bytes();
         bytes.extend(samples.iter().flat_map(|rip| rip.to_le_bytes()));
         std::fs::write(self.file, bytes)?;
@@ -307,14 +307,14 @@ impl<'a> Profile<'a> {
 /// The rips `write` wrote to `file`; an error if another kernel's
 /// samples (its digest not this build's: the commit alone can't tell two
 /// -dirty builds apart).
-pub fn read(file: &str) -> Result<Vec<u64>, Box<dyn Error>> {
+pub fn read(file: &str, our_commit: &str) -> Result<Vec<u64>, Box<dyn Error>> {
     let bytes = std::fs::read(file).map_err(|e| format!("{file}: {e}"))?;
     let nl = bytes.iter().position(|&b| b == b'\n').ok_or("not a samples file")?;
     let header = String::from_utf8_lossy(&bytes[..nl]);
     let header = header.strip_prefix("nook ").and_then(|rest| rest.split_once(" kernel "));
     let (commit, digest) = header.ok_or("not a samples file")?;
     if digest != crate::KERNEL_DIGEST {
-        let (ours, our_commit) = (crate::KERNEL_DIGEST, crate::COMMIT);
+        let ours = crate::KERNEL_DIGEST;
         let why = format!(
             "profiled on kernel {digest} (nook {commit}); this is {ours} (nook {our_commit})"
         );
@@ -327,8 +327,8 @@ pub fn read(file: &str) -> Result<Vec<u64>, Box<dyn Error>> {
 /// `nook profile`: the samples in `file` as shares, the kernel's and the
 /// programs', then each kernel function's, by the samples whose rip it
 /// holds (self samples), the most first.
-pub fn flat(file: &str) -> Result<String, Box<dyn Error>> {
-    let rips = read(file)?;
+pub fn flat(file: &str, commit: &str) -> Result<String, Box<dyn Error>> {
+    let rips = read(file, commit)?;
     let symbols = kernel_symbols();
     let in_kernel: Vec<u64> = rips.iter().copied().filter(|&rip| rip >= KERNEL_VIRT).collect();
     let mut counts = BTreeMap::<&str, usize>::new();

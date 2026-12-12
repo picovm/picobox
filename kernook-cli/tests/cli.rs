@@ -182,7 +182,7 @@ fn profile_leaves_the_run_unchanged() {
     let mut counts = Vec::new();
     for every in ["100000", "200000"] {
         assert!(run(&["--profile", &file], every) == plain, "every {every} instructions");
-        let samples = kernook::profile::read(&file).unwrap();
+        let samples = kernook::profile::read(&file, env!("KERNOOK_COMMIT")).unwrap();
         assert!(kernel(&samples) > 0, "no kernel samples in {}", samples.len());
         counts.push(samples.len());
     }
@@ -246,17 +246,17 @@ fn nook_alone_names_the_kernels_functions() {
     // Samples are keyed on the kernel's digest, not the commit: another
     // commit's, of this kernel, are read; this commit's, of another
     // kernel, are refused.
-    let ours = format!("nook {} kernel {}\n", kernook::COMMIT, kernook::KERNEL_DIGEST);
+    let ours = format!("nook {} kernel {}\n", env!("KERNOOK_COMMIT"), kernook::KERNEL_DIGEST);
     let rips = std::fs::read(&samples).unwrap().split_off(ours.len());
     let with_header = |header: &str| [header.as_bytes(), &rips].concat();
     let other_commit = format!("nook 0123-dirty kernel {}\n", kernook::KERNEL_DIGEST);
     std::fs::write(&samples, with_header(&other_commit)).unwrap();
     assert_eq!(String::from_utf8(alone(&["profile", &samples]).stdout).unwrap(), flat);
-    let other_kernel = format!("nook {} kernel 0123456789abcdef\n", kernook::COMMIT);
+    let other_kernel = format!("nook {} kernel 0123456789abcdef\n", env!("KERNOOK_COMMIT"));
     std::fs::write(&samples, with_header(&other_kernel)).unwrap();
     let refused = alone(&["profile", &samples]);
     let why = String::from_utf8(refused.stderr).unwrap();
-    let (commit, digest) = (kernook::COMMIT, kernook::KERNEL_DIGEST);
+    let (commit, digest) = (env!("KERNOOK_COMMIT"), kernook::KERNEL_DIGEST);
     let expected = format!(
         "nook: profiled on kernel 0123456789abcdef (nook {commit}); this is {digest} (nook {commit})\n"
     );
