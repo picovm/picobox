@@ -226,7 +226,7 @@ impl Source for Server {
         match (stream, &mut self.log) {
             (Stream::Stdout, _) => self.output(bytes),
             (Stream::Stderr, _) => self.errors(bytes),
-            (_, Some(log)) => return log.write_all(bytes),
+            (_, Some(log)) => log.write_all(bytes)?,
             (_, None) => {}
         }
         Ok(())

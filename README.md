@@ -188,14 +188,14 @@ numbers, in the measurements.
 | `nook branch <file>` | A new environment from a checkpoint, its image already pulled; print its id. It records on in `<journal>.<id>`, beside the journal the checkpoint points at. An argument that is a file that exists is a checkpoint; any other, an id. |
 | `nook branch <journal> --at <n>` | A new environment as a recorded one (`--record`) was after its n-th response (a position: after a command, or inside one): from the nearest checkpoint beside the journal at or before there (`<journal>.<anything>.checkpoint`), or boot, its journal replayed to there, then live; print its id. |
 | `nook snapshot <id>` | Keep an environment's state as a snapshot (no VM, nothing running) and print its id. |
-| `nook checkpoint <id> <file>` | Write a recorded environment's state to a file, to branch on another machine (it points at the environment's journal, which must be there too); the environment goes on. |
+| `nook checkpoint <id> <file>` | Write a recorded environment's state to a file, to branch on another machine (it points at the environment's journal, which must be there too); the environment goes on. A file already there is refused. |
 | `nook stop <id>`, `nook rm -f <id>` | End an environment, or free a snapshot. |
 | `nook replay <file>` | Rerun a recorded run from its journal, offline, checking that it makes the calls recorded, each responded to from the journal (not its output); `--profile <samples>` samples it as `nook run --profile` does. |
 | `nook profile <samples>` | Print a run's or replay's samples (`--profile`) by kernel function, the names nook's own (only the nook that wrote them reads them). |
 | `nook journal [-v] <file>` | Read a journal without running it: its inputs (commands, downloads) at their positions; `-v`, every response. |
 | `nook journal --flatten <file>` | Write a journal to stdout whole, its parents' responses in it (a branch's file points at its parent's), to move it alone. |
 | `nook pull <image>` | Fetch an image (or refresh a tag) and print its digest; from Docker Hub with the login in `~/.docker/config.json`, if any (`docs/images.md`). |
-| `nook load <image>` | Take what `docker save --platform linux/amd64` writes, on stdin, into the store as `<image>`, as `docker load` does. |
+| `nook load <image>` | Take what `docker save --platform linux/amd64` writes, on stdin, into the store as `<image>`, as `docker load` does (an `<image>` with a digest must be the loaded manifest's). |
 | `nook --version` | Print the commit it was built from, `-dirty` after it if nook's sources had uncommitted changes (the benchmark harness checks it against the tree's before measuring, and refuses a dirty one). |
 | `nook gc [--dry-run] [--blobs] [<image>...]` | The one command that deletes: first forget the names given (as `docker rmi`), then remove all no name reaches (`docs/images.md`), and, with no image given, older format versions' files, each printed with its size; `--blobs` also the blobs of layers already converted; `--dry-run` only prints what would go. |
 

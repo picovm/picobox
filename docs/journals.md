@@ -119,7 +119,9 @@ host answers at once there for the guest to give back (
 
 One reader, `journal::read`, gives a journal's bytes as one file
 holding it all would: the parent's, read so in turn (a branch of a
-branch, and so on), up to its end, then the file's own responses; and
+branch, and so on), up to its end, then the file's own responses (a
+chain that comes back to a journal being read, its own name or one
+moved over its parent, is refused, naming the file); and
 `Replay` replays those, so a chain replays exactly the bytes a copy
 would have held (`a_branch_reads_as_its_copy`,
 `branches_point_at_their_parents`). `nook replay`, `--at`, a

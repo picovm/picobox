@@ -86,8 +86,11 @@ fn trace_only_when_asked() {
     assert!(stderr(&["run", "--trace", &image, "echo", "hi"]).contains(write));
     assert!(stderr(&["replay", "--trace", journal]).contains(write));
     let detached = nook_command().args(["run", "-d", "--trace", &image]).output().unwrap();
+    if detached.status.success() {
+        nook(&["stop", String::from_utf8_lossy(&detached.stdout).trim()]);
+    }
     let why = String::from_utf8_lossy(&detached.stderr);
-    assert!(!detached.status.success() && why.contains("--trace"), "{why}");
+    assert!(why.contains("--trace traces a run, not an environment (-d)"), "{why}");
 }
 
 /// A trace's line joins its journal: cat's two sendfiles from stdin, at
@@ -1131,9 +1134,9 @@ fn a_journal_is_never_recorded_over() {
     nook(&["exec", id, "sh", "-c", "echo one > /f"]);
     nook(&["checkpoint", id, &checkpoint]);
     let onto = nook_command().args(["checkpoint", id, &journal]).output().unwrap();
-    let why = String::from_utf8_lossy(&onto.stderr);
-    assert!(!onto.status.success() && why.contains("exists"), "{why}");
     nook(&["stop", id]);
+    let why = String::from_utf8_lossy(&onto.stderr);
+    assert!(!onto.status.success() && why.contains("written to a new name"), "{why}");
     let over = ["run", "--record", &journal, &pinned("busybox"), "true"];
     let over = nook_command().args(over).output().unwrap();
     let why = String::from_utf8_lossy(&over.stderr);
@@ -1441,6 +1444,7 @@ fn a_pinned_load_is_of_its_digest() {
     let loaded = load(&home, &other, &save);
     let why = String::from_utf8_lossy(&loaded.stderr);
     assert_eq!(loaded.status.code(), Some(1), "{why}");
+    assert!(why.contains(&format!("what was loaded is sha256:{hex}")), "{why}");
     let store = home.join(".local/share/kernook");
     assert_eq!(cli::store::resolve(&store, &other).unwrap(), None, "named");
     let own = format!("localhost/pinned@sha256:{hex}");

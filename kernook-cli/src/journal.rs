@@ -46,17 +46,9 @@ pub struct Parent {
 
 impl Parent {
     /// The parent's journal up to the end, read in `dir` (the branch's) if
-    /// its name isn't a full path.
-    pub fn journal(&self, dir: &Path) -> Result<Vec<u8>, Box<dyn Error>> {
-        self.journal_below(dir, &mut Vec::new())
-    }
-
-    /// `journal`, below the branches `below` (`read_below`).
-    fn journal_below(
-        &self,
-        dir: &Path,
-        below: &mut Vec<FileId>,
-    ) -> Result<Vec<u8>, Box<dyn Error>> {
+    /// its name isn't a full path, below the branches `below` (`read_below`;
+    /// none for a checkpoint's).
+    pub fn journal(&self, dir: &Path, below: &mut Vec<FileId>) -> Result<Vec<u8>, Box<dyn Error>> {
         let mut journal = read_below(&dir.join(&self.name), below)?;
         if journal.len() < self.end as usize {
             return Err(format!("{}: cut short", self.name).into());
@@ -174,7 +166,7 @@ pub fn read(path: &Path) -> Result<Vec<u8>, Box<dyn Error>> {
 }
 
 /// A file as its device and inode, whatever name reaches it.
-type FileId = (u64, u64);
+pub type FileId = (u64, u64);
 
 /// `read`, for the parent of the branches `below` (their files): one of
 /// them again is a cycle, a branch moved over its parent's name (`mv
@@ -190,7 +182,7 @@ fn read_below(path: &Path, below: &mut Vec<FileId>) -> Result<Vec<u8>, Box<dyn E
     let bytes = fs::read(path).map_err(named)?;
     let mut responses = &bytes[..];
     let Some(parent) = header(field(&mut responses)?)?.1 else { return Ok(bytes) };
-    let mut journal = parent.journal_below(path.parent().unwrap(), below)?;
+    let mut journal = parent.journal(path.parent().unwrap(), below)?;
     journal.extend_from_slice(responses);
     Ok(journal)
 }
@@ -531,8 +523,9 @@ mod tests {
         Ok((n, then))
     }
 
-    /// A branch whose parent is itself (`mv j.abc j`), or a branch of a
-    /// branch of it, fails to read, saying so.
+    /// A branch whose parent is itself (`mv j.abc j`), a branch of a
+    /// branch of it, or itself by another name (a symlink), fails to read,
+    /// saying so.
     #[test]
     fn a_branch_of_itself_is_refused() {
         let dir = std::env::temp_dir().join(format!("journal-cycle-{}", std::process::id()));
@@ -544,11 +537,14 @@ mod tests {
         branch("j", "j");
         branch("a", "b");
         branch("b", "a");
+        branch("k", "l");
+        std::os::unix::fs::symlink(dir.join("k"), dir.join("l")).unwrap();
         let why = |file: &str| read(&dir.join(file)).unwrap_err().to_string();
-        let (own, cycle) = (why("j"), why("a"));
+        let (own, cycle, linked) = (why("j"), why("a"), why("k"));
         fs::remove_dir_all(&dir).unwrap();
         assert!(own.ends_with("j: a branch of itself"), "{own}");
         assert!(cycle.ends_with("a: a branch of itself"), "{cycle}");
+        assert!(linked.ends_with("l: a branch of itself"), "{linked}");
     }
 
     /// No arguments, one empty one, and several read back as written.

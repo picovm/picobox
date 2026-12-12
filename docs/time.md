@@ -38,7 +38,7 @@ never jumps there.
 The wall clock (`CLOCK_REALTIME`) is that counter plus the boot time
 (`sched::Clock.boot_time`): when the guest booted, on the wall clock. Both are
 virtual. The boot time starts at the image's creation (its config's `created`, but not before
-2026-01-01; the boot block carries it), so no file in the image is from
+2026-01-01, which a `created` missing, unreadable, or past 2554 counts as; the boot block carries it), so no file in the image is from
 the future and a run with no network repeats exactly. Every response
 that brings something from outside carries the host's time
 (`Response::time`, only on a call that brings input: abi's `Response::to`): a WAIT's (the network's, a look that doesn't wait

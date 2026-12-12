@@ -68,7 +68,8 @@ an image docker built, which conversion reads as they are), which
 reads as a stream, its blobs not here written into the store's as they
 come, each checked against its digest as a pull's are (a stream cut
 short ends in a short entry, not an error), and its manifest named as a
-pull names it, once all it names is here (the
+pull names it (a name with a digest must be that manifest's, or the
+load fails and names nothing), once all it names is here (the
 kernel benchmarks' images, the benchmarks' `from_docker`, and the
 Harbor environment's builds); nothing is unpacked on the way. Its
 manifest is checked where it is read, as a pull's is (`store::digest`):

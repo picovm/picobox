@@ -429,7 +429,8 @@ Decided (moved from the known gaps, 2026-11-14):
   libraries, with no system surface the other suites lack.
 - **A command's exit code and output can be forged** by a process an
   earlier command left behind: the command server's nonce is readable
-  in /proc/1/cmdline, so it can print the marker and "exit 0", and a
+  in /proc/1/cmdline (as two quoted halves, so only a process that joins
+  them prints the marker), so it can print the marker and "exit 0", and a
   leftover job holding stdout writes into later commands' output. Guest
   userspace is trusted, so nothing is built; a later change
   (archived) closed both.
