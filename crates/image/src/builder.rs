@@ -5,11 +5,11 @@
 //! page-aligns large files (another 3%).
 
 use crate::{ENTRY, MAGIC, S_IFDIR, S_IFLNK, S_IFREG};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::string::String;
-use std::vec;
 use std::vec::Vec;
+use std::{format, vec};
 
 const HEADER: u64 = 24;
 const PAGE: u64 = 4096;
@@ -67,6 +67,8 @@ pub struct Builder<W: Write + Seek> {
     out: W,
     end: u64,
     files: u32,
+    /// Paths the current layer added: its whiteouts don't hide them.
+    layer: BTreeSet<String>,
 }
 
 /// "./usr//bin/" -> "usr/bin"
@@ -92,6 +94,7 @@ impl<W: Write + Seek> Builder<W> {
             out,
             end: HEADER,
             files: 0,
+            layer: BTreeSet::new(),
         })
     }
 
@@ -137,6 +140,7 @@ impl<W: Write + Seek> Builder<W> {
                 _ => {
                     self.remove(p);
                     self.nodes.insert(p.into(), Node::dir(0o755));
+                    self.layer.insert(p.into());
                 }
             }
             if p.is_empty() {
@@ -147,11 +151,51 @@ impl<W: Write + Seek> Builder<W> {
         if !matches!(node.kind, Kind::Dir) {
             self.clear_dir(&path);
         }
+        self.layer.insert(path.clone());
         self.nodes.insert(path, node);
     }
 
+    /// Start applying another layer. Whiteouts hide only what lower layers
+    /// have, as the OCI image spec says, wherever they come in the layer.
+    pub fn new_layer(&mut self) {
+        self.layer.clear();
+    }
+
+    /// A whiteout: `path` and everything under it go, unless this layer
+    /// added it.
+    pub fn whiteout(&mut self, path: &str) {
+        if !self.layer.contains(&normalize(path)) {
+            self.remove(path);
+        }
+    }
+
+    /// An opaque directory: what lower layers put under `path` goes; what
+    /// this layer added stays, with the directories leading to it.
+    pub fn opaque(&mut self, path: &str) {
+        let path = normalize(path);
+        let prefix = if path.is_empty() { path } else { path + "/" };
+        let layer = &self.layer;
+        let kept = |k: &String| {
+            let under = format!("{k}/");
+            layer.contains(k)
+                || layer
+                    .range(under.clone()..)
+                    .next()
+                    .is_some_and(|l| l.starts_with(&under))
+        };
+        let lower: Vec<String> = (self.nodes.range(prefix.clone()..))
+            .map(|(k, _)| k)
+            .take_while(|k| k.starts_with(&prefix))
+            .filter(|k| !k.is_empty() && !kept(k))
+            .cloned()
+            .collect();
+        for k in lower {
+            self.nodes.remove(&k);
+        }
+    }
+
     /// Remove `path` and everything under it.
-    pub fn remove(&mut self, path: &str) {
+    fn remove(&mut self, path: &str) {
         let path = normalize(path);
         self.clear_dir(&path);
         if !path.is_empty() {
@@ -160,7 +204,7 @@ impl<W: Write + Seek> Builder<W> {
     }
 
     /// Remove everything under `path`, keeping `path` itself.
-    pub fn clear_dir(&mut self, path: &str) {
+    fn clear_dir(&mut self, path: &str) {
         let path = normalize(path);
         let prefix = if path.is_empty() { path } else { path + "/" };
         let under: Vec<String> = self

@@ -28,6 +28,7 @@ pub fn import<W: Write + Seek>(data: &Path, manifest: &str, out: W) -> Result<W,
         let hex = digest
             .strip_prefix("sha256:")
             .ok_or("not a sha256 digest")?;
+        tree.new_layer();
         apply_layer(&mut tree, flate2::read::GzDecoder::new(blob(hex)?))?;
     }
     Ok(tree.finish()?)
@@ -45,11 +46,11 @@ fn apply_layer<W: Write + Seek>(
         }
         let (dir, name) = path.rsplit_once('/').unwrap_or(("", &path));
         if name == ".wh..wh..opq" {
-            tree.clear_dir(dir);
+            tree.opaque(dir);
             continue;
         }
         if let Some(name) = name.strip_prefix(".wh.") {
-            tree.remove(&format!("{dir}/{name}"));
+            tree.whiteout(&format!("{dir}/{name}"));
             continue;
         }
 
@@ -133,6 +134,11 @@ mod tests {
         t.append_data(&mut h, path, data).unwrap();
     }
 
+    fn dir(t: &mut tar::Builder<Vec<u8>>, path: &str) {
+        let mut h = header(tar::EntryType::Directory, 0, 0o755);
+        t.append_data(&mut h, path, &[][..]).unwrap();
+    }
+
     fn link(t: &mut tar::Builder<Vec<u8>>, ty: tar::EntryType, path: &str, target: &str) {
         let mut h = header(ty, 0, 0o777);
         t.append_link(&mut h, path, target).unwrap();
@@ -151,14 +157,15 @@ mod tests {
         format!(r#"{{"mediaType":"{media_type}","digest":"sha256:{hex}"}}"#)
     }
 
-    /// A data directory whose OCI layout holds one image of `layers`; returns
-    /// its manifest digest.
-    fn layout(dir: &Path, layers: &[Vec<u8>]) -> String {
+    const GZIP: &str = "application/vnd.oci.image.layer.v1.tar+gzip";
+
+    /// A data directory whose OCI layout holds one image of `layers` (of
+    /// `media_type`); returns its manifest digest.
+    fn layout(dir: &Path, media_type: &str, layers: &[Vec<u8>]) -> String {
         let _ = fs::remove_dir_all(dir);
         fs::create_dir_all(dir.join("oci/blobs/sha256")).unwrap();
-        let layers: Vec<String> = layers
-            .iter()
-            .map(|l| descriptor("application/vnd.oci.image.layer.v1.tar+gzip", &blob(dir, l)))
+        let layers: Vec<String> = (layers.iter())
+            .map(|l| descriptor(media_type, &blob(dir, l)))
             .collect();
         let config = descriptor(
             "application/vnd.oci.image.config.v1+json",
@@ -169,6 +176,15 @@ mod tests {
             layers.join(",")
         );
         blob(dir, manifest.as_bytes())
+    }
+
+    /// The image of `layers` (gzip tar layers, bottom first), or the error.
+    fn build(name: &str, media_type: &str, layers: &[Vec<u8>]) -> Result<Vec<u8>, String> {
+        let dir = scratch(name);
+        let manifest = layout(&dir, media_type, layers);
+        let image = import(&dir, &manifest, Cursor::new(Vec::new()));
+        fs::remove_dir_all(&dir).unwrap();
+        image.map(Cursor::into_inner).map_err(|e| e.to_string())
     }
 
     fn names(img: &Image, path: &[&str]) -> Vec<String> {
@@ -199,7 +215,7 @@ mod tests {
             file(t, "opaque/new", b"y");
             file(t, "etc/passwd", b"root\nuser\n");
         });
-        let manifest = layout(&dir, &[lower, upper]);
+        let manifest = layout(&dir, GZIP, &[lower, upper]);
 
         let bytes = import(&dir, &manifest, Cursor::new(Vec::new()))
             .unwrap()
@@ -243,20 +259,76 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Whiteouts hide only what lower layers have (OCI image spec): an opaque
+    /// marker or a whiteout after this layer's own entries leaves them.
+    #[test]
+    fn whiteouts_hide_only_lower_layers() {
+        let lower = tar_layer(|t| {
+            file(t, "d/old", b"x");
+            file(t, "e/x", b"old");
+        });
+        let upper = tar_layer(|t| {
+            file(t, "d/new", b"y");
+            file(t, "d/.wh..wh..opq", b"");
+            file(t, "e/x", b"new");
+            file(t, "e/.wh.x", b"");
+        });
+        let bytes = build("lower-only", GZIP, &[lower, upper]).unwrap();
+        let img = Image::new(&bytes).unwrap();
+        assert_eq!(names(&img, &["d"]), ["new"]);
+        let e = img.child(&img.root(), b"e").unwrap();
+        assert_eq!(img.data(&img.child(&e, b"x").unwrap()), b"new");
+    }
+
+    /// A whiteout of a directory removes all of it; a file can replace a
+    /// directory, and a directory a file.
+    #[test]
+    fn whiteout_and_type_changes() {
+        let lower = tar_layer(|t| {
+            file(t, "w/a", b"a");
+            file(t, "w/sub/b", b"b");
+            file(t, "p/c", b"c");
+            file(t, "q", b"q");
+        });
+        let upper = tar_layer(|t| {
+            file(t, ".wh.w", b"");
+            file(t, "p", b"a file");
+            dir(t, "q");
+            file(t, "q/z", b"z");
+        });
+        let bytes = build("types", GZIP, &[lower, upper]).unwrap();
+        let img = Image::new(&bytes).unwrap();
+        assert_eq!(names(&img, &[]), ["p", "q"]);
+        let p = img.child(&img.root(), b"p").unwrap();
+        assert_eq!(img.data(&p), b"a file");
+        assert_eq!(names(&img, &["q"]), ["z"]);
+    }
+
+    #[test]
+    fn hard_link_to_missing_target_fails() {
+        let layer = tar_layer(|t| link(t, tar::EntryType::Link, "a", "nowhere"));
+        let err = build("link", GZIP, &[layer]).unwrap_err();
+        assert!(err.contains("missing nowhere"), "{err}");
+    }
+
+    #[test]
+    fn zstd_layers_unsupported() {
+        let zstd = "application/vnd.oci.image.layer.v1.tar+zstd";
+        let err = build("zstd", zstd, &[tar_layer(|_| {})]).unwrap_err();
+        assert!(err.contains("unsupported layer type"), "{err}");
+    }
+
     /// A layer can't name a path with `..` (the tar crate won't write one, so
     /// set the header's name bytes directly).
     #[test]
     fn dotdot_rejected() {
-        let dir = scratch("dotdot");
         let layer = tar_layer(|t| {
             let mut h = header(tar::EntryType::Regular, 1, 0o644);
             h.as_old_mut().name[..9].copy_from_slice(b"a/../x\0\0\0");
             h.set_cksum();
             t.append(&h, &b"x"[..]).unwrap();
         });
-        let manifest = layout(&dir, &[layer]);
-        let err = import(&dir, &manifest, Cursor::new(Vec::new())).expect_err("imported a .. path");
-        assert!(err.to_string().contains(".."), "{err}");
-        fs::remove_dir_all(&dir).unwrap();
+        let err = build("dotdot", GZIP, &[layer]).unwrap_err();
+        assert!(err.contains(".."), "{err}");
     }
 }
