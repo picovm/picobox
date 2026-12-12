@@ -273,13 +273,6 @@ fn load_elf(elf: &Elf, (base, end): (u64, u64)) -> Loaded {
 
 // ## The first stack
 
-/// The smallest signal stack (Linux gives it since 5.14). Without it
-/// glibc's ld.so estimates the frame from CPUID 0xd.0, one more CPUID
-/// exit an exec; 1348 is that estimate for the pinned CPU's 832-byte xsave
-/// area, so sysconf(_SC_MINSIGSTKSZ) is what it was (a few bytes short of
-/// the frame: a known gap).
-const MINSIGSTKSZ: u64 = 1348;
-
 /// Linux starts a program with sp at argc, then argv, envp, and auxv, each
 /// NULL-terminated, with the strings, `execfn` (AT_EXECFN's: the path run),
 /// and the 16 AT_RANDOM bytes above them. Build that below the stack's top.
@@ -323,7 +316,9 @@ fn build_stack(
         (AT_RANDOM, random),
         // uutils' coreutils, one program, picks the utility by its name.
         (AT_EXECFN, execfn_at),
-        (AT_MINSIGSTKSZ, MINSIGSTKSZ),
+        // The smallest signal stack (Linux gives it since 5.14): without it
+        // glibc's ld.so estimates one from CPUID 0xd.0, an exit an exec.
+        (AT_MINSIGSTKSZ, crate::signal::MAX_FRAME_SIZE),
         (AT_NULL, 0),
     ];
     let slots = 1 + argv.len() + 1 + envp.len() + 1 + 2 * auxv.len();

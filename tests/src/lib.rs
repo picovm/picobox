@@ -267,13 +267,13 @@ pub fn missing(log: &str) -> Vec<String> {
 /// ERMS, and XSAVEOPT, with OSXSAVE and the APIC bit as KVM sets them;
 /// XCR0 x87, SSE, and AVX.
 pub const PINNED_CPUID: &str = "\
-    0x0.0: 16 756e6547 6c65746e 49656e69\n\
+    0x0.0: 13 756e6547 6c65746e 49656e69\n\
     0x1.0: 306f2 800 3ed83203 78bab7d\n\
-    0x2.0: 21302c01 ff 0 0\n\
+    0x2.0: 21302c01 ec 0 0\n\
     0x4.0: 121 1c0003f 3f 0\n\
     0x4.1: 122 1c0003f 3f 0\n\
     0x4.2: 143 1c0003f 1ff 0\n\
-    0x4.3: 163 4c0003f 4fff 0\n\
+    0x4.3: 163 5c0003f 3fff 0\n\
     0x7.0: 0 328 0 0\n\
     0xd.0: 7 340 340 0\n\
     0xd.1: 1 0 0 0\n\

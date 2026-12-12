@@ -399,8 +399,9 @@ leaves it. If it names an interpreter (`PT_INTERP`, the image's own
 `ld.so`), that is loaded too and runs first, doing the dynamic linking with
 ordinary syscalls. The initial stack has argv, envp, and an auxv
 (`AT_PHDR`, `AT_BASE`, `AT_ENTRY`, `AT_RANDOM`, `AT_EXECFN`, ...), with
-`AT_MINSIGSTKSZ` 1348, glibc's own estimate for the pinned CPU's xsave
-area, which without it glibc's ld.so works out from a CPUID exit. An
+`AT_MINSIGSTKSZ`, the most a signal's frame takes of an alternate
+stack (`signal::MAX_FRAME_SIZE`, 1,362 bytes), which without it glibc's
+ld.so estimates from a CPUID exit (1,348, short of the frame). An
 argument or variable may be 128 KiB, as in Linux (paths stop at 4 KiB): an agent's
 command can be a whole file written with a heredoc. All of them
 together, with a pointer each, may be 2 MiB, a quarter of the 8 MiB stack

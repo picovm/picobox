@@ -351,6 +351,11 @@ const SIGFRAME_SIZE: u64 = 8 + UCONTEXT_SIZE + 128;
 /// saying it is one (struct _fpx_sw_bytes: magic1, the size with magic2,
 /// the register sets, the area's size), and magic2 after it.
 const FPSTATE_SIZE: usize = XSAVE_SIZE + 4;
+/// The most of a stack a signal's delivery takes (`deliver`; on the
+/// alternate stack it skips no red zone): the FPU state, aligned down to
+/// 64, then the frame, aligned down to 16 and 8 below that. exec's
+/// AT_MINSIGSTKSZ, which glibc's sysconf(_SC_MINSIGSTKSZ) reports.
+pub const MAX_FRAME_SIZE: u64 = FPSTATE_SIZE as u64 + 63 + SIGFRAME_SIZE + 15 + 8;
 const SW_BYTES: usize = 464;
 const XSAVE_HEADER: usize = 512;
 const FP_XSTATE_MAGIC1: u32 = 0x4650_5853;

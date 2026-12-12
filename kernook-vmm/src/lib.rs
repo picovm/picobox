@@ -606,23 +606,22 @@ const PINNED: &[kvm_cpuid_entry2] = &[
     leaf(1, 0, [0x0003_06f2, 0x0800, 0x36d8_3203, 0x078b_a97d]),
     // Leaf 2, the old cache descriptors (the 01: one call gives all): L1
     // data 0x2c, L1 instruction 0x30, and L2 0x21, the same caches as leaf
-    // 4's, and in ebx L3 0xec, 24 MiB, 24 ways, 64-byte lines (no
-    // descriptor has leaf 4's 25 MiB, 20 ways). glibc asks for each
-    // cache's size, ways, and line apart (L1 to L4) and finds them all
-    // here: 33 fewer CPUID exits an exec than 0xff alone ("read leaf 4"),
-    // which walks leaf 4 for every one. The cost: glibc sizes its
-    // thresholds by a 24 MiB L3, where leaf 4 says 25.
+    // 4's, and in ebx L3 0xec, 24 MiB, 24 ways, 64-byte lines (leaf 4's
+    // L3 is that, as no descriptor has a Haswell's 25 MiB and 20 ways).
+    // glibc asks for each cache's size, ways, and line apart (L1 to L4)
+    // and finds them all here: 33 fewer CPUID exits an exec than 0xff
+    // alone ("read leaf 4"), which walks leaf 4 for every one.
     leaf(2, 0, [0x2130_2c01, 0xec, 0, 0]),
     // Leaf 4, one subleaf per cache: eax its type and level, ebx (ways - 1)
     // << 22 | (line size - 1), ecx sets - 1; size = ways x sets x line.
     // Unshared (eax's sharing bits 0): one core sees all of each. L1 data
-    // and instruction 32 KiB, 8 ways; L2 256 KiB, 8 ways; L3 25 MiB, 20
-    // ways; 64-byte lines. oneDNN's xbyak and the like read them, and glibc
+    // and instruction 32 KiB, 8 ways; L2 256 KiB, 8 ways; L3 24 MiB, 24
+    // ways (leaf 2's); 64-byte lines. oneDNN's xbyak and the like read them, and glibc
     // for a cache leaf 2 doesn't name, so they must be fixed too.
     leaf(4, 0, [0x121, 0x01c0_003f, 0x3f, 0]),
     leaf(4, 1, [0x122, 0x01c0_003f, 0x3f, 0]),
     leaf(4, 2, [0x143, 0x01c0_003f, 0x1ff, 0]),
-    leaf(4, 3, [0x163, 0x04c0_003f, 0x4fff, 0]),
+    leaf(4, 3, [0x163, 0x05c0_003f, 0x3fff, 0]),
     // Leaf 7: the newer feature bits. ebx: BMI1, AVX2, BMI2, ERMS (fast
     // `rep movsb`, which glibc's memcpy then uses).
     leaf(7, 0, [0, 0x328, 0, 0]),
