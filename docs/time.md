@@ -15,9 +15,7 @@ Time since boot (`CLOCK_MONOTONIC` and the other boot clocks) is a
 counter that advances 1 µs per read (`clock_gettime`, `gettimeofday`,
 `time`, `sysinfo`, emulated `rdtsc` and `rdtscp`, and every file time
 set), so loops waiting for time to pass still end. `rdtsc` (and `rdtscp`)
-adds under 1 µs of seeded noise (`time::tsc`), so its steps vary as a real TSC's
-do: aws-lc's jitter entropy, its source with RDRAND hidden, aborts on a
-timer whose steps never change (hf_xet's downloads). Sleeping
+adds seeded noise to it (see Randomness below). Sleeping
 (`nanosleep`, `clock_nanosleep`) and every wait with a timeout let other
 threads run, and when none can, the counter jumps to the earliest
 deadline: waits take no real time, but a wait for a host socket, which
@@ -43,5 +41,36 @@ progress are untouched (as when NTP sets a Linux clock at boot).
 
 CPU time is not counted: a loop that never reads the clock or makes a
 syscall takes no time. There is no vDSO, so libc asks the kernel.
-`getrandom`, `/dev/urandom`, and `AT_RANDOM` give the same bytes every
-run (a fixed seed).
+
+## Randomness
+
+Every source a program can draw on gives the same values every run:
+
+- `getrandom`, `/dev/random`, and `/dev/urandom`: one xorshift64 from a
+  fixed seed (`sys::random`).
+- `AT_RANDOM`, the 16 bytes glibc takes its stack canary and pointer
+  guard from: the same constant bytes for every program (`proc/exec.rs`).
+- `rdtsc` and `rdtscp`: virtual time plus a second xorshift64's noise
+  (`time::tsc`).
+- `RDRAND` and `RDSEED` are masked from CPUID (`vmm/src/arch.rs`), and
+  there is no address randomization.
+
+The noise on `rdtsc` is a case where a steady clock is not enough. With
+RDRAND hidden, aws-lc seeds itself from CPU jitter: it times its own
+loops with `rdtsc` and takes the variation as entropy. Its health tests
+first check that the timer isn't stuck: the first, second, and third
+differences of successive readings must not be zero, and the same delta
+must not repeat too often. A counter rising 1 µs per read has a constant
+first difference, so every second difference is zero, and aws-lc gave up
+on its only entropy source and aborted, silently: hf_xet's downloads
+(Terminal-Bench's reshard-c4-data) died with it. A step that varies by a
+simple pattern (1000, 1001, 1002, ...) fails the same tests a difference
+later, so the steps need noise that looks random. Seeded noise keeps
+runs repeating (its state is in guest memory, so a fork and a replay go
+on with it), and it stays under the 1 µs each read adds, so `rdtsc`
+still only rises. The entropy is not real, and need not be: nothing in
+the VM is unpredictable to someone holding the image and the inputs,
+which is what makes a run repeat.
+
+The cost: every environment draws the same stream, so N forks from one
+point make the same random choices unless their inputs differ.
