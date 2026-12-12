@@ -9,9 +9,7 @@
 //!   0x0010_0000    kernel, a flat binary; its stack grows down from here
 //!   0x0018_0000    BOOT: boot information, written by the VMM (up to IO_BUF)
 //!   0x001c_0000    IO_BUF: what crosses the boundary, IO_BUF_SIZE bytes
-//!   0x001f_f000    the kernel's scratch frame (`frame::alloc_user`)
-//!   0x0020_0000    the rest: the kernel's (its heap, page frames); the
-//!                  heap starts with the frame lists, room for all of RAM
+//!   0x0020_0000    the rest: the kernel's to lay out (docs/memory.md)
 //! 0x40_0000_0000  STDOUT: the length written here (u64) of IO_BUF is the
 //!                 program's output (fd 1)
 //! 0x40_0000_0008  EXIT: the VM is done; the u64 written is the program's exit
