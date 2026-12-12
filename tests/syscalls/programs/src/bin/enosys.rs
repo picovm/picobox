@@ -44,6 +44,10 @@ fn main() -> u64 {
     let _ = guest::syscall6(__NR_fallocate, u64::MAX, 0, 0, 4096, 0, 0);
     let _ = guest::syscall3(__NR_arch_prctl, 0x9999, 0, 0);
     let _ = guest::syscall6(__NR_futex, 0, 99, 0, 0, 0, 0);
+    // A wake of bit 1 alone, taken as of any (none waits: 0 either way).
+    let word = 0u32;
+    let wake = (FUTEX_WAKE_BITSET | FUTEX_PRIVATE_FLAG) as u64;
+    let _ = guest::syscall6(__NR_futex, (&raw const word) as u64, wake, 1, 0, 0, 1);
     let dir = guest::open(c"/", O_RDONLY) as u64;
     let _ = guest::syscall3(__NR_lseek, dir, 0, 99);
     let _ = guest::syscall3(__NR_fcntl, dir, 9999, 0);

@@ -121,6 +121,7 @@ fn enosys() {
         "missing fallocate",
         "missing arch_prctl 0x9999",
         "missing futex op 99",
+        "missing a futex bitset 0x1 (taken as any)",
         "missing lseek's whence 99",
         "missing fcntl 9999",
         "missing fcntl 36", // F_OFD_GETLK

@@ -355,7 +355,7 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_setgroups => Err(EPERM),
 
         // Scheduling, sleeping, and timers: sched.rs
-        __NR_futex => sched::futex(a0, a1, a2, a3),
+        __NR_futex => sched::futex(a0, a1, a2, a3, a5),
         __NR_sched_yield => sched::sched_yield(),
         __NR_clock_nanosleep => sched::clock_nanosleep(a0, a1, a2),
         __NR_nanosleep => sched::clock_nanosleep(CLOCK_MONOTONIC as u64, 0, a0),

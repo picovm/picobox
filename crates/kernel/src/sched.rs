@@ -537,9 +537,14 @@ pub(crate) fn futex_key(addr: u64, op: u32) -> FutexKey {
 
 /// FUTEX_WAIT sleeps until a FUTEX_WAKE on the same futex (`FutexKey`), its
 /// timeout, or a signal; FUTEX_WAKE wakes up to `val` of its waiters.
-pub fn futex(addr: u64, op: u64, val: u64, timeout: u64) -> Result<u64> {
+/// A bitset is taken as match-any, which glibc passes.
+pub fn futex(addr: u64, op: u64, val: u64, timeout: u64, bitset: u64) -> Result<u64> {
     let op = op as u32;
     let cmd = op & FUTEX_CMD_MASK as u32;
+    let bitset = bitset as u32;
+    if matches!(cmd, FUTEX_WAIT_BITSET | FUTEX_WAKE_BITSET) && bitset != FUTEX_BITSET_MATCH_ANY {
+        crate::missing!("a futex bitset {bitset:#x} (taken as any)");
+    }
     match cmd {
         FUTEX_WAIT | FUTEX_WAIT_BITSET => {
             // Run again for a signal it ignores, the wait keeps its first
