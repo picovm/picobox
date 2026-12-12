@@ -93,6 +93,16 @@ encoded again by `sockaddr`, would drop an IPv6 peer's flowinfo and
 scope_id, which the kernel's `sockaddr_in6` keeps (a response's, and
 so a journal's, bytes).
 
+What nothing checks on this side, stated plainly: the guest writes its RAM
+only in KVM_RUN, on the thread of the `Vm` that owns it, and the host
+only through that `Vm`'s `&mut` (`Mmap`'s Send and Sync); no host
+reference into it lives across a run (the call area's
+`Shared` is taken after the exit, its use ends before the next run); a
+layer's file is never written once a VM can map it (the store writes
+each aside and renames it into place), so its read-only slice doesn't change
+under us. No place known to break either (the final sweep, 2026-11-14);
+the guest's side has its own list (`kernel.md`, "unsafe").
+
 ## The calls: byte channels
 
 The guest and the host exchange bytes on numbered channels, by sixteen

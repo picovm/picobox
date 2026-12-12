@@ -137,27 +137,77 @@ root, /proc's numbers) is a `Late`, set once, with no placeholder or
 **unsafe.** Each unsafe operation is its own block with a `// SAFETY:`
 comment naming what it relies on; `main.rs` denies `unsafe_op_in_unsafe_fn`
 and clippy's `undocumented_unsafe_blocks`, so a new one without its comment
-fails the lints. 42 blocks: `frame.rs` 7 (the frame tables and the inode
-table carved from RAM past FRAME_LISTS at boot, a frame's bytes, the heap's
-free lists, the give-back's counts in the lists' unused slots), `arch.rs` 8 (the boot setup of GDT, TSS, IDT, and
-LSTAR in one; wrmsr, xsave/xrstor, cr2, `enter_user`), `user.rs` 7
-(the program's memory, in a range `check` passed: in the program's half,
-where a bad access is absorbed; the compiler barrier `seen`), `main.rs` 4
-(`Global::get`, `Late::get`, the boot block and the image's metadata), `paging.rs` 3 (a page table through the direct map, cr3,
-invlpg in `flush`), `fs.rs` 3 (the inode slots' raw `Rc` counts),
-`file.rs` 3 (zeroed C structs), `exec.rs` 2 (an ELF header read as bytes),
-`hypercall.rs` 3 (the call area as `Shared`, the port's `out`, the
-response's head by abi's `read_head`), `poll.rs` 2 (a program's pollfds
-by `read_head`). Besides:
-`unsafe impl Sync for Global` and `GlobalAlloc for KernelHeap` (its two
-`unsafe fn`s), `wrmsr` (unsafe: an MSR or value the CPU refuses
+fails the lints. A comment is a claim, not a proof: nothing checks it. 42
+blocks, by what they touch:
+
+- System registers and instructions, 11: `arch.rs` 8 (the boot setup of
+  GDT, TSS, IDT, and LSTAR in one; `wrmsr` and its two calls for FS and
+  GS, xsave, xrstor, cr2, `enter_user`'s jump), `paging.rs` 2 (cr3,
+  invlpg in `flush`), and `user.rs`'s compiler barrier `seen`.
+- The program's memory, 7: `user.rs` 5 (slices, a struct's or an
+  iovec's read, a C string's bytes, the touch that faults a page in, all
+  in a range `check` passed: in the program's half, where a bad access is
+  absorbed) and `poll.rs` 2 (a program's pollfds by `read_head`).
+- The hypercall port, 3 (`hypercall.rs`: the call area as `Shared`, the
+  port's `out`, the response's head by abi's `read_head`).
+- The statics, 2: `Global::get` and `Late::get` (`assume_init_mut`).
+- Raw pointers and plain data, 19: RAM through the direct map, 8
+  (`frame.rs`'s frame tables and the inode table carved past FRAME_LISTS
+  at boot, a frame's bytes, the give-back's counts in the free lists'
+  unused slots; `paging.rs`'s page table; `main.rs`'s boot block and the
+  image's metadata); the heap's free lists, 2 (`frame.rs`); the inode
+  slots' raw `Rc` counts, 3 (`fs.rs`); C structs zeroed or read as bytes,
+  6 (`file.rs` 3, `exec.rs` 2, `user.rs`'s `write_struct`).
+
+Besides: `unsafe impl Sync for Global` and `GlobalAlloc for KernelHeap`
+(its two `unsafe fn`s), `wrmsr` (unsafe: an MSR or value the CPU refuses
 faults in the kernel), and arch.rs's five `#[unsafe(naked)]` entry stubs
 (asm alone, typed as functions) and `_start`'s `no_mangle` and
-`link_section`. What most rely on is `Global`'s rule (one CPU, no
-preemption, no `&mut` from `get` held across a call that may take it
-again); a page fault counts as such a call, as it takes the space
-(`mm()`), so no syscall holds the space across an access to the
-program's memory (`mincore` lets it go for each byte it writes).
+`link_section`.
+
+What nothing checks, stated plainly:
+
+- `Global`'s rule: one CPU, no preemption, no interrupts, and no `&mut`
+  from `get` held across a call that may `get` the same state again (a
+  page fault counts as such a call, as it takes the space, `mm()`, so no
+  syscall holds the space across an access to the program's memory:
+  `mincore` lets it go for each byte it writes). Every `Global::get` and
+  every accessor built on one (`process()`, `files()`, `mm()`,
+  `current()`) relies on it, and rustc marks a `&mut` argument `noalias`
+  for LLVM, so a break is undefined behaviour the optimizer may act on.
+- `Late`'s: boot sets each before anything reads it (kmain's order); a
+  read before is undefined, in a debug build too.
+- The program's memory: a slice `user` hands out may cover memory no
+  mapping allows, and two of one syscall may overlap (the rules above).
+
+Where the code breaks the rules, each found by reading, none by a
+failure. Those that stand work as compiled because nothing the optimizer
+did with the pinned nightly happened to depend on the rule: luck, which a
+compiler update or an inlining change could end, not a guarantee.
+
+- An `Fd`'s `Drop` (its record locks' release) calls `process()`, a new
+  `&mut` to the process and its thread. `end_process` dropped the
+  process's state (its `Files`) in place, inside the process that
+  `process()` then borrowed again, and used its own `&mut` after;
+  `begin_new_exec` closed the close-on-exec fds between taking its
+  thread and process and writing through both. Fixed: `end_process`
+  closes its fds first, while it is still live, and takes the process
+  again after; `begin_new_exec` closes them before taking either. (An
+  fd closed from the table itself, by `close`, `close_range`, or
+  `install_at`, lives in the table's heap buffer, outside the process,
+  and no reference into the process is used after: no break.)
+- `paging::move_pages` (mremap) holds `unmap`'s walk's `&mut` to a leaf
+  table while `entry_cursor` writes through another to the same table
+  when the source and destination share it; the entries written are
+  others than those read, so no value cached is stale. Stands
+  (a known gap): one `&mut` at a time needs the moved entries buffered, an
+  allocation or a stack array per mremap on the path that moves a
+  program's heap.
+- Two live `&mut` to the task table at once in clone, switch,
+  reschedule, and send. Stands (a known gap).
+- Overlapping buffers of one syscall alias as `&'static mut` slices.
+  Stands (a known gap): sound only while each syscall reads its inputs
+  before it writes its outputs, a habit, not a check.
 
 Pipes, sockets, and open file descriptions are no static's: their
 holders' `Rc`s keep them. A checkpoint or a branch carries all of it,
