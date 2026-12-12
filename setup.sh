@@ -6,6 +6,7 @@ missing=
 command -v cc >/dev/null || missing="$missing gcc" # drives Rust's linker
 command -v curl >/dev/null || missing="$missing curl"
 command -v skopeo >/dev/null || missing="$missing skopeo" # the tests fetch images
+command -v podman >/dev/null || missing="$missing podman" # checks expected outputs
 if [ -n "$missing" ]; then
 	sudo apt-get update
 	sudo apt-get install -y $missing

@@ -148,9 +148,10 @@ Each one is real, a fixed answer (`uname`, `prlimit64`, uid 0), a no-op
 Time is virtual: one counter starts at 2026-01-01 and advances 1 µs per
 read (`clock_gettime`, `gettimeofday`, `time`, emulated `rdtsc`, a new
 file's mtime), so loops waiting for time to pass still end and every run
-sees the same times. There is no vDSO, so libc asks the kernel. The wall
+sees the same times. Sleeping (`nanosleep`, `clock_nanosleep`) takes no
+real time: the counter jumps ahead by the duration. There is no vDSO, so libc asks the kernel. The wall
 clock is the counter; every other clock counts from boot. `getrandom` and
-`AT_RANDOM` give the same bytes every run. Sleeping is not implemented.
+`AT_RANDOM` give the same bytes every run.
 
 ## Images (`crates/image`, `crates/vmm/src/{store,import}.rs`)
 

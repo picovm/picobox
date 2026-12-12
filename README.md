@@ -173,7 +173,6 @@ builds each for its own target and the VMM embeds the kernel.
 
 ## Open questions
 
-- How exactly does virtual time advance?
 - Which images and commands are the first target?
 - What happens to open connections on fork?
 - How do journals handle secrets?

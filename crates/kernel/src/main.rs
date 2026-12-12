@@ -162,6 +162,8 @@ fn syscall(frame: &mut TrapFrame) {
         __NR_mprotect => mm::mprotect(a0, a1, a2),
         __NR_madvise => Ok(0), // only advice
         __NR_clock_gettime => sys::clock_gettime(a0, a1),
+        __NR_nanosleep => sys::nanosleep(a0),
+        __NR_clock_nanosleep => sys::clock_nanosleep(a0, a1, a2),
         __NR_gettimeofday => sys::gettimeofday(a0),
         __NR_uname => sys::uname(a0),
         __NR_getrandom => sys::getrandom(a0, a1),
