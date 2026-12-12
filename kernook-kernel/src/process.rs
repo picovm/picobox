@@ -669,24 +669,35 @@ pub fn getresid(kind: IdKind, ptrs: [u64; 3]) -> Result<u64> {
 
 /// setuid and setgid: root sets all three ids, others the effective one.
 pub fn setid(kind: IdKind, value: u64) -> Result<u64> {
-    let new = if process().cred.euid == 0 { [value; 3] } else { [u64::MAX, value, u64::MAX] };
-    setresid(kind, new)
+    let id = id_arg(value);
+    let new = if process().cred.euid == 0 { [id; 3] } else { [None, id, None] };
+    set_ids(kind, new)
 }
 
-/// setresuid and setresgid (-1: unchanged). Only root (effective uid 0)
-/// may pick ids it doesn't already have, so a process that dropped all
-/// three can't come back (apt checks that).
+/// setresuid and setresgid (-1: unchanged).
 pub fn setresid(kind: IdKind, new: [u64; 3]) -> Result<u64> {
+    set_ids(kind, new.map(id_arg))
+}
+
+/// An id argument, an int: -1 leaves the id unchanged.
+fn id_arg(id: u64) -> Option<u32> {
+    let id = id as u32;
+    (id != u32::MAX).then_some(id)
+}
+
+/// The real, effective, and saved ids of `kind` set to those `new` has.
+/// Only root (effective uid 0) may pick ids it doesn't already have, so a
+/// process that dropped all three can't come back (apt checks that).
+fn set_ids(kind: IdKind, new: [Option<u32>; 3]) -> Result<u64> {
     let cred = &mut process().cred;
     let root = cred.euid == 0;
     let ids = cred.triple(kind);
-    let new = new.map(|n| n as u32);
     let had = |n: u32| ids.iter().any(|id| **id == n);
-    if !root && new.iter().any(|&n| n != u32::MAX && !had(n)) {
+    if !root && new.iter().flatten().any(|&n| !had(n)) {
         return Err(EPERM);
     }
-    for (old, n) in ids.into_iter().zip(new).filter(|(_, n)| *n != u32::MAX) {
-        *old = n;
+    for (old, n) in ids.into_iter().zip(new) {
+        *old = n.unwrap_or(*old);
     }
     Ok(0)
 }
