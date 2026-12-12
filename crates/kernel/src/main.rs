@@ -168,13 +168,13 @@ extern "C" fn handle_syscall(regs: &mut Regs) {
 /// but for a futex wait a wake ends, which has none),
 /// and in debug builds the heap allocations since the previous line (the
 /// syscall's, and those of the page faults before it) and the frames taken
-/// so far (`frame::TAKEN`). Read from `regs`
+/// so far (`frame::FRAMES_TAKEN`). Read from `regs`
 /// after the syscall, not saved before it (with the trace off, fork's
 /// guest instructions +2.7% saved, +2.4% this way): so execve's and
 /// rt_sigreturn's line shows the registers they loaded.
 #[cold]
 fn trace(regs: &Regs, ret: Result<u64>) {
-    let allocs = *frame::ALLOCS.get() - *TRACED.get();
+    let allocs = *frame::HEAP_ALLOCS.get() - *HEAP_ALLOCS_TRACED.get();
     let (nr, [a0, a1, a2, ..]) = (regs.rax, regs.args());
     let ret = match ret {
         Ok(v) => alloc::format!("{v:#x}"),
@@ -184,16 +184,16 @@ fn trace(regs: &Regs, ret: Result<u64>) {
     let (now, tid) = (time::monotonic(), proc::gettid().unwrap());
     let mut line = alloc::format!("{now} {tid} {nr} {a0:#x} {a1:#x} {a2:#x} = {ret}");
     if cfg!(debug_assertions) {
-        let taken = *frame::TAKEN.get();
+        let taken = *frame::FRAMES_TAKEN.get();
         line += &alloc::format!(" frames {taken} allocs {allocs}");
     }
     line.push('\n');
     vmm::out(kernook_abi::LOG, line.as_bytes()); // one call, where log! makes several
-    *TRACED.get() = *frame::ALLOCS.get(); // the trace's own not counted
+    *HEAP_ALLOCS_TRACED.get() = *frame::HEAP_ALLOCS.get(); // the trace's own not counted
 }
 
-/// `frame::ALLOCS` at the end of the last traced syscall's line.
-static TRACED: Global<u64> = Global::new(0);
+/// `frame::HEAP_ALLOCS` at the end of the last traced syscall's line.
+static HEAP_ALLOCS_TRACED: Global<u64> = Global::new(0);
 
 /// The syscall `regs` asks for, by its number in rax.
 fn syscall(regs: &mut Regs) -> Result<u64> {

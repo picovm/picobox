@@ -210,7 +210,7 @@ pub fn move_pages(pml4: u64, start: u64, end: u64, to: u64, prot: &dyn Fn(u64) -
 /// in one walk. Its entries are left as they are: every table is freed
 /// (the top one by the caller), and no freed frame is read before it is
 /// zeroed (`frame::alloc`) or written whole (`alloc_to_overwrite`).
-pub fn free_tables(pml4: u64) {
+pub fn free_user_half(pml4: u64) {
     fn free_level(entries: &[u64], level: u32) {
         // Most entries are empty (0): eight of them, a cache line, are
         // passed over with one OR of them and one branch, not one test and

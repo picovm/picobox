@@ -29,15 +29,15 @@ pub const PAGE: u64 = kernook_abi::PAGE_SIZE;
 const HEAP_VIRT: u64 = 0xffff_c000_0000_0000;
 
 /// The lowest frame handed out from the top so far.
-static NEXT: Global<u64> = Global::new(0);
-/// The heap's next frame from the bottom: from it up to NEXT, frames never
-/// were handed out.
-static BOTTOM: Global<u64> = Global::new(0);
+static UNUSED_END: Global<u64> = Global::new(0);
+/// The heap's next frame from the bottom: from it up to UNUSED_END, frames
+/// never were handed out.
+static UNUSED_START: Global<u64> = Global::new(0);
 /// RAM's size, from the boot block: where the image starts.
 static RAM: Global<u64> = Global::new(0);
 /// The image's end, page-aligned.
 static END: Global<u64> = Global::new(0);
-static FREE: Global<Pool> = Global::new(Pool::new());
+static FREE: Global<FreeList> = Global::new(FreeList::new());
 /// How many hold each frame, less one, from END down (the image's, then
 /// programs' from RAM's top): a file's frame counts the file (`fs::Pages`)
 /// and each mapping. Less one, so that an image page, held by its file
@@ -48,16 +48,16 @@ static EXTRA_REFS: Global<&mut [u32]> = Global::new(&mut []);
 const _: () = assert!(size_of::<u64>() + size_of::<u32>() == FRAME_LIST_BYTES as usize);
 
 /// Freed frames, reused last freed first.
-struct Pool {
+struct FreeList {
     free: Vec<u64>,
     /// free[..released] went back to the host, lazily: they read as their
     /// old data or as zero.
     released: usize,
 }
 
-impl Pool {
-    const fn new() -> Pool {
-        Pool { free: Vec::new(), released: 0 }
+impl FreeList {
+    const fn new() -> FreeList {
+        FreeList { free: Vec::new(), released: 0 }
     }
 
     /// A freed frame, zeroed if `zero`: given back or not, it may hold
@@ -124,12 +124,12 @@ impl KernelHeap {
 
 /// The heap's allocations so far, counted in debug builds only (0 in
 /// release): hot paths make none (memory.md), as the trace's lines show.
-pub static ALLOCS: Global<u64> = Global::new(0);
+pub static HEAP_ALLOCS: Global<u64> = Global::new(0);
 
 unsafe impl GlobalAlloc for KernelHeap {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         if cfg!(debug_assertions) {
-            *ALLOCS.get() += 1;
+            *HEAP_ALLOCS.get() += 1;
         }
         let Some(class) = class(layout) else { return self.first_fit(layout) };
         let free = &mut self.free.get()[class];
@@ -163,8 +163,8 @@ unsafe impl GlobalAlloc for KernelHeap {
 fn map_heap(addr: u64, len: u64) {
     paging::map_kernel(addr, len / PAGE, &mut || {
         FREE.get().pop(true).unwrap_or_else(|| {
-            let bottom = BOTTOM.get();
-            if *bottom == *NEXT.get() {
+            let bottom = UNUSED_START.get();
+            if *bottom == *UNUSED_END.get() {
                 out_of_memory();
             }
             *bottom += PAGE;
@@ -176,7 +176,7 @@ fn map_heap(addr: u64, len: u64) {
 /// RAM of `ram` bytes, then the image, `image_len` bytes.
 pub fn init(ram: u64, image_len: u64) {
     *RAM.get() = ram;
-    *NEXT.get() = ram;
+    *UNUSED_END.get() = ram;
     *END.get() = ram + image_len.next_multiple_of(PAGE);
     let frames = (*END.get() / PAGE) as usize;
     *EXTRA_REFS.get() = unsafe { slice::from_raw_parts_mut(phys(FRAME_LISTS).cast(), frames) };
@@ -187,7 +187,7 @@ pub fn init(ram: u64, image_len: u64) {
     // heap). The host backs only the pages that fill.
     let list = FRAME_LISTS + (frames * size_of::<u32>()).next_multiple_of(size_of::<u64>()) as u64;
     FREE.get().free = unsafe { Vec::from_raw_parts(phys(list).cast(), 0, frames) };
-    *BOTTOM.get() = (list + (frames * size_of::<u64>()) as u64).next_multiple_of(PAGE);
+    *UNUSED_START.get() = (list + (frames * size_of::<u64>()) as u64).next_multiple_of(PAGE);
     map_heap(HEAP_VIRT, PAGE);
     unsafe { HEAP.heap.get().init(HEAP_VIRT as *mut u8, PAGE as usize) };
 }
@@ -216,7 +216,7 @@ pub fn bytes(frame: u64) -> &'static mut [u8] {
 
 /// RAM not in use: never handed out, and freed.
 pub fn free_bytes() -> u64 {
-    *NEXT.get() - *BOTTOM.get() + FREE.get().free.len() as u64 * PAGE
+    *UNUSED_END.get() - *UNUSED_START.get() + FREE.get().free.len() as u64 * PAGE
 }
 
 /// A zeroed frame, for the kernel or a program.
@@ -233,17 +233,17 @@ pub fn alloc_to_overwrite() -> u64 {
 /// The frames handed out so far, counted in debug builds only (0 in
 /// release), for the trace: a truncate of a file from the image copies only
 /// what it keeps (files.md).
-pub static TAKEN: Global<u64> = Global::new(0);
+pub static FRAMES_TAKEN: Global<u64> = Global::new(0);
 
 fn take(zero: bool) -> u64 {
     if cfg!(debug_assertions) {
-        *TAKEN.get() += 1;
+        *FRAMES_TAKEN.get() += 1;
     }
     // Or one never used, so still zero, as the host gave it. Its count is
     // 0 (one holder) either way: never written, or set back when freed.
     FREE.get().pop(zero).unwrap_or_else(|| {
-        let next = NEXT.get();
-        if *next == *BOTTOM.get() {
+        let next = UNUSED_END.get();
+        if *next == *UNUSED_START.get() {
             out_of_memory();
         }
         *next -= PAGE;
@@ -257,7 +257,7 @@ pub fn get(frame: u64) {
 }
 
 /// Whether a write must copy `frame` first (a shared mapping's never is).
-pub fn needs_copy(frame: u64) -> bool {
+pub fn held_elsewhere(frame: u64) -> bool {
     *extra_refs(frame) > 0
 }
 

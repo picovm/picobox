@@ -273,7 +273,7 @@ impl Inode {
         // A frame past the end that a mapping still maps stays, zeroed, so
         // that the mapping goes on seeing the file if it grows again.
         for frame in frames.iter_mut().skip(len.div_ceil(PAGE) as usize).filter(|f| **f != 0) {
-            if frame::needs_copy(*frame) {
+            if frame::held_elsewhere(*frame) {
                 frame::bytes(*frame).fill(0);
             } else {
                 frame::put(core::mem::take(frame));

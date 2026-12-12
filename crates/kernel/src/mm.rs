@@ -86,7 +86,7 @@ impl Mm {
 impl Drop for Mm {
     /// Free its pages and page tables. It must not be the active one.
     fn drop(&mut self) {
-        paging::free_tables(self.pml4);
+        paging::free_user_half(self.pml4);
         frame::put(self.pml4);
     }
 }
@@ -314,7 +314,7 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
         if !write {
             return false;
         }
-        if !v.shared() && frame::needs_copy(frame) {
+        if !v.shared() && frame::held_elsewhere(frame) {
             let copy = frame::alloc_to_overwrite();
             frame::bytes(copy).copy_from_slice(frame::bytes(frame));
             paging::set(e, page, copy, v.prot);
@@ -534,7 +534,7 @@ pub fn mprotect(addr: u64, len: u64, prot: u64) -> Result<u64> {
 /// read-only, so a write copies it first, unless the mapping is shared;
 /// one of the image's always (a shared mapping's write copies its file up).
 fn page_prot(v: &Vma, frame: u64) -> u32 {
-    let read_only = frame::in_image(frame) || !v.shared() && frame::needs_copy(frame);
+    let read_only = frame::in_image(frame) || !v.shared() && frame::held_elsewhere(frame);
     if read_only { v.prot & !PROT_WRITE } else { v.prot }
 }
 
