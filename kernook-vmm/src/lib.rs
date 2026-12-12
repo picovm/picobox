@@ -93,7 +93,7 @@ unsafe impl Sync for Mmap {}
 
 impl Mmap {
     /// A VM's memory: `ram` bytes of zeroed RAM, then each of an image's
-    /// files (its layers, then its metadata), one after another, read-only:
+    /// files (its layers, then its metadata), each from a 2 MiB boundary, read-only:
     /// the guest copies a file into RAM before it changes it (files.md's
     /// I1), so its pages load on first touch, VMs share them in the host's
     /// page cache (any image with the layer), and a guest write to one ends
@@ -105,7 +105,10 @@ impl Mmap {
     /// 2 MiB pages there would cost each VM MBs for nothing.
     pub fn memory(ram: usize, image: &Image) -> io::Result<Self> {
         const SMALL_TOP: usize = 2 << 20;
-        let len = ram + image.files.iter().map(|(_, len)| len).sum::<usize>();
+        let huge = HUGE_PAGE_SIZE as usize;
+        let image_len =
+            image.files.iter().fold(0usize, |end, (_, len)| end.next_multiple_of(huge) + len);
+        let len = ram + image_len;
         let prot = libc::PROT_READ | libc::PROT_WRITE;
         let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
         // Whole 2 MiB pages, which Linux (6.7 on) places on a 2 MiB
@@ -122,14 +125,17 @@ impl Mmap {
         // Flags of its own, too: the next VM's memory, placed just below
         // and one writable mapping until its image goes in, merged with it.
         unsafe { libc::madvise(m.ptr.cast(), low, libc::MADV_NOHUGEPAGE) };
-        let mut at = ram;
+        let mut at = 0usize; // from RAM's end
         for &(fd, len) in &image.files {
+            at = at.next_multiple_of(huge);
             let flags = libc::MAP_PRIVATE | libc::MAP_FIXED;
-            let to = unsafe { m.ptr.add(at) }.cast();
+            let to = unsafe { m.ptr.add(ram + at) }.cast();
             let read = libc::PROT_READ;
             if unsafe { libc::mmap(to, len, read, flags, fd, 0) } == libc::MAP_FAILED {
                 return Err(io::Error::last_os_error());
             }
+            // So the page cache's 2 MiB pieces map whole, here and in KVM.
+            unsafe { libc::madvise(to, len, libc::MADV_HUGEPAGE) };
             at += len;
         }
         Ok(m)

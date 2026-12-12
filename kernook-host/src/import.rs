@@ -181,7 +181,7 @@ pub fn ours(out: &mut File) -> io::Result<()> {
 /// (`kernook_image::merge`), as their metadata has them.
 #[cfg(test)]
 mod tests {
-    use kernook_abi::{UTS_RELEASE, UTS_VERSION};
+    use kernook_abi::{HUGE_PAGE_SIZE, UTS_RELEASE, UTS_VERSION};
     use kernook_image::meta::{Dentry, Dinode, Meta, key};
     use kernook_image::{
         At, IMPLIED, Merged, OPAQUE, S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, layer, merge, root,
@@ -336,7 +336,7 @@ mod tests {
 
         /// The metadata has `dir` (merged) as inode `ino`, and every directory
         /// under it: its entries, in order, their metadata and data (on the
-        /// disk: the layers one after another; a device's number), a
+        /// disk: each layer from a 2 MiB boundary; a device's number), a
         /// directory's link count (2 and one for each directory in it), and
         /// each layer's inode as one inode of the metadata (a hard link's names
         /// one inode), both ways.
@@ -401,7 +401,7 @@ mod tests {
             }
             let mut base = 0;
             for layer in &self.0 {
-                let span = layer.len().next_multiple_of(PAGE);
+                let span = layer.len().next_multiple_of(HUGE_PAGE_SIZE as usize);
                 if off < base + span {
                     return &layer[off - base..][..len];
                 }

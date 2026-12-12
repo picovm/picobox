@@ -3,7 +3,7 @@
 An OCI image (layers of tarballs) is pulled once and each of its layers
 converted to our own format, once whatever images share it, and the
 layers merged once into the image's metadata; a VM maps an image's layers
-and its metadata privately, one after another, into guest memory after its
+and its metadata privately, each from a 2 MiB boundary, into guest memory after its
 RAM, and the kernel reads the metadata for the tree (names, modes,
 sizes) and the layers for files' data: no unpacking per run, and VMs share one copy of
 a layer in the host's page cache, whatever image they run.
@@ -27,7 +27,7 @@ or for an image built here loaded, again). A layer counts as here, for
 a pull, if either is (`store::here`): a pull fetches only what neither
 has. A run of an image a layer of which has neither fails, saying to
 pull it again; a bump of `META` costs nothing more,
-as metadata is made from our layers. Our layers are versioned by `LAYER` in their file names, and the metadata, one per image (per manifest), by `LAYER` and `META`, so a format bump's files are made on first use and the old ones are left: the kernel's layer over the image's, with /proc's files, took `META` from 14 to 16 (15 its branch's first form, whose files this host's store keeps), folding our two layers into one, 16 to 17, and /proc's names out of our layer, 18 to 20 (19 its branch's first form), /dev/tty, 20 to 21 (f629a609), and /proc's constant files into our layer, 21 to 22 (f7744f08), layers' bytes unchanged each time, so each image's metadata is rebuilt on its first run and no layer is converted again. The layout is in
+as metadata is made from our layers. Our layers are versioned by `LAYER` in their file names, and the metadata, one per image (per manifest), by `LAYER` and `META`, so a format bump's files are made on first use and the old ones are left: the kernel's layer over the image's, with /proc's files, took `META` from 14 to 16 (15 its branch's first form, whose files this host's store keeps), folding our two layers into one, 16 to 17, and /proc's names out of our layer, 18 to 20 (19 its branch's first form), /dev/tty, 20 to 21 (f629a609), and /proc's constant files into our layer, 21 to 22 (f7744f08), and each file from a 2 MiB boundary, 27 to 28, layers' bytes unchanged each time, so each image's metadata is rebuilt on its first run and no layer is converted again. The layout is in
 `store.rs`'s module comment; live environments' sockets and logs go in
 `run/` beside it (`running.md`).
 
@@ -148,8 +148,9 @@ same order everywhere (`files.md`); a directory's link count is counted
 (2 and one per subdirectory), so `stat` of one needs no listing; a
 file's data is where it is in its layer, by its first page counted from
 the first layer's start (the layers are one after another, each from a
-page boundary, and the metadata after them, so a layer's place is the sum
-of the spans before it); and a name's inode number is its inode's place,
+2 MiB boundary of guest memory, where the VMM maps it, and the metadata
+after them, so a layer's place is the sum of the files before it, each
+rounded up to 2 MiB); and a name's inode number is its inode's place,
 plus one (a hard link's two names one inode). The layers are merged at
 import, once, so the kernel reads one tree however many layers an image
 has: its layers add nothing to git's or

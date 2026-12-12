@@ -151,9 +151,20 @@ says why): 32 bits, as one page mapped 65,536 times wrapped a
 ## The image's frames
 
 The image sits in physical memory right after RAM (`vmm.md`): its
-layers, then its metadata, one after another (the VMM maps each file
+layers, then its metadata, each from a 2 MiB boundary (the VMM maps each file
 private and read-only, so its pages stay shared with other VMs in the
-host's page cache, and a write to one ends the run: `vmm.md`). The kernel never writes them (`files.md`'s I1):
+host's page cache, and a write to one ends the run: `vmm.md`). The
+boundaries, with `MADV_HUGEPAGE`, let the host map the page cache's 2 MiB
+pieces of every layer whole, and KVM then map them 2 MiB at a time ( a 1.7 GB copy
+from the image 1.78 to 1.03 s, its EPT faults -74%). They cost host
+memory and address space: one cold SWE-bench trial left
+424 MB of its image's layers in the page cache where 4 KiB pieces left
+105 MB (about 4 times as much; shared by every VM that maps the layer,
+and evictable as any clean page cache); and the gaps between files
+(under 2 MiB a file: 1.39 GiB over the 129 images in this host's store,
+56 MiB at most for one) are guest address space the host never backs,
+but for their frames' 12 bytes each in the kernel's frame lists (168 KiB
+at most), untouched. The kernel never writes them (`files.md`'s I1):
 conversion gives every file pages of its own, which a file from the
 image is until its first change copies it whole into RAM's frames
 (`fs::Pages`: a write, a write to a shared mapping, or a truncate, which

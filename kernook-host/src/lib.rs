@@ -74,8 +74,12 @@ impl Run {
 /// (its layers, oldest first, then its metadata); the kernel sends its log as
 /// `log` says. Its RAM and command must fit in guest memory.
 pub fn boot(layers: &[Layer], run: &Run, log: bool) -> Result<Vm, Box<dyn Error>> {
-    let meta = layers[..layers.len() - 1].iter().map(|f| f.len() as u64).sum();
-    let image_len: u64 = layers.iter().map(|f| f.len() as u64).sum();
+    // Each file starts on a 2 MiB boundary (the VMM's `Mmap::memory`).
+    let end = |files: &[Layer]| {
+        files.iter().fold(0u64, |end, f| end.next_multiple_of(HUGE_PAGE_SIZE) + f.len() as u64)
+    };
+    let meta = end(&layers[..layers.len() - 1]).next_multiple_of(HUGE_PAGE_SIZE);
+    let image_len = end(layers);
     if run.ram < 64 << 20 || run.ram + image_len > MEMORY_MAX {
         return Err("a VM's RAM is 64 MiB or more, and 512 GiB at most with the image".into());
     }

@@ -286,6 +286,9 @@ dependencies = [
 [[package]]
 name = "kernook-image"
 version = "0.1.0"
+dependencies = [
+ "kernook-abi",
+]
 
 [[package]]
 name = "kernook-kernel"

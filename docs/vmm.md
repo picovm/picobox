@@ -42,7 +42,7 @@ host checks RAM's size (64 MiB at least, `MEMORY_MAX` with the image)
 and the boot block's length (`host::boot`); the VMM takes them as given. The
 image is the only host data the guest reads, by design: no host mounts or
 shared directories. A program's files are the image plus what it writes,
-in the VM's own RAM (the image's files mapped private and read-only after it, one after another), so nothing on the host changes under it and
+in the VM's own RAM (the image's files mapped private and read-only after it, each from a 2 MiB boundary), so nothing on the host changes under it and
 a branch of the VM copies its files.
 At run time the guest writes output, kernel messages, and its exit, reads
 stdin (with `nook run -i`, and in a live environment, where stdin carries
@@ -318,7 +318,17 @@ sample costs a return to the VMM, about a call's cost (the measurements).
 Guest physical memory (`kernook-abi`) is RAM at 0, then the image, right
 after it: one host mapping (`Mmap::memory`), anonymous and
 `MAP_NORESERVE`, with the image's layers' files and its metadata mapped
-private and read-only over the range past RAM, one after another. The
+private and read-only over the range past RAM, each from a 2 MiB
+boundary (the gaps between, under 2 MiB each, never backed) and with
+`MADV_HUGEPAGE`: the host's page cache holds a file in pieces of up to
+2 MiB; the host maps such a piece with one 2 MiB entry, and KVM then
+maps it 2 MiB at a time, only where the file's offset and the guest's
+and host's addresses agree modulo 2 MiB (`-m` rounds RAM up to whole
+2 MiB for it; `memory.md`'s "The image's frames" has what it saves and
+costs). A host with `kvm.nx_huge_pages=Y` (this one's: the iTLB
+multihit mitigation, on Cascade Lake) has KVM split a 2 MiB mapping the
+guest executes from back to 4 KiB pages, so programs' code in the image
+stays at 4 KiB; data read from it doesn't. The
 host allocates only what is touched: the image's pages load on first
 touch, and VMs share them in the host's page cache, as the guest never
 writes them (it copies a file into RAM first: `files.md`'s I1); a write

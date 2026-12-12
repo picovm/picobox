@@ -37,8 +37,9 @@
 //!
 //! An image's metadata is the image as the guest sees it, its layers merged
 //! as the OCI image spec merges them (`merge`): no whiteouts and no flags,
-//! and its files' data the layers', where the layers lie one after
-//! another, each from a page boundary, and the metadata after them.
+//! and its files' data the layers', where the layers lie oldest first,
+//! each from a 2 MiB boundary (`kernook_abi::HUGE_PAGE_SIZE`, where the VMM
+//! maps them), and the metadata after them.
 
 #![no_std]
 

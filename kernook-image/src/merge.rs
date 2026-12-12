@@ -3,6 +3,7 @@
 
 use crate::meta::{Dinode, Meta, Perm, Tables, fits};
 use crate::{IMPLIED, OPAQUE, PAGE, S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, layer};
+use kernook_abi::HUGE_PAGE_SIZE;
 use std::collections::HashMap;
 use std::io::{self, Write};
 use std::ops::Deref;
@@ -146,16 +147,16 @@ pub fn merge<'a>(layers: &[Meta<'a>], sources: &[At], mut each: impl FnMut(&'a [
 }
 
 /// Write the metadata of `layers` (each a layer's whole file, oldest first,
-/// as they lie one after another) to `out`: the tree `merge` gives, breadth
-/// first, so that each directory's children are contiguous, in order of
-/// name (`merge`'s).
+/// each from a 2 MiB boundary, as the VMM places them) to `out`: the tree
+/// `merge` gives, breadth first, so that each directory's children are
+/// contiguous, in order of name (`merge`'s).
 pub fn write_meta(layers: &[impl Deref<Target = [u8]>], mut out: impl Write) -> io::Result<()> {
     // Where each layer starts, in pages from the first's start.
     let mut bases = Vec::new();
     let mut at = 0;
     for layer in layers {
         bases.push(at / PAGE);
-        at += layer.len().next_multiple_of(PAGE as usize) as u64;
+        at += (layer.len() as u64).next_multiple_of(HUGE_PAGE_SIZE);
     }
     let layers: Vec<Meta> = layers.iter().map(|l| layer(l)).collect();
     // Each name and what shows of it; each directory's children.

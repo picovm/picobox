@@ -13,7 +13,8 @@
 //!                  then its heap and the rest, the kernel's to lay out
 //!                  (docs/memory.md)
 //! Boot::ram       the image: its layers (kernook-image), then its metadata,
-//!                 one after another, mapped read-only (a guest write ends
+//!                 each from a HUGE_PAGE_SIZE boundary (the gaps between
+//!                 never used), mapped read-only (a guest write ends
 //!                 the run); a file's first change copies it into RAM
 //!                 (docs/memory.md)
 //! ```
@@ -128,7 +129,8 @@ pub const UTS_VERSION: &str = "#1 SMP";
 
 pub const PAGE_SIZE: u64 = 4096;
 /// The host's large pages, which back RAM above `small_pages_end`, and
-/// what RELEASE gives back.
+/// what RELEASE gives back; each of the image's files starts on one, so
+/// the host and KVM map its page cache's 2 MiB pieces whole.
 pub const HUGE_PAGE_SIZE: u64 = 2 << 20;
 /// Where the kernel's frame counts start, then its free list, its table
 /// of the image's inodes, and its heap's frames, after the kernel and the
@@ -176,7 +178,7 @@ pub const BOOT_ADDR: u64 = 0x18_0000;
 #[repr(C, packed)]
 pub struct Boot {
     /// Where in the image its metadata is: after its layers, oldest first,
-    /// one after another from the end of RAM, each from a page boundary.
+    /// oldest first from the end of RAM, each from a 2 MiB boundary.
     pub meta: u64,
     /// The wall clock at boot, in ns since 1970.
     pub boot_time_ns: u64,

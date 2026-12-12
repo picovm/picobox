@@ -235,7 +235,7 @@ the related work.
 | `kernook-kernel` | the guest kernel (`no_std`): the Linux syscalls programs need | ~7,300 |
 | `kernook-vmm` | the VMM, the whole boundary between guest and host; starts the kernel it is given (with the host's `respond`, answering its calls: ~700) | ~400 |
 | `kernook-abi` | the memory map, the hypercall's seven calls and their heads, and how an internet address reads, shared by VMM and kernel | ~100 |
-| `kernook-image` | one format for layers' trees and an image's metadata, its layers merged: written on the host, mapped privately one after another into each VM's memory, after its RAM | ~600 |
+| `kernook-image` | one format for layers' trees and an image's metadata, its layers merged: written on the host, mapped privately into each VM's memory after its RAM, each from a 2 MiB boundary | ~600 |
 | `kernook-host` | the host's side but for the VMM: images, journals, live environments, and the `nook` command over them | ~2,500 |
 | `tests/` | testing it, by tier (`./test.sh <tier>`): syscalls (test programs, `tests/syscalls/programs`, in the VM against the host), commands of base images and applications (`tests/commands`, `tests/apps`: each case with its expected output), nook's features (images' files and layers, live environments, branches, memory, the network), and the docs' and the core's size checks | ~3,300, and ~7,500 of test programs |
 
