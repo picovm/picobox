@@ -601,10 +601,7 @@ impl Vnode {
         }
         frames.resize(frames.len().max(index + 1), None);
         if frames[index].is_none() {
-            if frame::free_bytes() == 0 {
-                return None;
-            }
-            frames[index] = NonZeroU64::new(frame::alloc(frame::Pool::Lasting, true));
+            frames[index] = NonZeroU64::new(frame::try_alloc(frame::Pool::Lasting, true)?);
         }
         frames[index].map(NonZeroU64::get)
     }
