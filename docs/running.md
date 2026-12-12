@@ -68,7 +68,8 @@ client gave up on (a harness's timeout) runs to its end, its output
 dropped, and the commands after it wait. One that never ends (a server,
 a loop) would hold the environment, so `wl stop` gives an environment a
 second to take its request and then kills its process (the socket's
-owner, from `SO_PEERCRED`; the serving process binds it, not the `wl run
+owner, as a pidfd from `SO_PEERPIDFD`, so the kill can't reach another
+process that took its pid; the serving process binds it, not the `wl run
 -d` that exits once it is up): a harness that times out a step can
 always stop the environment and start another, or restore it to a
 checkpoint taken before the step (below), which ends the command with
@@ -132,14 +133,18 @@ but the last in a child it forks, so the snapshot stays for the next:
 - **restore** (`Env::restore`, `wl restore <id> <snapshot>`, the
   request naming the environment's id): the snapshot copies the journal
   (below) and forks; the child binds a socket beside the environment's, renames it over the
-  old one, and kills the environment's process (its pid from
-  `SO_PEERCRED`), busy or not, without waiting for it to exit (20 ms,
+  old one, and kills the environment's process (by its pidfd, as `stop`
+  does), busy or not, without waiting for it to exit (20 ms,
   for its 2 GiB of mappings) (`take_over`); so the environment is back
   in the snapshot's state in place, the same id and socket, and a
   command that never ends is ended. A restore that fails before the
-  rename leaves the environment as it was. An environment stopped, or
-  restored again, while it is restored may lose the new socket: a
-  client shouldn't do both at once. Restoring twice, or another environment,
+  rename leaves the environment as it was. A client shouldn't stop or
+  restore an environment while it is restored: a stop the old process
+  took before the kill ends it, and its exit removes the socket path,
+  by then the restored one's; a stop that timed out removes it too; and
+  two restores that both connected before either renamed each rename
+  their socket over the path, so the first's copy runs on with no socket
+  (its memory held until it is killed by hand). Restoring twice, or another environment,
   from one snapshot works the same.
 - **stop** (`Snapshot::stop`, `wl stop <snapshot>`): it ends, its memory
   freed.

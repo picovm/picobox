@@ -27,7 +27,7 @@ use crate::journal::Record;
 use std::error::Error;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command};
@@ -345,11 +345,11 @@ fn keep(
 /// then killed, busy or not: a restore ends a command that never would.
 /// Not waited for (its exit, freeing 2 GiB of mappings, takes ~20 ms).
 fn take_over(path: &Path) -> io::Result<UnixListener> {
-    let old = peer_pid(&UnixStream::connect(path)?)?;
+    let old = peer(&UnixStream::connect(path)?)?;
     let temp = path.with_extension(random_hex(4)?);
     let listener = UnixListener::bind(&temp)?;
     fs::rename(&temp, path)?;
-    unsafe { libc::kill(old, libc::SIGKILL) };
+    kill(&old);
     Ok(listener)
 }
 
@@ -438,14 +438,15 @@ impl Env {
     /// the request: after a second, its process is killed.
     pub fn stop(&self) -> io::Result<()> {
         let mut s = ask(&self.socket, b"s")?;
-        let pid = peer_pid(&s)?;
+        let server = peer(&s)?;
         s.set_read_timeout(Some(std::time::Duration::from_secs(1)))?;
         match s.read_to_end(&mut Vec::new()) {
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                unsafe { libc::kill(pid, libc::SIGKILL) };
-                while unsafe { libc::kill(pid, 0) } == 0 {
-                    std::thread::sleep(std::time::Duration::from_millis(5));
-                }
+                kill(&server);
+                // A pidfd reads as ready once its process has exited.
+                let mut exited =
+                    libc::pollfd { fd: server.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+                unsafe { libc::poll(&mut exited, 1, -1) };
                 fs::remove_file(&self.socket)
             }
             r => r.map(|_| ()),
@@ -509,14 +510,26 @@ fn ask(socket: &Path, request: &[u8]) -> io::Result<UnixStream> {
     Ok(s)
 }
 
-/// The process listening on `s`'s other end.
-fn peer_pid(s: &UnixStream) -> io::Result<i32> {
-    let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
-    let mut len = size_of::<libc::ucred>() as libc::socklen_t;
+/// Linux's since 6.5; not in libc yet.
+const SO_PEERPIDFD: i32 = 77;
+
+/// The process listening on `s`'s other end, as a pidfd: a signal through
+/// it reaches that process or none, never another that took its pid after
+/// it exited.
+fn peer(s: &UnixStream) -> io::Result<OwnedFd> {
+    let mut pidfd: i32 = -1;
+    let mut len = size_of::<i32>() as libc::socklen_t;
     let fd = s.as_raw_fd();
-    let opt = (&raw mut cred).cast();
-    match unsafe { libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_PEERCRED, opt, &mut len) } {
-        0 => Ok(cred.pid),
+    let opt = (&raw mut pidfd).cast();
+    match unsafe { libc::getsockopt(fd, libc::SOL_SOCKET, SO_PEERPIDFD, opt, &mut len) } {
+        0 => Ok(unsafe { OwnedFd::from_raw_fd(pidfd) }),
         _ => Err(io::Error::last_os_error()),
     }
+}
+
+/// SIGKILL the process `pidfd` is (if it still runs).
+fn kill(pidfd: &OwnedFd) {
+    let no_info = std::ptr::null::<libc::siginfo_t>();
+    let fd = pidfd.as_raw_fd();
+    unsafe { libc::syscall(libc::SYS_pidfd_send_signal, fd, libc::SIGKILL, no_info, 0) };
 }
