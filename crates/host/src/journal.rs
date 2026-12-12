@@ -11,6 +11,7 @@
 //! journal, and checks only that the run asks for as many answers as were
 //! recorded and exits as it did. Neither output nor requests are kept.
 
+use kernook_abi::{RECV, Request, STDIN, read_head};
 use kernook_vmm::{Exit, Host, Log, Net, Run};
 use std::error::Error;
 use std::io::{self, Write};
@@ -233,13 +234,17 @@ impl<H: Host> Host for Replay<'_, H> {
 
     /// From the journal, whatever the request: the VM's sockets are never
     /// used (the outside world isn't there). A step's mark comes before
-    /// the RECV of its command.
-    fn call(&mut self, _: &mut Net, _: &[u8], answer: &mut [u8]) -> io::Result<usize> {
+    /// the RECV of its command, the one call a run pauses at.
+    fn call(&mut self, _: &mut Net, request: &[u8], answer: &mut [u8]) -> io::Result<usize> {
         while self.records.first() == Some(&b'C') {
             self.records = &self.records[1..];
             if let Some(left) = &mut self.until {
                 *left -= 1;
                 if *left == 0 {
+                    let Request { op, channel, .. } = read_head(request);
+                    if (op, channel) != (RECV, STDIN) {
+                        return Err(diverged("another call at a step"));
+                    }
                     return Err(io::ErrorKind::Interrupted.into()); // pause here
                 }
             }
@@ -254,7 +259,7 @@ impl<H: Host> Host for Replay<'_, H> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kernook_abi::{LOG, STDOUT};
+    use kernook_abi::{LOG, STDOUT, WAIT, write_head};
 
     /// Stands in for a VM's host: what comes in from a list, output kept.
     #[derive(Default)]
@@ -291,12 +296,19 @@ mod tests {
         }
     }
 
-    /// A guest that echoes, prefixed, each answer it gets, until an empty
-    /// one.
+    /// A call's request: `op` on `channel`.
+    fn request(op: u32, channel: u32) -> [u8; size_of::<Request>()] {
+        let mut head = [0; size_of::<Request>()];
+        write_head(&mut head, Request { op, channel, arg: 16, flags: 0 });
+        head
+    }
+
+    /// A guest that echoes, prefixed, each answer it gets (a RECV of
+    /// stdin's), until an empty one.
     fn guest(host: &mut dyn Host) -> io::Result<Exit> {
         let mut buf = [0u8; 16];
         loop {
-            let n = host.call(&mut Net::default(), &[], &mut buf)?;
+            let n = host.call(&mut Net::default(), &request(RECV, STDIN), &mut buf)?;
             if n == 0 {
                 return Ok(Exit::Code(3));
             }
@@ -414,6 +426,17 @@ mod tests {
         assert_eq!(err.kind(), io::ErrorKind::Interrupted);
         assert_eq!(paused.host.output, b"> x\n");
         assert_eq!(paused.rest()[..5], [b'R', 3, 0, 0, 0]);
+    }
+
+    /// A replay that diverged into another call at the step it pauses at
+    /// fails there, not pauses at that call.
+    #[test]
+    fn a_pause_at_another_call_is_caught() {
+        let journal = record(true);
+        let records = parse(&journal).unwrap().1;
+        let mut paused = Replay::new(Fake::default(), records).until(1);
+        let err = paused.call(&mut Net::default(), &request(WAIT, 0), &mut [0; 16]).unwrap_err();
+        assert!(err.to_string().ends_with("another call at a step"), "{err}");
     }
 
     #[test]

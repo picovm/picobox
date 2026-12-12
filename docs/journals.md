@@ -103,6 +103,8 @@ copy's are (`running.md`), and new ones take numbers the guest isn't
 using. The replay
 to the mark is checked as any replay is (above): one that asks past the
 journal's end fails, and one that ends first is "no step k"; one that
+reaches the mark at a call other than a RECV of stdin fails there
+("another call at a step"), not pauses at it; one that
 diverged but asks as often reaches the mark in another state, and the
 branch starts there unnoticed (a known gap; no state ids either: the
 user, 2026-11-11).
