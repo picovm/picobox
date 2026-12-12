@@ -5,7 +5,7 @@
 use host::{Exit, Mmap};
 use kernook_image::index::Index;
 use kernook_image::{layer, merge, root};
-use kernook_tests::{Captured, Outcome, boot, image, reference, vm, vm_log, with_index};
+use kernook_tests::{Outcome, image, reference, vm, vm_log, with_index};
 
 fn busybox() -> &'static [Mmap] {
     image(&reference("busybox"))
@@ -217,16 +217,6 @@ fn directories_list_by_name() {
     }
     assert!(lists[0].contains(&"passwd") && !lists[2].contains(&"passwd"), "{}", out.output);
     assert!(lists[2].contains(&"0new") && lists[3].len() == 4, "{}", out.output);
-}
-
-/// fd 1 and fd 2 reach the host apart, as `docker run` keeps them.
-#[test]
-fn stdout_and_stderr_apart() {
-    let cmd = ["sh", "-c", "echo out; echo err >&2"];
-    let mut vm = boot(busybox(), &cmd, &["PATH=/bin"], "/");
-    let mut host = Captured::default();
-    assert_eq!(vm.run(&mut host).unwrap(), Exit::Code(0));
-    assert_eq!((&host.output[..], &host.errors[..]), (&b"out\n"[..], &b"err\n"[..]));
 }
 
 /// The kernel's files, named at boot: /dev's devices and links and

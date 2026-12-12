@@ -486,10 +486,7 @@ print(time.time() - before < 5)",
         deaf.local_addr().unwrap().port(),
         silent.local_addr().unwrap().port()
     );
-    let deafening = thread::spawn(move || {
-        let (_conn, _) = deaf.accept().unwrap();
-        thread::sleep(Duration::from_secs(8));
-    });
+    let deafening = thread::spawn(move || deaf.accept().unwrap().0);
     let runs = [
         ("python", vec!["python3", "-c", &close], "True\n"),
         ("python", vec!["python3", "-c", &window], "full\nTrue\n"),
@@ -578,7 +575,7 @@ print(time.time() - before < 5)",
     greeting.join().unwrap();
     slowing.join().unwrap();
     lating.join().unwrap();
-    deafening.join().unwrap();
+    drop(deafening.join().unwrap());
     resetting.join().unwrap();
     aborting.join().unwrap();
     thread::scope(|s| {
