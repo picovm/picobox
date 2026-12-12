@@ -35,15 +35,47 @@ if [ "$1" = --all ]; then
 			sudo tee /etc/apt/sources.list.d/gvisor.list >/dev/null
 		missing="$missing runsc"
 	fi
+	command -v zstd >/dev/null || missing="$missing zstd" # Kata's release
 	apt_install $missing
+	# Kata Containers (a KVM microVM per container) from its static release,
+	# pinned as gVisor is, under /opt/kata with its containerd shim on the
+	# PATH: the route its docs give for docker (kata-manager.sh would
+	# replace containerd too).
+	kata=4.3.1
+	if ! /opt/kata/runtime-rs/bin/containerd-shim-kata-v2 --version 2>/dev/null | grep -q "$kata"; then
+		curl -fsSL "https://github.com/kata-containers/kata-containers/releases/download/$kata/kata-static-$kata-amd64.tar.zst" |
+			zstd -dc | sudo tar -C / -x
+		sudo ln -sf /opt/kata/runtime-rs/bin/containerd-shim-kata-v2 /usr/local/bin/containerd-shim-kata-v2
+	fi
+	# Both as docker runtimes (Harbor's kata environment takes either:
+	# --ek kata_runtime=runsc), merged into the daemon's config, which a
+	# SIGHUP reloads with no restart: running containers go on. gVisor
+	# writes the container's files through to the host (--overlay2=none),
+	# or docker cp, which Harbor's logs come out by, doesn't see them.
+	sudo python3 -c '
+import json, os
+p = "/etc/docker/daemon.json"
+c = json.load(open(p)) if os.path.exists(p) else {}
+c.setdefault("runtimes", {}).update({
+    "kata": {"runtimeType": "io.containerd.kata.v2"},
+    "runsc": {"path": "/usr/bin/runsc", "runtimeArgs": ["--overlay2=none"]},
+})
+os.makedirs("/etc/docker", exist_ok=True)
+json.dump(c, open(p, "w"), indent=2)
+'
 	# Docker's daemon (rootful), and its socket for us alone: an ACL takes
 	# effect at once, where the docker group needs a new login; it is
 	# root's power, as sudo already is. Until the daemon restarts.
 	sudo systemctl enable -q --now docker
+	sudo kill -HUP "$(pidof dockerd)" # the runtimes above
+	# Podman's API socket, which Harbor's podman environment's compose needs.
+	systemctl --user enable -q --now podman.socket
 	sudo setfacl -m "u:$(id -un):rw" /var/run/docker.sock
 	# uv runs SWE-bench's own Python (the benchmarks: the tasks, grading)
 	# and TUA-Bench's setup.
 	command -v uv >/dev/null || curl -LsSf https://astral.sh/uv/install.sh | sh
+	# Harbor (a benchmark runner), pinned.
+	"$(command -v uv || echo ~/.local/bin/uv)" tool install -q harbor==0.25.0
 fi
 
 if ! command -v rustup >/dev/null; then
