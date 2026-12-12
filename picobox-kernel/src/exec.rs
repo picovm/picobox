@@ -31,13 +31,11 @@ pub fn execve(regs: &mut Regs, path: u64, argv: u64, envp: u64) -> Result<u64> {
     let mut room = ARG_ROOM;
     let argv = user_strings(argv, &mut room)?;
     let envp = user_strings(envp, &mut room)?;
-    enter(regs, exec(user::path(path)?, argv, envp)?)
-}
-
-/// Start the program `exec` loaded, its registers in `regs`; or, where it
-/// couldn't be placed, the process killed by it (SIGSEGV), as Linux's.
-pub fn enter(regs: &mut Regs, loaded: Option<(u64, u64)>) -> Result<u64> {
-    let Some((entry, sp)) = loaded else { return process::end_process(SIGSEGV) };
+    // Where the program couldn't be placed, the process is killed by it
+    // (SIGSEGV), as Linux's.
+    let Some((entry, sp)) = exec(user::path(path)?, argv, envp)? else {
+        return process::end_process(SIGSEGV);
+    };
     process::begin_new_exec();
     *regs = Regs::new(entry, sp);
     Ok(0)

@@ -188,14 +188,8 @@ pub fn umasked(mode: u32) -> u32 {
 }
 
 pub fn chdir(path: u64) -> Result<u64> {
-    change_dir(user::path(path)?)?;
+    files().cwd = fs::as_dir(fs::inode_at(AT_FDCWD as u64, user::path(path)?, true)?)?;
     Ok(0)
-}
-
-/// The working directory to `path`, which must be one (chdir's).
-pub fn change_dir(path: &[u8]) -> Result<()> {
-    files().cwd = fs::as_dir(fs::inode_at(AT_FDCWD as u64, path, true)?)?;
-    Ok(())
 }
 
 pub fn fchdir(fd: u64) -> Result<u64> {
