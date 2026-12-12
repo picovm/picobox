@@ -629,10 +629,8 @@ static NEXT_PORT: Global<u16> = Global::new(EPHEMERAL.start);
 /// Bind `socket` (whose fields are `s`) to a Unix socket's `addr`: a
 /// name at the path, holding the socket (weakly), which connects follow.
 fn bind_path(socket: &SocketRef, s: &mut Socket, addr: &[u8]) -> Result<()> {
-    if is_abstract_unix(addr) {
-        return Err(EINVAL);
-    }
-    let path = unix_path(addr)?;
+    // An abstract name's bind fails too (`unix_path`).
+    let path = unix_path(addr).map_err(|_| EINVAL)?;
     let mode = S_IFSOCK | (0o777 & !proc::files().umask);
     fs::walk_to(AT_FDCWD as u64, path)
         .and_then(|w| fs::create(&w, mode, Kind::Socket(Rc::downgrade(socket))))
@@ -702,11 +700,8 @@ fn unix_datagram(socket: &SocketRef, addr: &[u8]) -> Result<Option<Option<pipe::
 }
 
 /// The socket bound at a Unix address's path, if any: ENOENT with no file
-/// there. No abstract name is bound, so none is found.
+/// there; an abstract name refused (`unix_path`).
 fn unix_bound(addr: &[u8]) -> Result<Option<SocketRef>> {
-    if is_abstract_unix(addr) {
-        return Err(ECONNREFUSED);
-    }
     let inode = fs::path_at(AT_FDCWD as u64, unix_path(addr)?, true)?;
     let Kind::Socket(socket) = &inode.borrow().kind else { return Ok(None) };
     Ok(socket.upgrade())
@@ -1062,25 +1057,20 @@ fn unbound_name(family: u32, peer: Option<Addr>) -> Addr {
 /// Where a sockaddr_un's path starts (right after the family).
 const SUN_PATH: usize = offset_of!(sockaddr_un, sun_path);
 
-/// Whether a sockaddr_un names an abstract socket (a NUL, then the name),
-/// which there are none of: a bind fails (EINVAL), a connect is refused.
-/// Logged as missing.
-fn is_abstract_unix(addr: &[u8]) -> bool {
-    let named = is_family(addr, AF_UNIX) && addr.len() > SUN_PATH + 1 && addr[SUN_PATH] == 0;
-    if named {
-        crate::missing!("abstract Unix socket names");
-    }
-    named
-}
-
-/// A sockaddr_un's path (abstract names, with a leading NUL, aren't
-/// supported).
+/// A sockaddr_un's path; ECONNREFUSED for an abstract name (a NUL, then
+/// the name), which there are none of, logged as missing: a connect to one
+/// is refused, a bind fails (EINVAL, `bind_path`).
 fn unix_path(addr: &[u8]) -> Result<&[u8]> {
     if addr.len() > size_of::<sockaddr_un>() || !is_family(addr, AF_UNIX) {
         return Err(EINVAL);
     }
     let path = &addr[SUN_PATH..];
     let path = &path[..path.iter().position(|&b| b == 0).unwrap_or(path.len())];
+    let abstract_name = path.is_empty() && addr.len() > SUN_PATH + 1;
+    if abstract_name {
+        crate::missing!("abstract Unix socket names");
+        return Err(ECONNREFUSED);
+    }
     if path.is_empty() { Err(EINVAL) } else { Ok(path) }
 }
 
