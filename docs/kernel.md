@@ -51,6 +51,14 @@ by hand cost +181 lines, 2026-11-12, the measurements). Existing types
 move to the right side when their code is next rewritten, not for their
 own sake.
 
+`Global::get` hands out `&'static mut`, and `user::bytes` `&'static`
+slices of the program's memory, on one rule the compiler doesn't check:
+no such reference is held across a call that can reach the same state,
+or across a copy to or from the program's memory (a fault there enters
+the kernel again: `mincore`, a read into the program's own mapping).
+Two live `&mut` to the same state are undefined behavior even when
+nothing goes wrong today; the places known to break it are in the known gaps.
+
 ## Syscalls (`main.rs`, `fixed.rs`, `mm.rs`, `vmm.rs`)
 
 `handle_syscall` dispatches on the number, in groups that each name the
