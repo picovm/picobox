@@ -134,7 +134,10 @@ pub fn mapped(e: u64) -> Option<u64> {
 /// Map `frame` with `prot` in `e`, the entry of `addr`.
 pub fn set_entry(e: &mut u64, addr: u64, frame: u64, prot: u32) {
     let old = core::mem::replace(e, frame | pte_flags(prot));
-    // The TLB holds only what was mapped.
+    // The TLB holds only what was mapped. A fault that replaces a present
+    // entry dropped it already, but the CPU may cache the old one again
+    // before this write, and the retried access would then fault once
+    // more on some runs and not others: instruction counts would differ.
     if old & PRESENT != 0 {
         flush(addr);
     }
