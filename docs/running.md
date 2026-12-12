@@ -234,7 +234,7 @@ syscalls each (1.7 ms of busybox `echo`s). `serve` reads the vCPU's state (`Vm::
 the copy's guest RAM is the host's copy-on-write copy, so branching copies
 nothing, and a page is copied when either side writes it. KVM keeps a VM
 to the process that made it, so the copy makes its own KVM VM over that
-RAM and a vCPU in the original's state (`State::resume`): registers,
+RAM and a vCPU in the original's state (`Frozen::resume`): registers,
 segment and control registers, the `xsave` area, XCR0, and the syscall
 MSRs. They are read after one more `KVM_RUN` with
 `immediate_exit`, which first completes the `out` of the READ_STDIN just responded to.
@@ -283,7 +283,7 @@ a recorded environment's, of the environment itself). The environment stops as f
 branch, `Vm::save` reads its vCPU there, and `serve` forks the process; the
 child, the snapshot, instead of resuming, keeps guest RAM and the image (shared copy-on-write
 with the environment, which goes on) and the vCPU's state, and lets the
-KVM VM go (`Vm::snapshot`), so it holds no VM and runs nothing. It
+KVM VM go (`Vm::freeze`), so it holds no VM and runs nothing. It
 serves `<id>.snap` beside the environment's control socket (`keep`), not a
 `.sock`, and drops a command (it runs nothing; above). It answers two
 requests, a branch in a child it forks, so the snapshot stays for the
@@ -378,7 +378,7 @@ the guest never writes (`files.md`'s I1). Branching one reads the
 stream eagerly into a fresh VM's memory (`checkpoint::read`; mapping
 the file instead would split RAM's 2 MiB pages into 4 KiB ones on the
 guest's writes), a
-`kernook_vmm::State`, which resumes as a branch's copy does: host
+`kernook_vmm::Frozen`, which resumes as a branch's copy does: host
 connections reset, the kernel's log as it was (`nook branch` takes no
 `--log`: the kernel read its flag at boot). The stream ends in a mark
 (`checkpoint::END`), which the client checks: one cut short (the writer

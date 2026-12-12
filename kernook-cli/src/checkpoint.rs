@@ -1,4 +1,4 @@
-//! Checkpoints: a recorded environment's snapshot (`kernook_vmm::State`)
+//! Checkpoints: a recorded environment's snapshot (`kernook_vmm::Frozen`)
 //! as a file, written in one pass and read in one, to take a VM to
 //! another machine. In order: the run's journal header (a journal's first
 //! record, a u32 length and its bytes, `Header`: the image's digest and
@@ -23,7 +23,7 @@
 
 use crate::journal::{self, Header, Parent};
 use kernook_abi::*;
-use kernook_vmm::{Cpu, Mmap, State};
+use kernook_vmm::{Cpu, Frozen, Mmap};
 use std::error::Error;
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -41,7 +41,7 @@ pub(crate) fn write(
     out: &mut dyn Write,
     header: &Header,
     journal: &Parent,
-    snapshot: &State,
+    snapshot: &Frozen,
 ) -> io::Result<()> {
     let ram = &snapshot.memory[..snapshot.ram as usize];
     let extents = extents(ram)?;
@@ -68,7 +68,7 @@ pub fn header(input: &mut dyn Read) -> Result<(Header, Parent), Box<dyn Error>> 
 /// memory over `image`, of the size `header` gives, read in eagerly
 /// (pages mapped from the stream would split RAM's 2 MiB pages on the
 /// guest's next writes).
-pub fn read(input: &mut dyn Read, header: &Header, image: &[crate::Layer]) -> io::Result<State> {
+pub fn read(input: &mut dyn Read, header: &Header, image: &[crate::Layer]) -> io::Result<Frozen> {
     let ram = header.run.ram;
     let mut cpu = [0; size_of::<Cpu>()];
     input.read_exact(&mut cpu)?;
@@ -82,7 +82,7 @@ pub fn read(input: &mut dyn Read, header: &Header, image: &[crate::Layer]) -> io
         }
         input.read_exact(&mut memory.ram_mut(ram as usize)[at..][..pages * PAGE])?;
     }
-    Ok(State { memory, ram, cpu })
+    Ok(Frozen { memory, ram, cpu })
 }
 
 /// The vCPU's state as bytes: plain ones, its fields KVM's structs with

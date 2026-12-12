@@ -5,14 +5,14 @@ vCPU, guest RAM, the image mapped read-only after it, and one hypercall
 through which the guest asks the host for anything. It is the security
 boundary: whatever the guest does, it reaches the host only through that
 hypercall. Only `kernook-cli` uses it, its files naming what they take from it, and its root re-exporting what `nook`,
-the tests, and the benchmarks need (`Vm`, `Host`, `Exit`, `Ran`, `Then`, `State`), so the
+the tests, and the benchmarks need (`Vm`, `Host`, `Exit`, `Ran`, `Then`, `Frozen`), so the
 boundary's interface is the one `cli` sees. Responding to the guest's calls
 live, stdin and the network, is the host's (`kernook-cli/src/respond.rs`),
 counted with the VMM. Its code:
 
 | File | Its job |
 |---|---|
-| `kernook-vmm/src/lib.rs` | in this order: the Policy section (the port write's length, `request_len`; each response against its call, `check`; RELEASE's range check, `runs`; the MSRs the guest may touch are abi's `GUEST_MSRS`, which the x86 section's `msr_filter` installs), which checks what needs the VM's facts and never acts: with abi's `decode`, what a security review reads; the `Host` and `Vm`'s run loop, which hands the guest's calls to it (output to its `output`, the rest to its `respond`), with `hypercall` and `release`; the lifecycle (`save`, `snapshot`, the `State` a branch or snapshot copies, `State::resume`); memory (guest RAM and the image, `Mmap` and `Image`, and the KVM VM's slots, `kvm_vm`); x86 and KVM (the CPUID, `PINNED`; the boot page tables, `boot_page_tables`; the vCPU in 64-bit mode, `create_vcpu`, and its state for a branch; `msr_filter`); last, the host's debug hooks, which return on a probe or a signal for the host to look (`signal_mask`, `probe`, `regs`) |
+| `kernook-vmm/src/lib.rs` | in this order: the Policy section (the port write's length, `request_len`; each response against its call, `check`; RELEASE's range check, `runs`; the MSRs the guest may touch are abi's `GUEST_MSRS`, which the x86 section's `msr_filter` installs), which checks what needs the VM's facts and never acts: with abi's `decode`, what a security review reads; the `Host` and `Vm`'s run loop, which hands the guest's calls to it (output to its `output`, the rest to its `respond`), with `hypercall` and `release`; the lifecycle (`save`, `freeze`, the `Frozen` a branch or snapshot copies, `Frozen::resume`); memory (guest RAM and the image, `Mmap` and `Image`, and the KVM VM's slots, `kvm_vm`); x86 and KVM (the CPUID, `PINNED`; the boot page tables, `boot_page_tables`; the vCPU in 64-bit mode, `create_vcpu`, and its state for a branch; `msr_filter`); last, the host's debug hooks, which return on a probe or a signal for the host to look (`signal_mask`, `probe`, `regs`) |
 | `kernook-cli/src/respond.rs` | `Live`, a live host: a `Source`'s output and stdin (`output`, `stdin`, `stdin_fd`, `now`), the VM's sockets, and the give-back policy, responding to a read of stdin itself and the rest by `Net` (a WAIT cut short by the policy); and `Net`: the guest's dialed channels as host sockets, each call on one passed to its socket, and WAIT's poll of them, of their edges, and of stdin's fd, polled again for the time left after a signal (a branch's copy starts with none) |
 | `kernook-abi` | what both sides share, in five sections, in this order: the calls (the port; the op numbers and `OP_NAMES`, made together from one list by `operations!`; WAIT's constants, `MAX_SEND` and `MAX_RECV`, the fixed channels and `WAIT_ROOM`; the call area, `Shared`; `Channel`, `Protocol`, `Stream`, `How`; and `Hypercall`, with `encode`, `decode`, and `brings_input`, the time rule), the request and response heads (`Request`, `Response` and the live host's constructor `Response::to`, `read_head`, `write_head`), internet addresses as sockaddrs (`inet_addr`, `sockaddr`), the memory layout (the first 2 MiB's table, `FRAME_LISTS` and its parts, the page tables' entry bits), and the boot block with the state the kernel starts in (the CPU state both set up: segment selectors, XCR0, the syscall MSRs and `GUEST_MSRS`, all the guest may touch; the release programs see) |
 
@@ -382,11 +382,11 @@ stop the VM after any response it gives (`Then::Stop`, and `run` returns
 finding that response as any, so a stopped VM is its memory and vCPU and
 nothing else. A branch or snapshot copies a stopped VM:
 `Vm::save` reads the vCPU's state where its KVM VM was made (KVM keeps a
-VM to the process that made it), and in a forked process `Vm::snapshot`
-lets that KVM VM go, leaving a `State` (guest RAM, the image, the
+VM to the process that made it), and in a forked process `Vm::freeze`
+lets that KVM VM go, leaving a `Frozen` (guest RAM, the image, the
 state; not the channels, whose connections
 stay the original's: the copy finds them reset),
-which `State::resume` makes a VM again in the process that calls it:
+which `Frozen::resume` makes a VM again in the process that calls it:
 a branch's child at once, a snapshot's for each copy. Its parts are
 public, and the vCPU's state is plain bytes (`Cpu` is `repr(C)`), so the host
 writes one out as a checkpoint and builds one again over fresh memory
@@ -491,7 +491,7 @@ inode table for the metadata's inodes (the VMM reads their count from the
 metadata's header), but the host backs only what they fill. Most of RAM is in 2 MiB host pages
 (`memory.md` says where, and why). RAM and the image are two KVM memory
 slots, the image's read-only, registered at boot and again by
-`State::resume`; the second costs each about 30 us (under strace, 23
+`Frozen::resume`; the second costs each about 30 us (under strace, 23
 to 65, ten starts at load ~7: a slot's registration waits out an SRCU
 grace period, below).
 

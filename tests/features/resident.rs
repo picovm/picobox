@@ -340,7 +340,7 @@ fn a_branchs_copy_drops_its_free_memory() {
         let mut live = Captured::lines(&["true\n"]);
         live.after_branch = AfterBranch::Cut;
         let header = Header { image: String::new(), run: test_run(&["sh"], &[], "/") };
-        let held = vm.snapshot(cpu).resume().ok().and_then(|mut copy| {
+        let held = vm.freeze(cpu).resume().ok().and_then(|mut copy| {
             let mut host = Record::new(live, Vec::new(), &header).ok()?;
             let stopped = cli::run(&mut copy, &mut host).ok()? == Ran::Stopped;
             stopped.then(|| resident(&copy) >> 20)

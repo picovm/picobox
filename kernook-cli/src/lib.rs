@@ -20,7 +20,7 @@ mod symbols;
 use kernook_abi::*;
 use kernook_image::tree::{ROOT, Tree};
 use kernook_image::{S_IFMT, S_IFREG};
-pub use kernook_vmm::{Exit, Host, Ran, State, Then, Vm};
+pub use kernook_vmm::{Exit, Frozen, Host, Ran, Then, Vm};
 use kernook_vmm::{Image, Mmap};
 pub use profile::Tracing;
 use profile::{Profile, Trace};

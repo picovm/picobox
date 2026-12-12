@@ -20,9 +20,9 @@
 //!
 //! A branch stops the VM between commands (`Ran::Stopped`), reads its vCPU
 //! (`Vm::save`), and forks the process; the child resumes the VM in a KVM
-//! VM of its own (`State::resume`) and serves its own control socket from then
+//! VM of its own (`Frozen::resume`) and serves its own control socket from then
 //! on (`serve`). A snapshot's child instead keeps it as a
-//! `kernook_vmm::State`, answering with its id and serving `<id>.snap`
+//! `kernook_vmm::Frozen`, answering with its id and serving `<id>.snap`
 //! (`keep`): `b` branches a new environment from it, and `s` ends it
 //! (any other ask is dropped: a snapshot runs nothing). A checkpoint's
 //! child writes the snapshot it holds, pointing at the journal so far, to
@@ -32,7 +32,7 @@ use crate::checkpoint;
 use crate::journal::{self, Header, Record, Replay};
 use crate::respond::{AfterBranch, Live, Net, Source};
 use crate::store;
-use crate::{Layer, State};
+use crate::{Frozen, Layer};
 use kernook_abi::{HUGE_PAGE_SIZE, Stream};
 use kernook_vmm::{Ran, Vm};
 use std::error::Error;
@@ -425,7 +425,7 @@ pub fn serve(mut vm: Vm, mut host: Served, record: Option<String>) -> Result<(),
         // SAFETY: the server is one thread, so the child has every lock and
         // allocator state as it was.
         if unsafe { libc::fork() } == 0 {
-            respond(ask, vm.snapshot(state), host, record.clone(), path, client)
+            respond(ask, vm.freeze(state), host, record.clone(), path, client)
         } // the parent's client dropped: the child's responds, or none did
     }
     let mut env = host.finish()?;
@@ -447,7 +447,7 @@ pub fn serve(mut vm: Vm, mut host: Served, record: Option<String>) -> Result<(),
 /// has recorded up to the pause.
 fn respond(
     ask: Ask,
-    snapshot: kernook_vmm::State,
+    snapshot: kernook_vmm::Frozen,
     host: Served,
     from: Option<String>,
     path: PathBuf,
@@ -480,7 +480,7 @@ fn disown(host: &mut Served) {
 /// A forked child's copy: `snapshot` a VM again, serving `path`, a new
 /// socket, until it is stopped.
 fn copy(
-    snapshot: kernook_vmm::State,
+    snapshot: kernook_vmm::Frozen,
     mut host: Served,
     from: Option<String>,
     path: PathBuf,
@@ -536,7 +536,7 @@ fn own(
 /// and each copy's is a branch of it there (`own`), so a snapshot costs
 /// the same whatever the journal's size.
 fn keep(
-    snapshot: kernook_vmm::State,
+    snapshot: kernook_vmm::Frozen,
     mut host: Served,
     from: Option<String>,
     path: PathBuf,
@@ -776,7 +776,7 @@ pub fn restore(data: &Path, file: &str, end_with: Option<u32>) -> Result<Env, Bo
 /// (`replay_at`, and `restore` with nothing to replay).
 enum Start<'a> {
     Boot,
-    Replay { file: &'a str, journal: &'a [u8], n: usize, state: Option<(Box<State>, usize)> },
+    Replay { file: &'a str, journal: &'a [u8], n: usize, state: Option<(Box<Frozen>, usize)> },
 }
 
 /// A child process boots the VM (or replays to `start`'s point) and serves

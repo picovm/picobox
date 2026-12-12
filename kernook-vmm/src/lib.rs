@@ -6,7 +6,7 @@
 //! Sections, in order:
 //! - Policy: what the guest may do, checked, and nothing else.
 //! - The host and the run loop: `Host`, `Vm`, and each call answered.
-//! - Lifecycle: save, snapshot, resume.
+//! - Lifecycle: save, freeze, resume.
 //! - Memory: guest RAM and the image, mapped.
 //! - x86 and KVM: the CPUID, a new vCPU in 64-bit mode, the MSR filter.
 //! - Debug hooks, the host's alone.
@@ -286,14 +286,14 @@ fn release(pages: &[[u8; 8]], memory: &Mmap, ram: u64, drop: bool) {
     }
 }
 
-// ## Lifecycle: save, snapshot, resume
+// ## Lifecycle: save, freeze, resume
 
 /// A stopped VM without a KVM VM: its memory (RAM, then the image), the
 /// vCPU's state; not its host sockets: in
 /// the VM `resume` makes, a call on a channel dialed before is ECONNRESET. A
 /// process holding one forks to `resume` it, so that it stays for the
 /// next; the host writes one out and reads it back as a checkpoint.
-pub struct State {
+pub struct Frozen {
     pub memory: Mmap,
     pub ram: u64,
     pub cpu: Cpu,
@@ -329,12 +329,12 @@ impl Vm {
     /// ours, a VM to `resume` there (KVM keeps a VM to the process that
     /// made it) or keep as a snapshot. The VM holds no host sockets: the
     /// CLI's copy lets go of its own (`kernook-cli/src/env.rs`'s `disown`).
-    pub fn snapshot(self, cpu: Cpu) -> State {
-        State { memory: self.memory, ram: self.ram, cpu }
+    pub fn freeze(self, cpu: Cpu) -> Frozen {
+        Frozen { memory: self.memory, ram: self.ram, cpu }
     }
 }
 
-impl State {
+impl Frozen {
     /// A VM again, in a KVM VM of its own.
     pub fn resume(self) -> Result<Vm, Box<dyn Error>> {
         let vm = kvm_vm(&self.memory, self.ram)?;
