@@ -78,17 +78,30 @@ root (and cli's build.rs) denies `unsafe_op_in_unsafe_fn` and clippy's
 `undocumented_unsafe_blocks`, so a new one without its comment fails the
 lints. `read_head` and `write_head` are `unsafe fn`s (their `T` integers
 alone: no padding, bool, or references), so each call says so for its
-type. 87 blocks and 2 impls: `kernook-vmm` 17 and `Mmap`'s Send and Sync
+type. 93 blocks and 2 impls: `kernook-vmm` 18 and `Mmap`'s Send and Sync
 (guest memory through `Mmap`'s pointer: the call area, RELEASE's
 madvise, the mapping itself and `ram_mut`, its RAM alone, read-write;
 kvm-ioctls' `set_xsave` and `set_user_memory_region`;
 KVM_SET_SIGNAL_MASK; three heads), `kernook-abi` 8 (the heads' reads and
 writes, and their calls), `kernook-image` 4 (the metadata read in place,
-`Tree::at` and `table`, and written out, `as_bytes`), and `kernook-cli` 58: libc calls with no std
+`Tree::at` and `table`, and written out, `as_bytes`), and `kernook-cli` 63: libc calls with no std
 wrapper (sockets and epoll in respond.rs, fork and stdio in main.rs and
 env.rs, perf and signals in profile.rs), a new fd taken as owned, the
 checkpoint's `Cpu` as bytes, the metadata's `Tree::at`, build.rs's ELF
-headers, and the journal's and WAIT's heads. respond.rs stays on libc
+headers, and the journal's and WAIT's heads. env.rs's 18: three forks
+(relying on the server being one thread, so the child has every lock as
+it was), the child's `setsid` and `dup2` onto stdio (std's handles go on
+using fds 0-2, now /dev/null), SIGCHLD ignored, the inherited fds'
+`fcntl` and `close` (an fd without close-on-exec is no handle of ours),
+PR_SET_PDEATHSIG, `stop`'s SO_PEERPIDFD `getsockopt` (the kernel writes
+at most the `i32` it is given), its pidfd taken as owned, and
+`pidfd_send_signal` (no siginfo); and the owner's watch:
+`pidfd_open` and its fd taken as owned, `epoll_create1` and its fd taken
+as owned (each a new fd, closed once, by its `OwnedFd`), `epoll_ctl`
+(the kernel reads the one `epoll_event` the call is given, and both fds
+it adds, the listener and the pidfd, live as long as the epoll: the
+`Server` holds all three, and a copy rebuilds its epoll in `own`), and
+`readable`'s `poll` (one `pollfd`, on the stack for the call). respond.rs stays on libc
 where std::net has a wrapper too (2026-11-15): a non-blocking connect,
 the ICMP datagram socket, TCP_INFO, and the edges' epoll have none, and
 what it could replace (listen, accept, recvfrom, sendto, shutdown) would

@@ -121,8 +121,8 @@ impl Env {
         })
     }
 
-    /// A new environment in this one's state, live; one this process
-    /// started (not detached) ends it as it ends.
+    /// A new environment in this one's state, live and independent: it
+    /// ends with this process, as this one does, unless detached.
     fn branch(&self, py: Python<'_>) -> PyResult<Env> {
         Ok(Env::of(py.detach(|| self.env.branch()).map_err(ended)?))
     }
@@ -200,8 +200,7 @@ impl Snapshot {
         Ok(Env::of(py.detach(|| self.snapshot.branch()).map_err(ended)?))
     }
 
-    /// End the snapshot, freeing its memory (and, one of an environment this
-    /// process started, ending what it started).
+    /// End the snapshot, freeing its memory.
     fn drop(&self, py: Python<'_>) -> PyResult<()> {
         py.detach(|| self.snapshot.stop()).map_err(ended)
     }

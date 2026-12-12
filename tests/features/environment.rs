@@ -300,7 +300,8 @@ impl Served {
             let record = record.clone();
             move || {
                 let log = File::create(socket.with_extension("log")).unwrap();
-                let env = cli::Live::new(Server::new(listener, socket, NONCE, Some(log)));
+                let env =
+                    cli::Live::new(Server::new(listener, socket, NONCE, Some(log), None).unwrap());
                 let journal: Box<dyn Write> = Box::new(File::create(&record).unwrap());
                 let host = Record::new(env, journal, &header).unwrap();
                 let vm = match snapshot {

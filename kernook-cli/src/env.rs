@@ -222,14 +222,26 @@ pub struct Server {
     /// The responses the VM has been given, its journal's (`--at`'s)
     /// position: a copy's goes on from its original's, as its journal does.
     pub at: u64,
-    /// Started with `--end-with`: its copies (branches, snapshots, and
-    /// theirs) end with it, as it ends with its starter.
-    pub ends_with_parent: bool,
+    /// With `--end-with`, a pidfd of its owner, the process that started
+    /// it (a copy's: its original's, inherited): readable once the owner
+    /// has ended, and then the server ends too (`stdin`, `keep`).
+    owner: Option<OwnedFd>,
+    /// What its idle wait polls (`stdin_fd`): an epoll of the listener and
+    /// the owner's pidfd (`waits`).
+    wait: OwnedFd,
 }
 
 impl Server {
-    pub fn new(listener: UnixListener, path: PathBuf, nonce: &str, log: Option<File>) -> Self {
-        Server {
+    pub fn new(
+        listener: UnixListener,
+        path: PathBuf,
+        nonce: &str,
+        log: Option<File>,
+        owner: Option<OwnedFd>,
+    ) -> io::Result<Self> {
+        Ok(Server {
+            wait: waits(&listener, owner.as_ref())?,
+            owner,
             listener,
             path,
             marker: format!("{nonce} ").into_bytes(),
@@ -241,8 +253,12 @@ impl Server {
             log,
             address: None,
             at: 0,
-            ends_with_parent: false,
-        }
+        })
+    }
+
+    /// Whether the owner (`--end-with`'s) has ended.
+    fn orphaned(&self) -> bool {
+        self.owner.as_ref().is_some_and(|owner| readable(owner.as_raw_fd(), 0))
     }
 
     fn send(&mut self, tag: ExecReply, bytes: &[u8]) {
@@ -316,11 +332,11 @@ impl Source for Server {
     /// there; if not, the guest runs on and waits for one (`stdin_fd`).
     fn stdin(&mut self, buf: &mut [u8]) -> io::Result<Option<usize>> {
         while self.request.is_empty() {
-            let mut waiting =
-                libc::pollfd { fd: self.stdin_fd(), events: libc::POLLIN, revents: 0 };
-            // SAFETY: one pollfd, `waiting`.
-            if unsafe { libc::poll(&mut waiting, 1, 0) } == 0 {
+            if !readable(self.stdin_fd(), 0) {
                 return Err(io::ErrorKind::WouldBlock.into());
+            }
+            if self.orphaned() {
+                return Ok(Some(0)); // end of input, as a stop's
             }
             let Ok((mut client, _)) = self.listener.accept() else {
                 // Out of fds (EMFILE, the guest's sockets at the hard
@@ -361,7 +377,7 @@ impl Source for Server {
     }
 
     fn stdin_fd(&self) -> i32 {
-        self.listener.as_raw_fd()
+        self.wait.as_raw_fd()
     }
 
     fn responded(&mut self) {
@@ -406,11 +422,10 @@ pub fn serve(mut vm: Vm, mut host: Served, record: Option<String>) -> Result<(),
         if ask != Ask::Checkpoint {
             host.host().after_branch = AfterBranch::Cut;
         }
-        let parent = process::id();
         // SAFETY: the server is one thread, so the child has every lock and
         // allocator state as it was.
         if unsafe { libc::fork() } == 0 {
-            respond(ask, vm.snapshot(state), host, record.clone(), path, client, parent)
+            respond(ask, vm.snapshot(state), host, record.clone(), path, client)
         } // the parent's client dropped: the child's responds, or none did
     }
     let mut env = host.finish()?;
@@ -433,16 +448,11 @@ pub fn serve(mut vm: Vm, mut host: Served, record: Option<String>) -> Result<(),
 fn respond(
     ask: Ask,
     snapshot: kernook_vmm::State,
-    mut host: Served,
+    host: Served,
     from: Option<String>,
     path: PathBuf,
     mut client: UnixStream,
-    parent: u32,
 ) -> ! {
-    // A copy of what ends with its starter ends with `parent`, its own.
-    if host.host().source.ends_with_parent && end_with(parent).is_err() {
-        process::exit(1);
-    }
     let done = match (ask, from) {
         (Ask::Branch, from) => copy(snapshot, host, from, path, client),
         (Ask::Snapshot, from) => keep(snapshot, host, from, path, client),
@@ -503,7 +513,8 @@ fn own(
     let id = path.file_stem().unwrap().to_string_lossy().into_owned();
     let server = &mut host.host().source;
     server.listener = listen(&path)?;
-    server.path = path;
+    server.path = path; // its socket's, which it removes from here on
+    server.wait = waits(&server.listener, server.owner.as_ref())?;
     let journal = match from {
         Some(from) => {
             let journal = format!("{from}.{id}");
@@ -534,7 +545,14 @@ fn keep(
     disown(&mut host);
     own(&mut host, None, path, client)?;
     loop {
-        let Ok((mut client, _)) = host.host().source.listener.accept() else { continue };
+        let server = &host.host().source;
+        if !readable(server.wait.as_raw_fd(), -1) {
+            continue; // a signal cut the wait short
+        }
+        if server.orphaned() {
+            return Ok(()); // its socket removed with `host`, as a stop's
+        }
+        let Ok((mut client, _)) = server.listener.accept() else { continue };
         let mut ask = Vec::new();
         if client.read_to_end(&mut ask).is_err() {
             continue; // a client gone: the snapshot stays for the next
@@ -547,11 +565,10 @@ fn keep(
             Some(Ask::Branch) => {
                 let Ok(id) = random_hex(6) else { continue };
                 let path = host.host().source.path.with_file_name(format!("{id}.sock"));
-                let parent = process::id();
                 // The child answers (or fails to fork: nothing).
                 // SAFETY: as `serve`'s fork.
                 if unsafe { libc::fork() } == 0 {
-                    respond(Ask::Branch, snapshot, host, from, path, client, parent)
+                    respond(Ask::Branch, snapshot, host, from, path, client)
                 }
             }
             Some(Ask::Stop) => {
@@ -621,8 +638,9 @@ pub struct Options<'a> {
     /// `--end-with`: the starter's pid, this process's parent. This process
     /// serves the environment itself (no fork), printing its id on stdout
     /// once it is up and never returning, and it, its branches, and its
-    /// snapshots end when the starter does (`end_with`): a Python
-    /// program's environments end with it.
+    /// snapshots end when the starter, their owner, does (`end_with`, and
+    /// `Server::owner` for the copies, which outlive what they were copied
+    /// from): a Python program's environments end with it.
     pub end_with: Option<u32>,
 }
 
@@ -796,9 +814,9 @@ fn detach(
         let boot = || crate::boot(image, &header.run, opts.log);
         let out = journal(record.as_deref())?;
         let log = if opts.log { Some(File::create(path.with_extension("log"))?) } else { None };
-        let mut env = Live::new(Server::new(listener, path.clone(), &nonce, log));
+        let owner = opts.end_with.map(pidfd).transpose()?;
+        let mut env = Live::new(Server::new(listener, path.clone(), &nonce, log, owner)?);
         (env.source.address, env.net.listen_at) = (address, opts.addr);
-        env.source.ends_with_parent = opts.end_with.is_some();
         let (file, bytes, n, state) = match start {
             Start::Boot => return Ok((boot()?, Record::new(env, out, header)?)),
             Start::Replay { file, journal: bytes, n, state } => (file, bytes, n, state),
@@ -910,9 +928,9 @@ fn listen(path: &Path) -> io::Result<UnixListener> {
 }
 
 /// End this process when `starter`, its parent, ends (`Options::end_with`):
-/// the kernel kills it then (PR_SET_PDEATHSIG, which a fork clears, so each
-/// copy sets its own). Set before the check, so a starter that ended in
-/// between is seen.
+/// the kernel kills it then (PR_SET_PDEATHSIG), mid-command too. Set before
+/// the check, so a starter that ended in between is seen. Its copies, which
+/// a fork clears it in, watch the starter instead (`Server::owner`).
 fn end_with(starter: u32) -> io::Result<()> {
     // SAFETY: no memory involved.
     unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) };
@@ -920,6 +938,49 @@ fn end_with(starter: u32) -> io::Result<()> {
         return Err(io::Error::other("its starter has ended"));
     }
     Ok(())
+}
+
+/// A pidfd of process `pid`: readable once it has ended.
+fn pidfd(pid: u32) -> io::Result<OwnedFd> {
+    // SAFETY: no memory involved.
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: a new fd, owned by nothing else.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd as i32) })
+}
+
+/// An epoll of `listener` and, if any, the owner's pidfd: what a server's
+/// idle wait polls, readable once a client or the owner's end is there.
+/// One pollable fd for the two, so the VMM's wait, which polls a single
+/// `stdin_fd`, takes it as it is (respond.rs unchanged). Each copy makes
+/// its own (a fork shares the epoll with its original).
+fn waits(listener: &UnixListener, owner: Option<&OwnedFd>) -> io::Result<OwnedFd> {
+    // SAFETY: no memory involved.
+    let epoll = unsafe { libc::epoll_create1(libc::EPOLL_CLOEXEC) };
+    if epoll < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: a new fd, owned by nothing else.
+    let epoll = unsafe { OwnedFd::from_raw_fd(epoll) };
+    let owner = owner.map(|owner| owner.as_raw_fd());
+    for fd in [Some(listener.as_raw_fd()), owner].into_iter().flatten() {
+        let mut event = libc::epoll_event { events: libc::EPOLLIN as u32, u64: 0 };
+        // SAFETY: one event, `event`, which the kernel reads.
+        if unsafe { libc::epoll_ctl(epoll.as_raw_fd(), libc::EPOLL_CTL_ADD, fd, &mut event) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(epoll)
+}
+
+/// Whether `fd` is readable within `ms` milliseconds (-1: waiting as long
+/// as it takes; false if a signal cut the wait short).
+fn readable(fd: i32, ms: i32) -> bool {
+    let mut ready = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+    // SAFETY: one pollfd, `ready`.
+    unsafe { libc::poll(&mut ready, 1, ms) > 0 }
 }
 
 /// The fds our caller left open (a launcher's flock'd build lock was one),
@@ -1151,10 +1212,7 @@ fn stop(socket: &Path) -> io::Result<()> {
         Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
             kill(&server);
             // A pidfd reads as ready once its process has exited.
-            let mut exited =
-                libc::pollfd { fd: server.as_raw_fd(), events: libc::POLLIN, revents: 0 };
-            // SAFETY: one pollfd, `exited`.
-            unsafe { libc::poll(&mut exited, 1, -1) };
+            readable(server.as_raw_fd(), -1);
             fs::remove_file(socket)
         }
         Err(e) => Err(e),

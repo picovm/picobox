@@ -47,9 +47,14 @@ Python binding's start, below) it doesn't fork: the `nook` its starter
 `<pid>` spawned serves the environment itself, its parent's child to
 the end, and the kernel kills it once the starter ends
 (`PR_SET_PDEATHSIG`, set before a check that the starter is still its
-parent); its branches and snapshots, forks of the server, set the same
-on it, so they end with it (`nook branch <journal> --at` and `nook
-branch <file>` take the flag too). The child lets go of the terminal at
+parent), mid-command too. The starter is the environment's owner: the
+server holds a pidfd of it, which its branches and snapshots, forks of
+the server, inherit, and each one's idle wait polls it beside the
+control socket (an epoll of the two is its `stdin_fd`), ending as a stop
+does once the owner has ended; so a copy outlives what it was copied
+from, and ends with the owner, a copy busy with a command once that
+command ends (a known gap). `nook branch <journal> --at` and `nook branch
+<file>` take the flag too. The child lets go of the terminal at
 once, since harnesses read `docker run -d`'s output until it closes,
 and before booting closes every other fd it inherited (those without
 close-on-exec: a caller's flock'd lock stayed held as long as the
@@ -417,15 +422,14 @@ one beside the module, else the PATH's. Unless `detach=True`, the start
 passes `--end-with` this process (above), so a Python process's
 environments, and their branches and snapshots, end when it does, a
 crash inside `with kernook.run(...)` too; a detached one lives on, as
-`nook run -d`'s does, until it is stopped. A copy of an attached
-environment ends with what it was copied from, too: stopping one ends
-its live branches and its snapshots, and a snapshot's `drop` the
-environments started from it, so a step back (branch the snapshot, then
-stop the old one) takes `detach=True` (a known gap). The kernel signals a server
-when the thread that spawned it ends, not the process, so every start
-is spawned by one thread of the module's that never ends (asyncio's
-pool threads do); the binding waits for an attached server once it is
-stopped. Everything else is a request on the control socket, in the
+`nook run -d`'s does, until it is stopped. Copies outlive what they
+were copied from (a step back: branch the snapshot, then stop the old
+environment) and end with the Python process too. The kernel signals a
+server when the thread that spawned it ends, not the process, so every
+start is spawned by one thread of the module's that never ends
+(asyncio's pool threads do: the signal is what ends a server busy with
+a command, which its idle wait wouldn't see); the binding waits for an
+attached server once it is stopped. Everything else is a request on the control socket, in the
 calling thread, with the GIL released: a warm `exec` of `true` is
 the measurements'.
 

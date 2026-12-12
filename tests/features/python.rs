@@ -97,16 +97,17 @@ starter.join()
 with started[0] as env:
     assert env.exec(["true"]).exit_code == 0
 
-# An attached environment's copies end with it, a snapshot's with it.
+# Copies outlive what they were copied from: the step back (branch the
+# snapshot, stop the old environment) with no `detach`.
 env = kernook.run(image)
 copy, snapshot = env.branch(), env.snapshot()
 env.stop()
-for gone in [lambda: copy.exec(["true"]), snapshot.start]:
-    try:
-        gone()
-        raise AssertionError("a copy outlived its environment")
-    except kernook.Error:
-        pass
+assert copy.exec(["true"]).exit_code == 0
+back = snapshot.start()
+snapshot.drop()
+assert back.exec(["true"]).exit_code == 0
+copy.stop()
+back.stop()
 print("ok")
 "#;
     let dir = scratch("calls");
@@ -118,21 +119,30 @@ print("ok")
     assert_eq!(String::from_utf8_lossy(&ran.stdout).trim(), "ok");
 }
 
-/// A Python process that started an environment (and, once, a branch of
-/// it) and is killed leaves no `nook` running: its server, and the
-/// server's copies, end with it. Their sockets, which a killed server
-/// can't remove, go at the next request (`nook exec`'s "no such
+/// A Python process that started an environment and is killed leaves no
+/// `nook` running: its server ends with it (PR_SET_PDEATHSIG), mid-command
+/// too (a loop with no syscalls, which no wait between requests sees; a
+/// `sleep` would end at once, the guest's time jumping), and so do
+/// copies of it, here a branch and a snapshot whose environment was
+/// stopped first (each watching its owner). A socket the killed server
+/// couldn't remove goes at the next request (`nook exec`'s "no such
 /// environment").
 #[test]
 fn an_environment_ends_with_its_starter() {
     let script = r#"
 import os, sys, time, kernook
 env = kernook.run(sys.argv[1])
-ids = [env.id] + ([env.branch().id] if sys.argv[2] == "branch" else [])
+ids = [env.id]
+if sys.argv[2] == "copies":
+    copies = [env.branch(), env.snapshot()]
+    env.stop()
+    ids = [copy.id for copy in copies]
 print(os.getpid(), *ids, flush=True)
+if sys.argv[2] == "busy":
+    env.exec(["sh", "-c", "while :; do :; done"])  # killed mid-command
 time.sleep(600)
 "#;
-    for copies in ["none", "none", "branch"] {
+    for copies in ["none", "busy", "copies"] {
         let mut python = python();
         python.args(["-c", script, &reference("busybox"), copies]).stdout(Stdio::piped());
         let mut starter = python.spawn().unwrap();
@@ -141,7 +151,7 @@ time.sleep(600)
         let [pid, ids @ ..] = &line.split_whitespace().collect::<Vec<_>>()[..] else {
             panic!("{line}")
         };
-        assert_eq!(ids.len(), if copies == "branch" { 2 } else { 1 }, "{line}");
+        assert_eq!(ids.len(), if copies == "copies" { 2 } else { 1 }, "{line}");
         let started = Killing(servers(&["--end-with", pid]));
         assert_eq!(started.0.len(), ids.len(), "{:?}", started.0);
         starter.kill().unwrap(); // SIGKILL
@@ -157,7 +167,9 @@ time.sleep(600)
             let said = exec.args(["exec", id, "true"]).output().unwrap();
             let why = String::from_utf8_lossy(&said.stderr);
             assert!(why.contains("no such environment"), "{id}: {why}");
-            assert!(!run.join(format!("{id}.sock")).exists(), "{id}'s socket is left");
+            for kind in ["sock", "snap"] {
+                assert!(!run.join(format!("{id}.{kind}")).exists(), "{id}.{kind} is left");
+            }
         }
     }
 }
