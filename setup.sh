@@ -1,9 +1,8 @@
 #!/bin/sh
-# ./setup.sh [--dev | host]: set up an Ubuntu 24.04 host with KVM (sudo).
-#   (none)  the host's settings and the Rust toolchain, to build and run pbox
-#   --dev   also Kani and cargo-fuzz, for the proofs and the fuzzer (slow:
-#           both build from source), and checks Python for the binding's tests
-#   host    the host's settings alone (/dev/kvm and two sysctls)
+# ./setup.sh [--dev]: set up an Ubuntu 24.04 host with KVM (sudo): its
+# settings and the Rust toolchain, to build and run pbox; with --dev, also
+# Kani and cargo-fuzz, for the proofs and the fuzzer (slow: both build
+# from source).
 set -e
 cd "$(dirname "$0")"
 
@@ -12,16 +11,24 @@ host() {
 		echo "setup: no /dev/kvm: virtualization is off in the firmware, or kvm_intel/kvm_amd isn't loaded" >&2
 		exit 1
 	fi
-	if ! id -nG | grep -qw kvm; then
-		sudo usermod -aG kvm "$(id -un)"
-		echo "setup: added $(id -un) to group kvm: log in again to use /dev/kvm"
-	fi
+	# /dev/kvm this user's, now and whenever udev makes it again: no group
+	# to join, no new login. Its group and mode stay, and uaccess still
+	# adds the seat's user.
+	echo "KERNEL==\"kvm\", OWNER=\"$(id -un)\"" |
+		sudo tee /etc/udev/rules.d/60-picobox-kvm.rules >/dev/null
+	sudo udevadm control --reload
+	sudo udevadm trigger --name-match=kvm
+	sudo udevadm settle
 	# Counting the guest's instructions needs perf_event_open; a guest's
-	# ping socket is the host's, opened by pbox's user, who is in kvm.
-	gid=$(getent group kvm | cut -d: -f3)
+	# ping socket is the host's, opened by pbox's user, in this group.
+	gid=$(id -g)
 	printf 'kernel.perf_event_paranoid = 1\nnet.ipv4.ping_group_range = %s %s\n' "$gid" "$gid" |
 		sudo tee /etc/sysctl.d/60-picobox.conf >/dev/null
 	sudo sysctl -q -p /etc/sysctl.d/60-picobox.conf
+	if ! [ -w /dev/kvm ]; then
+		echo "setup: /dev/kvm is still not writable: /etc/udev/rules.d/60-picobox-kvm.rules didn't apply" >&2
+		exit 1
+	fi
 }
 
 toolchain() {
@@ -39,13 +46,10 @@ toolchain() {
 dev() {
 	cargo kani --version >/dev/null 2>&1 || { cargo install --locked kani-verifier && cargo kani setup; }
 	cargo fuzz --version >/dev/null 2>&1 || cargo install --locked cargo-fuzz
-	python3 -c 'import sys; assert sys.version_info >= (3, 12)' ||
-		echo "setup: the binding's tests need python3 3.12 or newer" >&2
 }
 
 case ${1:-} in
 "") host; toolchain ;;
 --dev) host; toolchain; dev ;;
-host) host ;;
-*) echo "usage: ./setup.sh [--dev | host]" >&2; exit 2 ;;
+*) echo "usage: ./setup.sh [--dev]" >&2; exit 2 ;;
 esac
