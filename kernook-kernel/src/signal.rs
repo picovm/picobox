@@ -9,7 +9,7 @@
 //! - Running a handler: its frame on the program's stack, and the return.
 
 use crate::arch::{Context, Regs};
-use crate::process::threads_of;
+use crate::process::{ChildExit, find, threads_of};
 use crate::process::{State, TASKS, Thread, child_info, current, end_process, process, processes};
 use crate::sched::{Key, Run, enqueue, reschedule, wait_on, wait_until, wake};
 use crate::{Result, sched, user};
@@ -58,7 +58,7 @@ impl SigActions {
 #[derive(Default)]
 pub(crate) struct ProcessSignals {
     pub(crate) actions: SigActions,
-    pub(crate) child_exit: crate::process::ChildExit,
+    pub(crate) child_exit: ChildExit,
 }
 
 /// A thread's: those it blocks (`mask`), and those waiting for it, a bit
@@ -189,7 +189,7 @@ impl Thread {
 pub fn kill(pid: u64, sig: u64) -> Result<u64> {
     let pid = pid as i32;
     let pids: Vec<u32> = match pid {
-        1.. => crate::process::find(pid as u32).map(|p| p.pid).into_iter().collect(),
+        1.. => find(pid as u32).map(|p| p.pid).into_iter().collect(),
         -1 => {
             crate::missing!("kill(-1)");
             Vec::new()
@@ -253,8 +253,8 @@ pub(crate) fn send(pid: u32, sig: u32, tid: Option<u32>) {
 /// Whether the child is to be reaped now, as Linux does when the parent
 /// ignores SIGCHLD (SIG_IGN) or set SA_NOCLDWAIT: no wait4 will.
 pub(crate) fn sigchld(parent: u32, child: u32, status: u32) -> bool {
-    let p = crate::process::find(parent).unwrap();
-    p.signals.child_exit = crate::process::ChildExit { pid: child, status };
+    let p = find(parent).unwrap();
+    p.signals.child_exit = ChildExit { pid: child, status };
     let action = *p.signals.actions.get(SIGCHLD);
     send(parent, SIGCHLD, None);
     action.handler == SIG_IGN || action.flags & SA_NOCLDWAIT as u64 != 0

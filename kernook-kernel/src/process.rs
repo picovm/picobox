@@ -78,9 +78,9 @@ pub(crate) struct Thread {
     pub(crate) wait_id: u32,
     /// In the run queue (`Sched.queue`).
     pub(crate) queued: bool,
-    /// Its name (comm), NUL-padded, its NUL left to its readers: its creator's, then the basename of
-    /// the path exec was given (a script's, not its interpreter's: pgrep
-    /// finds it so), or what PR_SET_NAME set (Python's thread names).
+    /// Its name (comm), NUL-padded: its creator's, then the basename of the
+    /// path exec was given (a script's, not its interpreter's: pgrep finds
+    /// it so), or what PR_SET_NAME set (Python's thread names).
     pub(crate) comm: [u8; COMM_LEN],
     pub(crate) arch: Context,
 }
@@ -230,7 +230,7 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
         | CLONE_NEWUSER
         | CLONE_NEWPID
         | CLONE_NEWNET;
-    if flags as u32 & not_here != 0 {
+    if has(not_here) {
         return Err(crate::unsupported!(EINVAL, "clone flags {:#x}", flags as u32 & not_here));
     }
     // clone3's (glibc's posix_spawn): the handlers as exec leaves them; a
