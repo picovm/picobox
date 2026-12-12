@@ -539,21 +539,20 @@ fn indexed(data: &Path, hex: &str) -> PathBuf {
 pub fn layers(data: &Path, hex: &str) -> Result<Vec<Mmap>, Box<dyn Error>> {
     let manifest: Value = serde_json::from_slice(&fs::read(blob(data, hex))?)?;
     fs::create_dir_all(data.join("layers"))?;
-    let mut paths = Vec::new();
+    let mut files = Vec::new();
     for descriptor in manifest["layers"].as_array().unwrap() {
         let path = converted(data, sha256_hex(descriptor["digest"].as_str().unwrap())?);
         if !path.exists() {
             eprintln!("nook: converting a layer to our format (once per layer)");
             write_aside(&path, |f| import::layer(data, descriptor, f))?;
         }
-        paths.push(path);
+        files.push(Mmap::layer(&path)?);
     }
     let etc = converted(data, "etc");
     if !etc.exists() {
         write_aside(&etc, |f| Ok(import::etc(f)?))?;
     }
-    paths.push(etc);
-    let mut files = paths.iter().map(|p| Mmap::layer(p)).collect::<io::Result<Vec<_>>>()?;
+    files.push(Mmap::layer(&etc)?);
     let index = indexed(data, hex);
     if !index.exists() {
         write_aside(&index, |f| Ok(kernook_image::write_index(&files, BufWriter::new(f))?))?;
