@@ -341,9 +341,11 @@ fn kernel_slice(memory: &[u8], addr: u64, len: usize) -> Option<&[u8]> {
 /// `Dial` a connect, or a datagram socket, to the sockaddr `at` of
 /// `family`; a `DialAgain` a dialed stream's connect asked again (`at`
 /// only to connect(2), on a socket `Dial` made, an internet one, which the
-/// host checks); a `Send` `bytes`, a datagram's to the sockaddr `to` (a
-/// stream's empty); a `Recv` at most `most`, `peek` MSG_PEEK or 0; a
-/// `Wait` the channels `listed`, each a channel and its events (u32s); a
+/// host checks); a `Listen` a TCP listener at the sockaddr `at` of
+/// `family`, whose RECVs accept; a `Send` `bytes`, a datagram's to the
+/// sockaddr `to` (a stream's empty); a `Recv` at most `most` (a
+/// listener's: the channel its accepted connection takes), `peek`
+/// MSG_PEEK or 0; a `Wait` the channels `listed`, each a channel and its events (u32s); a
 /// `Hangup` Linux's SHUT_* or HANGUP_CLOSE.
 pub enum Call<'a> {
     Output { channel: u32, bytes: &'a [u8] },
@@ -352,6 +354,7 @@ pub enum Call<'a> {
     Stdin(usize),
     Dial { channel: u32, datagram: bool, family: i32, at: &'a [u8] },
     DialAgain { channel: u32, at: &'a [u8] },
+    Listen { channel: u32, family: i32, at: &'a [u8] },
     Send { channel: u32, to: &'a [u8], bytes: &'a [u8] },
     Recv { channel: u32, most: usize, peek: i32 },
     Wait { timeout: u64, listed: &'a [[u8; 8]] },
@@ -378,6 +381,9 @@ pub fn parse(request: &[u8]) -> Result<Call<'_>, String> {
         (EXIT, _) => Some(Call::Exit(Exit::Code(flags as u8))),
         (RECV, STDIN) if most <= MAX_RECV => Some(Call::Stdin(most)),
         (DIAL, _) if flags == DIAL_AGAIN => Some(Call::DialAgain { channel, at: data }),
+        (DIAL, _) if flags == DIAL_LISTEN => {
+            internet.map(|family| Call::Listen { channel, family, at: data })
+        }
         (DIAL, _) => internet.map(|family| Call::Dial { channel, datagram, family, at: data }),
         (SEND, _) => {
             data.split_at_checked(most).map(|(to, bytes)| Call::Send { channel, to, bytes })

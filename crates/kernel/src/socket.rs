@@ -13,7 +13,7 @@
 
 use crate::file::{FileRef, Target};
 use crate::fs::{self, Kind};
-use crate::net::Outbound;
+use crate::net::{self, Channel, Outbound};
 use crate::pipe::{self, Ends, Pipe};
 use crate::{Global, Result, fd, mm, proc, sched, would_block};
 use alloc::collections::{BTreeMap, VecDeque};
@@ -46,8 +46,11 @@ enum State {
     /// Inside the guest, neither listening nor connected: where a Unix
     /// socket starts.
     Unconnected,
-    /// Connections waiting for `accept`, and how many ever came.
-    Listening { queue: VecDeque<SocketRef>, connections: u64 },
+    /// Connections from inside the guest waiting for `accept`, and how
+    /// many ever came; and an internet socket's listener on the host's
+    /// loopback, whose connections `accept` takes once the queue is empty
+    /// (none: the host's port taken, or a branch's copy lost it).
+    Listening { queue: VecDeque<SocketRef>, connections: u64, host: Option<Channel> },
     /// A stream connected inside the guest (below), to `peer`.
     Connected { ends: Ends, peer: Addr },
     /// A Unix datagram socket: its pipe its own queue of datagrams, which a
@@ -194,8 +197,9 @@ pub fn bind(fd: u64, addr: u64, len: u64) -> Result<u64> {
     Ok(0)
 }
 
-/// Listening is inside the guest: a host socket is closed. Listening
-/// again keeps the queue.
+/// Listening is inside the guest, and for an internet socket on the
+/// host's 127.0.0.1 too, at the same port: a host socket is
+/// closed. Listening again keeps the queue.
 pub fn listen(fd: u64) -> Result<u64> {
     let (socket, _) = socket_of(fd, 0)?;
     let mut s = socket.borrow_mut();
@@ -213,7 +217,11 @@ pub fn listen(fd: u64) -> Result<u64> {
         bind_port(&socket, &mut s, any)?;
     }
     // Replacing a host socket closes it.
-    s.state = State::Listening { queue: VecDeque::new(), connections: 0 };
+    let host = match s.local.addr() {
+        Some(Addr::Inet(at)) => net::listen(SocketAddr::new(Ipv4Addr::LOCALHOST.into(), at.port())),
+        _ => None,
+    };
+    s.state = State::Listening { queue: VecDeque::new(), connections: 0, host };
     Ok(0)
 }
 
@@ -224,9 +232,32 @@ pub fn accept4(fd: u64, addr: u64, addr_len: u64, flags: u64) -> Result<u64> {
         return Err(EINVAL);
     }
     let (socket, nonblock) = socket_of(fd, 0)?;
-    let mut s = socket.borrow_mut();
-    let State::Listening { queue, .. } = &mut s.state else { return Err(EINVAL) };
-    let conn = queue.pop_front().ok_or(would_block(nonblock))?;
+    let s = &mut *socket.borrow_mut();
+    let State::Listening { queue, host, .. } = &mut s.state else { return Err(EINVAL) };
+    let conn = match queue.pop_front() {
+        Some(conn) => conn,
+        None => {
+            let accepted = host.as_ref().ok_or(would_block(nonblock))?.accept();
+            // A branch's copy: the host's listener is gone, the guest's stays.
+            if matches!(accepted, Err(ECONNRESET)) {
+                *host = None;
+            }
+            let none_yet =
+                |e| if matches!(e, EAGAIN | ECONNRESET) { would_block(nonblock) } else { e };
+            let (channel, peer) = accepted.map_err(none_yet)?;
+            // An IPv6 socket's IPv4 peer is IPv4-mapped, as Linux gives it.
+            let peer = match peer {
+                SocketAddr::V4(v4) if s.family == AF_INET6 => {
+                    SocketAddr::new(v4.ip().to_ipv6_mapped().into(), v4.port())
+                }
+                _ => peer,
+            };
+            let state = State::Host(Outbound::Connected(channel, peer));
+            let mut conn = Socket::new(s.ty, s.family, state);
+            conn.local = s.local.addr().cloned().map_or(Local::Unbound, Local::Named);
+            Rc::new(RefCell::new(conn))
+        }
+    };
     if addr != 0 {
         mm::write_with_len(&conn.borrow().peer().unwrap().bytes(), addr, addr_len)?;
     }
@@ -494,7 +525,10 @@ pub fn ready(socket: &SocketRef) -> ((bool, bool), u32) {
         // which asks the connected peer's).
         State::Datagram { ends, .. } => ((ends.ready().0, true), 0),
         State::Connected { ends, .. } | State::Netlink(ends) => (ends.ready(), 0),
-        State::Listening { queue, .. } => ((!queue.is_empty(), false), 0),
+        State::Listening { queue, host, .. } => {
+            let waiting = !queue.is_empty() || host.as_ref().is_some_and(Channel::acceptable);
+            ((waiting, false), 0)
+        }
         State::Unconnected | State::Host(Outbound::Unconnected) => ((false, true), POLLHUP),
         State::Host(host) => host.ready(),
     }
@@ -506,7 +540,9 @@ pub fn events(socket: &SocketRef) -> u64 {
         State::Connected { ends, .. } | State::Datagram { ends, .. } | State::Netlink(ends) => {
             ends.events()
         }
-        State::Listening { connections, .. } => *connections,
+        State::Listening { connections, host, .. } => {
+            *connections + host.as_ref().map_or(0, |c| net::edges(c.id))
+        }
         State::Host(host) => host.channel().map_or(0, |c| crate::net::edges(c.id)),
         State::Unconnected => 0,
     }
@@ -516,6 +552,7 @@ pub fn events(socket: &SocketRef) -> u64 {
 pub fn channel(socket: &SocketRef) -> Option<u32> {
     match &mut socket.borrow_mut().state {
         State::Host(host) => host.channel().map(|c| c.id),
+        State::Listening { host, .. } => host.as_ref().map(|c| c.id),
         _ => None,
     }
 }
@@ -695,7 +732,7 @@ fn connect_inside(
     let server_state = State::Connected { ends: server_ends, peer: client_address };
     let mut server = Socket::new(s.ty, s.family, server_state);
     server.local = l.local.addr().cloned().map_or(Local::Unbound, Local::Named);
-    let State::Listening { queue, connections } = &mut l.state else { unreachable!() };
+    let State::Listening { queue, connections, .. } = &mut l.state else { unreachable!() };
     queue.push_back(Rc::new(RefCell::new(server)));
     *connections += 1;
     let client_ends = Ends { rx: Some(to_client), tx: Some(to_server) };

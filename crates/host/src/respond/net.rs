@@ -26,12 +26,20 @@ pub struct Net {
 /// A dialed channel: its socket; an epoll of it alone, edge-triggered,
 /// readable once something came since a WAIT's response last had EDGE for it
 /// (a poll, level-triggered, can't see more bytes come to a socket
-/// readable already); and whether it is a datagram socket, whose RECVs
-/// bring the sender.
+/// readable already); and what it is.
 struct Dialed {
     socket: OwnedFd,
     edges: OwnedFd,
-    datagram: bool,
+    kind: Kind,
+}
+
+/// A dialed channel's socket: a stream's; a datagram one's, whose RECVs
+/// bring the sender; or a listener's, whose RECVs accept.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Stream,
+    Datagram,
+    Listener,
 }
 
 /// A syscall's return value, or its error as a response's result.
@@ -81,19 +89,58 @@ impl Net {
         if e != 0 && e != -libc::EINPROGRESS as i64 {
             return Err(e);
         }
+        self.watch(channel, socket, if datagram { Kind::Datagram } else { Kind::Stream })
+    }
+
+    /// On `channel`, a TCP listener at the sockaddr `at` (the guest's, on
+    /// the host's loopback), non-blocking: a RECV accepts. SO_REUSEADDR,
+    /// as servers set it, so a guest's server listening again binds past
+    /// its old connections' TIME_WAIT.
+    fn listen(&mut self, channel: u32, family: i32, at: &[u8]) -> Result<(), i64> {
+        let ty = libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC;
+        let socket = unsafe { OwnedFd::from_raw_fd(os(libc::socket(family, ty, 0))?) };
+        let fd = socket.as_raw_fd();
+        let on: i32 = 1;
+        let (level, name, len) = (libc::SOL_SOCKET, libc::SO_REUSEADDR, size_of::<i32>() as _);
+        os(unsafe { libc::setsockopt(fd, level, name, (&raw const on).cast(), len) })?;
+        os(unsafe { libc::bind(fd, at.as_ptr().cast(), at.len() as libc::socklen_t) })?;
+        os(unsafe { libc::listen(fd, libc::SOMAXCONN) })?;
+        self.watch(channel, socket, Kind::Listener)
+    }
+
+    /// A connection waiting on the listener `fd`, taken on `channel`: the
+    /// result (the channel, or -EAGAIN for none yet), and the peer's
+    /// sockaddr in SOCKADDR_IN6_SIZE bytes of `out`.
+    fn accept(&mut self, fd: i32, channel: u32, out: &mut [u8]) -> (i64, usize) {
+        let mut len = SOCKADDR_IN6_SIZE as libc::socklen_t;
+        let flags = libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC;
+        let accepted = unsafe { libc::accept4(fd, out.as_mut_ptr().cast(), &mut len, flags) };
+        let watched = os(accepted).and_then(|conn| {
+            let socket = unsafe { OwnedFd::from_raw_fd(conn) };
+            self.watch(channel, socket, Kind::Stream)
+        });
+        match watched {
+            Ok(()) => (channel as i64, SOCKADDR_IN6_SIZE),
+            Err(e) => (e, 0),
+        }
+    }
+
+    /// `socket` on `channel`, with its edges' epoll.
+    fn watch(&mut self, channel: u32, socket: OwnedFd, kind: Kind) -> Result<(), i64> {
         let epoll = os(unsafe { libc::epoll_create1(libc::EPOLL_CLOEXEC) })?;
         let edges = unsafe { OwnedFd::from_raw_fd(epoll) };
         let both = (libc::EPOLLIN | libc::EPOLLOUT | libc::EPOLLET) as u32;
         let mut event = libc::epoll_event { events: both, u64: 0 };
+        let fd = socket.as_raw_fd();
         os(unsafe { libc::epoll_ctl(epoll, libc::EPOLL_CTL_ADD, fd, &mut event) })?;
-        self.channels.insert(channel, Dialed { socket, edges, datagram });
+        self.channels.insert(channel, Dialed { socket, edges, kind });
         Ok(())
     }
 
-    /// Serve a DIAL, a SEND or RECV on a dialed channel, a WAIT, or a
-    /// HANGUP, the response in `response`; returns its length. Responses that
-    /// bring something from outside (a WAIT, a RECV that isn't -errno)
-    /// carry the host's time, the rest 0.
+    /// Serve a DIAL, a SEND or RECV on a dialed channel (a listener's RECV
+    /// accepts), a WAIT, or a HANGUP, the response in `response`; returns
+    /// its length. Responses that bring something from outside (a WAIT, a
+    /// RECV that isn't -errno) carry the host's time, the rest 0.
     /// A WAIT polls `stdin` (`Source::stdin_fd`) for STDIN.
     pub(crate) fn respond(&mut self, call: Call, response: &mut [u8], stdin: i32) -> usize {
         let out = &mut response[RESPONSE_HEAD..];
@@ -102,6 +149,9 @@ impl Net {
         let (result, extra) = match call {
             Call::Dial { channel, datagram, family, at } => {
                 (self.dial(channel, datagram, family, at).err().unwrap_or(0), 0)
+            }
+            Call::Listen { channel, family, at } => {
+                (self.listen(channel, family, at).err().unwrap_or(0), 0)
             }
             Call::Wait { timeout, listed } => self.wait(timeout, listed, out, stdin),
             Call::Hangup { channel, how: HANGUP_CLOSE } => {
@@ -114,9 +164,11 @@ impl Net {
             Call::Send { channel, to, bytes } => {
                 self.dialed(channel).map_or(reset, |(fd, _)| (send(fd, to, bytes), 0))
             }
-            Call::Recv { channel, most, peek } => {
-                self.dialed(channel).map_or(reset, |(fd, dgram)| recv(fd, dgram, most, peek, out))
-            }
+            Call::Recv { channel, most, peek } => match self.dialed(channel) {
+                Some((fd, Kind::Listener)) => self.accept(fd, most as u32, out),
+                Some((fd, kind)) => recv(fd, kind == Kind::Datagram, most, peek, out),
+                None => reset,
+            },
             Call::Hangup { channel, how } => self.dialed(channel).map_or(reset, |(fd, _)| {
                 (check(unsafe { libc::shutdown(fd, how as i32) } as _), 0)
             }),
@@ -127,9 +179,9 @@ impl Net {
         RESPONSE_HEAD + extra
     }
 
-    /// `channel`'s socket and whether it is a datagram one, if dialed.
-    fn dialed(&self, channel: u32) -> Option<(i32, bool)> {
-        self.channels.get(&channel).map(|dialed| (dialed.socket.as_raw_fd(), dialed.datagram))
+    /// `channel`'s socket and what it is, if dialed.
+    fn dialed(&self, channel: u32) -> Option<(i32, Kind)> {
+        self.channels.get(&channel).map(|dialed| (dialed.socket.as_raw_fd(), dialed.kind))
     }
 
     /// Wait until one of the channels listed has an event it awaits, or the

@@ -48,6 +48,9 @@
 //!                   peer again; result: how its connect goes, as
 //!                   Linux's repeated connect answers it (-EALREADY going
 //!                   on, 0 or -EISCONN done, or its error)
+//!          listen   flags DIAL_LISTEN; data: a sockaddr on the host's
+//!                   loopback, which the host binds and listens on;
+//!                   result: 0, or -errno (-EADDRINUSE: taken)
 //! SEND     request  channel: STDOUT, STDERR, LOG, or a dialed one; arg:
 //!                   the destination sockaddr's length (a datagram
 //!                   channel's; 0 for none); data: that sockaddr, then
@@ -61,6 +64,10 @@
 //!                   datagram channel, before them, the sender: a
 //!                   sockaddr_in or sockaddr_in6 in SOCKADDR_IN6_SIZE
 //!                   bytes (past a sockaddr_in's 16, left unwritten)
+//!                   A listening channel's accepts: arg the channel, a
+//!                   free one, for the connection; result: it, or -errno
+//!                   (-EAGAIN: none yet); data: the peer, a sockaddr in
+//!                   SOCKADDR_IN6_SIZE bytes
 //!                   A dialed channel's never waits; STDIN's is the guest
 //!                   asking for its next input, responded to at once by a
 //!                   live environment (-EAGAIN: none yet, for a WAIT to
@@ -231,12 +238,13 @@ pub const STDERR: u32 = 2;
 pub const LOG: u32 = 3;
 pub const FIRST_DIALED: u32 = 4;
 
-/// DIAL's flags: what to dial, or, on a stream dialed, how its connect
-/// goes. Each op's flags are its own: DIAL_AGAIN and HANGUP_CLOSE share a
+/// DIAL's flags: what to dial (a connection, a datagram socket, or a
+/// listener), or, on a stream dialed, how its connect goes. Each op's flags are its own: DIAL_AGAIN and HANGUP_CLOSE share a
 /// value.
 pub const DIAL_STREAM: u32 = 1;
 pub const DIAL_DATAGRAM: u32 = 2;
 pub const DIAL_AGAIN: u32 = 3;
+pub const DIAL_LISTEN: u32 = 4;
 /// HANGUP's flags past Linux's SHUT_RD, SHUT_WR, and SHUT_RDWR (0 to 2):
 /// the channel is gone.
 pub const HANGUP_CLOSE: u32 = 3;

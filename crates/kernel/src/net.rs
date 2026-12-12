@@ -15,7 +15,7 @@ use crate::{Global, Result, proc, vmm, would_block};
 use alloc::vec::Vec;
 use core::net::SocketAddr;
 use kernook_abi::{
-    DIAL, DIAL_AGAIN, DIAL_DATAGRAM, DIAL_STREAM, EDGE, FIRST_DIALED, FOREVER, HANGUP,
+    DIAL, DIAL_AGAIN, DIAL_DATAGRAM, DIAL_LISTEN, DIAL_STREAM, EDGE, FIRST_DIALED, FOREVER, HANGUP,
     HANGUP_CLOSE, MAX_RECV, RECV, SEND, SOCKADDR_IN6_SIZE,
 };
 use linux_raw_sys::errno::*;
@@ -112,6 +112,28 @@ impl Channel {
     fn known(&self) -> &'static mut Known {
         CHANNELS.get()[self.id as usize].as_mut().unwrap()
     }
+
+    /// A connection the host's listener on this channel accepted, on a new
+    /// channel, and its peer; EAGAIN (awaiting one) if none waits.
+    pub fn accept(&self) -> Result<(Channel, SocketAddr)> {
+        new_channel(|id| {
+            let (accepted, from) = vmm::call(RECV, self.id, id, 0, &[]);
+            if accepted == Err(EAGAIN) {
+                awaits(self.id, POLLIN);
+            }
+            accepted.map(|_| socket::inet_addr(from).unwrap())
+        })
+    }
+
+    /// Whether a connection waits on this listening channel (its answer to
+    /// the poll's `ask`), awaited if not.
+    pub fn acceptable(&self) -> bool {
+        let waits = self.known().response & POLLIN != 0;
+        if !waits {
+            awaits(self.id, POLLIN);
+        }
+        waits
+    }
 }
 
 impl Drop for Channel {
@@ -127,6 +149,12 @@ impl Drop for Channel {
 /// reader of stdin awaits STDIN beside them). Refused as a connect is when
 /// Linux's local ports run out.
 fn dial(kind: u32, to: &[u8]) -> Result<Channel> {
+    new_channel(|id| vmm::call(DIAL, id, 0, kind, &[to]).0).map(|(channel, _)| channel)
+}
+
+/// The lowest channel free, once `open` (a dial or an accept on it) made
+/// it the VMM's, and what `open` brought; an error opens none.
+fn new_channel<T>(open: impl FnOnce(u32) -> Result<T>) -> Result<(Channel, T)> {
     let channels = CHANNELS.get();
     let free = |id: &u32| channels.get(*id as usize).is_none_or(Option::is_none);
     // STDIN's is one of the places.
@@ -134,10 +162,18 @@ fn dial(kind: u32, to: &[u8]) -> Result<Channel> {
         crate::missing!("more than {} host channels at once", vmm::WAIT_ROOM);
         return Err(EADDRNOTAVAIL);
     };
-    vmm::call(DIAL, id, 0, kind, &[to]).0?;
+    let opened = open(id)?;
     channels.resize_with(channels.len().max(id as usize + 1), || None);
     channels[id as usize] = Some(Known::default());
-    Ok(Channel { id })
+    Ok((Channel { id }, opened))
+}
+
+/// A guest's TCP listener on the host's loopback too, at `at`: its
+/// channel, or none if the host can't listen there (a port the host has
+/// taken), the listener then the guest's alone.
+pub fn listen(at: SocketAddr) -> Option<Channel> {
+    let listened = dial(DIAL_LISTEN, &socket::sockaddr(at));
+    listened.inspect_err(|e| crate::missing!("a listen on the host's {at} (errno {e})")).ok()
 }
 
 /// A datagram socket's channel, dialed at its first send or connect, for
