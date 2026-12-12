@@ -3,7 +3,7 @@
 //! and collects the code; a variable both write stays separate. Then many
 //! short-lived children: their memory must be freed, or the VM runs out.
 //! Last, a parent spinning on sched_yield must not keep a sleeping child
-//! from waking.
+//! from waking. First, getpgid(0) answers as getpgrp.
 
 #![no_std]
 #![no_main]
@@ -16,6 +16,12 @@ guest::entry!(main);
 static mut VALUE: u64 = 1;
 
 fn main() -> u64 {
+    // uv asks for its group by getpgid(0).
+    let group = syscall3(__NR_getpgrp, 0, 0, 0);
+    println!(
+        "getpgid(0) is getpgrp: {}",
+        syscall3(__NR_getpgid, 0, 0, 0) == group
+    );
     let mut fds = [0u32; 2];
     syscall3(__NR_pipe2, fds.as_mut_ptr() as u64, 0, 0);
     let (r, w) = (fds[0] as u64, fds[1] as u64);

@@ -55,7 +55,8 @@ ends the process; `exit_group` ends them all. `execve` replaces the
 program after checking it can (errors leave the old one), ends the other
 threads, and closes fds marked close-on-exec. An exited process stays a
 zombie for `wait4`; when pid 1 exits, the VM does, as a container does
-with its main process. `setsid` returns the pid (there is one session).
+with its main process. `setsid` returns the pid (there is one session),
+and `getpgrp` and `getpgid` 1 (one process group).
 Signals go as far as a shell's `wait` needs: `rt_sigaction` records a
 process's handlers (shared by its threads, copied by `fork`, reset by
 `exec` but for ignored ones), `rt_sigprocmask` each thread's mask, and a
@@ -66,6 +67,9 @@ restorer to return to, a ucontext with the registers and the old mask, a
 siginfo), or on the alternate stack (`sigaltstack`) if the handler asks
 (`SA_ONSTACK`: Go's do), and keeps the FPU state itself until
 `rt_sigreturn` restores it all. `rt_sigsuspend` waits until one comes, as
-busybox sh's `wait` does for SIGCHLD. Nothing else sends signals yet
+busybox sh's `wait` does for SIGCHLD. A thread the signal goes to while it
+waits in a futex or sleeps stops waiting, runs the handler, and makes the
+syscall again (tokio's runtime waits so while its self-pipe's reader waits
+for the handler). Nothing else sends signals yet
 (`tgkill` is accepted and does nothing), and a fault in a program panics
 the kernel.

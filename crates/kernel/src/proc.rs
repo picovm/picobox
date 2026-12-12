@@ -755,6 +755,12 @@ fn sigchld(parent: u32, child: u32, status: u32) {
         .unwrap_or(first);
     list[i].pending |= sig;
     list[i].child = (child, status);
+    // A thread waiting in a futex (tokio's, for its self-pipe's reader) or
+    // asleep runs the handler, then the syscall again, from the start.
+    let t = &mut list[i];
+    if t.wait.take().is_some() {
+        (t.timeout, t.blocked) = (None, None);
+    }
 }
 
 pub fn wait4(pid: u64, status: u64, options: u64) -> Result<u64> {

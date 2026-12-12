@@ -19,33 +19,6 @@ extern "C" fn child() {
     unsafe { SHARED = 42 };
 }
 
-core::arch::global_asm!(
-    r#"
-    // spawn(flags, stack, ptid, ctid, f): clone a thread that runs f() on
-    // stack, then exits. Returns the thread's tid.
-    .global spawn
-spawn:
-    mov     [rsi - 8], r8
-    sub     rsi, 16
-    mov     r10, rcx
-    xor     r8, r8
-    mov     eax, 56             // clone
-    syscall
-    test    rax, rax
-    jnz     1f
-    call    [rsp + 8]
-    xor     edi, edi
-    mov     eax, 60             // exit: this thread only
-    syscall
-1:
-    ret
-"#
-);
-
-unsafe extern "C" {
-    fn spawn(flags: u64, stack: u64, ptid: *mut u32, ctid: *mut u32, f: extern "C" fn()) -> i64;
-}
-
 fn futex(addr: *const u32, op: u32, val: u32, timeout: u64) -> i64 {
     guest::syscall6(
         __NR_futex,
@@ -62,7 +35,7 @@ fn main() -> u64 {
     let flags = CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD | CLONE_SYSVSEM;
     let flags = flags | CLONE_PARENT_SETTID | CLONE_CHILD_CLEARTID;
     let top = unsafe { (&raw mut STACK).cast::<u64>().add(2048) } as u64;
-    let tid = unsafe { spawn(flags as u64, top, &raw mut TID, &raw mut TID, child) };
+    let tid = unsafe { guest::spawn(flags as u64, top, &raw mut TID, &raw mut TID, child) };
     println!("spawned: {}", tid > 0);
     // pthread_join: wait until the kernel zeroes TID at the thread's exit.
     loop {

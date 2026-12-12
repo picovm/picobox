@@ -33,6 +33,34 @@ pub fn syscall6(nr: u32, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) -> i64 
     ret as i64
 }
 
+core::arch::global_asm!(
+    r#"
+    // spawn(flags, stack, ptid, ctid, f): clone a thread that runs f() on
+    // stack, then exits. Returns the thread's tid.
+    .global spawn
+spawn:
+    mov     [rsi - 8], r8
+    sub     rsi, 16
+    mov     r10, rcx
+    xor     r8, r8
+    mov     eax, 56             // clone
+    syscall
+    test    rax, rax
+    jnz     1f
+    call    [rsp + 8]
+    xor     edi, edi
+    mov     eax, 60             // exit: this thread only
+    syscall
+1:
+    ret
+"#
+);
+
+unsafe extern "C" {
+    pub fn spawn(flags: u64, stack: u64, ptid: *mut u32, ctid: *mut u32, f: extern "C" fn())
+    -> i64;
+}
+
 pub fn syscall3(nr: u32, a: u64, b: u64, c: u64) -> i64 {
     syscall4(nr, a, b, c, 0)
 }

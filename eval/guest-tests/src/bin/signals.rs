@@ -1,7 +1,9 @@
 //! Signals: a SIGCHLD handler runs when a child exits, with the signal and
 //! the child's pid and status in its siginfo; rt_sigsuspend waits for it,
 //! and after the handler the program's mask is back. Asked for, the
-//! handler runs on the alternate signal stack (Go's do).
+//! handler runs on the alternate signal stack (Go's do). Last, a handler
+//! writing to a pipe (tokio's self-pipe) runs though its thread waits in a
+//! futex.
 
 #![no_std]
 #![no_main]
@@ -21,6 +23,30 @@ extern "C" fn handler(sig: i32, info: *const i32, _uc: *const u8) {
     let on_alt = (alt..alt + 16384).contains(&here) as i64;
     // siginfo: si_signo at 0, si_pid at 16, si_status at 24 (bytes).
     unsafe { GOT = [sig as i64, *info.add(4) as i64, *info.add(6) as i64, on_alt] };
+}
+
+static mut PIPE: [u32; 2] = [0; 2];
+
+static mut DONE: u32 = 0;
+static mut STACK: [u64; 2048] = [0; 2048];
+
+extern "C" fn wake(_: i32) {
+    guest::write(unsafe { PIPE[1] } as u64, b"x");
+}
+
+extern "C" fn reader() {
+    let mut buf = [0u8; 8];
+    let n = guest::read(unsafe { PIPE[0] } as u64, &mut buf);
+    unsafe { (&raw mut DONE).write_volatile(n as u32) };
+    syscall6(
+        __NR_futex,
+        &raw const DONE as u64,
+        FUTEX_WAKE as u64,
+        1,
+        0,
+        0,
+        0,
+    );
 }
 
 // Where the handler returns: rt_sigreturn.
@@ -85,5 +111,39 @@ fn main() -> u64 {
     );
     println!("mask back: {}", mask(u32::MAX, 0) == chld);
     println!("on the alternate stack: {}", on_alt == 1);
+
+    // Another thread waits on the pipe while this one waits in a futex
+    // (tokio's runtime): SIGCHLD comes here, and its handler must run.
+    syscall6(__NR_pipe2, &raw mut PIPE as u64, 0, 0, 0, 0, 0);
+    let act = [wake as *const () as u64, SA_RESTORER as u64, restorer, 0];
+    syscall6(
+        __NR_rt_sigaction,
+        SIGCHLD as u64,
+        act.as_ptr() as u64,
+        0,
+        8,
+        0,
+        0,
+    );
+    mask(SIG_UNBLOCK, chld);
+    let flags = CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD;
+    let top = unsafe { (&raw mut STACK).cast::<u64>().add(2048) } as u64;
+    let (null, f) = (core::ptr::null_mut(), reader as extern "C" fn());
+    unsafe { guest::spawn(flags as u64, top, null, null, f) };
+    if syscall6(__NR_clone, SIGCHLD as u64, 0, 0, 0, 0, 0) == 0 {
+        guest::exit(0);
+    }
+    while unsafe { (&raw const DONE).read_volatile() } == 0 {
+        syscall6(
+            __NR_futex,
+            &raw const DONE as u64,
+            FUTEX_WAIT as u64,
+            0,
+            0,
+            0,
+            0,
+        );
+    }
+    println!("the other thread read: {}", unsafe { DONE });
     0
 }
