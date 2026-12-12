@@ -2,9 +2,9 @@
 //! PyPI) and one on the host, its answers journaled and replayed.
 
 use host::Exit;
-use host::journal::{self, Header, Record, Replay};
+use host::journal::Header;
 use kernook_abi::{Request, WAIT, read_head};
-use kernook_tests::{Captured, Outcome, image, reference, run_on, vm};
+use kernook_tests::{Captured, Outcome, image, record, reference, replay, run_on, vm};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::fd::AsRawFd;
@@ -544,7 +544,7 @@ print(time.time() - before < 5)",
         }
     });
     // In parallel: each run waits on the network.
-    let journals: Vec<(Vec<u8>, Outcome)> = thread::scope(|s| {
+    let journals: Vec<(String, Vec<u8>, Outcome)> = thread::scope(|s| {
         let runs: Vec<_> = (runs.into_iter())
             .map(|(name, cmd, output)| {
                 s.spawn(move || {
@@ -559,13 +559,10 @@ print(time.time() - before < 5)",
                         log: Default::default(),
                         base: String::new(),
                     };
-                    let mut journal = Vec::new();
-                    let captured = Captured::default();
-                    let record = Record::new(captured, &mut journal, &header).unwrap();
-                    let (got, log) =
-                        run_on(image(&header.image), &header.run, record, Record::finish);
+                    let ((got, log), journal) =
+                        record(image(&header.image), &header, Captured::default());
                     assert_eq!(got, want, "{log}");
-                    (journal, want)
+                    (header.image, journal, want)
                 })
             })
             .collect();
@@ -585,11 +582,9 @@ print(time.time() - before < 5)",
     resetting.join().unwrap();
     aborting.join().unwrap();
     thread::scope(|s| {
-        for (journal, want) in &journals {
+        for (reference, journal, want) in &journals {
             s.spawn(move || {
-                let (header, records) = journal::parse(journal).unwrap();
-                let replay = Replay::new(Captured::default(), records);
-                let (got, log) = run_on(image(&header.image), &header.run, replay, Replay::finish);
+                let (got, log) = replay(image(reference), journal);
                 assert_eq!(&got, want, "{log}");
             });
         }

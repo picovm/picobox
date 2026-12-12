@@ -6,9 +6,9 @@
 use host::Run;
 use host::checkpoint;
 use host::env::{Env, Server};
-use host::journal::{self, Header, Record, Replay};
-use host::store::{DEFAULT_PATH, EARLIEST};
-use kernook_tests::{Captured, image, reference};
+use host::journal::{Header, Record};
+use host::store::DEFAULT_PATH;
+use kernook_tests::{image, reference, test_run};
 use std::cell::RefCell;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -252,10 +252,7 @@ impl Served {
             run: Run {
                 // Its own command ends at once; the environment lives on.
                 cmd: host::env::command(NONCE, &["true".into()]),
-                env: vec![format!("PATH={DEFAULT_PATH}")],
-                cwd: "/".into(),
-                time: EARLIEST,
-                memory: host::RAM_SIZE,
+                ..test_run(&[], &[&format!("PATH={DEFAULT_PATH}")], "/")
             },
             log: Default::default(),
             base: String::new(),
@@ -308,15 +305,10 @@ impl Served {
     }
 }
 
-/// What a replay of the journal `file` prints (the commands' output and
-/// the server's markers).
+/// What a replay of the journal `file` (of busybox, as `Served::start`'s)
+/// prints: the commands' output and the server's markers.
 fn replay(file: &str) -> String {
-    let journal = fs::read(file).unwrap();
-    let (header, records) = journal::parse(&journal).unwrap();
-    let mut replay = Replay::new(Captured::default(), records);
-    let mut vm = host::start(image(&header.image), &header, host::Log::On).unwrap();
-    let exit = vm.run(&mut replay).unwrap();
-    String::from_utf8(replay.finish(&exit).unwrap().output).unwrap()
+    kernook_tests::replay(image(&reference("busybox")), &fs::read(file).unwrap()).0.output
 }
 
 /// A writer for both of a command's streams, into one buffer.

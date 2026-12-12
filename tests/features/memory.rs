@@ -2,9 +2,8 @@
 //! what it uses, not what it once used, so many fit on a machine. What a
 //! program gets again reads as zero, whatever the host did with it.
 
-use host::store::EARLIEST;
 use host::{Exit, Run, Vm};
-use kernook_tests::{Captured, boot, image, reference, vm};
+use kernook_tests::{Captured, boot, image, reference, test_run, vm};
 
 /// The kernel heap reuses what it frees: making and removing a thousand
 /// files and directories again and again, after a first round, leaves the
@@ -148,13 +147,7 @@ fn an_idle_shell_is_small() {
 #[test]
 fn files_are_in_ram() {
     let busybox = image(&reference("busybox"));
-    let run = Run {
-        cmd: vec!["sh".into()],
-        env: vec!["PATH=/bin".into()],
-        cwd: "/".into(),
-        time: EARLIEST,
-        memory: 256 << 20,
-    };
+    let run = Run { memory: 256 << 20, ..test_run(&["sh"], &["PATH=/bin"], "/") };
     let mut vm = host::boot(busybox, &run, host::Log::On).unwrap();
     let file = "dd if=/dev/zero of=/f bs=1M count=150 2>/dev/null && echo file
 ";
@@ -285,7 +278,7 @@ fn a_write_to_the_image_ends_the_run() {
     let mut code = vec![0x48, 0xb8]; // movabs rax, the image's first byte
     code.extend((kernook_abi::DIRECT_MAP + memory).to_le_bytes());
     code.extend([0xc6, 0x00, 0x01, 0xf4]); // mov byte [rax], 1; hlt
-    let run = Run { cmd: vec![], env: vec![], cwd: "/".into(), time: EARLIEST, memory };
+    let run = Run { memory, ..test_run(&[], &[], "/") };
     let mut vm = Vm::new(&code, image(&reference("busybox")), &run, host::Log::Off).unwrap();
     let exit = vm.run(&mut Captured::default()).map(|_| ()).unwrap_err().to_string();
     assert!(exit.starts_with("unexpected VM exit: MmioWrite"), "{exit}");

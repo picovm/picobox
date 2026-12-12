@@ -112,7 +112,9 @@ pub fn boot(image: &[Mmap], cmd: &[&str], env: &[&str], cwd: &str) -> Vm {
     host::boot(image, &test_run(cmd, env, cwd), host::Log::On).unwrap()
 }
 
-fn test_run(cmd: &[&str], env: &[&str], cwd: &str) -> Run {
+/// A run of `cmd` as a test makes one: the earliest wall clock and the
+/// usual RAM.
+pub fn test_run(cmd: &[&str], env: &[&str], cwd: &str) -> Run {
     let strings = |v: &[&str]| v.iter().map(|s| s.to_string()).collect();
     Run {
         cmd: strings(cmd),
@@ -142,15 +144,10 @@ pub fn vm_log(
 ) -> (Outcome, String) {
     let run = test_run(cmd, env, cwd);
     let header = Header { image: String::new(), run, log: Default::default(), base: String::new() };
-    let mut journal = Vec::new();
     // Stdin all at once, or none.
     let input = stdin.map(|s| Some(s.to_vec())).into_iter().collect();
-    let captured = Captured { input, ..Captured::default() };
-    let record = Record::new(captured, &mut journal, &header).unwrap();
-    let first = run_on(image, &header.run, record, Record::finish);
-    let (_, records) = journal::parse(&journal).unwrap();
-    let replay = Replay::new(Captured::default(), records);
-    let again = run_on(image, &header.run, replay, Replay::finish);
+    let (first, journal) = record(image, &header, Captured { input, ..Captured::default() });
+    let again = replay(image, &journal);
     assert_eq!(first, again, "{cmd:?}: a run in the VM and its replay differ");
     // Shown for failing tests, or all with `-- --nocapture`.
     let (out, log) = &first;
@@ -164,8 +161,7 @@ pub fn vm_trace(image: &[Mmap], cmd: &[&str]) -> (Outcome, String) {
     let mut host = Captured::default();
     let mut vm = host::boot(image, &test_run(cmd, &[], "/"), host::Log::Trace).unwrap();
     let exit = vm.run(&mut host).unwrap();
-    let output = String::from_utf8_lossy(&host.output).into();
-    (Outcome { output, exit }, String::from_utf8_lossy(&host.log).into_owned())
+    outcome(host, exit)
 }
 
 /// Run `run` on `image`, served by `host`, a `Captured` or a journal
@@ -178,9 +174,31 @@ pub fn run_on<H: Host>(
 ) -> (Outcome, String) {
     let mut vm = host::boot(image, run, host::Log::On).unwrap();
     let exit = vm.run(&mut host).unwrap();
-    let host = finish(host, &exit).unwrap();
+    outcome(finish(host, &exit).unwrap(), exit)
+}
+
+/// What a run `host` served printed and how it ended, and the kernel's log.
+fn outcome(host: Captured, exit: Exit) -> (Outcome, String) {
     let output = String::from_utf8_lossy(&host.output).into();
     (Outcome { output, exit }, String::from_utf8_lossy(&host.log).into_owned())
+}
+
+/// Run `header`'s run on `image`, served by `host` and recorded: the
+/// outcome and the kernel's log, and the journal.
+pub fn record(image: &[Mmap], header: &Header, host: Captured) -> ((Outcome, String), Vec<u8>) {
+    let mut journal = Vec::new();
+    let record = Record::new(host, &mut journal, header).unwrap();
+    (run_on(image, &header.run, record, Record::finish), journal)
+}
+
+/// Replay `journal` on `image`, from its base if it has one: the
+/// outcome, and the kernel's log.
+pub fn replay(image: &[Mmap], journal: &[u8]) -> (Outcome, String) {
+    let (header, records) = journal::parse(journal).unwrap();
+    let mut replay = Replay::new(Captured::default(), records);
+    let mut vm = host::start(image, &header, host::Log::On).unwrap();
+    let exit = vm.run(&mut replay).unwrap();
+    outcome(replay.finish(&exit).unwrap(), exit)
 }
 
 /// What the kernel logged as missing in `log` (syscalls, /proc and /sys
