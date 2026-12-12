@@ -7,6 +7,7 @@
 //! merge, split, and convert, and an unlock lets go of its range alone.
 //! A type not one of the three is EINVAL, never taken as a read lock.
 //! Each file's locks are its own, however many files are locked.
+//! F_GETLK's flock may be in a shared mapping of the file it asks of.
 
 #![no_std]
 #![no_main]
@@ -101,7 +102,25 @@ fn main() -> u64 {
     for release in ["unlock", "close", "exit"] {
         waits_for(release);
     }
+    in_its_mapping();
     0
+}
+
+/// F_GETLK writing its answer into the locked file's own shared mapping,
+/// an image page the program never touched: its zeros past the file's 12
+/// bytes are a flock asking of a read lock on the whole file, and the
+/// answer's write faults, copying the file up, while F_GETLK runs.
+fn in_its_mapping() {
+    let fd = open();
+    lock(fd, F_SETLK, F_WRLCK, 0, 1);
+    let rw = (PROT_READ | PROT_WRITE) as u64;
+    let map = guest::syscall6(__NR_mmap, 0, 4096, rw, MAP_SHARED as u64, fd, 0) as u64;
+    let asked = map + 64;
+    let got = syscall3(__NR_fcntl, fd, F_GETLK as u64, asked);
+    // SAFETY: the mapping is 4096 bytes; l_type is the flock's first field.
+    let l_type = unsafe { *(asked as *const i16) } as u32;
+    println!("in its mapping: F_GETLK {got}, nothing in the way {}", l_type == F_UNLCK);
+    guest::close(fd);
 }
 
 /// Another process takes the lock and lets it go by `release`: unlocking
