@@ -202,7 +202,7 @@ fn a_checkpoint_cut_short_fails() {
         client.read_to_end(&mut Vec::new()).unwrap();
         client.write_all(&checkpoint::END[..8]).unwrap(); // all but the end's last half
     });
-    let err = host::env::Snapshot { socket }.checkpoint(&mut Vec::new()).unwrap_err();
+    let err = Env { socket }.checkpoint(&mut Vec::new()).unwrap_err();
     assert!(err.to_string().contains("the checkpoint failed"), "{err}");
     writer.join().unwrap();
     fs::remove_dir_all(&dir).unwrap();

@@ -225,15 +225,15 @@ fn out_of_memory() {
 
 /// A snapshot keeps an environment's state, memory and files: restored
 /// (twice), the environment is back in it in place, its next pid the
-/// same; a restore that names no environment fails, leaving the snapshot
-/// and the environment as they were; another environment restores to it
+/// same; a restore that names no environment, or no snapshot, fails,
+/// leaving the snapshot and the environment as they were; another environment restores to it
 /// too; a branch of the snapshot starts in it and goes on apart (and
 /// `nook branch` of that prints an id the client opens); a restore ends a
-/// command that never would; a stopped snapshot is gone, and it was never
-/// an environment; nor is a stopped environment.
+/// command that never would; a snapshot runs no command; a stopped
+/// snapshot is gone, and so is a stopped environment.
 #[test]
 fn snapshot_and_restore() {
-    use host::env::{Env, Snapshot};
+    use host::env::Env;
     let data = host::store::data_dir();
     let bin = std::path::Path::new(env!("CARGO_BIN_EXE_nook"));
     let env = start(bin, &[&pinned("busybox")]).unwrap();
@@ -246,7 +246,9 @@ fn snapshot_and_restore() {
     };
     run(&env, "echo kept > /f");
     let snapshot = env.snapshot().unwrap();
-    assert!(Env::open(&data, snapshot.id()).is_err(), "a snapshot is no environment");
+    let ran = snapshot.exec("", &["true".into()], b"", &mut io::sink(), &mut io::sink());
+    let err = ran.unwrap_err().to_string();
+    assert!(err.contains("a snapshot runs nothing"), "{err}");
     let pid = run(&env, "echo $$; echo changed > /f");
     let id = env.id().to_owned();
     for _ in 0..2 {
@@ -257,7 +259,9 @@ fn snapshot_and_restore() {
     }
     let nothing = Env { socket: data.join("run/nowhere.sock") };
     assert!(nothing.restore(&snapshot).is_err(), "nothing restored");
-    assert!(Snapshot::open(&data, snapshot.id()).is_ok(), "a failed restore ended the snapshot");
+    let err = env.restore(&env).unwrap_err().to_string();
+    assert!(err.contains("not a snapshot"), "{err}");
+    assert!(Env::open(&data, snapshot.id()).is_ok(), "a failed restore ended the snapshot");
     assert_eq!(run(&env, "cat /f"), "again\n");
     let other = start(bin, &[&pinned("busybox")]).unwrap();
     other.restore(&snapshot).unwrap();
@@ -285,7 +289,7 @@ fn snapshot_and_restore() {
     assert_eq!(run(&env, "cat /f"), "kept\n");
 
     snapshot.stop().unwrap();
-    assert!(Snapshot::open(&data, snapshot.id()).is_err(), "the snapshot is left");
+    assert!(Env::open(&data, snapshot.id()).is_err(), "the snapshot is left");
     assert!(snapshot.branch().is_err(), "a stopped snapshot branched");
     assert_eq!(run(&copy, "cat /f"), "copy\n");
     copy.stop().unwrap();

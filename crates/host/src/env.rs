@@ -258,11 +258,6 @@ impl Drop for Server {
     }
 }
 
-/// The snapshot `id`, beside the environment at `socket`.
-fn snapshot(socket: &Path, id: &str) -> Snapshot {
-    Snapshot { socket: socket.with_file_name(format!("{id}.snap")) }
-}
-
 type Served = Record<Server, Box<dyn Write>>;
 
 /// Serve an environment: run its VM until a client stops it, branching it
@@ -471,24 +466,31 @@ pub fn random_hex(bytes: usize) -> io::Result<String> {
 
 /// A client of a live environment, what `nook exec`, `nook branch`, `nook stop`,
 /// and the others are (and a benchmark client's `_exec` speaks): each call a
-/// request on its socket or a snapshot's.
+/// request on its socket, `<id>.sock`, or a snapshot's (`snapshot`),
+/// `<id>.snap`, which runs nothing but branches, restores, checkpoints,
+/// and stops.
 pub struct Env {
     pub socket: PathBuf,
 }
 
 impl Env {
-    /// The environment `id`, in the data directory `data`.
+    /// The environment or snapshot `id`, in the data directory `data`.
     pub fn open(data: &Path, id: &str) -> io::Result<Env> {
-        let socket = data.join("run").join(format!("{id}.sock"));
-        if !socket.exists() {
+        let run = data.join("run");
+        let sockets = ["sock", "snap"].map(|kind| run.join(format!("{id}.{kind}")));
+        let Some(socket) = sockets.into_iter().find(|s| s.exists()) else {
             let missing = format!("no such environment: {id}");
             return Err(io::Error::new(io::ErrorKind::NotFound, missing));
-        }
+        };
         Ok(Env { socket })
     }
 
     pub fn id(&self) -> &str {
         self.socket.file_stem().unwrap().to_str().unwrap()
+    }
+
+    fn is_snapshot(&self) -> bool {
+        self.socket.extension().is_some_and(|kind| kind == "snap")
     }
 
     /// Run `argv` in directory `cwd` (empty: the environment's), `stdin`
@@ -502,6 +504,9 @@ impl Env {
         out: &mut dyn Write,
         err: &mut dyn Write,
     ) -> io::Result<i32> {
+        if self.is_snapshot() {
+            return Err(io::Error::other(format!("{}: a snapshot runs nothing", self.id())));
+        }
         let mut s = ask(&self.socket, &request(cwd, argv, stdin))?;
         let mut tag = [0u8];
         let mut word = [0u8; 4];
@@ -519,35 +524,60 @@ impl Env {
         }
     }
 
-    /// A copy of the environment, between commands, beside it.
+    /// A new environment beside this one, in its state between commands,
+    /// or in the snapshot's.
     pub fn branch(&self) -> io::Result<Env> {
-        branch(&self.socket)
+        let id = answered(ask(&self.socket, b"b")?, "the branch failed")?;
+        Ok(Env { socket: self.socket.with_file_name(format!("{id}.sock")) })
     }
 
-    /// A snapshot of the environment, between commands: it runs nothing,
-    /// but makes environments in this state (`Snapshot::branch`) or puts
-    /// one back in it (`restore`).
-    pub fn snapshot(&self) -> io::Result<Snapshot> {
+    /// A snapshot of the environment, between commands: it makes
+    /// environments in this state (`branch`) or puts one back in it
+    /// (`restore`).
+    pub fn snapshot(&self) -> io::Result<Env> {
         let id = answered(ask(&self.socket, b"k")?, "the snapshot failed")?;
-        Ok(snapshot(&self.socket, &id))
+        Ok(Env { socket: self.socket.with_file_name(format!("{id}.snap")) })
     }
 
-    /// Write the environment's state, between commands, to `out` as a
-    /// checkpoint (`checkpoint`); it goes on once the state is read.
+    /// Write the environment's state, between commands (it goes on once
+    /// the state is read), or the snapshot's, to `out` as a checkpoint
+    /// (`checkpoint`); one that doesn't end in `checkpoint::END` was cut
+    /// short (the writer failed, or was killed).
     pub fn checkpoint(&self, out: &mut dyn Write) -> io::Result<()> {
-        write_checkpoint(&self.socket, out)
+        let mut s = ask(&self.socket, b"c")?;
+        let mut buf = vec![0; 1 << 16];
+        let mut tail: Vec<u8> = Vec::new(); // the stream's last bytes
+        loop {
+            let n = s.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            out.write_all(&buf[..n])?;
+            tail.extend(&buf[..n]);
+            tail.drain(..tail.len().saturating_sub(checkpoint::END.len()));
+        }
+        if tail != checkpoint::END {
+            return Err(io::Error::other("the checkpoint failed"));
+        }
+        out.flush()
     }
 
     /// Put the environment back in `snapshot`'s state, in place: the same
     /// id and socket. A command running (one that never ends) is ended.
-    pub fn restore(&self, snapshot: &Snapshot) -> io::Result<()> {
+    pub fn restore(&self, snapshot: &Env) -> io::Result<()> {
+        // An environment would take the request as no command, and keep
+        // the client waiting while it is busy.
+        if !snapshot.is_snapshot() {
+            return Err(io::Error::other(format!("{}: not a snapshot", snapshot.id())));
+        }
         let request = [b"r", self.id().as_bytes()].concat();
         answered(ask(&snapshot.socket, &request)?, "the restore failed").map(|_| ())
     }
 
-    /// End the environment, returning once its VM is gone. One busy with
-    /// a command that never ends (a harness gave up on it) never reads
-    /// the request: after a second, its process is killed.
+    /// End the environment, returning once its VM is gone, or the
+    /// snapshot, freeing its memory. An environment busy with a command
+    /// that never ends (a harness gave up on it) never reads the request:
+    /// after a second, its process is killed.
     pub fn stop(&self) -> io::Result<()> {
         let mut s = ask(&self.socket, b"s")?;
         let server = peer(&s)?;
@@ -564,71 +594,6 @@ impl Env {
             r => r.map(|_| ()),
         }
     }
-}
-
-/// A snapshot of an environment (`Env::snapshot`), served by a
-/// process of its own that holds its memory but no VM.
-pub struct Snapshot {
-    pub socket: PathBuf,
-}
-
-impl Snapshot {
-    /// The snapshot `id`, in the data directory `data`.
-    pub fn open(data: &Path, id: &str) -> io::Result<Snapshot> {
-        let socket = data.join("run").join(format!("{id}.snap"));
-        if !socket.exists() {
-            let missing = format!("no such snapshot: {id}");
-            return Err(io::Error::new(io::ErrorKind::NotFound, missing));
-        }
-        Ok(Snapshot { socket })
-    }
-
-    pub fn id(&self) -> &str {
-        self.socket.file_stem().unwrap().to_str().unwrap()
-    }
-
-    /// A new environment in the snapshot's state, beside it.
-    pub fn branch(&self) -> io::Result<Env> {
-        branch(&self.socket)
-    }
-
-    /// Write the snapshot to `out` as a checkpoint (`checkpoint`).
-    pub fn checkpoint(&self, out: &mut dyn Write) -> io::Result<()> {
-        write_checkpoint(&self.socket, out)
-    }
-
-    /// End the snapshot, freeing its memory.
-    pub fn stop(&self) -> io::Result<()> {
-        ask(&self.socket, b"s")?.read_to_end(&mut Vec::new()).map(|_| ())
-    }
-}
-
-/// Ask the environment or snapshot at `socket` for a new environment.
-fn branch(socket: &Path) -> io::Result<Env> {
-    let id = answered(ask(socket, b"b")?, "the branch failed")?;
-    Ok(Env { socket: socket.with_file_name(format!("{id}.sock")) })
-}
-
-/// Ask the environment or snapshot at `socket` for a checkpoint, copied
-/// to `out`; one that doesn't end in `checkpoint::END` was cut short (the
-/// writer failed, or was killed).
-fn write_checkpoint(socket: &Path, out: &mut dyn Write) -> io::Result<()> {
-    let mut s = ask(socket, b"c")?;
-    let mut buf = vec![0; 1 << 16];
-    let mut tail: Vec<u8> = Vec::new(); // the stream's last bytes
-    loop {
-        let n = s.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        out.write_all(&buf[..n])?;
-        tail.extend(&buf[..n]);
-        tail.drain(..tail.len().saturating_sub(checkpoint::END.len()));
-    }
-    if tail != checkpoint::END {
-        return Err(io::Error::other("the checkpoint failed"));
-    }
-    out.flush()
 }
 
 /// The id `s` answers with; none is `failed`.

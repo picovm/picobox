@@ -48,9 +48,9 @@ and no `head` run); after its output
 the script prints a random per-environment nonce and the exit code,
 which the host strips. The client side is `host::env::Env` (`open`,
 `exec`, `branch`, `snapshot`, `checkpoint`, `restore`, `stop`: a request
-on its socket each), and `Snapshot` for a snapshot's (`open`, `branch`,
-`checkpoint`, `stop`): `nook exec`, `nook branch`, and the others are
-they, from the command line. `exec` sends a command and its stdin and gets
+on its socket each, `<id>.sock`, or a snapshot's, `<id>.snap`, below,
+which takes all but `exec` and `snapshot`): `nook exec`, `nook branch`,
+and the others are they, from the command line. `exec` sends a command and its stdin and gets
 its output and errors in chunks, each tagged with its stream, in the
 order the command wrote them (deterministic, as all the guest does: so
 a client merging the two gets their true interleaving), then its exit
@@ -140,10 +140,12 @@ child, the snapshot, instead of resuming, keeps guest RAM and the disk (shared c
 with the environment, which goes on) and the vCPU's state, and lets the
 KVM VM go (`Vm::snapshot`), so it holds no VM and runs nothing. It
 serves `<id>.snap` beside the environment's socket (`keep`), not a
-`.sock`, so `nook exec` doesn't find it, and answers three requests, each
+`.sock`. Clients open either as an `Env` (`Env::open` takes whichever
+exists), but `exec` on a snapshot fails at once (it runs nothing), and
+so does a restore from an environment. It answers four requests, each
 but the last in a child it forks, so the snapshot stays for the next:
 
-- **branch** (`Snapshot::branch`, `nook branch <snapshot>`): a new environment in
+- **branch** (`Env::branch`, `nook branch <snapshot>`): a new environment in
   its state, as `nook branch` of the environment would have made then.
 - **restore** (`Env::restore`, `nook restore <id> <snapshot>`, the
   request naming the environment's id): the snapshot copies the journal
@@ -161,7 +163,10 @@ but the last in a child it forks, so the snapshot stays for the next:
   their socket over the path, so the first's copy runs on with no socket
   (its memory held until it is killed by hand). Restoring twice, or another environment,
   from one snapshot works the same.
-- **stop** (`Snapshot::stop`, `nook stop <snapshot>`): it ends, its memory
+- **checkpoint** (`Env::checkpoint`, `nook checkpoint <snapshot> <file>`):
+  it writes itself to the client as a checkpoint (Checkpoint, below).
+- **stop** (`Env::stop`, `nook stop <snapshot>`; never busy, so never
+  killed): it ends, its memory
   freed and its journal (below) removed: the environment's up to the
   snapshot, kept only for copies to start from.
 
