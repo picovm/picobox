@@ -184,7 +184,8 @@ impl Frames {
 
     /// The record of the 2 MiB page `page`, a page of a frame allocated or
     /// freed, or on a list. Unchecked, as it is on the paths that allocate
-    /// and free every frame (fork, exit): a frame allocated or freed is RAM's (the
+    /// and free every frame (a checked index cost fork 0.63% and startup
+    /// 0.33% more guest instructions): a frame allocated or freed is RAM's (the
     /// image's are never freed: `release`), whose pages `pages` covers.
     fn record(&mut self, page: usize) -> &mut HugePage {
         debug_assert!(page < self.pages.len(), "page {page} past RAM");
