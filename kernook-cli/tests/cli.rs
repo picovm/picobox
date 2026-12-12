@@ -160,7 +160,19 @@ fn nook_alone_names_the_kernels_functions() {
     let alone = |args: &[&str]| {
         let mut command = Command::new(&copy);
         command.env_clear().env("HOME", std::env::var_os("HOME").unwrap()).env("PATH", &dir);
-        command.current_dir(&dir).args(args).output().unwrap()
+        command.current_dir(&dir).args(args);
+        // Another test's fork between the copy's open and its close holds
+        // the copy's write fd until that child's exec (O_CLOEXEC closes it
+        // only then): ETXTBSY a moment, retried as Go's own tests do.
+        for _ in 0..50 {
+            match command.output() {
+                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                output => return output.unwrap(),
+            }
+        }
+        panic!("{copy} busy for a second");
     };
     let (journal, samples) = (format!("{dir}/journal"), format!("{dir}/samples"));
     // Its last response the end of its stdin, which the replay asks past
