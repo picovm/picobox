@@ -22,7 +22,8 @@
 //! DIRECT_MAP + p. The lower half belongs to the program.
 //!
 //! Boot information: a `Boot`, then argc + envc + 1 NUL-terminated
-//! strings: the command, its environment, and its working directory.
+//! strings: the command, its environment, and its working directory
+//! (`boot_block` writes it, `read_boot` reads it).
 //!
 //! The guest and the host exchange bytes on numbered channels, by seven
 //! calls (docs/vmm.md), each synchronous: a request in HYPERCALL_BUF, a
@@ -85,6 +86,10 @@
 //! uses.
 
 #![no_std]
+
+extern crate alloc;
+
+use alloc::vec::Vec;
 
 // ## The memory map
 
@@ -156,6 +161,22 @@ pub struct Boot {
     pub log: Log,
     /// RAM, in bytes.
     pub ram: u64,
+}
+
+/// The boot block: `head`, then each of `strings` (the command, its
+/// environment, its working directory) NUL-ended, which no argument or
+/// variable can hold.
+pub fn boot_block(head: Boot, strings: impl IntoIterator<Item = impl AsRef<[u8]>>) -> Vec<u8> {
+    let mut block = alloc::vec![0; size_of::<Boot>()];
+    write_head(&mut block, head);
+    strings.into_iter().for_each(|s| block.extend(s.as_ref().iter().chain(&[0])));
+    block
+}
+
+/// A boot block's head, and its strings without their NULs (past the
+/// last, the rest of `block`'s bytes as more).
+pub fn read_boot(block: &[u8]) -> (Boot, impl Iterator<Item = &[u8]>) {
+    (read_head(block), block[size_of::<Boot>()..].split(|&b| b == 0))
 }
 
 /// What the kernel logs: nothing, its messages, or those and a line per
@@ -280,3 +301,23 @@ pub const MSR_SFMASK: u32 = 0xc000_0084;
 /// The MSRs the kernel sets that a copy of the vCPU must keep (EFER and
 /// the FS base are in KVM's special registers).
 pub const KERNEL_MSRS: [u32; 3] = [MSR_STAR, MSR_LSTAR, MSR_SFMASK];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A boot block reads back as written: its head, and each string, an
+    /// empty one too, then the empty rest.
+    #[test]
+    fn boot_block_round_trips() {
+        let head =
+            Boot { meta: 1, boot_time_ns: 2, seed: 3, argc: 2, envc: 1, log: Log::Trace, ram: 4 };
+        let block = boot_block(head, ["sh", "", "A=b", "/"]);
+        let (boot, strings) = read_boot(&block);
+        let fields =
+            (boot.meta, boot.boot_time_ns, boot.seed, boot.argc, boot.envc, boot.log, boot.ram);
+        assert_eq!(fields, (1, 2, 3, 2, 1, Log::Trace, 4));
+        let strings: Vec<&[u8]> = strings.collect();
+        assert_eq!(strings, [&b"sh"[..], b"", b"A=b", b"/", b""]);
+    }
+}

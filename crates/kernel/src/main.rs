@@ -21,8 +21,6 @@ const fn phys(p: u64) -> *mut u8 {
     (kernook_abi::DIRECT_MAP + p) as *mut u8
 }
 
-const BOOT: *mut u8 = phys(kernook_abi::BOOT);
-
 mod arch;
 mod exec;
 mod fd;
@@ -116,8 +114,9 @@ macro_rules! unsupported {
 
 extern "C" fn kmain() -> ! {
     arch::init();
-    // The boot information's fixed part, as the VMM wrote it.
-    let boot = unsafe { BOOT.cast::<kernook_abi::Boot>().read_unaligned() };
+    // The boot block, as the VMM wrote it, up to the hypercall's buffer.
+    let block = unsafe { core::slice::from_raw_parts(phys(BOOT), (HYPERCALL_BUF - BOOT) as usize) };
+    let (boot, strings) = read_boot(block);
     *vmm::LOG_LEVEL.get() = boot.log;
     time::init(boot.boot_time_ns, boot.seed);
     let meta = unsafe { kernook_image::meta::Meta::at(phys(boot.ram + boot.meta)) };
@@ -128,14 +127,7 @@ extern "C" fn kmain() -> ! {
 
     // The boot strings: argc arguments, envc environment entries, the cwd.
     let (argc, envc) = (boot.argc as usize, boot.envc as usize);
-    let mut next = BOOT.wrapping_add(size_of::<kernook_abi::Boot>());
-    let mut argv: Vec<Vec<u8>> = (0..=argc + envc)
-        .map(|_| {
-            let s = unsafe { core::ffi::CStr::from_ptr(next.cast()) }.to_bytes();
-            next = next.wrapping_add(s.len() + 1);
-            s.to_vec()
-        })
-        .collect();
+    let mut argv: Vec<Vec<u8>> = strings.take(argc + envc + 1).map(<[u8]>::to_vec).collect();
     fd::set_cwd(&argv.pop().unwrap());
     let envp = argv.split_off(argc);
     let cmd = argv[0].clone();

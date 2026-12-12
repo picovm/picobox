@@ -4,12 +4,7 @@
 //! the hypercall's calls are defined in `kernook-abi`; arch.rs
 //! sets up the vCPU.
 
-use kernook_abi::{
-    ANSWER_HEAD, Answer, BOOT, Boot, DIAL, DIAL_AGAIN, DIAL_DATAGRAM, EXIT, EXIT_PANIC, HANGUP,
-    HYPERCALL, HYPERCALL_BUF, HYPERCALL_BUF_SIZE, KERNEL_ADDR, KERNEL_VIRT, LOG, MAX_RECV,
-    MEMORY_MAX, PAGE_SIZE, RECV, RELEASE, REQUEST_HEAD, Request, SEND, STDERR, STDIN, STDOUT, WAIT,
-    read_head, write_head,
-};
+use kernook_abi::*;
 use kvm_bindings::*;
 use kvm_ioctls::{Kvm, VcpuExit, VcpuFd, VmFd};
 use std::error::Error;
@@ -55,6 +50,21 @@ impl Run {
     /// The VM's RAM, `memory` rounded up to a page.
     pub fn ram(&self) -> u64 {
         self.memory.next_multiple_of(PAGE_SIZE)
+    }
+
+    /// The boot block that starts this run, on an image whose metadata is
+    /// at `meta` (past its layers), the kernel logging as `log` says.
+    pub fn boot_block(&self, meta: u64, log: Log) -> Vec<u8> {
+        let head = Boot {
+            meta,
+            boot_time_ns: self.time,
+            seed: self.seed,
+            argc: self.cmd.len() as u32,
+            envc: self.env.len() as u32,
+            log,
+            ram: self.ram(),
+        };
+        boot_block(head, self.cmd.iter().chain(&self.env).chain([&self.cwd]))
     }
 }
 
@@ -274,21 +284,7 @@ impl Vm {
         let mut memory = Mmap::memory(ram as usize, image)?;
         let mem = memory.as_mut_slice();
         mem[KERNEL_ADDR as usize..][..kernel.len()].copy_from_slice(kernel);
-        let head = Boot {
-            meta: image[..image.len() - 1].iter().map(|f| f.len as u64).sum(),
-            boot_time_ns: run.time,
-            seed: run.seed,
-            argc: run.cmd.len() as u32,
-            envc: run.env.len() as u32,
-            log,
-            ram,
-        };
-        let mut boot = vec![0; size_of::<Boot>()];
-        write_head(&mut boot, head);
-        for s in run.cmd.iter().chain(&run.env).chain([&run.cwd]) {
-            boot.extend(s.as_bytes());
-            boot.push(0);
-        }
+        let boot = run.boot_block(image[..image.len() - 1].iter().map(|f| f.len as u64).sum(), log);
         if boot.len() > (HYPERCALL_BUF - BOOT) as usize {
             return Err("the command and its environment are too long".into());
         }

@@ -25,8 +25,12 @@ determinism, e.g. by reading the real time stamp counter.
 
 Before the guest starts, the host gives `Vm::new` the kernel binary
 (`nook` embeds it, `host::KERNEL`; the VMM doesn't build or choose it),
-the boot block (where the image's metadata is, the wall
-clock at boot, the random seed, flags, argv, envp, and cwd), and the image's files: its
+the run (`Run`: the command, its environment and directory, the wall
+clock at boot, the random seed, RAM's size) and the kernel's log level,
+which it writes as the boot block (`Run::boot_block`: abi's `Boot` head,
+where the image's metadata is among it, then argv, envp, and cwd as NUL-ended
+strings, by abi's `boot_block`; the kernel reads it back with abi's
+`read_boot`), and the image's files: its
 layers, then its metadata, which the VMM maps without reading. The
 image is the only host data the guest reads, by design: no host mounts or
 shared directories. A program's files are the image plus what it writes,
