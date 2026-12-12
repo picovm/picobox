@@ -68,7 +68,7 @@ wall clock steps; the boot clocks don't, so timeouts and durations in
 progress are untouched (as when NTP sets a Linux clock at boot). But
 between a live environment's commands the boot clocks move too: the
 guest waits for the next in a POLL, which takes real time
-(`running.md`).
+(`environments.md`).
 
 CPU time is not counted, only calls: a loop that makes no syscall and
 no `rdtsc` takes no time, and a timer never fires around it (a known difference from Linux;

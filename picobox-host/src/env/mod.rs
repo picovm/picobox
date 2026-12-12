@@ -10,7 +10,7 @@
 //! socket, `run/<name>.sock`: a request is a message (an `Request`; for a
 //! command, init's EXEC and STDIN messages), and the answer `Reply`
 //! messages (a checkpoint's, `Written` once its file is whole), or a
-//! copy's name: `docs/running.md`, "The API socket", has the table. Beside the
+//! copy's name: `docs/environments.md`, "The API socket", has the table. Beside the
 //! socket is its server's record, `run/<name>.json` (`write_record`), which
 //! `list` (`pbox ps`) reads.
 //!
@@ -52,7 +52,7 @@ fn name_of(socket: &Path) -> &str {
 }
 
 /// Where what environment `name` runs is written, for people to see,
-/// never its guest's (docs/running.md, "What an environment has run"):
+/// never its guest's (docs/environments.md, "What an environment has run"):
 /// the data directory `data`'s `recordings/<name>.doing`, JSON lines:
 /// its journal and a copy's parent first, then each command's start, `{"argv", "started",
 /// "at"}`, and end, `{"code", "ended", "after"}` (seconds since 1970,

@@ -358,7 +358,7 @@ may read as the old data or as zero, so the kernel zeroes every frame it
 reuses, which keeps runs the same either way, but one about to be
 overwritten whole (`zero` false): copy-on-write's copy, a private
 mapping's copy of an image page, and a file's copy of its image pages.
-A restore's pages mapped from its checkpoint (`running.md`) go back at
+A restore's pages mapped from its checkpoint (`environments.md`) go back at
 once whatever the advice (MADV_FREE takes anonymous memory alone, so
 `give_back` drops them with MADV_DONTNEED), and read as the file's
 bytes again, which the zeroing covers as well. So
@@ -387,7 +387,7 @@ of a live environment or of a held snapshot split all 128 of its pages
 (`thp_split_pmd`), 613-620 ms, where in the VM never forked it kept
 them, 107 ms. A page with no other holder stays whole through a write:
 `pbox branch <checkpoint>`'s branch, its snapshot gone, owns the pages
-the checkpoint was read into (`running.md`).
+the checkpoint was read into (`environments.md`).
 
 ## Virtual memory (`mm.rs`, `paging.rs`)
 

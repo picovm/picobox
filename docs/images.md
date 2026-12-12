@@ -68,7 +68,7 @@ per `CHANGESET` and `META`, `meta/<c>.<t>/`, so a bump's files are made
 on first use and the old ones are left until `pbox gc` (below) removes
 their directories. The layout is in
 `store.rs`'s module comment; live environments' sockets, records, and
-logs go in `run/` beside it (`running.md`).
+logs go in `run/` beside it (`environments.md`).
 
 The code is in two halves. The OCI image format's is `oci`
 (picobox-host/src/oci/): the names and blobs under `oci/`, manifests, a pull
@@ -148,7 +148,7 @@ an image's names there are hidden, as docker's mounts hide them; sysfs's
 three lists of CPUs, `/sys/devices/system/cpu/possible`, `present`,
 and `online`, beside what an image has under /sys; and
 docker's `/etc/hosts` and `/etc/resolv.conf` (`network.md`), in place of
-the image's; and our init, `/pbox-init` (`running.md`), in place of
+the image's; and our init, `/pbox-init` (`environments.md`), in place of
 any of the image's, zeros after it to 32 KiB (`INIT_ROOM`), so that
 its bytes change neither our layer's changeset nor any image's metadata:
 our layer's blocks alone are kept per init, by its digest (`store.rs`)
@@ -176,7 +176,7 @@ largest, the SWE-bench conda layer's (167,534 paths), is 35 MB.
 
 `store::converted_layers` opens an image's layers if all are converted
 (`pbox`'s, which converts nothing: `store::local` for `pbox run`,
-`store::local_layers` for a replay or a restore; running.md);
+`store::local_layers` for a replay or a restore; environments.md);
 `store::layers` (`pbox-images`': a pull, a build) converts the rest
 first, at once, a thread each, each under an flock on
 its layer's blob, checking again once it holds it whether another

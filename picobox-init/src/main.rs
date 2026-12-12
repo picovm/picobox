@@ -1,4 +1,4 @@
-//! Our init, /pbox-init (docs/running.md, "init"): pid 1, which the
+//! Our init, /pbox-init (docs/environments.md, "init"): pid 1, which the
 //! kernel boots with no arguments. Its fds: 0 CONTROL, the host's messages
 //! in and its own out (lib.rs), close-on-exec, which no other process can
 //! open (the kernel's /proc refuses it); 1 and 2 the stdout and stderr

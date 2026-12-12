@@ -228,7 +228,7 @@ mounts hide them: boot names nothing. A device is a vnode of type
 `from_image` makes a device vnode (`Body::Dev`) whose reads that number chooses
 (`pseudo::dev_read`). Boot only reads /proc's and /proc/self's inode
 numbers from the metadata (`pseudo::init_proc`). Our init is there too,
-`/pbox-init` (`running.md`): `ls -l` shows it 32,768 bytes, its ELF
+`/pbox-init` (`environments.md`): `ls -l` shows it 32,768 bytes, its ELF
 then zeros to `INIT_ROOM`, so that no image's metadata changes with init's
 bytes (`images.md`); the loader reads only the ELF's segments. The devices
 seek to 0, as Linux's do (Python's `open(os.devnull, "r+b")` checks that
@@ -302,7 +302,7 @@ first message the boot block's, then what a RECV on CONTROL brings (up
 to `MAX_RECV`), kept ahead of the reader: a shell's `read` takes a byte
 a call, and a RECV each cost 17 us a byte; with none yet
 (-EAGAIN) the reader waits on CONTROL as on a host socket, other
-threads running (`running.md`), or with O_NONBLOCK gets EAGAIN,
+threads running (`environments.md`), or with O_NONBLOCK gets EAGAIN,
 and a poll asks the host whether it is readable (its channel is
 CONTROL), unless bytes are ahead: a RECV takes the last POLL's answer,
 so stdin read whole polls readable only once the host says so again

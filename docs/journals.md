@@ -117,7 +117,7 @@ exactly with `--console` (`the_console_is_no_part_of_a_run`) and `--trace`
 (`a_trace_changes_nothing`: the VMM's probes add no guest instruction).
 
 A journal starts at boot. A checkpoint of a recorded environment
-(`running.md`) points at its journal so far and holds its index there,
+(`environments.md`) points at its journal so far and holds its index there,
 so an environment branched
 from it records on from there, a branch of that journal; an
 environment that wasn't recorded has no checkpoint.
@@ -187,7 +187,7 @@ from the start and can be replayed `--at` in turn. At 0 it boots and
 replays nothing.
 `pbox exec --index <file>` reports the index after its command
 (the events the VM had been given when the kernel sent the command's
-exit code on CONTROL: `running.md`),
+exit code on CONTROL: `environments.md`),
 which a harness keeps for `--at` (the `cli` test does); a
 journal read after the command may hold more (the idle guest's waits),
 and a checkpoint or branch taken after it is always past it (the stop is
@@ -196,7 +196,7 @@ recorded (a model's thinking, the network), so reaching an index
 costs only the compute before it. Connections the run had open there
 are channels the guest numbered, which the VMM never dialed: in the
 new environment a call on one is `ECONNRESET`, as a branch's copy's are
-(`running.md`), and new ones take numbers the guest isn't using. The
+(`environments.md`), and new ones take numbers the guest isn't using. The
 replay to the index is checked as any replay is (above): one that
 asks past the journal's end fails, and one that exits first is "no
 event n" (either fails the start, its `<journal>.<name>` removed); one

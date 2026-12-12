@@ -48,9 +48,9 @@ Three interfaces cross the boundaries, each named for what it is:
   plain as the dialed ones, as Linux's system calls are a program's;
 - **the VM API**: a client to an environment's server, on its API
   socket, for branch, snapshot, checkpoint, stop, and exec
-  (`picobox_host::env`, `running.md`);
+  (`picobox_host::env`, `environments.md`);
 - **the exec protocol**: the server to our init, on CONTROL, for what
-  runs (`picobox-init`, `running.md`).
+  runs (`picobox-init`, `environments.md`).
 
 The VM API and the exec protocol share one message format (a type
 byte, a u32 length, the payload), and an exec's messages go through the
@@ -300,7 +300,7 @@ An environment stops between commands (after its read of the next one), and
 host's copy-on-write copy, and the copy makes its own KVM VM with the same
 vCPU state. Because all guest state (processes, files, the clock) lives
 in guest memory, nothing else needs copying, and each side pays only for
-the pages it writes (the costs: `running.md`). Each branch's
+the pages it writes (the costs: `environments.md`). Each branch's
 journal continues from the original's, so every branch replays from the
 start. A snapshot is a branch kept idle, with no KVM VM: it runs nothing,
 but branches new environments in its state; to take back a step that
@@ -319,7 +319,7 @@ kept in a process with no VM (fast, gone with that process); a
 beside its journal, its memory's own pages and the vCPU but not the
 image or the journal (it outlives the host and moves, with its journal's
 directory, to another machine, which maps the image from its own store,
-`running.md`); and a **recording**, a
+`environments.md`); and a **recording**, a
 journal and an index in it (any event, at the cost of replaying to it).
 The snapshot is the hub, read-only, of a point in time, and copied on
 write: every other form converts to or from it, and only a branch runs
@@ -429,8 +429,8 @@ loopback address (none with `--no-publish`).
 | `images.md` | pulling, converting layers, the image format | `picobox-image`, `picobox-host/src/{store,import}.rs` |
 | `journals.md` | record and replay | `picobox-host/src/{journal,record,replay}.rs` |
 | `debugging.md` | tracing a run's syscalls, a panic's report, call chains once | `picobox-host/src/profile.rs`, `picobox-host/src/symbols.rs` |
-| `running.md` | `pbox run`, live environments, and by verb branch, snapshot, checkpoint, restore, and replay to an index; `pbox` and `pbox-images`, the binaries; the Python binding, seeing a GUI program | `picobox-host`, `picobox-py` |
-| `rl.md` | Picobox as an RL environment: reset, step, branch, snapshot, what is missing | |
+| `running.md` | using it: `pbox run` and its counts, `pbox` and `pbox-images`, the Python binding, files in and out, `pbox image` and `pbox build`, seeing a GUI program | `picobox-host`, `picobox-py` |
+| `environments.md` | how a live environment works: its server and init, the API socket, and by verb branch, snapshot, checkpoint, restore, and replay to an index | `picobox-host/src/env/`, `picobox-init` |
 | `use-cases.md` | what it is for: assistants' sandboxes, RL and evaluation, and beyond | |
 | `programs.md` | what programs depend on: a selection of the Linux behaviors named programs needed, and whether it is specified, documented, or undocumented | |
 
@@ -534,7 +534,7 @@ Decided, and not reopened without a new reason:
 - **A command's output can be forged** by a process an earlier command
   left behind: a leftover job holding stdout writes into later commands'
   output. Its exit code can't be: our init sends it out of band, on
-  CONTROL, which no other process can open (`running.md`), where the sh command server's marker in the
+  CONTROL, which no other process can open (`environments.md`), where the sh command server's marker in the
   output could be printed by any process that read its nonce. Guest
   userspace is trusted, so nothing more is built for the output.
 

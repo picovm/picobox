@@ -6,7 +6,7 @@ each a write to one I/O port, through which the guest asks the host for anything
 boundary: whatever the guest does, it reaches the host only through that
 hypercall, the first of the three interfaces (`design.md`): **the
 hypercalls**, the kernel to the VMM; the VM API and the exec protocol
-above them are `running.md`'s. Only `picobox-host` uses it, its files naming what they take from it, and its root re-exporting what `pbox`,
+above them are `running.md`'s and `environments.md`'s. Only `picobox-host` uses it, its files naming what they take from it, and its root re-exporting what `pbox`,
 the tests, and the benchmarks need (`Vm`, `Responder`, `Exit`, `Ran`, `Then`, `Frozen`; live.rs's `Live`, `Net`, `Source`, `Input`), so the
 boundary's interface is the one `picobox-host` sees. Responding to the guest's calls
 live, stdin and the network, is the VMM's too (`picobox-vmm/src/live.rs`), what a
@@ -156,7 +156,7 @@ the host socket's own buffers, which also do the flow control, until a
 call takes them. Channels 0 to 3 exist from boot, our init's fds 0 to 2 and the console, as sockets: `CONTROL`
 (the exec protocol, init's messages both ways, the host's in and init's
 out: a run's stdin and a live environment's commands, and their exit
-codes, `running.md`), `STDOUT`,
+codes, `environments.md`), `STDOUT`,
 `STDERR` (`pbox run` keeps them apart, as `docker run` does), `CONSOLE`,
 the kernel's console, sent only if the boot block's `console` (a bool) asks (`pbox run
 --console` shows it on stderr, so a program's output is its own, as under
@@ -396,7 +396,7 @@ public, and the vCPU's state is plain bytes (`Cpu` is `repr(C)`), so the host
 writes one out as a checkpoint and builds one again over fresh memory
 (`Memory::new`), the checkpoint's pages mapped over it from its file
 (`Memory::map_file`, which keeps the ranges for the next checkpoint's
-`Memory.mapped`), to resume (`running.md`).
+`Memory.mapped`), to resume (`environments.md`).
 
 
 CPUID is not the host's but a fixed table, `PINNED` in lib.rs's x86 and KVM section, the

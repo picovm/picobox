@@ -656,7 +656,7 @@ fn stop_a_busy_environment() {
     assert!(pidfd >= 0, "pidfd_open: {}", io::Error::last_os_error());
     pbox_command().args(["stop", &id]).status().unwrap();
     // At stop's answer the name is free and the socket gone; the process
-    // exits after, in KVM's teardown (15-20 ms idle; running.md), given
+    // exits after, in KVM's teardown (15-20 ms idle; environments.md), given
     // five seconds: at load 20-38 it took over one. Under B a busy step
     // is cancelled once its client goes, so its stop is an idle one.
     let socket = picobox_host::store::data_dir().join(format!("run/{}.sock", id.0));
