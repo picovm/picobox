@@ -21,16 +21,14 @@ fn ready(f: &OpenFile) -> u32 {
         Kind::Inet(s) => crate::net::ready(s),
         _ => (true, true),
     };
-    let readable = f.flags & O_ACCMODE != O_WRONLY && read;
-    let writable = f.flags & O_ACCMODE != O_RDONLY && write;
-    let mut bits = 0;
-    if readable {
-        bits |= POLLIN;
-    }
-    if writable {
-        bits |= POLLOUT;
-    }
-    bits
+    let can = |not: u32, ready: bool| (f.flags & O_ACCMODE != not && ready) as u32;
+    (can(O_WRONLY, read) * POLLIN) | (can(O_RDONLY, write) * POLLOUT)
+}
+
+/// A timeout in ms, negative for none, in ns.
+fn from_ms(ms: u64) -> Option<u64> {
+    let ms = ms as i32;
+    (ms >= 0).then(|| ms as u64 * 1_000_000)
 }
 
 /// `found` things ready, or with none, block until something happens or
@@ -49,8 +47,7 @@ pub fn ppoll(fds: u64, count: u64, timeout: u64) -> Result<u64> {
 
 /// x86-64's poll: the timeout in ms, negative for none.
 pub fn poll(fds: u64, count: u64, ms: u64) -> Result<u64> {
-    let ms = ms as i32;
-    poll_for(fds, count, (ms >= 0).then(|| ms as u64 * 1_000_000))
+    poll_for(fds, count, from_ms(ms))
 }
 
 /// Wait for any of `count` struct pollfds, at most `timeout` ns (if any).
@@ -195,8 +192,7 @@ pub fn epoll_pwait(epfd: u64, events: u64, max: u64, timeout: u64) -> Result<u64
             n += 1;
         }
     }
-    let ms = timeout as i32;
-    found_or_wait(n as u64, (ms >= 0).then(|| ms as u64 * 1_000_000))
+    found_or_wait(n as u64, from_ms(timeout))
 }
 
 pub fn eventfd2(initval: u64, flags: u64) -> Result<u64> {
