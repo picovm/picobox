@@ -40,9 +40,17 @@ image's on-disk record. An inode holds its number and its `Dinode`, an
 image inode's copied whole from the index when it is made, a new
 inode's set then: its mode, ids, link count, and time, a
 file's first page in the image (`off`) and its length (`size`), a
-symlink's target's length, and a directory's children in the index,
+symlink's target's length, a directory's children in the index,
 which stay as the index has them (none for a directory the program
-made), so stat reads one `Dinode` whatever made it. Deleting removes the
+made), and the image's directory of it (`parent`, unread until
+an earlier design), so stat reads one `Dinode` whatever
+made it. The `Dinode` is 40 bytes, the parent in what was its pad. A
+64-byte one, with the runtime fields it needs (holders, a delta's
+handle) in the index too, was not taken: 31% more index for zeros no
+image has (python:3-slim's 441 to 580 KB), an in-memory `Inode` past
+its 128-byte heap class (136 bytes), and a later change not needing it, as its
+`UPPER` entry is a `Dinode` with those fields beside it (in
+the archive). Deleting removes the
 name (an image name is marked removed), so the guest writes no
 whiteouts; a hard link is a second name for the same inode, which counts
 its names (a file whose names are all gone, though open, isn't linked
@@ -83,13 +91,17 @@ listed if it sorts after that one. A directory's link count is kept on
 its inode (the index's, then one more or fewer as a subdirectory is named
 or not); `.` carries its directory's inode (glibc's readdir skips inode
 0 as deleted). `/dev/null`, `/dev/zero`, `/dev/random`, and
-`/dev/urandom` (`getrandom`'s bytes, the same every run) are added at
-boot, and `/dev/shm`, where glibc keeps POSIX semaphores (Python's
-`multiprocessing`; joblib falls back to serial without it); a name the
-image has there keeps the image's file. Boot names the files of /dev and
-of /proc a directory at once, its map of added names built from them
-(`fs::name_all`): `insert`, a lookup before and a search after each name
-and two clock reads, was a fifth of a busybox start. The devices
+`/dev/urandom` (`getrandom`'s bytes, the same every run), `/dev/shm`,
+where glibc keeps POSIX semaphores (Python's `multiprocessing`; joblib
+falls back to serial without it), /dev's links into /proc/self/fd, and
+an empty /proc are the image's, from the layer beneath every image's
+(`import::base`, `images.md`): boot names nothing in /dev, and a name
+the image has there keeps the image's file. A device is an inode of
+type `S_IFCHR`, its number in `off` (stat's `st_rdev`), which
+`from_image` makes the kernel's device of that number. Boot names
+/proc's files a directory at once, its map of added names built from
+them (`fs::name_all`): `insert`, a lookup before and a search after each
+name and two clock reads, was a fifth of a busybox start. The devices
 seek to 0, as Linux's do (Python's `open(os.devnull, "r+b")` checks that
 it can).
 
@@ -388,10 +400,8 @@ it is memory, and after I1 RAM's frames alone.
 
 **The next steps are plans**, in the order the user approved
 (2026-11-11), each an experiment kept only if lines and the instruction count
-agree: the objects as a trait, the
-64-byte record with the stored parent and the kernel's /dev as a base
-layer, `SLOT` and `UPPER`
-and one path walk
+agree: the objects as a trait, `SLOT`
+and `UPPER`, and one path walk
 .
 
 **(5), not built: the guest's changes as a layer** in the layer format (`nook

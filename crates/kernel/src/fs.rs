@@ -425,6 +425,7 @@ fn from_image(ino: u32, parent: Weak<RefCell<Inode>>) -> InodeRef {
     let kind = match dinode.mode & S_IFMT {
         S_IFDIR => Kind::Dir(Dir::default()),
         S_IFLNK => Kind::Symlink(index.target(&dinode).into()),
+        S_IFCHR => Kind::Dev(Dev::numbered(dinode.off)),
         _ => Kind::File(Pages { image_pages: dinode.size.div_ceil(PAGE), frames: Vec::new() }),
     };
     let inode = Rc::new(RefCell::new(Inode { ino: ino as u64 + 1, dinode, parent, kind }));
@@ -644,9 +645,9 @@ pub fn insert(dir: &InodeRef, name: &[u8], mode: u32, kind: Kind) -> Result<Inod
 }
 
 /// Name each of `inodes` in `dir`, a directory with no changes yet,
-/// skipping a name the image has there (its file stays): boot's /dev and
-/// /proc, their map of added names built at once, where `insert` looked
-/// each name up before and after and read the clock twice.
+/// skipping a name the image has there (its file stays): boot's /proc's
+/// (`pseudo::init_proc`), their map of added names built at once, where
+/// `insert` looked each name up before and after and read the clock twice.
 pub fn name_all(dir: &InodeRef, inodes: impl IntoIterator<Item = (&'static [u8], InodeRef)>) {
     let (mut d, index, mut subdirs) = (dir.borrow_mut(), INDEX.get(), 0);
     let fresh = inodes.into_iter().filter(|(name, _)| index.search(&d.dinode, name).is_err());

@@ -294,9 +294,8 @@ fn copyup() {
     assert_eq!(taken, (0, 0, 2, 1), "frames taken: read, emptied, cut, written");
 }
 
-/// The kernel makes /dev and /proc's entries at boot, before pid 1, through
-/// whatever the image has there: an absolute symlink (some images' /dev/shm)
-/// is followed from the real root, not a process's (there is none yet).
+/// An image whose /dev/shm is its own absolute symlink boots and runs: its
+/// entry wins over the base layer's directory (`import::base`).
 #[test]
 fn boots_through_an_absolute_symlink() {
     let bytes = fs::read(program("regs")).unwrap();

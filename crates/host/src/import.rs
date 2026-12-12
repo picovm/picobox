@@ -4,7 +4,7 @@
 //! Runs on the host, once per layer; the VMM itself never parses images.
 
 use crate::store;
-use kernook_image::{Builder, Kind, Node};
+use kernook_image::{Builder, DEV_NULL, DEV_RANDOM, DEV_URANDOM, DEV_ZERO, Kind, Node};
 use serde_json::Value;
 use std::error::Error;
 use std::fs::File;
@@ -70,7 +70,7 @@ pub fn layer(data: &Path, descriptor: &Value, out: &mut File) -> Result<(), Box<
                 tree.insert(&path, node.ok_or_else(missing)?.clone());
                 continue;
             }
-            _ => continue, // devices and FIFOs: the kernel provides /dev
+            _ => continue, // devices and FIFOs: the base layer has /dev's
         };
         let node =
             Node { kind, mode: mode & 0o7777, uid: uid as u32, gid: gid as u32, mtime, flags: 0 };
@@ -96,13 +96,49 @@ pub fn etc(out: &mut File) -> io::Result<()> {
     Ok(())
 }
 
+/// The kernel's devices, by their numbers.
+const DEVICES: [(&str, u32); 4] = [
+    ("dev/null", DEV_NULL),
+    ("dev/zero", DEV_ZERO),
+    ("dev/random", DEV_RANDOM),
+    ("dev/urandom", DEV_URANDOM),
+];
+
+/// Links into /proc/self/fd: bash's `<(...)` hands a pipe on as /dev/fd/N.
+const FD_LINKS: [(&str, &[u8]); 4] = [
+    ("dev/fd", b"/proc/self/fd"),
+    ("dev/stdin", b"/proc/self/fd/0"),
+    ("dev/stdout", b"/proc/self/fd/1"),
+    ("dev/stderr", b"/proc/self/fd/2"),
+];
+
+/// Write `out` the layer every image gets beneath its own: /dev's devices
+/// the kernel answers (`DEVICES`), /dev/shm (where glibc keeps POSIX
+/// semaphores: Python's multiprocessing), the links into /proc/self/fd,
+/// and /proc, empty, where the kernel names its files at boot. The oldest
+/// layer, so what an image has there wins.
+pub fn base(out: &mut File) -> io::Result<()> {
+    let mut tree = Builder::new(BufWriter::new(out))?;
+    tree.insert("dev", Node::dir(0o755));
+    for (path, number) in DEVICES {
+        tree.insert(path, Node::new(Kind::Dev(number), 0o666));
+    }
+    tree.insert("dev/shm", Node::dir(0o1777));
+    for (path, target) in FD_LINKS {
+        tree.insert(path, Node::new(Kind::Symlink(target.into()), 0o777));
+    }
+    tree.insert("proc", Node::dir(0o555));
+    tree.finish()?;
+    Ok(())
+}
+
 /// Convert images built here, and read them back merged
 /// (`kernook_image::merge`), as their index has them.
 #[cfg(test)]
 mod tests {
     use kernook_image::index::{Dentry, Dinode, Index, key};
     use kernook_image::{
-        At, IMPLIED, Merged, OPAQUE, S_IFDIR, S_IFLNK, S_IFMT, layer, merge, root,
+        At, IMPLIED, Merged, OPAQUE, S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, layer, merge, root,
     };
     use std::collections::HashMap;
     use std::fs;
@@ -195,10 +231,11 @@ mod tests {
         let index = files.pop().unwrap();
         let view = View(files, index);
         let mut seen = Seen::default();
-        view.check(&root(&view.layers()), &view.index().inodes[0], &mut seen);
+        view.check(&root(&view.layers()), 0, &mut seen);
         for (ino, names) in seen.names {
             assert_eq!(view.index().inodes[ino as usize].nlink, names, "a file's link count");
         }
+        view.check_parents();
         Ok(view)
     }
 
@@ -250,13 +287,15 @@ mod tests {
             (inode.mode & !(OPAQUE | IMPLIED), inode.uid, inode.gid, inode.mtime)
         }
 
-        /// The index has `dir` (merged) as `at`, and every directory under
-        /// it: its entries, in order, their metadata and data (on the disk:
-        /// the layers one after another), a directory's link count (2 and
-        /// one for each directory in it), and each layer's inode as one
-        /// inode of the index (a hard link's names one inode), both ways.
-        fn check(&self, dir: &Merged, at: &Dinode, seen: &mut Seen) {
+        /// The index has `dir` (merged) as inode `ino`, and every directory
+        /// under it: its entries, in order, their metadata and data (on the
+        /// disk: the layers one after another; a device's number), a
+        /// directory's link count (2 and one for each directory in it), and
+        /// each layer's inode as one inode of the index (a hard link's names
+        /// one inode), both ways.
+        fn check(&self, dir: &Merged, ino: u32, seen: &mut Seen) {
             let index = self.index();
+            let at = &index.inodes[ino as usize];
             let entries = self.entries(dir);
             let names: Vec<&[u8]> = index.children(at).iter().map(|e| index.name(e)).collect();
             assert_eq!(names, entries.iter().map(|(n, _)| n.as_bytes()).collect::<Vec<_>>());
@@ -271,14 +310,36 @@ mod tests {
                 let indexed = (inode.mode, inode.uid, inode.gid, inode.mtime);
                 assert_eq!(indexed, self.shown(m), "{name}");
                 match inode.mode & S_IFMT {
-                    S_IFDIR => self.check(m, inode, seen),
+                    S_IFDIR => self.check(m, e.ino, seen),
                     S_IFLNK => assert_eq!(index.target(inode), self.data_of(m), "{name}"),
+                    S_IFCHR => assert_eq!(inode.off, self.inode(m.at).off, "{name}"),
                     _ => {
                         let on_disk = self.disk(inode.off as usize * PAGE, inode.size as usize);
                         assert_eq!(on_disk, self.data_of(m), "{name}");
                         *seen.names.entry(e.ino).or_default() += 1;
                     }
                 }
+            }
+        }
+
+        /// Each inode's parent is the directory of its first dentry, in the
+        /// dentries' order (breadth first): a directory's one parent, the
+        /// root's itself.
+        fn check_parents(&self) {
+            let index = self.index();
+            let mut parent = vec![None; index.inodes.len()];
+            parent[0] = Some(0);
+            let mut dirs: Vec<u32> = (0..index.inodes.len() as u32)
+                .filter(|&i| index.inodes[i as usize].mode & S_IFMT == S_IFDIR)
+                .collect();
+            dirs.sort_by_key(|&i| index.inodes[i as usize].off);
+            for dir in dirs {
+                for e in index.children(&index.inodes[dir as usize]) {
+                    parent[e.ino as usize].get_or_insert(dir);
+                }
+            }
+            for (i, inode) in index.inodes.iter().enumerate() {
+                assert_eq!(Some(inode.parent), parent[i], "inode {i}'s parent");
             }
         }
 
@@ -347,7 +408,7 @@ mod tests {
         let bytes = |v: &View| v.0.iter().map(|l| l.to_vec()).collect::<Vec<_>>();
         assert!(bytes(&img) == bytes(&again), "converting twice gives different layers");
         assert!(*img.1 == *again.1, "indexing twice gives different indexes");
-        assert_eq!(img.names(&[]), ["bin", "etc", "opaque"]);
+        assert_eq!(img.names(&[]), ["bin", "dev", "etc", "opaque", "proc"]); // and the kernel's
         assert_eq!(img.names(&["bin"]), ["big", "busybox", "ls", "sh"]);
         assert_eq!(img.names(&["etc"]), ["hosts", "passwd", "resolv.conf"]); // and docker's
         assert_eq!(img.names(&["opaque"]), ["new"]);
@@ -417,7 +478,7 @@ mod tests {
             file(t, "r/new", b"new");
         });
         let img = build("types", GZIP, &[lower, upper]).unwrap();
-        assert_eq!(img.names(&[]), ["etc", "p", "q", "r"]); // etc: docker's files
+        assert_eq!(img.names(&[]), ["dev", "etc", "p", "proc", "q", "r"]); // dev, proc: the kernel's
         assert_eq!(img.data(&["p"]), b"a file");
         assert_eq!(img.names(&["q"]), ["z"]);
         assert_eq!(img.names(&["r"]), ["new"]);
@@ -578,6 +639,22 @@ mod tests {
         assert_eq!(index.inodes[ax as usize].nlink, 2);
     }
 
+    /// A file's parent is its first name's directory breadth first, as the
+    /// index lays the names out (`check_parents`): b's, not a/x's, for a
+    /// hard link named in both.
+    #[test]
+    fn a_hard_link_s_parent() {
+        let layer = tar_layer(|t| {
+            file(t, "a/x/f", b"f");
+            link(t, tar::EntryType::Link, "b/f", "a/x/f");
+        });
+        let img = build("link-parent", GZIP, &[layer]).unwrap();
+        let index = img.index();
+        let b = child(&index, &index.inodes[0], b"b");
+        let f = child(&index, index.inode(b), b"f");
+        assert_eq!(index.inode(f).parent, b.ino);
+    }
+
     /// A hard link's name an upper layer whites out is gone from its link
     /// count.
     #[test]
@@ -648,6 +725,30 @@ mod tests {
         });
         let own = build("own", GZIP, &[own]).unwrap();
         assert_eq!(own.data(&["etc", "resolv.conf"]), b"nameserver 8.8.8.8\nnameserver 8.8.4.4\n");
+    }
+
+    /// /dev's devices, shm, and links, and /proc, are the kernel's beneath
+    /// every image: what an image has there wins, its whiteouts hide them,
+    /// and its own names join them.
+    #[test]
+    fn kernel_dev_beneath_the_image() {
+        let bare = build("dev-bare", GZIP, &[tar_layer(|t| file(t, "f", b"x"))]).unwrap();
+        let dev = ["fd", "null", "random", "shm", "stderr", "stdin", "stdout", "urandom", "zero"];
+        assert_eq!(bare.names(&["dev"]), dev);
+        assert!(bare.names(&["proc"]).is_empty());
+        let null = bare.inode(bare.lookup(&["dev", "null"]).at);
+        assert_eq!((null.mode, null.off), (S_IFCHR | 0o666, 0x103));
+        assert_eq!(bare.shown(&bare.lookup(&["dev", "shm"])).0, S_IFDIR | 0o1777);
+        assert_eq!(bare.data(&["dev", "stdin"]), b"/proc/self/fd/0");
+        let own = tar_layer(|t| {
+            file(t, "dev/null", b"a file");
+            file(t, "dev/.wh.fd", b"");
+            file(t, "dev/own", b"own");
+        });
+        let own = build("dev-own", GZIP, &[own]).unwrap();
+        assert_eq!(own.data(&["dev", "null"]), b"a file");
+        let names = own.names(&["dev"]);
+        assert!(names.contains(&"own".into()) && !names.contains(&"fd".into()), "{names:?}");
     }
 
     #[test]

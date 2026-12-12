@@ -24,9 +24,10 @@ fn busybox() -> &'static [Mmap] {
 fn layers_in_the_kernel() {
     use kernook_tests::{Content::*, layer_of};
     let (_, image) = host::store::image(&host::store::data_dir(), &reference("busybox")).unwrap();
-    // Its one layer and /etc's (not its index): ours go between them.
+    // The kernel's, its one layer, and /etc's (not its index): ours go
+    // between the last two.
     let mut files = image.into_iter();
-    let (busybox, etc) = (files.next().unwrap(), files.next().unwrap());
+    let [base, busybox, etc] = [(); 3].map(|_| files.next().unwrap());
     let l1 = layer_of(
         "kernel-1",
         &[
@@ -71,7 +72,7 @@ fn layers_in_the_kernel() {
             ("m/d/c", File(b"c", 0o644)),
         ],
     );
-    let layers = [busybox, l1, l2, l3, etc];
+    let layers = [base, busybox, l1, l2, l3, etc];
     let layers = with_index("kernel", layers.into());
     // Queries that look names up in /m before it is listed, and again after.
     let queries = "stat -c '%h %a %n' /m /m/t /m/d; \
@@ -127,20 +128,19 @@ fn a_name_s_key_is_its_first_eight_bytes() {
 fn busybox_files() {
     let (_index, layers) = busybox().split_last().unwrap();
     let layers: Vec<Index> = layers.iter().map(|l| layer(l)).collect();
-    // The image's top directories, and /proc, which the kernel adds.
+    // The image's top directories, the kernel's /proc among them.
     let mut names = Vec::new();
     merge(&layers, &root(&layers).sources, |name, _| {
         names.push(String::from_utf8(name.to_vec()).unwrap() + "\n")
     });
-    names.push("proc\n".into());
-    names.sort();
+    assert!(names.contains(&"proc\n".into()));
     assert_eq!(vm(busybox(), &["ls", "/"]).output, names.concat());
 
-    let img = layers[0];
+    let img = layers[1]; // busybox's, above the kernel's
     let child = |dir, name: &[u8]| &img.children(dir)[img.search(dir, name).unwrap()];
     let etc = img.inode(child(&img.inodes[0], b"etc"));
     let passwd = img.inode(child(etc, b"passwd"));
-    let passwd = &busybox()[0][passwd.off as usize * 4096..][..passwd.size as usize];
+    let passwd = &busybox()[1][passwd.off as usize * 4096..][..passwd.size as usize];
     let cat = vm(busybox(), &["cat", "/etc/passwd"]);
     assert_eq!((cat.output.as_bytes(), cat.exit), (passwd, Exit::Code(0)));
 }
@@ -231,9 +231,9 @@ fn boot_files() {
     use kernook_tests::{Content::*, layer_of};
     let (_, image) = host::store::image(&host::store::data_dir(), &reference("busybox")).unwrap();
     let mut files = image.into_iter();
-    let (busybox, etc) = (files.next().unwrap(), files.next().unwrap());
+    let [base, busybox, etc] = [(); 3].map(|_| files.next().unwrap());
     let dev = layer_of("boot-dev", &[("dev/zero", File(b"the image's\n", 0o644))]);
-    let layers = with_index("boot-dev", vec![busybox, dev, etc]);
+    let layers = with_index("boot-dev", vec![base, busybox, dev, etc]);
     let script = "ls /dev /proc /proc/self; cat /dev/zero /proc/version /proc/cpuinfo; \
         stat -c '%h %A %s %n' /dev /dev/shm /dev/null /dev/fd /proc /proc/self /proc/version; \
         readlink /proc/self/fd/0 </dev/null; wc -c </dev/null; cd /proc/self && pwd -P";

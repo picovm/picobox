@@ -5,7 +5,7 @@
 //! of python:3-slim).
 
 use crate::index::{Dinode, Tables, fits};
-use crate::{IMPLIED, OPAQUE, PAGE, S_IFDIR, S_IFLNK, S_IFREG};
+use crate::{IMPLIED, OPAQUE, PAGE, S_IFCHR, S_IFDIR, S_IFLNK, S_IFREG};
 use std::collections::{BTreeMap, HashMap};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::string::String;
@@ -29,6 +29,8 @@ pub enum Kind {
     File(Blob),
     Dir,
     Symlink(Vec<u8>),
+    /// A character device, by its number.
+    Dev(u32),
     /// The name is gone from lower layers.
     Whiteout,
 }
@@ -211,6 +213,7 @@ impl<W: Write + Seek> Builder<W> {
                 Kind::Whiteout => (0, 0, 0),
                 Kind::File(b) => (S_IFREG, b.len, fits(b.off / PAGE)),
                 Kind::Symlink(target) => (S_IFLNK, target.len() as u64, t.name(target)),
+                Kind::Dev(number) => (S_IFCHR, 0, *number),
                 Kind::Dir => {
                     let n = children.get(path).map_or(0, |v| v.len());
                     (S_IFDIR, n as u64, first_child[i])
@@ -218,7 +221,7 @@ impl<W: Write + Seek> Builder<W> {
             };
             let mode = ty | node.mode & 0o7777 | node.flags;
             let (uid, gid, mtime) = (node.uid, node.gid, node.mtime);
-            let ino = t.inode(Dinode { mode, uid, gid, nlink: 1, off, _pad: 0, mtime, size });
+            let ino = t.inode(Dinode { mode, uid, gid, nlink: 1, off, parent: 0, mtime, size });
             if let Kind::File(b) = node.kind {
                 inodes.insert(b.id, ino);
             }

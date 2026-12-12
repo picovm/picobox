@@ -291,9 +291,11 @@ pub fn layer_of(name: &str, files: &[(&str, Content)]) -> Mmap {
     Mmap::layer(&path).unwrap()
 }
 
-/// An image of one layer of `files` (`layer_of`), with its index.
+/// An image of one layer of `files` (`layer_of`) over the one every image
+/// gets beneath (`import::base`: /dev and /proc), with its index.
 pub fn image_of(name: &str, files: &[(&str, Content)]) -> Vec<Mmap> {
-    with_index(name, vec![layer_of(name, files)])
+    let base = host::store::base(&host::store::data_dir()).unwrap();
+    with_index(name, vec![base, layer_of(name, files)])
 }
 
 /// An image of `layers` (oldest first): them, then their index, at

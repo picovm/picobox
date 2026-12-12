@@ -2,7 +2,7 @@
 //! index (`index`): once, on the host, when the image is imported.
 
 use crate::index::{Dinode, Index, Tables, fits};
-use crate::{IMPLIED, OPAQUE, PAGE, S_IFDIR, S_IFLNK, S_IFMT, layer};
+use crate::{IMPLIED, OPAQUE, PAGE, S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, layer};
 use std::collections::HashMap;
 use std::io::{self, Write};
 use std::ops::Deref;
@@ -169,6 +169,9 @@ pub fn write_index(layers: &[impl Deref<Target = [u8]>], mut out: impl Write) ->
     // Each layer inode's inode in the index: a hard link's names, one
     // inode, counted as they show.
     let mut inodes = HashMap::new();
+    // Each name's directory's inode, set as the directory's is made:
+    // breadth first, before its children.
+    let mut parents = vec![0; tree.len()];
     for (i, &(name, ref m)) in tree.iter().enumerate() {
         if let Some(&ino) = inodes.get(&m.at) {
             t.inodes[ino as usize].nlink += 1;
@@ -176,17 +179,20 @@ pub fn write_index(layers: &[impl Deref<Target = [u8]>], mut out: impl Write) ->
             continue;
         }
         let (own, shown) = (inode(&layers, m.at), inode(&layers, m.shown));
+        let ino = fits(t.inodes.len());
         let (nlink, off, size) = match shown.mode & S_IFMT {
             S_IFDIR => {
                 let kids = &tree[children[i].clone()];
                 let dirs = kids.iter().filter(|(_, m)| m.is_dir()).count();
+                parents[children[i].clone()].fill(ino);
                 (2 + fits(dirs), fits(children[i].start), kids.len() as u64)
             }
             S_IFLNK => (1, t.name(layers[m.at.0].target(own)), own.size),
+            S_IFCHR => (1, own.off, 0),
             _ => (1, fits(bases[m.at.0] + own.off as u64), own.size),
         };
         let mode = shown.mode & !(OPAQUE | IMPLIED);
-        let ino = t.inode(Dinode { mode, nlink, off, size, ..*shown });
+        t.inode(Dinode { mode, nlink, off, parent: parents[i], size, ..*shown });
         inodes.insert(m.at, ino);
         t.dentry(name, ino);
     }

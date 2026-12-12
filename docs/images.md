@@ -19,7 +19,7 @@ as an OCI image layout has them, and `names`, a line per reference: the
 reference in full, a space, and its manifest's digest (our own format, not
 an OCI layout's index.json, which a run's lookup had to search as text);
 our layers are a
-cache, one per layer blob, and an index per image (per manifest), versioned by `LAYER` in their file names. The layout is in
+cache, one per layer blob, and an index per image (per manifest), versioned by `LAYER` (and an index by `INDEX`) in their file names, so a format bump's files are made on first use and the old ones are left: the base layer's and the stored parent's bump took `INDEX` from 13 to 14, layers' bytes unchanged, so each image's index is rebuilt on its first run and no layer is converted again. The layout is in
 `store.rs`'s module comment; live environments' sockets and logs go in
 `run/` beside it (`running.md`).
 
@@ -64,10 +64,14 @@ fails the pull with Docker Hub's 401: log in again, or remove it.
 
 Conversion (`import.rs`) reads a layer's tar, streaming, into a
 `Builder` (`builder.rs`), which writes the format, keeping its whiteouts
-and opaque directories in its tree; every image gets one more layer on
-top, ours, with docker's `/etc/hosts` and `/etc/resolv.conf`
-(`import::etc`, `network.md`). The VMM never parses a layer, nor an
-index. The format (`crates/image/src/lib.rs`, which describes its bytes)
+and opaque directories in its tree; every image gets two more layers,
+ours, each converted once for all: on top, docker's `/etc/hosts` and
+`/etc/resolv.conf` (`import::etc`, `network.md`); beneath, the oldest,
+the kernel's /dev (null, zero, random, and urandom as character devices,
+`shm`, and the links into /proc/self/fd) and an empty /proc
+(`import::base`, `files.md`), so what an image has there, a name or a
+whiteout, wins (a known difference from Linux). An image's own devices (and FIFOs) aren't
+converted. The VMM never parses a layer, nor an index. The format (`crates/image/src/lib.rs`, which describes its bytes)
 is the contract between converter and kernel, which are one build, so it
 has no magic or version. Every file starts on a page boundary and has
 its pages to itself (zeros after it), so its pages map straight into
@@ -106,7 +110,10 @@ from inodes, a dentry (24 bytes, a page holds 170) a name, its inode's
 place in the inodes, and its type (so a listing reads no inode), and an
 inode (40 bytes) mode, uid, gid,
 link count, mtime (in ns, as the kernel keeps it: tar's
-seconds multiplied at import), size, and where the data is; so a hard
+seconds multiplied at import), size, where the data is (a device's
+number, `st_rdev`), and its directory (`parent`: a directory's one
+parent, anything else's first name's; for the slot-upper variant,
+which keeps no node to hold it); so a hard
 link is two dentries of one inode, its link count the names that show of
 it (one an upper layer whites out is gone from it); an image past the
 index's `u32` counts and offsets fails its import (none has come near);

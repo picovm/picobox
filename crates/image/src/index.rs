@@ -42,7 +42,7 @@ pub struct Dentry {
     pub ty: u32,
 }
 
-/// A file, symlink, or directory: 40 bytes.
+/// A file, symlink, directory, or character device: 40 bytes.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct Dinode {
@@ -54,11 +54,13 @@ pub struct Dinode {
     /// subdirectory.
     pub nlink: u32,
     /// A file's first page in the image's layers (a layer's: in the layer), a
-    /// symlink's target in the names, a directory's first child dentry.
+    /// symlink's target in the names, a directory's first child dentry, a
+    /// device's number (`st_rdev`).
     pub off: u32,
-    /// Padding made a field, so that writing the struct's bytes writes no
-    /// uninitialized ones.
-    pub _pad: u32,
+    /// Its directory, by its place in the inodes: a directory's one parent
+    /// (the root's is itself), anything else's its first name's (an
+    /// image's index alone: a layer's is 0).
+    pub parent: u32,
     /// Its last change, in ns since 1970.
     pub mtime: i64,
     /// A file's or symlink's length; a directory's number of children.

@@ -465,6 +465,9 @@ fn stat(ino: u64, dinode: &Dinode) -> stat {
     st.st_uid = dinode.uid as _;
     st.st_gid = dinode.gid as _;
     st.st_blksize = 4096;
+    if dinode.mode & S_IFMT == S_IFCHR {
+        st.st_rdev = dinode.off as _;
+    }
     let secs = dinode.mtime.div_euclid(SEC as i64);
     let nsec = dinode.mtime.rem_euclid(SEC as i64);
     (st.st_atime, st.st_mtime, st.st_ctime) = (secs as _, secs as _, secs as _);
@@ -523,6 +526,7 @@ pub fn statx(dirfd: u64, path: u64, flags: u64, buf: u64) -> Result<u64> {
     x.stx_ctime = time(st.st_ctime, st.st_ctime_nsec);
     x.stx_mtime = time(st.st_mtime, st.st_mtime_nsec);
     x.stx_dev_minor = st.st_dev as u32;
+    (x.stx_rdev_major, x.stx_rdev_minor) = (st.st_rdev as u32 >> 8, st.st_rdev as u32 & 0xff);
     mm::write_struct(buf, &x)?;
     Ok(0)
 }

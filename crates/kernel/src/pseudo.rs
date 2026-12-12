@@ -5,11 +5,13 @@ use crate::file::FileRef;
 use crate::fs::{self, Dir, InodeRef, Kind, Pages, mkdir_p, new_inode};
 use crate::{Global, RELEASE, Result, VERSION, fd, mm, proc};
 use alloc::vec::Vec;
+use kernook_image::{DEV_NULL, DEV_RANDOM, DEV_URANDOM, DEV_ZERO};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
-// The devices: /dev's files, which the kernel makes at boot, and the
-// program's stdin, stdout, and stderr, the VMM's channels.
+// The devices: /dev's files, which the layer beneath every image names
+// (`import::base`), and the program's stdin, stdout, and stderr, the VMM's
+// channels.
 
 #[derive(Clone, Copy)]
 pub enum Dev {
@@ -46,26 +48,17 @@ impl Dev {
         }
         bytes.len()
     }
-}
 
-/// /dev's files, in the tree.
-pub fn init_dev() {
-    let chr = |dev| new_inode(S_IFCHR | 0o666, Kind::Dev(dev));
-    let symlink = |to: &'static [u8]| new_inode(S_IFLNK | 0o777, Kind::Symlink(to.into()));
-    let files = [
-        // POSIX shared memory and semaphores (multiprocessing)
-        (&b"shm"[..], new_inode(S_IFDIR | 0o1777, Kind::Dir(Dir::default()))),
-        (b"null", chr(Dev::Null)),
-        (b"zero", chr(Dev::Zero)),
-        (b"random", chr(Dev::Random)),
-        (b"urandom", chr(Dev::Random)),
-        (b"fd", symlink(b"/proc/self/fd")),
-        (b"stdin", symlink(b"/proc/self/fd/0")),
-        (b"stdout", symlink(b"/proc/self/fd/1")),
-        (b"stderr", symlink(b"/proc/self/fd/2")),
-    ];
-    // An image may ship /dev links or files of its own: they stay.
-    fs::name_all(&fs::mkdir_p(b"/dev", 0o755), files);
+    /// The device of number `number`, one of the base layer's
+    /// (`import::base`; an image's own devices aren't imported).
+    pub fn numbered(number: u32) -> Dev {
+        match number {
+            DEV_NULL => Dev::Null,
+            DEV_ZERO => Dev::Zero,
+            DEV_RANDOM | DEV_URANDOM => Dev::Random,
+            _ => unreachable!("device {number:#x}"),
+        }
+    }
 }
 
 // /proc's files, which the kernel makes rather than the image holds,

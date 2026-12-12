@@ -1,6 +1,7 @@
 //! Our image format: an image's layers, each converted once on the host
-//! (`nook pull`) from a layer of a container image, then the image's
-//! index, which merges them. The guest kernel reads the index alone, and
+//! (`nook pull`) from a layer of a container image (and ours, beneath and
+//! on top of every image's: the host's `import::base` and `import::etc`),
+//! then the image's index, which merges them. The guest kernel reads the index alone, and
 //! the files' data in place in the layers, each VM in its own copy (the
 //! host's files are never written). The format is the contract between the
 //! two, so writers and readers live here together: one reader, of an
@@ -31,8 +32,8 @@
 //! inode of no type, mode 0) hides its name in lower layers; a
 //! directory's mode says whether it hides what lower layers have under it
 //! (`OPAQUE`), and whether the layer only implies it, holding entries
-//! under it, so its metadata is a lower layer's (`IMPLIED`); and a
-//! directory's link count is 1.
+//! under it, so its metadata is a lower layer's (`IMPLIED`); a
+//! directory's link count is 1; and no inode has its `parent` (0).
 //!
 //! An image's index is the image as the guest sees it, its layers merged
 //! as the OCI image spec merges them (`merge`): no whiteouts and no flags,
@@ -63,6 +64,14 @@ pub const S_IFMT: u32 = 0o170000;
 pub const S_IFDIR: u32 = 0o040000;
 pub const S_IFREG: u32 = 0o100000;
 pub const S_IFLNK: u32 = 0o120000;
+pub const S_IFCHR: u32 = 0o020000;
+
+/// The devices the kernel answers, by their numbers (Linux's, `st_rdev`),
+/// which the layer beneath every image names (the host's `import::base`).
+pub const DEV_NULL: u32 = 0x103;
+pub const DEV_ZERO: u32 = 0x105;
+pub const DEV_RANDOM: u32 = 0x108;
+pub const DEV_URANDOM: u32 = 0x109;
 
 /// A layer's directory's mode bits above a mode's: it hides lower layers'
 /// entries under it, and the layer has it only as the parent of its
