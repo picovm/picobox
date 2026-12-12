@@ -42,10 +42,14 @@ a faulting instruction), through `mm.rs`'s helpers.
 Threads and processes (`TASKS`) are touched only in `proc.rs`,
 `sched.rs`, and `signal.rs`; the rest go through `proc.rs`'s functions.
 
-New shared kernel state is a table and a number (a Copy index or
-inode number), not a new reference-counted type. The `Rc` types there
-are (nodes, open files, pipes, sockets, processes, address spaces) are
-replaced when their code is next rewritten, not for their own sake.
+Shared kernel state is a table and a number where a thing's identity
+outlives its holders and something finds it by that identity (inodes,
+processes, channels), and a counted reference (`Rc`) where its life is
+its holders (pipes, sockets, open file descriptions): there the count is
+the meaning, and `Rc` already keeps it (an object table counting holds
+by hand cost +181 lines, 2026-11-12, the measurements). Existing types
+move to the right side when their code is next rewritten, not for their
+own sake.
 
 ## Syscalls (`main.rs`, `fixed.rs`, `mm.rs`, `vmm.rs`)
 

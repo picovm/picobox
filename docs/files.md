@@ -425,10 +425,21 @@ real commands that delete what they write (a C extension build in a
 SWE-bench image; pip installing, then its cache removed) check that
 memory is given back.
 
-Order: a branch after step (4) takes pipes and
-sockets out of the tree, with the format bump the 64-byte record, the
-stored parent, and the kernel's layer need together; if it loses, only
-the kernel's layer and (4) stay.
+Where the branch needs every node a stored file, its first commit takes
+objects out of the tree without a table (the design reviewer,
+2026-11-12, after the table's +181): OpenFile's `of` one flat enum
+whose arms hold what they hold today, each behind the `Rc` it has or one
+added (an inode, a pipe's end, a socket, an eventfd, an epoll, the two
+output channels, stdin), matched one level deep, an object's inode
+number for fstat a field beside it; the node, and its clock read, made
+per pipe, socket, eventfd, and epoll go, and so do those arms of `Kind`.
+Expected about even in lines, judged there on a real script that pipes.
+
+Order: the /proc router first (on today's tree, with the proc-pid rows),
+then a branch whose first commit is that flat `of`, with the format bump
+the 64-byte record, the stored parent, and the kernel's layer need
+together; if it loses, only the kernel's layer, the router, and the
+flat `of` (if it measures) stay.
 
 Considered and not taken (so not proposed again without a new reason):
 
