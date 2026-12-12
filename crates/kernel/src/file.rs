@@ -6,7 +6,7 @@
 //! An open file's operations (`OpenFile`'s read_at, write, ready, waiting,
 //! room) each match once on its inode's `Kind`, and what each kind does is
 //! with its type: a regular file's `Inode` methods over its `Data` in fs.rs,
-//! a device's `Dev` in pseudo.rs, a pipe's `Stream` in pipe.rs, a socket's
+//! a device's `Dev` in pseudo.rs, a pipe's `Ends` in pipe.rs, a socket's
 //! in socket.rs, an eventfd's in poll.rs.
 
 use crate::fd::{self, install};
@@ -61,7 +61,7 @@ impl OpenFile {
                 fs::read(&self.inode, off, out)
             }
             Kind::Dev(dev) => dev.read(out),
-            Kind::Pipe(stream) => stream.recv(out, nonblock, false, false)?.0,
+            Kind::Pipe(ends) => ends.recv(out, nonblock, false, false)?.0,
             Kind::Socket(socket) => socket::recv(socket, out, nonblock, false)?.len as usize,
             Kind::EventFd(eventfd) => eventfd.read(out, nonblock)?,
             Kind::Epoll(_) => return Err(EINVAL),
@@ -88,8 +88,8 @@ impl OpenFile {
             Kind::Dev(dev) => dev.write(bytes) as u64,
             // SIGPIPE if no reader is left (a socket's is `socket::send_to`'s,
             // which may not want it).
-            Kind::Pipe(stream) => {
-                crate::signal::sigpipe(stream.send(bytes, Vec::new(), nonblock).map(|n| n as u64))?
+            Kind::Pipe(ends) => {
+                crate::signal::sigpipe(ends.send(bytes, Vec::new(), nonblock).map(|n| n as u64))?
             }
             Kind::Socket(socket) => socket::send_to(socket, nonblock, bytes, &[], Vec::new(), 0)?,
             Kind::EventFd(eventfd) => eventfd.write(bytes)? as u64,
@@ -104,9 +104,9 @@ impl OpenFile {
     /// ready. A host socket's comes from its poll's `outbound::ask`.
     pub fn ready(&self) -> u32 {
         let ((read, write), extra) = match &self.inode.borrow().kind {
-            Kind::Pipe(stream) => {
-                let broken = stream.broken() && self.writable();
-                (stream.ready(), if broken { POLLERR } else { 0 })
+            Kind::Pipe(ends) => {
+                let broken = ends.broken() && self.writable();
+                (ends.ready(), if broken { POLLERR } else { 0 })
             }
             Kind::Socket(socket) => socket::ready(socket),
             Kind::EventFd(eventfd) => (eventfd.ready(), 0),
@@ -131,7 +131,7 @@ impl OpenFile {
     /// asks a UDP socket, and copes).
     pub fn waiting(&self) -> Result<usize> {
         match &self.inode.borrow().kind {
-            Kind::Pipe(stream) => Ok(stream.waiting()),
+            Kind::Pipe(ends) => Ok(ends.waiting()),
             Kind::Socket(socket) => socket::waiting(socket).ok_or(ENOTTY),
             _ => Err(ENOTTY),
         }
@@ -141,7 +141,7 @@ impl OpenFile {
     /// no limit for anything else.
     fn room(&self) -> usize {
         match &self.inode.borrow().kind {
-            Kind::Pipe(stream) => stream.room(),
+            Kind::Pipe(ends) => ends.room(),
             Kind::Socket(socket) => socket::room(socket),
             _ => usize::MAX,
         }
@@ -168,9 +168,9 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
     // its text, made now; a named pipe as an end of its pipe.
     let inode = match &mut inode.borrow_mut().kind {
         Kind::Proc(ProcFile::Text(text)) => {
-            let file = fs::new_inode(S_IFREG | 0o444, Kind::File(Data::default()));
-            fs::write(&file, 0, &text())?;
-            file
+            let inode = fs::new_inode(S_IFREG | 0o444, Kind::File(Data::default()));
+            fs::write(&inode, 0, &text())?;
+            inode
         }
         Kind::Fifo(pipe) => {
             fs::new_inode(S_IFIFO | 0o600, crate::pipe::open_fifo(pipe, flags & O_ACCMODE))

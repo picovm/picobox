@@ -58,7 +58,7 @@ pub enum Kind {
     Dir(Dir),
     Dev(Dev),
     /// A pipe's end.
-    Pipe(crate::pipe::Stream),
+    Pipe(crate::pipe::Ends),
     /// A socket: an internet one, or a Unix one (a socketpair's end too).
     Socket(crate::socket::SocketRef),
     /// A file of /proc the kernel answers when it is used (/proc/self's for
@@ -320,9 +320,9 @@ impl Inode {
 /// each page, not while copying it, as `out` may be a page of a mapping of
 /// this same file not touched yet, whose fault borrows it (`mm::page_fault`;
 /// in the closure, the borrow ends before the copy).
-pub fn read(file: &InodeRef, off: u64, out: &mut [u8]) -> usize {
-    let size = file.borrow().dinode.size;
-    read_pages(size, off, out, |index| file.borrow().page(index))
+pub fn read(inode: &InodeRef, off: u64, out: &mut [u8]) -> usize {
+    let size = inode.borrow().dinode.size;
+    read_pages(size, off, out, |index| inode.borrow().page(index))
 }
 
 /// What is at `off` in a file of `size` bytes into `out`, from its pages as
@@ -339,24 +339,24 @@ fn read_pages(size: u64, off: u64, out: &mut [u8], page: impl Fn(u64) -> Option<
     n
 }
 
-/// Write `bytes` at `off` in `file`, growing it: how much went in before
+/// Write `bytes` at `off` in `inode`, growing it: how much went in before
 /// RAM was full (ENOSPC if nothing did). The inode is borrowed to find (or
 /// make) each page, not while copying, as `read`'s: the bytes may be the
 /// program's, in a mapping of this same file.
-pub fn write(file: &InodeRef, off: u64, bytes: &[u8]) -> Result<usize> {
+pub fn write(inode: &InodeRef, off: u64, bytes: &[u8]) -> Result<usize> {
     if bytes.is_empty() {
         return Ok(0);
     }
     let mut done = 0;
     for (index, in_page, part) in pieces(off, bytes.len()) {
-        let Some(frame) = file.borrow_mut().frame(index) else { break };
+        let Some(frame) = inode.borrow_mut().frame(index) else { break };
         frame::bytes(frame)[in_page..][..part.len()].copy_from_slice(&bytes[part.clone()]);
         done = part.end;
     }
     if done == 0 {
         return Err(ENOSPC);
     }
-    let dinode = &mut file.borrow_mut().dinode;
+    let dinode = &mut inode.borrow_mut().dinode;
     dinode.size = dinode.size.max(off + done as u64);
     dinode.mtime = crate::time::realtime_ns();
     Ok(done)

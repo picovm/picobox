@@ -15,7 +15,7 @@ call matches on it:
   where a Unix socket starts.
 - `Listening`: its queue of connections for `accept`.
 - `Connected`: connected inside the guest (loopback,
-  Unix, a socketpair), a `Stream` and the peer's address.
+  Unix, a socketpair), its `Ends` and the peer's address.
 - `Host`: the VMM's (`outbound.rs`'s `Outbound`), where an internet socket starts:
   a channel once it connects (a datagram socket's, once it sends or
   connects), or none yet.
@@ -88,7 +88,7 @@ A stream never connected (no channel) receives `ENOTCONN` and sends
 `EPIPE`, as Linux's, and polls hung up and writable (`socket::ready`),
 so a poller wakes to find it, not waits on nothing.
 On loopback or a Unix socket or a socketpair a peek copies what a read
-would take and leaves it (`pipe::Stream::recv`; Chromium and
+would take and leaves it (`pipe::Ends::recv`; Chromium and
 chromedriver peek so).
 
 A send can name an address and a receive reports the sender, so UDP
@@ -129,7 +129,7 @@ in 32768-60999 after the last it picked, so a port bound and closed isn't
 picked again at once: Jupyter finds free ports so), `listen` makes a queue, and a stream's connect to that port at
 127.0.0.1, ::1, or any address puts a connection in it (an IPv4 connect
 reaches an IPv6 listener when no IPv4 one listens there): two pipes, one each
-way (`Stream`), the same as a socketpair. A client bound to any address
+way (`Ends`), the same as a socketpair. A client bound to any address
 is then from the address it reached, as Linux picks it (Redis lets only
 loopback peers in). With nothing listening there, a stream's connect goes to
 the host's same port (`ECONNREFUSED` if nothing listens there either). A datagram socket's connect

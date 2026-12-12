@@ -123,7 +123,7 @@ pub fn open_fifo(pipe: &mut PipeRef, access: u32) -> Kind {
     }
     let (read, write) = (access != O_WRONLY, access != O_RDONLY);
     pipe.borrow_mut().open(read, write);
-    Kind::Pipe(Stream { rx: read.then(|| pipe.clone()), tx: write.then(|| pipe.clone()) })
+    Kind::Pipe(Ends { rx: read.then(|| pipe.clone()), tx: write.then(|| pipe.clone()) })
 }
 
 pub fn pipe2(fds: u64, flags: u64) -> Result<u64> {
@@ -131,22 +131,22 @@ pub fn pipe2(fds: u64, flags: u64) -> Result<u64> {
     let pipe = Pipe::new();
     let ends = [(Some(pipe.clone()), None, O_RDONLY), (None, Some(pipe), O_WRONLY)];
     for (i, (rx, tx, access)) in ends.into_iter().enumerate() {
-        let inode = crate::fs::new_inode(S_IFIFO | 0o600, Kind::Pipe(Stream { rx, tx }));
+        let inode = crate::fs::new_inode(S_IFIFO | 0o600, Kind::Pipe(Ends { rx, tx }));
         let fd = install_inode(inode, access, flags)?;
         mm::write_struct(fds + 4 * i as u64, &(fd as u32))?;
     }
     Ok(0)
 }
 
-/// One end of a byte stream inside the guest: a pipe's end reads or writes
-/// its buffer; a connected socket's (a socketpair's, a loopback or Unix
-/// connection's) reads one and writes the other.
-pub struct Stream {
+/// A file's pipe ends in the guest (`rx`, `tx`): a pipe's end reads or
+/// writes its buffer; a connected socket's (a socketpair's, a loopback
+/// or Unix connection's) reads one and writes the other.
+pub struct Ends {
     pub rx: Option<PipeRef>,
     pub tx: Option<PipeRef>,
 }
 
-impl Stream {
+impl Ends {
     /// Read into `out`, with what was passed with the bytes (a plain read
     /// drops the files, as Linux closes them): a message's files come with
     /// its first byte. A read goes up to a message with files and through
@@ -291,7 +291,7 @@ impl Stream {
 }
 
 /// Closing an end may unblock a reader or writer on the other.
-impl Drop for Stream {
+impl Drop for Ends {
     fn drop(&mut self) {
         if let Some(rx) = &self.rx {
             rx.borrow_mut().readers -= 1;

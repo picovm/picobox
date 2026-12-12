@@ -105,7 +105,7 @@ copied by `fork`) `fd.rs`. An open file's operations (`OpenFile`'s
 reading, writing, readiness, `FIONREAD`'s count, room for a write) each
 match once on its inode's kind, and call that kind's own code, beside its
 type: a regular file's `Inode` methods over its `Data` in `fs.rs`, a
-device's `Dev` in `pseudo.rs`, a pipe's `Stream` in `pipe.rs`, a socket's in
+device's `Dev` in `pseudo.rs`, a pipe's `Ends` in `pipe.rs`, a socket's in
 `socket.rs`, an eventfd's `EventFd` in `poll.rs`; what a kind can't do
 fails as Linux's (a directory's read, /proc's too, and an open to write
 are `EISDIR`; an epoll fd's read and write `EINVAL`), never a silent end
@@ -178,7 +178,7 @@ a pipe (every `isatty` asks one: not logged).
 
 A `socketpair` (Unix, stream or seqpacket; `socket::socketpair`) is two
 connected sockets, as `network.md` has them, over two pipes, one each
-way: an end (a `Stream`) reads one buffer and writes the other, where a
+way: an end (its `Ends`) reads one buffer and writes the other, where a
 pipe's read end has only the first and its write end only the second. A
 Unix socket's pipe also keeps each write as a message
 (`pipe::Pipe::socket`): its length, the files it passed (`SCM_RIGHTS`,

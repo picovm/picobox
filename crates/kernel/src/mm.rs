@@ -328,19 +328,19 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
         frame::release(frame);
     }
     if let Some(f) = &v.file {
-        let mut file = f.inode.borrow_mut();
+        let mut inode = f.inode.borrow_mut();
         let at = f.offset + page - v.start;
         // A shared mapping maps the file's own pages, but a read of one in
         // the image (a lower file's, never written) maps it read-only, as a
         // private one does: a write then copies the file up (I1), as a read
         // past a lower file's end does (SIGBUS on Linux).
-        if f.shared && (write || !file.page(at / PAGE).is_some_and(frame::in_image)) {
-            let frame = file.frame(at / PAGE).unwrap_or_else(|| frame::out_of_memory());
+        if f.shared && (write || !inode.page(at / PAGE).is_some_and(frame::in_image)) {
+            let frame = inode.frame(at / PAGE).unwrap_or_else(|| frame::out_of_memory());
             frame::share(frame);
             paging::set(e, page, frame, v.prot);
-        } else if write || file.page(at / PAGE).is_none() {
+        } else if write || inode.page(at / PAGE).is_none() {
             let frame = frame::alloc();
-            file.read(at, frame::bytes(frame));
+            inode.read(at, frame::bytes(frame));
             paging::set(e, page, frame, v.prot);
             return true;
         }
@@ -352,7 +352,7 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
         if !write {
             let around = page & !(FAULT_AROUND - 1);
             let pages = around.max(v.start)..(around + FAULT_AROUND).min(v.end);
-            let page_of = file.pages();
+            let page_of = inode.pages();
             for p in pages.step_by(PAGE as usize) {
                 let e = paging::entry_in(leaf, p);
                 if paging::mapped(*e).is_none()

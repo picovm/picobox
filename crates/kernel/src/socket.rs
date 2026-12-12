@@ -14,7 +14,7 @@
 use crate::file::FileRef;
 use crate::fs::{self, Kind};
 use crate::outbound::Outbound;
-use crate::pipe::{Pipe, Stream};
+use crate::pipe::{Ends, Pipe};
 use crate::{Global, Result, fd, mm, proc, sched, would_block};
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::rc::{Rc, Weak};
@@ -52,7 +52,7 @@ enum State {
     /// Connections waiting for `accept`.
     Listening(VecDeque<SocketRef>),
     /// Connected inside the guest (below), to `peer`.
-    Connected { stream: Stream, peer: Vec<u8> },
+    Connected { ends: Ends, peer: Vec<u8> },
     /// The VMM's: where an internet socket starts, its connection a
     /// channel the VMM dials. It is hung up once the socket listens or
     /// connects inside the guest instead.
@@ -247,12 +247,12 @@ pub fn shutdown(fd: u64, how: u64) -> Result<u64> {
         return Err(EINVAL);
     }
     match &mut socket.borrow_mut().state {
-        // Closing a direction is dropping that half of the stream: as a
-        // Stream of its own, whose drop counts that end closed.
-        State::Connected { stream, .. } => {
-            let rx = stream.rx.take_if(|_| how != SHUT_WR);
-            let tx = stream.tx.take_if(|_| how != SHUT_RD);
-            drop(Stream { rx, tx });
+        // Closing a direction is dropping that half of the connection: as
+        // `Ends` of its own, whose drop counts that end closed.
+        State::Connected { ends, .. } => {
+            let rx = ends.rx.take_if(|_| how != SHUT_WR);
+            let tx = ends.tx.take_if(|_| how != SHUT_RD);
+            drop(Ends { rx, tx });
         }
         State::Host(host) => host.shutdown(how)?,
         _ => return Err(ENOTCONN),
@@ -336,7 +336,7 @@ pub fn send_to(
     flags: u64,
 ) -> Result<u64> {
     let sent = match &mut socket.borrow_mut().state {
-        State::Connected { stream, .. } => stream.send(bytes, files, nonblock).map(|n| n as u64),
+        State::Connected { ends, .. } => ends.send(bytes, files, nonblock).map(|n| n as u64),
         State::Host(host) => host.send(bytes, to, nonblock),
         _ => Err(if to.is_empty() { ENOTCONN } else { ENETUNREACH }),
     };
@@ -350,10 +350,10 @@ pub fn recv(socket: &SocketRef, out: &mut [u8], nonblock: bool, peek: bool) -> R
     let s = &mut *socket.borrow_mut();
     let passcred = s.options.get(&(SOL_SOCKET, SO_PASSCRED)).is_some_and(|&on| on != 0);
     match &mut s.state {
-        State::Connected { stream, peer } => {
+        State::Connected { ends, peer } => {
             // An unnamed sender's address is empty, as Linux gives it.
             let from = if *peer == UNNAMED_UNIX { Vec::new() } else { peer.clone() };
-            let (n, passed) = stream.recv(out, nonblock, peek, passcred)?;
+            let (n, passed) = ends.recv(out, nonblock, peek, passcred)?;
             Ok(Received { len: n as u64, from, passed })
         }
         State::Host(host) => host.recv(out, nonblock, peek, false),
@@ -374,7 +374,7 @@ pub struct Received {
 /// the guest; None for any other.
 pub fn waiting(socket: &SocketRef) -> Option<usize> {
     match &socket.borrow().state {
-        State::Connected { stream, .. } => Some(stream.waiting()),
+        State::Connected { ends, .. } => Some(ends.waiting()),
         _ => None,
     }
 }
@@ -382,7 +382,7 @@ pub fn waiting(socket: &SocketRef) -> Option<usize> {
 /// How much a send may put in now (the in-guest stream's room).
 pub fn room(socket: &SocketRef) -> usize {
     match &socket.borrow().state {
-        State::Connected { stream, .. } => stream.room(),
+        State::Connected { ends, .. } => ends.room(),
         _ => usize::MAX,
     }
 }
@@ -392,7 +392,7 @@ pub fn room(socket: &SocketRef) -> usize {
 /// receive is ENOTCONN, a host stream's send EPIPE).
 pub fn ready(socket: &SocketRef) -> ((bool, bool), u32) {
     match &mut socket.borrow_mut().state {
-        State::Connected { stream, .. } => (stream.ready(), 0),
+        State::Connected { ends, .. } => (ends.ready(), 0),
         State::Listening(queue) => ((!queue.is_empty(), false), 0),
         State::Host(host) if host.stream && host.channel.is_none() => ((false, true), POLLHUP),
         State::Host(host) => (host.ready(), 0),
@@ -428,7 +428,7 @@ fn socket_of(fd: u64, flags: u64) -> Result<(SocketRef, bool)> {
 // listening takes stream connections to that port at 127.0.0.1, ::1, or
 // any address; a Unix stream socket is found by its socket file's path;
 // and a socketpair is connected at once. Each connection is a pair of
-// pipes (`Stream`), one each way.
+// pipes (`Ends`), one each way.
 
 /// The guest's bound sockets, by family and port (a socket that is gone
 /// frees its port).
@@ -450,9 +450,9 @@ fn bind_path(socket: &SocketRef, s: &mut Socket, addr: &[u8]) -> Result<()> {
     let path = unix_path(addr)?;
     let (dir, name) = fs::resolve_parent(&fd::cwd(), path)?;
     let mode = S_IFSOCK | 0o777 & !proc::files().umask;
-    let file = fs::insert(&dir, name, mode, Kind::File(fs::Data::default()));
-    let file = file.map_err(|e| if e == EEXIST { EADDRINUSE } else { e })?;
-    UNIX.get().insert(file.borrow().ino, Rc::downgrade(socket));
+    let inode = fs::insert(&dir, name, mode, Kind::File(fs::Data::default()));
+    let inode = inode.map_err(|e| if e == EEXIST { EADDRINUSE } else { e })?;
+    UNIX.get().insert(inode.borrow().ino, Rc::downgrade(socket));
     s.local = Some([&UNNAMED_UNIX[..], path, b"\0"].concat());
     Ok(())
 }
@@ -502,8 +502,8 @@ fn unix_listener(socket: &SocketRef, addr: &[u8]) -> Result<SocketRef> {
     if is_abstract_unix(addr) {
         return Err(ECONNREFUSED);
     }
-    let file = fs::lookup(AT_FDCWD as u64, unix_path(addr)?, true)?;
-    let listener = UNIX.get().get(&file.borrow().ino).and_then(Weak::upgrade);
+    let inode = fs::lookup(AT_FDCWD as u64, unix_path(addr)?, true)?;
+    let listener = UNIX.get().get(&inode.borrow().ino).and_then(Weak::upgrade);
     listener.filter(|listener| can_accept(socket, listener)).ok_or(ECONNREFUSED)
 }
 
@@ -542,15 +542,15 @@ fn connect_inside(
     let pipe = || if s.family == AF_UNIX { Pipe::socket(false) } else { Pipe::new() };
     let (to_server, to_client) = (pipe(), pipe());
     let mut l = listener.borrow_mut();
-    let server_stream = Stream { rx: Some(to_server.clone()), tx: Some(to_client.clone()) };
+    let server_ends = Ends { rx: Some(to_server.clone()), tx: Some(to_client.clone()) };
     let client_address = s.local.clone().unwrap_or(UNNAMED_UNIX.to_vec());
-    let server_state = State::Connected { stream: server_stream, peer: client_address };
+    let server_state = State::Connected { ends: server_ends, peer: client_address };
     let mut server = Socket::new(s.ty, s.family, server_state);
     server.local = l.local.clone();
     let State::Listening(queue) = &mut l.state else { unreachable!() };
     queue.push_back(Rc::new(RefCell::new(server)));
-    let client_stream = Stream { rx: Some(to_client), tx: Some(to_server) };
-    s.state = State::Connected { stream: client_stream, peer: addr.to_vec() };
+    let client_ends = Ends { rx: Some(to_client), tx: Some(to_server) };
+    s.state = State::Connected { ends: client_ends, peer: addr.to_vec() };
     sched::wake_all();
     Ok(())
 }
@@ -561,8 +561,8 @@ fn pair(ty: u32) -> [Socket; 2] {
     let packets = ty == SOCK_SEQPACKET;
     let (a, b) = (Pipe::socket(packets), Pipe::socket(packets));
     [(a.clone(), b.clone()), (b, a)].map(|(rx, tx)| {
-        let stream = Stream { rx: Some(rx), tx: Some(tx) };
-        Socket::new(ty, AF_UNIX, State::Connected { stream, peer: UNNAMED_UNIX.to_vec() })
+        let ends = Ends { rx: Some(rx), tx: Some(tx) };
+        Socket::new(ty, AF_UNIX, State::Connected { ends, peer: UNNAMED_UNIX.to_vec() })
     })
 }
 

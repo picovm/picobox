@@ -610,16 +610,16 @@ pub fn setresid(kind: Kind, new: [u64; 3]) -> Result<u64> {
     Ok(0)
 }
 
-/// After execve of `file`: a set-user-ID program runs as the file's owner
+/// After execve of `inode`: a set-user-ID program runs as the file's owner
 /// (sudo checks it is root), and the saved uid is the effective one, as
 /// POSIX's exec has it. A set-group-ID program's group isn't taken.
-pub fn exec_ids(file: &Inode) {
-    if file.dinode.mode & (S_ISGID | S_IXGRP) == S_ISGID | S_IXGRP {
+pub fn exec_ids(inode: &Inode) {
+    if inode.dinode.mode & (S_ISGID | S_IXGRP) == S_ISGID | S_IXGRP {
         crate::missing!("set-group-ID exec (not taken)");
     }
     let ids = &mut process().ids;
-    if file.dinode.mode & S_ISUID != 0 {
-        ids.euid = file.dinode.uid;
+    if inode.dinode.mode & S_ISUID != 0 {
+        ids.euid = inode.dinode.uid;
     }
     ids.suid = ids.euid;
 }
