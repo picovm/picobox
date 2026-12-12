@@ -237,8 +237,8 @@ nothing is ready by then, the kernel sends the 2 MiB pages whose frames
 are all free and POLLs again for the time left. So a timer sooner, or a
 yielding thread's 1 ms, never gives back. The delay is the guest's
 time, which the POLL's response brings (its timeout passed, nothing
-ready): a journal records it as it records every POLL, and a replay
-gives back at the same point; the host answers that POLL as any, after
+ready): a journal records it as an empty event (the guest's own:
+`journals.md`), and a replay makes it again and gives back at the same point; the host answers that POLL as any, after
 its timeout (a signal to the host, its poll interrupted, is no early
 answer: it polls again for the time left). Ten seconds is the least
 It allows: a model's turn is seconds (Crab's median 3.34 s), so the

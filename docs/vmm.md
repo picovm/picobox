@@ -140,7 +140,8 @@ argument, flags, the last two each op's own; `Response`: the call it
 responds to, the request's op and channel, so a
 journal of responses reads without a replay; a result, a count or -errno;
 and the host's time, on responses that bring something from outside: a
-RECV's (stdin's or a dialed channel's) or an ACCEPT's, none an -errno, and a POLL's;
+RECV's (stdin's or a dialed channel's) or an ACCEPT's, none an -errno, and a POLL's
+but one's own timeout, nothing ready (the guest's: `journals.md`);
 0 on the rest, which `Response::to`, the live host's constructor, keeps so;
 a replay writes the journal's recorded ones back as they were).
 A request is a `Hypercall`, an enum with a variant per operation (and
@@ -184,7 +185,7 @@ sockaddr_in6, exactly as abi's `sockaddr` writes it (flow and scope 0):
 `decode` takes no other. A response is a `Response` head, then the data given;
 its time is the host's only on a response that brings something from
 outside (a RECV's, on CONTROL or a dialed channel, or an ACCEPT's, none an
--errno, and a POLL's), 0 on the rest. A call on
+-errno, and a POLL's but its own timeout's), 0 on the rest. A call on
 a channel the host doesn't know (a branch's copy's, one a replay dialed)
 is -ECONNRESET, but a HANGUP's of all of it, 0, and a DIAL's, which dials it. errnos are Linux's, and so are
 sockaddrs in responses (sockaddr_in and sockaddr_in6, from the host's calls as they are). The VMM responds to a SEND on CONTROL, STDOUT, STDERR, or CONSOLE and to RELEASE

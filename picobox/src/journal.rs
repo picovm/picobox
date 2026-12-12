@@ -7,7 +7,9 @@
 //! a response from outside (`Host::respond`'s, all that comes in, stdin
 //! and the network, with the host's time where something came,
 //! `time.md`), as written into the hypercall buffer, a length (u32) and
-//! those bytes. A branch's file holds only its own events: its journal is its
+//! those bytes, but a POLL's own timeout, which brings nothing and is held
+//! as an empty event, its length 0 (`timed_out`): replay makes its
+//! response again. A branch's file holds only its own events: its journal is its
 //! parent's up to the end, then them (`read`). The guest is
 //! deterministic, so the same image, command, seed, and inputs give the
 //! same output and calls: replay responds from the journal, and checks only that
@@ -16,9 +18,10 @@
 //! its own result.
 
 use crate::Run;
-use crate::respond::Source;
+use crate::respond::{Source, timed_out};
 use picobox_abi::*;
 use picobox_vmm::{Host, Then, check_response};
+use std::borrow::Cow;
 use std::error::Error;
 use std::fs;
 use std::io::{self, IoSlice, Write};
@@ -143,15 +146,23 @@ impl<H: Host, W: Write> Host for Record<H, W> {
         self.host.output(channel, bytes)
     }
 
-    /// Every response, a stop's too: its head, then its data.
+    /// Every response, a stop's too: its head, then its data; a POLL's own
+    /// timeout as an empty event (`timed_out`), the guest's, which a
+    /// replay makes again.
     fn respond(&mut self, call: Hypercall, data: &mut [u8]) -> io::Result<(Response, usize, Then)> {
         let (head, n, then) = self.host.respond(call, data)?;
-        let mut response = [0; RESPONSE_HEAD];
-        head.write(&mut response);
-        let len = ((RESPONSE_HEAD + n) as u32).to_le_bytes();
+        let mut head_bytes = [0; RESPONSE_HEAD];
+        head.write(&mut head_bytes);
+        let (written_head, written_data) = if timed_out(&call, head.result, &data[..n]) {
+            (&[][..], &[][..])
+        } else {
+            (&head_bytes[..], &data[..n])
+        };
+        let len = ((written_head.len() + written_data.len()) as u32).to_le_bytes();
         // `framed`'s bytes in one writev, the data not copied (a RECV's
         // is up to 64 KiB): a response is in the file whole or not at all.
-        let mut event = [IoSlice::new(&len), IoSlice::new(&response), IoSlice::new(&data[..n])];
+        let mut event =
+            [IoSlice::new(&len), IoSlice::new(written_head), IoSlice::new(written_data)];
         let mut parts = &mut event[..];
         while !parts.is_empty() {
             let written = match self.out.write_vectored(parts) {
@@ -163,7 +174,7 @@ impl<H: Host, W: Write> Host for Record<H, W> {
             }
             IoSlice::advance_slices(&mut parts, written);
         }
-        self.end += (len.len() + RESPONSE_HEAD + n) as u64;
+        self.end += (len.len() + written_head.len() + written_data.len()) as u64;
         Ok((head, n, then))
     }
 
@@ -257,16 +268,20 @@ pub fn events(mut events: &[u8]) -> usize {
 /// as `--at` counts): stdin's inputs, a stdin with none yet (where a stop
 /// or a wait was), stdin's end, a DIAL's or LISTEN's result, and each run of reads on
 /// one dialed channel as one line (its bytes counting peeks and a
-/// datagram's sender too); POLLs and other empty responses left out.
-/// `verbose`: every response instead.
+/// datagram's sender too); POLLs and other responses with no data left
+/// out. `verbose`: every response instead, a POLL's own timeout (an empty
+/// event, `timed_out`) as "timeout".
 pub fn show(journal: &[u8], verbose: bool) -> Result<String, Box<dyn Error>> {
     let (_, mut events) = parse(journal)?;
     let mut responses = Vec::new();
     while let Ok(bytes) = field(&mut events) {
-        let head = Response::read(bytes);
-        responses.push((head, &bytes[RESPONSE_HEAD..]));
+        // None for an empty event, a POLL's own timeout: nothing recorded.
+        let response =
+            (!bytes.is_empty()).then(|| (Response::read(bytes), &bytes[RESPONSE_HEAD..]));
+        responses.push(response);
     }
-    let times: Vec<u64> = responses.iter().map(|(a, _)| a.time).filter(|&t| t > 0).collect();
+    let times: Vec<u64> =
+        responses.iter().flatten().map(|(a, _)| a.time).filter(|&t| t > 0).collect();
     let first = times.first().copied().unwrap_or(0);
     let secs = |t: u64| (t.saturating_sub(first)) as f64 / 1e9;
     let mut out = String::new();
@@ -278,7 +293,16 @@ pub fn show(journal: &[u8], verbose: bool) -> Result<String, Box<dyn Error>> {
                 &format!("{at:>8}  RECV on {channel}: {reads} reads, {bytes} bytes, {span:.3} s\n");
         }
     };
-    for (at, (response, data)) in responses.iter().enumerate() {
+    for (at, response) in responses.iter().enumerate() {
+        let Some((response, data)) = response else {
+            if verbose {
+                out += &format!(
+                    "{at:>8} {:>10} {:<14} {:>8} {:>6} \n",
+                    "-", "POLL on 0", "timeout", 0
+                );
+            }
+            continue;
+        };
         let Response { op, channel, result, time } = *response;
         if verbose {
             let t = if time > 0 { format!("{:.3}", secs(time)) } else { "-".into() };
@@ -423,6 +447,21 @@ impl<'a, H: Source> Replay<'a, H> {
     }
 }
 
+/// The bytes a journal's empty event stands for, a POLL's own timeout
+/// (`timed_out`): nothing ready, the timeout passed, no host time. For a
+/// call other than a POLL, a POLL's on channel 0 still, which that call's
+/// replay refuses.
+fn timeout_event(call: &Hypercall) -> Vec<u8> {
+    let (timeout, words) = match *call {
+        Hypercall::Poll { timeout, interests } => (timeout, interests.len()),
+        _ => (0, 0),
+    };
+    let mut event = vec![0; RESPONSE_HEAD + words * size_of::<u32>()];
+    let result = timeout as i64; // FOREVER's is -1, which `check_response` refuses
+    Response { op: POLL, channel: 0, result, time: 0 }.write(&mut event);
+    event
+}
+
 fn diverged(what: &str) -> io::Error {
     io::Error::other(format!("the replay diverged: {what}"))
 }
@@ -435,13 +474,17 @@ impl<H: Source> Host for Replay<'_, H> {
     /// From the journal, if it responds to this call (its op and channel, in
     /// the response's head): the VM's sockets are never used (the outside
     /// world isn't there); one that doesn't fit the call (`check_response`) is a
-    /// corrupted journal's, or a diverged run's.
+    /// corrupted journal's, or a diverged run's. An empty event is a POLL's
+    /// own timeout, its response made here (`timeout_event`).
     fn respond(&mut self, call: Hypercall, data: &mut [u8]) -> io::Result<(Response, usize, Then)> {
         if self.events.is_empty() {
             return Err(diverged("the program asked for input past its end"));
         }
-        let bytes = field(&mut self.events)?;
-        let (asked, got) = (Response::to(&call, 0, 0), Response::read(bytes));
+        let bytes: Cow<[u8]> = match field(&mut self.events)? {
+            [] => timeout_event(&call).into(),
+            event => event.into(),
+        };
+        let (asked, got) = (Response::to(&call, 0, 0), Response::read(&bytes));
         if (asked.op, asked.channel) != (got.op, got.channel) {
             let at = self.at;
             let asked = call_name(asked.op, asked.channel);
@@ -473,12 +516,15 @@ mod tests {
     use crate::respond::{Input, Live};
     use picobox_vmm::{Exit, Ran};
     use std::fs::File;
+    use std::os::fd::{AsRawFd, RawFd};
 
     /// Stands in for a VM's host: stdin from a list, output kept.
     #[derive(Default)]
     struct Fake {
         inputs: Vec<&'static [u8]>,
         output: Vec<u8>,
+        /// What a POLL awaiting CONTROL polls (`Source::stdin_fd`).
+        stdin_fd: Option<RawFd>,
     }
 
     impl Source for Fake {
@@ -492,6 +538,9 @@ mod tests {
             let input = self.inputs.remove(0);
             buf[..input.len()].copy_from_slice(input);
             Ok(Input::Read(input.len()))
+        }
+        fn stdin_fd(&self) -> Option<RawFd> {
+            self.stdin_fd
         }
     }
 
@@ -853,6 +902,50 @@ mod tests {
         let verbose = show(&journal, true).unwrap();
         let lines: String = verbose.lines().skip(2).take(2).map(|l| format!("{l}\n")).collect();
         assert_eq!(lines, every);
+    }
+
+    /// A POLL's own timeouts, a run of them before an input, each the
+    /// guest's: answered with nothing ready and no host time, recorded as
+    /// empty events (4 bytes each), and made again by the replay as the
+    /// run had them, its words too; a call other than a POLL at
+    /// one is caught.
+    #[test]
+    fn timeouts_record_as_empty_events() {
+        // Stdin a pipe nothing is written to: CONTROL awaited, never ready.
+        let (stdin, _writer) = io::pipe().unwrap();
+        let interests = [pair((CONTROL, 1))]; // POLLIN
+        let wait = Hypercall::Poll { timeout: 1_000_000, interests: &interests };
+        let respond = |host: &mut dyn Host| {
+            let mut words = [9; 4];
+            let (head, n, _) = host.respond(wait, &mut words).unwrap();
+            (head, words[..n].to_vec())
+        };
+        let fake = Fake {
+            inputs: vec![b"x\n", b""],
+            stdin_fd: Some(stdin.as_raw_fd()),
+            ..Fake::default()
+        };
+        let mut journal = Vec::new();
+        let mut rec = Record::new(Live::new(fake), &mut journal, &header()).unwrap();
+        let ran: Vec<_> = (0..3).map(|_| respond(&mut rec)).collect();
+        let Ran::Exited(_) = guest(&mut rec).unwrap() else { panic!("paused") };
+        rec.finish().unwrap();
+        let timed_out = Response { op: POLL, channel: 0, result: 1_000_000, time: 0 };
+        assert_eq!(ran, vec![(timed_out, vec![0; 4]); 3]);
+        let events = parse(&journal).unwrap().1;
+        assert_eq!(events[..12], [0; 12]);
+        let shown = show(&journal, true).unwrap();
+        let line = "       0          - POLL on 0       timeout      0 \n";
+        assert!(shown.starts_with(line), "{shown}");
+        let mut replay = Replay::new(Fake::default(), &journal).unwrap();
+        let replayed: Vec<_> = (0..3).map(|_| respond(&mut replay)).collect();
+        assert_eq!(replayed, ran);
+        let Ran::Exited(_) = guest(&mut replay).unwrap() else { panic!("paused") };
+        assert_eq!(replay.finish().unwrap().output, b"> x\n");
+        let mut replay = Replay::new(Fake::default(), &journal).unwrap();
+        let err = ask(&mut replay, 64).unwrap_err();
+        let want = "event 0: the run asked RECV on 0, the recording's response was POLL on 0";
+        assert!(err.to_string().ends_with(want), "{err}");
     }
 
     #[test]

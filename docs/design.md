@@ -174,7 +174,10 @@ interception.
   the VMM, in the calls' responses: stdin, the network's bytes and
   readiness, the host's time (when the guest gives memory back follows from
   them), and a branch (a POLL answered early: `memory.md`). Only one call waits (POLL), for time
-  to pass or for a host channel. A read of stdin with nothing read ahead
+  to pass or for a host channel; one that waited out its timeout with
+  nothing ready brought nothing, so its response carries no host time
+  and its event is empty (`journals.md`): the journal holds what the
+  outside decided. A read of stdin with nothing read ahead
   asks the host for the next input (a RECV on CONTROL; `pbox run -i`'s
   host responds when input comes, the VM waiting); with none yet in a
   live environment (-EAGAIN), the thread waits as a host socket's reader does, other

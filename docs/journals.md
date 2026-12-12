@@ -22,13 +22,26 @@ then each response from outside, as written into the
 hypercall buffer, a length and the bytes (one kind for every call's,
 `Host::respond`'s, `vmm.md`: a RECV's (on CONTROL or a dialed channel), a
 DIAL's, LISTEN's, ACCEPT's, SEND's, POLL's, or HANGUP's result and bytes, and the host's time, 0
-where nothing came, `time.md`). Output, pages given back (RELEASE), the calls'
+where nothing came, `time.md`). A POLL's own timeout (it waited out
+its timeout, or a zero one looked, and nothing was ready) brings nothing
+from outside: the guest could predict it, so its response carries no
+host time and its event is empty, its length 0 and nothing after
+(`respond::timed_out`), and a replay, at a POLL, makes that
+response again (the timeout passed, nothing ready). It keeps its
+event, so indexes count it as before: 4 bytes, not 28 and a word a
+channel, so a desktop's journal is about 28% smaller (E2's sessions,
+the measurements).
+At an empty event, the replay makes as many words as its own POLL
+awaits: a diverged replay whose POLL awaits more channels or fewer
+is not caught there.
+Output, pages given back (RELEASE), the calls'
 requests, and the exit aren't recorded; a give-back follows from a POLL's
-response (its timeout passed, or the host's early answer after a
-branch, nothing ready: `memory.md`), so a replay gives back where the
+response (its timeout passed, an empty event, or the host's early
+answer after a branch, nothing ready, recorded whole: `memory.md`), so a replay gives back where the
 run did. It wraps the `Host`, so it sees
 exactly what crosses the boundary. Each response is one writev (its
-length, head, and data, the data not copied), made before the guest is
+length, head, and data, the data not copied; an empty event's, its
+length alone), made before the guest is
 handed it; nothing buffers or fsyncs a journal, so a VMM that dies loses
 no response its guest had (at most the one it was writing, cut short),
 and a host that crashes loses what writeback hadn't reached the disk. Output is not kept: the guest is
@@ -49,7 +62,8 @@ recorded, then exits by itself:
   program asked for input past its end";
 - a call other than the one the next response names (each response's head
   holds its call's op and channel) fails there, "event 2008: the run
-  asked RECV on 5, the recording's response was POLL on 0";
+  asked RECV on 5, the recording's response was POLL on 0" (an empty
+  event names a POLL on 0);
 - an exit while responses are left fails there, "the program exited
   early";
 - a response longer than the call's buffer fails, "a smaller buffer";
@@ -199,10 +213,11 @@ index starts just before it): stdin's inputs with their text (a live
 environment's commands), a stdin with none yet (where a stop or a wait
 came), stdin's end ("stdin closed"), a DIAL's or LISTEN's result, and each run of
 reads on one dialed channel as one line (count, bytes, time). POLLs and
-other empty responses are left out. The bytes are the responses' data as
+other responses with no data are left out. The bytes are the responses' data as
 the guest got it: a peek (`MSG_PEEK`) and the read after it both count,
 and a datagram's 28-byte sender before its bytes does too. `-v` shows
 them apart: every event on its own line (a peek is one, the read after
 it another), with its index, seconds since the first host time (`-`
 for none), its call (its op and channel: a read of stdin is "RECV on 0"), its result (a datagram's bytes alone) and its
-length (with the sender), and its first 32 bytes escaped.
+length (with the sender), and its first 32 bytes escaped; a POLL's own
+timeout, its empty event, shows "timeout" for its result.

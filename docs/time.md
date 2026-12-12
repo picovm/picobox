@@ -42,9 +42,13 @@ virtual. The boot time starts at the image's creation (its config's `created`, b
 the future and a run with no network repeats exactly. Every response
 that brings something from outside carries the host's time
 (`Response::time`, only on a call that brings input: abi's `Response::to`): a POLL's (the network's, a look that doesn't wait
-too) and a stdin RECV's (below) or a RECV's of a connection's bytes or its
-end, or an ACCEPT's connection; the rest carry 0 (a DIAL's, SEND's, HANGUP's, a read's -errno). So the wall clock catches up to real time whenever the
-network is waited on or read (journaled with the response, so a replay
+too) but one that ended at its own timeout, and a stdin RECV's (below) or a RECV's of a connection's bytes or its
+end, or an ACCEPT's connection; the rest carry 0 (a DIAL's, SEND's, HANGUP's, a read's -errno). A POLL that waited out its timeout, or a zero one that
+looked, and found nothing ready brings nothing: it carries 0, the
+guest's clock moves by exactly the timeout, and the journal holds it as
+an empty event (`journals.md`); one answered early (a later change's after
+a branch, nothing ready) still carries the host's time. So the wall clock catches up to real time whenever a
+POLL finds something ready or something is read (journaled with the response, so a replay
 sees the same), and the boot time moves forward (never
 back) so that the wall clock reads it (`catch_up_boot_time`). A blocking
 connect waits in the VMM, whose DIAL response carries no time, so no

@@ -29,6 +29,18 @@ fn host_time() -> u64 {
     now.map_or(0, |d| d.as_nanos() as u64)
 }
 
+/// Whether a response (its result and data) is a POLL's own timeout:
+/// nothing ready and the timeout passed (a zero one's look finding
+/// nothing too). The guest can predict it, so it carries no host time,
+/// and a journal holds it as an empty event, which a replay makes again
+/// (`journal::timeout_event`). The early answer after a branch (result
+/// 0, its timeout not passed) is not one.
+pub(crate) fn timed_out(call: &Hypercall, result: i64, data: &[u8]) -> bool {
+    let Hypercall::Poll { timeout, .. } = *call else { return false };
+    let nothing_ready = data.iter().all(|&byte| byte == 0);
+    result as u64 == timeout && nothing_ready
+}
+
 /// What a read of stdin found (`Source::stdin`).
 pub enum Input {
     /// So many bytes: 0 at its end.
@@ -124,8 +136,10 @@ impl<S: Source> Host for Live<S> {
                 // No stdin fd is -1, which a poll skips.
                 let stdin = self.source.stdin_fd().unwrap_or(-1);
                 let (result, len) = self.net.respond(call, data, stdin);
-                // With the host's time where input came: a result not -errno (a POLL's never is).
-                let time = if result >= 0 { host_time() } else { 0 };
+                // With the host's time where input came: a result not -errno (a POLL's never is),
+                // nor a POLL's own timeout, which brings nothing.
+                let came = result >= 0 && !timed_out(&call, result, &data[..len]);
+                let time = if came { host_time() } else { 0 };
                 return Ok((Response::to(&call, result, time), len, Then::Run));
             }
         };
