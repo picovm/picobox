@@ -72,9 +72,9 @@ impl OpenFile {
         Ok(n as u64)
     }
 
-    /// Write `bytes` at the position (a regular file's, which moves past
-    /// them, or its end with O_APPEND): the bytes taken.
-    fn write(&mut self, bytes: &[u8]) -> Result<u64> {
+    /// Write `bytes` at `off` (a regular file's; its end with O_APPEND, a
+    /// pwrite's too, as Linux's): the bytes taken, and where they went.
+    fn write_at(&self, bytes: &[u8], off: u64) -> Result<(u64, u64)> {
         if !self.writable() {
             return Err(EBADF);
         }
@@ -82,11 +82,9 @@ impl OpenFile {
         let mut node = self.node.borrow_mut();
         let n = match &mut node.kind {
             Kind::File(_) => {
-                let pos = if self.flags & O_APPEND != 0 { node.inode.size } else { self.pos };
+                let at = if self.flags & O_APPEND != 0 { node.inode.size } else { off };
                 drop(node); // fs::write borrows it
-                let n = fs::write(&self.node, pos, bytes)? as u64;
-                self.pos = pos + n;
-                n
+                return Ok((fs::write(&self.node, at, bytes)? as u64, at));
             }
             Kind::Dev(dev) => dev.write(bytes) as u64,
             // SIGPIPE if no reader is left (a socket's is `socket::send_to`'s,
@@ -99,15 +97,7 @@ impl OpenFile {
             // An epoll fd's (a directory isn't opened to write).
             _ => return Err(EINVAL),
         };
-        Ok(n)
-    }
-
-    /// pwrite's: a write at `pos`, the position unchanged.
-    fn write_at(&mut self, bytes: &[u8], pos: u64) -> Result<u64> {
-        let old = core::mem::replace(&mut self.pos, pos);
-        let n = self.write(bytes);
-        self.pos = old;
-        n
+        Ok((n, off))
     }
 
     /// What the file is ready for, as POLL* bits (the same values as
@@ -253,11 +243,15 @@ pub fn pread64(fd: u64, buf: u64, len: u64, off: u64) -> Result<u64> {
 }
 
 pub fn write(fd: u64, buf: u64, len: u64) -> Result<u64> {
-    fd::get(fd)?.borrow_mut().write(mm::bytes(buf, len as usize)?)
+    let f = fd::get(fd)?;
+    let mut f = f.borrow_mut();
+    let (n, at) = f.write_at(mm::bytes(buf, len as usize)?, f.pos)?;
+    f.pos = at + n;
+    Ok(n)
 }
 
 pub fn pwrite64(fd: u64, buf: u64, len: u64, off: u64) -> Result<u64> {
-    fd::get(fd)?.borrow_mut().write_at(mm::bytes(buf, len as usize)?, off)
+    Ok(fd::get(fd)?.borrow().write_at(mm::bytes(buf, len as usize)?, off)?.0)
 }
 
 pub fn lseek(fd: u64, off: u64, whence: u64) -> Result<u64> {
@@ -394,14 +388,12 @@ pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Re
     let pos = at(in_off)?.unwrap_or(input.borrow().pos);
     let n = input.borrow().read_at(&mut buf[..len], pos)?;
     let bytes = &buf[..n as usize];
-    let written = match at(out_off)? {
-        None => out.borrow_mut().write(bytes)?,
-        Some(to) => {
-            let w = out.borrow_mut().write_at(bytes, to)?;
-            mm::write_struct(out_off, &(to + w))?;
-            w
-        }
-    };
+    let to = at(out_off)?.unwrap_or(out.borrow().pos);
+    let (written, to) = out.borrow().write_at(bytes, to)?;
+    match out_off {
+        0 => out.borrow_mut().pos = to + written,
+        _ => mm::write_struct(out_off, &(to + written))?,
+    }
     match in_off {
         0 => input.borrow_mut().pos = pos + written,
         _ => mm::write_struct(in_off, &(pos + written))?,
