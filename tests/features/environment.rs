@@ -29,6 +29,25 @@ static FORKING: Mutex<()> = Mutex::new(());
 /// its nonce and the exit code.
 const NONCE: &str = "5eb7c0de";
 
+/// An exec's deadline ends a command that never stops writing (`yes`),
+/// as it does one that writes nothing: every read finding output must
+/// not hold the deadline off.
+#[test]
+fn a_deadline_ends_a_command_that_keeps_writing() {
+    let served = Served::start("deadline-writing");
+    let env = served.env.clone();
+    let (done, ended) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let argv = ["yes".to_owned()];
+        let deadline = Some(std::time::Instant::now() + std::time::Duration::from_secs(1));
+        let (out, err) = (&mut io::sink(), &mut io::sink());
+        let ran = env.exec("", "", &argv, &[], 0, deadline, None, out, err);
+        let _ = done.send(ran.map(|_| ()).map_err(|e| e.kind()));
+    });
+    let ran = ended.recv_timeout(std::time::Duration::from_secs(30));
+    assert_eq!(ran, Ok(Err(io::ErrorKind::TimedOut)), "not ended within 30 s of a 1 s deadline");
+}
+
 /// Commands run one at a time in one VM, each seeing what the last left,
 /// with their output and errors apart (in the order written), the exit
 /// code, a directory, stdin, and arguments holding backslashes and

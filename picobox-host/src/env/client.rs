@@ -12,7 +12,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 /// A live environment, what `pbox exec`, `pbox branch`, `pbox snapshot`,
 /// `pbox checkpoint`, and `pbox stop` take: requests on its API
@@ -240,9 +240,13 @@ fn replies(
 ) -> io::Result<Exited> {
     loop {
         if let Some(deadline) = deadline {
-            // A timeout of zero is refused: one passed waits a nanosecond.
+            // Checked before each read, not only by its timeout: a command
+            // that never stops writing (`yes`) has a reply for every read.
             let left = deadline.saturating_duration_since(Instant::now());
-            s.set_read_timeout(Some(left.max(Duration::from_nanos(1))))?;
+            if left.is_zero() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            s.set_read_timeout(Some(left))?;
         }
         let ended = || io::Error::other("the command ended unfinished");
         let (kind, payload) = read_message(s).map_err(|e| match e.kind() {
