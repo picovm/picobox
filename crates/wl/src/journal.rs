@@ -1,20 +1,20 @@
-//! Journals: what a run took in, to replay it. A journal is a JSON header
-//! line (what ran, and when: see `Header`), then a record per read of
-//! stdin (`I`, then `T`: when it came) and per network answer (`N`), each
-//! the tag, a length (u32), and the bytes; at the end come `E`, the exit (u16: the code, or 256 for
+//! Journals: what a run took in, to replay it. A journal is records, each
+//! a tag, then its fields, each a length (u32) and the bytes: first `H`,
+//! what ran and when (see `Header`), then a record per read of
+//! stdin (`I`, then `T`: when it came) and per network answer (`N`); at
+//! the end come `E`, the exit (u16: the code, or 256 for
 //! a kernel panic), and a hash (u64) of all the run sent out: its output,
 //! errors, and network requests. The guest is deterministic, so the same image,
 //! command, and inputs give the same output and requests: replay answers
 //! from the journal and checks the hash. Output isn't kept: the replay
 //! makes it again.
 
-use serde::{Deserialize, Serialize};
 use std::error::Error;
 use std::io::{self, Write};
 use worldline_vmm::{Exit, Host, Mmap, Vm};
 
 /// What a journal ran: enough, with the image, to run it again.
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, PartialEq)]
 pub struct Header {
     /// The image: its manifest digest (hex), as `wl run` records it, or a
     /// reference.
@@ -24,10 +24,8 @@ pub struct Header {
     pub cwd: String,
     pub stdin: bool,
     /// The wall clock at boot, in ns since 1970 (see the kernel's time.rs).
-    #[serde(default)]
     pub time: u64,
-    /// RAM's size, in bytes (a journal from before had `RAM_SIZE`).
-    #[serde(default = "ram_size")]
+    /// RAM's size, in bytes.
     pub memory: u64,
 }
 
@@ -38,10 +36,6 @@ impl Header {
         let env: Vec<&str> = self.env.iter().map(String::as_str).collect();
         Vm::new(image, &cmd, &env, &self.cwd, self.time, self.stdin, self.memory)
     }
-}
-
-fn ram_size() -> u64 {
-    worldline_vmm::RAM_SIZE
 }
 
 /// FNV-1a over what a run sends out, each piece tagged and with its length.
@@ -77,9 +71,25 @@ pub struct Record<H, W: Write> {
 }
 
 impl<H: Host, W: Write> Record<H, W> {
-    pub fn new(host: H, mut out: W, header: &Header) -> io::Result<Self> {
-        writeln!(out, "{}", serde_json::to_string(header)?)?;
-        Ok(Record { host, out, sent: Sent::new() })
+    pub fn new(host: H, out: W, header: &Header) -> io::Result<Self> {
+        let mut record = Record { host, out, sent: Sent::new() };
+        // Each string ends in a NUL, which no argument or variable can hold.
+        let strings =
+            |v: &[String]| v.iter().flat_map(|s| s.bytes().chain([0])).collect::<Vec<_>>();
+        let h = header;
+        record.record(
+            b'H',
+            &[
+                h.image.as_bytes(),
+                &strings(&h.cmd),
+                &strings(&h.env),
+                h.cwd.as_bytes(),
+                &[h.stdin as u8],
+                &h.time.to_le_bytes(),
+                &h.memory.to_le_bytes(),
+            ],
+        )?;
+        Ok(record)
     }
 
     /// A record: its tag, then each of `parts` with its length.
@@ -146,11 +156,45 @@ impl<H: Host, W: Write> Host for Record<H, W> {
     }
 }
 
-/// Split a journal into its header and records.
+/// Split a journal into its header and the records after.
 pub fn parse(journal: &[u8]) -> Result<(Header, &[u8]), Box<dyn Error>> {
-    let end = journal.iter().position(|&b| b == b'\n').ok_or("no header")?;
-    let header = serde_json::from_slice(&journal[..end])?;
-    Ok((header, &journal[end + 1..]))
+    let mut records = journal;
+    if take(&mut records, 1)? != b"H" {
+        return Err("not a journal".into());
+    }
+    let mut field = || field(&mut records);
+    let string = |bytes: &[u8]| String::from_utf8(bytes.to_vec());
+    let strings = |bytes: &[u8]| {
+        let mut strings: Vec<&[u8]> = bytes.split(|&b| b == 0).collect();
+        strings.pop(); // after the last NUL
+        strings.into_iter().map(string).collect::<Result<Vec<_>, _>>()
+    };
+    let header = Header {
+        image: string(field()?)?,
+        cmd: strings(field()?)?,
+        env: strings(field()?)?,
+        cwd: string(field()?)?,
+        stdin: field()? == [1],
+        time: u64::from_le_bytes(field()?.try_into()?),
+        memory: u64::from_le_bytes(field()?.try_into()?),
+    };
+    Ok((header, records))
+}
+
+/// The next `n` bytes of `records`.
+fn take<'a>(records: &mut &'a [u8], n: usize) -> io::Result<&'a [u8]> {
+    if records.len() < n {
+        return Err(diverged("the journal is cut short"));
+    }
+    let (taken, rest) = records.split_at(n);
+    *records = rest;
+    Ok(taken)
+}
+
+/// The next field of `records`: its length, then its bytes.
+fn field<'a>(records: &mut &'a [u8]) -> io::Result<&'a [u8]> {
+    let n = u32::from_le_bytes(take(records, 4)?.try_into().unwrap());
+    take(records, n as usize)
 }
 
 /// Replays a journal's records: input comes from them; output goes to
@@ -171,12 +215,7 @@ impl<'a, H: Host> Replay<'a, H> {
     }
 
     fn take(&mut self, n: usize) -> io::Result<&'a [u8]> {
-        if self.records.len() < n {
-            return Err(diverged("the journal is cut short"));
-        }
-        let (taken, rest) = self.records.split_at(n);
-        self.records = rest;
-        Ok(taken)
+        take(&mut self.records, n)
     }
 
     /// The next record, which must be a `tag` record (`what` the run did
@@ -185,12 +224,7 @@ impl<'a, H: Host> Replay<'a, H> {
         if self.take(1)? != [tag] {
             return Err(diverged(what));
         }
-        self.bytes()
-    }
-
-    fn bytes(&mut self) -> io::Result<&'a [u8]> {
-        let n = u32::from_le_bytes(self.take(4)?.try_into().unwrap());
-        self.take(n as usize)
+        field(&mut self.records)
     }
 
     /// Recorded bytes for a guest's buffer.
@@ -327,6 +361,17 @@ mod tests {
         let mut replay = Replay::new(Fake::default(), records);
         let exit = guest(&mut replay, say)?;
         Ok(replay.finish(&exit)?.output)
+    }
+
+    /// No arguments, one empty one, and several read back as written.
+    #[test]
+    fn header_round_trips() {
+        for cmd in [vec![], vec![String::new()], vec!["a b".into(), String::new()]] {
+            let h = Header { cmd, ..header() };
+            let mut journal = Vec::new();
+            Record::new(Fake::default(), &mut journal, &h).unwrap();
+            assert_eq!(parse(&journal).unwrap().0, h);
+        }
     }
 
     #[test]

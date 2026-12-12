@@ -44,7 +44,7 @@ worldline-vmm = { path = "../crates/vmm" }
 
 [dev-dependencies]
 libc = "0.2"
-tar = "0.4.46"
+tar = { version = "0.4.46", default-features = false }
 worldline-image = { workspace = true, features = ["std"] }
 
 # programs.rs runs the guest test programs in the VM.

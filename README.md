@@ -80,7 +80,7 @@ host faulting pages in.
 ## Quick start
 
 ```sh
-./setup.sh                                # what's missing: gcc, curl, skopeo, rustup
+./setup.sh                                # what's missing: gcc, curl, rustup
 cargo install --locked --path crates/wl   # wl into ~/.cargo/bin
 wl run busybox:musl echo hello            # pulls the image, runs it: hello
 ```

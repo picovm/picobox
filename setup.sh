@@ -15,7 +15,6 @@ apt_install() {
 missing=
 command -v cc >/dev/null || missing="$missing gcc" # drives Rust's linker
 command -v curl >/dev/null || missing="$missing curl"
-command -v skopeo >/dev/null || missing="$missing skopeo" # wl pulls images with it
 apt_install $missing
 
 if [ "$1" = --all ]; then

@@ -6,30 +6,39 @@ run, no overlay, and VMs share one copy in the host's page cache.
 
 ## How images work
 
-`wl pull` fetches an image with skopeo into one shared OCI layout,
-`oci/` in the data directory, and flattens it into our read-only format
+`wl pull` fetches an image from its registry into `blobs/` in the data
+directory, and flattens it into our read-only format
 in `images/` there: a file tree whose directories' children are sorted
 (so a directory lists in the same order everywhere) and whose larger
 files' data is page-aligned (so it can be mapped
 in place). The format is described in `crates/image/src/lib.rs`.
 
 The data directory, `~/.local/share/worldline` (`store::data_dir`), the
-same whatever directory `wl` runs in: images pulled with skopeo into one OCI layout shared
-by all of them (the source of truth: compressed, each layer stored once),
-and our images flattened from them (a cache):
+same whatever directory `wl` runs in: images pulled, each manifest, config,
+and layer as the registry serves it and named by its digest (the source
+of truth: compressed, each layer stored once), and our images flattened
+from them (a cache):
 
 ```text
-oci/index.json          reference (as given, e.g. busybox:musl) -> manifest digest
-oci/blobs/sha256/<hex>  manifests, configs, layers
-oci/.lock               held while skopeo pulls
+refs/<reference>        a reference in full (docker.io/library/busybox:musl)
+                        -> the hex of its manifest's sha256 digest
+blobs/<hex>             manifests, configs, layers, by their sha256 digest
 images/<hex>            our image of manifest <hex>; delete to rebuild
 run/<id>.sock           a live environment's (wl run -d)
 run/<id>.log            its kernel messages, with WL_LOG=1
 ```
 
-`store.rs` pulls and resolves references (one pull at a time, under a
-lock on the store: skopeo rewrites `index.json`, and pulls at once lost
-each other's images); flattening (`import.rs`)
+`store.rs` pulls and resolves references with its own registry client
+(HTTPS with `ureq`, sha256 with `ring`): it reads a reference as docker
+does (`busybox` is `docker.io/library/busybox:latest`), logs in
+anonymously when the registry asks (a bearer token from the realm its
+401 names), and fetches the linux/amd64 manifest (from a multi-platform
+index), stored as served so that its digest is the registry's, then the
+config and layers it names that aren't there yet, fetched at once (each
+retried once) and each checked against its digest as it streams in.
+Every file is written aside, synced, and renamed into place (or removed
+if the write fails), so pulls at once (every `wl` shares the store) need
+no lock. Registries that need a login aren't supported. Flattening (`import.rs`)
 applies the layers in order, streaming, honoring whiteouts (which delete
 from lower layers only), into a `Builder` (`builder.rs`), which writes
 the format; the VMM never parses an image. The format (`crates/image/src/lib.rs`, the contract between

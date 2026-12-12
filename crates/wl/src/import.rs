@@ -1,7 +1,8 @@
-//! Flatten an image from a local OCI image layout (as skopeo writes it):
+//! Flatten an image pulled into the store (see `store`):
 //! apply its layers in order, honoring whiteouts. Runs on the host, once per
 //! image; the VMM itself never parses images.
 
+use crate::store;
 use serde_json::Value;
 use std::error::Error;
 use std::fs::File;
@@ -10,10 +11,10 @@ use std::path::Path;
 use worldline_image::{Builder, Kind, Node};
 
 /// Write `out` the image whose manifest has digest sha256:`manifest`, in the
-/// OCI layout `data`/oci (see `store`).
+/// store `data` (see `store`).
 pub fn import<W: Write + Seek>(data: &Path, manifest: &str, out: W) -> Result<W, Box<dyn Error>> {
-    // skopeo verified every blob's digest when it fetched it.
-    let blob = |hex: &str| File::open(data.join("oci/blobs/sha256").join(hex));
+    // The pull checked every blob's digest.
+    let blob = |hex: &str| File::open(store::blob(data, hex));
     let manifest: Value = serde_json::from_reader(blob(manifest)?)?;
 
     // Layers stream through: decompressed as read, file contents straight
@@ -21,11 +22,11 @@ pub fn import<W: Write + Seek>(data: &Path, manifest: &str, out: W) -> Result<W,
     let mut tree = Builder::new(out)?;
     for layer in manifest["layers"].as_array().ok_or("no layers")? {
         let media_type = layer["mediaType"].as_str().unwrap_or("");
-        if !media_type.ends_with("tar+gzip") {
+        // OCI's and Docker's names for the same thing.
+        if !media_type.ends_with("tar+gzip") && !media_type.ends_with("tar.gzip") {
             return Err(format!("unsupported layer type {media_type}").into());
         }
-        let digest = layer["digest"].as_str().unwrap_or("");
-        let hex = digest.strip_prefix("sha256:").ok_or("not a sha256 digest")?;
+        let hex = store::sha256_hex(layer["digest"].as_str().unwrap_or(""))?;
         tree.new_layer();
         apply_layer(&mut tree, flate2::read::GzDecoder::new(blob(hex)?))?;
     }
@@ -83,7 +84,7 @@ fn apply_layer<W: Write + Seek>(
     Ok(())
 }
 
-/// Import two-layer OCI layouts built here, and read the result back.
+/// Import two-layer images built here, and read the result back.
 #[cfg(test)]
 mod tests {
     use super::import;
@@ -134,11 +135,11 @@ mod tests {
     }
 
     /// Store a blob and return its digest's hex. The importer doesn't check
-    /// digests (skopeo does), so any unique name will do.
+    /// digests (the pull does), so any unique name will do.
     fn blob(dir: &Path, data: &[u8]) -> String {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let hex = format!("{:064x}", NEXT.fetch_add(1, Ordering::Relaxed));
-        fs::write(dir.join("oci/blobs/sha256").join(&hex), data).unwrap();
+        fs::write(dir.join("blobs").join(&hex), data).unwrap();
         hex
     }
 
@@ -148,11 +149,11 @@ mod tests {
 
     const GZIP: &str = "application/vnd.oci.image.layer.v1.tar+gzip";
 
-    /// A data directory whose OCI layout holds one image of `layers` (of
+    /// A data directory whose store holds one image of `layers` (of
     /// `media_type`); returns its manifest digest.
     fn layout(dir: &Path, media_type: &str, layers: &[Vec<u8>]) -> String {
         let _ = fs::remove_dir_all(dir);
-        fs::create_dir_all(dir.join("oci/blobs/sha256")).unwrap();
+        fs::create_dir_all(dir.join("blobs")).unwrap();
         let layers: Vec<String> =
             layers.iter().map(|l| descriptor(media_type, &blob(dir, l))).collect();
         let config = descriptor("application/vnd.oci.image.config.v1+json", &blob(dir, b"{}"));
@@ -280,6 +281,17 @@ mod tests {
         let layer = tar_layer(|t| link(t, tar::EntryType::Link, "a", "nowhere"));
         let err = build("link", GZIP, &[layer]).unwrap_err();
         assert!(err.contains("missing nowhere"), "{err}");
+    }
+
+    /// Docker's name for a gzip tar layer, as images built with docker
+    /// (SWE-bench's) have, is read as OCI's.
+    #[test]
+    fn docker_layers() {
+        let docker = "application/vnd.docker.image.rootfs.diff.tar.gzip";
+        let layer = tar_layer(|t| file(t, "f", b"x"));
+        let img = build("docker", docker, &[layer]).unwrap();
+        let img = Image::new(&img).unwrap();
+        assert!(img.child(&img.root(), b"f").is_some());
     }
 
     #[test]
