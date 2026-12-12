@@ -280,13 +280,14 @@ fn bucket(key: Key) -> usize {
         Key::Vfork { child: id } | Key::Channel(id) | Key::Process(id) => id as u64,
         Key::Object(n) | Key::PipeRoom(n) | Key::Epoll(n) | Key::Locks(n) => n,
     };
-    // Its hash, of 6 bits (a multiplicative hash's top ones).
-    (n.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 58) as usize
+    // Its hash: a multiplicative hash's top bits, as many as BUCKETS needs.
+    (n.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> (64 - BUCKETS.ilog2())) as usize
 }
 
-/// How many lists the waiters are in (`Sched.waiters`): one of 6 bits'
-/// hash.
-const BUCKETS: usize = 64;
+/// How many lists the waiters are in (`Sched.waiters`), a power of two:
+/// `bucket` takes as many of the hash's bits (8). Measured, 16 to 256
+/// (the measurements' tuning constants).
+const BUCKETS: usize = 256;
 
 /// Thread `slot`, about to wait, joins the list of each key it waits on,
 /// a list's stale waiters gone first if it would grow. Out of line: inlined
