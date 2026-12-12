@@ -3,15 +3,15 @@
 //! apart, and Ubuntu 26.04's uutils coreutils.
 
 use host::{Exit, Mmap};
-use kernook_image::index::Index;
+use kernook_image::meta::Meta;
 use kernook_image::{layer, merge, root};
-use kernook_tests::{Outcome, image, reference, vm, vm_log, with_index};
+use kernook_tests::{Outcome, image, reference, vm, vm_log, with_meta};
 
 fn busybox() -> &'static [Mmap] {
     image(&reference("busybox"))
 }
 
-/// The kernel's file system over layers (their index), as busybox's
+/// The kernel's file system over layers (their metadata), as busybox's
 /// applets see it:
 /// whiteouts, opaque and implied directories, a file over a directory
 /// and a directory over a file, hard links in two layers, one across
@@ -24,7 +24,7 @@ fn busybox() -> &'static [Mmap] {
 fn layers_in_the_kernel() {
     use kernook_tests::{Content::*, layer_of};
     let (_, image) = host::store::image(&host::store::data_dir(), &reference("busybox")).unwrap();
-    // The kernel's, its one layer, and /etc's (not its index): ours go
+    // The kernel's, its one layer, and /etc's (not its metadata): ours go
     // between the last two.
     let mut files = image.into_iter();
     let [base, busybox, etc] = [(); 3].map(|_| files.next().unwrap());
@@ -73,7 +73,7 @@ fn layers_in_the_kernel() {
         ],
     );
     let layers = [base, busybox, l1, l2, l3, etc];
-    let layers = with_index("kernel", layers.into());
+    let layers = with_meta("kernel", layers.into());
     // Queries that look names up in /m before it is listed, and again after.
     let queries = "stat -c '%h %a %n' /m /m/t /m/d; \
         for p in d/b o/old w/old f/old gone; do [ -e /m/$p ] && echo $p shows; done; \
@@ -109,7 +109,7 @@ fn layers_in_the_kernel() {
 
 /// File-reading applets see the image.
 /// A name's key is its first eight bytes, big-endian, zero-padded, at
-/// every length around eight (the lookup's and the index writer's one
+/// every length around eight (the lookup's and the metadata writer's one
 /// function, its bytes no longer copied).
 #[test]
 fn a_name_s_key_is_its_first_eight_bytes() {
@@ -118,16 +118,16 @@ fn a_name_s_key_is_its_first_eight_bytes() {
         let mut padded = [0; 8];
         let n = len.min(8);
         padded[..n].copy_from_slice(&name[..n]);
-        let key = kernook_image::index::key(&name[..len]);
+        let key = kernook_image::meta::key(&name[..len]);
         assert_eq!(key, u64::from_be_bytes(padded), "a name of {len} bytes");
     }
-    assert!(kernook_image::index::key(b"a") < kernook_image::index::key(b"a\x01"));
+    assert!(kernook_image::meta::key(b"a") < kernook_image::meta::key(b"a\x01"));
 }
 
 #[test]
 fn busybox_files() {
-    let (_index, layers) = busybox().split_last().unwrap();
-    let layers: Vec<Index> = layers.iter().map(|l| layer(l)).collect();
+    let (_meta, layers) = busybox().split_last().unwrap();
+    let layers: Vec<Meta> = layers.iter().map(|l| layer(l)).collect();
     // The image's top directories, the kernel's /proc among them.
     let mut names = Vec::new();
     merge(&layers, &root(&layers).sources, |name, _| {
@@ -145,24 +145,24 @@ fn busybox_files() {
     assert_eq!((cat.output.as_bytes(), cat.exit), (passwd, Exit::Code(0)));
 }
 
-/// An image's inode numbers are its index's inodes, plus one (a hard
+/// An image's inode numbers are its metadata's inodes, plus one (a hard
 /// link's names one inode), whichever layer a file is in (/etc/hosts is
 /// in the one every image gets on top): small, where git keeps 32 bits of
 /// them, and the same whatever a run looked up first.
 #[test]
-fn inode_numbers_are_index_inodes() {
-    let (index, _) = busybox().split_last().unwrap();
-    let index = Index::new(index);
-    let at = |dir, name: &str| &index.children(dir)[index.search(dir, name.as_bytes()).unwrap()];
-    let root = &index.inodes[0];
+fn inode_numbers_are_meta_inodes() {
+    let (meta, _) = busybox().split_last().unwrap();
+    let meta = Meta::new(meta);
+    let at = |dir, name: &str| &meta.children(dir)[meta.search(dir, name.as_bytes()).unwrap()];
+    let root = &meta.inodes[0];
     let (bin, etc) = (at(root, "bin"), at(root, "etc"));
-    let inos = [at(index.inode(etc), "hosts"), at(index.inode(bin), "sh"), bin];
+    let inos = [at(meta.inode(etc), "hosts"), at(meta.inode(bin), "sh"), bin];
     let inos = inos.map(|e| e.ino + 1);
     let out = vm(busybox(), &["stat", "-c", "%i", "/etc/hosts", "/bin/sh", "/bin"]);
     assert_eq!(out.output, inos.map(|i| format!("{i}\n")).concat());
 }
 
-/// A listing's inode numbers (getdents' `d_ino`, read from the index for
+/// A listing's inode numbers (getdents' `d_ino`, read from the metadata for
 /// a name with no node) are the ones `stat` gives, files' and
 /// directories', in the image's layers and the one on top.
 #[test]
@@ -194,7 +194,7 @@ fn two_runs_are_the_same() {
 }
 
 /// A directory lists in order of its names, sorted (not docker's: its
-/// order is the file system's): one read from the index as the listing
+/// order is the file system's): one read from the metadata as the listing
 /// reads it, one after a lookup in it, one changed since it was read (a
 /// name added, one of the image's removed), and one made here.
 #[test]
@@ -233,7 +233,7 @@ fn boot_files() {
     let mut files = image.into_iter();
     let [base, busybox, etc] = [(); 3].map(|_| files.next().unwrap());
     let dev = layer_of("boot-dev", &[("dev/zero", File(b"the image's\n", 0o644))]);
-    let layers = with_index("boot-dev", vec![base, busybox, dev, etc]);
+    let layers = with_meta("boot-dev", vec![base, busybox, dev, etc]);
     let script = "ls /dev /proc /proc/self; cat /dev/zero /proc/version /proc/cpuinfo; \
         stat -c '%h %A %s %n' /dev /dev/shm /dev/null /dev/fd /proc /proc/self /proc/version; \
         readlink /proc/self/fd/0 </dev/null; wc -c </dev/null; cd /proc/self && pwd -P";
@@ -260,13 +260,13 @@ fn a_mapped_file_s_path_is_not_searched_for() {
     use kernook_tests::{Content::File, layer_of, vm_instructions};
     let (_, mut layers) =
         host::store::image(&host::store::data_dir(), &reference("python")).unwrap();
-    layers.pop(); // its index: ours is made below
+    layers.pop(); // its metadata: ours is made below
     let names: Vec<String> = (0..4000).map(|i| format!("big/f{i:04}")).collect();
     let page = File(&[1; 4096], 0o644);
     let files = names.iter().map(|n| (&n[..], File(b"", 0o644)));
     let files: Vec<_> = files.chain([("big/mapped", page), ("small/mapped", page)]).collect();
     layers.push(layer_of("maps-dirs", &files));
-    let layers = with_index("maps-dirs", layers);
+    let layers = with_meta("maps-dirs", layers);
     let script = "import mmap, os, sys
 fds = [os.open(path, os.O_RDONLY) for path in (sys.argv[1], '/etc/passwd')]
 maps = [mmap.mmap(fds[i % 2], 4096 * (1 - i % 2), prot=mmap.PROT_READ) for i in range(500)]

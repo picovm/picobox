@@ -62,8 +62,8 @@ all of RAM (`FRAME_LIST_BYTES`, 12 bytes a frame, which `small_pages_end`
 counts on; the host backs only what they fill), so the list never grows:
 a doubling would need a new buffer while the old is held, when a process
 frees GBs at once. The inode table (`fs::INODES`) is outside too: 8
-bytes (`INODE_SLOT_BYTES`) for each of the index's dinodes, whose count
-the VMM reads from the index's header for `small_pages_end`. Left as the
+bytes (`INODE_SLOT_BYTES`) for each of the metadata's dinodes, whose count
+the VMM reads from the metadata's header for `small_pages_end`. Left as the
 host zeroed it, every slot reads empty, and only pages of slots an inode
 was made in are backed; on the heap, written at boot, it had been all of
 an idle shell's heap (552 KB on a SWE-bench django image).
@@ -100,7 +100,7 @@ says why): 32 bits, as one page mapped 65,536 times wrapped a
 ## The image's frames
 
 The image sits in physical memory right after RAM (`vmm.md`): its
-layers, then its index, one after another (the VMM maps each file
+layers, then its metadata, one after another (the VMM maps each file
 private and read-only, so its pages stay shared with other VMs in the
 host's page cache, and a write to one ends the run: `vmm.md`). The kernel never writes them (`files.md`'s I1):
 conversion gives every file pages of its own, which a file from the

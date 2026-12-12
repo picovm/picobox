@@ -133,14 +133,14 @@ fn reused_memory_reads_zero() {
 /// table (2.4 MB, `fs::INODES`) the host backs only where it holds one.
 #[test]
 fn an_idle_shell_is_small() {
-    use kernook_tests::{Content, layer_of, with_index};
+    use kernook_tests::{Content, layer_of, with_meta};
     let names: Vec<String> = (0..300_000).map(|i| format!("many/{i}")).collect();
     let files: Vec<_> = names.iter().map(|n| (&n[..], Content::File(b"", 0o644))).collect();
     let (_, mut layers) =
         host::store::image(&host::store::data_dir(), &reference("busybox")).unwrap();
-    layers.pop(); // its index, for one with the files too
+    layers.pop(); // its metadata, for one with the files too
     layers.push(layer_of("many", &files));
-    let mut vm = boot(&with_index("many", layers), &["sh"], &["PATH=/bin"], "/");
+    let mut vm = boot(&with_meta("many", layers), &["sh"], &["PATH=/bin"], "/");
     assert_eq!(vm.run(&mut Captured::lines(&[])).unwrap(), Exit::Paused);
     let held = resident(&vm) >> 10;
     // Flaky under heavy load (a known gap): when it fails, say where.
@@ -257,7 +257,7 @@ fn image_files_are_copied_not_written() {
 /// host's disk.
 #[test]
 fn a_hard_linked_image_file_is_freed() {
-    use kernook_tests::{Content::*, layer_of, vm_log, with_index};
+    use kernook_tests::{Content::*, layer_of, vm_log, with_meta};
     const MIB: i64 = 4;
     let (_, mut layers) =
         host::store::image(&host::store::data_dir(), &reference("python")).unwrap();
@@ -269,7 +269,7 @@ fn a_hard_linked_image_file_is_freed() {
         ("m2", Link("m")),
         ("u", File(&big, 0o644)),
     ];
-    layers.pop(); // its index (the last): with_index makes one with ours
+    layers.pop(); // its metadata (the last): with_meta makes one with ours
     layers.push(layer_of("linked", &files));
     let script = "import mmap, os
 def free():
@@ -300,7 +300,7 @@ print(mapped, same, free() - before)";
     // when freed: under 32 MiB, glibc's moving threshold puts them in its
     // heap, kept, once one was unmapped.
     let env = [&format!("PATH={}", host::store::DEFAULT_PATH), "MALLOC_MMAP_THRESHOLD_=65536"];
-    let image = with_index("linked", layers);
+    let image = with_meta("linked", layers);
     let out = vm_log(&image, &["python3", "-c", script], &env, "/", None).0;
     let words: Vec<&str> = out.output.split_whitespace().collect();
     assert_eq!(words.len(), 7, "{}", out.output);

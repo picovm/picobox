@@ -2,10 +2,10 @@
 
 An OCI image (layers of tarballs) is pulled once and each of its layers
 converted to our own format, once whatever images share it, and the
-layers merged once into the image's index; a VM maps an image's layers
-and its index privately, one after another, into guest memory after its
-RAM, and the kernel reads the index for names and metadata and the
-layers for files' data: no unpacking per run, and VMs share one copy of
+layers merged once into the image's metadata; a VM maps an image's layers
+and its metadata privately, one after another, into guest memory after its
+RAM, and the kernel reads the metadata for the tree (names, modes,
+sizes) and the layers for files' data: no unpacking per run, and VMs share one copy of
 a layer in the host's page cache, whatever image they run.
 
 ## How images work
@@ -19,7 +19,7 @@ as an OCI image layout has them, and `names`, a line per reference: the
 reference in full, a space, and its manifest's digest (our own format, not
 an OCI layout's index.json, which a run's lookup had to search as text);
 our layers are a
-cache, one per layer blob, and an index per image (per manifest), versioned by `LAYER` (and an index by `INDEX`) in their file names, so a format bump's files are made on first use and the old ones are left: the base layer's and the stored parent's bump took `INDEX` from 13 to 14, layers' bytes unchanged, so each image's index is rebuilt on its first run and no layer is converted again. The layout is in
+cache, one per layer blob, and metadata per image (per manifest), versioned by `LAYER` (and metadata by `META`) in their file names, so a format bump's files are made on first use and the old ones are left: the base layer's and the stored parent's bump took `META` from 13 to 14, layers' bytes unchanged, so each image's index is rebuilt on its first run and no layer is converted again. The layout is in
 `store.rs`'s module comment; live environments' sockets and logs go in
 `run/` beside it (`running.md`).
 
@@ -71,27 +71,27 @@ the kernel's /dev (null, zero, random, and urandom as character devices,
 `shm`, and the links into /proc/self/fd) and an empty /proc
 (`import::base`, `files.md`), so what an image has there, a name or a
 whiteout, wins (a known difference from Linux). An image's own devices (and FIFOs) aren't
-converted. The VMM never parses a layer, nor an index. The format (`crates/image/src/lib.rs`, which describes its bytes)
+converted. The VMM never parses a layer, nor metadata. The format (`crates/image/src/lib.rs`, which describes its bytes)
 is the contract between converter and kernel, which are one build, so it
 has no magic or version. Every file starts on a page boundary and has
 its pages to itself (zeros after it), so its pages map straight into
 programs (+3 to 6% of an image:
 python:3-slim 117 to 124 MiB, a SWE-bench image 2.79 to 2.86 GiB). A
-layer's tree is an index, in the image's index's format (below), with
+layer's tree is metadata, in the image's metadata's format (below), with
 what only layers have: whiteouts (an inode of mode 0), and a
 directory's flags (opaque, implied) as bits above a mode's; so the host
-reads layers as the kernel reads the index, in place, with one reader.
+reads layers as the kernel reads the metadata, in place, with one reader.
 The tree comes last, from a page boundary, so the writer can stream data
 as the layer is read and add the tree once it is final; where it starts
 is a `u64` at the layer's start, written last (the first file's data is
 from the first page boundary).
 
 Once an image's layers are converted, `store::layers` merges them into
-its index (`kernook_image::write_index`, `merge.rs`), cached beside the
+its metadata (`kernook_image::write_meta`, `merge.rs`), cached beside the
 layers by the manifest's digest (and `LAYER`), so every way an image
 comes in (a pull, an adopted layout, a build loaded by `nook load`) gets
-its index before its first run; the importer's tests check the index
-against the merge. A cached index points into its layers' files, so it
+its metadata before its first run; the importer's tests check the metadata
+against the merge. A cached metadata file points into its layers' files, so it
 holds as long as converting a layer again gives the same bytes (it does:
 the importer's tests convert one twice). The merge is the OCI image
 spec's (`kernook_image::merge`): a name is the newest layer's, a
@@ -101,11 +101,11 @@ directory, or one made again after a whiteout). A directory a layer only
 implies, holding entries of its own under it, keeps a lower layer's
 metadata, so a layer adding to /tmp leaves it 1777. A hard link to a
 lower layer's file fails the conversion (docker writes none: its layers'
-links are within the layer). The index is the merged tree, breadth
+links are within the layer). The metadata is the merged tree, breadth
 first, with no whiteouts or flags, in the format
-`crates/image/src/index.rs` describes, which the kernel reads where it
+`crates/image/src/meta.rs` describes, which the kernel reads where it
 is mapped, each part a slice of `repr(C)` structs cast from the bytes,
-no field decoded: directory entries (dentries, `index::Dentry`) apart
+no field decoded: directory entries (dentries, `meta::Dentry`) apart
 from inodes, a dentry (24 bytes, a page holds 170) a name, its inode's
 place in the inodes, and its type (so a listing reads no inode), and an
 inode (40 bytes) mode, uid, gid,
@@ -116,7 +116,7 @@ parent, anything else's first name's; for the slot-upper variant,
 which keeps no node to hold it); so a hard
 link is two dentries of one inode, its link count the names that show of
 it (one an upper layer whites out is gone from it); an image past the
-index's `u32` counts and offsets fails its import (none has come near);
+metadata's `u32` counts and offsets fails its import (none has come near);
 and the names (and symlinks' targets) each stored once. A directory's
 children are contiguous and in order of name (each dentry holds its
 name's first eight bytes, `key`), so the kernel finds one name by binary
@@ -125,7 +125,7 @@ same order everywhere (`files.md`); a directory's link count is counted
 (2 and one per subdirectory), so `stat` of one needs no listing; a
 file's data is where it is in its layer, by its first page counted from
 the first layer's start (the layers are one after another, each from a
-page boundary, and the index after them, so a layer's place is the sum
+page boundary, and the metadata after them, so a layer's place is the sum
 of the spans before it); and a name's inode number is its inode's place,
 plus one (a hard link's two names one inode). The layers are merged at
 import, once, so the kernel reads one tree however many layers an image
@@ -141,7 +141,7 @@ Nothing is deleted on its own. `nook rmi` (`store::untag`), by which
 the Harbor environment removes an image it built for a
 trial, removes the name, as `docker rmi`, and the image only once no
 other name has it (a trial's build of a task had taken the same image's
-other name with it, by its digest): its manifest and our index of it,
+other name with it, by its digest): its manifest and our metadata of it,
 and its config and layers, as pulled and as converted, that no other
 manifest there names (images share layers; a VM running one keeps its
 mapping: the file is gone, not its pages; a run opening it at that very
@@ -155,4 +155,4 @@ are gone replays only once the image is pulled again.
 ## Design notes
 
 The store, leaner (old versions' files deleted, a layer's data apart
-from its index).
+from its metadata).

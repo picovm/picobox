@@ -25,9 +25,9 @@ determinism, e.g. by reading the real time stamp counter.
 
 Before the guest starts, the host gives `Vm::new` the kernel binary
 (`nook` embeds it, `host::KERNEL`; the VMM doesn't build or choose it),
-the boot block (where the image's index is, the wall
+the boot block (where the image's metadata is, the wall
 clock at boot, flags, argv, envp, and cwd), and the image's files: its
-layers, then its index, which the VMM maps without reading. The
+layers, then its metadata, which the VMM maps without reading. The
 image is the only host data the guest reads, by design: no host mounts or
 shared directories. A program's files are the image plus what it writes,
 in the VM's own RAM (the image's files mapped private and read-only after it, one after another), so nothing on the host changes under it and
@@ -224,7 +224,7 @@ sample costs a return to the VMM, about a call's cost (the measurements).
 
 Guest physical memory (`crates/abi`) is RAM at 0, then the image, right
 after it: one host mapping (`Mmap::memory`), anonymous and
-`MAP_NORESERVE`, with the image's layers' files and its index mapped
+`MAP_NORESERVE`, with the image's layers' files and its metadata mapped
 private and read-only over the range past RAM, one after another. The
 host allocates only what is touched: the image's pages load on first
 touch, and VMs share them in the host's page cache, as the guest never
@@ -235,8 +235,8 @@ where the host would have made a private copy unseen. RAM is 2 GiB (`-m`), and
 files' copies and new pages are RAM's, so `-m` bounds programs
 and files together, as Docker's memory cgroup counts tmpfs and the page
 cache. The kernel's frame lists take room for RAM and the image, and its
-inode table for the index's inodes (the VMM reads their count from the
-index's header), but the host backs only what they fill. Most of RAM is in 2 MiB host pages
+inode table for the metadata's inodes (the VMM reads their count from the
+metadata's header), but the host backs only what they fill. Most of RAM is in 2 MiB host pages
 (`memory.md` says where, and why). RAM and the image are two KVM memory
 slots, the image's read-only, registered at boot and again by
 `Snapshot::resume`; the second costs each about 30 us (under strace, 23

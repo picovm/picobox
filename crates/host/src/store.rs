@@ -2,7 +2,7 @@
 //! each file as the registry serves it and named by its digest (the source
 //! of truth: compressed, layers stored once), and our layers converted from
 //! them (a cache, each layer once, whatever images share it), with each
-//! image's index, which merges its layers.
+//! image's metadata, which merges its layers.
 //!
 //! ```text
 //! oci/
@@ -15,9 +15,9 @@
 //!                        rebuilt when it changes
 //! layers/base.<v>        the layer every image gets beneath (`import::base`)
 //! layers/etc.<v>         the layer every image gets on top (`import::etc`)
-//! layers/<hex>.index.<v>.<i>  the index of the image of manifest <hex>:
-//!                        its layers merged (`kernook_image::write_index`),
-//!                        as index version <i> (`INDEX`) writes it
+//! layers/<hex>.meta.<v>.<i>   the metadata of the image of manifest <hex>:
+//!                        its layers merged (`kernook_image::write_meta`),
+//!                        as metadata version <i> (`META`) writes it
 //! ```
 //!
 //! Every `nook` shares the store, so each file is written aside and renamed
@@ -485,24 +485,24 @@ pub fn image(data: &Path, reference: &str) -> Result<(String, Vec<Mmap>), Box<dy
 /// `import` adds), since layers are kept under it.
 const LAYER: u32 = 10;
 
-/// What `write_index` writes: bump it when that changes, since indexes
-/// are kept under it (and `LAYER`, as they are made of the layers).
-const INDEX: u32 = 14;
+/// What `write_meta` writes: bump it when that changes, since metadata
+/// files are kept under it (and `LAYER`, as they are made of the layers).
+const META: u32 = 14;
 
 /// Our layer of the layer blob `hex` (or `base`, or `etc`).
 fn converted(data: &Path, hex: &str) -> PathBuf {
     data.join("layers").join(format!("{hex}.{LAYER}"))
 }
 
-/// The index of the image of manifest `hex`.
-fn indexed(data: &Path, hex: &str) -> PathBuf {
-    data.join("layers").join(format!("{hex}.index.{LAYER}.{INDEX}"))
+/// The metadata of the image of manifest `hex`.
+fn meta_path(data: &Path, hex: &str) -> PathBuf {
+    data.join("layers").join(format!("{hex}.meta.{LAYER}.{META}"))
 }
 
 /// Our files of the image of manifest `hex`, mapped, as a VM boots from
 /// them: the layer every image gets beneath (`import::base`), its layers,
 /// oldest first, then the one every image gets on top
-/// (`import::etc`), then its index (last, as the VMM lays them out in the
+/// (`import::etc`), then its metadata (last, as the VMM lays them out in the
 /// guest); each made unless already there.
 pub fn layers(data: &Path, hex: &str) -> Result<Vec<Mmap>, Box<dyn Error>> {
     let manifest: Value = serde_json::from_slice(&fs::read(blob(data, hex))?)?;
@@ -516,11 +516,11 @@ pub fn layers(data: &Path, hex: &str) -> Result<Vec<Mmap>, Box<dyn Error>> {
         files.push(Mmap::layer(&path)?);
     }
     files.push(ours(data, "etc", import::etc)?);
-    let index = indexed(data, hex);
-    if !index.exists() {
-        write_aside(&index, |f| Ok(kernook_image::write_index(&files, BufWriter::new(f))?))?;
+    let meta = meta_path(data, hex);
+    if !meta.exists() {
+        write_aside(&meta, |f| Ok(kernook_image::write_meta(&files, BufWriter::new(f))?))?;
     }
-    files.push(Mmap::layer(&index)?);
+    files.push(Mmap::layer(&meta)?);
     Ok(files)
 }
 
@@ -562,9 +562,9 @@ pub fn untag(data: &Path, reference: &str) -> Result<(), Box<dyn Error>> {
         return Ok(()); // another name has it
     }
     let ours = named(data, &hex)?.unwrap_or_default();
-    // A file may not be there: a layer never converted, an index never made.
+    // A file may not be there: a layer never converted, metadata never made.
     let remove = |path: PathBuf| if_there(fs::remove_file(path));
-    remove(indexed(data, &hex))?;
+    remove(meta_path(data, &hex))?;
     remove(blob(data, &hex))?;
     let mut kept = HashSet::new();
     for other in &others {
@@ -695,7 +695,7 @@ mod tests {
             let hex = sha256(bytes);
             fs::write(blob(&data, &hex), bytes).unwrap();
             fs::write(converted(&data, &hex), b"").unwrap();
-            fs::write(indexed(&data, &hex), b"").unwrap();
+            fs::write(meta_path(&data, &hex), b"").unwrap();
             hex
         };
         let (shared, own, config) = (store(b"shared"), store(b"own"), store(b"config"));
@@ -715,8 +715,8 @@ mod tests {
             assert!(!blob(&data, hex).exists());
         }
         assert!(!converted(&data, &own).exists());
-        assert!(!indexed(&data, &gone).exists());
-        assert!(indexed(&data, &kept).exists());
+        assert!(!meta_path(&data, &gone).exists());
+        assert!(meta_path(&data, &kept).exists());
         assert!(converted(&data, &shared).exists());
         assert!(complete(&data, &kept).unwrap());
         assert_eq!(resolve(&data, &pinned(&gone)).unwrap(), None);
@@ -793,12 +793,12 @@ mod tests {
         let layer = [
             include_str!("../../image/src/lib.rs"),
             include_str!("../../image/src/builder.rs"),
-            include_str!("../../image/src/index.rs"),
+            include_str!("../../image/src/meta.rs"),
             include_str!("import.rs"),
         ];
-        let index =
-            [include_str!("../../image/src/index.rs"), include_str!("../../image/src/merge.rs")];
-        assert_eq!((LAYER, digest(&layer).as_str()), (10, "b528d201ff23b11d"));
-        assert_eq!((INDEX, digest(&index).as_str()), (14, "05c1c7b45422c175"));
+        let meta =
+            [include_str!("../../image/src/meta.rs"), include_str!("../../image/src/merge.rs")];
+        assert_eq!((LAYER, digest(&layer).as_str()), (10, "86f7fce74722c1b6"));
+        assert_eq!((META, digest(&meta).as_str()), (14, "3f2c4be2dd61aa91"));
     }
 }

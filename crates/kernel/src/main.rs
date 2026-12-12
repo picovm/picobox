@@ -117,8 +117,8 @@ extern "C" fn kmain() -> ! {
     let boot = unsafe { BOOT.cast::<kernook_abi::Boot>().read_unaligned() };
     *vmm::LOG_LEVEL.get() = boot.log;
     time::init(boot.boot_time_ns);
-    let index = unsafe { kernook_image::index::Index::at(phys(boot.ram + boot.index)) };
-    fs::init(index, frame::init(boot.ram, boot.index + index.span() as u64, index.inodes.len()));
+    let meta = unsafe { kernook_image::meta::Meta::at(phys(boot.ram + boot.meta)) };
+    fs::init(meta, frame::init(boot.ram, boot.meta + meta.span() as u64, meta.inodes.len()));
     proc::init(fd::init());
     pseudo::init_proc();
 

@@ -12,7 +12,7 @@
 //!   0x0020_0000    FRAME_LISTS: the kernel's frame lists, its inode table,
 //!                  then its heap and the rest, the kernel's to lay out
 //!                  (docs/memory.md)
-//! Boot::ram       the image: its layers (kernook-image), then its index,
+//! Boot::ram       the image: its layers (kernook-image), then its metadata,
 //!                 one after another; the VM's own copy, its frames files'
 //!                 pages, written in place (docs/memory.md)
 //! ```
@@ -98,12 +98,12 @@ pub const FRAME_LISTS: u64 = 2 << 20;
 /// The kernel's frame lists' bytes for each frame of RAM and the image: a
 /// frame's count (u32), and a free frame's address (u64).
 pub const FRAME_LIST_BYTES: u64 = 12;
-/// The inode table's bytes for each of the image index's inodes: a
+/// The inode table's bytes for each of the image metadata's inodes: a
 /// pointer to the kernel's inode made of it, if one is.
 pub const INODE_SLOT_BYTES: u64 = 8;
 
 /// The host backs RAM above this with 2 MiB pages, below it with 4 KiB
-/// ones: the kernel, its frame lists, its table of the index's `inodes`,
+/// ones: the kernel, its frame lists, its table of the metadata's `inodes`,
 /// and the heap's next 2 MiB touch little of theirs.
 pub const fn small_pages_end(ram_and_image: u64, inodes: u64) -> u64 {
     let tables = ram_and_image / PAGE_SIZE * FRAME_LIST_BYTES + inodes * INODE_SLOT_BYTES;
@@ -136,9 +136,9 @@ pub const BOOT: u64 = 0x18_0000;
 /// The boot information's fixed part, at BOOT, written by the VMM.
 #[repr(C, packed)]
 pub struct Boot {
-    /// Where in the image the index is: after its layers, oldest first,
+    /// Where in the image its metadata is: after its layers, oldest first,
     /// one after another from the end of RAM, each from a page boundary.
-    pub index: u64,
+    pub meta: u64,
     /// The wall clock at boot, in ns since 1970.
     pub boot_time_ns: u64,
     pub argc: u32,

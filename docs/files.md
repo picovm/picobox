@@ -5,14 +5,14 @@ that starts as the image and fills in on first use, over the image's
 pages, mapped into guest memory after RAM, never written: a file from
 the image is copied whole into the guest's frames on its first change.
 No overlay file system at run time (the host merged the layers into the
-image's index, once, at import), no host files, and since it is the VM's
+image's metadata, once, at import), no host files, and since it is the VM's
 memory, it branches with the VM. Pipes, sockets' readiness, and polling
 live here too.
 
 ## Files (`fs.rs`, `pseudo.rs`, `file.rs`, `fd.rs`, `pipe.rs`)
 
 One in-memory tree that starts as the image and fills in lazily: a
-directory's names are the image's index's (its layers merged:
+directory's names are the image's metadata's (its layers merged:
 `images.md`), read in place, under the program's changes; a lookup finds
 its one name there by binary search (`fs::lookup_one`; below) and makes that
 inode alone, so running `/bin/sh` doesn't make busybox's 400 others
@@ -37,16 +37,16 @@ while copying it (`fs::read`, `fs::write`): the program's buffer may be a
 page of a mapping of the same file not touched yet, whose fault borrows
 the inode. An `Inode` is Linux's in-memory inode; its `Dinode` is the
 image's on-disk record. An inode holds its number and its `Dinode`, an
-image inode's copied whole from the index when it is made, a new
+image inode's copied whole from the metadata when it is made, a new
 inode's set then: its mode, ids, link count, and time, a
 file's first page in the image (`off`) and its length (`size`), a
-symlink's target's length, a directory's children in the index,
-which stay as the index has them (none for a directory the program
+symlink's target's length, a directory's children in the metadata,
+which stay as the metadata has them (none for a directory the program
 made), and the image's directory of it (`parent`, unread until
 an earlier design), so stat reads one `Dinode` whatever
 made it. The `Dinode` is 40 bytes, the parent in what was its pad. A
 64-byte one, with the runtime fields it needs (holders, a delta's
-handle) in the index too, was not taken: 31% more index for zeros no
+handle) in the metadata too, was not taken: 31% more metadata for zeros no
 image has (python:3-slim's 441 to 580 KB), an in-memory `Inode` past
 its 128-byte heap class (136 bytes), and a later change not needing it, as its
 `UPPER` entry is a `Dinode` with those fields beside it (in
@@ -62,11 +62,11 @@ a dirfd's, or the root's for an absolute path, following the symlinks on
 the way (40 in all, as Linux; the only place one is followed), and one
 at its end if the call follows it (a lookup's trailing slash does, and
 wants a directory), and hands where it ended to the call: the directory,
-the last name, that name's place there (the index's child it is, there
+the last name, that name's place there (the metadata's child it is, there
 or removed, or the added names, where a new one goes), and the inode, if
 any. A lookup takes the inode (`fs::path_at`); a call that makes or
 changes a name takes the place too (`fs::create`, `link`, `remove`,
-`rename`), so the index is searched once a name. The index never changes, so a place stays good
+`rename`), so the metadata is searched once a name. The metadata never changes, so a place stays good
 while other names come and go (rename's two, across its removal of what
 was there). The walk hands its end to a closure rather than returning
 it, so that a lookup builds nothing it doesn't use (returned, the walk's
@@ -78,39 +78,39 @@ or renaming one is `EINVAL` (a known gap); "" is `ENOENT`, and so is a
 symlink to "". A process's names in /proc are none to make (`ENOENT`)
 or remove (`EPERM`), as Linux's. A path in /proc, /sys, or /dev that a
 call fails with `ENOENT` is logged, whichever call walked it.
-Inode numbers are the index's inode indices plus one (a hard link's two
+Inode numbers are the metadata's inode indices plus one (a hard link's two
 names in the image are one dinode there, and one inode), then a counter
 from there, so an image's are the same whatever a run did first, and
 small (git keeps 32 bits of them). A directory is an overlay
-(`fs::Dir`): its children in the index, sorted by name and read where
+(`fs::Dir`): its children in the metadata, sorted by name and read where
 they are mapped; and, made on the first change, what the program changed
 (`Changes`: the image's names removed, by position, and a `BTreeMap` of
 the names it added, to their inodes; an image name there is one removed
 and named again, to another inode); a directory the program made has only
 the added names. An added name is kept with its first eight bytes as a
-number (`index::key`), and the map compares those first, as the index
+number (`meta::key`), and the map compares those first, as the metadata
 compares its dentries, so two names of up to eight bytes never compare
 their bytes (a memcmp call per compare had been most of the cost of
 looking up or adding a name: see the measurements); a lookup borrows the
 name it looks up, copying nothing (`fs::Named`). The inodes made of the
 image's dinodes are one table for the whole tree, by the dinode's place in
-the index (`INODES`, 8 bytes for each of the index's dinodes, off the
+the metadata (`INODES`, 8 bytes for each of the metadata's dinodes, off the
 heap: `memory.md`), each kept until its last name goes (a directory, its one name):
 a name not looked up yet holds no inode, so an inode made twice would free
 its pages twice, and a hard link's names, one dinode, find one inode. A lookup tries the added names, then
-binary-searches the index's children (the last position found first,
-`hint`), comparing each dentry's first eight name bytes (`index::key`,
+binary-searches the metadata's children (the last position found first,
+`hint`), comparing each dentry's first eight name bytes (`meta::key`,
 kept in the dentry, bbtree's inline keys) before the name, and goes from
 the dentry's dinode to its inode in the table, made there if it isn't (an
-image symlink's target borrowed from the index, not copied). A directory
+image symlink's target borrowed from the metadata, not copied). A directory
 lists in order of name, the same everywhere: `getdents64` merges the
-index's children with the map, giving inode and type from the index's
+metadata's children with the map, giving inode and type from the metadata's
 dentry for an image name (reading no dinode, making no inode), and goes on
 after the last name it gave (`OpenFile.last_name`; from the start, counting, once
 lseek moves it), so entries removed meanwhile (`rm -r` deleting as
 it reads) don't make it skip others, and a name added meanwhile is
 listed if it sorts after that one. A directory's link count is kept on
-its inode (the index's, then one more or fewer as a subdirectory is named
+its inode (the metadata's, then one more or fewer as a subdirectory is named
 or not); `.` carries its directory's inode (glibc's readdir skips inode
 0 as deleted). `/dev/null`, `/dev/zero`, `/dev/random`, and
 `/dev/urandom` (`getrandom`'s bytes, the same every run), `/dev/shm`,
@@ -360,7 +360,7 @@ measured and not adopted is written up separately.
 **The shape they head toward: an upper layer over the lower one** (the
 user and the design review, 2026-11-11). Every inode is its lower part
 plus an upper delta, whatever its kind. The lower part is what the
-index's `Dinode` names by `off` and `size` (a file's extent, a
+metadata's `Dinode` names by `off` and `size` (a file's extent, a
 directory's range of dentries, a symlink's target), empty for an inode
 the run made; the delta is a file's own copy (a lower file is copied
 whole on its first change: it is then all upper), a directory's changed
@@ -402,7 +402,7 @@ and unlink leaves it, used only to print an open or mapped file's path (a known 
 a hard-linked file may print by another of its names, or as deleted
 once that directory's name for it is gone though another names it). A
 path is printed (`fs::path_of`) parent by parent, each inode's name in
-its parent being the index's dentry it was first found by
+its parent being the metadata's dentry it was first found by
 (`Inode::dentry`, set once, as the inode is made) while that dentry is
 the parent's and not removed, else whichever of the parent's names has
 its inode number, found by walking them (a file named by the program, or
@@ -451,7 +451,7 @@ by a sweep, an `Upper` struct mirroring the lower, upper
 layers flushed per step as an LSM tree, copy-up page by page,
 one extent map over lower and upper, content-addressed blocks
 small files packed into shared pages, the parent in the
-index, directories naming inode numbers, an inode embedding the
-index's `Dinode` with a meta table, stat without an inode, clean
+metadata, directories naming inode numbers, an inode embedding the
+metadata's `Dinode` with a meta table, stat without an inode, clean
 inodes evicted, no inode for an open unchanged file, objects in
 an object table, and runtime fields in the image's inodes.

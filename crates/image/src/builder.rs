@@ -1,10 +1,10 @@
 //! Build a layer from its file tree, writing as it goes: file contents as
-//! they arrive, then, once the tree is final, the tree as an index. Only
+//! they arrive, then, once the tree is final, the tree as metadata. Only
 //! metadata stays in memory. Contents the layer later replaces stay in it,
 //! unreferenced, and so does the padding that page-aligns every file (6%
 //! of python:3-slim).
 
-use crate::index::{Dinode, Tables, fits};
+use crate::meta::{Dinode, Tables, fits};
 use crate::{IMPLIED, OPAQUE, PAGE, S_IFCHR, S_IFDIR, S_IFLNK, S_IFREG};
 use std::collections::{BTreeMap, HashMap};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -12,7 +12,7 @@ use std::string::String;
 use std::vec::Vec;
 use std::{format, vec};
 
-/// Where the layer's index starts, a u64 (lib.rs).
+/// Where the layer's metadata starts, a u64 (lib.rs).
 const HEADER: u64 = 8;
 
 /// File contents, already written. Hard links share one: `id` tells them
@@ -171,11 +171,11 @@ impl<W: Write + Seek> Builder<W> {
             .collect()
     }
 
-    /// Write the tree, an index, put where it is at the start, and return
+    /// Write the tree as metadata, put where it is at the start, and return
     /// `out`.
     pub fn finish(self) -> io::Result<W> {
         let Builder { nodes, mut out, end, .. } = self;
-        // The last file's last page is its own too, and the index starts
+        // The last file's last page is its own too, and the metadata starts
         // on a page boundary.
         let end = pad(&mut out, end)?;
 

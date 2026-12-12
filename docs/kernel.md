@@ -79,7 +79,7 @@ as the run goes:
 | Address spaces (`Mm`, a process's `MmRef`) | `mm.rs` | VMAs and page tables | replaced at exec; freed by the last process or thread holding it |
 | Fd tables (`Files`, the process's) | `fd.rs` | each fd's open file and close-on-exec, the working and root directories, the umask | close-on-exec fds at exec; dropped at exit |
 | Frames and the kernel heap | `frame.rs` | the frames never handed out (`UNUSED_START`, `UNUSED_END`), RAM's and the image's end, the free frames, each frame's count, the heap | boot |
-| The file tree | `fs.rs` | the image's index, the root, its inodes looked up (`INODES`, off the heap, after the frame lists), the next inode | boot; an inode goes with its last name and holder |
+| The file tree | `fs.rs` | the image's metadata, the root, its inodes looked up (`INODES`, off the heap, after the frame lists), the next inode | boot; an inode goes with its last name and holder |
 | `/proc` | `pseudo.rs` | its inode numbers and its own names | boot |
 | Sockets inside the guest | `socket.rs` | bound ports, the next ephemeral port, Unix sockets by inode | boot; a port or path is free once its socket is gone |
 | Host channels | `net.rs` | each dialed channel's last edge; the last WAIT's channels and answers | a channel at its hangup; the WAIT's lists at each WAIT |

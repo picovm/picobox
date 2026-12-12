@@ -173,7 +173,7 @@ fn map_heap(addr: u64, len: u64) {
     });
 }
 
-/// RAM of `ram` bytes, then the image, `image_len` bytes, whose index has
+/// RAM of `ram` bytes, then the image, `image_len` bytes, whose metadata has
 /// `inodes` dinodes; returns their table (`fs::INODES`), zeroed as the host
 /// left it.
 pub fn init(ram: u64, image_len: u64, inodes: usize) -> &'static mut [Option<crate::fs::InodeRef>] {

@@ -1,7 +1,7 @@
 //! An image's layers merged, as the OCI image spec merges them, into its
-//! index (`index`): once, on the host, when the image is imported.
+//! metadata (`meta`): once, on the host, when the image is imported.
 
-use crate::index::{Dinode, Index, Tables, fits};
+use crate::meta::{Dinode, Meta, Tables, fits};
 use crate::{IMPLIED, OPAQUE, PAGE, S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, layer};
 use std::collections::HashMap;
 use std::io::{self, Write};
@@ -28,7 +28,7 @@ pub struct Merged {
     closed: bool,
 }
 
-fn inode<'a>(layers: &[Index<'a>], (layer, ino): At) -> &'a Dinode {
+fn inode<'a>(layers: &[Meta<'a>], (layer, ino): At) -> &'a Dinode {
     &layers[layer].inodes[ino as usize]
 }
 
@@ -77,7 +77,7 @@ impl Merged {
 
 /// The root of `layers` (oldest first): what shows of it, its inode 0 in
 /// each layer, newest first.
-pub fn root(layers: &[Index]) -> Merged {
+pub fn root(layers: &[Meta]) -> Merged {
     let mut found =
         (0..layers.len()).rev().map(|layer| ((layer, 0), inode(layers, (layer, 0)).mode));
     let (at, mode) = found.next().unwrap();
@@ -95,13 +95,13 @@ pub fn root(layers: &[Index]) -> Merged {
 /// it in the layers below, and a directory's entries are those of every
 /// layer down to one that hides what is below it. `each` gets them in
 /// order of name.
-pub fn merge<'a>(layers: &[Index<'a>], sources: &[At], mut each: impl FnMut(&'a [u8], Merged)) {
+pub fn merge<'a>(layers: &[Meta<'a>], sources: &[At], mut each: impl FnMut(&'a [u8], Merged)) {
     let dentries = |(layer, dir): At| {
-        let index = layers[layer];
-        let dentries = index.children(&index.inodes[dir as usize]).iter();
+        let meta = layers[layer];
+        let dentries = meta.children(&meta.inodes[dir as usize]).iter();
         dentries.map(move |e| {
             let at = (layer, e.ino);
-            (index.name(e), Merged::new(at, inode(layers, at).mode))
+            (meta.name(e), Merged::new(at, inode(layers, at).mode))
         })
     };
     if let &[dir] = sources {
@@ -141,11 +141,11 @@ pub fn merge<'a>(layers: &[Index<'a>], sources: &[At], mut each: impl FnMut(&'a 
     }
 }
 
-/// Write the index of `layers` (each a layer's whole file, oldest first,
+/// Write the metadata of `layers` (each a layer's whole file, oldest first,
 /// as they lie one after another) to `out`: the tree `merge` gives, breadth
 /// first, so that each directory's children are contiguous, in order of
 /// name (`merge`'s).
-pub fn write_index(layers: &[impl Deref<Target = [u8]>], mut out: impl Write) -> io::Result<()> {
+pub fn write_meta(layers: &[impl Deref<Target = [u8]>], mut out: impl Write) -> io::Result<()> {
     // Where each layer starts, in pages from the first's start.
     let mut bases = Vec::new();
     let mut at = 0;
@@ -153,7 +153,7 @@ pub fn write_index(layers: &[impl Deref<Target = [u8]>], mut out: impl Write) ->
         bases.push(at / PAGE);
         at += layer.len().next_multiple_of(PAGE as usize) as u64;
     }
-    let layers: Vec<Index> = layers.iter().map(|l| layer(l)).collect();
+    let layers: Vec<Meta> = layers.iter().map(|l| layer(l)).collect();
     // Each name and what shows of it; each directory's children.
     let mut tree: Vec<(&[u8], Merged)> = vec![(b"", root(&layers))];
     let mut children = Vec::new();
@@ -166,7 +166,7 @@ pub fn write_index(layers: &[impl Deref<Target = [u8]>], mut out: impl Write) ->
         i += 1;
     }
     let mut t = Tables::default();
-    // Each layer inode's inode in the index: a hard link's names, one
+    // Each layer inode's inode in the metadata: a hard link's names, one
     // inode, counted as they show.
     let mut inodes = HashMap::new();
     // Each name's directory's inode, set as the directory's is made:

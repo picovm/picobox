@@ -1,6 +1,6 @@
 //! The file system: one in-memory tree that starts as the image (the
-//! image's index, which merges its layers, after them past RAM's end)
-//! and is filled in lazily. A directory is its names in the index, read
+//! image's metadata, which merges its layers, after them past RAM's end)
+//! and is filled in lazily. A directory is its names in the metadata, read
 //! in place, under the program's changes to them (`Dir`); a lookup makes
 //! only the inode it finds (`lookup_one`); a file's data is its pages, a
 //! layer's until its first change copies it into RAM's frames (`Pages`). Deleting just removes the name, so
@@ -18,7 +18,7 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 use core::ops::{Bound, Range};
 use kernook_abi::Log;
-use kernook_image::index::{Dinode, Index, key};
+use kernook_image::meta::{Dinode, Meta, key};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
@@ -29,19 +29,19 @@ const MAX_SYMLINKS: u32 = 40;
 
 pub struct Inode {
     pub ino: u64,
-    /// The index's form of it (its `Dinode`), an image inode's copied whole from there:
+    /// The metadata's form of it (its `Dinode`), an image inode's copied whole from there:
     /// its mode, ids, and count of names (a directory's: its name, its
     /// ".", and each subdirectory's ".."); its last change (written, truncated, or,
     /// for a directory, a name added or removed; atime and ctime say the
     /// same); a file's first page in the image (`off`, none for a new
     /// file) and its length; a symlink's target's length; a directory's
-    /// children in the index (none for a new one), which stay as they are.
+    /// children in the metadata (none for a new one), which stay as they are.
     pub dinode: Dinode,
     /// A directory's one parent (exact); a file's, one directory that
     /// names it, for printing its path. Dangling for the
     /// root, whose parent is itself.
     parent: Weak<RefCell<Inode>>,
-    /// The index's dentry it was first found by (0, the root's, which no
+    /// The metadata's dentry it was first found by (0, the root's, which no
     /// directory holds: none), its name while that is one of its parent's
     /// and not gone: its path (`path_of`) needs no walk of the parent's
     /// names then.
@@ -58,7 +58,7 @@ const _: () = assert!(2 * size_of::<usize>() + size_of::<RefCell<Inode>>() <= 12
 #[repr(u8)]
 pub enum Kind {
     File(Pages),
-    /// Its target: an image symlink's borrowed from the index, not copied.
+    /// Its target: an image symlink's borrowed from the metadata, not copied.
     Symlink(Cow<'static, [u8]>),
     Dir(Dir),
     Dev(Dev),
@@ -78,7 +78,7 @@ pub enum Kind {
     Fifo(crate::pipe::PipeRef),
 }
 
-/// A directory: its children in the index (its inode's dinode's, sorted by
+/// A directory: its children in the metadata (its inode's dinode's, sorted by
 /// name, read in place; their inodes, once made, are `INODES`'), and the
 /// program's changes, made when first needed, so that an inode stays in a
 /// 128-byte block.
@@ -93,8 +93,8 @@ pub struct Dir {
 struct Changes {
     /// The image's names removed, by position.
     gone: Vec<bool>,
-    /// The names it added, each with its key (`index::key`), ordered as
-    /// the index's dentries are: an image name here is gone from the
+    /// The names it added, each with its key (`meta::key`), ordered as
+    /// the metadata's dentries are: an image name here is gone from the
     /// image's, and names another inode.
     added: BTreeMap<(u64, Box<[u8]>), InodeRef>,
 }
@@ -115,7 +115,7 @@ impl<B: AsRef<[u8]>> Named for (u64, B) {
 }
 
 /// The tuple's own order, as `Borrow` requires, and the names' (the
-/// index's): names hold no zero byte, so two of up to eight bytes with
+/// metadata's): names hold no zero byte, so two of up to eight bytes with
 /// one key are the same.
 impl Ord for dyn Named + '_ {
     fn cmp(&self, other: &Self) -> core::cmp::Ordering {
@@ -173,10 +173,10 @@ impl Dir {
         dinode: &Dinode,
         after: Option<&[u8]>,
     ) -> impl Iterator<Item = (&'a [u8], u64, u32)> + use<'a> {
-        let index: &'static Index = INDEX.get();
-        let image = index.children(dinode);
+        let meta: &'static Meta = META.get();
+        let image = meta.children(dinode);
         let skip =
-            after.map_or(0, |name| index.search(dinode, name).map_or_else(|at| at, |at| at + 1));
+            after.map_or(0, |name| meta.search(dinode, name).map_or_else(|at| at, |at| at + 1));
         let mut image = (skip..image.len())
             .filter(move |&i| !self.is_gone(i))
             .map(move |i| (i, &image[i]))
@@ -189,7 +189,7 @@ impl Dir {
         core::iter::from_fn(move || {
             let from_image = match (image.peek(), added.peek()) {
                 (None, None) => return None,
-                (Some((_, e)), Some(((key, name), _))) => index.order(e, *key, name).is_lt(),
+                (Some((_, e)), Some(((key, name), _))) => meta.order(e, *key, name).is_lt(),
                 (from_image, _) => from_image.is_some(),
             };
             if !from_image {
@@ -198,7 +198,7 @@ impl Dir {
                 return Some((&name[..], n.ino, n.dinode.mode & S_IFMT));
             }
             let (_, e) = image.next().unwrap();
-            Some((index.name(e), e.ino as u64 + 1, e.ty))
+            Some((meta.name(e), e.ino as u64 + 1, e.ty))
         })
     }
 }
@@ -392,11 +392,11 @@ fn pieces(off: u64, len: usize) -> impl Iterator<Item = (u64, usize, Range<usize
     })
 }
 
-/// The image's index, where the boot block says.
-static INDEX: Global<Index<'static>> = Global::new(Index::EMPTY);
+/// The image's metadata, where the boot block says.
+static META: Global<Meta<'static>> = Global::new(Meta::EMPTY);
 static ROOT: Global<Option<InodeRef>> = Global::new(None);
 static NEXT_INO: Global<u64> = Global::new(0);
-/// The inodes made of the image's dinodes, by their place in the index, each
+/// The inodes made of the image's dinodes, by their place in the metadata, each
 /// kept while it has a name: a name not looked up yet holds no inode, and
 /// an inode made again would be a second copy of the file. A hard link's
 /// names are one dinode, so they find one inode. Off the heap, in memory
@@ -409,13 +409,13 @@ pub fn tree_root() -> InodeRef {
     ROOT.get().clone().unwrap()
 }
 
-/// The tree of the image's `index`, `inodes` its inodes' table, all `None`.
-pub fn init(index: Index<'static>, inodes: &'static mut [Option<InodeRef>]) {
-    *INDEX.get() = index;
-    // The index's dinodes are inodes 1 on (`from_image`); then the kernel's.
-    *NEXT_INO.get() = index.inodes.len() as u64;
+/// The tree of the image's `meta`, `inodes` its inodes' table, all `None`.
+pub fn init(meta: Meta<'static>, inodes: &'static mut [Option<InodeRef>]) {
+    *META.get() = meta;
+    // The metadata's dinodes are inodes 1 on (`from_image`); then the kernel's.
+    *NEXT_INO.get() = meta.inodes.len() as u64;
     *INODES.get() = inodes;
-    *ROOT.get() = Some(from_image(index.dentries[0].ino, 0, Weak::new()));
+    *ROOT.get() = Some(from_image(meta.dentries[0].ino, 0, Weak::new()));
 }
 
 /// Where a symlink points: an image symlink's target borrowed, not
@@ -429,13 +429,13 @@ pub fn link_target(inode: &InodeRef) -> Option<Cow<'static, [u8]>> {
     }
 }
 
-/// An inode made of the index's dinode `ino`, found by `dentry`, kept in `INODES`.
+/// An inode made of the metadata's dinode `ino`, found by `dentry`, kept in `INODES`.
 fn from_image(ino: u32, dentry: u32, parent: Weak<RefCell<Inode>>) -> InodeRef {
-    let index = *INDEX.get();
-    let dinode = index.inodes[ino as usize];
+    let meta = *META.get();
+    let dinode = meta.inodes[ino as usize];
     let kind = match dinode.mode & S_IFMT {
         S_IFDIR => Kind::Dir(Dir::default()),
-        S_IFLNK => Kind::Symlink(index.target(&dinode).into()),
+        S_IFLNK => Kind::Symlink(meta.target(&dinode).into()),
         S_IFCHR => Kind::Dev(Dev::numbered(dinode.off)),
         _ => Kind::File(Pages { image_pages: dinode.size.div_ceil(PAGE), frames: Vec::new() }),
     };
@@ -482,18 +482,18 @@ impl Inode {
 }
 
 /// Where a name is in a directory, or would go, as a lookup found it, so
-/// that naming or unnaming it there needs no search of the index again.
-/// The index never changes, so a place stays good while other names come
+/// that naming or unnaming it there needs no search of the metadata again.
+/// The metadata never changes, so a place stays good while other names come
 /// and go.
 #[derive(Clone, Copy)]
 enum Place {
     /// Among the names the program added, or, in neither, to be.
     Added,
-    /// The index's child `at`: this name's, there or removed.
+    /// The metadata's child `at`: this name's, there or removed.
     Image(u32),
 }
 
-/// `dir`'s entry `name` and its place: the program's, else the index's,
+/// `dir`'s entry `name` and its place: the program's, else the metadata's,
 /// by binary search there, its inode made now and kept (none for the
 /// names beside it).
 fn lookup_one(dir: &InodeRef, name: &[u8]) -> (Place, Option<InodeRef>) {
@@ -503,11 +503,11 @@ fn lookup_one(dir: &InodeRef, name: &[u8]) -> (Place, Option<InodeRef>) {
     if let Some(inode) = d.changes.as_ref().and_then(|c| c.added.get(&(key, name) as &dyn Named)) {
         return (Place::Added, Some(inode.clone()));
     }
-    let index: &'static Index = INDEX.get();
-    let children = index.children(dinode);
-    let at = match children.get(d.hint as usize).filter(|e| index.order(e, key, name).is_eq()) {
+    let meta: &'static Meta = META.get();
+    let children = meta.children(dinode);
+    let at = match children.get(d.hint as usize).filter(|e| meta.order(e, key, name).is_eq()) {
         Some(_) => Ok(d.hint as usize),
-        None => index.search(dinode, name),
+        None => meta.search(dinode, name),
     };
     let Ok(at) = at else { return (Place::Added, None) };
     let place = Place::Image(at as u32);
@@ -537,7 +537,7 @@ fn name_it(dir: &InodeRef, name: &[u8], place: Place, inode: InodeRef) {
     match place {
         // Its own image name (renamed away and back): there again, its
         // inode still in `INODES`, as an inode with no names left isn't linked.
-        Place::Image(at) if INDEX.get().children(dinode)[at as usize].ino as u64 + 1 == ino => {
+        Place::Image(at) if META.get().children(dinode)[at as usize].ino as u64 + 1 == ino => {
             d.set_gone(dinode, at as usize, false)
         }
         _ => drop(d.changes.get_or_insert_default().added.insert((key(name), name.into()), inode)),
@@ -718,8 +718,8 @@ fn free(w: &Walk) -> Result<Place> {
 /// (`pseudo::init_proc`), their map of added names built at once, where
 /// a walk and `create` a name looked each up and read the clock.
 pub fn name_all(dir: &InodeRef, inodes: impl IntoIterator<Item = (&'static [u8], InodeRef)>) {
-    let (mut d, index, mut subdirs) = (dir.borrow_mut(), INDEX.get(), 0);
-    let fresh = inodes.into_iter().filter(|(name, _)| index.search(&d.dinode, name).is_err());
+    let (mut d, meta, mut subdirs) = (dir.borrow_mut(), META.get(), 0);
+    let fresh = inodes.into_iter().filter(|(name, _)| meta.search(&d.dinode, name).is_err());
     d.kind = Kind::Dir(Dir::of(fresh.map(|(name, inode)| {
         subdirs += is_dir(&inode) as u32;
         inode.borrow_mut().parent = Rc::downgrade(dir);
@@ -820,10 +820,10 @@ pub fn path_of(inode: &InodeRef) -> Vec<u8> {
     // be gone (removed, though open or still linked elsewhere).
     let (p, n) = (parent.borrow(), inode.borrow());
     let Kind::Dir(d) = &p.kind else { unreachable!() };
-    let (index, at) = (INDEX.get(), n.dentry.wrapping_sub(p.dinode.off) as usize);
-    let found = index.children(&p.dinode).get(at).filter(|_| !d.is_gone(at));
+    let (meta, at) = (META.get(), n.dentry.wrapping_sub(p.dinode.off) as usize);
+    let found = meta.children(&p.dinode).get(at).filter(|_| !d.is_gone(at));
     // Named here since, or that name gone: another name here for it.
     let walk = || p.names(None).unwrap().find(|&(_, ino, _)| ino == n.ino).map(|(name, ..)| name);
-    path.extend_from_slice(found.map(|e| index.name(e)).or_else(walk).unwrap_or(b"(deleted)"));
+    path.extend_from_slice(found.map(|e| meta.name(e)).or_else(walk).unwrap_or(b"(deleted)"));
     path
 }

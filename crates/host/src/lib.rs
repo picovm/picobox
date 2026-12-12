@@ -29,7 +29,7 @@ const _: () = assert!(KERNEL.len() <= (BOOT - KERNEL_ADDR) as usize);
 pub const RAM_SIZE: u64 = 2 << 30;
 
 /// A fresh VM, with our kernel, to do `run` on an image's files `layers`
-/// (its layers, oldest first, then its index); the kernel sends its log as
+/// (its layers, oldest first, then its metadata); the kernel sends its log as
 /// `log` says.
 pub fn boot(layers: &[Mmap], run: &Run, log: Log) -> Result<Vm, Box<dyn Error>> {
     Vm::new(KERNEL, layers, run, log)

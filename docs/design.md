@@ -228,11 +228,11 @@ from the actions, not from noise.
 
 An image's layers are each converted once into a format whose files
 are page-aligned, and the host merges them once, when the image is
-imported, into the image's index (the newest layer's name wins, a
+imported, into the image's metadata (the newest layer's name wins, a
 whiteout hides lower ones: decided 2026-11-06, over the kernel
 merging each directory as it read it). Each VM maps the layers and the
-index privately, one after another, right after its RAM: the kernel
-reads the index alone for names and metadata, maps the files' pages,
+metadata privately, one after another, right after its RAM: the kernel
+reads the metadata alone for the tree, maps the files' pages,
 in their layers, straight into programs (shared libraries, Python's
 standard library), and never writes them: a file from the image is
 copied whole into RAM's frames on its first change (a write, a truncate,

@@ -105,7 +105,7 @@ pub enum Exit {
 pub struct Mmap {
     ptr: *mut u8,
     len: usize,
-    /// An image's file (a layer, or its index), which each VM maps again
+    /// An image's file (a layer, or its metadata), which each VM maps again
     /// into its disk.
     file: Option<File>,
 }
@@ -116,7 +116,7 @@ unsafe impl Sync for Mmap {}
 
 impl Mmap {
     /// A VM's memory: `ram` bytes of zeroed RAM, then each of an image's
-    /// files (its layers, then its index), one after another, read-only:
+    /// files (its layers, then its metadata), one after another, read-only:
     /// the guest copies a file into RAM before it changes it (files.md's
     /// I1), so its pages load on first touch, VMs share them in the host's
     /// page cache (any image with the layer), and a guest write to one ends
@@ -132,8 +132,8 @@ impl Mmap {
         let prot = libc::PROT_READ | libc::PROT_WRITE;
         let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
         let m = Self::new(len, prot, flags, -1)?;
-        let index = unsafe { kernook_image::index::Index::at(image.last().unwrap().ptr) };
-        let low = kernook_abi::small_pages_end(len as u64, index.inodes.len() as u64) as usize;
+        let meta = unsafe { kernook_image::meta::Meta::at(image.last().unwrap().ptr) };
+        let low = kernook_abi::small_pages_end(len as u64, meta.inodes.len() as u64) as usize;
         let high = ram - SMALL_TOP;
         unsafe { libc::madvise(m.ptr.add(low).cast(), high - low, libc::MADV_HUGEPAGE) };
         let mut at = ram;
@@ -150,7 +150,7 @@ impl Mmap {
         Ok(m)
     }
 
-    /// An image's file (a layer, or its index), read-only, rounded up to
+    /// An image's file (a layer, or its metadata), read-only, rounded up to
     /// whole pages.
     pub fn layer(path: &Path) -> io::Result<Self> {
         let file = File::open(path)?;
@@ -208,7 +208,7 @@ pub struct Vm {
 impl Vm {
     /// A fresh VM about to start `kernel` (a flat binary), which will do
     /// `run` on the file system of `image` (kernook-image format: its
-    /// layers, oldest first, then its index), and send its log
+    /// layers, oldest first, then its metadata), and send its log
     /// (`Host::out` on LOG) as `log` says.
     pub fn new(kernel: &[u8], image: &[Mmap], run: &Run, log: Log) -> Result<Self, Box<dyn Error>> {
         let ram = run.memory.next_multiple_of(PAGE_SIZE);
@@ -220,7 +220,7 @@ impl Vm {
         let mem = memory.as_mut_slice();
         mem[KERNEL_ADDR as usize..][..kernel.len()].copy_from_slice(kernel);
         let head = Boot {
-            index: image[..image.len() - 1].iter().map(|f| f.len as u64).sum(),
+            meta: image[..image.len() - 1].iter().map(|f| f.len as u64).sum(),
             boot_time_ns: run.time,
             argc: run.cmd.len() as u32,
             envc: run.env.len() as u32,

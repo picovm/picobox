@@ -1,4 +1,4 @@
-//! An index (lib.rs says what it is: a layer's tree, or an image's),
+//! Metadata (lib.rs says what it is: a layer's tree, or an image's),
 //! read where it is mapped: its parts are views of the bytes as they lie,
 //! one cast each, no field decoded. One build writes and reads it, on
 //! x86-64 (little-endian).
@@ -14,7 +14,7 @@ use core::cmp::Ordering;
 use core::mem::size_of;
 use core::slice;
 
-/// At the index's start (a page boundary, so every part is aligned).
+/// At the metadata's start (a page boundary, so every part is aligned).
 #[repr(C)]
 pub struct Header {
     pub dentries: u32,
@@ -59,7 +59,7 @@ pub struct Dinode {
     pub off: u32,
     /// Its directory, by its place in the inodes: a directory's one parent
     /// (the root's is itself), anything else's its first name's (an
-    /// image's index alone: a layer's is 0).
+    /// image's metadata alone: a layer's is 0).
     pub parent: u32,
     /// Its last change, in ns since 1970.
     pub mtime: i64,
@@ -70,7 +70,7 @@ pub struct Dinode {
 const _: () = assert!(size_of::<Dentry>() == 24 && size_of::<Dinode>() == 40);
 
 #[derive(Clone, Copy)]
-pub struct Index<'a> {
+pub struct Meta<'a> {
     pub dentries: &'a [Dentry],
     pub inodes: &'a [Dinode],
     names: &'a [u8],
@@ -79,7 +79,7 @@ pub struct Index<'a> {
 }
 
 impl Header {
-    /// The length of the index it heads.
+    /// The length of the metadata it heads.
     fn len(&self) -> usize {
         size_of::<Header>()
             + self.dentries as usize * size_of::<Dentry>()
@@ -94,28 +94,28 @@ impl Dinode {
     }
 }
 
-impl Index<'static> {
-    pub const EMPTY: Index<'static> = Index { dentries: &[], inodes: &[], names: &[], len: 0 };
+impl Meta<'static> {
+    pub const EMPTY: Meta<'static> = Meta { dentries: &[], inodes: &[], names: &[], len: 0 };
 
-    /// The index at `at`.
+    /// The metadata at `at`.
     ///
     /// # Safety
-    /// An index is at `at`, from a page boundary, and stays there.
-    pub unsafe fn at(at: *const u8) -> Index<'static> {
+    /// Metadata is at `at`, from a page boundary, and stays there.
+    pub unsafe fn at(at: *const u8) -> Meta<'static> {
         let len = unsafe { &*at.cast::<Header>() }.len();
-        Index::new(unsafe { slice::from_raw_parts(at, len) })
+        Meta::new(unsafe { slice::from_raw_parts(at, len) })
     }
 }
 
-impl<'a> Index<'a> {
-    /// The index that `bytes` start with (from a page boundary).
-    pub fn new(bytes: &'a [u8]) -> Index<'a> {
+impl<'a> Meta<'a> {
+    /// The metadata that `bytes` start with (from a page boundary).
+    pub fn new(bytes: &'a [u8]) -> Meta<'a> {
         let mut rest = bytes;
         let h = &table::<Header>(&mut rest, 1)[0];
         let dentries = table(&mut rest, h.dentries);
         let inodes = table(&mut rest, h.inodes);
         let names = table(&mut rest, h.names);
-        Index { dentries, inodes, names, len: h.len() }
+        Meta { dentries, inodes, names, len: h.len() }
     }
 
     /// Its length to its last page's end.
@@ -187,7 +187,7 @@ pub fn key(name: &[u8]) -> u64 {
     bytes.checked_shl(8 * (8 - name.len() as u32)).unwrap_or(0) // none: all zeros
 }
 
-/// An index being made: its tables in memory, names each stored once,
+/// Metadata being made: its tables in memory, names each stored once,
 /// written out whole (`write`).
 #[cfg(feature = "std")]
 #[derive(Default)]
@@ -237,13 +237,13 @@ impl<'a> Tables<'a> {
     }
 }
 
-/// `n` as the index's `u32`: an image too large for it fails its import.
+/// `n` as the metadata's `u32`: an image too large for it fails its import.
 #[cfg(feature = "std")]
 pub(crate) fn fits(n: impl TryInto<u32>) -> u32 {
-    n.try_into().ok().expect("an image larger than an index holds")
+    n.try_into().ok().expect("an image larger than its metadata holds")
 }
 
-/// `values`' bytes, as the index lays them out: only for its `repr(C)`
+/// `values`' bytes, as the metadata lays them out: only for its `repr(C)`
 /// structs, which have no implicit padding (uninitialized bytes otherwise).
 #[cfg(feature = "std")]
 fn as_bytes<T>(values: &[T]) -> &[u8] {

@@ -39,8 +39,8 @@ pub fn config(reference: &str) -> host::store::Config {
 
 /// An image pinned by the digest of its linux/amd64 manifest
 /// (`name@sha256:...`): pulled into data/ on first use, its layers
-/// converted and indexed, and mapped, as `nook run` does (its layers, then
-/// its index); once per process.
+/// converted and merged into its metadata, and mapped, as `nook run`
+/// does (its layers, then its metadata); once per process.
 pub fn image(reference: &str) -> &'static [Mmap] {
     static CACHE: Mutex<BTreeMap<String, &'static [Mmap]>> = Mutex::new(BTreeMap::new());
     let mut cache = CACHE.lock().unwrap();
@@ -306,18 +306,18 @@ pub fn layer_of(name: &str, files: &[(&str, Content)]) -> Mmap {
 }
 
 /// An image of one layer of `files` (`layer_of`) over the one every image
-/// gets beneath (`import::base`: /dev and /proc), with its index.
+/// gets beneath (`import::base`: /dev and /proc), with its metadata.
 pub fn image_of(name: &str, files: &[(&str, Content)]) -> Vec<Mmap> {
     let base = host::store::base(&host::store::data_dir()).unwrap();
-    with_index(name, vec![base, layer_of(name, files)])
+    with_meta(name, vec![base, layer_of(name, files)])
 }
 
-/// An image of `layers` (oldest first): them, then their index, at
-/// target/images/<BUILD>/<name>.index, as the store makes an image's.
-pub fn with_index(name: &str, mut layers: Vec<Mmap>) -> Vec<Mmap> {
-    let path = images().join(format!("{name}.index"));
+/// An image of `layers` (oldest first): them, then their metadata, at
+/// target/images/<BUILD>/<name>.meta, as the store makes an image's.
+pub fn with_meta(name: &str, mut layers: Vec<Mmap>) -> Vec<Mmap> {
+    let path = images().join(format!("{name}.meta"));
     let out = io::BufWriter::new(fs::File::create(&path).unwrap());
-    kernook_image::write_index(&layers, out).unwrap();
+    kernook_image::write_meta(&layers, out).unwrap();
     layers.push(Mmap::layer(&path).unwrap());
     layers
 }

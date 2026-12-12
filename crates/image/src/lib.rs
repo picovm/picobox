@@ -1,20 +1,20 @@
 //! Our image format: an image's layers, each converted once on the host
 //! (`nook pull`) from a layer of a container image (and ours, beneath and
 //! on top of every image's: the host's `import::base` and `import::etc`),
-//! then the image's index, which merges them. The guest kernel reads the index alone, and
+//! then the image's metadata, which merges them. The guest kernel reads the metadata alone, and
 //! the files' data in place in the layers, each VM in its own copy (the
 //! host's files are never written). The format is the contract between the
 //! two, so writers and readers live here together: one reader, of an
-//! index (`index::Index`), which the kernel reads and a layer's tree is
-//! (`layer`); the writers, of a layer (`Builder`) and of an image's index
-//! (`write_index`, by `merge`), on the host's side alone (`std`).
+//! metadata (`meta::Meta`), which the kernel reads and a layer's tree is
+//! (`layer`); the writers, of a layer (`Builder`) and of an image's metadata
+//! (`write_meta`, by `merge`), on the host's side alone (`std`).
 //!
 //! A layer:
 //!
 //! ```text
-//! 0     where its index starts, u64
+//! 0     where its metadata starts, u64
 //! 4096  file data, each file from a page boundary
-//!       then its tree, an index (index.rs), from a page boundary
+//!       then its tree, metadata (meta.rs), from a page boundary
 //! ```
 //!
 //! The format has no magic or version: the host's cache names it
@@ -27,7 +27,7 @@
 //! itself (zeros after it to the next page), so that the kernel can map
 //! them in place.
 //!
-//! A layer's index is an image's (index.rs), but for what only layers
+//! A layer's metadata is an image's (meta.rs), but for what only layers
 //! have: a file's `off` is its first page in the layer; a whiteout (an
 //! inode of no type, mode 0) hides its name in lower layers; a
 //! directory's mode says whether it hides what lower layers have under it
@@ -35,17 +35,17 @@
 //! under it, so its metadata is a lower layer's (`IMPLIED`); a
 //! directory's link count is 1; and no inode has its `parent` (0).
 //!
-//! An image's index is the image as the guest sees it, its layers merged
+//! An image's metadata is the image as the guest sees it, its layers merged
 //! as the OCI image spec merges them (`merge`): no whiteouts and no flags,
 //! and its files' data the layers', where the layers lie one after
-//! another, each from a page boundary, and the index after them.
+//! another, each from a page boundary, and the metadata after them.
 
 #![no_std]
 
 #[cfg(feature = "std")]
 extern crate std;
 
-pub mod index;
+pub mod meta;
 
 #[cfg(feature = "std")]
 mod builder;
@@ -54,7 +54,7 @@ mod merge;
 #[cfg(feature = "std")]
 pub use builder::{Builder, Kind, Node};
 #[cfg(feature = "std")]
-pub use merge::{At, Merged, merge, root, write_index};
+pub use merge::{At, Merged, merge, root, write_meta};
 
 /// A page: where each file's data, a layer's tree, and an image's layers
 /// start.
@@ -80,7 +80,7 @@ pub const OPAQUE: u32 = 1 << 16;
 pub const IMPLIED: u32 = 1 << 17;
 
 /// The tree of `layer`, a layer's whole file (from a page boundary).
-pub fn layer(layer: &[u8]) -> index::Index<'_> {
+pub fn layer(layer: &[u8]) -> meta::Meta<'_> {
     let at = u64::from_le_bytes(layer[..8].try_into().unwrap());
-    index::Index::new(&layer[at as usize..])
+    meta::Meta::new(&layer[at as usize..])
 }
