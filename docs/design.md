@@ -159,15 +159,29 @@ interception.
   threads running, and the idle wait's WAIT awaits STDIN among the
   sockets. The guest has no preemption, so it takes an input only
   at a kernel entry: where input arrives is a journaled response at a
-  call, exact on replay with no count of work. A VM stops only after a
-  response, so a stopped one has no call in flight and is its memory and
-  vCPU alone: a branch or a snapshot is taken after a read of stdin that
-  found nothing yet (-EAGAIN), and a replay can stop after any response.
-  The guest is a function of the image, the command, and those inputs.
+  call, exact on replay with no count of work. The guest is a function of
+  the image, the command, and those inputs.
 
 What this costs: one core per environment, and preemption only at
 syscalls (a thread switches out after 1,000 in a row while another can
 run; one that spins without syscalls runs until it stops).
+
+### Nothing in flight
+
+Every exchange between guest and host is a call the guest makes on the
+one port and waits on, stopped, until the host answers; the host never
+writes into a running guest, and there are no devices, queues, or
+interrupts. A VM stops only after a response. So a stopped VM has
+nothing in flight: its whole state is guest RAM and the vCPU's
+registers. Three things follow. A branch is a `fork(2)` of the VMM
+process and a checkpoint a copy of RAM and registers, with nothing to
+quiesce or serialize first (Firecracker, Kata, and gVisor must drain
+their virtio queues or goroutines). A journal needs only the responses,
+since each input arrives as the answer to a call at a known point. And
+a replay can stop, or a branch start, after any response; a live
+environment stops after a read of stdin that found nothing yet
+(-EAGAIN). The price is that the guest can't be told anything between
+calls: input waits for its next kernel entry.
 
 ### Time: virtual inside, real only through the network
 
