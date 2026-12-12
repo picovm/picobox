@@ -453,12 +453,7 @@ mod tests {
         crate::store::layers(&dir, &manifest).unwrap();
         assert!(crate::store::blob(&dir, hex).exists(), "the layer's blob is gone");
         fs::remove_file(crate::store::blob(&dir, hex)).unwrap();
-        for file in fs::read_dir(dir.join("layers")).unwrap() {
-            let path = file.unwrap().path();
-            if path.file_name().unwrap().to_str().unwrap().starts_with(hex) {
-                fs::remove_file(path).unwrap();
-            }
-        }
+        fs::remove_file(crate::store::converted(&dir, hex)).unwrap();
         let error = crate::store::layers(&dir, &manifest).err().unwrap().to_string();
         assert!(error.contains("pull the image again"), "{error}");
         fs::remove_dir_all(&dir).unwrap();

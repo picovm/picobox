@@ -27,7 +27,12 @@ or for an image built here loaded, again). A layer counts as here, for
 a pull, if either is (`store::here`): a pull fetches only what neither
 has. A run of an image a layer of which has neither fails, saying to
 pull it again; a bump of `META` costs nothing more,
-as metadata is made from our layers. Our layers are versioned by `LAYER` in their file names, and the metadata, one per image (per manifest), by `LAYER` and `META`, so a format bump's files are made on first use and the old ones are left: the kernel's layer over the image's, with /proc's files, took `META` from 14 to 16 (15 its branch's first form, whose files this host's store keeps), folding our two layers into one, 16 to 17, and /proc's names out of our layer, 18 to 20 (19 its branch's first form), /dev/tty, 20 to 21 (f629a609), and /proc's constant files into our layer, 21 to 22 (f7744f08), and each file from a 2 MiB boundary, 27 to 28, layers' bytes unchanged each time, so each image's metadata is rebuilt on its first run and no layer is converted again; inode 0 made an empty record, so an inode's number is its place (2026-11-14), took `LAYER` from 13 to 14 and `META` from 29 to 30, every layer converted again (before the benchmark images were). The layout is in
+as metadata is made from our layers. Our layers are kept in a directory
+per version, `layers/<LAYER>/`, and the metadata, one per image (per
+manifest), with our layer over every image, in one per `LAYER` and
+`META`, `meta/<LAYER>.<META>/`, so a format bump's files are made on first
+use and the old ones are left until `nook gc` (below) removes their
+directories: the kernel's layer over the image's, with /proc's files, took `META` from 14 to 16 (15 its branch's first form, whose files this host's store keeps), folding our two layers into one, 16 to 17, and /proc's names out of our layer, 18 to 20 (19 its branch's first form), /dev/tty, 20 to 21 (f629a609), and /proc's constant files into our layer, 21 to 22 (f7744f08), and each file from a 2 MiB boundary, 27 to 28, layers' bytes unchanged each time, so each image's metadata is rebuilt on its first run and no layer is converted again; inode 0 made an empty record, so an inode's number is its place (2026-11-14), took `LAYER` from 13 to 14 and `META` from 29 to 30, every layer converted again (before the evaluation's images were). The layout is in
 `store.rs`'s module comment; live environments' sockets and logs go in
 `run/` beside it (`running.md`).
 
@@ -165,7 +170,16 @@ The image's config (entrypoint, command, environment, working directory,
 and creation time) is read on the host by `store::config` and passed in
 the boot block; the kernel never sees it.
 
-Nothing but a converted layer's blob is deleted on its own. `nook rmi` (`store::untag`), by which
+`nook gc` (`store::gc`) marks what the names reach at the current
+versions (each named manifest, its config and layers as pulled, our
+layers of them, its metadata, and our layer) and sweeps the rest of
+`oci/`, `layers/`, and `meta/`: older versions' directories, what no
+name reaches, and the files a killed write left beside their place
+(`.tmp<pid>-<n>`, of a process gone; a live writer's stays). It holds the
+names' lock, so nothing it takes is named meanwhile (a pull at once
+fetches again); a run of an older build (another worktree's) converts
+its version again. `nook gc --dry-run` prints what would go, and its
+size on disk, removing nothing. Nothing is deleted on its own. `nook rmi` (`store::untag`), by which
 the Harbor environment removes an image it built for a
 trial, removes the name, as `docker rmi`, and the image only once no
 other name has it (a trial's build of a task had taken the same image's

@@ -13,19 +13,20 @@
 //!                        manifest's digest (hex)
 //!   blobs/sha256/<hex>   manifests, configs, and layers, by their
 //!                        digest
-//! layers/<hex>.<v>       our layer of the layer blob <hex>, as conversion
+//! layers/<v>/<hex>      our layer of the layer blob <hex>, as conversion
 //!                        version <v> (`LAYER`) writes it
-//! layers/ours.<i>.<v>    our layer over every image (`import::ours`), kept
-//!                        under `META` too, as only metadata reads its records
-//! layers/<hex>.meta.<v>.<i>   the metadata of the image of manifest <hex>:
+//! meta/<v>.<i>/<hex>     the metadata of the image of manifest <hex>:
 //!                        its layers merged (`kernook_image::write_meta`),
 //!                        as metadata version <i> (`META`) writes it
+//! meta/<v>.<i>/ours      our layer over every image (`import::ours`), kept
+//!                        under `META` too, as only metadata reads its records
 //! ```
 //!
 //! Every `nook` shares the store, so each file is written aside and renamed
 //! into place: no reader, or pull at once, sees one partly written; and
 //! the names, which every pull changes, are changed under a lock
-//! (names.lock), held only for that and for `untag`.
+//! (names.lock), held only for that, for `untag`, and for `gc`. A version
+//! is a directory, so `gc` removes an older one's files at once.
 
 use crate::{Layer, RAM_SIZE, Run, import};
 use ring::digest::{Context, SHA256};
@@ -508,14 +509,14 @@ const LAYER: u32 = 14;
 /// files are kept under it (and `LAYER`, as they are made of the layers).
 const META: u32 = 30;
 
-/// Our layer of the layer blob `hex` (or `ours.<i>`).
+/// Our layer of the layer blob `hex`.
 pub fn converted(data: &Path, hex: &str) -> PathBuf {
-    data.join("layers").join(format!("{hex}.{LAYER}"))
+    data.join(format!("layers/{LAYER}/{hex}"))
 }
 
-/// The metadata of the image of manifest `hex`.
+/// The metadata of the image of manifest `hex` (or `ours`).
 pub fn meta_path(data: &Path, hex: &str) -> PathBuf {
-    data.join("layers").join(format!("{hex}.meta.{LAYER}.{META}"))
+    data.join(format!("meta/{LAYER}.{META}/{hex}"))
 }
 
 /// Our files of the image of manifest `hex`, mapped, as a VM boots from
@@ -524,7 +525,7 @@ pub fn meta_path(data: &Path, hex: &str) -> PathBuf {
 /// already there.
 pub fn layers(data: &Path, hex: &str) -> Result<Vec<Layer>, Box<dyn Error>> {
     let manifest: Value = serde_json::from_slice(&fs::read(blob(data, hex))?)?;
-    // First: it makes the layers' directory.
+    // First: it makes the versions' directories.
     let ours = ours(data)?;
     let mut files = Vec::new();
     for descriptor in manifest["layers"].as_array().ok_or("manifest without layers")? {
@@ -557,8 +558,9 @@ pub fn layers(data: &Path, hex: &str) -> Result<Vec<Layer>, Box<dyn Error>> {
 /// already there: its records are the kernel's, so it changes with
 /// `META`, and no image's layer is converted again for it.
 pub fn ours(data: &Path) -> Result<Layer, Box<dyn Error>> {
-    fs::create_dir_all(data.join("layers"))?;
-    let path = converted(data, &format!("ours.{META}"));
+    let path = meta_path(data, "ours");
+    fs::create_dir_all(converted(data, ""))?;
+    fs::create_dir_all(meta_path(data, ""))?;
     if !path.exists() {
         write_aside(&path, |f| Ok(import::ours(f)?))?;
     }
@@ -596,6 +598,94 @@ pub fn untag(data: &Path, reference: &str) -> Result<(), Box<dyn Error>> {
         remove(blob(data, hex))?;
     }
     Ok(())
+}
+
+/// `nook gc`: what the names reach at the current versions stays (their
+/// manifests, configs, and layers as pulled, our layers of them, their
+/// metadata, and our layer); all else in oci/, layers/, and meta/ goes:
+/// older versions' directories, what no name reaches (a pull or `nook rmi`
+/// killed part way), and the files a killed write left (`write_aside`'s,
+/// of a process gone). Under the names' lock, as `untag`, so nothing gc
+/// takes is named meanwhile (a pull at once fetches again: `pull`).
+/// Returns each path that goes and its size on disk, removed unless
+/// `dry_run`.
+pub fn gc(data: &Path, dry_run: bool) -> Result<Vec<(PathBuf, u64)>, Box<dyn Error>> {
+    let _lock = lock_names(data)?;
+    let names = names(data)?;
+    let mut keep = HashSet::from([
+        data.join("oci/names"),
+        data.join("oci/names.lock"),
+        blob(data, ""),
+        converted(data, ""),
+        meta_path(data, ""),
+        meta_path(data, "ours"),
+    ]);
+    for line in names.lines() {
+        let (_, hex) = line.split_once(' ').unwrap();
+        keep.extend([blob(data, hex), meta_path(data, hex)]);
+        for named in named(data, hex)?.unwrap_or_default() {
+            keep.extend([blob(data, &named), converted(data, &named)]);
+        }
+    }
+    let mut gone = Vec::new();
+    for dir in ["oci", "layers", "meta"] {
+        if let Some(entries) = if_there(fs::read_dir(data.join(dir)))? {
+            sweep(entries, &keep, &mut gone)?;
+        }
+    }
+    if dry_run {
+        return Ok(gone);
+    }
+    for (path, _) in &gone {
+        if path.is_dir() {
+            fs::remove_dir_all(path)?;
+        } else {
+            fs::remove_file(path)?;
+        }
+    }
+    Ok(gone)
+}
+
+/// Into `gone`, each of `entries` not in `keep` nor a directory holding
+/// something it keeps (which it sweeps in turn), but a live writer's file,
+/// with its size on disk.
+fn sweep(
+    entries: fs::ReadDir,
+    keep: &HashSet<PathBuf>,
+    gone: &mut Vec<(PathBuf, u64)>,
+) -> io::Result<()> {
+    for entry in entries {
+        let path = entry?.path();
+        let kept = keep.iter().any(|k| k.starts_with(&path));
+        if kept && path.is_dir() {
+            sweep(fs::read_dir(&path)?, keep, gone)?;
+        } else if !kept && !writing(&path) {
+            gone.push((path.clone(), disk_size(&path)?));
+        }
+    }
+    Ok(())
+}
+
+/// Whether `path` is a file `write_aside` is writing (`.tmp<pid>-<n>`, its
+/// process alive).
+fn writing(path: &Path) -> bool {
+    let name = path.file_name().unwrap().to_string_lossy();
+    let Some((_, tmp)) = name.rsplit_once(".tmp") else { return false };
+    let Some((pid, _)) = tmp.split_once('-') else { return false };
+    let a_pid = !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit());
+    a_pid && Path::new("/proc").join(pid).exists()
+}
+
+/// The bytes `path` takes on disk, a directory's all its files'.
+fn disk_size(path: &Path) -> io::Result<u64> {
+    use std::os::unix::fs::MetadataExt;
+    let mut size = fs::symlink_metadata(path)?.blocks() * 512;
+    if path.is_dir() {
+        for entry in fs::read_dir(path)? {
+            size += disk_size(&entry?.path())?;
+        }
+    }
+    Ok(size)
 }
 
 /// `result`, with None for a file that isn't there.
@@ -720,7 +810,7 @@ mod tests {
     fn converted_layers_need_no_blob() {
         let data = std::env::temp_dir().join(format!("nook-converted-{}", process::id()));
         fs::create_dir_all(data.join("oci/blobs/sha256")).unwrap();
-        fs::create_dir_all(data.join("layers")).unwrap();
+        ours(&data).unwrap(); // makes the versions' directories
         let config = sha256(b"{}");
         fs::write(blob(&data, &config), b"{}").unwrap();
         let (shared, own, other) = (sha256(b"shared"), sha256(b"own"), sha256(b"other"));
@@ -742,7 +832,7 @@ mod tests {
     fn remove_keeps_what_others_need() {
         let data = std::env::temp_dir().join(format!("nook-remove-{}", process::id()));
         fs::create_dir_all(data.join("oci/blobs/sha256")).unwrap();
-        fs::create_dir_all(data.join("layers")).unwrap();
+        ours(&data).unwrap(); // makes the versions' directories
         let store = |bytes: &[u8]| {
             let hex = sha256(bytes);
             fs::write(blob(&data, &hex), bytes).unwrap();
@@ -774,6 +864,53 @@ mod tests {
         fs::remove_file(blob(&data, &shared)).unwrap();
         fs::remove_file(converted(&data, &shared)).unwrap();
         assert!(!complete(&data, &kept).unwrap());
+        fs::remove_dir_all(&data).unwrap();
+    }
+
+    /// `nook gc` keeps what the names reach at the current versions and
+    /// removes the rest: an older version's directory, an image no name
+    /// has, and a killed write's file, but not a live one's; a dry run
+    /// removes nothing.
+    #[test]
+    fn gc_keeps_what_the_names_reach() {
+        let data = std::env::temp_dir().join(format!("nook-gc-{}", process::id()));
+        fs::create_dir_all(data.join("oci/blobs/sha256")).unwrap();
+        ours(&data).unwrap();
+        let store = |bytes: &[u8]| {
+            let hex = sha256(bytes);
+            fs::write(blob(&data, &hex), bytes).unwrap();
+            hex
+        };
+        let (layer, config, unnamed) = (store(b"layer"), store(b"config"), store(b"unnamed"));
+        for hex in [&layer, &unnamed] {
+            fs::write(converted(&data, hex), b"").unwrap();
+        }
+        let named = store(&serde_json::to_vec(&manifest(&[&layer], &config)).unwrap());
+        pull(&data, &format!("busybox@sha256:{named}")).unwrap(); // here: names it
+        fs::write(meta_path(&data, &named), b"").unwrap();
+        let old = [data.join("layers/1"), data.join("meta/1.2")];
+        for dir in &old {
+            fs::create_dir_all(dir).unwrap();
+            fs::write(dir.join(&named), b"old").unwrap();
+        }
+        let killed = data.join(format!("layers/{LAYER}/{layer}.tmp{}-0", u32::MAX));
+        let live = data.join(format!("layers/{LAYER}/{layer}.tmp{}-0", process::id()));
+        fs::write(&killed, b"").unwrap();
+        fs::write(&live, b"").unwrap();
+        let mut goes: Vec<PathBuf> = old.into();
+        goes.extend([blob(&data, &unnamed), converted(&data, &unnamed), killed]);
+        goes.sort();
+        let mut gone: Vec<PathBuf> = gc(&data, true).unwrap().into_iter().map(|g| g.0).collect();
+        gone.sort();
+        assert_eq!(gone, goes);
+        assert!(goes.iter().all(|path| path.exists()), "a dry run removes nothing");
+        gc(&data, false).unwrap();
+        assert!(goes.iter().all(|path| !path.exists()));
+        let kept = [blob(&data, &named), blob(&data, &config), blob(&data, &layer)];
+        assert!(kept.iter().all(|path| path.exists()));
+        assert!(converted(&data, &layer).exists() && meta_path(&data, &named).exists());
+        assert!(meta_path(&data, "ours").exists() && live.exists());
+        assert!(complete(&data, &named).unwrap());
         fs::remove_dir_all(&data).unwrap();
     }
 
@@ -852,7 +989,7 @@ mod tests {
             include_str!("../../kernook-image/src/merge.rs"),
             include_str!("import.rs"),
         ];
-        assert_eq!((LAYER, digest(&layer).as_str()), (14, "6d0ef1edfbad4343"));
-        assert_eq!((META, digest(&meta).as_str()), (30, "aa62b16f8c385682"));
+        assert_eq!((LAYER, digest(&layer).as_str()), (14, "e062bd0117a3f81c"));
+        assert_eq!((META, digest(&meta).as_str()), (30, "578fcc2f67baea28"));
     }
 }
