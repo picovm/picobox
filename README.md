@@ -72,9 +72,8 @@ token made inside an environment is the same every run (Limits, below).
 
 ## Numbers
 
-Measured on a two-socket Xeon Silver 4314, against Kata
-Containers on Firecracker, the hardware-isolated way most agent
-platforms run today:
+Measured on a two-socket Xeon Silver 4314, against Kata Containers on
+Firecracker, the hardware-isolated way most agent platforms run today:
 
 | | Picobox | |
 |---|---|---|
