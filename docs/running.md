@@ -164,7 +164,9 @@ length at the stop (`so_far`), and the copy copies that much once its
 socket is bound (`own`), so a copy that fails before it serves leaves no
 journal. A recorded environment can also be branched
 after it is gone, from its journal at any answer (`nook branch
-<journal> --at <n>`, `journals.md`).
+<journal> --at <n>`, `journals.md`): n counts answers, and a harness
+reads its position after a command from the journal's file
+(`journal::answers`).
 
 Costs (the benchmarks; the numbers are in the measurements, A
 start, a step, and a branch on Linux 7.0): the original's `fork` copies
