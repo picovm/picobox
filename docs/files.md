@@ -479,7 +479,7 @@ became ready since their last look, or all that is ready if an event
 came since, by the file's own count of what ever arrived
 (`OpenFile::events`): a host socket's edges the VMM saw
 (`network.md`), a pipe's writes to what the file reads and the reads
-of what it writes that made room (`Pipe::writes`, `Pipe::reads`: an
+of what it writes that made room (`Pipe`'s `writes` and `reads` counts: an
 in-guest socket's and a terminal's pipes too; two counts, so a reader's
 own reads are no edge of its), an eventfd's writes, a listener's
 connections. On Linux each new event is an edge, even on a file already
