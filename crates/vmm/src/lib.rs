@@ -215,14 +215,20 @@ pub struct Vm {
     vcpu: VcpuFd,
     /// Kept open: the vCPU belongs to it.
     _vm: VmFd,
-    memory: Mmap,
-    /// RAM's size: where the image starts.
-    ram: u64,
-    net: Net,
-    /// Paused at this RECV of stdin.
-    paused: Option<Vec<u8>>,
+    guest: Guest,
     /// With profiling on (`profile`), where the guest was at each SIGPROF.
     pub samples: Option<Vec<Vec<u64>>>,
+}
+
+/// A VM but its vCPU: all a hypercall reads and changes, so fuzz/
+/// drives one with no KVM.
+pub struct Guest {
+    pub memory: Mmap,
+    /// RAM's size: where the image starts.
+    pub ram: u64,
+    pub net: Net,
+    /// Paused at this RECV of stdin.
+    pub paused: Option<Vec<u8>>,
 }
 
 impl Vm {
@@ -260,13 +266,15 @@ impl Vm {
 
         let vm = kvm_vm(&memory, ram)?;
         let vcpu = arch::create_vcpu(&vm, memory.as_mut_slice())?;
-        Ok(Vm { vcpu, _vm: vm, memory, ram, net: Net::default(), paused: None, samples: None })
+        let guest = Guest { memory, ram, net: Net::default(), paused: None };
+        Ok(Vm { vcpu, _vm: vm, guest, samples: None })
     }
 
     /// Where the guest's memory (RAM, then the image) is in this process,
     /// for measuring what the host holds of it.
     pub fn memory(&self) -> std::ops::Range<usize> {
-        self.memory.ptr as usize..self.memory.ptr as usize + self.memory.len
+        let memory = &self.guest.memory;
+        memory.ptr as usize..memory.ptr as usize + memory.len
     }
 
     /// The state of this paused VM's vCPU, read here, where its KVM VM was
@@ -281,8 +289,8 @@ impl Vm {
     /// made it) or keep as a snapshot. Its host sockets close here: their
     /// connections stay the original's.
     pub fn snapshot(self, state: State) -> Snapshot {
-        let paused = self.paused.expect("the VM isn't paused");
-        Snapshot { memory: self.memory, ram: self.ram, state, paused }
+        let paused = self.guest.paused.expect("the VM isn't paused");
+        Snapshot { memory: self.guest.memory, ram: self.guest.ram, state, paused }
     }
 
     /// Profile the guest: from now on, a SIGPROF sent to this thread (by
@@ -305,33 +313,12 @@ impl Vm {
     /// Sample the guest, as a SIGPROF interrupted KVM_RUN (one that came
     /// while the VMM answered a call ends the next KVM_RUN at once: the
     /// call's site has the VMM's time), and take the signal, pending again
-    /// under the thread's mask. A sample is the guest's rip and, in the
-    /// kernel, the word at the stack's top (where a function without a
-    /// frame of its own, compiler_builtins' memcpy, returns to) and the
-    /// return addresses its frame pointers chain, as far as they stay in
-    /// its image and stack.
+    /// under the thread's mask: where the guest is (`walk`).
     fn sample(&mut self) -> Result<(), Box<dyn Error>> {
-        const FRAMES: usize = 16;
         let now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
         unsafe { libc::sigtimedwait(&sigprof(), ptr::null_mut(), &now) };
         let regs = self.vcpu.get_regs()?;
-        let mut sample = vec![regs.rip];
-        // The kernel's image and its stack below it, a frame's two words
-        // within: KERNEL_VIRT maps physical 0.
-        let kernel = KERNEL_VIRT..KERNEL_VIRT + BOOT - 2 * size_of::<u64>() as u64;
-        let word = |at: u64| read_head::<u64>(&self.memory[(at - KERNEL_VIRT) as usize..]);
-        if regs.rip >= KERNEL_VIRT {
-            sample.push(if kernel.contains(&regs.rsp) { word(regs.rsp) } else { 0 });
-            let mut frame = regs.rbp;
-            while sample.len() < FRAMES + 2 && kernel.contains(&frame) {
-                let (caller, ret) = (word(frame), word(frame + 8));
-                if !kernel.contains(&ret) || caller <= frame {
-                    break;
-                }
-                sample.push(ret);
-                frame = caller;
-            }
-        }
+        let sample = walk(&self.guest.memory, regs.rip, regs.rsp, regs.rbp);
         self.samples.as_mut().unwrap().push(sample);
         Ok(())
     }
@@ -339,8 +326,8 @@ impl Vm {
     /// Run until the program exits, the kernel panics, or `host` pauses
     /// the VM, asking `host` for what the guest needs.
     pub fn run(&mut self, host: &mut dyn Host) -> Result<Exit, Box<dyn Error>> {
-        if let Some(request) = self.paused.take()
-            && !self.call(host, request)?
+        if let Some(request) = self.guest.paused.take()
+            && !self.guest.call(host, request)?
         {
             return Ok(Exit::Paused);
         }
@@ -353,42 +340,52 @@ impl Vm {
                 exit => exit?,
             };
             match exit {
-                VcpuExit::IoOut(HYPERCALL, data) => {
-                    let len = request_len(data)?;
-                    let buf = &mut self.memory.as_mut_slice()[HYPERCALL_BUF as usize..]
-                        [..HYPERCALL_BUF_SIZE];
-                    let Request { op, channel, flags, .. } = read_head(buf);
-                    let data = &buf[REQUEST_HEAD..len];
-                    match (op, channel) {
-                        (SEND, STDOUT | STDERR | LOG) => host.out(channel, data)?,
-                        (RELEASE, _) => {
-                            let frames = data.to_vec(); // they are in guest RAM
-                            release(&frames, &self.memory, self.ram)
-                        }
-                        (EXIT, _) if flags == EXIT_PANIC => return Ok(Exit::KernelPanic),
-                        (EXIT, _) => return Ok(Exit::Code(flags as u8)),
-                        _ => {
-                            let request = buf[..len].to_vec();
-                            if !self.call(host, request)? {
-                                return Ok(Exit::Paused);
-                            }
-                            continue;
-                        }
+                VcpuExit::IoOut(HYPERCALL, port) => {
+                    if let Some(exit) = self.guest.hypercall(host, port)? {
+                        return Ok(exit);
                     }
-                    // Output, and frames given back: all taken, nothing
-                    // from outside.
-                    let result = (len - REQUEST_HEAD) as i64;
-                    let buf = &mut self.memory.as_mut_slice()[HYPERCALL_BUF as usize..];
-                    write_head(buf, Answer { result, time: 0 });
                 }
                 exit => return Err(format!("unexpected VM exit: {exit:?}").into()),
             }
         }
     }
+}
+
+impl Guest {
+    /// The guest's hypercall, `port` its port write (the request's
+    /// length): answered (None), or the VM's end.
+    pub fn hypercall(
+        &mut self,
+        host: &mut dyn Host,
+        port: &[u8],
+    ) -> Result<Option<Exit>, Box<dyn Error>> {
+        let len = request_len(port)?;
+        let buf = &mut self.memory.as_mut_slice()[HYPERCALL_BUF as usize..][..HYPERCALL_BUF_SIZE];
+        let Request { op, channel, flags, .. } = read_head(buf);
+        let data = &buf[REQUEST_HEAD..len];
+        match (op, channel) {
+            (SEND, STDOUT | STDERR | LOG) => host.out(channel, data)?,
+            (RELEASE, _) => {
+                let frames = data.to_vec(); // they are in guest RAM
+                release(&frames, &self.memory, self.ram)
+            }
+            (EXIT, _) if flags == EXIT_PANIC => return Ok(Some(Exit::KernelPanic)),
+            (EXIT, _) => return Ok(Some(Exit::Code(flags as u8))),
+            _ => {
+                let request = buf[..len].to_vec();
+                return Ok((!self.call(host, request)?).then_some(Exit::Paused));
+            }
+        }
+        // Output, and frames given back: all taken, nothing from outside.
+        let result = (len - REQUEST_HEAD) as i64;
+        let buf = &mut self.memory.as_mut_slice()[HYPERCALL_BUF as usize..];
+        write_head(buf, Answer { result, time: 0 });
+        Ok(None)
+    }
 
     /// Answer the guest's call, `request`, by `host`; false if `host`
     /// paused the VM instead (at a RECV of stdin).
-    fn call(&mut self, host: &mut dyn Host, request: Vec<u8>) -> Result<bool, Box<dyn Error>> {
+    pub fn call(&mut self, host: &mut dyn Host, request: Vec<u8>) -> Result<bool, Box<dyn Error>> {
         let buf = &mut self.memory.as_mut_slice()[HYPERCALL_BUF as usize..][..HYPERCALL_BUF_SIZE];
         match host.call(&mut self.net, &request, buf) {
             Ok(_) => Ok(true),
@@ -399,6 +396,33 @@ impl Vm {
             Err(e) => Err(e.into()),
         }
     }
+}
+
+/// A profiler's sample of the guest at `rip`, its stack at `rsp` and its
+/// frame at `rbp`: rip and, in the kernel, the word at the stack's top
+/// (where a function without a frame of its own, compiler_builtins'
+/// memcpy, returns to) and the return addresses its frame pointers chain,
+/// as far as they stay in its image and stack.
+pub fn walk(memory: &[u8], rip: u64, rsp: u64, rbp: u64) -> Vec<u64> {
+    const FRAMES: usize = 16;
+    let mut sample = vec![rip];
+    // The kernel's image and its stack below it, a frame's two words
+    // within: KERNEL_VIRT maps physical 0.
+    let kernel = KERNEL_VIRT..KERNEL_VIRT + BOOT - 2 * size_of::<u64>() as u64;
+    let word = |at: u64| read_head::<u64>(&memory[(at - KERNEL_VIRT) as usize..]);
+    if rip >= KERNEL_VIRT {
+        sample.push(if kernel.contains(&rsp) { word(rsp) } else { 0 });
+        let mut frame = rbp;
+        while sample.len() < FRAMES + 2 && kernel.contains(&frame) {
+            let (caller, ret) = (word(frame), word(frame + 8));
+            if !kernel.contains(&ret) || caller <= frame {
+                break;
+            }
+            sample.push(ret);
+            frame = caller;
+        }
+    }
+    sample
 }
 
 /// The request's length, from the hypercall's port write `port`: as the
@@ -435,8 +459,8 @@ impl Snapshot {
         let vm = kvm_vm(&self.memory, self.ram)?;
         let vcpu = arch::restore(&vm, &self.state)?;
         let Snapshot { memory, ram, paused, .. } = self;
-        let net = Net::default();
-        Ok(Vm { vcpu, _vm: vm, memory, ram, net, paused: Some(paused), samples: None })
+        let guest = Guest { memory, ram, net: Net::default(), paused: Some(paused) };
+        Ok(Vm { vcpu, _vm: vm, guest, samples: None })
     }
 }
 

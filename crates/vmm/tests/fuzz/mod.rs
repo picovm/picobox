@@ -37,7 +37,7 @@ fn peers() -> &'static (TcpListener, UdpSocket, u16) {
 }
 
 /// `bytes` as calls on one VM's `Net`, each a request's head, its data's
-/// length (u16), and its data, as `Vm::run` hands them to `Host::call`:
+/// length (u16), and its data, as `Guest::hypercall` hands them to `Host::call`:
 /// not output, RELEASE, or EXIT, which it answers itself. Each answer is
 /// checked; an error ends the VM, and the calls after it go unmade.
 pub fn calls(mut bytes: &[u8]) {

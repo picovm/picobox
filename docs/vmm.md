@@ -106,7 +106,7 @@ over (above), so a request is checked once, as `Host::call` takes it
 SEND's sockaddr within its data, a RECV's most within the answer, a
 WAIT's timeout, and a DIAL's family an internet one. Any other request
 ends the VM, with an error saying what it was; the fuzzer holds
-`Host::call` to that (below). Before it, `Vm::run` decodes the port
+`Host::call` to that (below). Before it, `Guest::hypercall` decodes the port
 write once (`request_len`): one of other than 4 bytes, or a length
 short of a head or past the buffer, ends the VM with an error too. So a
 guest's request ends its VM, with an error, and never panics the VMM;
@@ -120,7 +120,7 @@ and pass the bound). The sites:
 
 | Site | The guest's number | Checked by |
 |---|---|---|
-| `Vm::run` | the port's length, the request's | `request_len`: 4 bytes, a head to HYPERCALL_BUF's 64 KiB |
+| `Guest::hypercall` | the port's length, the request's | `request_len`: 4 bytes, a head to HYPERCALL_BUF's 64 KiB |
 | `Host::call`, a RECV of stdin | `arg`, the most to read | `well_made`: at most MAX_RECV |
 | `net.rs`'s `send` | `arg`, a datagram's sockaddr's length | `well_made`: within the request's data |
 | `net.rs`'s `recv` | `arg`, the most to take | `well_made`: at most MAX_RECV, the answer's room past a datagram's sender's |
@@ -152,10 +152,12 @@ program's own, which the host's Linux checks as it would the program's
 an IPv6 one).
 
 The VMM's state is one struct, `Vm` (`crates/vmm/src/lib.rs`): the vCPU,
-the KVM VM, guest RAM, the image, and the guest's dialed channels
-(`Net`). Everything else (the file tree, processes, time, even
+the KVM VM, and a `Guest`: guest RAM, the image, and the guest's dialed
+channels (`Net`), all a hypercall reads or changes, so the fuzzer drives
+one with no vCPU. Everything else (the file tree, processes, time, even
 `HYPERCALL_BUF`) is
-in guest RAM. `Vm::run` turns the exits into calls on a `Host`: SEND on
+in guest RAM. `Vm::run` hands a hypercall's exit to `Guest::hypercall`,
+which turns it into calls on a `Host`: SEND on
 `STDOUT`, `STDERR`, or `LOG` goes to its `out`, with the channel
 (the terminal for `nook run`, a live environment's server, a buffer in
 tests, a journal wrapping any of them), and the VMM answers it; every
@@ -228,7 +230,8 @@ the guest gets it, as it would have: slower, and the same every run.
 `Vm::profile` turns on the sampling profiler (`nook run --profile`;
 the measurements say how to use it): from then on,
 a SIGPROF to the vCPU's thread makes KVM_RUN return `EINTR`, and the run
-loop records where the guest was in `Vm::samples` and runs it on. What
+loop records where the guest was in `Vm::samples` (`walk`, a function
+of guest memory and the registers) and runs it on. What
 sends the signal is the host's (`crates/host/src/profile.rs`): a perf
 counter of the thread's guest instructions that overflows every N of
 them, or a timer every N µs. SIGPROF is blocked in the thread but inside
