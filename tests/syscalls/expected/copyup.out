@@ -4,6 +4,6 @@ its last page: 100, as it was: true
 appended: 6, the file: Ok("hello world\nagain\n")
 cut: 0, grown: 0, read 12288: kept true, zeros past the cut true
 a shared mapping written, mapped by another process: Ok("Inner\n")
-read as 'i', then written: the file Ok("Inner\n")
+read as 'i', then written: the file Ok("Inner\n"), reread 'I'
 utimensat of the latest second: 0
 unheld, then looked up: mode 600, mtime 1073741824, data Ok("F\n"), names 1

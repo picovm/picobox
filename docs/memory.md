@@ -387,7 +387,10 @@ process holding it exits or execs. That walk does the same at every
 level, not only in leaf tables, and leaves the entries
 as they are (every table is freed, and a freed frame is zeroed, or
 written whole, before it is read again). A page table entry is flushed from the
-TLB only if it was present, and an unmap or `mprotect` of more than 32 pages flushes
+TLB only if it was present and a page fault isn't making it: the
+fault dropped its page's TLB entry already (on Intel and AMD), and the
+entry it replaces was read-only, so a translation cached again only
+faults the retried write once more. An unmap or `mprotect` of more than 32 pages flushes
 the whole TLB once (`FLUSH_ALL_PAST`; the kernel's entries are global
 and stay) rather than page by page. Entries are made with their
 Accessed and Dirty bits set, which nothing reads, so the CPU never

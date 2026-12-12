@@ -79,6 +79,7 @@ fn main() -> u64 {
     let p = map(fd, PROT_READ | PROT_WRITE);
     let first = unsafe { p.read_volatile() };
     unsafe { p.write_volatile(b'I') };
+    let reread = unsafe { p.read_volatile() } as char;
     if guest::fork() == 0 {
         let q = map(guest::open(c"data/sub/inner.txt", O_RDONLY) as u64, PROT_READ);
         let got = unsafe { core::slice::from_raw_parts(q, 6) };
@@ -92,7 +93,7 @@ fn main() -> u64 {
     let mut got = [0u8; 6];
     pread(fd, &mut got, 0);
     let text = core::str::from_utf8(&got);
-    println!("read as {:?}, then written: the file {text:?}", first as char);
+    println!("read as {:?}, then written: the file {text:?}, reread {reread:?}", first as char);
     unheld();
     0
 }

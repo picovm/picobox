@@ -504,17 +504,17 @@ pub fn page_fault(addr: u64, write: bool) -> Result<()> {
         if !v.map.is_shared() && frame::held_elsewhere(frame) {
             let copy = page_frame(false)?;
             frame::bytes(copy).copy_from_slice(frame::bytes(frame));
-            paging::set_entry(e, page, copy, v.prot);
+            paging::set_entry(e, copy, v.prot);
             frame::put(frame);
             return Ok(());
         }
         if !frame::in_image(frame) {
-            paging::set_entry(e, page, frame, v.prot);
+            paging::set_entry(e, frame, v.prot);
             return Ok(());
         }
         // Unmapped as it is let go, so that a copy-up that fails (SIGBUS)
         // leaves no entry to the page.
-        paging::clear_entry(e, page);
+        *e = 0;
         frame::put(frame);
     }
     if let Map::Private { offset, extent: Some((first_page, image_pages)), .. } = v.map {
@@ -527,7 +527,7 @@ pub fn page_fault(addr: u64, write: bool) -> Result<()> {
                 if let Some(src) = src {
                     frame::bytes(frame).copy_from_slice(frame::bytes(src));
                 }
-                paging::set_entry(e, page, frame, v.prot);
+                paging::set_entry(e, frame, v.prot);
             }
         }
         return Ok(());
@@ -548,7 +548,7 @@ pub fn page_fault(addr: u64, write: bool) -> Result<()> {
             // not the environment's end.
             let frame = inode.page_for_write(index, true).ok_or(SIGBUS)?;
             frame::get(frame);
-            paging::set_entry(e, page, frame, v.prot);
+            paging::set_entry(e, frame, v.prot);
         } else if !write && held.is_none() && at < inode.stat.size {
             // A private read of a hole: the file's page, made now and
             // mapped in place, so a later write through a shared mapping
@@ -558,7 +558,7 @@ pub fn page_fault(addr: u64, write: bool) -> Result<()> {
         } else if write || held.is_none() {
             let frame = page_frame(true)?;
             inode.read(at, frame::bytes(frame));
-            paging::set_entry(e, page, frame, v.prot);
+            paging::set_entry(e, frame, v.prot);
             return Ok(());
         }
         // A read maps the file's page in place, with those around it the
@@ -571,7 +571,7 @@ pub fn page_fault(addr: u64, write: bool) -> Result<()> {
         }
         return Ok(());
     }
-    paging::set_entry(e, page, page_frame(true)?, v.prot);
+    paging::set_entry(e, page_frame(true)?, v.prot);
     Ok(())
 }
 
@@ -604,7 +604,7 @@ fn map_around(
         if paging::mapped(*e).is_none()
             && let Some(frame) = page_of((offset + p - v.start) / PAGE)
         {
-            paging::set_entry(e, p, frame, v.prot & !PROT_WRITE);
+            paging::set_entry(e, frame, v.prot & !PROT_WRITE);
             frame::get(frame);
         }
     }

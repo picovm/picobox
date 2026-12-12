@@ -1,6 +1,7 @@
 exit 0
 getpgid(0) is getpgrp: true
 FIONREAD: 5
+the child rereads its write: true
 read "from the child"
 parent's value: 5
 parent's umask kept: true
