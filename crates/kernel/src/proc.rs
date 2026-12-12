@@ -8,9 +8,7 @@
 
 use crate::arch::{ArchState, Regs};
 use crate::fs::Inode;
-use crate::sched::{
-    ParkedOn, Run, alarms_changed, end, enqueue, futex_key, futex_wake, unpark, wake_all,
-};
+use crate::sched::{self, ParkedOn, Run, alarms_changed, futex_key, futex_wake, unpark, wake_all};
 use crate::signal::{self, AltStack, SigActions};
 use crate::{BLOCK, Global, Result, fd, mm, paging, vmm};
 use alloc::collections::VecDeque;
@@ -138,7 +136,7 @@ pub(crate) struct Tasks {
     /// of what they wait on (`sched::bucket`), each in the order they
     /// parked: Linux's futex hash table. A list keeps its room, so parking
     /// allocates nothing once warm.
-    pub(crate) parked: [VecDeque<usize>; crate::sched::BUCKETS],
+    pub(crate) parked: [VecDeque<usize>; sched::BUCKETS],
     /// Every process, live or a zombie, in the order they were made.
     processes: Vec<ProcessRef>,
     /// The running thread's slot in `threads`.
@@ -158,7 +156,7 @@ pub(crate) static TASKS: Global<Tasks> = Global::new(Tasks {
     threads: Vec::new(),
     queue: VecDeque::new(),
     soonest: None,
-    parked: [const { VecDeque::new() }; crate::sched::BUCKETS],
+    parked: [const { VecDeque::new() }; sched::BUCKETS],
     processes: Vec::new(),
     current: 0,
     next_tid: 2,
@@ -320,7 +318,7 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
         Some(_) => tasks.threads[slot] = t,
         None => tasks.threads.push(t),
     }
-    enqueue(slot);
+    sched::enqueue(slot);
     // After the table's last borrow: a fault writing the program enters it.
     // At a bad address, not written, the child made anyway, as on Linux.
     if has(CLONE_PARENT_SETTID) {
@@ -361,7 +359,7 @@ pub fn clone3(regs: &Regs, args: u64, size: u64) -> Result<u64> {
 pub fn begin_new_exec() {
     let t = current();
     let p = process();
-    threads_of(p.pid).filter(|other| other.tid != t.tid).for_each(end);
+    threads_of(p.pid).filter(|other| other.tid != t.tid).for_each(sched::end);
     fd::close_on_exec();
     p.actions = signal::after_exec(&p.actions);
     t.saved_sigmask = None;
@@ -407,7 +405,7 @@ pub(crate) fn end_process(status: u32) -> Result<u64> {
     }
     p.alarm = None;
     alarms_changed();
-    threads_of(p.pid).for_each(end);
+    threads_of(p.pid).for_each(sched::end);
     // Off its page tables first: the last to let go of its space frees them.
     paging::activate(kernook_abi::BOOT_PAGE_TABLES);
     p.state = State::Zombie(status);
