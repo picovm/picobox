@@ -79,7 +79,9 @@ impl Drop for Socket {
 /// Every socket, for `wait`.
 static SOCKETS: Global<Vec<Weak<RefCell<Socket>>>> = Global::new(Vec::new());
 /// The guest's bound ports (a socket that is gone frees its port).
-static PORTS: Global<BTreeMap<u16, Weak<RefCell<Socket>>>> = Global::new(BTreeMap::new());
+/// Bound sockets, by family and port.
+type Ports = BTreeMap<(u32, u16), Weak<RefCell<Socket>>>;
+static PORTS: Global<Ports> = Global::new(BTreeMap::new());
 
 /// A request to the VMM: the result, and the answer's data, in IO_BUF
 /// until the next request.
@@ -154,14 +156,20 @@ fn bind_to(socket: &SocketRef, s: &mut Socket, addr: &[u8]) -> Result<()> {
     if !own {
         return Err(EADDRNOTAVAIL);
     }
+    // Per family, as Linux keeps them when IPv6 is IPv6 only (Redis binds
+    // 0.0.0.0 and [::] to one port).
     let ports = PORTS.get();
-    let taken = |p: &u16| ports.get(p).is_some_and(|s| s.strong_count() > 0);
+    let taken = |p: u16| {
+        ports
+            .get(&(s.family, p))
+            .is_some_and(|s| s.strong_count() > 0)
+    };
     let port = match port {
-        0 => (32768..61000).find(|p| !taken(p)).ok_or(EADDRINUSE)?,
-        p if taken(&p) => return Err(EADDRINUSE),
+        0 => (32768..61000).find(|&p| !taken(p)).ok_or(EADDRINUSE)?,
+        p if taken(p) => return Err(EADDRINUSE),
         p => p,
     };
-    ports.insert(port, Rc::downgrade(socket));
+    ports.insert((s.family, port), Rc::downgrade(socket));
     let mut local = addr.to_vec();
     local[2..4].copy_from_slice(&port.to_be_bytes());
     s.local = Some(local);
@@ -213,8 +221,13 @@ pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
         return Ok(0);
     }
     let (port, own) = parse(addr)?;
-    let listener = (PORTS.get().get(&port))
-        .and_then(Weak::upgrade)
+    // An IPv4 address reaches an IPv4 listener, or else an IPv6 one, which
+    // takes IPv4 connections too (as Linux's do unless IPv6 only).
+    let ports = PORTS.get();
+    let listener = [AF_INET, AF_INET6]
+        .iter()
+        .filter(|&&f| f == AF_INET6 || addr.starts_with(&(AF_INET as u16).to_le_bytes()))
+        .find_map(|&f| ports.get(&(f, port)).and_then(Weak::upgrade))
         .filter(|l| own && !Rc::ptr_eq(l, &socket) && l.borrow().queue.is_some());
     match listener {
         Some(listener) => {
