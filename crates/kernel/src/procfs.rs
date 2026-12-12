@@ -80,7 +80,7 @@ pub fn fd_entries() -> Dir {
     let link =
         |f: &FileRef| new_node(S_IFLNK | 0o777, Kind::Symlink(fd_link(&f.borrow().node).into()));
     let fds = fd::open_fds().map(|(n, f)| (alloc::format!("{n}").into_bytes().into(), link(f)));
-    Dir::of(fds.collect())
+    Dir::of(fds)
 }
 
 /// What /proc/self/fd/N links to: its file's path, or Linux's

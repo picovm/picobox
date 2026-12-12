@@ -22,6 +22,13 @@ const FIXTURE: &[(&str, Content)] = &[
     ("data/sub/inner.txt", Content::File(b"inner\n", 0o600)),
     ("data/hello.txt", Content::File(b"hello world\n", 0o644)),
     ("data/link", Content::Symlink("hello.txt")),
+    // dirs.rs's: a directory of names to remove, add, and rename over.
+    ("lower/sub/inner", Content::File(b"sub/inner\n", 0o644)),
+    ("lower/abcdefgh1", Content::File(b"abcdefgh1\n", 0o644)),
+    ("lower/b", Content::File(b"b\n", 0o644)),
+    ("lower/d", Content::File(b"d\n", 0o644)),
+    ("lower/f", Content::File(b"f\n", 0o644)),
+    ("lower/link", Content::Symlink("b")),
 ];
 
 fn run_in_vm(program: &str) -> Outcome {
@@ -211,6 +218,24 @@ macro_rules! same_as_host {
 }
 
 same_as_host!(regs bigwrite files tls writes mmap fork exec threads clone3 epoll avx select signals unix badptr);
+
+/// dirs.rs runs in the VM as natively, but for the order of its listings
+/// (each run of "listed" lines): the host's is its file system's, the
+/// VM's by name.
+#[test]
+fn dirs() {
+    let (vm, host) = (run_in_vm(&program("dirs")), run_natively(&program("dirs")));
+    let by_name = |output: &str| {
+        let mut lines: Vec<String> = output.lines().map(String::from).collect();
+        let listed = |l: &String| l.starts_with("listed ");
+        for run in lines.chunk_by_mut(|a, b| listed(a) && listed(b)) {
+            run.sort();
+        }
+        lines
+    };
+    assert_eq!(vm.output.lines().collect::<Vec<_>>(), by_name(&vm.output), "in name order");
+    assert_eq!((by_name(&vm.output), vm.exit), (by_name(&host.output), host.exit), "VM vs. host");
+}
 
 /// The kernel makes /dev and /proc's entries at boot, before pid 1, through
 /// whatever the image has there: an absolute symlink (some images' /dev/shm)

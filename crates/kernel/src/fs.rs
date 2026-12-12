@@ -18,7 +18,7 @@ use alloc::rc::{Rc, Weak};
 use alloc::vec::Vec;
 use core::cell::RefCell;
 use core::ops::{Bound, Range};
-use kernook_image::index::{Index, Inode};
+use kernook_image::index::{Index, Inode, key};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
@@ -82,17 +82,64 @@ pub struct Dir {
 struct Changes {
     /// The image's names removed, by position.
     gone: Vec<bool>,
-    /// The names it added: an image name here is gone from the image's,
-    /// and names another node.
-    added: BTreeMap<Box<[u8]>, NodeRef>,
+    /// The names it added, each with its key (`index::key`), ordered as
+    /// the index's dentries are: an image name here is gone from the
+    /// image's, and names another node.
+    added: BTreeMap<(u64, Box<[u8]>), NodeRef>,
+}
+
+/// A name and its key, owned or borrowed: what the added names are
+/// ordered and looked up by, so a lookup copies no name. The key is
+/// compared first, so names of up to eight bytes never compare their
+/// bytes (a memcmp call per compare had been most of the cost of looking
+/// up or adding a name: the measurements).
+trait Named {
+    fn parts(&self) -> (u64, &[u8]);
+}
+
+impl<B: AsRef<[u8]>> Named for (u64, B) {
+    fn parts(&self) -> (u64, &[u8]) {
+        (self.0, self.1.as_ref())
+    }
+}
+
+/// The tuple's own order, as `Borrow` requires, and the names' (the
+/// index's): names hold no zero byte, so two of up to eight bytes with
+/// one key are the same.
+impl Ord for dyn Named + '_ {
+    fn cmp(&self, other: &Self) -> core::cmp::Ordering {
+        let ((a, x), (b, y)) = (self.parts(), other.parts());
+        let order = a.cmp(&b);
+        if order.is_ne() || x.len().max(y.len()) <= 8 { order } else { x.cmp(y) }
+    }
+}
+
+impl PartialOrd for dyn Named + '_ {
+    fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for dyn Named + '_ {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Eq for dyn Named + '_ {}
+
+impl<'a> core::borrow::Borrow<dyn Named + 'a> for (u64, Box<[u8]>) {
+    fn borrow(&self) -> &(dyn Named + 'a) {
+        self
+    }
 }
 
 impl Dir {
     /// A directory of `names` alone, none of them the image's (/proc/self/fd
     /// as it is read).
-    pub fn of(names: BTreeMap<Box<[u8]>, NodeRef>) -> Dir {
-        let changes = Changes { added: names, ..Changes::default() };
-        Dir { changes: Some(Box::new(changes)), ..Dir::default() }
+    pub fn of(names: impl Iterator<Item = (Box<[u8]>, NodeRef)>) -> Dir {
+        let added = names.map(|(name, node)| ((key(&name), name), node)).collect();
+        Dir { changes: Some(Box::new(Changes { added, ..Changes::default() })), ..Dir::default() }
     }
 
     fn is_gone(&self, at: usize) -> bool {
@@ -102,11 +149,8 @@ impl Dir {
     /// Mark the image's name `at` among `inode`'s children removed, or
     /// there again.
     fn set_gone(&mut self, inode: &Inode, at: usize, gone: bool) {
-        let children = inode.children();
         let changes = self.changes.get_or_insert_default();
-        if changes.gone.is_empty() {
-            changes.gone = alloc::vec![false; children];
-        }
+        changes.gone.resize(inode.children(), false);
         changes.gone[at] = gone;
     }
 
@@ -126,18 +170,19 @@ impl Dir {
             .filter(move |&i| !self.is_gone(i))
             .map(move |i| (i, &image[i]))
             .peekable();
-        let after = after.map_or(Bound::Unbounded, Bound::Excluded);
+        let after = after.map(|name| (key(name), name));
+        let after = after.as_ref().map_or(Bound::Unbounded, |a| Bound::Excluded(a as &dyn Named));
         let added =
-            self.changes.as_ref().map(|c| c.added.range::<[u8], _>((after, Bound::Unbounded)));
+            self.changes.as_ref().map(|c| c.added.range::<dyn Named, _>((after, Bound::Unbounded)));
         let mut added = added.into_iter().flatten().peekable();
         core::iter::from_fn(move || {
             let from_image = match (image.peek(), added.peek()) {
                 (None, None) => return None,
-                (Some((_, e)), Some((name, _))) => index.name(e) < &name[..],
+                (Some((_, e)), Some(((key, name), _))) => index.order(e, *key, name).is_lt(),
                 (from_image, _) => from_image.is_some(),
             };
             if !from_image {
-                let (name, node) = added.next().unwrap();
+                let ((_, name), node) = added.next().unwrap();
                 let n = node.borrow();
                 return Some((&name[..], n.ino, n.inode.mode & S_IFMT));
             }
@@ -391,14 +436,14 @@ impl Node {
 pub fn child(dir: &NodeRef, name: &[u8]) -> Result<NodeRef> {
     let mut n = dir.borrow_mut();
     let (inode, d) = n.dir()?;
-    if let Some(node) = d.changes.as_ref().and_then(|c| c.added.get(name)) {
+    let key = key(name);
+    if let Some(node) = d.changes.as_ref().and_then(|c| c.added.get(&(key, name) as &dyn Named)) {
         return Ok(node.clone());
     }
     let index: &'static Index = INDEX.get();
     let children = index.children(inode);
     let hinted = children.get(d.hint as usize);
-    let at = match hinted.filter(|e| index.order(e, kernook_image::index::key(name), name).is_eq())
-    {
+    let at = match hinted.filter(|e| index.order(e, key, name).is_eq()) {
         Some(_) => d.hint as usize,
         None => index.search(inode, name).map_err(|_| ENOENT)?,
     };
@@ -428,7 +473,7 @@ fn name_it(dir: &NodeRef, name: &[u8], node: NodeRef) {
             d.set_gone(inode, at, false);
             NODES.get()[ino as usize - 1] = Some(node);
         }
-        _ => drop(d.changes.get_or_insert_default().added.insert(name.into(), node)),
+        _ => drop(d.changes.get_or_insert_default().added.insert((key(name), name.into()), node)),
     }
 }
 
@@ -436,7 +481,7 @@ fn name_it(dir: &NodeRef, name: &[u8], node: NodeRef) {
 fn unname(dir: &NodeRef, name: &[u8], node: &NodeRef) {
     let mut n = dir.borrow_mut();
     let (inode, d) = n.dir().unwrap();
-    if d.changes.get_or_insert_default().added.remove(name).is_none() {
+    if d.changes.get_or_insert_default().added.remove(&(key(name), name) as &dyn Named).is_none() {
         let at = INDEX.get().search(inode, name).unwrap();
         d.set_gone(inode, at, true);
     }
@@ -452,8 +497,7 @@ pub fn has_name(node: &NodeRef) -> bool {
 }
 
 pub fn parent(node: &NodeRef) -> NodeRef {
-    let parent = node.borrow().parent.upgrade();
-    parent.unwrap_or_else(|| node.clone())
+    node.borrow().parent.upgrade().unwrap_or_else(|| node.clone())
 }
 
 /// Resolve a path argument relative to `dirfd`.

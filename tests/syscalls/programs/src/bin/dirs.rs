@@ -1,0 +1,229 @@
+//! A directory's names over the image's: removed, made again as another
+//! type, renamed and renamed over, linked, and listed while removed, in
+//! the fixture's `lower` (the image's) and in a directory made here with
+//! the same files (none of them the image's). A listing prints its names
+//! a line each, as getdents gave them (syscalls.rs's `dirs` sorts the
+//! host's: their order is its file system's).
+
+#![no_std]
+#![no_main]
+
+use guest::linux::*;
+use guest::{Path, path, println, syscall3, syscall4};
+
+guest::entry!(main);
+
+fn at(nr: u32, path: &Path, arg: u64) -> i64 {
+    syscall3(nr, AT_FDCWD as u64, path.cstr().as_ptr() as u64, arg)
+}
+
+fn two(nr: u32, from: &Path, to: &Path) -> i64 {
+    let (from, to) = (from.cstr().as_ptr() as u64, to.cstr().as_ptr() as u64);
+    guest::syscall6(nr, AT_FDCWD as u64, from, AT_FDCWD as u64, to, 0, 0)
+}
+
+fn write_file(path: &Path, bytes: &[u8]) {
+    let flags = O_CREAT | O_WRONLY | O_TRUNC;
+    let fd =
+        syscall4(__NR_openat, AT_FDCWD as u64, path.cstr().as_ptr() as u64, flags as u64, 0o644);
+    guest::write(fd as u64, bytes);
+    guest::close(fd as u64);
+}
+
+/// What `path` is (lstat): its type and link count, a file's contents, or
+/// the error.
+fn show(path: &Path) {
+    let st = match guest::stat(path.cstr(), AT_SYMLINK_NOFOLLOW) {
+        Ok(st) => st,
+        Err(e) => return println!("{:?}: error {}", path.cstr(), -e),
+    };
+    let mut buf = [0u8; 64];
+    let n = match st.st_mode & S_IFMT {
+        S_IFREG => {
+            let fd = guest::open(path.cstr(), O_RDONLY) as u64;
+            let n = guest::read(fd, &mut buf);
+            guest::close(fd);
+            n as usize
+        }
+        _ => 0,
+    };
+    let text = core::str::from_utf8(&buf[..n]).unwrap();
+    println!("{:?}: {:o} links {} {text:?}", path.cstr(), st.st_mode & S_IFMT, st.st_nlink);
+}
+
+fn ino(path: &Path) -> u64 {
+    guest::stat(path.cstr(), AT_SYMLINK_NOFOLLOW).map_or(0, |st| st.st_ino)
+}
+
+/// Each record in `dents[..n]`: its name and type.
+fn records(dents: &[u8], n: usize, mut each: impl FnMut(&str, u8)) {
+    let mut off = 0;
+    while off < n {
+        let reclen = u16::from_le_bytes([dents[off + 16], dents[off + 17]]) as usize;
+        let name = &dents[off + 19..off + reclen];
+        let name = &name[..name.iter().position(|&b| b == 0).unwrap()];
+        each(core::str::from_utf8(name).unwrap(), dents[off + 18]);
+        off += reclen;
+    }
+}
+
+/// `dir`'s names, a line each, read `len` bytes of records at a time.
+fn list(dir: &Path, len: usize) {
+    println!("{:?}, {len} bytes a read:", dir.cstr());
+    let fd = guest::open(dir.cstr(), O_RDONLY | O_DIRECTORY) as u64;
+    let mut dents = [0u8; 4096];
+    loop {
+        let n = syscall3(__NR_getdents64, fd, dents.as_mut_ptr() as u64, len as u64);
+        if n <= 0 {
+            break;
+        }
+        records(&dents, n as usize, |name, ty| println!("listed {name} {ty}"));
+    }
+    guest::close(fd);
+}
+
+/// Remove `dir` and all under it, each name removed as it is read (`rm
+/// -r`), a record at a time.
+fn remove_all(dir: &Path) {
+    let fd = guest::open(dir.cstr(), O_RDONLY | O_DIRECTORY) as u64;
+    let mut dents = [0u8; 32];
+    loop {
+        let n = syscall3(__NR_getdents64, fd, dents.as_mut_ptr() as u64, dents.len() as u64);
+        if n <= 0 {
+            break;
+        }
+        records(&dents, n as usize, |name, ty| {
+            let path = path!("{}/{name}", dir.cstr().to_str().unwrap());
+            match name {
+                "." | ".." => {}
+                _ if ty == DT_DIR as u8 => remove_all(&path),
+                _ => drop(at(__NR_unlinkat, &path, 0)),
+            }
+        });
+    }
+    guest::close(fd);
+    println!("rm -r {:?}: {}", dir.cstr(), at(__NR_unlinkat, dir, AT_REMOVEDIR as u64));
+}
+
+fn main() -> u64 {
+    // The fixture's lower/, made here: abcdefgh1, b, d, f, link (to b), and
+    // sub/inner.
+    at(__NR_mkdirat, &path!("made"), 0o755);
+    at(__NR_mkdirat, &path!("made/sub"), 0o755);
+    for name in ["abcdefgh1", "b", "d", "f", "sub/inner"] {
+        write_file(&path!("made/{name}"), path!("{name}\n").cstr().to_bytes());
+    }
+    let (target, link) = (c"b".as_ptr() as u64, path!("made/link"));
+    syscall3(__NR_symlinkat, target, AT_FDCWD as u64, link.cstr().as_ptr() as u64);
+    for dir in ["lower", "made"] {
+        names(dir);
+    }
+    0
+}
+
+fn names(dir: &str) {
+    let p = |name: &str| path!("{dir}/{name}");
+    println!("== {dir}");
+    // Names added before, between, and after the image's, and one of its
+    // removed: in one read, and a record at a time. Some share their first
+    // eight bytes (a directory's added names are ordered by them first),
+    // around eight bytes long, one a prefix of others.
+    let long = ["abcdefgh0", "abcdefgha", "abcdefghij", "abcdefgh", "abcdefgi", "abcdefg"];
+    for name in ["a", "c", "e", "g"].iter().chain(&long) {
+        write_file(&p(name), path!("{name}\n").cstr().to_bytes());
+    }
+    // Each holds its name, so a lookup finding another shows; and names
+    // sharing a key with them, none of them there.
+    let absent = ["abcdefgh2", "abcdefghi", "abcdefghijk", "abcdefh"];
+    for name in long.iter().chain(&["abcdefgh1"]).chain(&absent) {
+        show(&p(name));
+    }
+    at(__NR_unlinkat, &p("abcdefgha"), 0);
+    show(&p("abcdefgha"));
+    at(__NR_unlinkat, &p("d"), 0);
+    list(&path!("{dir}"), 4096);
+    list(&path!("{dir}"), 32);
+    show(&p("d"));
+    // Renamed among names sharing a key: over an added one, over the
+    // image's.
+    println!("rename: {}", two(__NR_renameat, &p("abcdefgh0"), &p("abcdefghij")));
+    show(&p("abcdefgh0"));
+    show(&p("abcdefghij"));
+    println!("rename: {}", two(__NR_renameat, &p("abcdefgh"), &p("abcdefgh1")));
+    show(&p("abcdefgh"));
+    show(&p("abcdefgh1"));
+    list(&path!("{dir}"), 32);
+
+    // Removed, then made again as a directory, then as a file: the
+    // image's never comes back.
+    at(__NR_unlinkat, &p("b"), 0);
+    show(&p("b"));
+    println!("mkdir: {}", at(__NR_mkdirat, &p("b"), 0o755));
+    show(&p("b"));
+    list(&path!("{dir}"), 32);
+    println!("rmdir: {}", at(__NR_unlinkat, &p("b"), AT_REMOVEDIR as u64));
+    show(&p("b"));
+    write_file(&p("b"), b"again\n");
+    show(&p("b"));
+    at(__NR_unlinkat, &p("b"), 0);
+    show(&p("b"));
+
+    // Renamed and back: the same file, one name each time.
+    let f = ino(&p("f"));
+    println!("rename: {}", two(__NR_renameat, &p("f"), &p("h")));
+    show(&p("f"));
+    show(&p("h"));
+    println!("back: {}", two(__NR_renameat, &p("h"), &p("f")));
+    show(&p("h"));
+    show(&p("f"));
+    println!("the same inode: {}", ino(&p("f")) == f);
+
+    // A new file renamed over the image's link, then removed: the link
+    // doesn't come back.
+    println!("rename over: {}", two(__NR_renameat, &p("a"), &p("link")));
+    show(&p("link"));
+    list(&path!("{dir}"), 4096);
+    at(__NR_unlinkat, &p("link"), 0);
+    show(&p("link"));
+
+    // A hard link from another directory; the first name removed, then
+    // linked again.
+    let inner = ino(&p("sub/inner"));
+    println!("link: {}", two(__NR_linkat, &p("sub/inner"), &p("inner2")));
+    at(__NR_unlinkat, &p("sub/inner"), 0);
+    show(&p("inner2"));
+    println!("link back: {}", two(__NR_linkat, &p("inner2"), &p("sub/inner")));
+    show(&p("sub/inner"));
+    println!("one file: {}", ino(&p("sub/inner")) == inner && ino(&p("inner2")) == inner);
+
+    // The directory's link count, as subdirectories come and go over the
+    // image's names and new ones.
+    show(&path!("{dir}"));
+    at(__NR_mkdirat, &p("d"), 0o755);
+    at(__NR_mkdirat, &p("x"), 0o755);
+    show(&path!("{dir}"));
+    two(__NR_renameat, &p("x"), &p("sub/x"));
+    show(&path!("{dir}"));
+    show(&p("sub"));
+    at(__NR_unlinkat, &p("d"), AT_REMOVEDIR as u64);
+    show(&path!("{dir}"));
+
+    // A directory removed, emptied first, then made again: empty.
+    at(__NR_unlinkat, &p("sub/inner"), 0);
+    at(__NR_unlinkat, &p("sub/x"), AT_REMOVEDIR as u64);
+    println!("rmdir: {}", at(__NR_unlinkat, &p("sub"), AT_REMOVEDIR as u64));
+    println!("mkdir: {}", at(__NR_mkdirat, &p("sub"), 0o755));
+    list(&p("sub"), 4096);
+    show(&p("sub/inner"));
+    show(&path!("{dir}"));
+
+    // The whole tree removed as it is read, then made again.
+    write_file(&p("sub/new"), b"new\n");
+    remove_all(&path!("{dir}"));
+    at(__NR_mkdirat, &path!("{dir}"), 0o755);
+    at(__NR_mkdirat, &p("sub"), 0o755);
+    list(&path!("{dir}"), 4096);
+    list(&p("sub"), 4096);
+    show(&p("f"));
+    show(&p("sub/inner"));
+}

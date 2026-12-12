@@ -42,12 +42,17 @@ they are mapped; and, made on the first change, what the program changed
 (`Changes`: the image's names removed, by position, and a `BTreeMap` of
 the names it added, to their nodes; an image name there is one removed
 and named again, to another node); a directory the program made has only
-the added names. The nodes made of the image's inodes are one table for
-the whole tree, by the inode's place in the index (`NODES`, a `Vec` as
-long as the index's inodes, 8 bytes each), each kept until its last name
-goes (a directory, its one name): a name not looked up yet holds no
-node, so a node made twice would free its pages twice, and a hard link's
-names, one inode, find one node. A lookup tries the added names, then
+the added names. An added name is kept with its first eight bytes as a
+number (`index::key`), and the map compares those first, as the index
+compares its dentries, so two names of up to eight bytes never compare
+their bytes (a memcmp call per compare had been most of the cost of
+looking up or adding a name: see the measurements); a lookup borrows the
+name it looks up, copying nothing (`fs::Named`). The nodes made of the
+image's inodes are one table for the whole tree, by the inode's place in
+the index (`NODES`, a `Vec` as long as the index's inodes, 8 bytes
+each), each kept until its last name goes (a directory, its one name):
+a name not looked up yet holds no node, so a node made twice would free
+its pages twice, and a hard link's names, one inode, find one node. A lookup tries the added names, then
 binary-searches the index's children (the last position found first,
 `hint`), comparing each dentry's first eight name bytes (`index::key`,
 kept in the dentry, bbtree's inline keys) before the name, and goes from
@@ -274,7 +279,7 @@ Three kinds of state, by where they live (2026-11-11):
 | | What | In a commit | In a checkpoint |
 |---|---|---|---|
 | **Lower** | in the image and never changed: an inode's number and type (chmod can't change `S_IFMT`, so a lower dentry's `ty` holds while it is visible), a file's extent, a symlink's target (a new target is a new symlink, so symlinks are never copied), a lower directory's first parent | no | no |
-| **Upper** | the run's file-system content, copied up from the lower or created: the 40-byte record copied once (mode, uid, gid, nlink, mtime, size), a file's contents copied up whole, a directory's names as a delta (the map, with whiteouts), new inodes and their data | yes | yes |
+| **Upper** | the run's file-system content, copied up from the lower or created: the 40-byte record copied once (mode, uid, gid, nlink, mtime, size), a file's contents copied up whole, a directory's names as a delta (a flag byte per lower name removed, and a map of the names added), new inodes and their data | yes | yes |
 | **Runtime** | running processes' state: an in-memory inode's count of holders (which decides its life), opens, mappings, cwd and root, deleted-but-open; open files (position, flags, cursor); fd tables; pipes, sockets, eventfd, epoll, special files' objects; frames and mappings; caches (`/proc`, hints, `NODES`) | no | yes |
 
 An in-memory inode must exist when its file has upper state or is
@@ -314,15 +319,20 @@ The upper layer is nodes, and five invariants are its design:
 - **I5. An inode's identity is its node, names are only entries:** a
   hard link is two entries naming one node, a rename moves an entry.
 
-A directory's delta becomes one ordered map from a name to a node or a
-whiteout, asked before its lower range, in place of today's `gone` bits
-and `added` map: exactly a layer's directory. Whiteout names borrow from
-the index (mapped for the VM's life). An opaque directory stores
-nothing: rmdir then mkdir leaves an entry naming a new inode whose lower
-range is empty. What is shared between the layers is the `Inode` record
-(whole, since stage 2) and the meaning of a directory and of a file's
-data, not the containers: the lower one is packed and sorted, read in
-place; the upper takes inserts, removals, and renames. A layer written
+A directory is its lower range plus a delta in two parts: a flag byte
+per lower name removed, and an ordered map of the names added, asked
+before the lower range (an image name there is one removed and named
+again). The measurement chose it (2026-11-11, the measurements,
+Measured, not adopted; on a branch): one ordered map from a
+name to a node or a whiteout, a layer's directory exactly, put every
+lookup in a changed lower directory through a search of its whiteouts
+and cost about 95 bytes a whiteout against a byte, so `rm -r` of an
+image directory of 10,000 names took 36% more guest instructions, for 23
+lines fewer. An opaque directory stores nothing: rmdir then mkdir names
+a new inode whose lower range is empty. What is shared between the
+layers is the `Inode` record (whole, since stage 2) and the meaning of a
+directory and of a file's data, not the containers: the lower one is
+packed and sorted, read in place; the upper takes inserts, removals, and renames. A layer written
 from the upper (`nook commit`, (5)) derives what it needs at the walk:
 two entries to one node are a hard link (the builder already keeps
 node to inode), and an entry naming a lower-backed node elsewhere (a
@@ -377,10 +387,11 @@ area appended to, held in the directory's ordered map in place of a
 name and a node, and compared by the same key-then-name function as the
 lower range, so one search serves both layers, getdents emits one record
 either way, a listing reads a type without looking at a node, and a
-commit writes upper dentries as they are. Removal stays a bit per lower
-name (the one map with whiteouts lost: see the measurements). Its cost is in pages, which guest instructions don't count: a
-path's components land one per level, not packed as today's nodes are,
-so it is judged by start time, resident memory (the idle shell, `import
+commit writes upper dentries as they are. Removal stays a flag byte per
+lower name (the one map with whiteouts lost: see the measurements). Its cost
+is in pages, which guest instructions don't count: a path's components
+land one per level, not packed as today's nodes are, so it is judged by
+start time, resident memory (the idle shell, `import
 django`), and host page faults and table pages touched (startup, the
 import, git status, the walk). If pages cost more than nodes saved:
 slots packed in allocation order, found through `NODES` holding a slot
