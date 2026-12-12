@@ -198,8 +198,8 @@ or not); `.` carries its directory's inode (glibc's readdir skips inode
 `/dev/tty`, and an empty `/dev/pts` (pseudo-terminals, below), `/dev/shm`,
 where glibc keeps POSIX semaphores (Python's `multiprocessing`; joblib
 falls back to serial without it), /dev's links into /proc/self/fd, and
-/proc's constant files, `cpuinfo` and `version` (below) and
-`net/dev` and `net/route` (`network.md`), and the
+/proc's constant files, `cpuinfo` and `version` (below),
+`net/dev` and `net/route` (`network.md`), and the mount table (below), and the
 directories /proc and /proc/self (the kernel answers each other name
 in them as it is looked up, below) are in the metadata, from our
 layer over every image's (`import::ours`, `images.md`), its /dev and
@@ -492,7 +492,18 @@ SSE3's, `pni` (Debian's chromium launcher won't start
 without it); `/proc/version` is uname's (LibreOffice's launcher takes
 /proc for not mounted without it); both are constant, so our layer
 holds them as files (`import::ours`, from `kernook_abi::UTS_RELEASE`
-and `UTS_VERSION`), their sizes their texts'. `/proc/self/maps`, looked
+and `UTS_VERSION`), their sizes their texts'. So is the mount table,
+constant as the kernel has no mounts: `/proc/self/mountinfo` and
+`/proc/self/mounts` (`/proc/mounts` a link to it, as Linux's) name one
+tmpfs at / (statfs's answer, its source named overlay, as docker's;
+busybox's df hides one named rootfs) and /proc, /dev, /dev/pts, and /dev/shm,
+as docker mounts them, each on device 0:1 (st_dev 1), and
+`/proc/filesystems` lists those file systems and docker's usual
+overlay and ext4 (a container's is the host's). Without
+them coreutils' df fails ("cannot read table of mounted file systems",
+mountinfo), as do util-linux's mount and findmnt (mountinfo, then
+mounts) and psutil's `disk_partitions` (filesystems, then mounts); a
+/proc/<pid> has none of them, being the kernel's alone. `/proc/self/maps`, looked
 up, is a file of its own (`ProcFile::Maps`), its text made at an open's
 first read (`OpenFile::make_maps`), so an open never read makes nothing
 (chromedriver's thread that forks Chrome opens it and closes it

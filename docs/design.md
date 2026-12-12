@@ -343,8 +343,8 @@ true today and relied on: one file system and no mounts (every path's
 `link` never `EXDEV` but of /proc's files and of objects, which are no
 file of the tree, `mount` `ENOSYS`); /dev and /proc the kernel's
 alone, as docker's mounts make them (an image's names there are hidden,
-and only /proc, /proc/self, and /proc's constant cpuinfo and version are
-in our layer, each other name there the kernel's at its lookup, so boot
+and only /proc, /proc/self, and their constant files (cpuinfo, version,
+net's two, and the mount table: `files.md`) are in our layer, each other name there the kernel's at its lookup, so boot
 makes nothing);
 no `/sys` (a path under it is `ENOENT`, logged); pseudo-terminals as
 tmux and ssh need them, two pipes and a line discipline on write (no

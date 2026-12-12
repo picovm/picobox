@@ -15,7 +15,7 @@ use std::path::Path;
 const SEC: i64 = 1_000_000_000;
 
 /// The files every image gets, in place of its own, and their modes.
-const ETC: [(&str, &[u8], u32); 6] = [
+const ETC: [(&str, &[u8], u32); 9] = [
     ("etc/hosts", b"127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n", 0o644),
     ("etc/resolv.conf", b"nameserver 8.8.8.8\nnameserver 8.8.4.4\n", 0o644),
     // CPU 0, and of its flags only SSE3's ("pni"), without which Debian's
@@ -42,6 +42,26 @@ Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tI
 eth0\t00000000\t010011AC\t0003\t0\t0\t0\t00000000\t0\t0\t0
 eth0\t000011AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0
 ", 0o444),
+    // The file systems the mount table names, and docker's usual overlay
+    // and ext4 (its list is the host's): psutil's disk_partitions fails
+    // without it.
+    ("proc/filesystems", b"nodev\tsysfs\nnodev\ttmpfs\nnodev\tproc\nnodev\tcgroup2\n\
+        nodev\tdevpts\nnodev\tmqueue\nnodev\toverlay\n\text4\n", 0o444),
+    // The kernel's one file system at / (statfs's tmpfs, named overlay, as
+    // docker's root; busybox's df hides one named rootfs), and /proc, /dev,
+    // /dev/pts, and /dev/shm, as docker mounts them (/proc/mounts links to
+    // it): psutil's disk_partitions reads it, mount and findmnt without
+    // mountinfo.
+    ("proc/self/mounts", b"overlay / tmpfs rw 0 0\nproc /proc proc rw,nosuid,nodev,noexec 0 0\n\
+        tmpfs /dev tmpfs rw,nosuid 0 0\ndevpts /dev/pts devpts rw,nosuid,noexec 0 0\n\
+        shm /dev/shm tmpfs rw,nosuid,nodev,noexec 0 0\n", 0o444),
+    // The same, each on device 0:1 (st_dev is 1 everywhere): df reads only
+    // it, failing without; mount and findmnt it first.
+    ("proc/self/mountinfo", b"1 0 0:1 / / rw - tmpfs overlay rw\n\
+        2 1 0:1 / /proc rw,nosuid,nodev,noexec - proc proc rw\n\
+        3 1 0:1 / /dev rw,nosuid - tmpfs tmpfs rw\n\
+        4 3 0:1 / /dev/pts rw,nosuid,noexec - devpts devpts rw\n\
+        5 3 0:1 / /dev/shm rw,nosuid,nodev,noexec - tmpfs shm rw\n", 0o444),
 ];
 
 /// Write `out` the layer in the file `blob` (a pulled one, of `media_type`,
@@ -147,6 +167,7 @@ pub fn ours(out: &mut File) -> io::Result<()> {
     tree.insert("proc", Node { mode: 0o555, ..opaque });
     tree.insert("proc/self", Node::dir(0o555));
     tree.insert("proc/net", Node::dir(0o555));
+    tree.insert("proc/mounts", Node::new(Kind::Symlink(b"self/mounts".into()), 0o777));
     for (path, data, mode) in ETC {
         let kind = tree.file(data)?;
         tree.insert(path, Node::new(kind, mode));
@@ -793,10 +814,14 @@ mod tests {
             "urandom", "zero",
         ];
         assert_eq!(bare.names(&["dev"]), dev);
-        assert_eq!(bare.names(&["proc"]), ["cpuinfo", "net", "self", "version"]);
+        assert_eq!(
+            bare.names(&["proc"]),
+            ["cpuinfo", "filesystems", "mounts", "net", "self", "version"]
+        );
         let version = format!("Linux version {UTS_RELEASE} {UTS_VERSION}\n");
         assert_eq!(bare.data(&["proc", "version"]), version.as_bytes());
-        assert!(bare.names(&["proc", "self"]).is_empty());
+        assert_eq!(bare.names(&["proc", "self"]), ["mountinfo", "mounts"]);
+        assert_eq!(bare.data(&["proc", "mounts"]), b"self/mounts");
         let at = bare.lookup(&["dev", "null"]).at;
         let null = bare.inode(at);
         assert_eq!((bare.layer(at.0).perm(&null).mode, null.off), (S_IFCHR | 0o666, 0x103));

@@ -237,14 +237,17 @@ fn boot_files() {
     let script = "ls /dev /proc /proc/self; stat -c %F /dev/zero; cat /proc/version /proc/cpuinfo; \
         stat -c '%h %A %s %n' /dev /dev/shm /dev/null /dev/fd /proc /proc/self /proc/version; \
         readlink /proc/self/fd/0 </dev/null; wc -c </dev/null; grep -c eth0 /proc/net/dev /proc/net/route; \
+        grep -c tmpfs /proc/filesystems; df -P | awk 'NR > 1 {print $1, $6}'; wc -l </proc/self/mountinfo; \
         cd /proc/self && pwd -P";
     let out = vm(&layers, &["sh", "-c", script]);
     let expected = "/dev:\nfd\nnull\nptmx\npts\nrandom\nshm\nstderr\nstdin\nstdout\ntty\nurandom\nzero\n\n\
-        /proc:\n1\n2\ncpuinfo\nnet\nself\nversion\n\n/proc/self:\ncmdline\nexe\nfd\nmaps\nstat\nstatus\ntask\n\
+        /proc:\n1\n2\ncpuinfo\nfilesystems\nmounts\nnet\nself\nversion\n\n\
+        /proc/self:\ncmdline\nexe\nfd\nmaps\nmountinfo\nmounts\nstat\nstatus\ntask\n\
         character special file\nLinux version 6.8.0 #1 SMP\nprocessor\t: 0\nflags\t\t: pni\n\n\
         4 drwxr-xr-x 4096 /dev\n2 drwxrwxrwt 4096 /dev/shm\n1 crw-rw-rw- 0 /dev/null\n\
         1 lrwxrwxrwx 13 /dev/fd\n4 dr-xr-xr-x 4096 /proc\n2 dr-xr-xr-x 4096 /proc/self\n\
-        1 -r--r--r-- 27 /proc/version\n/dev/null\n0\n/proc/net/dev:1\n/proc/net/route:2\n/proc/self\n";
+        1 -r--r--r-- 27 /proc/version\n/dev/null\n0\n/proc/net/dev:1\n/proc/net/route:2\n\
+        1\noverlay /\nproc /proc\ntmpfs /dev\ndevpts /dev/pts\nshm /dev/shm\n5\n/proc/self\n";
     assert_eq!((&out.output[..], out.exit), (expected, Exit::Code(0)));
 }
 
