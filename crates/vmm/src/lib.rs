@@ -135,15 +135,15 @@ unsafe impl Send for Mmap {}
 unsafe impl Sync for Mmap {}
 
 impl Mmap {
-    /// A VM's memory: `ram` bytes of zeroed RAM, then its own copy of each
-    /// of an image's files (its layers, then its index), one after another.
-    /// Each file is mapped private, so its pages load on first touch, VMs
-    /// share those they only read in the host's page cache (any image with
-    /// the layer), and the host copies one when the guest first writes it;
-    /// fork copies them as it does RAM. RAM is in 2 MiB host pages where
-    /// possible: shorter EPT walks make memory-heavy programs up to 20%
-    /// faster. Not below `small_pages`, where the kernel touches little,
-    /// nor in RAM's top `SMALL_TOP`, where program pages start (frames go
+    /// A VM's memory: `ram` bytes of zeroed RAM, then each of an image's
+    /// files (its layers, then its index), one after another, read-only:
+    /// the guest copies a file into RAM before it changes it (files.md's
+    /// I1), so its pages load on first touch, VMs share them in the host's
+    /// page cache (any image with the layer), and a guest write to one ends
+    /// the run (`kvm_vm`'s read-only slot) where the host would have copied
+    /// it. RAM is in 2 MiB host pages where possible: shorter EPT walks
+    /// make memory-heavy programs up to 20% faster. Not below
+    /// `small_pages`, where the kernel touches little, nor in RAM's top `SMALL_TOP`, where program pages start (frames go
     /// from the top down) and an idle shell holds a few hundred KB: whole
     /// 2 MiB pages there would cost each VM MBs for nothing.
     pub fn memory(ram: usize, image: &[Mmap]) -> io::Result<Self> {
@@ -160,7 +160,8 @@ impl Mmap {
             let fd = file.file.as_ref().unwrap().as_raw_fd();
             let flags = libc::MAP_PRIVATE | libc::MAP_FIXED;
             let to = unsafe { m.ptr.add(at) }.cast();
-            if unsafe { libc::mmap(to, file.len, prot, flags, fd, 0) } == libc::MAP_FAILED {
+            let read = libc::PROT_READ;
+            if unsafe { libc::mmap(to, file.len, read, flags, fd, 0) } == libc::MAP_FAILED {
                 return Err(io::Error::last_os_error());
             }
             at += file.len;
@@ -258,7 +259,7 @@ impl Vm {
         }
         mem[BOOT as usize..][..boot.len()].copy_from_slice(&boot);
 
-        let vm = kvm_vm(&memory)?;
+        let vm = kvm_vm(&memory, ram)?;
         let vcpu = arch::create_vcpu(&vm, memory.as_mut_slice())?;
         Ok(Vm { vcpu, _vm: vm, memory, ram, net: Net::default(), paused: None, samples: None })
     }
@@ -425,7 +426,7 @@ pub struct Snapshot {
 impl Snapshot {
     /// A VM again, in a KVM VM of its own.
     pub fn resume(self) -> Result<Vm, Box<dyn Error>> {
-        let vm = kvm_vm(&self.memory)?;
+        let vm = kvm_vm(&self.memory, self.ram)?;
         let vcpu = arch::restore(&vm, &self.state)?;
         let Snapshot { memory, ram, paused, .. } = self;
         let net = Net::default();
@@ -433,73 +434,70 @@ impl Snapshot {
     }
 }
 
-/// Give the host back the guest's free `frames` (from the guest: only
-/// page-aligned ones in its memory count, each on its own), a run of
-/// adjacent ones at a time. RAM's lazily: the host takes them when it is
-/// short of memory, and until then the guest's next use costs no
-/// fault-in. The image's
-/// (frames of files deleted) at once, as `MADV_FREE` takes only anonymous
-/// memory: the host drops its copy, and they read as the image again. So
-/// the guest zeroes a frame it reuses.
+/// Give the host back the guest's free `frames`, lazily: the host takes
+/// them when it is short of memory, and until then the guest's next use
+/// costs no fault-in. So the guest zeroes a frame it reuses.
 fn release(frames: &[u8], memory: &Mmap, ram: u64) {
-    let mut frames: Vec<u64> = frames.as_chunks::<8>().0.iter().map(|f| read_head(f)).collect();
-    // Each frame on its own, before runs: a run's end, summed, could wrap
-    // past 2^64 and pass the bound.
-    frames.retain(|&frame| frame % PAGE_SIZE == 0 && frame < memory.len as u64);
-    frames.sort_unstable();
-    for run in frames.chunk_by(|a, b| b - a == PAGE_SIZE && (*a < ram) == (*b < ram)) {
-        let len = run.len() * PAGE_SIZE as usize;
-        let addr = unsafe { memory.ptr.add(run[0] as usize) };
-        let advice = if run[0] < ram { libc::MADV_FREE } else { libc::MADV_DONTNEED };
-        unsafe { libc::madvise(addr.cast(), len, advice) };
+    for run in runs(frames, ram) {
+        let addr = unsafe { memory.ptr.add(run.start as usize) };
+        unsafe { libc::madvise(addr.cast(), (run.end - run.start) as usize, libc::MADV_FREE) };
     }
 }
 
-/// A KVM VM with `memory`, RAM and the image, as one memory slot: a
-/// slot's cost grows with its size on 6.8, not on 7.0 (`docs/vmm.md`).
-fn kvm_vm(memory: &Mmap) -> Result<VmFd, Box<dyn Error>> {
+/// The guest's `frames` (from the guest: only page-aligned ones in its RAM
+/// count, each on its own; it frees none of the image's, never written) in
+/// runs of adjacent ones.
+fn runs(frames: &[u8], ram: u64) -> Vec<std::ops::Range<u64>> {
+    let mut frames: Vec<u64> = frames.as_chunks::<8>().0.iter().map(|f| read_head(f)).collect();
+    // Each frame on its own, before runs: a run's end, summed, could wrap
+    // past 2^64 and pass the bound.
+    frames.retain(|&frame| frame % PAGE_SIZE == 0 && frame < ram);
+    frames.sort_unstable();
+    let runs = frames.chunk_by(|a, b| b - a == PAGE_SIZE);
+    runs.map(|run| run[0]..run[run.len() - 1] + PAGE_SIZE).collect()
+}
+
+/// A KVM VM with `memory`: its first `ram` bytes, RAM, one memory slot,
+/// and the image another, read-only, so that a guest write to it is an
+/// exit (`run`'s unexpected one, `MmioWrite`) where the host would make a
+/// private copy (a slot's cost grows with its size on 6.8, not on 7.0:
+/// `docs/vmm.md`).
+fn kvm_vm(memory: &Mmap, ram: u64) -> Result<VmFd, Box<dyn Error>> {
     let vm = Kvm::new()?.create_vm()?;
-    let region = kvm_userspace_memory_region {
-        slot: 0,
-        flags: 0,
-        guest_phys_addr: 0,
-        memory_size: memory.len as u64,
-        userspace_addr: memory.ptr as u64,
-    };
-    unsafe { vm.set_user_memory_region(region) }?;
+    let slots = [(0, 0, 0..ram), (1, KVM_MEM_READONLY, ram..memory.len as u64)];
+    for (slot, flags, range) in slots {
+        let region = kvm_userspace_memory_region {
+            slot,
+            flags,
+            guest_phys_addr: range.start,
+            memory_size: range.end - range.start,
+            userspace_addr: memory.ptr as u64 + range.start,
+        };
+        unsafe { vm.set_user_memory_region(region) }?;
+    }
     Ok(vm)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::mem::ManuallyDrop;
 
     /// Every run of 1 to 4 frames, from 4 pages below 2^64 to past the end
-    /// of 4 pages of guest memory between 4 of the VMM's own on each side:
-    /// its frames in guest memory go, and nothing else, even where the
-    /// run's end wraps past 2^64 to 0 (which would zero the VMM's memory
-    /// below the guest's). Image frames (RAM's size 0): they go at once, so
-    /// a wrong one shows.
+    /// of 4 pages of guest RAM: its frames in RAM, and nothing else, even
+    /// where the run's end wraps past 2^64 to 0 (which would free the VMM's
+    /// memory below the guest's).
     #[test]
     fn release_only_guest_memory() {
         const PAGES: i64 = 4;
-        let size = PAGES as usize * PAGE_SIZE as usize;
-        let prot = libc::PROT_READ | libc::PROT_WRITE;
-        let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS;
+        let page = PAGE_SIZE as i64;
         for start in -PAGES..2 * PAGES {
             for n in 1..=4 {
-                let mut host = Mmap::new(3 * size, prot, flags, -1).unwrap();
-                host.as_mut_slice().fill(1);
-                let ptr = unsafe { host.ptr.add(size) };
-                let guest = ManuallyDrop::new(Mmap { ptr, len: size, file: None });
-                let run = start..start + n;
-                let frames = run.clone().flat_map(|p| (p * PAGE_SIZE as i64).to_le_bytes());
-                release(&frames.collect::<Vec<_>>(), &guest, 0);
-                for (page, bytes) in (-PAGES..).zip(host.chunks(PAGE_SIZE as usize)) {
-                    let gone = run.contains(&page) && (0..PAGES).contains(&page);
-                    assert!(bytes.iter().all(|&b| b == !gone as u8), "{run:?}");
-                }
+                let frames: Vec<u8> =
+                    (start..start + n).flat_map(|p| (p * page).to_le_bytes()).collect();
+                let (from, to) = (start.max(0), (start + n).min(PAGES));
+                let expected = (from < to).then_some((from * page) as u64..(to * page) as u64);
+                let runs = runs(&frames, (PAGES * page) as u64);
+                assert_eq!(runs, Vec::from_iter(expected), "{start} {n}");
             }
         }
     }

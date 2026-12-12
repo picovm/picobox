@@ -312,12 +312,13 @@ The upper layer is nodes, and five invariants are its design:
 - **I1. The lower layer is never written** (built): the guest copies a
   lower file whole on its first change (copy-up, as overlayfs does, but
   at the change, not the open: an `O_RDWR` open that never writes
-  copies nothing), and next the image's slot is
-  read-only (left for later), so all a run changed is in the deltas, none of
-  it hidden in the host's copies. A file's data is its lower extent or
-  its upper pages, never a mix: no truncation floor (a truncate to 0 is
-  an empty upper file), and a `MAP_SHARED` mapping made before the copy
-  keeps the old pages, as overlayfs's does (a known difference from Linux).
+  copies nothing), and the host maps the image
+  read-only, so all a run changed is in the deltas, none of it hidden in
+  the host's copies, and a stray write ends the run (`vmm.md`). A file's
+  data is its lower extent or its upper pages, never a mix: no
+  truncation floor (a truncate to 0 is an empty upper file), and a
+  `MAP_SHARED` mapping made before the copy keeps the old pages, as
+  overlayfs's does (a known difference from Linux).
 - **I2. Changed is computed, never stored:** a lower-backed node is
   clean if its `Inode` equals the index's (40 bytes compared) and its
   delta is empty; no flag for a dozen mutators to set, and a chmod back

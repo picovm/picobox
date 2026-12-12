@@ -94,9 +94,9 @@ says why): 32 bits, as one page mapped 65,536 times wrapped a
 ## The image's frames
 
 The image sits in physical memory right after RAM (`vmm.md`): its
-layers, then its index, one after another, the VM's own copy (the VMM
-maps each file private, so its pages stay shared with other VMs in the
-host's page cache). The kernel never writes them (`files.md`'s I1):
+layers, then its index, one after another (the VMM maps each file
+private and read-only, so its pages stay shared with other VMs in the
+host's page cache, and a write to one ends the run: `vmm.md`). The kernel never writes them (`files.md`'s I1):
 conversion gives every file pages of its own, which a file from the
 image is until its first change copies it whole into RAM's frames
 (`fs::Data`: a write, a write to a shared mapping, or a truncate, which

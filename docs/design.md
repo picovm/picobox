@@ -231,7 +231,8 @@ standard library), and never writes them: a file from the image is
 copied whole into RAM's frames on its first change (a write, a truncate,
 which copies only what it keeps, or a write to a shared mapping), not at
 an open, as overlayfs copies up (2026-11-11, over the
-host copying a page as it was written, for that VM alone). So starting
+host copying a page as it was written, for that VM alone), and the host
+maps the image read-only, so a stray write ends the run. So starting
 costs nothing per file, images share the layers they have in common, on
 disk and in the host's page cache, all a run changed is in its own
 frames, and the file system the guest sees is the image plus its own

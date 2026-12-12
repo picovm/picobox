@@ -178,8 +178,9 @@ fn files_are_in_ram() {
 /// A file from the image is never written where the image is (files.md's
 /// I1): written in its middle, or through a shared mapping (a page read
 /// first, so mapped from the image), it is copied whole into RAM's frames
-/// first, so the host copies none of the image's pages; deleted, its
-/// copy's frames are freed, and read as zeros when they serve again.
+/// first, so the host copies none of the image's pages, which it maps
+/// read-only (in a read-only KVM slot: a write would end the run); deleted,
+/// its copy's frames are freed, and read as zeros when they serve again.
 #[test]
 fn image_files_are_copied_not_written() {
     let python = image(&reference("python"));
@@ -197,6 +198,14 @@ fn image_files_are_copied_not_written() {
     assert_eq!(String::from_utf8_lossy(&host.output), "b'ROOT'\n");
     let copied = image_copies(&vm) >> 10;
     assert_eq!(copied, 0, "the host copied {copied} KiB of the image");
+    let perms: Vec<String> = smaps(&vm)
+        .lines()
+        .filter_map(|l| {
+            let words: Vec<&str> = l.split_whitespace().collect();
+            (words[0].contains('-') && words.len() == 6).then(|| words[1].to_owned())
+        })
+        .collect();
+    assert!(!perms.is_empty() && perms.iter().all(|p| p == "r--p"), "the image mapped {perms:?}");
     let check = format!(
         "rm {lib}; python3 -c \"import mmap; m = mmap.mmap(-1, 64 << 20); \
         print(m[:].count(0) == len(m))\"\n"
@@ -264,6 +273,24 @@ print(mapped, same, free() - before)";
     assert!((31..=33).contains(&mib(freed)), "freed {freed} MiB of 32");
     assert!(mib(mapped).abs() <= 1, "freed {mapped} MiB while mapped");
     assert!((31..=33).contains(&mib(unmapped)), "freed {unmapped} MiB of 32 once unmapped");
+}
+
+/// A guest write to the image ends the run, a VM exit, where the host
+/// would have copied the page unseen: the image is in a read-only memory
+/// slot, mapped read-only. The guest is a "kernel" of three instructions
+/// that writes the image's first byte, through the boot page tables'
+/// direct map, then halts (an exit too, but only once the write went in).
+#[test]
+fn a_write_to_the_image_ends_the_run() {
+    let memory = 64 << 20;
+    let mut code = vec![0x48, 0xb8]; // movabs rax, the image's first byte
+    code.extend((kernook_abi::DIRECT_MAP + memory).to_le_bytes());
+    code.extend([0xc6, 0x00, 0x01, 0xf4]); // mov byte [rax], 1; hlt
+    let run =
+        Run { cmd: vec![], env: vec![], cwd: "/".into(), time: EARLIEST, stdin: false, memory };
+    let mut vm = Vm::new(&code, image(&reference("busybox")), &run, host::Log::Off).unwrap();
+    let exit = vm.run(&mut Captured::default()).map(|_| ()).unwrap_err().to_string();
+    assert!(exit.starts_with("unexpected VM exit: MmioWrite"), "{exit}");
 }
 
 /// The kernel's half of the address space is mapped global (with CR4.PGE),

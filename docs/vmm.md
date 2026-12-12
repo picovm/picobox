@@ -210,16 +210,22 @@ sample costs a return to the VMM, about a call's cost (the measurements).
 Guest physical memory (`crates/abi`) is RAM at 0, then the image, right
 after it: one host mapping (`Mmap::memory`), anonymous and
 `MAP_NORESERVE`, with the image's layers' files and its index mapped
-private over the range past RAM, one after another. The host allocates
-only what is touched: the image's pages load on first touch, and VMs
-share them in the host's page cache, as the guest never writes them (it
-copies a file into RAM first: `files.md`'s I1). RAM is 2 GiB (`-m`), and
+private and read-only over the range past RAM, one after another. The
+host allocates only what is touched: the image's pages load on first
+touch, and VMs share them in the host's page cache, as the guest never
+writes them (it copies a file into RAM first: `files.md`'s I1); a write
+there, a kernel bug, ends the run (the image's KVM slot is read-only,
+`KVM_MEM_READONLY`, so the write is an `MmioWrite` exit at its address)
+where the host would have made a private copy unseen. RAM is 2 GiB (`-m`), and
 files' copies and new pages are RAM's, so `-m` bounds programs
 and files together, as Docker's memory cgroup counts tmpfs and the page
 cache. The kernel's frame lists take room for RAM and the image, but the
 host backs only what they fill. Most of RAM is in 2 MiB host pages
-(`memory.md` says where, and why). RAM and the image are one KVM memory
-slot, registered at boot and again by `Snapshot::resume`.
+(`memory.md` says where, and why). RAM and the image are two KVM memory
+slots, the image's read-only, registered at boot and again by
+`Snapshot::resume`; the second costs each about 30 us (under strace, 23
+to 65, ten starts at load ~7: a slot's registration waits out an SRCU
+grace period, below).
 
 A slot's cost grows with its size on Ubuntu 24.04's stock 6.8, built
 with KVMGT (Intel GPU virtualization), which keeps two bytes for each
