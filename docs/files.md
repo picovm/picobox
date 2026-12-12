@@ -275,7 +275,8 @@ call (quadratic: Python's 500 pipes and their 1,000 registrations took
 
 ## Design notes: the file system's next steps
 
-Decided, not yet built (but I1, file-level copy-up: `Files` above):
+Decided, not yet built (but I1, file-level copy-up: `Files` above, and
+below):
 the order the user approved (2026-11-11), each step an experiment kept
 only if lines and the instruction count agree. The list of next steps says which is next; the
 measurements are kept separately.
@@ -287,34 +288,15 @@ index's `Inode` names by `off` and `size` (a file's extent, a
 directory's range of dentries, a symlink's target), empty for an inode
 the run made; the delta is a file's own copy (a lower file is copied
 whole on its first change: it is then all upper), a directory's changed
-names, a symlink's new target. The lower layer keeps two invariants the kernel's speed rests on:
+names, a symlink's new target. An inode is its node, and names are only
+entries: a hard link is two entries naming one node, a rename moves an
+entry. The lower layer keeps two invariants the kernel's speed rests
+on, and one that copy-up and checkpoints rest on:
 
 - **L1. A lower file is one extent** (`off` and a length): page i is
   arithmetic, no lookup.
 - **L2. A lower page is a mapping page** (each file from a page
   boundary): mmap maps it in place, and reading it copies nothing.
-
-Three kinds of state, by where they live (2026-11-11):
-
-| | What | In a commit | In a checkpoint |
-|---|---|---|---|
-| **Lower** | in the image and never changed: an inode's number and type (chmod can't change `S_IFMT`, so a lower dentry's `ty` holds while it is visible), a file's extent, a symlink's target (a new target is a new symlink, so symlinks are never copied), a lower directory's first parent | no | no |
-| **Upper** | the run's file-system content, copied up from the lower or created: the 40-byte record copied once (mode, uid, gid, nlink, mtime, size), a file's contents copied up whole, a directory's names as a delta (a flag byte per lower name removed, and a map of the names added), new inodes and their data | yes | yes |
-| **Runtime** | running processes' state: an in-memory inode's count of holders (which decides its life), opens, mappings, cwd and root, deleted-but-open; open files (position, flags, cursor); fd tables; pipes, sockets, eventfd, epoll, special files' objects; frames and mappings; caches (`/proc`, hints, `NODES`) | no | yes |
-
-An in-memory inode must exist when its file has upper state or is
-held, and may exist as a cache (I4) or as a directory on a resolved
-path. Its parent field is exact for a directory (its one parent: `..`,
-getcwd, rename's loop check); for a file it is one directory that names
-it, kept current by rename, link, and unlink, used only to print an open
-or mapped file's path (a known difference from Linux: a hard-linked file may print by
-another of its names). Keeping a name in each open file instead (Linux's
-`f_path`) was considered and not taken: copied at open, it goes stale on
-a rename, so a file moved while open (log rotation) would read as
-deleted.
-
-The upper layer is nodes, and five invariants are its design:
-
 - **I1. The lower layer is never written** (built): the guest copies a
   lower file whole on its first change (copy-up, as overlayfs does, but
   at the change, not the open: an `O_RDWR` open that never writes
@@ -325,20 +307,25 @@ The upper layer is nodes, and five invariants are its design:
   truncation floor (a truncate to 0 is an empty upper file), and a
   `MAP_SHARED` mapping made before the copy keeps the old pages, as
   overlayfs's does (a known difference from Linux).
-- **I2. Changed is computed, never stored:** a lower-backed node is
-  clean if its `Inode` equals the index's (40 bytes compared) and its
-  delta is empty; no flag for a dozen mutators to set, and a chmod back
-  to the same mode is clean. Evaluated only to enumerate or evict.
-- **I3. Everything a path touched has a node:** resolving a path makes
-  a node for each of its components, the last too, so a directory with
-  no node has nothing changed beneath it, and the walk from the root
-  costs what the run touched, with no list of changed nodes and no table
-  by inode.
-- **I4. Clean file and symlink nodes are a cache,** droppable when only
-  `NODES` holds them (the sweep below: measured, not adopted); directory
-  nodes stay (a child holds its parent weakly, and I3 walks them).
-- **I5. An inode's identity is its node, names are only entries:** a
-  hard link is two entries naming one node, a rename moves an entry.
+
+Three kinds of state, by where they live (2026-11-11):
+
+| | What | In a commit | In a checkpoint |
+|---|---|---|---|
+| **Lower** | in the image and never changed: an inode's number and type (chmod can't change `S_IFMT`, so a lower dentry's `ty` holds while it is visible), a file's extent, a symlink's target (a new target is a new symlink, so symlinks are never copied), a lower directory's first parent | no | no |
+| **Upper** | the run's file-system content, copied up from the lower or created: the 40-byte record copied once (mode, uid, gid, nlink, mtime, size), a file's contents copied up whole, a directory's names as a delta (a flag byte per lower name removed, and a map of the names added), new inodes and their data | yes | yes |
+| **Runtime** | running processes' state: an in-memory inode's count of holders (which decides its life), opens, mappings, cwd and root, deleted-but-open; open files (position, flags, cursor); fd tables; pipes, sockets, eventfd, epoll, special files' objects; frames and mappings; caches (`/proc`, hints, `NODES`) | no | yes |
+
+An in-memory inode must exist when its file has upper state or is
+held, and may exist as a cache (made by a lookup and kept) or as a
+directory on a resolved path. Its parent field is exact for a directory (its one parent: `..`,
+getcwd, rename's loop check); for a file it is one directory that names
+it, kept current by rename, link, and unlink, used only to print an open
+or mapped file's path (a known difference from Linux: a hard-linked file may print by
+another of its names). Keeping a name in each open file instead (Linux's
+`f_path`) was considered and not taken: copied at open, it goes stale on
+a rename, so a file moved while open (log rotation) would read as
+deleted.
 
 A directory is its lower range plus a delta in two parts: a flag byte
 per lower name removed, and an ordered map of the names added, asked
@@ -454,7 +441,7 @@ Considered and not taken (so not proposed again without a new reason):
   of a start's page faults are first touches of small files; then files
   ordered by directory within a layer, which keeps L1 and L2.
 - **A directory's parent and an inode's dentry position in the index**
-  (`Inode._pad` is free): with directory nodes kept (I4), `..` is the
+  (`Inode._pad` is free): with directory nodes kept, `..` is the
   node's parent and the dentry position is the node's; the index would
   need it only for node-less directories, dropped with (3) below.
 
@@ -483,12 +470,18 @@ Considered and not taken (so not proposed again without a new reason):
   (2026-11-12; a branch, the measurements): between
   commands, where the kernel gives frames back (`vmm::stdin_read`), a
   sweep of `NODES` dropping each clean file or symlink node it alone
-  holds (I2's first user, I4), 14 lines. On a SWE-bench django image's
-  real steps it cost instructions (a walk again +0.32%, `git status`
-  again +1.0%, the nodes made again) for heap the next steps reuse,
-  never memory given back to the host (the kernel keeps its heap), and
-  no task runs short of memory from clean nodes (the coordinator). Wakes
-  if one does, or once the heap returns pages to the host.
+  holds, 14 lines. On a SWE-bench django image's real steps it cost
+  instructions (a walk again +0.32%, `git status` again +1.0%, the nodes
+  made again) for heap the next steps reuse, never memory given back to
+  the host (the kernel keeps its heap), and no task runs short of memory
+  from clean nodes (the coordinator). Wakes if one does, or once the
+  heap returns pages to the host. Its notes, for then: changed is
+  computed, never stored (a lower-backed node is clean if its `Inode`
+  equals the index's, 40 bytes compared, and its delta is empty: no flag
+  for a dozen mutators to set, and a chmod back to the same mode is
+  clean); clean file and symlink nodes are a cache, droppable when only
+  `NODES` holds them; directory nodes stay (a child holds its parent
+  weakly).
 - **(3b), dropped** (through the design review, 2026-11-11):
   no node for an open unchanged file either. As proposed, an open file
   is (ino, its name as parent and dentry position, position, flags), only
@@ -535,7 +528,9 @@ Considered and not taken (so not proposed again without a new reason):
   access mode, so FIFOs need a kind of their own; a bound Unix socket
   found by a global table.
 - **(5), the guest's changes as a layer** in the layer format (`nook
-  commit`): the walk (I3) fed to the existing builder, only when a
+  commit`): a walk of the tree's nodes (resolving a path makes a node
+  for each component, so a directory with no node has nothing changed
+  beneath it) fed to the existing builder, only when a
   workload (RL templates) asks. Then, with counts
   in hand, nodes without `Rc` (links and opens counted by hand).
 - **Inodes split as kernels split them** (xv6's dinode and inode;
