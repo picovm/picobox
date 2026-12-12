@@ -35,13 +35,16 @@ const SPAWN: u32 = CLONE_VM | CLONE_VFORK | SIGCHLD;
 /// RUN's exec): the boot's frame (its environment every command's),
 /// an EXEC's counts and strings, a chunk of its stdin on the way to the
 /// pipe, the pointer arrays an exec takes, and a stack for a child until
-/// its exec.
+/// its exec. The fields' order is fixed (`repr(C)`): RUN's arguments
+/// and variables (`argv`, the one array) and its strings (`boot`) start
+/// in the leaf table of init's code, so RUN's exec frees no other.
+#[repr(C)]
 struct Memory {
+    argv: [usize; MOST_STRINGS + 2],
     boot: [u8; ROOM],
     frame: [u8; COUNTS + ROOM],
     chunk: [u8; 1 << 16],
     base_env: [usize; MOST_STRINGS + 1],
-    argv: [usize; MOST_STRINGS + 1],
     envp: [usize; 2 * MOST_STRINGS + 1],
     stack: [u8; 1 << 16],
 }
@@ -92,7 +95,14 @@ extern "C" fn main() -> ! {
     read_exact(&mut head);
     let len = u32::from_le_bytes(head[1..].try_into().unwrap()) as usize;
     read_exact(&mut memory.boot[..len]);
-    let boot = parse(&memory.boot[..len], &mut memory.argv, &mut memory.base_env);
+    let payload = &memory.boot[..len];
+    // RUN's variables after its arguments, in `argv`.
+    let (argv, envp) = match head[0] {
+        SERVE => (&mut memory.argv[..], &mut memory.base_env[..]),
+        _ => memory.argv.split_at_mut(command(payload).0 + 1),
+    };
+    let boot = parse(payload, argv, envp);
+    let envp = envp.as_ptr();
     // The environment's directory, made if missing, as Docker's WORKDIR.
     let cwd = cstr(boot.0);
     let mut parent = [0u8; 4096];
@@ -112,7 +122,7 @@ extern "C" fn main() -> ! {
     }
     // RUN: its program in init's place, the rest of CONTROL its stdin.
     syscall(__NR_fcntl, [CONTROL, F_SETFD as usize, 0, 0, 0, 0]);
-    exit(exec_down_path(memory.argv.as_ptr(), memory.base_env.as_ptr()))
+    exit(exec_down_path(memory.argv.as_ptr(), envp))
 }
 
 /// `nook run -d`'s pid 1: the entrypoint in the background, then each
@@ -339,13 +349,16 @@ extern "C" fn child(spawn: &Spawn) -> ! {
 /// runs: 127 none found (or no command), 126 one found that can't run
 /// (one that is no program too: no /bin/sh retry, as runc's).
 fn exec_down_path(argv: *const usize, envp: *const usize) -> u64 {
-    // SAFETY: argv and envp are NULL-ended arrays of C strings (`parse`).
-    let (argv0, envp_all) = unsafe { (*argv, core::slice::from_raw_parts(envp, MOST_STRINGS)) };
+    // SAFETY: argv and envp are NULL-ended arrays of C strings (`parse`),
+    // each read up to its NULL alone (RUN's envp is the tail of `argv`).
+    let argv0 = unsafe { *argv };
     if argv0 == 0 {
         return 127;
     }
     let cmd = cstr(argv0 as *const u8);
-    let vars = envp_all.iter().take_while(|&&p| p != 0).map(|&p| cstr(p as *const u8));
+    // SAFETY: as argv's, above.
+    let pointers = (0..).map(|i| unsafe { *envp.add(i) });
+    let vars = pointers.take_while(|&p| p != 0).map(|p| cstr(p as *const u8));
     let path = vars.filter_map(|var| var.strip_prefix(b"PATH=")).next().unwrap_or(b"");
     let dirs = if cmd.contains(&b'/') { &b""[..] } else { path };
     let mut failed = ENOENT;
