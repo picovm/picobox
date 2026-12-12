@@ -493,7 +493,7 @@ pub fn recv(socket: &SocketRef, out: &mut [u8], nonblock: bool, peek: bool) -> R
         // A datagram's sender is not kept: unnamed too.
         State::Datagram { ends, .. } => (ends, Vec::new()),
         State::Netlink(ends) => (ends, Addr::Netlink.bytes()),
-        State::Host(host) => return host.recv(out, nonblock, peek, false),
+        State::Host(host) => return host.recv(out, nonblock, peek, 0),
         _ => return Err(ENOTCONN),
     };
     let (n, passed) = ends.recv(out, nonblock, peek, passcred)?;
@@ -883,9 +883,9 @@ pub fn recvmsg(fd: u64, msg: u64, flags: u64) -> Result<u64> {
         let State::Host(host) = &mut socket.borrow_mut().state else { break };
         let at = buf.len();
         buf.resize(room.min(at + HYPERCALL_BUF_SIZE), 0);
-        let more = host.recv(&mut buf[at..], true, false, true)?.len as usize;
-        full = at + more == buf.len();
-        buf.truncate(at + more);
+        let len = host.recv(&mut buf, true, false, at)?.len as usize;
+        full = len == buf.len();
+        buf.truncate(len);
     }
     let n = buf.len() as u64;
     let mut rest = &buf[..];
