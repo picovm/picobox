@@ -90,18 +90,22 @@ pub fn boot_block() -> &'static [u8] {
     unsafe { core::slice::from_raw_parts(arch::phys(start), (end - start) as usize) }
 }
 
-/// Ask the VMM to wait, up to `timeout` ns (time passing as long as that
-/// took), until one of `channels` (each a channel, listed once, and the
-/// events awaited: POLL*, and EDGE) is ready: what each is ready for (an
-/// error or a hangup counts as what it awaits, for whoever reads or writes
-/// to find), in their order: little-endian u32s, the response in place (a
-/// slice, so the caller may write to what `channels` borrowed).
+/// Ask the VMM to wait until one of `channels` is ready, or `timeout` ns
+/// pass (guest time advances by however long the wait took). Each item is
+/// a channel, listed once, and the events it awaits (POLL* and EDGE).
+///
+/// Returns what each channel is ready for, in the same order, as
+/// little-endian u32s. An error or a hangup counts as ready for whatever
+/// was awaited, so whoever reads or writes finds it. The words are read in
+/// place in the call area, returned as a slice so the caller may still
+/// write to what `channels` borrowed.
 pub fn poll(timeout: u64, channels: impl Iterator<Item = (u32, u32)>) -> &'static [[u8; 4]] {
     let pairs = CALLS.pairs.get();
     pairs.clear();
     pairs.extend(channels.map(picobox_abi::pair));
     let (_, response) = call(&Hypercall::Poll { channels: pairs, timeout });
-    &response.as_chunks::<4>().0[..pairs.len()]
+    let (words, _) = response.as_chunks::<4>();
+    &words[..pairs.len()]
 }
 
 /// Bytes out on CONTROL, STDOUT, STDERR, or CONSOLE, all taken, a SEND per

@@ -118,8 +118,8 @@ pub fn fork() -> MmRef {
         start_brk: cur.start_brk,
         brk: cur.brk,
     };
-    for v in &cur.vmas {
-        paging::share_pages(cur.pml4, new.pml4, v.start, v.end, v.map.is_shared());
+    for vma in &cur.vmas {
+        paging::share_pages(cur.pml4, new.pml4, vma.start, vma.end, vma.map.is_shared());
     }
     paging::activate(cur.pml4); // flush the TLB of the pages made read-only
     Rc::new(Unchecked::new(new))
@@ -142,14 +142,14 @@ impl Mm {
     fn insert(&mut self, start: u64, end: u64, prot: u32, map: Map) {
         let vma = Vma { start, end, prot, map };
         let vmas = &mut self.vmas;
-        let i = vmas.partition_point(|v| v.start < start);
-        let below = i > 0 && joins(&vmas[i - 1], &vma);
-        let above = vmas.get(i).is_some_and(|v| joins(&vma, v));
+        let at = vmas.partition_point(|other| other.start < start);
+        let below = at > 0 && joins(&vmas[at - 1], &vma);
+        let above = vmas.get(at).is_some_and(|next| joins(&vma, next));
         match (below, above) {
-            (true, true) => vmas[i - 1].end = vmas.remove(i).end,
-            (true, false) => vmas[i - 1].end = end,
-            (false, true) => vmas[i].start = start,
-            (false, false) => vmas.insert(i, vma),
+            (true, true) => vmas[at - 1].end = vmas.remove(at).end,
+            (true, false) => vmas[at - 1].end = end,
+            (false, true) => vmas[at].start = start,
+            (false, false) => vmas.insert(at, vma),
         }
     }
 
@@ -171,14 +171,14 @@ impl Mm {
     fn split(&mut self, start: u64, end: u64) {
         let vmas = &mut self.vmas;
         for addr in [start, end] {
-            let i = vmas.partition_point(|v| v.end <= addr);
-            if vmas.get(i).is_some_and(|v| v.start < addr) {
-                let mut tail = Vma { start: addr, ..vmas[i].clone() };
+            let at = vmas.partition_point(|vma| vma.end <= addr);
+            if vmas.get(at).is_some_and(|vma| vma.start < addr) {
+                let mut tail = Vma { start: addr, ..vmas[at].clone() };
                 if let Map::Private { offset, .. } | Map::Shared { offset, .. } = &mut tail.map {
-                    *offset += addr - vmas[i].start;
+                    *offset += addr - vmas[at].start;
                 }
-                vmas[i].end = addr;
-                vmas.insert(i + 1, tail);
+                vmas[at].end = addr;
+                vmas.insert(at + 1, tail);
             }
         }
     }
@@ -187,22 +187,22 @@ impl Mm {
     fn unmap(&mut self, start: u64, end: u64) {
         self.split(start, end);
         let gone = overlapping(&self.vmas, start, end);
-        for v in self.vmas.drain(gone) {
-            paging::unmap(self.pml4, v.start, v.end, &mut |_, frame| frame::release(frame));
+        for vma in self.vmas.drain(gone) {
+            paging::unmap(self.pml4, vma.start, vma.end, &mut |_, frame| frame::release(frame));
         }
     }
 
     /// The highest free range of `len` bytes below the stack.
     fn find_gap(&self, len: u64) -> Result<u64> {
         let mut top = MMAP_TOP;
-        for v in self.vmas.iter().rev() {
-            if v.start >= top {
+        for vma in self.vmas.iter().rev() {
+            if vma.start >= top {
                 continue;
             }
-            if v.end + len <= top {
+            if vma.end + len <= top {
                 break;
             }
-            top = v.start;
+            top = vma.start;
         }
         top.checked_sub(len).filter(|&s| s >= self.brk).ok_or(ENOMEM)
     }
@@ -225,13 +225,13 @@ fn joins(lower: &Vma, upper: &Vma) -> bool {
 
 /// The indices of the VMAs overlapping [start, end).
 fn overlapping(vmas: &[Vma], start: u64, end: u64) -> Range<usize> {
-    vmas.partition_point(|v| v.end <= start)..vmas.partition_point(|v| v.start < end)
+    vmas.partition_point(|vma| vma.end <= start)..vmas.partition_point(|vma| vma.start < end)
 }
 
 /// The mapping `addr` is in.
 fn vma_at(vmas: &[Vma], addr: u64) -> Option<&Vma> {
-    let i = vmas.partition_point(|v| v.end <= addr);
-    vmas.get(i).filter(|v| v.start <= addr)
+    let at = vmas.partition_point(|vma| vma.end <= addr);
+    vmas.get(at).filter(|vma| vma.start <= addr)
 }
 
 /// Whether the `len` bytes from `addr` are covered by VMAs with no gap, for
@@ -243,7 +243,7 @@ fn covered(addr: u64, len: u64, prot: u32) -> bool {
     let mut at = addr;
     while at < end {
         match vma_at(vmas, at) {
-            Some(v) if prot == 0 || v.prot & prot != 0 => at = v.end,
+            Some(vma) if prot == 0 || vma.prot & prot != 0 => at = vma.end,
             _ => return false,
         }
     }
@@ -338,14 +338,18 @@ pub fn mremap(old: u64, old_len: u64, new_len: u64, flags: u64) -> Result<u64> {
     }
     let old_len = old_end - old;
     let mm = mm();
-    let i = mm.vmas.partition_point(|v| v.end <= old);
-    let v = mm.vmas.get(i).filter(|v| v.start <= old && old_end <= v.end).ok_or(EFAULT)?;
+    let at = mm.vmas.partition_point(|vma| vma.end <= old);
+    // The range must lie inside one mapping.
+    let Some(vma) = mm.vmas.get(at) else { return Err(EFAULT) };
+    if old < vma.start || vma.end < old_end {
+        return Err(EFAULT);
+    }
     if new_len <= old_len {
         mm.unmap(old + new_len, old_end);
         return Ok(old);
     }
-    if v.end == old_end && mm.is_free(old_end, old + new_len) {
-        mm.vmas[i].end = old + new_len;
+    if vma.end == old_end && mm.is_free(old_end, old + new_len) {
+        mm.vmas[at].end = old + new_len;
         return Ok(old);
     }
     if flags as u32 & MREMAP_MAYMOVE == 0 {
@@ -353,11 +357,12 @@ pub fn mremap(old: u64, old_len: u64, new_len: u64, flags: u64) -> Result<u64> {
     }
     let new = mm.find_gap(new_len)?;
     mm.split(old, old_end);
-    let i = mm.vmas.partition_point(|v| v.start < old);
-    let mut v = mm.vmas.remove(i);
-    paging::move_pages(mm.pml4, old, old_end, new, &|frame| page_prot(&v, frame));
-    (v.start, v.end) = (new, new + new_len);
-    mm.insert(v.start, v.end, v.prot, v.map);
+    let at = mm.vmas.partition_point(|vma| vma.start < old);
+    let mut moved = mm.vmas.remove(at);
+    paging::move_pages(mm.pml4, old, old_end, new, &|frame| page_prot(&moved, frame));
+    moved.start = new;
+    moved.end = new + new_len;
+    mm.insert(moved.start, moved.end, moved.prot, moved.map);
     Ok(new)
 }
 
@@ -365,15 +370,15 @@ pub fn mprotect(addr: u64, len: u64, prot: u64) -> Result<u64> {
     let end = page_end(addr, len)?;
     let mm = mm();
     let vmas = &mm.vmas[overlapping(&mm.vmas, addr, end)];
-    let read_only = |v: &Vma| matches!(v.map, Map::Shared { may_write: false, .. });
+    let read_only = |vma: &Vma| matches!(vma.map, Map::Shared { may_write: false, .. });
     if prot as u32 & PROT_WRITE != 0 && vmas.iter().any(read_only) {
         return Err(EACCES);
     }
     mm.split(addr, end);
     let range = overlapping(&mm.vmas, addr, end);
-    for v in &mut mm.vmas[range.clone()] {
-        v.prot = prot as u32;
-        paging::protect_range(mm.pml4, v.start, v.end, &|frame| page_prot(v, frame));
+    for vma in &mut mm.vmas[range.clone()] {
+        vma.prot = prot as u32;
+        paging::protect_range(mm.pml4, vma.start, vma.end, &|frame| page_prot(vma, frame));
     }
     mm.join(range);
     Ok(0)
@@ -390,8 +395,8 @@ pub fn madvise(addr: u64, len: u64, advice: u64) -> Result<u64> {
     }
     let mm = mm();
     let range = overlapping(&mm.vmas, addr, end);
-    for v in mm.vmas[range].iter().filter(|v| !v.map.is_shared()) {
-        let (start, end) = (v.start.max(addr), v.end.min(end));
+    for vma in mm.vmas[range].iter().filter(|vma| !vma.map.is_shared()) {
+        let (start, end) = (vma.start.max(addr), vma.end.min(end));
         paging::unmap(mm.pml4, start, end, &mut |_, frame| frame::release(frame));
     }
     Ok(0)
@@ -444,10 +449,10 @@ fn page_end(addr: u64, len: u64) -> Result<u64> {
 /// The protection for a mapped frame: one mapped more than once stays
 /// read-only, so a write copies it first, unless the mapping is shared;
 /// one of the image's always (a shared mapping's write copies its file to RAM).
-fn page_prot(v: &Vma, frame: u64) -> u32 {
+fn page_prot(vma: &Vma, frame: u64) -> u32 {
     let read_only =
-        frame::in_image(frame) || (!v.map.is_shared() && frame::has_other_holders(frame));
-    if read_only { v.prot & !PROT_WRITE } else { v.prot }
+        frame::in_image(frame) || (!vma.map.is_shared() && frame::has_other_holders(frame));
+    if read_only { vma.prot & !PROT_WRITE } else { vma.prot }
 }
 
 // ## Page faults
@@ -457,12 +462,12 @@ fn page_prot(v: &Vma, frame: u64) -> u32 {
 /// hold the page (`page_frame`), else none.
 pub fn page_fault(addr: u64, write: bool) -> Result<()> {
     let mm = mm();
-    let Some(v) = vma_at(&mm.vmas, addr) else { return Err(SIGSEGV) };
+    let Some(vma) = vma_at(&mm.vmas, addr) else { return Err(SIGSEGV) };
     let page = frame::page_start(addr);
     // Any of these bits permits the access (a read of an execute-only page
     // goes ahead, as on x86).
     let needed = if write { PROT_WRITE } else { PROT_READ | PROT_EXEC };
-    if v.prot & needed == 0 {
+    if vma.prot & needed == 0 {
         return Err(SIGSEGV);
     }
     let leaf = paging::leaf_table(mm.pml4, page).ok_or(SIGKILL)?;
@@ -475,39 +480,39 @@ pub fn page_fault(addr: u64, write: bool) -> Result<()> {
         if !write {
             return Err(SIGSEGV);
         }
-        if !v.map.is_shared() && frame::has_other_holders(frame) {
+        if !vma.map.is_shared() && frame::has_other_holders(frame) {
             let copy = page_frame(false)?;
             frame::bytes(copy).copy_from_slice(frame::bytes(frame));
-            paging::set_entry(e, page, copy, v.prot);
+            paging::set_entry(e, page, copy, vma.prot);
             frame::release(frame);
             return Ok(());
         }
         if !frame::in_image(frame) {
-            paging::set_entry(e, page, frame, v.prot);
+            paging::set_entry(e, page, frame, vma.prot);
             return Ok(());
         }
         // A shared mapping's image frame, never released: unmapped, so
         // that a copy to RAM that fails (SIGBUS) leaves no entry to the page.
         paging::clear_entry(e, page);
     }
-    if let Map::Private { offset, extent: Some((first_page, image_pages)), .. } = v.map {
+    if let Map::Private { offset, extent: Some((first_page, image_pages)), .. } = vma.map {
         let image =
             |index| (index < image_pages as u64).then(|| frame::image_page(first_page, index));
-        match image((offset + page - v.start) / PAGE) {
-            Some(_) if !write => map_around(leaf, page, v, offset, image),
+        match image((offset + page - vma.start) / PAGE) {
+            Some(_) if !write => map_around(leaf, page, vma, offset, image),
             src => {
                 let frame = page_frame(src.is_none())?;
                 if let Some(src) = src {
                     frame::bytes(frame).copy_from_slice(frame::bytes(src));
                 }
-                paging::set_entry(e, page, frame, v.prot);
+                paging::set_entry(e, page, frame, vma.prot);
             }
         }
         return Ok(());
     }
-    if let Map::Private { vnode, offset, .. } | Map::Shared { vnode, offset, .. } = &v.map {
+    if let Map::Private { vnode, offset, .. } | Map::Shared { vnode, offset, .. } = &vma.map {
         let mut vnode = vnode.borrow_mut();
-        let at = offset + page - v.start;
+        let at = offset + page - vma.start;
         let index = at / PAGE;
         let held = vnode.page(index);
         let in_image = held.is_some_and(frame::in_image);
@@ -515,13 +520,13 @@ pub fn page_fault(addr: u64, write: bool) -> Result<()> {
         // the image (never written) maps it read-only, as a private one
         // does: a write then copies the file to RAM (I1), as a read past
         // such a file's end does (SIGBUS on Linux).
-        if v.map.is_shared() && (write || !in_image) {
+        if vma.map.is_shared() && (write || !in_image) {
             // None where RAM can't hold it (a page far past the file's end,
             // or RAM full): the process's SIGBUS, as Linux's past the end,
             // not the environment's end.
             let frame = vnode.page_for_write(index).ok_or(SIGBUS)?;
             frame::hold(frame);
-            paging::set_entry(e, page, frame, v.prot);
+            paging::set_entry(e, page, frame, vma.prot);
         } else if !write && held.is_none() && at < vnode.stat.size {
             // A private read of a hole: the file's page, made now and
             // mapped in place, so a later write through a shared mapping
@@ -531,7 +536,7 @@ pub fn page_fault(addr: u64, write: bool) -> Result<()> {
         } else if write || held.is_none() {
             let frame = page_frame(true)?;
             vnode.read(at, frame::bytes(frame));
-            paging::set_entry(e, page, frame, v.prot);
+            paging::set_entry(e, page, frame, vma.prot);
             return Ok(());
         }
         // A read maps the file's page in place, with those around it the
@@ -540,11 +545,11 @@ pub fn page_fault(addr: u64, write: bool) -> Result<()> {
         // file still the image's to RAM (above). LMbench's lat_pagefault
         // reads a shared mapping.
         if !write {
-            map_around(leaf, page, v, *offset, vnode.pages());
+            map_around(leaf, page, vma, *offset, vnode.pages());
         }
         return Ok(());
     }
-    paging::set_entry(e, page, page_frame(true)?, v.prot);
+    paging::set_entry(e, page, page_frame(true)?, vma.prot);
     Ok(())
 }
 
@@ -566,18 +571,18 @@ const FAULT_AROUND: u64 = 8 * PAGE;
 fn map_around(
     leaf: &mut [u64; picobox_abi::TABLE_ENTRIES],
     page: u64,
-    v: &Vma,
+    vma: &Vma,
     offset: u64,
     page_of: impl Fn(u64) -> Option<u64>,
 ) {
     let around = page & !(FAULT_AROUND - 1);
-    let pages = around.max(v.start)..(around + FAULT_AROUND).min(v.end);
+    let pages = around.max(vma.start)..(around + FAULT_AROUND).min(vma.end);
     for p in pages.step_by(PAGE as usize) {
         let e = paging::entry_in(leaf, p);
         if paging::entry_frame(*e).is_none()
-            && let Some(frame) = page_of((offset + p - v.start) / PAGE)
+            && let Some(frame) = page_of((offset + p - vma.start) / PAGE)
         {
-            paging::set_entry(e, p, frame, v.prot & !PROT_WRITE);
+            paging::set_entry(e, p, frame, vma.prot & !PROT_WRITE);
             frame::hold(frame);
         }
     }
@@ -587,6 +592,6 @@ fn map_around(
 /// mapped: its frame's physical address (a shared futex's key).
 pub fn shared_phys(addr: u64) -> Option<u64> {
     let mm = mm();
-    vma_at(&mm.vmas, addr).filter(|v| v.map.is_shared())?;
+    vma_at(&mm.vmas, addr).filter(|vma| vma.map.is_shared())?;
     paging::translate(mm.pml4, frame::page_start(addr)).map(|frame| frame + addr % PAGE)
 }

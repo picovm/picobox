@@ -173,15 +173,17 @@ fn parse(vnode: VnodeRef) -> Option<Elf> {
         return None;
     }
     let in_file = |end: Option<u64>| end.is_some_and(|end| end <= file.stat.size);
-    let (size, n) = (h.e_phentsize as u64, h.e_phnum as u64);
+    let phdr_size = h.e_phentsize as u64;
+    let phdr_count = h.e_phnum as u64;
     if !matches!(h.e_type as u32, ET_EXEC | ET_DYN)
         || h.e_machine as u32 != EM_X86_64
-        || size < size_of::<elf64_phdr>() as u64
-        || !in_file(h.e_phoff.checked_add(size * n))
+        || phdr_size < size_of::<elf64_phdr>() as u64
+        || !in_file(h.e_phoff.checked_add(phdr_size * phdr_count))
     {
         return None;
     }
-    let phdrs: Vec<elf64_phdr> = (0..n).map(|i| read(&file, h.e_phoff + i * size)).collect();
+    let phdr_at = |i| read(&file, h.e_phoff + i * phdr_size);
+    let phdrs: Vec<elf64_phdr> = (0..phdr_count).map(phdr_at).collect();
     let segment_in_file = |ph: &elf64_phdr| in_file(ph.p_offset.checked_add(ph.p_filesz));
     let headers_mapped =
         |ph: &elf64_phdr| ph.p_type == PT_PHDR || (ph.p_type == PT_LOAD && ph.p_offset == 0);

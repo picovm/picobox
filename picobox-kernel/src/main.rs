@@ -116,21 +116,26 @@ const INIT: &[u8] = b"/pbox-init";
 extern "C" fn kmain() -> ! {
     arch::init();
     let (boot, control) = read_boot(hypercall::boot_block());
-    time::catch_up_boot_time(boot.boot_time_ns); // both clocks 0 until now
+    time::catch_up_boot_time(boot.boot_time_ns); // both clocks are 0 until now
+    // The first hypercall writes over the boot block, so CONTROL's first
+    // bytes are copied out now; the heap needs only the direct map.
+    let control = control.to_vec();
+    // Set only after the copy: a log line is a hypercall.
+    hypercall::CALLS.logging.set(boot.console != 0);
+    frame::init(boot.ram);
     // SAFETY: the image's metadata is at META, whole, and never written
     // while the run lasts.
     let meta = unsafe { picobox_image::meta::Meta::at(arch::phys(picobox_abi::META)) };
-    frame::init(boot.ram);
-    // Copied before the first call, which writes over the boot block.
-    let control = control.to_vec();
-    hypercall::CALLS.logging.set(boot.console != 0);
     fs::init(meta);
-    net::init(control);
-    task::init(fd::init());
     pseudo::init_proc(&meta);
+    net::init(control);
+    // After fs::init: fd::init opens the root (`fs::tree_root`).
+    task::init(fd::init());
 
     // Our init, pid 1, with no arguments: what to run is CONTROL's.
-    let (entry, sp) = exec::exec(INIT, alloc::vec![INIT.to_vec()], Vec::new()).unwrap().unwrap();
+    let argv = alloc::vec![INIT.to_vec()];
+    let loaded = exec::exec(INIT, argv, Vec::new()).expect("pbox-init missing or not executable");
+    let (entry, sp) = loaded.expect("pbox-init's segments don't fit the address space");
     arch::enter_user(&Regs::new(entry, sp))
 }
 
@@ -460,7 +465,8 @@ extern "C" fn handle_exception(regs: &mut Regs) {
             };
             if len > 0 {
                 let ns = time::tsc();
-                (regs.rax, regs.rdx) = (ns & 0xffff_ffff, ns >> 32);
+                regs.rax = ns & 0xffff_ffff;
+                regs.rdx = ns >> 32;
                 regs.rip += len as u64;
                 return sched::rdtsc_done(regs);
             }

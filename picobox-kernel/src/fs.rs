@@ -189,6 +189,12 @@ impl PartialEq for dyn Named + '_ {
 
 impl Eq for dyn Named + '_ {}
 
+/// A borrowed name and its key as a key of `Changes.added`, which is
+/// looked up by `dyn Named`, so no name is copied.
+fn as_named<'a>(name: &'a (u64, &'a [u8])) -> &'a (dyn Named + 'a) {
+    name
+}
+
 impl<'a> core::borrow::Borrow<dyn Named + 'a> for (u64, Box<[u8]>) {
     fn borrow(&self) -> &(dyn Named + 'a) {
         self
@@ -237,7 +243,8 @@ impl Dir {
         // through a merge with none (maps -7.8%, rm conda -3.7%).
         let unchanged = if self.changes.is_none() { &image[skip..] } else { &[] };
         let after = after.map(|name| (key(name), name));
-        let after = after.as_ref().map_or(Bound::Unbounded, |a| Bound::Excluded(a as &dyn Named));
+        let after =
+            after.as_ref().map_or(Bound::Unbounded, |after| Bound::Excluded(as_named(after)));
         // Else the image's names not gone, merged with the added ones.
         let mut merged = self.changes.as_deref().map(|c| {
             let kept = (skip..image.len()).filter(move |&i| !c.is_gone(i));
@@ -852,7 +859,7 @@ fn lookup_one(dir: &Found, name: &[u8]) -> Option<(Spot, Option<Found>)> {
         Found::Vnode(ref vnode) => {
             n = vnode.borrow_mut();
             let Vnode { body: Body::Dir(d), .. } = &mut *n else { return None };
-            let added = d.changes.as_ref().and_then(|c| c.added.get(&(key, name) as &dyn Named));
+            let added = d.changes.as_ref().and_then(|c| c.added.get(as_named(&(key, name))));
             if let Some(vnode) = added {
                 return Some((Spot::Added, Some(Found::Vnode(vnode.clone()))));
             }
@@ -919,7 +926,8 @@ fn name_it(dir: &VnodeRef, bytes: &[u8], spot: Spot, vnode: VnodeRef) {
             d.set_gone(at as usize, false)
         }
         _ => {
-            drop(d.changes.get_or_insert_default().added.insert((key(bytes), bytes.into()), vnode))
+            let added = &mut d.changes.get_or_insert_default().added;
+            added.insert((key(bytes), bytes.into()), vnode);
         }
     }
 }
@@ -935,7 +943,10 @@ fn unname(dir: &VnodeRef, name: &[u8], spot: Spot, is_dir: bool) {
     let Vnode { body: Body::Dir(d), .. } = &mut *n else { unreachable!("a directory") };
     match spot {
         Spot::Image(at) => d.set_gone(at as usize, true),
-        _ => drop(d.changes.as_mut().unwrap().added.remove(&(key(name), name) as &dyn Named)),
+        _ => {
+            let added = &mut d.changes.as_mut().unwrap().added;
+            added.remove(as_named(&(key(name), name)));
+        }
     }
 }
 

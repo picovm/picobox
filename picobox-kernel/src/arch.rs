@@ -127,16 +127,19 @@ pub fn init() {
             | (TSS_AVAILABLE << 40)
             | (((tss >> 24) & 0xff) << 56);
         GDT[TSS_ENTRY + 1] = tss >> 32;
-        for v in 0..EXCEPTIONS {
+        for vector in 0..EXCEPTIONS {
             // Each exception's stub (exception_stubs, below).
-            let h = exception_stubs as *const () as u64 + (STUB_SIZE * v) as u64;
+            let handler = exception_stubs as *const () as u64 + (STUB_SIZE * vector) as u64;
             // A gate: handler bits 0-15, its cs, its type, handler bits
             // 16-31; then bits 32-63. DPL 0 but for int3: a program's `int n`
             // faults.
-            let gate = if v as u64 == BREAKPOINT { USER_INTERRUPT_GATE } else { INTERRUPT_GATE };
-            IDT[2 * v] =
-                (h & 0xffff) | (KERNEL_CS << 16) | (gate << 40) | (((h >> 16) & 0xffff) << 48);
-            IDT[2 * v + 1] = h >> 32;
+            let gate =
+                if vector as u64 == BREAKPOINT { USER_INTERRUPT_GATE } else { INTERRUPT_GATE };
+            IDT[2 * vector] = (handler & 0xffff)
+                | (KERNEL_CS << 16)
+                | (gate << 40)
+                | (((handler >> 16) & 0xffff) << 48);
+            IDT[2 * vector + 1] = handler >> 32;
         }
         let (gdt, idt) = (table_pointer(&raw const GDT), table_pointer(&raw const IDT));
         // Load the tables and the TSS. The segment registers stay as the

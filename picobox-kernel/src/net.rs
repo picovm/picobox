@@ -595,9 +595,11 @@ pub enum Waited {
 /// pass, waking the ready ones' waiters.
 pub fn poll_host(timeout: Option<u64>, awaited: impl Iterator<Item = Await>) -> Waited {
     for Await { channel: id, events } in awaited {
-        // Hung up since; or gone, its reset, taken, all it had (an EPOLLET
-        // entry awaits more).
-        if let Some(channel) = CHANNELS.get()[id.number() as usize].as_mut().filter(|c| !c.gone) {
+        // Not asked about: a channel closed since (its slot freed), or one
+        // `gone`, whose reset was its last edge (an EPOLLET entry may
+        // still await more of it).
+        let Some(channel) = CHANNELS.get()[id.number() as usize].as_mut() else { continue };
+        if !channel.gone {
             channel.asked |= events;
         }
     }

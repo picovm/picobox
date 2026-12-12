@@ -270,32 +270,41 @@ fn entry_cursor(pml4: u64) -> impl FnMut(u64) -> &'static mut u64 {
 /// end) of the program's half, visiting only the entries in range. `f` is
 /// a type parameter, inlined in each caller's walk, not a call through a
 /// pointer per page (a fork 1.7% fewer instructions).
-fn walk(t: u64, level: u32, base: u64, start: u64, end: u64, f: &mut impl FnMut(u64, &mut u64)) {
+/// `table_frame` is the table at `level` that maps from `base` up.
+fn walk(
+    table_frame: u64,
+    level: u32,
+    base: u64,
+    start: u64,
+    end: u64,
+    f: &mut impl FnMut(u64, &mut u64),
+) {
     let size = span(level);
     let entries = if level == TOP { USER_ENTRIES } else { ENTRIES };
     let first = (start.saturating_sub(base) / size) as usize;
     let last = (end.saturating_sub(base).div_ceil(size) as usize).min(entries);
-    let (lines, _) = table(t).as_chunks_mut::<LINE>();
+    let (lines, _) = table(table_frame).as_chunks_mut::<LINE>();
     let first_line = first / LINE;
     let end_line = last.div_ceil(LINE);
-    for (line, n) in lines[first_line..end_line].iter_mut().zip(first_line..) {
+    for (line, line_index) in lines[first_line..end_line].iter_mut().zip(first_line..) {
         // A leaf table's entries are mostly empty (the stack's 8 MiB, a
         // heap's reserve): a line of eight is passed over with one OR of
         // them, as in `free_user_half` (fork 5% fewer instructions with `f`
         // inlined). Above the leaves a range covers an entry or two, where
         // the OR only costs.
-        if level == 0 && line.iter().fold(0, |a, e| a | e) == 0 {
+        if level == 0 && line.iter().fold(0, |all, entry| all | entry) == 0 {
             continue;
         }
-        for i in first.max(n * LINE)..last.min((n + 1) * LINE) {
-            let e = &mut line[i % LINE];
-            let lo = base + i as u64 * size;
-            if *e == 0 {
+        let line_start = line_index * LINE;
+        for i in first.max(line_start)..last.min(line_start + LINE) {
+            let entry = &mut line[i % LINE];
+            let addr = base + i as u64 * size;
+            if *entry == 0 {
                 continue; // not a PROT_NONE page's either, which isn't present
             }
             match level {
-                0 => f(lo, e),
-                _ => walk(*e & ADDR_MASK, level - 1, lo, start, end, f),
+                0 => f(addr, entry),
+                _ => walk(*entry & ADDR_MASK, level - 1, addr, start, end, f),
             }
         }
     }

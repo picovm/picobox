@@ -585,11 +585,15 @@ pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Re
             Some(read) => read,
             None => input.borrow_mut().read_at(&mut buf[..len], Some(pos + written)),
         };
-        let step = read.and_then(|n| out.borrow_mut().write_at(&buf[..n as usize], Some(end)));
-        // An error once some bytes moved is the next call's, as a writev's.
+        // A read or a write error, once some bytes moved, is the next
+        // call's, as a writev's.
+        let step = match read {
+            Ok(n) => out.borrow_mut().write_at(&buf[..n as usize], Some(end)),
+            Err(error) => Err(error),
+        };
         let (n, at) = match step {
             Err(_) if written > 0 => break,
-            r => r?,
+            step => step?,
         };
         if peeks {
             input.borrow_mut().read_at(&mut buf[..n as usize], None)?; // what went, taken
@@ -709,7 +713,9 @@ fn put_dirent64(rec: &mut [u8], ino: u64, next: u64, ty: u32, name: &[u8]) {
     rec[offset_of!(linux_dirent64, d_ino)..][..8].copy_from_slice(&ino.to_le_bytes());
     rec[offset_of!(linux_dirent64, d_off)..][..8].copy_from_slice(&next.to_le_bytes());
     rec[offset_of!(linux_dirent64, d_reclen)..][..2].copy_from_slice(&reclen.to_le_bytes());
-    rec[offset_of!(linux_dirent64, d_type)] = (ty >> 12) as u8; // DT_* is the S_IF* type, shifted
+    // DT_* is the S_IFMT type shifted down to the low bits.
+    let dt = ty >> S_IFMT.trailing_zeros();
+    rec[offset_of!(linux_dirent64, d_type)] = dt as u8;
     rec[D_NAME..][..name.len()].copy_from_slice(name);
 }
 
@@ -751,10 +757,15 @@ pub fn statx(dirfd: u64, path: u64, flags: u64, buf: u64) -> Result<u64> {
     x.stx_mtime = time(st.st_mtime, st.st_mtime_nsec);
     x.stx_dev_minor = st.st_dev as u32;
     // A device's number is major << 8 | minor (pty.rs's `TERMINAL_RDEV`).
-    (x.stx_rdev_major, x.stx_rdev_minor) = (st.st_rdev as u32 >> 8, st.st_rdev as u32 & 0xff);
+    let rdev = st.st_rdev as u32;
+    x.stx_rdev_major = rdev >> MINOR_BITS;
+    x.stx_rdev_minor = rdev & ((1 << MINOR_BITS) - 1);
     user::write_struct(buf, &x)?;
     Ok(0)
 }
+
+/// The bits of a device number's minor (`statx`).
+const MINOR_BITS: u32 = 8;
 
 /// File system statistics: a tmpfs-like answer, the same everywhere, as
 /// x86-64's struct statfs (fifteen 8-byte words): 4 GiB in 4 KiB blocks,

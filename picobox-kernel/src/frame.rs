@@ -17,11 +17,11 @@
 //! Files' pages outlive the programs that wrote them, so they are kept
 //! apart, and what a step frees leaves whole 2 MiB pages to give back.
 //! A frame is untouched (never allocated, so still zero), allocated, or
-//! freed. Frames are counted (fork shares them), each end's freed ones
-//! reused before an untouched one, from a 2 MiB page with frames allocated
-//! before one with none, and each 2 MiB page's allocated ones counted where
-//! the host reads them, which takes back the pages with none allocated
-//! (abi's `HUGE_PAGES`).
+//! freed. Each frame has a reference count, since fork shares frames. Each
+//! end reuses its freed frames before it takes an untouched one, and prefers
+//! a 2 MiB page that still has frames allocated over one that has none.
+//! Each 2 MiB page's count of allocated frames is kept where the host reads
+//! it (abi's `HUGE_PAGES`), so the host can take back the pages with none.
 //! docs/memory.md says why each is so.
 
 use crate::Unchecked;
@@ -65,17 +65,21 @@ struct Frames {
     /// lowest the top has allocated (those from `untouched.end` up are the
     /// top's).
     untouched: Range<usize> = 0..0,
-    /// Each end's list of the pages with a freed frame listed: its own
-    /// record, by end, which the links name by `LIST` (`linked`), so the
-    /// list is circular and a page leaves it by its neighbours alone;
-    /// empty, before and after itself, until a page joins. Here, not in
-    /// abi's `HUGE_PAGES`: past RAM's pages' there, it would back a host
-    /// page of its own (an idle shell 176 to 180 KiB). The pages with
-    /// frames allocated first, reused first, and those with none allocated after
-    /// them, which the host may have taken back, so that a frame comes
-    /// from a page already backed while there is one. (Where the ends
-    /// meet, a page among those with none can have a frame `fresh` took:
-    /// only the choice is off.)
+    /// For each end, the head record of a circular list of the 2 MiB pages
+    /// that have a freed frame. Links name these heads as `LIST + end`
+    /// (`linked`), so a page can leave the list by updating its neighbours
+    /// alone; an empty list's head points at itself.
+    ///
+    /// Pages that still have frames allocated come first and are reused
+    /// first; pages with none allocated come after them, since the host may
+    /// have taken those back. So a frame comes from a page that is already
+    /// backed while there is one. (Where the two ends meet, a page among the
+    /// ones with none may have had a frame taken by `fresh`; only the choice
+    /// is off then.)
+    ///
+    /// The heads live here, not in abi's `HUGE_PAGES`: placed after RAM's
+    /// pages there, they would need a host page of their own (an idle shell
+    /// would grow from 176 to 180 KiB).
     lists: [HugePage; 2] = [
         HugePage { allocated: 0, head: 0, prev: LIST, next: LIST },
         HugePage { allocated: 0, head: 0, prev: LIST + 1, next: LIST + 1 },
@@ -156,7 +160,8 @@ impl Frames {
         if listed {
             self.unlink(page);
         }
-        let end = (index >= self.untouched.end) as usize;
+        // Frames from the lowest the top allocated up are the top's.
+        let end = if index >= self.untouched.end { TOP } else { BOTTOM };
         let list = LIST + end as u16;
         let after = if self.pages[page].allocated == 0 { self.lists[end].prev } else { list };
         let next = self.linked(after).next;
@@ -273,7 +278,8 @@ pub fn try_alloc(pool: Pool, zero: bool) -> Option<u64> {
 fn fresh(end: usize, zero: bool) -> Option<u64> {
     let frames = RAM.get();
     let index = if end == TOP { frames.untouched.next_back() } else { frames.untouched.next() };
-    let Some(index) = index else { return frames.pop(1 - end, zero) };
+    let other_end = if end == TOP { BOTTOM } else { TOP };
+    let Some(index) = index else { return frames.pop(other_end, zero) };
     Some(RAM_START + index as u64 * PAGE)
 }
 
