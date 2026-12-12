@@ -46,8 +46,7 @@ in the code) only breaks a clash of two names. The code doesn't follow
 it everywhere yet (a known gap: imports not yet by the rule).
 
 The lowest files (`arch.rs`, `paging.rs`, `frame.rs`, `hypercall.rs`)
-call
-nothing above them but `main.rs`'s shared items, except the clocks
+call nothing above them but `main.rs`'s shared items, except the clocks
 (`sched.rs`'s: a response's time moves them on, `hypercall::call`, and
 rdtsc reads them, `arch.rs`), stdin's read (`hypercall::stdin_read`
 records the channel its thread waits on with `net::awaits`), where the
