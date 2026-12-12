@@ -5,7 +5,7 @@
 use super::client::{Env, Snapshot};
 use super::list::{listed, listen_with_record, remove_with_record};
 use super::private_file;
-use super::server::{Held, Served, Server, exit, hold, serve};
+use super::server::{Held, Served, Server, exit, serve, serve_snapshot};
 use crate::checkpoint;
 use crate::journal::{self, Header, Parent};
 use crate::oci;
@@ -294,7 +294,7 @@ type Opened = (BufReader<File>, Header, Parent, u64);
 
 /// A snapshot of the recorded environment whose journal is `file` (its
 /// full path) as it was after its first `n` events, in a forked process
-/// that keeps it (`hold`), as `pbox snapshot`'s does: from `checkpoint`'s
+/// that keeps it (`serve_snapshot`), as `pbox snapshot`'s does: from `checkpoint`'s
 /// state, at or before `n`, or a boot, the journal replayed on to `n`.
 /// The journal is read only to replay it or for a boot's run: at a
 /// checkpoint's own index, the checkpoint holds all. Each branch of it
@@ -370,7 +370,7 @@ fn resume(
         let header = header.clone();
         Ok((frozen, Recorder { host: kept, out: self::journal(None)?, header, journal }))
     };
-    forked(ready, |(frozen, host)| -> ! { exit(hold(frozen, host)) })?;
+    forked(ready, |(frozen, host)| -> ! { exit(serve_snapshot(frozen, host)) })?;
     Ok(Snapshot { socket: path })
 }
 

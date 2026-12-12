@@ -26,7 +26,7 @@ use std::process;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// A forked child's answer to a client's ask of a paused VM (`copy`,
-/// `keep`) or of a snapshot (`copy`).
+/// `snapshot_child`) or of a snapshot (`copy`).
 type Answer = fn(picobox_vmm::Frozen, Served, UnixStream) -> Result<(), Box<dyn Error>>;
 
 /// The host side of a live environment: commands from clients become the
@@ -60,7 +60,7 @@ pub struct Server {
     pub index: u64,
     /// With `--end-with`, a pidfd of its owner, the process that started
     /// it (a copy's: its original's, inherited): readable once the owner
-    /// has ended, and then the server ends too (`stdin`, `keep`).
+    /// has ended, and then the server ends too (`stdin`, `snapshot_child`).
     owner: Option<OwnedFd>,
     /// What its idle wait polls (`stdin_fd`): an epoll of the listener and
     /// the owner's pidfd (`waits`).
@@ -256,7 +256,7 @@ impl Server {
                     let Some(copies) = protocol::copies(&payload) else { continue };
                     (copy, copies)
                 }
-                Some(Request::Snapshot) => (keep, 1),
+                Some(Request::Snapshot) => (snapshot_child, 1),
                 // A snapshot's alone (`Env::checkpoint` snapshots first).
                 Some(Request::Checkpoint) | None => continue,
             };
@@ -444,7 +444,7 @@ pub(super) type Served = Recorder<Live<Server>, Box<dyn Write>>;
 
 /// Serve an environment: run its VM until a client stops it, branching it
 /// or keeping a snapshot of it when one asks. The copy (a branch, `copy`)
-/// or the snapshot (`keep`), in a new process, gets a new name and socket
+/// or the snapshot (`snapshot_child`), in a new process, gets a new name and socket
 /// beside ours. A copy journals to a file of its own, a branch of
 /// `host`'s journal (if any, a full path) as far as it is; a snapshot
 /// keeps that point for its copies, its process the VM's state then.
@@ -665,15 +665,15 @@ fn own(
 }
 
 /// A snapshot of an environment (`pbox snapshot`), in its forked child:
-/// it serves `<name>.snap` beside the environment's API socket (`hold`).
-fn keep(
+/// it serves `<name>.snap` beside the environment's API socket (`serve_snapshot`).
+fn snapshot_child(
     snapshot: picobox_vmm::Frozen,
     mut host: Served,
     client: UnixStream,
 ) -> Result<(), Box<dyn Error>> {
     let (path, parent) = disown(&mut host, "snap")?;
     own(&mut host, path, client, parent, &[])?;
-    hold(snapshot, host)
+    serve_snapshot(snapshot, host)
 }
 
 /// A snapshot's process: it holds `snapshot` (guest RAM and the disk,
@@ -685,7 +685,10 @@ fn keep(
 /// `host` is the environment's recording as far as the snapshot, and
 /// each copy's is a branch of it there (`own`), so a snapshot costs the
 /// same whatever the journal's size.
-pub(super) fn hold(snapshot: picobox_vmm::Frozen, mut host: Served) -> Result<(), Box<dyn Error>> {
+pub(super) fn serve_snapshot(
+    snapshot: picobox_vmm::Frozen,
+    mut host: Served,
+) -> Result<(), Box<dyn Error>> {
     // As `serve`'s (a restore's or a replay's snapshot never ran it).
     // SAFETY: SIG_IGN, no handler to run.
     unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };

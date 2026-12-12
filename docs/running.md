@@ -591,9 +591,9 @@ branch, `Vm::save_cpu` reads its vCPU there, and `serve` forks the process; the
 child, the snapshot, instead of resuming, keeps guest RAM and the image (shared copy-on-write
 with the environment, which goes on) and the vCPU's state, and lets the
 KVM VM go (`Vm::freeze`), so it holds no VM and runs nothing. It
-serves `<name>.snap` beside the environment's API socket (`keep`), not a
+serves `<name>.snap` beside the environment's API socket (`snapshot_child`), not a
 `.sock`, and drops a command (it runs nothing; above). A restore's or a
-replay's is the same server (`hold`), started on its own (`start.rs`'s
+replay's is the same server (`serve_snapshot`), started on its own (`start.rs`'s
 `resume`) with no environment it came from. It answers three requests,
 a branch and a checkpoint each in a child it forks, so the snapshot
 stays for the next:

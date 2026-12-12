@@ -19,7 +19,7 @@
 //! VM of its own (`Frozen::resume`) and serves its own API socket from then
 //! on (`serve`). A snapshot's child instead keeps it as a
 //! `picobox_vmm::Frozen`, answering with its name and serving `<name>.snap`
-//! (`keep`, `hold`): `b` branches a new environment from it, `c` has a
+//! (`snapshot_child`, `serve_snapshot`): `b` branches a new environment from it, `c` has a
 //! child write its checkpoint, pointing at the journal so far, into the
 //! file the client made, and `s` ends it (any other ask is dropped: a
 //! snapshot runs nothing). A restore's or a replay's snapshot is the same server,
