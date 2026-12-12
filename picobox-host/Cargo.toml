@@ -34,7 +34,7 @@ test = false
 flate2 = "1.1.10"
 libc = "0.2"
 ring = "0.17"
-# The kernel's names (src/symbols.rs: a panic's report).
+# The kernel's names (src/trace/symbols.rs: a panic's report).
 rustc-demangle = "0.1.28"
 # A record's JSON (env/list.rs's `Listing`).
 serde = { version = "1.0.229", features = ["derive"] }
@@ -51,7 +51,7 @@ kvm-bindings.workspace = true
 picobox-init = { path = "../picobox-init", artifact = "bin", target = "x86_64-unknown-none", lib = true }
 
 [build-dependencies]
-# The kernel's symbols by their paths (build.rs's copy of src/symbols.rs).
+# The kernel's symbols by their paths (build.rs's copy of src/trace/symbols.rs).
 rustc-demangle = "0.1.28"
 picobox-kernel = { path = "../picobox-kernel", artifact = "bin", target = "x86_64-unknown-none" }
 linux-raw-sys = { version = "0.12.1", default-features = false, features = ["elf_uapi", "no_std"] }

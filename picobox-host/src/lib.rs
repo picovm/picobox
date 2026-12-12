@@ -15,7 +15,6 @@ pub mod oci;
 pub mod record;
 pub mod replay;
 pub mod store;
-mod symbols;
 pub mod trace;
 
 use counts::{Calls, Counting};

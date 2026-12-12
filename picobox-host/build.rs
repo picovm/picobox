@@ -15,7 +15,7 @@ use std::process::Command;
 
 // The panic report's reader, `function` its alone.
 #[allow(dead_code)]
-#[path = "src/symbols.rs"]
+#[path = "src/trace/symbols.rs"]
 mod symbols;
 
 fn main() {
