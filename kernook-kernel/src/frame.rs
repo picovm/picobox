@@ -23,11 +23,8 @@ use core::slice;
 use kernook_abi::*;
 
 pub const PAGE: u64 = kernook_abi::PAGE_SIZE;
-/// Where the kernel heap is mapped: a top-level page table entry of its
-/// own in the kernel's half, which every address space shares.
-const HEAP_VIRT: u64 = 0xffff_c000_0000_0000;
-/// That entry's end (it maps 512 GiB).
-const HEAP_END: u64 = HEAP_VIRT + (1 << 39);
+
+// ## Frames
 
 /// The lowest frame handed out from the top so far.
 static UNUSED_END: Global<u64> = Global::new(0);
@@ -47,6 +44,11 @@ static FREE: Global<FreeList> = Global::new(FreeList::new());
 /// heap, which counts the frames it takes.
 static EXTRA_REFS: Global<&mut [u32]> = Global::new(&mut []);
 const _: () = assert!(size_of::<u64>() + size_of::<u32>() == FRAME_LIST_BYTES as usize);
+
+/// The frames handed out so far, counted in debug builds only (0 in
+/// release), for the trace: a truncate of a file from the image copies only
+/// what it keeps (files.md).
+pub static FRAMES_TAKEN: Global<u64> = Global::new(0);
 
 /// Freed frames, reused last freed first.
 struct FreeList {
@@ -73,9 +75,127 @@ impl FreeList {
     }
 }
 
+/// RAM of `ram` bytes, then the image, `image_len` bytes, whose metadata has
+/// `inodes` dinodes; returns their table (`fs::INODES`), zeroed as the host
+/// left it.
+pub fn init(ram: u64, image_len: u64, inodes: usize) -> &'static mut [crate::fs::Slot] {
+    *RAM.get() = ram;
+    *UNUSED_END.get() = ram;
+    *END.get() = ram + image_len.next_multiple_of(PAGE);
+    let frames = (*END.get() / PAGE) as usize;
+    *EXTRA_REFS.get() = unsafe { slice::from_raw_parts_mut(phys(FRAME_LISTS).cast(), frames) };
+    // The free list after the counts (FRAME_LIST_BYTES a frame in all,
+    // which the VMM's small_pages_end counts on), off the heap too: it takes
+    // freed frames. A Vec over memory the allocator never gave, with room
+    // for every frame, so it never grows (which would free it to the
+    // heap). The host backs only the pages that fill.
+    let list = FRAME_LISTS + (frames * size_of::<u32>()).next_multiple_of(size_of::<u64>()) as u64;
+    FREE.get().free = unsafe { Vec::from_raw_parts(phys(list).cast(), 0, frames) };
+    let table = list + (frames * size_of::<u64>()) as u64;
+    *UNUSED_START.get() = (table + inodes as u64 * INODE_SLOT_BYTES).next_multiple_of(PAGE);
+    // The large blocks' tables made before any address space copies the
+    // top level: mapped later, they would be the boot tables' alone.
+    paging::leaf_table(kernook_abi::BOOT_PAGE_TABLES, HEAP_VIRT);
+    unsafe { slice::from_raw_parts_mut(phys(table).cast(), inodes) }
+}
+
+pub fn ram() -> u64 {
+    *RAM.get()
+}
+
+/// Whether `frame` is the image's, which is never written (I1:
+/// `docs/files.md`).
+pub fn in_image(frame: u64) -> bool {
+    frame >= ram()
+}
+
+pub fn bytes(frame: u64) -> &'static mut [u8] {
+    unsafe { slice::from_raw_parts_mut(phys(frame), PAGE as usize) }
+}
+
+/// RAM not in use: never handed out, and freed.
+pub fn free_bytes() -> u64 {
+    *UNUSED_END.get() - *UNUSED_START.get() + FREE.get().free.len() as u64 * PAGE
+}
+
+/// A zeroed frame, for the kernel or a program.
+pub fn alloc() -> u64 {
+    take(true)
+}
+
+/// A frame its caller writes whole (copy-on-write's copy), so one reused
+/// isn't zeroed first.
+pub fn alloc_to_overwrite() -> u64 {
+    take(false)
+}
+
+fn take(zero: bool) -> u64 {
+    if cfg!(debug_assertions) {
+        *FRAMES_TAKEN.get() += 1;
+    }
+    // Its count is 0 (one holder) either way: never written, or set back
+    // when freed.
+    FREE.get().pop(zero).unwrap_or_else(|| unused(true))
+}
+
+/// A frame never handed out, so still zero, as the host gave it: the next
+/// from the top (programs' and files'), or from the bottom (the heap's).
+fn unused(from_top: bool) -> u64 {
+    let (start, end) = (UNUSED_START.get(), UNUSED_END.get());
+    if *start == *end {
+        out_of_memory();
+    }
+    if from_top {
+        *end -= PAGE;
+        return *end;
+    }
+    *start += PAGE;
+    *start - PAGE
+}
+
+/// One more mapping of `frame`.
+pub fn get(frame: u64) {
+    *extra_refs(frame) += 1;
+}
+
+/// Whether a write must copy `frame` first (a shared mapping's never is).
+pub fn held_elsewhere(frame: u64) -> bool {
+    *extra_refs(frame) > 0
+}
+
+/// One holder of `frame` fewer; the last frees it.
+pub fn put(frame: u64) {
+    let refs = extra_refs(frame);
+    // Subtract in place, then branch on the wrap, and set the count back
+    // to 0 for the frame's next user: testing for 0 first, or
+    // `overflowing_sub`, compiles to a load, test, branch, and store where
+    // this is one subtract and branch (fork +0.56% guest instructions).
+    *refs = refs.wrapping_sub(1);
+    if *refs == u32::MAX {
+        *refs = 0;
+        FREE.get().free.push(frame);
+    }
+}
+
 fn extra_refs(frame: u64) -> &'static mut u32 {
     &mut EXTRA_REFS.get()[((*END.get() - frame) / PAGE - 1) as usize]
 }
+
+/// RAM is all used, by programs or the kernel: the run ends, killed (137,
+/// as Docker's OOM killer), not a panic. The limit is the VM's: a harness
+/// that needs more raises `-m`.
+pub fn out_of_memory() -> ! {
+    crate::log!("out of memory: the run ends, killed");
+    crate::hypercall::exit(128 + linux_raw_sys::general::SIGKILL as u64)
+}
+
+// ## The kernel heap
+
+/// Where the kernel heap is mapped: a top-level page table entry of its
+/// own in the kernel's half, which every address space shares.
+const HEAP_VIRT: u64 = 0xffff_c000_0000_0000;
+/// That entry's end (it maps 512 GiB).
+const HEAP_END: u64 = HEAP_VIRT + (1 << 39);
 
 /// Each allocation comes from a free list for its size class (`CLASSES`),
 /// else is a new block: one of up to a page is cut from a page of its
@@ -101,34 +221,12 @@ const SMALLEST: usize = 16;
 const CLASSES: usize = (MEMORY_MAX.trailing_zeros() - SMALLEST.trailing_zeros() + 1) as usize;
 const SMALL: usize = (PAGE.trailing_zeros() - SMALLEST.trailing_zeros() + 1) as usize;
 
-fn class(layout: Layout) -> usize {
-    let size = layout.size().max(layout.align()).max(SMALLEST).next_power_of_two();
-    (size.trailing_zeros() - SMALLEST.trailing_zeros()) as usize
-}
-
 #[global_allocator]
 static HEAP: KernelHeap = KernelHeap {
     free: Global::new([ptr::null_mut(); CLASSES]),
     fresh: Global::new([(ptr::null_mut(), ptr::null_mut()); CLASSES]),
     top: Global::new(HEAP_VIRT),
 };
-
-impl KernelHeap {
-    /// A new large block of `size` bytes, mapped at the top: apart from
-    /// `alloc`, which is inlined at every allocation (inlined too, it made
-    /// rm conda +0.4%).
-    #[inline(never)]
-    fn large(&self, size: u64) -> *mut u8 {
-        let top = self.top.get();
-        let block = top.next_multiple_of(size);
-        *top = block + size;
-        if *top > HEAP_END {
-            out_of_memory();
-        }
-        map_heap(block, size);
-        block as *mut u8
-    }
-}
 
 /// The heap's allocations so far, counted in debug builds only (0 in
 /// release): hot paths make none (memory.md), as the trace's lines show.
@@ -167,24 +265,31 @@ unsafe impl GlobalAlloc for KernelHeap {
     }
 }
 
+fn class(layout: Layout) -> usize {
+    let size = layout.size().max(layout.align()).max(SMALLEST).next_power_of_two();
+    (size.trailing_zeros() - SMALLEST.trailing_zeros()) as usize
+}
+
+impl KernelHeap {
+    /// A new large block of `size` bytes, mapped at the top: apart from
+    /// `alloc`, which is inlined at every allocation (inlined too, it made
+    /// rm conda +0.4%).
+    #[inline(never)]
+    fn large(&self, size: u64) -> *mut u8 {
+        let top = self.top.get();
+        let block = top.next_multiple_of(size);
+        *top = block + size;
+        if *top > HEAP_END {
+            out_of_memory();
+        }
+        map_heap(block, size);
+        block as *mut u8
+    }
+}
+
 /// A frame for the heap: a freed one, else the next from the bottom.
 fn heap_frame() -> u64 {
     FREE.get().pop(false).unwrap_or_else(|| unused(false))
-}
-
-/// A frame never handed out, so still zero, as the host gave it: the next
-/// from the top (programs' and files'), or from the bottom (the heap's).
-fn unused(from_top: bool) -> u64 {
-    let (start, end) = (UNUSED_START.get(), UNUSED_END.get());
-    if *start == *end {
-        out_of_memory();
-    }
-    if from_top {
-        *end -= PAGE;
-        return *end;
-    }
-    *start += PAGE;
-    *start - PAGE
 }
 
 /// Map [addr, addr + len) of the heap, each page to a heap frame.
@@ -192,105 +297,7 @@ fn map_heap(addr: u64, len: u64) {
     paging::map_kernel(addr, len / PAGE, &mut heap_frame);
 }
 
-/// RAM of `ram` bytes, then the image, `image_len` bytes, whose metadata has
-/// `inodes` dinodes; returns their table (`fs::INODES`), zeroed as the host
-/// left it.
-pub fn init(ram: u64, image_len: u64, inodes: usize) -> &'static mut [crate::fs::Slot] {
-    *RAM.get() = ram;
-    *UNUSED_END.get() = ram;
-    *END.get() = ram + image_len.next_multiple_of(PAGE);
-    let frames = (*END.get() / PAGE) as usize;
-    *EXTRA_REFS.get() = unsafe { slice::from_raw_parts_mut(phys(FRAME_LISTS).cast(), frames) };
-    // The free list after the counts (FRAME_LIST_BYTES a frame in all,
-    // which the VMM's small_pages_end counts on), off the heap too: it takes
-    // freed frames. A Vec over memory the allocator never gave, with room
-    // for every frame, so it never grows (which would free it to the
-    // heap). The host backs only the pages that fill.
-    let list = FRAME_LISTS + (frames * size_of::<u32>()).next_multiple_of(size_of::<u64>()) as u64;
-    FREE.get().free = unsafe { Vec::from_raw_parts(phys(list).cast(), 0, frames) };
-    let table = list + (frames * size_of::<u64>()) as u64;
-    *UNUSED_START.get() = (table + inodes as u64 * INODE_SLOT_BYTES).next_multiple_of(PAGE);
-    // The large blocks' tables made before any address space copies the
-    // top level: mapped later, they would be the boot tables' alone.
-    paging::leaf_table(kernook_abi::BOOT_PAGE_TABLES, HEAP_VIRT);
-    unsafe { slice::from_raw_parts_mut(phys(table).cast(), inodes) }
-}
-
-pub fn ram() -> u64 {
-    *RAM.get()
-}
-
-/// Whether `frame` is the image's, which is never written (I1:
-/// `docs/files.md`).
-pub fn in_image(frame: u64) -> bool {
-    frame >= ram()
-}
-
-/// RAM is all used, by programs or the kernel: the run ends, killed (137,
-/// as Docker's OOM killer), not a panic. The limit is the VM's: a harness
-/// that needs more raises `-m`.
-pub fn out_of_memory() -> ! {
-    crate::log!("out of memory: the run ends, killed");
-    crate::hypercall::exit(128 + linux_raw_sys::general::SIGKILL as u64)
-}
-
-pub fn bytes(frame: u64) -> &'static mut [u8] {
-    unsafe { slice::from_raw_parts_mut(phys(frame), PAGE as usize) }
-}
-
-/// RAM not in use: never handed out, and freed.
-pub fn free_bytes() -> u64 {
-    *UNUSED_END.get() - *UNUSED_START.get() + FREE.get().free.len() as u64 * PAGE
-}
-
-/// A zeroed frame, for the kernel or a program.
-pub fn alloc() -> u64 {
-    take(true)
-}
-
-/// A frame its caller writes whole (copy-on-write's copy), so one reused
-/// isn't zeroed first.
-pub fn alloc_to_overwrite() -> u64 {
-    take(false)
-}
-
-/// The frames handed out so far, counted in debug builds only (0 in
-/// release), for the trace: a truncate of a file from the image copies only
-/// what it keeps (files.md).
-pub static FRAMES_TAKEN: Global<u64> = Global::new(0);
-
-fn take(zero: bool) -> u64 {
-    if cfg!(debug_assertions) {
-        *FRAMES_TAKEN.get() += 1;
-    }
-    // Its count is 0 (one holder) either way: never written, or set back
-    // when freed.
-    FREE.get().pop(zero).unwrap_or_else(|| unused(true))
-}
-
-/// One more mapping of `frame`.
-pub fn get(frame: u64) {
-    *extra_refs(frame) += 1;
-}
-
-/// Whether a write must copy `frame` first (a shared mapping's never is).
-pub fn held_elsewhere(frame: u64) -> bool {
-    *extra_refs(frame) > 0
-}
-
-/// One holder of `frame` fewer; the last frees it.
-pub fn put(frame: u64) {
-    let refs = extra_refs(frame);
-    // Subtract in place, then branch on the wrap, and set the count back
-    // to 0 for the frame's next user: testing for 0 first, or
-    // `overflowing_sub`, compiles to a load, test, branch, and store where
-    // this is one subtract and branch (fork +0.56% guest instructions).
-    *refs = refs.wrapping_sub(1);
-    if *refs == u32::MAX {
-        *refs = 0;
-        FREE.get().free.push(frame);
-    }
-}
+// ## Giving frames back
 
 /// The frames freed since the last give-back, less those taken again
 /// since: what a give-back now could return that the last didn't, which

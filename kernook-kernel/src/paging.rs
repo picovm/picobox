@@ -6,6 +6,8 @@ use kernook_abi::TABLE_ENTRIES as ENTRIES;
 use kernook_abi::*;
 use linux_raw_sys::general::*;
 
+// ## Entries and tables
+
 /// A page-table entry's bit (with kernook-abi's).
 const USER: u64 = 1 << 2;
 /// Set in every entry made: the kernel never reads them, and the CPU
@@ -32,6 +34,10 @@ const FLUSH_ALL_PAST: usize = 32;
 /// when all are 0 (`walk`, `free_user_half`).
 const LINE: usize = 8;
 
+/// An entry's flags that map a frame for the kernel alone (an absorbed
+/// fault's: `mm::absorb`).
+pub const HIDDEN: u64 = PRESENT | WRITABLE | ACCESSED | DIRTY;
+
 /// The bytes an entry at `level` maps.
 fn span(level: u32) -> u64 {
     1 << (PAGE_SHIFT + LEVEL_BITS * level)
@@ -40,6 +46,21 @@ fn span(level: u32) -> u64 {
 fn index(addr: u64, level: u32) -> usize {
     (addr >> (PAGE_SHIFT + LEVEL_BITS * level)) as usize % ENTRIES
 }
+
+fn table(phys: u64) -> &'static mut [u64; ENTRIES] {
+    unsafe { &mut *crate::phys(phys).cast() }
+}
+
+/// PROT_NONE keeps the page in an entry not present, as Linux's
+/// _PAGE_PROTNONE, so the kernel faults on it as the program does (a
+/// syscall's access is absorbed, EFAULT).
+fn pte_flags(prot: u32) -> u64 {
+    let present = if prot != PROT_NONE { PRESENT | USER } else { 0 };
+    let writable = if prot & PROT_WRITE != 0 { WRITABLE } else { 0 };
+    ACCESSED | DIRTY | present | writable
+}
+
+// ## An address space
 
 /// A new top-level page table: the kernel's half from the boot page
 /// tables, the lower half empty.
@@ -54,48 +75,30 @@ pub fn activate(pml4: u64) {
     unsafe { asm!("mov cr3, {}", in(reg) pml4) };
 }
 
-fn table(phys: u64) -> &'static mut [u64; ENTRIES] {
-    unsafe { &mut *crate::phys(phys).cast() }
-}
-
-/// The last-level table for `addr`, creating missing tables if `create`.
-fn walk_to_leaf(pml4: u64, addr: u64, create: bool) -> Option<u64> {
-    let mut t = pml4;
-    for level in (1..=TOP).rev() {
-        let e = &mut table(t)[index(addr, level)];
-        if *e & PRESENT == 0 {
-            if !create {
-                return None;
+/// Free the program's half of an inactive space: its pages and tables,
+/// in one walk. Its entries are left as they are: every table is freed
+/// (the top one by the caller), and no freed frame is read before it is
+/// zeroed (`frame::alloc`) or written whole (`alloc_to_overwrite`).
+pub fn free_user_half(pml4: u64) {
+    fn free_level(entries: &[u64], level: u32) {
+        // Most entries are empty (0): eight of them, a cache line, are
+        // passed over with one OR of them and one branch, not one test and
+        // branch each, as `any` would (the instruction count's fork 24% fewer
+        // instructions). 256 and 512 entries are whole lines.
+        let (lines, _) = entries.as_chunks::<LINE>();
+        for line in lines.iter().filter(|l| l.iter().fold(0, |a, e| a | e) != 0) {
+            for e in line.iter().filter(|e| **e != 0) {
+                if level > 0 {
+                    free_level(table(e & ADDR_MASK), level - 1);
+                }
+                crate::frame::put(e & ADDR_MASK);
             }
-            *e = crate::frame::alloc() | PRESENT | WRITABLE | USER | ACCESSED;
         }
-        t = *e & ADDR_MASK;
     }
-    Some(t)
+    free_level(&table(pml4)[..USER_ENTRIES], TOP);
 }
 
-/// Each address's entry in `pml4`, its tables made if missing, for a run
-/// of addresses: a leaf table is walked to once for each 2 MiB, not once
-/// a page (a big allocation maps many pages, fork shares them, mremap
-/// moves them).
-fn entry_cursor(pml4: u64) -> impl FnMut(u64) -> &'static mut u64 {
-    let (mut run, mut leaf) = (u64::MAX, 0);
-    move |addr| {
-        if addr / span(1) != run {
-            (run, leaf) = (addr / span(1), walk_to_leaf(pml4, addr, true).unwrap());
-        }
-        &mut table(leaf)[index(addr, 0)]
-    }
-}
-
-/// PROT_NONE keeps the page in an entry not present, as Linux's
-/// _PAGE_PROTNONE, so the kernel faults on it as the program does (a
-/// syscall's access is absorbed, EFAULT).
-fn pte_flags(prot: u32) -> u64 {
-    let present = if prot != PROT_NONE { PRESENT | USER } else { 0 };
-    let writable = if prot & PROT_WRITE != 0 { WRITABLE } else { 0 };
-    ACCESSED | DIRTY | present | writable
-}
+// ## A page's entry
 
 /// The leaf table holding `addr`'s entry, made if missing: a page fault
 /// works on its page's entry and those around it (`entry_in`) after one
@@ -123,10 +126,6 @@ pub fn set_entry(e: &mut u64, addr: u64, frame: u64, prot: u32) {
     }
 }
 
-/// An entry's flags that map a frame for the kernel alone (an absorbed
-/// fault's: `mm::absorb`).
-pub const HIDDEN: u64 = PRESENT | WRITABLE | ACCESSED | DIRTY;
-
 /// Set `addr`'s entry in `pml4` to `value`, and drop the TLB's old one
 /// for it; returns the entry it replaced.
 pub fn put_entry(pml4: u64, addr: u64, value: u64) -> u64 {
@@ -134,6 +133,29 @@ pub fn put_entry(pml4: u64, addr: u64, value: u64) -> u64 {
     unsafe { asm!("invlpg [{}]", in(reg) addr) };
     old
 }
+
+/// The frame mapped at `addr`, if any.
+pub fn translate(pml4: u64, addr: u64) -> Option<u64> {
+    mapped(table(walk_to_leaf(pml4, addr, false)?)[index(addr, 0)])
+}
+
+/// The last-level table for `addr`, creating missing tables if `create`.
+fn walk_to_leaf(pml4: u64, addr: u64, create: bool) -> Option<u64> {
+    let mut t = pml4;
+    for level in (1..=TOP).rev() {
+        let e = &mut table(t)[index(addr, level)];
+        if *e & PRESENT == 0 {
+            if !create {
+                return None;
+            }
+            *e = crate::frame::alloc() | PRESENT | WRITABLE | USER | ACCESSED;
+        }
+        t = *e & ADDR_MASK;
+    }
+    Some(t)
+}
+
+// ## Runs of pages
 
 /// Map the `count` pages from `addr` in the kernel's half, for the kernel
 /// alone, each to the frame `frame` gives: in the boot page tables, whose
@@ -145,9 +167,54 @@ pub fn map_kernel(addr: u64, count: u64, frame: &mut dyn FnMut() -> u64) {
     }
 }
 
-/// The frame mapped at `addr`, if any.
-pub fn translate(pml4: u64, addr: u64) -> Option<u64> {
-    mapped(table(walk_to_leaf(pml4, addr, false)?)[index(addr, 0)])
+/// Map the pages of [start, end) in `from` in `to` too, sharing each
+/// frame; read-only in both unless `writable` (a shared mapping), for fork,
+/// whose writes then copy. The caller flushes the TLB.
+pub fn share_pages(from: u64, to: u64, start: u64, end: u64, writable: bool) {
+    let mut entry = entry_cursor(to);
+    walk(from, TOP, 0, start, end, &mut |addr, e| {
+        if !writable {
+            *e &= !WRITABLE;
+        }
+        crate::frame::get(*e & ADDR_MASK);
+        *entry(addr) = *e;
+    });
+}
+
+/// Give each page mapped in [start, end) of the active space the
+/// protection `prot` says for its frame.
+pub fn protect_range(pml4: u64, start: u64, end: u64, prot: &dyn Fn(u64) -> u32) {
+    update_range(pml4, start, end, |_, e| *e = (*e & ADDR_MASK) | pte_flags(prot(*e & ADDR_MASK)));
+}
+
+/// Unmap the pages in [start, end) of the active space, handing each
+/// page's address and frame to `free`.
+pub fn unmap(pml4: u64, start: u64, end: u64, free: &mut dyn FnMut(u64, u64)) {
+    update_range(pml4, start, end, |addr, e| free(addr, core::mem::replace(e, 0) & ADDR_MASK));
+}
+
+/// Move the pages of [start, end) of the active space to the range from
+/// `to`, which has none mapped, each with the protection `prot` says for
+/// its frame.
+pub fn move_pages(pml4: u64, start: u64, end: u64, to: u64, prot: &dyn Fn(u64) -> u32) {
+    let mut entry = entry_cursor(pml4);
+    unmap(pml4, start, end, &mut |addr, frame| {
+        *entry(to + (addr - start)) = frame | pte_flags(prot(frame));
+    });
+}
+
+/// Each address's entry in `pml4`, its tables made if missing, for a run
+/// of addresses: a leaf table is walked to once for each 2 MiB, not once
+/// a page (a big allocation maps many pages, fork shares them, mremap
+/// moves them).
+fn entry_cursor(pml4: u64) -> impl FnMut(u64) -> &'static mut u64 {
+    let (mut run, mut leaf) = (u64::MAX, 0);
+    move |addr| {
+        if addr / span(1) != run {
+            (run, leaf) = (addr / span(1), walk_to_leaf(pml4, addr, true).unwrap());
+        }
+        &mut table(leaf)[index(addr, 0)]
+    }
 }
 
 /// Call `f` with the address and entry of each page mapped in [start,
@@ -183,20 +250,6 @@ fn walk(t: u64, level: u32, base: u64, start: u64, end: u64, f: &mut impl FnMut(
     }
 }
 
-/// Map the pages of [start, end) in `from` in `to` too, sharing each
-/// frame; read-only in both unless `writable` (a shared mapping), for fork,
-/// whose writes then copy. The caller flushes the TLB.
-pub fn share_pages(from: u64, to: u64, start: u64, end: u64, writable: bool) {
-    let mut entry = entry_cursor(to);
-    walk(from, TOP, 0, start, end, &mut |addr, e| {
-        if !writable {
-            *e &= !WRITABLE;
-        }
-        crate::frame::get(*e & ADDR_MASK);
-        *entry(addr) = *e;
-    });
-}
-
 /// `f` changing the entry of each page mapped in [start, end) of the
 /// active space, which is then flushed from the TLB: page by page, or
 /// past FLUSH_ALL_PAST pages all at once.
@@ -212,49 +265,4 @@ fn update_range(pml4: u64, start: u64, end: u64, mut f: impl FnMut(u64, &mut u64
     if changed > FLUSH_ALL_PAST {
         activate(pml4);
     }
-}
-
-/// Give each page mapped in [start, end) of the active space the
-/// protection `prot` says for its frame.
-pub fn protect_range(pml4: u64, start: u64, end: u64, prot: &dyn Fn(u64) -> u32) {
-    update_range(pml4, start, end, |_, e| *e = (*e & ADDR_MASK) | pte_flags(prot(*e & ADDR_MASK)));
-}
-
-/// Unmap the pages in [start, end) of the active space, handing each
-/// page's address and frame to `free`.
-pub fn unmap(pml4: u64, start: u64, end: u64, free: &mut dyn FnMut(u64, u64)) {
-    update_range(pml4, start, end, |addr, e| free(addr, core::mem::replace(e, 0) & ADDR_MASK));
-}
-
-/// Move the pages of [start, end) of the active space to the range from
-/// `to`, which has none mapped, each with the protection `prot` says for
-/// its frame.
-pub fn move_pages(pml4: u64, start: u64, end: u64, to: u64, prot: &dyn Fn(u64) -> u32) {
-    let mut entry = entry_cursor(pml4);
-    unmap(pml4, start, end, &mut |addr, frame| {
-        *entry(to + (addr - start)) = frame | pte_flags(prot(frame));
-    });
-}
-
-/// Free the program's half of an inactive space: its pages and tables,
-/// in one walk. Its entries are left as they are: every table is freed
-/// (the top one by the caller), and no freed frame is read before it is
-/// zeroed (`frame::alloc`) or written whole (`alloc_to_overwrite`).
-pub fn free_user_half(pml4: u64) {
-    fn free_level(entries: &[u64], level: u32) {
-        // Most entries are empty (0): eight of them, a cache line, are
-        // passed over with one OR of them and one branch, not one test and
-        // branch each, as `any` would (the instruction count's fork 24% fewer
-        // instructions). 256 and 512 entries are whole lines.
-        let (lines, _) = entries.as_chunks::<LINE>();
-        for line in lines.iter().filter(|l| l.iter().fold(0, |a, e| a | e) != 0) {
-            for e in line.iter().filter(|e| **e != 0) {
-                if level > 0 {
-                    free_level(table(e & ADDR_MASK), level - 1);
-                }
-                crate::frame::put(e & ADDR_MASK);
-            }
-        }
-    }
-    free_level(&table(pml4)[..USER_ENTRIES], TOP);
 }
