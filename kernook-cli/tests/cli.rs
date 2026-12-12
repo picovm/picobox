@@ -408,13 +408,19 @@ fn a_stop_waits_for_no_entrypoint() {
     std::thread::sleep(std::time::Duration::from_millis(300)); // the trap set
     let mut stop = nook_command().args(["stop", &id]).spawn().map(Owned::new).unwrap();
     let start = std::time::Instant::now();
-    while stop.try_wait().unwrap().is_none() {
+    let stopped = loop {
+        if let Some(status) = stop.try_wait().unwrap() {
+            break status;
+        }
         if start.elapsed().as_secs() >= 5 {
             nook(&["rm", "-f", &id]);
             panic!("the stop waits on the entrypoint");
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    };
+    assert!(stopped.success(), "nook stop: {stopped}");
+    let socket = kernook::store::data_dir().join(format!("run/{id}.sock"));
+    assert!(!socket.exists(), "{} is left", socket.display());
 }
 
 /// A command whose client hung up (a harness's timeout) is cancelled
