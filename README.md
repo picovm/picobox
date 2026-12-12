@@ -45,21 +45,30 @@ and let the two go separate ways.
 ```console
 $ env=$(pbox run -d python:3-slim)
 $ pbox exec $env sh -c 'echo original > /tmp/f'
-$ b=$(pbox branch $env)                     # 3.5 ms
+$ b=$(pbox branch $env)                     # ~3 ms
 $ pbox exec $b sh -c 'echo changed > /tmp/f'
 $ pbox exec $env cat /tmp/f; pbox exec $b cat /tmp/f
 original
 changed
 ```
 
-Go back to any point of a recorded session, live. Three commands
-overwrote a file; branch the journal before each and look:
+Go back to any point of a recorded session, live. Record a session
+that overwrites a file twice, then branch its journal at each point
+(`pbox journal` lists them, `pbox exec --index <file>` saves the one after a
+command):
 
 ```console
-$ pbox branch session.pbox --at 4           # after `echo "draft 1" > /tmp/notes`
-$ pbox exec <branch> cat /tmp/notes
+$ env=$(pbox run -d --journal notes.pbox python:3-slim)
+$ pbox exec $env sh -c 'echo "draft 1" > /tmp/notes'
+$ pbox exec $env sh -c 'echo "draft 2" > /tmp/notes'
+$ pbox stop $env
+$ b=$(pbox branch notes.pbox --at 4)        # after the first command
+$ pbox exec $b cat /tmp/notes
 draft 1
 ```
+
+The flip side of all this: randomness is deterministic, so a key or
+token made inside an environment is the same every run (Limits, below).
 
 ## Numbers
 
@@ -82,8 +91,6 @@ one cold in 2.55 ms; and 32 GB holds 1,889 restored Kata-FC
 environments, against 40,855 Picobox branches. Part of the task
 speedup is virtual time: a program sleeping on a timer, with nothing
 else to run, doesn't wait for the wall clock.
-
-Citation: to appear.
 
 ## Quick start
 
