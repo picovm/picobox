@@ -27,6 +27,8 @@ use std::path::Path;
 pub const KERNEL: &[u8] = include_bytes!(concat!(env!("KERNOOK_KERNEL_ELF"), ".bin"));
 /// The ELF it was copied from, with its symbols (the profiler).
 pub const KERNEL_ELF: &str = env!("KERNOOK_KERNEL_ELF");
+/// The commit this build is of (build.rs; `nook --version`).
+pub const COMMIT: &str = env!("KERNOOK_COMMIT");
 // The boot block follows the kernel.
 const _: () = assert!(KERNEL.len() <= (BOOT_ADDR - KERNEL_ADDR) as usize);
 

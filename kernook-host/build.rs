@@ -8,6 +8,7 @@ use linux_raw_sys::elf_uapi::{
 };
 use std::env;
 use std::path::Path;
+use std::process::Command;
 
 fn main() {
     let elf = Path::new(&env::var("OUT_DIR").unwrap()).join("kernook-kernel");
@@ -80,4 +81,22 @@ fn main() {
         }
     }
     println!("cargo:rustc-env=KERNOOK_KERNEL_ELF={}", elf.display());
+    // The commit nook is built from (`nook --version`), which the benchmarks check
+    // against the tree's HEAD before it measures. Run again when HEAD moves:
+    // its file (a checkout, a detached HEAD) and its reflog (a commit, a
+    // reset); a worktree's own two. Uncommitted changes aren't in it.
+    let git = |args: &[&str]| Command::new("git").args(args).output().unwrap().stdout;
+    let commit = String::from_utf8(git(&["rev-parse", "HEAD"])).unwrap();
+    println!("cargo:rustc-env=KERNOOK_COMMIT={}", commit.trim());
+    let paths = git(&[
+        "rev-parse",
+        "--path-format=absolute",
+        "--git-path",
+        "HEAD",
+        "--git-path",
+        "logs/HEAD",
+    ]);
+    for path in String::from_utf8(paths).unwrap().lines().filter(|p| Path::new(p).exists()) {
+        println!("cargo:rerun-if-changed={path}");
+    }
 }
