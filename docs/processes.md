@@ -178,7 +178,9 @@ waiter sleeps on a timed futex: pytest's capture test). A run with
 `--preempt` (`picobox.run(preempt=True)`) stops it from outside
 (`picobox-host/src/preempt.rs`): the host counts the guest's user-mode
 conditional branches for the VM's life (the CPU model's PMU event,
-`profile::conditional_branches`, recorded in the journal's header; the
+`profile::conditional_branches`, known for Intel's Skylake and Ice Lake
+PMUs alone, so `--preempt` is Intel-only: an AMD host, or another Intel
+model, refuses it; recorded in the journal's header; the
 count carried by a snapshot, branch or checkpoint in the vCPU's state),
 and a watchdog thread reads the kernel's clock where it publishes it
 (abi's `CLOCK`, which every syscall and emulated rdtsc
