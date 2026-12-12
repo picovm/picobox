@@ -177,10 +177,7 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_vfork => task::clone(regs, (CLONE_VM | CLONE_VFORK | SIGCHLD) as u64, 0, 0, 0, 0),
         __NR_execve => exec::execve(regs, a0, a1, a2),
         __NR_exit => task::exit(a0),
-        __NR_exit_group => {
-            task::end_process(task::exited_with(a0)); // every thread
-            Ok(0)
-        }
+        __NR_exit_group => task::exit_group(a0),
         __NR_wait4 => task::wait4(a0, a1, a2, a3),
         __NR_waitid => task::waitid(a0, a1, a2, a3, a4),
         __NR_set_tid_address => Ok(task::set_tid_address(a0)),
@@ -294,10 +291,8 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_stat => file::newfstatat(CWD, a0, a1, 0),
         __NR_lstat => file::newfstatat(CWD, a0, a1, AT_SYMLINK_NOFOLLOW as u64),
         __NR_statx => file::statx(a0, a1, a2, a4),
-        // There is one answer for every file system; the path or fd only
-        // has to exist.
-        __NR_statfs => fs::lookup_at(CWD, uaccess::path(a0)?, true).and_then(|_| file::statfs(a1)),
-        __NR_fstatfs => fd::hold(a0).and_then(|_| file::statfs(a1)),
+        __NR_statfs => file::statfs(a0, a1),
+        __NR_fstatfs => file::fstatfs(a0, a1),
         __NR_faccessat2 => file::faccessat(a0, a1, a2, a3),
         __NR_faccessat => file::faccessat(a0, a1, a2, 0),
         __NR_access => file::faccessat(CWD, a0, a1, 0),
@@ -351,14 +346,9 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_getcwd => fd::getcwd(a0, a1),
         __NR_pipe2 => pipe::pipe2(a0, a1),
         __NR_pipe => pipe::pipe2(a0, 0),
-        __NR_ppoll => poll::unmasked(time::timeout(a2).and_then(|t| poll::poll(a0, a1, t, a3))),
+        __NR_ppoll => poll::ppoll(a0, a1, a2, a3),
         __NR_poll => poll::poll(a0, a1, time::timeout_ms(a2), 0),
-        __NR_pselect6 => {
-            // Its sigmask argument is a struct: the sigset's address, then size.
-            let set = if a5 == 0 { Ok(0) } else { uaccess::read_struct::<u64>(a5) };
-            let select = |set| poll::select(a0, [a1, a2, a3], time::timeout(a4)?, set);
-            poll::unmasked(set.and_then(select))
-        }
+        __NR_pselect6 => poll::pselect6(a0, [a1, a2, a3], a4, a5),
         __NR_select => poll::select(a0, [a1, a2, a3], time::timeval(a4)?, 0),
         __NR_epoll_create1 => poll::epoll_create1(a0),
         // glibc's nginx calls it (musl's wrapper calls epoll_create1); its

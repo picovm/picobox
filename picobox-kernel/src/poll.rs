@@ -65,6 +65,18 @@ pub fn poll(fds: u64, count: u64, timeout: Option<u64>, sigmask: u64) -> Result<
     found_or_wait(found, timeout, sigmask)
 }
 
+/// ppoll: poll with a struct timespec's timeout and a signal mask.
+pub fn ppoll(fds: u64, count: u64, timeout: u64, sigmask: u64) -> Result<u64> {
+    unmasked(time::timeout(timeout).and_then(|t| poll(fds, count, t, sigmask)))
+}
+
+/// pselect6: select with a struct timespec's timeout and a signal mask,
+/// which it takes as a struct: the sigset's address, then its size.
+pub fn pselect6(n: u64, sets: [u64; 3], timeout: u64, mask_arg: u64) -> Result<u64> {
+    let sigmask = if mask_arg == 0 { Ok(0) } else { uaccess::read_struct::<u64>(mask_arg) };
+    unmasked(sigmask.and_then(|set| select(n, sets, time::timeout(timeout)?, set)))
+}
+
 /// select and pselect6: three fd sets, bitmaps of `n` bits (to read, to
 /// write, and exceptional conditions, which never come), say what to wait
 /// for, and come back holding what is ready. Bits past the fd table's end

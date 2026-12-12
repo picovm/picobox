@@ -414,6 +414,12 @@ pub fn begin_new_exec() {
     wake_some(Key::Vfork(p.pid), 1);
 }
 
+/// exit_group: every thread of the process ends.
+pub fn exit_group(code: u64) -> Result<u64> {
+    end_process(exited_with(code));
+    Ok(0)
+}
+
 /// The wait status of a process that exited with `code`.
 pub(crate) fn exited_with(code: u64) -> u32 {
     (code as u32 & 0xff) << EXIT_SHIFT
