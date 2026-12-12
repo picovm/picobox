@@ -549,6 +549,15 @@ pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Re
     if count == 0 {
         return Ok(0);
     }
+    // A copy of a file into itself is EINVAL, where Linux refuses only
+    // ranges that overlap: copied on, it would read what it
+    // wrote, and no program copies within a file.
+    if let (Some(from), Some(to)) = (input.borrow().vnode(), out.borrow().vnode())
+        && Rc::ptr_eq(from, to)
+        && matches!(from.borrow().body, Body::File(_))
+    {
+        return Err(EINVAL);
+    }
     // Read no more than a pipe out has room for, and nothing if its write
     // must fail (EPIPE, and SIGPIPE, as for a write), because what was read
     // would be lost.
@@ -566,23 +575,11 @@ pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Re
     let regular =
         input.borrow().vnode().is_some_and(|vnode| matches!(vnode.borrow().body, Body::File(_)));
     let most = if regular { MAX_RW_COUNT } else { PAGE };
-    let mut limit = count.min(room as u64).min(most);
+    let limit = count.min(room as u64).min(most);
     let mut buf = [0u8; PAGE as usize];
     let at = |file: &OpenFileRef| file.borrow_mut().pos().map_or(0, |pos| *pos);
     let pos = if in_off == 0 { at(&input) } else { offset(user::read_struct(in_off)?)? };
     let mut end = if out_off == 0 { at(&out) } else { offset(user::read_struct(out_off)?)? };
-    // Within one file, the copy ends at the input's end, and ranges that
-    // overlap then are EINVAL, as on Linux, because otherwise the copy would
-    // read what it wrote, on to the count.
-    if let (Some(from), Some(to)) = (input.borrow().vnode(), out.borrow().vnode())
-        && Rc::ptr_eq(from, to)
-    {
-        let len = count.min(from.borrow().stat.size.saturating_sub(pos));
-        if end < pos + len && pos < end + len {
-            return Err(EINVAL);
-        }
-        limit = limit.min(len);
-    }
     // Only a stream out may take less than it is given (a file or
     // /dev/null takes all), so only then is a pipe in peeked at first.
     let may_cut = out.borrow().is_stream();

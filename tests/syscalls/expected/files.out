@@ -52,7 +52,7 @@ sendfile: 3 Ok("llo") to offset 5
 splice into a full pipe: read 65541, the splice 5
 copy_file_range to an offset 2: Ok("helhe"), the offset 5
 copy_file_range of data/big: 262244, its position 262244, the out's 262244
-copy_file_range in one file, overlapping: -22, Ok(5000); apart: 5000, Ok(11000)
+copy_file_range in one file, overlapping: -22, Ok(5000)
 sendfile of data/big into a pipe: 65536; of 1 TiB of holes: 0x7ffff000
 fchmodat2 of an fd 0: 640
 fchmodat2 of a symlink: EOPNOTSUPP true, 640

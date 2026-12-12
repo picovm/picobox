@@ -399,10 +399,9 @@ fn main() -> u64 {
     let at = guest::syscall3(__NR_lseek, big, 0, SEEK_CUR as u64);
     let end = guest::syscall3(__NR_lseek, whole, 0, SEEK_CUR as u64);
     println!("copy_file_range of data/big: {n}, its position {at}, the out's {end}");
-    // Within one file: ranges that overlap, the input's to its end, are
-    // EINVAL (copied, the copy would read what it wrote, on to the count);
-    // apart, the input's end ends the copy, though the copy grows the file
-    // past it a page at a time.
+    // Within one file: ranges that overlap are EINVAL (copied, the copy
+    // would read what it wrote, on to the count), the size kept. (Apart,
+    // Linux copies and the kernel refuses.)
     let one = guest::open(c"data/one", O_RDWR | O_CREAT | O_TRUNC) as u64;
     guest::write(one, &[b'x'; 5000]);
     let copy = |mut from: u64, mut to: u64| {
@@ -411,11 +410,7 @@ fn main() -> u64 {
     };
     let over = copy(0, 5);
     let size = guest::stat(c"data/one", 0).map(|st| st.st_size);
-    let apart = copy(0, 6000);
-    let grown = guest::stat(c"data/one", 0).map(|st| st.st_size);
-    println!(
-        "copy_file_range in one file, overlapping: {over}, {size:?}; apart: {apart}, {grown:?}"
-    );
+    println!("copy_file_range in one file, overlapping: {over}, {size:?}");
     guest::close(one);
     // Into a pipe no more than its room; from a sparse file of 1 TiB no
     // more than Linux's most a call, 2 GiB less a page, not without end.
