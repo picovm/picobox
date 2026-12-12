@@ -141,8 +141,14 @@ pub fn start(
 /// `journal::events`), whatever the guest was doing (`snapshot_at`): from the
 /// nearest checkpoint of the journal at or before there (a file beside it
 /// named `<journal>.<anything>.checkpoint` pointing at this journal),
-/// or a boot, the journal replayed on to there.
-pub fn replay(data: &Path, file: &str, n: usize) -> Result<Snapshot, Box<dyn Error>> {
+/// or a boot, the journal replayed on to there. With `end_with`
+/// (`--end-with`), it and its branches end when that process does.
+pub fn replay(
+    data: &Path,
+    file: &str,
+    n: usize,
+    end_with: Option<u32>,
+) -> Result<Snapshot, Box<dyn Error>> {
     let journal = journal::read(file.as_ref())?;
     let (header, _) = journal::parse(&journal)?;
     let image = store::layers(data, &header.image)?;
@@ -173,7 +179,8 @@ pub fn replay(data: &Path, file: &str, n: usize) -> Result<Snapshot, Box<dyn Err
         Some((mut input, at)) => Some((checkpoint::read(&mut input, &header, &image)?, at)),
         None => None,
     };
-    snapshot_at(data, &image, &header, &full(file)?, &journal, n, state)
+    let file = full(file)?;
+    snapshot_at(data, &image, &header, &file, &journal, n, state, end_with)
 }
 
 /// `path` in full: an environment's journal is named so, as a checkpoint
@@ -185,7 +192,8 @@ fn full(path: &str) -> io::Result<String> {
 /// `pbox restore <file>`: a snapshot of the checkpoint `file`'s state
 /// (`snapshot_at`), in the image it names (which must be in the store: it names
 /// only the digest), at the end of the journal the checkpoint points at
-pub fn restore(data: &Path, file: &str) -> Result<Snapshot, Box<dyn Error>> {
+/// With `end_with`, as `replay`'s.
+pub fn restore(data: &Path, file: &str, end_with: Option<u32>) -> Result<Snapshot, Box<dyn Error>> {
     let mut input = BufReader::new(File::open(file).map_err(|e| format!("{file}: {e}"))?);
     let (header, parent) = checkpoint::header(&mut input)?;
     let image = store::layers(data, &header.image)
@@ -193,7 +201,7 @@ pub fn restore(data: &Path, file: &str) -> Result<Snapshot, Box<dyn Error>> {
     let state = checkpoint::read(&mut input, &header, &image)?;
     let journal = parent.journal(Path::new("/"), &mut Vec::new())?; // named in full
     let n = journal::events(journal::parse(&journal)?.1).count();
-    snapshot_at(data, &image, &header, &parent.name, &journal, n, Some((state, n)))
+    snapshot_at(data, &image, &header, &parent.name, &journal, n, Some((state, n)), end_with)
 }
 
 /// A snapshot of the recorded environment whose journal is `journal` (its
@@ -201,7 +209,9 @@ pub fn restore(data: &Path, file: &str) -> Result<Snapshot, Box<dyn Error>> {
 /// first `n` events: `state` at its index (or a boot), the journal
 /// replayed on to `n`. A forked process keeps it (`hold`), as `pbox
 /// snapshot`'s does, and each branch of it journals to `<file>.<name>`, a
-/// branch of the journal there; it opens none itself.
+/// branch of the journal there; it opens none itself. Its owner, if any,
+/// is `end_with` (a pidfd of it, as `Server::owner`).
+#[allow(clippy::too_many_arguments)] // the state, where it is, and its owner
 fn snapshot_at(
     data: &Path,
     image: &[Layer],
@@ -210,6 +220,7 @@ fn snapshot_at(
     journal: &[u8],
     n: usize,
     state: Option<(Frozen, usize)>,
+    end_with: Option<u32>,
 ) -> Result<Snapshot, Box<dyn Error>> {
     if !header.run.serve {
         return Err("not a live environment's journal".into());
@@ -222,8 +233,9 @@ fn snapshot_at(
         // Its image by its digest, all a journal or checkpoint names, and
         // no parent: neither names an environment.
         let image_named = format!("sha256:{}", header.image);
+        let owner = end_with.map(pidfd).transpose()?;
         let listener = published(&path, &image_named, None)?;
-        let mut kept = Live::new(Server::new(listener, path.clone(), None, None, image_named)?);
+        let mut kept = Live::new(Server::new(listener, path.clone(), None, owner, image_named)?);
         kept.source.at = n as u64; // its responses so far, replayed
         let (mut vm, at) = match state {
             Some((state, at)) => (state.resume()?, at),

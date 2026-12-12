@@ -131,7 +131,9 @@ does once the owner has ended; so a copy outlives what it was copied
 from, and ends with the owner, a copy busy with a command once that
 command ends (a known gap). `pbox replay <journal> --at` and `pbox restore
 <file>` make a snapshot (Restore and Replay to an index, below), which
-takes no flag and has no owner: it lives until it is stopped. The child lets go of the terminal at
+forks; with `--end-with <pid>` its process holds a pidfd of `<pid>` as
+an owner, as a copy's, so it and its branches end once that process
+does; without, it lives until it is stopped. The child lets go of the terminal at
 once, since harnesses read `docker run -d`'s output until it closes,
 and before booting closes every other fd it inherited (those without
 close-on-exec: a caller's flock'd lock stayed held as long as the
@@ -620,8 +622,9 @@ does (`snapshot_at`), opening no journal. Each branch of it resumes as a
 branch's copy does: host connections reset, the kernel's console as it
 was (no `--console`: the kernel read its flag at boot); and records on
 from the checkpoint's journal, a branch of it in `<journal>.<name>`
-beside it, so it replays from boot (`journals.md`). The snapshot has no
-owner (no `--end-with`): it lives until it is stopped.
+beside it, so it replays from boot (`journals.md`). With `--end-with
+<pid>` the snapshot and its branches end with that process (above);
+without, it lives until it is stopped.
 
 ## Replay to an index (`picobox_host::env::replay`, `pbox replay <journal> --at <index>`)
 
@@ -634,7 +637,7 @@ printing its name; each branch of it records on in `<journal>.<name>`
 after a command from `pbox exec --index` (above), and `pbox journal
 <journal>` lists each command and download with its index, to pick one.
 Without `--at`, `pbox replay` runs the journal offline instead
-(`journals.md`). No `--end-with`, as for Restore.
+(`journals.md`). `--end-with`, as for Restore.
 
 ## Python (`picobox-py`)
 
@@ -648,7 +651,8 @@ environments with the client `pbox` is, no protocol of its own:
   not up within `timeout` seconds, its `pbox` is killed and
   `picobox.Timeout` raised (not with `detach`, whose `pbox` forks); `picobox.restore(path)` (`pbox restore <file>`) and
   `picobox.replay(journal, at=index)` (`pbox replay <journal>
-  --at`), each a `Snapshot`, which lives until dropped;
+  --at`), each a `Snapshot`, which lives until dropped or until this
+  process ends;
 - `Env.open(name)`, `.name`; `.exec(argv, cwd=None, env=None, stdin=b"",
   timeout=None)` returns a `Result` (`stdout`, `stderr`, bytes;
   `exit_code`, the low byte as `pbox exec` exits with it; `index`,
@@ -678,8 +682,8 @@ on a lock another thread held. The `pbox` is `PICOBOX_PBOX`'s, else
 one beside the module, else the PATH's. Unless `detach=True`, the start
 passes `--end-with` this process (above), so a Python process's
 environments, and their branches and snapshots, end when it does, a
-crash inside `with picobox.run(...)` too (not `restore`'s or `replay`'s
-snapshots and their branches, which have no owner: a known gap); a detached one lives on, as
+crash inside `with picobox.run(...)` too; `restore` and `replay` pass
+it as well, so their snapshots and their branches end with it; a detached one lives on, as
 `pbox run -d`'s does, until it is stopped. Copies outlive what they
 were copied from (a step back: branch the snapshot, then stop the old
 environment) and end with the Python process too. The kernel signals a

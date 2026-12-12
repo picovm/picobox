@@ -162,34 +162,51 @@ print("ok")
 /// too (a loop with no syscalls, which no wait between requests sees; a
 /// `sleep` would end at once, the guest's time jumping), and so do
 /// copies of it, here a branch and a snapshot whose environment was
-/// stopped first (each watching its owner). A socket and record the killed
+/// stopped first (each watching its owner), and snapshots it restored or
+/// replayed, and their branches. A socket and record the killed
 /// server couldn't remove go at the next request (`pbox exec`'s "no such
 /// environment").
 #[test]
 fn an_environment_ends_with_its_starter() {
     let script = r#"
 import os, sys, time, picobox
-env = picobox.run(sys.argv[1])
+journal = os.path.join(sys.argv[3], "journal")
+env = picobox.run(sys.argv[1], journal=journal)
 names = [env.name]
 if sys.argv[2] == "copies":
     copies = [env.branch(), env.snapshot()]
     env.stop()
+    names = [copy.name for copy in copies]
+if sys.argv[2] == "restored":
+    checkpoint = os.path.join(sys.argv[3], "checkpoint")
+    index = env.exec(["true"]).index
+    env.checkpoint(checkpoint)
+    env.stop()
+    restored, replayed = picobox.restore(checkpoint), picobox.replay(journal, at=index)
+    copies = [restored, restored.start(), replayed, replayed.start()]
     names = [copy.name for copy in copies]
 print(os.getpid(), *names, flush=True)
 if sys.argv[2] == "busy":
     env.exec(["sh", "-c", "while :; do :; done"])  # killed mid-command
 time.sleep(600)
 "#;
-    for copies in ["none", "busy", "copies"] {
+    for copies in ["none", "busy", "copies", "restored"] {
+        let dir = scratch(&format!("starter-{copies}"));
         let mut python = python();
-        python.args(["-c", script, &reference("busybox"), copies]).stdout(Stdio::piped());
+        python.args(["-c", script, &reference("busybox"), copies]).arg(&dir);
+        python.stdout(Stdio::piped());
         let mut starter = python.spawn().unwrap();
         let mut line = String::new();
         BufReader::new(starter.stdout.take().unwrap()).read_line(&mut line).unwrap();
         let [pid, names @ ..] = &line.split_whitespace().collect::<Vec<_>>()[..] else {
             panic!("{line}")
         };
-        assert_eq!(names.len(), if copies == "copies" { 2 } else { 1 }, "{line}");
+        let expected = match copies {
+            "copies" => 2,
+            "restored" => 4,
+            _ => 1,
+        };
+        assert_eq!(names.len(), expected, "{line}");
         let started = Killing(servers(&["--end-with", pid]));
         assert_eq!(started.0.len(), names.len(), "{:?}", started.0);
         starter.kill().unwrap(); // SIGKILL
@@ -209,6 +226,7 @@ time.sleep(600)
                 assert!(!run.join(format!("{name}.{kind}")).exists(), "{name}.{kind} is left");
             }
         }
+        let _ = fs::remove_dir_all(&dir);
     }
 }
 

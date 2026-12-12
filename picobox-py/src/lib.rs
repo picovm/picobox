@@ -312,11 +312,13 @@ fn replay(py: Python<'_>, journal: PathBuf, at: u64) -> PyResult<Snapshot> {
     kept(py, &["replay".into(), journal.into_os_string(), "--at".into(), at.to_string().into()])
 }
 
-/// The snapshot `pbox <args>` makes, its name printed once it is up.
+/// The snapshot `pbox <args>` makes, its name printed once it is up; it
+/// and its branches end with this process (`--end-with`, a pidfd of it).
 fn kept(py: Python<'_>, args: &[std::ffi::OsString]) -> PyResult<Snapshot> {
     let pbox = pbox(py)?;
+    let owner = ["--end-with".to_string(), process::id().to_string()];
     py.detach(|| {
-        let made = Command::new(&pbox).args(args).stdin(Stdio::null()).output()?;
+        let made = Command::new(&pbox).args(args).args(owner).stdin(Stdio::null()).output()?;
         if !made.status.success() {
             return Err(Error::new_err(String::from_utf8_lossy(&made.stderr).trim().to_owned()));
         }
