@@ -19,22 +19,37 @@ use worldline_vmm::{Exit, Host, Mmap, Net, Run, Vm};
 /// bytes: resident, less what was freed lazily. RAM is several mappings
 /// (huge pages or not): all of them count.
 pub fn resident(vm: &Vm) -> usize {
-    let smaps = std::fs::read_to_string("/proc/self/smaps").unwrap();
-    let ram = vm.ram();
     let mut kb = 0;
-    let mut inside = false;
-    for line in smaps.lines() {
+    for line in ram_smaps(vm).lines() {
         let mut fields = line.split_whitespace();
-        let (name, value) = (fields.next().unwrap_or(""), fields.next().unwrap_or(""));
-        let parse = |hex| usize::from_str_radix(hex, 16).unwrap();
-        match name.split_once('-') {
-            Some((from, to)) => inside = parse(from) < ram.end && parse(to) > ram.start,
-            None if inside && name == "Rss:" => kb += value.parse::<usize>().unwrap(),
-            None if inside && name == "LazyFree:" => kb -= value.parse::<usize>().unwrap(),
-            None => {}
+        match (fields.next(), fields.next().map(|v| v.parse::<usize>())) {
+            (Some("Rss:"), Some(Ok(v))) => kb += v,
+            (Some("LazyFree:"), Some(Ok(v))) => kb -= v,
+            _ => {}
         }
     }
     kb << 10
+}
+
+/// /proc/self/smaps' lines for `vm`'s guest RAM: each of its mappings, and
+/// what the host holds of it.
+pub fn ram_smaps(vm: &Vm) -> String {
+    let smaps = std::fs::read_to_string("/proc/self/smaps").unwrap();
+    let ram = vm.ram();
+    let parse = |hex| usize::from_str_radix(hex, 16).unwrap();
+    let mut out = String::new();
+    let mut inside = false;
+    for line in smaps.lines() {
+        let range = line.split_whitespace().next().and_then(|r| r.split_once('-'));
+        if let Some((from, to)) = range.filter(|(f, _)| f.chars().all(|c| c.is_ascii_hexdigit())) {
+            inside = parse(from) < ram.end && parse(to) > ram.start;
+        }
+        if inside {
+            out += line;
+            out.push('\n');
+        }
+    }
+    out
 }
 
 /// containers.json: for each image, its pinned reference and the cases.

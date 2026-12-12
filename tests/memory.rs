@@ -3,7 +3,7 @@
 //! program gets again reads as zero, whatever the host did with it.
 
 use host::store::EARLIEST;
-use worldline_tests::{Captured, boot, image, reference, resident};
+use worldline_tests::{Captured, boot, image, ram_smaps, reference, resident};
 use worldline_vmm::{Exit, Run};
 
 /// A shell runs `dd` with a 128 MiB buffer and waits for its next command:
@@ -46,7 +46,8 @@ fn an_idle_shell_is_small() {
     let mut vm = boot(busybox, &["sh"], &["PATH=/bin"], "/", true);
     assert_eq!(vm.run(&mut Captured::lines(&[])).unwrap(), Exit::Paused);
     let held = resident(&vm) >> 10;
-    assert!(held < 2 << 10, "the host holds {held} KiB");
+    // Flaky under heavy load (a known gap): when it fails, say where.
+    assert!(held < 2 << 10, "the host holds {held} KiB:\n{}", ram_smaps(&vm));
 }
 
 /// Files' data and programs' pages are one pool: with 256 MiB of RAM, a
