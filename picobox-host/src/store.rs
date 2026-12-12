@@ -63,6 +63,14 @@ use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
+use std::time::{Duration, SystemTime};
+
+/// How long `gc` leaves a file no name reaches after it was last written:
+/// `pbox build` stores a step's layer before the step names it, as
+/// a pull or load stores blobs before naming their manifest, so a gc
+/// beside them (Harbor's `--evict-each`) took a layer a build then missed.
+/// Git's gc keeps young loose objects so.
+pub const GRACE: Duration = Duration::from_secs(10 * 60);
 
 /// Where images live: one place whatever directory `pbox` runs in, as docker's.
 pub fn data_dir() -> PathBuf {
@@ -256,7 +264,8 @@ pub fn ours(data: &Path) -> Result<Layer, Box<dyn Error>> {
 /// builds' kernels (`kernel_path`), which are no image's. Under the names'
 /// lock, so nothing gc takes is named meanwhile (a pull at once
 /// fetches again: `pull`); a
-/// blob a conversion holds the lock of (`layer`) stays. Returns each path
+/// blob a conversion holds the lock of (`layer`) stays, and so does what
+/// no name reached before this gc, written within `GRACE`. Returns each path
 /// that goes and its size on disk, removed (and the names forgotten)
 /// unless `dry_run`.
 pub fn gc(
@@ -267,6 +276,7 @@ pub fn gc(
 ) -> Result<Vec<(PathBuf, u64)>, Box<dyn Error>> {
     let _lock = lock_names(data)?;
     let mut names = names(data)?;
+    let named = reached(data, &names, false)?;
     for image in images {
         let image = qualified(image)?;
         let before = names.len();
@@ -285,17 +295,20 @@ pub fn gc(
         kernel_path(data),
     ]
     .into();
-    for (_, hex) in &names {
-        keep.extend([blob(data, hex), meta_path(data, hex)]);
-        for named in named(data, hex)?.unwrap_or_default() {
-            let blocks = converted(data, &named);
-            // A config has no blocks: its blob always stays.
-            if !(blobs && blocks.exists()) {
-                keep.insert(blob(data, &named));
-            }
-            keep.extend([changeset(&blocks), blocks]);
+    keep.extend(reached(data, &names, blobs)?);
+    let young_since = SystemTime::now() - GRACE;
+    let keeps = |path: &Path| -> io::Result<bool> {
+        if keep.contains(path) || writing(path) {
+            return Ok(true);
         }
-    }
+        // What a name reached until now goes at once, however young, so an
+        // eviction frees its disk (a write of the same digest meanwhile
+        // finds it gone when it names it, as an old one's would).
+        if named.contains(path) {
+            return Ok(false);
+        }
+        Ok(fs::symlink_metadata(path)?.modified()? > young_since)
+    };
     let (mut gone, mut locks) = (Vec::new(), Vec::new());
     // Another build's kernel goes: a VM keeps its mapping, a process its
     // open file, and a checkpoint maps the reader's own kernel.
@@ -306,7 +319,7 @@ pub fn gc(
     };
     for root in roots {
         if let Some(entries) = if_there(fs::read_dir(root))? {
-            sweep(entries, &dirs, &keep, &mut gone, &mut locks)?;
+            sweep(entries, &dirs, &keeps, &mut gone, &mut locks)?;
         }
     }
     // Environments' and snapshots' API sockets no server listens on,
@@ -346,22 +359,45 @@ pub fn gc(
     Ok(gone)
 }
 
+/// The files `names` reach: each manifest, its metadata, its layers as
+/// pulled and ours, and its config; with `blobs`, not a converted layer's
+/// blob.
+fn reached(
+    data: &Path,
+    names: &[(String, String)],
+    blobs: bool,
+) -> Result<HashSet<PathBuf>, Box<dyn Error>> {
+    let mut reached = HashSet::new();
+    for (_, hex) in names {
+        reached.extend([blob(data, hex), meta_path(data, hex)]);
+        for named in named(data, hex)?.unwrap_or_default() {
+            let blocks = converted(data, &named);
+            // A config has no blocks: its blob always stays.
+            if !(blobs && blocks.exists()) {
+                reached.insert(blob(data, &named));
+            }
+            reached.extend([changeset(&blocks), blocks]);
+        }
+    }
+    Ok(reached)
+}
+
 /// Into `gone`, with its size on disk, each of `entries` that isn't one of
-/// `dirs` (which it sweeps in turn), in `keep`, a live writer's file, or a
-/// file whose lock another holds (a layer's blob, while it is converted:
-/// `layer`); into `locks`, each one's lock, held until it is removed.
+/// `dirs` (which it sweeps in turn), one `keeps` says stays, or a file whose lock
+/// another holds (a layer's blob, while it is converted: `layer`); into
+/// `locks`, each one's lock, held until it is removed.
 fn sweep(
     entries: fs::ReadDir,
     dirs: &[PathBuf],
-    keep: &HashSet<PathBuf>,
+    keeps: &dyn Fn(&Path) -> io::Result<bool>,
     gone: &mut Vec<(PathBuf, u64)>,
     locks: &mut Vec<File>,
 ) -> io::Result<()> {
     for entry in entries {
         let path = entry?.path();
         if dirs.contains(&path) {
-            sweep(fs::read_dir(&path)?, dirs, keep, gone, locks)?;
-        } else if !keep.contains(&path) && !writing(&path) {
+            sweep(fs::read_dir(&path)?, dirs, keeps, gone, locks)?;
+        } else if !keeps(&path)? {
             let lock = File::open(&path)?;
             match lock.try_lock() {
                 Ok(()) => locks.push(lock),
@@ -440,6 +476,12 @@ mod tests {
         fs::remove_dir_all(&data).unwrap();
     }
 
+    /// `path` last written before `GRACE`, so a gc may take it.
+    fn aged(path: &Path) {
+        let then = SystemTime::now() - GRACE - Duration::from_secs(60);
+        File::open(path).unwrap().set_modified(then).unwrap();
+    }
+
     /// `gc` of an image frees exactly what no other image needs: its name,
     /// manifest, metadata, and the layer it alone has, as pulled and ours, not
     /// the layer and config they share; a dry run first forgets nothing and
@@ -515,6 +557,7 @@ mod tests {
         };
         let (done, pending, config) = (store(b"done"), store(b"pending"), store(b"config"));
         let converting = store(b"converting");
+        aged(&blob(&data, &converting));
         fs::write(converted(&data, &done), b"").unwrap();
         fs::write(changeset(&converted(&data, &done)), b"").unwrap();
         let named = store(&serde_json::to_vec(&manifest(&[&done, &pending], &config)).unwrap());
@@ -560,6 +603,8 @@ mod tests {
     /// removes the rest: an older version's directory, an image no name
     /// has, another build's kernel, and a killed write's file, but not a
     /// live one's nor this build's kernel; a dry run removes nothing.
+    /// Each stays until `GRACE` has passed since it was written: a build's
+    /// layer is stored before its step names it.
     #[test]
     fn gc_keeps_what_the_names_reach() {
         let data = std::env::temp_dir().join(format!("pbox-gc-{}", process::id()));
@@ -597,6 +642,8 @@ mod tests {
         goes.extend([blob(&data, &unnamed), changeset(&unnamed_blocks), unnamed_blocks, killed]);
         goes.push(stale_kernel);
         goes.sort();
+        assert!(gc(&data, &[], false, false).unwrap().is_empty(), "a young file went");
+        goes.iter().for_each(|path| aged(path));
         let mut gone: Vec<PathBuf> =
             gc(&data, &[], true, false).unwrap().into_iter().map(|g| g.0).collect();
         gone.sort();

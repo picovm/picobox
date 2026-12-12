@@ -50,7 +50,8 @@ fn name(names: &mut Vec<(String, String)>, name: &str, hex: &str) {
 
 /// Forget the name `reference`, if it is one, and nothing else: its files
 /// stay until a `pbox gc`, whose sweep a test's cleanup can't run, since
-/// it takes what another's image or pull has stored but not yet named.
+/// it takes what another's image or pull stored but hasn't named in
+/// `store::GRACE`.
 pub fn forget(data: &Path, reference: &str) -> Result<(), Box<dyn Error>> {
     let reference = qualified(reference)?;
     let _lock = lock_names(data)?;

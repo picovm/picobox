@@ -2092,8 +2092,10 @@ fn remove_an_image() {
     // a bare gc removes (a Harbor job's cleanup once took the shared store's).
     let store = home.join(".local/share/picobox");
     let old = [store.join("layers/1"), store.join("meta/1.2")];
+    let aged = std::time::SystemTime::now() - picobox_host::store::GRACE * 2;
     for dir in &old {
         std::fs::create_dir_all(dir).unwrap();
+        std::fs::File::open(dir).unwrap().set_modified(aged).unwrap(); // past gc's grace
     }
     assert!(pbox(&["gc", "localhost/built"]).status.success());
     assert!(old.iter().all(|dir| dir.exists()), "gc of an image took older versions'");

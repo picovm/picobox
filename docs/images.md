@@ -273,14 +273,31 @@ Each pbox build that runs writes its kernel there once, about 360 KB
 2026-11-16). Removing another build's is safe: a VM keeps its mapping
 and its process the open file, a checkpoint maps the kernel of the
 build that restores it, and that build's next run writes its file
-again; only its first run, at the very moment gc removes the file it
-has just written, fails. A
+again (within `GRACE` of that write, gc leaves it, below). A
 blob whose lock is held, a layer being converted (`layer` holds its
 blob's lock), stays, though no name reaches it (a conversion of an
 image forgotten meanwhile); the sweep takes the lock of each file it
 removes and holds it until the file is gone, and a conversion that
 waited on it finds the blob gone and fails ("pull the image again"),
-never converting from a blob that goes under it. `--blobs` sweeps too the blobs of named
+never converting from a blob that goes under it. What no name reached
+before the gc stays while younger than `store::GRACE` (10 minutes, by
+its mtime; git gc's grace for loose objects): `pbox build` stores a
+step's layer before the step names it, and a pull or load its
+blobs before naming the manifest, so an eviction beside them (Harbor's
+`--evict-each` beside Polyglot's `--pbox-build`, 2026-11-17) took a
+layer a build then missed ("a blob of its image is gone"). Every file
+is written aside and renamed, so its mtime is its last write; a blob
+stored again (the same layer, a rebuild) is written again, so young.
+A cached step or a load that finds a file here (`oci::here`) writes
+nothing, so one left unnamed and old (its image forgotten since the
+last gc) can still go under it, as can a pull's or load's first blobs
+if it takes longer than the grace: the naming finds it gone and fails,
+to be run again (a pull fetches again). What a name reached until this
+gc (an image `gc <image>` forgets) goes at once, however young, so an
+eviction frees its disk at once; a write of the same digest meanwhile
+fails so too. Older versions' directories, other builds' kernels,
+and killed writes' files are no name's, so they wait out the grace too.
+`--blobs` sweeps too the blobs of named
 layers already converted: a changeset holds all the metadata needs, so
 only a `CHANGESET` bump needs them again, and pulls them; a config's
 blob and an unconverted layer's stay; with images too
