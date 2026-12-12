@@ -197,11 +197,12 @@ enum Kind {
 }
 
 impl Net {
-    /// On `channel`, a TCP connection to `to`, going on in the background;
-    /// and its edges' epoll.
+    /// On `channel`, a TCP connection to `to`, going on in the background,
+    /// Nagle off (`NODELAY`); and its edges' epoll.
     fn dial(&mut self, channel: u32, to: SocketAddr) -> Result<(), i64> {
         let family = if to.is_ipv6() { libc::AF_INET6 } else { libc::AF_INET };
         let socket = socket(family, libc::SOCK_STREAM, 0)?;
+        set_int(socket.as_raw_fd(), NODELAY, 1)?;
         let e = connect(socket.as_raw_fd(), to);
         if e != 0 && e != -libc::EINPROGRESS as i64 {
             return Err(e);
@@ -234,10 +235,7 @@ impl Net {
         }
         let socket = socket(libc::AF_INET, libc::SOCK_STREAM, 0)?;
         let fd = socket.as_raw_fd();
-        let on: i32 = 1;
-        let (level, name, len) = (libc::SOL_SOCKET, libc::SO_REUSEADDR, size_of::<i32>() as _);
-        // SAFETY: the kernel reads `len` bytes, `on`'s.
-        os(unsafe { libc::setsockopt(fd, level, name, (&raw const on).cast(), len) })?;
+        set_int(fd, (libc::SOL_SOCKET, libc::SO_REUSEADDR), 1)?;
         // SAFETY: the kernel reads the sockaddr `at` is, its length.
         os(unsafe { libc::bind(fd, at.as_ptr().cast(), at.len() as libc::socklen_t) })?;
         // SAFETY: no memory involved.
@@ -245,9 +243,9 @@ impl Net {
         self.watch(channel, socket, Kind::Listener)
     }
 
-    /// A connection waiting on the listener `fd`, taken on `channel`: the
-    /// result (the channel, or -EAGAIN for none yet), and the peer's
-    /// sockaddr in SOCKADDR_IN6_SIZE bytes of `out`.
+    /// A connection waiting on the listener `fd`, taken on `channel`, Nagle
+    /// off (`NODELAY`): the result (the channel, or -EAGAIN for none yet),
+    /// and the peer's sockaddr in SOCKADDR_IN6_SIZE bytes of `out`.
     fn accept(&mut self, fd: i32, channel: u32, out: &mut [u8]) -> (i64, usize) {
         let mut len = SOCKADDR_IN6_SIZE as libc::socklen_t;
         let flags = libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC;
@@ -257,6 +255,7 @@ impl Net {
         let watched = os(accepted).and_then(|conn| {
             // SAFETY: a new fd, owned by nothing else.
             let socket = unsafe { OwnedFd::from_raw_fd(conn) };
+            set_int(conn, NODELAY, 1)?;
             self.watch(channel, socket, Kind::Stream)
         });
         match watched {
@@ -418,6 +417,19 @@ fn socket(family: i32, ty: i32, protocol: i32) -> Result<OwnedFd, i64> {
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
+/// TCP_NODELAY, set on every stream the host makes, as nearly every
+/// program sets it (curl, Go, Node, asyncio, gRPC), whose own setsockopt
+/// never reaches the host's socket (a known difference from Linux): with Nagle on, a request
+/// written in two pieces waited 40 ms for the first's delayed ACK.
+const NODELAY: (i32, i32) = (libc::IPPROTO_TCP, libc::TCP_NODELAY);
+
+/// Set `fd`'s integer option, at its level and name, to `value`.
+fn set_int(fd: i32, (level, name): (i32, i32), value: i32) -> Result<(), i64> {
+    let len = size_of::<i32>() as libc::socklen_t;
+    // SAFETY: the kernel reads `len` bytes, `value`'s.
+    os(unsafe { libc::setsockopt(fd, level, name, (&raw const value).cast(), len) }).map(drop)
+}
+
 /// A syscall's return value, or its error as a response's result.
 fn os(ret: i32) -> Result<i32, i64> {
     if ret < 0 { Err(result(ret as isize)) } else { Ok(ret) }
@@ -481,4 +493,28 @@ fn recv(fd: i32, datagram: bool, max: usize, flags: i32, out: &mut [u8]) -> (i64
     // checked it) and `len` of `from`.
     let n = result(unsafe { libc::recvfrom(fd, buf, max, flags, from, &mut len) });
     (n, if n < 0 { 0 } else { sender + n as usize })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::{TcpListener, TcpStream};
+
+    /// Both streams the host makes have Nagle off: one it dials, and one
+    /// its listener accepts (here, that dial's other end).
+    #[test]
+    fn streams_have_nagle_off() {
+        let mut net = Net { listen_at: Some(Ipv4Addr::LOCALHOST), ..Default::default() };
+        net.listen(1, 0).unwrap();
+        let listener = TcpListener::from(net.channels[&1].socket.try_clone().unwrap());
+        net.dial(2, listener.local_addr().unwrap()).unwrap();
+        let mut out = [0; SOCKADDR_IN6_SIZE];
+        while net.accept(listener.as_raw_fd(), 3, &mut out).0 == -libc::EAGAIN as i64 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        for channel in [2, 3] {
+            let stream = TcpStream::from(net.channels[&channel].socket.try_clone().unwrap());
+            assert!(stream.nodelay().unwrap(), "channel {channel}");
+        }
+    }
 }

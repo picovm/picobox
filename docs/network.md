@@ -174,6 +174,11 @@ error or hangup makes it readable and writable, for the next call to
 find, and its poll reports them as the host's socket does (`POLLERR`,
 `POLLHUP`): a refused connect's is `POLLOUT|POLLERR|POLLHUP`, as Linux's,
 which Rust's `connect_timeout` takes as the sign to ask `SO_ERROR`.
+Every stream the host dials or accepts has Nagle off (`TCP_NODELAY`,
+`respond.rs`'s `NODELAY`), as nearly every client sets it: with it on,
+the second of a request's two writes waited 40 ms for the first's
+delayed ACK (the measurements), and a program's own options never reach
+the host's socket.
 Options are accepted, changing nothing, but kept (`SO_RCVTIMEO` and
 `SO_SNDTIMEO` logged as missing: a wait has no timeout): `getsockopt`
 reads one back as set (gRPC checks `TCP_NODELAY` so), `SO_TYPE` as the
