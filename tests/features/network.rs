@@ -437,7 +437,9 @@ print(ep.poll(5) == [(s.fileno(), select.EPOLLOUT)])",
     // have `s` again: Linux re-arms an EPOLLET entry at the TCP state
     // change after both FINs (the ACK of `s`'s own), a wakeup with no new
     // readiness bit, so natively `s` came again in 795 of 1,000 runs
-    // (2026-11-13; the host socket's edge reaches the guest so too).
+    // (2026-11-13; the host socket's edge reaches the guest so too). That
+    // re-arm may come before `r`'s byte, and a poll returns with what is
+    // ready, so it polls until `r` comes, within 2 s.
     let hup = TcpListener::bind("127.0.0.1:0").unwrap();
     let hung_up = format!(
         "import select, socket, time
@@ -449,8 +451,10 @@ ep = select.epoll()
 ep.register(s, select.EPOLLIN | select.EPOLLET)
 ep.register(r, select.EPOLLIN)
 print([fd for fd, _ in ep.poll(5)] == [s.fileno()])
-r.send(b'x'); t = time.monotonic()
-print(r.fileno() in [fd for fd, _ in ep.poll(5)], time.monotonic() - t < 2)",
+r.send(b'x'); t = time.monotonic(); got = False
+while not got and time.monotonic() - t < 2:
+    got = r.fileno() in [fd for fd, _ in ep.poll(2)]
+print(got, time.monotonic() - t < 2)",
         hup.local_addr().unwrap().port()
     );
     let hanging_up = thread::spawn(move || {
