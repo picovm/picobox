@@ -151,6 +151,32 @@ fn too_many_arguments_fail_alone() {
     served.stop();
 }
 
+/// An EXEC frame whose counts promise more strings than it carries, or
+/// strings past its own end (a client's bytes, which the server passes
+/// on unread), fails alone, 126; the environment goes on.
+#[test]
+fn a_malformed_exec_fails_alone() {
+    let served = Served::start("malformed");
+    // An EXEC (b'x') of no arguments, its strings the directory alone,
+    // then one count made wrong: past the frame's head (5), the
+    // arguments' (+0) five, or the strings' length (+8) 100.
+    for (at, wrong) in [(5, 5), (13, 100)] {
+        let mut frame = kernook::command_frame(b'x', "", &[], &[], &[]);
+        frame[at] = wrong;
+        let ask = [&b"x"[..], &(frame.len() as u64).to_le_bytes(), &frame].concat();
+        let socket = served.dir.join("env.sock");
+        let mut s = std::os::unix::net::UnixStream::connect(socket).unwrap();
+        s.write_all(&ask).unwrap();
+        s.shutdown(std::net::Shutdown::Write).unwrap();
+        let mut reply = Vec::new();
+        s.read_to_end(&mut reply).unwrap();
+        // Exited's tag (b'x'), the code, then the journal's position.
+        assert_eq!(reply.get(..5), Some(&[b'x', 126, 0, 0, 0][..]), "{at}: {reply:?}");
+        assert_eq!(run(&served.env, "", &["echo", "next"]), out("next\n", 0));
+    }
+    served.stop();
+}
+
 /// What a command leaves behind and ends is reaped (pid 1 its parent):
 /// no zombie is left for the next command to see.
 #[test]

@@ -218,13 +218,15 @@ fn serve(memory: &mut Memory) -> ! {
 /// An EXEC's command started, its frame `len` long: its strings read
 /// whole, its stdin left on CONTROL for `feed`. None if it can't be (its
 /// strings past an exec's room, or more of them than its pointer arrays
-/// hold: E2BIG's 126; no process).
+/// hold: E2BIG's 126; a frame whose counts or length don't hold: 126 too;
+/// no process).
 fn start(memory: &mut Memory, len: usize, base_envc: usize, null: usize) -> Option<Running> {
     let mut counts = [0u8; COUNTS];
     read_exact(&mut counts);
     let count = |i: usize| u32::from_le_bytes(counts[4 * i..][..4].try_into().unwrap()) as usize;
     let (argc, envc, strings) = (count(0), count(1), count(2));
-    let too_long = strings > memory.frame.len() - COUNTS;
+    // Past an exec's room, or past its own frame.
+    let too_long = COUNTS + strings > memory.frame.len().min(len);
     // More pointers than its arrays hold, the environment's variables too.
     let too_many = argc >= memory.argv.len() || envc + base_envc >= memory.envp.len();
     if too_long || too_many {
@@ -235,6 +237,14 @@ fn start(memory: &mut Memory, len: usize, base_envc: usize, null: usize) -> Opti
     let payload = &mut memory.frame[..COUNTS + strings];
     payload[..COUNTS].copy_from_slice(&counts);
     read_exact(&mut payload[COUNTS..]);
+    // Counts of more strings than it holds (each NUL-ended, the directory
+    // first).
+    let nuls = payload[COUNTS..].iter().filter(|&&b| b == 0).count();
+    if nuls < 1 + argc + envc {
+        drop_bytes(len - COUNTS - strings, &mut memory.chunk);
+        exited(126);
+        return None;
+    }
     let (cwd, envc, _) = parse(payload, &mut memory.argv, &mut memory.envp);
     // Its variables, then the environment's it doesn't set.
     let mut n = envc;
