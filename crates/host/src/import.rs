@@ -111,7 +111,8 @@ fn apply_layer<W: Write + Seek>(
 /// (`kernook_image::merge`), as their index has them.
 #[cfg(test)]
 mod tests {
-    use kernook_image::{Entry, Image, Merged, S_IFLNK, S_IFMT, hash, merge, root};
+    use kernook_image::index::Index;
+    use kernook_image::{Image, Merged, S_IFDIR, S_IFLNK, S_IFMT, hash, merge, root};
     use std::fs;
     use std::io::Write;
     use std::path::{Path, PathBuf};
@@ -191,21 +192,26 @@ mod tests {
     fn build(name: &str, media_type: &str, layers: &[Vec<u8>]) -> Result<View, String> {
         let dir = scratch(name);
         let manifest = layout(&dir, media_type, layers);
-        let converted = crate::store::layers(&dir, &manifest)
-            .map(|paths| paths.iter().map(|p| fs::read(p).unwrap()).collect::<Vec<_>>());
+        let converted = crate::store::layers(&dir, &manifest).map(|mut paths| {
+            let index = crate::Mmap::layer(&paths.pop().unwrap()).unwrap();
+            (paths.iter().map(|p| fs::read(p).unwrap()).collect::<Vec<_>>(), index)
+        });
         fs::remove_dir_all(&dir).unwrap();
-        let mut files = converted.map_err(|e| e.to_string())?;
-        let index = files.pop().unwrap();
+        let (files, index) = converted.map_err(|e| e.to_string())?;
         let view = View(files, index);
-        let index = Image::new(&view.1);
-        view.check(&root(&view.layers()), &index.root());
+        view.check(&root(&view.layers()), 0);
         Ok(view)
     }
 
-    /// An image's layers, and its index.
-    struct View(Vec<Vec<u8>>, Vec<u8>);
+    /// An image's layers, and its index (mapped, as the kernel reads it:
+    /// from a page boundary).
+    struct View(Vec<Vec<u8>>, crate::Mmap);
 
     impl View {
+        fn index(&self) -> Index<'_> {
+            unsafe { Index::at(self.1.as_ptr()) }
+        }
+
         fn layers(&self) -> Vec<Image<'_>> {
             self.0.iter().map(|l| Image::new(l)).collect()
         }
@@ -224,27 +230,32 @@ mod tests {
         /// the layers one after another), a directory's link count (2 and
         /// one for each directory in it), and a hard link's inode (its
         /// first entry, the same file).
-        fn check(&self, dir: &Merged, at: &Entry) {
-            let index = Image::new(&self.1);
+        fn check(&self, dir: &Merged, at: u32) {
+            let index = self.index();
+            let at = &index.entries[at as usize];
             let mut entries = self.entries(dir);
             entries.sort_by_key(|(n, _)| (hash(n.as_bytes()), n.clone()));
-            let names: Vec<&[u8]> = index.children(at).map(|e| index.name(&e)).collect();
+            let names: Vec<&[u8]> = index.children(at).iter().map(|e| index.name(e)).collect();
             assert_eq!(names, entries.iter().map(|(n, _)| n.as_bytes()).collect::<Vec<_>>());
-            assert!(index.children(at).all(|e| e.hash == hash(index.name(&e))));
+            assert!(index.children(at).iter().all(|e| e.hash == hash(index.name(e))));
             let dirs = entries.iter().filter(|(_, m)| m.entry.is_dir()).count();
-            assert_eq!(at.nlink as usize, 2 + dirs);
-            for ((name, m), e) in entries.iter().zip(index.children(at)) {
-                let (merged, indexed) = (m.entry, e);
-                let meta = |e: Entry| (e.mode, e.uid, e.gid, e.mtime);
-                assert_eq!(meta(indexed), meta(merged), "{name}");
-                if merged.is_dir() {
-                    self.check(m, &e);
-                    continue;
-                }
+            assert_eq!(at.dir_nlink() as usize, 2 + dirs);
+            for (i, ((name, m), e)) in (at.off..).zip(entries.iter().zip(index.children(at))) {
+                let merged = m.entry;
+                let meta = index.meta(e);
+                let indexed = (meta.mode, meta.uid, meta.gid, e.mtime);
+                assert_eq!(indexed, (merged.mode, merged.uid, merged.gid, merged.mtime), "{name}");
                 let layer = Image::new(&self.0[m.layer]).data(&merged);
-                assert_eq!(self.disk(e.off, e.size), layer, "{name}");
-                assert_eq!(index.entry(e.ino).off, e.off, "{name}");
-                assert_eq!(e.nlink, merged.nlink, "{name}");
+                match merged.mode & S_IFMT {
+                    S_IFDIR => self.check(m, i),
+                    S_IFLNK => assert_eq!(index.target(e), layer, "{name}"),
+                    _ => {
+                        assert_eq!(self.disk(e.off as u64 * 4096, e.size), layer, "{name}");
+                        let (ino, nlink) = index.link(i);
+                        assert_eq!(index.entries[ino as usize].off, e.off, "{name}");
+                        assert_eq!(nlink, merged.nlink, "{name}");
+                    }
+                }
             }
         }
 
@@ -303,7 +314,7 @@ mod tests {
         let img = build("layers", GZIP, &layers).unwrap();
         let again = build("layers-again", GZIP, &layers).unwrap();
         assert!(img.0 == again.0, "converting twice gives different layers");
-        assert!(img.1 == again.1, "indexing twice gives different indexes");
+        assert!(*img.1 == *again.1, "indexing twice gives different indexes");
         assert_eq!(img.names(&[]), ["bin", "etc", "opaque"]);
         assert_eq!(img.names(&["bin"]), ["big", "busybox", "ls", "sh"]);
         assert_eq!(img.names(&["etc"]), ["hosts", "passwd", "resolv.conf"]); // and docker's
@@ -316,12 +327,12 @@ mod tests {
         // A hard link is the same inode, with two names.
         let (bb, sh) = (img.lookup(&["bin", "busybox"]).entry, img.lookup(&["bin", "sh"]).entry);
         assert_eq!((bb.ino, bb.nlink), (sh.ino, 2));
-        let index = Image::new(&img.1);
-        let bin = index.find(&index.root(), hash(b"bin"), b"bin").unwrap();
-        let [bb, sh] = [&b"busybox"[..], b"sh"].map(|name| index.find(&bin, hash(name), name));
-        let [bb, sh] = [bb.unwrap(), sh.unwrap()];
-        assert_eq!(bb.ino, sh.ino, "in the index too");
-        assert_eq!(bb.ino, bb.index.min(sh.index), "its first entry");
+        let index = img.index();
+        let (_, bin) = index.find(&index.entries[0], hash(b"bin"), b"bin").unwrap();
+        let [bb, sh] = [&b"busybox"[..], b"sh"].map(|name| index.find(bin, hash(name), name));
+        let [(bb, _), (sh, _)] = [bb.unwrap(), sh.unwrap()];
+        assert_eq!(index.link(bb), index.link(sh), "in the index too");
+        assert_eq!(index.link(bb), (bb.min(sh), 2), "its first entry");
         // Every file has pages of its own: it starts on a page boundary,
         // and zeros follow it to the next one (the guest writes it there).
         for path in [&["bin", "big"][..], &["bin", "sh"], &["etc", "passwd"]] {

@@ -18,7 +18,7 @@ use core::cell::{RefCell, RefMut};
 use core::hash::BuildHasherDefault;
 use core::ops::Range;
 use kernook_abi::{STDERR, STDOUT};
-use kernook_image::{Entry, Image};
+use kernook_image::index::{Entry, Index};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
@@ -240,7 +240,7 @@ impl Dev {
 }
 
 /// The image's index, where the boot block says.
-static INDEX: Global<Image<'static>> = Global::new(Image::new(&[]));
+static INDEX: Global<Index<'static>> = Global::new(Index::EMPTY);
 static ROOT: Global<Option<NodeRef>> = Global::new(None);
 static NEXT_INO: Global<u64> = Global::new(0);
 /// The image's files with hard links, by inode (their first entry): their
@@ -252,11 +252,11 @@ pub fn tree_root() -> NodeRef {
 }
 
 /// The tree of the image's `index`, and the kernel's own files.
-pub fn init(index: Image<'static>) {
+pub fn init(index: Index<'static>) {
     *INDEX.get() = index;
     // The index's entries are inodes 1 on (`from_image`); then the kernel's.
-    *NEXT_INO.get() = index.entries() as u64;
-    *ROOT.get() = Some(from_image(index.root(), Weak::new()));
+    *NEXT_INO.get() = index.entries.len() as u64;
+    *ROOT.get() = Some(from_image(0, &index.entries[0], Weak::new()));
     let dev_dir = mkdir_p(b"/dev", 0o755);
     mkdir_p(b"/dev/shm", 0o1777); // POSIX shared memory and semaphores (multiprocessing)
     let chr = |dev| (S_IFCHR | 0o666, Kind::Dev(dev));
@@ -285,23 +285,22 @@ pub fn link_target(node: &NodeRef) -> Option<Vec<u8>> {
     }
 }
 
-/// The node of the index's entry `e`.
-fn from_image(e: Entry, parent: Weak<RefCell<Node>>) -> NodeRef {
-    let linked = e.nlink > 1 && !e.is_dir();
-    if linked && let Some(node) = LINKED.get().get(&e.ino).and_then(Weak::upgrade) {
+/// The node of the index's entry `e`, its `at`th.
+fn from_image(at: u32, e: &Entry, parent: Weak<RefCell<Node>>) -> NodeRef {
+    let index = *INDEX.get();
+    let meta = index.meta(e);
+    let dir = meta.mode & S_IFMT == S_IFDIR;
+    let (ino, nlink) = if dir { (at, e.dir_nlink()) } else { index.link(at) };
+    let linked = nlink > 1 && !dir;
+    if linked && let Some(node) = LINKED.get().get(&ino).and_then(Weak::upgrade) {
         return node;
     }
-    // A file's or symlink's data is on the disk, in its layer.
-    let image = kernook_abi::DISK + e.off;
-    let kind = match e.mode & S_IFMT {
-        S_IFDIR => Kind::Dir { entries: Entries::default(), unread: Some(e.index) },
-        S_IFLNK => {
-            let target =
-                unsafe { core::slice::from_raw_parts(crate::phys(image), e.size as usize) };
-            Kind::Symlink(target.to_vec())
-        }
+    let kind = match meta.mode & S_IFMT {
+        S_IFDIR => Kind::Dir { entries: Entries::default(), unread: Some(at) },
+        S_IFLNK => Kind::Symlink(index.target(e).to_vec()),
+        // Its data is on the disk, in its layer, from page `off`.
         _ => Kind::File(Data {
-            image,
+            image: kernook_abi::DISK + e.off as u64 * PAGE,
             image_pages: e.size.div_ceil(PAGE),
             frames: BTreeMap::new(),
             len: e.size,
@@ -309,17 +308,17 @@ fn from_image(e: Entry, parent: Weak<RefCell<Node>>) -> NodeRef {
         }),
     };
     let node = Rc::new(RefCell::new(Node {
-        ino: e.ino as u64 + 1,
-        nlink: e.nlink,
-        mode: e.mode,
-        uid: e.uid,
-        gid: e.gid,
+        ino: ino as u64 + 1,
+        nlink,
+        mode: meta.mode,
+        uid: meta.uid,
+        gid: meta.gid,
         mtime: e.mtime * SEC as i64,
         parent,
         kind,
     }));
     if linked {
-        LINKED.get().insert(e.ino, Rc::downgrade(&node));
+        LINKED.get().insert(ino, Rc::downgrade(&node));
     }
     node
 }
@@ -362,9 +361,10 @@ pub fn listing<'a>(dir: &'a NodeRef, sorted: &mut Vec<Rc<[u8]>>) -> Result<RefMu
     if let Some(at) = unread.take() {
         let index = *INDEX.get();
         // Names looked up already keep their nodes.
-        for e in index.children(&index.entry(at)) {
-            let name: Rc<[u8]> = index.name(&e).into();
-            entries.entry(name.clone()).or_insert_with(|| from_image(e, Rc::downgrade(dir)));
+        let dir_entry = &index.entries[at as usize];
+        for (i, e) in (dir_entry.off..).zip(index.children(dir_entry)) {
+            let name: Rc<[u8]> = index.name(e).into();
+            entries.entry(name.clone()).or_insert_with(|| from_image(i, e, Rc::downgrade(dir)));
             sorted.push(name);
         }
     }
@@ -385,10 +385,10 @@ pub fn child(dir: &NodeRef, name: &[u8]) -> Result<NodeRef> {
         return Ok(child.clone());
     }
     let index = *INDEX.get();
-    let e = unread
-        .and_then(|at| index.find(&index.entry(at), kernook_image::hash(name), name))
-        .ok_or(ENOENT)?;
-    let child = from_image(e, Rc::downgrade(dir));
+    let found = unread
+        .and_then(|at| index.find(&index.entries[at as usize], kernook_image::hash(name), name));
+    let (at, e) = found.ok_or(ENOENT)?;
+    let child = from_image(at, e, Rc::downgrade(dir));
     entries.insert(name.into(), child.clone());
     Ok(child)
 }

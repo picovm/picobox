@@ -3,6 +3,7 @@
 //! streams apart.
 
 use host::{Exit, Mmap};
+use kernook_image::index::Index;
 use kernook_image::{Image, hash, merge, root};
 use kernook_tests::{Captured, boot, image, reference, vm, vm_log, with_index};
 
@@ -129,10 +130,12 @@ fn busybox_files() {
 #[test]
 fn inode_numbers_are_index_entries() {
     let (index, _) = busybox().split_last().unwrap();
-    let index = Image::new(index);
-    let at = |dir, name: &str| index.find(&dir, hash(name.as_bytes()), name.as_bytes()).unwrap();
-    let (bin, etc) = (at(index.root(), "bin"), at(index.root(), "etc"));
-    let inos = [at(etc, "hosts"), at(bin, "sh"), bin].map(|e| e.ino + 1);
+    let index = unsafe { Index::at(index.as_ptr()) };
+    let at = |dir, name: &str| index.find(dir, hash(name.as_bytes()), name.as_bytes()).unwrap();
+    let root = &index.entries[0];
+    let ((bin, bin_entry), (_, etc)) = (at(root, "bin"), at(root, "etc"));
+    let inos = [index.link(at(etc, "hosts").0).0, index.link(at(bin_entry, "sh").0).0, bin];
+    let inos = inos.map(|i| i + 1);
     let out = vm(busybox(), &["stat", "-c", "%i", "/etc/hosts", "/bin/sh", "/bin"]);
     assert_eq!(out.output, inos.map(|i| format!("{i}\n")).concat());
 }

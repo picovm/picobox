@@ -2,11 +2,15 @@
 //! index (`index`): once, on the host, when the image is imported.
 
 use crate::builder::push;
-use crate::{ENTRY, Entry, IMPLIED, Image, OPAQUE, hash};
+use crate::index::{self, Header, Link, Meta};
+use crate::{Entry, IMPLIED, Image, OPAQUE, S_IFDIR, S_IFLNK, S_IFMT, hash};
+use core::slice;
 use std::collections::HashMap;
 use std::io::{self, Write};
 use std::vec;
 use std::vec::Vec;
+
+const PAGE: u64 = 4096;
 
 /// An entry of an image: its layer (the oldest is 0) and its index there.
 pub type At = (usize, u32);
@@ -131,7 +135,7 @@ pub fn merge<'a>(layers: &[Image<'a>], sources: &[At], mut each: impl FnMut(&'a 
 /// as they lie on the disk) to `out`: the tree `merge` gives, breadth
 /// first, so that each directory's children are contiguous, in order of
 /// hash and name.
-pub fn index(layers: &[Image], mut out: impl Write) -> io::Result<()> {
+pub fn write_index(layers: &[Image], mut out: impl Write) -> io::Result<()> {
     // Where each layer starts on the disk.
     let mut bases = Vec::new();
     let mut at = 0;
@@ -153,38 +157,70 @@ pub fn index(layers: &[Image], mut out: impl Write) -> io::Result<()> {
         i += 1;
     }
     let mut names = Vec::new();
-    let mut end = 16;
+    let mut end = 0;
     let mut stored = HashMap::new();
+    let mut name =
+        |bytes| Ok::<u32, io::Error>(fits(push(&mut stored, &mut names, &mut end, bytes)?));
+    let mut metas: Vec<Meta> = Vec::new();
+    let mut meta_of = HashMap::new();
     // Hard links' inodes: their first entry, by layer and the layer's inode.
     let mut inodes = HashMap::new();
-    let mut entries = Vec::with_capacity(tree.len() * ENTRY);
-    for (i, &(hash, name, ref m)) in tree.iter().enumerate() {
+    let mut links = Vec::new();
+    let mut entries = Vec::with_capacity(tree.len());
+    for (i, &(hash, bytes, ref m)) in tree.iter().enumerate() {
         let e = m.entry;
-        let (nlink, size, off, ino) = if e.is_dir() {
-            let kids = &tree[children[i].clone()];
-            let dirs = kids.iter().filter(|(_, _, m)| m.entry.is_dir()).count() as u32;
-            (2 + dirs, kids.len() as u64, children[i].start as u64, i as u32)
-        } else {
-            let ino = *inodes.entry((m.layer, e.ino)).or_insert(i as u32);
-            (e.nlink, e.size, bases[m.layer] + e.off, ino)
+        let (size, off) = match e.mode & S_IFMT {
+            S_IFDIR => {
+                let kids = &tree[children[i].clone()];
+                let dirs = kids.iter().filter(|(_, _, m)| m.entry.is_dir()).count() as u64;
+                ((2 + dirs) << 32 | kids.len() as u64, children[i].start as u32)
+            }
+            S_IFLNK => (e.size, name(layers[m.layer].data(&e))?),
+            _ => {
+                if e.nlink > 1 {
+                    let ino = *inodes.entry((m.layer, e.ino)).or_insert(i as u32);
+                    links.push(Link { entry: i as u32, ino, nlink: e.nlink });
+                }
+                (e.size, fits((bases[m.layer] + e.off) / PAGE))
+            }
         };
-        let entry = Entry {
-            index: i as u32,
+        let meta = *meta_of.entry((e.mode, e.uid, e.gid)).or_insert_with(|| {
+            metas.push(Meta { mode: e.mode, uid: e.uid, gid: e.gid });
+            u16::try_from(metas.len() - 1).expect("more modes, uids, and gids than an index holds")
+        });
+        let name_len = u16::try_from(bytes.len()).expect("a name longer than an index holds");
+        entries.push(index::Entry {
             hash,
-            name_off: push(&mut stored, &mut names, &mut end, name)?,
-            name_len: name.len() as u32,
-            nlink,
-            size,
+            name: name(bytes)?,
+            name_len,
+            meta,
             off,
-            ino,
-            flags: 0,
-            ..e
-        };
-        entry.put(&mut entries);
+            mtime: e.mtime,
+            size,
+        });
     }
-    out.write_all(&(tree.len() as u64).to_le_bytes())?;
-    out.write_all(&end.to_le_bytes())?;
+    drop(name);
+    let header = Header {
+        entries: entries.len() as u32,
+        metas: metas.len() as u32,
+        links: links.len() as u32,
+        names: fits(names.len() as u64),
+    };
+    out.write_all(as_bytes(slice::from_ref(&header)))?;
+    out.write_all(as_bytes(&entries))?;
+    out.write_all(as_bytes(&metas))?;
+    out.write_all(as_bytes(&links))?;
     out.write_all(&names)?;
-    out.write_all(&entries)?;
     out.flush()
+}
+
+/// `n` as the index's `u32`: an image too large for it fails its import.
+fn fits(n: u64) -> u32 {
+    u32::try_from(n).expect("an image larger than an index holds")
+}
+
+/// `values`' bytes, as the index lays them out: only for its `repr(C)`
+/// structs, which have no padding (uninitialized bytes otherwise).
+fn as_bytes<T>(values: &[T]) -> &[u8] {
+    unsafe { slice::from_raw_parts(values.as_ptr().cast(), size_of_val(values)) }
 }

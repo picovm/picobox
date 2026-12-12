@@ -77,7 +77,7 @@ entries come last, so the writer can stream data as the layer is read
 and add the entries once its tree is final.
 
 Once an image's layers are converted, `store::layers` merges them into
-its index (`kernook_image::index`, `merge.rs`), cached beside the layers
+its index (`kernook_image::write_index`, `merge.rs`), cached beside the layers
 by the manifest's digest (and `LAYER`), so every way an image comes in
 (a pull, an adopted layout, a build loaded by `nook load`) gets its
 index before its first run; the importer's tests check the index against
@@ -92,21 +92,28 @@ directory a layer only implies, holding entries of its own under it,
 keeps a lower layer's metadata, so a layer adding to /tmp leaves it
 1777. A hard link to a lower layer's file fails the conversion (docker
 writes none: its layers' links are within the layer). The index is the
-merged tree, breadth first, in the layers' entry format with no
-whiteouts or flags: a directory's children contiguous and in order of
-their name's hash, then name (each entry holds its name's hash), so the
-kernel finds one name by binary search, comparing hashes first, and
-lists a directory in the same order everywhere (`files.md`); a
-directory's link count
-counted (2 and one per subdirectory), so `stat` of one needs no listing;
-a file's or symlink's data where it is on the disk, in its layer (the
-layers are one after another, each from a page boundary, and the index
-after them, so a layer's place is the sum of the spans before it); and
-an inode number of each entry, its index (a hard link's, its first
-entry's). Merging at import, once, replaced the kernel merging each
-directory of several layers as it first read it (a design choice,
-2026-11-06): git's and startup's cost of an image in layers went
-(the measurements), and the inode numbers became small and stable.
+merged tree, breadth first, with no whiteouts or flags, in a format of
+its own (`crates/image/src/index.rs`), which the kernel reads where it
+is mapped, each part a slice of `repr(C)` structs cast from the bytes,
+no field decoded: 32-byte entries (a page holds 128), each distinct
+mode, uid, and gid once in a table an entry points into by a `u16` (an
+image with more than 65,536 of them fails its import, as one past the
+index's `u32` offsets would; none has come near), the files
+with hard links in a table of their own, and the names (and symlinks'
+targets) each stored once. A directory's children are contiguous and in
+order of their name's hash, then name (each entry holds its name's
+hash), so the kernel finds one name by binary search, comparing hashes
+first, and lists a directory in the same order everywhere (`files.md`);
+a directory's link count is counted (2 and one per subdirectory), so
+`stat` of one needs no listing; a file's data is where it is on the
+disk, in its layer, by its first page (the layers are one after
+another, each from a page boundary, and the index after them, so a
+layer's place is the sum of the spans before it); and an entry's inode
+number is its index (a hard link's, its first entry's). Merging at
+import, once, replaced the kernel merging each directory of several
+layers as it first read it: git's and
+startup's cost of an image in layers went (the measurements), and the
+inode numbers became small and stable.
 
 The image's config (entrypoint, command, environment, working directory,
 and creation time) is read on the host by `store::config` and passed in

@@ -237,7 +237,6 @@ impl<W: Write + Seek> Builder<W> {
                 mode: ty | node.mode & 0o7777,
                 uid: node.uid,
                 gid: node.gid,
-                hash: 0,
                 name_off,
                 name_len: name.len() as u32,
                 nlink,

@@ -271,7 +271,8 @@ pub fn image_of(name: &str, files: &[(&str, Content)]) -> Vec<Mmap> {
 pub fn with_index(name: &str, mut layers: Vec<Mmap>) -> Vec<Mmap> {
     let path = root().join(format!("target/images/{name}.index"));
     let images: Vec<Image> = layers.iter().map(|l| Image::new(l)).collect();
-    kernook_image::index(&images, io::BufWriter::new(fs::File::create(&path).unwrap())).unwrap();
+    let out = io::BufWriter::new(fs::File::create(&path).unwrap());
+    kernook_image::write_index(&images, out).unwrap();
     layers.push(Mmap::layer(&path).unwrap());
     layers
 }

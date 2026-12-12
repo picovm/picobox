@@ -15,7 +15,7 @@
 //!                        rebuilt when it changes
 //! layers/etc.<v>         the layer every image gets on top (`import::etc`)
 //! layers/<hex>.index.<v> the index of the image of manifest <hex>: its
-//!                        layers merged (`kernook_image::index`)
+//!                        layers merged (`kernook_image::write_index`)
 //! ```
 //!
 //! Every `nook` shares the store, so each file is written aside and renamed
@@ -541,7 +541,7 @@ pub fn image(data: &Path, reference: &str) -> Result<(String, Vec<PathBuf>), Box
 
 /// What conversion writes: bump it when that changes (the format, or what
 /// `import` adds), since layers are kept under it.
-const LAYER: u32 = 6;
+const LAYER: u32 = 7;
 
 /// Our layer of the layer blob `hex` (or `etc`).
 fn converted(data: &Path, hex: &str) -> PathBuf {
@@ -583,7 +583,7 @@ pub fn layers(data: &Path, hex: &str) -> Result<Vec<PathBuf>, Box<dyn Error>> {
     if !index.exists() {
         let layers = paths.iter().map(|p| Mmap::layer(p)).collect::<io::Result<Vec<_>>>()?;
         let layers: Vec<Image> = layers.iter().map(|l| Image::new(l)).collect();
-        write_aside(&index, |f| Ok(kernook_image::index(&layers, BufWriter::new(f))?))?;
+        write_aside(&index, |f| Ok(kernook_image::write_index(&layers, BufWriter::new(f))?))?;
     }
     paths.push(index);
     Ok(paths)
