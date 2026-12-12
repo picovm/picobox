@@ -9,11 +9,13 @@ use kernook::journal::{Header, Record};
 use kernook::{Exit, Input, Layer, Live, Source, Tracing};
 use kernook_tests::{BUILD, Captured, Content, Outcome, image_of, replay, run_on, test_run};
 use kernook_tests::{vm, vm_instructions, vm_log, vm_trace};
+use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::net::TcpListener;
 use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::{fs, os::unix};
 
@@ -50,21 +52,30 @@ fn run_in_vm(program: &str) -> Outcome {
 }
 
 fn run_in_vm_with(program: &str, args: &[&str]) -> Outcome {
-    vm(&image(program), &[&["/prog"], args].concat())
+    vm(image(program), &[&["/prog"], args].concat())
 }
 
 /// An image with `program` as /prog and FIXTURE.
-fn image(program: &str) -> Vec<Layer> {
+fn image(program: &str) -> &'static [Layer] {
     image_named(program, program.rsplit('/').next().unwrap())
 }
 
-/// `image`, under `name`: a test's own, beside another's of the same
-/// program running at once.
-fn image_named(program: &str, name: &str) -> Vec<Layer> {
-    let bytes = fs::read(program).unwrap();
-    let mut files = vec![("prog", Content::File(&bytes, 0o755))];
-    files.extend(FIXTURE.iter().copied());
-    image_of(name, &files)
+/// `image`, under `name`: built once a process, then shared, so tests of
+/// one program running at once never write its files while another maps
+/// them (an mmap of a file another build has just truncated is EINVAL).
+fn image_named(program: &str, name: &str) -> &'static [Layer] {
+    static BUILT: Mutex<BTreeMap<String, &'static OnceLock<Vec<Layer>>>> =
+        Mutex::new(BTreeMap::new());
+    let once = {
+        let mut built = BUILT.lock().unwrap();
+        *built.entry(name.into()).or_insert_with(|| Box::leak(Box::default()))
+    };
+    once.get_or_init(|| {
+        let bytes = fs::read(program).unwrap();
+        let mut files = vec![("prog", Content::File(&bytes, 0o755))];
+        files.extend(FIXTURE.iter().copied());
+        image_of(name, &files)
+    })
 }
 
 fn run_natively(program: &str) -> Outcome {
@@ -139,7 +150,7 @@ fn expected_is_the_hosts() {
 /// pass bad pointers on purpose: badptr, and mmap's Chromium probe.
 fn assert_same_as_host(program: &str) {
     let env = [&format!("PATH={}", kernook::oci::DEFAULT_PATH)[..]];
-    let (vm, log) = vm_log(&image(program), &["/prog"], &env, "/", None);
+    let (vm, log) = vm_log(image(program), &["/prog"], &env, "/", None);
     assert_eq!(vm, expected(program), "{program}: VM vs. host");
     let absorbed = log.contains("absorbed: ");
     let on_purpose = program.ends_with("/badptr") || program.ends_with("/mmap");
@@ -154,7 +165,7 @@ fn assert_same_as_host(program: &str) {
 fn enosys() {
     assert_same_as_host(&program("enosys"));
     // Called twice, logged once.
-    let (_, log) = vm_log(&image(&program("enosys")), &["/prog"], &[], "/", None);
+    let (_, log) = vm_log(image(&program("enosys")), &["/prog"], &[], "/", None);
     assert_eq!(log.matches("missing syscall 999").count(), 1, "{log}");
     assert_eq!(log.matches("missing /proc/no-such-file").count(), 1, "{log}");
     // An option not taken, set twice: logged once; one programs work
@@ -220,7 +231,7 @@ fn elfbounds() {
 #[test]
 fn reaped() {
     assert_same_as_host(&program("reaped"));
-    let (_, log) = vm_log(&image(&program("reaped")), &["/prog"], &[], "/", None);
+    let (_, log) = vm_log(image(&program("reaped")), &["/prog"], &[], "/", None);
     for sig in [19, 20, 21, 22] {
         let line = format!("missing signal {sig}'s stop (ignored)");
         assert!(log.lines().any(|l| l == line), "{line}: {log}");
@@ -235,7 +246,7 @@ fn marked(name: &str) -> Option<Vec<String>> {
     if !cfg!(debug_assertions) {
         return None;
     }
-    let (out, log) = vm_trace(&image(&program(name)), &["/prog"]);
+    let (out, log) = vm_trace(image(&program(name)), &["/prog"]);
     assert_eq!(out.exit, Exit::Code(0), "{log}");
     let marker = |l: &str| l.split(' ').nth(3) == Some("getppid");
     let lines: Vec<&str> = log.lines().filter(|l| l.contains(" = ")).collect();
@@ -256,7 +267,7 @@ fn a_trace_changes_nothing() {
         let mut journal = Vec::new();
         let mut record =
             Record::new(Live::new(Captured::default()), &mut journal, &header).unwrap();
-        let mut vm = kernook::boot(&image, &header.run, false).unwrap();
+        let mut vm = kernook::boot(image, &header.run, false).unwrap();
         let mut trace = Vec::new();
         let ran = if traced {
             kernook::run_with(&mut vm, &mut record, Some((Tracing::Lines, &mut trace)), None)
@@ -281,7 +292,7 @@ fn a_trace_changes_nothing() {
 #[test]
 fn a_report_names_where_the_kernel_is() {
     let image = image(&program("hot"));
-    let mut vm = kernook::boot(&image, &test_run(&["/prog"], &[], "/"), false).unwrap();
+    let mut vm = kernook::boot(image, &test_run(&["/prog"], &[], "/"), false).unwrap();
     kernook::profile::probe(&vm, &[kernook::profile::HANDLE_SYSCALL]).unwrap();
     let mut host = Live::new(Captured::default());
     let at = kernook::profile::HANDLE_SYSCALL;
@@ -302,7 +313,7 @@ fn a_report_names_where_the_kernel_is() {
 /// blocked read's line took the next thread's result.
 #[test]
 fn a_trace_follows_thread_switches() {
-    let (out, trace) = vm_trace(&image(&program("pingpong")), &["/prog"]);
+    let (out, trace) = vm_trace(image(&program("pingpong")), &["/prog"]);
     assert_eq!(out.exit, Exit::Code(0), "{trace}");
     // Lines: position, time, thread, name, three arguments, "=", the result.
     let lines = trace.lines().map(|l| l.split(' ').collect::<Vec<_>>());
@@ -366,7 +377,7 @@ fn deadlines_wake_in_order_and_once() {
     if !cfg!(debug_assertions) {
         return;
     }
-    let (_, trace) = vm_trace(&image(&program("deadlines")), &["/prog"]);
+    let (_, trace) = vm_trace(image(&program("deadlines")), &["/prog"]);
     // A line: position, time, tid, name, three arguments, "=", the result.
     let tries = |name: &str| -> Vec<String> {
         let lines = trace.lines().map(|l| l.split(' ').collect::<Vec<_>>());
@@ -645,7 +656,7 @@ fn forty_symlinks_open_and_forty_one_are_eloop() {
 #[test]
 fn nofile() {
     assert_same_as_host(&program("nofile"));
-    let (out, log) = vm_log(&image(&program("nofile")), &["/prog", "select"], &[], "/", None);
+    let (out, log) = vm_log(image(&program("nofile")), &["/prog", "select"], &[], "/", None);
     assert!(out.output.ends_with("select past FD_SETSIZE: -22\n"), "{}", out.output);
     assert!(log.contains("missing select past fd 1024"), "{log}");
 }
@@ -658,7 +669,7 @@ fn nofile() {
 #[test]
 fn epollnest() {
     assert_same_as_host(&program("epollnest"));
-    let (out, log) = vm_log(&image(&program("epollnest")), &["/prog", "past"], &[], "/", None);
+    let (out, log) = vm_log(image(&program("epollnest")), &["/prog", "past"], &[], "/", None);
     let past = "edge: outer 1, inner 1, then outer 1\n\
         a loop: [0, 0], poll 0, waits (0, 0, 0) (0, 0, 0)\n\
         a loop, b's pipe written: poll 1, waits 1 1\n\
@@ -703,7 +714,7 @@ fn rdrand_is_sigill() {
     if !fs::read_to_string("/proc/cpuinfo").unwrap().contains("GenuineIntel") {
         return;
     }
-    let (out, log) = vm_log(&image(&program("rdrand")), &["/prog"], &[], "/", None);
+    let (out, log) = vm_log(image(&program("rdrand")), &["/prog"], &[], "/", None);
     assert_eq!(out.exit, Exit::Code(132), "{log}");
     assert!(log.contains("missing an undefined instruction (SIGILL)"), "{log}");
 }
@@ -806,7 +817,7 @@ fn zeroread() {
     let record = Record::new(Live::new(host), &mut journal, &header);
     let finish =
         |record: Record<Live<NothingYet>, _>, _: &Exit| record.finish().map(|h| h.source.captured);
-    let (vm, _) = run_on(&image, &header.run, true, record.unwrap(), finish);
+    let (vm, _) = run_on(image, &header.run, true, record.unwrap(), finish);
     let host = expected(&program("zeroread"));
     assert_eq!((vm.output, vm.exit), (host.output, host.exit));
 }
@@ -826,8 +837,8 @@ fn manychannels() {
     let record = Record::new(Live::new(host), &mut journal, &header);
     let finish =
         |record: Record<Live<NothingYet>, _>, _: &Exit| record.finish().map(|h| h.source.captured);
-    let first = run_on(&image, &header.run, true, record.unwrap(), finish);
-    assert_eq!(first, replay(&image, &journal, true), "a run and its replay differ");
+    let first = run_on(image, &header.run, true, record.unwrap(), finish);
+    assert_eq!(first, replay(image, &journal, true), "a run and its replay differ");
     let (out, log) = first;
     assert_eq!(log.matches("missing more than 8190 host channels at once").count(), 1, "{log}");
     let mut expected: String =
@@ -873,7 +884,7 @@ fn copyup() {
     if !cfg!(debug_assertions) {
         return;
     }
-    let (out, log) = vm_trace(&image(&program("copyup")), &["/prog", "frames"]);
+    let (out, log) = vm_trace(image(&program("copyup")), &["/prog", "frames"]);
     assert_eq!(out.exit, Exit::Code(0), "{log}");
     let marked = log.lines().filter(|l| l.split(' ').nth(3) == Some("getppid"));
     let frames = marked.map(|l| {
@@ -893,7 +904,7 @@ fn copyup() {
 /// over by the next to use RAM).
 #[test]
 fn a_copy_up_that_fails_keeps_the_image() {
-    let out = vm(&image_named(&program("copyup"), "copyup-full"), &["/prog", "full"]);
+    let out = vm(image_named(&program("copyup"), "copyup-full"), &["/prog", "full"]);
     assert_eq!(out.exit, Exit::Code(0), "{out:?}");
     assert_eq!(out.output, "written with RAM full: status 0x7\nthen read: Ok(\"xxxx\")\n");
 }
