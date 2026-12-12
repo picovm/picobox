@@ -70,7 +70,7 @@ what programs mean to be random repeats.
 ```sh
 ./wl.sh run python:3-slim python3 -c 'import random; print(random.random())'
 ./wl.sh run python:3-slim python3 -c 'import uuid; print(uuid.uuid4())'
-./wl.sh run python:3-slim bash -c 'for i in 1 2 3; do echo $i & done; wait'   # the same order
+./wl.sh run python:3-slim bash -c 'for i in 1 2 3 4 5; do (seq 20000 >/dev/null; echo -n "$i ") & done; wait'   # racing jobs: one order
 ./wl.sh run busybox:musl date                     # Wed May 13 02:21:49 UTC 2026: when the image was made
 ./wl.sh run python:3-slim python3 -c 'import time; time.sleep(3600); print("an hour later, at once")'
 ```
