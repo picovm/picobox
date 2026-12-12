@@ -358,6 +358,12 @@ pub(crate) fn switched_to(t: &mut Thread) {
     }
 }
 
+/// Thread `t` waits, parked on `on` with no deadline, until an `unpark`
+/// of it (a vfork parent, for its child's exec or exit).
+pub(crate) fn park(t: &mut Thread, on: Key) {
+    t.run = Run::Parked { on, deadline: None };
+}
+
 /// Thread `t` exited: its waits are stale, its slot free once out of the
 /// run queue.
 pub(crate) fn exit(t: &mut Thread) {

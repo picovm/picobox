@@ -304,7 +304,7 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
         t.signals.altstack = me.signals.altstack.clone();
     }
     if has(CLONE_VFORK) {
-        me.run = Run::Parked { on: Key::Vfork(tid), deadline: None };
+        wait::park(me, Key::Vfork(tid));
     }
     // The first exited thread's slot not in the run queue (one there would
     // be queued twice), or a new one.
