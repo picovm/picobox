@@ -223,8 +223,7 @@ fn memory(addr: u64, len: usize) -> &'static mut [u8] {
 
 /// The program's memory, at an address it passed us.
 pub fn bytes(addr: u64, len: usize) -> Result<&'static [u8]> {
-    check(addr, len)?;
-    Ok(memory(addr, len))
+    Ok(bytes_mut(addr, len)?)
 }
 
 pub fn bytes_mut(addr: u64, len: usize) -> Result<&'static mut [u8]> {
