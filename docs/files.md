@@ -451,11 +451,13 @@ mis-homes: eventfd out of poll.rs,
 stdin and the output channels out of `Dev`, a socket file holding its
 socket in place of socket.rs's table.
 
-Order: the /proc router first (on today's tree, with the proc-pid rows),
-then a branch whose first commit is that trait, with the format bump
-the 64-byte record, the stored parent, and the kernel's layer need
-together; if it loses, only the kernel's layer, the router, and the
-trait (if it measures) stay.
+Order: /proc stays boot-made nodes, the proc-pid rows over them (a
+router of its own cost +142 lines and find +1.4% for startup -5.3%,
+2026-11-12, the measurements: it waits for the kernel's layer); then a
+branch whose first commit is that trait, with the format bump the
+64-byte record, the stored parent, and the kernel's layer need together;
+if it loses, only the kernel's layer and the trait (if it measures)
+stay.
 
 Considered and not taken (so not proposed again without a new reason):
 
