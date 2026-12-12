@@ -665,7 +665,9 @@ environments with the client `pbox` is, no protocol of its own:
 - `Env.open(name)`, `.name`; `.exec(argv, cwd=None, env=None, stdin=b"",
   timeout=None)` returns a `Result` (`stdout`, `stderr`, bytes;
   `exit_code`, the low byte as `pbox exec` exits with it; `index`,
-  `--at`'s); `.branch() -> Env`, `.snapshot() -> Snapshot`,
+  `--at`'s); `.branch() -> Env` (a port its copy couldn't take on the host is
+  served guest-only; the reason is not printed, only in its record's
+  `unreachable`, as `picobox.list()` shows), `.snapshot() -> Snapshot`,
   `.checkpoint(path)`, `.stop()`, and `with ... as env:`, which stops
   it; `Snapshot.start() -> Env`, `.checkpoint(path)`, `.drop()`, `.name`; `picobox.list()`,
   every environment and snapshot there is, this process's or not, a
