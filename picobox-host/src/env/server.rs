@@ -58,9 +58,10 @@ pub struct Server {
     /// The responses the VM has been given, its journal's (`--at`'s)
     /// index: a copy's goes on from its original's, as its journal does.
     pub index: u64,
-    /// With `--end-with`, a pidfd of its owner, the process that started
-    /// it (a copy's: its original's, inherited): readable once the owner
-    /// has ended, and then the server ends too (`stdin`, `snapshot_child`).
+    /// With `--end-with` (or `Options::ends_with_us`), a pidfd of its
+    /// owner, the process that started it (a copy's: its original's,
+    /// inherited): readable once the owner has ended, and then the server
+    /// ends too (`stdin`, `snapshot_child`).
     owner: Option<OwnedFd>,
     /// What its idle wait polls (`stdin_fd`): an epoll of the listener and
     /// the owner's pidfd (`waits`).
@@ -121,7 +122,7 @@ impl Server {
         })
     }
 
-    /// Whether the owner (`--end-with`'s) has ended.
+    /// Whether the owner (`--end-with`'s, `ends_with_us`'s) has ended.
     fn orphaned(&self) -> bool {
         self.owner.as_ref().is_some_and(|owner| readable(owner.as_raw_fd(), 0))
     }

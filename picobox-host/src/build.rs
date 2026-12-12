@@ -460,8 +460,13 @@ impl Building<'_> {
         // Its own command: none needed, the RUN is an exec.
         let entrypoint = Some("true");
         let memory = self.memory;
-        let opts =
-            env::Options { journal: Some(journal), entrypoint, memory, ..Default::default() };
+        let opts = env::Options {
+            journal: Some(journal),
+            entrypoint,
+            memory,
+            ends_with_us: true, // the RUN's VM ends with the build, killed too
+            ..Default::default()
+        };
         let stored = self.stored()?;
         let Some((layers, header)) = env::plan(self.data, stored, &[], &opts)? else {
             unreachable!("an entrypoint is a command")

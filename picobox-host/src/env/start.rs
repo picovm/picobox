@@ -120,6 +120,10 @@ pub struct Options<'a> {
     /// `Server::owner` for the copies, which outlive what they were copied
     /// from): a Python program's environments end with it.
     pub end_with: Option<u32>,
+    /// The forked server ends when this process does (`Server::owner`
+    /// holds a pidfd of it): a build's RUN, since a SIGKILL or ^C to the
+    /// build doesn't reach the server, a process group of its own.
+    pub ends_with_us: bool,
 }
 
 /// A run planned: its image's layers, and its header.
@@ -190,13 +194,16 @@ pub fn start(
     let journal = opts.journal.map(absolute).transpose()?;
     // Held here, so a taken address fails before the fork; the child keeps it.
     let (addr, held) = listen_at(opts.addr)?;
+    let us = opts.ends_with_us.then(process::id);
+    // Opened here, so a starter gone before the fork's child looks is seen
+    // (its pid then perhaps another's); the child inherits it.
+    let owner = opts.end_with.or(us).map(pidfd).transpose()?;
     // The environment ready to serve: its VM booted, its socket bound (so
     // the socket names this process as its peer: `pbox stop` kills it by
     // that pid if it is too busy to answer), and its recording begun.
     let booted = || -> Result<(Vm, Served), Box<dyn Error>> {
         close_inherited()?;
         let out = self::journal(journal.as_deref())?;
-        let owner = opts.end_with.map(pidfd).transpose()?;
         // From its record on, what is made here is removed by this process
         // if the start fails (by `Server`'s drop once there is one), never
         // by the starter, which may find a name another start took.

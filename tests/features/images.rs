@@ -14,6 +14,7 @@ use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 fn busybox() -> &'static [ImageFile] {
     image(&reference("busybox"))
@@ -727,6 +728,7 @@ fn a_builds_runs_leave_it_no_zombie() {
     let dir = std::env::temp_dir().join(format!("pbox-build-zombies-{}", std::process::id()));
     remove(&dir);
     let owned = Owned { envs: Vec::new(), image: String::new(), dir: dir.clone() };
+    let _left = Left(dir.clone()); // a hung build, its servers: killed
     fs::create_dir_all(&dir).unwrap();
     let steps = "RUN true\nRUN true\nRUN sleep 3\n";
     fs::write(dir.join("Dockerfile"), format!("FROM {}\n{steps}", reference("busybox"))).unwrap();
@@ -736,18 +738,79 @@ fn a_builds_runs_leave_it_no_zombie() {
     // Counted when two samples in a row see them: a server's parent is one
     // for the moment before its reaping.
     let (mut most, mut before) = (0, 0);
+    let deadline = Instant::now() + Duration::from_secs(60);
     let status = loop {
         if let Some(status) = build.try_wait().unwrap() {
             break status;
         }
+        assert!(Instant::now() < deadline, "the build ran past 60 s");
         let now = zombies_of(build.id());
         most = most.max(now.min(before));
         before = now;
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        std::thread::sleep(Duration::from_millis(50));
     };
     assert!(status.success(), "the build failed");
     assert_eq!(most, 0, "zombies of the build's RUNs");
     drop(owned);
+}
+
+/// A build killed mid-RUN (SIGKILL, or a ^C, which misses the server's
+/// group) takes the RUN's environment with it: its server, the build's
+/// grandchild, child of nothing that waits for it, served an idle VM
+/// forever otherwise.
+#[test]
+fn a_killed_build_leaves_no_environment() {
+    let dir = std::env::temp_dir().join(format!("pbox-build-killed-{}", std::process::id()));
+    remove(&dir);
+    let owned = Owned { envs: Vec::new(), image: String::new(), dir: dir.clone() };
+    let left = Left(dir.clone());
+    fs::create_dir_all(&dir).unwrap();
+    let dockerfile = format!("FROM {}\nRUN echo begun; sleep 30\n", reference("busybox"));
+    fs::write(dir.join("Dockerfile"), dockerfile).unwrap();
+    let mut build = Command::new(picobox_tests::pbox());
+    build.args(["build", "--no-cache", dir.to_str().unwrap()]);
+    build.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
+    let mut build = build.spawn().unwrap();
+    // Killed mid-RUN: once its command has begun (its output on the build's stderr).
+    let stderr = std::io::BufReader::new(build.stderr.take().unwrap());
+    let mut lines = std::io::BufRead::lines(stderr).map_while(Result::ok);
+    assert!(lines.any(|line| line == "begun"), "the RUN never began");
+    build.kill().unwrap();
+    build.wait().unwrap();
+    // Its command killed as its client went, the server, idle, sees its
+    // owner gone: well before `sleep 30` would end.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !left.pids().is_empty() {
+        assert!(Instant::now() < deadline, "left running: {:?}", left.pids());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    drop(owned);
+}
+
+/// The processes whose command line names a test's directory: the builds
+/// it started and their servers, forks that keep their starter's command
+/// line. Killed when dropped, so a test that fails leaves none running.
+struct Left(PathBuf);
+
+impl Left {
+    fn pids(&self) -> Vec<u32> {
+        // A whole argument, not a longer path holding it (another run's dir).
+        let named = self.0.to_str().unwrap().as_bytes();
+        let proc = fs::read_dir("/proc").unwrap();
+        let pids = proc.filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok());
+        let cmdline = |pid: &u32| fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+        let names_it = |pid: &u32| cmdline(pid).split(|&b| b == 0).any(|arg| arg == named);
+        pids.filter(names_it).collect()
+    }
+}
+
+impl Drop for Left {
+    fn drop(&mut self) {
+        for pid in self.pids() {
+            // SAFETY: a signal, no memory involved.
+            unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+        }
+    }
 }
 
 /// `pbox build`'s step cache: two Dockerfiles sharing FROM, a COPY and a

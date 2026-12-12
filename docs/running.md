@@ -169,7 +169,11 @@ the server, inherit, and each one's idle wait polls it beside the
 API socket (an epoll of the two is its `stdin_fd`), ending as a stop
 does once the owner has ended; so a copy outlives what it was copied
 from, and ends with the owner, a copy busy with a command once that
-command ends. `pbox replay <journal> --at` and `pbox restore
+command ends. A build's RUN's environment, forked as `pbox run -d`'s,
+has the build as its owner the same way, so a
+build killed or interrupted mid-RUN, whose process group the server's
+is not, leaves no VM behind: the build is also the RUN's client, so
+its end kills the RUN's command too, and the server, idle, ends. `pbox replay <journal> --at` and `pbox restore
 <file>` make a snapshot (Restore and Replay to an index, below), which
 forks; with `--end-with <pid>` its process holds a pidfd of `<pid>` as
 an owner, as a copy's, so it and its branches end once that process
