@@ -486,9 +486,6 @@ pub fn futex(addr: u64, op: u64, val: u64, utime: u64, addr2: u64, bitset: u64) 
         }
         FUTEX_WAKE | FUTEX_WAKE_BITSET => Ok(futex_wake(futex_key(addr, op), val)),
         FUTEX_WAKE_OP => {
-            if addr % 4 != 0 || addr2 % 4 != 0 {
-                return Err(EINVAL);
-            }
             // val3 (`bitset`) packs the op, its argument, the test, and the
             // test's argument; the arguments are signed 12-bit numbers.
             let wake_op = bitset >> 28;

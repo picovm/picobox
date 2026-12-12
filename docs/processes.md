@@ -235,7 +235,7 @@ so a waker that never touched the page still has its frame
 match-any, which glibc passes; any other is logged as missing.
 `FUTEX_WAKE_OP` (VLC's GUI) is Linux's: it wakes on the first word,
 applies its op to the second, and wakes there too if the second's old
-value passes its test. A
+value passes its test (a misaligned word is taken: a known difference from Linux). A
 thread's exit zeroes and wakes its `CLONE_CHILD_CLEARTID` word
 (pthread_join), and the last thread's exit ends the process;
 `exit_group` ends them all. `execve` replaces the program after checking
