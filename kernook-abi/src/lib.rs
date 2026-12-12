@@ -56,43 +56,37 @@ use core::net::{IpAddr, SocketAddr};
 /// (the measurements).
 pub const HYPERCALL_PORT: u16 = 0x10;
 
-/// The calls' numbers, an operation each (docs/vmm.md's table).
-pub const CONNECT: u32 = 1;
-pub const CONNECT_STATUS: u32 = 2;
-pub const DATAGRAM: u32 = 3;
-pub const LISTEN: u32 = 4;
-pub const ACCEPT: u32 = 5;
-pub const READ_STDIN: u32 = 6;
-pub const RECV: u32 = 7;
-pub const SEND: u32 = 8;
-pub const SEND_TO: u32 = 9;
-pub const WRITE_OUTPUT: u32 = 10;
-pub const SHUTDOWN: u32 = 11;
-pub const CLOSE: u32 = 12;
-pub const WAIT: u32 = 13;
-pub const RELEASE: u32 = 14;
-pub const EXIT: u32 = 15;
-pub const PANIC: u32 = 16;
-/// The calls' names, by number (0 none of them), for people reading them.
-pub const OP_NAMES: [&str; 17] = [
-    "?",
-    "CONNECT",
-    "CONNECT_STATUS",
-    "DATAGRAM",
-    "LISTEN",
-    "ACCEPT",
-    "READ_STDIN",
-    "RECV",
-    "SEND",
-    "SEND_TO",
-    "WRITE_OUTPUT",
-    "SHUTDOWN",
-    "CLOSE",
-    "WAIT",
-    "RELEASE",
-    "EXIT",
-    "PANIC",
-];
+/// The calls' numbers, a constant an operation (docs/vmm.md's table), and
+/// `OP_NAMES`, their names by number (0 none of them) for people reading
+/// them (the journal's reader has only a response's number): one list, so
+/// a number and its name can't part.
+macro_rules! operations {
+    ($($name:ident = $number:literal,)*) => {
+        $(pub const $name: u32 = $number;)*
+        pub const OP_NAMES: [&str; 17] = ["?", $(stringify!($name)),*];
+        // Numbered in order from 1, so that OP_NAMES[op] is op's name.
+        const _: () = { let mut n = 0; $(n += 1; assert!($number == n);)* };
+    };
+}
+
+operations! {
+    CONNECT = 1,
+    CONNECT_STATUS = 2,
+    DATAGRAM = 3,
+    LISTEN = 4,
+    ACCEPT = 5,
+    READ_STDIN = 6,
+    RECV = 7,
+    SEND = 8,
+    SEND_TO = 9,
+    WRITE_OUTPUT = 10,
+    SHUTDOWN = 11,
+    CLOSE = 12,
+    WAIT = 13,
+    RELEASE = 14,
+    EXIT = 15,
+    PANIC = 16,
+}
 
 /// WAIT's timeout for none: until a channel has an event.
 pub const FOREVER: u64 = u64::MAX;
@@ -271,7 +265,8 @@ impl Hypercall<'_> {
     /// The request in `request` (a head at least), or why it is one the
     /// kernel never makes (a field out of its range, a channel not dialed,
     /// an address not an internet one, data cut short; fields and bytes an
-    /// operation doesn't read are ignored): the guest's kernel is ours, but
+    /// operation doesn't read are ignored, as nothing past here reads
+    /// them, so they can't reach the host): the guest's kernel is ours, but
     /// a program may have taken it over, so this is the boundary's check,
     /// and the only way to a `Hypercall`.
     pub fn decode(request: &[u8]) -> Result<Hypercall<'_>, alloc::string::String> {
@@ -302,12 +297,8 @@ impl Hypercall<'_> {
                     SendTo { channel: channel?, to: inet_addr_exactly(to)?, bytes }
                 }
                 WRITE_OUTPUT => {
-                    let stream = match number {
-                        STDOUT => Stream::Stdout,
-                        STDERR => Stream::Stderr,
-                        LOG => Stream::Log,
-                        _ => return None,
-                    };
+                    let streams = [Stream::Stdout, Stream::Stderr, Stream::Log];
+                    let stream = *streams.iter().find(|&&stream| stream as u32 == number)?;
                     WriteOutput { stream, bytes: data }
                 }
                 SHUTDOWN => {
@@ -350,8 +341,9 @@ impl Hypercall<'_> {
         })
     }
 
-    /// Whether its response brings input from outside (stdin, the
-    /// network), the only responses that carry the host's time.
+    /// Whether its response may bring input from outside (stdin, the
+    /// network): the only responses that may carry the host's time
+    /// (`Response::to`).
     pub fn brings_input(&self) -> bool {
         matches!(self, ReadStdin { .. } | Recv { .. } | Accept { .. } | Wait { .. })
     }
@@ -383,11 +375,14 @@ pub struct Response {
 }
 
 impl Response {
-    /// The response to `call`: `time` kept only if it brings input, so no
-    /// other response carries the host's time.
+    /// The response to `call`, and the one place the time rule is: `time`
+    /// kept only on a response that brings input, one to a call that may
+    /// (`brings_input`) that isn't -errno (a WAIT never is), so no other
+    /// response carries the host's time.
     pub fn to(call: &Hypercall, result: i64, time: u64) -> Response {
         let (Request { op, channel, .. }, ..) = call.parts();
-        Response { op, channel, result, time: if call.brings_input() { time } else { 0 } }
+        let input = call.brings_input() && result >= 0;
+        Response { op, channel, result, time: if input { time } else { 0 } }
     }
 }
 
@@ -640,6 +635,17 @@ mod tests {
             let len = call.encode(&mut buf);
             assert_eq!(Hypercall::decode(&buf[..len]), Ok(call));
         }
+    }
+
+    /// The host's time only on a response that brings input: to a call
+    /// that may, and not -errno.
+    #[test]
+    fn only_input_is_timed() {
+        let channel = Channel::new(FIRST_DIALED).unwrap();
+        let recv = Recv { channel, most: 7, peek: false };
+        let send = Send { channel, bytes: b"x" };
+        let times = [(recv, 3), (recv, -11), (send, 1)].map(|(call, n)| Response::to(&call, n, 9));
+        assert_eq!(times.map(|response| response.time), [9, 0, 0]);
     }
 
     /// A field out of its range is no `Hypercall`: a channel not dialed, a

@@ -19,8 +19,7 @@ use crate::socket::Received;
 use crate::{Global, Result, frame, hypercall, process, would_block};
 use alloc::vec::Vec;
 use core::net::SocketAddr;
-use kernook_abi::Channel as Dialed;
-use kernook_abi::{EDGE, FIRST_DIALED, FOREVER, How, Hypercall, MAX_RECV, MAX_SEND};
+use kernook_abi::{Channel, EDGE, FIRST_DIALED, FOREVER, How, Hypercall, MAX_RECV, MAX_SEND};
 use kernook_abi::{Protocol, SOCKADDR_IN6_SIZE, WAIT_ROOM, inet_addr};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
@@ -65,8 +64,8 @@ struct Known {
 }
 
 /// A channel dialed, hung up and let go when dropped.
-pub struct Channel {
-    pub(crate) id: Dialed,
+pub struct Dialed {
+    pub(crate) id: Channel,
 }
 
 /// STDIN's channel, which a reader of stdin awaits as a socket's.
@@ -79,14 +78,14 @@ fn known(id: u32) -> &'static mut Known {
     CHANNELS.get()[id as usize].as_mut().unwrap()
 }
 
-impl Channel {
+impl Dialed {
     /// A connection the host's listener on this channel accepted, on a new
     /// channel, and its peer; EAGAIN (awaiting one) if none waits.
     /// With no channel free for it (`new_channel` logs it), it is dropped,
     /// ENFILE, as one with no fd for it is (`socket::accept4`): left
     /// queued, the listener would be readable again at once, and a
     /// server's poll loop spin.
-    pub fn accept(&self) -> Result<(Channel, SocketAddr)> {
+    pub fn accept(&self) -> Result<(Dialed, SocketAddr)> {
         let take = |into| {
             let (accepted, from) = hypercall::call(&Hypercall::Accept { listener: self.id, into });
             if accepted == Err(EAGAIN) {
@@ -96,7 +95,7 @@ impl Channel {
         };
         match new_channel(take) {
             Err(EADDRNOTAVAIL) => {
-                let past = Dialed::new(PAST_DIALED).unwrap();
+                let past = Channel::new(PAST_DIALED).unwrap();
                 take(past)?;
                 let _ = hypercall::call(&Hypercall::Close { channel: past });
                 Err(ENFILE)
@@ -116,7 +115,7 @@ impl Channel {
     }
 }
 
-impl Drop for Channel {
+impl Drop for Dialed {
     fn drop(&mut self) {
         let _ = hypercall::call(&Hypercall::Close { channel: self.id });
         CHANNELS.get()[self.id.number() as usize] = None;
@@ -128,7 +127,7 @@ impl Drop for Channel {
 /// than one WAIT carries (`WAIT_ROOM`): one past them could never be waited
 /// on (a reader of stdin awaits STDIN beside them). Refused as a connect is
 /// when Linux's local ports run out.
-fn dial(call: impl FnOnce(Dialed) -> Hypercall<'static>) -> Result<Channel> {
+fn dial(call: impl FnOnce(Channel) -> Hypercall<'static>) -> Result<Dialed> {
     new_channel(|id| hypercall::call(&call(id)).0).map(|(channel, _)| channel)
 }
 
@@ -139,18 +138,18 @@ const PAST_DIALED: u32 = FIRST_DIALED + WAIT_ROOM as u32 - 1;
 
 /// The lowest channel free, once `open` (a dial or an accept on it) made
 /// it the VMM's, and what `open` brought; an error opens none.
-fn new_channel<T>(open: impl FnOnce(Dialed) -> Result<T>) -> Result<(Channel, T)> {
+fn new_channel<T>(open: impl FnOnce(Channel) -> Result<T>) -> Result<(Dialed, T)> {
     let channels = CHANNELS.get();
     let free = |id: &u32| channels.get(*id as usize).is_none_or(Option::is_none);
     let Some(id) = (FIRST_DIALED..PAST_DIALED).find(free) else {
         crate::missing!("more than {} host channels at once", PAST_DIALED - FIRST_DIALED);
         return Err(EADDRNOTAVAIL);
     };
-    let dialed = Dialed::new(id).unwrap();
-    let opened = open(dialed)?;
+    let channel = Channel::new(id).unwrap();
+    let opened = open(channel)?;
     channels.resize_with(channels.len().max(id as usize + 1), || None);
     channels[id as usize] = Some(Known::default());
-    Ok((Channel { id: dialed }, opened))
+    Ok((Dialed { id: channel }, opened))
 }
 
 // ## Connections
@@ -164,19 +163,19 @@ pub enum Outbound {
     /// A stream's connect whose outcome the program hasn't had yet (connect
     /// again, or SO_ERROR, tells it): not connected, though the host's may
     /// be, its bytes coming already.
-    Connecting(Channel, SocketAddr),
-    Connected(Channel, SocketAddr),
+    Connecting(Dialed, SocketAddr),
+    Connected(Dialed, SocketAddr),
     /// A stream whose connect failed, and the program told: no peer, its
     /// channel the host's socket still (a receive, send, or poll asks it)
     /// until a connect again dials anew.
-    Failed(Channel),
+    Failed(Dialed),
     /// A datagram socket: a channel once it sends or connects, and the
     /// peer a connect named, for sends without an address. Until it has a
     /// channel its receivers and pollers wait on its socket's number (`ino`),
     /// and the send (another thread's) that dials the channel wakes them.
     /// `ping`: an ICMP datagram socket (Linux's ping socket), not UDP.
     Datagram {
-        channel: Option<Channel>,
+        channel: Option<Dialed>,
         peer: Option<SocketAddr>,
         ino: u64,
         ping: bool,
@@ -188,7 +187,7 @@ pub enum Outbound {
 /// taken, logged), the listener then the guest's alone; none, unlogged,
 /// for a VM whose listeners are its own (EACCES: no `--addr`); EMFILE
 /// past the VMM's most listeners.
-pub fn listen(at: SocketAddr) -> Result<Option<Channel>> {
+pub fn listen(at: SocketAddr) -> Result<Option<Dialed>> {
     match dial(|channel| Hypercall::Listen { channel, port: at.port() }) {
         Err(EMFILE) => Err(EMFILE),
         Err(EACCES) => Ok(None),
@@ -206,7 +205,7 @@ impl Outbound {
         }
     }
 
-    pub fn channel(&self) -> Option<&Channel> {
+    pub fn channel(&self) -> Option<&Dialed> {
         match self {
             Outbound::Connecting(c, _) | Outbound::Connected(c, _) | Outbound::Failed(c) => Some(c),
             Outbound::Datagram { channel, .. } => channel.as_ref(),
@@ -437,9 +436,9 @@ const FAMILY_LEN: usize = 2;
 fn datagram_channel(
     family: u32,
     ping: bool,
-    channel: &mut Option<Channel>,
+    channel: &mut Option<Dialed>,
     ino: u64,
-) -> Result<Dialed> {
+) -> Result<Channel> {
     if channel.is_none() {
         let v6 = family == AF_INET6;
         let protocol = if ping { Protocol::Icmp } else { Protocol::Udp };

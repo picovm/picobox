@@ -21,7 +21,7 @@
 //! - Route netlink: the canned dumps.
 use crate::file::{OpenFileRef, Target};
 use crate::fs::{self, Body};
-use crate::net::{self, Channel, Outbound};
+use crate::net::{self, Dialed, Outbound};
 use crate::pipe::{self, Pipe, PipeEnd};
 use crate::{Global, Result, fd, process, sched, user, would_block};
 use alloc::collections::{BTreeMap, VecDeque};
@@ -61,7 +61,7 @@ enum State {
     /// loopback, whose connections `accept` takes once the queue is empty
     /// (none: an environment started without `--addr`, past its 64 host
     /// listeners, the host's port taken, or a branch's copy lost it).
-    Listening { queue: VecDeque<SocketRef>, connections: u64, host: Option<Channel> },
+    Listening { queue: VecDeque<SocketRef>, connections: u64, host: Option<Dialed> },
     /// A stream connected inside the guest (below), to `peer`.
     Connected { ends: PipeEnd, peer: Addr },
     /// A Unix datagram socket: its pipe its own queue of datagrams, which a
@@ -587,7 +587,7 @@ pub fn ready(socket: &SocketRef) -> ((bool, bool), u32) {
         State::Netlink(ends) => (ends.ready(), 0),
         State::Listening { queue, host, .. } => {
             sched::wait_on(sched::Key::Object(s.ino)); // a connect wakes it
-            let waiting = !queue.is_empty() || host.as_ref().is_some_and(Channel::acceptable);
+            let waiting = !queue.is_empty() || host.as_ref().is_some_and(Dialed::acceptable);
             ((waiting, false), 0)
         }
         State::Unconnected | State::Host(Outbound::Unconnected) => ((false, true), POLLHUP),
