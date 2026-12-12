@@ -9,7 +9,9 @@
 //! reads it to pick the utility, taking its length unchecked). It execs /proc/self/exe, and that names the
 //! file still (Chrome starts its helpers so). Arguments past a quarter of
 //! the stack rlimit together are E2BIG, and the caller goes on (xargs sizes
-//! its batches by that limit).
+//! its batches by that limit). The new program has the default handlers
+//! but for the ignored, and the default FPU state (MXCSR, x87's control
+//! word). A vfork parent goes on at its child's exec, not its exit.
 
 #![no_std]
 #![no_main]
@@ -50,8 +52,32 @@ fn exe(link: &mut [u8; 256]) -> &[u8] {
     &link[..n.max(0) as usize]
 }
 
+/// The SSE and x87 control words.
+fn fpu_controls() -> (u32, u16) {
+    let (mut mxcsr, mut fcw) = (0u32, 0u16);
+    let (m, f) = (&raw mut mxcsr, &raw mut fcw);
+    unsafe { core::arch::asm!("stmxcsr [{}]", "fnstcw [{}]", in(reg) m, in(reg) f) };
+    (mxcsr, fcw)
+}
+
+/// A signal's handler, as rt_sigaction answers.
+fn handler(sig: u32) -> u64 {
+    let mut old = [0u64; 4];
+    guest::syscall4(__NR_rt_sigaction, sig as u64, 0, old.as_mut_ptr() as u64, 8);
+    old[0]
+}
+
+extern "C" fn nothing(_: i32) {}
+
 fn main() -> u64 {
     let fd_open = |fd| syscall3(__NR_fcntl, fd, F_GETFD as u64, 0) >= 0;
+    if let Some(vforked) = guest::args().nth(1).filter(|a| a.to_bytes().starts_with(b"vfork ")) {
+        // Its parent goes on only now, and writes this pipe.
+        let mut got = [0u8; 1];
+        guest::read((vforked.to_bytes()[6] - b'0') as u64, &mut got);
+        println!("the vfork child, after its exec, read {:?}", got[0] as char);
+        return 0;
+    }
     if guest::args().count() > 2 {
         println!("after exec of /proc/self/exe, the file: {}", exe(&mut [0; 256]).ends_with(b"/b"));
         return 0;
@@ -68,6 +94,10 @@ fn main() -> u64 {
         let mut old = [0u64; 3];
         syscall3(__NR_sigaltstack, 0, old.as_mut_ptr() as u64, 0);
         println!("no alternate signal stack: {}", old[1] as u32 == SS_DISABLE);
+        let (usr1, usr2) = (handler(SIGUSR1), handler(SIGUSR2));
+        println!("SIGUSR1's handler the default: {}, SIGUSR2 ignored: {}", usr1 == 0, usr2 == 1);
+        let (mxcsr, fcw) = fpu_controls();
+        println!("MXCSR {mxcsr:#x}, x87's control word {fcw:#x}");
         let mut link = [0u8; 256];
         let link = exe(&mut link);
         println!(
@@ -119,6 +149,17 @@ fn main() -> u64 {
         guest::exit(1);
     }
     guest::wait(-1);
+    let (r, w) = guest::pipe(0);
+    unsafe { VFORKED = *b"vfork 0\0" };
+    unsafe { VFORKED[6] += r as u8 };
+    let flags = (CLONE_VM | CLONE_VFORK | SIGCHLD) as u64;
+    let top = (&raw mut STACK as u64) + size_of::<[u64; 2048]>() as u64;
+    unsafe { guest::spawn(flags, top, core::ptr::null_mut(), core::ptr::null_mut(), vfork_exec) };
+    guest::write(w, b"x");
+    guest::wait(-1);
+    println!("the vfork parent went on at its child's exec");
+    guest::close(r);
+    guest::close(w);
     // As ./b from its directory, b a hard link to a copy of this program
     // whose first name is gone: /proc/self/exe is still absolute, though no
     // directory lists the name the file was made with.
@@ -157,11 +198,26 @@ fn main() -> u64 {
 }
 
 static mut ALT_STACK: [u8; 16384] = [0; 16384];
+/// The vfork child's argument: "vfork " and the pipe's read end.
+static mut VFORKED: [u8; 8] = [0; 8];
+
+extern "C" fn vfork_exec() {
+    let me = c"/proc/self/exe";
+    let argv = [me.as_ptr(), (&raw const VFORKED).cast(), core::ptr::null()];
+    let envp = [core::ptr::null::<u8>()];
+    syscall3(__NR_execve, me.as_ptr() as u64, argv.as_ptr() as u64, envp.as_ptr() as u64);
+    guest::exit(1);
+}
 
 extern "C" fn thread() {
     // The new program starts without the old one's alternate stack.
     let stack = [(&raw mut ALT_STACK) as u64, 0, 16384];
     syscall3(__NR_sigaltstack, stack.as_ptr() as u64, 0, 0);
+    // Handlers but the ignored, and the FPU's state, are reset.
+    guest::sigaction(SIGUSR1, nothing as *const () as u64, 0);
+    guest::sigaction(SIGUSR2, 1, 0); // SIG_IGN
+    let (mxcsr, fcw) = (0x7f80u32, 0x27fu16); // rounding toward zero; 53-bit precision
+    unsafe { core::arch::asm!("ldmxcsr [{}]", "fldcw [{}]", in(reg) &mxcsr, in(reg) &fcw) };
     unsafe { core::ptr::copy_nonoverlapping(b"new\n".as_ptr(), MAP as *mut u8, 4) };
     let me = c"./m";
     let random = at_random();
