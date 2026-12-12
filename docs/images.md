@@ -30,17 +30,18 @@ and the layers it names that aren't there yet, at once, each checked
 against its digest as it streams in. Every file is written aside and
 renamed into place, so pulls at once (every `wl` shares the store) see
 whole files; the layout's index.json, which every pull (and `remove`) changes, is changed
-under a lock held for that alone, and for `remove` (readers need none). The tests and the
-the benchmarks give podman its images from the layout (`worldline_tests::podman_pull`),
+under a lock held for that alone, and for `remove` (readers need none). Docker, the
+tests' and the benchmarks' reference, reads no layout: it pulls each image from
+its registry by digest (`worldline_tests::container_pull`). The benchmarks give podman its images from the layout (`worldline_tests::podman_pull`),
 so it downloads nothing `wl` has, but for images whose manifest is
 Docker's (Terminal-Bench's): podman reads those only from a registry, and
 converting one would change its digest. An image built locally goes
-into the store with no import of ours: `podman push <image> oci:<dir>`
-writes it as a layout of its own, which `store::adopt` takes in, its
+into the store with no import of ours: `docker save --platform
+linux/amd64 <image>` writes it as a layout of its own (a tar, its one
+manifest the image's, its layers gzip), which `store::adopt` takes in, its
 blobs moved into the store's and its manifest named as a pull names it
-(TUA-Bench's runner); not pushed straight into the
-store's layout, as podman writes index.json in place, where a `wl`
-reading it could catch it half written. Other registries, and logins to
+(TUA-Bench's runner); not unpacked straight into the
+store's layout, whose index.json it would replace. Other registries, and logins to
 them, wait until a benchmark needs them.
 
 Docker Hub limits anonymous pulls (429s in a SWE-bench run); a login

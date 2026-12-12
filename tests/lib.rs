@@ -1,6 +1,6 @@
-//! What the tests share, and the benchmarks take their images, podman's commands,
+//! What the tests share, and the benchmarks take their images, docker's and podman's commands,
 //! and the repo's root from: the images (containers.json, pulled and
-//! mapped as `wl run` does), podman's runs and exports of them, and running
+//! mapped as `wl run` does), docker's and podman's runs and exports of them, and running
 //! a VM in-process with a host that feeds it input and keeps its output
 //! (`Captured`).
 
@@ -87,7 +87,7 @@ pub fn image(reference: &str) -> &'static Mmap {
     })
 }
 
-/// The name podman needs, with the registry.
+/// The name docker and podman need, with the registry.
 pub fn qualified(reference: &str) -> String {
     host::store::qualified(reference).unwrap()
 }
@@ -96,7 +96,7 @@ pub fn qualified(reference: &str) -> String {
 /// into first if need be), so podman downloads nothing; but from its
 /// registry if its manifest is Docker's (Terminal-Bench's images), which
 /// podman reads only from a registry, and converting it would change its
-/// digest. Before `podman_run`, and not inside anything timed (half a
+/// digest. Before `container_run`, and not inside anything timed (half a
 /// second, even when podman has it). Podman's storage refuses a pull while
 /// it is busy ("database is locked": other runs and pulls, the benchmarks'
 /// workers' and other users' of this host), so a pull tries again. Podman's
@@ -131,26 +131,46 @@ pub fn podman_pull(reference: &str) -> Result<(), String> {
 
 const DOCKER_MANIFEST: &str = "application/vnd.docker.distribution.manifest.v2+json";
 
-/// `podman run` with `flags` of `reference` (see `podman_pull`), with the
-/// network as by default; the command to run in it goes after.
-pub fn podman_run(flags: &[&str], reference: &str) -> Command {
-    let mut c = Command::new("podman");
+/// `reference` (pinned) into the storage of `runtime`, docker or podman,
+/// before a run and outside anything timed: podman's from wl's store
+/// (`podman_pull`); docker's from its registry (it reads no OCI layout),
+/// unless it has it: Docker Hub counts each pull against a limit.
+pub fn container_pull(runtime: &str, reference: &str) -> Result<(), String> {
+    if runtime == "podman" {
+        return podman_pull(reference);
+    }
+    let name = qualified(reference);
+    let have = Command::new("docker").args(["image", "inspect", &name]).output().unwrap();
+    if have.status.success() {
+        return Ok(());
+    }
+    let out = Command::new("docker").args(["pull", "-q", &name]).output().unwrap();
+    if !out.status.success() {
+        return Err(format!("{name}: {}", String::from_utf8_lossy(&out.stderr)));
+    }
+    Ok(())
+}
+
+/// `runtime run` (docker or podman) with `flags` of `reference` (see
+/// `container_pull`), with the network as by default; the command goes after.
+pub fn container_run(runtime: &str, flags: &[&str], reference: &str) -> Command {
+    let mut c = Command::new(runtime);
     c.arg("run").args(flags);
     c.arg(qualified(reference));
     c
 }
 
-/// The files of a container podman creates from `reference`, as a tar.
-pub fn podman_export(reference: &str) -> Vec<u8> {
-    let podman = |args: &[&str]| {
-        let out = Command::new("podman").args(args).output().unwrap();
-        assert!(out.status.success(), "podman {args:?}");
+/// The files of a container `runtime` creates from `reference`, as a tar.
+pub fn container_export(runtime: &str, reference: &str) -> Vec<u8> {
+    let cli = |args: &[&str]| {
+        let out = Command::new(runtime).args(args).output().unwrap();
+        assert!(out.status.success(), "{runtime} {args:?}");
         out.stdout
     };
-    podman_pull(reference).unwrap();
-    let id = String::from_utf8(podman(&["create", &qualified(reference)])).unwrap();
-    let tar = podman(&["export", id.trim()]);
-    podman(&["rm", id.trim()]);
+    container_pull(runtime, reference).unwrap();
+    let id = String::from_utf8(cli(&["create", &qualified(reference)])).unwrap();
+    let tar = cli(&["export", id.trim()]);
+    cli(&["rm", id.trim()]);
     tar
 }
 

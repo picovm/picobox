@@ -23,8 +23,8 @@ wl run busybox:musl echo hello            # pulls the image, runs it: hello
 
 Images go in `~/.local/share/worldline`, pulled on first use; `data` in
 the checkout links there. `./setup.sh --all` adds the runtimes
-`./test.sh --all` and the benchmark compare against: podman (the tests'
-reference), docker (the task suites'), and gVisor.
+`./test.sh --all` and the benchmark compare against: docker (the
+reference), podman, and gVisor.
 
 ## Examples
 
@@ -49,7 +49,7 @@ A browser: Chromium, from Selenium's image, loads a page and runs its script.
 wl run --entrypoint /usr/lib/chromium/chromium selenium/standalone-chromium --headless --no-sandbox --use-gl=disabled --log-level=3 --dump-dom 'data:text/html,<script>document.write(6*7)</script>'   # ...<body>42</body>...
 ```
 
-Each change is checked against podman on the images and commands in
+Each change is checked against docker on the images and commands in
 [`tests/containers.json`](tests/containers.json).
 
 ### The same every time
