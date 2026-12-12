@@ -132,8 +132,8 @@ macro_rules! unsupported {
 extern "C" fn kmain() -> ! {
     arch::init();
     // The boot block, as the VMM wrote it in the call area: read before
-    // the first call, which writes over it (none before the heap, and the
-    // log on only after: a debug build's allocation trace logs).
+    // the first call, which writes over it (none before the heap, nor
+    // before the log is on: no line logged meanwhile can reach it).
     let (start, end) = HYPERCALL_AREA;
     let block = unsafe { core::slice::from_raw_parts(phys(start), (end - start) as usize) };
     let (boot, strings) = read_boot(block);

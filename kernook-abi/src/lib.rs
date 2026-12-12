@@ -212,10 +212,6 @@ impl Hypercall<'_> {
     #[inline]
     pub fn encode(&self, buf: &mut [u8]) -> usize {
         let (request, fixed, bytes) = self.parts();
-        // An address's bytes made before anything is written: they take
-        // from the heap, which a debug kernel's allocation trace may log
-        // from, a call of its own in this buffer.
-        let address = if let Fixed::Address(at) = fixed { sockaddr(at) } else { Vec::new() };
         write_head(buf, request);
         let data = &mut buf[REQUEST_HEAD..];
         let n = match fixed {
@@ -224,9 +220,10 @@ impl Hypercall<'_> {
                 data[..size_of::<u64>()].copy_from_slice(&ns.to_le_bytes());
                 size_of::<u64>()
             }
-            Fixed::Address(_) => {
-                data[..address.len()].copy_from_slice(&address);
-                address.len()
+            Fixed::Address(at) => {
+                let at = sockaddr(at);
+                data[..at.len()].copy_from_slice(&at);
+                at.len()
             }
         };
         data[n..][..bytes.len()].copy_from_slice(bytes);
