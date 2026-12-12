@@ -66,7 +66,7 @@ pub fn select(n: u64, sets: [u64; 3], timeout: Option<u64>) -> Result<u64> {
             continue;
         }
         let ready = fd::get(fd as u64)?.borrow().ready();
-        for (i, event) in [POLLIN, POLLOUT, 0].into_iter().enumerate() {
+        for (i, event) in [POLLIN, POLLOUT].into_iter().enumerate() {
             if want[i][byte] & bit != 0 && ready & event != 0 {
                 got[i][byte] |= bit;
                 found += 1;
@@ -134,7 +134,8 @@ pub fn epoll_ctl(epfd: u64, op: u64, fd: u64, event: u64) -> Result<u64> {
 pub fn epoll_pwait(epfd: u64, events: u64, max: u64, timeout: u64) -> Result<u64> {
     let map = interests(epfd)?;
     let mut map = map.borrow_mut();
-    let out = user::bytes_mut(events, max as usize * EVENT_SIZE)?;
+    // EFAULT before any interest is marked reported.
+    user::bytes_mut(events, max as usize * EVENT_SIZE)?;
     let mut n = 0;
     for interest in map.values_mut() {
         if n == max as usize {
@@ -148,9 +149,8 @@ pub fn epoll_pwait(epfd: u64, events: u64, max: u64, timeout: u64) -> Result<u64
         interest.reported = now;
         interest.seen = proc::event_count();
         if report != 0 {
-            let e = &mut out[n * EVENT_SIZE..][..EVENT_SIZE];
-            e[offset_of!(epoll_event, events)..][..4].copy_from_slice(&report.to_le_bytes());
-            e[offset_of!(epoll_event, data)..][..8].copy_from_slice(&interest.data.to_le_bytes());
+            let event = epoll_event { events: report, data: interest.data };
+            user::write_struct(events + (n * EVENT_SIZE) as u64, &event)?;
             if interest.events & EPOLLONESHOT != 0 {
                 interest.events = 0;
             }

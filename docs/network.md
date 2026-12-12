@@ -24,8 +24,9 @@ Listening, or connecting to a listener in the guest, replaces a host
 socket, hanging up its channel. A connected socket's connect is `EISCONN` (a
 datagram socket may connect again), a listening one's `EINVAL`, and so is
 listening once connected inside the guest. The type, family, own address
-once bound, and options are the socket's in every state; `net.rs`'s `addr`
-reads and writes the addresses.
+once bound, and options are the socket's in every state. The end of
+`net.rs` reads and writes addresses; a bind's and a connect's (an internet
+one's port and IP, a Unix one's path) are `net/local.rs`'s, their only user.
 
 Internet sockets go to the VMM at the socket level, as gVisor's host
 network and libkrun's TSI do: the VMM holds a host socket for each

@@ -53,6 +53,19 @@ fn main() -> u64 {
     guest::write(w, b"x");
     println!("after a write: {:?}", poll(ep));
     println!("still readable: {:?}", poll(ep)); // level-triggered
+    // Two ready at once, each its own struct epoll_event (sorted: the order
+    // is Linux's ready list's).
+    add(ep, w, EPOLLOUT, 8);
+    let mut events = [0u8; 24];
+    let n = sys(__NR_epoll_pwait, ep, events.as_mut_ptr() as u64, 2, 0);
+    let mut got = [0, 1].map(|i| {
+        let e = &events[i * 12..][..12];
+        let data = u64::from_le_bytes(e[4..].try_into().unwrap());
+        (data, u32::from_le_bytes(e[..4].try_into().unwrap()))
+    });
+    got.sort_unstable();
+    println!("two ready: {n}, {got:?}");
+    sys(__NR_epoll_ctl, ep, EPOLL_CTL_DEL as u64, w, 0);
 
     let ep2 = syscall3(__NR_epoll_create1, 0, 0, 0) as u64;
     add(ep2, r, EPOLLIN | EPOLLET, 9);
@@ -144,11 +157,12 @@ fn main() -> u64 {
     let iov = [h.as_ptr() as u64, 1, i.as_ptr() as u64, 1];
     let msg = [0, 0, iov.as_ptr() as u64, 2, 0, 0, 0];
     let sent = sys(__NR_sendmsg, a, msg.as_ptr() as u64, 0, 0);
+    // Received over two iovecs, a byte in the first.
     let mut got = [0u8; 8];
-    let iov = [got.as_mut_ptr() as u64, got.len() as u64];
-    let msg = [0, 0, iov.as_ptr() as u64, 1, 0, 0, 0];
-    let n = sys(__NR_recvmsg, b, msg.as_ptr() as u64, 0, 0) as usize;
-    println!("seqpacket: sent {sent}, got {:?}", core::str::from_utf8(&got[..n]));
+    let iov = [got.as_mut_ptr() as u64, 1, got[4..].as_mut_ptr() as u64, 4];
+    let msg = [0, 0, iov.as_ptr() as u64, 2, 0, 0, 0];
+    let n = sys(__NR_recvmsg, b, msg.as_ptr() as u64, 0, 0);
+    println!("seqpacket: sent {sent}, got {n}: {:?}", core::str::from_utf8(&got));
     let empty = sys(__NR_recvfrom, b, got.as_mut_ptr() as u64, 8, MSG_DONTWAIT as u64);
     println!("MSG_DONTWAIT: EAGAIN {}", -empty == EAGAIN as i64);
     // Its type, what waits (FIONREAD: both messages), a peek

@@ -88,15 +88,11 @@ macro_rules! unsupported {
     }};
 }
 
-/// The boot information's fixed part, as the VMM wrote it.
-fn boot() -> kernook_abi::Boot {
-    unsafe { BOOT.cast::<kernook_abi::Boot>().read_unaligned() }
-}
-
 #[unsafe(no_mangle)]
 extern "C" fn kmain() -> ! {
     arch::init();
-    let boot = boot();
+    // The boot information's fixed part, as the VMM wrote it.
+    let boot = unsafe { BOOT.cast::<kernook_abi::Boot>().read_unaligned() };
     *vmm::LOGGING.get() = boot.log;
     *vmm::TRACING.get() = boot.trace;
     time::init(boot.boot_time_ns);

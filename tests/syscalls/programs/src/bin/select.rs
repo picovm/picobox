@@ -31,6 +31,11 @@ fn main() -> u64 {
     let (rp, wp) = (read.as_mut_ptr() as u64, write.as_mut_ptr() as u64);
     let n = syscall6(__NR_select, w + 1, rp, wp, 0, tv.as_ptr() as u64, 0);
     println!("select: {n}, read {:#x}, write {:#x}", read[0], write[0]);
+    // An exceptional condition never comes: that set comes back empty.
+    let (mut write, mut except) = (set(w), set(w));
+    let (wp, ep) = (write.as_mut_ptr() as u64, except.as_mut_ptr() as u64);
+    let n = syscall6(__NR_select, w + 1, 0, wp, ep, tv.as_ptr() as u64, 0);
+    println!("except: {n}, write {:#x}, except {:#x}", write[0], except[0]);
 
     let mut read = set(r);
     let n = pselect6(r + 1, &mut read, Some([0, 10_000_000]));

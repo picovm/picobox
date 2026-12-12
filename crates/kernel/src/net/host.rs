@@ -96,7 +96,7 @@ impl HostSocket {
     }
 
     /// A stream's connect goes on in the background: a non-blocking one's
-    /// poll says when it is done, `connect_error` how (requests' connect
+    /// poll says when it is done, SO_ERROR how (requests' connect
     /// timeouts wait so); a blocking one waits for it. A datagram socket's
     /// only names the peer, for sends without an address.
     pub fn connect(&mut self, addr: &[u8], nonblock: bool) -> Result<u64> {
@@ -128,7 +128,7 @@ impl HostSocket {
     /// How a connect that went on is going: done, going on, or failed (and
     /// then not connected): a DIAL again asks the host, as Linux's
     /// repeated connect answers it.
-    fn connected(&mut self) -> Result<bool> {
+    pub fn connected(&mut self) -> Result<bool> {
         let id = self.channel.unwrap();
         let peer = self.peer.clone().unwrap();
         match vmm::call(DIAL, id, 0, AGAIN, &[&peer]).0 {
@@ -146,12 +146,6 @@ impl HostSocket {
                 Err(e)
             }
         }
-    }
-
-    /// How a connect that went on went (SO_ERROR): 0 if done or still going
-    /// on, or else its error, and then not connected.
-    pub fn connect_error(&mut self) -> u32 {
-        if self.connecting { self.connected().err().unwrap_or(0) } else { 0 }
     }
 
     /// A receive (see `super::recv`): a datagram and its sender, or a
@@ -224,11 +218,14 @@ impl HostSocket {
         if let Some(e) = self.error.take() {
             return Err(e);
         }
-        let to = match () {
-            _ if self.stream => Vec::new(),
-            _ if to.is_empty() => self.peer.clone().ok_or(EDESTADDRREQ)?,
-            _ if to.len() > SOCKADDR_STORAGE => return Err(EINVAL),
-            _ => to.to_vec(),
+        let to = if self.stream {
+            Vec::new()
+        } else if to.is_empty() {
+            self.peer.clone().ok_or(EDESTADDRREQ)?
+        } else if to.len() > SOCKADDR_STORAGE {
+            return Err(EINVAL);
+        } else {
+            to.to_vec()
         };
         let bytes = &bytes[..bytes.len().min(vmm::MAX_SEND - to.len())];
         loop {
