@@ -69,16 +69,22 @@ syscall takes no time. There is no vDSO, so libc asks the kernel.
 
 ## Randomness
 
-Every source a program can draw on gives the same values every run:
+Every source a program can draw on gives the same values every run of
+one seed:
 
-- `getrandom`, `/dev/random`, and `/dev/urandom`: an xorshift64 from a
-  fixed seed (`time::random`).
+- `getrandom`, `/dev/random`, and `/dev/urandom`: an xorshift64
+  (`time::random`) from a fixed state XORed with the boot block's seed
+  (`nook run --seed N`, a u32, 0 by default) times the golden ratio, so
+  nearby seeds give unrelated streams and none gives xorshift's stuck
+  state 0. The journal's header records the seed, so a replay draws the
+  same stream.
 - `AT_RANDOM`, the 16 bytes glibc takes its stack canary and pointer
   guard from: the next 16 of the same stream, so each program has its own
   (`exec.rs`).
 - `rdtsc` and `rdtscp`: virtual time plus noise from a second state
   (`time::tsc`), kept apart so that how often a program reads the clock
-  doesn't change what `getrandom` gives.
+  doesn't change what `getrandom` gives. The seed doesn't reach it: its
+  noise is the same under every seed.
 - `RDRAND` and `RDSEED` are absent from the pinned CPUID (`vmm.md`), and
   there is no address randomization.
 
@@ -99,5 +105,10 @@ still only rises. The entropy is not real, and need not be: nothing in
 the VM is unpredictable to someone holding the image and the inputs,
 which is what makes a run repeat.
 
-The cost: every environment draws the same stream, so N branches from one
-point make the same random choices unless their inputs differ.
+The cost: every environment of one seed draws the same stream, so N
+branches from one point make the same random choices unless their inputs
+differ (a branch goes on with its parent's state; the seed is taken only
+at boot). N seeds give N runs, each the same every time. One stream
+shared by every process is no source of reward noise on the tasks
+measured: shifting it by a byte changed no reward on 17 SWE-bench pytest
+tasks (a time review).

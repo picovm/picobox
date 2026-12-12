@@ -122,6 +122,20 @@ fn replay_log() {
     assert!(stderr.contains("missing /proc/no-such-file"), "{stderr}");
 }
 
+/// `--seed` reaches the guest's random bytes, and a journal recorded with
+/// it replays them without it (the seed is in its header).
+#[test]
+fn a_seed_replays() {
+    let journal = concat!(env!("CARGO_TARGET_TMPDIR"), "/seed.nook");
+    let urandom = |seed: &[&str]| {
+        let cmd = [&pinned("busybox"), "sh", "-c", "head -c 8 /dev/urandom | od -An -tx1"];
+        nook(&[&["run"], seed, &cmd].concat())
+    };
+    let seeded = urandom(&["--seed", "5", "--record", journal]);
+    assert_ne!(seeded, urandom(&[]));
+    assert_eq!(nook(&["replay", journal]), seeded);
+}
+
 /// A journal recorded with `--log` replays without it: the kernel logs in
 /// the replay as it did in the run, unasked, since its log takes its heap
 /// (each missing path kept, to log it once) and so moves where a run runs

@@ -340,3 +340,29 @@ fn python_stdin(script: &str) -> Outcome {
     let python = image(&reference("python"));
     vm_log(python, &["python3", "-"], &env, "/", Some(script.as_bytes())).0
 }
+
+/// A seed per run (`nook run --seed`): the same seed gives the same run
+/// and replays, from the journal's header alone; another gives other
+/// random bytes; and the default's are pinned (the bytes below: the
+/// stream before `--seed`).
+#[test]
+fn a_seed_per_run() {
+    let urandom = |seed| {
+        let cmd = ["sh", "-c", "head -c 8 /dev/urandom | od -An -tx1"];
+        let path = format!("PATH={}", host::store::DEFAULT_PATH);
+        let run = host::Run { seed, ..kernook_tests::test_run(&cmd, &[&path], "/") };
+        let header = host::journal::Header { image: String::new(), run, log: Default::default() };
+        let (first, journal) =
+            kernook_tests::record(busybox(), &header, Default::default(), host::Log::On);
+        assert_eq!(
+            kernook_tests::replay(busybox(), &journal, host::Log::On),
+            first,
+            "a replay differs"
+        );
+        first.0.output
+    };
+    assert_eq!(urandom(0), " 6e 68 36 ca bf c2 1f 35\n");
+    assert_eq!(urandom(1), urandom(1));
+    assert_ne!(urandom(1), urandom(0));
+    assert_ne!(urandom(2), urandom(1));
+}

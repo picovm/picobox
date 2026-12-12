@@ -45,6 +45,8 @@ pub struct Run {
     pub cwd: String,
     /// The wall clock at boot, in ns since 1970.
     pub time: u64,
+    /// The random stream's seed (the boot block's).
+    pub seed: u32,
     /// RAM, in bytes: 64 MiB at least.
     pub memory: u64,
 }
@@ -275,6 +277,7 @@ impl Vm {
         let head = Boot {
             meta: image[..image.len() - 1].iter().map(|f| f.len as u64).sum(),
             boot_time_ns: run.time,
+            seed: run.seed,
             argc: run.cmd.len() as u32,
             envc: run.env.len() as u32,
             log,

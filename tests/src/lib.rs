@@ -119,6 +119,7 @@ pub fn test_run(cmd: &[&str], env: &[&str], cwd: &str) -> Run {
         env: strings(env),
         cwd: cwd.into(),
         time: EARLIEST,
+        seed: 0,
         memory: host::RAM_SIZE,
     }
 }

@@ -119,7 +119,7 @@ extern "C" fn kmain() -> ! {
     // The boot information's fixed part, as the VMM wrote it.
     let boot = unsafe { BOOT.cast::<kernook_abi::Boot>().read_unaligned() };
     *vmm::LOG_LEVEL.get() = boot.log;
-    time::init(boot.boot_time_ns);
+    time::init(boot.boot_time_ns, boot.seed);
     let meta = unsafe { kernook_image::meta::Meta::at(phys(boot.ram + boot.meta)) };
     fs::init(meta, frame::init(boot.ram, boot.meta + meta.span() as u64, meta.inodes.len()));
     proc::init(fd::init());

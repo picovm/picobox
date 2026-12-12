@@ -142,7 +142,7 @@ interception.
   describes a fixed x86-64-v3 CPU, not the host's, so programs that pick
   code by it (glibc, numpy) pick the same on any host; it has no
   `RDRAND` or `RDSEED` (which trap on Intel); `getrandom`,
-  `/dev/urandom`, and `AT_RANDOM` give the same bytes every run; there is
+  `/dev/urandom`, and `AT_RANDOM` give the same bytes every run of one seed; there is
   no address randomization; inode numbers, directory order, and page
   frames are allocated in a fixed order.
 - **Inputs are explicit.** Everything nondeterministic enters through

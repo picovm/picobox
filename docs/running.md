@@ -10,8 +10,9 @@ environment, copy-on-write, between two commands.
 the data directory by `store::config`; the kernel never sees it) gives
 the entrypoint and command, which `--entrypoint` and the command line
 override (`Config::argv`), and the rest of the run (`Config::run`, which
-the tests use too): RAM (2 GiB, or `-m` as `512m` or `8g`; files are not in it), the environment (with
-Docker's default `PATH` and `HOME` when missing), and the working
+the tests use too): RAM (2 GiB, or `-m` as `512m` or `8g`; files are
+not in it), the random seed (0, or `--seed N`: `time.md`), the
+environment (with Docker's default `PATH` and `HOME` when missing), and the working
 directory, which the boot block passes to the kernel (created if
 missing). Destroying a VM takes about 10 ms (KVM waits for RCU grace
 periods), so `nook run` exits first: a child inherits the VM and tears it

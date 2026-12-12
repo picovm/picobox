@@ -28,8 +28,11 @@ static NOISE: Global<u64> = Global::new(0x9e37_79b9_7f4a_7c15);
 /// `random`'s generator.
 static RANDOM: Global<u64> = Global::new(0x2545_f491_4f6c_dd1d);
 
-pub fn init(boot_time: u64) {
+pub fn init(boot_time: u64, seed: u32) {
     *BOOT_TIME_NS.get() = boot_time;
+    // A multiply by the golden ratio spreads nearby seeds over every bit;
+    // no u32 makes the state 0, where xorshift would stay.
+    *RANDOM.get() ^= (seed as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
 }
 
 /// An answer from outside came at `host_ns` (ns since 1970): the boot
@@ -161,10 +164,10 @@ pub fn getrandom(buf: u64, len: u64, flags: u64) -> Result<u64> {
     Ok(len)
 }
 
-/// The same bytes every run (from a fixed seed, until there is a seed per
-/// environment), for getrandom, /dev/urandom, and AT_RANDOM. A page at a
-/// time: a program's buffer that runs into a gap stops there, its fault
-/// absorbed, not after a length the program may make huge.
+/// The same bytes every run of one seed (`init`), for getrandom,
+/// /dev/urandom, and AT_RANDOM. A page at a time: a program's buffer that
+/// runs into a gap stops there, its fault absorbed, not after a length the
+/// program may make huge.
 pub fn random(out: &mut [u8]) {
     for page in out.chunks_mut(4096).take_while(|_| !mm::absorbed()) {
         for b in page {

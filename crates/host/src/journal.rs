@@ -5,8 +5,8 @@
 //! (`Host::call`'s, all that comes in, stdin and the network, with the
 //! host's time where something came, `time.md`), as written into the
 //! hypercall buffer, a length (u32) and those bytes. The guest is
-//! deterministic, so the same image, command, and inputs give the same
-//! output and calls: replay answers from the journal, and checks only that
+//! deterministic, so the same image, command, seed, and inputs give the
+//! same output and calls: replay answers from the journal, and checks only that
 //! the run asks for exactly the answers recorded, then exits by itself.
 //! Neither output, requests, nor the exit are kept: a replay's exit is
 //! its own result.
@@ -42,6 +42,7 @@ pub fn header_record(header: &Header) -> Vec<u8> {
             &strings(&run.env),
             run.cwd.as_bytes(),
             &run.time.to_le_bytes(),
+            &run.seed.to_le_bytes(),
             &run.memory.to_le_bytes(),
             &[header.log as u8],
         ],
@@ -134,6 +135,7 @@ pub fn parse(journal: &[u8]) -> Result<(Header, &[u8]), Box<dyn Error>> {
         env: strings(field()?)?,
         cwd: string(field()?)?,
         time: u64::from_le_bytes(field()?.try_into()?),
+        seed: u32::from_le_bytes(field()?.try_into()?),
         memory: u64::from_le_bytes(field()?.try_into()?),
     };
     let log = [Log::Off, Log::On, Log::Trace][field()?[0] as usize];
@@ -286,6 +288,7 @@ mod tests {
             env: vec!["A=b".into()],
             cwd: "/".into(),
             time: 7,
+            seed: 3,
             memory: 1 << 30,
         };
         Header { image: "ab".into(), run, log: Log::Trace }

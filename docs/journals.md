@@ -10,7 +10,8 @@ A journal is the abi's messages to the guest, in order, and nothing from
 it. `nook run --record FILE` writes one (`journal.rs`, whose module
 comment has the bytes): a header of what ran (`H`, then the image's
 manifest digest, the command and environment as resolved from its
-config, the directory, the wall clock at boot, RAM's size, and what the
+config, the directory, the wall clock at boot, the random seed (`time.md`),
+RAM's size, and what the
 kernel logged); then each answer from outside, as written into the
 hypercall buffer, a length and the bytes (one kind for every call's,
 `Host::call`'s, `vmm.md`: stdin's receive's, a connect's, send's,

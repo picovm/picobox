@@ -147,6 +147,9 @@ pub struct Boot {
     pub meta: u64,
     /// The wall clock at boot, in ns since 1970.
     pub boot_time_ns: u64,
+    /// The random stream's seed (`nook run --seed`); 0, the default,
+    /// leaves the kernel's fixed state as it is.
+    pub seed: u32,
     pub argc: u32,
     pub envc: u32,
     /// What the kernel sends on channel LOG.
