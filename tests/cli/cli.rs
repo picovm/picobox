@@ -598,6 +598,22 @@ fn a_stop_waits_for_no_entrypoint() {
     assert!(!socket.exists(), "{} is left", socket.display());
 }
 
+/// `--idle` starts an environment running nothing: refused for a run
+/// (no `-d`) and beside a command (args or `--entrypoint`).
+#[test]
+fn idle_runs_no_command() {
+    let busybox = pinned("busybox");
+    let runs = [
+        pbox_command().args(["run", "--idle", &busybox]).output().unwrap(),
+        detached(&["--idle", &busybox, "true"]).output().unwrap(),
+        detached(&["--idle", "--entrypoint", "true", &busybox]).output().unwrap(),
+    ];
+    for run in runs {
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(!run.status.success() && stderr.contains("--idle"), "{stderr}");
+    }
+}
+
 /// A command whose client hung up is cancelled (its process group
 /// killed), and the environment goes on with nothing of it left.
 #[test]

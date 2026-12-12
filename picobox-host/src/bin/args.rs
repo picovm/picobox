@@ -7,7 +7,7 @@ use std::process;
 
 pub const USAGE: &str = "usage: pbox pull <image> | pbox load <image> (docker save's, on stdin) | pbox gc [<image>...]
        pbox build [-t <image>] [-f <Dockerfile>] [--build-arg K=V]... [--no-cache] [-m <size>] <context>
-       pbox run [-i] [-d] [--publish <127.x.y.z> | --no-publish] [--console] [--trace] [--stat[=json]] [--name <name>] [-w <dir>] [-e K=V]... [-m <size>]
+       pbox run [-i] [-d [--idle]] [--publish <127.x.y.z> | --no-publish] [--console] [--trace] [--stat[=json]] [--name <name>] [-w <dir>] [-e K=V]... [-m <size>]
                 [--journal <file>] [--entrypoint <cmd>] [--end-with <pid>] <image> [args]...
        pbox exec [-i] [-t] [-u <user>[:<group>]] [-w <dir>] [-e K=V]... [--index <file>] [--stat[=json]] <name> <cmd>...
        pbox snapshot <name> (a live environment to a snapshot: read-only, point in time, copy-on-write, in memory)

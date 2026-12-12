@@ -103,6 +103,8 @@ pub struct Options<'a> {
     /// `--journal`: its journal.
     pub journal: Option<&'a str>,
     pub entrypoint: Option<&'a str>,
+    /// `--idle`: no command, the image's nor any; up until it is stopped.
+    pub idle: bool,
     /// `--publish`, `--no-publish`: where the guest's servers are on the host.
     pub addr: Addr,
     /// `--name`: its name (none: a random one).
@@ -146,7 +148,8 @@ pub(super) type Planned = (Vec<ImageFile>, Header);
 /// As `docker run`: the image's layers and a run of it, whose config
 /// decides the command (with `args` and `--entrypoint` overriding it), the
 /// environment, and the directory; of the image `store::local` found (its
-/// manifest's digest and its layers). None if there is no command.
+/// manifest's digest and its layers). None if there is no command and
+/// the start is not `idle`.
 pub fn plan(
     data: &Path,
     (hex, image): store::Stored,
@@ -154,10 +157,15 @@ pub fn plan(
     opts: &Options,
 ) -> Result<Option<Planned>, Box<dyn Error>> {
     let config = oci::config(data, &hex)?;
-    let cmd = config.argv(args, opts.entrypoint);
-    if cmd.is_empty() {
-        return Ok(None);
-    }
+    let cmd = if opts.idle {
+        Vec::new()
+    } else {
+        let cmd = config.argv(args, opts.entrypoint);
+        if cmd.is_empty() {
+            return Ok(None);
+        }
+        cmd
+    };
     let mut run = config.run(cmd);
     if let Some(dir) = opts.workdir {
         run.cwd = dir.into();

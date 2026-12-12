@@ -40,7 +40,9 @@ older format versions' among them ([images.md](images.md)).
 
 ## Commands in an environment (`pbox exec`)
 
-`pbox run -d` starts an environment and prints its name; `pbox exec
+`pbox run -d` starts an environment and prints its name (it stays up
+when its command ends; with `--idle` it runs none, not even the
+image's); `pbox exec
 <name> <command>...` runs a command in it, its output and errors apart,
 and exits with the command's exit code (how it works:
 [environments.md](environments.md)). Its flags are docker's:
@@ -173,7 +175,10 @@ environments with the client `pbox` is, no protocol of its own:
   `publish` a free address by default, an address as `--publish` takes
   it, `False` for `--no-publish`);
   not up within `timeout` seconds, its `pbox` is killed and
-  `picobox.Timeout` raised (not with `detach`, whose `pbox` forks); `picobox.restore(path)` (`pbox restore <file>`) and
+  `picobox.Timeout` raised (not with `detach`, whose `pbox` forks);
+  `picobox.start(image, *, ...)` the same with no command (`--idle`),
+  run's keywords but `entrypoint`, up until stopped;
+  `picobox.restore(path)` (`pbox restore <file>`) and
   `picobox.replay(journal, at=index)` (`pbox replay <journal>
   --at`), each a `Snapshot`, which lives until dropped or until this
   process ends;

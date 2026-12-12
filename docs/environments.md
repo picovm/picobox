@@ -58,7 +58,9 @@ The environment lives until `pbox stop`, whatever its own command does, as
 E2B's and Modal's sandboxes do: under docker a container ends with its
 main process, so harnesses give it one that waits (`sleep 2h`, `tail -f
 /dev/null`). We accept that and run it, but need none: `pbox run -d
-python:3-slim` is enough, the image's `python3` exiting at once.
+python:3-slim` is enough, the image's `python3` exiting at once; `pbox
+run -d --idle` runs no command at all, for an image with none
+(distroless) or one whose command should not run (a server's).
 
 Commands run one at a time, in arrival order. While the server waits for
 the next one, the guest runs on: init's read of CONTROL finds no
@@ -134,7 +136,7 @@ user's home) and `HOSTNAME` (`picobox`). In the foreground, init execs
 the program in its own place, pid 1 as under docker, the rest of CONTROL
 its stdin (read-only: a write to fd 0 fails with EBADF, as to a pipe's
 read end). In the background, it starts the environment's own command
-as its child, its stdio /dev/null (its output dropped, as `docker run
+(if any: `pbox run -d --idle` sends none) as its child, its stdio /dev/null (its output dropped, as `docker run
 -d` keeps it out of `exec`'s), and serves, the environment living on
 whatever that command does, until it is stopped.
 

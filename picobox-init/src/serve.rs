@@ -39,7 +39,7 @@ impl Feeding {
     }
 }
 
-/// `pbox run -d`'s pid 1: the entrypoint in the background, then each
+/// `pbox run -d`'s pid 1: the entrypoint (if any) in the background, then each
 /// EXEC's command, its end said on CONTROL, STDIN messages fed to it;
 /// orphans reaped; at CONTROL's end (a stop), the VM's end at once.
 /// `home_set`: whether the environment's own variables set HOME.
@@ -59,7 +59,10 @@ pub fn serve(memory: &mut Memory, home_set: bool) -> ! {
     let cwd = c"".as_ptr().cast();
     let user = &memory.entry_user;
     let entry = Spawn { argv, envp: base_env, cwd, stdio: Stdio::Null(null), user };
-    spawn(&entry, &mut memory.stack);
+    // None for an idle start (`pbox run -d --idle`).
+    if memory.argv[0] != 0 {
+        spawn(&entry, &mut memory.stack);
+    }
     let base_envc = memory.base_env.iter().position(|&p| p == 0).unwrap();
     let mut running: Option<Child> = None;
     loop {

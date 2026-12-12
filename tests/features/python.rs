@@ -280,10 +280,57 @@ print("ok")
 "#;
     let dir = scratch("cp");
     let busybox = reference("busybox");
-    let store = store_of(&busybox);
+    let store = store_of("gc", &busybox);
     let mut python = python();
     python.env("PBOX_DATA", &store).args(["-c", script]).arg(&busybox).arg(&dir);
     python.args([picobox_host::COMMIT, env!("CARGO_PKG_VERSION")]);
+    let ran = python.output().unwrap();
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&store);
+    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+    assert_eq!(String::from_utf8_lossy(&ran.stdout).trim(), "ok");
+}
+
+/// An idle start (`picobox.start`, `pbox run -d --idle`) of an image with
+/// no command, shell or sleep (FROM scratch, busybox's binary alone):
+/// it is up, nothing runs but what is asked, and it takes files.
+#[test]
+fn an_idle_start_runs_nothing() {
+    let script = r#"
+import os, subprocess, sys, picobox
+image, dir = sys.argv[1:]
+made = f"localhost/py-idle-{os.getpid()}"
+context = os.path.join(dir, "context")
+os.mkdir(context)
+with open(os.path.join(context, "Dockerfile"), "w") as dockerfile:
+    dockerfile.write(f"FROM {image} AS bb\nFROM scratch\nCOPY --from=bb /bin/busybox /busybox\n")
+pbox = os.environ["PICOBOX_PBOX"]
+subprocess.run([pbox, "build", "-t", made, context], check=True, stdout=subprocess.DEVNULL)
+try:
+    picobox.run(made)
+    raise AssertionError("an image with no command ran")
+except picobox.Error as e:
+    assert "no command" in str(e), e
+with picobox.start(made) as env:
+    # Init and this command alone, pid 2: an entrypoint, even one that
+    # failed to exec, would have taken pid 2 before it (a count of
+    # processes would not tell).
+    pids = env.exec(["/busybox", "ls", "/proc"]).stdout.split()
+    assert [p for p in pids if p.isdigit()] == [b"1", b"2"], pids
+    env.write("/in", b"in")
+    assert env.read("/in") == b"in"
+    try:  # / has no entry of its own; its first, a file here, is not it
+        env.read("/")
+        raise AssertionError("read /")
+    except picobox.Error as e:
+        assert "not a file" in str(e), e
+print("ok")
+"#;
+    let dir = scratch("idle");
+    let busybox = reference("busybox");
+    let store = store_of("idle", &busybox);
+    let mut python = python();
+    python.env("PBOX_DATA", &store).args(["-c", script]).arg(&busybox).arg(&dir);
     let ran = python.output().unwrap();
     let _ = fs::remove_dir_all(&dir);
     let _ = fs::remove_dir_all(&store);
@@ -471,17 +518,17 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
-/// A store of its own holding the image `reference` alone: its name, its
-/// manifest, config and converted layers, and the kernel, hard-linked
-/// from the tests' store (beside it, on its file system, a short path
-/// for the sockets), its metadata made as it starts.
-fn store_of(reference: &str) -> PathBuf {
+/// A store of its own, `name`'s, holding the image `reference` alone:
+/// its name, its manifest, config and converted layers, and the kernel,
+/// hard-linked from the tests' store (beside it, on its file system, a
+/// short path for the sockets), its metadata made as it starts.
+fn store_of(name: &str, reference: &str) -> PathBuf {
     picobox_tests::image(reference); // pulled, if the tests' store lacks it
     let shared = picobox_host::store::data_dir();
     let hex = picobox_host::oci::resolve(&shared, reference).unwrap().unwrap();
     // The test binary's data directory links the store's directories.
     let shared = fs::canonicalize(shared.join("oci")).unwrap().parent().unwrap().to_owned();
-    let store = shared.with_extension(format!("py-gc-{}", std::process::id()));
+    let store = shared.with_extension(format!("py-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&store);
     let link = |rel: PathBuf| {
         fs::create_dir_all(store.join(&rel).parent().unwrap()).unwrap();
