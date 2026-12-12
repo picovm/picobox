@@ -47,6 +47,8 @@ struct Thread {
     sigaltstack: [u8; 24],
     /// A vfork parent waits until this child execs or exits.
     vfork_child: Option<u32>,
+    /// Its program's file (/proc/self/exe).
+    exe: Vec<u8>,
     frame: TrapFrame,
     cpu: Cpu,
 }
@@ -67,6 +69,7 @@ impl Thread {
             clear_tid: 0,
             sigaltstack: SS_NONE,
             vfork_child: None,
+            exe: Vec::new(),
             frame,
             cpu,
         }
@@ -122,6 +125,15 @@ pub fn gettid() -> Result<u64> {
     Ok(cur().tid as u64)
 }
 
+pub fn exe() -> Vec<u8> {
+    cur().exe.clone()
+}
+
+/// The program pid 1 runs, from boot.
+pub fn set_exe(exe: Vec<u8>) {
+    cur().exe = exe;
+}
+
 pub fn getppid() -> Result<u64> {
     Ok(cur().ppid as u64)
 }
@@ -152,6 +164,11 @@ pub fn sigaltstack(new: u64, old: u64) -> Result<u64> {
 pub fn sched_yield() -> Result<u64> {
     cur().yielded = true;
     Ok(0)
+}
+
+/// The current thread's next wait ends at `timeout`, if any.
+pub fn set_timeout(timeout: Option<u64>) {
+    cur().timeout = timeout;
 }
 
 /// The result for a syscall being retried after its thread was woken.
@@ -274,6 +291,7 @@ pub fn clone(
     if flags & CLONE_CHILD_CLEARTID != 0 {
         t.clear_tid = ctid;
     }
+    t.exe = me.exe.clone();
     if flags & CLONE_PARENT_SETTID != 0 {
         user_bytes_mut(ptid, 4).copy_from_slice(&tid.to_le_bytes());
     }
@@ -320,7 +338,8 @@ pub fn execve(frame: &mut TrapFrame, path: u64, argv: u64, envp: u64) -> Result<
         Ok(list)
     };
     let (argv, envp) = (strings(argv)?, strings(envp)?);
-    let (entry, sp) = exec::exec(user_cstr(path)?, argv, envp, false)?;
+    let (entry, sp, exe) = exec::exec(user_cstr(path)?, argv, envp, false)?;
+    cur().exe = exe;
     // The process's other threads end (it keeps its pid).
     let (me, pid) = (cur().tid, cur().pid);
     for t in PROCS.get().list.iter_mut() {

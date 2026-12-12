@@ -40,6 +40,11 @@ pub enum Kind {
     },
     Dev(Dev),
     Pipe(Rc<RefCell<Pipe>>),
+    /// /proc/self/exe: a symlink to the running program's file.
+    SelfExe,
+    /// eventfd: a counter (and EFD_SEMAPHORE).
+    EventFd(u64, bool),
+    Epoll(crate::poll::Epoll),
 }
 
 /// The counts are of open files (shared by dup and fork) on each end.
@@ -105,6 +110,21 @@ pub fn init() {
         Err(_) => insert(&root(), b"dev", S_IFDIR | 0o755, empty_dir()).unwrap(),
     };
     let _ = insert(&dev, b"null", S_IFCHR | 0o666, Kind::Dev(Dev::Null));
+    let proc = match resolve(&root(), b"/proc", true) {
+        Ok(proc) => proc,
+        Err(_) => insert(&root(), b"proc", S_IFDIR | 0o555, empty_dir()).unwrap(),
+    };
+    let me = insert(&proc, b"self", S_IFDIR | 0o555, empty_dir()).unwrap();
+    insert(&me, b"exe", S_IFLNK | 0o777, Kind::SelfExe).unwrap();
+}
+
+/// Where a symlink points.
+pub fn link_target(node: &NodeRef) -> Option<Vec<u8>> {
+    match &node.borrow().kind {
+        Kind::Symlink(t) => Some(t.bytes().to_vec()),
+        Kind::SelfExe => Some(crate::proc::exe()),
+        _ => None,
+    }
 }
 
 fn from_image(img: &Image<'static>, e: Entry, parent: Weak<RefCell<Node>>) -> NodeRef {
@@ -213,11 +233,9 @@ fn resolve_depth(start: &NodeRef, path: &[u8], follow: bool, depth: u32) -> Resu
             b".." => parent(&cur),
             _ => {
                 let next = entries(&cur)?.get(name).cloned().ok_or(ENOENT)?;
-                let target = match &next.borrow().kind {
-                    Kind::Symlink(t) if !last || follow || path.ends_with(b"/") => {
-                        Some(t.bytes().to_vec())
-                    }
-                    _ => None,
+                let target = match !last || follow || path.ends_with(b"/") {
+                    true => link_target(&next),
+                    false => None,
                 };
                 match target {
                     Some(_) if depth == 40 => return Err(ELOOP),

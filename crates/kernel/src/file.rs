@@ -9,17 +9,17 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
-use linux_raw_sys::ioctl::{FIOCLEX, FIONCLEX};
+use linux_raw_sys::ioctl::{FIOCLEX, FIONBIO, FIONCLEX};
 
 pub struct OpenFile {
-    node: NodeRef,
+    pub node: NodeRef,
     pos: u64,
-    flags: u32,
+    pub flags: u32,
 }
 
-type FileRef = Rc<RefCell<OpenFile>>;
+pub type FileRef = Rc<RefCell<OpenFile>>;
 
-fn open_file(node: NodeRef, flags: u32) -> FileRef {
+pub fn open_file(node: NodeRef, flags: u32) -> FileRef {
     Rc::new(RefCell::new(OpenFile {
         node,
         pos: 0,
@@ -128,13 +128,13 @@ pub fn close_on_exec() {
     }
 }
 
-fn file(fd: u64) -> Result<FileRef> {
+pub fn file(fd: u64) -> Result<FileRef> {
     let slot = fds().get(fd as usize).and_then(Option::as_ref);
     slot.map(|f| f.file.clone()).ok_or(EBADF)
 }
 
 /// Put `file` at the lowest free fd >= `min`.
-fn install(file: FileRef, min: usize, cloexec: bool) -> Result<u64> {
+pub fn install(file: FileRef, min: usize, cloexec: bool) -> Result<u64> {
     let fds = fds();
     let fd = (min..)
         .find(|&i| fds.get(i).is_none_or(|f| f.is_none()))
@@ -184,7 +184,7 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
     };
     let writable = flags & O_ACCMODE != O_RDONLY;
     match &mut node.borrow_mut().kind {
-        Kind::Symlink(_) => return Err(ELOOP),
+        Kind::Symlink(_) | Kind::SelfExe => return Err(ELOOP),
         Kind::Dir { .. } if writable => return Err(EISDIR),
         k if flags & O_DIRECTORY != 0 && !matches!(k, Kind::Dir { .. }) => return Err(ENOTDIR),
         Kind::File(d) if writable && flags & O_TRUNC != 0 => d.owned().clear(),
@@ -217,6 +217,13 @@ fn read_at(f: &OpenFile, out: &mut [u8], off: u64) -> Result<u64> {
     if f.flags & O_ACCMODE == O_WRONLY {
         return Err(EBADF);
     }
+    let wait = || {
+        Err(if f.flags & O_NONBLOCK != 0 {
+            EAGAIN
+        } else {
+            BLOCK
+        })
+    };
     let n = match &mut f.node.borrow_mut().kind {
         Kind::File(d) => {
             let data = d.bytes();
@@ -228,13 +235,25 @@ fn read_at(f: &OpenFile, out: &mut [u8], off: u64) -> Result<u64> {
         Kind::Pipe(pipe) => {
             let mut pipe = pipe.borrow_mut();
             if pipe.buf.is_empty() {
-                return if pipe.writers > 0 { Err(BLOCK) } else { Ok(0) };
+                return if pipe.writers > 0 { wait() } else { Ok(0) };
             }
             let n = pipe.buf.len().min(out.len());
             for (o, b) in out.iter_mut().zip(pipe.buf.drain(..n)) {
                 *o = b;
             }
             n
+        }
+        Kind::EventFd(count, semaphore) => {
+            if out.len() < 8 {
+                return Err(EINVAL);
+            }
+            if *count == 0 {
+                return wait();
+            }
+            let n = if *semaphore { 1 } else { *count };
+            *count -= n;
+            out[..8].copy_from_slice(&n.to_le_bytes());
+            8
         }
         Kind::Dir { .. } => return Err(EISDIR),
         _ => 0,
@@ -273,6 +292,11 @@ fn write_bytes(f: &FileRef, bytes: &[u8]) -> Result<u64> {
                 return Err(EPIPE); // no SIGPIPE yet
             }
             pipe.buf.extend(bytes); // unbounded: writers never block
+            crate::proc::event();
+        }
+        Kind::EventFd(count, _) => {
+            let add = u64::from_le_bytes(bytes.get(..8).ok_or(EINVAL)?.try_into().unwrap());
+            *count = count.checked_add(add).ok_or(EAGAIN)?;
             crate::proc::event();
         }
         Kind::Dev(Dev::Console) => console_write(bytes),
@@ -383,11 +407,9 @@ pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
 
 pub fn readlinkat(dirfd: u64, path: u64, buf: u64, len: u64) -> Result<u64> {
     let node = lookup(dirfd, user_cstr(path)?, false)?;
-    let Kind::Symlink(target) = &node.borrow().kind else {
-        return Err(EINVAL);
-    };
-    let n = target.bytes().len().min(len as usize);
-    user_bytes_mut(buf, n).copy_from_slice(&target.bytes()[..n]);
+    let target = fs::link_target(&node).ok_or(EINVAL)?;
+    let n = target.len().min(len as usize);
+    user_bytes_mut(buf, n).copy_from_slice(&target[..n]);
     Ok(n as u64)
 }
 
@@ -493,9 +515,20 @@ pub fn sendfile(out: u64, input: u64, offset: u64, count: u64) -> Result<u64> {
     write_bytes(&out, &buf[..n as usize])
 }
 
-pub fn ioctl(fd: u64, req: u64) -> Result<u64> {
+pub fn ioctl(fd: u64, req: u64, arg: u64) -> Result<u64> {
     match req as u32 {
         FIOCLEX | FIONCLEX => set_cloexec(fd, req as u32 == FIOCLEX),
+        FIONBIO => {
+            let on = u32::from_le_bytes(user_bytes(arg, 4).try_into().unwrap()) != 0;
+            let f = file(fd)?;
+            let mut f = f.borrow_mut();
+            f.flags = if on {
+                f.flags | O_NONBLOCK
+            } else {
+                f.flags & !O_NONBLOCK
+            };
+            Ok(0)
+        }
         _ => file(fd).and(Err(ENOTTY)), // nothing is a terminal
     }
 }
@@ -513,7 +546,12 @@ pub fn fcntl(fd: u64, cmd: u64, arg: u64) -> Result<u64> {
         F_DUPFD_CLOEXEC => install(f, arg as usize, true),
         F_GETFD => Ok(fds()[fd as usize].as_ref().unwrap().cloexec as u64),
         F_SETFD => set_cloexec(fd, arg as u32 & FD_CLOEXEC != 0),
-        F_SETFL => Ok(0),
+        F_SETFL => {
+            let mut f = f.borrow_mut();
+            let settable = O_NONBLOCK | O_APPEND;
+            f.flags = f.flags & !settable | arg as u32 & settable;
+            Ok(0)
+        }
         F_GETFL => Ok(f.borrow().flags as u64),
         _ => Err(EINVAL),
     }
@@ -544,51 +582,13 @@ pub fn pipe2(fds: u64, flags: u64) -> Result<u64> {
         writers: 1,
     }));
     let node = fs::new_node(S_IFIFO | 0o600, Kind::Pipe(pipe));
-    let cloexec = flags as u32 & O_CLOEXEC != 0;
-    let r = install(open_file(node.clone(), O_RDONLY), 0, cloexec)?;
-    let w = install(open_file(node, O_WRONLY), 0, cloexec)?;
+    let (cloexec, nonblock) = (flags as u32 & O_CLOEXEC != 0, flags as u32 & O_NONBLOCK);
+    let r = install(open_file(node.clone(), O_RDONLY | nonblock), 0, cloexec)?;
+    let w = install(open_file(node, O_WRONLY | nonblock), 0, cloexec)?;
     let out = user_bytes_mut(fds, 8);
     out[..4].copy_from_slice(&(r as u32).to_le_bytes());
     out[4..].copy_from_slice(&(w as u32).to_le_bytes());
     Ok(0)
-}
-
-/// Everything but a pipe is always ready. With nothing ready, block unless
-/// the timeout is zero.
-pub fn ppoll(fds: u64, count: u64, timeout: u64) -> Result<u64> {
-    let mut ready = 0;
-    // struct pollfd: fd (i32), events (i16), revents (i16).
-    for p in user_bytes_mut(fds, count as usize * 8).chunks_mut(8) {
-        let fd = i32::from_le_bytes(p[..4].try_into().unwrap());
-        let events = u16::from_le_bytes(p[4..6].try_into().unwrap());
-        let revents = match fd {
-            ..0 => 0,
-            _ => match file(fd as u64) {
-                Err(_) => POLLNVAL as u16,
-                Ok(f) => match &f.borrow().node.borrow().kind {
-                    Kind::Pipe(pipe) => {
-                        let pipe = pipe.borrow();
-                        let mut ready = 0;
-                        if !pipe.buf.is_empty() || pipe.writers == 0 {
-                            ready |= POLLIN as u16;
-                        }
-                        if pipe.readers > 0 {
-                            ready |= POLLOUT as u16;
-                        }
-                        events & ready
-                    }
-                    _ => events & (POLLIN | POLLOUT) as u16,
-                },
-            },
-        };
-        p[6..].copy_from_slice(&revents.to_le_bytes());
-        ready += (revents != 0) as u64;
-    }
-    let zero_timeout = timeout != 0 && user_bytes(timeout, 16).iter().all(|&b| b == 0);
-    match ready {
-        0 if !zero_timeout => Err(BLOCK),
-        _ => Ok(ready),
-    }
 }
 
 /// The file behind `fd`, for mmap.

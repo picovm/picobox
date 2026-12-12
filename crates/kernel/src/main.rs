@@ -36,6 +36,7 @@ mod file;
 mod frame;
 mod fs;
 mod mm;
+mod poll;
 mod proc;
 mod prof;
 mod sys;
@@ -113,7 +114,10 @@ extern "C" fn kmain() -> ! {
     file::set_cwd(strings[argc + envc]);
     let cmd = argv[0].clone();
     match exec::exec(&cmd, argv, envp, true) {
-        Ok((entry, sp)) => arch::enter_user(&TrapFrame::new(entry, sp)),
+        Ok((entry, sp, exe)) => {
+            proc::set_exe(exe);
+            arch::enter_user(&TrapFrame::new(entry, sp))
+        }
         Err(e) => {
             log!("{}: errno {e}", core::str::from_utf8(&cmd).unwrap_or("?"));
             sys_exit(127) // like a shell's "command not found"
@@ -153,8 +157,12 @@ fn syscall(frame: &mut TrapFrame) {
             __NR_chdir => file::chdir(a0),
             __NR_getcwd => file::getcwd(a0, a1),
             __NR_sendfile => file::sendfile(a0, a1, a2, a3),
-            __NR_ioctl => file::ioctl(a0, a1),
-            __NR_ppoll => file::ppoll(a0, a1, a2),
+            __NR_ioctl => file::ioctl(a0, a1, a2),
+            __NR_ppoll => poll::ppoll(a0, a1, a2),
+            __NR_epoll_create1 => poll::epoll_create1(a0),
+            __NR_epoll_ctl => poll::epoll_ctl(a0, a1, a2, a3),
+            __NR_epoll_pwait => poll::epoll_pwait(a0, a1, a2, a3),
+            __NR_eventfd2 => poll::eventfd2(a0, a1),
             __NR_pipe2 => file::pipe2(a0, a1),
             __NR_fcntl => file::fcntl(a0, a1, a2),
             __NR_dup => file::dup(a0),
@@ -204,7 +212,10 @@ fn syscall(frame: &mut TrapFrame) {
     prof::add(nr as usize, start);
     match ret {
         Err(BLOCK) => proc::block(frame),
-        _ => frame.set_ret(ret.unwrap_or_else(|e| -(e as i64) as u64)),
+        _ => {
+            proc::set_timeout(None); // the syscall is done: no wait to end
+            frame.set_ret(ret.unwrap_or_else(|e| -(e as i64) as u64));
+        }
     }
     proc::reschedule(frame);
 }

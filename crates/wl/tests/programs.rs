@@ -159,3 +159,8 @@ fn exec() {
 fn threads() {
     assert_same_as_host(program!("threads"));
 }
+
+#[test]
+fn epoll() {
+    assert_same_as_host(program!("epoll"));
+}

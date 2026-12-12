@@ -1,0 +1,176 @@
+//! Waiting for files to be ready: ppoll, epoll, and eventfd. Readiness is
+//! level-triggered except for epoll's EPOLLET entries, which report only
+//! what became ready since their last report.
+
+use crate::file::{self, FileRef, OpenFile};
+use crate::fs::{self, Kind};
+use crate::{BLOCK, Result, proc, sys, user_bytes, user_bytes_mut};
+use alloc::collections::BTreeMap;
+use alloc::rc::{Rc, Weak};
+use core::cell::RefCell;
+use linux_raw_sys::errno::*;
+use linux_raw_sys::general::*;
+
+/// What `f` is ready for, as POLL* bits (the same values as EPOLL*).
+fn ready(f: &OpenFile) -> u32 {
+    let (read, write) = match &f.node.borrow().kind {
+        Kind::Pipe(pipe) => {
+            let pipe = pipe.borrow();
+            (!pipe.buf.is_empty() || pipe.writers == 0, pipe.readers > 0)
+        }
+        Kind::EventFd(count, _) => (*count > 0, true),
+        _ => (true, true),
+    };
+    let readable = f.flags & O_ACCMODE != O_WRONLY && read;
+    let writable = f.flags & O_ACCMODE != O_RDONLY && write;
+    let mut bits = 0;
+    if readable {
+        bits |= POLLIN;
+    }
+    if writable {
+        bits |= POLLOUT;
+    }
+    bits
+}
+
+/// Block until something happens, or until `timeout` (if any) passes.
+fn wait(timeout: Option<u64>) -> Result<u64> {
+    proc::set_timeout(timeout);
+    Err(BLOCK)
+}
+
+pub fn ppoll(fds: u64, count: u64, timeout: u64) -> Result<u64> {
+    let mut found = 0;
+    // struct pollfd: fd (i32), events (i16), revents (i16).
+    for p in user_bytes_mut(fds, count as usize * 8).chunks_mut(8) {
+        let fd = i32::from_le_bytes(p[..4].try_into().unwrap());
+        let events = u16::from_le_bytes(p[4..6].try_into().unwrap()) as u32;
+        let revents = match fd {
+            ..0 => 0,
+            _ => match file::file(fd as u64) {
+                Ok(f) => events & ready(&f.borrow()),
+                Err(_) => POLLNVAL,
+            },
+        };
+        p[6..].copy_from_slice(&(revents as u16).to_le_bytes());
+        found += (revents != 0) as u64;
+    }
+    match (found, timeout) {
+        (0, 0) => wait(None),
+        (0, t) => match sys::timespec(t) {
+            0 => Ok(0),
+            ns => wait(Some(sys::deadline(ns, false, CLOCK_MONOTONIC))),
+        },
+        _ => Ok(found),
+    }
+}
+
+/// An epoll instance: what it watches, by fd.
+pub struct Epoll(Rc<RefCell<BTreeMap<i32, Interest>>>);
+
+struct Interest {
+    file: Weak<RefCell<OpenFile>>,
+    events: u32,
+    data: u64,
+    /// Reported at the last epoll_wait, for EPOLLET.
+    reported: u32,
+}
+
+pub fn epoll_create1(flags: u64) -> Result<u64> {
+    let node = fs::new_node(S_IFREG | 0o600, Kind::Epoll(Epoll(Default::default())));
+    let cloexec = flags as u32 & EPOLL_CLOEXEC != 0;
+    file::install(file::open_file(node, O_RDWR), 0, cloexec)
+}
+
+fn interests(epfd: u64) -> Result<Rc<RefCell<BTreeMap<i32, Interest>>>> {
+    match &file::file(epfd)?.borrow().node.borrow().kind {
+        Kind::Epoll(Epoll(map)) => Ok(map.clone()),
+        _ => Err(EINVAL),
+    }
+}
+
+pub fn epoll_ctl(epfd: u64, op: u64, fd: u64, event: u64) -> Result<u64> {
+    let map = interests(epfd)?;
+    let mut map = map.borrow_mut();
+    let file: FileRef = file::file(fd)?;
+    let fd = fd as i32;
+    // struct epoll_event, packed on x86-64: events (u32), data (u64).
+    let read = || {
+        let e = user_bytes(event, 12);
+        let events = u32::from_le_bytes(e[..4].try_into().unwrap());
+        (events, u64::from_le_bytes(e[4..].try_into().unwrap()))
+    };
+    match op as u32 {
+        EPOLL_CTL_ADD if map.contains_key(&fd) => return Err(EEXIST),
+        EPOLL_CTL_ADD | EPOLL_CTL_MOD => {
+            if op as u32 == EPOLL_CTL_MOD && !map.contains_key(&fd) {
+                return Err(ENOENT);
+            }
+            let (events, data) = read();
+            let file = Rc::downgrade(&file);
+            map.insert(
+                fd,
+                Interest {
+                    file,
+                    events,
+                    data,
+                    reported: 0,
+                },
+            );
+        }
+        EPOLL_CTL_DEL => {
+            map.remove(&fd).ok_or(ENOENT)?;
+        }
+        _ => return Err(EINVAL),
+    }
+    Ok(0)
+}
+
+pub fn epoll_pwait(epfd: u64, events: u64, max: u64, timeout: u64) -> Result<u64> {
+    let map = interests(epfd)?;
+    let mut map = map.borrow_mut();
+    let out = user_bytes_mut(events, max as usize * 12);
+    let mut n = 0;
+    for interest in map.values_mut() {
+        if n == max as usize {
+            break;
+        }
+        let Some(f) = interest.file.upgrade() else {
+            continue; // closed
+        };
+        let now = ready(&f.borrow()) & (interest.events | EPOLLERR | EPOLLHUP);
+        let report = match interest.events & EPOLLET {
+            0 => now,
+            _ => now & !interest.reported,
+        };
+        interest.reported = now;
+        if report != 0 {
+            out[n * 12..][..4].copy_from_slice(&report.to_le_bytes());
+            out[n * 12 + 4..][..8].copy_from_slice(&interest.data.to_le_bytes());
+            if interest.events & EPOLLONESHOT != 0 {
+                interest.events = 0;
+            }
+            n += 1;
+        }
+    }
+    match (n, timeout as i32) {
+        (0, 0) => Ok(0),
+        (0, ..0) => wait(None),
+        (0, ms) => wait(Some(sys::deadline(
+            ms as u64 * 1_000_000,
+            false,
+            CLOCK_MONOTONIC,
+        ))),
+        _ => Ok(n as u64),
+    }
+}
+
+pub fn eventfd2(initval: u64, flags: u64) -> Result<u64> {
+    let flags = flags as u32;
+    let node = fs::new_node(
+        S_IFREG | 0o600,
+        Kind::EventFd(initval, flags & EFD_SEMAPHORE != 0),
+    );
+    let open = file::open_file(node, O_RDWR | flags & O_NONBLOCK);
+    file::install(open, 0, flags & EFD_CLOEXEC != 0)
+}

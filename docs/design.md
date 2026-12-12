@@ -135,7 +135,16 @@ Open files are shared by `dup` and `fork`, offset included, as in Linux;
 each fd also has a close-on-exec flag. fd 0 is `/dev/null`; 1 and 2 share
 the console, which looks like a pipe, as under `docker run` without `-t`.
 Pipes have unbounded buffers, so writers never block; a read blocks while
-the pipe is empty and has writers. `ioctl` says nothing is a terminal.
+the pipe is empty and has writers (or fails with `EAGAIN` with
+`O_NONBLOCK`, set at open, by `fcntl`, or by `ioctl(FIONBIO)`). `ioctl`
+says nothing is a terminal. `/proc/self/exe` is a symlink to the running
+program's file, the only file in `/proc` so far.
+
+`poll.rs` has readiness: a pipe is readable with data or no writers left,
+an eventfd (a counter) with a count, everything else always. `ppoll` and
+`epoll_pwait` report it, and wait (blocking, with a timeout in virtual
+time) when nothing is ready; epoll's `EPOLLET` entries report only what
+became ready since their last report.
 
 ## Programs (`exec.rs`)
 

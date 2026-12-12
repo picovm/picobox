@@ -10,23 +10,24 @@ use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
 /// Replace the current program with `path` (searched on PATH if asked
-/// and it has no slash) and return its entry point and stack pointer.
+/// and it has no slash) and return its entry point, stack pointer, and
+/// file's path.
 /// Errors come before the old program is gone.
 pub fn exec(
     path: &[u8],
     mut argv: Vec<Vec<u8>>,
     envp: Vec<Vec<u8>>,
     search: bool,
-) -> Result<(u64, u64)> {
+) -> Result<(u64, u64, Vec<u8>)> {
     let envp: Vec<&[u8]> = envp.iter().map(Vec::as_slice).collect();
     let mut path = path.to_vec();
     let mut search = search;
     // A script names its interpreter on a `#!` line: run that, with the
     // script's path as an argument.
-    let node = loop {
+    let (node, found) = loop {
         let (node, found) = find_program(&path, &envp, search)?;
         let Some(line) = bytes(&node).strip_prefix(b"#!") else {
-            break node;
+            break (node, found);
         };
         let line = line.split(|&b| b == b'\n').next().unwrap().trim_ascii();
         let (interp, arg) = match line.iter().position(u8::is_ascii_whitespace) {
@@ -35,7 +36,7 @@ pub fn exec(
         };
         let mut new = vec![interp.to_vec()];
         new.extend(arg.map(<[u8]>::to_vec));
-        new.push(found);
+        new.push(found.clone());
         new.extend(argv.drain(1..));
         (argv, path, search) = (new, interp.to_vec(), false);
     };
@@ -61,7 +62,7 @@ pub fn exec(
     };
     let argv: Vec<&[u8]> = argv.iter().map(Vec::as_slice).collect();
     let sp = build_stack(mm::STACK_TOP, &argv, &envp, &program, interp_base);
-    Ok((entry, sp))
+    Ok((entry, sp, found))
 }
 
 fn bytes(node: &NodeRef) -> &'static [u8] {
