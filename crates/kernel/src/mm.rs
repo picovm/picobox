@@ -8,7 +8,7 @@
 pub mod frame;
 
 use crate::fs::{Data, Kind, NodeRef};
-use crate::{Global, Result, arch, phys, user_bytes_mut};
+use crate::{Global, Result, arch, phys, user};
 use alloc::rc::Rc;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -408,7 +408,7 @@ pub fn mincore(addr: u64, len: u64, vec: u64) -> Result<u64> {
     if !pages().all(mapped) {
         return Err(ENOMEM);
     }
-    let out = user_bytes_mut(vec, ((end - addr) / PAGE) as usize);
+    let out = user::bytes_mut(vec, ((end - addr) / PAGE) as usize);
     for (b, page) in out.iter_mut().zip(pages()) {
         *b = arch::frame(space.pml4, page).is_some() as u8;
     }

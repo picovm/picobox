@@ -4,7 +4,7 @@
 use crate::fd::{cwd, file, files, install};
 use crate::fs::{self, Data, Dev, Kind, NodeRef};
 use crate::time::SEC;
-use crate::{BLOCK, Result, out, user_bytes, user_bytes_mut, user_cstr, write_struct};
+use crate::{BLOCK, Result, host, user};
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::cell::RefCell;
@@ -36,7 +36,7 @@ pub fn lookup(dirfd: u64, path: &[u8], follow: bool) -> Result<NodeRef> {
     }
     let found = fs::resolve(&start(dirfd)?, path, follow);
     if matches!(found, Err(ENOENT)) && (path.starts_with(b"/proc/") || path.starts_with(b"/sys/")) {
-        crate::missing(alloc::string::String::from_utf8_lossy(path).into_owned());
+        crate::host::missing(alloc::string::String::from_utf8_lossy(path).into_owned());
     }
     found
 }
@@ -46,12 +46,12 @@ fn start(dirfd: u64) -> Result<NodeRef> {
 }
 
 fn parent_of(dirfd: u64, path: u64) -> Result<(NodeRef, &'static [u8])> {
-    fs::resolve_parent(&start(dirfd)?, user_cstr(path)?)
+    fs::resolve_parent(&start(dirfd)?, user::cstr(path)?)
 }
 
 pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
     let flags = flags as u32;
-    let path = user_cstr(path)?;
+    let path = user::cstr(path)?;
     let node = match lookup(dirfd, path, flags & O_NOFOLLOW == 0) {
         Ok(_) if flags & O_CREAT != 0 && flags & O_EXCL != 0 => return Err(EEXIST),
         Ok(node) => node,
@@ -87,7 +87,7 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
 }
 
 pub fn read(fd: u64, buf: u64, len: u64) -> Result<u64> {
-    read_into(&file(fd)?, user_bytes_mut(buf, len as usize))
+    read_into(&file(fd)?, user::bytes_mut(buf, len as usize))
 }
 
 pub fn read_into(f: &FileRef, out: &mut [u8]) -> Result<u64> {
@@ -98,7 +98,7 @@ pub fn read_into(f: &FileRef, out: &mut [u8]) -> Result<u64> {
 }
 
 pub fn pread64(fd: u64, buf: u64, len: u64, off: u64) -> Result<u64> {
-    let out = user_bytes_mut(buf, len as usize);
+    let out = user::bytes_mut(buf, len as usize);
     read_at(&file(fd)?.borrow(), out, off)
 }
 
@@ -132,7 +132,7 @@ fn read_at(f: &OpenFile, out: &mut [u8], off: u64) -> Result<u64> {
             out[..8].copy_from_slice(&n.to_le_bytes());
             8
         }
-        Kind::Dev(Dev::Stdin) => crate::stdin_read(out),
+        Kind::Dev(Dev::Stdin) => crate::host::stdin_read(out),
         Kind::Dev(Dev::Zero) => {
             out.fill(0);
             out.len()
@@ -149,11 +149,11 @@ fn read_at(f: &OpenFile, out: &mut [u8], off: u64) -> Result<u64> {
 }
 
 pub fn write(fd: u64, buf: u64, len: u64) -> Result<u64> {
-    write_bytes(&file(fd)?, user_bytes(buf, len as usize))
+    write_bytes(&file(fd)?, user::bytes(buf, len as usize))
 }
 
 pub fn pwrite64(fd: u64, buf: u64, len: u64, off: u64) -> Result<u64> {
-    write_at(&file(fd)?, user_bytes(buf, len as usize), off)
+    write_at(&file(fd)?, user::bytes(buf, len as usize), off)
 }
 
 /// A write at `pos`, the file's position unchanged.
@@ -192,8 +192,8 @@ pub fn write_bytes(f: &FileRef, bytes: &[u8]) -> Result<u64> {
             *count = count.checked_add(add).ok_or(EAGAIN)?;
             crate::proc::event();
         }
-        Kind::Dev(Dev::Stdout) => out(worldline_abi::STDOUT, bytes),
-        Kind::Dev(Dev::Stderr) => out(worldline_abi::STDERR, bytes),
+        Kind::Dev(Dev::Stdout) => host::out(worldline_abi::STDOUT, bytes),
+        Kind::Dev(Dev::Stderr) => host::out(worldline_abi::STDERR, bytes),
         Kind::Inet(s) => {
             return crate::signal::sigpipe(crate::net::send(s, bytes, &[], nonblock));
         }
@@ -239,14 +239,14 @@ pub fn ftruncate(fd: u64, len: u64) -> Result<u64> {
 }
 
 pub fn fstat(fd: u64, buf: u64) -> Result<u64> {
-    write_struct(buf, &fs::stat(&file(fd)?.borrow().node))
+    user::write_struct(buf, &fs::stat(&file(fd)?.borrow().node))
 }
 
 /// What stat and statx describe: the file at `path` from `dirfd`, or
 /// `dirfd`'s with AT_EMPTY_PATH and no path.
 fn stat_node(dirfd: u64, path: u64, flags: u64) -> Result<NodeRef> {
     let flags = flags as u32;
-    let path = user_cstr(path)?;
+    let path = user::cstr(path)?;
     if path.is_empty() && flags & AT_EMPTY_PATH != 0 {
         Ok(file(dirfd)?.borrow().node.clone())
     } else {
@@ -273,11 +273,11 @@ pub fn statx(dirfd: u64, path: u64, flags: u64, buf: u64) -> Result<u64> {
     x.stx_ctime = time(st.st_ctime, st.st_ctime_nsec);
     x.stx_mtime = time(st.st_mtime, st.st_mtime_nsec);
     x.stx_dev_minor = st.st_dev as u32;
-    write_struct(buf, &x)
+    user::write_struct(buf, &x)
 }
 
 pub fn newfstatat(dirfd: u64, path: u64, buf: u64, flags: u64) -> Result<u64> {
-    write_struct(buf, &fs::stat(&stat_node(dirfd, path, flags)?))
+    user::write_struct(buf, &fs::stat(&stat_node(dirfd, path, flags)?))
 }
 
 /// Positions 0 and 1 are "." and "..", then the entries in name order.
@@ -302,7 +302,7 @@ pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
     };
     // No `from` (past the end): no entries.
     let mut rest = from.into_iter().flat_map(|from| entries.range((from, Unbounded)));
-    let out = user_bytes_mut(buf, len as usize);
+    let out = user::bytes_mut(buf, len as usize);
     let mut used = 0;
     loop {
         let (ino, mode, name): (u64, u32, &[u8]) = match f.pos {
@@ -335,7 +335,7 @@ pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
 }
 
 pub fn readlinkat(dirfd: u64, path: u64, buf: u64, len: u64) -> Result<u64> {
-    let name = user_cstr(path)?;
+    let name = user::cstr(path)?;
     let node = lookup(dirfd, name, false)?;
     // /proc/self/fd/N: the fd's path, or Linux's "kind:[inode]" for a
     // nameless file. Only a path through an fd directory takes the second
@@ -356,13 +356,13 @@ pub fn readlinkat(dirfd: u64, path: u64, buf: u64, len: u64) -> Result<u64> {
         None => return Err(EINVAL),
     };
     let n = target.len().min(len as usize);
-    user_bytes_mut(buf, n).copy_from_slice(&target[..n]);
+    user::bytes_mut(buf, n).copy_from_slice(&target[..n]);
     Ok(n as u64)
 }
 
 /// We run as root: only execute permission can be missing.
 pub fn faccessat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
-    let node = lookup(dirfd, user_cstr(path)?, true)?;
+    let node = lookup(dirfd, user::cstr(path)?, true)?;
     let m = node.borrow().mode;
     if mode as u32 & X_OK != 0 && m & S_IFMT != S_IFDIR && m & 0o111 == 0 {
         return Err(EACCES);
@@ -379,7 +379,7 @@ pub fn mkdirat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
 }
 
 pub fn symlinkat(target: u64, dirfd: u64, path: u64) -> Result<u64> {
-    let link = Kind::Symlink(Data::Owned(user_cstr(target)?.to_vec()));
+    let link = Kind::Symlink(Data::Owned(user::cstr(target)?.to_vec()));
     let (dir, name) = parent_of(dirfd, path)?;
     fs::insert(&dir, name, S_IFLNK | 0o777, link)?;
     Ok(0)
@@ -387,7 +387,7 @@ pub fn symlinkat(target: u64, dirfd: u64, path: u64) -> Result<u64> {
 
 pub fn linkat(olddirfd: u64, old: u64, newdirfd: u64, new: u64, flags: u64) -> Result<u64> {
     let follow = flags as u32 & AT_SYMLINK_FOLLOW != 0;
-    let node = lookup(olddirfd, user_cstr(old)?, follow)?;
+    let node = lookup(olddirfd, user::cstr(old)?, follow)?;
     let (dir, name) = parent_of(newdirfd, new)?;
     fs::link(&node, &dir, name)?;
     Ok(0)
@@ -436,12 +436,12 @@ fn chmod(node: &NodeRef, mode: u64) -> Result<u64> {
 pub fn utimensat(dirfd: u64, path: u64, times: u64, flags: u64) -> Result<u64> {
     let node = match path {
         0 => file(dirfd)?.borrow().node.clone(),
-        _ => lookup(dirfd, user_cstr(path)?, flags as u32 & AT_SYMLINK_NOFOLLOW == 0)?,
+        _ => lookup(dirfd, user::cstr(path)?, flags as u32 & AT_SYMLINK_NOFOLLOW == 0)?,
     };
     let (secs, nsec) = match times {
         0 => (0, UTIME_NOW as i64),
         _ => {
-            let t = user_bytes(times + 16, 16); // the second: modification
+            let t = user::bytes(times + 16, 16); // the second: modification
             let word = |i: usize| i64::from_le_bytes(t[i..i + 8].try_into().unwrap());
             (word(0), word(8))
         }
@@ -490,7 +490,7 @@ pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Re
     if count == 0 {
         return Ok(0);
     }
-    let at = |off: u64| (off != 0).then(|| crate::user_u64(off));
+    let at = |off: u64| (off != 0).then(|| crate::user::read_u64(off));
     // No more than a pipe out has room for: what was read would be lost.
     let room = match &out.borrow().node.borrow().kind {
         Kind::Pipe(stream) => stream.room(),
@@ -509,13 +509,13 @@ pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Re
         None => write_bytes(&out, bytes)?,
         Some(to) => {
             let w = write_at(&out, bytes, to)?;
-            crate::write_u64s(out_off, &[to + w]);
+            crate::user::write_u64s(out_off, &[to + w]);
             w
         }
     };
     match in_off {
         0 => input.borrow_mut().pos = pos + written,
-        _ => crate::write_u64s(in_off, &[pos + written]),
+        _ => crate::user::write_u64s(in_off, &[pos + written]),
     }
     Ok(written)
 }
@@ -563,7 +563,7 @@ fn install_pair(mode: u32, ends: [End; 2], flags: u32, out: u64) -> Result<u64> 
     for (i, (rx, tx, access)) in ends.into_iter().enumerate() {
         let node = fs::new_node(mode, Kind::Pipe(fs::pipe::Stream { rx, tx }));
         let fd = install(open_file(node, access | nonblock), 0, cloexec)?;
-        user_bytes_mut(out + 4 * i as u64, 4).copy_from_slice(&(fd as u32).to_le_bytes());
+        user::bytes_mut(out + 4 * i as u64, 4).copy_from_slice(&(fd as u32).to_le_bytes());
     }
     Ok(0)
 }
@@ -590,7 +590,7 @@ pub fn statfs(buf: u64) -> Result<u64> {
     st.f_blocks = 1 << 20;
     st.f_bfree = 1 << 19;
     st.f_bavail = 1 << 19;
-    write_struct(buf, &st)
+    user::write_struct(buf, &st)
 }
 
 /// Reads into each buffer in turn, as far as the data goes; once some is
@@ -608,7 +608,7 @@ pub fn writev(fd: u64, iov: u64, count: u64) -> Result<u64> {
 /// next call's (they must not move twice when a blocked call restarts).
 fn vectored(iov: u64, count: u64, mut io: impl FnMut(u64, u64) -> Result<u64>) -> Result<u64> {
     let mut total = 0;
-    for v in user_bytes(iov, count as usize * 16).chunks(16) {
+    for v in user::bytes(iov, count as usize * 16).chunks(16) {
         let base = u64::from_le_bytes(v[..8].try_into().unwrap());
         let len = u64::from_le_bytes(v[8..].try_into().unwrap());
         let n = match io(base, len) {

@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::time::SEC;
+use crate::user;
 use alloc::collections::BTreeMap;
 
 /// A thread's stack for handlers (sigaltstack's stack_t): none at first
@@ -62,10 +63,10 @@ pub fn rt_sigaction(sig: u64, new: u64, old: u64) -> Result<u64> {
     if !(1..=64).contains(&sig) || new != 0 && bit(sig) & UNBLOCKABLE != 0 {
         return Err(EINVAL);
     }
-    let words = |addr| u64s(user_bytes(addr, 32));
+    let words = |addr| u64s(user::bytes(addr, 32));
     let new = (new != 0).then(|| Action(words(new).try_into().unwrap()));
     let actions = &mut cur().actions.borrow_mut().0[sig as usize - 1];
-    crate::write_u64s(old, &actions.0);
+    crate::user::write_u64s(old, &actions.0);
     if let Some(new) = new {
         *actions = new;
     }
@@ -76,7 +77,7 @@ pub fn rt_sigprocmask(how: u64, set: u64, old: u64) -> Result<u64> {
     let t = cur();
     let mask = t.sigmask;
     if set != 0 {
-        let set = crate::user_u64(set);
+        let set = crate::user::read_u64(set);
         t.sigmask = match how as u32 {
             SIG_BLOCK => mask | set,
             SIG_UNBLOCK => mask & !set,
@@ -84,7 +85,7 @@ pub fn rt_sigprocmask(how: u64, set: u64, old: u64) -> Result<u64> {
             _ => return Err(EINVAL),
         } & !UNBLOCKABLE;
     }
-    crate::write_u64s(old, &[mask]);
+    crate::user::write_u64s(old, &[mask]);
     Ok(0)
 }
 
@@ -110,7 +111,7 @@ pub fn masked(set: u64, ret: Result<u64>) -> Result<u64> {
     if set == 0 || ret != Err(BLOCK) {
         return ret;
     }
-    rt_sigsuspend(Some(crate::user_u64(set)))
+    rt_sigsuspend(Some(crate::user::read_u64(set)))
 }
 
 /// Linux's x86-64 ucontext, in words: flags, link, the stack_t, the
@@ -203,7 +204,7 @@ fn run(frame: &mut TrapFrame, sig: u32) {
             };
             if let Some(when) = t.timeout.take() {
                 let left = when.saturating_sub(time::now());
-                crate::write_u64s(rem, &[left / SEC, left % SEC]);
+                crate::user::write_u64s(rem, &[left / SEC, left % SEC]);
             }
             frame.finish_syscall(-(EINTR as i64) as u64);
         }
@@ -246,7 +247,7 @@ fn run(frame: &mut TrapFrame, sig: u32) {
         },
         _ => [t.fault.0 as u64, t.fault.1, 0], // si_code, si_addr
     });
-    crate::write_u64s(sp, &words);
+    crate::user::write_u64s(sp, &words);
     frame.enter_handler(handler, sp, [sig as u64, info, uc]);
     if flags & SA_NODEFER as u64 == 0 {
         t.sigmask |= bit(sig);
@@ -261,7 +262,7 @@ fn run(frame: &mut TrapFrame, sig: u32) {
 /// holds them (a handler may change them), and its FPU state as it was.
 pub fn rt_sigreturn(frame: &mut TrapFrame) -> Result<u64> {
     let uc = frame.rsp; // the handler returned: sp is at uc
-    let ucontext = u64s(user_bytes(uc, UCONTEXT as usize));
+    let ucontext = u64s(user::bytes(uc, UCONTEXT as usize));
     frame.set_sigcontext(ucontext[UC_MCONTEXT..][..18].try_into().unwrap());
     let t = cur();
     t.sigmask = ucontext[UC_SIGMASK] & !UNBLOCKABLE;
@@ -273,9 +274,9 @@ pub fn rt_sigreturn(frame: &mut TrapFrame) -> Result<u64> {
 
 pub fn sigaltstack(new: u64, old: u64) -> Result<u64> {
     let t = cur();
-    crate::write_u64s(old, &u64s(&t.sigaltstack.0));
+    crate::user::write_u64s(old, &u64s(&t.sigaltstack.0));
     if new != 0 {
-        t.sigaltstack.0.copy_from_slice(user_bytes(new, 24));
+        t.sigaltstack.0.copy_from_slice(user::bytes(new, 24));
     }
     Ok(0)
 }
@@ -376,7 +377,7 @@ fn arm(value: u64, interval: u64) {
 /// struct itimerval: the interval, then the value, as timevals.
 fn itimerval(addr: u64, (left, interval): (u64, u64)) {
     let tv = |ns: u64| [ns / SEC, ns % SEC / 1000];
-    crate::write_u64s(addr, &[tv(interval), tv(left)].concat());
+    crate::user::write_u64s(addr, &[tv(interval), tv(left)].concat());
 }
 
 /// ITIMER_REAL's SIGALRM comes in virtual time; ITIMER_VIRTUAL's and
@@ -387,7 +388,7 @@ pub fn setitimer(which: u64, new: u64, old: u64) -> Result<u64> {
     }
     itimerval(old, if which == 0 { timer() } else { (0, 0) });
     if which == 0 && new != 0 {
-        let [is, ius, vs, vus] = u64s(user_bytes(new, 32))[..] else { unreachable!() };
+        let [is, ius, vs, vus] = u64s(user::bytes(new, 32))[..] else { unreachable!() };
         if ius >= 1_000_000 || vus >= 1_000_000 {
             return Err(EINVAL);
         }

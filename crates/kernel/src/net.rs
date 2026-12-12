@@ -17,7 +17,7 @@
 use crate::file::{FileRef, open_file};
 use crate::fs::pipe::{Pipe, Stream};
 use crate::fs::{self, Kind};
-use crate::{BLOCK, Global, Result, call, fd, user_bytes, user_bytes_mut};
+use crate::{BLOCK, Global, Result, fd, host, user};
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::rc::{Rc, Weak};
 use alloc::vec::Vec;
@@ -80,7 +80,7 @@ impl Socket {
 impl Drop for Socket {
     fn drop(&mut self) {
         if let Some(host) = self.host {
-            let _ = call(NET_CLOSE, host, &[]);
+            let _ = host::call(NET_CLOSE, host, &[]);
         }
     }
 }
@@ -104,7 +104,7 @@ pub fn socket(domain: u64, ty: u64) -> Result<u64> {
         (AF_INET | AF_INET6, SOCK_STREAM | SOCK_DGRAM) => {
             // Without the network the VMM refuses, and the socket reaches
             // only the guest's own loopback.
-            match call(NET_SOCKET, ty, &[&family.to_le_bytes()]).0 {
+            match host::call(NET_SOCKET, ty, &[&family.to_le_bytes()]).0 {
                 Ok(host) => Some(host as u32),
                 Err(EAFNOSUPPORT) => None,
                 Err(e) => return Err(e),
@@ -224,7 +224,7 @@ pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
     if s.peer.is_some() && s.ty == SOCK_STREAM {
         return Err(EISCONN);
     }
-    let addr = user_bytes(addr, len as usize);
+    let addr = user::bytes(addr, len as usize);
     if addr.get(..2) == Some(&(AF_UNSPEC as u16).to_le_bytes()) {
         // Dissolving the association (glibc's getaddrinfo does, to reuse a
         // socket); the next connect makes a new one.
@@ -271,7 +271,7 @@ pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
         }
         None => {
             let none = if own { ECONNREFUSED } else { ENETUNREACH };
-            call(NET_CONNECT, s.host.ok_or(none)?, &[addr]).0?;
+            host::call(NET_CONNECT, s.host.ok_or(none)?, &[addr]).0?;
         }
     }
     s.peer = Some(addr.to_vec());
@@ -300,7 +300,7 @@ pub fn bind(fd: u64, addr: u64, len: u64) -> Result<u64> {
     if s.local.is_some() {
         return Err(EINVAL);
     }
-    bind_to(&socket, &mut s, user_bytes(addr, len as usize))?;
+    bind_to(&socket, &mut s, user::bytes(addr, len as usize))?;
     Ok(0)
 }
 
@@ -347,7 +347,7 @@ pub fn recv(socket: &SocketRef, out: &mut [u8], nonblock: bool) -> Result<(u64, 
     // VMM's per-call limit mustn't cut it short. A datagram is one call.
     loop {
         let max = (out.len() - got).min(IO_BUF_SIZE - ANSWER_HEAD - 4 - NET_ADDR_SIZE);
-        let (n, data) = match call(NET_RECV, host, &[&(max as u32).to_le_bytes()]) {
+        let (n, data) = match host::call(NET_RECV, host, &[&(max as u32).to_le_bytes()]) {
             (Ok(n), data) => (n, data),
             (Err(EAGAIN), _) if got == 0 => {
                 // Only a non-blocking receive makes an event: two blocked
@@ -400,7 +400,7 @@ pub fn send(socket: &SocketRef, bytes: &[u8], to: &[u8], nonblock: bool) -> Resu
     let room = IO_BUF_SIZE - REQUEST_HEAD - 4 - to.len();
     let bytes = &bytes[..bytes.len().min(room)];
     let to_len = (to.len() as u32).to_le_bytes();
-    match call(NET_SEND, host, &[&to_len, to, bytes]).0 {
+    match host::call(NET_SEND, host, &[&to_len, to, bytes]).0 {
         Err(EAGAIN) => {
             s.awaited |= POLLOUT;
             Err(would_block(nonblock))
@@ -467,12 +467,12 @@ fn recv_from(peer: &Peer, out: &mut [u8]) -> Result<(u64, Vec<u8>, fs::pipe::Pas
 }
 
 pub fn sendto(fd: u64, buf: u64, len: u64, flags: u64, addr: u64, addr_len: u64) -> Result<u64> {
-    let to = user_bytes(addr, addr_len as usize);
-    send_to(&peer(fd, flags)?, user_bytes(buf, len as usize), to, Vec::new(), flags)
+    let to = user::bytes(addr, addr_len as usize);
+    send_to(&peer(fd, flags)?, user::bytes(buf, len as usize), to, Vec::new(), flags)
 }
 
 pub fn recvfrom(fd: u64, buf: u64, len: u64, flags: u64, addr: u64, addr_len: u64) -> Result<u64> {
-    let (n, from, _) = recv_from(&peer(fd, flags)?, user_bytes_mut(buf, len as usize))?;
+    let (n, from, _) = recv_from(&peer(fd, flags)?, user::bytes_mut(buf, len as usize))?;
     if addr != 0 {
         write_addr(&from, addr, addr_len);
     }
@@ -486,15 +486,15 @@ fn word(m: &[u8], at: usize) -> u64 {
 /// The buffers of a struct msghdr `m`: its iovecs (at 16, and how many, at
 /// 24); its address is at 0 and the address's length at 8.
 fn iovecs(m: &[u8]) -> impl Iterator<Item = &'static mut [u8]> {
-    let iovs = user_bytes(word(m, 16), word(m, 24) as usize * 16);
-    iovs.chunks(16).map(|v| user_bytes_mut(word(v, 0), word(v, 8) as usize))
+    let iovs = user::bytes(word(m, 16), word(m, 24) as usize * 16);
+    iovs.chunks(16).map(|v| user::bytes_mut(word(v, 0), word(v, 8) as usize))
 }
 
 /// A send from a struct msghdr `m`: its iovecs, to its address, passing
 /// the files its control messages name (SCM_RIGHTS: on a socketpair; a
 /// sender's own credentials go without being sent).
 fn send_msg(peer: &Peer, m: &[u8], flags: u64) -> Result<u64> {
-    let control = user_bytes(word(m, 32), word(m, 40) as usize);
+    let control = user::bytes(word(m, 32), word(m, 40) as usize);
     let mut files = Vec::new();
     let mut at = 0;
     // Each a struct cmsghdr: its length (u64), level, type, then data.
@@ -512,9 +512,9 @@ fn send_msg(peer: &Peer, m: &[u8], flags: u64) -> Result<u64> {
         at += len.next_multiple_of(8);
     }
     if !files.is_empty() && matches!(peer, Peer::Inet(..)) {
-        crate::missing("files passed on a socket not a socketpair (dropped)".into());
+        crate::host::missing("files passed on a socket not a socketpair (dropped)".into());
     }
-    let to = user_bytes(word(m, 0), word(m, 8) as u32 as usize);
+    let to = user::bytes(word(m, 0), word(m, 8) as u32 as usize);
     let bytes = iovecs(m).collect::<Vec<_>>().concat();
     send_to(peer, &bytes, to, files, flags)
 }
@@ -527,7 +527,7 @@ fn u32_at(b: &[u8], at: usize) -> u32 {
 }
 
 pub fn sendmsg(fd: u64, msg: u64, flags: u64) -> Result<u64> {
-    send_msg(&peer(fd, flags)?, user_bytes(msg, 56), flags)
+    send_msg(&peer(fd, flags)?, user::bytes(msg, 56), flags)
 }
 
 /// Several sends, each a struct mmsghdr: a struct msghdr, and how much was
@@ -535,7 +535,7 @@ pub fn sendmsg(fd: u64, msg: u64, flags: u64) -> Result<u64> {
 pub fn sendmmsg(fd: u64, msgs: u64, count: u64, flags: u64) -> Result<u64> {
     let peer = peer(fd, flags)?;
     let mut sent = 0;
-    for m in user_bytes_mut(msgs, count as usize * 64).chunks_mut(64) {
+    for m in user::bytes_mut(msgs, count as usize * 64).chunks_mut(64) {
         match send_msg(&peer, m, flags) {
             Ok(n) => m[56..60].copy_from_slice(&(n as u32).to_le_bytes()),
             Err(e) if sent == 0 => return Err(e),
@@ -554,7 +554,7 @@ pub fn sendmmsg(fd: u64, msgs: u64, count: u64, flags: u64) -> Result<u64> {
 /// Rust's spawning, and Chrome's processes from each other.
 pub fn recvmsg(fd: u64, msg: u64, flags: u64) -> Result<u64> {
     let peer = peer(fd, flags)?;
-    let m = user_bytes_mut(msg, 56);
+    let m = user::bytes_mut(msg, 56);
     let room = iovecs(m).map(|b| b.len()).sum::<usize>();
     let mut buf = alloc::vec![0; room.min(IO_BUF_SIZE)];
     let (n, from, (files, cred)) = recv_from(&peer, &mut buf)?;
@@ -567,9 +567,9 @@ pub fn recvmsg(fd: u64, msg: u64, flags: u64) -> Result<u64> {
     if word(m, 0) != 0 {
         write_addr(&from, word(m, 0), msg + 8);
     }
-    let control = user_bytes_mut(word(m, 32), word(m, 40) as usize);
+    let control = user::bytes_mut(word(m, 32), word(m, 40) as usize);
     if !control.is_empty() && matches!(peer, Peer::Inet(..)) {
-        crate::missing("control messages on a socket not a socketpair (none come)".into());
+        crate::host::missing("control messages on a socket not a socketpair (none come)".into());
     }
     let mut used = 0;
     let mut truncated = false;
@@ -611,10 +611,10 @@ fn put_cmsg(control: &mut [u8], used: &mut usize, ty: u32, data: &[u8]) -> bool 
 /// `*addr_len` bytes, as Linux does: truncated if need be, and `*addr_len`
 /// set to its full length.
 fn write_addr(sockaddr: &[u8], addr: u64, addr_len: u64) {
-    let len = user_bytes_mut(addr_len, 4);
+    let len = user::bytes_mut(addr_len, 4);
     let room = u32::from_le_bytes(len[..].try_into().unwrap()) as usize;
     let n = room.min(sockaddr.len());
-    user_bytes_mut(addr, n).copy_from_slice(&sockaddr[..n]);
+    user::bytes_mut(addr, n).copy_from_slice(&sockaddr[..n]);
     len.copy_from_slice(&(sockaddr.len() as u32).to_le_bytes());
 }
 
@@ -673,7 +673,7 @@ pub fn shutdown(fd: u64, how: u64) -> Result<u64> {
                 close(stream);
             } else {
                 let host = s.host.ok_or(ENOTCONN)?;
-                call(NET_SHUTDOWN, host, &[&(how as u32).to_le_bytes()]).0?;
+                host::call(NET_SHUTDOWN, host, &[&(how as u32).to_le_bytes()]).0?;
             }
         }
     }
@@ -689,14 +689,14 @@ pub fn setsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<
         Peer::Inet(socket, _) => socket,
         Peer::Pair(file, _) => {
             if (level as u32, name as u32) == (SOL_SOCKET, SO_PASSCRED) && len >= 4 {
-                let on = u32::from_le_bytes(user_bytes(val, 4).try_into().unwrap()) != 0;
+                let on = u32::from_le_bytes(user::bytes(val, 4).try_into().unwrap()) != 0;
                 stream(&file, |s| s.rx.as_ref().map(|rx| rx.borrow_mut().passcred = on));
             }
             return Ok(0);
         }
     };
     if len >= 4 {
-        let value = u32::from_le_bytes(user_bytes(val, 4).try_into().unwrap());
+        let value = u32::from_le_bytes(user::bytes(val, 4).try_into().unwrap());
         socket.borrow_mut().options.insert((level as u32, name as u32), value);
     }
     Ok(0)
@@ -728,7 +728,7 @@ pub fn ready(socket: &SocketRef) -> (bool, bool) {
     drop(s);
     let no_wait = 0u64.to_le_bytes();
     let want = [&no_wait[..], &host.to_le_bytes(), &(POLLIN | POLLOUT).to_le_bytes()];
-    let (_, events) = call(NET_WAIT, 0, &want);
+    let (_, events) = host::call(NET_WAIT, 0, &want);
     let events = ready_for(u32::from_le_bytes(events[..4].try_into().unwrap()));
     socket.borrow_mut().awaited = (POLLIN | POLLOUT) & !events;
     (events & POLLIN != 0, events & POLLOUT != 0)
@@ -761,7 +761,7 @@ pub fn wait(timeout: Option<u64>) -> Option<u64> {
         data.extend(host.to_le_bytes());
         data.extend(events.to_le_bytes());
     }
-    let (passed, events) = call(NET_WAIT, 0, &[&data]);
+    let (passed, events) = host::call(NET_WAIT, 0, &[&data]);
     let passed = passed.expect("the VMM can't wait for the network") as u64;
     let mut ready = false;
     for ((socket, ..), e) in awaited.iter().zip(events.as_chunks::<4>().0) {

@@ -9,7 +9,7 @@
 use crate::fd;
 use crate::file::{self, OpenFile};
 use crate::fs::{self, Kind};
-use crate::{BLOCK, Result, proc, time, user_bytes, user_bytes_mut};
+use crate::{BLOCK, Result, proc, time, user};
 use alloc::collections::BTreeMap;
 use alloc::rc::{Rc, Weak};
 use alloc::vec;
@@ -51,7 +51,7 @@ fn found_or_wait(found: u64, timeout: Option<u64>) -> Result<u64> {
 pub fn poll(fds: u64, count: u64, timeout: Option<u64>) -> Result<u64> {
     let mut found = 0;
     // struct pollfd: fd (i32), events (i16), revents (i16).
-    for p in user_bytes_mut(fds, count as usize * 8).chunks_mut(8) {
+    for p in user::bytes_mut(fds, count as usize * 8).chunks_mut(8) {
         let fd = i32::from_le_bytes(p[..4].try_into().unwrap());
         let events = u16::from_le_bytes(p[4..6].try_into().unwrap()) as u32;
         let revents = match fd {
@@ -71,7 +71,7 @@ pub fn poll(fds: u64, count: u64, timeout: Option<u64>) -> Result<u64> {
 /// and come back holding what is ready. Waits up to `timeout` ns, if any.
 pub fn select(n: u64, sets: [u64; 3], timeout: Option<u64>) -> Result<u64> {
     let len = (n as usize).div_ceil(64) * 8;
-    let get = |addr: u64| if addr == 0 { vec![0; len] } else { user_bytes(addr, len).to_vec() };
+    let get = |addr: u64| if addr == 0 { vec![0; len] } else { user::bytes(addr, len).to_vec() };
     let want = sets.map(get);
     let mut got = [vec![0u8; len], vec![0; len], vec![0; len]];
     let mut found = 0;
@@ -91,7 +91,7 @@ pub fn select(n: u64, sets: [u64; 3], timeout: Option<u64>) -> Result<u64> {
     found_or_wait(found, timeout)?;
     for (addr, set) in sets.into_iter().zip(got) {
         if addr != 0 {
-            user_bytes_mut(addr, len).copy_from_slice(&set);
+            user::bytes_mut(addr, len).copy_from_slice(&set);
         }
     }
     Ok(found)
@@ -138,7 +138,7 @@ pub fn epoll_ctl(epfd: u64, op: u64, fd: u64, event: u64) -> Result<u64> {
         EPOLL_CTL_ADD if exists => return Err(EEXIST),
         EPOLL_CTL_MOD | EPOLL_CTL_DEL if !exists => return Err(ENOENT),
         EPOLL_CTL_ADD | EPOLL_CTL_MOD => {
-            let e = user_bytes(event, EVENT_SIZE);
+            let e = user::bytes(event, EVENT_SIZE);
             let events = u32::from_le_bytes(e[..4].try_into().unwrap());
             let data = u64::from_le_bytes(e[4..].try_into().unwrap());
             map.insert(fd, Interest { file, events, data, reported: 0, seen: 0 });
@@ -152,7 +152,7 @@ pub fn epoll_ctl(epfd: u64, op: u64, fd: u64, event: u64) -> Result<u64> {
 pub fn epoll_pwait(epfd: u64, events: u64, max: u64, timeout: u64) -> Result<u64> {
     let map = interests(epfd)?;
     let mut map = map.borrow_mut();
-    let out = user_bytes_mut(events, max as usize * EVENT_SIZE);
+    let out = user::bytes_mut(events, max as usize * EVENT_SIZE);
     let mut n = 0;
     for interest in map.values_mut() {
         if n == max as usize {

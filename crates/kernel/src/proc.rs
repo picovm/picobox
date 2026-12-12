@@ -11,8 +11,8 @@
 pub mod exec;
 
 use crate::arch::{Cpu, TrapFrame};
-use crate::{BLOCK, Global, Result, fd, mm, net, sys_exit, time};
-use crate::{user_bytes, user_bytes_mut, user_cstr, user_str};
+use crate::{BLOCK, Global, Result, fd, host, mm, net, time, user};
+
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::cell::RefCell;
@@ -208,7 +208,7 @@ pub fn getresid(ptrs: [u64; 3], gid: bool) -> Result<u64> {
     let ids = &cur().ids;
     let ids = if gid { ids.gid } else { ids.uid };
     for (p, id) in ptrs.into_iter().zip(ids) {
-        user_bytes_mut(p, 4).copy_from_slice(&id.to_le_bytes());
+        user::bytes_mut(p, 4).copy_from_slice(&id.to_le_bytes());
     }
     Ok(0)
 }
@@ -257,7 +257,7 @@ pub fn getgroups(size: u64, list: u64) -> Result<u64> {
         n if n < groups.len() => return Err(EINVAL),
         _ => {
             let bytes: Vec<u8> = groups.iter().flat_map(|g| g.to_le_bytes()).collect();
-            user_bytes_mut(list, bytes.len()).copy_from_slice(&bytes);
+            user::bytes_mut(list, bytes.len()).copy_from_slice(&bytes);
         }
     }
     Ok(groups.len() as u64)
@@ -268,7 +268,7 @@ pub fn setgroups(size: u64, list: u64) -> Result<u64> {
     if ids.uid[1] != 0 {
         return Err(EPERM);
     }
-    let bytes = user_bytes(list, size as usize * 4);
+    let bytes = user::bytes(list, size as usize * 4);
     ids.groups = bytes.chunks(4).map(|b| u32::from_le_bytes(b.try_into().unwrap())).collect();
     Ok(0)
 }
@@ -431,7 +431,7 @@ pub fn reschedule(frame: &mut TrapFrame) {
             let stuck: alloc::collections::BTreeSet<u32> = stuck.map(|t| t.pid).collect();
             if stuck.is_empty() {
                 crate::log!("every thread is blocked for good: the run ends, killed");
-                crate::sys_exit(128 + SIGKILL as u64);
+                crate::host::exit(128 + SIGKILL as u64);
             }
             for pid in stuck {
                 let _ = signal::kill(pid as u64, SIGKILL as u64);
@@ -479,7 +479,7 @@ fn switch(frame: &mut TrapFrame, next: usize) {
         procs.current = next;
         t.syscalls = 0;
         if t.set_tid != 0 {
-            user_bytes_mut(core::mem::take(&mut t.set_tid), 4)
+            user::bytes_mut(core::mem::take(&mut t.set_tid), 4)
                 .copy_from_slice(&t.tid.to_le_bytes());
         }
         t.cpu.restore();
@@ -533,7 +533,7 @@ pub fn clone(
         Rc::new(RefCell::new(*me.actions.borrow()))
     };
     if has(CLONE_PARENT_SETTID) {
-        user_bytes_mut(ptid, 4).copy_from_slice(&tid.to_le_bytes());
+        user::bytes_mut(ptid, 4).copy_from_slice(&tid.to_le_bytes());
     }
     if has(CLONE_VFORK) {
         me.vfork_child = Some(tid);
@@ -554,7 +554,7 @@ fn release_vfork_parent() {
 
 pub fn execve(frame: &mut TrapFrame, path: u64, argv: u64, envp: u64) -> Result<u64> {
     let (argv, envp) = (user_strings(argv)?, user_strings(envp)?);
-    let (entry, sp) = exec::exec(user_cstr(path)?, argv, envp, false)?;
+    let (entry, sp) = exec::exec(user::cstr(path)?, argv, envp, false)?;
     // The process's other threads end (it keeps its pid), letting go of
     // the old space, now that the new one is active.
     let (me, pid) = (cur().tid, cur().pid);
@@ -579,12 +579,12 @@ pub fn execve(frame: &mut TrapFrame, path: u64, argv: u64, envp: u64) -> Result<
 fn user_strings(mut ptr: u64) -> Result<Vec<Vec<u8>>> {
     let mut strings = Vec::new();
     while ptr != 0 {
-        let s = crate::user_u64(ptr);
+        let s = crate::user::read_u64(ptr);
         if s == 0 {
             break;
         }
         // Linux's MAX_ARG_STRLEN: an agent's command can be a whole file.
-        strings.push(user_str(s, 32 * 4096, E2BIG)?.to_vec());
+        strings.push(user::string(s, 32 * 4096, E2BIG)?.to_vec());
         ptr += 8;
     }
     Ok(strings)
@@ -595,7 +595,7 @@ fn user_strings(mut ptr: u64) -> Result<Vec<Vec<u8>>> {
 pub fn exit(code: u64) -> Result<u64> {
     let me = cur();
     if me.clear_tid != 0 {
-        user_bytes_mut(me.clear_tid, 4).fill(0);
+        user::bytes_mut(me.clear_tid, 4).fill(0);
         futex_wake(futex_at(me.clear_tid, 0), 1);
     }
     me.exited = true;
@@ -630,7 +630,7 @@ fn end_process(status: u32) -> Result<u64> {
     let pid = cur().pid;
     signal::drop_timer(pid);
     if pid == 1 {
-        sys_exit(match status & 0x7f {
+        host::exit(match status & 0x7f {
             0 => status >> 8,
             sig => 128 + sig,
         } as u64);
@@ -673,7 +673,7 @@ pub fn wait4(pid: u64, status: u64, options: u64) -> Result<u64> {
         procs.current -= 1;
     }
     if status != 0 {
-        user_bytes_mut(status, 4).copy_from_slice(&child.zombie.unwrap().to_le_bytes());
+        user::bytes_mut(status, 4).copy_from_slice(&child.zombie.unwrap().to_le_bytes());
     }
     Ok(child.pid as u64)
 }
@@ -685,7 +685,7 @@ pub fn futex(addr: u64, op: u64, val: u64, timeout: u64) -> Result<u64> {
     let cmd = op & FUTEX_CMD_MASK as u32;
     match cmd {
         FUTEX_WAIT | FUTEX_WAIT_BITSET => {
-            let word = u32::from_le_bytes(user_bytes(addr, 4).try_into().unwrap());
+            let word = u32::from_le_bytes(user::bytes(addr, 4).try_into().unwrap());
             if word != val as u32 {
                 return Err(EAGAIN);
             }

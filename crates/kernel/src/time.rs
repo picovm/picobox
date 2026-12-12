@@ -1,6 +1,6 @@
 //! Virtual time: the clocks programs read, and the deadlines of waits.
 
-use crate::{Global, Result, user_bytes, write_u64s};
+use crate::{Global, Result, user};
 use linux_raw_sys::general::*;
 
 /// Nanoseconds in a second.
@@ -79,7 +79,7 @@ pub fn timeval(addr: u64) -> u64 {
 }
 
 fn pair(addr: u64) -> [u64; 2] {
-    let t = user_bytes(addr, 16);
+    let t = user::bytes(addr, 16);
     [&t[..8], &t[8..]].map(|b| u64::from_le_bytes(b.try_into().unwrap()))
 }
 
@@ -100,20 +100,20 @@ fn offset(clock: u32) -> u64 {
 
 pub fn clock_gettime(clock: u64, ts: u64) -> Result<u64> {
     let ns = now_ns() + offset(clock as u32);
-    write_u64s(ts, &[ns / SEC, ns % SEC]);
+    user::write_u64s(ts, &[ns / SEC, ns % SEC]);
     Ok(0)
 }
 
 /// No vDSO, so glibc asks the kernel.
 pub fn gettimeofday(tv: u64) -> Result<u64> {
     let us = wall_ns() as u64 / 1000;
-    write_u64s(tv, &[us / 1_000_000, us % 1_000_000]);
+    user::write_u64s(tv, &[us / 1_000_000, us % 1_000_000]);
     Ok(0)
 }
 
 /// No vDSO, so glibc's time() asks the kernel too.
 pub fn time(t: u64) -> Result<u64> {
     let secs = wall_ns() as u64 / SEC;
-    write_u64s(t, &[secs]);
+    user::write_u64s(t, &[secs]);
     Ok(secs)
 }

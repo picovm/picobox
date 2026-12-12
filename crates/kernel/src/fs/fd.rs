@@ -3,7 +3,7 @@
 
 use crate::file::{FileRef, lookup, open_file};
 use crate::fs::{self, Dev, Kind, NodeRef};
-use crate::{Global, Result, user_bytes, user_bytes_mut, user_cstr};
+use crate::{Global, Result, user};
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 use linux_raw_sys::errno::*;
@@ -124,7 +124,7 @@ pub fn close(fd: u64) -> Result<u64> {
 }
 
 pub fn chdir(path: u64) -> Result<u64> {
-    files().cwd = dir(lookup(AT_FDCWD as u64, user_cstr(path)?, true)?)?;
+    files().cwd = dir(lookup(AT_FDCWD as u64, user::cstr(path)?, true)?)?;
     Ok(0)
 }
 
@@ -164,7 +164,7 @@ pub fn getcwd(buf: u64, size: u64) -> Result<u64> {
     if path.len() > size as usize {
         return Err(ERANGE);
     }
-    user_bytes_mut(buf, path.len()).copy_from_slice(&path);
+    user::bytes_mut(buf, path.len()).copy_from_slice(&path);
     Ok(path.len() as u64)
 }
 
@@ -172,7 +172,7 @@ pub fn ioctl(fd: u64, req: u64, arg: u64) -> Result<u64> {
     match req as u32 {
         FIOCLEX | FIONCLEX => set_cloexec(fd, req as u32 == FIOCLEX),
         FIONBIO => {
-            let on = u32::from_le_bytes(user_bytes(arg, 4).try_into().unwrap()) != 0;
+            let on = u32::from_le_bytes(user::bytes(arg, 4).try_into().unwrap()) != 0;
             let f = file(fd)?;
             let mut f = f.borrow_mut();
             f.flags = if on { f.flags | O_NONBLOCK } else { f.flags & !O_NONBLOCK };
@@ -185,7 +185,7 @@ pub fn ioctl(fd: u64, req: u64, arg: u64) -> Result<u64> {
                 Kind::Pipe(s) => s.rx.as_ref().map_or(0, |p| p.borrow().buf.len()),
                 _ => return Err(ENOTTY), // glibc's resolver asks a UDP socket, and copes
             };
-            user_bytes_mut(arg, 4).copy_from_slice(&(n as u32).to_le_bytes());
+            user::bytes_mut(arg, 4).copy_from_slice(&(n as u32).to_le_bytes());
             Ok(0)
         }
         _ => {
@@ -225,7 +225,7 @@ pub fn fcntl(fd: u64, cmd: u64, arg: u64) -> Result<u64> {
         // lock needs the matching access mode (SQLite deletes the WAL if a
         // read-only connection gets a write lock as it closes).
         F_SETLK | F_SETLKW | F_OFD_SETLK | F_OFD_SETLKW => {
-            let l_type = i16::from_le_bytes(user_bytes(arg, 2).try_into().unwrap()) as u32;
+            let l_type = i16::from_le_bytes(user::bytes(arg, 2).try_into().unwrap()) as u32;
             match (l_type, f.borrow().flags & O_ACCMODE) {
                 (F_WRLCK, O_RDONLY) | (F_RDLCK, O_WRONLY) => Err(EBADF),
                 _ => Ok(0),
@@ -233,7 +233,7 @@ pub fn fcntl(fd: u64, cmd: u64, arg: u64) -> Result<u64> {
         }
         // Nothing is in the way: l_type (flock's first field) becomes F_UNLCK.
         F_GETLK | F_OFD_GETLK => {
-            user_bytes_mut(arg, 2).copy_from_slice(&(F_UNLCK as i16).to_le_bytes());
+            user::bytes_mut(arg, 2).copy_from_slice(&(F_UNLCK as i16).to_le_bytes());
             Ok(0)
         }
         _ => Err(EINVAL),

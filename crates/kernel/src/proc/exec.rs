@@ -2,7 +2,7 @@
 //! stack.
 
 use crate::fs::{Kind, NodeRef};
-use crate::{Result, file, frame, mm, user_bytes_mut};
+use crate::{Result, file, frame, mm, user};
 use alloc::vec;
 use alloc::vec::Vec;
 use linux_raw_sys::auxvec::*;
@@ -129,7 +129,7 @@ fn find_program(cmd: &[u8], envp: &[&[u8]], search: bool) -> Result<(NodeRef, Ve
 fn build_stack(argv: &[&[u8]], envp: &[&[u8]], elf: &Loaded, interp: u64) -> u64 {
     let top = mm::STACK_TOP;
     let random = top - 16;
-    crate::sys::random(user_bytes_mut(random, 16));
+    crate::sys::random(user::bytes_mut(random, 16));
     let strings: usize = argv.iter().chain(envp).map(|s| s.len() + 1).sum();
     let mut str_at = random - strings as u64;
     let auxv = [
@@ -150,7 +150,7 @@ fn build_stack(argv: &[&[u8]], envp: &[&[u8]], elf: &Loaded, interp: u64) -> u64
     ];
     let slots = 1 + argv.len() + 1 + envp.len() + 1 + 2 * auxv.len();
     let sp = (str_at - slots as u64 * 8) & !15;
-    let words = user_bytes_mut(sp, slots * 8);
+    let words = user::bytes_mut(sp, slots * 8);
     let mut slot = 0;
     let mut push = |v: u64| {
         words[slot * 8..][..8].copy_from_slice(&v.to_le_bytes());
@@ -159,7 +159,7 @@ fn build_stack(argv: &[&[u8]], envp: &[&[u8]], elf: &Loaded, interp: u64) -> u64
     push(argv.len() as u64);
     for list in [argv, envp] {
         for s in list {
-            let mem = user_bytes_mut(str_at, s.len() + 1);
+            let mem = user::bytes_mut(str_at, s.len() + 1);
             mem[..s.len()].copy_from_slice(s);
             mem[s.len()] = 0;
             push(str_at);
@@ -219,7 +219,7 @@ fn load_elf(node: &NodeRef, dyn_base: impl FnOnce(u64) -> u64) -> Loaded {
         // follows in the file.
         if memsz > filesz && filesz > 0 {
             let tail = addr + filesz;
-            user_bytes_mut(tail, (file_end - tail) as usize).fill(0);
+            user::bytes_mut(tail, (file_end - tail) as usize).fill(0);
         }
     }
     // Where the program headers are in memory: PT_PHDR says, or else the

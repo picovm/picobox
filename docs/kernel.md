@@ -7,7 +7,8 @@ the boundary: see `vmm.md`), which keeps it simple. Its parts, a source
 file or directory and a document each: `memory.md` (`mm.rs` and `mm/`),
 `processes.md` (`proc.rs` and `proc/`), `files.md` (`fs.rs` and `fs/`),
 `time.md` (`time.rs`), `network.md` (`net.rs`); here, how syscalls are
-answered (`main.rs`, `sys.rs`) and how a program is started
+answered (`main.rs`, `sys.rs`), how they reach the program's memory
+(`user.rs`) and the VMM (`host.rs`), and how a program is started
 (`proc/exec.rs`). `main.rs` names the parts inside the directories
 crate-wide by their short names (`fd`, `file`, `poll`, `frame`, `exec`).
 `arch/` holds the CPU's own code: `arch/mod.rs` sets up the GDT, TSS,
@@ -15,9 +16,10 @@ and IDT with Linux's selectors, `syscall`, and the FPU and AVX state
 programs may use; `arch/trap.rs` the entry points (`processes.md`);
 `arch/paging.rs` the page tables (`memory.md`).
 
-## Syscalls (`main.rs`, `sys.rs`)
+## Syscalls (`main.rs`, `sys.rs`, `user.rs`, `host.rs`)
 
-`handle_syscall` dispatches on the number; x86-64's older calls (`open`, `creat`,
+`handle_syscall` dispatches on the number, in groups that each name the
+file handling them; x86-64's older calls (`open`, `creat`,
 `stat`, `fork`, `pipe`, ...) are rows of the same table, calling the newer
 calls' handlers. A syscall returns a value or an errno, or `BLOCK`.
 Each one is real, a fixed answer (`uname`, `prlimit64`; `sysinfo` with
@@ -32,9 +34,13 @@ A NULL path is `EFAULT`, as on Linux (Rust's standard library probes
 `statx` and `fstatat` so). Anything else returns `ENOSYS` (programs
 often try one and fall back, as glibc does from `clone3` to `clone`).
 What a program asks for that isn't there is logged once each
-(`missing`): a syscall, a path under `/proc` or `/sys`, and control
+(`host::missing`): a syscall, a path under `/proc` or `/sys`, and control
 messages on a socket, which are dropped; a run's log says what to add next.
-Numbers, errno values, and structs come from `linux-raw-sys`.
+Numbers, errno values, and structs come from `linux-raw-sys`. A syscall
+reads and writes the program's memory with `user.rs`'s helpers (pointers
+unchecked: a bad one faults in the kernel, which panics), and reaches the
+VMM through `host.rs`: `host::call`, one request per VM exit, and over it
+output, stdin, the run's end, and the kernel's log.
 
 ## Programs (`proc/exec.rs`)
 

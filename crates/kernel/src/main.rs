@@ -11,13 +11,9 @@
 
 extern crate alloc;
 
-use core::fmt::{self, Write};
-use core::panic::PanicInfo;
-use core::slice;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::ptrace::PTRACE_TRACEME;
-use worldline_abi::{ANSWER_HEAD, EXIT, IO_BUF_SIZE, LOG, READ, REQUEST_HEAD, WRITE};
 
 /// The kernel's address for physical address `p`.
 const fn phys(p: u64) -> *mut u8 {
@@ -28,11 +24,13 @@ const BOOT: *mut u8 = phys(worldline_abi::BOOT);
 
 mod arch;
 mod fs;
+mod host;
 mod mm;
 mod net;
 mod proc;
 mod sys;
 mod time;
+mod user;
 use fs::{fd, file, poll};
 use mm::frame;
 use proc::{exec, signal};
@@ -66,7 +64,7 @@ pub type Result<T> = core::result::Result<T, u32>;
 macro_rules! log {
     ($($arg:tt)*) => {{
         use core::fmt::Write as _;
-        let _ = writeln!($crate::Log, $($arg)*);
+        let _ = writeln!($crate::host::Log, $($arg)*);
     }};
 }
 
@@ -109,7 +107,7 @@ extern "C" fn kmain() -> ! {
         Ok((entry, sp)) => arch::enter_user(&TrapFrame::new(entry, sp)),
         Err(e) => {
             log!("{}: errno {e}", core::str::from_utf8(&cmd).unwrap_or("?"));
-            sys_exit(127) // like a shell's "command not found"
+            host::exit(127) // like a shell's "command not found"
         }
     }
 }
@@ -124,6 +122,7 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
     let ret = match proc::woken() {
         Some(ret) => ret,
         None => match nr {
+            // Files: fs/file.rs
             __NR_read => file::read(a0, a1, a2),
             __NR_write => file::write(a0, a1, a2),
             __NR_readv => file::readv(a0, a1, a2),
@@ -160,6 +159,7 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_splice | __NR_copy_file_range => file::splice(a0, a1, a2, a3, a4),
             __NR_pipe2 => file::pipe2(a0, a1),
 
+            // File descriptors: fs/fd.rs
             __NR_close => fd::close(a0),
             __NR_umask => fd::umask(a0),
             __NR_chdir => fd::chdir(a0),
@@ -171,10 +171,11 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_dup => fd::dup(a0),
             __NR_dup3 => fd::dup3(a0, a1, a2),
 
+            // Waiting on files: fs/poll.rs
             __NR_ppoll => signal::masked(a3, poll::poll(a0, a1, time::timeout(a2))),
             __NR_pselect6 => {
                 // Its sigmask argument is a struct: the sigset's address, then size.
-                let set = if a5 == 0 { 0 } else { user_u64(a5) };
+                let set = if a5 == 0 { 0 } else { user::read_u64(a5) };
                 signal::masked(set, poll::select(a0, [a1, a2, a3], time::timeout(a4)))
             }
             __NR_epoll_create1 => poll::epoll_create1(a0),
@@ -182,6 +183,7 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_epoll_pwait => signal::masked(a4, poll::epoll_pwait(a0, a1, a2, a3)),
             __NR_eventfd2 => poll::eventfd2(a0, a1),
 
+            // Memory: mm.rs
             __NR_brk => mm::brk(a0),
             __NR_mmap => mm::mmap(a0, a1, a2, a3, a4, a5),
             __NR_munmap => mm::munmap(a0, a1),
@@ -190,11 +192,13 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_madvise => mm::madvise(a0, a1, a2),
             __NR_mincore => mm::mincore(a0, a1, a2),
 
+            // Time: time.rs; sleeping, proc.rs
             __NR_clock_gettime => time::clock_gettime(a0, a1),
             __NR_nanosleep => proc::clock_nanosleep(CLOCK_MONOTONIC as u64, 0, a0),
             __NR_clock_nanosleep => proc::clock_nanosleep(a0, a1, a2),
             __NR_gettimeofday => time::gettimeofday(a0),
 
+            // Processes and threads: proc.rs, proc/exec.rs
             __NR_futex => proc::futex(a0, a1, a2, a3),
             __NR_sched_yield => proc::sched_yield(),
             __NR_getpgrp => proc::getpgid(0),
@@ -213,6 +217,7 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_exit => proc::exit(a0),
             __NR_exit_group => proc::exit_group(a0),
 
+            // User and group ids: proc.rs
             __NR_getuid => proc::getid(false, 0),
             __NR_geteuid => proc::getid(false, 1),
             __NR_getgid => proc::getid(true, 0),
@@ -228,6 +233,7 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_getgroups => proc::getgroups(a0, a1),
             __NR_setgroups => proc::setgroups(a0, a1),
 
+            // Signals and timers: proc/signal.rs
             __NR_setitimer => signal::setitimer(a0, a1, a2),
             __NR_getitimer => signal::setitimer(a0, 0, a1),
             __NR_alarm => signal::alarm(a0),
@@ -238,9 +244,10 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_kill => signal::kill(a0, a1),
             __NR_rt_sigaction => signal::rt_sigaction(a0, a1, a2),
             __NR_rt_sigprocmask => signal::rt_sigprocmask(a0, a1, a2),
-            __NR_rt_sigsuspend => signal::rt_sigsuspend(Some(user_u64(a0))),
+            __NR_rt_sigsuspend => signal::rt_sigsuspend(Some(user::read_u64(a0))),
             __NR_rt_sigreturn => signal::rt_sigreturn(frame),
 
+            // Sockets: net.rs
             __NR_socket => net::socket(a0, a1),
             __NR_connect => net::connect(a0, a1, a2),
             __NR_bind => net::bind(a0, a1, a2),
@@ -258,6 +265,7 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_setsockopt => net::setsockopt(a0, a1, a2, a3, a4),
             __NR_getsockopt => net::getsockopt(a0, a1, a2, a3, a4),
 
+            // Fixed answers: sys.rs
             __NR_prctl => sys::prctl(a0, a1),
             __NR_capget => sys::capget(a1),
             __NR_uname => sys::uname(a0),
@@ -322,7 +330,7 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_arch_prctl => arch::arch_prctl(a0, a1),
             nr => {
                 // Programs often try one and fall back.
-                missing(alloc::format!("syscall {nr}"));
+                host::missing(alloc::format!("syscall {nr}"));
                 Err(ENOSYS)
             }
         },
@@ -340,134 +348,3 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
 
 /// Not an errno: the syscall must wait (see proc.rs).
 pub const BLOCK: u32 = u32::MAX;
-
-/// exit(code): like Linux, only the low 8 bits of the code count.
-fn sys_exit(code: u64) -> ! {
-    let _ = call(EXIT, (code & 0xff) as u32, &[]);
-    unreachable_vm_stopped()
-}
-
-/// The program's memory, at an address it passed us. Pointers are not
-/// checked: a bad one faults in the kernel, which panics (an empty range may
-/// come with a NULL pointer).
-fn user_bytes(addr: u64, len: usize) -> &'static [u8] {
-    user_bytes_mut(addr, len)
-}
-
-fn user_bytes_mut(addr: u64, len: usize) -> &'static mut [u8] {
-    if len == 0 { &mut [] } else { unsafe { slice::from_raw_parts_mut(addr as *mut u8, len) } }
-}
-
-/// Write `values` at `addr`, unless it is NULL.
-pub fn write_u64s(addr: u64, values: &[u64]) {
-    if addr != 0 {
-        let out = user_bytes_mut(addr, values.len() * 8);
-        for (chunk, v) in out.chunks_mut(8).zip(values) {
-            chunk.copy_from_slice(&v.to_le_bytes());
-        }
-    }
-}
-
-/// Copy `value`, a C struct, to the program's memory at `addr`; the
-/// syscall's 0.
-fn write_struct<T>(addr: u64, value: &T) -> Result<u64> {
-    let bytes = unsafe { slice::from_raw_parts((value as *const T).cast::<u8>(), size_of::<T>()) };
-    user_bytes_mut(addr, bytes.len()).copy_from_slice(bytes);
-    Ok(0)
-}
-
-/// A u64 from the program's memory at `addr`.
-fn user_u64(addr: u64) -> u64 {
-    u64::from_le_bytes(user_bytes(addr, 8).try_into().unwrap())
-}
-
-/// A NUL-terminated path from the program.
-fn user_cstr(addr: u64) -> Result<&'static [u8]> {
-    user_str(addr, PATH_MAX as usize, ENAMETOOLONG)
-}
-
-/// A NUL-terminated string from the program, `too_long` past `max` bytes.
-/// Reads only up to the NUL, since the bytes after it may not be mapped.
-fn user_str(addr: u64, max: usize, too_long: u32) -> Result<&'static [u8]> {
-    if addr == 0 {
-        return Err(EFAULT); // Rust's std probes with NULL
-    }
-    let len = (0..max).find(|&i| unsafe { *(addr as *const u8).add(i) } == 0).ok_or(too_long)?;
-    Ok(user_bytes(addr, len))
-}
-
-/// A request to the VMM (see worldline-abi): one VM exit. The result, and
-/// the answer's data, in IO_BUF until the next request.
-fn call(op: u32, handle: u32, data: &[&[u8]]) -> (Result<usize>, &'static [u8]) {
-    let buf = unsafe { slice::from_raw_parts_mut(phys(worldline_abi::IO_BUF), IO_BUF_SIZE) };
-    buf[..4].copy_from_slice(&op.to_le_bytes());
-    buf[4..8].copy_from_slice(&handle.to_le_bytes());
-    let mut len = REQUEST_HEAD;
-    for d in data {
-        buf[len..len + d.len()].copy_from_slice(d);
-        len += d.len();
-    }
-    unsafe { phys(worldline_abi::CALL).cast::<u64>().write_volatile(len as u64) };
-    let result = i64::from_le_bytes(buf[..8].try_into().unwrap());
-    time::sync(u64::from_le_bytes(buf[8..16].try_into().unwrap()));
-    let result = match result {
-        ..0 => Err(-result as u32),
-        n => Ok(n as usize),
-    };
-    (result, &buf[ANSWER_HEAD..])
-}
-
-/// Output to `stream` (STDOUT, STDERR, or LOG), a VM exit per IO_BUF full.
-fn out(stream: u32, bytes: &[u8]) {
-    for chunk in bytes.chunks(IO_BUF_SIZE - REQUEST_HEAD) {
-        let _ = call(WRITE, stream, &[chunk]); // nothing to answer
-    }
-}
-
-/// Read stdin into `buf`, waiting for it: 0 at its end. The whole VM waits,
-/// so nothing else runs meanwhile, and the run doesn't depend on timing.
-fn stdin_read(buf: &mut [u8]) -> usize {
-    // The program waits for input (a live environment, for its next
-    // command): a time to give memory back, at no cost to running.
-    frame::give_back();
-    let max = buf.len().min(IO_BUF_SIZE - ANSWER_HEAD);
-    let (n, data) = call(READ, 0, &[&(max as u32).to_le_bytes()]);
-    let n = n.unwrap_or(0).min(max);
-    buf[..n].copy_from_slice(&data[..n]);
-    n
-}
-
-/// After EXIT the VMM stops the VM; this never runs.
-fn unreachable_vm_stopped() -> ! {
-    loop {
-        core::hint::spin_loop();
-    }
-}
-
-/// Something a program asked for that isn't there (a syscall, a path under
-/// /proc or /sys, control messages), logged the first time only: a run's
-/// log says what to add next.
-pub fn missing(what: alloc::string::String) {
-    static SEEN: Global<alloc::collections::BTreeSet<alloc::string::String>> =
-        Global::new(alloc::collections::BTreeSet::new());
-    if !SEEN.get().contains(&what) {
-        log!("missing {what}");
-        SEEN.get().insert(what);
-    }
-}
-
-pub struct Log;
-
-impl Write for Log {
-    fn write_str(&mut self, s: &str) -> fmt::Result {
-        out(LOG, s.as_bytes());
-        Ok(())
-    }
-}
-
-#[panic_handler]
-fn panic(info: &PanicInfo) -> ! {
-    log!("kernel {info}");
-    let _ = call(EXIT, worldline_abi::EXIT_PANIC, &[]);
-    unreachable_vm_stopped()
-}
