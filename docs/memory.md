@@ -77,8 +77,9 @@ image inode made by a lookup and not changed since, a /proc inode) or
 state, and each WAIT, in a fixed buffer sent on LOG in batches when the
 log is on (`nook run -d --log`, so a live environment's `<id>.log`; the
 hypercall buffer saved and put back around each batch, which may come in
-the middle of another call). Debug assertions in an optimized kernel
-(`cargo build --release --config
+the middle of another call). Only a kernel built with `KERNOOK_ALLOC_TRACE` set sends it, so a debug
+build's log stays text. Debug assertions in an optimized kernel
+(`KERNOOK_ALLOC_TRACE=1 cargo build --release --config
 'profile.release.package.kernook-kernel.debug-assertions=true'`) trace at
 release speed. the benchmark harness replays a trace through candidate frame
 allocators and heaps, today's handing out the very frames the trace shows
