@@ -144,11 +144,12 @@ fn timer_access_panics_kernel() {
 }
 
 /// The busybox:musl image (linux/amd64, pinned), fetched on first use and
-/// imported once per test run.
+/// imported once per test run. Kept in oci/, not target/: CI's cache prunes
+/// target/ and would leave a partial image.
 fn busybox() -> &'static [u8] {
     static IMAGE: OnceLock<Vec<u8>> = OnceLock::new();
     IMAGE.get_or_init(|| {
-        let oci = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/oci/busybox");
+        let oci = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../oci/busybox");
         if !oci.exists() {
             fs::create_dir_all(oci.parent().unwrap()).unwrap();
             let digest = "sha256:0bea5460e5899381903a36e09247aa910cbe7df2e3cea9c57a0448ae518700a2";
