@@ -399,16 +399,15 @@ fn switch_due(sched: &Sched, t: &Thread) -> bool {
 #[inline(never)]
 pub fn reschedule(regs: &mut Regs) {
     fire_alarms();
-    // `sched` is not used past `slice_up`: `look`, `next_runnable`, `idle`,
-    // and `switch` take `SCHED` again.
-    let sched = SCHED.get();
-    let wakes_before = sched.wakes;
-    let yielded = core::mem::take(&mut sched.yielded);
+    let (wakes_before, yielded, slice_up) = {
+        let sched = SCHED.get();
+        let yielded = core::mem::take(&mut sched.yielded);
+        (sched.wakes, yielded, sched.syscalls >= SLICE)
+    };
     // Busy threads never let the CPU idle: at a slice's end the channels
     // awaited (a live environment's next command, a socket's bytes) are
     // looked at, whichever threads made its syscalls (a pipeline's ends
     // hand the CPU to each other), and the next thread runs.
-    let slice_up = sched.syscalls >= SLICE;
     if slice_up {
         look(Some(0));
     }
