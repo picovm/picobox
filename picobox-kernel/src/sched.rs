@@ -710,7 +710,9 @@ pub fn alarm(secs: u64) -> Result<u64> {
 }
 
 pub(crate) fn set_alarm(value: u64) {
-    process().alarm = if value == 0 { None } else { Some(time::monotonic().saturating_add(value)) };
+    // One past `time::deadline`'s NEVER is none: a wait that jumped the clock
+    // to it would run time off its end.
+    process().alarm = time::deadline((value != 0).then_some(value), false, CLOCK_MONOTONIC);
     alarms_changed();
 }
 

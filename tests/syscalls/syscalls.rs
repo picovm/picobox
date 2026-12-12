@@ -716,6 +716,14 @@ fn every_thread_stuck_ends_the_run() {
     assert_eq!((out.output.as_str(), out.exit), ("stuck\n", Exit::Code(137)));
 }
 
+/// An alarm too far off to come is no deadline: the run waiting only on
+/// it ends as stuck, its clock not jumped there (see alarmmax.rs).
+#[test]
+fn an_alarm_past_never_is_no_deadline() {
+    let out = run_in_vm(&program("alarmmax"));
+    assert_eq!((out.output.as_str(), out.exit), ("set\n", Exit::Code(137)));
+}
+
 /// pid 1 is spared a fatal signal, also one blocked when sent; a fault
 /// ends it (exit 139, as killed by SIGSEGV).
 #[test]
