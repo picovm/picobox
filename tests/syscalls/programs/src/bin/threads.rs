@@ -40,7 +40,18 @@ static mut STACK6: [u64; 2048] = [0; 2048];
 static mut QUEUED: u32 = 0;
 static mut RETRIED_WOKE: u32 = 0;
 static mut LATER_WOKE: u32 = 0;
+/// The steps of the two, each told to the other (`set`, `wait_for`), not
+/// left to the host's scheduling: the retrier's wait timed out, the later
+/// thread is about to wait, the retrier may wait again and is about to,
+/// and how many have woken.
+static mut TIMED_OUT: u32 = 0;
+static mut LATER_READY: u32 = 0;
+static mut AGAIN: u32 = 0;
+static mut RETRIER_READY: u32 = 0;
+static mut WOKEN: u32 = 0;
 static mut GATE: u32 = 0;
+/// The waiter is about to wait on GATE.
+static mut WAITER_READY: u32 = 0;
 static mut DONE: u32 = 0;
 static mut SLEPT: u32 = 0;
 /// How long the sleeper's 1 ms took, in ns.
@@ -64,18 +75,41 @@ extern "C" fn forever() {
     unsafe { (&raw mut WOKE_FROM_FOREVER).write_volatile(1) };
 }
 
-/// Waits 1 ms on QUEUED, times out, and waits on it again.
+/// Waits until `set` has counted `word` up to `n`.
+fn wait_for(word: *const u32, n: u32) {
+    loop {
+        let seen = unsafe { word.read_volatile() };
+        if seen >= n {
+            break;
+        }
+        futex(word, FUTEX_WAIT, seen, 0);
+    }
+}
+
+/// One step on: only one thread counts each word at a time.
+fn set(word: *mut u32) {
+    unsafe { word.write_volatile(word.read_volatile() + 1) };
+    futex(word, FUTEX_WAKE, 1, 0);
+}
+
+/// Waits 1 ms on QUEUED, times out, and once told, waits on it again.
 extern "C" fn retrier() {
     let one_ms = [0u64, 1_000_000];
     futex(&raw const QUEUED, FUTEX_WAIT, 0, one_ms.as_ptr() as u64);
+    set(&raw mut TIMED_OUT);
+    wait_for(&raw const AGAIN, 1);
+    set(&raw mut RETRIER_READY);
     futex(&raw const QUEUED, FUTEX_WAIT, 0, 0);
     unsafe { (&raw mut RETRIED_WOKE).write_volatile(1) };
+    set(&raw mut WOKEN);
 }
 
-/// Waits on QUEUED at once, so before the retrier waits again.
+/// Waits on QUEUED once the retrier's wait timed out, before it waits again.
 extern "C" fn later() {
+    set(&raw mut LATER_READY);
     futex(&raw const QUEUED, FUTEX_WAIT, 0, 0);
     unsafe { (&raw mut LATER_WOKE).write_volatile(1) };
+    set(&raw mut WOKEN);
 }
 
 extern "C" fn timed_waiter() {
@@ -86,6 +120,7 @@ extern "C" fn timed_waiter() {
 }
 
 extern "C" fn waiter() {
+    set(&raw mut WAITER_READY);
     let first = futex(&raw const GATE, FUTEX_WAIT, 0, 0);
     unsafe { (&raw mut WAKE_RET).write_volatile(first) };
     while unsafe { (&raw const GATE).read_volatile() } == 0 {
@@ -177,6 +212,7 @@ fn main() -> u64 {
 
     // Wake a waiting thread, then compute without a syscall: it runs.
     guest::thread(&raw mut STACK2, waiter);
+    wait_for(&raw const WAITER_READY, 1);
     guest::syscall6(__NR_nanosleep, ten_ms.as_ptr() as u64, 0, 0, 0, 0, 0); // it waits
     println!("with the waiter too: {}", task_links());
     unsafe { (&raw mut GATE).write_volatile(1) };
@@ -232,18 +268,24 @@ fn main() -> u64 {
     println!("negative times, or past a second's ns, EINVAL: {all}");
 
     // FIFO: the retrier waited first, but its second wait came after the
-    // later thread's.
+    // later thread's. Only the step from a thread's word to its wait is
+    // left to the host, 10 ms for a few instructions.
     guest::thread(&raw mut STACK5, retrier);
+    wait_for(&raw const TIMED_OUT, 1);
     guest::thread(&raw mut STACK6, later);
+    wait_for(&raw const LATER_READY, 1);
+    guest::syscall6(__NR_nanosleep, ten_ms.as_ptr() as u64, 0, 0, 0, 0, 0);
+    set(&raw mut AGAIN);
+    wait_for(&raw const RETRIER_READY, 1);
     guest::syscall6(__NR_nanosleep, ten_ms.as_ptr() as u64, 0, 0, 0, 0, 0);
     let woke = || unsafe {
         ((&raw const RETRIED_WOKE).read_volatile(), (&raw const LATER_WOKE).read_volatile())
     };
     let first = futex(&raw const QUEUED, FUTEX_WAKE, 1, 0);
-    guest::syscall6(__NR_nanosleep, ten_ms.as_ptr() as u64, 0, 0, 0, 0, 0);
+    wait_for(&raw const WOKEN, 1);
     let after_first = woke();
     let second = futex(&raw const QUEUED, FUTEX_WAKE, 1, 0);
-    guest::syscall6(__NR_nanosleep, ten_ms.as_ptr() as u64, 0, 0, 0, 0, 0);
+    wait_for(&raw const WOKEN, 2);
     println!(
         "one futex's waiters in turn: woke {first} then {second}, (retrier, later) {:?} then {:?}",
         after_first,
