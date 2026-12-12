@@ -602,8 +602,8 @@ pub fn unread(socket: &SocketRef) -> Option<usize> {
 pub fn room(socket: &SocketRef) -> Result<usize> {
     let s = socket.borrow();
     match &s.link {
-        Link::Connected { ends, .. } if ends.tx.is_none() || ends.broken() => Err(EPIPE),
-        Link::Connected { ends, .. } => Ok(ends.room()),
+        Link::Connected { ends, .. } if ends.tx.is_none() => Err(EPIPE),
+        Link::Connected { ends, .. } => ends.room(),
         _ => Ok(usize::MAX),
     }
 }

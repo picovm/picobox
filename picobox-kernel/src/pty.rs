@@ -186,12 +186,12 @@ impl PtyEnd {
     /// write; with the other end closed, EIO (Linux's, not EPIPE).
     pub fn write(&self, bytes: &[u8], nonblock: bool) -> Result<usize> {
         let eio = |e| if e == EPIPE { EIO } else { e };
-        let room = self.pipes.room();
         // No room, it waits as a pipe's write; no reader, the send fails,
         // EPIPE, given as EIO.
-        if room == 0 || self.pipes.broken() {
-            return self.pipes.send(bytes, Vec::new(), nonblock).map_err(eio);
-        }
+        let room = match self.pipes.room() {
+            Ok(0) | Err(_) => return self.pipes.send(bytes, Vec::new(), nonblock).map_err(eio),
+            Ok(room) => room,
+        };
         // A byte goes in as at most two (ONLCR's), so what is taken fits
         // whole (or, two bytes at a room of one, waits as a pipe's would).
         let fits = (room / 2).max(1);

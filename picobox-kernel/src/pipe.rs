@@ -345,14 +345,14 @@ impl PipeEnd {
         self.rx.as_ref().map_or(0, |p| p.borrow().buf.len())
     }
 
-    /// How much a write may put in now (no limit with no reader left: it
-    /// fails, EPIPE), the write side waited on whatever it finds (a poll's
-    /// writable, a splice's room).
-    pub fn room(&self) -> usize {
-        let Some(tx) = &self.tx else { return 0 };
+    /// How much a write may put in now (none with no write half), or
+    /// EPIPE with no reader left, as the write would fail; the write side
+    /// waited on whatever it finds (a poll's writable, a splice's room).
+    pub fn room(&self) -> Result<usize> {
+        let Some(tx) = &self.tx else { return Ok(0) };
         sched::wait_on(tx.borrow().write_side());
         let p = tx.borrow();
-        if p.no_reader() { usize::MAX } else { CAPACITY.saturating_sub(p.buf.len()) }
+        if p.no_reader() { Err(EPIPE) } else { Ok(CAPACITY.saturating_sub(p.buf.len())) }
     }
 
     /// Whether what this writes to has no reader left: poll's POLLERR, by
@@ -381,7 +381,7 @@ impl PipeEnd {
             sched::wait_on(p.borrow().read_side());
             !p.borrow().buf.is_empty()
         });
-        (read, self.room() >= PIPE_BUF) // or no reader left: EPIPE
+        (read, self.room().map_or(true, |room| room >= PIPE_BUF)) // EPIPE: a write fails
     }
 
     /// Whether what this reads has no writer left, or it reads nothing

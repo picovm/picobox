@@ -306,8 +306,9 @@ impl OpenFile {
     /// no limit for anything else; EPIPE if the write must fail so.
     fn room(&self) -> Result<usize> {
         match &self.target {
-            Target::Pipe(ends) if ends.broken() => Err(EPIPE),
-            Target::Pipe(ends) | Target::Pty(PtyEnd { pipes: ends, .. }) => Ok(ends.room()),
+            Target::Pipe(ends) => ends.room(),
+            // No reader left, no limit: the write fails, EIO.
+            Target::Pty(PtyEnd { pipes, .. }) => Ok(pipes.room().unwrap_or(usize::MAX)),
             Target::Socket(socket) => socket::room(socket),
             _ => Ok(usize::MAX),
         }
