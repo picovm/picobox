@@ -4,7 +4,8 @@
 //! Two processes mapping a file shared see each other's writes (mvnd's
 //! client and daemon meet so), and so do a process and its fork sharing
 //! anonymous memory. MAP_FIXED_NOREPLACE maps at a free range, and is
-//! EEXIST over a taken one.
+//! EEXIST over a taken one. A file read into, or written from, a mapping
+//! of itself not touched yet faults it in from that same file.
 
 #![no_std]
 #![no_main]
@@ -364,5 +365,57 @@ fn main() -> u64 {
     unsafe { p.add(1).write_volatile(1) };
     guest::syscall3(__NR_munmap, p as u64, 4096, 0);
     guest::println!("unlinked, written, unmapped");
+
+    // A file read into, or written from, a mapping of itself not touched
+    // yet: the copy faults the page in from the same file. Page i of the
+    // file holds i + 1, page 4 zeros.
+    let fd = guest::open(c"data/self", O_RDWR | O_CREAT) as u64;
+    for i in 0..5 {
+        guest::write(fd, &[if i < 4 { i + 1 } else { 0 }; 4096]);
+    }
+    let page = |flags: u32, prot: u32, index: u64| {
+        let p = guest::syscall6(__NR_mmap, 0, 4096, prot as u64, flags as u64, fd, index * 4096);
+        p as *mut u8
+    };
+    let (rw, ro) = (PROT_READ | PROT_WRITE, PROT_READ);
+    let ends = |p: *mut u8| unsafe { (p.read(), p.add(4095).read()) };
+    let mut seen = [(0, 0); 4];
+    // read and pread into private and shared mappings, of a page they
+    // overwrite with another's bytes.
+    let p = page(MAP_PRIVATE, rw, 0);
+    guest::syscall3(__NR_lseek, fd, 4096, SEEK_SET as u64);
+    let n = guest::syscall3(__NR_read, fd, p as u64, 4096);
+    seen[0] = ends(p);
+    let p = page(MAP_PRIVATE, rw, 0);
+    let pn = guest::syscall4(__NR_pread64, fd, p as u64, 4096, 2 * 4096);
+    seen[1] = ends(p);
+    let p = page(MAP_SHARED, rw, 3);
+    let sn = guest::syscall3(__NR_read, fd, p as u64, 4096); // from page 2, where read left it
+    seen[2] = ends(p);
+    let p = page(MAP_SHARED, rw, 2);
+    let spn = guest::syscall4(__NR_pread64, fd, p as u64, 4096, 0);
+    seen[3] = ends(p);
+    guest::println!("read into a mapping of the file: {n} {pn} {sn} {spn}, the pages {seen:?}");
+    // write and pwrite from private and shared mappings, each to another
+    // page, which changes (the file is [1, 2, 1, 3, 0] now).
+    guest::syscall3(__NR_lseek, fd, 4096, SEEK_SET as u64);
+    let n = guest::syscall3(__NR_write, fd, page(MAP_PRIVATE, ro, 3) as u64, 4096);
+    let pn = guest::syscall4(__NR_pwrite64, fd, page(MAP_PRIVATE, ro, 4) as u64, 4096, 0);
+    let sn = guest::syscall3(__NR_write, fd, page(MAP_SHARED, ro, 1) as u64, 4096); // to page 2
+    let spn = guest::syscall4(__NR_pwrite64, fd, page(MAP_SHARED, rw, 0) as u64, 4096, 3 * 4096);
+    let mut file = [0u8; 5];
+    for (i, b) in file.iter_mut().enumerate() {
+        guest::syscall4(__NR_pread64, fd, b as *mut u8 as u64, 1, i as u64 * 4096 + 4095);
+    }
+    guest::println!("write from a mapping of the file: {n} {pn} {sn} {spn}, the file {file:?}");
+    // splice's offset in a mapping of the file it reads (page 4's zeros):
+    // it copies through a buffer of its own, so this holds it to that.
+    let off = page(MAP_PRIVATE, rw, 4) as u64;
+    let (r, w) = guest::pipe(0);
+    let n = guest::syscall6(__NR_splice, fd, off, w, 0, 8, 0);
+    let mut bytes = [0u8; 8];
+    guest::read(r, &mut bytes);
+    let after = unsafe { (off as *const u64).read() };
+    guest::println!("splice with its offset in a mapping of the file: {n} {bytes:?}, at {after}");
     0
 }

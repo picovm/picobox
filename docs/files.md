@@ -19,7 +19,11 @@ node alone, so running `/bin/sh` doesn't make busybox's 400 others
 a file's data is its pages: a file from the image is written in its
 pages where the image is mapped, and its pages past them, or a new
 file's, are frames of its own (`fs::Data`, the node's methods over it;
-mappings of the file map them: see memory.md). A node holds its inode
+mappings of the file map them: see memory.md). `read` and `write` copy
+a page at a time, the node borrowed to find (or make) each page but not
+while copying it (`fs::read`, `fs::write`): the program's buffer may be a
+page of a mapping of the same file not touched yet, whose fault borrows
+the node. A node holds its inode
 number and the index's own `Inode`, an image node's copied whole when it
 is made, a new node's set then: its mode, ids, link count, and time, a
 file's first page in the image (`off`) and its length (`size`), a

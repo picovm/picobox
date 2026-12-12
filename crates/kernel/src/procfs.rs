@@ -36,7 +36,7 @@ pub fn init() {
     insert(&me, b"task", S_IFDIR | 0o555, Kind::Proc(ProcFile::Task)).unwrap();
     let text = |name, bytes: &[u8]| {
         let file = insert(&proc, name, S_IFREG | 0o444, Kind::File(Data::default())).unwrap();
-        file.borrow_mut().write(0, bytes).unwrap();
+        fs::write(&file, 0, bytes).unwrap();
     };
     // CPU 0, and of its flags only SSE3's ("pni"), without which Debian's
     // chromium launcher won't start.
@@ -70,7 +70,7 @@ pub fn child(dir: &NodeRef, name: &[u8]) -> Result<NodeRef> {
 pub fn maps() -> Result<NodeRef> {
     let maps = mm::maps();
     let node = new_node(S_IFREG | 0o444, Kind::File(Data::default()));
-    node.borrow_mut().write(0, &maps)?;
+    fs::write(&node, 0, &maps)?;
     Ok(node)
 }
 

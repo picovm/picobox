@@ -53,7 +53,10 @@ impl OpenFile {
         let nonblock = self.nonblock();
         let mut node = self.node.borrow_mut();
         let n = match &mut node.kind {
-            Kind::File(_) => node.read(off, out),
+            Kind::File(_) => {
+                drop(node); // fs::read borrows it
+                fs::read(&self.node, off, out)
+            }
             Kind::Dev(dev) => dev.read(out),
             Kind::Pipe(stream) => stream.recv(out, nonblock, false)?.0,
             Kind::Socket(socket) => net::recv(socket, out, nonblock, false)?.len as usize,
@@ -75,8 +78,9 @@ impl OpenFile {
         let n = match &mut node.kind {
             Kind::File(_) => {
                 let pos = if self.flags & O_APPEND != 0 { node.inode.size } else { self.pos };
-                let n = node.write(pos, bytes)? as u64;
-                node.inode.mtime = crate::time::realtime_ns();
+                drop(node); // fs::write borrows it
+                let n = fs::write(&self.node, pos, bytes)? as u64;
+                self.node.borrow_mut().inode.mtime = crate::time::realtime_ns();
                 self.pos = pos + n;
                 n
             }

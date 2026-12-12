@@ -183,34 +183,7 @@ impl Node {
 
     /// Copy what is at `off` into `out`, up to the end; how much.
     pub fn read(&self, off: u64, out: &mut [u8]) -> usize {
-        let n = self.inode.size.saturating_sub(off).min(out.len() as u64) as usize;
-        for (index, in_page, part) in pieces(off, n) {
-            let out = &mut out[part];
-            match self.page(index) {
-                Some(frame) => out.copy_from_slice(&frame::bytes(frame)[in_page..][..out.len()]),
-                None => out.fill(0),
-            }
-        }
-        n
-    }
-
-    /// Write `bytes` at `off`, growing the file: how much went in before
-    /// RAM was full (ENOSPC if nothing did).
-    pub fn write(&mut self, off: u64, bytes: &[u8]) -> Result<usize> {
-        if bytes.is_empty() {
-            return Ok(0);
-        }
-        let mut done = 0;
-        for (index, in_page, part) in pieces(off, bytes.len()) {
-            let Some(frame) = self.frame(index) else { break };
-            frame::bytes(frame)[in_page..][..part.len()].copy_from_slice(&bytes[part.clone()]);
-            done = part.end;
-        }
-        if done == 0 {
-            return Err(ENOSPC);
-        }
-        self.inode.size = self.inode.size.max(off + done as u64);
-        Ok(done)
+        read_pages(self.inode.size, off, out, |index| self.page(index))
     }
 
     pub fn truncate(&mut self, len: u64) {
@@ -262,6 +235,51 @@ impl Node {
             false => data.frames.get(&index).copied(),
         }
     }
+}
+
+/// `Node::read` into the program's memory: the node is borrowed to find
+/// each page, not while copying it, as `out` may be a page of a mapping of
+/// this same file not touched yet, whose fault borrows it (`mm::page_fault`;
+/// in the closure, the borrow ends before the copy).
+pub fn read(file: &NodeRef, off: u64, out: &mut [u8]) -> usize {
+    let size = file.borrow().inode.size;
+    read_pages(size, off, out, |index| file.borrow().page(index))
+}
+
+/// What is at `off` in a file of `size` bytes into `out`, from its pages as
+/// `page` finds them: how much.
+fn read_pages(size: u64, off: u64, out: &mut [u8], page: impl Fn(u64) -> Option<u64>) -> usize {
+    let n = size.saturating_sub(off).min(out.len() as u64) as usize;
+    for (index, in_page, part) in pieces(off, n) {
+        let out = &mut out[part];
+        match page(index) {
+            Some(frame) => out.copy_from_slice(&frame::bytes(frame)[in_page..][..out.len()]),
+            None => out.fill(0),
+        }
+    }
+    n
+}
+
+/// Write `bytes` at `off` in `file`, growing it: how much went in before
+/// RAM was full (ENOSPC if nothing did). The node is borrowed to find (or
+/// make) each page, not while copying, as `read`'s: the bytes may be the
+/// program's, in a mapping of this same file.
+pub fn write(file: &NodeRef, off: u64, bytes: &[u8]) -> Result<usize> {
+    if bytes.is_empty() {
+        return Ok(0);
+    }
+    let mut done = 0;
+    for (index, in_page, part) in pieces(off, bytes.len()) {
+        let Some(frame) = file.borrow_mut().frame(index) else { break };
+        frame::bytes(frame)[in_page..][..part.len()].copy_from_slice(&bytes[part.clone()]);
+        done = part.end;
+    }
+    if done == 0 {
+        return Err(ENOSPC);
+    }
+    let inode = &mut file.borrow_mut().inode;
+    inode.size = inode.size.max(off + done as u64);
+    Ok(done)
 }
 
 impl Drop for Node {
