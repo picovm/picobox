@@ -78,10 +78,6 @@ struct Frames {
         HugePage { used: 0, head: 0, prev: LIST, next: LIST },
         HugePage { used: 0, head: 0, prev: LIST + 1, next: LIST + 1 },
     ],
-    /// The free frames on the pages' lists, for `free_bytes`, which each
-    /// file page written asks (`fs::Pages`): kept, as summing the pages'
-    /// records there cost untar +3.2% guest instructions.
-    listed: usize = 0,
     /// Each 2 MiB page's record (abi's `HUGE_PAGES`): its frames handed
     /// out and not freed (`used`: 0 once all are free, or none was ever
     /// taken), its first free frame (they are reused last freed first),
@@ -123,7 +119,6 @@ impl Frames {
         // The link out, and the ref count back to 0 (one holder) for its taker.
         let next = mem::take(&mut self.frames[index]) as u16;
         self.record(page).head = next;
-        self.listed -= 1;
         // The page stays first: if it had none taken, neither has any after
         // it (but where the ends met: `lists`).
         if next == 0 {
@@ -146,7 +141,6 @@ impl Frames {
         record.used -= 1;
         let all_free = record.used == 0;
         self.frames[index] = first as u32;
-        self.listed += 1;
         if all_free || first == 0 {
             self.reclass(index, first != 0);
         }
@@ -247,10 +241,13 @@ pub fn bytes(frame: u64) -> &'static mut [u8] {
     unsafe { slice::from_raw_parts_mut(phys(frame), PAGE as usize) }
 }
 
-/// RAM a file or program can have: never handed out, and freed.
+/// RAM a file or program can have: never handed out, and freed. Summed
+/// from the pages' records, not counted as frames come and go: no frame
+/// taken asks it.
 pub fn free_bytes() -> u64 {
-    let Frames { unused, listed, .. } = RAM.get();
-    (unused.len() + *listed) as u64 * PAGE
+    let Frames { pages, frames, .. } = RAM.get();
+    let used: usize = pages.iter().map(|page| page.used as usize).sum();
+    (frames.len() - used) as u64 * PAGE
 }
 
 /// A frame for `pool`, zeroed if `zero`; a caller that writes it whole
