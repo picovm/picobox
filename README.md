@@ -157,6 +157,9 @@ builds each for its own target and the VMM embeds the kernel.
   kept or reproducible.
 - **Hidden nondeterminism must become input:** CPU features (glibc chooses
   code by them, so pin the ID registers), and the kernel and VMM version.
+  Some can't be closed: RDRAND and RDSEED are hidden from CPUID, but only
+  Intel's KVM can then trap them; on AMD a program that ignores CPUID
+  still gets hardware randomness.
 - **Fork versus the network.** Open connections can't be duplicated; fork
   needs defined semantics.
 - **Architecture.** Most agent images are `linux/amd64`; the prototype

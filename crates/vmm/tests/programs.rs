@@ -124,8 +124,15 @@ fn rdtsc_reads_virtual_time() {
     assert_same_as_host(program!("timer"));
 }
 
+/// Only Intel's KVM can trap RDRAND (AMD has no intercept for it).
 #[test]
 fn rdrand_panics_kernel() {
+    if !fs::read_to_string("/proc/cpuinfo")
+        .unwrap()
+        .contains("GenuineIntel")
+    {
+        return;
+    }
     assert_kernel_panics(program!("rdrand"));
 }
 
