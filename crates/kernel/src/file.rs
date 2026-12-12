@@ -52,7 +52,7 @@ impl OpenFile {
         let n = match &mut self.node.borrow_mut().kind {
             Kind::File(data) => data.read(off, out),
             Kind::Dev(dev) => dev.read(out),
-            Kind::Pipe(stream) => stream.recv(out, nonblock)?.0,
+            Kind::Pipe(stream) => stream.recv(out, nonblock, false)?.0,
             Kind::Socket(socket) => net::recv(socket, out, nonblock, false)?.len as usize,
             Kind::EventFd(eventfd) => eventfd.read(out, nonblock)?,
             Kind::Dir { .. } => return Err(EISDIR),

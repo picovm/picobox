@@ -25,7 +25,7 @@ use linux_raw_sys::general::*;
 pub type NodeRef = Rc<RefCell<Node>>;
 
 /// Symlinks one path may pass through, as Linux.
-const MAX_SYMLINKS: u32 = 40;
+pub const MAX_SYMLINKS: u32 = 40;
 
 pub struct Node {
     pub ino: u64,
@@ -261,13 +261,19 @@ pub fn init() {
     *ROOT.get() = Some(from_image(kernook_image::root(layers()), Weak::new()));
     let dev_dir = mkdir_p(b"/dev", 0o755);
     mkdir_p(b"/dev/shm", 0o1777); // POSIX shared memory and semaphores (multiprocessing)
-    for (name, dev) in [
-        (&b"null"[..], Dev::Null),
-        (b"zero", Dev::Zero),
-        (b"random", Dev::Random),
-        (b"urandom", Dev::Random),
+    let chr = |dev| (S_IFCHR | 0o666, Kind::Dev(dev));
+    let symlink = |to: &[u8]| (S_IFLNK | 0o777, Kind::Symlink(to.to_vec()));
+    for (name, (mode, kind)) in [
+        (&b"null"[..], chr(Dev::Null)),
+        (b"zero", chr(Dev::Zero)),
+        (b"random", chr(Dev::Random)),
+        (b"urandom", chr(Dev::Random)),
+        (b"fd", symlink(b"/proc/self/fd")),
+        (b"stdin", symlink(b"/proc/self/fd/0")),
+        (b"stdout", symlink(b"/proc/self/fd/1")),
+        (b"stderr", symlink(b"/proc/self/fd/2")),
     ] {
-        let _ = insert(&dev_dir, name, S_IFCHR | 0o666, Kind::Dev(dev));
+        let _ = insert(&dev_dir, name, mode, kind);
     }
     make_proc();
 }
@@ -468,12 +474,22 @@ pub fn mkdir_p(path: &[u8], mode: u32) -> NodeRef {
 }
 
 pub fn insert(dir: &NodeRef, name: &[u8], mode: u32, kind: Kind) -> Result<NodeRef> {
+    add(dir, name, || {
+        let node = new_node(mode, kind);
+        node.borrow_mut().parent = Rc::downgrade(dir);
+        node
+    })
+}
+
+/// Name the node `node()` gives `name` in `dir`, unless the name is taken
+/// (then `node` isn't called: a new node would take an inode number and
+/// read the clock).
+fn add(dir: &NodeRef, name: &[u8], node: impl FnOnce() -> NodeRef) -> Result<NodeRef> {
     let mut entries = entries(dir)?;
     if entries.contains_key(name) {
         return Err(EEXIST);
     }
-    let node = new_node(mode, kind);
-    node.borrow_mut().parent = Rc::downgrade(dir);
+    let node = node();
     entries.insert(name.to_vec(), node.clone());
     drop(entries);
     touch(dir);
@@ -506,13 +522,7 @@ pub fn link(node: &NodeRef, dir: &NodeRef, name: &[u8]) -> Result<()> {
     if is_dir(node) {
         return Err(EPERM);
     }
-    let mut entries = entries(dir)?;
-    if entries.contains_key(name) {
-        return Err(EEXIST);
-    }
-    entries.insert(name.to_vec(), node.clone());
-    drop(entries);
-    touch(dir);
+    add(dir, name, || node.clone())?;
     node.borrow_mut().nlink += 1;
     Ok(())
 }
@@ -598,25 +608,19 @@ fn make_proc() {
     insert(&me, b"task", S_IFDIR | 0o555, Kind::Proc(ProcFile::Task)).unwrap();
     // CPU 0, and of its flags only SSE3's ("pni"), without which Debian's
     // chromium launcher won't start.
-    read_only_file(&proc, b"cpuinfo", b"processor\t: 0\nflags\t\t: pni\n\n");
+    let cpuinfo = b"processor\t: 0\nflags\t\t: pni\n\n";
+    insert(&proc, b"cpuinfo", S_IFREG | 0o444, text(cpuinfo).unwrap()).unwrap();
     // As uname says; LibreOffice's launcher takes /proc for not mounted
     // without it.
-    read_only_file(&proc, b"version", b"Linux version 6.8.0 #1 SMP\n");
-    let dev = mkdir_p(b"/dev", 0o755);
-    for (name, to) in [
-        (&b"fd"[..], &b"/proc/self/fd"[..]),
-        (b"stdin", b"/proc/self/fd/0"),
-        (b"stdout", b"/proc/self/fd/1"),
-        (b"stderr", b"/proc/self/fd/2"),
-    ] {
-        let _ = insert(&dev, name, S_IFLNK | 0o777, Kind::Symlink(to.to_vec()));
-    }
+    let version = b"Linux version 6.8.0 #1 SMP\n";
+    insert(&proc, b"version", S_IFREG | 0o444, text(version).unwrap()).unwrap();
 }
 
-fn read_only_file(dir: &NodeRef, name: &[u8], text: &[u8]) {
+/// A file holding `text` (/proc's, read-only).
+fn text(bytes: &[u8]) -> Result<Kind> {
     let mut data = Data::default();
-    data.write(0, text).unwrap();
-    insert(dir, name, S_IFREG | 0o444, Kind::File(data)).unwrap();
+    data.write(0, bytes)?;
+    Ok(Kind::File(data))
 }
 
 /// `name` in /proc/self/fd or /proc/self/task (`dir`).
@@ -641,9 +645,7 @@ fn proc_lookup(dir: &NodeRef, name: &[u8]) -> Result<NodeRef> {
 
 /// /proc/self/maps, opened: a file of the address space as it is now.
 pub fn proc_maps() -> Result<NodeRef> {
-    let mut maps = Data::default();
-    maps.write(0, &crate::mm::maps())?;
-    Ok(new_node(S_IFREG | 0o444, Kind::File(maps)))
+    Ok(new_node(S_IFREG | 0o444, text(&crate::mm::maps())?))
 }
 
 /// /proc/self/fd's entries: each open fd, as it is read, a link to its

@@ -398,7 +398,8 @@ fn next_runnable(events: u64) -> Option<usize> {
 /// look again. A yielding thread only looks at the sockets (it may be
 /// waiting on none) and goes on. With no timeout, every thread is blocked
 /// for good (nothing will wake them): the run ends, as killed, as a
-/// harness's timeout would end it (environments are short-lived).
+/// harness's timeout would end it (decided, as running out of memory is:
+/// the repository's rules).
 fn idle(yielded: bool) -> Option<usize> {
     let tasks = TASKS.get();
     let threads = tasks.threads.iter().enumerate();
@@ -644,9 +645,7 @@ pub fn wait4(pid: u64, status: u64, options: u64) -> Result<u64> {
     let Some((child, code)) = wait_child(pid as i32, options as u32)? else {
         return Ok(0);
     };
-    if status != 0 {
-        user::write_struct(status, &code)?;
-    }
+    user::write_unless_null(status, &code)?;
     Ok(child as u64)
 }
 

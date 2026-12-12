@@ -84,9 +84,7 @@ pub fn rt_sigaction(sig: u64, new: u64, old: u64) -> Result<u64> {
         crate::vmm::missing(format_args!("SA_NODEFER and SA_RESETHAND (ignored)"));
     }
     let action = process().actions.get_mut(sig);
-    if old != 0 {
-        user::write_struct(old, action)?;
-    }
+    user::write_unless_null(old, action)?;
     if let Some(new) = new {
         *action = new;
     }
@@ -278,9 +276,7 @@ pub fn rt_sigreturn(frame: &mut TrapFrame) -> Result<u64> {
 
 pub fn sigaltstack(new: u64, old: u64) -> Result<u64> {
     let t = cur();
-    if old != 0 {
-        user::write_struct(old, &t.sigaltstack)?;
-    }
+    user::write_unless_null(old, &t.sigaltstack)?;
     if new != 0 {
         t.sigaltstack = user::read_struct(new)?;
     }

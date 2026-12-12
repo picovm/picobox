@@ -151,7 +151,7 @@ on changing ids, and `access(X_OK)`, which fails on a file with no
 execute bit). Files are created as root, whatever ids a process took
 (`processes.md`).
 
-`/proc`'s files are made by the kernel (`fs.rs`'s `proc`), not read from
+`/proc`'s files are made by the kernel (`fs.rs`'s `make_proc`), not read from
 the image. `/proc/self/exe` is a symlink to the running program's file, by the path
 exec found it at, made absolute, with a symlink at its end followed to
 the file ($ORIGIN in a venv's python's RPATH is the real python's

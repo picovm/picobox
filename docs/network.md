@@ -54,7 +54,7 @@ host gives after data waits in the socket for the next receive.
 A peek (`MSG_PEEK`, how wget reads a response's head) is one VMM call
 that leaves the bytes in the host socket; on loopback or a Unix socket
 or a socketpair it copies what waits in the stream and leaves it
-(`pipe::Stream::peek`; Chromium and chromedriver peek so).
+(`pipe::Stream::recv`; Chromium and chromedriver peek so).
 
 A send can name an address and a receive reports the sender, so UDP
 works connected or not; `sendmmsg` and `recvmsg` (the resolvers' calls)

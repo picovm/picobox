@@ -25,7 +25,7 @@ run and a program waits for a socket, the VMM waits for the network, up
 to the earliest timeout, and time moves as far as that took; otherwise
 time jumps to the earliest timeout, and with none the threads are stuck
 for good: the run ends, as killed (137), as a harness's timeout would
-end it (environments are short-lived). A thread that yields (`sched_yield`) while no other can run
+end it (by decision, as running out of memory does). A thread that yields (`sched_yield`) while no other can run
 counts as waiting too, until something happens: time jumps to the
 earliest timeout, so a thread spinning on `sched_yield` until a sleeper
 wakes doesn't spin forever; it only looks at the network, without

@@ -31,11 +31,11 @@ const MAX_RECV: usize = IO_BUF_SIZE - ANSWER_HEAD - NET_RECV_HEAD;
 pub struct HostSocket {
     id: u32,
     /// SOCK_STREAM's: a receive takes all there is (`recv`).
-    stream: bool,
+    pub(super) stream: bool,
     /// The peer's address, once connected (or connecting).
-    peer: Option<Vec<u8>>,
+    pub(super) peer: Option<Vec<u8>>,
     /// The connect is in progress (a non-blocking one's).
-    connecting: bool,
+    pub(super) connecting: bool,
     /// The POLL* events a program found it not ready for, for `wait`.
     awaited: u32,
     /// An error a receive took after data, for the next.
@@ -53,29 +53,6 @@ impl HostSocket {
         };
         let stream = ty == SOCK_STREAM;
         Ok(Some(HostSocket { id, stream, peer: None, connecting: false, awaited: 0, error: None }))
-    }
-
-    /// The peer's address, once connected or connecting.
-    pub fn peer(&self) -> Option<&[u8]> {
-        self.peer.as_deref()
-    }
-
-    /// The peer's address once connected: connecting isn't connected, as
-    /// Linux's SYN_SENT.
-    pub fn connected_peer(&self) -> Option<&[u8]> {
-        if self.connecting { None } else { self.peer() }
-    }
-
-    /// Whether a connect is done for good: a stream connects once, where a
-    /// datagram socket may connect again, to another peer.
-    pub fn connected_stream(&self) -> bool {
-        self.stream && self.connected_peer().is_some()
-    }
-
-    /// Forget the peer (a connect to AF_UNSPEC).
-    pub fn disconnect(&mut self) {
-        self.peer = None;
-        self.connecting = false;
     }
 
     /// A blocking socket's connect blocks in the VMM; a non-blocking one's

@@ -162,31 +162,24 @@ pub struct Stream {
 }
 
 impl Stream {
-    /// Copy what waits into `out`, leaving it there (MSG_PEEK); with
-    /// nothing there yet but more to come, wait, or fail if `nonblock`.
-    pub fn peek(&self, out: &mut [u8], nonblock: bool) -> Result<usize> {
-        let Some(pipe) = &self.rx else { return Ok(0) };
-        let pipe = pipe.borrow();
-        if pipe.buf.is_empty() {
-            return if pipe.no_writer() { Ok(0) } else { Err(would_block(nonblock)) };
-        }
-        let n = pipe.next().min(out.len());
-        copy_front(&pipe.buf, &mut out[..n]);
-        Ok(n)
-    }
-
     /// Read into `out`, with what was passed with the bytes (a plain read
     /// drops the files, as Linux closes them): a message's files come with
     /// its first byte. A read stops before a message with files (unless it
     /// is the first) or from another sender, if credentials are asked for;
-    /// a seqpacket read takes one message. With nothing there yet but more
-    /// to come, it waits, or fails if `nonblock`.
-    pub fn recv(&self, out: &mut [u8], nonblock: bool) -> Result<(usize, Passed)> {
+    /// a seqpacket read takes one message. A `peek` (MSG_PEEK) copies what
+    /// waits and leaves it there, passing nothing. With nothing there yet
+    /// but more to come, it waits, or fails if `nonblock`.
+    pub fn recv(&self, out: &mut [u8], nonblock: bool, peek: bool) -> Result<(usize, Passed)> {
         let Some(pipe) = &self.rx else { return Ok((0, Default::default())) };
         let mut pipe = pipe.borrow_mut();
         if pipe.buf.is_empty() {
             let end = Ok((0, Default::default()));
             return if pipe.no_writer() { end } else { Err(would_block(nonblock)) };
+        }
+        if peek {
+            let n = pipe.next().min(out.len());
+            copy_front(&pipe.buf, &mut out[..n]);
+            return Ok((n, Default::default()));
         }
         let Pipe { buf, messages, packets, passcred, .. } = &mut *pipe;
         let mut n = buf.len().min(out.len());

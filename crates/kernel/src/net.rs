@@ -75,7 +75,7 @@ impl Socket {
     fn peer(&self) -> Option<&[u8]> {
         match &self.state {
             State::Connected { peer, .. } => Some(peer),
-            State::Host(host) => host.peer(),
+            State::Host(host) => host.peer.as_deref(),
             _ => None,
         }
     }
@@ -186,7 +186,11 @@ pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
     let mut s = socket.borrow_mut();
     match &s.state {
         State::Connected { .. } => return Err(EISCONN),
-        State::Host(host) if host.connected_stream() => return Err(EISCONN),
+        // A stream connects once, where a datagram socket may connect
+        // again, to another peer.
+        State::Host(host) if host.stream && host.peer.is_some() && !host.connecting => {
+            return Err(EISCONN);
+        }
         State::Listening(_) => return Err(EINVAL),
         _ => {}
     }
@@ -195,7 +199,8 @@ pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
         // Dissolving the association (glibc's getaddrinfo does, to reuse a
         // socket); the next connect makes a new one.
         if let State::Host(host) = &mut s.state {
-            host.disconnect();
+            host.peer = None;
+            host.connecting = false;
         }
         return Ok(0);
     }
@@ -270,7 +275,9 @@ pub fn getpeername(fd: u64, addr: u64, addr_len: u64) -> Result<u64> {
     let s = socket.borrow();
     let name = match &s.state {
         State::Connected { peer, .. } => Some(&peer[..]),
-        State::Host(host) => host.connected_peer(),
+        // Connecting isn't connected, as Linux's SYN_SENT.
+        State::Host(host) if host.connecting => None,
+        State::Host(host) => host.peer.as_deref(),
         _ => None,
     };
     user::write_with_len(name.ok_or(ENOTCONN)?, addr, addr_len)?;
@@ -324,8 +331,8 @@ pub fn getsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<
     Ok(0)
 }
 
-// What the file calls (`file.rs`, `fd.rs`, `poll.rs`) and
-// `msg.rs` use: sockets as files.
+// What the file calls (`file.rs`, `fd.rs`, `poll.rs`) use: sockets as
+// files.
 
 /// A send, to `to` if not empty, or else to the peer, and SIGPIPE if the
 /// reader is gone, unless `flags` has MSG_NOSIGNAL.
@@ -353,11 +360,7 @@ pub fn recv(socket: &SocketRef, out: &mut [u8], nonblock: bool, peek: bool) -> R
         State::Connected { stream, peer } => {
             // An unnamed sender's address is empty, as Linux gives it.
             let from = if *peer == UNNAMED_UNIX { Vec::new() } else { peer.clone() };
-            let (n, passed) = if peek {
-                (stream.peek(out, nonblock)?, Default::default())
-            } else {
-                stream.recv(out, nonblock)?
-            };
+            let (n, passed) = stream.recv(out, nonblock, peek)?;
             Ok(Received { len: n as u64, from, passed })
         }
         State::Host(host) => host.recv(out, nonblock, peek),

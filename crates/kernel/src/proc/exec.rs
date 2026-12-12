@@ -79,7 +79,7 @@ fn exe_path(found: Vec<u8>) -> Vec<u8> {
     } else {
         [crate::fs::path_of(&crate::fd::cwd()), b"/".to_vec(), found].concat()
     };
-    for _ in 0..40 {
+    for _ in 0..fs::MAX_SYMLINKS {
         let node = fs::lookup(AT_FDCWD as u64, &path, false);
         let Some(to) = node.ok().and_then(|n| crate::fs::link_target(&n)) else { break };
         path = if to.starts_with(b"/") {
