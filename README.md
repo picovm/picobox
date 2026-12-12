@@ -46,7 +46,7 @@ into `data/` on first use.
 
 ## Examples
 
-### Run images, as `docker run` does
+### Any image, unmodified
 
 ```sh
 ./wl.sh run busybox:musl sh -c 'echo hello | tr a-z A-Z'          # HELLO
