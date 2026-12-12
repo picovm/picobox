@@ -177,7 +177,8 @@ a path that forgot is caught. The last 16 image directories made are held
 a while (`fs::Lookup.recent`): fts (rm -rf, find) opens each directory it reads
 twice, closing the first fd before the second, and each was made twice
 (rm conda about +4%). A vnode holds where its name is (`fs::Name`: the
-root's; `In` a directory, its parent, strong, and the dirent it was found by;
+root's; `In` a directory, its parent, strong, and the place among its image
+names of the dirent it was found by;
 or none, an object's, /proc's, shared anonymous memory's, which nothing
 can link or name), so a directory freed is never a parent gone; the
 parents a vnode alone held go as it does, in a loop, not each inside its
@@ -758,7 +759,7 @@ A vnode must exist when its file has state in RAM or is
 held, and may exist as a cache (one of the last 16 directories made). Its place's parent is exact for a directory (its one parent: `..`,
 getcwd, rename's loop check); for a file it is the directory it was made
 in, first looked up in (an image file's), or last linked or renamed
-into (`fs::name_it`, which gives every name, its dirent then 0, and `from_image`),
+into (`fs::name_it`, which gives every name, its dirent then UNSEARCHED, and `from_image`),
 and unlink leaves it, used only to print an open or mapped file's path (a known difference from Linux:
 a hard-linked file may print by another of its names, or as deleted
 once that directory's name for it is gone though another names it). A
@@ -767,8 +768,9 @@ path is printed (`fs::path_of`) parent by parent, in a loop up them
 gives it, where Linux's is ENAMETOOLONG) that keeps each vnode, then each name
 appended into the path once from the root down (each a `Vec` joined a
 byte at a time cost maps +12%), each vnode's name in
-its parent being the metadata's dirent it was first found by
-(the place's `dirent`, set as the vnode is made) while that dirent is
+its parent being the image name it was first found by (the place's
+`dirent`, its place among the parent's image names, set as the vnode is
+made) while that name is
 the parent's and not removed, else whichever of the parent's names has
 its inode number, found by walking them (a file named by the program, or
 renamed): so an image file's own name, /proc/self/maps' commonest, costs

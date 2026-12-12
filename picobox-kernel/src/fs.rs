@@ -99,14 +99,14 @@ impl Body {
 }
 
 /// Where a vnode's name is: the root's; or in a directory, its parent
-/// (`dir`), and the metadata's dirent it was first found by: UNSEARCHED
-/// for none yet (an ancestor's, a ".."'s, a name the program gave, until
+/// (`dir`), and the place among the parent's image names of the dirent it
+/// was first found by: UNSEARCHED for none yet (an ancestor's, a ".."'s, a name the program gave, until
 /// its first print looks among the parent's image names: `push_name`),
 /// NO_DIRENT once that found none; or none (never named: an object's,
 /// /proc's, shared anonymous memory's). A directory's parent is exact; a
 /// file's is one directory that names it, for printing its path
 /// (a known difference from Linux). Held, so that a directory freed when nothing holds it
-/// is never a parent gone. While the dirent is one of the parent's names
+/// is never a parent gone. While that name is one of the parent's names
 /// and not gone, it is the vnode's name, so its path (`path_of`) needs no
 /// walk of the parent's names.
 enum Name {
@@ -115,8 +115,8 @@ enum Name {
     None,
 }
 
-/// `Name::In`'s dirent not looked for yet: no image name's (the root's).
-const UNSEARCHED: u32 = 0;
+/// `Name::In`'s dirent not looked for yet.
+const UNSEARCHED: u32 = u32::MAX - 1;
 /// `Name::In`'s dirent once looked for and not found: no image name's.
 const NO_DIRENT: u32 = u32::MAX;
 
@@ -128,8 +128,6 @@ const NO_DIRENT: u32 = u32::MAX;
 pub struct Dir {
     /// Its children in the metadata, read in place.
     image: &'static [Dirent],
-    /// Its first child's place among the metadata's dirents.
-    first: u32,
     /// The image name last looked up, by position: looked up again first.
     hint: u32,
     changes: Option<Box<Changes>>,
@@ -475,9 +473,7 @@ fn from_image(ino: u32, name: Name) -> VnodeRef {
     let meta = FS.get().image;
     let inode = image_inode(ino);
     let body = match perm(inode.stat.perm).mode & S_IFMT {
-        S_IFDIR => {
-            Body::Dir(Dir { image: meta.children(inode), first: inode.off, ..Dir::default() })
-        }
+        S_IFDIR => Body::Dir(Dir { image: meta.children(inode), ..Dir::default() }),
         S_IFLNK => Body::Symlink(meta.target(inode).into()),
         S_IFCHR => Body::Dev(inode.off),
         _ => Body::File(Pages::Image(inode.off)),
@@ -707,7 +703,8 @@ fn pieces(off: u64, len: usize) -> impl Iterator<Item = (u64, usize, Range<usize
 // ## Lookup
 
 /// What a name names: a vnode, or an image file none holds, by its image inode
-/// and the dirent it was found by, made into a vnode only for a call that
+/// and the place of the dirent it was found by among its directory's image
+/// names, made into a vnode only for a call that
 /// needs one; stat, statx, access, and readlink read its image inode (`image_inode`),
 /// and a walk passes through a directory none holds by its image inode. Its
 /// type is its dirent's (`ty`), so a walk reads no image inode's permissions.
@@ -852,7 +849,7 @@ const HINTS_LEN: usize = 256;
 fn lookup_one(dir: &Found, name: &[u8]) -> Option<(Spot, Option<Found>)> {
     let key = key(name);
     let mut n;
-    let (first, children, d, hint) = match *dir {
+    let (children, d, hint) = match *dir {
         Found::Vnode(ref vnode) => {
             n = vnode.borrow_mut();
             let Vnode { body: Body::Dir(d), .. } = &mut *n else { return None };
@@ -860,16 +857,15 @@ fn lookup_one(dir: &Found, name: &[u8]) -> Option<(Spot, Option<Found>)> {
             if let Some(vnode) = added {
                 return Some((Spot::Added, Some(Found::Vnode(vnode.clone()))));
             }
-            let Dir { image, first, hint, changes } = d;
-            (*first, *image, changes.as_deref(), hint)
+            let Dir { image, hint, changes } = d;
+            (*image, changes.as_deref(), hint)
         }
         Found::Image { ino, .. } if dir.is_dir() => {
             let (of, hint) = &mut LOOKUP.get().hints[ino as usize % HINTS_LEN];
             if *of != ino {
                 (*of, *hint) = (ino, u32::MAX);
             }
-            let inode = image_inode(ino);
-            (inode.off, FS.get().image.children(inode), None, hint)
+            (FS.get().image.children(image_inode(ino)), None, hint)
         }
         Found::Image { .. } => return None,
     };
@@ -885,7 +881,7 @@ fn lookup_one(dir: &Found, name: &[u8]) -> Option<(Spot, Option<Found>)> {
     }
     *hint = at as u32;
     let e = &children[at];
-    Some((spot, Some(found_image(e.ino(), first + at as u32, e.ty()))))
+    Some((spot, Some(found_image(e.ino(), at as u32, e.ty()))))
 }
 
 /// The metadata's image inode `ino`, of type `ty`, found by `dirent` (or
@@ -1551,10 +1547,9 @@ fn push_name(path: &mut Vec<u8>, vnode: &VnodeRef) {
     // the parent's vnodes, this one among them if it was renamed there.
     let scan = || names.iter().position(|e| e.ino() as u64 == n.ino);
     if dirent.get() == UNSEARCHED {
-        dirent.set(scan().map_or(NO_DIRENT, |at| d.first + at as u32));
+        dirent.set(scan().map_or(NO_DIRENT, |at| at as u32));
     }
-    // Where its dirent is among the image names here.
-    let at = (dirent.get() != NO_DIRENT).then(|| (dirent.get() - d.first) as usize);
+    let at = (dirent.get() != NO_DIRENT).then(|| dirent.get() as usize);
     let gone = match (at, &d.changes) {
         (Some(at), Some(changes)) => changes.is_gone(at),
         _ => false,
