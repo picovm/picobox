@@ -11,6 +11,8 @@ live here too.
 
 ## Files (`fs.rs`, `pseudo.rs`, `file.rs`, `fd.rs`, `pipe.rs`)
 
+### The tree
+
 One in-memory tree that starts as the image and fills in lazily: a
 directory's names are the image's metadata's (its layers merged:
 `images.md`), read in place, under the program's changes; a lookup finds
@@ -214,6 +216,8 @@ numbers from the metadata (`pseudo::init_proc`). The devices
 seek to 0, as Linux's do (Python's `open(os.devnull, "r+b")` checks that
 it can).
 
+### Pseudo files
+
 The tree is `fs.rs`; the files with no storage behind them, devices and
 `/proc`'s (Linux's pseudo file systems), `pseudo.rs`;
 pipes, and in-guest sockets' streams, `pipe.rs`;
@@ -267,6 +271,8 @@ close-on-exec flag (`dup2` onto the same fd keeps it; `dup3` so is
 is ignored (`fd::slot`, `fd::close`; Chromium's shared memory `mmap`
 leaves garbage there).
 
+### Stdin and fds
+
 fd 0 is the VMM's channel `STDIN` (`FIONREAD` on it is `ENOTTY`), at
 its end at once for a run with none (`nook run` without `-i`:
 a known difference from Linux): a read of 0 bytes is 0 at once, and one that
@@ -282,6 +288,8 @@ journal needs, the guest asking the same in replay. 1 and 2 are SENDs on the VMM
 `STDOUT` and `STDERR`, kept apart as `docker run` keeps them, each like
 a pipe, as without `-t`.
 
+### Copy calls
+
 `sendfile`, `splice`, and `copy_file_range` (cp tries it first) copy
 between fds as a read and a write (GNU grep drains its input into
 `/dev/null` with `splice`): a file's position moves by what was written,
@@ -292,6 +300,8 @@ and `writev` take the buffers in turn and stop at a short transfer, as
 Linux does: a socket takes what it can, and the program writes the rest.
 More buffers than UIO_MAXIOV (1,024) are `EINVAL` before any is read (a
 msghdr's, `EMSGSIZE`), as Linux's.
+
+### FIFOs
 
 A named pipe (`mknod`, `mkfifo`: valgrind's vgdb) is an inode holding a
 pipe, whose opening gives one of its ends (`pipe::open_fifo`), an object
@@ -304,6 +314,8 @@ before the reader opens (`echo hi > p & cat p`) leaves what it wrote,
 then the end, as Linux's waiting open would. `mknod` makes an empty
 regular file too, of type `S_IFREG` or 0 (Python's `os.mknod(path)`), and
 nothing else (a device or a socket is `EPERM`, logged as missing).
+
+### Pseudo-terminals
 
 Pseudo-terminals (`pty.rs`): opening /dev/ptmx (5:2) makes one, its
 terminal /dev/pts/N (136:N), named until both ends close (then
@@ -325,6 +337,8 @@ closed, the terminal reads the end and writes `EIO`. What is faked is
 in the known differences from Linux. TIOCSCTTY makes the terminal the caller's controlling
 one, inherited at fork and cleared by setsid; /dev/tty (5:0) opens it,
 `ENXIO` with none.
+
+### Pipes
 
 A pipe (`pipe.rs`) holds 64 KiB, as Linux's (`pipe::CAPACITY`): a
 write of up to 4 KiB goes in whole or waits for room (`EAGAIN` with
@@ -351,6 +365,8 @@ A socket's own ioctls (network devices and routes: `SIOCGIFHWADDR`,
 `SIOCGIFFLAGS`, which Wine's `ipconfig` asks) are `ENOTTY` too, logged
 as missing.
 
+### Socketpairs
+
 A `socketpair` (Unix, stream or seqpacket; `socket::socketpair`) is two
 connected sockets, as `network.md` has them, over two pipes, one each
 way: an end (its `PipeEnd`) reads one buffer and writes the other, where a
@@ -373,6 +389,8 @@ DataLoader, and headless Chrome's processes pass fds so (Chrome finds a
 zygote child's pid in its credentials). The rest (`getsockname`,
 `getpeername`, `getsockopt`, `shutdown`, which Python's asyncio asks of
 its self-pipe's ends) is as for any socket.
+
+### Record locks
 
 Record locks (`fcntl`'s `F_GETLK`, `F_SETLK`, `F_SETLKW`, `fd.rs`) lock
 byte ranges against other processes, as Linux's (SQLite locks a byte or a
@@ -409,6 +427,8 @@ directory; with `O_EXCL` too, the link's name is taken (`EEXIST`). With
 `O_CREAT`, a trailing slash, or a directory there, is `EISDIR`, as
 Linux's.
 
+### Times
+
 An inode keeps one time, in nanoseconds (stat's atime and ctime say the
 same): set when it is made, written, or truncated, or for a directory
 when a name is created, linked, renamed, or unlinked. Without it, `git
@@ -429,6 +449,8 @@ for root, with no permission checks (none are made anywhere, but on
 changing ids, and `access(X_OK)`, which fails on a file with no execute
 bit). A new file is its creator's (effective uid and gid), its group the directory's if that is set-group-ID, and a directory made there set-group-ID too (`fs::create`).
 See `processes.md`.
+
+### /proc
 
 `/proc`'s files are made by the kernel (`pseudo.rs`), not read from the
 image: but for our layer's files (`cpuinfo`, `version`, `filesystems`,
@@ -527,6 +549,8 @@ GraalVM's native images their heap). Those are the only files in
 directory (`pseudo::proc_entries`). `renameat2` takes `RENAME_NOREPLACE` (uv installs so); neither
 it nor `rename` moves a directory under itself (EINVAL).
 
+### Polling
+
 `poll.rs` has readiness: a pipe's end, or a socket's connected in
 the guest, is readable with data; with no writer left a pipe's read end
 is hung up (`POLLHUP`, readable only while data is left), a socket's
@@ -598,14 +622,16 @@ dead entry out, so a set never waited on doesn't keep them; any other
 quadratic (Python's 500 pipes and their 1,000 registrations took 21.0M
 guest instructions, 9.3M after: the measurements).
 
-## Design notes: the file system's next steps
+## Lower and upper
 
-The shape the layers keep and head toward (I1, file-level copy-up, is
-built: `Files` above); the steps toward it are plans, below. What was
-measured and not adopted is written up separately.
+The shape the layers keep (the design review, 2026-11-11):
+an upper layer over the lower one. What was measured and not adopted is
+numbered separately; what is not built, in the known gaps
+(Files).
 
-**The shape they head toward: an upper layer over the lower one** (the
-user and the design review, 2026-11-11). Every inode is its lower part
+### Inodes
+
+Every inode is its lower part
 plus an upper delta, whatever its kind. The lower part is what the
 metadata's `Dinode` names by `off` and `size` (a file's extent, a
 directory's range of dentries, a symlink's target), empty for an inode
@@ -632,6 +658,8 @@ on, and one that copy-up and checkpoints rest on:
   one those it mapped, a private one all of them), as overlayfs's does
   (a known difference from Linux).
 
+### Three kinds of state
+
 Three kinds of state, by where they live:
 
 | | What | In a commit | In a checkpoint |
@@ -639,6 +667,8 @@ Three kinds of state, by where they live:
 | **Lower** | in the image and never changed: an inode's number and type (chmod can't change `S_IFMT`, so a lower dentry's `ty` holds while it is visible), a file's extent, a symlink's target (a new target is a new symlink, so symlinks are never copied), a lower directory's first parent | no | no |
 | **Upper** | the run's file-system content, copied up from the lower or created: the 32-byte record's `Stat` copied once, whole (its perm, nlink, mtime, size), a file's contents copied up whole, a directory's names as a delta (a flag byte per lower name removed, and a map of the names added), new inodes and their data | yes | yes |
 | **Runtime** | running processes' state: an in-memory inode's count of holders (which decides its life), opens, mappings, cwd and root, deleted-but-open; open files (position, flags, cursor); fd tables; pipes, sockets, eventfd, epoll, special files' objects; frames and mappings; caches (`/proc`, hints, `INODES`) | no | yes |
+
+### An inode's place and name
 
 An in-memory inode must exist when its file has upper state or is
 held, and may exist as a cache (one of the last 16 directories made). Its place's parent is exact for a directory (its one parent: `..`,
@@ -666,6 +696,8 @@ which landed and was cut back to the program's alone)
 gave a hard-linked file the name it was opened by for 80
 lines; a string made at each open (V2) cost grep +10.95%.
 
+### Directories
+
 A directory is its lower range plus a delta in two parts: a flag byte
 per lower name removed, and an ordered map of the names added, asked
 before the lower range (an image name there is one removed and named
@@ -676,36 +708,8 @@ a new inode whose lower range is empty. What is shared between the
 layers is the `Stat` (the record's perm, nlink, mtime, and size) and the meaning of a
 directory and of a file's data, not the containers: the lower one is
 packed and sorted, read in place; the upper takes inserts, removals, and renames. A layer written
-from the upper (`nook commit`, (5)) derives what it needs at the walk:
+from the upper (`nook commit`, not built) would derive what it needs at the walk:
 two entries to one inode are a hard link (the builder already keeps
 node to inode), and an entry naming a lower-backed inode elsewhere (a
-lower file renamed or linked) is copied up. The costly case, written
-down and not solved: a lower directory renamed is O(1) in memory, and
-a commit then writes its whole subtree (overlayfs's answer is
-redirect_dir: the rename recorded as a redirect to the lower directory,
-not its subtree copied). A checkpoint needs none of it:
-it is memory, and after I1 RAM's frames alone.
-
-**The next steps are plans**, in the order the user approved
-(2026-11-11), each an experiment kept only if lines and the instruction count
-agree: `SLOT` and `UPPER` (its variants A and B landed, C
-rejected as built); one path
-walk landed (above), and the objects as a trait was
-rejected on lines, the `Body` matches staying.
-
-**(5), not built: the guest's changes as a layer** in the layer format (`nook
-commit`): a walk of the tree's inodes (since then a walk makes no inode for a directory
-nothing holds, so a directory with no inode has nothing changed
-beneath it) fed to the existing builder, only when a
-workload (RL templates) asks. Then, with counts
-in hand, inodes without `Rc` (links and opens counted by hand).
-
-Not taken, so not proposed again without a new reason: holders found
-by a sweep, an `Upper` struct mirroring the lower, upper
-layers flushed per step as an LSM tree, copy-up page by page,
-one extent map over lower and upper, content-addressed blocks
-small files packed into shared pages, the parent in the
-metadata, directories naming inode numbers, an inode embedding the
-metadata's `Dinode` with a meta table, stat without an inode, clean
-inodes evicted, no inode for an open unchanged file, objects in
-an object table, and runtime fields in the image's inodes.
+lower file renamed or linked) is copied up. A checkpoint needs none of
+it: it is memory, and after I1 RAM's frames alone.
