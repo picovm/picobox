@@ -42,13 +42,15 @@ script undoes only in those that have a `\`: undoing takes a command
 substitution, a fork, and it was a third of a step); after its output
 the script prints a random per-environment nonce and the exit code,
 which the host strips. The client side is one, `host::env::Env`
-(`start`, `open`, `exec`, `fork`, `stop`: a request on the socket each,
-but `start`, which runs `wl run -d`): `wl exec`, `wl fork`, and `wl stop`
-are it, from the command line. `exec` sends a command and gets its output
+(`start`, `open`, `exec`, `put`, `get`, `fork`, `checkpoint`, `restore`,
+`undo`, `stop`: a request on its socket or a snapshot's each, but
+`start`, which runs `wl run -d`): `wl exec`, `wl fork`, and the others are it,
+from the command line. `exec` sends a command and gets its output
 in chunks, then its exit code (`wl exec`'s own); `wl exec -e` runs the
 command under `env`. `python/worldline.py` mirrors it for trainers and
 harnesses in Python (the same names, `open` being `Env(id)`; stopping
-runs `wl stop`, for its fallback below), and a step costs 0.5 ms (`true`;
+runs `wl stop`, for its fallback below, and undo `wl undo`, the simple
+route for a call that is rare), and a step costs 0.5 ms (`true`;
 the benchmarks, load ~20) where a `wl exec` process costs 1.5. So a command is the VM's stdin
 and its output the VM's output: `--record` journals an environment like
 any run, and `wl replay` replays it with no server at all.
@@ -147,14 +149,17 @@ but the last in a child it forks, so the snapshot stays for the next:
   (its memory held until it is killed by hand). Restoring twice, or another environment,
   from one snapshot works the same.
 - **stop** (`Snapshot::stop`, `wl stop <snapshot>`): it ends, its memory
-  freed.
+  freed and its journal (below) removed: the environment's up to the
+  checkpoint, kept only for copies to start from (undo's snapshots, one
+  a command, would leave one each).
 
 A copy made from a snapshot is the environment of a fork in all else:
 host connections reset (`ECONNRESET`), and a journal of its own (with
 `--record`): the snapshot's (`<file>.<snapshot>`, the environment's up to
 the checkpoint) copied (`branch`, by the process forking, before it
 journals more) to `<file>.<snapshot>.<id>`, whether `<id>` is a
-new environment's or the restored one's; so a restored environment's
+new environment's or the restored one's (an undo's, below, to the
+environment's own name instead); so a restored environment's
 journal replays the branch kept, from the start, and the restored one's
 journal before it stays where it was (a second restore from the same
 snapshot replaces the first's). The processes that serve environments
@@ -173,3 +178,64 @@ copy; the old process's exit isn't waited for), and a fork of a snapshot
 1.1-1.3 ms. An idle snapshot holds 0.23 MB of its own
 (anonymous and kernel memory, in a cgroup: page tables), an idle fork of
 the same environment 0.63 MB (its KVM VM too).
+
+## Undo (`Env::undo`, `wl undo`)
+
+An assistant takes back a step as a user would: `wl undo <id> [k]` puts
+the environment back as it was before its k-th last command (1 if not
+given), processes included. Each command (`x`) first checkpoints the
+environment (`Server::read` pauses as for `c`, and the snapshot answers
+the server, on a socket pair, once it serves: `Server::keep_step`), and
+the server keeps the last `--undo` of them (`wl run -d --undo <n>`, 10
+if not given; 0 takes none), their ids, oldest first, in `run/<id>.undo`
+beside the socket; one past that is stopped, not waited for. Ten because
+an assistant takes back the last step or a few, and each snapshot kept
+holds the pages the environment has written since (below). The undo is
+the client's: it reads the file, restores the environment to the k-th
+last snapshot (as `Env::restore` does, so a command that never ends is
+ended and the server need not answer, but with request `u`, whose
+journal replaces the environment's own, `<file>.<snapshot>` without its
+suffix: a name that grew by a snapshot's and the environment's ids with
+each undo would pass NAME_MAX after nine), writes the file without the
+k, and stops them; what was taken back has no redo. As with restore, a
+client shouldn't undo while another sends commands: the file has two
+writers, the server and the undo, and a snapshot one wrote and the
+other overwrote would run on unstopped. The restored server came
+from the snapshot, whose copy of the command that followed (it was
+taken while the command waited to run) `disown` drops, so it isn't run
+again. More than are kept is an error that says how many are (`can't
+undo 3: 2 kept`). A request that changes nothing (`p`: `get`'s cat) takes no checkpoint,
+and `put` is one step however large.
+Stopping the environment stops its snapshots (`Server`'s drop, or `stop`
+when it kills a busy one; not waited for, as ten could hold up a stop
+past its one second), and a snapshot stopped removes its own
+journal (with `--record`, each checkpoint copies the journal so far, as
+any does), so a long session doesn't leave one per command. A fork of
+an environment starts with none kept: its id, and file, are new; a
+restore (`Env::restore`) stops those kept, the steps of the branch it
+leaves.
+
+Costs (the benchmarks with and without, python:3-slim, load
+~10; the benchmarks' environments take `--undo 0`, as harnesses and trainers
+take no step back): a step costs the checkpoint (0.7 ms) and, after it,
+a copy of each page it writes (`fork`'s, above): `true` over the socket
+0.5 to 2.1 ms, `python3 -c 'print(1)'` 15.4 to 25.2 ms, writing a 16 MB
+file 5-6 to 37 ms. With ten kept after twelve Python steps, an
+environment and its snapshots hold 54 MB (Pss), not 16; after twelve
+that each write 1 MB, 33 MB, not 17.
+
+## Files in and out (`Env::put`, `Env::get`, `wl put`, `wl get`)
+
+An assistant's uploads and results go over the command channel, with no
+host mount: `wl put <id> <path>` writes its stdin to the file, and `wl
+get <id> <path>` prints the file, any bytes. A put is a command of its
+own kind: the path, `<` and the byte count as the argument-count line,
+then the bytes, which the server copies to the file with `head -c` (read
+in large pieces: an argument goes through the shell's `read`, a byte at
+a time, 17 us a byte, so 300 KB as `printf` arguments took 19 s, and
+takes 12 ms this way), into a reader that drains the rest if the write
+fails, so the next command is read where it starts (an image with a
+shell but no `head`, which we haven't met, would lose that). A get is `cat`
+(request `p`). Either fails with the shell's message (a missing path:
+`No such file or directory`; a put into a missing directory, `can't
+create`).

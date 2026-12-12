@@ -184,7 +184,8 @@ the pages it writes (the costs: `running.md`). Each branch's
 journal continues from the original's, so every branch replays from the
 start. A checkpoint is a fork kept idle, with no KVM VM: it runs nothing,
 but forks new environments in its state or restores one in place (the
-same id), an undo for a step that failed or never ends. Determinism
+same id), an undo for a step that failed or never ends; an environment
+takes one before each command, so `wl undo` takes back its last few. Determinism
 makes branching meaningful: two copies given the same command produce
 the same result, so differences come from the actions, not from noise.
 

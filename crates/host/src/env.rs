@@ -7,11 +7,13 @@
 //!
 //! A command goes to the guest as lines: the directory (empty for the
 //! server's), the argument count, and the arguments, each with `\` and
-//! newline escaped as `\\` and `\n`. After its output comes `<nonce>
-//! <exit code>\n`; the nonce is random per environment, so output doesn't
-//! fake it. Clients (`Env`) reach the environment's `Server` over a Unix
-//! socket: `x` and a command's lines, `f` to fork, `c` to checkpoint, or
-//! `s` to stop; for a command the answer is chunks of output (a u32
+//! newline escaped as `\\` and `\n`; or, to write a file (`Env::put`),
+//! its path, `<` and the byte count, and the bytes. After its output comes
+//! `<nonce> <exit code>\n`; the nonce is random per environment, so output
+//! doesn't fake it. Clients (`Env`) reach the environment's `Server` over a
+//! Unix socket: `x` and a command, `f` to fork, `c` to checkpoint, or `s`
+//! to stop (and `p` and a command: not a step `undo` takes back, so not
+//! checkpointed); for a command the answer is chunks of output (a u32
 //! length, then the bytes) and then a zero length and the exit code (i32),
 //! and for a fork or checkpoint the new copy's or snapshot's id.
 //!
@@ -20,8 +22,8 @@
 //! VM of its own (`Snapshot::resume`) and serves its own socket from then
 //! on (`serve`). A checkpoint's child instead keeps it as a
 //! `worldline_vmm::Snapshot`, answering with its id and serving `<id>.snap`
-//! (`keep`): `f` forks a new environment from it, `r` and an environment's
-//! id restore that one, and `s` ends it.
+//! (`keep`): `f` forks a new environment from it, `r` (or `u`, for undo)
+//! and an environment's id restore that one, and `s` ends it.
 
 use crate::journal::Record;
 use std::error::Error;
@@ -35,10 +37,18 @@ use worldline_vmm::{Exit, Host, Vm};
 
 /// The server: the environment's own command (as `docker run -d`'s) runs in
 /// the background with its output dropped, then each command in a
-/// subshell, its stdin empty. POSIX sh, so it runs on any image.
+/// subshell, its stdin empty. POSIX sh (and `head -c`, which busybox and
+/// coreutils have), so it runs on any image.
 const SERVER: &str = r#""$@" </dev/null >/dev/null 2>&1 &
 unescape() { case $1 in *\\*) v=$(printf '%bx' "$1"); v=${v%x} ;; *) v=$1 ;; esac; }
 while read -r cwd && read -r n; do
+  case $n in "<"*) # a file: n's count of bytes follow, for the path in cwd
+    unescape "$cwd"
+    # All read, whatever the write does: the next command follows.
+    head -c "${n#<}" | (cat > "$v"; s=$?; cat > /dev/null; exit $s) 2>&1
+    echo "NONCE $?"
+    continue ;;
+  esac
   set --
   while [ "$n" -gt 0 ]; do read -r a; unescape "$a"; set -- "$@" "$v"; n=$((n - 1)); done
   unescape "$cwd"
@@ -64,9 +74,12 @@ pub fn argv(vars: &[&str], cmd: &[&str]) -> Vec<String> {
         .collect()
 }
 
+fn escape(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('\n', "\\n")
+}
+
 /// A command's lines for the server.
 fn request(cwd: &str, argv: &[String]) -> Vec<u8> {
-    let escape = |s: &str| s.replace('\\', "\\\\").replace('\n', "\\n");
     let mut lines = vec![escape(cwd), argv.len().to_string()];
     lines.extend(argv.iter().map(|a| escape(a)));
     (lines.join("\n") + "\n").into_bytes()
@@ -92,10 +105,23 @@ pub struct Server {
     paused_by: Option<(u8, UnixStream)>,
     /// The kernel's log, with `--log`: `<id>.log` beside the socket.
     log: Option<File>,
+    /// Commands that `undo` can take back: a checkpoint before each, the
+    /// last `undo` kept (0: none taken), their ids in `<id>.undo` beside
+    /// the socket.
+    undo: usize,
+    /// The answer of the checkpoint taken before the command coming,
+    /// from its snapshot once it serves.
+    checkpointed: Option<UnixStream>,
 }
 
 impl Server {
-    pub fn new(listener: UnixListener, path: PathBuf, nonce: &str, log: Option<File>) -> Self {
+    pub fn new(
+        listener: UnixListener,
+        path: PathBuf,
+        nonce: &str,
+        log: Option<File>,
+        undo: usize,
+    ) -> Self {
         Server {
             listener,
             path,
@@ -106,7 +132,22 @@ impl Server {
             stopper: None,
             paused_by: None,
             log,
+            undo,
+            checkpointed: None,
         }
+    }
+
+    /// After the checkpoint before a command: keep its snapshot for undo,
+    /// and end the oldest beyond `undo`.
+    fn keep_step(&mut self, answer: UnixStream) -> io::Result<()> {
+        let Ok(id) = answered(answer, "") else { return Ok(()) }; // none taken
+        let file = self.path.with_extension("undo");
+        let mut ids = steps(&file);
+        ids.push(id);
+        if ids.len() > self.undo {
+            let _ = ask(&snapshot(&self.path, &ids.remove(0)).socket, b"s"); // not waited for
+        }
+        fs::write(file, ids.join("\n"))
     }
 
     fn send(&mut self, bytes: &[u8]) {
@@ -164,9 +205,16 @@ impl Host for Server {
             let mut ask = Vec::new();
             client.read_to_end(&mut ask)?;
             match ask.split_first() {
-                Some((b'x', request)) => {
+                Some((&ask @ (b'x' | b'p'), request)) => {
                     self.request = request.to_vec();
                     self.client = Some(client);
+                    if ask == b'x' && self.undo > 0 {
+                        // A checkpoint first, its snapshot answering us.
+                        let (ours, theirs) = UnixStream::pair()?;
+                        self.checkpointed = Some(ours);
+                        self.paused_by = Some((b'c', theirs));
+                        return Err(io::ErrorKind::Interrupted.into());
+                    }
                 }
                 Some((b's', _)) => {
                     self.stopper = Some(client);
@@ -189,7 +237,29 @@ impl Host for Server {
 impl Drop for Server {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.path);
+        forget_steps(&self.path);
     }
+}
+
+/// The ids of the snapshots kept for undo, oldest first, in `file`.
+fn steps(file: &Path) -> Vec<String> {
+    let ids = fs::read_to_string(file).unwrap_or_default();
+    ids.lines().map(String::from).collect()
+}
+
+/// End the snapshots kept for undo of the environment at `socket`, not
+/// waiting for them (each frees its memory: ten could hold up `stop`).
+fn forget_steps(socket: &Path) {
+    let file = socket.with_extension("undo");
+    for id in steps(&file) {
+        let _ = ask(&snapshot(socket, &id).socket, b"s");
+    }
+    let _ = fs::remove_file(file);
+}
+
+/// The snapshot `id`, beside the environment at `socket`.
+fn snapshot(socket: &Path, id: &str) -> Snapshot {
+    Snapshot { socket: socket.with_file_name(format!("{id}.snap")) }
 }
 
 type Served = Record<Server, Box<dyn Write>>;
@@ -223,7 +293,14 @@ pub fn serve(mut vm: Vm, mut host: Served, record: Option<String>) -> Result<(),
                 };
                 process::exit(if done.is_ok() { 0 } else { 1 })
             }
-            _ => {} // the copy or the snapshot answers
+            _ => {
+                // The copy or the snapshot answers: for undo, us.
+                drop(client); // theirs: its answer ends where it does
+                if let Some(answer) = host.host().checkpointed.take() {
+                    // Failing, the command runs with none kept before it.
+                    let _ = host.host().keep_step(answer);
+                }
+            }
         }
     };
     let env = host.finish(&exit)?;
@@ -235,15 +312,31 @@ pub fn serve(mut vm: Vm, mut host: Served, record: Option<String>) -> Result<(),
 /// In a forked child, first: the parent's socket is not ours to remove
 /// when we end (until `own` gives us one of our own).
 fn disown(host: &mut Served) {
-    host.host().path = PathBuf::new();
+    let server = host.host();
+    server.path = PathBuf::new();
+    // Nor its command coming, when checkpointed for undo before it: a
+    // restore must not run it again.
+    server.request.clear();
+    server.client = None;
+    server.checkpointed = None;
 }
 
 /// The journal of a new copy or snapshot served at `path`: `record`'s (if
 /// any) so far, copied to `<journal>.new` (`own` renames it), where
 /// `<journal>` is `<record>.<id>`, which a fork of it copies in turn.
 fn branch(record: &Option<String>, path: &Path) -> io::Result<Option<String>> {
+    let id = path.file_stem().unwrap().to_string_lossy();
+    copy_journal(record, |file| format!("{file}.{id}"))
+}
+
+/// `record` (if any) copied to `<journal>.new`, `journal` naming it from
+/// `record`'s name.
+fn copy_journal(
+    record: &Option<String>,
+    journal: impl FnOnce(&str) -> String,
+) -> io::Result<Option<String>> {
     let Some(file) = record else { return Ok(None) };
-    let journal = format!("{file}.{}", path.file_stem().unwrap().to_string_lossy());
+    let journal = journal(file);
     fs::copy(file, format!("{journal}.new"))?;
     Ok(Some(journal))
 }
@@ -303,8 +396,9 @@ fn own(
 /// A snapshot's process: it holds `snapshot` (guest RAM and the disk,
 /// shared copy-on-write with the environment checkpointed, and no KVM VM)
 /// and serves `path`, `<id>.snap` beside the environment's socket: `f`
-/// makes a new environment from it, `r` and an environment's id restore
-/// that one to it in place, and `s` ends it. Each copy resumes in
+/// makes a new environment from it, `r` (or `u`, for undo) and an
+/// environment's id restore that one to it in place, and `s` ends it,
+/// removing its journal. Each copy resumes in
 /// a child, so the snapshot stays for the next.
 fn keep(
     snapshot: worldline_vmm::Snapshot,
@@ -326,20 +420,34 @@ fn keep(
                 let Ok(id) = random_hex(6) else { continue };
                 (id, false)
             }
-            Some((b'r', env)) => (String::from_utf8_lossy(env).into_owned(), true),
+            Some((b'r' | b'u', env)) => (String::from_utf8_lossy(env).into_owned(), true),
             Some((b's', _)) => {
                 // Our memory freed and socket removed before `client` is
-                // answered.
+                // answered. Our journal goes too: the environment's up to
+                // here, copied for copies (undo's snapshots, one a
+                // command, would leave one each).
                 drop(snapshot);
+                if let Some(journal) = &record {
+                    let _ = fs::remove_file(journal);
+                }
                 drop(host);
                 return Ok(());
             }
             _ => continue,
         };
-        let path = host.host().path.with_file_name(format!("{id}.sock"));
+        let ours = host.host().path.clone();
+        let path = ours.with_file_name(format!("{id}.sock"));
         // Copied before a restore takes the socket, so that a failed copy
-        // leaves the environment as it was.
-        let Ok(journal) = branch(&record, &path) else { continue };
+        // leaves the environment as it was. An undo's replaces the
+        // environment's (ours is `<its journal>.<our id>`): a name that
+        // grew with each undo would pass NAME_MAX after nine.
+        let journal = if ask[0] == b'u' {
+            let suffix = format!(".{}", ours.file_stem().unwrap().to_string_lossy());
+            copy_journal(&record, |file| file.strip_suffix(&suffix).unwrap().to_owned())
+        } else {
+            branch(&record, &path)
+        };
+        let Ok(journal) = journal else { continue };
         match unsafe { libc::fork() } {
             -1 => continue, // the client answered with nothing: failed
             0 => {
@@ -370,9 +478,9 @@ pub fn random_hex(bytes: usize) -> io::Result<String> {
     Ok(buf.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// A client of a live environment, what `wl exec`, `wl fork`, and `wl stop`
-/// are (and `python/worldline.py` mirrors): each call a request on its
-/// socket.
+/// A client of a live environment, what `wl exec`, `wl fork`, `wl stop`,
+/// and the others are (and `python/worldline.py` mirrors): each call a
+/// request on its socket or a snapshot's.
 pub struct Env {
     pub socket: PathBuf,
 }
@@ -404,7 +512,13 @@ impl Env {
     /// Run `argv` in directory `cwd` (empty: the environment's), writing
     /// its output to `out`; returns its exit code.
     pub fn exec(&self, cwd: &str, argv: &[String], out: &mut dyn Write) -> io::Result<i32> {
-        let mut s = ask(&self.socket, &[b"x", &request(cwd, argv)[..]].concat())?;
+        self.command(&[b"x", &request(cwd, argv)[..]].concat(), out)
+    }
+
+    /// Send the request for a command, writing its output to `out`;
+    /// returns its exit code.
+    fn command(&self, request: &[u8], out: &mut dyn Write) -> io::Result<i32> {
+        let mut s = ask(&self.socket, request)?;
         let mut word = [0u8; 4];
         loop {
             s.read_exact(&mut word)?;
@@ -423,6 +537,29 @@ impl Env {
         }
     }
 
+    /// Write `data` to the file `path` in the environment: a command to
+    /// the server, as `exec`'s, whose bytes follow its lines.
+    pub fn put(&self, path: &str, data: &[u8]) -> io::Result<()> {
+        let lines = format!("{}\n<{}\n", escape(path), data.len());
+        self.output(&[b"x", lines.as_bytes(), data].concat()).map(|_| ())
+    }
+
+    /// The file `path` in the environment, by its `cat`: not a step to
+    /// `undo` (it changes nothing).
+    pub fn get(&self, path: &str) -> io::Result<Vec<u8>> {
+        let cat = ["cat", "--", path].map(String::from);
+        self.output(&[b"p", &request("", &cat)[..]].concat())
+    }
+
+    /// A command's output; failing, an error saying it.
+    fn output(&self, request: &[u8]) -> io::Result<Vec<u8>> {
+        let mut out = Vec::new();
+        match self.command(request, &mut out)? {
+            0 => Ok(out),
+            _ => Err(io::Error::other(String::from_utf8_lossy(&out).trim().to_owned())),
+        }
+    }
+
     /// A copy of the environment, between commands, beside it.
     pub fn fork(&self) -> io::Result<Env> {
         fork(&self.socket)
@@ -433,14 +570,40 @@ impl Env {
     /// back in it (`restore`).
     pub fn checkpoint(&self) -> io::Result<Snapshot> {
         let id = answered(ask(&self.socket, b"c")?, "the checkpoint failed")?;
-        Ok(Snapshot { socket: self.socket.with_file_name(format!("{id}.snap")) })
+        Ok(snapshot(&self.socket, &id))
     }
 
     /// Put the environment back in `snapshot`'s state, in place: the same
     /// id and socket. A command running (one that never ends) is ended.
+    /// The commands `undo` kept are gone: they were the branch left.
     pub fn restore(&self, snapshot: &Snapshot) -> io::Result<()> {
-        let request = [b"r", self.id().as_bytes()].concat();
+        self.put_back(b"r", snapshot)?;
+        forget_steps(&self.socket);
+        Ok(())
+    }
+
+    /// Restore as request `r`, or as `u`: undo's, whose journal replaces
+    /// the environment's.
+    fn put_back(&self, r: &[u8], snapshot: &Snapshot) -> io::Result<()> {
+        let request = [r, self.id().as_bytes()].concat();
         answered(ask(&snapshot.socket, &request)?, "the restore failed").map(|_| ())
+    }
+
+    /// Take the environment back `k` commands, processes included, to the
+    /// checkpoint kept before the k-th last (`wl run -d --undo`), as
+    /// `restore` puts one back: a command running is ended. What is taken back is
+    /// gone (no redo).
+    pub fn undo(&self, k: usize) -> io::Result<()> {
+        let file = self.socket.with_extension("undo");
+        let mut ids = steps(&file);
+        if k == 0 || k > ids.len() {
+            return Err(io::Error::other(format!("can't undo {k}: {} kept", ids.len())));
+        }
+        let back: Vec<Snapshot> =
+            ids.split_off(ids.len() - k).iter().map(|id| snapshot(&self.socket, id)).collect();
+        self.put_back(b"u", &back[0])?;
+        fs::write(file, ids.join("\n"))?;
+        back.iter().try_for_each(Snapshot::stop)
     }
 
     /// End the environment, returning once its VM is gone. One busy with
@@ -457,6 +620,7 @@ impl Env {
                 let mut exited =
                     libc::pollfd { fd: server.as_raw_fd(), events: libc::POLLIN, revents: 0 };
                 unsafe { libc::poll(&mut exited, 1, -1) };
+                forget_steps(&self.socket);
                 fs::remove_file(&self.socket)
             }
             r => r.map(|_| ()),

@@ -102,6 +102,8 @@ copy=$(wl fork $orig)                        # copy it, in 3 ms
 wl exec $copy sh -c 'echo copy > /tmp/name'  # change the copy
 wl exec $orig cat /tmp/name                  # orig: untouched
 wl exec $copy cat /tmp/name                  # copy
+wl exec $orig rm /tmp/name; wl undo $orig    # take the last command back
+wl get $orig /tmp/name                       # orig, again (wl put writes one)
 wl stop $orig; wl stop $copy
 ```
 
@@ -230,6 +232,8 @@ host faulting pages in.
 | `wl fork <id>` | Copy an environment, copy-on-write, and print the copy's id (from a snapshot: a new environment in its state). |
 | `wl checkpoint <id>` | Keep an environment's state as a snapshot (no VM, nothing running) and print its id. |
 | `wl restore <id> <snapshot>` | Put an environment back in a snapshot's state, in place: the same id. |
+| `wl undo <id> [k]` | Take an environment back k commands (1 if not given), processes included: it keeps a checkpoint before each of its last 10 (`--undo`). |
+| `wl put <id> <path>`, `wl get <id> <path>` | Write stdin to a file in an environment, or print one; any bytes. |
 | `wl stop <id>`, `wl rm -f <id>` | End an environment, or free a snapshot. |
 | `wl replay <file>` | Rerun a recorded run from its journal, offline, checking its output. |
 | `wl replay --trace <file>` | The same, printing everything that crossed the boundary (stdin, output, network requests decoded) as JSON lines. |
@@ -237,7 +241,8 @@ host faulting pages in.
 
 Options of `wl run`: `-i` (our stdin), `-d`, `--name <id>`, `-w <dir>`,
 `-m <size>` (RAM: `512m`, `8g`; 2 GiB without; files are not in it; out
-of it, a process is killed, 137), `--entrypoint <cmd>`, `--record <file>`, `--rm`
+of it, a process is killed, 137), `--entrypoint <cmd>`, `--record <file>`,
+`--undo <n>` (with `-d`: the commands `wl undo` can take back; 10 without, 0 for none, which spares each command 1.5 ms or more: `docs/running.md`), `--rm`
 (accepted; an environment leaves nothing behind).
 
 `wl run --log` (and `wl replay --log`) shows the kernel's log, among it
