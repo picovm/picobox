@@ -59,7 +59,7 @@ holds. The disk (`DISK` in `crates/abi`, up to 128 GiB) is the image,
 then room for files' new pages, and it is the VM's own: the VMM maps the
 image file private, so a page the guest only reads stays shared with
 other VMs in the host's page cache, and one it writes is copied by the
-host, for this VM (and its forks) alone. The flattener gives every file
+host, for this VM (and its branches) alone. The flattener gives every file
 pages of its own, so a file from the image is written in place, in its
 pages (`fs::Data`); a file's pages past those, or a new file's, are
 frames the kernel hands out from the image's end up

@@ -84,7 +84,7 @@ pub enum Exit {
     Code(u8),
     KernelPanic,
     /// The host paused the VM at a read of stdin: `run` resumes it, with
-    /// the read, and `save` reads it for a fork or checkpoint.
+    /// the read, and `save` reads it for a branch or snapshot.
     Paused,
 }
 
@@ -250,7 +250,7 @@ impl Vm {
     /// This VM in `state` (`save`'s), its KVM VM let go: in a forked
     /// process, whose guest RAM and disk are the host's copy-on-write copy
     /// of ours, a VM to `resume` there (KVM keeps a VM to the process that
-    /// made it) or keep as a checkpoint. Its host sockets are reset: their
+    /// made it) or keep as a snapshot. Its host sockets are reset: their
     /// connections stay the original's.
     pub fn snapshot(mut self, state: State) -> Snapshot {
         self.net.reset();

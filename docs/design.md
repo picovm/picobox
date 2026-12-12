@@ -33,7 +33,7 @@ register. Inside, a run is deterministic: one vCPU, threads switching
 only at syscalls, virtual time, seeded randomness. Everything the run
 takes in from outside (stdin, network answers) crosses that register,
 so a journal of it replays the run exactly. A live environment can be
-forked: the whole VM, copy-on-write, in about 3 ms.
+branched: the whole VM, copy-on-write, in about 3 ms.
 
 ## The one cut
 
@@ -71,7 +71,7 @@ nothing else is runnable, where a container waits it out.
 | Boundary | the host kernel's syscalls | Sentry + seccomp | a VMM with virtio devices | none (a debugger, a test tool) | 1 MMIO register, synchronous requests |
 | Deterministic | no | no | no | yes (by intercepting, at a cost) | yes, by construction |
 | Record and replay | no | no | no | rr: yes, for debugging | yes: inputs only, offline |
-| Fork a live environment | no (CRIU checkpoints) | checkpoint/restore | restore from a snapshot | no | yes: about 3 ms |
+| Branch a live environment | no (CRIU checkpoints) | checkpoint/restore | restore from a snapshot | no | yes: about 3 ms |
 | Start (`busybox true`) | 14 ms (crun) | 112 ms | ~125 ms (a Linux boot) | — | 4 ms |
 | Overhead on real work | 1.0× (pip) | 1.3× (pip) | ~1× | DetTrace: 3.5× on builds (ptrace) | 1.0× (pip) |
 
@@ -82,11 +82,11 @@ The closest systems each give up something we keep:
 
 - **gVisor** (and the sandboxes built on it: Modal, Prime Intellect) also
   reimplements Linux for isolation, but on real threads and real time: it
-  is not deterministic and can't replay or fork per step. We run a
+  is not deterministic and can't replay or branch per step. We run a
   smaller kernel, on one vCPU, for a narrower class of programs.
 - **Firecracker and Kata** boot a real Linux, so they run anything, but
   that Linux is as nondeterministic as the host's, and a snapshot is a
-  restore, not a cheap fork.
+  restore, not a cheap branch.
 - **rr, Hermit, DetTrace** make Linux programs deterministic or
   replayable by intercepting syscalls from outside (ptrace), slowly, and
   are no sandbox. **Antithesis** makes a whole Linux VM deterministic in a
@@ -96,7 +96,7 @@ The closest systems each give up something we keep:
 The bet: agent workloads use a measurable slice of Linux (shells, Python,
 pip, git, compilers, test runners), so a kernel that implements that slice,
 and nothing else, can be small enough to make determinism, replay, and
-fork simple, while running unmodified images.
+branching simple, while running unmodified images.
 
 ## The ideas
 
@@ -176,17 +176,17 @@ a run that fetched from the internet replays offline, years later. The
 journal is written at the boundary, so it covers what the guest does in
 full, and costs nothing per syscall.
 
-### Fork the whole environment
+### Branch the whole environment
 
 An environment pauses between commands (at its read of the next one), and
-`nook fork` copies the VMM process with `fork(2)`: guest RAM becomes the
+`nook branch` copies the VMM process with `fork(2)`: guest RAM becomes the
 host's copy-on-write copy, and the copy makes its own KVM VM with the same
 vCPU state. Because all guest state (processes, files, the clock) lives
 in guest RAM, nothing else needs copying, and each side pays only for
 the pages it writes (the costs: `running.md`). Each branch's
 journal continues from the original's, so every branch replays from the
-start. A checkpoint is a fork kept idle, with no KVM VM: it runs nothing,
-but forks new environments in its state or restores one in place (the
+start. A snapshot is a branch kept idle, with no KVM VM: it runs nothing,
+but branches new environments in its state or restores one in place (the
 same id), an undo for a step that failed or never ends; an environment
 takes one before each command, so `nook undo` takes back its last few. Determinism
 makes branching meaningful: two copies given the same command produce
@@ -210,7 +210,7 @@ Harnesses call `docker run -d` and `docker exec`; `nook` takes the same
 arguments. A live environment's program is a small shell script that
 reads commands on stdin and runs them; `nook exec` feeds it over a socket.
 So the kernel knows nothing of environments, and a whole agent session is
-one run: journaled, replayable, and forkable like any other.
+one run: journaled, replayable, and branchable like any other.
 
 ### The network at the socket level
 
@@ -234,7 +234,7 @@ that runs untrusted code firewalls what it must).
 | `network.md` | sockets at the VMM, loopback, the host's addresses, DNS | `net.rs`, `net/{local,host}.rs`, `crates/vmm/src/net.rs` |
 | `images.md` | pulling, flattening, the image format | `crates/image`, `crates/host/src/{store,import}.rs` |
 | `journals.md` | record and replay | `crates/host/src/journal.rs` |
-| `running.md` | `nook run`, live environments, fork | `crates/host` |
+| `running.md` | `nook run`, live environments, branches | `crates/host` |
 | `rl.md` | Kernook as an RL environment: reset, step, branch, density, best-of-N search | |
 | `use-cases.md` | what it is for: assistants' sandboxes, RL and evaluation, and beyond | |
 | `programs.md` | what programs depend on: each Linux behavior a named program needed or broke on, and whether it is specified, documented, or undocumented | |

@@ -182,8 +182,8 @@ fn out_of_memory() {
 }
 
 /// The Python client (python/kernook.py): commands with their exit code
-/// and output, stderr merged, a directory, a fork that goes on apart, and
-/// a checkpoint restored and forked, as the Rust client gives them over
+/// and output, stderr merged, a directory, a branch that goes on apart, and
+/// a snapshot restored and branched, as the Rust client gives them over
 /// the same socket.
 #[test]
 fn python_client() {
@@ -191,13 +191,13 @@ fn python_client() {
 import sys; sys.path.insert(0, sys.argv[1]); from kernook import Env
 env = Env.start(sys.argv[3], nook=sys.argv[2])
 print(env.exec(["sh", "-c", "echo a > /f; echo out; echo err >&2; exit 3"]))
-copy = env.fork()
+copy = env.branch()
 print(copy.exec(["sh", "-c", "echo b >> f; cat f"], cwd="/"))
 print(env.exec(["cat", "/f"]))
-snap = env.checkpoint()
+snap = env.snapshot()
 env.exec(["rm", "/f"])
 env.restore(snap)
-fresh = snap.fork()
+fresh = snap.branch()
 print(env.exec(["cat", "/f"]), fresh.exec(["cat", "/f"]))
 snap.stop(); fresh.stop(); copy.stop(); env.stop()
 "#;
@@ -214,7 +214,7 @@ snap.stop(); fresh.stop(); copy.stop(); env.stop()
 }
 
 /// The Rust client (`host::env::Env`), as `nook`'s commands use it: an
-/// environment started, a command's exit code and output, and a fork
+/// environment started, a command's exit code and output, and a branch
 /// that goes on apart.
 #[test]
 fn rust_client() {
@@ -227,10 +227,10 @@ fn rust_client() {
         (code, String::from_utf8(out).unwrap())
     };
     assert_eq!(run(&env, "echo a > /f; echo out; exit 3"), (3, "out\n".into()));
-    let copy = env.fork().unwrap();
+    let copy = env.branch().unwrap();
     assert_eq!(run(&copy, "echo b >> /f; cat /f"), (0, "a\nb\n".into()));
-    // `nook fork` prints the copy's id.
-    let cli = Env::open(&host::store::data_dir(), nook(&["fork", copy.id()]).trim()).unwrap();
+    // `nook branch` prints the copy's id.
+    let cli = Env::open(&host::store::data_dir(), nook(&["branch", copy.id()]).trim()).unwrap();
     assert_eq!(run(&cli, "cat /f"), (0, "a\nb\n".into()));
     cli.stop().unwrap();
     assert_eq!(run(&env, "cat /f"), (0, "a\n".into()));
@@ -239,15 +239,15 @@ fn rust_client() {
     assert!(Env::open(&host::store::data_dir(), env.id()).is_err(), "still there");
 }
 
-/// A checkpoint keeps an environment's state, memory and files: restored
+/// A snapshot keeps an environment's state, memory and files: restored
 /// (twice), the environment is back in it in place, its next pid the
 /// same; a restore that names no environment fails, leaving the snapshot
 /// and the environment as they were; another environment restores to it
-/// too; a fork of the snapshot starts in it and goes on apart; a restore
+/// too; a branch of the snapshot starts in it and goes on apart; a restore
 /// ends a command that never would; a stopped snapshot is gone, and it was
 /// never an environment.
 #[test]
-fn checkpoint_and_restore() {
+fn snapshot_and_restore() {
     use host::env::{Env, Snapshot};
     let data = host::store::data_dir();
     let bin = std::path::Path::new(env!("CARGO_BIN_EXE_nook"));
@@ -259,7 +259,7 @@ fn checkpoint_and_restore() {
         String::from_utf8(out).unwrap()
     };
     run(&env, "echo kept > /f");
-    let snapshot = env.checkpoint().unwrap();
+    let snapshot = env.snapshot().unwrap();
     assert!(Env::open(&data, snapshot.id()).is_err(), "a snapshot is no environment");
     let pid = run(&env, "echo $$; echo changed > /f");
     let id = env.id().to_owned();
@@ -277,7 +277,7 @@ fn checkpoint_and_restore() {
     other.restore(&snapshot).unwrap();
     assert_eq!(run(&other, "cat /f"), "kept\n");
     other.stop().unwrap();
-    let copy = snapshot.fork().unwrap();
+    let copy = snapshot.branch().unwrap();
     assert_eq!(run(&copy, "echo $$; cat /f"), format!("{pid}kept\n"));
     run(&copy, "echo copy > /f");
     assert_eq!(run(&env, "cat /f"), "again\n");
@@ -295,34 +295,34 @@ fn checkpoint_and_restore() {
 
     snapshot.stop().unwrap();
     assert!(Snapshot::open(&data, snapshot.id()).is_err(), "the snapshot is left");
-    assert!(snapshot.fork().is_err(), "a stopped snapshot forked");
+    assert!(snapshot.branch().is_err(), "a stopped snapshot branched");
     assert_eq!(run(&copy, "cat /f"), "copy\n");
     copy.stop().unwrap();
     env.stop().unwrap();
 }
 
 /// A restored environment's journal is the snapshot's, the commands since
-/// the checkpoint left out, continued: it replays the branch kept; so is a
-/// fork of the snapshot's. With `nook checkpoint`, `nook restore`, and `nook
-/// fork` of a snapshot.
+/// the snapshot left out, continued: it replays the branch kept; so is a
+/// branch of the snapshot's. With `nook snapshot`, `nook restore`, and `nook
+/// branch` of a snapshot.
 #[test]
 fn restore_journals() {
     let journal = format!("{}/restore-{}.nook", env!("CARGO_TARGET_TMPDIR"), std::process::id());
     let id = nook(&["run", "-d", "--record", &journal, &pinned("busybox")]);
     let id = id.trim();
     nook(&["exec", id, "echo", "before"]);
-    let snapshot = nook(&["checkpoint", id]);
+    let snapshot = nook(&["snapshot", id]);
     let snapshot = snapshot.trim();
     assert_eq!(nook(&["exec", id, "echo", "dropped"]), "dropped\n");
     nook(&["restore", id, snapshot]);
     assert_eq!(nook(&["exec", id, "echo", "after"]), "after\n");
-    let copy = nook(&["fork", snapshot]);
+    let copy = nook(&["branch", snapshot]);
     let copy = copy.trim();
-    assert_eq!(nook(&["exec", copy, "echo", "forked"]), "forked\n");
+    assert_eq!(nook(&["exec", copy, "echo", "branched"]), "branched\n");
     for env in [id, copy, snapshot] {
         nook(&["stop", env]);
     }
-    for (env, kept, not) in [(id, "after", "forked"), (copy, "forked", "after")] {
+    for (env, kept, not) in [(id, "after", "branched"), (copy, "branched", "after")] {
         let replayed = nook(&["replay", &format!("{journal}.{snapshot}.{env}")]);
         assert!(replayed.contains("before\n") && replayed.contains(kept), "{replayed}");
         assert!(!replayed.contains("dropped") && !replayed.contains(not), "{replayed}");

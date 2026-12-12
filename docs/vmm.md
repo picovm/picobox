@@ -10,9 +10,9 @@ boundary's interface is the one `host` sees. About 600 lines of code:
 
 | File | Its job |
 |---|---|
-| `crates/vmm/src/lib.rs` | `Vm`: guest RAM, the disk, the boot block, the run loop that answers the guest's calls, and the `Snapshot` a fork or checkpoint copies |
-| `crates/vmm/src/arch.rs` | the vCPU: boot page tables, 64-bit mode, CPUID, and its state for a fork |
-| `crates/vmm/src/net.rs` | `Net`: the guest's sockets as host sockets (reset in a fork's copy) |
+| `crates/vmm/src/lib.rs` | `Vm`: guest RAM, the disk, the boot block, the run loop that answers the guest's calls, and the `Snapshot` a branch or snapshot copies |
+| `crates/vmm/src/arch.rs` | the vCPU: boot page tables, 64-bit mode, CPUID, and its state for a branch |
+| `crates/vmm/src/net.rs` | `Net`: the guest's sockets as host sockets (reset in a branch's copy) |
 | `crates/abi` | what both sides share: the memory map, the boot block, the calls' byte layout, the MSRs the kernel sets, the boot page tables' entries, and how an internet address reads (`socket_addr`, for the kernel's loopback, the VMM's sockets, and traces) |
 
 ## The boundary
@@ -30,7 +30,7 @@ envp, and cwd), and the image. The image is the only host data the guest
 reads, by design: no host mounts or shared directories. A
 program's files are the image plus what it writes, on the VM's own disk
 (the image mapped private), so nothing on the host changes under it and
-a fork of the VM forks its files.
+a branch of the VM copies its files.
 At run time the guest writes output, kernel messages, and its exit, reads
 stdin (with `nook run -i`, and in a live environment, where stdin carries
 the commands), uses the network, and gives freed memory back.
@@ -73,12 +73,12 @@ answers it itself: a journal wrapping the `Host` records the answer, and
 a replay gives the recorded one, the `Net` never used. So only the
 journals know of journals, and no `Host` holds sockets. A
 `Host` can pause the VM at a read of stdin (`Exit::Paused`); `run`
-resumes it with the read. A fork or checkpoint copies a paused VM:
+resumes it with the read. A branch or snapshot copies a paused VM:
 `Vm::save` reads the vCPU's state where its KVM VM was made (KVM keeps a
 VM to the process that made it), and in a forked process `Vm::snapshot`
 lets that KVM VM go, leaving a `Snapshot` (guest RAM, the disk, the
 state, and the sockets, reset: their connections stay the original's), which `Snapshot::resume` makes a VM again in the process that
-calls it: the fork's child at once, a checkpoint's for each copy.
+calls it: a branch's child at once, a snapshot's for each copy.
 
 CPUID is not the host's but a fixed table, `PINNED` in `arch.rs`, the
 same on every host: glibc picks its string functions and copy
@@ -125,7 +125,7 @@ of RAM is in 2 MiB host pages (`memory.md` says where, and why). The
 disk (`Mmap::disk`) is 128 GiB of host address space reserved for
 nothing, the image file mapped private over its start: its pages load on
 first touch, VMs share those they only read in the host's page cache,
-and the host copies one a VM writes, for it alone; a fork copies the
+and the host copies one a VM writes, for it alone; a branch copies the
 disk as it does RAM; files' new pages are in 2 MiB host pages
 (`memory.md`). RAM and the disk are a KVM memory slot each, mapped
 whole at boot, which `Snapshot::resume` registers again.
@@ -151,7 +151,7 @@ address space belongs to the program.
 
 The kernel's `kmain` (`main.rs`) has `cpu.rs` install its GDT, TSS,
 and IDT and enable `syscall` (the MSRs it sets are `KERNEL_MSRS`, which a
-fork's vCPU state carries), then sets up the heap and frames, the file
+branch's vCPU state carries), then sets up the heap and frames, the file
 tree, and pid 1, and runs the command from the boot block. `CR4.TSD` makes `rdtsc`
 and `rdtscp` fault in user mode; the kernel emulates them from virtual
 time.

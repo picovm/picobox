@@ -1,5 +1,5 @@
-//! A live environment, as `nook run -d`, `nook exec`, and `nook fork` make one,
-//! served in-process by `host::env::serve`. Its own binary: a fork forks
+//! A live environment, as `nook run -d`, `nook exec`, and `nook branch` make one,
+//! served in-process by `host::env::serve`. Its own binary: a branch forks
 //! the process, and no other test's threads may be running then.
 
 use host::Run;
@@ -82,21 +82,21 @@ fn environment() {
     assert_eq!(run(&env, "", &["/tmp/bad"]).1, 256 - 14);
     assert_eq!(run(&env, "", &["echo", "alive"]), out("alive\n", 0));
 
-    let copy = env.fork().unwrap();
+    let copy = env.branch().unwrap();
     let id = copy.id().to_owned();
     assert_eq!(run(&copy, "", &["sh", "-c", "echo copy > /tmp/f"]), out("", 0));
     assert_eq!(run(&env, "", &["cat", "/tmp/f"]), out("kept\n", 0));
     // The copy's kernel log is its own: a missing /proc path, logged.
     assert_eq!(run(&copy, "", &["cat", "/proc/in-the-copy"]).1, 1);
     assert_eq!(run(&copy, "", &["cat", "/tmp/f"]), out("copy\n", 0));
-    let copy2 = copy.fork().unwrap();
+    let copy2 = copy.branch().unwrap();
     let id2 = copy2.id().to_owned();
     copy2.stop().unwrap();
     copy.stop().unwrap();
 
     // Undo, in a copy: a restore kills the environment's process, here
     // the test's own. Three steps kept: before each of the last three.
-    let undone = env.fork().unwrap();
+    let undone = env.branch().unwrap();
     let u = undone.id().to_owned();
     assert_eq!(run(&undone, "", &["sh", "-c", "echo one > /tmp/u"]), out("", 0));
     let start = "echo two > /tmp/u; sleep 1000 >/dev/null 2>&1 & echo $!";
@@ -142,7 +142,7 @@ fn environment() {
     undone.undo(1).unwrap();
     assert_eq!(undone.get("/tmp/text").unwrap(), text);
     // A restore leaves what undo kept behind, with the branch it left.
-    let snapshot = undone.checkpoint().unwrap();
+    let snapshot = undone.snapshot().unwrap();
     assert_eq!(run(&undone, "", &["true"]), out("", 0));
     undone.restore(&snapshot).unwrap();
     let none = undone.undo(1).unwrap_err().to_string();

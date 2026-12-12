@@ -69,11 +69,11 @@ on its only entropy source and aborted, silently: hf_xet's downloads
 (Terminal-Bench's reshard-c4-data) died with it. A step that varies by a
 simple pattern (1000, 1001, 1002, ...) fails the same tests a difference
 later, so the steps need noise that looks random. Seeded noise keeps
-runs repeating (its state is in guest memory, so a fork and a replay go
+runs repeating (its state is in guest memory, so a branch and a replay go
 on with it), and it stays under the 1 µs each read adds, so `rdtsc`
 still only rises. The entropy is not real, and need not be: nothing in
 the VM is unpredictable to someone holding the image and the inputs,
 which is what makes a run repeat.
 
-The cost: every environment draws the same stream, so N forks from one
+The cost: every environment draws the same stream, so N branches from one
 point make the same random choices unless their inputs differ.

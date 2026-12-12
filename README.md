@@ -1,6 +1,6 @@
 # Kernook
 
-Run container images in a tiny, deterministic, forkable VM, built for the
+Run container images in a tiny, deterministic, branchable VM, built for the
 programs AI agents run.
 
 `nook run` takes any image `docker run` takes and runs it, unmodified, in a
@@ -9,7 +9,7 @@ micro-VM with our own small kernel instead of Linux. Unlike a container:
 - **Deterministic.** The same image and inputs give the same output, every
   run: time, randomness, and scheduling are the kernel's.
 - **Recordable.** A run's inputs go in a journal that replays offline.
-- **Forkable.** A live environment copies itself in 3 ms.
+- **Branchable.** A live environment copies itself in 3 ms.
 - **Fast and small.** Starts in 4 ms. The kernel is ~5,300 lines, the VMM
   ~600, and their whole interface is one register.
 
@@ -89,16 +89,16 @@ nook run --record r.nook curlimages/curl -s "$url"  # 318333: a random number fr
 nook replay r.nook                                  # 318333 again, offline
 ```
 
-### Live environments and fork
+### Live environments and branches
 
 As `docker run -d` and `docker exec`: start an environment and run
-commands in it, each seeing what the last left. A fork is a second
+commands in it, each seeing what the last left. A branch is a second
 machine: it starts with everything the original had, then goes its own way.
 
 ```sh
 orig=$(nook run -d busybox:musl)               # start one; prints its id
 nook exec $orig sh -c 'echo orig > /tmp/name'  # each command sees what the last left
-copy=$(nook fork $orig)                        # copy it, in 3 ms
+copy=$(nook branch $orig)                        # copy it, in 3 ms
 nook exec $copy sh -c 'echo copy > /tmp/name'  # change the copy
 nook exec $orig cat /tmp/name                  # orig: untouched
 nook exec $copy cat /tmp/name                  # copy
@@ -115,7 +115,7 @@ docker's command line can drive it instead: mini-swe-agent's calls
 bash -c cmd`, `stop`) work as they are. A SWE-bench Verified task's tests,
 in one go with `nook run`, then as a harness runs them, one command at a time
 in an environment that stays (an agent's commands come minutes apart, each
-seeing what the last changed, and `nook fork` can copy the environment
+seeing what the last changed, and `nook branch` can copy the environment
 between them):
 
 ```sh
@@ -210,7 +210,7 @@ A live environment's operations (the benchmarks):
 | Start one | **5.5** | 488 |
 | Run a command in one (`true`; `python3 -c 'print(1)'`) | **1.6**; **16.7** | 442; 407 |
 | The same by the client (a request on its socket, not a `nook exec` process) | 0.5; 15.3 | — |
-| Fork one (podman: `commit` and `run`, files only) | **3.1** | 1,069 |
+| Branch one (podman: `commit` and `run`, files only) | **3.1** | 1,069 |
 | Stop one | **20** | 812 |
 | A SWE-bench task's tests (astropy-12907) | 94,600 | **92,200** (gVisor: 116,500) |
 | Memory each holds, idle after a Python step (MB) | 23 | **0.8** |
@@ -229,10 +229,10 @@ host faulting pages in.
 | `nook run [options] <image> [args]...` | Run an image in a fresh VM, as `docker run` does, and exit with its exit code. |
 | `nook run -d [options] <image> [args]...` | Start a live environment in the background and print its id. |
 | `nook exec [-w dir] [-e K=V]... <id> <cmd>...` | Run a command in an environment: its output (stderr merged), then its exit code. |
-| `nook fork <id>` | Copy an environment, copy-on-write, and print the copy's id (from a snapshot: a new environment in its state). |
-| `nook checkpoint <id>` | Keep an environment's state as a snapshot (no VM, nothing running) and print its id. |
+| `nook branch <id>` | Copy an environment, copy-on-write, and print the copy's id (from a snapshot: a new environment in its state). |
+| `nook snapshot <id>` | Keep an environment's state as a snapshot (no VM, nothing running) and print its id. |
 | `nook restore <id> <snapshot>` | Put an environment back in a snapshot's state, in place: the same id. |
-| `nook undo <id> [k]` | Take an environment back k commands (1 if not given), processes included: it keeps a checkpoint before each of its last 10 (`--undo`). |
+| `nook undo <id> [k]` | Take an environment back k commands (1 if not given), processes included: it keeps a snapshot before each of its last 10 (`--undo`). |
 | `nook put <id> <path>`, `nook get <id> <path>` | Write stdin to a file in an environment, or print one; any bytes. |
 | `nook stop <id>`, `nook rm -f <id>` | End an environment, or free a snapshot. |
 | `nook replay <file>` | Rerun a recorded run from its journal, offline, checking its output. |
@@ -256,7 +256,7 @@ Our own small kernel, not Linux, runs in a KVM VM behind a VMM that is the
 security boundary; everything that crosses to the host (output, stdin,
 the network at the socket level) crosses one MMIO register, and that is
 what a journal records. An image is mapped in place as each VM's disk,
-so all state is guest RAM and a fork is the host's copy-on-write `fork`.
+so all state is guest RAM and a branch is the host's copy-on-write `fork`.
 Threads switch only at syscalls and time is virtual. `docs/design.md`
 has the ideas, how they compare, and a document per part; related work
 the related work.
@@ -271,7 +271,7 @@ the related work.
 | `crates/image` | our image format, written on the host, mapped privately as each VM's disk | ~300 |
 | `crates/host` | the host's side but for the VMM: images, journals, live environments, and the `nook` command over them | ~1,800 |
 | `python/kernook.py` | live environments from Python, over their sockets (`docs/running.md`) | ~80 |
-| `tests/` | testing it: test programs (`tests/guest`) run in the VM and natively, real images (`containers.json`) against what docker prints, live environments, forks, memory, the store's concurrent pulls, the docs' and the core's size checks | ~3,700 |
+| `tests/` | testing it: test programs (`tests/guest`) run in the VM and natively, real images (`containers.json`) against what docker prints, live environments, branches, memory, the store's concurrent pulls, the docs' and the core's size checks | ~3,700 |
 
 Lines of code are neither blank nor comments, as `tests/size.rs` counts
 them. `./test.sh` runs everything that must pass before a push, and

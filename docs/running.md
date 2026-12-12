@@ -1,4 +1,4 @@
-# Running: `nook run`, live environments, and fork
+# Running: `nook run`, live environments, and branches
 
 `nook` runs images as `docker run` does, keeps environments alive for
 harnesses as `docker run -d` and `docker exec` do, and copies a live
@@ -42,9 +42,9 @@ script undoes only in those that have a `\`: undoing takes a command
 substitution, a fork, and it was a third of a step); after its output
 the script prints a random per-environment nonce and the exit code,
 which the host strips. The client side is one, `host::env::Env`
-(`start`, `open`, `exec`, `put`, `get`, `fork`, `checkpoint`, `restore`,
+(`start`, `open`, `exec`, `put`, `get`, `branch`, `snapshot`, `restore`,
 `undo`, `stop`: a request on its socket or a snapshot's each, but
-`start`, which runs `nook run -d`): `nook exec`, `nook fork`, and the others are it,
+`start`, which runs `nook run -d`): `nook exec`, `nook branch`, and the others are it,
 from the command line. `exec` sends a command and gets its output
 in chunks, then its exit code (`nook exec`'s own); `nook exec -e` runs the
 command under `env`. `python/kernook.py` mirrors it for trainers and
@@ -74,19 +74,19 @@ owner, as a pidfd from `SO_PEERPIDFD`, so the kill can't reach another
 process that took its pid; the serving process binds it, not the `nook run
 -d` that exits once it is up): a harness that times out a step can
 always stop the environment and start another, or restore it to a
-checkpoint taken before the step (below), which ends the command with
+snapshot taken before the step (below), which ends the command with
 the process serving it. Ending just the command would need the host to
 signal the guest while it runs, which the boundary has no way to do:
 only the guest makes requests.
 
-## Fork (`Env::fork`, `nook fork`)
+## Branch (`Env::branch`, `nook branch`)
 
-`nook fork <id>` copies a live environment between commands: the copy is a
+`nook branch <id>` copies a live environment between commands: the copy is a
 new environment, with a new id and socket, in the state the original was
 in, and the two go on apart. The environment pauses at the server's read
 of its next command (its `Server` answers the read with `Interrupted`), and
 `serve` reads the vCPU's state (`Vm::save`) and forks the host process:
-the copy's guest RAM is the host's copy-on-write copy, so forking copies
+the copy's guest RAM is the host's copy-on-write copy, so branching copies
 nothing, and a page is copied when either side writes it. KVM keeps a VM
 to the process that made it, so the copy makes its own KVM VM over that
 RAM and a vCPU in the original's state (`Snapshot::resume`): registers,
@@ -98,12 +98,12 @@ What lives outside the VM is the copy's to sort out. Host sockets stay
 the original's, since a connection can't be in two places: the copy's
 `Net` answers `ECONNRESET` for them, and a wait finds them ready at once.
 This is decided (2026-10-20), and it is what every
-other fork or snapshot system does (Firecracker, E2B, and Modal drop
+other branching or snapshot system does (Firecracker, E2B, and Modal drop
 connections; DMTCP checkpoints both ends; related work): a program
 that wants the network again reconnects, so a branch point should sit
 between commands, not inside a download.
 The journal (with `--record`) is copied as it stands to `<file>.<id>`,
-which the copy goes on writing (and a fork of the copy copies that), so
+which the copy goes on writing (and a branch of the copy copies that), so
 each branch's journal replays it from the start; a journal is written a
 record at a time, so the copy has all of it.
 
@@ -113,16 +113,16 @@ in use (the host copies page tables; guest RAM is in 2 MiB pages, so
 they are few), and the copy is ready 0.8 ms after (a new KVM VM and
 vCPU). The price comes after: the first write to a shared page copies it,
 4 KiB at a time, about 6.5 µs each with the exits, in the original as in
-the copy. Writing 16 MB takes 9 ms before a fork and 63 ms after, and
+the copy. Writing 16 MB takes 9 ms before a branch and 63 ms after, and
 leaves each side with about 33 MB of its own; reading costs nothing
 extra. So a copy costs what it writes, and an original that only serves
 as a template, never run again, costs nothing.
 
-## Checkpoint and restore (`Env::checkpoint`, `Env::restore`)
+## Snapshot and restore (`Env::snapshot`, `Env::restore`)
 
-`checkpoint` keeps an environment's state, between commands, to come back
+`snapshot` keeps an environment's state, between commands, to come back
 to: the undo RL and tree search want. The environment pauses as for a
-fork, `Vm::save` reads its vCPU there, and `serve` forks the process; the
+branch, `Vm::save` reads its vCPU there, and `serve` forks the process; the
 child, the snapshot, instead of resuming, keeps guest RAM and the disk (shared copy-on-write
 with the environment, which goes on) and the vCPU's state, and lets the
 KVM VM go (`Vm::snapshot`), so it holds no VM and runs nothing. It
@@ -130,8 +130,8 @@ serves `<id>.snap` beside the environment's socket (`keep`), not a
 `.sock`, so `nook exec` doesn't find it, and answers three requests, each
 but the last in a child it forks, so the snapshot stays for the next:
 
-- **fork** (`Snapshot::fork`, `nook fork <snapshot>`): a new environment in
-  its state, as `nook fork` of the environment would have made then.
+- **branch** (`Snapshot::branch`, `nook branch <snapshot>`): a new environment in
+  its state, as `nook branch` of the environment would have made then.
 - **restore** (`Env::restore`, `nook restore <id> <snapshot>`, the
   request naming the environment's id): the snapshot copies the journal
   (below) and forks; the child binds a socket beside the environment's, renames it over the
@@ -150,13 +150,13 @@ but the last in a child it forks, so the snapshot stays for the next:
   from one snapshot works the same.
 - **stop** (`Snapshot::stop`, `nook stop <snapshot>`): it ends, its memory
   freed and its journal (below) removed: the environment's up to the
-  checkpoint, kept only for copies to start from (undo's snapshots, one
+  snapshot, kept only for copies to start from (undo's snapshots, one
   a command, would leave one each).
 
-A copy made from a snapshot is the environment of a fork in all else:
+A copy made from a snapshot is the environment of a branch in all else:
 host connections reset (`ECONNRESET`), and a journal of its own (with
 `--record`): the snapshot's (`<file>.<snapshot>`, the environment's up to
-the checkpoint) copied (`branch`, by the process forking, before it
+the snapshot) copied (`new_journal`, by the process forking, before it
 journals more) to `<file>.<snapshot>.<id>`, whether `<id>` is a
 new environment's or the restored one's (an undo's, below, to the
 environment's own name instead); so a restored environment's
@@ -172,19 +172,19 @@ environment or a snapshot) writes its kernel's log to its own
 runs nothing, so it logs nothing.
 
 Costs (`python/kernook.py`, a `python:3-slim` environment after a
-Python step, unpinned; medians of 50, over runs): a checkpoint takes
-0.7-0.9 ms, a restore 1.4-1.5 ms (a new KVM VM and vCPU, as a fork's
-copy; the old process's exit isn't waited for), and a fork of a snapshot
+Python step, unpinned; medians of 50, over runs): a snapshot takes
+0.7-0.9 ms, a restore 1.4-1.5 ms (a new KVM VM and vCPU, as a branch's
+copy; the old process's exit isn't waited for), and a branch of a snapshot
 1.1-1.3 ms. An idle snapshot holds 0.23 MB of its own
-(anonymous and kernel memory, in a cgroup: page tables), an idle fork of
+(anonymous and kernel memory, in a cgroup: page tables), an idle branch of
 the same environment 0.63 MB (its KVM VM too).
 
 ## Undo (`Env::undo`, `nook undo`)
 
 An assistant takes back a step as a user would: `nook undo <id> [k]` puts
 the environment back as it was before its k-th last command (1 if not
-given), processes included. Each command (`x`) first checkpoints the
-environment (`Server::read` pauses as for `c`, and the snapshot answers
+given), processes included. Each command (`x`) first snapshots the
+environment (`Server::read` pauses as for `k`, and the snapshot answers
 the server, on a socket pair, once it serves: `Server::keep_step`), and
 the server keeps the last `--undo` of them (`nook run -d --undo <n>`, 10
 if not given; 0 takes none), their ids, oldest first, in `run/<id>.undo`
@@ -204,21 +204,21 @@ other overwrote would run on unstopped. The restored server came
 from the snapshot, whose copy of the command that followed (it was
 taken while the command waited to run) `disown` drops, so it isn't run
 again. More than are kept is an error that says how many are (`can't
-undo 3: 2 kept`). A request that changes nothing (`p`: `get`'s cat) takes no checkpoint,
+undo 3: 2 kept`). A request that changes nothing (`p`: `get`'s cat) takes no snapshot,
 and `put` is one step however large.
 Stopping the environment stops its snapshots (`Server`'s drop, or `stop`
 when it kills a busy one; not waited for, as ten could hold up a stop
 past its one second), and a snapshot stopped removes its own
-journal (with `--record`, each checkpoint copies the journal so far, as
-any does), so a long session doesn't leave one per command. A fork of
+journal (with `--record`, each snapshot copies the journal so far, as
+any does), so a long session doesn't leave one per command. A branch of
 an environment starts with none kept: its id, and file, are new; a
 restore (`Env::restore`) stops those kept, the steps of the branch it
 leaves.
 
 Costs (the benchmarks with and without, python:3-slim, load
 ~10; the benchmarks' environments take `--undo 0`, as harnesses and trainers
-take no step back): a step costs the checkpoint (0.7 ms) and, after it,
-a copy of each page it writes (`fork`'s, above): `true` over the socket
+take no step back): a step costs the snapshot (0.7 ms) and, after it,
+a copy of each page it writes (a branch's, above): `true` over the socket
 0.5 to 2.1 ms, `python3 -c 'print(1)'` 15.4 to 25.2 ms, writing a 16 MB
 file 5-6 to 37 ms. With ten kept after twelve Python steps, an
 environment and its snapshots hold 54 MB (Pss), not 16; after twelve

@@ -133,6 +133,6 @@ host's network may not reach; public ones work from anywhere, and every
 run, wherever recorded, has the same file.
 
 Open connections are host state, outside the VM: they won't survive a
-fork of the VM (in the copy each answers `ECONNRESET`, and poll reports
+branch of the VM (in the copy each answers `ECONNRESET`, and poll reports
 it ready at once so the program finds out), and a replay never opens
 them (the journal answers).

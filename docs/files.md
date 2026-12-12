@@ -3,7 +3,7 @@
 The file system a program sees is the image plus its own writes: a tree
 that starts as the image and fills in on first use, over the VM's own
 disk, where files are written in place. No overlay, no host files, and
-since it is the VM's memory, it forks with the VM. Pipes, sockets' readiness,
+since it is the VM's memory, it branches with the VM. Pipes, sockets' readiness,
 and polling live here too.
 
 ## Files (`fs.rs`, `file.rs`, `fd.rs`, `pipe.rs`)
@@ -14,7 +14,7 @@ a file's data is its pages on the disk: a file from the image is written
 in its pages there, and its pages past them, or a new file's, are frames
 of its own (`fs::Data`; mappings of the file map them: see memory.md). Deleting removes the node, so there is no overlay and no
 whiteouts; a hard link is a second name for the same node, which counts
-its names, and the tree, being guest memory, will fork with the VM. Inode
+its names, and the tree, being guest memory, will branch with the VM. Inode
 numbers are image entry indices (a hard link's are its first entry's),
 then a counter; directory order is by
 name, and `getdents64` resumes after the last name it returned, so
