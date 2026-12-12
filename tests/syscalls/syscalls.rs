@@ -741,6 +741,26 @@ fn a_preemption_partway_through_a_rep_replays() {
     }
 }
 
+/// A program computing for less than the watchdog's second (brief.rs)
+/// is never stopped. In release alone: brief.rs built for debug computes
+/// for seconds.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "brief.rs in release")]
+fn a_brief_computation_isnt_preempted() {
+    let Some((_, raised, _, _)) = under_preempt("brief") else { return };
+    assert_eq!(raised, 0);
+}
+
+/// A spinner beside a thread sleeping 10 s (sleeper.rs): at its first
+/// preemption, with nothing else to run, the clock jumps to the sleeper's
+/// deadline, and the sleeper wakes while the spinner still spins.
+#[test]
+fn a_preemption_with_only_a_sleeper_jumps_to_its_deadline() {
+    let Some((out, _, yielded, _)) = under_preempt("sleeper") else { return };
+    assert!(yielded > 0);
+    assert_eq!(out.output, "the sleeper woke while the spinner spun: true\n");
+}
+
 /// A trace and --preempt both stop the guest at breakpoints: together,
 /// refused, not a trace that misses lines.
 #[test]

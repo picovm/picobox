@@ -183,15 +183,18 @@ count carried by a snapshot, branch or checkpoint in the vCPU's state),
 and a watchdog thread reads the kernel's clock where it publishes it
 (abi's `CLOCK`, which every syscall and emulated rdtsc
 moves) every 50 ms of wall time, without stopping the guest. A clock
-that hasn't moved since its last look, while the host isn't serving a
-call, is a program running on: the watchdog signals the vCPU's thread
+that hasn't moved for a second of wall time (`preempt::STILL`), while
+the host isn't serving a call, is a program running on: the watchdog signals the vCPU's thread
 out of KVM_RUN, and there, in user mode with no exception of its own
 pending, the host raises one of the kernel's own through the vCPU
 (`preempt::raise`, abi's `PREEMPT_VECTOR`, a vector Intel reserves).
 The kernel's handler (`sched::preempted`) yields as `sched_yield` does,
-charged as a syscall: another thread runs, or, with none, up to 1 ms of
-time passes for one waiting with a deadline, so a spinner waited on by
-a timed wait lets it run within a few ticks; with no thread to run and
+charged as a syscall: another thread runs, or, with none, time passes
+to the soonest deadline of one waiting, as when every thread waits
+(the host channels awaited looked at up to it first), so
+a spinner waited on by a timed wait lets it run at the next stop, a
+second or two on (and the watchdog stops it again each further second
+it runs on); with no thread to run and
 none waiting on time, it goes on at once, writing nothing (a lone
 thread's preemptions change nothing it sees: `lone.rs`). So the clock
 moved since says the kernel yielded, and only then is the stop (the
