@@ -162,7 +162,7 @@ fn run(data: &Path, reference: &str, args: &[&str], opts: Options) -> Result<(),
             picobox_host::env::start(data, reference, &image, header, &opts.env)?.name(),
         );
     }
-    let vm = picobox_host::boot(&image, &header.run, opts.env.console)?;
+    let vm = picobox_host::boot(data, &image, &header.run, opts.env.console)?;
     let terminal = Terminal { console: opts.env.console, stdin: opts.stdin };
     let out = picobox_host::env::journal(opts.env.journal)?;
     let record =
@@ -220,7 +220,7 @@ pub(super) fn replay(data: &Path, flags: &[&str], file: &str) -> Result<(), Box<
     let journal = journal::read(file.as_ref())?;
     let (header, _) = journal::parse(&journal)?;
     let image = store::local_layers(data, &header.image)?;
-    let vm = picobox_host::boot(&image, &header.run, console)?;
+    let vm = picobox_host::boot(data, &image, &header.run, console)?;
     let host = Replay::new(Terminal { console, stdin: false }, &journal)?;
     looked(vm, host, observers, started, |host| host.finish().map(drop))
 }

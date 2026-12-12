@@ -4,7 +4,7 @@
 
 use picobox_host::{Exit, Ran, Vm};
 use picobox_tests::{
-    Captured, Content, PINNED_CPUID, boot, config, guest, image, image_of, reference,
+    Captured, Content, PINNED_CPUID, boot, config, data, guest, image, image_of, reference,
 };
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -135,8 +135,8 @@ for _ in range(3):
     });
     let python = reference("python");
     let cmd = ["python3", "-c", &script].map(String::from).to_vec();
-    let run = config(&python).run(cmd);
-    let mut vm = picobox_host::boot(image(&python), &run, true).unwrap();
+    let run = config(data(), &python).run(cmd);
+    let mut vm = picobox_host::boot(data(), image(&python), &run, true).unwrap();
     let mut host = Captured::lines(&[]);
     assert_eq!(picobox_host::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
     let (mut conn, _) = echo.accept().unwrap();

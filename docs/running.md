@@ -229,8 +229,8 @@ environments with the client `pbox` is, no protocol of its own:
 
 A start spawns `pbox` (`pbox run -d`, `pbox branch`), never a fork: a
 fork inside a Python process of many threads could deadlock its child
-on a lock another thread held. The `pbox` is `PICOBOX_PBOX`'s, else
-one beside the module, else the PATH's. Unless `detach=True`, the start
+on a lock another thread held. The `pbox` is the one beside the
+module, else the PATH's. Unless `detach=True`, the start
 passes `--end-with` this process ([environments.md](environments.md)), so a Python process's
 environments, and their branches and snapshots, end when it does, a
 crash inside `with picobox.run(...)` too; `restore` and `replay` pass

@@ -62,7 +62,7 @@ fn pbox_images() -> String {
 
 /// `pbox`, run from the repository.
 fn pbox_command() -> Command {
-    let mut c = Command::new(pbox_exe());
+    let mut c = picobox_tests::command(pbox_exe());
     c.current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/.."));
     c
 }
@@ -135,13 +135,13 @@ impl std::ops::Deref for Stopping {
 impl Drop for Stopping {
     fn drop(&mut self) {
         let stop = ["10", pbox_exe(), "stop", &self.0];
-        let _ = Command::new("timeout").args(stop).output();
+        let _ = picobox_tests::command("timeout").args(stop).output();
     }
 }
 
 /// The data directory's `run/`, where the records and API sockets are.
 fn run_dir() -> std::path::PathBuf {
-    picobox_tests::data_dir().join("run")
+    picobox_tests::data().join("run")
 }
 
 /// The record of environment or snapshot `name` (read, not listed: a
@@ -198,7 +198,7 @@ fn events_of(events: &[u8]) -> Vec<(i64, Vec<u8>)> {
 /// `pbox run -d args` (`detached`): a new environment.
 fn start(args: &[&str]) -> picobox_host::env::Env {
     let name = served(&mut detached(args));
-    picobox_host::env::Env::open(&picobox_tests::data_dir(), &name).unwrap()
+    picobox_host::env::Env::open(picobox_tests::data(), &name).unwrap()
 }
 
 /// Held by the tests whose `pbox ps` sweeps run/ and by the one whose

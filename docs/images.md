@@ -15,8 +15,9 @@ of a layer's blocks in the host's page cache, whatever image they run.
 ## How images work
 
 `pbox pull` fetches an image from its registry into the data directory,
-`~/.local/share/picobox` (`store::data_dir`, the same whatever
-directory `pbox` runs in; `PBOX_DATA` moves it, which the tests use),
+`$XDG_DATA_HOME/picobox`, else `~/.local/share/picobox`
+(`store::data_dir`, the same whatever directory `pbox` runs in; each
+test process has one of its own, `tests/src/lib.rs`'s `data`),
 and converts its layers to our format there.
 The registry's files (manifests, configs, and layers, as served and named
 by their digest) are kept in `oci/`: `blobs/sha256/`

@@ -12,12 +12,12 @@
 #                    kernel (docker)                               2 min
 #   stress [s]       stress-ng in rounds in an environment         1 min
 # Slow, internet and native-output cases are #[ignore]d: run them with
-# `tests/data.sh cargo test --test NAME -- --ignored` (PBOX_BLESS=1 rewrites
+# `cargo test --test NAME -- --ignored` (PBOX_BLESS=1 rewrites
 # native outputs).
 set -e
 cd "$(dirname "$0")"
-# A hung test fails after 5 minutes; tests/data.sh sets its data directory.
-export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="timeout 300 $PWD/tests/data.sh"
+# A hung test fails after 5 minutes.
+export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="timeout 300"
 tier=${1:-unit}
 case $tier in
 all | lint | unit | syscalls | images | features) ;;
@@ -38,8 +38,8 @@ fuzz-vmm)
 	;;
 fuzz-kernel) exec tests/trinity.sh "${2:-60}" ;;
 stress)
-	# As long as it's asked to run, not the 5 minutes' timeout.
-	export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="$PWD/tests/data.sh" PBOX_STRESS_SECONDS="${2:-60}"
+	# As long as it's asked to run, and 5 minutes more.
+	export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="timeout $((${2:-60} + 300))" PBOX_STRESS_SECONDS="${2:-60}"
 	exec cargo test --release --test fuzz stress -- --ignored --nocapture
 	;;
 *)

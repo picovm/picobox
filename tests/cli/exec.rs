@@ -22,21 +22,21 @@ fn commands_bring_the_time() {
 fn a_request_cut_short_is_dropped() {
     let id = format!("cut-{}", std::process::id());
     let _env = Stopping::run(&["--name", &id, &reference("busybox")]);
-    let socket = picobox_tests::data_dir().join(format!("run/{id}.sock"));
+    let socket = picobox_tests::data().join(format!("run/{id}.sock"));
     let request = b"\n2\necho\ncut\n0\n";
     let mut cut = std::os::unix::net::UnixStream::connect(&socket).unwrap();
     let len = (request.len() as u64).to_le_bytes();
     cut.write_all(&[&b"x"[..], &len, &request[..7]].concat()).unwrap();
     drop(cut);
     let exec = |args: &[&str]| {
-        let mut timeout = Command::new("timeout");
+        let mut timeout = picobox_tests::command("timeout");
         timeout.args(["10", pbox_exe(), "exec", &id]).args(args);
         timeout.output().unwrap()
     };
     let after = exec(&["echo", "ok"]);
     // Taken as the rest, the cut request's garbage may never read its
     // stdin again, and a stop taken then would wait for good.
-    let mut stop = Command::new("timeout");
+    let mut stop = picobox_tests::command("timeout");
     stop.args(["10", pbox_exe(), "stop", &id]);
     if !stop.status().unwrap().success() {
         Command::new("pkill")
@@ -79,18 +79,18 @@ print(len(held), flush=True)
 if os.fork() == 0:
     time.sleep(1000)";
     let exec = |args: &[&str]| {
-        let mut timeout = Command::new("timeout");
+        let mut timeout = picobox_tests::command("timeout");
         timeout.args(["20", pbox_exe(), "exec", &id]).args(args);
         timeout.output().unwrap()
     };
     let opened = exec(&["python3", "-c", script]);
     let after = exec(&["true"]);
-    let mut stop = Command::new("timeout");
+    let mut stop = picobox_tests::command("timeout");
     stop.args(["10", pbox_exe(), "stop", &id]);
     if !stop.status().unwrap().success() {
         let pattern = format!("--name {id} ");
         Command::new("pkill").args(["-KILL", "-f", "--", &pattern]).status().unwrap();
-        let _ = std::fs::remove_file(picobox_tests::data_dir().join(format!("run/{id}.sock")));
+        let _ = std::fs::remove_file(picobox_tests::data().join(format!("run/{id}.sock")));
     }
     assert_eq!(String::from_utf8_lossy(&opened.stdout), "600\n");
     assert_eq!(after.status.code(), Some(0), "{}", String::from_utf8_lossy(&after.stderr));

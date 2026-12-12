@@ -8,7 +8,7 @@
 use picobox_host::journal::Header;
 use picobox_host::record::Recorder;
 use picobox_host::{Exit, HostIo, ImageFile, Input, Live};
-use picobox_tests::{BUILD, Captured, Content, Outcome, image_of, replay, run_on, test_run};
+use picobox_tests::{BUILD, Captured, Content, Outcome, data, image_of, replay, run_on, test_run};
 use picobox_tests::{has_pmu, vm, vm_console, vm_instructions, vm_trace};
 use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -130,8 +130,8 @@ fn kept_form(output: &str) -> String {
 }
 
 /// The expected outputs are still the host's, up to listing order
-/// (`by_name`) and 5-level paging (`comparable`). Run by `tests/data.sh cargo
-/// test --test syscalls -- --ignored`, so no VM's fds sit beside the native runs. With
+/// (`by_name`) and 5-level paging (`comparable`). Run by `cargo test --test
+/// syscalls -- --ignored`, so no VM's fds sit beside the native runs. With
 /// PBOX_BLESS=1 it writes the files instead (a new program's: an empty
 /// file first).
 #[test]
@@ -297,7 +297,7 @@ fn a_trace_changes_nothing() {
         let mut journal = Vec::new();
         let mut record =
             Recorder::new(Live::new(Captured::default()), &mut journal, &header, None).unwrap();
-        let mut vm = picobox_host::boot(image, &header.run, false).unwrap();
+        let mut vm = picobox_host::boot(data(), image, &header.run, false).unwrap();
         let mut trace = Vec::new();
         let ran = if traced {
             picobox_host::run_with(&mut vm, &mut record, Some(&mut trace)).map(|(ran, _)| ran)
@@ -326,7 +326,7 @@ fn a_trace_changes_nothing() {
 #[test]
 fn a_report_names_where_the_kernel_is() {
     let image = image(&program("syscallregs"));
-    let mut vm = picobox_host::boot(image, &test_run(&["/prog"], &[], "/"), false).unwrap();
+    let mut vm = picobox_host::boot(data(), image, &test_run(&["/prog"], &[], "/"), false).unwrap();
     picobox_host::trace::probe(&vm, &[picobox_host::trace::HANDLE_SYSCALL]).unwrap();
     let mut host = Live::new(Captured::default());
     let at = picobox_host::trace::HANDLE_SYSCALL;
@@ -534,7 +534,7 @@ fn the_scratch_page_holds_no_programs_page() {
     // absorbed.
     let all_free = |args: &[&str]| {
         let run = test_run(&[&["/prog"], args].concat(), &[], "/");
-        let mut vm = picobox_host::boot(image(&program("freedfault")), &run, true).unwrap();
+        let mut vm = picobox_host::boot(data(), image(&program("freedfault")), &run, true).unwrap();
         let mut host = Live::new(Captured::default());
         let ran = picobox_host::run(&mut vm, &mut host).unwrap();
         assert_eq!(picobox_tests::exited(ran), Exit::Code(0));

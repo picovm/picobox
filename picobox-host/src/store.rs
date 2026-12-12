@@ -63,12 +63,13 @@ use std::time::{Duration, SystemTime};
 pub const GRACE: Duration = Duration::from_secs(10 * 60);
 
 /// Where images live: one place whatever directory `pbox` runs in, as docker's;
-/// PBOX_DATA, if set, moves it (each test binary has its own: tests/data.sh).
+/// `$XDG_DATA_HOME/picobox`, else `~/.local/share/picobox`.
 pub fn data_dir() -> PathBuf {
-    match std::env::var_os("PBOX_DATA") {
-        Some(dir) => dir.into(),
-        None => PathBuf::from(std::env::var_os("HOME").expect("HOME")).join(".local/share/picobox"),
-    }
+    let share = match std::env::var_os("XDG_DATA_HOME") {
+        Some(dir) => PathBuf::from(dir),
+        None => PathBuf::from(std::env::var_os("HOME").expect("HOME")).join(".local/share"),
+    };
+    share.join("picobox")
 }
 
 /// A name beside `path` of this writer's alone, `<path>.tmp<pid>-<n>`, which
@@ -569,13 +570,7 @@ mod tests {
     /// them all: in a process of its own, its fd limit 64.
     #[test]
     fn gc_of_more_files_than_fds() {
-        const ALONE: &str = "PBOX_TEST_FEW_FDS";
-        if std::env::var_os(ALONE).is_none() {
-            let test = "store::tests::gc_of_more_files_than_fds";
-            let mut alone = std::process::Command::new(std::env::current_exe().unwrap());
-            let ran = alone.args(["--exact", test]).env(ALONE, "1").output().unwrap();
-            let said = String::from_utf8_lossy(&ran.stdout);
-            assert!(ran.status.success() && said.contains("1 passed"), "{said}");
+        if !crate::tests::run_alone("store::tests::gc_of_more_files_than_fds") {
             return;
         }
         let few = libc::rlimit { rlim_cur: 64, rlim_max: 64 };

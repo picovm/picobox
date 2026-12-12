@@ -8,7 +8,7 @@ use super::*;
 #[test]
 fn snapshot_and_branch() {
     use picobox_host::env::Env;
-    let data = picobox_tests::data_dir();
+    let data = picobox_tests::data();
     let env = start(&[&reference("busybox")]);
     let _env = Stopping(env.name().to_owned());
     let run = |env: &Env, cmd: &str| {
@@ -38,7 +38,7 @@ fn snapshot_and_branch() {
     run(&copy, "echo copy > /f");
     assert_eq!(run(&env, "cat /f"), "changed\n");
     // `pbox branch` of an environment prints the copy's name.
-    let cli = Env::open(&data, pbox(&["branch", copy.name()]).trim()).unwrap();
+    let cli = Env::open(data, pbox(&["branch", copy.name()]).trim()).unwrap();
     let _cli = Stopping(cli.name().to_owned());
     assert_eq!(run(&cli, "cat /f"), "copy\n");
     cli.stop().unwrap();
@@ -54,14 +54,14 @@ fn snapshot_and_branch() {
 
     snapshot.stop().unwrap();
     assert!(
-        picobox_host::env::Snapshot::open(&data, snapshot.name()).is_err(),
+        picobox_host::env::Snapshot::open(data, snapshot.name()).is_err(),
         "the snapshot is left"
     );
     assert!(snapshot.branch().is_err(), "a stopped snapshot branched");
     assert_eq!(run(&copy, "cat /f"), "copy\n");
     copy.stop().unwrap();
     env.stop().unwrap();
-    assert!(Env::open(&data, &id).is_err(), "a stopped environment is left");
+    assert!(Env::open(data, &id).is_err(), "a stopped environment is left");
 }
 
 /// `pbox stop` of a snapshot's name stops it: `pbox ps` lists it no more.
@@ -81,7 +81,7 @@ fn a_snapshot_stops_by_name() {
 /// branch is answered once fds are there again.
 #[test]
 fn a_snapshot_out_of_fds_waits_idle() {
-    let data = picobox_tests::data_dir();
+    let data = picobox_tests::data();
     let env = start(&[&reference("busybox")]);
     let _env = Stopping(env.name().to_owned());
     let snapshot = env.snapshot().unwrap();
@@ -108,7 +108,7 @@ fn a_snapshot_out_of_fds_waits_idle() {
         let tick = |n: usize| fields[n - 3].parse::<u64>().unwrap();
         tick(14) + tick(15)
     };
-    let again = picobox_host::env::Snapshot::open(&data, snapshot.name()).unwrap();
+    let again = picobox_host::env::Snapshot::open(data, snapshot.name()).unwrap();
     let branching = std::thread::spawn(move || again.branch());
     std::thread::sleep(std::time::Duration::from_millis(200));
     let before = cpu();

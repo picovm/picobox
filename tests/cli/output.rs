@@ -4,7 +4,7 @@
 
 use std::io::Read;
 use std::os::fd::AsRawFd;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 /// Once `pbox run` has exited, its output is at its end: the VM's teardown,
 /// which goes on after it, holds no copy of it (a harness reads output
@@ -12,7 +12,7 @@ use std::process::{Command, Stdio};
 #[test]
 fn output_ends_with_pbox() {
     let busybox = &picobox_tests::reference("busybox");
-    let mut child = Command::new(picobox_tests::pbox())
+    let mut child = picobox_tests::command(picobox_tests::pbox())
         .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/.."))
         .args(["run", busybox, "echo", "hi"])
         .stdout(Stdio::piped())

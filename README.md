@@ -49,7 +49,8 @@ Picobox needs an x86-64 host running Linux 6.8 or newer, with KVM.
   1, for counting the guest's instructions, and `ping_group_range` to
   your group, for a guest's ping.
 
-Images and live environments' records are kept in `~/.local/share/picobox`.
+Images and live environments' records are kept in `$XDG_DATA_HOME/picobox`,
+else `~/.local/share/picobox`.
 
 ```sh
 ./setup.sh                                 # once (sudo)
@@ -189,7 +190,7 @@ proofs, the fuzzers (the VMM's, and Trinity on the kernel) and the
 stress-ng run, and `./test.sh <tier>` runs one; the script's header
 lists them. Every tier but lint runs guests, the unit tier too, so
 each needs KVM. Images are pulled on first use into the tests' own
-store, `~/.local/share/picobox-test-store`: several GB for the images
+store, `${XDG_DATA_HOME:-~/.local/share}/picobox-test-store`: several GB for the images
 tier. The Python binding's tests need python3, 3.9 or newer.
 
 ## License

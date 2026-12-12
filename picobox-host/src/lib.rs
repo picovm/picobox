@@ -141,8 +141,14 @@ pub fn exec_message(flags: u8, cwd: &str, user: &str, argv: &[String], env: &[St
 /// A fresh VM, with our kernel, to do `run` on an image's files `layers`
 /// (its layers, oldest first, then its metadata); the kernel sends its log as
 /// `console` says. Its RAM and image must be within abi's limits
-/// (`within_limits`), and its command within the call area.
-pub fn boot(layers: &[ImageFile], run: &Run, console: bool) -> Result<Vm, Box<dyn Error>> {
+/// (`within_limits`), and its command within the call area. The kernel's
+/// file is the data directory `data`'s (`kernel`).
+pub fn boot(
+    data: &Path,
+    layers: &[ImageFile],
+    run: &Run,
+    console: bool,
+) -> Result<Vm, Box<dyn Error>> {
     let (meta_file, layer_files) = layers.split_last().unwrap();
     let layers_len = files_end(layer_files);
     within_limits(run.ram, layers_len, meta_file.len() as u64)?;
@@ -151,7 +157,7 @@ pub fn boot(layers: &[ImageFile], run: &Run, console: bool) -> Result<Vm, Box<dy
         return Err("the command and its environment are too long".into());
     }
     host_has_kernel_features()?;
-    Vm::new(&image(layers)?, &boot)
+    Vm::new(&image(data, layers)?, &boot)
 }
 
 /// The host's support of each feature the kernel is built to use
@@ -202,20 +208,21 @@ const KERNEL_LEN: usize = KERNEL.len().next_multiple_of(PAGE_SIZE as usize);
 
 /// KERNEL in a file of its own, KERNEL_LEN long, which each VM maps
 /// copy-on-write into its slot (`Memory::new`): written once per kernel
-/// (its digest) into the data directory, opened once per process.
-fn kernel() -> io::Result<(RawFd, usize)> {
+/// (its digest) into the data directory `data`, opened once per process
+/// (the first call's `data`).
+fn kernel(data: &Path) -> io::Result<(RawFd, usize)> {
     static FILE: OnceLock<File> = OnceLock::new();
     if let Some(file) = FILE.get() {
         return Ok((file.as_raw_fd(), KERNEL_LEN));
     }
-    let file = kernel_file()?;
+    let file = kernel_file(data)?;
     Ok((FILE.get_or_init(|| file).as_raw_fd(), KERNEL_LEN))
 }
 
 /// `kernel`'s file, written unless there (aside, synced, then linked
 /// unless one is there: `store::install`).
-fn kernel_file() -> io::Result<File> {
-    let path = store::kernel_path(&store::data_dir());
+fn kernel_file(data: &Path) -> io::Result<File> {
+    let path = store::kernel_path(data);
     if let Ok(file) = File::open(&path) {
         return Ok(file);
     }
@@ -258,12 +265,13 @@ impl std::ops::Deref for ImageFile {
 }
 
 /// An image's files `layers` (its layers, then its metadata) as a VM maps
-/// them: each one's fd and length, and the kernel's file (`kernel`).
-pub fn image(layers: &[ImageFile]) -> io::Result<Image> {
+/// them: each one's fd and length, and the kernel's file (`kernel`, in
+/// `data`).
+pub fn image(data: &Path, layers: &[ImageFile]) -> io::Result<Image> {
     let (meta, rest) = layers.split_last().unwrap();
     let file = |layer: &ImageFile| (layer.file.as_raw_fd(), layer.len());
     let layers = rest.iter().map(file).collect();
-    Ok(Image { layers, meta: file(meta), kernel: kernel()? })
+    Ok(Image { layers, meta: file(meta), kernel: kernel(data)? })
 }
 
 /// `vm.run` until it ends or `host` stops it: a signal that interrupted
@@ -305,6 +313,21 @@ pub fn run_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Runs `test` (its path) in a process of its own, for a limit the
+    /// other tests mustn't share, and asserts it passed; true in that
+    /// process, where the test goes on.
+    pub(crate) fn run_alone(test: &str) -> bool {
+        const ALONE: &str = "PBOX_TEST_ALONE";
+        if std::env::var_os(ALONE).is_some() {
+            return true;
+        }
+        let mut alone = std::process::Command::new(std::env::current_exe().unwrap());
+        let ran = alone.args(["--exact", test]).env(ALONE, "1").output().unwrap();
+        let said = String::from_utf8_lossy(&ran.stdout);
+        assert!(ran.status.success() && said.contains("1 passed"), "{said}");
+        false
+    }
 
     /// The host is checked for exactly the features the kernel is built
     /// with (Cargo.toml's two kernel profiles), which this host has.

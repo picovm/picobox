@@ -178,7 +178,7 @@ pub fn start(
         if let Some(place) = place {
             env.source.held = Held::at(&mut env.net, place);
         }
-        let vm = crate::boot(image, &header.run, opts.console)?;
+        let vm = crate::boot(data, image, &header.run, opts.console)?;
         Ok((vm, Recorder::new(env, out, &header, journal.clone())?))
     };
     // A journal begun for a start that failed goes with it.
@@ -294,7 +294,7 @@ fn resume(
     let image = store::local_layers(data, &header.image)?;
     let state = match checkpoint {
         Some((mut input, _, parent, _)) => {
-            Some((checkpoint::read(&mut input, &header, &image, kept)?, parent.end))
+            Some((checkpoint::read(data, &mut input, &header, &image, kept)?, parent.end))
         }
         None => None,
     };
@@ -318,7 +318,7 @@ fn resume(
             Some(recorded) => {
                 let mut vm = match state {
                     Some((state, _)) => state.resume()?,
-                    None => crate::boot(&image, &header.run, false)?,
+                    None => crate::boot(data, &image, &header.run, false)?,
                 };
                 let mut replay =
                     Replay::new(Quiet, recorded)?.starting_at(at as usize)?.until(n as usize);

@@ -2,7 +2,7 @@
 //! process the subreaper of what it starts.
 
 use std::collections::BTreeSet;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 /// The child that tears the VM down after `pbox run` has exited runs at
 /// SCHED_IDLE, or on a busy core it would run before the harness waiting
@@ -17,7 +17,7 @@ fn the_teardown_child_runs_idle_last_and_anywhere() {
     two_cores();
     let busybox = &picobox_tests::reference("busybox");
     for _ in 0..50 {
-        let mut run = Command::new(picobox_tests::pbox())
+        let mut run = picobox_tests::command(picobox_tests::pbox())
             .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/.."))
             .args(["run", busybox, "true"])
             .stdout(Stdio::null())

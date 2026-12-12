@@ -2,10 +2,9 @@
 //! in rounds, for PBOX_STRESS_SECONDS (60) of wall time.
 
 use picobox_host::env::Env;
-use picobox_tests::{data_dir, pbox, root, served};
+use picobox_tests::{data, pbox, root, served};
 use std::fs;
 use std::io;
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 /// stress-ng's image, its linux/amd64 manifest.
@@ -43,10 +42,10 @@ fn stress() {
     let journal = dir.join("run.pbox");
     let _ = fs::remove_file(&journal);
     let owner = std::process::id().to_string();
-    let mut run = Command::new(pbox());
+    let mut run = picobox_tests::command(pbox());
     run.args(["run", "-d", "--end-with", &owner, "--console", "--journal"]);
     run.arg(&journal).args(["--entrypoint", "", IMAGE]);
-    let env = Env::open(&data_dir(), &served(&mut run)).unwrap();
+    let env = Env::open(data(), &served(&mut run)).unwrap();
     let mut argv = vec!["stress-ng".to_string()];
     for stressor in STRESSORS {
         argv.extend([format!("--{stressor}"), "1".into(), format!("--{stressor}-ops"), OPS.into()]);
@@ -78,7 +77,7 @@ fn stress() {
     println!("stress: {rounds} rounds in {seconds} s, {failed} failed; MemFree {from} to {to} KiB");
     let leaked = first.zip(last).is_some_and(|(first, last)| first > last + LEAK_KIB);
     if gone.is_some() || leaked {
-        let console = data_dir().join(format!("run/{}.console", env.name()));
+        let console = data().join(format!("run/{}.console", env.name()));
         let console = fs::read_to_string(console).unwrap_or_default();
         let kept: Vec<&str> = console
             .lines()

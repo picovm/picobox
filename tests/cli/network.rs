@@ -48,7 +48,7 @@ fn a_killed_servers_socket_is_removed() {
     while stat().rsplit_once(") ").is_some_and(|(_, rest)| !rest.starts_with('Z')) {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    let run = picobox_tests::data_dir().join("run");
+    let run = picobox_tests::data().join("run");
     let socket = run.join(format!("{name}.sock"));
     assert!(socket.exists(), "the killed server removed its socket after all");
     let record = run.join(format!("{name}.json"));
@@ -111,7 +111,7 @@ fn inbound_only_at_an_environments_own_addr() {
         (id, out.status.success(), String::from_utf8(out.stderr).unwrap())
     };
     let exec = |id: &str, args: &[&str]| {
-        let mut timeout = Command::new("timeout");
+        let mut timeout = picobox_tests::command("timeout");
         timeout.args(["30", pbox_exe(), "exec", id]).args(args);
         String::from_utf8(timeout.output().unwrap().stdout).unwrap()
     };
@@ -193,7 +193,7 @@ while True:
     );
     let background = "python3 -c \"$1\" >/dev/null 2>&1 &";
     // Bounded, so a wedged guest fails the test instead of hanging it.
-    let mut exec = Command::new("timeout");
+    let mut exec = picobox_tests::command("timeout");
     exec.args(["30", pbox_exe(), "exec", env, "sh", "-c", background, "sh"]);
     assert!(exec.arg(&server).status().unwrap().success(), "the server in {env} didn't start");
 }

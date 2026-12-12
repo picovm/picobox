@@ -777,13 +777,8 @@ mod tests {
     /// no fd (`command_wait`). In a process of its own, its fd limit 64.
     #[test]
     fn an_exec_with_one_fd_left_ends_no_environment() {
-        const ALONE: &str = "PBOX_TEST_ONE_FD_LEFT";
-        if std::env::var_os(ALONE).is_none() {
-            let test = "env::server::tests::an_exec_with_one_fd_left_ends_no_environment";
-            let mut alone = process::Command::new(std::env::current_exe().unwrap());
-            let ran = alone.args(["--exact", test]).env(ALONE, "1").output().unwrap();
-            let said = String::from_utf8_lossy(&ran.stdout);
-            assert!(ran.status.success() && said.contains("1 passed"), "{said}");
+        let test = "env::server::tests::an_exec_with_one_fd_left_ends_no_environment";
+        if !crate::tests::run_alone(test) {
             return;
         }
         let dir = std::env::temp_dir().join(format!("pbox-one-fd-{}", process::id()));

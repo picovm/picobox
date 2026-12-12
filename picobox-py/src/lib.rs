@@ -504,12 +504,9 @@ fn spawn(command: Command) -> io::Result<Child> {
     spawned.recv().unwrap()
 }
 
-/// The `pbox` to spawn: `PICOBOX_PBOX`, else the one beside this module
-/// (a wheel's), else the PATH's.
+/// The `pbox` to spawn: the one beside this module (a wheel's), else the
+/// PATH's.
 fn pbox(py: Python<'_>) -> PyResult<PathBuf> {
-    if let Some(pbox) = std::env::var_os("PICOBOX_PBOX") {
-        return Ok(pbox.into());
-    }
     let module: PathBuf = py.import("picobox")?.getattr("__file__")?.extract()?;
     let beside = module.with_file_name("pbox");
     Ok(if beside.exists() { beside } else { "pbox".into() })

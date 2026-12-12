@@ -223,9 +223,9 @@ time.sleep(600)
             assert!(Instant::now() < deadline, "{left} left running");
             std::thread::sleep(Duration::from_millis(20));
         }
-        let run = picobox_tests::data_dir().join("run");
+        let run = picobox_tests::data().join("run");
         for name in names {
-            let mut exec = Command::new(picobox_tests::pbox());
+            let mut exec = picobox_tests::command(picobox_tests::pbox());
             let said = exec.args(["exec", name, "true"]).output().unwrap();
             let why = String::from_utf8_lossy(&said.stderr);
             assert!(why.contains("no such environment"), "{name}: {why}");
@@ -264,7 +264,7 @@ context = os.path.join(dir, "context")
 os.mkdir(context)
 with open(os.path.join(context, "Dockerfile"), "w") as dockerfile:
     dockerfile.write(f"FROM {image}\nRUN echo made > /made\n")
-pbox = os.environ["PICOBOX_PBOX"]
+pbox = os.path.join(os.path.dirname(picobox.__file__), "pbox")
 subprocess.run([pbox, "build", "-t", made, context], check=True, stdout=subprocess.DEVNULL)
 assert open(os.path.join(dir, "a")).read() == "one\n"
 assert open(os.path.join(dir, "out", "d", "b")).read() == "two\n"
@@ -278,11 +278,15 @@ print("ok")
     let busybox = reference("busybox");
     let store = store_of("gc", &busybox);
     let mut python = python();
-    python.env("PBOX_DATA", &store).args(["-c", script]).arg(&busybox).arg(&dir);
+    python
+        .env("XDG_DATA_HOME", store.parent().unwrap())
+        .args(["-c", script])
+        .arg(&busybox)
+        .arg(&dir);
     python.args([picobox_host::COMMIT, env!("CARGO_PKG_VERSION")]);
     let ran = python.output().unwrap();
     let _ = fs::remove_dir_all(&dir);
-    let _ = fs::remove_dir_all(&store);
+    let _ = fs::remove_dir_all(store.parent().unwrap());
     assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
     assert_eq!(String::from_utf8_lossy(&ran.stdout).trim(), "ok");
 }
@@ -301,7 +305,7 @@ context = os.path.join(dir, "context")
 os.mkdir(context)
 with open(os.path.join(context, "Dockerfile"), "w") as dockerfile:
     dockerfile.write(f"FROM {image} AS bb\nFROM scratch\nCOPY --from=bb /bin/busybox /busybox\n")
-pbox = os.environ["PICOBOX_PBOX"]
+pbox = os.path.join(os.path.dirname(picobox.__file__), "pbox")
 subprocess.run([pbox, "build", "-t", made, context], check=True, stdout=subprocess.DEVNULL)
 none = picobox.run(made)
 cleared = picobox.run(image, entrypoint="")
@@ -325,10 +329,14 @@ print("ok")
     let busybox = reference("busybox");
     let store = store_of("idle", &busybox);
     let mut python = python();
-    python.env("PBOX_DATA", &store).args(["-c", script]).arg(&busybox).arg(&dir);
+    python
+        .env("XDG_DATA_HOME", store.parent().unwrap())
+        .args(["-c", script])
+        .arg(&busybox)
+        .arg(&dir);
     let ran = python.output().unwrap();
     let _ = fs::remove_dir_all(&dir);
-    let _ = fs::remove_dir_all(&store);
+    let _ = fs::remove_dir_all(store.parent().unwrap());
     assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
     assert_eq!(String::from_utf8_lossy(&ran.stdout).trim(), "ok");
 }
@@ -493,7 +501,8 @@ fn is_running(pid: &str) -> bool {
 }
 
 /// The host's python3, 3.9 or newer (the module is abi3), with
-/// the built module importable and this tree's `pbox`.
+/// the built module importable and this tree's `pbox` (and the
+/// `pbox-images` it execs) beside it.
 fn python() -> Command {
     // Built as libpicobox_py.so; Python imports it as picobox.so (copied
     // once: the tests run at once).
@@ -502,10 +511,14 @@ fn python() -> Command {
         let module = scratch("module");
         fs::copy(env!("CARGO_CDYLIB_FILE_PICOBOX_PY_picobox_py"), module.join("picobox.so"))
             .unwrap();
+        let pbox = picobox_tests::pbox();
+        for name in ["pbox", "pbox-images"] {
+            fs::hard_link(pbox.with_file_name(name), module.join(name)).unwrap();
+        }
         module
     });
-    let mut python = Command::new("python3");
-    python.env("PYTHONPATH", module).env("PICOBOX_PBOX", picobox_tests::pbox());
+    let mut python = picobox_tests::command("python3");
+    python.env("PYTHONPATH", module);
     python
 }
 
@@ -518,18 +531,20 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
-/// A store of its own, `name`'s, holding the image `reference` alone:
+/// A data directory of its own, `name`'s (`picobox` in the directory to
+/// give as XDG_DATA_HOME), holding the image `reference` alone:
 /// its name, its manifest, config and converted layers, and the kernel,
-/// hard-linked from the tests' store (beside it, on its file system, a
-/// short path for the sockets), its metadata made as it starts.
+/// hard-linked from the tests' store (beside it, on its file system), its
+/// metadata made as it starts.
 fn store_of(name: &str, reference: &str) -> PathBuf {
     picobox_tests::image(reference); // pulled, if the tests' store lacks it
-    let shared = picobox_tests::data_dir();
-    let hex = picobox_host::oci::resolve(&shared, reference).unwrap().unwrap();
-    // The test binary's data directory links the store's directories.
+    let shared = picobox_tests::data();
+    let hex = picobox_host::oci::resolve(shared, reference).unwrap().unwrap();
+    // The test process's data directory links the store's directories.
     let shared = fs::canonicalize(shared.join("oci")).unwrap().parent().unwrap().to_owned();
-    let store = shared.with_extension(format!("py-{name}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&store);
+    let home = shared.with_extension(format!("py-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&home);
+    let store = home.join("picobox");
     let link = |rel: PathBuf| {
         fs::create_dir_all(store.join(&rel).parent().unwrap()).unwrap();
         fs::hard_link(shared.join(&rel), store.join(&rel)).unwrap();

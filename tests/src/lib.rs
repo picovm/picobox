@@ -13,6 +13,7 @@ use picobox_host::{Exit, HostIo, ImageFile, Input, Live, Ran, Responder, Run, Vm
 use picobox_image::{Changeset, Kind, LayerBuilder, Node};
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -20,19 +21,48 @@ use std::process::{self, Command};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-/// Panics unless tests/data.sh runs this binary, so a bare `cargo test`
-/// can't use the user's data directory: `data_dir`, `image` and `pbox`,
-/// through which the tests reach the store, call it. Bench's helpers here
-/// (`reference`, `config`, ...) are for the user's own store, and don't.
-fn assert_run_by_data_sh() {
-    let why = "run the tests with ./test.sh, or tests/data.sh cargo test ...";
-    assert!(std::env::var_os("PBOX_TEST").is_some(), "{why}");
+/// The test process's data directory, `<tmp>/pbox-test-<pid>/picobox`
+/// (short, so its sockets' paths stay well under sun_path's 108 bytes), so
+/// one process's `pbox ps`, which removes the records and sockets of
+/// servers gone, can't take those another's case still checks for. Its
+/// images are the tests' store's,
+/// `${XDG_DATA_HOME:-~/.local/share}/picobox-test-store`, linked: oci/
+/// (names and blobs), layers/, meta/, kernel/ and builds/ are shared, as
+/// every `pbox` shares them, and run/ alone is the process's. The first
+/// run pulls what the tests need into it; later runs reuse it (rm -rf it
+/// to start over). Never the user's data directory, so a test's gc or
+/// build can't take the user's images; `command` gives it to a `pbox`.
+pub fn data() -> &'static Path {
+    static DATA: OnceLock<PathBuf> = OnceLock::new();
+    DATA.get_or_init(|| {
+        let tmp = std::env::temp_dir();
+        // Those of processes gone (a pid ends its directory's name).
+        for dir in fs::read_dir(&tmp).unwrap().flatten() {
+            let name = dir.file_name();
+            let pid = name.to_str().and_then(|name| name.strip_prefix("pbox-test-"));
+            if pid.is_some_and(|pid| !Path::new("/proc").join(pid).exists()) {
+                let _ = fs::remove_dir_all(dir.path()); // another's, if it can't
+            }
+        }
+        let store = picobox_host::store::data_dir().with_file_name("picobox-test-store");
+        let home = tmp.join(format!("pbox-test-{}", process::id()));
+        let _ = fs::remove_dir_all(&home); // a gone process's of this pid
+        let data = home.join("picobox");
+        fs::create_dir_all(&data).unwrap();
+        for shared in ["oci", "layers", "meta", "kernel", "builds"] {
+            fs::create_dir_all(store.join(shared)).unwrap();
+            std::os::unix::fs::symlink(store.join(shared), data.join(shared)).unwrap();
+        }
+        data
+    })
 }
 
-/// The test binary's data directory (tests/data.sh's).
-pub fn data_dir() -> PathBuf {
-    assert_run_by_data_sh();
-    picobox_host::store::data_dir()
+/// A command whose `pbox` (or binding's) uses `data`: every one the tests
+/// run that could reach a data directory.
+pub fn command(program: impl AsRef<OsStr>) -> Command {
+    let mut command = Command::new(program);
+    command.env("XDG_DATA_HOME", data().parent().unwrap());
+    command
 }
 
 /// An image's pinned reference, by its name in images.json.
@@ -52,7 +82,6 @@ pub fn root() -> PathBuf {
 /// both are hard-linked into one (a symlink's exe would be its target),
 /// each link made aside and renamed over the last; once per process.
 pub fn pbox() -> &'static Path {
-    assert_run_by_data_sh();
     static PBOX: OnceLock<PathBuf> = OnceLock::new();
     PBOX.get_or_init(|| {
         let dir = Path::new(env!("OUT_DIR")).join("pbox");
@@ -73,12 +102,12 @@ pub fn pbox() -> &'static Path {
     })
 }
 
-/// The config of `reference`, pulled first if it isn't (as `image`).
-pub fn config(reference: &str) -> picobox_host::oci::Config {
-    mapped(reference);
-    let hex =
-        picobox_host::oci::resolve(&picobox_host::store::data_dir(), reference).unwrap().unwrap();
-    picobox_host::oci::config(&picobox_host::store::data_dir(), &hex).unwrap()
+/// The config of `reference` in the data directory `data` (the tests'
+/// `data()`, or a caller's own), pulled first if it isn't (as `image`).
+pub fn config(data: &Path, reference: &str) -> picobox_host::oci::Config {
+    mapped(data, reference);
+    let hex = picobox_host::oci::resolve(data, reference).unwrap().unwrap();
+    picobox_host::oci::config(data, &hex).unwrap()
 }
 
 /// An image pinned by the digest of its linux/amd64 manifest
@@ -86,18 +115,17 @@ pub fn config(reference: &str) -> picobox_host::oci::Config {
 /// converted and merged into its metadata, and mapped, as `pbox run`
 /// does (its layers, then its metadata); once per process.
 pub fn image(reference: &str) -> &'static [ImageFile] {
-    assert_run_by_data_sh();
-    mapped(reference)
+    mapped(data(), reference)
 }
 
-/// `image` without the check: `config`'s, which the benchmarks call on the
-/// user's own store.
-fn mapped(reference: &str) -> &'static [ImageFile] {
-    static CACHE: Mutex<BTreeMap<String, &'static [ImageFile]>> = Mutex::new(BTreeMap::new());
+/// `image` from the data directory `data`, once per process.
+fn mapped(data: &Path, reference: &str) -> &'static [ImageFile] {
+    type Cache = BTreeMap<(PathBuf, String), &'static [ImageFile]>;
+    static CACHE: Mutex<Cache> = Mutex::new(BTreeMap::new());
     let mut cache = CACHE.lock().unwrap();
-    cache.entry(reference.into()).or_insert_with(|| {
-        picobox_host::store::image(&picobox_host::store::data_dir(), reference).unwrap().1.leak()
-    })
+    cache
+        .entry((data.into(), reference.into()))
+        .or_insert_with(|| picobox_host::store::image(data, reference).unwrap().1.leak())
 }
 
 #[derive(Debug, PartialEq)]
@@ -171,7 +199,7 @@ impl HostIo for Captured {
 /// A fresh VM to run `cmd` on `image`, as a test does: the earliest wall
 /// clock, the usual RAM, and the kernel's console (tests read it).
 pub fn boot(image: &[ImageFile], cmd: &[&str], env: &[&str], cwd: &str) -> Vm {
-    picobox_host::boot(image, &test_run(cmd, env, cwd), true).unwrap()
+    picobox_host::boot(data(), image, &test_run(cmd, env, cwd), true).unwrap()
 }
 
 /// A run of `cmd` as a test makes one: the earliest wall clock and the
@@ -233,7 +261,7 @@ pub fn vm_trace(image: &[ImageFile], cmd: &[&str]) -> Option<(Outcome, String)> 
         return None;
     }
     let mut host = Live::new(Captured::default());
-    let mut vm = picobox_host::boot(image, &test_run(cmd, &[], "/"), true).unwrap();
+    let mut vm = picobox_host::boot(data(), image, &test_run(cmd, &[], "/"), true).unwrap();
     let mut trace = Vec::new();
     let trace_to = Some(&mut trace as &mut dyn io::Write);
     let exit = exited(picobox_host::run_with(&mut vm, &mut host, trace_to).unwrap().0);
@@ -250,7 +278,7 @@ pub fn vm_instructions(image: &[ImageFile], cmd: &[&str]) -> Option<(Outcome, u6
     }
     let env = [&format!("PATH={}", picobox_host::oci::DEFAULT_PATH)[..]];
     let mut host = Live::new(Captured::default());
-    let mut vm = picobox_host::boot(image, &test_run(cmd, &env, "/"), true).unwrap();
+    let mut vm = picobox_host::boot(data(), image, &test_run(cmd, &env, "/"), true).unwrap();
     let counter = picobox_host::trace::counter().expect("perf's counter (./setup.sh allows it)");
     let exit = exited(picobox_host::run(&mut vm, &mut host).unwrap());
     Some((outcome(&host.source, exit).0, picobox_host::trace::count(&counter).unwrap()))
@@ -266,7 +294,7 @@ pub fn run_on<H: Responder>(
     mut host: H,
     finish: impl FnOnce(H, &Exit) -> io::Result<Captured>,
 ) -> (Outcome, String) {
-    let mut vm = picobox_host::boot(image, run, console).unwrap();
+    let mut vm = picobox_host::boot(data(), image, run, console).unwrap();
     let exit = exited(picobox_host::run(&mut vm, &mut host).unwrap());
     outcome(&finish(host, &exit).unwrap(), exit)
 }
@@ -317,7 +345,7 @@ pub fn free_port() -> u16 {
 pub fn replay(image: &[ImageFile], journal: &[u8], console: bool) -> (Outcome, String) {
     let (header, _) = journal::parse(journal).unwrap();
     let mut replay = Replay::new(Captured::default(), journal).unwrap();
-    let mut vm = picobox_host::boot(image, &header.run, console).unwrap();
+    let mut vm = picobox_host::boot(data(), image, &header.run, console).unwrap();
     let ran = picobox_host::run(&mut vm, &mut replay);
     let ran = ran.unwrap_or_else(|e| panic!("{e}: the journal kept at {}", kept(journal)));
     let exit = exited(ran);
@@ -454,7 +482,7 @@ pub fn changesets(layers: &[ImageFile]) -> Vec<Changeset> {
 /// An image of one layer of `files` (`layer_of`) under ours
 /// (`import::ours`: /dev, /proc, and /etc's two files), with its metadata.
 pub fn image_of(name: &str, files: &[(&str, Content)]) -> Vec<ImageFile> {
-    let ours = picobox_host::store::ours(&data_dir()).unwrap();
+    let ours = picobox_host::store::ours(data()).unwrap();
     with_meta(name, vec![layer_of(name, files), ours])
 }
 
@@ -627,4 +655,48 @@ pub fn can_ping() -> bool {
     let mut groups = gids("Groups:");
     groups.push(effective);
     groups.iter().any(|gid| (range[0]..=range[1]).contains(gid))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// No test reaches the user's data directory: only `data` asks for it
+    /// (for the tests' store beside it), and a program the tests run is
+    /// one of these, which never open a data directory, or goes through
+    /// `command`.
+    #[test]
+    fn the_tests_never_reach_the_users_data_directory() {
+        let plain = ["\"sh\"", "\"sleep\"", "\"pkill\"", "\"pgrep\"", "\"kill\"", "\"ip\""];
+        let plain = [&plain[..], &["\"cat\"", "\"chmod\"", "\"curl\""]].concat();
+        // A native test program, `command`'s own, and observe.rs's copy of
+        // pbox, its environment cleared and XDG_DATA_HOME set by hand.
+        let plain = [&plain[..], &["program", "&copy"]].concat();
+        // Split, so these lines aren't what they look for.
+        let (ask, new) = (concat!("store::", "data_dir()"), concat!("Command::", "new("));
+        let mut dirs = vec![root().join("tests")];
+        let mut asked = Vec::new();
+        while let Some(dir) = dirs.pop() {
+            for entry in fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    let text = fs::read_to_string(&path).unwrap();
+                    for (n, line) in text.lines().enumerate() {
+                        let at = format!("{}:{}", path.display(), n + 1);
+                        if line.contains(ask) {
+                            asked.push(at.clone());
+                        }
+                        for (i, _) in line.match_indices(new) {
+                            let rest = &line[i + new.len()..];
+                            let program = rest.split(')').next().unwrap();
+                            assert!(plain.contains(&program), "{at}: run with `command`");
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(asked.len(), 1, "only `data` asks for the data directory: {asked:?}");
+    }
 }

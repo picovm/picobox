@@ -27,7 +27,7 @@ fn busybox() -> &'static [ImageFile] {
 fn layers_in_the_kernel() {
     use picobox_tests::{Content::*, layer_of};
     let (_, image) =
-        picobox_host::store::image(&picobox_tests::data_dir(), &reference("busybox")).unwrap();
+        picobox_host::store::image(picobox_tests::data(), &reference("busybox")).unwrap();
     // Its one layer and ours (not its metadata): the test's go between.
     let mut files = image.into_iter();
     let [busybox, ours] = [(); 2].map(|_| files.next().unwrap());
@@ -261,7 +261,7 @@ fn a_layer_made_again_leaves_the_mapped_one() {
 fn boot_files() {
     use picobox_tests::{Content::*, layer_of};
     let (_, image) =
-        picobox_host::store::image(&picobox_tests::data_dir(), &reference("busybox")).unwrap();
+        picobox_host::store::image(picobox_tests::data(), &reference("busybox")).unwrap();
     let mut files = image.into_iter();
     let [busybox, ours] = [(); 2].map(|_| files.next().unwrap());
     let dev = layer_of("boot-dev", &[("dev/zero", File(b"the image's\n", 0o644))]);
@@ -306,7 +306,7 @@ fn an_ancestor_s_name_is_not_searched_for() {
 fn maps_cost_alike(path: &str) {
     use picobox_tests::{Content::File, layer_of, vm_instructions};
     let (_, mut layers) =
-        picobox_host::store::image(&picobox_tests::data_dir(), &reference("python")).unwrap();
+        picobox_host::store::image(picobox_tests::data(), &reference("python")).unwrap();
     layers.pop(); // its metadata: ours is made below
     let names: Vec<String> = (0..4000).map(|i| format!("big/f{i:04}")).collect();
     let page = File(&[1; 4096], 0o644);
@@ -341,7 +341,7 @@ print(lines)";
 fn an_ancestor_s_kept_name_follows_its_renames() {
     use picobox_tests::{Content::File, layer_of};
     let (_, mut layers) =
-        picobox_host::store::image(&picobox_tests::data_dir(), &reference("python")).unwrap();
+        picobox_host::store::image(picobox_tests::data(), &reference("python")).unwrap();
     layers.pop(); // its metadata: ours is made below
     layers.push(layer_of("ancestor-renames", &[("top/zz/sub/f", File(b"", 0o644))]));
     let layers = with_meta("ancestor-renames", layers);
@@ -403,7 +403,7 @@ fn init_adds_docker_s_defaults() {
     use picobox_tests::{Content::*, layer_of};
     let env_with = |name: &str, passwd: &[u8], env: &[&str]| {
         let (_, mut layers) =
-            picobox_host::store::image(&picobox_tests::data_dir(), &reference("busybox")).unwrap();
+            picobox_host::store::image(picobox_tests::data(), &reference("busybox")).unwrap();
         layers.pop(); // its metadata, for one with the file too
         layers.push(layer_of(name, &[("etc/passwd", File(passwd, 0o644))]));
         let layers = with_meta(name, layers);
@@ -430,7 +430,7 @@ fn init_adds_docker_s_defaults() {
 fn path_search_rules() {
     use picobox_tests::{Content::*, layer_of};
     let (_, mut layers) =
-        picobox_host::store::image(&picobox_tests::data_dir(), &reference("busybox")).unwrap();
+        picobox_host::store::image(picobox_tests::data(), &reference("busybox")).unwrap();
     layers.pop(); // its metadata, for one with the files too
     let files = [
         ("first/hello", File(b"#!/bin/sh\necho first $0\n", 0o755)),
@@ -555,8 +555,8 @@ fn a_run_layer_matches_the_environment() {
     pbox(&["cp", &format!("{id}:/new/file"), dir.to_str().unwrap()]);
     assert_eq!(fs::read_to_string(dir.join("file")).unwrap(), "made\n");
     drop(owned);
-    let data = picobox_tests::data_dir();
-    assert_eq!(picobox_host::oci::resolve(&data, &image).unwrap(), None, "the image not forgotten");
+    let data = picobox_tests::data();
+    assert_eq!(picobox_host::oci::resolve(data, &image).unwrap(), None, "the image not forgotten");
 }
 
 /// `pbox build` of a Dockerfile that fetches nothing, FROM busybox: ARG,
@@ -587,22 +587,22 @@ fn a_dockerfile_builds() {
     let first = pbox(&["build", "-t", &image, context]);
     // Each layer the build made kept once, converted, with no tar blob
     // beside it; the image runs from those alone.
-    let data = picobox_tests::data_dir();
+    let data = picobox_tests::data();
     let layers = |hex: &str| -> Vec<String> {
-        let manifest = fs::read(picobox_host::oci::blob(&data, hex)).unwrap();
+        let manifest = fs::read(picobox_host::oci::blob(data, hex)).unwrap();
         let manifest: serde_json::Value = serde_json::from_slice(&manifest).unwrap();
         let layers = manifest["layers"].as_array().unwrap().iter();
         layers.map(|l| l["digest"].as_str().unwrap()[7..].to_owned()).collect()
     };
-    let base = picobox_host::oci::resolve(&data, &reference("busybox")).unwrap().unwrap();
+    let base = picobox_host::oci::resolve(data, &reference("busybox")).unwrap().unwrap();
     let base = layers(&base);
     let made = layers(first.trim().strip_prefix("sha256:").unwrap());
     assert_eq!(made.len(), base.len() + 6, "three COPYs' layers and three RUNs'");
     for hex in &made[base.len()..] {
-        assert!(picobox_host::store::layer_path(&data, hex).exists(), "{hex}: not converted");
-        assert!(!picobox_host::oci::blob(&data, hex).exists(), "{hex}: its tar kept as a blob");
+        assert!(picobox_host::store::layer_path(data, hex).exists(), "{hex}: not converted");
+        assert!(!picobox_host::oci::blob(data, hex).exists(), "{hex}: its tar kept as a blob");
     }
-    let ran = Command::new(picobox_tests::pbox()).args(["run", &image]).output();
+    let ran = picobox_tests::command(picobox_tests::pbox()).args(["run", &image]).output();
     let ran = ran.unwrap();
     let out = String::from_utf8_lossy(&ran.stdout);
     // A copied file keeps its time, as docker's COPY.
@@ -665,7 +665,7 @@ fn a_builds_runs_leave_it_no_zombie() {
     fs::create_dir_all(&dir).unwrap();
     let steps = "RUN true\nRUN true\nRUN sleep 3\n";
     fs::write(dir.join("Dockerfile"), format!("FROM {}\n{steps}", reference("busybox"))).unwrap();
-    let mut build = Command::new(picobox_tests::pbox());
+    let mut build = picobox_tests::command(picobox_tests::pbox());
     build.args(["build", "--no-cache", dir.to_str().unwrap()]).stdout(std::process::Stdio::null());
     let mut build = build.spawn().unwrap();
     // Counted when two samples in a row see them: a server's parent is one
@@ -699,7 +699,7 @@ fn a_killed_build_leaves_no_environment() {
     fs::create_dir_all(&dir).unwrap();
     let dockerfile = format!("FROM {}\nRUN echo begun; sleep 30\n", reference("busybox"));
     fs::write(dir.join("Dockerfile"), dockerfile).unwrap();
-    let mut build = Command::new(picobox_tests::pbox());
+    let mut build = picobox_tests::command(picobox_tests::pbox());
     build.args(["build", "--no-cache", dir.to_str().unwrap()]);
     build.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
     let mut build = build.spawn().unwrap();
@@ -763,10 +763,10 @@ fn builds_share_their_steps() {
     );
     fs::write(dir.join("A"), format!("{prefix}RUN echo a > /a\n")).unwrap();
     fs::write(dir.join("B"), format!("{prefix}RUN echo b > /b\n")).unwrap();
-    let data = picobox_tests::data_dir();
+    let data = picobox_tests::data();
     // `pbox build` of `args`: its image's layers, and how many RUNs were cached.
     let build = |args: &[&str]| {
-        let ran = Command::new(picobox_tests::pbox())
+        let ran = picobox_tests::command(picobox_tests::pbox())
             .args(["build"])
             .args(args)
             .arg(&dir)
@@ -781,7 +781,7 @@ fn builds_share_their_steps() {
             .unwrap()
             .to_owned();
         let manifest: serde_json::Value =
-            serde_json::from_slice(&fs::read(picobox_host::oci::blob(&data, &hex)).unwrap())
+            serde_json::from_slice(&fs::read(picobox_host::oci::blob(data, &hex)).unwrap())
                 .unwrap();
         let layers: Vec<String> = manifest["layers"]
             .as_array()
@@ -809,11 +809,11 @@ fn builds_share_their_steps() {
     fs::write(dir.join("hello"), format!("hi {}\n", std::process::id())).unwrap();
     // The shared RUN's layer gone (this test's alone), then built again.
     let gone = &a[shared - 1];
-    let converted = picobox_host::store::layer_path(&data, gone);
+    let converted = picobox_host::store::layer_path(data, gone);
     for file in [picobox_host::store::changeset(&converted), converted] {
         fs::remove_file(file).unwrap();
     }
-    assert!(!picobox_host::oci::blob(&data, gone).exists(), "a tar blob kept");
+    assert!(!picobox_host::oci::blob(data, gone).exists(), "a tar blob kept");
     let (again, cached, err) = build(&b_args);
     assert_eq!(cached, 3, "the COPY, its file new but the same, and both RUNs: {err}");
     assert!(err.contains("made again from its journal"), "{err}");
@@ -836,7 +836,7 @@ fn a_cached_run_puts_back_the_image_it_ran_on() {
     let context = dir.to_str().unwrap();
     let started = std::time::SystemTime::now();
     let first = pbox(&["build", context]);
-    let data = picobox_tests::data_dir();
+    let data = picobox_tests::data();
     // The cache entries made since (another test's too), not every one's journal.
     let caches = fs::read_dir(data.join("builds/cache")).unwrap().flatten();
     let entries = caches.flat_map(|c| fs::read_dir(c.path()).unwrap().flatten());
@@ -845,15 +845,15 @@ fn a_cached_run_puts_back_the_image_it_ran_on() {
     let journals = entries.filter(new).map(|e| e.path().join("journal"));
     let ran_on: Vec<String> = journals_with(journals, &mark).into_iter().map(|h| h.image).collect();
     let [ran_on] = &ran_on[..] else { panic!("the RUN's cache entries: {ran_on:?}") };
-    let manifest = picobox_host::oci::blob(&data, ran_on);
+    let manifest = picobox_host::oci::blob(data, ran_on);
     assert!(manifest.is_file(), "the image the RUN ran on, stored for its start");
     fs::remove_file(manifest).unwrap();
     // The RUN's layer, the image's last, gone too (this test's alone).
     let hex = first.trim().strip_prefix("sha256:").unwrap();
     let built: serde_json::Value =
-        serde_json::from_slice(&fs::read(picobox_host::oci::blob(&data, hex)).unwrap()).unwrap();
+        serde_json::from_slice(&fs::read(picobox_host::oci::blob(data, hex)).unwrap()).unwrap();
     let layer = built["layers"].as_array().unwrap().last().unwrap()["digest"].as_str().unwrap();
-    let converted = picobox_host::store::layer_path(&data, &layer["sha256:".len()..]);
+    let converted = picobox_host::store::layer_path(data, &layer["sha256:".len()..]);
     for file in [picobox_host::store::changeset(&converted), converted] {
         fs::remove_file(file).unwrap();
     }
@@ -891,7 +891,11 @@ fn a_multi_stage_build() {
     // `pbox build` of the Dockerfile: its image's digest, and how many steps were cached.
     let build = |args: &[&str]| {
         let pbox = picobox_tests::pbox();
-        let ran = Command::new(pbox).args(["build", "-t", &image]).args(args).arg(&dir).output();
+        let ran = picobox_tests::command(pbox)
+            .args(["build", "-t", &image])
+            .args(args)
+            .arg(&dir)
+            .output();
         let ran = ran.unwrap();
         let err = String::from_utf8_lossy(&ran.stderr).into_owned();
         assert!(ran.status.success(), "pbox build: {err}");
@@ -911,15 +915,15 @@ fn a_multi_stage_build() {
     assert_eq!((again.as_str(), cached), (first.as_str(), 6), "both RUNs and the four COPYs");
     // The layers the hits name, in the file's order: the two RUNs' first.
     let hits: Vec<&str> = err.split("cached, sha256:").skip(1).map(|s| &s[..64]).collect();
-    let data = picobox_tests::data_dir();
+    let data = picobox_tests::data();
     let hex = first.strip_prefix("sha256:").unwrap();
-    let tagged = picobox_host::oci::resolve(&data, &image).unwrap();
+    let tagged = picobox_host::oci::resolve(data, &image).unwrap();
     assert_eq!(tagged.as_deref(), Some(hex), "-t names the last stage's image");
     // No stage's image keeps a name; a `localhost/pbox-build/` name left
     // is another build's running at once.
     let names = fs::read_to_string(data.join("oci/names")).unwrap();
     let layers = |hex: &str| {
-        let manifest = fs::read(picobox_host::oci::blob(&data, hex)).unwrap();
+        let manifest = fs::read(picobox_host::oci::blob(data, hex)).unwrap();
         serde_json::from_slice::<serde_json::Value>(&manifest).unwrap()["layers"].clone()
     };
     for line in names.lines().filter(|l| l.starts_with("localhost/pbox-build/")) {
@@ -1009,14 +1013,14 @@ fn a_failing_run_keeps_its_journal() {
     let dockerfile = format!("FROM {}\nRUN echo {said} && exit 3\n", reference("busybox"));
     fs::write(dir.join("Dockerfile"), dockerfile).unwrap();
     let pbox_bin = picobox_tests::pbox();
-    let built = Command::new(pbox_bin).arg("build").arg(&dir).output().unwrap();
+    let built = picobox_tests::command(pbox_bin).arg("build").arg(&dir).output().unwrap();
     assert!(!built.status.success());
     let err = String::from_utf8_lossy(&built.stderr);
     let kept = err.split("its journal: ").nth(1).expect("the journal named").trim();
     assert!(err.contains("line 2: RUN: exit code 3"), "{err}");
     let journal = pbox(&["journal", kept]);
     assert!(journal.contains(&format!("echo {said} && exit 3")), "{journal}");
-    let failed = picobox_tests::data_dir().join("builds/failed");
+    let failed = picobox_tests::data().join("builds/failed");
     assert!(Path::new(kept).starts_with(&failed), "kept in the failed builds' records: {kept}");
     assert!(pbox(&["replay", kept]).contains(&said), "the replay runs it again");
     drop(owned);
@@ -1038,7 +1042,7 @@ fn built(test: &str, steps: &str) -> (String, Owned) {
 
 /// `pbox run`'s exit code, output and errors.
 fn run(args: &[&str]) -> (i32, String, String) {
-    let ran = Command::new(picobox_tests::pbox()).args(args).output().unwrap();
+    let ran = picobox_tests::command(picobox_tests::pbox()).args(args).output().unwrap();
     let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
     (ran.status.code().unwrap(), text(ran.stdout), text(ran.stderr))
 }
@@ -1131,7 +1135,7 @@ fn pbox(args: &[&str]) -> String {
 /// process (`--end-with`), so a test run killed leaves none.
 fn started(image: &str) -> String {
     let id = std::process::id().to_string();
-    let mut pbox = Command::new(picobox_tests::pbox());
+    let mut pbox = picobox_tests::command(picobox_tests::pbox());
     served(pbox.args(["run", "-d", "--end-with", &id, image]))
 }
 
@@ -1162,7 +1166,7 @@ fn a_large_stdin_leaves_its_server_no_bigger() {
         kb
     };
     let before = own();
-    let mut exec = Command::new(picobox_tests::pbox());
+    let mut exec = picobox_tests::command(picobox_tests::pbox());
     exec.args(["exec", "-i", &id, "sh", "-c", "cat > /dev/null"]);
     let mut child = exec.stdin(std::process::Stdio::piped()).spawn().unwrap();
     std::io::Write::write_all(&mut child.stdin.take().unwrap(), &vec![0; 8_000_000]).unwrap();
@@ -1240,13 +1244,14 @@ impl Drop for Owned {
     fn drop(&mut self) {
         let pbox = picobox_tests::pbox();
         for id in &self.envs {
-            if !Command::new(pbox).args(["stop", id]).status().is_ok_and(|s| s.success()) {
+            if !picobox_tests::command(pbox).args(["stop", id]).status().is_ok_and(|s| s.success())
+            {
                 eprintln!("{id}: not stopped");
             }
         }
         let forgotten = match self.image.as_str() {
             "" => Ok(()), // named none
-            image => picobox_host::oci::forget(&picobox_tests::data_dir(), image),
+            image => picobox_host::oci::forget(picobox_tests::data(), image),
         };
         if let Err(e) = forgotten {
             eprintln!("{}: not forgotten: {e}", self.image);

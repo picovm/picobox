@@ -8,7 +8,7 @@ use picobox_host::env::{Entry, Env, Server, Snapshot, read_entry};
 use picobox_host::journal::{self, Header};
 use picobox_host::oci::DEFAULT_PATH;
 use picobox_host::record::Recorder;
-use picobox_tests::{LISTEN_AT, free_port, image, reference, test_run};
+use picobox_tests::{LISTEN_AT, data, free_port, image, reference, test_run};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -935,7 +935,8 @@ impl Served {
     /// mapped restore.
     fn restore(dir: &Path, name: &str, input: &mut BufReader<File>) -> Served {
         let (header, _, _) = checkpoint::header(input).unwrap();
-        let snapshot = checkpoint::read(input, &header, image(&header.image), true).unwrap();
+        let snapshot =
+            checkpoint::read(data(), input, &header, image(&header.image), true).unwrap();
         Served::serve(dir, name, header, Some(snapshot), false)
     }
 
@@ -970,7 +971,9 @@ impl Served {
                 let host = Recorder::new(env, journal, &header, Some(record)).unwrap();
                 let vm = match snapshot {
                     Some(snapshot) => snapshot.resume().unwrap(),
-                    None => picobox_host::boot(image(&header.image), &header.run, true).unwrap(),
+                    None => {
+                        picobox_host::boot(data(), image(&header.image), &header.run, true).unwrap()
+                    }
                 };
                 picobox_host::env::serve(vm, host).unwrap();
                 if process::id() != pid {

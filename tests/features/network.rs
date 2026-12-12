@@ -164,7 +164,11 @@ print(select.select(xs + fds[1:], [], [], 0)[0] == [xs[8], fds[1]])",
         }
     }
     let reference = reference("python");
-    let run = picobox_tests::config(&reference).run(vec!["python3".into(), "-c".into(), script]);
+    let run = picobox_tests::config(picobox_tests::data(), &reference).run(vec![
+        "python3".into(),
+        "-c".into(),
+        script,
+    ]);
     let mut counts = [0; 2];
     let counting = Waits(picobox_host::Live::new(Captured::default()), &mut counts);
     let (got, log) = run_on(image(&reference), &run, true, counting, |host, _| Ok(host.0.source));
@@ -208,7 +212,11 @@ print(select.select([s], [], [], 1)[0] == [s], s.recv(1))",
         s
     });
     let reference = reference("python");
-    let run = picobox_tests::config(&reference).run(vec!["python3".into(), "-c".into(), script]);
+    let run = picobox_tests::config(picobox_tests::data(), &reference).run(vec![
+        "python3".into(),
+        "-c".into(),
+        script,
+    ]);
     let header = Header { image: String::new(), run };
     let (got, journal) = record(image(&reference), &header, Captured::default(), true);
     drop(serving.join().unwrap());
@@ -256,7 +264,11 @@ except OSError as e: print(type(e).__name__)",
         host_address()
     );
     let reference = reference("python");
-    let run = picobox_tests::config(&reference).run(vec!["python3".into(), "-c".into(), script]);
+    let run = picobox_tests::config(picobox_tests::data(), &reference).run(vec![
+        "python3".into(),
+        "-c".into(),
+        script,
+    ]);
     let host = Undialed(picobox_host::Live::new(Captured::default()));
     let (got, log) = run_on(image(&reference), &run, true, host, |host, _| Ok(host.0.source));
     let want = "ConnectionResetError\n";
@@ -1054,7 +1066,7 @@ fn record_all<const N: usize>(
                     let want = Outcome { output: output.into(), exit: Exit::Code(0) };
                     let reference = reference(name);
                     image(&reference); // pulled first
-                    let config = picobox_tests::config(&reference);
+                    let config = picobox_tests::config(picobox_tests::data(), &reference);
                     let run = config.run(cmd.iter().map(|s| s.to_string()).collect());
                     let header = Header { image: reference, run };
                     let ((got, log), journal) =

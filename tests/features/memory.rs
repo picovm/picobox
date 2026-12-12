@@ -7,7 +7,7 @@
 
 use picobox_host::{Exit, Ran, Run, Vm};
 use picobox_tests::{
-    Captured, Outcome, boot, image, place, record, reference, replay, smaps, test_run, vm,
+    Captured, Outcome, boot, data, image, place, record, reference, replay, smaps, test_run, vm,
 };
 
 /// The kernel heap reuses what it frees: a thousand files and directories
@@ -676,7 +676,7 @@ fn a_hard_linked_image_file_is_freed() {
     use picobox_tests::{Content::*, layer_of, vm_console, with_meta};
     const MIB: i64 = 4;
     let (_, mut layers) =
-        picobox_host::store::image(&picobox_tests::data_dir(), &reference("python")).unwrap();
+        picobox_host::store::image(picobox_tests::data(), &reference("python")).unwrap();
     let big = vec![b'x'; (MIB as usize) << 20];
     let files = [
         ("a", File(&big, 0o644)),
@@ -766,7 +766,7 @@ fn ended(code: &[u8]) -> Exit {
     let kernel = [code, &padding, tables].concat();
     let len = kernel.len();
     std::io::Write::write_all(&mut file, &kernel).unwrap();
-    let mut image = picobox_host::image(image(&reference("busybox"))).unwrap();
+    let mut image = picobox_host::image(data(), image(&reference("busybox"))).unwrap();
     image.kernel = (std::os::fd::AsRawFd::as_raw_fd(&file), len);
     let mut vm = Vm::new(&image, &boot).unwrap();
     match picobox_host::run(&mut vm, &mut picobox_host::Live::new(Captured::default())).unwrap() {

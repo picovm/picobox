@@ -30,6 +30,7 @@ use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, Write};
 use std::ops::Range;
 use std::os::fd::AsRawFd;
+use std::path::Path;
 
 const PAGE: usize = PAGE_SIZE as usize;
 
@@ -83,8 +84,10 @@ pub fn header(input: &mut dyn Read) -> Result<(Header, Prefix, u64), Box<dyn Err
 /// memory over `image`, of the size `header` gives. A snapshot `kept` for
 /// branching has its extents mapped copy-on-write from the file, its
 /// branches sharing them in the page cache. One that becomes one
-/// environment has them read into its own 2 MiB pages.
+/// environment has them read into its own 2 MiB pages. The kernel's file
+/// is the data directory `data`'s.
 pub fn read(
+    data: &Path,
     input: &mut BufReader<File>,
     header: &Header,
     image: &[crate::ImageFile],
@@ -95,7 +98,7 @@ pub fn read(
     let mut cpu = [0; size_of::<Cpu>()];
     input.read_exact(&mut cpu)?;
     let cpu = Cpu::from_bytes(&cpu);
-    let mut memory = Memory::new(ram, &crate::image(image)?)?;
+    let mut memory = Memory::new(ram, &crate::image(data, image)?)?;
     let (extents, mut offset) = table(input)?;
     input.seek(io::SeekFrom::Start(offset))?;
     for (at, pages) in extents {

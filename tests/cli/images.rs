@@ -6,10 +6,9 @@ use super::*;
 /// its layers and blobs, leaving only the layer every image gets on top.
 #[test]
 fn remove_an_image() {
-    let home = std::env::temp_dir().join(format!("pbox-gc-{}", std::process::id()));
+    let store = own_store("gc");
     let save = program_image(&[]);
-    let store = home.join("store");
-    let pbox = |args: &[&str]| pbox_command().env("PBOX_DATA", &store).args(args).output().unwrap();
+    let pbox = |args: &[&str]| on(&store, pbox_command()).args(args).output().unwrap();
     let ran = b"a read of 0 bytes of stdin: 0\n";
     assert!(load(&store, "localhost/built", &save).status.success());
     assert_eq!(pbox(&["run", "localhost/built", "/prog"]).stdout, ran);
@@ -53,7 +52,7 @@ fn remove_an_image() {
     assert!(!pbox(&["gc", "localhost/built"]).status.success(), "no such image, removed");
     assert!(pbox(&["gc"]).status.success());
     assert!(old.iter().all(|dir| !dir.exists()), "a bare gc left older versions'");
-    std::fs::remove_dir_all(&home).unwrap();
+    std::fs::remove_dir_all(store.parent().unwrap()).unwrap();
 }
 
 /// An image of a static test program (`/prog`, a layer of its own), then
@@ -96,16 +95,16 @@ fn program_image(more: &[Vec<u8>]) -> Vec<u8> {
 /// 1024 zero bytes) runs: `pbox-images local` converts it, pulling nothing.
 #[test]
 fn a_loaded_layer_left_a_blob_converts_at_its_run() {
-    let store = std::env::temp_dir().join(format!("pbox-converted-{}", std::process::id()));
+    let store = own_store("converted");
     let save = program_image(&[vec![0; 1024]]);
     assert!(load(&store, "localhost/empty-layer", &save).status.success());
-    let mut run = pbox_command();
-    run.env("PBOX_DATA", &store).env("ALL_PROXY", "http://127.0.0.1:9");
+    let mut run = on(&store, pbox_command());
+    run.env("ALL_PROXY", "http://127.0.0.1:9");
     let ran = run.args(["run", "localhost/empty-layer", "/prog"]).output().unwrap();
     let err = String::from_utf8_lossy(&ran.stderr);
     assert_eq!(ran.stdout, b"a read of 0 bytes of stdin: 0\n", "{err}");
     assert!(err.contains("converting a layer") && !err.contains("pulling"), "{err}");
-    std::fs::remove_dir_all(&store).unwrap();
+    std::fs::remove_dir_all(store.parent().unwrap()).unwrap();
 }
 
 /// What `docker save` writes: an OCI layout as a tar, `files` its blobs
@@ -129,10 +128,22 @@ fn docker_save(
     save.into_inner().unwrap()
 }
 
+/// A data directory of `name`'s alone, `<tmp>/pbox-<name>-<pid>/picobox`.
+fn own_store(name: &str) -> std::path::PathBuf {
+    let home = std::env::temp_dir().join(format!("pbox-{name}-{}", std::process::id()));
+    home.join("picobox")
+}
+
+/// `command` with the data directory `store` (an `own_store`).
+fn on(store: &std::path::Path, mut command: Command) -> Command {
+    command.env("XDG_DATA_HOME", store.parent().unwrap());
+    command
+}
+
 /// `pbox load reference` of `save`, on its stdin, into the data directory `store`.
 fn load(store: &std::path::Path, reference: &str, save: &[u8]) -> std::process::Output {
-    let mut load = pbox_command();
-    load.env("PBOX_DATA", store).args(["load", reference]);
+    let mut load = on(store, pbox_command());
+    load.args(["load", reference]);
     load.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = load.spawn().map(Owned::new).unwrap();
     child.stdin.take().unwrap().write_all(save).unwrap();
@@ -144,7 +155,7 @@ fn load(store: &std::path::Path, reference: &str, save: &[u8]) -> std::process::
 /// panic, and names nothing.
 #[test]
 fn a_bad_manifest_fails_the_load() {
-    let store = std::env::temp_dir().join(format!("pbox-bad-manifest-{}", std::process::id()));
+    let store = own_store("bad-manifest");
     let manifest = b"{}";
     let hex = picobox_host::oci::sha256(manifest);
     let files = vec![(format!("blobs/sha256/{hex}"), manifest.to_vec())];
@@ -154,14 +165,14 @@ fn a_bad_manifest_fails_the_load() {
     assert_eq!(loaded.status.code(), Some(1), "{why}");
     assert!(why.contains("manifest without"), "{why}");
     assert_eq!(picobox_host::oci::resolve(&store, "localhost/bad").unwrap(), None, "named");
-    std::fs::remove_dir_all(&store).unwrap();
+    std::fs::remove_dir_all(store.parent().unwrap()).unwrap();
 }
 
 /// A load named with a digest (`name@sha256:...`) is of that manifest:
 /// one of another fails and names nothing; the manifest's own is named.
 #[test]
 fn a_pinned_load_is_of_its_digest() {
-    let store = std::env::temp_dir().join(format!("pbox-pinned-load-{}", std::process::id()));
+    let store = own_store("pinned-load");
     let sha256 = picobox_host::oci::sha256;
     let config = br#"{"config":{}}"#;
     let manifest = format!(r#"{{"layers":[],"config":{{"digest":"sha256:{}"}}}}"#, sha256(config));
@@ -182,5 +193,5 @@ fn a_pinned_load_is_of_its_digest() {
     let loaded = load(&store, &own, &save);
     assert!(loaded.status.success(), "{}", String::from_utf8_lossy(&loaded.stderr));
     assert_eq!(picobox_host::oci::resolve(&store, &own).unwrap(), Some(hex));
-    std::fs::remove_dir_all(&store).unwrap();
+    std::fs::remove_dir_all(store.parent().unwrap()).unwrap();
 }
