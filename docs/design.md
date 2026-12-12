@@ -193,8 +193,8 @@ interception.
 
 What this costs: one core per environment, and cooperative scheduling:
 a thread switches only at a syscall (one that blocks or yields, or, while another
-can run, once 1,000 have passed, of any threads, since the scheduler last
-looked at the host); one that spins without syscalls runs until it stops
+can run, once 10 ms of virtual time has passed, of any threads, since the
+scheduler last looked at the host); one that spins without syscalls runs until it stops
 (`processes.md`).
 
 ### Nothing in flight: every response is a quiescent point

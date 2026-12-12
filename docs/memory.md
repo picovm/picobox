@@ -161,7 +161,8 @@ scratch frame an absorbed fault maps is a page of the heap's.
 
 Hot paths don't allocate: a syscall a program makes over and over (a
 read or write of a file, a pipe, or `/dev/null`, `newfstatat` and
-`statx`, a futex wait, `select`, a poll of a host socket, `mprotect`),
+`statx` of a file something holds (one none holds is made for the call
+and freed after: `files.md`), a futex wait, `select`, a poll of a host socket, `mprotect`),
 and a page fault (but a shared file mapping's, or a private one's read
 of a hole, which may add the file's page to its map), take their memory from what
 is already there: tables sized at start, fixed buffers or the stack, or

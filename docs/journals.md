@@ -78,10 +78,10 @@ recorded, then exits by itself:
   pair, the host's time on a call that brings no input) fails there,
   "event 9: a response to Recv { channel: Channel(0), most: 2, peek:
   false } the guest can't be handed: ..." (a diverged run's, or a corrupted journal's);
-- a recording whose live response the VMM refused (the host's bug) fails
-  at that response with the same error: `record.rs` writes each response
-  as it is given, before the VMM checks it, so it is the journal's last
-  event, and the replay fails there, not past its end;
+- a recording whose live response didn't fit its call (the host's bug,
+  which the VMM, trusting the host, writes as it comes) fails at that
+  response with the same error: `record.rs` writes each response as it is
+  given, so the replay fails there, not past its end;
 - a journal cut short inside a response (a run killed as it wrote) fails
   where it ends.
 
