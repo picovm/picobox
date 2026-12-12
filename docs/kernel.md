@@ -331,9 +331,9 @@ copy into the hypercall buffer, a write to stdout's), and
 the syscall tests fail on one but in the programs that probe on purpose. As
 the syscall returns (`user::absorbing`, around every syscall: a result or
 a wait), and as a process ends (`process::end_process`, before its space
-is let go or handed back to a vfork parent), the entries are put back;
-as it returns, the frame is zeroed too (but not after a process ended
-in it: a known gap), and the syscall fails, `EFAULT`, however many pages
+is let go or handed back to a vfork parent), the entries are put back
+and the frame is zeroed (`user::put_back`); as it returns, the syscall
+fails, `EFAULT`, however many pages
 it faulted on: the record is a list of 16 bytes a page (a 1 GiB bad
 buffer's 4 MiB, back to the kernel heap as the pages are put back), and nothing is left
 mapped (a known difference from Linux). An absorbed page is tolerated within one bounded

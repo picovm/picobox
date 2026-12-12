@@ -172,7 +172,7 @@ struct Absorbed {
     /// 4 MiB for a 1 GiB bad buffer, back to the heap as they are put back.
     kept: Vec<(u64, u64)> = Vec::new(),
     /// The frame mapped there for the kernel alone (made at the first
-    /// absorb), zeroed as each syscall that used it returns (`absorbing`).
+    /// absorb), zeroed whenever its pages are put back (`put_back`).
     scratch: Option<u64> = None,
 }
 
@@ -196,13 +196,21 @@ pub fn absorb(addr: u64) -> bool {
     true
 }
 
-/// Put back every page the running syscall absorbed: as it returns, and
-/// as its process ends (`process::end_process`), before its space is let go
-/// or handed back (a vfork parent's).
-pub fn put_all_back() {
-    for (page, e) in core::mem::take(&mut seen().kept) {
+/// Put back the pages absorbed from the `from`th on, and zero the scratch
+/// frame if there were any, so the next absorb reads zeros. Every page
+/// (`from` 0) as a syscall returns, and as its process ends
+/// (`process::end_process`), before its space is let go or handed back (a
+/// vfork parent's); `on_its_own`'s at once. Returns whether there were any.
+pub fn put_back(from: usize) -> bool {
+    let a = seen();
+    if a.kept.len() == from {
+        return false;
+    }
+    for (page, e) in a.kept.drain(from..) {
         paging::put_entry(mm().pml4, page, e);
     }
+    frame::bytes(a.scratch.unwrap()).fill(0);
+    true
 }
 
 /// Run syscall `nr` with its faults absorbed. If any was absorbed, then
@@ -213,13 +221,12 @@ pub fn absorbing(nr: u64, syscall: impl FnOnce() -> Result<u64>) -> Result<u64> 
     let ret = syscall();
     seen().in_syscall = false;
     if !absorbed() {
-        return ret; // nearly every syscall: put_all_back not called
+        return ret; // nearly every syscall: put_back not called
     }
     // Its first page, so that a kernel bug's wild access shows; logged
     // here, as the fault may have come in the middle of a hypercall's copy.
     log!("absorbed: syscall {nr}'s fault at {:#x}", seen().kept[0].0);
-    put_all_back();
-    frame::bytes(ABSORBED.get().scratch.unwrap()).fill(0);
+    put_back(0);
     Err(EFAULT)
 }
 
@@ -231,16 +238,11 @@ fn on_its_own<R>(access: impl FnOnce() -> R) -> Option<R> {
     let (in_syscall, before) = (a.in_syscall, a.kept.len());
     a.in_syscall = true;
     let result = access();
-    let a = seen();
-    a.in_syscall = in_syscall;
-    if a.kept.len() == before {
-        return Some(result);
+    seen().in_syscall = in_syscall;
+    if put_back(before) {
+        return None;
     }
-    for (page, e) in a.kept.drain(before..) {
-        paging::put_entry(mm().pml4, page, e);
-    }
-    frame::bytes(a.scratch.unwrap()).fill(0);
-    None
+    Some(result)
 }
 
 /// Whether the syscall so far had a fault absorbed: one about to act for

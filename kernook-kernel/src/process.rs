@@ -425,7 +425,7 @@ pub(crate) fn code_of(status: u32) -> u32 {
 /// code, or the signal that killed it. When pid 1 ends, the VM does
 /// (`code_of` its status).
 pub(crate) fn end_process(status: u32) -> Result<u64> {
-    user::put_all_back(); // what a syscall absorbed, before its space goes
+    user::put_back(0); // what a syscall absorbed, before its space goes
     let p = process();
     if p.pid == 1 {
         hypercall::exit(code_of(status) as u64);
