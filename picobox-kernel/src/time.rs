@@ -11,7 +11,6 @@
 use crate::{Global, Result, user};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
-use picobox_abi::{CLOCK as CLOCK_AT, KERNEL_VIRT};
 
 /// xorshift64's next state: cheap, and looks random.
 pub fn xorshift(state: &mut u64) -> u64 {
@@ -29,22 +28,14 @@ pub const GOLDEN: u64 = 0x9e37_79b9_7f4a_7c15;
 
 pub const SEC: u64 = 1_000_000_000;
 
-/// Time since boot, in ns, the first of the two numbers every clock is
-/// made of: it advances `CHARGE` per syscall and rdtsc, so work takes
-/// time and loops waiting for time to pass still finish, and jumps to the
-/// end of a sleep or timeout when every thread waits (sched.rs): waits
-/// take no real time. Its word is abi's `CLOCK`, which the host
-/// reads (a trace's lines, the watchdog: one that hasn't moved is a
-/// program running on without a syscall): at a fixed address in the
-/// kernel's own mapping, so a charge is one instruction, as a static's.
-fn clock() -> &'static mut u64 {
-    // SAFETY: RAM, at KERNEL_VIRT as at the direct map, the kernel's
-    // alone to write (abi's layout). One CPU: no other reference at once.
-    unsafe { &mut *((KERNEL_VIRT + CLOCK_AT) as *mut u64) }
-}
-
-/// The other number every clock is made of, in ns, and rdtsc's noise.
+/// The two numbers every clock is made of, in ns, and rdtsc's noise.
+#[repr(C)] // `monotonic` first: the host's trace reads it (picobox-host/src/profile.rs)
 struct Clock {
+    /// Time since boot: it advances `CHARGE` per syscall and rdtsc, so
+    /// work takes time and loops waiting for time to pass still finish,
+    /// and jumps to the end of a sleep or timeout when every thread waits
+    /// (sched.rs): waits take no real time.
+    monotonic: u64 = 0,
     /// When the guest booted, since 1970: at first the boot block's (the
     /// image's creation), then moved on, never back, by the host's time in
     /// each response that brings something from outside (a POLL's that
@@ -95,18 +86,18 @@ pub fn clock_getres(res: u64) -> Result<u64> {
 /// A response from outside came at `host_ns` (ns since 1970): the boot
 /// time moves on so that the wall clock reads it now, if behind.
 pub fn catch_up_boot_time(host_ns: u64) {
-    let boot_time = &mut CLOCK.get().boot_time;
-    *boot_time = (*boot_time).max(host_ns.saturating_sub(monotonic()));
+    let Clock { monotonic, boot_time, .. } = CLOCK.get();
+    *boot_time = (*boot_time).max(host_ns.saturating_sub(*monotonic));
 }
 
 /// Time since boot now, without advancing it.
 pub fn monotonic() -> u64 {
-    *clock()
+    CLOCK.get().monotonic
 }
 
 /// Time passes to `when` (a timeout ending while every thread waits).
 pub fn jump_to(when: u64) {
-    let now = clock();
+    let now = &mut CLOCK.get().monotonic;
     *now = (*now).max(when);
 }
 
@@ -122,7 +113,7 @@ pub const CHARGE: u64 = 10_000;
 
 /// A syscall, rdtsc or rdtscp: time since boot advances by `CHARGE`.
 pub fn charge() {
-    *clock() += CHARGE;
+    CLOCK.get().monotonic += CHARGE;
 }
 
 /// What rdtsc reads: virtual time plus under 1 µs of seeded noise (so it

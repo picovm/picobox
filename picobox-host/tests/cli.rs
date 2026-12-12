@@ -349,11 +349,9 @@ fn run_counts() -> bool {
     !stat["instructions"].is_null()
 }
 
-/// Two runs of one loop retire the same guest branches and conditional
-/// branches, exactly, where instructions differ by about 1 ppm
-/// (docs/running.md, "A run's counts"). Where the host has no counter
-/// they are unavailable (null), and conditional ones are where its PMU
-/// is not one `profile::conditional_branches` knows.
+/// Two runs of one loop retire the same guest branches, exactly, where
+/// instructions differ by about 1 ppm (docs/running.md, "A run's
+/// counts"). Where the host has no counter they are unavailable (null).
 #[test]
 fn stat_branches_repeat_exactly() {
     let image = pinned("busybox");
@@ -364,15 +362,10 @@ fn stat_branches_repeat_exactly() {
         assert!(out.status.success());
         let stderr = String::from_utf8(out.stderr).unwrap();
         let stat: serde_json::Value = serde_json::from_str(stderr.lines().last().unwrap()).unwrap();
-        let field = |name| stat.get(name).cloned().expect(name);
-        (field("branches"), field("conditional_branches"))
+        stat.get("branches").cloned().expect("branches")
     };
     let (first, second) = (run(), run());
-    assert!(first.0.is_null() || first.0.as_u64().unwrap() > 0, "{first:?}");
-    let known = picobox_host::profile::conditional_branches().is_some();
-    if known && !first.0.is_null() {
-        assert!(first.1.as_u64().unwrap() > 0, "{first:?}");
-    }
+    assert!(first.is_null() || first.as_u64().unwrap() > 0, "{first:?}");
     assert_eq!(first, second);
 }
 
@@ -1895,35 +1888,6 @@ fn branches_of(journal: &str) -> Vec<std::ffi::OsString> {
     branches
 }
 
-/// With --preempt, a shell's loop of builtins (no syscalls) is preempted
-/// and its journal says where; a branch taken after it records on from
-/// there, and its journal replays: the original's preemptions landed on,
-/// then its own command.
-#[test]
-fn a_branch_after_a_preemption_replays() {
-    if picobox_host::preempt::event().is_err() {
-        return eprintln!("no conditional-branch event known for this CPU: not run");
-    }
-    let journal = format!("{}/preempted-{}.pbox", env!("CARGO_TARGET_TMPDIR"), std::process::id());
-    fresh(&journal);
-    let name = Stopping::run(&["--preempt", "--journal", &journal, &pinned("busybox")]);
-    let name: &str = &name;
-    // Two at once, so a preemption yields to the other.
-    let count = "i=0; while [ $i -lt 1500000 ]; do i=$((i+1)); done";
-    let spin = format!("({count}) & {count}; wait; echo $i > /f");
-    pbox(&["exec", name, "sh", "-c", &spin]);
-    let shown = pbox(&["journal", &journal]);
-    assert!(shown.contains("preempted at") && shown.contains(", rsp "), "no preemption: {shown}");
-    let copy = Stopping::start(&["branch", name]);
-    let copy: &str = &copy;
-    assert_eq!(pbox(&["exec", copy, "sh", "-c", "echo copy >> /f; cat /f"]), "1500000\ncopy\n");
-    pbox(&["stop", copy]);
-    let branched = format!("{journal}.{copy}");
-    let replay = pbox_command().args(["replay", &branched]).output().unwrap();
-    assert!(replay.status.success(), "{}", String::from_utf8_lossy(&replay.stderr));
-    assert!(String::from_utf8(replay.stdout).unwrap().contains("1500000\ncopy\n"));
-}
-
 /// A recorded environment replayed to an index (`pbox replay <journal>
 /// --at <index>`), a snapshot, and branched: after the first of two
 /// commands, the copy has what that one left and goes on apart, and its journal replays
@@ -2140,7 +2104,6 @@ fn events_of(events: &[u8]) -> Vec<(i64, Vec<u8>)> {
     let result_and_data = |event| match event {
         picobox_host::journal::Event::Response(head, data) => (head.result, data.to_vec()),
         picobox_host::journal::Event::Timeout(_) => (0, Vec::new()),
-        picobox_host::journal::Event::Preemption(_) => panic!("no --preempt here"),
     };
     picobox_host::journal::events(events).map(result_and_data).collect()
 }

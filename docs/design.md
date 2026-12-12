@@ -187,18 +187,16 @@ interception.
   host responds when input comes, the VM waiting); with none yet in a
   live environment (-EAGAIN), the thread waits as a host socket's reader does, other
   threads running, and the idle wait's POLL awaits CONTROL among the
-  sockets. By default nothing preempts the guest, so it takes an input
+  sockets. Nothing preempts the guest, so it takes an input
   only at a kernel entry: where input arrives is a journaled response at
-  a call, exact on replay with no count of work. A run that asks for
-  `--preempt` adds one more input, a stop the host chose, journaled by
-  the guest's branch count and registers and found again on replay. The guest is a function of
+  a call, exact on replay with no count of work. The guest is a function of
   the image, the command, and those inputs.
 
 What this costs: one core per environment, and preemption only at
 syscalls (a thread switches out, while another can run, at a syscall once
 1,000 have passed, of any threads, since the scheduler last looked at
-the host; one that spins without syscalls runs until it stops, unless the
-run asked for `--preempt`: `processes.md`).
+the host; one that spins without syscalls runs until it stops:
+`processes.md`).
 
 ### Nothing in flight: every response is a quiescent point
 
@@ -228,18 +226,16 @@ way decides whether a journal holds it:
 | Way | Direction | What | In the journal |
 |---|---|---|---|
 | A hypercall | the guest asks, the host answers | output, stdin, the network, waits, exit | the answers: they are the inputs |
-| The published region | the guest writes, the host reads when it likes | the guest's clock, each 2 MiB page's free frames | never: the guest doesn't read it back |
-| A host action | the host acts on its own, with the vCPU stopped | releasing free memory, forking a branch or a snapshot, preempting | only what the guest can observe |
+| The published region | the guest writes, the host reads with the vCPU stopped | each 2 MiB page's free frames (`FREE_COUNTS`) | never: the guest doesn't read it back |
+| A host action | the host acts on its own, with the vCPU stopped | releasing free memory, forking a branch or a snapshot | only what the guest can observe |
 
 So the guest owns its state and publishes it, and the host owns policy:
 when to release memory (after 10 s with the guest waiting, and at once
-in a branch's pause), when to stop a spinning thread, when to keep a
-snapshot. A release and a fork leave nothing the guest can see (a frame
-is zeroed before reuse), so they leave nothing in the journal; a
-preemption the kernel acts on changes what the guest runs next, so it
-is journaled. The host reads published state as it reads any request:
-as the guest wrote it, bounded before it names memory. A new mechanism
-picks its way by these questions: is it an input, a fact the guest
+in a branch's pause), when to keep a snapshot. A release and a fork
+leave nothing the guest can see (a frame is zeroed before reuse), so
+they leave nothing in the journal. The host reads published state as it
+reads any request: as the guest wrote it, bounded before it names
+memory. A new mechanism picks its way by these questions: is it an input, a fact the guest
 keeps, or a host action; and if a host action, can the guest observe it?
 
 ### Time: virtual inside, real only through the network
@@ -551,8 +547,7 @@ Decided, and not reopened without a new reason:
   output could be printed by any process that read its nonce. Guest
   userspace is trusted, so nothing more is built for the output.
 
-Not now, beside what is out of scope above: multiple vCPUs; preemption
-in a replay (`--preempt` is a live run's);
+Not now, beside what is out of scope above: multiple vCPUs;
 `timer_create`; budgets in guest instructions; lazy or shared image
 layers; an OCI runtime shim; re-grading recorded episodes; a journal
 replayed on a second kind of CPU; sandboxing the importer; an outside

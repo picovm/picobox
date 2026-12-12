@@ -36,16 +36,6 @@ fn kernel_word(memory: &[u8], addr: u64) -> Option<u64> {
     Some(u64::from_le_bytes(*word))
 }
 
-/// The kernel's clock, time since boot, where it publishes it (abi's
-/// `CLOCK`) in guest `memory`: a guest's word, for a trace's
-/// line or a comparison, never trusted.
-pub(crate) fn clock(memory: &[u8]) -> Option<u64> {
-    Some(u64::from_le_bytes(*memory.get(CLOCK_AT..)?.first_chunk()?))
-}
-
-/// Where the kernel's clock is in guest memory.
-pub(crate) const CLOCK_AT: usize = CLOCK as usize;
-
 /// An address build.rs put in the environment, a decimal number.
 const fn address(text: &str) -> u64 {
     match u64::from_str_radix(text, 10) {
@@ -56,11 +46,10 @@ const fn address(text: &str) -> u64 {
 
 /// Where the kernel dispatches a syscall, `handle_syscall`.
 pub const HANDLE_SYSCALL: u64 = address(env!("PICOBOX_HANDLE_SYSCALL"));
+/// The kernel's `time::CLOCK`, whose first word is time since boot.
+const MONOTONIC_NS: u64 = address(env!("PICOBOX_MONOTONIC_NS"));
 /// The kernel's `TASKS`, whose first word is the running thread's slot.
 const TASKS: u64 = address(env!("PICOBOX_TASKS"));
-/// Where the kernel takes an exception, `handle_exception` (a preemption
-/// raised among them: `preempt.rs`'s test hook stops there).
-pub const HANDLE_EXCEPTION: u64 = address(env!("PICOBOX_HANDLE_EXCEPTION"));
 /// Where the kernel switches threads, `reschedule`.
 const RESCHEDULE: u64 = address(env!("PICOBOX_RESCHEDULE"));
 /// The kernel's debug counters (frames taken, heap allocations): only
@@ -233,7 +222,7 @@ fn line(vm: &Vm, entry: &Entry, frame: u64, spent: u64, allocs_before: &mut u64)
         -4095..=-1 => result.to_string(),
         _ => format!("{result:#x}"),
     };
-    let time = clock(vm.guest_memory())?;
+    let time = word(vm, MONOTONIC_NS)?;
     let name = name(nr);
     let mut line =
         format!("{index} {time} {thread} {name} {a0:#x} {a1:#x} {a2:#x} = {result} ins {spent}");
@@ -274,7 +263,7 @@ impl<'a> Profile<'a> {
         // SAFETY: no memory involved.
         let tid = unsafe { libc::gettid() };
         let sampling = counter(every)?;
-        signal(&sampling, libc::SIGPROF, tid)?;
+        signal(&sampling, tid)?;
         let counters = [sampling, counter(0)?];
         Ok(Profile { counters: (counters, every), samples: Vec::new(), file })
     }
@@ -371,32 +360,15 @@ fn kernel_symbols() -> Vec<Symbol> {
 /// A perf event, as perf_event_attr's type and config.
 pub type Event = (u64, u64);
 const PERF_TYPE_HARDWARE: u64 = 0;
-const PERF_TYPE_RAW: u64 = 4;
 pub const INSTRUCTIONS: Event = (PERF_TYPE_HARDWARE, 1); // PERF_COUNT_HW_INSTRUCTIONS
 pub const BRANCHES: Event = (PERF_TYPE_HARDWARE, 4); // PERF_COUNT_HW_BRANCH_INSTRUCTIONS
-
-/// Conditional branches retired, a raw event (event 0xc4) a CPU model's,
-/// as sysfs names the model's PMU: Skylake's (Cascade Lake's too)
-/// BR_INST_RETIRED.CONDITIONAL, umask 1; Ice Lake's BR_INST_RETIRED.COND,
-/// umask 0x11 (its umask 1 counts the taken alone). Each counted the same
-/// at the same point in every run of a program, on a host of that model.
-const CONDITIONAL_BRANCHES: [(&str, u64); 2] = [("skylake", 0x01c4), ("icelake", 0x11c4)];
-
-/// This host's event of conditional branches retired, if its CPU model
-/// is one `CONDITIONAL_BRANCHES` knows: others may encode it otherwise,
-/// or have none.
-pub fn conditional_branches() -> Option<Event> {
-    let pmu = std::fs::read_to_string("/sys/bus/event_source/devices/cpu/caps/pmu_name").ok()?;
-    let (_, config) = CONDITIONAL_BRANCHES.iter().find(|(model, _)| *model == pmu.trim())?;
-    Some((PERF_TYPE_RAW, *config))
-}
 
 /// A counter of this thread's guest instructions (perf's `instructions:G`),
 /// overflowing at every `period` of them (0: never; a read gives the count:
 /// tests bound a run's cost so).
 pub fn counter(period: u64) -> io::Result<File> {
     let count_alone = 0;
-    open(INSTRUCTIONS, period, count_alone, 0)
+    open(INSTRUCTIONS, period, count_alone)
 }
 
 /// A counter of this thread's guest `event`s, never overflowing, whose
@@ -406,7 +378,7 @@ pub fn timed_counter(event: Event) -> io::Result<File> {
     const PERF_FORMAT_TOTAL_TIME_ENABLED: u64 = 1 << 0;
     const PERF_FORMAT_TOTAL_TIME_RUNNING: u64 = 1 << 1;
     let times = PERF_FORMAT_TOTAL_TIME_ENABLED | PERF_FORMAT_TOTAL_TIME_RUNNING;
-    open(event, 0, times, 0)
+    open(event, 0, times)
 }
 
 /// What a `timed_counter` counted, or None if it was without a PMU
@@ -428,14 +400,8 @@ fn whole(count: u64, enabled: u64, running: u64) -> Option<u64> {
 }
 
 /// perf_event_open of this thread's guest `event`s, overflowing at every
-/// `period`, a read giving `read_format`'s fields, `flags` beside excluding
-/// the host (the branch counter's, `preempt.rs`).
-pub(crate) fn open(
-    (kind, config): Event,
-    period: u64,
-    read_format: u64,
-    flags: u64,
-) -> io::Result<File> {
+/// `period`, a read giving `read_format`'s fields.
+fn open((kind, config): Event, period: u64, read_format: u64) -> io::Result<File> {
     const ATTR_SIZE: u64 = 64; // the first version of perf_event_attr: its words below
     const EXCLUDE_HOST: u64 = 1 << 19;
     const PERF_FLAG_FD_CLOEXEC: u64 = 1 << 3;
@@ -446,7 +412,7 @@ pub(crate) fn open(
         period,
         0, // sample_type: nothing recorded, only the signal
         read_format,
-        EXCLUDE_HOST | flags,
+        EXCLUDE_HOST,
         wakeup_events,
         0,
     ];
@@ -490,9 +456,8 @@ fn sigprof() -> libc::sigset_t {
     set
 }
 
-/// `counter`, sending `signo` to thread `tid` at each overflow (the
-/// profiler's SIGPROF, a replay's landing's SIGVTALRM).
-pub(crate) fn signal(counter: &File, signo: i32, tid: i32) -> io::Result<()> {
+/// `counter`, sending SIGPROF to thread `tid` at each overflow.
+fn signal(counter: &File, tid: i32) -> io::Result<()> {
     const F_SETSIG: i32 = 10;
     const F_SETOWN_EX: i32 = 15;
     const F_OWNER_TID: i32 = 0;
@@ -501,7 +466,7 @@ pub(crate) fn signal(counter: &File, signo: i32, tid: i32) -> io::Result<()> {
     // f_owner_ex it names.
     let failed = unsafe {
         libc::fcntl(fd, F_SETOWN_EX, &owner) < 0
-            || libc::fcntl(fd, F_SETSIG, signo) < 0
+            || libc::fcntl(fd, F_SETSIG, libc::SIGPROF) < 0
             || libc::fcntl(fd, libc::F_SETFL, libc::O_ASYNC) < 0
     };
     if failed {
@@ -531,7 +496,7 @@ pub fn probe(vm: &Vm, addrs: &[u64]) -> io::Result<()> {
 /// `Ran::Signal` (KVM_RUN's own mask empty, whatever the thread's): a
 /// thread that blocks a signal (the profiler's SIGPROF) sees it only
 /// there, never in a call of its own.
-pub(crate) fn signal_mask(vm: &Vm) -> io::Result<()> {
+fn signal_mask(vm: &Vm) -> io::Result<()> {
     const KVM_SET_SIGNAL_MASK: u64 = 0x4004_ae8b; // _IOW(KVMIO, 0x8b, 4 bytes)
     let none: [u32; 3] = [8, 0, 0]; // the kernel's sigset's length, then the set
     // SAFETY: KVM reads the 12 bytes `none` is, on the VM's own vCPU's fd.

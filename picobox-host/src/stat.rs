@@ -58,28 +58,6 @@ impl<H> Counting<H> {
     }
 }
 
-impl<H: crate::preempt::Preempts> crate::preempt::Preempts for Counting<H> {
-    fn next_stop(&mut self) -> crate::preempt::Next {
-        self.host.next_stop()
-    }
-
-    fn preempted(&mut self, stop: &crate::preempt::Stop, clock: u64) -> io::Result<()> {
-        self.host.preempted(stop, clock)
-    }
-
-    fn settle(&mut self, clock: u64) -> io::Result<()> {
-        self.host.settle(clock)
-    }
-
-    fn still(&self) -> std::time::Duration {
-        self.host.still()
-    }
-
-    fn kick_in_handler(&self) -> bool {
-        self.host.kick_in_handler()
-    }
-}
-
 impl<H: Host> Host for Counting<H> {
     fn output(&mut self, channel: Channel, bytes: &[u8]) -> io::Result<()> {
         self.calls.kinds[SEND as usize] += 1;
@@ -173,8 +151,8 @@ pub fn print(form: Form, fields: &[(String, Count)]) -> io::Result<()> {
 }
 
 /// A run being counted (`--stat`): since `started`, its guest
-/// instructions, branches, and conditional branches by the counters, if
-/// this host has them, and KVM's counters, if its stats fd is there.
+/// instructions and branches by the counters, if this host has them, and
+/// KVM's counters, if its stats fd is there.
 pub struct Stat {
     form: Form,
     started: Instant,
@@ -182,7 +160,6 @@ pub struct Stat {
     made: Instant,
     instructions: Option<File>,
     branches: Option<File>,
-    conditional_branches: Option<File>,
     kvm: Option<File>,
 }
 
@@ -194,10 +171,8 @@ impl Stat {
         let made = Instant::now();
         let instructions = profile::timed_counter(profile::INSTRUCTIONS).ok();
         let branches = profile::timed_counter(profile::BRANCHES).ok();
-        let conditional = profile::conditional_branches();
-        let conditional_branches = conditional.and_then(|e| profile::timed_counter(e).ok());
         let kvm = kvm_stats(vm);
-        Stat { form, started, made, instructions, branches, conditional_branches, kvm }
+        Stat { form, started, made, instructions, branches, kvm }
     }
 
     /// The run is over: its fields to stderr, from `calls` (`Counting`'s)
@@ -216,7 +191,6 @@ impl Stat {
         let mut fields = vec![
             ("instructions".to_string(), Count::read(&self.instructions)),
             ("branches".into(), Count::read(&self.branches)),
-            ("conditional_branches".into(), Count::read(&self.conditional_branches)),
             ("wall_us".into(), Count::Counted(self.started.elapsed().as_micros() as u64)),
             ("started_unix_us".into(), Count::Counted(started_unix_us(self.started))),
             ("vm_us".into(), Count::Counted((self.made - self.started).as_micros() as u64)),

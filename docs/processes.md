@@ -174,60 +174,9 @@ left of the slice, not a slice of its own.
 
 A thread that computes without syscalls keeps the CPU, the others
 waiting until it makes one (a Python thread spinning while its GIL's
-waiter sleeps on a timed futex: pytest's capture test). A run with
-`--preempt` (`picobox.run(preempt=True)`) stops it from outside
-(`picobox-host/src/preempt.rs`): the host counts the guest's user-mode
-conditional branches for the VM's life (the CPU model's PMU event,
-`profile::conditional_branches`, known for Intel's Skylake and Ice Lake
-PMUs alone, so `--preempt` is Intel-only: an AMD host, or another Intel
-model, refuses it; recorded in the journal's header; the
-count carried by a snapshot, branch or checkpoint in the vCPU's state),
-and a watchdog thread reads the kernel's clock where it publishes it
-(abi's `CLOCK`, which every syscall and emulated rdtsc
-moves) twice a second of wall time (`preempt::TICKS`), without
-stopping the guest, and sleeping while the host serves a call, so an
-idle VM's, waiting in its POLL, never runs (each look costs the host
-about 15 µs: 1,000 idle VMs looking every 50 ms took 14% of a core,
-twice a second 2.9%, sleeping through the POLL none). A clock
-that hasn't moved for a second of wall time (`preempt::STILL`), while
-the host isn't serving a call, is a program running on: the watchdog signals the vCPU's thread
-out of KVM_RUN, and there, in user mode with no exception of its own
-pending, the host raises one of the kernel's own through the vCPU
-(`preempt::raise`, abi's `PREEMPT_VECTOR`, a vector Intel reserves).
-The kernel's handler (`sched::preempted`) yields as `sched_yield` does,
-charged as a syscall: another thread runs, or, with none, time passes
-to the soonest deadline of one waiting, as when every thread waits
-(the host channels awaited looked at up to it first), so
-a spinner waited on by a timed wait lets it run at the next stop, a
-second or two on (and the watchdog stops it again each further second
-it runs on); with no thread to run and
-none waiting on time, it goes on at once, writing nothing (a lone
-thread's preemptions change nothing it sees: `lone.rs`). So the clock
-moved since says the kernel yielded, and only then is the stop (the
-count and the registers, `preempt::Stop`) a journal event
-(`journals.md`): the host looks before the guest's next call, at a
-breakpoint where the program goes on, or at the watchdog's next kick
-if the guest is in user mode then, a journal holding the raised one
-until then. A kick in the kernel looks at nothing: it may come as the
-kernel takes the preemption, before its yield moves the clock (a host
-slow to run the vCPU's thread), and would read a yield as none. A
-replay lands there again, as rr does: before the guest runs on past
-the response before it, the counter is armed to overflow halfway to
-200 branches short of the count, and again at each overflow until
-there, all the way once within 100 of it (an overflow is seen up to 78
-branches late on Ice Lake). An overflow's interrupt is lost now and
-then, about 1 in 18,000 seen at nice 19 under load, the next coming a
-period on: armed halfway, one lost still lands short, for about
-log2(distance / 200) overflows a stop; two in a row pass it, and the
-replay says so. Then a breakpoint at the stop's rip is hit
-until count and registers are the stop's; at its count and rip with
-rcx above the stop's, a `rep` string instruction the run stopped
-partway (no iteration is a conditional branch), the guest is stepped
-an iteration at a time (`Vm::step`) to it if it is the stop's thread,
-every register but those the instruction moves (rcx, rsi, rdi and
-rflags) the stop's; else the replay went apart before, and says so.
-Then the same exception is raised. A run's points are wall time's, so
-two live runs differ; each replays exactly.
+waiter sleeps on a timed futex: pytest's capture test): nothing stops a
+program between its calls (`spinner.rs`), so a timer in the guest never
+fires around such a loop either (a known difference from Linux).
 
 `fork` creates a process with a copy of the memory; `vfork` and
 `posix_spawn` (`CLONE_VM`) one sharing it, as in Linux, so the child's

@@ -17,7 +17,6 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, OnceLock};
 use std::thread;
-use std::time::Duration;
 use std::{fs, os::unix};
 
 /// Path of a test program, e.g. `program("files")`.
@@ -287,8 +286,7 @@ fn marked(name: &str) -> Option<Vec<String>> {
 #[test]
 fn a_trace_changes_nothing() {
     let image = image(&program("signals"));
-    let header =
-        Header { image: String::new(), run: test_run(&["/prog"], &[], "/"), counter: None };
+    let header = Header { image: String::new(), run: test_run(&["/prog"], &[], "/") };
     let record = |traced: bool| {
         let mut journal = Vec::new();
         let mut record =
@@ -309,6 +307,12 @@ fn a_trace_changes_nothing() {
     let lines: Vec<&str> = traced.3.lines().collect();
     assert!(lines.len() > 100, "{}", traced.3);
     assert!(lines.iter().all(|l| l.contains(" = ")), "{}", traced.3);
+    // A line's second field: the kernel's time since boot (its `time::CLOCK`
+    // static, read at its symbol), which each syscall moves on.
+    let time = |l: &&str| l.split(' ').nth(1).unwrap().parse::<u64>().unwrap();
+    let times: Vec<u64> = lines.iter().map(time).collect();
+    assert!(times.windows(2).all(|t| t[0] <= t[1]), "{}", traced.3);
+    assert!(times[times.len() - 1] > times[0], "{}", traced.3);
 }
 
 /// A panic's report says where the guest is: stopped at `handle_syscall`
@@ -684,303 +688,9 @@ fn undefined_instruction_ends_the_program() {
     assert_eq!(run_in_vm(&program("udf")).exit, Exit::Code(132));
 }
 
-/// Under --preempt (a VM counting its branches) a thread that spins
-/// without a syscall is stopped by the watchdog, and the thread beside it
-/// runs: spinner.rs sees its flag set before its tries run out. Where it
-/// was preempted is in the journal, and its replays land there: the same
-/// output each time, every preemption taken.
-#[test]
-fn a_spinner_is_preempted_with_preempt_and_replays() {
-    let image = image(&program("spinner"));
-    let Ok(event) = picobox_host::preempt::event() else {
-        return eprintln!("no conditional-branch event known for this CPU: not run");
-    };
-    let run = test_run(&["/prog"], &[], "/");
-    let header = Header { image: String::new(), run, counter: Some(event) };
-    let mut journal = Vec::new();
-    let mut record = Record::new(Live::new(Captured::default()), &mut journal, &header).unwrap();
-    let mut vm = picobox_host::boot_counted(image, &header, false).unwrap();
-    let exit = picobox_tests::exited(picobox_host::run(&mut vm, &mut record).unwrap());
-    let output = String::from_utf8(record.finish().unwrap().source.output).unwrap();
-    let ran = "the thread ran while the spinner spun: true\n";
-    assert_eq!((output.as_str(), exit), (ran, Exit::Code(0)));
-    let (_, events) = picobox_host::journal::parse(&journal).unwrap();
-    let preemption =
-        |e: &picobox_host::journal::Event| matches!(e, picobox_host::journal::Event::Preemption(_));
-    assert!(picobox_host::journal::events(events).any(|e| preemption(&e)));
-    for _ in 0..3 {
-        let (again, _) = replay(image, &journal, false);
-        assert_eq!((again.output.as_str(), again.exit), (ran, Exit::Code(0)));
-    }
-}
-
-/// A kick that comes as the kernel takes a preemption, before its yield
-/// moves the clock (a host slow to run the vCPU's thread, the vector
-/// taken and the watchdog's wait out again), leaves the preemption to be
-/// settled back in user mode: the switch the kernel then makes is in the
-/// journal, and the replay makes it too. Settled at the kick, it read as
-/// no yield and was dropped, and a replay ran on in the thread the run
-/// had left (spinner.rs: no preemption journaled, though the thread ran).
-#[test]
-fn a_kick_in_the_kernels_handler_leaves_the_preemption_to_settle() {
-    let image = image(&program("spinner"));
-    let Ok(event) = picobox_host::preempt::event() else {
-        return eprintln!("no conditional-branch event known for this CPU: not run");
-    };
-    let run = test_run(&["/prog"], &[], "/");
-    let header = Header { image: String::new(), run, counter: Some(event) };
-    let mut journal = Vec::new();
-    let record = Record::new(Live::new(Captured::default()), &mut journal, &header).unwrap();
-    let still = Some(Duration::from_millis(50));
-    let mut host =
-        Settled { host: record, raised: 0, yielded: 0, clock: None, still, in_handler: true };
-    let mut vm = picobox_host::boot_counted(image, &header, false).unwrap();
-    let exit = picobox_tests::exited(picobox_host::run(&mut vm, &mut host).unwrap());
-    let output = String::from_utf8(host.host.finish().unwrap().source.output).unwrap();
-    let ran = "the thread ran while the spinner spun: true\n";
-    assert_eq!((output.as_str(), exit), (ran, Exit::Code(0)));
-    let (_, events) = picobox_host::journal::parse(&journal).unwrap();
-    let preemption =
-        |e: &picobox_host::journal::Event| matches!(e, picobox_host::journal::Event::Preemption(_));
-    let preemptions = picobox_host::journal::events(events).filter(preemption).count();
-    assert!(preemptions > 0, "the thread ran, but no preemption was journaled");
-    let (again, _) = replay(image, &journal, false);
-    assert_eq!((again.output.as_str(), again.exit), (ran, Exit::Code(0)));
-}
-
-/// A lone thread computing without a syscall is preempted under
-/// --preempt, but with nothing else to run and none waiting on time the
-/// kernel goes on at once, writing nothing the program can see: its
-/// result and the time it read are those of a run without (lone.rs),
-/// and its journal holds no preemption.
-#[test]
-fn a_lone_thread_preempted_sees_nothing_and_journals_nothing() {
-    let Some((out, raised, yielded, preemptions)) = under_preempt("lone") else { return };
-    assert!(raised > 0, "never preempted");
-    assert_eq!((yielded, preemptions), (0, 0));
-    let without = run_in_vm(&program("lone"));
-    assert_eq!(out, without);
-}
-
-/// The watchdog stops only a program whose clock stands still: one
-/// timing on rdtsc (tscspin.rs) or making syscalls the kernel answers
-/// itself for seconds (getpids.rs) moves it, and is never preempted.
-#[test]
-fn a_program_moving_the_clock_isnt_preempted() {
-    for program in ["tscspin", "getpids"] {
-        let Some((_, raised, _, _)) = under_preempt(program) else { return };
-        assert_eq!(raised, 0, "{program}");
-    }
-}
-
-/// A preemption that stops a `rep movsb` partway (repspin.rs's copies,
-/// 64 KiB each, nearly all its time) replays exactly: the replay's
-/// breakpoint finds the instruction's start at the stop's count, and
-/// steps its iterations to the stop's registers. Three replays, each
-/// the run's output.
-#[test]
-fn a_preemption_partway_through_a_rep_replays() {
-    let image = image(&program("repspin"));
-    let Ok(event) = picobox_host::preempt::event() else {
-        return eprintln!("no conditional-branch event known for this CPU: not run");
-    };
-    let run = test_run(&["/prog"], &[], "/");
-    let header = Header { image: String::new(), run, counter: Some(event) };
-    let mut journal = Vec::new();
-    let mut record = Record::new(Live::new(Captured::default()), &mut journal, &header).unwrap();
-    let mut vm = picobox_host::boot_counted(image, &header, false).unwrap();
-    let exit = picobox_tests::exited(picobox_host::run(&mut vm, &mut record).unwrap());
-    let output = String::from_utf8(record.finish().unwrap().source.output).unwrap();
-    assert_eq!((output.as_str(), exit), ("copied 917504\n", Exit::Code(0)));
-    const LEN: u64 = 64 << 10; // repspin.rs's copy
-    const RCX: usize = 4;
-    let (_, events) = picobox_host::journal::parse(&journal).unwrap();
-    let stops: Vec<_> = picobox_host::journal::events(events)
-        .filter_map(|e| match e {
-            picobox_host::journal::Event::Preemption(stop) => Some(stop),
-            _ => None,
-        })
-        .collect();
-    let partway = stops.iter().filter(|stop| (1..LEN).contains(&stop.regs[RCX])).count();
-    eprintln!("{} preemptions, {partway} partway through a rep movsb", stops.len());
-    assert!(partway > 0, "no stop partway through a copy");
-    for _ in 0..3 {
-        let (again, _) = replay(image, &journal, false);
-        assert_eq!((&again.output, again.exit), (&output, Exit::Code(0)));
-    }
-}
-
-/// A program computing for less than the watchdog's second (brief.rs)
-/// is never stopped. In release alone: brief.rs built for debug computes
-/// for seconds. The second is wall time, so a host loaded enough to
-/// stretch its quarter second past one (16 loops on its cores did) stops
-/// it rightly: the check holds for a run that took less.
-#[test]
-#[cfg_attr(debug_assertions, ignore = "brief.rs in release")]
-fn a_brief_computation_isnt_preempted() {
-    let started = std::time::Instant::now();
-    let Some((_, raised, _, _)) = under_preempt("brief") else { return };
-    let took = started.elapsed();
-    if took >= Duration::from_secs(1) {
-        return eprintln!("brief.rs took {took:?}, the watchdog's second: not checked");
-    }
-    assert_eq!(raised, 0, "stopped in {took:?}");
-}
-
-/// A spinner beside a thread sleeping 10 s (sleeper.rs): at its first
-/// preemption, with nothing else to run, the clock jumps to the sleeper's
-/// deadline, and the sleeper wakes while the spinner still spins.
-#[test]
-fn a_preemption_with_only_a_sleeper_jumps_to_its_deadline() {
-    let Some((out, _, yielded, _)) = under_preempt("sleeper") else { return };
-    assert!(yielded > 0);
-    assert_eq!(out.output, "the sleeper woke while the spinner spun: true\n");
-}
-
-/// A preemption partway through a rep whose copy faults its pages in as
-/// it goes (repfault.rs, into a fresh mapping) replays exactly: stepping
-/// to the stop's registers goes through the kernel's fault handler, which
-/// leaves rcx as it was. The watchdog waits 50 ms here, to stop the
-/// second of copying often.
-#[test]
-fn a_preemption_partway_through_a_faulting_rep_replays() {
-    let image = image(&program("repfault"));
-    let Ok(event) = picobox_host::preempt::event() else {
-        return eprintln!("no conditional-branch event known for this CPU: not run");
-    };
-    let run = test_run(&["/prog"], &[], "/");
-    let header = Header { image: String::new(), run, counter: Some(event) };
-    let mut journal = Vec::new();
-    let record = Record::new(Live::new(Captured::default()), &mut journal, &header).unwrap();
-    let still = Some(Duration::from_millis(50));
-    let mut host =
-        Settled { host: record, raised: 0, yielded: 0, clock: None, still, in_handler: false };
-    let mut vm = picobox_host::boot_counted(image, &header, false).unwrap();
-    let exit = picobox_tests::exited(picobox_host::run(&mut vm, &mut host).unwrap());
-    let output = String::from_utf8(host.host.finish().unwrap().source.output).unwrap();
-    assert_eq!((output.as_str(), exit), ("copied 1835008\n", Exit::Code(0)));
-    const LEN: u64 = 256 << 10; // repfault.rs's copy
-    const RCX: usize = 4;
-    let (_, events) = picobox_host::journal::parse(&journal).unwrap();
-    let stops: Vec<_> = picobox_host::journal::events(events)
-        .filter_map(|e| match e {
-            picobox_host::journal::Event::Preemption(stop) => Some(stop),
-            _ => None,
-        })
-        .collect();
-    let partway = stops.iter().filter(|stop| (1..LEN).contains(&stop.regs[RCX])).count();
-    eprintln!("{} preemptions, {partway} partway through a faulting rep movsb", stops.len());
-    assert!(partway > 0, "no stop partway through a copy");
-    for _ in 0..3 {
-        let (again, _) = replay(image, &journal, false);
-        assert_eq!((&again.output, again.exit), (&output, Exit::Code(0)));
-    }
-}
-
-/// A trace and --preempt both stop the guest at breakpoints: together,
-/// refused, not a trace that misses lines.
-#[test]
-fn a_trace_with_preempt_is_refused() {
-    let Ok(event) = picobox_host::preempt::event() else { return };
-    let image = image(&program("lone"));
-    let header =
-        Header { image: String::new(), run: test_run(&["/prog"], &[], "/"), counter: Some(event) };
-    let mut vm = picobox_host::boot_counted(image, &header, false).unwrap();
-    let mut trace = Vec::new();
-    let traced = Some((Tracing::Lines, &mut trace as &mut dyn Write));
-    let ran = picobox_host::run_with(&mut vm, &mut Live::new(Captured::default()), traced, None);
-    assert_eq!(ran.unwrap_err().to_string(), "--trace with --preempt: not supported");
-}
-
-/// `program` recorded under --preempt (None where no branch event is
-/// known): its outcome, the preemptions raised and those the kernel
-/// yielded at, and the journal's preemption events.
-fn under_preempt(program: &str) -> Option<(Outcome, usize, usize, usize)> {
-    let image = image(&self::program(program));
-    let Ok(event) = picobox_host::preempt::event() else {
-        eprintln!("no conditional-branch event known for this CPU: not run");
-        return None;
-    };
-    let run = test_run(&["/prog"], &[], "/");
-    let header = Header { image: String::new(), run, counter: Some(event) };
-    let mut journal = Vec::new();
-    let record = Record::new(Live::new(Captured::default()), &mut journal, &header).unwrap();
-    let mut host = Settled {
-        host: record,
-        raised: 0,
-        yielded: 0,
-        clock: None,
-        still: None,
-        in_handler: false,
-    };
-    let mut vm = picobox_host::boot_counted(image, &header, false).unwrap();
-    let exit = picobox_tests::exited(picobox_host::run(&mut vm, &mut host).unwrap());
-    let (raised, yielded) = (host.raised, host.yielded);
-    let output = String::from_utf8(host.host.finish().unwrap().source.output).unwrap();
-    let (_, events) = picobox_host::journal::parse(&journal).unwrap();
-    let preemption =
-        |e: &picobox_host::journal::Event| matches!(e, picobox_host::journal::Event::Preemption(_));
-    let preemptions = picobox_host::journal::events(events).filter(preemption).count();
-    Some((Outcome { output, exit }, raised, yielded, preemptions))
-}
-
-/// `host`, the preemptions raised and those the kernel yielded at (its
-/// clock moved since: `clock`, the last raised one's) counted.
-struct Settled<H> {
-    host: H,
-    raised: usize,
-    yielded: usize,
-    clock: Option<u64>,
-    /// The watchdog's wait, if not its own.
-    still: Option<Duration>,
-    /// Kick as the kernel takes each preemption (`Preempts::kick_in_handler`).
-    in_handler: bool,
-}
-
-impl<H: picobox_host::Host> picobox_host::Host for Settled<H> {
-    fn output(&mut self, channel: picobox_abi::Channel, bytes: &[u8]) -> io::Result<()> {
-        self.host.output(channel, bytes)
-    }
-
-    fn respond(
-        &mut self,
-        call: picobox_abi::Hypercall,
-        data: &mut [u8],
-        give_back: &mut dyn FnMut(),
-    ) -> io::Result<(picobox_abi::Response, usize, picobox_host::Then)> {
-        self.host.respond(call, data, give_back)
-    }
-}
-
-impl<H: picobox_host::Preempts> picobox_host::Preempts for Settled<H> {
-    fn next_stop(&mut self) -> picobox_host::preempt::Next {
-        self.host.next_stop()
-    }
-
-    fn preempted(&mut self, stop: &picobox_host::preempt::Stop, clock: u64) -> io::Result<()> {
-        self.raised += 1;
-        self.clock = Some(clock);
-        self.host.preempted(stop, clock)
-    }
-
-    fn still(&self) -> Duration {
-        self.still.unwrap_or(self.host.still())
-    }
-
-    fn kick_in_handler(&self) -> bool {
-        self.in_handler
-    }
-
-    fn settle(&mut self, clock: u64) -> io::Result<()> {
-        let raised = self.clock.take();
-        self.yielded += raised.is_some_and(|then| then != clock) as usize;
-        self.host.settle(clock)
-    }
-}
-
-/// A timing loop on rdtsc beside a thread lets it run, without
-/// --preempt: an emulated rdtsc counts toward the slice as a syscall does
-/// (tscspin.rs). It hung before, the loop's 2^20 reads its own.
+/// A timing loop on rdtsc beside a thread lets it run: an emulated rdtsc
+/// counts toward the slice as a syscall does (tscspin.rs). It hung before,
+/// the loop's 2^20 reads its own.
 #[test]
 fn a_timing_loop_on_rdtsc_lets_others_run() {
     let out = run_in_vm(&program("tscspin"));
@@ -988,10 +698,10 @@ fn a_timing_loop_on_rdtsc_lets_others_run() {
     assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(0)));
 }
 
-/// Without it, as before: the spinner keeps the vCPU until its tries run
-/// out, and only then does the other thread get a turn.
+/// A spinner with no syscall keeps the vCPU until its tries run out, and
+/// only then does the other thread get a turn: scheduling is cooperative.
 #[test]
-fn a_spinner_keeps_the_vcpu_without_preempt() {
+fn a_spinner_keeps_the_vcpu() {
     let out = run_in_vm(&program("spinner"));
     let expected = "the thread ran while the spinner spun: false\n";
     assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(0)));
@@ -1268,8 +978,7 @@ impl Source for NothingYet {
 /// environment's between commands) and natively (an empty pipe).
 #[test]
 fn zeroread() {
-    let header =
-        Header { image: String::new(), run: test_run(&["/prog"], &[], "/"), counter: None };
+    let header = Header { image: String::new(), run: test_run(&["/prog"], &[], "/") };
     let image = image(&program("zeroread"));
     let (input, _writer) = io::pipe().unwrap();
     let host = NothingYet { captured: Captured::default(), input, _writer };
@@ -1289,8 +998,7 @@ fn zeroread() {
 /// when CONTROL's place wasn't counted). Logged once.
 #[test]
 fn manychannels() {
-    let header =
-        Header { image: String::new(), run: test_run(&["/prog"], &[], "/"), counter: None };
+    let header = Header { image: String::new(), run: test_run(&["/prog"], &[], "/") };
     let image = image(&program("manychannels"));
     let (input, _writer) = io::pipe().unwrap();
     let host = NothingYet { captured: Captured::default(), input, _writer };

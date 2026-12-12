@@ -1,8 +1,8 @@
 //! Scheduling and waiting: where a thread is (`Run`), blocking and waking,
 //! choosing the next thread and switching to it, futexes, sleeps, and
 //! interval timers (SIGALRM at a process's deadline). One CPU,
-//! cooperative: a thread runs until a syscall blocks, it yields, a slice
-//! of `SLICE` syscalls is up, or the VMM preempts it (`preempted`). Virtual time (time.rs) is the scheduler's: it
+//! cooperative: a thread runs until a syscall blocks, it yields, or a slice
+//! of `SLICE` syscalls is up. Virtual time (time.rs) is the scheduler's: it
 //! advances time when every thread waits.
 //!
 //! Sections, in order:
@@ -434,33 +434,6 @@ pub fn reschedule(regs: &mut Regs) {
     switch(regs, next);
 }
 
-/// The VMM stopped a thread that ran on in user mode without a call to
-/// the host (abi's `PREEMPT_VECTOR`, which `handle_exception` passes on,
-/// only where the host asked for it):
-/// it yields: another thread runs, or, with none, time passes to the
-/// soonest deadline of one waiting, as when every thread waits; charged as a syscall is (the
-/// host, seeing the clock move, journals it). With neither, it goes on at
-/// once, as if never stopped, writing nothing: no time passes, no host
-/// channel is looked at; so a journal need not hold it, and a replay that
-/// doesn't stop there runs the same.
-pub fn preempted(regs: &mut Regs) {
-    let sched = SCHED.get();
-    let waiting_on_time = sched.soonest.is_some() || sched.next_alarm.is_some();
-    if QUEUE.get().is_empty() && !waiting_on_time {
-        return;
-    }
-    time::charge();
-    // With only threads waiting on time, time passes as when every thread
-    // waits (`idle`): the host channels awaited looked at up to the soonest
-    // deadline, whose bytes take real time to come, then the clock jumps.
-    if QUEUE.get().is_empty() && soonest().is_some() {
-        idle(false);
-    }
-    SCHED.get().yielded = true; // taken again: `soonest` and `idle` take it
-    reschedule(regs);
-    signal::deliver(regs);
-}
-
 pub fn sched_yield() -> Result<u64> {
     SCHED.get().yielded = true;
     Ok(0)
@@ -507,7 +480,8 @@ fn next_runnable() -> Option<usize> {
 /// (nothing will wake them): the run ends, as killed, as a harness's timeout
 /// would end it (by design, as running out of memory ends it).
 fn idle(yielded: bool) -> bool {
-    let soonest = soonest();
+    let deadlines = TASKS.get().threads.iter().filter_map(Thread::deadline);
+    let soonest = deadlines.chain(SCHED.get().next_alarm).min();
     let left = soonest.map(|when| when.saturating_sub(time::monotonic()));
     if yielded {
         let wait = left.map_or(YIELD_WAIT, |left| left.min(YIELD_WAIT));
@@ -529,12 +503,6 @@ fn idle(yielded: bool) -> bool {
     time::jump_to(when);
     fire_alarms();
     false
-}
-
-/// The soonest deadline of a waiting thread or of an alarm, if any.
-fn soonest() -> Option<u64> {
-    let deadlines = TASKS.get().threads.iter().filter_map(Thread::deadline);
-    deadlines.chain(SCHED.get().next_alarm).min()
 }
 
 /// Wait up to `wait` (none: no limit) for the host channels blocked

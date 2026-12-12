@@ -16,10 +16,7 @@ resolved from its config, the directory, the wall clock at boot, and
 RAM's size; the metadata's place, the program's path, and the console flag, which aren't the run's, as 0 or
 empty: a replay finds the first two in the image again), read back by
 abi's decoder, so the journal has no encoding of its own, then its parent (a branch's, below;
-empty and 0 for a run's; a checkpoint starts with the same record),
-then the PMU event its guest user-mode conditional branches were
-counted by (a run with `--preempt`, `processes.md`; 0 if they
-weren't);
+empty and 0 for a run's; a checkpoint starts with the same record);
 then the events: each response from outside, as written into the
 hypercall buffer, a length and the bytes (one kind for every call's,
 `Host::respond`'s, `vmm.md`: a RECV's (on CONTROL or a dialed channel), a
@@ -35,11 +32,6 @@ channels), and a POLL awaiting another count fails there as a response
 that doesn't fit its call (below). It keeps its event, so indexes count
 it as before: 8 bytes with its length, not 28 and a word a channel, so
 a desktop's journal is about a quarter smaller.
-A run with `--preempt` has one more kind: where the watchdog preempted
-it and the kernel yielded (`processes.md`), a u32 no call's op is (`journal::PREEMPTION`), then
-its `Stop`, the guest's user-mode conditional branches and 18 registers,
-152 bytes in all; a replay lands on it before it goes on (`Replay`'s
-`Preempts::next_stop`), and an index counts it as any event.
 Output, the calls' requests, and the exit aren't recorded, nor the
 host's give-backs, which the guest never sees (`memory.md`). A journal
 replays under the build that recorded it: nothing marks a journal's
@@ -203,9 +195,7 @@ line per thing a person recognizes, each at its index (the
 events before it, what `--at` takes, so `pbox replay FILE --at` that
 index is just before it): stdin's inputs with their text (a live
 environment's commands), a stdin with none yet (where a stop or a wait
-came), stdin's end ("stdin closed"), a DIAL's or LISTEN's result, each
-preemption (its count, and the stop's rip, rsp and rcx: its thread by
-its stack, and how far a `rep` it stopped had to go), and each run of
+came), stdin's end ("stdin closed"), a DIAL's or LISTEN's result, and each run of
 reads on one dialed channel as one line (count, bytes, time). POLLs and
 other responses with no data are left out. The bytes are the responses' data as
 the guest got it: a peek (`MSG_PEEK`) and the read after it both count,

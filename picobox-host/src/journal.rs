@@ -3,16 +3,13 @@
 //! length (u32) and the bytes: the image's name, NUL-ended, then the boot
 //! block the guest is handed first (abi's bytes: what ran, when, in how
 //! much RAM), then the parent's name, NUL-ended, and its end (a u64):
-//! empty and 0 but for a branch's (`header_frame`), then the event its
-//! branches were counted by (a u64, 0 if none); then the events, each
+//! empty and 0 but for a branch's (`header_frame`); then the events, each
 //! a response from outside (`Host::respond`'s, all that comes in, stdin
 //! and the network, with the host's time where something came,
 //! `time.md`), as written into the hypercall buffer, a length (u32) and
 //! those bytes, but a POLL's own timeout, which brings nothing and is held
 //! as its channel count alone, a u32 (`timed_out`, `timeout_channels`):
-//! replay makes its response again; and with `--preempt`, each place the
-//! run was preempted, `PREEMPTION` then its `Stop` (`preempt.rs`), which a
-//! replay lands on. A branch's file holds only its own
+//! replay makes its response again. A branch's file holds only its own
 //! events: its journal is its parent's up to the end, then them (`read`).
 //! The guest is deterministic, so the same image, command, and
 //! inputs give the same output and calls: replay responds from the
@@ -22,7 +19,6 @@
 //! its own result.
 
 use crate::Run;
-use crate::preempt::{Next, Preempts, RCX, RSP, Stop};
 use picobox_abi::*;
 use picobox_vmm::respond::{Source, timed_out};
 use picobox_vmm::{Host, Then, check_response};
@@ -39,10 +35,6 @@ pub struct Header {
     /// The image: its manifest digest (hex), as `pbox run` records it.
     pub image: String,
     pub run: Run,
-    /// The raw PMU event its guest user-mode conditional branches were
-    /// counted by (`preempt::event`), which a replay needs to count alike:
-    /// None if they weren't.
-    pub counter: Option<u64>,
 }
 
 /// Where a branch's journal starts (a checkpoint's is where it was
@@ -78,9 +70,8 @@ impl Parent {
 pub(crate) fn header_frame(header: &Header, parent: Option<&Parent>) -> Vec<u8> {
     let (name, end) = parent.map_or(("", 0), |p| (p.name.as_str(), p.end));
     let boot = header.run.boot_block(0, false);
-    let counter = header.counter.unwrap_or(0).to_le_bytes();
-    let parts: [&[u8]; 7] =
-        [header.image.as_bytes(), &[0], &boot, name.as_bytes(), &[0], &end.to_le_bytes(), &counter];
+    let parts: [&[u8]; 6] =
+        [header.image.as_bytes(), &[0], &boot, name.as_bytes(), &[0], &end.to_le_bytes()];
     framed(&parts.concat())
 }
 
@@ -107,16 +98,13 @@ pub struct Record<H, W: Write> {
     /// The journal's length so far, as `read` gives it (a branch's,
     /// its parent's up to its end too): a branch of it starts there.
     end: u64,
-    /// A preemption raised and the kernel's clock then, its event held
-    /// until the kernel is known to have yielded there (`Preempts::settle`).
-    raised: Option<(Stop, u64)>,
 }
 
 impl<H: Host, W: Write> Record<H, W> {
     pub fn new(host: H, mut out: W, header: &Header) -> io::Result<Self> {
         let frame = header_frame(header, None);
         out.write_all(&frame)?;
-        Ok(Record { host, out, header: header.clone(), end: frame.len() as u64, raised: None })
+        Ok(Record { host, out, header: header.clone(), end: frame.len() as u64 })
     }
 
     pub fn host(&mut self) -> &mut H {
@@ -145,40 +133,6 @@ impl<H: Host, W: Write> Record<H, W> {
     pub fn finish(mut self) -> io::Result<H> {
         self.out.flush()?;
         Ok(self.host)
-    }
-}
-
-impl<H: Preempts, W: Write> Preempts for Record<H, W> {
-    fn next_stop(&mut self) -> Next {
-        self.host.next_stop()
-    }
-
-    fn still(&self) -> std::time::Duration {
-        self.host.still()
-    }
-
-    fn kick_in_handler(&self) -> bool {
-        self.host.kick_in_handler()
-    }
-
-    /// Held until settled.
-    fn preempted(&mut self, stop: &Stop, clock: u64) -> io::Result<()> {
-        self.raised = Some((stop.clone(), clock));
-        self.host.preempted(stop, clock)
-    }
-
-    /// Where the run was preempted, an event of its own, if the kernel
-    /// yielded there (its clock moved: a yield is charged); one that
-    /// didn't changed nothing, and a replay needs none.
-    fn settle(&mut self, clock: u64) -> io::Result<()> {
-        if let Some((stop, then)) = self.raised.take()
-            && clock != then
-        {
-            let event = framed(&preemption_event(&stop));
-            self.out.write_all(&event)?;
-            self.end += event.len() as u64;
-        }
-        self.host.settle(clock)
     }
 }
 
@@ -280,8 +234,6 @@ pub fn parse(journal: &[u8]) -> Result<(Header, &[u8]), Box<dyn Error>> {
 pub(crate) fn header(bytes: &[u8]) -> Result<(Header, Option<Parent>), Box<dyn Error>> {
     let nul = bytes.iter().position(|&b| b == 0).ok_or("not a journal")?;
     let after_image = &bytes[nul + 1..];
-    let (after_image, counter) = after_image.split_last_chunk::<8>().ok_or("not a journal")?;
-    let counter = Some(u64::from_le_bytes(*counter)).filter(|&event| event != 0);
     let (block, parent_end) = after_image.split_last_chunk::<8>().ok_or("not a journal")?;
     if block.len() < size_of::<Boot>() {
         return Err("not a journal".into());
@@ -305,7 +257,7 @@ pub(crate) fn header(bytes: &[u8]) -> Result<(Header, Option<Parent>), Box<dyn E
     let after = &block[size_of::<Boot>() + control.len()..];
     let name = String::from_utf8(after.strip_suffix(&[0]).ok_or("not a journal")?.to_vec())?;
     let parent = (!name.is_empty()).then(|| Parent { name, end: u64::from_le_bytes(*parent_end) });
-    Ok((Header { image: String::from_utf8(bytes[..nul].to_vec())?, run, counter }, parent))
+    Ok((Header { image: String::from_utf8(bytes[..nul].to_vec())?, run }, parent))
 }
 
 /// An event of a journal: a response and its data, or a POLL's own
@@ -314,30 +266,6 @@ pub(crate) fn header(bytes: &[u8]) -> Result<(Header, Option<Parent>), Box<dyn E
 pub enum Event<'a> {
     Response(Response, &'a [u8]),
     Timeout(u32),
-    Preemption(Stop),
-}
-
-/// A preemption's event begins with this, where a response's op is: no
-/// call's.
-const PREEMPTION: u32 = u32::MAX;
-
-/// A preemption's event's bytes: `PREEMPTION`, the count, the registers.
-fn preemption_event(stop: &Stop) -> Vec<u8> {
-    let words = [stop.branches].into_iter().chain(stop.regs);
-    let words = words.flat_map(u64::to_le_bytes);
-    PREEMPTION.to_le_bytes().into_iter().chain(words).collect()
-}
-
-/// The stop a preemption's event holds, if `event` is one.
-fn preemption(event: &[u8]) -> Option<Stop> {
-    let (tag, words) = event.split_first_chunk::<4>()?;
-    if u32::from_le_bytes(*tag) != PREEMPTION {
-        return None;
-    }
-    let mut words = words.as_chunks::<8>().0.iter().map(|w| u64::from_le_bytes(*w));
-    let branches = words.next()?;
-    let regs = words.collect::<Vec<_>>().try_into().ok()?;
-    Some(Stop { branches, regs })
 }
 
 /// A journal's events (after its header), in order: the whole ones, so
@@ -346,9 +274,6 @@ fn preemption(event: &[u8]) -> Option<Stop> {
 pub fn events(mut events: &[u8]) -> impl Iterator<Item = Event<'_>> {
     std::iter::from_fn(move || {
         let bytes = field(&mut events).ok()?;
-        if let Some(stop) = preemption(bytes) {
-            return Some(Event::Preemption(stop));
-        }
         Some(match timeout_channels(bytes) {
             Some(channels) => Event::Timeout(channels),
             None => Event::Response(Response::read(bytes), &bytes[RESPONSE_HEAD..]),
@@ -413,13 +338,6 @@ pub fn show(journal: &[u8], verbose: bool) -> Result<String, Box<dyn Error>> {
                         "-", "POLL on 0", "timeout"
                     );
                 }
-                continue;
-            }
-            Event::Preemption(stop) => {
-                // Its thread by its stack, and how far a `rep` it stopped had to go.
-                let (rip, rsp, rcx) = (stop.rip(), stop.regs[RSP], stop.regs[RCX]);
-                let place = format!("rip {rip:x}, rsp {rsp:x}, rcx {rcx}");
-                out += &format!("{at:>8}  preempted at {} branches, {place}\n", stop.branches);
                 continue;
             }
         };
@@ -542,7 +460,7 @@ impl<'a, H: Source> Replay<'a, H> {
     ) -> io::Result<Record<L, W>> {
         let end = (self.journal.len() - self.events.len()) as u64;
         out.write_all(&branch_header(&self.header, parent, end))?;
-        Ok(Record { host, out, header: self.header, end, raised: None })
+        Ok(Record { host, out, header: self.header, end })
     }
 
     /// Stop the run after its `index`-th response (`Ran::Stopped`), at
@@ -586,29 +504,6 @@ fn diverged(what: &str) -> io::Error {
     io::Error::other(format!("the replay diverged: {what}"))
 }
 
-impl<H: Source> Preempts for Replay<'_, H> {
-    /// The next event's stop, if it is a preemption's, unless the run
-    /// stops before it (`until`).
-    fn next_stop(&mut self) -> Next {
-        let mut events = self.events;
-        let stop = field(&mut events).ok().and_then(preemption);
-        match stop {
-            Some(stop) if self.until != Some(self.at) => Next::At(stop),
-            _ => Next::NotYet,
-        }
-    }
-
-    /// Landed on the next event's preemption: taken.
-    fn preempted(&mut self, stop: &Stop, _clock: u64) -> io::Result<()> {
-        let event = field(&mut self.events)?;
-        if preemption(event).as_ref() != Some(stop) {
-            return Err(diverged(&format!("event {}: preempted where the run wasn't", self.at)));
-        }
-        self.at += 1;
-        Ok(())
-    }
-}
-
 impl<H: Source> Host for Replay<'_, H> {
     fn output(&mut self, channel: Channel, bytes: &[u8]) -> io::Result<()> {
         self.host.output(channel, bytes)
@@ -627,13 +522,6 @@ impl<H: Source> Host for Replay<'_, H> {
     ) -> io::Result<(Response, usize, Then)> {
         if self.events.is_empty() {
             return Err(diverged("the program asked for input past its end"));
-        }
-        if let Next::At(stop) = self.next_stop() {
-            let (at, branches) = (self.at, stop.branches);
-            let why = format!(
-                "event {at}: the run called the host before its preemption at {branches} branches"
-            );
-            return Err(diverged(&why));
         }
         let event = field(&mut self.events)?;
         let bytes: Cow<[u8]> = match timeout_channels(event) {
@@ -656,11 +544,7 @@ impl<H: Source> Host for Replay<'_, H> {
         self.at += 1;
         let to = data.get_mut(..recorded.len()).ok_or_else(|| diverged("a smaller buffer"))?;
         to.copy_from_slice(recorded);
-        let stopped = self.until == Some(self.at);
-        // Stopped for the landing on a preemption next, too, which the run
-        // loop arms before the guest runs on (`Preempting::next`).
-        let preemption_next = matches!(self.next_stop(), Next::At(_));
-        let then = if stopped || preemption_next { Then::Stop } else { Then::Run };
+        let then = if self.until == Some(self.at) { Then::Stop } else { Then::Run };
         Ok((got, recorded.len(), then))
     }
 }
@@ -733,7 +617,7 @@ mod tests {
             ram: 1 << 30,
             serve: true,
         };
-        Header { image: "ab".into(), run, counter: None }
+        Header { image: "ab".into(), run }
     }
 
     /// A run of `guest`.
@@ -813,35 +697,17 @@ mod tests {
         assert_eq!(commands(&recorded), [(0, 0, argv.to_vec()), (4, 0, argv.to_vec())]);
     }
 
-    /// No arguments, one empty one, and several read back as written, and
-    /// the event a run was counted by.
+    /// No arguments, one empty one, and several read back as written.
     #[test]
     fn header_round_trips() {
-        let runs = [
-            (vec![], None),
-            (vec![String::new()], Some(0x11c4)),
-            (vec!["a b".into(), String::new()], None),
-        ];
-        for (cmd, counter) in runs {
+        let cmds = [vec![], vec![String::new()], vec!["a b".into(), String::new()]];
+        for cmd in cmds {
             let mut h = header();
             h.run.cmd = cmd;
-            h.counter = counter;
             let mut journal = Vec::new();
             Record::new(Live::new(Fake::default()), &mut journal, &h).unwrap();
             assert_eq!(parse(&journal).unwrap().0, h);
         }
-    }
-
-    /// A preemption's event reads back as its stop, and as no response or
-    /// timeout: its first word is no call's op.
-    #[test]
-    fn a_preemption_reads_back() {
-        let stop = Stop { branches: 1 << 40, regs: std::array::from_fn(|i| i as u64 * 3) };
-        let journal = [framed(&preemption_event(&stop)), framed(&[0; 4])].concat();
-        assert_eq!(
-            events(&journal).collect::<Vec<_>>(),
-            [Event::Preemption(stop), Event::Timeout(0)]
-        );
     }
 
     /// A header's bytes are a file's: any console byte reads (a replay writes

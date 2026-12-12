@@ -83,7 +83,7 @@ lints. The calls' heads (`Request`, `Response`, a POLL's pairs) are read and
 written a field at a time with no unsafe; `read_head` and
 `write_head`, left for the boot block and the kernel's own structs, are
 `unsafe fn`s (their `T` integers alone: no padding, bool, or
-references), so each call says so for its type. 104 blocks and 2 impls:
+references), so each call says so for its type. 93 blocks and 2 impls:
 `picobox-vmm` 34 and `Mmap`'s Send and Sync
 (guest memory through `Mmap`'s pointer: the call area, `give_back`'s
 counts and madvise, the mapping itself and `Memory::writable_mut`, the kernel's first GiB and RAM alone, read-write;
@@ -91,10 +91,9 @@ kvm-ioctls' `set_xsave` and `set_user_memory_region`;
 the boot block's head; and respond.rs's 18, libc calls with no std wrapper,
 its sockets and epoll, and a new fd taken as owned), `picobox-abi` 4, all in boot.rs (`read_head`
 and `write_head`, and the boot block's read and write), `picobox-image` 4 (the metadata read in place,
-`Tree::at` and `table`, and written out, `as_bytes`), `picobox-host` 62: libc calls with no std
+`Tree::at` and `table`, and written out, `as_bytes`), `picobox-host` 51: libc calls with no std
 wrapper (fork and stdio in pbox.rs and
 env/, perf, signals, and KVM_SET_SIGNAL_MASK on the vCPU's fd in profile.rs,
-the watchdog's clock read and signal in preempt.rs,
 `getrusage` and KVM_GET_STATS_FD on the vCPU's fd in stat.rs), a new fd taken as owned, the
 checkpoint's `Cpu` as bytes, the metadata's `Tree::at`, build.rs's ELF
 headers. env/'s 15 (start.rs 8, server.rs 4, client.rs 3): three forks
@@ -391,11 +390,7 @@ state; not the channels, whose connections
 stay the original's: the copy finds them reset),
 which `Frozen::resume` makes a VM again in the process that calls it:
 a branch's child at once, a snapshot's for each copy. Its parts are
-public, and the vCPU's state is plain bytes (`Cpu` is `repr(C)`; with
-the host's count of the guest's branches, `Vm::branches`, which a
-resumed VM counts on from: picobox-host's preempt.rs, which opens,
-arms and reads the counter itself and raises a preemption through
-`Vm::vcpu`), so the host
+public, and the vCPU's state is plain bytes (`Cpu` is `repr(C)`), so the host
 writes one out as a checkpoint and builds one again over fresh memory
 (`Memory::new`) to resume (`running.md`).
 
@@ -464,8 +459,7 @@ probes and the registers are kvm-ioctls' safe calls. What sends the signal is a 
 counter of the thread's guest instructions that overflows every N of
 them. SIGPROF is blocked in the thread but inside
 KVM_RUN (`KVM_SET_SIGNAL_MASK`, an empty mask there: pbox blocks no
-other signal but `--preempt`'s watchdog's SIGVTALRM, a timer's on the
-same thread, taken so too: `processes.md`), so it never interrupts a syscall of the host's own (a
+other signal), so it never interrupts a syscall of the host's own (a
 poll, a read of stdin) and is never delivered: KVM blocks it again as
 KVM_RUN returns, and `Profile::sample` takes it with a zero-timeout
 `sigtimedwait`, records the guest's rip, and the run goes

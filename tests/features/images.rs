@@ -507,7 +507,7 @@ fn a_write_to_urandom_reseeds() {
         let cmd = ["sh", "-c", &script];
         let path = format!("PATH={}", picobox_host::oci::DEFAULT_PATH);
         let run = picobox_tests::test_run(&cmd, &[&path], "/");
-        let header = picobox_host::journal::Header { image: String::new(), run, counter: None };
+        let header = picobox_host::journal::Header { image: String::new(), run };
         let (first, journal) = picobox_tests::record(busybox(), &header, Default::default(), true);
         assert_eq!(picobox_tests::replay(busybox(), &journal, true), first, "a replay differs");
         first.0.output

@@ -39,13 +39,11 @@ kernel's 512 KiB slot (`KERNEL_SLOT`), and the 512 KiB call area
 (`HYPERCALL_AREA`: `Shared`, which holds the boot block at boot). The
 host checks the kernel fits its slot as it builds (an assert on
 `KERNEL`; an unoptimized kernel would outgrow it, so debug builds
-compile it with `opt-level = 1`). At 2 MiB, a page of what the kernel
-publishes for the host (`PUBLISHED`: its clock, `CLOCK`, which a
-watchdog reads while the guest runs). Then the kernel's tables of RAM's
+compile it with `opt-level = 1`). From 2 MiB, the kernel's tables of RAM's
 frames, each at a fixed base with room for the limits (RAM 64 GiB, the
 image's layers 128 GiB and its metadata 128 GiB, 64 million inodes,
-which the host checks before a boot: `picobox_host::boot`): each 2 MiB
-page's free count just past that page (`FREE_COUNTS`), each frame's share count at
+which the host checks before a boot: `picobox_host::boot`): the free
+counts of RAM's 2 MiB pages at 2 MiB (`FREE_COUNTS`), each frame's share count at
 4 MiB (`SHARE_COUNTS`), the free lists' slots at 256 MiB
 (`FREE_SLOTS`), and the image's inodes' at 512 MiB (`INODE_SLOTS`).
 RAM starts at 1 GiB (`RAM`), past all the boot page tables map at
@@ -247,15 +245,14 @@ at fixed bases cost it about 12 KB of the serving process's memory at 2
 GiB and 4 KB at 16 GiB against their packed layout before (two 4 KiB
 pages of the guest's at 2 GiB): the tables no longer share pages, and
 RAM's top frames' share counts end on a page's end, so the image's
-start the next. The clock's page, which only `--preempt`'s watchdog
-reads, is one of them.
+start the next.
 
 Memory goes back to the host when the VM has been idle a while (a live
 environment between commands), and before a branch or a snapshot, both the host's
 doing, which the guest never sees: nothing of it is journaled, and a
 replay has nothing to do for it. The kernel counts each 2 MiB page's
 frames on its free lists as it frees and takes them (abi's
-`FREE_COUNTS`, a u16 a page past the clock's, `FreeLists::count`), and
+`FREE_COUNTS`, a u16 a page at 2 MiB, `FreeLists::count`), and
 a page whose count is all its frames is free whole. When no thread can
 run, the scheduler POLLs for the host channels its threads await, stdin
 among them, until its soonest timer (`net::wait`); a live host's wait
@@ -266,8 +263,7 @@ back. The host reads the counts only with the vCPU stopped at that
 POLL, on its own thread, before it answers: the guest is never inside
 an allocation, so the counts are a finished state (the VMM's
 `Memory::give_back` takes `&mut`, which only the run loop, through
-`Host::respond`'s `give_back`, and a host holding a stopped VM have; the
-preemption watchdog has neither). The counts are the guest's words: the
+`Host::respond`'s `give_back`, and a host holding a stopped VM have). The counts are the guest's words: the
 host makes each address from a count's index, within RAM, never the
 kernel's part (the call area's among it). Ten seconds outlasts an agent's
 wait between commands: a model's turn is seconds (Crab's median 3.34 s), so the

@@ -4,9 +4,8 @@
 //!
 //! ```text
 //! 0 .. RAM        the kernel's: the boot page tables, its stack, itself
-//!                 and the call area in the first 2 MiB, then the page it
-//!                 publishes (PUBLISHED), then its tables, each at a fixed
-//!                 base (`LAYOUT` below)
+//!                 and the call area in the first 2 MiB, then its tables,
+//!                 each at a fixed base (`LAYOUT` below)
 //! RAM             RAM, Boot::ram long: its frames, the kernel's to hand
 //!                 out (docs/memory.md)
 //! RAM + Boot::ram the image: its layers (picobox-image), then its
@@ -29,23 +28,21 @@ use crate::Shared;
 /// kernel; the kernel, a flat binary linked at its slot's start
 /// (picobox-kernel/build.rs), all of it and its bss within the slot (the
 /// host asserts it); and the call area, `Shared`, which holds the boot
-/// block at boot. Then, past the page the kernel publishes (`PUBLISHED`),
-/// the kernel's tables of RAM's frames, off its heap,
-/// which counts the frames it takes, and reached through the direct map,
-/// so boot maps nothing for them; each has room for the limits, and the
-/// host backs only the pages written.
+/// block at boot. Then, from 2 MiB, the kernel's tables of RAM's frames,
+/// off its heap, which counts the frames it takes, and reached through
+/// the direct map, so boot maps nothing for them; each has room for the
+/// limits, and the host backs only the pages written.
 pub const BOOT_PAGE_TABLES: (u64, u64) = (0x1000, 0x4000);
 pub const KERNEL_STACK: (u64, u64) = (KERNEL_SLOT.0 - KERNEL_STACK_SIZE, KERNEL_SLOT.0);
 pub const KERNEL_SLOT: (u64, u64) = (0x10_0000, 0x18_0000);
-pub const HYPERCALL_AREA: (u64, u64) = (KERNEL_SLOT.1, PUBLISHED);
+pub const HYPERCALL_AREA: (u64, u64) = (KERNEL_SLOT.1, FREE_COUNTS.0);
 /// Each 2 MiB page of RAM's frames on the kernel's free lists, a u16 a
 /// page, kept as frames are freed and taken: a page whose count is
 /// `HUGE_PAGE_FRAMES` is all free, and the host takes it back while the
 /// guest waits idle and before a branch (picobox-vmm's `give_back`),
 /// reading the counts only while the vCPU is stopped at a call, never
 /// inside an allocation. Read as the guest's words, never trusted.
-pub const FREE_COUNTS: (u64, u64) =
-    table(PUBLISHED + PUBLISHED_SIZE, RAM_MAX / HUGE_PAGE_SIZE, FREE_COUNT_BYTES);
+pub const FREE_COUNTS: (u64, u64) = table(2 << 20, RAM_MAX / HUGE_PAGE_SIZE, FREE_COUNT_BYTES);
 /// How many hold each frame of RAM and then of the layers, less one
 /// (picobox-kernel's frame.rs): RAM's from its first, the layers' right
 /// after RAM's last.
@@ -100,16 +97,6 @@ pub const INODES_MAX: u64 = 64 << 20;
 const RAM_FRAMES: u64 = RAM_MAX / PAGE_SIZE;
 
 pub const PAGE_SIZE: u64 = 4096;
-/// What the kernel publishes for the host, after the first 2 MiB, in
-/// whole pages of its own (the host reads them while the guest runs, the
-/// call area only while it is stopped): `CLOCK`, its clock.
-pub const PUBLISHED: u64 = 2 << 20;
-const PUBLISHED_SIZE: u64 = PAGE_SIZE;
-/// The kernel's time since boot, in ns, a u64: its counter itself
-/// (picobox-kernel's time.rs), which every syscall moves, so a host's
-/// watchdog sees a program running on without one (picobox-host's
-/// preempt.rs). Read as the guest's word alone, never trusted.
-pub const CLOCK: u64 = PUBLISHED;
 /// The host's large pages, which back RAM but its first and last, and
 /// what the host takes back; RAM is a whole number of them, so each of the
 /// image's files starts on one and the host and KVM map its page cache's

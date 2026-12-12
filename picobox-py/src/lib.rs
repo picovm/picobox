@@ -297,7 +297,7 @@ impl Snapshot {
 #[pyfunction]
 #[pyo3(signature = (
     image, args=Vec::new(), *, memory=None, publish=None, journal=None,
-    cwd=None, name=None, entrypoint=None, console=false, preempt=false, detach=false, timeout=None,
+    cwd=None, name=None, entrypoint=None, console=false, detach=false, timeout=None,
 ))]
 #[allow(clippy::too_many_arguments)] // Python's keywords, `pbox run`'s flags
 fn run(
@@ -311,7 +311,6 @@ fn run(
     name: Option<String>,
     entrypoint: Option<String>,
     console: bool,
-    preempt: bool,
     detach: bool,
     timeout: Option<f64>,
 ) -> PyResult<Env> {
@@ -344,9 +343,6 @@ fn run(
     }
     if console {
         flags.push("--console".into());
-    }
-    if preempt {
-        flags.push("--preempt".into());
     }
     let rest = [flags, vec![image], args].concat();
     started(py, &["run", "-d"], rest, detach, limit(timeout)?)

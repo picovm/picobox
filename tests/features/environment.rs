@@ -405,7 +405,7 @@ fn the_background_runs_between_commands() {
 #[test]
 fn a_command_runs_beside_a_busy_main_process() {
     let busy = ["sh", "-c", "while :; do echo; done >/dev/null"];
-    let served = Served::start_on("busy-main", "busybox", &busy, false, None);
+    let served = Served::start_on("busy-main", "busybox", &busy, false);
     let (answered, answer) = std::sync::mpsc::channel();
     let env = served.env.clone();
     thread::spawn(move || {
@@ -418,53 +418,6 @@ fn a_command_runs_beside_a_busy_main_process() {
     let within = std::time::Duration::from_millis(100);
     assert_eq!(answer.recv_timeout(within), Ok(out("", 0)), "true not answered within {within:?}");
     served.stop();
-}
-
-/// An idle environment under --preempt costs the host nothing: its
-/// watchdog sleeps while the VM waits in its POLL (busybox's, with no
-/// deadline), so no other thread of this process runs over three seconds
-/// of it (one ticking would, twice a second: 1,000 idle VMs' took 1.7 s
-/// of a core a minute). And it wakes at the next call's end: a spinner
-/// beside a sleeper is stopped, and the sleeper's time passes.
-#[test]
-fn an_idle_environment_under_preempt_wakes_nothing() {
-    let Ok(event) = picobox_host::preempt::event() else {
-        return eprintln!("no conditional-branch event known for this CPU: not run");
-    };
-    let served = Served::start_on("idle", "busybox", &["true"], false, Some(event));
-    assert_eq!(run(&served.env, "", &["true"]), out("", 0));
-    // The watchdog's looks after the command, before it sleeps again.
-    thread::sleep(std::time::Duration::from_secs(2));
-    let before = timeslices();
-    thread::sleep(std::time::Duration::from_secs(3));
-    let after = timeslices();
-    // A thread started since (another test's) is not this one's.
-    let ran = |(tid, stat): &(&String, &String)| before.get(*tid).is_some_and(|was| was != *stat);
-    let woke: Vec<_> = after.iter().filter(ran).collect();
-    assert_eq!(woke, [], "this process's other threads ran, each (tid, schedstat)");
-    let spinner = "while :; do :; done & sleep 1; kill $!; echo slept";
-    assert_eq!(run(&served.env, "", &["sh", "-c", spinner]), out("slept\n", 0));
-    served.stop();
-}
-
-/// Each of this process's threads but this one, by tid: its schedstat,
-/// which any run of it changes.
-fn timeslices() -> std::collections::BTreeMap<String, String> {
-    let own = fs::read_link("/proc/thread-self").unwrap();
-    let own = own.file_name().unwrap().to_str().unwrap().to_owned();
-    let mut runs = std::collections::BTreeMap::new();
-    for task in fs::read_dir("/proc/self/task").unwrap() {
-        let tid = task.unwrap().file_name().into_string().unwrap();
-        if tid == own {
-            continue;
-        }
-        // One ended since it was listed has none.
-        let Ok(schedstat) = fs::read_to_string(format!("/proc/self/task/{tid}/schedstat")) else {
-            continue;
-        };
-        runs.insert(tid, schedstat);
-    }
-    runs
 }
 
 /// Files in and out as commands, `cat` with stdin and stdout: every byte
@@ -861,25 +814,18 @@ struct Served {
 
 impl Served {
     fn start(name: &str) -> Served {
-        Served::start_on(name, "busybox", &["true"], false, None)
+        Served::start_on(name, "busybox", &["true"], false)
     }
 
     /// Of python, its listeners the host's too at `LISTEN_AT`, as `pbox
     /// run -d --publish`'s are at its address.
     fn listening(name: &str) -> Served {
-        Served::start_on(name, "python", &["true"], true, None)
+        Served::start_on(name, "python", &["true"], true)
     }
 
     /// Of `image`, its own command `cmd` (`true` ends at once; the
-    /// environment lives on), its branches counted by `counter`
-    /// (`--preempt`) if given.
-    fn start_on(
-        name: &str,
-        image: &str,
-        cmd: &[&str],
-        listening: bool,
-        counter: Option<u64>,
-    ) -> Served {
+    /// environment lives on).
+    fn start_on(name: &str, image: &str, cmd: &[&str], listening: bool) -> Served {
         let one = FORKING.lock().unwrap_or_else(PoisonError::into_inner);
         // Short: a socket's path has at most 107 bytes.
         let dir = PathBuf::from(format!("/tmp/pbox-env-{}-{name}", process::id()));
@@ -892,7 +838,6 @@ impl Served {
                 serve: true,
                 ..test_run(&[], &[&format!("PATH={DEFAULT_PATH}")], "/")
             },
-            counter,
         };
         Served { _one: Some(one), ..Served::serve(&dir, "env", header, None, listening) }
     }
@@ -936,9 +881,7 @@ impl Served {
                 let host = Record::new(env, journal, &header).unwrap();
                 let vm = match snapshot {
                     Some(snapshot) => snapshot.resume().unwrap(),
-                    None => {
-                        picobox_host::boot_counted(image(&header.image), &header, true).unwrap()
-                    }
+                    None => picobox_host::boot(image(&header.image), &header.run, true).unwrap(),
                 };
                 picobox_host::env::serve(vm, host, Some(record)).unwrap();
                 if process::id() != pid {

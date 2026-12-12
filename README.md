@@ -94,9 +94,7 @@ docker gives ([tests/commands](tests/commands/commands.json), [tests/apps](tests
 
 - x86-64 Linux hosts with KVM only.
 - One vCPU per environment. Threads switch at system calls; a thread that
-  spins without making one is preempted only with `--preempt`, which needs
-  an Intel CPU's branch counter and journals each preemption so replay
-  stays exact.
+  spins without making one keeps the CPU until it does.
 - Picobox implements the Linux interface that programs were found to
   need (189 of Linux's 385 system calls), not all of it. A missing call
   fails as an older Linux would, and is logged.

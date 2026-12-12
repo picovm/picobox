@@ -9,7 +9,7 @@ pub mod cases;
 use picobox_abi::*;
 use picobox_host::journal::{self, Header, Record, Replay};
 use picobox_host::oci::EARLIEST;
-use picobox_host::{Exit, Input, Layer, Live, Ran, Run, Source, Vm};
+use picobox_host::{Exit, Host, Input, Layer, Live, Ran, Run, Source, Vm};
 use picobox_image::{Builder, Changeset, Kind, Node};
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
@@ -186,7 +186,7 @@ pub fn vm_console(
     stdin: Option<&[u8]>,
 ) -> (Outcome, String) {
     let run = test_run(cmd, env, cwd);
-    let header = Header { image: String::new(), run, counter: None };
+    let header = Header { image: String::new(), run };
     // Stdin all at once, or none.
     let input = stdin.map(|s| Some(s.to_vec())).into_iter().collect();
     let host = Captured { input, ..Captured::default() };
@@ -226,7 +226,7 @@ pub fn vm_instructions(image: &[Layer], cmd: &[&str]) -> (Outcome, u64) {
 /// Run `run` on `image`, served by `host`, a live `Captured` or a journal
 /// wrapping one, which `finish` unwraps: the outcome, and the kernel's console
 /// (if `console`).
-pub fn run_on<H: picobox_host::Preempts>(
+pub fn run_on<H: Host>(
     image: &[Layer],
     run: &Run,
     console: bool,
@@ -285,7 +285,7 @@ pub fn free_port() -> u16 {
 pub fn replay(image: &[Layer], journal: &[u8], console: bool) -> (Outcome, String) {
     let (header, _) = journal::parse(journal).unwrap();
     let mut replay = Replay::new(Captured::default(), journal).unwrap();
-    let mut vm = picobox_host::boot_counted(image, &header, console).unwrap();
+    let mut vm = picobox_host::boot(image, &header.run, console).unwrap();
     let ran = picobox_host::run(&mut vm, &mut replay);
     let ran = ran.unwrap_or_else(|e| panic!("{e}: the journal kept at {}", kept(journal)));
     let exit = exited(ran);

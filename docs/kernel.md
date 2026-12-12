@@ -135,7 +135,7 @@ field: boot makes its inode and holds it for good, so its slot in
 | Pseudo-terminals | `pty.rs` | the next one's number | boot |
 | Sockets inside the guest | `socket.rs` | the sockets bound to ports (`BOUND`: by family, type, and port; a Unix one's path name holds it), those bound to an abstract name (`ABSTRACT`), the next ephemeral port | boot; a port's entry goes with its socket (`Drop`), an abstract name's at the next bind after its socket dropped |
 | Host channels (`CHANNELS`, `EDGES`, `AHEAD`) | `net.rs` | each channel's `Readiness`: what the next POLL asks of it, what the last POLL that asked of it found, its last edge, whether the host lost it (a stream's receive error is its `HostChannel`'s); the edges so far, numbered across channels; what came on CONTROL and isn't read yet (stdin read ahead) | a channel at its hangup; its `asked` at each POLL; the edges only move on |
-| Clocks (`CLOCK`) | `time.rs` | `Clock`: time since boot, the boot time, rdtsc's noise's generator | boot; they only move on |
+| Clocks (`CLOCK`) | `time.rs` | `Clock`: time since boot (first, `repr(C)`: the trace's time column, which `picobox-host/src/profile.rs` reads at the symbol build.rs finds), the boot time, rdtsc's noise's generator | boot; they only move on |
 | The random generator (`RANDOM`) | `pseudo.rs` | its state | boot; it only moves on |
 | The hypercall's side (`CALLS`) | `hypercall.rs` | `Calls`: a POLL's pairs (kept for their room), whether it logs, the hashes of what `missing` has logged | boot |
 | The CPU's tables | `arch.rs` | GDT, TSS, IDT | boot |
@@ -176,8 +176,7 @@ faults in the kernel), and arch.rs's five `#[unsafe(naked)]` entry stubs
 
 What nothing checks, stated plainly:
 
-- `Global`'s rule: one CPU, no preemption in the kernel (the VMM's,
-  with `--preempt`, comes only in user mode), no interrupts, and no `&mut`
+- `Global`'s rule: one CPU, no preemption, no interrupts, and no `&mut`
   from `get` held across a call that may `get` the same state again (a
   page fault counts as such a call, as it takes the space, `mm()`, so no
   syscall holds the space across an access to the program's memory:
@@ -232,8 +231,7 @@ compiler update or an inlining change could end, not a guarantee.
   `fire_alarms`, `look`, `next_runnable`, `switch`, and `idle`;
   `fire_alarms` held the process list across `signal::send`; and
   `end_process` held its process across `set_alarm` and across
-  `processes()`, which yields it too. `preempted` held `SCHED` across
-  `soonest` and `idle`. Fixed: clone takes its thread from the table it
+  `processes()`, which yields it too. Fixed: clone takes its thread from the table it
   holds; `fire_alarms` finds each due process afresh; the others use
   what they hold before the call (reschedule `SCHED` only up to its
   slice's count, `end_process` a copy of its pid and its own exit,

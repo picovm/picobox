@@ -474,7 +474,7 @@ impl Building<'_> {
         let journal = journal.to_str().ok_or("a data directory not UTF-8")?;
         let opts = env::Options { journal: Some(journal), ..Default::default() };
         one_thread()?;
-        let header = Header { image: hex.clone(), run, counter: None };
+        let header = Header { image: hex.clone(), run };
         let env = env::start(self.data, &format!("sha256:{hex}"), &layers, header, &opts)?;
         let out = &mut io::stderr(); // stdout is the image's digest
         let err = &mut io::stderr();

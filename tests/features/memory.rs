@@ -520,7 +520,7 @@ print(os.waitpid(pid, 0)[1], m[:1])'";
 fn in_128_mib(script: &str) -> Outcome {
     let env = [&format!("PATH={}", picobox_host::oci::DEFAULT_PATH)[..]];
     let run = Run { ram: 128 << 20, ..test_run(&["sh", "-c", script], &env, "/") };
-    let header = picobox_host::journal::Header { image: String::new(), run, counter: None };
+    let header = picobox_host::journal::Header { image: String::new(), run };
     let python = image(&reference("python"));
     let ((first, log), journal) = record(python, &header, Captured::default(), true);
     println!("{}{log}[{:?}]", first.output, first.exit);
@@ -873,7 +873,7 @@ fn the_console_is_no_part_of_a_run() {
 dd if=/dev/zero of=/f bs=4k count=100000 2>&1";
     let busybox = image(&reference("busybox"));
     let run = Run { ram: 64 << 20, ..test_run(&["sh", "-c", script], &["PATH=/bin"], "/") };
-    let header = picobox_host::journal::Header { image: String::new(), run, counter: None };
+    let header = picobox_host::journal::Header { image: String::new(), run };
     let (first, journal) = record(busybox, &header, Captured::default(), false);
     assert!(first.0.output.contains("records out"), "{}", first.0.output);
     for console in [false, true] {

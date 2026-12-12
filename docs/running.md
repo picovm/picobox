@@ -38,9 +38,7 @@ the data directory by `oci::config`; the kernel never sees it) gives
 the entrypoint and command, which `--entrypoint` and the command line
 override (`Config::argv`), and the rest of the run (`Config::run`, which
 the tests use too): RAM (2 GiB, or `-m` as `512m` or `8g`; files are
-not in it), preemption (off, or
-`--preempt`: `processes.md`; refused on a CPU whose branch counter
-isn't known, and with `--trace`, whose breakpoints both would take), the
+not in it), the
 environment (the image's, each `-e K=V` setting K; init adds Docker's
 defaults: below), and the working directory, which the boot block
 passes to the kernel (created if missing). Destroying a VM takes
@@ -79,12 +77,8 @@ part in it. The fields, in order:
   pinned one would read nothing once it lost its counter). It is opened
   only under `--stat`: opening and reading it cost a cold `pbox run
   true` about 28 us, 1.6% of its 1.7 ms.
-- `branches` and `conditional_branches`: the guest's branches retired
-  (`profile::BRANCHES`, perf's `branches:G`) and its conditional ones
-  (`profile::conditional_branches`, the raw event perf names
-  `br_inst_retired.conditional`, only where the PMU is one its table
-  knows, as sysfs's `caps/pmu_name` names it, `skylake` or `icelake`:
-  others may encode it otherwise, or have none), by counters opened as the instructions' is, and
+- `branches`: the guest's branches retired
+  (`profile::BRANCHES`, perf's `branches:G`), by a counter opened as the instructions' is, and
   unavailable where it is. Branches repeat exactly from run to run, the
   instructions only to about 1 ppm: a host interrupt inside a `rep`
   string instruction counts it twice, where no branch retires twice
@@ -727,7 +721,7 @@ ABI, one build for every Python from 3.9), so a Python harness drives
 environments with the client `pbox` is, no protocol of its own:
 
 - `picobox.run(image, args=[], *, memory=, publish=, journal=, cwd=,
-  name=, entrypoint=, console=, preempt=False, detach=False, timeout=None) -> Env`, `pbox
+  name=, entrypoint=, console=, detach=False, timeout=None) -> Env`, `pbox
   run -d`'s flags (`memory` in bytes, or a size as `-m` takes it: `8g`;
   `publish` a free address by default, an address as `--publish` takes
   it, `False` for `--no-publish`);
