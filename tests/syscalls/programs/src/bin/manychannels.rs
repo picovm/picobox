@@ -2,7 +2,8 @@
 //! processes, each with 1,000 datagram sockets (a host socket each in the
 //! VM, dialed at connect), all blocked in one poll of theirs, with a
 //! timeout, at the same time. Each poll ends at its timeout, finding
-//! nothing.
+//! nothing: it asks for no events, so a stray datagram (another test's,
+//! to a port one of these took) doesn't count.
 
 #![no_std]
 #![no_main]
@@ -29,7 +30,7 @@ fn main() -> u64 {
             for p in &mut fds {
                 let s = syscall3(__NR_socket, AF_INET as u64, SOCK_DGRAM as u64, 0) as u64;
                 syscall3(__NR_connect, s, to.as_ptr() as u64, to.len() as u64);
-                *p = s | (POLLIN as u64) << 32; // a struct pollfd
+                *p = s; // a struct pollfd, its events none
             }
             guest::read(go, &mut [0]);
             let n = syscall4(__NR_poll, fds.as_mut_ptr() as u64, SOCKETS as u64, 100, 0);
