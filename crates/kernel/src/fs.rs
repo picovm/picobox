@@ -18,6 +18,7 @@ use alloc::rc::{Rc, Weak};
 use alloc::vec::Vec;
 use core::cell::RefCell;
 use core::ops::{Bound, Range};
+use kernook_abi::Log;
 use kernook_image::index::{Index, Inode, key};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
@@ -530,7 +531,7 @@ pub fn lookup(dirfd: u64, path: &[u8], follow: bool) -> Result<NodeRef> {
     let found = resolve(&start(dirfd)?, path, follow);
     // The log asked first: ENOENT is the commonest answer (PATH, imports).
     let logged = || [&b"/proc/"[..], b"/sys/", b"/dev/"].iter().any(|dir| path.starts_with(dir));
-    if *crate::vmm::LOGGING.get() && matches!(found, Err(ENOENT)) && logged() {
+    if *crate::vmm::LOG_LEVEL.get() != Log::Off && matches!(found, Err(ENOENT)) && logged() {
         crate::missing!("{}", alloc::string::String::from_utf8_lossy(path));
     }
     found

@@ -139,19 +139,16 @@ pub fn stdin_read(buf: &mut [u8]) -> usize {
     n
 }
 
-/// Whether the kernel sends its log: only when the host reads it (the
-/// boot block's `log`), so a run nobody watches spends nothing on it.
-pub static LOGGING: Global<bool> = Global::new(false);
-/// Whether the log has a line per syscall too (`--log=trace`; main.rs's
-/// `trace`).
-pub static TRACING: Global<bool> = Global::new(false);
+/// What the kernel logs (the boot block's `log`; main.rs's `trace` for
+/// `Log::Trace`'s lines).
+pub static LOG_LEVEL: Global<kernook_abi::Log> = Global::new(kernook_abi::Log::Off);
 
 /// Something a program asked for that isn't there (a syscall, a path under
 /// /proc or /sys, a flag; see kernel.md), logged the first time only: a
 /// run's log says what to add next.
 pub fn missing(what: fmt::Arguments) {
     static SEEN: Global<BTreeSet<String>> = Global::new(BTreeSet::new());
-    if *LOGGING.get() && SEEN.get().insert(alloc::format!("{what}")) {
+    if *LOG_LEVEL.get() != kernook_abi::Log::Off && SEEN.get().insert(alloc::format!("{what}")) {
         log!("missing {what}");
     }
 }

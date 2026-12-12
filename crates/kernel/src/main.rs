@@ -89,7 +89,7 @@ pub type Result<T> = core::result::Result<T, u32>;
 macro_rules! log {
     ($($arg:tt)*) => {{
         use core::fmt::Write as _;
-        if *$crate::vmm::LOGGING.get() {
+        if *$crate::vmm::LOG_LEVEL.get() != kernook_abi::Log::Off {
             let _ = writeln!($crate::vmm::Log, $($arg)*);
         }
     }};
@@ -118,8 +118,7 @@ extern "C" fn kmain() -> ! {
     arch::init();
     // The boot information's fixed part, as the VMM wrote it.
     let boot = unsafe { BOOT.cast::<kernook_abi::Boot>().read_unaligned() };
-    *vmm::LOGGING.get() = boot.log;
-    *vmm::TRACING.get() = boot.trace;
+    *vmm::LOG_LEVEL.get() = boot.log;
     time::init(boot.boot_time_ns);
     let index = unsafe { kernook_image::index::Index::at(phys(boot.memory + boot.index)) };
     frame::init(boot.memory, boot.index + index.span() as u64);
@@ -155,7 +154,7 @@ extern "C" fn kmain() -> ! {
 extern "C" fn handle_syscall(frame: &mut TrapFrame) {
     proc::awaits().clear(); // a new try, which finds anew
     let ret = syscall(frame);
-    if *vmm::TRACING.get() {
+    if *vmm::LOG_LEVEL.get() == kernook_abi::Log::Trace {
         trace(frame, ret);
     }
     match ret {

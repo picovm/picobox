@@ -61,7 +61,7 @@ run pauses in one place. There are no messages and no queues: a channel's bytes 
 the host socket's own buffers, which also do the flow control, until a
 call takes them. Channels 0 to 3 exist from boot: `STDIN`, `STDOUT`,
 `STDERR` (`nook run` keeps them apart, as `docker run` does), and `LOG`,
-the kernel's log, sent only if the boot block's `log` asks (`nook run
+the kernel's log, sent only if the boot block's `log` (a level: `Off`, `On`, or `Trace`) asks (`nook run
 --log` shows it on stderr, so a program's output is its own, as under
 docker). The guest numbers the connections it dials, the lowest number
 from 4 (`FIRST_DIALED`) it isn't using, so a DIAL's answer carries no

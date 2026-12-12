@@ -137,13 +137,22 @@ pub struct Boot {
     pub envc: u32,
     /// Whether fd 0 reads stdin (channel STDIN); otherwise it is /dev/null.
     pub stdin: bool,
-    /// Whether the kernel sends its log (channel LOG): only when someone
-    /// reads it.
-    pub log: bool,
-    /// Whether the log has a line per syscall (`nook run --log=trace`).
-    pub trace: bool,
+    /// What the kernel sends on channel LOG.
+    pub log: Log,
     /// RAM, in bytes.
     pub memory: u64,
+}
+
+/// What the kernel logs: nothing, its messages, or those and a line per
+/// syscall (`nook run --log`, `--log=trace`). Only someone reading it
+/// asks, so a run nobody watches spends nothing on it.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Log {
+    #[default]
+    Off,
+    On,
+    Trace,
 }
 
 // ## The calls

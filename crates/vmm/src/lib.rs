@@ -22,6 +22,7 @@ mod arch;
 mod net;
 
 pub use arch::State;
+pub use kernook_abi::Log;
 pub use net::Net;
 
 /// The host's time, in ns since 1970: what answers that bring something
@@ -31,16 +32,6 @@ pub use net::Net;
 fn host_time() -> u64 {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
     now.map_or(0, |d| d.as_nanos() as u64)
-}
-
-/// What the kernel logs (`Host::log`): nothing, its messages, or those
-/// and a line per syscall.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub enum Log {
-    #[default]
-    Off,
-    On,
-    Trace,
 }
 
 /// What a VM runs: a command, as `docker run` gives it.
@@ -244,8 +235,7 @@ impl Vm {
             argc: run.cmd.len() as u32,
             envc: run.env.len() as u32,
             stdin: run.stdin,
-            log: log != Log::Off,
-            trace: log == Log::Trace,
+            log,
             memory: ram,
         };
         let mut boot = vec![0; size_of::<Boot>()];

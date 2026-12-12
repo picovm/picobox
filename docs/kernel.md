@@ -103,10 +103,10 @@ connecting (no effect); a socket of a family, type, or
 protocol not there (`EAFNOSUPPORT`, or `EOPNOTSUPP`, `EINVAL`; netlink's
 `EINVAL`, for ZeroMQ: `network.md`). What is approximated on
 purpose, without a log, is a known difference from Linux. The kernel sends its log only
-when the boot block asks (`vmm::LOGGING`: `nook run --log`, the benchmark
-runners, and the tests); otherwise `log!` and `missing` do nothing, not
-even format their message. With `--log=trace` (the boot block's `trace`,
-`vmm::TRACING`) `handle_syscall` logs a line per syscall: virtual time
+when the boot block's level asks (its `log`, a `Log`, kept in
+`vmm::LOG_LEVEL`: `On` for `nook run --log`, the benchmark runners, and
+the tests); otherwise `log!` and `missing` do nothing, not even format
+their message. At `Trace` (`--log=trace`) `handle_syscall` logs a line per syscall: virtual time
 in ns, the thread, the number, the first three arguments in hex, and the
 result (an errno negative, `wait` for a syscall that must wait, each
 retry a line of its own, but for a futex wait's end, a wake's or a
