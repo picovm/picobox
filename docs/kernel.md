@@ -118,7 +118,7 @@ once boot makes it (`FRAMES`, `FS`, the root, /proc's numbers) is a
 | State | File | Holds | Reset |
 |---|---|---|---|
 | Threads and processes (`TASKS`) | `process.rs` | each thread's registers, FPU, signals (`signal::ThreadSignals`), and what its syscall waits on (`sched::ThreadSched`: `awaits`, `keys`); each process's ids, handlers, pending signals and last child's exit (`signal::ProcessSignals`), alarm (`Process.alarm`), space, and fds (`fd::Files`, with the fd limit); the running thread | pid 1 at boot; a thread's waits at each try of its syscall; at exec, the handlers, the other threads, the FPU, the alternate stack; at exit, the threads, a zombie until waited for |
-| The scheduler (`SCHED`) | `sched.rs` | the run queue and the soonest deadline, the waiters' lists, the earliest alarm, and its counts (wakes, the last wait's number, a yield, the syscalls since the last look) | boot; the syscalls' count at each look (`look`, at a reschedule once 1,000 syscalls passed since the last, asks the VMM, timeout 0, for the host channels blocked threads await, and makes no WAIT when nothing is awaited) |
+| The scheduler (`SCHED`) | `sched.rs` | the run queue and the soonest deadline, the waiters' lists, the earliest alarm, and its counts (wakes, the last wait's number, a yield, the syscalls since the last look) | boot; the syscalls' count at each look (`look`, at a reschedule once 1,000 syscalls passed since the last, asks the VMM, timeout 0, for the host channels blocked threads await, and makes no POLL when nothing is awaited) |
 | Address spaces (`Mm`, a process's `MmRef`) | `mm.rs` | VMAs and page tables | replaced at exec; freed by the last process or thread holding it |
 | Fd tables (`Files`, the process's) | `fd.rs` | each fd's open file and close-on-exec, the working and root directories, the umask | close-on-exec fds at exec; dropped at exit |
 | Record locks (`LOCKS`) | `fd.rs` | each lock's file (by inode number, the list sorted by it), process, byte range, and kind | boot; a lock goes at its unlock, or as its process closes any fd of the file (an exit closes them all) |
@@ -129,17 +129,17 @@ once boot makes it (`FRAMES`, `FS`, the root, /proc's numbers) is a
 | `/proc` | `pseudo.rs` | its inode numbers and its own names | boot |
 | Pseudo-terminals | `pty.rs` | the next one's number | boot |
 | Sockets inside the guest | `socket.rs` | the sockets bound to ports (`BOUND`: by family and port; a Unix one's name holds it), the next ephemeral port | boot; an entry goes with its socket (`Drop`) |
-| Host channels | `net.rs` | each dialed channel's last edge; the last WAIT's channels and responses | a channel at its hangup; the WAIT's lists at each WAIT |
+| Host channels | `net.rs` | each dialed channel's last edge; the last POLL's channels and responses | a channel at its hangup; the POLL's lists at each POLL |
 | Clocks (`CLOCK`) | `sched.rs` | `Clock`: time since boot, the boot time, rdtsc's noise's generator | boot; they only move on |
 | The random generator (`RANDOM`) | `pseudo.rs` | its state | boot; it only moves on |
-| The VMM's side (`PORT`) | `hypercall.rs` | `Port`: a WAIT's pairs (kept for their room), stdin read ahead, whether it logs, the hashes of what `missing` has logged | boot |
+| The VMM's side (`PORT`) | `hypercall.rs` | `Port`: a POLL's pairs (kept for their room), stdin read ahead, whether it logs, the hashes of what `missing` has logged | boot |
 | The CPU's tables | `arch.rs` | GDT, TSS, IDT | boot |
 | Debug counters | `frame.rs` | for the trace line and the tests: allocations, frames taken (read by `kernook-cli/src/profile.rs`) | boot |
 
 **unsafe.** Each unsafe operation is its own block with a `// SAFETY:`
 comment naming what it relies on; `main.rs` denies `unsafe_op_in_unsafe_fn`
 and clippy's `undocumented_unsafe_blocks`, so a new one without its comment
-fails the lints. A comment is a claim, not a proof: nothing checks it. 41
+fails the lints. A comment is a claim, not a proof: nothing checks it. 40
 blocks, by what they touch:
 
 - System registers and instructions, 11: `arch.rs` 8 (the boot setup of
@@ -150,8 +150,8 @@ blocks, by what they touch:
   iovec's read, a C string's bytes, the touch that faults a page in, all
   in a range `check` passed: in the program's half, where a bad access is
   absorbed) and `poll.rs` 2 (a program's pollfds by `read_head`).
-- The hypercall port, 3 (`hypercall.rs`: the call area as `Shared`, the
-  port's `out`, the response's head by abi's `read_head`).
+- The hypercall port, 2 (`hypercall.rs`: the call area as `Shared`, and the
+  port's `out`; the response's head is read by abi's safe `Response::read`).
 - The statics, 2: `Global::get` and `Late::get` (`assume_init_mut`).
 - Raw pointers and plain data, 18: RAM through the direct map, 8
   (`frame.rs`'s frame tables and the inode table carved past FRAME_LISTS
@@ -323,8 +323,8 @@ buffer over a gap would grow the record until RAM ran out, or go out
 as zeros without end. So do `/dev/zero`'s read and `getrandom`'s (a
 page at a time), a file's read (`fs::read_pages`, a page; a hole of a
 TiB too) and write (`fs::write`, a page), and a write to stdout or
-stderr (a SEND on STDOUT or STDERR, `MAX_SEND`); a pipe's or a socket's write, and every read
-but those, copy at most a buffer's or a SEND's worth, bounded already.
+stderr (a WRITE on STDOUT or STDERR, `MAX_WRITE`); a pipe's or a socket's write, and every read
+but those, copy at most a buffer's or a WRITE's worth, bounded already.
 A syscall about to act for good on what it read fails first:
 `read_struct`, `read_bytes`, and `cstr` are `EFAULT` once a fault was
 absorbed (a signal mask, an action, an address, clone3's arguments, a
@@ -343,12 +343,12 @@ syscall too (`user::write_if_mapped`, `read_if_mapped`): each fault is
 put back at once and the access fails, so no syscall around them fails
 for it. A page no mapping gives (a shared mapping's far past its
 file's end, SIGBUS's) so kills the process or is skipped, not a panic. It reaches the
-VMM through `hypercall.rs`: a guest makes hypercalls, of eleven kinds, each written by abi's `encode`,
+VMM through `hypercall.rs`: a guest makes hypercalls, of nine kinds, each written by abi's `encode`,
 through the port, one per VM exit, a request and its response
 (`hypercall::call`), and over them output, the run's end, the kernel's log,
 frames given back, waits (`hypercall::wait`), and stdin, which
-`hypercall::stdin_read` keeps ahead of the reads (a live environment's RECV on STDIN finds none yet (-EAGAIN) and the reader waits in a WAIT, other threads running; only `nook run -i` has the
-VM wait in the RECV on STDIN); the network's calls are `net.rs`'s (`network.md`).
+`hypercall::stdin_read` keeps ahead of the reads (a live environment's READ on STDIN finds none yet (-EAGAIN) and the reader waits in a POLL, other threads running; only `nook run -i` has the
+VM wait in the READ on STDIN); the network's calls are `net.rs`'s (`network.md`).
 
 `write_struct` copies a value's bytes, padding too, which Rust leaves
 unspecified (a zeroed struct's as well), so a program could read bytes

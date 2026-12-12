@@ -19,10 +19,10 @@ abi's decoder, so the journal has no encoding of its own, then its parent (a bra
 empty and 0 for a run's; a checkpoint starts with the same record);
 then each response from outside, as written into the
 hypercall buffer, a length and the bytes (one kind for every call's,
-`Host::respond`'s, `vmm.md`: stdin's receive's, a connect's, send's,
-receive's, wait's, or hangup's result and bytes, and the host's time, 0
+`Host::respond`'s, `vmm.md`: a READ's (on STDIN or a dialed channel), a
+DIAL's, LISTEN's, ACCEPT's, WRITE's, POLL's, or HANGUP's result and bytes, and the host's time, 0
 where nothing came, `time.md`). Output, pages given back (RELEASE), the calls'
-requests, and the exit aren't recorded; a WAIT the host answered early
+requests, and the exit aren't recorded; a POLL the host answered early
 for memory back (`memory.md`) is a response as any, so a replay gives
 back where the run did. It wraps the `Host`, so it sees
 exactly what crosses the boundary. Output is not kept: the guest is
@@ -43,13 +43,13 @@ recorded, then exits by itself:
   program asked for input past its end";
 - a call other than the one the next response names (each response's head
   holds its call's op and channel) fails there, "position 2008: the run
-  asked RECV on 5, the recording's response was WAIT on 0";
+  asked READ on 5, the recording's response was POLL on 0";
 - an exit while responses are left fails there, "the program exited
   early";
 - a response longer than the call's buffer fails, "a smaller buffer";
 - a response that doesn't fit its call (the VMM's `check_response`: a read's count
   past what it asked, which the kernel would copy past its buffer, an
-  accept onto another channel than it named, a WAIT's words not one a
+  accept onto another channel than it named, a POLL's words not one a
   pair, the host's time on a call that brings no input) fails there,
   "position 9: a response to ReadStdin { most: 2 } the guest can't be
   handed: ..." (a diverged run's, or a corrupted journal's);
@@ -113,7 +113,7 @@ may go on growing (a live environment appends after a branch), and the
 prefix up to the end never changes, since a journal only appends. The
 response count isn't stored: it is the reading's (`journal::responses`).
 After a live branch or snapshot, the original's and each copy's journal
-hold at most one response more than the run would have unbranched: the WAIT the
+hold at most one response more than the run would have unbranched: the POLL the
 host answers at once there for the guest to give back (
 `memory.md`), recorded and replayed like any, and counted in
 `Server::at`; a replay gives it as recorded.
@@ -191,11 +191,11 @@ responses before it, what `--at` takes, so `nook branch FILE --at` that
 number starts just before it): stdin's inputs with their text (a live
 environment's commands), a stdin with none yet (where a stop or a wait
 came), stdin's end ("stdin closed"), a DIAL's or LISTEN's result, and each run of
-reads on one dialed channel as one line (count, bytes, time). WAITs and
+reads on one dialed channel as one line (count, bytes, time). POLLs and
 other empty responses are left out. The bytes are the responses' data as
 the guest got it: a peek (`MSG_PEEK`) and the read after it both count,
 and a datagram's 28-byte sender before its bytes does too. `-v` shows
 them apart: every response on its own line (a peek is one, the read after
 it another), with its position, seconds since the first host time (`-`
-for none), its call (its op and channel: a read of stdin is "RECV on 0"), its result (a datagram's bytes alone) and its
+for none), its call (its op and channel: a read of stdin is "READ on 0"), its result (a datagram's bytes alone) and its
 length (with the sender), and its first 32 bytes escaped.

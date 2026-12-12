@@ -237,7 +237,7 @@ the related work.
 |---|---|---|
 | `kernook-kernel` | the guest kernel (`no_std`): the Linux syscalls programs need | ~7,300 |
 | `kernook-vmm` | the VMM, the whole boundary between guest and host; starts the kernel it is given (with the host's `respond`, answering its calls: ~700) | ~400 |
-| `kernook-abi` | the memory map, the hypercall's eleven calls (`Hypercall`, its `encode` and `decode`) and their heads, and how an internet address reads, shared by VMM and kernel | ~400 |
+| `kernook-abi` | the memory map, the hypercall's nine calls (`Hypercall`, its `encode` and `decode`) and their heads, and how an internet address reads, shared by VMM and kernel | ~400 |
 | `kernook-image` | a layer's blocks (its files' data) and changeset, and an image's tree, its layers' changesets merged: written on the host, mapped privately into each VM's memory after its RAM, each from a 2 MiB boundary | ~600 |
 | `kernook-cli` | the host's side but for the VMM: images, journals, live environments, and the `nook` command over them | ~2,500 |
 | `kernook-py` | the Python binding, `kernook.Env` and `kernook.Snapshot` over `kernook-cli`'s client (`docs/running.md`, "Python") | ~300 |

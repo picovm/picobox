@@ -790,7 +790,7 @@ fn pair(ty: u32) -> [Socket; 2] {
 
 /// The most of its buffers a send gathers: what a pipe holds, and a byte
 /// more, so that a seqpacket message too large for it is still EMSGSIZE
-/// (one SEND to the host carries no more, `MAX_SEND`). Gathered whole,
+/// (one WRITE to the host carries no more, `MAX_WRITE`). Gathered whole,
 /// a program's 64 MiB buffer was copied onto the heap at each call.
 const MOST_SENT: usize = crate::pipe::CAPACITY + 1;
 
@@ -838,7 +838,7 @@ pub fn recvmsg(fd: u64, msg: u64, flags: u64) -> Result<u64> {
         .map(|v| user::bytes_mut(v.iov_base as u64, v.iov_len as usize))
         .collect::<Result<_>>()?;
     let room = bufs.iter().map(|b| b.len()).sum::<usize>();
-    let mut buf = alloc::vec![0; room.min(MAX_RECV)];
+    let mut buf = alloc::vec![0; room.min(MAX_READ)];
     let peek = flags as u32 & MSG_PEEK != 0;
     // Asked with MSG_TRUNC, a datagram's whole length, for msg_flags.
     let whole = flags as u32 | MSG_TRUNC;
@@ -849,13 +849,13 @@ pub fn recvmsg(fd: u64, msg: u64, flags: u64) -> Result<u64> {
     // A host stream may hold more than the buffer took: more while each
     // part comes full, all a read would take: an edge-triggered reader
     // (tokio) takes a short one as the socket drained, and with bytes left
-    // and no edge to come would wait for ever. A datagram is one RECV's: one of
-    // MAX_RECV or more fills the part, and more would take the next.
+    // and no edge to come would wait for ever. A datagram is one READ's: one of
+    // MAX_READ or more fills the part, and more would take the next.
     let stream = socket.borrow().ty == SOCK_STREAM;
     while full && buf.len() < room && !peek && stream {
         let State::Host(host) = &mut socket.borrow_mut().state else { break };
         let at = buf.len();
-        buf.resize(room.min(at + MAX_RECV), 0);
+        buf.resize(room.min(at + MAX_READ), 0);
         let len = host.recv(&mut buf, true, false, at)?.len as usize;
         full = len == buf.len();
         buf.truncate(len);

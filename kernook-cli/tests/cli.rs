@@ -122,7 +122,7 @@ fn a_trace_line_joins_its_journal() {
     let shown = nook(&["journal", "-v", journal]);
     let responses: Vec<Vec<&str>> = shown.lines().map(|l| l.split_whitespace().collect()).collect();
     let reads: Vec<(&str, &str)> = responses.iter().map(|w| (w[0], w[5])).collect();
-    assert_eq!((responses[0][2], reads), ("RECV", vec![("0", "3"), ("1", "0")]), "{shown}");
+    assert_eq!((responses[0][2], reads), ("READ", vec![("0", "3"), ("1", "0")]), "{shown}");
     let cut = fresh(concat!(env!("CARGO_TARGET_TMPDIR"), "/joined-cut.nook"));
     // The journal less its last record: each a length (u32), then its bytes.
     let mut bytes = std::fs::read(journal).unwrap();
@@ -530,7 +530,7 @@ fn recording_to_a_fifo(fifo: &str) -> (String, std::fs::File, Vec<u8>) {
     (id, pipe, journal)
 }
 
-/// Fill the empty FIFO `pipe` but for room for the WAIT's response a stop
+/// Fill the empty FIFO `pipe` but for room for the POLL's response a stop
 /// wakes (32 bytes), journaled before the stop is taken: the bytes put
 /// in. Whole pages, then all but 38 bytes of the last, which a write
 /// small enough fills up first.
@@ -549,7 +549,7 @@ fn mkfifo(path: &str) {
 }
 
 /// The journal `read` gives (into what it has read so far), once it is at
-/// the environment's first wait for a command (its last response a RECV's
+/// the environment's first wait for a command (its last response a READ's
 /// none yet, -EAGAIN, a 10 ms read bringing nothing more): then nothing
 /// more is written until a client asks.
 fn until_waiting(mut read: impl FnMut(&mut Vec<u8>)) -> Vec<u8> {
@@ -1093,7 +1093,7 @@ fn branch_a_recording() {
     let shown = nook(&["journal", "-v", &journal]);
     let next = shown.lines().find(|l| l.split_whitespace().next() == Some(&one[..]));
     let next: Vec<&str> = next.unwrap().split_whitespace().collect();
-    assert_eq!(next[2..6], ["RECV", "on", "0", "-11"], "{one}: {shown}");
+    assert_eq!(next[2..6], ["READ", "on", "0", "-11"], "{one}: {shown}");
     let branch = nook(&["branch", &journal, "--at", &one]);
     let branch = branch.trim();
     let branched = format!("{journal}.{branch}");
@@ -1276,8 +1276,7 @@ fn records_of(mut records: &[u8]) -> Vec<(i64, Vec<u8>)> {
     let mut responses = Vec::new();
     while let Some((len, rest)) = records.split_first_chunk() {
         let Some(response) = rest.get(..u32::from_le_bytes(*len) as usize) else { break };
-        // SAFETY: a Response is integers alone.
-        let kernook_abi::Response { result, .. } = unsafe { kernook_abi::read_head(response) };
+        let kernook_abi::Response { result, .. } = kernook_abi::Response::read(response);
         responses.push((result, response[kernook_abi::RESPONSE_HEAD..].to_vec()));
         records = &rest[response.len()..];
     }
@@ -1285,7 +1284,7 @@ fn records_of(mut records: &[u8]) -> Vec<(i64, Vec<u8>)> {
 }
 
 /// An input is one call, so one record, its bytes: `cat` of one line
-/// makes two, the line and the end (a WAIT's record before each, the old
+/// makes two, the line and the end (a POLL's record before each, the old
 /// two-call shape, would show).
 #[test]
 fn one_record_per_input() {

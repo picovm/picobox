@@ -144,8 +144,7 @@ impl<H: Host, W: Write> Host for Record<H, W> {
     fn respond(&mut self, call: Hypercall, data: &mut [u8]) -> io::Result<(Response, usize, Then)> {
         let (head, n, then) = self.host.respond(call, data)?;
         let mut response = vec![0; RESPONSE_HEAD];
-        // SAFETY: a Response is integers alone.
-        unsafe { write_head(&mut response, head) };
+        head.write(&mut response);
         // One write: a response is in the file whole or not at all.
         let record = framed(&[&response, &data[..n]].concat());
         self.out.write_all(&record)?;
@@ -236,14 +235,13 @@ pub fn responses(mut records: &[u8]) -> usize {
 /// as `--at` counts): stdin's inputs, a stdin with none yet (where a stop
 /// or a wait was), stdin's end, a DIAL's or LISTEN's result, and each run of reads on
 /// one dialed channel as one line (its bytes counting peeks and a
-/// datagram's sender too); WAITs and other empty responses left out.
+/// datagram's sender too); POLLs and other empty responses left out.
 /// `verbose`: every response instead.
 pub fn show(journal: &[u8], verbose: bool) -> Result<String, Box<dyn Error>> {
     let (_, mut records) = parse(journal)?;
     let mut responses = Vec::new();
     while let Ok(bytes) = field(&mut records) {
-        // SAFETY: a Response is integers alone.
-        let head = unsafe { read_head::<Response>(bytes) };
+        let head = Response::read(bytes);
         responses.push((head, &bytes[RESPONSE_HEAD..]));
     }
     let times: Vec<u64> = responses.iter().map(|(a, _)| a.time).filter(|&t| t > 0).collect();
@@ -255,7 +253,7 @@ pub fn show(journal: &[u8], verbose: bool) -> Result<String, Box<dyn Error>> {
     let flush = |reads: &mut Option<_>, out: &mut String| {
         if let Some((at, channel, n, bytes, t0, t1)) = reads.take() {
             let span = secs(t1) - secs(t0);
-            *out += &format!("{at:>8}  RECV on {channel}: {n} reads, {bytes} bytes, {span:.3} s\n");
+            *out += &format!("{at:>8}  READ on {channel}: {n} reads, {bytes} bytes, {span:.3} s\n");
         }
     };
     for (at, (response, data)) in responses.iter().enumerate() {
@@ -268,15 +266,15 @@ pub fn show(journal: &[u8], verbose: bool) -> Result<String, Box<dyn Error>> {
             continue;
         }
         let line = match (op, channel) {
-            (RECV, STDIN) if result > 0 => format!("stdin {:?}", String::from_utf8_lossy(data)),
-            (RECV, STDIN) if result == -libc::EAGAIN as i64 => {
+            (READ, STDIN) if result > 0 => format!("stdin {:?}", String::from_utf8_lossy(data)),
+            (READ, STDIN) if result == -libc::EAGAIN as i64 => {
                 "stdin none yet (a stop, or a wait)".into()
             }
-            (RECV, STDIN) if result == 0 => "stdin closed".into(),
+            (READ, STDIN) if result == 0 => "stdin closed".into(),
             (DIAL | LISTEN, _) => {
                 format!("{} on {channel}: {result}", OP_NAMES[op as usize])
             }
-            (RECV | ACCEPT, _) if result > 0 => {
+            (READ | ACCEPT, _) if result > 0 => {
                 match &mut reads {
                     Some((_, c, n, b, _, t1)) if *c == channel => {
                         (*n, *b, *t1) = (*n + 1, *b + data.len(), time)
@@ -406,9 +404,7 @@ impl<H: Source> Host for Replay<'_, H> {
             return Err(diverged("the program asked for input past its end"));
         }
         let bytes = field(&mut self.records)?;
-        // SAFETY: a Response is integers alone.
-        let (asked, got): (Response, Response) =
-            (Response::to(&call, 0, 0), unsafe { read_head(bytes) });
+        let (asked, got) = (Response::to(&call, 0, 0), Response::read(bytes));
         if (asked.op, asked.channel) != (got.op, got.channel) {
             let (at, asked, got) =
                 (self.at, call_name(asked.op, asked.channel), call_name(got.op, got.channel));
@@ -462,14 +458,14 @@ mod tests {
     }
 
     /// A read of stdin, as the kernel asks for one.
-    const READ: Hypercall = Hypercall::ReadStdin { most: 16 };
+    const STDIN_READ: Hypercall = Hypercall::ReadStdin { most: 16 };
 
     /// A guest that echoes, prefixed, each response it gets (a read of
     /// stdin's), until an empty one, or a pause.
     fn guest(host: &mut dyn Host) -> io::Result<Ran> {
         let mut buf = [0u8; 64];
         loop {
-            let (_, n, Then::Run) = host.respond(READ, &mut buf)? else {
+            let (_, n, Then::Run) = host.respond(STDIN_READ, &mut buf)? else {
                 return Ok(Ran::Stopped);
             };
             if n == 0 {
@@ -513,8 +509,7 @@ mod tests {
     /// at `time`, and `data`.
     fn response(op: u32, channel: u32, result: i64, time: u64, data: &[u8]) -> Vec<u8> {
         let mut response = vec![0; RESPONSE_HEAD];
-        // SAFETY: a Response is integers alone.
-        unsafe { write_head(&mut response, Response { op, channel, result, time }) };
+        Response { op, channel, result, time }.write(&mut response);
         response.extend(data);
         framed(&response)
     }
@@ -522,7 +517,7 @@ mod tests {
     /// One call of a replay of `records`, with a buffer of `size` for its
     /// data: the data's length, and whether it stops.
     fn ask(replay: &mut Replay<Fake>, size: usize) -> io::Result<(usize, Then)> {
-        let (_, n, then) = replay.respond(READ, &mut vec![0; size])?;
+        let (_, n, then) = replay.respond(STDIN_READ, &mut vec![0; size])?;
         Ok((n, then))
     }
 
@@ -680,7 +675,7 @@ mod tests {
 
     /// One read of stdin, served by `host`.
     fn take_input(host: &mut dyn Host) {
-        host.respond(READ, &mut [0u8; 64]).unwrap();
+        host.respond(STDIN_READ, &mut [0u8; 64]).unwrap();
     }
 
     /// A live branch's journal (a branch of a branch too) is a file of its
@@ -726,9 +721,9 @@ mod tests {
         let journal = record();
         let mut replay = Replay::new(Fake::default(), &journal).unwrap();
         ask(&mut replay, 64).unwrap();
-        let wait = Hypercall::Wait { timeout: 0, freed: 0, interests: &[] };
+        let wait = Hypercall::Poll { timeout: 0, free_frames: 0, interests: &[] };
         let err = replay.respond(wait, &mut [0; 64]).unwrap_err();
-        let want = "position 1: the run asked WAIT on 0, the recording's response was RECV on 0";
+        let want = "position 1: the run asked POLL on 0, the recording's response was READ on 0";
         assert!(err.to_string().ends_with(want), "{err}");
     }
 
@@ -750,7 +745,7 @@ mod tests {
         assert!(err.to_string().contains("position 1: a response to Accept"), "{err}");
     }
 
-    /// What `nook journal` shows of a journal: its lines (WAITs left out,
+    /// What `nook journal` shows of a journal: its lines (POLLs left out,
     /// two reads on one channel one line); with -v, each response, here
     /// positions 2 and 3.
     #[test]
@@ -758,24 +753,24 @@ mod tests {
         let s = 1_000_000_000;
         let journal = [
             header_record(&header(), None),
-            response(RECV, STDIN, 3, s, b"ls\n"),
+            response(READ, STDIN, 3, s, b"ls\n"),
             response(DIAL, 4, 0, 0, b""),
-            response(WAIT, 0, 0, 2 * s, &[1, 0, 0, 0]),
-            response(RECV, 4, 5, 2 * s, b"hello"),
-            response(RECV, 4, 2, 3 * s, b"!!"),
-            response(RECV, STDIN, -libc::EAGAIN as i64, 0, b""),
-            response(RECV, STDIN, 0, 0, b""),
+            response(POLL, 0, 0, 2 * s, &[1, 0, 0, 0]),
+            response(READ, 4, 5, 2 * s, b"hello"),
+            response(READ, 4, 2, 3 * s, b"!!"),
+            response(READ, STDIN, -libc::EAGAIN as i64, 0, b""),
+            response(READ, STDIN, 0, 0, b""),
         ]
         .concat();
         let shown = "       0  stdin \"ls\\n\"
        1  DIAL on 4: 0
-       3  RECV on 4: 2 reads, 7 bytes, 1.000 s
+       3  READ on 4: 2 reads, 7 bytes, 1.000 s
        5  stdin none yet (a stop, or a wait)
        6  stdin closed
 ";
         assert_eq!(show(&journal, false).unwrap(), shown);
-        let every = "       2      1.000 WAIT on 0             0      4 \\x01\\x00\\x00\\x00
-       3      1.000 RECV on 4             5      5 hello
+        let every = "       2      1.000 POLL on 0             0      4 \\x01\\x00\\x00\\x00
+       3      1.000 READ on 4             5      5 hello
 ";
         let verbose = show(&journal, true).unwrap();
         let lines: String = verbose.lines().skip(2).take(2).map(|l| format!("{l}\n")).collect();

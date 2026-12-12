@@ -363,8 +363,8 @@ fn heap_frame() -> u64 {
 
 /// The frames freed since the last give-back, less those taken again
 /// since: what a give-back now could return that the last didn't, which
-/// each WAIT tells the host (its policy decides when: docs/memory.md).
-/// Only the kernel sees a frame reused between two WAITs.
+/// each POLL tells the host (its policy decides when: docs/memory.md).
+/// Only the kernel sees a frame reused between two POLLs.
 pub fn freed() -> usize {
     FRAMES.get().free.freed
 }

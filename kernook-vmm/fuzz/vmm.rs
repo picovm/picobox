@@ -62,7 +62,7 @@ libfuzzer_sys::fuzz_target!(|bytes: &[u8]| {
         memory.ram_mut(RAM)[area..][..written.len()].copy_from_slice(written);
         let len = <[u8; 4]>::try_from(&port[..]).map(u32::from_le_bytes);
         let request = len.ok().map(|len| len as usize).filter(|len| {
-            (REQUEST_HEAD..=REQUEST_HEAD + MAX_SEND).contains(len)
+            (REQUEST_HEAD..=REQUEST_HEAD + MAX_WRITE).contains(len)
         });
         let request = request.map(|len| memory[area..][..len].to_vec());
         let call = request.as_deref().map(Hypercall::decode);
@@ -89,20 +89,19 @@ libfuzzer_sys::fuzz_target!(|bytes: &[u8]| {
                 assert_eq!(ran.is_ok(), fits, "a response the guest got, or one refused, wrongly");
                 let Ok(ran) = ran else { return };
                 assert!(matches!(ran, None | Some(Ran::Stopped)), "{ran:?}");
-                // SAFETY: a Response is integers alone.
-                let written: Response = unsafe { read_head(&memory[response.clone()]) };
+                let written = Response::read(&memory[response.clone()]);
                 assert_eq!(written, head, "the response's head as the host gave it");
                 // What the guest was handed, judged apart from `check_response`: a
                 // read's count within what it asked, an accept's the channel
-                // it named, a WAIT's words one a pair, time only on input.
+                // it named, a POLL's words one a pair, time only on input.
                 let handed = match call {
-                    Hypercall::ReadStdin { most } | Hypercall::Recv { most, .. } => {
+                    Hypercall::ReadStdin { most } | Hypercall::Read { most, .. } => {
                         written.result <= most as i64
                     }
                     Hypercall::Accept { into, .. } => {
                         written.result < 0 || written.result == i64::from(into.number())
                     }
-                    Hypercall::Wait { interests, .. } => {
+                    Hypercall::Poll { interests, .. } => {
                         written.result >= 0 && len == size_of::<u32>() * interests.len()
                     }
                     _ => true,

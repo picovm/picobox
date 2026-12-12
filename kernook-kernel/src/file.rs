@@ -174,7 +174,7 @@ impl OpenFile {
             Target::File { inode, pos } => (&*inode, pos),
             Target::Dir { .. } => return Err(EISDIR),
             // No bytes asked: 0 at once, as Linux's pipe_read, not a wait
-            // for input (nor, for stdin, a RECV on STDIN journaled).
+            // for input (nor, for stdin, a READ on STDIN journaled).
             Target::Stdio(STDIN) | Target::Pipe(_) if out.is_empty() => return Ok(0),
             Target::Stdio(STDIN) => return Ok(hypercall::stdin_read(out)? as u64),
             Target::Stdio(_) => return Ok(0), // stdout's or stderr's, reopened to read
@@ -217,9 +217,9 @@ impl OpenFile {
             Target::Stdio(STDIN) => return Ok((bytes.len() as u64, 0)),
             Target::Stdio(channel) => {
                 let stream = if *channel == STDOUT { Stream::Stdout } else { Stream::Stderr };
-                // A SEND at a time, none after one that absorbed a fault:
+                // A WRITE at a time, none after one that absorbed a fault:
                 // a huge buffer over a gap would go out as zeros without end.
-                for chunk in bytes.chunks(MAX_SEND).take_while(|_| !user::absorbed()) {
+                for chunk in bytes.chunks(MAX_WRITE).take_while(|_| !user::absorbed()) {
                     hypercall::output(stream, chunk);
                 }
                 return Ok((bytes.len() as u64, 0));

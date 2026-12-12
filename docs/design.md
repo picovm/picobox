@@ -29,7 +29,7 @@ images, mini-swe-agent's `docker run -d` and `docker exec`.
 `nook run` runs an OCI image in a micro-VM whose kernel is ours: a small
 Linux-compatible kernel written for this (its size held by
 `tests/repo/size.rs`), behind a VMM whose whole interface to the guest is one
-hypercall: bytes on numbered channels, by eleven synchronous calls. Inside, a run is deterministic: one vCPU, threads switching
+hypercall: bytes on numbered channels, by nine synchronous calls. Inside, a run is deterministic: one vCPU, threads switching
 only at syscalls, virtual time, seeded randomness. Everything the run
 takes in from outside (stdin, the network, the host's time) comes in
 those calls' responses, so a journal of the responses replays the run
@@ -57,7 +57,7 @@ structures. So:
 - **Fork** is a copy of guest RAM (the host's copy-on-write `fork(2)`)
   and of the registers: processes, open files, and the clock come along
   without being named.
-- **The security boundary** is that hypercall: the VMM responds to its eleven
+- **The security boundary** is that hypercall: the VMM responds to its nine
   calls and no other exit, reads each request only as abi's `decode`
   makes it a `Hypercall` (refusing any the kernel never makes), bounds
   every number the guest gives before it addresses host memory, and
@@ -154,12 +154,12 @@ interception.
 - **Inputs are explicit.** Everything nondeterministic enters through
   the VMM, in the calls' responses: stdin, the network's bytes and
   readiness, the host's time, and when the host wants memory back (a
-  WAIT answered early: `memory.md`). Only one call waits (WAIT), for time
+  POLL answered early: `memory.md`). Only one call waits (POLL), for time
   to pass or for a host channel. A read of stdin with nothing read ahead
-  asks the host for the next input (a RECV on STDIN; `nook run -i`'s
+  asks the host for the next input (a READ on STDIN; `nook run -i`'s
   host responds when input comes, the VM waiting); with none yet in a
   live environment (-EAGAIN), the thread waits as a host socket's reader does, other
-  threads running, and the idle wait's WAIT awaits STDIN among the
+  threads running, and the idle wait's POLL awaits STDIN among the
   sockets. The guest has no preemption, so it takes an input only
   at a kernel entry: where input arrives is a journaled response at a
   call, exact on replay with no count of work. The guest is a function of
@@ -332,7 +332,7 @@ that address too.
 
 | Document | What | Code |
 |---|---|---|
-| `vmm.md` | the boundary: one hypercall and its eleven calls, memory map, boot, what the profiler and the trace read | `kernook-vmm`, `kernook-abi`, `kernook-cli/src/respond.rs` |
+| `vmm.md` | the boundary: one hypercall and its nine calls, memory map, boot, what the profiler and the trace read | `kernook-vmm`, `kernook-abi`, `kernook-cli/src/respond.rs` |
 | `kernel.md` | how syscalls are answered; starting programs | `kernook-kernel/src/main.rs`, `hypercall.rs`, `exec.rs`, `arch.rs` |
 | `memory.md` | frames, address spaces, page faults, copy-on-write | `frame.rs`, `mm.rs`, `paging.rs` |
 | `processes.md` | threads, scheduling at syscalls, blocking, signals, ids | `process.rs`, `sched.rs`, `signal.rs`, `arch.rs` |
@@ -363,7 +363,7 @@ the guest's alone; at most 64 a VM, a listen past them `EMFILE`), its connection
 it, an environment's servers are its own, so benchmark runs stay apart. A
 daemon runs between commands too: while the server waits for the
 next command, its timers take real time, as beside any wait for a host
-socket; with nothing in the background, the VM sleeps in one WAIT.
+socket; with nothing in the background, the VM sleeps in one POLL.
 
 Out of scope on purpose (a task that needs one
 stays unsupported, its note saying why): inbound

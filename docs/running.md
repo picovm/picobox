@@ -125,18 +125,18 @@ python:3-slim` is enough, the image's `python3` exiting at once.
 
 Commands run one at a time, in arrival order. While the server waits for
 the next one, the guest runs on: its read of stdin finds no
-command yet (the stdin RECV's -EAGAIN) and waits as a host socket's read does,
-the idle wait's WAIT awaiting STDIN (the server's listening socket) and
+command yet (the stdin READ's -EAGAIN) and waits as a host socket's read does,
+the idle wait's POLL awaiting STDIN (the server's listening socket) and
 taking real time to the soonest deadline, so a job in the background
 (an entrypoint's setup, a pane's command under tmux, a daemon's timer)
 runs while the model thinks, its sleeps taking real time; with nothing
-in the background the VM sleeps in that one WAIT, after a first one of
+in the background the VM sleeps in that one POLL, after a first one of
 10 s with no command that has it give its free memory back (
 `memory.md`). `nook run -i` reads its stdin in the host, so an
 interactive run left idle keeps its memory: `-d` for a long-lived one. A busy job is no bar:
 every 1,000 syscalls, a thread's or those of threads that hand the CPU
 to each other (a pipeline's ends), the scheduler looks at the awaited
-channels (a WAIT with a timeout of 0, a journal record each while a
+channels (a POLL with a timeout of 0, a journal record each while a
 busy job runs beside the wait). A job that makes no syscalls holds out
 the next command, a branch, a snapshot, a checkpoint, and a stop's
 request (a known gap), until `nook stop` kills it. What a background job
@@ -204,7 +204,7 @@ printed the marker itself), and `nook exec` exits with its low byte
 responses the VM had been given when the server printed the exit
 (`Server::at`), what `nook branch <journal> --at` takes (above): a count
 of that run's responses, not the same for one command sent by two
-clients (how the request's bytes reach the guest, in how many WAITs and
+clients (how the request's bytes reach the guest, in how many POLLs and
 reads, can differ), but in each client's journal where its command left
 the environment. An exec reply that
 ends before its `x` is a server gone mid-command (`nook exec`: "the
@@ -237,7 +237,7 @@ to the process that made it, so the copy makes its own KVM VM over that
 RAM and a vCPU in the original's state (`Frozen::resume`): registers,
 segment and control registers, the `xsave` area, XCR0, and the syscall
 MSRs. They are read after one more `KVM_RUN` with
-`immediate_exit`, which first completes the `out` of the RECV on STDIN just responded to.
+`immediate_exit`, which first completes the `out` of the READ on STDIN just responded to.
 
 What lives outside the VM is the copy's to sort out. Host sockets stay
 the original's, since a connection can't be in two places: the copy's

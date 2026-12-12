@@ -12,15 +12,15 @@
 //! Sections, in order:
 //! - Channels: those dialed, as the kernel knows them, and dialing one.
 //! - Connections: an internet socket's (`Outbound`), in its phases.
-//! - Waiting: what blocked threads await, and the WAIT that asks for it.
+//! - Waiting: what blocked threads await, and the POLL that asks for it.
 
 use crate::sched::{self, Key};
 use crate::socket::{FAMILY_LEN, Received, is_own_addr};
 use crate::{Global, Result, frame, hypercall, process, would_block};
 use alloc::vec::Vec;
 use core::net::SocketAddr;
-use kernook_abi::{AWAITABLE, Kind, SOCKADDR_IN6_SIZE, WAIT_ROOM, inet_addr};
-use kernook_abi::{Channel, EDGE, FIRST_DIALED, FOREVER, How, Hypercall, MAX_RECV, MAX_SEND};
+use kernook_abi::{AWAITABLE, Kind, POLL_ROOM, SOCKADDR_IN6_SIZE, inet_addr};
+use kernook_abi::{Channel, EDGE, FIRST_DIALED, FOREVER, How, Hypercall, MAX_READ, MAX_WRITE};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::net::*;
@@ -28,11 +28,11 @@ use linux_raw_sys::net::*;
 // ## Channels
 
 /// The channels dialed, and STDIN, by number (dense: `dial` takes the
-/// lowest free; None a free one): a WAIT lists those asked
+/// lowest free; None a free one): a POLL lists those asked
 /// about in this order, each once, however many threads (or a poll's fds)
-/// await it, so it never outgrows the request area. One WAIT for all a poll's
+/// await it, so it never outgrows the request area. One POLL for all a poll's
 /// channels (or all the blocked threads'), each socket's `ready` taking
-/// its response: a WAIT is a VM exit, and one per socket was most of what
+/// its response: a POLL is a VM exit, and one per socket was most of what
 /// idle Chromes' VM did (their epoll_waits retried over ten sockets each:
 /// the measurements, "An idle Chrome").
 static CHANNELS: Global<Vec<Option<Known>>> = Global::new(Vec::new());
@@ -46,18 +46,18 @@ static EDGES: Global<u64> = Global::new(0);
 /// A channel as `CHANNELS` knows it.
 #[derive(Default)]
 struct Known {
-    /// Its last edge's number (WAIT's EDGE; `EDGES`), for EPOLLET: an
+    /// Its last edge's number (POLL's EDGE; `EDGES`), for EPOLLET: an
     /// edge on a channel ready already is new bytes (or room), which no
     /// change of what it is ready for shows.
     edge: u64,
     /// The VMM no longer knows it (a branch's copy of one): its reset's
-    /// EDGE was its last edge. Every WAIT's response after says EDGE for it,
+    /// EDGE was its last edge. Every POLL's response after says EDGE for it,
     /// which leaves `edge` as it is, so an EPOLLET entry sees the
     /// reset once; `wait` leaves it out.
     gone: bool,
-    /// The events the next WAIT awaits of it (0: it isn't listed).
+    /// The events the next POLL awaits of it (0: it isn't listed).
     asked: u32,
-    /// What it was ready for at the last WAIT that listed it.
+    /// What it was ready for at the last POLL that listed it.
     response: u32,
     /// An error a stream's receive took after bytes, for the next.
     error: Option<u32>,
@@ -97,7 +97,7 @@ impl HostChannel {
             Err(EADDRNOTAVAIL) => {
                 let past = Channel::new(PAST_DIALED).unwrap();
                 take(past)?;
-                let _ = hypercall::call(&Hypercall::Close { channel: past });
+                let _ = hypercall::call(&Hypercall::Hangup { channel: past, how: How::All });
                 Err(ENFILE)
             }
             accepted => accepted,
@@ -117,24 +117,24 @@ impl HostChannel {
 
 impl Drop for HostChannel {
     fn drop(&mut self) {
-        let _ = hypercall::call(&Hypercall::Close { channel: self.id });
+        let _ = hypercall::call(&Hypercall::Hangup { channel: self.id, how: How::All });
         CHANNELS.get()[self.id.number() as usize] = None;
     }
 }
 
 /// Dial on a new channel, the lowest free one, as `call` asks (a stream's
 /// connect goes on); an error dials nothing. No more, STDIN's among them,
-/// than one WAIT carries (`WAIT_ROOM`): one past them could never be waited
+/// than one POLL carries (`POLL_ROOM`): one past them could never be waited
 /// on (a reader of stdin awaits STDIN beside them). Refused as a connect is
 /// when Linux's local ports run out.
 fn dial(call: impl FnOnce(Channel) -> Hypercall<'static>) -> Result<HostChannel> {
     new_channel(|id| hypercall::call(&call(id)).0).map(|(channel, _)| channel)
 }
 
-/// The first channel past those dialed (STDIN's is one of a WAIT's
+/// The first channel past those dialed (STDIN's is one of a POLL's
 /// places): never waited on, so an accept with none free takes its
 /// connection here only to drop it.
-const PAST_DIALED: u32 = FIRST_DIALED + WAIT_ROOM as u32 - 1;
+const PAST_DIALED: u32 = FIRST_DIALED + POLL_ROOM as u32 - 1;
 
 /// The lowest channel free, once `open` (a dial or an accept on it) made
 /// it the VMM's, and what `open` brought; an error opens none.
@@ -239,7 +239,7 @@ impl Outbound {
     pub fn connect(&mut self, family: u32, addr: SocketAddr, nonblock: bool) -> Result<u64> {
         match self {
             Outbound::Datagram { channel, peer, ping, .. } => {
-                if let Some(channel) = channel.as_ref().filter(|_| !*ping) {
+                if !*ping && let Some(channel) = channel {
                     let kind = Kind::Udp { v6: family == AF_INET6, to: Some(addr) };
                     hypercall::call(&Hypercall::Dial { channel: channel.id, kind }).0?;
                 }
@@ -266,8 +266,8 @@ impl Outbound {
     }
 
     /// How a connect that went on is going: done, going on, or failed (and
-    /// then not connected): done if a WAIT found it `established`, reset
-    /// if a WAIT found it gone (POLLNVAL: a branch's copy's, where a DIAL
+    /// then not connected): done if a POLL found it `established`, reset
+    /// if a POLL found it gone (POLLNVAL: a branch's copy's, where a DIAL
     /// would dial anew), else the host asks again (a DIAL on its channel),
     /// as Linux's repeated connect answers it.
     pub fn connected(&mut self) -> Result<bool> {
@@ -275,12 +275,10 @@ impl Outbound {
         let Outbound::Connecting(channel, peer) = phase else { unreachable!("not connecting") };
         let again = Hypercall::Dial { channel: channel.id, kind: Kind::Tcp { to: peer } };
         let events = known(channel.id.number()).response;
-        let status = if established(events) {
-            Ok(0)
-        } else if events & POLLNVAL != 0 {
-            Err(ECONNRESET)
-        } else {
-            hypercall::call(&again).0
+        let status = match events {
+            events if established(events) => Ok(0),
+            events if events & POLLNVAL != 0 => Err(ECONNRESET),
+            _ => hypercall::call(&again).0,
         };
         let (phase, result) = match status {
             Err(EALREADY) => {
@@ -318,8 +316,8 @@ impl Outbound {
         }
         let from_len = if stream { 0 } else { SOCKADDR_IN6_SIZE };
         loop {
-            let most = (out.len() - got).min(MAX_RECV);
-            let n = match hypercall::call(&Hypercall::Recv { channel: channel.id, most, peek }) {
+            let most = (out.len() - got).min(MAX_READ);
+            let n = match hypercall::call(&Hypercall::Read { channel: channel.id, most, peek }) {
                 (Ok(n), data) => {
                     let (from, bytes) = data.split_at(from_len);
                     out[got..got + n].copy_from_slice(&bytes[..n]);
@@ -360,7 +358,7 @@ impl Outbound {
     /// A send, to `to` if it names an address (a datagram's, the
     /// program's sockaddr, as `datagram_to` reads it), or else to the
     /// peer: what the host's socket takes now, of what fits in one
-    /// SEND. A datagram socket's channel is for `family`.
+    /// WRITE. A datagram socket's channel is for `family`.
     pub fn send(&mut self, family: u32, bytes: &[u8], to: &[u8], nonblock: bool) -> Result<u64> {
         if let Some(e) = self.channel().and_then(|c| known(c.id.number()).error.take()) {
             return Err(e);
@@ -378,20 +376,26 @@ impl Outbound {
         if to.is_some_and(is_own_addr) {
             return Err(EPERM);
         }
-        let room = MAX_SEND - if to.is_some() { SOCKADDR_IN6_SIZE } else { 0 };
+        let room = MAX_WRITE - if to.is_some() { SOCKADDR_IN6_SIZE } else { 0 };
         let bytes = &bytes[..bytes.len().min(room)];
         loop {
             let channel = match self {
+                // A datagram socket's channel, dialed at its first send, for its
+                // family only (a sockaddr's first field), a UDP one's connected to
+                // its peer if it has one; its sends name where to.
                 Outbound::Datagram { channel, peer, ino, ping } => {
-                    datagram_channel(family, *ping, *peer, channel, *ino)?
+                    if channel.is_none() {
+                        let v6 = family == AF_INET6;
+                        let kind =
+                            if *ping { Kind::Icmp { v6 } } else { Kind::Udp { v6, to: *peer } };
+                        *channel = Some(dial(|channel| Hypercall::Dial { channel, kind })?);
+                        sched::wake(Key::Object(*ino));
+                    }
+                    channel.as_ref().unwrap().id
                 }
                 _ => self.channel().ok_or(EPIPE)?.id,
             };
-            let send = match to {
-                Some(to) => Hypercall::SendTo { channel, to, bytes },
-                None => Hypercall::Send { channel, bytes },
-            };
-            match hypercall::call(&send).0 {
+            match hypercall::call(&Hypercall::Write { channel, to, bytes }).0 {
                 // Dialed again, datagrams having no connection to lose, so
                 // a resolver's retry gets through.
                 Err(ECONNRESET) if matches!(self, Outbound::Datagram { .. }) => self.lost(),
@@ -408,7 +412,7 @@ impl Outbound {
     pub fn shutdown(&mut self, how: u32) -> Result<()> {
         let channel = self.channel().ok_or(ENOTCONN)?.id;
         let how = [How::Read, How::Write, How::Both][how as usize];
-        hypercall::call(&Hypercall::Shutdown { channel, how }).0.map(drop)
+        hypercall::call(&Hypercall::Hangup { channel, how }).0.map(drop)
     }
 
     /// Whether it can be read, and written, now (its channel's response to
@@ -423,7 +427,7 @@ impl Outbound {
         let id = channel.id.number();
         let events = known(id).response;
         // The program told its connect is done (`connected` asks nothing
-        // then): connected from now on, whatever a later WAIT not asking
+        // then): connected from now on, whatever a later POLL not asking
         // POLLOUT responds.
         if matches!(self, Outbound::Connecting(..)) && established(events) {
             let _ = self.connected();
@@ -433,7 +437,7 @@ impl Outbound {
     }
 }
 
-/// Whether a stream's connect that went on is done, by a WAIT's `events`
+/// Whether a stream's connect that went on is done, by a POLL's `events`
 /// for its channel: writable, as a stream is only once established, with
 /// no error or hangup (a refusal's POLLOUT has both, its errno the host's
 /// to say), and not gone (POLLNVAL: a branch's copy's, which the host's
@@ -468,25 +472,6 @@ fn datagram_to(family: u32, to: &[u8]) -> Result<Option<SocketAddr>> {
     inet_addr(&to).map(Some).ok_or(EINVAL)
 }
 
-/// A datagram socket's channel, dialed at its first send, for its family
-/// only (a sockaddr's first field), a UDP one's connected to its `peer` if
-/// it has one; its sends name where to.
-fn datagram_channel(
-    family: u32,
-    ping: bool,
-    peer: Option<SocketAddr>,
-    channel: &mut Option<HostChannel>,
-    ino: u64,
-) -> Result<Channel> {
-    if channel.is_none() {
-        let v6 = family == AF_INET6;
-        let kind = if ping { Kind::Icmp { v6 } } else { Kind::Udp { v6, to: peer } };
-        *channel = Some(dial(|channel| Hypercall::Dial { channel, kind })?);
-        sched::wake(Key::Object(ino));
-    }
-    Ok(channel.as_ref().unwrap().id)
-}
-
 // ## Waiting
 
 /// A blocked thread's host channel and the POLL* events it waits for.
@@ -514,7 +499,7 @@ pub fn ask(channels: impl Iterator<Item = u32>) {
 /// on (`awaited`, theirs together) is ready, or `timeout` ns (if any)
 /// pass, waking the ready ones' waiters: whether any was, or the host
 /// responded early for memory back, given back (look again); None if no
-/// channel was awaited (no WAIT made).
+/// channel was awaited (no POLL made).
 pub fn wait(timeout: Option<u64>, awaited: impl Iterator<Item = Await>) -> Option<bool> {
     for Await { channel: id, events } in awaited {
         // Hung up since; or gone, its reset, taken, all it had (an EPOLLET
@@ -526,10 +511,10 @@ pub fn wait(timeout: Option<u64>, awaited: impl Iterator<Item = Await>) -> Optio
     wait_for(timeout.unwrap_or(FOREVER), true)
 }
 
-/// One WAIT for the channels asked about, each for the events asked; their
+/// One POLL for the channels asked about, each for the events asked; their
 /// responses kept, and the ready ones' waiters woken if `wake` (those of an
 /// edge whatever it is). Whether any was ready, or memory went back; None
-/// if none was asked about (no WAIT made).
+/// if none was asked about (no POLL made).
 fn wait_for(timeout: u64, wake: bool) -> Option<bool> {
     let asked = || {
         let numbered = CHANNELS.get().iter_mut().zip(0..);

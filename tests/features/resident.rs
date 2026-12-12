@@ -37,7 +37,7 @@ fn an_idle_shell_is_small() {
 
 /// A test's stdin that, before its pause (or its end), waits idle once, as
 /// a live environment's does between commands: that read finds nothing
-/// yet, and stdin is a pipe a byte comes on `IDLE` after, so the WAIT for
+/// yet, and stdin is a pipe a byte comes on `IDLE` after, so the POLL for
 /// it meets the host's give-back policy (`Live::give_back`, `POLICY` here)
 /// on the way.
 /// (`Captured`'s stdin alone is always there: it never waits.)
@@ -48,7 +48,7 @@ struct Idle {
 }
 
 /// How long `Idle`'s stdin waits for its byte, and the policy the tests
-/// give back under: the WAIT starts at once, the margin is for load.
+/// give back under: the POLL starts at once, the margin is for load.
 const IDLE: Duration = Duration::from_secs(3);
 const POLICY: Duration = Duration::from_secs(1);
 
@@ -164,7 +164,7 @@ fn a_second_programs_memory_goes_back_too() {
     assert!(held < 64, "the host holds {held} MiB:\n{}", smaps(&vm));
 }
 
-/// A give-back is a response the journal records (a WAIT answered before
+/// A give-back is a response the journal records (a POLL answered before
 /// its timeout), so a recorded one replays at the same point: the same output, every
 /// response taken, and the memory given back in the replay too.
 #[test]
@@ -190,7 +190,7 @@ fn a_recorded_give_back_replays() {
     assert!(held < 64, "the replay's host holds {held} MiB");
 }
 
-/// What each WAIT tells the host it could get back (`frame::freed`): the
+/// What each POLL tells the host it could get back (`frame::freed`): the
 /// frames freed since the last give-back, less those taken again. A
 /// program of 150 MiB, then one of 100 MiB taking its frames again, leave
 /// about 150 MiB freed (the first's buffer, a few frames more), not 250
@@ -201,7 +201,7 @@ fn a_recorded_give_back_replays() {
 fn the_freed_count_takes_off_frames_taken_again() {
     use cli::{Host, Then};
     use kernook_abi::{Hypercall, Response};
-    /// The most frames any WAIT said were freed.
+    /// The most frames any POLL said were freed.
     struct MostFreed(Live<Idle>, u32);
     impl Host for MostFreed {
         fn output(&mut self, stream: Stream, bytes: &[u8]) -> io::Result<()> {
@@ -212,8 +212,8 @@ fn the_freed_count_takes_off_frames_taken_again() {
             call: Hypercall,
             data: &mut [u8],
         ) -> io::Result<(Response, usize, Then)> {
-            if let Hypercall::Wait { freed, .. } = call {
-                self.1 = self.1.max(freed);
+            if let Hypercall::Poll { free_frames, .. } = call {
+                self.1 = self.1.max(free_frames);
             }
             self.0.respond(call, data)
         }

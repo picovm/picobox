@@ -1,7 +1,7 @@
 //! The interface between the VMM and the guest kernel. Both depend on this
 //! crate, so they can't disagree about it.
 //!
-//! The guest and the host exchange bytes on numbered channels, by eleven
+//! The guest and the host exchange bytes on numbered channels, by nine
 //! calls (docs/vmm.md), each synchronous: the guest's request in
 //! `Shared::request`, a `Request` head (op, channel, arg, flags: four u32s)
 //! then the op's data; the response in `Shared::response`, which the VMM
@@ -10,9 +10,10 @@
 //! brings input) then the op's data. A request is a `Hypercall`: the kernel
 //! writes one only by `encode`, and the VMM reads one only by `decode`,
 //! which refuses any the kernel never makes, so every `Hypercall` is valid.
-//! All little-endian (`read_head` and `write_head` read and write the
-//! heads). What each call's fields and data mean, and its response, is
-//! docs/vmm.md's table of the calls, the one reference for them.
+//! All little-endian (`Request::read` and `write`, and `Response`'s, read
+//! and write the heads a field at a time). What each call's fields and
+//! data mean, and its response, is docs/vmm.md's table of the calls, the
+//! one reference for them.
 //!
 //! Guest physical memory map: the first 2 MiB are the layout table below,
 //! (start, end) pairs in order; then
@@ -49,6 +50,7 @@
 extern crate alloc;
 
 use alloc::vec::Vec;
+use core::mem::offset_of;
 use core::net::{IpAddr, SocketAddr};
 
 // ## The calls
@@ -77,68 +79,66 @@ operations! {
     DIAL = 1,
     LISTEN = 2,
     ACCEPT = 3,
-    RECV = 4,
-    SEND = 5,
-    SEND_TO = 6,
-    SHUTDOWN = 7,
-    CLOSE = 8,
-    WAIT = 9,
-    RELEASE = 10,
-    EXIT = 11,
+    READ = 4,
+    WRITE = 5,
+    HANGUP = 6,
+    POLL = 7,
+    RELEASE = 8,
+    EXIT = 9,
 }
 
 /// EXIT's code for a kernel panic (its log says why): past any program's,
 /// a byte.
 const KERNEL_PANIC: u32 = 256;
 
-/// WAIT's timeout for none: until a channel has an event.
+/// POLL's timeout for none: until a channel has an event.
 pub const FOREVER: u64 = u64::MAX;
-/// WAIT's event past the POLL* ones: something came on the channel (bytes,
-/// a datagram, room to send, an error) since a WAIT's response last had EDGE for
+/// POLL's event past the POLL* ones: something came on the channel (bytes,
+/// a datagram, room to write, an error) since a POLL's response last had EDGE for
 /// it, even on a channel ready already: an edge for EPOLLET
 /// (docs/network.md).
 pub const EDGE: u32 = 1 << 16;
-/// What a WAIT may await of a channel: Linux's POLLIN and POLLOUT, and EDGE.
+/// What a POLL may await of a channel: Linux's POLLIN and POLLOUT, and EDGE.
 pub const AWAITABLE: u32 = POLLIN | POLLOUT | EDGE;
 const POLLIN: u32 = 0x1;
 const POLLOUT: u32 = 0x4;
 
-/// The most one SEND carries, and one RECV brings (past a datagram's
+/// The most one WRITE carries, and one READ brings (past a datagram's
 /// sender: a sockaddr_in6's size).
-pub const MAX_SEND: usize = 64 << 10;
-pub const MAX_RECV: usize = RESPONSE_AREA - RESPONSE_HEAD - SOCKADDR_IN6_SIZE;
+pub const MAX_WRITE: usize = 64 << 10;
+pub const MAX_READ: usize = RESPONSE_AREA - RESPONSE_HEAD - SOCKADDR_IN6_SIZE;
 pub const SOCKADDR_IN6_SIZE: usize = 28;
 const RESPONSE_AREA: usize = 64 << 10;
 
 /// The channels there from boot; dialed ones are numbered from
-/// FIRST_DIALED, at most WAIT_ROOM of them with STDIN (as many as one WAIT
+/// FIRST_DIALED, at most POLL_ROOM of them with STDIN (as many as one POLL
 /// lists, after its timeout).
 pub const STDIN: u32 = 0;
 pub const STDOUT: u32 = 1;
 pub const STDERR: u32 = 2;
 pub const LOG: u32 = 3;
 pub const FIRST_DIALED: u32 = 4;
-pub const WAIT_ROOM: usize = (MAX_SEND - size_of::<u64>()) / PAIR_SIZE;
-/// A WAIT's pair: a channel and its events, u32s.
+pub const POLL_ROOM: usize = (MAX_WRITE - size_of::<u64>()) / PAIR_SIZE;
+/// A POLL's pair: a channel and its events, u32s.
 const PAIR_SIZE: usize = 2 * size_of::<u32>();
 
 /// The call area at HYPERCALL_AREA: the guest writes `request`, the VMM
 /// `response`. A request's data is 64 KiB, so a program's power-of-two
-/// write goes out in whole SENDs.
+/// write goes out in whole WRITEs.
 #[repr(C)]
 pub struct Shared {
-    pub request: [u8; REQUEST_HEAD + MAX_SEND],
+    pub request: [u8; REQUEST_HEAD + MAX_WRITE],
     pub response: [u8; RESPONSE_AREA],
 }
 
-/// A dialed channel's number (FIRST_DIALED to FIRST_DIALED + WAIT_ROOM),
+/// A dialed channel's number (FIRST_DIALED to FIRST_DIALED + POLL_ROOM),
 /// made only by `new`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Channel(u32);
 
 impl Channel {
     pub fn new(number: u32) -> Option<Channel> {
-        let dialed = FIRST_DIALED..FIRST_DIALED + WAIT_ROOM as u32;
+        let dialed = FIRST_DIALED..FIRST_DIALED + POLL_ROOM as u32;
         dialed.contains(&number).then_some(Channel(number))
     }
     pub fn number(self) -> u32 {
@@ -171,16 +171,21 @@ pub enum Stream {
     Log = LOG as isize,
 }
 
-/// A shutdown's direction, Linux's SHUT_RD, SHUT_WR, and SHUT_RDWR.
+/// What a HANGUP ends: a direction, Linux's SHUT_RD, SHUT_WR, and SHUT_RDWR
+/// (the channel stays); or `All`, the channel, as close(2).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum How {
     Read,
     Write,
     Both,
+    All,
 }
 
+/// A WRITE's flags: TO, its data starting with where to (a sockaddr).
+const TO: u32 = 1;
+
 /// A request's data's fixed part, before its bytes: none, an address (a
-/// sockaddr_in's or sockaddr_in6's bytes), or a WAIT's timeout.
+/// sockaddr_in's or sockaddr_in6's bytes), or a POLL's timeout.
 enum Fixed {
     None,
     Address(SocketAddr),
@@ -194,26 +199,25 @@ enum Fixed {
 /// connect(2)); `Listen` makes a listener at
 /// `port` on the host, at the environment's own loopback address (`--addr`;
 /// EACCES without one: the CLI's `respond.rs`), whose `Accept`s take each
-/// connection on a channel of the guest's choice; a `Wait` lists (channel,
-/// events) pairs, u32s, each channel once, and the frames `freed` since the
+/// connection on a channel of the guest's choice; a `Write` goes to its
+/// channel's peer, or `to` (a datagram's), as write(2) and sendto(2); a
+/// `Hangup` ends a direction or the channel; a `Poll` lists (channel,
+/// events) pairs, u32s, each channel once, and the `free_frames` since the
 /// last give-back (the host's policy's); `Release` gives back 2 MiB pages,
-/// by address. A read or write on a channel from boot is RECV or SEND by
-/// its number, with that channel's rules: `ReadStdin` reads STDIN (no
-/// peek), and `WriteOutput` writes a `Stream`. `Panic` is an EXIT whose code is
-/// `KERNEL_PANIC`.
+/// by address. A READ or WRITE on a channel from boot has that channel's
+/// rules: `ReadStdin` reads STDIN (no peek), and `WriteOutput` writes a
+/// `Stream` (no address). `Panic` is an EXIT whose code is `KERNEL_PANIC`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Hypercall<'a> {
     Dial { channel: Channel, kind: Kind },
     Listen { channel: Channel, port: u16 },
     Accept { listener: Channel, into: Channel },
     ReadStdin { most: usize },
-    Recv { channel: Channel, most: usize, peek: bool },
-    Send { channel: Channel, bytes: &'a [u8] },
-    SendTo { channel: Channel, to: SocketAddr, bytes: &'a [u8] },
+    Read { channel: Channel, most: usize, peek: bool },
     WriteOutput { stream: Stream, bytes: &'a [u8] },
-    Shutdown { channel: Channel, how: How },
-    Close { channel: Channel },
-    Wait { timeout: u64, freed: u32, interests: &'a [[u8; PAIR_SIZE]] },
+    Write { channel: Channel, to: Option<SocketAddr>, bytes: &'a [u8] },
+    Hangup { channel: Channel, how: How },
+    Poll { timeout: u64, free_frames: u32, interests: &'a [[u8; PAIR_SIZE]] },
     Release { pages: &'a [[u8; 8]] },
     Exit { code: u8 },
     Panic,
@@ -226,8 +230,7 @@ impl Hypercall<'_> {
     #[inline]
     pub fn encode(&self, buf: &mut [u8]) -> usize {
         let (request, fixed, bytes) = self.parts();
-        // SAFETY: a Request is integers alone.
-        unsafe { write_head(buf, request) };
+        request.write(buf);
         let data = &mut buf[REQUEST_HEAD..];
         let n = match fixed {
             Fixed::None => 0,
@@ -261,24 +264,22 @@ impl Hypercall<'_> {
             }
             Listen { channel, port } => (LISTEN, channel.0, port.into(), 0, Fixed::None, none),
             Accept { listener, into } => (ACCEPT, listener.0, into.0, 0, Fixed::None, none),
-            ReadStdin { most } => (RECV, STDIN, most as u32, 0, Fixed::None, none),
-            Recv { channel, most, peek } => {
-                (RECV, channel.0, most as u32, peek as u32, Fixed::None, none)
+            ReadStdin { most } => (READ, STDIN, most as u32, 0, Fixed::None, none),
+            Read { channel, most, peek } => {
+                (READ, channel.0, most as u32, peek as u32, Fixed::None, none)
             }
-            Send { channel, bytes } => (SEND, channel.0, 0, 0, Fixed::None, bytes),
-            SendTo { channel, to, bytes } => {
-                let len = if to.is_ipv4() { SOCKADDR_IN_SIZE } else { SOCKADDR_IN6_SIZE };
-                (SEND_TO, channel.0, len as u32, 0, Fixed::Address(to), bytes)
+            WriteOutput { stream, bytes } => (WRITE, stream as u32, 0, 0, Fixed::None, bytes),
+            Write { channel, to, bytes } => {
+                let flags = if to.is_some() { TO } else { 0 };
+                (WRITE, channel.0, 0, flags, to.map_or(Fixed::None, Fixed::Address), bytes)
             }
-            WriteOutput { stream, bytes } => (SEND, stream as u32, 0, 0, Fixed::None, bytes),
-            Shutdown { channel, how } => (SHUTDOWN, channel.0, 0, how as u32, Fixed::None, none),
-            Close { channel } => (CLOSE, channel.0, 0, 0, Fixed::None, none),
-            Wait { timeout, freed, interests } => {
-                (WAIT, 0, freed, 0, Fixed::Timeout(timeout), interests.as_flattened())
+            Hangup { channel, how } => (HANGUP, channel.0, 0, how as u32, Fixed::None, none),
+            Poll { timeout, free_frames, interests } => {
+                (POLL, 0, free_frames, 0, Fixed::Timeout(timeout), interests.as_flattened())
             }
             Release { pages } => (RELEASE, 0, 0, 0, Fixed::None, pages.as_flattened()),
-            Exit { code } => (EXIT, 0, 0, code.into(), Fixed::None, none),
-            Panic => (EXIT, 0, 0, KERNEL_PANIC, Fixed::None, none),
+            Exit { code } => (EXIT, 0, code.into(), 0, Fixed::None, none),
+            Panic => (EXIT, 0, KERNEL_PANIC, 0, Fixed::None, none),
         };
         (Request { op, channel, arg, flags }, fixed, bytes)
     }
@@ -291,22 +292,16 @@ impl Hypercall<'_> {
     /// a program may have taken it over, so this is the boundary's check,
     /// and the only way to a `Hypercall`.
     pub fn decode(request: &[u8]) -> Result<Hypercall<'_>, alloc::string::String> {
-        // SAFETY: a Request is integers alone.
-        let Request { op, channel: number, arg, flags } = unsafe { read_head(request) };
+        let Request { op, channel: number, arg, flags } = Request::read(request);
         let data = &request[REQUEST_HEAD..];
         let channel = Channel::new(number);
-        let flag = |n: u32| match n {
-            0 => Some(false),
-            1 => Some(true),
-            _ => None,
-        };
-        let most = (arg as usize <= MAX_RECV).then_some(arg as usize);
+        let most = (arg as usize <= MAX_READ).then_some(arg as usize);
         let call = || {
             Some(match op {
                 DIAL => {
                     let v6 = flags & IPV6 != 0;
                     let kind = match (flags & !IPV6, data) {
-                        (TCP, to) => Kind::Tcp { to: inet_addr_exactly(to)? },
+                        (TCP, to) if !v6 => Kind::Tcp { to: inet_addr_exactly(to)? },
                         (UDP, []) => Kind::Udp { v6, to: None },
                         (UDP, to) => Kind::Udp { v6, to: Some(inet_addr_exactly(to)?) },
                         (ICMP, _) => Kind::Icmp { v6 },
@@ -317,36 +312,38 @@ impl Hypercall<'_> {
                 LISTEN => Listen { channel: channel?, port: arg.try_into().ok()? },
                 ACCEPT => Accept { listener: channel?, into: Channel::new(arg)? },
                 // Stdin's reads: no peek.
-                RECV if number == STDIN && flags == 0 => ReadStdin { most: most? },
-                RECV => Recv { channel: channel?, most: most?, peek: flag(flags)? },
-                SEND => match number {
-                    STDOUT => WriteOutput { stream: Stream::Stdout, bytes: data },
-                    STDERR => WriteOutput { stream: Stream::Stderr, bytes: data },
-                    LOG => WriteOutput { stream: Stream::Log, bytes: data },
-                    _ => Send { channel: channel?, bytes: data },
+                READ if number == STDIN && flags == 0 => ReadStdin { most: most? },
+                READ if flags <= 1 => Read { channel: channel?, most: most?, peek: flags == 1 },
+                // Output's writes: no address.
+                WRITE => match (number, flags) {
+                    (STDOUT, 0) => WriteOutput { stream: Stream::Stdout, bytes: data },
+                    (STDERR, 0) => WriteOutput { stream: Stream::Stderr, bytes: data },
+                    (LOG, 0) => WriteOutput { stream: Stream::Log, bytes: data },
+                    (_, 0) => Write { channel: channel?, to: None, bytes: data },
+                    (_, TO) => {
+                        let to = inet_addr(data)?;
+                        let bytes = data.strip_prefix(&sockaddr(to)[..])?;
+                        Write { channel: channel?, to: Some(to), bytes }
+                    }
+                    _ => return None,
                 },
-                SEND_TO => {
-                    let (to, bytes) = data.split_at_checked(arg as usize)?;
-                    SendTo { channel: channel?, to: inet_addr_exactly(to)?, bytes }
+                HANGUP => {
+                    let hows = [How::Read, How::Write, How::Both, How::All];
+                    Hangup { channel: channel?, how: *hows.get(flags as usize)? }
                 }
-                SHUTDOWN => {
-                    let how = *[How::Read, How::Write, How::Both].get(flags as usize)?;
-                    Shutdown { channel: channel?, how }
-                }
-                CLOSE => Close { channel: channel? },
-                WAIT => {
+                POLL => {
                     let (timeout, pairs) = data.split_first_chunk()?;
                     let (interests, []) = pairs.as_chunks() else { return None };
                     let awaitable = |pair: &[u8; PAIR_SIZE]| {
-                        // SAFETY: [u32; 2] is integers alone.
-                        let [number, events] = unsafe { read_head::<[u32; 2]>(pair) };
+                        let (number, events) = interest(pair);
                         let known = number == STDIN || Channel::new(number).is_some();
                         known && events & !AWAITABLE == 0
                     };
                     if interests.is_empty() || !interests.iter().all(awaitable) {
                         return None;
                     }
-                    Wait { timeout: u64::from_le_bytes(*timeout), freed: arg, interests }
+                    let timeout = u64::from_le_bytes(*timeout);
+                    Poll { timeout, free_frames: arg, interests }
                 }
                 RELEASE => {
                     let (pages, []) = data.as_chunks() else { return None };
@@ -357,8 +354,8 @@ impl Hypercall<'_> {
                     }
                     Release { pages }
                 }
-                EXIT if flags == KERNEL_PANIC => Panic,
-                EXIT => Exit { code: flags.try_into().ok()? },
+                EXIT if arg == KERNEL_PANIC => Panic,
+                EXIT => Exit { code: arg.try_into().ok()? },
                 _ => return None,
             })
         };
@@ -376,20 +373,42 @@ impl Hypercall<'_> {
     /// none: respond.rs). `Response::to` keeps a time by it, and `check_response`
     /// tests one.
     pub fn brings_input(&self) -> bool {
-        matches!(self, ReadStdin { .. } | Recv { .. } | Accept { .. } | Wait { .. })
+        matches!(self, ReadStdin { .. } | Read { .. } | Accept { .. } | Poll { .. })
     }
 }
 
 // ## The request and response heads
 
-/// A request's head; the op's data follows. `arg` and `flags` are each
-/// op's own (`Hypercall::encode`), 0 where it has none.
-#[repr(C)]
+/// A request's head; the op's data follows. Each field is one kind of
+/// thing, an op's own (`Hypercall::encode`), 0 where it has none: `channel`
+/// the channel; `arg` a number (a count, a port, a channel, an exit code);
+/// `flags` an enum or bits (a dial's kind, a read's peek, a write's TO, a
+/// hangup's how).
 pub struct Request {
     pub op: u32,
     pub channel: u32,
     pub arg: u32,
     pub flags: u32,
+}
+
+impl Request {
+    /// The head at `buf`'s start, its fields little-endian in order.
+    pub fn read(buf: &[u8]) -> Request {
+        // Byte by byte: Kani's decode proofs then see a request's op as the
+        // constant it is; read through a chunk of the slice (`first_chunk`)
+        // they lost it, walked every op, and took 30 times as long.
+        let word = |i: usize| {
+            let at = i * size_of::<u32>();
+            u32::from_le_bytes([buf[at], buf[at + 1], buf[at + 2], buf[at + 3]])
+        };
+        Request { op: word(0), channel: word(1), arg: word(2), flags: word(3) }
+    }
+
+    /// It at `buf`'s start, as `read` reads it.
+    pub fn write(&self, buf: &mut [u8]) {
+        let words = [self.op, self.channel, self.arg, self.flags].map(u32::to_le_bytes);
+        buf[..REQUEST_HEAD].copy_from_slice(words.as_flattened());
+    }
 }
 
 /// A response's head: the call it responds to (its request's op and channel,
@@ -411,10 +430,37 @@ impl Response {
         let (Request { op, channel, .. }, ..) = call.parts();
         Response { op, channel, result, time: if call.brings_input() { time } else { 0 } }
     }
+
+    /// The head at `buf`'s start, its fields little-endian in order.
+    pub fn read(buf: &[u8]) -> Response {
+        let u32_at = |at| u32::from_le_bytes(*buf[at..].first_chunk().unwrap());
+        let u64_at = |at| u64::from_le_bytes(*buf[at..].first_chunk().unwrap());
+        Response {
+            op: u32_at(offset_of!(Response, op)),
+            channel: u32_at(offset_of!(Response, channel)),
+            result: u64_at(offset_of!(Response, result)) as i64,
+            time: u64_at(offset_of!(Response, time)),
+        }
+    }
+
+    /// It at `buf`'s start, as `read` reads it.
+    pub fn write(&self, buf: &mut [u8]) {
+        let mut put = |at: usize, field: &[u8]| buf[at..][..field.len()].copy_from_slice(field);
+        put(offset_of!(Response, op), &self.op.to_le_bytes());
+        put(offset_of!(Response, channel), &self.channel.to_le_bytes());
+        put(offset_of!(Response, result), &self.result.to_le_bytes());
+        put(offset_of!(Response, time), &self.time.to_le_bytes());
+    }
 }
 
 pub const REQUEST_HEAD: usize = size_of::<Request>();
 pub const RESPONSE_HEAD: usize = size_of::<Response>();
+
+/// A POLL pair's channel and events.
+pub fn interest(pair: &[u8; PAIR_SIZE]) -> (u32, u32) {
+    let (channel, events) = pair.split_first_chunk().unwrap();
+    (u32::from_le_bytes(*channel), u32::from_le_bytes(events.try_into().unwrap()))
+}
 
 /// The head at the start of `buf`.
 ///
@@ -659,7 +705,7 @@ mod tests {
     #[test]
     fn hypercalls_round_trip() {
         let channel = Channel::new(FIRST_DIALED).unwrap();
-        let last = Channel::new(FIRST_DIALED + WAIT_ROOM as u32 - 1).unwrap();
+        let last = Channel::new(FIRST_DIALED + POLL_ROOM as u32 - 1).unwrap();
         let to: SocketAddr = "127.0.0.1:80".parse().unwrap();
         let v6: SocketAddr = "[::1]:443".parse().unwrap();
         let pairs = [[0, 0, 0, 0, 1, 0, 0, 0], [4, 0, 0, 0, 4, 0, 1, 0]];
@@ -672,14 +718,15 @@ mod tests {
             Dial { channel, kind: Kind::Udp { v6: true, to: Some(v6) } },
             Listen { channel, port: 8080 },
             Accept { listener: channel, into: last },
-            ReadStdin { most: MAX_RECV },
-            Recv { channel, most: 7, peek: true },
-            Send { channel, bytes: b"bytes" },
-            SendTo { channel, to: v6, bytes: b"datagram" },
+            ReadStdin { most: MAX_READ },
+            Read { channel, most: 7, peek: true },
+            Write { channel, to: None, bytes: b"bytes" },
+            Write { channel, to: Some(v6), bytes: b"datagram" },
+            Write { channel, to: Some(to), bytes: b"" },
             WriteOutput { stream: Stream::Log, bytes: b"log" },
-            Shutdown { channel, how: How::Write },
-            Close { channel: last },
-            Wait { timeout: FOREVER, freed: 9, interests: &pairs },
+            Hangup { channel, how: How::Write },
+            Hangup { channel: last, how: How::All },
+            Poll { timeout: FOREVER, free_frames: 9, interests: &pairs },
             Release { pages: &pages },
             Exit { code: 255 },
             Panic,
@@ -696,45 +743,48 @@ mod tests {
     #[test]
     fn only_input_is_timed() {
         let channel = Channel::new(FIRST_DIALED).unwrap();
-        let recv = Recv { channel, most: 7, peek: false };
-        let send = Send { channel, bytes: b"x" };
-        let times = [(recv, 3), (recv, -11), (send, 1)].map(|(call, n)| Response::to(&call, n, 9));
+        let read = Read { channel, most: 7, peek: false };
+        let write = Write { channel, to: None, bytes: b"x" };
+        let times = [(read, 3), (read, -11), (write, 1)].map(|(call, n)| Response::to(&call, n, 9));
         assert_eq!(times.map(|response| response.time), [9, 9, 0]);
     }
 
     /// A field out of its range is no `Hypercall`: a channel not dialed, a
-    /// RECV past what a response holds, an exit code past a byte, a WAIT
-    /// with no pairs, an event no WAIT awaits, a page not 2 MiB-aligned.
+    /// READ past what a response holds, an exit code past a byte, a POLL
+    /// with no pairs, an event no POLL awaits, a page not 2 MiB-aligned, a
+    /// stdio channel read or written against its rules, an address cut short.
     #[test]
     fn hypercalls_out_of_range_are_refused() {
         let request = |op, channel, arg, flags, data: &[u8]| {
             let mut buf = alloc::vec![0; REQUEST_HEAD];
-            // SAFETY: a Request is integers alone.
-            unsafe { write_head(&mut buf, Request { op, channel, arg, flags }) };
+            Request { op, channel, arg, flags }.write(&mut buf);
             buf.extend(data);
             Hypercall::decode(&buf).is_err()
         };
         let forever = FOREVER.to_le_bytes();
-        assert!(request(CLOSE, STDOUT, 0, 0, &[]));
-        assert!(request(CLOSE, FIRST_DIALED + WAIT_ROOM as u32, 0, 0, &[]));
-        assert!(request(RECV, FIRST_DIALED, MAX_RECV as u32 + 1, 0, &[]));
-        assert!(request(EXIT, 0, 0, KERNEL_PANIC + 1, &[]));
-        assert!(request(WAIT, 0, 0, 0, &forever));
-        assert!(request(WAIT, 0, 0, 0, &[&forever[..], &[4, 0, 0, 0, 2, 0, 0, 0]].concat()));
+        assert!(request(HANGUP, STDOUT, 0, 3, &[]));
+        assert!(request(HANGUP, FIRST_DIALED + POLL_ROOM as u32, 0, 3, &[]));
+        assert!(request(READ, FIRST_DIALED, MAX_READ as u32 + 1, 0, &[]));
+        assert!(request(EXIT, 0, KERNEL_PANIC + 1, 0, &[]));
+        assert!(request(POLL, 0, 0, 0, &forever));
+        assert!(request(POLL, 0, 0, 0, &[&forever[..], &[4, 0, 0, 0, 2, 0, 0, 0]].concat()));
         assert!(request(RELEASE, 0, 0, 0, &4096u64.to_le_bytes()));
         assert!(request(DIAL, FIRST_DIALED, 0, TCP, &[1, 0, 0, 0]));
         assert!(request(17, 0, 0, 0, &[]));
         let d = FIRST_DIALED;
         assert!(request(DIAL, d, 0, 3, &[]) && request(DIAL, d, 0, UDP, &[1, 0, 0, 0]));
-        assert!(request(SHUTDOWN, d, 0, 3, &[]) && request(RECV, d, 0, 2, &[]));
+        assert!(request(HANGUP, d, 0, 4, &[]) && request(READ, d, 0, 2, &[]));
         assert!(request(LISTEN, d, 1 << 16, 0, &[]) && request(ACCEPT, d, STDIN, 0, &[]));
-        assert!(request(RECV, STDIN, 0, 1, &[]) && request(RECV, STDOUT, 0, 0, &[]));
-        assert!(request(SEND, STDIN, 0, 0, b"x"));
-        assert!(request(SEND_TO, d, 17, 0, &[0; 16]));
+        assert!(request(READ, STDIN, 0, 1, &[]) && request(READ, STDOUT, 0, 0, &[]));
+        let to = sockaddr("10.0.0.1:53".parse().unwrap());
+        assert!(request(WRITE, STDIN, 0, 0, b"x") && request(WRITE, STDOUT, 0, TO, &to));
+        assert!(request(WRITE, d, 0, TO, &to[..15]) && request(WRITE, d, 0, 2, b"x"));
+        assert!(request(WRITE, STDERR, 0, TO, &to) && request(WRITE, LOG, 0, TO, &to));
+        assert!(request(DIAL, d, 0, TCP | IPV6, &to));
     }
 
     /// A request's bytes, as the VMM reads them: the head's four words,
-    /// then its data (a datagram's address, then its bytes; a WAIT's
+    /// then its data (a datagram's address, then its bytes; a POLL's
     /// timeout, then its pairs).
     #[test]
     fn hypercalls_on_the_wire() {
@@ -742,16 +792,16 @@ mod tests {
         let mut buf = [0u8; 64];
         let channel = Channel::new(FIRST_DIALED).unwrap();
         let to: SocketAddr = "10.0.0.1:53".parse().unwrap();
-        let len = SendTo { channel, to, bytes: b"q" }.encode(&mut buf);
+        let len = Write { channel, to: Some(to), bytes: b"q" }.encode(&mut buf);
         let address = [&[2, 0, 0, 53, 10, 0, 0, 1][..], &[0; 8]].concat();
-        let want = [words(&[SEND_TO, FIRST_DIALED, 16, 0]), address, b"q".to_vec()].concat();
+        let want = [words(&[WRITE, FIRST_DIALED, 0, TO]), address, b"q".to_vec()].concat();
         assert_eq!(&buf[..len], &want[..]);
         let pairs = [[0, 0, 0, 0, 1, 0, 0, 0]];
-        let len = Wait { timeout: 7, freed: 3, interests: &pairs }.encode(&mut buf);
-        let want = [words(&[WAIT, 0, 3, 0, 7, 0, STDIN, 1])].concat();
+        let len = Poll { timeout: 7, free_frames: 3, interests: &pairs }.encode(&mut buf);
+        let want = [words(&[POLL, 0, 3, 0, 7, 0, STDIN, 1])].concat();
         assert_eq!(&buf[..len], &want[..]);
         let len = WriteOutput { stream: Stream::Stderr, bytes: b"e" }.encode(&mut buf);
-        assert_eq!(&buf[..len], &[words(&[SEND, STDERR, 0, 0]), b"e".to_vec()].concat()[..]);
+        assert_eq!(&buf[..len], &[words(&[WRITE, STDERR, 0, 0]), b"e".to_vec()].concat()[..]);
     }
 }
 

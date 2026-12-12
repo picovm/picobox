@@ -281,15 +281,15 @@ leaves garbage there).
 fd 0 is the VMM's channel `STDIN` (`FIONREAD` on it is `ENOTTY`), at
 its end at once for a run with none (`nook run` without `-i`:
 a known difference from Linux): a read of 0 bytes is 0 at once, and one that
-finds nothing ahead is a RECV on STDIN, the guest asking for its next
+finds nothing ahead is a READ on STDIN, the guest asking for its next
 input; with none yet (-EAGAIN) the reader waits on STDIN as on a host
 socket, other threads running (`running.md`), O_NONBLOCK ignored
-since poll says stdin is always readable. The RECV on STDIN brings what
-the host read, up to `MAX_RECV`, and the kernel keeps what the read didn't
+since poll says stdin is always readable. The READ on STDIN brings what
+the host read, up to `MAX_READ`, and the kernel keeps what the read didn't
 take for the next (`hypercall::stdin_read`): a shell's `read` takes a byte at
 a time, and a call each cost a live environment's command 17 us a byte
 (a 10 KB argument 67 ms without it, 9 with: the measurements). What came is all a
-journal needs, the guest asking the same in replay. 1 and 2 are SENDs on the VMM's
+journal needs, the guest asking the same in replay. 1 and 2 are WRITEs on the VMM's
 `STDOUT` and `STDERR`, kept apart as `docker run` keeps them, each like
 a pipe, as without `-t`.
 

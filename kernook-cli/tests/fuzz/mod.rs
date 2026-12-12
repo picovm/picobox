@@ -70,7 +70,7 @@ pub fn steps(mut bytes: &[u8]) {
     let guard = memory.ram_mut(RAM).as_mut_ptr_range().end;
     assert_eq!(unsafe { libc::mprotect(guard.cast(), PAGE_SIZE as usize, libc::PROT_NONE) }, 0);
     let mut host = Live::new(Stdin(0));
-    // Giving back within a WAIT's millisecond (below), so it is reached.
+    // Giving back within a POLL's millisecond (below), so it is reached.
     host.give_back = std::time::Duration::from_micros(500);
     while let [_] = take(&mut bytes, 1) {
         let port_len = take(&mut bytes, 1).first().map_or(0, |n| *n as usize % 9);
@@ -80,14 +80,13 @@ pub fn steps(mut bytes: &[u8]) {
         let area = HYPERCALL_AREA.0 as usize;
         let buf = &mut memory.ram_mut(RAM)[area..][..size_of::<Shared>()];
         buf[..written.len()].copy_from_slice(written);
-        // SAFETY: a Request is integers alone.
-        let Request { op, .. } = unsafe { read_head(buf) };
+        let Request { op, flags, .. } = Request::read(buf);
         let data = &mut buf[REQUEST_HEAD..];
         // A sockaddr is the peers' (v4-mapped for IPv6), of the guest's
         // family (an internet one's bytes as `sockaddr` writes them: decode
-        // takes no other). A WAIT waits a millisecond at most: one with no
+        // takes no other). A POLL waits a millisecond at most: one with no
         // deadline (FOREVER) would block the fuzzer for good.
-        if matches!(op, DIAL | SEND_TO) {
+        if op == DIAL || (op == WRITE && flags != 0) {
             let v4 = Ipv4Addr::LOCALHOST;
             let at = match u16::from_le_bytes([data[0], data[1]]) as i32 {
                 libc::AF_INET6 => (v4.to_ipv6_mapped(), *peer).into(),
@@ -96,7 +95,7 @@ pub fn steps(mut bytes: &[u8]) {
             let at = sockaddr(at);
             data[..at.len()].copy_from_slice(&at);
         }
-        if op == WAIT {
+        if op == POLL {
             let timeout = u64::from_le_bytes(data[..8].try_into().unwrap());
             data[..8].copy_from_slice(&(timeout % 1_000_000).to_le_bytes());
         }
@@ -107,8 +106,7 @@ pub fn steps(mut bytes: &[u8]) {
             Err(e) => panic!("the host's error, not the guest's: {e}"),
         }
         let response = area + offset_of!(Shared, response);
-        // SAFETY: a Response is integers alone.
-        let Response { result, .. } = unsafe { read_head(&memory.ram_mut(RAM)[response..]) };
+        let Response { result, .. } = Response::read(&memory.ram_mut(RAM)[response..]);
         assert!(result >= -4095, "{result}");
     }
 }

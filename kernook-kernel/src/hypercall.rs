@@ -7,7 +7,7 @@ use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
 use core::panic::PanicInfo;
-use kernook_abi::{HYPERCALL_AREA, Hypercall, MAX_RECV, MAX_SEND, RESPONSE_HEAD, Response};
+use kernook_abi::{HYPERCALL_AREA, Hypercall, MAX_READ, MAX_WRITE, RESPONSE_HEAD, Response};
 use kernook_abi::{STDIN, Shared, Stream};
 use linux_raw_sys::errno::EAGAIN;
 use linux_raw_sys::general::POLLIN;
@@ -16,11 +16,11 @@ use linux_raw_sys::general::POLLIN;
 
 /// The kernel's side of the port: what it keeps between calls.
 pub struct Port {
-    /// A WAIT's pairs, built here and copied into the request: kept, so a
-    /// WAIT takes nothing from the heap once it has room for its pairs.
+    /// A POLL's pairs, built here and copied into the request: kept, so a
+    /// POLL takes nothing from the heap once it has room for its pairs.
     interests: Vec<[u8; 8]> = Vec::new(),
     /// Stdin that came and isn't read yet: a shell's `read` takes a byte
-    /// at a time (it must not take past the line), and a RECV on STDIN each
+    /// at a time (it must not take past the line), and a READ on STDIN each
     /// cost 17 µs a byte of a live environment's command.
     stdin_ahead: VecDeque<u8> = VecDeque::new(),
     /// Whether the kernel logs (the boot block's `log`).
@@ -51,9 +51,8 @@ pub fn call(call: &Hypercall) -> (Result<usize>, &'static [u8]) {
         core::arch::asm!("out dx, eax", in("dx") kernook_abi::HYPERCALL_PORT, in("eax") len as u32,
             options(nostack, preserves_flags));
     }
-    // SAFETY: a Response is integers alone.
-    let Response { result, time: now, .. } = unsafe { kernook_abi::read_head(&shared.response) };
-    if let Hypercall::Wait { .. } = call {
+    let Response { result, time: now, .. } = Response::read(&shared.response);
+    if let Hypercall::Poll { .. } = call {
         // Its result is how long the host waited: that time passes first,
         // so the wall clock catches up to the host's time at the end.
         sched::jump_to(sched::monotonic() + result as u64);
@@ -70,7 +69,7 @@ pub fn call(call: &Hypercall) -> (Result<usize>, &'static [u8]) {
 /// to find), in their order: little-endian u32s, the response in place (a
 /// slice, so the caller may write to what `channels` borrowed); and the ns
 /// that passed, short of `timeout` with none ready if the host wants memory
-/// back (its policy weighs `freed`, `frame::freed`).
+/// back (its policy weighs `free_frames`, `frame::freed`).
 pub fn wait(timeout: u64, channels: impl Iterator<Item = (u32, u32)>) -> (u64, &'static [[u8; 4]]) {
     let interests = &mut PORT.get().interests;
     interests.clear();
@@ -81,37 +80,37 @@ pub fn wait(timeout: u64, channels: impl Iterator<Item = (u32, u32)>) -> (u64, &
         pair
     };
     interests.extend(channels.map(pair));
-    let freed = frame::freed() as u32;
-    let (waited, response) = call(&Hypercall::Wait { timeout, freed, interests });
+    let free_frames = frame::freed() as u32;
+    let (waited, response) = call(&Hypercall::Poll { timeout, free_frames, interests });
     (waited.unwrap() as u64, &response.as_chunks::<4>().0[..interests.len()])
 }
 
-/// Bytes out on STDOUT, STDERR, or LOG, all taken, a SEND per
+/// Bytes out on STDOUT, STDERR, or LOG, all taken, a WRITE per
 /// request area full.
 pub fn output(stream: Stream, bytes: &[u8]) {
-    for bytes in bytes.chunks(MAX_SEND) {
+    for bytes in bytes.chunks(MAX_WRITE) {
         let _ = call(&Hypercall::WriteOutput { stream, bytes });
     }
 }
 
 /// Give the host back free 2 MiB pages (their addresses).
 pub fn give_back(pages: &[[u8; 8]]) {
-    for pages in pages.chunks(MAX_SEND / 8) {
+    for pages in pages.chunks(MAX_WRITE / 8) {
         let _ = call(&Hypercall::Release { pages });
     }
 }
 
 // ## Stdin
 
-/// Read stdin into `buf`: 0 at its end. With nothing ahead, the RECV on STDIN
+/// Read stdin into `buf`: 0 at its end. With nothing ahead, the READ on STDIN
 /// finds none yet (-EAGAIN) and the thread waits as a host socket's reader
-/// does, the idle wait's WAIT awaiting STDIN (`net::wait`), other threads
+/// does, the idle wait's POLL awaiting STDIN (`net::wait`), other threads
 /// running meanwhile. O_NONBLOCK is ignored: a poll says stdin is always
 /// readable, so a non-blocking reader would spin.
 pub fn stdin_read(buf: &mut [u8]) -> Result<usize> {
     let ahead = &mut PORT.get().stdin_ahead;
     if ahead.is_empty() {
-        let (n, data) = call(&Hypercall::ReadStdin { most: MAX_RECV });
+        let (n, data) = call(&Hypercall::ReadStdin { most: MAX_READ });
         if n == Err(EAGAIN) {
             net::awaits(STDIN, POLLIN);
             return Err(crate::BLOCK);

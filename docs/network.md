@@ -34,7 +34,7 @@ call matches on it:
   a connect again), then `Connected`, or `Failed` (the
   channel kept, the host's socket responding to the reads, writes, and polls,
   no peer, until a connect again dials anew); a datagram socket one
-  `Datagram` phase, a channel once it sends or connects (let go when a
+  `Datagram` phase, a channel once it sends (let go when a
   branch's copy loses it) and a peer once connected, each without the
   other. A channel is hung up as the phase holding it goes.
 
@@ -50,7 +50,7 @@ which the socket keeps as its own address and its peer's, and written
 as a sockaddr wherever one goes out (to the program, a sockaddr_in's or
 sockaddr_in6's length, or a Unix one's family, path, and NUL, whatever
 bind or connect was given, as Linux's); to the VMM it goes as the
-`SocketAddr` itself (a DIAL's peer, a SEND_TO's, a connected datagram
+`SocketAddr` itself (a DIAL's peer, a WRITE's, a connected datagram
 socket's for its sends without an address), which abi's `encode` writes
 as a sockaddr and `decode` reads back; a
 datagram's sender from the host is
@@ -83,20 +83,20 @@ host's recvfrom wrote it. `nook` gives every run
 the network, as Docker gives a container by default, and no option takes
 it away (an RL episode that must repeat exactly replays its journal, or
 uses no network). The calls are `vmm.md`'s: a connection is a channel
-the kernel numbers and DIALs, its bytes go out by SEND (SEND_TO, a
-datagram's) and come in by RECV, a WAIT says which are ready, and
-SHUTDOWN and CLOSE end it. Each socket call
+the kernel numbers and DIALs, its bytes go out by WRITE (with an address, a
+datagram's) and come in by READ, a POLL says which are ready, and
+HANGUP ends it (a direction, or all of it). Each socket call
 is a call on its channel, responded to at once from the host's socket (only
-a WAIT waits), whose
+a POLL waits), whose
 buffers hold the bytes both ways and do the flow control: the kernel
 keeps no bytes, and a send takes what the host's socket takes now, at
-most one SEND (64 KiB), and would block if none (a peer that doesn't
+most one WRITE (64 KiB), and would block if none (a peer that doesn't
 read stops it, as on Linux; a close returns at once, the host's socket
 sending what it holds as Linux's does). A stream's connect goes on in
 the background: a non-blocking one is `EINPROGRESS` (`EALREADY`
 again), its poll says when it is done (writable, or an error), and
 `SO_ERROR` how; a blocking one blocks until then. Writable with no error
-or hangup in a WAIT's response, it is done, connected from then on (its
+or hangup in a POLL's response, it is done, connected from then on (its
 `getpeername` the peer: Rust's `connect_timeout`, then `peer_addr`, asks
 no `SO_ERROR`), as a stream is writable only once established; else the
 kernel asks by a DIAL on its channel again (as Linux's repeated connect answers it,
@@ -120,25 +120,25 @@ Linux (glibc's resolver moves on to its next server at once); a ping
 socket's host socket never connects, its sends naming the peer. A
 datagram the host's socket can't send at once waits, as a stream's send does (`EAGAIN` if non-blocking).
 
-A receive is a RECV (`MSG_PEEK` passed on: how wget reads a response's
+A receive is a READ (`MSG_PEEK` passed on: how wget reads a response's
 head; `MSG_TRUNC` not, so a host datagram's receive says only what it
 copied, and its `recvmsg` no `MSG_TRUNC` in `msg_flags`), so a read of a busy connection is a VM exit, as each read of a
 host socket was before channels (the measurements). A stream's receive
-takes all there is up to its buffer, a RECV per `MAX_RECV` while each came
+takes all there is up to its buffer, a READ per `MAX_READ` while each came
 full, as Linux's does (tokio takes a short read as the socket drained
 and waits for an edge; uv's downloads timed out so). A recvmsg
 of a stream takes all there is too, through its bounce buffer of at
-most `MAX_RECV` for the iovecs a part at a time while each part came
-full (cut for one RECV on 2026-11-14, it left bytes an edge-triggered
+most `MAX_READ` for the iovecs a part at a time while each part came
+full (cut for one READ on 2026-11-14, it left bytes an edge-triggered
 reader never came back for: network.rs's
-`an_edge_triggered_reader_drains_a_stream`); a datagram's is one RECV,
+`an_edge_triggered_reader_drains_a_stream`); a datagram's is one READ,
 one datagram. Each arrival is
 a new edge for EPOLLET, as on Linux, read dry or not (mio registers
 every socket `EPOLLIN|EPOLLOUT|EPOLLET`): a poll can't see more bytes
 come to a socket readable already, so the VMM watches each host socket
-in an epoll of its own, edge-triggered, and a WAIT responds with `EDGE` for a
+in an epoll of its own, edge-triggered, and a POLL responds with `EDGE` for a
 channel that had one (bytes, a datagram, room to send, an error) since
-a WAIT last responded so for it. The kernel numbers every channel's
+a POLL last responded so for it. The kernel numbers every channel's
 edges in one count (`net::EDGES`), keeping each channel's last, and
 wakes its waiters at each (a thread may wait for that edge); an EPOLLET
 entry on a host socket reports it again once that number moved
@@ -168,16 +168,16 @@ its iovecs only up to what one send takes, a pipe's 64 KiB and a byte
 kernel heap at every call.
 
 The kernel keeps what programs see: the fd, the addresses, and, for
-readiness, a WAIT that doesn't wait, one for all the host channels a
+readiness, a POLL that doesn't wait, one for all the host channels a
 poll, select, or epoll_wait looks at (`ask`), each socket's `ready`
-taking its response: a WAIT each was a VM exit per socket per retried
+taking its response: a POLL each was a VM exit per socket per retried
 poll (the measurements, "An idle Chrome"). What a syscall found not ready (a
 poll, or a receive, send, or connect that would block) is what its
 thread waits on while it blocks, and the VMM waits for what the blocked
-threads wait on when no thread can run (`wait`: a WAIT with the earliest
+threads wait on when no thread can run (`wait`: a POLL with the earliest
 timeout, so time passes for real only while a program waits on a
 channel; each channel once, for all its threads' events). There are
-only as many channels as one WAIT carries, 8,191, STDIN among them (a
+only as many channels as one POLL carries, 8,191, STDIN among them (a
 reader of stdin awaits it beside them), so 8,190 dialed: a dial past them is
 `EADDRNOTAVAIL`, as a connect when local ports run out, logged as
 missing (`manychannels.rs`), so a wait asks for
@@ -275,8 +275,8 @@ one for it but none for its edges' epoll (respond.rs's `watch`), after,
 the connection dropped (its peer reads the end). The listener's readiness is its queue's or its
 channel's POLLIN (the host's poll of a listening socket), its EPOLLET
 events the queue's count and the channel's edges, and its close the
-channel's CLOSE, which closes the host's socket. An accept's
-response is an input as a RECV's, recorded in the journal (the VMM checks it names the channel asked for: `check_response`), so a session with
+channel's HANGUP (all), which closes the host's socket. An accept's
+response is an input as a READ's, recorded in the journal (the VMM checks it names the channel asked for: `check_response`), so a session with
 incoming connections replays. A branch's copy has lost the host's
 listener (the host's `ECONNRESET` at its next accept, which then waits
 or is `EAGAIN`): the copy's listener goes on in the guest alone. A
@@ -336,7 +336,7 @@ sender was bound.
 
 The VMM's sockets are the host's, and a guest's address goes to them as
 it is (no filter at all): every way out,
-a DIAL (again too) and a datagram's SEND_TO, names a decoded
+a DIAL (again too) and a datagram's WRITE with an address, names a decoded
 `SocketAddr` (an IPv4 UDP socket's sendto to AF_UNSPEC is read as
 AF_INET's by the kernel first, as Linux's), which the host's sockets
 route. What a guest reaches is then what a container on Docker's
@@ -407,7 +407,7 @@ none.
 
 Open connections are host state, outside the VM: they won't survive a
 branch of the VM (in the copy, a call on each channel but a DIAL, which dials it anew, is `ECONNRESET`,
-and WAIT responds at once that it is ready for what it awaits, an `EDGE`
+and POLL responds at once that it is ready for what it awaits, an `EDGE`
 too, and `POLLNVAL` (gone, for the kernel), so the program's next call
 finds the error: a
 connect still going on fails with it (the kernel, finding `POLLNVAL`, asks
@@ -415,13 +415,13 @@ no DIAL again, which on a channel the host doesn't know would dial anew), an EPO
 bytes unread hears of it, once, as on Linux (the kernel marks the
 channel `gone`, its last edge kept, and awaits no more of it); a datagram
 socket's channel is dialed again at its next send, so a resolver's retry
-gets through; a DIAL again before any WAIT found the channel gone dials a
+gets through; a DIAL again before any POLL found the channel gone dials a
 new connection: a known gap), and a replay never opens them (the journal has what their
 calls brought).
 
 ## Design notes (decided, not built)
 
-**Rejected: a host socket's readiness as a count** (7c): WAITs and
+**Rejected: a host socket's readiness as a count** (7c): POLLs and
 host syscalls fell, wall time didn't; more history in
 an earlier design.
 

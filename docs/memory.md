@@ -225,17 +225,17 @@ image's: the few 4 KiB pages it touches at the bottom and at the top
 Memory goes back to the host when the VM has been idle a while (a live
 environment between commands), when the host says: the
 host knows what the kernel can't (its own memory pressure, whether a
-command is coming). When no thread can run, the scheduler WAITs for the
+command is coming). When no thread can run, the scheduler POLLs for the
 host channels its threads await, stdin among them, until its soonest
-timer, with no timeout of its own; the WAIT tells the host the frames
+timer, with no timeout of its own; the POLL tells the host the frames
 freed since the last give-back, less those taken again since
-(`frame::freed`: only the kernel sees a frame reused between two WAITs).
-The host may cut that WAIT short: answered before its timeout with
+(`frame::freed`: only the kernel sees a frame reused between two POLLs).
+The host may cut that POLL short: answered before its timeout with
 nothing ready, the kernel gives back. Its policy (`Live::give_back`, `Duration::MAX`
-for never) cuts a WAIT longer than 10 s to 10 s once at least 32 MiB
+for never) cuts a POLL longer than 10 s to 10 s once at least 32 MiB
 (`respond::KEEP`) were freed, so a timer sooner, or a yielding thread's
 1 ms, never gives back; the kernel then sends the 2 MiB pages whose
-frames are all free and WAITs again (a signal to the host, its poll
+frames are all free and POLLs again (a signal to the host, its poll
 interrupted, is no early answer: it polls again for the time left). The answer is a response like any,
 so a journal records it and a replay gives back at the same point.
 Whole pages only: a 4 KiB frame given back splits the host's 2 MiB page
@@ -245,7 +245,7 @@ the measurements); a page given back whole costs one. Not at once
 either: an agent's next command, seconds away, finds its memory as it
 left it. A run whose stdin is a terminal or a file
 (`nook run -i`, a one-shot run) waits for its input in the host, not
-in a WAIT, so it never gives back: left idle it keeps its memory
+in a POLL, so it never gives back: left idle it keeps its memory
 (`nook run -d` for a long-lived one; a known gap). The kernel sends the pages (RELEASE, a
 call of its own, `hypercall::give_back`: a list of 2 MiB pages' addresses,
 found by counting each page's free frames in the room between the two
@@ -274,10 +274,10 @@ skips it), so each copy's first write to one copied it, 4 KiB at a time,
 splitting the host's 2 MiB page. So `env::serve` marks the host
 (`respond::AfterBranch`) before it forks for a branch or a snapshot
 (not a checkpoint, whose child exits); in each copy, the original too,
-the next WAIT with a timeout is answered at once, unpolled, with nothing
+the next POLL with a timeout is answered at once, unpolled, with nothing
 ready and no time passed: the kernel gives back every whole free 2 MiB
 page, before its next command unless a thread still runs (it reads stdin
-only after a WAIT says so; a busy guest's polls, timeout 0, aren't cut),
+only after a POLL says so; a busy guest's polls, timeout 0, aren't cut),
 and until the next call the VMM drops them (`Host::drop_released`:
 `MADV_DONTNEED`), so the copy's next touch is a fresh page, one fault,
 not a copy. A replay's host never drops (the recorded answer still makes

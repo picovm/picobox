@@ -26,8 +26,8 @@ fn decoded_slices_within_request() {
     let request = any_request(&bytes);
     let Ok(call) = Hypercall::decode(request) else { return };
     let slice = match call {
-        Send { bytes, .. } | SendTo { bytes, .. } | WriteOutput { bytes, .. } => bytes,
-        Wait { interests, .. } => interests.as_flattened(),
+        Write { bytes, .. } | WriteOutput { bytes, .. } => bytes,
+        Poll { interests, .. } => interests.as_flattened(),
         Release { pages } => pages.as_flattened(),
         _ => return,
     };
@@ -52,7 +52,7 @@ fn any_address() -> SocketAddr {
 }
 
 /// decode(encode(call)) is the call, for every operation with its
-/// fields anywhere in their ranges, its bytes up to 8, its WAIT pairs
+/// fields anywhere in their ranges, its bytes up to 8, its POLL pairs
 /// and RELEASE pages up to two (16 bytes and an unwind of 65 passed
 /// 5 GB).
 #[kani::proof]
@@ -76,7 +76,7 @@ fn hypercalls_round_trip() {
         kani::assume(u64::from_le_bytes(*page).is_multiple_of(HUGE_PAGE_SIZE));
     }
     let channel = any_channel();
-    let most = kani::any_where(|&most: &usize| most <= MAX_RECV);
+    let most = kani::any_where(|&most: &usize| most <= MAX_READ);
     let call = match kani::any::<u8>() {
         0 => Dial { channel, kind: Kind::Tcp { to: any_address() } },
         1 => {
@@ -87,21 +87,22 @@ fn hypercalls_round_trip() {
         3 => Listen { channel, port: kani::any() },
         4 => Accept { listener: channel, into: any_channel() },
         5 => ReadStdin { most },
-        6 => Recv { channel, most, peek: kani::any() },
-        7 => Send { channel, bytes },
-        8 => SendTo { channel, to: any_address(), bytes },
-        9 => {
+        6 => Read { channel, most, peek: kani::any() },
+        7 => {
+            let to = if kani::any() { Some(any_address()) } else { None };
+            Write { channel, to, bytes }
+        }
+        8 => {
             let stream = [Stream::Stdout, Stream::Stderr, Stream::Log];
             WriteOutput { stream: stream[kani::any_where(|&i: &usize| i < 3)], bytes }
         }
-        10 => {
-            let how = [How::Read, How::Write, How::Both];
-            Shutdown { channel, how: how[kani::any_where(|&i: &usize| i < 3)] }
+        9 => {
+            let how = [How::Read, How::Write, How::Both, How::All];
+            Hangup { channel, how: how[kani::any_where(|&i: &usize| i < 4)] }
         }
-        11 => Close { channel },
-        12 => Wait { timeout: kani::any(), freed: kani::any(), interests },
-        13 => Release { pages },
-        14 => Exit { code: kani::any() },
+        10 => Poll { timeout: kani::any(), free_frames: kani::any(), interests },
+        11 => Release { pages },
+        12 => Exit { code: kani::any() },
         _ => Panic,
     };
     let mut buf = [0u8; REQUEST_HEAD + SOCKADDR_IN6_SIZE + 8];
@@ -125,8 +126,7 @@ macro_rules! per_op {
     ($n:literal, $unwind:literal) => {
         use super::*;
         per_op!(@ $n, $unwind, dial = DIAL, listen = LISTEN, accept = ACCEPT,
-            recv = RECV, send = SEND, send_to = SEND_TO, shutdown = SHUTDOWN, close = CLOSE,
-            wait = WAIT, release = RELEASE, exit = EXIT,
+            read = READ, write = WRITE, hangup = HANGUP, poll = POLL, release = RELEASE, exit = EXIT,
             unknown = kani::any_where(|&op: &u32| op == 0 || op > EXIT));
     };
     (@ $n:literal, $unwind:literal, $($name:ident = $op:expr),*) => {$(

@@ -103,10 +103,11 @@ print('slept')",
 }
 
 /// A poll, select, or epoll_wait over many host sockets asks the VMM once
-/// (one WAIT, a VM exit), not once per socket: idle Chromes' network
+/// (one POLL, a VM exit), not once per socket: idle Chromes' network
 /// threads retry epoll_waits over ten each, and those exits were nearly
 /// all the VM did (the measurements, "An idle Chrome"). And a blocking
-/// connect, woken writable, is done with no DIAL again to ask.
+/// connect, woken writable, is done with no DIAL again to ask, and a UDP
+/// connect makes no call.
 #[test]
 fn one_wait_per_poll() {
     let host = host_address();
@@ -116,6 +117,7 @@ fn one_wait_per_poll() {
     let talker = TcpListener::bind((host, 0)).unwrap();
     let script = format!(
         "import os, select, socket
+u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); u.connect(('{host}', 9))
 ss = [socket.create_connection(('{host}', {})) for _ in range(16)]
 p = select.poll()
 ep = select.epoll()
@@ -147,7 +149,7 @@ print(select.select(xs + fds[1:], [], [], 0)[0] == [xs[8], fds[1]])",
         talked
     });
     use kernook_abi::{Hypercall, Response, Stream};
-    /// Counts the WAITs a run makes, and its DIALs.
+    /// Counts the POLLs a run makes, and its DIALs.
     struct Waits<'a>(cli::Live<Captured>, &'a mut [usize; 2]);
     impl cli::Host for Waits<'_> {
         fn output(&mut self, stream: Stream, bytes: &[u8]) -> std::io::Result<()> {
@@ -158,7 +160,7 @@ print(select.select(xs + fds[1:], [], [], 0)[0] == [xs[8], fds[1]])",
             call: Hypercall,
             data: &mut [u8],
         ) -> std::io::Result<(Response, usize, cli::Then)> {
-            self.1[0] += matches!(call, Hypercall::Wait { .. }) as usize;
+            self.1[0] += matches!(call, Hypercall::Poll { .. }) as usize;
             self.1[1] += matches!(call, Hypercall::Dial { .. }) as usize;
             self.0.respond(call, data)
         }
@@ -177,14 +179,14 @@ print(select.select(xs + fds[1:], [], [], 0)[0] == [xs[8], fds[1]])",
     // 306 polls, and the connects' and peeks' waits: 16 a poll would be
     // 4,848.
     let [waits, dials] = counts;
-    assert!(waits < 400, "{waits} WAITs");
-    // Its 19 connects, a DIAL each, their outcomes read from the WAITs
-    // that woke them.
+    assert!(waits < 400, "{waits} POLLs");
+    // Its 19 connects, a DIAL each, their outcomes read from the POLLs
+    // that woke them; the UDP connect none (it only names the peer).
     assert_eq!(dials, 19, "DIALs");
 }
 
 /// A connect whose channel the host doesn't know (a branch's copy's, its
-/// socket gone) fails, ECONNRESET: its WAIT's POLLOUT comes with POLLNVAL,
+/// socket gone) fails, ECONNRESET: its POLL's POLLOUT comes with POLLNVAL,
 /// gone, not established, and asks no DIAL again (one would dial anew).
 /// Here a host that answers every DIAL without dialing it.
 #[test]
@@ -223,11 +225,11 @@ except OSError as e: print(type(e).__name__)",
     assert_eq!(got, Outcome { output: want.into(), exit: Exit::Code(0) }, "{log}");
 }
 
-/// A host stream with more than one RECV waiting (1 MiB sent, then the
+/// A host stream with more than one READ waiting (1 MiB sent, then the
 /// sender pausing, not closing), read under EPOLLET as tokio does: until
 /// a short read, taken as drained, then a wait for the next edge. read
 /// and recvmsg each take all there is, so a short read means drained; a
-/// recvmsg of one RECV left bytes that no edge would announce, and the
+/// recvmsg of one READ left bytes that no edge would announce, and the
 /// reader waited for ever (here, its 2 s poll ran out).
 #[test]
 fn an_edge_triggered_reader_drains_a_stream() {
@@ -375,11 +377,11 @@ except OSError as e: print(type(e).__name__)",
     answering.join().unwrap();
 }
 
-/// Two host datagrams, the first of `MAX_RECV` (65,484) bytes or more:
+/// Two host datagrams, the first of `MAX_READ` (65,484) bytes or more:
 /// each recvmsg takes one. The first filled recvmsg's first part, and
 /// its loop for more (since cut) took the second into it, cutting the
 /// first to the second's 5 bytes and losing the second. (The first itself
-/// comes cut to `MAX_RECV`, without MSG_TRUNC: a known gap.)
+/// comes cut to `MAX_READ`, without MSG_TRUNC: a known gap.)
 #[test]
 fn recvmsg_takes_one_large_datagram() {
     let host = host_address();
@@ -809,7 +811,7 @@ except BrokenPipeError: print('EPIPE')",
         thread::sleep(Duration::from_millis(100));
         close_with_reset(conn);
     });
-    // A reset just after as many bytes as one RECV brings (64 KiB less the
+    // A reset just after as many bytes as one READ brings (64 KiB less the
     // heads and a sockaddr's room): the read gets them all and meets the
     // reset, which the next call finds, a send too (ECONNRESET, as Linux
     // keeps it), not lost to the read.

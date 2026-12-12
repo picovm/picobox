@@ -33,16 +33,16 @@ fn host_time() -> u64 {
 pub trait Source {
     /// What the guest sends out on `stream` (`Host::output`).
     fn output(&mut self, stream: Stream, bytes: &[u8]) -> io::Result<()>;
-    /// Read stdin, at most `buf`'s length (the RECV's `most`), for
-    /// a RECV on STDIN: 0 at its end (at once for a run with none). A source with an
+    /// Read stdin, at most `buf`'s length (the READ's `most`), for
+    /// a READ on STDIN: 0 at its end (at once for a run with none). A source with an
     /// `stdin_fd` responds at once, `WouldBlock` for nothing yet, which the
-    /// guest then awaits in a WAIT; one without blocks (the VM waits).
+    /// guest then awaits in a POLL; one without blocks (the VM waits).
     /// `None` is nothing yet too, and the VM stops once that response is given
     /// (`Ran::Stopped`).
     fn stdin(&mut self, _buf: &mut [u8]) -> io::Result<Option<usize>> {
         Ok(Some(0))
     }
-    /// What a WAIT awaiting STDIN polls: an fd readable once `stdin` would
+    /// What a POLL awaiting STDIN polls: an fd readable once `stdin` would
     /// not be `WouldBlock` (-1 for a source whose `stdin` never is).
     fn stdin_fd(&self) -> i32 {
         -1
@@ -60,7 +60,7 @@ pub trait Source {
 
 /// A live host: `source`'s output and stdin, `net`, the VM's sockets
 /// (none in a new one: in a branch's or a restored VM, a call on a channel
-/// dialed before is ECONNRESET), and `give_back`, how long a WAIT idles
+/// dialed before is ECONNRESET), and `give_back`, how long a POLL idles
 /// before the host cuts it short for the guest's free memory
 /// (`Duration::MAX`: never; docs/memory.md), and `after_branch`, a
 /// branch's give-back.
@@ -72,7 +72,7 @@ pub struct Live<S> {
 }
 
 /// A live host after a branch (`env::serve` marks each copy): its next
-/// WAIT with a timeout is `Cut`, answered at once with nothing ready and
+/// POLL with a timeout is `Cut`, answered at once with nothing ready and
 /// none of the time passed, unpolled, so the guest gives back every free
 /// 2 MiB page before its next command; from that answer to the next call
 /// it is `Dropping`, and the VMM drops the pages (`Host::drop_released`)
@@ -105,8 +105,8 @@ impl<S: Source> Host for Live<S> {
         self.source.output(stream, bytes)
     }
 
-    /// A RECV on STDIN, read by `stdin` (which may stop the VM), with the
-    /// time from `now`; the rest from `net`, a WAIT polling `stdin_fd` for
+    /// A READ on STDIN, read by `stdin` (which may stop the VM), with the
+    /// time from `now`; the rest from `net`, a POLL polling `stdin_fd` for
     /// STDIN, cut short to `give_back` once at least `KEEP` frames were
     /// freed: if nothing came by then, the guest gives back; after a
     /// branch, at once (`AfterBranch`).
@@ -119,7 +119,7 @@ impl<S: Source> Host for Live<S> {
         if self.after_branch == AfterBranch::Dropping {
             self.after_branch = AfterBranch::No;
         }
-        if let Hypercall::Wait { timeout, interests, .. } = call
+        if let Hypercall::Poll { timeout, interests, .. } = call
             && timeout > 0
             && self.after_branch == AfterBranch::Cut
         {
@@ -128,21 +128,21 @@ impl<S: Source> Host for Live<S> {
             data[..len].fill(0);
             return Ok((Response::to(&call, 0, host_time()), len, Then::Run));
         }
-        if let Hypercall::Wait { timeout, freed, .. } = &mut call
-            && *freed >= KEEP
+        if let Hypercall::Poll { timeout, free_frames, .. } = &mut call
+            && *free_frames >= KEEP
             && Duration::from_nanos(*timeout) > self.give_back
         {
             *timeout = self.give_back.as_nanos() as u64;
         }
         let Hypercall::ReadStdin { most } = call else {
             let (result, len) = self.net.respond(call, data, self.source.stdin_fd());
-            // With the host's time where input came: a result not -errno (a WAIT's never is).
+            // With the host's time where input came: a result not -errno (a POLL's never is).
             let time = if result >= 0 { host_time() } else { 0 };
             return Ok((Response::to(&call, result, time), len, Then::Run));
         };
         // Read into a buffer of ours, then copied: a pipe's read straight
         // into guest memory took 9% longer than the copy (the measurements).
-        let mut bytes = [0; MAX_RECV];
+        let mut bytes = [0; MAX_READ];
         let none_yet = Response::to(&call, -libc::EAGAIN as i64, 0);
         let n = match self.source.stdin(&mut bytes[..most]) {
             Ok(Some(n)) => n,
@@ -174,7 +174,7 @@ pub struct Net {
 }
 
 /// A dialed channel: its socket; an epoll of it alone, edge-triggered,
-/// readable once something came since a WAIT's response last had EDGE for it
+/// readable once something came since a POLL's response last had EDGE for it
 /// (a poll, level-triggered, can't see more bytes come to a socket
 /// readable already); and what it is.
 struct Dialed {
@@ -187,7 +187,7 @@ struct Dialed {
 /// EMFILE, so it can't take the host's ports without end.
 pub const MAX_LISTENERS: usize = 64;
 
-/// A dialed channel's socket: a stream's; a datagram one's, whose RECVs
+/// A dialed channel's socket: a stream's; a datagram one's, whose READs
 /// bring the sender; or a listener's, which ACCEPTs take connections from.
 #[derive(Clone, Copy, PartialEq)]
 enum Socket {
@@ -281,7 +281,7 @@ impl Net {
         Ok(())
     }
 
-    /// Serve a call on the network, or a WAIT (polling `stdin`,
+    /// Serve a call on the network, or a POLL (polling `stdin`,
     /// `Source::stdin_fd`, for STDIN), its response's data in `out`: the
     /// result, and the data's length.
     pub(crate) fn respond(&mut self, call: Hypercall, out: &mut [u8], stdin: i32) -> (i64, usize) {
@@ -290,37 +290,35 @@ impl Net {
         match call {
             // On a channel dialed already, the host's connect again.
             Hypercall::Dial { channel, kind } => match (self.dialed(channel), kind) {
-                (None, kind) => ok(self.dial(channel.number(), kind)),
+                (None, _) => ok(self.dial(channel.number(), kind)),
                 (Some((fd, _)), Kind::Tcp { to } | Kind::Udp { to: Some(to), .. }) => {
                     (connect_again(fd, to), 0)
                 }
                 (Some(_), _) => (-libc::EISCONN as i64, 0),
             },
             Hypercall::Listen { channel, port } => ok(self.listen(channel.number(), port)),
-            Hypercall::Wait { timeout, interests, .. } => self.wait(timeout, interests, out, stdin),
-            Hypercall::Close { channel } => {
+            Hypercall::Poll { timeout, interests, .. } => self.wait(timeout, interests, out, stdin),
+            Hypercall::Hangup { channel, how: How::All } => {
                 self.channels.remove(&channel.number());
                 (0, 0)
             }
-            Hypercall::Send { channel, bytes } => {
-                self.dialed(channel).map_or(reset, |(fd, _)| (send(fd, None, bytes), 0))
-            }
-            Hypercall::SendTo { channel, to, bytes } => {
-                self.dialed(channel).map_or(reset, |(fd, _)| (send(fd, Some(to), bytes), 0))
+            Hypercall::Write { channel, to, bytes } => {
+                self.dialed(channel).map_or(reset, |(fd, _)| (send(fd, to, bytes), 0))
             }
             Hypercall::Accept { listener, into } => match self.dialed(listener) {
                 Some((fd, Socket::Listener)) => self.accept(fd, into.number(), out),
                 Some(_) => (-libc::EINVAL as i64, 0),
                 None => reset,
             },
-            Hypercall::Recv { channel, most, peek } => match self.dialed(channel) {
+            Hypercall::Read { channel, most, peek } => match self.dialed(channel) {
                 Some((fd, kind)) => {
                     let flags = if peek { libc::MSG_PEEK } else { 0 };
                     recv(fd, kind == Socket::Datagram, most, flags, out)
                 }
                 None => reset,
             },
-            Hypercall::Shutdown { channel, how } => {
+            // A direction: Read, Write, and Both are SHUT_RD, SHUT_WR, and SHUT_RDWR.
+            Hypercall::Hangup { channel, how } => {
                 self.dialed(channel).map_or(reset, |(fd, _)| {
                     // SAFETY: no memory involved.
                     (result(unsafe { libc::shutdown(fd, how as i32) } as _), 0)
@@ -344,8 +342,7 @@ impl Net {
         let pollfd = |fd, events| libc::pollfd { fd, events, revents: 0 };
         let mut fds: Vec<[libc::pollfd; 2]> = (listed.iter())
             .map(|entry| {
-                // SAFETY: [u32; 2] is integers alone.
-                let [channel, events] = unsafe { read_head::<[u32; 2]>(entry) };
+                let (channel, events) = interest(entry);
                 // A channel gone is -1, which poll skips: its response below.
                 let (socket, edges) = if channel == STDIN {
                     (stdin, -1) // no edges

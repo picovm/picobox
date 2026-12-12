@@ -42,14 +42,14 @@ use std::{ptr, slice};
 /// other write (a taken-over kernel's) is refused.
 fn request_len(port: &[u8]) -> Result<usize, String> {
     let written = port.try_into().map(|bytes| u32::from_le_bytes(bytes) as usize);
-    let len = written.ok().filter(|len| (REQUEST_HEAD..=REQUEST_HEAD + MAX_SEND).contains(len));
+    let len = written.ok().filter(|len| (REQUEST_HEAD..=REQUEST_HEAD + MAX_WRITE).contains(len));
     len.ok_or_else(|| format!("a hypercall write the kernel never makes: {port:?}"))
 }
 
 /// Whether `response` (its head, and `len` bytes of data) answers `call`
 /// as the guest may be handed it, a live host's or a journal's: a read's
 /// count at most what it asked, an accept's channel the one it named, a
-/// WAIT's data a word for each pair, and the host's time only where input
+/// POLL's data a word for each pair, and the host's time only where input
 /// comes (`brings_input`, `Response::to`'s rule, which a journal's bytes
 /// must keep too).
 /// The host and its journals are trusted: one that doesn't fit is our
@@ -58,9 +58,9 @@ fn request_len(port: &[u8]) -> Result<usize, String> {
 pub fn check_response(call: &Hypercall, response: &Response, len: usize) -> Result<(), String> {
     let result = response.result;
     let fits = match *call {
-        Hypercall::ReadStdin { most } | Hypercall::Recv { most, .. } => result <= most as i64,
+        Hypercall::ReadStdin { most } | Hypercall::Read { most, .. } => result <= most as i64,
         Hypercall::Accept { into, .. } => result < 0 || result == into.number() as i64,
-        Hypercall::Wait { interests, .. } => {
+        Hypercall::Poll { interests, .. } => {
             result >= 0 && len == interests.len() * size_of::<u32>()
         }
         _ => true,
@@ -263,8 +263,7 @@ pub fn hypercall(
             (response, then)
         }
     };
-    // SAFETY: a Response is integers alone.
-    unsafe { write_head(&mut shared.response, response) };
+    response.write(&mut shared.response);
     Ok((then == Then::Stop).then_some(Ran::Stopped))
 }
 
@@ -818,7 +817,7 @@ mod tests {
 
     /// A response is handed to the guest only if it fits its call: a
     /// read's count at most what it asked, an accept's channel the one it
-    /// named, a WAIT's data a word a pair, and the host's time only on a
+    /// named, a POLL's data a word a pair, and the host's time only on a
     /// call that brings input; any other is the host's error (`check_response`).
     #[test]
     fn a_response_must_fit_its_call() {
@@ -829,14 +828,14 @@ mod tests {
                 && check_response(&call, &Response { time, ..Response::to(&call, result, 0) }, len)
                     .is_ok()
         };
-        let recv = Hypercall::Recv { channel: listener, most: 10, peek: false };
-        assert!(fits(recv, 10, 1, 10) && !fits(recv, 11, 1, 11));
+        let read = Hypercall::Read { channel: listener, most: 10, peek: false };
+        assert!(fits(read, 10, 1, 10) && !fits(read, 11, 1, 11));
         let accept = Hypercall::Accept { listener, into };
         assert!(fits(accept, 5, 1, 28) && fits(accept, -11, 0, 0) && !fits(accept, 6, 1, 28));
-        let wait = Hypercall::Wait { timeout: 0, freed: 0, interests: &pairs };
-        assert!(fits(wait, 0, 1, 8) && !fits(wait, 0, 1, 4) && !fits(wait, -1, 1, 8));
-        let close = Hypercall::Close { channel: into };
-        assert!(fits(close, 0, 0, 0) && !fits(close, 0, 1, 0));
+        let poll = Hypercall::Poll { timeout: 0, free_frames: 0, interests: &pairs };
+        assert!(fits(poll, 0, 1, 8) && !fits(poll, 0, 1, 4) && !fits(poll, -1, 1, 8));
+        let hangup = Hypercall::Hangup { channel: into, how: How::All };
+        assert!(fits(hangup, 0, 0, 0) && !fits(hangup, 0, 1, 0));
     }
 
     /// Every run of 1 to 4 2 MiB pages, from 4 pages below 2^64 to past
@@ -873,9 +872,7 @@ mod tests {
         let ram = 4 * HUGE_PAGE_SIZE;
         let decoded_runs = |pages: &[u64]| {
             let mut request = vec![0; REQUEST_HEAD];
-            let head = Request { op: RELEASE, channel: 0, arg: 0, flags: 0 };
-            // SAFETY: a Request is integers alone.
-            unsafe { write_head(&mut request, head) };
+            Request { op: RELEASE, channel: 0, arg: 0, flags: 0 }.write(&mut request);
             request.extend(pages.iter().flat_map(|page| page.to_le_bytes()));
             match Hypercall::decode(&request) {
                 Ok(Hypercall::Release { pages }) => Some(runs(pages, ram)),

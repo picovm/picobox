@@ -467,7 +467,7 @@ fn idle(yielded: bool) -> bool {
 
 /// Wait up to `wait` (none: no limit) for the host channels blocked
 /// threads await, waking those ready: whether any was, or None if nothing
-/// was awaited (no WAIT made).
+/// was awaited (no POLL made).
 fn look(wait: Option<u64>) -> Option<bool> {
     SCHED.get().syscalls = 0;
     let blocked = TASKS.get().threads.iter().filter(|t| matches!(t.run, Run::Blocked { .. }));
@@ -702,8 +702,8 @@ struct Clock {
     monotonic: u64 = 0,
     /// When the guest booted, since 1970: at first the boot block's (the
     /// image's creation), then moved on, never back, by the host's time in
-    /// each response that brings something from outside (a WAIT's, a
-    /// RECV's of stdin or a connection; less time since boot), so that
+    /// each response that brings something from outside (a POLL's, a
+    /// READ's of stdin or a connection; less time since boot), so that
     /// what comes from outside (certificates, signed package lists) is not
     /// from the future. Only those responses bring real time in, and they
     /// are journaled: runs stay reproducible.
