@@ -23,7 +23,8 @@ pub fn exec(
     let mut path = path.to_vec();
     let mut search = search;
     // A script names its interpreter on a `#!` line: run that, with the
-    // script's path as an argument.
+    // script's path as an argument (as Linux, up to 4 deep).
+    let mut depth = 0;
     let (node, found) = loop {
         let (node, found) = find_program(&path, &envp, search)?;
         let Some(line) = bytes(&node).strip_prefix(b"#!") else {
@@ -37,16 +38,23 @@ pub fn exec(
         let mut new = vec![interp.to_vec()];
         new.extend(arg.map(<[u8]>::to_vec));
         new.push(found.clone());
-        new.extend(argv.drain(1..));
+        new.extend(argv.into_iter().skip(1)); // argv may be empty
         (argv, path, search) = (new, interp.to_vec(), false);
+        depth += 1;
+        if depth > 4 {
+            return Err(ELOOP);
+        }
     };
     let elf = bytes(&node);
-    if !elf.starts_with(b"\x7fELF\x02") {
+    if !valid(elf) {
         return Err(ENOEXEC);
     }
     let interp = elf_interp(elf)
         .map(|path| file::lookup(AT_FDCWD as u64, path, true))
         .transpose()?;
+    if interp.as_ref().is_some_and(|ld| !valid(bytes(ld))) {
+        return Err(ENOEXEC);
+    }
 
     mm::reset();
     let program = load_elf(&node, |_| mm::PIE_BASE);
@@ -232,6 +240,33 @@ fn load_elf(node: &NodeRef, dyn_base: impl FnOnce(u64) -> u64) -> Loaded {
         phnum: at(elf, 56, 2),
         end: base + hi,
     }
+}
+
+/// Whether `elf` is a 64-bit executable that loading can't trip on: its
+/// headers in the file, a segment to load, and its program headers found
+/// in memory (a broken file is ENOEXEC, not a kernel panic).
+fn valid(elf: &[u8]) -> bool {
+    if elf.len() < 64 || !elf.starts_with(b"\x7fELF\x02") || !matches!(at(elf, 16, 2), 2 | 3) {
+        return false;
+    }
+    let (phoff, size, n) = (at(elf, 32, 8), at(elf, 54, 2), at(elf, 56, 2));
+    if size < 56
+        || phoff
+            .checked_add(size * n)
+            .is_none_or(|end| end > elf.len() as u64)
+    {
+        return false;
+    }
+    let ty = |ph| at(elf, ph, 4);
+    let off = |ph| at(elf, ph + 8, 8);
+    let inside = |ph| {
+        off(ph)
+            .checked_add(at(elf, ph + 32, 8))
+            .is_some_and(|e| e <= elf.len() as u64)
+    };
+    headers(elf).any(|ph| ty(ph) == 1) // PT_LOAD
+        && headers(elf).all(|ph| ty(ph) != 3 || inside(ph)) // PT_INTERP
+        && headers(elf).any(|ph| ty(ph) == 6 || ty(ph) == 1 && off(ph) == 0) // PT_PHDR
 }
 
 /// The path in PT_INTERP, if any.

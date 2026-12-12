@@ -7,6 +7,7 @@
 #![no_std]
 #![no_main]
 
+use guest::errno::{ELOOP, ENOEXEC};
 use guest::linux::*;
 use guest::{println, syscall3};
 
@@ -40,6 +41,46 @@ fn main() -> u64 {
     let cloexec = guest::open(c"data/hello.txt", O_RDONLY | O_CLOEXEC);
     let plain = guest::open(c"data/hello.txt", O_RDONLY);
     println!("before exec: fds {cloexec} and {plain}");
+    // A script that runs itself is ELOOP, a broken ELF file ENOEXEC (not a
+    // kernel panic), and a script run with no argv at all works.
+    let script = |path: &core::ffi::CStr, bytes: &[&[u8]]| {
+        let flags = (O_WRONLY | O_CREAT | O_TRUNC) as u64;
+        let fd = guest::syscall4(
+            __NR_openat,
+            AT_FDCWD as u64,
+            path.as_ptr() as u64,
+            flags,
+            0o755,
+        );
+        bytes.iter().for_each(|b| _ = guest::write(fd as u64, b));
+        guest::close(fd as u64);
+    };
+    let run = |path: &core::ffi::CStr, argv: &[*const u8]| {
+        let envp = [core::ptr::null::<u8>()];
+        let (p, a, e) = (
+            path.as_ptr() as u64,
+            argv.as_ptr() as u64,
+            envp.as_ptr() as u64,
+        );
+        syscall3(__NR_execve, p, a, e)
+    };
+    script(c"data/loop", &[b"#!data/loop\n"]);
+    script(c"data/bad", &[b"\x7fELF\x02", &[0; 20]]);
+    let null = [core::ptr::null::<u8>()];
+    println!(
+        "ELOOP {}, ENOEXEC {}",
+        -run(c"data/loop", &null) == ELOOP as i64,
+        -run(c"data/bad", &null) == ENOEXEC as i64
+    );
+    script(
+        c"data/s",
+        &[b"#!", guest::args().next().unwrap().to_bytes(), b"\n"],
+    );
+    if guest::syscall6(__NR_clone, SIGCHLD as u64, 0, 0, 0, 0, 0) == 0 {
+        run(c"data/s", &null);
+        guest::exit(1);
+    }
+    guest::syscall6(__NR_wait4, u64::MAX, 0, 0, 0, 0, 0);
     // As ./b from its directory, b a hard link to a copy of this program
     // whose first name is gone: /proc/self/exe is still absolute, though no
     // directory lists the name the file was made with.

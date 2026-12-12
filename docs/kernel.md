@@ -28,7 +28,9 @@ Numbers, errno values, and structs come from `linux-raw-sys`.
 ## Programs (`exec.rs`)
 
 `exec` finds the program (on `PATH` for the boot command), follows a `#!`
-line to its interpreter, and loads the ELF file: each segment is mapped
+line to its interpreter (4 deep at most, then `ELOOP`), checks the ELF
+file and its interpreter can be loaded (`ENOEXEC` if not, before the old
+program is gone), and loads it: each segment is mapped
 from the file with its protections, like `mmap` (pages load on first touch,
 in place when they are whole image pages), with the rest of its last file
 page zeroed when `.bss` starts there; segments sharing a page are not
