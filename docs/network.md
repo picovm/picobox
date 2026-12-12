@@ -240,7 +240,8 @@ services nor another environment's server. The host is reached at its
 other addresses (below).
 
 A listener's queue holds listen's backlog and one more, as Linux's (the
-backlog at most somaxconn's 4096; listening again sets a new one), so a
+backlog at most somaxconn's 4096; listening again sets a new one, waking no
+connect that waits), so a
 server that never accepts doesn't keep every connection, two pipes each.
 Past it, a blocking connect waits for an accept to make room, or for the
 listener's close (then `ECONNREFUSED`), as a Unix stream's does on
