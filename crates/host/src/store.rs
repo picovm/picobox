@@ -94,6 +94,24 @@ fn edit_index(data: &Path, edit: impl FnOnce(&mut Vec<Value>)) -> Result<(), Box
     write_aside(&data.join("oci/index.json"), |f| Ok(f.write_all(&serde_json::to_vec(&index)?)?))
 }
 
+/// Take in the image another tool wrote as an OCI layout of its own at
+/// `layout` (`podman push <image> oci:<dir>`, whose one manifest it is):
+/// its blobs move into the store's and its manifest is named `reference`,
+/// as a pull names it, under the index's lock (so an eviction at once
+/// can't take a blob moved in before it is named).
+pub fn adopt(data: &Path, layout: &Path, reference: &str) -> Result<(), Box<dyn Error>> {
+    let reference = qualified(reference)?;
+    let index: Value = serde_json::from_slice(&fs::read(layout.join("index.json"))?)?;
+    let descriptor = index["manifests"][0].clone();
+    fs::create_dir_all(data.join("oci/blobs/sha256"))?;
+    let _lock = lock_index(data)?;
+    for entry in fs::read_dir(layout.join("blobs/sha256"))? {
+        let entry = entry?;
+        fs::rename(entry.path(), data.join("oci/blobs/sha256").join(entry.file_name()))?;
+    }
+    edit_index(data, |manifests| name(manifests, &reference, descriptor))
+}
+
 /// The blobs (hex) manifest `hex` names, its config and layers; None if
 /// the manifest isn't here.
 fn named(data: &Path, hex: &str) -> Result<Option<Vec<String>>, Box<dyn Error>> {
@@ -578,6 +596,21 @@ mod tests {
 
     /// Pulls at once each name their image in index.json, and none is lost
     /// (it is changed under a lock).
+    #[test]
+    fn an_adopted_layout_is_named_and_its_blobs_moved_in() {
+        let tmp = std::env::temp_dir().join(format!("wl-adopt-{}", process::id()));
+        let (data, layout) = (tmp.join("data"), tmp.join("layout"));
+        fs::create_dir_all(layout.join("blobs/sha256")).unwrap();
+        let hex = format!("{:064x}", 7);
+        fs::write(layout.join("blobs/sha256").join(&hex), "manifest").unwrap();
+        let index = json!({"manifests": [{ "digest": format!("sha256:{hex}"), "size": 8 }]});
+        fs::write(layout.join("index.json"), index.to_string()).unwrap();
+        adopt(&data, &layout, "localhost/built/one").unwrap();
+        assert_eq!(resolve(&data, "localhost/built/one").unwrap(), Some(hex.clone()));
+        assert_eq!(fs::read(blob(&data, &hex)).unwrap(), b"manifest");
+        fs::remove_dir_all(&tmp).unwrap();
+    }
+
     #[test]
     fn names_at_once_all_land() {
         let data = std::env::temp_dir().join(format!("wl-index-{}", process::id()));

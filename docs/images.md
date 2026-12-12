@@ -34,7 +34,14 @@ under a lock held for that alone, and for `remove` (readers need none). The test
 the benchmarks give podman its images from the layout (`worldline_tests::podman_pull`),
 so it downloads nothing `wl` has, but for images whose manifest is
 Docker's (Terminal-Bench's): podman reads those only from a registry, and
-converting one would change its digest. Other registries, and logins to them, wait until a benchmark needs them.
+converting one would change its digest. An image built locally goes
+into the store with no import of ours: `podman push <image> oci:<dir>`
+writes it as a layout of its own, which `store::adopt` takes in, its
+blobs moved into the store's and its manifest named as a pull names it
+(TUA-Bench's runner); not pushed straight into the
+store's layout, as podman writes index.json in place, where a `wl`
+reading it could catch it half written. Other registries, and logins to
+them, wait until a benchmark needs them.
 
 Docker Hub limits anonymous pulls (429s in a SWE-bench run); a login
 lifts that. The token is asked for with the login `docker login` saves
