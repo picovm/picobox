@@ -479,7 +479,10 @@ which come next.
 Decided (moved from the known gaps, 2026-11-14):
 
 - **Results stay in the data directory**, not the repository:
-  moving hosts means copying it.
+  2026-11-03), and the data directory is a git repository of its own,
+  a results repository (private), holding the raw records only and no
+  journals:
+  moving hosts means a clone, plus the journals and images by hand.
 - **Secrets** stay on the host, which makes authenticated requests for
   the guest; journals record placeholders (2026-10-20).
 - **Kept** (2026-11-11 and 12): `tests/repo/size.rs`'s budget
