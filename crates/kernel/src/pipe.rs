@@ -125,8 +125,7 @@ impl Pipe {
 /// unblocks no one: a read waits for bytes or the last writer gone, a
 /// write for room, and a pipe made anew has no one in it.
 pub fn open_fifo(pipe: &mut PipeRef, access: u32) -> Kind {
-    let done = |p: &Pipe| p.readers == 0 && p.writers == 0 && p.had_reader && p.had_writer;
-    if done(&pipe.borrow()) {
+    if pipe.borrow().no_reader() && pipe.borrow().no_writer() {
         *pipe = Pipe::fifo();
     }
     let (read, write) = (access != O_WRONLY, access != O_RDONLY);
@@ -183,13 +182,14 @@ impl Ends {
         let Pipe { buf, messages, seqpacket, .. } = &mut *pipe;
         // A writer may wait for room: one under `PIPE_BUF` (`send`, `room`),
         // or a seqpacket's message.
-        let short = *seqpacket || CAPACITY - buf.len() < PIPE_BUF;
+        let writer_may_wait = *seqpacket || CAPACITY - buf.len() < PIPE_BUF;
         let end = match messages {
             Some(messages) => {
                 let cred = messages.front().unwrap().cred;
                 let mut end = 0;
                 for (i, m) in messages.iter().enumerate() {
-                    if i > 0 && (*seqpacket || passcred && !same_sender(&m.cred, &cred)) {
+                    let other_sender = passcred && !same_sender(&m.cred, &cred);
+                    if i > 0 && (*seqpacket || other_sender) {
                         break;
                     }
                     end += m.len;
@@ -224,7 +224,7 @@ impl Ends {
             }
         }
         buf.drain(..taken);
-        if short {
+        if writer_may_wait {
             sched::wake(write_bit(rx));
         }
         Ok((n, passed))
@@ -248,7 +248,7 @@ impl Ends {
         }
         let room = CAPACITY - pipe.buf.len();
         let whole = pipe.seqpacket || bytes.len() <= PIPE_BUF;
-        if room == 0 || whole && bytes.len() > room {
+        if room == 0 || (whole && bytes.len() > room) {
             sched::waits_on(write_bit(tx));
             return Err(would_block(nonblock));
         }
