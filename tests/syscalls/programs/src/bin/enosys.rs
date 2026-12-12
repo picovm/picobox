@@ -84,6 +84,11 @@ fn main() -> u64 {
         exchange,
         0,
     );
+    // preadv2 at the file's position (-1), and pwritev2 with a flag
+    // (RWF_HIPRI): neither there yet.
+    let none = [0u64, 0];
+    let _ = guest::syscall6(__NR_preadv2, 0, none.as_ptr() as u64, 1, u64::MAX, 0, 0);
+    let _ = guest::syscall6(__NR_pwritev2, 1, none.as_ptr() as u64, 1, 0, 0, 1);
     // faccessat2's flags: AT_SYMLINK_NOFOLLOW is ignored, AT_EACCESS changes
     // nothing (no ids are checked), so only the first is logged.
     let root = c"/".as_ptr() as u64;

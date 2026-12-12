@@ -14,6 +14,7 @@ TIOCSPGRP of -1: EINVAL
 eventfd write of 0xffffffffffffffff: refused true, then 1
 at 0xffffffffffffffff: pread64 EINVAL, pwrite64 EINVAL, preadv EINVAL, sendfile EINVAL
 a closed fd at 0xffffffffffffffff: pread64 EINVAL, preadv EINVAL; preadv2 at -2 EINVAL
+writes from a closed fd at -1 and -2: ["EINVAL", "EINVAL", "EINVAL"]
 mmap at 0xfffffffffffff000: a file's EOVERFLOW, anonymous shared Some(0)
 a file truncated to i64::MAX: ok, its size Ok(9223372036854775807)
 F_DUPFD from 1024, from 0xffffffffffffffff: refused true true

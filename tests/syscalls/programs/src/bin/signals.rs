@@ -17,7 +17,7 @@
 #![no_std]
 #![no_main]
 
-use guest::errno::{EAGAIN, EINTR, EINVAL, EPIPE, ESRCH};
+use guest::errno::{EAGAIN, EINTR, EINVAL, EPERM, EPIPE, ESRCH};
 use guest::linux::*;
 use guest::{println, syscall6};
 
@@ -752,5 +752,13 @@ fn main() -> u64 {
     mask(SIG_SETMASK, old);
     let sigchld = unsafe { UID } as u32;
     println!("a setuid child's uid: waitid's {}, SIGCHLD's {}", info[5] == uid, sigchld == uid);
+    // setgroups by a user not root: EPERM.
+    let pid = guest::fork();
+    if pid == 0 {
+        syscall6(__NR_setuid, uid as u64, 0, 0, 0, 0, 0);
+        let set = syscall6(__NR_setgroups, 0, 0, 0, 0, 0, 0);
+        guest::exit((-set == EPERM as i64) as u64);
+    }
+    println!("setgroups not as root: EPERM {}", guest::wait(pid) >> 8 == 1);
     0
 }

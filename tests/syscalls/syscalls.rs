@@ -216,6 +216,8 @@ fn enosys() {
         "missing prctl 2", // PR_GET_PDEATHSIG
         "missing renameat2's flags 0x2",
         "missing faccessat2's flags 0x100", // AT_SYMLINK_NOFOLLOW
+        "missing preadv2 or pwritev2 flags 0x0 or position -1",
+        "missing preadv2 or pwritev2 flags 0x1 or position -1", // RWF_HIPRI
         "missing mknod of a device or a socket",
         "missing syscall 197", // removexattr
         "missing syscall 284", // eventfd

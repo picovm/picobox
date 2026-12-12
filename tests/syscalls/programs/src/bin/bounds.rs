@@ -136,6 +136,13 @@ fn offsets() {
         errno(closedv),
         errno(preadv2)
     );
+    let iov = iov.as_ptr() as u64;
+    let writes = [
+        syscall6(__NR_pwrite64, 999, b, 1, past, 0, 0),
+        syscall6(__NR_pwritev, 999, iov, 1, past, 0, 0),
+        syscall6(__NR_pwritev2, 999, iov, 1, past - 1, 0, 0),
+    ];
+    println!("writes from a closed fd at -1 and -2: {:?}", writes.map(errno));
 
     let (prot, end) = (PROT_READ as u64, 0xffff_ffff_ffff_f000);
     let private = syscall6(__NR_mmap, 0, 4096, prot, MAP_PRIVATE as u64, file, end);
