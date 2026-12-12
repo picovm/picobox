@@ -724,6 +724,10 @@ fn main() -> u64 {
     let set = guest::syscall3(__NR_utimes, path.as_ptr() as u64, times.as_ptr() as u64, 0);
     let st = guest::stat(path, 0).unwrap();
     println!("utimes {set}: mtime {}.{:09}", st.st_mtime, st.st_mtime_nsec);
+    // Timevals at the top of the address space: the second's address
+    // wraps to 0, which a kernel must not take for "no times".
+    let wraps = guest::syscall3(__NR_utimes, path.as_ptr() as u64, (-16i64) as u64, 0);
+    println!("utimes at -16: {wraps}");
     guest::syscall3(__NR_unlinkat, AT_FDCWD as u64, path.as_ptr() as u64, 0);
     // An image file's two names, nothing holding it: renaming one onto the
     // other does nothing, both stay. Execute permission of image files

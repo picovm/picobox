@@ -973,8 +973,12 @@ pub fn utimes(path: u64, times: u64) -> Result<u64> {
     let inode = path_at(AT_FDCWD as u64, user::path(path)?, true)?;
     let mtime = match times {
         0 => crate::sched::realtime_ns(),
-        // The second timeval: modification.
-        _ => crate::sched::timeval(times + size_of::<timeval>() as u64)?.unwrap() as i64,
+        // The second timeval: modification. Past the address space's top
+        // it wraps, to 0 too, which is no address here, not "no times".
+        _ => {
+            let second = times.wrapping_add(size_of::<timeval>() as u64);
+            crate::sched::timeval(second)?.ok_or(EFAULT)? as i64
+        }
     };
     fs::change(&inode).stat.mtime = mtime;
     Ok(0)

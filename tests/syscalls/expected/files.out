@@ -81,6 +81,7 @@ FIOASYNC 0, F_SETOWN 0
 /proc/self/fd's read -21, open to write -21
 F_GETFL: made 0o102001, read 0o500000
 utimes 0: mtime 2000.000005000
+utimes at -16: -14
 rename onto its other name: 0, both there: true
 X_OK: hello.txt -13, sub 0
 cwd lower/sub: true, then ..: true
