@@ -232,12 +232,12 @@ fn next_runnable() -> Option<usize> {
 /// channel is ready, or memory was given back: `net::poll_host`). A
 /// yielding thread lets at most `YIELD_WAIT` pass (or less, up to the
 /// soonest deadline), waiting on the channels if any are awaited, and goes
-/// on unless one is ready. A
-/// jump to the deadline would time out a read whose bytes are real
-/// milliseconds away, and a wait until it would stall a yielder that has
-/// work (processes.md). With no timeout, every thread is blocked for good
-/// (nothing will wake them), so the run ends as killed, as a harness's
-/// timeout would end it (by design, as running out of memory ends it).
+/// on unless one is ready. A jump to the deadline would time out a read
+/// whose bytes are real milliseconds away, and a wait until it would stall
+/// a yielder that has work (processes.md). With no timeout, every thread
+/// is blocked for good (nothing will wake them), so the run ends as
+/// killed, as a harness's timeout would end it (by design, as running out
+/// of memory ends it).
 fn idle_until_event(yielded: bool) -> bool {
     let deadlines = TASKS.get().threads.iter().filter_map(Thread::deadline);
     let soonest = deadlines.chain(time::next_alarm()).min();

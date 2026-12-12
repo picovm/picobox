@@ -94,7 +94,7 @@ Rust takes a reference to be readable: a load the compiler hoists faults
 and is absorbed like any, so at worst a syscall is `EFAULT` where its
 own code wouldn't have touched the bad bytes; NULL makes no slice. What
 an absorbed fault changes, the compiler doesn't see (no call reaches
-it), so the record of it is read behind a compiler barrier (`user::seen`):
+it), so the record of it is read behind a compiler barrier (`user::fenced_record`):
 without one, clone3 read it before its arguments, and made a child from
 zeros. The same barrier follows the store that starts absorbing
 (`in_syscall`), so that no access moves before it and faults unabsorbed.

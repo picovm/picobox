@@ -773,7 +773,7 @@ appended into the path once from the root down (each a `Vec` joined a
 byte at a time cost maps +12%), each vnode's name in
 its parent being the image name it was first found by (the place's
 `dirent`, its place among the parent's image names, set as the vnode is
-made) while that name is
+made or named) while that name is
 the parent's and not removed, else whichever of the parent's names has
 its inode number, found by walking them (a file named by the program, or
 renamed): so an image file's own name, /proc/self/maps' commonest, costs

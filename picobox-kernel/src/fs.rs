@@ -731,8 +731,9 @@ fn pieces(off: u64, len: usize) -> impl Iterator<Item = (u64, usize, Range<usize
 
 // ## Lookup
 
-/// `dir`'s entry `name` and its spot: the program's, else the metadata's,
-/// found by binary search there, its vnode made if none lives. None if
+/// `dir`'s entry `name` and its spot: its place among the metadata's names,
+/// found by binary search there, its vnode made if none lives; or none, for
+/// a name the program added or no name. None if
 /// `dir` is no directory of the tree (a /proc one the kernel makes, or no
 /// directory). Inlined into the walk, because returning its answer through
 /// memory cost a walk about 40 instructions (rm conda +1.3%). Not in a
