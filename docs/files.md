@@ -176,7 +176,13 @@ and in a debug build a vnode freed unkept that differs from the image's
 a path that forgot is caught. The last 16 image directories made are held
 a while (`fs::Lookup.recent`): fts (rm -rf, find) opens each directory it reads
 twice, closing the first fd before the second, and each was made twice
-(rm conda about +4%). A vnode holds where its name is (`fs::Name`: the
+(rm conda about +4%). The ring is also why an open rarely remakes the
+ancestors of the file it opens: of 28 workloads (the base images'
+commands, pip, git and `import django` on a SWE-bench django image),
+only git status and git checkout, which walk /testbed, remade many
+(about 3,200 each). A vnode an open makes and its close drops costs
+about 219 guest instructions (a directory's 43), at most 0.7% of a
+workload (grep's). A vnode holds where its name is (`fs::Name`: the
 root's; `In` a directory, its parent, strong, and the place among its image
 names of the dirent it was found by;
 or none, an object's, /proc's, shared anonymous memory's, which nothing
