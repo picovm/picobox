@@ -27,7 +27,7 @@ cargo clippy -p kernook-kernel -p kernook-syscall-programs --target x86_64-unkno
 on() { [ "$tier" = all ] || [ "$tier" = "$1" ]; }
 if on unit; then
 	echo "== unit"
-	cargo build --release --bin nook # the envs tests drive it
+	cargo build --release --bin nook # the live tests drive it
 	cargo test --release --lib --bins --test docs --test size
 	cargo test --lib
 fi
