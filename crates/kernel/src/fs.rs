@@ -1208,18 +1208,28 @@ pub fn rename(from: &Walk, to: &Walk, noreplace: bool) -> Result<()> {
     Ok(())
 }
 
-/// The absolute path of an inode, from its parents.
+/// The absolute path of an inode, from its parents: a loop up them, not a
+/// call a level (the kernel's one stack has no guard below it).
 pub fn path_of(inode: &InodeRef) -> Vec<u8> {
-    let parent = parent(inode);
-    if Rc::ptr_eq(&parent, inode) || Rc::ptr_eq(inode, &crate::fd::root_dir()) {
+    let mut names = Vec::new();
+    let mut inode = inode.clone();
+    loop {
+        let parent = parent(&inode);
+        if Rc::ptr_eq(&parent, &inode) || Rc::ptr_eq(&inode, &crate::fd::root_dir()) {
+            break;
+        }
+        names.push(name_in(&parent, &inode));
+        inode = parent;
+    }
+    if names.is_empty() {
         return b"/".to_vec();
     }
-    let mut path = path_of(&parent);
-    if path.len() > 1 {
-        path.push(b'/');
-    }
-    // Its parent is where it was made or last moved to; its name there may
-    // be gone (removed, though open or still linked elsewhere).
+    names.iter().rev().flat_map(|name| [&b"/"[..], name]).flatten().copied().collect()
+}
+
+/// `inode`'s name in `parent`, where it was made or last moved to; its
+/// name there may be gone (removed, though open or still linked elsewhere).
+fn name_in(parent: &InodeRef, inode: &InodeRef) -> Vec<u8> {
     let (p, n) = (parent.borrow(), inode.borrow());
     let Kind::Dir(d) = &p.kind else { unreachable!() };
     let Place::Named { dentry, .. } = n.place else { unreachable!("named: it has a parent") };
@@ -1227,8 +1237,7 @@ pub fn path_of(inode: &InodeRef) -> Vec<u8> {
     let found = meta.children(&p.dinode).get(at).filter(|_| !d.is_gone(at));
     // Named here since, or that name gone: another name here for it.
     let walk = || p.names(None).unwrap().find(|&(_, ino, _)| ino == n.ino).map(|(name, ..)| name);
-    path.extend_from_slice(found.map(|e| meta.name(e)).or_else(walk).unwrap_or(b"(deleted)"));
-    path
+    found.map(|e| meta.name(e)).or_else(walk).unwrap_or(b"(deleted)").to_vec()
 }
 
 /// Where exec found a program: its directory and its name there, for

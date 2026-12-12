@@ -168,9 +168,13 @@ pub fn close_range(first: u64, last: u64, flags: u64) -> Result<u64> {
     Ok(0)
 }
 
+/// getcwd: a path past PATH_MAX is ENAMETOOLONG, as Linux's.
 pub fn getcwd(buf: u64, size: u64) -> Result<u64> {
     let mut path = fs::path_of(&cwd());
     path.push(0);
+    if path.len() > PATH_MAX as usize {
+        return Err(ENAMETOOLONG);
+    }
     if path.len() > size as usize {
         return Err(ERANGE);
     }

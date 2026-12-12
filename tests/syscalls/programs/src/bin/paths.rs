@@ -103,5 +103,26 @@ fn main() -> u64 {
     two(__NR_renameat, c"data/sub", c"data/sub2");
     named("renamed above, made here", made as i64);
     named("renamed above, the image's", image);
+
+    // 20,000 directories deep: getcwd's path, past PATH_MAX, is
+    // ENAMETOOLONG, as Linux's (the kernel's walk up them had recursed once
+    // a level, on its one stack).
+    let mut buf = [0u8; 8192];
+    let mut cwd = [0i64; 2];
+    for depth in 1..=20_000 {
+        at(__NR_mkdirat, c"a", 0o755);
+        guest::syscall3(__NR_chdir, c"a".as_ptr() as u64, 0, 0);
+        if depth == 1000 || depth == 20_000 {
+            let n = guest::syscall3(__NR_getcwd, buf.as_mut_ptr() as u64, buf.len() as u64, 0);
+            cwd[(depth == 20_000) as usize] = n;
+        }
+    }
+    println!("getcwd 1,000 deep: {}; 20,000 deep: {}", cwd[0] > 0, cwd[1]);
+    // Removed again, a level at a time (the host's test removes its
+    // fixture with a call a level).
+    for _ in 0..20_000 {
+        guest::syscall3(__NR_chdir, c"..".as_ptr() as u64, 0, 0);
+        at(__NR_unlinkat, c"a", AT_REMOVEDIR as u64);
+    }
     0
 }
