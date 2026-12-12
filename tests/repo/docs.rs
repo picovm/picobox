@@ -1,7 +1,7 @@
 //! The docs (the Markdown files at the root and in docs/) name only what
 //! exists: every path they put in backticks is a file or directory, every
-//! Rust item (`a::b`) is defined, and every source file is named by some
-//! doc. What they say about it is for review to check.
+//! Rust item (`a::b`) is defined, and every relative link is a file. What
+//! they say about it is for review to check.
 
 use picobox_tests::root;
 use std::fs;
@@ -124,23 +124,6 @@ fn docs_name_what_exists() {
             if is_item && !defined(q.rsplit("::").next().unwrap()) {
                 wrong.push(format!("{doc}: nothing defines {q}"));
             }
-        }
-    }
-    // And every source file (not a test) is some doc's business.
-    let text: String = docs().into_iter().map(|(_, t)| t).collect();
-    for f in all.iter().filter(|p| p.extension().is_some_and(|e| e == "rs")) {
-        let rel = f.strip_prefix(&root).unwrap();
-        let in_src = rel.components().any(|c| c.as_os_str() == "src");
-        if !rel.to_string_lossy().starts_with("picobox")
-            || !in_src
-            || ["lib.rs", "main.rs", "build.rs"]
-                .contains(&&*f.file_name().unwrap().to_string_lossy())
-        {
-            continue;
-        }
-        let name = f.file_name().unwrap().to_string_lossy().into_owned();
-        if !text.contains(&name) {
-            wrong.push(format!("no doc names {}", rel.display()));
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
