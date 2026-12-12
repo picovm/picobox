@@ -1,6 +1,11 @@
 //! Pipes: byte streams inside the guest, for pipes and named pipes, and
 //! for sockets connected inside it (a socketpair, loopback, Unix), with
 //! what a Unix socket's write passes besides (files, credentials).
+//!
+//! Sections, in order:
+//! - A pipe: its bytes, its ends' counts, and its shape.
+//! - Opening and closing: `pipe2`, named pipes, an end's drop.
+//! - Reading and writing: an end's receive and send, and its readiness.
 
 use crate::fd::install_target;
 use crate::file::{OpenFileRef, Target};
@@ -13,6 +18,8 @@ use core::cell::RefCell;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::net::{MSG_PEEK, MSG_TRUNC, ucred};
+
+// ## A pipe
 
 /// What a pipe holds, as Linux's.
 pub const CAPACITY: usize = 64 << 10;
@@ -66,15 +73,6 @@ struct Message {
     len: usize,
     files: Vec<OpenFileRef>,
     cred: ucred,
-}
-
-/// What a receive gives besides the bytes: the files passed with them, and
-/// the sender's credentials if the reader asked for them (`passcred`:
-/// its socket's SO_PASSCRED).
-#[derive(Default)]
-pub struct Passed {
-    pub files: Vec<OpenFileRef>,
-    pub cred: Option<ucred>,
 }
 
 pub type PipeRef = Rc<RefCell<Pipe>>;
@@ -145,6 +143,27 @@ impl Pipe {
     }
 }
 
+// ## Opening and closing
+
+/// A file's pipe ends in the guest (`rx`, `tx`): a pipe's end reads or
+/// writes its buffer; a connected socket's (a socketpair's, a loopback
+/// or Unix connection's) reads one and writes the other.
+pub struct PipeEnd {
+    pub rx: Option<PipeRef>,
+    pub tx: Option<PipeRef>,
+}
+
+pub fn pipe2(fds: u64, flags: u64) -> Result<u64> {
+    let flags = flags as u32;
+    let pipe = Pipe::new();
+    let ends = [(Some(pipe.clone()), None, O_RDONLY), (None, Some(pipe), O_WRONLY)];
+    for (i, (rx, tx, access)) in ends.into_iter().enumerate() {
+        let fd = install_target(Target::Pipe(PipeEnd { rx, tx }), access, flags)?;
+        mm::write_struct(fds + 4 * i as u64, &(fd as u32))?;
+    }
+    Ok(0)
+}
+
 /// Opening a named pipe: an end of its pipe, as `access` asks. A new pipe
 /// once both ends have opened and all have closed, as on Linux; not
 /// before, since our open doesn't wait for the other end: a writer done
@@ -168,23 +187,29 @@ pub fn open_end(pipe: &PipeRef, access: u32) -> PipeEnd {
     PipeEnd { rx: read.then(|| pipe.clone()), tx: write.then(|| pipe.clone()) }
 }
 
-pub fn pipe2(fds: u64, flags: u64) -> Result<u64> {
-    let flags = flags as u32;
-    let pipe = Pipe::new();
-    let ends = [(Some(pipe.clone()), None, O_RDONLY), (None, Some(pipe), O_WRONLY)];
-    for (i, (rx, tx, access)) in ends.into_iter().enumerate() {
-        let fd = install_target(Target::Pipe(PipeEnd { rx, tx }), access, flags)?;
-        mm::write_struct(fds + 4 * i as u64, &(fd as u32))?;
+/// Closing an end may unblock a reader or writer on the other.
+impl Drop for PipeEnd {
+    fn drop(&mut self) {
+        if let Some(rx) = &self.rx {
+            *rx.borrow_mut().readers.as_mut().unwrap() -= 1;
+            sched::wake(rx.borrow().write_side());
+        }
+        if let Some(tx) = &self.tx {
+            *tx.borrow_mut().writers.as_mut().unwrap() -= 1;
+            sched::wake(tx.borrow().read_side());
+        }
     }
-    Ok(0)
 }
 
-/// A file's pipe ends in the guest (`rx`, `tx`): a pipe's end reads or
-/// writes its buffer; a connected socket's (a socketpair's, a loopback
-/// or Unix connection's) reads one and writes the other.
-pub struct PipeEnd {
-    pub rx: Option<PipeRef>,
-    pub tx: Option<PipeRef>,
+// ## Reading and writing
+
+/// What a receive gives besides the bytes: the files passed with them, and
+/// the sender's credentials if the reader asked for them (`passcred`:
+/// its socket's SO_PASSCRED).
+#[derive(Default)]
+pub struct Passed {
+    pub files: Vec<OpenFileRef>,
+    pub cred: Option<ucred>,
 }
 
 impl PipeEnd {
@@ -396,18 +421,4 @@ pub fn put(pipe: &PipeRef, bytes: &[u8]) {
     pipe.borrow_mut().buf.extend(bytes);
     pipe.borrow_mut().writes += 1;
     sched::wake(pipe.borrow().read_side());
-}
-
-/// Closing an end may unblock a reader or writer on the other.
-impl Drop for PipeEnd {
-    fn drop(&mut self) {
-        if let Some(rx) = &self.rx {
-            *rx.borrow_mut().readers.as_mut().unwrap() -= 1;
-            sched::wake(rx.borrow().write_side());
-        }
-        if let Some(tx) = &self.tx {
-            *tx.borrow_mut().writers.as_mut().unwrap() -= 1;
-            sched::wake(tx.borrow().read_side());
-        }
-    }
 }

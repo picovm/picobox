@@ -1,6 +1,12 @@
 //! A process's fd table and working directory, and `ioctl` and `fcntl`
 //! on an fd. As in Linux, a dup'd or inherited fd shares its open file
 //! (and offset) with the original.
+//!
+//! Sections, in order:
+//! - The fd table: open, close, and dup an fd.
+//! - The working directory, root, and umask.
+//! - fcntl and ioctl.
+//! - Record locks (fcntl's), let go at a close.
 
 use crate::file::{OpenFile, OpenFileRef, Target, open_file};
 use crate::fs::{self, InodeRef};
@@ -13,14 +19,14 @@ use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::ioctl::*;
 
+// ## The fd table
+
 /// The most fds a process can have open: Docker's hard RLIMIT_NOFILE
 /// (wineserver holds one for every file its clients have open, 1,592 for
 /// Firefox). The table grows as fds are opened.
 pub const MAX_FDS: usize = 524_288;
 /// Docker's soft RLIMIT_NOFILE, a process's at boot (`Process::nofile`).
 pub const SOFT_FDS: usize = 1024;
-/// The type byte of a socket's own ioctls (<linux/sockios.h>).
-const SOCK_IOC_TYPE: u32 = 0x89;
 
 #[derive(Clone)]
 struct Fd {
@@ -38,24 +44,6 @@ pub struct Files {
     pub umask: u32,
 }
 
-fn fds() -> &'static mut Vec<Option<Fd>> {
-    &mut files().fds
-}
-
-/// Each open fd and its file, in order (/proc/self/fd's entries).
-pub fn open_fds() -> impl Iterator<Item = (usize, &'static OpenFileRef)> {
-    fds().iter().enumerate().filter_map(|(n, fd)| Some((n, &fd.as_ref()?.file)))
-}
-
-pub fn cwd() -> InodeRef {
-    files().cwd.clone()
-}
-
-/// Where the running process's paths start: `/` unless it chroot'ed.
-pub fn root_dir() -> InodeRef {
-    files().root.clone()
-}
-
 /// stdin, stdout, and stderr are the VMM's channels (pipes, as under
 /// `docker run -i` without `-t`), stdin at its end at once for a run with
 /// none.
@@ -69,26 +57,53 @@ pub fn init() -> Files {
     }
 }
 
-/// The working directory at boot, created if missing, as docker does.
-pub fn set_cwd(path: &[u8]) {
-    files().cwd = fs::mkdir_p(path, 0o755);
+pub fn close(fd: u64) -> Result<u64> {
+    fds().get_mut(fd as u32 as usize).and_then(Option::take).ok_or(EBADF)?;
+    Ok(0)
 }
 
-pub fn umask(mask: u64) -> Result<u64> {
-    let old = core::mem::replace(&mut files().umask, mask as u32 & 0o777);
-    Ok(old as u64)
-}
-
-pub fn close_on_exec() {
-    for slot in fds().iter_mut().filter(|s| s.as_ref().is_some_and(|f| f.cloexec)) {
-        *slot = None;
+/// Close fds `first` through `last` (Python's subprocess closes all but
+/// the child's so). Its flags (CLOSE_RANGE_CLOEXEC, ...) aren't there.
+pub fn close_range(first: u64, last: u64, flags: u64) -> Result<u64> {
+    if flags != 0 {
+        return Err(crate::unsupported!(EINVAL, "close_range's flags"));
     }
+    if first > last {
+        return Err(EINVAL);
+    }
+    let fds = fds();
+    let end = (last.saturating_add(1) as usize).min(fds.len());
+    fds.iter_mut().take(end).skip(first as usize).for_each(|slot| *slot = None);
+    Ok(0)
 }
 
-/// fd's entry, if it is open. An fd is an int, so a register's upper
-/// half is ignored (Chromium's shared memory leaves garbage there).
-fn slot(fd: u64) -> Result<&'static mut Fd> {
-    fds().get_mut(fd as u32 as usize).and_then(Option::as_mut).ok_or(EBADF)
+pub fn dup(fd: u64) -> Result<u64> {
+    install(get(fd)?, 0, false)
+}
+
+pub fn dup3(fd: u64, new: u64, flags: u64) -> Result<u64> {
+    let (fd, new) = (fd as u32 as u64, new as u32 as u64);
+    let file = get(fd)?;
+    if new >= process::process().nofile as u64 {
+        return Err(EBADF);
+    }
+    if fd == new {
+        return Err(EINVAL);
+    }
+    install_at(new as usize, file, flags as u32 & O_CLOEXEC != 0);
+    Ok(new)
+}
+
+/// dup2 onto the same fd changes nothing (its close-on-exec stays).
+/// dup2 and dup3 take fds as ints, as every call does (`slot`): their
+/// registers' upper halves are ignored, compared or not.
+pub fn dup2(fd: u64, new: u64) -> Result<u64> {
+    let (fd, new) = (fd as u32 as u64, new as u32 as u64);
+    if fd == new {
+        get(fd)?;
+        return Ok(new);
+    }
+    dup3(fd, new, 0)
 }
 
 pub fn get(fd: u64) -> Result<OpenFileRef> {
@@ -125,6 +140,27 @@ pub fn install_target(target: Target, access: u32, flags: u32) -> Result<u64> {
     install(open_file(target, access | flags & O_NONBLOCK), 0, flags & O_CLOEXEC != 0)
 }
 
+/// Each open fd and its file, in order (/proc/self/fd's entries).
+pub fn open_fds() -> impl Iterator<Item = (usize, &'static OpenFileRef)> {
+    fds().iter().enumerate().filter_map(|(n, fd)| Some((n, &fd.as_ref()?.file)))
+}
+
+pub fn close_on_exec() {
+    for slot in fds().iter_mut().filter(|s| s.as_ref().is_some_and(|f| f.cloexec)) {
+        *slot = None;
+    }
+}
+
+fn fds() -> &'static mut Vec<Option<Fd>> {
+    &mut files().fds
+}
+
+/// fd's entry, if it is open. An fd is an int, so a register's upper
+/// half is ignored (Chromium's shared memory leaves garbage there).
+fn slot(fd: u64) -> Result<&'static mut Fd> {
+    fds().get_mut(fd as u32 as usize).and_then(Option::as_mut).ok_or(EBADF)
+}
+
 /// Put `file` at `fd`, growing the table.
 fn install_at(fd: usize, file: OpenFileRef, cloexec: bool) {
     let fds = fds();
@@ -134,9 +170,11 @@ fn install_at(fd: usize, file: OpenFileRef, cloexec: bool) {
     fds[fd] = Some(Fd { file, cloexec });
 }
 
-pub fn close(fd: u64) -> Result<u64> {
-    fds().get_mut(fd as u32 as usize).and_then(Option::take).ok_or(EBADF)?;
-    Ok(0)
+// ## The working directory, root, and umask
+
+pub fn umask(mask: u64) -> Result<u64> {
+    let old = core::mem::replace(&mut files().umask, mask as u32 & 0o777);
+    Ok(old as u64)
 }
 
 pub fn chdir(path: u64) -> Result<u64> {
@@ -155,55 +193,6 @@ pub fn chroot(path: u64) -> Result<u64> {
     Ok(0)
 }
 
-/// `inode`, if it is a directory.
-fn dir(inode: InodeRef) -> Result<InodeRef> {
-    if fs::is_dir(&inode) { Ok(inode) } else { Err(ENOTDIR) }
-}
-
-/// Close fds `first` through `last` (Python's subprocess closes all but
-/// the child's so). Its flags (CLOSE_RANGE_CLOEXEC, ...) aren't there.
-pub fn close_range(first: u64, last: u64, flags: u64) -> Result<u64> {
-    if flags != 0 {
-        return Err(crate::unsupported!(EINVAL, "close_range's flags"));
-    }
-    if first > last {
-        return Err(EINVAL);
-    }
-    let fds = fds();
-    let end = (last.saturating_add(1) as usize).min(fds.len());
-    fds.iter_mut().take(end).skip(first as usize).for_each(|slot| *slot = None);
-    Ok(0)
-}
-
-pub fn dup(fd: u64) -> Result<u64> {
-    install(get(fd)?, 0, false)
-}
-
-/// dup2 onto the same fd changes nothing (its close-on-exec stays).
-/// dup2 and dup3 take fds as ints, as every call does (`slot`): their
-/// registers' upper halves are ignored, compared or not.
-pub fn dup2(fd: u64, new: u64) -> Result<u64> {
-    let (fd, new) = (fd as u32 as u64, new as u32 as u64);
-    if fd == new {
-        get(fd)?;
-        return Ok(new);
-    }
-    dup3(fd, new, 0)
-}
-
-pub fn dup3(fd: u64, new: u64, flags: u64) -> Result<u64> {
-    let (fd, new) = (fd as u32 as u64, new as u32 as u64);
-    let file = get(fd)?;
-    if new >= process::process().nofile as u64 {
-        return Err(EBADF);
-    }
-    if fd == new {
-        return Err(EINVAL);
-    }
-    install_at(new as usize, file, flags as u32 & O_CLOEXEC != 0);
-    Ok(new)
-}
-
 /// getcwd: a path past PATH_MAX is ENAMETOOLONG, as Linux's.
 pub fn getcwd(buf: u64, size: u64) -> Result<u64> {
     let mut path = fs::path_of(&cwd());
@@ -216,6 +205,54 @@ pub fn getcwd(buf: u64, size: u64) -> Result<u64> {
     }
     mm::bytes_mut(buf, path.len())?.copy_from_slice(&path);
     Ok(path.len() as u64)
+}
+
+/// The working directory at boot, created if missing, as docker does.
+pub fn set_cwd(path: &[u8]) {
+    files().cwd = fs::mkdir_p(path, 0o755);
+}
+
+pub fn cwd() -> InodeRef {
+    files().cwd.clone()
+}
+
+/// Where the running process's paths start: `/` unless it chroot'ed.
+pub fn root_dir() -> InodeRef {
+    files().root.clone()
+}
+
+/// `inode`, if it is a directory.
+fn dir(inode: InodeRef) -> Result<InodeRef> {
+    if fs::is_dir(&inode) { Ok(inode) } else { Err(ENOTDIR) }
+}
+
+// ## fcntl and ioctl
+
+/// The type byte of a socket's own ioctls (<linux/sockios.h>).
+const SOCK_IOC_TYPE: u32 = 0x89;
+
+pub fn fcntl(fd: u64, cmd: u64, arg: u64) -> Result<u64> {
+    let f = get(fd)?;
+    match cmd as u32 {
+        F_DUPFD | F_DUPFD_CLOEXEC => install(f, arg as usize, cmd as u32 == F_DUPFD_CLOEXEC),
+        F_GETFD => Ok(if slot(fd)?.cloexec { FD_CLOEXEC as u64 } else { 0 }),
+        F_SETFD => set_cloexec(fd, arg as u32 & FD_CLOEXEC != 0),
+        F_SETFL => {
+            let mut f = f.borrow_mut();
+            let settable = O_NONBLOCK | O_APPEND;
+            f.flags = f.flags & !settable | arg as u32 & settable;
+            Ok(0)
+        }
+        F_GETFL => Ok(f.borrow().flags as u64),
+        F_SETOWN => Ok(0),
+        F_SETLK | F_SETLKW | F_GETLK => record_lock(&f.borrow(), cmd as u32, arg),
+        // Open file descriptions' locks (systemd's) are always granted.
+        F_OFD_SETLK | F_OFD_SETLKW => {
+            let l_type = mm::read_struct::<i16>(arg)? as u32; // flock's first field
+            access_for(&f.borrow(), l_type).map(|_| 0)
+        }
+        _ => Err(crate::unsupported!(EINVAL, "fcntl {cmd}")),
+    }
 }
 
 pub fn ioctl(fd: u64, req: u64, arg: u64) -> Result<u64> {
@@ -254,30 +291,6 @@ fn set_cloexec(fd: u64, cloexec: bool) -> Result<u64> {
     Ok(0)
 }
 
-pub fn fcntl(fd: u64, cmd: u64, arg: u64) -> Result<u64> {
-    let f = get(fd)?;
-    match cmd as u32 {
-        F_DUPFD | F_DUPFD_CLOEXEC => install(f, arg as usize, cmd as u32 == F_DUPFD_CLOEXEC),
-        F_GETFD => Ok(if slot(fd)?.cloexec { FD_CLOEXEC as u64 } else { 0 }),
-        F_SETFD => set_cloexec(fd, arg as u32 & FD_CLOEXEC != 0),
-        F_SETFL => {
-            let mut f = f.borrow_mut();
-            let settable = O_NONBLOCK | O_APPEND;
-            f.flags = f.flags & !settable | arg as u32 & settable;
-            Ok(0)
-        }
-        F_GETFL => Ok(f.borrow().flags as u64),
-        F_SETOWN => Ok(0),
-        F_SETLK | F_SETLKW | F_GETLK => record_lock(&f.borrow(), cmd as u32, arg),
-        // Open file descriptions' locks (systemd's) are always granted.
-        F_OFD_SETLK | F_OFD_SETLKW => {
-            let l_type = mm::read_struct::<i16>(arg)? as u32; // flock's first field
-            access_for(&f.borrow(), l_type).map(|_| 0)
-        }
-        _ => Err(crate::unsupported!(EINVAL, "fcntl {cmd}")),
-    }
-}
-
 /// A lock needs the matching access mode, as on Linux (SQLite deletes the
 /// WAL if a read-only connection gets a write lock as it closes).
 fn access_for(f: &OpenFile, l_type: u32) -> Result<()> {
@@ -287,6 +300,8 @@ fn access_for(f: &OpenFile, l_type: u32) -> Result<()> {
         _ => Ok(()),
     }
 }
+
+// ## Record locks
 
 /// A process's record lock (fcntl's) on bytes [start, end) of a file of
 /// the tree, by its inode number, held until the process unlocks it or

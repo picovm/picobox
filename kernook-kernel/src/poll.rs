@@ -21,40 +21,10 @@ use kernook_abi::*;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
+// ## poll and select
+
 /// The fds a select's set holds: glibc's fd_set.
 const FD_SETSIZE: usize = __FD_SETSIZE as usize;
-
-/// `found` things ready, or with none, block until something happens or
-/// `timeout` ns pass (none: no limit; 0: not at all), then look again,
-/// with the sigset at `sigmask` (ppoll's, pselect6's, epoll_pwait's; 0
-/// for none) as rt_sigsuspend's, so a signal it lets in ends the wait
-/// with EINTR and the old mask is back after the handler. Every poll,
-/// select, and epoll_wait reads the clock, as one with a timeout must for
-/// its deadline: a read's 1 µs, so a loop of zero-timeout ones lets time
-/// pass, and a sleeper beside it wakes (tox's readers: spin.rs).
-fn found_or_wait(found: u64, timeout: Option<u64>, sigmask: u64) -> Result<u64> {
-    time::read_clock();
-    if found == 0 {
-        let waited = sched::wait_until(time::deadline(timeout, false, CLOCK_MONOTONIC));
-        if sigmask != 0 && waited == Err(BLOCK) {
-            return signal::rt_sigsuspend(Some(mm::read_struct(sigmask)?));
-        }
-        waited?;
-    }
-    signal::unmask();
-    Ok(found)
-}
-
-/// What ppoll, pselect6, and epoll_pwait return: one with a mask that fails
-/// when run again, before its wait (its fd closed meanwhile), puts the
-/// thread's own mask back too, as one that ends does (`found_or_wait`); a
-/// signal's EINTR keeps it for the handler's return (`rt_sigsuspend`).
-pub fn unmasked(ret: Result<u64>) -> Result<u64> {
-    if ret.is_err_and(|e| e != BLOCK && e != EINTR) {
-        signal::unmask();
-    }
-    ret
-}
 
 /// poll and ppoll: wait for any of `count` struct pollfds, at most
 /// RLIMIT_NOFILE's soft limit, as Linux's.
@@ -135,6 +105,40 @@ pub fn select(n: u64, sets: [u64; 3], timeout: Option<u64>, sigmask: u64) -> Res
     Ok(found)
 }
 
+/// What ppoll, pselect6, and epoll_pwait return: one with a mask that fails
+/// when run again, before its wait (its fd closed meanwhile), puts the
+/// thread's own mask back too, as one that ends does (`found_or_wait`); a
+/// signal's EINTR keeps it for the handler's return (`rt_sigsuspend`).
+pub fn unmasked(ret: Result<u64>) -> Result<u64> {
+    if ret.is_err_and(|e| e != BLOCK && e != EINTR) {
+        signal::unmask();
+    }
+    ret
+}
+
+/// `found` things ready, or with none, block until something happens or
+/// `timeout` ns pass (none: no limit; 0: not at all), then look again,
+/// with the sigset at `sigmask` (ppoll's, pselect6's, epoll_pwait's; 0
+/// for none) as rt_sigsuspend's, so a signal it lets in ends the wait
+/// with EINTR and the old mask is back after the handler. Every poll,
+/// select, and epoll_wait reads the clock, as one with a timeout must for
+/// its deadline: a read's 1 µs, so a loop of zero-timeout ones lets time
+/// pass, and a sleeper beside it wakes (tox's readers: spin.rs).
+fn found_or_wait(found: u64, timeout: Option<u64>, sigmask: u64) -> Result<u64> {
+    time::read_clock();
+    if found == 0 {
+        let waited = sched::wait_until(time::deadline(timeout, false, CLOCK_MONOTONIC));
+        if sigmask != 0 && waited == Err(BLOCK) {
+            return signal::rt_sigsuspend(Some(mm::read_struct(sigmask)?));
+        }
+        waited?;
+    }
+    signal::unmask();
+    Ok(found)
+}
+
+// ## epoll
+
 /// struct epoll_event, packed on x86-64: events (u32), data (u64).
 const EVENT_SIZE: usize = size_of::<epoll_event>();
 
@@ -165,14 +169,6 @@ pub fn epoll_create1(flags: u64) -> Result<u64> {
     let epoll =
         Target::Epoll(Epoll { interests: Default::default(), key: Key::Epoll(file::object_ino()) });
     fd::install_target(epoll, O_RDWR, flags as u32 & EPOLL_CLOEXEC)
-}
-
-/// An epoll's set and key.
-fn interests(epfd: u64) -> Result<(Interests, Key)> {
-    match &fd::get(epfd)?.borrow().target {
-        Target::Epoll(Epoll { interests, key }) => Ok((interests.clone(), *key)),
-        _ => Err(EINVAL),
-    }
 }
 
 pub fn epoll_ctl(epfd: u64, op: u64, fd: u64, event: u64) -> Result<u64> {
@@ -253,6 +249,26 @@ pub fn epoll_pwait(
     found_or_wait(n as u64, timeout, sigmask)
 }
 
+/// An epoll's set and key.
+fn interests(epfd: u64) -> Result<(Interests, Key)> {
+    match &fd::get(epfd)?.borrow().target {
+        Target::Epoll(Epoll { interests, key }) => Ok((interests.clone(), *key)),
+        _ => Err(EINVAL),
+    }
+}
+
+// ## eventfd
+
+/// An eventfd.
+pub struct EventFd {
+    /// A counter, which a write adds to and a read takes whole.
+    count: Cell<u64>,
+    /// How many writes ever came.
+    pub writes: Cell<u64>,
+    /// Its waiters' key, by its number.
+    key: Key,
+}
+
 pub fn eventfd2(initval: u64, flags: u64) -> Result<u64> {
     let flags = flags as u32;
     if flags & EFD_SEMAPHORE != 0 {
@@ -264,16 +280,6 @@ pub fn eventfd2(initval: u64, flags: u64) -> Result<u64> {
         O_RDWR,
         flags,
     )
-}
-
-/// An eventfd.
-pub struct EventFd {
-    /// A counter, which a write adds to and a read takes whole.
-    count: Cell<u64>,
-    /// How many writes ever came.
-    pub writes: Cell<u64>,
-    /// Its waiters' key, by its number.
-    key: Key,
 }
 
 impl EventFd {
