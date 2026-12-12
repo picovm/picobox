@@ -33,7 +33,12 @@ syscalls are `fs/file.rs`, and each process's file table (fds, at
 most 1024, else `EMFILE`; working directory; root, `/` until `chroot`,
 where absolute paths start and `..` stops, as Terminal-Bench's
 path-tracing tasks jail their program; umask; shared under
-`CLONE_FILES` until exec, copied by `fork`) `fs/fd.rs`. Open files are
+`CLONE_FILES` until exec, copied by `fork`) `fs/fd.rs`. An open file's
+operations (`OpenFile`'s reading, writing, readiness, `FIONREAD`'s
+count, room for a write) each match once on its node's kind, and call
+that kind's own code, beside its type: a regular file's `Data` and a
+device's `Dev` in `fs.rs`, a pipe's `Stream` in `fs/pipe.rs`, a
+socket's in `net.rs`, an eventfd's `EventFd` in `fs/poll.rs`. Open files are
 shared by `dup` and `fork`, offset included, as in Linux; each fd also
 has a close-on-exec flag (`dup2` onto the same fd keeps it; `dup3` so is
 `EINVAL`). An open fd a call names is an int: its register's upper half

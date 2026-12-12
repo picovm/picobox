@@ -22,6 +22,7 @@ use core::ops::Range;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use proc::SelfFile;
+use worldline_abi::{STDERR, STDOUT, WRITE};
 use worldline_image::{Entry, Image};
 
 pub type NodeRef = Rc<RefCell<Node>>;
@@ -60,8 +61,8 @@ pub enum Kind {
     Socket(crate::net::SocketRef),
     /// A file of /proc/self, made for the process using it.
     Proc(SelfFile),
-    /// eventfd: a counter, which a read takes whole.
-    EventFd(u64),
+    /// eventfd: a counter (poll.rs).
+    EventFd(crate::poll::EventFd),
     Epoll(crate::poll::Epoll),
     /// A named pipe (mknod, mkfifo): opening it gives an end of its pipe.
     Fifo(pipe::PipeRef),
@@ -202,6 +203,35 @@ pub enum Dev {
     /// run` without `-t`.
     Stdout,
     Stderr,
+}
+
+impl Dev {
+    /// A read: zeros, random bytes, stdin's next bytes, or the end.
+    pub fn read(self, out: &mut [u8]) -> usize {
+        match self {
+            Dev::Zero => {
+                out.fill(0);
+                out.len()
+            }
+            Dev::Random => {
+                crate::time::random(out);
+                out.len()
+            }
+            Dev::Stdin => crate::host::stdin_read(out),
+            Dev::Null | Dev::Stdout | Dev::Stderr => 0,
+        }
+    }
+
+    /// A write: stdout's and stderr's to the VMM's output, the rest
+    /// dropped; all of it is taken.
+    pub fn write(self, bytes: &[u8]) -> usize {
+        match self {
+            Dev::Stdout => crate::host::out(WRITE, STDOUT, bytes),
+            Dev::Stderr => crate::host::out(WRITE, STDERR, bytes),
+            Dev::Null | Dev::Zero | Dev::Random | Dev::Stdin => {}
+        }
+        bytes.len()
+    }
 }
 
 pub fn image() -> Image<'static> {

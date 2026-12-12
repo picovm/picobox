@@ -1,18 +1,23 @@
 //! Open files and the file syscalls: paths, reading and writing, metadata,
-//! directories. The fd table is in fd.rs, pipes in pipe.rs.
+//! directories. The fd table is in fd.rs.
+//!
+//! An open file's operations (`OpenFile`'s read_at, write, ready, waiting,
+//! room) each match once on its node's `Kind`, and what each kind does is
+//! with its type: a regular file's `Data` and a device's `Dev` in fs.rs, a
+//! pipe's `Stream` in pipe.rs, a socket's in net.rs, an eventfd's in
+//! poll.rs.
 
 use crate::fd::{self, files, install};
 use crate::fs::proc::{self, SelfFile};
 use crate::fs::{self, Data, Dev, Kind, NodeRef, lookup, start};
 use crate::time::SEC;
-use crate::{Result, host, user, would_block};
+use crate::{Result, net, user, would_block};
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 use core::ops::Bound::{Excluded, Included, Unbounded};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
-use worldline_abi::{STDERR, STDOUT, WRITE};
 
 pub struct OpenFile {
     pub node: NodeRef,
@@ -32,6 +37,100 @@ impl OpenFile {
 
     pub fn nonblock(&self) -> bool {
         self.flags & O_NONBLOCK != 0
+    }
+
+    /// Read into `out`, a regular file from `off` (other kinds have no
+    /// position): the bytes read.
+    fn read_at(&self, out: &mut [u8], off: u64) -> Result<u64> {
+        if !self.readable() {
+            return Err(EBADF);
+        }
+        let nonblock = self.nonblock();
+        let n = match &mut self.node.borrow_mut().kind {
+            Kind::File(data) => data.read(off, out),
+            Kind::Dev(dev) => dev.read(out),
+            Kind::Pipe(stream) => stream.recv(out, nonblock)?.0,
+            Kind::Socket(socket) => net::recv(socket, out, nonblock, false)?.len as usize,
+            Kind::EventFd(eventfd) => eventfd.read(out, nonblock)?,
+            Kind::Dir { .. } => return Err(EISDIR),
+            _ => 0,
+        };
+        Ok(n as u64)
+    }
+
+    /// Write `bytes` at the position (a regular file's, which moves past
+    /// them, or its end with O_APPEND): the bytes taken.
+    fn write(&mut self, bytes: &[u8]) -> Result<u64> {
+        if !self.writable() {
+            return Err(EBADF);
+        }
+        let nonblock = self.nonblock();
+        let mut node = self.node.borrow_mut();
+        let n = match &mut node.kind {
+            Kind::File(data) => {
+                let pos = if self.flags & O_APPEND != 0 { data.len() } else { self.pos };
+                let n = data.write(pos, bytes)? as u64;
+                node.mtime = crate::time::wall_ns();
+                self.pos = pos + n;
+                n
+            }
+            Kind::Dev(dev) => dev.write(bytes) as u64,
+            Kind::Pipe(stream) => stream.write(bytes, nonblock)?,
+            Kind::Socket(socket) => net::send_to(socket, nonblock, bytes, &[], Vec::new(), 0)?,
+            Kind::EventFd(eventfd) => eventfd.write(bytes)? as u64,
+            _ => bytes.len() as u64,
+        };
+        Ok(n)
+    }
+
+    /// pwrite's: a write at `pos`, the position unchanged.
+    fn write_at(&mut self, bytes: &[u8], pos: u64) -> Result<u64> {
+        let old = core::mem::replace(&mut self.pos, pos);
+        let n = self.write(bytes);
+        self.pos = old;
+        n
+    }
+
+    /// What the file is ready for, as POLL* bits (the same values as
+    /// EPOLL*); anything but a pipe, a socket, or an eventfd is always
+    /// ready.
+    pub fn ready(&self) -> u32 {
+        let ((read, write), broken) = match &self.node.borrow().kind {
+            Kind::Pipe(stream) => (stream.ready(), stream.broken()),
+            Kind::Socket(socket) => (net::ready(socket), false),
+            Kind::EventFd(eventfd) => (eventfd.ready(), false),
+            _ => ((true, true), false),
+        };
+        let readable = if read && self.readable() { POLLIN } else { 0 };
+        let writable = if write && self.writable() { POLLOUT } else { 0 };
+        let error = if broken && self.writable() { POLLERR } else { 0 };
+        readable | writable | error
+    }
+
+    /// What a read would get now (FIONREAD): from a pipe, or a socket
+    /// connected in the guest; ENOTTY from anything else (glibc's resolver
+    /// asks a UDP socket, and copes).
+    pub fn waiting(&self) -> Result<usize> {
+        match &self.node.borrow().kind {
+            Kind::Pipe(stream) => Ok(stream.waiting()),
+            Kind::Socket(socket) => net::waiting(socket).ok_or(ENOTTY),
+            _ => Err(ENOTTY),
+        }
+    }
+
+    /// How much a write may put in now: a pipe's or a socket's room, and
+    /// no limit for anything else.
+    fn room(&self) -> usize {
+        match &self.node.borrow().kind {
+            Kind::Pipe(stream) => stream.room(),
+            Kind::Socket(socket) => net::room(socket),
+            _ => usize::MAX,
+        }
+    }
+
+    /// Whether the file is a stream, with no position: a pipe or a socket.
+    fn is_stream(&self) -> bool {
+        matches!(self.node.borrow().kind, Kind::Pipe(_) | Kind::Socket(_))
     }
 }
 
@@ -93,100 +192,22 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
 pub fn read(fd: u64, buf: u64, len: u64) -> Result<u64> {
     let f = fd::get(fd)?;
     let mut f = f.borrow_mut();
-    let n = read_at(&f, user::bytes_mut(buf, len as usize), f.pos)?;
+    let n = f.read_at(user::bytes_mut(buf, len as usize), f.pos)?;
     f.pos += n;
     Ok(n)
 }
 
 pub fn pread64(fd: u64, buf: u64, len: u64, off: u64) -> Result<u64> {
     let out = user::bytes_mut(buf, len as usize);
-    read_at(&fd::get(fd)?.borrow(), out, off)
-}
-
-fn read_at(f: &OpenFile, out: &mut [u8], off: u64) -> Result<u64> {
-    if !f.readable() {
-        return Err(EBADF);
-    }
-    let nonblock = f.nonblock();
-    let n = match &mut f.node.borrow_mut().kind {
-        Kind::File(d) => d.read(off, out),
-        Kind::Pipe(stream) => stream.recv(out, nonblock)?.0,
-        Kind::EventFd(count) => {
-            if out.len() < 8 {
-                return Err(EINVAL);
-            }
-            if *count == 0 {
-                return Err(would_block(nonblock));
-            }
-            out[..8].copy_from_slice(&count.to_le_bytes());
-            *count = 0;
-            8
-        }
-        Kind::Dev(Dev::Stdin) => crate::host::stdin_read(out),
-        Kind::Dev(Dev::Zero) => {
-            out.fill(0);
-            out.len()
-        }
-        Kind::Dev(Dev::Random) => {
-            crate::time::random(out);
-            out.len()
-        }
-        Kind::Socket(s) => return crate::net::recv(s, out, nonblock, false).map(|r| r.len),
-        Kind::Dir { .. } => return Err(EISDIR),
-        _ => 0,
-    };
-    Ok(n as u64)
+    fd::get(fd)?.borrow().read_at(out, off)
 }
 
 pub fn write(fd: u64, buf: u64, len: u64) -> Result<u64> {
-    write_bytes(&fd::get(fd)?, user::bytes(buf, len as usize))
+    fd::get(fd)?.borrow_mut().write(user::bytes(buf, len as usize))
 }
 
 pub fn pwrite64(fd: u64, buf: u64, len: u64, off: u64) -> Result<u64> {
-    write_at(&fd::get(fd)?, user::bytes(buf, len as usize), off)
-}
-
-/// A write at `pos`, the file's position unchanged.
-fn write_at(f: &FileRef, bytes: &[u8], pos: u64) -> Result<u64> {
-    let old = core::mem::replace(&mut f.borrow_mut().pos, pos);
-    let n = write_bytes(f, bytes);
-    f.borrow_mut().pos = old;
-    n
-}
-
-pub fn write_bytes(f: &FileRef, bytes: &[u8]) -> Result<u64> {
-    let mut f = f.borrow_mut();
-    if !f.writable() {
-        return Err(EBADF);
-    }
-    let nonblock = f.nonblock();
-    let mut node = f.node.borrow_mut();
-    match &mut node.kind {
-        Kind::File(d) => {
-            let pos = if f.flags & O_APPEND != 0 { d.len() } else { f.pos };
-            let n = d.write(pos, bytes)?;
-            node.mtime = crate::time::wall_ns();
-            drop(node);
-            f.pos = pos + n as u64;
-            return Ok(n as u64);
-        }
-        Kind::Pipe(stream) => {
-            let n = stream.send(bytes, Vec::new(), nonblock);
-            return crate::signal::sigpipe(n.map(|n| n as u64));
-        }
-        Kind::EventFd(count) => {
-            let add = u64::from_le_bytes(*bytes.first_chunk().ok_or(EINVAL)?);
-            *count = count.checked_add(add).ok_or(EAGAIN)?;
-            crate::proc::notify();
-        }
-        Kind::Dev(Dev::Stdout) => host::out(WRITE, STDOUT, bytes),
-        Kind::Dev(Dev::Stderr) => host::out(WRITE, STDERR, bytes),
-        Kind::Socket(s) => {
-            return crate::net::send_to(s, nonblock, bytes, &[], Vec::new(), 0);
-        }
-        _ => {}
-    }
-    Ok(bytes.len() as u64)
+    fd::get(fd)?.borrow_mut().write_at(user::bytes(buf, len as usize), off)
 }
 
 pub fn lseek(fd: u64, off: u64, whence: u64) -> Result<u64> {
@@ -462,9 +483,7 @@ fn chown(node: &NodeRef, uid: u64, gid: u64) -> Result<u64> {
 /// by what was written; a pipe's bytes are gone even if the write fails.
 pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Result<u64> {
     let (out, input) = (fd::get(out)?, fd::get(input)?);
-    let stream =
-        |f: &FileRef| matches!(f.borrow().node.borrow().kind, Kind::Pipe(_) | Kind::Socket(_));
-    if in_off != 0 && stream(&input) || out_off != 0 && stream(&out) {
+    if in_off != 0 && input.borrow().is_stream() || out_off != 0 && out.borrow().is_stream() {
         return Err(ESPIPE);
     }
     if !out.borrow().writable() {
@@ -475,23 +494,19 @@ pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Re
     }
     let at = |off: u64| (off != 0).then(|| user::read_struct::<u64>(off));
     // No more than a pipe out has room for: what was read would be lost.
-    let room = match &out.borrow().node.borrow().kind {
-        Kind::Pipe(stream) => stream.room(),
-        Kind::Socket(socket) => crate::net::room(socket),
-        _ => usize::MAX,
-    };
+    let room = out.borrow().room();
     if room == 0 {
         return Err(would_block(out.borrow().nonblock()));
     }
     let mut buf = [0u8; 4096];
     let len = (count as usize).min(buf.len()).min(room);
     let pos = at(in_off).unwrap_or(input.borrow().pos);
-    let n = read_at(&input.borrow(), &mut buf[..len], pos)?;
+    let n = input.borrow().read_at(&mut buf[..len], pos)?;
     let bytes = &buf[..n as usize];
     let written = match at(out_off) {
-        None => write_bytes(&out, bytes)?,
+        None => out.borrow_mut().write(bytes)?,
         Some(to) => {
-            let w = write_at(&out, bytes, to)?;
+            let w = out.borrow_mut().write_at(bytes, to)?;
             user::write_u64s(out_off, &[to + w]);
             w
         }

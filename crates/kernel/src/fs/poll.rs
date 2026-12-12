@@ -1,4 +1,5 @@
-//! Waiting for files to be ready: poll, select, epoll, and eventfd. Readiness is
+//! Waiting for files to be ready: poll, select, epoll, and eventfd (what
+//! each file is ready for is `OpenFile::ready`, in file.rs). Readiness is
 //! level-triggered except for epoll's EPOLLET entries, which report what
 //! became ready since their last look, or all that is ready if an event
 //! (a write, data arriving) came since: as Linux, where each new event is
@@ -9,7 +10,7 @@
 use crate::fd;
 use crate::file::OpenFile;
 use crate::fs::{self, Kind};
-use crate::{Result, proc, user};
+use crate::{Result, proc, user, would_block};
 use alloc::collections::BTreeMap;
 use alloc::rc::{Rc, Weak};
 use alloc::vec;
@@ -17,20 +18,6 @@ use core::cell::RefCell;
 use core::mem::offset_of;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
-
-/// What `f` is ready for, as POLL* bits (the same values as EPOLL*).
-fn ready(f: &OpenFile) -> u32 {
-    let ((read, write), broken) = match &f.node.borrow().kind {
-        Kind::Pipe(stream) => (stream.ready(), stream.broken()),
-        Kind::EventFd(count) => ((*count > 0, true), false),
-        Kind::Socket(s) => (crate::net::ready(s), false),
-        _ => ((true, true), false),
-    };
-    let readable = if read && f.readable() { POLLIN } else { 0 };
-    let writable = if write && f.writable() { POLLOUT } else { 0 };
-    let error = if broken && f.writable() { POLLERR } else { 0 };
-    readable | writable | error
-}
 
 /// A timeout in ms, negative for none (x86-64's poll), in ns.
 pub fn from_ms(ms: u64) -> Option<u64> {
@@ -57,7 +44,7 @@ pub fn poll(fds: u64, count: u64, timeout: Option<u64>) -> Result<u64> {
         let events = p.events as u16 as u32;
         let revents = match p.fd {
             ..0 => 0,
-            fd => fd::get(fd as u64).map_or(POLLNVAL, |f| events & ready(&f.borrow())),
+            fd => fd::get(fd as u64).map_or(POLLNVAL, |f| events & f.borrow().ready()),
         };
         user::write_struct(at + offset_of!(pollfd, revents) as u64, &(revents as i16));
         if revents != 0 {
@@ -81,7 +68,7 @@ pub fn select(n: u64, sets: [u64; 3], timeout: Option<u64>) -> Result<u64> {
         if want.iter().all(|s| s[byte] & bit == 0) {
             continue;
         }
-        let ready = ready(&fd::get(fd as u64)?.borrow());
+        let ready = fd::get(fd as u64)?.borrow().ready();
         for (i, event) in [POLLIN, POLLOUT, 0].into_iter().enumerate() {
             if want[i][byte] & bit != 0 && ready & event != 0 {
                 got[i][byte] |= bit;
@@ -157,7 +144,7 @@ pub fn epoll_pwait(epfd: u64, events: u64, max: u64, timeout: u64) -> Result<u64
             break;
         }
         let Some(f) = interest.file.upgrade() else { continue }; // closed
-        let now = ready(&f.borrow()) & (interest.events | EPOLLERR | EPOLLHUP);
+        let now = f.borrow().ready() & (interest.events | EPOLLERR | EPOLLHUP);
         let fresh = proc::event_count() != interest.seen;
         let edge = interest.events & EPOLLET != 0;
         let report = if edge && !fresh { now & !interest.reported } else { now };
@@ -181,6 +168,34 @@ pub fn eventfd2(initval: u64, flags: u64) -> Result<u64> {
     if flags & EFD_SEMAPHORE != 0 {
         crate::host::missing(format_args!("EFD_SEMAPHORE (a plain counter)"));
     }
-    let node = fs::new_node(S_IFREG | 0o600, Kind::EventFd(initval));
+    let node = fs::new_node(S_IFREG | 0o600, Kind::EventFd(EventFd(initval)));
     fd::install_node(node, O_RDWR, flags)
+}
+
+/// An eventfd: a counter, which a write adds to and a read takes whole.
+pub struct EventFd(u64);
+
+impl EventFd {
+    /// Take the count: none yet waits, or fails if `nonblock`.
+    pub fn read(&mut self, out: &mut [u8], nonblock: bool) -> Result<usize> {
+        let out: &mut [u8; 8] = out.first_chunk_mut().ok_or(EINVAL)?;
+        if self.0 == 0 {
+            return Err(would_block(nonblock));
+        }
+        *out = core::mem::take(&mut self.0).to_le_bytes();
+        Ok(8)
+    }
+
+    /// Add the 8-byte number written to the count.
+    pub fn write(&mut self, bytes: &[u8]) -> Result<usize> {
+        let add = u64::from_le_bytes(*bytes.first_chunk().ok_or(EINVAL)?);
+        self.0 = self.0.checked_add(add).ok_or(EAGAIN)?;
+        proc::notify();
+        Ok(bytes.len())
+    }
+
+    /// Whether a read, and a write, would go ahead now.
+    pub fn ready(&self) -> (bool, bool) {
+        (self.0 > 0, true)
+    }
 }

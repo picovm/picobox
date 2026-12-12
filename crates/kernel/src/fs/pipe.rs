@@ -258,6 +258,12 @@ impl Stream {
         Ok(n)
     }
 
+    /// A pipe's write: `send`, with SIGPIPE if no reader is left (a
+    /// socket's is `net::send_to`'s, which may not want it).
+    pub fn write(&self, bytes: &[u8], nonblock: bool) -> Result<u64> {
+        crate::signal::sigpipe(self.send(bytes, Vec::new(), nonblock).map(|n| n as u64))
+    }
+
     /// How much waits to be read (all of it, a seqpacket's too, as Linux's
     /// FIONREAD says).
     pub fn waiting(&self) -> usize {

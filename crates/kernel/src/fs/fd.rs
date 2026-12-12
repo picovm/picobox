@@ -205,11 +205,7 @@ pub fn ioctl(fd: u64, req: u64, arg: u64) -> Result<u64> {
         }
         // What a read would get now (the JDK's available() asks a pipe).
         FIONREAD => {
-            let n = match &f.borrow().node.borrow().kind {
-                Kind::Pipe(s) => s.waiting(),
-                Kind::Socket(s) => crate::net::waiting(s).ok_or(ENOTTY)?,
-                _ => return Err(ENOTTY), // glibc's resolver asks a UDP socket, and copes
-            };
+            let n = f.borrow().waiting()?;
             user::write_struct(arg, &(n as u32));
             Ok(0)
         }
