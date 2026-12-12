@@ -386,13 +386,14 @@ pub fn room(socket: &SocketRef) -> usize {
 
 /// Whether `socket` can be read (or accepted from), and written, now, and
 /// POLLHUP for a stream never connected, writable then, as Linux's (its
-/// receive is ENOTCONN, a host stream's send EPIPE).
+/// receive is ENOTCONN, a host stream's send EPIPE), or a host socket's
+/// error or hangup.
 pub fn ready(socket: &SocketRef) -> ((bool, bool), u32) {
     match &mut socket.borrow_mut().state {
         State::Connected { ends, .. } => (ends.ready(), 0),
         State::Listening(queue) => ((!queue.is_empty(), false), 0),
         State::Host(host) if host.stream && host.channel.is_none() => ((false, true), POLLHUP),
-        State::Host(host) => (host.ready(), 0),
+        State::Host(host) => host.ready(),
         State::Unconnected => ((false, true), POLLHUP),
     }
 }

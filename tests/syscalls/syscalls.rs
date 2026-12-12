@@ -306,14 +306,16 @@ fn epoll() {
     assert_eq!(vm, host, "{program}: VM vs. host");
 }
 
-/// inet.rs, given a host server's port: a listener that never accepts
-/// (its backlog takes the connections).
+/// inet.rs, given a host server's port, a listener that never accepts
+/// (its backlog takes the connections), and a port closed.
 #[test]
 fn inet() {
     let server = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = server.local_addr().unwrap().port().to_string();
+    let closed = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let ports = [&*port, &closed.to_string()];
     let program = program("inet");
-    let (vm, host) = (run_in_vm_with(&program, &[&port]), run_natively_with(&program, &[&port]));
+    let (vm, host) = (run_in_vm_with(&program, &ports), run_natively_with(&program, &ports));
     assert_eq!(vm, host, "{program}: VM vs. host");
 }
 

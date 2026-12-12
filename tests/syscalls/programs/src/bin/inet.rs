@@ -8,14 +8,17 @@
 //! its send EPIPE; so is a Unix stream's poll. poll and epoll report a
 //! hangup or an error unasked (but a one-shot entry once), select as
 //! readable. A host stream dissolved (connect to AF_UNSPEC) is hung up
-//! (the argument is a host server's port).
+//! (the first argument is a host server's port). A non-blocking connect
+//! the host refuses (the second, a port closed) polls writable, with an
+//! error and a hangup (Rust std's connect_timeout looks for either), and
+//! SO_ERROR says so once (then hung up and writable alone).
 
 #![no_std]
 #![no_main]
 
-use guest::errno::{EINVAL, ENOTCONN, EPIPE};
+use guest::errno::{ECONNREFUSED, EINPROGRESS, EINVAL, ENOTCONN, EPIPE};
 use guest::linux::*;
-use guest::net::{AF_INET, AF_UNIX, MSG_DONTWAIT, MSG_NOSIGNAL, SOCK_STREAM};
+use guest::net::{AF_INET, AF_UNIX, MSG_DONTWAIT, MSG_NOSIGNAL, SO_ERROR, SOCK_STREAM, SOL_SOCKET};
 use guest::{println, syscall4, syscall6};
 
 guest::entry!(main);
@@ -118,5 +121,24 @@ fn main() -> u64 {
         send < 0,
         enotconn(recv)
     );
+
+    // Refused, connecting without blocking (SOCK_NONBLOCK is O_NONBLOCK).
+    let closed: u16 = guest::args().nth(2).unwrap().to_str().unwrap().parse().unwrap();
+    at[2..4].copy_from_slice(&closed.to_be_bytes());
+    let ty = (SOCK_STREAM | O_NONBLOCK) as u64;
+    let s = syscall4(__NR_socket, AF_INET as u64, ty, 0, 0) as u64;
+    let started = -syscall4(__NR_connect, s, addr, 16, 0) == EINPROGRESS as i64;
+    let mut p = [s as u32 as u64 | (POLLOUT as u64) << 32];
+    let n = syscall4(__NR_poll, p.as_mut_ptr() as u64, 1, 10_000, 0);
+    let error = || {
+        let (mut error, mut len) = (0u32, 4u32);
+        let (val, len) = (&raw mut error as u64, &raw mut len as u64);
+        syscall6(__NR_getsockopt, s, SOL_SOCKET as u64, SO_ERROR as u64, val, len, 0);
+        error
+    };
+    let refused = error() == ECONNREFUSED;
+    println!("refused: EINPROGRESS {started}, poll {n} revents {}", p[0] >> 48);
+    let again = error();
+    println!("SO_ERROR ECONNREFUSED {refused}, then {again}; polls {}", poll(s, POLLOUT));
     0
 }

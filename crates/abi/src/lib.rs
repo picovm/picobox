@@ -59,9 +59,9 @@
 //!          once); waits until one has one. Result: the ns that passed;
 //!          data: each one's events (u32s; one with an error or hung up,
 //!          or that the host doesn't know, a branch's copy's or a
-//!          replay's, all it awaits, at once, EDGE and POLLHUP included
-//!          for one the host doesn't know: for its reader or writer to
-//!          find)
+//!          replay's, all it awaits, at once, with its POLLERR and
+//!          POLLHUP, and EDGE and POLLNVAL for one the host doesn't
+//!          know: for its reader or writer to find)
 //! HANGUP   channel; flags: Linux's SHUT_RD, SHUT_WR, or SHUT_RDWR, or
 //!          HANGUP_CLOSE, after which the channel is gone. Result: 0 or
 //!          -errno

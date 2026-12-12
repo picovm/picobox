@@ -19,7 +19,7 @@ use kernook_abi::{
     HANGUP_CLOSE, MAX_RECV, RECV, SEND, SOCKADDR_IN6_SIZE,
 };
 use linux_raw_sys::errno::*;
-use linux_raw_sys::general::{POLLHUP, POLLIN, POLLOUT};
+use linux_raw_sys::general::{POLLERR, POLLHUP, POLLIN, POLLNVAL, POLLOUT};
 use linux_raw_sys::net::{MSG_PEEK, SOCK_STREAM};
 
 /// The channels dialed, each with when it had its last edge (WAIT's
@@ -239,15 +239,15 @@ impl Outbound {
     }
 
     /// Whether it can be read, and written, now (its channel's answer to
-    /// the poll's `ask`); what it can't be is kept, for `wait` (a poller
-    /// that found it not ready waits for either).
-    pub fn ready(&mut self) -> (bool, bool) {
+    /// the poll's `ask`), and its error or hangup; what it can't be is
+    /// kept, for `wait` (a poller that found it not ready waits for either).
+    pub fn ready(&mut self) -> ((bool, bool), u32) {
         // A datagram socket's before it sends (a stream's is `socket::ready`'s).
-        let Some(id) = self.channel else { return (false, true) };
+        let Some(id) = self.channel else { return ((false, true), 0) };
         let at = ASKED.get().binary_search_by_key(&id, |&(id, _)| id).unwrap();
         let events = ANSWERS.get()[at];
         awaits(id, (POLLIN | POLLOUT) & !events);
-        (events & POLLIN != 0, events & POLLOUT != 0)
+        ((events & POLLIN != 0, events & POLLOUT != 0), events & (POLLERR | POLLHUP))
     }
 
     /// Hang up the channel, and let it go.
@@ -308,7 +308,7 @@ fn wait_for(timeout: u64, channels: impl Iterator<Item = (u32, u32)>) -> u64 {
             // A thread may wait for it (an EPOLLET entry, poll.rs), which
             // the VMM won't answer again: the edge is taken.
             sched::wake(key);
-            let last = if events & POLLHUP != 0 { GONE } else { sched::wake_count() };
+            let last = if events & POLLNVAL != 0 { GONE } else { sched::wake_count() };
             *CHANNELS.get().get_mut(&id).unwrap() = last;
         }
         if events != 0 {

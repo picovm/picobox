@@ -125,7 +125,9 @@ channel; each channel once, for all its threads' events, and only as
 many as the call buffer holds, 8,189, the rest not waited for, logged
 as missing: `manychannels.rs`); a channel's
 error or hangup makes it readable and writable, for the next call to
-find.
+find, and its poll reports them as the host's socket does (`POLLERR`,
+`POLLHUP`): a refused connect's is `POLLOUT|POLLERR|POLLHUP`, as Linux's,
+which Rust's `connect_timeout` takes as the sign to ask `SO_ERROR`.
 Options are accepted, changing nothing, but kept: `getsockopt`
 reads one back as set (gRPC checks `TCP_NODELAY` so), `SO_TYPE` as the
 type, `SO_ERROR` how a non-blocking connect went, and 0 for anything
@@ -209,7 +211,8 @@ when to run it).
 Open connections are host state, outside the VM: they won't survive a
 branch of the VM (in the copy, a call on each channel is `ECONNRESET`,
 and WAIT answers at once that it is ready for what it awaits, an `EDGE`
-too, and `POLLHUP`, so the program's next call finds the error: a
+too, and `POLLNVAL` (gone, for the kernel), so the program's next call
+finds the error: a
 connect still going on fails with it, an EPOLLET reader that had left
 bytes unread hears of it, once, as on Linux (the kernel marks the
 channel's last edge `GONE` and awaits no more of it); a datagram

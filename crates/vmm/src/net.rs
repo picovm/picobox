@@ -156,12 +156,15 @@ impl Net {
         };
         for (o, [socket, edges]) in out.as_chunks_mut::<4>().0.iter_mut().zip(&fds) {
             // A channel gone (EDGE too), or with an error or a hangup, is
-            // ready for what it awaits: for its reader or writer to find.
+            // ready for what it awaits: for its reader or writer to find;
+            // the error and hangup said too (a refused connect's poll is
+            // POLLOUT|POLLERR|POLLHUP: Rust's connect_timeout looks for them).
             let (gone, edge) = (edges.fd < 0, edges.revents != 0);
             let failed = gone || socket.revents & (libc::POLLERR | libc::POLLHUP) != 0;
-            let revents = if failed { socket.events } else { socket.revents };
-            // Gone says so (POLLHUP): the kernel takes its EDGE, the reset, once.
-            let revents = revents | if gone { libc::POLLHUP } else { 0 };
+            let revents = socket.revents | if failed { socket.events } else { 0 };
+            // Gone says so (POLLNVAL, which no socket of ours gives: a
+            // POLLHUP is passed on): the kernel takes its EDGE, the reset, once.
+            let revents = revents | if gone { libc::POLLNVAL } else { 0 };
             if edge {
                 // Taken: the epoll is readable again at the next edge.
                 let mut event = libc::epoll_event { events: 0, u64: 0 };
