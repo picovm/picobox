@@ -9,8 +9,8 @@ micro-VM with our own small kernel instead of Linux. Unlike a container:
 - **Deterministic.** The same image and inputs give the same output, every
   run: time, randomness, and scheduling are the kernel's.
 - **Recordable.** A run's inputs go in a journal that replays offline.
-- **Branchable.** A live environment copies itself in 3 ms.
-- **Fast and small.** Starts in 4 ms. The kernel is ~5,300 lines, the VMM
+- **Branchable.** A live environment copies itself in milliseconds.
+- **Fast and small.** Starts in milliseconds. The kernel is ~5,300 lines, the VMM
   ~600, and their whole interface is one register.
 
 ## Quick start
@@ -98,7 +98,7 @@ machine: it starts with everything the original had, then goes its own way.
 ```sh
 orig=$(nook run -d busybox:musl)               # start one; prints its id
 nook exec $orig sh -c 'echo orig > /tmp/name'  # each command sees what the last left
-copy=$(nook branch $orig)                        # copy it, in 3 ms
+copy=$(nook branch $orig)                      # copy it
 nook exec $copy sh -c 'echo copy > /tmp/name'  # change the copy
 nook exec $orig cat /tmp/name                  # orig: untouched
 nook exec $copy cat /tmp/name                  # copy
@@ -137,10 +137,10 @@ The benchmark harness measures `nook` against native Linux, containers (crun,
 docker, podman), and gVisor, each on one core: commands cold (`macro`;
 the commands are in the benchmark harness), kernel operations
 (`kernel`: LMbench, from one image), and a live environment's operations
-(`micro`). The benchmark harness writes what this host measured to
-`data/report.js`; open the report page for its charts and tables.
-How each is measured, and what changed the numbers, is in
-the measurements.
+(`micro`), each run kept in the data directory; the benchmark harness serves
+shows them, at http://127.0.0.1:8000/.
+How each is measured is in the benchmark documents; what changed the
+numbers, in the measurements.
 
 ## Commands
 

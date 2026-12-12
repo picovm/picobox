@@ -33,7 +33,7 @@ register. Inside, a run is deterministic: one vCPU, threads switching
 only at syscalls, virtual time, seeded randomness. Everything the run
 takes in from outside (stdin, network answers) crosses that register,
 so a journal of it replays the run exactly. A live environment can be
-branched: the whole VM, copy-on-write, in about 3 ms.
+branched: the whole VM, copy-on-write, in milliseconds.
 
 ## The one cut
 
@@ -71,12 +71,12 @@ nothing else is runnable, where a container waits it out.
 | Boundary | the host kernel's syscalls | Sentry + seccomp | a VMM with virtio devices | none (a debugger, a test tool) | 1 MMIO register, synchronous requests |
 | Deterministic | no | no | no | yes (by intercepting, at a cost) | yes, by construction |
 | Record and replay | no | no | no | rr: yes, for debugging | yes: inputs only, offline |
-| Branch a live environment | no (CRIU checkpoints) | checkpoint/restore | restore from a snapshot | no | yes: about 3 ms |
-| Start (`busybox true`) | 14 ms (crun) | 112 ms | ~125 ms (a Linux boot) | — | 4 ms |
-| Overhead on real work | 1.0× (pip) | 1.3× (pip) | ~1× | DetTrace: 3.5× on builds (ptrace) | 1.0× (pip) |
+| Branch a live environment | no (CRIU checkpoints) | checkpoint/restore | restore from a snapshot | no | yes, in milliseconds |
+| Start (`busybox true`) | a runtime's setup | a sandbox's, and its Go runtime's | a Linux boot | — | milliseconds: no boot to speak of |
+| Overhead on real work | none (pip) | some (pip) | little | DetTrace: several times, on builds (ptrace) | none (pip) |
 
-(Measured with the benchmarks where a number names a workload; the
-others are from related work.)
+(the benchmark harness shows what the benches measured, the measurements
+says how; the rest is from the related-work notes.)
 
 The closest systems each give up something we keep:
 
@@ -248,7 +248,7 @@ that runs untrusted code firewalls what it must).
 | `images.md` | pulling, flattening, the image format | `crates/image`, `crates/host/src/{store,import}.rs` |
 | `journals.md` | record and replay | `crates/host/src/journal.rs` |
 | `running.md` | `nook run`, live environments, branches | `crates/host` |
-| `rl.md` | Kernook as an RL environment: reset, step, branch, density, best-of-N search | |
+| `rl.md` | Kernook as an RL environment: reset, step, branch, snapshot, what is missing | |
 | `use-cases.md` | what it is for: assistants' sandboxes, RL and evaluation, and beyond | |
 | `programs.md` | what programs depend on: each Linux behavior a named program needed or broke on, and whether it is specified, documented, or undocumented | |
 
