@@ -560,10 +560,13 @@ pub fn statfs(buf: u64) -> Result<u64> {
 
 pub fn readlinkat(dirfd: u64, path: u64, buf: u64, len: u64) -> Result<u64> {
     let name = mm::path(path)?;
-    // A trailing slash follows the link, as for any lookup (`fs::path_at`).
-    let target = fs::walk_at(dirfd, name, name.ends_with(b"/"), |w| {
+    // A trailing slash follows the link, as for any lookup (`fs::path_at`),
+    // an fd's too: to its file, no link.
+    let slash = name.ends_with(b"/");
+    let target = fs::walk_at(dirfd, name, slash, |w| {
         let inode = w.inode.ok_or(ENOENT)?;
-        let fd = matches!(w.dir.borrow().kind, Kind::Proc(ProcFile::Fd))
+        let fd = !slash
+            && matches!(w.dir.borrow().kind, Kind::Proc(ProcFile::Fd))
             && !matches!(w.name, b"." | b"..");
         match fs::link_target(&inode) {
             Some(target) => Ok(target),
@@ -593,7 +596,9 @@ pub fn mkdirat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
 }
 
 pub fn symlinkat(target: u64, dirfd: u64, path: u64) -> Result<u64> {
-    let link = Kind::Symlink(mm::path(target)?.to_vec().into());
+    // An empty target is none, as on Linux.
+    let target = Some(mm::path(target)?).filter(|t| !t.is_empty()).ok_or(ENOENT)?;
+    let link = Kind::Symlink(target.to_vec().into());
     walk(dirfd, path, |w| fs::create(&w, S_IFLNK | 0o777, link))?;
     Ok(0)
 }

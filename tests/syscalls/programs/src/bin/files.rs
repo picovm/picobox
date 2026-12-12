@@ -436,7 +436,22 @@ fn main() -> u64 {
         "from the fd directory: links to its file {named}, its \".\" EINVAL {}",
         dot == EINVAL as i64
     );
+    // A directory's fd's entry with a trailing slash is the directory, no
+    // link (EINVAL); a process's exe opens as its file.
+    let dir = guest::open(c"data", O_RDONLY | O_DIRECTORY);
+    let entry = guest::path!("/proc/self/fd/{dir}/");
+    let slashed =
+        -guest::syscall4(__NR_readlinkat, AT_FDCWD as u64, entry.cstr().as_ptr() as u64, ptr, len);
     guest::close(fds);
+    guest::close(dir as u64);
+    let pid = guest::syscall3(__NR_getpid, 0, 0, 0);
+    let exe = guest::open(guest::path!("/proc/{pid}/exe").cstr(), O_RDONLY);
+    println!(
+        "a dir's fd with a slash: EINVAL {}; /proc/<pid>/exe opens {}",
+        slashed == EINVAL as i64,
+        exe >= 0
+    );
+    guest::close(exe as u64);
     // nginx's master asks for SIGIO on its channel to a worker, and gives
     // up on the worker if it can't have it.
     let mut pair = [0u32; 2];

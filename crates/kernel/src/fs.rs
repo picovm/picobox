@@ -482,8 +482,9 @@ impl Inode {
 }
 
 /// Where a name is in a directory, or would go, as a lookup found it, so
-/// that naming or unnaming it there searches nothing again. The index
-/// never changes, so a place stays good while other names come and go.
+/// that naming or unnaming it there needs no search of the index again.
+/// The index never changes, so a place stays good while other names come
+/// and go.
 #[derive(Clone, Copy)]
 enum Place {
     /// Among the names the program added, or, in neither, to be.
@@ -611,7 +612,7 @@ fn walk<T>(
             b"." => (Err(EINVAL), Some(dir.clone())),
             b".." if Rc::ptr_eq(&dir, &fd::root_dir()) => (Err(EINVAL), Some(dir.clone())),
             b".." => (Err(EINVAL), Some(parent(&dir))),
-            // A process's names: none to make there (ENOENT, as Linux).
+            // A process's names: none to make (ENOENT) or remove (EPERM), as Linux.
             _ if matches!(dir.borrow().kind, Kind::Proc(_)) => {
                 (Err(EPERM), Some(pseudo::proc_child(&dir, name)?))
             }
@@ -637,8 +638,8 @@ fn walk<T>(
             }
             dir = walk(&dir, &target, true, links, inode_of)?;
         } else if end {
-            // A trailing slash wants a directory; a name to change is the
-            // link itself, followed or not as Linux has it (`path_at`).
+            // A lookup's trailing slash wants a directory (`path_at` follows
+            // then); a name to change ignores it (a known gap).
             if follow && path.ends_with(b"/") && inode.as_ref().is_some_and(|i| !is_dir(i)) {
                 return Err(ENOTDIR);
             }
@@ -650,16 +651,16 @@ fn walk<T>(
     }
 }
 
-/// A walk's inode, which it must have. A function, not a closure, whose
-/// type would hold `walk`'s, so each walk through a symlink would be
-/// another.
+/// A walk's inode, which it must have. A function, not a closure: a
+/// closure's type would carry `walk`'s parameters, so `walk` calling
+/// itself through a symlink would instantiate without end.
 fn inode_of(w: Walk) -> Result<InodeRef> {
     w.inode.ok_or(ENOENT)
 }
 
 /// Walk a path argument relative to `dirfd` (`walk`). A path in /proc,
-/// /sys, or /dev that names nothing is logged: a program may expect a
-/// file there that isn't here.
+/// /sys, or /dev that a call fails with ENOENT is logged: a program may
+/// expect a file there that isn't here.
 pub fn walk_at<T>(
     dirfd: u64,
     path: &[u8],
@@ -670,15 +671,10 @@ pub fn walk_at<T>(
         AT_FDCWD => fd::cwd(),
         _ => fd::get(dirfd)?.borrow().inode.clone(),
     };
-    let mut missing = false;
-    let walked = walk(&start, path, follow, &mut 0, |w| {
-        missing = w.inode.is_none();
-        last(w)
-    });
+    let walked = walk(&start, path, follow, &mut 0, last);
     // The log asked first: ENOENT is the commonest answer (PATH, imports).
     let logged = || [&b"/proc/"[..], b"/sys/", b"/dev/"].iter().any(|dir| path.starts_with(dir));
-    let missing = missing || matches!(walked, Err(ENOENT));
-    if *crate::vmm::LOG_LEVEL.get() != Log::Off && missing && logged() {
+    if *crate::vmm::LOG_LEVEL.get() != Log::Off && matches!(walked, Err(ENOENT)) && logged() {
         crate::missing!("{}", alloc::string::String::from_utf8_lossy(path));
     }
     walked

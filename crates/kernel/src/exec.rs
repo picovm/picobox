@@ -72,8 +72,8 @@ pub fn exec(
 /// asserts it starts with '/'), and the file's, not a symlink's ($ORIGIN
 /// in a venv's python's RPATH is the real python's directory): through a
 /// symlink, the path of the directory the walk ended in, as Linux gives
-/// any; else the path run, so that a symlink in a directory on the way
-/// stays (a known difference from Linux), and an exec lists no directory for it.
+/// any; else the path run (a symlink in a directory on the way stays:
+/// a known difference from Linux), so that an exec lists no directory for it.
 fn exe_path(found: Vec<u8>) -> Result<Vec<u8>> {
     let link = fs::link_target(&fs::path_at(AT_FDCWD as u64, &found, false)?);
     let (dir, name) = match link {

@@ -56,7 +56,8 @@ whiteouts; a hard link is a second name for the same inode, which counts
 its names (a file whose names are all gone, though open, isn't linked
 again: ENOENT, as Linux's `linkat` without O_TMPFILE), and the tree,
 being guest memory, will branch with the VM.
-Every call that takes a path walks it once (`fs::walk`), the cwd's or
+Every call that takes a path walks it with `fs::walk` (exec walks the
+program's again for /proc/self/exe), from the cwd or
 a dirfd's, or the root's for an absolute path, following the symlinks on
 the way (40 in all, as Linux; the only place one is followed), and one
 at its end if the call follows it (a lookup's trailing slash does, and
@@ -65,19 +66,18 @@ the last name, that name's place there (the index's child it is, there
 or removed, or the added names, where a new one goes), and the inode, if
 any. A lookup takes the inode (`fs::path_at`); a call that makes or
 changes a name takes the place too (`fs::create`, `link`, `remove`,
-`rename`), so no name is searched for twice: `O_CREAT` of a new file had
-walked twice and searched the name four times, an unlink or a rename of
-an image name twice. The index never changes, so a place stays good
+`rename`), so the index is searched once a name. The index never changes, so a place stays good
 while other names come and go (rename's two, across its removal of what
 was there). The walk hands its end to a closure rather than returning
 it, so that a lookup builds nothing it doesn't use (returned, the walk's
 end had cost every lookup about 20 instructions: the measurements). A
 path with no last name to make is one Linux has there: ".", "..", and
-"/" make `EEXIST` (`mkdir`, `symlink`, `link`, `mknod`, a Unix socket's
-`bind`; tar makes "." first), and unlinking or renaming one `EINVAL`
-(a known gap); "" is `ENOENT`. A process's names in /proc are none to
-make (`ENOENT`) or remove (`EPERM`), as Linux's. A missing path in
-/proc, /sys, or /dev is logged however it was walked.
+"/" make `EEXIST` (`mkdir`, `symlink`, `link`, `mknod`; tar makes "."
+first), and a Unix socket's `bind` `EADDRINUSE`, as Linux's; unlinking
+or renaming one is `EINVAL` (a known gap); "" is `ENOENT`, and so is a
+symlink to "". A process's names in /proc are none to make (`ENOENT`)
+or remove (`EPERM`), as Linux's. A path in /proc, /sys, or /dev that a
+call fails with `ENOENT` is logged, whichever call walked it.
 Inode numbers are the index's inode indices plus one (a hard link's two
 names in the image are one dinode there, and one inode), then a counter
 from there, so an image's are the same whatever a run did first, and
@@ -122,8 +122,8 @@ the image has there keeps the image's file. A device is an inode of
 type `S_IFCHR`, its number in `off` (stat's `st_rdev`), which
 `from_image` makes the kernel's device of that number. Boot names
 /proc's files a directory at once, its map of added names built from
-them (`fs::name_all`): `insert`, a lookup before and a search after each
-name and two clock reads, was a fifth of a busybox start. The devices
+them (`fs::name_all`): naming each alone, a lookup before and a search
+after it and two clock reads, was a fifth of a busybox start. The devices
 seek to 0, as Linux's do (Python's `open(os.devnull, "r+b")` checks that
 it can).
 
@@ -241,8 +241,8 @@ describes a tmpfs, `fallocate` is unsupported (callers fall back), and
 `utimensat` sets the modification time and fails on a missing file
 (busybox's `touch` creates one then). `open` with `O_CREAT` through a
 dangling symlink makes the file at its target, followed from the link's
-directory; with `O_EXCL` too, the link's name is taken (`EEXIST`); with
-a trailing slash it is `EISDIR`, as Linux's.
+directory; with `O_EXCL` too, the link's name is taken (`EEXIST`). With
+`O_CREAT`, a trailing slash is `EISDIR`, as Linux's.
 
 An inode keeps one time, in nanoseconds (stat's atime and ctime say the
 same): set when it is made, written, or truncated, or for a directory

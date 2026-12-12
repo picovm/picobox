@@ -45,6 +45,9 @@ fn main() -> u64 {
         ];
         println!("make {path:?}: mkdir, symlink, link, mknod {:?}", made.map(|r| -r));
     }
+    // A symlink to "" is none (ENOENT).
+    let (empty, name) = (c"".as_ptr() as u64, c"data/w/empty".as_ptr() as u64);
+    println!("symlink to \"\": {}", -syscall3(__NR_symlinkat, empty, AT_FDCWD as u64, name));
     let new = |path: &core::ffi::CStr, flags: u32| {
         syscall4(__NR_openat, AT_FDCWD as u64, path.as_ptr() as u64, flags as u64, 0o644) as u64
     };
