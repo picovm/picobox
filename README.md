@@ -164,7 +164,8 @@ implement (`unimplemented syscall N`); most programs carry on without one.
   syscalls, which are deterministic points; time advances as the program
   reads it and jumps when everything waits.
 
-`docs/design.md` has the details.
+`docs/design.md` has the ideas and how they compare; `docs/internals.md`
+the details; the related-work notes hold the related work.
 
 ## The repository
 
