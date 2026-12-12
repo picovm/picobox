@@ -7,16 +7,13 @@
 
 use host::{Exit, Mmap};
 use kernook_tests::{Content, Outcome, image_of, vm, vm_log};
-use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::{fs, os::unix};
 
-/// Path of a test program, e.g. `program!("files")`.
-macro_rules! program {
-    ($name:expr) => {
-        kernook_tests::guest($name).to_str().unwrap()
-    };
+/// Path of a test program, e.g. `program("files")`.
+fn program(name: &str) -> String {
+    kernook_tests::guest(name).to_str().unwrap().to_owned()
 }
 
 /// inner.txt comes first, so that the image has its two directories only
@@ -56,7 +53,7 @@ fn run_natively(program: &str) -> Outcome {
             _ => unreachable!("the fixture has files and symlinks"),
         }
     }
-    let outcome = native(Command::new(program).current_dir(&dir), "");
+    let outcome = native(Command::new(program).current_dir(&dir));
     fs::remove_dir_all(&dir).unwrap();
     outcome
 }
@@ -66,15 +63,11 @@ fn assert_same_as_host(program: &str) {
     assert_eq!(run_in_vm(program), run_natively(program), "{program}: VM vs. host");
 }
 
-fn assert_kernel_panics(program: &str) {
-    assert_eq!(run_in_vm(program).exit, Exit::KernelPanic);
-}
-
 #[test]
 fn enosys() {
-    assert_same_as_host(program!("enosys"));
+    assert_same_as_host(&program("enosys"));
     // Called twice, logged once.
-    let (_, log) = vm_log(&image(program!("enosys")), &["/prog"], &[], "/", None);
+    let (_, log) = vm_log(&image(&program("enosys")), &["/prog"], &[], "/", None);
     assert_eq!(log.matches("missing syscall 999").count(), 1, "{log}");
     assert_eq!(log.matches("missing /proc/no-such-file").count(), 1, "{log}");
     // Each line says only what isn't there: the error is the code's.
@@ -102,7 +95,7 @@ fn enosys() {
 
 #[test]
 fn undefined_instruction_panics_kernel() {
-    assert_kernel_panics(program!("udf"));
+    assert_eq!(run_in_vm(&program("udf")).exit, Exit::KernelPanic);
 }
 
 /// Every thread blocked for good ends the stuck processes, not the VM's
@@ -110,7 +103,7 @@ fn undefined_instruction_panics_kernel() {
 /// then pid 1 (exit 137, as killed).
 #[test]
 fn every_thread_stuck_ends_the_run() {
-    let out = run_in_vm(program!("stuck"));
+    let out = run_in_vm(&program("stuck"));
     assert_eq!((out.output.as_str(), out.exit), ("stuck\n", Exit::Code(137)));
 }
 
@@ -118,7 +111,7 @@ fn every_thread_stuck_ends_the_run() {
 /// ends it (exit 139, as killed by SIGSEGV).
 #[test]
 fn pid_1_spared_but_a_fault() {
-    let out = run_in_vm(program!("init"));
+    let out = run_in_vm(&program("init"));
     let expected = "pid 1: spared SIGTERM\nspared it blocked, then unblocked\n";
     assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(139)));
 }
@@ -128,7 +121,7 @@ fn pid_1_spared_but_a_fault() {
 /// CPU 0: see timer.rs.
 #[test]
 fn timer() {
-    let out = run_in_vm(program!("timer"));
+    let out = run_in_vm(&program("timer"));
     let expected = "advances: true\nsteps vary: true\n\
         rdtscp between rdtsc's reads: true\nrdtscp's CPU: 0\n";
     assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(0)));
@@ -140,7 +133,7 @@ fn rdrand_panics_kernel() {
     if !fs::read_to_string("/proc/cpuinfo").unwrap().contains("GenuineIntel") {
         return;
     }
-    assert_kernel_panics(program!("rdrand"));
+    assert_eq!(run_in_vm(&program("rdrand")).exit, Exit::KernelPanic);
 }
 
 /// The guest's CPU is the VMM's pinned one (its arch.rs), whatever the
@@ -148,7 +141,7 @@ fn rdrand_panics_kernel() {
 /// by, so a journal replays the same on another machine.
 #[test]
 fn cpuid_is_pinned() {
-    let out = run_in_vm(program!("cpuid"));
+    let out = run_in_vm(&program("cpuid"));
     assert_eq!((out.output.as_str(), out.exit), (kernook_tests::PINNED_CPUID, Exit::Code(0)));
 }
 
@@ -157,7 +150,7 @@ macro_rules! same_as_host {
     ($($name:ident)*) => {$(
         #[test]
         fn $name() {
-            assert_same_as_host(program!(stringify!($name)));
+            assert_same_as_host(&program(stringify!($name)));
         }
     )*};
 }
@@ -169,7 +162,7 @@ same_as_host!(regs bigwrite files tls writes mmap fork exec threads epoll avx se
 /// is followed from the real root, not a process's (there is none yet).
 #[test]
 fn boots_through_an_absolute_symlink() {
-    let bytes = fs::read(program!("regs")).unwrap();
+    let bytes = fs::read(program("regs")).unwrap();
     let files = [
         ("prog", Content::File(&bytes, 0o755)),
         ("dev/shm", Content::Symlink("/tmp")),
@@ -179,14 +172,13 @@ fn boots_through_an_absolute_symlink() {
     assert_eq!(out.exit, Exit::Code(0), "{out:?}");
 }
 
-/// Run `cmd` on the host with `stdin` as its input. Its stderr is a pipe,
+/// Run `cmd` on the host, its stdin an empty pipe. Its stderr is a pipe,
 /// whatever the test's is (a socket, a log file, closed): files.rs opens
 /// /dev/stderr, which on Linux is fd 2's file opened again.
-pub fn native(cmd: &mut Command, stdin: &str) -> Outcome {
+fn native(cmd: &mut Command) -> Outcome {
     let cmd = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = cmd.spawn().unwrap();
-    child.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
-    let result = child.wait_with_output().unwrap();
+    // Its stdin closed at once, by wait_with_output.
+    let result = cmd.spawn().unwrap().wait_with_output().unwrap();
     let code = result.status.code().expect("killed by a signal");
     Outcome { output: String::from_utf8_lossy(&result.stdout).into(), exit: Exit::Code(code as u8) }
 }

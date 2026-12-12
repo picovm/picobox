@@ -67,12 +67,6 @@ pub struct Captured {
 }
 
 impl Captured {
-    /// Stdin all at once, or none.
-    pub fn stdin(stdin: Option<&[u8]>) -> Captured {
-        let input = stdin.map(|s| Some(s.to_vec())).into_iter().collect();
-        Captured { input, ..Captured::default() }
-    }
-
     /// Stdin a line at a time; when they run out, the VM pauses.
     pub fn lines(lines: &[&str]) -> Captured {
         let input = lines.iter().map(|l| Some(l.as_bytes().to_vec())).chain([None]).collect();
@@ -151,7 +145,10 @@ pub fn vm_log(
     let run = test_run(cmd, env, cwd, stdin.is_some());
     let header = Header { image: String::new(), run, base: String::new() };
     let mut journal = Vec::new();
-    let record = Record::new(Captured::stdin(stdin), &mut journal, &header).unwrap();
+    // Stdin all at once, or none.
+    let input = stdin.map(|s| Some(s.to_vec())).into_iter().collect();
+    let captured = Captured { input, ..Captured::default() };
+    let record = Record::new(captured, &mut journal, &header).unwrap();
     let first = run_on(image, &header.run, record, Record::finish);
     let (_, records) = journal::parse(&journal).unwrap();
     let replay = Replay::new(Captured::default(), records);

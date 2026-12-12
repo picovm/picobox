@@ -5,7 +5,7 @@
 use host::{Exit, Mmap};
 use kernook_image::index::Index;
 use kernook_image::{layer, merge, root};
-use kernook_tests::{Captured, boot, image, reference, vm, vm_log, with_index};
+use kernook_tests::{Captured, Outcome, boot, image, reference, vm, vm_log, with_index};
 
 fn busybox() -> &'static [Mmap] {
     image(&reference("busybox"))
@@ -147,13 +147,11 @@ fn inode_numbers_are_index_inodes() {
 /// directories', in the image's layers and the one on top.
 #[test]
 fn listed_inodes_are_stat_inodes() {
-    let python = image(&reference("python"));
     let script = "import os\n\
         for d in ['/', '/etc', '/usr/bin']:\n\
         \x20   listed = list(os.scandir(d))\n\
         \x20   print(len(listed), *[e.name for e in listed if e.inode() != os.lstat(e.path).st_ino])\n";
-    let env = [&format!("PATH={}", host::store::DEFAULT_PATH)[..]];
-    let out = vm_log(python, &["python3", "-"], &env, "/", Some(script.as_bytes())).0;
+    let out = python_stdin(script);
     let lines: Vec<&str> = out.output.lines().collect();
     assert_eq!(lines.len(), 3, "{}", out.output);
     for line in lines {
@@ -167,10 +165,8 @@ fn listed_inodes_are_stat_inodes() {
 /// is also replayed from its journal (`vm_log`).
 #[test]
 fn two_runs_are_the_same() {
-    let python = image(&reference("python"));
     let script = include_str!("nondeterminism.py");
-    let env = [&format!("PATH={}", host::store::DEFAULT_PATH)[..]];
-    let run = || vm_log(python, &["python3", "-"], &env, "/", Some(script.as_bytes())).0;
+    let run = || python_stdin(script);
     let first = run();
     assert_eq!(first.exit, Exit::Code(0), "{}", first.output);
     assert_eq!(first.output.lines().count(), 6, "{}", first.output);
@@ -183,7 +179,6 @@ fn two_runs_are_the_same() {
 /// name added, one of the image's removed), and one made here.
 #[test]
 fn directories_list_by_name() {
-    let python = image(&reference("python"));
     let script = "import os\n\
         print(*os.listdir('/etc'))\n\
         os.stat('/usr/local/bin/python3')\n\
@@ -194,8 +189,7 @@ fn directories_list_by_name() {
         os.mkdir('/tmp/d')\n\
         for n in ['b', 'a', '10', '2']: open('/tmp/d/' + n, 'w').close()\n\
         print(*os.listdir('/tmp/d'))\n";
-    let env = [&format!("PATH={}", host::store::DEFAULT_PATH)[..]];
-    let out = vm_log(python, &["python3", "-"], &env, "/", Some(script.as_bytes())).0;
+    let out = python_stdin(script);
     let lists: Vec<Vec<&str>> = out.output.lines().map(|l| l.split(' ').collect()).collect();
     assert_eq!(lists.len(), 4, "{}", out.output);
     for list in &lists {
@@ -213,4 +207,12 @@ fn stdout_and_stderr_apart() {
     let mut host = Captured::default();
     assert_eq!(vm.run(&mut host).unwrap(), Exit::Code(0));
     assert_eq!((&host.output[..], &host.errors[..]), (&b"out\n"[..], &b"err\n"[..]));
+}
+
+/// `script` run by the python image's python3 from its stdin (`vm_log`'s
+/// run and replay).
+fn python_stdin(script: &str) -> Outcome {
+    let env = [&format!("PATH={}", host::store::DEFAULT_PATH)[..]];
+    let python = image(&reference("python"));
+    vm_log(python, &["python3", "-"], &env, "/", Some(script.as_bytes())).0
 }
