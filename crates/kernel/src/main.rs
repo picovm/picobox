@@ -292,6 +292,10 @@ fn syscall(frame: &mut TrapFrame) -> Result<u64> {
         }
         __NR_select => poll::select(a0, [a1, a2, a3], time::timeval(a4)?),
         __NR_epoll_create1 => poll::epoll_create1(a0),
+        // glibc's nginx calls it (musl's wrapper calls epoll_create1); its
+        // size is only a hint, but must be positive.
+        __NR_epoll_create if (a0 as i32) <= 0 => Err(EINVAL),
+        __NR_epoll_create => poll::epoll_create1(0),
         __NR_epoll_ctl => poll::epoll_ctl(a0, a1, a2, a3),
         __NR_epoll_pwait => signal::with_sigmask(a4, poll::epoll_pwait(a0, a1, a2, a3)),
         __NR_epoll_wait => poll::epoll_pwait(a0, a1, a2, a3),

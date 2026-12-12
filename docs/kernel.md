@@ -49,8 +49,9 @@ Threads and processes (`TASKS`) are touched only in `proc.rs`,
 `handle_syscall` dispatches on the number, in groups that each name the
 file handling them; x86-64's older calls (`open`, `creat`, `stat`,
 `fork`, `pipe`, ...) sit beside the calls that replaced them, calling
-their handlers, but those no program in use calls (`epoll_create`,
-`eventfd`: glibc and musl call the newer ones), which are missing. A syscall returns a value or an errno, or `BLOCK`. Each is real,
+their handlers (`epoll_create`, glibc's nginx's, is `epoll_create1`
+with a positive size), but those no program in use calls (`eventfd`:
+glibc and musl call `eventfd2`), which are missing. A syscall returns a value or an errno, or `BLOCK`. Each is real,
 or else:
 
 - a fixed answer (`fixed.rs`, and the dispatch's one-liners: `getpriority`,

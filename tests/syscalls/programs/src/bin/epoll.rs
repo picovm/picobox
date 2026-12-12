@@ -1,4 +1,5 @@
-//! Event loops: a non-blocking pipe, epoll (level- and edge-triggered),
+//! Event loops: a non-blocking pipe, epoll (level- and edge-triggered;
+//! the legacy epoll_create too),
 //! an eventfd, a socketpair, a poll timeout, and a pipe whose reader has
 //! gone.
 
@@ -66,6 +67,19 @@ fn main() -> u64 {
     got.sort_unstable();
     println!("two ready: {n}, {got:?}");
     sys(__NR_epoll_ctl, ep, EPOLL_CTL_DEL as u64, w, 0);
+
+    // The legacy epoll_create (glibc's nginx): a size, only a hint but
+    // positive, and no flags (so not close-on-exec).
+    let sized = |size: i32| syscall3(__NR_epoll_create, size as u64, 0, 0);
+    let old = sized(1) as u64;
+    let cloexec = syscall3(__NR_fcntl, old, F_GETFD as u64, 0);
+    println!("epoll_create(1): add {}, close-on-exec {cloexec}", add(old, r, EPOLLIN, 1));
+    println!(
+        "epoll_create(0), (-1): {} {}",
+        -sized(0) == EINVAL as i64,
+        -sized(-1) == EINVAL as i64
+    );
+    guest::close(old);
 
     let ep2 = syscall3(__NR_epoll_create1, 0, 0, 0) as u64;
     add(ep2, r, EPOLLIN | EPOLLET, 9);
