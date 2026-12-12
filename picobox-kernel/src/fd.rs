@@ -77,7 +77,8 @@ pub fn close_range(first: u64, last: u64, flags: u64) -> Result<u64> {
     }
     let fds = fds();
     let end = (last.saturating_add(1) as usize).min(fds.len());
-    fds.iter_mut().take(end).skip(first as usize).for_each(|slot| *slot = None);
+    // Each drops only once out of its slot, as in `install_at`.
+    fds.iter_mut().take(end).skip(first as usize).for_each(|slot| drop(slot.take()));
     Ok(0)
 }
 
@@ -153,7 +154,7 @@ pub fn open_fds() -> impl Iterator<Item = (usize, &'static OpenFileRef)> {
 
 pub fn close_on_exec() {
     for slot in fds().iter_mut().filter(|s| s.as_ref().is_some_and(|f| f.cloexec)) {
-        *slot = None;
+        drop(slot.take());
     }
 }
 
@@ -173,7 +174,9 @@ pub(crate) fn install_at(fd: usize, file: OpenFileRef, cloexec: bool) {
     if fd >= fds.len() {
         fds.resize(fd + 1, None);
     }
-    fds[fd] = Some(Fd { file, cloexec });
+    // The old file drops only once out of its slot: its drop may walk
+    // /proc/self/fd/N (`Pty::drop`), which must find the new one.
+    drop(fds[fd].replace(Fd { file, cloexec }));
 }
 
 // ## The working directory, root, and umask

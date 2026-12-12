@@ -1045,6 +1045,16 @@ fn a_deep_chain_of_passed_sockets_drops() {
     assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(0)));
 }
 
+/// A terminal's last end closed by close_range, by dup2 over it, or at
+/// exec, with /dev/pts a link to /proc/self/fd. The walk its close makes
+/// finds the fd closed (see ptyslot.rs).
+#[test]
+fn an_fd_being_closed_reads_as_closed() {
+    let out = run_in_vm(&program("ptyslot"));
+    let expected = "close_range: 0\ndup2 over it: true\nclosed at exec\n";
+    assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(0)));
+}
+
 /// A walk through /proc/self/fd/N to a file a call is using is ELOOP
 /// (40), not a second borrow of it: see fdloop.rs.
 #[test]
