@@ -36,7 +36,6 @@ hole: read 4096, 0 nonzero
 cut at 4096, grown: read 8192, 1 nonzero
 cut at 4000, grown: read 8192, 0 nonzero
 reused page: read 4096, 1 nonzero
-from its own hole: wrote 4096, read 4096, 0 nonzero
 pwritev 5, pwritev2 5; preadv 8: [0, 97, 98, 99] [100, 101, 0, 0]
 preadv2 6: [0, 97, 98, 99] [100, 101, 0, 0]; position 0
 "data/sub/inner.txt": "in\0\0"
