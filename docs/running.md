@@ -239,7 +239,9 @@ the command's output or errors, which stay docker's; `nook exec -i` sends its ow
 terminal's size (stdout's, else 24x80); `-it` types on it from the
 local tty, put in raw mode (each key sent as it is typed, the guest's
 terminal echoing and making ^C a SIGINT) and restored on the way out,
-an error's too (not a signal's: a killed `nook` leaves it raw), and
+an error's, a panic's, and a SIGTERM's or SIGHUP's too (a handler
+restores it, then raises the signal again, as ssh's; a SIGKILL's leaves
+it raw), and
 fails as docker's, "the input device is not a TTY", exit 1, with stdin
 no tty. The size is fixed at the start (no resize). Keystrokes are
 STDIN messages, journaled as any input, so a terminal's session

@@ -907,11 +907,11 @@ fn exec_on_a_terminal() {
     let terminal = Terminal::new(&["exec", "-it", id, "sh", "-c", script], [30, 100]);
     terminal.wait_for("30 100\r\n");
     terminal.type_in(b"hello\r");
-    let (code, shown, restored) = terminal.end();
+    let (ended, shown, restored) = terminal.end();
     nook(&["stop", id]);
     assert!(shown.starts_with("/dev/pts/"), "{shown:?}");
     assert!(shown.contains("\r\n30 100\r\nhello\r\ngot hello\r\n"), "{shown:?}");
-    assert_eq!((code, restored), (Some(3), true));
+    assert_eq!((ended.code(), restored), (Some(3), true));
     assert!(nook(&["replay", &journal]).contains("got hello"));
 }
 
@@ -926,9 +926,28 @@ fn a_typed_interrupt_ends_the_command() {
     let terminal = Terminal::new(&["exec", "-it", id, "sh", "-c", script], [24, 80]);
     terminal.wait_for("ready");
     terminal.type_in(b"\x03");
-    let (code, _, restored) = terminal.end();
+    let (ended, _, restored) = terminal.end();
     nook(&["stop", id]);
-    assert_eq!((code, restored), (Some(130), true));
+    assert_eq!((ended.code(), restored), (Some(130), true));
+}
+
+/// A SIGTERM or SIGHUP to `nook exec -it` restores the host tty before
+/// it ends `nook`, by that signal, as ssh's does.
+#[test]
+fn a_signalled_exec_restores_the_tty() {
+    use std::os::unix::process::ExitStatusExt;
+    let id = nook(&["run", "-d", &pinned("busybox")]);
+    let id = id.trim();
+    for signal in [libc::SIGTERM, libc::SIGHUP] {
+        let script = "echo ready; exec sleep 100";
+        let terminal = Terminal::new(&["exec", "-it", id, "sh", "-c", script], [24, 80]);
+        terminal.wait_for("ready");
+        // SAFETY: kill reads no memory.
+        assert_eq!(unsafe { libc::kill(terminal.nook.id() as i32, signal) }, 0);
+        let (ended, _, restored) = terminal.end();
+        assert_eq!((ended.signal(), restored), (Some(signal), true));
+    }
+    nook(&["stop", id]);
 }
 
 /// Docker's cases: `-it` with stdin no tty fails, exit 1; `-t` alone runs
@@ -1015,16 +1034,16 @@ impl Terminal {
         (&self.master).write_all(bytes).unwrap();
     }
 
-    /// Its exit code, what was shown, and whether the terminal's modes are
+    /// How it ended, what was shown, and whether the terminal's modes are
     /// as they were before.
-    fn end(mut self) -> (Option<i32>, String, bool) {
-        let code = self.nook.wait().unwrap().code();
+    fn end(mut self) -> (std::process::ExitStatus, String, bool) {
+        let ended = self.nook.wait().unwrap();
         let restored = modes(&self.terminal) == self.before;
         // The last terminal end closed, the reader reads all to EIO.
         drop(self.terminal);
         self.reader.join().unwrap();
         let shown = String::from_utf8_lossy(&self.shown.lock().unwrap()).into_owned();
-        (code, shown, restored)
+        (ended, shown, restored)
     }
 }
 
