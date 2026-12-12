@@ -570,7 +570,7 @@ impl Vnode {
         // that the mapping goes on seeing the file if it grows again.
         for slot in frames.iter_mut().skip(len.div_ceil(PAGE) as usize) {
             let Some(frame) = slot.map(NonZeroU64::get) else { continue };
-            if frame::held_elsewhere(frame) {
+            if frame::is_shared(frame) {
                 frame::bytes(frame).fill(0);
             } else {
                 *slot = None;

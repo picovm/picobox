@@ -277,7 +277,7 @@ never freed, so the free lists hold RAM's frames alone. So they have no
 reference counts: the image holds each for good, a mapping's hold or
 release of one is nothing (`frame::hold`, `release`: an image frame is
 the one special case, a compare), and it always counts as held
-elsewhere (`held_elsewhere`). Counted as RAM's were, they were only ever
+elsewhere (`is_shared`). Counted as RAM's were, they were only ever
 written, the counts' pages for the layers' frames an environment maps
 (an idle python environment held 44 KB more, with their page tables,
 and fork took 2.4% more guest instructions, than with the compare). A write

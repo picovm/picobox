@@ -445,7 +445,7 @@ fn page_end(addr: u64, len: u64) -> Result<u64> {
 /// read-only, so a write copies it first, unless the mapping is shared;
 /// one of the image's always (a shared mapping's write copies its file to RAM).
 fn page_prot(v: &Vma, frame: u64) -> u32 {
-    let read_only = frame::in_image(frame) || (!v.map.is_shared() && frame::held_elsewhere(frame));
+    let read_only = frame::in_image(frame) || (!v.map.is_shared() && frame::is_shared(frame));
     if read_only { v.prot & !PROT_WRITE } else { v.prot }
 }
 
@@ -474,7 +474,7 @@ pub fn page_fault(addr: u64, write: bool) -> Result<()> {
         if !write {
             return Err(SIGSEGV);
         }
-        if !v.map.is_shared() && frame::held_elsewhere(frame) {
+        if !v.map.is_shared() && frame::is_shared(frame) {
             let copy = page_frame(false)?;
             frame::bytes(copy).copy_from_slice(frame::bytes(frame));
             paging::set_entry(e, page, copy, v.prot);

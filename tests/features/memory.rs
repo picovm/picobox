@@ -446,7 +446,7 @@ print(ctypes.string_at(p + 4096, 4096).count(b'x'))";
 
 /// An image file's page mapped privately, read and then written, is copied:
 /// the image holds its frames for good, with no reference count, so a
-/// write to one always copies it (`frame::held_elsewhere`), and the file
+/// write to one always copies it (`frame::is_shared`), and the file
 /// reads as before.
 #[test]
 fn a_private_write_to_an_image_page_read_first_copies_it() {
