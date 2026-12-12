@@ -186,9 +186,9 @@ and its controlling terminal (TIOCSCTTY, its group the foreground one: a
 typed ^C is its SIGINT); its STDIN messages are what is typed, written
 to the master (through a dup of it, which an empty STDIN closes, the
 terminal staying), and what the master shows goes out on fd 1, its
-stdout; at its end init reads what the master still holds (64 KiB at
-most: a job left writing there would never let it empty) before the
-EXITED. It runs in the directory asked for, with the environment's
+stdout; at its end init reads all the master still holds, until it
+is empty (EAGAIN: a job may hold the terminal still) or ended (EIO), before
+the EXITED: its reads never wait, so no job refills it meanwhile. It runs in the directory asked for, with the environment's
 variables (Docker's: no PWD or OLDPWD of ours; busybox sh's SHLVL is
 its own), found down PATH as execvp finds it. One that can't start ends
 with Docker's codes, unsaid: 2 for a directory missing, 127 for a

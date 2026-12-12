@@ -948,6 +948,20 @@ fn exec_t_without_a_tty() {
     assert_eq!(t.status.code(), Some(0));
 }
 
+/// All a terminal shows arrives, what is still in it at its command's end
+/// too: 1 MiB of zeros in one write of dd's, dd the command itself, so
+/// its end follows its last bytes with no shell between.
+#[test]
+fn exec_t_shows_all_of_a_large_output() {
+    let id = nook(&["run", "-d", &pinned("busybox")]);
+    let id = id.trim();
+    let dd = "exec dd if=/dev/zero bs=1048576 count=1 2>/dev/null";
+    let shown = nook_command().args(["exec", "-t", id, "sh", "-c", dd]).output().unwrap();
+    nook(&["stop", id]);
+    let zeros = shown.stdout.iter().filter(|&&b| b == 0).count();
+    assert_eq!((shown.stdout.len(), zeros), (1 << 20, 1 << 20));
+}
+
 /// `nook` with a host pty's terminal end as its stdio, what the master
 /// shows read as it comes, and the terminal's modes before it ran.
 struct Terminal {

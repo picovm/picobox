@@ -308,15 +308,12 @@ fn feed(child: &mut Child, chunk: &mut [u8]) {
     }
 }
 
-/// What the command's terminal still shows sent, and its master closed.
+/// What the command's terminal still shows sent, all of it, and its
+/// master closed: read until it is empty (EAGAIN: a job may hold it
+/// still) or ended (EIO: no terminal end open). A job left writing there
+/// can't refill it meanwhile: these reads don't wait, so nothing else runs.
 fn end_terminal(command: &mut Child) {
-    // At most what it holds, 64 KiB: a job left writing there would keep
-    // it from ever emptying.
-    for _ in 0..16 {
-        if !show(command) {
-            break;
-        }
-    }
+    while show(command) {}
     if let Some(master) = command.master.take() {
         close(master);
     }
