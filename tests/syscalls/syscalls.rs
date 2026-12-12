@@ -91,6 +91,8 @@ fn enosys() {
         "missing futex op 99",
         "missing lseek's whence 99",
         "missing fcntl 9999",
+        "missing fcntl 5",  // F_GETLK
+        "missing fcntl 36", // F_OFD_GETLK
         "missing prctl 47",
         "missing prctl 3", // PR_GET_DUMPABLE
         "missing an output offset to splice",

@@ -38,6 +38,8 @@ fn main() -> u64 {
     let dir = guest::open(c"/", O_RDONLY) as u64;
     let _ = guest::syscall3(__NR_lseek, dir, 0, 99);
     let _ = guest::syscall3(__NR_fcntl, dir, 9999, 0);
+    let _ = guest::syscall3(__NR_fcntl, dir, F_GETLK as u64, 0);
+    let _ = guest::syscall3(__NR_fcntl, dir, F_OFD_GETLK as u64, 0);
     const PR_CAP_AMBIENT: u64 = 47;
     const PR_GET_DUMPABLE: u64 = 3;
     let _ = guest::syscall3(__NR_prctl, PR_CAP_AMBIENT, 0, 0);

@@ -116,17 +116,14 @@ fn main() -> u64 {
         -link(c"data/sub", c"data/sub2") == EPERM as i64
     );
 
-    // Record locks (dpkg's): granted, and F_GETLK finds nothing in the
-    // way. struct flock: l_type, l_whence (i16), l_start, l_len (i64),
-    // l_pid (i32).
+    // Record locks (dpkg's): granted. struct flock: l_type, l_whence
+    // (i16), l_start, l_len (i64), l_pid (i32).
     let fd = guest::open(c"data/hello.txt", O_RDONLY) as u64;
     let mut lock = [0u8; 32];
     lock[..2].copy_from_slice(&(F_RDLCK as i16).to_le_bytes());
     let ptr = lock.as_mut_ptr() as u64;
     let set = guest::syscall3(__NR_fcntl, fd, F_SETLK as u64, ptr);
-    let get = guest::syscall3(__NR_fcntl, fd, F_GETLK as u64, ptr);
-    let l_type = i16::from_le_bytes([lock[0], lock[1]]);
-    println!("lock: {set}, {get}, type {l_type}");
+    println!("lock: {set}");
     // A write lock on a file open only to read: EBADF (SQLite, closing a
     // read-only connection, keeps the WAL when it can't take one).
     lock[..2].copy_from_slice(&(F_WRLCK as i16).to_le_bytes());
@@ -157,9 +154,7 @@ fn main() -> u64 {
     lock[..2].copy_from_slice(&(F_WRLCK as i16).to_le_bytes());
     let ptr = lock.as_mut_ptr() as u64;
     let set = guest::syscall3(__NR_fcntl, fd, F_OFD_SETLKW as u64, ptr);
-    let get = guest::syscall3(__NR_fcntl, fd, F_OFD_GETLK as u64, ptr);
-    let l_type = i16::from_le_bytes([lock[0], lock[1]]);
-    println!("open file description lock: {set}, {get}, type {l_type}");
+    println!("open file description lock: {set}");
     guest::close(fd);
 
     // statx, and a NULL path (Rust's standard library probes so: EFAULT).
