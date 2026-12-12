@@ -5,6 +5,7 @@
 //! (`Captured`).
 
 use host::store::EARLIEST;
+use host::{Exit, Host, Mmap, Net, Run, Vm};
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
@@ -13,7 +14,6 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, OnceLock};
 use worldline_image::{Builder, Node};
-use worldline_vmm::{Exit, Host, Mmap, Net, Run, Vm};
 
 /// How much of `vm`'s guest RAM and disk the host holds now and can't take
 /// back, in bytes: its own pages (anonymous: not the image's pages in the

@@ -3,8 +3,8 @@
 //! program gets again reads as zero, whatever the host did with it.
 
 use host::store::EARLIEST;
+use host::{Exit, Run};
 use worldline_tests::{Captured, boot, image, kb, reference, resident, smaps};
-use worldline_vmm::{Exit, Run};
 
 /// A shell runs `dd` with a 128 MiB buffer and waits for its next command:
 /// the host then holds far less than the 128 MiB the guest touched (the

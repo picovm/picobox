@@ -5,13 +5,13 @@
 use host::env::{Env, Server};
 use host::journal::{self, Header, Record, Replay};
 use host::store::{DEFAULT_PATH, EARLIEST};
+use host::{Net, Run};
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::{process, thread};
 use worldline_tests::{Captured, image, reference};
-use worldline_vmm::{Net, Run};
 
 /// Commands run one at a time in one VM, each seeing what the last left,
 /// with stderr merged into the output, the exit code, a directory, and

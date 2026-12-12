@@ -723,7 +723,6 @@ dependencies = [
  "toml",
  "worldline-host",
  "worldline-tests",
- "worldline-vmm",
 ]
 
 [[package]]
@@ -773,7 +772,6 @@ dependencies = [
  "worldline-abi",
  "worldline-host",
  "worldline-image",
- "worldline-vmm",
 ]
 
 [[package]]

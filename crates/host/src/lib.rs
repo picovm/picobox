@@ -1,7 +1,8 @@
 //! The host's side, but for the VMM: images (pulling them into the data
 //! directory and flattening them into our format), journals and their
 //! traces, live environments, and the kernel a VM boots. The `wl` command
-//! (main.rs) runs them with `worldline_vmm`.
+//! (main.rs) runs them. The VMM (`worldline_vmm`) is ours alone: what its
+//! users need of it, we re-export.
 
 pub mod env;
 mod import;
@@ -12,7 +13,7 @@ pub mod trace;
 use import::import;
 use std::error::Error;
 use worldline_abi::{BOOT, KERNEL_ADDR};
-use worldline_vmm::{Mmap, Run, Vm};
+pub use worldline_vmm::{Exit, Host, Mmap, Net, Run, Vm};
 
 /// The guest kernel, built for its own target by build.rs: a `wl` always
 /// runs the kernel it was built with.

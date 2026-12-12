@@ -51,7 +51,6 @@ serde_json = "1.0.154"
 worldline-host = { path = "../crates/host" }
 worldline-abi.workspace = true
 worldline-image = { workspace = true, features = ["std"] }
-worldline-vmm = { path = "../crates/vmm" }
 
 [dev-dependencies]
 libc = "0.2"

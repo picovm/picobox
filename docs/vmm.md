@@ -4,7 +4,9 @@
 vCPU, guest RAM, a disk that starts as the image, and one register through
 which the guest asks the host for anything. It is the security boundary:
 whatever the guest does, it reaches the host only through that
-register. About 600 lines of code:
+register. Only `crates/host` uses it, re-exporting what `wl`, the tests,
+and the benchmarks need (`Vm`, `Host`, `Run`, `Exit`, `Mmap`), so the
+boundary's interface is the one `host` sees. About 600 lines of code:
 
 | File | Its job |
 |---|---|

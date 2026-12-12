@@ -5,11 +5,11 @@
 //! under /; natively, it runs in a directory holding FIXTURE. Programs use
 //! relative paths, so both see the same files.
 
+use host::{Exit, Mmap};
 use std::path::Path;
 use std::process::Command;
 use std::{fs, os::unix};
 use worldline_tests::{Content, Outcome, image_of, native, vm, vm_log};
-use worldline_vmm::{Exit, Mmap};
 
 /// Path of a test program, e.g. `program!("files")`.
 macro_rules! program {

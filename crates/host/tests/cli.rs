@@ -34,6 +34,13 @@ fn log_only_when_asked() {
     assert!(stderr(&["--log"]).contains("missing /proc/no-such-file"));
 }
 
+/// A run's directory is the image's (golang's WORKDIR), or `-w`'s.
+#[test]
+fn working_directory() {
+    assert_eq!(wl(&["run", &pinned("golang"), "pwd"]), "/go\n");
+    assert_eq!(wl(&["run", "-w", "/tmp", &pinned("busybox"), "pwd"]), "/tmp\n");
+}
+
 /// `wl replay --trace --log` shows the kernel's log, as `--log` does
 /// without `--trace`.
 #[test]

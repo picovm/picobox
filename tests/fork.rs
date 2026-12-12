@@ -3,11 +3,11 @@
 //! Its own binary, so that no other test's threads are running when the
 //! process forks.
 
+use host::Exit;
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::time::Instant;
 use worldline_tests::{Captured, boot, image, reference};
-use worldline_vmm::Exit;
 
 /// A shell writes a line to a file, and 200 MiB (on the disk, past the
 /// image), and the VM forks while it waits for the next line: each copy
