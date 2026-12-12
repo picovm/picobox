@@ -132,14 +132,11 @@ pub fn podman_pull(reference: &str) -> Result<(), String> {
 
 const DOCKER_MANIFEST: &str = "application/vnd.docker.distribution.manifest.v2+json";
 
-/// `podman run` with `flags`, offline unless `net`, of `reference` (see
-/// `podman_pull`); the command to run in it goes after.
-pub fn podman_run(flags: &[&str], net: bool, reference: &str) -> Command {
+/// `podman run` with `flags` of `reference` (see `podman_pull`), with the
+/// network as by default; the command to run in it goes after.
+pub fn podman_run(flags: &[&str], reference: &str) -> Command {
     let mut c = Command::new("podman");
     c.arg("run").args(flags);
-    if !net {
-        c.arg("--network=none");
-    }
     c.arg(qualified(reference));
     c
 }
