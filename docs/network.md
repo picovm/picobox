@@ -126,9 +126,8 @@ The VMM's sockets are the host's, and nothing limits where they go: the
 host's own addresses (a loopback port no listener in the guest takes is
 the host's), private and link-local networks, and cloud metadata at
 169.254.169.254. A host running untrusted code firewalls what it must,
-as for containers. It used to refuse those, which failed requests'
-timeout tests (they connect to 10.255.255.1, which drops it, and expect
-the timeout).
+as for containers. Refusing them would fail requests' timeout tests
+(they connect to 10.255.255.1, which drops it, and expect the timeout).
 
 There is no netlink: an `AF_NETLINK` socket is `EINVAL`, logged as
 missing (not Linux's `EAFNOSUPPORT` for a family it lacks: ZeroMQ, a

@@ -187,8 +187,9 @@ environment or a snapshot) writes its kernel's log to its own
 `run/<id>.log` (a restored environment appends to its id's); a snapshot
 runs nothing, so it logs nothing.
 
-Costs (measured with the Python client since removed, a `python:3-slim` environment after a
-Python step, unpinned; medians of 50, over runs): a snapshot takes
+Costs (a `python:3-slim` environment after a Python step, unpinned;
+medians of 50, over runs; an earlier host's, to measure again here with
+a branch command): a snapshot takes
 0.7-0.9 ms, a restore 1.4-1.5 ms (a new KVM VM and vCPU, as a branch's
 copy; the old process's exit isn't waited for), and a branch of a snapshot
 1.1-1.3 ms. An idle snapshot holds 0.23 MB of its own
