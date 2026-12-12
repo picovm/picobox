@@ -6,7 +6,7 @@ use crate::dev::Dev;
 use crate::file::{FileRef, open_file};
 use crate::fs::{self, Kind, NodeRef, lookup};
 use crate::proc::files;
-use crate::{Result, user};
+use crate::{Result, mm};
 use alloc::vec::Vec;
 use kernook_abi::{STDERR, STDOUT};
 use linux_raw_sys::errno::*;
@@ -129,7 +129,7 @@ pub fn close(fd: u64) -> Result<u64> {
 }
 
 pub fn chdir(path: u64) -> Result<u64> {
-    files().cwd = dir(lookup(AT_FDCWD as u64, user::path(path)?, true)?)?;
+    files().cwd = dir(lookup(AT_FDCWD as u64, mm::path(path)?, true)?)?;
     Ok(0)
 }
 
@@ -140,7 +140,7 @@ pub fn fchdir(fd: u64) -> Result<u64> {
 
 /// chroot: `path` becomes where absolute paths start and `..` stops.
 pub fn chroot(path: u64) -> Result<u64> {
-    files().root = dir(lookup(AT_FDCWD as u64, user::path(path)?, true)?)?;
+    files().root = dir(lookup(AT_FDCWD as u64, mm::path(path)?, true)?)?;
     Ok(0)
 }
 
@@ -170,7 +170,7 @@ pub fn getcwd(buf: u64, size: u64) -> Result<u64> {
     if path.len() > size as usize {
         return Err(ERANGE);
     }
-    user::bytes_mut(buf, path.len())?.copy_from_slice(&path);
+    mm::bytes_mut(buf, path.len())?.copy_from_slice(&path);
     Ok(path.len() as u64)
 }
 
@@ -179,7 +179,7 @@ pub fn ioctl(fd: u64, req: u64, arg: u64) -> Result<u64> {
     match req as u32 {
         FIOCLEX | FIONCLEX => set_cloexec(fd, req as u32 == FIOCLEX),
         FIONBIO => {
-            let on = user::read_struct::<u32>(arg)? != 0;
+            let on = mm::read_struct::<u32>(arg)? != 0;
             let mut f = f.borrow_mut();
             f.flags = if on { f.flags | O_NONBLOCK } else { f.flags & !O_NONBLOCK };
             Ok(0)
@@ -187,7 +187,7 @@ pub fn ioctl(fd: u64, req: u64, arg: u64) -> Result<u64> {
         // What a read would get now (the JDK's available() asks a pipe).
         FIONREAD => {
             let n = f.borrow().waiting()?;
-            user::write_struct(arg, &(n as u32))?;
+            mm::write_struct(arg, &(n as u32))?;
             Ok(0)
         }
         // Succeeds (as F_SETOWN does) though SIGIO is never sent: nginx
@@ -221,7 +221,7 @@ pub fn fcntl(fd: u64, cmd: u64, arg: u64) -> Result<u64> {
         // access mode (SQLite deletes the WAL if a read-only connection gets
         // a write lock as it closes).
         F_SETLK | F_SETLKW | F_OFD_SETLK | F_OFD_SETLKW => {
-            let l_type = user::read_struct::<i16>(arg)? as u32; // flock's first field
+            let l_type = mm::read_struct::<i16>(arg)? as u32; // flock's first field
             let f = f.borrow();
             match l_type {
                 F_WRLCK if !f.writable() => Err(EBADF),
@@ -231,7 +231,7 @@ pub fn fcntl(fd: u64, cmd: u64, arg: u64) -> Result<u64> {
         }
         // Nothing is in the way: l_type (flock's first field) becomes F_UNLCK.
         F_GETLK | F_OFD_GETLK => {
-            user::write_struct(arg, &(F_UNLCK as i16))?;
+            mm::write_struct(arg, &(F_UNLCK as i16))?;
             Ok(0)
         }
         _ => Err(crate::unsupported!(EINVAL, "fcntl {cmd}")),

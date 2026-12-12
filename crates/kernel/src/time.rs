@@ -4,7 +4,7 @@
 //! guest booted on the wall clock; CLOCK_REALTIME is their sum. Real time
 //! comes in only through answers the journal records.
 
-use crate::{Global, Result, user};
+use crate::{Global, Result, mm};
 use linux_raw_sys::errno::EINVAL;
 use linux_raw_sys::general::*;
 
@@ -69,7 +69,7 @@ pub fn realtime_ns() -> i64 {
 
 /// A timespec at `addr`, in nanoseconds (`nanos`).
 pub fn timespec(addr: u64) -> Result<u64> {
-    let t: timespec = user::read_struct(addr)?;
+    let t: timespec = mm::read_struct(addr)?;
     if t.tv_nsec >= SEC as i64 {
         return Err(EINVAL);
     }
@@ -101,7 +101,7 @@ pub fn timeout(addr: u64) -> Result<Option<u64>> {
 pub fn timeval(addr: u64) -> Result<Option<u64>> {
     // Microseconds past a second are seconds, as on Linux.
     let ns = |t: timeval| nanos(t.tv_sec, t.tv_usec.saturating_mul(1000));
-    (addr != 0).then(|| user::read_struct(addr).and_then(ns)).transpose()
+    (addr != 0).then(|| mm::read_struct(addr).and_then(ns)).transpose()
 }
 
 /// A deadline from here on never comes (292 years of virtual time): a
@@ -127,33 +127,33 @@ fn offset(clock: u32) -> u64 {
 
 pub fn clock_gettime(clock: u64, ts: u64) -> Result<u64> {
     let ns = read_clock() + offset(clock as u32);
-    user::write_struct(ts, &[ns / SEC, ns % SEC])?;
+    mm::write_struct(ts, &[ns / SEC, ns % SEC])?;
     Ok(0)
 }
 
 /// No vDSO, so glibc asks the kernel.
 pub fn gettimeofday(tv: u64) -> Result<u64> {
     let us = realtime_ns() as u64 / 1000;
-    user::write_unless_null(tv, &[us / 1_000_000, us % 1_000_000])?;
+    mm::write_unless_null(tv, &[us / 1_000_000, us % 1_000_000])?;
     Ok(0)
 }
 
 /// No vDSO, so glibc's time() asks the kernel too.
 pub fn time(t: u64) -> Result<u64> {
     let secs = realtime_ns() as u64 / SEC;
-    user::write_unless_null(t, &secs)?;
+    mm::write_unless_null(t, &secs)?;
     Ok(secs)
 }
 
 /// Every clock reads to the nanosecond. (asyncio fires every timer due
 /// within the resolution: a wrong one fires every timeout at once.)
 pub fn clock_getres(res: u64) -> Result<u64> {
-    user::write_unless_null(res, &timespec { tv_sec: 0, tv_nsec: 1 })?;
+    mm::write_unless_null(res, &timespec { tv_sec: 0, tv_nsec: 1 })?;
     Ok(0)
 }
 
 pub fn getrandom(buf: u64, len: u64) -> Result<u64> {
-    random(user::bytes_mut(buf, len as usize)?);
+    random(mm::bytes_mut(buf, len as usize)?);
     Ok(len)
 }
 

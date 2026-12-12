@@ -5,7 +5,7 @@
 use crate::arch::{FpuState, TrapFrame};
 use crate::proc::{TASKS, Thread, child_info, cur, end_process, process, processes, threads_of};
 use crate::sched::{Run, notify, reschedule, wait_until};
-use crate::{BLOCK, Result, time, user};
+use crate::{BLOCK, Result, mm, time};
 use alloc::vec::Vec;
 use kernook_abi::{XCR0, XSAVE_SIZE};
 use linux_raw_sys::errno::*;
@@ -86,14 +86,14 @@ pub fn rt_sigaction(sig: u64, new: u64, old: u64) -> Result<u64> {
     if !(1..=64).contains(&sig) || new != 0 && bit(sig) & UNBLOCKABLE != 0 {
         return Err(EINVAL);
     }
-    let new = (new != 0).then(|| user::read_struct::<Action>(new)).transpose()?;
+    let new = (new != 0).then(|| mm::read_struct::<Action>(new)).transpose()?;
     if let Some(new) = &new
         && new.flags & (SA_NODEFER | SA_RESETHAND) as u64 != 0
     {
         crate::missing!("SA_NODEFER and SA_RESETHAND (ignored)");
     }
     let action = process().actions.get(sig);
-    user::write_unless_null(old, action)?;
+    mm::write_unless_null(old, action)?;
     if let Some(new) = new {
         *action = new;
     }
@@ -104,7 +104,7 @@ pub fn rt_sigprocmask(how: u64, set: u64, old: u64) -> Result<u64> {
     let t = cur();
     let mask = t.sigmask;
     if set != 0 {
-        let set = user::read_struct::<u64>(set)?;
+        let set = mm::read_struct::<u64>(set)?;
         t.sigmask = match how as u32 {
             SIG_BLOCK => mask | set,
             SIG_UNBLOCK => mask & !set,
@@ -112,7 +112,7 @@ pub fn rt_sigprocmask(how: u64, set: u64, old: u64) -> Result<u64> {
             _ => return Err(EINVAL),
         } & !UNBLOCKABLE;
     }
-    user::write_unless_null(old, &mask)?;
+    mm::write_unless_null(old, &mask)?;
     Ok(0)
 }
 
@@ -147,7 +147,7 @@ pub fn with_sigmask(set: u64, ret: Result<u64>) -> Result<u64> {
     if set == 0 || ret != Err(BLOCK) {
         return ret;
     }
-    rt_sigsuspend(Some(user::read_struct::<u64>(set)?))
+    rt_sigsuspend(Some(mm::read_struct::<u64>(set)?))
 }
 
 /// Linux's x86-64 ucontext, in words: flags, link, the stack_t, the
@@ -268,7 +268,7 @@ fn act_on(frame: &mut TrapFrame, sig: u32, code: u32, addr: u64) {
     });
     // A stack the frame can't go on (overflowed, or never set up): the
     // process is killed by SIGSEGV, as Linux's force_sigsegv does.
-    let written = user::write_struct(sp, &words).and(user::write_struct(fp, &fpstate(&t.fpu)));
+    let written = mm::write_struct(sp, &words).and(mm::write_struct(fp, &fpstate(&t.fpu)));
     if written.is_err() {
         return killed(frame, SIGSEGV);
     }
@@ -291,7 +291,7 @@ fn killed(frame: &mut TrapFrame, sig: u32) {
 /// SIGSEGV, as on Linux (which takes a misaligned one too).
 pub fn rt_sigreturn(frame: &mut TrapFrame) -> Result<u64> {
     let uc = frame.rsp; // the handler returned: sp is at uc
-    let Ok(ucontext) = user::read_struct::<[u64; UCONTEXT as usize / 8]>(uc) else {
+    let Ok(ucontext) = mm::read_struct::<[u64; UCONTEXT as usize / 8]>(uc) else {
         return end_process(SIGSEGV); // as for a frame that can't be written
     };
     frame.set_sigcontext(ucontext[UC_MCONTEXT..][..18].try_into().unwrap());
@@ -299,7 +299,7 @@ pub fn rt_sigreturn(frame: &mut TrapFrame) -> Result<u64> {
     t.sigmask = ucontext[UC_SIGMASK] & !UNBLOCKABLE;
     let restored = match ucontext[MC_FPSTATE] {
         0 => t.fpu.set_area(None),
-        fp => user::read_struct(fp).is_ok_and(|area| t.fpu.set_area(Some(area))),
+        fp => mm::read_struct(fp).is_ok_and(|area| t.fpu.set_area(Some(area))),
     };
     if !restored {
         return end_process(SIGSEGV);
@@ -310,9 +310,9 @@ pub fn rt_sigreturn(frame: &mut TrapFrame) -> Result<u64> {
 
 pub fn sigaltstack(new: u64, old: u64) -> Result<u64> {
     let t = cur();
-    user::write_unless_null(old, &t.sigaltstack)?;
+    mm::write_unless_null(old, &t.sigaltstack)?;
     if new != 0 {
-        t.sigaltstack = user::read_struct(new)?;
+        t.sigaltstack = mm::read_struct(new)?;
     }
     Ok(0)
 }
@@ -390,13 +390,13 @@ pub fn sigpipe(ret: Result<u64>) -> Result<u64> {
 /// rt_sigtimedwait: take a pending signal in `set` and return its number,
 /// or wait for one until the timeout (EAGAIN).
 pub fn sigtimedwait(set: u64, info: u64, timeout: u64) -> Result<u64> {
-    let set = user::read_struct::<u64>(set)? & !UNBLOCKABLE;
+    let set = mm::read_struct::<u64>(set)? & !UNBLOCKABLE;
     // On any thread of the process: one blocking it may have it (OCaml's
     // waits on a thread of its own, the others blocking it too).
     if let Some(t) = threads_of(process().pid).find(|t| t.pending & set != 0) {
         let sig = (t.pending & set).trailing_zeros() + 1;
         t.pending &= !bit(sig);
-        user::write_unless_null(info, &[sig as u64, 0, 0, 0])?; // si_signo; si_code SI_USER
+        mm::write_unless_null(info, &[sig as u64, 0, 0, 0])?; // si_signo; si_code SI_USER
         return Ok(sig as u64);
     }
     wait_until(time::timeout(timeout)?.and_then(|ns| time::deadline(ns, false, CLOCK_MONOTONIC)))?;

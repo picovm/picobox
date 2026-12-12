@@ -41,7 +41,6 @@ mod sched;
 mod signal;
 mod socket;
 mod time;
-mod user;
 mod vmm;
 
 use alloc::collections::VecDeque;
@@ -282,7 +281,7 @@ fn syscall(frame: &mut TrapFrame) -> Result<u64> {
         __NR_poll => poll::poll(a0, a1, time::timeout_ms(a2)),
         __NR_pselect6 => {
             // Its sigmask argument is a struct: the sigset's address, then size.
-            let set = if a5 == 0 { 0 } else { user::read_struct::<u64>(a5)? };
+            let set = if a5 == 0 { 0 } else { mm::read_struct::<u64>(a5)? };
             signal::with_sigmask(set, poll::select(a0, [a1, a2, a3], time::timeout(a4)?))
         }
         __NR_select => poll::select(a0, [a1, a2, a3], time::timeval(a4)?),
@@ -365,7 +364,7 @@ fn syscall(frame: &mut TrapFrame) -> Result<u64> {
         __NR_rt_sigaction => signal::rt_sigaction(a0, a1, a2),
         __NR_rt_sigprocmask => signal::rt_sigprocmask(a0, a1, a2),
         __NR_rt_sigreturn => signal::rt_sigreturn(frame),
-        __NR_rt_sigsuspend => signal::rt_sigsuspend(Some(user::read_struct::<u64>(a0)?)),
+        __NR_rt_sigsuspend => signal::rt_sigsuspend(Some(mm::read_struct::<u64>(a0)?)),
         __NR_pause => signal::rt_sigsuspend(None),
         __NR_rt_sigtimedwait => signal::sigtimedwait(a0, a1, a2),
         __NR_sigaltstack => signal::sigaltstack(a0, a1),

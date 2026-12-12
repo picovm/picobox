@@ -5,7 +5,7 @@
 use crate::fd::install_node;
 use crate::file::FileRef;
 use crate::fs::Kind;
-use crate::{Result, copy_front, proc, sched, user, would_block};
+use crate::{Result, copy_front, mm, proc, sched, would_block};
 use alloc::collections::VecDeque;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
@@ -128,7 +128,7 @@ pub fn pipe2(fds: u64, flags: u64) -> Result<u64> {
     for (i, (rx, tx, access)) in ends.into_iter().enumerate() {
         let node = crate::fs::new_node(S_IFIFO | 0o600, Kind::Pipe(Stream { rx, tx }));
         let fd = install_node(node, access, flags)?;
-        user::write_struct(fds + 4 * i as u64, &(fd as u32))?;
+        mm::write_struct(fds + 4 * i as u64, &(fd as u32))?;
     }
     Ok(0)
 }

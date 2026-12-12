@@ -513,7 +513,7 @@ extern "C" fn handle_exception(frame: &mut TrapFrame) {
         // The faulting instruction's bytes: 0f 31 is rdtsc, 0f 01 f9 rdtscp
         // (which also gives the CPU's number in ecx). Either answers in
         // edx:eax, and the program goes on after it.
-        let code = crate::user::bytes(frame.rip, 3).unwrap_or_default();
+        let code = crate::mm::bytes(frame.rip, 3).unwrap_or_default();
         let len = match code {
             [0x0f, 0x31, _] => 2,
             [0x0f, 0x01, 0xf9] => {

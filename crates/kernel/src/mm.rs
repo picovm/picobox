@@ -3,15 +3,17 @@
 //! after fork, and image pages mapped in place. The program has the lower
 //! half: one linked at a fixed address (ET_EXEC) lives there, a
 //! position-independent one at PIE_BASE, with the brk heap after it; mmap
-//! grows down from below the stack.
+//! grows down from below the stack. Syscalls reach the program's memory
+//! here too, each pointer checked against the VMAs.
 
 use crate::frame::{self, PAGE};
 use crate::fs::{Data, Kind, NodeRef};
-use crate::{Global, Result, paging, user};
+use crate::{Global, Result, paging};
 use alloc::rc::Rc;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::ops::Range;
+use core::slice;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
@@ -189,7 +191,7 @@ fn permits(write: bool) -> u32 {
 
 /// How many of the `len` bytes from `addr` are mapped for the access with
 /// no gap: where a page fault would map the pages, so the kernel may touch
-/// them (`user`, below, checks every pointer a program passes).
+/// them (the helpers below check every pointer a program passes).
 pub fn accessible(addr: u64, len: u64, write: bool) -> u64 {
     let vmas = &space().vmas;
     let end = addr.saturating_add(len);
@@ -201,6 +203,92 @@ pub fn accessible(addr: u64, len: u64, write: bool) -> u64 {
         }
     }
     at.min(end) - addr
+}
+
+// The program's memory, as syscalls read and write it: bytes and strings
+// at the addresses it passes, and values written back. Each address is
+// checked against the mappings first (`accessible`): one that isn't
+// mapped for the access is EFAULT, as on Linux, before the syscall has
+// done anything with it. The kernel then uses the memory in place.
+
+/// EFAULT unless [addr, addr + len) is mapped for the access.
+fn check(addr: u64, len: usize, write: bool) -> Result<()> {
+    let mapped = accessible(addr, len as u64, write);
+    if mapped == len as u64 { Ok(()) } else { Err(EFAULT) }
+}
+
+/// [addr, addr + len), already checked (an empty range may come with a
+/// NULL pointer).
+fn memory(addr: u64, len: usize) -> &'static mut [u8] {
+    if len == 0 { &mut [] } else { unsafe { slice::from_raw_parts_mut(addr as *mut u8, len) } }
+}
+
+/// The program's memory, at an address it passed us.
+pub fn bytes(addr: u64, len: usize) -> Result<&'static [u8]> {
+    check(addr, len, false)?;
+    Ok(memory(addr, len))
+}
+
+pub fn bytes_mut(addr: u64, len: usize) -> Result<&'static mut [u8]> {
+    check(addr, len, true)?;
+    Ok(memory(addr, len))
+}
+
+/// Write `value` (as `write_struct`) at `addr`, unless it is NULL.
+pub fn write_unless_null<T: ?Sized>(addr: u64, value: &T) -> Result<()> {
+    if addr != 0 {
+        write_struct(addr, value)?;
+    }
+    Ok(())
+}
+
+/// Copy `value` (a number, an array, a C struct) to the program's memory
+/// at `addr`.
+pub fn write_struct<T: ?Sized>(addr: u64, value: &T) -> Result<()> {
+    let bytes =
+        unsafe { slice::from_raw_parts((value as *const T).cast::<u8>(), size_of_val(value)) };
+    bytes_mut(addr, bytes.len())?.copy_from_slice(bytes);
+    Ok(())
+}
+
+/// A `T` (a number, an array, a C struct) from the program's memory at
+/// `addr`, as `write_struct` writes one.
+pub fn read_struct<T>(addr: u64) -> Result<T> {
+    check(addr, size_of::<T>(), false)?;
+    Ok(unsafe { (addr as *const T).read_unaligned() })
+}
+
+/// Each of `count` struct iovecs (a buffer's address and length) at `addr`.
+pub fn iovecs(addr: u64, count: usize) -> Result<impl Iterator<Item = iovec>> {
+    check(addr, count.saturating_mul(size_of::<iovec>()), false)?;
+    let at = move |i| unsafe { (addr as *const iovec).add(i).read_unaligned() };
+    Ok((0..count).map(at))
+}
+
+/// A NUL-terminated path from the program.
+pub fn path(addr: u64) -> Result<&'static [u8]> {
+    cstr(addr, PATH_MAX as usize, ENAMETOOLONG)
+}
+
+/// A NUL-terminated string from the program, `too_long` past `max` bytes.
+/// Reads only up to the NUL, since the bytes after it may not be mapped.
+pub fn cstr(addr: u64, max: usize, too_long: u32) -> Result<&'static [u8]> {
+    let mapped = memory(addr, accessible(addr, max as u64, false) as usize);
+    match mapped.iter().position(|&b| b == 0) {
+        Some(len) => Ok(&mapped[..len]),
+        None if mapped.len() < max => Err(EFAULT),
+        None => Err(too_long),
+    }
+}
+
+/// Write `bytes` (a sockaddr, or an option's value) to the program's `buf`,
+/// which has room for `*len` bytes, as Linux does: truncated if need be,
+/// and `*len` set to the full length.
+pub fn write_with_len(bytes: &[u8], buf: u64, len: u64) -> Result<()> {
+    let room = read_struct::<u32>(len)? as usize;
+    let n = room.min(bytes.len());
+    bytes_mut(buf, n)?.copy_from_slice(&bytes[..n]);
+    write_struct(len, &(bytes.len() as u32))
 }
 
 /// Where `addr` is for every process, if it is in a shared mapping and
@@ -380,7 +468,7 @@ pub fn mincore(addr: u64, len: u64, vec: u64) -> Result<u64> {
     if !pages().all(|p| vma_at(&space().vmas, p).is_some()) {
         return Err(ENOMEM);
     }
-    let out = user::bytes_mut(vec, ((end - addr) / PAGE) as usize)?;
+    let out = bytes_mut(vec, ((end - addr) / PAGE) as usize)?;
     for (b, page) in out.iter_mut().zip(pages()) {
         // The space not held across the write: a fault there takes it.
         let present = paging::translate(space().pml4, page).is_some();

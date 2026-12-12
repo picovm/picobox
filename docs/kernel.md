@@ -16,8 +16,7 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 | `signal.rs` | signals | `processes.md` |
 | `fixed.rs` | the fixed answers, known differences from Linux: `uname`, `sysinfo` (RAM, free and total), limits, usage, `prctl`, the scheduling priority, the one CPU, `statfs` | here |
 | `frame.rs` | physical frames and the kernel heap | `memory.md` |
-| `mm.rs` | a process's address space: VMAs, `mmap`, page faults, `brk` | `memory.md` |
-| `user.rs` | the program's memory as syscalls read and write it, checked against the mappings | here |
+| `mm.rs` | a process's address space: VMAs, `mmap`, page faults, `brk`; the program's memory as syscalls read and write it, checked against the mappings | `memory.md`, here |
 | `fs.rs` | the file tree over the image, and path lookup | `files.md` |
 | `procfs.rs` | `/proc`'s files, made by the kernel (`/proc/self`'s, `cpuinfo`, `version`) | `files.md` |
 | `dev.rs` | devices: `/dev`'s files, and the program's stdin, stdout, and stderr | `files.md` |
@@ -34,11 +33,12 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 The files are flat; a call into another file mostly names it
 (`sched::notify`), though the process files import each other's few
 common names. The lowest (`arch.rs`, `paging.rs`, `frame.rs`, `vmm.rs`,
-`time.rs`, `user.rs`) call nothing above them but `main.rs`'s shared
+`time.rs`) call nothing above them but `main.rs`'s shared
 items, except where the CPU enters the kernel (`arch.rs` hands a page
 fault to `mm::page_fault` and a program's fault to `signal::fault`, and
-a syscall to `main.rs`'s `handle_syscall`) and where a program's pointer
-is checked against its mappings (`user.rs`, by `mm::accessible`).
+a syscall to `main.rs`'s `handle_syscall`) and where they read or write
+the program's memory (`time.rs`'s clocks and timers, `arch.rs`'s look at
+a faulting instruction), through `mm.rs`'s helpers.
 Threads and processes (`TASKS`) are touched only in `proc.rs`,
 `sched.rs`, and `signal.rs`; the rest go through `proc.rs`'s functions.
 
@@ -47,7 +47,7 @@ inode number), not a new reference-counted type. The `Rc` types there
 are (nodes, open files, pipes, sockets, processes, address spaces) are
 replaced when their code is next rewritten, not for their own sake.
 
-## Syscalls (`main.rs`, `fixed.rs`, `user.rs`, `vmm.rs`)
+## Syscalls (`main.rs`, `fixed.rs`, `mm.rs`, `vmm.rs`)
 
 `handle_syscall` dispatches on the number, in groups that each name the
 file handling them; x86-64's older calls (`open`, `creat`, `stat`,
@@ -118,7 +118,8 @@ since the previous line, the page faults' between them included
 journal recorded without the trace replays with it.
 
 Numbers, errno values, and structs come from `linux-raw-sys`. A syscall
-reads and writes the program's memory only through `user.rs`'s helpers,
+reads and writes the program's memory only through `mm.rs`'s helpers
+(`mm::bytes`, `read_struct`, `write_struct`, `cstr`, and the like),
 which check the range first against the mappings (`mm::accessible`: the
 check a page fault would make, a binary search of the VMAs) and return
 `EFAULT` where it isn't mapped for the access, before the syscall has

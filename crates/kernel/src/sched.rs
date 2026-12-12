@@ -7,7 +7,7 @@
 use crate::arch::TrapFrame;
 use crate::proc::{TASKS, Thread, cur, process, processes};
 use crate::time::{self, SEC};
-use crate::{BLOCK, Global, Result, mm, outbound, signal, user, vmm};
+use crate::{BLOCK, Global, Result, mm, outbound, signal, vmm};
 use alloc::rc::Rc;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
@@ -295,7 +295,7 @@ fn switch(frame: &mut TrapFrame, next: usize) {
     // After the table's last borrow: a fault writing the program enters it.
     // At a bad address, not written, as on Linux.
     if set_tid != 0 {
-        let _ = user::write_struct(set_tid, &tid);
+        let _ = mm::write_struct(set_tid, &tid);
     }
 }
 
@@ -323,7 +323,7 @@ pub fn futex(addr: u64, op: u64, val: u64, timeout: u64) -> Result<u64> {
             let t = cur();
             let first = t.deadline();
             t.run = Run::Ready;
-            let word = user::read_struct::<u32>(addr)?;
+            let word = mm::read_struct::<u32>(addr)?;
             if word != val as u32 {
                 return Err(EAGAIN);
             }
@@ -395,9 +395,9 @@ pub fn setitimer(which: u64, new: u64, old: u64) -> Result<u64> {
     }
     // struct itimerval: the interval, then the value, as timevals.
     let left = timer();
-    user::write_unless_null(old, &[0, 0, left / SEC, left % SEC / 1000])?;
+    mm::write_unless_null(old, &[0, 0, left / SEC, left % SEC / 1000])?;
     if new != 0 {
-        let [is, ius, vs, vus]: [u64; 4] = user::read_struct(new)?;
+        let [is, ius, vs, vus]: [u64; 4] = mm::read_struct(new)?;
         if is != 0 || ius != 0 {
             crate::missing!("setitimer's interval (fires once)");
         }

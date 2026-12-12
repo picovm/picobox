@@ -10,7 +10,7 @@ use crate::arch::{FpuState, TrapFrame};
 use crate::fs::Node;
 use crate::sched::{Run, alarms_changed, futex_at, futex_wake, notify};
 use crate::signal::{self, AltStack, ChildExit, SigActions};
-use crate::{BLOCK, Global, Result, fd, mm, user, vmm};
+use crate::{BLOCK, Global, Result, fd, mm, vmm};
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 use linux_raw_sys::errno::*;
@@ -301,7 +301,7 @@ pub fn clone(
     // After the table's last borrow: a fault writing the program enters it.
     // At a bad address, not written, the child made anyway, as on Linux.
     if has(CLONE_PARENT_SETTID) {
-        let _ = user::write_struct(ptid, &tid);
+        let _ = mm::write_struct(ptid, &tid);
     }
     Ok(tid as u64)
 }
@@ -316,7 +316,7 @@ pub fn clone3(frame: &TrapFrame, args: u64, size: u64) -> Result<u64> {
     if size != size_of::<clone_args>() as u64 {
         return Err(crate::unsupported!(EINVAL, "clone3 of {size} bytes"));
     }
-    let a: clone_args = user::read_struct(args)?;
+    let a: clone_args = mm::read_struct(args)?;
     if a.set_tid | a.set_tid_size != 0 {
         return Err(crate::unsupported!(EINVAL, "clone3's set_tid"));
     }
@@ -363,7 +363,7 @@ pub fn exit(code: u64) -> Result<u64> {
     let me = cur();
     if me.clear_tid != 0 {
         // At a bad address, the tid stays, as on Linux.
-        let _ = user::write_struct(me.clear_tid, &0u32);
+        let _ = mm::write_struct(me.clear_tid, &0u32);
         futex_wake(futex_at(me.clear_tid, 0), 1);
     }
     me.run = Run::Exited;
@@ -414,7 +414,7 @@ pub fn wait4(pid: u64, status: u64, options: u64) -> Result<u64> {
     let Some((child, code)) = wait_child(pid as i32, options as u32)? else {
         return Ok(0);
     };
-    user::write_unless_null(status, &code)?;
+    mm::write_unless_null(status, &code)?;
     Ok(child as u64)
 }
 
@@ -433,7 +433,7 @@ pub fn waitid(idtype: u64, id: u64, info: u64, options: u64) -> Result<u64> {
         siginfo[0] = SIGCHLD as u64; // si_signo, si_errno
         siginfo[1..].copy_from_slice(&child_info(child, status));
     }
-    user::write_unless_null(info, &siginfo)?;
+    mm::write_unless_null(info, &siginfo)?;
     Ok(0)
 }
 
@@ -566,7 +566,7 @@ pub fn credentials() -> ucred {
 pub fn getresid(kind: Kind, ptrs: [u64; 3]) -> Result<u64> {
     let ids = process().ids.triple(kind).map(|id| *id);
     for (p, value) in ptrs.into_iter().zip(ids) {
-        user::write_struct(p, &value)?;
+        mm::write_struct(p, &value)?;
     }
     Ok(0)
 }

@@ -12,7 +12,7 @@
 use crate::fd;
 use crate::file::OpenFile;
 use crate::fs::{self, Kind};
-use crate::{Result, outbound, sched, time, user, would_block};
+use crate::{Result, mm, outbound, sched, time, would_block};
 use alloc::collections::BTreeMap;
 use alloc::rc::{Rc, Weak};
 
@@ -37,7 +37,7 @@ pub fn poll(fds: u64, count: u64, timeout: Option<u64>) -> Result<u64> {
     // Checked once, EFAULT before the ask, then read and written in place:
     // a mapping's search per field was most of a poll's cost.
     let len = (count as usize).checked_mul(size_of::<pollfd>()).ok_or(EINVAL)?;
-    let fds = user::bytes_mut(fds, len)?.as_chunks_mut::<{ size_of::<pollfd>() }>().0;
+    let fds = mm::bytes_mut(fds, len)?.as_chunks_mut::<{ size_of::<pollfd>() }>().0;
     let channel = |p: &[u8; _]| fd::get(read_head::<pollfd>(p).fd as u64).ok()?.borrow().channel();
     outbound::ask(fds.iter().filter_map(channel));
     let mut found = 0;
@@ -66,7 +66,7 @@ pub fn select(n: u64, sets: [u64; 3], timeout: Option<u64>) -> Result<u64> {
     let mut want = [[0u8; fd::MAX_FDS / 8]; 3];
     for (set, addr) in want.iter_mut().zip(sets) {
         if addr != 0 {
-            set[..len].copy_from_slice(user::bytes(addr, len)?);
+            set[..len].copy_from_slice(mm::bytes(addr, len)?);
         }
     }
     let mut got = [[0u8; fd::MAX_FDS / 8]; 3];
@@ -87,7 +87,7 @@ pub fn select(n: u64, sets: [u64; 3], timeout: Option<u64>) -> Result<u64> {
     found_or_wait(found, timeout)?;
     for (addr, set) in sets.into_iter().zip(got) {
         if addr != 0 {
-            user::bytes_mut(addr, len)?.copy_from_slice(&set[..len]);
+            mm::bytes_mut(addr, len)?.copy_from_slice(&set[..len]);
         }
     }
     Ok(found)
@@ -133,7 +133,7 @@ pub fn epoll_ctl(epfd: u64, op: u64, fd: u64, event: u64) -> Result<u64> {
         EPOLL_CTL_ADD if exists => return Err(EEXIST),
         EPOLL_CTL_MOD | EPOLL_CTL_DEL if !exists => return Err(ENOENT),
         EPOLL_CTL_ADD | EPOLL_CTL_MOD => {
-            let epoll_event { events, data } = user::read_struct(event)?;
+            let epoll_event { events, data } = mm::read_struct(event)?;
             map.insert(fd, Interest { file, events, data, reported: 0, seen: 0 });
         }
         EPOLL_CTL_DEL => drop(map.remove(&fd)),
@@ -146,7 +146,7 @@ pub fn epoll_pwait(epfd: u64, events: u64, max: u64, timeout: u64) -> Result<u64
     let map = interests(epfd)?;
     let mut map = map.borrow_mut();
     // EFAULT before any interest is marked reported.
-    user::bytes_mut(events, max as usize * EVENT_SIZE)?;
+    mm::bytes_mut(events, max as usize * EVENT_SIZE)?;
     map.retain(|_, i| i.file.strong_count() > 0); // closed for good
     outbound::ask(map.values().filter_map(|i| i.file.upgrade()?.borrow().channel()));
     let mut n = 0;
@@ -164,7 +164,7 @@ pub fn epoll_pwait(epfd: u64, events: u64, max: u64, timeout: u64) -> Result<u64
         interest.seen = count;
         if report != 0 {
             let event = epoll_event { events: report, data: interest.data };
-            user::write_struct(events + (n * EVENT_SIZE) as u64, &event)?;
+            mm::write_struct(events + (n * EVENT_SIZE) as u64, &event)?;
             if interest.events & EPOLLONESHOT != 0 {
                 interest.events = 0;
             }
