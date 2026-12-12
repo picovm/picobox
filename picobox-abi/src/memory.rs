@@ -39,18 +39,19 @@ pub const KERNEL_SLOT: (u64, u64) = (0x10_0000, 0x18_0000);
 /// Inside the kernel's slot, past `_start`'s page: the kernel's file
 /// holds them (picobox-kernel's paging.rs).
 pub const BOOT_PAGE_TABLES: (u64, u64) = (KERNEL_SLOT.0 + PAGE_SIZE, KERNEL_SLOT.0 + 4 * PAGE_SIZE);
-pub const HYPERCALL_AREA: (u64, u64) = (KERNEL_SLOT.1, HUGE_FREE.0);
-/// Each 2 MiB page of RAM's frames on the kernel's free lists, a u16 a
-/// page, kept as frames are freed and taken: a page whose count is
-/// `HUGE_PAGE_FRAMES` is all free, and the host takes it back while the
+pub const HYPERCALL_AREA: (u64, u64) = (KERNEL_SLOT.1, HUGE_USED.0);
+/// Each 2 MiB page of RAM's frames the kernel has handed out and not
+/// freed, a u16 a page, kept as frames are taken and freed: a page whose
+/// count is 0 is all free (one never touched reads so too, as the host
+/// gave it), and the host takes it back while the
 /// guest waits idle and before a branch (picobox-vmm's `give_back`),
 /// reading the counts only while the vCPU is stopped at a call, never
 /// inside an allocation. Read as the guest's words, never trusted.
-pub const HUGE_FREE: (u64, u64) = table(2 << 20, RAM_MAX / HUGE_PAGE_SIZE, HUGE_FREE_BYTES);
+pub const HUGE_USED: (u64, u64) = table(2 << 20, RAM_MAX / HUGE_PAGE_SIZE, HUGE_USED_BYTES);
 /// How many hold each of RAM's frames, less one (picobox-kernel's
 /// frame.rs), by its place past RAM's start; the image's frames, never
 /// freed, have none. A free frame's holds the next on its free list.
-pub const FRAME_REFS: (u64, u64) = table(HUGE_FREE.1, RAM_MAX / PAGE_SIZE, FRAME_REF_BYTES);
+pub const FRAME_REFS: (u64, u64) = table(HUGE_USED.1, RAM_MAX / PAGE_SIZE, FRAME_REF_BYTES);
 /// A slot for each of the metadata's inodes, by its number: a pointer to
 /// the vnode made of it while one lives (picobox-kernel's
 /// `fs::Fs.image_vnodes`), not the vnodes themselves, which are on the
@@ -72,7 +73,7 @@ pub const HEAP_HUGE_PAGES: u64 =
 /// a smaller one (tests/syscalls' deepdirs.rs).
 const KERNEL_STACK_SIZE: u64 = KERNEL_SLOT.0 - PAGE_SIZE;
 const LAYOUT: [(u64, u64); 7] =
-    [KERNEL_STACK, KERNEL_SLOT, HYPERCALL_AREA, HUGE_FREE, FRAME_REFS, IMAGE_VNODES, HEAP];
+    [KERNEL_STACK, KERNEL_SLOT, HYPERCALL_AREA, HUGE_USED, FRAME_REFS, IMAGE_VNODES, HEAP];
 const _: () = {
     let mut i = 1;
     while i < LAYOUT.len() {
@@ -118,8 +119,7 @@ pub const PAGE_SIZE: u64 = 4096;
 /// them, and each of the image's files starts on one, so the host and
 /// KVM map its page cache's 2 MiB pieces whole.
 pub const HUGE_PAGE_SIZE: u64 = 2 << 20;
-pub const HUGE_FREE_BYTES: u64 = 2;
-pub const HUGE_PAGE_FRAMES: u16 = (HUGE_PAGE_SIZE / PAGE_SIZE) as u16;
+pub const HUGE_USED_BYTES: u64 = 2;
 pub const FRAME_REF_BYTES: u64 = 4;
 pub const IMAGE_VNODES_BYTES: u64 = 8;
 

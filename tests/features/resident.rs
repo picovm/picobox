@@ -111,7 +111,7 @@ impl Responder for Idle {
 /// 150 MiB file fits, mostly in 2 MiB host pages, and a program of 200 MiB
 /// fits once it is deleted. Once the program has exited and the shell has
 /// waited idle a while, their pages go back to the host, but those in
-/// 2 MiB pages still partly in use (abi's `HUGE_FREE`).
+/// 2 MiB pages still partly in use (abi's `HUGE_USED`).
 #[test]
 fn files_are_in_ram() {
     let busybox = image(&reference("busybox"));
@@ -162,7 +162,7 @@ fn a_wait_gives_back_after_its_delay() {
 }
 
 /// A VM of the most RAM, 63 GiB, with little of it in use gives back as
-/// a small one does: its free counts, a u16 a 2 MiB page, take 63 KiB.
+/// a small one does: its counts of frames taken, a u16 a 2 MiB page, take 63 KiB.
 #[test]
 fn a_large_vm_gives_back() {
     let (vm, _) = give_back_in(picobox_abi::RAM_MAX);
@@ -233,6 +233,50 @@ fn run_and_idle(vm: &mut Vm, programs: &str) -> usize {
     }
     assert_eq!(host.printed(), "0\n0\n");
     host.gave_back
+}
+
+/// A 2 MiB page the top end's hand-out reached only in part (below its
+/// lowest frame handed out, frames never taken) goes back once the
+/// frames taken from it are freed: the kernel counts each page's frames
+/// taken, so its count comes back to 0, where a count of its free
+/// frames never reached all of them and it was kept for good.
+#[test]
+fn a_page_the_top_reached_in_part_goes_back() {
+    let busybox = image(&reference("busybox"));
+    let run = Run { ram: 256 << 20, ..test_run(&["sh"], &["PATH=/bin"], "/") };
+    let mut vm = picobox_host::boot(busybox, &run, true).unwrap();
+    let mut host = Captured::lines(&[&format!("{}; echo $?\n", dd(151))]);
+    assert_eq!(picobox_host::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
+    assert_eq!(String::from_utf8_lossy(&host.source.output), "0\n");
+    // The lowest page the program's frames reached, above the bottom's
+    // few (files'): 151 MiB down from RAM's top of 256.
+    let reached = *ram_pages_held(&vm).iter().find(|&&page| page > 8).unwrap();
+    assert!(reached < 64, "the program reached down to page {reached}");
+    // A branch's give-back (`save_cpu`): at once, so a page given back is no
+    // longer held (an idle one's MADV_FREE leaves it mapped until the
+    // host reclaims it).
+    vm.save_cpu().unwrap();
+    let held = ram_pages_held(&vm);
+    assert!(!held.contains(&reached), "page {reached} kept: {held:?}");
+}
+
+/// The 2 MiB pages of `vm`'s RAM the host holds any of, by index from
+/// RAM's start (this process's pagemap: present, its PFN unread).
+fn ram_pages_held(vm: &Vm) -> Vec<usize> {
+    use std::io::{Seek, SeekFrom};
+    let huge = picobox_abi::HUGE_PAGE_SIZE as usize;
+    let pages = (vm.guest_memory().len() - picobox_abi::RAM_START as usize) / huge;
+    let ram = vm.guest_memory()[picobox_abi::RAM_START as usize..].as_ptr() as u64;
+    let mut pagemap = File::open("/proc/self/pagemap").unwrap();
+    let mut held = |page: usize| {
+        let entries = huge / 4096;
+        pagemap.seek(SeekFrom::Start((ram / 4096 + (page * entries) as u64) * 8)).unwrap();
+        let mut bytes = vec![0; entries * 8];
+        pagemap.read_exact(&mut bytes).unwrap();
+        let (words, _) = bytes.as_chunks::<8>();
+        words.iter().any(|word| u64::from_le_bytes(*word) >> 63 == 1)
+    };
+    (0..pages).filter(|&page| held(page)).collect()
 }
 
 /// A live host's stdin from a pipe, as a live environment's is: the

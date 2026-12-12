@@ -540,11 +540,11 @@ fn a_freed_slot_is_nobody_elses() {
 /// The scratch frame an absorbed fault maps is the kernel's for good, so
 /// it is a page of the kernel heap's, outside RAM: a program
 /// that frees a page and then has a fault absorbed there leaves as many 2 MiB
-/// pages all free (abi's `HUGE_FREE`, what the host takes back) as one
+/// pages all free (abi's `HUGE_USED`, what the host takes back) as one
 /// whose write had none.
 #[test]
 fn the_scratch_page_holds_no_programs_page() {
-    use picobox_abi::{HUGE_FREE, HUGE_FREE_BYTES, HUGE_PAGE_FRAMES, HUGE_PAGE_SIZE};
+    use picobox_abi::{HUGE_PAGE_SIZE, HUGE_USED, HUGE_USED_BYTES};
     // The 2 MiB pages all free after a run, what it wrote (the absorbed
     // write's byte the scratch page's zero), and whether a fault was
     // absorbed.
@@ -554,10 +554,10 @@ fn the_scratch_page_holds_no_programs_page() {
         let mut host = Live::new(Captured::default());
         let ran = picobox_host::run(&mut vm, &mut host).unwrap();
         assert_eq!(picobox_tests::exited(ran), Exit::Code(0));
-        let len = (picobox_host::RAM_SIZE / HUGE_PAGE_SIZE * HUGE_FREE_BYTES) as usize;
-        let bytes = &vm.guest_memory()[HUGE_FREE.0 as usize..][..len];
+        let len = (picobox_host::RAM_SIZE / HUGE_PAGE_SIZE * HUGE_USED_BYTES) as usize;
+        let bytes = &vm.guest_memory()[HUGE_USED.0 as usize..][..len];
         let (counts, _) = bytes.as_chunks::<2>();
-        let free = counts.iter().filter(|&&c| u16::from_le_bytes(c) == HUGE_PAGE_FRAMES);
+        let free = counts.iter().filter(|&&c| u16::from_le_bytes(c) == 0);
         let absorbed = String::from_utf8_lossy(&host.source.console).contains("absorbed: ");
         (free.count(), host.source.output, absorbed)
     };

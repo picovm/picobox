@@ -140,7 +140,7 @@ field: boot makes its vnode and holds it for good, so its slot in
 | Fd tables (`Files`, the process's) | `fd.rs` | each fd's open file and close-on-exec, the working and root directories, the umask | close-on-exec fds at exec; dropped at exit |
 | Record locks (`LOCKS`) | `fd.rs` | each lock's file (by inode number, the list sorted by it), process, byte range, and kind | boot; a lock goes at its unlock, or as its process closes any fd of the file (an exit closes them all) |
 | Absorbed faults (`ABSORBED`) | `user.rs` | whether a syscall runs, the pages it absorbed with the entries they replaced, the scratch frame | as each syscall returns, and as a process ends |
-| Frames and the kernel heap (`FRAMES`, `HEAP`) | `frame.rs`, `heap.rs` | `Frames`: the frames never handed out (`unused`), RAM's size, the free frames, each RAM frame's holders less one (`refs`; the image's frames have none); the heap's free lists, pages being cut, and its room's first byte never handed out (`top`) | boot |
+| Frames and the kernel heap (`FRAMES`, `HEAP`) | `frame.rs`, `heap.rs` | `Frames`: the frames never handed out (`unused`), RAM's size, the free frames, each 2 MiB page's frames taken (`used`, abi's `HUGE_USED`), each RAM frame's holders less one (`refs`; the image's frames have none); the heap's free lists, pages being cut, and its room's first byte never handed out (`top`) | boot |
 | The file tree (`FS`, `LOOKUP`) | `fs.rs` | `Fs`: the image's metadata (`image`), the next inode number (a new file's or an object's: `new_ino`), the distinct modes and owners (`perms`), a pointer to the vnode of each image inode while one lives (`image_vnodes`, a table off the heap, at abi's `IMAGE_VNODES`; the vnodes are on it); `Lookup`, a cache: the last image directories made (`recent`) and the hints of those none holds (`hints`) | boot; a vnode goes with its last holder unless it changed (a directory's names or time too), a changed one's with its last name and holder |
 | `/proc` | `pseudo.rs` | its inode numbers and its own names | boot |
 | Pseudo-terminals | `pty.rs` | the next one's number | boot |
@@ -171,11 +171,11 @@ blocks, by what they touch:
   port's `out`; the response's head is read by abi's safe `Response::read`).
 - The statics, 1: `Unchecked::get`.
 - Raw pointers and plain data, 18: guest memory through the direct map, 7
-  (`frame.rs`'s free counts and frame tables and `fs.rs`'s vnode table,
+  (`frame.rs`'s counts of frames taken and frame tables and `fs.rs`'s vnode table,
   each at its fixed base in the kernel's first GiB, and a frame's bytes; `paging.rs`'s
   page table; `hypercall.rs`'s boot block and `main.rs`'s image
-  metadata); a free count's index, unchecked, 1 (`frame.rs`'s
-  `Frames::count`, on the paths that take and free every frame); the
+  metadata); a taken count's index, unchecked, 1 (`frame.rs`'s
+  `Frames::used`, on the paths that take and free every frame); the
   heap's free lists, 2 (`heap.rs`), and the scratch page's allocation, 1
   (`user.rs`); `Fs.image_vnodes`'s raw `Rc` counts, 3 (`fs.rs`); C
   structs zeroed or read as bytes, 4 (`file.rs` 2, `exec.rs` 1, `user.rs`'s `write_struct`).

@@ -3,8 +3,8 @@
 //!
 //! ```text
 //! 0 .. RAM_START    the kernel, its boot page tables and its stack, the boot
-//!                   block, then each 2 MiB page's free frames, each
-//!                   frame's count (a free one's link in its free list),
+//!                   block, then each 2 MiB page's frames taken, each
+//!                   frame's ref count (a free one's link in its free list),
 //!                   the slots of image files' vnodes (`fs::Fs.image_vnodes`),
 //!                   then the kernel heap (`heap.rs`), as abi's layout
 //! RAM_START ..      files' pages, growing up
@@ -16,8 +16,8 @@
 //! Files' pages outlive the programs that wrote them, so they are kept
 //! apart, and what a step frees leaves whole 2 MiB pages to give back.
 //! Frames are counted (fork shares them), each end's freed ones reused
-//! first, and each 2 MiB page's free ones counted where the host reads
-//! them, which takes back the pages all free (abi's `HUGE_FREE`).
+//! first, and each 2 MiB page's taken ones counted where the host reads
+//! them, which takes back the pages with none taken (abi's `HUGE_USED`).
 //! docs/memory.md says why each is so.
 
 use crate::arch::phys;
@@ -53,6 +53,9 @@ struct Frames {
     /// are the top's).
     unused: Range<usize> = 0..0,
     free: FreeLists,
+    /// Each 2 MiB page's frames handed out and not freed (abi's
+    /// `HUGE_USED`): 0 once all are free, or none was ever taken.
+    used: &'static mut [u16],
     /// How many hold each of RAM's frames, less one (`refs`): a file's
     /// frame counts the file (`fs::Pages`) and each mapping; a new one,
     /// zero, as the host gave them. At abi's FRAME_REFS, one for each of
@@ -64,9 +67,9 @@ struct Frames {
 
 // No RAM until boot's: every allocation fails as out of memory.
 static FRAMES: Unchecked<Frames> =
-    Unchecked::new(Frames { free: FreeLists { counts: &mut [], .. }, refs: &mut [], .. });
+    Unchecked::new(Frames { free: FreeLists { .. }, used: &mut [], refs: &mut [], .. });
 const _: () = assert!(size_of::<u32>() == FRAME_REF_BYTES as usize);
-const _: () = assert!(size_of::<u16>() == HUGE_FREE_BYTES as usize);
+const _: () = assert!(size_of::<u16>() == HUGE_USED_BYTES as usize);
 
 /// The frames `take` handed out so far, counted
 /// in debug builds only (0 in release), for the host's syscall trace (`picobox-host/src/profile.rs`),
@@ -79,8 +82,6 @@ pub static FRAMES_TAKEN: OneCpu<Cell<u64>> = OneCpu(Cell::new(0));
 /// each entry the next frame's index; not through the frames themselves,
 /// which give-back zeroes.
 struct FreeLists {
-    /// Each 2 MiB page of RAM's frames on the lists (abi's `HUGE_FREE`).
-    counts: &'static mut [u16],
     /// Each list's first frame's index, by end, if its length isn't 0.
     head: [u32; 2] = [0; 2],
     /// Each list's length, by end.
@@ -94,10 +95,9 @@ impl Frames {
         let len = self.free.len[end].checked_sub(1)?;
         self.free.len[end] = len;
         let index = self.free.head[end];
-        // The link out, and the count back to 0 (one holder) for its taker.
+        // The link out, and the ref count back to 0 (one holder) for its taker.
         self.free.head[end] = mem::take(&mut self.refs[index as usize]);
         let frame = RAM_START + index as u64 * PAGE;
-        *self.count(frame) -= 1;
         if zero {
             bytes(frame).fill(0);
         }
@@ -112,20 +112,20 @@ impl Frames {
         self.refs[index] = self.free.head[end];
         self.free.head[end] = index as u32;
         self.free.len[end] += 1;
-        *self.count(frame) += 1;
+        *self.used(frame) -= 1;
     }
 
-    /// The free count of the 2 MiB page `frame` is in. Unchecked, as it
-    /// is on the paths that take and free every frame (fork, exit): a
-    /// frame on the lists is RAM's (the image's are never freed: `release`),
-    /// whose pages `counts` covers.
-    fn count(&mut self, frame: u64) -> &mut u16 {
+    /// The count of frames handed out of the 2 MiB page `frame` is in.
+    /// Unchecked, as it is on the paths that take and free every frame
+    /// (fork, exit): a frame taken or freed is RAM's (the image's are
+    /// never freed: `release`), whose pages `used` covers.
+    fn used(&mut self, frame: u64) -> &mut u16 {
         let page = ((frame - RAM_START) / HUGE_PAGE_SIZE) as usize;
-        debug_assert!(page < self.free.counts.len(), "{frame:#x} past RAM");
-        // SAFETY: a frame on the lists is RAM's (above), and `counts` has
+        debug_assert!(page < self.used.len(), "{frame:#x} past RAM");
+        // SAFETY: a frame taken or freed is RAM's (above), and `used` has
         // a u16 for each of RAM's 2 MiB pages (RAM is a whole number of
         // them: the host's).
-        unsafe { self.free.counts.get_unchecked_mut(page) }
+        unsafe { self.used.get_unchecked_mut(page) }
     }
 }
 
@@ -139,11 +139,10 @@ pub fn init(ram: u64) {
     // SAFETY: each table within its room in abi's layout, the kernel's
     // alone below RAM; the rooms are disjoint, aligned, each made once, at
     // boot; zeros (as the host gave them) are values.
-    let counts = unsafe { slice::from_raw_parts_mut(phys(HUGE_FREE.0).cast(), pages) };
+    let used = unsafe { slice::from_raw_parts_mut(phys(HUGE_USED.0).cast(), pages) };
     // SAFETY: as above.
     let refs = unsafe { slice::from_raw_parts_mut(phys(FRAME_REFS.0).cast(), frames) };
-    let free = FreeLists { counts, .. };
-    *FRAMES.get() = Frames { unused: 0..frames, free, refs };
+    *FRAMES.get() = Frames { unused: 0..frames, free: FreeLists { .. }, used, refs };
 }
 
 /// RAM's size.
@@ -191,9 +190,11 @@ pub fn take(pool: Pool, zero: bool) -> Option<u64> {
         FRAMES_TAKEN.update(|n| n + 1);
     }
     let end = if pool == Pool::Program { TOP } else { BOTTOM };
-    // Its count is 0 (one holder) either way: never written, or its link
-    // set back as it is taken.
-    FRAMES.get().pop(end, zero).or_else(|| fresh(end, zero))
+    // Its ref count is 0 (one holder) either way: never written, or its
+    // link set back as it is taken.
+    let frame = FRAMES.get().pop(end, zero).or_else(|| fresh(end, zero))?;
+    *FRAMES.get().used(frame) += 1;
+    Some(frame)
 }
 
 /// None freed at `end`: one never handed out, so still zero, as the host

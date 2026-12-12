@@ -33,7 +33,7 @@ use std::{ptr, slice};
 // facts, and never acts: the port write's length (`request_len`), each
 // response against its call before the guest sees it (`check_response`); the
 // MSRs the guest may touch are abi's `GUEST_MSRS`, which the x86 section's
-// `msr_filter` installs; and the pages the guest's free counts say it
+// `msr_filter` installs; and the pages the guest's counts of frames taken say it
 // gives back (`free_ranges`). (A guest's addresses are not checked: they go
 // to the host's sockets as they are, docs/design.md's "Limits" says why.)
 // A security review reads abi's `decode` and this section; the fuzzer's
@@ -73,12 +73,12 @@ pub fn check_response(call: &Hypercall, response: &Response, len: usize) -> Resu
     Err(format!("a response to {call:?} the guest can't be handed: {response:?}"))
 }
 
-/// The guest's 2 MiB pages its free `counts` (one a page of RAM, the
-/// guest's words) say are all free, as byte ranges of adjacent free
+/// The guest's 2 MiB pages its `counts` of frames taken (one a page of
+/// RAM, the guest's words) say are all free, 0, as byte ranges of adjacent free
 /// 2 MiB pages from RAM's start: whole pages of RAM, whatever the counts
 /// (`free_ranges_are_whole_pages_of_ram`).
 fn free_ranges(counts: &[[u8; 2]]) -> Vec<std::ops::Range<usize>> {
-    let free = |&page: &usize| u16::from_le_bytes(counts[page]) == HUGE_PAGE_FRAMES;
+    let free = |&page: &usize| u16::from_le_bytes(counts[page]) == 0;
     let free_pages: Vec<usize> = (0..counts.len()).filter(free).collect();
     let huge = HUGE_PAGE_SIZE as usize;
     let adjacent = free_pages.chunk_by(|a, b| b - a == 1);
@@ -477,7 +477,7 @@ impl Memory {
     }
 
     /// Give the host back each 2 MiB page of RAM whose frames are all
-    /// free, by the kernel's free counts (abi's `HUGE_FREE`). Only ever
+    /// free, by the kernel's counts of frames taken (abi's `HUGE_USED`). Only ever
     /// with the vCPU stopped at a call, never inside an allocation, so the
     /// counts are a finished state: `&mut`, which only the run loop (a live
     /// responder's wait, through `Responder::respond`'s `give_back`) and the host
@@ -499,11 +499,11 @@ impl Memory {
     pub fn give_back(&mut self, advice: libc::c_int) {
         let pages = (self.ram / HUGE_PAGE_SIZE) as usize;
         // SAFETY: the counts, a u16 for each of RAM's 2 MiB pages from
-        // HUGE_FREE, lie in the kernel's part (abi's layout: room for the
+        // HUGE_USED, lie in the kernel's part (abi's layout: room for the
         // most RAM), which the mapping holds (`over`), past the call area a
         // caller may hold.
         let counts = unsafe {
-            let at = self.map.ptr.add(HUGE_FREE.0 as usize);
+            let at = self.map.ptr.add(HUGE_USED.0 as usize);
             slice::from_raw_parts(at.cast::<[u8; 2]>(), pages)
         };
         for range in free_ranges(counts) {
@@ -906,19 +906,18 @@ mod tests {
     }
 
     /// For every way of 12 pages' counts being all free or not (all
-    /// `free_ranges` looks at: a count is 512 or it isn't; the others here
-    /// 0, 511, 513 and u16::MAX in turn), the ranges are each page counted
+    /// `free_ranges` looks at: a count is 0 or it isn't; the others here
+    /// 1, 511, 512 and u16::MAX in turn), the ranges are each page counted
     /// free, exactly, as whole 2 MiB pages within RAM, and as few as can
     /// be (no two adjacent).
     #[test]
     fn free_ranges_are_whole_pages_of_ram() {
         const PAGES: usize = 12;
         let huge = HUGE_PAGE_SIZE as usize;
-        let others = [0, HUGE_PAGE_FRAMES - 1, HUGE_PAGE_FRAMES + 1, u16::MAX];
+        let others = [1, 511, 512, u16::MAX];
         for free in 0..1u32 << PAGES {
             let is_free = |page: usize| free & (1 << page) != 0;
-            let count =
-                |page: usize| if is_free(page) { HUGE_PAGE_FRAMES } else { others[page % 4] };
+            let count = |page: usize| if is_free(page) { 0 } else { others[page % 4] };
             let counts: Vec<[u8; 2]> = (0..PAGES).map(|page| count(page).to_le_bytes()).collect();
             let ranges = free_ranges(&counts);
             for range in &ranges {
@@ -933,9 +932,9 @@ mod tests {
         }
     }
 
-    /// What `give_back` gives back is the 2 MiB pages of RAM whose free
-    /// count is all their frames, dropped whole, and nothing else: not a
-    /// page one frame short, nor one whose count is past any page's (the
+    /// What `give_back` gives back is the 2 MiB pages of RAM with no frame
+    /// counted taken, dropped whole, and nothing else: not a page with
+    /// one, nor one whose count is past any page's (the
     /// guest's word), nor the kernel's part (the call area's first 2 MiB
     /// here).
     #[test]
@@ -947,9 +946,8 @@ mod tests {
         let mut memory = Memory::over(map.unwrap(), (PAGES * huge) as u64);
         memory.writable_mut()[..huge].fill(1);
         memory.writable_mut()[RAM_START as usize..].fill(1);
-        let all = HUGE_PAGE_FRAMES;
-        for (page, count) in [all, all - 1, all, u16::MAX, all, all].into_iter().enumerate() {
-            let at = HUGE_FREE.0 as usize + page * HUGE_FREE_BYTES as usize;
+        for (page, count) in [0, 1, 0, u16::MAX, 0, 0].into_iter().enumerate() {
+            let at = HUGE_USED.0 as usize + page * HUGE_USED_BYTES as usize;
             memory.writable_mut()[at..][..2].copy_from_slice(&count.to_le_bytes());
         }
         memory.give_back(libc::MADV_DONTNEED);
@@ -979,8 +977,6 @@ mod tests {
         file.write_all(&vec![2; huge]).unwrap();
         memory.map_file(RAM_START as usize, huge, file.as_raw_fd(), 0).unwrap();
         memory.writable_mut()[RAM_START as usize..].fill(1);
-        let at = HUGE_FREE.0 as usize;
-        memory.writable_mut()[at..][..2].copy_from_slice(&HUGE_PAGE_FRAMES.to_le_bytes());
         memory.give_back(libc::MADV_FREE);
         let page = &memory.writable()[RAM_START as usize..];
         assert!(page.iter().all(|&b| b == 2), "the guest's copy kept");

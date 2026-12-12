@@ -1,7 +1,7 @@
 # Memory
 
 - **frame**: a 4 KiB page of guest-physical memory, the kernel's unit of allocation and (RAM's) of `FRAME_REFS`.
-- **2 MiB page**: 2 MiB of RAM on a 2 MiB boundary, the host's unit: one transparent huge page backs it (but RAM's first and last), and `HUGE_FREE` counts its free frames so give-back can return it whole. The guest never maps one; the kernel's own window and direct map are 1 GiB pages.
+- **2 MiB page**: 2 MiB of RAM on a 2 MiB boundary, the host's unit: one transparent huge page backs it (but RAM's first and last), and `HUGE_USED` counts its frames taken so give-back can return it whole once none is. The guest never maps one; the kernel's own window and direct map are 1 GiB pages.
 - **extent**: a range of consecutive pages: a checkpoint's, in its file as guest address, page count and bytes; an unchanged image file's (`files.md`'s L1).
 - **run**: a VM's, from boot to its end, and nothing else.
 
@@ -60,8 +60,8 @@ one) with room for the limits (RAM 63 GiB, which the host checks
 before a boot with the image's layers, 128 GiB, and its metadata, 1 GiB,
 the room the address space has for them, `picobox_host::boot`; and 4
 million inodes, which an
-image is refused past as it is imported, picobox-image's `write_meta`): the free
-counts of RAM's 2 MiB pages at 2 MiB (`HUGE_FREE`), each frame's reference count less one
+image is refused past as it is imported, picobox-image's `write_meta`): the counts
+of frames taken of RAM's 2 MiB pages at 2 MiB (`HUGE_USED`), each frame's reference count less one
 (`FRAME_REFS`, through which the free lists are linked), and a
 pointer to the vnode of each image inode while one lives
 (`IMAGE_VNODES`, ending at 97 MiB). Then
@@ -314,9 +314,13 @@ Memory goes back to the host when the VM has been idle a while (a live
 environment between commands), and before a branch or a snapshot, both the host's
 doing, which the guest never sees: nothing of it is journaled, and a
 replay has nothing to do for it. The kernel counts each 2 MiB page's
-frames on its free lists as it frees and takes them (abi's
-`HUGE_FREE`, a u16 a page at 2 MiB, `Frames::count`), and
-a page whose count is all its frames is free whole. When no thread can
+frames handed out and not freed as it takes and frees them (abi's
+`HUGE_USED`, a u16 a page at 2 MiB, `Frames::used`), and a page whose
+count is 0 is free whole. Counting what is taken, not what is free, a
+page that the top end's hand-out reached only in part (the frames
+below `unused`'s end never handed out) is given back once its taken
+frames are freed, and the boot writes no count: a page never touched
+reads 0, as the host gave it. When no thread can
 run, the scheduler POLLs for the host channels its threads await, stdin
 among them, until its soonest timer (`net::wait`); a live responder's wait
 (`Net::wait`) that passes 10 s of the host's time (`GIVE_BACK_AFTER_MS`; the guest's time plays no part) with nothing
