@@ -202,6 +202,54 @@ fn stop_a_busy_environment() {
     assert!(!left.unwrap().success(), "its VM is left running");
 }
 
+/// A loop that takes a second or so, as a shell command, and what it
+/// prints.
+const LOOP: (&str, &str) =
+    ("i=0; while [ $i -lt 1500000 ]; do i=$((i+1)); done; echo $i", "1500000\n");
+
+/// Stop and continue process `pid` three times, 300 ms apart (a terminal's
+/// Ctrl-Z and `fg`): each signal ends KVM_RUN, which `Vm::run` returns as
+/// `Ran::Signal`, for its caller to run on from.
+fn stop_and_go(pid: u32) {
+    for _ in 0..3 {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        unsafe { libc::kill(pid as i32, libc::SIGSTOP) };
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        unsafe { libc::kill(pid as i32, libc::SIGCONT) };
+    }
+}
+
+/// `nook run`, stopped and continued as it runs, finishes as it would.
+#[test]
+fn a_stopped_run_goes_on() {
+    let run = nook_command()
+        .args(["run", &pinned("busybox"), "sh", "-c", LOOP.0])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    stop_and_go(run.id());
+    let out = run.wait_with_output().unwrap();
+    assert_eq!((out.status.code(), String::from_utf8_lossy(&out.stdout)), (Some(0), LOOP.1.into()));
+}
+
+/// A live environment, stopped and continued during a command, finishes
+/// it as it would.
+#[test]
+fn a_stopped_environment_goes_on() {
+    let name = format!("stopped-{}", std::process::id());
+    let id = nook(&["run", "-d", "--name", &name, &pinned("busybox")]).trim().to_owned();
+    let pattern = format!("--name {name} ");
+    let found = Command::new("pgrep").args(["-f", "--", &pattern]).output().unwrap();
+    let pid: u32 = String::from_utf8_lossy(&found.stdout).trim().parse().unwrap();
+    let exec =
+        nook_command().args(["exec", &id, "sh", "-c", LOOP.0]).stdout(Stdio::piped()).spawn();
+    let exec = exec.unwrap();
+    stop_and_go(pid);
+    let out = exec.wait_with_output().unwrap();
+    nook(&["stop", &id]);
+    assert_eq!((out.status.code(), String::from_utf8_lossy(&out.stdout)), (Some(0), LOOP.1.into()));
+}
+
 /// `nook stop` returns once the journal is whole, however long its end
 /// takes to write (a loaded host's disk): the environment took the
 /// request, so it isn't killed as a busy one is, its journal cut short.

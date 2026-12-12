@@ -175,7 +175,7 @@ pub fn vm_instructions(image: &[Mmap], cmd: &[&str]) -> (Outcome, u64) {
     let mut host = Live::new(Captured::default());
     let mut vm = host::boot(image, &test_run(cmd, &env, "/"), true).unwrap();
     let mut counter = host::profile::counter(0).expect("perf's counter (./setup.sh allows it)");
-    let exit = exited(vm.run(&mut host).unwrap());
+    let exit = exited(host::run(&mut vm, &mut host).unwrap());
     let mut count = [0; 8];
     io::Read::read_exact(&mut counter, &mut count).unwrap();
     (outcome(host.source, exit).0, u64::from_le_bytes(count))
@@ -192,7 +192,7 @@ pub fn run_on<H: Host>(
     finish: impl FnOnce(H, &Exit) -> io::Result<Captured>,
 ) -> (Outcome, String) {
     let mut vm = host::boot(image, run, log).unwrap();
-    let exit = exited(vm.run(&mut host).unwrap());
+    let exit = exited(host::run(&mut vm, &mut host).unwrap());
     outcome(finish(host, &exit).unwrap(), exit)
 }
 
@@ -227,7 +227,7 @@ pub fn replay(image: &[Mmap], journal: &[u8], log: bool) -> (Outcome, String) {
     let (header, records) = journal::parse(journal).unwrap();
     let mut replay = Replay::new(Captured::default(), records);
     let mut vm = host::boot(image, &header.run, log).unwrap();
-    let exit = exited(vm.run(&mut replay).unwrap());
+    let exit = exited(host::run(&mut vm, &mut replay).unwrap());
     outcome(replay.finish().unwrap(), exit)
 }
 

@@ -38,7 +38,7 @@ fn fork_copy(
         let mut vm = vm.snapshot(state).resume().unwrap();
         host.net = host::Net::default(); // the original's sockets are not the copy's
         host.source.input.push_back(Some(input.as_bytes().to_vec()));
-        let code = match vm.run(host) {
+        let code = match host::run(&mut vm, host) {
             Ok(Ran::Exited(Exit::Code(code))) => code.into(),
             _ => 255,
         };
@@ -65,14 +65,14 @@ fn fork() {
     let cmd = ["sh", "-c", script];
     let mut vm = boot(busybox, &cmd, &["PATH=/bin"], "/");
     let mut host = Captured::lines(&["before\n"]);
-    assert_eq!(vm.run(&mut host).unwrap(), Ran::Paused);
+    assert_eq!(host::run(&mut vm, &mut host).unwrap(), Ran::Paused);
 
     host.source.output.clear();
     let start = Instant::now();
     let (mut vm, _, mut from_copy) = fork_copy(vm, &mut host, "child\n");
     let forked = start.elapsed();
     host.source.input.push_back(Some(b"parent\n".to_vec()));
-    let exit = vm.run(&mut host).unwrap();
+    let exit = host::run(&mut vm, &mut host).unwrap();
     let mut theirs = Vec::new();
     from_copy.read_to_end(&mut theirs).unwrap();
     println!("fork: {forked:?}");
@@ -142,7 +142,7 @@ for _ in range(3):
     let run = config(&python).run(cmd);
     let mut vm = host::boot(image(&python), &run, true).unwrap();
     let mut host = Captured::lines(&[]);
-    assert_eq!(vm.run(&mut host).unwrap(), Ran::Paused);
+    assert_eq!(host::run(&mut vm, &mut host).unwrap(), Ran::Paused);
     let (mut conn, _) = echo.accept().unwrap();
 
     let (mut vm, pid, mut from_copy) = fork_copy(vm, &mut host, "go\n");
@@ -163,7 +163,7 @@ for _ in range(3):
         conn.read_exact(&mut buf).unwrap();
         conn.write_all(&buf).unwrap();
     });
-    assert_eq!(vm.run(&mut host).unwrap(), Ran::Exited(Exit::Code(0)));
+    assert_eq!(host::run(&mut vm, &mut host).unwrap(), Ran::Exited(Exit::Code(0)));
     echoing.join().unwrap();
     drop(talking.join().unwrap());
     assert_eq!(String::from_utf8_lossy(&host.source.output), "False []\nFalse 0\nb'x'\nb'b'\n");
@@ -178,7 +178,7 @@ fn fork_keeps_the_pinned_cpuid() {
     let image = image_of("cpuid-fork", &[("prog", Content::File(&program, 0o755))]);
     let mut vm = boot(&image, &["/prog"], &[], "/");
     let mut host = Captured::lines(&[]);
-    assert_eq!(vm.run(&mut host).unwrap(), Ran::Paused);
+    assert_eq!(host::run(&mut vm, &mut host).unwrap(), Ran::Paused);
 
     let (_, _, mut from_copy) = fork_copy(vm, &mut host, "");
     let mut theirs = Vec::new();

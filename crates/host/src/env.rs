@@ -284,7 +284,7 @@ pub fn serve(mut vm: Vm, mut host: Served, record: Option<String>) -> Result<(),
     // Copies and snapshots, our children, end with no one to wait for them.
     unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
     loop {
-        if let Ran::Exited(_) = vm.run(&mut host)? {
+        if let Ran::Exited(_) = crate::run(&mut vm, &mut host)? {
             break;
         }
         let (ask, client) = host.host().source.paused_by.take().expect("paused by a client");

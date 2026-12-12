@@ -189,7 +189,7 @@ fn a_trace_changes_nothing() {
         let ran = if traced {
             host::trace::run(&mut vm, &mut record, &mut trace)
         } else {
-            vm.run(&mut record)
+            host::run(&mut vm, &mut record)
         };
         let host::Ran::Exited(exit) = ran.unwrap() else { panic!("paused") };
         let output = record.finish().unwrap().source.output;

@@ -37,3 +37,15 @@ pub const RAM_SIZE: u64 = 2 << 30;
 pub fn boot(layers: &[Mmap], run: &Run, log: bool) -> Result<Vm, Box<dyn Error>> {
     Vm::new(KERNEL, layers, run, log)
 }
+
+/// `vm.run` until it ends or `host` stops it: a signal that interrupted
+/// it (`Ran::Signal`: one of no concern here, a terminal's Ctrl-Z and
+/// `fg`, SIGSTOP and SIGCONT) is run on from.
+pub fn run(vm: &mut Vm, host: &mut dyn Host) -> Result<Ran, Box<dyn Error>> {
+    loop {
+        match vm.run(host)? {
+            Ran::Signal => {}
+            ran => return Ok(ran),
+        }
+    }
+}

@@ -173,3 +173,35 @@ fn signal(counter: File, tid: i32) -> io::Result<File> {
     }
     Ok(counter)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Over wild registers (a taken-over kernel's: any rip, rsp, and rbp),
+    /// a walk ends where a word can't be read (`Vm::kernel_memory`'s None)
+    /// or leaves the kernel's image and stack; over a chain it follows
+    /// each frame up, 16 at most; a frame that points down or at itself
+    /// ends it.
+    #[test]
+    fn a_walk_ends_at_a_bad_address() {
+        let k = |at: u64| KERNEL_VIRT + at;
+        let wild = [
+            (u64::MAX, u64::MAX, u64::MAX),
+            (k(0), k(0), k(0)),
+            (k(0x1000), 0, k(BOOT - 16)),
+            (k(0x1000), k(BOOT), u64::MAX - 7),
+            (0, u64::MAX, k(0x1000)),
+        ];
+        for (rip, rsp, rbp) in wild {
+            assert!(walk(|_| None, rip, rsp, rbp).len() <= 2);
+        }
+        // Each frame's caller the next frame up, each return in the kernel.
+        let up = |at: u64| Some(if at % 16 == 0 { at + 16 } else { k(0x2000) });
+        assert_eq!(walk(up, k(0x1000), k(0x3000), k(0x4000)).len(), 18);
+        let stuck = |at: u64| Some(if at % 16 == 0 { at } else { k(0x2000) });
+        assert_eq!(walk(stuck, k(0x1000), k(0x3000), k(0x4000)).len(), 2);
+        let out = |at: u64| Some(if at % 16 == 0 { at + 16 } else { 0x40_0000 });
+        assert_eq!(walk(out, k(0x1000), k(0x3000), k(0x4000)).len(), 2);
+    }
+}

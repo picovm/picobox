@@ -354,7 +354,7 @@ fn reused_memory_reads_zero() {
     let check = "python3 -c \"import mmap; print(mmap.mmap(-1, 256 << 20).find(b'x'))\"\n";
     let mut host = Captured::lines(&[fill, check]);
     while !host.source.input.is_empty() {
-        assert_eq!(vm.run(&mut host).unwrap(), Ran::Paused);
+        assert_eq!(host::run(&mut vm, &mut host).unwrap(), Ran::Paused);
     }
     assert_eq!(String::from_utf8_lossy(&host.source.output), "-1\n");
 }
@@ -375,7 +375,7 @@ fn an_idle_shell_is_small() {
     layers.pop(); // its metadata, for one with the files too
     layers.push(layer_of("many", &files));
     let mut vm = boot(&with_meta("many", layers), &["sh"], &["PATH=/bin"], "/");
-    assert_eq!(vm.run(&mut Captured::lines(&[])).unwrap(), Ran::Paused);
+    assert_eq!(host::run(&mut vm, &mut Captured::lines(&[])).unwrap(), Ran::Paused);
     let held = resident(&vm) >> 10;
     // Flaky under heavy load (a known gap): when it fails, say where.
     assert!(held < 2 << 10, "the host holds {held} KiB:\n{}", smaps(&vm));
@@ -427,13 +427,13 @@ fn files_are_in_ram() {
     let program = "dd if=/dev/zero of=/dev/null bs=200M count=1 2>/dev/null; echo $?\n";
     let mut host = Captured::lines(&[file, "echo $?\n"]);
     while !host.source.input.is_empty() {
-        assert_eq!(vm.run(&mut host).unwrap(), Ran::Paused);
+        assert_eq!(host::run(&mut vm, &mut host).unwrap(), Ran::Paused);
     }
     assert_eq!(String::from_utf8_lossy(&host.source.output), "file\n0\n");
     assert!(resident(&vm) >> 20 > 150, "the file isn't in memory");
     let mut host = Captured::lines(&["rm /f\n", program]);
     while !host.source.input.is_empty() {
-        assert_eq!(vm.run(&mut host).unwrap(), Ran::Paused);
+        assert_eq!(host::run(&mut vm, &mut host).unwrap(), Ran::Paused);
     }
     assert_eq!(String::from_utf8_lossy(&host.source.output), "0\n");
     let held = resident(&vm) >> 20;
@@ -458,7 +458,7 @@ fn image_files_are_copied_not_written() {
         print(open('/etc/passwd', 'rb').read(4))\"\n";
     let mut host = Captured::lines(&[&write, map]);
     while !host.source.input.is_empty() {
-        assert_eq!(vm.run(&mut host).unwrap(), Ran::Paused);
+        assert_eq!(host::run(&mut vm, &mut host).unwrap(), Ran::Paused);
     }
     assert_eq!(String::from_utf8_lossy(&host.source.output), "b'ROOT'\n");
     let copied = image_copies(&vm) >> 10;
@@ -476,7 +476,7 @@ fn image_files_are_copied_not_written() {
         print(m[:].count(0) == len(m))\"\n"
     );
     let mut host = Captured::lines(&[&check]);
-    assert_eq!(vm.run(&mut host).unwrap(), Ran::Paused);
+    assert_eq!(host::run(&mut vm, &mut host).unwrap(), Ran::Paused);
     assert_eq!(String::from_utf8_lossy(&host.source.output), "True\n");
 }
 
@@ -583,8 +583,10 @@ fn a_write_to_the_image_ends_the_run() {
     code.extend([0xc6, 0x00, 0x01, 0xf4]); // mov byte [rax], 1; hlt
     let run = Run { memory, ..test_run(&[], &[], "/") };
     let mut vm = Vm::new(&code, image(&reference("busybox")), &run, false).unwrap();
-    let exit =
-        vm.run(&mut host::Live::new(Captured::default())).map(|_| ()).unwrap_err().to_string();
+    let exit = host::run(&mut vm, &mut host::Live::new(Captured::default()))
+        .map(|_| ())
+        .unwrap_err()
+        .to_string();
     assert!(exit.starts_with("unexpected VM exit: MmioWrite"), "{exit}");
 }
 
