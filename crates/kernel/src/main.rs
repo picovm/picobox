@@ -135,6 +135,7 @@ extern "C" fn kmain() -> ! {
 #[unsafe(no_mangle)]
 extern "C" fn handle_syscall(frame: &mut TrapFrame) {
     let allocs = *frame::ALLOCS.get();
+    proc::awaits().clear(); // a new try, which finds anew
     // A thread woken from a wait finishes the syscall it blocked in.
     let ret = match proc::woken() {
         Some(ret) => ret,

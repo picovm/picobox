@@ -88,7 +88,6 @@ pub fn event_count() -> u64 {
 /// The current thread's syscall must wait; it runs again later.
 pub fn block(frame: &mut TrapFrame) {
     frame.restart_syscall();
-    crate::net::host::syscall_end(cur().tid, true);
     let since = Some(TASKS.get().events);
     match &mut cur().run {
         Run::Blocked { since: s, .. } => *s = since,
@@ -108,7 +107,6 @@ pub fn woken() -> Option<Result<u64>> {
 /// The current thread's syscall ended (not to run again).
 pub fn syscall_done() {
     let t = cur();
-    crate::net::host::syscall_end(t.tid, false);
     if let Run::Blocked { .. } = t.run {
         t.run = Run::Ready;
     }
@@ -234,8 +232,8 @@ fn idle(yielded: bool) -> Option<usize> {
     let wait = if yielded { Some(0) } else { left };
     let before_wait = tasks.events;
     let blocked = tasks.threads.iter().filter(|t| matches!(t.run, Run::Blocked { .. }));
-    let blocked: Vec<u32> = blocked.map(|t| t.tid).collect();
-    if net::host::wait(wait, &blocked) && tasks.events != before_wait {
+    let awaited = blocked.flat_map(|t| t.awaits.iter().copied());
+    if net::host::wait(wait, awaited) && tasks.events != before_wait {
         return None; // a socket is ready
     }
     // A timer first: time jumps to it, and its signal may wake someone.

@@ -69,6 +69,10 @@ struct Thread {
     child: ChildExit,
     /// The mask before rt_sigsuspend, for the handler it ends in to restore.
     suspend_mask: Option<u64>,
+    /// What its syscall found not ready, host channels and POLL* events:
+    /// while it is blocked, what it waits on (`net::host::wait`). Cleared
+    /// as each try of a syscall starts, so it keeps its room.
+    awaits: Vec<(u32, u32)>,
     frame: TrapFrame,
     fpu: FpuState,
 }
@@ -101,6 +105,7 @@ impl Thread {
             pending: 0,
             child: ChildExit::default(),
             suspend_mask: None,
+            awaits: Vec::new(),
             frame: TrapFrame::default(),
             fpu: FpuState::default(),
         }
@@ -166,6 +171,11 @@ pub fn started() -> bool {
 }
 
 /// The running thread.
+/// The current thread's `awaits`.
+pub fn awaits() -> &'static mut Vec<(u32, u32)> {
+    &mut cur().awaits
+}
+
 fn cur() -> &'static mut Thread {
     let tasks = TASKS.get();
     &mut tasks.threads[tasks.current]

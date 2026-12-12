@@ -11,7 +11,7 @@
 
 use super::Received;
 use crate::{Global, Result, vmm, would_block};
-use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
 use kernook_abi::{
     AGAIN, CLOSE, DATAGRAM, DIAL, FIRST_DIALED, FOREVER, HANGUP, MAX_RECV, RECV, SEND,
@@ -24,33 +24,14 @@ use linux_raw_sys::net::{AF_INET, MSG_PEEK, SOCK_STREAM};
 /// The channels dialed.
 static CHANNELS: Global<BTreeSet<u32>> = Global::new(BTreeSet::new());
 
-/// What the current syscall found not ready: channels, and POLL* events.
-static FOUND: Global<Vec<(u32, u32)>> = Global::new(Vec::new());
-/// What each blocked thread (by tid) waits on, for `wait`.
-static WAITING: Global<BTreeMap<u32, Vec<(u32, u32)>>> = Global::new(BTreeMap::new());
-
 /// The longest sockaddr Linux takes (a struct sockaddr_storage): a longer
 /// one is EINVAL, not a request past the VMM's buffer.
 const SOCKADDR_STORAGE: usize = 128;
 
-/// The current syscall found `channel` not ready for `events`.
+/// The current syscall found `channel` not ready for `events`: what its
+/// thread waits on if it blocks (`wait`).
 fn awaits(channel: u32, events: u32) {
-    FOUND.get().push((channel, events));
-}
-
-/// Thread `tid`'s syscall ended, or `blocked`: then it waits on what it
-/// found not ready, until it runs again.
-pub fn syscall_end(tid: u32, blocked: bool) {
-    // Every syscall ends here: most found nothing, and no thread waits.
-    if FOUND.get().is_empty() && WAITING.get().is_empty() {
-        return;
-    }
-    let found = core::mem::take(FOUND.get());
-    if blocked {
-        WAITING.get().insert(tid, found);
-    } else {
-        WAITING.get().remove(&tid);
-    }
+    crate::proc::awaits().push((channel, events));
 }
 
 /// An internet socket's connection, which the VMM holds: a channel once
@@ -254,7 +235,7 @@ impl HostSocket {
     /// for `wait` (a poller that found it not ready waits for either).
     pub fn ready(&mut self) -> (bool, bool) {
         let Some(id) = self.channel else { return (self.stream, true) };
-        let events = vmm::wait(0, &[(id, POLLIN | POLLOUT)])[0];
+        let events = vmm::wait(0, [(id, POLLIN | POLLOUT)].into_iter()).next().unwrap();
         awaits(id, (POLLIN | POLLOUT) & !events);
         (events & POLLIN != 0, events & POLLOUT != 0)
     }
@@ -274,24 +255,15 @@ impl Drop for HostSocket {
     }
 }
 
-/// When no thread can run: wait until a channel one of the threads
-/// `blocked` (by tid) waits on is ready, or `timeout` ns (if any) pass.
-/// False if they wait on none.
-pub fn wait(timeout: Option<u64>, blocked: &[u32]) -> bool {
-    let waiting = WAITING.get();
-    waiting.retain(|tid, _| blocked.contains(tid));
-    let mut awaited = BTreeMap::new();
-    for &(id, events) in waiting.values().flatten() {
-        if CHANNELS.get().contains(&id) {
-            *awaited.entry(id).or_insert(0) |= events;
-        }
-    }
-    if awaited.is_empty() {
+/// When no thread can run: wait until a channel the blocked threads wait
+/// on (`awaited`, theirs together) is ready, or `timeout` ns (if any)
+/// pass. False if they wait on none.
+pub fn wait(timeout: Option<u64>, awaited: impl Iterator<Item = (u32, u32)> + Clone) -> bool {
+    let awaited = awaited.filter(|(id, _)| CHANNELS.get().contains(id));
+    if awaited.clone().next().is_none() {
         return false;
     }
-    let awaited: Vec<(u32, u32)> = awaited.into_iter().collect();
-    let ready = vmm::wait(timeout.unwrap_or(FOREVER), &awaited);
-    if ready.iter().any(|&ready| ready != 0) {
+    if vmm::wait(timeout.unwrap_or(FOREVER), awaited).any(|ready| ready != 0) {
         crate::proc::notify();
     }
     true

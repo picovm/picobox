@@ -39,14 +39,28 @@ pub fn call(
     flags: u32,
     data: &[&[u8]],
 ) -> (Result<usize>, &'static [u8]) {
+    call_with(op, channel, len, flags, |buf| {
+        let mut at = 0;
+        for d in data {
+            buf[at..at + d.len()].copy_from_slice(d);
+            at += d.len();
+        }
+        at
+    })
+}
+
+/// A call whose data `write` puts in place, after the head: how long.
+fn call_with(
+    op: u32,
+    channel: u32,
+    len: u32,
+    flags: u32,
+    write: impl FnOnce(&mut [u8]) -> usize,
+) -> (Result<usize>, &'static [u8]) {
     let buf =
         unsafe { slice::from_raw_parts_mut(phys(kernook_abi::HYPERCALL_BUF), HYPERCALL_BUF_SIZE) };
     kernook_abi::write_head(buf, Request { op, channel, len, flags });
-    let mut at = REQUEST_HEAD;
-    for d in data {
-        buf[at..at + d.len()].copy_from_slice(d);
-        at += d.len();
-    }
+    let at = REQUEST_HEAD + write(&mut buf[REQUEST_HEAD..]);
     // Not `nomem`: the VMM reads the request and writes the answer.
     unsafe {
         core::arch::asm!("out dx, eax", in("dx") kernook_abi::HYPERCALL, in("eax") at as u32,
@@ -69,13 +83,32 @@ pub const MAX_SEND: usize = HYPERCALL_BUF_SIZE - REQUEST_HEAD;
 /// Ask the VMM to wait, up to `timeout` ns (time passing as long as that
 /// took), until one of `channels` (each a channel and the POLL* events
 /// awaited) is ready: what each is ready for (an error or a hangup counts
-/// as what it awaits, for whoever reads or writes to find).
-pub fn wait(timeout: u64, channels: &[(u32, u32)]) -> alloc::vec::Vec<u32> {
-    let listed = channels.iter().flat_map(|&(id, events)| [id, events]);
-    let data: alloc::vec::Vec<u8> = listed.flat_map(u32::to_le_bytes).collect();
-    let (_, answer) = call(WAIT, 0, 0, 0, &[&timeout.to_le_bytes(), &data]);
-    let events = answer.as_chunks::<4>().0[..channels.len()].iter();
-    events.map(|e| u32::from_le_bytes(*e)).collect()
+/// as what it awaits, for whoever reads or writes to find), read from the
+/// answer in place. A channel listed twice (two threads' waits) goes in
+/// once, awaiting both's events, in the order first listed: so many
+/// threads waiting on the same channels don't outgrow HYPERCALL_BUF.
+pub fn wait(timeout: u64, channels: impl Iterator<Item = (u32, u32)>) -> impl Iterator<Item = u32> {
+    let mut n = 0;
+    let (_, answer) = call_with(WAIT, 0, 0, 0, |buf| {
+        let (head, entries) = buf.split_at_mut(size_of::<u64>());
+        head.copy_from_slice(&timeout.to_le_bytes());
+        // Each entry a channel, then its events.
+        let entries = entries.as_chunks_mut::<4>().0.as_chunks_mut::<2>().0;
+        for (id, events) in channels {
+            let id = id.to_le_bytes();
+            match entries[..n].iter_mut().find(|[listed, _]| *listed == id) {
+                Some([_, awaited]) => {
+                    *awaited = (u32::from_le_bytes(*awaited) | events).to_le_bytes();
+                }
+                None => {
+                    entries[n] = [id, events.to_le_bytes()];
+                    n += 1;
+                }
+            }
+        }
+        size_of::<u64>() + n * 8
+    });
+    answer.as_chunks::<4>().0[..n].iter().map(|e| u32::from_le_bytes(*e))
 }
 
 /// Bytes out on STDOUT, STDERR, or LOG, all taken, a SEND per
@@ -108,7 +141,7 @@ pub fn stdin_read(buf: &mut [u8]) -> usize {
         // The program waits for input (a live environment, for its next
         // command): a time to give memory back, at no cost to running.
         frame::give_back();
-        wait(FOREVER, &[(STDIN, POLLIN)]);
+        let _ = wait(FOREVER, [(STDIN, POLLIN)].into_iter());
         let (n, data) = call(RECV, STDIN, MAX_RECV as u32, 0, &[]);
         ahead.extend(&data[..n.unwrap()]);
     }
