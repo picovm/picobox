@@ -127,3 +127,8 @@ fn timer_access_panics_kernel() {
 fn rdrand_panics_kernel() {
     assert_kernel_panics(program!("rdrand"));
 }
+
+#[test]
+fn mmap() {
+    assert_same_as_host(program!("mmap"));
+}

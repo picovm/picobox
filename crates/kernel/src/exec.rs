@@ -118,9 +118,9 @@ struct Loaded {
     phnum: u64,
 }
 
-/// Copy each PT_LOAD segment to its address (virtual == physical), plus
-/// PIE_BASE for a position-independent program, and zero the rest of it
-/// (.bss). The heap starts after the last segment.
+/// Copy each PT_LOAD segment to its address, plus PIE_BASE for a
+/// position-independent program, zero the rest of it (.bss), and give it
+/// its permissions. The brk heap starts after the last segment.
 fn load_elf(elf: &[u8]) -> Loaded {
     let u16_at = |o: usize| u16::from_le_bytes(elf[o..o + 2].try_into().unwrap());
     let u32_at = |o: usize| u32::from_le_bytes(elf[o..o + 4].try_into().unwrap());
@@ -139,30 +139,41 @@ fn load_elf(elf: &[u8]) -> Loaded {
     let phentsize = u16_at(54) as usize;
     let phnum = u16_at(56) as usize;
 
-    let mut end = 0;
-    for i in 0..phnum {
-        let ph = phoff + i * phentsize;
-        match u32_at(ph) {
-            1 => {} // PT_LOAD
-            3 => panic!("dynamically linked programs (PT_INTERP) are not supported yet"),
-            _ => continue,
-        }
-        let offset = u64_at(ph + 8) as usize;
-        let addr = base + u64_at(ph + 16);
-        let filesz = u64_at(ph + 32) as usize;
-        let memsz = u64_at(ph + 40) as usize;
+    let loads = || {
+        (0..phnum)
+            .map(|i| phoff + i * phentsize)
+            .filter(|&ph| match u32_at(ph) {
+                1 => true, // PT_LOAD
+                3 => panic!("dynamically linked programs (PT_INTERP) are not supported yet"),
+                _ => false,
+            })
+    };
+    let range = |ph: usize| {
+        let start = base + u64_at(ph + 16);
+        (
+            start & !(mm::PAGE - 1),
+            (start + u64_at(ph + 40)).next_multiple_of(mm::PAGE),
+        )
+    };
+    // Map all segments at once, writable: two may share a page.
+    let start = loads().map(|ph| range(ph).0).min().unwrap();
+    let end = loads().map(|ph| range(ph).1).max().unwrap();
+    mm::map_fixed(start, end);
+    for ph in loads() {
+        let (offset, filesz) = (u64_at(ph + 8) as usize, u64_at(ph + 32) as usize);
         // A .bss-only segment has filesz 0, and its offset may be past EOF.
-        let data = if filesz == 0 {
-            &elf[..0]
-        } else {
-            &elf[offset..offset + filesz]
-        };
-        let mem = user_bytes_mut(addr, memsz);
-        mem[..filesz].copy_from_slice(data);
-        mem[filesz..].fill(0);
-        end = end.max(addr + memsz as u64);
+        if filesz > 0 {
+            let addr = base + u64_at(ph + 16);
+            user_bytes_mut(addr, filesz).copy_from_slice(&elf[offset..offset + filesz]);
+        }
     }
-    mm::init(end);
+    for ph in loads() {
+        let (start, end) = range(ph);
+        let flags = u32_at(ph + 4); // PF_X 1, PF_W 2, PF_R 4
+        let prot = (flags & 1) << 2 | flags & 2 | (flags & 4) >> 2;
+        mm::mprotect(start, end - start, prot as u64).unwrap();
+    }
+    mm::set_brk(end);
     Loaded {
         entry: base + u64_at(24),
         // The program headers, assuming the first PT_LOAD maps the file

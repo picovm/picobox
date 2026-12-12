@@ -35,6 +35,12 @@ little memory, fast startup.
   interrupts and DMA (unlike ReVirt). Getting the same below Linux, as
   Antithesis does, takes interrupts at exact instruction counts and
   deterministic devices.
+- **The VMM is the security boundary, not the guest kernel.** The guest
+  kernel trusts the program: it has its own page tables but doesn't
+  check syscall pointers, and the program could take over the kernel.
+  That costs nothing in safety (the guest has nothing to protect from
+  itself), but a program that took over the kernel could also break
+  determinism (e.g. read the real time stamp counter).
 - **One narrow boundary.** Everything from outside crosses one VMM
   interface, which is both the whole attack surface and the record/replay
   boundary. The network goes through it at the socket level, so there is no

@@ -132,22 +132,23 @@ pub fn close(fd: u64) -> Result<u64> {
 }
 
 pub fn read(fd: u64, buf: u64, len: u64) -> Result<u64> {
+    let out = user_bytes_mut(buf, len as usize);
     let f = file(fd)?;
     let mut f = f.borrow_mut();
-    let n = read_at(&f, buf, len, f.pos)?;
+    let n = read_at(&f, out, f.pos)?;
     f.pos += n;
     Ok(n)
 }
 
 pub fn pread64(fd: u64, buf: u64, len: u64, off: u64) -> Result<u64> {
-    read_at(&file(fd)?.borrow(), buf, len, off)
+    let out = user_bytes_mut(buf, len as usize);
+    read_at(&file(fd)?.borrow(), out, off)
 }
 
-fn read_at(f: &OpenFile, buf: u64, len: u64, off: u64) -> Result<u64> {
+fn read_at(f: &OpenFile, out: &mut [u8], off: u64) -> Result<u64> {
     if f.flags & O_ACCMODE == O_WRONLY {
         return Err(EBADF);
     }
-    let out = user_bytes_mut(buf, len as usize);
     let n = match &f.node.borrow().kind {
         Kind::File(d) => {
             let data = d.bytes();
@@ -171,12 +172,14 @@ fn read_at(f: &OpenFile, buf: u64, len: u64, off: u64) -> Result<u64> {
 }
 
 pub fn write(fd: u64, buf: u64, len: u64) -> Result<u64> {
-    let f = file(fd)?;
+    write_bytes(&file(fd)?, user_bytes(buf, len as usize))
+}
+
+fn write_bytes(f: &FileRef, bytes: &[u8]) -> Result<u64> {
     let mut f = f.borrow_mut();
     if f.flags & O_ACCMODE == O_RDONLY {
         return Err(EBADF);
     }
-    let bytes = user_bytes(buf, len as usize);
     let mut node = f.node.borrow_mut();
     match &mut node.kind {
         Kind::File(d) => {
@@ -196,7 +199,7 @@ pub fn write(fd: u64, buf: u64, len: u64) -> Result<u64> {
         Kind::Dev(Dev::Console) => console_write(bytes),
         _ => {}
     }
-    Ok(len)
+    Ok(bytes.len() as u64)
 }
 
 pub fn lseek(fd: u64, off: u64, whence: u64) -> Result<u64> {
@@ -384,19 +387,22 @@ pub fn getcwd(buf: u64, size: u64) -> Result<u64> {
 /// Copy from a file to any fd, as read + write. `offset`, if not NULL,
 /// replaces the file position.
 pub fn sendfile(out: u64, input: u64, offset: u64, count: u64) -> Result<u64> {
+    let (out, input) = (file(out)?, file(input)?);
     let mut buf = [0u8; 4096];
-    let ptr = buf.as_mut_ptr() as u64;
-    let len = count.min(buf.len() as u64);
+    let len = (count as usize).min(buf.len());
     let n = if offset == 0 {
-        read(input, ptr, len)?
+        let mut f = input.borrow_mut();
+        let n = read_at(&f, &mut buf[..len], f.pos)?;
+        f.pos += n;
+        n
     } else {
         let off = user_bytes_mut(offset, 8);
         let pos = u64::from_le_bytes(off[..].try_into().unwrap());
-        let n = pread64(input, ptr, len, pos)?;
+        let n = read_at(&input.borrow(), &mut buf[..len], pos)?;
         off.copy_from_slice(&(pos + n).to_le_bytes());
         n
     };
-    write(out, ptr, n)
+    write_bytes(&out, &buf[..n as usize])
 }
 
 /// Nothing is a terminal; close-on-exec is moot without execve.
@@ -452,4 +458,15 @@ pub fn ppoll(fds: u64, count: u64) -> Result<u64> {
         ready += (revents != 0) as u64;
     }
     Ok(ready)
+}
+
+/// The file behind `fd`, for mmap.
+pub fn node(fd: u64) -> Result<NodeRef> {
+    let f = file(fd)?;
+    let f = f.borrow();
+    match (&f.node.borrow().kind, f.flags & O_ACCMODE) {
+        (Kind::File(_), O_RDONLY | O_RDWR) => Ok(f.node.clone()),
+        (Kind::File(_), _) => Err(EACCES),
+        _ => Err(ENODEV),
+    }
 }

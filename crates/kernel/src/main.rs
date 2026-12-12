@@ -80,6 +80,7 @@ extern "C" fn kmain() -> ! {
         HEAP.lock()
             .init(phys(mm::HEAP_START) as usize, mm::HEAP_SIZE as usize)
     };
+    mm::init();
     fs::init();
     file::init();
 
@@ -133,8 +134,10 @@ fn syscall(frame: &mut TrapFrame) {
         __NR_dup3 => file::dup2(a0, a1),
         __NR_fsync | __NR_fdatasync => Ok(0), // nothing to persist
         __NR_brk => mm::brk(a0),
-        __NR_mmap => mm::mmap(a0, a1, a3, a4, a5),
-        __NR_munmap | __NR_mprotect | __NR_madvise => Ok(0), // nothing to free or protect yet
+        __NR_mmap => mm::mmap(a0, a1, a2, a3, a4, a5),
+        __NR_munmap => mm::munmap(a0, a1),
+        __NR_mprotect => mm::mprotect(a0, a1, a2),
+        __NR_madvise => Ok(0), // only advice
         __NR_clock_gettime => sys::clock_gettime(a0, a1),
         __NR_gettimeofday => sys::gettimeofday(a0),
         __NR_uname => sys::uname(a0),
@@ -158,9 +161,9 @@ fn sys_exit(code: u64) -> ! {
     unreachable_vm_stopped()
 }
 
-/// The program's memory, at an address it passed us. Virtual == physical
-/// and the program may access all of RAM, so there is nothing to check yet
-/// (an empty range may come with a NULL pointer).
+/// The program's memory, at an address it passed us. Pointers are not
+/// checked: a bad one faults in the kernel, which panics (an empty range may
+/// come with a NULL pointer).
 fn user_bytes(addr: u64, len: usize) -> &'static [u8] {
     user_bytes_mut(addr, len)
 }
@@ -172,11 +175,13 @@ fn user_bytes_mut(addr: u64, len: usize) -> &'static mut [u8] {
     }
 }
 
-/// A NUL-terminated path from the program.
+/// A NUL-terminated path from the program. Reads only up to the NUL, since
+/// the bytes after it may not be mapped.
 fn user_cstr(addr: u64) -> Result<&'static [u8]> {
-    let bytes = user_bytes(addr, PATH_MAX as usize);
-    let len = bytes.iter().position(|&b| b == 0).ok_or(ENAMETOOLONG)?;
-    Ok(&bytes[..len])
+    let len = (0..PATH_MAX as usize)
+        .find(|&i| unsafe { *(addr as *const u8).add(i) } == 0)
+        .ok_or(ENAMETOOLONG)?;
+    Ok(user_bytes(addr, len))
 }
 
 /// Every MMIO write is a VM exit, so send 8 bytes per write; the VMM
