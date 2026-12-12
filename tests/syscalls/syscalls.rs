@@ -83,7 +83,7 @@ fn enosys() {
     assert!(log.contains("missing futex op 99 (ENOSYS)"), "{log}");
     assert!(log.contains("missing lseek's whence 99 (EINVAL)"), "{log}");
     assert!(log.contains("missing fcntl 9999 (EINVAL)"), "{log}");
-    assert!(log.contains("missing prctl 9999 (EINVAL)"), "{log}");
+    assert!(log.contains("missing prctl 47 (EINVAL)"), "{log}");
     assert!(log.contains("missing renameat2's flags 0x2 (EINVAL)"), "{log}");
     assert!(log.contains("missing mknod of a device (EPERM)"), "{log}");
 }
