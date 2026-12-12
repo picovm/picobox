@@ -21,6 +21,7 @@ use std::path::Path;
 const TAR: &str = "application/vnd.oci.image.layer.v1.tar";
 
 /// A name in a changed directory, as `dump --changed` lists it.
+#[derive(Clone)]
 struct Named {
     name: String,
     ino: u32,
@@ -36,8 +37,7 @@ struct Named {
 fn listings(bytes: &[u8]) -> Result<BTreeMap<String, Vec<Named>>, Box<dyn Error>> {
     let mut dirs: BTreeMap<String, Vec<Named>> = BTreeMap::new();
     let mut dir = None;
-    let records = bytes.strip_suffix(b"\0").unwrap_or(bytes).split(|&b| b == 0);
-    for record in records.filter(|r| !r.is_empty()) {
+    for record in bytes.split(|&b| b == 0).filter(|r| !r.is_empty()) {
         let record = std::str::from_utf8(record).map_err(|_| "a listing's name not UTF-8")?;
         let bad = || format!("dump's listing: {record:?}");
         if let Some(path) = record.strip_prefix('/') {
@@ -120,18 +120,21 @@ impl<W: Write> Writer<'_, W> {
     /// rename or a move: NODUMP keeps, so the dump has none of it), a
     /// directory with what is in it (`todo`).
     fn directory(&mut self, path: &str, ino: u32, below: Option<u32>) -> io::Result<()> {
-        let names: Vec<(String, u32, bool)> = match self.changed.get(path) {
-            Some(names) => names.iter().map(|n| (n.name.clone(), n.ino, n.nodump)).collect(),
+        let names: Vec<Named> = match self.changed.get(path) {
+            Some(names) => names.clone(),
             None => {
                 let tree = &self.base.tree;
                 let children = tree.children(&tree.dinodes[ino as usize]);
                 let name = |e| String::from_utf8_lossy(tree.name(e)).into_owned();
-                children.iter().map(|e| (name(e), e.ino(), true)).collect()
+                children
+                    .iter()
+                    .map(|e| Named { name: name(e), ino: e.ino(), nodump: true })
+                    .collect()
             }
         };
         if let Some(below) = below {
             let tree = &self.base.tree;
-            let now: BTreeSet<&str> = names.iter().map(|(name, ..)| name.as_str()).collect();
+            let now: BTreeSet<&str> = names.iter().map(|n| n.name.as_str()).collect();
             for e in tree.children(&tree.dinodes[below as usize]) {
                 let name = String::from_utf8_lossy(tree.name(e));
                 if !now.contains(&*name) {
@@ -139,7 +142,7 @@ impl<W: Write> Writer<'_, W> {
                 }
             }
         }
-        for (name, ino, nodump) in names {
+        for Named { name, ino, nodump } in names {
             let at = join(path, &name);
             let there = below.and_then(|dir| self.base.child(dir, &name));
             let below = there.filter(|&ino| self.base.is_dir(ino));
@@ -153,16 +156,20 @@ impl<W: Write> Writer<'_, W> {
             // A changed directory's names are listed; an image directory
             // moved is copied whole; one in place is walked only to the
             // changed directories under it.
-            let prefix = format!("{at}/");
-            let first_below = self.changed.range(prefix.clone()..).next();
-            let changed_below = first_below.is_some_and(|(p, _)| p.starts_with(&prefix));
             let image_dir = nodump && self.base.is_dir(ino);
-            let walk_image = image_dir && (moved || changed_below);
+            let walk_image = image_dir && (moved || self.changed_below(&at));
             if self.changed.contains_key(&at) || walk_image {
                 self.todo.push((at, ino, below));
             }
         }
         Ok(())
+    }
+
+    /// Whether a changed directory is under `path`.
+    fn changed_below(&self, path: &str) -> bool {
+        let prefix = format!("{path}/");
+        let first = self.changed.range(prefix.clone()..).next();
+        first.is_some_and(|(p, _)| p.starts_with(&prefix))
     }
 
     /// The image's inode `ino` at `path`, as a tar entry: a file (its data
@@ -231,7 +238,8 @@ pub(crate) fn layer(
     let changed = listings(listing)?;
     let tar = tar::Builder::new(out);
     let todo = vec![(String::new(), ROOT, Some(ROOT))];
-    let (copied, whiteouts) = (HashMap::new(), Vec::new());
+    let copied = HashMap::new();
+    let whiteouts = Vec::new();
     let mut w = Writer { base, changed, tar, copied, whiteouts, todo };
     // A worklist, not recursion: the guest makes the tree's depth.
     while let Some((path, ino, below)) = w.todo.pop() {
@@ -591,6 +599,20 @@ mod tests {
         assert_eq!(image.read("dir/sub/c"), some(b"c"));
         assert_eq!(image.read("dir/sub/d"), some(b"d"));
         assert_eq!(image.ino("old"), None);
+    }
+
+    /// A file deleted deep in unchanged image directories: only its own
+    /// directory is listed, and the walk reaches it through theirs.
+    #[test]
+    fn a_file_deleted_deep() {
+        let store = Store::new("deep");
+        let mut listing = Vec::new();
+        store.list(&mut listing, "old/dir/sub", Some("old/dir/sub"), &["b"], &[]);
+        let mut tar = dump();
+        dir(&mut tar, "old/dir/sub/");
+        let image = store.commit(tar, &listing);
+        assert_eq!(image.read("old/dir/sub/b"), None);
+        assert_eq!(image.read("old/dir/sub/d"), some(b"d"));
     }
 
     /// A hard link to an image file changes its link count, so both names

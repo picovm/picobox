@@ -104,11 +104,11 @@ pub(crate) fn unpack(tar: impl Read, path: &str, dest: &Path) -> Result<(), Box<
         let target = place(&base, source, &entry.path()?)?;
         if kind.is_dir() {
             match fs::create_dir(&target) {
-                Err(e) if !(e.kind() == io::ErrorKind::AlreadyExists && is_dir(&target)) => {
-                    return Err(e.into());
-                }
-                _ => dirs.push((target, entry.header().mode()?)),
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists && is_dir(&target) => {}
+                Err(e) => return Err(e.into()),
             }
+            dirs.push((target, entry.header().mode()?));
         } else if kind.is_hard_link() {
             let to = entry.link_name()?.ok_or("a hard link to nothing")?;
             fs::hard_link(place(&base, source, &to)?, &target)?;

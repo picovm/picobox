@@ -494,7 +494,8 @@ fn a_committed_image_runs() {
     let mut listing = b"/\0".to_vec();
     for e in tree.children(&tree.dinodes[ROOT as usize]) {
         let name = std::str::from_utf8(tree.name(e)).unwrap();
-        listing.extend(format!("{} d {name}\0", e.ino()).as_bytes());
+        let flag = if name == "etc" { "-" } else { "d" }; // its names changed
+        listing.extend(format!("{} {flag} {name}\0", e.ino()).as_bytes());
     }
     listing.extend(format!("{} - hello\0/etc\0", 1 << 20).as_bytes());
     for e in tree.children(&tree.dinodes[ino("etc") as usize]) {
