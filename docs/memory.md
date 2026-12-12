@@ -395,7 +395,7 @@ so that a mapping's flags can't disagree (a VMA is at most 56 bytes: the private
 variant's fields leave the enum's tag no spare value). The address space is shared
 by its threads and by a vfork child; the last process to let go of it
 frees it, off its page tables first
-(`process::end_process`). A range's VMAs are found by binary search
+(`task::end_process`). A range's VMAs are found by binary search
 (`overlapping`), and an unmap drains them from the list in place. Mappings of a file map its pages, as
 Linux's page cache does: a `MAP_SHARED` mapping maps them writable, in
 any process and across `fork`, so the mappings, `read`, and `write` see

@@ -187,7 +187,7 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_vfork => task::clone(regs, (CLONE_VM | CLONE_VFORK | SIGCHLD) as u64, 0, 0, 0, 0),
         __NR_execve => exec::execve(regs, a0, a1, a2),
         __NR_exit => task::exit(a0),
-        __NR_exit_group => task::end_process(task::exited_with(a0)), // every thread
+        __NR_exit_group => task::exit_group(a0),
         __NR_wait4 => task::wait4(a0, a1, a2, a3),
         __NR_waitid => task::waitid(a0, a1, a2, a3, a4),
         __NR_set_tid_address => task::set_tid_address(a0),

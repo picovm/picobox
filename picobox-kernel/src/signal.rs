@@ -309,7 +309,7 @@ pub(crate) fn send(pid: u32, sig: u32, thread: Option<(u32, Sender)>) {
 /// Returns whether the child is to be reaped now, as Linux does when the
 /// parent ignores SIGCHLD (SIG_IGN) or set SA_NOCLDWAIT, because no wait4
 /// will reap it.
-pub(crate) fn sigchld(parent: u32, child: ChildExit) -> bool {
+pub(crate) fn sigchld_reaps(parent: u32, child: ChildExit) -> bool {
     let p = find(parent).unwrap();
     p.signals.child_exit = child;
     let action = *p.signals.actions.get_mut(SIGCHLD);
@@ -423,7 +423,8 @@ const FP_XSTATE_MAGIC2: u32 = 0x4650_5845;
 pub fn rt_sigreturn(regs: &mut Regs) -> Result<u64> {
     let uc = regs.rsp; // the handler returned, so sp is at uc
     let Some(ucontext) = user::read_if_mapped::<[u64; UCONTEXT_SIZE as usize / 8]>(uc) else {
-        return end_process(SIGSEGV); // as for a frame that can't be written
+        end_process(SIGSEGV); // as for a frame that can't be written
+        return Ok(0);
     };
     regs.set_sigcontext(ucontext[UC_MCONTEXT..][..MC_REGS].try_into().unwrap());
     let t = current();
@@ -433,7 +434,8 @@ pub fn rt_sigreturn(regs: &mut Regs) -> Result<u64> {
         fp => user::read_if_mapped(fp).is_some_and(|area| t.context.set_area(Some(area))),
     };
     if !restored {
-        return end_process(SIGSEGV);
+        end_process(SIGSEGV);
+        return Ok(0);
     }
     t.context.restore_fpu_and_bases();
     Ok(regs.rax) // the syscall's result becomes rax, so return the restored one
@@ -452,7 +454,7 @@ pub fn sigaltstack(new: u64, old: u64) -> Result<u64> {
 /// block, run its handler. The frame, with the FPU state, goes on the
 /// program's stack, below its red zone, as Linux lays it out.
 pub fn deliver(regs: &mut Regs) {
-    // A loop, because when a thread is killed (`act_on` returns true) the
+    // A loop, because when a thread is killed (`act_on` looks again) the
     // next one runs, and its own signal is looked at here, not in a call
     // inside `kill_current` (a thousand kills in nested calls ran the debug
     // kernel's stack out: killmany.rs). After a signal that does nothing,
@@ -473,7 +475,7 @@ pub fn deliver(regs: &mut Regs) {
         }
         let sig = ready.trailing_zeros() + 1;
         let (code, from) = t.take(sig);
-        if !act_on(regs, sig, code, from) {
+        if act_on(regs, sig, code, from) == Acted::HandlerEntered {
             return;
         }
     }
@@ -487,24 +489,24 @@ pub fn fault(sig: u32, code: u32, addr: u64, regs: &mut Regs) {
     let dies = handler == SIG_DFL || handler == SIG_IGN || current().signals.mask & bit(sig) != 0;
     // This kills pid 1 too; a handler whose frame can't be written also
     // kills.
-    let ended = if dies { kill_current(regs, sig) } else { act_on(regs, sig, code, addr) };
-    if ended {
+    if dies {
+        kill_current(regs, sig);
         deliver(regs); // the next thread's signal
+    } else if act_on(regs, sig, code, addr) == Acted::LookAgain {
+        deliver(regs);
     }
 }
 
 /// Act on `sig` for the current thread: run its handler, or end the
 /// process if that is the default. `code` and `addr` are the si_code and
 /// third word of its siginfo: a fault's si_addr, or a sent signal's sender
-/// (si_pid and si_uid, `Sender`) with `take`'s SI_USER or SI_TKILL. Returns
-/// true if the caller should look again, because it killed the thread (the
-/// next one runs, and the caller delivers its signal) or the signal is one
-/// that does nothing.
-fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) -> bool {
+/// (si_pid and si_uid, `Sender`) with `take`'s SI_USER or SI_TKILL.
+fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) -> Acted {
     let t = current();
     let Action { handler, flags, restorer, mask } = *process().signals.actions.get_mut(sig);
     if handler == SIG_DFL && default_kills(process().pid, sig) {
-        return kill_current(regs, sig);
+        kill_current(regs, sig);
+        return Acted::LookAgain;
     }
     if handler == SIG_DFL || handler == SIG_IGN {
         // SIG_DFL (for a signal that does nothing) or SIG_IGN: the next
@@ -514,7 +516,7 @@ fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) -> bool {
         if t.pending() & !t.signals.mask == 0 {
             unmask();
         }
-        return true;
+        return Acted::LookAgain;
     }
     // A syscall waiting to run again ends with EINTR, unless the handler
     // asks for restarts (SA_RESTART) and the syscall restarts. Because it
@@ -562,7 +564,8 @@ fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) -> bool {
     let written =
         user::write_if_mapped(sp, &words) && user::write_if_mapped(fp, &fpstate(&t.context));
     if !written {
-        return kill_current(regs, SIGSEGV);
+        kill_current(regs, SIGSEGV);
+        return Acted::LookAgain;
     }
     // The handler starts with a fresh FPU, every exception masked, as on
     // Linux (the program's state is in the frame). Otherwise an exception
@@ -571,7 +574,17 @@ fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) -> bool {
     t.context.restore_fpu_and_bases();
     regs.enter_handler(handler, sp, [sig as u64, info, uc]);
     t.signals.mask |= bit(sig) | (mask & !UNBLOCKABLE);
-    false
+    Acted::HandlerEntered
+}
+
+/// What `act_on` did with a signal.
+#[derive(PartialEq)]
+enum Acted {
+    /// Its handler runs next.
+    HandlerEntered,
+    /// The caller looks again: the thread was killed (the next one runs,
+    /// and the caller delivers its signal), or the signal does nothing.
+    LookAgain,
 }
 
 /// The first four words of `sig`'s siginfo, for a handler's frame and for
@@ -587,10 +600,9 @@ fn siginfo(sig: u32, code: u32, addr: u64) -> [u64; 4] {
 
 /// Killed by `sig`: the process ends, and the next thread runs. Its own
 /// signal, if any, is for the caller to deliver (`deliver`'s loop).
-fn kill_current(regs: &mut Regs, sig: u32) -> bool {
-    let _ = end_process(sig);
+fn kill_current(regs: &mut Regs, sig: u32) {
+    end_process(sig);
     reschedule(regs);
-    true
 }
 
 fn fpstate(arch: &Context) -> [u8; FPSTATE_SIZE] {

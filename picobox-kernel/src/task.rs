@@ -222,7 +222,7 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
     }
     let has = |flag: u32| flags as u32 & flag != 0;
     // pid 1 has no parent to give its child, as Linux's: one with none
-    // would panic the kernel as it ends (`signal::sigchld`).
+    // would panic the kernel as it ends (`signal::sigchld_reaps`).
     if has(CLONE_PARENT) && process().pid == 1 {
         return Err(EINVAL);
     }
@@ -358,10 +358,16 @@ pub fn exit(code: u64) -> Result<u64> {
     // made is gone, even if its process lives on (a first thread leaving
     // before the others) or was never its own (a CLONE_THREAD one).
     wake_some(Key::Vfork(me.tid), 1);
-    if threads_of(me.pid()).next().is_some() {
-        return Ok(0);
+    if threads_of(me.pid()).next().is_none() {
+        end_process(exited_with(code));
     }
-    end_process(exited_with(code))
+    Ok(0)
+}
+
+/// exit_group: every thread ends, and so the process.
+pub fn exit_group(code: u64) -> Result<u64> {
+    end_process(exited_with(code));
+    Ok(0)
 }
 
 /// A struct rusage, as wait4, waitid, and getrusage write one: no times or
@@ -423,7 +429,7 @@ pub fn begin_new_exec() {
 }
 
 /// The wait status of a process that exited with `code`.
-pub(crate) fn exited_with(code: u64) -> u32 {
+fn exited_with(code: u64) -> u32 {
     (code as u32 & 0xff) << EXIT_SHIFT
 }
 
@@ -439,7 +445,7 @@ pub(crate) fn code_of(status: u32) -> u32 {
 /// End the current process, all its threads, with wait `status`: an exit
 /// code, or the signal that killed it. When pid 1 ends, the VM ends too
 /// (with `code_of` its status).
-pub(crate) fn end_process(status: u32) -> Result<u64> {
+pub(crate) fn end_process(status: u32) {
     user::put_back(0); // what a syscall absorbed, before its space goes
     let pid = process().pid;
     if pid == 1 {
@@ -468,12 +474,11 @@ pub(crate) fn end_process(status: u32) -> Result<u64> {
         ended.extend(child_exit(c).map(|child| (1, child)));
     }
     for (parent, child) in ended.into_iter().chain([own]) {
-        if signal::sigchld(parent, child) {
+        if signal::sigchld_reaps(parent, child) {
             TASKS.get().processes.retain(|c| c.get().pid != child.pid);
         }
         wait::wake(Key::Process(parent));
     }
-    Ok(0)
 }
 
 /// A child that has ended: child `pid`, any child if -1, any in this

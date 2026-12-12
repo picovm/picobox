@@ -376,7 +376,7 @@ in the run's console (not at the fault, which may come in the middle of a
 copy into the hypercall buffer, a write to stdout's), and
 the syscall tests fail on one but in the programs that probe on purpose. As
 the syscall returns (`user::absorbing`, around every syscall: a result or
-a wait), and as a process ends (`process::end_process`, before its space
+a wait), and as a process ends (`task::end_process`, before its space
 is let go or handed back to a vfork parent), the entries are put back
 and the frame is zeroed (`user::put_back`); as it returns, the syscall
 fails, `EFAULT`, however many pages

@@ -33,7 +33,8 @@ pub fn execve(regs: &mut Regs, path: u64, argv: u64, envp: u64) -> Result<u64> {
     // Where the program couldn't be placed, the process is killed with
     // SIGSEGV, as on Linux.
     let Some((entry, sp)) = exec(user::path(path)?, argv, envp)? else {
-        return task::end_process(SIGSEGV);
+        task::end_process(SIGSEGV);
+        return Ok(0);
     };
     task::begin_new_exec();
     *regs = Regs::new(entry, sp);

@@ -175,7 +175,7 @@ pub fn reschedule(regs: &mut Regs) {
         if current().can_run() && !(yielded && wait::wakes() == wakes_before) {
             break TASKS.get().current.get();
         }
-        if idle_until_event(yielded) {
+        if idle_until_event(yielded) == Idled::YielderGoesOn {
             break TASKS.get().current.get();
         }
     };
@@ -235,32 +235,31 @@ fn next_runnable() -> Option<usize> {
 /// No thread can run, so wait for the host channels that programs wait on
 /// (sockets, stdin) up to the earliest timeout or timer, and let as much
 /// time pass as the wait took; if no channel is ready, jump to that time.
-/// Returns true when the yielder goes on, and false to look again (a
-/// channel is ready, or memory was given back: `net::poll_host`). A
-/// yielding thread lets at most `YIELD_WAIT` pass (or less, up to the
-/// soonest deadline), waiting on the channels if any are awaited, and goes
-/// on unless one is ready. A jump to the deadline would time out a read
-/// whose bytes are real milliseconds away, and a wait until it would stall
-/// a yielder that has work (processes.md). With no timeout, every thread
-/// is blocked for good (nothing will wake them), so the run ends as
-/// killed, as a harness's timeout would end it (by design, as running out
-/// of memory ends it).
-fn idle_until_event(yielded: bool) -> bool {
+/// The yielder goes on, or the caller looks again (a channel is ready, or
+/// memory was given back: `net::poll_host`). A yielding thread lets at
+/// most `YIELD_WAIT` pass (or less, up to the soonest deadline), waiting on
+/// the channels if any are awaited, and goes on unless one is ready. A
+/// jump to the deadline would time out a read whose bytes are real
+/// milliseconds away, and a wait until it would stall a yielder that has
+/// work (processes.md). With no timeout, every thread is blocked for good
+/// (nothing will wake them), so the run ends as killed, as a harness's
+/// timeout would end it (by design, as running out of memory ends it).
+fn idle_until_event(yielded: bool) -> Idled {
     let deadlines = TASKS.get().threads.iter().filter_map(Thread::deadline);
     let soonest = deadlines.chain(time::next_alarm()).min();
     let left = soonest.map(|when| when.saturating_sub(time::monotonic()));
     if yielded {
         let wait = left.map_or(YIELD_WAIT, |left| left.min(YIELD_WAIT));
         match poll_blocked(Some(wait)) {
-            net::Waited::Ready => return false,
+            net::Waited::Ready => return Idled::LookAgain,
             net::Waited::TimedOut => {}
             // Nothing is awaited, so the time passes here.
             net::Waited::NothingAwaited => time::jump_to(time::monotonic() + wait),
         }
-        return true;
+        return Idled::YielderGoesOn;
     }
     if let net::Waited::Ready = poll_blocked(left) {
-        return false;
+        return Idled::LookAgain;
     }
     let Some(when) = soonest else {
         log!("every thread is blocked for good: the run ends, killed");
@@ -268,7 +267,14 @@ fn idle_until_event(yielded: bool) -> bool {
     };
     time::jump_to(when);
     fire_alarms();
-    false
+    Idled::LookAgain
+}
+
+/// What `idle_until_event` came to.
+#[derive(PartialEq)]
+enum Idled {
+    YielderGoesOn,
+    LookAgain,
 }
 
 /// Wait up to `wait` (none means no limit) for the host channels that
