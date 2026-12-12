@@ -45,7 +45,7 @@ pub struct Files {
     root: VnodeRef,
     pub umask: u32,
     /// Its soft RLIMIT_NOFILE: an fd at or past it is EMFILE.
-    nofile: usize,
+    pub nofile: usize,
 }
 
 /// pid 1's, our init's: the VMM's channels as sockets
@@ -62,16 +62,6 @@ pub fn init() -> Files {
         umask: 0o022,
         nofile: SOFT_FDS,
     }
-}
-
-/// The process's soft RLIMIT_NOFILE (`Files.nofile`).
-pub fn nofile() -> usize {
-    files().nofile
-}
-
-/// prlimit64's new soft limit, which it checked is at most the hard.
-pub fn set_nofile(soft: usize) {
-    files().nofile = soft;
 }
 
 pub fn close(fd: u64) -> Result<u64> {
