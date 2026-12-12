@@ -82,6 +82,21 @@ with kernook.run(image) as env:
     except kernook.Error as e:
         assert "no such environment" in str(e), e
 
+# memory: bytes, or a size as `nook run -m` takes it.
+for memory in [256 << 20, "256m"]:
+    with kernook.run(image, memory=memory) as env:
+        assert env.exec(["true"]).exit_code == 0
+try:
+    kernook.run(image, memory="lots")
+    raise AssertionError("ran with memory='lots'")
+except kernook.Error as e:
+    assert "not a size" in str(e), e
+try:
+    kernook.run(image, detach=True, timeout=1)  # a kill would miss its forked server
+    raise AssertionError("a detached start with a timeout")
+except ValueError:
+    pass
+
 detached = kernook.run(image, detach=True)
 same = kernook.Env.open(detached.id)
 assert same.exec(["true"]).exit_code == 0

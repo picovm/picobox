@@ -11,6 +11,7 @@ use pyo3::exceptions::{PyOSError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 use std::collections::BTreeMap;
+use std::fs;
 use std::io::{self, Read};
 use std::path::PathBuf;
 use std::process::{self, Child, Command, Stdio};
@@ -99,12 +100,11 @@ impl Env {
         if argv.iter().chain([&cwd]).any(|arg| arg.len() >= MAX_ARG_STRLEN) {
             return Err(PyOSError::new_err((E2BIG, "Argument list too long")));
         }
-        let within = timeout.map(Duration::try_from_secs_f64).transpose();
-        let within = within.map_err(|e| PyValueError::new_err(format!("timeout: {e}")))?;
+        let within = limit(timeout)?;
         let env = self.env.clone();
         let (ran, out, err) = py.detach(|| match within {
             None => exec(&env, &cwd, &argv, &stdin),
-            Some(limit) => exec_within(env, cwd, argv, stdin, limit),
+            Some(limit) => exec_within(env, cwd, argv, stdin, limit, self.server_pid()),
         });
         let failed = match ran {
             Ok((code, position)) => {
@@ -118,7 +118,9 @@ impl Env {
             }
             Err(e) if e.kind() == io::ErrorKind::TimedOut => {
                 py.detach(|| self.reap());
-                let why = format!("Command timed out after {} seconds", timeout.unwrap());
+                // The server's threads, if this process started it.
+                let threads = e.to_string();
+                let why = format!("Command timed out after {} seconds{threads}", timeout.unwrap());
                 Timeout::new_err(why)
             }
             Err(e) => ended(e),
@@ -188,6 +190,13 @@ impl Env {
         Env { env, server: Mutex::new(None) }
     }
 
+    /// The pid of the `nook` this process started, if any (the lock let
+    /// go at once: commands at once each have their own limit).
+    fn server_pid(&self) -> Option<u32> {
+        let server = self.server.lock().unwrap_or_else(PoisonError::into_inner);
+        server.as_ref().map(Child::id)
+    }
+
     /// Wait for the `nook` this process started, if any, once it has ended.
     fn reap(&self) {
         let server = self.server.lock().unwrap_or_else(PoisonError::into_inner).take();
@@ -216,18 +225,22 @@ impl Snapshot {
 }
 
 /// A new environment of `image` (its command, or `args`), as `nook run -d`
-/// with those flags makes one; it ends with this process unless `detach`.
+/// with those flags makes one (`memory` in bytes, or a size as `-m` takes
+/// it: `8g`); it ends with this process unless `detach`. Not up within
+/// `timeout` seconds, its `nook` is killed and `Timeout` raised, saying
+/// what each of its threads was doing (not with `detach`: that `nook`
+/// forks the server, which the kill would miss).
 #[pyfunction]
 #[pyo3(signature = (
     image, args=Vec::new(), *, memory=None, addr=None, seed=None, record=None,
-    cwd=None, name=None, entrypoint=None, log=false, detach=false,
+    cwd=None, name=None, entrypoint=None, log=false, detach=false, timeout=None,
 ))]
 #[allow(clippy::too_many_arguments)] // Python's keywords, `nook run`'s flags
 fn run(
     py: Python<'_>,
     image: String,
     args: Vec<String>,
-    memory: Option<u64>,
+    memory: Option<Bound<'_, PyAny>>,
     addr: Option<String>,
     seed: Option<u32>,
     record: Option<PathBuf>,
@@ -236,10 +249,16 @@ fn run(
     entrypoint: Option<String>,
     log: bool,
     detach: bool,
+    timeout: Option<f64>,
 ) -> PyResult<Env> {
+    if detach && timeout.is_some() {
+        return Err(PyValueError::new_err("timeout: not with detach"));
+    }
+    let memory = memory.map(|size| size.str()).transpose()?;
+    let memory = memory.map(|size| size.to_string());
     let mut flags: Vec<String> = Vec::new();
     let options = [
-        ("-m", memory.map(|bytes| bytes.to_string())),
+        ("-m", memory),
         ("--addr", addr),
         ("--seed", seed.map(|seed| seed.to_string())),
         ("--record", record.map(|path| path.to_string_lossy().into_owned())),
@@ -255,7 +274,8 @@ fn run(
     if log {
         flags.push("--log".into());
     }
-    started(py, &["run", "-d"], [flags, vec![image], args].concat(), detach)
+    let rest = [flags, vec![image], args].concat();
+    started(py, &["run", "-d"], rest, detach, limit(timeout)?)
 }
 
 /// A new environment from the checkpoint at `path` (`Env.checkpoint`), as
@@ -263,7 +283,7 @@ fn run(
 #[pyfunction]
 #[pyo3(signature = (path, *, detach=false))]
 fn restore(py: Python<'_>, path: PathBuf, detach: bool) -> PyResult<Env> {
-    started(py, &["branch"], vec![path.to_string_lossy().into_owned()], detach)
+    started(py, &["branch"], vec![path.to_string_lossy().into_owned()], detach, None)
 }
 
 /// The recorded environment of `journal` as it was at position `at` (a
@@ -273,13 +293,20 @@ fn restore(py: Python<'_>, path: PathBuf, detach: bool) -> PyResult<Env> {
 #[pyo3(signature = (journal, at, *, detach=false))]
 fn replay(py: Python<'_>, journal: PathBuf, at: u64, detach: bool) -> PyResult<Env> {
     let journal = journal.to_string_lossy().into_owned();
-    started(py, &["branch"], vec![journal, "--at".into(), at.to_string()], detach)
+    started(py, &["branch"], vec![journal, "--at".into(), at.to_string()], detach, None)
 }
 
 /// The environment `nook <subcommand> <rest>` starts (`run -d` or
 /// `branch`), with `--end-with` this process unless `detach`: then `nook`
 /// serves it itself, this process's child to its end, which it ends with.
-fn started(py: Python<'_>, subcommand: &[&str], rest: Vec<String>, detach: bool) -> PyResult<Env> {
+/// Past `limit`, the `nook` is killed and the error is `Timeout`.
+fn started(
+    py: Python<'_>,
+    subcommand: &[&str],
+    rest: Vec<String>,
+    detach: bool,
+    limit: Option<Duration>,
+) -> PyResult<Env> {
     let ends_with =
         if detach { vec![] } else { vec!["--end-with".into(), process::id().to_string()] };
     let nook = nook(py)?;
@@ -289,9 +316,22 @@ fn started(py: Python<'_>, subcommand: &[&str], rest: Vec<String>, detach: bool)
         command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut server = spawn(command)?;
         // To its end: the id once the environment is up (the server's
-        // stdout then /dev/null), or nothing.
-        let mut id = String::new();
-        server.stdout.take().unwrap().read_to_string(&mut id)?;
+        // stdout then /dev/null), or nothing; read by a thread of its own,
+        // for a start stuck past `limit` (Duration::MAX: none).
+        let mut stdout = server.stdout.take().unwrap();
+        let (read, said) = mpsc::channel();
+        thread::spawn(move || {
+            let mut id = String::new();
+            let _ = read.send(stdout.read_to_string(&mut id).map(|_| id));
+        });
+        let Ok(id) = said.recv_timeout(limit.unwrap_or(Duration::MAX)) else {
+            let seconds = limit.unwrap().as_secs_f64();
+            let why = format!("nook {} passed {seconds} s{}", subcommand[0], threads(server.id()));
+            let _ = server.kill();
+            server.wait()?;
+            return Err(Timeout::new_err(why));
+        };
+        let id = id?;
         if id.trim().is_empty() {
             let mut why = String::new();
             server.stderr.take().unwrap().read_to_string(&mut why)?;
@@ -366,13 +406,15 @@ fn exec(env: &env::Env, cwd: &str, argv: &[String], stdin: &[u8]) -> Exec {
 /// `exec`, on a thread of its own, for at most `limit`: past it the
 /// environment is stopped (`nook stop` kills one too busy to answer),
 /// which ends the command, and the error is `TimedOut`, with what the
-/// command printed until then.
+/// command printed until then and, its message, what each thread of the
+/// `server` (its pid, if this process started it) was doing.
 fn exec_within(
     env: env::Env,
     cwd: String,
     argv: Vec<String>,
     stdin: Vec<u8>,
     limit: Duration,
+    server: Option<u32>,
 ) -> Exec {
     let (done, ran) = mpsc::channel();
     let command = {
@@ -382,10 +424,39 @@ fn exec_within(
     if let Ok(ran) = ran.recv_timeout(limit) {
         return ran;
     }
+    let threads = server.map(threads).unwrap_or_default();
     let _ = env.stop();
     let _ = command.join(); // the command ends with its environment
     let (_, out, err) = ran.recv().unwrap();
-    (Err(io::ErrorKind::TimedOut.into()), out, err)
+    (Err(io::Error::new(io::ErrorKind::TimedOut, threads)), out, err)
+}
+
+/// `timeout` seconds, if given.
+fn limit(timeout: Option<f64>) -> PyResult<Option<Duration>> {
+    let limit = timeout.map(Duration::try_from_secs_f64).transpose();
+    limit.map_err(|e| PyValueError::new_err(format!("timeout: {e}")))
+}
+
+/// What each thread of process `pid` is doing, for a start or a command
+/// stuck past its limit: a line each, after "; its threads:", of its
+/// ids, state, kernel wait, and CPU ticks (Yama lets a user read neither
+/// a stack nor a syscall: for the guest's side, record the start and
+/// `nook replay --trace` its journal).
+fn threads(pid: u32) -> String {
+    let mut said = String::from("; its threads:");
+    let tasks = fs::read_dir(format!("/proc/{pid}/task")).into_iter().flatten().flatten();
+    for task in tasks {
+        let stat = fs::read_to_string(task.path().join("stat")).unwrap_or_default();
+        let wait = fs::read_to_string(task.path().join("wchan")).unwrap_or_default();
+        // After the command's name (which may hold spaces): the state
+        // first, user and system ticks 12th and 13th.
+        let after_name = stat.rsplit_once(") ").map_or("", |(_, fields)| fields);
+        let fields: Vec<&str> = after_name.split(' ').collect();
+        let tick = |i: usize| fields.get(i).and_then(|n| n.parse::<u64>().ok()).unwrap_or(0);
+        let tid = task.file_name().to_string_lossy().into_owned();
+        said += &format!("\n{pid}/{tid} {} {wait} {}", fields[0], tick(11) + tick(12));
+    }
+    said
 }
 
 /// An error of the control socket or its server: `Error` for an

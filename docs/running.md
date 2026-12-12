@@ -396,8 +396,10 @@ ABI, one build for every Python from 3.9), so a Python harness drives
 environments with the client `nook` is, no protocol of its own:
 
 - `kernook.run(image, args=[], *, memory=, addr=, seed=, record=, cwd=,
-  name=, entrypoint=, log=, detach=False) -> Env`, `nook run -d`'s
-  flags; `kernook.restore(path)` (`nook branch <file>`) and
+  name=, entrypoint=, log=, detach=False, timeout=None) -> Env`, `nook
+  run -d`'s flags (`memory` in bytes, or a size as `-m` takes it: `8g`);
+  not up within `timeout` seconds, its `nook` is killed and
+  `kernook.Timeout` raised (not with `detach`, whose `nook` forks); `kernook.restore(path)` (`nook branch <file>`) and
   `kernook.replay(journal, at=position)` (`nook branch <journal>
   --at`), each with `detach=` too;
 - `Env.open(id)`, `.id`; `.exec(argv, cwd=None, env=None, stdin=b"",
@@ -409,7 +411,10 @@ environments with the client `nook` is, no protocol of its own:
   runs the command under `env K=V...`, as `nook exec -e`; an argument
   (or `cwd`) of 128 KiB or more is `OSError` E2BIG, as `nook exec`'s
   execve refuses it; past `timeout` seconds the environment is stopped
-  (nothing ends a command alone) and `kernook.Timeout` raised.
+  (nothing ends a command alone) and `kernook.Timeout` raised. A start's
+  or (of an environment this process started) a command's `Timeout`
+  says what each thread of the `nook` serving it was doing (its state,
+  kernel wait, and CPU ticks, from /proc), read before it is ended.
 - Errors: `kernook.Error` (a `RuntimeError`) for a start that failed
   (`nook`'s error), an environment not there or ended ("no such
   environment", "the command ended unfinished"), and `kernook.Timeout`
