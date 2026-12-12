@@ -831,3 +831,38 @@ mod tests {
         assert_eq!(runs, vec![HUGE_PAGE_SIZE..2 * HUGE_PAGE_SIZE, 3 * HUGE_PAGE_SIZE..ram]);
     }
 }
+
+/// Kani's proof of what fuzz/decode.rs samples of
+/// RELEASE: its runs are whole 2 MiB pages within RAM, for any RAM size
+/// and any four pages. std's sort_unstable is stubbed by an insertion
+/// sort (the same result, so the proof trusts std's): symbolic, it took
+/// symex past 4.5 GB at two pages. Not reached even so: symex then takes
+/// 9 to 21 s, but the SAT conversion passes 8 GB within 50 s at two,
+/// three, and four pages.
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    fn insertion_sort<T: Ord>(v: &mut [T]) {
+        for i in 1..v.len() {
+            let mut j = i;
+            while j > 0 && v[j - 1] > v[j] {
+                v.swap(j - 1, j);
+                j -= 1;
+            }
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(6)]
+    #[kani::stub(<[u64]>::sort_unstable, insertion_sort)]
+    fn release_runs_are_whole_pages_of_ram() {
+        let ram: u64 = kani::any();
+        let pages = kani::any::<[u64; 4]>().map(u64::to_le_bytes);
+        let pages = &pages[..kani::any_where(|&n: &usize| n <= 4)];
+        for run in runs(pages, ram) {
+            assert!(run.start < run.end && run.end <= ram);
+            assert!(run.start % HUGE_PAGE_SIZE == 0 && run.end % HUGE_PAGE_SIZE == 0);
+        }
+    }
+}
