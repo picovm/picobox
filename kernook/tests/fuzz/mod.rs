@@ -7,7 +7,7 @@
 
 use crate::respond::{Input, Live, Source};
 use kernook_abi::*;
-use kernook_vmm::{Mmap, Ran, hypercall};
+use kernook_vmm::{Memory, Mmap, Ran, hypercall};
 use std::io::{self, Write};
 use std::mem::offset_of;
 use std::net::{Ipv4Addr, TcpListener, UdpSocket};
@@ -66,8 +66,9 @@ pub fn steps(mut bytes: &[u8]) {
     }
     let (rw, private) =
         (libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS);
-    let mut memory = Mmap::new(RAM + PAGE_SIZE as usize, rw, private, -1).unwrap();
-    let guard = memory.ram_mut(RAM).as_mut_ptr_range().end;
+    let map = Mmap::new(RAM + PAGE_SIZE as usize, rw, private, -1).unwrap();
+    let mut memory = Memory { map, ram: RAM as u64 };
+    let guard = memory.ram_mut().as_mut_ptr_range().end;
     assert_eq!(unsafe { libc::mprotect(guard.cast(), PAGE_SIZE as usize, libc::PROT_NONE) }, 0);
     let mut host = Live::new(Stdin(0));
     // Giving back within a POLL's millisecond (below), so it is reached.
@@ -78,7 +79,7 @@ pub fn steps(mut bytes: &[u8]) {
         let written = u16::from_le_bytes(word(&mut bytes)) as usize;
         let written = take(&mut bytes, written);
         let area = HYPERCALL_AREA.0 as usize;
-        let buf = &mut memory.ram_mut(RAM)[area..][..size_of::<Shared>()];
+        let buf = &mut memory.ram_mut()[area..][..size_of::<Shared>()];
         buf[..written.len()].copy_from_slice(written);
         let Request { op, flags, .. } = Request::read(buf);
         let data = &mut buf[REQUEST_HEAD..];
@@ -100,13 +101,13 @@ pub fn steps(mut bytes: &[u8]) {
             data[..8].copy_from_slice(&(timeout % 1_000_000).to_le_bytes());
         }
         // A stop comes after a response: the VM goes on as from any.
-        match hypercall(&mut memory, RAM as u64, &mut host, &port) {
+        match hypercall(&mut memory, &mut host, &port) {
             Ok(None | Some(Ran::Stopped | Ran::Probe(_) | Ran::Signal)) => {}
             Ok(Some(Ran::Exited(_))) => return,
             Err(e) => panic!("the host's error, not the guest's: {e}"),
         }
         let response = area + offset_of!(Shared, response);
-        let Response { result, .. } = Response::read(&memory.ram_mut(RAM)[response..]);
+        let Response { result, .. } = Response::read(&memory.ram_mut()[response..]);
         assert!(result >= -4095, "{result}");
     }
 }

@@ -14,7 +14,7 @@ counted with the VMM. Its code:
 
 | File | Its job |
 |---|---|
-| `kernook-vmm/src/lib.rs` | in this order: the Policy section (the port write's length, `request_len`; each response against its call, `check_response`; RELEASE's range check, `runs`; the MSRs the guest may touch are abi's `GUEST_MSRS`, which the x86 section's `msr_filter` installs), which checks what needs the VM's facts and never acts: with abi's `decode`, what a security review reads; the `Host` and `Vm`'s run loop, which hands the guest's calls to it (output to its `output`, the rest to its `respond`), with `hypercall` and `release`; the lifecycle (`save`, `freeze`, the `Frozen` a branch or snapshot copies, `Frozen::resume`); memory (guest RAM and the image, `Mmap` and `Image`, and the KVM VM's slots, `kvm_vm`); x86 and KVM (the CPUID, `PINNED`; the boot page tables, `boot_page_tables`; the vCPU in 64-bit mode, `create_vcpu`, and its state for a branch; `msr_filter`); last, the constants the run loop uses on a probe's exit (the host arms the probes, sets the signal mask, and reads the registers itself, in `kernook/src/profile.rs`, through `Vm::vcpu`) |
+| `kernook-vmm/src/lib.rs` | in this order: the Policy section (the port write's length, `request_len`; each response against its call, `check_response`; RELEASE's range check, `runs`; the MSRs the guest may touch are abi's `GUEST_MSRS`, which the x86 section's `msr_filter` installs), which checks what needs the VM's facts and never acts: with abi's `decode`, what a security review reads; the `Host` and `Vm`'s run loop, which hands the guest's calls to it (output to its `output`, the rest to its `respond`), with `hypercall` and `release`; the lifecycle (`save`, `freeze`, the `Frozen` a branch or snapshot copies, `Frozen::resume`); memory (guest RAM and the image, `Memory`, over an `Mmap`, and `Image`, and the KVM VM's slots, `kvm_vm`); x86 and KVM (the CPUID, `PINNED`; the boot page tables, `boot_page_tables`; the vCPU in 64-bit mode, `create_vcpu`, and its state for a branch; `msr_filter`); last, the constants the run loop uses on a probe's exit (the host arms the probes, sets the signal mask, and reads the registers itself, in `kernook/src/profile.rs`, through `Vm::vcpu`) |
 | `kernook/src/respond.rs` | `Live`, a live host: a `Source`'s output and stdin (`output`, `stdin`, `stdin_fd`, `now`), the VM's sockets, and the give-back policy, responding to a read of stdin itself and the rest by `Net` (a POLL cut short by the policy); and `Net`: the guest's dialed channels as host sockets, each call on one passed to its socket, and POLL's poll of them, of their edges, and of stdin's fd, polled again for the time left after a signal (a branch's copy starts with none) |
 | `kernook-abi` | what both sides share, in four modules that lib.rs re-exports (every path `kernook_abi::X`): `hypercall.rs`, the calls (the port; the op numbers and `OP_NAMES`, made together from one list by `operations!`; POLL's constants, `MAX_WRITE` and `MAX_READ`, the fixed channels and `POLL_ROOM`; the call area, `Shared`; `Channel` (one from boot or dialed: `dialed` says which), `Kind`, `How`; and `Hypercall`, with `encode`, `decode`, and `brings_input`, the time rule) and the request and response heads (`Request` and `Response`, each read and written a field at a time, little-endian, by `read` and `write`, with no unsafe; the live host's constructor `Response::to`; a POLL pair, made by `pair` and read by `interest`); `address.rs`, internet addresses as sockaddrs (`inet_addr`, `sockaddr`; a sockaddr's family, `FAMILY_LEN` and `is_family`) and the guest's own (`GUEST_IP`, `is_own_addr`); `memory.rs`, the memory layout (the first 2 MiB's table, `FRAME_LISTS` and its parts, the page tables' entry bits); and `boot.rs`, the boot block (with `read_head` and `write_head`, unsafe, for it and the kernel's own structs) and the state the kernel starts in (the CPU state both set up: segment selectors, XCR0, the syscall MSRs and `GUEST_MSRS`, all the guest may touch; the release programs see); Kani's proofs in `proofs.rs` |
 
@@ -32,7 +32,7 @@ Before the guest starts, the host gives `Vm::new` the kernel binary
 (`nook` embeds it, `kernook::KERNEL`; the VMM doesn't build or choose it)
 as a file, `Image::kernel` (written once per kernel into the data
 directory, `kernook::kernel`), which the VMM maps copy-on-write over
-`KERNEL_SLOT`'s start (`Mmap::memory`, a checkpoint's memory too): a
+`KERNEL_SLOT`'s start (`Memory::new`, a checkpoint's memory too): a
 start copies none of it, the guest's writes (.data, .bss) copy a page
 each, its code never does, and it stays RAM in one KVM slot with the
 rest, shared by a branch's fork, its touched pages in a checkpoint
@@ -83,7 +83,7 @@ written a field at a time with no unsafe; `read_head` and
 references), so each call says so for its type. 82 blocks and 2 impls:
 `kernook-vmm` 15 and `Mmap`'s Send and Sync
 (guest memory through `Mmap`'s pointer: the call area, RELEASE's
-madvise, the mapping itself and `ram_mut`, its RAM alone, read-write;
+madvise, the mapping itself and `Memory::ram_mut`, its RAM alone, read-write;
 kvm-ioctls' `set_xsave` and `set_user_memory_region`;
 the boot block's head), `kernook-abi` 4, all in boot.rs (`read_head`
 and `write_head`, and the boot block's read and write), `kernook-image` 4 (the metadata read in place,
@@ -351,7 +351,7 @@ never asks for (`network.md`; `design.md`'s Limits says what a guest
 reaches).
 
 The VMM's state is one struct, `Vm` (`kernook-vmm/src/lib.rs`): the vCPU,
-the KVM VM, and guest memory (RAM and the image) with RAM's size; a
+the KVM VM, and guest memory (RAM and the image, with RAM's size: `Memory`); a
 hypercall is a function of the memory alone (`hypercall`), so the fuzzer
 drives one with no vCPU (the guest's dialed channels are a live host's,
 below). Everything else (the file tree, processes, time, even
@@ -388,7 +388,7 @@ which `Frozen::resume` makes a VM again in the process that calls it:
 a branch's child at once, a snapshot's for each copy. Its parts are
 public, and the vCPU's state is plain bytes (`Cpu` is `repr(C)`), so the host
 writes one out as a checkpoint and builds one again over fresh memory
-(`Mmap::memory`) to resume (`running.md`).
+(`Memory::new`) to resume (`running.md`).
 
 
 CPUID is not the host's but a fixed table, `PINNED` in lib.rs's x86 and KVM section, the
@@ -470,7 +470,7 @@ sample costs a return to the VMM, about a call's cost (the measurements).
 ## Memory map and boot
 
 Guest physical memory (`kernook-abi`) is RAM at 0, then the image, right
-after it: one host mapping (`Mmap::memory`), anonymous and
+after it: one host mapping (`Memory::new`), anonymous and
 `MAP_NORESERVE`, with the image's layers' files and its metadata mapped
 private and read-only over the range past RAM, each from a 2 MiB
 boundary (the gaps between, under 2 MiB each, never backed) and with

@@ -154,9 +154,7 @@ pub struct Vm {
     vcpu: VcpuFd,
     #[expect(dead_code, reason = "kept open: the vCPU belongs to it")]
     kvm: VmFd,
-    memory: Mmap,
-    /// RAM's size: where the image starts.
-    ram: u64,
+    memory: Memory,
 }
 
 impl Vm {
@@ -168,21 +166,21 @@ impl Vm {
     pub fn new(image: &Image, boot: &[u8]) -> Result<Self, Box<dyn Error>> {
         // SAFETY: a Boot is integers alone (packed: no padding; `log` a byte).
         let ram = unsafe { read_head::<Boot>(boot) }.ram;
-        let mut memory = Mmap::memory(ram as usize, image)?;
-        let mem = memory.ram_mut(ram as usize);
+        let mut memory = Memory::new(ram, image)?;
+        let mem = memory.ram_mut();
         mem[HYPERCALL_AREA.0 as usize..][..boot.len()].copy_from_slice(boot);
         boot_page_tables(mem);
 
-        let vm = kvm_vm(&memory, ram)?;
+        let vm = kvm_vm(&memory)?;
         let vcpu = create_vcpu(&vm)?;
-        Ok(Vm { vcpu, kvm: vm, memory, ram })
+        Ok(Vm { vcpu, kvm: vm, memory })
     }
 
     /// The guest's memory (RAM, then the image), as this process has it:
     /// the host reads the kernel's words in it (a trace's, a profile's)
     /// and measures what it holds of it.
     pub fn guest_memory(&self) -> &[u8] {
-        &self.memory
+        &self.memory.map
     }
 
     /// The vCPU: the host's profiler and trace (`kernook/src/profile.rs`)
@@ -203,7 +201,7 @@ impl Vm {
             };
             match exit {
                 VcpuExit::IoOut(HYPERCALL_PORT, port) => {
-                    if let Some(exit) = hypercall(&mut self.memory, self.ram, host, port)? {
+                    if let Some(exit) = hypercall(&mut self.memory, host, port)? {
                         return Ok(exit);
                     }
                 }
@@ -233,20 +231,18 @@ impl Vm {
 }
 
 /// The guest's hypercall, `port` its port write (the request's length),
-/// on its `memory` (`ram` of it RAM): responded to (None), or the VM's end
-/// (a refused request among them; a response `check_response` refuses is the
-/// host's `Err`). A function of the memory alone, so fuzz/ drives one
-/// with no KVM.
+/// on its `memory`: responded to (None), or the VM's end (a refused
+/// request among them; a response `check_response` refuses is the host's
+/// `Err`). A function of the memory alone, so fuzz/ drives one with no KVM.
 pub fn hypercall(
-    memory: &mut Mmap,
-    ram: u64,
+    memory: &mut Memory,
     host: &mut dyn Host,
     port: &[u8],
 ) -> Result<Option<Ran>, Box<dyn Error>> {
-    // SAFETY: the call area is within `memory`'s RAM (a VM's; the fuzz
-    // targets map RAM alone), and Shared is bytes alone; the guest is
+    // SAFETY: the call area is within `memory`'s RAM, mapped read-write
+    // (a VM's, or a fuzz target's), and Shared is bytes alone; the guest is
     // stopped, and no reference of ours to RAM lives across this call.
-    let shared = unsafe { &mut *memory.ptr.add(HYPERCALL_AREA.0 as usize).cast::<Shared>() };
+    let shared = unsafe { &mut *memory.map.ptr.add(HYPERCALL_AREA.0 as usize).cast::<Shared>() };
     let request = request_len(port).map(|len| &shared.request[..len]);
     let call = match request.and_then(Hypercall::decode) {
         Ok(call) => call,
@@ -260,7 +256,7 @@ pub fn hypercall(
             (Response::to(&call, bytes.len() as i64, 0), Then::Run)
         }
         Hypercall::Release { pages } => {
-            release(pages, memory, ram, host.drop_released());
+            release(pages, memory, host.drop_released());
             (Response::to(&call, size_of_val(pages) as i64, 0), Then::Run)
         }
         Hypercall::Exit { code } => return Ok(Some(Ran::Exited(Exit::Code(code)))),
@@ -283,10 +279,10 @@ pub fn hypercall(
 /// use pays for in EPT faults. `drop`: dropped at once
 /// (MADV_DONTNEED), for pages a fork shares, which MADV_FREE leaves and
 /// a write then copies; the next use is a fresh page.
-fn release(pages: &[[u8; 8]], memory: &Mmap, ram: u64, drop: bool) {
+fn release(pages: &[[u8; 8]], memory: &Memory, drop: bool) {
     let advice = if drop { libc::MADV_DONTNEED } else { libc::MADV_FREE };
-    for run in runs(pages, ram) {
-        let addr = memory.ptr.wrapping_add(run.start as usize);
+    for run in runs(pages, memory.ram) {
+        let addr = memory.map.ptr.wrapping_add(run.start as usize);
         // SAFETY: the run is RAM's (`runs`), the guest's to give up; no
         // reference of ours reads it after (the call area's bytes, if the
         // guest gave those, are read already).
@@ -302,8 +298,7 @@ fn release(pages: &[[u8; 8]], memory: &Mmap, ram: u64, drop: bool) {
 /// process holding one forks to `resume` it, so that it stays for the
 /// next; the host writes one out and reads it back as a checkpoint.
 pub struct Frozen {
-    pub memory: Mmap,
-    pub ram: u64,
+    pub memory: Memory,
     pub cpu: Cpu,
 }
 
@@ -338,16 +333,16 @@ impl Vm {
     /// made it) or keep as a snapshot. The VM holds no host sockets: the
     /// CLI's copy lets go of its own (`kernook/src/env/server.rs`'s `disown`).
     pub fn freeze(self, cpu: Cpu) -> Frozen {
-        Frozen { memory: self.memory, ram: self.ram, cpu }
+        Frozen { memory: self.memory, cpu }
     }
 }
 
 impl Frozen {
     /// A VM again, in a KVM VM of its own.
     pub fn resume(self) -> Result<Vm, Box<dyn Error>> {
-        let vm = kvm_vm(&self.memory, self.ram)?;
+        let vm = kvm_vm(&self.memory)?;
         let vcpu = restore(&vm, &self.cpu)?;
-        Ok(Vm { vcpu, kvm: vm, memory: self.memory, ram: self.ram })
+        Ok(Vm { vcpu, kvm: vm, memory: self.memory })
     }
 }
 
@@ -392,6 +387,13 @@ pub struct Mmap {
     len: usize,
 }
 
+/// Guest memory and RAM's size: the mapping's first `ram` bytes are RAM,
+/// the image past them (`new`).
+pub struct Memory {
+    pub map: Mmap,
+    pub ram: u64,
+}
+
 /// An image as a VM maps it into its disk: each of its files (its layers,
 /// oldest first, then its metadata) by fd and length, and where guest
 /// memory's 4 KiB pages end (abi's `small_pages_end`, which the host
@@ -406,13 +408,13 @@ pub struct Image {
 // SAFETY: the mapping is the Mmap's own, unmapped only by its drop; a
 // layer is mapped read-only, so VMs on several threads can share it, and
 // every write to guest RAM (the guest's in KVM_RUN, `hypercall`'s
-// response, `release`'s madvise, `new`'s copies) goes through the Vm that
-// owns it, under `&mut`.
+// response, `release`'s madvise, the copies through `Memory::ram_mut`) goes
+// through the `Memory` that owns it, under `&mut`.
 unsafe impl Send for Mmap {}
 // SAFETY: as Send's.
 unsafe impl Sync for Mmap {}
 
-impl Mmap {
+impl Memory {
     /// A VM's memory: `ram` bytes of zeroed RAM (but the kernel's slot, its
     /// file's, copy-on-write), then each of an image's
     /// files (its layers, then its metadata), each from a 2 MiB boundary,
@@ -426,12 +428,13 @@ impl Mmap {
     /// `SMALL_TOP`, where program pages start (frames go from the top down)
     /// and an idle shell holds a few hundred KB: whole 2 MiB pages there
     /// would cost each VM MBs for nothing.
-    pub fn memory(ram: usize, image: &Image) -> io::Result<Self> {
+    pub fn new(ram: u64, image: &Image) -> io::Result<Self> {
         const SMALL_TOP: usize = HUGE_PAGE_SIZE as usize;
+        let ram_len = ram as usize;
         let huge = HUGE_PAGE_SIZE as usize;
         let image_len =
             image.files.iter().fold(0usize, |end, (_, len)| end.next_multiple_of(huge) + len);
-        let len = ram + image_len;
+        let len = ram_len + image_len;
         let prot = libc::PROT_READ | libc::PROT_WRITE;
         let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
         // Whole 2 MiB pages, which Linux (6.7 on) places on a 2 MiB
@@ -439,12 +442,12 @@ impl Mmap {
         // host addresses agree within it. The tail is unmapped after: left,
         // it merged with writable memory mapped just past it (another VM's
         // RAM, in tests), which smaps then counted as this VM's.
-        let mut m = Self::new(len.next_multiple_of(huge), prot, flags, -1)?;
+        let mut m = Mmap::new(len.next_multiple_of(huge), prot, flags, -1)?;
         // SAFETY: the tail past `len` is the mapping's own, and no one's.
         unsafe { libc::munmap(m.ptr.wrapping_add(len).cast(), m.len - len) };
         m.len = len;
         let low = image.small_pages_end as usize;
-        let high = ram - SMALL_TOP;
+        let high = ram_len - SMALL_TOP;
         // SAFETY: a hint on the mapping's own range; nothing in it changes.
         unsafe { libc::madvise(m.ptr.wrapping_add(low).cast(), high - low, libc::MADV_HUGEPAGE) };
         // Flags of its own, too: the next VM's memory, placed just below
@@ -466,7 +469,7 @@ impl Mmap {
         for &(fd, len) in &image.files {
             at = at.next_multiple_of(huge);
             let flags = libc::MAP_PRIVATE | libc::MAP_FIXED;
-            let to = m.ptr.wrapping_add(ram + at).cast();
+            let to = m.ptr.wrapping_add(ram_len + at).cast();
             // SAFETY: MAP_FIXED over the mapping's own range past RAM, which
             // nothing has touched: the file's bytes go where zeros were.
             if unsafe { libc::mmap(to, len, libc::PROT_READ, flags, fd, 0) } == libc::MAP_FAILED {
@@ -477,9 +480,22 @@ impl Mmap {
             unsafe { libc::madvise(to, len, libc::MADV_HUGEPAGE) };
             at += len;
         }
-        Ok(m)
+        Ok(Memory { map: m, ram })
     }
 
+    /// RAM, to write: the image past it is read-only, so no `&mut`
+    /// reaches it.
+    pub fn ram_mut(&mut self) -> &mut [u8] {
+        let ram = self.ram as usize;
+        assert!(ram <= self.map.len, "RAM is in the mapping");
+        // SAFETY: the mapping's first `ram` bytes live as long as self and
+        // `&mut` borrows them alone; RAM is mapped read-write (`new`'s, or
+        // a caller's of `Mmap::new` with PROT_WRITE).
+        unsafe { slice::from_raw_parts_mut(self.map.ptr, ram) }
+    }
+}
+
+impl Mmap {
     pub fn new(len: usize, prot: i32, flags: i32, fd: i32) -> io::Result<Self> {
         let len = len.next_multiple_of(PAGE_SIZE as usize);
         // SAFETY: a new mapping, where the kernel chooses (no MAP_FIXED from
@@ -489,16 +505,6 @@ impl Mmap {
             return Err(io::Error::last_os_error());
         }
         Ok(Mmap { ptr: ptr as *mut u8, len })
-    }
-
-    /// The mapping's first `ram` bytes, RAM, to write: an image past it is
-    /// read-only, so no `&mut` reaches it.
-    pub fn ram_mut(&mut self, ram: usize) -> &mut [u8] {
-        assert!(ram <= self.len, "RAM is in the mapping");
-        // SAFETY: the mapping's first `ram` bytes live as long as self and
-        // `&mut` borrows them alone; RAM is mapped read-write (`memory`'s,
-        // or a caller's of `new` with PROT_WRITE).
-        unsafe { slice::from_raw_parts_mut(self.ptr, ram) }
     }
 }
 
@@ -518,25 +524,25 @@ impl Drop for Mmap {
     }
 }
 
-/// A KVM VM with `memory`: its first `ram` bytes, RAM, one memory slot,
-/// and the image another, read-only, so that a guest write to it is an
-/// exit (`run`'s unexpected one, `MmioWrite`) where the host would make a
-/// private copy (a slot's cost grows with its size on 6.8, not on 7.0:
-/// `docs/vmm.md`).
-fn kvm_vm(memory: &Mmap, ram: u64) -> Result<VmFd, Box<dyn Error>> {
+/// A KVM VM with `memory`: its RAM one memory slot, and the image another,
+/// read-only, so that a guest write to it is an exit (`run`'s unexpected
+/// one, `MmioWrite`) where the host would make a private copy (a slot's
+/// cost grows with its size on 6.8, not on 7.0: `docs/vmm.md`).
+fn kvm_vm(memory: &Memory) -> Result<VmFd, Box<dyn Error>> {
     let vm = Kvm::new()?.create_vm()?;
     // First: setting the filter waits out an SRCU grace period, which on
     // a VM with none yet is expedited (40 us); after the slots' it was a
     // normal one, 4 ms of every start (`vmm.md`).
     msr_filter(&vm)?;
-    let slots = [(0, 0, 0..ram), (1, KVM_MEM_READONLY, ram..memory.len as u64)];
+    let ram = memory.ram;
+    let slots = [(0, 0, 0..ram), (1, KVM_MEM_READONLY, ram..memory.map.len as u64)];
     for (slot, flags, range) in slots {
         let region = kvm_userspace_memory_region {
             slot,
             flags,
             guest_phys_addr: range.start,
             memory_size: range.end - range.start,
-            userspace_addr: memory.ptr as u64 + range.start,
+            userspace_addr: memory.map.ptr as u64 + range.start,
         };
         // SAFETY: `memory` outlives the VM: a VM's are both `Vm`'s, its
         // fds dropped first, and a teardown child's forgotten together.

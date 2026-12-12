@@ -143,7 +143,7 @@ pub fn boot(layers: &[Layer], run: &Run, log: bool) -> Result<Vm, Box<dyn Error>
 }
 
 /// Where an image's `files` end in its disk, each from a 2 MiB boundary (the
-/// VMM's `Mmap::memory`).
+/// VMM's `Memory::new`).
 fn files_end(files: &[Layer]) -> u64 {
     files.iter().fold(0u64, |end, f| end.next_multiple_of(HUGE_PAGE_SIZE) + f.len() as u64)
 }
@@ -152,7 +152,7 @@ fn files_end(files: &[Layer]) -> u64 {
 const KERNEL_LEN: usize = KERNEL.len().next_multiple_of(PAGE_SIZE as usize);
 
 /// KERNEL in a file of its own, KERNEL_LEN long, which each VM maps
-/// copy-on-write into its slot (`Mmap::memory`): written once per kernel
+/// copy-on-write into its slot (`Memory::new`): written once per kernel
 /// (its digest) into the data directory, opened once per process.
 fn kernel() -> io::Result<(RawFd, usize)> {
     static FILE: OnceLock<File> = OnceLock::new();

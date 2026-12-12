@@ -23,7 +23,7 @@
 
 use crate::journal::{self, Header, Parent};
 use kernook_abi::*;
-use kernook_vmm::{Cpu, Frozen, Mmap};
+use kernook_vmm::{Cpu, Frozen, Memory};
 use std::error::Error;
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -43,7 +43,7 @@ pub(crate) fn write(
     journal: &Parent,
     snapshot: &Frozen,
 ) -> io::Result<()> {
-    let ram = &snapshot.memory[..snapshot.ram as usize];
+    let ram = &snapshot.memory.map[..snapshot.memory.ram as usize];
     let extents = extents(ram)?;
     let mut out = io::BufWriter::new(out);
     out.write_all(&journal::header_record(header, Some(journal)))?;
@@ -73,17 +73,17 @@ pub fn read(input: &mut dyn Read, header: &Header, image: &[crate::Layer]) -> io
     let mut cpu = [0; size_of::<Cpu>()];
     input.read_exact(&mut cpu)?;
     let cpu = from_bytes(&cpu);
-    let mut memory = Mmap::memory(ram as usize, &crate::image(image, ram)?)?;
+    let mut memory = Memory::new(ram, &crate::image(image, ram)?)?;
     loop {
         let at = u64_of(input)? as usize;
         let pages = u64_of(input)? as usize;
         if pages == 0 {
             break;
         }
-        let guest = memory.ram_mut(ram as usize);
+        let guest = memory.ram_mut();
         input.read_exact(&mut guest[at..][..pages * PAGE])?;
     }
-    Ok(Frozen { memory, ram, cpu })
+    Ok(Frozen { memory, cpu })
 }
 
 /// The vCPU's state as bytes: plain ones, its fields KVM's structs with
@@ -151,7 +151,7 @@ fn extents(ram: &[u8]) -> io::Result<Vec<Range<usize>>> {
     }
     let mut extents: Vec<Range<usize>> = Vec::new();
     for page in scanned.into_iter().flat_map(|r| r.step_by(PAGE)) {
-        // The kernel's slot starts as its file, not zeros (`Mmap::memory`).
+        // The kernel's slot starts as its file, not zeros (`Memory::new`).
         let kernel = (KERNEL_SLOT.0..KERNEL_SLOT.1).contains(&(page as u64));
         if !kernel && ram[page..][..PAGE] == [0; PAGE] {
             continue;

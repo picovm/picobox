@@ -104,7 +104,7 @@ pub fn plan(
     }
     if let Some(memory) = opts.memory {
         // Whole 2 MiB pages, so the image's files after it start on 2 MiB
-        // boundaries of guest memory (`Mmap::memory`).
+        // boundaries of guest memory (`Memory::new`).
         run.ram = memory.next_multiple_of(HUGE_PAGE_SIZE);
     }
     run.seed = opts.seed;

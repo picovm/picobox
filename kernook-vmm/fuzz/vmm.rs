@@ -10,7 +10,7 @@
 #![no_main]
 
 use kernook_abi::*;
-use kernook_vmm::{Exit, Host, Mmap, Ran, Then, check_response, hypercall};
+use kernook_vmm::{Exit, Host, Memory, Mmap, Ran, Then, check_response, hypercall};
 use std::io;
 use std::mem::offset_of;
 
@@ -49,7 +49,8 @@ libfuzzer_sys::fuzz_target!(|bytes: &[u8]| {
     let mut bytes = bytes;
     let rw = libc::PROT_READ | libc::PROT_WRITE;
     let private = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS;
-    let mut memory = Mmap::new(RAM, rw, private, -1).unwrap();
+    let map = Mmap::new(RAM, rw, private, -1).unwrap();
+    let mut memory = Memory { map, ram: RAM as u64 };
     let area = HYPERCALL_AREA.0 as usize;
     let response_start = area + offset_of!(Shared, response);
     let response = response_start..area + size_of::<Shared>();
@@ -59,22 +60,23 @@ libfuzzer_sys::fuzz_target!(|bytes: &[u8]| {
         let port = take(&mut bytes, port_len % 9).to_vec();
         let written_len = u16::from_le_bytes(word(&mut bytes));
         let written = take(&mut bytes, written_len as usize);
-        memory.ram_mut(RAM)[area..][..written.len()].copy_from_slice(written);
+        memory.ram_mut()[area..][..written.len()].copy_from_slice(written);
         let len = <[u8; 4]>::try_from(&port[..]).map(u32::from_le_bytes);
         let request = len.ok().map(|len| len as usize).filter(|len| {
             (REQUEST_HEAD..=REQUEST_HEAD + MAX_WRITE).contains(len)
         });
-        let request = request.map(|len| memory[area..][..len].to_vec());
+        let request = request.map(|len| memory.map[area..][..len].to_vec());
         let call = request.as_deref().map(Hypercall::decode);
-        let before = memory.to_vec();
+        let before = memory.map.to_vec();
         let mut host = Fake { bytes, given: None };
-        let ran = hypercall(&mut memory, RAM as u64, &mut host, &port);
+        let ran = hypercall(&mut memory, &mut host, &port);
         bytes = host.bytes;
         // Nothing past the response area changed (but what RELEASE gave
         // back, which may read as zeros).
         let released = matches!(call, Some(Ok(Hypercall::Release { .. })));
         let outside = |m: &[u8]| [m[..response.start].to_vec(), m[response.end..].to_vec()];
-        assert!(released || outside(&memory) == outside(&before), "a write outside the response");
+        let unchanged = outside(&memory.map) == outside(&before);
+        assert!(released || unchanged, "a write outside the response");
         let Some(Ok(call)) = call else {
             assert!(matches!(ran, Ok(Some(Ran::Exited(Exit::Refused(_))))), "not refused");
             return;
@@ -90,7 +92,7 @@ libfuzzer_sys::fuzz_target!(|bytes: &[u8]| {
                 assert_eq!(ran.is_ok(), fits, "a response the guest got, or one refused, wrongly");
                 let Ok(ran) = ran else { return };
                 assert!(matches!(ran, None | Some(Ran::Stopped)), "{ran:?}");
-                let written = Response::read(&memory[response.clone()]);
+                let written = Response::read(&memory.map[response.clone()]);
                 assert_eq!(written, head, "the response's head as the host gave it");
                 // What the guest was handed, judged apart from `check_response`: a
                 // read's count within what it asked, an accept's the channel
