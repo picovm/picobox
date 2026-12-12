@@ -73,13 +73,7 @@ pub fn call(call: &Hypercall) -> (Result<usize>, &'static [u8]) {
 pub fn wait(timeout: u64, channels: impl Iterator<Item = (u32, u32)>) -> (u64, &'static [[u8; 4]]) {
     let interests = &mut PORT.get().interests;
     interests.clear();
-    let pair = |(id, events): (u32, u32)| {
-        let mut pair = [0; 8];
-        pair[..4].copy_from_slice(&id.to_le_bytes());
-        pair[4..].copy_from_slice(&events.to_le_bytes());
-        pair
-    };
-    interests.extend(channels.map(pair));
+    interests.extend(channels.map(kernook_abi::pair));
     let free_frames = frame::freed() as u32;
     let (waited, response) = call(&Hypercall::Poll { timeout, free_frames, interests });
     (waited.unwrap() as u64, &response.as_chunks::<4>().0[..interests.len()])

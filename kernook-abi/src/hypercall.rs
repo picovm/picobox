@@ -415,6 +415,14 @@ impl Response {
 pub const REQUEST_HEAD: usize = size_of::<Request>();
 pub const RESPONSE_HEAD: usize = size_of::<Response>();
 
+/// A POLL pair of a channel and its events: `interest` reads it back.
+pub fn pair((id, events): (u32, u32)) -> [u8; PAIR_SIZE] {
+    let mut pair = [0; 8];
+    pair[..4].copy_from_slice(&id.to_le_bytes());
+    pair[4..].copy_from_slice(&events.to_le_bytes());
+    pair
+}
+
 /// A POLL pair's channel and events.
 pub fn interest(pair: &[u8; PAIR_SIZE]) -> (u32, u32) {
     let (channel, events) = pair.split_first_chunk().unwrap();
