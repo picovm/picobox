@@ -281,7 +281,12 @@ impl OpenFile {
     /// reader left.
     fn ends_ready(&self, ends: &Ends) -> ((bool, bool), u32) {
         let broken = ends.broken() && self.writable();
-        (ends.ready(), if broken { POLLERR } else { 0 })
+        // A read end with no writer left polls POLLHUP, and POLLIN only
+        // while bytes are left (Linux's pipe_poll): subprocess and asyncio
+        // read a child's output to it.
+        let ended = ends.ended() && self.readable();
+        let error = if broken { POLLERR } else { 0 };
+        (ends.ready(), error | if ended { POLLHUP } else { 0 })
     }
 
     /// The events that ever came to it (bytes, room, a connection, a

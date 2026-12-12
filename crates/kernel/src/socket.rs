@@ -530,7 +530,14 @@ pub fn ready(socket: &SocketRef) -> ((bool, bool), u32) {
         // Writable always, sending into others' pipes (not as Linux's,
         // which asks the connected peer's).
         State::Datagram { ends, .. } => ((ends.ready().0, true), 0),
-        State::Connected { ends, .. } | State::Netlink(ends) => (ends.ready(), 0),
+        // Its peer's writing shut, it reads to the end: POLLIN and
+        // POLLRDHUP; shut both ways, POLLHUP too (Linux's unix_poll).
+        State::Connected { ends, .. } => {
+            let rdhup = if ends.ended() { POLLIN | POLLRDHUP } else { 0 };
+            let hup = if ends.ended() && ends.broken() { POLLHUP } else { 0 };
+            (ends.ready(), rdhup | hup)
+        }
+        State::Netlink(ends) => (ends.ready(), 0),
         State::Listening { queue, host, .. } => {
             let waiting = !queue.is_empty() || host.as_ref().is_some_and(Channel::acceptable);
             ((waiting, false), 0)

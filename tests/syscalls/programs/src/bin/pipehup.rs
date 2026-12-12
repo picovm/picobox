@@ -2,12 +2,15 @@
 //! other end: a write end waited on for nothing but an error (asyncio's
 //! subprocess stdin, watched for EPOLLIN beside its self-pipe, to learn
 //! the child closed it) sees POLLERR, in epoll_wait and in poll; a read
-//! end sees the end: POLLHUP on Linux, POLLIN here (a known gap).
+//! end sees the end, POLLHUP alone (subprocess and asyncio read their
+//! children's output to it). A Unix stream whose peer shut its writing
+//! polls POLLIN|POLLRDHUP, and once the peer closed POLLHUP too.
 
 #![no_std]
 #![no_main]
 
 use guest::linux::*;
+use guest::net::{AF_UNIX, SHUT_WR, SOCK_STREAM};
 use guest::{println, syscall3, syscall4, syscall6};
 
 guest::entry!(main);
@@ -76,10 +79,20 @@ fn main() -> u64 {
     let ((n, revents), in_time) = closed_by_child(true, poll);
     println!("write end, poll: {n} {}, in time {in_time}", revents == POLLERR as i16);
     let ((n, events), in_time) = closed_by_child(false, epoll);
-    let end = events & (EPOLLIN | EPOLLHUP) != 0;
-    println!("read end, epoll: {n} {end}, in time {in_time}");
+    println!("read end, epoll: {n} {events:#x}, in time {in_time}");
     let ((n, revents), in_time) = closed_by_child(false, poll);
-    let end = revents & (POLLIN | POLLHUP) as i16 != 0;
-    println!("read end, poll: {n} {end}, in time {in_time}");
+    println!("read end, poll: {n} {revents:#x}, in time {in_time}");
+    let mut fds = [0u32; 2];
+    syscall4(__NR_socketpair, AF_UNIX as u64, SOCK_STREAM as u64, 0, fds.as_mut_ptr() as u64);
+    let [ours, peer] = fds.map(u64::from);
+    let asked = |fd| {
+        let mut pfd = pollfd { fd: fd as i32, events: (POLLIN | POLLRDHUP) as i16, revents: 0 };
+        syscall3(__NR_poll, &raw mut pfd as u64, 1, 0);
+        pfd.revents
+    };
+    syscall3(__NR_shutdown, peer, SHUT_WR as u64, 0);
+    let half = asked(ours);
+    guest::close(peer);
+    println!("a Unix stream's peer shut, then closed: {half:#x}, then {:#x}", asked(ours));
     0
 }

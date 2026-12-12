@@ -489,7 +489,11 @@ directory (`pseudo::proc_entries`). `renameat2` takes `RENAME_NOREPLACE` (uv ins
 it nor `rename` moves a directory under itself (EINVAL).
 
 `poll.rs` has readiness: a pipe's end, or a socket's connected in
-the guest, is readable with data or no writers left and writable with 4
+the guest, is readable with data; with no writer left a pipe's read end
+is hung up (`POLLHUP`, readable only while data is left), a socket's
+readable to its end and `POLLRDHUP`, and `POLLHUP` too once its peer
+is gone both ways (subprocess and asyncio read to a child's hangup), as
+Linux's; it is writable with 4
 KiB of room or no readers left (`EPIPE`; a pipe's write end then also
 reports `POLLERR`, as Linux's does: asyncio learns
 from it that a child closed its stdin; a socket's doesn't, as on Linux),

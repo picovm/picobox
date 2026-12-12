@@ -328,15 +328,22 @@ impl Ends {
         writes + self.tx.as_ref().map_or(0, |p| p.borrow().reads)
     }
 
-    /// Whether a read, and a write, would go ahead now; each side waited on
-    /// whatever it finds, as an EPOLLET entry that reported it waits for
-    /// its next write (or for room).
+    /// Whether a read would find bytes, and a write would go ahead, now;
+    /// each side waited on whatever it finds, as an EPOLLET entry that
+    /// reported it waits for its next write (or for room). A read's end is
+    /// `ended`, poll's hangup, apart.
     pub fn ready(&self) -> (bool, bool) {
         let read = self.rx.as_ref().is_some_and(|p| {
             sched::wait_on(p.borrow().read_side());
-            !p.borrow().buf.is_empty() || p.borrow().no_writer()
+            !p.borrow().buf.is_empty()
         });
         (read, self.room() >= PIPE_BUF) // or no reader left: EPIPE
+    }
+
+    /// Whether what this reads has no writer left, or it reads nothing
+    /// (shut for reading): its reads come to their end.
+    pub fn ended(&self) -> bool {
+        self.rx.as_ref().is_none_or(|p| p.borrow().no_writer())
     }
 }
 
