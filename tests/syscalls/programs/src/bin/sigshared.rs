@@ -72,15 +72,15 @@ extern "C" fn unblocks() {
 }
 
 extern "C" fn sleeps() {
-    let slept = sleep_ms(1000);
+    // Whether the signal cuts this sleep short depends on when the sleep
+    // began, so only who took it is printed: a handler runs at the next
+    // return from a syscall, before the print below.
+    sleep_ms(1000);
     while polled() == 0 {
         guest::futex(&raw const POLLED, FUTEX_WAIT, 0, 0);
     }
     let on_me = handled_on() == gettid();
-    println!(
-        "ppoll found the pipe ({}); another thread's sleep: {slept}, it took it: {on_me}",
-        polled()
-    );
+    println!("ppoll found the pipe ({}); another thread took it: {on_me}", polled());
     syscall3(__NR_exit_group, 0, 0, 0);
 }
 
@@ -97,11 +97,16 @@ fn done() -> u32 {
     unsafe { (&raw const DONE).read_volatile() }
 }
 
-/// Once the first thread waits in ppoll and the second sleeps: the pipe
-/// written, then the signal sent.
+/// Once the first thread waits in ppoll: the pipe written, then, once
+/// ppoll has returned and its thread blocks the signal again, the signal
+/// sent, so only the sleeper can take it (under load a signal sent before
+/// that went to the ppoll's thread on Linux).
 extern "C" fn sends() {
     sleep_ms(10);
     guest::write(unsafe { PIPE.1 }, b"x");
+    while polled() == 0 {
+        guest::futex(&raw const POLLED, FUTEX_WAIT, 0, 0);
+    }
     kill_self();
     wait_forever();
 }
@@ -134,7 +139,7 @@ fn main() -> u64 {
         let open = 0u64;
         let r = syscall6(__NR_ppoll, pollfd.as_ptr() as u64, 1, 0, &raw const open as u64, 8, 0);
         unsafe { (&raw mut POLLED).write_volatile(r as u32) };
-        guest::futex(&raw const POLLED, FUTEX_WAKE, 1, 0);
+        guest::futex(&raw const POLLED, FUTEX_WAKE, 2, 0);
         wait_forever();
     }
     guest::wait(-1);
