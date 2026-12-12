@@ -86,13 +86,10 @@ How it works in detail: `docs/design.md`.
   them into our format.
 - `crates/image`: our read-only image format, written by the importer on
   the host and read in place by the kernel.
-- `crates/kernel`: `no_std` Rust. Runs Linux programs from the image in
-  user mode, static or dynamically linked (the image's own ld.so does
-  the linking): busybox, alpine's tools, bash, `python3 -c 'print(1)'`
-  and `pip --version` from python:3-slim. It has a writable in-memory
-  file system over the image, its own page tables with pages allocated
-  on first touch, and virtual time (even rdtsc); other syscalls return
-  `-ENOSYS`. Arch code (entry, traps, user mode) is in `src/arch/`.
+- `crates/kernel`: `no_std` Rust, the Linux syscalls programs need:
+  processes and threads, a writable in-memory file system over the
+  image, virtual memory, virtual time, sockets through the VMM. How it
+  works: `docs/design.md`.
 - `crates/abi`: the memory map and MMIO registers, shared by both sides.
 - `eval/`: measuring the system against references (native, crun,
   gVisor, podman). Its tests run our static `no_std` test programs
