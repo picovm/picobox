@@ -10,6 +10,8 @@ use linux_raw_sys::general::*;
 
 pub const SEC: u64 = 1_000_000_000;
 
+// ## Clocks
+
 /// Time since boot: it advances 1 µs per read, so loops waiting
 /// for time to pass still finish, and jumps to the end of a sleep or
 /// timeout when every thread waits (sched.rs): waits take no real time.
@@ -22,17 +24,39 @@ static MONOTONIC_NS: Global<u64> = Global::new(0);
 /// responses bring real time in, and they are journaled: runs stay
 /// reproducible.
 static BOOT_TIME_NS: Global<u64> = Global::new(0);
-/// rdtsc's noise's own state, so that how often a program reads rdtsc
-/// doesn't change what getrandom gives.
-static NOISE: Global<u64> = Global::new(0x9e37_79b9_7f4a_7c15);
-/// `random`'s generator.
-static RANDOM: Global<u64> = Global::new(0x2545_f491_4f6c_dd1d);
 
 pub fn init(boot_time: u64, seed: u32) {
     *BOOT_TIME_NS.get() = boot_time;
     // A multiply by the golden ratio spreads nearby seeds over every bit;
     // no u32 makes the state 0, where xorshift would stay.
     *RANDOM.get() ^= (seed as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+}
+
+pub fn clock_gettime(clock: u64, ts: u64) -> Result<u64> {
+    let ns = read_clock() + offset(clock as u32);
+    mm::write_struct(ts, &[ns / SEC, ns % SEC])?;
+    Ok(0)
+}
+
+/// No vDSO, so glibc asks the kernel.
+pub fn gettimeofday(tv: u64) -> Result<u64> {
+    let us = realtime_ns() as u64 / 1000;
+    mm::write_unless_null(tv, &[us / 1_000_000, us % 1_000_000])?;
+    Ok(0)
+}
+
+/// No vDSO, so glibc's time() asks the kernel too.
+pub fn time(t: u64) -> Result<u64> {
+    let secs = realtime_ns() as u64 / SEC;
+    mm::write_unless_null(t, &secs)?;
+    Ok(secs)
+}
+
+/// Every clock reads to the nanosecond. (asyncio fires every timer due
+/// within the resolution: a wrong one fires every timeout at once.)
+pub fn clock_getres(res: u64) -> Result<u64> {
+    mm::write_unless_null(res, &timespec { tv_sec: 0, tv_nsec: 1 })?;
+    Ok(0)
 }
 
 /// A response from outside came at `host_ns` (ns since 1970): the boot
@@ -70,6 +94,16 @@ pub fn tsc() -> u64 {
 pub fn realtime_ns() -> i64 {
     (read_clock() + *BOOT_TIME_NS.get()) as i64
 }
+
+/// What `clock` adds to time since boot: the wall clock's offset, or 0.
+fn offset(clock: u32) -> u64 {
+    match clock {
+        CLOCK_REALTIME | CLOCK_REALTIME_COARSE => *BOOT_TIME_NS.get(),
+        _ => 0,
+    }
+}
+
+// ## Timeouts and deadlines
 
 /// A timespec at `addr`, in nanoseconds (`nanos`).
 pub fn timespec(addr: u64) -> Result<u64> {
@@ -121,40 +155,13 @@ pub fn deadline(ns: Option<u64>, absolute: bool, clock: u32) -> Option<u64> {
     (when < NEVER).then_some(when)
 }
 
-/// What `clock` adds to time since boot: the wall clock's offset, or 0.
-fn offset(clock: u32) -> u64 {
-    match clock {
-        CLOCK_REALTIME | CLOCK_REALTIME_COARSE => *BOOT_TIME_NS.get(),
-        _ => 0,
-    }
-}
+// ## Randomness
 
-pub fn clock_gettime(clock: u64, ts: u64) -> Result<u64> {
-    let ns = read_clock() + offset(clock as u32);
-    mm::write_struct(ts, &[ns / SEC, ns % SEC])?;
-    Ok(0)
-}
-
-/// No vDSO, so glibc asks the kernel.
-pub fn gettimeofday(tv: u64) -> Result<u64> {
-    let us = realtime_ns() as u64 / 1000;
-    mm::write_unless_null(tv, &[us / 1_000_000, us % 1_000_000])?;
-    Ok(0)
-}
-
-/// No vDSO, so glibc's time() asks the kernel too.
-pub fn time(t: u64) -> Result<u64> {
-    let secs = realtime_ns() as u64 / SEC;
-    mm::write_unless_null(t, &secs)?;
-    Ok(secs)
-}
-
-/// Every clock reads to the nanosecond. (asyncio fires every timer due
-/// within the resolution: a wrong one fires every timeout at once.)
-pub fn clock_getres(res: u64) -> Result<u64> {
-    mm::write_unless_null(res, &timespec { tv_sec: 0, tv_nsec: 1 })?;
-    Ok(0)
-}
+/// rdtsc's noise's own state, so that how often a program reads rdtsc
+/// doesn't change what getrandom gives.
+static NOISE: Global<u64> = Global::new(0x9e37_79b9_7f4a_7c15);
+/// `random`'s generator.
+static RANDOM: Global<u64> = Global::new(0x2545_f491_4f6c_dd1d);
 
 pub fn getrandom(buf: u64, len: u64, flags: u64) -> Result<u64> {
     if flags & !(GRND_NONBLOCK | GRND_RANDOM | GRND_INSECURE) as u64 != 0 {

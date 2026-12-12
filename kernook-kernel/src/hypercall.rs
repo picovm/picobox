@@ -14,45 +14,14 @@ use kernook_abi::{
 use linux_raw_sys::errno::EAGAIN;
 use linux_raw_sys::general::POLLIN;
 
-/// Stdin that came and isn't read yet: a shell's `read` takes a byte at a
-/// time (it must not take past the line), and a RECV each cost 17 µs a
-/// byte of a live environment's command.
-static AHEAD: Global<VecDeque<u8>> = Global::new(VecDeque::new());
+// ## The calls
 
-/// Whether the kernel logs (the boot block's `log`).
-pub static LOGGING: Global<bool> = Global::new(false);
-/// The hashes of what `missing` has logged: a table, not a set of strings,
-/// so the log takes nothing from the heap and a run is the same at any log
-/// level. Two lines with one hash, or a full table, mean a line that is not
-/// logged; nothing else depends on it.
-static SEEN: Global<[u64; 256]> = Global::new([0; 256]);
+/// The most one SEND carries.
+pub const MAX_SEND: usize = HYPERCALL_BUF_SIZE - REQUEST_HEAD;
 
-/// FNV-1a of what is written.
-struct Hash(u64);
-
-impl Write for Hash {
-    fn write_str(&mut self, s: &str) -> fmt::Result {
-        for b in s.bytes() {
-            self.0 = (self.0 ^ b as u64).wrapping_mul(0x100_0000_01b3);
-        }
-        Ok(())
-    }
-}
-
-/// The program's end, `code` its exit status: like Linux, only the low 8
-/// bits count.
-pub fn exit(code: u64) -> ! {
-    end((code & 0xff) as u32)
-}
-
-/// The run's end (EXIT, with the exit code or EXIT_PANIC): the VMM stops
-/// the VM, so this never returns.
-fn end(how: u32) -> ! {
-    let _ = call(EXIT, 0, 0, how, &[]);
-    loop {
-        core::hint::spin_loop();
-    }
-}
+/// The most channels one WAIT carries (8,189), after its timeout: as many
+/// as can be dialed (`net.rs`'s `dial`), so a wait asks for all it awaits.
+pub const WAIT_ROOM: usize = (MAX_SEND - size_of::<u64>()) / 8;
 
 /// A call (docs/vmm.md's table): one VM exit. The result, and the response's
 /// data, in HYPERCALL_BUF_ADDR until the next call; the wall clock catches up
@@ -104,13 +73,6 @@ fn call_with(
     (result, &buf[RESPONSE_HEAD..])
 }
 
-/// The most one SEND carries.
-pub const MAX_SEND: usize = HYPERCALL_BUF_SIZE - REQUEST_HEAD;
-
-/// The most channels one WAIT carries (8,189), after its timeout: as many
-/// as can be dialed (`net.rs`'s `dial`), so a wait asks for all it awaits.
-pub const WAIT_ROOM: usize = (MAX_SEND - size_of::<u64>()) / 8;
-
 /// Ask the VMM to wait, up to `timeout` ns (time passing as long as that
 /// took), until one of `channels` (each a channel, listed once, and the
 /// events awaited: POLL*, and EDGE) is ready: what each is ready for (an
@@ -150,6 +112,13 @@ pub fn give_back(pages: &[u8]) {
     }
 }
 
+// ## Stdin
+
+/// Stdin that came and isn't read yet: a shell's `read` takes a byte at a
+/// time (it must not take past the line), and a RECV each cost 17 µs a
+/// byte of a live environment's command.
+static AHEAD: Global<VecDeque<u8>> = Global::new(VecDeque::new());
+
 /// Read stdin into `buf`: 0 at its end. With nothing ahead, the RECV
 /// finds none yet (-EAGAIN) and the thread waits as a host socket's reader
 /// does, the idle wait's WAIT awaiting STDIN (`net::wait`), other threads
@@ -169,6 +138,51 @@ pub fn stdin_read(buf: &mut [u8]) -> Result<usize> {
     crate::copy_front(ahead, &mut buf[..n]);
     ahead.drain(..n);
     Ok(n)
+}
+
+// ## The end of the run
+
+/// The program's end, `code` its exit status: like Linux, only the low 8
+/// bits count.
+pub fn exit(code: u64) -> ! {
+    end((code & 0xff) as u32)
+}
+
+/// The run's end (EXIT, with the exit code or EXIT_PANIC): the VMM stops
+/// the VM, so this never returns.
+fn end(how: u32) -> ! {
+    let _ = call(EXIT, 0, 0, how, &[]);
+    loop {
+        core::hint::spin_loop();
+    }
+}
+
+#[panic_handler]
+fn panic(info: &PanicInfo) -> ! {
+    log!("kernel {info}");
+    end(kernook_abi::EXIT_PANIC)
+}
+
+// ## The log
+
+/// Whether the kernel logs (the boot block's `log`).
+pub static LOGGING: Global<bool> = Global::new(false);
+/// The hashes of what `missing` has logged: a table, not a set of strings,
+/// so the log takes nothing from the heap and a run is the same at any log
+/// level. Two lines with one hash, or a full table, mean a line that is not
+/// logged; nothing else depends on it.
+static SEEN: Global<[u64; 256]> = Global::new([0; 256]);
+
+/// FNV-1a of what is written.
+struct Hash(u64);
+
+impl Write for Hash {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        for b in s.bytes() {
+            self.0 = (self.0 ^ b as u64).wrapping_mul(0x100_0000_01b3);
+        }
+        Ok(())
+    }
 }
 
 /// Something a program asked for that isn't there (a syscall, a path under
@@ -194,10 +208,4 @@ impl Write for LogWriter {
         output(LOG, s.as_bytes());
         Ok(())
     }
-}
-
-#[panic_handler]
-fn panic(info: &PanicInfo) -> ! {
-    log!("kernel {info}");
-    end(kernook_abi::EXIT_PANIC)
 }
