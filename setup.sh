@@ -38,6 +38,9 @@ if [ "$1" = --all ]; then
 	# root's power, as sudo already is. Until the daemon restarts.
 	sudo systemctl enable -q --now docker
 	sudo setfacl -m "u:$(id -un):rw" /var/run/docker.sock
+	# uv runs SWE-bench's own Python (the benchmarks: the tasks, grading)
+	# and TUA-Bench's setup.
+	command -v uv >/dev/null || curl -LsSf https://astral.sh/uv/install.sh | sh
 fi
 
 if ! command -v rustup >/dev/null; then
