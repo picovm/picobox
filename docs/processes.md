@@ -91,8 +91,12 @@ retries keep (a sleep is such a wait, with only a deadline); parked,
 woken by name, with its syscall's result (`sched::unpark`): a futex
 wait by a wake of its futex, a vfork parent by its child's exec or
 exit, with the child's pid (a futex wait also runs again past its
-deadline, to return ETIMEDOUT, or for a signal); or exited, its slot
-free. The syscall entry saves all
+deadline, to return ETIMEDOUT, or for a signal), and off the CPU it
+waits in one of 64 lists by a hash of what it waits on, in the order it
+parked (`Tasks.parked`, as Linux's futex hash table), so a wake looks
+only at the threads of its list (it leaves the list as it is unparked,
+switched to again, or ended; a list keeps its room, so a park allocates
+nothing once warm); or exited, its slot free. The syscall entry saves all
 of a thread's registers (`Regs`), in the layout an exception's
 entry saves them in (as Linux's `pt_regs`), so a fault's signal works on
 the frame it came with, and a syscall that must leave by `iretq` does so

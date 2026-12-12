@@ -128,7 +128,25 @@ pub(crate) fn enqueue(i: usize) {
 /// identity (a pipe's or an eventfd's address, a host channel's number):
 /// one of 63, both sides calling this; the 64th is `TIME_ONLY`'s.
 pub fn wake_bit(identity: usize) -> u64 {
-    1 << (((identity as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 58) % 63)
+    1 << (hash(identity as u64) % 63)
+}
+
+/// A number's hash, of 6 bits (a multiplicative hash's top ones).
+fn hash(n: u64) -> u64 {
+    n.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 58
+}
+
+/// How many lists the parked threads are in (`Tasks.parked`): one of 6
+/// bits' hash.
+pub(crate) const BUCKETS: usize = 64;
+
+/// The list of `Tasks.parked` the threads parked on `on` are in.
+fn bucket(on: ParkedOn) -> usize {
+    hash(match on {
+        ParkedOn::Futex(FutexKey::Shared(physical)) => physical,
+        ParkedOn::Futex(FutexKey::Private { pid, addr }) => addr ^ pid as u64,
+        ParkedOn::Vfork { child } => child as u64,
+    }) as usize
 }
 
 /// No object's bit: a wait with a deadline that found nothing not ready (a
@@ -351,6 +369,14 @@ fn switch(regs: &mut Regs, next: usize) {
         } else if let Some(when) = me.deadline() {
             tasks.soonest = Some(tasks.soonest.map_or(when, |s| s.min(when)));
         }
+        // A parked thread off the CPU waits among its futex's waiters (or
+        // its vfork child's), until unparked or switched to again.
+        if let Run::Parked { on, .. } = me.run {
+            tasks.parked[bucket(on)].push_back(left);
+        }
+        if let Run::Parked { on, .. } = tasks.threads[next].run {
+            unlist(on, tasks.threads[next].tid);
+        }
     }
     // Switched to at a syscall that blocked: it runs it again.
     if let Run::Blocked { woken, .. } = &mut tasks.threads[next].run {
@@ -420,19 +446,39 @@ pub(crate) fn futex_wake(futex: FutexKey, n: u64) -> u64 {
     woken
 }
 
-/// Wake up to `n` threads parked on `what`, their syscall returning `ret`
-/// (a parked thread is never the running one): how many.
+/// Wake up to `n` threads parked on `what`, the first to park first, their
+/// syscall returning `ret` (a parked thread is never the running one): how
+/// many.
 pub(crate) fn unpark(what: ParkedOn, n: u64, ret: Result<u64>) -> u64 {
-    let threads = TASKS.get().threads.iter_mut().enumerate();
-    let parked = threads.filter(|(_, t)| matches!(t.run, Run::Parked { on, .. } if on == what));
+    let tasks = TASKS.get();
     let mut woken = 0;
-    for (i, t) in parked.take(n as usize) {
-        t.run = Run::Ready;
-        t.regs.finish_syscall(ret);
-        enqueue(i);
-        woken += 1;
-    }
+    tasks.parked[bucket(what)].retain(|&i| {
+        let t = &mut tasks.threads[i];
+        let wake = woken < n && matches!(t.run, Run::Parked { on, .. } if on == what);
+        if wake {
+            t.run = Run::Ready;
+            t.regs.finish_syscall(ret);
+            enqueue(i);
+            woken += 1;
+        }
+        !wake
+    });
     woken
+}
+
+/// Thread `tid`, parked on `on`, waits there no more: it runs again (past
+/// its deadline, or for a signal), or it ended.
+fn unlist(on: ParkedOn, tid: u32) {
+    let tasks = TASKS.get();
+    tasks.parked[bucket(on)].retain(|&i| tasks.threads[i].tid != tid);
+}
+
+/// A thread ends (its process exec'd or ended), out of its futex's waiters.
+pub(crate) fn end(t: &mut Thread) {
+    if let Run::Parked { on, .. } = t.run {
+        unlist(on, t.tid);
+    }
+    t.run = Run::Exited;
 }
 
 /// Sleeping waits until its time comes; other threads run meanwhile, and
