@@ -1,14 +1,15 @@
 #!/bin/sh
 # ./test.sh [tier]: one tier (unit by default; all: every tier but kani,
-# fuzz and trinity).
-#   lint          fmt and clippy, the guest's code too            1 min
-#   unit          the crates' own tests and the docs' links       1 min
-#   syscalls      test programs in the VM against native Linux    1 min
-#   images        commands and applications in real images        20 s
-#   features      pbox end to end                                 2 min
-#   kani          picobox-abi's proofs (./setup.sh --dev)         long
-#   fuzz [s]      the VMM's fuzzer (./setup.sh --dev)             2 min
-#   trinity [s]   a syscall fuzzer on the debug kernel (docker)   2 min
+# fuzz-vmm and fuzz-kernel).
+#   lint             fmt and clippy, the guest's code too          1 min
+#   unit             the crates' own tests and the docs' links     1 min
+#   syscalls         test programs in the VM against native Linux  1 min
+#   images           commands and applications in real images      20 s
+#   features         pbox end to end                               2 min
+#   kani             picobox-abi's proofs (./setup.sh --dev)       long
+#   fuzz-vmm [s]     the VMM's fuzzer (./setup.sh --dev)           2 min
+#   fuzz-kernel [s]  Trinity, a syscall fuzzer, on the debug
+#                    kernel (docker)                               2 min
 # Slow, internet and native-output cases are #[ignore]d: run them with
 # `cargo test --test NAME -- --ignored` (PBOX_BLESS=1 rewrites native outputs).
 set -e
@@ -23,7 +24,7 @@ kani)
 	# Three at once: a harness peaks at about 6 GB.
 	exec cargo kani -p picobox-abi -Z stubbing -j 3 --output-format=terse
 	;;
-fuzz)
+fuzz-vmm)
 	cargo fuzz --version >/dev/null 2>&1 || { echo "run ./setup.sh --dev" >&2 && exit 2; }
 	cd picobox-vmm/fuzz
 	# New inputs go to corpus/; found/ is only read.
@@ -33,9 +34,9 @@ fuzz)
 	done
 	exit
 	;;
-trinity) exec tests/trinity.sh "${2:-60}" ;;
+fuzz-kernel) exec tests/trinity.sh "${2:-60}" ;;
 *)
-	echo "usage: ./test.sh [lint | unit | syscalls | images | features | kani | fuzz [seconds] | trinity [seconds]]" >&2
+	echo "usage: ./test.sh [lint | unit | syscalls | images | features | kani | fuzz-vmm [seconds] | fuzz-kernel [seconds]]" >&2
 	exit 2
 	;;
 esac

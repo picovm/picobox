@@ -185,8 +185,8 @@ Line counts here are of code only, in `picobox-kernel/src` and
 
 `./test.sh` runs the unit tier: the tests beside the code, and the
 repository's own checks. `./test.sh all` runs every tier but the
-proofs, the fuzzers, and Trinity, and `./test.sh <tier>` runs one; the
-script's header lists them. Every tier but lint runs guests, the unit
+proofs and the fuzzers (the VMM's, and Trinity on the kernel), and
+`./test.sh <tier>` runs one; the script's header lists them. Every tier but lint runs guests, the unit
 tier too, so each needs KVM. Images are pulled on first use into the tests' own
 store, `~/.local/share/picobox-test-store`: several GB for the images
 tier. The Python binding's tests need python3, 3.9 or newer.

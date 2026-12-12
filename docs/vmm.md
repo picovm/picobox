@@ -270,7 +270,7 @@ RAM, never the kernel's first GiB (the call area's among it). The sites:
 | `Memory::give_back_top` | RAM's top 2 MiB page's free list: its record's `head` and its frames' links in `FRAMES` | at most 512 links, each a place checked within the page, the walk ending at the first past it: only that page's frames given back, the guest's own |
 | `picobox-host/src/trace.rs`'s `kernel_word` (by its `word`: the trace, and `report`, where a failed run's guest was) | an address in the kernel's half | within the `Vm`'s memory (`guest_bytes`), or None |
 
-`picobox-vmm/fuzz` holds two cargo-fuzz targets (`./test.sh fuzz`
+`picobox-vmm/fuzz` holds two cargo-fuzz targets (`./test.sh fuzz-vmm`
 runs each, on the tree's pinned nightly): `vmm` is `hypercall` against
 a fake `Responder` giving any response, which never panics and writes
 no guest memory but the response area; and `calls` is bytes a guest
