@@ -128,11 +128,6 @@ pub fn init(files: fd::FilesRef) {
     PROCS.get().list.push(first);
 }
 
-/// Whether pid 1 is there yet (fs::init's lookups come before it).
-pub fn started() -> bool {
-    !PROCS.get().list.is_empty()
-}
-
 fn cur() -> &'static mut Thread {
     let procs = PROCS.get();
     &mut procs.list[procs.current]

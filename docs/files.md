@@ -28,9 +28,7 @@ checks that it can).
 
 The tree is `fs.rs`; open files and their syscalls are `fs/file.rs`, and each
 process's file table (fds, at most 1024, else `EMFILE`; working
-directory; root, `/` until `chroot`, where absolute paths start and `..`
-stops, and `getcwd`, `/proc/self/exe`, and `/proc/self/maps` name from, as Terminal-Bench's
-path-tracing jails its program; umask; shared under `CLONE_FILES` until
+directory; umask; shared under `CLONE_FILES` until
 exec, copied by `fork`) `fs/fd.rs`. Open files are shared by
 `dup` and `fork`, offset included, as in Linux; each fd also has a
 close-on-exec flag (`dup2` onto the same fd keeps it; `dup3` so is

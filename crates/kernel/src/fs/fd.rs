@@ -19,13 +19,12 @@ struct Fd {
     cloexec: bool,
 }
 
-/// A process's fd table, cwd, root, and umask (Linux's files and fs),
+/// A process's fd table, cwd, and umask (Linux's files and fs),
 /// shared by its threads (CLONE_FILES), copied by fork.
 #[derive(Clone)]
 pub struct Files {
     fds: Vec<Option<Fd>>,
     cwd: NodeRef,
-    root: NodeRef,
     pub umask: u32,
 }
 
@@ -44,11 +43,6 @@ pub fn cwd() -> NodeRef {
     files().cwd.clone()
 }
 
-/// Where the running process's paths start: `/` unless it chroot'ed.
-pub fn root() -> NodeRef {
-    if crate::proc::started() { files().root.clone() } else { fs::root() }
-}
-
 /// stdin is the VMM's (a pipe, as under `docker run -i`) or /dev/null;
 /// stdout and stderr are the VMM's, kept separate.
 pub fn init(stdin: bool) -> FilesRef {
@@ -63,7 +57,6 @@ pub fn init(stdin: bool) -> FilesRef {
     Rc::new(Global::new(Files {
         fds: alloc::vec![fd(stdin), fd(out(Dev::Stdout)), fd(out(Dev::Stderr))],
         cwd: fs::root(),
-        root: fs::root(),
         umask: 0o022,
     }))
 }
@@ -137,12 +130,6 @@ pub fn chdir(path: u64) -> Result<u64> {
 
 pub fn fchdir(fd: u64) -> Result<u64> {
     files().cwd = dir(file(fd)?.borrow().node.clone())?;
-    Ok(0)
-}
-
-/// chroot: `path` becomes where absolute paths start and `..` stops.
-pub fn chroot(path: u64) -> Result<u64> {
-    files().root = dir(lookup(AT_FDCWD as u64, user_cstr(path)?, true)?)?;
     Ok(0)
 }
 
