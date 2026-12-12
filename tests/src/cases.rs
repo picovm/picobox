@@ -2,13 +2,13 @@
 //! image (pinned by digest) in the VM, its output and exit what the case
 //! expects (what docker gives for it).
 //!
-//! Each case's run goes to target/tmp/images/<image>-<name>.out (its
+//! Each case's run goes to `target`'s tmp/images/<image>-<name>.out (its
 //! output, exit, and what the kernel lacked; and .want beside it, what it
-//! expected, if it failed), and the table to target/tmp/images.md.
+//! expected, if it failed), and the table to `target`'s tmp/images.md.
 //! `PBOX_CASE=<part of image/name>` runs only the cases it names, slow ones
 //! too: `PBOX_CASE=golang cargo test --release --test images`.
 
-use crate::{Outcome, image, root, vm_header};
+use crate::{Outcome, image, root, target, vm_header};
 use picobox_host::Exit;
 use picobox_host::env::{Options, plan};
 use serde_json::Value;
@@ -84,7 +84,7 @@ pub fn check(json: &str, slow: bool) {
 
 fn run(cases: Vec<Case>, chosen: impl Fn(&Case) -> bool) {
     let cases: Vec<Case> = cases.into_iter().filter(chosen).collect();
-    let dir = root().join("target/tmp/images");
+    let dir = target().join("tmp/images");
     fs::create_dir_all(&dir).unwrap();
     let results: Vec<(bool, String)> = thread::scope(|s| {
         let runs: Vec<_> = (cases.iter()).map(|case| s.spawn(|| run_one(case, &dir))).collect();

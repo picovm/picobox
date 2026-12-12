@@ -102,9 +102,7 @@ fn a_snapshot_out_of_fds_waits_idle() {
     unsafe { libc::prlimit(pid, libc::RLIMIT_NOFILE, &no_fds, std::ptr::null_mut()) };
     // utime and stime, its stat's 14th and 15th fields, in clock ticks.
     let cpu = || {
-        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
-        let (_, fields) = stat.rsplit_once(") ").unwrap();
-        let fields: Vec<&str> = fields.split(' ').collect();
+        let fields = picobox_tests::stat_fields(pid).unwrap();
         let tick = |n: usize| fields[n - 3].parse::<u64>().unwrap();
         tick(14) + tick(15)
     };

@@ -6,7 +6,9 @@
 use picobox_host::{Exit, ImageFile};
 use picobox_image::meta::{Meta, MetaBuilder, ROOT};
 use picobox_image::{layer_meta, merge, root};
-use picobox_tests::{Outcome, changesets, image, reference, served, vm, vm_console, with_meta};
+use picobox_tests::{
+    Outcome, PATH, changesets, image, reference, served, vm, vm_console, with_meta,
+};
 use std::collections::HashMap;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
@@ -409,13 +411,12 @@ fn init_adds_docker_s_defaults() {
         let layers = with_meta(name, layers);
         vm_console(&layers, &["/bin/env"], env, "/", None).0.output
     };
-    let path = format!("PATH={}\n", picobox_host::oci::DEFAULT_PATH);
     let second =
         b"nobody:x:65534:65534::/nonexistent:/bin/false\nadmin:x:0:0::/home/admin:/bin/sh\n";
-    let all = format!("A=1\n{path}HOME=/home/admin\nHOSTNAME=picobox\n");
+    let all = format!("A=1\n{}\nHOME=/home/admin\nHOSTNAME=picobox\n", *PATH);
     assert_eq!(env_with("home-second", second, &["A=1"]), all);
     let no_root = b"nobody:x:65534:65534::/nonexistent:/bin/false\n";
-    let all = format!("{path}HOME=/\nHOSTNAME=picobox\n");
+    let all = format!("{}\nHOME=/\nHOSTNAME=picobox\n", *PATH);
     assert_eq!(env_with("home-none", no_root, &[]), all);
     let set = ["HOSTNAME=h", "HOME=", "PATH=/bin"];
     assert_eq!(env_with("home-set", second, &set), "HOSTNAME=h\nHOME=\nPATH=/bin\n");
@@ -475,7 +476,7 @@ fn uutils_coreutils() {
 /// `script` run by the python image's python3 from its stdin (`vm_console`'s
 /// run and replay).
 fn python_stdin(script: &str) -> Outcome {
-    let env = [&format!("PATH={}", picobox_host::oci::DEFAULT_PATH)[..]];
+    let env = [PATH.as_str()];
     let python = image(&reference("python"));
     vm_console(python, &["python3", "-"], &env, "/", Some(script.as_bytes())).0
 }
@@ -487,13 +488,7 @@ fn python_stdin(script: &str) -> Outcome {
 fn a_write_to_urandom_reseeds() {
     let urandom = |write: &str| {
         let script = format!("{write} head -c 8 /dev/urandom | od -An -tx1");
-        let cmd = ["sh", "-c", &script];
-        let path = format!("PATH={}", picobox_host::oci::DEFAULT_PATH);
-        let run = picobox_tests::test_run(&cmd, &[&path], "/");
-        let header = picobox_host::journal::Header { image: String::new(), run };
-        let (first, journal) = picobox_tests::record(busybox(), &header, Default::default(), true);
-        assert_eq!(picobox_tests::replay(busybox(), &journal, true), first, "a replay differs");
-        first.0.output
+        vm_console(busybox(), &["sh", "-c", &script], &[&PATH], "/", None).0.output
     };
     let unwritten = urandom("");
     assert_eq!(unwritten, " d0 de 7d 9d 85 5e 1f 10\n"); // after init's exec drew its AT_RANDOM
@@ -727,12 +722,7 @@ struct Left(PathBuf);
 impl Left {
     fn pids(&self) -> Vec<u32> {
         // A whole argument, not a longer path holding it (another run's dir).
-        let named = self.0.to_str().unwrap().as_bytes();
-        let proc = fs::read_dir("/proc").unwrap();
-        let pids = proc.filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok());
-        let cmdline = |pid: &u32| fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
-        let names_it = |pid: &u32| cmdline(pid).split(|&b| b == 0).any(|arg| arg == named);
-        pids.filter(names_it).collect()
+        picobox_tests::pids_with(&[self.0.to_str().unwrap()])
     }
 }
 
@@ -1220,15 +1210,10 @@ fn zombie_children() -> usize {
 /// How many of process `pid`'s children are zombies.
 fn zombies_of(pid: u32) -> usize {
     let us = pid.to_string();
-    let stats = fs::read_dir("/proc")
-        .unwrap()
-        .filter_map(|e| fs::read_to_string(e.ok()?.path().join("stat")).ok());
-    let fields = stats.filter_map(|stat| {
-        let after = stat.rsplit_once(')')?.1.to_owned();
-        let mut fields = after.split_whitespace().map(str::to_owned);
-        Some((fields.next()?, fields.next()?))
-    });
-    fields.filter(|(state, parent)| state == "Z" && *parent == us).count()
+    let proc = fs::read_dir("/proc").unwrap();
+    let pids = proc.filter_map(|e| e.ok()?.file_name().into_string().ok());
+    let stats = pids.filter_map(picobox_tests::stat_fields);
+    stats.filter(|fields| fields[0] == "Z" && fields[1] == us).count()
 }
 
 /// The environments a test started, the image it named, and its scratch

@@ -6,9 +6,8 @@ use picobox_host::Run;
 use picobox_host::checkpoint;
 use picobox_host::env::{Entry, Env, Server, Snapshot, read_entry};
 use picobox_host::journal::{self, Header};
-use picobox_host::oci::DEFAULT_PATH;
 use picobox_host::record::Recorder;
-use picobox_tests::{LISTEN_AT, data, free_port, image, reference, test_run};
+use picobox_tests::{LISTEN_AT, PATH, data, free_port, image, reference, test_run};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -67,12 +66,12 @@ fn commands() {
     // and in a directory that isn't there.
     let upper = ["sh", "-c", "tr a-z A-Z"];
     assert_eq!(streams(env, "", &upper, b"hi\n"), ("HI\n".into(), String::new(), 0));
-    assert_eq!(run_with(env, "", &["true"], &vec![b'x'; 200_000]), 0);
+    assert_eq!(streams(env, "", &["true"], &vec![b'x'; 200_000]).2, 0);
     assert_eq!(run(env, "", &["echo", "next"]), out("next\n", 0));
-    assert_ne!(run_with(env, "/nosuch", &["cat"], &vec![b'x'; 200_000]), 0);
+    assert_ne!(streams(env, "/nosuch", &["cat"], &vec![b'x'; 200_000]).2, 0);
     assert_eq!(run(env, "", &["echo", "next"]), out("next\n", 0));
     // A builtin that ends the shell it runs in, with stdin it never read.
-    assert_eq!(run_with(env, "", &["exit", "3"], &vec![b'x'; 200_000]), 127);
+    assert_eq!(streams(env, "", &["exit", "3"], &vec![b'x'; 200_000]).2, 127);
     assert_eq!(run(env, "", &["echo", "next"]), out("next\n", 0));
     // Blanks at an argument's ends are its own.
     assert_eq!(run(env, "", &["printf", "[%s]", "  pad\t "]), out("[  pad\t ]", 0));
@@ -126,9 +125,8 @@ fn exec_as_docker_does() {
         vars.sort();
         vars
     };
-    let path = format!("PATH={DEFAULT_PATH}");
     // HOME and HOSTNAME init's defaults (busybox's root home, uname's name).
-    let all = ["HOME=/root", "HOSTNAME=picobox", path.as_str()];
+    let all = ["HOME=/root", "HOSTNAME=picobox", PATH.as_str()];
     assert_eq!(vars(""), all);
     assert_eq!(vars("/tmp"), all);
     assert_eq!(streams(env, "", &["cat"], b"abc"), ("abc".into(), String::new(), 0));
@@ -298,8 +296,7 @@ fn exec_variables_add_to_the_images() {
         got.sort();
         got
     };
-    let path = format!("PATH={DEFAULT_PATH}");
-    let all = ["A=1", "HOME=/root", "HOSTNAME=picobox", path.as_str()];
+    let all = ["A=1", "HOME=/root", "HOSTNAME=picobox", PATH.as_str()];
     assert_eq!(variables(&["A=1"]), all);
     assert_eq!(variables(&["PATH=/x"]), ["HOME=/root", "HOSTNAME=picobox", "PATH=/x"]);
     served.stop();
@@ -379,7 +376,7 @@ fn a_left_job_reads_no_later_stdin() {
     let env = &served.env;
     let wait = "(while [ ! -e /tmp/go ]; do sleep 0.05; done; cat <&3 > /tmp/x) &";
     let leave = ["sh", "-c", &format!("exec 3<&0; head -c 5 > /dev/null; {wait}")];
-    assert_eq!(run_with(env, "", &leave, b"first"), 0);
+    assert_eq!(streams(env, "", &leave, b"first").2, 0);
     let second = ["sh", "-c", "touch /tmp/go; sleep 0.5; cat"];
     assert_eq!(streams(env, "", &second, b"second"), ("second".into(), String::new(), 0));
     assert_eq!(run(env, "", &["cat", "/tmp/x"]), out("", 0));
@@ -463,16 +460,16 @@ fn files_in_and_out() {
     let served = Served::start("files");
     let env = &served.env;
     let put = |path: &str, data: &[u8]| {
-        run_with(env, "", &["sh", "-c", "cat > \"$1\"", "sh", path], data)
+        streams(env, "", &["sh", "-c", "cat > \"$1\"", "sh", path], data).2
     };
     let bytes: Vec<u8> = (0..=255u8).cycle().take(300_000).collect();
     assert_eq!(put("/tmp/bin", &bytes), 0);
-    assert_eq!(output(env, &["cat", "/tmp/bin"]), bytes);
+    assert_eq!(streams(env, "", &["cat", "/tmp/bin"], b"").0, bytes);
     let text = b"--- a %s, a \\n, and more\n";
     assert_eq!(put("/tmp/text", text), 0);
-    assert_eq!(output(env, &["cat", "/tmp/text"]), text);
+    assert_eq!(streams(env, "", &["cat", "/tmp/text"], b"").0, text);
     assert_eq!(put("/tmp/empty", b""), 0);
-    assert_eq!(output(env, &["cat", "/tmp/empty"]), b"");
+    assert_eq!(streams(env, "", &["cat", "/tmp/empty"], b"").0, b"");
     let (_, missing, code) = streams(env, "", &["cat", "/tmp/nosuch"], b"");
     assert!(code != 0 && missing.contains("No such file"), "{missing}");
     assert_ne!(put("/nosuch/f", b"x"), 0);
@@ -924,7 +921,7 @@ impl Served {
             run: Run {
                 cmd: cmd.iter().map(|a| a.to_string()).collect(),
                 serve: true,
-                ..test_run(&[], &[&format!("PATH={DEFAULT_PATH}")], "/")
+                ..test_run(&[], &[&PATH], "/")
             },
         };
         Served { _one: Some(one), ..Served::serve(&dir, "env", header, None, listening) }
@@ -971,9 +968,7 @@ impl Served {
                 let host = Recorder::new(env, journal, &header, Some(record)).unwrap();
                 let vm = match snapshot {
                     Some(snapshot) => snapshot.resume().unwrap(),
-                    None => {
-                        picobox_host::boot(data(), image(&header.image), &header.run, true).unwrap()
-                    }
+                    None => picobox_tests::boot(image(&header.image), &header.run),
                 };
                 picobox_host::env::serve(vm, host).unwrap();
                 if process::id() != pid {
@@ -1010,40 +1005,25 @@ impl Write for Both<'_> {
     }
 }
 
-/// A command's output and errors, apart, and its exit code; its stdin
-/// `stdin`.
-fn streams(env: &Env, cwd: &str, argv: &[&str], stdin: &[u8]) -> (String, String, i32) {
+/// A command's output (any bytes) and errors, apart, and its exit code;
+/// its stdin `stdin`.
+fn streams(env: &Env, cwd: &str, argv: &[&str], stdin: &[u8]) -> (Vec<u8>, String, i32) {
     let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
     let mut out = Vec::new();
     let mut err = Vec::new();
     let stdin: Option<Box<dyn Read + Send>> = Some(Box::new(io::Cursor::new(stdin.to_vec())));
     let (code, ..) = env.exec(cwd, "", &argv, &[], 0, None, stdin, &mut out, &mut err).unwrap();
-    (String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap(), code)
+    (out, String::from_utf8(err).unwrap(), code)
 }
 
 /// A command's output and exit code.
 fn run(env: &Env, cwd: &str, argv: &[&str]) -> (String, i32) {
     let (out, _, code) = streams(env, cwd, argv, b"");
-    (out, code)
+    (String::from_utf8(out).unwrap(), code)
 }
 
 fn out(s: &str, code: i32) -> (String, i32) {
     (s.to_string(), code)
-}
-
-/// A command's exit code, its stdin `stdin`, its output dropped.
-fn run_with(env: &Env, cwd: &str, argv: &[&str], stdin: &[u8]) -> i32 {
-    let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
-    let stdin: Option<Box<dyn Read + Send>> = Some(Box::new(io::Cursor::new(stdin.to_vec())));
-    env.exec(cwd, "", &argv, &[], 0, None, stdin, &mut io::sink(), &mut io::sink()).unwrap().0
-}
-
-/// A command's output, any bytes.
-fn output(env: &Env, argv: &[&str]) -> Vec<u8> {
-    let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
-    let mut out = Vec::new();
-    env.exec("", "", &argv, &[], 0, None, None, &mut out, &mut io::sink()).unwrap();
-    out
 }
 
 /// `/pbox-init dump <path>`, run as a command, writes the file stream of

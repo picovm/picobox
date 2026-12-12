@@ -97,9 +97,7 @@ fn a_stopped_run_goes_on() {
 fn a_stopped_environment_goes_on() {
     let name = format!("stopped-{}", std::process::id());
     let id = Stopping::run(&["--name", &name, &reference("busybox")]);
-    let pattern = format!("--name {name} ");
-    let found = Command::new("pgrep").args(["-f", "--", &pattern]).output().unwrap();
-    let pid: u32 = String::from_utf8_lossy(&found.stdout).trim().parse().unwrap();
+    let [pid] = picobox_tests::pids_with(&["--name", &name])[..] else { panic!("its VM's pid") };
     let exec =
         pbox_command().args(["exec", &id, "sh", "-c", LOOP.0]).stdout(Stdio::piped()).spawn();
     let exec = exec.map(Owned::new).unwrap();

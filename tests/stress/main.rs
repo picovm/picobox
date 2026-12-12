@@ -2,7 +2,7 @@
 //! in rounds, for PBOX_STRESS_SECONDS (60) of wall time.
 
 use picobox_host::env::Env;
-use picobox_tests::{data, pbox, root, served};
+use picobox_tests::{data, pbox, served, target};
 use std::fs;
 use std::io;
 use std::time::{Duration, Instant};
@@ -37,7 +37,7 @@ const LEAK_KIB: u64 = 1024;
 #[ignore]
 fn stress() {
     let seconds: u64 = std::env::var("PBOX_STRESS_SECONDS").map_or(60, |s| s.parse().unwrap());
-    let dir = root().join("target/tmp/stress");
+    let dir = target().join("tmp/stress");
     fs::create_dir_all(&dir).unwrap();
     let journal = dir.join("run.pbox");
     let _ = fs::remove_file(&journal);

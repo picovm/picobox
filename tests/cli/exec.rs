@@ -28,11 +28,7 @@ fn a_request_cut_short_is_dropped() {
     let len = (request.len() as u64).to_le_bytes();
     cut.write_all(&[&b"x"[..], &len, &request[..7]].concat()).unwrap();
     drop(cut);
-    let exec = |args: &[&str]| {
-        let mut timeout = picobox_tests::command("timeout");
-        timeout.args(["10", pbox_exe(), "exec", &id]).args(args);
-        timeout.output().unwrap()
-    };
+    let exec = |args: &[&str]| exec_within(10, &id, args);
     let after = exec(&["echo", "ok"]);
     // Taken as the rest, the cut request's garbage may never read its
     // stdin again, and a stop taken then would wait for good.
@@ -78,11 +74,7 @@ except OSError as e:
 print(len(held), flush=True)
 if os.fork() == 0:
     time.sleep(1000)";
-    let exec = |args: &[&str]| {
-        let mut timeout = picobox_tests::command("timeout");
-        timeout.args(["20", pbox_exe(), "exec", &id]).args(args);
-        timeout.output().unwrap()
-    };
+    let exec = |args: &[&str]| exec_within(20, &id, args);
     let opened = exec(&["python3", "-c", script]);
     let after = exec(&["true"]);
     let mut stop = picobox_tests::command("timeout");
@@ -120,11 +112,10 @@ fn an_environment_drops_inherited_fds() {
     };
     unsafe { run.pre_exec(open) };
     served(&mut run);
-    let server = Command::new("pgrep").args(["-f", "--", &format!("--name {id} ")]).output();
-    let server = String::from_utf8(server.unwrap().stdout).unwrap();
+    let [server] = picobox_tests::pids_with(&["--name", &id])[..] else { panic!("its server") };
     let inode = |m: &std::fs::Metadata| (m.dev(), m.ino());
     let ours = inode(&std::fs::metadata(&file).unwrap());
-    let fds = std::fs::read_dir(format!("/proc/{}/fd", server.trim())).map(|fds| {
+    let fds = std::fs::read_dir(format!("/proc/{server}/fd")).map(|fds| {
         let open = fds.filter_map(|fd| std::fs::metadata(fd.ok()?.path()).ok());
         open.filter(|m| inode(m) == ours).count()
     });
@@ -135,7 +126,8 @@ fn an_environment_drops_inherited_fds() {
 
 /// `pbox exec`'s options, as mini-swe-agent passes them: `-w` the
 /// command's directory, each `-e K=V` a variable of its environment, and
-/// `-i` its stdin.
+/// `-i` its stdin. Once the environment is stopped, its name is no
+/// environment's.
 #[test]
 fn exec_options() {
     let name = format!("exec-{}", std::process::id());

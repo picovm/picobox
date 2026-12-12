@@ -7,14 +7,15 @@
 
 use picobox_host::journal::Header;
 use picobox_host::record::Recorder;
-use picobox_host::{Exit, HostIo, ImageFile, Input, Live};
-use picobox_tests::{BUILD, Captured, Content, Outcome, data, image_of, replay, run_on, test_run};
-use picobox_tests::{has_pmu, vm, vm_console, vm_instructions, vm_trace};
+use picobox_host::{Exit, ImageFile, Live};
+use picobox_tests::{BUILD, Captured, Content, Outcome, data, image_of, replay, test_run};
+use picobox_tests::{
+    PATH, Piped, boot, has_pmu, record, vm, vm_console, vm_instructions, vm_trace,
+};
 use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::io::{self, Read, Write};
+use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::process::{self, Command};
 use std::sync::{Mutex, OnceLock};
@@ -171,7 +172,7 @@ fn comparable(output: &str) -> String {
 /// No fault is absorbed in it, but in those that pass bad pointers on
 /// purpose: badptr, mmap's Chromium probe, and maskretry.
 fn assert_same_as_host(program: &str) {
-    let env = [&format!("PATH={}", picobox_host::oci::DEFAULT_PATH)[..]];
+    let env = [&PATH[..]];
     let (vm, log) = vm_console(image(program), &["/prog"], &env, "/", None);
     let vm = Outcome { output: kept_form(&vm.output), exit: vm.exit };
     assert_eq!(vm, expected(program), "{program}: VM vs. host");
@@ -534,7 +535,7 @@ fn the_scratch_page_holds_no_programs_page() {
     // absorbed.
     let all_free = |args: &[&str]| {
         let run = test_run(&[&["/prog"], args].concat(), &[], "/");
-        let mut vm = picobox_host::boot(data(), image(&program("freedfault")), &run, true).unwrap();
+        let mut vm = boot(image(&program("freedfault")), &run);
         let mut host = Live::new(Captured::default());
         let ran = picobox_host::run(&mut vm, &mut host).unwrap();
         assert_eq!(picobox_tests::exited(ran), Exit::Code(0));
@@ -938,53 +939,14 @@ fn inet() {
     assert_eq!(vm, native, "{program}: VM vs. host");
 }
 
-/// A source whose stdin is a pipe the test holds open and never writes,
-/// as a live environment's stdin between commands: a reader awaits
-/// CONTROL in the idle wait's POLL.
-struct Piped {
-    captured: Captured,
-    input: io::PipeReader,
-    writer: io::PipeWriter,
-}
-
-impl Piped {
-    fn new() -> Piped {
-        let (input, writer) = io::pipe().unwrap();
-        // SAFETY: no memory involved.
-        assert_eq!(unsafe { libc::fcntl(input.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) }, 0);
-        Piped { captured: Captured::default(), input, writer }
-    }
-}
-
-impl HostIo for Piped {
-    fn output(&mut self, channel: picobox_abi::Channel, bytes: &[u8]) -> io::Result<()> {
-        self.captured.output(channel, bytes)
-    }
-    fn stdin(&mut self, buf: &mut [u8]) -> io::Result<Input> {
-        match self.input.read(buf) {
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(Input::NoneYet),
-            read => read.map(Input::Read),
-        }
-    }
-    fn stdin_fd(&self) -> Option<i32> {
-        Some(self.input.as_raw_fd())
-    }
-    fn now(&mut self) -> io::Result<u64> {
-        Ok(0)
-    }
-}
-
 /// zeroread.rs with stdin never written in the VM (`Piped`, as a live
 /// environment's between commands) and natively (an empty pipe).
 #[test]
 fn zeroread() {
     let header = Header { image: String::new(), run: test_run(&["/prog"], &[], "/") };
     let image = image(&program("zeroread"));
-    let mut journal = Vec::new();
-    let record = Recorder::new(Live::new(Piped::new()), &mut journal, &header, None);
-    let finish =
-        |record: Recorder<Live<Piped>, _>, _: &Exit| record.finish().map(|h| h.source.captured);
-    let (vm, _) = run_on(image, &header.run, true, record.unwrap(), finish);
+    let (host, _writer) = Piped::new();
+    let ((vm, _), _) = record(image, &header, host, true);
     let host = expected(&program("zeroread"));
     assert_eq!((vm.output, vm.exit), (host.output, host.exit));
 }
@@ -996,13 +958,9 @@ fn zeroread() {
 fn stdinpoll() {
     let header = Header { image: String::new(), run: test_run(&["/prog"], &[], "/") };
     let image = image(&program("stdinpoll"));
-    let mut host = Piped::new();
-    host.writer.write_all(b"ab").unwrap();
-    let mut journal = Vec::new();
-    let record = Recorder::new(Live::new(host), &mut journal, &header, None);
-    let finish =
-        |record: Recorder<Live<Piped>, _>, _: &Exit| record.finish().map(|h| h.source.captured);
-    let first = run_on(image, &header.run, true, record.unwrap(), finish);
+    let (host, mut writer) = Piped::new();
+    writer.write_all(b"ab").unwrap();
+    let (first, journal) = record(image, &header, host, true);
     assert_eq!(first, replay(image, &journal, true), "a run and its replay differ");
     let want = "readable: 1\nread: 2\nreadable again: 0\n";
     assert_eq!((first.0.output.as_str(), first.0.exit), (want, Exit::Code(0)));
@@ -1016,11 +974,8 @@ fn stdinpoll() {
 fn manychannels() {
     let header = Header { image: String::new(), run: test_run(&["/prog"], &[], "/") };
     let image = image(&program("manychannels"));
-    let mut journal = Vec::new();
-    let record = Recorder::new(Live::new(Piped::new()), &mut journal, &header, None);
-    let finish =
-        |record: Recorder<Live<Piped>, _>, _: &Exit| record.finish().map(|h| h.source.captured);
-    let first = run_on(image, &header.run, true, record.unwrap(), finish);
+    let (host, _writer) = Piped::new();
+    let (first, journal) = record(image, &header, host, true);
     assert_eq!(first, replay(image, &journal, true), "a run and its replay differ");
     let (out, log) = first;
     assert_eq!(log.matches("missing more than 8190 host channels at once").count(), 1, "{log}");

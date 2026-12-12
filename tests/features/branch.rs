@@ -5,6 +5,7 @@
 use picobox_host::{Exit, Ran, Vm};
 use picobox_tests::{
     Captured, Content, PINNED_CPUID, boot, config, data, guest, image, image_of, reference,
+    test_run,
 };
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -59,7 +60,7 @@ fn branches_are_apart() {
         dd if=/dev/zero of=/tmp/more bs=1M count=300; cat /tmp/f; tail -1 /etc/passwd; \
         wc -c < /tmp/big";
     let cmd = ["sh", "-c", script];
-    let mut vm = boot(busybox, &cmd, &["PATH=/bin"], "/");
+    let mut vm = boot(busybox, &test_run(&cmd, &["PATH=/bin"], "/"));
     let mut host = Captured::lines(&["before\n"]);
     assert_eq!(picobox_host::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
 
@@ -136,7 +137,7 @@ for _ in range(3):
     let python = reference("python");
     let cmd = ["python3", "-c", &script].map(String::from).to_vec();
     let run = config(data(), &python).run(cmd);
-    let mut vm = picobox_host::boot(data(), image(&python), &run, true).unwrap();
+    let mut vm = boot(image(&python), &run);
     let mut host = Captured::lines(&[]);
     assert_eq!(picobox_host::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
     let (mut conn, _) = echo.accept().unwrap();
@@ -172,7 +173,7 @@ fn branch_keeps_the_pinned_cpuid() {
     let _one = one_at_a_time();
     let program = std::fs::read(guest("cpuid")).unwrap();
     let image = image_of("cpuid-branch", &[("prog", Content::File(&program, 0o755))]);
-    let mut vm = boot(&image, &["/prog"], &[], "/");
+    let mut vm = boot(&image, &test_run(&["/prog"], &[], "/"));
     let mut host = Captured::lines(&[]);
     assert_eq!(picobox_host::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
 

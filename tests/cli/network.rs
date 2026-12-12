@@ -110,11 +110,8 @@ fn inbound_only_at_an_environments_own_addr() {
         let out = pbox_command().args(args).output().unwrap();
         (id, out.status.success(), String::from_utf8(out.stderr).unwrap())
     };
-    let exec = |id: &str, args: &[&str]| {
-        let mut timeout = picobox_tests::command("timeout");
-        timeout.args(["30", pbox_exe(), "exec", id]).args(args);
-        String::from_utf8(timeout.output().unwrap().stdout).unwrap()
-    };
+    let exec =
+        |id: &str, args: &[&str]| String::from_utf8(exec_within(30, id, args).stdout).unwrap();
     let fetch = |at: &str, wait: bool| {
         loop {
             match std::net::TcpStream::connect((at, port)) {
@@ -193,9 +190,8 @@ while True:
     );
     let background = "python3 -c \"$1\" >/dev/null 2>&1 &";
     // Bounded, so a wedged guest fails the test instead of hanging it.
-    let mut exec = picobox_tests::command("timeout");
-    exec.args(["30", pbox_exe(), "exec", env, "sh", "-c", background, "sh"]);
-    assert!(exec.arg(&server).status().unwrap().success(), "the server in {env} didn't start");
+    let started = exec_within(30, env, &["sh", "-c", background, "sh", &server]);
+    assert!(started.status.success(), "the server in {env} didn't start");
 }
 
 /// Without `--publish`, each environment gets an address of its own

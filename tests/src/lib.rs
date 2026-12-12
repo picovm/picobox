@@ -16,10 +16,11 @@ use std::collections::{BTreeMap, VecDeque};
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Read};
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{LazyLock, Mutex, OnceLock};
 
 /// The test process's data directory, `<tmp>/pbox-test-<pid>/picobox`
 /// (short, so its sockets' paths stay well under sun_path's 108 bytes), so
@@ -75,6 +76,12 @@ pub fn reference(name: &str) -> String {
 /// The repository.
 pub fn root() -> PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").canonicalize().unwrap()
+}
+
+/// The build's target directory: `CARGO_TARGET_DIR` if it was set for the
+/// build, else the repository's target/.
+pub fn target() -> PathBuf {
+    root().join(option_env!("CARGO_TARGET_DIR").unwrap_or("target"))
 }
 
 /// `pbox`, with `pbox-images` beside it, as it execs that: cargo keeps
@@ -196,10 +203,59 @@ impl HostIo for Captured {
     }
 }
 
-/// A fresh VM to run `cmd` on `image`, as a test does: the earliest wall
-/// clock, the usual RAM, and the kernel's console (tests read it).
-pub fn boot(image: &[ImageFile], cmd: &[&str], env: &[&str], cwd: &str) -> Vm {
-    picobox_host::boot(data(), image, &test_run(cmd, env, cwd), true).unwrap()
+/// A live host whose stdin is a pipe, as a live environment's is: what
+/// the test writes to the pipe's other end comes as written, and while it
+/// holds that end open and writes nothing, a reader waits (in the idle
+/// wait's POLL, in real time: `Net::poll`). Its output, errors and the
+/// console are kept in `captured`; its clock reads 0, as `Captured`'s.
+pub struct Piped {
+    pub captured: Captured,
+    stdin: io::PipeReader,
+}
+
+impl Piped {
+    /// The host, and its stdin's other end.
+    pub fn new() -> (Piped, io::PipeWriter) {
+        let (stdin, writer) = io::pipe().unwrap();
+        // SAFETY: no memory involved.
+        assert_eq!(unsafe { libc::fcntl(stdin.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) }, 0);
+        (Piped { captured: Captured::default(), stdin }, writer)
+    }
+}
+
+impl HostIo for Piped {
+    fn output(&mut self, channel: Channel, bytes: &[u8]) -> io::Result<()> {
+        self.captured.output(channel, bytes)
+    }
+    fn stdin(&mut self, buf: &mut [u8]) -> io::Result<Input> {
+        match self.stdin.read(buf) {
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(Input::NoneYet),
+            read => read.map(Input::Read),
+        }
+    }
+    fn stdin_fd(&self) -> Option<i32> {
+        Some(self.stdin.as_raw_fd())
+    }
+    fn now(&mut self) -> io::Result<u64> {
+        self.captured.now()
+    }
+}
+
+impl From<Piped> for Captured {
+    fn from(piped: Piped) -> Captured {
+        piped.captured
+    }
+}
+
+/// `PATH` as an image's config gives it by default, as an environment
+/// variable.
+pub static PATH: LazyLock<String> =
+    LazyLock::new(|| format!("PATH={}", picobox_host::oci::DEFAULT_PATH));
+
+/// A VM for `run` on `image`, as a test makes one: the kernel's console
+/// on (tests read it).
+pub fn boot(image: &[ImageFile], run: &Run) -> Vm {
+    picobox_host::boot(data(), image, run, true).unwrap()
 }
 
 /// A run of `cmd` as a test makes one: the earliest wall clock and the
@@ -221,8 +277,7 @@ pub fn test_run(cmd: &[&str], env: &[&str], cwd: &str) -> Run {
 /// match exactly. Two live runs needn't: the network brings in the host's
 /// time and which socket is ready first.
 pub fn vm(image: &[ImageFile], cmd: &[&str]) -> Outcome {
-    let env = [&format!("PATH={}", picobox_host::oci::DEFAULT_PATH)[..]];
-    vm_console(image, cmd, &env, "/", None).0
+    vm_console(image, cmd, &[&PATH], "/", None).0
 }
 
 /// The same, with an environment, a directory, and stdin (or none), and
@@ -261,7 +316,7 @@ pub fn vm_trace(image: &[ImageFile], cmd: &[&str]) -> Option<(Outcome, String)> 
         return None;
     }
     let mut host = Live::new(Captured::default());
-    let mut vm = picobox_host::boot(data(), image, &test_run(cmd, &[], "/"), true).unwrap();
+    let mut vm = boot(image, &test_run(cmd, &[], "/"));
     let mut trace = Vec::new();
     let trace_to = Some(&mut trace as &mut dyn io::Write);
     let exit = exited(picobox_host::run_with(&mut vm, &mut host, trace_to).unwrap().0);
@@ -276,9 +331,8 @@ pub fn vm_instructions(image: &[ImageFile], cmd: &[&str]) -> Option<(Outcome, u6
     if !has_pmu() {
         return None;
     }
-    let env = [&format!("PATH={}", picobox_host::oci::DEFAULT_PATH)[..]];
     let mut host = Live::new(Captured::default());
-    let mut vm = picobox_host::boot(data(), image, &test_run(cmd, &env, "/"), true).unwrap();
+    let mut vm = boot(image, &test_run(cmd, &[&PATH], "/"));
     let counter = picobox_host::trace::counter().expect("perf's counter (./setup.sh allows it)");
     let exit = exited(picobox_host::run(&mut vm, &mut host).unwrap());
     Some((outcome(&host.source, exit).0, picobox_host::trace::count(&counter).unwrap()))
@@ -311,19 +365,20 @@ fn outcome(host: &Captured, exit: Exit) -> (Outcome, String) {
     (Outcome { output, exit }, String::from_utf8_lossy(&host.console).into_owned())
 }
 
-/// Run `header`'s run on `image`, served by `host` and recorded: the
-/// outcome and the kernel's console, and the journal.
-pub fn record(
+/// Run `header`'s run on `image`, served by `host` (a `Captured`, or a
+/// `Piped`) and recorded: the outcome and the kernel's console, and the
+/// journal.
+pub fn record<H: HostIo + Into<Captured>>(
     image: &[ImageFile],
     header: &Header,
-    host: Captured,
+    host: H,
     console: bool,
 ) -> ((Outcome, String), Vec<u8>) {
     let mut journal = Vec::new();
     let mut live = Live::new(host);
     live.net.listen_at = Some(LISTEN_AT);
     let record = Recorder::new(live, &mut journal, header, None).unwrap();
-    let finish = |record: Recorder<Live<Captured>, _>, _: &Exit| record.finish().map(|l| l.source);
+    let finish = |record: Recorder<Live<H>, _>, _: &Exit| record.finish().map(|l| l.source.into());
     (run_on(image, &header.run, console, record, finish), journal)
 }
 
@@ -340,7 +395,7 @@ pub fn free_port() -> u16 {
 }
 
 /// Replay `journal` on `image`: the outcome, and the kernel's console. A
-/// replay that errors keeps the journal (in target/tmp/failed-journals)
+/// replay that errors keeps the journal (in `target`'s tmp/failed-journals)
 /// to look at again.
 pub fn replay(image: &[ImageFile], journal: &[u8], console: bool) -> (Outcome, String) {
     let (header, _) = journal::parse(journal).unwrap();
@@ -352,9 +407,9 @@ pub fn replay(image: &[ImageFile], journal: &[u8], console: bool) -> (Outcome, S
     outcome(&replay.finish().unwrap(), exit)
 }
 
-/// `journal` written to target/tmp/failed-journals: its path.
+/// `journal` written to `target`'s tmp/failed-journals: its path.
 fn kept(journal: &[u8]) -> String {
-    let dir = root().join("target/tmp/failed-journals");
+    let dir = target().join("tmp/failed-journals");
     fs::create_dir_all(&dir).unwrap();
     let name = format!("{}-{:?}.journal", std::process::id(), std::thread::current().id());
     let path = dir.join(name.replace(['(', ')'], ""));
@@ -422,18 +477,18 @@ pub enum Content<'a> {
 pub const BUILD: &str = if cfg!(debug_assertions) { "debug" } else { "release" };
 
 fn images() -> PathBuf {
-    let dir = root().join("target/images").join(BUILD);
+    let dir = target().join("images").join(BUILD);
     fs::create_dir_all(&dir).unwrap();
     dir
 }
 
 /// A layer of `files` (each its path, and what it is), its blocks at
-/// target/images/<BUILD>/<name>.layer (mapped as `pbox run` maps a layer)
-/// and its changeset beside them, written aside (`fresh`) and renamed over
+/// `target`'s images/<BUILD>/<name>.layer (mapped as `pbox run` maps a layer)
+/// and its changeset beside them, written `aside` and renamed over
 /// the last, as another copy of the test binary may have it mapped.
 pub fn layer_of(name: &str, files: &[(&str, Content)]) -> ImageFile {
     let path = images().join(format!("{name}.layer"));
-    let fresh = fresh(&path);
+    let aside = aside(&path);
     let write = |out: &mut fs::File| -> Result<Changeset, Box<dyn std::error::Error>> {
         let mut builder = LayerBuilder::new(out)?;
         for (at, content) in files {
@@ -455,17 +510,17 @@ pub fn layer_of(name: &str, files: &[(&str, Content)]) -> ImageFile {
         }
         Ok(builder.finish()?)
     };
-    picobox_host::store::convert(&fresh, write).unwrap();
+    picobox_host::store::convert(&aside, write).unwrap();
     let changeset = picobox_host::store::changeset;
-    fs::rename(changeset(&fresh), changeset(&path)).unwrap();
-    fs::rename(&fresh, &path).unwrap();
+    fs::rename(changeset(&aside), changeset(&path)).unwrap();
+    fs::rename(&aside, &path).unwrap();
     ImageFile::open(&path).unwrap()
 }
 
 /// A path beside `path` of this call's alone, of its extension: a test's
 /// file is named by its test, not its contents, so it is made anew each
 /// time and renamed over the last.
-fn fresh(path: &Path) -> PathBuf {
+fn aside(path: &Path) -> PathBuf {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
     let extension = path.extension().unwrap().to_str().unwrap();
@@ -487,13 +542,13 @@ pub fn image_of(name: &str, files: &[(&str, Content)]) -> Vec<ImageFile> {
 }
 
 /// An image of `layers` (oldest first): them, then their metadata, at
-/// target/images/<BUILD>/<name>.meta, as the store makes an image's
-/// (but `fresh`).
+/// `target`'s images/<BUILD>/<name>.meta, as the store makes an image's
+/// (but `aside`).
 pub fn with_meta(name: &str, mut layers: Vec<ImageFile>) -> Vec<ImageFile> {
     let path = images().join(format!("{name}.meta"));
-    let fresh = fresh(&path);
-    picobox_host::store::write_meta(&fresh, &layers).unwrap();
-    fs::rename(&fresh, &path).unwrap();
+    let aside = aside(&path);
+    picobox_host::store::write_meta(&aside, &layers).unwrap();
+    fs::rename(&aside, &path).unwrap();
     layers.push(ImageFile::open(&path).unwrap());
     layers
 }
@@ -590,6 +645,28 @@ fn bound_port(ip: std::net::Ipv4Addr) -> (std::os::fd::OwnedFd, u16) {
     assert_eq!(unsafe { libc::bind(socket.as_raw_fd(), addr, len) }, 0);
     assert_eq!(unsafe { libc::getsockname(socket.as_raw_fd(), addr, &mut len) }, 0);
     (socket, u16::from_be(at.sin_port))
+}
+
+/// `/proc/<pid>/stat`'s fields after the name's ")", the state (field 3)
+/// first; None once the process is gone.
+pub fn stat_fields(pid: impl std::fmt::Display) -> Option<Vec<String>> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let (_, fields) = stat.rsplit_once(')')?;
+    Some(fields.split_whitespace().map(String::from).collect())
+}
+
+/// The processes whose command lines hold `args` in a row, each a whole
+/// argument (a server's `--name NAME`, which its forks keep).
+pub fn pids_with(args: &[&str]) -> Vec<u32> {
+    let proc = fs::read_dir("/proc").unwrap();
+    let pids = proc.filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok());
+    let holds = |pid: &u32| {
+        let cmdline = fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+        let argv: Vec<&[u8]> = cmdline.split(|&b| b == 0).collect();
+        let is_args = |w: &[&[u8]]| w.iter().zip(args).all(|(a, b)| *a == b.as_bytes());
+        argv.windows(args.len()).any(is_args)
+    };
+    pids.filter(holds).collect()
 }
 
 /// The name `cmd`, a `pbox run -d --end-with` this process, prints once its

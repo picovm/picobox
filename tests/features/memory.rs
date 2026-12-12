@@ -7,7 +7,8 @@
 
 use picobox_host::{Exit, Ran, Run, Vm};
 use picobox_tests::{
-    Captured, Outcome, boot, data, image, place, record, reference, replay, smaps, test_run, vm,
+    Captured, Outcome, PATH, boot, data, image, place, record, reference, replay, smaps, test_run,
+    vm, vm_header,
 };
 
 /// The kernel heap reuses what it frees: a thousand files and directories
@@ -389,7 +390,7 @@ print(ctypes.string_at(base, 1))";
 fn reused_memory_reads_zero() {
     let python = image(&reference("python"));
     let env = ["PATH=/usr/local/bin:/usr/bin:/bin"];
-    let mut vm = boot(python, &["sh"], &env, "/");
+    let mut vm = boot(python, &test_run(&["sh"], &env, "/"));
     let fill = "python3 -c \"bytearray(b'x' * (256 << 20))\"\n";
     let check = "python3 -c \"import mmap; print(mmap.mmap(-1, 256 << 20).find(b'x'))\"\n";
     let mut host = Captured::lines(&[fill, check]);
@@ -594,16 +595,12 @@ fn mem_total_is_ram_s_size() {
 }
 
 /// `script` run by sh on the python image in 128 MiB, recorded and
-/// replayed: the replay must match, the same process killed.
+/// replayed (`vm_header`): the replay must match, console and all, the
+/// same process killed.
 fn in_128_mib(script: &str) -> Outcome {
-    let env = [&format!("PATH={}", picobox_host::oci::DEFAULT_PATH)[..]];
-    let run = Run { ram: 128 << 20, ..test_run(&["sh", "-c", script], &env, "/") };
+    let run = Run { ram: 128 << 20, ..test_run(&["sh", "-c", script], &[&PATH], "/") };
     let header = picobox_host::journal::Header { image: String::new(), run };
-    let python = image(&reference("python"));
-    let ((first, log), journal) = record(python, &header, Captured::default(), true);
-    println!("{}{log}[{:?}]", first.output, first.exit);
-    assert_eq!(replay(python, &journal, true).0, first, "a run and its replay differ");
-    first
+    vm_header(image(&reference("python")), &header, None).0
 }
 
 /// A file from the image is never written where the image is (files.md's
@@ -614,7 +611,7 @@ fn in_128_mib(script: &str) -> Outcome {
 fn image_files_are_copied_not_written() {
     let python = image(&reference("python"));
     let env = ["PATH=/usr/local/bin:/usr/bin:/bin"];
-    let mut vm = boot(python, &["sh"], &env, "/");
+    let mut vm = boot(python, &test_run(&["sh"], &env, "/"));
     let lib = "/usr/lib/x86_64-linux-gnu/libcrypto.so.3";
     let write = format!("dd if=/dev/urandom of={lib} bs=1M count=6 conv=notrunc 2>/dev/null\n");
     let map = "python3 -c \"import mmap; f = open('/etc/passwd', 'r+b'); \
@@ -716,8 +713,7 @@ print(mapped, same, free() - before)";
     // Python's copies of the file (its slices) are mapped, and unmapped
     // when freed: under 32 MiB, glibc's moving threshold puts them in its
     // heap, kept, once one was unmapped.
-    let env =
-        [&format!("PATH={}", picobox_host::oci::DEFAULT_PATH), "MALLOC_MMAP_THRESHOLD_=65536"];
+    let env = [PATH.as_str(), "MALLOC_MMAP_THRESHOLD_=65536"];
     let image = with_meta("linked", layers);
     let out = vm_console(&image, &["python3", "-c", script], &env, "/", None).0;
     let words: Vec<&str> = out.output.split_whitespace().collect();
@@ -853,7 +849,7 @@ fn kernel_pages_are_global() {
     const GLOBAL: u64 = 1 << 8;
     const TABLE_ENTRIES: usize = 512;
     const ADDR_MASK: u64 = 0x000f_ffff_ffff_f000;
-    let vm = boot(image(&reference("busybox")), &["true"], &[], "/");
+    let vm = boot(image(&reference("busybox")), &test_run(&["true"], &[], "/"));
     let ram = place(&vm).start;
     let table = |phys: u64| unsafe {
         std::slice::from_raw_parts((ram + phys as usize) as *const u64, TABLE_ENTRIES)
@@ -869,7 +865,7 @@ fn kernel_pages_are_global() {
 /// 2 MiB host pages as such.
 #[test]
 fn ram_is_aligned_for_2_mib_pages() {
-    let vm = boot(image(&reference("busybox")), &["true"], &[], "/");
+    let vm = boot(image(&reference("busybox")), &test_run(&["true"], &[], "/"));
     assert_eq!(place(&vm).start % (2 << 20), 0);
     assert_eq!(vm.image_place().start as usize % picobox_abi::HUGE_PAGE_SIZE as usize, 0);
 }
@@ -879,7 +875,7 @@ fn ram_is_aligned_for_2_mib_pages() {
 /// VmFlags `nh` there; `hg` in RAM between them.
 #[test]
 fn the_kernels_part_and_rams_ends_are_not_huge_pages() {
-    let vm = boot(image(&reference("busybox")), &["true"], &[], "/");
+    let vm = boot(image(&reference("busybox")), &test_run(&["true"], &[], "/"));
     let memory = place(&vm);
     let huge = picobox_abi::HUGE_PAGE_SIZE as usize;
     let ram = memory.start + picobox_abi::RAM_START as usize..memory.end;
@@ -916,7 +912,7 @@ fn the_kernels_part_and_rams_ends_are_not_huge_pages() {
 /// guest wrote (.data, .bss) as copies, and its code as the file's.
 #[test]
 fn the_kernel_is_mapped_not_copied() {
-    let mut vm = boot(image(&reference("busybox")), &["/bin/true"], &[], "/");
+    let mut vm = boot(image(&reference("busybox")), &test_run(&["/bin/true"], &[], "/"));
     let mut host = Captured::lines(&[]);
     assert_eq!(picobox_host::run(&mut vm, &mut host).unwrap(), Ran::Exited(Exit::Code(0)));
     let smaps = smaps(&vm);

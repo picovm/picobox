@@ -5,7 +5,7 @@
 use picobox_host::Exit;
 use picobox_host::journal::Header;
 use picobox_tests::{
-    Captured, LISTEN_AT, Outcome, free_port, host_address, image, record, reference, replay,
+    Captured, LISTEN_AT, Outcome, PATH, free_port, host_address, image, record, reference, replay,
     run_on, vm,
 };
 use std::io::{Read, Write};
@@ -1205,7 +1205,7 @@ c.sendall(b'inside')
 print(a.recv(6).decode())"
         )
     };
-    let env = [&format!("PATH={}", picobox_host::oci::DEFAULT_PATH)[..]];
+    let env = [PATH.as_str()];
     let want = Outcome { output: "inside\n".into(), exit: Exit::Code(0) };
     let python = image(&reference("python"));
     let free = inside(free_port());
@@ -1291,7 +1291,7 @@ a.sendall(b'accepted')"
         second.read_to_string(&mut accepted).unwrap();
         accepted
     });
-    let env = [&format!("PATH={}", picobox_host::oci::DEFAULT_PATH)[..]];
+    let env = [PATH.as_str()];
     let python = image(&reference("python"));
     let (got, log) =
         picobox_tests::vm_console(python, &["python3", "-c", &server], &env, "/", None);
@@ -1341,7 +1341,7 @@ a.sendall(b'accepted')"
         second.read_to_string(&mut accepted).unwrap();
         accepted
     });
-    let env = [&format!("PATH={}", picobox_host::oci::DEFAULT_PATH)[..]];
+    let env = [PATH.as_str()];
     let python = image(&reference("python"));
     let (got, log) =
         picobox_tests::vm_console(python, &["python3", "-c", &server], &env, "/", None);

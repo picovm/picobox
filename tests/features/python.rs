@@ -4,7 +4,7 @@
 //! indexes rising, a replay at an index, a counted exec), and an environment's end
 //! with the Python process that started it.
 
-use picobox_tests::reference;
+use picobox_tests::{pids_with, reference};
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -214,12 +214,12 @@ time.sleep(600)
             _ => 1,
         };
         assert_eq!(names.len(), expected, "{line}");
-        let started = Killing(servers(&["--end-with", pid]));
+        let started = Killing(pids_with(&["--end-with", *pid]));
         assert_eq!(started.0.len(), names.len(), "{:?}", started.0);
         starter.kill().unwrap(); // SIGKILL
         starter.wait().unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
-        while let Some(left) = started.0.iter().find(|server| is_running(server)) {
+        while let Some(left) = started.0.iter().find(|&&server| is_running(server)) {
             assert!(Instant::now() < deadline, "{left} left running");
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -467,37 +467,21 @@ print(state())
 
 /// Servers the test started, killed if still running when it ends (by a
 /// failure: a server that outlived its starter).
-struct Killing(Vec<String>);
+struct Killing(Vec<u32>);
 
 impl Drop for Killing {
     fn drop(&mut self) {
-        for pid in self.0.iter().filter(|pid| is_running(pid)) {
-            let _ = Command::new("kill").args(["-KILL", pid]).status();
+        for &pid in self.0.iter().filter(|&&pid| is_running(pid)) {
+            // SAFETY: a signal, no memory involved.
+            unsafe { libc::kill(pid as i32, libc::SIGKILL) };
         }
     }
-}
-
-/// The processes whose command lines hold `args` in a row (a started
-/// server's, which its copies, forks of it, keep).
-fn servers(args: &[&str]) -> Vec<String> {
-    let mut found = Vec::new();
-    for proc in fs::read_dir("/proc").unwrap().flatten() {
-        let Ok(cmdline) = fs::read(proc.path().join("cmdline")) else { continue };
-        let argv: Vec<String> =
-            cmdline.split(|&b| b == 0).map(|a| String::from_utf8_lossy(a).into()).collect();
-        if argv.windows(args.len()).any(|w| w == args) {
-            found.push(proc.file_name().to_string_lossy().into_owned());
-        }
-    }
-    found
 }
 
 /// Whether process `pid` runs (exists, and isn't a zombie: one has closed
 /// its files).
-fn is_running(pid: &str) -> bool {
-    let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else { return false };
-    let state = stat.rsplit_once(") ").map(|(_, rest)| &rest[..1]);
-    state != Some("Z")
+fn is_running(pid: u32) -> bool {
+    picobox_tests::stat_fields(pid).is_some_and(|fields| fields[0] != "Z")
 }
 
 /// The host's python3, 3.9 or newer (the module is abi3), with

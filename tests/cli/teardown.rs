@@ -1,6 +1,7 @@
 //! `pbox run`'s teardown child: a test binary of its own, as it makes this
 //! process the subreaper of what it starts.
 
+use picobox_tests::stat_fields;
 use std::collections::BTreeSet;
 use std::process::Stdio;
 
@@ -32,12 +33,12 @@ fn the_teardown_child_runs_idle_last_and_anywhere() {
         let children = children();
         let others: Vec<u32> = children.iter().copied().filter(|&pid| pid != pbox).collect();
         let [child] = others[..] else { panic!("pbox {pbox}, our children {children:?}") };
-        let fields = stat(child);
+        let fields = stat_fields(child).unwrap();
         assert_ne!(fields[0], "Z", "the teardown child ended before pbox");
         assert!(run.wait().unwrap().success());
         // Its policy and cores as it exited, before it is reaped.
         assert_eq!(unsafe { libc::waitid(libc::P_PID, child, &mut info, unreaped) }, 0);
-        let fields = stat(child);
+        let fields = stat_fields(child).unwrap();
         let cores = allowed(&child.to_string());
         unsafe { libc::waitpid(child as i32, std::ptr::null_mut(), 0) };
         assert_eq!(fields[41 - 3].parse::<i32>().unwrap(), libc::SCHED_IDLE, "{fields:?}");
@@ -76,11 +77,4 @@ fn allowed(pid: &str) -> BTreeSet<u32> {
         first.parse().unwrap()..=last.parse().unwrap()
     };
     list.trim().split(',').flat_map(range).collect()
-}
-
-/// `/proc/<pid>/stat`'s fields after the name's ")": the state, field 3,
-/// first.
-fn stat(pid: u32) -> Vec<String> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
-    stat.rsplit_once(')').unwrap().1.split_whitespace().map(String::from).collect()
 }

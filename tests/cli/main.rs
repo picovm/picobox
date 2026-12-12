@@ -1,6 +1,6 @@
 //! `pbox` as a command: a module a topic, and here what several share.
 
-use picobox_tests::reference;
+use picobox_tests::{reference, served};
 use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::process::{Child, Command, Output, Stdio};
@@ -113,16 +113,11 @@ fn ends_with_its_owner(args: &[&str]) {
     }
 }
 
-/// The name `run` (a `detached` one) prints once its environment is up.
-/// Its server serves on, so isn't waited for; it ends with the thread
-/// that started it (PR_SET_PDEATHSIG).
-#[allow(clippy::zombie_processes)] // it serves on, not waited for
-fn served(run: &mut Command) -> String {
-    let mut child = run.stdout(Stdio::piped()).spawn().unwrap();
-    let mut name = String::new();
-    io::Read::read_to_string(&mut child.stdout.take().unwrap(), &mut name).unwrap();
-    assert!(!name.is_empty(), "{run:?} failed");
-    name.trim().to_owned()
+/// `pbox exec id args`, ended after `seconds` if it hangs.
+fn exec_within(seconds: u32, id: &str, args: &[&str]) -> Output {
+    let mut timeout = picobox_tests::command("timeout");
+    timeout.args([&seconds.to_string(), pbox_exe(), "exec", id]).args(args);
+    timeout.output().unwrap()
 }
 
 impl std::ops::Deref for Stopping {
