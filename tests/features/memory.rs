@@ -481,13 +481,14 @@ fn files_are_in_ram() {
     assert!(held < 64, "the host holds {held} MiB");
 }
 
-/// Memory given back stays in the host's 2 MiB pages, which the next step
-/// finds whole (an EPT fault each, not 512): a program of 150 MiB
-/// ends, the shell waits idle, and the host holds its pages lazily freed
-/// and still huge. Given back 4 KiB at a time, a frame among page tables
-/// or the shell's pages, they were split: AnonHugePages fell to a few MiB.
+/// A program of 150 MiB ends, the shell waits idle, and its memory goes
+/// back to the host: what the host holds and can't take back (`resident`)
+/// is under 64 MiB. That what goes back is whole 2 MiB pages is the VMM's
+/// to say (`release_only_whole_2_mib_pages`); whether the host keeps them
+/// huge after is the host's (its memory pressure, khugepaged), which made
+/// a check of AnonHugePages here fail under load.
 #[test]
-fn given_back_pages_stay_whole() {
+fn an_ended_programs_memory_goes_back() {
     give_back_in(256 << 20);
 }
 
@@ -510,10 +511,8 @@ fn give_back_in(ram: u64) {
         assert_eq!(host::run(&mut vm, &mut host).unwrap(), Ran::Paused);
     }
     assert_eq!(String::from_utf8_lossy(&host.0.source.output), "0\n0\n");
-    let smaps = smaps(&vm);
-    let (lazy, huge) = (kb(&smaps, "LazyFree") >> 10, kb(&smaps, "AnonHugePages") >> 10);
-    assert!(lazy >= 128, "{lazy} MiB given back");
-    assert!(huge >= lazy, "{huge} MiB in 2 MiB pages, {lazy} given back:\n{smaps}");
+    let held = resident(&vm) >> 20;
+    assert!(held < 64, "the host holds {held} MiB:\n{}", smaps(&vm));
 }
 
 /// A file from the image is never written where the image is (files.md's

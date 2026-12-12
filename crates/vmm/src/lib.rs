@@ -515,4 +515,27 @@ mod tests {
         // A page past a RAM that ends within it is not RAM's.
         assert_eq!(runs(&(3 * page).to_le_bytes(), (3 * page + 4096) as u64), vec![]);
     }
+
+    /// What `release` gives back is whole 2 MiB pages, never part of one,
+    /// which would split the host's page: a 2 MiB page's 4 KiB
+    /// frames past its first, or any address not on a 2 MiB boundary, give
+    /// nothing back.
+    /// What the host then does with the pages (keeps them huge, splits or
+    /// reclaims them under pressure) is its own; this is all of ours.
+    #[test]
+    fn release_only_whole_2_mib_pages() {
+        let ram = 4 * HUGE_PAGE_SIZE;
+        let frames: Vec<u8> = (1..HUGE_PAGE_SIZE / PAGE_SIZE)
+            .flat_map(|i| (HUGE_PAGE_SIZE + i * PAGE_SIZE).to_le_bytes())
+            .collect();
+        assert_eq!(runs(&frames, ram), vec![]);
+        let pages = [HUGE_PAGE_SIZE, 3 * HUGE_PAGE_SIZE, 2 * HUGE_PAGE_SIZE + PAGE_SIZE];
+        let pages: Vec<u8> = pages.iter().flat_map(|p| p.to_le_bytes()).collect();
+        let whole = |r: &std::ops::Range<u64>| {
+            r.start.is_multiple_of(HUGE_PAGE_SIZE) && r.end.is_multiple_of(HUGE_PAGE_SIZE)
+        };
+        let runs = runs(&pages, ram);
+        assert!(runs.iter().all(whole), "{runs:x?}");
+        assert_eq!(runs, vec![HUGE_PAGE_SIZE..2 * HUGE_PAGE_SIZE, 3 * HUGE_PAGE_SIZE..ram]);
+    }
 }
