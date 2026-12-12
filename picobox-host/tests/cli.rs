@@ -1923,7 +1923,8 @@ fn a_branch_after_a_preemption_replays() {
     let count = "i=0; while [ $i -lt 1500000 ]; do i=$((i+1)); done";
     let spin = format!("({count}) & {count}; wait; echo $i > /f");
     pbox(&["exec", name, "sh", "-c", &spin]);
-    assert!(pbox(&["journal", &journal]).contains("preempted at"), "no preemption");
+    let shown = pbox(&["journal", &journal]);
+    assert!(shown.contains("preempted at") && shown.contains(", rsp "), "no preemption: {shown}");
     let copy = Stopping::start(&["branch", name]);
     let copy: &str = &copy;
     assert_eq!(pbox(&["exec", copy, "sh", "-c", "echo copy >> /f; cat /f"]), "1500000\ncopy\n");

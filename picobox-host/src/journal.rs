@@ -22,7 +22,7 @@
 //! its own result.
 
 use crate::Run;
-use crate::preempt::{Next, Preempts, Stop};
+use crate::preempt::{Next, Preempts, RCX, RSP, Stop};
 use picobox_abi::*;
 use picobox_vmm::respond::{Source, timed_out};
 use picobox_vmm::{Host, Then, check_response};
@@ -413,7 +413,10 @@ pub fn show(journal: &[u8], verbose: bool) -> Result<String, Box<dyn Error>> {
                 continue;
             }
             Event::Preemption(stop) => {
-                out += &format!("{at:>8}  preempted at {} branches\n", stop.branches);
+                // Its thread by its stack, and how far a `rep` it stopped had to go.
+                let (rip, rsp, rcx) = (stop.rip(), stop.regs[RSP], stop.regs[RCX]);
+                let place = format!("rip {rip:x}, rsp {rsp:x}, rcx {rcx}");
+                out += &format!("{at:>8}  preempted at {} branches, {place}\n", stop.branches);
                 continue;
             }
         };

@@ -277,13 +277,27 @@ pub fn free_port() -> u16 {
     std::net::TcpListener::bind((LISTEN_AT, 0)).unwrap().local_addr().unwrap().port()
 }
 
-/// Replay `journal` on `image`: the outcome, and the kernel's console.
+/// Replay `journal` on `image`: the outcome, and the kernel's console. A
+/// replay that errors keeps the journal (in target/tmp/failed-journals),
+/// the case to look at again: the failures it finds are rare.
 pub fn replay(image: &[Layer], journal: &[u8], console: bool) -> (Outcome, String) {
     let (header, _) = journal::parse(journal).unwrap();
     let mut replay = Replay::new(Captured::default(), journal).unwrap();
     let mut vm = picobox_host::boot_counted(image, &header, console).unwrap();
-    let exit = exited(picobox_host::run(&mut vm, &mut replay).unwrap());
+    let ran = picobox_host::run(&mut vm, &mut replay);
+    let ran = ran.unwrap_or_else(|e| panic!("{e}: the journal kept at {}", kept(journal)));
+    let exit = exited(ran);
     outcome(replay.finish().unwrap(), exit)
+}
+
+/// `journal` written to target/tmp/failed-journals: its path.
+fn kept(journal: &[u8]) -> String {
+    let dir = root().join("target/tmp/failed-journals");
+    fs::create_dir_all(&dir).unwrap();
+    let name = format!("{}-{:?}.journal", std::process::id(), std::thread::current().id());
+    let path = dir.join(name.replace(['(', ')'], ""));
+    fs::write(&path, journal).unwrap();
+    path.display().to_string()
 }
 
 /// What the kernel logged as missing in `log` (syscalls, /proc and /sys

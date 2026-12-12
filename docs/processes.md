@@ -212,9 +212,11 @@ branches late on Ice Lake), then a breakpoint at the stop's rip is hit
 until count and registers are the stop's; at its count and rip with
 rcx above the stop's, a `rep` string instruction the run stopped
 partway (no iteration is a conditional branch), the guest is stepped
-an iteration at a time (`Vm::step`) to it; and the same exception is
-raised. A run's points are wall time's, so two live runs differ; each
-replays exactly.
+an iteration at a time (`Vm::step`) to it if it is the stop's thread,
+every register but those the instruction moves (rcx, rsi, rdi and
+rflags) the stop's; else the replay went apart before, and says so.
+Then the same exception is raised. A run's points are wall time's, so
+two live runs differ; each replays exactly.
 
 `fork` creates a process with a copy of the memory; `vfork` and
 `posix_spawn` (`CLONE_VM`) one sharing it, as in Linux, so the child's

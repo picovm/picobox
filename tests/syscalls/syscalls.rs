@@ -783,7 +783,7 @@ fn a_preemption_partway_through_a_faulting_rep_replays() {
     let exit = picobox_tests::exited(picobox_host::run(&mut vm, &mut host).unwrap());
     let output = String::from_utf8(host.host.finish().unwrap().source.output).unwrap();
     assert_eq!((output.as_str(), exit), ("copied 1835008\n", Exit::Code(0)));
-    const LEN: u64 = 64 << 10; // repfault.rs's copy
+    const LEN: u64 = 256 << 10; // repfault.rs's copy
     const RCX: usize = 4;
     let (_, events) = picobox_host::journal::parse(&journal).unwrap();
     let stops: Vec<_> = picobox_host::journal::events(events)
