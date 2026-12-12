@@ -342,9 +342,10 @@ none, a NUL typed as itself) as SIGINT to the foreground group (TIOCSPGRP, a neg
 it to the caller's), and
 shown `\n` as `\r\n`. Termios and the window size are kept for programs
 to read back; a resize (TIOCSWINSZ) signals the foreground group
-SIGWINCH, so a tmux pane's program redraws. The terminal closed, the
-master reads `EIO`; the master closed, the terminal reads the end and
-writes `EIO`. What is faked is a known difference from Linux. TIOCSCTTY makes the
+SIGWINCH, so a tmux pane's program redraws. In packet mode (TIOCPKT,
+VTE's: xfce4-terminal) a master's read starts with a status byte, 0
+(TIOCPKT_DATA). The terminal closed, the master reads `EIO`; the
+master closed, the terminal reads the end and writes `EIO`. What is faked is in the known differences from Linux. TIOCSCTTY makes the
 terminal the caller's controlling
 one, inherited at fork and cleared by setsid; /dev/tty (5:0) opens it,
 `ENXIO` with none.

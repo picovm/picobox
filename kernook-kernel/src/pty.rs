@@ -6,12 +6,14 @@
 //! read as `\n` (ICRNL), typing is echoed (ECHO), ^C interrupts the
 //! foreground group (ISIG), and output's `\n` becomes `\r\n` (ONLCR);
 //! termios is otherwise only kept for programs to read back. A resize
-//! (TIOCSWINSZ) signals the foreground group SIGWINCH. A process's
-//! controlling terminal is the one it last made so (TIOCSCTTY), inherited,
-//! cleared by setsid; /dev/tty opens it (ssh's password prompt under
-//! expect). Faked (a known difference from Linux): no canonical mode (what is typed is
-//! readable at once); no sessions: TIOCSCTTY is refused to no one and
-//! sets the foreground group; numbers are not reused.
+//! (TIOCSWINSZ) signals the foreground group SIGWINCH. In packet mode
+//! (TIOCPKT, VTE's: xfce4-terminal) a master's read starts with a
+//! status byte. A process's controlling terminal is the one it last made
+//! so (TIOCSCTTY), inherited, cleared by setsid; /dev/tty opens it (ssh's
+//! password prompt under expect). Faked (a known difference from Linux): no canonical mode
+//! (what is typed is readable at once); no sessions: TIOCSCTTY is refused
+//! to no one and sets the foreground group; numbers are not reused; the
+//! packet status is always TIOCPKT_DATA (no flushes or flow control).
 
 use crate::fs::{self, Body};
 use crate::pipe::{Pipe, PipeEnd, PipeRef};
@@ -51,6 +53,8 @@ pub struct Pty {
     winsize: winsize,
     /// The foreground group, which ^C interrupts.
     pgrp: Option<u32>,
+    /// TIOCPKT's packet mode.
+    packet: bool,
     /// What is typed, and what is shown.
     input: PipeRef,
     output: PipeRef,
@@ -82,6 +86,7 @@ pub fn open_master() -> Result<PtyEnd> {
         termios: NEW_TERMIOS,
         winsize: winsize { ws_row: 24, ws_col: 80, ws_xpixel: 0, ws_ypixel: 0 },
         pgrp: None,
+        packet: false,
         input: Pipe::new(),
         output: Pipe::new(),
     }));
@@ -161,10 +166,18 @@ impl PtyEnd {
     }
 
     /// A read, as a pipe's; but the terminal closed, the master's is EIO,
-    /// as Linux's (Python's pty and pexpect take it for the end).
+    /// as Linux's (Python's pty and pexpect take it for the end); in
+    /// packet mode (TIOCPKT) the master's data comes after a status byte.
     pub fn read(&self, out: &mut [u8], nonblock: bool) -> Result<usize> {
-        let n = self.pipes.recv(out, nonblock, 0, false)?.0;
-        if n == 0 && self.is_master() && !out.is_empty() { Err(EIO) } else { Ok(n) }
+        let packet = self.is_master() && self.pty.borrow().packet;
+        let status = if packet && !out.is_empty() { 1 } else { 0 };
+        let data = &mut out[status..];
+        let n = self.pipes.recv(data, nonblock, 0, false)?.0;
+        if n == 0 && self.is_master() && !data.is_empty() {
+            return Err(EIO);
+        }
+        out[..status].fill(TIOCPKT_DATA as u8);
+        Ok(status + n)
     }
 
     /// Write `bytes` through the line discipline: typed at the master, or
@@ -246,6 +259,8 @@ pub fn ioctl(end: &PtyEnd, req: u32, arg: u64) -> Result<u64> {
         }
         TIOCGPTN if end.is_master() => user::write_struct(arg, &p.n)?,
         TIOCSPTLCK if end.is_master() => {} // never locked
+        // VTE's (xfce4-terminal's) master reads with a status byte.
+        TIOCPKT if end.is_master() => p.packet = user::read_struct::<i32>(arg)? != 0,
         // The caller's controlling terminal, and its group the foreground
         // one, or bash runs without job control and ^C reaches no one.
         TIOCSCTTY => {

@@ -10,7 +10,8 @@
 //! terminal's fd is its path (ttyname); with
 //! the terminal closed the master reads EIO, and with the master closed
 //! the terminal reads end-of-file and writes EIO; what isn't a terminal is
-//! ENOTTY. A master polls readable once there is something to read, and
+//! ENOTTY; in packet mode (TIOCPKT) a master's read starts with a status
+//! byte. A master polls readable once there is something to read, and
 //! reads what the terminal wrote before it closed, then EIO. (Only what ours and Linux's do alike: ours have no canonical
 //! mode, a known difference from Linux.)
 
@@ -18,7 +19,9 @@
 #![no_main]
 
 use guest::errno::{EIO, ENOTTY, ENXIO};
-use guest::ioctl::{TCGETS, TCSETS, TIOCGPTN, TIOCGWINSZ, TIOCSCTTY, TIOCSPTLCK, TIOCSWINSZ};
+use guest::ioctl::{
+    TCGETS, TCSETS, TIOCGPTN, TIOCGWINSZ, TIOCPKT, TIOCSCTTY, TIOCSPTLCK, TIOCSWINSZ,
+};
 use guest::linux::*;
 use guest::{println, syscall3, syscall6};
 
@@ -171,6 +174,17 @@ fn main() -> u64 {
     let eof = guest::read(term, &mut buf);
     let eio = -guest::write(term, b"x") == EIO as i64;
     println!("master closed: terminal reads {eof}, writes EIO {eio}");
+
+    // VTE's (xfce4-terminal's) packet mode: a master's read starts with
+    // a status byte, 0 for data.
+    let (master, path) = open_pty();
+    let term = guest::open(path.cstr(), O_RDWR | O_NOCTTY) as u64;
+    let on = 1i32;
+    ioctl(master, TIOCPKT, &raw const on as u64);
+    guest::write(term, b"p");
+    let n = guest::read(master, &mut buf) as usize;
+    println!("packet mode: {:?}", &buf[..n]);
+
     let null = guest::open(c"/dev/null", O_RDWR) as u64;
     println!(
         "/dev/null a terminal: ENOTTY {}",

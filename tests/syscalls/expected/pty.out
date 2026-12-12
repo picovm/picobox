@@ -19,4 +19,5 @@ window size: 30 rows, 100 columns
 terminal closed: what it wrote first "bye\r\n"
 then master reads EIO true
 master closed: terminal reads 0, writes EIO true
+packet mode: [0, 112]
 /dev/null a terminal: ENOTTY true
