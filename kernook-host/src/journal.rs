@@ -228,6 +228,11 @@ pub fn show(journal: &[u8], verbose: bool) -> Result<String, Box<dyn Error>> {
     Ok(out)
 }
 
+/// A call as a person reads it: its op's name, and its channel.
+pub fn call_name(op: u32, channel: u32) -> String {
+    format!("{} on {channel}", OP_NAMES.get(op as usize).unwrap_or(&"?"))
+}
+
 /// The next `n` bytes of `records`.
 fn take<'a>(records: &mut &'a [u8], n: usize) -> io::Result<&'a [u8]> {
     if records.len() < n {
@@ -263,15 +268,6 @@ pub struct Replay<'a, H> {
     /// The channels the run listens on, whose RECVs accept: the
     /// recording's response to one must be a connection.
     listeners: BTreeSet<u32>,
-}
-
-/// A call as a person reads it: its op's name, and its channel.
-pub fn call_name(op: u32, channel: u32) -> String {
-    format!("{} on {channel}", OP_NAMES.get(op as usize).unwrap_or(&"?"))
-}
-
-fn diverged(what: &str) -> io::Error {
-    io::Error::other(format!("the replay diverged: {what}"))
 }
 
 impl<'a, H: Source> Replay<'a, H> {
@@ -325,6 +321,10 @@ impl<'a, H: Source> Replay<'a, H> {
         }
         Ok(self.host)
     }
+}
+
+fn diverged(what: &str) -> io::Error {
+    io::Error::other(format!("the replay diverged: {what}"))
 }
 
 impl<H: Source> Host for Replay<'_, H> {

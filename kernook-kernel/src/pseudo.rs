@@ -1,7 +1,7 @@
 //! The kernel's files with no storage behind them, Linux's pseudo file
 //! systems: the devices, then /proc.
 
-use crate::file::{OpenFileRef, Target};
+use crate::file::{OpenFileRef, Target, as_inode};
 use crate::fs::{self, Body, Dir, InodeRef, Pages, new_inode};
 use crate::{Global, Result, fd, mm, proc};
 use kernook_image::meta::Meta;
@@ -173,6 +173,18 @@ fn pid_text(p: &proc::Process, space: Option<&mm::Mm>, name: &[u8]) -> Result<In
     Ok(inode)
 }
 
+/// /proc/self/maps' text, made at the first read of its open, the inode
+/// then a file of it: as Linux makes it as it is read, so an open never
+/// read costs nothing (chromedriver's thread that forks Chrome opens it and
+/// closes it unread).
+pub fn make_maps(file: &InodeRef) -> Result<()> {
+    let Body::Proc(ProcFile::Maps) = file.borrow().body else { return Ok(()) };
+    file.borrow_mut().body = Body::File(Pages::Upper(alloc::vec::Vec::new()));
+    // RAM full (no frame taken): the next read tries again, not an EOF.
+    let undo = |_: &_| file.borrow_mut().body = Body::Proc(ProcFile::Maps);
+    fs::write(file, 0, &mm::maps()).map(drop).inspect_err(undo)
+}
+
 /// `name` in /proc/<pid>, /proc/self/fd, or /proc/self/task (`dir`); in
 /// fd, a `link` unless the walk follows it on.
 pub fn proc_child(dir: &InodeRef, name: &[u8], link: bool) -> Result<InodeRef> {
@@ -191,18 +203,6 @@ pub fn proc_child(dir: &InodeRef, name: &[u8], link: bool) -> Result<InodeRef> {
             Ok(new_inode(S_IFDIR | 0o555, Body::Dir(Dir::default())))
         }
     }
-}
-
-/// The inode a walk ends at for `file`: its file of the tree, or for an
-/// object one made for the walk (`fs::object_inode`), whose stat is its
-/// fstat.
-pub fn as_inode(file: &OpenFileRef) -> InodeRef {
-    let f = file.borrow();
-    if let Some(inode) = f.inode() {
-        return inode.clone();
-    }
-    let (ino, dinode) = f.object_dinode();
-    fs::object_inode(ino, dinode, file.clone())
 }
 
 /// /proc/self/fd's entries: each open fd, as it is read, a link to its

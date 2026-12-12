@@ -7,7 +7,7 @@
 use crate::arch::Regs;
 use crate::proc::{State, TASKS, Thread, current, process, processes};
 use crate::time::{self, SEC};
-use crate::{BLOCK, Global, Result, mm, net, signal, vmm};
+use crate::{BLOCK, Global, Result, hypercall, mm, net, signal};
 use alloc::collections::VecDeque;
 use alloc::rc::Rc;
 use linux_raw_sys::errno::*;
@@ -432,7 +432,7 @@ fn idle(yielded: bool) -> Option<usize> {
     }
     let Some(when) = soonest else {
         crate::log!("every thread is blocked for good: the run ends, killed");
-        vmm::exit(128 + SIGKILL as u64)
+        hypercall::exit(128 + SIGKILL as u64)
     };
     time::jump_to(when);
     fire_alarms();

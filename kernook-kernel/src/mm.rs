@@ -24,10 +24,6 @@ pub const STACK_TOP: u64 = 0x7fff_ffff_f000;
 pub const STACK_SIZE: u64 = 8 << 20;
 pub const MMAP_TOP: u64 = STACK_TOP - STACK_SIZE;
 const RW: u32 = PROT_READ | PROT_WRITE;
-/// A read fault in a file mapping maps the file's pages in this aligned
-/// window around it, as Linux's fault-around does (Linux's 16 pages took
-/// no fewer guest cycles here, and more instructions).
-const FAULT_AROUND: u64 = 8 * PAGE;
 
 #[derive(Clone)]
 struct Vma {
@@ -438,6 +434,11 @@ pub fn page_fault(addr: u64, write: bool) -> core::result::Result<(), u32> {
     paging::set_entry(e, page, frame::alloc(), v.prot);
     Ok(())
 }
+
+/// A read fault in a file mapping maps the file's pages in this aligned
+/// window around it, as Linux's fault-around does (Linux's 16 pages took
+/// no fewer guest cycles here, and more instructions).
+const FAULT_AROUND: u64 = 8 * PAGE;
 
 /// A read fault's page, with those of the aligned window around it that
 /// the file has (`page_of`, by page of the file, the mapping's start at

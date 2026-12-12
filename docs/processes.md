@@ -316,7 +316,7 @@ Linux's code names the first unmasked flag: a deliberate difference,
 a known difference from Linux), at the faulting instruction (SSE) or the next x87 one; a step with the
 trap flag set (by `popf`, or a frame `rt_sigreturn` restores) SIGTRAP,
 `TRAP_TRACE`; an undefined instruction (`ud2`, a compiler's
-`__builtin_trap`) SIGILL, `ILL_ILLOPN`, logged with `vmm::missing`, as
+`__builtin_trap`) SIGILL, `ILL_ILLOPN`, logged with `hypercall::missing`, as
 RDRAND on Intel, where KVM traps it, must not pass unnoticed. Its handler runs if
 the program has one and doesn't block the signal (the JVM reads address
 0 for its null checks and moves the handler's saved rip on); otherwise

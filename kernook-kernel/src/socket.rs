@@ -819,7 +819,7 @@ fn send_msghdr(socket: &SocketRef, nonblock: bool, m: &msghdr, flags: u64) -> Re
 
 /// The most of its buffers a send gathers: what a pipe holds, and a byte
 /// more, so that a seqpacket message too large for it is still EMSGSIZE
-/// (one SEND to the host carries less, `vmm::MAX_SEND`). Gathered whole,
+/// (one SEND to the host carries less, `hypercall::MAX_SEND`). Gathered whole,
 /// a program's 64 MiB buffer was copied onto the heap at each call.
 const MOST_SENT: usize = crate::pipe::CAPACITY + 1;
 

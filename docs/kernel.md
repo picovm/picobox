@@ -8,14 +8,21 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 
 | File | Job | Document |
 |---|---|---|
-| `main.rs` | `kmain`, and the syscall dispatch: a table of contents by subject, I/O first, each group naming its file; the system's answers (`uname`, `sysinfo`, the release strings); what the files share (`Global`, `Result`, `BLOCK`, `log!`, `copy_front`) | here |
-| `vmm.rs` | the VMM as the kernel reaches it: the calls, output and stdin (fds 0 to 2: `file::Target::Stdio`), the end, the log | here, `vmm.md` |
+| `main.rs` | `kmain`, and the syscall dispatch: a table of contents by subsystem (the machine and time, memory, processes, files, the network, as below), each group naming its files; the system's answers (`uname`, `sysinfo`, the release strings); what the files share (`Global`, `Result`, `BLOCK`, `log!`, `copy_front`) | here |
+| **The machine and time** | depends on nothing above it but `main.rs`'s shared items, but where the CPU enters the kernel and where it reads the program's memory (below) | |
+| `arch.rs` | the x86-64 CPU: its setup (GDT, TSS, IDT with Linux's selectors, `syscall`, FPU and AVX state), and entering and leaving the kernel (syscalls, faults, the saved registers) | here, `processes.md` |
+| `paging.rs` | page tables | `memory.md` |
+| `frame.rs` | physical frames and the kernel heap | `memory.md` |
+| `hypercall.rs` | the VMM as the kernel reaches it: the calls, output and stdin (fds 0 to 2: `file::Target::Stdio`), the end, the log | here, `vmm.md` |
+| `time.rs` | virtual clocks, and the random source | `time.md` |
+| **Memory** | depends on the machine: frames, page tables, and the image's files (`fs.rs`) it maps | |
+| `mm.rs` | a process's address space: VMAs, `mmap`, page faults, `brk`; the program's memory as syscalls read and write it, in place, a fault at a bad address absorbed | `memory.md`, here |
+| **Processes** | depends on memory and the machine, and on files for exec and a process's fds | |
 | `proc.rs` | threads and processes: clone, exec's part, exit, wait, ids of process and group, limits, usage, `prctl`; whom a process acts as, its user and group ids | `processes.md` |
 | `sched.rs` | where a thread is (`Run`), blocking and waking, the scheduler and switching, futexes, sleeps, interval timers; the one CPU (`sched_getaffinity`, `sched_getparam`, `getcpu`) | `processes.md` |
 | `exec.rs` | starting a program: its ELF file and first stack; `execve` | here |
 | `signal.rs` | signals | `processes.md` |
-| `frame.rs` | physical frames and the kernel heap | `memory.md` |
-| `mm.rs` | a process's address space: VMAs, `mmap`, page faults, `brk`; the program's memory as syscalls read and write it, in place, a fault at a bad address absorbed | `memory.md`, here |
+| **Files** | depends on processes (whose fds and cwd), memory (the program's buffers), and the machine | |
 | `fs.rs` | the file tree over the image, and path lookup | `files.md` |
 | `pseudo.rs` | the files with no storage behind them (Linux's pseudo file systems): devices, `/dev`'s (named by our layer over the image's); then `/proc`'s, every name made by the kernel at its lookup (our layer has only /proc, /proc/self, and their constant files: cpuinfo, version, net/dev and net/route, filesystems, and the mount table) | `files.md` |
 | `file.rs` | files' syscalls: open files (open, read, write, seek, `getdents64`, `splice`), and a file itself, its names (`mkdir`, `link`, `rename`, ...) and metadata (`stat`, `chmod`, `statfs`, ...) | `files.md` |
@@ -23,15 +30,13 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 | `pipe.rs` | pipes, and the streams of sockets connected in the guest | `files.md` |
 | `pty.rs` | pseudo-terminals: two pipes and a line discipline (tmux) | `files.md` |
 | `poll.rs` | `poll`, `select`, `epoll`, `eventfd` | `files.md` |
+| **The network** | depends on files (a socket is one, its streams pipes) and the hypercalls | |
 | `socket.rs` | sockets: the socket syscalls, and sockets as files (send, receive, readiness), each by the socket's `State`; connections inside the guest (loopback, Unix stream and datagram sockets, socketpairs), and the canned route-netlink socket; `sendmsg` and `recvmsg` with control messages; socket addresses read and written back | `network.md` |
 | `net.rs` | sockets whose peer is outside, reached by connecting out through the VMM (`Outbound`), and waiting for them | `network.md` |
-| `time.rs` | virtual clocks, and the random source | `time.md` |
-| `arch.rs` | the x86-64 CPU: its setup (GDT, TSS, IDT with Linux's selectors, `syscall`, FPU and AVX state), and entering and leaving the kernel (syscalls, faults, the saved registers) | here, `processes.md` |
-| `paging.rs` | page tables | `memory.md` |
 
 The files are flat; a call into another file mostly names it
 (`sched::wake`), though the process files import each other's few
-common names. The lowest (`arch.rs`, `paging.rs`, `frame.rs`, `vmm.rs`,
+common names. The lowest (`arch.rs`, `paging.rs`, `frame.rs`, `hypercall.rs`,
 `time.rs`) call nothing above them but `main.rs`'s shared
 items, except where the CPU enters the kernel (`arch.rs` hands a page
 fault to `mm::page_fault` and a program's fault to `signal::fault`, and
@@ -108,7 +113,7 @@ as the run goes:
 | Sockets inside the guest | `socket.rs` | the sockets bound to ports (`BOUND`: by family and port; a Unix one's name holds it), the next ephemeral port | boot; an entry goes with its socket (`Drop`) |
 | Host channels | `net.rs` | each dialed channel's last edge; the last WAIT's channels and responses | a channel at its hangup; the WAIT's lists at each WAIT |
 | Clocks and randomness | `time.rs` | time since boot, the boot time, the two generators' states | boot; they only move on |
-| The VMM's side | `vmm.rs` | stdin read ahead, the log level, the hashes of what `missing` has logged | boot |
+| The VMM's side | `hypercall.rs` | stdin read ahead, the log level, the hashes of what `missing` has logged | boot |
 | The CPU's tables | `arch.rs` | GDT, TSS, IDT | boot |
 | Debug counters | `frame.rs` | for the trace line and the tests: allocations, frames taken (read by `host/src/trace.rs`) | boot |
 
@@ -118,7 +123,7 @@ being guest RAM; the one thing outside is the host's side of the
 channels, the VMM's sockets, which a branch's copy starts without
 (`vmm.md`).
 
-## Syscalls (`main.rs`, `mm.rs`, `vmm.rs`)
+## Syscalls (`main.rs`, `mm.rs`, `hypercall.rs`)
 
 `handle_syscall` dispatches on the number, in groups that each name the
 file handling them; x86-64's older calls (`open`, `creat`, `stat`,
@@ -155,7 +160,7 @@ try one and fall back: solved tasks survived `pidfd_open`'s and
 
 What a program asks for that isn't there fails as Linux would fail it
 (`ENOSYS`, `EINVAL`), or, where the program may well work without it, is
-ignored; either way it is logged once (`vmm::missing`), so a run's log
+ignored; either way it is logged once (`hypercall::missing`), so a run's log
 says what to add next. The log line names only what isn't there (`missing
 fcntl 9999`): the error the program gets is said once, in the code beside
 it (`unsupported!(EINVAL, ...)` logs and gives the errno); where nothing fails, a note says how the behavior differs
@@ -176,7 +181,7 @@ counter); `close_range`'s flags (`EINVAL`); `waitid` but for `P_PID` and `P_ALL`
 protocol not there (`EAFNOSUPPORT`, or `EOPNOTSUPP`, `EINVAL`; netlink's
 protocols but route's `EPROTONOSUPPORT`: `network.md`). What is approximated on
 purpose, without a log, is a known difference from Linux. The kernel sends its log only
-when the boot block's `log` (a bool, kept in `vmm::LOGGING`) says so: true
+when the boot block's `log` (a bool, kept in `hypercall::LOGGING`) says so: true
 for `nook run --log`, the benchmark runners, and the tests; otherwise
 `log!` and `missing` do nothing, not even format their message. The log
 takes nothing from the heap (`missing` keeps 256 hashes, not strings), so
@@ -244,10 +249,11 @@ of `set_tid_address` (at exit), `CLONE_CHILD_SETTID`, and
 where nothing is absorbed, or ending the process or skipped rather than
 failing the syscall, so that no syscall that absorbed a fault ends its
 process. It reaches the
-VMM through `vmm.rs`: one call per VM exit, a request and its response
-(`vmm::call`), and over them output, the run's end, the kernel's log,
-frames given back, waits (`vmm::wait`), and stdin, which
-`vmm::stdin_read` keeps ahead of the reads (a live environment's RECV finds none yet (-EAGAIN) and the reader waits in a WAIT, other threads running; only `nook run -i` has the
+VMM through `hypercall.rs`: a guest makes hypercalls, of seven kinds,
+through the port, one per VM exit, a request and its response
+(`hypercall::call`), and over them output, the run's end, the kernel's log,
+frames given back, waits (`hypercall::wait`), and stdin, which
+`hypercall::stdin_read` keeps ahead of the reads (a live environment's RECV finds none yet (-EAGAIN) and the reader waits in a WAIT, other threads running; only `nook run -i` has the
 VM wait in the RECV); the network's calls are `net.rs`'s (`network.md`).
 
 ## Programs (`exec.rs`)

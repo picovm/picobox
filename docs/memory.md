@@ -222,7 +222,7 @@ left it. A run whose stdin is a terminal or a file
 (`nook run -i`, a one-shot run) waits for its input in the host, not
 in a WAIT, so it never gives back: left idle it keeps its memory
 (`nook run -d` for a long-lived one; a known gap). The kernel sends the pages (RELEASE, a
-call of its own, `vmm::give_back`: a list of 2 MiB pages' addresses,
+call of its own, `hypercall::give_back`: a list of 2 MiB pages' addresses,
 found by counting each page's free frames in the free list's unused
 room; the free list itself, and what is allocated from it, stay as they
 were, and nothing comes from the heap, since which frames the heap gets

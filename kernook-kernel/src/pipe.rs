@@ -77,10 +77,6 @@ pub struct Passed {
     pub cred: Option<ucred>,
 }
 
-fn same_sender(a: &ucred, b: &ucred) -> bool {
-    a.pid == b.pid && a.uid == b.uid && a.gid == b.gid
-}
-
 pub type PipeRef = Rc<RefCell<Pipe>>;
 
 impl Pipe {
@@ -348,6 +344,10 @@ impl PipeEnd {
     pub fn ended(&self) -> bool {
         self.rx.as_ref().is_none_or(|p| p.borrow().no_writer())
     }
+}
+
+fn same_sender(a: &ucred, b: &ucred) -> bool {
+    a.pid == b.pid && a.uid == b.uid && a.gid == b.gid
 }
 
 /// `PipeEnd::send`'s write into `tx`, which a Unix datagram socket's send

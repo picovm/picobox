@@ -11,7 +11,7 @@ use crate::fs::Inode;
 use crate::pty::Pty;
 use crate::sched::{self, Key, Run, futex_key, futex_wake, unpark};
 use crate::signal::{self, AltStack, SigActions};
-use crate::{BLOCK, Global, Result, fd, mm, paging, vmm};
+use crate::{BLOCK, Global, Result, fd, hypercall, mm, paging};
 use alloc::rc::{Rc, Weak};
 use alloc::vec::Vec;
 use core::cell::RefCell;
@@ -435,7 +435,7 @@ pub(crate) fn end_process(status: u32) -> Result<u64> {
             0 => status >> EXIT_SHIFT,
             sig => 128 + sig,
         };
-        vmm::exit(code as u64);
+        hypercall::exit(code as u64);
     }
     sched::set_alarm(0);
     threads_of(p.pid).for_each(|t| t.run = Run::Exited); // their waits stale

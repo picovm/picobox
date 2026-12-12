@@ -231,7 +231,7 @@ pub fn in_image(frame: u64) -> bool {
 /// that needs more raises `-m`.
 pub fn out_of_memory() -> ! {
     crate::log!("out of memory: the run ends, killed");
-    crate::vmm::exit(128 + linux_raw_sys::general::SIGKILL as u64)
+    crate::hypercall::exit(128 + linux_raw_sys::general::SIGKILL as u64)
 }
 
 pub fn bytes(frame: u64) -> &'static mut [u8] {
@@ -353,5 +353,5 @@ const ROOM_SUFFICES: () = {
 /// RELEASE `pages` (2 MiB pages' addresses).
 fn send(pages: &[u64]) {
     let bytes = unsafe { slice::from_raw_parts(pages.as_ptr().cast::<u8>(), size_of_val(pages)) };
-    crate::vmm::give_back(bytes);
+    crate::hypercall::give_back(bytes);
 }

@@ -19,7 +19,7 @@ use crate::proc::files;
 use crate::pseudo::{self, ProcFile};
 use crate::pty::End;
 use crate::time::SEC;
-use crate::{Global, Result, mm, socket, vmm, would_block};
+use crate::{Global, Result, hypercall, mm, socket, would_block};
 use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
@@ -69,6 +69,17 @@ pub enum Target {
     Pty(End),
     EventFd(EventFd),
     Epoll(Epoll),
+}
+
+pub type OpenFileRef = Rc<RefCell<OpenFile>>;
+
+pub fn open_file(target: Target, flags: u32) -> OpenFileRef {
+    Rc::new(RefCell::new(OpenFile { target, flags }))
+}
+
+/// A file of the tree opened, at its start.
+pub fn file(inode: InodeRef) -> Target {
+    Target::File { inode, pos: 0 }
 }
 
 /// The last number given a pipe or a socket (`object_ino`). Counted, not
@@ -162,7 +173,7 @@ impl OpenFile {
             // No bytes asked: 0 at once, as Linux's pipe_read, not a wait
             // for input (nor, for stdin, a RECV journaled).
             Target::Stdio(STDIN) | Target::Pipe(_) if out.is_empty() => return Ok(0),
-            Target::Stdio(STDIN) => return Ok(vmm::stdin_read(out)? as u64),
+            Target::Stdio(STDIN) => return Ok(hypercall::stdin_read(out)? as u64),
             Target::Stdio(_) => return Ok(0), // stdout's or stderr's, reopened to read
             Target::Pipe(ends) => return Ok(ends.recv(out, nonblock, 0, false)?.0 as u64),
             Target::Socket(socket) => return Ok(socket::recv(socket, out, nonblock, 0)?.len),
@@ -170,7 +181,7 @@ impl OpenFile {
             Target::EventFd(eventfd) => return Ok(eventfd.read(out, nonblock)? as u64),
             Target::Epoll(_) => return Err(EINVAL),
         };
-        make_maps(file)?;
+        pseudo::make_maps(file)?;
         // The position to read or write at, moved on past it: the file's own,
         // or for pread's and pwrite's, a copy left behind.
         let mut copy = at.unwrap_or(0);
@@ -205,8 +216,8 @@ impl OpenFile {
             Target::Stdio(channel) => {
                 // A SEND at a time, none after one that absorbed a fault:
                 // a huge buffer over a gap would go out as zeros without end.
-                for chunk in bytes.chunks(vmm::MAX_SEND).take_while(|_| !mm::absorbed()) {
-                    vmm::output(*channel, chunk);
+                for chunk in bytes.chunks(hypercall::MAX_SEND).take_while(|_| !mm::absorbed()) {
+                    hypercall::output(*channel, chunk);
                 }
                 return Ok((bytes.len() as u64, 0));
             }
@@ -317,27 +328,21 @@ impl OpenFile {
     }
 }
 
-/// /proc/self/maps' text, made at the first read of its open, the inode
-/// then a file of it: as Linux makes it as it is read, so an open never
-/// read costs nothing (chromedriver's thread that forks Chrome opens it and
-/// closes it unread).
-fn make_maps(file: &InodeRef) -> Result<()> {
-    let Body::Proc(ProcFile::Maps) = file.borrow().body else { return Ok(()) };
-    file.borrow_mut().body = Body::File(Pages::Upper(Vec::new()));
-    // RAM full (no frame taken): the next read tries again, not an EOF.
-    let undo = |_: &_| file.borrow_mut().body = Body::Proc(ProcFile::Maps);
-    fs::write(file, 0, &mm::maps()).map(drop).inspect_err(undo)
+/// An object's mode, root's: its index in the perms.
+fn object_perm(mode: u32) -> u32 {
+    fs::perm_at(Perm { mode, uid: 0, gid: 0 })
 }
 
-pub type OpenFileRef = Rc<RefCell<OpenFile>>;
-
-pub fn open_file(target: Target, flags: u32) -> OpenFileRef {
-    Rc::new(RefCell::new(OpenFile { target, flags }))
-}
-
-/// A file of the tree opened, at its start.
-pub fn file(inode: InodeRef) -> Target {
-    Target::File { inode, pos: 0 }
+/// The inode a walk ends at for `file`: its file of the tree, or for an
+/// object one made for the walk (`fs::object_inode`), whose stat is its
+/// fstat.
+pub fn as_inode(file: &OpenFileRef) -> InodeRef {
+    let f = file.borrow();
+    if let Some(inode) = f.inode() {
+        return inode.clone();
+    }
+    let (ino, dinode) = f.object_dinode();
+    fs::object_inode(ino, dinode, file.clone())
 }
 
 /// open: the file at `path`, made if missing with O_CREAT, as `flags` ask.
@@ -662,7 +667,7 @@ fn found_at_flags(dirfd: u64, path: u64, flags: u64) -> Result<Found> {
     let flags = flags as u32;
     let path = mm::path(path)?;
     if path.is_empty() && flags & AT_EMPTY_PATH != 0 {
-        return Ok(Found::Inode(pseudo::as_inode(fd::file(dirfd)?)));
+        return Ok(Found::Inode(as_inode(fd::file(dirfd)?)));
     }
     fs::found_at(dirfd, path, flags & AT_SYMLINK_NOFOLLOW == 0)
 }
@@ -712,12 +717,7 @@ fn changeable_of(fd: u64) -> Result<InodeRef> {
     if file.borrow().inode().is_none() {
         crate::missing!("an object's mode, ids, or time (not kept)");
     }
-    Ok(pseudo::as_inode(file))
-}
-
-/// An object's mode, root's: its place in the perms.
-fn object_perm(mode: u32) -> u32 {
-    fs::perm_at(Perm { mode, uid: 0, gid: 0 })
+    Ok(as_inode(file))
 }
 
 /// What stat says of inode `ino`.

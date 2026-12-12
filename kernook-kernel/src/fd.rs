@@ -28,28 +28,6 @@ struct Fd {
     cloexec: bool,
 }
 
-/// A close, or an exit's, lets go of its process's record locks on the
-/// file, and the file's F_SETLKW waiters look again. Every fd is dropped
-/// in its own process (a close, exec, or the process's end), as a fork's
-/// copy is the child's.
-impl Drop for Fd {
-    fn drop(&mut self) {
-        let locks = LOCKS.get();
-        if locks.is_empty() {
-            return;
-        }
-        let Some(ino) = self.file.borrow().inode().map(|inode| inode.borrow().ino) else {
-            return;
-        };
-        let pid = proc::process().pid;
-        let before = locks.len();
-        locks.retain(|l| l.ino != ino || l.pid != pid);
-        if locks.len() < before {
-            sched::wake(Key::Locks(ino));
-        }
-    }
-}
-
 /// A process's fd table, cwd, root, and umask (Linux's files and fs),
 /// shared by its threads, copied by fork.
 #[derive(Clone)]
@@ -197,6 +175,35 @@ pub fn close_range(first: u64, last: u64, flags: u64) -> Result<u64> {
     Ok(0)
 }
 
+pub fn dup(fd: u64) -> Result<u64> {
+    install(get(fd)?, 0, false)
+}
+
+/// dup2 onto the same fd changes nothing (its close-on-exec stays).
+/// dup2 and dup3 take fds as ints, as every call does (`slot`): their
+/// registers' upper halves are ignored, compared or not.
+pub fn dup2(fd: u64, new: u64) -> Result<u64> {
+    let (fd, new) = (fd as u32 as u64, new as u32 as u64);
+    if fd == new {
+        get(fd)?;
+        return Ok(new);
+    }
+    dup3(fd, new, 0)
+}
+
+pub fn dup3(fd: u64, new: u64, flags: u64) -> Result<u64> {
+    let (fd, new) = (fd as u32 as u64, new as u32 as u64);
+    let file = get(fd)?;
+    if new >= proc::process().nofile as u64 {
+        return Err(EBADF);
+    }
+    if fd == new {
+        return Err(EINVAL);
+    }
+    install_at(new as usize, file, flags as u32 & O_CLOEXEC != 0);
+    Ok(new)
+}
+
 /// getcwd: a path past PATH_MAX is ENAMETOOLONG, as Linux's.
 pub fn getcwd(buf: u64, size: u64) -> Result<u64> {
     let mut path = fs::path_of(&cwd());
@@ -296,6 +303,28 @@ struct Lock {
 
 static LOCKS: Global<Vec<Lock>> = Global::new(Vec::new());
 
+/// A close, or an exit's, lets go of its process's record locks on the
+/// file, and the file's F_SETLKW waiters look again. Every fd is dropped
+/// in its own process (a close, exec, or the process's end), as a fork's
+/// copy is the child's.
+impl Drop for Fd {
+    fn drop(&mut self) {
+        let locks = LOCKS.get();
+        if locks.is_empty() {
+            return;
+        }
+        let Some(ino) = self.file.borrow().inode().map(|inode| inode.borrow().ino) else {
+            return;
+        };
+        let pid = proc::process().pid;
+        let before = locks.len();
+        locks.retain(|l| l.ino != ino || l.pid != pid);
+        if locks.len() < before {
+            sched::wake(Key::Locks(ino));
+        }
+    }
+}
+
 /// F_GETLK, F_SETLK, and F_SETLKW, of byte ranges as Linux's: SQLite
 /// locks a byte or a range for each of its states, and `wineserver -k`
 /// signals the pid that F_GETLK finds holding its server's lock. Another
@@ -374,33 +403,4 @@ fn record_lock(f: &OpenFile, cmd: u32, arg: u64) -> Result<u64> {
             Ok(0)
         }
     }
-}
-
-pub fn dup(fd: u64) -> Result<u64> {
-    install(get(fd)?, 0, false)
-}
-
-/// dup2 onto the same fd changes nothing (its close-on-exec stays).
-/// dup2 and dup3 take fds as ints, as every call does (`slot`): their
-/// registers' upper halves are ignored, compared or not.
-pub fn dup2(fd: u64, new: u64) -> Result<u64> {
-    let (fd, new) = (fd as u32 as u64, new as u32 as u64);
-    if fd == new {
-        get(fd)?;
-        return Ok(new);
-    }
-    dup3(fd, new, 0)
-}
-
-pub fn dup3(fd: u64, new: u64, flags: u64) -> Result<u64> {
-    let (fd, new) = (fd as u32 as u64, new as u32 as u64);
-    let file = get(fd)?;
-    if new >= proc::process().nofile as u64 {
-        return Err(EBADF);
-    }
-    if fd == new {
-        return Err(EINVAL);
-    }
-    install_at(new as usize, file, flags as u32 & O_CLOEXEC != 0);
-    Ok(new)
 }

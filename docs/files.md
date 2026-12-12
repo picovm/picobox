@@ -249,7 +249,7 @@ reading, writing, readiness, `FIONREAD`'s count, room for a write) each
 match once on its target, then a tree file's on its inode's kind, and call that kind's own code, beside its
 type: a regular file's `Inode` methods over its `Pages` in `fs.rs`, a
 device's `dev_read` in `pseudo.rs`, a VMM channel's (fd 0 to 2's,
-`Target::Stdio`) in `vmm.rs`, a pipe's `PipeEnd` in `pipe.rs`, a socket's in
+`Target::Stdio`) in `hypercall.rs`, a pipe's `PipeEnd` in `pipe.rs`, a socket's in
 `socket.rs`, an eventfd's `EventFd` in `poll.rs`; what a kind can't do
 fails as Linux's (a directory's read, /proc's too, and an open to write
 are `EISDIR`; an epoll fd's read and write `EINVAL`), never a silent end
@@ -271,7 +271,7 @@ input; with none yet (-EAGAIN) the reader waits on STDIN as on a host
 socket, other threads running (`running.md`), O_NONBLOCK ignored
 since poll says stdin is always readable. The RECV brings what
 the host read, up to 64 KiB, and the kernel keeps what the read didn't
-take for the next (`vmm::stdin_read`): a shell's `read` takes a byte at
+take for the next (`hypercall::stdin_read`): a shell's `read` takes a byte at
 a time, and a call each cost a live environment's command 17 us a byte
 (a 10 KB argument 67 ms without it, 9 with: the measurements). What came is all a
 journal needs, the guest asking the same in replay. 1 and 2 are SENDs on the VMM's

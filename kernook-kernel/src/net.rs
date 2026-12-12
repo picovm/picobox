@@ -11,7 +11,7 @@
 
 use crate::sched::{self, Key};
 use crate::socket::{self, Received};
-use crate::{Global, Result, frame, proc, vmm, would_block};
+use crate::{Global, Result, frame, hypercall, proc, would_block};
 use alloc::vec::Vec;
 use core::net::SocketAddr;
 use kernook_abi::{
@@ -123,7 +123,7 @@ impl Channel {
     /// server's poll loop spin.
     pub fn accept(&self) -> Result<(Channel, SocketAddr)> {
         let take = |id| {
-            let (accepted, from) = vmm::call(RECV, self.number, id, 0, &[]);
+            let (accepted, from) = hypercall::call(RECV, self.number, id, 0, &[]);
             if accepted == Err(EAGAIN) {
                 awaits(self.number, POLLIN);
             }
@@ -132,7 +132,7 @@ impl Channel {
         match new_channel(take) {
             Err(EADDRNOTAVAIL) => {
                 take(PAST_DIALED)?;
-                let _ = vmm::call(HANGUP, PAST_DIALED, 0, HANGUP_CLOSE, &[]);
+                let _ = hypercall::call(HANGUP, PAST_DIALED, 0, HANGUP_CLOSE, &[]);
                 Err(ENFILE)
             }
             accepted => accepted,
@@ -152,24 +152,24 @@ impl Channel {
 
 impl Drop for Channel {
     fn drop(&mut self) {
-        let _ = vmm::call(HANGUP, self.number, 0, HANGUP_CLOSE, &[]);
+        let _ = hypercall::call(HANGUP, self.number, 0, HANGUP_CLOSE, &[]);
         CHANNELS.get()[self.number as usize] = None;
     }
 }
 
 /// Dial `to` on a new channel, the lowest free one (a stream's connect goes
 /// on); an error dials nothing. No more, STDIN's among them, than one WAIT
-/// carries (`vmm::WAIT_ROOM`): one past them could never be waited on (a
+/// carries (`hypercall::WAIT_ROOM`): one past them could never be waited on (a
 /// reader of stdin awaits STDIN beside them). Refused as a connect is when
 /// Linux's local ports run out.
 fn dial(kind: u32, to: &[u8]) -> Result<Channel> {
-    new_channel(|id| vmm::call(DIAL, id, 0, kind, &[to]).0).map(|(channel, _)| channel)
+    new_channel(|id| hypercall::call(DIAL, id, 0, kind, &[to]).0).map(|(channel, _)| channel)
 }
 
 /// The first channel past those dialed (STDIN's is one of a WAIT's
 /// places): never waited on, so an accept with none free takes its
 /// connection here only to drop it.
-const PAST_DIALED: u32 = FIRST_DIALED + vmm::WAIT_ROOM as u32 - 1;
+const PAST_DIALED: u32 = FIRST_DIALED + hypercall::WAIT_ROOM as u32 - 1;
 
 /// The lowest channel free, once `open` (a dial or an accept on it) made
 /// it the VMM's, and what `open` brought; an error opens none.
@@ -177,7 +177,7 @@ fn new_channel<T>(open: impl FnOnce(u32) -> Result<T>) -> Result<(Channel, T)> {
     let channels = CHANNELS.get();
     let free = |id: &u32| channels.get(*id as usize).is_none_or(Option::is_none);
     let Some(id) = (FIRST_DIALED..PAST_DIALED).find(free) else {
-        crate::missing!("more than {} host channels at once", vmm::WAIT_ROOM);
+        crate::missing!("more than {} host channels at once", hypercall::WAIT_ROOM);
         return Err(EADDRNOTAVAIL);
     };
     let opened = open(id)?;
@@ -285,7 +285,7 @@ impl Outbound {
         let phase = core::mem::replace(self, Outbound::Unconnected);
         let Outbound::Connecting(channel, peer) = phase else { unreachable!("not connecting") };
         let to = socket::sockaddr(peer);
-        let (phase, result) = match vmm::call(DIAL, channel.number, 0, DIAL_AGAIN, &[&to]).0 {
+        let (phase, result) = match hypercall::call(DIAL, channel.number, 0, DIAL_AGAIN, &[&to]).0 {
             Err(EALREADY) => {
                 awaits(channel.number, POLLOUT);
                 (Outbound::Connecting(channel, peer), Ok(false))
@@ -323,7 +323,7 @@ impl Outbound {
         let from_len = if stream { 0 } else { SOCKADDR_IN6_SIZE };
         loop {
             let max = (out.len() - got).min(MAX_RECV);
-            let n = match vmm::call(RECV, channel.number, max as u32, flags, &[]) {
+            let n = match hypercall::call(RECV, channel.number, max as u32, flags, &[]) {
                 (Ok(n), data) => {
                     let (from, bytes) = data.split_at(from_len);
                     out[got..got + n].copy_from_slice(&bytes[..n]);
@@ -374,7 +374,7 @@ impl Outbound {
             Outbound::Datagram { .. } => to.to_vec(),
             _ => Vec::new(),
         };
-        let bytes = &bytes[..bytes.len().min(vmm::MAX_SEND - to.len())];
+        let bytes = &bytes[..bytes.len().min(hypercall::MAX_SEND - to.len())];
         loop {
             let id = match self {
                 Outbound::Datagram { channel, ino, ping, .. } => {
@@ -382,7 +382,7 @@ impl Outbound {
                 }
                 _ => self.channel().ok_or(EPIPE)?.number,
             };
-            match vmm::call(SEND, id, to.len() as u32, 0, &[&to, bytes]).0 {
+            match hypercall::call(SEND, id, to.len() as u32, 0, &[&to, bytes]).0 {
                 // Dialed again, datagrams having no connection to lose, so
                 // a resolver's retry gets through.
                 Err(ECONNRESET) if matches!(self, Outbound::Datagram { .. }) => self.lost(),
@@ -397,7 +397,7 @@ impl Outbound {
 
     pub fn shutdown(&mut self, how: u32) -> Result<()> {
         let id = self.channel().ok_or(ENOTCONN)?.number;
-        vmm::call(HANGUP, id, 0, how, &[]).0.map(drop)
+        hypercall::call(HANGUP, id, 0, how, &[]).0.map(drop)
     }
 
     /// Whether it can be read, and written, now (its channel's response to
@@ -447,7 +447,7 @@ fn wait_for(timeout: u64, wake: bool) -> Option<bool> {
     let all = || CHANNELS.get().iter_mut().zip(0..).filter_map(|(c, id)| Some((id, c.as_mut()?)));
     let asked = || all().filter(|(_, c)| c.asked != 0);
     asked().next()?;
-    let (waited, responses) = vmm::wait(timeout, asked().map(|(id, c)| (id, c.asked)));
+    let (waited, responses) = hypercall::wait(timeout, asked().map(|(id, c)| (id, c.asked)));
     let mut ready = false;
     for ((id, channel), response) in asked().zip(responses) {
         let events = u32::from_le_bytes(*response);
