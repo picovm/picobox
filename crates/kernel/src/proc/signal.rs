@@ -23,12 +23,6 @@ impl Default for AltStack {
     }
 }
 
-impl AltStack {
-    fn words(&self) -> [u64; 3] {
-        [self.sp, self.flags, self.size]
-    }
-}
-
 /// The handlers that aren't functions.
 const SIG_DFL: u64 = 0;
 const SIG_IGN: u64 = 1;
@@ -256,7 +250,7 @@ fn act_on(frame: &mut TrapFrame, sig: u32) {
     let mut words = [0u64; FRAME as usize / 8];
     words[0] = restorer;
     let ucontext = &mut words[1..];
-    ucontext[UC_STACK..][..3].copy_from_slice(&alt.words());
+    ucontext[UC_STACK..][..3].copy_from_slice(&[alt.sp, alt.flags, alt.size]);
     ucontext[UC_MCONTEXT..][..18].copy_from_slice(&frame.sigcontext());
     // cs, gs, fs, ss, 16 bits each from the low end (gs and fs 0).
     ucontext[MC_SEGMENTS] = crate::arch::USER_DS << 48 | crate::arch::USER_CS;
@@ -298,7 +292,9 @@ pub fn rt_sigreturn(frame: &mut TrapFrame) -> Result<u64> {
 
 pub fn sigaltstack(new: u64, old: u64) -> Result<u64> {
     let t = cur();
-    crate::user::write_u64s(old, &t.sigaltstack.words());
+    if old != 0 {
+        user::write_struct(old, &t.sigaltstack)?;
+    }
     if new != 0 {
         t.sigaltstack = user::read_struct(new);
     }
