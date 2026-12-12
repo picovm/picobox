@@ -999,3 +999,23 @@ a.sendall(b'accepted')"
     let missing = kernook_tests::missing(&log);
     assert!(missing.iter().any(|m| m.contains("no fd")), "{missing:?}");
 }
+
+/// Past 64 host listeners in a VM (the VMM's cap) a guest's listen fails
+/// with EMFILE, as when out of fds, rather than taking host ports without
+/// end; closing them makes room. (Some of the guest's ports may be taken
+/// on the host's loopback, those listens the guest's alone: so 64 or
+/// more before the EMFILE.)
+#[test]
+fn a_guest_listens_on_at_most_64_host_ports() {
+    let script = "import socket
+held = []
+try:
+    while len(held) < 200: held.append(socket.create_server(('', 0)))
+except OSError as e: print(e.strerror, 64 <= len(held) < 200)
+for l in held: l.close()
+socket.create_server(('', 0))
+print('room')";
+    let got = vm(image(&reference("python")), &["python3", "-c", script]);
+    let want = "Too many open files True\nroom\n";
+    assert_eq!(got, Outcome { output: want.into(), exit: Exit::Code(0) });
+}

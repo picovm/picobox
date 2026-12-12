@@ -223,7 +223,9 @@ pub fn listen(fd: u64) -> Result<u64> {
     }
     // Replacing a host socket closes it.
     let host = match s.local.addr() {
-        Some(Addr::Inet(at)) => net::listen(SocketAddr::new(Ipv4Addr::LOCALHOST.into(), at.port())),
+        Some(Addr::Inet(at)) => {
+            net::listen(SocketAddr::new(Ipv4Addr::LOCALHOST.into(), at.port()))?
+        }
         _ => None,
     };
     s.state = State::Listening { queue: VecDeque::new(), connections: 0, host };

@@ -264,6 +264,19 @@ fn a_listener_accepts_onto_a_new_channel() {
     assert!(parse(&request).is_err_and(|e| e.contains("never makes")));
 }
 
+/// A VM holds at most 64 host listeners: the next DIAL_LISTEN is
+/// -EMFILE, its port not taken, and one closed makes room.
+#[test]
+fn at_most_64_listeners() {
+    let mut host = Live::new(Input(vec![], 0));
+    let mut listen =
+        |channel| call(&mut host, DIAL, channel, 0, DIAL_LISTEN, &sockaddr_of("127.0.0.1:0")).0;
+    assert!((4..68).all(|channel| listen(channel) == 0));
+    assert_eq!(listen(68), -libc::EMFILE as i64);
+    assert_eq!(call(&mut host, HANGUP, 4, 0, HANGUP_CLOSE, &[]).0, 0);
+    assert_eq!(call(&mut host, DIAL, 68, 0, DIAL_LISTEN, &sockaddr_of("127.0.0.1:0")).0, 0);
+}
+
 /// A connection the peer accepted, wrote to, and reset before the guest
 /// asked again how its connect went is connected: its bytes are read,
 /// then the reset. A connect() again had answered ECONNRESET and

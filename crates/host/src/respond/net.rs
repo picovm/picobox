@@ -33,6 +33,10 @@ struct Dialed {
     kind: Kind,
 }
 
+/// The most host listeners a VM holds: a guest's listen past them is
+/// EMFILE, so it can't take the host's ports without end.
+const MAX_LISTENERS: usize = 64;
+
 /// A dialed channel's socket: a stream's; a datagram one's, whose RECVs
 /// bring the sender; or a listener's, whose RECVs accept.
 #[derive(Clone, Copy, PartialEq)]
@@ -105,6 +109,10 @@ impl Net {
     /// as servers set it, so a guest's server listening again binds past
     /// its old connections' TIME_WAIT.
     fn listen(&mut self, channel: u32, at: &[u8]) -> Result<(), i64> {
+        let listeners = self.channels.values().filter(|d| d.kind == Kind::Listener).count();
+        if listeners == MAX_LISTENERS {
+            return Err(-libc::EMFILE as i64);
+        }
         let ty = libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC;
         let socket = unsafe { OwnedFd::from_raw_fd(os(libc::socket(libc::AF_INET, ty, 0))?) };
         let fd = socket.as_raw_fd();

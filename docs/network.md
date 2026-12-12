@@ -202,7 +202,10 @@ binds 127.0.0.1 at the guest's port, whatever address the guest bound
 (loopback only: nothing beyond the host reaches in), with SO_REUSEADDR,
 and listens, non-blocking. A port the host can't take (another
 environment's, a host service's: `EADDRINUSE`) leaves the listener the
-guest's alone, logged as missing. `accept` takes the in-guest queue
+guest's alone, logged as missing. A VM holds at most 64 host listeners
+(`MAX_LISTENERS`): a listen past them is `EMFILE`, as when out of fds,
+so a guest can't take the host's ports without end. `accept` takes the
+in-guest queue
 first, then RECVs on the listening channel, its `arg` the channel the
 kernel picked for the connection: the host `accept4`s onto that
 channel and responds with it and the peer's sockaddr (`-EAGAIN`: none
