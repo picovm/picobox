@@ -38,7 +38,7 @@ static ANSWERS: Global<Vec<u32>> = Global::new(Vec::new());
 /// The current syscall found `channel` not ready for `events` (or awaits
 /// its next EDGE): what its thread waits on if it blocks (`wait`).
 pub fn awaits(channel: u32, events: u32) {
-    proc::cur().awaits.push((channel, events));
+    proc::current().awaits.push((channel, events));
     sched::waits_on(sched::key(channel as usize));
 }
 

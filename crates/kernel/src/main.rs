@@ -356,7 +356,7 @@ fn syscall(frame: &mut TrapFrame) -> Result<u64> {
         __NR_getsid => proc::getpgid(a0),
         __NR_setpgid => proc::setpgid(a0, a1),
         __NR_setsid => proc::setsid(),
-        __NR_arch_prctl => arch::arch_prctl(&mut proc::cur().fpu, a0, a1),
+        __NR_arch_prctl => arch::arch_prctl(&mut proc::current().fpu, a0, a1),
         // PTRACE_TRACEME succeeds, as there is no tracer: anti-debugging
         // checks read its failure as a debugger. Tracing another process
         // isn't supported.

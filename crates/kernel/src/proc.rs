@@ -156,20 +156,20 @@ pub fn init(files: fd::Files) {
 /// A new try of the current thread's syscall, which finds anew what isn't
 /// ready.
 pub fn new_try() {
-    let t = cur();
+    let t = current();
     t.awaits.clear();
     t.waits = 0;
 }
 
 /// The running thread.
-pub(crate) fn cur() -> &'static mut Thread {
+pub(crate) fn current() -> &'static mut Thread {
     let tasks = TASKS.get();
     &mut tasks.threads[tasks.current]
 }
 
 /// The running thread's process.
 pub(crate) fn process() -> &'static mut Process {
-    cur().process.get()
+    current().process.get()
 }
 
 /// The live threads of process `pid`.
@@ -259,7 +259,7 @@ pub fn clone(
     let tasks = TASKS.get();
     let tid = tasks.next_tid;
     tasks.next_tid += 1;
-    let me = cur();
+    let me = current();
     let process = if has(CLONE_THREAD) {
         if !has(CLONE_VM) || !has(CLONE_FILES) {
             crate::missing!("a thread without CLONE_VM or CLONE_FILES (shares them)");
@@ -338,7 +338,7 @@ pub fn clone3(frame: &TrapFrame, args: u64, size: u64) -> Result<u64> {
 /// handlers are reset, and the old program's thread state goes with it;
 /// its vfork parent may go on.
 pub fn exec() {
-    let t = cur();
+    let t = current();
     let p = process();
     threads_of(p.pid).filter(|other| other.tid != t.tid).for_each(|other| other.run = Run::Exited);
     fd::close_on_exec();
@@ -354,7 +354,7 @@ pub fn exec() {
 
 /// exit: the thread ends, and its process with its last thread.
 pub fn exit(code: u64) -> Result<u64> {
-    let me = cur();
+    let me = current();
     if me.clear_tid != 0 {
         // At a bad address, the tid stays, as on Linux.
         let _ = mm::write_struct(me.clear_tid, &0u32);
@@ -469,7 +469,7 @@ pub fn getpid() -> Result<u64> {
 }
 
 pub fn gettid() -> Result<u64> {
-    Ok(cur().tid as u64)
+    Ok(current().tid as u64)
 }
 
 pub fn getppid() -> Result<u64> {
@@ -477,7 +477,7 @@ pub fn getppid() -> Result<u64> {
 }
 
 pub fn set_tid_address(addr: u64) -> Result<u64> {
-    cur().clear_tid = addr;
+    current().clear_tid = addr;
     gettid()
 }
 

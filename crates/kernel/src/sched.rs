@@ -5,7 +5,7 @@
 //! made `SLICE` syscalls.
 
 use crate::arch::TrapFrame;
-use crate::proc::{State, TASKS, Thread, cur, process, processes};
+use crate::proc::{State, TASKS, Thread, current, process, processes};
 use crate::time::{self, SEC};
 use crate::{BLOCK, Global, Result, mm, outbound, signal, vmm};
 use alloc::rc::Rc;
@@ -111,7 +111,7 @@ const TIME_ONLY: u64 = 1 << 63;
 /// The current syscall found the object of `key` not ready: its thread, if
 /// it blocks, waits for a `notify_key` of it.
 pub fn waits_on(key: u64) {
-    cur().waits |= key;
+    current().waits |= key;
 }
 
 /// The event count, moved by every `notify_key`: whether anything
@@ -123,7 +123,7 @@ pub fn event_count() -> u64 {
 /// The current thread's syscall must wait; it runs again later.
 pub fn block(frame: &mut TrapFrame) {
     frame.restart_syscall();
-    let t = cur();
+    let t = current();
     // It found nothing it names not ready (a wait4, an accept, a pause):
     // any change may be its.
     t.waits = if t.waits == 0 { u64::MAX } else { t.waits };
@@ -136,7 +136,7 @@ pub fn block(frame: &mut TrapFrame) {
 
 /// The current thread's syscall ended (not to run again).
 pub fn syscall_done() {
-    let t = cur();
+    let t = current();
     if let Run::Blocked { .. } = t.run {
         t.run = Run::Ready;
     }
@@ -147,7 +147,7 @@ pub fn syscall_done() {
 /// retries the thread then). A retry keeps the first deadline: the
 /// callers' come from now, so would be later each time.
 pub fn wait_until(deadline: Option<u64>) -> Result<()> {
-    let t = cur();
+    let t = current();
     let deadline = t.deadline().or(deadline);
     if deadline.is_some_and(|when| when <= time::monotonic()) {
         return Ok(());
@@ -162,7 +162,7 @@ pub fn wait_until(deadline: Option<u64>) -> Result<()> {
 /// The current thread waits as `run` says: every wait with a deadline
 /// starts here, so `reschedule` knows the soonest.
 fn wait_as(run: Run) {
-    let t = cur();
+    let t = current();
     t.run = run;
     let soonest = &mut TASKS.get().soonest;
     *soonest = t.deadline().map_or(*soonest, |when| when.min(*soonest));
@@ -189,7 +189,7 @@ pub fn reschedule(frame: &mut TrapFrame) {
     expire(frame);
     let events_before = tasks.events;
     let yielded = core::mem::take(&mut tasks.yielded);
-    if cur().runnable() && !yielded {
+    if current().runnable() && !yielded {
         tasks.syscalls += 1;
         if tasks.syscalls < SLICE {
             return;
@@ -206,7 +206,7 @@ pub fn reschedule(frame: &mut TrapFrame) {
         }
         // This thread goes on if it can (woken by a ready socket, say), but
         // one that yielded only once something has happened since.
-        if cur().runnable() && !(yielded && tasks.events == events_before) {
+        if current().runnable() && !(yielded && tasks.events == events_before) {
             break tasks.current;
         }
         if let Some(i) = idle(yielded, frame) {
@@ -377,7 +377,7 @@ pub fn futex(addr: u64, op: u64, val: u64, timeout: u64) -> Result<u64> {
             // Run again for a signal it ignores, the wait keeps its first
             // deadline, as Linux keeps its timeout; and over if it ends here
             // (the word changed: a wake must not take it for a waiter).
-            let t = cur();
+            let t = current();
             let first = t.deadline();
             t.run = Run::Ready;
             let word = mm::read_struct::<u32>(addr)?;

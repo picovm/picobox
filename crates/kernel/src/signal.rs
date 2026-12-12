@@ -4,7 +4,7 @@
 
 use crate::arch::{FpuState, TrapFrame};
 use crate::proc::threads_of;
-use crate::proc::{State, TASKS, Thread, child_info, cur, end_process, process, processes};
+use crate::proc::{State, TASKS, Thread, child_info, current, end_process, process, processes};
 use crate::sched::{Run, notify, reschedule, wait_until};
 use crate::{Result, mm, time};
 use alloc::vec::Vec;
@@ -94,7 +94,7 @@ pub fn rt_sigaction(sig: u64, new: u64, old: u64) -> Result<u64> {
 }
 
 pub fn rt_sigprocmask(how: u64, set: u64, old: u64) -> Result<u64> {
-    let t = cur();
+    let t = current();
     let mask = t.sigmask;
     if set != 0 {
         let set = mm::read_struct::<u64>(set)?;
@@ -113,7 +113,7 @@ pub fn rt_sigprocmask(how: u64, set: u64, old: u64) -> Result<u64> {
 /// comes; its handler runs, and then the old mask is back (busybox sh's
 /// `wait` waits for SIGCHLD so).
 pub fn rt_sigsuspend(mask: Option<u64>) -> Result<u64> {
-    let t = cur();
+    let t = current();
     let mask = mask.unwrap_or(t.sigmask) & !UNBLOCKABLE;
     if t.pending & !mask == 0 {
         wait_until(None)?; // no deadline (a poll's has not passed): it waits
@@ -171,7 +171,7 @@ fn fpstate(fpu: &FpuState) -> [u8; FPSTATE] {
 /// block, run its handler. The frame, with the FPU state, goes on the
 /// program's stack, below its red zone, as Linux lays it out.
 pub fn deliver(frame: &mut TrapFrame) {
-    let t = cur();
+    let t = current();
     let ready = t.pending & !t.sigmask;
     // Just switched to, at a syscall that blocked: it runs again first, as
     // Linux checks again before it gives EINTR (a child's exit both ends
@@ -189,7 +189,7 @@ pub fn deliver(frame: &mut TrapFrame) {
 /// process if that is the default. `code` and `addr` are its siginfo's
 /// si_code and si_addr (a fault's; a sent signal's are SI_USER and 0).
 fn act_on(frame: &mut TrapFrame, sig: u32, code: u32, addr: u64) {
-    let t = cur();
+    let t = current();
     let Action { handler, flags, restorer, mask } = *process().actions.get(sig);
     if handler == SIG_DFL && kills(process().pid, sig) {
         return killed(frame, sig);
@@ -277,7 +277,7 @@ pub fn rt_sigreturn(frame: &mut TrapFrame) -> Result<u64> {
         return end_process(SIGSEGV); // as for a frame that can't be written
     };
     frame.set_sigcontext(ucontext[UC_MCONTEXT..][..18].try_into().unwrap());
-    let t = cur();
+    let t = current();
     t.sigmask = ucontext[UC_SIGMASK] & !UNBLOCKABLE;
     let restored = match ucontext[MC_FPSTATE] {
         0 => t.fpu.set_area(None),
@@ -291,7 +291,7 @@ pub fn rt_sigreturn(frame: &mut TrapFrame) -> Result<u64> {
 }
 
 pub fn sigaltstack(new: u64, old: u64) -> Result<u64> {
-    let t = cur();
+    let t = current();
     mm::write_unless_null(old, &t.sigaltstack)?;
     if new != 0 {
         t.sigaltstack = mm::read_struct(new)?;
@@ -304,7 +304,7 @@ pub fn sigaltstack(new: u64, old: u64) -> Result<u64> {
 /// forces the default action so).
 pub fn fault(sig: u32, code: u32, addr: u64, frame: &mut TrapFrame) {
     let handler = process().actions.get(sig).handler;
-    if handler == SIG_DFL || handler == SIG_IGN || cur().sigmask & bit(sig) != 0 {
+    if handler == SIG_DFL || handler == SIG_IGN || current().sigmask & bit(sig) != 0 {
         return killed(frame, sig); // pid 1 too
     }
     act_on(frame, sig, code, addr);
@@ -361,7 +361,7 @@ pub(crate) fn sigchld(parent: u32, child: u32, status: u32) {
 /// writing thread, as Linux does, which by default ends it (`... | head`).
 pub fn sigpipe(ret: Result<u64>) -> Result<u64> {
     if ret == Err(EPIPE) {
-        send(process().pid, SIGPIPE, Some(cur().tid));
+        send(process().pid, SIGPIPE, Some(current().tid));
     }
     ret
 }
