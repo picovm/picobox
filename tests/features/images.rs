@@ -1096,6 +1096,38 @@ fn started(image: &str) -> String {
     served(pbox.args(["run", "-d", "--end-with", &id, image]))
 }
 
+/// Environments started with `served` and stopped leave no zombie behind:
+/// a long-lived caller (the benchmarks, starting thousands) would fill its process
+/// table with them otherwise.
+#[test]
+fn stopped_environments_leave_no_zombie() {
+    let busybox = reference("busybox");
+    for _ in 0..8 {
+        let id = started(&busybox);
+        pbox(&["stop", &id]);
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while zombie_children() > 0 {
+        assert!(std::time::Instant::now() < deadline, "{} zombies", zombie_children());
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+/// How many of this process's children are zombies (/proc/<pid>/stat's
+/// state, then its parent, after the name's closing parenthesis).
+fn zombie_children() -> usize {
+    let us = std::process::id().to_string();
+    let stats = fs::read_dir("/proc")
+        .unwrap()
+        .filter_map(|e| fs::read_to_string(e.ok()?.path().join("stat")).ok());
+    let fields = stats.filter_map(|stat| {
+        let after = stat.rsplit_once(')')?.1.to_owned();
+        let mut fields = after.split_whitespace().map(str::to_owned);
+        Some((fields.next()?, fields.next()?))
+    });
+    fields.filter(|(state, parent)| state == "Z" && *parent == us).count()
+}
+
 /// The environments a test started, the image it named, and its scratch
 /// directory: stopped, forgotten and removed when it ends, passed or
 /// failed.

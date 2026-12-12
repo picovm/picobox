@@ -474,14 +474,15 @@ pub fn refusing_port() -> (std::os::fd::OwnedFd, u16) {
 
 /// The name `cmd`, a `pbox run -d --end-with` this process, prints once its
 /// environment is up; it must succeed (its errors shown). Its server, this
-/// process's child, serves the environment to the end, so isn't waited
-/// for; it ends with the thread that started it (PR_SET_PDEATHSIG), which
-/// must outlive its use.
-#[allow(clippy::zombie_processes)] // it serves on, not waited for
+/// process's child, serves the environment to the end, waited for by a
+/// thread of its own, so a stopped one is no zombie in a caller that
+/// starts thousands (the benchmarks); it ends with the thread that started it
+/// (PR_SET_PDEATHSIG), which must outlive its use.
 pub fn served(cmd: &mut Command) -> String {
     let mut child = cmd.stdout(Stdio::piped()).spawn().unwrap();
     let mut name = String::new();
     child.stdout.take().unwrap().read_to_string(&mut name).unwrap();
+    std::thread::spawn(move || child.wait());
     assert!(!name.is_empty(), "{cmd:?} failed");
     name.trim().to_owned()
 }
