@@ -23,8 +23,9 @@ fn one_at_a_time() -> MutexGuard<'static, ()> {
 
 /// `vm` saved and forked: the copy resumes it (a KVM VM of its own), runs
 /// it with `input` added to `host`'s until it stops, sends what it wrote
-/// to the socket returned, and exits; the original gets back `vm`, the
-/// copy's pid, and that socket.
+/// to the socket returned, and exits with the guest's exit code (255 if
+/// it didn't exit); the original gets back `vm`, the copy's pid, and that
+/// socket.
 fn fork_copy(mut vm: Vm, host: &mut Captured, input: &str) -> (Vm, libc::pid_t, UnixStream) {
     let (from_copy, mut to_original) = UnixStream::pair().unwrap();
     let state = vm.save().unwrap();
@@ -32,9 +33,12 @@ fn fork_copy(mut vm: Vm, host: &mut Captured, input: &str) -> (Vm, libc::pid_t, 
     if pid == 0 {
         let mut vm = vm.snapshot(state).resume().unwrap();
         host.input.push_back(Some(input.as_bytes().to_vec()));
-        let _ = vm.run(host);
+        let code = match vm.run(host) {
+            Ok(Exit::Code(code)) => code.into(),
+            _ => 255,
+        };
         let _ = to_original.write_all(&host.output);
-        unsafe { libc::_exit(0) }; // not back into the test harness
+        unsafe { libc::_exit(code) }; // not back into the test harness, nor a panic
     }
     (vm, pid, from_copy)
 }
@@ -132,6 +136,9 @@ for _ in range(3):
         panic!("the copy didn't answer: {e}");
     }
     assert_eq!(String::from_utf8_lossy(&theirs), "True 104\n104\nb'b'\n");
+    let mut status = 0;
+    assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
+    assert!(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0, "the copy: {status:#x}");
     let echoing = std::thread::spawn(move || {
         let mut buf = [0; 1];
         conn.read_exact(&mut buf).unwrap();
