@@ -128,12 +128,16 @@ fn in_its_mapping() {
 /// it open. The server's F_SETLKW returns only then.
 fn waits_for(release: &str) {
     let (taken, taken_w) = guest::pipe(0);
+    let (go, go_w) = guest::pipe(0);
     let (done, done_w) = guest::pipe(0);
     let child = guest::fork();
     if child == 0 {
         let fd = open();
         lock(fd, F_SETLK, F_WRLCK, 0, 1);
         guest::write(taken_w, b"x");
+        // Held until the parent has seen it held: under load, a timed
+        // release could come first.
+        guest::read(go, &mut [0u8; 1]);
         let ten_ms = [0u64, 10_000_000];
         syscall3(__NR_nanosleep, ten_ms.as_ptr() as u64, 0, 0);
         match release {
@@ -148,11 +152,12 @@ fn waits_for(release: &str) {
     let fd = open();
     let (_, pid) = holder(fd, 0, 1);
     println!("{release}: held by the child {}", pid as i64 == child);
+    guest::write(go_w, b"x");
     println!("{release}: F_SETLKW once it lets go: {}", lock(fd, F_SETLKW, F_WRLCK, 0, 1));
     guest::close(fd);
     guest::write(done_w, b"x");
     guest::wait(child);
-    for end in [taken, taken_w, done, done_w] {
+    for end in [taken, taken_w, go, go_w, done, done_w] {
         guest::close(end);
     }
 }
