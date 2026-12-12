@@ -412,11 +412,42 @@ fn more_than_a_gib_is_there() {
     assert_eq!(out.exit, Exit::Code(0), "{}", out.output);
 }
 
+/// A test's host that, before its stdin pauses the VM, has the VM wait
+/// idle past the kernel's `GIVE_BACK_AFTER` without the wait: that read
+/// finds nothing yet, and a wait for input with a deadline times out at
+/// once. (`Captured` answers a wait on stdin at once: its stdin is always
+/// there.)
+struct Idle(host::Live<Captured>, bool);
+
+impl host::Host for Idle {
+    fn out(&mut self, channel: u32, bytes: &[u8]) -> std::io::Result<()> {
+        self.0.out(channel, bytes)
+    }
+    fn call(&mut self, call: host::Call, answer: &mut [u8]) -> std::io::Result<host::Reply> {
+        use kernook_abi::*;
+        let pausing = self.0.source.input.front() == Some(&None);
+        match call {
+            host::Call::Stdin(_) if pausing && !std::mem::replace(&mut self.1, true) => {
+                write_answer(answer, -(libc::EAGAIN as i64), 0);
+                Ok(host::Reply::Bytes(ANSWER_HEAD))
+            }
+            host::Call::Wait { timeout, listed } if timeout != FOREVER => {
+                // Each channel listed ready for nothing.
+                let ready = listed.len() * 4;
+                answer[ANSWER_HEAD..][..ready].fill(0);
+                write_answer(answer, timeout as i64, 0);
+                Ok(host::Reply::Bytes(ANSWER_HEAD + ready))
+            }
+            call => self.0.call(call, answer),
+        }
+    }
+}
+
 /// Files' new pages are RAM's, as a program's are: with 256 MiB of RAM a
 /// 150 MiB file fits, mostly in 2 MiB host pages, and a program of 200 MiB
-/// fits once it is deleted. Once the program has exited, their pages go
-/// back to the host, but the 32 MiB RAM keeps for the next step
-/// (`frame::give_back`).
+/// fits once it is deleted. Once the program has exited and the shell has
+/// waited idle a while, their pages go back to the host, but the 32 MiB
+/// RAM keeps for the next step (`frame::give_back`).
 #[test]
 fn files_are_in_ram() {
     let busybox = image(&reference("busybox"));
@@ -431,11 +462,17 @@ fn files_are_in_ram() {
     }
     assert_eq!(String::from_utf8_lossy(&host.source.output), "file\n0\n");
     assert!(resident(&vm) >> 20 > 150, "the file isn't in memory");
-    let mut host = Captured::lines(&["rm /f\n", program]);
-    while !host.source.input.is_empty() {
+    let mut host = Idle(
+        Captured::lines(&[
+            "rm /f
+", program,
+        ]),
+        false,
+    );
+    while !host.0.source.input.is_empty() {
         assert_eq!(host::run(&mut vm, &mut host).unwrap(), Ran::Paused);
     }
-    assert_eq!(String::from_utf8_lossy(&host.source.output), "0\n");
+    assert_eq!(String::from_utf8_lossy(&host.0.source.output), "0\n");
     let held = resident(&vm) >> 20;
     assert!(held < 64, "the host holds {held} MiB");
 }

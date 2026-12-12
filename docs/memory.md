@@ -179,9 +179,18 @@ image's: the few 4 KiB pages it touches at the bottom and at the top
 (whole 2 MiB pages there made it 6 MB), however many files the image has
 (`an_idle_shell_is_small` boots one with 300,000).
 
-Memory goes back to the host when the program waits for input (a live
-environment, between commands): when a RECV of stdin finds none yet,
-before the reader waits, the kernel sends the frames freed since then (RELEASE, a
+Memory goes back to the host when the VM has been idle a while (a live
+environment between commands): when no thread can run and none
+waits on a timer sooner, the scheduler first waits `GIVE_BACK_AFTER`
+(10 s) for the host channels its threads await, stdin among them, and
+only if nothing came does the kernel send the frames freed since then. Not at once: each
+4 KiB frame given back splits the host's 2 MiB page it is in, and the
+next step finds 4 KiB pages there (a 300 MiB toucher's second run 352
+ms against 167, see the measurements); an agent's next command, seconds
+away, finds them whole. A run whose stdin is a terminal or a file
+(`nook run -i`, a one-shot run) waits for its input in the host, not
+in a WAIT, so it never gives back: left idle it keeps its memory
+(`nook run -d` for a long-lived one; a known gap). The kernel sends them (RELEASE, a
 call of its own, `vmm::give_back`: a list of frames' addresses,
 straight from its free list, since a copy of GBs' worth could run out),
 and the VMM frees

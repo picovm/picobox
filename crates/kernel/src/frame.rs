@@ -297,13 +297,17 @@ pub fn put(frame: u64) {
 /// step writing and deleting a 32 MiB file 2x).
 const KEEP: usize = 8192;
 
-/// Give the host back the frames freed since the last time, but `KEEP`.
+/// Whether frames freed since the last time, past `KEEP`, wait to go back.
+pub fn to_give_back() -> bool {
+    let pool = FREE.get();
+    pool.free.len().saturating_sub(KEEP) > pool.released
+}
+
+/// Give the host back the frames freed since the last time, but `KEEP`
+/// (`to_give_back`).
 pub fn give_back() {
     let pool = FREE.get();
-    let to = pool.free.len().saturating_sub(KEEP).max(pool.released);
-    if to == pool.released {
-        return;
-    }
+    let to = pool.free.len().saturating_sub(KEEP);
     // The addresses as they are in memory (little-endian u64s), not a
     // copy: after a process of GBs ends, that would be MBs of heap.
     let frames = &pool.free[pool.released..to];

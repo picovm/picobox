@@ -2,7 +2,7 @@
 //! HYPERCALL (see kernook-abi), output, stdin, the end of the run, and the
 //! kernel's own log and panics. The network's calls are net.rs's.
 
-use crate::{Global, Result, frame, log, net, phys, time};
+use crate::{Global, Result, log, net, phys, time};
 use alloc::collections::VecDeque;
 use core::fmt::{self, Write};
 use core::panic::PanicInfo;
@@ -156,9 +156,6 @@ pub fn give_back(frames: &[u8]) {
 pub fn stdin_read(buf: &mut [u8]) -> Result<usize> {
     let ahead = AHEAD.get();
     if ahead.is_empty() {
-        // The program waits for input (a live environment's server, for
-        // its next command): a time to give memory back.
-        frame::give_back();
         let (n, data) = call(RECV, STDIN, MAX_RECV as u32, 0, &[]);
         if n == Err(EAGAIN) {
             net::awaits(STDIN, POLLIN);

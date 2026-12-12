@@ -92,7 +92,10 @@ the idle wait's WAIT awaiting STDIN (the server's listening socket) and
 taking real time to the soonest deadline, so a job in the background
 (an entrypoint's setup, a pane's command under tmux, a daemon's timer)
 runs while the model thinks, its sleeps taking real time; with nothing
-in the background the VM sleeps in that one WAIT. A busy job is no bar:
+in the background the VM sleeps in that one WAIT, after a first one of
+10 s with no command that has it give its free memory back (
+`memory.md`). `nook run -i` reads its stdin in the host, so an
+interactive run left idle keeps its memory: `-d` for a long-lived one. A busy job is no bar:
 every 1,000 syscalls, a thread's or those of threads that hand the CPU
 to each other (a pipeline's ends), the scheduler looks at the awaited
 channels (a WAIT with a timeout of 0, a journal record each while a
