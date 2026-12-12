@@ -5,9 +5,9 @@
 //! image's index, which merges its layers.
 //!
 //! ```text
-//! oci/                   an OCI image layout:
+//! oci/
 //!   index.json           each reference in full (docker.io/library/
-//!                        busybox:musl) and its manifest's descriptor
+//!                        busybox:musl) and its manifest's digest
 //!   blobs/sha256/<hex>   manifests, configs, layers, by their digest
 //! layers/<hex>.<v>       our layer of the layer blob <hex>, as conversion
 //!                        version <v> (`LAYER`) writes it: a cache,
@@ -53,31 +53,26 @@ pub fn pull(data: &Path, reference: &str) -> Result<String, Box<dyn Error>> {
     let reference = Reference::parse(reference)?;
     eprintln!("nook: pulling {}", reference.qualified());
     fs::create_dir_all(data.join("oci/blobs/sha256"))?;
-    let layout = data.join("oci/oci-layout");
-    if !layout.exists() {
-        write_aside(&layout, |f| Ok(f.write_all(br#"{"imageLayoutVersion":"1.0.0"}"#)?))?;
-    }
     loop {
-        let (hex, descriptor) = fetch(data, &reference)?;
+        let hex = fetch(data, &reference)?;
         // An eviction at once (`untag`) may have taken a layer the fetch
         // found here: then it fetches again.
         let _lock = lock_index(data)?;
         if complete(data, &hex)? {
-            edit_index(data, |manifests| name(manifests, &reference.qualified(), descriptor))?;
+            edit_index(data, |manifests| name(manifests, &reference.qualified(), &hex))?;
             return Ok(hex);
         }
     }
 }
 
-/// The annotation an OCI layout's index names a manifest by.
+/// The key index.json names a manifest by: an OCI layout's name annotation.
 const REF_NAME: &str = "org.opencontainers.image.ref.name";
 
-/// Name manifest `descriptor` `name` in index.json's `manifests`, in place
-/// of what had that name.
-fn name(manifests: &mut Vec<Value>, name: &str, mut descriptor: Value) {
+/// Name manifest `hex` `name` in index.json's `manifests`, in place of
+/// what had that name.
+fn name(manifests: &mut Vec<Value>, name: &str, hex: &str) {
     manifests.retain(|m| m["annotations"][REF_NAME] != name);
-    descriptor["annotations"] = json!({ REF_NAME: name });
-    manifests.push(descriptor);
+    manifests.push(json!({ "annotations": { REF_NAME: name }, "digest": format!("sha256:{hex}") }));
 }
 
 /// index.json's lock, held until dropped: for each change to it, and for
@@ -93,7 +88,7 @@ fn edit_index(data: &Path, edit: impl FnOnce(&mut Vec<Value>)) -> Result<(), Box
     // None before the first pull.
     let mut index = match if_there(fs::read_to_string(data.join("oci/index.json")))? {
         Some(index) => serde_json::from_str(&index)?,
-        None => json!({"schemaVersion": 2, "manifests": []}),
+        None => json!({"manifests": []}),
     };
     edit(index["manifests"].as_array_mut().unwrap());
     write_aside(&data.join("oci/index.json"), |f| Ok(f.write_all(&serde_json::to_vec(&index)?)?))
@@ -108,14 +103,15 @@ fn edit_index(data: &Path, edit: impl FnOnce(&mut Vec<Value>)) -> Result<(), Box
 pub fn adopt(data: &Path, layout: &Path, reference: &str) -> Result<(), Box<dyn Error>> {
     let reference = qualified(reference)?;
     let index: Value = serde_json::from_slice(&fs::read(layout.join("index.json"))?)?;
-    let descriptor = index["manifests"][0].clone();
+    let digest = index["manifests"][0]["digest"].as_str().ok_or("a manifest without a digest")?;
+    let hex = sha256_hex(digest)?;
     fs::create_dir_all(data.join("oci/blobs/sha256"))?;
     let _lock = lock_index(data)?;
     for entry in fs::read_dir(layout.join("blobs/sha256"))? {
         let entry = entry?;
         fs::rename(entry.path(), data.join("oci/blobs/sha256").join(entry.file_name()))?;
     }
-    edit_index(data, |manifests| name(manifests, &reference, descriptor))
+    edit_index(data, |manifests| name(manifests, &reference, hex))
 }
 
 /// The blobs (hex) manifest `hex` names, its config and layers; None if
@@ -264,8 +260,8 @@ fn docker_hub_login(config: &Path) -> Option<String> {
 /// The manifest of `reference` for linux/amd64 and what it names (its
 /// config and layers, those missing fetched at once) into oci/blobs/, as the
 /// registry serves them, so that a manifest's digest is the registry's,
-/// each digest checked. Returns the manifest's digest (hex) and descriptor.
-fn fetch(data: &Path, reference: &Reference) -> Result<(String, Value), Box<dyn Error>> {
+/// each digest checked. Returns the manifest's digest (hex).
+fn fetch(data: &Path, reference: &Reference) -> Result<String, Box<dyn Error>> {
     const ACCEPT: &str = "application/vnd.oci.image.index.v1+json, \
         application/vnd.docker.distribution.manifest.list.v2+json, \
         application/vnd.oci.image.manifest.v1+json, \
@@ -276,11 +272,7 @@ fn fetch(data: &Path, reference: &Reference) -> Result<(String, Value), Box<dyn 
     if let Some(hex) = reference.version.strip_prefix("sha256:")
         && complete(data, hex)?
     {
-        let bytes = fs::read(blob(data, hex))?;
-        return Ok((
-            hex.to_owned(),
-            descriptor(&serde_json::from_slice(&bytes)?, hex, bytes.len()),
-        ));
+        return Ok(hex.to_owned());
     }
     let registry = Registry::new(reference)?;
     let get = |version: &str| -> Result<(Vec<u8>, String, Value), Box<dyn Error>> {
@@ -322,18 +314,8 @@ fn fetch(data: &Path, reference: &Reference) -> Result<(String, Value), Box<dyn 
     })?;
     // The manifest last: one in blobs/ has all it names.
     write_aside(&blob(data, &hex), |f| Ok(f.write_all(&bytes)?))?;
-    let descriptor = descriptor(&manifest, &hex, bytes.len());
-    Ok((hex, descriptor))
+    Ok(hex)
 }
-
-/// What index.json says of manifest `hex`, `len` bytes long.
-fn descriptor(manifest: &Value, hex: &str, len: usize) -> Value {
-    let media_type = manifest["mediaType"].as_str().unwrap_or(OCI_MANIFEST);
-    json!({"mediaType": media_type, "digest": format!("sha256:{hex}"), "size": len})
-}
-
-/// A manifest's media type, where it doesn't say (OCI's may not).
-const OCI_MANIFEST: &str = "application/vnd.oci.image.manifest.v1+json";
 
 /// Blob `digest` into `path`, if it is what the digest says.
 fn fetch_blob(registry: &Registry, digest: &str, path: &Path) -> Result<(), Box<dyn Error>> {
@@ -398,8 +380,8 @@ fn write_aside(
 
 /// The manifest digest of `reference`, if pulled. Every run asks, so its
 /// name is looked for in index.json's text, not parsed out of it (parsed,
-/// 2,320 images took 2.5 ms): as `name` and serde_json write it, a
-/// descriptor's annotations are its name alone, and its first key (keys
+/// 2,320 images took 2.5 ms): as `name` and serde_json write it, an
+/// entry's annotations are its name alone, and its first key (keys
 /// sorted), its digest after them.
 pub fn resolve(data: &Path, reference: &str) -> Result<Option<String>, Box<dyn Error>> {
     let annotations = json!({ REF_NAME: Reference::parse(reference)?.qualified() }).to_string();
@@ -608,8 +590,8 @@ fn if_there<T>(result: io::Result<T>) -> io::Result<Option<T>> {
 mod tests {
     use super::*;
 
-    /// Pulls at once each name their image in index.json, and none is lost
-    /// (it is changed under a lock).
+    /// Another tool's layout is named as a pull names it, its blobs in the
+    /// store's.
     #[test]
     fn an_adopted_layout_is_named_and_its_blobs_moved_in() {
         let tmp = std::env::temp_dir().join(format!("nook-adopt-{}", process::id()));
@@ -625,6 +607,8 @@ mod tests {
         fs::remove_dir_all(&tmp).unwrap();
     }
 
+    /// Pulls at once each name their image in index.json, and none is lost
+    /// (it is changed under a lock).
     #[test]
     fn names_at_once_all_land() {
         let data = std::env::temp_dir().join(format!("nook-index-{}", process::id()));
@@ -634,9 +618,8 @@ mod tests {
             for i in 0..32 {
                 let data = &data;
                 s.spawn(move || {
-                    let descriptor = json!({ "digest": format!("sha256:{}", hex(i)) });
                     let name_it = |m: &mut Vec<Value>| {
-                        name(m, &qualified(&format!("busybox:{i}")).unwrap(), descriptor)
+                        name(m, &qualified(&format!("busybox:{i}")).unwrap(), &hex(i))
                     };
                     let _lock = lock_index(data).unwrap();
                     edit_index(data, name_it).unwrap()
@@ -660,16 +643,12 @@ mod tests {
         let data = std::env::temp_dir().join(format!("nook-many-{}", process::id()));
         fs::create_dir_all(data.join("oci")).unwrap();
         let hex = |i: usize| format!("{i:064x}");
-        let descriptor = |i: usize| {
-            let digest = format!("sha256:{}", hex(i));
-            json!({ "mediaType": OCI_MANIFEST, "digest": digest, "size": i })
-        };
         let n = 2500;
         edit_index(&data, |m| {
             for i in 0..n {
-                name(m, &qualified(&format!("sweb.eval:{i}")).unwrap(), descriptor(i));
+                name(m, &qualified(&format!("sweb.eval:{i}")).unwrap(), &hex(i));
             }
-            name(m, &qualified("sweb.eval:7").unwrap(), descriptor(n));
+            name(m, &qualified("sweb.eval:7").unwrap(), &hex(n));
         })
         .unwrap();
         for i in [0, 1, 7, 10, 70, 1234, n - 1] {
@@ -683,7 +662,8 @@ mod tests {
 
     /// A pull pinned to a manifest already stored names it in index.json
     /// without asking the registry (this digest isn't on Docker Hub, so a
-    /// request would fail).
+    /// request would fail); index.json says only the name and the digest,
+    /// and the store is no OCI layout.
     #[test]
     fn pinned_and_here_pulls_offline() {
         let data = std::env::temp_dir().join(format!("nook-pinned-{}", process::id()));
@@ -698,7 +678,14 @@ mod tests {
         fs::write(blob(&data, &hex), manifest).unwrap();
         let pinned = format!("busybox@sha256:{hex}");
         assert_eq!(pull(&data, &pinned).unwrap(), hex);
-        assert_eq!(resolve(&data, &pinned).unwrap(), Some(hex));
+        assert_eq!(resolve(&data, &pinned).unwrap(), Some(hex.clone()));
+        let index = fs::read_to_string(data.join("oci/index.json")).unwrap();
+        let named = json!({"manifests": [{
+            "annotations": { REF_NAME: qualified(&pinned).unwrap() },
+            "digest": format!("sha256:{hex}"),
+        }]});
+        assert_eq!(index, named.to_string());
+        assert!(!data.join("oci/oci-layout").exists());
         fs::remove_dir_all(&data).unwrap();
     }
 
