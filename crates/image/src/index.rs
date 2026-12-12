@@ -125,6 +125,7 @@ impl<'a> Index<'a> {
         &self.inodes[e.ino as usize]
     }
 
+    #[inline]
     pub fn name(&self, e: &Dentry) -> &'a [u8] {
         &self.names[e.name as usize..][..e.name_len as usize]
     }
@@ -134,6 +135,7 @@ impl<'a> Index<'a> {
         &self.names[i.off as usize..][..i.size as usize]
     }
 
+    #[inline]
     pub fn children(&self, dir: &Inode) -> &'a [Dentry] {
         &self.dentries[dir.off as usize..][..dir.children()]
     }
@@ -157,6 +159,7 @@ impl<'a> Index<'a> {
 
     /// How `e` orders against `name`, whose `key` is `key`: two names of at
     /// most eight bytes with one key are the same, unread.
+    #[inline]
     pub fn order(&self, e: &Dentry, key: u64, name: &[u8]) -> Ordering {
         e.key.cmp(&key).then_with(|| match name.len() <= 8 && e.name_len <= 8 {
             true => Ordering::Equal,
@@ -174,12 +177,17 @@ fn table<'a, T>(bytes: &mut &'a [u8], n: u32) -> &'a [T] {
 }
 
 /// A name's first eight bytes as a number, in their order: a shorter name
-/// is padded with zeros, which no name holds.
+/// is padded with zeros, which no name holds. A shorter one's bytes are
+/// shifted in one at a time: copying them, a length not known until run
+/// time, was a call to memcpy, the most of a lookup (23% of resolve_depth
+/// on django's walk).
+#[inline]
 pub fn key(name: &[u8]) -> u64 {
-    let mut bytes = [0; 8];
-    let n = name.len().min(8);
-    bytes[..n].copy_from_slice(&name[..n]);
-    u64::from_be_bytes(bytes)
+    if let Some(first) = name.first_chunk::<8>() {
+        return u64::from_be_bytes(*first);
+    }
+    let bytes = name.iter().fold(0, |key, &b| key << 8 | b as u64);
+    bytes.checked_shl(8 * (8 - name.len() as u32)).unwrap_or(0) // none: all zeros
 }
 
 /// An index being made: its tables in memory, names each stored once,

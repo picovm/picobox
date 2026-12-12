@@ -329,6 +329,7 @@ pub fn init(index: Index<'static>) {
 }
 
 /// Where a symlink points.
+#[inline]
 pub fn link_target(node: &NodeRef) -> Option<Vec<u8>> {
     match &node.borrow().kind {
         Kind::Symlink(t) => Some(t.to_vec()),

@@ -107,6 +107,22 @@ fn layers_in_the_kernel() {
 }
 
 /// File-reading applets see the image.
+/// A name's key is its first eight bytes, big-endian, zero-padded, at
+/// every length around eight (the lookup's and the index writer's one
+/// function, its bytes no longer copied).
+#[test]
+fn a_name_s_key_is_its_first_eight_bytes() {
+    let name = b"abcdefghij";
+    for len in 0..=9 {
+        let mut padded = [0; 8];
+        let n = len.min(8);
+        padded[..n].copy_from_slice(&name[..n]);
+        let key = kernook_image::index::key(&name[..len]);
+        assert_eq!(key, u64::from_be_bytes(padded), "a name of {len} bytes");
+    }
+    assert!(kernook_image::index::key(b"a") < kernook_image::index::key(b"a\x01"));
+}
+
 #[test]
 fn busybox_files() {
     let (_index, layers) = busybox().split_last().unwrap();
