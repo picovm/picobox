@@ -62,7 +62,7 @@ pub fn exec(path: &[u8], mut argv: Vec<Vec<u8>>, envp: Vec<Vec<u8>>) -> Result<O
         found = interp.to_vec();
     }
     let elf = parse(program.file.clone()).ok_or(ENOEXEC)?;
-    let interp = |path| parse(fs::path_at(AT_FDCWD as u64, path, true)?).ok_or(ENOEXEC);
+    let interp = |path| parse(fs::inode_at(AT_FDCWD as u64, path, true)?).ok_or(ENOEXEC);
     let ld = elf.interp.as_deref().map(interp).transpose()?;
     // Placed before the old space goes: Linux maps past its point of no
     // return, so a segment it can't map kills the process (SIGSEGV). The

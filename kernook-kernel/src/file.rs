@@ -20,7 +20,7 @@
 //! - Metadata: `stat` and its kin, `statfs`, `faccessat`.
 
 use crate::fd::{self, install};
-use crate::fs::{self, Body, Found, InodeRef, path_at};
+use crate::fs::{self, Body, Found, InodeRef, inode_at};
 use crate::pipe::PipeEnd;
 use crate::poll::{Epoll, EventFd};
 use crate::process;
@@ -411,7 +411,7 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
 /// EEXIST: django-16493), but with O_EXCL, whose name is the link's.
 fn find_or_create(dirfd: u64, path: &[u8], flags: u32, mode: u32) -> Result<InodeRef> {
     if flags & O_CREAT == 0 {
-        return path_at(dirfd, path, flags & O_NOFOLLOW == 0);
+        return inode_at(dirfd, path, flags & O_NOFOLLOW == 0);
     }
     // A file is no directory, there or not, as Linux has it.
     if path.ends_with(b"/") {
@@ -502,7 +502,7 @@ pub fn ftruncate(fd: u64, len: u64) -> Result<u64> {
 
 /// truncate(2): `ftruncate` of the file a path names, a symlink followed.
 pub fn truncate(path: u64, len: u64) -> Result<u64> {
-    let inode = fs::path_at(AT_FDCWD as u64, user::path(path)?, true)?;
+    let inode = fs::inode_at(AT_FDCWD as u64, user::path(path)?, true)?;
     let mut inode = inode.borrow_mut();
     match inode.body {
         Body::File(_) => inode.truncate(len).map(|_| 0),

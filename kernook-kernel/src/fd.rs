@@ -181,7 +181,7 @@ pub fn umasked(mode: u32) -> u32 {
 }
 
 pub fn chdir(path: u64) -> Result<u64> {
-    files().cwd = dir(fs::path_at(AT_FDCWD as u64, user::path(path)?, true)?)?;
+    files().cwd = dir(fs::inode_at(AT_FDCWD as u64, user::path(path)?, true)?)?;
     Ok(0)
 }
 
@@ -194,7 +194,7 @@ pub fn fchdir(fd: u64) -> Result<u64> {
 
 /// chroot: `path` becomes where absolute paths start and `..` stops.
 pub fn chroot(path: u64) -> Result<u64> {
-    files().root = dir(fs::path_at(AT_FDCWD as u64, user::path(path)?, true)?)?;
+    files().root = dir(fs::inode_at(AT_FDCWD as u64, user::path(path)?, true)?)?;
     Ok(0)
 }
 

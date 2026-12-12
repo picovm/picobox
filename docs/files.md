@@ -106,7 +106,7 @@ through `Walk::dir`), its parent's from its dinode, as one none holds
 was never moved. No name is made in a removed directory (`ENOENT`, as
 Linux's: rmdir counts its names 0), as a name there, holding it as its
 parent while it held the name, would never be freed. A lookup takes the
-inode (`fs::path_at`); stat, statx, access, and readlink of a path take
+inode (`fs::inode_at`); stat, statx, access, and readlink of a path take
 what it names (`fs::found_at`) and read an unheld image file's dinode in
 place (`fs::dinode`), making no inode for it (`find / -xdev -ls` in ubuntu: 8,759
 kernel allocations to 2,548), and the removal of such a file's last
@@ -119,7 +119,7 @@ it, so that a lookup builds nothing it doesn't use (returned, the walk's
 end had cost every lookup about 20 instructions: the measurements).
 But a closure makes a copy of the walk (4 to 6 KB of text), so only the
 calls on measured paths have their own: the lookups behind open, stat,
-access, and readlink (`path_at`, `found_at`), open's create
+access, and readlink (`inode_at`, `found_at`), open's create
 (`find_or_create`), exec's (`program_at`), and unlinkat (rm conda +3.58%
 through the shared copy). The nine others that change a name (rename's
 two, mkdir, mknod, symlink, link, a Unix socket's bind, a pty's
@@ -161,7 +161,7 @@ pages twice. Only the image's inodes are found by number: a file the run
 made, past the image's numbers, is found by its path or through its
 holders (a directory's added names, an open file, a mapping), never by
 its number: nothing in the kernel asks for one. A slot holds no count of its own: a file merely looked up
-(a call that took its inode and let go: `path_at`) is freed when its last holder (an open
+(a call that took its inode and let go: `inode_at`) is freed when its last holder (an open
 file, a mapping, a cwd, a directory's added names) lets go, its `Drop`
 clearing the slot, and the next lookup makes it again from its dinode.
 A directory none holds is freed so too, unless it has changed. A

@@ -1015,7 +1015,7 @@ pub fn walk<T>(
             }
             dir = walk(from, &target, true, links, found_of)?;
         } else if end {
-            // A lookup's trailing slash wants a directory (`path_at` follows
+            // A lookup's trailing slash wants a directory (`inode_at` follows
             // then); a name to change leaves it to its call (unlink's and
             // rename's `no_dir`; the others ignore it, a known gap).
             if follow && path.ends_with(b"/") && found.as_ref().is_some_and(|f| !f.is_dir()) {
@@ -1066,11 +1066,11 @@ pub fn program_at(path: &[u8]) -> Result<Program> {
 
 /// The file a path argument names, relative to `dirfd`, its last symlink
 /// followed if `follow` or a trailing slash wants a directory.
-pub fn path_at(dirfd: u64, path: &[u8], follow: bool) -> Result<InodeRef> {
+pub fn inode_at(dirfd: u64, path: &[u8], follow: bool) -> Result<InodeRef> {
     walk_at(dirfd, path, follow || path.ends_with(b"/"), inode_of)
 }
 
-/// What a path argument names, as `path_at` finds it, its inode not made:
+/// What a path argument names, as `inode_at` finds it, its inode not made:
 /// for a call that reads its dinode.
 pub fn found_at(dirfd: u64, path: &[u8], follow: bool) -> Result<Found> {
     walk_at(dirfd, path, follow || path.ends_with(b"/"), found_of)
@@ -1310,7 +1310,7 @@ pub fn symlinkat(target: u64, dirfd: u64, path: u64) -> Result<u64> {
 
 pub fn linkat(olddirfd: u64, old: u64, newdirfd: u64, new: u64, flags: u64) -> Result<u64> {
     let follow = flags as u32 & AT_SYMLINK_FOLLOW != 0;
-    let inode = path_at(olddirfd, user::path(old)?, follow)?;
+    let inode = inode_at(olddirfd, user::path(old)?, follow)?;
     // /proc's files and objects (a pipe's end, through /proc/self/fd/N)
     // are no file of the tree: as on Linux, another file system. Named
     // in a directory, a pipe's write end would stay open for good.
@@ -1406,7 +1406,7 @@ pub fn utimensat(dirfd: u64, path: u64, times: u64, flags: u64) -> Result<u64> {
 /// utimes: utimensat's with timevals, at the working directory, no
 /// UTIME_* (bullseye's apt sets the time of what it fetched so).
 pub fn utimes(path: u64, times: u64) -> Result<u64> {
-    let inode = path_at(AT_FDCWD as u64, user::path(path)?, true)?;
+    let inode = inode_at(AT_FDCWD as u64, user::path(path)?, true)?;
     let mtime = match times {
         0 => crate::sched::realtime_ns(),
         // The second timeval: modification. Past the address space's top
@@ -1454,7 +1454,7 @@ pub fn target_at(dirfd: u64, path: u64, flags: u64) -> Result<InodeRef> {
     if path.is_empty() && flags & AT_EMPTY_PATH != 0 {
         return target_of(dirfd);
     }
-    path_at(dirfd, path, flags & AT_SYMLINK_NOFOLLOW == 0)
+    inode_at(dirfd, path, flags & AT_SYMLINK_NOFOLLOW == 0)
 }
 
 /// The file `fd` is open to: its inode, or for an object one made for the

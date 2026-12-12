@@ -709,7 +709,7 @@ fn unix_datagram(socket: &SocketRef, own: &PipeEnd, addr: &[u8]) -> Result<Optio
 /// The socket bound at a Unix address's path, if any: ENOENT with no file
 /// there; an abstract name refused (`unix_path`).
 fn unix_bound(addr: &[u8]) -> Result<Option<SocketRef>> {
-    let inode = fs::path_at(AT_FDCWD as u64, unix_path(addr)?, true)?;
+    let inode = fs::inode_at(AT_FDCWD as u64, unix_path(addr)?, true)?;
     let Body::Socket(socket) = &inode.borrow().body else { return Ok(None) };
     Ok(socket.upgrade())
 }
