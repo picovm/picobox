@@ -1,0 +1,12 @@
+exit 0
+sized: whole ifreqs true, at least two true
+listed: the size true
+first: lo
+lo: family 2, port 0, [127, 0, 0, 1], the rest zeros true
+60 bytes: 40, 60 untouched, first lo
+-1 bytes: 0
+flags: 0, 0x49, 34 untouched
+broadcast: 0, (2, 0, [0, 0, 0, 0]), 20 untouched
+netmask: 0, (2, 0, [255, 0, 0, 0]), 20 untouched
+index: 0, 1, 32 untouched
+an unknown name: ENODEV true

@@ -293,10 +293,9 @@ pub fn ioctl(fd: u64, req: u64, arg: u64) -> Result<u64> {
         FIOASYNC => Ok(0),
         _ => match &f.borrow().target {
             Target::Pty(end) => crate::pty::ioctl(end, req as u32, arg),
-            // A socket's own requests (network devices, routes: Wine's
-            // ipconfig asks a device's address so), none of them here.
+            // A socket's own requests, of network devices (socket.rs).
             Target::Socket(_) if req as u32 >> 8 == SOCK_IOC_TYPE => {
-                Err(missing!(ENOTTY, "ioctl {req:#x} on a socket"))
+                crate::socket::device_ioctl(req as u32, arg)
             }
             _ => Err(ENOTTY), // only pseudo-terminals are terminals
         },

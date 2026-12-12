@@ -33,6 +33,7 @@ use core::net::{Ipv4Addr, SocketAddr};
 use core::ops::Range;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
+use linux_raw_sys::ioctl::*;
 use linux_raw_sys::net::*;
 use linux_raw_sys::netlink::*;
 use picobox_abi::*;
@@ -948,6 +949,82 @@ fn link(request: &[u8]) -> Option<&'static [u8]> {
         [2, 0, 0, 0] => Some(LINK_2),
         _ => None,
     }
+}
+
+// ## Devices' ioctls
+//
+// A socket's ioctls of network devices (<linux/sockios.h>), those the
+// JDK's NetworkInterface asks (Gradle stops without them): canned, for
+// the netlink dumps' two interfaces, lo (127.0.0.1/8, index 1) and eth0
+// (172.17.0.2/16, index 2).
+
+/// struct ifreq: a name of IFNAMSIZ bytes (NUL-terminated), then a union
+/// of 24 (an address, the flags, the index; struct ifmap the largest), not
+/// linux-raw-sys's, whose struct sockaddr is a sockaddr_storage.
+const IFR_NAME_SIZE: usize = IFNAMSIZ as usize;
+const IFREQ_SIZE: usize = IFR_NAME_SIZE + 24;
+
+const DEVICE_NAMES: [&[u8]; 2] = [b"lo", b"eth0"];
+
+/// SIOCGIFCONF's list: lo's and eth0's struct ifreq, each its name and
+/// its IPv4 address.
+const IFREQS: [[u8; IFREQ_SIZE]; 2] =
+    [ifreq(DEVICE_NAMES[0], [127, 0, 0, 1]), ifreq(DEVICE_NAMES[1], GUEST_IP.octets())];
+
+/// A socket's device ioctl, `req` (of the socket type byte, 0x89): the
+/// list (SIOCGIFCONF), or for the interface a struct ifreq names (ENODEV
+/// if none) the answer, written at the ifreq's union and the ifreq
+/// written back, as Linux writes it.
+pub fn device_ioctl(req: u32, arg: u64) -> Result<u64> {
+    // lo's, then eth0's: netlink's flags (but IFF_LOWER_UP, past
+    // ifr_flags' short), the index, the netmask, and the broadcast address
+    // (lo's 0.0.0.0, as Linux answers).
+    let answers: [&[u8]; 2] = match req {
+        SIOCGIFCONF => return ifconf(arg),
+        // lo up, loopback, running; eth0 up, broadcast, running, multicast.
+        SIOCGIFFLAGS => [&0x49u16.to_le_bytes(), &0x1043u16.to_le_bytes()],
+        SIOCGIFINDEX => [&1i32.to_le_bytes(), &2i32.to_le_bytes()],
+        SIOCGIFNETMASK => [&sockaddr_in([255, 0, 0, 0]), &sockaddr_in([255, 255, 0, 0])],
+        SIOCGIFBRDADDR => [&sockaddr_in([0, 0, 0, 0]), &sockaddr_in([172, 17, 255, 255])],
+        _ => return Err(missing!(ENOTTY, "ioctl {req:#x} on a socket")),
+    };
+    let mut ifreq = user::read_struct::<[u8; IFREQ_SIZE]>(arg)?;
+    ifreq[IFR_NAME_SIZE - 1] = 0; // as Linux ends the name
+    let name = ifreq.split(|&b| b == 0).next().unwrap();
+    let at = DEVICE_NAMES.iter().position(|&n| n == name).ok_or(ENODEV)?;
+    ifreq[IFR_NAME_SIZE..][..answers[at].len()].copy_from_slice(answers[at]);
+    user::write_struct(arg, &ifreq)?;
+    Ok(0)
+}
+
+/// SIOCGIFCONF: as many of IFREQS as fit whole in the struct ifconf's
+/// buffer, and in its length the bytes written; with no buffer (NULL),
+/// the bytes all would take.
+fn ifconf(arg: u64) -> Result<u64> {
+    // struct ifconf: an int, the buffer's length, then (at 8) its address.
+    let [len, buf] = user::read_struct::<[u64; 2]>(arg)?;
+    let room = (len as u32 as i32).max(0) as usize; // negative: none
+    let listed = if buf == 0 { IFREQS.len() } else { IFREQS.len().min(room / IFREQ_SIZE) };
+    if buf != 0 {
+        user::write_struct(buf, IFREQS[..listed].as_flattened())?;
+    }
+    user::write_struct(arg, &((listed * IFREQ_SIZE) as i32))?;
+    Ok(0)
+}
+
+/// A struct sockaddr_in of `addr`, port 0.
+const fn sockaddr_in(addr: [u8; 4]) -> [u8; 16] {
+    let [a, b, c, d] = addr;
+    [AF_INET as u8, 0, 0, 0, a, b, c, d, 0, 0, 0, 0, 0, 0, 0, 0]
+}
+
+/// A struct ifreq of `name` and the sockaddr_in of `addr`.
+const fn ifreq(name: &[u8], addr: [u8; 4]) -> [u8; IFREQ_SIZE] {
+    let mut ifreq = [0; IFREQ_SIZE];
+    let (name_bytes, union) = ifreq.split_at_mut(IFR_NAME_SIZE);
+    name_bytes.split_at_mut(name.len()).0.copy_from_slice(name);
+    union.split_at_mut(16).0.copy_from_slice(&sockaddr_in(addr));
+    ifreq
 }
 
 // ## Messages

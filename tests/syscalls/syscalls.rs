@@ -582,6 +582,28 @@ its target: nodump
     assert_eq!(out.output, want, "{out:?}");
 }
 
+/// eth0's answers to ifconf.rs's device ioctls, as a container on Docker's
+/// network has them (its own run compares lo's with the host's): the
+/// guest's address, its /16's netmask and broadcast address, index 2,
+/// and flags up, broadcast, running, multicast.
+#[test]
+fn eth0_is_the_containers() {
+    let out = run_in_vm_with(&program("ifconf"), &["eth0"]);
+    let want = "sized: whole ifreqs true, at least two true
+listed: the size true
+first: lo
+eth0: family 2, port 0, [172, 17, 0, 2], the rest zeros true
+60 bytes: 40, 60 untouched, first lo
+-1 bytes: 0
+flags: 0, 0x1043, 32 untouched
+broadcast: 0, (2, 0, [172, 17, 255, 255]), 18 untouched
+netmask: 0, (2, 0, [255, 255, 0, 0]), 18 untouched
+index: 0, 2, 30 untouched
+an unknown name: ENODEV true
+";
+    assert_eq!(out.output, want, "{out:?}");
+}
+
 /// Our layer's /proc/stat and sysfs's CPU lists (xfce4-about's libgtop
 /// and lscpu): btime fixed at 2026-01-01, and one CPU. procstat's own
 /// run checks the lines' form against the host.
@@ -738,7 +760,7 @@ macro_rules! same_as_host {
     )*};
 }
 
-same_as_host!(bounds busy regs faultctx bigwrite files locks paths tls writes mmap sharedmap fork exec threads clone3 avx select signals unix badptr ignored bitset spin procpid waitmask maskretry pipehup pty netlink msgtrunc reused fpe int3 deepdirs sigthread reparented sigshared backlog procstat meminfo);
+same_as_host!(bounds busy regs faultctx bigwrite files locks paths tls writes mmap sharedmap fork exec threads clone3 avx select signals unix badptr ignored bitset spin procpid waitmask maskretry pipehup pty netlink ifconf msgtrunc reused fpe int3 deepdirs sigthread reparented sigshared backlog procstat meminfo);
 
 /// epoll.rs, given a host server's port and where the host is
 /// (`host_address`, the same in the VM and natively: in the VM, 127.0.0.1

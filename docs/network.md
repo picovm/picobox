@@ -401,8 +401,21 @@ missing.
 Our layer on top also puts fixed text in /proc/net, as Linux writes
 it: `dev`, the two devices with netlink's counters, and `route`,
 Docker's routes (its gateway 172.17.0.1; each line's padding to 127
-characters left out), which `route -n` and `netstat` read. A socket's
-ioctls of devices (`SIOCGIF*`) are `ENOTTY`, logged (`programs.md`).
+characters left out), which `route -n` and `netstat` read.
+
+A socket's ioctls of devices (`socket.rs`'s `device_ioctl`) answer for
+the same two, those the JDK's `NetworkInterface` asks (Gradle's, in
+`programs.md`): `SIOCGIFCONF` lists lo's and eth0's names and IPv4
+addresses, a struct ifreq each, as many as fit whole in the buffer
+(with none, NULL, the length all take); and of the interface an ifreq
+names (`ENODEV` for another), `SIOCGIFFLAGS` (lo up, loopback, running;
+eth0 up, broadcast, running, multicast: netlink's flags, but
+`IFF_LOWER_UP`, past the short), `SIOCGIFINDEX` (1 and 2),
+`SIOCGIFNETMASK` (/8 and /16), and `SIOCGIFBRDADDR` (eth0's
+172.17.255.255, lo's 0.0.0.0, as Linux's). They are answered on a
+socket of any family, where Linux answers an IPv6 or Unix socket's
+netmask or broadcast address with `ENOTTY`; the rest (a MAC, an MTU:
+Wine's `ipconfig`) are `ENOTTY`, logged.
 
 DNS is the program's own (libc reads `/etc/resolv.conf` and asks over
 UDP), so it needs only that file: our layer on top puts one in place of
