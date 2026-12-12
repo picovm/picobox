@@ -6,7 +6,9 @@
 use linux_raw_sys::elf_uapi::{
     ET_EXEC, SHF_ALLOC, SHT_NOBITS, SHT_SYMTAB, elf64_hdr, elf64_shdr, elf64_sym,
 };
+use rustc_demangle::demangle;
 use std::env;
+use std::ffi::CStr;
 use std::path::Path;
 use std::process::Command;
 
@@ -44,39 +46,30 @@ fn main() {
     }
     std::fs::write(elf.with_extension("bin"), flat).unwrap();
     // Where the kernel's trace probes (src/profile.rs): the addresses of
-    // symbols, found by their whole v0-mangled name, `_RNv`, the path's
-    // tags and the crate's hash (letters and digits), then the path in the
-    // kernel crate; a static's may have a `.0` after.
+    // symbols, by their demangled paths without the crate's hash. A
+    // static LLVM split into parts (a release kernel's TASKS) is its
+    // first, `.0`.
     let symtab = headers.iter().find(|s| s.sh_type == SHT_SYMTAB).unwrap();
     let names = &image[headers[symtab.sh_link as usize].sh_offset as usize..];
-    let symbols: Vec<(&[u8], u64)> = (0..symtab.sh_size / size_of::<elf64_sym>() as u64)
+    let symbols: Vec<(String, u64)> = (0..symtab.sh_size / size_of::<elf64_sym>() as u64)
         .map(|i| read(symtab.sh_offset + i * size_of::<elf64_sym>() as u64))
         .map(|at| unsafe { at.cast::<elf64_sym>().read_unaligned() })
-        .map(|s| (&names[s.st_name as usize..], s.st_value))
-        .map(|(name, addr)| (&name[..name.iter().position(|&b| b == 0).unwrap()], addr))
+        .map(|s| (CStr::from_bytes_until_nul(&names[s.st_name as usize..]).unwrap(), s.st_value))
+        .map(|(name, addr)| (name.to_str().unwrap(), addr))
+        .map(|(name, addr)| (name.strip_suffix(".0").unwrap_or(name), addr))
+        .map(|(name, addr)| (format!("{:#}", demangle(name)), addr))
         .collect();
-    let symbol = |path: &str| {
-        let path = format!("_14kernook_kernel{path}");
-        let is = |name: &[u8]| {
-            let name = name.strip_suffix(b".0").unwrap_or(name);
-            let head = name.strip_suffix(path.as_bytes()).and_then(|h| h.strip_prefix(b"_RNv"));
-            head.is_some_and(|head| head.iter().all(u8::is_ascii_alphanumeric))
-        };
-        symbols.iter().find(|(name, _)| is(name))
-    };
+    // The debug counters only where a debug kernel has them; the others
+    // always (profile.rs's `env!` stops the build without one).
     for (env, path) in [
-        ("HANDLE_SYSCALL", "14handle_syscall"),
-        ("MONOTONIC_NS", "4time12MONOTONIC_NS"),
-        ("TASKS", "7process5TASKS"),
-        ("RESCHEDULE", "5sched10reschedule"),
+        ("HANDLE_SYSCALL", "kernook_kernel::handle_syscall"),
+        ("MONOTONIC_NS", "kernook_kernel::time::MONOTONIC_NS"),
+        ("TASKS", "kernook_kernel::process::TASKS"),
+        ("RESCHEDULE", "kernook_kernel::sched::reschedule"),
+        ("FRAMES_TAKEN", "kernook_kernel::frame::FRAMES_TAKEN"),
+        ("HEAP_ALLOCS", "kernook_kernel::frame::HEAP_ALLOCS"),
     ] {
-        println!("cargo:rustc-env=KERNOOK_{env}={}", symbol(path).unwrap().1);
-    }
-    // The debug counters, where a debug kernel has them.
-    for (env, path) in
-        [("FRAMES_TAKEN", "5frame12FRAMES_TAKEN"), ("HEAP_ALLOCS", "5frame11HEAP_ALLOCS")]
-    {
-        if let Some((_, addr)) = symbol(path) {
+        if let Some((_, addr)) = symbols.iter().find(|(name, _)| name == path) {
             println!("cargo:rustc-env=KERNOOK_{env}={addr}");
         }
     }
