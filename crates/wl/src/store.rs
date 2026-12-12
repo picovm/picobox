@@ -13,7 +13,7 @@ use crate::import;
 use serde_json::Value;
 use std::error::Error;
 use std::fs::{self, File};
-use std::io::BufWriter;
+use std::io::{self, BufWriter, IsTerminal};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command};
 
@@ -30,8 +30,14 @@ pub const DEFAULT_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bi
 pub fn pull(data: &Path, reference: &str) -> Result<String, Box<dyn Error>> {
     let oci = data.join("oci");
     fs::create_dir_all(&oci)?;
-    let status = Command::new("skopeo")
-        .args(["copy", "-q"])
+    eprintln!("wl: pulling {reference}");
+    let mut skopeo = Command::new("skopeo");
+    skopeo.arg("copy");
+    // Its progress bars on a terminal; in a script, the line above.
+    if !io::stderr().is_terminal() {
+        skopeo.arg("-q");
+    }
+    let status = skopeo
         .arg(format!("docker://{reference}"))
         .arg(format!("oci:{}:{reference}", oci.display()))
         .status()
@@ -165,6 +171,7 @@ pub fn image(data: &Path, reference: &str) -> Result<PathBuf, Box<dyn Error>> {
 pub fn flatten(data: &Path, hex: &str) -> Result<PathBuf, Box<dyn Error>> {
     let path = data.join("images").join(hex);
     if !path.exists() {
+        eprintln!("wl: converting it to our image format (once per image)");
         // Written aside and renamed, so a partial image never stands in.
         fs::create_dir_all(data.join("images"))?;
         let tmp = path.with_extension(format!("tmp{}", process::id()));
