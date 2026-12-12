@@ -250,7 +250,9 @@ fn stop(socket: &Path) -> io::Result<()> {
             kill(&server);
             // A pidfd reads as ready once its process has exited.
             readable(server.as_raw_fd(), -1);
-            unpublish(socket)?;
+            // Gone already if a sweep (`list`, another start's) met the
+            // dead server first; the stop fails either way.
+            let _ = unpublish(socket);
             let name = name_of(socket);
             let why = format!(
                 "{name} didn't take the stop within a second and was killed; its journal may be cut short"

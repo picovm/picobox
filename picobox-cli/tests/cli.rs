@@ -707,6 +707,38 @@ fn a_killed_stop_fails() {
     std::fs::remove_file(&fifo).unwrap();
 }
 
+/// A killed stop fails, cut short, when the server's socket is gone by
+/// the time it is killed: a sweep (another `pbox ls`'s, a start's) that
+/// met the dead server first removed it, and the stop failed with ENOENT
+/// (the full CLI run, at load 3-5). The test removes the socket itself
+/// once the stop holds its connection (its server's pidfd, taken after
+/// the connect), so the race lands every time.
+#[test]
+fn a_killed_stop_fails_its_socket_swept() {
+    use std::os::fd::AsRawFd;
+    let fifo = format!("{}/swept-stop-{}.pbox", env!("CARGO_TARGET_TMPDIR"), std::process::id());
+    let (name, pipe, _) = recording_to_a_fifo(&fifo);
+    let size = unsafe { libc::fcntl(pipe.as_raw_fd(), libc::F_GETPIPE_SZ) } as usize;
+    (&pipe).write_all(&vec![0; size]).unwrap();
+    let stop = pbox_command().args(["stop", &name]).stderr(Stdio::piped()).spawn().unwrap();
+    let fds = format!("/proc/{}/fd", stop.id());
+    let holds_a_pidfd = || {
+        let fds = std::fs::read_dir(&fds).into_iter().flatten().flatten();
+        let mut links = fds.filter_map(|fd| std::fs::read_link(fd.path()).ok());
+        links.any(|link| link == std::path::Path::new("anon_inode:[pidfd]"))
+    };
+    while !holds_a_pidfd() {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let socket = picobox_host::store::data_dir().join(format!("run/{}.sock", &*name));
+    std::fs::remove_file(socket.with_extension("json")).unwrap();
+    std::fs::remove_file(&socket).unwrap();
+    let stop = stop.wait_with_output().unwrap();
+    let why = String::from_utf8_lossy(&stop.stderr);
+    assert!(!stop.status.success() && why.contains("cut short"), "{}: {why}", stop.status);
+    std::fs::remove_file(&fifo).unwrap();
+}
+
 /// A stop answers once the journal is whole, before the VM's teardown
 /// (closing KVM's VM waits for RCU, 15-20 ms), as `pbox run` exits before
 /// it: when the stop returns, the serving process still maps the VM's
