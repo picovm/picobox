@@ -2,6 +2,7 @@
 name = "picobox-py"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 # picobox's Python binding: `picobox.Env` and `picobox.Snapshot` over
 # picobox_host::env, built as a wheel with `uv tool run maturin build` (docs/running.md,

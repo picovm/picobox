@@ -2,6 +2,7 @@
 name = "picobox-tests"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 # The system's tests beyond the unit tests, in tiers (test.sh runs each):
 # syscalls/, our test programs (syscalls/programs) in the VM against what

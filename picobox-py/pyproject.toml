@@ -2,6 +2,11 @@
 requires = ["maturin>=1,<2"]
 build-backend = "maturin"
 
+[project]
+name = "picobox-py"
+license = "Apache-2.0 OR MIT"
+dynamic = ["version"]
+
 # The Python module is `picobox`; the Rust lib is picobox_py, as the
 # library it binds is the crate `picobox-host` (Cargo.toml).
 [tool.maturin]
