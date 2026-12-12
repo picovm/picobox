@@ -210,7 +210,7 @@ pub(super) fn name_of(socket: &Path) -> &str {
 /// `<name>.sock`): the server forks them all at one point. If fewer
 /// answer (a fork or a copy failed), those that did are stopped, and the
 /// branch fails. None asked for is refused before the server pauses.
-fn branches(socket: &Path, copies: u32) -> io::Result<Vec<Env>> {
+pub fn branches(socket: &Path, copies: u32) -> io::Result<Vec<Env>> {
     if copies == 0 {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "a branch of no copies"));
     }
@@ -263,7 +263,7 @@ const TAKEN_WITHIN: std::time::Duration = std::time::Duration::from_secs(10);
 /// short. One that took it is waited for however long it
 /// takes (its journal's end slow to write), and fails if it ends without
 /// `Stopped` (that end not written).
-fn stop(socket: &Path) -> io::Result<()> {
+pub fn stop(socket: &Path) -> io::Result<()> {
     let mut s = ask(socket, Ask::Stop, &[])?;
     let server = peer(&s)?;
     s.set_read_timeout(Some(TAKEN_WITHIN))?;
@@ -296,6 +296,12 @@ fn stop(socket: &Path) -> io::Result<()> {
         }
         Err(e) => Err(e),
     }
+}
+
+/// The API socket of the environment or the snapshot `name`, whichever
+/// it is: what `pbox branch` and `pbox stop` take of either.
+pub fn api_socket(data: &Path, name: &str) -> io::Result<PathBuf> {
+    socket(data, name, "sock").or_else(|_| socket(data, name, "snap"))
 }
 
 /// The API socket of `name` in the data directory `data`, `<name>.<kind>`.

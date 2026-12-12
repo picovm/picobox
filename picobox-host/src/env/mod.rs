@@ -34,7 +34,7 @@ mod server;
 mod start;
 
 pub(crate) use client::stale;
-pub use client::{Env, Snapshot};
+pub use client::{Env, Snapshot, api_socket, branches, stop};
 pub(crate) use list::listed;
 pub use list::{Status, list, read_doing};
 pub use picobox_init::TERMINAL;
