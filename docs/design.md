@@ -174,7 +174,7 @@ numbers are image entry indices (a hard link's are its first entry's),
 then a counter; directory order is by
 name, and `getdents64` resumes after the last name it returned, so
 entries removed meanwhile (`rm -r` deleting as it reads) don't make it
-skip others. `/dev/null`, `/dev/random`, and `/dev/urandom` (`getrandom`'s
+skip others. `/dev/null`, `/dev/zero`, `/dev/random`, and `/dev/urandom` (`getrandom`'s
 bytes, the same every run) are added at boot.
 
 The tree is `fs.rs`; open files and their syscalls are `file.rs`, and each
@@ -382,7 +382,14 @@ which the copy goes on writing, so each branch's journal replays it from
 the start; a journal is written a record at a time, so the copy has all
 of it.
 
-A fork takes 0.25 ms in the original (saving the vCPU and `fork`), and
-the copy is ready 0.9 ms after; a copy that has run a few commands owns
-about 0.2 MB of memory of its own (the `fork` test prints its time).
+Costs (`cargo test --release --test fork -- --ignored --nocapture`):
+the original's `fork` takes 0.3 ms, to 0.7 ms with 256 MB of guest memory
+in use (the host copies page tables; guest RAM is in 2 MiB pages, so
+they are few), and the copy is ready 0.8 ms after (a new KVM VM and
+vCPU). The price comes after: the first write to a shared page copies it,
+4 KiB at a time, about 6.5 µs each with the exits, in the original as in
+the copy. Writing 16 MB takes 9 ms before a fork and 63 ms after, and
+leaves each side with about 33 MB of its own; reading costs nothing
+extra. So a copy costs what it writes, and an original that only serves
+as a template, never run again, costs nothing.
 

@@ -157,6 +157,8 @@ impl Data {
 #[derive(Clone, Copy)]
 pub enum Dev {
     Null,
+    /// Reads zeros; writes go nowhere, as /dev/null's.
+    Zero,
     /// /dev/random and /dev/urandom: getrandom's bytes.
     Random,
     /// fd 0 with `wl run -i`: the VMM's stdin.
@@ -190,6 +192,7 @@ pub fn init() {
     };
     for (name, dev) in [
         (&b"null"[..], Dev::Null),
+        (b"zero", Dev::Zero),
         (b"random", Dev::Random),
         (b"urandom", Dev::Random),
     ] {

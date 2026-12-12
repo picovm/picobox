@@ -129,6 +129,10 @@ fn read_at(f: &OpenFile, out: &mut [u8], off: u64) -> Result<u64> {
             8
         }
         Kind::Dev(Dev::Stdin) => crate::stdin_read(out),
+        Kind::Dev(Dev::Zero) => {
+            out.fill(0);
+            out.len()
+        }
         Kind::Dev(Dev::Random) => {
             crate::sys::random(out);
             out.len()
@@ -450,6 +454,25 @@ pub fn statfs(buf: u64) -> Result<u64> {
     };
     user_bytes_mut(buf, bytes.len()).copy_from_slice(bytes);
     Ok(0)
+}
+
+/// Reads into each buffer in turn, as far as the data goes; once some is
+/// read, a read that would block ends it (musl's stdio reads so).
+pub fn readv(fd: u64, iov: u64, count: u64) -> Result<u64> {
+    let mut total = 0;
+    for v in user_bytes(iov, count as usize * 16).chunks(16) {
+        let base = u64::from_le_bytes(v[..8].try_into().unwrap());
+        let len = u64::from_le_bytes(v[8..].try_into().unwrap());
+        let n = match read(fd, base, len) {
+            Err(_) if total > 0 => break,
+            r => r?,
+        };
+        total += n;
+        if n < len {
+            break;
+        }
+    }
+    Ok(total)
 }
 
 pub fn writev(fd: u64, iov: u64, count: u64) -> Result<u64> {

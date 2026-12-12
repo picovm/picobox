@@ -76,3 +76,69 @@ fn fork() {
     assert_eq!(String::from_utf8_lossy(&host.output), "before\nparent\n");
     assert_eq!(String::from_utf8_lossy(&theirs), "before\nchild\n");
 }
+
+/// Fork's costs against how much guest memory is in use: the original's
+/// time to fork, the copy's to be ready, a command's time before and
+/// after (copy-on-write faults), and what the copy owns. A measurement:
+/// `cargo test --release --test fork -- --ignored --nocapture`.
+#[test]
+#[ignore = "a measurement"]
+fn fork_costs() {
+    let busybox = image(spec()["busybox"]["image"].as_str().unwrap());
+    let shell = ["sh", "-c", "while read c; do eval \"$c\"; done"];
+    println!(
+        "MB used | huge | fork (orig) | copy ready | write before | after (orig) | (copy) | copy owns"
+    );
+    for mb in [0, 64, 256] {
+        let mut vm = Vm::new(busybox, &shell, &["PATH=/bin"], "/", "", BOOT_STDIN).unwrap();
+        let mut host = Script::default();
+        let command = |vm: &mut Vm, host: &mut Script, c: &str| {
+            host.input
+                .extend([Some(format!("{c}\n").into_bytes()), None]);
+            let start = Instant::now();
+            assert_eq!(vm.run(host).unwrap(), Exit::Paused);
+            start.elapsed()
+        };
+        let fill = format!("dd if=/dev/zero of=/tmp/fill bs=1M count={mb} 2>/dev/null");
+        command(&mut vm, &mut host, &fill);
+        // Writing 16 MB: after a fork, its pages are copied on write.
+        let write = "dd if=/dev/zero of=/tmp/w bs=1M count=16 2>/dev/null; rm /tmp/w";
+        let before = command(&mut vm, &mut host, write);
+        let rollup = std::fs::read_to_string("/proc/self/smaps_rollup").unwrap();
+        let huge = rollup
+            .lines()
+            .find(|l| l.starts_with("AnonHugePages"))
+            .unwrap();
+        let huge = huge
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse::<u64>()
+            .unwrap()
+            / 1024;
+        let (mut from_child, mut to_parent) = UnixStream::pair().unwrap();
+        let start = Instant::now();
+        let child = vm.fork().unwrap();
+        let forked = start.elapsed();
+        let after = command(&mut vm, &mut host, write);
+        if child {
+            let rollup = std::fs::read_to_string("/proc/self/smaps_rollup").unwrap();
+            let kb = |name: &str| -> u64 {
+                let line = rollup.lines().find(|l| l.starts_with(name)).unwrap();
+                line.split_whitespace().nth(1).unwrap().parse().unwrap()
+            };
+            let report = format!("{:?} {:?} {}", forked, after, kb("Private_Dirty:"));
+            let _ = to_parent.write_all(report.as_bytes());
+            unsafe { libc::_exit(0) };
+        }
+        drop(to_parent);
+        let mut report = String::new();
+        from_child.read_to_string(&mut report).unwrap();
+        let [ready, copy_after, kb] = report.split(' ').collect::<Vec<_>>()[..] else {
+            panic!("{report}")
+        };
+        println!(
+            "{mb:>7} | {huge:>4} | {forked:>11.2?} | {ready:>10} | {before:>12.2?} | {after:>12.2?} | {copy_after:>6} | {kb} kB"
+        );
+    }
+}

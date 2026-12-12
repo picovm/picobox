@@ -136,6 +136,7 @@ fn syscall(frame: &mut TrapFrame) {
         None => match nr {
             __NR_read => file::read(a0, a1, a2),
             __NR_write => file::write(a0, a1, a2),
+            __NR_readv => file::readv(a0, a1, a2),
             __NR_writev => file::writev(a0, a1, a2),
             __NR_pread64 => file::pread64(a0, a1, a2, a3),
             __NR_pwrite64 => file::pwrite64(a0, a1, a2, a3),
