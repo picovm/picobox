@@ -119,7 +119,11 @@ gives none, and root's `setgroups` keeps none (logged as missing; apt
 checks only that it is in no group but its own).
 `setresuid` and the like change them, and only root (effective uid 0)
 may take an id it doesn't already have, so a process that dropped all
-three can't come back: apt drops to `_apt` and checks that. Nothing else
+three can't come back: apt drops to `_apt` and checks that. `execve` of
+a set-user-ID file makes its owner the effective uid (sudo, run by a
+user, checks it is root: TUA-Bench's 106), and every exec makes the
+saved uid the effective one, as POSIX's exec does; a set-group-ID file's
+group isn't taken (logged as missing), no program having needed it. Nothing else
 reads them but `getuid` and the like, a socketpair's credentials
 (`cred::current`), and no permission is checked against them: files'
 modes count only for execute (`faccessat`, `execve`).

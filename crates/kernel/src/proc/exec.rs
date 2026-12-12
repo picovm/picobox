@@ -57,6 +57,7 @@ pub fn exec(
     // Before the old program is gone: /proc/self/exe may be the path
     // (Chrome starts its helpers so).
     mm::new_space(exe_path(found));
+    super::cred::exec(&elf.node.borrow());
     let program = load_elf(&elf, |_| mm::PIE_BASE);
     mm::set_brk(program.end);
     // A dynamically linked program starts in its interpreter (ld.so),
