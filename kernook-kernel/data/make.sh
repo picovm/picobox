@@ -5,7 +5,7 @@
 set -e
 cd "${1:-$(dirname "$0")}"
 
-# Route netlink's dumps (socket.rs's LINKS, ADDRS, ROUTES), as a container
+# Route netlink's dumps (pseudo.rs's LINKS, ADDRS, ROUTES), as a container
 # on Docker's network has them: lo (127.0.0.1/8, index 1) and eth0
 # (172.17.0.2/16, index 2), each dump's messages then NLMSG_DONE. Run with
 # no other container on docker0, so this one is given 172.17.0.2 (else add

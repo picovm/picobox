@@ -362,7 +362,7 @@ over could ask for one, which the VMM would dial (another environment's
 `--addr` listener too). A host that must hide more firewalls it, as for
 containers.
 
-Netlink is route sockets alone (`socket.rs`'s `route`), enough for
+Netlink is route sockets alone (`socket.rs`'s socket, answered by `pseudo::route`), enough for
 `getifaddrs`, `if_nameindex`, and iproute2's and busybox's `ip`: an `AF_NETLINK` socket of
 `NETLINK_ROUTE`, raw or datagram, answers each request sent in a packet
 pipe of its own, a message per send. The answers are canned: an
