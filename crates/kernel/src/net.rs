@@ -11,7 +11,7 @@
 
 use crate::sched::{self, Key};
 use crate::socket::{self, Received};
-use crate::{Global, Result, proc, vmm, would_block};
+use crate::{Global, Result, frame, proc, vmm, would_block};
 use alloc::vec::Vec;
 use core::net::SocketAddr;
 use kernook_abi::{
@@ -411,7 +411,8 @@ pub fn ask(channels: impl Iterator<Item = u32>) {
 
 /// When no thread can run: wait until a channel the blocked threads wait
 /// on (`awaited`, theirs together) is ready, or `timeout` ns (if any)
-/// pass, waking the ready ones' waiters: whether any was; None if no
+/// pass, waking the ready ones' waiters: whether any was, or the host
+/// answered early for memory back, given back (look again); None if no
 /// channel was awaited (no WAIT made).
 pub fn wait(timeout: Option<u64>, awaited: impl Iterator<Item = Await>) -> Option<bool> {
     for Await { channel: id, events } in awaited {
@@ -426,13 +427,13 @@ pub fn wait(timeout: Option<u64>, awaited: impl Iterator<Item = Await>) -> Optio
 
 /// One WAIT for the channels asked about, each for the events asked; their
 /// answers kept, and the ready ones' waiters woken if `wake` (those of an
-/// edge whatever it is). Whether any was ready; None if none was asked
-/// about (no WAIT made).
+/// edge whatever it is). Whether any was ready, or memory went back; None
+/// if none was asked about (no WAIT made).
 fn wait_for(timeout: u64, wake: bool) -> Option<bool> {
     let all = || CHANNELS.get().iter_mut().zip(0..).filter_map(|(c, id)| Some((id, c.as_mut()?)));
     let asked = || all().filter(|(_, c)| c.asked != 0);
     asked().next()?;
-    let responses = vmm::wait(timeout, asked().map(|(id, c)| (id, c.asked)));
+    let (waited, responses) = vmm::wait(timeout, asked().map(|(id, c)| (id, c.asked)));
     let mut ready = false;
     for ((id, channel), response) in asked().zip(responses) {
         let events = u32::from_le_bytes(*response);
@@ -452,7 +453,14 @@ fn wait_for(timeout: u64, wake: bool) -> Option<bool> {
         }
         ready |= events != 0;
     }
-    Some(ready)
+    // Nothing came, and the host cut the wait short: it wants memory back
+    // (docs/memory.md). Only now, the answers read: RELEASE writes where
+    // they are.
+    let cut_short = !ready && waited < timeout;
+    if cut_short {
+        frame::give_back();
+    }
+    Some(ready || cut_short)
 }
 
 /// Channel `id`'s last edge's number: an EPOLLET entry on its socket

@@ -2,7 +2,7 @@
 //! HYPERCALL_PORT (see kernook-abi), output, stdin, the end of the run, and the
 //! kernel's own log and panics. The network's calls are net.rs's.
 
-use crate::{Global, Result, log, net, phys, time};
+use crate::{Global, Result, frame, log, net, phys, time};
 use alloc::collections::VecDeque;
 use core::fmt::{self, Write};
 use core::panic::PanicInfo;
@@ -116,10 +116,12 @@ pub const WAIT_ROOM: usize = (MAX_SEND - size_of::<u64>()) / 8;
 /// events awaited: POLL*, and EDGE) is ready: what each is ready for (an
 /// error or a hangup counts as what it awaits, for whoever reads or writes
 /// to find), in their order: little-endian u32s, the answer in place (a
-/// slice, so the caller may write to what `channels` borrowed).
-pub fn wait(timeout: u64, channels: impl Iterator<Item = (u32, u32)>) -> &'static [[u8; 4]] {
+/// slice, so the caller may write to what `channels` borrowed); and the ns
+/// that passed, short of `timeout` with none ready if the host wants memory
+/// back (its policy weighs the `arg`, `frame::freed`).
+pub fn wait(timeout: u64, channels: impl Iterator<Item = (u32, u32)>) -> (u64, &'static [[u8; 4]]) {
     let mut n = 0;
-    let (_, response) = call_with(WAIT, 0, 0, 0, |buf| {
+    let (waited, response) = call_with(WAIT, 0, frame::freed() as u32, 0, |buf| {
         let (head, entries) = buf.split_at_mut(size_of::<u64>());
         head.copy_from_slice(&timeout.to_le_bytes());
         // Each entry a channel, then its events.
@@ -130,7 +132,7 @@ pub fn wait(timeout: u64, channels: impl Iterator<Item = (u32, u32)>) -> &'stati
         }
         size_of::<u64>() + n * 8
     });
-    &response.as_chunks::<4>().0[..n]
+    (waited.unwrap() as u64, &response.as_chunks::<4>().0[..n])
 }
 
 /// Bytes out on STDOUT, STDERR, or LOG, all taken (their count returned),

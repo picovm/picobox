@@ -568,7 +568,8 @@ mod tests {
         ask(&mut replay, 64).unwrap();
         let mut buf = [0; 64];
         buf[..REQUEST_HEAD].copy_from_slice(&request(WAIT, 5));
-        let err = replay.respond(Call::Wait { timeout: 0, listed: &[] }, &mut buf).unwrap_err();
+        let err =
+            replay.respond(Call::Wait { timeout: 0, freed: 0, listed: &[] }, &mut buf).unwrap_err();
         let want = "position 1: the run asked WAIT on 5, the recording's response was RECV on 0";
         assert!(err.to_string().ends_with(want), "{err}");
     }

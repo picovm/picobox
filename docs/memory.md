@@ -187,11 +187,21 @@ image's: the few 4 KiB pages it touches at the bottom and at the top
 (`an_idle_shell_is_small` boots one with 300,000).
 
 Memory goes back to the host when the VM has been idle a while (a live
-environment between commands): when no thread can run and none
-waits on a timer sooner, the scheduler first waits `GIVE_BACK_AFTER`
-(10 s) for the host channels its threads await, stdin among them, and
-only if nothing came (and more than 32 MiB were freed since the last
-time) does the kernel send the 2 MiB pages whose frames are all free.
+environment between commands), when the host says: the
+host knows what the kernel can't (its own memory pressure, whether a
+command is coming). When no thread can run, the scheduler WAITs for the
+host channels its threads await, stdin among them, until its soonest
+timer, with no timeout of its own; the WAIT tells the host the frames
+freed since the last give-back, less those taken again since
+(`frame::freed`: only the kernel sees a frame reused between two WAITs).
+The host may cut that WAIT short: answered before its timeout with
+nothing ready, the kernel gives back. Its policy (`Live::give_back`, None
+for never) cuts a WAIT longer than 10 s to 10 s once at least 32 MiB
+(`respond::KEEP`) were freed, so a timer sooner, or a yielding thread's
+1 ms, never gives back; the kernel then sends the 2 MiB pages whose
+frames are all free and WAITs again (a signal to the host, its poll
+interrupted, is no early answer: it polls again for the time left). The answer is a response like any,
+so a journal records it and a replay gives back at the same point.
 Whole pages only: a 4 KiB frame given back splits the host's 2 MiB page
 it is in, and the next step pays an EPT fault for each 4 KiB of it (a
 300 MiB toucher's second run 70,000 of them, 352 ms against 167,

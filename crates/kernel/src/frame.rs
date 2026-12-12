@@ -51,8 +51,8 @@ const _: () = assert!(size_of::<u64>() + size_of::<u32>() == FRAME_LIST_BYTES as
 /// Freed frames, reused last freed first.
 struct FreeList {
     free: Vec<u64>,
-    /// How many frames were free, less `KEEP`, at the last give-back
-    /// (`to_give_back` waits for more); never more than are free now.
+    /// How many frames were free at the last give-back, or fewer since
+    /// (taken again): those past it are `freed`.
     released: usize,
 }
 
@@ -291,14 +291,13 @@ pub fn put(frame: u64) {
     }
 }
 
-/// Free frames (32 MiB) a give-back waits for past those the last one
-/// counted: a step that frees less doesn't wake an idle VM for it.
-const KEEP: usize = 8192;
-
-/// Whether frames freed since the last time, past `KEEP`, wait to go back.
-pub fn to_give_back() -> bool {
+/// The frames freed since the last give-back, less those taken again
+/// since: what a give-back now could return that the last didn't, which
+/// each WAIT tells the host (its policy decides when: docs/memory.md).
+/// Only the kernel sees a frame reused between two WAITs.
+pub fn freed() -> usize {
     let pool = FREE.get();
-    pool.free.len().saturating_sub(KEEP) > pool.released
+    pool.free.len() - pool.released
 }
 
 /// The host's 2 MiB pages, what give-back gives back whole.
@@ -338,7 +337,7 @@ pub fn give_back() {
         }
     }
     send(&batch[..n]);
-    pool.released = pool.free.len().saturating_sub(KEEP);
+    pool.released = pool.free.len();
 }
 
 /// The free list has a slot for every frame, and the frames the lists

@@ -74,17 +74,20 @@
 //!                   live environment (-EAGAIN: none yet, for a WAIT to
 //!                   await) and read blocking by `nook run -i`; a host
 //!                   may stop the VM after it (a branch, a snapshot)
-//! WAIT     request  channel, arg, flags: -; data: a timeout (u64 ns,
-//!                   FOREVER for none), then a (channel, events) pair of
-//!                   u32s for each dialed channel or STDIN awaited, each
-//!                   once (events: POLL*, and EDGE)
+//! WAIT     request  arg: the frames freed since the last give-back,
+//!                   less those taken again since; channel, flags: -;
+//!                   data: a timeout (u64 ns, FOREVER for none), then a
+//!                   (channel, events) pair of u32s for each dialed
+//!                   channel or STDIN awaited, each once, one at least
+//!                   (events: POLL*, and EDGE)
 //!          response result: the ns that passed; data: the ready list, a
 //!                   u32 of events for each pair asked, in its order (0:
 //!                   none yet); one with an error or hung up, or that the
 //!                   host doesn't know (a branch's copy's, a replay's),
 //!                   has all it awaits at once, with POLLERR and POLLHUP,
 //!                   and EDGE and POLLNVAL for one unknown: for its
-//!                   reader or writer to find
+//!                   reader or writer to find; none ready before the
+//!                   timeout: the host wants memory back (RELEASE)
 //! HANGUP   request  channel; flags: Linux's SHUT_RD, SHUT_WR, or
 //!                   SHUT_RDWR, or HANGUP_CLOSE, after which the channel
 //!                   is gone; data: -

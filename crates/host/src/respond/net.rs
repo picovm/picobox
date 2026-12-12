@@ -167,7 +167,7 @@ impl Net {
                 (self.dial(channel, datagram, protocol, family, at).err().unwrap_or(0), 0)
             }
             Call::Listen { channel, at } => (self.listen(channel, at).err().unwrap_or(0), 0),
-            Call::Wait { timeout, listed } => self.wait(timeout, listed, out, stdin),
+            Call::Wait { timeout, listed, .. } => self.wait(timeout, listed, out, stdin),
             Call::Hangup { channel, how: HANGUP_CLOSE } => {
                 self.channels.remove(&channel);
                 (0, 0)
@@ -231,7 +231,16 @@ impl Net {
         };
         let start = Instant::now();
         let all = fds.as_flattened_mut();
-        let n = unsafe { libc::poll(all.as_mut_ptr(), all.len() as libc::nfds_t, ms) };
+        // A signal to the host (EINTR) waits again for the time left: an
+        // answer early with nothing ready is the guest's cue to give back.
+        let n = loop {
+            let passed = start.elapsed().as_millis().min(i32::MAX as u128) as i32;
+            let left = if ms < 0 { ms } else { (ms - passed).max(0) };
+            let n = unsafe { libc::poll(all.as_mut_ptr(), all.len() as libc::nfds_t, left) };
+            if n >= 0 || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+                break n;
+            }
+        };
         // Timed out: exactly the timeout passed, as far as the guest knows.
         let waited = match n {
             0 if !any_gone => timeout,

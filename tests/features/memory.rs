@@ -2,8 +2,13 @@
 //! what it uses, not what it once used, so many fit on a machine. What a
 //! program gets again reads as zero, whatever the host did with it.
 
-use host::{Exit, Ran, Run, Vm};
+use host::journal::{self, Header, Record, Replay};
+use host::{Exit, Live, Ran, Run, Source, Vm};
 use kernook_tests::{Captured, boot, image, record, reference, replay, test_run, vm};
+use std::fs::File;
+use std::io::{self, Write};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::time::Duration;
 
 /// The kernel heap reuses what it frees: making and removing a thousand
 /// files and directories again and again, after a first round, leaves the
@@ -412,38 +417,58 @@ fn more_than_a_gib_is_there() {
     assert_eq!(out.exit, Exit::Code(0), "{}", out.output);
 }
 
-/// A test's host that, before its stdin pauses the VM, has the VM wait
-/// idle past the kernel's `GIVE_BACK_AFTER` without the wait: that read
-/// finds nothing yet, and a wait for input with a deadline times out at
-/// once. (`Captured` answers a wait on stdin at once: its stdin is always
-/// there.)
-struct Idle(host::Live<Captured>, bool);
+/// A test's stdin that, before its pause (or its end), waits idle once, as
+/// a live environment's does between commands: that read finds nothing
+/// yet, and stdin is a pipe a byte comes on `IDLE` after, so the WAIT for
+/// it meets the host's give-back policy (`Live::give_back`, `POLICY` here)
+/// on the way.
+/// (`Captured`'s stdin alone is always there: it never waits.)
+struct Idle {
+    lines: Captured,
+    pipe: [OwnedFd; 2],
+    idled: bool,
+}
 
-impl host::Host for Idle {
-    fn output(&mut self, channel: u32, bytes: &[u8]) -> std::io::Result<()> {
-        self.0.output(channel, bytes)
+/// How long `Idle`'s stdin waits for its byte, and the policy the tests
+/// give back under: the WAIT starts at once, the margin is for load.
+const IDLE: Duration = Duration::from_secs(3);
+const POLICY: Option<Duration> = Some(Duration::from_secs(1));
+
+impl Idle {
+    fn lines(lines: &[&str], give_back: Option<Duration>) -> Live<Idle> {
+        let mut fds = [0; 2];
+        assert_eq!(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK) }, 0);
+        let pipe = fds.map(|fd| unsafe { OwnedFd::from_raw_fd(fd) });
+        let mut host = Live::new(Idle { lines: Captured::lines(lines).source, pipe, idled: false });
+        host.give_back = give_back;
+        host
     }
-    fn respond(
-        &mut self,
-        call: host::Call,
-        response: &mut [u8],
-    ) -> std::io::Result<(usize, host::Then)> {
-        use kernook_abi::*;
-        let pausing = self.0.source.input.front() == Some(&None);
-        match call {
-            host::Call::Stdin(_) if pausing && !std::mem::replace(&mut self.1, true) => {
-                write_response(response, -(libc::EAGAIN as i64), 0);
-                Ok((RESPONSE_HEAD, host::Then::Run))
-            }
-            host::Call::Wait { timeout, listed } if timeout != FOREVER => {
-                // Each channel listed ready for nothing.
-                let ready = listed.len() * 4;
-                response[RESPONSE_HEAD..][..ready].fill(0);
-                write_response(response, timeout as i64, 0);
-                Ok((RESPONSE_HEAD + ready, host::Then::Run))
-            }
-            call => self.0.respond(call, response),
+}
+
+impl Source for Idle {
+    fn output(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()> {
+        self.lines.output(channel, bytes)
+    }
+    fn stdin(&mut self, buf: &mut [u8]) -> io::Result<Option<usize>> {
+        let pausing = self.lines.input.front().is_none_or(Option::is_none);
+        if pausing && !std::mem::replace(&mut self.idled, true) {
+            let mut writer = File::from(self.pipe[1].try_clone()?);
+            std::thread::spawn(move || {
+                std::thread::sleep(IDLE);
+                let _ = writer.write_all(b"x");
+            });
+            return Err(io::ErrorKind::WouldBlock.into());
         }
+        self.lines.stdin(buf)
+    }
+    /// Until it idles, always there, as `Captured`'s (a VM paused by
+    /// another host goes on to wait for its stdin at once).
+    fn stdin_fd(&self) -> i32 {
+        if self.idled { self.pipe[0].as_raw_fd() } else { -1 }
+    }
+    /// No real time, as `Captured`'s.
+    fn now(&mut self) -> io::Result<u64> {
+        Ok(0)
     }
 }
 
@@ -466,30 +491,36 @@ fn files_are_in_ram() {
     }
     assert_eq!(String::from_utf8_lossy(&host.source.output), "file\n0\n");
     assert!(resident(&vm) >> 20 > 150, "the file isn't in memory");
-    let mut host = Idle(
-        Captured::lines(&[
-            "rm /f
-", program,
-        ]),
-        false,
-    );
-    while !host.0.source.input.is_empty() {
+    let mut host = Idle::lines(&["rm /f\n", program], POLICY);
+    while !host.source.lines.input.is_empty() {
         assert_eq!(host::run(&mut vm, &mut host).unwrap(), Ran::Paused);
     }
-    assert_eq!(String::from_utf8_lossy(&host.0.source.output), "0\n");
+    assert_eq!(String::from_utf8_lossy(&host.source.lines.output), "0\n");
     let held = resident(&vm) >> 20;
     assert!(held < 64, "the host holds {held} MiB");
 }
 
-/// A program of 150 MiB ends, the shell waits idle, and its memory goes
-/// back to the host: what the host holds and can't take back (`resident`)
-/// is under 64 MiB. That what goes back is whole 2 MiB pages is the VMM's
-/// to say (`release_only_whole_2_mib_pages`); whether the host keeps them
-/// huge after is the host's (its memory pressure, khugepaged), which made
-/// a check of AnonHugePages here fail under load.
+/// A program of 150 MiB ends, the shell waits idle past the host's policy
+/// (1 s here), and its memory goes back to the host: what the host holds
+/// and can't take back (`resident`) is under 64 MiB. That what goes back
+/// is whole 2 MiB pages is the VMM's to say
+/// (`release_only_whole_2_mib_pages`); whether the host keeps them huge
+/// after is the host's (its memory pressure, khugepaged), which made a
+/// check of AnonHugePages here fail under load.
 #[test]
 fn an_ended_programs_memory_goes_back() {
-    give_back_in(256 << 20);
+    let vm = give_back_in(256 << 20, POLICY);
+    let held = resident(&vm) >> 20;
+    assert!(held < 64, "the host holds {held} MiB:\n{}", smaps(&vm));
+}
+
+/// When to give back is the host's call: one whose policy is never
+/// keeps the ended program's 150 MiB, idle as long.
+#[test]
+fn a_host_that_never_asks_keeps_the_memory() {
+    let vm = give_back_in(256 << 20, None);
+    let held = resident(&vm) >> 20;
+    assert!(held > 150, "the host holds {held} MiB");
 }
 
 /// A VM of 256 GiB with little of it in use gives back as a small one does:
@@ -498,21 +529,68 @@ fn an_ended_programs_memory_goes_back() {
 /// (`frame::ROOM_SUFFICES`).
 #[test]
 fn a_large_vm_gives_back() {
-    give_back_in(256 << 30);
+    let vm = give_back_in(256 << 30, POLICY);
+    let held = resident(&vm) >> 20;
+    assert!(held < 64, "the host holds {held} MiB:\n{}", smaps(&vm));
 }
 
-fn give_back_in(ram: u64) {
+/// Each give-back counts from the last, the frames reused since too
+/// (`frame::freed`): a second program of 150 MiB takes again the frames
+/// the first's gave back, and its memory goes back too, though the free
+/// count ends where the last give-back left it.
+#[test]
+fn a_second_programs_memory_goes_back_too() {
+    let mut vm = give_back_in(256 << 20, POLICY);
+    run_and_idle(&mut vm, POLICY);
+    let held = resident(&vm) >> 20;
+    assert!(held < 64, "the host holds {held} MiB:\n{}", smaps(&vm));
+}
+
+/// A give-back is a response the journal records (a WAIT answered before
+/// its timeout), so a recorded one replays at the same point: the same output, every
+/// response taken, and the memory given back in the replay too.
+#[test]
+fn a_recorded_give_back_replays() {
+    let busybox = image(&reference("busybox"));
+    let run = test_run(&["sh"], &["PATH=/bin"], "/");
+    let header = Header { image: String::new(), run: run.clone() };
+    let program = "dd if=/dev/zero of=/dev/null bs=150M count=1 2>/dev/null; echo $?\n";
+    let mut live = Idle::lines(&[program], POLICY);
+    live.source.lines.input.pop_back(); // the end, not a pause: sh exits
+    let mut journal = Vec::new();
+    let mut record = Record::new(live, &mut journal, &header).unwrap();
+    let mut vm = host::boot(busybox, &run, true).unwrap();
+    assert_eq!(host::run(&mut vm, &mut record).unwrap(), Ran::Exited(Exit::Code(0)));
+    let first = record.finish().unwrap().source.lines.output;
+    assert_eq!(String::from_utf8_lossy(&first), "0\n");
+    let (header, _) = journal::parse(&journal).unwrap();
+    let mut replay = Replay::new(Captured::default(), &journal).unwrap();
+    let mut vm = host::boot(busybox, &header.run, true).unwrap();
+    assert_eq!(host::run(&mut vm, &mut replay).unwrap(), Ran::Exited(Exit::Code(0)));
+    assert_eq!(replay.finish().unwrap().output, first);
+    let held = resident(&vm) >> 20;
+    assert!(held < 64, "the replay's host holds {held} MiB");
+}
+
+/// A shell on busybox with `ram` runs a program of 150 MiB, then waits
+/// idle (`Idle`) under the host's policy `give_back`: the VM after.
+fn give_back_in(ram: u64, give_back: Option<Duration>) -> Vm {
     let busybox = image(&reference("busybox"));
     let run = Run { ram, ..test_run(&["sh"], &["PATH=/bin"], "/") };
     let mut vm = host::boot(busybox, &run, true).unwrap();
+    run_and_idle(&mut vm, give_back);
+    vm
+}
+
+/// The shell in `vm` runs a program of 150 MiB, then waits idle (`Idle`)
+/// under the host's policy `give_back`.
+fn run_and_idle(vm: &mut Vm, give_back: Option<Duration>) {
     let program = "dd if=/dev/zero of=/dev/null bs=150M count=1 2>/dev/null; echo $?\n";
-    let mut host = Idle(Captured::lines(&[program, "echo $?\n"]), false);
-    while !host.0.source.input.is_empty() {
-        assert_eq!(host::run(&mut vm, &mut host).unwrap(), Ran::Paused);
+    let mut host = Idle::lines(&[program, "echo $?\n"], give_back);
+    while !host.source.lines.input.is_empty() {
+        assert_eq!(host::run(vm, &mut host).unwrap(), Ran::Paused);
     }
-    assert_eq!(String::from_utf8_lossy(&host.0.source.output), "0\n0\n");
-    let held = resident(&vm) >> 20;
-    assert!(held < 64, "the host holds {held} MiB:\n{}", smaps(&vm));
+    assert_eq!(String::from_utf8_lossy(&host.source.lines.output), "0\n0\n");
 }
 
 /// A file from the image is never written where the image is (files.md's

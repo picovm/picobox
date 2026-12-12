@@ -7,7 +7,7 @@
 use crate::arch::Regs;
 use crate::proc::{State, TASKS, Thread, current, process, processes};
 use crate::time::{self, SEC};
-use crate::{BLOCK, Global, Result, frame, mm, net, signal, vmm};
+use crate::{BLOCK, Global, Result, mm, net, signal, vmm};
 use alloc::collections::VecDeque;
 use alloc::rc::Rc;
 use linux_raw_sys::errno::*;
@@ -403,19 +403,11 @@ fn next_runnable() -> Option<usize> {
 /// Linux, where the network's answers come while it spins.
 const YIELD_WAIT: u64 = 1_000_000;
 
-/// How long the VM waits idle for the host before it gives its free frames
-/// back (`frame::give_back`): giving back splits the host's 2 MiB pages,
-/// and the next step pays for it (a 300 MiB toucher after 3 s idle: 275 ms
-/// giving back at once, 147 waiting, as with none). 10 s, the least measured
-/// allows: a model's turn is seconds (Crab's median 3.34 s), so the next
-/// command finds its pages whole, and memory still goes back soonest (the
-/// same 34 MB held after it, as measured).
-const GIVE_BACK_AFTER: u64 = 10 * SEC;
-
 /// No thread can run: wait for the host channels programs wait on (sockets,
 /// stdin), up to the
 /// earliest timeout or timer (time passes as long as that took), or else
-/// jump to it; then None, to look again. A yielding thread lets
+/// jump to it; then None, to look again (the host may answer early for
+/// memory back, `net::wait`). A yielding thread lets
 /// `YIELD_WAIT` pass at most (or less, to the soonest deadline), waiting
 /// on the channels if any are awaited, and goes on: jumping to the soonest
 /// deadline after a look timed out a read whose bytes were real
@@ -432,19 +424,9 @@ fn idle(yielded: bool) -> Option<usize> {
     let soonest = [earliest, SCHED.get().next_alarm].into_iter().flatten().min();
     let left = soonest.map(|when| when.saturating_sub(time::monotonic()));
     let wait = if yielded { Some(left.unwrap_or(YIELD_WAIT).min(YIELD_WAIT)) } else { left };
-    if !yielded && wait.is_none_or(|wait| wait > GIVE_BACK_AFTER) && frame::to_give_back() {
-        match look(Some(GIVE_BACK_AFTER)) {
-            Some(false) => {
-                frame::give_back(); // nothing came: then look again
-                return None;
-            }
-            Some(_) => return None, // a channel is ready
-            None => {}              // none awaited (no WAIT made)
-        }
-    }
     let ready = look(wait);
     if ready == Some(true) {
-        return None; // a channel is ready
+        return None; // a channel is ready, or memory went back
     }
     if yielded {
         // A look waited it out already; else the same time passes here.

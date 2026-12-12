@@ -14,8 +14,8 @@ counted with the VMM. Its code:
 |---|---|
 | `crates/vmm/src/lib.rs` | `Vm`: guest RAM, the image, the boot block, the run loop that hands the guest's calls to a `Host` (output to its `output`, the rest to its `respond`) and returns on a probe or a signal for the host to look (`regs`, `kernel_memory`), and the `State` a branch or snapshot copies |
 | `crates/vmm/src/arch.rs` | the vCPU: boot page tables, 64-bit mode, CPUID, and its state for a branch |
-| `crates/host/src/respond/mod.rs` | `Live`, a live host: a `Source`'s output and stdin (`output`, `stdin`, `stdin_fd`, `now`) and the VM's sockets, responding to a RECV of stdin itself and the rest by `Net` |
-| `crates/host/src/respond/net.rs` | `Net`: the guest's dialed channels as host sockets, each call on one passed to its socket, and WAIT's poll of them, of their edges, and of stdin's fd (a branch's copy starts with none) |
+| `crates/host/src/respond/mod.rs` | `Live`, a live host: a `Source`'s output and stdin (`output`, `stdin`, `stdin_fd`, `now`), the VM's sockets, and the give-back policy, responding to a RECV of stdin itself and the rest by `Net` (a WAIT cut short by the policy) |
+| `crates/host/src/respond/net.rs` | `Net`: the guest's dialed channels as host sockets, each call on one passed to its socket, and WAIT's poll of them, of their edges, and of stdin's fd, polled again for the time left after a signal (a branch's copy starts with none) |
 | `crates/abi` | what both sides share, in this order: the memory map (with the boot page tables' entries), the boot block, the calls (their numbers and heads, `Request` and `Response`), and the CPU state both set up (segment selectors, XCR0, the MSRs the kernel sets) |
 
 ## The boundary
@@ -100,7 +100,11 @@ one thing the host takes that isn't bytes; and EXIT ends the VM
 (`EXIT_PANIC` makes `nook` exit 255). A connection's RECV never waits,
 so the VM waits only in WAIT, and in a RECV of stdin from a host that
 reads it blocking (`nook run -i`). WAIT's `EDGE` is
-EPOLLET's edges, from an epoll per host socket (`network.md`).
+EPOLLET's edges, from an epoll per host socket (`network.md`). When the
+guest gives memory back is the host's call (`Live::give_back`,
+`memory.md`): a WAIT carries the frames freed since the last give-back,
+and the host may cut it short, for the kernel, finding nothing ready
+before its timeout, to RELEASE.
 
 A call on a channel the host doesn't know (a branch's copy's, or one a
 replay dialed, once the run goes on live) is `-ECONNRESET` (a `HANGUP_CLOSE`,
@@ -132,7 +136,7 @@ variant per thing the VMM does, each field in range, which is all a
 `Host` is handed: a live host hands `Net` the `Call`, whose functions
 take its fields and read the bytes no more): an
 op it knows, a SEND's sockaddr within its data, a RECV's most within the
-response, a WAIT's timeout, a DIAL's family an internet one, and a listen's
+response, a WAIT's timeout and whole pairs (one at least), a DIAL's family an internet one, and a listen's
 address 127.0.0.1. Any other
 request ends the VM, with an error saying what it was.
 So a guest's request ends its VM, with an error, and never panics the

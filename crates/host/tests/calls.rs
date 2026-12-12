@@ -127,6 +127,83 @@ fn stdin_is_waited_for() {
     writer.join().unwrap();
 }
 
+/// A WAIT for STDIN up to `timeout`, telling the host `freed` frames
+/// went free: its result, and the pair's events.
+fn wait_freed(host: &mut Live<Piped>, timeout: u64, freed: u32) -> (i64, Vec<u8>) {
+    let entry = [STDIN, libc::POLLIN as u32].map(u32::to_le_bytes).concat();
+    let mut request = [&[0; REQUEST_HEAD][..], &timeout.to_le_bytes(), &entry].concat();
+    write_head(&mut request, Request { op: WAIT, channel: 0, arg: freed, flags: 0 });
+    let mut response = vec![0u8; HYPERCALL_BUF_SIZE];
+    let call = parse(&request).unwrap();
+    let (n, Then::Run) = host.respond(call, &mut response).unwrap() else { panic!() };
+    (read_head::<Response>(&response).result, response[RESPONSE_HEAD..n].to_vec())
+}
+
+/// When the guest gives memory back is the host's call: a WAIT
+/// longer than its policy's idle time, with `KEEP` frames freed, is cut
+/// short to it: nothing come by then, it answers before its timeout, for
+/// the guest to give back. A shorter WAIT, fewer frames, or a policy of
+/// never waits as any does.
+#[test]
+fn the_host_asks_for_memory_back() {
+    let mut fds = [0; 2];
+    assert_eq!(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK) }, 0);
+    let mut host = Live::new(Piped(fds[0]));
+    let ms = 1_000_000;
+    host.give_back = Some(std::time::Duration::from_millis(50));
+    assert_eq!(wait_freed(&mut host, FOREVER, respond::KEEP), (50 * ms as i64, vec![0; 4]));
+    assert_eq!(wait_freed(&mut host, 20 * ms, respond::KEEP), (20 * ms as i64, vec![0; 4]));
+    // Then a byte comes, 100 ms on, for each of the rest.
+    let pollin = (libc::POLLIN as u32).to_le_bytes().to_vec();
+    let came = |host: &mut Live<Piped>, freed| {
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            assert_eq!(unsafe { libc::write(fds[1], b"x".as_ptr().cast(), 1) }, 1);
+        });
+        let (waited, events) = wait_freed(host, FOREVER, freed);
+        writer.join().unwrap();
+        assert_eq!(unsafe { libc::read(fds[0], [0u8; 1].as_mut_ptr().cast(), 1) }, 1);
+        (waited >= 90 * ms as i64, events)
+    };
+    assert_eq!(came(&mut host, respond::KEEP - 1), (true, pollin.clone()));
+    host.give_back = None;
+    assert_eq!(came(&mut host, respond::KEEP), (true, pollin));
+}
+
+/// A signal to the host mid-WAIT (SIGWINCH, its handler a no-op, so the
+/// poll is interrupted) is no answer: the WAIT waits out its time, as an
+/// early one with nothing ready would have the guest give back.
+#[test]
+fn a_signal_mid_wait_is_no_answer() {
+    extern "C" fn nothing(_: i32) {}
+    let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+    action.sa_sigaction = nothing as extern "C" fn(i32) as usize;
+    assert_eq!(unsafe { libc::sigaction(libc::SIGWINCH, &action, std::ptr::null_mut()) }, 0);
+    let mut fds = [0; 2];
+    assert_eq!(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK) }, 0);
+    let mut host = Live::new(Piped(fds[0]));
+    let me = unsafe { libc::pthread_self() } as usize;
+    let signal = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        assert_eq!(unsafe { libc::pthread_kill(me as libc::pthread_t, libc::SIGWINCH) }, 0);
+    });
+    let ms = 1_000_000;
+    assert_eq!(wait_freed(&mut host, 100 * ms, 0), (100 * ms as i64, vec![0; 4]));
+    signal.join().unwrap();
+}
+
+/// The VMM is the boundary: a WAIT the kernel never makes, of no pairs or
+/// with one cut short, ends the VM, with an error.
+#[test]
+fn a_wait_of_whole_pairs_only() {
+    let pair = [STDIN, libc::POLLIN as u32].map(u32::to_le_bytes).concat();
+    for listed in [&[][..], &pair[..4], &[&pair[..], &pair[..4]].concat()] {
+        let mut request = [&[0; REQUEST_HEAD][..], &FOREVER.to_le_bytes(), listed].concat();
+        write_head(&mut request, Request { op: WAIT, channel: 0, arg: 0, flags: 0 });
+        assert!(parse(&request).is_err_and(|e| e.contains("never makes")), "{listed:?}");
+    }
+}
+
 /// A channel `Net` doesn't know (a copy's, whose `Net` is a fresh one, or
 /// one a replay dialed, the host never did, once the run goes on live) is
 /// reset: a call on it is ECONNRESET, and a wait for it returns at once,

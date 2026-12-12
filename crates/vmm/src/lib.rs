@@ -346,7 +346,8 @@ fn kernel_slice(memory: &[u8], addr: u64, len: usize) -> Option<&[u8]> {
 /// the host's 127.0.0.1, whose RECVs accept; a `Send` `bytes`, a datagram's to the
 /// sockaddr `to` (a stream's empty); a `Recv` at most `most` (a
 /// listener's: the channel its accepted connection takes), `peek`
-/// MSG_PEEK or 0; a `Wait` the channels `listed`, each a channel and its events (u32s); a
+/// MSG_PEEK or 0; a `Wait` the channels `listed`, each a channel and its events (u32s),
+/// and the frames `freed` since the last give-back (the host's policy's); a
 /// `Hangup` Linux's SHUT_* or HANGUP_CLOSE.
 pub enum Call<'a> {
     Output { channel: u32, bytes: &'a [u8] },
@@ -358,14 +359,14 @@ pub enum Call<'a> {
     Listen { channel: u32, at: &'a [u8] },
     Send { channel: u32, to: &'a [u8], bytes: &'a [u8] },
     Recv { channel: u32, most: usize, peek: i32 },
-    Wait { timeout: u64, listed: &'a [[u8; 8]] },
+    Wait { timeout: u64, freed: u32, listed: &'a [[u8; 8]] },
     Hangup { channel: u32, how: u32 },
 }
 
 /// `request` as a `Call`. The kernel is ours, but a program may have taken
 /// it over: a request the kernel never makes (an op it doesn't know, a
 /// SEND's sockaddr past its data, a RECV past the response, a WAIT with no
-/// timeout, a DIAL of no internet family: the VMM makes only internet
+/// timeout, or no pairs or one cut short, a DIAL of no internet family: the VMM makes only internet
 /// sockets, and the kernel checks a program's address first; a listen
 /// beyond 127.0.0.1) ends the
 /// VM, with an error, before any of it is used; fuzz/ holds it to that.
@@ -401,9 +402,9 @@ pub fn parse(request: &[u8]) -> Result<Call<'_>, String> {
         (RECV, _) if most <= MAX_RECV => {
             Some(Call::Recv { channel, most, peek: flags as i32 & libc::MSG_PEEK })
         }
-        (WAIT, _) => data.split_first_chunk().map(|(timeout, listed)| Call::Wait {
-            timeout: u64::from_le_bytes(*timeout),
-            listed: listed.as_chunks().0,
+        (WAIT, _) => data.split_first_chunk().and_then(|(timeout, listed)| {
+            let (listed @ [_, ..], []) = listed.as_chunks() else { return None };
+            Some(Call::Wait { timeout: u64::from_le_bytes(*timeout), freed: arg, listed })
         }),
         (HANGUP, _) => Some(Call::Hangup { channel, how: flags }),
         _ => None,
