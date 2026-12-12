@@ -186,10 +186,7 @@ pub fn init() {
     let img = image();
     *NEXT_INO.get() = img.entries() as u64; // image entries use 1..=entries
     *ROOT.get() = Some(from_image(&img, img.root(), Weak::new()));
-    let dev_dir = match resolve(&root(), b"/dev", true) {
-        Ok(dev) => dev,
-        Err(_) => insert(&root(), b"dev", S_IFDIR | 0o755, empty_dir()).unwrap(),
-    };
+    let dev_dir = mkdir_p(b"/dev", 0o755);
     for (name, dev) in [
         (&b"null"[..], Dev::Null),
         (b"zero", Dev::Zero),
@@ -198,11 +195,7 @@ pub fn init() {
     ] {
         let _ = insert(&dev_dir, name, S_IFCHR | 0o666, Kind::Dev(dev));
     }
-    let proc = match resolve(&root(), b"/proc", true) {
-        Ok(proc) => proc,
-        Err(_) => insert(&root(), b"proc", S_IFDIR | 0o555, empty_dir()).unwrap(),
-    };
-    let me = insert(&proc, b"self", S_IFDIR | 0o555, empty_dir()).unwrap();
+    let me = mkdir_p(b"/proc/self", 0o555);
     insert(&me, b"exe", S_IFLNK | 0o777, Kind::SelfExe).unwrap();
 }
 
@@ -358,15 +351,21 @@ pub fn resolve_parent<'a>(start: &NodeRef, path: &'a [u8]) -> Result<(NodeRef, &
 /// Put a file with `data` at `dir`/`name`, in place of what was there, as
 /// Docker does with /etc/resolv.conf; `dir` is created if missing.
 pub fn replace_file(dir: &[u8], name: &[u8], data: &[u8]) {
-    let mut d = root();
-    for part in dir.split(|&b| b == b'/').filter(|p| !p.is_empty()) {
-        d = resolve(&d, part, true)
-            .or_else(|_| insert(&d, part, S_IFDIR | 0o755, empty_dir()))
-            .unwrap();
-    }
+    let d = mkdir_p(dir, 0o755);
     entries(&d).unwrap().remove(name);
     let file = Kind::File(Data::Owned(data.to_vec()));
     insert(&d, name, S_IFREG | 0o644, file).unwrap();
+}
+
+/// The directory at `path`, made with `mode` where missing, as `mkdir -p`.
+pub fn mkdir_p(path: &[u8], mode: u32) -> NodeRef {
+    let mut dir = root();
+    for name in path.split(|&b| b == b'/').filter(|n| !n.is_empty()) {
+        dir = resolve(&dir, name, true)
+            .or_else(|_| insert(&dir, name, S_IFDIR | mode, empty_dir()))
+            .unwrap();
+    }
+    dir
 }
 
 /// Add a new node named `name` to `dir`.

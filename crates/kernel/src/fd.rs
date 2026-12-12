@@ -67,14 +67,7 @@ pub fn init(stdin: bool) {
 
 /// The working directory at boot, created if missing, as docker does.
 pub fn set_cwd(path: &[u8]) {
-    let mut dir = fs::root();
-    for name in path.split(|&b| b == b'/').filter(|n| !n.is_empty()) {
-        dir = match fs::resolve(&dir, name, true) {
-            Ok(d) => d,
-            Err(_) => fs::insert(&dir, name, S_IFDIR | 0o755, fs::empty_dir()).unwrap(),
-        };
-    }
-    FILES.get().cwd = Some(dir);
+    FILES.get().cwd = Some(fs::mkdir_p(path, 0o755));
 }
 
 pub fn swap(other: &mut Files) {
