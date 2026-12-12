@@ -104,11 +104,11 @@ impl Frames {
             return None;
         }
         let page = page as usize;
-        let place = self.record(page).head as usize - 1;
+        let place = self.huge_pages[page].head as usize - 1;
         let index = page * HUGE_PAGE_FRAMES + place;
         // The link out, and the ref count back to 0 (one holder) for its taker.
         let next = mem::take(&mut self.frames[index]) as u16;
-        self.record(page).head = next;
+        self.huge_pages[page].head = next;
         // The page stays first: if it had no frames allocated, no page after
         // it has any either (except where the ends met: see `lists`).
         if next == 0 {
@@ -126,7 +126,7 @@ impl Frames {
     fn push(&mut self, frame: u64) {
         let index = ref_index(frame);
         let page = index / HUGE_PAGE_FRAMES;
-        let record = self.record(page);
+        let record = &mut self.huge_pages[page];
         let first = mem::replace(&mut record.head, (index % HUGE_PAGE_FRAMES) as u16 + 1);
         record.allocated -= 1;
         let all_free = record.allocated == 0;
@@ -175,12 +175,6 @@ impl Frames {
             Some(end) => &mut self.lists[end as usize],
             None => &mut self.huge_pages[link as usize],
         }
-    }
-
-    /// The record of the 2 MiB page `page`: the page of a frame being
-    /// allocated or freed, or a page on a list.
-    fn record(&mut self, page: usize) -> &mut HugePage {
-        &mut self.huge_pages[page]
     }
 }
 
@@ -246,7 +240,7 @@ pub fn try_alloc(lifetime: Lifetime, zero: bool) -> Option<u64> {
     // Its ref count is 0 (one holder) either way: an untouched frame's was
     // never written, and a freed frame's link is reset as it is allocated.
     let frame = RAM.get().pop(lifetime, zero).or_else(|| fresh(lifetime, zero))?;
-    RAM.get().record(ref_index(frame) / HUGE_PAGE_FRAMES).allocated += 1;
+    RAM.get().huge_pages[ref_index(frame) / HUGE_PAGE_FRAMES].allocated += 1;
     Some(frame)
 }
 

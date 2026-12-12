@@ -410,7 +410,6 @@ impl Drop for Vnode {
         if let Some(slot) = FS.get().image_vnodes.get_mut(self.ino as usize) {
             // One not pinned is made again as the image has it: a change made
             // without pinning it (`pin_mut`, `copy_to_ram`) would be lost.
-            let image = || image_inode(self.ino as u32).stat;
             let copied = match &self.body {
                 Body::File(Pages::Ram(frames)) => !frames.is_empty(),
                 Body::Dir(dir) => dir.delta.is_some(),
@@ -418,7 +417,8 @@ impl Drop for Vnode {
             };
             // One whose last name is gone is never found again.
             let remade = self.stat.nlink > 0 && !self.pinned;
-            assert!(!remade || (self.stat == image() && !copied), "{} lost", self.ino);
+            let kept = self.stat == image_inode(self.ino as u32).stat && !copied;
+            assert!(!remade || kept, "{} lost", self.ino);
             *slot = None;
         }
         // Parents held only by their child (a deep tree removed from the
