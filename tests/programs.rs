@@ -123,7 +123,7 @@ macro_rules! same_as_host {
     )*};
 }
 
-same_as_host!(regs bigwrite files tls writes mmap fork exec threads epoll avx select signals unix);
+same_as_host!(regs bigwrite files tls writes mmap fork exec threads epoll avx select signals unix pty);
 
 /// The kernel makes /dev and /proc's entries at boot, before pid 1, through
 /// whatever the image has there: an absolute symlink (some images' /dev/shm)

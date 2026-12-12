@@ -24,6 +24,7 @@ fn ready(f: &OpenFile) -> u32 {
         Kind::Pipe(stream) => (stream.ready(), stream.broken()),
         Kind::EventFd(count) => ((*count > 0, true), false),
         Kind::Socket(s) => (crate::net::ready(s), false),
+        Kind::Pty(end) => (end.ready(), false),
         _ => ((true, true), false),
     };
     let readable = if read && f.flags & O_ACCMODE != O_WRONLY { POLLIN } else { 0 };

@@ -181,18 +181,17 @@ pub fn getcwd(buf: u64, size: u64) -> Result<u64> {
 }
 
 pub fn ioctl(fd: u64, req: u64, arg: u64) -> Result<u64> {
+    let f = get(fd)?;
     match req as u32 {
         FIOCLEX | FIONCLEX => set_cloexec(fd, req as u32 == FIOCLEX),
         FIONBIO => {
             let on = user::read_struct::<u32>(arg) != 0;
-            let f = get(fd)?;
             let mut f = f.borrow_mut();
             f.flags = if on { f.flags | O_NONBLOCK } else { f.flags & !O_NONBLOCK };
             Ok(0)
         }
         // What a read would get now (the JDK's available() asks a pipe).
         FIONREAD => {
-            let f = get(fd)?;
             let n = match &f.borrow().node.borrow().kind {
                 Kind::Pipe(s) => s.rx.as_ref().map_or(0, |p| p.borrow().buf.len()),
                 _ => return Err(ENOTTY), // glibc's resolver asks a UDP socket, and copes
@@ -202,14 +201,11 @@ pub fn ioctl(fd: u64, req: u64, arg: u64) -> Result<u64> {
         }
         // Succeeds (as F_SETOWN does) though SIGIO is never sent: nginx
         // spawns no workers if it fails.
-        FIOASYNC => {
-            get(fd)?;
-            Ok(0)
-        }
-        _ => {
-            get(fd)?;
-            Err(ENOTTY) // nothing is a terminal
-        }
+        FIOASYNC => Ok(0),
+        _ => match &f.borrow().node.borrow().kind {
+            Kind::Pty(end) => fs::pty::ioctl(end, req as u32, arg),
+            _ => Err(ENOTTY), // only pseudo-terminals are terminals
+        },
     }
 }
 

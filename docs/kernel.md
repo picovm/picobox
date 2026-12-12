@@ -69,7 +69,8 @@ under `/proc` or `/sys` not there (`ENOENT`); `kill(-1)` (`ESRCH`);
 counter); `close_range`'s flags (`EINVAL`); `MSG_PEEK` on a socketpair
 or a netlink socket (`EINVAL`); a socket of a family, type, or protocol
 not there (`EAFNOSUPPORT`, or `EOPNOTSUPP`, `EINVAL`); a netlink request
-but the route dumps (an `EOPNOTSUPP` answer). What is approximated on
+but the route dumps (an `EOPNOTSUPP` answer); a terminal ioctl but those
+`fs/pty.rs` has (`ENOTTY`). What is approximated on
 purpose, without a log, is a known difference from Linux. The kernel sends its log only
 when the boot block asks (`host::LOGGING`: `wl run --log`, the benchmark
 runners, and the tests); otherwise `log!` and `missing` do nothing, not

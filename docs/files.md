@@ -6,7 +6,7 @@ disk, where files are written in place. No overlay, no host files, and
 since it is the VM's memory, it forks with the VM. Pipes, sockets' readiness,
 and polling live here too.
 
-## Files (`fs.rs`, `fs/file.rs`, `fs/fd.rs`, `fs/pipe.rs`)
+## Files (`fs.rs`, `fs/file.rs`, `fs/fd.rs`, `fs/pipe.rs`, `fs/pty.rs`)
 
 One in-memory tree that starts as the image and fills in lazily: a
 directory's entries are read from the image the first time it is used, and
@@ -21,13 +21,15 @@ name, and `getdents64` resumes after the last name it returned, so
 entries removed meanwhile (`rm -r` deleting as it reads) don't make it
 skip others; `.` carries its directory's inode (glibc's readdir skips
 inode 0 as deleted). `/dev/null`, `/dev/zero`, `/dev/random`, and
-`/dev/urandom` (`getrandom`'s bytes, the same every run) are added at
-boot, and `/dev/shm`, where glibc keeps POSIX semaphores (Python's
+`/dev/urandom` (`getrandom`'s bytes, the same every run), `/dev/ptmx`,
+`/dev/tty`, and `/dev/pts` (pseudo-terminals, below) are added at boot,
+and `/dev/shm`, where glibc keeps POSIX semaphores (Python's
 `multiprocessing`; joblib falls back to serial without it). The
 devices seek to 0, as Linux's do (Python's `open(os.devnull, "r+b")`
 checks that it can).
 
-The tree is `fs.rs`; pipes and socketpairs `fs/pipe.rs`; open files and
+The tree is `fs.rs`; pipes and socketpairs `fs/pipe.rs`; pseudo-terminals
+`fs/pty.rs` (below); open files and
 their syscalls are `fs/file.rs`, and each process's file table (fds, at
 most 1024, else `EMFILE`; working directory; root, `/` until `chroot`,
 where absolute paths start and `..` stops, as Terminal-Bench's
@@ -63,6 +65,24 @@ before the reader opens (`echo hi > p & cat p`) leaves what it wrote,
 then the end, as Linux's waiting open would. `mknod` makes nothing else
 but empty files.
 
+Pseudo-terminals (`fs/pty.rs`), as little as expect, tmux, and ssh's
+password prompt need (Terminal-Bench's tasks and its tmux harness):
+opening /dev/ptmx makes one and gives its master, and /dev/pts/N, which
+(and its number) lives while either end is open, its terminal; each open is a node of its
+own, as a pipe end is (`pty::End`), the terminal's sharing /dev/pts/N's
+inode so that `ttyname` finds it. What is typed at the master is readable
+at once (no canonical mode), `\r` as `\n`, echoed; ^C sends SIGINT to the
+foreground group; the terminal's `\n` comes out as `\r\n`; termios and
+the window size are otherwise only stored. Each way holds what a pipe
+does, a writer then waiting. `TIOCSCTTY` only sets the foreground group
+(there are no controlling terminals; `TIOCGPGRP` is `ENOTTY` until one is
+set), and /dev/tty is the terminal on fd 0 (a known difference from Linux). The fd ioctls
+(`FIOCLEX`, `FIONBIO`, ...) work on either end as on any file; other
+terminal ioctls are logged as missing (`ENOTTY`). With the terminal closed the master reads `EIO`; with
+the master closed the terminal reads end-of-file and writes `EIO`.
+/dev/null is Linux's device 1:3, which glibc's `daemon()` checks (tmux's
+server).
+
 A pipe (`fs/pipe.rs`) holds 64 KiB, as Linux's (`pipe::CAPACITY`): a
 write of up to 4 KiB goes in whole or waits for room (`EAGAIN` with
 `O_NONBLOCK` or `MSG_DONTWAIT`), a larger one takes what fits;
@@ -77,7 +97,8 @@ how much a read would get from a pipe (the JDK's `available()` asks),
 and is `ENOTTY` for anything else (glibc's resolver asks a UDP socket,
 and copes; an answer of 0 broke it). `ioctl(FIOASYNC)` and
 `fcntl(F_SETOWN)` succeed, though no SIGIO ever comes (nginx's master
-spawns no worker without them). `ioctl` says nothing is a terminal.
+spawns no worker without them). Only pseudo-terminals are terminals: on
+anything else a terminal ioctl is `ENOTTY`.
 
 A `socketpair` (Unix, stream or seqpacket) is two pipes, one each way:
 an end (a `Stream`) reads one buffer and writes the other, where a

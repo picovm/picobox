@@ -30,7 +30,8 @@ use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::net::{
     AF_INET, AF_INET6, AF_NETLINK, AF_UNIX, AF_UNSPEC, MSG_DONTWAIT, MSG_NOSIGNAL, MSG_PEEK,
-    SHUT_RD, SHUT_WR, SO_PASSCRED, SO_TYPE, SOCK_DGRAM, SOCK_RAW, SOCK_STREAM, SOL_SOCKET,
+    SHUT_RD, SHUT_WR, SO_PASSCRED, SO_PEERCRED, SO_TYPE, SOCK_DGRAM, SOCK_RAW, SOCK_STREAM,
+    SOL_SOCKET,
 };
 use linux_raw_sys::netlink::{NETLINK_ROUTE, sockaddr_nl};
 use worldline_abi::{
@@ -649,6 +650,14 @@ pub fn setsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<
 /// error, since connecting finishes at once).
 pub fn getsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<u64> {
     let key = (level as u32, name as u32);
+    // The peer's credentials: the caller's own, one user's sandbox's
+    // (tmux's server lets in a client of its own uid).
+    if key == (SOL_SOCKET, SO_PEERCRED) {
+        peer(fd, 0)?;
+        let c = crate::proc::cred::current();
+        write_addr(&[c.pid, c.uid, c.gid].map(u32::to_le_bytes).concat(), val, len);
+        return Ok(0);
+    }
     let value = match peer(fd, 0)?.end {
         End::Pair(_) if key == (SOL_SOCKET, SO_TYPE) => SOCK_STREAM,
         End::Pair(_) => 0,

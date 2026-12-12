@@ -15,7 +15,7 @@ use guest::errno::{EINVAL, EPIPE};
 use guest::linux::*;
 use guest::net::{
     AF_UNIX, MSG_CTRUNC, MSG_DONTWAIT, MSG_NOSIGNAL, SCM_CREDENTIALS, SCM_RIGHTS, SO_PASSCRED,
-    SOCK_SEQPACKET, SOCK_STREAM, SOL_SOCKET,
+    SO_PEERCRED, SOCK_SEQPACKET, SOCK_STREAM, SOL_SOCKET,
 };
 use guest::{println, syscall6};
 
@@ -131,5 +131,16 @@ fn main() -> u64 {
         -bad == EINVAL as i64,
         -gone == EPIPE as i64
     );
+
+    // SO_PEERCRED: the peer's ids, on a socketpair our own (tmux's server
+    // lets in only a client of its own uid).
+    let (a, _b) = pair(SOCK_STREAM);
+    let mut cred = [0u32; 3];
+    let mut len = size_of_val(&cred) as u32;
+    let (cred_at, len_at) = (cred.as_mut_ptr() as u64, &raw mut len as u64);
+    syscall6(__NR_getsockopt, a, SOL_SOCKET as u64, SO_PEERCRED as u64, cred_at, len_at, 0);
+    let pid = syscall6(__NR_getpid, 0, 0, 0, 0, 0, 0) as u32;
+    let uid = syscall6(__NR_getuid, 0, 0, 0, 0, 0, 0) as u32;
+    println!("SO_PEERCRED: our pid {}, our uid {}", cred[0] == pid, cred[1] == uid);
     0
 }

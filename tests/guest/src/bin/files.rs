@@ -352,5 +352,8 @@ fn main() -> u64 {
     let pid = guest::syscall3(__NR_getpid, 0, 0, 0);
     let setown = guest::syscall3(__NR_fcntl, pair[0] as u64, F_SETOWN as u64, pid as u64);
     println!("FIOASYNC {fioasync}, F_SETOWN {setown}");
+    // glibc's daemon() takes /dev/null only as device 1:3 (tmux's server).
+    let null = guest::stat(c"/dev/null", 0).unwrap();
+    println!("/dev/null is 1:3: {}", null.st_rdev == 1 << 8 | 3);
     0
 }

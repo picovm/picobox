@@ -9,6 +9,7 @@ pub mod fd;
 pub mod file;
 pub mod pipe;
 pub mod poll;
+pub mod pty;
 
 use crate::frame::{self, PAGE};
 use crate::time::SEC;
@@ -72,6 +73,10 @@ pub enum Kind {
     Epoll(crate::poll::Epoll),
     /// A named pipe (mknod, mkfifo): opening it gives an end of its pipe.
     Fifo(pipe::PipeRef),
+    /// An end of a pseudo-terminal.
+    Pty(pty::End),
+    /// /dev/pts/N: opening it gives the terminal end of pseudo-terminal N.
+    Terminal(pty::PtyRef),
 }
 
 /// A regular file's contents, in pages on the disk, which mappings of the
@@ -201,6 +206,10 @@ pub enum Dev {
     /// run` without `-t`.
     Stdout,
     Stderr,
+    /// /dev/ptmx: opening it makes a pseudo-terminal (see pty.rs).
+    Ptmx,
+    /// /dev/tty: the terminal on fd 0 (see pty.rs).
+    Tty,
 }
 
 pub fn image() -> Image<'static> {
@@ -224,11 +233,14 @@ pub fn init() {
     *ROOT.get() = Some(from_image(&img, img.root(), Weak::new()));
     let dev_dir = mkdir_p(b"/dev", 0o755);
     mkdir_p(b"/dev/shm", 0o1777); // POSIX shared memory and semaphores (multiprocessing)
+    mkdir_p(b"/dev/pts", 0o755);
     for (name, dev) in [
         (&b"null"[..], Dev::Null),
         (b"zero", Dev::Zero),
         (b"random", Dev::Random),
         (b"urandom", Dev::Random),
+        (b"ptmx", Dev::Ptmx),
+        (b"tty", Dev::Tty),
     ] {
         let _ = insert(&dev_dir, name, S_IFCHR | 0o666, Kind::Dev(dev));
     }
@@ -551,6 +563,9 @@ fn subdirs(dir: &NodeRef) -> usize {
     }
 }
 
+/// /dev/null's device number (major << 8 | minor), as Linux's.
+const NULL_RDEV: u64 = 1 << 8 | 3;
+
 pub fn stat(node: &NodeRef) -> stat {
     let mut st: stat = unsafe { core::mem::zeroed() };
     let n = node.borrow();
@@ -574,6 +589,12 @@ pub fn stat(node: &NodeRef) -> stat {
             st.st_nlink = 2 + subdirs(node) as u64;
         }
         Kind::SelfTask => st.st_nlink = 2 + crate::proc::threads() as u64,
+        Kind::Pty(end) if !end.master => {
+            st.st_rdev = pty::TERMINAL_RDEV | end.pty.borrow().n as u64
+        }
+        // glibc's daemon() takes /dev/null only as Linux's 1:3 (tmux's server).
+        Kind::Dev(Dev::Null) => st.st_rdev = NULL_RDEV,
+        Kind::Terminal(pty) => st.st_rdev = pty::TERMINAL_RDEV | pty.borrow().n as u64,
         _ => {}
     }
     // Blocks of 512 bytes, as allocated in 4 KiB ones (a short symlink's
