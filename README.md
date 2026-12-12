@@ -66,7 +66,6 @@ wl run python:3-slim python3 -c 'import random; print(random.random())'
 wl run python:3-slim python3 -c 'import uuid; print(uuid.uuid4())'
 wl run busybox:musl sh -c 'for i in 1 2 3 4 5; do (seq 20000 >/dev/null; echo -n "$i ") & done; wait'   # racing jobs: one order
 wl run busybox:musl date                     # Wed May 13 02:21:49 UTC 2026: when the image was made
-wl run python:3-slim python3 -c 'import time; time.sleep(3600); print("an hour later, at once")'
 ```
 
 ### Record and replay
