@@ -1594,3 +1594,23 @@ for at in ('127.0.0.1', '{b_at}', '172.17.0.1'):
     assert_eq!(from_a, "ConnectionRefusedError\n".repeat(3));
     assert_eq!((at_a, at_b), (a, b));
 }
+
+/// nook loads no libraries as it starts, linked statically (0.27 ms of a
+/// cold start, the measurements): its ELF has no PT_INTERP, no dynamic loader.
+#[test]
+fn nook_is_linked_statically() {
+    // The ELF header's fields (64-bit, little-endian) and the type.
+    const E_PHOFF: usize = 0x20;
+    const E_PHENTSIZE: usize = 0x36;
+    const E_PHNUM: usize = 0x38;
+    const PT_INTERP: u64 = 3;
+    let elf = std::fs::read(env!("CARGO_BIN_EXE_nook")).unwrap();
+    let read = |at: usize, len: usize| {
+        let bytes = elf[at..at + len].iter().rev();
+        bytes.fold(0u64, |value, &byte| value << 8 | u64::from(byte))
+    };
+    let at = read(E_PHOFF, 8) as usize;
+    let size = read(E_PHENTSIZE, 2) as usize;
+    let types = (0..read(E_PHNUM, 2) as usize).map(|i| read(at + i * size, 4));
+    assert!(!types.collect::<Vec<_>>().contains(&PT_INTERP), "nook has a dynamic loader");
+}

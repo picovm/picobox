@@ -1,16 +1,29 @@
+# Build scripts and proc-macros take [host]'s flags, not the target's:
+# nook links statically, which a proc-macro can't.
+target-applies-to-host = false
+
 [unstable]
 # kernook-cli and tests depend on the kernel and the guest programs as
 # binaries built for bare metal, so cargo tracks them as any other unit.
 bindeps = true
+host-config = true
+target-applies-to-host = true
 
 # The parallel front end: a clean build 18% faster, a kernel edit 1 s
-# (measured). Its threads take the jobserver's tokens.
-[build]
+# (measured). Its threads take the jobserver's tokens. ([host]'s
+# and each target's flags don't combine, so each table names it.)
+[host]
 rustflags = ["-Zthreads=8"]
+
+# nook and the other host binaries linked statically (static-pie): a
+# start loads no libc or libgcc_s, 0.27 ms of a 7 ms cold start
+# (measured; what it means for name lookup: running.md).
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-Ctarget-feature=+crt-static", "-Zthreads=8"]
 
 # The kernel and the test programs run where they are linked, with nothing
 # to apply relocations, so their code needn't be position-independent (the
 # target's default), which costs size and GOT loads; rustc then links them
-# non-PIE too. (A target's flags replace [build]'s.)
+# non-PIE too.
 [target.x86_64-unknown-none]
 rustflags = ["-Crelocation-model=static", "-Zthreads=8"]

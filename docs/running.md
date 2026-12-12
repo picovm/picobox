@@ -4,6 +4,12 @@
 harnesses as `docker run -d` and `docker exec` do, and copies a live
 environment, copy-on-write, between two commands.
 
+`nook` is linked statically (`.cargo/config.toml`) and loads no
+libraries as it starts; only its name lookup (`nook pull`'s registry)
+loads the host's NSS modules, which must be of the glibc it was built
+with. So `nook` runs where it was built (`cargo install` on the host);
+on another host its name lookup needs a matching glibc (a known gap).
+
 ## Running an image
 
 `nook run` starts an image as `docker run` would: its config (read from
