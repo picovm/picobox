@@ -101,16 +101,8 @@ for input past the journal's end fails at once. It is a check of what
 went out, not of the state: a change that printed nothing passes until
 something it changed is printed (no state ids).
 
-## Design notes (decided, not built)
+## Design notes
 
-**A checkpoint marks its point on the journal** (2026-11-12:
-the journal is a line, a checkpoint a point on it kept on disk, a
-snapshot one kept in memory). Checkpointing a recorded environment
-writes one journal record there naming the checkpoint file; replay and
-`nook branch <journal> --at k` load the last such checkpoint at or
-before k and replay only what follows, the step's hash checking the
-result. A journal's base becomes that record at position 0, so there is
-one mechanism. When to take one (by policy) waits for a workload that
-reaches a step many times, as a search does: the longest prefix so far,
-build-cython-ext to step 14, replays in 79 s against a 31 ms restore
-(the measurements).
+A checkpoint as a point on the journal's line, so a replay or a branch
+at step k starts from the last one before it:
+an earlier design.

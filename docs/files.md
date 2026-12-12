@@ -290,11 +290,9 @@ call (quadratic: Python's 500 pipes and their 1,000 registrations took
 
 ## Design notes: the file system's next steps
 
-Decided, not yet built (but I1, file-level copy-up: `Files` above, and
-below):
-the order the user approved (2026-11-11), each step an experiment kept
-only if lines and the instruction count agree. The list of next steps says which is next; what
-was measured and not adopted is recorded as rejected.
+The shape the layers keep and head toward (I1, file-level copy-up, is
+built: `Files` above); the steps toward it are plans, below. What was
+measured and not adopted is written up separately.
 
 **The shape they head toward: an upper layer over the lower one** (the
 user and the design review, 2026-11-11). Every inode is its lower part
@@ -362,120 +360,13 @@ down and not solved: a lower directory renamed is O(1) in memory, and
 a commit then writes its whole subtree. A checkpoint needs none of it:
 it is memory, and after I1 RAM's frames alone.
 
-**The end state, if measurement allows** (2026-11-12, in
-place of a table of 64-byte slots; a proposal, not built):
-
-1. **The image** has a 64-byte `Dinode`, the struct the kernel uses too,
-   holding a directory's parent (+24 bytes an inode: python's index +135
-   KB on 442 KB). The kernel's own /dev and an empty /proc are a layer
-   beneath the image's (approved, 2026-11-12): a base layer, converted
-   once as `import::etc` is (which stays on top), the oldest layer, so an
-   image's own /dev entries and whiteouts win. It holds /dev's null,
-   zero, random, and urandom as character devices (0666, numbers 1:3,
-   1:5, 1:8, 1:9), shm (01777), the fd, stdin, stdout, and stderr links
-   into /proc/self/fd, and /proc, empty. A device inode is S_IFCHR with
-   its number in `off` (`st_rdev`); `from_image` makes `Kind::Dev` of a
-   known number, and an unknown one is ENXIO at open, logged as missing.
-   /proc's files are still named at boot, by `procfs::init` in the
-   layer's empty /proc (not a router). An image whose /dev is opaque
-   hides ours (docker mounts over it): a known difference then. Boot names
-   nothing else: `dev::init` and `name_all`
-   go (`mkdir_p` stays, for the run's `-w`). Expected: kernel and VMM
-   about -35 lines, the host about +20.
-2. **`SLOT`**: one u32 per inode number at a fixed address, host-zeroed
-   (as `frame::REFS` is), one of three: 0, nothing (the image answers;
-   for a number the run made, dead); the top bit set, a count of holders
-   of an unchanged inode (an open, a mapping, a cwd: the image still
-   answers, nothing copied); otherwise an index into `UPPER`. "Does the
-   image answer" is one signed compare. Numbers the run makes follow the
-   image's and are never reused.
-3. **`UPPER`**: a dense array of the same `Dinode`, one per inode
-   changed (its metadata or data, made by the run, or held with no names
-   left): the live record, its holders, its delta's handle, a
-   directory's current parent. An entry is copied from the image at the
-   first change, taking the holders' count over from the slot, and given
-   back once unheld and equal to the image's again, or dead: no cache,
-   no sweep, no flag. Listing it is exactly what the run changed (the
-   user's question, 2026-11-12: an open shouldn't copy an inode).
-4. **Deltas** by kind: a file's frames; a directory's removed bits and
-   its added map (by prefix key) of numbers and types, a name the run
-   adds the index's own `Dentry`; a symlink's target; a special file's
-   object.
-
-`inode(ino)` loads `SLOT` and returns a reference to the image's record
-or `UPPER`'s, one type, no enum, so a walk through unchanged directories
-writes nothing. Three copy-ups (metadata, data, a directory's names); a
-directory renamed takes a slot for its new parent; deleted-but-open is a
-slot with no names; a count of names at 0 never rises (link is ENOENT,
-as Linux's without O_TMPFILE), and rmdir sets it to 0. No mutable
-reference to a record is held across a call that can reach another, or
-across a copy to or from the program's memory (that copy can fault into
-the file system, 2026-11-11). What goes: `Rc`, `RefCell`, and `Weak` for
-inodes, `NODES`, `from_image`, Node's `Drop`, `has_name`, the eviction
-sweep and its notes, `name_all`, dev's and procfs's naming,
-`fs::read` and `write`'s twins, and `in_fd_dir`. `SLOT`
-over 64-byte slots: 16 times denser, and an unchanged inode touches
-neither. The directory's hint, lost with the node, is kept off it in a
-table by the directory's inode number, `HINTS[ino % 64] = (ino,
-position)` (512 bytes; a hit when the number is the directory's and the
-dentry there the name), the form measured as today's (not none, or one
-global hint). To measure before believing it: a
-slot's word written per open and close (against today's node made once
-and kept), the `SLOT` load on every access, resident memory and host
-faults (the idle shell, `import django`, git status, the walk), and
-removals and creates.
-
-Holders are counted (2026-11-12): open file
-descriptions, mappings, cwds, and roots hold an inode through a small
-handle whose clone and drop move the count, in `SLOT` while the inode
-is unchanged and in its `UPPER` entry after. A nameless inode's frames
-go when its count reaches 0, or at the unlink if it is 0 already. Two
-real commands that delete what they write (a C extension build in a
-SWE-bench image; pip installing, then its cache removed) check that
-memory is given back.
-
-Where the branch needs every node a stored file, its first commit takes
-objects out of the tree as a trait (the design reviewer, 2026-11-12, in
-place of a flat enum, which kept every kind's name and catch-all arms in
-file.rs): `trait Object` with what an open file needs (read, write, one
-status query, what fstat reports), each defaulting to the right refusal
-(EINVAL, ESPIPE, ENOTTY, always ready); pipe.rs, socket.rs, poll.rs
-(eventfd, epoll), dev.rs (devices, the output channels, stdin), and
-procfs.rs (a text, a listing) implement what they do. An OpenFile holds
-an inode or an `Rc<dyn Object>`, so file.rs has two cases, not about
-forty matches on `Kind`; a special file's inode becomes its object at
-open (a FIFO's pipe end, a device, a bound socket), as Linux's
-file_operations. Calls that need the concrete type (connect, accept,
-setsockopt, epoll_ctl, splice between pipes) get it by one method per
-type (`fn socket(&self) -> Option<&Socket>`), not a downcast. Its cost
-is an indirect call per operation on an object (stored files don't pay
-it), judged as one codegen unit on a real script that pipes and on the
-five Chromes, against today; it lands only if fewer lines than today's
-`Kind` matches and no slower, and per-type accessors past two or three
-mean stop and keep today's code (no added
-complexity unless truly necessary; every step of the
-branch deletes more than it adds or fixes a named program). Then the
-mis-homes: eventfd out of poll.rs,
-stdin and the output channels out of `Dev`, a socket file holding its
-socket in place of socket.rs's table.
-
-Order: /proc stays boot-made nodes, the proc-pid rows over them (a
-router, waits for the kernel's layer); then a
-branch whose first commit is that trait, with the format bump the
-64-byte record, the stored parent, and the kernel's layer need together;
-if it loses, only the kernel's layer and the trait (if it measures)
-stay.
-
-**One path walk** (the design reviewer, 2026-11-12; not built): a walk
-returning the directory, the last name, its place (or where it would
-go), and the node if any, used by every caller that resolves a path, the
-place handed on so no name is searched twice (O_CREAT of a new file
-walks twice and searches four times today; unlink and rename likewise),
-and a final symlink followed in one place, not three. A plain lookup
-must pay nothing for it. Judged on pip install, tar -x, rm -rf, and git
-checkout. With it: naming a file done in one place (the map, the
-directory's link count, its mtime), and the fd and path pairs of fstat,
-fchmod, and fchown one body each.
+**The next steps are plans**, in the order the user approved
+(2026-11-11), each an experiment kept only if lines and the instruction count
+agree: the objects as a trait, the
+64-byte record with the stored parent and the kernel's /dev as a base
+layer, `SLOT` and `UPPER`
+and one path walk
+.
 
 **(5), not built: the guest's changes as a layer** in the layer format (`nook
 commit`): a walk of the tree's nodes (resolving a path makes a node
