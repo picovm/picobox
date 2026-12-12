@@ -92,7 +92,8 @@ fn call_with(
         core::arch::asm!("out dx, eax", in("dx") kernook_abi::HYPERCALL, in("eax") at as u32,
             options(nostack, preserves_flags));
     }
-    let Answer { result, time: now } = kernook_abi::read_head(buf);
+    let Answer { op: answered, channel: on, result, time: now } = kernook_abi::read_head(buf);
+    debug_assert_eq!((answered, on), (op, channel), "an answer to another call");
     if op == WAIT {
         // Its result is how long the host waited: that time passes first,
         // so the wall clock catches up to the host's time at the end.

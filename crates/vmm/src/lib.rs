@@ -100,7 +100,9 @@ pub trait Host {
     /// from its journal): a RECV of stdin here, read by `read` (which may
     /// stop the VM), with the time from `now`; the rest from `net`, the
     /// VM's host sockets, a WAIT polling `input` for STDIN. The answer goes
-    /// in `answer`; returns its length, and whether the VM stops after it.
+    /// in `answer`, which holds the request as it comes, so the answer's
+    /// head keeps the request's op and channel where they are; returns its
+    /// length, and whether the VM stops after it.
     fn call(&mut self, net: &mut Net, request: &[u8], answer: &mut [u8]) -> io::Result<Reply> {
         let call = parse(request).map_err(io::Error::other)?;
         let Call::Stdin(most) = call else {
@@ -110,7 +112,7 @@ pub trait Host {
         // into guest memory took 9% longer than the copy (the measurements).
         let mut bytes = [0; MAX_RECV];
         let mut none_yet = || {
-            write_head(answer, Answer { result: -libc::EAGAIN as i64, time: 0 });
+            write_answer(answer, -libc::EAGAIN as i64, 0);
             ANSWER_HEAD
         };
         let n = match self.read(&mut bytes[..most]) {
@@ -123,7 +125,7 @@ pub trait Host {
             Err(e) => return Err(e),
         };
         answer[ANSWER_HEAD..][..n].copy_from_slice(&bytes[..n]);
-        write_head(answer, Answer { result: n as i64, time: self.now()? });
+        write_answer(answer, n as i64, self.now()?);
         Ok(Reply::Bytes(ANSWER_HEAD + n))
     }
 }
@@ -398,7 +400,7 @@ impl Guest {
             }
         };
         let buf = &mut self.memory.as_mut_slice()[HYPERCALL_BUF as usize..];
-        write_head(buf, Answer { result: taken as i64, time: 0 });
+        write_answer(buf, taken as i64, 0);
         Ok(None)
     }
 }

@@ -138,10 +138,14 @@ fn take<'a>(records: &mut &'a [u8], n: usize) -> io::Result<&'a [u8]> {
     Ok(taken)
 }
 
-/// The next field of `records`: its length, then its bytes.
+/// The next field of `records`: its length, then its bytes. One cut
+/// short is left in `records`, whole, so what is left still starts at it.
 fn field<'a>(records: &mut &'a [u8]) -> io::Result<&'a [u8]> {
-    let n = u32::from_le_bytes(take(records, 4)?.try_into().unwrap());
-    take(records, n as usize)
+    let mut rest = *records;
+    let n = u32::from_le_bytes(take(&mut rest, 4)?.try_into().unwrap());
+    let bytes = take(&mut rest, n as usize)?;
+    *records = rest;
+    Ok(bytes)
 }
 
 /// Replays a journal's records: input comes from them; output goes to
@@ -149,8 +153,16 @@ fn field<'a>(records: &mut &'a [u8]) -> io::Result<&'a [u8]> {
 pub struct Replay<'a, H> {
     host: H,
     records: &'a [u8],
+    /// The answers given so far: the position.
+    at: usize,
     /// The answers left to give before the VM stops (`until`).
     until: Option<usize>,
+}
+
+/// A call as a person reads it: its op's name, and its channel.
+pub fn call(op: u32, channel: u32) -> String {
+    let ops = ["?", "DIAL", "SEND", "RECV", "WAIT", "HANGUP", "RELEASE", "EXIT"];
+    format!("{} on {channel}", ops.get(op as usize).unwrap_or(&"?"))
 }
 
 fn diverged(what: &str) -> io::Error {
@@ -159,7 +171,7 @@ fn diverged(what: &str) -> io::Error {
 
 impl<'a, H: Host> Replay<'a, H> {
     pub fn new(host: H, records: &'a [u8]) -> Self {
-        Replay { host, records, until: None }
+        Replay { host, records, at: 0, until: None }
     }
 
     /// Stop the run after its `position`-th answer (`Ran::Paused`), at
@@ -188,13 +200,22 @@ impl<H: Host> Host for Replay<'_, H> {
         self.host.out(channel, bytes)
     }
 
-    /// From the journal, whatever the request: the VM's sockets are never
-    /// used (the outside world isn't there).
-    fn call(&mut self, _: &mut Net, _: &[u8], answer: &mut [u8]) -> io::Result<Reply> {
+    /// From the journal, if it answers this call (its op and channel): the
+    /// VM's sockets are never used (the outside world isn't there).
+    fn call(&mut self, _: &mut Net, request: &[u8], answer: &mut [u8]) -> io::Result<Reply> {
         if self.records.is_empty() {
             return Err(diverged("the program asked for input past its end"));
         }
         let bytes = field(&mut self.records)?;
+        let (asked, got): (Request, Answer) = (read_head(request), read_head(bytes));
+        if (asked.op, asked.channel) != (got.op, got.channel) {
+            let (at, asked, got) =
+                (self.at, call(asked.op, asked.channel), call(got.op, got.channel));
+            return Err(diverged(&format!(
+                "position {at}: the run asked {asked}, the recording answered {got}"
+            )));
+        }
+        self.at += 1;
         let to = answer.get_mut(..bytes.len()).ok_or_else(|| diverged("a smaller buffer"))?;
         to.copy_from_slice(bytes);
         let left = self.until.as_mut().map(|left| {
@@ -224,10 +245,12 @@ mod tests {
             }
             Ok(())
         }
-        fn call(&mut self, _: &mut Net, _: &[u8], answer: &mut [u8]) -> io::Result<Reply> {
+        fn call(&mut self, _: &mut Net, request: &[u8], answer: &mut [u8]) -> io::Result<Reply> {
             let input = self.inputs.remove(0);
-            answer[..input.len()].copy_from_slice(input);
-            Ok(Reply::Bytes(input.len()))
+            let Request { op, channel, .. } = read_head(request);
+            write_head(answer, Answer { op, channel, result: input.len() as i64, time: 0 });
+            answer[ANSWER_HEAD..][..input.len()].copy_from_slice(input);
+            Ok(Reply::Bytes(ANSWER_HEAD + input.len()))
         }
     }
 
@@ -241,18 +264,18 @@ mod tests {
     /// A guest that echoes, prefixed, each answer it gets (a RECV of
     /// stdin's), until an empty one, or a pause.
     fn guest(host: &mut dyn Host) -> io::Result<Ran> {
-        let mut buf = [0u8; 16];
+        let mut buf = [0u8; 64];
         loop {
             let Reply::Bytes(n) =
                 host.call(&mut Net::default(), &request(RECV, STDIN), &mut buf)?
             else {
                 return Ok(Ran::Paused);
             };
-            if n == 0 {
+            if n == ANSWER_HEAD {
                 return Ok(Ran::Exited(Exit::Code(3)));
             }
             host.out(STDOUT, b"> ")?;
-            host.out(STDOUT, &buf[..n])?;
+            host.out(STDOUT, &buf[ANSWER_HEAD..n])?;
         }
     }
 
@@ -288,7 +311,7 @@ mod tests {
 
     /// One call of a replay of `records`, with a buffer of `size`.
     fn ask(replay: &mut Replay<Fake>, size: usize) -> io::Result<Reply> {
-        replay.call(&mut Net::default(), &[], &mut vec![0; size])
+        replay.call(&mut Net::default(), &request(RECV, STDIN), &mut vec![0; size])
     }
 
     /// No arguments, one empty one, and several read back as written.
@@ -313,8 +336,9 @@ mod tests {
     fn a_call_past_the_end_is_caught() {
         let journal = record();
         let mut replay = Replay::new(Fake::default(), parse(&journal).unwrap().1);
-        assert_eq!([0, 1, 2].map(|_| ask(&mut replay, 16).unwrap()), [2, 3, 0].map(Reply::Bytes));
-        let err = ask(&mut replay, 16).unwrap_err();
+        let answered = [2, 3, 0].map(|n| Reply::Bytes(ANSWER_HEAD + n));
+        assert_eq!([0, 1, 2].map(|_| ask(&mut replay, 64).unwrap()), answered);
+        let err = ask(&mut replay, 64).unwrap_err();
         assert!(err.to_string().ends_with("the program asked for input past its end"), "{err}");
     }
 
@@ -323,7 +347,7 @@ mod tests {
     fn an_early_exit_is_caught() {
         let journal = record();
         let mut replay = Replay::new(Fake::default(), parse(&journal).unwrap().1);
-        ask(&mut replay, 16).unwrap();
+        ask(&mut replay, 64).unwrap();
         let Err(err) = replay.finish() else { panic!("an early exit replayed") };
         assert!(err.to_string().ends_with("the program exited early"), "{err}");
     }
@@ -347,10 +371,22 @@ mod tests {
         let mut stopped = Replay::new(Fake::default(), records).until(2);
         assert_eq!(guest(&mut stopped).unwrap(), Ran::Paused);
         assert_eq!(stopped.host.output, b"> x\n");
-        assert_eq!(stopped.rest(), [0, 0, 0, 0]);
+        assert_eq!(answers(stopped.rest()), 1);
         assert_eq!(answers(records), 3);
         // The last answer's length, cut short.
         assert_eq!(answers(&records[..records.len() - 1]), 2);
+    }
+
+    /// A replay whose run makes another call than the recording answered
+    /// fails there, naming both.
+    #[test]
+    fn another_call_is_caught() {
+        let journal = record();
+        let mut replay = Replay::new(Fake::default(), parse(&journal).unwrap().1);
+        ask(&mut replay, 64).unwrap();
+        let err = replay.call(&mut Net::default(), &request(WAIT, 5), &mut [0; 64]).unwrap_err();
+        let want = "position 1: the run asked WAIT on 5, the recording answered RECV on 0";
+        assert!(err.to_string().ends_with(want), "{err}");
     }
 
     #[test]

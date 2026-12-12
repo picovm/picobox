@@ -59,8 +59,12 @@ stops (for a branch, a snapshot, or a replay's end) only after an
 answer, so a stopped one has no call in flight; every call is one
 request and
 one answer, each a fixed head and bytes (`Request`: the op, a channel, an
-argument, flags, the last two each op's own; `Answer`: a result, a count or -errno, and the host's
-time, on answers that bring something from outside: a WAIT's, a RECV's
+argument, flags, the last two each op's own; `Answer`: the call it
+answers, the request's op and channel, which it keeps in place (they are
+the request's first eight bytes, and abi's `write_answer` writes only the
+rest), so a
+journal of answers reads without a replay; a result, a count or -errno;
+and the host's time, on answers that bring something from outside: a WAIT's, a RECV's
 that isn't -errno; 0 on the rest). Only WAIT waits, for time to pass or
 a channel (STDIN too). There are no messages and no queues: a channel's bytes wait in
 the host socket's own buffers, which also do the flow control, until a

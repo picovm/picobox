@@ -49,7 +49,7 @@ fn call(
     write_head(&mut request, Request { op, channel, arg, flags });
     let mut answer = vec![0u8; HYPERCALL_BUF_SIZE];
     let Reply::Bytes(n) = host.call(net, &request, &mut answer).unwrap() else { panic!() };
-    let Answer { result, time } = read_head(&answer);
+    let Answer { result, time, .. } = read_head(&answer);
     (result, time, answer[ANSWER_HEAD..n].to_vec())
 }
 
@@ -109,7 +109,7 @@ fn stdin_is_waited_for() {
         write_head(&mut request, Request { op, channel: STDIN, arg: MOST, flags: 0 });
         let mut answer = vec![0u8; HYPERCALL_BUF_SIZE];
         let Reply::Bytes(n) = host.call(&mut net, &request, &mut answer).unwrap() else { panic!() };
-        let Answer { result, time } = read_head(&answer);
+        let Answer { result, time, .. } = read_head(&answer);
         (result, time, answer[ANSWER_HEAD..n].to_vec())
     };
     assert_eq!(request(RECV, &[]), (-libc::EAGAIN as i64, 0, vec![]));

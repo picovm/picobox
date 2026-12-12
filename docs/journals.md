@@ -35,6 +35,9 @@ recorded, then exits by itself:
 
 - a call when the journal has no answer left fails at once, "the
   program asked for input past its end";
+- a call other than the one the next answer names (each answer's head
+  holds its call's op and channel) fails there, "position 2008: the run
+  asked RECV on 5, the recording answered WAIT on 0";
 - an exit while answers are left fails there, "the program exited
   early";
 - an answer longer than the call's buffer fails, "a smaller buffer";

@@ -116,7 +116,7 @@ impl Net {
             _ => unreachable!("a call `Vm::run` answers itself"),
         };
         let outside = wait || recv_ && result >= 0;
-        write_head(answer, Answer { result, time: if outside { crate::host_time() } else { 0 } });
+        write_answer(answer, result, if outside { crate::host_time() } else { 0 });
         ANSWER_HEAD + extra
     }
 

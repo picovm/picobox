@@ -305,15 +305,15 @@ fn recording_to_a_fifo(fifo: &str) -> (String, std::fs::File, Vec<u8>) {
 }
 
 /// Fill the empty FIFO `pipe` but for room for the WAIT's answer a stop
-/// wakes (24 bytes), journaled before the stop is taken: the bytes put
-/// in. Whole pages, then all but 30 bytes of the last, which a write
+/// wakes (32 bytes), journaled before the stop is taken: the bytes put
+/// in. Whole pages, then all but 38 bytes of the last, which a write
 /// small enough fills up first.
 fn fill_but_a_wait(pipe: &std::fs::File) -> usize {
     use std::os::fd::AsRawFd;
     let size = unsafe { libc::fcntl(pipe.as_raw_fd(), libc::F_GETPIPE_SZ) } as usize;
     let mut writer = pipe;
-    writer.write_all(&vec![0; size - 30]).unwrap();
-    size - 30
+    writer.write_all(&vec![0; size - 38]).unwrap();
+    size - 38
 }
 
 fn mkfifo(path: &str) {
@@ -814,7 +814,7 @@ fn records_of(mut records: &[u8]) -> Vec<(i64, Vec<u8>)> {
     let mut answers = Vec::new();
     while let Some((len, rest)) = records.split_first_chunk() {
         let Some(answer) = rest.get(..u32::from_le_bytes(*len) as usize) else { break };
-        let result = i64::from_le_bytes(*answer.first_chunk().unwrap());
+        let kernook_abi::Answer { result, .. } = kernook_abi::read_head(answer);
         answers.push((result, answer[kernook_abi::ANSWER_HEAD..].to_vec()));
         records = &rest[answer.len()..];
     }

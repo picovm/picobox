@@ -28,8 +28,9 @@
 //! The guest and the host exchange bytes on numbered channels, by seven
 //! calls (docs/vmm.md), each synchronous: a request in HYPERCALL_BUF, a
 //! `Request` head (the op, a channel, an argument, flags) and the op's data;
-//! the answer in HYPERCALL_BUF, an `Answer` head (a result: a count, or
-//! -errno; the host's time) and the op's data; WAIT waits, for time to
+//! the answer in HYPERCALL_BUF, an `Answer` head (the request's op and
+//! channel; a result: a count, or -errno; the host's time) and the op's
+//! data; WAIT waits, for time to
 //! pass or for a channel (STDIN's input too), and a RECV of STDIN from a
 //! host that reads it blocking (`nook run -i`). All
 //! little-endian (`read_head` and `write_head` read and write the heads):
@@ -252,13 +253,23 @@ pub struct Request {
     pub flags: u32,
 }
 
-/// An answer's head: the result (a count, or -errno) and the host's time
-/// (ns since 1970, or 0: the guest's wall clock catches up to it; the one
-/// place real time comes in; see the calls above); the op's data follows.
+/// An answer's head: the call it answers (its request's op and channel,
+/// where they were, so a journal of answers reads alone), the result (a
+/// count, or -errno), and the host's time (ns since 1970, or 0: the
+/// guest's wall clock catches up to it; the one place real time comes in;
+/// see the calls above); the op's data follows.
 #[repr(C)]
 pub struct Answer {
+    pub op: u32,
+    pub channel: u32,
     pub result: i64,
     pub time: u64,
+}
+
+/// Answer the request in `buf` with `result` and `time`: its op and
+/// channel, where the answer's are, stay.
+pub fn write_answer(buf: &mut [u8], result: i64, time: u64) {
+    write_head(buf, Answer { result, time, ..read_head(buf) });
 }
 
 pub const REQUEST_HEAD: usize = size_of::<Request>();
