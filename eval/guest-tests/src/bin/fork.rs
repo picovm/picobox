@@ -3,7 +3,7 @@
 //! and collects the code; a variable both write stays separate, and so
 //! does the umask the child sets. Then many
 //! short-lived children: their memory must be freed, or the VM runs out.
-//! Then a parent spinning on sched_yield must not keep a sleeping child
+//! A pipe holds 64 KiB. Then a parent spinning on sched_yield must not keep a sleeping child
 //! from waking, and last, a vfork child ended by another of its threads
 //! must let its parent go on. First, getpgid(0) answers as getpgrp, and FIONREAD on a
 //! pipe.
@@ -12,6 +12,7 @@
 #![no_main]
 
 use core::ptr::null_mut;
+use guest::errno::*;
 use guest::linux::*;
 use guest::{println, syscall3};
 
@@ -107,6 +108,19 @@ fn main() -> u64 {
     });
     println!("a yielding parent let the sleeper wake: {woke}");
     guest::syscall6(__NR_wait4, u64::MAX, 0, 0, 0, 0, 0);
+
+    // A pipe holds 64 KiB, as Linux's: a writer that runs ahead of its
+    // reader waits (or gets EAGAIN), rather than filling memory.
+    syscall3(__NR_pipe2, fds.as_mut_ptr() as u64, O_NONBLOCK as u64, 0);
+    static BIG: [u8; 1 << 20] = [0; 1 << 20];
+    let took = guest::write(fds[1] as u64, &BIG);
+    let more = guest::write(fds[1] as u64, b"x");
+    println!(
+        "a pipe takes {took}, then {}",
+        if -more == EAGAIN as i64 { "EAGAIN" } else { "more" }
+    );
+    guest::close(fds[0] as u64);
+    guest::close(fds[1] as u64);
 
     // A vfork child ended by a thread other than its first: its parent
     // goes on (it waited forever).

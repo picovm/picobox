@@ -184,7 +184,12 @@ fn write_bytes(f: &FileRef, bytes: &[u8]) -> Result<u64> {
             drop(node);
             f.pos = (pos + bytes.len()) as u64;
         }
-        Kind::Pipe(stream) => return crate::proc::sigpipe(stream.write(bytes).map(|n| n as u64)),
+        Kind::Pipe(stream) => {
+            let nonblock = f.flags & O_NONBLOCK != 0;
+            let n =
+                stream.write(bytes).map_err(|e| if e == BLOCK && nonblock { EAGAIN } else { e });
+            return crate::proc::sigpipe(n.map(|n| n as u64));
+        }
         Kind::EventFd(count, _) => {
             let add = u64::from_le_bytes(bytes.get(..8).ok_or(EINVAL)?.try_into().unwrap());
             *count = count.checked_add(add).ok_or(EAGAIN)?;
@@ -487,8 +492,17 @@ pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Re
     }
     let at =
         |off: u64| (off != 0).then(|| u64::from_le_bytes(user_bytes(off, 8).try_into().unwrap()));
+    // No more than a pipe out has room for: what was read would be lost.
+    let room = match &out.borrow().node.borrow().kind {
+        Kind::Pipe(stream) => stream.room(),
+        Kind::Inet(socket) => crate::net::room(socket),
+        _ => usize::MAX,
+    };
+    if room == 0 {
+        return Err(if out.borrow().flags & O_NONBLOCK != 0 { EAGAIN } else { BLOCK });
+    }
     let mut buf = [0u8; 4096];
-    let len = (count as usize).min(buf.len());
+    let len = (count as usize).min(buf.len()).min(room);
     let pos = at(in_off).unwrap_or(input.borrow().pos);
     let n = read_at(&input.borrow(), &mut buf[..len], pos)?;
     let bytes = &buf[..n as usize];

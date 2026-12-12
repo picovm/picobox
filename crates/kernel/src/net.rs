@@ -360,11 +360,17 @@ pub fn recv(socket: &SocketRef, out: &mut [u8], nonblock: bool) -> Result<(u64, 
     }
 }
 
+/// How much a send may put in now (the in-guest stream's room).
+pub fn room(socket: &SocketRef) -> usize {
+    socket.borrow().stream.as_ref().map_or(usize::MAX, Stream::room)
+}
+
 /// A send, to `to` if not empty, or else to the peer.
 pub fn send(socket: &SocketRef, bytes: &[u8], to: &[u8], nonblock: bool) -> Result<u64> {
     let mut s = socket.borrow_mut();
     if let Some(stream) = &s.stream {
-        return stream.write(bytes).map(|n| n as u64);
+        let n = stream.write(bytes).map_err(|e| if e == BLOCK && nonblock { EAGAIN } else { e });
+        return n.map(|n| n as u64);
     }
     let host = s.host.ok_or(if to.is_empty() { ENOTCONN } else { ENETUNREACH })?;
     let room = IO_BUF_SIZE - 8 - 4 - to.len();
@@ -405,7 +411,10 @@ fn send_to(peer: &Peer, bytes: &[u8], to: &[u8], flags: u64) -> Result<u64> {
             send(s, bytes, to, *nonblock)
         }
         Peer::Inet(s, nonblock) => crate::proc::sigpipe(send(s, bytes, to, *nonblock)),
-        Peer::Pair(fd, _) => crate::file::write_from(*fd, bytes), // never waits
+        Peer::Pair(fd, nonblock) => match crate::file::write_from(*fd, bytes) {
+            Err(BLOCK) if *nonblock => Err(EAGAIN),
+            r => r,
+        },
     }
 }
 

@@ -9,7 +9,7 @@ pub mod fd;
 pub mod file;
 pub mod poll;
 
-use crate::{Global, Result};
+use crate::{BLOCK, Global, Result};
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::rc::{Rc, Weak};
 use alloc::vec::Vec;
@@ -66,6 +66,9 @@ pub enum Kind {
     Epoll(crate::poll::Epoll),
 }
 
+/// What a pipe holds, as Linux's.
+pub const CAPACITY: usize = 64 << 10;
+
 /// The counts are of open files (shared by dup and fork) on each end.
 pub struct Pipe {
     pub buf: VecDeque<u8>,
@@ -83,8 +86,7 @@ impl Pipe {
 
 /// One end of a byte stream inside the guest: a pipe's end reads or writes
 /// its buffer; a socketpair's end, or a loopback connection's, reads one
-/// and writes the other's. Pipes have unbounded buffers, so writers never
-/// block.
+/// and writes the other's.
 pub struct Stream {
     pub rx: Option<PipeRef>,
     pub tx: Option<PipeRef>,
@@ -104,17 +106,35 @@ impl Stream {
         for (o, b) in out.iter_mut().zip(pipe.buf.drain(..n)) {
             *o = b;
         }
+        crate::proc::event(); // room for a writer
         Some(n)
     }
 
+    /// A pipe holds `CAPACITY`: a writer that runs ahead of its reader
+    /// waits (BLOCK) rather than filling memory (and `yes | head` never let
+    /// head run). A write of up to 4 KiB goes in whole, as POSIX has it; a
+    /// larger one takes what fits, so that poll's writable (4 KiB of room)
+    /// means some of any write goes in.
     pub fn write(&self, bytes: &[u8]) -> Result<usize> {
         let mut pipe = self.tx.as_ref().ok_or(EBADF)?.borrow_mut();
         if pipe.readers == 0 {
             return Err(EPIPE); // and SIGPIPE: see proc::sigpipe
         }
-        pipe.buf.extend(bytes);
+        let room = CAPACITY - pipe.buf.len();
+        if room == 0 || bytes.len() <= 4096 && bytes.len() > room {
+            return Err(BLOCK);
+        }
+        let n = bytes.len().min(room);
+        pipe.buf.extend(&bytes[..n]);
         crate::proc::event();
-        Ok(bytes.len())
+        Ok(n)
+    }
+
+    /// How much a write may put in now (no limit with no reader left: it
+    /// fails, EPIPE).
+    pub fn room(&self) -> usize {
+        let room = |p: &Pipe| if p.readers == 0 { usize::MAX } else { CAPACITY - p.buf.len() };
+        self.tx.as_ref().map_or(0, |p| room(&p.borrow()))
     }
 
     /// Whether a read, and a write, would go ahead now.
@@ -123,7 +143,7 @@ impl Stream {
             let p = p.borrow();
             !p.buf.is_empty() || p.writers == 0
         });
-        let write = self.tx.as_ref().is_some_and(|p| p.borrow().readers > 0);
+        let write = self.room() >= 4096; // or no reader left: EPIPE
         (read, write)
     }
 }

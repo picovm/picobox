@@ -39,10 +39,15 @@ input comes (poll says it is always readable). 1 and 2 are the VMM's
 pipe, as without `-t`.
 `sendfile` and `splice` copy between fds as a read and a write (GNU grep
 drains its input into `/dev/null` with `splice`): a file's position moves
-by what was written, but a pipe's bytes are gone if the write fails. `readv` and `writev`
+by what was written, and a read takes no more than a pipe or socket out
+has room for. `readv` and `writev`
 take the buffers in turn and stop at a short
 transfer, as Linux does: a socket takes what it can, and the program
-writes the rest. Pipes have unbounded buffers, so writers never block, and writing with no
+writes the rest. A pipe holds 64 KiB, as Linux's (`fs::CAPACITY`): a
+write of up to 4 KiB goes in whole or waits for room (`EAGAIN` with
+`O_NONBLOCK` or `MSG_DONTWAIT`), a larger one takes what fits; unbounded, a writer running
+ahead of its reader filled memory, and `yes | head` never let `head` run
+(the scheduler switches only when a thread blocks). Writing with no
 readers left is `EPIPE` and SIGPIPE to the writer (`proc::sigpipe`; a
 `send` with `MSG_NOSIGNAL` on an internet socket gets none, on a
 socketpair one still); a read blocks while the pipe
@@ -92,7 +97,7 @@ Those are the only files in `/proc`. `renameat2` takes `RENAME_NOREPLACE` and
 itself (EINVAL).
 
 `fs/poll.rs` has readiness: a pipe's or socketpair's end is readable with
-data or no writers left and writable with readers left, an eventfd (a
+data or no writers left and writable with 4 KiB of room or no readers left (`EPIPE`), an eventfd (a
 counter) readable with a count, an internet socket as the network section
 says, everything else always. `ppoll`, `poll` (x86-64's, with a timeout
 in ms), `pselect6`, `select` (x86-64's, with a timeval; neither writes back
