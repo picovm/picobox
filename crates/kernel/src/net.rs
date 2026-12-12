@@ -33,13 +33,18 @@ static CHANNELS: Global<BTreeMap<u32, u64>> = Global::new(BTreeMap::new());
 const GONE: u64 = u64::MAX;
 
 /// The host channels the last WAIT listed (the current poll's, for
-/// `ask`), sorted, with the events it awaited, and what each is ready
-/// for: one WAIT for all of them, and each socket's `ready` takes its
-/// answer. A WAIT is a VM exit, and one per socket was most of what idle
-/// Chromes' VM did (their epoll_waits retried over ten sockets each:
-/// the measurements, "An idle Chrome").
-static ASKED: Global<Vec<(u32, u32)>> = Global::new(Vec::new());
-static ANSWERS: Global<Vec<u32>> = Global::new(Vec::new());
+/// `ask`), sorted: one WAIT for all of them, and each socket's `ready`
+/// takes its answer. A WAIT is a VM exit, and one per socket was most of
+/// what idle Chromes' VM did (their epoll_waits retried over ten sockets
+/// each: the measurements, "An idle Chrome").
+static ASKED: Global<Vec<Asked>> = Global::new(Vec::new());
+
+/// A channel a WAIT listed, the events it awaited, and what it is ready for.
+struct Asked {
+    id: u32,
+    events: u32,
+    answer: u32,
+}
 
 /// The current syscall found `channel` not ready for `events` (or awaits
 /// its next EDGE): what its thread waits on if it blocks (`wait`).
@@ -286,8 +291,8 @@ impl Outbound {
     pub fn ready(&mut self) -> ((bool, bool), u32) {
         // A datagram socket's before it sends (a stream's is `socket::ready`'s).
         let Some(id) = self.channel().map(|c| c.id) else { return ((false, true), 0) };
-        let at = ASKED.get().binary_search_by_key(&id, |&(id, _)| id).unwrap();
-        let events = ANSWERS.get()[at];
+        let at = ASKED.get().binary_search_by_key(&id, |a| a.id).unwrap();
+        let events = ASKED.get()[at].answer;
         awaits(id, (POLLIN | POLLOUT) & !events);
         ((events & POLLIN != 0, events & POLLOUT != 0), events & (POLLERR | POLLHUP))
     }
@@ -315,27 +320,28 @@ pub fn wait(timeout: Option<u64>, awaited: impl Iterator<Item = (u32, u32)>) -> 
 /// One WAIT for `channels` and the events each awaits, a channel listed
 /// twice (two threads' waits, a poll's two fds of a socket) once, for
 /// both's events, so many threads waiting on the same channels don't
-/// outgrow HYPERCALL_BUF; the answers in ANSWERS. The ready ones' keys
+/// outgrow HYPERCALL_BUF; the answers in ASKED. The ready ones' keys
 /// (`sched::wake_bit`; 0: none).
 fn wait_for(timeout: u64, channels: impl Iterator<Item = (u32, u32)>) -> u64 {
-    let (asked, answers) = (ASKED.get(), ANSWERS.get());
+    let asked = ASKED.get();
     asked.clear();
-    asked.extend(channels);
-    answers.clear();
+    asked.extend(channels.map(|(id, events)| Asked { id, events, answer: 0 }));
     if asked.is_empty() {
         return 0;
     }
-    asked.sort_unstable();
-    asked.dedup_by(|(id, events), (kept, all)| {
-        let duplicate = id == kept;
+    asked.sort_unstable_by_key(|a| a.id);
+    asked.dedup_by(|a, kept| {
+        let duplicate = a.id == kept.id;
         if duplicate {
-            *all |= *events;
+            kept.events |= a.events;
         }
         duplicate
     });
-    answers.extend(vmm::wait(timeout, asked));
+    let answers = vmm::wait(timeout, asked.iter().map(|a| (a.id, a.events)));
     let mut ready = 0;
-    for (&(id, _), &events) in asked.iter().zip(answers.iter()) {
+    for (a, answer) in asked.iter_mut().zip(answers) {
+        let (id, events) = (a.id, u32::from_le_bytes(*answer));
+        a.answer = events;
         let key = sched::wake_bit(id as usize);
         if events & EDGE != 0 {
             // A thread may wait for it (an EPOLLET entry, poll.rs), which

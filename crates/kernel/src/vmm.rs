@@ -114,19 +114,22 @@ pub const WAIT_ROOM: usize = (MAX_SEND - size_of::<u64>()) / 8;
 /// took), until one of `channels` (each a channel, listed once, and the
 /// events awaited: POLL*, and EDGE) is ready: what each is ready for (an
 /// error or a hangup counts as what it awaits, for whoever reads or writes
-/// to find), in their order, read from the answer in place.
-pub fn wait(timeout: u64, channels: &[(u32, u32)]) -> impl Iterator<Item = u32> {
+/// to find), in their order: little-endian u32s, the answer in place (a
+/// slice, so the caller may write to what `channels` borrowed).
+pub fn wait(timeout: u64, channels: impl Iterator<Item = (u32, u32)>) -> &'static [[u8; 4]] {
+    let mut n = 0;
     let (_, answer) = call_with(WAIT, 0, 0, 0, |buf| {
         let (head, entries) = buf.split_at_mut(size_of::<u64>());
         head.copy_from_slice(&timeout.to_le_bytes());
         // Each entry a channel, then its events.
         let entries = entries.as_chunks_mut::<4>().0.as_chunks_mut::<2>().0;
-        for (n, &(id, events)) in channels.iter().enumerate() {
+        for (id, events) in channels {
             entries[n] = [id.to_le_bytes(), events.to_le_bytes()];
+            n += 1;
         }
-        size_of::<u64>() + channels.len() * 8
+        size_of::<u64>() + n * 8
     });
-    answer.as_chunks::<4>().0[..channels.len()].iter().map(|e| u32::from_le_bytes(*e))
+    &answer.as_chunks::<4>().0[..n]
 }
 
 /// Bytes out on STDOUT, STDERR, or LOG, all taken (their count returned),
