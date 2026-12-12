@@ -4,6 +4,7 @@
 //! a VM in-process with a host that feeds it input and keeps its output
 //! (`Captured`).
 
+use host::journal::{self, Header, Record, Replay};
 use host::store::EARLIEST;
 use host::{Exit, Host, Mmap, Run, Vm};
 use serde_json::Value;
@@ -171,6 +172,12 @@ pub struct Captured {
 }
 
 impl Captured {
+    /// Stdin all at once, or none.
+    pub fn stdin(stdin: Option<&[u8]>) -> Captured {
+        let input = stdin.map(|s| Some(s.to_vec())).into_iter().collect();
+        Captured { input, ..Captured::default() }
+    }
+
     /// Stdin a line at a time; when they run out, the VM pauses.
     pub fn lines(lines: &[&str]) -> Captured {
         let input = lines.iter().map(|l| Some(l.as_bytes().to_vec())).chain([None]).collect();
@@ -214,19 +221,24 @@ impl Host for Captured {
 /// A fresh VM to run `cmd` on `image`, as a test does: the earliest wall
 /// clock, the usual RAM, stdin if `stdin`, and the kernel's log (tests read it).
 pub fn boot(image: &Mmap, cmd: &[&str], env: &[&str], cwd: &str, stdin: bool) -> Vm {
+    host::boot(image, &test_run(cmd, env, cwd, stdin), true).unwrap()
+}
+
+fn test_run(cmd: &[&str], env: &[&str], cwd: &str, stdin: bool) -> Run {
     let strings = |v: &[&str]| v.iter().map(|s| s.to_string()).collect();
-    let run = Run {
+    Run {
         cmd: strings(cmd),
         env: strings(env),
         cwd: cwd.into(),
         time: EARLIEST,
         stdin,
         memory: host::RAM_SIZE,
-    };
-    host::boot(image, &run, true).unwrap()
+    }
 }
 
-/// Run `cmd` on `image` in the VM twice; both runs must match exactly.
+/// Run `cmd` on `image` in the VM, recorded, and replay it; both must
+/// match exactly. Two live runs needn't: the network brings in the host's
+/// time and which socket is ready first.
 pub fn vm(image: &Mmap, cmd: &[&str]) -> Outcome {
     let env = [&format!("PATH={}", host::store::DEFAULT_PATH)[..]];
     vm_log(image, cmd, &env, "/", None).0
@@ -241,8 +253,14 @@ pub fn vm_log(
     cwd: &str,
     stdin: Option<&[u8]>,
 ) -> (Outcome, String) {
-    let first = run(image, cmd, env, cwd, stdin);
-    assert_eq!(first, run(image, cmd, env, cwd, stdin), "{cmd:?}: two runs in the VM differ");
+    let header = Header { image: String::new(), run: test_run(cmd, env, cwd, stdin.is_some()) };
+    let mut journal = Vec::new();
+    let record = Record::new(Captured::stdin(stdin), &mut journal, &header).unwrap();
+    let first = run_on(image, &header.run, record, Record::finish);
+    let (_, records) = journal::parse(&journal).unwrap();
+    let replay = Replay::new(Captured::default(), records);
+    let again = run_on(image, &header.run, replay, Replay::finish);
+    assert_eq!(first, again, "{cmd:?}: a run in the VM and its replay differ");
     // Shown for failing tests, or all with `-- --nocapture`.
     let (out, log) = &first;
     print!("$ {}\n{}{log}[{:?}]\n", cmd.join(" "), out.output, out.exit);
@@ -258,10 +276,21 @@ pub fn run(
     cwd: &str,
     stdin: Option<&[u8]>,
 ) -> (Outcome, String) {
-    let mut vm = boot(image, cmd, env, cwd, stdin.is_some());
-    let input = stdin.map(|s| Some(s.to_vec())).into_iter().collect();
-    let mut host = Captured { input, ..Captured::default() };
+    let run = test_run(cmd, env, cwd, stdin.is_some());
+    run_on(image, &run, Captured::stdin(stdin), |host, _| Ok(host))
+}
+
+/// Run `run` on `image`, served by `host`, a `Captured` or a journal
+/// wrapping one, which `finish` unwraps.
+fn run_on<H: Host>(
+    image: &Mmap,
+    run: &Run,
+    mut host: H,
+    finish: impl FnOnce(H, &Exit) -> io::Result<Captured>,
+) -> (Outcome, String) {
+    let mut vm = host::boot(image, run, true).unwrap();
     let exit = vm.run(&mut host).unwrap();
+    let host = finish(host, &exit).unwrap();
     let output = String::from_utf8_lossy(&host.output).into();
     (Outcome { output, exit }, String::from_utf8_lossy(&host.log).into_owned())
 }
