@@ -94,6 +94,13 @@ cargo test                 # builds the kernel and guest programs, runs them in 
 ./wl.sh run <program>      # build wl if needed and run a static Linux program
 ```
 
+For example, with the test programs:
+
+```sh
+cargo build --release -p worldline-guest-tests --target aarch64-unknown-none
+./wl.sh run target/aarch64-unknown-none/release/hello   # prints Hello, world!
+```
+
 The kernel and guest programs build for bare-metal targets. The VMM
 depends on them as artifact dependencies (nightly `bindeps`), so cargo
 builds each for its own target and the VMM embeds the kernel.
