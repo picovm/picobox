@@ -5,10 +5,13 @@
 //! under /; natively, it runs in a directory holding FIXTURE. Programs use
 //! relative paths, so both see the same files.
 
-use host::{Exit, Mmap};
-use kernook_tests::{BUILD, Content, Outcome, image_of, vm, vm_log, vm_trace};
-use std::io::{Read, Write};
+use host::journal::{Header, Record};
+use host::{Exit, Host, Mmap};
+use kernook_tests::{BUILD, Captured, Content, Outcome, image_of, replay, run_on, test_run};
+use kernook_tests::{vm, vm_log, vm_trace};
+use std::io::{self, Read, Write};
 use std::net::TcpListener;
+use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::{PoisonError, RwLock};
@@ -405,20 +408,61 @@ fn inet() {
 /// that large (select.rs's n past the table reads it), so it runs alone.
 static FDS: RwLock<()> = RwLock::new(());
 
+/// A host whose stdin never has anything yet (`Host::input`, a pipe never
+/// written, its writer kept so it never reads as ended): a reader of it
+/// awaits STDIN in the idle wait's WAIT.
+struct NothingYet {
+    captured: Captured,
+    input: io::PipeReader,
+    _writer: io::PipeWriter,
+}
+
+impl Host for NothingYet {
+    fn out(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()> {
+        self.captured.out(channel, bytes)
+    }
+    fn read(&mut self, _: &mut [u8]) -> io::Result<Option<usize>> {
+        Err(io::ErrorKind::WouldBlock.into())
+    }
+    fn input(&self) -> i32 {
+        self.input.as_raw_fd()
+    }
+    fn now(&mut self) -> io::Result<u64> {
+        Ok(0)
+    }
+}
+
 /// Only in the VM: natively nothing is refused (Linux has no such limit).
-/// The 811 refusals are logged once.
+/// 812 refusals, not 9,000 less 8,189: STDIN's entry takes one of the
+/// WAIT's places (a fact of the design), so a blocked stdin reader beside
+/// every channel awaited still fits (it overran the WAIT, a kernel panic,
+/// when STDIN's place wasn't counted). Logged once.
 #[test]
 fn manychannels() {
     let (out, log) = {
         let _alone = FDS.write().unwrap_or_else(PoisonError::into_inner);
-        vm_log(&image(&program("manychannels")), &["/prog"], &[], "/", None)
+        let header = Header {
+            image: String::new(),
+            run: test_run(&["/prog"], &[], "/"),
+            log: Default::default(),
+        };
+        let image = image(&program("manychannels"));
+        let (input, _writer) = io::pipe().unwrap();
+        let host = NothingYet { captured: Captured::default(), input, _writer };
+        let mut journal = Vec::new();
+        let record = Record::new(host, &mut journal, &header);
+        let finish = |record: Record<NothingYet, _>, _: &Exit| record.finish().map(|h| h.captured);
+        let first = run_on(&image, &header.run, host::Log::On, record.unwrap(), finish);
+        assert_eq!(first, replay(&image, &journal, host::Log::On), "a run and its replay differ");
+        first
     };
     assert_eq!(log.matches("missing more than 8189 host channels at once").count(), 1, "{log}");
     let mut expected: String =
         (0..8).map(|i| format!("process {i}: 0 connects EADDRNOTAVAIL\n")).collect();
-    expected += "process 8: 811 connects EADDRNOTAVAIL\n\
+    expected += "process 8: 812 connects EADDRNOTAVAIL\n\
         9 polls of 1000 sockets each at once found [0, 0, 0, 0, 0, 0, 0, 0, 0]\n\
-        then a connect: 0\n";
+        then a connect: 0\n\
+        the reader killed: 0x9\n";
     assert_eq!((out.output.as_str(), out.exit), (expected.as_str(), Exit::Code(0)));
 }
 

@@ -96,13 +96,13 @@ impl Drop for Channel {
 }
 
 /// Dial `to` on a new channel, the lowest free one (a stream's connect goes
-/// on); an error dials nothing. No more than one WAIT carries
-/// (`vmm::WAIT_ROOM`): one past them could never be waited on. Refused as
-/// a connect is when Linux's local ports run out.
+/// on); an error dials nothing. No more, STDIN's among them, than one WAIT
+/// carries (`vmm::WAIT_ROOM`): one past them could never be waited on (a
+/// reader of stdin awaits STDIN beside them). Refused as a connect is when
+/// Linux's local ports run out.
 fn dial(kind: u32, to: &[u8]) -> Result<Channel> {
     let channels = CHANNELS.get();
-    // STDIN's entry is the one more.
-    if channels.len() > vmm::WAIT_ROOM {
+    if channels.len() == vmm::WAIT_ROOM {
         crate::missing!("more than {} host channels at once", vmm::WAIT_ROOM);
         return Err(EADDRNOTAVAIL);
     }
