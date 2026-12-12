@@ -18,7 +18,8 @@ pub fn dev_read(number: u32, out: &mut [u8]) -> usize {
         // A page at a time, as time::random: a buffer running into a gap
         // stops there, not after a length the program may make huge.
         DEV_ZERO => {
-            for page in out.chunks_mut(4096).take_while(|_| !mm::absorbed()) {
+            for page in out.chunks_mut(crate::frame::PAGE as usize).take_while(|_| !mm::absorbed())
+            {
                 page.fill(0);
             }
         }

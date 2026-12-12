@@ -342,7 +342,7 @@ fn user_strings(mut ptr: u64, room: &mut usize) -> Result<Vec<Vec<u8>>> {
             break;
         }
         // Linux's MAX_ARG_STRLEN: an agent's command can be a whole file.
-        let s = mm::cstr(s, 32 * 4096, E2BIG)?;
+        let s = mm::cstr(s, 32 * frame::PAGE as usize, E2BIG)?;
         *room = room.checked_sub(s.len() + 1 + size_of::<u64>()).ok_or(E2BIG)?;
         strings.push(s.to_vec());
         ptr += 8;

@@ -5,11 +5,11 @@ edition.workspace = true
 
 # The reader is `no_std`: the guest kernel reads images in place. The
 # builder needs an allocator, which the kernel lacks, so it is behind `std`.
-[features]
-std = []
-
 [dependencies]
 kernook-abi.workspace = true
+
+[features]
+std = []
 
 [lib]
 test = false

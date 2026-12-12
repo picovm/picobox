@@ -389,7 +389,7 @@ fn own(
         Some(from) => {
             let journal = format!("{}.{id}", from.name);
             let mut out = private_file(&journal)?;
-            io::copy(&mut io::BufReader::with_capacity(1 << 20, from), &mut out)?;
+            io::copy(&mut io::BufReader::with_capacity(checkpoint::JOURNAL_CHUNK, from), &mut out)?;
             host.set_out(Box::new(out));
             Some(journal)
         }

@@ -187,6 +187,8 @@ mod tests {
         At, IMPLIED, Merged, OPAQUE, S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, layer, merge, root,
     };
     use std::collections::HashMap;
+
+    const PAGE: usize = kernook_image::PAGE as usize;
     use std::fs;
     use std::io::Write;
     use std::path::{Path, PathBuf};
@@ -284,8 +286,6 @@ mod tests {
         view.check_parents();
         Ok(view)
     }
-
-    const PAGE: usize = 4096;
 
     /// An image's layers, and its metadata.
     struct View(Vec<crate::Layer>, crate::Layer);

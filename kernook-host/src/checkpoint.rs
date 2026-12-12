@@ -69,11 +69,14 @@ pub fn journal(input: &mut dyn Read, len: u64) -> io::Result<Vec<u8>> {
     Ok(journal)
 }
 
+/// How much of a journal a copy or a compare holds at once.
+pub const JOURNAL_CHUNK: usize = 1 << 20;
+
 /// Whether the journal so far, after `header` in `input`, is `prefix`
 /// (`header`'s length long), streamed: read a chunk at a time up to the
 /// first that differs.
 pub fn journal_is(input: &mut dyn Read, prefix: &[u8]) -> io::Result<bool> {
-    let mut chunk = vec![0; 1 << 20];
+    let mut chunk = vec![0; JOURNAL_CHUNK];
     for expected in prefix.chunks(chunk.len()) {
         let read = &mut chunk[..expected.len()];
         input.read_exact(read)?;
@@ -128,7 +131,7 @@ fn u64_of(input: &mut dyn Read) -> io::Result<u64> {
 fn write_journal(out: &mut dyn Write, journal: Option<SoFar>) -> io::Result<()> {
     let Some(journal) = journal else { return out.write_all(&0u64.to_le_bytes()) };
     out.write_all(&journal.len.to_le_bytes())?;
-    io::copy(&mut io::BufReader::with_capacity(1 << 20, journal), out)?;
+    io::copy(&mut io::BufReader::with_capacity(JOURNAL_CHUNK, journal), out)?;
     Ok(())
 }
 

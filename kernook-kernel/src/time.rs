@@ -169,7 +169,7 @@ pub fn getrandom(buf: u64, len: u64, flags: u64) -> Result<u64> {
 /// runs into a gap stops there, its fault absorbed, not after a length the
 /// program may make huge.
 pub fn random(out: &mut [u8]) {
-    for page in out.chunks_mut(4096).take_while(|_| !mm::absorbed()) {
+    for page in out.chunks_mut(crate::frame::PAGE as usize).take_while(|_| !mm::absorbed()) {
         for b in page {
             *b = xorshift(RANDOM.get()) as u8;
         }

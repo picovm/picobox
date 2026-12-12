@@ -104,7 +104,7 @@ impl Mmap {
     /// from the top down) and an idle shell holds a few hundred KB: whole
     /// 2 MiB pages there would cost each VM MBs for nothing.
     pub fn memory(ram: usize, image: &Image) -> io::Result<Self> {
-        const SMALL_TOP: usize = 2 << 20;
+        const SMALL_TOP: usize = HUGE_PAGE_SIZE as usize;
         let huge = HUGE_PAGE_SIZE as usize;
         let image_len =
             image.files.iter().fold(0usize, |end, (_, len)| end.next_multiple_of(huge) + len);
@@ -116,7 +116,7 @@ impl Mmap {
         // host addresses agree within it. The tail is unmapped after: left,
         // it merged with writable memory mapped just past it (another VM's
         // RAM, in tests), which smaps then counted as this VM's.
-        let mut m = Self::new(len.next_multiple_of(2 << 20), prot, flags, -1)?;
+        let mut m = Self::new(len.next_multiple_of(HUGE_PAGE_SIZE as usize), prot, flags, -1)?;
         unsafe { libc::munmap(m.ptr.add(len).cast(), m.len - len) };
         m.len = len;
         let low = kernook_abi::small_pages_end(len as u64, image.dinodes) as usize;

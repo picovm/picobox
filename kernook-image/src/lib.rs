@@ -57,9 +57,9 @@ pub use builder::{Builder, Kind, Node};
 #[cfg(feature = "std")]
 pub use merge::{At, Merged, merge, root, write_meta};
 
-/// A page: where each file's data, a layer's tree, and an image's layers
-/// start.
-pub const PAGE: u64 = 4096;
+/// A page, the guest's (the kernel maps the image's pages as they are):
+/// where each file's data, a layer's tree, and an image's layers start.
+pub const PAGE: u64 = kernook_abi::PAGE_SIZE;
 
 pub const S_IFMT: u32 = 0o170000;
 pub const S_IFDIR: u32 = 0o040000;
