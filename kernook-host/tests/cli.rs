@@ -1147,71 +1147,87 @@ fn remove_an_image() {
     let pulled = home.join("pulled");
     host::store::pull(&pulled, &pinned).unwrap();
     let blobs = pulled.join("oci/blobs/sha256");
-    let layout = home.join("layout");
-    std::fs::create_dir_all(layout.join("blobs/sha256")).unwrap();
     let manifest = std::fs::read(blobs.join(hex)).unwrap();
     let parsed: serde_json::Value = serde_json::from_slice(&manifest).unwrap();
     let named = parsed["layers"].as_array().unwrap().iter().chain([&parsed["config"]]);
     let named = named.map(|d| d["digest"].as_str().unwrap().strip_prefix("sha256:").unwrap());
     let named: Vec<&str> = named.chain([hex]).collect();
-    // `load` moves the blobs in: a second load needs them again.
-    let copy_layout = || {
-        for blob in &named {
-            std::fs::copy(blobs.join(blob), layout.join("blobs/sha256").join(blob)).unwrap();
-        }
-    };
-    copy_layout();
-    let descriptor = serde_json::json!({"mediaType": parsed["mediaType"], "digest": format!("sha256:{hex}"), "size": manifest.len()});
-    std::fs::write(
-        layout.join("index.json"),
-        serde_json::json!({"manifests": [descriptor]}).to_string(),
-    )
-    .unwrap();
+    let files: Vec<(String, Vec<u8>)> = (named.iter())
+        .map(|blob| (format!("blobs/sha256/{blob}"), std::fs::read(blobs.join(blob)).unwrap()))
+        .collect();
+    let save = docker_save(&parsed["mediaType"], hex, manifest.len(), files);
     let nook = |args: &[&str]| nook_command().env("HOME", &home).args(args).output().unwrap();
-    assert!(nook(&["load", layout.to_str().unwrap(), "localhost/rmi"]).status.success());
+    assert!(load(&home, "localhost/rmi", &save).status.success());
     assert_eq!(nook(&["run", "localhost/rmi", "echo", "hi"]).stdout, b"hi\n");
     // The same image by another name stays while that name does, as docker
     // rmi leaves an image another tag names.
-    copy_layout();
-    assert!(nook(&["load", layout.to_str().unwrap(), "localhost/other"]).status.success());
+    assert!(load(&home, "localhost/other", &save).status.success());
     assert!(nook(&["rmi", "localhost/other"]).status.success());
     assert_eq!(nook(&["run", "localhost/rmi", "echo", "hi"]).stdout, b"hi\n");
     assert!(!nook(&["run", "localhost/other", "true"]).status.success(), "a removed name ran");
     assert!(nook(&["rmi", "localhost/rmi"]).status.success());
     let store = home.join(".local/share/kernook");
-    let left = |dir: &str| -> Vec<String> {
-        let files = std::fs::read_dir(store.join(dir)).unwrap();
+    let left = |dir: std::path::PathBuf| -> Vec<String> {
+        let files = std::fs::read_dir(dir).unwrap();
         files.map(|f| f.unwrap().file_name().into_string().unwrap()).collect()
     };
+    assert_eq!(left(host::store::converted(&store, "")), Vec::<String>::new(), "a layer is left");
     // Our layer, which every image gets, stays: no image names it.
-    let ours = left("layers");
-    assert!(ours.iter().all(|f| f.starts_with("ours.")), "our layers are left: {ours:?}");
-    assert_eq!(left("oci/blobs/sha256"), Vec::<String>::new(), "a blob is left");
+    assert_eq!(left(host::store::meta_path(&store, "")), ["ours"], "metadata is left");
+    assert_eq!(left(host::store::blob(&store, "")), Vec::<String>::new(), "a blob is left");
     assert!(!nook(&["run", "localhost/rmi", "true"]).status.success(), "a removed image ran");
     assert!(!nook(&["rmi", "localhost/rmi"]).status.success(), "no such image, removed");
     std::fs::remove_dir_all(&home).unwrap();
 }
 
-/// A loaded layout's manifest is checked as a pull checks one: one
-/// without layers or a config (here `{}`) fails `nook run` with a
-/// message, not a panic.
+/// What `docker save` writes: an OCI layout as a tar, `files` its blobs
+/// (each `blobs/sha256/<hex>` and its bytes) and its index naming manifest
+/// `hex` (`size` bytes, of `media_type`).
+fn docker_save(
+    media_type: &serde_json::Value,
+    hex: &str,
+    size: usize,
+    files: Vec<(String, Vec<u8>)>,
+) -> Vec<u8> {
+    let descriptor = serde_json::json!({"mediaType": media_type, "digest": format!("sha256:{hex}"), "size": size});
+    let index = serde_json::json!({"manifests": [descriptor]}).to_string();
+    let mut save = tar::Builder::new(Vec::new());
+    for (path, bytes) in files.iter().chain([&("index.json".into(), index.into_bytes())]) {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(bytes.len() as u64);
+        header.set_mode(0o644);
+        save.append_data(&mut header, path, &bytes[..]).unwrap();
+    }
+    save.into_inner().unwrap()
+}
+
+/// `nook load reference` of `save`, on its stdin, in the store under `home`.
+fn load(home: &std::path::Path, reference: &str, save: &[u8]) -> std::process::Output {
+    let mut load = nook_command();
+    load.env("HOME", home).args(["load", reference]);
+    load.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = load.spawn().unwrap();
+    child.stdin.take().unwrap().write_all(save).unwrap();
+    child.wait_with_output().unwrap()
+}
+
+/// A loaded image's manifest is checked as a pull checks one: one without
+/// layers or a config (here `{}`) fails `nook load` with a message, not a
+/// panic, and names nothing.
 #[test]
-fn a_bad_manifest_fails_the_run() {
+fn a_bad_manifest_fails_the_load() {
     let home = std::env::temp_dir().join(format!("nook-bad-manifest-{}", std::process::id()));
-    let layout = home.join("layout");
-    std::fs::create_dir_all(layout.join("blobs/sha256")).unwrap();
     let manifest = b"{}";
     let digest = ring::digest::digest(&ring::digest::SHA256, manifest);
     let hex: String = digest.as_ref().iter().map(|b| format!("{b:02x}")).collect();
-    std::fs::write(layout.join("blobs/sha256").join(&hex), manifest).unwrap();
-    let index = serde_json::json!({"manifests": [{"digest": format!("sha256:{hex}")}]});
-    std::fs::write(layout.join("index.json"), index.to_string()).unwrap();
-    let nook = |args: &[&str]| nook_command().env("HOME", &home).args(args).output().unwrap();
-    assert!(nook(&["load", layout.to_str().unwrap(), "localhost/bad"]).status.success());
-    let run = nook(&["run", "localhost/bad", "true"]);
-    let why = String::from_utf8_lossy(&run.stderr);
-    assert_eq!(run.status.code(), Some(1), "{why}");
+    let files = vec![(format!("blobs/sha256/{hex}"), manifest.to_vec())];
+    let media_type = serde_json::json!("application/vnd.oci.image.manifest.v1+json");
+    let loaded = load(&home, "localhost/bad", &docker_save(&media_type, &hex, 2, files));
+    let why = String::from_utf8_lossy(&loaded.stderr);
+    assert_eq!(loaded.status.code(), Some(1), "{why}");
     assert!(why.contains("manifest without"), "{why}");
+    let store = home.join(".local/share/kernook");
+    assert_eq!(host::store::resolve(&store, "localhost/bad").unwrap(), None, "named");
     std::fs::remove_dir_all(&home).unwrap();
 }
 

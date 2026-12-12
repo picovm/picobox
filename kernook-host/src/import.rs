@@ -73,12 +73,13 @@ pub fn layer(blob: &Path, media_type: &str, out: &mut File) -> Result<(), Box<dy
     let file = File::open(blob)?;
     // OCI's and Docker's names for each (docker's own builds' layers, as
     // `docker save` writes them, are tars: `rootfs.diff.tar`).
-    let layer: Box<dyn Read> = match media_type {
-        gzip if gzip.ends_with("tar+gzip") || gzip.ends_with("tar.gzip") => {
-            Box::new(flate2::read::GzDecoder::new(file))
-        }
-        tar if tar.ends_with(".tar") => Box::new(BufReader::new(file)),
-        _ => return Err(format!("unsupported layer type {media_type}").into()),
+    let gzip = media_type.ends_with("tar+gzip") || media_type.ends_with("tar.gzip");
+    let layer: Box<dyn Read> = if gzip {
+        Box::new(flate2::read::GzDecoder::new(file))
+    } else if media_type.ends_with(".tar") {
+        Box::new(BufReader::new(file))
+    } else {
+        return Err(format!("unsupported layer type {media_type}").into());
     };
     let mut tree = Builder::new(BufWriter::new(out))?;
     for entry in tar::Archive::new(layer).entries()? {
@@ -481,7 +482,8 @@ mod tests {
             serde_json::from_slice(&fs::read(crate::store::blob(&dir, &manifest)).unwrap())
                 .unwrap();
         let paths: Vec<_> = (named["layers"].as_array().unwrap().iter())
-            .map(|l| crate::store::converted(&dir, &l["digest"].as_str().unwrap()[7..]))
+            .map(|l| l["digest"].as_str().unwrap().strip_prefix("sha256:").unwrap())
+            .map(|hex| crate::store::converted(&dir, hex))
             .collect();
         let inodes = || paths.iter().map(|p| fs::metadata(p).unwrap().ino()).collect::<Vec<_>>();
         let start = std::sync::Barrier::new(8);
@@ -868,32 +870,44 @@ mod tests {
 
     /// What `docker save` writes of an image docker built (an OCI layout
     /// as a tar, its layers tars: `rootfs.diff.tar`), loaded from the
-    /// stream as `nook load` reads it: named, and converted on first use.
+    /// stream as `nook load` reads it: named, and converted on first use;
+    /// and a stream with a blob not its digest's (one cut short) loads
+    /// nothing.
     #[test]
     fn a_docker_save_stream_loads() {
         let dir = scratch("load");
         let _ = fs::remove_dir_all(&dir);
-        let diff_tar = "application/vnd.docker.image.rootfs.diff.tar";
-        let mut save = tar::Builder::new(Vec::new());
-        save.append_dir("blobs/sha256", ".").unwrap();
-        let mut blob = |n: usize, bytes: &[u8]| {
-            let hex = format!("{n:064x}");
-            let mut h = header(tar::EntryType::Regular, bytes.len(), 0o644);
-            save.append_data(&mut h, format!("blobs/sha256/{hex}"), bytes).unwrap();
-            hex
+        let save = |layer: &[u8], wrote: &[u8]| -> (String, Vec<u8>) {
+            let mut save = tar::Builder::new(Vec::new());
+            save.append_dir("blobs/sha256", ".").unwrap();
+            let mut blob = |bytes: &[u8], wrote: &[u8]| {
+                let digest = ring::digest::digest(&ring::digest::SHA256, bytes);
+                let hex: String = digest.as_ref().iter().map(|b| format!("{b:02x}")).collect();
+                let mut h = header(tar::EntryType::Regular, wrote.len(), 0o644);
+                save.append_data(&mut h, format!("blobs/sha256/{hex}"), wrote).unwrap();
+                hex
+            };
+            let diff_tar = "application/vnd.docker.image.rootfs.diff.tar";
+            let layer = descriptor(diff_tar, &blob(layer, wrote));
+            let config = "application/vnd.oci.image.config.v1+json";
+            let config = descriptor(config, &blob(b"{}", b"{}"));
+            let manifest = format!(r#"{{"schemaVersion":2,"config":{config},"layers":[{layer}]}}"#);
+            let hex = blob(manifest.as_bytes(), manifest.as_bytes());
+            let manifest = descriptor("application/vnd.oci.image.manifest.v1+json", &hex);
+            let index = format!(r#"{{"schemaVersion":2,"manifests":[{manifest}]}}"#);
+            let mut h = header(tar::EntryType::Regular, index.len(), 0o644);
+            save.append_data(&mut h, "index.json", index.as_bytes()).unwrap();
+            (hex, save.into_inner().unwrap())
         };
-        let layer = descriptor(diff_tar, &blob(1, &plain_layer(|t| file(t, "a", b"x"))));
-        let config = descriptor("application/vnd.oci.image.config.v1+json", &blob(2, b"{}"));
-        let manifest = format!(r#"{{"schemaVersion":2,"config":{config},"layers":[{layer}]}}"#);
-        let manifest =
-            descriptor("application/vnd.oci.image.manifest.v1+json", &blob(3, manifest.as_bytes()));
-        let index = format!(r#"{{"schemaVersion":2,"manifests":[{manifest}]}}"#);
-        let mut h = header(tar::EntryType::Regular, index.len(), 0o644);
-        save.append_data(&mut h, "index.json", index.as_bytes()).unwrap();
-        let save = save.into_inner().unwrap();
-        crate::store::load(&dir, &save[..], "localhost/built/one").unwrap();
-        let hex = crate::store::resolve(&dir, "localhost/built/one").unwrap().unwrap();
-        assert_eq!(hex, format!("{:064x}", 3));
+        let layer = plain_layer(|t| file(t, "a", b"x"));
+        let (_, cut) = save(&layer, &layer[..layer.len() / 2]);
+        let error = crate::store::load(&dir, &cut[..], "localhost/cut").unwrap_err().to_string();
+        assert!(error.contains("docker save wrote other bytes"), "{error}");
+        assert_eq!(crate::store::resolve(&dir, "localhost/cut").unwrap(), None);
+        let (hex, whole) = save(&layer, &layer);
+        crate::store::load(&dir, &whole[..], "localhost/built/one").unwrap();
+        let named = crate::store::resolve(&dir, "localhost/built/one").unwrap();
+        assert_eq!(named, Some(hex.clone()));
         let mut files = crate::store::layers(&dir, &hex).unwrap();
         let meta = files.pop().unwrap();
         assert_eq!(View(files, meta).data(&["a"]), b"x");

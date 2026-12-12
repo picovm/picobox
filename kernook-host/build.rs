@@ -93,13 +93,18 @@ fn main() {
     let top = text(git(&["rev-parse", "--show-toplevel"]));
     let top = Path::new(top.trim());
     let sources = ["kernook-*", "Cargo.toml", "Cargo.lock", ".cargo", "rust-toolchain.toml"];
-    let in_top =
-        |args: &[&str]| git(&[&["-C", top.to_str().unwrap()], args, &["--"], &sources].concat());
-    let changed = in_top(&["status", "--porcelain", "--untracked-files=no"]);
+    let of_sources = |args: &[&str]| {
+        let mut git = Command::new("git");
+        git.current_dir(top).args(args).arg("--").args(sources);
+        git.output().unwrap().stdout
+    };
+    // --no-optional-locks: a commit made while this builds isn't refused
+    // for the index's lock.
+    let changed = of_sources(&["--no-optional-locks", "status", "--porcelain", "-uno"]);
     let dirty = if changed.is_empty() { "" } else { "-dirty" };
     let commit = text(git(&["rev-parse", "HEAD"]));
     println!("cargo:rustc-env=KERNOOK_COMMIT={}{dirty}", commit.trim());
-    for file in text(in_top(&["ls-files"])).lines() {
+    for file in text(of_sources(&["ls-files"])).lines() {
         println!("cargo:rerun-if-changed={}", top.join(file).display());
     }
     let paths = git(&[

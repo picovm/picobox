@@ -58,8 +58,10 @@ linux/amd64 <image>` writes it as a layout of its own (a tar, its one
 manifest the image's; its layers gzip, or tars, `rootfs.diff.tar`, for
 an image docker built, which conversion reads as they are), which
 `store::load` (`nook load <image>`, on its stdin, as `docker load`)
-reads as a stream, its blobs written into the store's as they come and
-its manifest named as a pull names it, once all it names is here (the
+reads as a stream, its blobs not here written into the store's as they
+come, each checked against its digest as a pull's are (a stream cut
+short ends in a short entry, not an error), and its manifest named as a
+pull names it, once all it names is here (the
 kernel benchmarks' images, the benchmarks' `from_docker`, and the
 Harbor environment's builds); nothing is unpacked on the way. Its
 manifest is checked where it is read, as a pull's is (`store::digest`):
@@ -182,10 +184,12 @@ versions (each named manifest, its config and layers as pulled, our
 layers of them, its metadata, and our layer) and sweeps the rest of
 `oci/`, `layers/`, and `meta/`: older versions' directories, what no
 name reaches, and the files a killed write left beside their place
-(`.tmp<pid>-<n>`, of a process gone; a live writer's stays). It holds the
-names' lock, so nothing it takes is named meanwhile (a pull at once
-fetches again); a run of an older build (another worktree's) converts
-its version again. `nook gc --dry-run` prints what would go, and its
+(`.tmp<pid>-<n>`, of a process gone; a live writer's stays), and a store's
+files from before the version directories (`layers/<hex>.<v>`). It holds
+the names' lock, so nothing it takes is named meanwhile (a pull at once
+fetches again, a load fails, to be run again); an older version's
+directory goes whole, so a run of an older build (another worktree's)
+converting into it then fails, and its later runs convert again. `nook gc --dry-run` prints what would go, and its
 size on disk, removing nothing. Nothing is deleted on its own. `nook rmi` (`store::untag`), by which
 the Harbor environment removes an image it built for a
 trial, removes the name, as `docker rmi`, and the image only once no

@@ -13,7 +13,7 @@
 //!                        manifest's digest (hex)
 //!   blobs/sha256/<hex>   manifests, configs, and layers, by their
 //!                        digest
-//! layers/<v>/<hex>      our layer of the layer blob <hex>, as conversion
+//! layers/<v>/<hex>       our layer of the layer blob <hex>, as conversion
 //!                        version <v> (`LAYER`) writes it
 //! meta/<v>.<i>/<hex>     the metadata of the image of manifest <hex>:
 //!                        its layers merged (`kernook_image::write_meta`),
@@ -77,7 +77,7 @@ fn name(names: &mut Vec<(String, String)>, name: &str, hex: &str) {
 }
 
 /// The names' lock, held until dropped: for each change to them, and for
-/// `untag`.
+/// `untag` and `gc`.
 fn lock_names(data: &Path) -> io::Result<File> {
     let lock = File::create(data.join("oci/names.lock"))?;
     lock.lock()?;
@@ -105,10 +105,12 @@ fn edit_names(
 
 /// `nook load`: the image `docker save --platform linux/amd64` writes to
 /// `save` (an OCI layout as a tar, its one manifest the image's), its
-/// blobs written into the store's as they come, and its manifest named
-/// `reference`, as a pull names it, once all it names is here (an eviction
-/// at once, `untag`'s or `gc`'s, may have taken a blob before it was
-/// named: then it fails, to be loaded again).
+/// blobs that aren't here written into the store's as they come, each
+/// checked against its digest (a stream cut short ends in a short entry,
+/// not an error), and its manifest named `reference`, as a pull names it,
+/// once all it names is here (an eviction at once, `untag`'s or `gc`'s,
+/// may have taken a blob before it was named: then it fails, to be loaded
+/// again).
 pub fn load(data: &Path, save: impl Read, reference: &str) -> Result<(), Box<dyn Error>> {
     let reference = qualified(reference)?;
     fs::create_dir_all(data.join("oci/blobs/sha256"))?;
@@ -122,8 +124,10 @@ pub fn load(data: &Path, save: impl Read, reference: &str) -> Result<(), Box<dyn
             && entry.header().entry_type().is_file()
         {
             let digest = format!("sha256:{name}");
-            let to = blob(data, sha256_hex(&digest)?);
-            write_aside(&to, |f| Ok(io::copy(&mut entry, f).map(drop)?))?;
+            let hex = sha256_hex(&digest)?;
+            if !here(data, hex) {
+                write_blob(data, hex, &mut entry, "docker save wrote")?;
+            }
         }
     }
     let index = index.ok_or("no index.json: not what docker save writes")?;
@@ -151,7 +155,7 @@ fn hexes(manifest: &Value) -> Result<Vec<&str>, Box<dyn Error>> {
 }
 
 /// A descriptor's digest, checked: a manifest is the registry's, or a
-/// loaded layout's (`adopt`), as another tool wrote it.
+/// loaded one's (`load`), as docker wrote it.
 fn digest(descriptor: &Value) -> Result<&str, Box<dyn Error>> {
     Ok(descriptor["digest"].as_str().ok_or("manifest without a config or a layer's digest")?)
 }
@@ -342,8 +346,18 @@ fn missing<'a>(data: &Path, manifest: &'a Value) -> Result<Vec<&'a str>, Box<dyn
 /// The blob of sha256 `wanted` (hex) into the store, if it is what its
 /// digest says.
 fn fetch_blob(registry: &Registry, data: &Path, wanted: &str) -> Result<(), Box<dyn Error>> {
-    let digest = format!("sha256:{wanted}");
-    let mut body = registry.get(&format!("blobs/{digest}"), "*/*")?.into_body().into_reader();
+    let body = registry.get(&format!("blobs/sha256:{wanted}"), "*/*")?.into_body().into_reader();
+    write_blob(data, wanted, body, "the registry served")
+}
+
+/// The blob of sha256 `wanted` (hex) into the store from `body`, if it is
+/// what its digest says (else an error: `from` other bytes).
+fn write_blob(
+    data: &Path,
+    wanted: &str,
+    mut body: impl Read,
+    from: &str,
+) -> Result<(), Box<dyn Error>> {
     write_aside(&blob(data, wanted), |f| {
         let mut hash = Context::new(&SHA256);
         let mut buf = vec![0; 1 << 16];
@@ -356,7 +370,7 @@ fn fetch_blob(registry: &Registry, data: &Path, wanted: &str) -> Result<(), Box<
             f.write_all(&buf[..n])?;
         }
         if hex(hash.finish()) != wanted {
-            return Err(format!("{digest}: the registry served other bytes").into());
+            return Err(format!("sha256:{wanted}: {from} other bytes").into());
         }
         Ok(())
     })
@@ -542,7 +556,9 @@ pub fn layers(data: &Path, hex: &str) -> Result<Vec<Layer>, Box<dyn Error>> {
     let ours = ours(data)?;
     let descriptors = manifest["layers"].as_array().ok_or("manifest without layers")?;
     let mut files = thread::scope(|s| {
-        let conversions: Vec<_> = (descriptors.iter())
+        // An error as a String: a Box<dyn Error> can't cross threads.
+        let conversions: Vec<_> = descriptors
+            .iter()
             .map(|descriptor| s.spawn(move || layer(data, descriptor).map_err(|e| e.to_string())))
             .collect();
         conversions.into_iter().map(|c| c.join().unwrap()).collect::<Result<Vec<_>, _>>()
@@ -563,11 +579,8 @@ fn layer(data: &Path, descriptor: &Value) -> Result<Layer, Box<dyn Error>> {
     let hex = sha256_hex(digest(descriptor)?)?;
     let path = converted(data, hex);
     if !path.exists() {
-        let Some(lock) = if_there(File::open(blob(data, hex)))? else {
-            return Err(
-                format!("layer {hex} gone: pull the image again (or load its build)").into()
-            );
-        };
+        let gone = || format!("layer {hex} gone: pull the image again (or load its build)");
+        let lock = if_there(File::open(blob(data, hex)))?.ok_or_else(gone)?;
         lock.lock()?;
         // Converted by another while this one waited.
         if !path.exists() {
@@ -637,14 +650,15 @@ pub fn untag(data: &Path, reference: &str) -> Result<(), Box<dyn Error>> {
 pub fn gc(data: &Path, dry_run: bool) -> Result<Vec<(PathBuf, u64)>, Box<dyn Error>> {
     let _lock = lock_names(data)?;
     let names = names(data)?;
-    let mut keep = HashSet::from([
-        data.join("oci/names"),
-        data.join("oci/names.lock"),
+    let dirs = [
+        data.join("oci"),
+        data.join("oci/blobs"),
         blob(data, ""),
         converted(data, ""),
         meta_path(data, ""),
-        meta_path(data, "ours"),
-    ]);
+    ];
+    let mut keep: HashSet<PathBuf> =
+        [data.join("oci/names"), data.join("oci/names.lock"), meta_path(data, "ours")].into();
     for line in names.lines() {
         let (_, hex) = line.split_once(' ').unwrap();
         keep.extend([blob(data, hex), meta_path(data, hex)]);
@@ -655,7 +669,7 @@ pub fn gc(data: &Path, dry_run: bool) -> Result<Vec<(PathBuf, u64)>, Box<dyn Err
     let mut gone = Vec::new();
     for dir in ["oci", "layers", "meta"] {
         if let Some(entries) = if_there(fs::read_dir(data.join(dir)))? {
-            sweep(entries, &keep, &mut gone)?;
+            sweep(entries, &dirs, &keep, &mut gone)?;
         }
     }
     if dry_run {
@@ -671,20 +685,19 @@ pub fn gc(data: &Path, dry_run: bool) -> Result<Vec<(PathBuf, u64)>, Box<dyn Err
     Ok(gone)
 }
 
-/// Into `gone`, each of `entries` not in `keep` nor a directory holding
-/// something it keeps (which it sweeps in turn), but a live writer's file,
-/// with its size on disk.
+/// Into `gone`, with its size on disk, each of `entries` that isn't one of
+/// `dirs` (which it sweeps in turn), in `keep`, or a live writer's file.
 fn sweep(
     entries: fs::ReadDir,
+    dirs: &[PathBuf],
     keep: &HashSet<PathBuf>,
     gone: &mut Vec<(PathBuf, u64)>,
 ) -> io::Result<()> {
     for entry in entries {
         let path = entry?.path();
-        let kept = keep.iter().any(|k| k.starts_with(&path));
-        if kept && path.is_dir() {
-            sweep(fs::read_dir(&path)?, keep, gone)?;
-        } else if !kept && !writing(&path) {
+        if dirs.contains(&path) {
+            sweep(fs::read_dir(&path)?, dirs, keep, gone)?;
+        } else if !keep.contains(&path) && !writing(&path) {
             gone.push((path.clone(), disk_size(&path)?));
         }
     }
@@ -696,9 +709,8 @@ fn sweep(
 fn writing(path: &Path) -> bool {
     let name = path.file_name().unwrap().to_string_lossy();
     let Some((_, tmp)) = name.rsplit_once(".tmp") else { return false };
-    let Some((pid, _)) = tmp.split_once('-') else { return false };
-    let a_pid = !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit());
-    a_pid && Path::new("/proc").join(pid).exists()
+    let pid = tmp.split_once('-').and_then(|(pid, _)| pid.parse::<u32>().ok());
+    pid.is_some_and(|pid| Path::new(&format!("/proc/{pid}")).exists())
 }
 
 /// The bytes `path` takes on disk, a directory's all its files'.
@@ -997,7 +1009,7 @@ mod tests {
             include_str!("../../kernook-image/src/merge.rs"),
             include_str!("import.rs"),
         ];
-        assert_eq!((LAYER, digest(&layer).as_str()), (14, "539620f5dea50772"));
-        assert_eq!((META, digest(&meta).as_str()), (30, "143abd7c5bbaa003"));
+        assert_eq!((LAYER, digest(&layer).as_str()), (14, "15913de7994a77f0"));
+        assert_eq!((META, digest(&meta).as_str()), (30, "0f178be03fd6c115"));
     }
 }
