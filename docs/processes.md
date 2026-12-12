@@ -12,10 +12,10 @@ or it exits. A blocking syscall (a read of an empty pipe, `wait4`, `poll`
 with nothing ready, a futex wait, a sleep) doesn't wait inside the kernel:
 it rewinds the program's instruction pointer to its `syscall` instruction
 and marks the thread blocked; when the thread runs again, it simply
-retries (a thread woken from a futex, or a sleep that timed out, returns
-the result it was given instead; a poll that timed out retries once more
-without waiting, so it reports what is ready by then, and select empties
-its sets). So there are no kernel threads and one kernel stack
+retries (a thread woken from a futex returns the result it was given
+instead; a poll or a sleep that timed out retries once more without
+waiting, so a poll reports what is ready by then, and select empties its
+sets). So there are no kernel threads and one kernel stack
 serves all. Which blocked threads are worth retrying comes from an event
 count, bumped whenever a pipe or an eventfd is written, a pipe is closed,
 a thread or process exits, a socket becomes ready, a connection waits
@@ -56,9 +56,10 @@ and pending signals, alternate stack, and where it
 is (`Run`), which the scheduler and everything that wakes a thread match
 on: ready; blocked at a syscall to retry once the event count moves (or
 at once, once switched to or past its deadline), with the deadline its
-retries keep; in a futex wait or asleep, until woken, its deadline, or a
-signal; woken, with what its syscall returns when it runs again; a vfork
-parent waiting for its child; or exited, gone from the table at the next
+retries keep (a sleep is such a wait, with only a deadline); in a futex
+wait, until woken, its deadline, or a signal; woken from a futex, with
+what its syscall returns when it runs again; a vfork parent waiting for
+its child; or exited, gone from the table at the next
 switch. The syscall entry saves all
 of a thread's registers (`TrapFrame`), in the layout an exception's
 entry saves them in (as Linux's `pt_regs`), so a fault's signal works on
@@ -157,7 +158,7 @@ it; a null `fpstate` is the initial state).
 SIGCHLD. `ppoll`, `pselect6`, and `epoll_pwait` wait with the mask they
 are given the same way (`signal::with_sigmask`: GNU make lets SIGCHLD in
 only while it waits for a job). A thread the signal goes to while it
-waits in a futex or sleeps stops waiting, for the handler (tokio's
+waits (in a futex, a sleep, a poll) stops waiting, for the handler (tokio's
 runtime waits so while its self-pipe's reader waits for the handler);
 its syscall then ends or runs again as below. One woken from a wait ends
 that syscall before the handler runs, so that the handler's first
@@ -199,9 +200,9 @@ syscall has looked once more (a child's exit both ends `wait4` and sends
 SIGCHLD: `wait4` returns the child), unless the handler asks it
 restarted (`SA_RESTART`) and the wait restarts. The blocked thread says
 which: a wait `block` marked (a read, `wait4`) and a futex wait without
-a timeout restart; a futex wait with one, a sleep, and a wait through
-`sched::wait_until` (a poll, `select`, `epoll_wait`, `rt_sigtimedwait`,
-`pause` and `rt_sigsuspend`) don't, as Linux's -ERESTARTNOHAND and
+a timeout restart; a futex wait with one and a wait through
+`sched::wait_until` (a sleep, a poll, `select`, `epoll_wait`,
+`rt_sigtimedwait`, `pause` and `rt_sigsuspend`) don't, as Linux's -ERESTARTNOHAND and
 -ERESTART_RESTARTBLOCK, and would wait on, or start their timeout
 again, otherwise. Timers:
 `setitimer`'s and `alarm`'s real-time timer is a deadline in virtual

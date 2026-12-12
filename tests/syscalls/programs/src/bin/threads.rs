@@ -8,7 +8,9 @@
 //! waits for a stopped thread's to go). Threads share the process's fds:
 //! one the thread opened, the main thread reads through; a fork's copy
 //! doesn't see one opened after it. A sleeper wakes in its time while
-//! another thread runs on.
+//! another thread runs on, not before, though that thread's pipe writes
+//! make it look again; an absolute sleep ends at its time, at once if
+//! that has passed.
 
 #![no_std]
 #![no_main]
@@ -27,10 +29,20 @@ static mut STACK2: [u64; 2048] = [0; 2048];
 static mut GATE: u32 = 0;
 static mut DONE: u32 = 0;
 static mut SLEPT: u32 = 0;
+/// How long the sleeper's 1 ms took, in ns.
+static mut SLEPT_NS: u64 = 0;
+
+fn monotonic() -> u64 {
+    let mut ts = [0u64; 2];
+    guest::syscall3(__NR_clock_gettime, CLOCK_MONOTONIC as u64, ts.as_mut_ptr() as u64, 0);
+    ts[0] * 1_000_000_000 + ts[1]
+}
 
 extern "C" fn sleeper() {
     let one_ms = [0u64, 1_000_000];
+    let start = monotonic();
     guest::syscall6(__NR_nanosleep, one_ms.as_ptr() as u64, 0, 0, 0, 0, 0);
+    unsafe { (&raw mut SLEPT_NS).write_volatile(monotonic() - start) };
     unsafe { (&raw mut SLEPT).write_volatile(1) };
 }
 
@@ -119,17 +131,37 @@ fn main() -> u64 {
     println!("the woken thread ran while its waker computed: {ran}");
 
     // A sleeper's time comes while this thread reads the clock (a syscall
-    // each here, which moves virtual time on): it wakes, though the threads
-    // never all wait.
+    // each here, which moves virtual time on) and writes a pipe (each write
+    // an event the sleeper looks again at): it wakes, though the threads
+    // never all wait, and not before its time.
     guest::thread(&raw mut STACK, sleeper);
-    let clock = || {
+    let (rx, tx) = guest::pipe(0);
+    let start = monotonic();
+    let slept = || unsafe { (&raw const SLEPT).read_volatile() } == 1;
+    while !slept() && monotonic() - start < 100_000_000 {
+        guest::write(tx, b"x");
+        guest::syscall3(__NR_sched_yield, 0, 0, 0); // the sleeper looks again
+        guest::read(rx, &mut [0]);
+    }
+    println!("a sleeper woke while another thread ran: {}", slept());
+    let slept_ns = unsafe { (&raw const SLEPT_NS).read_volatile() };
+    println!("and slept its 1 ms: {}", slept_ns >= 1_000_000);
+
+    // An absolute sleep (CPython's time.sleep): one already past returns at
+    // once, one on the wall clock ends at its time there.
+    let realtime = || {
         let mut ts = [0u64; 2];
-        guest::syscall3(__NR_clock_gettime, CLOCK_MONOTONIC as u64, ts.as_mut_ptr() as u64, 0);
+        guest::syscall3(__NR_clock_gettime, CLOCK_REALTIME as u64, ts.as_mut_ptr() as u64, 0);
         ts[0] * 1_000_000_000 + ts[1]
     };
-    let start = clock();
-    let slept = || unsafe { (&raw const SLEPT).read_volatile() } == 1;
-    while !slept() && clock() - start < 100_000_000 {}
-    println!("a sleeper woke while another thread ran: {}", slept());
+    let until = |clock: u32, ns: u64| {
+        let ts = [ns / 1_000_000_000, ns % 1_000_000_000];
+        let abs = TIMER_ABSTIME as u64;
+        guest::syscall4(__NR_clock_nanosleep, clock as u64, abs, ts.as_ptr() as u64, 0)
+    };
+    let past = until(CLOCK_MONOTONIC, 0) == 0 && until(CLOCK_REALTIME, 1_000_000_000) == 0;
+    let target = realtime() + 1_000_000;
+    let on_time = until(CLOCK_REALTIME, target) == 0 && realtime() >= target;
+    println!("absolute sleeps: a past one returns {past}, a wall-clock one at its time {on_time}");
     0
 }

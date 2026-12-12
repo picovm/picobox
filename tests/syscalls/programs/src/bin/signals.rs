@@ -412,7 +412,7 @@ fn main() -> u64 {
 
     // A blocked syscall a handler interrupts: EINTR without SA_RESTART;
     // but a read the child's write made ready returns it, then the handler
-    // runs; a sleep tells what was left.
+    // runs.
     let act = [count as *const () as u64, SA_RESTORER as u64, restorer, 0];
     syscall6(__NR_rt_sigaction, SIGCHLD as u64, act.as_ptr() as u64, 0, 8, 0, 0);
     mask(SIG_UNBLOCK, chld);

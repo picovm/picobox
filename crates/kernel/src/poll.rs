@@ -10,7 +10,7 @@
 use crate::fd;
 use crate::file::OpenFile;
 use crate::fs::{self, Kind};
-use crate::{Result, net_host, sched, user, would_block};
+use crate::{Result, net_host, sched, time, user, would_block};
 use alloc::collections::BTreeMap;
 use alloc::rc::{Rc, Weak};
 
@@ -23,7 +23,7 @@ use linux_raw_sys::general::*;
 /// `timeout` ns pass (none: no limit; 0: don't wait), then look again.
 fn found_or_wait(found: u64, timeout: Option<u64>) -> Result<u64> {
     if found == 0 {
-        sched::wait_until(timeout)?;
+        sched::wait_until(timeout.map(|ns| time::monotonic() + ns))?;
     }
     Ok(found)
 }
@@ -169,7 +169,7 @@ pub fn epoll_pwait(epfd: u64, events: u64, max: u64, timeout: u64) -> Result<u64
             n += 1;
         }
     }
-    found_or_wait(n as u64, crate::time::timeout_ms(timeout))
+    found_or_wait(n as u64, time::timeout_ms(timeout))
 }
 
 pub fn eventfd2(initval: u64, flags: u64) -> Result<u64> {

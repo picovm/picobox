@@ -26,15 +26,12 @@ pub(crate) enum Run {
     /// count has moved past `since` (none: at once, as when switched to or
     /// its deadline passed). A retried wait keeps its first `deadline`.
     /// `restarts`: a handler with SA_RESTART runs it again, as a read; a
-    /// wait for an event (`wait_until`'s) ends, EINTR.
+    /// wait for an event or a time (`wait_until`'s) ends, EINTR.
     Blocked { since: Option<u64>, deadline: Option<u64>, restarts: bool },
     /// In FUTEX_WAIT: until a FUTEX_WAKE on the futex, its deadline
     /// (ETIMEDOUT), or a signal.
     Futex { futex: Futex, deadline: Option<u64> },
-    /// Asleep: until its deadline, or a signal.
-    Sleep { deadline: u64 },
-    /// Woken from a futex or a sleep: its syscall returns this when it runs
-    /// again.
+    /// Woken from a futex: its syscall returns this when it runs again.
     Woken(Result<u64>),
     /// A vfork parent: waits until this child execs or exits.
     Vfork(u32),
@@ -61,7 +58,7 @@ impl Thread {
         match self.run {
             Run::Ready | Run::Woken(_) => true,
             Run::Blocked { since, .. } => signal || since.is_none_or(|s| s < events),
-            Run::Futex { .. } | Run::Sleep { .. } => signal,
+            Run::Futex { .. } => signal,
             Run::Vfork(_) | Run::Exited => false,
         }
     }
@@ -70,7 +67,6 @@ impl Thread {
     fn deadline(&self) -> Option<u64> {
         match self.run {
             Run::Blocked { deadline, .. } | Run::Futex { deadline, .. } => deadline,
-            Run::Sleep { deadline } => Some(deadline),
             _ => None,
         }
     }
@@ -96,7 +92,7 @@ pub fn block(frame: &mut TrapFrame) {
     let since = Some(TASKS.get().events);
     match &mut cur().run {
         Run::Blocked { since: s, .. } => *s = since,
-        Run::Futex { .. } | Run::Sleep { .. } => {} // until woken
+        Run::Futex { .. } => {} // until woken
         run => *run = Run::Blocked { since, deadline: None, restarts: true },
     }
 }
@@ -117,19 +113,15 @@ pub fn syscall_done() {
     }
 }
 
-/// A wait (poll's, sigtimedwait's) of at most `timeout` ns (none: no
-/// limit): `Err(BLOCK)` to wait, or `Ok` once the deadline has passed (at
-/// once for 0), and the caller gives up (`time_out` makes the blocked
-/// thread retry once it passes). A retried wait keeps
-/// the deadline it got first: recomputing a relative timeout on every retry
-/// would push it later each time.
-pub fn wait_until(timeout: Option<u64>) -> Result<()> {
-    let t = cur();
-    let first = t.deadline();
-    if timeout == Some(0) || first.is_some_and(|when| when <= time::monotonic()) {
+/// A wait (poll's, sigtimedwait's, a sleep's) until `deadline` (none: no
+/// limit): `Err(BLOCK)` to wait, `Ok` once it has passed (`time_out`
+/// retries the thread then). A retry keeps the first deadline: the
+/// callers' come from now, so would be later each time.
+pub fn wait_until(deadline: Option<u64>) -> Result<()> {
+    let deadline = cur().deadline().or(deadline);
+    if deadline.is_some_and(|when| when <= time::monotonic()) {
         return Ok(());
     }
-    let deadline = first.or(timeout.map(|ns| time::deadline(ns, false, CLOCK_MONOTONIC)));
     wait_as(Run::Blocked { since: None, deadline, restarts: false });
     Err(BLOCK)
 }
@@ -147,9 +139,8 @@ fn wait_as(run: Run) {
 fn time_out(t: &mut Thread) {
     match &mut t.run {
         Run::Futex { .. } => t.run = Run::Woken(Err(ETIMEDOUT)),
-        Run::Sleep { .. } => t.run = Run::Woken(Ok(0)),
-        // A poll: it reports what is ready by now (select also empties its
-        // sets), so it runs again, its deadline past.
+        // A `wait_until`'s: it runs again, its deadline past (a poll reports
+        // what is ready by now, select also emptying its sets).
         Run::Blocked { since, .. } => *since = None,
         _ => {}
     }
@@ -363,9 +354,8 @@ pub(crate) fn futex_wake(futex: Futex, n: u64) -> u64 {
 /// if none can, time jumps there.
 pub fn clock_nanosleep(clock: u64, flags: u64, req: u64) -> Result<u64> {
     let absolute = flags as u32 & TIMER_ABSTIME != 0;
-    let deadline = time::deadline(time::timespec(req)?, absolute, clock as u32);
-    wait_as(Run::Sleep { deadline });
-    Err(BLOCK)
+    wait_until(Some(time::deadline(time::timespec(req)?, absolute, clock as u32)))?;
+    Ok(0)
 }
 
 // Interval timers: a process's deadline.

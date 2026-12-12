@@ -193,7 +193,8 @@ pub fn deliver(frame: &mut TrapFrame) {
     let ready = t.pending & !t.sigmask;
     // Just switched to, at a syscall that blocked: it runs again first, as
     // Linux checks again before it gives EINTR (a child's exit both ends
-    // wait4 and sends SIGCHLD); blocking again, it gets the signal then.
+    // wait4 and sends SIGCHLD); blocking again, it gets the signal then
+    // (one whose deadline passed, a sleep, returns 0 first).
     // Woken from a wait, its syscall returns first, so that the handler's
     // first syscall (Go's rt_sigreturn) doesn't end with its result.
     if ready == 0 || matches!(t.run, Run::Blocked { since: None, .. } | Run::Woken(_)) {
@@ -221,12 +222,11 @@ fn act_on(frame: &mut TrapFrame, sig: u32, code: u32, addr: u64) {
     // Blocked in a syscall that would run again: Linux ends it, EINTR,
     // unless the handler asks it restarted (SA_RESTART) and it restarts: a
     // futex wait without a timeout does (one with would start it again), a
-    // sleep or a wait for an event (`wait_until`'s: a poll, a wait for a
-    // signal) doesn't.
+    // wait for an event or a time (`wait_until`'s: a poll, a wait for a
+    // signal, a sleep) doesn't.
     let restarts = match t.run {
         Run::Blocked { restarts, .. } => Some(restarts),
         Run::Futex { deadline, .. } => Some(deadline.is_none()),
-        Run::Sleep { .. } => Some(false),
         _ => None,
     };
     if let Some(restarts) = restarts {
@@ -400,7 +400,7 @@ pub fn sigtimedwait(set: u64, info: u64, timeout: u64) -> Result<u64> {
         user::write_unless_null(info, &[sig as u64, 0, 0, 0])?; // si_signo; si_code SI_USER
         return Ok(sig as u64);
     }
-    wait_until(time::timeout(timeout)?)?;
+    wait_until(time::timeout(timeout)?.map(|ns| time::monotonic() + ns))?;
     Err(EAGAIN)
 }
 
