@@ -7,7 +7,8 @@
 //! its own result.
 
 use crate::journal::{
-    Header, branch_header, call_name, diverged, field, parse, timeout_channels, timeout_event,
+    Header, Parent, branch_header, call_name, diverged, field, parse, timeout_channels,
+    timeout_event,
 };
 use crate::record::Record;
 use picobox_abi::*;
@@ -50,7 +51,9 @@ impl<'a, H: Source> Replay<'a, H> {
     /// journal `parent` (the one replayed), served by `host`: a branch of
     /// it as far as the VM was given it, its header pointing there, then
     /// `host`'s responses. Only a replay makes one, so a recording can't
-    /// go on from responses its VM wasn't given.
+    /// go on from responses its VM wasn't given. Its journal, which its
+    /// branches point at, is `parent` there (a snapshot's: it runs
+    /// nothing).
     pub fn record<L: Responder, W: Write>(
         self,
         host: L,
@@ -59,7 +62,8 @@ impl<'a, H: Source> Replay<'a, H> {
     ) -> io::Result<Record<L, W>> {
         let end = (self.journal.len() - self.events.len()) as u64;
         out.write_all(&branch_header(&self.header, parent, end))?;
-        Ok(Record { host, out, header: self.header, end })
+        let journal = Some(Parent { name: parent.into(), end });
+        Ok(Record { host, out, header: self.header, journal })
     }
 
     /// Stop the run after its `index`-th response (`Ran::Stopped`), at

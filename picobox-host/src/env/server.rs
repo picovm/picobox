@@ -6,7 +6,6 @@ use super::list::{listen_with_record, remove_with_record};
 use super::protocol::{self, Ask, MOST_STDIN, Reply, message, read_message};
 use super::start::{free_address, private_file, random_hex};
 use crate::checkpoint;
-use crate::journal::Parent;
 use crate::profile;
 use crate::record::Record;
 use crate::stat::Count;
@@ -29,8 +28,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// A forked child's answer to a client's ask of a paused VM (`copy`,
 /// `keep`) or of a snapshot (`copy`).
-type Answer =
-    fn(picobox_vmm::Frozen, Served, Option<String>, UnixStream) -> Result<(), Box<dyn Error>>;
+type Answer = fn(picobox_vmm::Frozen, Served, UnixStream) -> Result<(), Box<dyn Error>>;
 
 /// The host side of a live environment: commands from clients become the
 /// VM's stdin, and its output goes back to the client that asked.
@@ -452,17 +450,17 @@ pub(super) type Served = Record<Live<Server>, Box<dyn Write>>;
 /// or keeping a snapshot of it when one asks. The copy (a branch, `copy`)
 /// or the snapshot (`keep`), in a new process, gets a new name and socket
 /// beside ours. A copy journals to a file of its own, a branch of
-/// `journal` (if any, a full path) as far as it is; a snapshot keeps that point for its
-/// copies, its process the VM's state then. Returns once the VM is gone,
-/// after answering the stop.
-pub fn serve(mut vm: Vm, mut host: Served, journal: Option<String>) -> Result<(), Box<dyn Error>> {
+/// `host`'s journal (if any, a full path) as far as it is; a snapshot
+/// keeps that point for its copies, its process the VM's state then.
+/// Returns once the VM is gone, after answering the stop.
+pub fn serve(mut vm: Vm, mut host: Served) -> Result<(), Box<dyn Error>> {
     // Copies and snapshots, our children, end with no one to wait for them.
     // SAFETY: SIG_IGN, no handler to run.
     unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
     // A copy's is begun before its name is answered (`own`).
-    let server = &mut host.host().source;
-    if server.doing.is_none() {
-        server.begin_doing(journal.as_deref(), None);
+    if host.host.source.doing.is_none() {
+        let journal = host.journal.as_ref().map(|journal| journal.name.as_str());
+        host.host.source.begin_doing(journal, None);
     }
     loop {
         if let Ran::Exited(_) = crate::run(&mut vm, &mut host)? {
@@ -476,7 +474,7 @@ pub fn serve(mut vm: Vm, mut host: Served, journal: Option<String>) -> Result<()
         // One pause for all the copies: each sets itself up in its own
         // process while the next is forked.
         if forked(copies) {
-            exit(answer(vm.freeze(state), host, journal, client))
+            exit(answer(vm.freeze(state), host, client))
         } // the parent's client dropped: the children's respond, or none did
     }
     let mut env = host.finish()?;
@@ -514,23 +512,21 @@ pub(super) fn exit(done: Result<(), Box<dyn Error>>) -> ! {
 }
 
 /// A snapshot's forked child's answer to a checkpoint ask: the snapshot,
-/// pointing at `from`, the journal `host` recorded up to it, and its
-/// index there, written to `file`, the client's (made by it, empty), then
+/// pointing at the journal `host` recorded up to it, and its index
+/// there, written to `file`, the client's (made by it, empty), then
 /// `Written` to `client`; only a recorded environment's has one
 /// (unanswered, the client fails).
 fn write_checkpoint(
     snapshot: picobox_vmm::Frozen,
     host: Served,
-    from: Option<String>,
     mut client: UnixStream,
     file: &[u8],
 ) -> Result<(), Box<dyn Error>> {
     // Never dropped: its socket and journal are the snapshot's.
     let host = mem::ManuallyDrop::new(host);
-    let from = from.ok_or("not recorded")?;
-    let journal = Parent { name: from, end: host.end() };
+    let journal = host.journal.as_ref().ok_or("not recorded")?;
     let mut out = File::options().write(true).open(std::ffi::OsStr::from_bytes(file))?;
-    checkpoint::write(&mut out, host.header(), &journal, host.host.source.at, &snapshot)?;
+    checkpoint::write(&mut out, &host.header, journal, host.host.source.at, &snapshot)?;
     Ok(client.write_all(&message(Reply::Written as u8, &[]))?)
 }
 
@@ -563,7 +559,6 @@ fn disown(host: &mut Served, kind: &str) -> io::Result<(PathBuf, (String, u64))>
 fn copy(
     snapshot: picobox_vmm::Frozen,
     mut host: Served,
-    from: Option<String>,
     client: UnixStream,
 ) -> Result<(), Box<dyn Error>> {
     let (path, parent) = disown(&mut host, "sock")?;
@@ -572,12 +567,12 @@ fn copy(
     let vm = snapshot.resume()?;
     // Its own, not interleaved with the original's.
     let console = path.with_extension("console");
-    let journal = own(&mut host, from, path, client, parent, &unreachable)?;
+    own(&mut host, path, client, parent, &unreachable)?;
     let server = &mut host.host().source;
     if server.console.is_some() {
         server.console = Some(File::create(console)?);
     }
-    serve(vm, host, journal)
+    serve(vm, host)
 }
 
 /// A copy's listeners (`Held::Copied`), if any, the host's again at
@@ -609,45 +604,41 @@ fn listen_again(net: &mut Net, held: &mut Held) -> Vec<String> {
 }
 
 /// In a new copy or snapshot (after `disown`): serve at `path`, a new
-/// socket, from now on, journaling (a copy, with `from`) to
-/// `<journal>.<name>` (returned), a branch of `from`'s journal as far as
-/// `host` had recorded it, nothing of it copied; then answer `client`
+/// socket, from now on, journaling (a copy of a recorded run) to
+/// `<journal>.<name>`, a branch of `host`'s journal as far as it had
+/// recorded it, nothing of it copied; then answer `client`
 /// with the name, `path`'s stem. Its record (`write_record`) names `parent`,
 /// the source and its index, and its listeners `unreachable` on the host.
 /// The journal is written once the socket is ours, so a copy that fails
 /// before it serves leaves none.
 fn own(
     host: &mut Served,
-    from: Option<String>,
     path: PathBuf,
     mut client: UnixStream,
     parent: (String, u64),
     unreachable: &[String],
-) -> io::Result<Option<String>> {
+) -> io::Result<()> {
     let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+    // A snapshot, `.snap`, runs nothing: its journal stays its original's.
+    let copy = path.extension() == Some("sock".as_ref());
     let addr = host.host().net.listen_at;
     let server = &mut host.host().source;
     let source = Some(parent.clone());
     server.listener = listen_with_record(&path, &server.image, source, addr, unreachable)?;
     server.path = Some(path); // its socket's, which it removes from here on
     server.wait = waits(&server.listener, server.owner.as_ref())?;
-    let journal = match from {
-        Some(from) => {
-            let journal = format!("{from}.{name}");
-            host.branch(Box::new(private_file(&journal)?), &from)?;
-            Some(journal)
+    if copy {
+        if let Some(original) = &host.journal {
+            let journal = format!("{}.{name}", original.name);
+            host.branch(Box::new(private_file(&journal)?), journal)?;
         }
-        None => None,
-    };
-    // A copy's record of what it runs is there once its name is (a
-    // snapshot, `.snap`, runs nothing).
-    let source = &mut host.host().source;
-    if source.path.as_ref().is_some_and(|path| path.extension() == Some("sock".as_ref())) {
-        source.begin_doing(journal.as_deref(), Some(parent));
+        // Its record of what it runs, there once its name is.
+        let journal = host.journal.as_ref().map(|journal| journal.name.as_str());
+        host.host.source.begin_doing(journal, Some(parent));
     }
     // A line each: a batch's copies answer on the one connection.
     let _ = client.write_all(format!("{name}\n").as_bytes());
-    Ok(journal)
+    Ok(())
 }
 
 /// A snapshot of an environment (`pbox snapshot`), in its forked child:
@@ -655,12 +646,11 @@ fn own(
 fn keep(
     snapshot: picobox_vmm::Frozen,
     mut host: Served,
-    from: Option<String>,
     client: UnixStream,
 ) -> Result<(), Box<dyn Error>> {
     let (path, parent) = disown(&mut host, "snap")?;
-    own(&mut host, None, path, client, parent, &[])?;
-    hold(snapshot, host, from)
+    own(&mut host, path, client, parent, &[])?;
+    hold(snapshot, host)
 }
 
 /// A snapshot's process: it holds `snapshot` (guest RAM and the disk,
@@ -669,14 +659,10 @@ fn keep(
 /// from it, `c` writes its checkpoint into the file the client made, and
 /// `s` ends it, each but the last in a child, so the snapshot stays for
 /// the next. It has no journal:
-/// `from` is the environment's, `host` its recording as far as the
-/// snapshot, and each copy's is a branch of it there (`own`), so a
-/// snapshot costs the same whatever the journal's size.
-pub(super) fn hold(
-    snapshot: picobox_vmm::Frozen,
-    mut host: Served,
-    from: Option<String>,
-) -> Result<(), Box<dyn Error>> {
+/// `host` is the environment's recording as far as the snapshot, and
+/// each copy's is a branch of it there (`own`), so a snapshot costs the
+/// same whatever the journal's size.
+pub(super) fn hold(snapshot: picobox_vmm::Frozen, mut host: Served) -> Result<(), Box<dyn Error>> {
     // As `serve`'s (a restore's or a replay's snapshot never ran it).
     // SAFETY: SIG_IGN, no handler to run.
     unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
@@ -704,7 +690,7 @@ pub(super) fn hold(
             }
             Some(Ask::Checkpoint) => {
                 if forked(1) {
-                    exit(write_checkpoint(snapshot, host, from, client, &payload))
+                    exit(write_checkpoint(snapshot, host, client, &payload))
                 }
                 continue;
             }
@@ -720,7 +706,7 @@ pub(super) fn hold(
             _ => continue,
         };
         if forked(copies) {
-            exit(answer(snapshot, host, from, client))
+            exit(answer(snapshot, host, client))
         }
     }
 }

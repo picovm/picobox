@@ -901,12 +901,12 @@ impl Served {
                     env.net.listen_at = Some(LISTEN_AT);
                 }
                 let journal: Box<dyn Write> = Box::new(File::create(&record).unwrap());
-                let host = Record::new(env, journal, &header).unwrap();
+                let host = Record::new(env, journal, &header, Some(record)).unwrap();
                 let vm = match snapshot {
                     Some(snapshot) => snapshot.resume().unwrap(),
                     None => picobox_host::boot(image(&header.image), &header.run, true).unwrap(),
                 };
-                picobox_host::env::serve(vm, host, Some(record)).unwrap();
+                picobox_host::env::serve(vm, host).unwrap();
                 if process::id() != pid {
                     unsafe { libc::_exit(0) }; // a copy: not back into the harness
                 }

@@ -1894,6 +1894,33 @@ fn restore_a_checkpoint() {
     std::fs::remove_file(&journal).unwrap();
 }
 
+/// A copy's checkpoint points at the copy's own journal as far as it had
+/// come: a branch of it records on from there, so its journal replays the
+/// copy's command before the checkpoint and not the one after.
+#[test]
+fn a_copys_checkpoint_is_of_its_journal() {
+    let (tmp, pid) = (env!("CARGO_TARGET_TMPDIR"), std::process::id());
+    let (journal, file) = (format!("{tmp}/copied-{pid}.pbox"), format!("{tmp}/of-copy-{pid}"));
+    let name = Stopping::run(&["--journal", fresh(&journal), &pinned("busybox")]);
+    let copy = Stopping::start(&["branch", &name]);
+    pbox(&["exec", &copy, "echo", "before-it"]);
+    pbox(&["checkpoint", &copy, fresh(&file)]);
+    pbox(&["exec", &copy, "echo", "after-it"]);
+    let branch = Stopping::start(&["branch", &file]);
+    pbox(&["stop", &branch]);
+    let replayed = pbox(&["replay", &format!("{journal}.{}.{}", &*copy, &*branch)]);
+    assert!(replayed.contains("before-it") && !replayed.contains("after-it"), "{replayed}");
+    for env in [&copy, &name] {
+        pbox(&["stop", env]);
+    }
+    for branch in branches_of(&journal) {
+        std::fs::remove_file(std::path::Path::new(&journal).with_file_name(branch)).unwrap();
+    }
+    for file in [journal, file] {
+        std::fs::remove_file(file).unwrap();
+    }
+}
+
 /// A snapshot's checkpoint (`pbox checkpoint <snapshot> <file>`) restores
 /// to the state the live environment's checkpoint taken at that point
 /// does: its files and its next pid, whatever the environment did after;

@@ -212,11 +212,11 @@ pub fn start(
         env.net.listen_at = addr;
         env.source.held = held;
         let vm = crate::boot(image, &header.run, opts.console)?;
-        Ok((vm, Record::new(env, out, &header)?))
+        Ok((vm, Record::new(env, out, &header, journal.clone())?))
     };
     // A journal begun for a start that failed goes with it.
     let ready = || booted().inspect_err(|_| _ = journal.as_deref().map(fs::remove_file));
-    let served = |(vm, host)| -> ! { exit(serve(vm, host, journal.clone())) };
+    let served = |(vm, host)| -> ! { exit(serve(vm, host)) };
     if let Some(starter) = opts.end_with {
         end_with(starter)?;
         let ready = ready().map_err(|e| format!("the environment didn't start: {e}"))?;
@@ -294,7 +294,7 @@ pub fn replay(
         // Its branches' recordings go on from what its VM was given.
         Ok((frozen, replay.record(kept, self::journal(None)?, &file)?))
     };
-    snapshot_at(data, &header, &file, made, end_with)
+    snapshot_at(data, &header, made, end_with)
 }
 
 /// `path` in full: an environment's journal is named so, as a checkpoint
@@ -316,22 +316,21 @@ pub fn restore(data: &Path, file: &str, end_with: Option<u32>) -> Result<Snapsho
     let state = checkpoint::read(&mut input, &header, &image)?;
     let made = |mut kept: Live<Server>| -> Result<(Frozen, Served), Box<dyn Error>> {
         kept.source.at = at; // its responses so far
-        let (header, end) = (header.clone(), parent.end);
-        Ok((state, Record { host: kept, out: self::journal(None)?, header, end }))
+        let (header, journal) = (header.clone(), Some(parent));
+        Ok((state, Record { host: kept, out: self::journal(None)?, header, journal }))
     };
-    snapshot_at(data, &header, &parent.name, made, end_with)
+    snapshot_at(data, &header, made, end_with)
 }
 
-/// A snapshot of the recorded environment whose journal is `file` (its
-/// full path), its VM and recording `made` from its server in the forked
-/// process that keeps it (`hold`), as `pbox snapshot`'s does; each branch
-/// of it journals to `<file>.<name>`, a branch of the journal there; it
+/// A snapshot of a recorded environment, its VM and recording `made`
+/// from its server in the forked process that keeps it (`hold`), as
+/// `pbox snapshot`'s does; each branch of it journals to
+/// `<journal>.<name>`, a branch of the recording's journal there; it
 /// opens none itself. Its owner, if any, is `end_with` (a pidfd of it, as
 /// `Server::owner`).
 fn snapshot_at(
     data: &Path,
     header: &Header,
-    file: &str,
     made: impl FnOnce(Live<Server>) -> Result<(Frozen, Served), Box<dyn Error>>,
     end_with: Option<u32>,
 ) -> Result<Snapshot, Box<dyn Error>> {
@@ -354,7 +353,7 @@ fn snapshot_at(
         kept.source.held = Held::Copied(Vec::new());
         made(kept)
     };
-    forked(ready, |(frozen, host)| -> ! { exit(hold(frozen, host, Some(file.into()))) })?;
+    forked(ready, |(frozen, host)| -> ! { exit(hold(frozen, host)) })?;
     Ok(Snapshot { socket: path })
 }
 

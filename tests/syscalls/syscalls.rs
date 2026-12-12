@@ -291,7 +291,7 @@ fn a_trace_changes_nothing() {
     let record = |traced: bool| {
         let mut journal = Vec::new();
         let mut record =
-            Record::new(Live::new(Captured::default()), &mut journal, &header).unwrap();
+            Record::new(Live::new(Captured::default()), &mut journal, &header, None).unwrap();
         let mut vm = picobox_host::boot(image, &header.run, false).unwrap();
         let mut trace = Vec::new();
         let ran = if traced {
@@ -1024,7 +1024,7 @@ fn zeroread() {
     let (input, _writer) = io::pipe().unwrap();
     let host = NothingYet { captured: Captured::default(), input, _writer };
     let mut journal = Vec::new();
-    let record = Record::new(Live::new(host), &mut journal, &header);
+    let record = Record::new(Live::new(host), &mut journal, &header, None);
     let finish =
         |record: Record<Live<NothingYet>, _>, _: &Exit| record.finish().map(|h| h.source.captured);
     let (vm, _) = run_on(image, &header.run, true, record.unwrap(), finish);
@@ -1044,7 +1044,7 @@ fn manychannels() {
     let (input, _writer) = io::pipe().unwrap();
     let host = NothingYet { captured: Captured::default(), input, _writer };
     let mut journal = Vec::new();
-    let record = Record::new(Live::new(host), &mut journal, &header);
+    let record = Record::new(Live::new(host), &mut journal, &header, None);
     let finish =
         |record: Record<Live<NothingYet>, _>, _: &Exit| record.finish().map(|h| h.source.captured);
     let first = run_on(image, &header.run, true, record.unwrap(), finish);

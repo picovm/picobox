@@ -413,7 +413,7 @@ mod tests {
     fn record() -> Vec<u8> {
         let host = Live::new(Fake { inputs: vec![b"x\n", b"yz\n", b""], ..Fake::default() });
         let mut journal = Vec::new();
-        let mut rec = Record::new(host, &mut journal, &header()).unwrap();
+        let mut rec = Record::new(host, &mut journal, &header(), None).unwrap();
         let Ran::Exited(_) = guest(&mut rec).unwrap() else { panic!("paused") };
         rec.finish().unwrap();
         journal
@@ -494,7 +494,7 @@ mod tests {
             let mut h = header();
             h.run.cmd = cmd;
             let mut journal = Vec::new();
-            Record::new(Live::new(Fake::default()), &mut journal, &h).unwrap();
+            Record::new(Live::new(Fake::default()), &mut journal, &h, None).unwrap();
             assert_eq!(parse(&journal).unwrap().0, h);
         }
     }
@@ -540,7 +540,7 @@ mod tests {
     fn an_interrupted_write_is_retried() {
         let host = Live::new(Fake { inputs: vec![b"x\n", b"yz\n", b""], ..Fake::default() });
         let mut choppy = Choppy::default();
-        let mut rec = Record::new(host, &mut choppy, &header()).unwrap();
+        let mut rec = Record::new(host, &mut choppy, &header(), None).unwrap();
         let Ran::Exited(_) = guest(&mut rec).unwrap() else { panic!("paused") };
         rec.finish().unwrap();
         assert_eq!(replay(&choppy.bytes).unwrap(), b"> x\n> yz\n");
@@ -665,13 +665,15 @@ mod tests {
         let dir = scratch("chain");
         let [p, a, b] = ["p", "p.a", "p.a.b"].map(|name| dir.join(name));
         let fake = Fake { inputs: vec![b"x\n", b"yz\n", b""], ..Fake::default() };
-        let mut rec = Record::new(Live::new(fake), File::create(&p).unwrap(), &header()).unwrap();
+        let name = |path: &Path| path.to_str().unwrap().to_owned();
+        let out = File::create(&p).unwrap();
+        let mut rec = Record::new(Live::new(fake), out, &header(), Some(name(&p))).unwrap();
         take_input(&mut rec);
         let mut copy = fs::read(&p).unwrap();
-        rec.branch(File::create(&a).unwrap(), p.to_str().unwrap()).unwrap();
+        rec.branch(File::create(&a).unwrap(), name(&a)).unwrap();
         take_input(&mut rec);
         copy.extend(own(&a));
-        rec.branch(File::create(&b).unwrap(), a.to_str().unwrap()).unwrap();
+        rec.branch(File::create(&b).unwrap(), name(&b)).unwrap();
         take_input(&mut rec);
         rec.finish().unwrap();
         copy.extend(own(&b));
@@ -796,7 +798,7 @@ mod tests {
             ..Fake::default()
         };
         let mut journal = Vec::new();
-        let mut rec = Record::new(Live::new(fake), &mut journal, &header()).unwrap();
+        let mut rec = Record::new(Live::new(fake), &mut journal, &header(), None).unwrap();
         let ran: Vec<_> = (0..3).map(|_| poll_once(&mut rec)).collect();
         let Ran::Exited(_) = guest(&mut rec).unwrap() else { panic!("paused") };
         rec.finish().unwrap();
@@ -840,7 +842,7 @@ mod tests {
         writer.write_all(b"x").unwrap();
         let fake = Fake { stdin_fd: Some(stdin.as_raw_fd()), ..Fake::default() };
         let mut journal = Vec::new();
-        let mut rec = Record::new(Live::new(fake), &mut journal, &header()).unwrap();
+        let mut rec = Record::new(Live::new(fake), &mut journal, &header(), None).unwrap();
         let (head, words) = poll_once(&mut rec);
         rec.finish().unwrap();
         assert!(head.time > 0, "{head:?}");
