@@ -37,7 +37,9 @@ pub struct Node {
     /// file) and its length; a symlink's target's length; a directory's
     /// children in the index (none for a new one), which stay as they are.
     pub inode: Inode,
-    /// Dangling for the root, whose parent is itself.
+    /// A directory's one parent (exact); a file's, one directory that
+    /// names it, for printing its path. Dangling for the
+    /// root, whose parent is itself.
     parent: Weak<RefCell<Node>>,
     pub kind: Kind,
 }

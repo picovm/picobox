@@ -261,6 +261,25 @@ names, a symlink's new target. The lower layer keeps two invariants the kernel's
 - **L2. A lower page is a mapping page** (each file from a page
   boundary): mmap maps it in place, and reading it copies nothing.
 
+Three kinds of state, by where they live (2026-11-11):
+
+| | What | In a commit | In a checkpoint |
+|---|---|---|---|
+| **Lower** | in the image and never changed: an inode's number and type (chmod can't change `S_IFMT`, so a lower dentry's `ty` holds while it is visible), a file's extent, a symlink's target (a new target is a new symlink, so symlinks are never copied), a lower directory's first parent | no | no |
+| **Upper** | the run's file-system content, copied up from the lower or created: the 40-byte record copied once (mode, uid, gid, nlink, mtime, size), a file's contents copied up whole, a directory's names as a delta (the map, with whiteouts), new inodes and their data | yes | yes |
+| **Runtime** | running processes' state: an in-memory inode's count of holders (which decides its life), opens, mappings, cwd and root, deleted-but-open; open files (position, flags, cursor); fd tables; pipes, sockets, eventfd, epoll, special files' objects; frames and mappings; caches (`/proc`, hints, `NODES`) | no | yes |
+
+An in-memory inode must exist when its file has upper state or is
+held, and may exist as a cache (I4) or as a directory on a resolved
+path. Its parent field is exact for a directory (its one parent: `..`,
+getcwd, rename's loop check); for a file it is one directory that names
+it, kept current by rename, link, and unlink, used only to print an open
+or mapped file's path (a known difference from Linux: a hard-linked file may print by
+another of its names). Keeping a name in each open file instead (Linux's
+`f_path`) was considered and not taken: copied at open, it goes stale on
+a rename, so a file moved while open (log rotation) would read as
+deleted.
+
 The upper layer is nodes, and five invariants are its design:
 
 - **I1. The lower layer is never written:** the guest copies a lower
