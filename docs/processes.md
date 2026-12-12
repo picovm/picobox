@@ -204,7 +204,10 @@ it; a null `fpstate` is the initial state).
 `rt_sigsuspend` waits until one comes, as busybox sh's `wait` does for
 SIGCHLD. `ppoll`, `pselect6`, and `epoll_pwait` wait with the mask they
 are given the same way (`poll::found_or_wait`: GNU make lets SIGCHLD in
-only while it waits for a job). A thread the signal goes to while it
+only while it waits for a job). The mask is the thread's while it
+waits, so a signal it blocks neither ends the wait nor goes to it; the
+old one is back after the handler, or once a poll's wait ends otherwise
+(`signal::unmask`), and a signal the wait held back is handled then. A thread the signal goes to while it
 waits (in a futex, a sleep, a poll) stops waiting, for the handler (tokio's
 runtime waits so while its self-pipe's reader waits for the handler);
 its syscall then ends or runs again as below. One woken from a futex

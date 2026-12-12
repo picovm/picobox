@@ -43,6 +43,7 @@ fn found_or_wait(found: u64, Wait(timeout, sigmask): Wait) -> Result<u64> {
         }
         waited?;
     }
+    signal::unmask();
     Ok(found)
 }
 
