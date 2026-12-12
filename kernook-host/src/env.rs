@@ -15,7 +15,8 @@
 //! `b` to branch, `k` to keep a snapshot, `c` for a checkpoint, or `s` to
 //! stop; for a command the answer is chunks, each a tag (`STDOUT`,
 //! `STDERR`), a u32 length, and the bytes, in the order the command wrote
-//! them, then `EXITED` and the exit code (i32); for a branch or snapshot,
+//! them, then `EXITED`, the exit code (i32), and the journal position
+//! after the command (u64, `Server::at`); for a branch or snapshot,
 //! the new copy's or snapshot's id; for a checkpoint, its stream
 //! (`checkpoint`); for a stop, `TAKEN` at once, then `STOPPED` once the
 //! journal is whole (the VM torn down after).
@@ -105,7 +106,7 @@ const STDOUT: u8 = b'o';
 const STDERR: u8 = b'e';
 const EXITED: u8 = b'x';
 
-/// A stop's answers (`Env::stop`): as the server takes it, and once it
+/// A stop's answers (`Client::stop`): as the server takes it, and once it
 /// has ended, its journal whole.
 const TAKEN: u8 = b't';
 const STOPPED: u8 = b's';
@@ -134,6 +135,9 @@ pub struct Server {
     /// With `--addr`, what holds the address for this environment alone
     /// (`hold_address`); a copy doesn't keep it.
     pub address: Option<UdpSocket>,
+    /// The responses the VM has been given, its journal's (`--at`'s)
+    /// position: a copy's goes on from its original's, as its journal does.
+    pub at: u64,
 }
 
 impl Server {
@@ -149,6 +153,7 @@ impl Server {
             paused_by: None,
             log,
             address: None,
+            at: 0,
         }
     }
 
@@ -192,6 +197,7 @@ impl Server {
         if let Some(mut c) = self.client.take() {
             let _ = c.write_all(&[EXITED]);
             let _ = c.write_all(&code.to_le_bytes());
+            let _ = c.write_all(&self.at.to_le_bytes());
         }
         Ok(())
     }
@@ -267,6 +273,10 @@ impl Source for Server {
 
     fn stdin_fd(&self) -> i32 {
         self.listener.as_raw_fd()
+    }
+
+    fn responded(&mut self) {
+        self.at += 1;
     }
 }
 
@@ -478,33 +488,38 @@ pub fn random_hex(bytes: usize) -> io::Result<String> {
     Ok(buf.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// A client of a live environment, what `nook exec`, `nook branch`, `nook stop`,
-/// and the others are: each call a
-/// request on its socket, `<id>.sock`, or a snapshot's (`snapshot`),
-/// `<id>.snap`, which runs nothing but branches, checkpoints, and
-/// stops.
-pub struct Env {
+/// A client of a live environment's server or a snapshot's, what `nook
+/// branch`, `nook checkpoint`, and `nook stop` take: a request on its
+/// socket, `<id>.sock` or `<id>.snap`.
+pub struct Client {
     pub socket: PathBuf,
 }
 
+/// A live environment (`<id>.sock`): it runs commands, and keeps
+/// snapshots of itself.
+pub struct Env {
+    pub client: Client,
+}
+
+/// A snapshot (`<id>.snap`): it runs nothing, but branches, checkpoints,
+/// and stops.
+pub struct Snapshot {
+    pub client: Client,
+}
+
+/// No environment or snapshot `id`.
+fn missing(id: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::NotFound, format!("no such environment: {id}"))
+}
+
 impl Env {
-    /// The environment or snapshot `id`, in the data directory `data`.
+    /// The live environment `id`, in the data directory `data`.
     pub fn open(data: &Path, id: &str) -> io::Result<Env> {
-        let run = data.join("run");
-        let sockets = ["sock", "snap"].map(|kind| run.join(format!("{id}.{kind}")));
-        let Some(socket) = sockets.into_iter().find(|s| s.exists()) else {
-            let missing = format!("no such environment: {id}");
-            return Err(io::Error::new(io::ErrorKind::NotFound, missing));
-        };
-        Ok(Env { socket })
-    }
-
-    pub fn id(&self) -> &str {
-        self.socket.file_stem().unwrap().to_str().unwrap()
-    }
-
-    fn is_snapshot(&self) -> bool {
-        self.socket.extension().is_some_and(|kind| kind == "snap")
+        let socket = data.join("run").join(format!("{id}.sock"));
+        if !socket.exists() {
+            return Err(missing(id));
+        }
+        Ok(Env { client: Client { socket } })
     }
 
     /// Run `argv` in directory `cwd` (empty: the environment's), `stdin`
@@ -517,18 +532,17 @@ impl Env {
         stdin: &[u8],
         out: &mut dyn Write,
         err: &mut dyn Write,
-    ) -> io::Result<i32> {
-        if self.is_snapshot() {
-            return Err(io::Error::other(format!("{}: a snapshot runs nothing", self.id())));
-        }
-        let mut s = ask(&self.socket, &request(cwd, argv, stdin))?;
+    ) -> io::Result<(i32, u64)> {
+        let mut s = ask(&self.client.socket, &request(cwd, argv, stdin))?;
         let mut tag = [0u8];
         let mut word = [0u8; 4];
         loop {
             s.read_exact(&mut tag)?;
             s.read_exact(&mut word)?;
             if tag[0] == EXITED {
-                return Ok(i32::from_le_bytes(word));
+                let mut position = [0u8; 8];
+                s.read_exact(&mut position)?;
+                return Ok((i32::from_le_bytes(word), u64::from_le_bytes(position)));
             }
             let mut chunk = vec![0; u32::from_le_bytes(word) as usize];
             s.read_exact(&mut chunk)?;
@@ -538,18 +552,34 @@ impl Env {
         }
     }
 
+    /// A snapshot of the environment, between commands: it makes
+    /// environments in this state (`Client::branch`).
+    pub fn snapshot(&self) -> io::Result<Snapshot> {
+        let id = answered(ask(&self.client.socket, b"k")?, "the snapshot failed")?;
+        let socket = self.client.socket.with_file_name(format!("{id}.snap"));
+        Ok(Snapshot { client: Client { socket } })
+    }
+}
+
+impl Client {
+    /// The environment or snapshot `id`, in the data directory `data`.
+    pub fn open(data: &Path, id: &str) -> io::Result<Client> {
+        let run = data.join("run");
+        let sockets = ["sock", "snap"].map(|kind| run.join(format!("{id}.{kind}")));
+        let socket = sockets.into_iter().find(|s| s.exists()).ok_or_else(|| missing(id))?;
+        Ok(Client { socket })
+    }
+
+    pub fn id(&self) -> &str {
+        self.socket.file_stem().unwrap().to_str().unwrap()
+    }
+
     /// A new environment beside this one, in its state between commands,
     /// or in the snapshot's.
     pub fn branch(&self) -> io::Result<Env> {
         let id = answered(ask(&self.socket, b"b")?, "the branch failed")?;
-        Ok(Env { socket: self.socket.with_file_name(format!("{id}.sock")) })
-    }
-
-    /// A snapshot of the environment, between commands: it makes
-    /// environments in this state (`branch`).
-    pub fn snapshot(&self) -> io::Result<Env> {
-        let id = answered(ask(&self.socket, b"k")?, "the snapshot failed")?;
-        Ok(Env { socket: self.socket.with_file_name(format!("{id}.snap")) })
+        let socket = self.socket.with_file_name(format!("{id}.sock"));
+        Ok(Env { client: Client { socket } })
     }
 
     /// Write the environment's state, between commands (it goes on once

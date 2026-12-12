@@ -134,7 +134,7 @@ as it was for as long as the journal is there
 checkpoints no longer read, so whoever removes a journal removes its
 branches (`<journal>.*`, beside it) with it: the benchmark harness removes the
 task's directory whole, and Harbor's trial directories (`nook.journal`
-and its branches' `nook.journal.<id>` in each) go whole as jobs are
+and, in earlier jobs, its branches' `nook.journal.<id>`) go whole as jobs are
 cleaned; nook removes no journal but a branch's own whose start failed.
 A live environment's journal is named in full (from `nook run -d
 --record`'s and `--at`'s paths), as a checkpoint names it.
@@ -156,9 +156,12 @@ then its own responses (`Replay::record`, which points as far as the
 VM was given it: a recording can't go on from responses its VM wasn't
 given), so it replays from the start and branches in turn. At 0 it boots
 and replays nothing.
-`journal::responses` counts a journal's whole responses, so a harness that
-takes it after each command returns has the position after that
-command (the benchmark harness, the `cli` test). Replay waits for nothing
+`nook exec --position <file>` reports the position after its command
+(the responses before the server's next read of its stdin: `running.md`),
+which a harness keeps for `--at` (the benchmark harness, the `cli` test); a
+journal read after the command may hold more (the idle guest's waits),
+and a checkpoint or branch taken after it is always past it (the stop is
+a response), so `--at` that position starts from an earlier checkpoint. Replay waits for nothing
 recorded (a model's thinking, the network), so reaching a position
 costs only the compute before it. Connections the run had open there
 are channels the guest numbered, which the VMM never dialed: in the

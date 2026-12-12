@@ -5,7 +5,7 @@
 
 use host::Run;
 use host::checkpoint;
-use host::env::{Env, Server};
+use host::env::{Client, Env, Server};
 use host::journal::{Header, Record};
 use host::store::DEFAULT_PATH;
 use kernook_tests::{image, reference, test_run};
@@ -90,14 +90,14 @@ fn the_background_runs_between_commands() {
     let pipeline = ["sh", "-c", "(yes | cat) >/dev/null 2>&1 &"];
     assert_eq!(run(env, "", &pipeline), out("", 0));
     thread::sleep(std::time::Duration::from_millis(200));
-    let copy = env.branch().unwrap();
+    let copy = env.client.branch().unwrap();
     assert_eq!(run(&copy, "", &["echo", "copy"]), out("copy\n", 0));
-    copy.stop().unwrap();
+    copy.client.stop().unwrap();
     assert_eq!(run(env, "", &["echo", "next"]), out("next\n", 0));
     let busy = ["sh", "-c", "(while :; do echo; done) >/dev/null 2>&1 &"];
     assert_eq!(run(env, "", &busy), out("", 0));
     thread::sleep(std::time::Duration::from_millis(200));
-    env.branch().unwrap().stop().unwrap();
+    env.client.branch().unwrap().client.stop().unwrap();
     assert_eq!(run(env, "", &["echo", "next"]), out("next\n", 0));
     let record = served.record.clone();
     served.stop();
@@ -139,17 +139,17 @@ fn branches() {
     let echo = ["sh", "-c", "echo out; echo err >&2; exit 3"];
     assert_eq!(run(env, "", &echo), out("out\n", 3));
     assert_eq!(run(env, "", &["sh", "-c", "echo kept > /tmp/f"]), out("", 0));
-    let copy = env.branch().unwrap();
-    let id = copy.id().to_owned();
+    let copy = env.client.branch().unwrap();
+    let id = copy.client.id().to_owned();
     assert_eq!(run(&copy, "", &["sh", "-c", "echo copy > /tmp/f"]), out("", 0));
     assert_eq!(run(env, "", &["cat", "/tmp/f"]), out("kept\n", 0));
     // The copy's kernel log is its own: a missing /proc path, logged.
     assert_eq!(run(&copy, "", &["cat", "/proc/in-the-copy"]).1, 1);
     assert_eq!(run(&copy, "", &["cat", "/tmp/f"]), out("copy\n", 0));
-    let copy2 = copy.branch().unwrap();
-    let id2 = copy2.id().to_owned();
-    copy2.stop().unwrap();
-    copy.stop().unwrap();
+    let copy2 = copy.client.branch().unwrap();
+    let id2 = copy2.client.id().to_owned();
+    copy2.client.stop().unwrap();
+    copy.client.stop().unwrap();
     let (dir, record) = (served.dir.clone(), served.record.clone());
     served.stop();
 
@@ -192,7 +192,7 @@ fn checkpoints() {
         </dev/null >/tmp/out 2>&1 &";
     assert_eq!(run(env, "", &["sh", "-c", setup]), out("", 0));
     let file = served.dir.join("checkpoint");
-    env.checkpoint(&mut File::create(&file).unwrap()).unwrap();
+    env.client.checkpoint(&mut File::create(&file).unwrap()).unwrap();
     let snapshot = env.snapshot().unwrap();
     let steps = [
         "cat /tmp/f; tail -1 /etc/passwd",
@@ -207,8 +207,8 @@ fn checkpoints() {
     assert_eq!(go_on(&from_file.env), original);
     let (mut input, mut output) = UnixStream::pair().unwrap();
     let writer = thread::spawn(move || {
-        snapshot.checkpoint(&mut output).unwrap();
-        snapshot.stop().unwrap();
+        snapshot.client.checkpoint(&mut output).unwrap();
+        snapshot.client.stop().unwrap();
     });
     let from_pipe = Served::restore(&served.dir, "pipe", &mut input);
     writer.join().unwrap();
@@ -232,7 +232,7 @@ fn a_failed_branch_leaves_no_journal() {
     let served = Served::start(&"x".repeat(100 - "/env.sock".len() - prefix.len()));
     let env = &served.env;
     assert_eq!(run(env, "", &["echo", "before"]), out("before\n", 0));
-    let Err(err) = env.branch() else { panic!("the copy served") };
+    let Err(err) = env.client.branch() else { panic!("the copy served") };
     assert!(err.to_string().contains("the branch failed"), "{err}");
     assert_eq!(run(env, "", &["echo", "after"]), out("after\n", 0));
     let entries = fs::read_dir(&served.dir).unwrap();
@@ -256,7 +256,7 @@ fn a_checkpoint_cut_short_fails() {
         client.read_to_end(&mut Vec::new()).unwrap();
         client.write_all(&checkpoint::END[..8]).unwrap(); // all but the end's last half
     });
-    let err = Env { socket }.checkpoint(&mut Vec::new()).unwrap_err();
+    let err = Client { socket }.checkpoint(&mut Vec::new()).unwrap_err();
     assert!(err.to_string().contains("the checkpoint failed"), "{err}");
     writer.join().unwrap();
     fs::remove_dir_all(&dir).unwrap();
@@ -323,11 +323,17 @@ impl Served {
                 }
             }
         });
-        Served { env: Env { socket }, dir: dir.to_owned(), record, serving, _one: None }
+        Served {
+            env: Env { client: Client { socket } },
+            dir: dir.to_owned(),
+            record,
+            serving,
+            _one: None,
+        }
     }
 
     fn stop(self) {
-        self.env.stop().unwrap();
+        self.env.client.stop().unwrap();
         self.serving.join().unwrap();
     }
 }
@@ -358,7 +364,7 @@ fn streams(env: &Env, cwd: &str, argv: &[&str], stdin: &[u8]) -> (String, String
     let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
     let mut out = Vec::new();
     let mut err = Vec::new();
-    let code = env.exec(cwd, &argv, stdin, &mut out, &mut err).unwrap();
+    let (code, _) = env.exec(cwd, &argv, stdin, &mut out, &mut err).unwrap();
     (String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap(), code)
 }
 
@@ -375,7 +381,7 @@ fn out(s: &str, code: i32) -> (String, i32) {
 /// A command's exit code, its stdin `stdin`, its output dropped.
 fn run_with(env: &Env, cwd: &str, argv: &[&str], stdin: &[u8]) -> i32 {
     let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
-    env.exec(cwd, &argv, stdin, &mut io::sink(), &mut io::sink()).unwrap()
+    env.exec(cwd, &argv, stdin, &mut io::sink(), &mut io::sink()).unwrap().0
 }
 
 /// A command's output, any bytes.

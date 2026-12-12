@@ -183,7 +183,7 @@ numbers, in the measurements.
 |---|---|
 | `nook run [options] <image> [args]...` | Run an image in a fresh VM, as `docker run` does, and exit with its exit code. |
 | `nook run -d [options] <image> [args]...` | Start a live environment in the background and print its id. |
-| `nook exec [-i] [-w dir] [-e K=V]... <id> <cmd>...` | Run a command in an environment (with `-i`, its stdin ours): its output and errors, apart, then its exit code. |
+| `nook exec [-i] [-w dir] [-e K=V]... [--position file] <id> <cmd>...` | Run a command in an environment (with `-i`, its stdin ours): its output and errors, apart, then its exit code; with `--position`, the journal position after it written to the file (`nook branch <journal> --at`'s n). |
 | `nook branch <id>` | Copy an environment, copy-on-write, and print the copy's id (from a snapshot: a new environment in its state; to take a step back, branch the snapshot taken before it and stop the old one). |
 | `nook branch <file\|->` | A new environment from a checkpoint (`-`: stdin), its image already pulled; print its id. A checkpoint of a recorded environment records on in `<journal>.<id>`, beside the journal it points at. An argument that is a file that exists (or `-`) is a checkpoint; any other, an id. |
 | `nook branch <journal> --at <n>` | A new environment as a recorded one (`--record`) was after its n-th response (a position: after a command, or inside one): from the nearest checkpoint beside the journal at or before there (`<journal>.<anything>.checkpoint`), or boot, its journal replayed to there, then live; print its id. |

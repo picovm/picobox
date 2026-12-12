@@ -57,6 +57,9 @@ pub trait Source {
     fn now(&mut self) -> io::Result<u64> {
         Ok(host_time())
     }
+    /// A response is being given (all of them, stdin's or not): a live
+    /// environment counts them, its journal position (`env::Server`).
+    fn responded(&mut self) {}
 }
 
 /// A live host: `source`'s output and stdin, `net`, the VM's sockets
@@ -95,6 +98,7 @@ impl<S: Source> Host for Live<S> {
     /// STDIN, cut short to `give_back` once at least `KEEP` frames were
     /// freed: if nothing came by then, the guest gives back.
     fn respond(&mut self, mut call: Call, response: &mut [u8]) -> io::Result<(usize, Then)> {
+        self.source.responded();
         if let Call::Wait { timeout, freed, .. } = &mut call
             && let Some(idle) = self.give_back.map(|idle| idle.as_nanos() as u64)
             && *freed >= KEEP

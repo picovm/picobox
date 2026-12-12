@@ -363,8 +363,8 @@ fn stop_answers_before_the_teardown() {
     let bin = std::path::Path::new(env!("CARGO_BIN_EXE_nook"));
     let name = format!("teardown-{}", std::process::id());
     let env = start(bin, &["--name", &name, &pinned("busybox")]).unwrap();
-    // The server, as `Env::stop` finds it; the connection, empty, it ignores.
-    let s = std::os::unix::net::UnixStream::connect(&env.socket).unwrap();
+    // The server, as `Client::stop` finds it; the connection, empty, it ignores.
+    let s = std::os::unix::net::UnixStream::connect(&env.client.socket).unwrap();
     let mut server: libc::ucred = unsafe { std::mem::zeroed() };
     let mut len = size_of::<libc::ucred>() as libc::socklen_t;
     let opt = (&raw mut server).cast();
@@ -372,7 +372,7 @@ fn stop_answers_before_the_teardown() {
     let got = unsafe { libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_PEERCRED, opt, &mut len) };
     assert_eq!(got, 0, "{}", std::io::Error::last_os_error());
     drop(s);
-    env.stop().unwrap();
+    env.client.stop().unwrap();
     // Gone (its process exited too), it reads as empty.
     let maps = std::fs::read_to_string(format!("/proc/{}/maps", server.pid)).unwrap_or_default();
     let size = |line: &str| {
@@ -382,7 +382,7 @@ fn stop_answers_before_the_teardown() {
     };
     let ram = maps.lines().any(|line| size(line) >= 1 << 30);
     assert!(ram, "the VM was gone when the stop returned:\n{maps}");
-    start(bin, &["--name", &name, &pinned("busybox")]).unwrap().stop().unwrap();
+    start(bin, &["--name", &name, &pinned("busybox")]).unwrap().client.stop().unwrap();
 }
 
 /// A recorded environment of busybox (its id) at its first wait for a
@@ -703,32 +703,33 @@ fn snapshot_and_branch() {
     let run = |env: &Env, cmd: &str| {
         let mut out = Vec::new();
         let argv = ["sh".into(), "-c".into(), cmd.into()];
-        let code = env.exec("", &argv, b"", &mut out, &mut io::sink()).unwrap();
+        let (code, _) = env.exec("", &argv, b"", &mut out, &mut io::sink()).unwrap();
         assert_eq!(code, 0, "{cmd}");
         String::from_utf8(out).unwrap()
     };
     run(&env, "echo kept > /f");
     let snapshot = env.snapshot().unwrap();
-    let ran = snapshot.exec("", &["true".into()], b"", &mut io::sink(), &mut io::sink());
-    let err = ran.unwrap_err().to_string();
-    assert!(err.contains("a snapshot runs nothing"), "{err}");
+    // Only an environment runs commands: a snapshot's id opens none.
+    let ran = nook_command().args(["exec", snapshot.client.id(), "true"]).output().unwrap();
+    let err = String::from_utf8_lossy(&ran.stderr);
+    assert!(!ran.status.success() && err.contains("no such environment"), "{err}");
     let pid = run(&env, "echo $$; echo changed > /f");
-    let id = env.id().to_owned();
-    let copy = snapshot.branch().unwrap();
+    let id = env.client.id().to_owned();
+    let copy = snapshot.client.branch().unwrap();
     assert_eq!(run(&copy, "echo $$; cat /f"), format!("{pid}kept\n"));
     run(&copy, "echo copy > /f");
     assert_eq!(run(&env, "cat /f"), "changed\n");
     // `nook branch` of an environment prints the copy's id.
-    let cli = Env::open(&data, nook(&["branch", copy.id()]).trim()).unwrap();
+    let cli = Env::open(&data, nook(&["branch", copy.client.id()]).trim()).unwrap();
     assert_eq!(run(&cli, "cat /f"), "copy\n");
-    cli.stop().unwrap();
+    cli.client.stop().unwrap();
 
-    snapshot.stop().unwrap();
-    assert!(Env::open(&data, snapshot.id()).is_err(), "the snapshot is left");
-    assert!(snapshot.branch().is_err(), "a stopped snapshot branched");
+    snapshot.client.stop().unwrap();
+    assert!(host::env::Client::open(&data, snapshot.client.id()).is_err(), "the snapshot is left");
+    assert!(snapshot.client.branch().is_err(), "a stopped snapshot branched");
     assert_eq!(run(&copy, "cat /f"), "copy\n");
-    copy.stop().unwrap();
-    env.stop().unwrap();
+    copy.client.stop().unwrap();
+    env.client.stop().unwrap();
     assert!(Env::open(&data, &id).is_err(), "a stopped environment is left");
 }
 
@@ -879,6 +880,16 @@ fn position(journal: &str) -> usize {
     host::journal::responses(host::journal::parse(&bytes).unwrap().1)
 }
 
+/// `cmd` run in environment `id`, by `nook exec --position`: the position
+/// it reports after the command.
+fn exec_at(id: &str, cmd: &str) -> String {
+    let file = format!("{}/position-{}", env!("CARGO_TARGET_TMPDIR"), std::process::id());
+    nook(&["exec", "--position", &file, id, "sh", "-c", cmd]);
+    let at = std::fs::read_to_string(&file).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    at.trim().to_owned()
+}
+
 /// The files beside `journal` named after it: its branches' journals.
 fn branches_of(journal: &str) -> Vec<std::ffi::OsString> {
     let path = std::path::Path::new(journal);
@@ -892,7 +903,9 @@ fn branches_of(journal: &str) -> Vec<std::ffi::OsString> {
 /// A recorded environment branched at a position (`nook branch <journal>
 /// --at <n>`): after the first of two commands, the branch has what that
 /// one left and goes on apart, and its journal replays the recording's
-/// first command and its own, and branches in turn; at 0, it is as it
+/// first command and its own, and branches in turn; the position `nook
+/// exec` reports is the responses before the server's next read of its
+/// stdin, the branch's counted on from the recording's; at 0, it is as it
 /// started; past the last response, or past any, there is no such response;
 /// and a run's journal, not an environment's, can't be branched.
 #[test]
@@ -901,16 +914,26 @@ fn branch_a_recording() {
     fresh(&journal);
     let id = nook(&["run", "-d", "--record", &journal, &pinned("busybox")]);
     let id = id.trim();
-    nook(&["exec", id, "sh", "-c", "echo one > /f"]);
-    let one = position(&journal).to_string();
+    let one = exec_at(id, "echo one > /f");
+    // A live copy counts on from its original's, as its journal does.
+    let copy = nook(&["branch", id]);
+    let copied = exec_at(copy.trim(), "true");
+    assert!(copied.parse::<usize>().unwrap() > one.parse().unwrap(), "{copied} after {one}");
+    nook(&["stop", copy.trim()]);
     nook(&["exec", id, "sh", "-c", "echo two >> /f"]);
     nook(&["stop", id]);
+    // The response at `one` is the read for the next command, none yet.
+    let shown = nook(&["journal", "-v", &journal]);
+    let next = shown.lines().find(|l| l.split_whitespace().next() == Some(&one[..]));
+    let next: Vec<&str> = next.unwrap().split_whitespace().collect();
+    assert_eq!(next[2..6], ["RECV", "on", "0", "-11"], "{one}: {shown}");
     let branch = nook(&["branch", &journal, "--at", &one]);
     let branch = branch.trim();
     let branched = format!("{journal}.{branch}");
     assert_eq!(nook(&["exec", branch, "cat", "/f"]), "one\n");
-    assert_eq!(nook(&["exec", branch, "sh", "-c", "echo three >> /f; cat /f"]), "one\nthree\n");
-    let three = position(&branched).to_string();
+    let three = exec_at(branch, "echo three >> /f");
+    assert!(three.parse::<usize>().unwrap() > one.parse().unwrap(), "{three} after {one}");
+    assert_eq!(nook(&["exec", branch, "cat", "/f"]), "one\nthree\n");
     nook(&["stop", branch]);
     let replay = nook_command().args(["replay", &branched]).output().unwrap();
     assert!(replay.status.success(), "{}", String::from_utf8_lossy(&replay.stderr));

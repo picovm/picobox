@@ -62,18 +62,28 @@ it was a third of a step, and its stdin's byte count), then those bytes,
 which the script gives the command with `head -c` (none: stdin empty,
 and no `head` run); after its output
 the script prints a random per-environment nonce and the exit code,
-which the host strips. The client side is `host::env::Env` (`open`,
-`exec`, `branch`, `snapshot`, `checkpoint`, `stop`: a request
-on its socket each, `<id>.sock`, or a snapshot's, `<id>.snap`, below,
-which takes all but `exec` and `snapshot`): `nook exec`, `nook branch`,
-and the others are they, from the command line. `exec` sends a command and its stdin, after their length (a client
+which the host strips. The client side is `host::env`'s: an `Env`, a
+live environment's (`Env::open` finds only `<id>.sock`), runs commands
+(`exec`) and keeps snapshots of itself (`snapshot`, which gives a
+`Snapshot`, `<id>.snap`, below); either one's `client`, a `Client`
+(`Client::open` finds either by id), branches, checkpoints, and stops
+it: a request on its socket each. `nook exec`, `nook branch`,
+and the others are they, from the command line, so `nook exec` of a
+snapshot's id finds no environment. `exec` sends a command and its stdin, after their length (a client
 killed while writing leaves a request short of it, which the server
 drops, not taking the next client's bytes as its rest; a client whose
 read fails is dropped too), and gets
 its output and errors in chunks, each tagged with its stream, in the
 order the command wrote them (deterministic, as all the guest does: so
 a client merging the two gets their true interleaving), then its exit
-code (`nook exec`'s own); `nook exec -i` sends its own stdin, all of it
+code (`nook exec`'s own) and the journal position after the command:
+the responses the VM had been given when the server printed the exit
+(`Server::at`, counted by `Source::responded` at each; a copy's goes on
+from its original's, and a replayed start's from the replay's), so
+`nook branch <journal> --at` that position starts as the command left
+the environment (`journals.md`). `nook exec --position <file>` writes
+it to the file (a decimal and a newline; nothing if nook fails), not to
+the command's output or errors, which stay docker's; `nook exec -i` sends its own stdin, all of it
 before the command runs, and `nook exec -e` runs the command under
 `env`. A request on the socket is a step of 0.53 ms (`true`), where a
 `nook exec` process is 1.8, most of the difference nook's own exec to
@@ -117,8 +127,9 @@ process that took its pid; the serving process binds it, not the `nook run
 -d` that exits once it is up): a harness that times out a step can
 always stop the environment, which ends the command with the process
 serving it, and start another, or branch a snapshot taken before the
-step (below) to go on in its place, as Harbor's adapter
-does at every command (a step past its timeout). One that takes the request answers
+step (below) to go on in its place. Under Harbor a command that times
+out ends its trial (the Harbor adapter, the benchmarks, "A step
+past its timeout"); docker's harness would let the agent go on. One that takes the request answers
 at once (`TAKEN`), and `nook stop` then waits, however long (a journal's
 end slow to write), for `STOPPED`, sent once its journal is whole and
 its socket gone, so a harness can replay the journal, or start another
@@ -130,7 +141,7 @@ it: for those milliseconds the stopped VM's memory is still the host's
 signal the guest while it runs, which the boundary has no way to do:
 only the guest makes requests.
 
-## Branch (`Env::branch`, `nook branch`)
+## Branch (`Client::branch`, `nook branch`)
 
 `nook branch <state>` is the one command that makes an environment from
 a state, as `nook run -d` makes one from an image: from a live
@@ -181,8 +192,8 @@ fails to its caller alone: the original drops its connection unanswered
 and goes on serving. A recorded environment can also be branched
 after it is gone, from its journal at any response (`nook branch
 <journal> --at <n>`, `journals.md`): n counts responses, and a harness
-reads its position after a command from the journal
-(`journal::responses` of `journal::read`); `nook journal <journal>` lists each command and
+takes the position after a command from `nook exec --position` (above);
+`nook journal <journal>` lists each command and
 download with its position, to pick one.
 
 Costs (the benchmarks; the numbers are in the measurements, A
@@ -203,21 +214,21 @@ child, the snapshot, instead of resuming, keeps guest RAM and the image (shared 
 with the environment, which goes on) and the vCPU's state, and lets the
 KVM VM go (`Vm::snapshot`), so it holds no VM and runs nothing. It
 serves `<id>.snap` beside the environment's socket (`keep`), not a
-`.sock`. Clients open either as an `Env` (`Env::open` takes whichever
-exists), but `exec` on a snapshot fails at once (it runs nothing). It
+`.sock`, and its client is a `Snapshot`, which has no `exec` (it runs
+nothing; above). It
 answers three requests, each but the last in a child it forks, so the
 snapshot stays for the next:
 
-- **branch** (`Env::branch`, `nook branch <snapshot>`): a new environment in
+- **branch** (`Client::branch`, `nook branch <snapshot>`): a new environment in
   its state, as `nook branch` of the environment would have made then.
   Taking a step back is this and a stop: the environment the step broke
   (or that runs a command that never ends) is stopped (a busy one killed
   after `stop`'s second),
   and a branch of the snapshot before the step goes on in its place,
   with a new id. Not a restore in place, keeping the id.
-- **checkpoint** (`Env::checkpoint`, `nook checkpoint <snapshot> <file>`):
+- **checkpoint** (`Client::checkpoint`, `nook checkpoint <snapshot> <file>`):
   it writes itself to the client as a checkpoint (Checkpoint, below).
-- **stop** (`Env::stop`, `nook stop <snapshot>`; never busy, so never
+- **stop** (`Client::stop`, `nook stop <snapshot>`; never busy, so never
   killed): it ends, its memory freed.
 
 A copy made from a snapshot is the environment of a branch in all else:
@@ -258,7 +269,7 @@ cold, 6 ms warm). So the fork is not it, and Harbor's first snapshot
 once the server waits for its first command, which moves the cost into
 the start, where it belongs, but doesn't remove it.
 
-## Checkpoint (`Env::checkpoint`, `nook checkpoint`, `nook branch <file>`)
+## Checkpoint (`Client::checkpoint`, `nook checkpoint`, `nook branch <file>`)
 
 A checkpoint is a snapshot as a byte stream, to move an environment to
 another machine or keep it past the host's life:
