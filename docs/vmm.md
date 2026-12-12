@@ -104,7 +104,10 @@ pointer, each frame against memory's end before runs of them are made
 (a run's end, summed, could wrap past 2^64 to 0 and pass the bound).
 `crates/vmm/tests/calls.rs` gives `Host::call` 500 random requests, and
 a unit test in `lib.rs` releases every short run of frames around guest
-memory's ends. What its programs choose is checked as Linux would: a
+memory's ends. A request only a taken-over kernel sends harms only its
+own guest: a DIAL with AGAIN on a datagram channel `connect`s the host's
+UDP socket, which then takes datagrams from that peer alone (the kernel
+connects a datagram socket in the guest and never sends it). What its programs choose is checked as Linux would: a
 sockaddr not an internet one fails with `EAFNOSUPPORT`, as `network.md`
 says.
 

@@ -92,7 +92,9 @@ pub trait Host {
     /// in `answer`; returns its length.
     fn call(&mut self, net: &mut Net, request: &[u8], answer: &mut [u8]) -> io::Result<usize> {
         let Request { op, .. } = read_head(request);
-        // The channel a WAIT lists first, after its timeout.
+        // The channel a WAIT lists first, after its timeout: the kernel
+        // waits on stdin alone, so a WAIT that starts with it waits on
+        // nothing else (one that listed more would need both here).
         if op != WAIT || read_head::<u32>(&request[REQUEST_HEAD + size_of::<u64>()..]) != STDIN {
             return Ok(net.call(request, answer));
         }
