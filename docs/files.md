@@ -323,6 +323,30 @@ down and not solved: a lower directory renamed is O(1) in memory, and
 a commit then writes its whole subtree. A checkpoint needs none of it:
 it is memory, and after I1 RAM's frames alone.
 
+**The end state for the upper layer's inodes, if measurement allows**
+(the design review, 2026-11-11; an experiment after step
+(4) and the lookup's cuts): a table at a fixed address, a 64-byte slot
+an inode at `INODES + ino * 64`, host-zeroed and backed only where
+touched (as `frame::REFS` is; `small_pages` covering it), lower inodes
+at their numbers and the run's above them. A slot is the 40-byte record
+(its pad the count of holders), the delta's box, the parent as an inode
+number (cleared when its name goes), flags (present, dead), and a
+directory's hint. A reference is then a `Copy` inode number, with no
+`Rc`, `RefCell`, `Weak`, `NODES`, or allocation for a lower inode, and a
+stale one can only find a slot "not present" or "dead", never another
+file, given two rules: a number the run made is never reused, and a
+deleted lower inode is marked dead, not taken fresh from the index
+again. Long-lived holders (open files, mappings, cwd, root) hold a small
+handle whose clone and drop move the count, so early returns are right
+by construction; a walk copies the number. Its cost is in pages, which
+guest instructions don't count: a path's components land one per level,
+not packed as today's nodes are, so it is judged by start time, resident
+memory (the idle shell, `import django`), and host page faults and table
+pages touched (startup, the import, git status, the walk). If pages cost
+more than nodes saved: slots packed in allocation order, found through
+`NODES` holding a slot number. The run's inodes are then bounded
+(ENOSPC; half of RAM's pages, as tmpfs, by default).
+
 Considered and not taken (so not proposed again without a new reason):
 
 - **An `Upper` struct mirroring the lower** (a slab of upper inodes, a
