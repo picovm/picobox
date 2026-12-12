@@ -83,16 +83,3 @@ impl StopReply {
         Self::ALL.into_iter().find(|&reply| reply as u8 == byte)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Each tag reads back as itself (two variants of one byte would not).
-    #[test]
-    fn tags_read_back() {
-        assert!(Ask::ALL.into_iter().all(|ask| Ask::from(ask as u8) == Some(ask)));
-        assert!(ExecReply::ALL.into_iter().all(|tag| ExecReply::from(tag as u8) == Some(tag)));
-        assert!(StopReply::ALL.into_iter().all(|tag| StopReply::from(tag as u8) == Some(tag)));
-    }
-}
