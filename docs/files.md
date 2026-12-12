@@ -553,7 +553,9 @@ address space (`mm::maps`: each mapping, its permissions, offset, and
 file, by `fs::path_of`, which names a file whose name in its directory is gone
 `<dir>/(deleted)`, where Linux's is `<dir>/<name> (deleted)` (a known gap), and shared anonymous memory's, which has none, `/dev/zero
 (deleted)`, as Linux does; glibc finds the main thread's stack there,
-GraalVM's native images their heap). Those are the only files in
+GraalVM's native images their heap). A file's path is found once for its
+mappings in a row (a library's segments, anonymous ones between them passed
+over). Those are the only files in
 `/proc`; its listing is our layer's names there and each process's
 directory (`pseudo::proc_entries`). `renameat2` takes `RENAME_NOREPLACE` (uv installs so); neither
 it nor `rename` moves a directory under itself (EINVAL).

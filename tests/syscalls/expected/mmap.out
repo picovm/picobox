@@ -41,6 +41,7 @@ written back: [5, 42, 7]
 open to read, shared and writable: EACCES true, made so: EACCES true; private: true
 shared anonymous mapping, after the child's writes: [2, 3]
 in maps as /dev/zero (deleted): true
+five mappings of two files, named: Ok("aabaa")
 file pages mapped after a read of one: 8
 private file mapping around a read: [9, 77, 99, 14], the file [10, 12]
 shared file mapping: 1, 8 pages mapped, the file 55

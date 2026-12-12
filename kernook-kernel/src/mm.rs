@@ -388,25 +388,30 @@ pub fn set_brk(end: u64) {
 /// /proc/self/maps's lines: each mapping, its permissions, and its file.
 pub fn maps() -> Vec<u8> {
     let mut out = Vec::new();
+    // The last file's path: a library's segments are mappings of one file
+    // in a row, so its path is found once.
+    let mut last: Option<(&InodeRef, Vec<u8>)> = None;
     for v in &mm().vmas {
         let bit = |b: u32, c: char| if v.prot & b != 0 { c } else { '-' };
         let (r, w, x) = (bit(PROT_READ, 'r'), bit(PROT_WRITE, 'w'), bit(PROT_EXEC, 'x'));
-        let (off, ino, path) = match &v.map {
-            Map::Anon if v.end == STACK_TOP => (0, 0, b"[stack]".to_vec()),
-            Map::Anon => (0, 0, Vec::new()),
-            // A file with no name in the tree is shared anonymous memory's
-            // (never named), and Linux names it so.
+        let (off, ino, path): (u64, u64, &[u8]) = match &v.map {
+            Map::Anon if v.end == STACK_TOP => (0, 0, b"[stack]"),
+            Map::Anon => (0, 0, b""),
             Map::Private { inode, offset, .. } | Map::Shared { inode, offset, .. } => {
-                let named = crate::fs::has_name(inode);
-                let path =
-                    if named { crate::fs::path_of(inode) } else { b"/dev/zero (deleted)".to_vec() };
-                (*offset, inode.borrow().ino, path)
+                let path = match last.take() {
+                    Some((file, path)) if Rc::ptr_eq(file, inode) => path,
+                    _ if crate::fs::has_name(inode) => crate::fs::path_of(inode),
+                    // A file with no name in the tree is shared anonymous
+                    // memory's (never named), and Linux names it so.
+                    _ => b"/dev/zero (deleted)".to_vec(),
+                };
+                (*offset, inode.borrow().ino, &last.insert((inode, path)).1)
             }
         };
         let s = if v.map.is_shared() { 's' } else { 'p' };
         let (start, end) = (v.start, v.end);
         let line = alloc::format!("{start:x}-{end:x} {r}{w}{x}{s} {off:08x} 00:00 {ino} ");
-        out.extend(line.bytes().chain(path).chain(*b"\n"));
+        out.extend(line.bytes().chain(path.iter().copied()).chain(*b"\n"));
     }
     out
 }

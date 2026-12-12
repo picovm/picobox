@@ -1487,7 +1487,7 @@ pub struct Program {
 /// call a level (the kernel's one stack has no guard below it).
 pub fn path_of(inode: &InodeRef) -> Vec<u8> {
     // Each named inode from this one up, with room for a library's path at
-    // once: maps prints one for every mapping of a file.
+    // once: maps prints one for each file mapped.
     let mut named = Vec::with_capacity(8);
     let mut inode = inode.clone();
     let root = fd::root_dir();

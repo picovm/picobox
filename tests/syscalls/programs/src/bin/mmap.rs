@@ -446,6 +446,48 @@ fn main() -> u64 {
     let named = maps[..n].split(|&b| b == b'\n').any(|l| l.ends_with(b" /dev/zero (deleted)"));
     guest::println!("in maps as /dev/zero (deleted): {named}");
 
+    // Mappings of one file in a row, and of two files between each other,
+    // each listed by its own file's path (maps finds a path once a run).
+    let file = |name: &core::ffi::CStr| {
+        let fd = guest::open(name, O_RDWR | O_CREAT) as u64;
+        guest::write(fd, &[0; 2 * 4096]);
+        fd
+    };
+    let (a, b) = (file(c"data/a"), file(c"data/b"));
+    let room = mmap(5 * 4096) as u64;
+    let fixed = (MAP_PRIVATE | MAP_FIXED) as u64;
+    // Each apart from its neighbours: its protection, or its offset.
+    let runs = [
+        (a, PROT_READ, 0),
+        (a, PROT_READ | PROT_WRITE, 1),
+        (b, PROT_READ, 0),
+        (a, PROT_READ, 0),
+        (a, PROT_READ, 0),
+    ];
+    for (i, (fd, prot, page)) in runs.into_iter().enumerate() {
+        let at = room + i as u64 * 4096;
+        guest::syscall6(__NR_mmap, at, 4096, prot as u64, fixed, fd, page * 4096);
+    }
+    let fd = guest::open(c"/proc/self/maps", O_RDONLY) as u64;
+    let n = guest::read(fd, &mut maps).max(0) as usize;
+    guest::close(fd);
+    // The lines in address order: each file's name, its path's last byte.
+    let mut names = [0u8; 5];
+    let mut count = 0;
+    for l in maps[..n].split(|&b| b == b'\n') {
+        let ours = l.ends_with(b"/data/a") || l.ends_with(b"/data/b");
+        if ours && count < names.len() {
+            names[count] = *l.last().unwrap();
+            count += 1;
+        }
+    }
+    guest::println!(
+        "five mappings of two files, named: {:?}",
+        core::str::from_utf8(&names[..count])
+    );
+    guest::close(a);
+    guest::close(b);
+
     // A read of one page of a private file mapping maps those around it
     // too, read-only (as Linux's fault-around does; natively, mincore
     // counts the file's pages in the page cache, mapped or not). Page i of
