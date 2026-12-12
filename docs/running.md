@@ -604,5 +604,7 @@ A screenshot is taken in the guest and copied out:
 `nook exec <id> sh -c 'xwd -root -display :1 | xwdtopnm | pnmtopng > /tmp/shot.png'`
 (desktop-ubuntu's netpbm), then `nook exec <id> cat /tmp/shot.png > shot.png`;
 the figure is arranged first by the benchmark harness's script
-(`nook exec -i <id> sh < figure.sh`: Firefox beside an
-xfce4-terminal showing pid 1, the hostname, and `ps`).
+(`nook exec -i <id> sh < figure.sh` on a desktop run
+with `-e SCREEN=960x600 -e DPI=120` and a Wikipedia article as `SITE`:
+Firefox beside an xfce4-terminal showing pid 1, the hostname, and `ps`,
+and Xfce's About window over both, its System tab).
