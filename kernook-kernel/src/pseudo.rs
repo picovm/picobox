@@ -287,7 +287,8 @@ fn pid_text(p: &process::Process, space: Option<&mm::Mm>, name: &[u8]) -> Result
 /// of the free available, and 0 for what programs only show (libgtop
 /// warns without Shmem and Slab).
 fn meminfo() -> Result<InodeRef> {
-    let [total, free] = ram().map(|bytes| bytes / 1024);
+    let total = frame::ram() / 1024;
+    let free = frame::free_bytes() / 1024;
     let shown = [("MemTotal:", total), ("MemFree:", free), ("MemAvailable:", free)];
     let zeros =
         ["Buffers:", "Cached:", "SwapCached:", "SwapTotal:", "SwapFree:", "Shmem:", "Slab:"];
@@ -344,17 +345,11 @@ pub fn sysinfo(info: u64) -> Result<u64> {
     user::bytes_mut(info, size_of::<sysinfo>())?.fill(0);
     let at = |offset: usize| info + offset as u64;
     user::write_struct(at(offset_of!(sysinfo, uptime)), &(time::read_clock() / time::SEC))?;
-    let [total, free] = ram();
-    user::write_struct(at(offset_of!(sysinfo, totalram)), &total)?;
-    user::write_struct(at(offset_of!(sysinfo, freeram)), &free)?;
+    user::write_struct(at(offset_of!(sysinfo, totalram)), &frame::ram())?;
+    user::write_struct(at(offset_of!(sysinfo, freeram)), &frame::free_bytes())?;
     user::write_struct(at(offset_of!(sysinfo, procs)), &1u16)?;
     user::write_struct(at(offset_of!(sysinfo, mem_unit)), &1u32)?;
     Ok(0)
-}
-
-/// Total and free RAM, in bytes: sysinfo's and /proc/meminfo's.
-fn ram() -> [u64; 2] {
-    [frame::ram(), frame::free_bytes()]
 }
 
 // ## Route netlink
