@@ -746,8 +746,7 @@ pub fn sched_getaffinity(len: u64, mask: u64) -> Result<u64> {
     if len == 0 || !len.is_multiple_of(8) {
         return Err(EINVAL);
     }
-    let len = len.min(8);
-    let out = user::bytes_mut(mask, len as usize)?;
+    let out = user::bytes_mut(mask, len.min(8) as usize)?;
     out.fill(0);
     out[0] = 1;
     Ok(out.len() as u64)

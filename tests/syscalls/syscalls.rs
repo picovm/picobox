@@ -165,13 +165,13 @@ fn comparable(output: &str) -> String {
 
 /// The program must behave in the VM exactly as it does natively.
 /// No fault is absorbed in it (`mm::absorbing` logs a syscall's first page), but in those that
-/// pass bad pointers on purpose: badptr, and mmap's Chromium probe.
+/// pass bad pointers on purpose: badptr, mmap's Chromium probe, and maskretry's unmapped timeouts.
 fn assert_same_as_host(program: &str) {
     let env = [&format!("PATH={}", picobox_host::oci::DEFAULT_PATH)[..]];
     let (vm, log) = vm_console(image(program), &["/prog"], &env, "/", None);
     assert_eq!(vm, expected(program), "{program}: VM vs. host");
     let absorbed = log.contains("absorbed: ");
-    let on_purpose = program.ends_with("/badptr") || program.ends_with("/mmap");
+    let on_purpose = ["/badptr", "/mmap", "/maskretry"].iter().any(|p| program.ends_with(p));
     assert_eq!(absorbed, on_purpose, "{program}'s log:\n{log}");
     // badptr's two reads of 512 GiB into a gap (at 1 << 44), of /dev/zero
     // and of a hole, are EFAULT, each its first fault logged.

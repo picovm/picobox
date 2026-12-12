@@ -334,8 +334,8 @@ are given the same way (`poll::found_or_wait`: GNU make lets SIGCHLD in
 only while it waits for a job). The mask is the thread's while it
 waits, so a signal it blocks neither ends the wait nor goes to it; the
 old one is back after the handler, or once the call ends otherwise (it
-found something, timed out, or failed when run again, its fd closed
-meanwhile: `poll::unmasked`), and a signal the wait held back is handled then. A thread the signal goes to while it
+found something, timed out, or failed when run again, its fd closed or
+its timeout unmapped meanwhile: `poll::unmasked`), and a signal the wait held back is handled then. A thread the signal goes to while it
 waits (in a futex, a sleep, a poll) stops waiting, for the handler (tokio's
 runtime waits so while its self-pipe's reader waits for the handler);
 its syscall then ends or runs again as below. One woken from a futex

@@ -325,12 +325,13 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_getcwd => fd::getcwd(a0, a1),
         __NR_pipe2 => pipe::pipe2(a0, a1),
         __NR_pipe => pipe::pipe2(a0, 0),
-        __NR_ppoll => poll::unmasked(poll::poll(a0, a1, time::timeout(a2)?, a3)),
+        __NR_ppoll => poll::unmasked(time::timeout(a2).and_then(|t| poll::poll(a0, a1, t, a3))),
         __NR_poll => poll::poll(a0, a1, time::timeout_ms(a2), 0),
         __NR_pselect6 => {
             // Its sigmask argument is a struct: the sigset's address, then size.
-            let set = if a5 == 0 { 0 } else { user::read_struct::<u64>(a5)? };
-            poll::unmasked(poll::select(a0, [a1, a2, a3], time::timeout(a4)?, set))
+            let set = if a5 == 0 { Ok(0) } else { user::read_struct::<u64>(a5) };
+            let select = |set| poll::select(a0, [a1, a2, a3], time::timeout(a4)?, set);
+            poll::unmasked(set.and_then(select))
         }
         __NR_select => poll::select(a0, [a1, a2, a3], time::timeval(a4)?, 0),
         __NR_epoll_create1 => poll::epoll_create1(a0),

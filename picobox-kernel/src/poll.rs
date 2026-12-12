@@ -116,10 +116,11 @@ pub fn select(n: u64, sets: [u64; 3], timeout: Option<u64>, sigmask: u64) -> Res
     Ok(found)
 }
 
-/// What ppoll, pselect6, and epoll_pwait return: one with a mask that fails
-/// when run again, before its wait (its fd closed meanwhile), puts the
-/// thread's own mask back too, as one that ends does (`found_or_wait`); a
-/// signal's EINTR keeps it for the handler's return (`rt_sigsuspend`).
+/// What ppoll, pselect6, and epoll_pwait return, their reads of their arguments
+/// included: one with a mask that fails when run again, before its wait
+/// (its fd closed or its timeout unmapped meanwhile), puts the thread's own
+/// mask back, as one that ends does (`found_or_wait`); EINTR keeps it for
+/// the handler's return (`rt_sigsuspend`).
 pub fn unmasked(ret: Result<u64>) -> Result<u64> {
     if ret.is_err_and(|e| e != BLOCK && e != EINTR) {
         signal::unmask();

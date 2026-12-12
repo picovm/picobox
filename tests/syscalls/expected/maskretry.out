@@ -1,2 +1,4 @@
 exit 0
-the mask after the wait: 0x0
+the mask after epoll_pwait: 0x0
+the mask after ppoll: 0x0
+the mask after pselect6: 0x0
