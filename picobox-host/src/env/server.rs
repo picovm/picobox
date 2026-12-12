@@ -57,7 +57,7 @@ pub struct Server {
     console: Option<File>,
     /// The responses the VM has been given, its journal's (`--at`'s)
     /// index: a copy's goes on from its original's, as its journal does.
-    pub at: u64,
+    pub index: u64,
     /// With `--end-with`, a pidfd of its owner, the process that started
     /// it (a copy's: its original's, inherited): readable once the owner
     /// has ended, and then the server ends too (`stdin`, `keep`).
@@ -115,7 +115,7 @@ impl Server {
             stopper: None,
             paused_by: None,
             console,
-            at: 0,
+            index: 0,
             doing: None,
             held: Held::Nothing,
         })
@@ -179,11 +179,11 @@ impl Server {
         // Noted before its client hears, so its end is there once it has.
         if !matches!(command, Command::Idle) {
             let exit = <[u8; 4]>::try_from(code).ok().map(i32::from_le_bytes);
-            self.note(json!({"code": exit, "ended": now(), "after": self.at}));
+            self.note(json!({"code": exit, "ended": now(), "after": self.index}));
         }
         if let Command::For { mut client, counter, .. } = command {
             let count = counter.map(|counter| Count::read(&counter));
-            let reply = protocol::exited(code, self.at, count);
+            let reply = protocol::exited(code, self.index, count);
             let _ = client.write_all(&message(Reply::Exited as u8, &reply));
         }
     }
@@ -242,7 +242,7 @@ impl Server {
                     let counter = counted.then(open);
                     self.give(&message(kind, &payload));
                     let argv = crate::argv(&payload);
-                    self.note(json!({"argv": argv, "started": now(), "at": self.at}));
+                    self.note(json!({"argv": argv, "started": now(), "at": self.index}));
                     self.command =
                         Command::For { client, wait, writing: true, feeding: false, counter };
                     return Ok(None);
@@ -428,7 +428,7 @@ impl Source for Server {
     }
 
     fn responded(&mut self) {
-        self.at += 1;
+        self.index += 1;
     }
 }
 
@@ -549,7 +549,7 @@ fn checkpoint_beside(
     let exists = |e: io::Error| format!("{path}: {e} (a checkpoint is written to a new name)");
     let mut out = new.map_err(exists)?;
     client.write_all(&message(Reply::Taken as u8, path.as_bytes()))?;
-    checkpoint::write(&mut out, &host.header, journal, host.host.source.at, snapshot)?;
+    checkpoint::write(&mut out, &host.header, journal, host.host.source.index, snapshot)?;
     Ok(client.write_all(&message(Reply::Written as u8, &[]))?)
 }
 
@@ -565,7 +565,7 @@ fn disown(host: &mut Served, kind: &str) -> io::Result<(PathBuf, (String, u64))>
     let live = host.host();
     let theirs = live.source.path.take().expect("the parent's socket");
     live.source.doing = None; // the parent's
-    let parent = (name_of(&theirs).to_owned(), live.source.at);
+    let parent = (name_of(&theirs).to_owned(), live.source.index);
     // Its listeners if at an address (a snapshot's, at none, kept as
     // they are), to listen on again at one of its own.
     if live.net.listen_at.is_some() {

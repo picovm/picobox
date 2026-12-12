@@ -344,7 +344,7 @@ fn resume(
         // Its branches listen at addresses of their own; the guest's
         // listeners so far, never the host's here, are lost.
         kept.source.held = Held::Pending(Vec::new());
-        kept.source.at = n; // its responses so far
+        kept.source.index = n; // its responses so far
         let (frozen, end) = match &recorded {
             None => state.expect("a checkpoint at `n`"),
             Some(recorded) => {
