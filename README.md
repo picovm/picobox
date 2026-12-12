@@ -29,9 +29,12 @@ little memory, fast startup.
 - **The work goes into the kernel, not the VMM.** Others (Firecracker, Kata
   Containers, libkrun) build a VMM and boot Linux. Owning the kernel makes
   the priorities natural: we decide scheduling, time, and randomness; fork
-  knows which memory to copy; inputs are logged per syscall. Getting the
-  same below Linux, as Antithesis does, takes interrupts at exact
-  instruction counts and deterministic devices.
+  knows which memory to copy. Only what crosses the VMM boundary is
+  logged, never the guest's own syscalls (unlike Arnold or rr), and it is
+  logged as answers ("this `recv` got these bytes"), not as device-level
+  interrupts and DMA (unlike ReVirt). Getting the same below Linux, as
+  Antithesis does, takes interrupts at exact instruction counts and
+  deterministic devices.
 - **One narrow boundary.** Everything from outside crosses one VMM
   interface, which is both the whole attack surface and the record/replay
   boundary. The network goes through it at the socket level, so there is no
