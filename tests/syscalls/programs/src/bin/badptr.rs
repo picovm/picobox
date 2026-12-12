@@ -217,15 +217,16 @@ fn main() -> u64 {
         efault(clone3),
         child == -(ECHILD as i64)
     );
-    // A read of 1 GiB into a range no mapping covers: EFAULT, as on Linux,
-    // each of its pages absorbed.
+    // A read of /dev/zero, 512 GiB into a range no mapping covers: EFAULT,
+    // as on Linux, stopping at its first page, not absorbing them all
+    // until RAM runs out.
     let pid = guest::fork();
     if pid == 0 {
-        let huge = syscall3(__NR_read, zero, 1 << 44, 1 << 30);
+        let huge = syscall3(__NR_read, zero, 1 << 44, 1 << 39);
         guest::exit(if efault(huge) { 0 } else { 1 });
     }
     let status = guest::wait(pid);
-    println!("a read of 1 GiB into a gap: EFAULT {}", status == 0);
+    println!("a read of 512 GiB into a gap: EFAULT {}", status == 0);
     // A vfork child's read of 10 pages into a gap between pages in use,
     // its space its parent's: EFAULT, as on Linux; after, the parent's read
     // there is EFAULT too (nothing left mapped) and the pages beside the

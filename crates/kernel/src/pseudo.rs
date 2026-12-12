@@ -15,7 +15,13 @@ use linux_raw_sys::general::*;
 pub fn dev_read(number: u32, out: &mut [u8]) -> usize {
     match number {
         DEV_NULL => return 0,
-        DEV_ZERO => out.fill(0),
+        // A page at a time, as time::random: a buffer running into a gap
+        // stops there, not after a length the program may make huge.
+        DEV_ZERO => {
+            for page in out.chunks_mut(4096).take_while(|_| !mm::absorbed()) {
+                page.fill(0);
+            }
+        }
         DEV_RANDOM | DEV_URANDOM => crate::time::random(out),
         _ => unreachable!("device {number:#x}"),
     }

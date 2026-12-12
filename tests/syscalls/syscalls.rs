@@ -94,8 +94,8 @@ fn assert_same_as_host(program: &str) {
     let absorbed = log.contains("absorbed: ");
     let on_purpose = program.ends_with("/badptr") || program.ends_with("/mmap");
     assert_eq!(absorbed, on_purpose, "{program}'s log:\n{log}");
-    // badptr's read of 1 GiB into a gap (at 1 << 44) goes on to its end
-    // (EFAULT), its 262,144 faults logged once, the first.
+    // badptr's read of 512 GiB into a gap (at 1 << 44) is EFAULT, its
+    // first fault logged.
     let huge = log.matches("fault at 0x1000000").count();
     assert_eq!(huge, program.ends_with("/badptr") as usize, "{program}'s log:\n{log}");
 }
