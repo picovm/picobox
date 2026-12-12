@@ -548,7 +548,7 @@ impl Vnode {
             let pages = self.stat.size.min(len).div_ceil(PAGE_SIZE);
             let mut frames: Vec<Option<NonZeroU64>> = Vec::with_capacity(pages as usize);
             for index in 0..pages {
-                let Some(frame) = frame::try_alloc(frame::Pool::Lasting, false) else {
+                let Some(frame) = frame::try_alloc(frame::Lifetime::Lasting, false) else {
                     // All or none: the frames allocated so far go back.
                     for allocated in frames.into_iter().flatten() {
                         frame::release(allocated.get());
@@ -607,7 +607,7 @@ impl Vnode {
         }
         frames.resize(frames.len().max(index + 1), None);
         if frames[index].is_none() {
-            frames[index] = NonZeroU64::new(frame::try_alloc(frame::Pool::Lasting, true)?);
+            frames[index] = NonZeroU64::new(frame::try_alloc(frame::Lifetime::Lasting, true)?);
         }
         frames[index].map(NonZeroU64::get)
     }

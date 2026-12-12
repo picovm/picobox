@@ -575,7 +575,7 @@ pub fn page_fault(addr: u64, write: bool) -> core::result::Result<(), Fault> {
 /// process that faulted ends, as SIGKILL ends it. No victim is looked for,
 /// so a hog that is asleep lives on and a newcomer touching a page dies.
 fn page_frame(zero: bool) -> core::result::Result<u64, Fault> {
-    frame::try_alloc(frame::Pool::Program, zero).ok_or(Fault::OutOfMemory)
+    frame::try_alloc(frame::Lifetime::Program, zero).ok_or(Fault::OutOfMemory)
 }
 
 /// A read fault in a file mapping maps the file's pages in this aligned

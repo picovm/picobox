@@ -107,7 +107,7 @@ const fn boot_tables() -> [[u64; ENTRIES]; 3] {
 /// A new top-level page table: the kernel's half from the boot page
 /// tables, the lower half empty.
 pub fn new_page_table() -> u64 {
-    let pml4 = crate::frame::alloc(crate::frame::Pool::Program, true);
+    let pml4 = crate::frame::alloc(crate::frame::Lifetime::Program, true);
     let boot = table(BOOT_PAGE_TABLES.0);
     table(pml4)[USER_ENTRIES..].copy_from_slice(&boot[USER_ENTRIES..]);
     pml4
@@ -209,7 +209,7 @@ fn walk_to_leaf(pml4: u64, addr: u64, create: bool) -> Option<u64> {
             if !create {
                 return None;
             }
-            let frame = crate::frame::try_alloc(crate::frame::Pool::Program, true)?;
+            let frame = crate::frame::try_alloc(crate::frame::Lifetime::Program, true)?;
             *e = frame | PRESENT | WRITABLE | USER | ACCESSED;
         }
         t = *e & ADDR_MASK;

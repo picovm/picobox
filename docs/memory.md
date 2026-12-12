@@ -78,7 +78,7 @@ RAM starts at 1 GiB (`RAM_START`), past all the boot page tables map at
 and their page tables (every page table: the kernel's half is the
 boot tables', which nothing extends) are
 allocated from its top down (RAM's size comes in the boot block: 2 GiB,
-or `pbox run -m`). The caller says which (`frame::Pool`). A frame is in
+or `pbox run -m`). The caller says which (`frame::Lifetime`). A frame is in
 one of three states: untouched (never allocated since boot, so still
 the zero the host gave; `Frames::untouched`, the range between the two
 ends), allocated, or freed (on its end's lists, and zeroed when it is

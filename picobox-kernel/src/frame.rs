@@ -38,7 +38,7 @@ pub fn page_start(addr: u64) -> u64 {
 /// What a frame is for, which says its end of RAM; its value is the
 /// index of that end's list of 2 MiB pages (`Frames.lists`).
 #[derive(Clone, Copy, PartialEq)]
-pub enum Pool {
+pub enum Lifetime {
     /// What outlives a program, files' pages: the bottom.
     Lasting = 0,
     /// A program's pages and its page tables, which go with them: the top.
@@ -103,7 +103,7 @@ impl Frames {
     /// A frame freed at `end`, taken from the first page on its list, and
     /// zeroed if `zero`, because whether or not it was given back, it may
     /// hold old data.
-    fn pop(&mut self, end: Pool, zero: bool) -> Option<u64> {
+    fn pop(&mut self, end: Lifetime, zero: bool) -> Option<u64> {
         let page = self.lists[end as usize].next;
         if page >= LIST {
             return None;
@@ -157,7 +157,7 @@ impl Frames {
             self.unlink(page);
         }
         // Frames from the lowest the top allocated up are the top's.
-        let end = if index >= self.untouched.end { Pool::Program } else { Pool::Lasting };
+        let end = if index >= self.untouched.end { Lifetime::Program } else { Lifetime::Lasting };
         let list = LIST + end as u16;
         let after =
             if self.pages[page].allocated == 0 { self.lists[end as usize].prev } else { list };
@@ -251,34 +251,34 @@ pub fn free_bytes() -> u64 {
     (frames.len() - allocated) as u64 * PAGE_SIZE
 }
 
-/// A frame for `pool`, zeroed if `zero`; a caller that writes it whole
+/// A frame for `lifetime`, zeroed if `zero`; a caller that writes it whole
 /// (copy-on-write's copy) passes false, so one reused isn't zeroed first.
-pub fn alloc(pool: Pool, zero: bool) -> u64 {
-    try_alloc(pool, zero).unwrap_or_else(|| out_of_memory())
+pub fn alloc(lifetime: Lifetime, zero: bool) -> u64 {
+    try_alloc(lifetime, zero).unwrap_or_else(|| out_of_memory())
 }
 
-/// A frame from `pool`'s end, zeroed if `zero`: one freed there, else an
+/// A frame from `lifetime`'s end, zeroed if `zero`: one freed there, else an
 /// untouched one, else (the ends met) one freed at the other end; none
 /// once RAM is all used.
-pub fn try_alloc(pool: Pool, zero: bool) -> Option<u64> {
+pub fn try_alloc(lifetime: Lifetime, zero: bool) -> Option<u64> {
     // Its ref count is 0 (one holder) either way: an untouched frame's was
     // never written, and a freed frame's link is set back to 0 as it is
     // allocated.
-    let frame = RAM.get().pop(pool, zero).or_else(|| fresh(pool, zero))?;
+    let frame = RAM.get().pop(lifetime, zero).or_else(|| fresh(lifetime, zero))?;
     RAM.get().record(ref_index(frame) / HUGE_PAGE_FRAMES).allocated += 1;
     Some(frame)
 }
 
-/// For when no frame is freed at `pool`'s end: an untouched frame from it,
+/// For when no frame is freed at `lifetime`'s end: an untouched frame from it,
 /// still zero as the host gave it, or else (once the ends have met) one
 /// freed at the other end. This is kept apart from `try_alloc` so that the
 /// common case stays small where it is inlined.
 #[inline(never)]
-fn fresh(pool: Pool, zero: bool) -> Option<u64> {
+fn fresh(lifetime: Lifetime, zero: bool) -> Option<u64> {
     let frames = RAM.get();
-    let (index, other_end) = match pool {
-        Pool::Program => (frames.untouched.next_back(), Pool::Lasting),
-        Pool::Lasting => (frames.untouched.next(), Pool::Program),
+    let (index, other_end) = match lifetime {
+        Lifetime::Program => (frames.untouched.next_back(), Lifetime::Lasting),
+        Lifetime::Lasting => (frames.untouched.next(), Lifetime::Program),
     };
     let Some(index) = index else { return frames.pop(other_end, zero) };
     Some(RAM_START + index as u64 * PAGE_SIZE)
