@@ -500,19 +500,3 @@ socket's channel is dialed again at its next send, so a resolver's retry
 gets through; a DIAL again before any POLL found the channel gone dials a
 new connection, not fixed), and a replay never opens them (the journal has what their
 calls brought).
-
-## Design notes (decided, not built)
-
-**Rejected: a host socket's readiness as a count**: POLLs and
-host syscalls fell, wall time didn't.
-
-**Considered, waiting on a measurement:** a ring pair between guest and
-VMM, as io_uring's. A ring written
-while the guest runs is an input replay can't place, so completions
-would be read only at a synchronous call, and it reopens design.md's one
-port and synchronous calls. Its trigger: the profiler's time mode on
-real network tasks showing VM exits a large share of wall time; then
-first a batched call, and rings only if that isn't enough. Before both,
-the program's buffer written directly by the VMM (saving the copy from
-the call buffer, about 20 to 30 kernel lines), taken if the same profile
-shows that copy a real share of a real download.

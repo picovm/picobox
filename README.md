@@ -1,8 +1,9 @@
 # Picobox
 
 A sandbox for AI agents. Picobox runs any container image, unmodified,
-in a tiny VM that is ready in 3 ms, idles in about 1.3 MB, and copies
-itself while running in about 3 ms.
+in a picoVM: a tiny deviceless VM, its kernel and VMM made for each
+other, that is ready in 3 ms, idles in about 1.3 MB, and copies itself
+while running in about 3 ms.
 
 ![An Xfce desktop running in one Picobox environment: Chrome, GIMP, a file manager and LibreOffice Writer, and a terminal showing that the kernel is Picobox's](docs/desktop.png)
 
@@ -19,7 +20,7 @@ no devices.*
 - **Branchable.** `pbox branch` copies a running environment, its
   processes and files, in about 3 ms. 64 copies of one state take 19 ms,
   for rollouts or search from a shared setup.
-- **Reproducible.** Time, randomness and scheduling belong to the
+- **Deterministic.** Time, randomness and scheduling belong to the
   kernel, so a run gives the same result every time. A run can be
   recorded and replayed offline, exactly.
 - **Compatible.** 1,041 of the 1,081 tasks of five agent benchmarks
@@ -97,19 +98,33 @@ docker gives ([tests/commands](tests/commands/commands.json), [tests/apps](tests
   a 2 MiB boundary, so guest RAM gets whole 2 MiB pages, and a checkpoint
   finds its pages with `PAGEMAP_SCAN`.
 - One vCPU per environment. Threads switch at system calls; a thread that
-  spins without making one keeps the CPU until it does.
+  spins without making one keeps the CPU until it does. CPU time is not
+  counted: a program timing its own computation sees it take none.
 - Picobox implements the Linux interface that programs were found to
   need (189 of Linux's 385 system calls), not all of it. A missing call
   fails as an older Linux would, and is logged.
-- Files an environment writes live in its memory.
-- The VMM is the isolation boundary, but it has not been hardened or audited.
+- Files an environment writes live in its memory. One user's sandbox:
+  file permissions are kept and reported but not enforced. No inotify.
+- The VMM is the isolation boundary. Its decoding of the guest's
+  requests is fuzzed and model-checked with Kani ([docs/vmm.md](docs/vmm.md)),
+  but it has had no outside audit, and the VMM process itself is not
+  confined (no seccomp filter or jail): it runs with its user's rights.
+- A guest's network is the host's: it reaches what the host reaches,
+  unfiltered, so a host that runs untrusted code firewalls it. A guest's
+  listeners are on the host's loopback, where every local user reaches
+  them, unless started with `--no-publish`.
+- A journal records every input, secrets included (an API key passed
+  with `-e`, every network response): keep journals private.
+- Replay is checked on one kind of CPU; a journal replayed on another
+  (Intel against AMD) is untested.
 
 ## How it works
 
-Picobox's own small kernel (about 7,600 lines of Rust) runs in a KVM VM
+Picobox's own small kernel (about 7,800 lines of Rust) runs in a KVM VM
 in place of Linux. Everything that crosses to the host (output, input,
-network sockets) goes through eight hypercalls to a VMM of about 700
-lines. An image is mapped into the VM's memory in place, so an
+network sockets) goes through eight hypercalls to a VMM of about 800
+lines, with no virtual devices.
+ An image is mapped into the VM's memory in place, so an
 environment's whole state is guest memory, and a branch is the host's
 copy-on-write `fork`. Because time is virtual and threads switch only
 at system calls, a journal of a run's inputs is enough to replay it.

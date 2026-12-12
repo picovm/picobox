@@ -646,24 +646,13 @@ remove the parent's on its way out. With `--console`, each copy (of an
 environment or a snapshot) writes its kernel's console to its own
 `run/<name>.console`; a snapshot runs nothing, so it logs nothing.
 
-Costs: a branch of a snapshot was measured on an earlier host only, to
-measure again here. A snapshot (`pbox snapshot`, from the command line)
-of a Terminal-Bench image's environment, 4 GiB, takes 5 to 9 ms,
-120 kB of its own when taken, then what the environment
-rewrites after it. Of a recorded busybox environment with a 200 MB
-journal on the old host's ext4 disk, 5.6 to 6.7 ms, as with a
-1 MB one (4.8 to 6.2), where copying the 200 MB journal, as a snapshot
-did before, took 83 to 166 ms. The first request to a new environment,
-whatever it is, takes longer when the image's files are cold in the host's page
-cache: the guest is still booting to its first wait for a request, reading the
-image's pages from disk (it is mapped in place). fix-git's 12 mapped
-files (317 MB) evicted (`posix_fadvise` DONTNEED), a new environment's
-first snapshot took 444, 858, and 960 ms, and 5 ms warm right after, in
-three alternations; a first `pbox exec true` behaves the same (231 ms
-cold, 6 ms warm). So the fork is not it, and Harbor's first snapshot
-(0.27 to 1.06 s) was this. A fix would be `pbox run -d` returning only
-once the server waits for its first command, which moves the cost into
-the start, where it belongs, but doesn't remove it.
+Costs: a snapshot of a 4 GiB environment takes milliseconds and about
+120 kB of its own when taken, then what the environment rewrites after
+it; a recorded environment's journal is shared, not copied. The first
+request to a new environment, whatever it is, takes longer (hundreds of
+milliseconds) when the image's files are cold in the host's page cache:
+the guest is still booting to its first wait for a request, reading the
+image's pages from disk (it is mapped in place).
 
 ## Checkpoint (`Env::checkpoint`, `pbox checkpoint`)
 
@@ -731,18 +720,10 @@ removes the one its `t` named.
 `checkpoint::pages` reads one's pages back without a VM, each with its
 guest address (so successive checkpoints can be diffed by them).
 
-Costs: busybox after `echo hi > /tmp/f` checkpoints to 0.85 MB in 7-12
-ms, a branch from it 7.5-11.5 ms, most of it the processes, as a
-start's (measured when the client copied the checkpoint into the
-file); python:3-slim holding 256 MiB, 274 MB in 79-98 ms (median 83,
-15 runs); its restore 2.3 ms (median of 20, mapped; read, 68 ms, 67 of
-them the read: half zeroing the new 2 MiB pages, half copying), and a
-branch of the snapshot a restore made 2.0 ms; `pbox branch` of the file,
-read, 75 ms. A branch's first commands take as long from a mapped
-restore as from one read (pip install, git status, a sqlite insert),
-and a program rewriting all 256 MiB 10% longer, its pages copied from
-the file; from `pbox branch` of the file, read, the rewrite keeps its
-2 MiB pages, 110 ms where a mapped branch took 680.
+Costs: a checkpoint is about the size of the memory the guest has
+written (busybox's under 1 MB, python holding 256 MiB 274 MB) and takes
+milliseconds to about a tenth of a second to write; a mapped restore
+takes milliseconds.
 
 ## Restore (`picobox_host::env::restore`, `pbox restore <file>`)
 
@@ -1178,23 +1159,18 @@ and the run's inputs: secrets a guest needs come in from the host. What comes in
 is input, kept in the journal, so `pbox` creates journals and
 checkpoints for their owner alone (0600, whatever the umask).
 The window manager is for Wine: without one, winex11 waits up to 2 s
-for a WM_STATE change only a window manager sends, so typing lagged by
-seconds; with openbox a key reaches the window in about 25 ms.
+for a WM_STATE change only a window manager sends.
 A Linux desktop image runs the same way: Xfce 4.18 (its
 session, xfwm4, the panel, xfdesktop, on a D-Bus session bus) and
 Firefox ESR opening a local page, then a site, run with `-m 4g` and
 otherwise started as the Wine image is (each with an address of its own),
 but for its display: TigerVNC's Xvnc, the X server and VNC server in one,
 on :0 and port 5900, with no noVNC or websockify in the guest (a browser
-sees it through noVNC and websockify run on the host, Xvnc
-having been measured against Xvfb and x11vnc); the password goes in before it starts, as Xvnc takes it
-then. The desktop, the pages, and typing
-and clicks through VNC are as under docker, the captures the same pixels
-but a scrollbar's, with no kernel change. xfwm4 runs
-without its compositor: one coming up after Firefox's window has Firefox
-reset its renderer, after which the window stays black or empty, under
-docker 1 start in 3, here every start (the schedule is the same each
-time). An Ubuntu 24.04 desktop image runs the same start script,
+sees it through noVNC and websockify run on the host); the password goes
+in before it starts, as Xvnc takes it then. xfwm4 runs without its
+compositor: one coming up after Firefox's window has Firefox reset its
+renderer, after which the window stays black or empty. An Ubuntu 24.04
+desktop image runs the same start script,
 its `$BROWSER` Mozilla's Firefox and no `$SITE`.
 Both desktops take `-e SCREEN=WxH` (1280x800 without), `-e DPI=N` (96
 without: Xvnc's and Xfce's Xft/DPI, so text and widgets grow on a small
@@ -1205,7 +1181,7 @@ users, so a desktop without a password is open to every one of them.
 The desktops' Firefox reaches the internet as it starts, unless told
 not to: its background services (telemetry, updates, safe browsing)
 resolve names at the image's resolver (8.8.8.8) and fetch over TLS,
-24 MB in a two-minute session (a recording discarded for it). A measured session first points the guest's DNS at its own
+tens of MB, which a recording keeps. A recorded session first points the guest's DNS at its own
 loopback, where nothing answers (`echo nameserver 127.0.0.1 >
 /etc/resolv.conf` before start.sh), and gives Firefox a profile
 with its background services off.

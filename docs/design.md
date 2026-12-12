@@ -26,7 +26,8 @@ images, mini-swe-agent's `docker run -d` and `docker exec`.
 
 ## What Picobox is
 
-`pbox run` runs an OCI image in a micro-VM whose kernel is ours: a small
+`pbox run` runs an OCI image in a picoVM, a deviceless micro-VM whose
+kernel and VMM are made for each other: a small
 Linux-compatible kernel written for this (its size held by
 `tests/repo/size.rs`), behind a VMM whose whole interface to the guest is eight
 hypercalls, each a write to one I/O port: bytes on numbered channels, each call synchronous. Inside, a run is deterministic: one vCPU, threads switching
@@ -55,7 +56,7 @@ The VM API and the exec protocol share one message format (a type
 byte, a u32 length, the payload), and an exec's messages go through the
 server to init as they are. The kernel's console, on CONSOLE, is output alone.
 
-## The one cut
+## The one cut: self-contained in-memory state
 
 Most of what Picobox does follows from one decision: **all of an
 environment's state is guest RAM and one vCPU's registers, and
@@ -95,7 +96,7 @@ nothing else is runnable, where a container waits it out.
 | | Containers (runc, crun) | gVisor | Firecracker, Kata | rr, Hermit, DetTrace | Picobox |
 |---|---|---|---|---|---|
 | Kernel the program sees | the host's Linux | the Sentry (Go), in user space | a full Linux guest | the host's Linux, intercepted | ours, in a VM |
-| Boundary | the host kernel's syscalls | Sentry + seccomp | a VMM with virtio devices | none (a debugger, a test tool) | 1 hypercall (an I/O port write), synchronous requests |
+| Boundary | the host kernel's syscalls | Sentry + seccomp | a VMM with virtio devices | none (a debugger, a test tool) | eight hypercalls (I/O port writes), synchronous requests |
 | Deterministic | no | no | no | yes (by intercepting, at a cost) | yes, by construction |
 | Record and replay | no | no | no | rr: yes, for debugging | yes: inputs only, offline |
 | Branch a live environment | no (CRIU checkpoints) | checkpoint/restore | restore from a snapshot | no | yes, in milliseconds |
@@ -126,7 +127,7 @@ branching simple, while running unmodified images.
 
 ## The ideas
 
-### A kernel we own, behind a tiny boundary
+### Clean-slate kernel–VMM co-design: a kernel we own, behind a deviceless boundary
 
 The guest kernel implements Linux's syscalls as programs need them, and
 returns `ENOSYS` (logged once) for the rest; which come next is driven
@@ -191,11 +192,11 @@ interception.
   a call, exact on replay with no count of work. The guest is a function of
   the image, the command, and those inputs.
 
-What this costs: one core per environment, and preemption only at
-syscalls (a thread switches out, while another can run, at a syscall once
-1,000 have passed, of any threads, since the scheduler last looked at
-the host; one that spins without syscalls runs until it stops:
-`processes.md`).
+What this costs: one core per environment, and cooperative scheduling:
+a thread switches only at a syscall (one that blocks or yields, or, while another
+can run, once 1,000 have passed, of any threads, since the scheduler last
+looked at the host); one that spins without syscalls runs until it stops
+(`processes.md`).
 
 ### Nothing in flight: every response is a quiescent point
 
@@ -431,7 +432,7 @@ loopback address (none with `--no-publish`).
 | `running.md` | `pbox run`, live environments, and by verb branch, snapshot, checkpoint, restore, and replay to an index; `pbox` and `pbox-images`, the binaries; the Python binding, seeing a GUI program | `picobox-host`, `picobox-py` |
 | `rl.md` | Picobox as an RL environment: reset, step, branch, snapshot, what is missing | |
 | `use-cases.md` | what it is for: assistants' sandboxes, RL and evaluation, and beyond | |
-| `programs.md` | what programs depend on: each Linux behavior a named program needed or broke on, and whether it is specified, documented, or undocumented | |
+| `programs.md` | what programs depend on: a selection of the Linux behaviors named programs needed, and whether it is specified, documented, or undocumented | |
 
 ## Limits
 
@@ -454,11 +455,8 @@ socket; with nothing in the background, the VM sleeps in one POLL.
 Out of scope on purpose (a program that needs one stays unsupported):
 inbound
 connections from beyond the host's loopback and servers run for others,
-distributed training (not a target, though some runs: Terminal-Bench 2's
-torch-pipeline-parallelism passes, its torch-tensor-parallelism hangs on
-the wake's yield), emulators and VMs run inside the
-environment (qemu's TCG: Terminal-Bench 2's qemu-startup and
-qemu-alpine-ssh), and architectures and hosts other than x86-64 no
+distributed training (not a target, though some runs), emulators and VMs
+run inside the environment (qemu's TCG), and architectures and hosts other than x86-64 no
 older than Intel's Haswell or AMD's Zen 3 (pbox refuses a host without the kernel's own POPCNT, LZCNT, BMI1, BMI2, or MOVBE; the rest unchecked). A
 failure ends the process that caused it, but for two: RAM's limit is the
 VM's (out of memory in the kernel ends the run: a fault in kernel mode,
@@ -498,13 +496,10 @@ thread spinning without them is stopped only from outside, and a command
 sent to a live environment waits while its programs compute without
 syscalls (the kernel looks at its control channel every 1,000 syscalls
 and when every thread waits: an `exec` behind a 10 s pure-Python loop
-waits the 10 s; kept so: an arrival-driven form, about 155 lines and
-160 journal bytes an arrival, is what would end it); CPU work
-between syscalls not counted; x86-64
+waits the 10 s); CPU work between syscalls not counted; x86-64
 with KVM only, on a host no older than Intel's Core Haswell or AMD's Zen 3,
-of which the guest sees a fixed model (agents' images are amd64 first,
-SWE-bench's amd64 only; the
-arm64 port the prototype began on is in git history). The host runs Linux
+of which the guest sees a fixed model (agents' images are amd64 first).
+The host runs Linux
 6.8 or later (a KVM memory slot's cost grows with its size on Ubuntu's
 6.8, so with RAM and the image: `vmm.md`). The syscalls are the ones real images have needed: `pbox
 run --console` shows each missing one once (and each missing `/proc` or
@@ -513,8 +508,10 @@ next.
 
 Decided, and not reopened without a new reason:
 
-- **Secrets** stay on the host, which makes authenticated requests for
-  the guest; journals record placeholders.
+- **Secrets** are to stay on the host, which would make authenticated
+  requests for the guest, journals recording placeholders; this is not
+  built. Today a journal records every command, `exec -e` values (an API
+  key) included, and every network response.
 - **A guest's network is the host's, unfiltered**: the VMM dials every address a guest
   names as it is, on the host's own sockets, as pbox's user. What the
   host does for a guest is those socket calls (the VMM's `live.rs`,
@@ -533,18 +530,7 @@ Decided, and not reopened without a new reason:
   user).
 - **The VMM is not confined** (no seccomp filter, no jail;
   `use-cases.md`): it runs as pbox's user, with every right that user
-  has. After the first KVM_RUN, four strace'd runs (a run, a live
-  environment's exec, snapshot and branch, a recorded run and its
-  replay) made 33 distinct host syscalls, about 45 to 50 with the paths
-  only the code has. A filter for them, 110 to 140 lines of BPF, still
-  can't close `openat`, `connect`, or the KVM ioctls, because a branch
-  opens /dev/kvm (and makes its API socket) after the guest has run: it
-  narrows the host kernel's surface, not the user's files or the other
-  environments. Being irreversible and process-wide, it would live in
-  the pbox binary, not picobox-vmm, so no in-process test or fuzz run
-  would exercise it, and a syscall a rarely tested path adds (a guest's
-  listen, ICMP, a recorded branch) would end a run while the tests
-  pass.
+  has. A host that runs untrusted code confines pbox's user itself.
 - **A command's output can be forged** by a process an earlier command
   left behind: a leftover job holding stdout writes into later commands'
   output. Its exit code can't be: our init sends it out of band, on
@@ -557,7 +543,4 @@ Not now, beside what is out of scope above: multiple vCPUs;
 layers; an OCI runtime shim; re-grading recorded episodes; a journal
 replayed on a second kind of CPU; sandboxing the importer; an outside
 compatibility suite (LTP, gVisor's syscall tests: traces of agent tasks
-rank what to support instead). Not worth it, so not proposed again: a
-hash table beside a directory's sorted entries, replacing the VMAs'
-sorted Vec, either of two rewrites of the kernel's allocator, `pseudo::proc_which` as
-a `ProcDir` enum (about six lines for two named numbers).
+rank what to support instead).

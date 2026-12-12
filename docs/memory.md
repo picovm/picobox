@@ -235,34 +235,10 @@ they need the host's swap or zswap. To measure: a Python pass over an
 image file twice `-m`, and writing more than the host's free memory
 under zswap.
 
-RAM's size costs nothing measurable until it is used (Linux
-7.0; busybox, pinned on node 1, core 31, nine
-alternated pairs of each size against 2 GiB after nine of 2 GiB against
-itself, host load 18-25):
-
-| `-m` | `run true` | `run -d` | idle resident | snapshot | branch | branch of the snapshot | RAM's slot (strace) |
-|---|---|---|---|---|---|---|---|
-| 2g (A/A) | 3.65 ms, +0.02 (-1.08..+0.39) | 2.49, -0.15 (-1.79..+1.55) | 1,308 kB, ±4 | 1.70, +0.01 | 2.10, +0.00 | 2.02, -0.07 | 38 µs |
-| 4g | 3.22, +0.11 (-0.75..+0.41) | 3.83, +0.25 (-1.58..+1.39) | 1,308, ±4 | 1.64, -0.07 | 2.03, -0.06 | 2.01, +0.09 | 48 |
-| 8g | 3.58, -0.05 (-0.56..+0.51) | 3.58, +0.09 (-2.25..+1.48) | 1,312, ±4 | 1.76, +0.08 | 2.12, +0.01 | 2.00, -0.01 | 44 |
-| 16g | 3.48, +0.21 (-0.77..+3.24) | 3.88, +0.03 (-2.53..+1.60) | 1,308, ±4 | 1.69, -0.00 | 2.20, +0.12 | 2.06, +0.05 | 48 |
-
-Each cell is the size's median, then the median of the pairs'
-differences against 2 GiB (their range for the starts); resident is
-anonymous less `LazyFree` of the serving process after its first `exec`
-(its `VmPTE` 84-88 kB at every size); the slot is the median of ten
-`KVM_SET_USER_MEMORY_REGION` calls for RAM under strace. At this load
-wall time can't resolve 0.1 ms (the A/A pairs differ by up to 1.8 ms),
-so the host's own work decides it: a start's guest instructions are
-350,573 at every size, its host kernel instructions 5.34-5.45 million at
-each (perf stat, 15 runs, alternated: the 2 GiB runs' spread covers the
-16 GiB's), and RAM's slot takes about 10 µs more at 4 GiB and up, not
-growing past it (KVMGT, 6.8's cost of 0.19 ms a GiB, isn't loaded:
-`vmm.md`). An idle environment's checkpoint is 1,005,440 bytes at both 2
-and 16 GiB, and a branch of it 2.2-2.4 ms at both, with the same host
-kernel instructions. KVM's own memory with 20 idle environments moved
-`VmallocUsed` by -590 to +860 kB at 2 GiB and +480 to +990 at 16 GiB,
-the host's noise: under 50 kB an environment. What grows with `-m` is
+RAM's size costs nothing measurable until it is used: a start, an idle
+environment's resident memory, a snapshot, a branch, and a checkpoint
+are the same at 2 and 16 GiB, in wall time and in guest and host kernel
+instructions. What grows with `-m` is
 virtual only: the part of the kernel's tables RAM's frames fill (4 bytes
 a frame and 8 a 2 MiB page, 16 MiB at 16 GiB, backed as filled).
 What a larger `-m` does cost is the limit: past the host's memory over
@@ -290,7 +266,7 @@ memory and address space: one cold SWE-bench trial left
 424 MB of its image's layers in the page cache where 4 KiB pieces left
 105 MB (about 4 times as much; shared by every VM that maps the layer,
 and evictable as any clean page cache); and the gaps between files
-(under 2 MiB a file: 1.39 GiB over the 129 images in the old host's store,
+(under 2 MiB a file: 1.39 GiB over a store of 129 images,
 56 MiB at most for one) are guest address space the host never backs,
 reserved `PROT_NONE`, so a guest's access there ends its VM (`vmm.md`). The kernel never writes them (`files.md`'s I1):
 conversion gives every file pages of its own, which a file from the
@@ -301,10 +277,7 @@ never freed, so the free lists hold RAM's frames alone. So they have no
 reference counts: the image holds each for good, a mapping's hold or
 release of one is nothing (`frame::hold`, `release`: an image frame is
 the one special case, a compare), and it always counts as held
-elsewhere (`has_other_holders`). Counted as RAM's were, they were only ever
-written, the counts' pages for the layers' frames an environment maps
-(an idle python environment held 44 KB more, with their page tables,
-and fork took 2.4% more guest instructions, than with the compare). A write
+elsewhere (`has_other_holders`). A write
 to one that is mapped copies the page (a private mapping's) or, in a
 shared mapping, copies its file to RAM if it isn't yet and maps the copy's
 page; `frame::in_image` tells which. A file's copy, its pages
@@ -360,12 +333,11 @@ an allocation, so the counts are a finished state (the VMM's
 `Responder::respond`'s `give_back`, and a host holding a stopped VM have). The counts are the guest's words: the
 host makes each address from a count's index, within RAM, never the
 kernel's part (the call area's among it). Ten seconds outlasts an agent's
-wait between commands: a model's turn is seconds (Crab's median 3.34 s), so the
-next command finds its pages whole (a 300 MiB toucher after 3 s idle
-took 275 ms, 147 with none), and memory still goes back soonest.
+wait between commands, a model's turn being seconds, so the next command
+finds its pages whole, and memory still goes back soonest.
 Whole pages only: a 4 KiB frame given back splits the host's 2 MiB page
-it is in, and the next step pays an EPT fault for each 4 KiB of it (a
-300 MiB toucher's second run 70,000 of them, 352 ms against 167); a page given back whole costs one.
+it is in, and the next step pays an EPT fault for each 4 KiB of it; a
+page given back whole costs one.
 But RAM's top 2 MiB, which 4 KiB host pages back (`Memory::new`), at
 the idle wait's give-back goes back a frame at a time too
 (`Memory::give_back_top`): its freed frames are its own free list, from

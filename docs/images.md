@@ -346,13 +346,11 @@ file; an older version's directory goes whole, so a run of an older
 build (another worktree's) converting into it then fails, and its later
 runs convert again. A VM running an image keeps its mapping (the file
 is gone, not its pages); a run opening it at that very moment fails.
-Each file it removes is printed with its size, since every agent's test
-tiers and Harbor runs share the store. `pbox gc --dry-run` prints what
+Each file it removes is printed with its size, since every user of the store
+shares it. `pbox gc --dry-run` prints what
 would go, and its size on disk, forgetting and removing nothing (with
-images, as that gc would, older versions' files left out): on
-one host's store (204 names, 889 blobs, 116 paths and 21.3 GiB to go:
-older versions' files, most of it) it took 13-14 ms, five runs
-(load ~19). A pull names its manifest under the same lock, and only once
+images, as that gc would, older versions' files left out). A pull names its
+manifest under the same lock, and only once
 all it names is here, else it fetches again: a layer it found here may
 have been removed since. A journal of a run on an image whose layers
 are gone (removed, or of an older `CHANGESET`) replays only once the image is
