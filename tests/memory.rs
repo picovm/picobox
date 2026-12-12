@@ -3,7 +3,7 @@
 //! program gets again reads as zero, whatever the host did with it.
 
 use host::store::EARLIEST;
-use worldline_tests::{Captured, boot, image, reference, resident, smaps};
+use worldline_tests::{Captured, boot, image, kb, reference, resident, smaps};
 use worldline_vmm::{Exit, Run};
 
 /// A shell runs `dd` with a 128 MiB buffer and waits for its next command:
@@ -76,10 +76,7 @@ fn files_are_on_the_disk() {
     assert_eq!(String::from_utf8_lossy(&host.output), "file\n0\n");
     assert!(resident(&vm) >> 20 > 1024, "the file isn't on the disk");
     // In 2 MiB host pages: more than RAM's 256 MiB of them are the disk's.
-    let huge: usize = (smaps(&vm).lines())
-        .filter_map(|l| l.strip_prefix("AnonHugePages:"))
-        .map(|v| v.trim().trim_end_matches(" kB").parse::<usize>().unwrap())
-        .sum();
+    let huge = kb(&smaps(&vm), "AnonHugePages");
     assert!(huge >> 10 > 512, "the disk's new pages are in {} MiB of huge pages", huge >> 10);
     assert_eq!(vm.run(&mut Captured::lines(&["rm /f\n"])).unwrap(), Exit::Paused);
     let held = resident(&vm) >> 20;

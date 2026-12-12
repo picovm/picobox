@@ -5,10 +5,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-
-fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
-}
+use worldline_tests::root;
 
 /// The docs, with their text.
 fn docs() -> Vec<(PathBuf, String)> {

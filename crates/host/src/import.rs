@@ -43,7 +43,7 @@ pub fn import<W: Write + Seek>(data: &Path, manifest: &str, out: W) -> Result<W,
     // exception for them.
     for (path, data) in ETC {
         let kind = tree.file(data)?;
-        tree.insert(path, Node { kind, mode: 0o644, uid: 0, gid: 0, mtime: 0 });
+        tree.insert(path, Node::new(kind, 0o644));
     }
     Ok(tree.finish()?)
 }

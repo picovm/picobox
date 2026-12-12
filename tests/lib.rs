@@ -21,16 +21,14 @@ use worldline_vmm::{Exit, Host, Mmap, Net, Run, Vm};
 /// freed lazily. Each is several mappings (huge pages or not, the image or
 /// not): all of them count.
 pub fn resident(vm: &Vm) -> usize {
-    let mut kb = 0;
-    for line in smaps(vm).lines() {
-        let mut fields = line.split_whitespace();
-        match (fields.next(), fields.next().map(|v| v.parse::<usize>())) {
-            (Some("Anonymous:"), Some(Ok(v))) => kb += v,
-            (Some("LazyFree:"), Some(Ok(v))) => kb -= v,
-            _ => {}
-        }
-    }
-    kb << 10
+    let smaps = smaps(vm);
+    (kb(&smaps, "Anonymous") - kb(&smaps, "LazyFree")) << 10
+}
+
+/// The sum of `field` (in kB) over the mappings in `smaps`.
+pub fn kb(smaps: &str, field: &str) -> usize {
+    let values = smaps.lines().filter_map(|l| l.strip_prefix(field)?.strip_prefix(':'));
+    values.map(|v| v.trim().trim_end_matches(" kB").parse::<usize>().unwrap()).sum()
 }
 
 /// /proc/self/smaps' lines for `vm`'s guest RAM and disk: each of their
