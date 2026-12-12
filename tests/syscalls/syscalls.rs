@@ -383,6 +383,21 @@ fn an_object_walk_takes_no_inode_number() {
     assert_eq!(out.output, "a pipe's /proc/self/fd/N takes 0 more\n", "{out:?}");
 }
 
+/// mincore over 96 TiB of mappings into a page is EFAULT at once (mmap's
+/// own run checks it against the host): it had looked up each page's
+/// mapping, then gone on writing past the vector, each page's fault
+/// absorbed, for minutes.
+#[test]
+fn mincore_over_a_huge_range_is_quick() {
+    // An image of its own: mmap's test makes one of that name at once.
+    let bytes = fs::read(program("mmap")).unwrap();
+    let image = image_of("mmap-mincore", &[("prog", Content::File(&bytes, 0o755))]);
+    let start = std::time::Instant::now();
+    let out = vm(&image, &["/prog", "mincore"]);
+    assert_eq!(out.output, "mincore over 96 TiB into a page: EFAULT true\n", "{out:?}");
+    assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
+}
+
 /// A pipe's, a socket's, and a master's numbers are their own, not where
 /// the kernel's heap put them: the same after more of it was used (so a
 /// journal doesn't depend on the heap's layout, and no kernel address

@@ -121,7 +121,25 @@ fn top() {
     guest::println!("the last page: mapped {past}; a syscall at the end of the one before: {ok}");
 }
 
+/// mincore over 96 TiB mapped (reserved, PROT_NONE), into a vector of one
+/// page: EFAULT once the vector ends, and at once (each page's mapping
+/// was looked up, and then each page past the vector absorbed: minutes).
+fn huge_mincore() {
+    let huge = 3u64 << 45;
+    let flags = (MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE) as u64;
+    let range = guest::syscall6(__NR_mmap, 0, huge, PROT_NONE as u64, flags, !0, 0) as u64;
+    let rw = (PROT_READ | PROT_WRITE) as u64;
+    let vec = guest::syscall6(__NR_mmap, 0, 4096, rw, (MAP_PRIVATE | MAP_ANONYMOUS) as u64, !0, 0);
+    let r = guest::syscall3(__NR_mincore, range, huge, vec as u64);
+    guest::println!("mincore over 96 TiB into a page: EFAULT {}", -r == EFAULT as i64);
+    guest::syscall3(__NR_munmap, range, huge, 0);
+}
+
 fn main() -> u64 {
+    if guest::args().nth(1) == Some(c"mincore") {
+        huge_mincore();
+        return 0;
+    }
     let (prot, flags) = (PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS);
     let mmap =
         |len: u64| guest::syscall6(__NR_mmap, 0, len, prot as u64, flags as u64, u64::MAX, 0);
@@ -179,6 +197,7 @@ fn main() -> u64 {
     guest::println!("touched page resident: {}", resident[0]);
     let unmapped = -mincore(base as u64, &mut resident) == ENOMEM as i64;
     guest::println!("mincore past a mapping: ENOMEM {unmapped}");
+    huge_mincore();
 
     // sysinfo: as much RAM free as there is, or less (the values differ).
     let mut si = [0u64; 14];

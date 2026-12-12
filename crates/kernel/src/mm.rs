@@ -634,10 +634,19 @@ pub fn maps() -> Vec<u8> {
 pub fn mincore(addr: u64, len: u64, vec: u64) -> Result<u64> {
     let end = page_end(addr, len)?;
     let pages = || (addr..end).step_by(PAGE as usize);
-    if !pages().all(|p| vma_at(&mm().vmas, p).is_some()) {
-        return Err(ENOMEM);
+    // Mapped throughout: a mapping at a time, not a page (a huge range's
+    // lookups had taken minutes).
+    let mut at = addr;
+    while at < end {
+        at = vma_at(&mm().vmas, at).ok_or(ENOMEM)?.end;
     }
-    let out = bytes_mut(vec, ((end - addr) / PAGE) as usize)?;
+    // The vector writable throughout before a byte is written: a fault
+    // part way would be absorbed, and the loop go on over every page.
+    let n = (end - addr) / PAGE;
+    if !mapped(vec, n, true) {
+        return Err(EFAULT);
+    }
+    let out = bytes_mut(vec, n as usize)?;
     for (b, page) in out.iter_mut().zip(pages()) {
         // The space not held across the write: a fault there takes it.
         let present = paging::translate(mm().pml4, page).is_some();
