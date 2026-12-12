@@ -24,7 +24,8 @@
 //! the host refuses (the second, a port closed) polls writable, with an
 //! error and a hangup (Rust std's connect_timeout looks for either), and
 //! SO_ERROR says so once (then hung up and writable alone); one it takes
-//! has its peer once it polls writable, no SO_ERROR asked.
+//! has its peer once it polls writable, no SO_ERROR asked; select waits
+//! for one still connecting, after a pipe's fd earlier in its walk.
 
 #![no_std]
 #![no_main]
@@ -277,5 +278,27 @@ fn main() -> u64 {
     let got = syscall3(__NR_getpeername, s, name, len);
     let same = peer[..8] == at[..8];
     println!("connected: poll {n} revents {}, getpeername {got}, the server's {same}", p[0] >> 48);
+
+    // select of a pipe and, later in its walk, a host socket (moved to 100,
+    // past the sets' first word): with the pipe empty, it waits for a
+    // socket still connecting to be writable (the host asked); with a byte
+    // in the pipe, both are ready, each counted once.
+    let (r, w) = guest::pipe(0);
+    let far = 100;
+    let select = |socket, seconds| {
+        syscall3(__NR_dup2, socket, far, 0);
+        let mut sets = [[0u64; 2]; 2];
+        sets[0][0] = 1 << r;
+        sets[1][1] = 1 << (far - 64);
+        let (read, write) = (sets[0].as_mut_ptr() as u64, sets[1].as_mut_ptr() as u64);
+        let timeout = [seconds, 0u64];
+        let n = syscall6(__NR_select, far + 1, read, write, 0, timeout.as_ptr() as u64, 0);
+        (n, sets[0][0] >> r, sets[1][1] >> (far - 64))
+    };
+    let connecting = syscall4(__NR_socket, AF_INET as u64, ty, 0, 0) as u64;
+    syscall4(__NR_connect, connecting, addr, 16, 0);
+    println!("a pipe empty, then a host socket connecting: {:?}", select(connecting, 10));
+    guest::write(w, b"x");
+    println!("a byte in the pipe, then a host socket: {:?}", select(s, 0));
     0
 }

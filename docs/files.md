@@ -654,7 +654,11 @@ timespec, or timeval) into ns and passes its mask's address, and
 all wait in `poll::found_or_wait`, with a mask as `rt_sigsuspend`
 (`processes.md`). poll's nfds past RLIMIT_NOFILE (its soft limit,
 1,024 at first) and epoll_wait's maxevents outside 1 to INT_MAX / 12 (an int;
-glibc widens -1 with its sign) are `EINVAL`, as Linux's. Epoll's
+glibc widens -1 with its sign) are `EINVAL`, as Linux's. select walks
+its sets a byte at a time (Linux's, a word), looking at each fd wanted
+in any of them once, and none of the bytes' bits past `n`; the first
+host socket the walk meets asks the host about all of the sets' at once
+(`ask`), before its own look. Epoll's
 `EPOLLET` entries report what
 became ready since their last look, or all that is ready if an event
 came since, by the file's own count of what ever arrived

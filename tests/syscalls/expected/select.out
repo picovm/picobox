@@ -5,4 +5,5 @@ except: 1, write 0x10, except 0x0
 after a write: 1, read 0x8
 the child wrote: 1, read 0x8
 n past the table: 1
+several words: 2, read 0x40, write 0x4
 a closed fd: -9

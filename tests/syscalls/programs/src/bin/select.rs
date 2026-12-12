@@ -1,7 +1,8 @@
 //! select and pselect6 on a pipe: what is ready; nothing ready, at once
 //! and after a timeout (the sets come back empty); waiting until a child
 //! writes; n far past the fd table, which only the table's bits count
-//! for (the set at the end of a mapping); and a closed fd.
+//! for (the set at the end of a mapping); fds past the sets' first word,
+//! with gaps, and n's own bit in its last byte; and a closed fd.
 
 #![no_std]
 #![no_main]
@@ -69,6 +70,20 @@ fn main() -> u64 {
         guest::exit(0);
     }
     guest::wait(-1);
+
+    // The sets past their first word, with gaps between the fds wanted: a
+    // byte waiting at 70 (the read end's dup), the write end's at 130; and
+    // fd n's own bit, in its last byte, a closed fd's, isn't looked at.
+    guest::write(w, b"z");
+    let (far_read, far_write, at_n) = (70, 130, 132);
+    guest::syscall3(__NR_dup2, r, far_read, 0);
+    guest::syscall3(__NR_dup2, w, far_write, 0);
+    let (mut read, mut write) = (set(far_read), set(far_write));
+    write[at_n as usize / 64] |= 1 << (at_n % 64);
+    let (rp, wp) = (read.as_mut_ptr() as u64, write.as_mut_ptr() as u64);
+    let n = syscall6(__NR_select, at_n, rp, wp, 0, tv.as_ptr() as u64, 0);
+    println!("several words: {n}, read {:#x}, write {:#x}", read[1], write[2]);
+    guest::read(r, &mut buf);
 
     guest::close(w);
     let mut write = set(w);

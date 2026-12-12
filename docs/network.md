@@ -176,7 +176,8 @@ kernel heap at every call.
 The kernel keeps what programs see: the fd, the addresses, and, for
 readiness, a POLL that doesn't wait, one for all the host channels a
 poll, select, or epoll_wait looks at (`ask`; none, and no second walk
-of its fds, when it looks at none, a select of files alone), each
+of its fds, when it looks at none, a poll of files alone; a select
+asks once its walk of its sets meets a host socket, `files.md`), each
 socket's `ready` taking its response: a POLL each was a VM exit per
 socket per retried poll (an idle Chrome's). It asks each channel only what
 its fds ask (POLLIN, POLLOUT, or both; both for one that asks neither,
