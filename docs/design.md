@@ -148,7 +148,7 @@ with its main process. `setsid` returns the pid (there is one session).
 There are no signals yet (`sigaltstack` and `tgkill` are accepted), and a
 fault in a program panics the kernel.
 
-## Files (`fs.rs`, `file.rs`)
+## Files (`fs.rs`, `file.rs`, `fd.rs`)
 
 One in-memory tree that starts as the image and fills in lazily: a
 directory's entries are read from the image the first time it is used, and
@@ -162,8 +162,10 @@ name, and `getdents64` resumes after the last name it returned, so
 entries removed meanwhile (`rm -r` deleting as it reads) don't make it
 skip others. `/dev/null` is added at boot.
 
-Open files are shared by `dup` and `fork`, offset included, as in Linux;
-each fd also has a close-on-exec flag. fd 0 is `/dev/null`, or with
+The tree is `fs.rs`; open files and their syscalls are `file.rs`, and each
+process's fd table and working directory `fd.rs`. Open files are shared by
+`dup` and `fork`, offset included, as in Linux; each fd also has a
+close-on-exec flag. fd 0 is `/dev/null`, or with
 `wl run -i` a pipe whose reads ask the VMM (`READ`); the whole VM waits for
 the answer, so nothing runs meanwhile and the run doesn't depend on when
 input comes (poll says it is always readable). 1 and 2 share the console,
@@ -209,7 +211,7 @@ Each one is real, a fixed answer (`uname`, `prlimit64`, uid 0), a no-op
 `ENOSYS` and logs. Numbers, errno values, and structs come from
 `linux-raw-sys`.
 
-## Time and randomness (`sys.rs`)
+## Time and randomness (`time.rs`, `sys.rs`)
 
 Time is virtual: one counter starts at 2026-01-01 and advances 1 µs per
 read (`clock_gettime`, `gettimeofday`, `time`, emulated `rdtsc`, a new

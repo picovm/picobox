@@ -32,6 +32,7 @@ const BOOT: *mut u8 = phys(worldline_abi::BOOT);
 #[cfg_attr(target_arch = "aarch64", path = "arch/aarch64.rs")]
 mod arch;
 mod exec;
+mod fd;
 mod file;
 mod frame;
 mod fs;
@@ -40,6 +41,7 @@ mod poll;
 mod proc;
 mod prof;
 mod sys;
+mod time;
 
 use alloc::vec::Vec;
 use arch::TrapFrame;
@@ -81,7 +83,7 @@ extern "C" fn kmain() -> ! {
     frame::init();
     mm::init();
     fs::init();
-    file::init(flags & worldline_abi::BOOT_STDIN != 0);
+    fd::init(flags & worldline_abi::BOOT_STDIN != 0);
     proc::init();
     prof::init(flags & worldline_abi::BOOT_PROFILE != 0);
 
@@ -103,7 +105,7 @@ extern "C" fn kmain() -> ! {
         .iter()
         .map(|s| s.to_vec())
         .collect();
-    file::set_cwd(strings[argc + envc]);
+    fd::set_cwd(strings[argc + envc]);
     let cmd = argv[0].clone();
     match exec::exec(&cmd, argv, envp, true) {
         Ok((entry, sp, exe)) => {
@@ -128,14 +130,14 @@ fn syscall(frame: &mut TrapFrame) {
         None => match nr {
             __NR_read => file::read(a0, a1, a2),
             __NR_write => file::write(a0, a1, a2),
-            __NR_writev => sys::writev(a0, a1, a2),
+            __NR_writev => file::writev(a0, a1, a2),
             __NR_pread64 => file::pread64(a0, a1, a2, a3),
             __NR_pwrite64 => file::pwrite64(a0, a1, a2, a3),
             __NR_socketpair => file::socketpair(a0, a1, a3),
             __NR_statfs | __NR_fstatfs => file::statfs(a1),
             __NR_flock => Ok(0), // always granted: one environment, few contenders
             __NR_openat => file::openat(a0, a1, a2, a3),
-            __NR_close => file::close(a0),
+            __NR_close => fd::close(a0),
             __NR_lseek => file::lseek(a0, a1, a2),
             __NR_ftruncate => file::ftruncate(a0, a1),
             // Optional for a file system; callers fall back (Go's linker
@@ -154,19 +156,19 @@ fn syscall(frame: &mut TrapFrame) {
             __NR_renameat => file::renameat(a0, a1, a2, a3),
             __NR_fchmodat => file::fchmodat(a0, a1, a2),
             __NR_umask => file::umask(a0),
-            __NR_chdir => file::chdir(a0),
-            __NR_getcwd => file::getcwd(a0, a1),
+            __NR_chdir => fd::chdir(a0),
+            __NR_getcwd => fd::getcwd(a0, a1),
             __NR_sendfile => file::sendfile(a0, a1, a2, a3),
-            __NR_ioctl => file::ioctl(a0, a1, a2),
+            __NR_ioctl => fd::ioctl(a0, a1, a2),
             __NR_ppoll => poll::ppoll(a0, a1, a2),
             __NR_epoll_create1 => poll::epoll_create1(a0),
             __NR_epoll_ctl => poll::epoll_ctl(a0, a1, a2, a3),
             __NR_epoll_pwait => poll::epoll_pwait(a0, a1, a2, a3),
             __NR_eventfd2 => poll::eventfd2(a0, a1),
             __NR_pipe2 => file::pipe2(a0, a1),
-            __NR_fcntl => file::fcntl(a0, a1, a2),
-            __NR_dup => file::dup(a0),
-            __NR_dup3 => file::dup3(a0, a1, a2),
+            __NR_fcntl => fd::fcntl(a0, a1, a2),
+            __NR_dup => fd::dup(a0),
+            __NR_dup3 => fd::dup3(a0, a1, a2),
             __NR_fsync | __NR_fdatasync => Ok(0), // nothing to persist
             __NR_brk => mm::brk(a0),
             __NR_mmap => mm::mmap(a0, a1, a2, a3, a4, a5),
@@ -174,10 +176,10 @@ fn syscall(frame: &mut TrapFrame) {
             __NR_mremap => mm::mremap(a0, a1, a2, a3),
             __NR_mprotect => mm::mprotect(a0, a1, a2),
             __NR_madvise => Ok(0), // only advice
-            __NR_clock_gettime => sys::clock_gettime(a0, a1),
+            __NR_clock_gettime => time::clock_gettime(a0, a1),
             __NR_nanosleep => proc::nanosleep(a0),
             __NR_clock_nanosleep => proc::clock_nanosleep(a0, a1, a2),
-            __NR_gettimeofday => sys::gettimeofday(a0),
+            __NR_gettimeofday => time::gettimeofday(a0),
             __NR_uname => sys::uname(a0),
             __NR_getrandom => sys::getrandom(a0, a1),
             __NR_prlimit64 => sys::prlimit64(a1, a3),
@@ -241,6 +243,16 @@ fn user_bytes_mut(addr: u64, len: usize) -> &'static mut [u8] {
     match len {
         0 => &mut [],
         _ => unsafe { slice::from_raw_parts_mut(addr as *mut u8, len) },
+    }
+}
+
+/// Write to an optional (non-NULL) user pointer.
+pub fn write_u64s(addr: u64, values: &[u64]) {
+    if addr != 0 {
+        let out = user_bytes_mut(addr, values.len() * 8);
+        for (chunk, v) in out.chunks_mut(8).zip(values) {
+            chunk.copy_from_slice(&v.to_le_bytes());
+        }
     }
 }
 

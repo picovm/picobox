@@ -1,7 +1,7 @@
-//! Open files, the fd table, the cwd, pipes, and the file syscalls. As in
-//! Linux, a dup'd or inherited fd shares its open file (and offset) with
-//! the original.
+//! Open files and the file syscalls: paths, reading and writing, metadata,
+//! directories, pipes and socketpairs. The fd table is in fd.rs.
 
+use crate::fd::{cwd, file, install};
 use crate::fs::{self, Data, Dev, Kind, NodeRef};
 use crate::{BLOCK, Global, Result, console_write, user_bytes, user_bytes_mut, user_cstr};
 use alloc::rc::Rc;
@@ -10,7 +10,6 @@ use core::cell::RefCell;
 use core::ops::Bound::{Excluded, Included, Unbounded};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
-use linux_raw_sys::ioctl::{FIOCLEX, FIONBIO, FIONCLEX};
 use linux_raw_sys::net::{AF_UNIX, SOCK_STREAM};
 
 pub struct OpenFile {
@@ -50,115 +49,7 @@ impl Drop for OpenFile {
     }
 }
 
-#[derive(Clone)]
-struct Fd {
-    file: FileRef,
-    cloexec: bool,
-}
-
-/// A process's fd table and cwd.
-#[derive(Clone)]
-pub struct Files {
-    fds: Vec<Option<Fd>>,
-    cwd: Option<NodeRef>,
-}
-
-impl Files {
-    /// Stands in for the running process's files in its process slot.
-    pub const EMPTY: Files = Files {
-        fds: Vec::new(),
-        cwd: None,
-    };
-}
-
-/// The running process's files.
-static FILES: Global<Files> = Global::new(Files::EMPTY);
 static UMASK: Global<u32> = Global::new(0o022);
-
-fn fds() -> &'static mut Vec<Option<Fd>> {
-    &mut FILES.get().fds
-}
-
-fn cwd() -> NodeRef {
-    FILES.get().cwd.clone().unwrap()
-}
-
-/// stdin is the VMM's (a pipe, as under `docker run -i`) or else empty
-/// (/dev/null); stdout and stderr share one console.
-pub fn init(stdin: bool) {
-    let console = open_file(
-        fs::new_node(S_IFIFO | 0o600, Kind::Dev(Dev::Console)),
-        O_WRONLY,
-    );
-    let stdin = match stdin {
-        true => fs::new_node(S_IFIFO | 0o600, Kind::Dev(Dev::Stdin)),
-        false => fs::new_node(S_IFCHR | 0o666, Kind::Dev(Dev::Null)),
-    };
-    let stdin = open_file(stdin, O_RDONLY);
-    let fd = |file| {
-        Some(Fd {
-            file,
-            cloexec: false,
-        })
-    };
-    *FILES.get() = Files {
-        fds: alloc::vec![fd(stdin), fd(console.clone()), fd(console)],
-        cwd: Some(fs::root()),
-    };
-}
-
-/// The working directory at boot, created if missing, as docker does.
-pub fn set_cwd(path: &[u8]) {
-    let mut dir = fs::root();
-    for name in path.split(|&b| b == b'/').filter(|n| !n.is_empty()) {
-        dir = match fs::resolve(&dir, name, true) {
-            Ok(d) => d,
-            Err(_) => fs::insert(&dir, name, S_IFDIR | 0o755, fs::empty_dir()).unwrap(),
-        };
-    }
-    FILES.get().cwd = Some(dir);
-}
-
-pub fn swap(other: &mut Files) {
-    core::mem::swap(FILES.get(), other);
-}
-
-pub fn fork() -> Files {
-    FILES.get().clone()
-}
-
-pub fn exit() {
-    *FILES.get() = Files::EMPTY;
-}
-
-pub fn close_on_exec() {
-    for slot in fds() {
-        if slot.as_ref().is_some_and(|f| f.cloexec) {
-            *slot = None;
-        }
-    }
-}
-
-pub fn file(fd: u64) -> Result<FileRef> {
-    let slot = fds().get(fd as usize).and_then(Option::as_ref);
-    slot.map(|f| f.file.clone()).ok_or(EBADF)
-}
-
-/// Put `file` at the lowest free fd >= `min`.
-pub fn install(file: FileRef, min: usize, cloexec: bool) -> Result<u64> {
-    let fds = fds();
-    let fd = (min..)
-        .find(|&i| fds.get(i).is_none_or(|f| f.is_none()))
-        .unwrap();
-    if fd >= 1024 {
-        return Err(EMFILE);
-    }
-    if fd >= fds.len() {
-        fds.resize(fd + 1, None);
-    }
-    fds[fd] = Some(Fd { file, cloexec });
-    Ok(fd as u64)
-}
 
 /// Resolve a path argument relative to `dirfd`.
 pub fn lookup(dirfd: u64, path: &[u8], follow: bool) -> Result<NodeRef> {
@@ -202,12 +93,6 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
         _ => {}
     }
     install(open_file(node, flags), 0, flags & O_CLOEXEC != 0)
-}
-
-pub fn close(fd: u64) -> Result<u64> {
-    let slot = fds().get_mut(fd as usize).ok_or(EBADF)?;
-    slot.take().ok_or(EBADF)?;
-    Ok(0)
 }
 
 pub fn read(fd: u64, buf: u64, len: u64) -> Result<u64> {
@@ -505,25 +390,6 @@ pub fn umask(mask: u64) -> Result<u64> {
     Ok(old as u64)
 }
 
-pub fn chdir(path: u64) -> Result<u64> {
-    let node = lookup(AT_FDCWD as u64, user_cstr(path)?, true)?;
-    if !fs::is_dir(&node) {
-        return Err(ENOTDIR);
-    }
-    FILES.get().cwd = Some(node);
-    Ok(0)
-}
-
-pub fn getcwd(buf: u64, size: u64) -> Result<u64> {
-    let mut path = fs::path_of(&cwd());
-    path.push(0);
-    if path.len() > size as usize {
-        return Err(ERANGE);
-    }
-    user_bytes_mut(buf, path.len()).copy_from_slice(&path);
-    Ok(path.len() as u64)
-}
-
 /// Copy from a file to any fd, as read + write. `offset`, if not NULL,
 /// replaces the file position.
 pub fn sendfile(out: u64, input: u64, offset: u64, count: u64) -> Result<u64> {
@@ -543,66 +409,6 @@ pub fn sendfile(out: u64, input: u64, offset: u64, count: u64) -> Result<u64> {
         n
     };
     write_bytes(&out, &buf[..n as usize])
-}
-
-pub fn ioctl(fd: u64, req: u64, arg: u64) -> Result<u64> {
-    match req as u32 {
-        FIOCLEX | FIONCLEX => set_cloexec(fd, req as u32 == FIOCLEX),
-        FIONBIO => {
-            let on = u32::from_le_bytes(user_bytes(arg, 4).try_into().unwrap()) != 0;
-            let f = file(fd)?;
-            let mut f = f.borrow_mut();
-            f.flags = if on {
-                f.flags | O_NONBLOCK
-            } else {
-                f.flags & !O_NONBLOCK
-            };
-            Ok(0)
-        }
-        _ => file(fd).and(Err(ENOTTY)), // nothing is a terminal
-    }
-}
-
-fn set_cloexec(fd: u64, cloexec: bool) -> Result<u64> {
-    let slot = fds().get_mut(fd as usize).and_then(Option::as_mut);
-    slot.ok_or(EBADF)?.cloexec = cloexec;
-    Ok(0)
-}
-
-pub fn fcntl(fd: u64, cmd: u64, arg: u64) -> Result<u64> {
-    let f = file(fd)?;
-    match cmd as u32 {
-        F_DUPFD => install(f, arg as usize, false),
-        F_DUPFD_CLOEXEC => install(f, arg as usize, true),
-        F_GETFD => Ok(fds()[fd as usize].as_ref().unwrap().cloexec as u64),
-        F_SETFD => set_cloexec(fd, arg as u32 & FD_CLOEXEC != 0),
-        F_SETFL => {
-            let mut f = f.borrow_mut();
-            let settable = O_NONBLOCK | O_APPEND;
-            f.flags = f.flags & !settable | arg as u32 & settable;
-            Ok(0)
-        }
-        F_GETFL => Ok(f.borrow().flags as u64),
-        _ => Err(EINVAL),
-    }
-}
-
-pub fn dup(fd: u64) -> Result<u64> {
-    install(file(fd)?, 0, false)
-}
-
-pub fn dup3(fd: u64, new: u64, flags: u64) -> Result<u64> {
-    let file = file(fd)?;
-    if new >= 1024 {
-        return Err(EBADF);
-    }
-    let fds = fds();
-    if new as usize >= fds.len() {
-        fds.resize(new as usize + 1, None);
-    }
-    let cloexec = flags as u32 & O_CLOEXEC != 0;
-    fds[new as usize] = Some(Fd { file, cloexec });
-    Ok(new)
 }
 
 pub fn pipe2(fds: u64, flags: u64) -> Result<u64> {
@@ -668,4 +474,14 @@ pub fn statfs(buf: u64) -> Result<u64> {
     };
     user_bytes_mut(buf, bytes.len()).copy_from_slice(bytes);
     Ok(0)
+}
+
+pub fn writev(fd: u64, iov: u64, count: u64) -> Result<u64> {
+    let mut total = 0;
+    for v in user_bytes(iov, count as usize * 16).chunks(16) {
+        let base = u64::from_le_bytes(v[..8].try_into().unwrap());
+        let len = u64::from_le_bytes(v[8..].try_into().unwrap());
+        total += write(fd, base, len)?;
+    }
+    Ok(total)
 }

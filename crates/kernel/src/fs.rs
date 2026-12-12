@@ -190,7 +190,7 @@ pub fn new_node(mode: u32, kind: Kind) -> NodeRef {
         mode,
         uid: 0,
         gid: 0,
-        mtime: crate::sys::now_secs(),
+        mtime: crate::time::now_secs(),
         parent: Weak::new(),
         kind,
     }))

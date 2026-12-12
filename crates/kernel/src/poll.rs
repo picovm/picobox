@@ -2,9 +2,10 @@
 //! level-triggered except for epoll's EPOLLET entries, which report only
 //! what became ready since their last report.
 
+use crate::fd;
 use crate::file::{self, FileRef, OpenFile};
 use crate::fs::{self, Kind};
-use crate::{BLOCK, Result, proc, sys, user_bytes, user_bytes_mut};
+use crate::{BLOCK, Result, proc, time, user_bytes, user_bytes_mut};
 use alloc::collections::BTreeMap;
 use alloc::rc::{Rc, Weak};
 use core::cell::RefCell;
@@ -50,7 +51,7 @@ pub fn ppoll(fds: u64, count: u64, timeout: u64) -> Result<u64> {
         let events = u16::from_le_bytes(p[4..6].try_into().unwrap()) as u32;
         let revents = match fd {
             ..0 => 0,
-            _ => match file::file(fd as u64) {
+            _ => match fd::file(fd as u64) {
                 Ok(f) => events & ready(&f.borrow()),
                 Err(_) => POLLNVAL,
             },
@@ -60,9 +61,9 @@ pub fn ppoll(fds: u64, count: u64, timeout: u64) -> Result<u64> {
     }
     match (found, timeout) {
         (0, 0) => wait(None),
-        (0, t) => match sys::timespec(t) {
+        (0, t) => match time::timespec(t) {
             0 => Ok(0),
-            ns => wait(Some(sys::deadline(ns, false, CLOCK_MONOTONIC))),
+            ns => wait(Some(time::deadline(ns, false, CLOCK_MONOTONIC))),
         },
         _ => Ok(found),
     }
@@ -82,11 +83,11 @@ struct Interest {
 pub fn epoll_create1(flags: u64) -> Result<u64> {
     let node = fs::new_node(S_IFREG | 0o600, Kind::Epoll(Epoll(Default::default())));
     let cloexec = flags as u32 & EPOLL_CLOEXEC != 0;
-    file::install(file::open_file(node, O_RDWR), 0, cloexec)
+    fd::install(file::open_file(node, O_RDWR), 0, cloexec)
 }
 
 fn interests(epfd: u64) -> Result<Rc<RefCell<BTreeMap<i32, Interest>>>> {
-    match &file::file(epfd)?.borrow().node.borrow().kind {
+    match &fd::file(epfd)?.borrow().node.borrow().kind {
         Kind::Epoll(Epoll(map)) => Ok(map.clone()),
         _ => Err(EINVAL),
     }
@@ -95,7 +96,7 @@ fn interests(epfd: u64) -> Result<Rc<RefCell<BTreeMap<i32, Interest>>>> {
 pub fn epoll_ctl(epfd: u64, op: u64, fd: u64, event: u64) -> Result<u64> {
     let map = interests(epfd)?;
     let mut map = map.borrow_mut();
-    let file: FileRef = file::file(fd)?;
+    let file: FileRef = fd::file(fd)?;
     let fd = fd as i32;
     // struct epoll_event, packed on x86-64: events (u32), data (u64).
     let read = || {
@@ -159,7 +160,7 @@ pub fn epoll_pwait(epfd: u64, events: u64, max: u64, timeout: u64) -> Result<u64
     match (n, timeout as i32) {
         (0, 0) => Ok(0),
         (0, ..0) => wait(None),
-        (0, ms) => wait(Some(sys::deadline(
+        (0, ms) => wait(Some(time::deadline(
             ms as u64 * 1_000_000,
             false,
             CLOCK_MONOTONIC,
@@ -175,5 +176,5 @@ pub fn eventfd2(initval: u64, flags: u64) -> Result<u64> {
         Kind::EventFd(initval, flags & EFD_SEMAPHORE != 0),
     );
     let open = file::open_file(node, O_RDWR | flags & O_NONBLOCK);
-    file::install(open, 0, flags & EFD_CLOEXEC != 0)
+    fd::install(open, 0, flags & EFD_CLOEXEC != 0)
 }

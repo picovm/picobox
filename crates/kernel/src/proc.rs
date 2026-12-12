@@ -10,7 +10,7 @@
 //! others, and the other processes' files wait in `files`.
 
 use crate::arch::{Cpu, TrapFrame};
-use crate::{BLOCK, Global, Result, exec, file, mm, sys, sys_exit};
+use crate::{BLOCK, Global, Result, exec, fd, mm, sys_exit, time};
 use crate::{user_bytes, user_bytes_mut, user_cstr};
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
@@ -94,7 +94,7 @@ struct Procs {
     next_tid: u32,
     events: u64,
     /// The files of the processes not running, by pid.
-    files: BTreeMap<u32, file::Files>,
+    files: BTreeMap<u32, fd::Files>,
 }
 
 static PROCS: Global<Procs> = Global::new(Procs {
@@ -203,7 +203,7 @@ pub fn reschedule(frame: &mut TrapFrame) {
     for t in procs
         .list
         .iter_mut()
-        .filter(|t| t.timeout.is_some_and(|w| w <= sys::now()))
+        .filter(|t| t.timeout.is_some_and(|w| w <= time::now()))
     {
         time_out(t);
     }
@@ -220,7 +220,7 @@ pub fn reschedule(frame: &mut TrapFrame) {
         let waiting = procs.list.iter().enumerate();
         let earliest = waiting.filter_map(|(i, t)| Some((t.timeout?, i))).min();
         let (when, i) = earliest.expect("deadlock: every thread is blocked");
-        sys::jump_to(when);
+        time::jump_to(when);
         time_out(&mut procs.list[i]);
         next = Some(i);
     }
@@ -246,11 +246,11 @@ fn switch(frame: &mut TrapFrame, next: usize) {
         }
         if old_pid != new_pid {
             if procs.list.iter().any(|t| t.pid == old_pid && !t.exited) {
-                let mut files = file::Files::EMPTY;
-                file::swap(&mut files);
+                let mut files = fd::Files::EMPTY;
+                fd::swap(&mut files);
                 procs.files.insert(old_pid, files);
             }
-            file::swap(&mut procs.files.remove(&new_pid).unwrap());
+            fd::swap(&mut procs.files.remove(&new_pid).unwrap());
         }
         let t = &mut procs.list[next];
         mm::switch_to(t.mm);
@@ -314,7 +314,7 @@ pub fn clone(
         }
     }
     if !thread {
-        procs.files.insert(tid, file::fork());
+        procs.files.insert(tid, fd::fork());
     }
     if flags & CLONE_VFORK != 0 {
         me.vfork_child = Some(tid);
@@ -356,7 +356,7 @@ pub fn execve(frame: &mut TrapFrame, path: u64, argv: u64, envp: u64) -> Result<
             t.exited = true;
         }
     }
-    file::close_on_exec();
+    fd::close_on_exec();
     Cpu::default().restore();
     *frame = TrapFrame::new(entry, sp);
     release_vfork_parent();
@@ -395,7 +395,7 @@ fn end_process(code: u64) -> Result<u64> {
         sys_exit(code);
     }
     mm::exit();
-    file::exit();
+    fd::exit();
     release_vfork_parent();
     for t in &mut PROCS.get().list {
         if t.tid == pid {
@@ -456,7 +456,7 @@ pub fn futex(addr: u64, op: u64, val: u64, timeout: u64) -> Result<u64> {
                 _ => CLOCK_REALTIME,
             };
             t.timeout = (timeout != 0)
-                .then(|| sys::deadline(sys::timespec(timeout), cmd != FUTEX_WAIT, clock));
+                .then(|| time::deadline(time::timespec(timeout), cmd != FUTEX_WAIT, clock));
             Err(BLOCK)
         }
         FUTEX_WAKE | FUTEX_WAKE_BITSET => Ok(futex_wake(addr, val)),
@@ -488,6 +488,6 @@ pub fn clock_nanosleep(clock: u64, flags: u64, req: u64) -> Result<u64> {
     let absolute = flags as u32 & TIMER_ABSTIME != 0;
     let t = cur();
     t.wait = Some(Wait::Sleep);
-    t.timeout = Some(sys::deadline(sys::timespec(req), absolute, clock as u32));
+    t.timeout = Some(time::deadline(time::timespec(req), absolute, clock as u32));
     Err(BLOCK)
 }

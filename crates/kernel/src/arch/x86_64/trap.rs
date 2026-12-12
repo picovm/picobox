@@ -122,7 +122,7 @@ pub fn translate(nr: u32, a: [u64; 6]) -> (u32, [u64; 6]) {
 pub fn syscall(nr: u32, a: [u64; 6]) -> Option<crate::Result<u64>> {
     match nr {
         __NR_arch_prctl => Some(arch_prctl(a[0], a[1])),
-        __NR_time => Some(crate::sys::time(a[0])),
+        __NR_time => Some(crate::time::time(a[0])),
         _ => None,
     }
 }
@@ -281,7 +281,7 @@ extern "C" fn handle_exception(frame: &mut ExceptionFrame) {
             _ => 0,
         };
         if len > 0 {
-            let ns = crate::sys::uptime_ns();
+            let ns = crate::time::uptime_ns();
             (frame.rax, frame.rdx) = (ns & 0xffff_ffff, ns >> 32);
             frame.rip += len;
             return;
