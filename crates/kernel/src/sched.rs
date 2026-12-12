@@ -7,10 +7,45 @@
 use crate::arch::Regs;
 use crate::proc::{State, TASKS, Thread, current, process, processes};
 use crate::time::{self, SEC};
-use crate::{BLOCK, Result, mm, net, signal, vmm};
+use crate::{BLOCK, Global, Result, mm, net, signal, vmm};
+use alloc::collections::VecDeque;
 use alloc::rc::Rc;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
+
+/// The scheduler's own state; the threads themselves are `proc::TASKS`'s.
+struct Sched {
+    /// The threads that may run but the running one, by slot, in the order
+    /// they came to (`enqueue`).
+    queue: VecDeque<usize>,
+    /// No waiting thread but the running one has a deadline before this
+    /// (none: none has one), so their deadlines are looked at only once the
+    /// clock reaches it (`next_runnable`).
+    soonest: Option<u64>,
+    /// The parked threads but the running one, by slot, in lists by a hash
+    /// of what they wait on (`bucket`), each in the order they parked:
+    /// Linux's futex hash table. A list keeps its room, so parking
+    /// allocates nothing once warm.
+    parked: [VecDeque<usize>; BUCKETS],
+    /// Bumped by anything that may unblock a thread (`wake_all`).
+    wakes: u64,
+    /// The running thread gave the CPU away (sched_yield): others go first.
+    yielded: bool,
+    /// Syscalls since the running thread was switched to (see `SLICE`).
+    syscalls: u32,
+    /// The earliest process's alarm (`alarms_changed`).
+    next_alarm: Option<u64>,
+}
+
+static SCHED: Global<Sched> = Global::new(Sched {
+    queue: VecDeque::new(),
+    soonest: None,
+    parked: [const { VecDeque::new() }; BUCKETS],
+    wakes: 0,
+    yielded: false,
+    syscalls: 0,
+    next_alarm: None,
+});
 
 /// Where a thread is: what the scheduler, and whatever wakes a thread,
 /// match on.
@@ -94,7 +129,7 @@ pub fn wake_all() {
 /// them look again (those that said nothing of what they wait on wait on
 /// every key: `syscall_done`).
 pub fn wake(bits: u64) {
-    TASKS.get().wakes += 1;
+    SCHED.get().wakes += 1;
     rouse(bits);
 }
 
@@ -122,7 +157,7 @@ pub(crate) fn enqueue(i: usize) {
     let t = &mut tasks.threads[i];
     if i != tasks.current && !t.queued {
         t.queued = true;
-        tasks.queue.push_back(i);
+        SCHED.get().queue.push_back(i);
     }
 }
 
@@ -138,11 +173,11 @@ fn hash(n: u64) -> u64 {
     n.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 58
 }
 
-/// How many lists the parked threads are in (`Tasks.parked`): one of 6
+/// How many lists the parked threads are in (`Sched.parked`): one of 6
 /// bits' hash.
-pub(crate) const BUCKETS: usize = 64;
+const BUCKETS: usize = 64;
 
-/// The list of `Tasks.parked` the threads parked on `on` are in, with
+/// The list of `Sched.parked` the threads parked on `on` are in, with
 /// those of any other `ParkedOn` of the same hash (`unpark` matches `on`).
 fn bucket(on: ParkedOn) -> usize {
     hash(match on {
@@ -165,7 +200,7 @@ pub fn waits_on(bit: u64) {
 /// The wake count, moved by every `wake`: whether anything
 /// happened (a yield's, an epoll edge's).
 pub fn wake_count() -> u64 {
-    TASKS.get().wakes
+    SCHED.get().wakes
 }
 
 /// A wait (poll's, sigtimedwait's, a sleep's) until `deadline` (none: no
@@ -186,7 +221,7 @@ pub fn wait_until(deadline: Option<u64>) -> Result<()> {
 }
 
 pub fn sched_yield() -> Result<u64> {
-    TASKS.get().yielded = true;
+    SCHED.get().yielded = true;
     Ok(0)
 }
 
@@ -203,7 +238,7 @@ const SLICE: u32 = 1000;
 /// or its slice is up: then `reschedule`, and `signal::deliver` for the
 /// thread that runs next.
 pub fn syscall_done(regs: &mut Regs, ret: Result<u64>) {
-    let (tasks, t) = (TASKS.get(), current());
+    let (sched, t) = (SCHED.get(), current());
     match ret {
         Err(BLOCK) => {
             regs.rewind_syscall();
@@ -226,13 +261,13 @@ pub fn syscall_done(regs: &mut Regs, ret: Result<u64>) {
             t.reset_waits();
         }
     }
-    let alarm = tasks.next_alarm.is_some_and(|w| w <= time::monotonic());
+    let alarm = sched.next_alarm.is_some_and(|w| w <= time::monotonic());
     let signal = t.pending & !t.sigmask != 0;
-    if t.run != Run::Ready || alarm || signal || tasks.yielded || tasks.syscalls + 1 == SLICE {
+    if t.run != Run::Ready || alarm || signal || sched.yielded || sched.syscalls + 1 == SLICE {
         reschedule(regs);
         return signal::deliver(regs);
     }
-    tasks.syscalls += 1;
+    sched.syscalls += 1;
 }
 
 /// If the current thread can't go on (or yielded), switch to the next one
@@ -242,16 +277,16 @@ pub fn syscall_done(regs: &mut Regs, ret: Result<u64>) {
 /// callers), so the exit path's common case needs none of its frame:
 /// inlined there, the frame cost every syscall 16 instructions.
 pub fn reschedule(regs: &mut Regs) {
-    let tasks = TASKS.get();
+    let (tasks, sched) = (TASKS.get(), SCHED.get());
     fire_alarms();
-    let wakes_before = tasks.wakes;
-    let yielded = core::mem::take(&mut tasks.yielded);
+    let wakes_before = sched.wakes;
+    let yielded = core::mem::take(&mut sched.yielded);
     if current().runnable() && !yielded {
-        tasks.syscalls += 1;
-        if tasks.syscalls < SLICE {
+        sched.syscalls += 1;
+        if sched.syscalls < SLICE {
             return;
         }
-        tasks.syscalls = 0;
+        sched.syscalls = 0;
         if let Some(i) = next_runnable() {
             switch(regs, i);
         }
@@ -263,7 +298,7 @@ pub fn reschedule(regs: &mut Regs) {
         }
         // This thread goes on if it can (woken by a ready socket, say), but
         // one that yielded only once something has happened since.
-        if current().runnable() && !(yielded && tasks.wakes == wakes_before) {
+        if current().runnable() && !(yielded && sched.wakes == wakes_before) {
             break tasks.current;
         }
         if let Some(i) = idle(yielded) {
@@ -277,17 +312,17 @@ pub fn reschedule(regs: &mut Regs) {
 /// still can (a thread queued may have exited since, or had its signal
 /// taken by another), once those past their deadlines have joined it.
 fn next_runnable() -> Option<usize> {
-    let tasks = TASKS.get();
+    let (tasks, sched) = (TASKS.get(), SCHED.get());
     let now = time::monotonic();
-    // The clock reached `Tasks.soonest`: the waiting threads past their
+    // The clock reached `Sched.soonest`: the waiting threads past their
     // deadlines join the queue, and the soonest of the rest is found.
-    if tasks.soonest.is_some_and(|when| when <= now) {
+    if sched.soonest.is_some_and(|when| when <= now) {
         let past = |i: &usize| tasks.threads[*i].deadline().is_some_and(|when| when <= now);
         (0..tasks.threads.len()).filter(past).for_each(enqueue);
         let deadlines = tasks.threads.iter().filter_map(Thread::deadline);
-        tasks.soonest = deadlines.filter(|&when| when > now).min();
+        sched.soonest = deadlines.filter(|&when| when > now).min();
     }
-    while let Some(i) = tasks.queue.pop_front() {
+    while let Some(i) = sched.queue.pop_front() {
         tasks.threads[i].queued = false;
         if tasks.threads[i].runnable() {
             return Some(i);
@@ -315,7 +350,7 @@ const YIELD_WAIT: u64 = 1_000_000;
 fn idle(yielded: bool) -> Option<usize> {
     let tasks = TASKS.get();
     let earliest = tasks.threads.iter().filter_map(Thread::deadline).min();
-    let soonest = [earliest, tasks.next_alarm].into_iter().flatten().min();
+    let soonest = [earliest, SCHED.get().next_alarm].into_iter().flatten().min();
     let left = soonest.map(|when| when.saturating_sub(time::monotonic()));
     let wait = if yielded { Some(left.unwrap_or(YIELD_WAIT).min(YIELD_WAIT)) } else { left };
     let blocked = tasks.threads.iter().filter(|t| matches!(t.run, Run::Blocked { .. }));
@@ -340,7 +375,7 @@ fn idle(yielded: bool) -> Option<usize> {
 /// Run thread `next`: save the current one's registers, load `next`'s, and
 /// its page tables if its space is another.
 fn switch(regs: &mut Regs, next: usize) {
-    let tasks = TASKS.get();
+    let (tasks, sched) = (TASKS.get(), SCHED.get());
     let mut set_child_tid = 0;
     if next != tasks.current {
         let me = &mut tasks.threads[tasks.current];
@@ -357,7 +392,7 @@ fn switch(regs: &mut Regs, next: usize) {
         }
         // Current from here: a fault writing its memory is in its space.
         let left = core::mem::replace(&mut tasks.current, next);
-        tasks.syscalls = 0;
+        sched.syscalls = 0;
         set_child_tid = core::mem::take(&mut t.set_child_tid);
         t.arch.restore();
         *regs = t.regs.clone();
@@ -370,12 +405,12 @@ fn switch(regs: &mut Regs, next: usize) {
             enqueue(left);
         }
         if let Some(when) = me.deadline() {
-            tasks.soonest = Some(tasks.soonest.unwrap_or(when).min(when));
+            sched.soonest = Some(sched.soonest.unwrap_or(when).min(when));
         }
         // A parked thread off the CPU waits among its futex's waiters (or
         // its vfork child's), until unparked, switched to again, or ended.
         if let Run::Parked { on, .. } = me.run {
-            tasks.parked[bucket(on)].push_back(left);
+            sched.parked[bucket(on)].push_back(left);
         }
         unlist(&tasks.threads[next]);
     }
@@ -443,7 +478,7 @@ pub(crate) fn futex_wake(futex: FutexKey, n: u64) -> u64 {
     // The woken go first, as with Linux's wakeup preemption: a waker that
     // computes without syscalls would otherwise starve them (V8's compiler
     // threads).
-    TASKS.get().yielded |= woken > 0;
+    SCHED.get().yielded |= woken > 0;
     woken
 }
 
@@ -453,7 +488,7 @@ pub(crate) fn futex_wake(futex: FutexKey, n: u64) -> u64 {
 pub(crate) fn unpark(what: ParkedOn, n: u64, ret: Result<u64>) -> u64 {
     let tasks = TASKS.get();
     let mut woken = 0;
-    tasks.parked[bucket(what)].retain(|&i| {
+    SCHED.get().parked[bucket(what)].retain(|&i| {
         let t = &mut tasks.threads[i];
         let wake = woken < n && matches!(t.run, Run::Parked { on, .. } if on == what);
         if wake {
@@ -472,7 +507,7 @@ pub(crate) fn unpark(what: ParkedOn, n: u64, ret: Result<u64>) -> u64 {
 fn unlist(t: &Thread) {
     if let Run::Parked { on, .. } = t.run {
         let tasks = TASKS.get();
-        tasks.parked[bucket(on)].retain(|&i| tasks.threads[i].tid != t.tid);
+        SCHED.get().parked[bucket(on)].retain(|&i| tasks.threads[i].tid != t.tid);
     }
 }
 
@@ -505,7 +540,7 @@ fn set_alarm(value: u64) {
 
 /// A process's alarm was set or cleared: find the earliest again.
 pub(crate) fn alarms_changed() {
-    TASKS.get().next_alarm = processes().filter_map(|p| p.alarm).min();
+    SCHED.get().next_alarm = processes().filter_map(|p| p.alarm).min();
 }
 
 /// setitimer(ITIMER_REAL): SIGALRM in virtual time, once (a repeating timer

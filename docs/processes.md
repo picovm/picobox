@@ -41,7 +41,7 @@ reaches it (a retried wait keeps its first deadline): a thread waiting
 past its deadline is runnable, as one woken is, and the scheduler looks
 at deadlines only where it looks for a thread to run, never after a
 syscall that goes on: there it looks at the waiting threads' deadlines
-only once the clock has reached the soonest it knows (`Tasks.soonest`,
+only once the clock has reached the soonest it knows (`Sched.soonest`,
 lowered as a thread with a deadline is switched from, found again
 when the clock reaches it), and those past theirs join the run queue
 (below). When no thread can
@@ -95,7 +95,7 @@ wait by a wake of its futex, a vfork parent by its child's exec or
 exit, with the child's pid (a futex wait also runs again past its
 deadline, to return ETIMEDOUT, or for a signal), and off the CPU it
 waits in one of 64 lists by a hash of what it waits on, in the order it
-parked (`Tasks.parked`, as Linux's futex hash table), so a wake looks
+parked (`Sched.parked`, as Linux's futex hash table), so a wake looks
 only at the threads of its list (it leaves the list as it is unparked,
 switched to again, or ended; a list keeps its room, so a park allocates
 nothing once warm); or exited, its slot free once out of the run queue. The syscall entry saves all
@@ -108,7 +108,7 @@ it there as it sets it, so a switch only writes it back), that is
 all of its CPU state. After each syscall, if
 the current thread can't go on (blocked, parked, exited, or it
 yielded), the next one that can runs, round robin: the threads that
-can run, but the running one, wait in a run queue (`Tasks.queue`, as
+can run, but the running one, wait in a run queue (`Sched.queue`, as
 Linux's runqueue), joining its end as they come to (made, woken by a
 change or an unpark, sent a signal, past their deadline, or switched
 from while they still could), so the scheduler takes its first,
@@ -278,7 +278,7 @@ again, otherwise. Timers:
 `setitimer`'s and `alarm`'s real-time timer is a deadline in virtual
 time per process, firing once (an interval is logged as missing;
 `sched::fire_alarms` sends SIGALRM; the earliest is kept
-(`Tasks.next_alarm`), found again when one is set, fires, or its
+(`Sched.next_alarm`), found again when one is set, fires, or its
 process exits; the scheduler jumps time
 to it when every thread waits), and `pause` waits for a signal
 (`rt_sigsuspend` with the mask it has); the timers of CPU time

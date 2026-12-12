@@ -11,7 +11,6 @@ use crate::fs::Inode;
 use crate::sched::{self, ParkedOn, Run, alarms_changed, futex_key, futex_wake, unpark, wake_all};
 use crate::signal::{self, AltStack, SigActions};
 use crate::{BLOCK, Global, Result, fd, mm, paging, vmm};
-use alloc::collections::VecDeque;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 use linux_raw_sys::errno::*;
@@ -72,7 +71,7 @@ pub(crate) struct Thread {
     /// cleared with `awaits`: while it is blocked, what it waits on (0:
     /// unknown, anything).
     pub(crate) wake_mask: u64,
-    /// In the run queue (`Tasks.queue`).
+    /// In the run queue (`Sched.queue`).
     pub(crate) queued: bool,
     pub(crate) regs: Regs,
     pub(crate) arch: ArchState,
@@ -120,51 +119,21 @@ impl Thread {
     }
 }
 
-/// Every thread and process, and the scheduler's state.
+/// Every thread and process (the scheduler's own state is sched.rs's).
 pub(crate) struct Tasks {
     /// Every thread in a slot it keeps for life, so `current` stays valid;
-    /// an exited thread's slot is free for a new one once out of `queue`.
+    /// an exited thread's slot is free for a new one once out of the run
+    /// queue (`Thread.queued`).
     pub(crate) threads: Vec<Thread>,
-    /// The threads that may run but the running one, by slot, in the order
-    /// they came to (`sched::enqueue`).
-    pub(crate) queue: VecDeque<usize>,
-    /// No waiting thread but the running one has a deadline before this
-    /// (none: none has one), so their deadlines are looked at only once the
-    /// clock reaches it (`sched::next_runnable`).
-    pub(crate) soonest: Option<u64>,
-    /// The parked threads but the running one, by slot, in lists by a hash
-    /// of what they wait on (`sched::bucket`), each in the order they
-    /// parked: Linux's futex hash table. A list keeps its room, so parking
-    /// allocates nothing once warm.
-    pub(crate) parked: [VecDeque<usize>; sched::BUCKETS],
     /// Every process, live or a zombie, in the order they were made.
     processes: Vec<ProcessRef>,
     /// The running thread's slot in `threads`.
     pub(crate) current: usize,
     next_tid: u32,
-    /// Bumped by anything that may unblock a thread (`wake_all`).
-    pub(crate) wakes: u64,
-    /// The running thread gave the CPU away (sched_yield): others go first.
-    pub(crate) yielded: bool,
-    /// Syscalls since the running thread was switched to (see `SLICE`).
-    pub(crate) syscalls: u32,
-    /// The earliest process's alarm (`alarms_changed`).
-    pub(crate) next_alarm: Option<u64>,
 }
 
-pub(crate) static TASKS: Global<Tasks> = Global::new(Tasks {
-    threads: Vec::new(),
-    queue: VecDeque::new(),
-    soonest: None,
-    parked: [const { VecDeque::new() }; sched::BUCKETS],
-    processes: Vec::new(),
-    current: 0,
-    next_tid: 2,
-    wakes: 0,
-    yielded: false,
-    syscalls: 0,
-    next_alarm: None,
-});
+pub(crate) static TASKS: Global<Tasks> =
+    Global::new(Tasks { threads: Vec::new(), processes: Vec::new(), current: 0, next_tid: 2 });
 
 /// The first process, pid 1, is the one running at boot.
 /// Its space comes with the program it execs.

@@ -38,7 +38,8 @@ a syscall to `main.rs`'s `handle_syscall`) and where they read or write
 the program's memory (`time.rs`'s clocks and timers, `arch.rs`'s look at
 a faulting instruction), through `mm.rs`'s helpers.
 Threads and processes (`TASKS`) are touched only in `proc.rs`,
-`sched.rs`, and `signal.rs`; the rest go through `proc.rs`'s functions.
+`sched.rs`, and `signal.rs`, the scheduler's (`SCHED`) only in `sched.rs`;
+the rest go through their functions.
 
 Shared kernel state is a table and a number where a thing's identity
 outlives its holders and something finds it by that identity (inodes,
@@ -84,7 +85,8 @@ as the run goes:
 
 | State | File | Holds | Reset |
 |---|---|---|---|
-| Threads and processes (`TASKS`) | `proc.rs` | each thread's registers, FPU, signals, and what its syscall waits on (`awaits`, `wake_mask`); each process's ids, handlers, alarm, space, and fds; the running thread, the run queue and the soonest deadline, the parked threads' lists, and the scheduler's counts | pid 1 at boot; a thread's waits at each try of its syscall; at exec, the handlers, the other threads, the FPU, the alternate stack; at exit, the threads, a zombie until waited for |
+| Threads and processes (`TASKS`) | `proc.rs` | each thread's registers, FPU, signals, and what its syscall waits on (`awaits`, `wake_mask`); each process's ids, handlers, alarm, space, and fds; the running thread | pid 1 at boot; a thread's waits at each try of its syscall; at exec, the handlers, the other threads, the FPU, the alternate stack; at exit, the threads, a zombie until waited for |
+| The scheduler (`SCHED`) | `sched.rs` | the run queue and the soonest deadline, the parked threads' lists, the earliest alarm, and its counts (wakes, a yield, the slice's syscalls) | boot; the slice's count at each switch |
 | Address spaces (`Mm`, a process's `MmRef`) | `mm.rs` | VMAs and page tables | replaced at exec; freed by the last process or thread holding it |
 | Fd tables (`Files`, the process's) | `fd.rs` | each fd's open file and close-on-exec, the working and root directories, the umask | close-on-exec fds at exec; dropped at exit |
 | Frames and the kernel heap | `frame.rs` | the frames never handed out (`UNUSED_START`, `UNUSED_END`), RAM's and the image's end, the free frames, each frame's count, the heap | boot |
