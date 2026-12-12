@@ -46,11 +46,15 @@ fn found_or_wait(found: u64, Wait(timeout, sigmask): Wait) -> Result<u64> {
     Ok(found)
 }
 
-/// poll and ppoll: wait for any of `count` struct pollfds.
+/// poll and ppoll: wait for any of `count` struct pollfds, at most
+/// RLIMIT_NOFILE's (`fd::MAX_FDS`), as Linux's.
 pub fn poll(fds: u64, count: u64, wait: Wait) -> Result<u64> {
+    if count > fd::MAX_FDS as u64 {
+        return Err(EINVAL);
+    }
     // Read and written in place, not a struct at a time (a look at the
     // mappings for each field was once most of a poll's cost).
-    let len = (count as usize).checked_mul(size_of::<pollfd>()).ok_or(EINVAL)?;
+    let len = count as usize * size_of::<pollfd>();
     let fds = mm::bytes_mut(fds, len)?.as_chunks_mut::<{ size_of::<pollfd>() }>().0;
     let channel = |p: &[u8; _]| {
         let fd = read_head::<pollfd>(p).fd as u64;
@@ -119,6 +123,9 @@ pub fn select(n: u64, sets: [u64; 3], wait: Wait) -> Result<u64> {
 /// struct epoll_event, packed on x86-64: events (u32), data (u64).
 const EVENT_SIZE: usize = size_of::<epoll_event>();
 
+/// The most events an epoll_wait asks for, Linux's.
+const EP_MAX_EVENTS: i32 = i32::MAX / EVENT_SIZE as i32;
+
 /// An epoll instance: what it watches, by fd.
 pub struct Epoll(Interests);
 
@@ -180,17 +187,22 @@ pub fn epoll_ctl(epfd: u64, op: u64, fd: u64, event: u64) -> Result<u64> {
 }
 
 pub fn epoll_pwait(epfd: u64, events: u64, max: u64, wait: Wait) -> Result<u64> {
+    let max = max as i32; // an int, which glibc widens with its sign
+    if !(1..=EP_MAX_EVENTS).contains(&max) {
+        return Err(EINVAL);
+    }
+    let max = max as usize;
     let set = interests(epfd)?;
     sched::waits_on(wake_bit(&set));
     let mut map = set.borrow_mut();
     // EFAULT before any interest is marked reported, for NULL or past the
     // program's half (at a bad address in it, as it returns).
-    mm::bytes_mut(events, max as usize * EVENT_SIZE)?;
+    mm::bytes_mut(events, max * EVENT_SIZE)?;
     map.retain(|_, i| i.file.strong_count() > 0); // closed for good
     net::ask(map.values().filter_map(|i| i.file.upgrade()?.borrow().channel()));
     let mut n = 0;
     for interest in map.values_mut() {
-        if n == max as usize {
+        if n == max {
             break;
         }
         let f = interest.file.upgrade().unwrap();
@@ -242,9 +254,13 @@ impl EventFd {
         Ok(8)
     }
 
-    /// Add the 8-byte number written to the count.
+    /// Add the 8-byte number written to the count; 2^64 - 1 is EINVAL, as
+    /// Linux's.
     pub fn write(&self, bytes: &[u8]) -> Result<usize> {
         let add = u64::from_le_bytes(*bytes.first_chunk().ok_or(EINVAL)?);
+        if add == u64::MAX {
+            return Err(EINVAL);
+        }
         self.0.set(self.0.get().checked_add(add).ok_or(EAGAIN)?);
         sched::wake(self.wake_bit());
         Ok(bytes.len())

@@ -419,7 +419,8 @@ KiB of room or no readers left (`EPIPE`; a pipe's write end then also
 reports `POLLERR`, as Linux's does: asyncio learns
 from it that a child closed its stdin; a socket's doesn't, as on Linux),
 a stream socket never connected hung up (`POLLHUP`) and writable, as
-Linux's, an eventfd (a counter) readable with a count, a host socket as
+Linux's, an eventfd (a counter) readable with a count (a write of
+2^64 - 1 is `EINVAL`, as Linux's), a host socket as
 `network.md` says, everything else always. As on Linux, poll and epoll
 report `POLLERR` and `POLLHUP` whether asked for or not (a one-shot
 epoll entry only until it reports), and select counts either as
@@ -432,7 +433,10 @@ it to its table's size, so no bit past it is read), and
 time) when nothing is ready: the dispatch turns each one's timeout (ms,
 timespec, or timeval) and its mask's address into a `poll::Wait`, and
 all wait in `poll::found_or_wait`, with a mask as `rt_sigsuspend`
-(`processes.md`). Epoll's `EPOLLET` entries report what
+(`processes.md`). poll's nfds past RLIMIT_NOFILE (the fd table's
+1,024) and epoll_wait's maxevents outside 1 to INT_MAX / 12 (an int;
+glibc widens -1 with its sign) are `EINVAL`, as Linux's. Epoll's
+`EPOLLET` entries report what
 became ready since their last look, or all that is ready if an event
 came since: for a host socket, an edge the VMM saw on it (`network.md`);
 for any other file, any change a thread may wait on (`sched::wake`). On

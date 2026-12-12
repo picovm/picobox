@@ -2,7 +2,9 @@
 //! the call touches the memory they would name: more iovecs than
 //! UIO_MAXIOV for readv, writev, sendmsg, and recvmsg (2^40 of them once
 //! ran the kernel out of memory), and a sendmmsg of more messages than
-//! that sends that many.
+//! that sends that many; epoll_wait's maxevents outside 1 to
+//! INT_MAX / 12 (glibc widens -1 with its sign, which once overflowed);
+//! poll's nfds past RLIMIT_NOFILE; and an eventfd write of 2^64 - 1.
 
 #![no_std]
 #![no_main]
@@ -53,5 +55,34 @@ fn main() -> u64 {
     let messages = &raw mut MESSAGES as u64;
     let sent = syscall6(__NR_sendmmsg, a, messages, over, MSG_DONTWAIT as u64, 0, 0);
     println!("sendmmsg of {over}: {sent}");
+
+    let ep = syscall3(__NR_epoll_create1, 0, 0, 0) as u64;
+    let events = [0u64; 2];
+    let events = events.as_ptr() as u64;
+    // 0, -1 widened with its sign and not, and one past EP_MAX_EVENTS.
+    for max in [0, u64::MAX, u32::MAX as u64, i32::MAX as u64 / 12 + 1] {
+        let ret = syscall6(__NR_epoll_wait, ep, events, max, 0, 0, 0);
+        println!("epoll_wait of {max:#x}: {}", errno(ret));
+    }
+
+    // Natively, a limit lowered to ours (fd::MAX_FDS); in the VM, where
+    // limits are fixed, it is so already.
+    let limit = [1024u64; 2];
+    syscall6(__NR_prlimit64, 0, RLIMIT_NOFILE as u64, limit.as_ptr() as u64, 0, 0, 0);
+    // Zeroed pollfds, writable, each fd 0 asking for nothing.
+    let ret = syscall3(__NR_poll, messages, 1025, 0);
+    println!("poll of 1025: {}", errno(ret));
+
+    let efd = syscall3(__NR_eventfd2, 0, EFD_NONBLOCK as u64, 0) as u64;
+    guest::write(efd, &1u64.to_le_bytes());
+    let ret = guest::write(efd, &u64::MAX.to_le_bytes());
+    let mut count = [0u8; 8];
+    guest::read(efd, &mut count);
+    println!(
+        "eventfd write of {:#x}: {}, then {}",
+        u64::MAX,
+        errno(ret),
+        u64::from_le_bytes(count)
+    );
     0
 }
