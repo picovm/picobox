@@ -782,7 +782,7 @@ pub fn futex(addr: u64, op: u64, val: u64, timeout: u64) -> Result<u64> {
         }
         FUTEX_WAKE | FUTEX_WAKE_BITSET => Ok(futex_wake(futex_at(addr, op), val)),
         _ => {
-            vmm::missing(format_args!("futex op {cmd} (ENOSYS)"));
+            vmm::missing(format_args!("futex op {cmd}"));
             Err(ENOSYS)
         }
     }

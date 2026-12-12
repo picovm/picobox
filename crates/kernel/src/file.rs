@@ -233,7 +233,7 @@ pub fn lseek(fd: u64, off: u64, whence: u64) -> Result<u64> {
         SEEK_CUR => f.pos as i64,
         SEEK_END => size,
         _ => {
-            crate::vmm::missing(format_args!("lseek's whence {whence} (EINVAL)"));
+            crate::vmm::missing(format_args!("lseek's whence {whence}"));
             return Err(EINVAL);
         }
     };
@@ -559,7 +559,7 @@ pub fn renameat2(olddirfd: u64, old: u64, newdirfd: u64, new: u64, flags: u64) -
         RENAME_NOREPLACE if fs::entries(&to)?.contains_key(new) => return Err(EEXIST),
         RENAME_NOREPLACE => fs::rename(&from, old, &to, new)?,
         _ => {
-            crate::vmm::missing(format_args!("renameat2's flags {flags:#x} (EINVAL)"));
+            crate::vmm::missing(format_args!("renameat2's flags {flags:#x}"));
             return Err(EINVAL);
         }
     }
@@ -633,7 +633,7 @@ pub fn mknodat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
         S_IFIFO => (S_IFIFO, Kind::Fifo(crate::pipe::Pipe::fifo())),
         0 | S_IFREG => (S_IFREG, Kind::File(Data::default())),
         _ => {
-            crate::vmm::missing(format_args!("mknod of a device (EPERM)"));
+            crate::vmm::missing(format_args!("mknod of a device"));
             return Err(EPERM);
         }
     };

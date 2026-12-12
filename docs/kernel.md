@@ -63,7 +63,10 @@ try one and fall back, as glibc does from `clone3` to `clone`).
 What a program asks for that isn't there fails as Linux would fail it
 (`ENOSYS`, `EINVAL`), or, where the program may well work without it, is
 ignored; either way it is logged once (`vmm::missing`), so a run's log
-says what to add next. Logged: a syscall not there (`ENOSYS`); a path
+says what to add next. The log line names only what isn't there (`missing
+fcntl 9999`): the error the program gets is said once, in the code after
+the call; where nothing fails, a note says how the behavior differs
+(`(ignored)`, `(shares them)`). Logged: a syscall not there (`ENOSYS`); a path
 under `/proc`, `/sys`, or `/dev` not there (`ENOENT`: a terminal's
 `/dev/ptmx`, `/dev/tty`); `kill(-1)` (`ESRCH`);
 `arch_prctl` but for fs's base (`EINVAL`); a `prctl` option, `fcntl`

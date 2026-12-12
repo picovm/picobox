@@ -77,15 +77,20 @@ fn enosys() {
     let (_, log) = vm_log(&image(program!("enosys")), &["/prog"], &[], "/", None);
     assert_eq!(log.matches("missing syscall 999").count(), 1, "{log}");
     assert_eq!(log.matches("missing /proc/no-such-file").count(), 1, "{log}");
-    assert!(log.contains("missing /dev/ptmx"), "{log}");
-    assert!(log.contains("missing socket(17, 3, 0) (errno 97)"), "{log}");
-    assert!(log.contains("missing arch_prctl 0x9999 (EINVAL)"), "{log}");
-    assert!(log.contains("missing futex op 99 (ENOSYS)"), "{log}");
-    assert!(log.contains("missing lseek's whence 99 (EINVAL)"), "{log}");
-    assert!(log.contains("missing fcntl 9999 (EINVAL)"), "{log}");
-    assert!(log.contains("missing prctl 47 (EINVAL)"), "{log}");
-    assert!(log.contains("missing renameat2's flags 0x2 (EINVAL)"), "{log}");
-    assert!(log.contains("missing mknod of a device (EPERM)"), "{log}");
+    // Each line says only what isn't there: the error is the code's.
+    for line in [
+        "missing /dev/ptmx",
+        "missing socket(17, 3, 0)",
+        "missing arch_prctl 0x9999",
+        "missing futex op 99",
+        "missing lseek's whence 99",
+        "missing fcntl 9999",
+        "missing prctl 47",
+        "missing renameat2's flags 0x2",
+        "missing mknod of a device",
+    ] {
+        assert!(log.lines().any(|l| l == line), "{line}: {log}");
+    }
 }
 
 #[test]

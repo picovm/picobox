@@ -104,7 +104,7 @@ pub fn socket(domain: u64, type_and_flags: u64, protocol: u64) -> Result<u64> {
                 AF_NETLINK => EINVAL,
                 _ => EAFNOSUPPORT,
             };
-            crate::vmm::missing(format_args!("socket({family}, {ty}, {protocol}) (errno {e})"));
+            crate::vmm::missing(format_args!("socket({family}, {ty}, {protocol})"));
             return Err(e);
         }
     };

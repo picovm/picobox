@@ -171,7 +171,7 @@ fn dir(node: NodeRef) -> Result<NodeRef> {
 /// the child's so). Its flags (CLOSE_RANGE_CLOEXEC, ...) aren't there.
 pub fn close_range(first: u64, last: u64, flags: u64) -> Result<u64> {
     if flags != 0 {
-        crate::vmm::missing(format_args!("close_range's flags (EINVAL)"));
+        crate::vmm::missing(format_args!("close_range's flags"));
         return Err(EINVAL);
     }
     if first > last {
@@ -254,7 +254,7 @@ pub fn fcntl(fd: u64, cmd: u64, arg: u64) -> Result<u64> {
             Ok(0)
         }
         _ => {
-            crate::vmm::missing(format_args!("fcntl {cmd} (EINVAL)"));
+            crate::vmm::missing(format_args!("fcntl {cmd}"));
             Err(EINVAL)
         }
     }

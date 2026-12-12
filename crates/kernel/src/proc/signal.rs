@@ -440,7 +440,7 @@ pub fn kill(pid: u64, sig: u64) -> Result<u64> {
     let pids: Vec<u32> = match pid {
         1.. => processes().filter(|p| p.pid as i32 == pid).map(|p| p.pid).collect(),
         -1 => {
-            crate::vmm::missing(format_args!("kill(-1) (ESRCH)"));
+            crate::vmm::missing(format_args!("kill(-1)"));
             Vec::new()
         }
         _ => {

@@ -109,7 +109,7 @@ unsafe extern "C" {
 /// needn't read it back.
 pub fn arch_prctl(fpu: &mut FpuState, code: u64, addr: u64) -> crate::Result<u64> {
     if code != u64::from(ARCH_SET_FS) {
-        crate::vmm::missing(format_args!("arch_prctl {code:#x} (EINVAL)"));
+        crate::vmm::missing(format_args!("arch_prctl {code:#x}"));
         return Err(linux_raw_sys::errno::EINVAL);
     }
     fpu.fs_base = addr;
