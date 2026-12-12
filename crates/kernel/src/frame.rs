@@ -115,7 +115,7 @@ struct KernelHeap {
 
 /// Size classes: powers of two from SMALLEST to SMALLEST << (CLASSES - 1).
 /// A block cut from a page is aligned to its size.
-const CLASSES: usize = 7;
+const CLASSES: usize = 9;
 const SMALLEST: usize = 16;
 
 /// `layout`'s size class, unless it is larger than the largest.
