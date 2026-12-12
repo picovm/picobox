@@ -36,7 +36,7 @@ pub fn write(out: &mut dyn Write, header: &Header, snapshot: &Snapshot) -> io::R
     let extents = extents(ram)?;
     let mut out = io::BufWriter::new(out);
     out.write_all(&journal::header_record(header))?;
-    field(&mut out, bytes(&snapshot.state))?;
+    out.write_all(&journal::framed(bytes(&snapshot.state)))?;
     for extent in extents {
         out.write_all(&(extent.start as u64).to_le_bytes())?;
         out.write_all(&((extent.len() / PAGE) as u64).to_le_bytes())?;
@@ -44,11 +44,6 @@ pub fn write(out: &mut dyn Write, header: &Header, snapshot: &Snapshot) -> io::R
     }
     out.write_all(&END)?;
     out.flush()
-}
-
-fn field(out: &mut dyn Write, bytes: &[u8]) -> io::Result<()> {
-    out.write_all(&(bytes.len() as u32).to_le_bytes())?;
-    out.write_all(bytes)
 }
 
 /// A checkpoint's header, its first part: what the rest needs to be read

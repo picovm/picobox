@@ -32,8 +32,13 @@ pub struct Header {
 /// run's: the metadata's place (the image names it) and the log level (a
 /// replay logs as it asks), each 0.
 pub fn header_record(header: &Header) -> Vec<u8> {
-    let bytes = [header.image.as_bytes(), &[0], &header.run.boot_block(0, Log::Off)].concat();
-    [&(bytes.len() as u32).to_le_bytes()[..], &bytes].concat()
+    framed(&[header.image.as_bytes(), &[0], &header.run.boot_block(0, Log::Off)].concat())
+}
+
+/// `bytes` framed as a journal's records and a checkpoint's parts are:
+/// their length (u32), then them (read back by `field`).
+pub fn framed(bytes: &[u8]) -> Vec<u8> {
+    [&(bytes.len() as u32).to_le_bytes()[..], bytes].concat()
 }
 
 /// Records a run to `out` while `host` serves it, a record per write, so
@@ -87,8 +92,7 @@ impl<H: Host, W: Write> Host for Record<H, W> {
         let reply = self.host.call(net, request, answer)?;
         let (Reply::Bytes(n) | Reply::Stop(n)) = reply;
         // One write: an answer is in the file whole or not at all.
-        let framed = [&(n as u32).to_le_bytes()[..], &answer[..n]].concat();
-        self.out.write_all(&framed)?;
+        self.out.write_all(&framed(&answer[..n]))?;
         Ok(reply)
     }
 }
@@ -478,7 +482,7 @@ mod tests {
             let mut answer = vec![0; ANSWER_HEAD];
             write_head(&mut answer, Answer { op, channel, result, time });
             answer.extend(data);
-            [&(answer.len() as u32).to_le_bytes()[..], &answer].concat()
+            framed(&answer)
         };
         let s = 1_000_000_000;
         let journal = [
