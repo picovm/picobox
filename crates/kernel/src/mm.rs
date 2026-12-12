@@ -203,15 +203,15 @@ fn prot_needed(write: bool) -> u32 {
     if write { PROT_WRITE } else { PROT_READ | PROT_EXEC }
 }
 
-/// Whether the `len` bytes from `addr` are mapped for the access with no
-/// gap: where a page fault would map the pages.
-fn mapped(addr: u64, len: u64, write: bool) -> bool {
+/// Whether the `len` bytes from `addr` are mapped with no gap, for any of
+/// `prot`'s bits (0: any mapping): where a page fault would map the pages.
+fn mapped(addr: u64, len: u64, prot: u32) -> bool {
     let vmas = &mm().vmas;
     let end = addr.saturating_add(len);
     let mut at = addr;
     while at < end {
         match vma_at(vmas, at) {
-            Some(v) if v.prot & prot_needed(write) != 0 => at = v.end,
+            Some(v) if prot == 0 || v.prot & prot != 0 => at = v.end,
             _ => return false,
         }
     }
@@ -292,12 +292,13 @@ pub fn read_bytes(addr: u64, len: usize) -> Result<&'static [u8]> {
 /// where a syscall skips a bad address rather than failing
 /// (`CLONE_PARENT_SETTID`).
 pub fn write_if_mapped<T: ?Sized>(addr: u64, value: &T) -> bool {
-    mapped(addr, size_of_val(value) as u64, true) && write_struct(addr, value).is_ok()
+    mapped(addr, size_of_val(value) as u64, PROT_WRITE) && write_struct(addr, value).is_ok()
 }
 
 /// A `T` from `addr` if it is mapped, as `write_if_mapped` writes one.
 pub fn read_if_mapped<T>(addr: u64) -> Option<T> {
-    if mapped(addr, size_of::<T>() as u64, false) { read_struct(addr).ok() } else { None }
+    let len = size_of::<T>() as u64;
+    if mapped(addr, len, prot_needed(false)) { read_struct(addr).ok() } else { None }
 }
 
 /// Each of `count` struct iovecs (a buffer's address and length) at `addr`;
@@ -564,7 +565,7 @@ pub fn mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -> Re
     let start = if flags & (MAP_FIXED | MAP_FIXED_NOREPLACE) == 0 {
         find_gap(len)? // `addr` is only a hint, and not taken
     } else {
-        let end = addr.checked_add(len).filter(|&e| e <= TASK_SIZE_MAX).ok_or(ENOMEM)?;
+        let end = page_end(addr, len).map_err(|_| ENOMEM)?;
         // Wine's loader places its shared user data so, at 0x7ffe0000.
         if flags & MAP_FIXED_NOREPLACE != 0 && !overlapping(&mm().vmas, addr, end).is_empty() {
             return Err(EEXIST);
@@ -640,16 +641,13 @@ pub fn maps() -> Vec<u8> {
 pub fn mincore(addr: u64, len: u64, vec: u64) -> Result<u64> {
     let end = page_end(addr, len)?;
     let pages = || (addr..end).step_by(PAGE as usize);
-    // Mapped throughout: a mapping at a time, not a page (a huge range's
-    // lookups had taken minutes).
-    let mut at = addr;
-    while at < end {
-        at = vma_at(&mm().vmas, at).ok_or(ENOMEM)?.end;
+    if !mapped(addr, end - addr, 0) {
+        return Err(ENOMEM);
     }
     // The vector writable throughout before a byte is written: a fault
     // part way would be absorbed, and the loop go on over every page.
     let n = (end - addr) / PAGE;
-    if !mapped(vec, n, true) {
+    if !mapped(vec, n, PROT_WRITE) {
         return Err(EFAULT);
     }
     let out = bytes_mut(vec, n as usize)?;
