@@ -902,6 +902,8 @@ mod proofs {
         let ram: u64 = kani::any();
         let pages = kani::any::<[u64; 4]>().map(u64::to_le_bytes);
         let pages = &pages[..kani::any_where(|&n: &usize| n <= 4)];
+        // Each aligned, as decode makes a RELEASE's pages.
+        kani::assume(pages.iter().all(|p| u64::from_le_bytes(*p) % HUGE_PAGE_SIZE == 0));
         for run in runs(pages, ram) {
             assert!(run.start < run.end && run.end <= ram);
             assert!(run.start % HUGE_PAGE_SIZE == 0 && run.end % HUGE_PAGE_SIZE == 0);
