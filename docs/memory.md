@@ -1,7 +1,7 @@
 # Memory
 
 - **frame**: a 4 KiB page of guest-physical memory, the kernel's unit of allocation and (RAM's) of `FRAMES`.
-- **2 MiB page**: 2 MiB of RAM on a 2 MiB boundary, the host's unit: one transparent huge page backs it (but RAM's first and last), and `HUGE_PAGES`' `used` counts its frames taken so give-back can return it whole once none is. The guest never maps one; the kernel's own window and direct map are 1 GiB pages.
+- **2 MiB page**: 2 MiB of RAM on a 2 MiB boundary, the host's unit: one transparent huge page backs it (but RAM's first and last), and `HUGE_PAGES`' `allocated` counts its frames allocated so give-back can return it whole once none is. The guest never maps one; the kernel's own window and direct map are 1 GiB pages.
 - **extent**: a range of consecutive pages: a checkpoint's, in its file as guest address, page count and bytes; an unchanged image file's (`files.md`'s L1).
 - **run**: a VM's, from boot to its end, and nothing else.
 
@@ -61,12 +61,12 @@ before a boot with the image's layers, 128 GiB, and its metadata, 1 GiB,
 the room the address space has for them, `picobox_host::boot`; and 4
 million inodes, which an
 image is refused past as it is imported, picobox-image's `write_meta`): the counts
-of frames taken of RAM's 2 MiB pages at 2 MiB (`HUGE_PAGES`, a record
+of frames allocated of RAM's 2 MiB pages at 2 MiB (`HUGE_PAGES`, a record
 of 8 bytes a page: the count, which the host reads, and the head of
 the page's free frames and its place on its list of pages, the
-kernel's alone; one record, as taking and freeing a frame use both),
+kernel's alone; one record, as allocating and freeing a frame use both),
 each frame's reference count less one (`FRAMES`, through which each
-page's free frames are linked), and a
+page's freed frames are linked), and a
 pointer to the vnode of each image inode while one lives
 (`IMAGE_VNODES`, ending at 97.25 MiB). Then
 the kernel heap, to RAM's start (`HEAP`, its 2 MiB host pages from
@@ -77,8 +77,12 @@ RAM starts at 1 GiB (`RAM_START`), past all the boot page tables map at
 `KERNEL_VIRT`: files' pages grow up from its bottom; programs' pages
 and their page tables (every page table now: the kernel's half is the
 boot tables', which nothing extends) are
-handed out from its top down (RAM's size comes in the boot block: 2 GiB,
-or `pbox run -m`). The caller says which (`frame::Pool`). Files' pages
+allocated from its top down (RAM's size comes in the boot block: 2 GiB,
+or `pbox run -m`). The caller says which (`frame::Pool`). A frame is in
+one of three states: untouched (never allocated since boot, so still
+the zero the host gave; `Frames::untouched`, the range between the two
+ends), allocated, or freed (on its end's lists, and zeroed when it is
+allocated again if the caller needs it zero). Files' pages
 are what kept 2 MiB pages from going back: the files a
 step writes outlive the programs that wrote them, and from the same end
 they sat among the programs' freed pages (an allocation trace, since
@@ -87,28 +91,28 @@ before and now: SWE-bench django-16493's patch and tests 94 MB to 23
 (peak 102 to 105, +2%), pip installing numpy and requests twice 229 to
 192 (peak 250 to 268, +7%); the soak, whose steps never idle long
 enough to give back, peaks 75 to 79 (+6%): two ends touch more 2 MiB
-pages before either's freed frames are reused. Free frames
+pages before either's freed frames are reused. Freed frames
 are listed by their 2 MiB page, each page's reused last freed first
-(linked through the reference counts, which a free frame doesn't use:
-each free frame's holds the next's place in the page, so the lists take
-no room of their own and never run out of it; not through the free
+(linked through the reference counts, which a freed frame doesn't use:
+each freed frame's holds the next's place in the page, so the lists take
+no room of their own and never run out of it; not through the freed
 frames themselves, which give-back zeroes). Each end has a list of the
 pages with a frame listed, doubly linked and circular through a record
 of its own (so a page leaves it by its neighbours alone; in `Frames`,
 not past RAM's pages' records, where it would back a host page of its
-own): those with frames taken first, then those with none, which the
-host may have taken back. An end takes from its list's first page, so a
+own): those with frames allocated first, then those with none, which the
+host may have taken back. An end allocates from its list's first page, so a
 frame comes from a page already backed while there is one (a branch's
 copy, whose give-back took back the pages its original's last step
 freed, then backs no new 2 MiB page for its first command:
 `a_copys_first_frames_are_from_pages_it_holds`). A page moves only as
 it changes class, never a frame at a time: it joins its list with its
-first frame listed (first, or last with none taken), goes last as its
-count of frames taken falls to 0, and leaves as its last listed frame
-is taken. One with none taken that an end takes from stays first, as
-every page after it has none taken too. A freed frame's page goes on
-its end's list (one compare, with the lowest frame handed out from the
-top); a page partly never handed out joins one only once a frame of it
+first frame listed (first, or last with none allocated), goes last as its
+count of frames allocated falls to 0, and leaves as its last listed frame
+is allocated. One with none allocated that an end allocates from stays first, as
+every page after it has none allocated too. A freed frame's page goes on
+its end's list (one compare, with the lowest frame allocated from the
+top); a page partly untouched joins one only once a frame of it
 is freed. An end takes the other's freed frames only once the two ends
 meet. The kernel heap holds the file tree (but not
 files' data, which is in frames). It is the first GiB's last piece
@@ -265,7 +269,7 @@ What a larger `-m` does cost is the limit: past the host's memory over
 the environments running at once (62 GB here, four 16 GiB ones), the
 host's OOM killer, not the guest's, ends a run that grows.
 
-Never used frames need no zeroing, and each end's freed ones are reused
+Untouched frames need no zeroing, and each end's freed ones are reused
 first, so the same run gets the same addresses. They carry a reference count,
 since fork shares them (its holders less one, so a new frame's is the
 zero the host gave it): 32 bits, as one page mapped 65,536 times wrapped a
@@ -337,13 +341,12 @@ Memory goes back to the host when the VM has been idle a while (a live
 environment between commands), and before a branch or a snapshot, both the host's
 doing, which the guest never sees: nothing of it is journaled, and a
 replay has nothing to do for it. The kernel counts each 2 MiB page's
-frames handed out and not freed as it takes and frees them (abi's
-`HUGE_PAGES`, a record a page at 2 MiB, its `used`, beside the page's
-free frames' list, the kernel's alone: `Frames::record`), and a page whose
-count is 0 is free whole. Counting what is taken, not what is free, a
-page that the top end's hand-out reached only in part (the frames
-below `unused`'s end never handed out) is given back once its taken
-frames are freed, and the boot writes no count: a page never touched
+frames allocated as it allocates and frees them (abi's
+`HUGE_PAGES`, a record a page at 2 MiB, its `allocated`, beside the page's
+freed frames' list, the kernel's alone: `Frames::record`), and a page whose
+count is 0 is free whole. Counting what is allocated, not what is free, a
+page that the top end reached only in part (the frames below
+`untouched`'s end) is given back once its allocated frames are freed, and the boot writes no count: a page never touched
 reads 0, as the host gave it. When no thread can
 run, the scheduler POLLs for the host channels its threads await, stdin
 among them, until its soonest timer (`net::poll_host`); a live responder's wait

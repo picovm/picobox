@@ -225,7 +225,7 @@ way decides whether a journal holds it:
 | Way | Direction | What | In the journal |
 |---|---|---|---|
 | A hypercall | the guest asks, the host answers | output, stdin, the network, waits, exit | the answers: they are the inputs |
-| A table the guest keeps | the guest writes, the host reads with the vCPU stopped | each 2 MiB page's frames taken (`HUGE_PAGES`' `used`) | never: the guest doesn't read it back |
+| A table the guest keeps | the guest writes, the host reads with the vCPU stopped | each 2 MiB page's frames allocated (`HUGE_PAGES`' `allocated`) | never: the guest doesn't read it back |
 | A host action | the host acts on its own, with the vCPU stopped | releasing free memory, forking a branch or a snapshot | only what the guest can observe |
 
 So the guest owns its state and keeps it where the host reads it, and the host owns policy:

@@ -215,8 +215,8 @@ connection's bytes cross the same way; and EXIT ends the VM
 function: `debugging.md`). A connection's RECV never waits,
 so the VM waits only in POLL. POLL's `EDGE` is
 EPOLLET's edges, from an epoll per host socket (`network.md`). Memory
-is no call: the kernel counts each 2 MiB page's frames taken where the
-host reads them (abi's `HUGE_PAGES`, whose `used` alone it reads), and
+is no call: the kernel counts each 2 MiB page's frames allocated where the
+host reads them (abi's `HUGE_PAGES`, whose `allocated` alone it reads), and
 the host takes back the pages counted 0, with the vCPU stopped, in a POLL's wait idle 10 s
 (lazily, `MADV_FREE`; a restore's file-mapped pages at once, `MADV_DONTNEED`: `memory.md`) and before a branch's or a snapshot's fork, in `Vm::save_cpu` (`MADV_DONTNEED`:
 `memory.md`).
@@ -293,7 +293,7 @@ RAM, never the kernel's first GiB (the call area's among it). The sites:
 | `live.rs`'s `send` (a SEND with an address) | the destination, at the data's start | `decode`: within the request's data, an internet sockaddr exactly as `sockaddr` writes it (its family says its length) |
 | `live.rs`'s `recv` | `arg`, the most to take | `decode`: at most MAX_RECV, the response's room past a datagram's sender's |
 | `live.rs`'s `wait` | the pairs' channels | `decode`: whole pairs, at most `MAX_CHANNELS`, each CONTROL or a `Channel` |
-| `Memory::give_back` | the 2 MiB pages' records (abi's `HugePage`, 8 bytes a 2 MiB page of RAM) | `free_ranges`: only whether each `used` is 0, the list's fields never read; an address from the record's index, whole pages within RAM, never the first |
+| `Memory::give_back` | the 2 MiB pages' records (abi's `HugePage`, 8 bytes a 2 MiB page of RAM) | `free_ranges`: only whether each `allocated` is 0, the list's fields never read; an address from the record's index, whole pages within RAM, never the first |
 | `Memory::give_back_top` | RAM's top 2 MiB page's free list: its record's `head` and its frames' links in `FRAMES` | at most 512 links, each a place checked within the page, the walk ending at the first past it: only that page's frames given back, the guest's own |
 | `picobox-host/src/profile.rs`'s `kernel_word` (by its `word`: the trace, and `report`, where a failed run's guest was) | an address in the kernel's half | within `Vm::guest_memory`, or None |
 

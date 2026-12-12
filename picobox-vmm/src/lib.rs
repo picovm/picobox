@@ -74,13 +74,13 @@ pub fn check_response(call: &Hypercall, response: &Response, len: usize) -> Resu
 }
 
 /// The byte ranges, from RAM's start, of adjacent 2 MiB pages whose
-/// records (the guest's words; only `used` is read) count no frame taken:
+/// records (the guest's words; only `allocated` is read) count no frame allocated:
 /// whole pages of RAM, whatever the records
 /// (`free_ranges_are_whole_pages_of_ram`). By runs, in one pass: RAM never
 /// touched counts 0, so most of a large VM is one run.
 fn free_ranges(pages: &[HugePage]) -> Vec<std::ops::Range<usize>> {
     let huge = HUGE_PAGE_SIZE as usize;
-    let free = |page: &HugePage| page.used == 0;
+    let free = |page: &HugePage| page.allocated == 0;
     let mut ranges = Vec::new();
     let mut page = 0;
     for run in pages.chunk_by(|a, b| free(a) == free(b)) {
@@ -997,8 +997,8 @@ mod tests {
         for free in 0..1u32 << PAGES {
             let is_free = |page: usize| free & (1 << page) != 0;
             let count = |page: usize| if is_free(page) { 0 } else { others[page % 4] };
-            let used = |page: usize| HugePage { used: count(page), ..HugePage::default() };
-            let records: Vec<HugePage> = (0..PAGES).map(used).collect();
+            let record = |page: usize| HugePage { allocated: count(page), ..HugePage::default() };
+            let records: Vec<HugePage> = (0..PAGES).map(record).collect();
             let ranges = free_ranges(&records);
             for range in &ranges {
                 let whole = range.start.is_multiple_of(huge) && range.end.is_multiple_of(huge);
@@ -1021,7 +1021,7 @@ mod tests {
         let of = |pages: usize, taken: &[usize]| {
             let mut records = vec![HugePage::default(); pages];
             for &page in taken {
-                records[page].used = 1;
+                records[page].allocated = 1;
             }
             let ranges = free_ranges(&records);
             ranges.iter().map(|range| (range.start / huge, range.end / huge)).collect::<Vec<_>>()

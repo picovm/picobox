@@ -41,25 +41,25 @@ pub const KERNEL_SLOT: (u64, u64) = (0x10_0000, 0x18_0000);
 pub const BOOT_PAGE_TABLES: (u64, u64) = (KERNEL_SLOT.0 + PAGE_SIZE, KERNEL_SLOT.0 + 4 * PAGE_SIZE);
 pub const HYPERCALL_AREA: (u64, u64) = (KERNEL_SLOT.1, HUGE_PAGES.0);
 /// A record for each 2 MiB page of RAM (`HugePage`): its count of the
-/// frames the kernel has handed out and not freed, kept as frames are
-/// taken and freed, and its free frames' list: a page whose count is 0
-/// is all free (one never touched reads so too, as the host gave it),
+/// frames the kernel has allocated, kept as frames are allocated and
+/// freed, and its freed frames' list: a page whose count is 0 is all
+/// free (an untouched one reads so too, as the host gave it),
 /// and the host takes it back while the guest waits idle and before a
 /// branch (picobox-vmm's `give_back`), reading the counts only while the
 /// vCPU is stopped at a call, never inside an allocation. Read as the guest's words, never trusted.
 pub const HUGE_PAGES: (u64, u64) = table(2 << 20, RAM_MAX / HUGE_PAGE_SIZE, HUGE_PAGE_BYTES);
 /// A 2 MiB page of RAM's record (`HUGE_PAGES`): its count and its free
 /// frames' list (picobox-kernel's frame.rs), one record, as taking and
-/// freeing a frame use both. The host reads `used`, and of RAM's top page
-/// `head` too, to give its free frames back (picobox-vmm's
+/// freeing a frame use both. The host reads `allocated`, and of RAM's top
+/// page `head` too, to give its freed frames back (picobox-vmm's
 /// `give_back_top`); the rest is the kernel's. Each link is a place plus one: 0, as the host gave it, is
 /// none.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct HugePage {
-    /// The frames handed out and not freed.
-    pub used: u16,
-    /// Its first free frame's place in it, plus one (0 for none).
+    /// The frames allocated (not untouched, not freed).
+    pub allocated: u16,
+    /// Its first freed frame's place in it, plus one (0 for none).
     pub head: u16,
     /// The pages before and after it on its list of pages, each its index
     /// plus one (0 for none).
