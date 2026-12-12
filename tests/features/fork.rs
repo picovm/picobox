@@ -3,7 +3,7 @@
 //! Its own binary, and its tests one at a time (`FORKING`), so that no
 //! other test's threads are running when the process forks.
 
-use host::{Exit, Run};
+use host::{Exit, Run, Vm};
 use kernook_tests::{
     Captured, Content, PINNED_CPUID, boot, config, guest, image, image_of, reference,
 };
@@ -19,6 +19,24 @@ static FORKING: Mutex<()> = Mutex::new(());
 /// One test at a time, even after another failed.
 fn one_at_a_time() -> MutexGuard<'static, ()> {
     FORKING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// `vm` saved and forked: the copy resumes it (a KVM VM of its own), runs
+/// it with `input` added to `host`'s until it stops, sends what it wrote
+/// to the socket returned, and exits; the original gets back `vm`, the
+/// copy's pid, and that socket.
+fn fork_copy(mut vm: Vm, host: &mut Captured, input: &str) -> (Vm, libc::pid_t, UnixStream) {
+    let (from_copy, mut to_original) = UnixStream::pair().unwrap();
+    let state = vm.save().unwrap();
+    let pid = unsafe { libc::fork() };
+    if pid == 0 {
+        let mut vm = vm.snapshot(state).resume().unwrap();
+        host.input.push_back(Some(input.as_bytes().to_vec()));
+        let _ = vm.run(host);
+        let _ = to_original.write_all(&host.output);
+        unsafe { libc::_exit(0) }; // not back into the test harness
+    }
+    (vm, pid, from_copy)
 }
 
 /// A shell writes a line to a file, and 200 MiB (on the disk, past the
@@ -40,25 +58,14 @@ fn fork() {
     let mut host = Captured::lines(&["before\n"]);
     assert_eq!(vm.run(&mut host).unwrap(), Exit::Paused);
 
-    let (mut from_child, mut to_parent) = UnixStream::pair().unwrap();
-    let start = Instant::now();
-    let state = vm.save().unwrap();
-    let child = unsafe { libc::fork() } == 0;
-    if child {
-        vm = vm.snapshot(state).resume().unwrap(); // a KVM VM of its own
-    }
-    let forked = start.elapsed();
-    let branch = if child { "child" } else { "parent" };
-    host.input.push_back(Some(format!("{branch}\n").into_bytes()));
     host.output.clear();
+    let start = Instant::now();
+    let (mut vm, _, mut from_copy) = fork_copy(vm, &mut host, "child\n");
+    let forked = start.elapsed();
+    host.input.push_back(Some(b"parent\n".to_vec()));
     let exit = vm.run(&mut host).unwrap();
-    if child {
-        let _ = to_parent.write_all(&host.output);
-        unsafe { libc::_exit(0) }; // not back into the test harness
-    }
-    drop(to_parent);
     let mut theirs = Vec::new();
-    from_child.read_to_end(&mut theirs).unwrap();
+    from_copy.read_to_end(&mut theirs).unwrap();
     println!("fork: {forked:?}");
     assert_eq!(exit, Exit::Code(0));
     let out = |b: &str| format!("before\n{b}\n{b}\n209715200\n");
@@ -115,21 +122,12 @@ for _ in range(3):
     assert_eq!(vm.run(&mut host).unwrap(), Exit::Paused);
     let (mut conn, _) = echo.accept().unwrap();
 
-    let (mut from_child, mut to_parent) = UnixStream::pair().unwrap();
-    let state = vm.save().unwrap();
-    let pid = unsafe { libc::fork() };
+    let (mut vm, pid, mut from_copy) = fork_copy(vm, &mut host, "go\n");
     host.input.push_back(Some(b"go\n".to_vec()));
-    if pid == 0 {
-        let mut vm = vm.snapshot(state).resume().unwrap();
-        assert_eq!(vm.run(&mut host).unwrap(), Exit::Code(0));
-        let _ = to_parent.write_all(&host.output);
-        unsafe { libc::_exit(0) };
-    }
-    drop(to_parent);
     // A copy still on the original's connection would wait for its echo.
-    from_child.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
+    from_copy.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
     let mut theirs = Vec::new();
-    if let Err(e) = from_child.read_to_end(&mut theirs) {
+    if let Err(e) = from_copy.read_to_end(&mut theirs) {
         unsafe { libc::kill(pid, libc::SIGKILL) };
         panic!("the copy didn't answer: {e}");
     }
@@ -155,16 +153,8 @@ fn fork_keeps_the_pinned_cpuid() {
     let mut host = Captured::lines(&[]);
     assert_eq!(vm.run(&mut host).unwrap(), Exit::Paused);
 
-    let (mut from_child, mut to_parent) = UnixStream::pair().unwrap();
-    let state = vm.save().unwrap();
-    if unsafe { libc::fork() } == 0 {
-        let mut vm = vm.snapshot(state).resume().unwrap();
-        let _ = vm.run(&mut host);
-        let _ = to_parent.write_all(&host.output);
-        unsafe { libc::_exit(0) };
-    }
-    drop(to_parent);
+    let (_, _, mut from_copy) = fork_copy(vm, &mut host, "");
     let mut theirs = Vec::new();
-    from_child.read_to_end(&mut theirs).unwrap();
+    from_copy.read_to_end(&mut theirs).unwrap();
     assert_eq!(String::from_utf8_lossy(&theirs), PINNED_CPUID);
 }
