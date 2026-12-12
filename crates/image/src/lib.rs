@@ -157,8 +157,9 @@ impl<'a> Image<'a> {
         &self.0[e.off as usize..][..e.size as usize]
     }
 
-    pub fn children(&self, dir: &Entry) -> impl Iterator<Item = Entry> + '_ {
-        (dir.off as u32..(dir.off + dir.size) as u32).map(|i| self.entry(i))
+    pub fn children(&self, dir: &Entry) -> impl Iterator<Item = Entry> + use<'a> {
+        let img = *self;
+        (dir.off as u32..(dir.off + dir.size) as u32).map(move |i| img.entry(i))
     }
 
     /// For tests: the kernel reads a directory's children all at once.
@@ -178,18 +179,21 @@ pub struct Merged {
     pub layer: usize,
     pub entry: Entry,
     pub sources: Vec<At>,
+    /// A lower layer's non-directory or whiteout here hides those below.
+    closed: bool,
 }
 
 impl Merged {
     fn new(layer: usize, entry: Entry) -> Self {
         let sources = if entry.is_dir() { vec![(layer, entry.index)] } else { Vec::new() };
-        Merged { layer, entry, sources }
+        Merged { layer, entry, sources, closed: false }
     }
 
     /// The same name in a lower layer: under a directory, if this is one
     /// and nothing above hid lower layers' entries, its own show too.
     fn lower(&mut self, layers: &[Image], layer: usize, e: Entry) {
-        if !self.entry.is_dir() || !e.is_dir() {
+        if self.closed || !self.entry.is_dir() || !e.is_dir() {
+            self.closed = true;
             return;
         }
         let &(newest, index) = self.sources.last().unwrap();
@@ -243,6 +247,8 @@ pub fn merge<'a>(layers: &[Image<'a>], sources: &[At], mut each: impl FnMut(&'a 
                 (Some((above, _)), Some((name, _))) if above == name => {
                     let (name, mut m) = upper.next().unwrap();
                     let (_, e) = lower.next().unwrap();
+                    // A whiteout above hides this; a name kept above stops at what
+                    // isn't a directory here.
                     if !m.entry.is_whiteout() {
                         m.lower(layers, layer, e);
                     }

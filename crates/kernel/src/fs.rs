@@ -282,7 +282,7 @@ pub fn link_target(node: &NodeRef) -> Option<Vec<u8>> {
 
 /// The node of a name in the layers, `merged` (`kernook_image::merge`'s).
 fn from_image(merged: Merged, parent: Weak<RefCell<Node>>) -> NodeRef {
-    let Merged { layer, entry: e, sources } = merged;
+    let Merged { layer, entry: e, sources, .. } = merged;
     let img = layers()[layer];
     let linked = e.nlink > 1 && !e.is_dir();
     if linked && let Some(node) = LINKED.get().get(&(layer, e.ino)).and_then(Weak::upgrade) {

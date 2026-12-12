@@ -332,6 +332,27 @@ mod tests {
         assert_eq!(img.names(&["r"]), ["new"]);
     }
 
+    /// A whiteout, or a file, in a middle layer hides the layers below it,
+    /// even under a directory a newer layer makes again there.
+    #[test]
+    fn middle_layers_hide_what_is_below() {
+        let bottom = tar_layer(|t| {
+            file(t, "w/old", b"old");
+            file(t, "f/old", b"old");
+        });
+        let middle = tar_layer(|t| {
+            file(t, ".wh.w", b"");
+            file(t, "f", b"a file");
+        });
+        let top = tar_layer(|t| {
+            file(t, "w/new", b"new");
+            file(t, "f/new", b"new");
+        });
+        let img = build("middle", GZIP, &[bottom, middle, top]).unwrap();
+        assert_eq!(img.names(&["w"]), ["new"]);
+        assert_eq!(img.names(&["f"]), ["new"]);
+    }
+
     /// A layer may leave out its directories' entries: they are implied, at
     /// any depth, and an implied directory keeps a lower layer's metadata
     /// (a layer adding a file to /tmp leaves it 1777).
