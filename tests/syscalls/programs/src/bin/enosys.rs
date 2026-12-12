@@ -39,7 +39,9 @@ fn main() -> u64 {
     let _ = guest::syscall3(__NR_lseek, dir, 0, 99);
     let _ = guest::syscall3(__NR_fcntl, dir, 9999, 0);
     const PR_CAP_AMBIENT: u64 = 47;
+    const PR_GET_DUMPABLE: u64 = 3;
     let _ = guest::syscall3(__NR_prctl, PR_CAP_AMBIENT, 0, 0);
+    let _ = guest::syscall3(__NR_prctl, PR_GET_DUMPABLE, 0, 0);
     let (old, new) = (c"/no-such-file", c"/no-such-file-either");
     let at = AT_FDCWD as u64;
     let exchange = RENAME_EXCHANGE as u64;
