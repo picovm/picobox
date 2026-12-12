@@ -98,7 +98,8 @@ fn enosys() {
         "missing prctl 2", // PR_GET_PDEATHSIG
         "missing MAP_FIXED_NOREPLACE",
         "missing renameat2's flags 0x2",
-        "missing mknod of a device",
+        "missing mknod of a file not a FIFO",
+        "missing syscall 197", // removexattr
         "missing syscall 284", // eventfd
         "missing syscall 125", // capget
         "missing supplementary groups (not kept)",

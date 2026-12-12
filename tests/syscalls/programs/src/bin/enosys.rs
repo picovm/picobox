@@ -62,16 +62,20 @@ fn main() -> u64 {
         exchange,
         0,
     );
-    // Its directory isn't there, so the host makes no device either.
+    // A regular file, which mknod makes only as a FIFO. Its directory
+    // isn't there, so the host makes no file either.
     let _ = guest::syscall6(
         __NR_mknodat,
         at,
-        c"/no-such-dir/dev".as_ptr() as u64,
-        (S_IFCHR | 0o600) as u64,
+        c"/no-such-dir/file".as_ptr() as u64,
+        (S_IFREG | 0o600) as u64,
         0,
         0,
         0,
     );
+    // Removing an xattr, of a file not there, so the host removes nothing.
+    let (file, name) = (c"/no-such-file".as_ptr() as u64, c"user.x".as_ptr() as u64);
+    let _ = guest::syscall3(__NR_removexattr, file, name, 0);
     // Calls kept out: the legacy eventfd (glibc and musl call eventfd2),
     // capget, and CLONE_FILES for a new
     // process (with CLONE_SIGHAND but no CLONE_VM, which Linux fails too,

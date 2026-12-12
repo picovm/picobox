@@ -114,8 +114,9 @@ or else:
   mapped), `statfs` a tmpfs's;
 - a no-op: `fsync`, `msync`, `fadvise64`, `capset` (Chromium's);
 - the error Linux would give in our situation, when programs cope with
-  it: `rseq`; `socket` in a family the host lacks; the `*xattr` calls, as on a
-  file system without extended attributes.
+  it: `rseq`; `socket` in a family the host lacks; the `*xattr` calls but
+  `removexattr` (which `shutil.copy2` never calls), as on a file system
+  without extended attributes.
 
 A bad pointer is `EFAULT`, as on Linux (below): Rust's standard library
 probes `statx` and `fstatat` with a NULL path, Chromium checks its
@@ -137,7 +138,7 @@ under `/proc`, `/sys`, or `/dev` not there (`ENOENT`: a terminal's
 `/dev/ptmx`, `/dev/tty`); `kill(-1)` (`ESRCH`);
 `arch_prctl` but for fs's base (`EINVAL`); a `prctl` option, `fcntl`
 command, `lseek` whence, or `renameat2` flag not there (`EINVAL`); a
-`futex` op but for wait and wake (`ENOSYS`); `mknod` of a device
+`futex` op but for wait and wake (`ENOSYS`); `mknod` but of a FIFO
 (`EPERM`); a thread (`CLONE_THREAD`)
 without `CLONE_VM` or `CLONE_FILES` (it shares them), and `CLONE_FILES`
 for a new process, a namespace's `CLONE_NEW*`, and `CLONE_PIDFD`

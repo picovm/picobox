@@ -262,10 +262,10 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_chown => file::fchownat(CWD, a0, a1, a2, 0),
         __NR_lchown => file::fchownat(CWD, a0, a1, a2, AT_SYMLINK_NOFOLLOW as u64),
         __NR_utimensat => file::utimensat(a0, a1, a2, a3),
-        // No extended attributes, as on a file system without them.
+        // No extended attributes, as on a file system without them (shutil.copy2
+        // lists, gets, and sets them, but never removes one).
         __NR_getxattr | __NR_lgetxattr | __NR_fgetxattr | __NR_listxattr | __NR_llistxattr
-        | __NR_flistxattr | __NR_setxattr | __NR_lsetxattr | __NR_fsetxattr | __NR_removexattr
-        | __NR_lremovexattr | __NR_fremovexattr => Err(EOPNOTSUPP),
+        | __NR_flistxattr | __NR_setxattr | __NR_lsetxattr | __NR_fsetxattr => Err(EOPNOTSUPP),
 
         // File descriptors, and the cwd, root, and umask: fd.rs
         __NR_close => fd::close(a0),
