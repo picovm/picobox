@@ -1053,39 +1053,13 @@ const GUEST_IP: Ipv4Addr = Ipv4Addr::new(172, 17, 0, 2);
 // ## Route netlink
 
 /// A route netlink socket's dumps, as a container on Docker's network has
-/// them (Docker 29, Linux 7.0, on 2026-11-12): lo (127.0.0.1/8, index 1) and eth0
-/// (172.17.0.2/16, index 2), each dump's messages then NLMSG_DONE.
-/// Captured by running, in kernook-kernel/data, inside the first
-/// container on docker0 (the one given 172.17.0.2):
-///
-/// ```sh
-/// docker run --rm python:3-slim python3 -c '
-/// import socket, struct, sys
-/// s = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW)
-/// s.send(struct.pack("=IHHIIB3x", 20, int(sys.argv[1]), 0x301, 0, 0, int(sys.argv[2])))
-/// out = b""
-/// while out[-20:-14] != b"\x14\0\0\0\3\0":
-///     out += s.recv(65536)
-/// sys.stdout.buffer.write(out)' 18 17 > rtm_getlink.bin
-/// ```
-///
-/// for RTM_GETLINK (of AF_PACKET, as glibc asks; 0x301 is NLM_F_REQUEST
-/// and NLM_F_DUMP, and the loop reads up to NLMSG_DONE), and the same
-/// ending in `22 2 > rtm_getaddr.bin` for RTM_GETADDR of IPv4 alone, and
-/// `26 2 > rtm_getroute.bin` for RTM_GETROUTE of IPv4 (`ip route`). Docker's lo
-/// also has ::1; it is left out because the guest has no IPv6. (If
-/// another container holds 172.17.0.2, add `--network container:<it>` to
-/// share its network.)
+/// them (Docker 29, Linux 7.0, on 2026-11-12): lo (127.0.0.1/8, index 1) and
+/// eth0 (172.17.0.2/16, index 2), each dump's messages then NLMSG_DONE:
+/// RTM_GETLINK's, and RTM_GETADDR's and RTM_GETROUTE's of IPv4 alone (the
+/// guest has no IPv6). Made by data/make.sh.
 const LINKS: &[u8] = include_bytes!("../data/rtm_getlink.bin");
-/// The dump's two links, lo's (its first 1,488 bytes) and eth0's (the rest
-/// but NLMSG_DONE), each alone: NLM_F_MULTI cleared, as `link` answers.
-/// Cut from it by
-///
-/// ```sh
-/// head -c 1488 rtm_getlink.bin > rtm_getlink_1.bin
-/// tail -c +1489 rtm_getlink.bin | head -c -20 > rtm_getlink_2.bin
-/// for n in 1 2; do printf '\0\0' | dd of=rtm_getlink_$n.bin bs=1 seek=6 conv=notrunc; done
-/// ```
+/// The dump's two links, lo's and eth0's, each alone: NLM_F_MULTI cleared,
+/// as `link` answers. Made by data/make.sh, from the dump.
 const LINK_1: &[u8] = include_bytes!("../data/rtm_getlink_1.bin");
 const LINK_2: &[u8] = include_bytes!("../data/rtm_getlink_2.bin");
 const ADDRS: &[u8] = include_bytes!("../data/rtm_getaddr.bin");

@@ -335,8 +335,8 @@ pipe of its own, a message per send. The answers are canned: an
 RTM_GETLINK dump, and an RTM_GETADDR and an RTM_GETROUTE dump of IPv4,
 each ended by NLMSG_DONE, are bytes captured once from a container on
 Docker's network (kernook-kernel/data's `rtm_getlink.bin`,
-`rtm_getaddr.bin`, and `rtm_getroute.bin`; socket.rs's comment above `LINKS` gives
-the command that captures them again); only each message's sequence number
+`rtm_getaddr.bin`, and `rtm_getroute.bin`; `data/make.sh` captures them
+again); only each message's sequence number
 is set, the request's, and its port id, the socket's own, 0 (as `bind`
 and `getsockname` name it, whatever port id the request put). So the interfaces are lo (127.0.0.1/8) and eth0
 (172.17.0.2/16), indexes 1 and 2, with all Docker's attributes (its
@@ -351,7 +351,7 @@ answer (only a send's first message is read, glibc sending one; more
 are logged as missing), an RTM_GETLINK of one interface by its index
 (iproute2's `ip route` names a route's device so) is that interface's
 message of the dump, flags 0 (`rtm_getlink_1.bin` and `_2.bin`, cut from
-the dump as socket.rs's comment says), and any other request (not a dump, or
+the dump by `data/make.sh`), and any other request (not a dump, or
 another type) is an NLMSG_ERROR of `EOPNOTSUPP` echoing it, logged as
 missing; a request past 64 KiB is `EMSGSIZE` (Linux's limit is its send
 buffer's, 208 KiB), an answer that doesn't fit beside what is unread `ENOBUFS`,

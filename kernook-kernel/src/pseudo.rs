@@ -283,15 +283,9 @@ fn fd_link(file: &OpenFileRef) -> InodeRef {
 
 // ## The system
 
-/// The system, as uname gives it: x86-64's struct new_utsname, six fields
-/// of 65 bytes, each its text and NULs: sysname, nodename, release, and
-/// version (the abi's `UTS_RELEASE` and `UTS_VERSION`, which /proc/version
-/// repeats), machine, domainname. Made, in kernook-kernel/data, by
-///
-/// ```sh
-/// perl -e 'print pack "a65 a65 a65 a65 a65 a65",
-///     "Linux", "kernook", "6.8.0", "#1 SMP", "x86_64", "(none)"' > uname.bin
-/// ```
+/// The system, as uname gives it (x86-64's struct new_utsname): Linux,
+/// host name kernook, the abi's `UTS_RELEASE` and `UTS_VERSION` (which
+/// /proc/version repeats), x86_64. Made by data/make.sh.
 const UNAME: &[u8; size_of::<new_utsname>()] = include_bytes!("../data/uname.bin");
 
 pub fn uname(buf: u64) -> Result<u64> {
