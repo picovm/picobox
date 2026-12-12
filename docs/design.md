@@ -2,7 +2,7 @@
 
 What Picobox is, how it differs from what exists, and the ideas that
 make it work. Each part has its own document, below; the README has how
-to use it; [use-cases.md](use-cases.md) has what it is for.
+to use it; "What it is for", below, has what it is for.
 
 ## The problem
 
@@ -411,6 +411,82 @@ sockets go, unfiltered ("Limits" says what that reaches); a
 guest's TCP listener is one on the host too, at its environment's own
 loopback address (none with `--no-publish`).
 
+## What it is for
+
+The main use is the sandbox a personal-assistant agent works in: a
+shell, files, a browser, documents. RL training and evaluation of agents
+come second, and agent benchmarks' tasks are how progress is checked.
+
+Each use draws on some of five properties:
+
+- **D, deterministic.** The same image and inputs give the same run.
+  Randomness (hash seeds, temporary names, which of two racing threads
+  goes first) is fixed at one value, not removed: a patch that iterates
+  a set unordered passes in a container on some runs, and in Picobox
+  always or never.
+- **J, journaled.** A run that takes live input (stdin, the internet)
+  replays offline from its journal, given the same image and the same
+  `pbox` build.
+- **B, branchable.** A live environment, processes included, branches
+  in milliseconds, copy-on-write.
+- **V, virtual time.** `sleep` and timeouts cost nothing when nothing
+  else can run.
+- **S, small and fast.** An environment starts in milliseconds and
+  holds little memory idle, and its boundary is seven hypercalls.
+
+Picobox is meant for uses that need several of these at once. One that
+needs a single property usually has a better tool: a sandbox (gVisor,
+Firecracker), a snapshot (DeltaBox, CRIU), or a debugger (rr).
+
+| Use | Needs | What it gives |
+|---|---|---|
+| A personal assistant's sandbox (a shell, files, a browser, documents) | S B J | a small boundary; a step taken back by branching the snapshot taken before it, processes included; files in and out as commands, with no host mount; what the assistant took in, replayable |
+| RL rollouts and search (GRPO groups, best-of-N, tree search) | B D S | resets and branches in milliseconds; a reward computed twice is the same number |
+| Counterfactuals for training data | B D | a branch at step k tries another action and gets the real observation, not a model's guess |
+| Debugging an agent's failure | J D | the episode replayed exactly, and any event of it had again as a snapshot to branch (`pbox replay <journal> --at <index>`, [journals.md](journals.md)) |
+| Checkable benchmark results | J D | a submission carries its journals; anyone replays them to compute the rewards again and see every command |
+| A deterministic performance reward | D | guest instructions are the same every run, where time is noise |
+| Analyzing untrusted packages (`pip install`, `npm install`) | V J S | malware that sleeps to outwait a sandbox has its sleep returned at once; its journal holds every response it got |
+| A sandbox for generated code | S | a small boundary and no host mounts; where it may connect is the host firewall's to say |
+| An audit trail | J | a run replayable rather than only logged |
+
+### RL environments
+
+Agent RL resets an environment to a task's start, runs the policy's
+commands in it one step at a time, and ends each episode with a reward
+(the task's tests). Search methods branch the environment and try
+several actions from the same state. The environment is on the critical
+path of every rollout, and a trainer runs thousands at once.
+
+| Need | Picobox | docker (a container per environment) |
+|---|---|---|
+| Reset to a task's start | `pbox run -d`, or `pbox branch` of a warmed template: milliseconds | `docker run`, cold every time |
+| A step (one command) | a request on the environment's API socket | `docker exec`: a process and the runtime's setup |
+| Branch between steps | `pbox branch`: the whole VM, processes included, copy-on-write | `docker commit` and `run` (files only) or CRIU |
+| Undo a step | branch the snapshot taken before it and stop the old environment, even if the step never ends | `docker commit`, then a new container (files only) |
+| The same actions, the same reward | offline episodes repeat byte for byte | flaky tests, timing, random temporary names |
+| Explain a reward later | the journal replays the episode offline | logs, if any |
+| Many environments per machine | a branch of a template holds only the pages it writes | a container per episode, and its runtime |
+
+How to use it ([environments.md](environments.md) has the costs):
+
+- **Drive it** with `picobox_host::env`'s `Env` and `Snapshot`, the
+  Python binding, or `pbox` from any language. A step is a request on
+  the environment's API socket, cheaper than a `pbox exec` process.
+- **Reset by branching a template.** Run a task's setup once (install,
+  import the heavy modules, even `pytest --collect-only` to fill
+  `__pycache__`), snapshot it, and branch the snapshot for every
+  episode. Each branch pays only for the pages it writes.
+- **Snapshot before a risky step.** If the step breaks the environment
+  or never ends, branch the snapshot and stop the old environment. A
+  recorded environment needs no snapshot: `pbox branch <journal> --at
+  <index>` starts again at any step's index, by replaying up to it.
+- **Train without the network** where possible: then nothing outside
+  the image comes in, and an episode repeats exactly, dates included
+  (the clock starts at the image's creation, [time.md](time.md)).
+- **Record episodes worth keeping** (`--journal`), to debug a reward or
+  audit a trajectory later.
+
 ## The parts
 
 | Document | What | Code |
@@ -427,7 +503,6 @@ loopback address (none with `--no-publish`).
 | [debugging.md](debugging.md) | tracing a run's syscalls, a panic's report, call chains once | `picobox-host/src/profile.rs`, `picobox-host/src/symbols.rs` |
 | [running.md](running.md) | using it: `pbox run` and its counts, `pbox` and `pbox-images`, the Python binding, files in and out, `pbox build`, seeing a GUI program | `picobox-host`, `picobox-py` |
 | [environments.md](environments.md) | how a live environment works: its server and init, the API socket, and by verb branch, snapshot, checkpoint, restore, and replay to an index | `picobox-host/src/env/`, `picobox-init` |
-| [use-cases.md](use-cases.md) | what it is for: assistants' sandboxes, RL and evaluation, and beyond | |
 
 ## Limits
 
@@ -520,8 +595,8 @@ Choices that bound what Picobox protects:
   loopback, which nothing refuses. A host that runs untrusted code
   firewalls what it must (a network namespace, egress rules for pbox's
   user).
-- **The VMM is not confined** (no seccomp filter, no jail;
-  [use-cases.md](use-cases.md)): it runs as pbox's user, with every right that user
+- **The VMM is not confined** (no seccomp filter, no jail):
+  it runs as pbox's user, with every right that user
   has. A host that runs untrusted code confines pbox's user itself.
 - **A command's output can be forged** by a process an earlier command
   left behind: a leftover job holding stdout writes into later commands'
