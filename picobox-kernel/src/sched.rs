@@ -238,10 +238,7 @@ fn idle_until_event(yielded: bool) -> bool {
     if let inet::Waited::Ready = poll_blocked(left) {
         return false;
     }
-    let Some(when) = soonest else {
-        log!("every thread is blocked for good: the run ends, killed");
-        hypercall::exit(128 + SIGKILL as u64)
-    };
+    let Some(when) = soonest else { hypercall::exit_killed("every thread is blocked for good") };
     time::jump_to(when);
     fire_alarms();
     false

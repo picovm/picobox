@@ -305,10 +305,8 @@ fn ref_index(frame: u64) -> usize {
 /// fault: fork's, exec's, mremap's) or in kernel mode (a syscall's copy,
 /// which can't be abandoned half done); or the heap's room is all used
 /// (`heap.rs`).
-/// The run ends, killed (137, as by Docker's OOM killer) rather than with
-/// a panic. A process's own page fault, pid 1's too, ends that process
-/// instead (`mm::page_frame`).
+/// The run ends, killed. A process's own page fault, pid 1's too, ends
+/// that process instead (`mm::page_frame`).
 pub fn out_of_memory() -> ! {
-    log!("out of memory: the run ends, killed");
-    crate::hypercall::exit(128 + linux_raw_sys::general::SIGKILL as u64)
+    crate::hypercall::exit_killed("out of memory")
 }

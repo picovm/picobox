@@ -126,6 +126,13 @@ pub fn exit(code: u64) -> ! {
     unsafe { core::arch::asm!("hlt", in("rax") code, options(noreturn, nomem, nostack)) }
 }
 
+/// The run's end, killed (137, as a killed process's status), rather than
+/// with a panic, saying `why`.
+pub fn exit_killed(why: &str) -> ! {
+    log!("{why}: the run ends, killed");
+    exit(128 + linux_raw_sys::general::SIGKILL as u64)
+}
+
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
     log!("kernel {info}");
