@@ -126,7 +126,8 @@ datagram the host's socket can't send at once waits, as a stream's send does (`E
 
 A receive is a RECV (`MSG_PEEK` passed on: how wget reads a response's
 head; `MSG_TRUNC` not, so a host datagram's receive says only what it
-copied, and its `recvmsg` no `MSG_TRUNC` in `msg_flags`), so a read of a busy connection is a VM exit, as each read of a
+copied, and its `recvmsg` no `MSG_TRUNC` in `msg_flags`; `MSG_WAITALL`,
+`MSG_OOB` and `MSG_ERRQUEUE` ignored, on any socket, logged as missing), so a read of a busy connection is a VM exit, as each read of a
 host socket was before channels. A stream's receive
 takes all there is up to its buffer, a RECV per `MAX_RECV` while each came
 full, as Linux's does (tokio takes a short read as the socket drained

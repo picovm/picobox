@@ -274,6 +274,9 @@ pub fn mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -> Re
         return Err(EINVAL);
     }
     let len = page_end(0, len).map_err(|_| ENOMEM)?; // longer than there is room
+    if flags & MAP_32BIT != 0 {
+        missing!("mmap's MAP_32BIT (ignored: mapped anywhere)");
+    }
     let anonymous = flags & MAP_ANONYMOUS != 0;
     let shared = flags & MAP_SHARED != 0;
     // A file's mapping must end by the largest file's end (Linux's

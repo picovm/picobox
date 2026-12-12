@@ -578,6 +578,9 @@ fn output(channel: Channel, bytes: &[u8]) -> Result<u64> {
 /// A datagram's in the guest with MSG_TRUNC says its whole length
 /// (`pipe::PipeEnd::recv`).
 pub fn recv(socket: &SocketRef, out: &mut [u8], nonblock: bool, flags: u32) -> Result<Received> {
+    if flags & (MSG_WAITALL | MSG_OOB | MSG_ERRQUEUE) != 0 {
+        missing!("recv's flags {flags:#x} (MSG_WAITALL, MSG_OOB, MSG_ERRQUEUE ignored)");
+    }
     let s = &mut *socket.borrow_mut();
     let passcred = s.options.get(&(SOL_SOCKET, SO_PASSCRED)).is_some_and(|&on| on != 0);
     let (ends, from) = match &mut s.link {

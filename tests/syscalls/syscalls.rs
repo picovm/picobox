@@ -802,6 +802,16 @@ fn forty_symlinks_open_and_forty_one_are_eloop() {
     assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(0)));
 }
 
+/// unflagged.rs against the host, each flag it passes that the kernel
+/// ignores logged as missing.
+#[test]
+fn ignored_flags_are_logged() {
+    assert_same_as_host(&program("unflagged"));
+    let (_, log) = vm_console(image(&program("unflagged")), &["/prog"], &[], "/", None);
+    assert!(log.contains("missing recv's flags 0x140"), "{log}");
+    assert!(log.contains("missing mmap's MAP_32BIT"), "{log}");
+}
+
 /// nofile.rs against the host; then, given an argument, its select whose
 /// sets reach past FD_SETSIZE while an fd past it is open, EINVAL and
 /// logged, where Linux reads the bigger sets: against fixed text. One test,
