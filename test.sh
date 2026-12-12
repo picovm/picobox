@@ -22,9 +22,10 @@
 # host (the network's DNS asks the host's systemd-resolved stub, which it
 # must run); the internet's cases (DNS upstream, PyPI) run with
 # `cargo test --release --test network -- --ignored`, before a push that
-# touches socket.rs, net.rs, or the VMM's net.rs. Harbor's two attempts at
-# one task build their image with docker, so on the host's docker and its
-# load: `cargo test --release -p kernook-bench --lib -- --ignored attempts_at_one_task`,
+# touches socket.rs, net.rs, or the VMM's net.rs. Harbor's trials of a
+# task built by docker (two sharing its image, one cancelled in its build)
+# run on the host's docker and its load: `cargo test --release -p
+# kernook-bench --lib -- --ignored attempts_at_one_task an_image_whose`,
 # before a push that touches the benchmark harness or how nook.py tags its images.
 set -e
 cd "$(dirname "$0")"
