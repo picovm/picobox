@@ -39,7 +39,28 @@ fn show_stat(path: &core::ffi::CStr, flags: u32) {
     }
 }
 
+/// In the VM only (Linux numbers its files its own way): how many more
+/// inode numbers new files skip past a stat of a pipe's /proc/self/fd/N
+/// than past one of /proc/self/fd, which the walk to it passes too.
+fn inode_numbers() -> u64 {
+    let made = |path: &core::ffi::CStr| {
+        guest::syscall3(__NR_mkdirat, AT_FDCWD as u64, path.as_ptr() as u64, 0o755);
+        guest::stat(path, 0).unwrap().st_ino
+    };
+    let (r, _) = guest::pipe(0);
+    let a = made(c"n1");
+    guest::stat(c"/proc/self/fd", 0).unwrap();
+    let b = made(c"n2");
+    guest::stat(guest::path!("/proc/self/fd/{r}").cstr(), 0).unwrap();
+    let c = made(c"n3");
+    println!("a pipe's /proc/self/fd/N takes {} more", (c - b) - (b - a));
+    0
+}
+
 fn main() -> u64 {
+    if guest::args().nth(1) == Some(c"inodes") {
+        return inode_numbers();
+    }
     let mut buf = [0u8; 64];
 
     // Read a file, then seek and read part of it again.

@@ -324,6 +324,17 @@ fn a_fault_absorbed_mid_copy_out() {
     assert_eq!(log.matches("absorbed: syscall 1's fault").count(), 3, "{log}");
 }
 
+/// A walk through /proc/self/fd/N of an object takes no inode number from
+/// the files made after it: their numbers are as without it.
+#[test]
+fn an_object_walk_takes_no_inode_number() {
+    // An image of its own: files's test makes one of that name at once.
+    let bytes = fs::read(program("files")).unwrap();
+    let image = image_of("files-inodes", &[("prog", Content::File(&bytes, 0o755))]);
+    let out = vm(&image, &["/prog", "inodes"]);
+    assert_eq!(out.output, "a pipe's /proc/self/fd/N takes 0 more\n", "{out:?}");
+}
+
 /// pid 1 ends too, killed by SIGILL (exit 132): signals.rs has the rest.
 #[test]
 fn undefined_instruction_ends_the_program() {
