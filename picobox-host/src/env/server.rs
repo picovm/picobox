@@ -19,13 +19,11 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::process;
 
-/// The asks a forked child answers (`respond`): an environment's, which
-/// paused its VM (`Server::paused_by`), a branch or a snapshot; a
-/// snapshot's, a branch or a checkpoint.
+/// What paused an environment's VM (`Server::paused_by`), which a forked
+/// child answers (`copy`, `keep`).
 enum Pause {
     Branch,
     Snapshot,
-    Checkpoint,
 }
 
 /// The host side of a live environment: commands from clients become the
@@ -377,7 +375,13 @@ pub fn serve(mut vm: Vm, mut host: Served, journal: Option<String>) -> Result<()
         // SAFETY: the server is one thread, so the child has every lock and
         // allocator state as it was.
         if unsafe { libc::fork() } == 0 {
-            respond(pause, vm.freeze(state), host, journal.clone(), client)
+            // The child answers and exits, never returning into our code
+            // with our socket to remove.
+            let answer = match pause {
+                Pause::Branch => copy,
+                Pause::Snapshot => keep,
+            };
+            exit(answer(vm.freeze(state), host, journal.clone(), client))
         } // the parent's client dropped: the child's responds, or none did
     }
     let mut env = host.finish()?;
@@ -392,29 +396,28 @@ pub fn serve(mut vm: Vm, mut host: Served, journal: Option<String>) -> Result<()
     Ok(())
 }
 
-/// A paused VM's or a snapshot's forked child: answers `pause` (a copy, a
-/// snapshot, or a checkpoint, which only a recorded environment's
-/// snapshot has: unanswered, the client fails) and exits, never
-/// returning into the parent's code with its socket to remove. `from`: the journal (if any), which `host`
-/// has recorded up to the pause.
-fn respond(
-    pause: Pause,
+/// Exit once a server or a forked child is done: never returning into
+/// the caller's code.
+pub(super) fn exit(done: Result<(), Box<dyn Error>>) -> ! {
+    process::exit(if done.is_err() { 1 } else { 0 })
+}
+
+/// A snapshot's forked child's answer to a checkpoint ask: the snapshot,
+/// pointing at `from`, the journal `host` recorded up to it, written to
+/// `client`; only a recorded environment's has one (unanswered, the
+/// client fails).
+fn write_checkpoint(
     snapshot: picobox_vmm::Frozen,
     host: Served,
     from: Option<String>,
     mut client: UnixStream,
-) -> ! {
-    let done = match (pause, from) {
-        (Pause::Branch, from) => copy(snapshot, host, from, client),
-        (Pause::Snapshot, from) => keep(snapshot, host, from, client),
-        (Pause::Checkpoint, Some(name)) => {
-            let journal = host.so_far(&name);
-            let written = checkpoint::write(&mut client, host.header(), &journal, &snapshot);
-            written.map_err(Into::into)
-        }
-        (Pause::Checkpoint, None) => Err("not recorded".into()),
-    };
-    process::exit(if done.is_ok() { 0 } else { 1 })
+) -> Result<(), Box<dyn Error>> {
+    // Never dropped: its socket and journal are the snapshot's.
+    let host = std::mem::ManuallyDrop::new(host);
+    let from = from.ok_or("not recorded")?;
+    let journal = host.so_far(&from);
+    checkpoint::write(&mut client, host.header(), &journal, &snapshot)?;
+    Ok(())
 }
 
 /// In a forked child, first: the parent's socket is not ours to remove
@@ -531,9 +534,9 @@ pub(super) fn hold(
         let Ok((kind, _)) = read_message(&mut client) else {
             continue; // a client gone: the snapshot stays for the next
         };
-        let pause = match Ask::from(kind) {
-            Some(Ask::Branch) => Pause::Branch,
-            Some(Ask::Checkpoint) => Pause::Checkpoint,
+        let answer = match Ask::from(kind) {
+            Some(Ask::Branch) => copy,
+            Some(Ask::Checkpoint) => write_checkpoint,
             Some(Ask::Stop) => {
                 let _ = client.write_all(&message(Reply::Taken as u8, &[]));
                 // Our memory freed and socket removed before `client` is
@@ -548,7 +551,7 @@ pub(super) fn hold(
         // The child answers (or fails to fork: nothing).
         // SAFETY: as `serve`'s fork.
         if unsafe { libc::fork() } == 0 {
-            respond(pause, snapshot, host, from, client)
+            exit(answer(snapshot, host, from, client))
         }
     }
 }

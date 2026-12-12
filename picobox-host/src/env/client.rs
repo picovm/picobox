@@ -220,11 +220,9 @@ fn replies(s: &mut UnixStream, out: &mut dyn Write, err: &mut dyn Write) -> io::
     }
 }
 
-/// How long `stop` waits for `Taken` before it kills the server. Ten
-/// seconds, not one: at load 23-38 a healthy server sometimes missed a
-/// second and was killed, its journal possibly cut short
-/// (`stop_waits_for_the_journal`), and recordings stop environments on a
-/// loaded host. A command that never ends costs its harness these
+/// How long `stop` waits for `Taken` before it kills the server: a
+/// healthy one on a loaded host can take seconds, and a kill may cut its
+/// journal short. A command that never ends costs its harness these
 /// seconds once.
 const TAKEN_WITHIN: std::time::Duration = std::time::Duration::from_secs(10);
 

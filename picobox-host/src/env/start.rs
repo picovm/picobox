@@ -4,7 +4,7 @@
 
 use super::client::{Env, Snapshot};
 use super::list::{listed, published, unpublish};
-use super::server::{Served, Server, hold, serve};
+use super::server::{Served, Server, exit, hold, serve};
 use crate::checkpoint;
 use crate::journal::{self, Header, Record, Replay};
 use crate::oci;
@@ -371,12 +371,6 @@ fn let_go() -> io::Result<()> {
         unsafe { libc::dup2(null.as_raw_fd(), fd) };
     }
     Ok(())
-}
-
-/// Exit once a server has `served` (`serve`, `hold`): never returning
-/// into the caller's code.
-fn exit(served: Result<(), Box<dyn Error>>) -> ! {
-    process::exit(if served.is_err() { 1 } else { 0 })
 }
 
 /// End this process when `starter`, its parent, ends (`Options::end_with`):

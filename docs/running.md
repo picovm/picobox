@@ -596,7 +596,7 @@ call: no versions between our own components, so one from another build
 may misbehave), and nothing calls `fsync`.
 
 Writing: the snapshot's child writes the checkpoint to the client and
-exits (`respond`, which a branch's child goes through too), so an
+exits (`write_checkpoint`), so an
 environment checkpointed goes on after the ~1 ms its snapshot takes,
 then gives back its free memory as after any snapshot (`AfterBranch`,
 Branch above; a checkpoint left it alone before a later change). The child finds the pages with `PAGEMAP_SCAN` (Linux
