@@ -426,6 +426,34 @@ fn branch_a_recording() {
     assert!(why.contains("not a live environment's journal"), "{why}");
 }
 
+/// Each step's mark holds the output's hash so far, which a replay
+/// checks as it passes: a command's text changed in the journal (its
+/// second, to print otherwise) fails the replay at that step, and a
+/// branch there, while a branch before it starts as recorded.
+#[test]
+fn a_step_is_checked() {
+    let journal = format!("{}/checked-{}.nook", env!("CARGO_TARGET_TMPDIR"), std::process::id());
+    let id = nook(&["run", "-d", "--record", &journal, &pinned("busybox")]);
+    let id = id.trim();
+    nook(&["exec", id, "echo", "first"]);
+    nook(&["exec", id, "echo", "second"]);
+    nook(&["stop", id]);
+    let mut bytes = std::fs::read(&journal).unwrap();
+    let at = bytes.windows(6).position(|w| w == b"second").unwrap();
+    bytes[at] = b'S';
+    std::fs::write(&journal, bytes).unwrap();
+    let replay = nook_command().args(["replay", &journal]).output().unwrap();
+    let why = String::from_utf8_lossy(&replay.stderr);
+    assert!(!replay.status.success() && why.contains("step 2's output differs"), "{why}");
+    let at_2 = nook_command().args(["branch", &journal, "--at", "2"]).output().unwrap();
+    let why = String::from_utf8_lossy(&at_2.stderr);
+    assert!(!at_2.status.success() && why.contains("step 2's output differs"), "{why}");
+    let at_1 = nook(&["branch", &journal, "--at", "1"]);
+    let at_1 = at_1.trim();
+    assert_eq!(nook(&["exec", at_1, "echo", "ok"]), "ok\n");
+    nook(&["stop", at_1]);
+}
+
 /// Stdin arrives whole and in order, and ends, whether a program takes
 /// it a byte at a time (a shell's `read`, which must not take past the
 /// line) or in big reads (`cat`), across the kernel's reads of the

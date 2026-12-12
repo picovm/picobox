@@ -179,7 +179,8 @@ read the clock appears to take no time.
 
 A journal is the header (image digest, command, environment, directory,
 start time), each answer from outside (stdin and the network: all that
-comes in), a mark at each wait for a command in a recorded environment, the
+comes in), a mark at each wait for a command in a recorded environment
+with the hash so far (checked there by a replay), the
 exit, and one hash of everything the run sent out (output and the requests
 of its calls answered from outside). Output is
 not stored: replay produces it again, and the hash proves it is the same.
@@ -202,7 +203,8 @@ but branches new environments in its state or restores one in place (the
 same id), to take back a step that failed or never ends. And because a
 run is a function of its image and its journal, a recorded environment
 branches at any step after the fact, even once it is gone: `nook branch
-<journal> --at <k>` replays its first k commands and goes on live
+<journal> --at <k>` replays its first k commands, checked against the
+recording's hash at k, and goes on live
 (`journals.md`). So a state is held in four forms: **live**, an
 environment running in its VM; a **snapshot**, its guest memory and vCPU
 kept in a process with no VM (fast, gone with that process); a

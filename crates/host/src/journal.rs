@@ -1,10 +1,12 @@
 //! Journals: what a run took in, to replay it. A journal is records, each
 //! a tag, then its fields, each a length (u32) and the bytes: first `H`,
-//! what ran and when, and from where (see `Header`), then a record per answer from outside
-//! (`R`: `Host::call`'s, all that comes in, stdin and the network, with
-//! the host's time where something came, `time.md`), and in a live environment's a `C`, with no
-//! fields, where each wait for a command begins (a step: `Record::mark`,
-//! where a replay can stop); at the end `E`: the exit (u32: the code, or
+//! what ran and when, and from where (see `Header`), then a record per
+//! answer from outside (`R`: `Host::call`'s, all that comes in, stdin and
+//! the network, with the host's time where something came, `time.md`),
+//! and in a live environment's a `C` where each wait for a command begins
+//! (a step: `Record::mark`, where a replay can stop), with the hash (u64,
+//! below) of all sent out so far, which a replay checks there; at the end
+//! `E`: the exit (u32: the code, or
 //! the abi's `EXIT_PANIC` for a kernel panic) and a hash (u64) of all the
 //! run sent out: its output, errors, and those calls' requests. The guest is
 //! deterministic, so the same image, command, and inputs give the same
@@ -116,9 +118,10 @@ impl<H: Host, W: Write> Record<H, W> {
         &self.header
     }
 
-    /// A step: an environment begins to wait for its next command.
+    /// A step: an environment begins to wait for its next command (before
+    /// the WAIT's request is hashed: the call comes again, `Server::read`).
     pub fn mark(&mut self) -> io::Result<()> {
-        self.out.write_all(b"C")
+        self.record(b'C', &[&self.sent.0.to_le_bytes()])
     }
 
     /// Record to `out` from now on (a forked copy's own journal).
@@ -222,8 +225,8 @@ impl<'a, H: Host> Replay<'a, H> {
     }
 
     /// Pause the run at its `step`-th step (`Exit::Paused`), the journal
-    /// read up to and including it: then `rest` is what is left of it, and
-    /// `sent` the hash so far.
+    /// read up to and including it, its hash checked: then `rest` is what
+    /// is left of it, and `sent` the hash so far.
     pub fn until(self, step: usize) -> Self {
         Replay { until: Some(step), ..self }
     }
@@ -276,10 +279,14 @@ impl<H: Host> Host for Replay<'_, H> {
 
     /// From the journal: the VM's sockets are never used (the outside
     /// world isn't there). A step's mark comes before the WAIT for its
-    /// command.
+    /// command, and so does its check, before the request is hashed, as
+    /// `Record::mark` hashed it.
     fn call(&mut self, _: &mut Net, request: &[u8], answer: &mut [u8]) -> io::Result<usize> {
         while self.records.first() == Some(&b'C') {
             take(&mut self.records, 1)?;
+            if field(&mut self.records)? != self.sent.0.to_le_bytes() {
+                return Err(diverged(&format!("step {}'s output differs", self.steps)));
+            }
             self.steps += 1;
             if self.until == Some(self.steps) {
                 return Err(io::ErrorKind::Interrupted.into()); // pause here
@@ -316,6 +323,23 @@ mod tests {
             let input = self.inputs.remove(0);
             answer[..input.len()].copy_from_slice(input);
             Ok(input.len())
+        }
+    }
+
+    /// Marks a step before each call, as a live environment's server does
+    /// before each wait for a command.
+    struct Stepped<'a, W: Write>(&'a mut Record<Fake, W>);
+
+    impl<W: Write> Host for Stepped<'_, W> {
+        fn stdout(&mut self, bytes: &[u8]) -> io::Result<()> {
+            self.0.stdout(bytes)
+        }
+        fn log(&mut self, _: &[u8]) -> io::Result<()> {
+            Ok(())
+        }
+        fn call(&mut self, net: &mut Net, request: &[u8], answer: &mut [u8]) -> io::Result<usize> {
+            self.0.mark()?;
+            self.0.call(net, request, answer)
         }
     }
 
@@ -402,6 +426,28 @@ mod tests {
             panic!("a panic replayed as an exit code");
         };
         assert!(err.to_string().ends_with("another exit code"), "{err}");
+    }
+
+    /// Each step's mark holds the hash so far, which a replay checks as it
+    /// passes it: an answer changed in the journal before step 2 fails the
+    /// replay there, and a pause at it too (a branch at 2), where the
+    /// journal as recorded replays through every step.
+    #[test]
+    fn a_step_that_differs_is_caught_there() {
+        let host = Fake { inputs: vec![b"x\n", b"yz\n", b""], ..Fake::default() };
+        let mut journal = Vec::new();
+        let mut rec = Record::new(host, &mut journal, &header()).unwrap();
+        let exit = guest(&mut Stepped(&mut rec), b"> ").unwrap();
+        rec.finish(&exit).unwrap();
+        assert_eq!(replay(&journal, b"> ").unwrap(), b"> x\n> yz\n");
+        let at = journal.windows(3).position(|w| w == b"yz\n").unwrap();
+        journal[at + 1] = b'y';
+        let err = replay(&journal, b"> ").unwrap_err();
+        assert!(err.to_string().ends_with("step 2's output differs"), "{err}");
+        let records = parse(&journal).unwrap().1;
+        let mut paused = Replay::new(Fake::default(), records).until(3);
+        let err = guest(&mut paused, b"> ").unwrap_err();
+        assert!(err.to_string().ends_with("step 2's output differs"), "{err}");
     }
 
     #[test]

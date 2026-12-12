@@ -16,7 +16,8 @@ below); then a record per answer from outside (`R`, one kind for every call's,
 send's, receive's, wait's, or hangup's result and bytes, and the host's
 time, 0 where nothing came (`time.md`); output, frames given
 back, and the exit aren't recorded), and in a recorded
-live environment a mark where each wait for a command begins (below);
+live environment a mark where each wait for a command begins, with the
+hash so far (below);
 and at the end, a record like the others (`E`) of the exit (the code,
 or the abi's `EXIT_PANIC` for a kernel panic) and a hash (FNV-1a) of all
 the run sent out:
@@ -33,9 +34,10 @@ run the same code.
 answers each such call from the journal in order, dialing and sending
 nothing (so it runs offline), and checks the exit and the hash: any
 difference (another kernel, a changed image, a bug) fails the replay, at
-the end, or at once if the run asks for more than the journal has (what
-the guest asks isn't checked as it goes, only hashed: a difference there
-fails at the end). A replay on another machine should run
+the end, or at a live environment's next step (below), or at once if the
+run asks for more than the journal has (what the guest asks isn't
+compared as it goes, only hashed: a difference there fails at the next
+check of the hash). A replay on another machine should run
 the same: the guest's CPUID is a fixed table, not the host's (`vmm.md`),
 so programs pick the same code there (no second kind of CPU has
 replayed a journal yet).
@@ -63,10 +65,14 @@ against the journal (no digest, as no versions:
 ## Steps, and branching a recording
 
 A recorded live environment marks each step in its journal: a `C`
-record, with no fields, where each wait for a command begins (the
-server pauses there, `Server::read`, and `serve` writes it,
-`Record::mark`), so the first is the wait for the first command and
-the k+1-th the wait after the k-th. A replay passes them by.
+record, with the hash of all the run sent out so far, where each wait
+for a command begins (the server pauses there, `Server::read`, and
+`serve` writes it, `Record::mark`), so the first is the wait for the
+first command and the k+1-th the wait after the k-th. A replay checks
+each as it passes it (`Replay::call`): both sides take the hash before
+the WAIT's request is added to it (the recorded call comes again after
+the pause), so a run that sent out otherwise fails at the first step
+after, "step k's output differs", k the commands before the mark.
 `nook branch <journal> --at <k>` (`branch_recording` in `main.rs`)
 starts a new environment as the recorded one was after its k-th
 command: its VM replays the journal (`Replay::until`), pauses at the
@@ -79,7 +85,9 @@ only the compute of the first k commands. Connections the run made before
 the mark are channels the guest numbered, which the VMM never dialed: in
 the branch a call on one is `ECONNRESET`, as a branch's
 copy's are (`running.md`), and new ones take numbers the guest isn't
-using. Nothing
-checks the replay against the recording before the mark: the hash is
-checked only at a journal's end, which a branch never reaches; a replay
-that asked for input past the journal's end fails at once.
+using. The replay
+is checked to the mark: a branch at k starts only if all the run sent
+out through its k-th command hashes as recorded, and a replay that asked
+for input past the journal's end fails at once. It is a check of what
+went out, not of the state: a change that printed nothing passes until
+something it changed is printed (no state ids).
