@@ -164,14 +164,17 @@ impl Server {
 
     /// What it runs, begun (`doing_of`), the owner's alone (arguments may
     /// hold what a journal does), its first line its journal, if recorded
-    /// (`journal`, in full).
-    fn begin_doing(&mut self, journal: Option<&str>) {
+    /// (`journal`, in full), and a copy's `parent`, its source and index,
+    /// as its record's (so a recording, once gone, still says where it
+    /// branched).
+    fn begin_doing(&mut self, journal: Option<&str>, parent: Option<(String, u64)>) {
         let Some(path) = &self.path else { return };
         let data = path.parent().and_then(Path::parent).unwrap();
         let file = doing_of(data, name_of(path));
         let dir = file.parent().unwrap();
         self.doing = fs::create_dir_all(dir).and_then(|_| private_file(&file)).ok();
-        self.note(json!({"journal": journal}));
+        let parent = parent.map(|(name, index)| json!({"name": name, "index": index}));
+        self.note(json!({"journal": journal, "parent": parent}));
     }
 
     /// The next ask, when no command runs: a client's EXEC, its message
@@ -293,7 +296,7 @@ impl Server {
 /// Where what environment `name` runs is written, for people to see,
 /// never its guest's (docs/running.md, "What an environment has run"):
 /// the data directory `data`'s `recordings/<name>.doing`, JSON lines:
-/// its journal first, then each command's start, `{"argv", "started",
+/// its journal and a copy's parent first, then each command's start, `{"argv", "started",
 /// "at"}`, and end, `{"code", "ended", "after"}` (seconds since 1970,
 /// journal indexes, its exit code). Appended, so a reader sees whole
 /// lines but perhaps the last. A file, not a request: a request would
@@ -424,7 +427,7 @@ pub fn serve(mut vm: Vm, mut host: Served, journal: Option<String>) -> Result<()
     // A copy's is begun before its name is answered (`own`).
     let server = &mut host.host().source;
     if server.doing.is_none() {
-        server.begin_doing(journal.as_deref());
+        server.begin_doing(journal.as_deref(), None);
     }
     loop {
         if let Ran::Exited(_) = crate::run(&mut vm, &mut host)? {
@@ -571,7 +574,8 @@ fn own(
     let name = path.file_stem().unwrap().to_string_lossy().into_owned();
     let addr = address(&host.host().net.listen_at);
     let server = &mut host.host().source;
-    server.listener = published(&path, &server.image, Some(parent), addr, unreachable)?;
+    let source = Some(parent.clone());
+    server.listener = published(&path, &server.image, source, addr, unreachable)?;
     server.path = Some(path); // its socket's, which it removes from here on
     server.wait = waits(&server.listener, server.owner.as_ref())?;
     let journal = match from {
@@ -586,7 +590,7 @@ fn own(
     // snapshot, `.snap`, runs nothing).
     let source = &mut host.host().source;
     if source.path.as_ref().is_some_and(|path| path.extension() == Some("sock".as_ref())) {
-        source.begin_doing(journal.as_deref());
+        source.begin_doing(journal.as_deref(), Some(parent));
     }
     let _ = client.write_all(name.as_bytes());
     Ok(journal)

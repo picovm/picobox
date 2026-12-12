@@ -211,6 +211,14 @@ fn read_below(path: &Path, below: &mut Vec<FileId>) -> Result<Vec<u8>, Box<dyn E
     Ok(journal)
 }
 
+/// Where a branch's own events begin in what `read` gives of it: the
+/// byte its parent's part ends at (`Parent::end`), from its own file's
+/// bytes `file`; none for a journal not a branch.
+pub fn parent_end(file: &[u8]) -> Result<Option<usize>, Box<dyn Error>> {
+    let mut responses = file;
+    Ok(header(field(&mut responses)?)?.1.map(|parent| parent.end as usize))
+}
+
 /// Split a journal (as `read` gives it) into its header and the responses
 /// after.
 pub fn parse(journal: &[u8]) -> Result<(Header, &[u8]), Box<dyn Error>> {
@@ -273,19 +281,20 @@ pub fn events(mut events: &[u8]) -> impl Iterator<Item = Event<'_>> {
     })
 }
 
-/// The commands among a journal's events, as `pbox ui`'s timeline marks
+/// The commands among a journal's events, as `pbox ui`'s history draws
 /// them: each RECV on CONTROL (the kernel's, for init's read) that begins
-/// with an EXEC message, at its index, with its arguments. The server
+/// with an EXEC message, at its index, its host time (ns since 1970),
+/// with its arguments. The server
 /// gives one message at a time, so a RECV starts at one; an EXEC longer
 /// than the kernel's RECV (`MAX_RECV`) spans two, its arguments cut
 /// short (a known gap).
-pub fn commands(recorded: &[u8]) -> Vec<(usize, Vec<String>)> {
+pub fn commands(recorded: &[u8]) -> Vec<(usize, u64, Vec<String>)> {
     let read = |(at, event): (usize, Event)| match event {
-        Event::Response(Response { op: RECV, channel: CONTROL, .. }, data)
+        Event::Response(Response { op: RECV, channel: CONTROL, time, .. }, data)
             if data.first() == Some(&picobox_init::EXEC) =>
         {
             let message = data.get(picobox_init::HEAD..).unwrap_or_default();
-            Some((at, crate::env::argv(message)))
+            Some((at, time, crate::env::argv(message)))
         }
         _ => None,
     };
@@ -688,7 +697,7 @@ mod tests {
             response(RECV, CONTROL, exec.len() as i64, 0, &exec),
         ]
         .concat();
-        assert_eq!(commands(&recorded), [(0, argv.to_vec()), (4, argv.to_vec())]);
+        assert_eq!(commands(&recorded), [(0, 0, argv.to_vec()), (4, 0, argv.to_vec())]);
     }
 
     /// No arguments, one empty one, and several read back as written.

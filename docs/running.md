@@ -483,9 +483,12 @@ in the host library, a crate of its own, `picobox-ui` (`serve(data,
 listen)`, its page and assets), `pbox ui` a call into it:
 an HTTP server of std's (`TcpListener`, a connection a thread, one
 request a connection but for a screen's WebSocket; a request must come
-within ten seconds), the page (`ui.html`, plain HTML and JavaScript
-embedded by `include_str!`) polling `GET /api/envs` once a second, each
-poll once the one before has answered. Every route but the page, its fonts, and
+within ten seconds), the page (`ui.html`, HTML and JavaScript embedded
+by `include_str!`, on Preact and htm: `preact.js`, below) polling `GET
+/api/history` every two seconds, each poll once the one before has
+answered. It keeps no state of its own: it reads the records,
+`recordings/`, the journals and `/proc`; only the frames it makes are
+kept, beside their journals, and may be deleted. Every route but the page, its fonts, and
 noVNC's files takes the token, as a query's `token=` or an `X-Token`
 header (403 without, an unknown path too). The token is there because
 the loopback is every local user's, and the actions run commands in the
@@ -494,16 +497,18 @@ environments.
 | Route | Answer |
 |---|---|
 | `GET /` | the page |
+| `GET /preact.js` | Preact and htm, htm 3.1.1's `preact/standalone.module.js` (npm's, by jsDelivr), vendored as one file by its sha256 (`picobox-ui`'s `PREACT`); no build step. The page in it is 301 lines, against 340 for the same page in plain JavaScript (2026-11-18), so it stays |
 | `GET /fonts/<file>` | its two faces, IBM Plex Sans and JetBrains Mono, vendored in `picobox-ui/src/fonts/` (OFL) and embedded, so the page works offline |
 | `GET /api/envs` | `pbox ps --json`'s records as an array, by start, each with `cpu` (its process's user and system time, seconds), `rss_anon` and `rss_file` (bytes, `/proc/<pid>/status`), `journal_bytes` (its `doing`'s journal's size, or null), `snapshot` (its socket is `<name>.snap`), and `screen` (the host listens at its address's port 5900, read from `/proc/net/tcp`: a connect would wake the guest into its journal) |
+| `GET /api/history` | `{"host", "data", "now", "envs", "lanes"}`: the host's name, the data directory, the time (seconds since 1970), `/api/envs`'s records, and a lane for each environment (not a snapshot) and each recording with no live environment (a `recordings/*.doing` whose journal, a regular file, is still there: a FIFO's bytes are its reader's). A lane is `{"name", "live", "running", "journal", "parent", "image", "start", "end", "steps", "copies"}`, and if its journal is read, `"events"` and `"branched"` (the index a copy's own file begins at, its parent's part's end). Its steps are its own commands, from its journal (`journal::commands`, from `branched` on), each `{"argv", "at", "after", "time", "code", "ended"}`: the EXEC's index; the next one's, or for the last its end as `doing` noted it (none while it runs: a live journal's count grows), or a recording's events' count; its host time; and its exit code and end from `doing` (matched by its arguments and the server's index, one on: it counts the read that brings the command). Not recorded (or its journal unreadable), its steps are `doing`'s alone, the server's indexes, and its `journal` null: nothing to replay. Its copies are the live branches and snapshots taken from it, each `{"name", "at"}`, the index it was taken at; a live lane's `end` is null. The journals read are kept in memory by length and time, read again once they change |
 | `POST /api/exec` | `{"name", "command"}`: the command in `sh -c`, by `Env::exec` with no input; `{"code", "at", "stdout", "stderr"}` once it ends, its output held whole |
 | `POST /api/branch`, `/api/snapshot` | `{"name"}`: the request `pbox branch` (of an environment or a snapshot) or `pbox snapshot` makes; `{"name"}` of the copy |
 | `POST /api/stop` | `{"name"}`: `pbox stop`'s request, of an environment or a snapshot; `{}` |
 | `POST /api/checkpoint` | `{"name"}`, a recorded environment's: its checkpoint written beside its journal, `<journal>.<seconds>.checkpoint`, where `pbox replay --at` finds it; `{"file"}` |
-| `POST /api/screen` | `{"name"}`: a desktop's screen from a copy, never the environment itself, as watching must not change what is watched: a branch of it (between commands, copy-on-write: the request waits while a command runs, so the page takes none then), `xwd -root -display :0` in the branch, the branch stopped and its journal and its `recordings/<name>.doing` removed; the XWD file as it is, which the page draws. The environment's commands, its `doing` and its journal's, are as they were; the branch's request wakes it, a few reads with no input in its journal (as any request's, above) |
-| `POST /api/timeline` | `{"journal"}`, a recording's journal (a live environment's, read as far as it is whole, or one gone): `{"events", "commands", "frames"}`, its events' count; its commands (`journal::commands`), each `{"argv", "at", "after"}`, the index of init's read of its EXEC and the next one's (the events' count for the last), where replayed the environment is as the command left it; and the frames kept so far, their files' names, `<after>.txt` or `<after>.xwd` |
+| `POST /api/screen` | `{"name"}`, on demand (a click): a desktop's screen, kept by step for a recorded one as a frame is (`<journal>.frames/live-<after>.xwd`, `after` its last command's end), so a second look costs nothing; else from a copy, never the environment itself, as watching must not change what is watched: a branch of it (between commands, copy-on-write: the request waits while a command runs, so the page takes none then), `xwd -root -display :0` in the branch, the branch stopped and its journal and its `recordings/<name>.doing` removed; the XWD file as it is, which the page draws. The environment's commands, its `doing` and its journal's, are as they were; the branch's request wakes it, a few reads with no input in its journal (as any request's, above) |
 | `POST /api/frame` | `{"journal", "after", "kind"}`: the recording at `after` (1 to its events' count, else 500) as a picture, made once and kept beside the journal, `<journal>.frames/<after>.<kind>` (written aside under a name of its own, then renamed; one that can't be written is answered all the same), read from there after. `"txt"` (the default) is its output so far, stdout and stderr, from the journal replayed offline from its boot to `after` (as `pbox replay`, its output kept: a checkpoint holds none); `"xwd"`, a desktop's screen there: `pbox branch <journal> --at <after>` (from the nearest checkpoint, a process of its own as it forks), `xwd` in the branch, the branch stopped and its journal and its `.doing` removed, the screen taken or not |
-| `POST /api/branch-at` | `{"journal", "after"}`: `pbox branch <journal> --at <after>`'s branch, kept; `{"name"}` |
+| `POST /api/branch-at`, `/api/snapshot-at` | `{"journal", "after"}`: `pbox branch <journal> --at <after>`'s branch, kept, or `pbox replay <journal> --at <after>`'s snapshot; `{"name"}` |
+| `POST /api/checkpoint-at` | `{"journal", "after"}`: the snapshot there, its checkpoint written beside the journal (`<journal>.<seconds>.checkpoint`), the snapshot stopped; `{"file"}` |
 | `GET /novnc/<file>` | noVNC 1.6.0's files, a path out of its directory none (404): GitHub's archive of the tag, fetched into `<data>/novnc/` by the first such request (one at a time) and checked against its sha256 (`picobox-ui`'s `NOVNC_SHA256`); 502 if it can't be, and the next request tries again |
 | `GET /vnc/<name>` | a WebSocket (RFC 6455) bridged to the environment's port 5900 at its address (a desktop's VNC server: Xvnc in the desktop images): the client's frames' bytes to it, its bytes back as binary frames, the client's first offered subprotocol answered; other control frames than a close (answered with one, the bridge then ended) dropped. 404 for an environment with no address or a request with no key, 502 with nothing on 5900 |
 
@@ -511,40 +516,43 @@ A failed action answers 500 with `{"error"}` (an unknown action too).
 The page's design, its fonts, type scale, colours, radius and spacing,
 is `picobox-ui/DESIGN.md` (impeccable.style's rules, the user's
 choice, 2026-11-18).
-The page draws the list as `pbox ps` does, a tree by parent, each with
-its CPU (the rate between two polls), its own memory (RssAnon: what
-the image's shared pages aren't), its age, the command it runs or ran
-last, and a copy's source in words, "branch at 9" or "snapshot at 12"
-(a snapshot runs nothing), with the command it came after (its own
-`doing`'s, inherited, or for a snapshot its source's). Picking one shows
-its RssAnon, RssFile, journal and its growth, the actions (a snapshot's
-branch and stop; checkpoint for a recorded environment), a box for a
-command to exec (one at a time) and its output, its commands, and for a
-desktop (`screen`) a link to noVNC's `vnc_lite.html` at `/vnc/<name>`
-and its screen, taken at most every ten seconds while its card is on
-screen (the page not hidden), one at a time and not while a command runs; a VNC password the desktop asks for is
-typed in noVNC. Interacting through noVNC is input to the guest, so
-journaled; viewing a still thumbnail runs nothing in it, only its
-branch's wake (`watching_adds_no_command`; a known gap).
-An empty or blank command is not sent. The card is built when
-it is picked or an action answers, its figures redrawn each poll, so
-typing, a selection, and the output stay. A recorded environment's card,
-and a recording opened by its journal's path (the box in the header,
-for one gone), has its timeline: a mark for each command at the index
-it left the environment at, and the same as a list, read again when a
-command ends; picking one shows its frame, the output so far, or with
-"frames are screens" (a live desktop's default) the screen, and
-"branch from here", which picks the new branch. The handshake's SHA-1 is
+The page is the history: every environment and recording a lane of
+its steps on one time axis (left to right, each mark at its time, at
+least 2% after the one before), a branch a lane leaving its source's at
+the step it came after, with an elbow, in one card with its source; a
+snapshot a hollow labelled mark on its source's lane, never a lane; a
+live lane ending at "now". Each lane's label has its name and state in
+words ("running a command", "idle", "recording, ended"), where it came from
+("branch of ui-agent after step 2"), its image and private memory
+(RssAnon: the shared image pages aren't its own); a desktop's (`screen`)
+has "Take screen", its screen taken on demand, and "Open screen", noVNC's
+`vnc_lite.html` at `/vnc/<name>`. The header has the host, the data
+directory, the counts (live, running a command, snapshots, private
+memory, journal bytes), and a labelled filter (name, image, command).
+Picking a mark fills the inspector: the step ("After <command>"), its
+exit and time, its journal range, its output or screen there (a frame,
+replayed), "Branch here", "Snapshot here", "Write checkpoint", the
+copies taken there, and at a live lane, a box to run a command at its
+live end, and its stop. Beside "Take screen": "Taking a screen adds
+three reads with no input (~90 B) to the journal; replay is unchanged"
+(a known gap); a frame replayed from a journal adds nothing to it, and
+interacting through noVNC is input, so journaled. The page polls only
+while it is shown.
+The handshake's SHA-1 is
 ring's and its base64 the base64 crate's, each already in the build
-(ring the host's, base64 ureq's). Tests: `the_ui_lists_and_acts` (the
+(ring the host's, base64 ureq's). Tests: `the_ui_draws_history` (a
+recorded environment's lane, its steps and exit codes; a branch's lane,
+its own steps alone and where it branched; a snapshot a copy and no
+lane; a recording once stopped; a snapshot and a checkpoint at a step;
+the library served), `the_ui_lists_and_acts` (the
 page without the token, the list refused without it or with a wrong
 one, an exec through the page's POST and its record in the list, a
 branch under its source, a snapshot branched, a checkpoint beside the
 journal, the stops, a failed exec's 500), `the_ui_replays_a_recording_to_a_command`
-(three commands' marks, the last's to the journal's end; the first's
+(three commands' steps, the last's to the journal's end; the first's
 and the second's output so far, kept beside the journal and read from
 there; an index past the journal's, or 0, refused; a branch at the
-second with the first two's files alone; the timeline once the
+second with the first two's files alone; its steps once the
 environment is gone), `the_ui_serves_novncs_files_alone`
 (a data directory of the test's, no fetch), and `the_ui_bridges_a_screen`
 (`screen` once busybox's `nc` listens on 5900, RFC 6455's example key's

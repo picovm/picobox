@@ -2785,7 +2785,7 @@ fn the_ui_lists_and_acts() {
     let (_ui, addr, token) = ui(None);
     let (status, page) = http(&addr, "/", None, None);
     let page = String::from_utf8(page).unwrap();
-    assert!(status == 200 && page.contains("<title>pbox ui</title>"), "{status}");
+    assert!(status == 200 && page.contains("<title>Picobox</title>"), "{status}");
     let (status, font) = http(&addr, "/fonts/JetBrainsMono-Regular.woff2", None, None);
     assert!(status == 200 && font.starts_with(b"wOF2"), "{status}");
     assert_eq!(http(&addr, "/fonts/missing.woff2", None, None).0, 404);
@@ -2957,16 +2957,27 @@ fn the_ui_bridges_a_screen() {
     assert_eq!(reached, "hello\n");
 }
 
-/// `pbox ui`'s timeline of a recording: its three commands as marks,
-/// each with the index it left the environment at (the last, the
-/// journal's end); the first's and second's frames are the output so far
+/// The lane of `name` in `pbox ui`'s history at `addr` (`/api/history`),
+/// or null.
+fn lane_of(addr: &str, token: &str, name: &str) -> serde_json::Value {
+    let (status, history) = http(addr, "/api/history", Some(token), None);
+    assert_eq!(status, 200);
+    let history: serde_json::Value = serde_json::from_slice(&history).unwrap();
+    let lanes = history["lanes"].as_array().unwrap();
+    lanes.iter().find(|lane| lane["name"] == name).cloned().unwrap_or_default()
+}
+
+/// `pbox ui`'s steps of a recording: its three commands, each with the
+/// index it left the environment at (the last, its end as noted); the
+/// first's and second's frames are the output so far
 /// (the journal replayed to there), kept beside the journal and read
 /// from there after; an index the journal hasn't is refused; a branch
 /// from the second has the files the first two wrote, not the third's;
-/// and the recording, its environment gone, has the same timeline.
+/// and the recording, its environment gone, has the same steps.
 #[test]
 fn the_ui_replays_a_recording_to_a_command() {
     use serde_json::{Value, json};
+    let _alone = sweeps_alone();
     let image = pinned("busybox");
     let journal = fresh(concat!(env!("CARGO_TARGET_TMPDIR"), "/timeline.pbox"));
     let frames = format!("{journal}.frames");
@@ -2979,15 +2990,16 @@ fn the_ui_replays_a_recording_to_a_command() {
     let post = |action: &str, body: Value| -> (u32, Vec<u8>) {
         http(&addr, &format!("/api/{action}"), Some(&token), Some(&body.to_string()))
     };
-    let (status, timeline) = post("timeline", json!({"journal": journal}));
-    assert_eq!(status, 200);
-    let timeline: Value = serde_json::from_slice(&timeline).unwrap();
-    let commands = timeline["commands"].as_array().unwrap();
-    assert_eq!(commands.len(), 3, "{timeline}");
+    let lane = lane_of(&addr, &token, &env);
+    let commands = lane["steps"].as_array().unwrap();
+    assert_eq!(commands.len(), 3, "{lane}");
     assert_eq!(commands[1]["argv"], json!(["sh", "-c", "echo two; echo two >> /root/f"]));
     let after = commands[1]["after"].as_u64().unwrap();
-    assert_eq!(after, commands[2]["at"].as_u64().unwrap(), "{timeline}");
-    assert_eq!(commands[2]["after"], timeline["events"], "{timeline}");
+    assert_eq!(after, commands[2]["at"].as_u64().unwrap(), "{lane}");
+    // The last's after, its end as the server noted it, in the journal.
+    let end = commands[2]["after"].as_u64().unwrap();
+    assert!(commands[2]["at"].as_u64().unwrap() < end, "{lane}");
+    assert!(end <= lane["events"].as_u64().unwrap(), "{lane}");
     let (status, output) = post("frame", json!({"journal": journal, "after": after}));
     assert_eq!((status, String::from_utf8(output).unwrap()), (200, "one\ntwo\n".into()));
     let first = commands[0]["after"].as_u64().unwrap();
@@ -2998,11 +3010,7 @@ fn the_ui_replays_a_recording_to_a_command() {
     std::fs::write(&kept, "kept\n").unwrap();
     let (_, output) = post("frame", json!({"journal": journal, "after": after}));
     assert_eq!(output, b"kept\n", "made again, not read from where it was kept");
-    let (_, timeline) = post("timeline", json!({"journal": journal}));
-    let timeline: Value = serde_json::from_slice(&timeline).unwrap();
-    let frames_kept = timeline["frames"].as_array().unwrap();
-    assert!(frames_kept.contains(&json!(format!("{after}.txt"))), "{timeline}");
-    let past = timeline["events"].as_u64().unwrap() + 1;
+    let past = lane["events"].as_u64().unwrap() + 1;
     assert_eq!(post("frame", json!({"journal": journal, "after": past})).0, 500);
     assert_eq!(post("frame", json!({"journal": journal, "after": 0})).0, 500);
     let (status, branch) = post("branch-at", json!({"journal": journal, "after": after}));
@@ -3011,9 +3019,9 @@ fn the_ui_replays_a_recording_to_a_command() {
     let branch = Stopping(branch["name"].as_str().unwrap().to_owned());
     assert_eq!(pbox(&["exec", &branch, "cat", "/root/f"]), "one\ntwo\n");
     pbox(&["stop", &env]);
-    let (_, gone) = post("timeline", json!({"journal": journal}));
-    let gone: Value = serde_json::from_slice(&gone).unwrap();
-    assert_eq!(gone["commands"].as_array().unwrap().len(), 3, "{gone}");
+    let gone = lane_of(&addr, &token, &env);
+    assert_eq!(gone["live"], false, "{gone}");
+    assert_eq!(gone["steps"].as_array().unwrap().len(), 3, "{gone}");
 }
 
 /// Watching an environment changes nothing it runs: its screen is taken
@@ -3048,9 +3056,8 @@ fn watching_adds_no_command() {
     // Its journal's commands, each where it began (the last one's
     // `after`, the journal's end, moves with the branches' wakes).
     let commands = || -> Vec<(Value, Value)> {
-        let (_, timeline) = post("timeline", json!({"journal": journal}));
-        let timeline: Value = serde_json::from_slice(&timeline).unwrap();
-        let commands = timeline["commands"].as_array().unwrap().iter();
+        let lane = lane_of(&addr, &token, &env);
+        let commands = lane["steps"].as_array().unwrap().iter();
         commands.map(|c| (c["at"].clone(), c["argv"].clone())).collect()
     };
     let done = ours()["doing"]["done"].clone();
@@ -3079,4 +3086,86 @@ fn watching_adds_no_command() {
         doing["journal"].as_str().is_some_and(|j| j.starts_with(&format!("{journal}.")))
     });
     assert_eq!(kept.count(), 0, "a branch's record of what it ran left");
+}
+
+/// `pbox ui`'s history: a lane for each environment and recording, its
+/// steps its journal's commands with their exit codes, a branch a lane of
+/// its own from its source (its own steps alone, where it branched), a
+/// snapshot no lane but a copy at its index; a recorded environment once
+/// stopped a recording's lane; a snapshot and a checkpoint at a step; and
+/// the page's library served with no token.
+#[test]
+fn the_ui_draws_history() {
+    use serde_json::{Value, json};
+    let _alone = sweeps_alone();
+    let image = pinned("busybox");
+    let journal = fresh(concat!(env!("CARGO_TARGET_TMPDIR"), "/history.pbox"));
+    let env = Stopping::run(&["--journal", journal, &image]);
+    pbox(&["exec", &env, "sh", "-c", "echo one"]);
+    let branch = Stopping::start(&["branch", &env]);
+    let snapshot = Stopping::start(&["snapshot", &env]);
+    pbox(&["exec", &env, "false"]);
+    pbox(&["exec", &branch, "echo two"]); // no such program: its argv alone checked
+    let (_ui, addr, token) = ui(None);
+    let (status, library) = http(&addr, "/preact.js", None, None);
+    let named = library.windows(16).any(|w| w == b"useErrorBoundary");
+    assert!(status == 200 && named, "{status}");
+    let lane = |name: &str| lane_of(&addr, &token, name);
+    let snapshots = || -> usize {
+        let (_, envs) = http(&addr, "/api/envs", Some(&token), None);
+        let envs: Vec<Value> = serde_json::from_slice(&envs).unwrap();
+        envs.iter().filter(|e| e["snapshot"] == true).count()
+    };
+    let (_, history) = http(&addr, "/api/history", Some(&token), None);
+    let history: Value = serde_json::from_slice(&history).unwrap();
+    let named = |name: &str| {
+        history["lanes"].as_array().unwrap().iter().filter(|l| l["name"] == name).count()
+    };
+    assert_eq!((named(&env), named(&branch)), (1, 1), "a lane each");
+    let ours = lane(&env);
+    let steps = ours["steps"].as_array().unwrap();
+    let argv: Vec<&Value> = steps.iter().map(|s| &s["argv"]).collect();
+    assert_eq!(argv, [&json!(["sh", "-c", "echo one"]), &json!(["false"])], "{ours}");
+    let codes: Vec<&Value> = steps.iter().map(|s| &s["code"]).collect();
+    assert_eq!(codes, [&json!(0), &json!(1)], "{ours}");
+    assert!(steps[0]["time"].as_f64().unwrap() > 1.7e9, "{ours}");
+    assert_eq!(ours["live"], true);
+    let theirs = lane(&branch);
+    assert_eq!(theirs["parent"]["name"], *env);
+    assert_eq!(theirs["steps"].as_array().unwrap().len(), 1, "its own steps alone: {theirs}");
+    let branched = theirs["branched"].as_u64().unwrap();
+    let (first, second) = (steps[0]["at"].as_u64().unwrap(), steps[1]["at"].as_u64().unwrap());
+    assert!(first < branched && branched <= second, "{theirs}");
+    assert!(lane(&snapshot).is_null(), "a snapshot is no lane");
+    let copies = ours["copies"].as_array().unwrap();
+    for copy in [&*branch, &*snapshot] {
+        let at = copies.iter().find(|c| c["name"] == copy).unwrap()["at"].as_u64().unwrap();
+        assert!(first < at && at <= second, "{copy}: {ours}");
+    }
+    let post = |action: &str, body: Value| -> (u32, Value) {
+        let path = format!("/api/{action}");
+        let (status, answer) = http(&addr, &path, Some(&token), Some(&body.to_string()));
+        (status, serde_json::from_slice(&answer).unwrap())
+    };
+    let at = json!({"journal": journal, "after": steps[0]["after"]});
+    let before = snapshots();
+    let (status, kept) = post("snapshot-at", at.clone());
+    assert_eq!(status, 200, "{kept}");
+    let kept = Stopping(kept["name"].as_str().unwrap().to_owned());
+    assert_eq!(snapshots(), before + 1, "{} a snapshot", &*kept);
+    let (status, written) = post("checkpoint-at", at);
+    assert_eq!(snapshots(), before + 1, "checkpoint-at's snapshot left");
+    let file = written["file"].as_str().unwrap();
+    assert!(status == 200 && std::path::Path::new(file).exists(), "{written}");
+    std::fs::remove_file(file).unwrap();
+    let branch_journal = theirs["journal"].as_str().unwrap().to_owned();
+    pbox(&["stop", &branch]);
+    let gone = lane(&branch);
+    assert_eq!(gone["live"], false, "a recording once stopped: {gone}");
+    assert_eq!(gone["parent"]["name"], *env, "where it branched, kept: {gone}");
+    assert_eq!(gone["steps"].as_array().unwrap().len(), 1, "{gone}");
+    assert_eq!(gone["steps"][0]["argv"], json!(["echo two"]), "{gone}");
+    let recordings = picobox_host::store::data_dir().join("recordings");
+    std::fs::remove_file(recordings.join(format!("{}.doing", &*branch))).unwrap();
+    std::fs::remove_file(branch_journal).unwrap();
 }

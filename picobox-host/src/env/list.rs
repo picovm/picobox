@@ -197,16 +197,17 @@ fn recorded(doing: &Path) -> bool {
 }
 
 /// What an environment has run, its `doing_of` file's lines folded:
-/// `{"journal", "running", "done"}`, the command running (or null) and
+/// `{"journal", "parent", "running", "done"}`, a copy's source and
+/// index (else null), the command running (or null) and
 /// those that ended, oldest first, each its start's and end's fields; null
 /// for none (a snapshot's, or one gone and not recorded).
 pub fn read_doing(file: &Path) -> Value {
     let Ok(text) = fs::read_to_string(file) else { return Value::Null };
-    let (mut journal, mut running, mut done) = (Value::Null, Value::Null, Vec::new());
+    let (mut first, mut running, mut done) = (Value::Null, Value::Null, Vec::new());
     // The last line, if cut short (being written), fails to parse: left out.
     for line in text.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()) {
-        if let Some(path) = line.get("journal") {
-            journal = path.clone();
+        if line.get("journal").is_some() {
+            first = line;
         } else if line.get("argv").is_some() {
             running = line;
         } else if let (Value::Object(ran), Value::Object(end)) = (&mut running, line) {
@@ -214,7 +215,7 @@ pub fn read_doing(file: &Path) -> Value {
             done.push(mem::take(&mut running));
         }
     }
-    json!({"journal": journal, "running": running, "done": done})
+    json!({"journal": first["journal"], "parent": first["parent"], "running": running, "done": done})
 }
 
 /// When process `pid` started, in clock ticks since boot (its stat's 22nd
