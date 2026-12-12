@@ -104,8 +104,13 @@ extern "C" fn main() -> ! {
         serve(memory)
     }
     // In the foreground: its program in init's place, the rest of CONTROL
-    // its stdin.
-    syscall(__NR_fcntl, [CONTROL, F_SETFD as usize, 0, 0, 0, 0]);
+    // its stdin, opened again read-only, so a write to it fails (EBADF) as
+    // one to a pipe's read end does, not taken and dropped by the host.
+    // dup2 leaves fd 0 open across the exec.
+    let path = c"/proc/self/fd/0".as_ptr() as usize;
+    let stdin = syscall(__NR_open, [path, O_RDONLY as usize, 0, 0, 0, 0]) as usize;
+    syscall(__NR_dup2, [stdin, CONTROL, 0, 0, 0, 0]);
+    close(stdin);
     exit(exec_down_path(memory.argv.as_ptr(), envp))
 }
 

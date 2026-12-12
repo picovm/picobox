@@ -1558,6 +1558,26 @@ fn no_stdin_ends_at_once() {
     assert_eq!(records(&std::fs::read(journal).unwrap()), [(0, vec![])]);
 }
 
+/// Under `nook run`, the program's fd 0 is read-only, as a pipe's read
+/// end: a write to it fails with EBADF (not taken and dropped), and the
+/// stdin given still comes whole after it.
+#[test]
+fn stdin_is_read_only() {
+    let script = "echo x 2>&1 >&0; echo rc $?; cat";
+    let mut child = nook_command()
+        .args(["run", "-i", &pinned("busybox"), "sh", "-c", script])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map(Owned::new)
+        .unwrap();
+    child.stdin.take().unwrap().write_all(b"given\n").unwrap();
+    let out = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("Bad file descriptor"), "{stdout}");
+    assert!(stdout.ends_with("rc 1\ngiven\n"), "{stdout}");
+}
+
 /// `nook gc <image>` removes an image's name, and once no name is left,
 /// the image as loaded: our layers of it and its blobs, leaving nothing in
 /// a store of its own (HOME) but the layer every image gets on top, so a

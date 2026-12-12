@@ -101,7 +101,9 @@ environment (the image's Config Env with `-e`'s, PATH among it: every
 later command's) and its directory. Init makes the directory if
 missing; then, in the foreground, it execs the program in its own
 place, pid 1 as under docker, the rest of CONTROL its stdin (no
-messages: the bytes as they come); in the background, it starts the
+messages: the bytes as they come), opened again read-only through
+/proc/self/fd/0, so a write to fd 0 fails with EBADF, as to a pipe's
+read end; in the background, it starts the
 environment's own command as its child, found down PATH, its stdio
 /dev/null (its output dropped, as `docker run -d` keeps it out of
 `exec`'s), and serves, the environment living on whatever that command
