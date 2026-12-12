@@ -57,7 +57,7 @@ fn exe() -> u64 {
     let n = guest::read(maps, &mut text).max(0) as usize;
     let text = core::str::from_utf8(&text[..n]).unwrap();
     let line = text.lines().next().unwrap_or("");
-    println!("mapped: {}", tail(line[line.find('/').unwrap_or(0)..].as_bytes()));
+    println!("mapped: {}", tail(&line.as_bytes()[line.find('/').unwrap_or(0)..]));
     0
 }
 
