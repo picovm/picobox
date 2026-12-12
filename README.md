@@ -145,7 +145,7 @@ echo 'print(6 * 7)' | ./wl.sh run -i --record j.wl python:3-slim python3   # 42
 
 # A live environment, as docker run -d and docker exec, which agent
 # harnesses drive: each command sees what the last left.
-id=$(./wl.sh run -d python:3-slim sleep 2h)
+id=$(./wl.sh run -d python:3-slim)
 ./wl.sh exec -w /tmp $id sh -c 'echo hi > f'
 ./wl.sh exec -w /tmp $id cat f                                # hi
 # A copy-on-write copy of it, in under a millisecond: the two go on apart.

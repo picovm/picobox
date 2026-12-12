@@ -337,7 +337,7 @@ once, since harnesses read `docker run -d`'s output until it closes.
 The kernel knows nothing of this: the VM's program is a small POSIX `sh`
 script, the command server, which starts the environment's own command
 in the background (its output dropped, as `docker run -d` keeps it out of
-`exec`'s), then reads commands on its stdin and runs each in a subshell
+`exec`'s) and then reads commands on its stdin and runs each in a subshell
 with stdin empty and stderr merged into stdout (what mini-swe-agent and
 SWE-bench's evaluator read). A command comes as lines (the directory, the
 argument count, the arguments, with `\` and newline escaped); after its
@@ -347,6 +347,12 @@ and gets its output in chunks, then its exit code, which becomes its
 own; `-e` runs the command under `env`. So a command is the VM's stdin
 and its output the VM's output: `--record` journals an environment like
 any run, and `wl replay` replays it with no server at all.
+
+The environment lives until `wl stop`, whatever its own command does, as
+E2B's and Modal's sandboxes do: under docker a container ends with its
+main process, so harnesses give it one that waits (`sleep 2h`, `tail -f
+/dev/null`). We accept that and run it, but need none: `wl run -d
+python:3-slim` is enough, the image's `python3` exiting at once.
 
 Commands run one at a time, in arrival order. While the server waits for
 the next one, the whole VM waits (a read of stdin is a call to the host),
