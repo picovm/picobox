@@ -421,10 +421,7 @@ fn stat_node(dirfd: u64, path: u64, flags: u64) -> Result<NodeRef> {
 /// doesn't create nodes for its entries.
 fn subdirs(dir: &NodeRef) -> usize {
     match &dir.borrow().kind {
-        Kind::Dir { unread, .. } if !unread.is_empty() => {
-            let merged = kernook_image::merge(layers(), unread);
-            merged.values().filter(|m| m.entry.is_dir()).count()
-        }
+        Kind::Dir { unread, .. } if !unread.is_empty() => kernook_image::subdirs(layers(), unread),
         Kind::Dir { entries, .. } => entries.values().filter(|c| is_dir(c)).count(),
         _ => 0,
     }

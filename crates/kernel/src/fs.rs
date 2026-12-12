@@ -348,9 +348,9 @@ pub fn entries(dir: &NodeRef) -> Result<RefMut<'_, BTreeMap<Vec<u8>, NodeRef>>> 
     let mut node = dir.borrow_mut();
     let Kind::Dir { entries, unread } = &mut node.kind else { return Err(ENOTDIR) };
     if !unread.is_empty() {
-        for (name, merged) in kernook_image::merge(layers(), &core::mem::take(unread)) {
+        kernook_image::merge(layers(), &core::mem::take(unread), |name, merged| {
             entries.insert(name.to_vec(), from_image(merged, Rc::downgrade(dir)));
-        }
+        });
     }
     Ok(RefMut::map(node, |n| match &mut n.kind {
         Kind::Dir { entries, .. } => entries,

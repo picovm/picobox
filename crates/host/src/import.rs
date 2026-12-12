@@ -210,19 +210,25 @@ mod tests {
             self.0.iter().map(|l| Image::new(l)).collect()
         }
 
+        /// A directory's entries, merged: names and nodes.
+        fn entries(&self, dir: &Merged) -> Vec<(String, Merged)> {
+            let mut entries = Vec::new();
+            merge(&self.layers(), &dir.sources, |name, m| {
+                entries.push((String::from_utf8(name.to_vec()).unwrap(), m))
+            });
+            entries
+        }
+
         fn lookup(&self, path: &[&str]) -> Merged {
-            let layers = self.layers();
-            let mut node = root(&layers);
+            let mut node = root(&self.layers());
             for c in path {
-                node = merge(&layers, &node.sources).remove(c.as_bytes()).unwrap();
+                node = self.entries(&node).into_iter().find(|(name, _)| name == c).unwrap().1;
             }
             node
         }
 
         fn names(&self, path: &[&str]) -> Vec<String> {
-            let layers = self.layers();
-            let names = merge(&layers, &self.lookup(path).sources).into_keys();
-            names.map(|n| String::from_utf8(n.to_vec()).unwrap()).collect()
+            self.entries(&self.lookup(path)).into_iter().map(|(name, _)| name).collect()
         }
 
         fn data(&self, path: &[&str]) -> &[u8] {

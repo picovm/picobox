@@ -39,7 +39,6 @@ extern crate alloc;
 #[cfg(feature = "std")]
 extern crate std;
 
-use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -183,14 +182,18 @@ pub struct Merged {
 
 impl Merged {
     fn new(layer: usize, entry: Entry) -> Self {
-        Merged { layer, entry, sources: vec![(layer, entry.index)] }
+        let sources = if entry.is_dir() { vec![(layer, entry.index)] } else { Vec::new() };
+        Merged { layer, entry, sources }
     }
 
     /// The same name in a lower layer: under a directory, if this is one
     /// and nothing above hid lower layers' entries, its own show too.
     fn lower(&mut self, layers: &[Image], layer: usize, e: Entry) {
+        if !self.entry.is_dir() || !e.is_dir() {
+            return;
+        }
         let &(newest, index) = self.sources.last().unwrap();
-        if !self.entry.is_dir() || !e.is_dir() || layers[newest].entry(index).flags & OPAQUE != 0 {
+        if layers[newest].entry(index).flags & OPAQUE != 0 {
             return;
         }
         self.sources.push((layer, e.index));
@@ -215,25 +218,65 @@ pub fn root(layers: &[Image]) -> Merged {
 /// A directory's entries, its `sources` (`Merged`'s) merged, as the OCI
 /// image spec merges layers: a name is the newest layer's, a whiteout hides
 /// it in the layers below, and a directory's entries are those of every
-/// layer down to one that hides what is below it.
-pub fn merge<'a>(layers: &[Image<'a>], sources: &[At]) -> BTreeMap<&'a [u8], Merged> {
-    let mut merged: BTreeMap<&[u8], Merged> = BTreeMap::new();
-    let mut hidden = BTreeSet::new();
+/// layer down to one that hides what is below it. `each` gets them in
+/// order of name.
+pub fn merge<'a>(layers: &[Image<'a>], sources: &[At], mut each: impl FnMut(&'a [u8], Merged)) {
+    if let &[(layer, index)] = sources {
+        // Most directories are in one layer: its entries, as they are.
+        let img = layers[layer];
+        for e in img.children(&img.entry(index)).filter(|e| !e.is_whiteout()) {
+            each(img.name(&e), Merged::new(layer, e));
+        }
+        return;
+    }
+    // Each layer's entries are sorted: merged in one pass a layer, newest
+    // first, whiteouts kept until the end to hide names below them.
+    let mut merged: Vec<(&[u8], Merged)> = Vec::new();
     for &(layer, index) in sources {
         let img = layers[layer];
-        for e in img.children(&img.entry(index)) {
-            let name = img.name(&e);
-            if hidden.contains(name) {
-                continue;
-            }
-            if e.is_whiteout() {
-                hidden.insert(name);
-            } else if let Some(m) = merged.get_mut(name) {
-                m.lower(layers, layer, e);
-            } else {
-                merged.insert(name, Merged::new(layer, e));
+        let dir = img.entry(index);
+        let mut lower = img.children(&dir).map(|e| (img.name(&e), e)).peekable();
+        let mut upper = core::mem::take(&mut merged).into_iter().peekable();
+        merged.reserve(upper.len() + dir.size as usize);
+        loop {
+            match (upper.peek(), lower.peek()) {
+                (Some((above, _)), Some((name, _))) if above == name => {
+                    let (name, mut m) = upper.next().unwrap();
+                    let (_, e) = lower.next().unwrap();
+                    if !m.entry.is_whiteout() {
+                        m.lower(layers, layer, e);
+                    }
+                    merged.push((name, m));
+                }
+                (Some((above, _)), Some((name, _))) if above < name => {
+                    merged.push(upper.next().unwrap());
+                }
+                (_, Some(_)) => {
+                    let (name, e) = lower.next().unwrap();
+                    merged.push((name, Merged::new(layer, e)));
+                }
+                (Some(_), None) => merged.push(upper.next().unwrap()),
+                (None, None) => break,
             }
         }
     }
-    merged
+    for (name, m) in merged.into_iter().filter(|(_, m)| !m.entry.is_whiteout()) {
+        each(name, m);
+    }
+}
+
+/// How many directories `merge` would give, without making its entries
+/// when the directory is in one layer (stat counts an unread one's).
+pub fn subdirs(layers: &[Image], sources: &[At]) -> usize {
+    if let &[(layer, index)] = sources {
+        let img = layers[layer];
+        return img.children(&img.entry(index)).filter(Entry::is_dir).count();
+    }
+    let mut dirs = 0;
+    merge(layers, sources, |_, m| {
+        if m.entry.is_dir() {
+            dirs += 1;
+        }
+    });
+    dirs
 }
