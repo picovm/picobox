@@ -113,17 +113,35 @@ pub struct Options<'a> {
     pub memory: Option<u64>,
     /// `--console`: the kernel's console, in `run/<name>.console` (a run's: on stderr).
     pub console: bool,
+    /// The process it ends with, if any (`Server::owner` holds a pidfd of
+    /// it, as its copies' do, which outlive what they were copied from).
+    pub owner: Option<Owner>,
+}
+
+/// The process an environment, its branches, and its snapshots end with.
+#[derive(Clone, Copy)]
+pub enum Owner {
     /// `--end-with`: the starter's pid, this process's parent. This process
     /// serves the environment itself (no fork), printing its name on stdout
-    /// once it is up and never returning, and it, its branches, and its
-    /// snapshots end when the starter, their owner, does (`end_with`, and
-    /// `Server::owner` for the copies, which outlive what they were copied
-    /// from): a Python program's environments end with it.
-    pub end_with: Option<u32>,
-    /// The forked server ends when this process does (`Server::owner`
-    /// holds a pidfd of it): a build's RUN, since a SIGKILL or ^C to the
-    /// build doesn't reach the server, a process group of its own.
-    pub ends_with_us: bool,
+    /// once it is up and never returning, killed when the starter ends
+    /// (`end_with`): a Python program's environments end with it.
+    Pid(u32),
+    /// This process, which forks the server: a build's RUN, since a
+    /// SIGKILL or ^C to the build doesn't reach the server, a process group
+    /// of its own.
+    Us,
+}
+
+impl Owner {
+    /// A pidfd of it: readable once it has ended. Opened by the starting
+    /// process, so an owner gone before a fork's child looks is seen (its
+    /// pid then perhaps another's); the child inherits it.
+    fn pidfd(self) -> io::Result<OwnedFd> {
+        pidfd(match self {
+            Owner::Pid(pid) => pid,
+            Owner::Us => process::id(),
+        })
+    }
 }
 
 /// A run planned: its image's layers, and its header.
@@ -195,10 +213,7 @@ pub fn start(
     // Held here, so a taken address fails before the fork; the child keeps it.
     let place = listen_at(opts.addr)?;
     let addr = place.as_ref().map(|&(address, _)| address);
-    let us = opts.ends_with_us.then(process::id);
-    // Opened here, so a starter gone before the fork's child looks is seen
-    // (its pid then perhaps another's); the child inherits it.
-    let owner = opts.end_with.or(us).map(pidfd).transpose()?;
+    let owner = opts.owner.map(Owner::pidfd).transpose()?;
     // The environment ready to serve: its VM booted, its socket bound (so
     // the socket names this process as its peer: `pbox stop` kills it by
     // that pid if it is too busy to answer), and its recording begun.
@@ -222,7 +237,7 @@ pub fn start(
     // A journal begun for a start that failed goes with it.
     let ready = || booted().inspect_err(|_| _ = journal.as_deref().map(fs::remove_file));
     let served = |(vm, host)| -> ! { exit(serve(vm, host)) };
-    if let Some(starter) = opts.end_with {
+    if let Some(Owner::Pid(starter)) = opts.owner {
         end_with(starter)?;
         let ready = ready().map_err(|e| format!("the environment didn't start: {e}"))?;
         println!("{name}");
@@ -241,14 +256,14 @@ pub fn start(
 /// `journal::events`), whatever the guest was doing (`resume`): from the
 /// nearest checkpoint of the journal at or before there (a file beside it
 /// named `<journal>.<anything>.checkpoint` pointing at this journal),
-/// or a boot, the journal replayed on to there. With `end_with`
+/// or a boot, the journal replayed on to there. With an `owner`
 /// (`--end-with`), it and its branches end when that process does;
 /// `kept`, as `resume`'s.
 pub fn replay(
     data: &Path,
     file: &str,
     n: usize,
-    end_with: Option<u32>,
+    owner: Option<Owner>,
     kept: bool,
 ) -> Result<Snapshot, Box<dyn Error>> {
     let n = n as u64; // an index, as a checkpoint's
@@ -273,7 +288,7 @@ pub fn replay(
             nearest = Some((input, header, parent, at));
         }
     }
-    resume(data, &file, nearest, n, end_with, kept)
+    resume(data, &file, nearest, n, owner, kept)
 }
 
 /// `path` in full: an environment's journal is named so, as its
@@ -286,18 +301,18 @@ pub fn absolute(path: &str) -> io::Result<String> {
 /// (`resume`), in the image it names (which must be in the store: it names
 /// only the digest), at the end of the journal the checkpoint points at
 /// beside it, which must be there (its branches' journals point at it) but
-/// isn't read: the checkpoint holds its index. With `end_with` and `kept`,
+/// isn't read: the checkpoint holds its index. With `owner` and `kept`,
 /// as `replay`'s.
 pub fn restore(
     data: &Path,
     file: &str,
-    end_with: Option<u32>,
+    owner: Option<Owner>,
     kept: bool,
 ) -> Result<Snapshot, Box<dyn Error>> {
     let mut input = BufReader::new(File::open(file).map_err(|e| format!("{file}: {e}"))?);
     let (header, parent, at) = checkpoint::header(&mut input)?;
     let journal = absolute(&Path::new(file).with_file_name(&parent.name).to_string_lossy())?;
-    resume(data, &journal, Some((input, header, parent, at)), at, end_with, kept)
+    resume(data, &journal, Some((input, header, parent, at)), at, owner, kept)
 }
 
 /// A checkpoint read as far as its header (`checkpoint::header`): its
@@ -311,7 +326,7 @@ type Opened = (BufReader<File>, Header, Prefix, u64);
 /// The journal is read only to replay it or for a boot's run: at a
 /// checkpoint's own index, the checkpoint holds all. Each branch of it
 /// journals to `<file>.<name>`, a branch of the journal there; it opens
-/// none itself. Its owner, if any, is `end_with` (a pidfd of it, as
+/// none itself. Its owner, if any, is `owner` (a pidfd of it, as
 /// `Server::owner`). `kept`: the snapshot outlives its caller, held for
 /// branching, so a checkpoint's pages are mapped, not read
 /// (`checkpoint::read`).
@@ -320,7 +335,7 @@ fn resume(
     file: &str,
     checkpoint: Option<Opened>,
     n: u64,
-    end_with: Option<u32>,
+    owner: Option<Owner>,
     kept: bool,
 ) -> Result<Snapshot, Box<dyn Error>> {
     // There, read or not: its branches' journals point at it.
@@ -350,7 +365,7 @@ fn resume(
         // Its image by its digest, all a journal or checkpoint names, and
         // no parent: neither names an environment.
         let image_named = format!("sha256:{}", header.image);
-        let owner = end_with.map(pidfd).transpose()?;
+        let owner = owner.map(Owner::pidfd).transpose()?;
         let listener = listen_with_record(&path, &image_named, None, None, &[])?;
         let mut kept = Live::new(Server::new(listener, path.clone(), None, owner, image_named)?);
         // Its branches listen at addresses of their own; the guest's
@@ -462,7 +477,7 @@ fn let_go() -> io::Result<()> {
     Ok(())
 }
 
-/// End this process when `starter`, its parent, ends (`Options::end_with`):
+/// End this process when `starter`, its parent, ends (`Owner::Pid`):
 /// the kernel kills it then (PR_SET_PDEATHSIG), mid-command too. Set before
 /// the check, so a starter that ended in between is seen. Its copies, which
 /// a fork clears it in, watch the starter instead (`Server::owner`).

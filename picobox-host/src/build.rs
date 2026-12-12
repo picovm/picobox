@@ -464,7 +464,7 @@ impl Building<'_> {
             journal: Some(journal),
             entrypoint,
             memory,
-            ends_with_us: true, // the RUN's VM ends with the build, killed too
+            owner: Some(env::Owner::Us), // the RUN's VM ends with the build, killed too
             ..Default::default()
         };
         let stored = self.stored()?;

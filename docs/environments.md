@@ -25,7 +25,7 @@ forks a process that boots the VM, listens on its API socket,
 and serves the environment (`picobox_host::env::serve`), a grandchild whose
 parent ends and is reaped at once, so a starter that lives on (`pbox build`,
 whose RUNs are each an environment) keeps no zombie of it; `pbox` prints the name
-once the VM is up. With `--end-with <pid>` (`Options::end_with`: the
+once the VM is up. With `--end-with <pid>` (`Owner::Pid`: the
 Python binding's start, below) it doesn't fork: the `pbox` its starter
 `<pid>` spawned serves the environment itself, its parent's child to
 the end, and the kernel kills it once the starter ends
