@@ -158,14 +158,7 @@ pub fn would_block(nonblock: bool) -> u32 {
 
 extern "C" fn kmain() -> ! {
     arch::init();
-    // The boot block, as the VMM wrote it in the call area: read before
-    // the first call, which writes over it (none before the heap, nor
-    // before the log is on: no line logged meanwhile can reach it).
-    let (start, end) = HYPERCALL_AREA;
-    // SAFETY: the call area is RAM in the direct map, which the VMM wrote
-    // and nothing else writes before the first call.
-    let block = unsafe { core::slice::from_raw_parts(phys(start), (end - start) as usize) };
-    let (boot, strings) = read_boot(block);
+    let (boot, strings) = read_boot(hypercall::boot_block());
     sched::init_clock(boot.boot_time_ns);
     pseudo::seed(boot.seed);
     // SAFETY: the image's metadata is where the boot block says, whole,

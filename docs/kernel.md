@@ -157,8 +157,8 @@ blocks, by what they touch:
 - Raw pointers and plain data, 18: RAM through the direct map, 8
   (`frame.rs`'s frame tables and the inode table carved past FRAME_LISTS
   at boot, a frame's bytes, the give-back's counts in the free lists'
-  unused slots; `paging.rs`'s page table; `main.rs`'s boot block and the
-  image's metadata); the heap's free lists, 2 (`frame.rs`); the inode
+  unused slots; `paging.rs`'s page table; `hypercall.rs`'s boot block and
+  `main.rs`'s image metadata); the heap's free lists, 2 (`frame.rs`); the inode
   slots' raw `Rc` counts, 3 (`fs.rs`); C structs zeroed or read as bytes,
   5 (`file.rs` 2, `exec.rs` 2, `user.rs`'s `write_struct`).
 

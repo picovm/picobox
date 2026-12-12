@@ -62,6 +62,16 @@ pub fn call(call: &Hypercall) -> (Result<usize>, &'static [u8]) {
     (result, &shared.response[RESPONSE_HEAD..])
 }
 
+/// The boot block, as the VMM wrote it in the call area: read before
+/// the first call, which writes over it (none before the heap, nor
+/// before the log is on: no line logged meanwhile can reach it).
+pub fn boot_block() -> &'static [u8] {
+    let (start, end) = HYPERCALL_AREA;
+    // SAFETY: the call area is RAM in the direct map, which the VMM wrote
+    // and nothing else writes before the first call.
+    unsafe { core::slice::from_raw_parts(phys(start), (end - start) as usize) }
+}
+
 /// Ask the VMM to wait, up to `timeout` ns (time passing as long as that
 /// took), until one of `channels` (each a channel, listed once, and the
 /// events awaited: POLL*, and EDGE) is ready: what each is ready for (an
