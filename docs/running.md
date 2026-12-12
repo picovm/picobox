@@ -56,8 +56,12 @@ order the command wrote them (deterministic, as all the guest does: so
 a client merging the two gets their true interleaving), then its exit
 code (`nook exec`'s own); `nook exec -i` sends its own stdin, all of it
 before the command runs, and `nook exec -e` runs the command under
-`env`. Over the socket a step costs 0.5 ms (`true`;
-the benchmarks, warm, load ~20) where a `nook exec` process costs 1.5. So a command is the VM's stdin
+`env`. A request on the socket is a step of 0.53 ms (`true`), where a
+`nook exec` process is 1.8, most of the difference nook's own exec to
+main (see the measurements): a harness that keeps one connection saves about
+1.3 ms a step over one that runs `nook exec` per step, as Harbor's
+`nook.py` does for simplicity (its steps take seconds:
+the benchmarks). So a command is the VM's stdin
 and its output the VM's output: `--record` journals an environment like
 any run, and `nook replay` replays it with no server at all.
 
