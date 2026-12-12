@@ -134,6 +134,17 @@ fn a_timed_out_wait_is_looked_at_once() {
     assert!(after - before <= 2 * 2, "{} looked at: {log}", after - before);
 }
 
+/// A futex wait an ignored signal made look again, ending in EAGAIN, is
+/// over: a wake after it finds no waiter, where it would end the syscall
+/// (its registers past it) a second time.
+#[test]
+fn a_futex_wait_ended_by_eagain_is_over() {
+    let out = run_in_vm(&program("futexsig"));
+    let expected = "the waiter got EAGAIN: true\nthe wake found no waiter: true\n\
+        and the waiter's next syscall ran: true\n";
+    assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(0)));
+}
+
 #[test]
 fn undefined_instruction_panics_kernel() {
     assert_eq!(run_in_vm(&program("udf")).exit, Exit::KernelPanic);
