@@ -128,7 +128,8 @@ environment.
 
 Our init serves the commands (`kernook-init`: `main.rs` its
 start, `serve.rs` the background's loop, `spawn.rs` a command's
-process, `sys.rs` its syscalls): a small static program of ours
+process, `sys.rs` its syscalls, `dump.rs` its tool mode, below in
+"An image of an environment"): a small static program of ours
 (`kernook::INIT`, built for the bare-metal target as the kernel is), a
 file of our layer over every image, `/kernook-init` (`images.md`; an
 image's own is hidden), which the kernel boots as pid 1 with no
@@ -651,8 +652,29 @@ a large journal); what comes out is output, not kept.
 Both run our init's tool mode, `/kernook-init dump [--changed] <path>`,
 as an ordinary command (an EXEC), which writes a tar of the path on its
 stdout (its format: "The dump's
-format"). It is not built yet: the host's side is tested against tars
-and listings written as it is to write them.
+format"; `kernook-init/src/dump.rs`: init sees its arguments, where as
+pid 1 it has its name alone). Without `--changed`, everything; with it,
+only what lacks statx's NODUMP, what the run made or changed
+(`files.md`). Its entries are named by their paths without the leading
+`/`, a directory's with a trailing one (`dump /d` gives `d/`, `d/a`,
+...; `/` itself is no entry), parents first, with mode, uid, gid and
+mtime (seconds; one before 1970 as 1970): files, directories, symlinks,
+devices, fifos, and an inode's later names as hard links to its first
+(by inode, in the walk's order); sockets, xattrs and holes are left out
+(a hole is zeros). Each is a ustar header, after a pax header (`x`) when
+its name or link passes ustar's 100 bytes or a number its octal (a size
+of 8 GiB, a uid past 2,097,151). /proc, /dev and /sys, the kernel's,
+are skipped. GNU tar and Python's tarfile read it (`dump_writes_a_tar`).
+With `--changed`, each changed directory's names go to stderr, for the
+host's deletions and renames: its path from `/`, then a record an
+entry, `<inode> <d or -> <name>` (`d` for NODUMP, the image's
+unchanged; the inode in decimal), every name in it (the root's proc,
+dev and sys too); each record NUL-ended (a name may hold a newline),
+and nothing else written there; a deleted name is in no record
+(`dump_changed_writes_the_changes`). Any error (a path that vanished,
+one past 4,096 bytes, a write that fails) ends the dump, `dump: <path>:
+errno <e>` on stderr and exit code 1, its tar cut short; a bad usage,
+code 2. The output goes in 64 KiB writes.
 
 `nook image <id> <image>` is as `docker commit`: it names `<image>` an
 image of the environment's files, its image with one layer more, of

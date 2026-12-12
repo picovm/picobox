@@ -12,11 +12,13 @@
 //! one's), a SIGNAL sent to it, and how it ended said on CONTROL.
 //! Orphans are reaped. Its parts: here the start (the directory, then the
 //! foreground's exec or the background's serving), serve.rs the
-//! background's loop, spawn.rs a command's process, sys.rs the syscalls.
+//! background's loop, spawn.rs a command's process, sys.rs the syscalls,
+//! dump.rs the tool a command runs it as (`/kernook-init dump ...`).
 
 #![no_std]
 #![no_main]
 
+mod dump;
 mod serve;
 mod spawn;
 mod sys;
@@ -58,10 +60,17 @@ struct Memory {
 #[unsafe(naked)]
 #[unsafe(no_mangle)]
 extern "C" fn _start() -> ! {
-    naked_asm!("and rsp, -16", "call {}", sym main);
+    naked_asm!("mov rdi, rsp", "and rsp, -16", "call {}", sym main);
 }
 
-extern "C" fn main() -> ! {
+extern "C" fn main(sp: *const usize) -> ! {
+    // SAFETY: the first stack, as exec builds it: argc, then argv.
+    let argv = unsafe { core::slice::from_raw_parts(sp.add(1).cast::<*const u8>(), *sp) };
+    // Run as a command with arguments: a tool (dump.rs); as pid 1, argv is
+    // its name alone.
+    if argv.len() > 1 {
+        dump::tool(&argv[1..])
+    }
     static mut MEMORY: MaybeUninit<Memory> = MaybeUninit::zeroed();
     // SAFETY: zeroed integers alone (a Memory), and main's only reference
     // to it.

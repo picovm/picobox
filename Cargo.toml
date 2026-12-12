@@ -34,15 +34,17 @@ opt-level = 1
 codegen-units = 1
 
 # Our init, a file of our layer (16 KiB at most, `kernook::INIT_ROOM`):
-# optimized for size and stripped in a debug build too (7.7 KB; release
-# 9.8 KB): unoptimized, with its debug information, it outgrew the 512 KiB
-# boot block that once carried it.
+# optimized for size and stripped, in both builds. Unoptimized, with its
+# debug information, it outgrew the 512 KiB boot block that once carried
+# it; optimized for speed, with its dump tool, it outgrows the 16
+# KiB (21,976 bytes; 14,840 for size).
 [profile.dev.package.kernook-init]
 opt-level = "s"
 debug = false
 strip = true
 [profile.release.package.kernook-init]
 strip = true
+opt-level = "s"
 
 [profile.release]
 panic = "abort"

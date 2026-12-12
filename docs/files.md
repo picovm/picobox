@@ -455,8 +455,8 @@ session can sit within one second), and build tools compare to the
 nanosecond. A file's blocks are counted from its size, in 4 KiB as a disk
 allocates them, holes too (a symlink, none), so `ls -l`'s total is as docker's. `statx` is
 `stat` in its form, and marks an image inode never kept (`Found::unchanged`)
-with `STATX_ATTR_NODUMP`, the mark a later `nook image` is to
-read (a known difference from Linux). `fchdir` is as Linux's, and `close_range` closes
+with `STATX_ATTR_NODUMP`, the mark init's `dump --changed` reads
+for `nook image` (`running.md`). `fchdir` is as Linux's, and `close_range` closes
 (its flags aren't there). `chown` and `chmod` (and `fchmodat2`, which
 glibc tries first, and which takes `AT_EMPTY_PATH` for an fd itself,
 as `fchownat` and `utimensat` do, each then as `fchmod`, `fchown`, or

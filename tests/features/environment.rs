@@ -12,9 +12,10 @@ use kernook_tests::{image, reference, test_run};
 use std::cell::RefCell;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
-use std::process;
+use std::process::{self, Command};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 
@@ -666,4 +667,155 @@ fn output(env: &Env, argv: &[&str]) -> Vec<u8> {
     let mut out = Vec::new();
     env.exec("", &argv, &[], None, Box::new(io::empty()), &mut out, &mut io::sink()).unwrap();
     out
+}
+
+/// `/kernook-init dump <path>`, run as a command, writes a tar of
+/// the tree whole, which GNU tar and Python's tarfile read alike: modes,
+/// owners and times, a hard link, symlinks, a fifo, an empty directory,
+/// a file past the dump's 64 KiB buffer, a name and a link past ustar's
+/// 100 bytes, and a uid past its octal (a pax record, as a size past
+/// 8 GiB's is).
+#[test]
+fn dump_writes_a_tar() {
+    let served = Served::start("dump");
+    let env = &served.env;
+    let long = format!("d/sub/{}", "n".repeat(120));
+    let make = format!(
+        "mkdir -p /d/sub /d/empty && printf hi > /d/a && chmod 751 /d/a && ln /d/a /d/hard \
+         && ln -s a /d/sym && mkfifo /d/fifo && echo long > /{long} && ln -s /{long} /d/longsym \
+         && chown 3000000:7 /d/sub && touch -d @1000000000 /d/a && seq 30000 > /d/big"
+    );
+    assert_eq!(run(env, "", &["sh", "-c", &make]), out("", 0));
+    let (tar, errors, code) = dumped(env, &["/d"]);
+    assert_eq!((String::from_utf8(errors).unwrap(), code), (String::new(), 0));
+    served.stop();
+
+    let dir = std::env::temp_dir().join(format!("nook-dump-{}", process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let tar_file = dir.join("d.tar");
+    fs::write(&tar_file, &tar).unwrap();
+    let big: String = (1..=30000).map(|n| format!("{n}\n")).collect();
+    // GNU tar's listing, each line's date and time left out.
+    let listed = host(Command::new("tar").args(["-tv", "--numeric-owner", "-f"]).arg(&tar_file));
+    let mut lines: Vec<String> = listed
+        .lines()
+        .map(|l| {
+            let mut words: Vec<&str> = l.split_whitespace().collect();
+            words.drain(3..5);
+            words.join(" ")
+        })
+        .collect();
+    lines.sort();
+    let want = [
+        "-rw-r--r-- 0/0 168894 d/big".into(),
+        format!("-rw-r--r-- 0/0 5 {long}"),
+        "-rwxr-x--x 0/0 2 d/a".into(),
+        "drwxr-xr-x 0/0 0 d/".into(),
+        "drwxr-xr-x 0/0 0 d/empty/".into(),
+        "drwxr-xr-x 3000000/7 0 d/sub/".into(),
+        "hrwxr-x--x 0/0 0 d/hard link to d/a".into(),
+        format!("lrwxrwxrwx 0/0 0 d/longsym -> /{long}"),
+        "lrwxrwxrwx 0/0 0 d/sym -> a".into(),
+        "prw-r--r-- 0/0 0 d/fifo".into(),
+    ];
+    assert_eq!(lines, want);
+    // Python's tarfile reads the same.
+    let python = ["run", "--offline", "--no-project", "python", "-I", "-c", TARFILE];
+    let read = host(Command::new("uv").args(python).arg(&tar_file));
+    let want = format!(
+        "d 5 0o755 0 0 0 \nd/a 0 0o751 0 0 2 \nd/big 0 0o644 0 0 168894 \n\
+         d/empty 5 0o755 0 0 0 \nd/fifo 6 0o644 0 0 0 \nd/hard 1 0o751 0 0 0 d/a\n\
+         d/longsym 2 0o777 0 0 0 /{long}\nd/sub 5 0o755 3000000 7 0 \n\
+         {long} 0 0o644 0 0 5 \nd/sym 2 0o777 0 0 0 a\n"
+    );
+    assert_eq!(read, want);
+    // Unpacked, the tree is whole.
+    host(Command::new("tar").arg("-xf").arg(&tar_file).arg("-C").arg(&dir));
+    let d = dir.join("d");
+    assert_eq!(fs::read(d.join("a")).unwrap(), b"hi");
+    assert_eq!(fs::read_to_string(d.join("big")).unwrap(), big);
+    assert_eq!(fs::read(dir.join(&long)).unwrap(), b"long\n");
+    let a = fs::metadata(d.join("a")).unwrap();
+    assert_eq!((a.mode() & 0o7777, a.mtime()), (0o751, 1_000_000_000));
+    assert_eq!(fs::metadata(d.join("hard")).unwrap().ino(), a.ino());
+    assert_eq!(fs::read_link(d.join("sym")).unwrap(), Path::new("a"));
+    assert_eq!(fs::read_link(d.join("longsym")).unwrap(), Path::new("/").join(&long));
+    assert!(fs::symlink_metadata(d.join("fifo")).unwrap().file_type().is_fifo());
+    assert_eq!(fs::read_dir(d.join("empty")).unwrap().count(), 0);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// `dump --changed` writes only what the run made or changed (what lacks
+/// NODUMP), each changed directory's names on stderr: the image's file
+/// written, one made, one chmodded, and one deleted (in no listing), the
+/// unchanged ones listed with NODUMP, each with its inode.
+#[test]
+fn dump_changed_writes_the_changes() {
+    let served = Served::start("dump-changed");
+    let env = &served.env;
+    let change = "echo more >> /etc/passwd && echo made > /etc/made && chmod 600 /etc/group \
+                  && rm /etc/shadow && ls -di /etc/passwd /etc/localtime";
+    let (inodes, code) = run(env, "", &["sh", "-c", change]);
+    assert_eq!(code, 0, "{inodes}");
+    let inode = |name: &str| {
+        let line = inodes.lines().find(|l| l.ends_with(&format!("/etc/{name}"))).unwrap();
+        line.split_whitespace().next().unwrap().to_owned()
+    };
+    let (tar, listing, code) = dumped(env, &["--changed", "/"]);
+    assert_eq!(code, 0, "{}", String::from_utf8_lossy(&listing));
+    served.stop();
+
+    let tar_file = std::env::temp_dir().join(format!("nook-dump-changed-{}.tar", process::id()));
+    fs::write(&tar_file, &tar).unwrap();
+    let listed = host(Command::new("tar").arg("-tf").arg(&tar_file));
+    fs::remove_file(&tar_file).unwrap();
+    let mut names: Vec<&str> = listed.lines().collect();
+    names.sort();
+    assert_eq!(names, ["etc/", "etc/group", "etc/made", "etc/passwd"]);
+    // The listing: a directory's path (from `/`), then its records.
+    let listing = String::from_utf8(listing).unwrap();
+    let mut dirs: std::collections::BTreeMap<&str, Vec<&str>> = Default::default();
+    let mut dir = "";
+    for record in listing.strip_suffix('\0').unwrap().split('\0') {
+        match record.starts_with('/') {
+            true => dir = record,
+            false => dirs.entry(dir).or_default().push(record),
+        }
+    }
+    assert_eq!(dirs.keys().copied().collect::<Vec<_>>(), ["/etc"]);
+    let etc = &dirs["/etc"];
+    assert!(etc.contains(&format!("{} - passwd", inode("passwd")).as_str()), "{etc:?}");
+    assert!(etc.contains(&format!("{} d localtime", inode("localtime")).as_str()), "{etc:?}");
+    assert!(etc.iter().any(|r| r.ends_with(" - made")), "{etc:?}");
+    assert!(etc.iter().any(|r| r.ends_with(" - group")), "{etc:?}");
+    assert!(!etc.iter().any(|r| r.ends_with(" shadow")), "{etc:?}");
+}
+
+/// What Python's tarfile reads of a tar: an entry a line, its name, type,
+/// mode, owner, size and link, sorted.
+const TARFILE: &str = "import sys, tarfile
+for m in sorted(tarfile.open(sys.argv[1]), key=lambda m: m.name):
+    print(m.name, m.type.decode(), oct(m.mode), m.uid, m.gid, m.size, m.linkname)";
+
+/// `/kernook-init dump` of `args`: its output, its errors, and its code.
+fn dumped(env: &Env, args: &[&str]) -> (Vec<u8>, Vec<u8>, i32) {
+    let mut argv = vec!["/kernook-init".to_owned(), "dump".to_owned()];
+    argv.extend(args.iter().map(|a| a.to_string()));
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let (code, _) =
+        env.exec("", &argv, &[], None, Box::new(io::empty()), &mut out, &mut err).unwrap();
+    (out, err, code)
+}
+
+/// A host command's output, once it has succeeded.
+fn host(command: &mut Command) -> String {
+    // Waited for: serve ignores SIGCHLD, for its copies, so none may start
+    // meanwhile (each holds FORKING).
+    let _one = FORKING.lock().unwrap_or_else(PoisonError::into_inner);
+    // SAFETY: SIG_DFL, no handler to run.
+    unsafe { libc::signal(libc::SIGCHLD, libc::SIG_DFL) };
+    let ran = command.output().unwrap();
+    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+    String::from_utf8(ran.stdout).unwrap()
 }
