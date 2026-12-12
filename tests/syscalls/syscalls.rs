@@ -551,6 +551,27 @@ fn sync_answers_zero() {
     assert_eq!(out.output, "sync 0\n", "{out:?}");
 }
 
+/// statx's NODUMP marks what is the image's unchanged: VM only, as
+/// a host's files lack it.
+#[test]
+fn nodump_marks_the_unchanged() {
+    let out = run_in_vm(&program("nodump"));
+    let want = "an image file: nodump
+one held open: nodump
+removed while held: -
+written: -
+chmodded: -
+made: -
+an image directory: nodump
+an image directory held open: nodump
+a directory with a file made in it: -
+a directory with a file removed: -
+an image symlink: nodump
+its target: nodump
+";
+    assert_eq!(out.output, want, "{out:?}");
+}
+
 /// Our layer's /proc/stat and sysfs's CPU lists (xfce4-about's libgtop
 /// and lscpu): btime fixed at 2026-01-01, and one CPU. procstat's own
 /// run checks the lines' form against the host.

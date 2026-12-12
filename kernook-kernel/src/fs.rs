@@ -703,6 +703,21 @@ pub enum Found {
 }
 
 impl Found {
+    /// Whether it is the image's as the image has it: an image inode never
+    /// kept, with a name (statx's NODUMP). The kernel's own are
+    /// numbered past the image's; one with no name left isn't kept.
+    pub fn unchanged(&self) -> bool {
+        match self {
+            Found::Inode(inode) => {
+                let n = inode.borrow();
+                let of_image = n.ino < FS.get().lower.dinodes.len() as u64;
+                let named = n.stat.nlink > 0;
+                of_image && named && !n.kept
+            }
+            Found::Lower { .. } => true,
+        }
+    }
+
     /// Its inode, made now with the parent `parent` makes, unless one lives
     /// since the walk (a call's first walk made it: rename's two).
     fn made(self, parent: impl FnOnce() -> InodeRef) -> InodeRef {

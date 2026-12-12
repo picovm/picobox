@@ -650,12 +650,17 @@ pub fn newfstatat(dirfd: u64, path: u64, buf: u64, flags: u64) -> Result<u64> {
 
 /// stat's information in statx's form (all it asks for, and no more).
 pub fn statx(dirfd: u64, path: u64, flags: u64, buf: u64) -> Result<u64> {
-    let st = stat_found(&found_at_flags(dirfd, path, flags)?);
+    let found = found_at_flags(dirfd, path, flags)?;
+    let st = stat_found(&found);
     let time =
         |secs, nsec| statx_timestamp { tv_sec: secs as i64, tv_nsec: nsec as u32, __reserved: 0 };
     // SAFETY: a C struct of integers: all zeros is a value.
     let mut x: statx = unsafe { core::mem::zeroed() };
     x.stx_mask = STATX_BASIC_STATS;
+    x.stx_attributes_mask = STATX_ATTR_NODUMP as u64;
+    if found.unchanged() {
+        x.stx_attributes = STATX_ATTR_NODUMP as u64;
+    }
     x.stx_blksize = st.st_blksize as u32;
     x.stx_nlink = st.st_nlink as u32;
     x.stx_uid = st.st_uid;
