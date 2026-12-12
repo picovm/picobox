@@ -87,8 +87,7 @@ addresses, and its localhost is its own. A recorded run replays offline.
 
 ```sh
 url='https://www.random.org/integers/?num=1&min=1&max=1000000&col=1&base=10&format=plain'
-wl run curlimages/curl -s "$url"                 # 515529: a random number from the internet
-wl run --record r.wl curlimages/curl -s "$url"   # 318333
+wl run --record r.wl curlimages/curl -s "$url"   # 318333: a random number from the internet
 wl replay r.wl                                   # 318333 again, offline
 ```
 
