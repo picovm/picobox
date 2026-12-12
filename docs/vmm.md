@@ -180,7 +180,7 @@ reference for the boundary (`picobox-abi` has the numbers and heads both
 sides compile against, and `Hypercall`'s `encode` writes each row's fields;
 `decode` decides which row a request is, and any
 request no row has, or with a field outside what its row allows, ends
-the VM, `Exit::Refused`). A channel is a dialed one (abi's `Channel`)
+the VM, `Exit::Violation`). A channel is a dialed one (abi's `Channel`)
 unless the row says otherwise; which kind of socket one is, only the host knows, so a call on one of another kind gets the host socket's own answer (a taken-over kernel's: below). A `-` is a field the operation doesn't read (the
 kernel sends 0; `decode` ignores it, as nothing after `decode` reads it).
 A sockaddr is an internet one, a sockaddr_in or a
@@ -239,7 +239,7 @@ stays in the guest.
 
 Any other exit (another port, MMIO such as a write to the image's
 read-only slot, a read, a triple fault's shutdown, an MSR outside
-`GUEST_MSRS`) ends the VM, `Exit::Refused`.
+`GUEST_MSRS`) ends the VM, `Exit::Violation`.
 The kernel is ours, built with the VMM, but a program may have taken it
 over (above), so `hypercall` takes nothing on trust. It reads
 the port write once (`request_len`): one of other than 4 bytes, or a
@@ -256,15 +256,15 @@ most at most `MAX_RECV`, a port within a u16, an exit code within a byte (or `KE
 what their row has, a POLL's timeout and whole pairs (one at least and at most `POLL_ROOM`, each
 CONTROL or a dialed channel, its events within POLLIN, POLLOUT, and `EDGE`).
 Any other
-request ends the VM, `Exit::Refused`, saying what it was (`pbox` reports it and exits 255).
-So a guest's request ends its VM, Refused, and never panics the
+request ends the VM, `Exit::Violation`, saying what it was (`pbox` reports it and exits 255).
+So a guest's request ends its VM, a Violation, and never panics the
 VMM; the fuzzer holds it to that (below). A security review reads abi's
 `decode` and `picobox-vmm/src/lib.rs`'s Policy section (with what holds the
 rest to them: `hypercall`'s one cast to `Shared`, `run`'s catch-all exit
-Refused, `give_back`'s `madvise` of the pages it counts free, and the x86 section's
+Violation, `give_back`'s `madvise` of the pages it counts free, and the x86 section's
 `msr_filter`).
 
-`Exit::Refused` is the guest's breach of the contract; the host's own
+`Exit::Violation` is the guest's breach of the contract; the host's own
 failures are `Err`, apart from it. A response the guest can't be handed
 is the responder's: `hypercall` checks each `Responder`'s response against its call
 (`check_response`: a RECV's count at most what it asked, an ACCEPT's channel the

@@ -2,7 +2,7 @@
 //! fuzz target, picobox-vmm/fuzz) and replaying what it found (calls.rs's
 //! `found_by_fuzzing`): whatever the guest does, the VMM and a live host
 //! (`picobox_vmm::live`)
-//! respond or refuse it (`Exit::Refused`), never a panic or the host's
+//! respond or refuse it (`Exit::Violation`), never a panic or the host's
 //! error.
 
 use picobox_abi::*;

@@ -759,7 +759,7 @@ fn refused(code: &[u8]) -> String {
     image.kernel = (std::os::fd::AsRawFd::as_raw_fd(&file), len);
     let mut vm = Vm::new(&image, memory, &boot).unwrap();
     match picobox_host::run(&mut vm, &mut picobox_host::Live::new(Captured::default())).unwrap() {
-        Ran::Exited(Exit::Refused(why)) => why,
+        Ran::Exited(Exit::Violation(why)) => why,
         ran => panic!("{ran:?}"),
     }
 }

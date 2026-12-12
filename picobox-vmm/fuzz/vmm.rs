@@ -4,7 +4,7 @@
 //! bytes' choosing, of any size and content, and now and then a stop.
 //! Whatever comes, the VMM never panics and writes nothing of guest memory
 //! but the response area; a request `decode` refuses (the guest breaking
-//! the contract) ends the VM `Exit::Refused`; and a response that doesn't
+//! the contract) ends the VM `Exit::Violation`; and a response that doesn't
 //! fit its call (`check_response`: a corrupted journal, a bug of ours) is the
 //! responder's error, never handed to the guest.
 #![no_main]
@@ -81,13 +81,13 @@ libfuzzer_sys::fuzz_target!(|bytes: &[u8]| {
         let after = &memory.writable()[..WATCHED];
         assert!(outside(after) == outside(&before), "a write outside the response");
         let Some(Ok(call)) = call else {
-            assert!(matches!(ran, Ok(Some(Ran::Exited(Exit::Refused(_))))), "not refused");
+            assert!(matches!(ran, Ok(Some(Ran::Exited(Exit::Violation(_))))), "not refused");
             return;
         };
         match (call, ran) {
             (Hypercall::Exit { code }, Ok(Some(Ran::Exited(Exit::Code(c))))) => assert_eq!(c, code),
             (Hypercall::Panic, Ok(Some(Ran::Exited(Exit::KernelPanic)))) => {}
-            (Hypercall::Send { channel, .. }, Ok(None)) if !channel.dialed() => {}
+            (Hypercall::Send { channel, .. }, Ok(None)) if !channel.is_dialed() => {}
             (call, ran) => {
                 let (head, len) = host.given.expect("the responder was asked");
                 let fits = check_response(&call, &head, len).is_ok();

@@ -160,7 +160,7 @@ pub enum Exit {
     /// exit no guest of ours makes: a write to the image, an MSR not its
     /// own, a triple fault): why. (A response that doesn't fit its call is
     /// the host's error, not this.)
-    Refused(String),
+    Violation(String),
 }
 
 /// A VM: its memory (the kernel's part and RAM, the image's metadata and
@@ -225,7 +225,7 @@ impl Vm {
                 // same.
                 Err(e) if e.errno() == libc::EFAULT => {
                     let why = "KVM_RUN's EFAULT: a guest access to the image's unmapped room, or the host unable to back guest memory";
-                    return Ok(Ran::Exited(Exit::Refused(why.into())));
+                    return Ok(Ran::Exited(Exit::Violation(why.into())));
                 }
                 exit => exit?,
             };
@@ -238,7 +238,7 @@ impl Vm {
                 VcpuExit::Debug(debug) => return Ok(Ran::Debug { pc: debug.pc, dr6: debug.dr6 }),
                 exit => {
                     let why = format!("an exit no guest of ours makes: {exit:?}");
-                    return Ok(Ran::Exited(Exit::Refused(why)));
+                    return Ok(Ran::Exited(Exit::Violation(why)));
                 }
             }
         }
@@ -262,7 +262,7 @@ pub fn hypercall(
     let request = request_len(port).map(|len| &shared.request[..len]);
     let call = match request.and_then(Hypercall::decode) {
         Ok(call) => call,
-        Err(why) => return Ok(Some(Ran::Exited(Exit::Refused(why)))),
+        Err(why) => return Ok(Some(Ran::Exited(Exit::Violation(why)))),
     };
     // Output (a SEND on a channel from boot: `decode` gives it no
     // address): all taken, nothing from outside.
@@ -826,7 +826,7 @@ fn create_vcpu(vm: &VmFd) -> Result<VcpuFd, Box<dyn Error>> {
 }
 
 /// The guest's MSRs, `GUEST_MSRS` and no other: its rdmsr or wrmsr of
-/// another exits here (`run`'s Refused) where KVM would have answered it,
+/// another exits here (`run`'s Violation) where KVM would have answered it,
 /// so a copy's saved state (`Cpu`) is all the guest could have set.
 fn msr_filter(vm: &VmFd) -> Result<(), Box<dyn Error>> {
     const BASE: u32 = MSR_LSTAR; // the lowest; the bases the highest

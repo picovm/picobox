@@ -273,7 +273,8 @@ pub fn run_with(
     let mut host = Counting { host, calls: Calls::default() };
     loop {
         let ran = vm.run(&mut host);
-        let failed = matches!(ran, Err(_) | Ok(Ran::Exited(Exit::KernelPanic | Exit::Refused(_))));
+        let failed =
+            matches!(ran, Err(_) | Ok(Ran::Exited(Exit::KernelPanic | Exit::Violation(_))));
         if failed && let Ok(report) = profile::report(vm) {
             eprint!("pbox: where the guest was:\n{report}");
         }
