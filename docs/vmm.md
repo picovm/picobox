@@ -201,7 +201,7 @@ itself, and EXIT has no response; a `Host` responds to the rest.
 | RECV (4) | a dialed one, a stream's or a datagram one's; or `CONTROL` | the most to take, at most `MAX_RECV` | 1 to peek (Linux's MSG_PEEK), or 0; on `CONTROL` 0 | - | how many came (0: the end), at most the most, then the bytes, on a datagram channel after the sender in `SOCKADDR_IN6_SIZE` bytes; or -errno (-EAGAIN: none yet); never waits. On `CONTROL`: with the time of `Source::now`, -EAGAIN for none yet (a live environment's, for a POLL on CONTROL; `pbox run -i` reads blocking), and the host may stop the VM after it |
 | SEND (5) | a dialed one; or one from boot, `CONTROL`, `STDOUT`, `STDERR`, or `CONSOLE` | - | 1 (TO) for an address first (a dialed one's alone: the kernel's, a datagram's), or 0 | the destination if TO, a sockaddr (its family says its length), then the bytes | how many the socket took, or -errno (-EAGAIN: none fit; a stream's with an address the host socket's own answer, Linux's -EISCONN); on `CONTROL`, `STDOUT`, `STDERR`, or `CONSOLE` their count, all taken (`Host::output`) |
 | HANGUP (6) | a dialed one | - | 0, 1, 2: a direction, Linux's SHUT_RD, SHUT_WR, SHUT_RDWR, the channel staying; 3: all of it, the channel gone (`How`) | - | a direction: the host's shutdown's 0 or -errno (a listener's, or an unconnected datagram socket's, -ENOTCONN, as Linux's); all of it: 0 |
-| POLL (7) | - | - | - | `Poll { channels, timeout }` (poll(2)'s order); on the wire the timeout first: a timeout (u64 ns, `FOREVER` for none), then a (channel, events) pair of u32s for each channel awaited (dialed ones, CONTROL), each once (the kernel's; `decode` doesn't check for repeats, harmless to the host), one at least; events: POLLIN, POLLOUT, and `EDGE` | 0, then a u32 of events for each pair, in its order (0: none yet); a channel with an error or hung up, or unknown (CONTROL never is), has all it awaits at once with POLLERR and POLLHUP, and an unknown one POLLNVAL too, and `EDGE` if it awaits one; a host poll that fails (more pollfds, two a pair, than the host's soft RLIMIT_NOFILE: a POLL our kernel never makes) answers its -errno, which `check_response` refuses: the host's error, ending the VM |
+| POLL (7) | - | - | - | `Poll { channels, timeout }` (poll(2)'s order); on the wire the timeout first: a timeout (u64 ns, `FOREVER` for none), then a (channel, events) pair of u32s for each channel awaited (dialed ones, CONTROL), each once (the kernel's; `decode` doesn't check for repeats, harmless to the host), one at least and at most `POLL_ROOM`; events: POLLIN, POLLOUT, and `EDGE` | 0, then a u32 of events for each pair, in its order (0: none yet); a channel with an error or hung up, or unknown (CONTROL never is), has all it awaits at once with POLLERR and POLLHUP, and an unknown one POLLNVAL too, and `EDGE` if it awaits one; a host poll that fails (more pollfds, two a pair, than the host's soft RLIMIT_NOFILE: a POLL our kernel never makes) answers its -errno, which `check_response` refuses: the host's error, ending the VM |
 | EXIT (8) | - | the program's exit code, its low byte (at most 255); or `KERNEL_PANIC` (256), a kernel panic, its line on the console before | - | - | none: the VM is done (after a panic `pbox` exits 255) |
 
 Why these calls: the
@@ -254,7 +254,7 @@ take its fields and read the bytes no more): an
 op it knows, each channel as its row says (a dialed one a `Channel`), each
 sockaddr an internet one exactly as `sockaddr` writes it (a SEND's at its data's start), a
 most at most `MAX_RECV`, a port within a u16, an exit code within a byte (or `KERNEL_PANIC`), flags within
-what their row has, a POLL's timeout and whole pairs (one at least, each
+what their row has, a POLL's timeout and whole pairs (one at least and at most `POLL_ROOM`, each
 CONTROL or a dialed channel, its events within POLLIN, POLLOUT, and `EDGE`).
 Any other
 request ends the VM, `Exit::Refused`, saying what it was (`pbox` reports it and exits 255).
@@ -293,7 +293,7 @@ RAM, never the kernel's first GiB (the call area's among it). The sites:
 | `Host::respond`, a RECV on CONTROL | `arg`, the most to read | `decode`: at most MAX_RECV |
 | `respond.rs`'s `send` (a SEND with an address) | the destination, at the data's start | `decode`: within the request's data, an internet sockaddr exactly as `sockaddr` writes it (its family says its length) |
 | `respond.rs`'s `recv` | `arg`, the most to take | `decode`: at most MAX_RECV, the response's room past a datagram's sender's |
-| `respond.rs`'s `wait` | the pairs' channels | `decode`: whole pairs, each CONTROL or a `Channel` |
+| `respond.rs`'s `wait` | the pairs' channels | `decode`: whole pairs, at most `POLL_ROOM`, each CONTROL or a `Channel` |
 | `Memory::give_back` | the free counts, a u16 a 2 MiB page of RAM | `free_runs`: only whether each is 512; an address from the count's index, whole pages within RAM, never the first |
 | `picobox-host/src/profile.rs`'s `kernel_word` (by its `word`: the trace, and `report`, where a failed run's guest was) | an address in the kernel's half | within `Vm::guest_memory`, or None |
 

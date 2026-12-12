@@ -292,7 +292,9 @@ impl Hypercall<'_> {
                         let known = number == CONTROL || dialed(number).is_some();
                         known && events & !AWAITABLE == 0
                     };
-                    if channels.is_empty() || !channels.iter().all(awaitable) {
+                    // As many as our kernel lists: the host allocates for each.
+                    let in_room = (1..=POLL_ROOM).contains(&channels.len());
+                    if !in_room || !channels.iter().all(awaitable) {
                         return None;
                     }
                     let timeout = u64::from_le_bytes(*timeout);

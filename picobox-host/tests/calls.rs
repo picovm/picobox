@@ -6,7 +6,7 @@
 
 use picobox_abi::*;
 use picobox_host::{Host, Live, Source, Then};
-use picobox_vmm::{Memory, Mmap, hypercall};
+use picobox_vmm::{Exit, Memory, Mmap, Ran, hypercall};
 use std::io::{self, Read, Write};
 use std::mem::offset_of;
 use std::net::{SocketAddr, TcpListener, UdpSocket};
@@ -171,14 +171,16 @@ fn request(op: u32, channel: u32, arg: u32, flags: u32, data: &[u8]) -> Vec<u8> 
     request
 }
 
-/// A POLL of as many pairs as a request holds, every one the same channel
-/// the host doesn't know (each answered ready at once), is answered
-/// within the response area: a word a pair, 131,068 bytes of its 262,104
-/// (with the soft fd limit at the hard one, as `pbox` raises it). Under a
-/// soft limit below its pollfds (two a pair) the host's poll fails, its
-/// -errno a response `check_response` refuses, so the host's error ends
-/// the VM, not a response of stale events. Our kernel lists each channel
-/// once: only a hostile guest's POLL comes to this.
+/// A POLL of POLL_ROOM pairs, the most our kernel lists, every one the
+/// same channel the host doesn't know (each answered ready at once), is
+/// answered within the response area: a word a pair (with the soft fd
+/// limit at the hard one, as `pbox` raises it). Under a soft limit below
+/// its pollfds (two a pair) the host's poll fails, its -errno a response
+/// `check_response` refuses, so the host's error ends the VM, not a
+/// response of stale events. One pair more, or as many as a request holds,
+/// is a request the kernel never makes, refused before the host allocates
+/// for it. Our kernel lists each channel once: only a hostile guest's POLL
+/// comes to this.
 #[test]
 fn the_largest_poll() {
     let rw = libc::PROT_READ | libc::PROT_WRITE;
@@ -186,16 +188,17 @@ fn the_largest_poll() {
     let ram = 2 << 20;
     let map = Mmap::new(RAM_START as usize + ram, rw, private | libc::MAP_NORESERVE, -1).unwrap();
     let mut memory = Memory::over(map, ram as u64);
-    let most = (MAX_SEND - size_of::<u64>()) / size_of::<[u8; 8]>();
-    let pairs = pair(5, libc::POLLIN).repeat(most);
-    let wait = request(POLL, 0, 0, 0, &[&FOREVER.to_le_bytes()[..], pairs.as_flattened()].concat());
     let area = HYPERCALL_AREA.0 as usize;
-    let port = (wait.len() as u32).to_le_bytes();
     let mut host = Live::new(Input(vec![], 0));
     let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
     assert_eq!(unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) }, 0);
-    // The call with the soft limit at `soft`, the limit as it was after.
-    let mut poll_under = |soft| {
+    // A POLL of `n` pairs with the soft limit at `soft`, the limit as it
+    // was after.
+    let mut poll_under = |n, soft| {
+        let pairs = pair(5, libc::POLLIN).repeat(n);
+        let timeout = &FOREVER.to_le_bytes()[..];
+        let wait = request(POLL, 0, 0, 0, &[timeout, pairs.as_flattened()].concat());
+        let port = (wait.len() as u32).to_le_bytes();
         let set = libc::rlimit { rlim_cur: soft, ..limit };
         assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &set) }, 0);
         memory.writable_mut()[area..][..wait.len()].copy_from_slice(&wait);
@@ -204,11 +207,17 @@ fn the_largest_poll() {
         let response = Response::read(&memory.writable()[area + offset_of!(Shared, response)..]);
         (ran, response)
     };
-    let (ran, response) = poll_under(limit.rlim_max);
+    let (ran, response) = poll_under(POLL_ROOM, limit.rlim_max);
     assert!(matches!(ran, Ok(None)), "{ran:?}");
     assert!(response.op == POLL && response.result >= 0, "{response:?}");
-    let (ran, _) = poll_under(1024); // systemd's
+    let (ran, _) = poll_under(POLL_ROOM, 1024); // systemd's
     assert!(ran.as_ref().is_err_and(|e| e.contains("result: -22")), "{ran:?}");
+    let most = (MAX_SEND - size_of::<u64>()) / size_of::<[u8; 8]>();
+    for n in [POLL_ROOM + 1, most] {
+        let (ran, _) = poll_under(n, 1024);
+        let refused = matches!(&ran, Ok(Some(Ran::Exited(Exit::Refused(why)))) if why.contains("never makes"));
+        assert!(refused, "{n} pairs: not refused");
+    }
 }
 
 /// The VMM is the boundary: a POLL the kernel never makes, of no pairs or
