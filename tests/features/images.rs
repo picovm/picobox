@@ -621,10 +621,10 @@ fn an_environment_round_trips_through_an_image() {
 /// an ARG, ENV, WORKDIR, a COPY of a file (one into WORKDIR as `.`, before
 /// any RUN made it) and of a directory, RUNs (one with a
 /// heredoc), and ENTRYPOINT. The image runs
-/// as the Dockerfile says, and a second build of it is the same image, its
-/// RUNs' files' times though made later (`oci::changes`' `newest`).
+/// as the Dockerfile says, and its RUNs replayed from their journals
+/// (`pbox build --replay`) make the same layers.
 #[test]
-fn a_dockerfile_builds_the_same_image_twice() {
+fn a_dockerfile_builds_and_replays() {
     let image = format!("localhost/pbox-test-build:{}", std::process::id());
     let dir = std::env::temp_dir().join(format!("pbox-build-{}", std::process::id()));
     remove(&dir);
@@ -634,7 +634,7 @@ fn a_dockerfile_builds_the_same_image_twice() {
     fs::write(dir.join("tree/sub/f"), "deep\n").unwrap();
     let dockerfile = format!(
         "FROM {}\nARG GREETING=hello\nENV A=1 B=\"two words\"\nWORKDIR /w\nCOPY hello .\nWORKDIR /app\nCOPY hello ./\n\
-        COPY tree/ /opt/tree/\nRUN echo \"$GREETING $A $B\" > out && rm /etc/group && test -n \"$SOURCE_DATE_EPOCH\"\n\
+        COPY tree/ /opt/tree/\nRUN echo \"$GREETING $A $B\" > out && rm /etc/group\n\
         RUN cat hello >> out && pwd >> out\nRUN cat >> out <<'EOS'\n$HOME\nEOS\n\
         ENTRYPOINT [\"sh\", \"-c\", \"cat out /opt/tree/sub/f /w/hello; ls /etc/group\"]\n",
         reference("busybox")
@@ -642,10 +642,8 @@ fn a_dockerfile_builds_the_same_image_twice() {
     fs::write(dir.join("Dockerfile"), dockerfile).unwrap();
     let context = dir.to_str().unwrap();
     let first = pbox(&["build", "-t", &image, context]);
-    // A second later, so its RUNs' files are newer (a dump's times are seconds).
-    std::thread::sleep(std::time::Duration::from_millis(1100));
-    let second = pbox(&["build", context]);
-    assert_eq!(first, second, "two builds");
+    // Its RUNs made again from their journals: the same layers.
+    pbox(&["build", "--replay", first.trim()]);
     let ran = Command::new(env!("CARGO_BIN_FILE_PICOBOX_CLI_pbox")).args(["run", &image]).output();
     let ran = ran.unwrap();
     let out = String::from_utf8_lossy(&ran.stdout);

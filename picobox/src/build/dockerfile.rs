@@ -48,13 +48,14 @@ pub fn instructions(text: &str) -> Result<Vec<Instruction>, String> {
         if !ends.is_empty() && args.starts_with("<<") {
             return Err(format!("line {}: RUN <<: a heredoc alone is not supported", i + 1));
         }
-        for end in ends {
+        for (end, tabs) in ends {
             loop {
                 let Some((_, l)) = lines.next() else {
                     return Err(format!("line {}: heredoc {end} never ends", i + 1));
                 };
                 args.extend(["\n", l]);
-                if l == end {
+                let bare = if tabs { l.trim_start_matches('\t') } else { l };
+                if bare == end {
                     break;
                 }
             }
@@ -64,9 +65,11 @@ pub fn instructions(text: &str) -> Result<Vec<Instruction>, String> {
     Ok(all)
 }
 
-/// The words that end the heredocs a command opens (`<<EOF`, `<<'EOF'`,
-/// `<<"EOF"`), in order. A here-string (`<<<`) is none.
-fn heredocs(command: &str) -> Vec<String> {
+/// The heredocs a command opens (`<<EOF`, `<<'EOF'`, `<<"EOF"`, `<<-EOF`), in
+/// order: each one's ending word, and whether its lines' leading tabs go
+/// (`<<-`, so the end may be indented by tabs). A here-string (`<<<`) is
+/// none.
+fn heredocs(command: &str) -> Vec<(String, bool)> {
     let mut found = Vec::new();
     let mut rest = command;
     while let Some(at) = rest.find("<<") {
@@ -75,10 +78,12 @@ fn heredocs(command: &str) -> Vec<String> {
             rest = rest.trim_start_matches('<');
             continue;
         }
-        let word = rest.trim_start_matches(['\'', '"']);
-        let len = word.find(|c: char| !c.is_ascii_alphanumeric() && c != '_').unwrap_or(word.len());
+        let tabs = rest.starts_with('-');
+        let word = rest.trim_start_matches('-').trim_start_matches(['\'', '"']);
+        let in_word = |c: char| c.is_ascii_alphanumeric() || "_-.".contains(c);
+        let len = word.find(|c: char| !in_word(c)).unwrap_or(word.len());
         if len > 0 {
-            found.push(word[..len].to_owned());
+            found.push((word[..len].to_owned(), tabs));
         }
     }
     found
@@ -114,6 +119,8 @@ pub fn words(args: &str, vars: &HashMap<String, String>) -> Result<Vec<String>, 
             (None, '\'' | '"') => quote = Some(c),
             (Some(q), c) if c == q => quote = None,
             (Some('\''), c) => word.push(c),
+            // In double quotes, `\` escapes only `"`, `$` and itself.
+            (Some('"'), '\\') if !matches!(chars.peek(), Some('"' | '$' | '\\')) => word.push(c),
             (_, '\\') => word.extend(chars.next()),
             (_, '$') => word.push_str(&variable(&mut chars, vars)?),
             (_, c) => word.push(c),
@@ -184,6 +191,8 @@ mod tests {
             ]
         );
         assert_eq!(parsed("RUN cat <<<word\n"), [pair("RUN", "cat <<<word")]);
+        let tabbed = "RUN cat <<-END-X\n\tbody\n\tEND-X\n";
+        assert_eq!(parsed(tabbed), [pair("RUN", "cat <<-END-X\n\tbody\n\tEND-X")]);
         assert!(instructions("RUN cat <<EOF\nnever\n").unwrap_err().contains("never ends"));
         assert!(instructions("RUN <<EOF\necho\nEOF\n").unwrap_err().contains("alone"));
         assert!(instructions("COPY <<EOF /f\nx\nEOF\n").unwrap_err().contains("RUN's only"));
@@ -205,6 +214,7 @@ mod tests {
         assert_eq!(w(r#"K="v w" L='$A' M=$A"#), ["K=v w", "L=$A", "M=x y"]);
         assert_eq!(w(r#"PATH="/opt/bin:${P}" Q=$P/x"#), ["PATH=/opt/bin:/bin", "Q=/bin/x"]);
         assert_eq!(w(r#"a\ b "\"" $ '' $NONE"#), ["a b", "\"", "$", "", ""]);
+        assert_eq!(w(r#""x\y\$" z\y"#), ["x\\y$", "zy"]);
         assert!(words("'open", &v).is_err());
         assert!(words("${A:-x}", &v).is_err());
     }

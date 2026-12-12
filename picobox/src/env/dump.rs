@@ -40,7 +40,7 @@ impl Env {
         };
         let reference = oci::qualified(reference)?;
         let copy = self.branch()?;
-        let layer = copy.changed(|dump, listing| oci::changes(data, &base, dump, listing, None));
+        let layer = copy.changed(|dump, listing| oci::changes(data, &base, dump, listing));
         let stopped = copy.stop();
         let layer = layer?;
         stopped?;

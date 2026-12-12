@@ -16,7 +16,7 @@ use std::error::Error;
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Write};
 use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// A layer's media type, as `import::layer` reads it: a plain tar.
 const TAR: &str = "application/vnd.oci.image.layer.v1.tar";
@@ -223,23 +223,17 @@ fn join(path: &str, name: &str) -> String {
     if path.is_empty() { name.to_owned() } else { format!("{path}/{name}") }
 }
 
-/// Write to `out` a layer of the host's files (`pbox build`'s COPY): each
-/// of `files`, a host path (followed, if a symlink) and its path in the
-/// layer, a directory as what is in it, not itself (its place keeps the
-/// image's directory, or is made 0755). Entries are root's, of their file's
-/// mode and mtime, by name, so the same files make the same layer;
-/// symlinks under a directory stay symlinks; sockets, fifos and devices are
-/// left out.
-pub(crate) fn host_files(
-    files: &[(PathBuf, String)],
-    out: impl Write,
-) -> Result<(), Box<dyn Error>> {
+/// Write to `out` a layer of the host's file or directory `path` (followed,
+/// if a symlink) as `name` (`pbox build`'s COPY), a directory as what is in
+/// it, not itself (its place keeps the image's directory, or is made 0755).
+/// Entries are root's, of their file's mode and mtime, by name, so the
+/// same files make the same layer; symlinks under a directory stay
+/// symlinks; sockets, fifos and devices are left out.
+pub(crate) fn host_files(path: &Path, name: &str, out: impl Write) -> Result<(), Box<dyn Error>> {
     let mut tar = tar::Builder::new(out);
-    // A worklist, as `layer`'s: each host path, its metadata, its name.
-    let mut todo = Vec::new();
-    for (path, name) in files.iter().rev() {
-        todo.push((path.clone(), fs::metadata(path)?, name.clone(), true));
-    }
+    // A worklist, as `layer`'s: each host path, its metadata, its name, and
+    // whether it is `path` itself.
+    let mut todo = vec![(path.to_owned(), fs::metadata(path)?, name.to_owned(), true)];
     while let Some((path, meta, name, top)) = todo.pop() {
         let perm = Perm { mode: meta.mode(), uid: 0, gid: 0 };
         let mut header = header(&perm, meta.mtime() * 1_000_000_000);
@@ -264,23 +258,18 @@ pub(crate) fn host_files(
             tar.append_data(&mut header, &name, File::open(&path)?)?;
         }
     }
-    tar.into_inner()?.flush()?;
-    Ok(())
+    Ok(tar.finish()?)
 }
 
 /// Write to `out` the layer of a run's changes over `image` (its files, as
 /// `store::layers` maps them), as a tar `import::layer` reads: from the
 /// image, what a rename or move put elsewhere (`Writer::directory`); then
 /// `dump`'s entries, so a file changed in a moved directory is the dump's;
-/// then a whiteout for each of the image's names gone. With `newest`
-/// (seconds since 1970), no entry of the dump's is newer (BuildKit's
-/// SOURCE_DATE_EPOCH): `pbox build`'s, whose guest clock reads the host's
-/// once a command comes, so that the same build makes the same layer.
+/// then a whiteout for each of the image's names gone.
 pub(crate) fn layer(
     image: &[Layer],
     dump: impl Read,
     listing: &[u8],
-    newest: Option<u64>,
     out: impl Write,
 ) -> Result<(), Box<dyn Error>> {
     let (meta, blocks) = image.split_last().ok_or("an image without metadata")?;
@@ -302,9 +291,6 @@ pub(crate) fn layer(
         }
         let path = entry.path()?.into_owned();
         let mut header = entry.header().clone();
-        if let Some(newest) = newest {
-            header.set_mtime(header.mtime()?.min(newest));
-        }
         let kind = header.entry_type();
         if kind.is_hard_link() || kind.is_symlink() {
             let target = entry.link_name()?.ok_or("a link to nothing")?.into_owned();
@@ -335,7 +321,7 @@ pub fn manifest(
     listing: &[u8],
 ) -> Result<String, Box<dyn Error>> {
     let reference = qualified(reference)?;
-    let layer = changes(data, base, dump, listing, None)?;
+    let layer = changes(data, base, dump, listing)?;
     layered(data, base, &reference, layer)
 }
 
@@ -354,17 +340,16 @@ pub(crate) fn layered(
     Ok(hex)
 }
 
-/// The layer of a run's changes over manifest `base` (`layer`, no entry
-/// newer than `newest`), stored (`store_tar`): its hex and size.
+/// The layer of a run's changes over manifest `base` (`layer`), stored
+/// (`store_tar`): its hex and size.
 pub(crate) fn changes(
     data: &Path,
     base: &str,
     dump: impl Read,
     listing: &[u8],
-    newest: Option<u64>,
 ) -> Result<(String, u64), Box<dyn Error>> {
     let image = store::layers(data, base)?;
-    store_tar(data, |out| layer(&image, dump, listing, newest, out))
+    store_tar(data, |out| layer(&image, dump, listing, out))
 }
 
 /// A layer's blob, the plain tar `write` writes, stored by its digest, so
@@ -441,17 +426,6 @@ pub(crate) fn name_stored(data: &Path, reference: &str, hex: &str) -> Result<(),
         return Err(format!("{reference}: a blob of its image is gone: run it again").into());
     }
     edit_names(data, |names| name(names, reference, hex))
-}
-
-/// The file at `path` (from the root, symlinks followed) in `image` (as
-/// `store::layers` maps it), if it is one: `pbox build`'s /etc/passwd.
-pub(crate) fn file(image: &[Layer], path: &str) -> Option<Vec<u8>> {
-    let (meta, blocks) = image.split_last()?;
-    let base = Base { meta: Meta::new(meta), blocks };
-    let ino = base.meta.walk(ROOT, path.as_bytes())?;
-    let inode = &base.meta.dinodes[ino as usize];
-    let is_file = base.meta.mode(ino) & S_IFMT == S_IFREG;
-    is_file.then(|| base.data(inode).to_vec())
 }
 
 /// `value` stored as a blob, by its digest: its hex and size.

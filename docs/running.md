@@ -749,27 +749,22 @@ reads a logical line an instruction (continuations joined, comments
 dropped), its words split at whitespace outside quotes (`'...'` as it
 is; `"..."` and a bare word with `$NAME` and `${NAME}` substituted from
 the ARGs, the config's ENV over them); a RUN's heredocs after its
-command (`cat > f <<'EOF'`) go to the shell with it. In order:
+command (`cat > f <<'EOF'`, `<<-EOF`) go to the shell with it. In order:
 
-- `FROM <image>`: from the store, pulled if missing (as `pbox run` finds
-  one); the reference and the digest it resolved to go in the record
-  (`from`).
+- `FROM <image>` (only ARGs before it): from the store, pulled if
+  missing (as `pbox run` finds one); the reference and the digest it
+  resolved to go in the record (`from`).
 - `RUN <command>` (the shell form by `/bin/sh -c`, or the exec form):
   the image so far is stored and converted (as a pull's) and started as
-  an environment, the command run in it by an exec with the config's
-  environment, the ARGs no ENV sets, and `SOURCE_DATE_EPOCH` (the base's
-  `created`), in WORKDIR (init makes it if missing). Under a USER other
-  than root it runs by the image's `runuser -u <user> --`, HOME the
-  user's from /etc/passwd unless an ENV sets it. A command that fails
+  an environment, the command run in it by an exec with the ARGs and the
+  config's environment, in WORKDIR (init makes it if missing). Under a
+  USER other than root it runs by the image's `runuser -u <user> --`,
+  which sets HOME and the rest from /etc/passwd. A command that fails
   ends the build, its exit code in the message. Its changes are then the
-  next layer, as `pbox image`'s (`Env::changed`, `oci::changes`), no
-  file newer than the base's `created`: an exec brings the host's time
-  into the guest's clock (`time.md`), so otherwise no two builds made
-  the same layer; `SOURCE_DATE_EPOCH` has Python's compileall (pip's)
-  write .pycs checked by hash, which the clamp leaves valid
-  (a known difference from Linux). The environment stops; its journal, `<line>.journal`,
-  is the build's record. (`env::start` forks, so the build first waits
-  for the last exec's stdin thread to end.)
+  next layer, as `pbox image`'s (`Env::changed`, `oci::changes`), its
+  files' times the build's own, as docker's. The environment stops; its
+  journal, `<line>.journal`, is the build's record. (`env::start` forks,
+  so the build first waits for the last exec's stdin thread to end.)
 - `COPY <src> <dest>`: a layer the host makes from the context
   (`oci::host_files`), no guest. A directory's contents go into `<dest>`;
   a file goes to `<dest>`, or into it if it ends in `/` or `.`, or is a
@@ -777,7 +772,7 @@ command (`cat > f <<'EOF'`) go to the shell with it. In order:
   WORKDIR; directories made for it are 0755, root's. Entries are root's,
   keep their file's mode and mtime, and go in name order; symlinks under
   a directory stay symlinks, and a source must resolve inside the
-  context.
+  context (a symlink is copied by its own name).
 - `ENV K=V...`, `ARG K[=V]...` (`--build-arg`'s value, else its default,
   else empty; one scope, before FROM and after), `WORKDIR`, `USER`,
   `ENTRYPOINT` (which drops the base image's CMD, as docker's does): the
@@ -788,12 +783,18 @@ command (`cat > f <<'EOF'`) go to the shell with it. In order:
   `${...}` forms, a `.dockerignore`, and every other instruction (`ADD`,
   `CMD`, `LABEL`, `HEALTHCHECK`, ...).
 
-The config's `created` stays the base's, so the same Dockerfile and
-context give the same digest (`a_dockerfile_builds_the_same_image_twice`);
-no history is written. The record ends in `builds/<manifest hex>/` in the
-data directory (a build of the same image replaces it); a build that
-fails keeps none. `pbox gc` neither reads nor removes `builds/`
-(a known gap).
+The config's `created` stays the base's; no history is written. The
+record ends in `builds/<manifest hex>/` in the data directory (a build of
+the same image replaces it; one that fails keeps none), with `runs`, a
+line a RUN: the journal index after its command, its layer's digest, and
+its journal. A build is reproduced exactly by replaying them, whatever
+its commands fetched and whenever they ran: `pbox build --replay
+sha256:<hex>` (`build::replay`) starts each RUN's environment from its
+journal, replayed to the end of the command (`env::replay`, as `pbox
+replay --at`), dumps its changes again, and checks each layer's digest
+is the build's (`a_dockerfile_builds_and_replays`). Two builds of one
+Dockerfile differ in their RUNs' file times, as docker's do. `pbox gc`
+neither reads nor removes `builds/` (a known gap).
 
 ## Seeing a GUI program
 

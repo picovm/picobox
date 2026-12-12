@@ -2,15 +2,15 @@
 //! docker. Each instruction makes the next layer or changes the config:
 //! FROM's image from the store (pulled if missing); a RUN in a new
 //! environment of the image so far, its changes then a layer (`Env::changed`,
-//! an earlier change's), its journal kept as the build's record; a COPY's layer made
-//! on the host from the context. `docs/running.md` has what is supported:
-//! the instructions and forms the benchmarks' Dockerfiles use, the rest
-//! refused with a message.
+//! an earlier change's), its journal kept as the build's record, from which `replay`
+//! makes the layer again; a COPY's layer made on the host from the
+//! context. `docs/running.md` has what is supported: the instructions and
+//! forms the benchmarks' Dockerfiles use, the rest refused with a message.
 
 mod dockerfile;
 
 use crate::env;
-use crate::journal::Header;
+use crate::journal::{self, Header};
 use crate::oci::{self, Manifest};
 use crate::store;
 use dockerfile::{Instruction, command, instructions, words};
@@ -25,11 +25,11 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Build the image `dockerfile` describes, its COPYs from `context`, the
-/// ARGs `build_args` (`K=V`) give; named `tag` if one is given. Each RUN's
-/// journal is kept in `builds/<manifest hex>/<line>.journal` of the data
-/// directory, beside `from`, the FROM's reference and the digest it
-/// resolved to (a build that fails keeps none). Returns the image's
-/// manifest digest (hex).
+/// ARGs `build_args` (`K=V`) give; named `tag` if one is given. Its record,
+/// kept in `builds/<manifest hex>/` of the data directory (a build that
+/// fails keeps none): `from`, the FROM's reference and the digest it
+/// resolved to; each RUN's journal, `<line>.journal`; and `runs`, a line a
+/// RUN, for `replay`. Returns the image's manifest digest (hex).
 pub fn build(
     data: &Path,
     dockerfile: &Path,
@@ -49,78 +49,126 @@ pub fn build(
         let (k, v) = arg.split_once('=').ok_or(format!("--build-arg {arg}: not K=V"))?;
         given.insert(k.to_owned(), v.to_owned());
     }
-    let mut b = Building {
-        data,
-        context: fs::canonicalize(context)?,
-        image: None,
-        given,
-        args: HashMap::new(),
-        workdirs: Vec::new(),
-        record: store::aside(&data.join("builds/build")),
-    };
-    fs::create_dir_all(&b.record)?;
-    let built = all.iter().try_for_each(|i| {
-        let first = i.args.lines().next().unwrap_or_default();
-        eprintln!("pbox build: line {}: {} {first}", i.line, i.keyword);
-        b.step(i).map_err(|e| format!("line {}: {}: {e}", i.line, i.keyword).into())
-    });
-    let named = built.and_then(|()| {
-        let hex = b.image.as_mut().ok_or("no FROM")?.store(data)?;
+    let record = store::aside(&data.join("builds/build"));
+    fs::create_dir_all(&record)?;
+    let built = build_in(data, &all, context, given, &record).and_then(|mut b| {
+        let hex = b.image.store(data)?;
         if let Some(tag) = &tag {
             oci::name_stored(data, tag, &hex)?;
         }
+        fs::write(record.join("runs"), b.runs.concat())?;
         Ok(hex)
     });
-    let hex = match named {
+    let hex = match built {
         Ok(hex) => hex,
         Err(e) => {
-            let _ = fs::remove_dir_all(&b.record);
+            let _ = fs::remove_dir_all(&record);
             return Err(e);
         }
     };
     let kept = data.join("builds").join(&hex);
     let _ = fs::remove_dir_all(&kept); // an earlier build's of the same image
-    fs::rename(&b.record, &kept)?;
+    fs::rename(&record, &kept)?;
     Ok(hex)
 }
 
-/// A build under way.
+/// The build of `all` up to its image's storing: the ARGs before FROM,
+/// FROM, then each instruction a step, logged on stderr as it starts.
+fn build_in<'a>(
+    data: &'a Path,
+    all: &[Instruction],
+    context: &Path,
+    given: HashMap<String, String>,
+    record: &'a Path,
+) -> Result<Building<'a>, Box<dyn Error>> {
+    let mut args = HashMap::new();
+    let mut all = all.iter().inspect(|i| {
+        let first = i.args.lines().next().unwrap_or_default();
+        eprintln!("pbox build: line {}: {} {first}", i.line, i.keyword);
+    });
+    let at = |i: &Instruction, e: Box<dyn Error>| format!("line {}: {}: {e}", i.line, i.keyword);
+    let from = loop {
+        let i = all.next().ok_or("no FROM")?;
+        match i.keyword.as_str() {
+            "ARG" => {
+                let words = words(&i.args, &args)?;
+                declare(&mut args, &given, &words)
+            }
+            "FROM" => break i,
+            _ => return Err(at(i, "before FROM".into()).into()),
+        }
+    };
+    let image = self::from(data, &words(&from.args, &args)?, record).map_err(|e| at(from, e))?;
+    let context = fs::canonicalize(context)?;
+    let mut b = Building {
+        data,
+        context,
+        image,
+        given,
+        args,
+        workdirs: Vec::new(),
+        record,
+        runs: Vec::new(),
+    };
+    for i in all {
+        b.step(i).map_err(|e| at(i, e))?;
+    }
+    Ok(b)
+}
+
+/// FROM `words`: the image, from the store (pulled if missing), its
+/// reference and digest in the record's `from`.
+fn from(data: &Path, words: &[String], record: &Path) -> Result<Manifest, Box<dyn Error>> {
+    let [reference] = words else {
+        let why = "multi-stage builds are not supported, nor FROM's flags";
+        return Err(format!("{}: {why}", words.join(" ")).into());
+    };
+    let (hex, _) = store::image(data, reference)?;
+    eprintln!("pbox build: FROM {reference}: sha256:{hex}");
+    fs::write(record.join("from"), format!("{reference} sha256:{hex}\n"))?;
+    Manifest::read(data, &hex)
+}
+
+/// ARG's `words` into `args`: each `K` or `K=default`, its value
+/// `--build-arg`'s (`given`), else its default, else empty.
+fn declare(args: &mut HashMap<String, String>, given: &HashMap<String, String>, words: &[String]) {
+    for arg in words {
+        let (name, default) = arg.split_once('=').unwrap_or((arg, ""));
+        let value = given.get(name).map_or(default, String::as_str);
+        args.insert(name.into(), value.into());
+    }
+}
+
+/// A build after its FROM.
 struct Building<'a> {
     data: &'a Path,
     /// The context, its symlinks resolved.
     context: PathBuf,
-    /// The image so far: none before FROM.
-    image: Option<Manifest>,
+    /// The image so far.
+    image: Manifest,
     /// `--build-arg`s.
     given: HashMap<String, String>,
-    /// The ARGs declared so far, with their values (given, or their
-    /// defaults): one scope, before FROM and after.
+    /// The ARGs declared so far, with their values: one scope, before FROM
+    /// and after.
     args: HashMap<String, String>,
     /// The WORKDIRs given (layer paths), directories though no RUN made them.
     workdirs: Vec<String>,
     /// Where the RUNs' journals go until the image is made.
-    record: PathBuf,
+    record: &'a Path,
+    /// The record's `runs`, a line a RUN: the journal index after its
+    /// command, its layer's hex, and its journal's name.
+    runs: Vec<String>,
 }
 
 impl Building<'_> {
     fn step(&mut self, i: &Instruction) -> Result<(), Box<dyn Error>> {
         let args = i.args.as_str();
         let vars = self.vars();
-        if i.keyword == "FROM" {
-            return self.from(&words(args, &vars)?);
-        }
-        if i.keyword == "ARG" {
-            for arg in words(args, &vars)? {
-                let (name, default) = arg.split_once('=').unwrap_or((&arg, ""));
-                let value = self.given.get(name).map_or(default, String::as_str);
-                self.args.insert(name.into(), value.into());
-            }
-            return Ok(());
-        }
-        let image = self.image.as_mut().ok_or("before FROM")?;
-        let config = &mut image.config["config"];
+        let config = &mut self.image.config["config"];
         match i.keyword.as_str() {
-            "RUN" => return self.run(i.line, args),
+            "FROM" => return Err("a second FROM: multi-stage builds are not supported".into()),
+            "ARG" => declare(&mut self.args, &self.given, &words(args, &vars)?),
+            "RUN" => return self.run(i.line, args, vars),
             "COPY" => return self.copy(&words(args, &vars)?),
             "ENV" => {
                 for word in words(args, &vars)? {
@@ -130,11 +178,10 @@ impl Building<'_> {
             }
             "WORKDIR" => {
                 let [dir] = &words(args, &vars)?[..] else { return Err("one directory".into()) };
-                let dir: PathBuf = Path::new(workdir(config)).join(dir).components().collect();
-                let dir = dir.to_string_lossy();
+                let dir = layer_path(config, dir);
                 // Made by init if missing, at the next RUN's start or the image's.
-                config["WorkingDir"] = dir.as_ref().into();
-                self.workdirs.push(dir.trim_start_matches('/').to_owned());
+                config["WorkingDir"] = format!("/{dir}").into();
+                self.workdirs.push(dir);
             }
             "USER" => config["User"] = args.into(),
             "ENTRYPOINT" => {
@@ -150,87 +197,67 @@ impl Building<'_> {
     /// ENV over them.
     fn vars(&self) -> HashMap<String, String> {
         let mut vars = self.args.clone();
-        if let Some(image) = &self.image {
-            let env = image.config["config"]["Env"].as_array().into_iter().flatten();
-            for (k, v) in env.filter_map(|e| e.as_str()?.split_once('=')) {
-                vars.insert(k.into(), v.into());
-            }
+        let env = self.image.config["config"]["Env"].as_array().into_iter().flatten();
+        for (k, v) in env.filter_map(|e| e.as_str()?.split_once('=')) {
+            vars.insert(k.into(), v.into());
         }
         vars
     }
 
-    fn from(&mut self, words: &[String]) -> Result<(), Box<dyn Error>> {
-        let multi_stage = "multi-stage builds are not supported";
-        if self.image.is_some() {
-            return Err(format!("a second FROM: {multi_stage}").into());
-        }
-        let [reference] = words else {
-            return Err(format!("{}: {multi_stage}, nor FROM's flags", words.join(" ")).into());
-        };
-        let (hex, _) = store::image(self.data, reference)?;
-        eprintln!("pbox build: FROM {reference}: sha256:{hex}");
-        fs::write(self.record.join("from"), format!("{reference} sha256:{hex}\n"))?;
-        self.image = Some(Manifest::read(self.data, &hex)?);
-        Ok(())
-    }
-
     /// The image so far stored: its manifest's hex and its files, mapped.
     fn stored(&mut self) -> Result<(String, Vec<crate::Layer>), Box<dyn Error>> {
-        let hex = self.image.as_mut().unwrap().store(self.data)?;
+        let hex = self.image.store(self.data)?;
         let layers = store::layers(self.data, &hex)?;
         Ok((hex, layers))
     }
 
-    /// RUN: `args` run in a new environment of the image so far, as its
-    /// config's user (by the image's `runuser`), with its variables, the
-    /// ARGs no ENV sets, and SOURCE_DATE_EPOCH; what it changed the next
-    /// layer. Its journal is `<line>.journal` in the record.
-    fn run(&mut self, line: usize, args: &str) -> Result<(), Box<dyn Error>> {
+    /// RUN: `args` run in a new environment of the image so far, with
+    /// `vars` (the ARGs and the config's ENV), as the config's USER by the
+    /// image's `runuser` (which sets HOME and the rest from /etc/passwd);
+    /// what it changed the next layer. Its journal is `<line>.journal` in
+    /// the record.
+    fn run(
+        &mut self,
+        line: usize,
+        args: &str,
+        vars: HashMap<String, String>,
+    ) -> Result<(), Box<dyn Error>> {
         if args.starts_with("--") {
             return Err("RUN's flags (--mount) are not supported".into());
         }
         let mut argv = command(args);
-        let (hex, layers) = self.stored()?;
-        let config = oci::config(self.data, &hex)?;
-        // No file of its layer newer than the image was made (`oci::changes`),
-        // and SOURCE_DATE_EPOCH saying so: Python's compileall then writes
-        // .pycs checked by hash, not by their sources' (clamped) times.
-        let created = config.created / 1_000_000_000;
-        let set =
-            |name: &str| config.env.iter().any(|e| e.split_once('=').unwrap_or_default().0 == name);
-        let unset = self.args.iter().filter(|(name, _)| !set(name));
-        let mut vars: Vec<String> = unset.map(|(k, v)| format!("{k}={v}")).collect();
-        vars.push(format!("SOURCE_DATE_EPOCH={created}"));
-        let user = self.image.as_ref().unwrap().config["config"]["User"].as_str();
-        let user = user.unwrap_or_default().split(':').next().unwrap_or_default();
+        let user = self.image.config["config"]["User"].as_str().unwrap_or_default();
+        let user = user.split(':').next().unwrap_or_default();
         if !["", "root", "0"].contains(&user) {
             argv.splice(0..0, ["runuser", "-u", user, "--"].map(String::from));
-            // HOME is the user's, as docker sets it, unless an ENV sets it.
-            if let Some(home) = home(&layers, user).filter(|_| !set("HOME")) {
-                vars.push(format!("HOME={home}"));
-            }
         }
+        let vars: Vec<String> = vars.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        let (hex, layers) = self.stored()?;
         // Its own command: none needed, the RUN is an exec.
-        let run = config.run(vec!["true".into()]);
-        let journal = self.record.join(format!("{line}.journal"));
+        let run = oci::config(self.data, &hex)?.run(vec!["true".into()]);
+        let name = format!("{line}.journal");
+        let journal = self.record.join(&name);
         let journal = journal.to_str().ok_or("a data directory not UTF-8")?;
         let opts = env::Options { journal: Some(journal), ..Default::default() };
         one_thread()?;
         let header = Header { image: hex.clone(), run };
         let env = env::start(self.data, &format!("sha256:{hex}"), &layers, header, &opts)?;
         let data = self.data;
-        let made = (|| {
+        let made = (|| -> Result<_, Box<dyn Error>> {
             let out = &mut io::stderr(); // stdout is the image's digest
             let err = &mut io::stderr();
-            let (code, _) = env.exec("", &argv, &vars, false, Box::new(io::empty()), out, err)?;
+            let (code, at) = env.exec("", &argv, &vars, false, Box::new(io::empty()), out, err)?;
             if code != 0 {
                 return Err(format!("exit code {code}").into());
             }
-            env.changed(|dump, listing| oci::changes(data, &hex, dump, listing, Some(created)))
+            let layer = env.changed(|dump, listing| oci::changes(data, &hex, dump, listing))?;
+            Ok((at, layer))
         })();
         let stopped = env.stop();
-        self.image.as_mut().unwrap().push(made?)?;
-        Ok(stopped?)
+        let (at, layer) = made?;
+        stopped?;
+        self.runs.push(format!("{at} {} {name}\n", layer.0));
+        self.image.push(layer)
     }
 
     /// COPY `<src> <dest>`, from the context into a layer the host makes
@@ -244,25 +271,24 @@ impl Building<'_> {
         let [src, dest] = words else {
             return Err("more than one source is not supported".into());
         };
-        let path = fs::canonicalize(self.context.join(src.trim_start_matches('/')))
-            .map_err(|e| format!("{src}: {e}"))?;
-        if !path.starts_with(&self.context) {
+        let path = self.context.join(src.trim_start_matches('/'));
+        let real = fs::canonicalize(&path).map_err(|e| format!("{src}: {e}"))?;
+        if !real.starts_with(&self.context) {
             return Err(format!("{src}: outside the context").into());
         }
-        let config = &self.image.as_ref().unwrap().config["config"];
-        // `.` and `..` resolved, the root's slash dropped: a layer's path.
-        let at: PathBuf = Path::new(workdir(config)).join(dest).components().collect();
-        let at = at.to_string_lossy().trim_start_matches('/').to_owned();
+        let at = layer_path(&self.image.config["config"], dest);
         let slash = dest.ends_with('/') || dest == "." || dest.ends_with("/.");
         let named_dir = slash || self.workdirs.contains(&at);
-        let into = !path.is_dir() && (named_dir || self.is_dir(&at)?);
+        let is_file = !real.is_dir();
+        let into = is_file && (named_dir || self.is_dir(&at)?);
+        // A symlink copied by its own name, not its target's.
         let name = path.file_name().unwrap_or_default().to_string_lossy();
-        let target = if into { format!("{at}/{name}") } else { at };
-        let layer = oci::store_tar(self.data, |out| oci::host_files(&[(path, target)], out))?;
-        self.image.as_mut().unwrap().push(layer)
+        let target = if into { join(&at, &name) } else { at };
+        let layer = oci::store_tar(self.data, |out| oci::host_files(&real, &target, out))?;
+        self.image.push(layer)
     }
 
-    /// Whether the image so far has a directory at `path` (from the root).
+    /// Whether the image so far has a directory at `path` (a layer path).
     fn is_dir(&mut self, path: &str) -> Result<bool, Box<dyn Error>> {
         let (_, layers) = self.stored()?;
         let meta = Meta::new(layers.last().unwrap());
@@ -271,9 +297,49 @@ impl Building<'_> {
     }
 }
 
-/// A config's WORKDIR, `/` if it has none.
-fn workdir(config: &Value) -> &str {
-    config["WorkingDir"].as_str().filter(|d| !d.is_empty()).unwrap_or("/")
+/// `pbox build --replay`: each RUN of the build of manifest `hex` made again
+/// from its journal (an environment replayed to the end of its command,
+/// `env::replay`, and its changes dumped), and checked to give the layer the
+/// build made. So a build is reproduced exactly, its file times too,
+/// whatever its commands fetched.
+pub fn replay(data: &Path, hex: &str) -> Result<(), Box<dyn Error>> {
+    let record = data.join("builds").join(hex);
+    let runs = fs::read_to_string(record.join("runs"))?;
+    for run in runs.lines() {
+        let fields: Vec<&str> = run.split(' ').collect();
+        let [at, layer, name] = fields[..] else { return Err(format!("runs: {run:?}").into()) };
+        let journal = record.join(name);
+        let journal = journal.to_str().ok_or("a data directory not UTF-8")?;
+        let (header, _) = journal::parse(&journal::read(journal.as_ref())?)?;
+        one_thread()?;
+        let env = env::replay(data, journal, at.parse()?, None)?;
+        let made = env.changed(|dump, listing| oci::changes(data, &header.image, dump, listing));
+        let stopped = env.stop();
+        // The replay's own journal, a branch of the build's.
+        let _ = fs::remove_file(format!("{journal}.{}", env.name()));
+        let (again, _) = made?;
+        stopped?;
+        if again != layer {
+            return Err(
+                format!("{name}: replayed, its layer is {again}, the build's {layer}").into()
+            );
+        }
+        eprintln!("pbox build: {name}: the same layer, sha256:{layer}");
+    }
+    Ok(())
+}
+
+/// `dest` as a layer's path: from a config's WORKDIR if relative, `.` and
+/// `..` resolved, without the root's slash.
+fn layer_path(config: &Value, dest: &str) -> String {
+    let workdir = config["WorkingDir"].as_str().filter(|d| !d.is_empty()).unwrap_or("/");
+    let path: PathBuf = Path::new(workdir).join(dest).components().collect();
+    path.to_string_lossy().trim_start_matches('/').to_owned()
+}
+
+/// `path`'s child `name`, as a layer's path.
+fn join(path: &str, name: &str) -> String {
+    if path.is_empty() { name.to_owned() } else { format!("{path}/{name}") }
 }
 
 /// Set variable `key` in a config's Env, in its place if it has one.
@@ -291,17 +357,9 @@ fn set_env(config: &mut Value, key: &str, value: &str) {
     }
 }
 
-/// `user`'s home in `image`'s /etc/passwd, if it has a line.
-fn home(image: &[crate::Layer], user: &str) -> Option<String> {
-    let passwd = oci::file(image, "etc/passwd")?;
-    let passwd = String::from_utf8_lossy(&passwd);
-    let line = passwd.lines().find(|line| line.split(':').next() == Some(user))?;
-    Some(line.split(':').nth(5)?.to_owned())
-}
-
-/// `env::start` forks, so this process must have one thread: an exec's
-/// stdin thread (`Env::exec`'s) ends just after its command, so wait for
-/// it.
+/// `env::start` and `env::replay` fork, so this process must have one
+/// thread: an exec's stdin thread (`Env::exec`'s) ends just after its
+/// command, so wait for it.
 fn one_thread() -> io::Result<()> {
     while fs::read_dir("/proc/self/task")?.count() > 1 {
         std::thread::sleep(Duration::from_millis(1));
@@ -320,11 +378,12 @@ mod tests {
         Building {
             data: Path::new("/nowhere"),
             context: context.to_owned(),
-            image: Some(Manifest { manifest: json!({}), config }),
+            image: Manifest { manifest: json!({}), config },
             given: HashMap::from([("V".into(), "given".into())]),
             args: HashMap::new(),
             workdirs: Vec::new(),
-            record: PathBuf::new(),
+            record: Path::new("/nowhere"),
+            runs: Vec::new(),
         }
     }
 
@@ -342,7 +401,7 @@ mod tests {
         let text = "ARG V\nARG D=\"d e\"\nENV A=1 B=\"$V $D\" PATH=/x:${PATH}\n\
             WORKDIR /app\nWORKDIR sub/.\nUSER agent\nENTRYPOINT [\"/e\"]\n";
         steps(&mut b, text).unwrap();
-        let config = &b.image.as_ref().unwrap().config["config"];
+        let config = &b.image.config["config"];
         assert_eq!(config["Env"], json!(["PATH=/x:/bin", "A=1", "B=given d e"]));
         let args = HashMap::from([("V".into(), "given".into()), ("D".into(), "d e".into())]);
         assert_eq!(b.args, args);
@@ -366,7 +425,7 @@ mod tests {
         std::os::unix::fs::symlink("..", context.join("up")).unwrap();
         fs::write(context.join("f"), b"f").unwrap();
         let refused = [
-            ("FROM busybox AS build", "multi-stage builds are not supported"),
+            ("FROM busybox", "a second FROM: multi-stage builds"),
             ("RUN --mount=type=cache,target=/c true", "RUN's flags (--mount)"),
             ("COPY --from=build /a /b", "COPY's flags (--from: multi-stage builds)"),
             ("COPY f g /x/", "more than one source"),
@@ -380,21 +439,22 @@ mod tests {
             ("ENV A=${A:-x}", "only ${NAME} is supported"),
         ];
         for (text, why) in refused {
-            let mut b = building(&context);
-            if text.starts_with("FROM") {
-                b.image = None;
-            }
-            let e = steps(&mut b, text).unwrap_err();
+            let e = steps(&mut building(&context), text).unwrap_err();
             assert!(e.contains(why), "{text}: {e}");
         }
-        let e = steps(&mut building(&context), "FROM busybox").unwrap_err();
-        assert!(e.contains("a second FROM: multi-stage builds"), "{e}");
-        let mut b = building(&context);
-        b.image = None;
-        assert!(steps(&mut b, "ENV A=1").unwrap_err().contains("before FROM"));
-        fs::write(context.join(".dockerignore"), "x\n").unwrap();
+        // Refused before FROM, which would pull: each before any store is made.
         let dockerfile = context.join("Dockerfile");
-        fs::write(&dockerfile, "FROM busybox\n").unwrap();
+        let before = [
+            ("FROM busybox AS build\n", "multi-stage builds are not supported"),
+            ("ENV A=1\nFROM busybox\n", "line 1: ENV: before FROM"),
+            ("ARG A\n", "no FROM"),
+        ];
+        for (text, why) in before {
+            fs::write(&dockerfile, text).unwrap();
+            let e = build(&base, &dockerfile, &context, None, &[]).unwrap_err().to_string();
+            assert!(e.contains(why), "{text}: {e}");
+        }
+        fs::write(context.join(".dockerignore"), "x\n").unwrap();
         let e = build(&base, &dockerfile, &context, None, &[]).unwrap_err().to_string();
         assert!(e.contains(".dockerignore is not supported"), "{e}");
         fs::remove_dir_all(&base).unwrap();

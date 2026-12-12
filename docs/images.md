@@ -235,10 +235,10 @@ own in the new image (a layer's hard link can't reach a lower layer's
 file: a known gap).
 
 An image built from a Dockerfile (`pbox build`, `running.md`) is made of
-the same parts: each RUN's layer as `pbox image`'s (its files' times
-no later than the image's `created`), each COPY's a tar of the
-context's files the host writes, both stored by `oci::store_tar` and
-added by `oci::Manifest`, the config's changes with them.
+the same parts: each RUN's layer as `pbox image`'s, each COPY's a tar
+of the context's files the host writes (`oci::host_files`), both stored
+by `oci::store_tar` and added by `oci::Manifest`, the config's changes
+with them.
 
 The image's config (entrypoint, command, environment, working directory,
 and creation time) is read on the host by `oci::config` and passed in
