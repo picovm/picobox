@@ -1,6 +1,6 @@
 # Worldline
 
-A tiny arm64 KVM VMM and guest kernel, aiming to be a small, deterministic,
+A tiny KVM VMM and guest kernel, aiming to be a small, deterministic,
 forkable environment for the programs AI agents run.
 
 ## Vision
@@ -112,9 +112,10 @@ builds each for its own target and the VMM embeds the kernel.
   stalled on Linux's long tail. The bet: agent workloads use a measurable
   slice. Implement syscalls in order of observed use, and fail loudly on
   the rest.
-- **The MMU must be on.** With it off, all memory is Device memory, where
-  unaligned accesses fault (glibc's `memcpy` does them) and atomics are
-  unreliable. Processes also need their own address spaces.
+- **Processes need their own address spaces,** so the kernel must manage
+  page tables. (On arm64 the prototype ran with the MMU off, where all
+  memory is Device memory: unaligned accesses fault and atomics are
+  unreliable. x86-64 long mode always has paging on.)
 - **Cooperative scheduling has limits.** A thread spin-waiting purely in
   user space hangs; detect that with a real-time watchdog and fail loudly.
   There is no parallelism within one environment.
@@ -146,7 +147,7 @@ builds each for its own target and the VMM embeds the kernel.
 
 ## Milestones
 
-1. MMU on, with an identity map.
+1. Port to x86-64, with paging on and an identity map.
 2. A static musl program, e.g. busybox `echo`.
 3. An in-memory file system: OCI layers shared read-only, private writes.
 4. A dynamically linked glibc program.
