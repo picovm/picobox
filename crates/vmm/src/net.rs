@@ -7,10 +7,7 @@
 //! and a datagram's SEND); where they go is the host network's to say, as
 //! for a container.
 
-use kernook_abi::{
-    AGAIN, ANSWER_HEAD, Answer, CLOSE, DIAL, EDGE, FOREVER, HANGUP, RECV, REQUEST_HEAD, Request,
-    SEND, SOCKADDR_IN6_SIZE, STDIN, STREAM, WAIT, read_head, sockaddr, socket_addr, write_head,
-};
+use kernook_abi::*;
 use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream, UdpSocket};
@@ -72,7 +69,7 @@ fn connect(fd: i32, at: SocketAddr) -> i64 {
 /// of `at`'s family on any port, whose sends name where to; and its
 /// edges' epoll.
 fn dial(kind: u32, at: SocketAddr) -> io::Result<(Channel, OwnedFd)> {
-    let socket = if kind == STREAM {
+    let socket = if kind == DIAL_STREAM {
         let family = if at.is_ipv4() { libc::AF_INET } else { libc::AF_INET6 };
         let ty = libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC;
         let fd = os(unsafe { libc::socket(family, ty, 0) })?;
@@ -102,7 +99,7 @@ impl Net {
     /// outside (a WAIT, a RECV that isn't -errno) carry the host's time
     /// (stdin's came with its WAIT), the rest 0.
     pub(crate) fn call(&mut self, request: &[u8], answer: &mut [u8]) -> usize {
-        let Request { op, channel, len, flags } = read_head(request);
+        let Request { op, channel, arg, flags } = read_head(request);
         let data = &request[REQUEST_HEAD..];
         let out = &mut answer[ANSWER_HEAD..];
         // The VMM is the boundary: whatever the guest asks, it dials only
@@ -110,7 +107,7 @@ impl Net {
         let to = socket_addr(data);
         let (result, extra) = match (op, self.channels.get(&channel).map(|(ch, _)| ch)) {
             (DIAL, _) if to.is_none() => (-libc::EAFNOSUPPORT as i64, 0),
-            (DIAL, _) if flags != AGAIN => match dial(flags, to.unwrap()) {
+            (DIAL, _) if flags != DIAL_AGAIN => match dial(flags, to.unwrap()) {
                 Ok(dialed) => {
                     self.channels.insert(channel, dialed);
                     (0, 0)
@@ -125,14 +122,14 @@ impl Net {
                 }
                 None => (-libc::EAGAIN as i64, 0),
             },
-            (HANGUP, _) if flags == CLOSE => {
+            (HANGUP, _) if flags == HANGUP_CLOSE => {
                 self.channels.remove(&channel);
                 (0, 0)
             }
             (_, None) => (-libc::ECONNRESET as i64, 0),
             (DIAL, Some(ch)) => (connect(ch.fd(), to.unwrap()), 0),
-            (SEND, Some(ch)) => (send(ch, len as usize, data), 0),
-            (RECV, Some(ch)) => recv(ch, len as usize, flags as i32 & libc::MSG_PEEK != 0, out),
+            (SEND, Some(ch)) => (send(ch, arg as usize, data), 0),
+            (RECV, Some(ch)) => recv(ch, arg as usize, flags as i32 & libc::MSG_PEEK != 0, out),
             (HANGUP, Some(ch)) => (check(unsafe { libc::shutdown(ch.fd(), flags as i32) }), 0),
             _ => unreachable!("network op {op}"),
         };

@@ -46,7 +46,7 @@ read stops it, as on Linux; a close returns at once, the host's socket
 sending what it holds as Linux's does). A stream's connect goes on in
 the background: a non-blocking one is `EINPROGRESS` (`EALREADY`
 again), its poll says when it is done (writable, or an error), and
-`SO_ERROR` how, which the kernel asks by a DIAL again (`AGAIN`: as
+`SO_ERROR` how, which the kernel asks by a DIAL again (`DIAL_AGAIN`: as
 Linux's repeated connect answers it, `EALREADY` still going on, done, or
 the error); a blocking one blocks until then. Requests' connect timeouts wait so,
 where a connect that waited on the host's two minutes of retries failed

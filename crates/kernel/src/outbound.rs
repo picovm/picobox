@@ -14,8 +14,8 @@ use crate::{Global, Result, proc, sched, vmm, would_block};
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use kernook_abi::{
-    AGAIN, CLOSE, DATAGRAM, DIAL, EDGE, FIRST_DIALED, FOREVER, HANGUP, MAX_RECV, RECV, SEND,
-    SOCKADDR_IN_SIZE, SOCKADDR_IN6_SIZE, STREAM,
+    DIAL, DIAL_AGAIN, DIAL_DATAGRAM, DIAL_STREAM, EDGE, FIRST_DIALED, FOREVER, HANGUP,
+    HANGUP_CLOSE, MAX_RECV, RECV, SEND, SOCKADDR_IN_SIZE, SOCKADDR_IN6_SIZE,
 };
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::{POLLIN, POLLOUT};
@@ -71,7 +71,7 @@ impl Outbound {
     fn dial(&mut self, to: &[u8]) -> Result<()> {
         let channels = CHANNELS.get();
         let id = (FIRST_DIALED..).find(|id| !channels.contains_key(id)).unwrap();
-        let kind = if self.stream { STREAM } else { DATAGRAM };
+        let kind = if self.stream { DIAL_STREAM } else { DIAL_DATAGRAM };
         vmm::call(DIAL, id, 0, kind, &[to]).0?;
         channels.insert(id, 0);
         self.channel = Some(id);
@@ -123,7 +123,7 @@ impl Outbound {
     pub fn connected(&mut self) -> Result<bool> {
         let id = self.channel.unwrap();
         let peer = self.peer.clone().unwrap();
-        match vmm::call(DIAL, id, 0, AGAIN, &[&peer]).0 {
+        match vmm::call(DIAL, id, 0, DIAL_AGAIN, &[&peer]).0 {
             Err(EALREADY) => {
                 awaits(id, POLLOUT);
                 Ok(false)
@@ -245,7 +245,7 @@ impl Outbound {
     /// Hang up the channel, and let it go.
     fn hangup(&mut self) {
         if let Some(id) = self.channel.take() {
-            let _ = vmm::call(HANGUP, id, 0, CLOSE, &[]);
+            let _ = vmm::call(HANGUP, id, 0, HANGUP_CLOSE, &[]);
             CHANNELS.get().remove(&id);
         }
     }

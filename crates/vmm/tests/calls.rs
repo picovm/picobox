@@ -30,19 +30,19 @@ impl Host for Input {
 
 type Answered = (i64, u64, Vec<u8>);
 
-/// A call, `len` a RECV's most or a datagram SEND's sockaddr's length: its
+/// A call, `arg` a RECV's most or a datagram SEND's sockaddr's length: its
 /// answer's result, time, and data.
 fn call(
     host: &mut Input,
     net: &mut Net,
     op: u32,
     channel: u32,
-    len: u32,
+    arg: u32,
     flags: u32,
     data: &[u8],
 ) -> Answered {
     let mut request = [&[0; REQUEST_HEAD][..], data].concat();
-    write_head(&mut request, Request { op, channel, len, flags });
+    write_head(&mut request, Request { op, channel, arg, flags });
     let mut answer = vec![0u8; HYPERCALL_BUF_SIZE];
     let n = host.call(net, &request, &mut answer).unwrap();
     let Answer { result, time } = read_head(&answer);
@@ -106,14 +106,14 @@ fn a_stream() {
     let at = sockaddr_of(&listener.local_addr().unwrap().to_string());
     let (mut host, mut net) = (Input(vec![], 0), Net::default());
     let mut call = |op, ch, flags, data: &[u8]| {
-        let len = if op == RECV { 16 } else { 0 };
-        call(&mut host, &mut net, op, ch, len, flags, data)
+        let arg = if op == RECV { 16 } else { 0 };
+        call(&mut host, &mut net, op, ch, arg, flags, data)
     };
-    assert_eq!(call(DIAL, 4, STREAM, &at), (0, 0, vec![]));
+    assert_eq!(call(DIAL, 4, DIAL_STREAM, &at), (0, 0, vec![]));
     let (mut peer, _) = listener.accept().unwrap();
     assert_ne!(call(WAIT, 4, 0, &wait(4, libc::POLLOUT)).1, 0);
-    assert_eq!(call(DIAL, 4, AGAIN, &at).0, 0);
-    assert_eq!(call(DIAL, 4, AGAIN, &at).0, -libc::EISCONN as i64);
+    assert_eq!(call(DIAL, 4, DIAL_AGAIN, &at).0, 0);
+    assert_eq!(call(DIAL, 4, DIAL_AGAIN, &at).0, -libc::EISCONN as i64);
     assert_eq!(call(RECV, 4, 0, &[]), (-libc::EAGAIN as i64, 0, vec![]));
     assert_eq!(call(SEND, 4, 0, b"hi"), (2, 0, vec![]));
     assert_eq!(call(HANGUP, 4, libc::SHUT_WR as u32, &[]), (0, 0, vec![]));
@@ -132,12 +132,12 @@ fn a_stream() {
     let (end, time, _) = call(RECV, 4, 0, &[]);
     assert_eq!(end, 0);
     assert_ne!(time, 0);
-    assert_eq!(call(HANGUP, 4, CLOSE, &[]), (0, 0, vec![]));
+    assert_eq!(call(HANGUP, 4, HANGUP_CLOSE, &[]), (0, 0, vec![]));
     assert_eq!(call(RECV, 4, 0, &[]).0, -libc::ECONNRESET as i64);
     drop(listener);
-    assert_eq!(call(DIAL, 5, STREAM, &at).0, 0);
+    assert_eq!(call(DIAL, 5, DIAL_STREAM, &at).0, 0);
     call(WAIT, 5, 0, &wait(5, libc::POLLOUT));
-    assert_eq!(call(DIAL, 5, AGAIN, &at).0, -libc::ECONNREFUSED as i64);
+    assert_eq!(call(DIAL, 5, DIAL_AGAIN, &at).0, -libc::ECONNREFUSED as i64);
 }
 
 /// A connect the host can't make at once (here, nowhere to route it)
@@ -146,7 +146,7 @@ fn a_stream() {
 fn a_failed_dial_makes_no_channel() {
     let (mut host, mut net) = (Input(vec![], 0), Net::default());
     let mut call = |op, flags, data: &[u8]| call(&mut host, &mut net, op, 4, 16, flags, data);
-    assert!(call(DIAL, STREAM, &sockaddr_of("255.255.255.255:9")).0 < 0);
+    assert!(call(DIAL, DIAL_STREAM, &sockaddr_of("255.255.255.255:9")).0 < 0);
     assert_eq!(call(RECV, 0, &[]).0, -libc::ECONNRESET as i64);
 }
 
@@ -158,8 +158,8 @@ fn only_internet_addresses() {
     let (mut host, mut net) = (Input(vec![], 0), Net::default());
     let mut call = |op, flags, data: &[u8]| call(&mut host, &mut net, op, 4, 16, flags, data);
     let none = [0; 16];
-    assert_eq!(call(DIAL, STREAM, &none).0, -libc::EAFNOSUPPORT as i64);
-    assert_eq!(call(DIAL, DATAGRAM, &sockaddr_of("0.0.0.0:0")).0, 0);
+    assert_eq!(call(DIAL, DIAL_STREAM, &none).0, -libc::EAFNOSUPPORT as i64);
+    assert_eq!(call(DIAL, DIAL_DATAGRAM, &sockaddr_of("0.0.0.0:0")).0, 0);
     let to = [&none[..], b"x"].concat();
     assert_eq!(call(SEND, 0, &to).0, -libc::EAFNOSUPPORT as i64);
 }
@@ -196,18 +196,18 @@ fn random_requests() {
     let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
     let to = sockaddr_of(&udp.local_addr().unwrap().to_string());
     let (mut host, mut net) = (Input(vec![b""; 500], 0), Net::default());
-    let mut call = |op, channel, len, flags, data: &[u8]| {
-        call(&mut host, &mut net, op, channel, len, flags, data).0
+    let mut call = |op, channel, arg, flags, data: &[u8]| {
+        call(&mut host, &mut net, op, channel, arg, flags, data).0
     };
     // Bytes for RECVs to take, on each channel more than the answer holds
     // (4, 5) or less than asked for (6, 5).
     let mut stream = |channel, bytes: usize| {
-        assert_eq!(call(DIAL, channel, 0, STREAM, &at), 0);
+        assert_eq!(call(DIAL, channel, 0, DIAL_STREAM, &at), 0);
         listener.accept().unwrap().0.write_all(&vec![7; bytes]).unwrap();
     };
     stream(4, 100_000);
     stream(6, 10);
-    assert_eq!(call(DIAL, 5, 0, DATAGRAM, &to), 0);
+    assert_eq!(call(DIAL, 5, 0, DIAL_DATAGRAM, &to), 0);
     assert_eq!(call(SEND, 5, to.len() as u32, 0, &[&to[..], b"x"].concat()), 1);
     let (_, five) = udp.recv_from(&mut [0]).unwrap();
     for size in [MAX_UDP, 1].repeat(30) {
@@ -217,22 +217,22 @@ fn random_requests() {
     for _ in 0..500 {
         let op = random(&mut seed, 8) as u32;
         let channel = [STDIN, 4, 5, 6, random(&mut seed, 8) as u32][random(&mut seed, 5) as usize];
-        let (len, flags) = (length(&mut seed, 1 << 32) as u32, random(&mut seed, 1 << 32) as u32);
+        let (arg, flags) = (length(&mut seed, 1 << 32) as u32, random(&mut seed, 1 << 32) as u32);
         let mut request = vec![0; REQUEST_HEAD + ZEROS];
         let most = (HYPERCALL_BUF_SIZE - request.len()) as u64;
         request.extend((0..length(&mut seed, most)).map(|_| random(&mut seed, 256) as u8));
-        write_head(&mut request, Request { op, channel, len, flags });
+        write_head(&mut request, Request { op, channel, arg, flags });
         let mut answer = vec![0; HYPERCALL_BUF_SIZE];
         let answered_len = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             host.call(&mut net, &request, &mut answer).unwrap()
         }));
         let Ok(n) = answered_len else { continue }; // the VM's end
         let Answer { result, .. } = read_head(&answer);
-        assert!(result >= -4095, "{op} {channel} {len} {flags}: {result}");
+        assert!(result >= -4095, "{op} {channel} {arg} {flags}: {result}");
         if op == RECV && result >= 0 {
             let sender = if channel == 5 { SOCKADDR_IN6_SIZE } else { 0 };
             assert_eq!(n, ANSWER_HEAD + sender + result as usize);
-            assert!(channel == STDIN || result <= len as i64);
+            assert!(channel == STDIN || result <= arg as i64);
         }
         answered += 1;
     }

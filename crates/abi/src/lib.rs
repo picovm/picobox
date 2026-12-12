@@ -25,24 +25,25 @@
 //!
 //! The guest and the host exchange bytes on numbered channels, by seven
 //! calls (docs/vmm.md), each synchronous: a request in HYPERCALL_BUF, a
-//! `Request` head (the op, a channel, a length, flags) and the op's data;
+//! `Request` head (the op, a channel, an argument, flags) and the op's data;
 //! the answer in HYPERCALL_BUF, an `Answer` head (a result: a count, or
 //! -errno; the host's time) and the op's data; only WAIT waits. All
 //! little-endian (`read_head` and `write_head` read and write the heads):
 //!
 //! ```text
 //! DIAL     channel: a free one, >= FIRST_DIALED, the guest's choice;
-//!          flags: STREAM (TCP) or DATAGRAM (UDP); data: a sockaddr, the
-//!          peer (a datagram channel's: only its family counts). Result:
-//!          0 (a stream's connect goes on in the background), or -errno
-//!          (no channel then). With flags AGAIN, on a stream dialed: how
-//!          its connect goes, as Linux's repeated connect answers it
-//!          (-EALREADY going on, 0 or -EISCONN done, or its error)
-//! SEND     channel: STDOUT, STDERR, LOG, or a dialed one; len: the
+//!          flags: DIAL_STREAM (TCP) or DIAL_DATAGRAM (UDP); data: a
+//!          sockaddr, the peer (a datagram channel's: only its family
+//!          counts). Result: 0 (a stream's connect goes on in the
+//!          background), or -errno (no channel then). With flags
+//!          DIAL_AGAIN, on a stream dialed: how its connect goes, as
+//!          Linux's repeated connect answers it (-EALREADY going on, 0 or
+//!          -EISCONN done, or its error)
+//! SEND     channel: STDOUT, STDERR, LOG, or a dialed one; arg: the
 //!          destination sockaddr's length (a datagram channel's; 0 for
 //!          none); data: that sockaddr, then the bytes. Result: how many
 //!          the host took, or -errno (-EAGAIN: none fit)
-//! RECV     channel: STDIN or a dialed one; len: the most to take
+//! RECV     channel: STDIN or a dialed one; arg: the most to take
 //!          (STDIN's: all the WAIT before read, at most MAX_RECV); flags:
 //!          Linux's MSG_PEEK or 0. Never waits. Result: how many came (0: the end), or
 //!          -errno (-EAGAIN: none yet). Data: a datagram channel's
@@ -58,15 +59,16 @@
 //!          once input (or its end) is read for the RECV after, 0 ns
 //!          passed and POLLIN (a live environment pauses there)
 //! HANGUP   channel; flags: Linux's SHUT_RD, SHUT_WR, or SHUT_RDWR, or
-//!          CLOSE, after which the channel is gone. Result: 0 or -errno
+//!          HANGUP_CLOSE, after which the channel is gone. Result: 0 or
+//!          -errno
 //! RELEASE  data: free frames' addresses (u64s), which the host may take
 //!          back (they read as their old data or zero after)
 //! EXIT     flags: the program's exit code, or EXIT_PANIC if the kernel
 //!          panicked (after logging why); the VM is done
 //! ```
 //!
-//! A call on a channel the host doesn't know is -ECONNRESET (but a CLOSE,
-//! 0). Output and RELEASE answer how many bytes they took. Only answers
+//! A call on a channel the host doesn't know is -ECONNRESET (but a
+//! HANGUP_CLOSE, 0). Output and RELEASE answer how many bytes they took. Only answers
 //! that bring something from outside carry the host's time: a WAIT's, and
 //! a RECV's of a dialed channel that isn't -errno; the rest, 0. errnos are
 //! Linux's, and so are sockaddrs (sockaddr_in and sockaddr_in6, which
@@ -174,13 +176,15 @@ pub const STDERR: u32 = 2;
 pub const LOG: u32 = 3;
 pub const FIRST_DIALED: u32 = 4;
 
-/// DIAL's flags: what to dial.
-pub const STREAM: u32 = 1;
-pub const DATAGRAM: u32 = 2;
-/// DIAL's flags on a stream dialed: how its connect goes.
-pub const AGAIN: u32 = 3;
-/// HANGUP's flags past Linux's SHUT_*: the channel is gone.
-pub const CLOSE: u32 = 3;
+/// DIAL's flags: what to dial, or, on a stream dialed, how its connect
+/// goes. Each op's flags are its own: DIAL_AGAIN and HANGUP_CLOSE share a
+/// value.
+pub const DIAL_STREAM: u32 = 1;
+pub const DIAL_DATAGRAM: u32 = 2;
+pub const DIAL_AGAIN: u32 = 3;
+/// HANGUP's flags past Linux's SHUT_RD, SHUT_WR, and SHUT_RDWR (0 to 2):
+/// the channel is gone.
+pub const HANGUP_CLOSE: u32 = 3;
 
 /// WAIT's timeout for none: until a channel has an event.
 pub const FOREVER: u64 = u64::MAX;
@@ -190,12 +194,16 @@ pub const FOREVER: u64 = u64::MAX;
 /// (docs/network.md).
 pub const EDGE: u32 = 1 << 16;
 
-/// A request's head; the op's data follows.
+/// A request's head; the op's data follows. `arg` and `flags` are each
+/// op's own (the calls above), 0 where it has none.
 #[repr(C)]
 pub struct Request {
     pub op: u32,
     pub channel: u32,
-    pub len: u32,
+    /// SEND's destination sockaddr's length; RECV's most to take.
+    pub arg: u32,
+    /// DIAL's DIAL_*; RECV's MSG_PEEK; HANGUP's SHUT_* or HANGUP_CLOSE;
+    /// and EXIT's exit code, or EXIT_PANIC.
     pub flags: u32,
 }
 

@@ -35,11 +35,11 @@ fn end(how: u32) -> ! {
 pub fn call(
     op: u32,
     channel: u32,
-    len: u32,
+    arg: u32,
     flags: u32,
     data: &[&[u8]],
 ) -> (Result<usize>, &'static [u8]) {
-    call_with(op, channel, len, flags, |buf| {
+    call_with(op, channel, arg, flags, |buf| {
         let mut at = 0;
         for d in data {
             buf[at..at + d.len()].copy_from_slice(d);
@@ -53,13 +53,13 @@ pub fn call(
 fn call_with(
     op: u32,
     channel: u32,
-    len: u32,
+    arg: u32,
     flags: u32,
     write: impl FnOnce(&mut [u8]) -> usize,
 ) -> (Result<usize>, &'static [u8]) {
     let buf =
         unsafe { slice::from_raw_parts_mut(phys(kernook_abi::HYPERCALL_BUF), HYPERCALL_BUF_SIZE) };
-    kernook_abi::write_head(buf, Request { op, channel, len, flags });
+    kernook_abi::write_head(buf, Request { op, channel, arg, flags });
     let at = REQUEST_HEAD + write(&mut buf[REQUEST_HEAD..]);
     // Not `nomem`: the VMM reads the request and writes the answer.
     unsafe {

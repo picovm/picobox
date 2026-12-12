@@ -53,8 +53,8 @@ The guest and the host exchange bytes on numbered channels, by seven
 calls, each synchronous: the guest stops while the host acts, so the
 only call a branch has in flight is a paused WAIT for stdin, made again
 when it resumes, and every call is one request and
-one answer, each a fixed head and bytes (`Request`: the op, a channel, a
-length, flags; `Answer`: a result, a count or -errno, and the host's
+one answer, each a fixed head and bytes (`Request`: the op, a channel, an
+argument, flags, the last two each op's own; `Answer`: a result, a count or -errno, and the host's
 time, on answers that bring something from outside: a WAIT's, a RECV's
 of a connection that isn't -errno; 0 on the rest). Only WAIT waits, so a
 run pauses in one place. There are no messages and no queues: a channel's bytes wait in
@@ -70,16 +70,16 @@ bytes of each call are in `crates/abi`'s module doc, their one home:
 
 | Call | Request | Answer |
 |---|---|---|
-| `DIAL` | channel; `STREAM` or `DATAGRAM`; the program's sockaddr | 0 (a TCP connect goes on in the background), or -errno (no channel then); a UDP socket uses only the sockaddr's family: its sends name their destination. With `AGAIN` on a stream dialed, how its connect goes, as Linux's repeated connect answers: `-EALREADY` (going on), 0 or `-EISCONN` (done), or its error |
-| `SEND` | channel; a datagram's destination sockaddr, then the bytes | how many the host's socket took now (`-EAGAIN`: none); stdout, stderr, and the log take all. |
-| `RECV` | channel; the most to take; `MSG_PEEK` or not | how many came, a datagram's after its sender's sockaddr (0: the end; `-EAGAIN`: none yet); never waits. Stdin's: all the WAIT before read (`-EAGAIN` before one) |
+| `DIAL` | channel; `DIAL_STREAM` or `DIAL_DATAGRAM`; the program's sockaddr | 0 (a TCP connect goes on in the background), or -errno (no channel then); a UDP socket uses only the sockaddr's family: its sends name their destination. With `DIAL_AGAIN` on a stream dialed, how its connect goes, as Linux's repeated connect answers: `-EALREADY` (going on), 0 or `-EISCONN` (done), or its error |
+| `SEND` | channel; `arg`, a datagram's destination sockaddr's length; that sockaddr, then the bytes | how many the host's socket took now (`-EAGAIN`: none); stdout, stderr, and the log take all. |
+| `RECV` | channel; `arg`, the most to take; `MSG_PEEK` or not | how many came, a datagram's after its sender's sockaddr (0: the end; `-EAGAIN`: none yet); never waits. Stdin's: all the WAIT before read (`-EAGAIN` before one) |
 | `WAIT` | a timeout (ns, or `FOREVER`), then channels, each once, and the events awaited (`POLL*`, and `EDGE`) | the ns that passed, and each channel's events, once one has one or the timeout passes (one with an error or hung up: all it awaits, for its reader or writer to find); `EDGE`, if awaited, once something came on it (bytes, a datagram, room to send, an error) since a WAIT last answered `EDGE` for it, ready already or not: EPOLLET's edges, from an epoll per host socket, and at once for a channel the host doesn't know (`network.md`). On `STDIN` alone, for good: 0 ns and `POLLIN`, once input (or its end) is read for the RECV after |
-| `HANGUP` | channel; Linux's `SHUT_RD`, `SHUT_WR`, `SHUT_RDWR`, or `CLOSE` | 0 or -errno; after `CLOSE` the channel is gone (the host socket closes as Linux's does: what it holds still goes out) |
+| `HANGUP` | channel; Linux's `SHUT_RD`, `SHUT_WR`, `SHUT_RDWR`, or `HANGUP_CLOSE` | 0 or -errno; after `HANGUP_CLOSE` the channel is gone (the host socket closes as Linux's does: what it holds still goes out) |
 | `RELEASE` | free frames' addresses | how many bytes (ignored): the host may take them back (`memory.md`) |
-| `EXIT` | the exit code (or `EXIT_PANIC`) | none: the VM is done (`EXIT_PANIC`: the kernel panicked, after logging why; `nook` then exits 255) |
+| `EXIT` | the exit code (or `EXIT_PANIC`), in `flags` | none: the VM is done (`EXIT_PANIC`: the kernel panicked, after logging why; `nook` then exits 255) |
 
 A call on a channel the host doesn't know (a branch's copy's, or one a
-replay dialed, once the run goes on live) is `-ECONNRESET` (a `CLOSE`,
+replay dialed, once the run goes on live) is `-ECONNRESET` (a `HANGUP_CLOSE`,
 0), and WAIT says it is ready, at once. The answers of all but output, RELEASE,
 and EXIT come from outside the VM: those are the inputs a journal
 records, one record each, whatever the call. A WAIT on stdin, then its
@@ -98,14 +98,14 @@ for sense: it sends no other op, and a malformed request panics the
 VMM, which ends the VM (a RELEASE's frames outside guest memory are
 skipped). But a program may have taken over the kernel (above), so every
 number the guest gives that addresses host memory (the port's length, a
-call's `len`, a frame's address) is checked without overflow first: by
+call's `arg`, a frame's address) is checked without overflow first: by
 slicing, which panics past the end, or, where `release` makes a raw
 pointer, each frame against memory's end before runs of them are made
 (a run's end, summed, could wrap past 2^64 to 0 and pass the bound).
 `crates/vmm/tests/calls.rs` gives `Host::call` 500 random requests, and
 a unit test in `lib.rs` releases every short run of frames around guest
 memory's ends. A request only a taken-over kernel sends harms only its
-own guest: a DIAL with AGAIN on a datagram channel `connect`s the host's
+own guest: a DIAL with DIAL_AGAIN on a datagram channel `connect`s the host's
 UDP socket, which then takes datagrams from that peer alone (the kernel
 connects a datagram socket in the guest and never sends it). What its programs choose is checked as Linux would: a
 sockaddr not an internet one fails with `EAFNOSUPPORT`, as `network.md`
