@@ -397,6 +397,16 @@ fn an_objects_number_is_not_its_address() {
     assert_eq!(few, many);
 }
 
+/// sync answers 0 (stress-ng's io): VM only, as the host's waits for all
+/// of the host's dirty pages (the files tier hung 300 s on it under load).
+#[test]
+fn sync_answers_zero() {
+    let bytes = fs::read(program("files")).unwrap();
+    let image = image_of("files-sync", &[("prog", Content::File(&bytes, 0o755))]);
+    let out = vm(&image, &["/prog", "sync"]);
+    assert_eq!(out.output, "sync 0\n", "{out:?}");
+}
+
 /// pid 1 ends too, killed by SIGILL (exit 132): signals.rs has the rest.
 #[test]
 fn undefined_instruction_ends_the_program() {
