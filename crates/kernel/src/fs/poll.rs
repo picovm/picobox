@@ -7,7 +7,7 @@
 //! come without one for this file, which edge-triggered users allow.
 
 use crate::fd;
-use crate::file::{self, FileRef, OpenFile};
+use crate::file::{self, OpenFile};
 use crate::fs::{self, Kind};
 use crate::{BLOCK, Result, proc, time, user_bytes, user_bytes_mut};
 use alloc::collections::BTreeMap;
@@ -29,8 +29,8 @@ fn ready(f: &OpenFile) -> u32 {
     (can(O_WRONLY, read) * POLLIN) | (can(O_RDONLY, write) * POLLOUT)
 }
 
-/// A timeout in ms, negative for none, in ns.
-fn from_ms(ms: u64) -> Option<u64> {
+/// A timeout in ms, negative for none (x86-64's poll), in ns.
+pub fn from_ms(ms: u64) -> Option<u64> {
     let ms = ms as i32;
     (ms >= 0).then(|| ms as u64 * 1_000_000)
 }
@@ -45,17 +45,9 @@ fn found_or_wait(found: u64, timeout: Option<u64>) -> Result<u64> {
     Ok(found)
 }
 
-pub fn ppoll(fds: u64, count: u64, timeout: u64) -> Result<u64> {
-    poll_for(fds, count, (timeout != 0).then(|| time::timespec(timeout)))
-}
-
-/// x86-64's poll: the timeout in ms, negative for none.
-pub fn poll(fds: u64, count: u64, ms: u64) -> Result<u64> {
-    poll_for(fds, count, from_ms(ms))
-}
-
-/// Wait for any of `count` struct pollfds, at most `timeout` ns (if any).
-fn poll_for(fds: u64, count: u64, timeout: Option<u64>) -> Result<u64> {
+/// poll and ppoll: wait for any of `count` struct pollfds, at most
+/// `timeout` ns (if any).
+pub fn poll(fds: u64, count: u64, timeout: Option<u64>) -> Result<u64> {
     let mut found = 0;
     // struct pollfd: fd (i32), events (i16), revents (i16).
     for p in user_bytes_mut(fds, count as usize * 8).chunks_mut(8) {
@@ -139,27 +131,19 @@ pub fn epoll_ctl(epfd: u64, op: u64, fd: u64, event: u64) -> Result<u64> {
     // A file closed for good left the set, as on Linux: its fd may be
     // another file's now.
     map.retain(|_, i| i.file.strong_count() > 0);
-    let file: FileRef = fd::file(fd)?;
-    let fd = fd as i32;
-    // struct epoll_event, packed on x86-64: events (u32), data (u64).
-    let read = || {
-        let e = user_bytes(event, 12);
-        let events = u32::from_le_bytes(e[..4].try_into().unwrap());
-        (events, u64::from_le_bytes(e[4..].try_into().unwrap()))
-    };
+    let file = Rc::downgrade(&fd::file(fd)?);
+    let (fd, exists) = (fd as i32, map.contains_key(&(fd as i32)));
     match op as u32 {
-        EPOLL_CTL_ADD if map.contains_key(&fd) => return Err(EEXIST),
+        EPOLL_CTL_ADD if exists => return Err(EEXIST),
+        EPOLL_CTL_MOD | EPOLL_CTL_DEL if !exists => return Err(ENOENT),
         EPOLL_CTL_ADD | EPOLL_CTL_MOD => {
-            if op as u32 == EPOLL_CTL_MOD && !map.contains_key(&fd) {
-                return Err(ENOENT);
-            }
-            let (events, data) = read();
-            let file = Rc::downgrade(&file);
+            // struct epoll_event, packed on x86-64: events (u32), data (u64).
+            let e = user_bytes(event, 12);
+            let events = u32::from_le_bytes(e[..4].try_into().unwrap());
+            let data = u64::from_le_bytes(e[4..].try_into().unwrap());
             map.insert(fd, Interest { file, events, data, reported: 0, seen: 0 });
         }
-        EPOLL_CTL_DEL => {
-            map.remove(&fd).ok_or(ENOENT)?;
-        }
+        EPOLL_CTL_DEL => drop(map.remove(&fd)),
         _ => return Err(EINVAL),
     }
     Ok(0)

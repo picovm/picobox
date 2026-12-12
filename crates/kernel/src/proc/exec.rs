@@ -10,40 +10,36 @@ use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
 /// Replace the current program with `path` (searched on PATH if asked
-/// and it has no slash) and return its entry point, stack pointer, and
-/// file's path.
+/// and it has no slash) and return its entry point and stack pointer.
 /// Errors come before the old program is gone.
 pub fn exec(
     path: &[u8],
     mut argv: Vec<Vec<u8>>,
     envp: Vec<Vec<u8>>,
-    search: bool,
+    mut search: bool,
 ) -> Result<(u64, u64)> {
     let envp: Vec<&[u8]> = envp.iter().map(Vec::as_slice).collect();
     let mut path = path.to_vec();
-    let mut search = search;
     // A script names its interpreter on a `#!` line: run that, with the
     // script's path as an argument (as Linux, up to 4 deep).
-    let mut depth = 0;
-    let (node, found) = loop {
-        let (node, found) = find_program(&path, &envp, search)?;
-        let Some(line) = bytes(&node).strip_prefix(b"#!") else {
-            break (node, found);
-        };
-        let line = line.split(|&b| b == b'\n').next().unwrap().trim_ascii();
-        let (interp, arg) = match line.iter().position(u8::is_ascii_whitespace) {
-            Some(i) => (&line[..i], Some(line[i..].trim_ascii())),
-            None => (line, None),
-        };
-        let mut new = vec![interp.to_vec()];
-        new.extend(arg.map(<[u8]>::to_vec));
-        new.push(found.clone());
-        new.extend(argv.into_iter().skip(1)); // argv may be empty
-        (argv, path, search) = (new, interp.to_vec(), false);
-        depth += 1;
-        if depth > 4 {
-            return Err(ELOOP);
+    let (node, found) = 'found: {
+        for _ in 0..5 {
+            let (node, found) = find_program(&path, &envp, search)?;
+            let Some(line) = bytes(&node).strip_prefix(b"#!") else {
+                break 'found (node, found);
+            };
+            let line = line.split(|&b| b == b'\n').next().unwrap().trim_ascii();
+            let (interp, arg) = match line.iter().position(u8::is_ascii_whitespace) {
+                Some(i) => (&line[..i], Some(line[i..].trim_ascii())),
+                None => (line, None),
+            };
+            let mut new = vec![interp.to_vec()];
+            new.extend(arg.map(<[u8]>::to_vec));
+            new.push(found.clone());
+            new.extend(argv.into_iter().skip(1)); // argv may be empty
+            (argv, path, search) = (new, interp.to_vec(), false);
         }
+        return Err(ELOOP);
     };
     let elf = bytes(&node);
     if !valid(elf) {

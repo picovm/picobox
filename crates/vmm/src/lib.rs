@@ -297,20 +297,17 @@ fn release(ram: &Mmap, mut frames: Vec<u64>) {
 fn kvm_vm(ram: &Mmap, image: &Mmap) -> Result<(Kvm, VmFd), Box<dyn Error>> {
     let kvm = Kvm::new()?;
     let vm = kvm.create_vm()?;
-    let regions = [
-        (0, RAM_SIZE, ram.ptr, 0),
-        (IMAGE, image.len() as u64, image.as_ptr() as *mut u8, KVM_MEM_READONLY),
-    ];
-    for (slot, (guest_phys_addr, memory_size, ptr, flags)) in regions.into_iter().enumerate() {
-        unsafe {
-            vm.set_user_memory_region(kvm_userspace_memory_region {
-                slot: slot as u32,
-                flags,
-                guest_phys_addr,
-                memory_size,
-                userspace_addr: ptr as u64,
-            })?;
-        }
-    }
+    let region = |slot, guest_phys_addr, memory_size, userspace_addr, flags| {
+        let r = kvm_userspace_memory_region {
+            slot,
+            flags,
+            guest_phys_addr,
+            memory_size,
+            userspace_addr,
+        };
+        unsafe { vm.set_user_memory_region(r) }
+    };
+    region(0, 0, RAM_SIZE, ram.ptr as u64, 0)?;
+    region(1, IMAGE, image.len() as u64, image.as_ptr() as u64, KVM_MEM_READONLY)?;
     Ok((kvm, vm))
 }

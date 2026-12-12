@@ -119,7 +119,7 @@ extern "C" fn kmain() -> ! {
 /// Called by the arch code for every syscall.
 #[unsafe(no_mangle)]
 extern "C" fn handle_syscall(frame: &mut TrapFrame) {
-    let nr = frame.syscall_nr() as u32;
+    let nr = frame.rax as u32;
     let [a0, a1, a2, a3, a4, a5] = frame.args();
     const CWD: u64 = AT_FDCWD as u64;
     // A thread woken from a wait finishes the syscall it blocked in.
@@ -169,7 +169,7 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_getcwd => fd::getcwd(a0, a1),
             __NR_sendfile => file::sendfile(a0, a1, a2, a3),
             __NR_ioctl => fd::ioctl(a0, a1, a2),
-            __NR_ppoll => poll::ppoll(a0, a1, a2),
+            __NR_ppoll => poll::poll(a0, a1, (a2 != 0).then(|| time::timespec(a2))),
             __NR_pselect6 => poll::select(a0, [a1, a2, a3], (a4 != 0).then(|| time::timespec(a4))),
             __NR_epoll_create1 => poll::epoll_create1(a0),
             __NR_epoll_ctl => poll::epoll_ctl(a0, a1, a2, a3),
@@ -281,7 +281,7 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
                 let flags = (CLONE_VM | CLONE_VFORK | SIGCHLD) as u64;
                 proc::clone(frame, flags, 0, 0, 0, 0)
             }
-            __NR_poll => poll::poll(a0, a1, a2),
+            __NR_poll => poll::poll(a0, a1, poll::from_ms(a2)),
             __NR_select => poll::select(a0, [a1, a2, a3], (a4 != 0).then(|| time::timeval(a4))),
             __NR_time => time::time(a0),
             __NR_arch_prctl => arch::arch_prctl(a0, a1),
@@ -299,7 +299,7 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
         Err(BLOCK) => proc::block(frame),
         _ => {
             proc::clear_timeout();
-            frame.set_ret(ret.unwrap_or_else(|e| -(e as i64) as u64));
+            frame.rax = ret.unwrap_or_else(|e| -(e as i64) as u64);
         }
     }
     proc::reschedule(frame);
@@ -339,10 +339,12 @@ pub fn write_u64s(addr: u64, values: &[u64]) {
     }
 }
 
-/// Copy `value`, a C struct, to the program's memory at `addr`.
-fn write_struct<T>(addr: u64, value: &T) {
+/// Copy `value`, a C struct, to the program's memory at `addr`; the
+/// syscall's 0.
+fn write_struct<T>(addr: u64, value: &T) -> Result<u64> {
     let bytes = unsafe { slice::from_raw_parts((value as *const T).cast::<u8>(), size_of::<T>()) };
     user_bytes_mut(addr, bytes.len()).copy_from_slice(bytes);
+    Ok(0)
 }
 
 /// A NUL-terminated path from the program. Reads only up to the NUL, since

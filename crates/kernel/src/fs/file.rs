@@ -45,9 +45,8 @@ fn start(dirfd: u64) -> Result<NodeRef> {
     }
 }
 
-fn parent_of(dirfd: u64, path: u64) -> Result<(NodeRef, Vec<u8>)> {
-    let (dir, name) = fs::resolve_parent(&start(dirfd)?, user_cstr(path)?)?;
-    Ok((dir, name.to_vec()))
+fn parent_of(dirfd: u64, path: u64) -> Result<(NodeRef, &'static [u8])> {
+    fs::resolve_parent(&start(dirfd)?, user_cstr(path)?)
 }
 
 pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
@@ -74,7 +73,7 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
         Kind::Dir { .. } if writable => return Err(EISDIR),
         k if flags & O_DIRECTORY != 0 && !matches!(k, Kind::Dir { .. }) => return Err(ENOTDIR),
         Kind::File(d) if writable && flags & O_TRUNC != 0 => {
-            d.owned().clear();
+            *d = Data::Owned(Vec::new()); // not owned(), which copies the image's
             crate::mm::refresh(&mut n, 0, u64::MAX);
             n.mtime = crate::time::wall_ns();
         }
@@ -105,7 +104,8 @@ fn read_at(f: &OpenFile, out: &mut [u8], off: u64) -> Result<u64> {
     if f.flags & O_ACCMODE == O_WRONLY {
         return Err(EBADF);
     }
-    let wait = || Err(if f.flags & O_NONBLOCK != 0 { EAGAIN } else { BLOCK });
+    let nonblock = f.flags & O_NONBLOCK != 0;
+    let wait = || Err(if nonblock { EAGAIN } else { BLOCK });
     let n = match &mut f.node.borrow_mut().kind {
         Kind::File(d) => {
             let data = d.bytes();
@@ -139,9 +139,7 @@ fn read_at(f: &OpenFile, out: &mut [u8], off: u64) -> Result<u64> {
             crate::sys::random(out);
             out.len()
         }
-        Kind::Inet(s) => {
-            return crate::net::recv(s, out, f.flags & O_NONBLOCK != 0).map(|(n, _)| n);
-        }
+        Kind::Inet(s) => return crate::net::recv(s, out, nonblock).map(|(n, _)| n),
         Kind::Dir { .. } => return Err(EISDIR),
         _ => 0,
     };
@@ -175,18 +173,14 @@ fn write_bytes(f: &FileRef, bytes: &[u8]) -> Result<u64> {
         Kind::File(d) => {
             let data = d.owned();
             let pos = if f.flags & O_APPEND != 0 { data.len() } else { f.pos as usize };
-            if data.len() < pos + bytes.len() {
-                data.resize(pos + bytes.len(), 0);
-            }
+            data.resize(data.len().max(pos + bytes.len()), 0);
             data[pos..pos + bytes.len()].copy_from_slice(bytes);
             crate::mm::refresh(&mut node, pos as u64, (pos + bytes.len()) as u64);
             node.mtime = crate::time::wall_ns();
             drop(node);
             f.pos = (pos + bytes.len()) as u64;
         }
-        Kind::Pipe(stream) => {
-            stream.write(bytes)?;
-        }
+        Kind::Pipe(stream) => return stream.write(bytes).map(|n| n as u64),
         Kind::EventFd(count, _) => {
             let add = u64::from_le_bytes(bytes.get(..8).ok_or(EINVAL)?.try_into().unwrap());
             *count = count.checked_add(add).ok_or(EAGAIN)?;
@@ -233,8 +227,7 @@ pub fn ftruncate(fd: u64, len: u64) -> Result<u64> {
 }
 
 pub fn fstat(fd: u64, buf: u64) -> Result<u64> {
-    write_struct(buf, &fs::stat(&file(fd)?.borrow().node));
-    Ok(0)
+    write_struct(buf, &fs::stat(&file(fd)?.borrow().node))
 }
 
 /// What stat and statx describe: the file at `path` from `dirfd`, or
@@ -264,13 +257,11 @@ pub fn statx(dirfd: u64, path: u64, flags: u64, buf: u64) -> Result<u64> {
     x.stx_ctime = time(st.st_ctime as u64, st.st_ctime_nsec as u64);
     x.stx_mtime = time(st.st_mtime as u64, st.st_mtime_nsec as u64);
     x.stx_dev_minor = st.st_dev as u32;
-    write_struct(buf, &x);
-    Ok(0)
+    write_struct(buf, &x)
 }
 
 pub fn newfstatat(dirfd: u64, path: u64, buf: u64, flags: u64) -> Result<u64> {
-    write_struct(buf, &fs::stat(&stat_node(dirfd, path, flags)?));
-    Ok(0)
+    write_struct(buf, &fs::stat(&stat_node(dirfd, path, flags)?))
 }
 
 pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
@@ -347,29 +338,25 @@ pub fn mkdirat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
     // ".", "..", and "/" exist (tar makes "." first).
     let (dir, name) = parent_of(dirfd, path).map_err(|e| if e == EINVAL { EEXIST } else { e })?;
     let mode = S_IFDIR | mode as u32 & 0o7777 & !files().umask;
-    fs::insert(&dir, &name, mode, fs::empty_dir())?;
-    Ok(0)
+    fs::insert(&dir, name, mode, fs::empty_dir()).and(Ok(0))
 }
 
 pub fn symlinkat(target: u64, dirfd: u64, path: u64) -> Result<u64> {
-    let target = user_cstr(target)?.to_vec();
+    let link = Kind::Symlink(Data::Owned(user_cstr(target)?.to_vec()));
     let (dir, name) = parent_of(dirfd, path)?;
-    fs::insert(&dir, &name, S_IFLNK | 0o777, Kind::Symlink(Data::Owned(target)))?;
-    Ok(0)
+    fs::insert(&dir, name, S_IFLNK | 0o777, link).and(Ok(0))
 }
 
 pub fn linkat(olddirfd: u64, old: u64, newdirfd: u64, new: u64, flags: u64) -> Result<u64> {
     let follow = flags as u32 & AT_SYMLINK_FOLLOW != 0;
     let node = lookup(olddirfd, user_cstr(old)?, follow)?;
     let (dir, name) = parent_of(newdirfd, new)?;
-    fs::link(&node, &dir, &name)?;
-    Ok(0)
+    fs::link(&node, &dir, name).and(Ok(0))
 }
 
 pub fn unlinkat(dirfd: u64, path: u64, flags: u64) -> Result<u64> {
     let (dir, name) = parent_of(dirfd, path)?;
-    fs::remove(&dir, &name, flags as u32 & AT_REMOVEDIR != 0)?;
-    Ok(0)
+    fs::remove(&dir, name, flags as u32 & AT_REMOVEDIR != 0).and(Ok(0))
 }
 
 /// renameat with flags: RENAME_NOREPLACE fails on an existing target,
@@ -378,10 +365,10 @@ pub fn renameat2(olddirfd: u64, old: u64, newdirfd: u64, new: u64, flags: u64) -
     let (from, old) = parent_of(olddirfd, old)?;
     let (to, new) = parent_of(newdirfd, new)?;
     match flags as u32 {
-        0 => fs::rename(&from, &old, &to, &new)?,
-        RENAME_NOREPLACE if fs::entries(&to)?.contains_key(&new) => return Err(EEXIST),
-        RENAME_NOREPLACE => fs::rename(&from, &old, &to, &new)?,
-        RENAME_EXCHANGE => fs::exchange(&from, &old, &to, &new)?,
+        0 => fs::rename(&from, old, &to, new)?,
+        RENAME_NOREPLACE if fs::entries(&to)?.contains_key(new) => return Err(EEXIST),
+        RENAME_NOREPLACE => fs::rename(&from, old, &to, new)?,
+        RENAME_EXCHANGE => fs::exchange(&from, old, &to, new)?,
         _ => return Err(EINVAL),
     }
     Ok(0)
@@ -516,8 +503,7 @@ pub fn statfs(buf: u64) -> Result<u64> {
     let mut st: statfs = unsafe { core::mem::zeroed() };
     (st.f_type, st.f_bsize, st.f_namelen, st.f_frsize) = (TMPFS_MAGIC as _, 4096, 255, 4096);
     (st.f_blocks, st.f_bfree, st.f_bavail) = (1 << 20, 1 << 19, 1 << 19);
-    write_struct(buf, &st);
-    Ok(0)
+    write_struct(buf, &st)
 }
 
 /// Reads into each buffer in turn, as far as the data goes; once some is

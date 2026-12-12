@@ -35,17 +35,9 @@ static mut GDT: [u64; 10] = [
 static mut TSS: [u32; 26] = [0; 26];
 static mut IDT: [u64; 64] = [0; 64];
 
-/// The operand of lgdt and lidt.
-#[repr(C, packed)]
-struct TablePointer {
-    limit: u16,
-    base: u64,
-}
-
-impl TablePointer {
-    fn new<T>(table: *const T) -> Self {
-        TablePointer { limit: size_of::<T>() as u16 - 1, base: table as u64 }
-    }
+/// The operand of lgdt and lidt: the limit, then the base.
+fn table_pointer<T>(table: *const T) -> [u8; 16] {
+    ((table as u64 as u128) << 16 | (size_of::<T>() - 1) as u128).to_le_bytes()
 }
 
 pub fn init() {
@@ -63,8 +55,7 @@ pub fn init() {
             IDT[2 * v] = h & 0xffff | KERNEL_CS << 16 | 0x8e << 40 | (h >> 16 & 0xffff) << 48;
             IDT[2 * v + 1] = h >> 32;
         }
-        let gdt = TablePointer::new(&raw const GDT);
-        let idt = TablePointer::new(&raw const IDT);
+        let (gdt, idt) = (table_pointer(&raw const GDT), table_pointer(&raw const IDT));
         asm!(
             "lgdt [{gdt}]",
             "lidt [{idt}]",

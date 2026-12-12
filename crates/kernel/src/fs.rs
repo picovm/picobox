@@ -495,20 +495,16 @@ fn subdirs(dir: &NodeRef) -> usize {
 
 pub fn stat(node: &NodeRef) -> stat {
     let mut st: stat = unsafe { core::mem::zeroed() };
-    {
-        let n = node.borrow();
-        (st.st_ino, st.st_mode, st.st_uid, st.st_gid) =
-            (n.ino, n.mode as _, n.uid as _, n.gid as _);
-        let (t, ns) = (n.mtime.div_euclid(1_000_000_000), n.mtime.rem_euclid(1_000_000_000));
-        (st.st_atime, st.st_mtime, st.st_ctime) = (t as _, t as _, t as _);
-        (st.st_atime_nsec, st.st_mtime_nsec, st.st_ctime_nsec) = (ns as _, ns as _, ns as _);
-        if let Kind::File(d) | Kind::Symlink(d) = &n.kind {
-            st.st_size = d.bytes().len() as _;
-        }
-    }
-    (st.st_dev, st.st_nlink, st.st_blksize) = (1, node.borrow().nlink as _, 4096);
-    if is_dir(node) {
-        (st.st_size, st.st_nlink) = (4096, 2 + subdirs(node) as u64);
+    let n = node.borrow();
+    (st.st_dev, st.st_ino, st.st_nlink, st.st_mode) = (1, n.ino, n.nlink as _, n.mode as _);
+    (st.st_uid, st.st_gid, st.st_blksize) = (n.uid as _, n.gid as _, 4096);
+    let (t, ns) = (n.mtime.div_euclid(1_000_000_000), n.mtime.rem_euclid(1_000_000_000));
+    (st.st_atime, st.st_mtime, st.st_ctime) = (t as _, t as _, t as _);
+    (st.st_atime_nsec, st.st_mtime_nsec, st.st_ctime_nsec) = (ns as _, ns as _, ns as _);
+    match &n.kind {
+        Kind::File(d) | Kind::Symlink(d) => st.st_size = d.bytes().len() as _,
+        Kind::Dir { .. } => (st.st_size, st.st_nlink) = (4096, 2 + subdirs(node) as u64),
+        _ => {}
     }
     // Blocks of 512 bytes, as allocated in 4 KiB ones (a short symlink's
     // target is kept in its inode): ls -l's total counts them.

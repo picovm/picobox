@@ -122,11 +122,12 @@ pub fn enter_user(frame: &TrapFrame) -> ! {
 }
 
 /// The program's registers, saved by `syscall_entry`: with the Cpu state,
-/// all of a process's state.
+/// all of a process's state. Linux syscall ABI: number in rax, arguments
+/// in rdi, rsi, rdx, r10, r8, r9, result in rax.
 #[derive(Clone, Default)]
 #[repr(C)]
 pub struct TrapFrame {
-    rax: u64,
+    pub rax: u64,
     rbx: u64,
     rcx: u64,
     rdx: u64,
@@ -143,7 +144,7 @@ pub struct TrapFrame {
     r15: u64,
     rip: u64,
     rflags: u64,
-    rsp: u64,
+    pub rsp: u64,
 }
 
 impl TrapFrame {
@@ -152,22 +153,8 @@ impl TrapFrame {
         TrapFrame { rip: canonical(entry), rsp: sp, rflags: 0x202, ..Default::default() }
     }
 
-    /// Linux syscall ABI: number in rax, arguments in rdi, rsi, rdx, r10,
-    /// r8, r9, result in rax.
-    pub fn syscall_nr(&self) -> u64 {
-        self.rax
-    }
-
     pub fn args(&self) -> [u64; 6] {
         [self.rdi, self.rsi, self.rdx, self.r10, self.r8, self.r9]
-    }
-
-    pub fn set_ret(&mut self, ret: u64) {
-        self.rax = ret;
-    }
-
-    pub fn set_stack(&mut self, sp: u64) {
-        self.rsp = sp;
     }
 
     /// Run the syscall again when the program resumes (rax still holds its
@@ -220,7 +207,7 @@ impl TrapFrame {
 #[repr(C, align(64))]
 pub struct Cpu {
     xsave: [u8; XSAVE_SIZE],
-    fs_base: u64,
+    pub fs_base: u64,
 }
 
 /// Enough for x87, SSE, AVX, and AVX-512 (2.7 KiB).
@@ -249,10 +236,6 @@ impl Cpu {
         let p = self.xsave.as_ptr();
         unsafe { asm!("xrstor64 [{}]", in(reg) p, in("eax") -1, in("edx") -1) };
         unsafe { wrmsr(FS_BASE, self.fs_base) };
-    }
-
-    pub fn set_tls(&mut self, tls: u64) {
-        self.fs_base = tls;
     }
 }
 

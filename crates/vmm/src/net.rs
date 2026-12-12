@@ -163,13 +163,9 @@ impl Net {
                 None => (-libc::EAFNOSUPPORT as i64, 0),
             },
             NET_SEND => {
-                let Some(addr_len) = u32_at(data, 0).map(|n| n as usize) else {
-                    return (EINVAL, 0);
-                };
-                let Some((addr, bytes)) = data[4..].split_at_checked(addr_len) else {
-                    return (EINVAL, 0);
-                };
-                let (to, to_len) = match (addr_len, sockaddr(addr)) {
+                let split = u32_at(data, 0).and_then(|n| data[4..].split_at_checked(n as usize));
+                let Some((addr, bytes)) = split else { return (EINVAL, 0) };
+                let (to, to_len) = match (addr.len(), sockaddr(addr)) {
                     (0, _) => (std::ptr::null(), 0),
                     (_, Some(a)) if let Some(e) = self.refuse(a) => return (e, 0),
                     (_, Some(a)) => (a.as_ptr(), a.len() as libc::socklen_t),
@@ -208,19 +204,15 @@ impl Net {
         let Some(timeout) = data.get(..8).map(|t| u64::from_le_bytes(t.try_into().unwrap())) else {
             return (EINVAL, 0);
         };
-        let socket = |p: &[u8]| self.sockets.get(u32_at(p, 0).unwrap() as usize);
         let mut fds: Vec<libc::pollfd> = (data[8..].as_chunks::<8>().0.iter())
-            .map(|p| libc::pollfd {
-                fd: match socket(p) {
-                    Some(Some(Socket::Host(fd))) => fd.as_raw_fd(),
-                    _ => -1,
-                },
-                events: u32_at(p, 4).unwrap() as i16,
-                // A reset socket is ready for its reader or writer to find.
-                revents: match socket(p) {
-                    Some(Some(Socket::Reset)) => libc::POLLERR | libc::POLLHUP,
-                    _ => 0,
-                },
+            .map(|p| {
+                let (fd, revents) = match self.sockets.get(u32_at(p, 0).unwrap() as usize) {
+                    Some(Some(Socket::Host(fd))) => (fd.as_raw_fd(), 0),
+                    // A reset socket is ready for its reader or writer to find.
+                    Some(Some(Socket::Reset)) => (-1, libc::POLLERR | libc::POLLHUP),
+                    _ => (-1, 0),
+                };
+                libc::pollfd { fd, events: u32_at(p, 4).unwrap() as i16, revents }
             })
             .take(out.len() / 4)
             .collect();
@@ -252,33 +244,26 @@ impl Net {
 mod tests {
     use super::*;
 
+    fn call(net: &mut Net, words: &[u32]) -> (i64, [u8; 64]) {
+        let request: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        let mut answer = [0u8; 64];
+        net.call(&request, &mut answer);
+        (i64::from_le_bytes(answer[..8].try_into().unwrap()), answer)
+    }
+
     /// Without the network, the VMM opens no socket, whatever the guest's
     /// kernel asks: the VMM is the boundary, not the kernel.
     #[test]
     fn no_network_without_net() {
-        let mut request = Vec::new();
-        for word in [NET_SOCKET, libc::SOCK_STREAM as u32, libc::AF_INET as u32] {
-            request.extend(word.to_le_bytes());
-        }
-        let answer = |mut net: Net| {
-            let mut buf = [0u8; 64];
-            net.call(&request, &mut buf);
-            i64::from_le_bytes(buf[..8].try_into().unwrap())
-        };
-        assert_eq!(answer(Net::default()), -libc::EAFNOSUPPORT as i64);
-        assert!(answer(Net::new(false)) >= 0);
+        let socket = [NET_SOCKET, libc::SOCK_STREAM as u32, libc::AF_INET as u32];
+        assert_eq!(call(&mut Net::default(), &socket).0, -libc::EAFNOSUPPORT as i64);
+        assert!(call(&mut Net::new(false), &socket).0 >= 0);
     }
 
     /// In a forked copy, the parent's sockets answer as reset, and a wait
     /// for them returns at once, so the program finds out.
     #[test]
     fn reset() {
-        fn call(net: &mut Net, words: &[u32]) -> (i64, [u8; 64]) {
-            let request: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
-            let mut answer = [0u8; 64];
-            net.call(&request, &mut answer);
-            (i64::from_le_bytes(answer[..8].try_into().unwrap()), answer)
-        }
         let mut net = Net::new(false);
         let ty = [libc::SOCK_DGRAM as u32, libc::AF_INET as u32];
         let sock = call(&mut net, &[NET_SOCKET, ty[0], ty[1]]).0 as u32;

@@ -424,14 +424,14 @@ pub fn clone(
     let tid = procs.next_tid;
     procs.next_tid += 1;
     let mut child = frame.clone();
-    child.set_ret(0);
+    child.rax = 0;
     if stack != 0 {
-        child.set_stack(stack);
+        child.rsp = stack;
     }
     let mut cpu = Cpu::default();
     cpu.save();
     if flags & CLONE_SETTLS != 0 {
-        cpu.set_tls(tls);
+        cpu.fs_base = tls;
     }
     let me = cur();
     let files = match flags & CLONE_FILES != 0 {
@@ -479,17 +479,10 @@ fn release_vfork_parent() {
 }
 
 pub fn execve(frame: &mut TrapFrame, path: u64, argv: u64, envp: u64) -> Result<u64> {
-    let strings = |mut ptr: u64| -> Result<Vec<Vec<u8>>> {
-        let mut list = Vec::new();
-        while ptr != 0 {
-            let s = u64::from_le_bytes(user_bytes(ptr, 8).try_into().unwrap());
-            if s == 0 {
-                break;
-            }
-            list.push(user_cstr(s)?.to_vec());
-            ptr += 8;
-        }
-        Ok(list)
+    let strings = |ptr: u64| -> Result<Vec<Vec<u8>>> {
+        let at = |i: u64| u64::from_le_bytes(user_bytes(ptr + 8 * i, 8).try_into().unwrap());
+        let ptrs = (0..).map_while(|i| (ptr != 0).then(|| at(i)).filter(|&s| s != 0));
+        ptrs.map(|s| Ok(user_cstr(s)?.to_vec())).collect()
     };
     let (argv, envp) = (strings(argv)?, strings(envp)?);
     let (entry, sp) = exec::exec(user_cstr(path)?, argv, envp, false)?;
@@ -629,14 +622,9 @@ pub fn futex(addr: u64, op: u64, val: u64, timeout: u64) -> Result<u64> {
 /// Wake up to `n` threads of this process waiting on `addr`.
 fn futex_wake(addr: u64, n: u64) -> u64 {
     let pid = cur().pid;
-    let mut woken = 0;
-    for t in PROCS.get().list.iter_mut() {
-        if woken < n && t.pid == pid && t.wait == Some(Wait::Futex(addr)) {
-            wake(t, Ok(0));
-            woken += 1;
-        }
-    }
-    woken
+    let waiting = PROCS.get().list.iter_mut();
+    let waiting = waiting.filter(|t| t.pid == pid && t.wait == Some(Wait::Futex(addr)));
+    waiting.take(n as usize).map(|t| wake(t, Ok(0))).count() as u64
 }
 
 /// Sleeping waits until its time comes; other threads run meanwhile, and
