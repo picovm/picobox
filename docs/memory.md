@@ -41,7 +41,8 @@ it could grow only into frames never handed out, and after a program of
 
 Hot paths don't allocate: a syscall a program makes over and over (a
 read or write of a file, a pipe, or `/dev/null`, `newfstatat` and
-`statx`, a futex wait), and a page fault (but a shared file mapping's,
+`statx`, a futex wait, `select`, a poll of a host socket, `mprotect`),
+and a page fault (but a shared file mapping's,
 which may add the file's page to its map), take their memory from what
 is already there: tables sized at start, fixed buffers or the stack, or
 what they borrow in place. A debug build counts the heap's allocations
