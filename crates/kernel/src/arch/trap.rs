@@ -291,7 +291,7 @@ extern "C" fn handle_exception(frame: &mut ExceptionFrame) {
         // kernel's copy into its memory goes on, and it ends after.
         if crate::frame::out_of_memory() && frame.cs & 3 == 3 {
             crate::log!("out of memory: a process killed");
-            return frame.as_trap(|t| crate::proc::fault(SIGKILL, SI_KERNEL, cr2, t));
+            return frame.as_trap(|t| crate::signal::fault(SIGKILL, SI_KERNEL, cr2, t));
         }
         return;
     }
@@ -327,7 +327,7 @@ extern "C" fn handle_exception(frame: &mut ExceptionFrame) {
             _ => None,
         };
         if let Some((sig, code, addr)) = fault {
-            return frame.as_trap(|t| crate::proc::fault(sig, code, addr, t));
+            return frame.as_trap(|t| crate::signal::fault(sig, code, addr, t));
         }
     }
     let mode = if frame.cs & 3 == 3 { "user" } else { "kernel" };

@@ -13,7 +13,7 @@ use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::{ptr, slice};
 use worldline_abi::{
-    ANSWER_HEAD, BOOT, CALL, EXIT, EXIT_PANIC, IMAGE, IO_BUF, IO_BUF_SIZE, KERNEL_ADDR, LOG,
+    ANSWER_HEAD, BOOT, Boot, CALL, EXIT, EXIT_PANIC, IMAGE, IO_BUF, IO_BUF_SIZE, KERNEL_ADDR, LOG,
     NET_SOCKET, NET_WAIT, READ, RELEASE, REQUEST_HEAD, STDERR, STDOUT, WRITE,
 };
 pub use worldline_abi::{BOOT_STDIN, RAM_SIZE};
@@ -162,12 +162,16 @@ impl<'a> Vm<'a> {
         let mut ram = Mmap::anon(memory as usize)?;
         let mem = ram.as_mut_slice();
         mem[KERNEL_ADDR as usize..][..KERNEL.len()].copy_from_slice(KERNEL);
-        let mut boot = (image.len() as u64).to_le_bytes().to_vec();
-        boot.extend(time.to_le_bytes());
-        boot.extend((cmd.len() as u32).to_le_bytes());
-        boot.extend((env.len() as u32).to_le_bytes());
-        boot.extend(flags.to_le_bytes());
-        boot.extend((mem.len() as u64).to_le_bytes());
+        let head = Boot {
+            image_len: image.len() as u64,
+            wall_ns: time,
+            argc: cmd.len() as u32,
+            envc: env.len() as u32,
+            flags,
+            memory: mem.len() as u64,
+        };
+        let head = unsafe { slice::from_raw_parts((&raw const head).cast(), size_of::<Boot>()) };
+        let mut boot = head.to_vec();
         for s in cmd.iter().chain(env).chain([&cwd]) {
             boot.extend(s.as_bytes());
             boot.push(0);

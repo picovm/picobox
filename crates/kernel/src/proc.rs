@@ -19,12 +19,8 @@ use core::cell::RefCell;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
-mod signal;
+pub mod signal;
 use signal::{Actions, AltStack, sigchld};
-pub use signal::{
-    alarm, deliver, fault, kill, masked, rt_sigaction, rt_sigprocmask, rt_sigreturn, rt_sigsuspend,
-    setitimer, sigaltstack, sigpipe, sigtimedwait, tkill,
-};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Wait {
@@ -415,7 +411,7 @@ pub fn reschedule(frame: &mut TrapFrame) {
                 crate::sys_exit(128 + SIGKILL as u64);
             }
             for pid in stuck {
-                let _ = kill(pid as u64, SIGKILL as u64);
+                let _ = signal::kill(pid as u64, SIGKILL as u64);
             }
             continue;
         };

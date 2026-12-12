@@ -61,7 +61,7 @@ write of up to 4 KiB goes in whole or waits for room (`EAGAIN` with
 `O_NONBLOCK` or `MSG_DONTWAIT`), a larger one takes what fits; unbounded, a writer running
 ahead of its reader filled memory, and `yes | head` never let `head` run
 (the scheduler switches only when a thread blocks). Writing with no
-readers left is `EPIPE` and SIGPIPE to the writer (`proc::sigpipe`; a
+readers left is `EPIPE` and SIGPIPE to the writer (`signal::sigpipe`; a
 `send` with `MSG_NOSIGNAL` on an internet socket gets none, on a
 socketpair one still); a read blocks while the pipe
 is empty and has writers (or fails with `EAGAIN` with `O_NONBLOCK`, set at

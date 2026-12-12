@@ -50,9 +50,7 @@
 //!
 //! Sockets are the VMM's host sockets.
 //!
-//! Boot information, little-endian: the image's length (u64), the wall
-//! clock at boot (u64 ns since 1970), argc (u32), envc (u32), flags (u32,
-//! `BOOT_*`), RAM's size (u64 bytes), then argc + envc + 1 NUL-terminated
+//! Boot information: a `Boot`, then argc + envc + 1 NUL-terminated
 //! strings: the command, its environment, and its working directory.
 
 #![no_std]
@@ -76,8 +74,22 @@ pub const KERNEL_ADDR: u64 = 0x10_0000;
 /// Below 2 MiB with the kernel, so that a run touches few of the host's
 /// 2 MiB pages, each of which the host zeroes on first touch.
 pub const BOOT: u64 = 0x18_0000;
-/// Boot flag: fd 0 reads from STDIN; otherwise it is /dev/null.
+/// Boot flag: fd 0 reads stdin (READ); otherwise it is /dev/null.
 pub const BOOT_STDIN: u32 = 1;
+
+/// The boot information's fixed part, at BOOT, written by the VMM.
+#[repr(C, packed)]
+pub struct Boot {
+    pub image_len: u64,
+    /// The wall clock at boot, in ns since 1970.
+    pub wall_ns: u64,
+    pub argc: u32,
+    pub envc: u32,
+    /// `BOOT_*`.
+    pub flags: u32,
+    /// RAM, in bytes.
+    pub memory: u64,
+}
 /// Data goes through memory: a VM exit per write or read, not per 8 bytes.
 pub const IO_BUF: u64 = 0x1c_0000;
 pub const IO_BUF_SIZE: usize = 64 << 10;

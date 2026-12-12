@@ -3,6 +3,9 @@
 use crate::{Global, Result, user_bytes, write_u64s};
 use linux_raw_sys::general::*;
 
+/// Nanoseconds in a second.
+pub const SEC: u64 = 1_000_000_000;
+
 /// Virtual time since boot: it advances 1 µs per read, so loops waiting
 /// for time to pass still finish, and jumps to the end of a sleep or
 /// timeout when every thread waits (proc.rs): waits take no real time.
@@ -61,7 +64,7 @@ pub fn wall_ns() -> i64 {
 /// A timespec at `addr`, in nanoseconds.
 pub fn timespec(addr: u64) -> u64 {
     let [secs, ns] = pair(addr);
-    secs * 1_000_000_000 + ns
+    secs * SEC + ns
 }
 
 /// A timeout's timespec at `addr`, or none (NULL: wait for good).
@@ -72,7 +75,7 @@ pub fn timeout(addr: u64) -> Option<u64> {
 /// A timeval (seconds, microseconds) at `addr`, in nanoseconds.
 pub fn timeval(addr: u64) -> u64 {
     let [secs, us] = pair(addr);
-    secs * 1_000_000_000 + us * 1000
+    secs * SEC + us * 1000
 }
 
 fn pair(addr: u64) -> [u64; 2] {
@@ -97,7 +100,7 @@ fn offset(clock: u32) -> u64 {
 
 pub fn clock_gettime(clock: u64, ts: u64) -> Result<u64> {
     let ns = now_ns() + offset(clock as u32);
-    write_u64s(ts, &[ns / 1_000_000_000, ns % 1_000_000_000]);
+    write_u64s(ts, &[ns / SEC, ns % SEC]);
     Ok(0)
 }
 
@@ -110,7 +113,7 @@ pub fn gettimeofday(tv: u64) -> Result<u64> {
 
 /// No vDSO, so glibc's time() asks the kernel too.
 pub fn time(t: u64) -> Result<u64> {
-    let secs = wall_ns() as u64 / 1_000_000_000;
+    let secs = wall_ns() as u64 / SEC;
     write_u64s(t, &[secs]);
     Ok(secs)
 }

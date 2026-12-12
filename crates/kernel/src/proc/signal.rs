@@ -3,6 +3,7 @@
 //! process.
 
 use super::*;
+use crate::time::SEC;
 use alloc::collections::BTreeMap;
 
 /// A thread's stack for handlers (sigaltstack's stack_t): none at first
@@ -203,7 +204,7 @@ fn run(frame: &mut TrapFrame, sig: u32) {
             };
             if let Some(when) = t.timeout.take() {
                 let left = when.saturating_sub(time::now());
-                crate::write_u64s(rem, &[left / 1_000_000_000, left % 1_000_000_000]);
+                crate::write_u64s(rem, &[left / SEC, left % SEC]);
             }
             frame.finish_syscall(-(EINTR as i64) as u64);
         }
@@ -375,7 +376,7 @@ fn arm(value: u64, interval: u64) {
 
 /// struct itimerval: the interval, then the value, as timevals.
 fn itimerval(addr: u64, (left, interval): (u64, u64)) {
-    let tv = |ns: u64| [ns / 1_000_000_000, ns % 1_000_000_000 / 1000];
+    let tv = |ns: u64| [ns / SEC, ns % SEC / 1000];
     crate::write_u64s(addr, &[tv(interval), tv(left)].concat());
 }
 
@@ -391,7 +392,7 @@ pub fn setitimer(which: u64, new: u64, old: u64) -> Result<u64> {
         if ius >= 1_000_000 || vus >= 1_000_000 {
             return Err(EINVAL);
         }
-        let ns = |s: u64, us: u64| s.saturating_mul(1_000_000_000).saturating_add(us * 1000);
+        let ns = |s: u64, us: u64| s.saturating_mul(SEC).saturating_add(us * 1000);
         arm(ns(vs, vus), ns(is, ius));
     }
     Ok(0)
@@ -400,8 +401,8 @@ pub fn setitimer(which: u64, new: u64, old: u64) -> Result<u64> {
 /// alarm: the seconds left of the timer before, rounded up.
 pub fn alarm(secs: u64) -> Result<u64> {
     let (left, _) = timer();
-    arm(secs as u32 as u64 * 1_000_000_000, 0);
-    Ok(left.div_ceil(1_000_000_000))
+    arm(secs as u32 as u64 * SEC, 0);
+    Ok(left.div_ceil(SEC))
 }
 
 /// rt_sigtimedwait: take a pending signal in `set` and return its number,

@@ -35,7 +35,7 @@ mod sys;
 mod time;
 use fs::{fd, file, poll};
 use mm::frame;
-use proc::exec;
+use proc::{exec, signal};
 
 use alloc::vec::Vec;
 use arch::TrapFrame;
@@ -70,23 +70,15 @@ macro_rules! log {
     }};
 }
 
-/// The boot information's fixed part (see worldline-abi); the strings
-/// follow it.
-#[repr(C, packed)]
-struct Boot {
-    _image_len: u64,
-    wall_ns: u64,
-    argc: u32,
-    envc: u32,
-    flags: u32,
-    /// RAM, in bytes.
-    memory: u64,
+/// The boot information's fixed part, as the VMM wrote it.
+fn boot() -> worldline_abi::Boot {
+    unsafe { BOOT.cast::<worldline_abi::Boot>().read_unaligned() }
 }
 
 #[unsafe(no_mangle)]
 extern "C" fn kmain() -> ! {
     arch::init();
-    let boot = unsafe { BOOT.cast::<Boot>().read_unaligned() };
+    let boot = boot();
     time::init(boot.wall_ns);
     frame::init(boot.memory);
     fs::init();
@@ -95,7 +87,7 @@ extern "C" fn kmain() -> ! {
     // The boot strings: argc arguments, envc environment entries, the cwd.
     let (argc, envc) = (boot.argc as usize, boot.envc as usize);
     assert!(argc >= 1, "no boot command");
-    let mut next = BOOT.wrapping_add(size_of::<Boot>());
+    let mut next = BOOT.wrapping_add(size_of::<worldline_abi::Boot>());
     let mut argv: Vec<Vec<u8>> = (0..=argc + envc)
         .map(|_| {
             let s = unsafe { core::ffi::CStr::from_ptr(next.cast()) }.to_bytes();
@@ -141,16 +133,8 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_socketpair => file::socketpair(a0, a1, a3),
             __NR_statfs | __NR_fstatfs => file::statfs(a1),
             __NR_openat => file::openat(a0, a1, a2, a3),
-            __NR_close => fd::close(a0),
             __NR_lseek => file::lseek(a0, a1, a2),
             __NR_ftruncate => file::ftruncate(a0, a1),
-            // Optional for a file system; callers fall back (Go's linker
-            // ftruncates instead).
-            __NR_fallocate => Err(EOPNOTSUPP),
-            // No extended attributes, as on a file system without them.
-            __NR_getxattr | __NR_lgetxattr | __NR_fgetxattr | __NR_listxattr | __NR_llistxattr
-            | __NR_flistxattr | __NR_setxattr | __NR_lsetxattr | __NR_fsetxattr
-            | __NR_removexattr | __NR_lremovexattr | __NR_fremovexattr => Err(EOPNOTSUPP),
             __NR_utimensat => file::utimensat(a0, a1, a2, a3),
             __NR_fstat => file::fstat(a0, a1),
             __NR_newfstatat => file::newfstatat(a0, a1, a2, a3),
@@ -171,76 +155,93 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_fchmod => file::fchmod(a0, a1),
             __NR_fchownat => file::fchownat(a0, a1, a2, a3, a4),
             __NR_fchown => file::fchown(a0, a1, a2),
+            __NR_sendfile => file::sendfile(a0, a1, a2, a3),
+            __NR_splice | __NR_copy_file_range => file::splice(a0, a1, a2, a3, a4),
+            __NR_pipe2 => file::pipe2(a0, a1),
+
+            __NR_close => fd::close(a0),
             __NR_umask => fd::umask(a0),
             __NR_chdir => fd::chdir(a0),
             __NR_chroot => fd::chroot(a0),
             __NR_fchdir => fd::fchdir(a0),
             __NR_close_range => fd::close_range(a0, a1, a2),
             __NR_getcwd => fd::getcwd(a0, a1),
-            __NR_sendfile => file::sendfile(a0, a1, a2, a3),
-            __NR_splice | __NR_copy_file_range => file::splice(a0, a1, a2, a3, a4),
-            __NR_prctl => sys::prctl(a0, a1),
-            __NR_setitimer => proc::setitimer(a0, a1, a2),
-            __NR_getitimer => proc::setitimer(a0, 0, a1),
-            __NR_alarm => proc::alarm(a0),
-            __NR_pause => proc::rt_sigsuspend(None),
-            __NR_rt_sigtimedwait => proc::sigtimedwait(a0, a1, a2),
-            __NR_capget => sys::capget(a1),
             __NR_ioctl => fd::ioctl(a0, a1, a2),
-            __NR_ppoll => proc::masked(a3, poll::poll(a0, a1, time::timeout(a2))),
-            __NR_pselect6 => {
-                // Its sigmask argument is a struct: the sigset's address, then size.
-                let set = if a5 == 0 { 0 } else { user_u64(a5) };
-                proc::masked(set, poll::select(a0, [a1, a2, a3], time::timeout(a4)))
-            }
-            __NR_epoll_create1 => poll::epoll_create1(a0),
-            __NR_epoll_ctl => poll::epoll_ctl(a0, a1, a2, a3),
-            __NR_epoll_pwait => proc::masked(a4, poll::epoll_pwait(a0, a1, a2, a3)),
-            __NR_eventfd2 => poll::eventfd2(a0, a1),
-            __NR_pipe2 => file::pipe2(a0, a1),
             __NR_fcntl => fd::fcntl(a0, a1, a2),
             __NR_dup => fd::dup(a0),
             __NR_dup3 => fd::dup3(a0, a1, a2),
-            // flock is always granted (one environment, few contenders),
-            // there is nothing to persist, advice is only advice, and root
-            // has every capability already.
-            __NR_flock | __NR_fsync | __NR_fdatasync | __NR_sync_file_range | __NR_fadvise64
-            | __NR_capset => Ok(0),
+
+            __NR_ppoll => signal::masked(a3, poll::poll(a0, a1, time::timeout(a2))),
+            __NR_pselect6 => {
+                // Its sigmask argument is a struct: the sigset's address, then size.
+                let set = if a5 == 0 { 0 } else { user_u64(a5) };
+                signal::masked(set, poll::select(a0, [a1, a2, a3], time::timeout(a4)))
+            }
+            __NR_epoll_create1 => poll::epoll_create1(a0),
+            __NR_epoll_ctl => poll::epoll_ctl(a0, a1, a2, a3),
+            __NR_epoll_pwait => signal::masked(a4, poll::epoll_pwait(a0, a1, a2, a3)),
+            __NR_eventfd2 => poll::eventfd2(a0, a1),
+
             __NR_brk => mm::brk(a0),
             __NR_mmap => mm::mmap(a0, a1, a2, a3, a4, a5),
             __NR_munmap => mm::munmap(a0, a1),
             __NR_mremap => mm::mremap(a0, a1, a2, a3),
             __NR_mprotect => mm::mprotect(a0, a1, a2),
             __NR_madvise => mm::madvise(a0, a1, a2),
+            __NR_mincore => mm::mincore(a0, a1, a2),
+
             __NR_clock_gettime => time::clock_gettime(a0, a1),
             __NR_nanosleep => proc::clock_nanosleep(CLOCK_MONOTONIC as u64, 0, a0),
             __NR_clock_nanosleep => proc::clock_nanosleep(a0, a1, a2),
             __NR_gettimeofday => time::gettimeofday(a0),
-            __NR_uname => sys::uname(a0),
-            __NR_getrandom => sys::getrandom(a0, a1),
-            __NR_prlimit64 => sys::prlimit64(a1, a3),
+
             __NR_futex => proc::futex(a0, a1, a2, a3),
             __NR_sched_yield => proc::sched_yield(),
-            __NR_sched_getaffinity => sys::sched_getaffinity(a1, a2),
-            __NR_sigaltstack => proc::sigaltstack(a0, a1),
-            __NR_tgkill => proc::tkill(a1, a2),
-            __NR_tkill => proc::tkill(a0, a1),
-            __NR_kill => proc::kill(a0, a1),
             __NR_getpgrp => proc::getpgid(0),
             __NR_getpgid => proc::getpgid(a0),
-            // PTRACE_TRACEME succeeds, as there is no tracer: anti-debugging
-            // checks read its failure as a debugger. Tracing another process
-            // isn't supported.
-            __NR_ptrace if a0 == PTRACE_TRACEME as u64 => Ok(0),
-            __NR_ptrace => Err(EPERM),
             // One session is kept (see setsid): its group stands in.
             __NR_getsid => proc::getpgid(a0),
-            // Every process has nice 0, which getpriority gives as 20 - nice,
-            // and setting it changes nothing (CPU time isn't counted).
-            __NR_getpriority => Ok(20),
-            __NR_setpriority => Ok(0),
             __NR_setpgid => proc::setpgid(a0, a1),
-            __NR_rseq | __NR_set_robust_list => Err(ENOSYS), // glibc copes
+            __NR_set_tid_address => proc::set_tid_address(a0),
+            __NR_getpid => proc::getpid(),
+            __NR_gettid => proc::gettid(),
+            __NR_getppid => proc::getppid(),
+            __NR_setsid => proc::setsid(),
+            __NR_clone => proc::clone(frame, a0, a1, a2, a3, a4),
+            __NR_execve => proc::execve(frame, a0, a1, a2),
+            __NR_wait4 => proc::wait4(a0, a1, a2),
+            __NR_exit => proc::exit(a0),
+            __NR_exit_group => proc::exit_group(a0),
+
+            __NR_getuid => proc::getid(false, 0),
+            __NR_geteuid => proc::getid(false, 1),
+            __NR_getgid => proc::getid(true, 0),
+            __NR_getegid => proc::getid(true, 1),
+            __NR_getresuid => proc::getresid([a0, a1, a2], false),
+            __NR_getresgid => proc::getresid([a0, a1, a2], true),
+            __NR_setuid => proc::setid(a0, false),
+            __NR_setgid => proc::setid(a0, true),
+            __NR_setreuid => proc::setreid(a0, a1, false),
+            __NR_setregid => proc::setreid(a0, a1, true),
+            __NR_setresuid => proc::setresid([a0, a1, a2], false),
+            __NR_setresgid => proc::setresid([a0, a1, a2], true),
+            __NR_getgroups => proc::getgroups(a0, a1),
+            __NR_setgroups => proc::setgroups(a0, a1),
+
+            __NR_setitimer => signal::setitimer(a0, a1, a2),
+            __NR_getitimer => signal::setitimer(a0, 0, a1),
+            __NR_alarm => signal::alarm(a0),
+            __NR_pause => signal::rt_sigsuspend(None),
+            __NR_rt_sigtimedwait => signal::sigtimedwait(a0, a1, a2),
+            __NR_sigaltstack => signal::sigaltstack(a0, a1),
+            __NR_tgkill => signal::tkill(a1, a2),
+            __NR_tkill => signal::tkill(a0, a1),
+            __NR_kill => signal::kill(a0, a1),
+            __NR_rt_sigaction => signal::rt_sigaction(a0, a1, a2),
+            __NR_rt_sigprocmask => signal::rt_sigprocmask(a0, a1, a2),
+            __NR_rt_sigsuspend => signal::rt_sigsuspend(Some(user_u64(a0))),
+            __NR_rt_sigreturn => signal::rt_sigreturn(frame),
+
             __NR_socket => net::socket(a0, a1),
             __NR_connect => net::connect(a0, a1, a2),
             __NR_bind => net::bind(a0, a1, a2),
@@ -257,39 +258,41 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_getpeername => net::getpeername(a0, a1, a2),
             __NR_setsockopt => net::setsockopt(a0, a1, a2, a3, a4),
             __NR_getsockopt => net::getsockopt(a0, a1, a2, a3, a4),
-            __NR_rt_sigaction => proc::rt_sigaction(a0, a1, a2),
-            __NR_rt_sigprocmask => proc::rt_sigprocmask(a0, a1, a2),
-            __NR_rt_sigsuspend => proc::rt_sigsuspend(Some(user_u64(a0))),
-            __NR_rt_sigreturn => proc::rt_sigreturn(frame),
-            __NR_set_tid_address => proc::set_tid_address(a0),
-            __NR_getpid => proc::getpid(),
-            __NR_gettid => proc::gettid(),
-            __NR_getppid => proc::getppid(),
-            __NR_setsid => proc::setsid(),
-            __NR_getuid => proc::getid(false, 0),
-            __NR_geteuid => proc::getid(false, 1),
-            __NR_getgid => proc::getid(true, 0),
-            __NR_getegid => proc::getid(true, 1),
-            __NR_getresuid => proc::getresid([a0, a1, a2], false),
-            __NR_getresgid => proc::getresid([a0, a1, a2], true),
+
+            __NR_prctl => sys::prctl(a0, a1),
+            __NR_capget => sys::capget(a1),
+            __NR_uname => sys::uname(a0),
+            __NR_getrandom => sys::getrandom(a0, a1),
+            __NR_prlimit64 => sys::prlimit64(a1, a3),
+            __NR_sched_getaffinity => sys::sched_getaffinity(a1, a2),
             __NR_sysinfo => sys::sysinfo(a0),
             __NR_getcpu => sys::getcpu(a0, a1),
             __NR_getrusage => sys::getrusage(a1),
             __NR_clock_getres => sys::clock_getres(a1),
-            __NR_mincore => mm::mincore(a0, a1, a2),
-            __NR_setuid => proc::setid(a0, false),
-            __NR_setgid => proc::setid(a0, true),
-            __NR_setreuid => proc::setreid(a0, a1, false),
-            __NR_setregid => proc::setreid(a0, a1, true),
-            __NR_setresuid => proc::setresid([a0, a1, a2], false),
-            __NR_setresgid => proc::setresid([a0, a1, a2], true),
-            __NR_getgroups => proc::getgroups(a0, a1),
-            __NR_setgroups => proc::setgroups(a0, a1),
-            __NR_clone => proc::clone(frame, a0, a1, a2, a3, a4),
-            __NR_execve => proc::execve(frame, a0, a1, a2),
-            __NR_wait4 => proc::wait4(a0, a1, a2),
-            __NR_exit => proc::exit(a0),
-            __NR_exit_group => proc::exit_group(a0),
+
+            // Optional for a file system; callers fall back (Go's linker
+            // ftruncates instead).
+            __NR_fallocate => Err(EOPNOTSUPP),
+            // No extended attributes, as on a file system without them.
+            __NR_getxattr | __NR_lgetxattr | __NR_fgetxattr | __NR_listxattr | __NR_llistxattr
+            | __NR_flistxattr | __NR_setxattr | __NR_lsetxattr | __NR_fsetxattr
+            | __NR_removexattr | __NR_lremovexattr | __NR_fremovexattr => Err(EOPNOTSUPP),
+            // flock is always granted (one environment, few contenders),
+            // there is nothing to persist, advice is only advice, and root
+            // has every capability already.
+            __NR_flock | __NR_fsync | __NR_fdatasync | __NR_sync_file_range | __NR_fadvise64
+            | __NR_capset => Ok(0),
+            // PTRACE_TRACEME succeeds, as there is no tracer: anti-debugging
+            // checks read its failure as a debugger. Tracing another process
+            // isn't supported.
+            __NR_ptrace if a0 == PTRACE_TRACEME as u64 => Ok(0),
+            __NR_ptrace => Err(EPERM),
+            // Every process has nice 0, which getpriority gives as 20 - nice,
+            // and setting it changes nothing (CPU time isn't counted).
+            __NR_getpriority => Ok(20),
+            __NR_setpriority => Ok(0),
+            __NR_rseq | __NR_set_robust_list => Err(ENOSYS), // glibc copes
+
             // x86-64's older calls, as the ones that replaced them.
             __NR_open => file::openat(CWD, a0, a1, a2),
             __NR_creat => file::openat(CWD, a0, (O_CREAT | O_WRONLY | O_TRUNC) as u64, a1),
@@ -336,7 +339,7 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
         }
     }
     proc::reschedule(frame);
-    proc::deliver(frame); // a handler first, if a signal waits
+    signal::deliver(frame); // a handler first, if a signal waits
 }
 
 /// Not an errno: the syscall must wait (see proc.rs).

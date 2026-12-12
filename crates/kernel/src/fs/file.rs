@@ -183,7 +183,7 @@ fn write_bytes(f: &FileRef, bytes: &[u8]) -> Result<u64> {
         Kind::Pipe(stream) => {
             let n =
                 stream.write(bytes).map_err(|e| if e == BLOCK && nonblock { EAGAIN } else { e });
-            return crate::proc::sigpipe(n.map(|n| n as u64));
+            return crate::signal::sigpipe(n.map(|n| n as u64));
         }
         Kind::EventFd(count, _) => {
             let add = u64::from_le_bytes(bytes.get(..8).ok_or(EINVAL)?.try_into().unwrap());
@@ -193,7 +193,7 @@ fn write_bytes(f: &FileRef, bytes: &[u8]) -> Result<u64> {
         Kind::Dev(Dev::Stdout) => out(worldline_abi::STDOUT, bytes),
         Kind::Dev(Dev::Stderr) => out(worldline_abi::STDERR, bytes),
         Kind::Inet(s) => {
-            return crate::proc::sigpipe(crate::net::send(s, bytes, &[], nonblock));
+            return crate::signal::sigpipe(crate::net::send(s, bytes, &[], nonblock));
         }
         _ => {}
     }

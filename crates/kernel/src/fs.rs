@@ -21,7 +21,7 @@ use worldline_image::{Entry, Image};
 pub type NodeRef = Rc<RefCell<Node>>;
 
 /// Nanoseconds in a second.
-pub const NS: i64 = 1_000_000_000;
+pub const NS: i64 = crate::time::SEC as i64;
 /// Symlinks one path may pass through, as Linux.
 const MAX_SYMLINKS: u32 = 40;
 
@@ -159,7 +159,7 @@ impl Stream {
     pub fn write(&self, bytes: &[u8]) -> Result<usize> {
         let mut pipe = self.tx.as_ref().ok_or(EBADF)?.borrow_mut();
         if pipe.readers == 0 && pipe.had_reader {
-            return Err(EPIPE); // and SIGPIPE: see proc::sigpipe
+            return Err(EPIPE); // and SIGPIPE: see signal::sigpipe
         }
         let room = CAPACITY - pipe.buf.len();
         if room == 0 || bytes.len() <= 4096 && bytes.len() > room {
@@ -267,7 +267,7 @@ pub enum Dev {
 }
 
 pub fn image() -> Image<'static> {
-    let len = unsafe { crate::phys(worldline_abi::BOOT).cast::<u64>().read() } as usize;
+    let len = crate::boot().image_len as usize;
     let bytes = unsafe { core::slice::from_raw_parts(crate::phys(worldline_abi::IMAGE), len) };
     Image::new(bytes).expect("bad image")
 }

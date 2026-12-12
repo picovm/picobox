@@ -433,7 +433,7 @@ fn send_to(peer: &Peer, bytes: &[u8], to: &[u8], flags: u64) -> Result<u64> {
         Peer::Inet(s, nonblock) if flags as u32 & MSG_NOSIGNAL != 0 => {
             send(s, bytes, to, *nonblock)
         }
-        Peer::Inet(s, nonblock) => crate::proc::sigpipe(send(s, bytes, to, *nonblock)),
+        Peer::Inet(s, nonblock) => crate::signal::sigpipe(send(s, bytes, to, *nonblock)),
         Peer::Pair(fd, nonblock) => match crate::file::write_from(*fd, bytes) {
             Err(BLOCK) if *nonblock => Err(EAGAIN),
             r => r,

@@ -99,7 +99,7 @@ alternate stack (`sigaltstack`) if the handler asks (`SA_ONSTACK`: Go's
 do), and keeps the FPU state itself until `rt_sigreturn` restores it
 all. `rt_sigsuspend` waits until one comes, as busybox sh's `wait` does
 for SIGCHLD. `ppoll`, `pselect6`, and `epoll_pwait` wait with the mask they
-are given the same way (`proc::masked`: GNU make lets SIGCHLD in only
+are given the same way (`signal::masked`: GNU make lets SIGCHLD in only
 while it waits for a job). A thread the signal goes to while it waits in a futex or
 sleeps stops waiting, for the handler (tokio's runtime waits so while
 its self-pipe's reader waits for the handler); its syscall then ends or
@@ -107,7 +107,7 @@ runs again as below. One woken from a wait ends that syscall before the handler
 runs, so that the handler's first syscall (Go's `rt_sigreturn`) doesn't
 end with its result.
 
-A fault in a program is a signal (`proc::fault`): a page fault the memory
+A fault in a program is a signal (`signal::fault`): a page fault the memory
 map doesn't resolve is SIGSEGV with its address, `SEGV_MAPERR` for a page
 not present and `SEGV_ACCERR` for one whose protection forbids the
 access; a general protection fault (`int3` too, as Chrome crashes)
