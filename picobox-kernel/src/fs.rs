@@ -30,7 +30,7 @@ use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
-use core::cell::{Cell, RefCell, RefMut};
+use core::cell::{RefCell, RefMut};
 use core::mem::ManuallyDrop;
 use core::num::NonZeroU64;
 use core::ops::{Bound, Range};
@@ -102,11 +102,9 @@ impl Body {
 
 /// Where a vnode's name is. It is the root's; or in a directory, given by
 /// its parent (`dir`) and the place, among the parent's image names, of
-/// the dirent it was first found by; or none (never named: an anon file's,
-/// /proc's, shared anonymous memory's). The place is UNSEARCHED while none
-/// is known yet (for a name the program gave, until
-/// its first print looks among the parent's image names: `push_name`), and
-/// NO_DIRENT once that search found none. A directory's parent is exact; a
+/// the dirent it was found by (none for a name the program gave, but its
+/// own image name given back); or none (never named: an anon file's,
+/// /proc's, shared anonymous memory's). A directory's parent is exact; a
 /// file's is one directory that names it, for printing its path
 /// (a known difference from Linux). The parent is held, so that a directory freed when
 /// nothing holds it is never a parent that is gone. While that name is one
@@ -114,14 +112,9 @@ impl Body {
 /// vnode's path (`path_of`) needs no walk of the parent's names.
 enum Name {
     Root,
-    In { dir: VnodeRef, dirent: Cell<u32> },
+    In { dir: VnodeRef, dirent: Option<u32> },
     None,
 }
-
-/// `Name::In`'s dirent not looked for yet.
-const UNSEARCHED: u32 = u32::MAX - 1;
-/// `Name::In`'s dirent once looked for and not found: no image name's.
-const NO_DIRENT: u32 = u32::MAX;
 
 /// A directory: its children in the metadata (sorted by name and read in
 /// place: `Vnode::image_dirents`; their vnodes, once made, are in
@@ -792,7 +785,7 @@ fn lookup_one(dir: &VnodeRef, name: &[u8]) -> Option<(Spot, Option<VnodeRef>)> {
     drop(n);
     let vnode = match FS.get().image_vnodes[ino as usize] {
         Some(p) => slot_vnode(p),
-        None => from_image(ino, Name::In { dir: dir.clone(), dirent: Cell::new(at as u32) }),
+        None => from_image(ino, Name::In { dir: dir.clone(), dirent: Some(at as u32) }),
     };
     Some((spot, Some(vnode)))
 }
@@ -801,7 +794,15 @@ fn lookup_one(dir: &VnodeRef, name: &[u8]) -> Option<(Spot, Option<VnodeRef>)> {
 /// parent (for a file, the directory that last named it); if `vnode` is a
 /// directory, `dir` counts one more name (its ".."); and `dir`'s time is now.
 fn name_it(dir: &VnodeRef, bytes: &[u8], spot: Spot, vnode: VnodeRef) {
-    vnode.borrow_mut().name = Name::In { dir: dir.clone(), dirent: Cell::new(UNSEARCHED) };
+    let ino = vnode.borrow().ino;
+    // Its own image name (renamed away and back) is there again; its vnode
+    // is still in `Fs.image_vnodes`, because a vnode with no names left
+    // isn't linked.
+    let dirent = match (spot, &dir.borrow().body) {
+        (Spot::Image(at), Body::Dir(d)) if d.image[at as usize].ino() as u64 == ino => Some(at),
+        _ => None,
+    };
+    vnode.borrow_mut().name = Name::In { dir: dir.clone(), dirent };
     // A change, so an image directory's kept (`pin_mut`).
     let mut n = pin_mut(dir);
     n.stat.mtime = crate::time::realtime_ns();
@@ -809,15 +810,9 @@ fn name_it(dir: &VnodeRef, bytes: &[u8], spot: Spot, vnode: VnodeRef) {
         n.stat.nlink += 1;
     }
     let Vnode { body: Body::Dir(d), .. } = &mut *n else { unreachable!("a directory") };
-    let ino = vnode.borrow().ino;
-    match spot {
-        // Its own image name (renamed away and back) is there again; its
-        // vnode is still in `Fs.image_vnodes`, because a vnode with no names
-        // left isn't linked.
-        Spot::Image(at) if d.image[at as usize].ino() as u64 == ino => {
-            d.set_gone(at as usize, false)
-        }
-        _ => {
+    match dirent {
+        Some(at) => d.set_gone(at as usize, false),
+        None => {
             let added = &mut d.changes.get_or_insert_default().added;
             added.insert((key(bytes), bytes.into()), vnode);
         }
@@ -1416,21 +1411,10 @@ fn push_name(path: &mut Vec<u8>, vnode: &VnodeRef) {
     let Name::In { dir, dirent } = &n.name else { unreachable!("named: it has a parent") };
     let p = dir.borrow();
     let Body::Dir(d) = &p.body else { unreachable!("a parent is a directory") };
-    let names = d.image;
-    // Found by no dirent yet (a name the program gave): find its image
-    // name here by one scan, and keep it as its dirent, or NO_DIRENT for
-    // none, so each is scanned for once, at its first print. It is a `Cell` because the walk below
-    // borrows the parent's vnodes, this one among them if it was renamed
-    // there.
-    let scan = || names.iter().position(|e| e.ino() as u64 == n.ino);
-    if dirent.get() == UNSEARCHED {
-        dirent.set(scan().map_or(NO_DIRENT, |at| at as u32));
-    }
-    let at = (dirent.get() != NO_DIRENT).then(|| dirent.get() as usize);
-    let kept = |&at: &usize| d.changes.as_ref().is_none_or(|c| !c.is_gone(at));
-    let name = at.filter(kept).and_then(|at| names.get(at)).map(|e| FS.get().image.name(e));
-    // Named here since, or that name gone: another name here for it.
-    let walk = || d.list(names, None).find(|&(_, ino, _)| ino == n.ino).map(|(name, ..)| name);
+    let kept = |&at: &u32| d.changes.as_ref().is_none_or(|c| !c.is_gone(at as usize));
+    let name = dirent.filter(kept).map(|at| FS.get().image.name(&d.image[at as usize]));
+    // Named by the program, or that name gone: another name here for it.
+    let walk = || d.list(d.image, None).find(|&(_, ino, _)| ino == n.ino).map(|(name, ..)| name);
     path.extend_from_slice(name.or_else(walk).unwrap_or(b"(deleted)"));
 }
 

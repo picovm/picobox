@@ -762,7 +762,7 @@ A vnode must exist when its file has state in RAM or is
 held, and may exist as a cache (one of the last 16 directories made). Its place's parent is exact for a directory (its one parent: `..`,
 getcwd, rename's loop check); for a file it is the directory it was made
 in, first looked up in (an image file's), or last linked or renamed
-into (`fs::name_it`, which gives every name, its dirent then UNSEARCHED, and `from_image`),
+into (`fs::name_it`, which gives every name, and `from_image`),
 and unlink leaves it, used only to print an open or mapped file's path (a known difference from Linux:
 a hard-linked file may print by another of its names, or as deleted
 once that directory's name for it is gone though another names it). A
@@ -778,13 +778,10 @@ the parent's and not removed, else whichever of the parent's names has
 its inode number, found by walking them (a file named by the program, or
 renamed): so an image file's own name, /proc/self/maps' commonest, costs
 no walk (Chrome's libraries' 593-name directory had made it half the
-kernel's instructions at Chrome's start). A vnode
-found by no dirent (a name the program gave) has its
-first print look for it among the parent's image names, by one scan for
-its inode number, and keep the dirent found, or `NO_DIRENT` for none
-(a `Cell`, as the walk of the parent may borrow the vnode again), read
-under the same rule: so it is scanned once, and only if printed
-(scanned as each ancestor was made instead, rm pycache had cost +0.23%). A rename or link gives it `UNSEARCHED` again.
+kernel's instructions at Chrome's start). A name the program gave has no
+dirent, but an image file's own name given back (renamed away and back)
+has it again; so a program's hard link beside an image name of the same
+inode prints by whichever of the two the walk finds first (a known difference from Linux).
 Keeping where each open file was opened (Linux's `f_path`) gave a
 hard-linked file the name it was opened by for 80 lines, cut back to
 the program's name alone; a string made at each open instead cost grep
