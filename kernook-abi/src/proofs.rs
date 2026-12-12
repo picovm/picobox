@@ -128,8 +128,8 @@ macro_rules! per_op {
         per_op!(@ $n, $unwind, connect = CONNECT, connect_status = CONNECT_STATUS,
             datagram = DATAGRAM, listen = LISTEN, accept = ACCEPT,
             recv = RECV, send = SEND, send_to = SEND_TO, shutdown = SHUTDOWN, close = CLOSE,
-            wait = WAIT, release = RELEASE, exit = EXIT, panic = PANIC,
-            unknown = kani::any_where(|&op: &u32| op == 0 || op > PANIC));
+            wait = WAIT, release = RELEASE, exit = EXIT,
+            unknown = kani::any_where(|&op: &u32| op == 0 || op > EXIT));
     };
     (@ $n:literal, $unwind:literal, $($name:ident = $op:expr),*) => {$(
         #[kani::proof]

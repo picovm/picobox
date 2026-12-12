@@ -125,7 +125,7 @@ the guest's side has its own list (`kernel.md`, "unsafe").
 
 ## The calls: byte channels
 
-The guest and the host exchange bytes on numbered channels, by fourteen
+The guest and the host exchange bytes on numbered channels, by thirteen
 calls, one operation each, each synchronous: the guest stops while the host acts, and a VM
 stops (for a branch, a snapshot, or a replay's end) only after a
 response, so a stopped one has no call in flight; every call is one
@@ -178,7 +178,7 @@ WAIT's), 0 on the rest. A call on
 a channel the host doesn't know (a branch's copy's, one a replay dialed)
 is -ECONNRESET, but a CLOSE's 0. errnos are Linux's, and so are
 sockaddrs in responses (sockaddr_in and sockaddr_in6, from the host's calls as they are). The VMM responds to a SEND on STDOUT, STDERR, or LOG and to RELEASE
-itself, and EXIT and PANIC have no response; a `Host` responds to the rest.
+itself, and EXIT has no response; a `Host` responds to the rest.
 
 | op | channel | arg | flags | data | Response |
 |---|---|---|---|---|---|
@@ -194,8 +194,7 @@ itself, and EXIT and PANIC have no response; a `Host` responds to the rest.
 | CLOSE (10) | a dialed one | - | - | - | 0; the channel is gone |
 | WAIT (11) | - | the frames freed since the last give-back, less those taken again since | - | a timeout (u64 ns, `FOREVER` for none), then a (channel, events) pair of u32s for each channel awaited (dialed ones, STDIN), each once (the kernel's; `decode` checks no repeats, harmless to the host), one at least; events: POLLIN, POLLOUT, and `EDGE` | the ns that passed, then a u32 of events for each pair, in its order (0: none yet); a channel with an error or hung up, or unknown, has all it awaits at once with POLLERR and POLLHUP, and an unknown one `EDGE` and POLLNVAL too; none ready by the timeout, which the host may cut short (`Live::give_back`): the host wants memory back (RELEASE) |
 | RELEASE (12) | - | - | - | the addresses (u64s) of free whole 2 MiB pages (`HUGE_PAGE_SIZE`), each 2 MiB-aligned | the data's length, all taken; the pages read as their old data or zero after, and those not whole pages of RAM are skipped |
-| EXIT (13) | - | - | the program's exit code, its low byte (at most 255) | - | none: the VM is done |
-| PANIC (14) | - | - | - | - | none: the VM is done, the kernel having logged why, and `nook` exits 255 |
+| EXIT (13) | - | - | the program's exit code, its low byte (at most 255); or `KERNEL_PANIC` (256), a kernel panic, its line in the log before | - | none: the VM is done (after a panic `nook` exits 255) |
 
 Why these calls: the
 network is at the socket level (`design.md`), so CONNECT, DATAGRAM,
@@ -204,8 +203,8 @@ socket's connect, socket, listen, accept, send, sendto, receive, poll,
 shutdown, and close, the kernel's sockets each one call from the host's;
 output is a call on a channel from boot, so a program's stdout and a
 connection's bytes cross the same way; RELEASE gives memory back, the
-one thing the host takes that isn't bytes; and EXIT and PANIC end the VM
-(PANIC makes `nook` exit 255, after the registers and the rip's
+one thing the host takes that isn't bytes; and EXIT ends the VM
+(a kernel panic's makes `nook` exit 255, after the registers and the rip's
 function: `debugging.md`). A connection's RECV never waits,
 so the VM waits only in WAIT, and in a RECV on STDIN from a host that
 reads it blocking (`nook run -i`). WAIT's `EDGE` is
@@ -220,7 +219,7 @@ copy, rather than free them lazily (`MADV_FREE`, which skips a page
 another process maps).
 
 The responses of all but output (a SEND on STDOUT, STDERR, or LOG), RELEASE,
-EXIT, and PANIC come from outside the VM: those are the inputs a journal
+and EXIT come from outside the VM: those are the inputs a journal
 records, one record each, whatever the call. A RECV on STDIN is made
 when a read of stdin finds nothing the kernel read ahead; with nothing
 yet (-EAGAIN) the reader waits on STDIN as on a socket, and a WAIT
@@ -252,7 +251,7 @@ variant per operation, and one for each of RECV and SEND on a channel from boot,
 take its fields and read the bytes no more): an
 op it knows, each channel as its row says (a dialed one a `Channel`), each
 sockaddr an internet one exactly as `sockaddr` writes it (a SEND_TO's within its data), a
-most at most `MAX_RECV`, a port within a u16, an exit code within a byte, flags within
+most at most `MAX_RECV`, a port within a u16, an exit code within a byte (or `KERNEL_PANIC`), flags within
 what their row has, a WAIT's timeout and whole pairs (one at least, each
 STDIN or a dialed channel, its events within POLLIN, POLLOUT, and `EDGE`),
 and a RELEASE's whole aligned u64s. Any other
@@ -361,7 +360,7 @@ in guest RAM. `Vm::run` hands a hypercall's exit to `hypercall`,
 which turns it into calls on a `Host`: a SEND on STDOUT, STDERR, or LOG goes to its `output`, with the stream
 (the terminal for `nook run`, a live environment's server, a buffer in
 tests, a journal wrapping any of them), and the VMM responds to it; every
-other call but RELEASE, EXIT, and PANIC goes to `Host::respond` as its `Hypercall`,
+other call but RELEASE and EXIT goes to `Host::respond` as its `Hypercall`,
 with the response area's data, where the response's data goes; the
 host returns the response's head (`Response::to`'s), its data's length,
 and whether to stop, and the VMM checks it and writes the head. A live host

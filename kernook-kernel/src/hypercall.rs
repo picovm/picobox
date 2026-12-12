@@ -132,7 +132,7 @@ pub fn exit(code: u64) -> ! {
     end(Hypercall::Exit { code: code as u8 })
 }
 
-/// The run's end (EXIT, or PANIC): the VMM stops the VM, so this never
+/// The run's end (EXIT, a program's or a panic's): the VMM stops the VM, so this never
 /// returns.
 fn end(how: Hypercall) -> ! {
     let _ = call(&how);

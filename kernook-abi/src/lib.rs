@@ -1,7 +1,7 @@
 //! The interface between the VMM and the guest kernel. Both depend on this
 //! crate, so they can't disagree about it.
 //!
-//! The guest and the host exchange bytes on numbered channels, by fourteen
+//! The guest and the host exchange bytes on numbered channels, by thirteen
 //! calls (docs/vmm.md), each synchronous: the guest's request in
 //! `Shared::request`, a `Request` head (op, channel, arg, flags: four u32s)
 //! then the op's data; the response in `Shared::response`, which the VMM
@@ -87,8 +87,11 @@ operations! {
     WAIT = 11,
     RELEASE = 12,
     EXIT = 13,
-    PANIC = 14,
 }
+
+/// EXIT's code for a kernel panic (its log says why): past any program's,
+/// a byte.
+const KERNEL_PANIC: u32 = 256;
 
 /// WAIT's timeout for none: until a channel has an event.
 pub const FOREVER: u64 = u64::MAX;
@@ -188,7 +191,8 @@ enum Fixed {
 /// last give-back (the host's policy's); `Release` gives back 2 MiB pages,
 /// by address. A read or write on a channel from boot is RECV or SEND by
 /// its number, with that channel's rules: `ReadStdin` reads STDIN (no
-/// peek), and `WriteOutput` writes a `Stream`.
+/// peek), and `WriteOutput` writes a `Stream`. `Panic` is an EXIT whose code is
+/// `KERNEL_PANIC`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Hypercall<'a> {
     Connect { channel: Channel, to: SocketAddr },
@@ -266,7 +270,7 @@ impl Hypercall<'_> {
             }
             Release { pages } => (RELEASE, 0, 0, 0, Fixed::None, pages.as_flattened()),
             Exit { code } => (EXIT, 0, 0, code.into(), Fixed::None, none),
-            Panic => (PANIC, 0, 0, 0, Fixed::None, none),
+            Panic => (EXIT, 0, 0, KERNEL_PANIC, Fixed::None, none),
         };
         (Request { op, channel, arg, flags }, fixed, bytes)
     }
@@ -340,8 +344,8 @@ impl Hypercall<'_> {
                     }
                     Release { pages }
                 }
+                EXIT if flags == KERNEL_PANIC => Panic,
                 EXIT => Exit { code: flags.try_into().ok()? },
-                PANIC => Panic,
                 _ => return None,
             })
         };
@@ -700,7 +704,7 @@ mod tests {
         assert!(request(CLOSE, STDOUT, 0, 0, &[]));
         assert!(request(CLOSE, FIRST_DIALED + WAIT_ROOM as u32, 0, 0, &[]));
         assert!(request(RECV, FIRST_DIALED, MAX_RECV as u32 + 1, 0, &[]));
-        assert!(request(EXIT, 0, 0, 256, &[]));
+        assert!(request(EXIT, 0, 0, KERNEL_PANIC + 1, &[]));
         assert!(request(WAIT, 0, 0, 0, &forever));
         assert!(request(WAIT, 0, 0, 0, &[&forever[..], &[4, 0, 0, 0, 2, 0, 0, 0]].concat()));
         assert!(request(RELEASE, 0, 0, 0, &4096u64.to_le_bytes()));
