@@ -1,12 +1,11 @@
 //! A wait for a process group reaps only a child in it: of two children
 //! ended, waitpid(-g) reaps the one in group g, and waitpid(0) the one in
 //! the caller's own group, though the other ended first. setsid by a
-//! group's leader is EPERM; by a process that leads none, its pid.
+//! process that leads no group is its pid.
 
 #![no_std]
 #![no_main]
 
-use guest::errno::EPERM;
 use guest::linux::*;
 use guest::{println, syscall3, syscall4, syscall6};
 
@@ -55,14 +54,6 @@ fn main() -> u64 {
     println!("waitpid(0) reaped the child in my group: {}, its code {code}", reaped == mine);
     let (reaped, code) = waitpid(-1);
     println!("then the other: {}, its code {code}", reaped == other);
-    let leader = guest::fork();
-    if leader == 0 {
-        syscall3(__NR_setpgid, 0, 0, 0);
-        let eperm = -syscall3(__NR_setsid, 0, 0, 0) == EPERM as i64;
-        println!("setsid by a group's leader: EPERM {eperm}");
-        guest::exit(0);
-    }
-    guest::wait(leader);
     let member = guest::fork();
     if member == 0 {
         let pid = syscall3(__NR_getpid, 0, 0, 0);

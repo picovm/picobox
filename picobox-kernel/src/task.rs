@@ -558,11 +558,9 @@ pub fn setpgid(pid: u64, pgid: u64) -> Result<u64> {
 
 /// setsid: a new session and group, led by this process, with no
 /// controlling terminal. (Only one session is kept, so only the group and
-/// the terminal change.) A group's leader can't call it, as on Linux.
+/// the terminal change.) A group's leader may call it too, where Linux's
+/// is EPERM (a known difference from Linux): its group stays its own.
 pub fn setsid() -> Result<u64> {
-    if process().pgid == process().pid {
-        return Err(EPERM);
-    }
     setpgid(0, 0)?;
     process().tty = Weak::new();
     Ok(process().pid as u64)

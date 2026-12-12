@@ -261,7 +261,7 @@ the program in its place; in a live environment it stays, ending only
 at CONTROL's end (the environment's stop, the VM exiting 0; no signal
 ends it, `signal::default_kills`), the image's command and each command its
 children, and it reaps whatever ends (orphans too) on each SIGCHLD. `setsid` returns the pid (there is one session; a group's leader
-`EPERM`, as Linux's), and process
+calls it too, where Linux's is `EPERM`), and process
 groups are kept per process (`setpgid`, `getpgid`, `getpgrp`; `getpgid`
 of a thread's tid is missing, `ESRCH`, as no traced program asks it; a fork's
 child is in its parent's; `setsid` makes a process its own group), which
