@@ -189,7 +189,54 @@ pub fn start(
     opts: &Options,
 ) -> Result<Env, Box<dyn Error>> {
     header.run.serve = true;
-    detach(data, reference, image, &header, opts)
+    let name = opts.name.map_or_else(|| random_hex(6), |n| Ok(n.into()))?;
+    let dir = data.join("run");
+    fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("{name}.sock"));
+    let json = path.with_extension("json");
+    if json.exists() && listed(&json).is_none() {
+        let _ = unpublish(&path); // a gone server's, as `list` removes it
+    }
+    if path.exists() || json.exists() {
+        return Err(format!("{name} exists (pbox rm -f {name})").into());
+    }
+    let journal = opts.journal.map(full).transpose()?;
+    // Held here, so a taken address fails before the fork; the child keeps it.
+    let listen_at = listen_at(opts.addr)?;
+    let addr = address(&listen_at);
+    // The environment ready to serve: its VM booted, its socket bound (so
+    // the socket names this process as its peer: `pbox stop` kills it by
+    // that pid if it is too busy to answer), and its recording begun.
+    let booted = || -> Result<(Vm, Served), Box<dyn Error>> {
+        close_inherited()?;
+        let out = self::journal(journal.as_deref())?;
+        let owner = opts.end_with.map(pidfd).transpose()?;
+        // From its record on, what is made here is removed by this process
+        // if the start fails (by `Server`'s drop once there is one), never
+        // by the starter, which may find a name another start took.
+        let listener = published(&path, reference, None, addr, &[])?;
+        let console =
+            opts.console.then(|| File::create(path.with_extension("console"))).transpose()?;
+        let server = Server::new(listener, path.clone(), console, owner, reference.to_owned())?;
+        let mut env = Live::new(server);
+        env.net.listen_at = listen_at;
+        Ok((crate::boot(image, &header.run, opts.console)?, Record::new(env, out, &header)?))
+    };
+    // A journal begun for a start that failed goes with it.
+    let ready = || booted().inspect_err(|_| _ = journal.as_deref().map(fs::remove_file));
+    let served = |(vm, host)| -> ! { exit(serve(vm, host, journal.clone())) };
+    if let Some(starter) = opts.end_with {
+        end_with(starter)?;
+        let ready = ready().map_err(|e| format!("the environment didn't start: {e}"))?;
+        println!("{name}");
+        io::stdout().flush()?;
+        if let_go().is_err() {
+            process::exit(1);
+        }
+        served(ready)
+    }
+    forked(ready, served)?;
+    Ok(Env { socket: path })
 }
 
 /// `pbox replay <journal> --at <index>`: a snapshot of the recorded
@@ -315,65 +362,6 @@ fn snapshot_at(
     };
     forked(ready, |(frozen, host)| -> ! { exit(hold(frozen, host, Some(file.into()))) })?;
     Ok(Snapshot { socket: path })
-}
-
-/// A child process boots the VM and serves the environment (`serve`); the
-/// environment once it is up.
-fn detach(
-    data: &Path,
-    reference: &str,
-    image: &[Layer],
-    header: &Header,
-    opts: &Options,
-) -> Result<Env, Box<dyn Error>> {
-    let name = opts.name.map_or_else(|| random_hex(6), |n| Ok(n.into()))?;
-    let dir = data.join("run");
-    fs::create_dir_all(&dir)?;
-    let path = dir.join(format!("{name}.sock"));
-    let json = path.with_extension("json");
-    if json.exists() && listed(&json).is_none() {
-        let _ = unpublish(&path); // a gone server's, as `list` removes it
-    }
-    if path.exists() || json.exists() {
-        return Err(format!("{name} exists (pbox rm -f {name})").into());
-    }
-    let journal = opts.journal.map(full).transpose()?;
-    // Held here, so a taken address fails before the fork; the child keeps it.
-    let listen_at = listen_at(opts.addr)?;
-    let addr = address(&listen_at);
-    // The environment ready to serve: its VM booted, its socket bound (so
-    // the socket names this process as its peer: `pbox stop` kills it by
-    // that pid if it is too busy to answer), and its recording begun.
-    let booted = || -> Result<(Vm, Served), Box<dyn Error>> {
-        close_inherited()?;
-        let out = self::journal(journal.as_deref())?;
-        let owner = opts.end_with.map(pidfd).transpose()?;
-        // From its record on, what is made here is removed by this process
-        // if the start fails (by `Server`'s drop once there is one), never
-        // by the starter, which may find a name another start took.
-        let listener = published(&path, reference, None, addr, &[])?;
-        let console =
-            opts.console.then(|| File::create(path.with_extension("console"))).transpose()?;
-        let server = Server::new(listener, path.clone(), console, owner, reference.to_owned())?;
-        let mut env = Live::new(server);
-        env.net.listen_at = listen_at;
-        Ok((crate::boot(image, &header.run, opts.console)?, Record::new(env, out, header)?))
-    };
-    // A journal begun for a start that failed goes with it.
-    let ready = || booted().inspect_err(|_| _ = journal.as_deref().map(fs::remove_file));
-    let served = |(vm, host)| -> ! { exit(serve(vm, host, journal.clone())) };
-    if let Some(starter) = opts.end_with {
-        end_with(starter)?;
-        let ready = ready().map_err(|e| format!("the environment didn't start: {e}"))?;
-        println!("{name}");
-        io::stdout().flush()?;
-        if let_go().is_err() {
-            process::exit(1);
-        }
-        served(ready)
-    }
-    forked(ready, served)?;
-    Ok(Env { socket: path })
 }
 
 /// In a child process, `ready`, then once it is, `serve` what it made,

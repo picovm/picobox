@@ -6,7 +6,7 @@ use super::list::{published, unpublish};
 use super::protocol::{self, Ask, MOST_STDIN, Reply, message, read_message};
 use super::start::{address, free_address, private_file, random_hex};
 use crate::checkpoint;
-use crate::journal::Record;
+use crate::journal::{Parent, Record};
 use crate::profile;
 use crate::respond::{AfterBranch, Input, ListenAt, Live, Net, Source, epoll_of};
 use crate::stat::Count;
@@ -94,13 +94,6 @@ impl Server {
     /// Whether the owner (`--end-with`'s) has ended.
     fn orphaned(&self) -> bool {
         self.owner.as_ref().is_some_and(|owner| readable(owner.as_raw_fd(), 0))
-    }
-
-    /// Nothing yet, and the VM stops for `answer`, which `client` asked
-    /// for: it goes on waiting after.
-    fn pause(&mut self, answer: Answer, client: UnixStream) -> Input {
-        self.paused_by = Some((answer, client));
-        Input::Pause
     }
 
     /// A chunk of the command's output to its client; a client gone (timed
@@ -193,7 +186,9 @@ impl Server {
                 // A snapshot's alone (`Env::checkpoint` snapshots first).
                 Some(Ask::Checkpoint) | None => continue,
             };
-            return Ok(Some(self.pause(answer, client)));
+            // The VM stops for `answer`; it goes on waiting after.
+            self.paused_by = Some((answer, client));
+            return Ok(Some(Input::Pause));
         }
     }
 
@@ -424,7 +419,7 @@ fn write_checkpoint(
     // Never dropped: its socket and journal are the snapshot's.
     let host = mem::ManuallyDrop::new(host);
     let from = from.ok_or("not recorded")?;
-    let journal = host.so_far(&from);
+    let journal = Parent { name: from, end: host.end() };
     Ok(checkpoint::write(&mut client, host.header(), &journal, &snapshot)?)
 }
 

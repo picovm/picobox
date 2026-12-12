@@ -47,29 +47,23 @@ pub struct Status {
     /// A copy's listeners that aren't the host's (`server.rs`'s
     /// `listen_again`), why each isn't: the guest's alone.
     pub unreachable: Vec<String>,
-    /// Its server's resident memory (VmRSS) as it is listed, in bytes (not
-    /// in the record): the guest RAM it has touched, what it shares with
+    /// Its server's resident memory (VmRSS) as it is listed, in bytes (0 in
+    /// the record's file): the guest RAM it has touched, what it shares with
     /// its copies counted in each.
     pub memory: u64,
 }
 
 impl Status {
-    /// Its record, as its file holds it (`publish`): all but its `memory`.
-    fn record(&self) -> Value {
+    /// Its record, as its file holds it (`publish`, its `memory` 0 there:
+    /// `listed` reads it from /proc) and `pbox ps --json` gives it.
+    pub fn json(&self) -> Value {
         let parent = self.parent.as_ref();
         let parent = parent.map(|(name, index)| json!({"name": name, "index": index}));
         json!({
             "name": self.name, "image": self.image, "pid": self.pid, "pid_start": self.pid_start,
             "started": self.started, "parent": parent, "addr": self.addr.map(|a| a.to_string()),
-            "unreachable": self.unreachable,
+            "unreachable": self.unreachable, "memory": self.memory,
         })
-    }
-
-    /// Its record with its `memory` (`pbox ps --json`'s).
-    pub fn json(&self) -> Value {
-        let mut json = self.record();
-        json["memory"] = self.memory.into();
-        json
     }
 }
 
@@ -95,10 +89,10 @@ fn publish(
         parent,
         addr,
         unreachable: unreachable.to_vec(),
-        memory: 0, // not in the record
+        memory: 0, // read from /proc as it is listed
     };
     let aside = socket.with_extension(format!("{pid}.json.new"));
-    fs::write(&aside, status.record().to_string())?;
+    fs::write(&aside, status.json().to_string())?;
     let linked = fs::hard_link(&aside, socket.with_extension("json"));
     fs::remove_file(&aside)?;
     linked

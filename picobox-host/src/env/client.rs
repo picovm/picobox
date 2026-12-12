@@ -95,7 +95,7 @@ impl Env {
 
     /// A new environment beside this one, in its state between commands.
     pub fn branch(&self) -> io::Result<Env> {
-        branch(&self.socket)
+        Ok(Env { socket: copy_of(&self.socket, Ask::Branch)? })
     }
 
     /// A snapshot of the environment, which makes environments in this
@@ -133,7 +133,7 @@ impl Snapshot {
 
     /// A new environment in the snapshot's state.
     pub fn branch(&self) -> io::Result<Env> {
-        branch(&self.socket)
+        Ok(Env { socket: copy_of(&self.socket, Ask::Branch)? })
     }
 
     /// The snapshot as a checkpoint (`checkpoint`) in `file`, a new one as
@@ -186,11 +186,6 @@ impl Snapshot {
 /// The name of the environment or snapshot whose API socket is `socket`.
 pub(super) fn name_of(socket: &Path) -> &str {
     socket.file_stem().unwrap().to_str().unwrap()
-}
-
-/// A new environment from the one or the snapshot at `socket`.
-fn branch(socket: &Path) -> io::Result<Env> {
-    Ok(Env { socket: copy_of(socket, Ask::Branch)? })
 }
 
 /// `ask`'s answer from the server at `socket` (a branch or a snapshot),

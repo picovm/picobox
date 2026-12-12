@@ -46,36 +46,28 @@ impl Env {
     }
 
     /// What this environment's run changed, as a layer over manifest `base`
-    /// (`oci::changes`), then the environment stopped.
+    /// (`oci::changes` of `dump --changed /` run here: its tar, and its
+    /// listing on stderr, once the dump has ended well), then the
+    /// environment stopped.
     pub(crate) fn changes_then_stop(&self, base: &str) -> Result<(String, u64), Box<dyn Error>> {
         let data = self.data();
-        let made = self.changed(|dump, listing| oci::changes(data, base, dump, listing));
-        let stopped = self.stop();
-        let made = made?;
-        stopped?;
-        Ok(made)
-    }
-
-    /// What this environment's run changed, `dump --changed /` run here, given
-    /// to `then` (its tar, and its listing on stderr) once the dump has ended
-    /// well.
-    pub(crate) fn changed<T>(
-        &self,
-        then: impl FnOnce(File, &[u8]) -> Result<T, Box<dyn Error>>,
-    ) -> Result<T, Box<dyn Error>> {
-        let aside = store::aside(&blob(self.data(), "dump"));
+        let aside = store::aside(&blob(data, "dump"));
         let mut listing = Vec::new();
         let argv = dump(&["--changed", "/"]);
         let ran = File::create(&aside).and_then(|mut out| {
             self.exec("/", "", &argv, &[], 0, Box::new(io::empty()), &mut out, &mut listing)
         });
+        let layer = |tar| oci::changes(data, base, tar, &listing);
         let made = match ran {
-            Ok((0, ..)) => File::open(&aside).map_err(Box::from).and_then(|f| then(f, &listing)),
+            Ok((0, ..)) => File::open(&aside).map_err(Box::from).and_then(layer),
             Ok((code, ..)) => Err(failed(code, &listing).into()),
             Err(e) => Err(e.into()),
         };
         let _ = fs::remove_file(&aside);
-        made
+        let stopped = self.stop();
+        let made = made?;
+        stopped?;
+        Ok(made)
     }
 
     /// `pbox cp <name>:<path> <dest>`: the environment's `path` (`dump

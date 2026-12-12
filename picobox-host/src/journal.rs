@@ -124,12 +124,6 @@ impl<H: Host, W: Write> Record<H, W> {
         Ok(())
     }
 
-    /// This journal so far, the file `name` (a full path: a checkpoint
-    /// may be written anywhere), as a checkpoint's parent.
-    pub(crate) fn so_far(&self, name: &str) -> Parent {
-        Parent { name: name.into(), end: self.end }
-    }
-
     /// The journal's length so far (`end`).
     pub fn end(&self) -> u64 {
         self.end

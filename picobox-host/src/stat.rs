@@ -25,34 +25,24 @@ pub enum Form {
     Json,
 }
 
-/// The calls a host sees, by the name `hypercalls_<kind>` gives them:
-/// a RELEASE, the EXIT, and a PANIC are the VMM's alone.
-const KINDS: [&str; 7] = ["dial", "listen", "accept", "recv", "send", "hangup", "poll"];
-
 /// KVM's counters of the vCPU that `--stat` shows (`kvm_<name>`), by
 /// KVM's names: its exits, by reason, and the EPT faults its MMU took.
 const KVM: [&str; 7] =
     ["exits", "io_exits", "mmio_exits", "halt_exits", "irq_exits", "signal_exits", "pf_taken"];
 
-/// What a host saw of the guest's calls (`Counting`): each kind's count,
-/// the responses (a journal's events), and the bytes of stdin, stdout,
-/// stderr, and the network's each way.
+/// What a host saw of the guest's calls (`Counting`): each kind's count
+/// by its op (DIAL to POLL: a RELEASE, the EXIT, and a PANIC are the
+/// VMM's alone), the responses (a journal's events), and the bytes of
+/// stdin, stdout, stderr, and the network's each way.
 #[derive(Default)]
 pub struct Calls {
-    kinds: [u64; KINDS.len()],
+    kinds: [u64; OP_NAMES.len()],
     responses: u64,
     stdin: u64,
     stdout: u64,
     stderr: u64,
     sent: u64,
     received: u64,
-}
-
-impl Calls {
-    fn add(&mut self, kind: &str) {
-        let at = KINDS.iter().position(|k| *k == kind).unwrap();
-        self.kinds[at] += 1;
-    }
 }
 
 /// `host`, its calls counted in `calls`.
@@ -69,7 +59,7 @@ impl<H> Counting<H> {
 
 impl<H: Host> Host for Counting<H> {
     fn output(&mut self, channel: Channel, bytes: &[u8]) -> io::Result<()> {
-        self.calls.add("send");
+        self.calls.kinds[SEND as usize] += 1;
         match channel {
             Channel::STDOUT => self.calls.stdout += bytes.len() as u64,
             Channel::STDERR => self.calls.stderr += bytes.len() as u64,
@@ -81,15 +71,12 @@ impl<H: Host> Host for Counting<H> {
     fn respond(&mut self, call: Hypercall, data: &mut [u8]) -> io::Result<(Response, usize, Then)> {
         let (response, n, then) = self.host.respond(call, data)?;
         self.calls.responses += 1;
+        self.calls.kinds[response.op as usize] += 1;
         // A result is a length, or an errno negative.
         let moved = response.result.max(0) as u64;
         let calls = &mut self.calls;
         match call {
-            Hypercall::Dial { .. } => calls.add("dial"),
-            Hypercall::Listen { .. } => calls.add("listen"),
-            Hypercall::Accept { .. } => calls.add("accept"),
             Hypercall::Recv { channel, peek, .. } => {
-                calls.add("recv");
                 if channel == Channel::CONTROL {
                     calls.stdin += moved;
                 } else if !peek {
@@ -97,15 +84,8 @@ impl<H: Host> Host for Counting<H> {
                     calls.received += moved;
                 }
             }
-            Hypercall::Send { .. } => {
-                calls.add("send");
-                calls.sent += moved;
-            }
-            Hypercall::Hangup { .. } => calls.add("hangup"),
-            Hypercall::Poll { .. } => calls.add("poll"),
-            Hypercall::Release { .. } | Hypercall::Exit { .. } | Hypercall::Panic => {
-                unreachable!("the VMM's alone")
-            }
+            Hypercall::Send { .. } => calls.sent += moved,
+            _ => {}
         }
         Ok((response, n, then))
     }
@@ -206,8 +186,9 @@ impl Stat {
             ("max_rss_kib".into(), Count::Counted(usage.ru_maxrss as u64)),
             ("hypercalls".into(), Count::Counted(calls.kinds.iter().sum())),
         ];
-        for (kind, n) in KINDS.iter().zip(calls.kinds) {
-            fields.push((format!("hypercalls_{kind}"), Count::Counted(n)));
+        for op in DIAL..=POLL {
+            let name = format!("hypercalls_{}", OP_NAMES[op as usize].to_lowercase());
+            fields.push((name, Count::Counted(calls.kinds[op as usize])));
         }
         let bytes = [
             ("stdin_bytes", calls.stdin),
