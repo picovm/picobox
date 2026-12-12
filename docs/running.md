@@ -87,7 +87,7 @@ which the copy goes on writing (and a fork of the copy copies that), so
 each branch's journal replays it from the start; a journal is written a
 record at a time, so the copy has all of it.
 
-Costs (`cargo test --release --test fork -- --ignored --nocapture`):
+Costs (the benchmarks):
 the original's `fork` takes 0.3 ms, to 0.7 ms with 256 MB of guest memory
 in use (the host copies page tables; guest RAM is in 2 MiB pages, so
 they are few), and the copy is ready 0.8 ms after (a new KVM VM and

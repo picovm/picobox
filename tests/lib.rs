@@ -144,9 +144,6 @@ pub struct Captured {
     pub net: Net,
 }
 
-/// fork.rs's name for it.
-pub type Script = Captured;
-
 impl Captured {
     /// Stdin a line at a time; when they run out, the VM pauses.
     pub fn lines(lines: &[&str]) -> Captured {
@@ -240,6 +237,16 @@ pub fn run(
     let exit = vm.run(&mut host).unwrap();
     let output = String::from_utf8_lossy(&host.output).into();
     (Outcome { output, exit }, String::from_utf8_lossy(&host.log).into_owned())
+}
+
+/// What the kernel logged as missing in `log` (syscalls, /proc and /sys
+/// paths, control messages), each once, sorted.
+pub fn missing(log: &str) -> Vec<String> {
+    let mut missing: Vec<String> =
+        log.lines().filter_map(|l| l.strip_prefix("missing ")).map(str::to_owned).collect();
+    missing.sort();
+    missing.dedup();
+    missing
 }
 
 /// A guest program of tests/guest/src/bin (ops, files, ...): its path.
