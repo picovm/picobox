@@ -27,7 +27,8 @@ RAM (10 bytes a frame; the host backs only what they fill): grown later,
 each doubling would need a new buffer while the old is held, more than
 the reserve once a process killed for memory frees GBs at once. A program's page that would take
 it (`frame::alloc_user`) kills the process (SIGKILL; 137, as Docker's OOM
-killer; the run ends if it was pid 1): it gets a scratch frame meanwhile,
+killer; the run ends if it was pid 1): it gets a scratch frame meanwhile (one below the heap, not counted, so
+mapping it any number of times is free),
 so that a fault, or the kernel's copy into its memory, completes. A file
 that can't grow gets `ENOSPC`, as a full tmpfs answers (`frame::for_files`:
 its data's allocations may not take the reserve). A file's data is one
@@ -45,7 +46,9 @@ made it 6).
 
 Memory goes back to the host when the program waits for input (a live
 environment, between commands: a VM exit that happens anyway): the
-kernel sends the frames freed since then (`RELEASE`), and the VMM frees
+kernel sends the frames freed since then (`RELEASE`; their addresses
+straight from its free list, since a copy of GBs' worth could take more
+than the reserve), and the VMM frees
 them lazily (`madvise(MADV_FREE)`): the host takes them when it is short
 of memory, and until then a step reusing them costs no fault-in (a
 repeated 256 MiB step: 270 ms, against 350 with `MADV_DONTNEED`). They

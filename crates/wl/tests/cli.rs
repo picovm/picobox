@@ -1,6 +1,7 @@
 //! `wl` as a command, run from the repository (where its data/ is).
 
-use std::process::Command;
+use std::io::Write;
+use std::process::{Command, Stdio};
 
 fn wl(args: &[&str]) -> String {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
@@ -124,16 +125,23 @@ fn a_stuck_command_is_killed() {
 /// a full tmpfs answers: not a kernel panic.
 #[test]
 fn out_of_memory() {
-    let run_in = |memory: &str, program: &str, code: &str| {
+    // `sh` reads its commands on stdin, as a live environment's does: the
+    // kernel gives memory back at each read.
+    let run_in = |memory: &str, command: &[&str], stdin: &str| {
         let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
-        let out = Command::new(env!("CARGO_BIN_EXE_wl"))
-            .args(["run", "-m", memory, &pinned("python"), program, "-c", code])
+        let mut child = Command::new(env!("CARGO_BIN_EXE_wl"))
+            .args(["run", "-i", "-m", memory, &pinned("python")])
+            .args(command)
             .current_dir(root)
-            .output()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
             .unwrap();
+        child.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
         (out.status.code(), String::from_utf8(out.stdout).unwrap())
     };
-    let run = |code: &str| run_in("128m", "python3", code);
+    let run = |code: &str| run_in("128m", &["python3", "-c", code], "");
     let grab = "x = bytearray(300 << 20); x[::4096] = b'x' * len(x[::4096])";
     assert_eq!(run(grab), (Some(137), String::new()));
     // The kernel's copy into fresh memory (a read) runs out instead.
@@ -144,7 +152,11 @@ fn out_of_memory() {
     assert_eq!(run(fill), (Some(0), "ENOSPC\n".into()));
     // The VM goes on after a big process is killed: its frames, freed at
     // once, fit the kernel's list of free frames (over 4 GiB of them, a
-    // list grown on the heap needed more than the reserve).
-    let child = "python3 -c \"x = bytearray(5 << 30); x[::4096] = b'x' * len(x[::4096])\"; echo $?";
-    assert_eq!(run_in("4608m", "sh", child), (Some(0), "137\n".into()));
+    // list grown on the heap needed more than the reserve), and go back to
+    // the host at the next read (8 GiB of them, a list of them all did).
+    let child = "python3 -c \"x = bytearray(9 << 30); x[::4096] = b'x' * len(x[::4096])\"\necho $?\necho after\n";
+    assert_eq!(run_in("8g", &["sh"], child), (Some(0), "137\nafter\n".into()));
+    // A read into 600 MiB maps the scratch frame 150,000 times.
+    let child = format!("python3 -c \"{}\"\necho $?\n", read.replace("200", "600"));
+    assert_eq!(run_in("128m", &["sh"], &child), (Some(0), "137\n".into()));
 }

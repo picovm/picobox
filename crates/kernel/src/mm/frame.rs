@@ -88,7 +88,6 @@ pub fn init(ram: u64) {
     // what they fill.
     FREE.get().reserve_exact((ram / PAGE) as usize);
     REFS.get().reserve_exact((ram / PAGE) as usize);
-    *SCRATCH.get() = alloc(); // held for good: its count never ends
 }
 
 pub fn ram() -> u64 {
@@ -102,8 +101,9 @@ const RESERVE: u64 = 16 << 20;
 
 /// Allocating for files' data (`for_files`).
 static FILES: Global<bool> = Global::new(false);
-/// A frame for the pages of processes out of memory, which die.
-static SCRATCH: Global<u64> = Global::new(0);
+/// A frame for the pages of processes out of memory, which die: below the
+/// heap, so not counted (`refs` has none), however often it is mapped.
+const SCRATCH: u64 = HEAP_START - PAGE;
 /// The scratch frame was handed out since the last look (`out_of_memory`).
 static OOM: Global<bool> = Global::new(false);
 
@@ -131,8 +131,7 @@ pub fn alloc_user() -> u64 {
     }
     crate::proc::out_of_memory();
     *OOM.get() = true;
-    share(*SCRATCH.get());
-    *SCRATCH.get()
+    SCRATCH
 }
 
 /// RAM not in use: between the heap and the frames, and freed frames.
@@ -198,9 +197,13 @@ pub fn give_back() {
     let free = FREE.get();
     let released = *RELEASED.get();
     let to = free.len().saturating_sub(KEEP).max(released);
-    let bytes: Vec<u8> = free[released..to].iter().flat_map(|f| f.to_le_bytes()).collect();
+    // The addresses as they are in memory (little-endian u64s): a copy
+    // could take more than the reserve, after a process of GBs ended.
+    let frames = &free[released..to];
+    let bytes =
+        unsafe { core::slice::from_raw_parts(frames.as_ptr().cast::<u8>(), frames.len() * 8) };
     if !bytes.is_empty() {
-        crate::out(crate::RELEASE, &bytes);
+        crate::out(crate::RELEASE, bytes);
     }
     *RELEASED.get() = to;
 }
