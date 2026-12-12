@@ -227,9 +227,9 @@ auxv (`AT_PHDR`, `AT_BASE`, `AT_ENTRY`, `AT_RANDOM`, ...).
 
 ## Syscalls (`main.rs`, `sys.rs`)
 
-`syscall` dispatches on the number; x86-64's older calls (`open`, `stat`,
-`fork`, `pipe`, ...) are first rewritten into the newer ones
-(`arch::translate`). A syscall returns a value or an errno, or `BLOCK`.
+`handle_syscall` dispatches on the number; x86-64's older calls (`open`,
+`stat`, `fork`, `pipe`, ...) are rows of the same table, calling the newer
+calls' handlers. A syscall returns a value or an errno, or `BLOCK`.
 Each one is real, a fixed answer (`uname`, `prlimit64`, uid 0), a no-op
 (`madvise`, `fsync`), or the error Linux would give in our situation
 (`rseq`; `socket` without the network; the `*xattr` calls, as on a file
