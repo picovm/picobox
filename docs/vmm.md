@@ -87,41 +87,9 @@ lints. The calls' heads (`Request`, `Response`, a POLL's pairs) are read and
 written a field at a time with no unsafe; `read_head`, left for the
 boot block and the kernel's own structs, is an `unsafe fn` (its `T`
 integers alone: no padding, bool, or references), so each call says so
-for its type. 83 blocks and 2 impls:
-`picobox-vmm` 36 and `Mmap`'s Send and Sync
-(guest memory through `Mmap`'s pointer: the call area, `give_back`'s
-madvise, the madvise of RAM's 4 KiB and 2 MiB parts, the mapping itself and `Memory::guest_bytes_mut`, the kernel's first GiB and RAM alone, read-write;
-kvm-ioctls' `set_xsave` and `set_user_memory_region`; a vCPU's state as
-bytes and back, a checkpoint's (`Cpu::as_bytes`, `from_bytes`);
-and live.rs's 18, libc calls with no std wrapper,
-its sockets and epoll, and a new fd taken as owned), `picobox-abi` 3, all in boot.rs (`read_head`,
-and the boot block's read and write), `picobox-image` 4 (the metadata read in place,
-`Tree::at` and `table`, and written out, `as_bytes`), `picobox-host` 40 (pbox.rs 14, env/ 21, build.rs 2, trace.rs 2, checkpoint.rs 1): libc calls with no std
-wrapper (fork and stdio in pbox.rs and
-env/, perf in trace.rs), a new fd taken as owned, the metadata's `Tree::at`, build.rs's ELF
-headers. env/'s 21 (start.rs 12, server.rs 5, client.rs 3, mod.rs 1): three forks
-(relying on the server being one thread, so the child has every lock as
-it was), the child's `setpgid` and `dup2` onto stdio (std's handles go on
-using fds 0-2, now /dev/null), SIGCHLD ignored, the inherited fds'
-`fcntl` and `close` (an fd without close-on-exec is no handle of ours),
-PR_SET_PDEATHSIG, `stop`'s SO_PEERPIDFD `getsockopt` (the kernel writes
-at most the `i32` it is given), its pidfd taken as owned, and
-`pidfd_send_signal` (no siginfo); a command's wait changed (`epoll_ctl`); `malloc_trim` as a command with a large stdin ends; and the owner's watch:
-`pidfd_open` and its fd taken as owned (a new fd, closed once, by its
-`OwnedFd`), its epoll made by picobox-vmm's `epoll_of`, counted there (both
-fds it adds, the listener and the pidfd, live as long as the epoll: the `Server` holds
-all three, and a copy rebuilds its epoll in `own`, as it does `command_wait`,
-the epoll of a running command's client, made empty with the server),
-and `is_readable`'s `poll` (one `pollfd`, on the stack for the call). live.rs stays on libc
-where std::net has a wrapper too: a non-blocking connect,
-the ICMP datagram socket, TCP_INFO, and the edges' epoll have none, and
-what it could replace (listen, accept, recvfrom, sendto, shutdown) would
-save about 10 lines and 8 unsafe blocks less the 8 a typed `HostSocket`
-adds back, for two changes: `TcpListener` listens with a backlog of 128,
-not SOMAXCONN's 4,096, and accept's and recv_from's `SocketAddr`,
-encoded again by `sockaddr`, would drop an IPv6 peer's flowinfo and
-scope_id, which the kernel's `sockaddr_in6` keeps (a response's, and
-so a journal's, bytes).
+for its type. The rest are guest memory through `Mmap`'s pointer, a
+vCPU's state as bytes and back, and libc calls with no std wrapper
+(live.rs's sockets and epoll; the host's forks, stdio, pidfds, and perf).
 
 What nothing checks on this side, stated plainly: the guest writes its RAM
 only in KVM_RUN, on the thread of the `Vm` that owns it, and the host
@@ -169,7 +137,7 @@ a program's own trap flag's too, and `run` returns each, `Ran::Debug`,
 for the host: `trace::debugged` injects a program's back into the guest,
 and the trace runs on past a probe's with its instruction run once (RF),
 so a probe's exit adds no guest instruction. `picobox-host/src/trace.rs`'s
-syscall trace is two or three of them ([debugging.md](debugging.md)). The guest numbers the channels it dials, the lowest number
+syscall trace (`--trace`, [running.md](running.md)) is two or three of them. The guest numbers the channels it dials, the lowest number
 from 4 (`FIRST_DIALED`) it isn't using, 8,190 of them (below
 `inet::PAST_DIALED`; with CONTROL, the 8,191 pairs one POLL lists,
 `MAX_CHANNELS`; abi's `Channel` takes up to `FIRST_DIALED` + `MAX_CHANNELS`), so a DIAL's response carries no
@@ -221,7 +189,7 @@ socket's socket and connect, listen, accept, receive, send or sendto, shutdown o
 output is a call on a channel from boot, so a program's stdout and a
 connection's bytes cross the same way; and the halt ends the VM
 (a kernel panic's makes `pbox` exit 255, after the registers and the rip's
-function: [debugging.md](debugging.md)). A connection's RECV never waits,
+function: "A panic's report", below). A connection's RECV never waits,
 so the VM waits only in POLL. POLL's `EDGE` is
 EPOLLET's edges, from an epoll per host socket ([network.md](network.md)). Memory
 is no call: the kernel counts each 2 MiB page's frames allocated where the
@@ -302,49 +270,19 @@ RAM, never the kernel's first GiB (the call area's among it). The sites:
 | `Memory::give_back_top` | RAM's top 2 MiB page's free list: its record's `head` and its frames' links in `FRAMES` | at most 512 links, each a place checked within the page, the walk ending at the first past it: only that page's frames given back, the guest's own |
 | `picobox-host/src/trace.rs`'s `kernel_word` (by its `word`: the trace, and `report`, where a failed run's guest was) | an address in the kernel's half | within the `Vm`'s memory (`guest_bytes`), or None |
 
-`picobox-vmm/fuzz` holds three cargo-fuzz targets (libFuzzer, under
-AddressSanitizer, outside the workspace, on the tree's pinned nightly:
-`cargo fuzz run calls`, `decode`, or `vmm` in picobox-vmm). `decode`
-is abi's `decode` alone, no VMM, no host, and no
-sockets: any bytes, a request of
-a length `request_len` lets through, `decode` into a `Hypercall` whose
-slices all lie within the request and which `encode` writes back to
-bytes that decode to it again, or an error: what the others can't see
-(a slice past the request would read the area's other bytes
-unnoticed), with no host's cost a request.
-`vmm` is the VMM alone, with no host code: a fake `Responder` in the fuzz
-crate responds with a response of the bytes' choosing, of any size and
-content, and now and then a stop; whatever comes, `hypercall` never
-panics and writes nothing of guest memory but the response area, every
-request `decode` refuses is Refused, and each response is written as the
-responder gave it.
-`calls` makes bytes all a guest hands the
-VMM and a live responder but the exit's kind, with no KVM (`picobox-vmm/tests/fuzz`;
-the live host is `picobox_vmm::live`): a
-memory of 2 MiB of RAM, a page no one may touch past it, and steps,
-each a hypercall (the port write's bytes, then bytes written at
-the request area, then `hypercall`, a stop gone on from as
-`Vm::run` does). Every sockaddr points
-at its own loopback peers, so nothing dials out (a network namespace
-needs privileges here), and a POLL waits a millisecond at most. Each
-step is responded to or Refused, an `Err` from the host there a bug, and the VM's sockets are all closed after. What `calls`
-found is kept in `picobox-vmm/fuzz/found` (inputs that panicked a VMM
-without `decode`'s checks, and a corpus covering what the target reaches),
-which `picobox-vmm/tests/calls.rs`'s `found_by_fuzzing` replays on stable in the unit
-tier; abi's unit tests round-trip every operation through `encode` and
-`decode` and refuse each field out of its range, and `lib.rs`'s
-`free_ranges_are_whole_pages_of_ram` tries every way 13
-pages' counts can be (all `free_ranges` looks at is whether each is
-0), `free_ranges_of_runs` the ranges of all free, all taken,
-single taken pages and the most RAM's untouched middle, and
-`give_back_takes_only_pages_counted_all_free` madvises a VM's
-memory by them (no fuzz target reaches `give_back`: the fake host never
-calls it). Kani proves what `decode` samples
-for every request up to 64 bytes, op by op, and that a decoded call's
-slices lie within its request, up to 64 bytes too (an IPv6 SEND's head and
-address are 44), that a fixed channel takes only its calls (output, and
-CONTROL read and awaited), and the round trip within
-small bounds (`picobox-abi/src/proofs.rs`, `#[cfg(kani)]`; run by hand, not by the tests). A request only a taken-over kernel sends harms only its
+`picobox-vmm/fuzz` holds three cargo-fuzz targets (`cargo fuzz run
+calls`, `decode`, or `vmm` in picobox-vmm, on the tree's pinned
+nightly): `decode` is abi's `decode` alone, its `Hypercall`'s slices all
+within the request and `encode` writing it back to bytes that decode to
+it again; `vmm` is `hypercall` against a fake `Responder` giving any
+response, which never panics and writes no guest memory but the
+response area; and `calls` is bytes a guest hands the VMM and a live
+responder, with no KVM, each step responded to or Refused. What `calls`
+found is kept in `picobox-vmm/fuzz/found`, which
+`picobox-vmm/tests/calls.rs`'s `found_by_fuzzing` replays in the unit
+tier. Kani proves what `decode` samples for every request up to 64
+bytes, and that a fixed channel takes only its calls
+(`picobox-abi/src/proofs.rs`; run by hand, not by the tests). A request only a taken-over kernel sends harms only its
 own guest: a DIAL of one kind on a channel of another is the host's connect again on whatever socket it is, or -EISCONN for one naming no peer. What its
 programs choose is checked as Linux would: a connect's or bind's
 sockaddr not an internet one fails with `EAFNOSUPPORT` in the kernel, as
@@ -358,110 +296,43 @@ could reach the host's loopback services this way, which the kernel
 never asks for ([network.md](network.md); [design.md](design.md)'s Limits says what a guest
 reaches).
 
-The VMM's state is one struct, `Vm` (`picobox-vmm/src/lib.rs`): the vCPU,
-the KVM VM, and guest memory (the kernel's first GiB, RAM and the
-image, with RAM's size: `Memory`, its fields private, so `Memory::from_map`
-checks once that the first GiB, which holds the call area, and RAM are
-within the mapping); a hypercall is a function
-of the memory alone (`hypercall`), so the fuzzer drives one with no vCPU
-(the guest's dialed channels are a live responder's, below). Everything else
-(the file tree, processes, time, even the call area) is in the guest memory the guest writes, its first GiB and RAM. `Vm::run` hands a hypercall's exit to `hypercall`,
-which turns it into calls on a `Responder`: a SEND on CONTROL, STDOUT, STDERR, or CONSOLE goes to its `output`, with the channel
-(the terminal for `pbox run`, a live environment's server, a buffer in
-tests, a journal wrapping any of them), and the VMM responds to it; every
-other call goes to `Responder::respond` as its `Hypercall`,
-with the response area's data, where the response's data goes, and
-`give_back`, which a live responder's wait calls once idle; the
-responder returns the response's head (`Response::to`'s), its data's length,
-and whether to stop, and the VMM checks it and writes the head. A live responder
-(`Live`, picobox-vmm's live.rs) responds to it: a RECV on CONTROL by its
-`HostIo::stdin` (its `Input`: so many bytes; -EAGAIN for `NoneYet`, which only
-a source with a `stdin_fd` says; or -EAGAIN and a stop for `Pause`), read into
-a buffer of `MAX_RECV` that `Live` keeps and copied
-into the response, with the time from `HostIo::now` (the host's clock unless
-the source says otherwise: tests say none); the rest from its `Net`,
-the VM's sockets, with the host's clock. A journal wrapping a live responder
-records each response, its head and then its data (`Recorder`), and a replay gives the recorded one in its place
-(`Replay`: the recorded op and channel must be the call's, and the response fit it, or the run diverged),
-with no sockets; so only the journals know of journals, and only a live
-host holds sockets (a branch's copy drops the original's: `env/server.rs`'s
-`disown`). A `Responder` can
-stop the VM after any response it gives (`Then::Stop`, and `run` returns
-`Ran::Stopped`, not an `Exit`; a `stdin` read's `Input::Pause`, a response of
--EAGAIN, as nothing yet); the next `run` goes on from there, the guest
-finding that response as any, so a stopped VM is its memory and vCPU and
-nothing else. A branch or snapshot copies a stopped VM:
-`Vm::save_cpu` reads the vCPU's state where its KVM VM was made (KVM keeps a
-VM to the process that made it), and in a forked process `Vm::into_state`
-lets that KVM VM go, leaving a `VmState` (guest RAM, the image, the
-state; not the channels, whose connections
-stay the original's: the copy finds them reset),
-which `VmState::resume` makes a VM again in the process that calls it:
-a branch's child at once, a snapshot's for each copy. Its parts are
-public, and the vCPU's state is plain bytes (`Cpu` is `repr(C)`), so the host
-writes one out as a checkpoint and builds one again over fresh memory
-(`Memory::new`), the checkpoint's pages mapped over it from its file
-(`Memory::map_file`, which keeps the ranges for the next checkpoint's
-`Memory.mapped`), to resume ([environments.md](environments.md)).
+The VMM's state is one struct, `Vm` (`picobox-vmm/src/lib.rs`): the
+vCPU, the KVM VM, and guest memory (`Memory`); everything else (the file
+tree, processes, time, even the call area) is in the guest's memory. A
+hypercall is a function of the memory alone (`hypercall`), so the fuzzer
+drives one with no vCPU. `Vm::run` hands output to its `Responder`'s
+`output` and every other call to `Responder::respond`: a live responder
+(`Live`) answers from stdin and the VM's sockets, a journal's
+`Recorder` wraps one, and a replay's `Replay` gives the recorded
+responses with no sockets, so only a live host holds sockets. A
+`Responder` can stop the VM after any response it gives (`Then::Stop`),
+so a stopped VM is its memory and vCPU and nothing else. A branch or
+snapshot copies one: `Vm::save_cpu` reads the vCPU's state, the forked
+process's `Vm::into_state` lets the KVM VM go, and `VmState::resume`
+makes a VM again; the channels stay the original's (the copy finds them
+reset), and a checkpoint is that state written out
+([environments.md](environments.md)).
 
-
-CPUID is not the host's but a fixed table, `PINNED` in lib.rs's x86 and KVM section, the
-same on every host: glibc picks its string functions and copy
-thresholds by CPUID, and OpenSSL, numpy, and OpenBLAS their kernels, so
-on another CPU a run could take other paths, and its journal diverge.
-The table is a Haswell's (GenuineIntel, family 6, model 0x3f) with its
-user features: x86-64-v3 (AVX2, FMA, BMI1/2, MOVBE, F16C, LZCNT), AES,
-PCLMULQDQ, ERMS, and XSAVEOPT; its caches are Haswell's but L3, unshared,
-listed in leaf 4 and by descriptor in leaf 2 too, L3 24 MiB and 24
-ways in both (descriptor 0xec, the nearest to a Haswell's 25 MiB and
-20; glibc's twelve cache queries then find every cache in leaf 2 and walk leaf 4
-for none, so a glibc exec takes fewer CPUID exits than with leaf 2 as 0xff
-alone,
-and the highest leaf below 0x14 and `AT_MINSIGSTKSZ` one fewer each); 48
-virtual and 39 physical address bits (the fewest such a CPU has, and
-enough for `MEMORY_MAX`, 512 GiB, the direct map's, which the kernel's first GiB, the most RAM and the most image fit in). Hosts are assumed at least that recent, Intel's Core since Haswell
-or AMD's since Zen 3, which have all of it. The kernel's crate is
-built for them too, with POPCNT, LZCNT, BMI1, BMI2, and MOVBE (Cargo.toml's
-kernel profiles; integer instructions only: its code leaves the program's
-SSE and AVX registers alone, which a syscall's entry doesn't save), and
-pbox refuses a host without any of them, by name, before it boots a VM
-or restores a checkpoint (picobox-host's `host_has_kernel_features`). Its memcpy
-and memset are its own (arch.rs; memmove is compiler_builtins'), one `rep
-movsb` or `rep stosb` each, for
-ERMS, which compiler_builtins' precompiled versions don't use; a host
-without ERMS runs them correctly, only slower, so pbox doesn't check for
-it. Nothing checks the rest: on an
-older host a program would fault on an instruction the guest was told exists.
-Left out: AVX-512, ADX, and the like, which current hosts vary in having
-(Haswell lacks them); RDRAND and RDSEED (KVM then makes them invalid
-instructions, SIGILL, but AMD's KVM can't trap RDRAND or RDSEED, so there they still work),
-which are inputs a journal couldn't record; the hypervisor bit and KVM's
-paravirtual leaves (kvmclock reads host time); a brand string, which
-nothing has needed; and the TSC's frequency (leaves 0x15 and 0x16, zero:
-not enumerated, so programs calibrate). Past the highest leaf KVM
-answers as Intel's CPUs do, with the highest's bytes, so leaf 0 names
-0x13, a leaf the table hasn't, and every leaf past the table's is zero.
-A Haswell's own highest is 0xd; leaf 0 says 0x13 on purpose, and set
-back to 0xd it would give leaf 0xd's bytes again for 0xe on, the TSC's
-leaves among them (`tests/syscalls`' `cpuid_is_pinned` fails then);
-leaves 0xe on read zeros. Not 0x14 or more: glibc asks leaf 0x14
-(processor trace) when the highest reaches it, a CPUID exit an exec. Hiding a feature doesn't disable it, but for
-AVX-512, whose registers XCR0 leaves off: a program that uses ADX or SHA
-without asking CPUID still runs where the host has them, and faults
-where it doesn't. The table is fixed per build, as the kernel
-is, so a journal doesn't carry it. The VMM enables the extended state
-the table has (`CR4.OSXSAVE`; picobox-abi's `XCR0`: x87, SSE, AVX,
-an 832-byte xsave area per thread), so programs can use AVX and read
-XCR0 with `xgetbv`, which numpy does at start-up. `tests/syscalls/syscalls.rs`
-checks every leaf a program sees (all glibc chooses by) and those past
-the highest, and
+CPUID is not the host's but a fixed table, `PINNED` in lib.rs's x86 and
+KVM section, the same on every host: glibc picks its string functions by
+CPUID, and OpenSSL, numpy, and OpenBLAS their kernels, so on another CPU
+a run could take other paths, and its journal diverge. The table is a
+Haswell's (GenuineIntel, family 6, model 0x3f) with its user features:
+x86-64-v3 (AVX2, FMA, BMI1/2, MOVBE, F16C, LZCNT), AES, PCLMULQDQ, ERMS,
+and XSAVEOPT; 48 virtual and 39 physical address bits. Hosts are assumed
+at least that recent, Intel's Core since Haswell or AMD's since Zen 3.
+The kernel's crate is built for them too, and pbox refuses a host
+without POPCNT, LZCNT, BMI1, BMI2, or MOVBE, by name, before it boots a
+VM or restores a checkpoint (picobox-host's `host_has_kernel_features`);
+nothing checks the rest. Left out: AVX-512, ADX, and the like, which
+current hosts vary in having; RDRAND and RDSEED, inputs a journal
+couldn't record; the hypervisor bit and KVM's paravirtual leaves
+(kvmclock reads host time); and the TSC's frequency, so programs
+calibrate. Hiding a feature doesn't disable it, but for AVX-512, whose
+registers XCR0 leaves off. The VMM enables the extended state the table
+has (picobox-abi's `XCR0`: x87, SSE, AVX), so programs can use AVX.
+`tests/syscalls/syscalls.rs` checks every leaf a program sees, and
 `tests/features/branch.rs` that a branch (a new vCPU) sees them too.
-
-On an AMD host the Intel vendor string has a cost, not a difference: KVM
-then intercepts the guest's invalid-opcode faults (#UD), to emulate what
-Intel's CPUs have and AMD's lack in 64-bit mode (SYSENTER and SYSEXIT),
-so each #UD a program takes is a VM exit and an emulation attempt before
-the guest gets it, as it would have: slower, and the same every run.
 
 ## Memory map and boot
 
@@ -501,14 +372,9 @@ cache. The kernel's tables, in its first GiB, have room for the limits
 read-write host mapping, are one KVM memory slot, and the image
 another, read-only, from `META` to the layers' end, registered at boot
 and again by
-`VmState::resume`; each costs tens of µs, much of it an SRCU grace
-period KVM waits out, asleep, so two slots, not one a layer. A slot's
-cost also grows with its size, the more on a kernel built with KVMGT
-(Intel GPU virtualization, as Ubuntu 24.04's stock 6.8 is), which keeps
-two bytes for each page of every slot. The MSR filter goes in before the
-slots: `KVM_X86_SET_MSR_FILTER` waits out a grace period too, which SRCU
-expedites on a VM that has had none; after the slots, it would wait a
-normal one, milliseconds of every start.
+`VmState::resume`; each costs tens of µs, so two slots, not one a layer.
+A slot's cost also grows with its size, the more on a kernel built with
+KVMGT (as Ubuntu 24.04's stock 6.8 is).
 
 The kernel's file holds boot page tables at `BOOT_PAGE_TABLES`, in its slot past `_start`'s page (constant bytes, picobox-kernel's `paging::boot_tables`, so the VMM writes none and every VM shares the pages its kernel never writes), that map
 the kernel's 1 GiB at `KERNEL_VIRT` (the top 2 GiB of the address space)
@@ -527,3 +393,27 @@ syscall MSRs are `KERNEL_MSRS`, which a branch's vCPU state carries. `kmain` the
 tree, pid 1, and /proc's two inode numbers, and runs the command from the boot block. `CR4.TSD` makes `rdtsc`
 and `rdtscp` fault in user mode; the kernel emulates them from virtual
 time.
+
+## A panic's report
+
+When the kernel panics (a halt with `KERNEL_PANIC`, after its console
+line), the VMM refuses the guest (`Exit::Violation`), or a run ends in
+an error (a replay's divergence), `pbox` prints where the guest was on
+stderr before anything else is said (`trace::report`): the vCPU's
+registers, the kernel function its rip is in, and the word at its
+stack's top with the function that is in (a return address when the rip
+is in a function with no frame of its own), named by the kernel's
+symbols pbox embeds ("?" outside them). A panic's own message, with its
+file and line, is the kernel's console (`--console`). The report doesn't
+walk the stack: the release kernel has no frame pointers, as they cost
+guest instructions.
+
+For a one-off look up the call chains, on a branch: add a walk to
+`trace::report`, build with
+`CARGO_TARGET_X86_64_UNKNOWN_NONE_RUSTFLAGS="-Cforce-frame-pointers=yes
+-Crelocation-model=static -Zthreads=8"` (a plain `RUSTFLAGS` would
+replace .cargo/config.toml's flags), replay a journal of the failing run
+with that build's pbox, and name the walked frames with
+`llvm-addr2line` against that build's kernel ELF, under its target
+directory
+(`x86_64-unknown-none/release/build/picobox-kernel/*/artifact/bin/picobox_kernel`).

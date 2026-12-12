@@ -4,64 +4,26 @@ The guest has no network stack. Each connection of an internet socket
 is a byte channel that the VMM opens as a host socket, so the host's
 TCP/IP does the protocol work. Loopback stays inside the guest, so the
 host's 127.0.0.1 is out of the guest's reach. Any other address is
-reached as the host's sockets reach it, unfiltered (below), including
-the host's own other addresses, as a container reaches its host's
-bridge. A guest's TCP listener is one on the host too, at its
-environment's own loopback address, as `docker run -p 127.x.y.z:P:P`
-would make it for each port. With `--no-publish` there is none.
+reached as the host's sockets reach it, unfiltered, including the
+host's own other addresses, as a container reaches its host's bridge
+([design.md](design.md)'s Limits says what that reaches). A guest's TCP listener is one on
+the host too, at its environment's own loopback address, as `docker run
+-p 127.x.y.z:P:P` would make it for each port. With `--no-publish`
+there is none.
 
 ## How it works (`socket.rs`, `inet.rs`, `netdev.rs`; the VMM's `picobox-vmm/src/live.rs`)
 
-A socket is in one of six states (`socket.rs`'s `State`), and each socket
-call matches on it:
-
-- `Unconnected`: inside the guest, neither listening nor connected,
-  where a Unix socket starts.
-- `Listening`: its queue of connections from inside the guest for
-  `accept` (`accept4`'s flags but SOCK_NONBLOCK and SOCK_CLOEXEC are
-  EINVAL first, as Linux's), and an internet socket's listening channel
-  on the host (below), if the host could listen.
-- `Connected`: a stream connected inside the guest (loopback,
-  Unix, a socketpair), its `PipeEnds` and the peer's address; or a route
-  netlink socket (its peer `Addr::Netlink`), its `PipeEnds` holding the
-  answers.
-- `Datagram`: a Unix datagram socket, its `PipeEnds` (below) and the peer it
-  connected to, if any (none: its getpeername is `ENOTCONN`).
-- `Fixed`: one of the VMM's fixed channels (`boot_channel`): `CONTROL`,
-  init's fd 0, or `STDOUT` or `STDERR`.
-- `Host`: the VMM's (`inet.rs`'s `Inet`), where an internet socket
-  starts, in a phase of its own, each holding only what it has: a stream
-  `Unconnected`, then `Connecting` (a channel and the peer, the outcome
-  not yet told to the program: by a poll finding it done, `SO_ERROR`, or
-  a connect again), then `Connected`, or `Failed` (the
-  channel kept, the host's socket responding to the reads, writes, and polls,
-  no peer, until a connect again dials anew); a datagram socket one
-  `Datagram` phase, a channel once it sends (let go when a
-  branch's copy loses it) and a peer once connected, each without the
-  other. A channel is hung up as the phase holding it goes.
-
-Listening, or connecting to a listener in the guest, replaces a host
-socket, hanging up its channel. A connected socket's connect is `EISCONN` (a
-datagram socket may connect again), a listening one's `EINVAL`, and so is
-listening once connected inside the guest. The type, family, own address
-once bound, and options are the socket's in every state. The end of
-`socket.rs` reads and writes addresses: a program's sockaddr is read
-once, at bind and connect, into an `Addr` (a Unix socket's path, `Unnamed` for an unnamed
-one, or an internet `SocketAddr`, its flow and scope 0),
-which the socket keeps as its own address and its peer's, and written
-as a sockaddr wherever one goes out (to the program, a sockaddr_in's or
-sockaddr_in6's length, or a Unix one's family, path, and NUL, whatever
-bind or connect was given, as Linux's); to the VMM it goes as the
-`SocketAddr` itself (a DIAL's peer, a SEND's, a connected datagram
-socket's for its sends without an address), which abi's `encode` writes
-as a sockaddr and `decode` reads back; a
-datagram's sender from the host is
-read and written the same way. A program's address is at most a struct
-sockaddr_storage's 128 bytes (a longer one is `EINVAL` at bind, connect,
-and sendto, and cut at sendmsg, as Linux's), so none past it is copied;
-a sendto's that isn't an internet address fails in the kernel, as the
-host's Linux answers it (`EAFNOSUPPORT` on an IPv4 socket, `EINVAL` on an
-IPv6 one), as no request can carry one.
+A socket's state is `socket.rs`'s `State`: inside the guest (not yet
+connected, listening, connected over loopback, a Unix socket or a
+socketpair, a Unix datagram socket, or a route netlink socket), one of
+the VMM's fixed channels (`CONTROL`, `STDOUT`, `STDERR`), or `Host`, an
+internet socket the VMM holds (`inet.rs`'s `Inet`). A program's address
+is read once, at bind and connect, and written back as it was given
+wherever one goes out. One longer than a sockaddr_storage's 128 bytes
+is `EINVAL` at bind, connect, and sendto (cut at sendmsg), as Linux's;
+a sendto's that isn't an internet address fails in the kernel
+(`EAFNOSUPPORT` on an IPv4 socket, `EINVAL` on an IPv6 one), as no
+request can carry one.
 
 Internet sockets go to the VMM at the socket level, as gVisor's host
 network and libkrun's TSI do: the VMM holds a host socket for each
@@ -77,7 +39,7 @@ on the host (`setup.sh` widens it to every group, kept in /etc/sysctl.d:
 some hosts come with "1 0", no group); where it
 doesn't, that first send is `EACCES`, where Linux's `socket` would be. Another protocol,
 and a raw socket, is `EAFNOSUPPORT`, logged as missing (so busybox's
-`ping`, which asks only for a raw one, fails: a known difference from Linux).
+`ping`, which asks only for a raw one, fails).
 A reply's TTL, a control message (`IP_RECVTTL`) on the host, is not
 passed on: Wine and iputils print TTL 0. Every address a request names
 is an internet one (`decode` refuses another), which the host passes to
@@ -209,152 +171,67 @@ Every stream the host dials or accepts has Nagle off (`TCP_NODELAY`,
 the second of a request's two writes would wait 40 ms for the first's
 delayed ACK, and a program's own options never reach
 the host's socket.
-Options are accepted, changing nothing, but kept, each logged as
-missing once (`setsockopt(level, name)`, `SO_RCVTIMEO` and `SO_SNDTIMEO`
-among them: a wait has no timeout) but those harmless to
-leave (`TCP_NODELAY`, on always; `SO_REUSEADDR` and `IPV6_V6ONLY`, a
-binding being the guest's own, where `SO_REUSEPORT`'s shared port isn't
-there: logged; `SO_RCVBUF` and `SO_SNDBUF`, the host's buffers sizing
-themselves; `IP_TOS`; and `SO_PASSCRED`, taken on a Unix socket):
-`getsockopt`
-reads one back as set (gRPC checks `TCP_NODELAY` so), `SO_TYPE` as the
-type, `SO_ERROR` how a non-blocking connect went, `SO_SNDBUF` never set
-as a connection's room (64 KiB, a pipe's: Thunderbird's IPC aborts on 0),
-`IP_OPTIONS` as none (no bytes: sshd refuses a connection whose options
-it reads, zeros too),
-`SO_PEERCRED` as the peer's pid, uid, and gid as it connected (or, a
-client's, as its server listened; a socketpair's, its maker's; a socket
-not connected inside the guest, the caller's own),
-and 0 for anything else, logged as missing (even where Linux's is 0
-too, as `SO_KEEPALIVE`'s);
-`SO_PASSCRED` on a Unix socket also gives its reads the sender's
-credentials, set before connecting or after (a receive reads it from the
-socket's options).
-A connect to `AF_UNSPEC` dissolves a host socket's association and
-hangs up its channel (getaddrinfo reuses its socket so), the next
-connect (a datagram socket's send too) dialing a new one, as Linux's
-disconnect resets a stream and drops a datagram socket's port; a Unix
-socket's is `EINVAL`, a stream connected inside the guest `EISCONN`,
-where Linux's disconnect succeeds (no program has needed it).
+Options are accepted and kept, changing nothing, each logged as missing
+once (`SO_RCVTIMEO` and `SO_SNDTIMEO` among them: a wait has no timeout)
+but those harmless to leave (`TCP_NODELAY`, on always; `SO_REUSEADDR`,
+`IPV6_V6ONLY`, `SO_RCVBUF`, `SO_SNDBUF`, `IP_TOS`, and `SO_PASSCRED`).
+`getsockopt` reads one back as set, `SO_TYPE` as the type, `SO_ERROR`
+how a non-blocking connect went, `SO_SNDBUF` never set as 64 KiB,
+`SO_PEERCRED` as the peer's pid, uid, and gid as it connected, and 0 for
+anything else, logged as missing. A connect to `AF_UNSPEC` dissolves a
+host socket's association (getaddrinfo reuses its socket so); a Unix
+socket's is `EINVAL`, a stream connected inside the guest `EISCONN`.
 
 Loopback stays in the guest, as a container's own localhost does:
 binding is to a loopback address, eth0's (below), or any address (others
-`EADDRNOTAVAIL`), ports kept per family and type (a UDP socket's port
-is free for TCP, as on Linux; port 0 picks the next free one in
-32768-60999 after the last it picked, so a port bound and closed isn't
-picked again at once: Jupyter finds free ports so) in the bound
-sockets' names (`NAMES`: each socket held weakly, by family, type, and
-port, until its
-`Drop`, so one bound and closed leaves nothing; a Unix socket bound to a
-path is held by its name there, `fs::Body::Socket`), `listen` makes a queue, and a stream's connect to that port at
-127.0.0.1, ::1, or any address (reaching loopback, as Linux's: the
-peer and the source accept sees are 127.0.0.1 or ::1) puts a connection in it (an IPv4 connect
-reaches an IPv6 listener when no IPv4 one listens there): two pipes, one each
-way (`PipeEnds`), the same as a socketpair. A client bound to any address
-is then from the address it reached, as Linux picks it (Redis lets only
-loopback peers in). A socket's own address (`Socket::local`) is none
-until bound or accepted: a port, a Unix socket's path, or an accepted
-one's listener's. Only a port is in the table, and a socket's `Drop`
-takes its port out only if the entry there is its own, now dead: an
-accepted one's names a port its listener holds. With nothing listening there, a stream's connect is
-`ECONNREFUSED` at once, as in a container: the guest's loopback is its
-own, so one trial's `curl localhost:8000` reaches neither the host's
-services nor another environment's server. The host is reached at its
-other addresses (below).
+`EADDRNOTAVAIL`), ports kept per family and type (port 0 picks the next
+free one in 32768-60999 after the last it picked, so a port bound and
+closed isn't picked again at once: Jupyter finds free ports so).
+`listen` makes a queue, and a stream's connect to that port at
+127.0.0.1, ::1, or any address puts a connection in it (an IPv4 connect
+reaches an IPv6 listener when no IPv4 one listens there): two pipes, one
+each way, the same as a socketpair. With nothing listening there, it is
+`ECONNREFUSED` at once: the guest's loopback is its own, so one trial's
+`curl localhost:8000` reaches neither the host's services nor another
+environment's server. A listener's queue holds listen's backlog and one
+more, the backlog at most somaxconn's 4096; past it a blocking connect
+waits for an accept to make room or the listener's close, a
+non-blocking Unix one is `EAGAIN`, and a non-blocking TCP one joins the
+queue anyway, where Linux's stays `EINPROGRESS`.
 
-A listener's queue holds listen's backlog and one more, as Linux's (the
-backlog at most somaxconn's 4096; listening again sets a new one, waking no
-connect that waits), so a
-server that never accepts doesn't keep every connection, two pipes each.
-Past it, a blocking connect waits for an accept to make room, or for the
-listener's close (then `ECONNREFUSED`), as a Unix stream's does on
-Linux, and a loopback TCP one whose SYN is dropped. A non-blocking Unix
-connect is `EAGAIN` then; a non-blocking TCP one joins the queue anyway,
-where Linux's stays `EINPROGRESS` until an accept makes room.
+A listen of an internet stream is also the host's, at the environment's
+own loopback address ([running.md](running.md)'s "Seeing a GUI program"
+says which, and the risk on a shared host), so a server in the guest is
+reached from the host: the port alone crosses, whatever address the
+guest bound. With `--no-publish` the host answers `EACCES` and the
+listener is the guest's alone, unlogged. A port the host can't take
+there (`EADDRINUSE`) leaves the listener the guest's alone, logged as
+missing, and past 64 host listeners a VM (`MAX_LISTENERS`) a listen is
+`EMFILE`, so a guest can't take the host's ports without end. `accept`
+takes the in-guest queue first, then the host's; its response is an
+input, journaled, so a session with incoming connections replays. An
+accept with no fd left (`EMFILE`) or no channel left (`ENFILE`) drops
+the connection it took (its peer reads the end), logged as missing,
+where Linux's stays queued, so a server's poll loop doesn't spin.
 
-Each environment has a loopback address of its own on the host
-([running.md](running.md): 127.0.81.1 and up, free ones, or `pbox run -d --publish
-127.x.y.z`'s), and a listen of an internet stream is also the host's
-there, so a server in the guest is reached from the host (a GUI through
-noVNC, a dev server, Jupyter):
-`listen` LISTENs on a channel at the guest's port (the port alone
-crosses, whatever address the guest bound), and the host binds that
-port at the environment's address (`Net`'s `listen_at`, held for it
-alone by the env server's `Held::Address`; loopback
-only: nothing beyond the host reaches in), with SO_REUSEADDR, and
-listens, non-blocking. With `--no-publish` (`listen_at` none) the host
-answers `EACCES` and the listener is the guest's alone, unlogged:
-benchmark runs on a shared host stay apart. Otherwise an environment's
-servers are on the host's loopback, where any local user reaches them: a server
-in the guest without authentication of its own is open to all of them,
-so on a shared machine an environment is started with `--no-publish`; a harness reaching its guest
-through exec needs no listener published. A branch's copy has an address of its own: the original's
-listeners (`Net::listeners`, a channel and port each) are kept
-(`Held::Pending`, a snapshot's too), and the copy, before its VM
-resumes, takes a free address and listens on each again, on its
-channel at its port (`env/server.rs`'s `listen_again`), so the guest
-sees no change and no POLLNVAL, and its server answers there as the
-original's answers at its own. A port it can't take there (a host
-server on 0.0.0.0 at that port, started since), or each with no address
-free, is the copy's alone, as a lost listener's (below): the branch goes
-on (a tree search's hundreds of branches don't die over one port), and
-says so, "port P isn't reachable in the copy: <error>", in the copy's
-record (`unreachable`) and on `pbox branch`'s stderr. The tests' VMs listen at
-`LISTEN_AT`, 127.0.9.9. A port the host can't take there
-(`EADDRINUSE`) leaves the listener the guest's alone, logged as
-missing. A VM holds at most 64 host listeners
-(`MAX_LISTENERS`): a listen past them is `EMFILE`, as when out of fds,
-so a guest can't take the host's ports without end. `accept` takes the
-in-guest queue
-first, then ACCEPTs on the listening channel, naming the channel the
-kernel picked for the connection (`into`): the host `accept4`s onto that
-channel and responds with it and the peer's sockaddr (`-EAGAIN`: none
-yet, and the listener awaits POLLIN). The accepted socket is a host
-stream connected (`Inet::Connected`), so it reads, writes, and polls
-as a dialed one; an IPv6 listener's IPv4 peer is IPv4-mapped, as
-Linux gives it. An accept with no fd left (`EMFILE`, which it returns)
-drops the connection it took from the host (its peer reads the end),
-logged as missing, where Linux's stays queued: the listener isn't
-readable again at once, so a server's poll loop doesn't spin
-(a known difference from Linux). Out of host channels, it is dropped the same way,
-`ENFILE` (Linux's for a system out of files), logged as missing: taken
-onto the channel past those dialed (`inet::PAST_DIALED`, never waited
-on) and hung up at once. Out of the host's own fds, the accept fails
-(`EMFILE`): with no fd for the connection, before taking it, which stays
-queued on the host, the listener readable, as Linux's at ENFILE; with
-one for it but none for its edges' epoll (live.rs's `add_socket`), after,
-the connection dropped (its peer reads the end). The listener's readiness is its queue's or its
-channel's POLLIN (the host's poll of a listening socket), its EPOLLET
-events the queue's count and the channel's edges, and its close the
-channel's HANGUP (all), which closes the host's socket. An accept's
-response is an input as a RECV's, recorded in the journal, so a session with
-incoming connections replays. A branch of a restored or replayed
-snapshot (`pbox restore`, `pbox replay --at`) has lost the host's
-listeners the checkpoint's or journal's VM had, and each goes on in the
-guest alone, as it would with `--no-publish` (its new listens are the host's,
-at its own address): once a POLL finds the channel gone (POLLNVAL), the
-listener's readiness lets the channel go (HANGUP, which the copy's host,
-not knowing it, answers 0) and is its queue's alone, not readable for
-the POLLNVAL; an accept that comes first, blocked in it at the checkpoint,
-gets the host's `ECONNRESET`, lets it go the same way, and waits on the
-queue or is `EAGAIN`. Else a poll would find it readable, and a
-blocking accept on it wait for ever (Xvfb's `-listen tcp` one, under
-Selenium's image, while its clients waited on its Unix socket). An EPOLLET entry on it may see
-one edge more as the channel's edges leave its count (an accept's
-`EAGAIN`). A
-client in the guest connecting to its own listener stays inside. A datagram socket's connect
-goes to the VMM, at its first send, having no listener to reach. Its bind stays in
-the guest (`getsockname` reads it back), but its sends and receives go
-through its host socket, on a port the host picks: nothing sent to the
-bound address arrives, so UDP between the guest's processes doesn't work
-(LMbench's lat_udp; logged as missing), and a datagram to the guest's
-own address (loopback, any address, eth0's) is `EPERM` in the guest
-(`Inet::send`), never sent: the host's sockets would take it to the
-host's loopback. The init layer
-of every image (`import::ours`) puts an `/etc/hosts` naming localhost,
-and the hostname (`picobox`) at the guest's address, in place of the
-image's, as Docker does in every container, so both resolve (sudo warns
-"unable to resolve host" when its own name doesn't).
+A branch's copy takes an address of its own and, before its VM resumes,
+listens again at each of the original's ports, so the guest sees no
+change. A port it can't take there is the copy's alone: the branch goes
+on and says so, "port P isn't reachable in the copy: <error>", in the
+copy's record and on `pbox branch`'s stderr. A branch of a restored or
+replayed snapshot (`pbox restore`, `pbox replay --at`) has lost the
+host's listeners: each goes on in the guest alone, as with
+`--no-publish`, once a POLL finds its channel gone (an accept blocked in
+it at the checkpoint gets `ECONNRESET` first).
+
+A UDP socket's bind stays in the guest (`getsockname` reads it back),
+but it sends and receives through its host socket, on a port the host
+picks: UDP between the guest's processes doesn't work (logged as
+missing), and a datagram to the guest's own address (loopback, any
+address, eth0's) is `EPERM`, never sent, as the host's sockets would
+take it to the host's loopback. The init layer of every image
+(`import::ours`) puts an `/etc/hosts` naming localhost, and the hostname
+(`picobox`) at the guest's address, as Docker does, so both resolve.
 
 Unix stream sockets work the same way, by path: `bind` makes a socket
 file, `connect` finds its listener by the file's vnode (`ENOENT` with no
@@ -395,85 +272,30 @@ reading (Linux's `EPIPE`), neither with SIGPIPE; `EPROTOTYPE` at a
 stream's, `ENOTCONN` with neither address nor peer. A sender to a full
 queue waits on that pipe's write side, which the receiver's read wakes
 (a packet pipe's read always does). It polls writable always (Linux's
-asks the connected peer's queue: a known difference from Linux). A datagram's sender is
+asks the connected peer's queue). A datagram's sender is
 not kept: a receive reports it unnamed, logged as missing when the
 sender was bound.
 
-The VMM's sockets are the host's, and a guest's address goes to them as
-it is, unfiltered, as a container's ([design.md](design.md), Limits): every way out,
-a DIAL (again too) and a datagram's SEND with an address, names a decoded
-`SocketAddr` (an IPv4 UDP socket's sendto to AF_UNSPEC is read as
-AF_INET's by the kernel first, as Linux's), which the host's sockets
-route. What a guest reaches is then what a container on Docker's
-network reaches: the internet, private networks (requests' timeout
-tests connect to 10.255.255.1, which drops it, and expect the timeout),
-the host's services on its addresses other than loopback (a bridge's,
-the LAN's), cloud metadata (169.254.169.254), and other containers on
-the host's bridges; [design.md](design.md)'s Limits says why. The guest's
-172.17.0.2/16, and the gateway 172.17.0.1 its routes name, are its own
-answers alone: no host interface has them, and a guest's connect to
-172.17.0.1 goes where the host routes that address (its default
-route where, as on hosts that keep off 172.16.0.0/12, no bridge has it). Not the host's
-loopback: the guest's own addresses are answered inside (above), so a
-program's connect or datagram there never crosses; only a kernel taken
-over could ask for one, which the VMM would dial (another environment's
-listener at its address too). A host that must hide more firewalls it, as for
-containers.
+Netlink is route sockets alone (`netdev.rs`), enough for `getifaddrs`,
+`if_nameindex`, and iproute2's and busybox's `ip`: an `AF_NETLINK`
+socket of `NETLINK_ROUTE` answers each request with bytes captured once
+from a container on Docker's network (picobox-kernel/data's
+`rtm_getlink.bin`, `rtm_getaddr.bin`, and `rtm_getroute.bin`;
+`data/make.sh` captures them again), only each message's sequence
+number set. So the interfaces are lo (127.0.0.1/8) and eth0
+(172.17.0.2/16), indexes 1 and 2; eth0's address is the guest's own, as
+loopback's. An IPv6 dump is empty, so glibc's `AI_ADDRCONFIG` finds IPv4
+and no IPv6, as in a Docker container. Any other request is an
+NLMSG_ERROR of `EOPNOTSUPP`, logged as missing; another netlink protocol
+(audit, sock_diag) is `EPROTONOSUPPORT`, as a kernel without it.
 
-Netlink is route sockets alone (`socket.rs`'s socket, `netdev.rs`'s answers, `route`), enough for
-`getifaddrs`, `if_nameindex`, and iproute2's and busybox's `ip`: an `AF_NETLINK` socket of
-`NETLINK_ROUTE`, raw or datagram, answers each request sent in a packet
-pipe of its own, a message per send. The answers are canned: an
-RTM_GETLINK dump, and an RTM_GETADDR and an RTM_GETROUTE dump of IPv4,
-each ended by NLMSG_DONE, are bytes captured once from a container on
-Docker's network (picobox-kernel/data's `rtm_getlink.bin`,
-`rtm_getaddr.bin`, and `rtm_getroute.bin`; `data/make.sh` captures them
-again); only each message's sequence number
-is set, the request's, and its port id, the socket's own, 0 (as `bind`
-and `getsockname` name it, whatever port id the request put). So the interfaces are lo (127.0.0.1/8) and eth0
-(172.17.0.2/16), indexes 1 and 2, with all Docker's attributes (its
-counters too, as they were); eth0's address is the guest's own, as
-loopback's (a bind to it stays in the guest, a connect to it reaches a
-listener there: gloo listens on the address it finds). An IPv6 dump of addresses or routes is
-NLMSG_DONE alone and an address dump of all families IPv4's: Docker's lo
-has ::1 as well, left out so glibc's `AI_ADDRCONFIG` finds IPv4 and no
-IPv6, as in a Docker container. As Linux's,
-a message whose length is wrong or without NLM_F_REQUEST gets no
-answer (only a send's first message is read, glibc sending one; more
-are logged as missing), an RTM_GETLINK of one interface by its index
-(iproute2's `ip route` names a route's device so) is that interface's
-message of the dump, flags 0 (`rtm_getlink_1.bin` and `_2.bin`, cut from
-the dump by `data/make.sh`), and any other request (not a dump, or
-another type) is an NLMSG_ERROR of `EOPNOTSUPP` echoing it, logged as
-missing; a request of 256 KiB or more is `EMSGSIZE` (Linux's limit is its send
-buffer's, 208 KiB; a bound too, as an error's answer echoes the request), an answer
-that doesn't fit beside what is unread the pipe's `EAGAIN` (Linux's `ENOBUFS`: a known difference from Linux),
-and files passed with a request go nowhere. Its shutdown drops a half,
-as a Unix socket's (Linux's is `EOPNOTSUPP`): shut for writing, a
-request is `EPIPE` (SIGPIPE without `MSG_NOSIGNAL`). Another netlink protocol (audit,
-sock_diag), or type, is `EPROTONOSUPPORT`, as a kernel without it
-(libaudit takes it for no audit), logged as missing.
-
-The init layer also puts fixed text in /proc/net, as Linux writes
-it: `dev`, the two devices with netlink's counters, and `route`,
-Docker's routes (its gateway 172.17.0.1; each line's padding to 127
-characters left out), which `route -n` and `netstat` read.
-
-A socket's ioctls of devices (`netdev.rs`'s `device_ioctl`) answer for
-the same two, those the JDK's `NetworkInterface` asks (Gradle's):
-`SIOCGIFCONF` lists lo's and eth0's names and IPv4
-addresses, a struct ifreq each, as many as fit whole in the buffer
-(with none, NULL, the length all take); and of the interface an ifreq
-names (`ENODEV` for another), `SIOCGIFFLAGS` (lo up, loopback, running;
-eth0 up, broadcast, running, multicast: netlink's flags, but
-`IFF_LOWER_UP`, past the short), `SIOCGIFINDEX` (1 and 2),
-`SIOCGIFNETMASK` (/8 and /16), and `SIOCGIFBRDADDR` (eth0's
-172.17.255.255, lo's 0.0.0.0, as Linux's); eth0's two follow from
-socket.rs's `GUEST_IP` and `GUEST_PREFIX` (netlink's captured answers hold
-the /16 too, apart). They are answered on a socket of any family,
-where Linux answers an IPv6 or Unix socket's netmask or broadcast
-address with `ENOTTY`; the rest (a MAC, an MTU: Wine's `ipconfig`) are
-`ENOTTY`, logged.
+The init layer also puts fixed text in /proc/net, `dev` and `route`
+(Docker's routes, its gateway 172.17.0.1), which `route -n` and
+`netstat` read. A socket's ioctls of devices (`device_ioctl`) answer for
+the same two interfaces, those the JDK's `NetworkInterface` asks:
+`SIOCGIFCONF`, and of an interface by name (`ENODEV` for another)
+`SIOCGIFFLAGS`, `SIOCGIFINDEX`, `SIOCGIFNETMASK`, and `SIOCGIFBRDADDR`;
+the rest (a MAC, an MTU) are `ENOTTY`, logged.
 
 DNS is the program's own (libc reads `/etc/resolv.conf` and asks over
 UDP), so it needs only that file: the init layer on top puts one in place of
