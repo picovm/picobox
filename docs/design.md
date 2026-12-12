@@ -163,7 +163,8 @@ numbers are image entry indices (a hard link's are its first entry's),
 then a counter; directory order is by
 name, and `getdents64` resumes after the last name it returned, so
 entries removed meanwhile (`rm -r` deleting as it reads) don't make it
-skip others. `/dev/null` is added at boot.
+skip others. `/dev/null`, `/dev/random`, and `/dev/urandom` (`getrandom`'s
+bytes, the same every run) are added at boot.
 
 The tree is `fs.rs`; open files and their syscalls are `file.rs`, and each
 process's fd table and working directory `fd.rs`. Open files are shared by
