@@ -932,13 +932,11 @@ strips tabs, is refused: none of them uses it). In order:
   and size, and `journal`, written aside
   and renamed once the layer is stored (one there stays). A hit runs
   nothing (no guest starts): the layer is reused and the journal linked
-  into the record; if the layer has left the store other than by a gc
-  (a `CHANGESET` bump), it is made again
-  from the journal (`replay_run`, below), the same digest, so the later
-  steps' keys still match; a replay that fails fails the build (the
-  cache lied). `pbox gc` removes an entry with the layer it names, so a
-  step whose layer a gc took runs again
-  (`a_gc_takes_the_cached_steps_of_its_layers`). A COPY is cached
+  into the record; if the layer has left the store (a gc, a `CHANGESET`
+  bump), it is made again from the journal (`replay_run`, below), the
+  same digest, so the later steps' keys still match; a replay that
+  fails fails the build (the cache lied): the journal is the cache, the
+  layer a cache of it, so a gc that takes a layer costs only a replay. A COPY is cached
   by the image so far and its files' names, modes and contents (their
   tar with every time 0), not their times, so a new checkout of the same
   files is a hit, its layer the earlier one with the times its files had
@@ -1022,8 +1020,8 @@ digest is the build's (`a_dockerfile_builds_and_replays`,
 `builds_share_their_steps`, `a_multi_stage_build`). A layer from the
 context or a base image must still be in the store. Two builds of one
 Dockerfile differ in their RUNs' file times, as docker's do. `pbox gc`
-keeps the records; of `builds/cache/` it removes the steps whose layers
-it removes and the caches of other builds (above).
+keeps the records and this build's step cache; it removes other builds'
+step caches (above).
 
 ## Seeing a GUI program
 

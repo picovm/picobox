@@ -299,13 +299,11 @@ young). Older versions' directories, and `tree/` (the metadata's in an
 older layout), go whole only with a bare `pbox gc`: they are every image's (a
 harness's `gc <image>` once took a shared store's, 21.3 GiB), so a
 harness's per-image eviction never runs one;
-either form also removes each of `pbox build`'s cached steps
-(`builds/cache/`) whose layer it removes, so the cache names no layer
-a gc took, and a bare one other builds' step caches (`running.md`);
 a bare `pbox gc` also removes the API sockets in `run/` no server
 listens on any more, and the records (`<name>.json`) whose servers have gone
 (a server killed by SIGKILL, as `--end-with`'s are, can't remove its
-own; `running.md`), and every kernel in `kernel/` but its own build's.
+own; `running.md`), every step cache in `builds/cache/` but its own
+build's (`running.md`), and every kernel in `kernel/` but its own build's.
 Each pbox build that runs writes its kernel there once, about 360 KB
 (`picobox_host::kernel`; 381 of them, 143 MiB, on one store). Removing another build's is safe: a VM keeps its mapping
 and its process the open file, a checkpoint maps the kernel of the

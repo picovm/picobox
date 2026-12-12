@@ -927,40 +927,6 @@ fn a_copy_from_stays_in_its_source() {
         fs::remove_dir_all(data.join("builds").join(built.trim().strip_prefix("sha256:").unwrap()));
 }
 
-/// `pbox gc` of a built image takes the cached step of the layer it
-/// frees: the next build runs the RUN again, no replay of its journal.
-#[test]
-fn a_gc_takes_the_cached_steps_of_its_layers() {
-    let pid = std::process::id();
-    let image = format!("localhost/pbox-test-gc-step:{pid}");
-    let dir = std::env::temp_dir().join(format!("pbox-build-gc-step-{pid}"));
-    remove(&dir);
-    let owned = Owned { envs: Vec::new(), image: image.clone(), dir: dir.clone() };
-    fs::create_dir_all(&dir).unwrap();
-    let dockerfile = format!("FROM {}\nRUN echo {pid} > /s\n", reference("busybox"));
-    fs::write(dir.join("Dockerfile"), dockerfile).unwrap();
-    let build = || {
-        let args = ["build", "-t", &image, dir.to_str().unwrap()];
-        let built = Command::new(picobox_tests::pbox()).args(args).output().unwrap();
-        let err = String::from_utf8_lossy(&built.stderr).into_owned();
-        assert!(built.status.success(), "{err}");
-        let hex = String::from_utf8(built.stdout).unwrap().trim().replace("sha256:", "");
-        (hex, err)
-    };
-    let (first, err) = build();
-    assert!(!err.contains("pbox build: cached"), "{err}");
-    let (_, err) = build();
-    assert!(err.contains("pbox build: cached, sha256:"), "{err}");
-    pbox(&["gc", &image]);
-    let (again, err) = build();
-    assert!(!err.contains("pbox build: cached"), "{err}");
-    drop(owned);
-    let data = picobox_host::store::data_dir();
-    for hex in [first, again] {
-        let _ = fs::remove_dir_all(data.join("builds").join(hex));
-    }
-}
-
 /// A COPY through the image's symlinks writes where they lead, as
 /// docker's (Terminal-Bench 2's uv copied to `/bin/`, a link to `usr/bin`
 /// in ubuntu:24.04): into a directory link, relative or absolute, and to

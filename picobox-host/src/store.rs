@@ -37,8 +37,7 @@
 //!                          ran on (`build.rs`)
 //! builds/cache/<b>/<key>/  a step cached by the build <b> (`step_cache`):
 //!                          `entry`, a RUN's journal index, layer and size
-//!                          and its `journal`, or a COPY's layer and size;
-//!                          `gc` removes it with its layer
+//!                          and its `journal`, or a COPY's layer and size
 //! builds/failed/<build>/   a failed build's record; `gc` keeps the
 //!                          records as they are
 //! ```
@@ -299,13 +298,12 @@ pub fn ours(data: &Path) -> Result<Layer, Box<dyn Error>> {
 /// directories, and tree/ (the metadata's old place), go whole, but only
 /// with no `images`: they are every image's, not those names'; so do other
 /// builds' kernels (`kernel_path`) and step caches (`step_cache`), which
-/// are no image's. A step of this build's cache whose layer goes, goes
-/// too (`cached_steps_gone`). Under the names' lock, so nothing gc
-/// takes is named meanwhile (a pull at once fetches again: `pull`); a
-/// blob a conversion holds the lock of (`layer`) stays, and so does what
-/// no name reached before this gc, written within `GRACE`. Returns each
-/// path that goes and its size on disk, removed (and the names
-/// forgotten) unless `dry_run`.
+/// are no image's. Under the names' lock, so nothing gc takes is named
+/// meanwhile (a pull at once fetches again: `pull`); a blob a conversion
+/// holds the lock of (`layer`) stays, and so does what no name reached
+/// before this gc, written within `GRACE`. Returns each path that goes
+/// and its size on disk, removed (and the names forgotten) unless
+/// `dry_run`.
 pub fn gc(
     data: &Path,
     images: &[&str],
@@ -367,8 +365,6 @@ pub fn gc(
             sweep(entries, &dirs, &keeps, &mut gone, &mut locks)?;
         }
     }
-    let steps = cached_steps_gone(data, &gone)?;
-    gone.extend(steps.into_iter().map(|step| (step, 0)));
     // Environments' and snapshots' files whose servers have gone.
     if images.is_empty() {
         gone.extend(crate::env::gone(data)?.into_iter().map(|path| (path, 0)));
@@ -389,29 +385,6 @@ pub fn gc(
         }
     }
     Ok(gone)
-}
-
-/// The steps in this build's cache (`step_cache`) whose layer is here
-/// but not once `gone` goes: the cache outlives no layer a gc takes, so
-/// such a step runs again (a layer lost otherwise, as a `CHANGESET` bump
-/// loses it, is still made again from its journal).
-fn cached_steps_gone(data: &Path, gone: &[(PathBuf, u64)]) -> io::Result<Vec<PathBuf>> {
-    let Some(steps) = if_there(fs::read_dir(step_cache(data)))? else { return Ok(Vec::new()) };
-    let removed: HashSet<&Path> = gone.iter().map(|(path, _)| path.as_path()).collect();
-    let mut steps_gone = Vec::new();
-    for step in steps {
-        let step = step?.path();
-        let entry = if_there(fs::read_to_string(step.join("entry")))?.unwrap_or_default();
-        // A RUN's entry is `<at> <hex> <size>`, a COPY's `<hex> <size>`;
-        // none, or empty, is one `remember` is writing aside.
-        let Some(hex) = entry.rsplit(' ').nth(1) else { continue };
-        let layer = [converted(data, hex), blob(data, hex)];
-        let here: Vec<&PathBuf> = layer.iter().filter(|path| path.exists()).collect();
-        if !here.is_empty() && here.iter().all(|path| removed.contains(path.as_path())) {
-            steps_gone.push(step);
-        }
-    }
-    Ok(steps_gone)
 }
 
 /// The files `names` reach: each manifest, its metadata, its layers as
@@ -713,24 +686,11 @@ mod tests {
         fs::create_dir_all(data.join("kernel")).unwrap();
         fs::write(&stale_kernel, b"kernel").unwrap();
         fs::write(&ours_kernel, b"kernel").unwrap();
-        // `pbox build`'s cached steps: a RUN's whose layer goes goes with
-        // it; a COPY's whose layer stays, one whose layer was already gone
-        // (made again from its journal), and one being written, stay;
-        // another build's cache goes whole.
-        let step = |key: &str, entry: String| {
-            let dir = step_cache(&data).join(key);
-            fs::create_dir_all(&dir).unwrap();
-            fs::write(dir.join("entry"), entry).unwrap();
-            dir
-        };
-        let run_gone = step("run-gone", format!("4 {unnamed} 512"));
-        let copy_kept = step("copy-kept", format!("{layer} 512"));
-        let lost = step("lost", format!("4 {} 512", sha256(b"lost")));
-        let writing = step("writing", String::new());
+        // Another build's step cache goes whole.
         let other_build = data.join("builds/cache/0123456789abcdef-0123456789abcdef");
         fs::create_dir_all(other_build.join("key")).unwrap();
         let mut goes: Vec<PathBuf> = old.into();
-        goes.extend([run_gone, other_build]);
+        goes.push(other_build);
         let unnamed_blocks = converted(&data, &unnamed);
         goes.extend([blob(&data, &unnamed), changeset(&unnamed_blocks), unnamed_blocks, killed]);
         goes.push(stale_kernel);
@@ -750,8 +710,6 @@ mod tests {
         assert!(converted(&data, &layer).exists() && meta_path(&data, &named).exists());
         assert!(changeset(&converted(&data, &layer)).exists());
         assert!(ours_path(&data).exists() && live.exists() && ours_kernel.exists());
-        let steps_kept = [copy_kept, lost, writing];
-        assert!(steps_kept.iter().all(|step| step.exists()), "a cached step whose layer stays");
         assert!(complete(&data, &named).unwrap());
         fs::remove_dir_all(&data).unwrap();
     }
