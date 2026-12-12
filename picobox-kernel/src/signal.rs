@@ -157,7 +157,7 @@ pub fn rt_sigtimedwait(set: u64, info: u64, timeout: u64) -> Result<u64> {
     if ready != 0 {
         let sig = ready.trailing_zeros() + 1;
         let (code, from) = t.take(sig);
-        user::write_unless_null(info, &[sig as u64, code as u64, from, 0])?;
+        user::write_unless_null(info, &siginfo(sig, code, from))?;
         return Ok(sig as u64);
     }
     wait_on(Key::Process(process().pid)); // a signal sent it wakes it
@@ -517,11 +517,8 @@ fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) {
     ucontext[MC_ERR..][..4].copy_from_slice(&[regs.error, regs.vector, old_mask, cr2]);
     ucontext[MC_FPSTATE] = fp;
     ucontext[UC_SIGMASK] = old_mask;
-    let siginfo = &mut words[1 + UCONTEXT_SIZE as usize / 8..];
-    siginfo[..4].copy_from_slice(&match sig {
-        SIGCHLD => child_info(t.process.get().signals.child_exit),
-        _ => [sig as u64, code as u64, addr, 0], // si_signo and si_errno, si_code, si_addr or sender
-    });
+    let info_words = &mut words[1 + UCONTEXT_SIZE as usize / 8..];
+    info_words[..4].copy_from_slice(&siginfo(sig, code, addr));
     // A stack the frame can't go on (overflowed, or never set up): the
     // process is killed by SIGSEGV, as Linux's force_sigsegv does.
     let written = user::write_if_mapped(sp, &words) && user::write_if_mapped(fp, &fpstate(&t.arch));
@@ -535,6 +532,16 @@ fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) {
     t.arch.restore_fpu_and_bases();
     regs.enter_handler(handler, sp, [sig as u64, info, uc]);
     t.signals.mask |= bit(sig) | (mask & !UNBLOCKABLE);
+}
+
+/// `sig`'s siginfo, its first four words, for a handler's frame and for
+/// rt_sigtimedwait: SIGCHLD's the child's end (`child_info`); another's
+/// si_signo and si_errno, si_code, then a fault's si_addr or the sender.
+fn siginfo(sig: u32, code: u32, addr: u64) -> [u64; 4] {
+    match sig {
+        SIGCHLD => child_info(process().signals.child_exit),
+        _ => [sig as u64, code as u64, addr, 0],
+    }
 }
 
 /// Killed by `sig`: the process ends, and the next thread runs (and maybe

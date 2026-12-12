@@ -269,7 +269,8 @@ thread's mask; SIGKILL and SIGSTOP can't be caught or blocked. A child's
 exit makes SIGCHLD pending on its parent if it has a handler (its
 siginfo: its pid and real uid, `CLD_EXITED` and the exit code, or
 `CLD_KILLED` and the signal, of the child that exited last, kept on the
-parent process; waitid's the same). A signal a program sent names its
+parent process; waitid's and `rt_sigtimedwait`'s the same, one
+`signal::siginfo` for each). A signal a program sent names its
 sender, its pid and real uid, kept with it pending (`ProcessSignals.from`):
 `SI_USER` for kill's, `SI_TKILL` for tkill's and tgkill's (glibc's
 SIGCANCEL handler acts only on `SI_TKILL` from its own process, so

@@ -1,0 +1,2 @@
+exit 0
+sigtimedwait: 17, CLD_EXITED true, the child's pid true, si_status 3

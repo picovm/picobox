@@ -1412,9 +1412,11 @@ pub fn utimensat(dirfd: u64, path: u64, times: u64, flags: u64) -> Result<u64> {
         }
     };
     let mut n = change(&inode);
-    match nsec as u32 {
-        UTIME_OMIT => {}
-        UTIME_NOW => n.stat.mtime = crate::time::realtime_ns(),
+    // On the whole i64: one past 32 bits is no UTIME_* (Linux's EINVAL,
+    // taken here).
+    match nsec {
+        ns if ns == UTIME_OMIT as i64 => {}
+        ns if ns == UTIME_NOW as i64 => n.stat.mtime = crate::time::realtime_ns(),
         _ => n.stat.mtime = secs.saturating_mul(SEC as i64).saturating_add(nsec), // clamped, as Linux's
     }
     Ok(0)

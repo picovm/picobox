@@ -730,6 +730,18 @@ fn main() -> u64 {
     // wraps to 0, which a kernel must not take for "no times".
     let wraps = guest::syscall3(__NR_utimes, path.as_ptr() as u64, (-16i64) as u64, 0);
     println!("utimes at -16: {wraps}");
+    // utimensat's nanoseconds 2^32 + UTIME_NOW are not UTIME_NOW: Linux's
+    // EINVAL keeps the time, and here it is taken, so the time
+    // is not now either way. Its return is not printed: they differ.
+    let not_now = (1i64 << 32) + UTIME_NOW as i64;
+    let times = [
+        timespec { tv_sec: 0, tv_nsec: UTIME_OMIT as i64 },
+        timespec { tv_sec: 0, tv_nsec: not_now },
+    ];
+    let (at, times) = (path.as_ptr() as u64, times.as_ptr() as u64);
+    guest::syscall4(__NR_utimensat, AT_FDCWD as u64, at, times, 0);
+    let mtime = guest::stat(path, 0).unwrap().st_mtime;
+    println!("utimensat of nanoseconds 2^32 + UTIME_NOW: now {}", mtime > 2000);
     guest::syscall3(__NR_unlinkat, AT_FDCWD as u64, path.as_ptr() as u64, 0);
     // An image file's two names, nothing holding it: renaming one onto the
     // other does nothing, both stay. Execute permission of image files
