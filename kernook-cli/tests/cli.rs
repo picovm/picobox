@@ -52,10 +52,9 @@ fn nook(args: &[&str]) -> String {
 }
 
 /// An environment or snapshot a test started (its id or name), stopped
-/// when dropped, by a panic too: a failed `snapshot_and_branch` once left
-/// two running, and a failed case before its own stop a busybox after a
-/// full `./test.sh`. One the test stopped itself is gone, its stop here
-/// failing unseen.
+/// when dropped, a panic's too; one the test stopped itself is gone, its
+/// stop here failing unseen. Bounded: a panic can leave one wedged (a
+/// full journal FIFO, a snapshot out of fds), whose stop would wait.
 struct Stopping(String);
 
 impl Stopping {
@@ -74,7 +73,8 @@ impl std::ops::Deref for Stopping {
 
 impl Drop for Stopping {
     fn drop(&mut self) {
-        let _ = nook_command().args(["stop", &self.0]).output();
+        let stop = ["10", env!("CARGO_BIN_EXE_nook"), "stop", &self.0];
+        let _ = Command::new("timeout").args(stop).output();
     }
 }
 
@@ -1532,13 +1532,13 @@ fn branch_a_checkpoint() {
     std::fs::remove_file(&file).unwrap();
     let snapshot = Stopping::start(&["snapshot", id]);
     let unrecorded = Stopping::start(&["run", "-d", &pinned("busybox")]);
-    for env in [snapshot.trim(), unrecorded.trim()] {
+    for env in [&*snapshot, &*unrecorded] {
         let none = nook_command().args(["checkpoint", env, &file]).output().unwrap();
         let why = String::from_utf8_lossy(&none.stderr);
         assert!(!none.status.success() && why.contains("recorded"), "{why}");
         assert!(!std::path::Path::new(&file).exists(), "a refused checkpoint left its file");
     }
-    for env in [id, from_file, snapshot.trim(), unrecorded.trim()] {
+    for env in [id, from_file, &snapshot, &unrecorded] {
         nook(&["stop", env]);
     }
     let gone = nook_command().args(["branch", &file]).output().unwrap();
@@ -1606,9 +1606,9 @@ fn branch_a_recording() {
     let one = exec_at(id, "echo one > /f");
     // A live copy counts on from its original's, as its journal does.
     let copy = Stopping::start(&["branch", id]);
-    let copied = exec_at(copy.trim(), "true");
+    let copied = exec_at(&copy, "true");
     assert!(copied.parse::<usize>().unwrap() > one.parse().unwrap(), "{copied} after {one}");
-    nook(&["stop", copy.trim()]);
+    nook(&["stop", &copy]);
     nook(&["exec", id, "sh", "-c", "echo two >> /f"]);
     nook(&["stop", id]);
     // The response at `one` is the read for the next command, none yet.
@@ -1748,10 +1748,10 @@ fn branch_a_recorded_checkpoint() {
     other[header - 8 - 2] ^= 1;
     std::fs::write(&checkpoint, other).unwrap();
     let booted = Stopping::start(&["branch", &journal, "--at", &two]);
-    assert_eq!(nook(&["exec", booted.trim(), "cat", "/f"]), "one\ntwo\n");
-    nook(&["stop", booted.trim()]);
+    assert_eq!(nook(&["exec", &booted, "cat", "/f"]), "one\ntwo\n");
+    nook(&["stop", &booted]);
     let start = Stopping::start(&["branch", &journal, "--at", "0"]);
-    nook(&["stop", start.trim()]);
+    nook(&["stop", &start]);
     for file in [journal, checkpoint] {
         std::fs::remove_file(file).unwrap();
     }
