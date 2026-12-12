@@ -93,6 +93,15 @@ fn main() -> u64 {
     ioctl(term, TCSETS, &raw const tio as u64);
     guest::write(master, b"ab");
     println!("without echo: {:?}", read_n(term, &mut buf, 2));
+    // VINTR 0 is disabled: a NUL typed is a NUL read, not ^C (tmux, which
+    // Terminus 2 drives, sets c_cc entries so).
+    tio.c_cc[VINTR as usize] = 0;
+    ioctl(term, TCSETS, &raw const tio as u64);
+    guest::write(master, b"\0");
+    println!("a NUL, VINTR off: readable {}", poll_in(term, 1000));
+    println!("read: {:?}", read_n(term, &mut buf, 1));
+    tio.c_cc[VINTR as usize] = 3;
+    ioctl(term, TCSETS, &raw const tio as u64);
 
     if guest::fork() == 0 {
         // A shell's background job (test.sh's) inherits SIGINT ignored.

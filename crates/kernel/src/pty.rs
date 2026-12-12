@@ -179,10 +179,12 @@ impl End {
         let p = self.pty.borrow();
         let t = &p.termios;
         let (mut sent, mut echo, mut interrupt) = (Vec::new(), Vec::new(), false);
+        // VINTR 0 is none (Linux's _POSIX_VDISABLE): a NUL is typed as itself.
+        let vintr = t.c_cc[VINTR as usize];
         for &b in bytes {
             if !self.is_master() {
                 p.show(&mut sent, b);
-            } else if t.c_lflag & ISIG != 0 && b == t.c_cc[VINTR as usize] {
+            } else if t.c_lflag & ISIG != 0 && vintr != 0 && b == vintr {
                 interrupt = true;
             } else {
                 let b = if b == b'\r' && t.c_iflag & ICRNL != 0 { b'\n' } else { b };
