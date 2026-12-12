@@ -333,19 +333,19 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_openat => file::openat(a0, a1, a2, a3),
         __NR_open => file::openat(CWD, a0, a1, a2),
         __NR_creat => file::openat(CWD, a0, (O_CREAT | O_WRONLY | O_TRUNC) as u64, a1),
-        __NR_read => file::read(a0, a1, a2),
-        __NR_write => file::write(a0, a1, a2),
-        __NR_readv => file::readv(a0, a1, a2),
-        __NR_writev => file::writev(a0, a1, a2),
-        __NR_pread64 => file::pread64(a0, a1, a2, a3),
-        __NR_pwrite64 => file::pwrite64(a0, a1, a2, a3),
-        __NR_preadv => file::at_offset(a0, a1, a2, a3, file::pread64),
-        __NR_pwritev => file::at_offset(a0, a1, a2, a3, file::pwrite64),
+        __NR_read => file::read(a0, a1, a2, None),
+        __NR_write => file::write(a0, a1, a2, None),
+        __NR_readv => file::vectored(a0, a1, a2, None, file::read),
+        __NR_writev => file::vectored(a0, a1, a2, None, file::write),
+        __NR_pread64 => file::read(a0, a1, a2, Some(file::offset(a3)?)),
+        __NR_pwrite64 => file::write(a0, a1, a2, Some(file::offset(a3)?)),
+        __NR_preadv => file::vectored(a0, a1, a2, Some(file::offset(a3)?), file::read),
+        __NR_pwritev => file::vectored(a0, a1, a2, Some(file::offset(a3)?), file::write),
         // With no flags and an offset (not -1, the file's position: none
         // needed it yet, so it is logged below), as preadv and pwritev.
-        __NR_preadv2 if a5 == 0 && a3 as i64 >= 0 => file::at_offset(a0, a1, a2, a3, file::pread64),
-        __NR_pwritev2 if a5 == 0 && a3 as i64 >= 0 => {
-            file::at_offset(a0, a1, a2, a3, file::pwrite64)
+        __NR_preadv2 | __NR_pwritev2 if a5 == 0 && a3 as i64 >= 0 => {
+            let io = if nr == __NR_preadv2 { file::read } else { file::write };
+            file::vectored(a0, a1, a2, Some(a3), io)
         }
         __NR_lseek => file::lseek(a0, a1, a2),
         __NR_ftruncate => file::ftruncate(a0, a1),

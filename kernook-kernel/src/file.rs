@@ -443,45 +443,21 @@ pub fn mappable(fd: u64) -> Result<(InodeRef, bool)> {
 
 // ## Reading and writing
 
-pub fn read(fd: u64, buf: u64, len: u64) -> Result<u64> {
-    fd::get(fd)?.borrow_mut().read_at(user::bytes_mut(buf, len as usize)?, None)
+/// read, or pread64 from `at` (the file's own position not moved).
+pub fn read(fd: u64, buf: u64, len: u64, at: Option<u64>) -> Result<u64> {
+    fd::get(fd)?.borrow_mut().read_at(user::bytes_mut(buf, len as usize)?, at)
 }
 
-pub fn write(fd: u64, buf: u64, len: u64) -> Result<u64> {
-    Ok(fd::get(fd)?.borrow_mut().write_at(user::bytes(buf, len as usize)?, None)?.0)
-}
-
-pub fn readv(fd: u64, iov: u64, count: u64) -> Result<u64> {
-    vectored(iov, count, |base, len| read(fd, base, len))
-}
-
-pub fn writev(fd: u64, iov: u64, count: u64) -> Result<u64> {
-    vectored(iov, count, |base, len| write(fd, base, len))
+/// write, or pwrite64 at `at` (as `read`).
+pub fn write(fd: u64, buf: u64, len: u64, at: Option<u64>) -> Result<u64> {
+    Ok(fd::get(fd)?.borrow_mut().write_at(user::bytes(buf, len as usize)?, at)?.0)
 }
 
 /// An offset a call is given, which must not be negative (as a signed
 /// one), as Linux's.
-fn offset(off: u64) -> Result<u64> {
+pub fn offset(off: u64) -> Result<u64> {
     if (off as i64) < 0 { Err(EINVAL) } else { Ok(off) }
 }
-
-pub fn pread64(fd: u64, buf: u64, len: u64, off: u64) -> Result<u64> {
-    let off = offset(off)?;
-    let out = user::bytes_mut(buf, len as usize)?;
-    fd::get(fd)?.borrow_mut().read_at(out, Some(off))
-}
-
-pub fn pwrite64(fd: u64, buf: u64, len: u64, off: u64) -> Result<u64> {
-    let off = offset(off)?;
-    Ok(fd::get(fd)?.borrow_mut().write_at(user::bytes(buf, len as usize)?, Some(off))?.0)
-}
-
-/// preadv and pwritev (`io` pread64 or pwrite64): readv or writev at
-/// `off`, the file's own position not moved.
-pub fn at_offset(fd: u64, iov: u64, count: u64, mut off: u64, io: Io) -> Result<u64> {
-    vectored(iov, count, |base, len| io(fd, base, len, off).inspect(|n| off += n))
-}
-type Io = fn(u64, u64, u64, u64) -> Result<u64>;
 
 pub fn lseek(fd: u64, off: u64, whence: u64) -> Result<u64> {
     let f = fd::get(fd)?;
@@ -582,25 +558,30 @@ pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Re
     Ok(written)
 }
 
-/// Each buffer in turn, as Linux does: a short transfer ends the call (a
-/// socket takes what it can). An error once some bytes moved is the next
-/// call's, so that they don't move twice when a blocked call restarts; so
-/// a read that would block ends a readv that read some, as musl's stdio
-/// reads.
-fn vectored(iov: u64, count: u64, mut io: impl FnMut(u64, u64) -> Result<u64>) -> Result<u64> {
+/// readv and writev (`io` read or write), and from `at`, moved on past
+/// each buffer, preadv and pwritev. Each buffer in turn, as Linux does: a
+/// short transfer ends the call (a socket takes what it can). An error
+/// once some bytes moved is the next call's, so that they don't move twice
+/// when a blocked call restarts; so a read that would block ends a readv
+/// that read some, as musl's stdio reads.
+pub fn vectored(fd: u64, iov: u64, count: u64, mut at: Option<u64>, io: Io) -> Result<u64> {
     let mut total = 0;
     for v in user::iovecs(iov, count as usize, EINVAL)? {
-        let n = match io(v.iov_base as u64, v.iov_len) {
+        let n = match io(fd, v.iov_base as u64, v.iov_len, at) {
             Err(_) if total > 0 => break,
             r => r?,
         };
         total += n;
+        if let Some(off) = &mut at {
+            *off += n;
+        }
         if n < v.iov_len {
             break;
         }
     }
     Ok(total)
 }
+type Io = fn(u64, u64, u64, Option<u64>) -> Result<u64>;
 
 // ## Directory entries
 
