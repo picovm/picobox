@@ -36,6 +36,8 @@ const FIXTURE: &[(&str, Content)] = &[
     ("lower/d", Content::File(b"d\n", 0o644)),
     ("lower/f", Content::File(b"f\n", 0o644)),
     ("lower/link", Content::Symlink("b")),
+    // dirs.rs's: a directory to move away from its parent, with one under it.
+    ("moving/dir/sub/f", Content::File(b"f\n", 0o644)),
     // copyup.rs's: 64 pages and some.
     ("data/big", Content::File(&[b'x'; 64 * 4096 + 100], 0o644)),
     ("data/big2", Content::File(&[b'x'; 64 * 4096 + 100], 0o644)),

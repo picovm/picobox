@@ -182,7 +182,17 @@ fn main() -> u64 {
     println!("rmdir {}", at(__NR_unlinkat, &path!("made/moved///"), AT_REMOVEDIR as u64));
     println!("gone {}", ino(&path!("made/moved")) != 0);
     dots();
+    moved();
     0
+}
+
+/// An image directory moved to another one: its "..", and its unheld
+/// subdirectory's, are where it is now, not the image's parent.
+fn moved() {
+    println!("move: {}", two(__NR_renameat, &path!("moving/dir"), &path!("made/dir")));
+    println!("its ..: {}", ino(&path!("made/dir/..")) == ino(&path!("made")));
+    println!("its child's ..: {}", ino(&path!("made/dir/sub/..")) == ino(&path!("made/dir")));
+    println!("up two: {}", ino(&path!("made/dir/sub/../..")) == ino(&path!("made")));
 }
 
 /// Calls that make or move a name whose path ends in "." or "..": none
