@@ -65,13 +65,41 @@ pub fn frame(pml4: u64, addr: u64) -> Option<u64> {
     Some(*e & FRAME)
 }
 
-/// Returns the page's frame, if it had one.
-pub fn unmap(pml4: u64, addr: u64) -> Option<u64> {
-    let e = entry(pml4, addr, false).filter(|e| **e & PRESENT != 0)?;
-    let frame = *e & FRAME;
-    *e = 0;
-    unsafe { asm!("invlpg [{}]", in(reg) addr) };
-    Some(frame)
+/// Unmap the program's pages in [start, end), handing each frame to
+/// `free`, skipping tables that aren't there. With `tables`, free the page
+/// tables under the top level too (for a whole address space).
+pub fn unmap(pml4: u64, start: u64, end: u64, tables: bool, free: &mut dyn FnMut(u64)) {
+    walk(pml4, 3, 0, start, end, tables, free);
+}
+
+fn walk(
+    t: u64,
+    level: u32,
+    base: u64,
+    start: u64,
+    end: u64,
+    tables: bool,
+    free: &mut dyn FnMut(u64),
+) {
+    let size = 1u64 << (12 + 9 * level);
+    let entries = if level == 3 { 256 } else { 512 }; // the top level: the program's half
+    for (i, e) in table(t)[..entries].iter_mut().enumerate() {
+        let lo = base + i as u64 * size;
+        if *e & PRESENT == 0 || lo + size <= start || lo >= end {
+            continue;
+        }
+        if level > 0 {
+            walk(*e & FRAME, level - 1, lo, start, end, tables, free);
+            if tables {
+                free(*e & FRAME);
+                *e = 0;
+            }
+        } else {
+            free(*e & FRAME);
+            *e = 0;
+            unsafe { asm!("invlpg [{}]", in(reg) lo) };
+        }
+    }
 }
 
 pub fn protect(pml4: u64, addr: u64, prot: u32) {

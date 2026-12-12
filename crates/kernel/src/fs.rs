@@ -291,6 +291,21 @@ pub fn path_of(dir: &NodeRef) -> Vec<u8> {
     path
 }
 
+/// Counted from the image while the directory is unread, so that stat
+/// doesn't create nodes for its entries.
+fn subdirs(dir: &NodeRef) -> usize {
+    match &dir.borrow().kind {
+        Kind::Dir {
+            unread: Some(i), ..
+        } => {
+            let img = image();
+            img.children(&img.entry(*i)).filter(Entry::is_dir).count()
+        }
+        Kind::Dir { entries, .. } => entries.values().filter(|c| is_dir(c)).count(),
+        _ => 0,
+    }
+}
+
 pub fn stat(node: &NodeRef) -> stat {
     let mut st: stat = unsafe { core::mem::zeroed() };
     {
@@ -305,12 +320,7 @@ pub fn stat(node: &NodeRef) -> stat {
     }
     (st.st_dev, st.st_nlink, st.st_blksize) = (1, 1, 4096);
     if is_dir(node) {
-        let subdirs = entries(node)
-            .unwrap()
-            .values()
-            .filter(|c| is_dir(c))
-            .count();
-        (st.st_size, st.st_nlink) = (4096, 2 + subdirs as u64);
+        (st.st_size, st.st_nlink) = (4096, 2 + subdirs(node) as u64);
     }
     st.st_blocks = (st.st_size + 511) / 512;
     st

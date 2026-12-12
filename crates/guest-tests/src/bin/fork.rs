@@ -1,6 +1,8 @@
 //! fork, pipe, and wait4: the child writes to a pipe and exits with a
 //! code; the parent reads until EOF (the child's end closes when it exits)
-//! and collects the code.
+//! and collects the code. Then many short-lived children: their memory
+//! must be freed, or the VM runs out. Then many short-lived children: their memory
+//! must be freed, or the VM runs out.
 
 #![no_std]
 #![no_main]
@@ -52,5 +54,14 @@ fn main() -> u64 {
         "no more children: {}",
         -again == guest::errno::ECHILD as i64
     );
+
+    let mut reaped = 0;
+    for _ in 0..5000 {
+        if unsafe { guest::syscall6(__NR_clone, SIGCHLD as u64, 0, 0, 0, 0, 0) } == 0 {
+            guest::exit(0);
+        }
+        reaped += (unsafe { guest::syscall6(__NR_wait4, u64::MAX, 0, 0, 0, 0, 0) } > 0) as u32;
+    }
+    println!("reaped {reaped}");
     0
 }

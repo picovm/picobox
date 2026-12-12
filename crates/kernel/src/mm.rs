@@ -86,16 +86,10 @@ impl Space {
         }
     }
 
-    /// Free its pages (not its page tables, which leak for now).
-    fn free(&mut self) {
-        for v in &self.vmas {
-            for page in (v.start..v.end).step_by(PAGE as usize) {
-                if let Some(frame) = arch::unmap(self.pml4, page) {
-                    FREE.get().push(frame);
-                }
-            }
-        }
-        self.vmas.clear();
+    /// Free its pages and page tables. It must not be the active one.
+    fn free(self) {
+        arch::unmap(self.pml4, 0, USER_END, true, &mut free_frame);
+        free_frame(self.pml4);
     }
 }
 
@@ -131,15 +125,20 @@ pub fn fork() -> Space {
 
 /// A fresh space for exec, freeing the old one.
 pub fn reset() {
-    let mut old = core::mem::replace(SPACE.get(), Space::new());
-    old.free();
+    let old = core::mem::replace(SPACE.get(), Space::new());
     arch::activate(SPACE.get().pml4);
+    old.free();
 }
 
-/// Free the running process's space, at exit.
+/// Free the running process's space, at exit, switching to the boot page
+/// tables (the kernel's half) until the next process runs.
 pub fn exit() {
-    let mut old = core::mem::replace(SPACE.get(), Space::EMPTY);
-    old.free();
+    arch::activate(worldline_abi::PAGE_TABLES);
+    core::mem::replace(SPACE.get(), Space::EMPTY).free();
+}
+
+fn free_frame(frame: u64) {
+    FREE.get().push(frame);
 }
 
 /// Write to another process's memory (for clone's CLONE_CHILD_SETTID).
@@ -203,11 +202,7 @@ fn unmap(start: u64, end: u64) {
         .partition(|v| start <= v.start && v.end <= end);
     space.vmas = kept;
     for v in gone {
-        for page in (v.start..v.end).step_by(PAGE as usize) {
-            if let Some(frame) = arch::unmap(space.pml4, page) {
-                FREE.get().push(frame);
-            }
-        }
+        arch::unmap(space.pml4, v.start, v.end, false, &mut free_frame);
     }
 }
 
@@ -215,7 +210,8 @@ fn unmap(start: u64, end: u64) {
 /// here. Returns false if the access is not allowed.
 pub fn page_fault(addr: u64, write: bool) -> bool {
     let space = SPACE.get();
-    let Some(v) = space.vmas.iter().find(|v| v.start <= addr && addr < v.end) else {
+    let i = space.vmas.partition_point(|v| v.end <= addr);
+    let Some(v) = space.vmas.get(i).filter(|v| v.start <= addr) else {
         return false;
     };
     let page = addr & !(PAGE - 1);

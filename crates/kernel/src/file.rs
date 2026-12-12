@@ -328,6 +328,7 @@ pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
     let dir = f.node.clone();
     let parent = fs::parent(&dir);
     let entries = fs::entries(&dir)?;
+    let mut rest = entries.iter().skip((f.pos as usize).saturating_sub(2));
     let out = user_bytes_mut(buf, len as usize);
     let mut used = 0;
     // Positions 0 and 1 are "." and "..", then the entries in name order.
@@ -335,7 +336,7 @@ pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
         let (node, name): (&NodeRef, &[u8]) = match f.pos {
             0 => (&dir, b"."),
             1 => (&parent, b".."),
-            p => match entries.iter().nth(p as usize - 2) {
+            _ => match rest.next() {
                 Some((name, node)) => (node, name),
                 None => break,
             },
