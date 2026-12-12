@@ -64,10 +64,11 @@ and pending signals, alternate stack, and where it
 is (`Run`), which the scheduler and everything that wakes a thread match
 on: ready; blocked at a syscall to retry once the event count moves (or
 at once, once switched to or past its deadline), with the deadline its
-retries keep (a sleep is such a wait, with only a deadline); in a futex
-wait, until woken, its deadline, or a signal; a vfork parent waiting for
-its child; or exited, gone from the table at the next
-switch. The syscall entry saves all
+retries keep (a sleep is such a wait, with only a deadline); parked,
+woken only by name, with its syscall's result (`sched::unpark`): a futex
+wait by a wake of its futex, its deadline, or a signal, a vfork parent
+by its child's exec or exit, with the child's pid; or exited, gone from
+the table at the next switch. The syscall entry saves all
 of a thread's registers (`TrapFrame`), in the layout an exception's
 entry saves them in (as Linux's `pt_regs`), so a fault's signal works on
 the frame it came with, and a syscall that must leave by `iretq` does so
@@ -75,7 +76,7 @@ from its own frame; with the FPU, SSE, and AVX state
 (saved by `xsave`) and the TLS pointer (`FpuState`; `arch_prctl` keeps
 it there as it sets it, so a switch only writes it back), that is
 all of its CPU state. After each syscall, if
-the current thread can't go on (blocked, exited, a vfork parent, or it
+the current thread can't go on (blocked, parked, exited, or it
 yielded), the next one that can runs, in round-robin order; switching to
 a thread in another address space loads its page tables. A thread that
 wakes others (`FUTEX_WAKE`) yields to them, as Linux's wakeup preemption

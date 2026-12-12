@@ -225,7 +225,7 @@ fn act_on(frame: &mut TrapFrame, sig: u32, code: u32, addr: u64) {
     // signal, a sleep) doesn't.
     let restarts = match t.run {
         Run::Blocked { restarts, .. } => Some(restarts),
-        Run::Futex { deadline, .. } => Some(deadline.is_none()),
+        Run::Parked { deadline, .. } => Some(deadline.is_none()),
         _ => None,
     };
     if let Some(restarts) = restarts {

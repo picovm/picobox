@@ -8,7 +8,7 @@
 
 use crate::arch::{FpuState, TrapFrame};
 use crate::fs::Node;
-use crate::sched::{Run, alarms_changed, futex_at, futex_wake, notify};
+use crate::sched::{Name, Run, alarms_changed, futex_at, futex_wake, notify, unpark};
 use crate::signal::{self, AltStack, ChildExit, SigActions};
 use crate::{BLOCK, Global, Result, fd, mm, vmm};
 use alloc::rc::Rc;
@@ -307,8 +307,10 @@ pub fn clone(
     t.clear_tid = if has(CLONE_CHILD_CLEARTID) { ctid } else { 0 };
     t.set_tid = if has(CLONE_CHILD_SETTID) { ctid } else { 0 };
     t.sigmask = me.sigmask;
+    // A vfork parent waits for its child's exec or exit, which unparks it
+    // with the child's pid.
     if has(CLONE_VFORK) {
-        me.run = Run::Vfork(tid);
+        me.run = Run::Parked { on: Name::Child(tid), deadline: None };
     }
     tasks.threads.push(t);
     // After the table's last borrow: a fault writing the program enters it.
@@ -316,7 +318,7 @@ pub fn clone(
     if has(CLONE_PARENT_SETTID) {
         let _ = mm::write_struct(ptid, &tid);
     }
-    Ok(tid as u64)
+    if has(CLONE_VFORK) { Err(BLOCK) } else { Ok(tid as u64) }
 }
 
 /// clone3 (glibc's pthread_create and posix_spawn call it first): clone's
@@ -347,9 +349,7 @@ pub fn clone3(frame: &TrapFrame, args: u64, size: u64) -> Result<u64> {
 /// The vfork parent of the current process may go on.
 fn release_vfork_parent() {
     let pid = process().pid;
-    for t in TASKS.get().threads.iter_mut().filter(|t| t.run == Run::Vfork(pid)) {
-        t.run = Run::Ready;
-    }
+    unpark(Name::Child(pid), 1, Ok(pid as u64));
 }
 
 /// The process's part of execve, once the new program is loaded: its
