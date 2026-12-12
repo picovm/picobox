@@ -236,7 +236,7 @@ fn rusage() -> libc::rusage {
 fn kvm_stats(vm: &Vm) -> Option<File> {
     const KVM_GET_STATS_FD: u64 = 0xae_ce; // _IO(KVMIO, 0xce)
     // SAFETY: an ioctl that takes no argument, on the VM's own vCPU's fd.
-    let fd = unsafe { libc::ioctl(vm.vcpu().as_raw_fd(), KVM_GET_STATS_FD) };
+    let fd = unsafe { libc::ioctl(vm.vcpu.as_raw_fd(), KVM_GET_STATS_FD) };
     // SAFETY: a new fd, owned by nothing else.
     (fd >= 0).then(|| unsafe { File::from_raw_fd(fd) })
 }

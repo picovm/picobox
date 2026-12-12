@@ -567,7 +567,7 @@ fn the_scratch_page_holds_no_programs_page() {
         let ran = picobox_host::run(&mut vm, &mut host).unwrap();
         assert_eq!(picobox_tests::exited(ran), Exit::Code(0));
         let len = (picobox_host::RAM_SIZE / HUGE_PAGE_SIZE * HUGE_PAGE_BYTES) as usize;
-        let bytes = &vm.guest_memory()[HUGE_PAGES.0 as usize..][..len];
+        let bytes = &vm.memory.guest_bytes()[HUGE_PAGES.0 as usize..][..len];
         // Each record's first u16 is its count (abi's `HugePage`).
         let (records, _) = bytes.as_chunks::<{ HUGE_PAGE_BYTES as usize }>();
         let free = records.iter().filter(|r| u16::from_le_bytes([r[0], r[1]]) == 0);

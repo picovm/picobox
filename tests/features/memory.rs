@@ -795,7 +795,7 @@ fn refused(code: &[u8]) -> String {
     std::io::Write::write_all(&mut file, &kernel).unwrap();
     let mut image = picobox_host::image(image(&reference("busybox"))).unwrap();
     image.kernel = (std::os::fd::AsRawFd::as_raw_fd(&file), len);
-    let mut vm = Vm::new(&image, memory, &boot).unwrap();
+    let mut vm = Vm::new(&image, &boot).unwrap();
     match picobox_host::run(&mut vm, &mut picobox_host::Live::new(Captured::default())).unwrap() {
         Ran::Exited(Exit::Violation(why)) => why,
         ran => panic!("{ran:?}"),

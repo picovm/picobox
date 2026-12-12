@@ -1,7 +1,7 @@
-//! Minimal KVM VMM (x86-64). Maps guest RAM and a disk (the file system
-//! image, mapped private) into the guest, copies the kernel it is given
-//! and the command into guest RAM, and starts the kernel, which does
-//! everything else. The memory map and the calls are `picobox-abi`'s.
+//! Minimal KVM VMM (x86-64). Maps guest RAM, the kernel (copy-on-write
+//! from its file) and the file system image (private, read-only) into
+//! the guest, writes the boot block (what to run) into guest RAM, and
+//! starts the kernel, which does everything else. The memory map and the calls are `picobox-abi`'s.
 //!
 //! Sections, in order:
 //! - Policy: what the guest may do, checked, and nothing else.
@@ -170,17 +170,24 @@ pub struct Vm {
     // Dropped in this order: the vCPU before the memory it maps. The KVM
     // VM's fd closes once the vCPU is made: the vCPU's fd holds the VM (its
     // slots and MSR filter), as the VM holds KVM, whose fd `kvm_vm` closes.
-    vcpu: VcpuFd,
-    memory: Memory,
+    /// The vCPU: the host's profiler and trace (`picobox-host/src/profile.rs`)
+    /// arm its probes, set its signal mask, and read its registers where
+    /// `run` returned.
+    pub vcpu: VcpuFd,
+    /// The memory the guest writes (the kernel's part and RAM): the host
+    /// reads the kernel's words in it (a trace's, a profile's) and
+    /// measures what it holds of it.
+    pub memory: Memory,
 }
 
 impl Vm {
-    /// A fresh VM of `ram` bytes of RAM about to start `image`'s kernel (a
-    /// flat binary) on its file system (picobox-image format, which the VMM
-    /// doesn't read), handing it `boot`, the boot block as abi encodes it
-    /// (what to run, and RAM's size, `ram` again). Neither is checked
-    /// here: the host checks both fit (`picobox_host::boot`).
-    pub fn new(image: &Image, ram: u64, boot: &[u8]) -> Result<Self, Box<dyn Error>> {
+    /// A fresh VM about to start `image`'s kernel (a flat binary) on its
+    /// file system (picobox-image format, which the VMM doesn't read),
+    /// handing it `boot`, the boot block as abi encodes it (what to run,
+    /// and RAM's size). Neither is checked here: the host checks both fit
+    /// (`picobox_host::boot`).
+    pub fn new(image: &Image, boot: &[u8]) -> Result<Self, Box<dyn Error>> {
+        let ram = read_boot(boot).0.ram;
         let mut memory = Memory::new(ram, image)?;
         let mem = memory.guest_bytes_mut();
         mem[HYPERCALL_AREA.0 as usize..][..boot.len()].copy_from_slice(boot);
@@ -190,25 +197,11 @@ impl Vm {
         Ok(Vm { vcpu, memory })
     }
 
-    /// The memory the guest writes (the kernel's part and RAM), as this
-    /// process has it: the host reads the kernel's words in it (a trace's,
-    /// a profile's) and measures what it holds of it.
-    pub fn guest_memory(&self) -> &[u8] {
-        &self.memory.map
-    }
-
     /// Where the image's mapping is in this process, for the tests to
     /// measure what the host holds of it.
     pub fn image_place(&self) -> std::ops::Range<*const u8> {
         let image = &self.memory.image;
         image.ptr.cast_const()..image.ptr.wrapping_add(image.len).cast_const()
-    }
-
-    /// The vCPU: the host's profiler and trace (`picobox-host/src/profile.rs`)
-    /// arm its probes, set its signal mask, and read its registers where
-    /// `run` returned.
-    pub fn vcpu(&self) -> &VcpuFd {
-        &self.vcpu
     }
 
     /// Run until the program exits, the kernel panics, `responder` stops the VM,
@@ -705,9 +698,9 @@ fn kvm_vm(memory: &Memory) -> Result<VmFd, Box<dyn Error>> {
 //
 // The VMM sets the registers directly, so the vCPU starts in long mode at
 // the kernel's first instruction, with no boot loader. Long mode needs
-// paging, so the VMM writes minimal page tables into guest RAM first (the
-// higher-half layout in picobox-abi). The rest of the CPU's setup, its
-// GDT, IDT, and TSS, is the kernel's (its `arch.rs`).
+// paging: the boot page tables are in the kernel's file
+// (`BOOT_PAGE_TABLES`), and the VMM points cr3 at them. The rest of the
+// CPU's setup, its GDT, IDT, and TSS, is the kernel's (its `arch.rs`).
 
 /// The guest's CPU: a fixed CPUID, the same on every host, so that a run
 /// (and its journal's replay) takes the same code paths on any of them:

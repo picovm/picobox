@@ -155,7 +155,7 @@ pub fn boot(layers: &[ImageFile], run: &Run, console: bool) -> Result<Vm, Box<dy
         return Err("the command and its environment are too long".into());
     }
     host_has_kernel_features()?;
-    Vm::new(&image(layers)?, run.ram, &boot)
+    Vm::new(&image(layers)?, &boot)
 }
 
 /// The host's support of each feature the kernel is built to use

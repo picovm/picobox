@@ -470,7 +470,7 @@ pub fn with_meta(name: &str, mut layers: Vec<ImageFile>) -> Vec<ImageFile> {
 /// Where `vm`'s writable guest memory (the kernel's part and RAM) is in
 /// this process.
 pub fn place(vm: &Vm) -> std::ops::Range<usize> {
-    let memory = vm.guest_memory().as_ptr_range();
+    let memory = vm.memory.guest_bytes().as_ptr_range();
     memory.start as usize..memory.end as usize
 }
 

@@ -265,8 +265,8 @@ fn a_page_the_top_reached_in_part_goes_back() {
 fn ram_pages_held(vm: &Vm) -> Vec<usize> {
     use std::io::{Seek, SeekFrom};
     let huge = picobox_abi::HUGE_PAGE_SIZE as usize;
-    let pages = (vm.guest_memory().len() - picobox_abi::RAM_START as usize) / huge;
-    let ram = vm.guest_memory()[picobox_abi::RAM_START as usize..].as_ptr() as u64;
+    let pages = (vm.memory.guest_bytes().len() - picobox_abi::RAM_START as usize) / huge;
+    let ram = vm.memory.guest_bytes()[picobox_abi::RAM_START as usize..].as_ptr() as u64;
     let mut pagemap = File::open("/proc/self/pagemap").unwrap();
     let mut held = |page: usize| {
         let entries = huge / 4096;

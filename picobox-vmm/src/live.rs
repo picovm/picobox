@@ -58,7 +58,7 @@ pub enum Input {
 
 /// Where a live responder's output goes and its stdin comes from, and when.
 pub trait Stdio {
-    /// What the guest sends out on `stream` (`Responder::output`).
+    /// What the guest sends out on `channel` (`Responder::output`).
     fn output(&mut self, channel: Channel, bytes: &[u8]) -> io::Result<()>;
     /// Read stdin, at most `buf`'s length (the RECV's `most`), for a RECV
     /// on CONTROL: its end at once for a run with none. A source with an
@@ -565,12 +565,7 @@ mod tests {
     /// once for what it awaits.
     #[test]
     fn stdin_with_an_fd_is_never_gone() {
-        let awaiting = |events: u32| {
-            let mut pair = [0; 8];
-            pair[..4].copy_from_slice(&CONTROL.to_le_bytes());
-            pair[4..].copy_from_slice(&events.to_le_bytes());
-            pair
-        };
+        let awaiting = |events| pair((CONTROL, events));
         let (reader, _writer) = io::pipe().unwrap();
         let mut out = [0; 4];
         Net::default().poll(0, &[awaiting(EDGE)], &mut out, reader.as_raw_fd(), &mut || {});

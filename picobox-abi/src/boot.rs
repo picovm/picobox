@@ -34,8 +34,9 @@ pub struct Boot {
 /// The boot block: `head`, then `control` (`head` gives its length).
 pub fn boot_block(head: Boot, control: &[u8]) -> Vec<u8> {
     let mut block = alloc::vec![0; size_of::<Boot>()];
-    // SAFETY: a Boot is integers alone (packed: no padding; `console` a byte).
-    unsafe { write_head(&mut block, head) };
+    // SAFETY: a Boot is integers alone (packed: no padding; `console` a
+    // byte), written unaligned into the block, which is its size.
+    unsafe { block.as_mut_ptr().cast::<Boot>().write_unaligned(head) };
     [&block[..], control].concat()
 }
 
@@ -56,16 +57,6 @@ pub unsafe fn read_head<T>(buf: &[u8]) -> T {
     // SAFETY: the slice is `T`'s size (or the index panics), read
     // unaligned; any bytes are a `T` (the caller's).
     unsafe { buf[..size_of::<T>()].as_ptr().cast::<T>().read_unaligned() }
-}
-
-/// Put `head` at the start of `buf`; its data follows.
-///
-/// # Safety
-/// T is integers alone: no padding, bool, or references.
-pub unsafe fn write_head<T>(buf: &mut [u8], head: T) {
-    // SAFETY: the slice is `T`'s size (or the index panics), written
-    // unaligned; with no padding, every byte is set (the caller's).
-    unsafe { buf[..size_of::<T>()].as_mut_ptr().cast::<T>().write_unaligned(head) }
 }
 
 /// The kernel's code and data segment selectors, Linux's: the VMM starts

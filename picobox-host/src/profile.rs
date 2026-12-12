@@ -26,7 +26,7 @@ use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::ptr;
 
-/// The word of guest `memory` (`Vm::guest_memory`) at the kernel address
+/// The word of guest `memory` (the `Vm`'s `guest_bytes`) at the kernel address
 /// `addr` (KERNEL_VIRT maps physical 0: the kernel's image and stack), or
 /// None where it isn't all in it: a taken-over kernel's registers can hold
 /// any address.
@@ -118,9 +118,9 @@ impl<'a> Trace<'a> {
     /// `index`: a syscall's entry, its return, or a switch, where its
     /// line is written; its instruction runs on resuming (RF).
     pub fn hit(&mut self, vm: &Vm, at: u64, index: usize) -> Result<(), Box<dyn Error>> {
-        let mut regs = vm.vcpu().get_regs()?;
+        let mut regs = vm.vcpu.get_regs()?;
         regs.rflags |= RFLAGS_RF;
-        vm.vcpu().set_regs(&regs)?;
+        vm.vcpu.set_regs(&regs)?;
         let instructions = count(&self.instructions)?;
         if at == HANDLE_SYSCALL {
             self.pending = entry(vm, regs.rdi, index, instructions);
@@ -183,7 +183,7 @@ pub fn count(mut counter: &File) -> io::Result<u64> {
 /// The kernel's word at `at` in `vm`, if there is one (`kernel_word`): a
 /// taken-over kernel could have the registers say anything.
 fn word(vm: &Vm, at: u64) -> Option<u64> {
-    kernel_word(vm.guest_memory(), at)
+    kernel_word(vm.memory.guest_bytes(), at)
 }
 
 /// The word `i` of the `Regs` frame at `frame`.
@@ -257,7 +257,7 @@ impl<'a> Profile<'a> {
         let now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
         // SAFETY: the kernel reads the set and `now`; no siginfo asked for.
         unsafe { libc::sigtimedwait(&sigprof(), ptr::null_mut(), &now) };
-        self.samples.push(vm.vcpu().get_regs()?.rip);
+        self.samples.push(vm.vcpu.get_regs()?.rip);
         Ok(())
     }
 
@@ -418,7 +418,7 @@ fn open((kind, config): Event, period: u64, read_format: u64) -> io::Result<File
 /// release kernel has no frame pointers (they cost guest instructions up
 /// to 1.48%: docs/debugging.md).
 pub fn report(vm: &Vm) -> io::Result<String> {
-    let regs = vm.vcpu().get_regs()?;
+    let regs = vm.vcpu.get_regs()?;
     let symbols = kernel_symbols();
     let name = |at| symbols::function(&symbols, at).unwrap_or("?");
     let mut report = format!("{regs:#x?}\nrip {:#x} is in {}\n", regs.rip, name(regs.rip));
@@ -456,7 +456,7 @@ fn signal(counter: &File, tid: i32) -> io::Result<()> {
     Ok(())
 }
 
-// ## The vCPU's probes and signal mask, through `Vm::vcpu`: no guest call reaches them
+// ## The vCPU's probes and signal mask, through the `Vm`'s `vcpu`: no guest call reaches them
 
 /// Stop `Vm::run` (`Ran::Debug`) before the guest runs any instruction at
 /// `addrs` (up to four: the CPU's breakpoint registers), with no change
@@ -470,7 +470,7 @@ pub fn probe(vm: &Vm, addrs: &[u64]) -> io::Result<()> {
         debug.arch.debugreg[i] = *addr;
         debug.arch.debugreg[7] |= 1 << (2 * i); // enabled, to run (RW and LEN 0)
     }
-    Ok(vm.vcpu().set_guest_debug(&debug)?)
+    Ok(vm.vcpu.set_guest_debug(&debug)?)
 }
 
 /// A debug exit (`Ran::Debug`) at `pc`: a probe's, its address returned
@@ -481,11 +481,11 @@ pub fn debugged(vm: &Vm, pc: u64, dr6: u64) -> io::Result<Option<u64>> {
     if dr6 & DR6_BREAKPOINTS != 0 {
         return Ok(Some(pc));
     }
-    let mut events = vm.vcpu().get_vcpu_events()?;
+    let mut events = vm.vcpu.get_vcpu_events()?;
     events.exception.injected = 1;
     events.exception.nr = DEBUG_VECTOR;
     events.exception.has_error_code = 0;
-    vm.vcpu().set_vcpu_events(&events)?;
+    vm.vcpu.set_vcpu_events(&events)?;
     Ok(None)
 }
 
@@ -504,7 +504,7 @@ fn signal_mask(vm: &Vm) -> io::Result<()> {
     const KVM_SET_SIGNAL_MASK: u64 = 0x4004_ae8b; // _IOW(KVMIO, 0x8b, 4 bytes)
     let none: [u32; 3] = [8, 0, 0]; // the kernel's sigset's length, then the set
     // SAFETY: KVM reads the 12 bytes `none` is, on the VM's own vCPU's fd.
-    if unsafe { libc::ioctl(vm.vcpu().as_raw_fd(), KVM_SET_SIGNAL_MASK, &none) } < 0 {
+    if unsafe { libc::ioctl(vm.vcpu.as_raw_fd(), KVM_SET_SIGNAL_MASK, &none) } < 0 {
         return Err(io::Error::last_os_error());
     }
     Ok(())
