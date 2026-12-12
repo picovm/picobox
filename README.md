@@ -248,7 +248,7 @@ the related work.
 | `crates/abi` | the memory map and the register's requests, shared by VMM and kernel | ~100 |
 | `crates/image` | our read-only image format, written on the host, read in place by the kernel | ~450 |
 | `crates/host` | the host's side but for the VMM: images, journals, live environments, and the `wl` command over them | ~2,100 |
-| `tests/` | testing it: test programs (`tests/guest`) run in the VM and natively, real images (`containers.json`) against what docker prints, forks, memory, the docs' and the core's size checks | ~3,500 |
+| `tests/` | testing it: test programs (`tests/guest`) run in the VM and natively, real images (`containers.json`) against what docker prints, forks, memory, the store's concurrent pulls, the docs' and the core's size checks | ~3,500 |
 
 `./test.sh` runs everything that must pass before a push, the benchmarks measure it; the repository's rules and
 the task list say how to work here and what is next.

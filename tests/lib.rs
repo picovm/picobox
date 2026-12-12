@@ -1,7 +1,8 @@
-//! What the tests share, and the benchmarks take their images and the repo's root
-//! from: the images (containers.json, pulled and mapped as `wl run` does),
-//! and running a VM in-process with a host that feeds it input and keeps
-//! its output (`Captured`, `Script`).
+//! What the tests share, and the benchmarks take their images, podman's commands,
+//! and the repo's root from: the images (containers.json, pulled and
+//! mapped as `wl run` does), podman's runs and exports of them, and running
+//! a VM in-process with a host that feeds it input and keeps its output
+//! (`Captured`, `Script`).
 
 use host::store::EARLIEST;
 use serde_json::Value;
@@ -70,6 +71,31 @@ pub fn image(reference: &str) -> &'static Mmap {
 /// The name podman needs, with the registry.
 pub fn qualified(reference: &str) -> String {
     host::store::qualified(reference).unwrap()
+}
+
+/// `podman run` with `flags`, offline unless `net`, of `reference`; the
+/// command to run in it goes after.
+pub fn podman_run(flags: &[&str], net: bool, reference: &str) -> Command {
+    let mut c = Command::new("podman");
+    c.arg("run").args(flags);
+    if !net {
+        c.arg("--network=none");
+    }
+    c.arg(qualified(reference));
+    c
+}
+
+/// The files of a container podman creates from `reference`, as a tar.
+pub fn podman_export(reference: &str) -> Vec<u8> {
+    let podman = |args: &[&str]| {
+        let out = Command::new("podman").args(args).output().unwrap();
+        assert!(out.status.success(), "podman {args:?}");
+        out.stdout
+    };
+    let id = String::from_utf8(podman(&["create", &qualified(reference)])).unwrap();
+    let tar = podman(&["export", id.trim()]);
+    podman(&["rm", id.trim()]);
+    tar
 }
 
 #[derive(Debug, PartialEq)]

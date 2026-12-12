@@ -5,9 +5,9 @@ edition.workspace = true
 
 # The system's tests beyond the unit tests: our test programs (guest/) in
 # the VM and natively, commands from real images (containers.json), forks,
-# memory, and the repository's own checks (docs.rs, size.rs). The library
-# is what they share, and what the benchmark harness takes its images and the repo's root
-# from.
+# memory, the image store, and the repository's own checks (docs.rs,
+# size.rs). The library is what they share, and what the benchmark harness takes its
+# images, podman's commands, and the repo's root from.
 [lib]
 path = "lib.rs"
 test = false
@@ -28,6 +28,10 @@ path = "fork.rs"
 [[test]]
 name = "memory"
 path = "memory.rs"
+
+[[test]]
+name = "store"
+path = "store.rs"
 
 [[test]]
 name = "docs"
