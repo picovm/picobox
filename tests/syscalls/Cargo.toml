@@ -23,11 +23,6 @@ doctest = false
 programs = []
 
 [[bin]]
-name = "allblocked"
-path = "src/bin/allblocked.rs"
-required-features = ["programs"]
-
-[[bin]]
 name = "anyaddr"
 path = "src/bin/anyaddr.rs"
 required-features = ["programs"]
@@ -48,11 +43,6 @@ path = "src/bin/bigwrite.rs"
 required-features = ["programs"]
 
 [[bin]]
-name = "chargeonce"
-path = "src/bin/chargeonce.rs"
-required-features = ["programs"]
-
-[[bin]]
 name = "clone3"
 path = "src/bin/clone3.rs"
 required-features = ["programs"]
@@ -70,11 +60,6 @@ required-features = ["programs"]
 [[bin]]
 name = "cpu"
 path = "src/bin/cpu/main.rs"
-required-features = ["programs"]
-
-[[bin]]
-name = "deadlineorder"
-path = "src/bin/deadlineorder.rs"
 required-features = ["programs"]
 
 [[bin]]
@@ -143,11 +128,6 @@ path = "src/bin/locks.rs"
 required-features = ["programs"]
 
 [[bin]]
-name = "loneyield"
-path = "src/bin/loneyield.rs"
-required-features = ["programs"]
-
-[[bin]]
 name = "meminfo"
 path = "src/bin/meminfo.rs"
 required-features = ["programs"]
@@ -203,11 +183,6 @@ path = "src/bin/pidwrap.rs"
 required-features = ["programs"]
 
 [[bin]]
-name = "pingpong"
-path = "src/bin/pingpong.rs"
-required-features = ["programs"]
-
-[[bin]]
 name = "pipecap"
 path = "src/bin/pipecap.rs"
 required-features = ["programs"]
@@ -248,6 +223,11 @@ path = "src/bin/reparented.rs"
 required-features = ["programs"]
 
 [[bin]]
+name = "sched"
+path = "src/bin/sched/main.rs"
+required-features = ["programs"]
+
+[[bin]]
 name = "scmchain"
 path = "src/bin/scmchain.rs"
 required-features = ["programs"]
@@ -265,11 +245,6 @@ required-features = ["programs"]
 [[bin]]
 name = "signals"
 path = "src/bin/signals/main.rs"
-required-features = ["programs"]
-
-[[bin]]
-name = "slice"
-path = "src/bin/slice.rs"
 required-features = ["programs"]
 
 [[bin]]
@@ -295,11 +270,6 @@ required-features = ["programs"]
 [[bin]]
 name = "syscallregs"
 path = "src/bin/syscallregs.rs"
-required-features = ["programs"]
-
-[[bin]]
-name = "syscallslice"
-path = "src/bin/syscallslice.rs"
 required-features = ["programs"]
 
 [[bin]]

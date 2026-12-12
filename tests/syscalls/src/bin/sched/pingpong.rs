@@ -1,12 +1,7 @@
 //! Two threads ping-pong over two pipes, so the kernel switches between
 //! them every round: main writes 3 bytes and reads 5, the other the reverse.
 
-#![no_std]
-#![no_main]
-
 use guest::{pipe, read, thread, write};
-
-guest::entry!(main);
 
 const ROUNDS: usize = 20;
 static mut STACK: [u64; 2048] = [0; 2048];
@@ -22,7 +17,7 @@ extern "C" fn other() {
     }
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     unsafe {
         PING = pipe(0);
         PONG = pipe(0);

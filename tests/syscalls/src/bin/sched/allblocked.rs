@@ -2,15 +2,10 @@
 //! and its parent waits for it. The run ends, as killed (137). Linux would
 //! wait forever, so this runs only in the VM.
 
-#![no_std]
-#![no_main]
-
 use guest::linux::*;
 use guest::println;
 
-guest::entry!(main);
-
-fn main() -> u64 {
+pub fn run() -> u64 {
     println!("stuck");
     if guest::fork() == 0 {
         let word = 0u32;

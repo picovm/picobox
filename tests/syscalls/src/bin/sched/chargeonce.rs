@@ -3,15 +3,10 @@
 //! handler ends with EINTR is charged as it ends. In the VM only: the
 //! clock is virtual (time.md).
 
-#![no_std]
-#![no_main]
-
 use core::ptr::null_mut;
 use guest::errno::EINTR;
 use guest::linux::*;
 use guest::{futex, monotonic, println, syscall3};
-
-guest::entry!(main);
 
 const ROUNDS: u32 = 100;
 static mut STACK: [u64; 2048] = [0; 2048];
@@ -30,7 +25,7 @@ extern "C" fn waiter() {
     }
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     guest::thread(&raw mut STACK, waiter);
     syscall3(__NR_sched_yield, 0, 0, 0); // it waits
     let start = monotonic();

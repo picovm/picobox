@@ -4,13 +4,8 @@
 //! the thread in within a slice (an emulated rdtsc moves the clock as a
 //! syscall does).
 
-#![no_std]
-#![no_main]
-
 use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use guest::println;
-
-guest::entry!(main);
 
 static SPUN: AtomicBool = AtomicBool::new(false);
 static READ: AtomicBool = AtomicBool::new(false);
@@ -30,7 +25,7 @@ extern "C" fn set_read() {
     READ.store(true, Relaxed);
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     guest::thread(&raw mut SPUN_STACK, set_spun);
     let seen = (0..TRIES).any(|_| SPUN.load(Relaxed));
     println!("the thread ran while a loop spun: {seen}");

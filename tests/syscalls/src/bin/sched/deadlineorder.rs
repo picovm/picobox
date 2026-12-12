@@ -2,13 +2,8 @@
 //! a poll's deadline goes with its wait: the second poll is tried only to
 //! wait and at its time (checked in the trace, in the VM only).
 
-#![no_std]
-#![no_main]
-
 use guest::linux::*;
 use guest::{futex, println, syscall3, syscall4, syscall6};
-
-guest::entry!(main);
 
 const SLEEPERS: usize = 4;
 static mut STACKS: [[u64; 2048]; SLEEPERS + 1] = [[0; 2048]; SLEEPERS + 1];
@@ -66,7 +61,7 @@ extern "C" fn poller() {
     wait_for_good();
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     let at = guest::monotonic() + 1_000_000;
     unsafe { WHEN = [at / 1_000_000_000, at % 1_000_000_000] };
     for i in 0..SLEEPERS {

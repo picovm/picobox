@@ -2,14 +2,9 @@
 //! after a slice's worth of syscalls (`sched::SLICE`). A run that never
 //! switches stops at `MOST`.
 
-#![no_std]
-#![no_main]
-
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use guest::linux::*;
 use guest::{println, syscall3, thread};
-
-guest::entry!(main);
 
 const ROUNDS: u64 = 10_000;
 /// Natively the two run at once, done in about `ROUNDS` each.
@@ -39,7 +34,7 @@ extern "C" fn other() {
     syscall3(__NR_exit, 0, 0, 0);
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     thread(&raw mut STACK, other);
     let saw = spin(0);
     while !OTHER_DONE.load(SeqCst) {
