@@ -35,10 +35,14 @@ pub const SIGNAL: u8 = b'k';
 /// signal that killed it).
 pub const EXITED: u8 = b'e';
 
-/// A message's head, its type and its payload's length.
 pub fn head(kind: u8, len: usize) -> [u8; HEAD] {
     let len = (len as u32).to_le_bytes();
     [kind, len[0], len[1], len[2], len[3]]
+}
+
+/// The payload's length `head` gives.
+pub fn payload_len(head: &[u8; HEAD]) -> usize {
+    u32::from_le_bytes(head[1..].try_into().unwrap()) as usize
 }
 
 /// An EXEC's payload before its command's: its flags.
@@ -46,10 +50,6 @@ pub const FLAGS: usize = 1;
 /// A command's payload's counts, before its strings: argv's and the
 /// environment's, each a u32.
 pub const COUNTS: usize = 8;
-
-/// The strings of a command's payload before its arguments: the
-/// directory and the user.
-pub const LEADING_STRINGS: usize = 2;
 
 /// A command's payload: its argv's and environment's counts, and its
 /// strings (the directory, the user spec, the arguments, the variables,

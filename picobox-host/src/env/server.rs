@@ -10,7 +10,7 @@ use crate::profile;
 use crate::record::Recorder;
 use crate::stat::Count;
 use picobox_abi::Channel;
-use picobox_init::{HEAD, SIGNAL, STDIN};
+use picobox_init::{HEAD, SIGNAL, STDIN, payload_len};
 use picobox_vmm::live::{Input, Live, Net, Stdio, epoll_of};
 use picobox_vmm::{Ran, Vm};
 use serde_json::{Value, json};
@@ -284,7 +284,7 @@ impl Server {
                 unreachable!()
             };
             if let Some(head) = self.from_client.first_chunk::<HEAD>() {
-                let whole = HEAD + u32::from_le_bytes(head[1..].try_into().unwrap()) as usize;
+                let whole = HEAD + payload_len(head);
                 if whole > HEAD + MOST_STDIN {
                     self.cancel(true);
                     return Ok(None);

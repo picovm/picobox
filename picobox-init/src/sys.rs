@@ -31,13 +31,29 @@ pub fn read_exact(buf: &mut [u8]) {
     }
 }
 
-pub fn write_all(fd: usize, mut bytes: &[u8]) {
+/// `bytes` written to `fd`, or the errno of the write that failed (0 for
+/// one that wrote nothing).
+pub fn write_all(fd: usize, mut bytes: &[u8]) -> Result<(), u32> {
     while !bytes.is_empty() {
         let n = syscall(__NR_write, [fd, bytes.as_ptr() as usize, bytes.len(), 0, 0, 0]);
         if n <= 0 {
-            return;
+            return Err(n.unsigned_abs() as u32);
         }
         bytes = &bytes[n as usize..];
+    }
+    Ok(())
+}
+
+/// `v` in decimal, its digits the end of `buf`.
+pub fn decimal(mut v: u64, buf: &mut [u8; 20]) -> &[u8] {
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (v % 10) as u8;
+        v /= 10;
+        if v == 0 {
+            return &buf[i..];
+        }
     }
 }
 

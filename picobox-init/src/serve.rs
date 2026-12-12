@@ -9,6 +9,10 @@ use linux_raw_sys::general::*;
 use linux_raw_sys::ioctl::TIOCGPTN;
 use picobox_init::*;
 
+/// The strings of a command's payload before its arguments: the
+/// directory and the user.
+const LEADING_STRINGS: usize = 2;
+
 /// The command running: its pid, its stdin's pipe while it is open (a
 /// TERMINAL's: its terminal's master, a dup of it), the STDIN message on
 /// its way there, and a TERMINAL's master, what it shows read to fd 1,
@@ -92,7 +96,7 @@ pub fn serve(memory: &mut Memory, home_set: bool) -> ! {
         }
         if got > 0 {
             read_exact(&mut head[got as usize..]);
-            let len = u32::from_le_bytes(head[1..].try_into().unwrap()) as usize;
+            let len = payload_len(&head);
             match (head[0], &mut running) {
                 (EXEC, None) => running = start(memory, len, base_envc, home_set, null),
                 (STDIN, Some(command)) if len == 0 => {
@@ -157,13 +161,11 @@ fn start(
 ) -> Option<Child> {
     if len > memory.exec.len() {
         drop_bytes(len, &mut memory.chunk);
-        exited(126);
-        return None;
+        return exited(126);
     }
     read_exact(&mut memory.exec[..len]);
     if len < FLAGS + COUNTS {
-        exited(126);
-        return None;
+        return exited(126);
     }
     let terminal = memory.exec[0] & TERMINAL != 0;
     let payload = &memory.exec[FLAGS..len];
@@ -176,8 +178,7 @@ fn start(
     // and the user first).
     let nuls = strings.iter().filter(|&&b| b == 0).count();
     if too_many || nuls < LEADING_STRINGS + argc + envc {
-        exited(126);
-        return None;
+        return exited(126);
     }
     let (cwd, user, envc) = parse(payload, &mut memory.argv, &mut memory.envp);
     let mut n = envc;
@@ -187,8 +188,7 @@ fn start(
         &memory.entry_user
     } else {
         let Ok(found) = crate::user::find(user, &mut memory.chunk) else {
-            exited(1);
-            return None;
+            return exited(1);
         };
         memory.user = found;
         if !home_set && !sets(&memory.envp[..envc], b"HOME=") {
@@ -221,8 +221,7 @@ fn start(
     let (stdio, theirs, stdin, master) = match terminal {
         true => {
             let Some([master, pts]) = open_terminal() else {
-                exited(126);
-                return None;
+                return exited(126);
             };
             let typed = syscall(__NR_fcntl, [master, F_DUPFD_CLOEXEC as usize, 0, 0, 0, 0]);
             (Stdio::Terminal(pts), Some(pts), usize::try_from(typed).ok(), Some(master))
@@ -241,8 +240,7 @@ fn start(
     if command.pid < 0 {
         end_input(&mut command);
         end_terminal(&mut command);
-        exited(126);
-        return None;
+        return exited(126);
     }
     Some(command)
 }
@@ -274,16 +272,13 @@ fn open_terminal() -> Option<[usize; 2]> {
         close(master);
         return None;
     }
-    // "/dev/pts/", N's digits (a u32's ten at most), the NUL.
-    let mut path = [0u8; 20];
+    // "/dev/pts/", N's digits, the NUL (the rest zeros).
     let prefix = b"/dev/pts/";
+    let mut digits = [0; 20];
+    let digits = decimal(n.into(), &mut digits);
+    let mut path = [0u8; 32];
     path[..prefix.len()].copy_from_slice(prefix);
-    let digits = n.checked_ilog10().unwrap_or(0) as usize + 1;
-    let mut rest = n;
-    for at in (prefix.len()..prefix.len() + digits).rev() {
-        path[at] = b'0' + (rest % 10) as u8;
-        rest /= 10;
-    }
+    path[prefix.len()..][..digits.len()].copy_from_slice(digits);
     let pts = syscall(__NR_open, [path.as_ptr() as usize, flags, 0, 0, 0, 0]);
     let Ok(pts) = usize::try_from(pts) else {
         close(master);
@@ -300,7 +295,7 @@ fn show(command: &mut Child) -> bool {
     let mut chunk = [0u8; 4096];
     let n = syscall(__NR_read, [master, chunk.as_mut_ptr() as usize, chunk.len(), 0, 0, 0]);
     if n > 0 {
-        write_all(1, &chunk[..n as usize]);
+        let _ = write_all(1, &chunk[..n as usize]);
     } else if n != -(EAGAIN as isize) {
         close(master);
         command.master = None;
@@ -352,7 +347,7 @@ fn end_terminal(command: &mut Child) {
 /// A STDIN message taken, said on CONTROL (an empty STDIN of init's): the
 /// host's next may come.
 fn taken() {
-    write_all(CONTROL, &head(STDIN, 0));
+    let _ = write_all(CONTROL, &head(STDIN, 0));
 }
 
 /// The child's input ended: its pipe closed.
@@ -371,12 +366,14 @@ fn drop_bytes(mut len: usize, chunk: &mut [u8]) {
     }
 }
 
-/// The command's end, `code`, on CONTROL.
-fn exited(code: u32) {
+/// The command's end, `code`, on CONTROL; no command running, so that a
+/// start refused returns it.
+fn exited(code: u32) -> Option<Child> {
     let mut message = [0u8; HEAD + 4];
     message[..HEAD].copy_from_slice(&head(EXITED, 4));
     message[HEAD..].copy_from_slice(&code.to_le_bytes());
-    write_all(CONTROL, &message);
+    let _ = write_all(CONTROL, &message);
+    None
 }
 
 /// SIGCHLD's handler: nothing, but there, so the signal ends ppoll's wait.
