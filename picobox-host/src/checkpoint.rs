@@ -186,7 +186,11 @@ fn extents(memory: &[u8], mapped: &[Range<usize>]) -> io::Result<Vec<Range<usize
         // `regions`, both live; it only reads the scanned range's page table.
         let n = unsafe { libc::ioctl(pagemap.as_raw_fd(), PAGEMAP_SCAN, &mut arg) };
         if n < 0 {
-            return Err(io::Error::last_os_error());
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() == Some(libc::ENOTTY) {
+                return Err(io::Error::other("needs Linux 6.7 or newer (PAGEMAP_SCAN)"));
+            }
+            return Err(error);
         }
         let offset = |address: u64| (address - base) as usize;
         let found = regions[..n as usize].iter();

@@ -8,12 +8,6 @@ set -e
 cd "$(dirname "$0")"
 
 host() {
-	kernel=$(uname -r)
-	kernel=${kernel%%-*}
-	if [ "$(printf '%s\n' 6.8 "$kernel" | sort -V | head -n1)" != 6.8 ]; then
-		echo "setup: Linux $kernel is older than 6.8, which pbox needs" >&2
-		exit 1
-	fi
 	if ! [ -e /dev/kvm ]; then
 		echo "setup: no /dev/kvm: virtualization is off in the firmware, or kvm_intel/kvm_amd isn't loaded" >&2
 		exit 1
