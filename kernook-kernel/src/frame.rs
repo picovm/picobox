@@ -369,9 +369,9 @@ pub fn freed() -> usize {
     FRAMES.get().free.freed
 }
 
-/// The host's 2 MiB pages, what give-back gives back whole.
-const HUGE: u64 = HUGE_PAGE_SIZE;
-const HUGE_FRAMES: u16 = (HUGE / PAGE) as u16;
+/// The frames in one of the host's 2 MiB pages, what give-back gives
+/// back whole.
+const HUGE_FRAMES: u16 = (HUGE_PAGE_SIZE / PAGE) as u16;
 
 /// Give the host back each 2 MiB page whose frames are all free: giving
 /// back part of one splits the host's page, and the next step pays an EPT
@@ -384,7 +384,7 @@ const HUGE_FRAMES: u16 = (HUGE / PAGE) as u16;
 /// pipes' numbers, until both were counted: `file::object_ino`).
 pub fn give_back() {
     let lists = &mut FRAMES.get().free;
-    let pages = ram().div_ceil(HUGE) as usize;
+    let pages = ram().div_ceil(HUGE_PAGE_SIZE) as usize;
     // Each page's free frames, counted in the room between the two lists
     // (`ROOM_SUFFICES`).
     let () = ROOM_SUFFICES;
@@ -396,14 +396,14 @@ pub fn give_back() {
     let free = unsafe { slice::from_raw_parts_mut(room.as_mut_ptr().cast::<u16>(), pages) };
     free.fill(0);
     for &frame in bottom.iter().chain(top.iter()) {
-        free[(frame / HUGE) as usize] += 1;
+        free[(frame / HUGE_PAGE_SIZE) as usize] += 1;
     }
     // Sent a batch at a time, from the stack: the 2 MiB pages' addresses,
     // as RELEASE takes them.
     let mut batch = [[0u8; 8]; 64];
     let mut n = 0;
     for (page, _) in free.iter().enumerate().filter(|(_, count)| **count == HUGE_FRAMES) {
-        batch[n] = (page as u64 * HUGE).to_le_bytes();
+        batch[n] = (page as u64 * HUGE_PAGE_SIZE).to_le_bytes();
         n += 1;
         if n == batch.len() {
             crate::hypercall::give_back(&batch);
