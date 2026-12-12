@@ -203,9 +203,11 @@ path is held by its name there, `fs::Body::Socket`), `listen` makes a queue, and
 reaches an IPv6 listener when no IPv4 one listens there): two pipes, one each
 way (`PipeEnd`), the same as a socketpair. A client bound to any address
 is then from the address it reached, as Linux picks it (Redis lets only
-loopback peers in). A socket's own address (`Local`) is unbound, bound
-with its key in the table, or named, not in the table (an accepted one's,
-its listener's; a Unix socket's path). With nothing listening there, a stream's connect is
+loopback peers in). A socket's own address (`Socket::local`) is none
+until bound or accepted: a port, a Unix socket's path, or an accepted
+one's listener's. Only a port is in the table, and a socket's `Drop`
+takes its port out only if the entry there is its own, now dead: an
+accepted one's names a port its listener holds. With nothing listening there, a stream's connect is
 `ECONNREFUSED` at once, as in a container: the guest's loopback is its
 own, so one trial's `curl localhost:8000` reaches neither the host's
 services nor another environment's server. The host is reached at the

@@ -3,8 +3,9 @@
 //! connect, and sendto, before anything else is looked at, where sendmsg
 //! cuts it to 128; a bound socket's name is its family's sockaddr,
 //! however long the one bind was given, and an accepted one's is its
-//! listener's; accept4's flags other than SOCK_NONBLOCK and SOCK_CLOEXEC
-//! are EINVAL. A stream never connected is hung
+//! listener's; an accepted one's close leaves its listener's port bound,
+//! a bound one's frees its own; accept4's flags other than SOCK_NONBLOCK
+//! and SOCK_CLOEXEC are EINVAL. A stream never connected is hung
 //! up and writable to poll, select, and epoll, and its receive is
 //! ENOTCONN, blocking or not,
 //! its send EPIPE; so is a Unix stream's poll. poll and epoll report a
@@ -93,6 +94,25 @@ fn main() -> u64 {
     let msg = [addr, STORAGE + 1, iov.as_ptr() as u64, 1, 0, 0, 0];
     let cut = syscall4(__NR_sendmsg, client, msg.as_ptr() as u64, 0, 0);
     println!("sendto: {} bytes EINVAL {}; sendmsg's sent {cut}", STORAGE + 1, einval(long));
+
+    // Closing the accepted one leaves its listener's port bound: another
+    // connect reaches it, and another bind finds the port in use.
+    syscall3(__NR_close, accepted, 0, 0);
+    let again = syscall4(__NR_connect, inet(), addr, 16, 0);
+    let rebind = syscall4(__NR_bind, inet(), addr, 16, 0);
+    println!("after the accepted one's close: connect {again}, bind {rebind}");
+    // A socket bound to a port of its own frees it as it closes.
+    let mut own = [0u8; 16];
+    own[..8].copy_from_slice(&at[..8]);
+    own[2..4].fill(0); // port 0: a free one
+    let own_addr = own.as_mut_ptr() as u64;
+    let mut len = own.len() as u32;
+    let first = inet();
+    syscall4(__NR_bind, first, own_addr, 16, 0);
+    syscall4(__NR_getsockname, first, own_addr, &raw mut len as u64, 0);
+    syscall3(__NR_close, first, 0, 0);
+    let again = syscall4(__NR_bind, inet(), own_addr, 16, 0);
+    println!("its port bound again after its close: {again}");
 
     // A datagram to a Unix socket's path, /x, from each family's UDP socket.
     let mut unix = [0u8; 16];

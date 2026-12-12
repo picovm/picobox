@@ -21,7 +21,7 @@
 use crate::file::{OpenFileRef, Target};
 use crate::fs::{self, Body};
 use crate::net::{self, Dialed, Outbound};
-use crate::pipe::{self, Pipe, PipeEnd};
+use crate::pipe::{self, Pipe, PipeEnd, PipeRef};
 use crate::{Global, Result, fd, process, sched, user, would_block};
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::rc::{Rc, Weak};
@@ -42,7 +42,10 @@ pub struct Socket {
     /// SOCK_STREAM, SOCK_DGRAM, or SOCK_SEQPACKET (a socketpair's).
     ty: u32,
     family: u32,
-    local: Local,
+    /// Its own address, once bound or accepted: a Unix socket's path,
+    /// which its name there holds (`fs::Body::Socket`); a port, which
+    /// `BOUND` holds too until it drops; an accepted socket's listener's.
+    local: Option<Addr>,
     state: State,
     /// Options set, by level and name: they change nothing here, but read
     /// back as set (gRPC checks TCP_NODELAY so).
@@ -77,28 +80,6 @@ enum State {
     Host(Outbound),
 }
 
-/// A socket's own address.
-enum Local {
-    Unbound,
-    /// Named but not in `BOUND`: an accepted socket, its listener's
-    /// address; a Unix socket bound to a path, which its name there
-    /// holds (`fs::Body::Socket`).
-    Named(Addr),
-    /// Bound to a port, found in `BOUND` by its family and port until it
-    /// drops.
-    Bound(SocketAddr),
-}
-
-impl Local {
-    fn addr(&self) -> Option<Addr> {
-        match self {
-            Local::Unbound => None,
-            Local::Named(addr) => Some(addr.clone()),
-            Local::Bound(at) => Some(Addr::Inet(*at)),
-        }
-    }
-}
-
 pub type SocketRef = Rc<RefCell<Socket>>;
 
 /// The type's bits in `socket`'s and `socketpair`'s type argument; the
@@ -110,7 +91,7 @@ const IPPROTO_IP_LEVEL: u32 = linux_raw_sys::net::IPPROTO_IP as u32;
 impl Socket {
     fn new(ty: u32, family: u32, state: State) -> Socket {
         let ino = crate::file::object_ino();
-        Socket { ty, family, local: Local::Unbound, state, options: BTreeMap::new(), ino }
+        Socket { ty, family, local: None, state, options: BTreeMap::new(), ino }
     }
 
     /// The peer's address, once connected (or connecting).
@@ -201,7 +182,7 @@ pub fn bind(fd: u64, addr: u64, len: u64) -> Result<u64> {
         // bound or not (`unbound_name`).
         return Ok(0);
     }
-    if !matches!(s.local, Local::Unbound) {
+    if s.local.is_some() {
         return Err(EINVAL);
     }
     let addr = user_sockaddr(addr, len)?;
@@ -234,12 +215,12 @@ pub fn listen(fd: u64) -> Result<u64> {
         _ => return Err(EINVAL),
     }
     // A free port, which connects find the listener by.
-    if matches!(s.local, Local::Unbound) && s.family != AF_UNIX {
+    if s.local.is_none() && s.family != AF_UNIX {
         let any = any_ip(s.family);
         bind_port(&socket, &mut s, any)?;
     }
     // Replacing a host socket closes it.
-    let host = match s.local.addr() {
+    let host = match &s.local {
         Some(Addr::Inet(at)) => net::listen(at.port())?,
         _ => None,
     };
@@ -277,7 +258,7 @@ pub fn accept4(fd: u64, addr: u64, addr_len: u64, flags: u64) -> Result<u64> {
             };
             let state = State::Host(Outbound::Connected(channel, peer));
             let mut conn = Socket::new(s.ty, s.family, state);
-            conn.local = s.local.addr().map_or(Local::Unbound, Local::Named);
+            conn.local = s.local.clone();
             Rc::new(RefCell::new(conn))
         }
     };
@@ -305,9 +286,9 @@ pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
         s.state = State::Host(Outbound::new(s.ty, ping, s.ino));
         return Ok(0);
     }
-    if let State::Datagram { peer, .. } = &mut s.state {
+    if let State::Datagram { ends, peer } = &mut s.state {
         // Connecting only names the peer.
-        unix_datagram(&socket, addr)?;
+        unix_datagram(&socket, ends, addr)?;
         *peer = Some(Addr::Unix(unix_path(addr)?.to_vec()));
         return Ok(0);
     }
@@ -380,7 +361,7 @@ pub fn shutdown(fd: u64, how: u64) -> Result<u64> {
 pub fn getsockname(fd: u64, addr: u64, addr_len: u64) -> Result<u64> {
     let (socket, _) = socket_of(fd, 0)?;
     let s = socket.borrow();
-    let name = s.local.addr().unwrap_or_else(|| unbound_name(s.family, s.peer()));
+    let name = s.local.clone().unwrap_or_else(|| unbound_name(s.family, s.peer()));
     user::write_with_len(&name.bytes(), addr, addr_len)?;
     Ok(0)
 }
@@ -421,31 +402,26 @@ pub fn getsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<
     let (socket, _) = socket_of(fd, 0)?;
     let mut s = socket.borrow_mut();
     let key = (level as u32, name as u32);
+    let set = s.options.get(&key).copied();
+    let int = |value: u32| value.to_le_bytes().to_vec();
     let value = match key {
         // How a connect that went on went: 0 if done or going on, else its
         // error (and then not connected).
-        (SOL_SOCKET, SO_ERROR) => match &mut s.state {
+        (SOL_SOCKET, SO_ERROR) => int(match &mut s.state {
             State::Host(host @ Outbound::Connecting(..)) => host.connected().err().unwrap_or(0),
             _ => 0,
-        },
+        }),
         // The peer's credentials: the caller's own, one user's sandbox's
         // (dbus-daemon reads the client's pid and uid by it).
-        (SOL_SOCKET, SO_PEERCRED) => {
-            let c = crate::process::ucred();
-            user::write_with_len(&[c.pid, c.uid, c.gid].map(u32::to_le_bytes).concat(), val, len)?;
-            return Ok(0);
-        }
-        (SOL_SOCKET, SO_TYPE) => s.ty,
-        (SOL_SOCKET, SO_SNDBUF) => s.options.get(&key).copied().unwrap_or(pipe::CAPACITY as u32),
+        (SOL_SOCKET, SO_PEERCRED) => ucred_bytes(crate::process::ucred()),
+        (SOL_SOCKET, SO_TYPE) => int(s.ty),
+        (SOL_SOCKET, SO_SNDBUF) => int(set.unwrap_or(pipe::CAPACITY as u32)),
         // None: sshd reads the connection's IP options and refuses any it
         // finds (a source route), 8 zero bytes too.
-        (IPPROTO_IP_LEVEL, IP_OPTIONS) => {
-            user::write_with_len(&[], val, len)?;
-            return Ok(0);
-        }
-        _ => s.options.get(&key).copied().unwrap_or(0),
+        (IPPROTO_IP_LEVEL, IP_OPTIONS) => Vec::new(),
+        _ => int(set.unwrap_or(0)),
     };
-    user::write_with_len(&value.to_le_bytes(), val, len)?;
+    user::write_with_len(&value, val, len)?;
     Ok(0)
 }
 
@@ -498,12 +474,11 @@ pub fn send(
             };
             // Shut for writing: no SIGPIPE, as Linux's.
             ends.tx.as_ref().ok_or(EPIPE)?;
-            if !matches!(s.local, Local::Unbound) {
+            if s.local.is_some() {
                 crate::missing!("a Unix datagram's sender (received as unnamed)");
             }
-            let queue = unix_datagram(socket, &to)?.unwrap_or_else(|| ends.rx.clone());
             // A receiver shut for reading is refused (Linux's EPIPE).
-            let queue = queue.ok_or(ECONNREFUSED)?;
+            let queue = unix_datagram(socket, ends, &to)?.ok_or(ECONNREFUSED)?;
             return pipe::write(&queue, bytes, files, nonblock).map(|n| n as u64);
         }
         // A request's answer, into the socket's own pipe; files passed go
@@ -639,10 +614,17 @@ static BOUND: Global<BTreeMap<Port, Weak<RefCell<Socket>>>> = Global::new(BTreeM
 /// clippy finds the map's type too complex without it).
 type Port = (u32, u16);
 
+/// A socket bound to a port lets it go as it drops: the port's entry is its
+/// own if dead now (an `Rc`'s count is 0 while its value drops, and only a
+/// dropping socket's entry can be dead), where an accepted socket's (named
+/// as its listener) is the listener's, alive.
 impl Drop for Socket {
     fn drop(&mut self) {
-        if let Local::Bound(at) = &self.local {
-            BOUND.get().remove(&(self.family, at.port()));
+        let Some(Addr::Inet(at)) = &self.local else { return };
+        let bound = BOUND.get();
+        let port = (self.family, at.port());
+        if bound.get(&port).is_some_and(|entry| entry.strong_count() == 0) {
+            bound.remove(&port);
         }
     }
 }
@@ -661,7 +643,7 @@ fn bind_path(socket: &SocketRef, s: &mut Socket, addr: &[u8]) -> Result<()> {
     fs::walk_to(AT_FDCWD as u64, path)
         .and_then(|w| fs::create(&w, mode, Body::Socket(Rc::downgrade(socket))))
         .map_err(|e| if e == EEXIST { EADDRINUSE } else { e })?;
-    s.local = Local::Named(Addr::Unix(path.to_vec()));
+    s.local = Some(Addr::Unix(path.to_vec()));
     Ok(())
 }
 
@@ -681,7 +663,7 @@ fn bind_port(socket: &SocketRef, s: &mut Socket, at: SocketAddr) -> Result<()> {
         p => p,
     };
     bound.insert((s.family, port), Rc::downgrade(socket));
-    s.local = Local::Bound(SocketAddr::new(at.ip(), port));
+    s.local = Some(Addr::Inet(SocketAddr::new(at.ip(), port)));
     Ok(())
 }
 
@@ -701,16 +683,16 @@ fn can_accept(socket: &SocketRef, listener: &SocketRef) -> bool {
     !Rc::ptr_eq(listener, socket) && matches!(listener.borrow().state, State::Listening { .. })
 }
 
-/// The queue of the Unix datagram socket bound at a path (`None` within:
-/// shut for reading), as connect finds a listener: `EPROTOTYPE` if a
-/// stream's; `None` if it is `socket`'s own, whose state the caller holds.
-fn unix_datagram(socket: &SocketRef, addr: &[u8]) -> Result<Option<Option<pipe::PipeRef>>> {
+/// The queue of the Unix datagram socket bound at a path (None: shut for
+/// reading), as connect finds a listener: `EPROTOTYPE` if a stream's;
+/// `own`'s if it is `socket` itself, whose state the caller holds.
+fn unix_datagram(socket: &SocketRef, own: &PipeEnd, addr: &[u8]) -> Result<Option<PipeRef>> {
     let bound = unix_bound(addr)?.ok_or(ECONNREFUSED)?;
     if Rc::ptr_eq(&bound, socket) {
-        return Ok(None);
+        return Ok(own.rx.clone());
     }
     match &bound.borrow().state {
-        State::Datagram { ends, .. } => Ok(Some(ends.rx.clone())),
+        State::Datagram { ends, .. } => Ok(ends.rx.clone()),
         _ => Err(EPROTOTYPE),
     }
 }
@@ -753,8 +735,8 @@ fn connect_inside(
 ) -> Result<()> {
     if let Addr::Inet(to) = peer {
         match &mut s.local {
-            Local::Unbound => bind_port(socket, s, SocketAddr::new(to.ip(), 0))?,
-            Local::Bound(local)
+            None => bind_port(socket, s, SocketAddr::new(to.ip(), 0))?,
+            Some(Addr::Inet(local))
                 if local.ip().is_unspecified() && local.is_ipv4() == to.is_ipv4() =>
             {
                 local.set_ip(to.ip())
@@ -766,10 +748,10 @@ fn connect_inside(
     let (to_server, to_client) = (pipe(), pipe());
     let mut l = listener.borrow_mut();
     let server_ends = PipeEnd::open(Some(&to_server), Some(&to_client));
-    let client_address = s.local.addr().unwrap_or(Addr::Unix(Vec::new()));
+    let client_address = s.local.clone().unwrap_or(Addr::Unix(Vec::new()));
     let server_state = State::Connected { ends: server_ends, peer: client_address };
     let mut server = Socket::new(s.ty, s.family, server_state);
-    server.local = l.local.addr().map_or(Local::Unbound, Local::Named);
+    server.local = l.local.clone();
     let State::Listening { queue, connections, .. } = &mut l.state else { unreachable!() };
     queue.push_back(Rc::new(RefCell::new(server)));
     *connections += 1;
@@ -886,8 +868,7 @@ pub fn recvmsg(fd: u64, msg: u64, flags: u64) -> Result<u64> {
     let mut used = 0;
     let mut truncated = false;
     if let Some(cred) = passed.cred {
-        let ucred = [cred.pid, cred.uid, cred.gid].map(u32::to_le_bytes).concat();
-        truncated |= !put_cmsg(control, &mut used, SCM_CREDENTIALS, &ucred);
+        truncated |= !put_cmsg(control, &mut used, SCM_CREDENTIALS, &ucred_bytes(cred));
     }
     let sent = passed.files.len();
     let fit = (control.len().saturating_sub(used + CMSG_HEAD) / 4).min(sent);
@@ -942,6 +923,11 @@ fn send_msghdr(socket: &SocketRef, nonblock: bool, m: &msghdr, flags: u64) -> Re
         bytes.extend_from_slice(&iov[..iov.len().min(room)]);
     }
     send(socket, nonblock, &bytes, to, files, flags)
+}
+
+/// A struct ucred's bytes: pid, uid, gid.
+fn ucred_bytes(c: ucred) -> Vec<u8> {
+    [c.pid, c.uid, c.gid].map(u32::to_le_bytes).concat()
 }
 
 /// A control message, at `used` in `control` if it fits (false if not).
