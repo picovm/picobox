@@ -24,11 +24,9 @@ fn main() {
     let elf = env::var("CARGO_BIN_FILE_PICOBOX_KERNEL").unwrap();
     // Run again when the kernel is built again (and when `commit` says).
     println!("cargo:rerun-if-changed={elf}");
-    // The flat binary, as `objcopy -O binary` writes it: each section loaded
-    // with bytes in the file at its address less the first's, gaps zeroed;
-    // and the .bss after it as zeros, so that its length is all the kernel
-    // takes (lib.rs checks that the boot block is past it: a debug kernel's
-    // .bss had run into the boot block, a panic at boot with no console line).
+    // The flat binary, as `objcopy -O binary` writes it, and the .bss after
+    // it as zeros, so that its length is all the kernel takes (lib.rs checks
+    // that the boot block is past it).
     let image = std::fs::read(&elf).unwrap();
     let read = |at: u64| image[at as usize..].as_ptr();
     // SAFETY: the ELF is our own kernel's, as the linker wrote it: its
@@ -84,16 +82,19 @@ fn main() {
     }
 }
 
-// PICOBOX_COMMIT, the commit pbox is built from (`pbox --version`),
-// "-dirty" after it if pbox's sources (the core's crates and the build's
-// files) have uncommitted changes, so a build from an edited tree never
-// passes for its commit. Run again when HEAD moves (its file, for a
-// checkout or a detached HEAD; its reflog, for a commit or a reset: a
-// worktree's own two) and when one of those sources changes.
+// PICOBOX_COMMIT, the commit pbox is built from (`pbox --version`), with
+// "-dirty" if pbox's sources have uncommitted changes, so a build from an
+// edited tree never passes for its commit. Run again when HEAD moves or a
+// source changes. Without git, the package's version.
 fn commit() {
     let git = |args: &[&str]| Command::new("git").args(args).output().unwrap().stdout;
     let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
-    let top = text(git(&["rev-parse", "--show-toplevel"]));
+    let top = Command::new("git").args(["rev-parse", "--show-toplevel"]).output();
+    let Some(top) = top.ok().filter(|out| out.status.success()) else {
+        println!("cargo:rustc-env=PICOBOX_COMMIT={}", env::var("CARGO_PKG_VERSION").unwrap());
+        return;
+    };
+    let top = text(top.stdout);
     let top = Path::new(top.trim());
     let sources = ["picobox-*", "Cargo.toml", "Cargo.lock", ".cargo", "rust-toolchain.toml"];
     let of_sources = |args: &[&str]| {
@@ -101,8 +102,7 @@ fn commit() {
         git.current_dir(top).args(args).arg("--").args(sources);
         git.output().unwrap().stdout
     };
-    // --no-optional-locks: a commit made while this builds isn't refused
-    // for the index's lock.
+    // So a commit made while this builds isn't refused the index's lock.
     let changed = of_sources(&["--no-optional-locks", "status", "--porcelain", "-uno"]);
     let dirty = if changed.is_empty() { "" } else { "-dirty" };
     let commit = text(git(&["rev-parse", "HEAD"]));
