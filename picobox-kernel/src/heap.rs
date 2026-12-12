@@ -1,9 +1,9 @@
 //! The kernel heap, a user of RAM's frames: its large blocks are mapped
 //! at HEAP_VIRT. docs/memory.md says why.
 
+use crate::OneCpu;
 use crate::frame::{PAGE, kernel, out_of_memory};
 use crate::paging::{self, phys};
-use crate::{Global, OneCpu};
 use core::alloc::{GlobalAlloc, Layout};
 use core::{cell::Cell, ptr};
 use picobox_abi::{BOOT_PAGE_TABLES, MEMORY_MAX};
@@ -22,14 +22,14 @@ const HEAP_END: u64 = HEAP_VIRT + (1 << 39);
 /// docs/memory.md says why).
 struct KernelHeap {
     /// Each class's free blocks, each holding the next's address.
-    free: Global<[*mut u8; CLASSES]> = Global::new([ptr::null_mut(); CLASSES]),
+    free: [Cell<*mut u8>; CLASSES] = [const { Cell::new(ptr::null_mut()) }; CLASSES],
     /// Each class's page being cut, as needed (threading a fresh page's
     /// blocks into the free list at once cost startup 3.3%): its next
     /// block and its end.
-    cutting: Global<[(*mut u8, *mut u8); CLASSES]> =
-        Global::new([(ptr::null_mut(), ptr::null_mut()); CLASSES]),
+    cutting: [(Cell<*mut u8>, Cell<*mut u8>); CLASSES] =
+        [const { (Cell::new(ptr::null_mut()), Cell::new(ptr::null_mut())) }; CLASSES],
     /// Where the next large block goes: past it, nothing is mapped.
-    top: Global<u64> = Global::new(HEAP_VIRT),
+    top: Cell<u64> = Cell::new(HEAP_VIRT),
 }
 
 /// The large blocks' tables, made once RAM has frames and before any
@@ -47,7 +47,7 @@ const CLASSES: usize = (MEMORY_MAX.trailing_zeros() - SMALLEST.trailing_zeros() 
 const SMALL: usize = (PAGE.trailing_zeros() - SMALLEST.trailing_zeros() + 1) as usize;
 
 #[global_allocator]
-static HEAP: KernelHeap = KernelHeap { .. };
+static HEAP: OneCpu<KernelHeap> = OneCpu(KernelHeap { .. });
 
 /// The heap's allocations so far, counted in debug builds only (0 in
 /// release): hot paths make none (memory.md), as the trace's lines show.
@@ -58,39 +58,39 @@ pub static HEAP_ALLOCS: OneCpu<Cell<u64>> = OneCpu(Cell::new(0));
 // to its class's size), and no block is handed out twice before it is
 // freed: a free list's blocks came back through `dealloc`, a fresh page's
 // are cut once each.
-unsafe impl GlobalAlloc for KernelHeap {
+unsafe impl GlobalAlloc for OneCpu<KernelHeap> {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         if cfg!(debug_assertions) {
             HEAP_ALLOCS.update(|n| n + 1);
         }
         let class = class(layout);
-        let free = &mut self.free.get()[class];
-        if !free.is_null() {
-            let block = *free;
+        let free = &self.free[class];
+        let block = free.get();
+        if !block.is_null() {
             // SAFETY: a free block holds the next's address (`dealloc`).
-            *free = unsafe { block.cast::<*mut u8>().read() };
+            free.set(unsafe { block.cast::<*mut u8>().read() });
             return block;
         }
         let size = (SMALLEST << class) as u64;
         if class >= SMALL {
             return self.large(size);
         }
-        let (next, end) = &mut self.cutting.get()[class];
-        if *next == *end {
-            *next = phys(kernel());
-            *end = next.wrapping_add(PAGE as usize);
+        let (next, end) = &self.cutting[class];
+        if next.get() == end.get() {
+            next.set(phys(kernel()));
+            end.set(next.get().wrapping_add(PAGE as usize));
         }
-        let block = *next;
-        *next = next.wrapping_add(size as usize);
+        let block = next.get();
+        next.set(block.wrapping_add(size as usize));
         block
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        let free = &mut self.free.get()[class(layout)];
+        let free = &self.free[class(layout)];
         // SAFETY: `ptr` is a block of this class (`alloc`'s), now unused,
         // and at least SMALLEST bytes, room for the address.
-        unsafe { ptr.cast::<*mut u8>().write(*free) };
-        *free = ptr;
+        unsafe { ptr.cast::<*mut u8>().write(free.get()) };
+        free.set(ptr);
     }
 }
 
@@ -105,10 +105,10 @@ impl KernelHeap {
     /// rm conda +0.4%).
     #[inline(never)]
     fn large(&self, size: u64) -> *mut u8 {
-        let top = self.top.get();
-        let block = top.next_multiple_of(size);
-        *top = block + size;
-        if *top > HEAP_END {
+        let block = self.top.get().next_multiple_of(size);
+        let top = block + size;
+        self.top.set(top);
+        if top > HEAP_END {
             out_of_memory();
         }
         paging::map_kernel(block, size / PAGE, &mut kernel);

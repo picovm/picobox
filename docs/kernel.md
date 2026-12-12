@@ -112,13 +112,12 @@ goes. The statics are of two kinds, each meaning one thing. `OneCpu`
 holds `Cell`s, state read and written through `&` alone, safe with no
 rule to keep: the scalars (the random generator, the counters, the
 debug ones too, and /proc's numbers) and the structs of `Cell`s
-(`CLOCK`), or of `Cell`s and `Global`s (`SCHED`, `ABSORBED`, `CALLS`),
+(`CLOCK`, `HEAP`), or of `Cell`s and `Global`s (`SCHED`, `ABSORBED`, `CALLS`),
 whose `Global` fields keep `Global`'s rule. `Global` holds the
 containers, whose `get` hands out `&mut` on the rule above: `TASKS`,
 `FS`, `LOOKUP`, `FRAMES`, `LOCKS`, `PASSED`, the network's and the
 sockets' tables. `Cell` fields in a container (`Tasks.current`,
-`Fs.next_ino`) are still reached through its `get`. `HEAP` is a struct
-of `Global`s of its own (its `top` among them), and the CPU's tables
+`Fs.next_ino`) are still reached through its `get`. The CPU's tables
 (arch.rs) and the boot page tables (paging.rs) are `static mut`s.
 
 A state struct's fields carry their starting values (the unstable
@@ -182,7 +181,7 @@ blocks, by what they touch:
   structs zeroed or read as bytes, 4 (`file.rs` 2, `exec.rs` 1, `user.rs`'s `write_struct`).
 
 Besides: `unsafe impl Sync for OneCpu` (`Global` is `Sync` through the
-`OneCpu` it holds) and `GlobalAlloc for KernelHeap`
+`OneCpu` it holds) and `GlobalAlloc for OneCpu<KernelHeap>`
 (its two `unsafe fn`s), `wrmsr` (unsafe: an MSR or value the CPU refuses
 faults in the kernel), and arch.rs's five `#[unsafe(naked)]` entry stubs
 (asm alone, typed as functions) and `_start`'s `no_mangle` and
