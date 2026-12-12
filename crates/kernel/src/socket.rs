@@ -21,9 +21,9 @@ use alloc::rc::{Rc, Weak};
 use alloc::vec::Vec;
 use core::cell::RefCell;
 use core::mem::offset_of;
-use core::net::SocketAddr;
+use core::net::{IpAddr, SocketAddr};
 use core::ops::Range;
-use kernook_abi::{HYPERCALL_BUF_SIZE, SIN_ADDR, SIN_PORT, SIN6_ADDR, parse_sockaddr};
+use kernook_abi::HYPERCALL_BUF_SIZE;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::net::{
@@ -210,7 +210,7 @@ pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
         connect_inside(&socket, &mut s, &listener, addr)?;
         return Ok(0);
     }
-    let at = parse_sockaddr(addr).ok_or(EAFNOSUPPORT)?;
+    let at = inet_addr(addr).ok_or(EAFNOSUPPORT)?;
     // Only a stream has a listener to reach (a datagram goes to the host).
     if is_own_addr(at)
         && s.ty == SOCK_STREAM
@@ -460,7 +460,7 @@ fn bind_path(socket: &SocketRef, s: &mut Socket, addr: &[u8]) -> Result<()> {
 /// Bind `socket` (whose fields are `s`) to a port at one of the guest's
 /// own addresses, `addr`; port 0 picks a free one.
 fn bind_port(socket: &SocketRef, s: &mut Socket, addr: &[u8]) -> Result<()> {
-    let at = parse_sockaddr(addr).ok_or(EAFNOSUPPORT)?;
+    let at = inet_addr(addr).ok_or(EAFNOSUPPORT)?;
     if !is_own_addr(at) {
         return Err(EADDRNOTAVAIL);
     }
@@ -737,6 +737,26 @@ fn user_sockaddr(addr: u64, len: u64) -> Result<&'static [u8]> {
 /// Every sockaddr starts with its family, in this many bytes.
 const FAMILY_LEN: usize = 2;
 
+/// Where an internet sockaddr's port is (big-endian), the same in both,
+/// and each one's address.
+const SIN_PORT: usize = offset_of!(sockaddr_in, sin_port);
+const SIN_ADDR: usize = offset_of!(sockaddr_in, sin_addr);
+const SIN6_ADDR: usize = offset_of!(sockaddr_in6, sin6_addr);
+
+/// What a sockaddr_in or sockaddr_in6 says, or None (another family, or
+/// shorter than Linux takes: a sockaddr_in6 may leave out its scope id).
+fn inet_addr(sa: &[u8]) -> Option<SocketAddr> {
+    let port = u16::from_be_bytes(*sa.get(SIN_PORT..)?.first_chunk()?);
+    let ip = match u16::from_le_bytes(*sa.first_chunk()?) as u32 {
+        AF_INET if sa.len() >= size_of::<sockaddr_in>() => {
+            IpAddr::from(*sa.get(SIN_ADDR..)?.first_chunk::<4>()?)
+        }
+        AF_INET6 => IpAddr::from(*sa.get(SIN6_ADDR..)?.first_chunk::<16>()?),
+        _ => return None,
+    };
+    Some(SocketAddr::new(ip, port))
+}
+
 /// An IPv4-mapped IPv6 address's first 12 bytes (::ffff:a.b.c.d).
 const V4_MAPPED: [u8; 12] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff];
 
@@ -757,7 +777,7 @@ fn is_own_addr(at: SocketAddr) -> bool {
 }
 
 /// Any address of `family`, port 0 (a Unix socket's: unnamed).
-pub(crate) fn any_addr(family: u32) -> Vec<u8> {
+fn any_addr(family: u32) -> Vec<u8> {
     let mut addr = match family {
         AF_UNIX => alloc::vec![0; FAMILY_LEN],
         AF_INET => alloc::vec![0; size_of::<sockaddr_in>()],
@@ -802,7 +822,7 @@ fn fill_unspecified_ip(local: &mut [u8], to: &[u8]) {
         SIN6_ADDR..SIN6_ADDR + size_of::<in6_addr>()
     };
     let unspecified = local[ip.clone()].iter().all(|&b| b == 0);
-    // `to` holds its family's IP (`connect` read it with `parse_sockaddr`).
+    // `to` holds its family's IP (`connect` read it with `inet_addr`).
     let same_family = local[..FAMILY_LEN] == to[..FAMILY_LEN];
     if unspecified && same_family {
         local[ip.clone()].copy_from_slice(&to[ip]);

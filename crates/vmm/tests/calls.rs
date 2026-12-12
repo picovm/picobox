@@ -6,7 +6,7 @@
 use kernook_abi::*;
 use kernook_vmm::{Host, Net};
 use std::io::{self, Read, Write};
-use std::net::{TcpListener, UdpSocket};
+use std::net::{SocketAddrV4, TcpListener, UdpSocket};
 use std::os::fd::AsRawFd;
 
 /// Stdin a chunk at a time (as much of it as a read has room for), its
@@ -56,9 +56,11 @@ fn wait(channel: u32, events: i16) -> Vec<u8> {
     [&FOREVER.to_le_bytes()[..], &entry].concat()
 }
 
+/// An IPv4 address's sockaddr_in, as a program gives it.
 fn sockaddr_of(at: &str) -> Vec<u8> {
-    let (sa, len) = to_sockaddr(at.parse().unwrap());
-    sa[..len].to_vec()
+    let at: SocketAddrV4 = at.parse().unwrap();
+    let family = (libc::AF_INET as u16).to_le_bytes();
+    [&family[..], &at.port().to_be_bytes(), &at.ip().octets(), &[0; 8]].concat()
 }
 
 const MOST: u32 = MAX_RECV as u32;
@@ -143,17 +145,23 @@ fn a_failed_dial_makes_no_channel() {
     assert_eq!(call(RECV, 0, &[]).0, -libc::ECONNRESET as i64);
 }
 
-/// The VMM is the boundary: a datagram to anything but an internet
-/// address, whatever the guest asks, fails (EAFNOSUPPORT). (A DIAL of
-/// one, which the kernel never sends, ends the VM.)
+/// The VMM is the boundary: it makes only internet sockets. A datagram
+/// to a Unix socket's path fails as the host's sendto answers it
+/// (EAFNOSUPPORT); a DIAL of one, which the kernel never sends, ends the
+/// VM.
 #[test]
 fn only_internet_addresses() {
     let (mut host, mut net) = (Input(vec![], 0), Net::default());
     let mut call = |op, flags, data: &[u8]| call(&mut host, &mut net, op, 4, 16, flags, data);
-    let none = [0; 16];
+    // A sockaddr_un of /run/x, in the 16 bytes `call` gives SEND's sockaddr.
+    let mut unix = [0; 16];
+    unix[..8].copy_from_slice(&[&(libc::AF_UNIX as u16).to_le_bytes()[..], b"/run/x"].concat());
     assert_eq!(call(DIAL, DIAL_DATAGRAM, &sockaddr_of("0.0.0.0:0")).0, 0);
-    let to = [&none[..], b"x"].concat();
-    assert_eq!(call(SEND, 0, &to).0, -libc::EAFNOSUPPORT as i64);
+    assert_eq!(call(SEND, 0, &[&unix[..], b"x"].concat()).0, -libc::EAFNOSUPPORT as i64);
+    let dial = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        call(DIAL, DIAL_STREAM, &unix);
+    }));
+    assert!(dial.is_err());
 }
 
 /// A connection the peer accepted, wrote to, and reset before the guest

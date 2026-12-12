@@ -3,64 +3,42 @@
 //! The host's TCP/IP does the protocol, and the host socket's buffers hold
 //! what is sent and what came; the guest keeps the sockets' state as
 //! programs see it. The kernel is ours and makes its calls right; the
-//! addresses its programs choose are checked (a sockaddr's family, at DIAL
-//! and a datagram's SEND); where they go is the host network's to say, as
-//! for a container.
+//! sockaddrs its programs choose go to the host's calls as they are, the
+//! host's Linux reading them as the program's own would (only DIAL's
+//! family is ours to check: an internet socket); where they go is the
+//! host network's to say, as for a container.
 
 use kernook_abi::*;
 use std::collections::BTreeMap;
-use std::io::{self, Read, Write};
-use std::net::{SocketAddr, TcpStream, UdpSocket};
+use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::time::Instant;
 
 /// A guest's host sockets, by the channel the guest dialed, each with an
 /// epoll of it alone, edge-triggered: readable once something came since
 /// a WAIT last answered EDGE for it (a poll, level-triggered, can't see
-/// more bytes come to a socket readable already). They reach wherever
-/// the host's do.
+/// more bytes come to a socket readable already), and whether it is a
+/// datagram socket, whose RECVs bring the sender. They reach wherever the
+/// host's do.
 #[derive(Default)]
 pub struct Net {
-    channels: BTreeMap<u32, (Channel, OwnedFd)>,
+    channels: BTreeMap<u32, (OwnedFd, OwnedFd, bool)>,
 }
 
-enum Channel {
-    Stream(TcpStream),
-    Datagram(UdpSocket),
+/// A syscall's return value, or its error as an answer's result.
+fn os(ret: i32) -> Result<i32, i64> {
+    if ret < 0 { Err(check(ret as isize)) } else { Ok(ret) }
 }
 
-impl Channel {
-    fn fd(&self) -> i32 {
-        match self {
-            Channel::Stream(s) => s.as_raw_fd(),
-            Channel::Datagram(s) => s.as_raw_fd(),
-        }
-    }
+/// A syscall's return value as an answer's result: a count, or -errno.
+fn check(ret: isize) -> i64 {
+    if ret < 0 { -io::Error::last_os_error().raw_os_error().unwrap() as i64 } else { ret as i64 }
 }
 
-/// A result as an answer's: a count, or -errno.
-fn result(r: io::Result<usize>) -> i64 {
-    match r {
-        Ok(n) => n as i64,
-        Err(e) => -(e.raw_os_error().unwrap_or(libc::EIO) as i64),
-    }
-}
-
-/// A syscall's return value, or its error.
-fn os(ret: i32) -> io::Result<i32> {
-    if ret < 0 { Err(io::Error::last_os_error()) } else { Ok(ret) }
-}
-
-/// A syscall's return value as an answer's result.
-fn check(ret: i32) -> i64 {
-    result(os(ret).map(|n| n as usize))
-}
-
-/// Connect `fd` to `at`, or ask again how its connect goes: Linux's
-/// answer, as the program's own repeated connect would get it.
-fn connect(fd: i32, at: SocketAddr) -> i64 {
-    let (sa, len) = to_sockaddr(at);
-    check(unsafe { libc::connect(fd, sa.as_ptr().cast(), len as libc::socklen_t) })
+/// Connect `fd` to the sockaddr `at`, or ask again how its connect goes:
+/// Linux's answer, as the program's own repeated connect would get it.
+fn connect(fd: i32, at: &[u8]) -> i64 {
+    check(unsafe { libc::connect(fd, at.as_ptr().cast(), at.len() as libc::socklen_t) } as _)
 }
 
 /// Linux's TCP state of a socket closed (include/net/tcp_states.h).
@@ -72,7 +50,7 @@ const TCP_CLOSE: u8 = 7;
 /// done, its bytes and the reset left for the reads, as a program asking
 /// when it was done would have found it; a connect() again disconnects a
 /// reset socket, dropping what came.
-fn connect_again(fd: i32, at: SocketAddr) -> i64 {
+fn connect_again(fd: i32, at: &[u8]) -> i64 {
     let mut info: libc::tcp_info = unsafe { std::mem::zeroed() };
     let mut len = size_of::<libc::tcp_info>() as libc::socklen_t;
     let (level, name, out) = (libc::IPPROTO_TCP, libc::TCP_INFO, (&raw mut info).cast());
@@ -81,34 +59,34 @@ fn connect_again(fd: i32, at: SocketAddr) -> i64 {
     if reset { 0 } else { connect(fd, at) }
 }
 
-/// A TCP connection to `at`, going on in the background, or a UDP socket
-/// of `at`'s family on any port, whose sends name where to; and its
-/// edges' epoll.
-fn dial(kind: u32, at: SocketAddr) -> io::Result<(Channel, OwnedFd)> {
-    let socket = if kind == DIAL_STREAM {
-        let family = if at.is_ipv4() { libc::AF_INET } else { libc::AF_INET6 };
-        let ty = libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC;
-        let fd = os(unsafe { libc::socket(family, ty, 0) })?;
-        let socket = unsafe { TcpStream::from_raw_fd(fd) };
-        match connect(fd, at) {
-            e if e == 0 || e == -libc::EINPROGRESS as i64 => Channel::Stream(socket),
-            e => return Err(io::Error::from_raw_os_error(-e as i32)),
-        }
-    } else {
-        let any: SocketAddr = if at.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" }.parse().unwrap();
-        let socket = UdpSocket::bind(any)?;
-        socket.set_nonblocking(true)?;
-        Channel::Datagram(socket)
-    };
-    let epoll = os(unsafe { libc::epoll_create1(libc::EPOLL_CLOEXEC) })?;
-    let edges = unsafe { OwnedFd::from_raw_fd(epoll) };
-    let both = (libc::EPOLLIN | libc::EPOLLOUT | libc::EPOLLET) as u32;
-    let mut event = libc::epoll_event { events: both, u64: 0 };
-    os(unsafe { libc::epoll_ctl(epoll, libc::EPOLL_CTL_ADD, socket.fd(), &mut event) })?;
-    Ok((socket, edges))
-}
-
 impl Net {
+    /// On `channel`, a TCP connection to the sockaddr `at`, going on in
+    /// the background, or a UDP socket of `at`'s family, whose sends name
+    /// where to (the host binds it at its first); and its edges' epoll.
+    fn dial(&mut self, channel: u32, kind: u32, at: &[u8]) -> Result<(), i64> {
+        // The VMM is the boundary: whatever the guest asks, it makes only
+        // internet sockets. The kernel checks a program's address first, so
+        // a DIAL of another family is a bad kernel's, and ends its VM.
+        let family = u16::from_le_bytes(*at.first_chunk().unwrap()) as i32;
+        assert!(matches!(family, libc::AF_INET | libc::AF_INET6), "a DIAL of family {family}");
+        let datagram = kind == DIAL_DATAGRAM;
+        let ty = if datagram { libc::SOCK_DGRAM } else { libc::SOCK_STREAM };
+        let fd =
+            os(unsafe { libc::socket(family, ty | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC, 0) })?;
+        let socket = unsafe { OwnedFd::from_raw_fd(fd) };
+        let e = if datagram { 0 } else { connect(fd, at) };
+        if e != 0 && e != -libc::EINPROGRESS as i64 {
+            return Err(e);
+        }
+        let epoll = os(unsafe { libc::epoll_create1(libc::EPOLL_CLOEXEC) })?;
+        let edges = unsafe { OwnedFd::from_raw_fd(epoll) };
+        let both = (libc::EPOLLIN | libc::EPOLLOUT | libc::EPOLLET) as u32;
+        let mut event = libc::epoll_event { events: both, u64: 0 };
+        os(unsafe { libc::epoll_ctl(epoll, libc::EPOLL_CTL_ADD, fd, &mut event) })?;
+        self.channels.insert(channel, (socket, edges, datagram));
+        Ok(())
+    }
+
     /// Serve a DIAL, a SEND or RECV on a dialed channel, a WAIT, or a
     /// HANGUP, the answer in `answer`; returns its length. Answers that
     /// bring something from outside (a WAIT, a RECV that isn't -errno)
@@ -117,28 +95,23 @@ impl Net {
         let Request { op, channel, arg, flags } = read_head(request);
         let data = &request[REQUEST_HEAD..];
         let out = &mut answer[ANSWER_HEAD..];
-        // The VMM is the boundary: whatever the guest asks, it dials only
-        // internet addresses. The kernel checks a program's first, so a
-        // DIAL of none is a bad kernel's, and the unwraps end its VM.
-        let to = parse_sockaddr(data);
-        let (result, extra) = match (op, self.channels.get(&channel).map(|(ch, _)| ch)) {
-            (DIAL, _) if flags != DIAL_AGAIN => match dial(flags, to.unwrap()) {
-                Ok(dialed) => {
-                    self.channels.insert(channel, dialed);
-                    (0, 0)
-                }
-                Err(e) => (result(Err(e)), 0),
-            },
+        let dialed = self.channels.get(&channel).map(|(s, _, dgram)| (s.as_raw_fd(), *dgram));
+        let (result, extra) = match (op, dialed) {
+            (DIAL, _) if flags != DIAL_AGAIN => {
+                (self.dial(channel, flags, data).err().unwrap_or(0), 0)
+            }
             (WAIT, _) => self.wait(data, out),
             (HANGUP, _) if flags == HANGUP_CLOSE => {
                 self.channels.remove(&channel);
                 (0, 0)
             }
             (_, None) => (-libc::ECONNRESET as i64, 0),
-            (DIAL, Some(ch)) => (connect_again(ch.fd(), to.unwrap()), 0),
-            (SEND, Some(ch)) => (send(ch, arg as usize, data), 0),
-            (RECV, Some(ch)) => recv(ch, arg as usize, flags as i32 & libc::MSG_PEEK != 0, out),
-            (HANGUP, Some(ch)) => (check(unsafe { libc::shutdown(ch.fd(), flags as i32) }), 0),
+            (DIAL, Some((fd, _))) => (connect_again(fd, data), 0),
+            (SEND, Some((fd, _))) => (send(fd, arg as usize, data), 0),
+            (RECV, Some((fd, dgram))) => {
+                recv(fd, dgram, arg as usize, flags as i32 & libc::MSG_PEEK, out)
+            }
+            (HANGUP, Some((fd, _))) => (check(unsafe { libc::shutdown(fd, flags as i32) } as _), 0),
             _ => unreachable!("network op {op}"),
         };
         let outside = op == WAIT || op == RECV && result >= 0;
@@ -159,7 +132,7 @@ impl Net {
                 let [channel, events] = read_head::<[u32; 2]>(entry);
                 // A channel gone is -1, which poll skips: answered below.
                 let (socket, edges) = (self.channels.get(&channel))
-                    .map_or((-1, -1), |(ch, edges)| (ch.fd(), edges.as_raw_fd()));
+                    .map_or((-1, -1), |(socket, edges, _)| (socket.as_raw_fd(), edges.as_raw_fd()));
                 // Awaiting only an edge, its socket's hangup is no answer.
                 let socket = if events as i16 == 0 { -1 } else { socket };
                 let edge = if events & EDGE != 0 { libc::POLLIN } else { 0 };
@@ -201,38 +174,23 @@ impl Net {
 }
 
 /// Bytes to a stream's peer, or a datagram to the sockaddr before them (its
-/// `to_len` bytes): what the socket takes now.
-fn send(ch: &Channel, to_len: usize, data: &[u8]) -> i64 {
+/// `to_len` bytes; a stream's none): what the socket takes now.
+fn send(fd: i32, to_len: usize, data: &[u8]) -> i64 {
     let (to, bytes) = data.split_at(to_len);
-    match ch {
-        Channel::Stream(socket) => result((&*socket).write(bytes)),
-        Channel::Datagram(socket) => match parse_sockaddr(to) {
-            Some(to) => result(socket.send_to(bytes, to)),
-            None => -libc::EAFNOSUPPORT as i64,
-        },
-    }
+    let (bytes, len, flags) = (bytes.as_ptr().cast(), bytes.len(), libc::MSG_NOSIGNAL);
+    check(unsafe {
+        libc::sendto(fd, bytes, len, flags, to.as_ptr().cast(), to_len as libc::socklen_t)
+    })
 }
 
-/// Up to `max` of what came (with `peek`, left for the next), and a
-/// datagram's sender before it: the result, and the answer's data length.
-fn recv(ch: &Channel, max: usize, peek: bool, out: &mut [u8]) -> (i64, usize) {
-    match ch {
-        Channel::Stream(socket) => {
-            let buf = &mut out[..max];
-            let r = if peek { socket.peek(buf) } else { (&*socket).read(buf) };
-            let n = *r.as_ref().unwrap_or(&0);
-            (result(r), n)
-        }
-        Channel::Datagram(socket) => {
-            let (from, buf) = out.split_at_mut(SOCKADDR_IN6_SIZE);
-            let buf = &mut buf[..max];
-            match if peek { socket.peek_from(buf) } else { socket.recv_from(buf) } {
-                Ok((n, at)) => {
-                    from.copy_from_slice(&to_sockaddr(at).0);
-                    (n as i64, SOCKADDR_IN6_SIZE + n)
-                }
-                Err(e) => (result(Err(e)), 0),
-            }
-        }
-    }
+/// Up to `max` of what came (with MSG_PEEK in `flags`, left for the
+/// next), and a datagram's sender before it, its sockaddr in
+/// SOCKADDR_IN6_SIZE bytes: the result, and the answer's data length.
+fn recv(fd: i32, datagram: bool, max: usize, flags: i32, out: &mut [u8]) -> (i64, usize) {
+    let sender = if datagram { SOCKADDR_IN6_SIZE } else { 0 };
+    let (from, buf) = out.split_at_mut(sender);
+    let mut len = sender as libc::socklen_t;
+    let (buf, from) = (buf[..max].as_mut_ptr().cast(), from.as_mut_ptr().cast());
+    let n = check(unsafe { libc::recvfrom(fd, buf, max, flags, from, &mut len) });
+    (n, if n < 0 { 0 } else { sender + n as usize })
 }

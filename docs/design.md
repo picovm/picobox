@@ -59,9 +59,9 @@ structures. So:
   without being named.
 - **The security boundary** is that hypercall: the VMM answers its seven
   calls and no other exit, bounds every number the guest gives before
-  it addresses host memory, and checks what programs choose (an
-  address's family, at a dial or a datagram's send): a guest can reach
-  nothing else.
+  it addresses host memory, and makes only internet sockets (it reads a
+  dial's family; the host's Linux reads the rest of each address, as the
+  program's own would): a guest can reach nothing else.
 
 And because the kernel is ours, virtual time makes runs faster, not
 only repeatable: a `sleep` or a test's timeout returns at once when

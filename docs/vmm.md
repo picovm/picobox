@@ -13,7 +13,7 @@ boundary's interface is the one `host` sees. Its code:
 | `crates/vmm/src/lib.rs` | `Vm`: guest RAM, the image, the boot block, the run loop that answers the guest's calls (output to the `Host`, the rest by `Host::call`, whose default reads stdin for a RECV of it or asks `Net`) and samples it for the profiler, and the `Snapshot` a branch or snapshot copies |
 | `crates/vmm/src/arch.rs` | the vCPU: boot page tables, 64-bit mode, CPUID, and its state for a branch |
 | `crates/vmm/src/net.rs` | `Net`: the guest's dialed channels as host sockets, each call on one passed to its socket, and WAIT's poll of them and of their edges (a branch's copy starts with none) |
-| `crates/abi` | what both sides share, in this order: the memory map (with the boot page tables' entries), the boot block, the calls (their numbers and heads, `Request` and `Answer`), how an internet address reads (`socket_addr`, for the kernel's loopback and the VMM's sockets: shared code, not interface), and the CPU state both set up (segment selectors, XCR0, the MSRs the kernel sets) |
+| `crates/abi` | what both sides share, in this order: the memory map (with the boot page tables' entries), the boot block, the calls (their numbers and heads, `Request` and `Answer`), and the CPU state both set up (segment selectors, XCR0, the MSRs the kernel sets) |
 
 ## The boundary
 
@@ -112,7 +112,7 @@ The sites:
 | `Vm::run` | the port's length, the request's | `&buf[REQUEST_HEAD..len]`, `buf` HYPERCALL_BUF's 64 KiB |
 | `Host::call`, a RECV of stdin | `arg`, the most to read | `&mut bytes[..arg]`, `bytes` MAX_RECV long |
 | `net.rs`'s `send` | `arg`, a datagram's sockaddr's length | `data.split_at(arg)`, within the request's data |
-| `net.rs`'s `recv` | `arg`, the most to take | `&mut out[..arg]`, within the answer's room (a datagram's past its sender's) |
+| `net.rs`'s `recv` | `arg`, the most to take | `buf[..max]`, within the answer's room past a datagram's sender's |
 | `release` (RELEASE) | each frame's address | aligned and below RAM's end, each before runs are made |
 
 `crates/vmm/tests/calls.rs` gives `Host::call` 500 random requests, and
@@ -120,11 +120,15 @@ a unit test in `lib.rs` releases every short run of frames around guest
 memory's ends. A request only a taken-over kernel sends harms only its
 own guest: a DIAL with DIAL_AGAIN on a datagram channel `connect`s the host's
 UDP socket, which then takes datagrams from that peer alone (the kernel
-connects a datagram socket in the guest and never sends it). What its programs choose is checked as Linux would: a
+connects a datagram socket in the guest and never sends it). What its
+programs choose is checked as Linux would: a connect's or bind's
 sockaddr not an internet one fails with `EAFNOSUPPORT` in the kernel, as
 `network.md` says, so a DIAL of one is a taken-over kernel's, and ends
-the VM; a datagram SEND's sockaddr, which comes with each send, the VMM
-checks too.
+the VM (the VMM reads a DIAL's family, and makes only internet sockets).
+The rest of each sockaddr, and a datagram SEND's, which comes with each
+send, the VMM passes to the host's calls as they are, so the host's
+Linux checks them as the program's own would (a Unix socket's path is
+`EAFNOSUPPORT` on an IPv4 socket, `EINVAL` on an IPv6 one).
 
 The VMM's state is one struct, `Vm` (`crates/vmm/src/lib.rs`): the vCPU,
 the KVM VM, guest RAM, the image, and the guest's dialed channels

@@ -33,7 +33,10 @@ and sendto, and cut at sendmsg, as Linux's), so none past it is copied.
 Internet sockets go to the VMM at the socket level, as gVisor's host
 network and libkrun's TSI do: the VMM holds a host socket for each
 connection, so the host's TCP/IP does the protocol, and there is no
-network stack in the guest and no network card. `nook` gives every run
+network stack in the guest and no network card. A program's sockaddr
+goes to the host's calls as the program gave it (the VMM reads only a
+dial's family: an internet socket), and a datagram's sender comes back
+as the host's recvfrom wrote it. `nook` gives every run
 the network, as Docker gives a container by default, and no option takes
 it away (an RL episode that must repeat exactly replays its journal, or
 uses no network). The calls are `vmm.md`'s: a connection is a channel

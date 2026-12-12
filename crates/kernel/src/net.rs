@@ -15,11 +15,11 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use kernook_abi::{
     DIAL, DIAL_AGAIN, DIAL_DATAGRAM, DIAL_STREAM, EDGE, FIRST_DIALED, FOREVER, HANGUP,
-    HANGUP_CLOSE, MAX_RECV, RECV, SEND, SOCKADDR_IN_SIZE, SOCKADDR_IN6_SIZE,
+    HANGUP_CLOSE, MAX_RECV, RECV, SEND, SOCKADDR_IN6_SIZE,
 };
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::{POLLHUP, POLLIN, POLLOUT};
-use linux_raw_sys::net::{AF_INET, MSG_PEEK, SOCK_STREAM};
+use linux_raw_sys::net::{AF_INET, MSG_PEEK, SOCK_STREAM, sockaddr_in};
 
 /// The channels dialed, each with when it had its last edge (WAIT's
 /// EDGE), for EPOLLET: an edge on a channel ready already is new bytes
@@ -80,10 +80,11 @@ impl Outbound {
     }
 
     /// A datagram socket's channel, dialed at its first send or connect,
-    /// for its family only: its sends name where to.
+    /// for its family only (a sockaddr's first field): its sends name
+    /// where to.
     fn datagram_channel(&mut self) -> Result<u32> {
         if self.channel.is_none() {
-            self.dial(&socket::any_addr(self.family))?;
+            self.dial(&(self.family as u16).to_le_bytes())?;
         }
         Ok(self.channel.unwrap())
     }
@@ -169,7 +170,8 @@ impl Outbound {
                     out[got..got + n].copy_from_slice(&bytes[..n]);
                     if !self.stream {
                         let v4 = socket::is_family(from, AF_INET);
-                        let from = from[..if v4 { SOCKADDR_IN_SIZE } else { from_len }].to_vec();
+                        let from =
+                            from[..if v4 { size_of::<sockaddr_in>() } else { from_len }].to_vec();
                         return Ok(Received { len: n as u64, from, passed: Default::default() });
                     }
                     n

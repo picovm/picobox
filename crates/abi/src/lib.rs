@@ -35,8 +35,8 @@
 //! ```text
 //! DIAL     channel: a free one, >= FIRST_DIALED, the guest's choice;
 //!          flags: DIAL_STREAM (TCP) or DIAL_DATAGRAM (UDP); data: a
-//!          sockaddr, the peer (a datagram channel's: only its family
-//!          counts). Result: 0 (a stream's connect goes on in the
+//!          sockaddr, the peer (a datagram channel's: its family alone,
+//!          a u16). Result: 0 (a stream's connect goes on in the
 //!          background), or -errno (no channel then). With flags
 //!          DIAL_AGAIN, on a stream dialed: how its connect goes, as
 //!          Linux's repeated connect answers it (-EALREADY going on, 0 or
@@ -75,16 +75,14 @@
 //! HANGUP_CLOSE, 0). Output and RELEASE answer how many bytes they took. Only answers
 //! that bring something from outside carry the host's time: a WAIT's, and
 //! a RECV's that isn't -errno; the rest, 0. errnos are
-//! Linux's, and so are sockaddrs (sockaddr_in and sockaddr_in6, which
-//! `parse_sockaddr` reads for both sides).
+//! Linux's, and so are sockaddrs (sockaddr_in and sockaddr_in6, which go
+//! between the guest and the host's calls as they are).
 //!
 //! Last, the CPU state both sides set up: the kernel's segment selectors,
 //! rflags' reserved bit, the extended state (XCR0), and the MSRs syscall
 //! uses.
 
 #![no_std]
-
-use core::net::{IpAddr, SocketAddr};
 
 // ## The memory map
 
@@ -235,6 +233,8 @@ pub const REQUEST_HEAD: usize = size_of::<Request>();
 pub const ANSWER_HEAD: usize = size_of::<Answer>();
 /// The most one RECV brings, past a datagram's sender.
 pub const MAX_RECV: usize = HYPERCALL_BUF_SIZE - ANSWER_HEAD - SOCKADDR_IN6_SIZE;
+/// A RECV's room for a datagram's sender: a sockaddr_in6's size.
+pub const SOCKADDR_IN6_SIZE: usize = 28;
 
 /// The head at the start of `buf`.
 pub fn read_head<T>(buf: &[u8]) -> T {
@@ -244,55 +244,6 @@ pub fn read_head<T>(buf: &[u8]) -> T {
 /// Put `head` at the start of `buf`; its data follows.
 pub fn write_head<T>(buf: &mut [u8], head: T) {
     unsafe { buf[..size_of::<T>()].as_mut_ptr().cast::<T>().write_unaligned(head) }
-}
-
-// ## Internet sockaddrs: code both sides share, not interface
-
-// Linux's internet sockaddrs, as programs give them: the family (u16),
-// the port (big-endian) at the same place in both, and the address at its
-// place in each.
-const AF_INET: u16 = 2;
-const AF_INET6: u16 = 10;
-pub const SIN_PORT: usize = 2;
-pub const SIN_ADDR: usize = 4;
-pub const SIN6_ADDR: usize = 8;
-/// Linux takes no shorter sockaddr_in (and a sockaddr_in6 through its
-/// address, without its scope id).
-pub const SOCKADDR_IN_SIZE: usize = 16;
-pub const SOCKADDR_IN6_SIZE: usize = 28;
-
-/// What a sockaddr_in or sockaddr_in6 says, or None (another family, or
-/// shorter than Linux takes): for the kernel's sockets and the VMM's.
-pub fn parse_sockaddr(sa: &[u8]) -> Option<SocketAddr> {
-    let port = u16::from_be_bytes(*sa.get(SIN_PORT..)?.first_chunk()?);
-    let ip = match u16::from_le_bytes(*sa.first_chunk()?) {
-        AF_INET if sa.len() >= SOCKADDR_IN_SIZE => {
-            IpAddr::from(*sa.get(SIN_ADDR..)?.first_chunk::<4>()?)
-        }
-        AF_INET6 => IpAddr::from(*sa.get(SIN6_ADDR..)?.first_chunk::<16>()?),
-        _ => return None,
-    };
-    Some(SocketAddr::new(ip, port))
-}
-
-/// `at` as Linux's sockaddr: a sockaddr_in or a sockaddr_in6, and its
-/// length.
-pub fn to_sockaddr(at: SocketAddr) -> ([u8; SOCKADDR_IN6_SIZE], usize) {
-    let mut sa = [0; SOCKADDR_IN6_SIZE];
-    sa[SIN_PORT..SIN_PORT + 2].copy_from_slice(&at.port().to_be_bytes());
-    let len = match at.ip() {
-        IpAddr::V4(v4) => {
-            sa[..2].copy_from_slice(&AF_INET.to_le_bytes());
-            sa[SIN_ADDR..SIN_ADDR + 4].copy_from_slice(&v4.octets());
-            SOCKADDR_IN_SIZE
-        }
-        IpAddr::V6(v6) => {
-            sa[..2].copy_from_slice(&AF_INET6.to_le_bytes());
-            sa[SIN6_ADDR..SIN6_ADDR + 16].copy_from_slice(&v6.octets());
-            SOCKADDR_IN6_SIZE
-        }
-    };
-    (sa, len)
 }
 
 // ## The CPU
