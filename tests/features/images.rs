@@ -309,8 +309,10 @@ fn maps_cost_alike(path: &str) {
     let files = names.iter().map(|n| (&n[..], File(b"", 0o644)));
     let (big, small) = (format!("big/{path}"), format!("small/{path}"));
     let files: Vec<_> = files.chain([(&big[..], page), (&small[..], page)]).collect();
-    layers.push(layer_of("maps-dirs", &files));
-    let layers = with_meta("maps-dirs", layers);
+    // Each test its own image: the two run at once in this binary.
+    let name = format!("maps-dirs-{}", path.replace('/', "-"));
+    layers.push(layer_of(&name, &files));
+    let layers = with_meta(&name, layers);
     let script = "import mmap, os, sys
 fds = [os.open(path, os.O_RDONLY) for path in (sys.argv[1], '/etc/passwd')]
 maps = [mmap.mmap(fds[i % 2], 4096 * (1 - i % 2), prot=mmap.PROT_READ) for i in range(500)]
