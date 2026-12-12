@@ -102,6 +102,7 @@ pub fn translate(nr: u32, a: [u64; 6]) -> (u32, [u64; 6]) {
         __NR_chmod => (__NR_fchmodat, [cwd, a[0], a[1], 0, 0, 0]),
         __NR_dup2 => (__NR_dup3, [a[0], a[1], 0, 0, 0, 0]),
         __NR_pipe => (__NR_pipe2, [a[0], 0, 0, 0, 0, 0]),
+        __NR_link => (__NR_linkat, [cwd, a[0], cwd, a[1], 0, 0]),
         __NR_fork => (__NR_clone, [SIGCHLD as u64, 0, 0, 0, 0, 0]),
         __NR_vfork => (
             __NR_clone,

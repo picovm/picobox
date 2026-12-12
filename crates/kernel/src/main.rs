@@ -138,6 +138,7 @@ fn syscall(frame: &mut TrapFrame) {
         __NR_mkdirat => file::mkdirat(a0, a1, a2),
         __NR_symlinkat => file::symlinkat(a0, a1, a2),
         __NR_unlinkat => file::unlinkat(a0, a1, a2),
+        __NR_linkat => file::linkat(a0, a1, a2, a3, a4),
         __NR_renameat => file::renameat(a0, a1, a2, a3),
         __NR_fchmodat => file::fchmodat(a0, a1, a2),
         __NR_umask => file::umask(a0),
@@ -170,6 +171,7 @@ fn syscall(frame: &mut TrapFrame) {
         __NR_rt_sigprocmask => sys::rt_sigprocmask(a2, a3),
         __NR_set_tid_address | __NR_getpid | __NR_gettid => proc::getpid(),
         __NR_getppid => proc::getppid(),
+        __NR_setsid => proc::getpid(), // one session, but each leader's id is its pid
         __NR_getuid | __NR_geteuid | __NR_getgid | __NR_getegid => Ok(0), // root
         __NR_clone => proc::clone(frame, a0, a1, a2, a3, a4),
         __NR_execve => proc::execve(frame, a0, a1, a2),

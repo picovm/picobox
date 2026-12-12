@@ -89,13 +89,14 @@ impl Drop for Mmap {
 
 /// Run `cmd` (argv) with environment `env` in a fresh VM whose file system
 /// is `image` (worldline-image format), sending its output to `console`.
-/// Kernel messages go to stderr. An image from `Mmap::image` is used in
+/// Kernel messages go to `log`. An image from `Mmap::image` is used in
 /// place; any other is copied into page-aligned memory first.
 pub fn run(
     image: &[u8],
     cmd: &[&str],
     env: &[&str],
     console: &mut dyn Write,
+    log: &mut dyn Write,
 ) -> Result<Exit, Box<dyn Error>> {
     // Guest memory: declared first so that it outlives the VM.
     let mut ram = Mmap::anon(RAM_SIZE as usize)?;
@@ -151,7 +152,7 @@ pub fn run(
                 let len = len.min(worldline_abi::CONSOLE_BUF_SIZE);
                 console.write_all(&ram[CONSOLE_BUF as usize..][..len])?
             }
-            VcpuExit::MmioWrite(LOG, data) => eprint!("{}", String::from_utf8_lossy(data)),
+            VcpuExit::MmioWrite(LOG, data) => log.write_all(data)?,
             VcpuExit::MmioWrite(EXIT, data) => return Ok(Exit::Code(data[0])),
             VcpuExit::MmioWrite(PANIC, _) => return Ok(Exit::KernelPanic),
             exit => return Err(format!("unexpected VM exit: {exit:?}").into()),

@@ -97,7 +97,8 @@ and the fd table. After each syscall, if the current process can't go on
 (blocked, exited, or a vfork parent), the next one that can runs, in
 round-robin order.
 
-`fork`, `vfork`, and `clone` without `CLONE_VM` create a process (threads
+`setsid` returns the pid (there is one session). `fork`, `vfork`, and
+`clone` without `CLONE_VM` create a process (threads
 are not supported); a vfork parent waits until its child execs or exits.
 `execve` replaces the program after checking it can (errors leave the old
 one); fds marked close-on-exec are closed. `exit` frees the process's
@@ -111,7 +112,8 @@ One in-memory tree that starts as the image and fills in lazily: a
 directory's entries are read from the image the first time it is used, and
 a file's data points into the image until its first write copies it into
 the heap. Deleting removes the node, so there is no overlay and no
-whiteouts, and the tree, being guest memory, will fork with the VM. Inode
+whiteouts; a hard link is a second name for the same node, which counts
+its names, and the tree, being guest memory, will fork with the VM. Inode
 numbers are image entry indices, then a counter; directory order is by
 name. `/dev/null` is added at boot.
 

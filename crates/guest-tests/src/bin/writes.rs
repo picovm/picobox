@@ -70,6 +70,10 @@ fn main() -> u64 {
     guest::close(fd);
     show(c"data/hello.txt");
 
+    // Renaming replaces an existing file, as git does with lock files.
+    let fd = new(c"data/w/b.txt", O_CREAT | O_WRONLY);
+    guest::write(fd, b"replaced");
+    guest::close(fd);
     let rename = syscall4(
         __NR_renameat,
         AT_FDCWD as u64,
@@ -80,6 +84,22 @@ fn main() -> u64 {
     println!("rename: {rename}");
     println!("old name: {}", -guest::open(c"data/w/a.txt", O_RDONLY));
     show(c"data/w/b.txt");
+
+    // A hard link: two names, one file.
+    let link = syscall4(
+        __NR_linkat,
+        AT_FDCWD as u64,
+        c"data/w/b.txt".as_ptr() as u64,
+        AT_FDCWD as u64,
+        c"data/w/c.txt".as_ptr() as u64,
+    );
+    let nlink = guest::stat(c"data/w/c.txt", 0).map(|st| st.st_nlink);
+    println!("link: {link}, links: {nlink:?}");
+    at(__NR_unlinkat, c"data/w/c.txt", 0);
+    println!(
+        "links after unlink: {:?}",
+        guest::stat(c"data/w/b.txt", 0).map(|st| st.st_nlink)
+    );
 
     // Relative paths after chdir.
     println!(

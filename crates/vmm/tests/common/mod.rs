@@ -13,18 +13,25 @@ pub struct Outcome {
 
 /// Run `cmd` on `image` in the VM twice; both runs must match exactly.
 pub fn vm(image: &[u8], cmd: &[&str]) -> Outcome {
+    vm_log(image, cmd).0
+}
+
+/// The same, with the kernel's messages.
+pub fn vm_log(image: &[u8], cmd: &[&str]) -> (Outcome, String) {
     let run = || {
-        let mut output = Vec::new();
-        let exit = worldline_vmm::run(image, cmd, &[PATH], &mut output).unwrap();
-        Outcome {
-            output: String::from_utf8_lossy(&output).into(),
-            exit,
-        }
+        let (mut output, mut log) = (Vec::new(), Vec::new());
+        let exit = worldline_vmm::run(image, cmd, &[PATH], &mut output, &mut log).unwrap();
+        let output = String::from_utf8_lossy(&output).into();
+        (
+            Outcome { output, exit },
+            String::from_utf8_lossy(&log).into_owned(),
+        )
     };
     let first = run();
     assert_eq!(first, run(), "{cmd:?}: two runs in the VM differ");
     // Shown for failing tests, or all with `-- --nocapture`.
-    print!("$ {}\n{}[{:?}]\n", cmd.join(" "), first.output, first.exit);
+    let (out, log) = &first;
+    print!("$ {}\n{}{log}[{:?}]\n", cmd.join(" "), out.output, out.exit);
     first
 }
 

@@ -408,6 +408,14 @@ pub fn symlinkat(target: u64, dirfd: u64, path: u64) -> Result<u64> {
     Ok(0)
 }
 
+pub fn linkat(olddirfd: u64, old: u64, newdirfd: u64, new: u64, flags: u64) -> Result<u64> {
+    let follow = flags as u32 & AT_SYMLINK_FOLLOW != 0;
+    let node = lookup(olddirfd, user_cstr(old)?, follow)?;
+    let (dir, name) = parent_of(newdirfd, new)?;
+    fs::link(&node, &dir, &name)?;
+    Ok(0)
+}
+
 pub fn unlinkat(dirfd: u64, path: u64, flags: u64) -> Result<u64> {
     let (dir, name) = parent_of(dirfd, path)?;
     fs::remove(&dir, &name, flags as u32 & AT_REMOVEDIR != 0)?;

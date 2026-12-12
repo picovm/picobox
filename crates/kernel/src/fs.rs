@@ -277,9 +277,24 @@ pub fn remove(dir: &NodeRef, name: &[u8], want_dir: bool) -> Result<()> {
     Ok(())
 }
 
+/// A new name for `node`.
+pub fn link(node: &NodeRef, dir: &NodeRef, name: &[u8]) -> Result<()> {
+    if is_dir(node) {
+        return Err(EPERM);
+    }
+    let mut entries = entries(dir)?;
+    if entries.contains_key(name) {
+        return Err(EEXIST);
+    }
+    entries.insert(name.to_vec(), node.clone());
+    node.borrow_mut().nlink += 1;
+    Ok(())
+}
+
 pub fn rename(from: &NodeRef, old: &[u8], to: &NodeRef, new: &[u8]) -> Result<()> {
     let node = entries(from)?.get(old).cloned().ok_or(ENOENT)?;
-    if let Some(existing) = entries(to)?.get(new).cloned() {
+    let existing = entries(to)?.get(new).cloned(); // not in the `if let`: that would keep `to` borrowed
+    if let Some(existing) = existing {
         if Rc::ptr_eq(&existing, &node) {
             return Ok(());
         }
