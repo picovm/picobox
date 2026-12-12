@@ -1423,6 +1423,37 @@ fn a_bad_manifest_fails_the_load() {
     std::fs::remove_dir_all(&home).unwrap();
 }
 
+/// A load named with a digest (`name@sha256:...`) is of that manifest:
+/// one of another fails and names nothing; the manifest's own is named.
+#[test]
+fn a_pinned_load_is_of_its_digest() {
+    let home = std::env::temp_dir().join(format!("nook-pinned-load-{}", std::process::id()));
+    let sha256 = |bytes: &[u8]| -> String {
+        let digest = ring::digest::digest(&ring::digest::SHA256, bytes);
+        digest.as_ref().iter().map(|b| format!("{b:02x}")).collect()
+    };
+    let config = br#"{"config":{}}"#;
+    let manifest = format!(r#"{{"layers":[],"config":{{"digest":"sha256:{}"}}}}"#, sha256(config));
+    let hex = sha256(manifest.as_bytes());
+    let files = vec![
+        (format!("blobs/sha256/{}", sha256(config)), config.to_vec()),
+        (format!("blobs/sha256/{hex}"), manifest.clone().into_bytes()),
+    ];
+    let media_type = serde_json::json!("application/vnd.oci.image.manifest.v1+json");
+    let save = docker_save(&media_type, &hex, manifest.len(), files);
+    let other = format!("localhost/pinned@sha256:{}", sha256(b"other"));
+    let loaded = load(&home, &other, &save);
+    let why = String::from_utf8_lossy(&loaded.stderr);
+    assert_eq!(loaded.status.code(), Some(1), "{why}");
+    let store = home.join(".local/share/kernook");
+    assert_eq!(cli::store::resolve(&store, &other).unwrap(), None, "named");
+    let own = format!("localhost/pinned@sha256:{hex}");
+    let loaded = load(&home, &own, &save);
+    assert!(loaded.status.success(), "{}", String::from_utf8_lossy(&loaded.stderr));
+    assert_eq!(cli::store::resolve(&store, &own).unwrap(), Some(hex));
+    std::fs::remove_dir_all(&home).unwrap();
+}
+
 /// `nook run -d args`, with the `nook` at `nook`: a new environment.
 fn start(nook: &std::path::Path, args: &[&str]) -> io::Result<cli::env::Env> {
     let run = Command::new(nook).args(["run", "-d"]).args(args).output()?;

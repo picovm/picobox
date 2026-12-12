@@ -118,11 +118,13 @@ fn write_names(data: &Path, names: &[(String, String)]) -> Result<(), Box<dyn Er
 /// `save` (an OCI layout as a tar, its one manifest the image's), its
 /// blobs that aren't here written into the store's as they come, each
 /// checked against its digest (a stream cut short ends in a short entry,
-/// not an error), and its manifest named `reference`, as a pull names it,
-/// once all it names is here (a `gc` at once may have taken a blob before
-/// it was named: then it fails, to be loaded again).
+/// not an error), and its manifest named `reference`, as a pull names it
+/// (a reference with a digest must be the manifest's), once all it names
+/// is here (a `gc` at once may have taken a blob before it was named: then
+/// it fails, to be loaded again).
 pub fn load(data: &Path, save: impl Read, reference: &str) -> Result<(), Box<dyn Error>> {
-    let reference = qualified(reference)?;
+    let parsed = Reference::parse(reference)?;
+    let reference = parsed.qualified();
     fs::create_dir_all(data.join("oci/blobs/sha256"))?;
     let mut index = None;
     for entry in tar::Archive::new(save).entries()? {
@@ -143,6 +145,9 @@ pub fn load(data: &Path, save: impl Read, reference: &str) -> Result<(), Box<dyn
     let index = index.ok_or("no index.json: not what docker save writes")?;
     let digest = index["manifests"][0]["digest"].as_str().ok_or("a manifest without a digest")?;
     let hex = sha256_hex(digest)?;
+    if parsed.version.starts_with("sha256:") && parsed.version != digest {
+        return Err(format!("{reference}: what was loaded is {digest}").into());
+    }
     let _lock = lock_names(data)?;
     if !complete(data, hex)? {
         return Err(format!("{reference}: a blob it names is gone: load it again").into());
