@@ -43,18 +43,22 @@ impl Env {
     /// added to the environment's variables, `stdin` its input, sent as it
     /// is read, writing its output to `out` and its errors to `err` as they
     /// come; returns its exit code and the journal
-    /// position after it (`Server::at`).
+    /// position after it (`Server::at`). With `terminal`, its rows and
+    /// columns, it runs on a terminal of that size (`nook exec -t`): `stdin`
+    /// is typed there, and what it shows, its output and errors, is `out`'s.
+    #[allow(clippy::too_many_arguments)] // an exec's parts, each its own
     pub fn exec(
         &self,
         cwd: &str,
         argv: &[String],
         env: &[String],
+        terminal: Option<[u16; 2]>,
         mut stdin: Box<dyn Read + Send>,
         out: &mut dyn Write,
         err: &mut dyn Write,
     ) -> io::Result<(i32, u64)> {
         let mut s = connect(&self.socket)?;
-        s.write_all(&protocol::exec(cwd, argv, env)?)?;
+        s.write_all(&protocol::exec(cwd, argv, env, terminal)?)?;
         // Its stdin, on a thread of its own, so its output never waits for
         // it, in STDIN messages, an empty one last; it ends early once the
         // connection does (the command ended without reading it all).

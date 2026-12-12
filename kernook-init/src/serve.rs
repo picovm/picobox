@@ -1,5 +1,5 @@
-//! `nook run -d`'s pid 1: the commands, their stdin and signals, and the
-//! orphans' reaping.
+//! `nook run -d`'s pid 1: the commands, their stdin, terminals and
+//! signals, and the orphans' reaping.
 
 use crate::Memory;
 use crate::spawn::*;
@@ -7,13 +7,17 @@ use crate::sys::*;
 use kernook_init::*;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
+use linux_raw_sys::ioctl::{TIOCGPTN, TIOCSWINSZ};
 
-/// The command running: its pid, its stdin's pipe while it is open, and
-/// the STDIN message on its way to that pipe.
+/// The command running: its pid, its stdin's pipe while it is open (a
+/// TERMINAL's: its terminal's master, a dup of it), the STDIN message on
+/// its way there, and a TERMINAL's master, what it shows read to fd 1,
+/// until its end.
 struct Child {
     pid: isize,
     stdin: Option<usize>,
     feeding: Feeding,
+    master: Option<usize>,
 }
 
 /// A STDIN message on its way to a pipe: its bytes still on CONTROL, and
@@ -63,9 +67,10 @@ pub fn serve(memory: &mut Memory) -> ! {
             if let Some(mut command) = running.take_if(|command| command.pid == pid) {
                 // Its stdin's pipe closed and the rest of a STDIN message
                 // for it dropped, so CONTROL's next byte is the next
-                // message's.
+                // message's; what its terminal still shows sent first.
                 end_input(&mut command);
                 drop_bytes(command.feeding.left, &mut memory.chunk);
+                end_terminal(&mut command);
                 let code = match status & 0x7f {
                     0 => (status >> 8) & 0xff,
                     sig => 128 + sig,
@@ -105,17 +110,23 @@ pub fn serve(memory: &mut Memory) -> ! {
             }
             continue;
         }
-        // Nothing yet (EAGAIN): wait for it, room in the pipe, or a child's
-        // end (EINTR).
+        // Nothing yet (EAGAIN): wait for it, room in the pipe, what a
+        // terminal shows, or a child's end (EINTR).
         let pipe = running.as_ref().filter(|_| feeding).and_then(|command| command.stdin);
-        let mut fds =
-            [pollfd(CONTROL as i32, POLLIN), pollfd(pipe.map_or(-1, |fd| fd as i32), POLLOUT)];
+        let master = running.as_ref().and_then(|command| command.master);
+        let mut fds = [
+            pollfd(CONTROL as i32, POLLIN),
+            pollfd(pipe.map_or(-1, |fd| fd as i32), POLLOUT),
+            pollfd(master.map_or(-1, |fd| fd as i32), POLLIN),
+        ];
         let unmasked: u64 = 0;
-        syscall(__NR_ppoll, [fds.as_mut_ptr() as usize, 2, 0, &raw const unmasked as usize, 8, 0]);
-        if fds[1].revents != 0
-            && let Some(command) = &mut running
-        {
+        syscall(__NR_ppoll, [fds.as_mut_ptr() as usize, 3, 0, &raw const unmasked as usize, 8, 0]);
+        let Some(command) = &mut running else { continue };
+        if fds[1].revents != 0 {
             feed(command, &mut memory.chunk);
+        }
+        if fds[2].revents != 0 {
+            show(command);
         }
     }
 }
@@ -132,15 +143,23 @@ fn signal_group(pid: isize, signal: usize) {
 /// An EXEC's command started, its message `len` long: None if it can't be
 /// (its strings past an exec's room, or more of them than its pointer
 /// arrays hold: E2BIG's 126; a message shorter than its counts, or whose
-/// counts don't hold: 126 too; no process).
+/// counts don't hold: 126 too; no process, or no terminal for a
+/// TERMINAL's).
 fn start(memory: &mut Memory, len: usize, base_envc: usize, null: usize) -> Option<Child> {
-    if !(FLAGS + COUNTS..=memory.exec.len()).contains(&len) {
+    if len > memory.exec.len() {
         drop_bytes(len, &mut memory.chunk);
         exited(126);
         return None;
     }
     read_exact(&mut memory.exec[..len]);
-    let payload = &memory.exec[FLAGS..len];
+    let terminal = memory.exec[0] & TERMINAL != 0;
+    let at = if terminal { FLAGS + SIZE } else { FLAGS };
+    if len < at + COUNTS {
+        exited(126);
+        return None;
+    }
+    let size = &memory.exec[FLAGS..at];
+    let payload = &memory.exec[at..len];
     let (argc, envc, strings) = command(payload);
     // More pointers than its arrays hold, the environment's variables too.
     let too_many = argc >= memory.argv.len() || envc + base_envc >= memory.envp.len();
@@ -164,32 +183,99 @@ fn start(memory: &mut Memory, len: usize, base_envc: usize, null: usize) -> Opti
         }
     }
     memory.envp[n] = 0;
-    // Its stdin a pipe init feeds (or /dev/null if none can be made).
-    let mut ends = [0u32; 2];
-    let flags = (O_CLOEXEC | O_NONBLOCK) as usize;
-    let piped = syscall(__NR_pipe2, [ends.as_mut_ptr() as usize, flags, 0, 0, 0, 0]) == 0;
-    let [read, write] = ends.map(|fd| fd as usize);
-    if piped {
-        // Its read end blocking, as a shell's pipe is.
-        syscall(__NR_fcntl, [read, F_SETFL as usize, 0, 0, 0, 0]);
-    }
-    let stdio = Stdio::Stdin(if piped { read } else { null });
-    let (argv, envp) = (memory.argv.as_ptr(), memory.envp.as_ptr());
-    let mut command = Child {
-        pid: spawn(&Spawn { argv, envp, cwd, stdio }, &mut memory.stack),
-        stdin: None,
-        feeding: Feeding::default(),
+    // Its stdio a terminal, typed on through a dup of its master; or its
+    // stdin a pipe init feeds (or /dev/null if none can be made). `theirs`,
+    // the child's end, is closed once it has its own.
+    let (stdio, theirs, stdin, master) = match terminal {
+        true => {
+            let Some([master, pts]) = open_terminal(size) else {
+                exited(126);
+                return None;
+            };
+            let typed = syscall(__NR_fcntl, [master, F_DUPFD_CLOEXEC as usize, 0, 0, 0, 0]);
+            (Stdio::Terminal(pts), Some(pts), usize::try_from(typed).ok(), Some(master))
+        }
+        false => match stdin_pipe() {
+            Some([read, write]) => (Stdio::Stdin(read), Some(read), Some(write), None),
+            None => (Stdio::Stdin(null), None, None, None),
+        },
     };
-    if piped {
-        close(read);
-        command.stdin = Some(write);
+    let (argv, envp) = (memory.argv.as_ptr(), memory.envp.as_ptr());
+    let pid = spawn(&Spawn { argv, envp, cwd, stdio }, &mut memory.stack);
+    if let Some(fd) = theirs {
+        close(fd);
     }
+    let mut command = Child { pid, stdin, feeding: Feeding::default(), master };
     if command.pid < 0 {
         end_input(&mut command);
+        end_terminal(&mut command);
         exited(126);
         return None;
     }
     Some(command)
+}
+
+/// A pipe for a command's stdin, its ends: the read end blocking, as a
+/// shell's pipe is; the write end, init's, non-blocking.
+fn stdin_pipe() -> Option<[usize; 2]> {
+    let mut ends = [0u32; 2];
+    let flags = (O_CLOEXEC | O_NONBLOCK) as usize;
+    if syscall(__NR_pipe2, [ends.as_mut_ptr() as usize, flags, 0, 0, 0, 0]) < 0 {
+        return None;
+    }
+    let [read, write] = ends.map(|fd| fd as usize);
+    syscall(__NR_fcntl, [read, F_SETFL as usize, 0, 0, 0, 0]);
+    Some([read, write])
+}
+
+/// A pseudo-terminal of `size` (lib.rs's `SIZE`), its ends: the master,
+/// non-blocking, and the terminal end, /dev/pts/N; none if either can't
+/// be opened.
+fn open_terminal(size: &[u8]) -> Option<[usize; 2]> {
+    let flags = (O_RDWR | O_NOCTTY | O_CLOEXEC) as usize;
+    let ptmx = c"/dev/ptmx".as_ptr() as usize;
+    let master = syscall(__NR_open, [ptmx, flags | O_NONBLOCK as usize, 0, 0, 0, 0]);
+    let master = usize::try_from(master).ok()?;
+    let u16_at = |i: usize| u16::from_le_bytes([size[i], size[i + 1]]);
+    let winsize = [u16_at(0), u16_at(2), 0, 0]; // rows, columns, and no pixels
+    syscall(__NR_ioctl, [master, TIOCSWINSZ as usize, winsize.as_ptr() as usize, 0, 0, 0]);
+    let mut n = 0u32;
+    if syscall(__NR_ioctl, [master, TIOCGPTN as usize, &raw mut n as usize, 0, 0, 0]) < 0 {
+        close(master);
+        return None;
+    }
+    // "/dev/pts/", N's digits (a u32's ten at most), the NUL.
+    let mut path = [0u8; 20];
+    let prefix = b"/dev/pts/";
+    path[..prefix.len()].copy_from_slice(prefix);
+    let digits = n.checked_ilog10().unwrap_or(0) as usize + 1;
+    let mut rest = n;
+    for at in (prefix.len()..prefix.len() + digits).rev() {
+        path[at] = b'0' + (rest % 10) as u8;
+        rest /= 10;
+    }
+    let pts = syscall(__NR_open, [path.as_ptr() as usize, flags, 0, 0, 0, 0]);
+    let Ok(pts) = usize::try_from(pts) else {
+        close(master);
+        return None;
+    };
+    Some([master, pts])
+}
+
+/// A chunk of what the command's terminal shows, written to fd 1 (its
+/// stdout); whether there was any. Its master closed once it can't be
+/// read (EIO: no terminal end open), or with none, nothing.
+fn show(command: &mut Child) -> bool {
+    let Some(master) = command.master else { return false };
+    let mut chunk = [0u8; 4096];
+    let n = syscall(__NR_read, [master, chunk.as_mut_ptr() as usize, chunk.len(), 0, 0, 0]);
+    if n > 0 {
+        write_all(1, &chunk[..n as usize]);
+    } else if n != -(EAGAIN as isize) {
+        close(master);
+        command.master = None;
+    }
+    n > 0
 }
 
 /// Write what the pipe takes of the STDIN message being fed, read from
@@ -219,6 +305,20 @@ fn feed(child: &mut Child, chunk: &mut [u8]) {
     }
     if !child.feeding.going() {
         taken();
+    }
+}
+
+/// What the command's terminal still shows sent, and its master closed.
+fn end_terminal(command: &mut Child) {
+    // At most what it holds, 64 KiB: a job left writing there would keep
+    // it from ever emptying.
+    for _ in 0..16 {
+        if !show(command) {
+            break;
+        }
+    }
+    if let Some(master) = command.master.take() {
+        close(master);
     }
 }
 

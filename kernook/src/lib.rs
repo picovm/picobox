@@ -98,7 +98,7 @@ impl Run {
     /// at `meta` (past its layers), the kernel logging as `log` says.
     pub fn boot_block(&self, meta: u64, log: bool) -> Vec<u8> {
         let flags = if self.serve { kernook_init::BACKGROUND } else { 0 };
-        let entry = exec_message(flags, &self.cwd, &self.cmd, &self.env);
+        let entry = exec_message(&[flags], &self.cwd, &self.cmd, &self.env);
         let head = Boot {
             meta,
             boot_time_ns: self.boot_time_ns,
@@ -111,18 +111,19 @@ impl Run {
     }
 }
 
-/// An EXEC for our init (kernook-init's): its `flags`, then a command's
-/// payload, its directory `cwd`, `argv`, and its variables `env`.
-pub fn exec_message(flags: u8, cwd: &str, argv: &[String], env: &[String]) -> Vec<u8> {
+/// An EXEC for our init (kernook-init's): its `options` (its flags, and
+/// with TERMINAL a terminal's size), then a command's payload, its
+/// directory `cwd`, `argv`, and its variables `env`.
+pub fn exec_message(options: &[u8], cwd: &str, argv: &[String], env: &[String]) -> Vec<u8> {
     let mut strings = Vec::new();
     for s in [cwd].into_iter().chain(argv.iter().chain(env).map(String::as_str)) {
         strings.extend(s.as_bytes());
         strings.push(0);
     }
     let counts = [argv.len(), env.len()].map(|n| (n as u32).to_le_bytes());
-    let len = kernook_init::FLAGS + kernook_init::COUNTS + strings.len();
+    let len = options.len() + kernook_init::COUNTS + strings.len();
     let head = kernook_init::head(kernook_init::EXEC, len);
-    [&head[..], &[flags], counts.as_flattened(), &strings].concat()
+    [&head[..], options, counts.as_flattened(), &strings].concat()
 }
 
 /// A fresh VM, with our kernel, to do `run` on an image's files `layers`

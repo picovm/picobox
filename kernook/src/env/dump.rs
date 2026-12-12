@@ -42,7 +42,7 @@ impl Env {
         let mut listing = Vec::new();
         let argv = dump(&["--changed", "/"]);
         let ran = File::create(&aside).and_then(|mut out| {
-            copy.exec("/", &argv, &[], Box::new(io::empty()), &mut out, &mut listing)
+            copy.exec("/", &argv, &[], None, Box::new(io::empty()), &mut out, &mut listing)
         });
         let stopped = copy.stop();
         let commit = |dump| oci::commit(data, &base, reference, dump, &listing);
@@ -63,7 +63,7 @@ impl Env {
         let argv = dump(&[path]);
         std::thread::scope(|s| {
             let unpacking = s.spawn(|| unpack(tar, path, dest).map_err(|e| e.to_string()));
-            let ran = self.exec("/", &argv, &[], Box::new(io::empty()), &mut out, &mut err);
+            let ran = self.exec("/", &argv, &[], None, Box::new(io::empty()), &mut out, &mut err);
             drop(out); // the tar's end, for `unpack`
             let unpacked = unpacking.join().unwrap();
             // A dump that failed cut its tar short; an unpack that failed

@@ -324,11 +324,13 @@ arguments. A live environment's program is a small shell script that
 reads commands on stdin and runs them; `nook exec` feeds it over a socket.
 So the kernel knows nothing of environments, and a whole agent session is
 one run: journaled, replayable, and branchable like any other. Commands
-are the interface, as `docker exec`'s: each one a request with no stdin
-and no terminal, its output and exit code the answer, so a step is one
+are the interface, as `docker exec`'s: each one a request, its output
+and exit code the answer, so a step is one
 request with a clear end, where branches, snapshots, and a journal's
-steps fall. An interactive terminal at the interface (`docker exec -t`)
-is left out: its steps would have no end to mark.
+steps fall. An interactive terminal (`nook exec -t`, a user's
+"let's try", 2026-11-15) is a command too, one request ending with its
+command: what is typed comes as its stdin, what the terminal shows as
+its output, its size fixed at its start.
 Inside, programs make their own pseudo-terminals,
 which is how Terminal-Bench's Terminus drives tmux: each
 `send-keys` and `capture-pane` is a command, a step with an end; the

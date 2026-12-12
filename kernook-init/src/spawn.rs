@@ -6,6 +6,7 @@ use crate::sys::*;
 use kernook_init::*;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
+use linux_raw_sys::ioctl::TIOCSCTTY;
 
 /// How a command's process is made: vfork's, which copies nothing and
 /// runs until its exec, or fork's (measured both).
@@ -28,6 +29,9 @@ pub enum Stdio {
     /// A command's: its stdin this fd (a pipe's read end, or /dev/null);
     /// fds 1 and 2 init's.
     Stdin(usize),
+    /// A TERMINAL command's: all three this fd, a pseudo-terminal's
+    /// terminal end, its controlling terminal too.
+    Terminal(usize),
 }
 
 /// A child of `spawn` (made as SPAWN says), on `stack`: its pid.
@@ -39,15 +43,20 @@ pub fn spawn(spawn: &Spawn, stack: &mut [u8]) -> isize {
     unsafe { clone(SPAWN as usize, top, f, arg) }
 }
 
-/// The child: its own process group (a SIGNAL's), its stdio and
-/// directory, its signals unblocked, its program exec'd; or its end with
-/// the code Docker's gives (2: the directory missing, as a shell's `cd`;
-/// else exec's).
+/// The child: its own session and process group (a SIGNAL's; a session,
+/// as a terminal's needs), its stdio and directory, its signals
+/// unblocked, its program exec'd; or its end with the code Docker's gives
+/// (2: the directory missing, as a shell's `cd`; else exec's).
 extern "C" fn child(spawn: &Spawn) -> ! {
-    syscall(__NR_setpgid, [0, 0, 0, 0, 0, 0]);
+    syscall(__NR_setsid, [0, 0, 0, 0, 0, 0]);
     let (stdin, fds) = match spawn.stdio {
         Stdio::Null(null) => (null, 0..3),
         Stdio::Stdin(stdin) => (stdin, 0..1),
+        Stdio::Terminal(pts) => {
+            // Its group the terminal's foreground one: a typed ^C its SIGINT.
+            syscall(__NR_ioctl, [pts, TIOCSCTTY as usize, 0, 0, 0, 0]);
+            (pts, 0..3)
+        }
     };
     for fd in fds {
         syscall(__NR_dup2, [stdin, fd, 0, 0, 0, 0]);

@@ -40,7 +40,8 @@ fn commands() {
     let mut out_half = Both(&both);
     let mut err_half = Both(&both);
     let interleaved = ["sh", "-c", "echo 1; echo 2 >&2; echo 3; echo 4 >&2"].map(String::from);
-    env.exec("", &interleaved, &[], Box::new(io::empty()), &mut out_half, &mut err_half).unwrap();
+    env.exec("", &interleaved, &[], None, Box::new(io::empty()), &mut out_half, &mut err_half)
+        .unwrap();
     assert_eq!(both.into_inner(), b"1\n2\n3\n4\n");
     // Stdin, read or not (the next command still starts where it should),
     // and in a directory that isn't there.
@@ -159,11 +160,14 @@ fn a_malformed_exec_fails_alone() {
     let served = Served::start("malformed");
     // An EXEC (b'x') of no arguments, its strings the directory alone, its
     // arguments' count (past the head, 5, and the flags, 1) made five; and
-    // an EXEC of three bytes, short of its flags and counts' nine.
-    let mut counted = kernook::exec_message(0, "", &[], &[]);
+    // an EXEC of three bytes, short of its flags and counts' nine; and a
+    // TERMINAL's (flags 2) of ten, its size (24x80) and five of its counts'
+    // eight.
+    let mut counted = kernook::exec_message(&[0], "", &[], &[]);
     counted[6] = 5;
     let short = [b'x', 3, 0, 0, 0, 0, 0, 0].to_vec();
-    for ask in [counted, short] {
+    let terminal = [b'x', 10, 0, 0, 0, 2, 24, 0, 80, 0, 0, 0, 0, 0, 0].to_vec();
+    for ask in [counted, short, terminal] {
         let socket = served.dir.join("env.sock");
         let mut s = std::os::unix::net::UnixStream::connect(socket).unwrap();
         s.write_all(&ask).unwrap();
@@ -190,7 +194,7 @@ fn stdin_streams_as_it_comes() {
     let script = r#"read l; echo "got $l"; read m; echo "got $m"; cat; echo end"#;
     let argv = ["sh".to_owned(), "-c".to_owned(), script.to_owned()];
     let mut s = connected(&served);
-    s.write_all(&kernook::exec_message(0, "", &argv, &[])).unwrap();
+    s.write_all(&kernook::exec_message(&[0], "", &argv, &[])).unwrap();
     s.write_all(&stdin(b"a\n")).unwrap();
     assert_eq!(next_reply(&mut s), (b'o', b"got a\n".to_vec()));
     s.write_all(&stdin(b"b\n")).unwrap();
@@ -199,7 +203,7 @@ fn stdin_streams_as_it_comes() {
     assert_eq!(next_reply(&mut s), (b'o', b"end\n".to_vec()));
     assert_eq!(next_reply(&mut s).0, b'x');
     let mut s = connected(&served);
-    s.write_all(&kernook::exec_message(0, "", &["cat".to_owned()], &[])).unwrap();
+    s.write_all(&kernook::exec_message(&[0], "", &["cat".to_owned()], &[])).unwrap();
     s.write_all(&head(b'i', (64 << 10) + 1)).unwrap();
     let mut rest = Vec::new();
     s.read_to_end(&mut rest).unwrap(); // the server lets the client go
@@ -245,7 +249,7 @@ fn exec_variables_add_to_the_images() {
         let vars: Vec<String> = vars.iter().map(|v| v.to_string()).collect();
         let mut out = Vec::new();
         let empty = Box::new(io::empty());
-        served.env.exec("", &argv, &vars, empty, &mut out, &mut io::sink()).unwrap();
+        served.env.exec("", &argv, &vars, None, empty, &mut out, &mut io::sink()).unwrap();
         let out = String::from_utf8(out).unwrap();
         let mut got: Vec<String> = out.lines().map(String::from).collect();
         got.retain(|v| !v.starts_with("SHLVL="));
@@ -284,7 +288,7 @@ fn a_hung_up_client_kills_a_command_that_reads_nothing() {
     // Its sleeps' clock jumps, so it ends only when killed; its stdin
     // held open.
     let argv = ["sh", "-c", "while :; do sleep 1; done"].map(String::from);
-    s.write_all(&kernook::exec_message(0, "", &argv, &[])).unwrap();
+    s.write_all(&kernook::exec_message(&[0], "", &argv, &[])).unwrap();
     let mut to = s.try_clone().unwrap();
     // 8 MiB, more than any pipe and buffer between holds: the writes block.
     let sending = thread::spawn(move || {
@@ -635,7 +639,7 @@ fn streams(env: &Env, cwd: &str, argv: &[&str], stdin: &[u8]) -> (String, String
     let mut out = Vec::new();
     let mut err = Vec::new();
     let stdin = Box::new(io::Cursor::new(stdin.to_vec()));
-    let (code, _) = env.exec(cwd, &argv, &[], stdin, &mut out, &mut err).unwrap();
+    let (code, _) = env.exec(cwd, &argv, &[], None, stdin, &mut out, &mut err).unwrap();
     (String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap(), code)
 }
 
@@ -653,13 +657,13 @@ fn out(s: &str, code: i32) -> (String, i32) {
 fn run_with(env: &Env, cwd: &str, argv: &[&str], stdin: &[u8]) -> i32 {
     let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
     let stdin = Box::new(io::Cursor::new(stdin.to_vec()));
-    env.exec(cwd, &argv, &[], stdin, &mut io::sink(), &mut io::sink()).unwrap().0
+    env.exec(cwd, &argv, &[], None, stdin, &mut io::sink(), &mut io::sink()).unwrap().0
 }
 
 /// A command's output, any bytes.
 fn output(env: &Env, argv: &[&str]) -> Vec<u8> {
     let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
     let mut out = Vec::new();
-    env.exec("", &argv, &[], Box::new(io::empty()), &mut out, &mut io::sink()).unwrap();
+    env.exec("", &argv, &[], None, Box::new(io::empty()), &mut out, &mut io::sink()).unwrap();
     out
 }

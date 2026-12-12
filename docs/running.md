@@ -159,14 +159,14 @@ environment's own command as its child, found down PATH, its stdio
 /dev/null (its output dropped, as `docker run -d` keeps it out of
 `exec`'s), and serves, the environment living on whatever that command
 does, until it is stopped. Serving, init reads an `EXEC` message for
-each command: its flags (none), argv's and the variables' counts, then
+each command: its flags (none, or `TERMINAL`: below), argv's and the variables' counts, then
 the directory (empty: the environment's), the arguments and the
 variables to add (`nook exec -e`'s, the binding's `env`), each
 NUL-ended, the message's length their bound: no
 escaping, as no shell parses it (a NUL in an argument is EINVAL at the
 client, as execve can't pass one). No command waits for the image's.
 Each command is a vfork'd child (`SPAWN`; fork took more instructions)
-in a process group of its own, its fds 1 and 2 init's, the stdout and
+in a session and process group of its own (setsid), its fds 1 and 2 init's, the stdout and
 stderr channels, its output and errors apart, as `docker exec` keeps
 them (a harness that wants them merged merges them: mini-swe-agent on
 its side, our SWE-bench runner in the command, as SWE-bench's evaluator
@@ -179,7 +179,16 @@ then, so a command that reads slowly holds back its client while init
 still reads CONTROL: a hung-up client's SIGKILL never waits behind
 stdin the command doesn't take (without the ack the server queued it
 behind more stdin, the wedge `a_hung_up_client_kills_a_command_that_reads_nothing`
-catches). It runs in the directory asked for, with the environment's
+catches). A command with `TERMINAL` (`nook exec -t`, its size, rows
+and columns as u16s, after the flags) runs on a pseudo-terminal init
+opens (/dev/ptmx, TIOCSWINSZ), /dev/pts/N its stdin, stdout and stderr
+and its controlling terminal (TIOCSCTTY, its group the foreground one: a
+typed ^C is its SIGINT); its STDIN messages are what is typed, written
+to the master (through a dup of it, which an empty STDIN closes, the
+terminal staying), and what the master shows goes out on fd 1, its
+stdout; at its end init reads what the master still holds (64 KiB at
+most: a job left writing there would never let it empty) before the
+EXITED. It runs in the directory asked for, with the environment's
 variables (Docker's: no PWD or OLDPWD of ours; busybox sh's SHLVL is
 its own), found down PATH as execvp finds it. One that can't start ends
 with Docker's codes, unsaid: 2 for a directory missing, 127 for a
@@ -225,9 +234,16 @@ from its original's, and a replayed start's from the replay's), so
 `nook branch <journal> --at` that position starts as the command left
 the environment (`journals.md`). `nook exec --position <file>` writes
 it to the file (a decimal and a newline; nothing if nook fails), not to
-the command's output or errors, which stay docker's; `nook exec -i` sends its own stdin, all of it
-before the command runs, and `nook exec -e` runs the command under
-`env`. A request on the control socket is a step of 0.53 ms (`true`), where a
+the command's output or errors, which stay docker's; `nook exec -i` sends its own stdin as it reads it, and `nook exec -e` runs the command under
+`env`. `nook exec -t` runs it on a terminal (above) of the local
+terminal's size (stdout's, else 24x80); `-it` types on it from the
+local tty, put in raw mode (each key sent as it is typed, the guest's
+terminal echoing and making ^C a SIGINT) and restored on the way out,
+an error's too (not a signal's: a killed `nook` leaves it raw), and
+fails as docker's, "the input device is not a TTY", exit 1, with stdin
+no tty. The size is fixed at the start (no resize). Keystrokes are
+STDIN messages, journaled as any input, so a terminal's session
+replays. A request on the control socket is a step of 0.53 ms (`true`), where a
 `nook exec` process is 1.8, most of the difference nook's own exec to
 main (see the measurements): a harness that keeps one connection saves about
 1.3 ms a step over one that runs `nook exec` per step (Harbor's

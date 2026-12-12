@@ -396,7 +396,7 @@ type Exec = (io::Result<(i32, u64)>, Vec<u8>, Vec<u8>);
 fn exec(env: &env::Env, cwd: &str, argv: &[String], vars: &[String], stdin: &[u8]) -> Exec {
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let stdin = Box::new(std::io::Cursor::new(stdin.to_vec()));
-    let ran = env.exec(cwd, argv, vars, stdin, &mut out, &mut err);
+    let ran = env.exec(cwd, argv, vars, None, stdin, &mut out, &mut err);
     (ran, out, err)
 }
 

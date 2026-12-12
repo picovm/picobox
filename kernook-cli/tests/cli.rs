@@ -892,6 +892,138 @@ fn exec_options() {
     assert_eq!(String::from_utf8(cat.stdout).unwrap(), "in\n");
 }
 
+/// `nook exec -it` from a host pty of 30x100: the guest's command
+/// is on a terminal of that size, what is typed reaches it (the local
+/// tty raw: `\r` goes as itself, the guest's ICRNL making it `\n`), and
+/// its exit code comes back; the host tty is as it was after; and the
+/// recorded session replays.
+#[test]
+fn exec_on_a_terminal() {
+    let journal = format!("{}/terminal-{}.nook", env!("CARGO_TARGET_TMPDIR"), std::process::id());
+    fresh(&journal);
+    let id = nook(&["run", "-d", "--journal", &journal, &pinned("busybox")]);
+    let id = id.trim();
+    let script = "tty; stty size; read line; echo \"got $line\"; exit 3";
+    let terminal = Terminal::new(&["exec", "-it", id, "sh", "-c", script], [30, 100]);
+    terminal.wait_for("30 100\r\n");
+    terminal.type_in(b"hello\r");
+    let (code, shown, restored) = terminal.end();
+    nook(&["stop", id]);
+    assert!(shown.starts_with("/dev/pts/"), "{shown:?}");
+    assert!(shown.contains("\r\n30 100\r\nhello\r\ngot hello\r\n"), "{shown:?}");
+    assert_eq!((code, restored), (Some(3), true));
+    assert!(nook(&["replay", &journal]).contains("got hello"));
+}
+
+/// A ^C typed on `nook exec -it` (the byte 0x03, the local tty raw)
+/// interrupts the command, as a terminal's ISIG does: its group gets
+/// SIGINT, and the code is 128 + 2.
+#[test]
+fn a_typed_interrupt_ends_the_command() {
+    let id = nook(&["run", "-d", &pinned("busybox")]);
+    let id = id.trim();
+    let script = "echo ready; exec sleep 100";
+    let terminal = Terminal::new(&["exec", "-it", id, "sh", "-c", script], [24, 80]);
+    terminal.wait_for("ready");
+    terminal.type_in(b"\x03");
+    let (code, _, restored) = terminal.end();
+    nook(&["stop", id]);
+    assert_eq!((code, restored), (Some(130), true));
+}
+
+/// Docker's cases: `-it` with stdin no tty fails, exit 1; `-t` alone runs
+/// on a terminal with nothing typed, 24x80 when stdout is no tty either.
+#[test]
+fn exec_t_without_a_tty() {
+    let id = nook(&["run", "-d", &pinned("busybox")]);
+    let id = id.trim();
+    let it = nook_command().args(["exec", "-it", id, "true"]).output().unwrap();
+    let t = nook_command().args(["exec", "-t", id, "sh", "-c", "tty; stty size"]).output();
+    let t = t.unwrap();
+    nook(&["stop", id]);
+    let refused = String::from_utf8_lossy(&it.stderr);
+    assert_eq!((refused.trim(), it.status.code()), ("the input device is not a TTY", Some(1)));
+    let shown = String::from_utf8_lossy(&t.stdout);
+    assert!(shown.starts_with("/dev/pts/") && shown.ends_with("\r\n24 80\r\n"), "{shown:?}");
+    assert_eq!(t.status.code(), Some(0));
+}
+
+/// `nook` with a host pty's terminal end as its stdio, what the master
+/// shows read as it comes, and the terminal's modes before it ran.
+struct Terminal {
+    master: std::fs::File,
+    terminal: std::fs::File,
+    before: [libc::tcflag_t; 3],
+    nook: Owned,
+    shown: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    reader: std::thread::JoinHandle<()>,
+}
+
+impl Terminal {
+    fn new(args: &[&str], [rows, cols]: [u16; 2]) -> Terminal {
+        use std::os::fd::FromRawFd;
+        let (mut master, mut terminal) = (0, 0);
+        let size = libc::winsize { ws_row: rows, ws_col: cols, ws_xpixel: 0, ws_ypixel: 0 };
+        let (no_name, no_termios) = (std::ptr::null_mut(), std::ptr::null());
+        // SAFETY: openpty writes the two fds, and reads `size` alone.
+        let opened =
+            unsafe { libc::openpty(&mut master, &mut terminal, no_name, no_termios, &size) };
+        assert_eq!(opened, 0);
+        // SAFETY: two new fds, owned by nothing else.
+        let [master, terminal] =
+            [master, terminal].map(|fd| unsafe { std::fs::File::from_raw_fd(fd) });
+        let before = modes(&terminal);
+        let stdio = || Stdio::from(terminal.try_clone().unwrap());
+        let mut nook = nook_command();
+        nook.args(args).stdin(stdio()).stdout(stdio()).stderr(stdio());
+        let nook = nook.spawn().map(Owned::new).unwrap();
+        let shown = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (mut from, into) = (master.try_clone().unwrap(), shown.clone());
+        let reader = std::thread::spawn(move || {
+            let mut buf = [0; 4096];
+            // Its end: EIO, once no terminal end is open.
+            while let Ok(n @ 1..) = io::Read::read(&mut from, &mut buf) {
+                into.lock().unwrap().extend(&buf[..n]);
+            }
+        });
+        Terminal { master, terminal, before, nook, shown, reader }
+    }
+
+    fn wait_for(&self, text: &str) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !String::from_utf8_lossy(&self.shown.lock().unwrap()).contains(text) {
+            assert!(std::time::Instant::now() < deadline, "no {text:?}");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    fn type_in(&self, bytes: &[u8]) {
+        (&self.master).write_all(bytes).unwrap();
+    }
+
+    /// Its exit code, what was shown, and whether the terminal's modes are
+    /// as they were before.
+    fn end(mut self) -> (Option<i32>, String, bool) {
+        let code = self.nook.wait().unwrap().code();
+        let restored = modes(&self.terminal) == self.before;
+        // The last terminal end closed, the reader reads all to EIO.
+        drop(self.terminal);
+        self.reader.join().unwrap();
+        let shown = String::from_utf8_lossy(&self.shown.lock().unwrap()).into_owned();
+        (code, shown, restored)
+    }
+}
+
+/// A terminal's input, output and local modes.
+fn modes(terminal: &std::fs::File) -> [libc::tcflag_t; 3] {
+    use std::os::fd::AsRawFd;
+    // SAFETY: a termios is integers alone; tcgetattr fills it.
+    let mut t: libc::termios = unsafe { std::mem::zeroed() };
+    // SAFETY: tcgetattr writes the termios `t` is.
+    assert_eq!(unsafe { libc::tcgetattr(terminal.as_raw_fd(), &mut t) }, 0);
+    [t.c_iflag, t.c_oflag, t.c_lflag]
+}
+
 /// pid 1 is our init (`/kernook-init`, as `ps` and /proc/1/cmdline show
 /// it), and an orphan's parent; the image's command runs in the background,
 /// its output dropped, the environment living on after it ends, or after
@@ -1058,8 +1190,9 @@ fn snapshot_and_branch() {
     let run = |env: &Env, cmd: &str| {
         let mut out = Vec::new();
         let argv = ["sh".into(), "-c".into(), cmd.into()];
-        let (code, _) =
-            env.exec("", &argv, &[], Box::new(io::empty()), &mut out, &mut io::sink()).unwrap();
+        let (code, _) = env
+            .exec("", &argv, &[], None, Box::new(io::empty()), &mut out, &mut io::sink())
+            .unwrap();
         assert_eq!(code, 0, "{cmd}");
         String::from_utf8(out).unwrap()
     };
