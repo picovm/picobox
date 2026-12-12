@@ -109,7 +109,9 @@ unsafe impl GlobalAlloc for KernelHeap {
             }
             let by = (layout.size() + layout.align()).next_multiple_of(HEAP_GROWTH);
             let top = heap.top() as u64 - worldline_abi::DIRECT_MAP;
-            assert!(top + by as u64 <= *NEXT.get(), "out of memory");
+            if top + by as u64 > *NEXT.get() {
+                out_of_memory();
+            }
             unsafe { heap.extend(by) };
         }
     }
@@ -126,8 +128,8 @@ pub fn init(ram: u64, image_len: u64) {
     unsafe { HEAP.0.get().init(phys(HEAP_START), HEAP_GROWTH) };
     // Room for every frame, reserved now, on the heap where the VMM's
     // small_pages expects it (FRAME_LIST_BYTES a frame): growing by
-    // doubling later would hold two buffers at once, more than the reserve
-    // when a killed process frees GBs. The host backs only the pages that
+    // doubling later would hold two buffers at once when a process frees
+    // GBs. The host backs only the pages that
     // fill.
     FREE.get().free.reserve_exact((ram / PAGE) as usize);
     REFS.get().reserve_exact((ram / PAGE) as usize);
@@ -137,19 +139,11 @@ pub fn ram() -> u64 {
     *RAM.get()
 }
 
-/// RAM kept for the kernel (page tables, its heap): programs may not have
-/// it, so running out of memory ends a process, not the kernel.
-const RESERVE: u64 = 16 << 20;
-
-/// A frame for the pages of processes out of memory, which die: below the
-/// heap, so not counted (`refs` has none), however often it is mapped.
-const SCRATCH: u64 = HEAP_START - PAGE;
-/// The scratch frame was handed out since the last look (`out_of_memory`).
-static OOM: Global<bool> = Global::new(false);
-
-/// Whether a page fault just ran out of memory (and the look resets).
-pub fn out_of_memory() -> bool {
-    core::mem::take(OOM.get())
+/// RAM is all used, by programs or the kernel: the run ends, killed (137,
+/// as Docker's OOM killer; environments are short-lived).
+pub fn out_of_memory() -> ! {
+    crate::log!("out of memory: the run ends, killed");
+    crate::host::exit(137)
 }
 
 /// A frame's bytes.
@@ -158,12 +152,8 @@ pub fn bytes(frame: u64) -> &'static mut [u8] {
 }
 
 /// A zeroed frame on the disk, for a file's page; None if the disk is
-/// full, or RAM down to the reserve (each frame's count and a file's map of
-/// its pages are on the kernel heap).
+/// full.
 pub fn alloc_disk() -> Option<u64> {
-    if free_bytes() < RESERVE {
-        return None;
-    }
     let frame = match DISK_FREE.get().pop() {
         Some(frame) => frame,
         None => {
@@ -180,29 +170,13 @@ pub fn alloc_disk() -> Option<u64> {
     Some(frame)
 }
 
-/// A frame for a program's page; None with RAM down to the reserve, when
-/// the process is out of memory (`killed`).
-pub fn alloc_user() -> Option<u64> {
-    (free_bytes() >= RESERVE).then(alloc)
-}
-
-/// The process is out of memory: it is killed, as Linux's OOM killer
-/// would, and meanwhile gets the scratch frame, so that the fault (or the
-/// kernel's copy into its memory) completes.
-pub fn killed() -> u64 {
-    crate::proc::out_of_memory();
-    *OOM.get() = true;
-    SCRATCH
-}
-
 /// RAM not in use: between the heap and the frames, and freed frames.
 pub fn free_bytes() -> u64 {
     let top = HEAP.0.get().top() as u64 - worldline_abi::DIRECT_MAP;
     *NEXT.get() - top + FREE.get().free.len() as u64 * PAGE
 }
 
-/// A zeroed frame, for the kernel (programs' pages: `alloc_user`).
-/// Running out of the reserve too panics.
+/// A zeroed frame, for the kernel or a program.
 pub fn alloc() -> u64 {
     let frame = match FREE.get().pop() {
         Some(frame) => frame,
@@ -211,7 +185,9 @@ pub fn alloc() -> u64 {
             let next = NEXT.get();
             *next -= PAGE;
             let top = HEAP.0.get().top() as u64 - worldline_abi::DIRECT_MAP;
-            assert!(*next >= top, "out of memory");
+            if *next < top {
+                out_of_memory();
+            }
             REFS.get().push(0);
             *next
         }

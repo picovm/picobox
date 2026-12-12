@@ -26,21 +26,16 @@ The kernel heap (`linked_list_allocator`, which carves allocations from
 the bottom; a buddy allocator writes into every half it splits) holds the
 file tree (but not files' data, which is on the disk), and grows up from
 2 MiB, 2 MiB at a time. Page frames are handed out from the top of RAM down (RAM's size
-comes in the boot block: 2 GiB, or `wl run -m`). When they would meet,
-16 MiB is kept for the kernel (page tables, its heap).
+comes in the boot block: 2 GiB, or `wl run -m`). When they meet, by a
+program's page or the kernel's, the run ends, killed (137, as Docker's
+OOM killer: `frame::out_of_memory`), not a panic: environments are
+short-lived.
 
 The heap's first allocations are the list of free frames and each
 frame's count, with room for all of RAM (`FRAME_LIST_BYTES`, 10 bytes a
 frame, which `small_pages` counts on; the host backs only what they
 fill). Grown later, each doubling would need a new buffer while the old
-is held: more than the reserve once a process killed for memory frees
-GBs at once.
-
-A program's page that would take the reserve (`frame::alloc_user`) kills
-the process (SIGKILL; 137, as Docker's OOM killer; the run ends if it was
-pid 1). Meanwhile it gets a scratch frame (one below the heap, not
-counted, so mapping it any number of times is free), so that a fault, or
-the kernel's copy into its memory, completes.
+is held, when a process frees GBs at once.
 
 Never used frames need no zeroing, and freed ones are reused first, so
 the same run gets the same addresses. They carry a reference count, since
@@ -81,8 +76,8 @@ bottom it touches (whole 2 MiB pages there made it 6).
 Memory goes back to the host when the program waits for input (a live
 environment, between commands: a VM exit that happens anyway): the
 kernel sends the frames freed since then (`RELEASE`; their addresses
-straight from its free list, since a copy of GBs' worth could take more
-than the reserve), and the VMM frees
+straight from its free list, since a copy of GBs' worth could run out),
+and the VMM frees
 them lazily (`madvise(MADV_FREE)`): the host takes them when it is short
 of memory, and until then a step reusing them costs no fault-in (a
 repeated 256 MiB step: 270 ms, against 350 with `MADV_DONTNEED`). They

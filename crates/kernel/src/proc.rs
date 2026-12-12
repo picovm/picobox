@@ -252,12 +252,6 @@ pub fn files_slot() -> &'static mut Option<fd::FilesRef> {
     &mut process().files
 }
 
-/// The current process is out of memory: it is killed (SIGKILL, which no
-/// one may catch, pid 1 included), as Linux's OOM killer would.
-pub fn out_of_memory() {
-    cur().pending |= signal::bit(SIGKILL);
-}
-
 /// How many threads the current process has.
 pub fn threads() -> usize {
     threads_of(process().pid).count()

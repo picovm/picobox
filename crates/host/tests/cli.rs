@@ -125,11 +125,10 @@ fn a_stuck_command_is_killed() {
     assert_eq!((status.code(), after.as_str()), (Some(137), "alive\n"));
 }
 
-/// Out of memory (`-m 128m`), a program that wants more is killed (137),
-/// whether it or the kernel (a read into its memory) touches the page,
-/// as Docker's OOM killer does: not a kernel panic. Files aren't in that
-/// memory (they are on the disk), so one larger than it fits, as under
-/// Docker's `-m`.
+/// Out of memory (`-m 128m`), the run ends, killed (137), whether a
+/// program or the kernel (a read into its memory) touches the page: not a
+/// kernel panic. Files aren't in that memory (they are on the disk), so
+/// one larger than it fits, as under Docker's `-m`.
 #[test]
 fn out_of_memory() {
     // `sh` reads its commands on stdin, as a live environment's does: the
@@ -161,15 +160,10 @@ fn out_of_memory() {
     assert_eq!(run(again), (Some(0), "ok\n".into()));
     let fill = "import os\nf = open('/tmp/f', 'wb')\nfor i in range(300): f.write(b'x' * (1 << 20))\nf.close()\nprint(os.path.getsize('/tmp/f') >> 20)";
     assert_eq!(run(fill), (Some(0), "300\n".into()));
-    // The VM goes on after a big process is killed: its frames, freed at
-    // once, fit the kernel's list of free frames (over 4 GiB of them, a
-    // list grown on the heap needed more than the reserve), and go back to
-    // the host at the next read (8 GiB of them, a list of them all did).
-    let child = "python3 -c \"x = bytearray(9 << 30); x[::4096] = b'x' * len(x[::4096])\"\necho $?\necho after\n";
-    assert_eq!(run_in("8g", &["sh"], child), (Some(0), "137\nafter\n".into()));
-    // A read into 600 MiB maps the scratch frame 150,000 times.
-    let child = format!("python3 -c \"{}\"\necho $?\n", read.replace("200", "600"));
-    assert_eq!(run_in("128m", &["sh"], &child), (Some(0), "137\n".into()));
+    // In a shell that goes on (a live environment's), the run ends all the
+    // same.
+    let child = format!("python3 -c \"{grab}\"\necho $?\n");
+    assert_eq!(run_in("128m", &["sh"], &child), (Some(137), String::new()));
 }
 
 /// The Python client (python/worldline.py): commands with their exit code

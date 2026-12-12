@@ -5,7 +5,7 @@ use super::{MSR_FS_BASE, RFLAGS_DF, RFLAGS_IF, wrmsr};
 use core::arch::{asm, global_asm};
 use core::mem::offset_of;
 use linux_raw_sys::general::{
-    ARCH_SET_FS, FPE_INTDIV, SEGV_ACCERR, SEGV_MAPERR, SI_KERNEL, SIGFPE, SIGKILL, SIGSEGV,
+    ARCH_SET_FS, FPE_INTDIV, SEGV_ACCERR, SEGV_MAPERR, SI_KERNEL, SIGFPE, SIGSEGV,
 };
 use worldline_abi::{RFLAGS_RESERVED, XSAVE_SIZE};
 
@@ -299,12 +299,6 @@ extern "C" fn handle_exception(frame: &mut TrapFrame) {
     let cr2: u64;
     unsafe { asm!("mov {}, cr2", out(reg) cr2) };
     if frame.vector == PAGE_FAULT && crate::mm::page_fault(cr2, frame.error & PF_WRITE != 0) {
-        // Out of memory (see frame::alloc_user): a program ends now; the
-        // kernel's copy into its memory goes on, and it ends after.
-        if crate::frame::out_of_memory() && frame.in_user_mode() {
-            crate::log!("out of memory: a process killed");
-            return crate::signal::fault(SIGKILL, SI_KERNEL, cr2, frame);
-        }
         return;
     }
     // A syscall given a bad pointer (one no mapping permits) faults here:

@@ -128,7 +128,7 @@ fn unshare(pml4: u64, page: u64, frame: u64, prot: u32) -> u64 {
         arch::protect(pml4, page, prot);
         return frame;
     }
-    let copy = frame::alloc_user().unwrap_or_else(frame::killed);
+    let copy = frame::alloc();
     frame::bytes(copy).copy_from_slice(frame::bytes(frame));
     arch::map(pml4, page, copy, prot);
     frame::release(frame);
@@ -223,7 +223,7 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
     {
         let at = f.offset + page - v.start;
         if f.shared {
-            let frame = data.frame(at / PAGE).unwrap_or_else(frame::killed);
+            let frame = data.frame(at / PAGE).unwrap_or_else(|| frame::out_of_memory());
             frame::share(frame);
             arch::map(space.pml4, page, frame, v.prot);
             return true;
@@ -242,12 +242,12 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
             }
             return true;
         }
-        let frame = frame::alloc_user().unwrap_or_else(frame::killed);
+        let frame = frame::alloc();
         data.read(at, frame::bytes(frame));
         arch::map(space.pml4, page, frame, v.prot);
         return true;
     }
-    arch::map(space.pml4, page, frame::alloc_user().unwrap_or_else(frame::killed), v.prot);
+    arch::map(space.pml4, page, frame::alloc(), v.prot);
     true
 }
 

@@ -163,9 +163,9 @@ pub fn deliver(frame: &mut TrapFrame) {
     let sig = ready.trailing_zeros() + 1;
     t.pending &= !bit(sig);
     // Blocked when sent, now unblocked: spare pid 1 its default end, as
-    // `send` does, except for the kernel's own SIGKILL (out of memory).
+    // `send` does.
     let p = process();
-    if p.pid == 1 && sig != SIGKILL && p.actions.get(sig).handler == SIG_DFL && fatal(sig) {
+    if p.pid == 1 && p.actions.get(sig).handler == SIG_DFL && fatal(sig) {
         // A wait's mask goes, as in `act_on`.
         t.sigmask = t.suspend_mask.take().unwrap_or(t.sigmask);
         return;

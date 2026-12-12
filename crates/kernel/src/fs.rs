@@ -161,7 +161,7 @@ impl Data {
     /// (or RAM, for one `in_ram`) is full.
     pub fn frame(&mut self, index: u64) -> Option<u64> {
         self.page(index).or_else(|| {
-            let frame = if self.ram { frame::alloc_user() } else { frame::alloc_disk() }?;
+            let frame = if self.ram { frame::alloc() } else { frame::alloc_disk()? };
             self.frames.insert(index, frame);
             Some(frame)
         })
