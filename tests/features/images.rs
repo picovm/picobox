@@ -722,7 +722,7 @@ fn builds_share_their_steps() {
     assert_eq!(cached, 0, "--no-cache");
     let (_, cached, _) = build(&["--build-arg", "X=2", b_args[0], b_args[1]]);
     assert_eq!(cached, 1, "a changed ARG: the COPY alone");
-    fs::write(dir.join("hello"), "changed\n").unwrap();
+    fs::write(dir.join("hello"), format!("changed {}\n", std::process::id())).unwrap();
     let (_, cached, _) = build(&b_args);
     assert_eq!(cached, 0, "a changed file copied before it");
     fs::write(dir.join("hello"), format!("hi {}\n", std::process::id())).unwrap();
@@ -755,8 +755,8 @@ fn builds_share_their_steps() {
     }
 }
 
-/// A RUN that fails ends the build, the journal of its environment kept
-/// and named in the error: replayed, it runs the command that failed
+/// A RUN that fails ends the build, its record kept, the journal of the
+/// RUN's environment among it and named in the error: replayed, it runs the command that failed
 /// again, its output the same.
 #[test]
 fn a_failing_run_keeps_its_journal() {
@@ -771,13 +771,15 @@ fn a_failing_run_keeps_its_journal() {
     let built = Command::new(pbox_bin).arg("build").arg(&dir).output().unwrap();
     assert!(!built.status.success());
     let err = String::from_utf8_lossy(&built.stderr);
-    let kept = err.split("its journal kept: ").nth(1).expect("the journal named").trim();
+    let kept = err.split("its journal: ").nth(1).expect("the journal named").trim();
     assert!(err.contains("line 2: RUN: exit code 3"), "{err}");
     let journal = pbox(&["journal", kept]);
     assert!(journal.contains(&format!("echo {said} && exit 3")), "{journal}");
+    let ran_on = Path::new(kept).with_extension("manifest");
+    assert!(ran_on.is_file(), "the image it ran on, for its replay after a gc");
     assert!(pbox(&["replay", kept]).contains(&said), "the replay runs it again");
     drop(owned);
-    fs::remove_file(kept).unwrap();
+    fs::remove_dir_all(Path::new(kept).parent().unwrap()).unwrap(); // the build's record
 }
 
 /// `pbox`'s output, once it has succeeded.

@@ -242,7 +242,7 @@ pub(crate) fn host_files(
     let mut todo = vec![(path.to_owned(), fs::metadata(path)?, name.to_owned(), true)];
     while let Some((path, meta, name, top)) = todo.pop() {
         let perm = Perm { mode: meta.mode(), uid: 0, gid: 0 };
-        let own = meta.mtime() * 1_000_000_000 + meta.mtime_nsec();
+        let own = meta.mtime() * 1_000_000_000; // seconds: ustar's
         let mut header = header(&perm, mtime.unwrap_or(own));
         if meta.is_dir() {
             if !top {
@@ -416,10 +416,17 @@ impl Manifest {
     /// Stored, its config and then its manifest, each by its digest, and
     /// converted, its metadata made, as a pull's are: its manifest's hex.
     pub fn store(&mut self, data: &Path) -> Result<String, Box<dyn Error>> {
+        let hex = self.put(data)?;
+        store::layers(data, &hex)?;
+        Ok(hex)
+    }
+
+    /// Its config and manifest stored, each by its digest, its layers not
+    /// converted: its manifest's hex.
+    pub fn put(&mut self, data: &Path) -> Result<String, Box<dyn Error>> {
         stored(data, &self.config)?;
         let hex = self.hex()?;
         stored(data, &self.manifest)?;
-        store::layers(data, &hex)?;
         Ok(hex)
     }
 
@@ -451,14 +458,33 @@ fn stored(data: &Path, value: &Value) -> Result<(), Box<dyn Error>> {
 
 /// The hex of the sha256 of what `r` reads.
 fn hash(mut r: impl Read) -> Result<String, Box<dyn Error>> {
-    let mut hash = Context::new(&SHA256);
-    let mut buf = vec![0; 1 << 16];
-    loop {
-        let n = r.read(&mut buf)?;
-        if n == 0 {
-            return Ok(super::hex(hash.finish()));
-        }
-        hash.update(&buf[..n]);
+    let mut hash = Hashing::new();
+    io::copy(&mut r, &mut hash)?;
+    Ok(hash.hex())
+}
+
+/// A writer that hashes what it is given, sha256.
+pub(crate) struct Hashing(Context);
+
+impl Hashing {
+    pub fn new() -> Hashing {
+        Hashing(Context::new(&SHA256))
+    }
+
+    /// The hex of what it was given.
+    pub fn hex(self) -> String {
+        super::hex(self.0.finish())
+    }
+}
+
+impl Write for Hashing {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.update(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
 

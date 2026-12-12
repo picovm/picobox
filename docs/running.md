@@ -755,17 +755,15 @@ command (`cat > f <<'EOF'`, `<<-EOF`) go to the shell with it. In order:
   missing (as `pbox run` finds one); the reference and the digest it
   resolved to go in the record (`from`).
 - `RUN <command>` (the shell form by `/bin/sh -c`, or the exec form):
-  the image so far is stored and converted (as a pull's; named
-  `localhost/pbox-build/<build>:<n>` until the build ends, so that no
-  `pbox gc` at once takes it) and started as
+  the image so far is stored and converted (as a pull's) and started as
   an environment, the command run in it by an exec with the ARGs and the
   config's environment, in WORKDIR (init makes it if missing). Under a
   USER other than root it runs by the image's `runuser -u <user> --`,
   which sets HOME and the rest from /etc/passwd. A command that fails
-  ends the build, its exit code in the message, its journal kept as
-  `builds/failed/<build>-<line>.journal` and named there, the record
-  going with the build: replayed (`pbox replay`), it runs the command
-  that failed again (`a_failing_run_keeps_its_journal`). Its changes are then the
+  ends the build, its exit code in the message, its journal named there:
+  the build's record is kept as `builds/failed/<build>/`, so the journal
+  replays (`pbox replay`), running the command that failed again
+  (`a_failing_run_keeps_its_journal`). Its changes are then the
   next layer, as `pbox image`'s (`Env::changed`, `oci::changes`), its
   files' times the build's own, as docker's. The environment stops; its
   journal, `<line>.journal`, is the build's record. (`env::start` forks,
@@ -808,9 +806,13 @@ command (`cat > f <<'EOF'`, `<<-EOF`) go to the shell with it. In order:
   `${...}` forms, a `.dockerignore`, and every other instruction (`ADD`,
   `CMD`, `LABEL`, `HEALTHCHECK`, ...).
 
-The config's `created` stays the base's; no history is written. The
+As each step adds a layer, the image so far (its config and manifest,
+its layers not yet converted) is named `localhost/pbox-build/<build>`,
+so that no `pbox gc` at once takes what the build has made; the name is
+forgotten as the build ends. The config's `created` stays the base's; no
+history is written. The
 record ends in `builds/<manifest hex>/` in the data directory (a build of
-the same image replaces it; one that fails keeps none), with `runs`, a
+the same image replaces it; one that fails, `builds/failed/<build>/`), with `runs`, a
 line a RUN: the journal index after its command, its layer's digest, and
 its journal, `<line>.journal`, beside the image it ran on
 (`<line>.manifest`, `<line>.config`: unnamed in the store, so `pbox gc`

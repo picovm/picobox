@@ -35,7 +35,7 @@
 //! builds/cache/<key>/      a step cached: `entry`, a RUN's journal index,
 //!                          layer and size and its `journal`, or a COPY's
 //!                          layer and size
-//! builds/failed/           a failed RUN's journal; `gc` keeps builds/ as
+//! builds/failed/<build>/   a failed build's record; `gc` keeps builds/ as
 //!                          it is
 //! ```
 //!

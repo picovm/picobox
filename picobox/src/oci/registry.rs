@@ -43,16 +43,16 @@ impl Version {
 
 impl Reference {
     pub(crate) fn parse(reference: &str) -> Result<Reference, Box<dyn Error>> {
-        // A tag follows the last `:` after the last `/` (`localhost:5000/x`'s is a port).
-        let tagged = reference.rsplit_once(':').filter(|(_, tag)| !tag.contains('/'));
-        let (name, version) = match reference.split_once('@') {
-            // A tag beside the digest (`name:tag@digest`) is dropped, as docker's.
-            Some((name, digest)) => {
-                let untagged = name.rsplit_once(':').filter(|(_, tag)| !tag.contains('/'));
-                (untagged.map_or(name, |(name, _)| name), digest)
-            }
-            None => tagged.unwrap_or((reference, "latest")),
+        let (name, digest) = match reference.split_once('@') {
+            Some((name, digest)) => (name, Some(digest)),
+            None => (reference, None),
         };
+        // A tag follows the last `:` after the last `/` (`localhost:5000/x`'s
+        // is a port); beside a digest (`name:tag@digest`) it is dropped, as
+        // docker's.
+        let tagged = name.rsplit_once(':').filter(|(_, tag)| !tag.contains('/'));
+        let (name, tag) = tagged.unwrap_or((name, "latest"));
+        let version = digest.unwrap_or(tag);
         let (registry, name) = match name.split_once('/') {
             Some((host, rest)) if host.contains(['.', ':']) || host == "localhost" => (host, rest),
             _ => (DOCKER_HUB, name),
