@@ -1,18 +1,16 @@
 //! Journals: what a run took in, to replay it. A journal is the abi's
-//! messages to the guest in order, and nothing from it: first a header,
-//! its `Origin` (`frame`), a length (u32) and the bytes: a run's from
-//! boot, `BOOT`, the image's name, NUL-ended, and the boot block the guest
-//! is handed first (abi's bytes: what ran, when, in how much RAM); a
-//! branch's, `BRANCH`, its parent's end (a u64) and name, its image and
-//! run its chain's first journal's; then the events, each
+//! messages to the guest in order, and nothing from it: first a header, a
+//! length (u32) and the bytes: the image's name, NUL-ended, then the boot
+//! block the guest is handed first (abi's bytes: what ran, when, in how
+//! much RAM), then the parent's name, NUL-ended, and its end (a u64):
+//! empty and 0 but for a branch's (`header_frame`); then the events, each
 //! a response from outside (`Responder::respond`'s, all that comes in, stdin
 //! and the network, with the host's time where something came,
 //! `time.md`), as written into the hypercall buffer, a length (u32) and
 //! those bytes, but a POLL's own timeout, which brings nothing and is held
 //! as its channel count alone, a u32 (`timed_out`, `timeout_channels`):
 //! replay makes its response again. A branch's file holds only its own
-//! events: its journal is its parent's up to the end, then them (`read`),
-//! so a journal read starts with its chain's boot header.
+//! events: its journal is its parent's up to the end, then them (`read`).
 
 use crate::Run;
 use picobox_abi::*;
@@ -30,19 +28,20 @@ pub struct Header {
     pub run: Run,
 }
 
-/// The journal `name` (beside the file that names it, or a full path) up
-/// to `end`, a byte offset in it as `read` gives it: a branch's parent, a
-/// checkpoint's journal where it was taken, a recording's so far. A
-/// journal only grows, so that much of it never changes; and it is never
-/// rewritten or removed while a branch points at it (`journals.md`).
-pub struct Prefix {
+/// Where a branch's journal starts (a checkpoint's is where it was
+/// taken): the journal `name` (beside the branch's file, or a full path)
+/// up to `end`, a byte offset in it as `read` gives it. The parent only
+/// grows, so that much of it never changes; and it is never rewritten or
+/// removed while a branch points at it (`journals.md`).
+pub struct Parent {
     pub name: String,
     pub end: u64,
 }
 
-impl Prefix {
-    /// The journal up to the end, read in `dir` (the branch's) if its
-    /// name isn't a full path, below the branches `below` (`read_below`).
+impl Parent {
+    /// The parent's journal up to the end, read in `dir` (the branch's) if
+    /// its name isn't a full path, below the branches `below`
+    /// (`read_below`).
     pub fn journal(&self, dir: &Path, below: &mut Vec<FileId>) -> Result<Vec<u8>, Box<dyn Error>> {
         let mut journal = read_below(&dir.join(&self.name), below)?;
         if journal.len() < self.end as usize {
@@ -51,45 +50,30 @@ impl Prefix {
         journal.truncate(self.end as usize);
         Ok(journal)
     }
-
-    /// The origin of a branch from here, a file beside the journal: it
-    /// by its file name, so that a directory moved whole still reads.
-    pub(crate) fn branch(&self) -> Origin {
-        let name = Path::new(&self.name).file_name().unwrap().to_string_lossy().into_owned();
-        Origin::Branch(Prefix { name, end: self.end })
-    }
 }
 
-/// Where a journal starts: a run from boot, or a branch of its parent
-/// (its image and run its chain's first journal's, so not repeated).
-pub enum Origin {
-    Boot(Header),
-    Branch(Prefix),
+/// `header` as a journal's first frame, framed by its length (u32): the
+/// image, NUL-ended, then the boot block the run hands its guest first
+/// (abi's bytes, `Run::boot_block`), but for the console flag, which isn't
+/// the run's (a replay writes its console as it asks), 0; then
+/// `parent`'s name, NUL-ended, and its end (none: empty, and 0).
+pub(crate) fn header_frame(header: &Header, parent: Option<&Parent>) -> Vec<u8> {
+    let (name, end) = parent.map_or(("", 0), |p| (p.name.as_str(), p.end));
+    let boot = header.run.boot_block(false);
+    let parts: [&[u8]; 6] =
+        [header.image.as_bytes(), &[0], &boot, name.as_bytes(), &[0], &end.to_le_bytes()];
+    framed(&parts.concat())
 }
 
-/// An `Origin`'s tag, its frame's first byte.
-const BOOT: u8 = 0;
-const BRANCH: u8 = 1;
-
-/// `origin` as a journal's first frame, framed by its length (u32):
-/// `BOOT`, the image, NUL-ended, then the boot block the run hands its
-/// guest first (abi's bytes, `Run::boot_block`), but for the console flag,
-/// which isn't the run's (a replay writes its console as it asks), 0; or
-/// `BRANCH`, the parent's end, then its name.
-pub(crate) fn frame(origin: &Origin) -> Vec<u8> {
-    let bytes = match origin {
-        Origin::Boot(header) => {
-            let boot = header.run.boot_block(false);
-            [&[BOOT], header.image.as_bytes(), &[0], &boot].concat()
-        }
-        Origin::Branch(parent) => {
-            [&[BRANCH], &parent.end.to_le_bytes()[..], parent.name.as_bytes()].concat()
-        }
-    };
-    framed(&bytes)
+/// The header of a branch's journal, a file beside its parent's
+/// (`parent`, a path), which it names by its file name, so that a
+/// directory moved whole still reads.
+pub(crate) fn branch_header(header: &Header, parent: &str, end: u64) -> Vec<u8> {
+    let name = Path::new(parent).file_name().unwrap().to_string_lossy().into_owned();
+    header_frame(header, Some(&Parent { name, end }))
 }
 
-/// `bytes` framed as a journal's events are (its header too):
+/// `bytes` framed as a journal's events are (a checkpoint's header too):
 /// their length (u32), then them (read back by `field`).
 fn framed(bytes: &[u8]) -> Vec<u8> {
     [&(bytes.len() as u32).to_le_bytes()[..], bytes].concat()
@@ -119,52 +103,35 @@ fn read_below(path: &Path, below: &mut Vec<FileId>) -> Result<Vec<u8>, Box<dyn E
     below.push(id);
     let bytes = fs::read(path).map_err(named)?;
     let mut responses = &bytes[..];
-    let Origin::Branch(parent) = origin(field(&mut responses)?)? else { return Ok(bytes) };
+    let Some(parent) = header(field(&mut responses)?)?.1 else { return Ok(bytes) };
     let mut journal = parent.journal(path.parent().unwrap(), below)?;
     journal.extend_from_slice(responses);
     Ok(journal)
 }
 
-/// Where a branch's file's own events begin in the journal `read` gives
-/// (its parent's end), or None for a journal from boot: picobox-ui shows a
-/// branch's own events.
+/// Where a branch's own events begin in what `read` gives of it: the
+/// byte its parent's part ends at (`Parent::end`), from its own file's
+/// bytes `file`; none for a journal not a branch.
 pub fn parent_end(file: &[u8]) -> Result<Option<usize>, Box<dyn Error>> {
     let mut responses = file;
-    Ok(match origin(field(&mut responses)?)? {
-        Origin::Branch(parent) => Some(parent.end as usize),
-        Origin::Boot(_) => None,
-    })
+    Ok(header(field(&mut responses)?)?.1.map(|parent| parent.end as usize))
 }
 
-/// Split a journal (as `read` gives it, starting with its chain's boot)
-/// into its header and the responses after.
+/// Split a journal (as `read` gives it) into its header and the responses
+/// after.
 pub fn parse(journal: &[u8]) -> Result<(Header, &[u8]), Box<dyn Error>> {
     let mut responses = journal;
-    let Origin::Boot(header) = origin(field(&mut responses)?)? else {
-        return Err("a branch's own file, not read whole".into());
-    };
-    Ok((header, responses))
+    Ok((header(field(&mut responses)?)?.0, responses))
 }
 
-/// A header frame's bytes (past its length) back into its `Origin`.
-pub(crate) fn origin(bytes: &[u8]) -> Result<Origin, Box<dyn Error>> {
-    match bytes.split_first() {
-        Some((&BOOT, boot)) => Ok(Origin::Boot(header(boot)?)),
-        Some((&BRANCH, branch)) => {
-            let (end, name) = branch.split_first_chunk::<8>().ok_or("not a journal")?;
-            let name = String::from_utf8(name.to_vec())?;
-            Ok(Origin::Branch(Prefix { name, end: u64::from_le_bytes(*end) }))
-        }
-        _ => Err("not a journal".into()),
-    }
-}
-
-/// A boot's header bytes (past its tag) back into its `Header`, its boot
-/// block by abi's `read_boot` (its run in the entrypoint's EXEC,
-/// CONTROL's first message).
-fn header(bytes: &[u8]) -> Result<Header, Box<dyn Error>> {
+/// A header frame's bytes (past its length) back into its `Header`, its
+/// boot block by abi's `read_boot` (its run in the entrypoint's EXEC,
+/// CONTROL's first message), and
+/// its parent.
+pub(crate) fn header(bytes: &[u8]) -> Result<(Header, Option<Parent>), Box<dyn Error>> {
     let nul = bytes.iter().position(|&b| b == 0).ok_or("not a journal")?;
-    let block = &bytes[nul + 1..];
+    let after_image = &bytes[nul + 1..];
+    let (block, parent_end) = after_image.split_last_chunk::<8>().ok_or("not a journal")?;
     if block.len() < size_of::<Boot>() {
         return Err("not a journal".into());
     }
@@ -184,7 +151,10 @@ fn header(bytes: &[u8]) -> Result<Header, Box<dyn Error>> {
         ram: boot.ram,
         serve: flags & picobox_init::BACKGROUND != 0,
     };
-    Ok(Header { image: String::from_utf8(bytes[..nul].to_vec())?, run })
+    let after = &block[size_of::<Boot>() + control.len()..];
+    let name = String::from_utf8(after.strip_suffix(&[0]).ok_or("not a journal")?.to_vec())?;
+    let parent = (!name.is_empty()).then(|| Parent { name, end: u64::from_le_bytes(*parent_end) });
+    Ok((Header { image: String::from_utf8(bytes[..nul].to_vec())?, run }, parent))
 }
 
 /// An event of a journal: a response and its data, or a POLL's own
@@ -439,11 +409,6 @@ mod tests {
         Header { image: "ab".into(), run }
     }
 
-    /// The header of a journal of `header()` from boot.
-    fn boot_frame() -> Vec<u8> {
-        frame(&Origin::Boot(header()))
-    }
-
     /// A run of `guest`.
     fn record() -> Vec<u8> {
         let host = Live::new(Fake { inputs: vec![b"x\n", b"yz\n", b""], ..Fake::default() });
@@ -485,8 +450,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("journal-cycle-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let branch = |file: &str, parent: &str| {
-            let parent = Prefix { name: parent.into(), end: 0 };
-            fs::write(dir.join(file), frame(&Origin::Branch(parent))).unwrap();
+            let parent = Parent { name: parent.into(), end: 0 };
+            fs::write(dir.join(file), header_frame(&header(), Some(&parent))).unwrap();
         };
         branch("j", "j");
         branch("a", "b");
@@ -538,13 +503,13 @@ mod tests {
     /// its console as it asks), and one cut short is not a journal, not a panic.
     #[test]
     fn a_header_of_any_bytes_reads_or_fails() {
-        let frame = boot_frame();
-        let boot = frame.iter().skip(5).position(|&b| b == 0).unwrap() + 5 + 1;
+        let frame = header_frame(&header(), None);
+        let boot = frame.iter().skip(4).position(|&b| b == 0).unwrap() + 4 + 1;
         let mut console = frame.clone();
         console[boot + std::mem::offset_of!(Boot, console)] = 2;
         assert_eq!(parse(&console).unwrap().0, header());
         let short = &frame[4..boot + size_of::<Boot>() - 1];
-        assert!(origin(short).is_err());
+        assert!(super::header(short).is_err());
     }
 
     /// A file that takes 3 bytes a write, after an interrupted one each
@@ -669,7 +634,7 @@ mod tests {
             let name = parent.to_str().unwrap().to_owned();
             let out: Box<dyn Write> = Box::new(io::sink());
             let host = Live::new(Fake::default());
-            let there = Some(Prefix { name, end });
+            let there = Some(Parent { name, end });
             let mut rec = Recorder { host, out, header: header(), journal: there };
             let branch = dir.join(format!("p.{at}"));
             let name = branch.to_str().unwrap().to_owned();
@@ -733,43 +698,6 @@ mod tests {
         fs::remove_dir_all(&moved).unwrap();
     }
 
-    /// A branch's file starts with its parent alone, the run not in it:
-    /// read, its journal starts with the parent's boot header, the run
-    /// and image a replay or `pbox journal` finds; that read written out
-    /// (`pbox journal --flatten`) is a journal from boot of its own, the
-    /// same events, needing no other file.
-    #[test]
-    fn a_branch_holds_its_parent_alone() {
-        let dir = scratch("origin");
-        let [p, a, flat_file] = ["p", "p.a", "flat"].map(|name| dir.join(name));
-        let fake = Fake { inputs: vec![b"x\n", b"yz\n", b""], ..Fake::default() };
-        let name = |path: &Path| path.to_str().unwrap().to_owned();
-        let out = File::create(&p).unwrap();
-        let mut rec = Recorder::new(Live::new(fake), out, &header(), Some(name(&p))).unwrap();
-        take_input(&mut rec);
-        let end = rec.journal().unwrap().end;
-        rec.branch(File::create(&a).unwrap(), name(&a)).unwrap();
-        let Ran::Exited(_) = guest(&mut rec).unwrap() else { panic!("paused") };
-        rec.finish().unwrap();
-        let file = fs::read(&a).unwrap();
-        let parent = Prefix { name: "p".into(), end };
-        assert!(file.starts_with(&frame(&Origin::Branch(parent))));
-        let boot = header().run.boot_block(false);
-        assert!(!file.windows(boot.len()).any(|bytes| bytes == boot), "the run in a branch");
-        assert_eq!(parent_end(&file).unwrap(), Some(end as usize));
-        assert_eq!(parent_end(&fs::read(&p).unwrap()).unwrap(), None);
-        let flat = read(&a).unwrap();
-        assert!(flat.starts_with(&boot_frame()));
-        let (found, rest) = parse(&flat).unwrap();
-        assert_eq!(found, header());
-        assert_eq!(events(rest).count(), 3);
-        fs::write(&flat_file, &flat).unwrap();
-        fs::remove_file(&p).unwrap();
-        assert_eq!(read(&flat_file).unwrap(), flat);
-        assert_eq!(replay(&flat).unwrap(), b"> x\n> yz\n");
-        fs::remove_dir_all(&dir).unwrap();
-    }
-
     /// A replay whose run makes another call than the recording's response is for
     /// fails there, naming both.
     #[test]
@@ -789,7 +717,7 @@ mod tests {
     #[test]
     fn an_accept_on_another_channel_is_caught() {
         let journal = [
-            boot_frame(),
+            header_frame(&header(), None),
             response(LISTEN, 5, 0, 0, b""),
             response(ACCEPT, 5, 7, 1, &[0; SOCKADDR_IN6_SIZE]),
         ]
@@ -812,7 +740,7 @@ mod tests {
     fn a_journal_shows() {
         let s = 1_000_000_000;
         let journal = [
-            boot_frame(),
+            header_frame(&header(), None),
             response(RECV, CONTROL, 3, s, b"ls\n"),
             response(DIAL, 4, 0, 0, b""),
             response(POLL, 0, 0, 2 * s, &[1, 0, 0, 0]),
@@ -898,7 +826,7 @@ mod tests {
     /// for a POLL awaiting another count of channels, is caught.
     #[test]
     fn a_timeout_replayed_for_another_call_is_caught() {
-        let journal = [boot_frame(), framed(&1u32.to_le_bytes())].concat();
+        let journal = [header_frame(&header(), None), framed(&1u32.to_le_bytes())].concat();
         let mut replay = Replay::new(Fake::default(), &journal).unwrap();
         let err = ask(&mut replay, 64).unwrap_err();
         let want = "event 0: the run asked RECV on 0, the recording's response was POLL on 0";

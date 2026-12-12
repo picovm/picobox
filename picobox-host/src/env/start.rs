@@ -7,7 +7,7 @@ use super::list::{listed, listen_with_record, remove_with_record};
 use super::private_file;
 use super::server::{Held, Served, Server, exit, serve, serve_snapshot};
 use crate::checkpoint;
-use crate::journal::{self, Header, Prefix};
+use crate::journal::{self, Header, Parent};
 use crate::oci;
 use crate::record::Recorder;
 use crate::replay::Replay;
@@ -300,7 +300,7 @@ pub fn restore(
 
 /// A checkpoint read as far as its header (`checkpoint::header`): its
 /// file, then its run, its journal so far and its index there.
-type Opened = (BufReader<File>, Header, Prefix, u64);
+type Opened = (BufReader<File>, Header, Parent, u64);
 
 /// A snapshot of the recorded environment whose journal is `file` (its
 /// full path) as it was after its first `n` events, in a forked process
@@ -376,7 +376,7 @@ fn resume(
             }
         };
         // Its branches' recordings go on from what its VM was given.
-        let journal = Some(Prefix { name: file.to_owned(), end });
+        let journal = Some(Parent { name: file.to_owned(), end });
         let header = header.clone();
         Ok((frozen, Recorder { host: kept, out: self::journal(None)?, header, journal }))
     };

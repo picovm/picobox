@@ -1896,8 +1896,8 @@ fn restore_a_checkpoint() {
     let gone = pbox_command().args(["restore", &file]).output().unwrap();
     let why = String::from_utf8_lossy(&gone.stderr);
     assert!(why.contains("No such file or directory"), "{why}");
-    // A journal is no checkpoint (it starts with its run, not a pointer
-    // at a journal): it replays with `--at`.
+    // A journal is no checkpoint (its header has no parent): it replays
+    // with `--at`.
     let journal_alone = pbox_command().args(["restore", &journal]).output().unwrap();
     let why = String::from_utf8_lossy(&journal_alone.stderr);
     assert!(!journal_alone.status.success() && why.contains("not a checkpoint"), "{why}");
@@ -2331,12 +2331,12 @@ fn replay_at_a_checkpoint() {
     std::fs::write(&checkpoint, &bytes[..bytes.len() - 16]).unwrap();
     let cut = pbox_command().args(["replay", &journal, "--at", &two]).output().unwrap();
     assert!(!cut.status.success());
-    // One pointing at another journal (its name's last byte but one
-    // changed, the name ending its first frame) is passed over, never
-    // read on: the branch boots.
+    // One pointing at another journal (its name's last byte changed,
+    // before the NUL and the end that end the header) is passed over,
+    // never read on: the branch boots.
     let header = 4 + u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize;
     let mut other = bytes[..bytes.len() - 16].to_vec();
-    other[header - 2] ^= 1;
+    other[header - 8 - 2] ^= 1;
     std::fs::write(&checkpoint, other).unwrap();
     let booted = Stopping::start(&["branch", &journal, "--at", &two]);
     assert_eq!(pbox(&["exec", &booted, "cat", "/f"]), "one\ntwo\n");
@@ -2411,12 +2411,10 @@ fn stdin_read_ahead() {
     assert!(reads < 10, "{reads} reads of the host");
 }
 
-/// The responses after a journal file's header (a boot's or a branch's:
-/// its length, then it), each from outside (here a read of the host's
-/// stdin): its result and its data, past the response's head.
-fn events(file: &[u8]) -> Vec<(i64, Vec<u8>)> {
-    let header = u32::from_le_bytes(file[..4].try_into().unwrap()) as usize;
-    events_of(&file[4 + header..])
+/// The responses after a journal's header, each from outside (here a read
+/// of the host's stdin): its result and its data, past the response's head.
+fn events(journal: &[u8]) -> Vec<(i64, Vec<u8>)> {
+    events_of(picobox_host::journal::parse(journal).unwrap().1)
 }
 
 /// `events`' responses in a journal's responses, the whole ones; a POLL's
