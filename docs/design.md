@@ -266,7 +266,10 @@ journal continues from the original's, so every branch replays from the
 start. A snapshot is a branch kept idle, with no KVM VM: it runs nothing,
 but branches new environments in its state; to take back a step that
 failed or never ends, the snapshot taken before it is branched and the
-environment stopped (a new name: there is no restore in place). And because a
+environment stopped (a new name: there is no restore in place). (A
+snapshot in a file system's sense: read-only, point in time,
+copy-on-write; not Firecracker's, which is written to files, our
+checkpoint.) And because a
 run is a function of its image and its journal, a recorded environment
 goes on from any event after the fact, even once it is gone: `pbox
 replay <journal> --at <index>` replays its events up to the index and goes on live,
@@ -291,6 +294,18 @@ and so does a checkpoint, so an environment branched from it records on, and `pb
 Determinism makes branching meaningful: two copies
 given the same command produce the same result, so differences come
 from the actions, not from noise.
+
+The concepts in pairs, a form kept and its use, and where each is in
+the code (a later change proposes that every form convert through the snapshot):
+
+| Pair | Keep | Use | Host (`picobox/src/env/`) | VMM |
+|---|---|---|---|---|
+| snapshot & branch | `pbox snapshot` | `pbox branch` | `Env::snapshot` → `Snapshot`; `Snapshot::branch`, `Env::branch` → `Env` | `Vm::save`, `Vm::freeze` → `Frozen`; a branch forks, then `Frozen::resume` |
+| checkpoint & restore | `pbox checkpoint` (a live environment's only) | `pbox restore` → a live `Env` | `Env::checkpoint`; `start::restore` | the same `Frozen`, written and read |
+| record & replay | every run (`--journal` keeps it) | `pbox replay <journal> --at <index>` → a live `Env` | `journal::Record`; `journal::Replay`, `start::replay` | none |
+
+A branch is a fork of the VMM's process and then a resume, so the VMM's
+word is resume and the host's is branch (one word a layer).
 
 ### Images mapped in place
 
