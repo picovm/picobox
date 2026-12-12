@@ -377,16 +377,6 @@ impl PipeEnd {
         if p.no_reader() { Err(EPIPE) } else { Ok(CAPACITY.saturating_sub(p.buf.len())) }
     }
 
-    /// Whether what this writes to has no reader left: poll's POLLERR, by
-    /// which asyncio learns a child's stdin closed (python-chess waits for
-    /// that after its engine quits), watching it for EPOLLIN alone, so
-    /// waited on even while writable.
-    pub fn broken(&self) -> bool {
-        let Some(tx) = &self.tx else { return false };
-        sched::wait_on(tx.borrow().write_side());
-        tx.borrow().no_reader()
-    }
-
     /// The events that ever came to it: the writes to what it reads and
     /// the reads of what it writes (`Pipe::writes`, `Pipe::reads`).
     pub fn events(&self) -> u64 {

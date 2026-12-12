@@ -265,9 +265,11 @@ impl OpenFile {
     }
 
     /// What a pipe's ends are ready for, and POLLERR for a write end with no
-    /// reader left.
+    /// reader left, by which asyncio learns a child's stdin closed
+    /// (python-chess waits for that after its engine quits), watching it
+    /// for EPOLLIN alone.
     fn ends_ready(&self, ends: &PipeEnd) -> ((bool, bool), u32) {
-        let broken = ends.broken() && self.writable();
+        let broken = self.writable() && ends.room() == Err(EPIPE);
         // A read end with no writer left polls POLLHUP, and POLLIN only
         // while bytes are left (Linux's pipe_poll): subprocess and asyncio
         // read a child's output to it.

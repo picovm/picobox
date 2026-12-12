@@ -637,7 +637,7 @@ pub fn ready(socket: &SocketRef) -> ((bool, bool), u32) {
         Link::Connected { ends, .. } => {
             let ended = ends.ended();
             let rdhup = if ended { POLLIN | POLLRDHUP } else { 0 };
-            let hup = if ended && ends.broken() { POLLHUP } else { 0 };
+            let hup = if ended && ends.room() == Err(EPIPE) { POLLHUP } else { 0 };
             (ends.ready(), rdhup | hup)
         }
         Link::Listening { queue, host, .. } => {
