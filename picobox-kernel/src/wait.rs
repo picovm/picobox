@@ -146,7 +146,6 @@ impl Thread {
     }
 
     /// In a wait, or exited: not `Ready` to go on.
-    #[inline(always)]
     pub(crate) fn waits(&self) -> bool {
         !matches!(self.run, Run::Ready)
     }
@@ -329,7 +328,6 @@ pub(crate) fn end_for_signal(t: &mut Thread, restart: bool) -> bool {
 /// unless parked (until unparked) or retrying (its wait, not woken yet),
 /// and in the lists of what it waits on. The thread, taken again after
 /// `enlist`'s use of the table.
-#[inline(always)]
 pub(crate) fn begin() -> &'static mut Thread {
     let tasks = TASKS.get();
     let slot = tasks.current.get();
@@ -344,7 +342,6 @@ pub(crate) fn begin() -> &'static mut Thread {
 
 /// Thread `t`'s syscall ended: a retry that did, or one about to wait
 /// whose fault was absorbed (`user::absorbing`), goes on.
-#[inline(always)]
 pub(crate) fn end(t: &mut Thread) {
     if let Run::Blocked { .. } | Run::Parked { .. } = t.run {
         t.run = Run::Ready;
