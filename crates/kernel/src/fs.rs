@@ -246,10 +246,12 @@ impl Data {
     }
 
     /// Page `index`, made (zeroed) if the file has none; None if RAM is
-    /// full (but its reserve).
+    /// all used, so that a write is ENOSPC where a program's page ends the
+    /// run (no RAM is kept back for the steps after it: no task has needed
+    /// one).
     pub fn frame(&mut self, index: u64) -> Option<u64> {
         self.page(index).or_else(|| {
-            let frame = frame::alloc_file()?;
+            let frame = (frame::free_bytes() > 0).then(frame::alloc)?;
             self.frames.insert(index, frame);
             Some(frame)
         })

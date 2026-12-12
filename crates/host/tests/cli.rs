@@ -185,9 +185,6 @@ fn out_of_memory() {
     // serve the next.
     let fill = "import os\nf = open('/tmp/f', 'wb', buffering=0)\ntry:\n    while True: f.write(b'x' * (1 << 20))\nexcept OSError as e: f.close(); print(e.errno, 64 < os.path.getsize('/tmp/f') >> 20 < 128)\nos.remove('/tmp/f')\nopen('/tmp/g', 'wb').write(b'x' * (16 << 20))\nprint('ok')";
     assert_eq!(run(fill), (Some(0), "28 True\nok\n".into()));
-    // So in a shell that goes on: dd until ENOSPC, then the next step.
-    let dd = "dd if=/dev/zero of=/tmp/f bs=1M 2>&1 | grep -c 'No space left'\nrm /tmp/f\necho on\n";
-    assert_eq!(run_in("128m", &["sh"], dd), (Some(0), "1\non\n".into()));
     // In a shell that goes on (a live environment's), the run ends all the
     // same.
     let child = format!("python3 -c \"{grab}\"\necho $?\n");
