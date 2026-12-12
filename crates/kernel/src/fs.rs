@@ -20,6 +20,11 @@ use worldline_image::{Entry, Image};
 
 pub type NodeRef = Rc<RefCell<Node>>;
 
+/// Nanoseconds in a second.
+pub const NS: i64 = 1_000_000_000;
+/// Symlinks one path may pass through, as Linux.
+const MAX_SYMLINKS: u32 = 40;
+
 pub struct Node {
     pub ino: u64,
     /// Names of a file or symlink (hard links); directories count theirs.
@@ -235,7 +240,7 @@ fn from_image(img: &Image<'static>, e: Entry, parent: Weak<RefCell<Node>>) -> No
         mode: e.mode,
         uid: e.uid,
         gid: e.gid,
-        mtime: e.mtime * 1_000_000_000,
+        mtime: e.mtime * NS,
         parent,
         kind,
         pages: BTreeMap::new(),
@@ -314,12 +319,12 @@ fn resolve_depth(start: &NodeRef, path: &[u8], follow: bool, depth: u32) -> Resu
             b".." => parent(&cur),
             _ => {
                 let next = entries(&cur)?.get(name).cloned().ok_or(ENOENT)?;
-                let target = match !last || follow || path.ends_with(b"/") {
-                    true => link_target(&next),
-                    false => None,
-                };
+                // A last component that is a symlink is itself the answer,
+                // unless asked to follow or a trailing slash wants a directory.
+                let follow_link = !last || follow || path.ends_with(b"/");
+                let target = if follow_link { link_target(&next) } else { None };
                 match target {
-                    Some(_) if depth == 40 => return Err(ELOOP),
+                    Some(_) if depth == MAX_SYMLINKS => return Err(ELOOP),
                     Some(t) => resolve_depth(&cur, &t, true, depth + 1)?,
                     None => next,
                 }
@@ -425,9 +430,12 @@ pub fn link(node: &NodeRef, dir: &NodeRef, name: &[u8]) -> Result<()> {
 fn under(dir: &NodeRef, node: &NodeRef) -> bool {
     let mut d = dir.clone();
     loop {
+        if Rc::ptr_eq(&d, node) {
+            return true;
+        }
         let p = parent(&d);
-        if Rc::ptr_eq(&d, node) || Rc::ptr_eq(&p, &d) {
-            return Rc::ptr_eq(&d, node);
+        if Rc::ptr_eq(&p, &d) {
+            return false; // the root
         }
         d = p;
     }
@@ -503,14 +511,25 @@ fn subdirs(dir: &NodeRef) -> usize {
 pub fn stat(node: &NodeRef) -> stat {
     let mut st: stat = unsafe { core::mem::zeroed() };
     let n = node.borrow();
-    (st.st_dev, st.st_ino, st.st_nlink, st.st_mode) = (1, n.ino, n.nlink as _, n.mode as _);
-    (st.st_uid, st.st_gid, st.st_blksize) = (n.uid as _, n.gid as _, 4096);
-    let (t, ns) = (n.mtime.div_euclid(1_000_000_000), n.mtime.rem_euclid(1_000_000_000));
-    (st.st_atime, st.st_mtime, st.st_ctime) = (t as _, t as _, t as _);
-    (st.st_atime_nsec, st.st_mtime_nsec, st.st_ctime_nsec) = (ns as _, ns as _, ns as _);
+    st.st_dev = 1;
+    st.st_ino = n.ino;
+    st.st_nlink = n.nlink as _;
+    st.st_mode = n.mode as _;
+    st.st_uid = n.uid as _;
+    st.st_gid = n.gid as _;
+    st.st_blksize = 4096;
+    // Only mtime is kept: atime and ctime are the same.
+    let secs = n.mtime.div_euclid(NS);
+    let nsec = n.mtime.rem_euclid(NS);
+    (st.st_atime, st.st_mtime, st.st_ctime) = (secs as _, secs as _, secs as _);
+    (st.st_atime_nsec, st.st_mtime_nsec, st.st_ctime_nsec) = (nsec as _, nsec as _, nsec as _);
     match &n.kind {
         Kind::File(d) | Kind::Symlink(d) => st.st_size = d.bytes().len() as _,
-        Kind::Dir { .. } => (st.st_size, st.st_nlink) = (4096, 2 + subdirs(node) as u64),
+        Kind::Dir { .. } => {
+            st.st_size = 4096;
+            // Not `n.nlink`: its name, its ".", and each subdirectory's "..".
+            st.st_nlink = 2 + subdirs(node) as u64;
+        }
         _ => {}
     }
     // Blocks of 512 bytes, as allocated in 4 KiB ones (a short symlink's

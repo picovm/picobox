@@ -10,6 +10,9 @@ use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::ioctl::{FIOCLEX, FIONBIO, FIONCLEX, FIONREAD};
 
+/// The most fds a process can have open, as Linux's default RLIMIT_NOFILE.
+const MAX_FDS: usize = 1024;
+
 #[derive(Clone)]
 struct Fd {
     file: FileRef,
@@ -44,9 +47,10 @@ pub fn cwd() -> NodeRef {
 /// (/dev/null); stdout and stderr are the VMM's, apart.
 pub fn init(stdin: bool) -> FilesRef {
     let out = |dev| open_file(fs::new_node(S_IFIFO | 0o600, Kind::Dev(dev)), O_WRONLY);
-    let stdin = match stdin {
-        true => fs::new_node(S_IFIFO | 0o600, Kind::Dev(Dev::Stdin)),
-        false => fs::new_node(S_IFCHR | 0o666, Kind::Dev(Dev::Null)),
+    let stdin = if stdin {
+        fs::new_node(S_IFIFO | 0o600, Kind::Dev(Dev::Stdin))
+    } else {
+        fs::new_node(S_IFCHR | 0o666, Kind::Dev(Dev::Null))
     };
     let stdin = open_file(stdin, O_RDONLY);
     let fd = |file| Some(Fd { file, cloexec: false });
@@ -97,7 +101,7 @@ pub fn file(fd: u64) -> Result<FileRef> {
 pub fn install(file: FileRef, min: usize, cloexec: bool) -> Result<u64> {
     let fds = fds();
     let fd = (min..).find(|&i| fds.get(i).is_none_or(|f| f.is_none())).unwrap();
-    if fd >= 1024 {
+    if fd >= MAX_FDS {
         return Err(EMFILE);
     }
     put(fd, file, cloexec);
@@ -141,7 +145,8 @@ pub fn close_range(first: u64, last: u64, flags: u64) -> Result<u64> {
     if first > last {
         return Err(EINVAL);
     }
-    let cloexec = flags as u32 & (1 << 2) != 0; // CLOSE_RANGE_CLOEXEC
+    const CLOSE_RANGE_CLOEXEC: u32 = 1 << 2;
+    let cloexec = flags as u32 & CLOSE_RANGE_CLOEXEC != 0;
     let fds = fds();
     let end = (last.saturating_add(1) as usize).min(fds.len());
     for slot in fds.iter_mut().take(end).skip(first as usize) {
@@ -171,7 +176,11 @@ pub fn ioctl(fd: u64, req: u64, arg: u64) -> Result<u64> {
             let on = u32::from_le_bytes(user_bytes(arg, 4).try_into().unwrap()) != 0;
             let f = file(fd)?;
             let mut f = f.borrow_mut();
-            f.flags = f.flags & !O_NONBLOCK | if on { O_NONBLOCK } else { 0 };
+            if on {
+                f.flags |= O_NONBLOCK;
+            } else {
+                f.flags &= !O_NONBLOCK;
+            }
             Ok(0)
         }
         // What a read would get now (the JDK's available() asks a pipe).
@@ -184,7 +193,10 @@ pub fn ioctl(fd: u64, req: u64, arg: u64) -> Result<u64> {
             user_bytes_mut(arg, 4).copy_from_slice(&(n as u32).to_le_bytes());
             Ok(0)
         }
-        _ => file(fd).and(Err(ENOTTY)), // nothing is a terminal
+        _ => {
+            file(fd)?;
+            Err(ENOTTY) // nothing is a terminal
+        }
     }
 }
 
@@ -199,7 +211,10 @@ pub fn fcntl(fd: u64, cmd: u64, arg: u64) -> Result<u64> {
     match cmd as u32 {
         F_DUPFD => install(f, arg as usize, false),
         F_DUPFD_CLOEXEC => install(f, arg as usize, true),
-        F_GETFD => Ok(fds()[fd as usize].as_ref().unwrap().cloexec as u64),
+        F_GETFD => {
+            let cloexec = fds()[fd as usize].as_ref().unwrap().cloexec;
+            Ok(if cloexec { FD_CLOEXEC as u64 } else { 0 })
+        }
         F_SETFD => set_cloexec(fd, arg as u32 & FD_CLOEXEC != 0),
         F_SETFL => {
             let mut f = f.borrow_mut();
@@ -226,15 +241,16 @@ pub fn dup(fd: u64) -> Result<u64> {
 
 /// dup2 onto the same fd changes nothing (its close-on-exec stays).
 pub fn dup2(fd: u64, new: u64) -> Result<u64> {
-    match fd == new {
-        true => file(fd).and(Ok(new)),
-        false => dup3(fd, new, 0),
+    if fd == new {
+        file(fd)?;
+        return Ok(new);
     }
+    dup3(fd, new, 0)
 }
 
 pub fn dup3(fd: u64, new: u64, flags: u64) -> Result<u64> {
     let file = file(fd)?;
-    if new >= 1024 {
+    if new >= MAX_FDS as u64 {
         return Err(EBADF);
     }
     if fd == new {

@@ -2,7 +2,7 @@
 //! directories, pipes and socketpairs. The fd table is in fd.rs.
 
 use crate::fd::{cwd, file, files, install};
-use crate::fs::{self, Data, Dev, Kind, NodeRef};
+use crate::fs::{self, Data, Dev, Kind, NS, NodeRef};
 use crate::{
     BLOCK, Result, STDERR, STDOUT, out, user_bytes, user_bytes_mut, user_cstr, write_struct,
 };
@@ -240,10 +240,12 @@ pub fn fstat(fd: u64, buf: u64) -> Result<u64> {
 /// What stat and statx describe: the file at `path` from `dirfd`, or
 /// `dirfd`'s with AT_EMPTY_PATH and no path.
 fn stat_node(dirfd: u64, path: u64, flags: u64) -> Result<NodeRef> {
-    let (flags, path) = (flags as u32, user_cstr(path)?);
-    match path.is_empty() && flags & AT_EMPTY_PATH != 0 {
-        true => Ok(file(dirfd)?.borrow().node.clone()),
-        false => lookup(dirfd, path, flags & AT_SYMLINK_NOFOLLOW == 0),
+    let flags = flags as u32;
+    let path = user_cstr(path)?;
+    if path.is_empty() && flags & AT_EMPTY_PATH != 0 {
+        Ok(file(dirfd)?.borrow().node.clone())
+    } else {
+        lookup(dirfd, path, flags & AT_SYMLINK_NOFOLLOW == 0)
     }
 }
 
@@ -257,9 +259,14 @@ pub fn statx(dirfd: u64, path: u64, flags: u64, buf: u64) -> Result<u64> {
     };
     let mut x: statx = unsafe { core::mem::zeroed() };
     x.stx_mask = STATX_BASIC_STATS;
-    (x.stx_blksize, x.stx_nlink) = (st.st_blksize as u32, st.st_nlink as u32);
-    (x.stx_uid, x.stx_gid, x.stx_mode) = (st.st_uid, st.st_gid, st.st_mode as u16);
-    (x.stx_ino, x.stx_size, x.stx_blocks) = (st.st_ino, st.st_size as u64, st.st_blocks as u64);
+    x.stx_blksize = st.st_blksize as u32;
+    x.stx_nlink = st.st_nlink as u32;
+    x.stx_uid = st.st_uid;
+    x.stx_gid = st.st_gid;
+    x.stx_mode = st.st_mode as u16;
+    x.stx_ino = st.st_ino;
+    x.stx_size = st.st_size as u64;
+    x.stx_blocks = st.st_blocks as u64;
     x.stx_atime = time(st.st_atime as u64, st.st_atime_nsec as u64);
     x.stx_ctime = time(st.st_ctime as u64, st.st_ctime_nsec as u64);
     x.stx_mtime = time(st.st_mtime as u64, st.st_mtime_nsec as u64);
@@ -271,6 +278,11 @@ pub fn newfstatat(dirfd: u64, path: u64, buf: u64, flags: u64) -> Result<u64> {
     write_struct(buf, &fs::stat(&stat_node(dirfd, path, flags)?))
 }
 
+/// Positions 0 and 1 are "." and "..", then the entries in name order.
+const DOTS: u64 = 2;
+/// Where d_name starts: after d_ino (8), d_off (8), d_reclen (2), d_type (1).
+const NAME: usize = 19;
+
 pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
     let f = file(fd)?;
     let mut f = f.borrow_mut();
@@ -280,12 +292,15 @@ pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
     let entries = fs::entries(&dir)?;
     let from = match &f.cursor {
         Some((pos, name)) if *pos == f.pos => Some(Excluded(name.clone())),
-        _ => (entries.keys().nth((f.pos as usize).saturating_sub(2))).map(|n| Included(n.clone())),
+        _ => {
+            let index = f.pos.saturating_sub(DOTS) as usize;
+            entries.keys().nth(index).map(|n| Included(n.clone()))
+        }
     };
+    // No `from` (past the end): no entries.
     let mut rest = from.into_iter().flat_map(|from| entries.range((from, Unbounded)));
     let out = user_bytes_mut(buf, len as usize);
     let mut used = 0;
-    // Positions 0 and 1 are "." and "..", then the entries in name order.
     loop {
         let (node, name): (&NodeRef, &[u8]) = match f.pos {
             0 => (&dir, b"."),
@@ -302,8 +317,8 @@ pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
             let n = node.borrow();
             (n.ino, n.mode)
         };
-        // d_ino, d_off, d_reclen, d_type, name, NUL, padded to 8 bytes.
-        let reclen = (19 + name.len() + 1).next_multiple_of(8);
+        // The name ends in a NUL, and records are padded to 8 bytes.
+        let reclen = (NAME + name.len() + 1).next_multiple_of(8);
         if used + reclen > out.len() {
             return if used == 0 { Err(EINVAL) } else { Ok(used as u64) };
         }
@@ -313,10 +328,10 @@ pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
         rec[8..16].copy_from_slice(&(f.pos + 1).to_le_bytes());
         rec[16..18].copy_from_slice(&(reclen as u16).to_le_bytes());
         rec[18] = (mode >> 12) as u8; // DT_* is the S_IF* type, shifted
-        rec[19..19 + name.len()].copy_from_slice(name);
+        rec[NAME..NAME + name.len()].copy_from_slice(name);
         used += reclen;
         f.pos += 1;
-        if f.pos > 2 {
+        if f.pos > DOTS {
             f.cursor = Some((f.pos, name.to_vec()));
         }
     }
@@ -345,25 +360,29 @@ pub fn mkdirat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
     // ".", "..", and "/" exist (tar makes "." first).
     let (dir, name) = parent_of(dirfd, path).map_err(|e| if e == EINVAL { EEXIST } else { e })?;
     let mode = S_IFDIR | mode as u32 & 0o7777 & !files().umask;
-    fs::insert(&dir, name, mode, fs::empty_dir()).and(Ok(0))
+    fs::insert(&dir, name, mode, fs::empty_dir())?;
+    Ok(0)
 }
 
 pub fn symlinkat(target: u64, dirfd: u64, path: u64) -> Result<u64> {
     let link = Kind::Symlink(Data::Owned(user_cstr(target)?.to_vec()));
     let (dir, name) = parent_of(dirfd, path)?;
-    fs::insert(&dir, name, S_IFLNK | 0o777, link).and(Ok(0))
+    fs::insert(&dir, name, S_IFLNK | 0o777, link)?;
+    Ok(0)
 }
 
 pub fn linkat(olddirfd: u64, old: u64, newdirfd: u64, new: u64, flags: u64) -> Result<u64> {
     let follow = flags as u32 & AT_SYMLINK_FOLLOW != 0;
     let node = lookup(olddirfd, user_cstr(old)?, follow)?;
     let (dir, name) = parent_of(newdirfd, new)?;
-    fs::link(&node, &dir, name).and(Ok(0))
+    fs::link(&node, &dir, name)?;
+    Ok(0)
 }
 
 pub fn unlinkat(dirfd: u64, path: u64, flags: u64) -> Result<u64> {
     let (dir, name) = parent_of(dirfd, path)?;
-    fs::remove(&dir, name, flags as u32 & AT_REMOVEDIR != 0).and(Ok(0))
+    fs::remove(&dir, name, flags as u32 & AT_REMOVEDIR != 0)?;
+    Ok(0)
 }
 
 /// renameat with flags: RENAME_NOREPLACE fails on an existing target,
@@ -407,7 +426,7 @@ pub fn utimensat(dirfd: u64, path: u64, times: u64, flags: u64) -> Result<u64> {
     let (secs, nsec) = match times {
         0 => (0, UTIME_NOW as i64),
         _ => {
-            let t = user_bytes(times + 16, 16);
+            let t = user_bytes(times + 16, 16); // the second: modification
             let word = |i: usize| i64::from_le_bytes(t[i..i + 8].try_into().unwrap());
             (word(0), word(8))
         }
@@ -416,7 +435,7 @@ pub fn utimensat(dirfd: u64, path: u64, times: u64, flags: u64) -> Result<u64> {
     match nsec as u32 {
         UTIME_OMIT => {}
         UTIME_NOW => n.mtime = crate::time::wall_ns(),
-        _ => n.mtime = secs * 1_000_000_000 + nsec,
+        _ => n.mtime = secs * NS + nsec,
     }
     Ok(0)
 }
@@ -485,7 +504,8 @@ type End = (Option<fs::PipeRef>, Option<fs::PipeRef>, u32);
 
 /// Give each end an fd, and write the two to `out`.
 fn install_pair(mode: u32, ends: [End; 2], flags: u32, out: u64) -> Result<u64> {
-    let (cloexec, nonblock) = (flags & O_CLOEXEC != 0, flags & O_NONBLOCK);
+    let cloexec = flags & O_CLOEXEC != 0;
+    let nonblock = flags & O_NONBLOCK;
     for (i, (rx, tx, access)) in ends.into_iter().enumerate() {
         let node = fs::new_node(mode, Kind::Pipe(fs::Stream { rx, tx }));
         let fd = install(open_file(node, access | nonblock), 0, cloexec)?;
@@ -508,8 +528,14 @@ pub fn node(fd: u64) -> Result<NodeRef> {
 /// File system statistics: a tmpfs-like answer, the same everywhere.
 pub fn statfs(buf: u64) -> Result<u64> {
     let mut st: statfs = unsafe { core::mem::zeroed() };
-    (st.f_type, st.f_bsize, st.f_namelen, st.f_frsize) = (TMPFS_MAGIC as _, 4096, 255, 4096);
-    (st.f_blocks, st.f_bfree, st.f_bavail) = (1 << 20, 1 << 19, 1 << 19);
+    st.f_type = TMPFS_MAGIC as _;
+    st.f_bsize = 4096;
+    st.f_frsize = 4096;
+    st.f_namelen = 255;
+    // 4 GiB in 4 KiB blocks, half of them free.
+    st.f_blocks = 1 << 20;
+    st.f_bfree = 1 << 19;
+    st.f_bavail = 1 << 19;
     write_struct(buf, &st)
 }
 
