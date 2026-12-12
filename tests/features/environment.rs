@@ -208,7 +208,7 @@ fn a_left_job_reads_no_later_stdin() {
     served.stop();
 }
 
-/// A command's stdin past what init holds of a frame (its strings' 2 MiB)
+/// A command's stdin of many STDIN messages (9 MiB, 64 KiB a message)
 /// streams through to it whole (Harbor uploads a task's files so), and
 /// one that stops reading early leaves the rest to no later command.
 #[test]

@@ -70,13 +70,13 @@ pub struct HostChannel {
     pub(crate) id: Channel,
 }
 
-/// What came on CONTROL and isn't read yet: first its first frame, the
-/// boot block's; then each READ's, up to `MAX_READ`, so a shell's `read`
-/// of a run's stdin, a byte a call, is no READ a byte (17 µs each).
+/// What came on CONTROL and isn't read yet: first its first message, the
+/// boot block's; then each READ's, up to `MAX_READ`, so init's reads of a
+/// message's head and then its payload are no READ each (17 µs a READ).
 static AHEAD: Global<VecDeque<u8>> = Global::new(VecDeque::new());
 
 /// CONTROL's channel, which its reader awaits as a socket's, its first
-/// frame `first`.
+/// message `first`.
 pub fn init(first: Vec<u8>) {
     CHANNELS.get().push(Some(Known::default())); // CONTROL is 0
     *AHEAD.get() = first.into();

@@ -80,8 +80,8 @@ enum State {
     /// own, each request's one message.
     Netlink(PipeEnd),
     /// The VMM's CONTROL, our init's fd 0 (a run's program's stdin): read
-    /// as a host socket is, its first frame the boot's (`net::read_control`),
-    /// and written as output is (init's frames back).
+    /// as a host socket is, its first message the boot's
+    /// (`net::read_control`), and written as output is (init's messages).
     Control,
     /// The VMM's STDOUT or STDERR: written, all taken.
     Output(Channel),

@@ -86,8 +86,9 @@ reaps). Every boot pays for init, about 25k guest instructions
 is in its .bss. Its fds are the VM's channels from boot, as sockets: 0
 CONTROL (channel 0), close-on-exec, and 1 and 2 stdout and stderr;
 /proc/<pid>/fd is the caller's alone, so no other process can reach
-CONTROL. CONTROL carries the exec protocol both ways, the host's
-messages in and init's out (a type byte, a u32 length, the payload;
+CONTROL. CONTROL carries **the exec protocol** (the third of
+`design.md`'s three interfaces) both ways, the host's messages in and
+init's out (a type byte, a u32 length, the payload;
 `kernook-init/src/lib.rs`). The host's first, the boot block's, is
 `START`: its flags (`ATTACH`, for `nook run`; none for `nook run -d`,
 `Run::serve`), then the run's own command, its environment and its
@@ -232,6 +233,10 @@ its pid.
 Every client reaches a live environment's server over its control
 socket (crosvm's term), `run/<id>.sock` in the data directory, a Unix
 stream socket the serving process binds; a snapshot's is `<id>.snap`.
+What it speaks is **the VM API**, the second of the three interfaces
+(`design.md`): a client to the environment's server; the third, **the
+exec protocol**, is the server's to init on CONTROL (above), and the
+first, the hypercalls, `vmm.md`'s.
 The clients are `kernook::env`'s (`Env`, `Snapshot`: `nook exec`, `nook
 branch`, and the others; the benchmarks'; the Python binding's, below, Harbor's
 `nook.py` among its users). The VM API on it takes init's message

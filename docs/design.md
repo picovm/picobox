@@ -36,6 +36,22 @@ those calls' responses, so a journal of the responses replays the run
 exactly. A live environment can be
 branched: the whole VM, copy-on-write, in milliseconds.
 
+Three interfaces cross the boundaries, each named for what it is:
+
+- **the hypercalls**: the guest kernel to the VMM, the machine's
+  boundary (`kernook-abi`'s `Hypercall`, `vmm.md`): DIAL to EXIT on
+  numbered channels, those from boot (CONTROL, STDOUT, STDERR, LOG) as
+  plain as the dialed ones, as Linux's system calls are a program's;
+- **the VM API**: a client to an environment's server, on its control
+  socket, for branch, snapshot, checkpoint, stop, and exec
+  (`kernook::env`, `running.md`);
+- **the exec protocol**: the server to our init, on CONTROL, for what
+  runs (`kernook-init`, `running.md`).
+
+The VM API and the exec protocol share one message format (a type
+byte, a u32 length, the payload), and an exec's messages go through the
+server to init as they are. The kernel's log, on LOG, is output alone.
+
 ## The one cut
 
 Most of what Kernook does follows from one decision: **all of an

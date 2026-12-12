@@ -65,9 +65,8 @@ const RESPONSE_AREA: usize = 64 << 10;
 /// The fixed channels, there from boot; dialed ones are numbered from
 /// FIRST_DIALED, at most POLL_ROOM of them with CONTROL (as many as one POLL
 /// lists, after its timeout). CONTROL: our init's fd 0, both ways: the
-/// host's frames in (a run's stdin after its first) and init's out (a
-/// command's exit), out of band, as no other process can reach it
-/// (kernook-init's).
+/// exec protocol's messages, the host's in and init's out (a command's
+/// exit), out of band, as no other process can reach it (kernook-init's).
 pub const CONTROL: u32 = 0;
 pub const STDOUT: u32 = 1;
 pub const STDERR: u32 = 2;

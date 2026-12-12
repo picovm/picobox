@@ -281,7 +281,7 @@ leaves garbage there).
 pid 1's (our init's) fds are the VMM's channels from boot, each a Unix
 stream socket (`socket::boot_channel`, `S_IFSOCK`; a known difference from Linux): 0 is
 CONTROL, read as a host socket's stream is (`net::read_control`), its
-first frame the boot block's, then what a READ on CONTROL brings (up
+first message the boot block's, then what a READ on CONTROL brings (up
 to `MAX_READ`), kept ahead of the reader: a shell's `read` takes a byte
 a call, and a READ each cost 17 us a byte; with none yet
 (-EAGAIN) the reader waits on CONTROL as on a host socket, other

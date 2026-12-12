@@ -93,7 +93,7 @@ pub fn runs(pages: &[[u8; 8]], ram: u64) -> Vec<std::ops::Range<u64>> {
 pub trait Host {
     /// What the guest sends out on `channel`, one from boot: the program's
     /// output (STDOUT, fd 1), its errors (STDERR, fd 2), kernel messages
-    /// (LOG), or init's frames (CONTROL).
+    /// (LOG), or init's messages (CONTROL).
     fn output(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()>;
     /// A call whose response comes from outside the VM (all but output,
     /// RELEASE, and the end): a live host's (the kernook crate's `respond`),

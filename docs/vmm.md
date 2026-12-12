@@ -4,7 +4,9 @@
 vCPU, guest RAM, the image mapped read-only after it, and one hypercall
 through which the guest asks the host for anything. It is the security
 boundary: whatever the guest does, it reaches the host only through that
-hypercall. Only `kernook` uses it, its files naming what they take from it, and its root re-exporting what `nook`,
+hypercall, the first of the three interfaces (`design.md`): **the
+hypercalls**, the kernel to the VMM; the VM API and the exec protocol
+above them are `running.md`'s. Only `kernook` uses it, its files naming what they take from it, and its root re-exporting what `nook`,
 the tests, and the benchmarks need (`Vm`, `Host`, `Exit`, `Ran`, `Then`, `Frozen`), so the
 boundary's interface is the one `kernook` sees. Responding to the guest's calls
 live, stdin and the network, is the host's (`kernook/src/respond.rs`),
@@ -40,9 +42,8 @@ reading but for RAM's size (the host's `Run`, the command, its
 environment and directory, the wall clock at boot, the random seed, and
 RAM's size, and whether the kernel sends its log, written by `Run::boot_block`:
 abi's `Boot` head, where the image's metadata is among it, then
-CONTROL's first frame, our init's (the
-command, its environment and directory: `RUN` or `SERVE`,
-`kernook-init`), by abi's `boot_block`; init searches `PATH`, in the
+CONTROL's first message, our init's START (its flags, then the
+command, its environment and directory, `kernook-init`), by abi's `boot_block`; init searches `PATH`, in the
 guest; the kernel reads it back with abi's `read_boot` before its first call, which writes over it), and the image's files: its
 layers, then its metadata, as `Image` (each file's fd and length, and
 where guest memory's 4 KiB pages end, which the host works out from
@@ -146,8 +147,9 @@ kernel writes one only by `encode`, and the VMM reads one only by
 a channel (CONTROL too). There are no messages and no queues: a channel's bytes wait in
 the host socket's own buffers, which also do the flow control, until a
 call takes them. Channels 0 to 3 exist from boot, our init's fds 0 to 2 and the log, as sockets: `CONTROL`
-(init's frames both ways, the host's in and init's out: a live environment's
-commands' exit codes, `running.md`; after a run's first, its stdin), `STDOUT`,
+(the exec protocol, init's messages both ways, the host's in and init's
+out: a run's stdin and a live environment's commands, and their exit
+codes, `running.md`), `STDOUT`,
 `STDERR` (`nook run` keeps them apart, as `docker run` does), `LOG`,
 the kernel's log, sent only if the boot block's `log` (a bool) asks (`nook run
 --log` shows it on stderr, so a program's output is its own, as under
