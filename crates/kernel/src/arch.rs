@@ -5,7 +5,7 @@
 //! crates/vmm/src/arch.rs); page tables are paging.rs's. We use Linux's
 //! segment selectors so that programs see the same cs and ss.
 
-use core::arch::{asm, global_asm, naked_asm};
+use core::arch::{asm, naked_asm};
 use core::mem::offset_of;
 use kernook_abi::{KERNEL_CS, MSR_LSTAR, MSR_SFMASK, MSR_STAR, XCR0};
 use kernook_abi::{RFLAGS_RESERVED, XSAVE_SIZE};
@@ -272,33 +272,30 @@ extern "C" fn syscall_return() -> ! {
     )
 }
 
-// One 16-byte stub per CPU exception (vector n at exception_stubs + 16n,
-// which `init` puts in the IDT): push an error code if the CPU didn't,
-// and the vector number, then go on to `exception_entry`. Only some
-// exceptions come with an error code: double fault (8), the segment and
-// protection faults (10-14: invalid TSS, segment not present, stack,
-// general protection, page fault), alignment check (17), control
-// protection (21), and AMD's 29 and 30; the stubs push a 0 for the rest,
-// so every frame has the same layout.
-global_asm!(
-    r#"
-    .balign 16
-    .global exception_stubs
-exception_stubs:
-    .irp    n, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31
-    .balign 16
-    .if     \n != 8 && (\n < 10 || \n > 14) && \n != 17 && \n != 21 && \n != 29 && \n != 30
-    push    0
-    .endif
-    push    \n
-    jmp     {exception_entry}
-    .endr
-"#,
-    exception_entry = sym exception_entry,
-);
-
-unsafe extern "C" {
-    fn exception_stubs();
+/// One 16-byte stub per CPU exception (vector n at exception_stubs + 16n,
+/// which `init` puts in the IDT): push an error code if the CPU didn't,
+/// and the vector number, then go on to `exception_entry`. Only some
+/// exceptions come with an error code: double fault (8), the segment and
+/// protection faults (10-14: invalid TSS, segment not present, stack,
+/// general protection, page fault), alignment check (17), control
+/// protection (21), and AMD's 29 and 30; the stubs push a 0 for the rest,
+/// so every frame has the same layout. The first `.balign 16` aligns the
+/// function's own section too, so stub 0 is at its start.
+#[unsafe(naked)]
+extern "C" fn exception_stubs() -> ! {
+    naked_asm!(
+        ".set n, 0",
+        ".rept 32",
+        ".balign 16",
+        ".if n != 8 && (n < 10 || n > 14) && n != 17 && n != 21 && n != 29 && n != 30",
+        "push 0",
+        ".endif",
+        "push n",
+        "jmp {exception_entry}",
+        ".set n, n + 1",
+        ".endr",
+        exception_entry = sym exception_entry,
+    )
 }
 
 /// Save the registers as a Regs and handle it; if that returns (a
