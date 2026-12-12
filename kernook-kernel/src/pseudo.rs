@@ -4,7 +4,7 @@
 //! give it. The devices and /proc are Linux's pseudo file systems.
 
 use crate::file::{OpenFileRef, Target, as_inode};
-use crate::fs::{self, Body, Dir, InodeRef, Pages, new_inode};
+use crate::fs::{self, Body, Dir, InodeRef, new_inode};
 use crate::{Global, Late, Result, fd, frame, mm, process, sched, user};
 use core::mem::offset_of;
 use kernook_image::tree::Tree;
@@ -193,7 +193,7 @@ pub fn fd_entries() -> Dir {
 /// closes it unread).
 pub fn make_maps(file: &InodeRef) -> Result<()> {
     let Body::Proc(ProcFile::Maps) = file.borrow().body else { return Ok(()) };
-    file.borrow_mut().body = Body::File(Pages::Upper(alloc::vec::Vec::new()));
+    file.borrow_mut().body = Body::EMPTY_FILE;
     // RAM full (no frame taken): the next read tries again, not an EOF.
     let undo = |_: &_| file.borrow_mut().body = Body::Proc(ProcFile::Maps);
     fs::write(file, 0, &mm::maps()).map(drop).inspect_err(undo)
@@ -259,7 +259,7 @@ fn pid_text(p: &process::Process, space: Option<&mm::Mm>, name: &[u8]) -> Result
         .into_bytes(),
         _ => return Err(ENOENT),
     };
-    let inode = new_inode(S_IFREG | 0o444, Body::File(Pages::Upper(alloc::vec::Vec::new())));
+    let inode = new_inode(S_IFREG | 0o444, Body::EMPTY_FILE);
     fs::write(&inode, 0, &text)?;
     Ok(inode)
 }

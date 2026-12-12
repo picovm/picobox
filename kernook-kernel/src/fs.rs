@@ -88,6 +88,11 @@ pub enum Body {
     Object(crate::file::OpenFileRef),
 }
 
+impl Body {
+    /// A regular file with no pages yet.
+    pub const EMPTY_FILE: Body = Body::File(Pages::Upper(Vec::new()));
+}
+
 /// Where an inode's name is: the root's; or in a directory, its parent
 /// (`dir`), and the metadata's dentry it was first found by, 0 for none
 /// (an upper name); or none (never named: an object's, /proc's, shared
@@ -1283,7 +1288,7 @@ pub fn mknodat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
     // os.mknod(path) asks so).
     let (ty, body) = match mode & S_IFMT {
         S_IFIFO => (S_IFIFO, Body::Fifo(crate::pipe::Pipe::new())),
-        0 | S_IFREG => (S_IFREG, Body::File(Pages::Upper(Vec::new()))),
+        0 | S_IFREG => (S_IFREG, Body::EMPTY_FILE),
         _ => return Err(missing!(EPERM, "mknod of a device or a socket")),
     };
     let mode = ty | fd::umasked(mode);

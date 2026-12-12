@@ -15,7 +15,7 @@
 
 use crate::arch::TASK_SIZE_MAX;
 use crate::frame::{self, PAGE};
-use crate::fs::{Body, InodeRef, Pages, new_inode};
+use crate::fs::{Body, InodeRef, new_inode};
 use crate::{Global, Result, paging, user};
 use alloc::rc::Rc;
 use alloc::vec;
@@ -244,7 +244,7 @@ pub fn mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -> Re
         // holds, as Linux's shmem, so fork shares its pages as any shared
         // file mapping's (Python's mmap.mmap(-1, n), then os.fork).
         (true, true) => {
-            let inode = new_inode(S_IFREG | 0o600, Body::File(Pages::Upper(vec![])));
+            let inode = new_inode(S_IFREG | 0o600, Body::EMPTY_FILE);
             Map::Shared { inode, offset: 0, may_write: true }
         }
         (false, _) if past_files => return Err(EOVERFLOW),

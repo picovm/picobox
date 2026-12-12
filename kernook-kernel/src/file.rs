@@ -20,7 +20,7 @@
 //! - Metadata: `stat` and its kin, `statfs`, `faccessat`.
 
 use crate::fd::{self, install};
-use crate::fs::{self, Body, Found, InodeRef, Pages, path_at};
+use crate::fs::{self, Body, Found, InodeRef, path_at};
 use crate::pipe::PipeEnd;
 use crate::poll::{Epoll, EventFd};
 use crate::process;
@@ -422,7 +422,7 @@ fn find_or_create(dirfd: u64, path: &[u8], flags: u32, mode: u32) -> Result<Inod
     fs::walk_at(dirfd, path, flags & (O_EXCL | O_NOFOLLOW) == 0, |w| match &w.found {
         Some(found) if !excl && found.is_dir() => Err(EISDIR),
         Some(_) if !excl => w.inode().ok_or(ENOENT),
-        _ => fs::create(&w, mode, Body::File(Pages::Upper(Vec::new()))),
+        _ => fs::create(&w, mode, Body::EMPTY_FILE),
     })
 }
 
