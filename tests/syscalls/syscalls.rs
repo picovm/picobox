@@ -227,6 +227,20 @@ fn a_futex_wait_ended_by_eagain_is_over() {
     assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(0)));
 }
 
+/// A slot is a new thread's only once nothing refers to it: slots.rs's
+/// waiters ended while parked (exit_group, SIGKILL) leave the futex's
+/// list, so a new thread in the slot wakes in its turn; one ended while
+/// queued (by an exec) isn't reused while the queue holds it, so two
+/// yielders take turns. In the VM only: the order is the run's.
+#[test]
+fn a_freed_slot_is_nobody_elses() {
+    let out = run_in_vm(&program("slots"));
+    let expected = "a waiter ended by exit_group: woke 1, (early, late) (1, 0)\n\
+        a waiter ended by SIGKILL: woke 1, (early, late) (1, 0)\n\
+        after a queued thread's exec: turns Ok(\"abab\")\n";
+    assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(0)));
+}
+
 #[test]
 fn undefined_instruction_panics_kernel() {
     assert_eq!(run_in_vm(&program("udf")).exit, Exit::KernelPanic);
