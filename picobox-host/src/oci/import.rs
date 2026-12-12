@@ -518,7 +518,7 @@ mod tests {
         crate::store::layers(&dir, &manifest).unwrap();
         assert!(crate::oci::blob(&dir, hex).exists(), "the layer's blob is gone");
         fs::remove_file(crate::oci::blob(&dir, hex)).unwrap();
-        fs::remove_file(crate::store::converted(&dir, hex)).unwrap();
+        fs::remove_file(crate::store::layer_path(&dir, hex)).unwrap();
         let error = crate::store::layers(&dir, &manifest).err().unwrap().to_string();
         assert!(error.contains("pull the image again"), "{error}");
         fs::remove_dir_all(&dir).unwrap();
@@ -557,7 +557,7 @@ mod tests {
         };
         let converting = opened();
         let hexes = layer_hexes(&dir, &manifest);
-        let paths: Vec<_> = hexes.iter().map(|hex| crate::store::converted(&dir, hex)).collect();
+        let paths: Vec<_> = hexes.iter().map(|hex| crate::store::layer_path(&dir, hex)).collect();
         let layers: Vec<_> = converting[..2].iter().map(|(path, _)| path.clone()).collect();
         assert_eq!(layers, paths, "the layers out of order");
         assert_eq!(opened(), converting);
@@ -576,7 +576,7 @@ mod tests {
         let big = |name: &str| tar_layer(|t| file(t, name, &[1; 8 << 20]));
         let manifest = layout(&dir, GZIP, &[big("a"), big("b")]);
         let hexes = layer_hexes(&dir, &manifest);
-        let paths: Vec<_> = hexes.iter().map(|hex| crate::store::converted(&dir, hex)).collect();
+        let paths: Vec<_> = hexes.iter().map(|hex| crate::store::layer_path(&dir, hex)).collect();
         let inodes = || paths.iter().map(|p| fs::metadata(p).unwrap().ino()).collect::<Vec<_>>();
         let start = std::sync::Barrier::new(8);
         let seen: Vec<Vec<u64>> = std::thread::scope(|s| {
@@ -1075,7 +1075,7 @@ mod tests {
         let error = crate::oci::load(&dir, &cut[..], "localhost/cut").unwrap_err().to_string();
         assert!(error.contains("docker save wrote other bytes"), "{error}");
         assert_eq!(crate::oci::resolve(&dir, "localhost/cut").unwrap(), None);
-        let left: Vec<_> = [crate::oci::blob(&dir, ""), crate::store::converted(&dir, "")]
+        let left: Vec<_> = [crate::oci::blob(&dir, ""), crate::store::layer_path(&dir, "")]
             .iter()
             .flat_map(|d| fs::read_dir(d).unwrap().map(|e| e.unwrap().file_name()))
             .collect();
@@ -1087,7 +1087,7 @@ mod tests {
             let named = crate::oci::resolve(&dir, "localhost/built/one").unwrap();
             assert_eq!(named, Some(hex.clone()));
             let layer_hex = crate::oci::sha256(layer);
-            let converted = crate::store::converted(&dir, &layer_hex);
+            let converted = crate::store::layer_path(&dir, &layer_hex);
             assert!(converted.exists(), "{media_type}: not converted as it was read");
             let blob = crate::oci::blob(&dir, &layer_hex);
             assert!(!blob.exists(), "{media_type}: a converted layer's blob kept");

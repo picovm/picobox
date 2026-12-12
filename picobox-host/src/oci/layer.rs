@@ -414,7 +414,7 @@ pub(crate) fn store_tar(
         let mut hash = Hashing::new();
         io::copy(&mut File::open(&aside)?, &mut hash)?;
         let (hex, size) = (hash.hex(), fs::metadata(&aside)?.len());
-        store::convert(&store::converted(data, &hex), |f| super::import::layer(&aside, TAR, f))?;
+        store::convert(&store::layer_path(data, &hex), |f| super::import::layer(&aside, TAR, f))?;
         Ok((hex, size))
     });
     // Not checked: a gc may have taken the tar, young no more, as it was
@@ -969,7 +969,7 @@ mod tests {
     fn a_refused_tar_fails_leaving_nothing() {
         let store = Store::new("refused");
         let files = || {
-            let dirs = [blob(&store.data, ""), store::converted(&store.data, "")];
+            let dirs = [blob(&store.data, ""), store::layer_path(&store.data, "")];
             let names = dirs.iter().flat_map(|d| fs::read_dir(d).unwrap());
             names.map(|e| e.unwrap().file_name()).collect::<BTreeSet<_>>()
         };

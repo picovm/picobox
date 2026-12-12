@@ -2521,7 +2521,7 @@ fn remove_an_image() {
         left
     };
     assert_eq!(
-        left(picobox_host::store::converted(&store, "")),
+        left(picobox_host::store::layer_path(&store, "")),
         Vec::<String>::new(),
         "a layer is left"
     );

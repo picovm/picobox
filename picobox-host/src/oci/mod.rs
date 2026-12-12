@@ -15,7 +15,7 @@ pub(crate) use layer::{Hashing, Manifest, host_files, image_files, join, name_st
 pub use layer::{changes, layered};
 pub use picobox_init::DEFAULT_PATH;
 
-use crate::store::{aside, convert, converted, if_there, install};
+use crate::store::{aside, convert, if_there, install, layer_path};
 use registry::{Reference, Version, fetch};
 use ring::digest::SHA256;
 use serde_json::Value;
@@ -177,7 +177,7 @@ pub(crate) fn store_blob(
     let gzip = head.starts_with(&[0x1f, 0x8b]);
     let tar = head.get(257..262) == Some(b"ustar");
     let whole = io::Cursor::new(head).chain(body);
-    let blocks = converted(data, hex);
+    let blocks = layer_path(data, hex);
     fs::create_dir_all(blocks.parent().unwrap())?;
     // The blob is written aside as it is read, and put in place
     // unless it is a layer converted.
@@ -270,7 +270,7 @@ pub(crate) fn complete(data: &Path, hex: &str) -> Result<bool, Box<dyn Error>> {
 
 /// Whether blob `hex` is here: as pulled, or, a layer, as we converted it.
 pub(crate) fn here(data: &Path, hex: &str) -> bool {
-    blob(data, hex).exists() || converted(data, hex).exists()
+    blob(data, hex).exists() || layer_path(data, hex).exists()
 }
 
 /// The hex of the sha256 of `bytes`.

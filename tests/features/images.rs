@@ -684,7 +684,7 @@ fn a_dockerfile_builds_and_replays() {
     let made = layers(first.trim().strip_prefix("sha256:").unwrap());
     assert_eq!(made.len(), base.len() + 6, "three COPYs' layers and three RUNs'");
     for hex in &made[base.len()..] {
-        assert!(picobox_host::store::converted(&data, hex).exists(), "{hex}: not converted");
+        assert!(picobox_host::store::layer_path(&data, hex).exists(), "{hex}: not converted");
         assert!(!picobox_host::oci::blob(&data, hex).exists(), "{hex}: its tar kept as a blob");
     }
     let ran = Command::new(picobox_tests::pbox()).args(["run", &image]).output();
@@ -788,7 +788,7 @@ fn builds_share_their_steps() {
     fs::write(dir.join("hello"), format!("hi {}\n", std::process::id())).unwrap();
     // The shared RUN's layer gone (this test's alone), then built again.
     let gone = &a[shared - 1];
-    let converted = picobox_host::store::converted(&data, gone);
+    let converted = picobox_host::store::layer_path(&data, gone);
     for file in [picobox_host::store::changeset(&converted), converted] {
         fs::remove_file(file).unwrap();
     }

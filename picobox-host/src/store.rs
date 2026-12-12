@@ -162,7 +162,7 @@ const CHANGESET: u32 = 15;
 const META: u32 = 39;
 
 /// The blocks of the layer blob `hex`.
-pub fn converted(data: &Path, hex: &str) -> PathBuf {
+pub fn layer_path(data: &Path, hex: &str) -> PathBuf {
     data.join(format!("layers/{CHANGESET}/{hex}"))
 }
 
@@ -206,7 +206,7 @@ pub fn converted_layers(data: &Path, hex: &str) -> Result<Option<Vec<ImageFile>>
     let descriptors = manifest["layers"].as_array().ok_or("manifest without layers")?;
     let mut files = Vec::with_capacity(descriptors.len() + 2);
     for descriptor in descriptors {
-        let blocks = converted(data, sha256_hex(digest(descriptor)?)?);
+        let blocks = layer_path(data, sha256_hex(digest(descriptor)?)?);
         let Some(layer) = if_there(ImageFile::open(&blocks))? else { return Ok(None) };
         files.push(layer);
     }
@@ -258,7 +258,7 @@ pub fn convert(
 /// runs of a new image) convert it once.
 fn convert_layer(data: &Path, descriptor: &Value) -> Result<(), Box<dyn Error>> {
     let hex = sha256_hex(digest(descriptor)?)?;
-    let path = converted(data, hex);
+    let path = layer_path(data, hex);
     if !path.exists() {
         let gone = || format!("layer {hex} gone: pull the image again (or load or build it)");
         let lock = if_there(File::open(blob(data, hex)))?.ok_or_else(gone)?;
@@ -301,7 +301,7 @@ pub(crate) fn step_cache(data: &Path) -> PathBuf {
 /// and no image's layer is converted again for it.
 pub fn ours(data: &Path) -> Result<ImageFile, Box<dyn Error>> {
     let path = ours_path(data);
-    fs::create_dir_all(converted(data, ""))?;
+    fs::create_dir_all(layer_path(data, ""))?;
     fs::create_dir_all(meta_path(data, ""))?;
     if !path.exists() {
         convert(&path, |f| Ok(import::ours(f)?))?;
@@ -345,7 +345,7 @@ pub fn gc(
         forgotten.extend(gone);
         names = kept;
     }
-    let dirs = [data.join("oci/blobs"), blob(data, ""), converted(data, ""), meta_path(data, "")];
+    let dirs = [data.join("oci/blobs"), blob(data, ""), layer_path(data, ""), meta_path(data, "")];
     let ours = ours_path(data);
     let mut keep: HashSet<PathBuf> = [
         data.join("oci/names"),
@@ -381,7 +381,7 @@ pub fn gc(
             .map(|dir| data.join(dir))
             .to_vec()
     } else {
-        vec![data.join("oci"), converted(data, ""), meta_path(data, "")]
+        vec![data.join("oci"), layer_path(data, ""), meta_path(data, "")]
     };
     for root in roots {
         if let Some(entries) = if_there(fs::read_dir(root))? {
@@ -422,7 +422,7 @@ fn reached(
     for (_, hex) in names {
         reached.extend([blob(data, hex), meta_path(data, hex)]);
         for named in named(data, hex)?.unwrap_or_default() {
-            let blocks = converted(data, &named);
+            let blocks = layer_path(data, &named);
             // A config has no blocks: its blob always stays.
             if blobs && blocks.exists() {
                 freed.insert(blob(data, &named));
@@ -510,7 +510,7 @@ mod tests {
         fs::write(blob(&data, &config), b"{}").unwrap();
         let (shared, own, other) = (sha256(b"shared"), sha256(b"own"), sha256(b"other"));
         for hex in [&shared, &own] {
-            fs::write(converted(&data, hex), b"").unwrap();
+            fs::write(layer_path(&data, hex), b"").unwrap();
         }
         let first = serde_json::to_vec(&manifest(&[&shared, &own], &config)).unwrap();
         let hex = sha256(&first);
@@ -529,7 +529,7 @@ mod tests {
         fs::create_dir_all(data.join("oci/blobs/sha256")).unwrap();
         ours(&data).unwrap(); // makes the versions' directories
         let (converted_hex, blob_hex) = (sha256(b"converted"), sha256(b"blob"));
-        fs::write(converted(&data, &converted_hex), b"blocks").unwrap(); // mapped: not empty
+        fs::write(layer_path(&data, &converted_hex), b"blocks").unwrap(); // mapped: not empty
         fs::write(blob(&data, &blob_hex), b"blob").unwrap();
         let bytes = serde_json::to_vec(&manifest(&[&converted_hex, &blob_hex], "")).unwrap();
         let hex = sha256(&bytes);
@@ -584,8 +584,8 @@ mod tests {
         };
         let layer = |bytes: &[u8]| {
             let hex = store(bytes);
-            fs::write(converted(&data, &hex), b"").unwrap();
-            fs::write(changeset(&converted(&data, &hex)), b"").unwrap();
+            fs::write(layer_path(&data, &hex), b"").unwrap();
+            fs::write(changeset(&layer_path(&data, &hex)), b"").unwrap();
             hex
         };
         let (shared, own, config) = (layer(b"shared"), layer(b"own"), store(b"config"));
@@ -597,7 +597,7 @@ mod tests {
         };
         let (gone, kept) = (manifest(&[&shared, &own]), manifest(&[&shared]));
         let pinned = |hex: &str| format!("busybox@sha256:{hex}");
-        let own_blocks = converted(&data, &own);
+        let own_blocks = layer_path(&data, &own);
         let mut goes = [blob(&data, &gone), meta_path(&data, &gone), blob(&data, &own)].to_vec();
         goes.extend([changeset(&own_blocks), own_blocks]);
         goes.sort();
@@ -617,7 +617,7 @@ mod tests {
         assert_eq!(resolve(&data, &pinned(&gone)).unwrap(), Some(gone.clone()));
         assert_eq!(swept(false), goes);
         assert!(goes.iter().all(|path| !path.exists()));
-        assert!(meta_path(&data, &kept).exists() && converted(&data, &shared).exists());
+        assert!(meta_path(&data, &kept).exists() && layer_path(&data, &shared).exists());
         assert!(complete(&data, &kept).unwrap());
         assert_eq!(resolve(&data, &pinned(&gone)).unwrap(), None);
         assert!(stale_kernel.exists());
@@ -628,7 +628,7 @@ mod tests {
         // A pull that found a layer here which is then evicted (as pulled
         // and ours) fetches again.
         fs::remove_file(blob(&data, &shared)).unwrap();
-        fs::remove_file(converted(&data, &shared)).unwrap();
+        fs::remove_file(layer_path(&data, &shared)).unwrap();
         assert!(!complete(&data, &kept).unwrap());
         fs::remove_dir_all(&data).unwrap();
     }
@@ -650,8 +650,8 @@ mod tests {
         let (done, pending, config) = (store(b"done"), store(b"pending"), store(b"config"));
         let converting = store(b"converting");
         aged(&blob(&data, &converting));
-        fs::write(converted(&data, &done), b"").unwrap();
-        fs::write(changeset(&converted(&data, &done)), b"").unwrap();
+        fs::write(layer_path(&data, &done), b"").unwrap();
+        fs::write(changeset(&layer_path(&data, &done)), b"").unwrap();
         let named = store(&serde_json::to_vec(&manifest(&[&done, &pending], &config)).unwrap());
         pull(&data, &format!("busybox@sha256:{named}")).unwrap(); // here: names it
         let conversion = File::open(blob(&data, &converting)).unwrap();
@@ -687,7 +687,7 @@ mod tests {
         });
         let why = waited.unwrap_err();
         assert!(why.contains("pull the image again"), "{why}");
-        assert!(!converted(&data, &hex).exists());
+        assert!(!layer_path(&data, &hex).exists());
         fs::remove_dir_all(&data).unwrap();
     }
 
@@ -709,8 +709,8 @@ mod tests {
         };
         let (layer, config, unnamed) = (store(b"layer"), store(b"config"), store(b"unnamed"));
         for hex in [&layer, &unnamed] {
-            fs::write(converted(&data, hex), b"").unwrap();
-            fs::write(changeset(&converted(&data, hex)), b"").unwrap();
+            fs::write(layer_path(&data, hex), b"").unwrap();
+            fs::write(changeset(&layer_path(&data, hex)), b"").unwrap();
         }
         let named = store(&serde_json::to_vec(&manifest(&[&layer], &config)).unwrap());
         pull(&data, &format!("busybox@sha256:{named}")).unwrap(); // here: names it
@@ -720,8 +720,8 @@ mod tests {
             fs::create_dir_all(dir).unwrap();
             fs::write(dir.join(&named), b"old").unwrap();
         }
-        let killed = converted(&data, &format!("{layer}.tmp{}-0", u32::MAX));
-        let live = converted(&data, &format!("{layer}.tmp{}-0", process::id()));
+        let killed = layer_path(&data, &format!("{layer}.tmp{}-0", u32::MAX));
+        let live = layer_path(&data, &format!("{layer}.tmp{}-0", process::id()));
         fs::write(&killed, b"").unwrap();
         fs::write(&live, b"").unwrap();
         let stale_kernel = data.join("kernel/0123456789abcdef");
@@ -734,7 +734,7 @@ mod tests {
         fs::create_dir_all(other_build.join("key")).unwrap();
         let mut goes: Vec<PathBuf> = old.into();
         goes.push(other_build);
-        let unnamed_blocks = converted(&data, &unnamed);
+        let unnamed_blocks = layer_path(&data, &unnamed);
         goes.extend([blob(&data, &unnamed), changeset(&unnamed_blocks), unnamed_blocks, killed]);
         goes.push(stale_kernel);
         goes.sort();
@@ -750,8 +750,8 @@ mod tests {
         assert!(goes.iter().all(|path| !path.exists()));
         let kept = [blob(&data, &named), blob(&data, &config), blob(&data, &layer)];
         assert!(kept.iter().all(|path| path.exists()));
-        assert!(converted(&data, &layer).exists() && meta_path(&data, &named).exists());
-        assert!(changeset(&converted(&data, &layer)).exists());
+        assert!(layer_path(&data, &layer).exists() && meta_path(&data, &named).exists());
+        assert!(changeset(&layer_path(&data, &layer)).exists());
         assert!(ours_path(&data).exists() && live.exists() && ours_kernel.exists());
         assert!(complete(&data, &named).unwrap());
         fs::remove_dir_all(&data).unwrap();
@@ -775,7 +775,7 @@ mod tests {
             include_str!("../../picobox-image/src/merge.rs"),
             include_str!("oci/import.rs"),
         ];
-        assert_eq!((CHANGESET, digest(&layer).as_str()), (15, "c0a8f77e404f0bbc"));
-        assert_eq!((META, digest(&meta).as_str()), (39, "352783d6f2f83bd5"));
+        assert_eq!((CHANGESET, digest(&layer).as_str()), (15, "4e760b2bc4b12414"));
+        assert_eq!((META, digest(&meta).as_str()), (39, "c3b3085f56b3855f"));
     }
 }
