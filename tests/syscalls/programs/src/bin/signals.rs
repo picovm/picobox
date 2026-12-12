@@ -534,7 +534,7 @@ fn main() -> u64 {
     let pid = guest::fork();
     if pid == 0 {
         mask(SIG_BLOCK, 1 << (SIGUSR1 - 1));
-        let other = guest::thread(&raw mut STACK, unblocker);
+        guest::thread(&raw mut STACK, unblocker);
         while unsafe { (&raw const READY).read_volatile() } == 0 {
             guest::futex(&raw const READY, FUTEX_WAIT, 0, 0);
         }
@@ -542,10 +542,9 @@ fn main() -> u64 {
         syscall6(__NR_rt_sigaction, SIGUSR1 as u64, 0, act.as_mut_ptr() as u64, 8, 0, 0);
         let me = syscall6(__NR_getpid, 0, 0, 0, 0, 0, 0);
         println!(
-            "threads: the handler shared {}, the group {}, by the other's tid {}",
+            "threads: the handler shared {}, the group {}",
             act[0] == by_thread as *const () as u64,
-            syscall6(__NR_getpgrp, 0, 0, 0, 0, 0, 0) == me,
-            syscall6(__NR_getpgid, other as u64, 0, 0, 0, 0, 0) == me
+            syscall6(__NR_getpgrp, 0, 0, 0, 0, 0, 0) == me
         );
         guest::write(w, b"r");
         guest::exit(0); // this thread only

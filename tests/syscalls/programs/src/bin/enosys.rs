@@ -40,6 +40,7 @@ fn main() -> u64 {
     let _ = guest::syscall3(__NR_fcntl, dir, 9999, 0);
     let _ = guest::syscall3(__NR_fcntl, dir, F_GETLK as u64, 0);
     let _ = guest::syscall3(__NR_fcntl, dir, F_OFD_GETLK as u64, 0);
+    let _ = guest::syscall3(__NR_getpgid, 999_999, 0, 0);
     const PR_CAP_AMBIENT: u64 = 47;
     const PR_GET_DUMPABLE: u64 = 3;
     let _ = guest::syscall3(__NR_prctl, PR_CAP_AMBIENT, 0, 0);
@@ -50,7 +51,8 @@ fn main() -> u64 {
     let _ = guest::syscall6(__NR_copy_file_range, none, 0, none, &raw mut to as u64, 1, 0);
     // Of no fd, so the host maps nothing.
     let noreplace = (MAP_PRIVATE | MAP_FIXED_NOREPLACE) as u64;
-    let _ = guest::syscall6(__NR_mmap, 0x3000_0000_0000, 4096, PROT_READ as u64, noreplace, none, 0);
+    let _ =
+        guest::syscall6(__NR_mmap, 0x3000_0000_0000, 4096, PROT_READ as u64, noreplace, none, 0);
     let (old, new) = (c"/no-such-file", c"/no-such-file-either");
     let at = AT_FDCWD as u64;
     let exchange = RENAME_EXCHANGE as u64;

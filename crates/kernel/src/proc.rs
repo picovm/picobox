@@ -502,15 +502,14 @@ pub fn setpgid(pid: u64, pgid: u64) -> Result<u64> {
     Ok(0)
 }
 
-/// getpgid: `pid`'s group (0 for this process's); a thread's tid names its
-/// process too.
+/// getpgid: `pid`'s group (0 for this process's). A thread's tid, which
+/// names its process on Linux, isn't looked up: no traced program asks.
 pub fn getpgid(pid: u64) -> Result<u64> {
     if pid == 0 {
         return Ok(process().pgid as u64);
     }
-    let thread = TASKS.get().threads.iter().find(|t| t.tid == pid as u32);
-    let p = thread.map(|t| t.process.get()).or_else(|| find(pid as u32));
-    Ok(p.ok_or(ESRCH)?.pgid as u64)
+    let missing = || crate::unsupported!(ESRCH, "getpgid of {pid}, not a process (or a thread)");
+    Ok(find(pid as u32).ok_or_else(missing)?.pgid as u64)
 }
 
 /// setsid: a new session, and group, led by this process (one session is

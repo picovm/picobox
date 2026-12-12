@@ -139,7 +139,8 @@ it reaps), and its children go to pid 1. When
 pid 1 exits, the VM does, as a container does with its main process:
 with its exit code, or 128 + the signal that killed it, as a shell
 reports it. `setsid` returns the pid (there is one session), and process
-groups are kept per process (`setpgid`, `getpgid`, `getpgrp`; a fork's
+groups are kept per process (`setpgid`, `getpgid`, `getpgrp`; `getpgid`
+of a thread's tid is unsupported, `ESRCH`, as no traced program asks it; a fork's
 child is in its parent's; `setsid` makes a process its own group), which
 `kill` sends to (0: the caller's; -g: group g; -1, every process, is
 logged as missing); `getsid` gives the group. Every process has nice 0
