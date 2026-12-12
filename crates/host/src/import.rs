@@ -17,7 +17,7 @@ use std::path::Path;
 const SEC: i64 = 1_000_000_000;
 
 /// The files every image gets, in place of its own, and their modes.
-const ETC: [(&str, &[u8], u32); 4] = [
+const ETC: [(&str, &[u8], u32); 6] = [
     ("etc/hosts", b"127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n", 0o644),
     ("etc/resolv.conf", b"nameserver 8.8.8.8\nnameserver 8.8.4.4\n", 0o644),
     // CPU 0, and of its flags only SSE3's ("pni"), without which Debian's
@@ -27,6 +27,23 @@ const ETC: [(&str, &[u8], u32); 4] = [
     // `UTS_VERSION`: a test checks it); LibreOffice's launcher takes /proc
     // for not mounted without it.
     ("proc/version", b"Linux version 6.8.0 #1 SMP\n", 0o444),
+    // The kernel's two network devices (socket.rs's netlink dumps and
+    // `DEVICES`), their counters netlink's, as Linux writes them; ifconfig
+    // and netstat -i list devices from it.
+    ("proc/net/dev", b"\
+Inter-|   Receive                                                |  Transmit
+ face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
+    lo:   57090     648    0    0    0     0          0         0    57090     648    0    0    0     0       0          0
+  eth0:3163698725  293441    0    0    0     0          0         0 10271680  150703    0    0    0     0       0          0
+", 0o444),
+    // A container's routes on Docker's network, its gateway 172.17.0.1
+    // (route -n, netstat -rn, Wine's ipconfig), as Linux writes them but
+    // each line's padding to 127 characters.
+    ("proc/net/route", b"\
+Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT
+eth0\t00000000\t010011AC\t0003\t0\t0\t0\t00000000\t0\t0\t0
+eth0\t000011AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0
+", 0o444),
 ];
 
 /// Write `out` the layer `descriptor` (a manifest's) names, in the store
@@ -134,6 +151,7 @@ pub fn ours(out: &mut File) -> io::Result<()> {
     }
     tree.insert("proc", Node { mode: 0o555, ..opaque });
     tree.insert("proc/self", Node::dir(0o555));
+    tree.insert("proc/net", Node::dir(0o555));
     for (path, data, mode) in ETC {
         let kind = tree.file(data)?;
         tree.insert(path, Node::new(kind, mode));
@@ -780,7 +798,7 @@ mod tests {
             "urandom", "zero",
         ];
         assert_eq!(bare.names(&["dev"]), dev);
-        assert_eq!(bare.names(&["proc"]), ["cpuinfo", "self", "version"]);
+        assert_eq!(bare.names(&["proc"]), ["cpuinfo", "net", "self", "version"]);
         let version = format!("Linux version {UTS_RELEASE} {UTS_VERSION}\n");
         assert_eq!(bare.data(&["proc", "version"]), version.as_bytes());
         assert!(bare.names(&["proc", "self"]).is_empty());

@@ -293,19 +293,20 @@ as for containers. Refusing them would fail requests' timeout tests
 (they connect to 10.255.255.1, which drops it, and expect the timeout).
 
 Netlink is route sockets alone (`socket.rs`'s `route`), enough for
-`getifaddrs` and `if_nameindex`: an `AF_NETLINK` socket of
+`getifaddrs`, `if_nameindex`, and busybox's `ip route`: an `AF_NETLINK` socket of
 `NETLINK_ROUTE`, raw or datagram, answers each request sent in a packet
 pipe of its own, a message per send. The answers are canned: an
-RTM_GETLINK dump and an RTM_GETADDR dump of IPv4, each ended by
-NLMSG_DONE, are bytes captured once from a container on Docker's
-network (crates/kernel/src's `rtm_getlink.bin` and `rtm_getaddr.bin`; the comment above them gives the
-command that captures them again); only each message's sequence number
+RTM_GETLINK dump, and an RTM_GETADDR and an RTM_GETROUTE dump of IPv4,
+each ended by NLMSG_DONE, are bytes captured once from a container on
+Docker's network (crates/kernel/src's `rtm_getlink.bin`,
+`rtm_getaddr.bin`, and `rtm_getroute.bin`; the comment above them gives
+the command that captures them again); only each message's sequence number
 is set, the request's, and its port id, the socket's own, 0 (as `bind`
 and `getsockname` name it, whatever port id the request put). So the interfaces are lo (127.0.0.1/8) and eth0
 (172.17.0.2/16), indexes 1 and 2, with all Docker's attributes (its
 counters too, as they were); eth0's address is the guest's own, as
 loopback's (a bind to it stays in the guest, a connect to it reaches a
-listener there: gloo listens on the address it finds). An IPv6 dump is
+listener there: gloo listens on the address it finds). An IPv6 dump of addresses or routes is
 NLMSG_DONE alone and an address dump of all families IPv4's: Docker's lo
 has ::1 as well, left out so glibc's `AI_ADDRCONFIG` finds IPv4 and no
 IPv6, as in a Docker container. As Linux's,
@@ -318,6 +319,12 @@ files passed with a request go nowhere. Another netlink protocol (audit,
 sock_diag) is `EPROTONOSUPPORT`, as a kernel without it (libaudit takes
 it for no audit), a netlink stream `ESOCKTNOSUPPORT`, both logged as
 missing.
+
+Our layer on top also puts fixed text in /proc/net, as Linux writes
+it: `dev`, the two devices with netlink's counters, and `route`,
+Docker's routes (its gateway 172.17.0.1; each line's padding to 127
+characters left out), which `route -n` and `netstat` read. A socket's
+ioctls of devices (`SIOCGIF*`) are `ENOTTY`, logged (`programs.md`).
 
 DNS is the program's own (libc reads `/etc/resolv.conf` and asks over
 UDP), so it needs only that file: our layer on top puts one in place of

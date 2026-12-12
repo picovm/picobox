@@ -1,7 +1,8 @@
 //! A route netlink socket, as getifaddrs reads it (Postfix's postmap,
 //! gloo): an RTM_GETLINK dump lists loopback first, index 1, with its
 //! name, type, and flags; an RTM_GETADDR dump of IPv4 its 127.0.0.1/8,
-//! permanent, scope host, labeled; each dump ends in NLMSG_DONE. Only
+//! permanent, scope host, labeled; an RTM_GETROUTE dump of IPv4 has a
+//! route through loopback's 127.0.0.1; each dump ends in NLMSG_DONE. Only
 //! loopback is compared: the host's other interfaces are its own. A
 //! message too short for its length is dropped, one without NLM_F_REQUEST
 //! passed over (nothing to read), and an unknown request is an
@@ -26,6 +27,9 @@ const RTM_NEWLINK: u16 = 16;
 const RTM_GETLINK: u16 = 18;
 const RTM_NEWADDR: u16 = 20;
 const RTM_GETADDR: u16 = 22;
+const RTM_NEWROUTE: u16 = 24;
+const RTM_GETROUTE: u16 = 26;
+const RTA_DST: u16 = 1;
 const NLMSG_ERROR: u16 = 2;
 const NLMSG_DONE: u16 = 3;
 const NLM_F_REQUEST: u16 = 1;
@@ -142,6 +146,13 @@ fn main() -> u64 {
             );
         }
     });
+    send(fd, RTM_GETROUTE, NLM_F_REQUEST | NLM_F_DUMP, AF_INET as u8, 20);
+    let mut loopback = false;
+    messages(fd, &mut buf, |ty, m| {
+        // struct rtmsg (12 bytes), then its attributes.
+        loopback |= ty == RTM_NEWROUTE && attr(m, 28, RTA_DST) == [127, 0, 0, 1];
+    });
+    println!("a route to 127.0.0.1: {loopback}");
 
     // Too short for its length, and without NLM_F_REQUEST: no answer.
     send(fd, RTM_GETLINK, NLM_F_REQUEST | NLM_F_DUMP, 0, 64);

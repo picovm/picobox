@@ -195,7 +195,8 @@ or not); `.` carries its directory's inode (glibc's readdir skips inode
 `/dev/tty`, and an empty `/dev/pts` (pseudo-terminals, below), `/dev/shm`,
 where glibc keeps POSIX semaphores (Python's `multiprocessing`; joblib
 falls back to serial without it), /dev's links into /proc/self/fd, and
-/proc's two constant files, `cpuinfo` and `version` (below), and the
+/proc's constant files, `cpuinfo` and `version` (below) and
+`net/dev` and `net/route` (`network.md`), and the
 directories /proc and /proc/self (the kernel answers each other name
 in them as it is looked up, below) are in the metadata, from our
 layer over every image's (`import::ours`, `images.md`), its /dev and

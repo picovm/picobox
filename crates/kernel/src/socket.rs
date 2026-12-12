@@ -1107,12 +1107,14 @@ const GUEST_IP: Ipv4Addr = Ipv4Addr::new(172, 17, 0, 2);
 ///
 /// for RTM_GETLINK (of AF_PACKET, as glibc asks; 0x301 is NLM_F_REQUEST
 /// and NLM_F_DUMP, and the loop reads up to NLMSG_DONE), and the same
-/// ending in `22 2 > rtm_getaddr.bin` for RTM_GETADDR of IPv4 alone. Docker's lo
+/// ending in `22 2 > rtm_getaddr.bin` for RTM_GETADDR of IPv4 alone, and
+/// `26 2 > rtm_getroute.bin` for RTM_GETROUTE of IPv4 (`ip route`). Docker's lo
 /// also has ::1; it is left out because the guest has no IPv6. (If
 /// another container holds 172.17.0.2, add `--network container:<it>` to
 /// share its network.)
 const LINKS: &[u8] = include_bytes!("rtm_getlink.bin");
 const ADDRS: &[u8] = include_bytes!("rtm_getaddr.bin");
+const ROUTES: &[u8] = include_bytes!("rtm_getroute.bin");
 
 /// struct nlmsghdr's size.
 const NLMSG_HDRLEN: usize = 16;
@@ -1123,13 +1125,13 @@ const NLMSG_PORT: Range<usize> = 12..16;
 const DONE_LEN: usize = NLMSG_HDRLEN + 4;
 
 /// A route netlink socket's answer to the request sent (a struct
-/// nlmsghdr, then its body): a dump of the interfaces (RTM_GETLINK) or of
-/// their IPv4 addresses (RTM_GETADDR; none for IPv6); any other an
-/// error, EOPNOTSUPP, logged as missing. As Linux's, nothing for a
-/// message whose length is wrong or without NLM_F_REQUEST, and each
-/// message carries the request's sequence number and the socket's own
-/// port id, 0, whatever port id the request put. glibc sends one message
-/// at a time: those after it are logged and dropped.
+/// nlmsghdr, then its body): a dump of the interfaces (RTM_GETLINK), or of
+/// their IPv4 addresses (RTM_GETADDR) or routes (RTM_GETROUTE; none for
+/// IPv6); any other an error, EOPNOTSUPP, logged as missing. As Linux's,
+/// nothing for a message whose length is wrong or without NLM_F_REQUEST,
+/// and each message carries the request's sequence number and the
+/// socket's own port id, 0, whatever port id the request put. glibc sends
+/// one message at a time: those after it are logged and dropped.
 fn route(sent: &[u8]) -> Vec<u8> {
     let len = sent.get(..4).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()) as usize);
     if len < NLMSG_HDRLEN || len > sent.len() {
@@ -1145,12 +1147,19 @@ fn route(sent: &[u8]) -> Vec<u8> {
         return Vec::new();
     }
     let dump = flags & NLM_F_DUMP == NLM_F_DUMP;
+    // rtgenmsg's family (rtmsg's too): IPv6 has no addresses or routes
+    // here, so NLMSG_DONE alone.
+    let ipv6 = request.get(NLMSG_HDRLEN) == Some(&(AF_INET6 as u8));
+    let of_family = |dump: &[u8]| {
+        let done = &dump[dump.len() - DONE_LEN..];
+        if ipv6 { done.to_vec() } else { dump.to_vec() }
+    };
     let mut answer = if dump && ty == RTM_GETLINK as u32 {
         LINKS.to_vec()
     } else if dump && ty == RTM_GETADDR as u32 {
-        // rtgenmsg's family: IPv6 has no addresses here, so NLMSG_DONE alone.
-        let ipv6 = request.get(NLMSG_HDRLEN) == Some(&(AF_INET6 as u8));
-        if ipv6 { ADDRS[ADDRS.len() - DONE_LEN..].to_vec() } else { ADDRS.to_vec() }
+        of_family(ADDRS)
+    } else if dump && ty == RTM_GETROUTE as u32 {
+        of_family(ROUTES)
     } else {
         crate::missing!("netlink route request {ty}, flags {flags:#x}");
         // struct nlmsghdr (no flags; the sequence and port set below), then
