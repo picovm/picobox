@@ -4,8 +4,10 @@
 
 use super::client::{Env, Snapshot};
 use super::list::{listed, listen_with_record, remove_with_record};
-use super::private_file;
-use super::server::{Held, Served, Server, exit, serve, serve_snapshot};
+use super::server::{
+    Held, Served, Server, exit, free_address, hold_address, serve, serve_snapshot,
+};
+use super::{private_file, random_hex};
 use crate::ImageFile;
 use crate::checkpoint;
 use crate::journal::{self, Header, Prefix};
@@ -38,13 +40,6 @@ pub enum Addr {
     Nowhere,
 }
 
-/// Where the addresses environments are given start: past 127.0.0.0/24
-/// and the tests' (127.0.9.9).
-const FIRST_FREE: Ipv4Addr = Ipv4Addr::new(127, 0, 81, 1);
-
-/// The port of an address's that holds it (a guest's listeners are TCP).
-const HOLDING_PORT: u16 = 65535;
-
 /// Where `addr` says the environment's listeners are, if anywhere, and
 /// the socket holding that address (`Held::at`).
 fn listen_at(addr: Addr) -> io::Result<Option<(Ipv4Addr, UdpSocket)>> {
@@ -53,47 +48,6 @@ fn listen_at(addr: Addr) -> io::Result<Option<(Ipv4Addr, UdpSocket)>> {
         Addr::At(address) => hold_address(address).map(Some),
         Addr::Nowhere => Ok(None),
     }
-}
-
-/// `pbox run -d --publish`'s address held for one environment: in 127/8,
-/// not in 127.0.0.0/24 (the host's services, a guest's gateway, and
-/// systemd-resolved's 127.0.0.53), and no other live environment's. A UDP
-/// socket bound at its `HOLDING_PORT` holds it until the environment's
-/// process ends: the address and its socket.
-fn hold_address(address: Ipv4Addr) -> io::Result<(Ipv4Addr, UdpSocket)> {
-    let [a, b, c, _] = address.octets();
-    if a != 127 || (b, c) == (0, 0) {
-        let why = format!("--publish {address}: not in 127/8 outside 127.0.0.0/24");
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
-    }
-    let taken = |_| io::Error::other(format!("--publish {address}: another environment's"));
-    Ok((address, UdpSocket::bind((address, HOLDING_PORT)).map_err(taken)?))
-}
-
-/// Past the addresses environments are given (beyond it, only
-/// `--publish`'s), so a socket on the host holding port 65535 at every
-/// address fails a start soon.
-const PAST_FREE: Ipv4Addr = Ipv4Addr::new(127, 1, 0, 0);
-
-/// The first address from `FIRST_FREE` up that no live environment
-/// holds, held as `hold_address` holds one.
-pub(super) fn free_address() -> io::Result<(Ipv4Addr, UdpSocket)> {
-    for n in u32::from(FIRST_FREE)..u32::from(PAST_FREE) {
-        let address = Ipv4Addr::from(n);
-        match UdpSocket::bind((address, HOLDING_PORT)) {
-            Ok(held) => return Ok((address, held)),
-            Err(e) if e.kind() == io::ErrorKind::AddrInUse => {} // another's
-            Err(e) => return Err(e),
-        }
-    }
-    Err(io::Error::other(format!("no free address from {FIRST_FREE} to {PAST_FREE}")))
-}
-
-/// Random hex, for ids.
-pub(super) fn random_hex(bytes: usize) -> io::Result<String> {
-    let mut buf = vec![0; bytes];
-    File::open("/dev/urandom")?.read_exact(&mut buf)?;
-    Ok(buf.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// How an environment is started (`pbox run -d`'s flags but `-d`): its

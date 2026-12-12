@@ -51,7 +51,7 @@ pub struct Listing {
     pub started: u64,
     /// A copy's source; none for one started, replayed, or restored.
     pub parent: Option<Parent>,
-    /// Where its servers are on the host (`start.rs`'s `hold_address`), if
+    /// Where its servers are on the host (`server.rs`'s `hold_address`), if
     /// anywhere.
     pub addr: Option<Ipv4Addr>,
     /// A copy's listeners that aren't the host's (`server.rs`'s

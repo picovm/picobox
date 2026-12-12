@@ -3,8 +3,7 @@
 
 use super::list::{Parent, listen_with_record, remove_with_record};
 use super::protocol::{self, Ask, MOST_STDIN, message, read_message, reply, request};
-use super::start::{free_address, random_hex};
-use super::{is_readable, name_of, private_file};
+use super::{is_readable, name_of, private_file, random_hex};
 use crate::checkpoint;
 use crate::counts::{self, Counts, TimedCounter};
 use crate::record::Recorder;
@@ -70,6 +69,47 @@ pub struct Server {
     pub held: Held,
 }
 
+/// Where the addresses environments are given start: past 127.0.0.0/24
+/// and the tests' (127.0.9.9).
+const FIRST_FREE: Ipv4Addr = Ipv4Addr::new(127, 0, 81, 1);
+
+/// The port of an address's that holds it (a guest's listeners are TCP).
+const HOLDING_PORT: u16 = 65535;
+
+/// `pbox run -d --publish`'s address held for one environment: in 127/8,
+/// not in 127.0.0.0/24 (the host's services, a guest's gateway, and
+/// systemd-resolved's 127.0.0.53), and no other live environment's. A UDP
+/// socket bound at its `HOLDING_PORT` holds it until the environment's
+/// process ends: the address and its socket.
+pub(super) fn hold_address(address: Ipv4Addr) -> io::Result<(Ipv4Addr, UdpSocket)> {
+    let [a, b, c, _] = address.octets();
+    if a != 127 || (b, c) == (0, 0) {
+        let why = format!("--publish {address}: not in 127/8 outside 127.0.0.0/24");
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
+    }
+    let taken = |_| io::Error::other(format!("--publish {address}: another environment's"));
+    Ok((address, UdpSocket::bind((address, HOLDING_PORT)).map_err(taken)?))
+}
+
+/// Past the addresses environments are given (beyond it, only
+/// `--publish`'s), so a socket on the host holding port 65535 at every
+/// address fails a start soon.
+const PAST_FREE: Ipv4Addr = Ipv4Addr::new(127, 1, 0, 0);
+
+/// The first address from `FIRST_FREE` up that no live environment
+/// holds, held as `hold_address` holds one.
+pub(super) fn free_address() -> io::Result<(Ipv4Addr, UdpSocket)> {
+    for n in u32::from(FIRST_FREE)..u32::from(PAST_FREE) {
+        let address = Ipv4Addr::from(n);
+        match UdpSocket::bind((address, HOLDING_PORT)) {
+            Ok(held) => return Ok((address, held)),
+            Err(e) if e.kind() == io::ErrorKind::AddrInUse => {} // another's
+            Err(e) => return Err(e),
+        }
+    }
+    Err(io::Error::other(format!("no free address from {FIRST_FREE} to {PAST_FREE}")))
+}
+
 /// What an environment keeps of its listeners' place on the host.
 #[derive(Default)]
 pub enum Held {
@@ -78,8 +118,8 @@ pub enum Held {
     #[default]
     Nothing,
     /// The socket holding its address, `Net::listen_at`, for it alone
-    /// (`start.rs`'s `hold_address`). Whether it has an address is
-    /// `listen_at`'s to say: a test's VM has one with nothing holding it.
+    /// (`hold_address`). Whether it has an address is `listen_at`'s to
+    /// say: a test's VM has one with nothing holding it.
     Address(UdpSocket),
     /// No address yet: a snapshot's, or a copy's until it has one of its
     /// own, where it listens again on each of these channels at its port,

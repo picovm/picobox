@@ -39,12 +39,19 @@ pub use start::{Addr, Options, Owner, journal, plan, replay, restore, start};
 pub use transfer::{Entry, bytes, read_entry};
 
 use std::fs::File;
-use std::io;
+use std::io::{self, Read};
 use std::path::Path;
 
 /// The name of the environment or snapshot whose API socket is `socket`.
 fn name_of(socket: &Path) -> &str {
     socket.file_stem().unwrap().to_str().unwrap()
+}
+
+/// Random hex, for ids.
+fn random_hex(bytes: usize) -> io::Result<String> {
+    let mut buf = vec![0; bytes];
+    File::open("/dev/urandom")?.read_exact(&mut buf)?;
+    Ok(buf.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// Whether `fd` is readable within `ms` milliseconds (-1: waiting as long

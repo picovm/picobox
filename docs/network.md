@@ -217,7 +217,7 @@ where Linux's stays queued, so a server's poll loop doesn't spin.
 
 Each `pbox run -d` and each branch takes the first address from
 127.0.81.1 to 127.0.255.255 that no live environment holds
-(`env/start.rs`'s `free_address`); `pbox run -d --publish 127.x.y.z`
+(`env/server.rs`'s `free_address`); `pbox run -d --publish 127.x.y.z`
 names one, in 127/8 but not 127.0.0.0/24 (127.0.0.1 is where the
 host's services are, out of a guest's reach), and no other live
 environment's (`hold_address`). The environment's process holds its
