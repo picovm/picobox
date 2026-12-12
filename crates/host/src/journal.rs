@@ -241,7 +241,7 @@ pub struct Replay<'a, H> {
     records: &'a [u8],
     /// The answers given so far: the position.
     at: usize,
-    /// The answers left to give before the VM stops (`until`).
+    /// The position the VM stops at (`until`).
     until: Option<usize>,
 }
 
@@ -304,11 +304,8 @@ impl<H: Source> Host for Replay<'_, H> {
         self.at += 1;
         let to = answer.get_mut(..bytes.len()).ok_or_else(|| diverged("a smaller buffer"))?;
         to.copy_from_slice(bytes);
-        let left = self.until.as_mut().map(|left| {
-            *left -= 1;
-            *left
-        });
-        Ok(if left == Some(0) { Reply::Stop(bytes.len()) } else { Reply::Bytes(bytes.len()) })
+        let stop = self.until == Some(self.at);
+        Ok(if stop { Reply::Stop(bytes.len()) } else { Reply::Bytes(bytes.len()) })
     }
 }
 
