@@ -2458,7 +2458,10 @@ while True:
     c, _ = l.accept(); c.sendall(b'{reply}'); c.close()"
     );
     let background = "python3 -c \"$1\" >/dev/null 2>&1 &";
-    pbox(&["exec", env, "sh", "-c", background, "sh", &server]);
+    // Bounded, so a wedged guest fails the test instead of hanging it.
+    let mut exec = Command::new("timeout");
+    exec.args(["30", env!("CARGO_BIN_EXE_pbox"), "exec", env, "sh", "-c", background, "sh"]);
+    assert!(exec.arg(&server).status().unwrap().success(), "the server in {env} didn't start");
 }
 
 /// Without `--addr`, each environment gets an address of its own
