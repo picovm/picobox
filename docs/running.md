@@ -133,12 +133,13 @@ process), not the command's alone, and not the host's.
 
 ## Live environments (`picobox-host/src/env/`)
 
-In six files: `env/mod.rs` (the module comment, what the others
+In seven files: `env/mod.rs` (the module comment, what the others
 export, and the helpers they share: `name_of`, `doing_of`, `readable`,
 `private_file`), `protocol.rs` (the API socket's bytes, below), `server.rs`
 (the server and its forked copies, snapshots, and checkpoints),
 `start.rs` (starting one: booted, replayed, or restored), `client.rs`
-(`Env` and `Snapshot`), and `list.rs` (the records, and `pbox ps`).
+(`Env` and `Snapshot`), `list.rs` (the records, and `pbox ps`), and
+`dump.rs` (an environment's files out: `Env::image`, `Env::cp`).
 
 Agent harnesses start a container and run many commands in it, as
 `docker run -d` and `docker exec` do, so `pbox` takes the same arguments

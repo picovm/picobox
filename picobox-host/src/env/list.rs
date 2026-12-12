@@ -44,7 +44,7 @@ pub struct Status {
     /// A copy's (a branch's or a snapshot's) source and the index it
     /// was copied at; none for one started, replayed, or restored.
     pub parent: Option<(String, u64)>,
-    /// Where its servers are on the host (`start.rs`'s `address`), if
+    /// Where its servers are on the host (`start.rs`'s `hold_address`), if
     /// anywhere.
     pub addr: Option<Ipv4Addr>,
     /// A copy's listeners that aren't the host's (`server.rs`'s
@@ -54,7 +54,7 @@ pub struct Status {
     /// the record's file): the guest RAM it has touched, what it shares with
     /// its copies counted in each.
     pub memory: u64,
-    /// What it has run, its `<name>.doing` (`server.rs`'s `Doing`), as it
+    /// What it has run, its `<name>.doing` (`doing_of`), as it
     /// is listed (null in the record's file, and a snapshot's).
     pub doing: Value,
 }
