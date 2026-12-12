@@ -137,7 +137,7 @@ pub fn socket(domain: u64, type_and_flags: u64, protocol: u64) -> Result<u64> {
     let own = if ty == SOCK_STREAM { IPPROTO_TCP } else { IPPROTO_UDP } as u64;
     let icmp = if family == AF_INET6 { IPPROTO_ICMPV6 as u64 } else { IPPROTO_ICMP as u64 };
     let ping = ty == SOCK_DGRAM && protocol == icmp;
-    // Its number first, which a host socket's state takes.
+    // Its number first: a Unix datagram socket's pipe takes the next.
     let ino = crate::fs::new_ino();
     let state = match (family, ty) {
         // A Unix socket stays in the guest; a stream is all programs needed.
@@ -149,7 +149,7 @@ pub fn socket(domain: u64, type_and_flags: u64, protocol: u64) -> Result<u64> {
         (AF_INET | AF_INET6, SOCK_STREAM | SOCK_DGRAM)
             if protocol == 0 || protocol == own || ping =>
         {
-            State::Host(Dialed::new(ty, ping, ino))
+            State::Host(Dialed::new(ty, ping))
         }
         (AF_NETLINK, SOCK_RAW | SOCK_DGRAM) if protocol as u32 == NETLINK_ROUTE => {
             let pipe = Pipe::packets();
@@ -304,7 +304,7 @@ pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
         // Dissolving the association (glibc's getaddrinfo does, to reuse a
         // socket), its channel hung up; the next connect makes a new one.
         let ping = matches!(s.state, State::Host(Dialed::Datagram { ping: true, .. }));
-        s.state = State::Host(Dialed::new(s.ty, ping, s.ino));
+        s.state = State::Host(Dialed::new(s.ty, ping));
         return Ok(0);
     }
     if let State::Datagram { ends, peer } = &mut s.state {
@@ -555,7 +555,7 @@ pub fn send(
             ends.send(&answer, Vec::new(), true).map(|_| bytes.len() as u64)
         }
         State::Connected { ends, .. } => ends.send(bytes, files, nonblock).map(|n| n as u64),
-        State::Host(host) => host.send(s.family, bytes, to, nonblock),
+        State::Host(host) => host.send(s.family, bytes, to, nonblock, s.ino),
         State::Fixed(channel) => output(*channel, bytes),
         _ => Err(if to.is_empty() { ENOTCONN } else { ENETUNREACH }),
     };
@@ -589,7 +589,7 @@ pub fn recv(socket: &SocketRef, out: &mut [u8], nonblock: bool, flags: u32) -> R
         State::Connected { ends, peer, .. } => (ends, peer.bytes()),
         // A datagram's sender is not kept: unnamed too.
         State::Datagram { ends, .. } => (ends, Vec::new()),
-        State::Host(host) => return host.recv(out, nonblock, flags & MSG_PEEK != 0, 0),
+        State::Host(host) => return host.recv(out, nonblock, flags & MSG_PEEK != 0, 0, s.ino),
         State::Fixed(Channel::CONTROL) => {
             let len = net::read_control(out, nonblock)? as u64;
             return Ok(Received { len, ..Default::default() });
@@ -650,7 +650,7 @@ pub fn ready(socket: &SocketRef) -> ((bool, bool), u32) {
             ((waiting, false), 0)
         }
         State::Unconnected | State::Host(Dialed::Unconnected) => ((false, true), POLLHUP),
-        State::Host(host) => host.ready(),
+        State::Host(host) => host.ready(s.ino),
         State::Fixed(Channel::CONTROL) => ((net::control_ready(), true), 0),
         State::Fixed(_) => ((false, true), 0),
     }
@@ -1153,12 +1153,13 @@ pub fn recvmsg(fd: u64, msg: u64, flags: u64) -> Result<u64> {
     // and no edge to come would wait for ever. A datagram is one RECV's: one of
     // MAX_RECV or more fills the part, and more would take the next.
     let stream = socket.borrow().ty == SOCK_STREAM;
+    let ino = socket.borrow().ino;
     while full && buf.len() < room && !peek && stream {
         let State::Host(host) = &mut socket.borrow_mut().state else { break };
         let at = buf.len();
         buf.resize(room.min(at + MAX_RECV), 0);
         // Non-blocking: only what is there now.
-        let len = host.recv(&mut buf, true, false, at)?.len as usize;
+        let len = host.recv(&mut buf, true, false, at, ino)?.len as usize;
         full = len == buf.len();
         buf.truncate(len);
     }

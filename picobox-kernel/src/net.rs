@@ -224,13 +224,13 @@ pub enum Dialed {
     Failed(HostChannel),
     /// A datagram socket: a channel once it sends or connects, and the
     /// peer a connect named, for sends without an address. Until it has a
-    /// channel its receivers and pollers wait on its socket's number (`ino`),
-    /// and the send (another thread's) that dials the channel wakes them.
+    /// channel its receivers and pollers wait on its socket's number (the
+    /// `ino` its calls are given), and the send (another thread's) that
+    /// dials the channel wakes them.
     /// `ping`: an ICMP datagram socket (Linux's ping socket), not UDP.
     Datagram {
         channel: Option<HostChannel>,
         peer: Option<SocketAddr>,
-        ino: u64,
         ping: bool,
     },
 }
@@ -253,10 +253,10 @@ pub fn listen(port: u16) -> Result<Option<HostChannel>> {
 }
 
 impl Dialed {
-    pub fn new(ty: u32, ping: bool, ino: u64) -> Dialed {
+    pub fn new(ty: u32, ping: bool) -> Dialed {
         match ty {
             SOCK_STREAM => Dialed::Unconnected,
-            _ => Dialed::Datagram { channel: None, peer: None, ino, ping },
+            _ => Dialed::Datagram { channel: None, peer: None, ping },
         }
     }
 
@@ -268,10 +268,11 @@ impl Dialed {
         }
     }
 
-    /// A datagram socket with no channel waits for a send to dial one.
-    fn awaits_channel(&self) {
-        if let Dialed::Datagram { ino, .. } = self {
-            wait::wait_on(Key::Object(*ino));
+    /// A datagram socket (numbered `ino`) with no channel waits for a send
+    /// to dial one.
+    fn awaits_channel(&self, ino: u64) {
+        if matches!(self, Dialed::Datagram { .. }) {
+            wait::wait_on(Key::Object(ino));
         }
     }
 
@@ -291,7 +292,7 @@ impl Dialed {
     /// again, if it has its channel; a ping socket's never does.
     pub fn connect(&mut self, family: u32, addr: SocketAddr, nonblock: bool) -> Result<u64> {
         match self {
-            Dialed::Datagram { channel, peer, ping, .. } => {
+            Dialed::Datagram { channel, peer, ping } => {
                 if !*ping && let Some(channel) = channel {
                     let kind = DialKind::Udp { v6: family == AF_INET6, to: Some(addr) };
                     hypercall::call(&Hypercall::Dial { channel: channel.id, kind }).0?;
@@ -357,11 +358,12 @@ impl Dialed {
         nonblock: bool,
         peek: bool,
         mut got: usize,
+        ino: u64,
     ) -> Result<Received> {
         let stream = !matches!(self, Dialed::Datagram { .. });
         let Some(channel) = self.channel() else {
             // A stream never connected; a datagram socket waits for one sent to it.
-            self.awaits_channel();
+            self.awaits_channel(ino);
             return Err(if stream { ENOTCONN } else { would_block(nonblock) });
         };
         if let Some(e) = channel.error.take() {
@@ -384,7 +386,7 @@ impl Dialed {
                 // Nothing comes on a lost datagram channel.
                 (Err(ECONNRESET), _) if !stream => {
                     self.lost();
-                    self.awaits_channel();
+                    self.awaits_channel(ino);
                     return Err(would_block(nonblock));
                 }
                 (Err(EAGAIN), _) if got == 0 => {
@@ -413,7 +415,14 @@ impl Dialed {
     /// program's sockaddr, as `datagram_to` reads it), or else to the
     /// peer: what the host's socket takes now, of what fits in one
     /// SEND. A datagram socket's channel is for `family`.
-    pub fn send(&mut self, family: u32, bytes: &[u8], to: &[u8], nonblock: bool) -> Result<u64> {
+    pub fn send(
+        &mut self,
+        family: u32,
+        bytes: &[u8],
+        to: &[u8],
+        nonblock: bool,
+        ino: u64,
+    ) -> Result<u64> {
         if let Some(e) = self.channel().and_then(|c| c.error.take()) {
             return Err(e);
         }
@@ -437,7 +446,7 @@ impl Dialed {
                 // A datagram socket's channel, dialed at its first send, for its
                 // family only (a sockaddr's first field), a UDP one's connected to
                 // its peer if it has one; its sends name where to.
-                Dialed::Datagram { channel, peer, ino, ping } => {
+                Dialed::Datagram { channel, peer, ping } => {
                     if channel.is_none() {
                         let v6 = family == AF_INET6;
                         let kind = if *ping {
@@ -446,7 +455,7 @@ impl Dialed {
                             DialKind::Udp { v6, to: *peer }
                         };
                         *channel = Some(dial(|channel| Hypercall::Dial { channel, kind })?);
-                        wait::wake(Key::Object(*ino), wait::Wake::Sync);
+                        wait::wake(Key::Object(ino), wait::Wake::Sync);
                     }
                     channel.as_ref().unwrap().id
                 }
@@ -479,10 +488,10 @@ impl Dialed {
     /// Whether it can be read, and written, now (its channel's response to
     /// the poll's `poll_ready`, which awaits what it isn't), and its error or
     /// hangup.
-    pub fn ready(&mut self) -> ((bool, bool), u32) {
+    pub fn ready(&mut self, ino: u64) -> ((bool, bool), u32) {
         // A datagram socket's before it sends (a stream's is `socket::ready`'s).
         let Some(channel) = self.channel() else {
-            self.awaits_channel();
+            self.awaits_channel(ino);
             return ((false, true), 0);
         };
         let events = readiness(channel.id).ready;
