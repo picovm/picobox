@@ -187,7 +187,9 @@ gc` sweeps those (`images.md`); its log stays, the
 evidence of what killed it. The VM's teardown
 (KVM's, 15-20 ms) comes after the answer, as `nook run` exits before
 it: for those milliseconds the stopped VM's memory is still the host's
-(no other VM's: each is its own process's). Ending just the command would need the host to
+(no other VM's: each is its own process's). So stop's answer means the name is free, the socket gone and the journal
+whole, not that the process has exited: a caller that needs that waits on
+its pid. Ending just the command would need the host to
 signal the guest while it runs, which the boundary has no way to do:
 only the guest makes requests.
 
