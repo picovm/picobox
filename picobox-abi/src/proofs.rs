@@ -21,10 +21,10 @@ fn no_message(_: core::fmt::Arguments) -> alloc::string::String {
 
 /// Every slice a decoded call holds lies within its request.
 #[kani::proof]
-#[kani::unwind(33)]
+#[kani::unwind(65)]
 #[kani::stub(alloc::fmt::format, no_message)]
 fn decoded_slices_within_request() {
-    let bytes: [u8; 32] = kani::any();
+    let bytes: [u8; 64] = kani::any();
     let request = any_request(&bytes);
     let Ok(call) = Hypercall::decode(request) else { return };
     let slice = match call {
@@ -74,7 +74,7 @@ fn hypercalls_round_trip() {
         let (number, events) = pair.split_at(size_of::<u32>());
         let number = u32::from_le_bytes(number.try_into().unwrap());
         let events = u32::from_le_bytes(events.try_into().unwrap());
-        kani::assume(number == CONTROL || Channel::new(number).is_some_and(Channel::dialed));
+        kani::assume(number == CONTROL || Channel::new(number).is_some_and(Channel::is_dialed));
         kani::assume(events & !AWAITABLE == 0);
     }
     let channel = any_dialed();
