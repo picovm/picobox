@@ -371,14 +371,20 @@ place of a table of 64-byte slots; a proposal, not built):
    go (`mkdir_p` stays, for the run's `-w`). Expected: kernel and VMM
    about -35 lines, the host about +20.
 2. **`SLOT`**: one u32 per inode number at a fixed address, host-zeroed
-   (as `frame::REFS` is): 0 is "the image's record" (or, for a number
-   the run made, dead); anything else an index into `UPPER`. Numbers the
-   run makes follow the image's and are never reused.
-3. **`UPPER`**: a dense array of the same `Dinode`, one per inode changed
-   or held (open, mapped, cwd): the live record, its holders, its delta's
-   handle, a directory's current parent. A slot is copied from the image
-   at the first change or hold and given back once unheld and equal to
-   the image's again, or dead: no cache, no sweep, no flag.
+   (as `frame::REFS` is), one of three: 0, nothing (the image answers;
+   for a number the run made, dead); the top bit set, a count of holders
+   of an unchanged inode (an open, a mapping, a cwd: the image still
+   answers, nothing copied); otherwise an index into `UPPER`. "Does the
+   image answer" is one signed compare. Numbers the run makes follow the
+   image's and are never reused.
+3. **`UPPER`**: a dense array of the same `Dinode`, one per inode
+   changed (its metadata or data, made by the run, or held with no names
+   left): the live record, its holders, its delta's handle, a
+   directory's current parent. An entry is copied from the image at the
+   first change, taking the holders' count over from the slot, and given
+   back once unheld and equal to the image's again, or dead: no cache,
+   no sweep, no flag. Listing it is exactly what the run changed (the
+   user's question, 2026-11-12: an open shouldn't copy an inode).
 4. **Deltas** by kind: a file's frames; a directory's removed bits and
    its added map (by prefix key) of numbers and types, a name the run
    adds the index's own `Dentry`; a symlink's target; a special file's
@@ -398,8 +404,8 @@ sweep and its notes, `name_all`, dev's and procfs's naming,
 `proc::started`, `fs::read` and `write`'s twins, and `in_fd_dir`. `SLOT`
 over 64-byte slots: 16 times denser, and an unchanged inode touches
 neither. To measure before believing it: the directory's hint lost (one
-global last-lookup hint instead), slots taken and given back per open
-and close, the `SLOT` load on every access, resident memory and host
+global last-lookup hint instead), a slot's word written per open and
+close (against today's node made once and kept), the `SLOT` load on every access, resident memory and host
 faults (the idle shell, `import django`, git status, the walk), and
 removals and creates. Order: a branch after step (4) takes pipes and
 sockets out of the tree, with the format bump the 64-byte record, the
