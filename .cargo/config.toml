@@ -10,6 +10,8 @@ bindeps = true
 # can't be), so one set of flags serves them all.
 [target.x86_64-unknown-linux-gnu]
 rustflags = ["-Zthreads=8"]
+# A test binary runs with a data directory of its own (tests/data.sh).
+runner = "tests/data.sh"
 
 # The kernel and the test programs run where they are linked, with nothing
 # to apply relocations, so their code needn't be position-independent (the

@@ -14,7 +14,8 @@ of a layer's blocks in the host's page cache, whatever image they run.
 
 `pbox pull` fetches an image from its registry into the data directory,
 `~/.local/share/picobox` (`store::data_dir`, the same whatever
-directory `pbox` runs in), and converts its layers to our format there.
+directory `pbox` runs in; `PBOX_DATA` moves it, which the tests use:
+"test.sh"), and converts its layers to our format there.
 The registry's files (manifests, configs, and layers, as served and named
 by their digest) are kept in `oci/`: `blobs/sha256/`
 as an OCI image layout has them, and `names`, a line per reference: the

@@ -72,9 +72,13 @@ use std::time::{Duration, SystemTime};
 /// Git's gc keeps young loose objects so.
 pub const GRACE: Duration = Duration::from_secs(10 * 60);
 
-/// Where images live: one place whatever directory `pbox` runs in, as docker's.
+/// Where images live: one place whatever directory `pbox` runs in, as docker's;
+/// PBOX_DATA, if set, moves it (each test binary has its own: tests/data.sh).
 pub fn data_dir() -> PathBuf {
-    PathBuf::from(std::env::var_os("HOME").expect("HOME")).join(".local/share/picobox")
+    match std::env::var_os("PBOX_DATA") {
+        Some(dir) => dir.into(),
+        None => PathBuf::from(std::env::var_os("HOME").expect("HOME")).join(".local/share/picobox"),
+    }
 }
 
 /// A name beside `path` of this writer's alone, `<path>.tmp<pid>-<n>`, which

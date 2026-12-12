@@ -35,8 +35,10 @@
 set -e
 cd "$(dirname "$0")"
 # Each test binary runs under timeout (cargo's runner: not the builds), so
-# a hang fails in 5 minutes ("exit status: 124"), not blocks the agent.
-export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="timeout 300"
+# a hang fails in 5 minutes ("exit status: 124"), not blocks the agent;
+# and with a data directory of its own (tests/data.sh), its images
+# PBOX_DATA's if set (an absolute path), else the user's.
+export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="timeout 300 $PWD/tests/data.sh"
 tier=${1:-all}
 on() { [ "$tier" = all ] || [ "$tier" = "$1" ]; }
 logs=target/tmp/test

@@ -332,6 +332,7 @@ fn pbox_alone_names_the_kernels_functions() {
     let alone = |args: &[&str]| {
         let mut command = Command::new(&copy);
         command.env_clear().env("HOME", std::env::var_os("HOME").unwrap()).env("PATH", &dir);
+        command.env("PBOX_DATA", picobox_host::store::data_dir());
         command.current_dir(&dir).args(args);
         // Another test's fork between the copy's open and its close holds
         // the copy's write fd until that child's exec (O_CLOEXEC closes it
@@ -2050,7 +2051,7 @@ fn stdin_is_read_only() {
 
 /// `pbox gc <image>` removes an image's name, and once no name is left,
 /// the image as loaded: our layers of it and its blobs, leaving nothing in
-/// a store of its own (HOME) but the layer every image gets on top, so a
+/// a store of its own (PBOX_DATA) but the layer every image gets on top, so a
 /// harness that built an image for one trial keeps no copy (and one that
 /// built the same image under another name keeps it).
 #[test]
@@ -2072,12 +2073,13 @@ fn remove_an_image() {
         .map(|blob| (format!("blobs/sha256/{blob}"), std::fs::read(blobs.join(blob)).unwrap()))
         .collect();
     let save = docker_save(&parsed["mediaType"], hex, manifest.len(), files);
-    let pbox = |args: &[&str]| pbox_command().env("HOME", &home).args(args).output().unwrap();
-    assert!(load(&home, "localhost/built", &save).status.success());
+    let store = home.join("store");
+    let pbox = |args: &[&str]| pbox_command().env("PBOX_DATA", &store).args(args).output().unwrap();
+    assert!(load(&store, "localhost/built", &save).status.success());
     assert_eq!(pbox(&["run", "localhost/built", "echo", "hi"]).stdout, b"hi\n");
     // The same image by another name stays while that name does, as
     // `docker rmi` leaves an image another tag names.
-    assert!(load(&home, "localhost/other", &save).status.success());
+    assert!(load(&store, "localhost/other", &save).status.success());
     assert!(pbox(&["gc", "localhost/other"]).status.success());
     assert_eq!(pbox(&["run", "localhost/built", "echo", "hi"]).stdout, b"hi\n");
     assert!(!pbox(&["run", "localhost/other", "true"]).status.success(), "a removed name ran");
@@ -2090,7 +2092,6 @@ fn remove_an_image() {
     assert_eq!(pbox(&["run", "localhost/built", "echo", "hi"]).stdout, b"hi\n");
     // An older version's directory and meta/ are every image's, which only
     // a bare gc removes (a Harbor job's cleanup once took the shared store's).
-    let store = home.join(".local/share/picobox");
     let old = [store.join("layers/1"), store.join("meta/1.2")];
     let aged = std::time::SystemTime::now() - picobox_host::store::GRACE * 2;
     for dir in &old {
@@ -2146,10 +2147,10 @@ fn docker_save(
     save.into_inner().unwrap()
 }
 
-/// `pbox load reference` of `save`, on its stdin, in the store under `home`.
-fn load(home: &std::path::Path, reference: &str, save: &[u8]) -> std::process::Output {
+/// `pbox load reference` of `save`, on its stdin, into the data directory `store`.
+fn load(store: &std::path::Path, reference: &str, save: &[u8]) -> std::process::Output {
     let mut load = pbox_command();
-    load.env("HOME", home).args(["load", reference]);
+    load.env("PBOX_DATA", store).args(["load", reference]);
     load.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = load.spawn().map(Owned::new).unwrap();
     child.stdin.take().unwrap().write_all(save).unwrap();
@@ -2161,25 +2162,24 @@ fn load(home: &std::path::Path, reference: &str, save: &[u8]) -> std::process::O
 /// panic, and names nothing.
 #[test]
 fn a_bad_manifest_fails_the_load() {
-    let home = std::env::temp_dir().join(format!("pbox-bad-manifest-{}", std::process::id()));
+    let store = std::env::temp_dir().join(format!("pbox-bad-manifest-{}", std::process::id()));
     let manifest = b"{}";
     let hex = picobox_host::oci::sha256(manifest);
     let files = vec![(format!("blobs/sha256/{hex}"), manifest.to_vec())];
     let media_type = serde_json::json!("application/vnd.oci.image.manifest.v1+json");
-    let loaded = load(&home, "localhost/bad", &docker_save(&media_type, &hex, 2, files));
+    let loaded = load(&store, "localhost/bad", &docker_save(&media_type, &hex, 2, files));
     let why = String::from_utf8_lossy(&loaded.stderr);
     assert_eq!(loaded.status.code(), Some(1), "{why}");
     assert!(why.contains("manifest without"), "{why}");
-    let store = home.join(".local/share/picobox");
     assert_eq!(picobox_host::oci::resolve(&store, "localhost/bad").unwrap(), None, "named");
-    std::fs::remove_dir_all(&home).unwrap();
+    std::fs::remove_dir_all(&store).unwrap();
 }
 
 /// A load named with a digest (`name@sha256:...`) is of that manifest:
 /// one of another fails and names nothing; the manifest's own is named.
 #[test]
 fn a_pinned_load_is_of_its_digest() {
-    let home = std::env::temp_dir().join(format!("pbox-pinned-load-{}", std::process::id()));
+    let store = std::env::temp_dir().join(format!("pbox-pinned-load-{}", std::process::id()));
     let sha256 = picobox_host::oci::sha256;
     let config = br#"{"config":{}}"#;
     let manifest = format!(r#"{{"layers":[],"config":{{"digest":"sha256:{}"}}}}"#, sha256(config));
@@ -2191,17 +2191,16 @@ fn a_pinned_load_is_of_its_digest() {
     let media_type = serde_json::json!("application/vnd.oci.image.manifest.v1+json");
     let save = docker_save(&media_type, &hex, manifest.len(), files);
     let other = format!("localhost/pinned@sha256:{}", sha256(b"other"));
-    let loaded = load(&home, &other, &save);
+    let loaded = load(&store, &other, &save);
     let why = String::from_utf8_lossy(&loaded.stderr);
     assert_eq!(loaded.status.code(), Some(1), "{why}");
     assert!(why.contains(&format!("what was loaded is sha256:{hex}")), "{why}");
-    let store = home.join(".local/share/picobox");
     assert_eq!(picobox_host::oci::resolve(&store, &other).unwrap(), None, "named");
     let own = format!("localhost/pinned@sha256:{hex}");
-    let loaded = load(&home, &own, &save);
+    let loaded = load(&store, &own, &save);
     assert!(loaded.status.success(), "{}", String::from_utf8_lossy(&loaded.stderr));
     assert_eq!(picobox_host::oci::resolve(&store, &own).unwrap(), Some(hex));
-    std::fs::remove_dir_all(&home).unwrap();
+    std::fs::remove_dir_all(&store).unwrap();
 }
 
 /// `pbox` is static-pie (picobox-cli's profile links it with
