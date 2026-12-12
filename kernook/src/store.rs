@@ -145,7 +145,9 @@ pub fn load(data: &Path, save: impl Read, reference: &str) -> Result<(), Box<dyn
     let index = index.ok_or("no index.json: not what docker save writes")?;
     let digest = index["manifests"][0]["digest"].as_str().ok_or("a manifest without a digest")?;
     let hex = sha256_hex(digest)?;
-    if parsed.version.starts_with("sha256:") && parsed.version != digest {
+    if let Version::Digest(pinned) = &parsed.version
+        && pinned != hex
+    {
         return Err(format!("{reference}: what was loaded is {digest}").into());
     }
     let _lock = lock_names(data)?;
@@ -193,8 +195,25 @@ fn here(data: &Path, hex: &str) -> bool {
 struct Reference {
     registry: String,
     repository: String,
-    /// A tag, or a digest (`sha256:...`).
-    version: String,
+    version: Version,
+}
+
+/// Which of a repository's images a reference names: a tag, or a
+/// manifest's digest (`sha256:<hex>`: its hex here).
+enum Version {
+    Tag(String),
+    Digest(String),
+}
+
+impl Version {
+    /// As a registry's URLs and the names spell it: the tag, or
+    /// `sha256:<hex>`.
+    fn spelled(&self) -> String {
+        match self {
+            Version::Tag(tag) => tag.clone(),
+            Version::Digest(hex) => format!("sha256:{hex}"),
+        }
+    }
 }
 
 impl Reference {
@@ -219,22 +238,25 @@ impl Reference {
                 && !s.starts_with('.')
                 && s.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
         };
-        let version_ok = if version.starts_with("sha256:") {
-            sha256_hex(version).is_ok()
+        let version = if version.starts_with("sha256:") {
+            sha256_hex(version).ok().map(|hex| Version::Digest(hex.into()))
         } else {
-            plain(version)
+            plain(version).then(|| Version::Tag(version.into()))
         };
-        let host_ok = registry.split(':').all(plain);
-        if !host_ok || !repository.split('/').all(plain) || !version_ok {
+        let names_ok = registry.split(':').all(plain) && repository.split('/').all(plain);
+        let Some(version) = version.filter(|_| names_ok) else {
             return Err(format!("bad image reference {reference}").into());
-        }
-        Ok(Reference { registry: registry.into(), repository, version: version.into() })
+        };
+        Ok(Reference { registry: registry.into(), repository, version })
     }
 
     /// The reference in full: `docker.io/library/busybox:musl`.
     fn qualified(&self) -> String {
-        let at = if self.version.starts_with("sha256:") { '@' } else { ':' };
-        format!("{}/{}{at}{}", self.registry, self.repository, self.version)
+        let at = match self.version {
+            Version::Tag(_) => ':',
+            Version::Digest(_) => '@',
+        };
+        format!("{}/{}{at}{}", self.registry, self.repository, self.version.spelled())
     }
 }
 
@@ -313,7 +335,7 @@ fn fetch(data: &Path, reference: &Reference) -> Result<String, Box<dyn Error>> {
     // A manifest pinned by its digest and here already, with all it names,
     // needs no registry (Docker Hub limits pulls: the benchmarks pin each image
     // it pulled).
-    if let Some(hex) = reference.version.strip_prefix("sha256:")
+    if let Version::Digest(hex) = &reference.version
         && complete(data, hex)?
     {
         return Ok(hex.to_owned());
@@ -329,7 +351,7 @@ fn fetch(data: &Path, reference: &Reference) -> Result<String, Box<dyn Error>> {
         let manifest = serde_json::from_slice(&bytes)?;
         Ok((bytes, hex, manifest))
     };
-    let (mut bytes, mut hex, mut manifest) = get(&reference.version)?;
+    let (mut bytes, mut hex, mut manifest) = get(&reference.version.spelled())?;
     // An index of platforms, one of which is ours.
     if let Some(platforms) = manifest["manifests"].as_array() {
         let amd64 = platforms
