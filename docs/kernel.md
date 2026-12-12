@@ -62,7 +62,8 @@ says what to add next. Logged: a syscall not there (`ENOSYS`); a path
 under `/proc` or `/sys` not there (`ENOENT`); `kill(-1)` (`ESRCH`);
 `arch_prctl` but for fs's and gs's base (`EINVAL`); `SA_NODEFER` and `SA_RESETHAND`
 (ignored); a repeating `setitimer` (fires once); `EFD_SEMAPHORE` (a plain
-counter); `close_range`'s flags (`EINVAL`). What is approximated on
+counter); `close_range`'s flags (`EINVAL`); `MSG_PEEK` on an in-guest stream
+(`EINVAL`). What is approximated on
 purpose, without a log, is a known difference from Linux. The kernel sends its log only
 when the boot block asks (`host::LOGGING`: `wl run --log`, the benchmark
 runners, and the tests); otherwise `log!` and `missing` do nothing, not

@@ -24,6 +24,9 @@ blocking) is an event (`proc::notify`), so EPOLLET reports bytes that
 come before the next epoll_wait, as a new edge on Linux (a receive about
 to block makes none: two would wake each other for good). An error the
 host gives after data waits in the socket for the next receive.
+A peek (`MSG_PEEK`, how wget reads a response's head) is one VMM call
+that leaves the bytes in the host socket; on loopback or a Unix socket
+it is `EINVAL`, logged as missing.
 
 A send can name an address and a receive reports the sender, so UDP
 works connected or not; `sendmmsg` and `recvmsg` (the resolvers' calls)

@@ -192,13 +192,14 @@ impl Net {
             }
             NET_RECV => {
                 let (from, bytes) = out.split_at_mut(4 + NET_ADDR_SIZE);
-                let max: u32 = read_head(data);
+                let [max, flags]: [u32; 2] = read_head(data);
+                let flags = libc::MSG_DONTWAIT | (flags as i32 & libc::MSG_PEEK);
                 let bytes = &mut bytes[..max as usize];
                 let mut addr = [0u8; NET_ADDR_SIZE];
                 let mut addr_len = NET_ADDR_SIZE as libc::socklen_t;
                 let n = unsafe {
                     let (buf, from) = (bytes.as_mut_ptr().cast(), addr.as_mut_ptr().cast());
-                    libc::recvfrom(fd, buf, bytes.len(), libc::MSG_DONTWAIT, from, &mut addr_len)
+                    libc::recvfrom(fd, buf, bytes.len(), flags, from, &mut addr_len)
                 };
                 from[..4].copy_from_slice(&addr_len.to_le_bytes());
                 from[4..].copy_from_slice(&addr);
@@ -285,7 +286,7 @@ mod tests {
         let ty = [libc::SOCK_DGRAM as u32, libc::AF_INET as u32];
         let sock = call(&mut net, &[NET_SOCKET, ty[0], ty[1]]).0 as u32;
         net.reset();
-        let recv = call(&mut net, &[NET_RECV, sock, 16]).0;
+        let recv = call(&mut net, &[NET_RECV, sock, 16, 0]).0;
         assert_eq!(recv, -libc::ECONNRESET as i64);
         // A wait with no timeout (u64::MAX, as two words) for the socket.
         let events = libc::POLLIN as u32;

@@ -45,7 +45,8 @@
 //! NET_CONNECT   data: a sockaddr (connecting waits)
 //! NET_SEND      data: a sockaddr's length (u32: 0 for none, to send to the
 //!               peer) and the sockaddr, then the bytes; result: how many sent
-//! NET_RECV      data: the most to receive (u32); result: how many; data: the
+//! NET_RECV      data: the most to receive (u32) and flags (u32: MSG_PEEK,
+//!               to leave the bytes, or 0); result: how many; data: the
 //!               sender's sockaddr's length (u32) and the sockaddr (in
 //!               NET_ADDR_SIZE bytes), then the bytes
 //! NET_SHUTDOWN  data: how (u32)

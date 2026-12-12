@@ -28,7 +28,7 @@ use core::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::net::{
-    AF_INET, AF_INET6, AF_UNIX, AF_UNSPEC, MSG_DONTWAIT, MSG_NOSIGNAL, SHUT_RD, SHUT_WR,
+    AF_INET, AF_INET6, AF_UNIX, AF_UNSPEC, MSG_DONTWAIT, MSG_NOSIGNAL, MSG_PEEK, SHUT_RD, SHUT_WR,
     SO_PASSCRED, SO_TYPE, SOCK_DGRAM, SOCK_STREAM, SOL_SOCKET,
 };
 use worldline_abi::{
@@ -200,13 +200,21 @@ fn any(family: u32) -> Vec<u8> {
 
 /// An fd's socket, and whether it is non-blocking.
 fn socket_of(fd: u64) -> Result<(SocketRef, bool)> {
-    let Peer { end: End::Socket(socket), nonblock } = peer(fd, 0)? else { return Err(ENOTSOCK) };
+    let Peer { end: End::Socket(socket), nonblock, .. } = peer(fd, 0)? else {
+        return Err(ENOTSOCK);
+    };
     Ok((socket, nonblock))
 }
 
 /// A socketpair's end (a pipe each way) is, to the calls that name
 /// sockets, an unnamed Unix stream socket.
 const UNNAMED: [u8; 2] = (AF_UNIX as u16).to_le_bytes();
+
+/// A peek at an in-guest stream, which no program has needed.
+fn unpeekable() -> u32 {
+    host::missing(format_args!("MSG_PEEK on an in-guest stream"));
+    EINVAL
+}
 
 /// What a call that would block does: fail, or wait.
 fn would_block(nonblock: bool) -> u32 {
@@ -334,10 +342,15 @@ pub fn accept4(fd: u64, addr: u64, addr_len: u64, flags: u64) -> Result<u64> {
     install(conn, flags as u32)
 }
 
-/// A receive: the bytes, who sent them, and what came with them.
-pub fn recv(socket: &SocketRef, out: &mut [u8], nonblock: bool) -> Result<Received> {
+/// A receive: the bytes, who sent them, and what came with them; a peek
+/// (MSG_PEEK) leaves the bytes for the next, on the host's sockets only:
+/// wget reads a response's head so.
+pub fn recv(socket: &SocketRef, out: &mut [u8], nonblock: bool, peek: bool) -> Result<Received> {
     let mut s = socket.borrow_mut();
     if let Some(stream) = &s.stream {
+        if peek {
+            return Err(unpeekable());
+        }
         let (n, passed) = stream.recv(out).ok_or(would_block(nonblock))?;
         let from = s.peer.clone().unwrap_or_default();
         return Ok(Received { len: n as u64, from, passed });
@@ -353,7 +366,9 @@ pub fn recv(socket: &SocketRef, out: &mut [u8], nonblock: bool) -> Result<Receiv
     // VMM's per-call limit mustn't cut it short. A datagram is one call.
     loop {
         let max = (out.len() - got).min(IO_BUF_SIZE - ANSWER_HEAD - 4 - NET_ADDR_SIZE);
-        let (n, data) = match host::call(NET_RECV, host, &[&(max as u32).to_le_bytes()]) {
+        let flags = if peek { MSG_PEEK } else { 0 };
+        let asked: [&[u8]; 2] = [&(max as u32).to_le_bytes(), &flags.to_le_bytes()];
+        let (n, data) = match host::call(NET_RECV, host, &asked) {
             (Ok(n), data) => (n, data),
             (Err(EAGAIN), _) if got == 0 => {
                 // Only a non-blocking receive makes an event: two blocked
@@ -378,13 +393,14 @@ pub fn recv(socket: &SocketRef, out: &mut [u8], nonblock: bool) -> Result<Receiv
         got += n;
         let addr_len = u32::from_le_bytes(*addr.first_chunk().unwrap()) as usize;
         from = addr[4..4 + addr_len].to_vec();
-        if n < max || got == out.len() || s.ty != SOCK_STREAM {
+        // Another peek would see the same bytes again.
+        if n < max || got == out.len() || s.ty != SOCK_STREAM || peek {
             break;
         }
     }
     // Read dry: what comes next is a new edge for EPOLLET, even before the
-    // next epoll_wait looks (as on Linux).
-    if got < out.len() {
+    // next epoll_wait looks (as on Linux). A peek leaves the bytes there.
+    if got < out.len() && !peek {
         crate::proc::notify();
     }
     Ok(Received { len: got as u64, from, passed: Default::default() })
@@ -427,6 +443,7 @@ pub fn send(
 struct Peer {
     end: End,
     nonblock: bool,
+    peek: bool,
 }
 
 /// A socket, or a socketpair's end, which reads and writes as the file it
@@ -446,7 +463,7 @@ fn peer(fd: u64, flags: u64) -> Result<Peer> {
         Kind::Pipe(_) if node.mode & S_IFMT == S_IFSOCK => End::Pair(file.clone()),
         _ => return Err(ENOTSOCK),
     };
-    Ok(Peer { end, nonblock })
+    Ok(Peer { end, nonblock, peek: flags as u32 & MSG_PEEK != 0 })
 }
 
 /// A socketpair's end's stream (`peer` found it one).
@@ -477,7 +494,8 @@ pub struct Received {
 
 fn recv_from(peer: &Peer, out: &mut [u8]) -> Result<Received> {
     match &peer.end {
-        End::Socket(s) => recv(s, out, peer.nonblock),
+        End::Socket(s) => recv(s, out, peer.nonblock, peer.peek),
+        End::Pair(_) if peer.peek => Err(unpeekable()),
         End::Pair(file) => match stream(file, |s| s.recv(out)) {
             Some((n, passed)) => Ok(Received { len: n as u64, from: Vec::new(), passed }),
             None => Err(would_block(peer.nonblock)),
