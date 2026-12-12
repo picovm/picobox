@@ -25,8 +25,6 @@ Read the preprint: [PicoVMs: Deterministic, Branchable Agent Environments via Ke
 
 ### OCI compatibility
 
-![One picoVM running an Xfce desktop with VS Code, Firefox with JupyterLab, and LibreOffice Calc on Picobox's own kernel](docs/one-picovm.png)
-
 `pbox` is a drop-in for `docker run` and pulls unmodified images from Docker
 Hub or any OCI registry:
 
@@ -43,6 +41,8 @@ ffmpeg version 9.1 Copyright (c) 2000-2026 the FFmpeg developers
 $ pbox run alpine/git clone --depth 1 https://github.com/octocat/Hello-World
 Cloning into 'Hello-World'...
 ```
+
+![One picoVM running an Xfce desktop with VS Code, Firefox with JupyterLab, and LibreOffice Calc on Picobox's own kernel](docs/one-picovm.png)
 
 ### Determinism
 
