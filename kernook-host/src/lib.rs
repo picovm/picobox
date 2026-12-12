@@ -21,7 +21,7 @@ use std::error::Error;
 use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::AsRawFd;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// The guest kernel, built for its own target and copied flat by build.rs:
 /// a `nook` always runs the kernel it was built with.
@@ -96,6 +96,8 @@ pub fn boot(layers: &[Layer], run: &Run, log: bool) -> Result<Vm, Box<dyn Error>
 pub struct Layer {
     map: Mmap,
     file: File,
+    /// Where it was opened: a layer's changeset is beside its blocks.
+    pub path: PathBuf,
 }
 
 impl Layer {
@@ -103,7 +105,7 @@ impl Layer {
         let file = File::open(path)?;
         let len = file.metadata()?.len() as usize;
         let map = Mmap::new(len, libc::PROT_READ, libc::MAP_PRIVATE, file.as_raw_fd())?;
-        Ok(Layer { map, file })
+        Ok(Layer { map, file, path: path.into() })
     }
 }
 

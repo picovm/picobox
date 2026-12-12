@@ -7,9 +7,11 @@ edition.workspace = true
 # builder needs an allocator, which the kernel lacks, so it is behind `std`.
 [dependencies]
 kernook-abi.workspace = true
+# A layer's changeset, as JSON (the host's serde_json writes and reads it).
+serde = { version = "1.0.229", features = ["derive"], optional = true }
 
 [features]
-std = []
+std = ["dep:serde"]
 
 [lib]
 test = false

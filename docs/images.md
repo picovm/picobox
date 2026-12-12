@@ -1,12 +1,14 @@
 # Images
 
 An OCI image (layers of tarballs) is pulled once and each of its layers
-converted to our own format, once whatever images share it, and the
-layers merged once into the image's metadata; a VM maps an image's layers
-and its metadata privately, each from a 2 MiB boundary, into guest memory after its
-RAM, and the kernel reads the metadata for the tree (names, modes,
-sizes) and the layers for files' data: no unpacking per run, and VMs share one copy of
-a layer in the host's page cache, whatever image they run.
+converted, once whatever images share it, into its blocks (its files'
+data, each page-aligned) and its changeset (its paths and what each is,
+in JSON); the changesets are merged once into the image's tree, the
+binary form the kernel reads in place. A VM maps an image's blocks and
+its tree privately, each from a 2 MiB boundary, into guest memory after
+its RAM, and the kernel reads the tree for names, modes, and sizes, and
+the blocks for files' data: no unpacking per run, and VMs share one copy
+of a layer's blocks in the host's page cache, whatever image they run.
 
 ## How images work
 
@@ -18,21 +20,26 @@ by their digest) are kept in `oci/`: `blobs/sha256/`
 as an OCI image layout has them, and `names`, a line per reference: the
 reference in full, a space, and its manifest's digest (our own format, not
 an OCI layout's index.json, which a run's lookup had to search as text);
-our layers are one per layer blob, and a layer's blob is kept once it
-is converted (blobs are kept until done, so that
-`LAYER`'s bump converts from them; from 2026-11-13 until
+our layers (blocks and changeset) are one per layer blob, and a layer's
+blob is kept once it is converted (so that a bump
+converts from them; from 2026-11-13 until
 then they had been removed, which took the host's free disk from 102 to
 172 GB, and a layer converted in that time has no blob: it is pulled,
 or for an image built here loaded, again). A layer counts as here, for
 a pull, if either is (`store::here`): a pull fetches only what neither
 has. A run of an image a layer of which has neither fails, saying to
-pull it again; a bump of `META` costs nothing more,
-as metadata is made from our layers. Our layers are kept in a directory
-per version, `layers/<LAYER>/`, and the metadata, one per image (per
-manifest), with our layer over every image, in one per `LAYER` and
-`META`, `meta/<LAYER>.<META>/`, so a format bump's files are made on first
-use and the old ones are left until `nook gc` (below) removes their
-directories: the kernel's layer over the image's, with /proc's files, took `META` from 14 to 16 (15 its branch's first form, whose files this host's store keeps), folding our two layers into one, 16 to 17, and /proc's names out of our layer, 18 to 20 (19 its branch's first form), /dev/tty, 20 to 21 (f629a609), and /proc's constant files into our layer, 21 to 22 (f7744f08), and each file from a 2 MiB boundary, 27 to 28, layers' bytes unchanged each time, so each image's metadata is rebuilt on its first run and no layer is converted again; inode 0 made an empty record, so an inode's number is its place (2026-11-14), took `LAYER` from 13 to 14 and `META` from 29 to 30, every layer converted again (before the evaluation's images were). The layout is in
+pull it again. Each cached format has a version (`store.rs`):
+`CHANGESET`, what conversion writes (blocks and changeset), a bump of
+which converts every layer again from its blob; and `TREE`, what the
+merge writes, a bump of which only merges the changesets again, reading
+no blob: the kernel's format (`meta.rs`) is the tree's alone, so a change
+to its records costs a merge, under half a second an image, not a
+conversion. Our layers are kept in a directory per `CHANGESET`,
+`layers/<c>/` (blocks `<hex>`, changeset `<hex>.json`), and the trees,
+one per image (per manifest), with our layer over every image, in one
+per `CHANGESET` and `TREE`, `tree/<c>.<t>/`, so a bump's files are made
+on first use and the old ones are left until `nook gc` (below) removes
+their directories. The layout is in
 `store.rs`'s module comment; live environments' sockets and logs go in
 `run/` beside it (`running.md`).
 
@@ -84,45 +91,50 @@ fails the pull with Docker Hub's 401: log in again, or remove it.
 `nook` never logs or stores the login.
 
 Conversion (`import.rs`) reads a layer's tar, streaming, into a
-`Builder` (`builder.rs`), which writes the format, keeping its whiteouts
-and opaque directories in its tree; every image gets one more layer,
-ours, written once for all, over the image's: the kernel's /dev
-(null, zero, random, urandom, ptmx, and tty as character devices, an empty
-`pts`, `shm`, and the
-links into /proc/self/fd) and /proc (`cpuinfo`, `version`, and an
-empty `self`; the kernel answers every other name there as it is looked
-up: `files.md`), both opaque, so an image's names there are hidden, as
-docker's mounts hide them; and docker's `/etc/hosts` and
-`/etc/resolv.conf` (`network.md`), in place of the image's
-(`import::ours`, kept under `META`'s version too, as only metadata
-reads its records). An image's own
-devices (and FIFOs) aren't converted. The VMM never parses a layer, nor metadata. The format (`kernook-image/src/lib.rs`, which describes its bytes)
-is the contract between converter and kernel, which are one build, so it
-has no magic or version. Every file starts on a page boundary and has
+`Builder` (`builder.rs`), which writes the blocks as the files come and
+keeps the changeset, whiteouts and opaque directories in it; every image
+gets one more layer, ours, written once for all, over the image's: the
+kernel's /dev (null, zero, random, urandom, ptmx, and tty as character
+devices, an empty `pts`, `shm`, and the links into /proc/self/fd) and
+/proc (`cpuinfo`, `version`, and an empty `self`; the kernel answers
+every other name there as it is looked up: `files.md`), both opaque, so
+an image's names there are hidden, as docker's mounts hide them; and
+docker's `/etc/hosts` and `/etc/resolv.conf` (`network.md`), in place of
+the image's (`import::ours`, kept under `TREE`'s version, so a change to
+it converts no image's layer). An image's own devices (and FIFOs) aren't
+converted. The VMM never parses a layer, nor a tree. The formats
+(`kernook-image/src/lib.rs`, which describes them) are the contract
+between converter and kernel, which are one build, so they have no magic
+or version. Every file starts on a page boundary of the blocks and has
 its pages to itself (zeros after it), so its pages map straight into
-programs (+3 to 6% of an image:
-python:3-slim 117 to 124 MiB, a SWE-bench image 2.79 to 2.86 GiB). A
-layer's tree is metadata, in the image's metadata's format (below), with
-what only layers have: whiteouts (an inode of mode 0), and a
-directory's flags (opaque, implied) as bits above a mode's; so the host
-reads layers as the kernel reads the metadata, in place, with one reader.
-The tree comes last, from a page boundary, so the writer can stream data
-as the layer is read and add the tree once it is final; where it starts
-is a `u64` at the layer's start, written last (the first file's data is
-from the first page boundary).
+programs (+3 to 6% of an image: python:3-slim 117 to 124 MiB, a
+SWE-bench image 2.79 to 2.86 GiB); the blocks' first page is empty, so
+they are never an empty file (mmap maps none). The changeset is the
+builder's own tree, serialized by serde as JSON: an object of each
+normalized path (the root is `""`) and its node, its kind (a file's
+place and length in the blocks and its id, which hard links share; a
+directory's opaque and implied markers; a symlink's target; a device's
+number; a whiteout), mode, uid, gid, and mtime; so a path, a symlink's
+target, or a hard link's that isn't UTF-8 fails the conversion, saying
+so. It is written before the blocks are renamed into place, so blocks
+there are a layer converted. The largest, the SWE-bench conda layer's
+(167,534 paths), is 35 MB.
 
 `store::layers` converts an image's layers at once, a thread each, each
 under an flock on its layer's blob, checking again once it holds it
 whether another converted it meanwhile: runs at once of an image not
 yet converted (trials of a new image) convert each layer once.
-Once an image's layers are converted, `store::layers` merges them into
-its metadata (`kernook_image::write_meta`, `merge.rs`), cached beside the
-layers by the manifest's digest (and `LAYER`), so every way an image
-comes in (a pull, a build loaded by `nook load`) gets
-its metadata before its first run; the importer's tests check the metadata
-against the merge. A cached metadata file points into its layers' files, so it
-holds as long as converting a layer again gives the same bytes (it does:
-the importer's tests convert one twice). The merge is the OCI image
+Once an image's layers are converted, `store::layers` merges their
+changesets into its tree (`kernook_image::write_tree`, `merge.rs`): each
+changeset made a layer's tree in memory (`kernook_image::layer`, in the
+tree's format, with what only layers have: whiteouts, an inode of mode
+0, and a directory's flags, opaque and implied, as bits above a mode's),
+then merged, cached by the manifest's digest (and the three versions), so
+every way an image comes in (a pull, a build loaded by `nook load`) gets
+its tree before its first run; the importer's tests check the tree
+against the merge. A cached tree points into its layers' blocks, so it
+holds as long as converting a layer again gives the same blocks (it
+does: the importer's tests convert one twice). The merge is the OCI image
 spec's (`kernook_image::merge`): a name is the newest layer's, a
 whiteout hides it in the layers below, and a directory's entries are
 those of every layer down to one that hides what is below (an opaque
@@ -161,14 +173,14 @@ name's first eight bytes, `key`), so the kernel finds one name by binary
 search, comparing those before the name, and lists a directory in the
 same order everywhere (`files.md`); a directory's link count is counted
 (2 and one per subdirectory), so `stat` of one needs no listing; a
-file's data is where it is in its layer, by its first page counted from
-the first layer's start (the layers are one after another, each from a
-2 MiB boundary of guest memory, where the VMM maps it, and the metadata
-after them, so a layer's place is the sum of the files before it, each
+file's data is where it is in its layer's blocks, by its first page
+counted from the first layer's start (the blocks are one after another,
+each from a 2 MiB boundary of guest memory, where the VMM maps them, and
+the tree after them, so a layer's place is the sum of the files before it, each
 rounded up to 2 MiB); and a name's inode number is its inode's place
 (a hard link's two names one inode), inode 0 an empty record that
 nothing names, as 0 is no inode (glibc's readdir skips it), and the root
-inode 1 (`meta::ROOT`), in a layer's tree as in an image's metadata. The layers are merged at
+inode 1 (`meta::ROOT`), in a layer's tree as in an image's. The layers are merged at
 import, once, so the kernel reads one tree however many layers an image
 has: its layers add nothing to git's or
 startup's cost (the measurements), and its inode numbers are small and
@@ -180,11 +192,12 @@ the boot block; the kernel never sees it.
 
 `nook gc` (`store::gc`) marks what the names reach at the current
 versions (each named manifest, its config and layers as pulled, our
-layers of them, its metadata, and our layer) and sweeps the rest of
-`oci/`, `layers/`, and `meta/`: older versions' directories, what no
+layers of them, its tree, and our layer) and sweeps the rest of
+`oci/`, `layers/`, and `tree/`: older versions' directories, what no
 name reaches, and the files a killed write left beside their place
 (`.tmp<pid>-<n>`, of a process gone; a live writer's stays), and a store's
-files from before the version directories (`layers/<hex>.<v>`). It holds
+files from before the version directories (`layers/<hex>.<v>`), and
+`meta/`, whole, the trees from an earlier format. It holds
 the names' lock, so nothing it takes is named meanwhile (a pull at once
 fetches again, a load fails, to be run again); an older version's
 directory goes whole, so a run of an older build (another worktree's)
@@ -193,7 +206,7 @@ size on disk, removing nothing. Nothing is deleted on its own. `nook rmi` (`stor
 the Harbor environment removes an image it built for a
 trial, removes the name, as `docker rmi`, and the image only once no
 other name has it (a trial's build of a task had taken the same image's
-other name with it, by its digest): its manifest and our metadata of it,
+other name with it, by its digest): its manifest and its tree,
 and its config and layers, as pulled and as converted, that no other
 manifest there names (images share layers; a VM running one keeps its
 mapping: the file is gone, not its pages; a run opening it at that very
@@ -205,10 +218,12 @@ files at once: a pull naming the same manifest in between once lost its
 name and blobs. A pull names its manifest under the same lock, and only
 once all it names is here, else it fetches again: a layer it found here
 may have been removed since. A journal of a run on an image whose layers
-are gone (removed, or of an older `LAYER`) replays only once the image is
+are gone (removed, or of an older `CHANGESET`) replays only once the image is
 pulled (or loaded) again.
 
 ## Design notes
 
 The store, leaner (old versions' files deleted, `docker save` loaded
-as a stream; both built): an earlier design.
+as a stream; both built): an earlier design. A layer's
+blocks apart from its changeset, the tree made from changesets (built,
+taking an earlier step).

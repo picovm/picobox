@@ -1,12 +1,13 @@
 //! An image's layers merged, as the OCI image spec merges them, into its
-//! metadata (`meta`): once, on the host, when the image is imported.
+//! tree (`meta`): once, on the host, when the image is imported, from each
+//! layer's changeset made a layer's tree (`layer`).
 
+use crate::builder::{Changeset, Kind, parent};
 use crate::meta::{Dinode, Meta, Perm, ROOT, Stat, Tables, fits};
-use crate::{IMPLIED, OPAQUE, PAGE, S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, layer};
+use crate::{IMPLIED, OPAQUE, PAGE, S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG};
 use kernook_abi::HUGE_PAGE_SIZE;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{self, Write};
-use std::ops::Deref;
 use std::vec;
 use std::vec::Vec;
 
@@ -147,19 +148,80 @@ pub fn merge<'a>(layers: &[Meta<'a>], sources: &[At], mut each: impl FnMut(&'a [
     }
 }
 
-/// Write the metadata of `layers` (each a layer's whole file, oldest first,
-/// each from a 2 MiB boundary, as the VMM places them) to `out`: the tree
-/// `merge` gives, breadth first, so that each directory's children are
-/// contiguous, in order of name (`merge`'s).
-pub fn write_meta(layers: &[impl Deref<Target = [u8]>], mut out: impl Write) -> io::Result<()> {
+/// A layer's tree, made from its `changeset` (lib.rs says how it differs
+/// from an image's), in memory: `Tables::meta` reads it. Breadth first, so
+/// that each directory's children are contiguous; within a directory they
+/// are sorted by name, since the changeset is sorted by path and they
+/// share the prefix.
+pub fn layer(changeset: &Changeset) -> Tables<'_> {
+    let mut children: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for path in changeset.keys().filter(|p| !p.is_empty()) {
+        children.entry(parent(path)).or_default().push(path);
+    }
+    let mut order: Vec<&str> = vec![""];
+    let mut first_child = Vec::new();
+    let mut i = 0;
+    while i < order.len() {
+        let kids = children.get(order[i]).map_or(&[][..], |v| v);
+        first_child.push(fits(order.len()));
+        order.extend(kids);
+        i += 1;
+    }
+    let mut t = Tables::new();
+    // Hard links: each file's inode, by its blob.
+    let mut inodes = HashMap::new();
+    for (i, path) in order.iter().enumerate() {
+        let node = &changeset[*path];
+        let name = &path.as_bytes()[path.rfind('/').map_or(0, |j| j + 1)..];
+        if let Kind::File(b) = node.kind
+            && let Some(&ino) = inodes.get(&b.id)
+        {
+            t.dinodes[ino as usize].stat.nlink += 1;
+            t.dentry(name, ino);
+            continue;
+        }
+        let (ty, size, off) = match &node.kind {
+            Kind::Whiteout => (0, 0, 0),
+            Kind::File(b) => (S_IFREG, b.len, fits(b.off / PAGE)),
+            Kind::Symlink(target) => (S_IFLNK, target.len() as u64, t.name(target.as_bytes())),
+            &Kind::Device(number) => (S_IFCHR, 0, number),
+            Kind::Dir { .. } => {
+                let n = children.get(path).map_or(0, |v| v.len());
+                (S_IFDIR, n as u64, first_child[i])
+            }
+        };
+        let (opaque, implied) = match node.kind {
+            Kind::Dir { opaque, implied } => (opaque, implied),
+            _ => (false, false),
+        };
+        let opaque = if opaque { OPAQUE } else { 0 };
+        let implied = if implied { IMPLIED } else { 0 };
+        let mode = ty | (node.mode & 0o7777) | opaque | implied;
+        let perm = t.perm(Perm { mode, uid: node.uid, gid: node.gid });
+        let stat = Stat { perm, nlink: 1, mtime: node.mtime, size };
+        let ino = t.inode(Dinode { stat, off, parent: 0 });
+        if let Kind::File(b) = node.kind {
+            inodes.insert(b.id, ino);
+        }
+        t.dentry(name, ino);
+    }
+    t
+}
+
+/// Write the tree of `layers` (oldest first: each its blocks' length, as
+/// the VMM places them, each from a 2 MiB boundary, and its changeset) to
+/// `out`: the tree `merge` gives, breadth first, so that each directory's
+/// children are contiguous, in order of name (`merge`'s).
+pub fn write_tree(layers: &[(u64, &Changeset)], mut out: impl Write) -> io::Result<()> {
     // Where each layer starts, in pages from the first's start.
     let mut bases = Vec::new();
     let mut at = 0;
-    for layer in layers {
+    for (blocks, _) in layers {
         bases.push(at / PAGE);
-        at += (layer.len() as u64).next_multiple_of(HUGE_PAGE_SIZE);
+        at += blocks.next_multiple_of(HUGE_PAGE_SIZE);
     }
-    let layers: Vec<Meta> = layers.iter().map(|l| layer(l)).collect();
+    let trees: Vec<Tables> = layers.iter().map(|(_, changeset)| layer(changeset)).collect();
+    let layers: Vec<Meta> = trees.iter().map(Tables::meta).collect();
     // Each name and what shows of it; each directory's children.
     let mut tree: Vec<(&[u8], Merged)> = vec![(b"", root(&layers))];
     let mut children = Vec::new();

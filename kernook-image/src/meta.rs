@@ -248,7 +248,7 @@ pub fn key(name: &[u8]) -> u64 {
 /// written out whole (`write`).
 #[cfg(feature = "std")]
 #[derive(Default)]
-pub(crate) struct Tables<'a> {
+pub struct Tables<'a> {
     pub dentries: std::vec::Vec<Dentry>,
     pub dinodes: std::vec::Vec<Dinode>,
     pub perms: std::vec::Vec<Perm>,
@@ -294,6 +294,18 @@ impl<'a> Tables<'a> {
     pub fn inode(&mut self, inode: Dinode) -> u32 {
         self.dinodes.push(inode);
         fits(self.dinodes.len() - 1)
+    }
+
+    /// Them, read as a mapped tree is (a layer's, for `merge`: never
+    /// mapped, so no length).
+    pub fn meta(&self) -> Meta<'_> {
+        Meta {
+            dentries: &self.dentries,
+            dinodes: &self.dinodes,
+            perms: &self.perms,
+            names: &self.names,
+            len: 0,
+        }
     }
 
     pub fn write(&self, out: &mut impl std::io::Write) -> std::io::Result<()> {

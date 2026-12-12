@@ -3,9 +3,9 @@
 //! apart, and Ubuntu 26.04's uutils coreutils.
 
 use host::{Exit, Layer};
-use kernook_image::meta::{Meta, ROOT};
+use kernook_image::meta::{Meta, ROOT, Tables};
 use kernook_image::{layer, merge, root};
-use kernook_tests::{Outcome, image, reference, vm, vm_log, with_meta};
+use kernook_tests::{Outcome, changesets, image, reference, vm, vm_log, with_meta};
 
 fn busybox() -> &'static [Layer] {
     image(&reference("busybox"))
@@ -125,8 +125,10 @@ fn a_name_s_key_is_its_first_eight_bytes() {
 
 #[test]
 fn busybox_files() {
-    let (_meta, layers) = busybox().split_last().unwrap();
-    let layers: Vec<Meta> = layers.iter().map(|l| layer(l)).collect();
+    let (_tree, layers) = busybox().split_last().unwrap();
+    let changesets = changesets(layers);
+    let trees: Vec<Tables> = changesets.iter().map(layer).collect();
+    let layers: Vec<Meta> = trees.iter().map(Tables::meta).collect();
     // The image's top directories, the kernel's /proc among them.
     let mut names = Vec::new();
     merge(&layers, &root(&layers).sources, |name, _| {

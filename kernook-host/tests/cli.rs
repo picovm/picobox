@@ -1169,11 +1169,14 @@ fn remove_an_image() {
     let store = home.join(".local/share/kernook");
     let left = |dir: std::path::PathBuf| -> Vec<String> {
         let files = std::fs::read_dir(dir).unwrap();
-        files.map(|f| f.unwrap().file_name().into_string().unwrap()).collect()
+        let mut left: Vec<String> =
+            files.map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
+        left.sort();
+        left
     };
     assert_eq!(left(host::store::converted(&store, "")), Vec::<String>::new(), "a layer is left");
     // Our layer, which every image gets, stays: no image names it.
-    assert_eq!(left(host::store::meta_path(&store, "")), ["ours"], "metadata is left");
+    assert_eq!(left(host::store::tree_path(&store, "")), ["ours", "ours.json"], "a tree is left");
     assert_eq!(left(host::store::blob(&store, "")), Vec::<String>::new(), "a blob is left");
     assert!(!nook(&["run", "localhost/rmi", "true"]).status.success(), "a removed image ran");
     assert!(!nook(&["rmi", "localhost/rmi"]).status.success(), "no such image, removed");

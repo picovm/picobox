@@ -10,7 +10,7 @@ use host::journal::{self, Header, Record, Replay};
 use host::store::EARLIEST;
 use host::{Exit, Host, Layer, Live, Ran, Run, Source, Vm};
 use kernook_abi::*;
-use kernook_image::{Builder, Kind, Node};
+use kernook_image::{Builder, Changeset, Kind, Node};
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
@@ -302,15 +302,16 @@ fn images() -> PathBuf {
     dir
 }
 
-/// A layer of `files` (each its path, and what it is), at
-/// target/images/<BUILD>/<name>.layer, mapped as `nook run` maps a layer.
+/// A layer of `files` (each its path, and what it is), its blocks at
+/// target/images/<BUILD>/<name>.layer (mapped as `nook run` maps a layer)
+/// and its changeset beside them, as the store keeps them.
 pub fn layer_of(name: &str, files: &[(&str, Content)]) -> Layer {
     let path = images().join(format!("{name}.layer"));
     let mut tree = Builder::new(fs::File::create(&path).unwrap()).unwrap();
     for (at, content) in files {
         let node = match content {
             Content::File(data, mode) => Node::new(tree.file(*data).unwrap(), *mode),
-            Content::Symlink(target) => Node::new(Kind::Symlink(target.as_bytes().into()), 0o777),
+            Content::Symlink(target) => Node::new(Kind::Symlink(target.to_string()), 0o777),
             Content::Dir(mode) => Node::dir(*mode),
             Content::Link(target) => tree.get(target).unwrap().clone(),
             Content::Whiteout => {
@@ -324,8 +325,16 @@ pub fn layer_of(name: &str, files: &[(&str, Content)]) -> Layer {
         };
         tree.insert(at, node);
     }
-    tree.finish().unwrap();
+    let changeset = serde_json::to_vec(&tree.finish().unwrap()).unwrap();
+    fs::write(host::store::changeset(&path), changeset).unwrap();
     Layer::open(&path).unwrap()
+}
+
+/// The changesets of `layers` (blocks), from beside each one's file, as
+/// the store and `layer_of` keep them.
+pub fn changesets(layers: &[Layer]) -> Vec<Changeset> {
+    let read = |l: &Layer| fs::read(host::store::changeset(&l.path)).unwrap();
+    layers.iter().map(|l| serde_json::from_slice(&read(l)).unwrap()).collect()
 }
 
 /// An image of one layer of `files` (`layer_of`) under ours
@@ -335,12 +344,11 @@ pub fn image_of(name: &str, files: &[(&str, Content)]) -> Vec<Layer> {
     with_meta(name, vec![layer_of(name, files), ours])
 }
 
-/// An image of `layers` (oldest first): them, then their metadata, at
+/// An image of `layers` (oldest first): them, then their tree, at
 /// target/images/<BUILD>/<name>.meta, as the store makes an image's.
 pub fn with_meta(name: &str, mut layers: Vec<Layer>) -> Vec<Layer> {
     let path = images().join(format!("{name}.meta"));
-    let out = io::BufWriter::new(fs::File::create(&path).unwrap());
-    kernook_image::write_meta(&layers, out).unwrap();
+    host::store::write_tree(&path, &layers).unwrap();
     layers.push(Layer::open(&path).unwrap());
     layers
 }

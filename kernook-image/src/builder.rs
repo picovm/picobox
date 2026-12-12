@@ -1,44 +1,50 @@
-//! Build a layer from its file tree, writing as it goes: file contents as
-//! they arrive, then, once the tree is final, the tree as metadata. Only
-//! metadata stays in memory. Contents the layer later replaces stay in it,
-//! unreferenced, and so does the padding that page-aligns every file (6%
-//! of python:3-slim).
+//! Build a layer as it is read: its blocks, file contents written as they
+//! arrive, and its changeset, kept in memory and returned once final.
+//! Contents the layer later replaces stay in its blocks, unreferenced, and
+//! so does the padding that page-aligns every file (6% of python:3-slim).
 
-use crate::meta::{Dinode, Perm, Stat, Tables, fits};
-use crate::{IMPLIED, OPAQUE, PAGE, S_IFCHR, S_IFDIR, S_IFLNK, S_IFREG};
-use std::collections::{BTreeMap, HashMap};
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use crate::PAGE;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::format;
+use std::io::{self, Read, Write};
 use std::string::String;
 use std::vec::Vec;
-use std::{format, vec};
 
-/// Where the layer's metadata starts, a u64 (lib.rs).
-const HEADER: u64 = 8;
+/// A layer's changeset: each path's node (normalized: no leading or
+/// trailing slash, the root is ""), the directories a layer only implies
+/// among them. Kept as JSON (serde's form of these types), so the image's
+/// tree is made from it without the layer's blob.
+pub type Changeset = BTreeMap<String, Node>;
 
-/// File contents, already written. Hard links share one: `id` tells them
-/// from other files (empty ones may have the same `off`).
-#[derive(Clone, Copy)]
+/// File contents, already written: from byte `off` of the blocks, `len`
+/// bytes. Hard links share one: `id` tells them from other files (empty
+/// ones may have the same `off`).
+#[derive(Clone, Copy, Serialize, Deserialize)]
 pub struct Blob {
-    off: u64,
-    len: u64,
-    id: u32,
+    pub(crate) off: u64,
+    pub(crate) len: u64,
+    pub(crate) id: u32,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub enum Kind {
     File(Blob),
-    /// `OPAQUE` and `IMPLIED`, or-ed into its mode in the layer.
+    /// Older layers' entries under it are hidden (`opaque`); the layer has
+    /// it only as the parent of its entries, so its metadata is an older
+    /// layer's (`implied`).
     Dir {
-        flags: u32,
+        opaque: bool,
+        implied: bool,
     },
-    Symlink(Vec<u8>),
+    Symlink(String),
     /// A device the kernel answers, by its number (`DEV_NULL`, ...).
     Device(u32),
     /// The name is gone from older layers.
     Whiteout,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Node {
     pub kind: Kind,
     /// Permission bits; the type comes from `kind`.
@@ -55,7 +61,7 @@ impl Node {
     }
 
     pub fn dir(mode: u32) -> Self {
-        Self::new(Kind::Dir { flags: 0 }, mode)
+        Self::new(Kind::Dir { opaque: false, implied: false }, mode)
     }
 
     fn is_dir(&self) -> bool {
@@ -63,10 +69,9 @@ impl Node {
     }
 }
 
-/// A file tree keyed by normalized path (no leading or trailing slash, the
-/// root is ""), being written to `out`.
-pub struct Builder<W: Write + Seek> {
-    nodes: BTreeMap<String, Node>,
+/// A layer being written: its changeset, and its blocks to `out`.
+pub struct Builder<W: Write> {
+    nodes: Changeset,
     out: W,
     end: u64,
     files: u32,
@@ -78,16 +83,18 @@ fn normalize(path: &str) -> String {
     parts.join("/")
 }
 
-fn parent(path: &str) -> &str {
+pub(crate) fn parent(path: &str) -> &str {
     path.rfind('/').map_or("", |i| &path[..i])
 }
 
-impl<W: Write + Seek> Builder<W> {
+impl<W: Write> Builder<W> {
     pub fn new(mut out: W) -> io::Result<Self> {
-        out.write_all(&[0; HEADER as usize])?; // filled in by `finish`
+        // The first page is empty: a layer's blocks are never empty, as a
+        // VM maps each (and mmap maps no empty file).
+        out.write_all(&[0; PAGE as usize])?;
         let mut nodes = BTreeMap::new();
-        nodes.insert(String::new(), Node::new(Kind::Dir { flags: IMPLIED }, 0o755));
-        Ok(Builder { nodes, out, end: HEADER, files: 0 })
+        nodes.insert(String::new(), Node::new(Kind::Dir { opaque: false, implied: true }, 0o755));
+        Ok(Builder { nodes, out, end: PAGE, files: 0 })
     }
 
     /// Write `data` out, for a file node.
@@ -117,15 +124,14 @@ impl<W: Write + Seek> Builder<W> {
             if !self.nodes.get(p).is_some_and(Node::is_dir) {
                 // In place of what isn't a directory (a whiteout, a file),
                 // older layers' entries stay hidden.
-                let replaced = self.nodes.contains_key(p);
-                let flags = if replaced { IMPLIED | OPAQUE } else { IMPLIED };
-                self.nodes.insert(p.into(), Node::new(Kind::Dir { flags }, 0o755));
+                let opaque = self.nodes.contains_key(p);
+                self.nodes.insert(p.into(), Node::new(Kind::Dir { opaque, implied: true }, 0o755));
             }
         }
-        if let Kind::Dir { flags } = &mut node.kind {
+        if let Kind::Dir { opaque, .. } = &mut node.kind {
             match self.nodes.get(&path).map(|old| &old.kind) {
-                Some(&Kind::Dir { flags: old }) => *flags |= old & OPAQUE,
-                Some(_) => *flags |= OPAQUE,
+                Some(&Kind::Dir { opaque: old, .. }) => *opaque |= old,
+                Some(_) => *opaque = true,
                 None => {}
             }
         }
@@ -140,7 +146,7 @@ impl<W: Write + Seek> Builder<W> {
     /// stay hidden.
     pub fn whiteout(&mut self, path: &str) {
         match self.nodes.get_mut(&normalize(path)) {
-            Some(Node { kind: Kind::Dir { flags }, .. }) => *flags |= OPAQUE,
+            Some(Node { kind: Kind::Dir { opaque, .. }, .. }) => *opaque = true,
             Some(_) => {}
             None => self.insert(path, Node::new(Kind::Whiteout, 0)),
         }
@@ -150,12 +156,12 @@ impl<W: Write + Seek> Builder<W> {
     pub fn opaque(&mut self, path: &str) {
         let path = normalize(path);
         if !self.nodes.get(&path).is_some_and(Node::is_dir) {
-            self.insert(&path, Node::new(Kind::Dir { flags: IMPLIED }, 0o755));
+            self.insert(&path, Node::new(Kind::Dir { opaque: false, implied: true }, 0o755));
         }
-        let Some(Node { kind: Kind::Dir { flags }, .. }) = self.nodes.get_mut(&path) else {
+        let Some(Node { kind: Kind::Dir { opaque, .. }, .. }) = self.nodes.get_mut(&path) else {
             unreachable!("a directory now")
         };
-        *flags |= OPAQUE;
+        *opaque = true;
     }
 
     /// Remove everything under `path` (normalized), keeping `path` itself.
@@ -176,70 +182,12 @@ impl<W: Write + Seek> Builder<W> {
             .collect()
     }
 
-    /// Write the tree as metadata, put where it is at the start, and return
-    /// `out`.
-    pub fn finish(self) -> io::Result<W> {
-        let Builder { nodes, mut out, end, .. } = self;
-        // The last file's last page is its own too, and the metadata starts
-        // on a page boundary.
-        let end = pad(&mut out, end)?;
-
-        // Lay out dentries breadth-first, so that each directory's children
-        // are contiguous; within a directory they are sorted by name, since
-        // the map is sorted by path and they share the prefix.
-        let mut children: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-        for path in nodes.keys().filter(|p| !p.is_empty()) {
-            children.entry(parent(path)).or_default().push(path);
-        }
-        let mut order: Vec<&str> = vec![""];
-        let mut first_child = Vec::new();
-        let mut i = 0;
-        while i < order.len() {
-            let kids = children.get(order[i]).map_or(&[][..], |v| v);
-            first_child.push(fits(order.len()));
-            order.extend(kids);
-            i += 1;
-        }
-
-        let mut t = Tables::new();
-        // Hard links: each file's inode, by its blob.
-        let mut inodes = HashMap::new();
-        for (i, path) in order.iter().enumerate() {
-            let node = &nodes[*path];
-            let name = &path.as_bytes()[path.rfind('/').map_or(0, |j| j + 1)..];
-            if let Kind::File(b) = node.kind
-                && let Some(&ino) = inodes.get(&b.id)
-            {
-                t.dinodes[ino as usize].stat.nlink += 1;
-                t.dentry(name, ino);
-                continue;
-            }
-            let (ty, size, off) = match &node.kind {
-                Kind::Whiteout => (0, 0, 0),
-                Kind::File(b) => (S_IFREG, b.len, fits(b.off / PAGE)),
-                Kind::Symlink(target) => (S_IFLNK, target.len() as u64, t.name(target)),
-                &Kind::Device(number) => (S_IFCHR, 0, number),
-                Kind::Dir { .. } => {
-                    let n = children.get(path).map_or(0, |v| v.len());
-                    (S_IFDIR, n as u64, first_child[i])
-                }
-            };
-            let flags = if let Kind::Dir { flags } = node.kind { flags } else { 0 };
-            let mode = ty | node.mode & 0o7777 | flags;
-            let perm = t.perm(Perm { mode, uid: node.uid, gid: node.gid });
-            let mtime = node.mtime;
-            let stat = Stat { perm, nlink: 1, mtime, size };
-            let ino = t.inode(Dinode { stat, off, parent: 0 });
-            if let Kind::File(b) = node.kind {
-                inodes.insert(b.id, ino);
-            }
-            t.dentry(name, ino);
-        }
-        t.write(&mut out)?;
-        out.seek(SeekFrom::Start(0))?;
-        out.write_all(&end.to_le_bytes())?;
-        out.flush()?;
-        Ok(out)
+    /// The blocks' last page written out, and the changeset.
+    pub fn finish(mut self) -> io::Result<Changeset> {
+        // The last file's last page is its own too.
+        pad(&mut self.out, self.end)?;
+        self.out.flush()?;
+        Ok(self.nodes)
     }
 }
 

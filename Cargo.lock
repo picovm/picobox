@@ -290,6 +290,7 @@ name = "kernook-image"
 version = "0.1.0"
 dependencies = [
  "kernook-abi",
+ "serde",
 ]
 
 [[package]]

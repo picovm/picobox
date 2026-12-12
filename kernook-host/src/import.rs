@@ -1,10 +1,10 @@
-//! Convert an image's layers, pulled into the store (see `store`), to our
-//! format, one at a time, whiteouts kept for the image's metadata to merge
-//! them by (`store::layers`).
+//! Convert an image's layers, pulled into the store (see `store`), one at a
+//! time, each into its blocks and its changeset, whiteouts kept in it for
+//! the image's tree to merge them by (`store::layers`).
 //! Runs on the host, once per layer; the VMM itself never parses images.
 
 use kernook_image::{
-    Builder, DEV_NULL, DEV_PTMX, DEV_RANDOM, DEV_TTY, DEV_URANDOM, DEV_ZERO, Kind, Node, OPAQUE,
+    Builder, Changeset, DEV_NULL, DEV_PTMX, DEV_RANDOM, DEV_TTY, DEV_URANDOM, DEV_ZERO, Kind, Node,
 };
 use std::error::Error;
 use std::fs::File;
@@ -66,10 +66,10 @@ eth0\t000011AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0
         5 3 0:1 / /dev/shm rw,nosuid,nodev,noexec - tmpfs shm rw\n", 0o444),
 ];
 
-/// Write `out` the layer in the file `blob` (a pulled one, of `media_type`,
-/// a manifest's descriptor's): decompressed as read, file contents straight
-/// to `out`.
-pub fn layer(blob: &Path, media_type: &str, out: &mut File) -> Result<(), Box<dyn Error>> {
+/// Write `out` the blocks of the layer in the file `blob` (a pulled one, of
+/// `media_type`, a manifest's descriptor's), decompressed as read, file
+/// contents straight to `out`; returns its changeset.
+pub fn layer(blob: &Path, media_type: &str, out: &mut File) -> Result<Changeset, Box<dyn Error>> {
     let file = File::open(blob)?;
     // OCI's and Docker's names for each (docker's own builds' layers, as
     // `docker save` writes them, are tars: `rootfs.diff.tar`).
@@ -104,18 +104,18 @@ pub fn layer(blob: &Path, media_type: &str, out: &mut File) -> Result<(), Box<dy
         let mtime = ns.ok_or("an mtime past 2262")?;
         let ty = header.entry_type();
         let link = entry.link_name_bytes().map(|t| t.into_owned()).unwrap_or_default();
+        let link = String::from_utf8(link).map_err(|_| format!("non-UTF-8 link at {path}"))?;
         let kind = match ty {
             tar::EntryType::Regular | tar::EntryType::Continuous => tree.file(&mut entry)?,
-            tar::EntryType::Directory => Kind::Dir { flags: 0 },
+            tar::EntryType::Directory => Kind::Dir { opaque: false, implied: false },
             tar::EntryType::Symlink => Kind::Symlink(link),
             tar::EntryType::Link => {
                 // A hard link: the same file as its target, which an earlier
                 // entry of this layer created. One to a lower layer's file
                 // isn't supported (docker writes none: its layers' links are
                 // within the layer).
-                let target = String::from_utf8(link)?;
-                let missing = || format!("hard link to {target}, not in its layer");
-                let node = tree.get(&target).filter(|n| !matches!(n.kind, Kind::Whiteout));
+                let missing = || format!("hard link to {link}, not in its layer");
+                let node = tree.get(&link).filter(|n| !matches!(n.kind, Kind::Whiteout));
                 tree.insert(&path, node.ok_or_else(missing)?.clone());
                 continue;
             }
@@ -124,8 +124,7 @@ pub fn layer(blob: &Path, media_type: &str, out: &mut File) -> Result<(), Box<dy
         let node = Node { kind, mode: mode & 0o7777, uid: uid as u32, gid: gid as u32, mtime };
         tree.insert(&path, node);
     }
-    tree.finish()?;
-    Ok(())
+    Ok(tree.finish()?)
 }
 
 /// The kernel's devices, by their numbers.
@@ -139,15 +138,15 @@ const DEVICES: [(&str, u32); 6] = [
 ];
 
 /// Links into /proc/self/fd: bash's `<(...)` hands a pipe on as /dev/fd/N.
-const FD_LINKS: [(&str, &[u8]); 4] = [
-    ("dev/fd", b"/proc/self/fd"),
-    ("dev/stdin", b"/proc/self/fd/0"),
-    ("dev/stdout", b"/proc/self/fd/1"),
-    ("dev/stderr", b"/proc/self/fd/2"),
+const FD_LINKS: [(&str, &str); 4] = [
+    ("dev/fd", "/proc/self/fd"),
+    ("dev/stdin", "/proc/self/fd/0"),
+    ("dev/stdout", "/proc/self/fd/1"),
+    ("dev/stderr", "/proc/self/fd/2"),
 ];
 
-/// Write `out` our layer, which every image gets over its own. The
-/// kernel's /dev and /proc: /dev's devices the kernel answers
+/// Write `out` the blocks of our layer, which every image gets over its
+/// own, and return its changeset. The kernel's /dev and /proc: /dev's devices the kernel answers
 /// (`DEVICES`), /dev/shm (where glibc keeps POSIX semaphores: Python's
 /// multiprocessing), the links into /proc/self/fd, and /proc (its
 /// constant files in `ETC`) and /proc/self, whose other files the kernel
@@ -158,9 +157,9 @@ const FD_LINKS: [(&str, &[u8]); 4] = [
 /// has neither): localhost and the hostname resolve (both the guest's),
 /// and names go to docker's fallback resolvers, Google's, which are
 /// public, so the VMM's policy needs no exception for them.
-pub fn ours(out: &mut File) -> io::Result<()> {
+pub fn ours(out: &mut File) -> io::Result<Changeset> {
     let mut tree = Builder::new(BufWriter::new(out))?;
-    let opaque = Node::new(Kind::Dir { flags: OPAQUE }, 0o755);
+    let opaque = Node::new(Kind::Dir { opaque: true, implied: false }, 0o755);
     tree.insert("dev", opaque.clone());
     for (path, number) in DEVICES {
         tree.insert(path, Node::new(Kind::Device(number), 0o666));
@@ -173,13 +172,12 @@ pub fn ours(out: &mut File) -> io::Result<()> {
     tree.insert("proc", Node { mode: 0o555, ..opaque });
     tree.insert("proc/self", Node::dir(0o555));
     tree.insert("proc/net", Node::dir(0o555));
-    tree.insert("proc/mounts", Node::new(Kind::Symlink(b"self/mounts".into()), 0o777));
+    tree.insert("proc/mounts", Node::new(Kind::Symlink("self/mounts".into()), 0o777));
     for (path, data, mode) in ETC {
         let kind = tree.file(data)?;
         tree.insert(path, Node::new(kind, mode));
     }
-    tree.finish()?;
-    Ok(())
+    tree.finish()
 }
 
 /// Convert images built here, and read them back merged
@@ -187,7 +185,7 @@ pub fn ours(out: &mut File) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use kernook_abi::{HUGE_PAGE_SIZE, UTS_RELEASE, UTS_VERSION};
-    use kernook_image::meta::{Dentry, Dinode, Meta, ROOT, key};
+    use kernook_image::meta::{Dentry, Dinode, Meta, ROOT, Tables, key};
     use kernook_image::{
         At, IMPLIED, Merged, OPAQUE, S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, layer, merge, root,
     };
@@ -277,17 +275,35 @@ mod tests {
         blob(dir, manifest.as_bytes())
     }
 
+    /// The layers' hex `manifest` names, in the store at `dir`.
+    fn layer_hexes(dir: &Path, manifest: &str) -> Vec<String> {
+        let named: serde_json::Value =
+            serde_json::from_slice(&fs::read(crate::store::blob(dir, manifest)).unwrap()).unwrap();
+        let digests = named["layers"].as_array().unwrap().iter().map(|l| l["digest"].as_str());
+        digests.map(|d| d.unwrap().strip_prefix("sha256:").unwrap().to_owned()).collect()
+    }
+
+    /// The trees of `layers` (blocks), made from the changesets beside
+    /// them, as `merge` reads them (the changesets kept for the test's life).
+    fn trees(layers: &[crate::Layer]) -> Vec<Tables<'static>> {
+        let read = |l: &crate::Layer| fs::read(crate::store::changeset(&l.path)).unwrap();
+        let changesets = layers.iter().map(|l| serde_json::from_slice(&read(l)).unwrap());
+        changesets.map(|c| layer(Box::leak(Box::new(c)))).collect()
+    }
+
     /// Our layers of an image of `layers` (gzip tar layers, bottom first),
     /// as the store converts them (`store::layers`), then the /etc one, and
-    /// its metadata, checked against them (`View::check`); or the error.
+    /// its tree, checked against them (`View::check`); or the error.
     fn build(name: &str, media_type: &str, layers: &[Vec<u8>]) -> Result<View, String> {
         let dir = scratch(name);
         let manifest = layout(&dir, media_type, layers);
-        let converted = crate::store::layers(&dir, &manifest);
+        let view = crate::store::layers(&dir, &manifest).map(|mut files| {
+            let tree = files.pop().unwrap();
+            let trees = trees(&files);
+            View(files, tree, trees)
+        });
         fs::remove_dir_all(&dir).unwrap();
-        let mut files = converted.map_err(|e| e.to_string())?;
-        let meta = files.pop().unwrap();
-        let view = View(files, meta);
+        let view = view.map_err(|e| e.to_string())?;
         let mut seen = Seen::default();
         view.check(&root(&view.layers()), ROOT, &mut seen);
         for (ino, names) in seen.names {
@@ -297,8 +313,8 @@ mod tests {
         Ok(view)
     }
 
-    /// An image's layers, and its metadata.
-    struct View(Vec<crate::Layer>, crate::Layer);
+    /// An image's layers' blocks, its tree, and its layers' trees.
+    struct View(Vec<crate::Layer>, crate::Layer, Vec<Tables<'static>>);
 
     /// What `View::check` saw: each layer inode's inode in the metadata, and
     /// back, and how many names each file has there.
@@ -315,11 +331,11 @@ mod tests {
         }
 
         fn layers(&self) -> Vec<Meta<'_>> {
-            self.0.iter().map(|l| layer(l)).collect()
+            self.2.iter().map(Tables::meta).collect()
         }
 
         fn layer(&self, i: usize) -> Meta<'_> {
-            layer(&self.0[i])
+            self.2[i].meta()
         }
 
         /// A directory's entries, merged: names and nodes.
@@ -456,16 +472,32 @@ mod tests {
     fn a_converted_layers_blob_is_kept() {
         let dir = scratch("blob-kept");
         let manifest = layout(&dir, GZIP, &[tar_layer(|t| file(t, "a", b"x"))]);
-        let named: serde_json::Value =
-            serde_json::from_slice(&fs::read(crate::store::blob(&dir, &manifest)).unwrap())
-                .unwrap();
-        let hex = named["layers"][0]["digest"].as_str().unwrap().strip_prefix("sha256:").unwrap();
+        let hex = &layer_hexes(&dir, &manifest)[0];
         crate::store::layers(&dir, &manifest).unwrap();
         assert!(crate::store::blob(&dir, hex).exists(), "the layer's blob is gone");
         fs::remove_file(crate::store::blob(&dir, hex)).unwrap();
         fs::remove_file(crate::store::converted(&dir, hex)).unwrap();
         let error = crate::store::layers(&dir, &manifest).err().unwrap().to_string();
         assert!(error.contains("pull the image again"), "{error}");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// An image's tree is made from its layers' changesets alone: with the
+    /// blobs gone, it is made again (a `TREE` bump's) the same.
+    #[test]
+    fn a_tree_needs_no_blob() {
+        let dir = scratch("no-blob");
+        let layers = [tar_layer(|t| file(t, "a", b"x")), tar_layer(|t| file(t, ".wh.a", b""))];
+        let manifest = layout(&dir, GZIP, &layers);
+        let tree = crate::store::tree_path(&dir, &manifest);
+        crate::store::layers(&dir, &manifest).unwrap();
+        let first = fs::read(&tree).unwrap();
+        for hex in layer_hexes(&dir, &manifest) {
+            fs::remove_file(crate::store::blob(&dir, &hex)).unwrap();
+        }
+        fs::remove_file(&tree).unwrap();
+        crate::store::layers(&dir, &manifest).unwrap();
+        assert!(fs::read(&tree).unwrap() == first, "another tree");
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -478,13 +510,8 @@ mod tests {
         let dir = scratch("at-once");
         let big = |name: &str| tar_layer(|t| file(t, name, &[1; 8 << 20]));
         let manifest = layout(&dir, GZIP, &[big("a"), big("b")]);
-        let named: serde_json::Value =
-            serde_json::from_slice(&fs::read(crate::store::blob(&dir, &manifest)).unwrap())
-                .unwrap();
-        let paths: Vec<_> = (named["layers"].as_array().unwrap().iter())
-            .map(|l| l["digest"].as_str().unwrap().strip_prefix("sha256:").unwrap())
-            .map(|hex| crate::store::converted(&dir, hex))
-            .collect();
+        let hexes = layer_hexes(&dir, &manifest);
+        let paths: Vec<_> = hexes.iter().map(|hex| crate::store::converted(&dir, hex)).collect();
         let inodes = || paths.iter().map(|p| fs::metadata(p).unwrap().ino()).collect::<Vec<_>>();
         let start = std::sync::Barrier::new(8);
         let seen: Vec<Vec<u64>> = std::thread::scope(|s| {
@@ -910,7 +937,8 @@ mod tests {
         assert_eq!(named, Some(hex.clone()));
         let mut files = crate::store::layers(&dir, &hex).unwrap();
         let meta = files.pop().unwrap();
-        assert_eq!(View(files, meta).data(&["a"]), b"x");
+        let trees = trees(&files);
+        assert_eq!(View(files, meta, trees).data(&["a"]), b"x");
         fs::remove_dir_all(&dir).unwrap();
     }
 

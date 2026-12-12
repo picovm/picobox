@@ -1,46 +1,47 @@
-//! Our image format: an image's layers, each converted once on the host
-//! (`nook pull`) from a layer of a container image (and ours, on top of
-//! every image's: the host's `import::ours`),
-//! then the image's metadata, which merges them. The guest kernel reads the metadata alone, and
-//! the files' data in place in the layers, each VM in its own copy (the
-//! host's files are never written). The format is the contract between the
-//! two, so writers and readers live here together: one reader, of an
-//! metadata (`meta::Meta`), which the kernel reads and a layer's tree is
-//! (`layer`); the writers, of a layer (`Builder`) and of an image's metadata
-//! (`write_meta`, by `merge`), on the host's side alone (`std`).
+//! Our image format: each layer of a container image converted once on
+//! the host (`nook pull`) into its blocks and its changeset (and ours, on
+//! top of every image's: the host's `import::ours`), then the image's tree,
+//! which merges the changesets. The guest kernel reads the tree, and the
+//! files' data in place in the blocks, each VM in its own copy (the host's
+//! files are never written). The tree and the blocks' layout are the
+//! contract between the two, so writers and readers live here together:
+//! one reader, of a tree (`meta::Meta`), the kernel's, which reads a
+//! layer's tree too (`layer`, made from its changeset); the writers, of a
+//! layer (`Builder`) and of an image's tree (`write_tree`, by `merge`), on
+//! the host's side alone (`std`).
 //!
-//! A layer:
+//! A layer's blocks:
 //!
 //! ```text
-//! 0     where its metadata starts, u64
+//! 0     a page of zeros
 //! 4096  file data, each file from a page boundary
-//!       then its tree, metadata (meta.rs), from a page boundary
 //! ```
 //!
-//! The format has no magic or version: the host's cache names it
-//! (kernook-host/src/store.rs), and only this build writes and reads it.
-//!
-//! The tree comes last so that a writer can stream file data out as the
-//! layer is read and add the tree once it is final; its place goes at the
-//! start, written last, as the end of a file being streamed isn't known.
 //! Each file's data starts at a multiple of 4096 and has its pages to
 //! itself (zeros after it to the next page), so that the kernel can map
-//! them in place.
+//! them in place. A layer's changeset (`Changeset`) is its paths and what
+//! each is (type, mode, owner, mtime, where in the blocks, a symlink's
+//! target, a whiteout, a directory's opaque and implied markers), in JSON: the host's, kept apart
+//! from the blocks, so that the tree's format can change without the layers
+//! converted again.
 //!
-//! A layer's metadata is an image's (meta.rs), but for what only layers
-//! have: a file's `off` is its first page in the layer; a whiteout (an
-//! inode of no type, mode 0) hides its name in older layers; a
-//! directory's mode says whether it hides what older layers have under it
-//! (`OPAQUE`), and whether the layer only implies it, holding entries
-//! under it, so its metadata is an older layer's (`IMPLIED`); a
-//! directory's link count is 1; and no directory has its `parent` (0, no
-//! inode).
+//! The formats have no magic or version: the host's cache names them
+//! (kernook-host/src/store.rs), and only this build writes and reads them.
 //!
-//! An image's metadata is the image as the guest sees it, its layers merged
-//! as the OCI image spec merges them (`merge`): no whiteouts and no flags,
-//! and its files' data the layers', where the layers lie oldest first,
+//! A layer's tree (`layer`, made from its changeset, in memory, for `merge`)
+//! is an image's (meta.rs), but for what only layers have: a file's `off`
+//! is its first page in the blocks; a whiteout (an inode of no type, mode
+//! 0) hides its name in older layers; a directory's mode says whether it
+//! hides what older layers have under it (`OPAQUE`), and whether the layer
+//! only implies it, holding entries under it, so its metadata is an older
+//! layer's (`IMPLIED`); a directory's link count is 1; and no directory has
+//! its `parent` (0, no inode).
+//!
+//! An image's tree is the image as the guest sees it, its layers merged as
+//! the OCI image spec merges them (`merge`): no whiteouts and no flags, and
+//! its files' data the blocks', where the layers' blocks lie oldest first,
 //! each from a 2 MiB boundary (`kernook_abi::HUGE_PAGE_SIZE`, where the VMM
-//! maps them), and the metadata after them.
+//! maps them), and the tree after them.
 
 #![no_std]
 
@@ -54,12 +55,12 @@ mod builder;
 #[cfg(feature = "std")]
 mod merge;
 #[cfg(feature = "std")]
-pub use builder::{Builder, Kind, Node};
+pub use builder::{Builder, Changeset, Kind, Node};
 #[cfg(feature = "std")]
-pub use merge::{At, Merged, merge, root, write_meta};
+pub use merge::{At, Merged, layer, merge, root, write_tree};
 
 /// A page, the guest's (the kernel maps the image's pages as they are):
-/// where each file's data, a layer's tree, and an image's layers start.
+/// where each file's data and an image's layers start.
 pub const PAGE: u64 = kernook_abi::PAGE_SIZE;
 
 pub const S_IFMT: u32 = 0o170000;
@@ -82,9 +83,3 @@ pub const DEV_PTMX: u32 = 0x502;
 /// entries.
 pub const OPAQUE: u32 = 1 << 16;
 pub const IMPLIED: u32 = 1 << 17;
-
-/// The tree of `layer`, a layer's whole file (from a page boundary).
-pub fn layer(layer: &[u8]) -> meta::Meta<'_> {
-    let at = u64::from_le_bytes(layer[..8].try_into().unwrap());
-    meta::Meta::new(&layer[at as usize..])
-}
