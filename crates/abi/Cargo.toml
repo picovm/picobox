@@ -1,4 +1,8 @@
 [package]
-name = "tests"
+name = "worldline-abi"
 version.workspace = true
 edition.workspace = true
+
+[lib]
+test = false
+doctest = false

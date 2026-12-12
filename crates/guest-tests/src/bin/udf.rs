@@ -3,7 +3,7 @@
 #![no_std]
 #![no_main]
 
-tests::entry!(main);
+guest::entry!(main);
 
 fn main() -> u64 {
     unsafe { core::arch::asm!("udf #0") };

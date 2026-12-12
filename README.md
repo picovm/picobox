@@ -58,7 +58,8 @@ little memory, fast startup.
   the rest. The journal stays the source of truth.
 - **The file system is disposable memory.** Its state derives from the
   inputs, so it is never persisted: no block device, no crash consistency,
-  `fsync` is a no-op. Image layers are mapped read-only and shared between
+  `fsync` is a no-op. An OCI image is imported once, offline, into a
+  read-only content-addressed format, mapped read-only and shared between
   VMs; each VM's writes live in its own memory, so copy-on-write fork covers
   the file system too. Large writes need not fit in RAM: the host can swap
   or compress guest memory. Results leave through the output channel, and
@@ -71,13 +72,16 @@ little memory, fast startup.
 
 ## Status
 
-- `vmm/`: copies the kernel and one program into guest RAM and runs one
-  vCPU. Its only devices are three MMIO registers: console, exit, panic.
-- `kernel/`: `no_std` Rust. Loads a static Linux ELF, runs it at EL0 with
-  the MMU off, and implements `write` and `exit`; other syscalls return
+- `crates/vmm`: copies the kernel and one program into guest RAM and runs
+  one vCPU. Its only devices are three MMIO registers: console, exit, panic.
+  The kernel is embedded in it (built by `build.rs`).
+- `crates/kernel`: `no_std` Rust. Loads a static Linux ELF, runs it at EL0
+  with the MMU off, and implements `write` and `exit`; other syscalls return
   `-ENOSYS`.
-- `tests/`: static `no_std` Linux programs. Each runs twice in the VM (the
-  runs must match) and natively (must match the VM).
+- `crates/abi`: the memory map and MMIO registers, shared by both sides.
+- `crates/cli`: the `wl` command.
+- `crates/guest-tests`: static `no_std` Linux programs. Each runs twice in
+  the VM (the runs must match) and natively (must match the VM).
 
 On this host (KVM nested in an Apple Silicon VM), a syscall handled in the
 guest costs about 33 ns and a VM exit about 31 µs.
@@ -85,10 +89,14 @@ guest costs about 33 ns and a VM exit about 31 µs.
 ## Build and test
 
 ```sh
-./setup.sh   # clang, lld, make, Rust with the two bare-metal targets
-make test    # build the kernel and test programs, then cargo test
-make run     # run the hello world test program in the VM
+./setup.sh                 # clang, lld, rustup; the toolchain comes from rust-toolchain.toml
+cargo test                 # builds the kernel and guest programs, runs them in VMs
+./wl.sh run <program>      # build wl if needed and run a static Linux program
 ```
+
+The kernel and guest programs need bare-metal targets, which cargo can't
+express as dependencies yet, so `crates/vmm/build.rs` and
+`crates/vmm/tests/programs.rs` build them with a nested cargo.
 
 ## Risks
 

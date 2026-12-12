@@ -1,8 +1,7 @@
 [package]
-name = "vmm"
+name = "worldline-kernel"
 version.workspace = true
 edition.workspace = true
 
 [dependencies]
-kvm-bindings = "0.14.2"
-kvm-ioctls = "0.25.1"
+worldline-abi.workspace = true

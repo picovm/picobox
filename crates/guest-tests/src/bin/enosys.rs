@@ -3,8 +3,8 @@
 #![no_std]
 #![no_main]
 
-tests::entry!(main);
+guest::entry!(main);
 
 fn main() -> u64 {
-    tests::syscall3(999, 0, 0, 0).wrapping_neg()
+    guest::syscall3(999, 0, 0, 0).wrapping_neg()
 }

@@ -5,7 +5,7 @@
 #![no_std]
 #![no_main]
 
-use tests as _; // for the panic handler
+use guest as _; // for the panic handler
 
 core::arch::global_asm!(
     r#"

@@ -4,7 +4,7 @@
 #![no_std]
 #![no_main]
 
-tests::entry!(main);
+guest::entry!(main);
 
 fn main() -> u64 {
     let _t: u64;

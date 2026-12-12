@@ -13,9 +13,9 @@ use core::panic::PanicInfo;
 use core::{ptr, slice};
 
 /// Devices our VMM provides: MMIO addresses with no RAM behind them.
-const CONSOLE: *mut u8 = 0x1000_0000 as *mut u8; // write 1-8 bytes to print them
-const EXIT: *mut u8 = 0x1000_0008 as *mut u8; // write the exit code to end the VM
-const PANIC: *mut u8 = 0x1000_0010 as *mut u8; // write to end the VM: kernel bug
+const CONSOLE: *mut u8 = worldline_abi::CONSOLE as *mut u8;
+const EXIT: *mut u8 = worldline_abi::EXIT as *mut u8;
+const PANIC: *mut u8 = worldline_abi::PANIC as *mut u8;
 
 global_asm!(
     r#"

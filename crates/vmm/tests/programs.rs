@@ -1,17 +1,36 @@
-//! Runs the test programs (tests/src/bin/) in the VM. They and the kernel
-//! must be built first, for their own targets: `make test` does that.
+//! Runs the test programs (crates/guest-tests/src/bin/) in the VM. They are
+//! built here, on first use, for their own bare-metal target.
 
 use std::path::PathBuf;
 use std::process::Command;
-use std::{fs, str};
-use vmm::Exit;
+use std::sync::OnceLock;
+use std::{env, fs};
+use worldline_vmm::Exit;
 
-fn built(path: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../target").join(path)
+const TARGET: &str = "aarch64-unknown-none";
+
+/// Build the guest test programs once and return their directory.
+fn programs_dir() -> &'static PathBuf {
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    DIR.get_or_init(|| {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let target_dir = root.join("target/guest");
+        let status = Command::new(env::var("CARGO").unwrap_or("cargo".into()))
+            .args(["build", "--release", "-p", "worldline-guest-tests", "--target", TARGET])
+            .arg("--target-dir")
+            .arg(&target_dir)
+            .current_dir(&root)
+            .env_remove("CARGO_ENCODED_RUSTFLAGS")
+            .env_remove("RUSTFLAGS")
+            .status()
+            .expect("failed to run cargo");
+        assert!(status.success(), "building the guest test programs failed");
+        target_dir.join(TARGET).join("release")
+    })
 }
 
 fn program(name: &str) -> PathBuf {
-    built(&format!("aarch64-unknown-none/release/{name}"))
+    programs_dir().join(name)
 }
 
 #[derive(Debug, PartialEq)]
@@ -21,11 +40,9 @@ struct Outcome {
 }
 
 fn run_in_vm(name: &str) -> Outcome {
-    let kernel = fs::read(built("aarch64-unknown-none-softfloat/release/kernel"))
-        .expect("kernel not built; run `make test`");
-    let program = fs::read(program(name)).expect("program not built; run `make test`");
+    let program = fs::read(program(name)).unwrap();
     let mut output = Vec::new();
-    let exit = vmm::run(&kernel, &program, &mut output).unwrap();
+    let exit = worldline_vmm::run(&program, &mut output).unwrap();
     Outcome { output: String::from_utf8_lossy(&output).into(), exit }
 }
 

@@ -4,7 +4,7 @@
 #![no_std]
 #![no_main]
 
-tests::entry!(main);
+guest::entry!(main);
 
 static mut BUF: [u8; 100000] = [0; 100000];
 
@@ -13,6 +13,6 @@ fn main() -> u64 {
     for (i, b) in buf.iter_mut().enumerate() {
         *b = if i % 64 == 63 { b'\n' } else { b'a' + (i % 26) as u8 };
     }
-    tests::write(1, buf);
+    guest::write(1, buf);
     0
 }

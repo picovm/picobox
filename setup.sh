@@ -3,13 +3,13 @@
 set -e
 
 sudo apt-get update
-sudo apt-get install -y clang lld make curl  # clang + lld link the host VMM
+sudo apt-get install -y clang lld curl  # clang + lld link host programs
 
 if ! command -v rustup >/dev/null; then
-	curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+	curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
 	. "$HOME/.cargo/env"
 fi
-rustup default stable
-rustup target add aarch64-unknown-none-softfloat aarch64-unknown-none
+# Installs the toolchain and targets pinned in rust-toolchain.toml.
+(cd "$(dirname "$0")" && cargo --version)
 
 [ -w /dev/kvm ] || echo "warning: no access to /dev/kvm; run: sudo usermod -aG kvm $USER (then log in again)"
