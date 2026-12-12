@@ -117,7 +117,7 @@ pub struct Trace<'a> {
 
 impl<'a> Trace<'a> {
     /// Trace `vm` from now on, to `out`: its probe armed at the syscall's entry.
-    pub fn start(vm: &mut Vm, tracing: Tracing, out: &'a mut dyn Write) -> io::Result<Self> {
+    pub fn start(vm: &Vm, tracing: Tracing, out: &'a mut dyn Write) -> io::Result<Self> {
         probe(vm, &[HANDLE_SYSCALL])?;
         let summary = match tracing {
             Tracing::Lines => None,
@@ -130,7 +130,7 @@ impl<'a> Trace<'a> {
     /// `vm` stopped at the probe `at` (`Ran::Probe`), at the journal's
     /// `position`: a syscall's entry, its return, or a switch, where its
     /// line is written.
-    pub fn hit(&mut self, vm: &mut Vm, at: u64, position: usize) -> Result<(), Box<dyn Error>> {
+    pub fn hit(&mut self, vm: &Vm, at: u64, position: usize) -> Result<(), Box<dyn Error>> {
         let regs = vm.vcpu().get_regs()?;
         let instructions = count(&self.instructions)?;
         if at == HANDLE_SYSCALL {
