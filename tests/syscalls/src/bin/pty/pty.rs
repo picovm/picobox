@@ -3,9 +3,6 @@
 //! and polling. Only what ours and Linux's do alike (ours have no
 //! canonical mode).
 
-#![no_std]
-#![no_main]
-
 use guest::errno::{EIO, ENOTTY, ENXIO};
 use guest::ioctl::{
     TCGETS, TCGETS2, TCSETS, TCSETS2, TIOCGPTN, TIOCGWINSZ, TIOCPKT, TIOCSCTTY, TIOCSPTLCK,
@@ -13,8 +10,6 @@ use guest::ioctl::{
 };
 use guest::linux::*;
 use guest::{println, syscall3, syscall4, syscall6};
-
-guest::entry!(main);
 
 fn ioctl(fd: u64, req: u32, arg: u64) -> i64 {
     syscall3(__NR_ioctl, fd, req as u64, arg)
@@ -46,7 +41,7 @@ fn open_pty() -> (u64, guest::Path) {
     (master, guest::path!("/dev/pts/{n}"))
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     let (master, pts) = open_pty();
     let path = pts.cstr();
     let term = guest::open(path, O_RDWR | O_NOCTTY) as u64;

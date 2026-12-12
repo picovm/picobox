@@ -268,33 +268,8 @@ path = "src/bin/procstat.rs"
 required-features = ["programs"]
 
 [[bin]]
-name = "ptmxlink"
-path = "src/bin/ptmxlink.rs"
-required-features = ["programs"]
-
-[[bin]]
 name = "pty"
-path = "src/bin/pty.rs"
-required-features = ["programs"]
-
-[[bin]]
-name = "ptydrop"
-path = "src/bin/ptydrop.rs"
-required-features = ["programs"]
-
-[[bin]]
-name = "ptyecho"
-path = "src/bin/ptyecho.rs"
-required-features = ["programs"]
-
-[[bin]]
-name = "ptyintr"
-path = "src/bin/ptyintr.rs"
-required-features = ["programs"]
-
-[[bin]]
-name = "ptyslot"
-path = "src/bin/ptyslot.rs"
+path = "src/bin/pty/main.rs"
 required-features = ["programs"]
 
 [[bin]]

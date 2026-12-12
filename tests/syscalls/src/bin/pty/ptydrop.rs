@@ -2,14 +2,9 @@
 //! own (another file there stays, EEXIST). In the VM only: the host's
 //! /dev is a mount.
 
-#![no_std]
-#![no_main]
-
 use guest::errno::EEXIST;
 use guest::linux::*;
 use guest::{println, syscall3, syscall4};
-
-guest::entry!(main);
 
 fn create(path: &core::ffi::CStr) {
     let flags = (O_CREAT | O_WRONLY) as u64;
@@ -17,7 +12,7 @@ fn create(path: &core::ffi::CStr) {
     guest::close(fd as u64);
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     let master = guest::open(c"/dev/ptmx", O_RDWR | O_NOCTTY) as u64; // number 0
     create(c"/dev/pts/1");
     let second = guest::open(c"/dev/ptmx", O_RDWR | O_NOCTTY);

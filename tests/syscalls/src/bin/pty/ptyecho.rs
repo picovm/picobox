@@ -2,14 +2,9 @@
 //! master never reading leaves about a pipe's worth of echo, as Linux
 //! drops echo that has no room.
 
-#![no_std]
-#![no_main]
-
 use guest::ioctl::{TCGETS, TCSETS, TIOCGPTN, TIOCSPTLCK};
 use guest::linux::*;
 use guest::{println, syscall3};
-
-guest::entry!(main);
 
 const TYPED: usize = 1 << 20;
 
@@ -17,7 +12,7 @@ fn ioctl(fd: u64, req: u32, arg: u64) -> i64 {
     syscall3(__NR_ioctl, fd, req as u64, arg)
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     let master = guest::open(c"/dev/ptmx", O_RDWR | O_NOCTTY) as u64;
     let (mut n, unlock) = (0u32, 0u32);
     ioctl(master, TIOCGPTN, &raw mut n as u64);

@@ -2,15 +2,10 @@
 //! controlling process's here: in the VM that is the program, pid 1, in group 1,
 //! whose ^C was kill(-1), every process (missing), so no one had it.
 
-#![no_std]
-#![no_main]
-
 use core::sync::atomic::{AtomicU32, Ordering};
 use guest::ioctl::{TIOCGPTN, TIOCSCTTY, TIOCSPTLCK};
 use guest::linux::*;
 use guest::{println, sigaction, syscall3};
-
-guest::entry!(main);
 
 static CAUGHT: AtomicU32 = AtomicU32::new(0);
 
@@ -18,7 +13,7 @@ extern "C" fn caught(_sig: i32) {
     CAUGHT.fetch_add(1, Ordering::Relaxed);
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     syscall3(__NR_setsid, 0, 0, 0); // natively; pid 1 leads its own already
     let master = guest::open(c"/dev/ptmx", O_RDWR | O_NOCTTY) as u64;
     let (mut n, unlock) = (0u32, 0u32);

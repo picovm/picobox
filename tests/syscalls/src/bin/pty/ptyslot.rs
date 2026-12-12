@@ -2,14 +2,9 @@
 //! /dev/pts a link to /proc/self/fd: the walk to remove /dev/pts/N finds
 //! the fd closed. In the VM only: the host's /dev/pts is a mount.
 
-#![no_std]
-#![no_main]
-
 use guest::ioctl::TIOCGPTN;
 use guest::linux::*;
 use guest::{println, syscall3, syscall4};
-
-guest::entry!(main);
 
 /// A new terminal's master, at the fd of its number (/dev/pts/N's N).
 fn master_at_its_number() -> u64 {
@@ -32,7 +27,7 @@ fn pts_through_fds(on: bool) {
     }
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     if guest::args().nth(1).is_some() {
         pts_through_fds(false);
         println!("closed at exec");
