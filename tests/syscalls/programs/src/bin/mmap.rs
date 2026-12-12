@@ -105,6 +105,14 @@ fn main() -> u64 {
     guest::syscall6(__NR_mmap, old, PAGES * 4096, prot as u64, fixed, u64::MAX, 0);
     let stale = (0..PAGES).filter(|&i| unsafe { page(i).read_volatile() } != 0).count();
     guest::println!("pages of a mapping gone, read again: {stale}");
+    // MAP_FIXED_NOREPLACE (Wine's loader): EEXIST over a mapping, else
+    // the address asked for.
+    let noreplace = (flags | MAP_FIXED_NOREPLACE) as u64;
+    let over = guest::syscall6(__NR_mmap, old, 4096, prot as u64, noreplace, u64::MAX, 0) as i64;
+    guest::println!("MAP_FIXED_NOREPLACE over a mapping: {over}");
+    guest::syscall3(__NR_munmap, old, 4096, 0);
+    let free = guest::syscall6(__NR_mmap, old, 4096, prot as u64, noreplace, u64::MAX, 0) as u64;
+    guest::println!("MAP_FIXED_NOREPLACE at a free page: the page asked for {}", free == old);
 
     // MADV_DONTNEED drops a private page: it is gone (mincore) and reads
     // as zero again. Past a mapping, mincore is ENOMEM.

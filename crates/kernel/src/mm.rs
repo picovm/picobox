@@ -536,9 +536,6 @@ pub fn mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -> Re
     if len == 0 || !addr.is_multiple_of(PAGE) || !off.is_multiple_of(PAGE) {
         return Err(EINVAL);
     }
-    if flags & MAP_FIXED_NOREPLACE != 0 {
-        return Err(crate::unsupported!(EINVAL, "MAP_FIXED_NOREPLACE"));
-    }
     let len = page_end(0, len).map_err(|_| ENOMEM)?; // longer than there is room
     let shared = flags & MAP_SHARED != 0;
     let file = match flags & MAP_ANONYMOUS {
@@ -555,10 +552,14 @@ pub fn mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -> Re
         Some((inode, _)) => Map::private(inode, off),
         None => Map::Anon,
     };
-    let start = if flags & MAP_FIXED == 0 {
+    let start = if flags & (MAP_FIXED | MAP_FIXED_NOREPLACE) == 0 {
         find_gap(len)? // `addr` is only a hint, and not taken
     } else {
         let end = addr.checked_add(len).filter(|&e| e <= USER_END).ok_or(EINVAL)?;
+        // Wine's loader places its shared user data so, at 0x7ffe0000.
+        if flags & MAP_FIXED_NOREPLACE != 0 && !overlapping(&mm().vmas, addr, end).is_empty() {
+            return Err(EEXIST);
+        }
         unmap(addr, end);
         addr
     };

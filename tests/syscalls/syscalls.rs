@@ -125,7 +125,6 @@ fn enosys() {
         "missing getpgid of a pid not a process (or a thread)",
         "missing prctl 47",
         "missing prctl 2", // PR_GET_PDEATHSIG
-        "missing MAP_FIXED_NOREPLACE",
         "missing renameat2's flags 0x2",
         "missing mknod of a file not a FIFO",
         "missing syscall 197", // removexattr
