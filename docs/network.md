@@ -30,7 +30,7 @@ call matches on it:
   connected to, if any (none: its getpeername is `ENOTCONN`).
 - `Fixed`: one of the VMM's fixed channels (`boot_channel`): `CONTROL`,
   our init's fd 0, or `STDOUT` or `STDERR`.
-- `Host`: the VMM's (`net.rs`'s `Dialed`), where an internet socket
+- `Host`: the VMM's (`net.rs`'s `Inet`), where an internet socket
   starts, in a phase of its own, each holding only what it has: a stream
   `Unconnected`, then `Connecting` (a channel and the peer, the outcome
   not yet told to the program: by a poll finding it done, `SO_ERROR`, or
@@ -311,7 +311,7 @@ first, then ACCEPTs on the listening channel, naming the channel the
 kernel picked for the connection (`into`): the host `accept4`s onto that
 channel and responds with it and the peer's sockaddr (`-EAGAIN`: none
 yet, and the listener awaits POLLIN). The accepted socket is a host
-stream connected (`Dialed::Connected`), so it reads, writes, and polls
+stream connected (`Inet::Connected`), so it reads, writes, and polls
 as a dialed one; an IPv6 listener's IPv4 peer is IPv4-mapped, as
 Linux gives it. An accept with no fd left (`EMFILE`, which it returns)
 drops the connection it took from the host (its peer reads the end),
@@ -350,7 +350,7 @@ through its host socket, on a port the host picks: nothing sent to the
 bound address arrives, so UDP between the guest's processes doesn't work
 (LMbench's lat_udp; logged as missing), and a datagram to the guest's
 own address (loopback, any address, eth0's) is `EPERM` in the guest
-(`Dialed::send`), never sent: the host's sockets would take it to the
+(`Inet::send`), never sent: the host's sockets would take it to the
 host's loopback. Our layer on top
 of every image (`import::ours`) puts an `/etc/hosts` naming localhost,
 and the hostname (`picobox`) at the guest's address, in place of the

@@ -20,7 +20,7 @@
 //! - Addresses: socket addresses read and written back.
 use crate::file::{Backing, OpenFileRef};
 use crate::fs::{self, Body};
-use crate::net::{self, Dialed, HostChannel};
+use crate::net::{self, HostChannel, Inet};
 use crate::pipe::{self, Pipe, PipeEnds, PipeRef};
 use crate::wait::{self, would_block};
 use crate::{OneCpu, Result, Unchecked, fd, user};
@@ -96,7 +96,7 @@ enum State {
     /// The VMM's: where an internet socket starts, its connection a
     /// channel the VMM dials. It is hung up once the socket listens or
     /// connects inside the guest instead.
-    Host(Dialed),
+    Host(Inet),
 }
 
 pub type SocketRef = Rc<RefCell<Socket>>;
@@ -117,10 +117,10 @@ impl Socket {
             State::Connected { peer, .. } => Some(peer.clone()),
             State::Datagram { peer, .. } => peer.clone(),
             State::Fixed(_) => Some(Addr::Unnamed),
-            State::Host(Dialed::Connecting(_, peer) | Dialed::Connected(_, peer)) => {
+            State::Host(Inet::Connecting(_, peer) | Inet::Connected(_, peer)) => {
                 Some(Addr::Inet(*peer))
             }
-            State::Host(Dialed::Datagram { peer, .. }) => peer.map(Addr::Inet),
+            State::Host(Inet::Datagram { peer, .. }) => peer.map(Addr::Inet),
             _ => None,
         }
     }
@@ -150,7 +150,7 @@ pub fn socket(domain: u64, type_and_flags: u64, protocol: u64) -> Result<u64> {
         (AF_INET | AF_INET6, SOCK_STREAM | SOCK_DGRAM)
             if protocol == 0 || protocol == own || ping =>
         {
-            State::Host(Dialed::new(ty, ping))
+            State::Host(Inet::new(ty, ping))
         }
         (AF_NETLINK, SOCK_RAW | SOCK_DGRAM) if protocol as u32 == NETLINK_ROUTE => {
             let pipe = Pipe::packets();
@@ -279,7 +279,7 @@ pub fn accept4(fd: u64, addr: u64, addr_len: u64, flags: u64) -> Result<u64> {
                 }
                 _ => peer,
             };
-            let state = State::Host(Dialed::Connected(channel, peer));
+            let state = State::Host(Inet::Connected(channel, peer));
             let mut conn = Socket::new(s.ty, s.family, state, crate::fs::new_ino());
             conn.local = s.local.clone();
             Rc::new(RefCell::new(conn))
@@ -297,7 +297,7 @@ pub fn accept4(fd: u64, addr: u64, addr_len: u64, flags: u64) -> Result<u64> {
 }
 
 /// Connecting inside the guest is done at once, to a listener's queue;
-/// outside, the VMM connects (`Dialed::connect`). A stream to our own
+/// outside, the VMM connects (`Inet::connect`). A stream to our own
 /// address with no listener on the port is refused: the guest's loopback
 /// is its own, as a container's, never the host's.
 pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
@@ -307,8 +307,8 @@ pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
     if is_family(addr, AF_UNSPEC) && matches!(s.state, State::Host(_)) {
         // Dissolving the association (glibc's getaddrinfo does, to reuse a
         // socket), its channel hung up; the next connect makes a new one.
-        let ping = matches!(s.state, State::Host(Dialed::Datagram { ping: true, .. }));
-        s.state = State::Host(Dialed::new(s.ty, ping));
+        let ping = matches!(s.state, State::Host(Inet::Datagram { ping: true, .. }));
+        s.state = State::Host(Inet::new(s.ty, ping));
         return Ok(0);
     }
     if let State::Datagram { ends, peer } = &mut s.state {
@@ -321,7 +321,7 @@ pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
         // A stream connects once, where a datagram socket may connect
         // again, to another peer.
         State::Connected { .. } | State::Fixed(_) => return Err(EISCONN),
-        State::Host(Dialed::Connected(..)) => return Err(EISCONN),
+        State::Host(Inet::Connected(..)) => return Err(EISCONN),
         State::Listening { .. } => return Err(EINVAL),
         _ => {}
     }
@@ -343,7 +343,7 @@ pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
         _ => {}
     }
     // Only a stream has a listener to reach (a datagram's send refuses it:
-    // `Dialed::send`).
+    // `Inet::send`).
     if is_own_addr(at) && s.ty == SOCK_STREAM {
         let listener = port_listener(&socket, at).ok_or(ECONNREFUSED)?;
         connect_inside(&socket, s, &listener, Addr::Inet(at), nonblock)?;
@@ -403,7 +403,7 @@ pub fn getpeername(fd: u64, addr: u64, addr_len: u64) -> Result<u64> {
     let s = socket.borrow();
     let name = match &s.state {
         // Connecting isn't connected, as Linux's SYN_SENT.
-        State::Host(Dialed::Connecting(..)) => None,
+        State::Host(Inet::Connecting(..)) => None,
         _ => s.peer(),
     };
     user::write_with_len(&name.ok_or(ENOTCONN)?.bytes(), addr, addr_len)?;
@@ -450,7 +450,7 @@ pub fn getsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<
         // How a connect that went on went: 0 if done or going on, else its
         // error (and then not connected).
         (SOL_SOCKET, SO_ERROR) => int(match &mut s.state {
-            State::Host(host @ Dialed::Connecting(..)) => host.connected().err().unwrap_or(0),
+            State::Host(host @ Inet::Connecting(..)) => host.advance_connect().err().unwrap_or(0),
             _ => 0,
         }),
         // The peer's credentials (dbus-daemon reads its client's pid and
@@ -649,13 +649,13 @@ pub fn ready(socket: &SocketRef) -> ((bool, bool), u32) {
             wait::wait_on(wait::Key::Object(s.ino)); // a connect wakes it
             // A branch's copy: the host's listener is gone, the guest's
             // stays, readable for its queue alone (as accept4 finds it).
-            if host.as_ref().is_some_and(HostChannel::lost) {
+            if host.as_ref().is_some_and(HostChannel::is_lost) {
                 *host = None;
             }
-            let waiting = !queue.is_empty() || host.as_ref().is_some_and(HostChannel::acceptable);
+            let waiting = !queue.is_empty() || host.as_ref().is_some_and(HostChannel::can_accept);
             ((waiting, false), 0)
         }
-        State::Unconnected | State::Host(Dialed::Unconnected) => ((false, true), POLLHUP),
+        State::Unconnected | State::Host(Inet::Unconnected) => ((false, true), POLLHUP),
         State::Host(host) => host.ready(s.ino),
         State::Fixed(Channel::CONTROL) => ((net::control_ready(), true), 0),
         State::Fixed(_) => ((false, true), 0),
