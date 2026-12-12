@@ -23,8 +23,10 @@ What it should be good at, in order:
    VMM exposes only a few narrow interfaces to the guest, and no emulated
    hardware.
 
-Also required: compatibility with OCI images, network access, few resources
-per environment, and fast startup.
+Determinism serves debugging (replay a failure exactly) and RL training
+(reproducible rollouts, and forking from any state). Also required:
+compatibility with OCI images, network access, multiple threads and
+processes, few resources per environment, and fast startup.
 
 One design idea ties these together: everything from outside the guest,
 including the network, crosses a single narrow VMM interface. That interface
@@ -101,18 +103,26 @@ The vision is plausible, but these points decide whether it holds up.
    memory: unaligned accesses fault (glibc's `memcpy` does them) and atomics
    are unreliable. Separate processes also need separate address spaces.
 
-3. **Threads versus determinism.** Deterministic replay of multithreaded
-   programs needs preemption at deterministic points, i.e. after a counted
-   number of instructions, which needs a virtual PMU. This development host
-   has none (`KVM_CAP_ARM_PMU_V3` is 0). The options: support only
-   single-threaded execution; switch threads only at syscalls (a thread that
-   spin-waits for another then hangs); or require hosts with a PMU. Kernel
-   support makes the hang case rare (most waiting goes through `futex`),
-   but programs that synchronize purely in user space (spinlocks, the Go
-   runtime, JITs) still need preemption. On arm64 there is a further catch:
-   a store-exclusive (`stxr`) can fail spuriously, e.g. after a VM exit, so
-   `ldxr`/`stxr` retry loops run a varying number of instructions. LSE
-   atomics (`cas` and friends) avoid this; glibc uses them when available.
+3. **Threads without preemption.** Threads and processes are required, and
+   the plan is cooperative scheduling: one vCPU, and the kernel switches
+   threads only at syscalls, which are deterministic points. That needs no
+   PMU (this host has none: `KVM_CAP_ARM_PMU_V3` is 0) and works for
+   programs that wait through the kernel, which well-behaved ones do (glibc
+   mutexes and condition variables use `futex`; spinners call
+   `sched_yield`). Consequences:
+   - A thread that spin-waits purely in user space (`pthread_spin_lock`, a
+     JIT loop without safepoints) hangs, because the thread it waits for
+     never runs again. The VMM should detect this with a real-time
+     watchdog (no syscall for, say, a second) and fail loudly. The watchdog
+     only decides whether to fail, so it cannot break determinism.
+   - No parallelism inside one environment: `make -j8` runs at single-core
+     speed. Throughput comes from running many environments at once.
+   - Virtual time must be defined, e.g. each syscall advances the clock a
+     fixed step and sleeping jumps it forward. Sleeps then take no real
+     time, but long pure computation looks instantaneous to the program.
+   - On arm64, a store-exclusive (`stxr`) can fail spuriously, e.g. after a
+     VM exit. That changes instruction counts but not results, so it only
+     matters if we ever add instruction-count preemption.
 
 4. **Replay time grows with history.** Restoring an environment after a
    10-minute `pip install` means re-running 10 minutes of work. Record/replay
@@ -155,7 +165,7 @@ The vision is plausible, but these points decide whether it holds up.
 ## Open questions
 
 - Which architecture do we deploy on: arm64, x86-64, or both?
-- Are threads and multiple processes required from the start?
+- How exactly does virtual time advance?
 - Which concrete images and commands are the first target?
 - What does fork do with open network connections?
 
