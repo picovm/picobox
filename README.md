@@ -23,26 +23,20 @@ real programs have needed so far.
 
 ## Numbers
 
-Seconds, median of 5 runs, and in parentheses how many times `wl`'s time
-(the benchmark harness, x86-64 with KVM, October 2026).
-Native and gVisor go through `sudo`, which adds about 10 ms each: most of
-native's start.
+Seconds, and below them how many times `wl`'s time: median of 5 runs of
+the benchmark harness (x86-64 with KVM, October 2026); `exec`
+is the median of 20 (`wl exec`, `podman exec`); SWE-bench is one run of
+`eval/swebench`, whose tasks all report the same test results in all
+three. Native and gVisor go through `sudo`, which adds about 10 ms each:
+most of native's start.
 
 | | `wl` | native (chroot) | crun | gVisor | gVisor (KVM) | podman |
 |---|---|---|---|---|---|---|
-| Start and exit (`busybox true`) | **0.004** | 0.011 (2.8×) | 0.010 (2.5×) | 0.068 (17×) | 0.091 (23×) | 0.54 (135×) |
-| `python3 -c 'print(1)'` | **0.032** | 0.035 (1.1×) | 0.036 (1.1×) | 0.106 (3.3×) | 0.132 (4.1×) | 0.64 (20×) |
-| `pip --version` | **1.17** | 1.20 (1.0×) | 1.22 (1.0×) | 1.39 (1.2×) | 1.43 (1.2×) | 2.0 (1.7×) |
-| A 2-million-string list in Python | **0.59** | 0.59 (1.0×) | 0.58 (1.0×) | 0.71 (1.2×) | 0.74 (1.3×) | 1.1 (1.9×) |
-| 200 × `echo \| cat` in `sh` (fork, exec, pipe) | **0.071** | 0.13 (1.8×) | 0.12 (1.7×) | 0.73 (10×) | 0.41 (5.8×) | 0.62 (8.7×) |
-
-- **Fork a live environment:** 0.3 ms, and the copy runs 0.8 ms later; each
-  side then pays only for the pages it writes (`docs/running.md`).
-- **A journal** of a run with no input is about 400 bytes, however much
-  it prints.
-- **SWE-bench Verified** (`eval/swebench`): astropy-12907's tests, with
-  the gold patch, take 95 s in `wl`, 92 s under podman, and 117 s under
-  gVisor, with the same results. One task per repository is being rerun.
+| Start and exit (`busybox true`) | **0.004** | 0.011<br>2.8× | 0.010<br>2.5× | 0.068<br>17× | 0.091<br>23× | 0.54<br>135× |
+| One command in a live environment (`exec true`) | **0.0025** | — | — | — | — | 0.77<br>308× |
+| `pip --version` | **1.17** | 1.20<br>1.03× | 1.22<br>1.04× | 1.39<br>1.19× | 1.43<br>1.22× | 2.0<br>1.71× |
+| 200 × `echo \| cat` in `sh` (fork, exec, pipe) | **0.071** | 0.13<br>1.83× | 0.12<br>1.69× | 0.73<br>10× | 0.41<br>5.8× | 0.62<br>8.7× |
+| SWE-bench astropy-12907: its tests, gold patch applied | **94.6** | — | — | 116.5<br>1.23× | — | 92.2<br>0.97× |
 
 ## Quick start
 
