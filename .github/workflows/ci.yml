@@ -24,9 +24,10 @@ jobs:
       - name: docs
         if: ${{ !cancelled() }}
         run: cargo test --release --test docs
+      # the envs tests drive the release wl, which --lib doesn't build.
       - name: unit
         if: ${{ !cancelled() }}
-        run: cargo test --release --lib
+        run: cargo build --release --bin wl && cargo test --release --lib
       - name: containers
         if: ${{ !cancelled() }}
         run: cargo test --release --test containers -- --show-output
