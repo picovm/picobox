@@ -399,7 +399,7 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
 const MAX_ABSORBED: usize = 8;
 
 /// What a syscall's faults at addresses no mapping allows replaced
-/// (`absorb`), put back as it returns (`restore`).
+/// (`absorb`), put back as it returns (`absorbing`).
 struct Absorbed {
     /// The running syscall's number: only its faults are absorbed.
     syscall: Option<u64>,
@@ -408,11 +408,11 @@ struct Absorbed {
     count: usize,
     /// The frame mapped there for the kernel alone (made at the first
     /// absorb), zeroed after each syscall that used it.
-    scratch: u64,
+    scratch: Option<u64>,
 }
 
 static ABSORBED: Global<Absorbed> =
-    Global::new(Absorbed { syscall: None, kept: [(0, 0); MAX_ABSORBED], count: 0, scratch: 0 });
+    Global::new(Absorbed { syscall: None, kept: [(0, 0); MAX_ABSORBED], count: 0, scratch: None });
 
 /// The kernel's fault at `addr`, in the program's half, that `page_fault`
 /// refused (no mapping allows the access): during a syscall, the scratch
@@ -423,29 +423,19 @@ static ABSORBED: Global<Absorbed> =
 pub fn absorb(addr: u64) -> bool {
     let a = ABSORBED.get();
     let Some(nr) = a.syscall.filter(|_| addr < USER_END) else { return false };
+    // Past MAX_ABSORBED, the oldest is put back to make room (and the
+    // process ends as the syscall returns), so no more are ever left mapped.
+    let slot = &mut a.kept[a.count % MAX_ABSORBED];
     if a.count < MAX_ABSORBED {
         crate::log!("absorbed: syscall {nr}'s fault at {addr:#x}");
+    } else {
+        paging::put_entry(mm().pml4, slot.0, slot.1);
     }
-    // Past MAX_ABSORBED, the oldest is put back to make room (and the
-    // process ends at the restore), so no more are ever left mapped.
-    let slot = &mut a.kept[a.count % MAX_ABSORBED];
-    if a.count >= MAX_ABSORBED {
-        put_back(*slot);
-    }
+    let scratch = *a.scratch.get_or_insert_with(frame::alloc);
     let page = addr & !(PAGE - 1);
-    let e = paging::entry_in(paging::leaf_table(mm().pml4, page), page);
-    *slot = (page, *e);
+    *slot = (page, paging::put_entry(mm().pml4, page, scratch | paging::HIDDEN));
     a.count += 1;
-    if a.scratch == 0 {
-        a.scratch = frame::alloc();
-    }
-    paging::put_entry(e, page, a.scratch | paging::HIDDEN);
     true
-}
-
-/// The entry absorbing replaced at `page`, put back.
-fn put_back((page, e): (u64, u64)) {
-    paging::put_entry(paging::entry_in(paging::leaf_table(mm().pml4, page), page), page, e);
 }
 
 /// Put back every page the running syscall absorbed: as it returns, and
@@ -454,8 +444,8 @@ fn put_back((page, e): (u64, u64)) {
 pub fn put_all_back() -> usize {
     let a = seen();
     let count = core::mem::take(&mut a.count);
-    for &kept in &a.kept[..count.min(MAX_ABSORBED)] {
-        put_back(kept);
+    for &(page, e) in &a.kept[..count.min(MAX_ABSORBED)] {
+        paging::put_entry(mm().pml4, page, e);
     }
     count
 }
@@ -467,11 +457,11 @@ pub fn absorbing(nr: u64, syscall: impl FnOnce() -> Result<u64>) -> Result<u64> 
     ABSORBED.get().syscall = Some(nr);
     let ret = syscall();
     seen().syscall = None;
-    let count = put_all_back();
-    if count == 0 {
-        return ret;
+    if !absorbed() {
+        return ret; // nearly every syscall: put_all_back not called
     }
-    frame::bytes(ABSORBED.get().scratch).fill(0);
+    let count = put_all_back();
+    frame::bytes(ABSORBED.get().scratch.unwrap()).fill(0);
     if count > MAX_ABSORBED {
         crate::log!("absorbed: {count} pages, too many: SIGSEGV");
         return crate::proc::end_process(SIGSEGV);

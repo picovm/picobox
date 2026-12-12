@@ -219,7 +219,7 @@ pub fn syscall_done(regs: &mut Regs, ret: Result<u64>) {
         }
         _ => {
             // A retry that ended, or one about to wait whose fault was
-            // absorbed (`mm::restore`).
+            // absorbed (`mm::absorbing`).
             if let Run::Blocked { .. } | Run::Parked { .. } = t.run {
                 t.run = Run::Ready;
             }

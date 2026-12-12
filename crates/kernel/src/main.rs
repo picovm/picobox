@@ -145,7 +145,7 @@ extern "C" fn kmain() -> ! {
 }
 
 /// Called by arch.rs's `syscall_entry` for every syscall. If the syscall
-/// had a fault absorbed (`mm::absorb`), `mm::restore` undoes it as the
+/// had a fault absorbed (`mm::absorb`), `mm::absorbing` undoes it as the
 /// syscall returns (done, about to wait, or its process ended), before
 /// anything else runs, and the syscall fails, EFAULT.
 extern "C" fn handle_syscall(regs: &mut Regs) {

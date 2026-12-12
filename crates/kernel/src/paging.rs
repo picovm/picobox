@@ -123,10 +123,12 @@ pub fn set_entry(e: &mut u64, addr: u64, frame: u64, prot: u32) {
 /// fault's: `mm::absorb`).
 pub const HIDDEN: u64 = PRESENT | WRITABLE | ACCESSED | DIRTY;
 
-/// `addr`'s entry `e` made `value`, the TLB's old one for it dropped.
-pub fn put_entry(e: &mut u64, addr: u64, value: u64) {
-    *e = value;
+/// `addr`'s entry in `pml4` made `value`, the TLB's old one for it
+/// dropped: the entry it was.
+pub fn put_entry(pml4: u64, addr: u64, value: u64) -> u64 {
+    let old = core::mem::replace(entry_in(leaf_table(pml4, addr), addr), value);
     unsafe { asm!("invlpg [{}]", in(reg) addr) };
+    old
 }
 
 /// Map the `count` pages from `addr` in the kernel's half, for the kernel
