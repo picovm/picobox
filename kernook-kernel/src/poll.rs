@@ -17,6 +17,7 @@ use alloc::rc::{Rc, Weak};
 
 use core::cell::{Cell, RefCell};
 use core::mem::offset_of;
+use core::ops::Bound::{Excluded, Included, Unbounded};
 use kernook_abi::*;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
@@ -160,7 +161,16 @@ pub struct Epoll {
     ino: u64,
 }
 
-type Interests = Rc<RefCell<BTreeMap<i32, Interest>>>;
+type Interests = Rc<RefCell<Set>>;
+
+#[derive(Default)]
+struct Set {
+    by_fd: BTreeMap<i32, Interest>,
+    /// The fd an epoll_pwait looks at first: the one past the last it
+    /// reported, so with more ready than it takes, every fd has its turn,
+    /// as on Linux (Go's netpoller takes 128 at a time).
+    next: i32,
+}
 
 struct Interest {
     file: Weak<RefCell<OpenFile>>,
@@ -186,9 +196,9 @@ impl Epoll {
             missing!("an epoll in epolls past {MAX_NESTS} deep (Linux's ELOOP)");
             return false;
         }
-        net::ask(set.values().filter_map(|i| i.file.upgrade()?.borrow().channel()));
+        net::ask(set.by_fd.values().filter_map(|i| i.file.upgrade()?.borrow().channel()));
         let mut any = false;
-        for interest in set.values() {
+        for interest in set.by_fd.values() {
             let Some(f) = interest.file.upgrade() else { continue };
             let f = f.borrow();
             let ready = match &f.target {
@@ -213,7 +223,7 @@ pub fn epoll_ctl(epfd: u64, op: u64, fd: u64, event: u64) -> Result<u64> {
     if Rc::ptr_eq(&file, &fd::get(epfd)?) {
         return Err(EINVAL); // itself
     }
-    let mut map = set.borrow_mut();
+    let map = &mut set.borrow_mut().by_fd;
     let file = Rc::downgrade(&file);
     let fd = fd as i32;
     // A file closed for good left the set, as on Linux. Its entry goes at
@@ -256,42 +266,49 @@ pub fn epoll_pwait(
     let max = max as usize;
     let (set, ino) = interests(epfd)?;
     sched::wait_on(Key::Epoll(ino));
-    let mut map = set.borrow_mut();
+    let mut set = set.borrow_mut();
     // EFAULT before any interest is marked reported, for NULL or past the
     // program's half (at a bad address in it, as it returns).
     user::bytes_mut(events, max * EVENT_SIZE)?;
-    net::ask(map.values().filter_map(|i| i.file.upgrade()?.borrow().channel()));
+    net::ask(set.by_fd.values().filter_map(|i| i.file.upgrade()?.borrow().channel()));
     let mut n = 0;
     let mut dead = false;
-    for interest in map.values_mut() {
-        if n == max {
-            break;
-        }
-        let Some(f) = interest.file.upgrade() else {
-            dead = true; // closed for good
-            continue;
-        };
-        let now = f.borrow().ready() & interest.events;
-        let channel = f.borrow().channel();
-        let count = f.borrow().events();
-        let edge = interest.events & EPOLLET != 0;
-        let nothing_new = count == interest.seen;
-        let report = if edge && nothing_new { now & !interest.reported } else { now };
-        interest.reported = now;
-        interest.seen = count;
-        if report != 0 {
-            let event = epoll_event { events: report, data: interest.data };
-            user::write_struct(events + (n * EVENT_SIZE) as u64, &event)?;
-            if interest.events & EPOLLONESHOT != 0 {
-                interest.events = 0;
+    let mut next = set.next;
+    // From `next` on, then the fds before it.
+    let halves = [(Included(next), Unbounded), (Unbounded, Excluded(next))];
+    'look: for half in halves {
+        for (&fd, interest) in set.by_fd.range_mut(half) {
+            if n == max {
+                break 'look;
             }
-            n += 1;
-        } else if edge && let Some(id) = channel {
-            net::awaits(id, EDGE); // nothing new: until the next edge
+            let Some(f) = interest.file.upgrade() else {
+                dead = true; // closed for good
+                continue;
+            };
+            let now = f.borrow().ready() & interest.events;
+            let channel = f.borrow().channel();
+            let count = f.borrow().events();
+            let edge = interest.events & EPOLLET != 0;
+            let nothing_new = count == interest.seen;
+            let report = if edge && nothing_new { now & !interest.reported } else { now };
+            interest.reported = now;
+            interest.seen = count;
+            if report != 0 {
+                let event = epoll_event { events: report, data: interest.data };
+                user::write_struct(events + (n * EVENT_SIZE) as u64, &event)?;
+                if interest.events & EPOLLONESHOT != 0 {
+                    interest.events = 0;
+                }
+                n += 1;
+                next = fd + 1;
+            } else if edge && let Some(id) = channel {
+                net::awaits(id, EDGE); // nothing new: until the next edge
+            }
         }
     }
+    set.next = next;
     if dead {
-        map.retain(|_, i| i.file.strong_count() > 0);
+        set.by_fd.retain(|_, i| i.file.strong_count() > 0);
     }
     found_or_wait(n as u64, timeout, sigmask)
 }

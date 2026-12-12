@@ -579,5 +579,23 @@ fn main() -> u64 {
     // An epoll fd is neither read nor written: EINVAL.
     let (read, written) = (guest::read(ep5, &mut events), guest::write(ep5, b"12345678"));
     println!("an epoll fd's read {read}, write {written}");
+
+    // More ready than a wait takes: each wait goes on where the last left
+    // off, so every fd is reported in turn (Go's netpoller takes 128).
+    let ep6 = syscall3(__NR_epoll_create1, 0, 0, 0) as u64;
+    let mut seen = [false; 200];
+    for i in 0..200 {
+        let efd = syscall3(__NR_eventfd2, 0, 0, 0) as u64; // always writable
+        add(ep6, efd, EPOLLOUT, i as u64);
+    }
+    let mut events = [0u8; 12 * 16];
+    for _ in 0..200usize.div_ceil(16) {
+        let n = syscall4(__NR_epoll_pwait, ep6, events.as_mut_ptr() as u64, 16, 0);
+        for e in events.chunks(12).take(n as usize) {
+            seen[data(e) as usize] = true;
+        }
+    }
+    let all = seen.iter().all(|&s| s);
+    println!("200 ready, 16 a wait: all reported in 13 waits {all}");
     0
 }
