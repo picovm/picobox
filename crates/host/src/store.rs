@@ -25,10 +25,9 @@ use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
-use std::time::Duration;
 use ureq::Agent;
 use ureq::Body;
-use ureq::http::{Response, StatusCode};
+use ureq::http::Response;
 
 /// Where images live: one place whatever directory `wl` runs in, as docker's.
 pub fn data_dir() -> PathBuf {
@@ -51,11 +50,9 @@ pub fn pull(data: &Path, reference: &str) -> Result<String, Box<dyn Error>> {
     Ok(hex)
 }
 
-/// An image reference, as docker reads one: the registry (Docker Hub if
-/// the first part isn't a host), the repository (`library/` before a
-/// bare name on Docker Hub), and a tag (`latest` if none) or a digest.
+/// An image on Docker Hub, named as docker names it: `library/` before a
+/// bare name, and a tag (`latest` if none) or a digest.
 struct Reference {
-    registry: String,
     repository: String,
     /// A tag, or a digest (`sha256:...`).
     version: String,
@@ -63,136 +60,64 @@ struct Reference {
 
 impl Reference {
     fn parse(reference: &str) -> Result<Reference, Box<dyn Error>> {
-        // A tag before a digest says nothing more.
-        fn untagged(name: &str) -> (&str, Option<&str>) {
-            match name.rsplit_once(':') {
-                Some((name, tag)) if !tag.contains('/') => (name, Some(tag)),
-                _ => (name, None),
-            }
-        }
         let (name, version) = match reference.split_once('@') {
-            Some((name, digest)) => (untagged(name).0, digest),
-            None => match untagged(reference) {
-                (name, Some(tag)) => (name, tag),
-                (name, None) => (name, "latest"),
-            },
+            Some(pinned) => pinned,
+            None => reference.split_once(':').unwrap_or((reference, "latest")),
         };
-        let (registry, repository) = match name.split_once('/') {
-            Some((host, rest)) if host.contains(['.', ':']) || host == "localhost" => (host, rest),
-            _ => ("docker.io", name),
-        };
-        let registry = if registry == "index.docker.io" { "docker.io" } else { registry };
-        let repository = if registry == "docker.io" && !repository.contains('/') {
-            format!("library/{repository}")
-        } else {
-            repository.to_owned()
-        };
+        let repository =
+            if name.contains('/') { name.to_owned() } else { format!("library/{name}") };
         // It names a file under refs/: plain names only.
-        let plain = |s: &str, extra: &str| {
+        let plain = |s: &str| {
             !s.is_empty()
                 && !s.starts_with('.')
-                && s.chars().all(|c| c.is_ascii_alphanumeric() || extra.contains(c))
+                && s.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
         };
         let version_ok = if version.starts_with("sha256:") {
             sha256_hex(version).is_ok()
         } else {
-            plain(version, "._-")
+            plain(version)
         };
-        if !plain(registry, ".-:") || !repository.split('/').all(|c| plain(c, "._-")) || !version_ok
-        {
+        if !repository.split('/').all(plain) || !version_ok {
             return Err(format!("bad image reference {reference}").into());
         }
-        Ok(Reference { registry: registry.into(), repository, version: version.into() })
+        Ok(Reference { repository, version: version.into() })
     }
 
     /// The reference in full: `docker.io/library/busybox:musl`.
     fn qualified(&self) -> String {
         let at = if self.version.starts_with("sha256:") { '@' } else { ':' };
-        format!("{}/{}{at}{}", self.registry, self.repository, self.version)
+        format!("docker.io/{}{at}{}", self.repository, self.version)
     }
 }
-/// A registry's API for one repository, logged in anonymously once it
-/// asks.
-#[derive(Clone)]
+
+/// Docker Hub's API for one repository, with an anonymous pull token.
 struct Registry {
     agent: Agent,
     base: String,
-    token: Option<String>,
+    token: String,
 }
 
 impl Registry {
-    fn new(reference: &Reference) -> Registry {
-        // Docker Hub's API isn't at docker.io.
-        let host = match &reference.registry[..] {
-            "docker.io" => "registry-1.docker.io",
-            host => host,
-        };
-        // A registry that stops answering fails the pull, not hangs it.
-        let wait = Some(Duration::from_secs(60));
-        let config = Agent::config_builder()
-            .http_status_as_error(false)
-            .timeout_connect(wait)
-            .timeout_recv_response(wait)
-            .build();
-        Registry {
-            agent: config.into(),
-            base: format!("https://{host}/v2/{}", reference.repository),
-            token: None,
-        }
+    fn new(reference: &Reference) -> Result<Registry, Box<dyn Error>> {
+        let agent = Agent::new_with_defaults();
+        let scope = format!("repository:{}:pull", reference.repository);
+        let mut response = (agent.get("https://auth.docker.io/token"))
+            .query("service", "registry.docker.io")
+            .query("scope", &scope)
+            .call()?;
+        let answer: Value = serde_json::from_slice(&response.body_mut().read_to_vec()?)?;
+        let token = answer["token"].as_str().ok_or("Docker Hub gave no token")?.to_owned();
+        let base = format!("https://registry-1.docker.io/v2/{}", reference.repository);
+        Ok(Registry { agent, base, token })
     }
 
     /// GET `path` (`manifests/<version>`, `blobs/<digest>`) as `accept`.
-    fn get(&mut self, path: &str, accept: &str) -> Result<Response<Body>, Box<dyn Error>> {
+    fn get(&self, path: &str, accept: &str) -> Result<Response<Body>, Box<dyn Error>> {
         let url = format!("{}/{path}", self.base);
-        let mut request = self.agent.get(&url).header("Accept", accept);
-        if let Some(token) = &self.token {
-            request = request.header("Authorization", format!("Bearer {token}"));
-        }
-        let response = request.call()?;
-        if response.status() == StatusCode::UNAUTHORIZED && self.token.is_none() {
-            self.token = Some(self.login(&response)?);
-            return self.get(path, accept);
-        }
-        if !response.status().is_success() {
-            return Err(format!("{url}: {}", response.status()).into());
-        }
-        Ok(response)
+        let request = self.agent.get(&url).header("Accept", accept);
+        let request = request.header("Authorization", format!("Bearer {}", self.token));
+        Ok(request.call().map_err(|e| format!("{url}: {e}"))?)
     }
-
-    /// A token, for no one in particular, from where `refused`'s challenge
-    /// says.
-    fn login(&self, refused: &Response<Body>) -> Result<String, Box<dyn Error>> {
-        let header = refused.headers().get("WWW-Authenticate").ok_or("401 without a challenge")?;
-        let params = challenge(header.to_str()?).ok_or("not a bearer challenge")?;
-        let realm =
-            params.iter().find(|(k, _)| *k == "realm").ok_or("challenge without a realm")?;
-        let query = params.iter().filter(|(k, _)| *k != "realm").copied();
-        let mut response = self.agent.get(realm.1).query_pairs(query).call()?;
-        if !response.status().is_success() {
-            return Err(format!("{}: {}", realm.1, response.status()).into());
-        }
-        let answer: Value = serde_json::from_slice(&response.body_mut().read_to_vec()?)?;
-        let token = answer["token"].as_str().or(answer["access_token"].as_str());
-        Ok(token.ok_or("no token")?.to_owned())
-    }
-}
-
-/// A bearer challenge's parameters: `Bearer realm="https://...",
-/// service="...",scope="repository:a/b:pull,push"` (a quoted value may
-/// hold a comma).
-fn challenge(header: &str) -> Option<Vec<(&str, &str)>> {
-    let mut rest = header.strip_prefix("Bearer ")?;
-    let mut params = Vec::new();
-    while !rest.is_empty() {
-        let (key, after) = rest.split_once('=')?;
-        let (value, after) = match after.strip_prefix('"') {
-            Some(quoted) => quoted.split_once('"')?,
-            None => after.split_once(',').unwrap_or((after, "")),
-        };
-        params.push((key.trim(), value));
-        rest = after.trim_start_matches([',', ' ']);
-    }
-    Some(params)
 }
 
 /// The manifest of `reference` for linux/amd64 and what it names (its
@@ -204,8 +129,8 @@ fn fetch(data: &Path, reference: &Reference) -> Result<String, Box<dyn Error>> {
         application/vnd.docker.distribution.manifest.list.v2+json, \
         application/vnd.oci.image.manifest.v1+json, \
         application/vnd.docker.distribution.manifest.v2+json";
-    let mut registry = Registry::new(reference);
-    let mut get = |version: &str| -> Result<(Vec<u8>, String, Value), Box<dyn Error>> {
+    let registry = Registry::new(reference)?;
+    let get = |version: &str| -> Result<(Vec<u8>, String, Value), Box<dyn Error>> {
         let bytes =
             registry.get(&format!("manifests/{version}"), ACCEPT)?.body_mut().read_to_vec()?;
         let hex = sha256(&bytes);
@@ -222,7 +147,6 @@ fn fetch(data: &Path, reference: &Reference) -> Result<String, Box<dyn Error>> {
             .iter()
             .find(|m| m["platform"]["os"] == "linux" && m["platform"]["architecture"] == "amd64");
         let digest = amd64.and_then(|m| m["digest"].as_str()).ok_or("no linux/amd64 image")?;
-        sha256_hex(digest)?;
         (bytes, hex, manifest) = get(digest)?;
     }
     let layers = manifest["layers"].as_array().ok_or("manifest without layers")?;
@@ -237,13 +161,8 @@ fn fetch(data: &Path, reference: &Reference) -> Result<String, Box<dyn Error>> {
     thread::scope(|s| {
         let fetches: Vec<_> = (missing.into_iter())
             .map(|(digest, path)| {
-                let mut registry = registry.clone();
-                s.spawn(move || {
-                    // Once more if the connection drops: layers run to GBs.
-                    fetch_blob(&mut registry, digest, &path)
-                        .or_else(|_| fetch_blob(&mut registry, digest, &path))
-                        .map_err(|e| e.to_string())
-                })
+                let registry = &registry;
+                s.spawn(move || fetch_blob(registry, digest, &path).map_err(|e| e.to_string()))
             })
             .collect();
         fetches.into_iter().try_for_each(|f| f.join().unwrap())
@@ -254,7 +173,7 @@ fn fetch(data: &Path, reference: &Reference) -> Result<String, Box<dyn Error>> {
 }
 
 /// Blob `digest` into `path`, if it is what the digest says.
-fn fetch_blob(registry: &mut Registry, digest: &str, path: &Path) -> Result<(), Box<dyn Error>> {
+fn fetch_blob(registry: &Registry, digest: &str, path: &Path) -> Result<(), Box<dyn Error>> {
     let mut body = registry.get(&format!("blobs/{digest}"), "*/*")?.into_body().into_reader();
     write_aside(path, |f| {
         let mut hash = Context::new(&SHA256);
@@ -306,8 +225,8 @@ pub(crate) fn blob(data: &Path, hex: &str) -> PathBuf {
     data.join("blobs").join(hex)
 }
 
-/// Write `path` with `write`: into a file of this writer's alone beside it,
-/// renamed into place, or removed if `write` fails.
+/// Write `path` with `write`, into a file of this writer's alone beside it
+/// and then renamed into place.
 fn write_aside(
     path: &Path,
     write: impl FnOnce(&mut File) -> Result<(), Box<dyn Error>>,
@@ -315,12 +234,7 @@ fn write_aside(
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let mut tmp = OsString::from(path);
     tmp.push(format!(".tmp{}-{}", process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
-    let mut file = File::create(&tmp)?;
-    let written = write(&mut file);
-    if written.is_err() {
-        let _ = fs::remove_file(&tmp);
-        return written;
-    }
+    write(&mut File::create(&tmp)?)?;
     Ok(fs::rename(&tmp, path)?)
 }
 
@@ -451,37 +365,14 @@ mod tests {
         let digest = format!("sha256:{}", "ab".repeat(32));
         assert_eq!(full("busybox"), "docker.io/library/busybox:latest");
         assert_eq!(full("busybox:musl"), "docker.io/library/busybox:musl");
-        assert_eq!(full("docker.io/busybox"), "docker.io/library/busybox:latest");
-        assert_eq!(full("index.docker.io/busybox:1"), "docker.io/library/busybox:1");
         assert_eq!(full("alpine/git:v2"), "docker.io/alpine/git:v2");
-        assert_eq!(full("ghcr.io/o/r/s:t"), "ghcr.io/o/r/s:t");
-        assert_eq!(full("localhost:5000/r"), "localhost:5000/r:latest");
         assert_eq!(
             full(&format!("busybox@{digest}")),
-            format!("docker.io/library/busybox@{digest}")
-        );
-        assert_eq!(
-            full(&format!("busybox:1@{digest}")),
             format!("docker.io/library/busybox@{digest}")
         );
         for bad in ["", "../x", "x/../y", "x/.y", "x:", "x:a b", "x@sha256:ab", "x@sha256:AB"] {
             assert!(qualified(bad).is_err(), "{bad}");
         }
-    }
-
-    #[test]
-    fn challenges() {
-        let header = r#"Bearer realm="https://auth.io/token",service="reg",scope="repository:a/b:pull,push""#;
-        let params = challenge(header).unwrap();
-        assert_eq!(
-            params,
-            [
-                ("realm", "https://auth.io/token"),
-                ("service", "reg"),
-                ("scope", "repository:a/b:pull,push")
-            ]
-        );
-        assert_eq!(challenge("Basic realm=\"x\""), None);
     }
 
     #[test]
@@ -492,19 +383,6 @@ mod tests {
         );
         assert!(sha256_hex(&format!("sha256:{}", sha256(b""))).is_ok());
         assert!(sha256_hex(&format!("sha512:{}", sha256(b""))).is_err());
-    }
-
-    /// A write that fails leaves neither the file nor its temporary.
-    #[test]
-    fn failed_writes_leave_nothing() {
-        let dir = std::env::temp_dir().join(format!("wl-aside-{}", process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("f");
-        assert!(write_aside(&path, |f| Ok(f.write_all(b"x")?)).is_ok());
-        assert!(write_aside(&dir.join("g"), |_| Err("no".into())).is_err());
-        let left: Vec<_> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
-        fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(left, ["f"]);
     }
 
     #[test]

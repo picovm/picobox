@@ -28,17 +28,16 @@ run/<id>.sock           a live environment's (wl run -d)
 run/<id>.log            its kernel messages, with WL_LOG=1
 ```
 
-`store.rs` pulls and resolves references with its own registry client
-(HTTPS with `ureq`, sha256 with `ring`): it reads a reference as docker
-does (`busybox` is `docker.io/library/busybox:latest`), logs in
-anonymously when the registry asks (a bearer token from the realm its
-401 names), and fetches the linux/amd64 manifest (from a multi-platform
-index), stored as served so that its digest is the registry's, then the
-config and layers it names that aren't there yet, fetched at once (each
-retried once) and each checked against its digest as it streams in.
-Every file is written aside and renamed into place, or removed if the
-write fails, so pulls at once (every `wl` shares the store) need no
-lock. Registries that need a login aren't supported. Flattening (`import.rs`)
+`store.rs` pulls and resolves references with its own client for Docker
+Hub, where every image the benchmarks use is (HTTPS with `ureq`, sha256
+with `ring`): it reads a reference as docker does (`busybox` is
+`docker.io/library/busybox:latest`), takes an anonymous pull token, and
+fetches the linux/amd64 manifest (from a multi-platform index), stored
+as served so that its digest is the registry's, then the config and
+layers it names that aren't there yet, fetched at once and each checked
+against its digest as it streams in. Every file is written aside and
+renamed into place, so pulls at once (every `wl` shares the store) need
+no lock. Other registries, and logins, wait until a benchmark needs them. Flattening (`import.rs`)
 applies the layers in order, streaming, honoring whiteouts (which delete
 from lower layers only), into a `Builder` (`builder.rs`), which writes
 the format; the VMM never parses an image. The format (`crates/image/src/lib.rs`, the contract between
