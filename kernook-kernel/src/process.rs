@@ -93,15 +93,6 @@ pub(crate) const COMM_LEN: usize = 15;
 const _: () = assert!(size_of::<Thread>() <= 1216);
 
 impl Thread {
-    /// Take `sig` from what is pending: the only way a pending bit is
-    /// cleared, so `shared` (which of them were sent to the process) stays
-    /// within `pending`.
-    pub(crate) fn take(&mut self, sig: u32) {
-        let bit = 1 << (sig - 1);
-        self.signals.pending &= !bit;
-        self.signals.shared &= !bit;
-    }
-
     fn new(tid: u32, process: ProcessRef, comm: [u8; COMM_LEN]) -> Thread {
         Thread {
             tid,
@@ -268,7 +259,7 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
             pid: tid,
             ppid: p.pid,
             pgid: p.pgid,
-            signals: ProcessSignals { actions, child_exit: ChildExit::default() },
+            signals: ProcessSignals { actions, ..Default::default() },
             alarm: None,
             state: State::Live { mm: forked.or_else(|| mm.clone()), files: files.clone() },
             cred: p.cred,
@@ -352,12 +343,7 @@ pub fn exit(code: u64) -> Result<u64> {
         // Its joiner waits on that futex; nothing else waits for it.
     }
     me.run = Run::Exited;
-    let (pid, shared) = (me.pid(), core::mem::take(&mut me.signals.shared));
-    if threads_of(pid).next().is_some() {
-        // Its process's signals go on, each to a thread as `send` picks
-        // one: one that doesn't block it if there is, queued to see it (a
-        // signal it doesn't block ends its wait).
-        signal::signals(shared).for_each(|sig| signal::send(pid, sig, None));
+    if threads_of(me.pid()).next().is_some() {
         return Ok(0);
     }
     end_process(exited_with(code))
@@ -404,11 +390,9 @@ pub fn begin_new_exec() {
     fd::close_on_exec();
     let t = current();
     let p = process();
-    // Its other threads end, their waits stale, their process's signals
-    // pending on this one.
+    // Its other threads end, their waits stale, their own signals with
+    // them (the process's stay).
     for other in threads_of(p.pid).filter(|other| other.tid != t.tid) {
-        t.signals.pending |= other.signals.shared;
-        t.signals.shared |= core::mem::take(&mut other.signals.shared);
         other.run = Run::Exited;
     }
     p.signals.actions = signal::after_exec(&p.signals.actions);

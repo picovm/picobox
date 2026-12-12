@@ -9,7 +9,7 @@
 //! - Running a handler: its frame on the program's stack, and the return.
 
 use crate::arch::{Context, Regs};
-use crate::process::{ChildExit, find, threads_of};
+use crate::process::{ChildExit, find};
 use crate::process::{State, TASKS, Thread, child_info, current, end_process, process, processes};
 use crate::sched::{Key, Run, enqueue, reschedule, wait_on, wait_until, wake};
 use crate::{Result, sched, user};
@@ -53,25 +53,24 @@ impl SigActions {
     }
 }
 
-/// A process's: its handlers, and for a SIGCHLD waiting, the child that
-/// exited last.
+/// A process's: its handlers, those pending on it, and for a SIGCHLD
+/// waiting, the child that exited last.
 #[derive(Default)]
 pub(crate) struct ProcessSignals {
     pub(crate) actions: SigActions,
+    /// Those sent to it (kill, a child's SIGCHLD, an alarm), a bit per
+    /// signal, for any of its threads that doesn't block one to take
+    /// (Linux's shared queue).
+    pub(crate) pending: u64,
     pub(crate) child_exit: ChildExit,
 }
 
-/// A thread's: those it blocks (`mask`), and those waiting for it, a bit
-/// per signal.
+/// A thread's: those it blocks (`mask`), and those sent to it alone
+/// (tkill, tgkill, SIGPIPE), a bit per signal, which go with it.
 #[derive(Default)]
 pub(crate) struct ThreadSignals {
     pub(crate) mask: u64,
     pub(crate) pending: u64,
-    /// Of those, the ones sent to its process, not to it (`send`): at its
-    /// exit they go on to another thread (`process::exit`), at another
-    /// thread's exec to that one; the rest (tkill, tgkill, a fault) go
-    /// with it, as Linux's.
-    pub(crate) shared: u64,
     /// The mask before rt_sigsuspend, for the handler it ends in to restore.
     pub(crate) saved_mask: Option<u64>,
     /// Its alternate signal stack (stack_t), kept for when signals come.
@@ -79,7 +78,7 @@ pub(crate) struct ThreadSignals {
 }
 
 /// Signals no mask may block.
-const UNBLOCKABLE: u64 = 1 << (SIGKILL - 1) | 1 << (SIGSTOP - 1);
+const UNBLOCKABLE: u64 = bit(SIGKILL) | bit(SIGSTOP);
 
 pub fn rt_sigaction(sig: u64, new: u64, old: u64) -> Result<u64> {
     let sig = sig as u32;
@@ -127,7 +126,7 @@ pub fn rt_sigsuspend(mask: Option<u64>) -> Result<u64> {
     let mask = mask.unwrap_or(t.signals.mask) & !UNBLOCKABLE;
     t.signals.saved_mask.get_or_insert(t.signals.mask); // a wait run again keeps the first
     t.signals.mask = mask;
-    if t.signals.pending & !mask == 0 {
+    if t.pending() & !mask == 0 {
         wait_until(None)?; // no deadline (a poll's has not passed): it waits
     }
     Err(EINTR)
@@ -137,10 +136,12 @@ pub fn rt_sigsuspend(mask: Option<u64>) -> Result<u64> {
 /// or wait for one until the timeout (EAGAIN).
 pub fn rt_sigtimedwait(set: u64, info: u64, timeout: u64) -> Result<u64> {
     let set = user::read_struct::<u64>(set)? & !UNBLOCKABLE;
-    // On any thread of the process: one blocking it may have it (OCaml's
-    // waits on a thread of its own, the others blocking it too).
-    if let Some(t) = threads_of(process().pid).find(|t| t.signals.pending & set != 0) {
-        let sig = (t.signals.pending & set).trailing_zeros() + 1;
+    // Its own and its process's, as Linux's: OCaml's signal thread waits
+    // so while every thread blocks them.
+    let t = current();
+    let ready = t.pending() & set;
+    if ready != 0 {
+        let sig = ready.trailing_zeros() + 1;
         t.take(sig);
         user::write_unless_null(info, &[sig as u64, 0, 0, 0])?; // si_signo; si_code SI_USER
         return Ok(sig as u64);
@@ -162,16 +163,26 @@ pub(crate) fn after_exec(actions: &SigActions) -> SigActions {
     SigActions(actions.0.map(reset))
 }
 
-fn bit(sig: u32) -> u64 {
+const fn bit(sig: u32) -> u64 {
     1 << (sig - 1)
 }
 
-/// The signals of `set`, a bit each.
-pub(crate) fn signals(set: u64) -> impl Iterator<Item = u32> {
-    (1..=64).filter(move |&sig| set & bit(sig) != 0)
-}
-
 impl Thread {
+    /// The signals it may take: its own and its process's.
+    pub(crate) fn pending(&self) -> u64 {
+        self.signals.pending | self.process.get().signals.pending
+    }
+
+    /// Take `sig`: its own if it is pending there, else its process's
+    /// (Linux's dequeue_signal: the thread's queue first).
+    fn take(&mut self, sig: u32) {
+        if self.signals.pending & bit(sig) != 0 {
+            self.signals.pending &= !bit(sig);
+        } else {
+            self.process.get().signals.pending &= !bit(sig);
+        }
+    }
+
     /// The mask a handler's return brings back (Linux's sigmask_to_save):
     /// the one before a wait's (rt_sigsuspend's), which goes, or the
     /// thread's own.
@@ -216,10 +227,9 @@ pub fn tkill(tid: u64, sig: u64) -> Result<u64> {
     signal_to(t.ok_or(ESRCH)?.pid(), sig, Some(tid as u32))
 }
 
-/// Send `sig` to process `pid`: to `tid` if given, else the current thread
-/// if it is in `pid` and doesn't block it, else any thread that doesn't,
-/// else the first; dropped if unblocked and ignored (explicitly or by
-/// default) or, for pid 1, fatal by default (`kills`).
+/// Send `sig` to process `pid`, or only to its thread `tid`; dropped if
+/// unblocked and ignored (explicitly or by default) or, for pid 1, fatal
+/// by default (`kills`).
 pub(crate) fn send(pid: u32, sig: u32, tid: Option<u32>) {
     let tasks = TASKS.get();
     let list = &mut tasks.threads;
@@ -233,19 +243,21 @@ pub(crate) fn send(pid: u32, sig: u32, tid: Option<u32>) {
     if !blocked && (handler == SIG_IGN || (handler == SIG_DFL && !kills(pid, sig))) {
         return;
     }
-    let open = |t: &Thread| live(t) && t.signals.mask & bit(sig) == 0;
-    let i = if open(&list[tasks.current]) {
-        tasks.current
-    } else {
-        list.iter().position(open).unwrap_or(first)
-    };
-    // A wait it doesn't block ends (`Thread::runnable`): the syscall gives
-    // EINTR or restarts (`act_on`).
-    list[i].signals.pending |= bit(sig);
-    if tid.is_none() {
-        list[i].signals.shared |= bit(sig);
+    match tid {
+        Some(_) => list[first].signals.pending |= bit(sig),
+        None => list[first].process.get().signals.pending |= bit(sig),
     }
-    enqueue(i);
+    // The current thread, running and not blocking it, takes it before its
+    // mask can change, as Linux's prefers it. Else each that doesn't block
+    // it is queued, its wait ending (`Thread::runnable`); the first to run
+    // takes it and the rest are passed over (`next_runnable`), so one that
+    // blocks it again first (its ppoll's mask back) leaves it to another,
+    // with no retarget at a mask change as Linux's.
+    let open = |i: &usize| live(&list[*i]) && list[*i].signals.mask & bit(sig) == 0;
+    let current_takes = open(&tasks.current) && matches!(list[tasks.current].run, Run::Ready);
+    if !current_takes {
+        (0..list.len()).filter(open).for_each(enqueue);
+    }
     wake(Key::Process(pid));
 }
 
@@ -381,7 +393,7 @@ pub fn sigaltstack(new: u64, old: u64) -> Result<u64> {
 pub fn deliver(regs: &mut Regs) {
     let t = current();
     t.reset_waits(); // `syscall_done` did, but for a thread that ran again
-    let ready = t.signals.pending & !t.signals.mask;
+    let ready = t.pending() & !t.signals.mask;
     // Just switched to, at a syscall that blocked: it runs again first, as
     // Linux checks again before it gives EINTR (a child's exit both ends
     // wait4 and sends SIGCHLD); blocking again, it gets the signal then

@@ -111,7 +111,7 @@ pub(crate) enum Key {
     Locks(u64),
     /// A process, by its pid: its `wait4` and `waitid` wait for a child's
     /// end (pid 1's also for an end that leaves it orphans), its
-    /// `sigtimedwait` for a signal sent it, whichever thread that went to.
+    /// `sigtimedwait` for a signal sent it.
     Process(u32),
 }
 
@@ -164,7 +164,7 @@ impl Thread {
         // signal::act_on then ends the syscall, EINTR, or restarts it. A
         // wait past its deadline runs again to see it (a futex's ETIMEDOUT,
         // a poll's report of what is ready by now).
-        let signal = self.signals.pending & !self.signals.mask != 0;
+        let signal = self.pending() & !self.signals.mask != 0;
         let past = |deadline: Option<u64>| deadline.is_some_and(|w| w <= monotonic());
         match self.run {
             Run::Ready => true,
@@ -350,7 +350,7 @@ pub fn syscall_done(regs: &mut Regs, ret: Result<u64>) {
         }
     }
     let alarm = sched.next_alarm.is_some_and(|w| w <= monotonic());
-    let signal = t.signals.pending & !t.signals.mask != 0;
+    let signal = t.pending() & !t.signals.mask != 0;
     if !matches!(t.run, Run::Ready) || alarm || signal || sched.yielded || sched.syscalls >= SLICE {
         reschedule(regs);
         signal::deliver(regs);

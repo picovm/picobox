@@ -51,13 +51,12 @@ audit):
 |---|---|
 | `wait4`, `waitid` (a child not yet exited) | `Key::Process` of the waiter, named only as it blocks: a child's end (`end_process`, which wakes pid 1's too when it leaves orphans that have ended, pid 1 their new parent) |
 | `accept`, or a poll of a listener | the listener's `Key::Object`: a connect (`socket::connect_inside`) |
-| `sigtimedwait` | `Key::Process` of its process, named only as it blocks: a signal sent to it (`signal::send`), whichever thread it went to; its deadline |
-| `pause`, `rt_sigsuspend`, a wait's mask (ppoll's, pselect6's, epoll_pwait's), or any wait a signal it doesn't block ends | that signal: `signal::send` queues the thread it goes to |
+| `sigtimedwait` | `Key::Process` of its process, named only as it blocks: a signal sent to it (`signal::send`); its deadline |
+| `pause`, `rt_sigsuspend`, a wait's mask (ppoll's, pselect6's, epoll_pwait's), or any wait a signal it doesn't block ends | that signal: `signal::send` queues each thread that doesn't block it |
 | a sleep (`clock_nanosleep`), a poll of nothing or of always-ready files' other events | its deadline |
 
 A thread's exit, not its process's last, wakes its joiner (its tid's
-futex) and queues the thread its process's signals go on to
-(`process::exit`); nothing else waits on it.
+futex); nothing else waits on it.
 
 A futex wait and a vfork parent name their key in their `Run`
 (`Parked`); every other wait names its keys as it looks: a pipe's or
@@ -263,13 +262,25 @@ exit makes SIGCHLD pending on its parent if it has a handler (its
 siginfo: `CLD_EXITED` and the exit code, or `CLD_KILLED` and the
 signal, of the child that exited last, kept on the parent process); any other sent signal's siginfo has `SI_USER` and no sender
 (`raise`'s too, where Linux has `SI_TKILL`). A signal sent to the
-process (kill, a child's SIGCHLD) is pending on one thread and marked
-as the process's (`ThreadSignals.shared`), and moves as Linux's shared queue
-would let another thread take it in two cases: at its thread's exit to
-one that doesn't block it (as `send` picks; else the first), and at an
-exec to the thread that goes on, so one outlives any thread (the dedicated-signal-thread pattern,
-`sigthread`); one sent to a thread (tkill,
-tgkill, a fault) is the thread's own and goes with it, as Linux's. On the way back from any syscall, a signal the thread doesn't
+process (kill, a child's SIGCHLD, an alarm) is pending on the process
+(`ProcessSignals.pending`, Linux's shared queue), for any of its threads
+that doesn't block it, now or later (an unblock, a wait's mask, a
+handler's return), to take; it outlives any thread, through exits and
+exec (the dedicated-signal-thread pattern, `sigthread`). The current
+thread, running and not blocking it, takes it as its syscall returns, as
+Linux prefers it; else `send` queues each thread that doesn't block it,
+the first to run takes it, and the rest are passed over; so one that
+blocks it again before taking it (a ppoll that found its fd first, its
+own mask back) leaves it to another (`sigshared`), as Linux's retarget
+at a mask change would. No retarget at `rt_sigprocmask` is needed
+because there is one CPU: a woken thread takes the signal at its next
+return to the program, before its own code can change its mask, and the
+design rests on that. If the kernel ever runs on more than one CPU,
+this has to be revisited: a thread could then block a signal it was
+woken for while another waits. One sent to a
+thread (tkill, tgkill, SIGPIPE) is the thread's own
+(`ThreadSignals.pending`), taken before the process's, and goes with it,
+as Linux's. On the way back from any syscall, a signal the thread doesn't
 block runs its handler: the kernel puts Linux's x86-64 frame on the
 program's stack (the restorer to return to, a ucontext with the
 registers, the old mask, and a fault's error code, trap number, and a

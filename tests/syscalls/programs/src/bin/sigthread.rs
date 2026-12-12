@@ -1,11 +1,9 @@
 //! A signal sent to the process while every thread blocks it waits for
 //! whichever thread lets it in first, as Linux's shared queue does: the
 //! dedicated-signal-thread pattern, where all threads block and one takes
-//! the signals, the others exiting or exec'ing. Ours is pending on the
-//! first thread (`Thread::shared`), so it must move: past a thread's exit
-//! to one that doesn't block it, and through an exec to the thread that
-//! goes on. (One that unblocks it by rt_sigprocmask doesn't take it yet:
-//! a known gap.)
+//! the signals, the others exiting or exec'ing. It is pending on the
+//! process (`ProcessSignals.pending`), so it outlives a thread's exit and
+//! an exec (one that unblocks it: sigshared.rs).
 
 #![no_std]
 #![no_main]

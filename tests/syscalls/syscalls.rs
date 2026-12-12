@@ -661,7 +661,7 @@ macro_rules! same_as_host {
     )*};
 }
 
-same_as_host!(bounds busy regs faultctx bigwrite files locks paths tls writes mmap sharedmap fork exec threads clone3 avx select signals unix badptr ignored bitset spin procpid waitmask maskretry pipehup pty netlink msgtrunc reused fpe int3 deepdirs sigthread reparented);
+same_as_host!(bounds busy regs faultctx bigwrite files locks paths tls writes mmap sharedmap fork exec threads clone3 avx select signals unix badptr ignored bitset spin procpid waitmask maskretry pipehup pty netlink msgtrunc reused fpe int3 deepdirs sigthread reparented sigshared);
 
 /// epoll.rs, given a host server's port and where the host is
 /// (`host_address`, the same in the VM and natively: in the VM, 127.0.0.1

@@ -1,0 +1,4 @@
+exit 0
+a thread that unblocks it takes it: true
+ppoll found the pipe (1); another thread's sleep: -4, it took it: true
+an alarm while this thread runs: it takes it: true, another's sleep: 0
