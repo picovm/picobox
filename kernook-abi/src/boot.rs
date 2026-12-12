@@ -1,10 +1,11 @@
 //! The boot block, and the state the kernel starts in.
 //!
-//! Boot information: a `Boot`, then argc + envc + 2 NUL-terminated
-//! strings: the command, its environment, its working directory, and the
-//! path of the program to run, which the host found on PATH
-//! (`boot_block` writes it, `read_boot` reads it), at HYPERCALL_AREA's
-//! start, which the kernel reads before its first call.
+//! Boot information: a `Boot`, then our init (an ELF file, `Boot::init`
+//! long), which the kernel boots as /.kernook/init, then CONTROL's first
+//! frame (`Boot::control` long), init's (kernook-init: what to run, its
+//! environment, its directory); `boot_block` writes it, `read_boot` reads
+//! it, at HYPERCALL_AREA's start, which the kernel reads before its first
+//! call.
 //!
 //! Last, the CPU state both sides set up: the kernel's segment selectors,
 //! rflags' bits, the extended state (XCR0), and the MSRs the guest may
@@ -26,39 +27,34 @@ pub struct Boot {
     /// The random stream's seed (`nook run --seed`); 0, the default,
     /// leaves the kernel's fixed state as it is.
     pub seed: u32,
-    pub argc: u32,
-    pub envc: u32,
+    /// The lengths of init's file and of CONTROL's first frame, after it.
+    pub init: u32,
+    pub control: u32,
     /// Whether the kernel sends its log on channel LOG (`nook run --log`):
     /// only someone reading it asks, so a run nobody watches spends nothing
     /// on it. 1 or 0: a byte, not a bool, as the host reads a boot block
     /// back from a journal's bytes, where a bool's other values are UB.
     pub log: u8,
-    /// Whether the kernel serves a live environment's commands (`nook run
-    /// -d`): its pid 1 runs the command in the background, then each
-    /// command a request on stdin brings (the kernel's serve.rs). A byte,
-    /// as `log`.
-    pub serve: u8,
     /// RAM, in bytes.
     pub ram: u64,
 }
 
-/// The boot block: `head`, then each of `strings` (the command, its
-/// environment, its working directory, the program's path) NUL-ended,
-/// which no argument or variable can hold.
-pub fn boot_block(head: Boot, strings: impl IntoIterator<Item = impl AsRef<[u8]>>) -> Vec<u8> {
+/// The boot block: `head`, then `init` and `control` (`head` gives their
+/// lengths).
+pub fn boot_block(head: Boot, init: &[u8], control: &[u8]) -> Vec<u8> {
     let mut block = alloc::vec![0; size_of::<Boot>()];
     // SAFETY: a Boot is integers alone (packed: no padding; `log` a byte).
     unsafe { write_head(&mut block, head) };
-    strings.into_iter().for_each(|s| block.extend(s.as_ref().iter().chain(&[0])));
-    block
+    [&block[..], init, control].concat()
 }
 
-/// A boot block's head, and its strings without their NULs (past the
-/// last, the rest of `block`'s bytes as more).
-pub fn read_boot(block: &[u8]) -> (Boot, impl Iterator<Item = &[u8]>) {
+/// A boot block's head, its init, and CONTROL's first frame.
+pub fn read_boot(block: &[u8]) -> (Boot, &[u8], &[u8]) {
     // SAFETY: a Boot is integers alone (packed: no padding; `log` a byte).
-    let head = unsafe { read_head(block) };
-    (head, block[size_of::<Boot>()..].split(|&b| b == 0))
+    let head = unsafe { read_head::<Boot>(block) };
+    let (init, rest) = block[size_of::<Boot>()..].split_at(head.init as usize);
+    let control = &rest[..head.control as usize];
+    (head, init, control)
 }
 
 /// The head at the start of `buf`.
@@ -127,19 +123,16 @@ pub const GUEST_MSRS: [u32; 3] = [MSR_LSTAR, MSR_FS_BASE, MSR_GS_BASE];
 mod tests {
     use super::*;
 
-    /// A boot block reads back as written: its head, and each string, an
-    /// empty one too, then the empty rest.
+    /// A boot block reads back as written: its head, its init, and
+    /// CONTROL's first frame.
     #[test]
     fn boot_block_round_trips() {
-        let head =
-            Boot { meta: 1, boot_time_ns: 2, seed: 3, argc: 2, envc: 1, log: 1, serve: 1, ram: 4 };
-        let block = boot_block(head, ["sh", "", "A=b", "/"]);
-        let (boot, strings) = read_boot(&block);
-        let (meta, time, seed, argc, envc) =
-            (boot.meta, boot.boot_time_ns, boot.seed, boot.argc, boot.envc);
-        assert_eq!((meta, time, seed, argc, envc), (1, 2, 3, 2, 1));
-        assert_eq!((boot.log, boot.serve, boot.ram), (1, 1, 4));
-        let strings: Vec<&[u8]> = strings.collect();
-        assert_eq!(strings, [&b"sh"[..], b"", b"A=b", b"/", b""]);
+        let head = Boot { meta: 1, boot_time_ns: 2, seed: 3, init: 4, control: 2, log: 1, ram: 5 };
+        let block = boot_block(head, b"init", b"rx");
+        let (boot, init, control) = read_boot(&block);
+        let (meta, time, seed, log, ram) =
+            (boot.meta, boot.boot_time_ns, boot.seed, boot.log, boot.ram);
+        assert_eq!((meta, time, seed, log, ram), (1, 2, 3, 1, 5));
+        assert_eq!((init, control), (&b"init"[..], &b"rx"[..]));
     }
 }

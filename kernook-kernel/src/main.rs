@@ -2,8 +2,8 @@
 //! user mode (static or dynamically linked; processes and threads), and
 //! implements their syscalls. The CPU's own code is in arch.rs (its setup;
 //! entry, traps, entering user mode; the VMM enters `_start` there), and
-//! paging.rs. The VMM's boot information (see kernook-abi) gives the
-//! command and its environment.
+//! paging.rs. The VMM's boot information (see kernook-abi) gives our init,
+//! which the kernel boots as pid 1, and what init runs.
 //!
 //! Sections, in order:
 //! - The log macros, `log!` and `missing!`.
@@ -66,7 +66,6 @@ mod process;
 mod pseudo;
 mod pty;
 mod sched;
-mod serve;
 mod signal;
 mod socket;
 mod time;
@@ -169,54 +168,37 @@ pub fn would_block(nonblock: bool) -> u32 {
 
 // ## Boot and the syscalls
 
+/// Where the kernel puts our init, the boot block's (kernook-init).
+const INIT: &[u8] = b"/.kernook/init";
+
 extern "C" fn kmain() -> ! {
     arch::init();
-    let (boot, strings) = read_boot(hypercall::boot_block());
+    let (boot, init, control) = read_boot(hypercall::boot_block());
     time::init_clock(boot.boot_time_ns);
     pseudo::seed(boot.seed);
     // SAFETY: the image's metadata is where the boot block says, whole,
     // and never written while the run lasts.
     let meta = unsafe { kernook_image::tree::Tree::at(phys(boot.ram + boot.meta)) };
     let inodes = frame::init(boot.ram, boot.meta + meta.span() as u64, meta.dinodes.len());
-    // The boot strings: argc arguments, envc environment entries, the cwd,
-    // and the program's path, which the host found on PATH (`kernook::program`;
-    // empty if none: ENOENT).
-    let (argc, envc) = (boot.argc as usize, boot.envc as usize);
-    let mut argv: Vec<Vec<u8>> = strings.take(argc + envc + 2).map(<[u8]>::to_vec).collect();
+    // Copied before the first call, which writes over the boot block.
+    let (init, control) = (init.to_vec(), control.to_vec());
     hypercall::PORT.get().logging = boot.log != 0;
     fs::init(meta, inodes);
+    net::init(control);
     process::init(fd::init());
-    net::init();
     pseudo::init_proc(&meta);
 
-    let program = argv.pop().unwrap();
-    let cwd = argv.pop().unwrap();
-    if let Err(e) = fd::set_cwd(&cwd) {
-        hypercall::output(Stream::Stderr, &[&no_directory(&cwd, e)[..], b"\n"].concat());
-        hypercall::exit(125) // as Docker's run refusing a bad workdir
-    }
-    let envp = argv.split_off(argc);
-    if boot.serve != 0 {
-        serve::start(argv, envp);
-    }
-    let cmd = argv[0].clone();
-    match exec::exec(&program, argv, envp).and_then(|loaded| loaded.ok_or(ENOEXEC)) {
-        Ok((entry, sp)) => arch::enter_user(&Regs::new(entry, sp)),
-        Err(e) => {
-            log!("{}: errno {e}", core::str::from_utf8(&cmd).unwrap_or("?"));
-            hypercall::exit(127) // like a shell's "command not found"
-        }
-    }
-}
-
-/// Why the working directory `cwd` can't be one (`fd::set_cwd`'s error `e`).
-fn no_directory(cwd: &[u8], e: u32) -> Vec<u8> {
-    let why = match e {
-        ENOTDIR => "not a directory".into(),
-        ENOENT => "no such file or directory".into(),
-        _ => alloc::format!("errno {e}"),
+    // Our init, pid 1, with no arguments: what to run is CONTROL's.
+    let dir = fs::mkdir_p(b"/.kernook");
+    let at = |dir| fs::walk_from(fs::Found::Inode(dir), b"init");
+    let Ok(file) = dir.and_then(|dir| fs::create(&at(dir)?, S_IFREG | 0o555, fs::Body::EMPTY_FILE))
+    else {
+        log!("an image with its own /.kernook/init");
+        hypercall::exit(125) // as Docker's run refusing a container it can't make
     };
-    [b"working directory ", cwd, b": ", why.as_bytes()].concat()
+    fs::write(&file, 0, &init).unwrap();
+    let (entry, sp) = exec::exec(INIT, alloc::vec![INIT.to_vec()], Vec::new()).unwrap().unwrap();
+    arch::enter_user(&Regs::new(entry, sp))
 }
 
 /// Called by arch.rs's `syscall_entry` for every syscall. If the syscall
@@ -466,6 +448,6 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_getsockopt => socket::getsockopt(a0, a1, a2, a3, a4),
 
         // Programs often try one and fall back.
-        nr => serve::unknown(regs, nr),
+        nr => Err(missing!(ENOSYS, "syscall {nr}")),
     }
 }

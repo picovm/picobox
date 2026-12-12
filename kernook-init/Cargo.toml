@@ -1,0 +1,13 @@
+[package]
+name = "kernook-init"
+version.workspace = true
+edition.workspace = true
+
+# The guest's init, /.kernook/init (docs/running.md, "init"): a static
+# program built for the bare-metal target, as the test programs are, which
+# kernook embeds (its Cargo.toml's artifact dependency) and the kernel
+# boots as pid 1. Its library is the control protocol's format, which
+# kernook's host side writes and reads too.
+
+[dependencies]
+linux-raw-sys = { version = "0.12.1", default-features = false, features = ["errno", "general", "no_std"] }

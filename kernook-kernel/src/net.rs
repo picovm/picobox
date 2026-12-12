@@ -17,9 +17,10 @@
 use crate::sched::{self, Key};
 use crate::socket::Received;
 use crate::{Global, Result, frame, hypercall, process, would_block};
+use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use core::net::SocketAddr;
-use kernook_abi::{AWAITABLE, Kind, POLL_ROOM, SOCKADDR_IN6_SIZE, inet_addr};
+use kernook_abi::{AWAITABLE, CONTROL, Kind, POLL_ROOM, SOCKADDR_IN6_SIZE, inet_addr};
 use kernook_abi::{Channel, EDGE, FIRST_DIALED, FOREVER, How, Hypercall, MAX_READ, MAX_WRITE};
 use kernook_abi::{FAMILY_LEN, is_own_addr};
 use linux_raw_sys::errno::*;
@@ -28,7 +29,7 @@ use linux_raw_sys::net::*;
 
 // ## Channels
 
-/// The channels dialed, and STDIN, by number (dense: `dial` takes the
+/// The channels dialed, and CONTROL, by number (dense: `dial` takes the
 /// lowest free; None a free one): a POLL lists those asked
 /// about in this order, each once, however many threads (or a poll's fds)
 /// await it, so it never outgrows the request area. One POLL for all a poll's
@@ -69,9 +70,50 @@ pub struct HostChannel {
     pub(crate) id: Channel,
 }
 
-/// STDIN's channel, which a reader of stdin awaits as a socket's.
-pub fn init() {
-    CHANNELS.get().push(Some(Known::default())); // STDIN is 0
+/// What came on CONTROL and isn't read yet: first its first frame, the
+/// boot block's; then each READ's, up to `MAX_READ`, so a shell's `read`
+/// of a run's stdin, a byte a call, is no READ a byte (17 µs each).
+static AHEAD: Global<VecDeque<u8>> = Global::new(VecDeque::new());
+
+/// CONTROL's channel, which its reader awaits as a socket's, its first
+/// frame `first`.
+pub fn init(first: Vec<u8>) {
+    CHANNELS.get().push(Some(Known::default())); // CONTROL is 0
+    *AHEAD.get() = first.into();
+}
+
+/// A read of CONTROL into `out`: what is ahead, else what the host gives;
+/// with nothing yet, awaited as a host socket's read (EAGAIN, or a wait).
+pub fn read_control(out: &mut [u8], nonblock: bool) -> Result<usize> {
+    let ahead = AHEAD.get();
+    // No bytes asked: 0 at once, as Linux's, not a wait for input.
+    if out.is_empty() {
+        return Ok(0);
+    }
+    if ahead.is_empty() {
+        let (n, data) = hypercall::call(&Hypercall::ReadStdin { most: MAX_READ });
+        if n == Err(EAGAIN) {
+            known(CONTROL).response &= !POLLIN; // readable again once a POLL says so
+            awaits(CONTROL, POLLIN);
+            return Err(would_block(nonblock));
+        }
+        ahead.extend(&data[..n?]);
+    }
+    let n = out.len().min(ahead.len());
+    crate::copy_front(ahead, &mut out[..n]);
+    ahead.drain(..n);
+    Ok(n)
+}
+
+/// Whether CONTROL can be read now (bytes ahead, or the last POLL's
+/// response since a read found none), awaited if not: a poll asks nothing
+/// of it, so the read before the idle wait is its last response.
+pub fn control_ready() -> bool {
+    let ready = !AHEAD.get().is_empty() || known(CONTROL).response & POLLIN != 0;
+    if !ready {
+        awaits(CONTROL, POLLIN);
+    }
+    ready
 }
 
 /// Channel `id`'s record in `CHANNELS`.
@@ -124,15 +166,15 @@ impl Drop for HostChannel {
 }
 
 /// Dial on a new channel, the lowest free one, as `call` asks (a stream's
-/// connect goes on); an error dials nothing. No more, STDIN's among them,
+/// connect goes on); an error dials nothing. No more, CONTROL's among them,
 /// than one POLL carries (`POLL_ROOM`): one past them could never be waited
-/// on (a reader of stdin awaits STDIN beside them). Refused as a connect is
+/// on (CONTROL's reader awaits CONTROL beside them). Refused as a connect is
 /// when Linux's local ports run out.
 fn dial(call: impl FnOnce(Channel) -> Hypercall<'static>) -> Result<HostChannel> {
     new_channel(|id| hypercall::call(&call(id)).0).map(|(channel, _)| channel)
 }
 
-/// The first channel past those dialed (STDIN's is one of a POLL's
+/// The first channel past those dialed (CONTROL's is one of a POLL's
 /// places): never waited on, so an accept with none free takes its
 /// connection here only to drop it.
 const PAST_DIALED: u32 = FIRST_DIALED + POLL_ROOM as u32 - 1;

@@ -376,6 +376,26 @@ fn stop_a_busy_environment() {
     assert!(!left.unwrap().success(), "its VM is left running");
 }
 
+/// A command whose client hung up (a harness's timeout) is cancelled
+/// (init's CANCEL: its process group killed), and the environment goes
+/// on: the next command runs, and nothing of the cancelled one is left.
+#[test]
+fn a_cancelled_command_ends_alone() {
+    let id = nook(&["run", "-d", &pinned("busybox")]).trim().to_owned();
+    let endless = nook_command()
+        .args(["exec", &id, "sh", "-c", "sleep 1000 & sleep 1000"])
+        .spawn()
+        .map(Owned::new)
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    drop(endless); // killed, as by the harness's timeout
+    let left = "ps -o args | grep -c '^sleep 1000'";
+    let after = nook_command().args(["exec", &id, "sh", "-c", left]).output().unwrap();
+    nook(&["stop", &id]);
+    let out = String::from_utf8_lossy(&after.stdout);
+    assert_eq!((out.as_ref(), after.status.code()), ("0\n", Some(1))); // grep -c finding none
+}
+
 /// A loop that takes a second or so, as a shell command, and what it
 /// prints.
 const LOOP: (&str, &str) =
@@ -740,21 +760,21 @@ fn exec_options() {
     assert_eq!(String::from_utf8(cat.stdout).unwrap(), "in\n");
 }
 
-/// pid 1 is the kernel's (`init`, as `ps` and /proc/1/cmdline show it),
-/// and an orphan's parent; the image's command runs in the background,
+/// pid 1 is our init (`/.kernook/init`, as `ps` and /proc/1/cmdline show
+/// it), and an orphan's parent; the image's command runs in the background,
 /// its output dropped, the environment living on after it ends, or after
 /// one that isn't there, unsaid.
 #[test]
-fn pid_1_is_the_kernels() {
+fn pid_1_is_our_init() {
     let id = format!("init-{}", std::process::id());
     let entrypoint = "echo out; echo err >&2; echo started > /tmp/e";
     nook(&["run", "-d", "--name", &id, &pinned("busybox"), "sh", "-c", entrypoint]);
-    let script = "cat /proc/1/cmdline; echo; ps -o pid,args | grep -c '^ *1 init'; \
+    let script = "cat /proc/1/cmdline; echo; ps -o pid,args | grep -c '^ *1 /.kernook/init'; \
         (sh -c 'sleep 0.2; grep PPid /proc/self/status' &) ; sleep 0.5; cat /tmp/e";
     let shown = nook_command().args(["exec", &id, "sh", "-c", script]).output().unwrap();
     nook(&["stop", &id]);
     let out = String::from_utf8_lossy(&shown.stdout);
-    assert_eq!(out, "init\0\n1\nPPid:\t1\nstarted\n");
+    assert_eq!(out, "/.kernook/init\0\n1\nPPid:\t1\nstarted\n");
     assert_eq!((shown.stderr.as_slice(), shown.status.code()), (&b""[..], Some(0)));
     let none = nook(&["run", "-d", &pinned("busybox"), "nosuch"]).trim().to_owned();
     let next = nook_command().args(["exec", &none, "echo", "next"]).output().unwrap();
@@ -763,16 +783,21 @@ fn pid_1_is_the_kernels() {
 }
 
 /// A command stuck for good (a thread waiting on a lock it holds, nothing
-/// else to run) ends the environment, as killed (the client sees it gone:
-/// exit code 1): every thread blocked for good ends the VM, by decision
-/// (the repository's rules), as running out of memory does.
+/// else to run) doesn't end the environment: init still awaits CONTROL,
+/// so no thread is blocked for good. Its client waits until it gives up
+/// (a harness's timeout), and the command is then cancelled, the next one
+/// running.
 #[test]
-fn a_stuck_command_ends_the_environment() {
+fn a_stuck_command_is_cancelled() {
     let id = nook(&["run", "-d", &pinned("python")]).trim().to_owned();
     let stuck = "import threading; l = threading.Lock(); l.acquire(); l.acquire()";
-    let status = nook_command().args(["exec", &id, "python3", "-c", stuck]).output().unwrap();
+    let client = nook_command().args(["exec", &id, "python3", "-c", stuck]).spawn();
+    let client = client.map(Owned::new).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1000));
+    drop(client); // killed, as by the harness's timeout
     let after = nook_command().args(["exec", &id, "echo", "alive"]).output().unwrap();
-    assert_eq!((status.status.success(), after.status.success()), (false, false));
+    nook(&["stop", &id]);
+    assert_eq!((after.status.success(), after.stdout.as_slice()), (true, &b"alive\n"[..]));
 }
 
 /// An image reference that starts with `-` is an option nook doesn't

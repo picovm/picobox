@@ -156,10 +156,10 @@ interception.
   readiness, the host's time, and when the host wants memory back (a
   POLL answered early: `memory.md`). Only one call waits (POLL), for time
   to pass or for a host channel. A read of stdin with nothing read ahead
-  asks the host for the next input (a READ on STDIN; `nook run -i`'s
+  asks the host for the next input (a READ on CONTROL; `nook run -i`'s
   host responds when input comes, the VM waiting); with none yet in a
   live environment (-EAGAIN), the thread waits as a host socket's reader does, other
-  threads running, and the idle wait's POLL awaits STDIN among the
+  threads running, and the idle wait's POLL awaits CONTROL among the
   sockets. The guest has no preemption, so it takes an input only
   at a kernel entry: where input arrives is a journaled response at a
   call, exact on replay with no count of work. The guest is a function of
@@ -219,8 +219,8 @@ events into a running machine and must). The code says request and
 response; an input is what a response brings from outside.
 
 A journal is the abi's messages to the guest, in order: the header (the
-image digest, then the boot block, abi's bytes: command, environment,
-directory, start time, seed), then each
+image digest, then the boot block, abi's bytes: start time, seed, and
+init's first frame, the command, environment, and directory), then each
 response from outside (stdin and the network: all that comes in), as the
 guest got it; nothing from the guest, not even its exit. Output is not
 stored: replay produces it again. A replay checks that the run asks for
@@ -445,8 +445,8 @@ Decided (moved from the known gaps, 2026-11-14):
   user).
 - **A command's output can be forged** by a process an earlier command
   left behind: a leftover job holding stdout writes into later commands'
-  output. Its exit code can't be: the kernel sends it out of band
-  (`running.md`), where the sh command server's marker in the
+  output. Its exit code can't be: our init sends it out of band, on
+  EVENTS, which no other process can open (`running.md`), where the sh command server's marker in the
   output could be printed by any process that read its nonce. Guest
   userspace is trusted, so nothing more is built
   for the output; a later change would have closed it.

@@ -529,8 +529,13 @@ fn main() -> u64 {
     // stdout is a pipe (natively the test's own), its link pipe:[N].
     let mut st: stat = unsafe { core::mem::zeroed() };
     guest::syscall3(__NR_fstat, 1, &raw mut st as u64, 0);
-    let link = fd_link(1, &mut [0u8; 64]).starts_with(b"pipe:[");
-    println!("stdout a FIFO {}, its link a pipe's {link}", st.st_mode & S_IFMT == S_IFIFO);
+    // In the VM a socket, the VMM's channel.
+    let mut link = [0u8; 64];
+    let link = fd_link(1, &mut link);
+    let link = link.starts_with(b"pipe:[") || link.starts_with(b"socket:[");
+    let mode = st.st_mode & S_IFMT;
+    let fifo = mode == S_IFIFO || mode == S_IFSOCK;
+    println!("stdout a FIFO {fifo}, its link a pipe's {link}");
     // Closed, for the listing below to fit its buffer.
     guest::close(stdin as u64);
     guest::close(stderr as u64);

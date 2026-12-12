@@ -13,7 +13,7 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 | `arch.rs` | the x86-64 CPU: its setup (GDT, TSS, IDT with Linux's selectors, `syscall`, FPU and AVX state), and entering and leaving the kernel (syscalls, faults, the saved registers) | here, `processes.md` |
 | `paging.rs` | page tables | `memory.md` |
 | `frame.rs` | physical frames and the kernel heap | `memory.md` |
-| `hypercall.rs` | the VMM as the kernel reaches it: the calls, output and stdin (fd 0: `file::Target::Stdin`; 1 and 2: `file::Target::Stdio`), the end, the log | here, `vmm.md` |
+| `hypercall.rs` | the VMM as the kernel reaches it: the calls, output, the end, the log (the VMM's channels from boot are sockets: `socket::boot_channel`, CONTROL's reads `net::read_control`) | here, `vmm.md` |
 | **Memory** | depends on the machine: frames, page tables, and the image's files (`fs.rs`) it maps; and reaches up for the current process's space (`process::mm_slot`) and an fd's file to map (`file::mappable`) | |
 | `mm.rs` | a process's address space: VMAs, `mmap`, page faults, `brk` | `memory.md` |
 | `user.rs` | the kernel's access to the program's memory (Linux's uaccess): what syscalls read and write at the addresses it passes, in place, a copy's fault at a bad address absorbed into the syscall's EFAULT | here |
@@ -23,7 +23,6 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 | `time.rs` | the clocks (virtual time since boot and the boot time; `clock_gettime`, `gettimeofday`, `time`; rdtsc's reading, `tsc`), and timeouts and deadlines read from the program | `time.md` |
 | `exec.rs` | starting a program: its ELF file and first stack; `execve` | here |
 | `signal.rs` | signals | `processes.md` |
-| `serve.rs` | a live environment's commands (`nook run -d`): pid 1 the kernel's, `start` forking the image's command, then a loop of `serve` forking each request's, waiting for it, and sending its exit code on STATUS | `running.md`, `processes.md` |
 | **Files** | depends on processes (whose fds and cwd), memory (the program's buffers), and the machine | |
 | `fs.rs` | the file tree over the image, and path lookup; the syscalls that change a file's names (`mkdir`, `link`, `rename`, ...) or metadata (`chmod`, `chown`, `utimensat`), and `readlink` | `files.md` |
 | `pseudo.rs` | the kernel's own answers, with no storage behind them: the devices (`/dev`'s, named by our layer over the image's) and the random generator behind /dev/urandom, getrandom, and AT_RANDOM (Linux's random.c); `/proc`'s, every name made by the kernel at its lookup (our layer has only /proc, /proc/self, and their constant files: cpuinfo, version, net/dev and net/route, filesystems, and the mount table); and the system's, `uname` (canned bytes, `data/uname.bin`: its release and version are /proc/version's too, as a test checks) and `sysinfo`; route netlink's canned answers (`route`, the dumps in `data/`) | `files.md`, `network.md` |
@@ -50,8 +49,7 @@ it everywhere yet (a known gap: imports not yet by the rule).
 The lowest files (`arch.rs`, `paging.rs`, `frame.rs`, `hypercall.rs`)
 call nothing above them but `main.rs`'s shared items, except the clocks
 (`time.rs`'s: a response's time moves them on, `hypercall::call`, and
-rdtsc reads them, `arch.rs`), stdin's read (`hypercall::stdin_read`
-records the channel its thread waits on with `net::awaits`), where the
+rdtsc reads them, `arch.rs`), where the
 CPU enters the kernel (`arch.rs` hands a page fault to `mm::page_fault`
 and a program's fault to `signal::fault`, and a syscall to `main.rs`'s
 `handle_syscall`) and where they read or write the program's memory
@@ -366,9 +364,8 @@ file's end, SIGBUS's) so kills the process or is skipped, not a panic. It reache
 VMM through `hypercall.rs`: a guest makes hypercalls, of nine kinds, each written by abi's `encode`,
 through the port, one per VM exit, a request and its response
 (`hypercall::call`), and over them output, the run's end, the kernel's log,
-frames given back, waits (`hypercall::wait`), and stdin, which
-`hypercall::stdin_read` keeps ahead of the reads (a live environment's READ on STDIN finds none yet (-EAGAIN) and the reader waits in a POLL, other threads running; only `nook run -i` has the
-VM wait in the READ on STDIN); the network's calls are `net.rs`'s (`network.md`).
+frames given back, and waits (`hypercall::wait`); CONTROL's reads,
+kept ahead of the reader (`net::read_control`), and the network's calls are `net.rs`'s (`network.md`).
 
 `write_struct` copies a value's bytes, padding too, which Rust leaves
 unspecified (a zeroed struct's as well), so a program could read bytes
@@ -379,8 +376,7 @@ left as the caller's bytes, as Linux's.
 
 ## Programs (`exec.rs`)
 
-`exec` runs the program at the path it is given (for the boot command,
-the path the host found on `PATH` in the image's tree, `kernook::program`),
+`exec` runs the program at the path it is given (at boot, our init's, `/.kernook/init`),
 follows a `#!`
 line to its interpreter (4 deep at most, then `ELOOP`), checks the ELF
 file and its interpreter can be loaded (`ENOEXEC` if not, before the old

@@ -75,37 +75,50 @@ at about 500 sockets. A client the server can't accept (out of fds at
 the hard limit) waits while the guest runs on, not ending the
 environment.
 
-The kernel serves the commands itself (`kernook-kernel/src/serve.rs`;
-`Run::serve`, the boot block's `serve`): pid 1 is the kernel's, a page
-of code calling a call of its own, `serve`, in a loop (`init`, as `ps`
-and /proc/1/cmdline show it; an orphan's new parent, which it reaps).
-It starts the environment's own command in the background, found down
-PATH, its stdio /dev/null (its output dropped, as `docker run -d` keeps
-it out of `exec`'s), and then reads requests on its stdin and forks
-each command, its output and errors apart, as `docker exec` keeps them
-(a harness that wants them merged merges them: mini-swe-agent on its
-side, our SWE-bench runner in the command, as SWE-bench's evaluator
-needs). A request is a head (its stdin's length, the strings'
-length), the directory (empty: the environment's) and the arguments,
-each NUL-ended, then the stdin: no escaping, as no shell parses it (a
-NUL in an argument is EINVAL at the client, as execve can't pass one).
-pid 1 forks the image's command first, and no other command waits for
-it. The child finds its program down PATH as a shell does (a
-file with no `#!` that isn't a program runs under /bin/sh), its stdin
-the request's bytes read straight from the VM's stdin and ending where
-they do (none: /dev/null; its fd 0 names its request, `Target::Stdin`,
-so a job an earlier command left holding its stdin reads only its end), in the directory asked for, with the
-environment the boot's and PWD (OLDPWD too after a directory), as the
-sh command server before it gave them (busybox's SHLVL aside). One
-that can't start ends as that shell's did, a line of ours on stderr: 2
-for a directory missing, 127 for a program not found, 126 for one that
-can't run (or `argument list too long`, past execve's room), and an
-empty command 127. When the command ends (128 + the signal for one killed, as a
-shell reports it), pid 1 sends its exit code on STATUS (`Stream::Status`),
-out of band: no output can forge it, as a marker in the output could be
-(the sh command server's nonce was readable in /proc/1/cmdline). The
-stdin the command didn't read is dropped, the kernel's read ahead and
-the rest the host holds (`Server::exited`). The client side is `kernook::env`'s: an `Env`
+Our init serves the commands (`kernook-init`): a small static
+program of ours, which nook carries (`kernook::INIT`, built for the
+bare-metal target as the kernel is) in the boot block, and the kernel
+writes to `/.kernook/init` and boots as pid 1 with no arguments (as
+`ps` and /proc/1/cmdline show it; an orphan's new parent, which it
+reaps). Its fds are the VM's channels from boot, as sockets: 0 CONTROL
+(channel 0), 1 and 2 stdout and stderr, 3 EVENTS (channel 4); 0 and 3
+close-on-exec, and /proc/<pid>/fd is the caller's alone, so no other
+process can reach CONTROL or EVENTS. CONTROL brings frames (a type byte, a u32 length, the payload;
+`kernook-init/src/lib.rs`): the first, the boot block's, is the run's
+own command, its environment and its directory, `RUN` for `nook run`
+(init makes the directory if missing, then execs the program in its own
+place, pid 1 as under docker, the rest of CONTROL its stdin) or `SERVE`
+for `nook run -d` (`Run::serve`). Serving, init starts the
+environment's own command in the background, found down PATH, its
+stdio /dev/null (its output dropped, as `docker run -d` keeps it out of
+`exec`'s), and then reads an `EXEC` frame for each command: the
+directory (empty: the environment's), the arguments and variables to
+add (none from today's clients), each NUL-ended, then the stdin: no
+escaping, as no shell parses it (a NUL in an argument is EINVAL at the
+client, as execve can't pass one). No command waits for the image's.
+Each command is a vfork'd child (`SPAWN`; fork took more instructions)
+in a process group of its own, its fds 1 and 2 init's, the stdout and
+stderr channels, its output and errors apart, as `docker exec` keeps
+them (a harness that wants them merged merges them: mini-swe-agent on
+its side, our SWE-bench runner in the command, as SWE-bench's evaluator
+needs). Its stdin is a pipe of its own, which init fills from the frame
+as the command reads (none: /dev/null), so a job an earlier command left
+holding its stdin reads its end, never a later command's. It runs in the
+directory asked for, with the environment's variables (Docker's: no
+PWD or OLDPWD of ours; busybox sh's SHLVL is its own), found down PATH
+as execvp finds it. One that can't start ends with Docker's codes,
+unsaid: 2 for a directory missing, 127 for a program not found (or no
+command), 126 for one that can't run (a file with no `#!` that is no
+program too: no /bin/sh retry, as runc's). When it ends (128 + the
+signal for one killed, as a shell reports it), init sends an `EXITED`
+frame with its code on EVENTS (`Stream::Events`), out of band: no output
+can forge it, as a marker in the output could be (the sh command
+server's nonce was readable in /proc/1/cmdline). A command whose client
+hangs up (a harness's timeout, a killed `nook exec`) is cancelled: the
+server, polling the client while the command runs, gives init a `CANCEL`,
+and init kills the command's process group; the environment goes on.
+At CONTROL's end (a stop) init sends the image's command SIGTERM, gives
+it a second, and exits, which ends the VM. The client side is `kernook::env`'s: an `Env`
 (`Env::open`, `<id>.sock`) runs commands (`exec`), copies (`branch`, an
 `Env`; `snapshot`, a `Snapshot`, below), checkpoints, and stops, a
 request on the control socket each, and a `Snapshot` (`Snapshot::open`,
@@ -121,7 +134,7 @@ whose read fails is dropped too), and gets its output and errors in chunks, each
 order the command wrote them (deterministic, as all the guest does: so
 a client merging the two gets their true interleaving), then its exit
 code (`nook exec`'s own) and the journal position after the command:
-the responses the VM had been given when the kernel sent the exit
+the responses the VM had been given when init sent the exit
 (`Server::at`, counted by `Source::responded` at each; a copy's goes on
 from its original's, and a replayed start's from the replay's), so
 `nook branch <journal> --at` that position starts as the command left
@@ -145,9 +158,9 @@ main process, so harnesses give it one that waits (`sleep 2h`, `tail -f
 python:3-slim` is enough, the image's `python3` exiting at once.
 
 Commands run one at a time, in arrival order. While the server waits for
-the next one, the guest runs on: its read of stdin finds no
-command yet (the stdin READ's -EAGAIN) and waits as a host socket's read does,
-the idle wait's POLL awaiting STDIN (the server's listening socket) and
+the next one, the guest runs on: init's read of CONTROL finds no
+command yet (the READ's -EAGAIN) and waits as a host socket's read does,
+the idle wait's POLL awaiting CONTROL (the server's listening socket) and
 taking real time to the soonest deadline, so a job in the background
 (an entrypoint's setup, a pane's command under tmux, a daemon's timer)
 runs while the model thinks, its sleeps taking real time; with nothing
@@ -162,8 +175,8 @@ busy job runs beside the wait). A job that makes no syscalls holds out
 the next command, a branch, a snapshot, a checkpoint, and a stop's
 request (a known gap), until `nook stop` kills it. What a background job
 writes to the console between commands goes to the next command's output. A command a
-client gave up on (a harness's timeout) runs to its end, its output
-dropped, and the commands after it wait. One that never ends (a server,
+client gave up on (a harness's timeout) is cancelled (above); one whose
+client waits and that never ends (a server,
 a loop) would hold the environment, so `nook stop` gives an environment a
 second to take its request and then kills its process (the socket's
 owner, as a pidfd from `SO_PEERPIDFD`, so the kill can't reach another
@@ -189,9 +202,7 @@ evidence of what killed it. The VM's teardown
 it: for those milliseconds the stopped VM's memory is still the host's
 (no other VM's: each is its own process's). So stop's answer means the name is free, the socket gone and the journal
 whole, not that the process has exited: a caller that needs that waits on
-its pid. Ending just the command would need the host to
-signal the guest while it runs, which the boundary has no way to do:
-only the guest makes requests.
+its pid.
 
 ## The control socket (`run/<id>.sock`)
 
@@ -215,15 +226,15 @@ numbers are little-endian:
 | checkpoint | `c` | the checkpoint's stream (`checkpoint.rs`), ending in `checkpoint::END`; cut short if refused (unrecorded) or failed |
 | stop | `s` | `t` once the server takes it, then `s` once the journal is whole and the socket gone |
 
-A snapshot's socket takes `b` and `s` alone. An exec's body is the
-kernel's request (above, `request`): its stdin's length (u64) and the
-strings' length (u32), the directory (empty: the environment's) and the
-arguments, each NUL-ended, then the stdin. A body
+A snapshot's socket takes `b` and `s` alone. An exec's body is
+init's EXEC frame (above, `request`). While its command runs the server
+watches the client for a hangup (`Command`'s epoll), and accepts no
+other. A body
 shorter than its length (its client killed while writing) is dropped,
 and a request the server doesn't know closes with no reply. The exit
-code is the command's, as STATUS brought it, and `nook exec` exits with
+code is the command's, as EVENTS brought it, and `nook exec` exits with
 its low byte, as the Python binding returns it. The position counts the
-responses the VM had been given when the kernel sent the exit
+responses the VM had been given when init sent the exit
 (`Server::at`), what `nook branch <journal> --at` takes (above): a count
 of that run's responses, not the same for one command sent by two
 clients (how the request's bytes reach the guest, in how many POLLs and
@@ -278,11 +289,11 @@ same name. There is no restore in place (Snapshot's branch, below).
 
 `nook branch <id>` copies a live environment between commands: the copy is a
 new environment, with a new id and socket, in the state the original was
-in, and the two go on apart. The environment stops at pid 1's read
-of its next request (`serve.rs`): its `Server` responds to it with -EAGAIN, nothing yet, and
+in, and the two go on apart. The environment stops at init's read
+of its next request: its `Server` responds to it with -EAGAIN, nothing yet, and
 stops the VM (its `stdin`'s `None`), so each side goes on waiting for a
 command, the journal holding that response as any.
-Asked for while a busy job runs, the request wakes pid 1's read at
+Asked for while a busy job runs, the request wakes init's read at
 the next look, as a command does (above), and the read runs once the
 threads ahead of it have had their turns: up to a slice of 1,000
 syscalls each (1.7 ms of busybox `echo`s). `serve` reads the vCPU's state (`Vm::save`) and forks the host process:

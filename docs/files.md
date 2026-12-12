@@ -239,16 +239,14 @@ the one thing every kind has) and a `Target`: a file of the tree (its
 inode and position, `Target::File`), a directory
 (its inode, position, and listing's last name, `Target::Dir`; the kind
 fixed at the open), or an object no path names, which has no inode, no
-dinode, and no inode number of the tree's: a VMM channel's end (fd 0 to
-2's), a pipe's end, a socket, a pseudo-terminal's end, an eventfd, or an
+dinode, and no inode number of the tree's: a pipe's end, a socket, a pseudo-terminal's end, an eventfd, or an
 epoll, each kind's state its own. An object's fstat is made from its kind, as
-Linux's anonymous inode answers (`OpenFile::object_stat`): a channel a
-pipe of its own (`S_IFIFO` 0600, its link `pipe:[N]`), a pipe's end its
+Linux's anonymous inode answers (`OpenFile::object_stat`): a pipe's end its
 pipe's (`S_IFIFO` 0600, one number for both its ends, as Linux's: given
 from a counter of its own as the pipe is made, `file::object_ino`, from
 2^32 up, not its address, so a run's numbers don't depend on the heap's
 layout and no kernel address shows), a socket its own (`S_IFSOCK` 0777,
-counted too, its link `socket:[N]`), a terminal's master the pipe it
+counted too, its link `socket:[N]`; the VMM's channels too, below), a terminal's master the pipe it
 reads's, an eventfd
 or an epoll `S_IFREG` 0600, one name, no size, time 0, and one number for them all
 (Linux's one inode), past any tree file's. A change of its mode, ids,
@@ -261,10 +259,8 @@ An open file's operations (`OpenFile`'s
 reading, writing, readiness, `FIONREAD`'s count, room for a write) each
 match once on its target, then a tree file's on its inode's kind, and call that kind's own code, beside its
 type: a regular file's `Inode` methods over its `Pages` in `fs.rs`, a
-device's `dev_read` in `pseudo.rs`, a VMM channel's (fd 0's
-`Target::Stdin`, through `serve::stdin_read`; fd 1's and 2's
-`Target::Stdio`) in `hypercall.rs`, a pipe's `PipeEnd` in `pipe.rs`, a socket's in
-`socket.rs`, an eventfd's `EventFd` in `poll.rs`; what a kind can't do
+device's `dev_read` in `pseudo.rs`, a pipe's `PipeEnd` in `pipe.rs`, a
+socket's (a VMM channel's too) in `socket.rs`, an eventfd's `EventFd` in `poll.rs`; what a kind can't do
 fails as Linux's (a directory's read, /proc's too, and an open to write
 are `EISDIR`; an epoll fd's read and write `EINVAL`), never a silent end
 of file or a write taken. An open file keeps the flags `F_GETFL` gives,
@@ -279,20 +275,24 @@ leaves garbage there).
 
 ### Stdin and fds
 
-fd 0 is the VMM's channel `STDIN` (`FIONREAD` on it is `ENOTTY`), at
-its end at once for a run with none (`nook run` without `-i`:
-a known difference from Linux): a read of 0 bytes is 0 at once, and one that
-finds nothing ahead is a READ on STDIN, the guest asking for its next
-input; with none yet (-EAGAIN) the reader waits on STDIN as on a host
-socket, other threads running (`running.md`), O_NONBLOCK ignored
-since poll says stdin is always readable. The READ on STDIN brings what
-the host read, up to `MAX_READ`, and the kernel keeps what the read didn't
-take for the next (`hypercall::stdin_read`): a shell's `read` takes a byte at
-a time, and a call each cost a live environment's command 17 us a byte
-(a 10 KB argument 67 ms without it, 9 with: the measurements). What came is all a
-journal needs, the guest asking the same in replay. 1 and 2 are WRITEs on the VMM's
-`STDOUT` and `STDERR`, kept apart as `docker run` keeps them, each like
-a pipe, as without `-t`.
+pid 1's (our init's) fds are the VMM's channels from boot, each a Unix
+stream socket (`socket::boot_channel`, `S_IFSOCK`; a known difference from Linux): 0 is
+CONTROL, read as a host socket's stream is (`net::read_control`), its
+first frame the boot block's, then what a READ on CONTROL brings (up
+to `MAX_READ`), kept ahead of the reader: a shell's `read` takes a byte
+a call, and a READ each cost 17 us a byte; with none yet
+(-EAGAIN) the reader waits on CONTROL as on a host socket, other
+threads running (`running.md`), or with O_NONBLOCK gets EAGAIN,
+and a poll asks the host whether it is readable (its channel is
+CONTROL). What came is all a journal needs, the guest asking the same
+in replay. 1, 2 and 3 are WRITEs on the VMM's `STDOUT`, `STDERR`, and
+`EVENTS`, all taken, kept apart as `docker run` keeps stdout and stderr,
+as without `-t`. A program run by `nook run` has 0 to 2 as init left
+them (0 the rest of CONTROL: its stdin); a live environment's command,
+1 and 2, and 0 a pipe of its own. /proc/self/fd/1 and 2 (`/dev/stdout`,
+`/dev/stderr`) and 0 (`/dev/stdin`) open as the same socket again
+(`socket::reopens`; another socket's is `ENXIO`, as Linux's). /proc has
+no other process's fds, so nothing but init reaches its CONTROL and EVENTS.
 
 ### Copy calls
 

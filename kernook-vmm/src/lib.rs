@@ -838,7 +838,7 @@ mod tests {
         assert!(fits(hangup, 0, 0, 0) && !fits(hangup, 0, 1, 0));
     }
 
-    /// An accept answered with 0 is refused: channel 0 is STDIN, never
+    /// An accept answered with 0 is refused: channel 0 is CONTROL, never
     /// one an accept names.
     #[test]
     fn an_accept_never_answers_stdin() {

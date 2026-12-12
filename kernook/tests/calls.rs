@@ -1,6 +1,6 @@
 //! The calls as a live host responds to them (`Live`'s `Host::respond`): stdin,
 //! and the dialed channels as host sockets (`Net`). A POLL waits, for time
-//! or a channel (STDIN too); a read of stdin is responded to by `Source::stdin` (here
+//! or a channel (CONTROL too); a read of stdin is responded to by `Source::stdin` (here
 //! at once, -EAGAIN for none yet); only responses that bring something from
 //! outside carry the host's time.
 
@@ -96,7 +96,7 @@ impl Source for Piped {
 }
 
 /// A read of stdin with nothing yet is -EAGAIN at once, with no time; a
-/// POLL for STDIN waits until something comes, then says it is
+/// POLL for CONTROL waits until something comes, then says it is
 /// readable, and the read takes it.
 #[test]
 fn stdin_is_waited_for() {
@@ -110,16 +110,16 @@ fn stdin_is_waited_for() {
         assert_eq!(unsafe { libc::write(fds[1], b"hi".as_ptr().cast(), 2) }, 2);
     });
     // Answered once the bytes came (no events, had it answered before).
-    let (_, _, events) = call(&mut host, wait(STDIN, libc::POLLIN));
+    let (_, _, events) = call(&mut host, wait(CONTROL, libc::POLLIN));
     assert_eq!(events, (libc::POLLIN as u32).to_le_bytes());
     assert_eq!(call(&mut host, read).2, b"hi");
     writer.join().unwrap();
 }
 
-/// A POLL for STDIN up to `timeout`, telling the host `freed` frames
+/// A POLL for CONTROL up to `timeout`, telling the host `freed` frames
 /// went free: its result, and the pair's events.
 fn wait_freed(host: &mut Live<Piped>, timeout: u64, freed: u32) -> (i64, Vec<u8>) {
-    let interests = &pair(STDIN, libc::POLLIN);
+    let interests = &pair(CONTROL, libc::POLLIN);
     let (result, _, events) =
         call(host, Hypercall::Poll { timeout, free_frames: freed, interests });
     (result, events)
@@ -190,7 +190,7 @@ fn request(op: u32, channel: u32, arg: u32, flags: u32, data: &[u8]) -> Vec<u8> 
 /// with one cut short, is no `Hypercall`, and ends the VM.
 #[test]
 fn a_wait_of_whole_pairs_only() {
-    let [pair] = pair(STDIN, libc::POLLIN);
+    let [pair] = pair(CONTROL, libc::POLLIN);
     for listed in [&[][..], &pair[..4], &[&pair[..], &pair[..4]].concat()] {
         let wait = request(POLL, 0, 0, 0, &[&FOREVER.to_le_bytes()[..], listed].concat());
         assert!(Hypercall::decode(&wait).is_err_and(|e| e.contains("never makes")), "{listed:?}");

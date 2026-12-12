@@ -21,7 +21,7 @@ const MAX_INTERPRETERS: u32 = 4;
 /// its NUL, and its pointer), a quarter of the stack rlimit: glibc's
 /// ARG_MAX, by which xargs sizes its batches. Past it, the new program's
 /// stack would outgrow its VMA.
-pub const ARG_ROOM: usize = mm::STACK_SIZE as usize / 4;
+const ARG_ROOM: usize = mm::STACK_SIZE as usize / 4;
 
 pub fn execve(regs: &mut Regs, path: u64, argv: u64, envp: u64) -> Result<u64> {
     let mut room = ARG_ROOM;

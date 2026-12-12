@@ -254,6 +254,7 @@ dependencies = [
  "flate2",
  "kernook-abi",
  "kernook-image",
+ "kernook-init",
  "kernook-kernel",
  "kernook-vmm",
  "libc",
@@ -304,6 +305,13 @@ version = "0.1.0"
 dependencies = [
  "kernook-abi",
  "serde",
+]
+
+[[package]]
+name = "kernook-init"
+version = "0.1.0"
+dependencies = [
+ "linux-raw-sys",
 ]
 
 [[package]]

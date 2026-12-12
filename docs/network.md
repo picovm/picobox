@@ -177,7 +177,7 @@ thread waits on while it blocks, and the VMM waits for what the blocked
 threads wait on when no thread can run (`wait`: a POLL with the earliest
 timeout, so time passes for real only while a program waits on a
 channel; each channel once, for all its threads' events). There are
-only as many channels as one POLL carries, 8,191, STDIN among them (a
+only as many channels as one POLL carries, 8,191, CONTROL among them (a
 reader of stdin awaits it beside them), so 8,190 dialed: a dial past them is
 `EADDRNOTAVAIL`, as a connect when local ports run out, logged as
 missing (`manychannels.rs`), so a wait asks for

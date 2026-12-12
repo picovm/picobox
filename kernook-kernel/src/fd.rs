@@ -48,14 +48,13 @@ pub struct Files {
     pub nofile: usize,
 }
 
-/// stdin, stdout, and stderr are the VMM's channels (pipes, as under
-/// `docker run -i` without `-t`), stdin at its end at once for a run with
-/// none.
+/// pid 1's, our init's: the VMM's channels as sockets
+/// (`socket::boot_channel`), 0 CONTROL and 3 EVENTS close-on-exec, 1 and 2
+/// stdout and stderr.
 pub fn init() -> Files {
-    let fd = |target, flags| Some(Fd { file: open_file(target, flags), cloexec: false });
-    let out = |channel| fd(Target::Stdio(channel), O_WRONLY);
+    let fd = |channel, cloexec| Some(Fd { file: crate::socket::boot_channel(channel), cloexec });
     Files {
-        fds: alloc::vec![fd(Target::Stdin(0), O_RDONLY), out(STDOUT), out(STDERR)],
+        fds: alloc::vec![fd(CONTROL, true), fd(STDOUT, false), fd(STDERR, false), fd(EVENTS, true)],
         cwd: fs::tree_root(),
         root: fs::tree_root(),
         umask: 0o022,
@@ -227,12 +226,6 @@ pub fn getcwd(buf: u64, size: u64) -> Result<u64> {
     }
     user::bytes_mut(buf, path.len())?.copy_from_slice(&path);
     Ok(path.len() as u64)
-}
-
-/// The working directory at boot, created if missing, as docker does.
-pub fn set_cwd(path: &[u8]) -> Result<()> {
-    files().cwd = fs::mkdir_p(path)?;
-    Ok(())
 }
 
 pub fn cwd() -> InodeRef {

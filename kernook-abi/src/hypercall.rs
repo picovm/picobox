@@ -63,14 +63,15 @@ pub const SOCKADDR_IN6_SIZE: usize = 28;
 const RESPONSE_AREA: usize = 64 << 10;
 
 /// The channels there from boot; dialed ones are numbered from
-/// FIRST_DIALED, at most POLL_ROOM of them with STDIN (as many as one POLL
-/// lists, after its timeout).
-pub const STDIN: u32 = 0;
+/// FIRST_DIALED, at most POLL_ROOM of them with CONTROL (as many as one POLL
+/// lists, after its timeout). CONTROL: a live environment's frames, and a
+/// run's stdin after its first (kernook-init's), our init's fd 0.
+pub const CONTROL: u32 = 0;
 pub const STDOUT: u32 = 1;
 pub const STDERR: u32 = 2;
 pub const LOG: u32 = 3;
-/// A live environment's commands' exit codes (`Stream::Status`).
-pub const STATUS: u32 = 4;
+/// Our init's frames back (kernook-init's: a command's exit), its fd 3.
+pub const EVENTS: u32 = 4;
 pub const FIRST_DIALED: u32 = 5;
 pub const POLL_ROOM: usize = (MAX_WRITE - size_of::<u64>()) / PAIR_SIZE;
 /// A POLL's pair: a channel and its events, u32s.
@@ -123,10 +124,9 @@ pub enum Stream {
     Stdout = STDOUT as isize,
     Stderr = STDERR as isize,
     Log = LOG as isize,
-    /// A served command's exit code, an i32 (its own, or 128 + the signal
-    /// that killed it), after its output: out of band, so no output can
-    /// forge it.
-    Status = STATUS as isize,
+    /// Init's frames (a command's exit), out of band: no output can forge
+    /// them.
+    Events = EVENTS as isize,
 }
 
 /// What a HANGUP ends: a direction, Linux's SHUT_RD, SHUT_WR, and SHUT_RDWR
@@ -163,7 +163,7 @@ enum Fixed {
 /// events) pairs, u32s, each channel once, and the `free_frames` since the
 /// last give-back (the host's policy's); `Release` gives back 2 MiB pages,
 /// by address. A READ or WRITE on a channel from boot has that channel's
-/// rules: `ReadStdin` reads STDIN (no peek), and `WriteOutput` writes a
+/// rules: `ReadStdin` reads CONTROL (no peek), and `WriteOutput` writes a
 /// `Stream` (no address). `Panic` is an EXIT whose code is `KERNEL_PANIC`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Hypercall<'a> {
@@ -222,7 +222,7 @@ impl Hypercall<'_> {
             }
             Listen { channel, port } => (LISTEN, channel.0, port.into(), 0, Fixed::None, none),
             Accept { listener, into } => (ACCEPT, listener.0, into.0, 0, Fixed::None, none),
-            ReadStdin { most } => (READ, STDIN, most as u32, 0, Fixed::None, none),
+            ReadStdin { most } => (READ, CONTROL, most as u32, 0, Fixed::None, none),
             Read { channel, most, peek } => {
                 (READ, channel.0, most as u32, peek as u32, Fixed::None, none)
             }
@@ -270,14 +270,14 @@ impl Hypercall<'_> {
                 LISTEN => Listen { channel: channel?, port: arg.try_into().ok()? },
                 ACCEPT => Accept { listener: channel?, into: Channel::new(arg)? },
                 // Stdin's reads: no peek.
-                READ if number == STDIN && flags == 0 => ReadStdin { most: most? },
+                READ if number == CONTROL && flags == 0 => ReadStdin { most: most? },
                 READ if flags <= 1 => Read { channel: channel?, most: most?, peek: flags == 1 },
                 // Output's writes: no address.
                 WRITE => match (number, flags) {
                     (STDOUT, 0) => WriteOutput { stream: Stream::Stdout, bytes: data },
                     (STDERR, 0) => WriteOutput { stream: Stream::Stderr, bytes: data },
                     (LOG, 0) => WriteOutput { stream: Stream::Log, bytes: data },
-                    (STATUS, 0) => WriteOutput { stream: Stream::Status, bytes: data },
+                    (EVENTS, 0) => WriteOutput { stream: Stream::Events, bytes: data },
                     (_, 0) => Write { channel: channel?, to: None, bytes: data },
                     (_, TO) => {
                         let to = inet_addr(data)?;
@@ -295,7 +295,7 @@ impl Hypercall<'_> {
                     let (interests, []) = pairs.as_chunks() else { return None };
                     let awaitable = |pair: &[u8; PAIR_SIZE]| {
                         let (number, events) = interest(pair);
-                        let known = number == STDIN || Channel::new(number).is_some();
+                        let known = number == CONTROL || Channel::new(number).is_some();
                         known && events & !AWAITABLE == 0
                     };
                     if interests.is_empty() || !interests.iter().all(awaitable) {
@@ -508,10 +508,10 @@ mod tests {
         let d = FIRST_DIALED;
         assert!(request(DIAL, d, 0, 3, &[]) && request(DIAL, d, 0, UDP, &[1, 0, 0, 0]));
         assert!(request(HANGUP, d, 0, 4, &[]) && request(READ, d, 0, 2, &[]));
-        assert!(request(LISTEN, d, 1 << 16, 0, &[]) && request(ACCEPT, d, STDIN, 0, &[]));
-        assert!(request(READ, STDIN, 0, 1, &[]) && request(READ, STDOUT, 0, 0, &[]));
+        assert!(request(LISTEN, d, 1 << 16, 0, &[]) && request(ACCEPT, d, CONTROL, 0, &[]));
+        assert!(request(READ, CONTROL, 0, 1, &[]) && request(READ, STDOUT, 0, 0, &[]));
         let to = sockaddr("10.0.0.1:53".parse().unwrap());
-        assert!(request(WRITE, STDIN, 0, 0, b"x") && request(WRITE, STDOUT, 0, TO, &to));
+        assert!(request(WRITE, CONTROL, 0, 0, b"x") && request(WRITE, STDOUT, 0, TO, &to));
         assert!(request(WRITE, d, 0, TO, &to[..15]) && request(WRITE, d, 0, 2, b"x"));
         assert!(request(WRITE, STDERR, 0, TO, &to) && request(WRITE, LOG, 0, TO, &to));
         assert!(request(DIAL, d, 0, TCP | IPV6, &to));
@@ -532,7 +532,7 @@ mod tests {
         assert_eq!(&buf[..len], &want[..]);
         let pairs = [[0, 0, 0, 0, 1, 0, 0, 0]];
         let len = Poll { timeout: 7, free_frames: 3, interests: &pairs }.encode(&mut buf);
-        let want = [words(&[POLL, 0, 3, 0, 7, 0, STDIN, 1])].concat();
+        let want = [words(&[POLL, 0, 3, 0, 7, 0, CONTROL, 1])].concat();
         assert_eq!(&buf[..len], &want[..]);
         let len = WriteOutput { stream: Stream::Stderr, bytes: b"e" }.encode(&mut buf);
         assert_eq!(&buf[..len], &[words(&[WRITE, STDERR, 0, 0]), b"e".to_vec()].concat()[..]);

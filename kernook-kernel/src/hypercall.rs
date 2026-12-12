@@ -1,16 +1,13 @@
 //! The VMM, as the kernel sees it: its calls through the call area (`Shared`)
-//! and HYPERCALL_PORT (see kernook-abi), output, stdin, the end of the run, and the
+//! and HYPERCALL_PORT (see kernook-abi), output, the end of the run, and the
 //! kernel's own log and panics. The network's calls are net.rs's.
 
-use crate::{Global, Result, frame, net, phys, time};
-use alloc::collections::VecDeque;
+use crate::{Global, Result, frame, phys, time};
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
 use core::panic::PanicInfo;
-use kernook_abi::{HYPERCALL_AREA, Hypercall, MAX_READ, MAX_WRITE, RESPONSE_HEAD, Response};
-use kernook_abi::{STDIN, Shared, Stream};
-use linux_raw_sys::errno::EAGAIN;
-use linux_raw_sys::general::POLLIN;
+use kernook_abi::{HYPERCALL_AREA, Hypercall, MAX_WRITE, RESPONSE_HEAD, Response};
+use kernook_abi::{Shared, Stream};
 
 // ## The calls
 
@@ -19,10 +16,6 @@ pub struct Port {
     /// A POLL's pairs, built here and copied into the request: kept, so a
     /// POLL takes nothing from the heap once it has room for its pairs.
     interests: Vec<[u8; 8]> = Vec::new(),
-    /// Stdin that came and isn't read yet: a shell's `read` takes a byte
-    /// at a time (it must not take past the line), and a READ on STDIN each
-    /// cost 17 µs a byte of a live environment's command.
-    stdin_ahead: VecDeque<u8> = VecDeque::new(),
     /// Whether the kernel logs (the boot block's `log`).
     pub logging: bool = false,
     /// The hashes of what `missing` has logged: a table, not a set of
@@ -94,7 +87,7 @@ pub fn wait(timeout: u64, channels: impl Iterator<Item = (u32, u32)>) -> (u64, &
     (waited.unwrap() as u64, &response.as_chunks::<4>().0[..interests.len()])
 }
 
-/// Bytes out on STDOUT, STDERR, or LOG, all taken, a WRITE per
+/// Bytes out on STDOUT, STDERR, EVENTS, or LOG, all taken, a WRITE per
 /// request area full.
 pub fn output(stream: Stream, bytes: &[u8]) {
     for bytes in bytes.chunks(MAX_WRITE) {
@@ -107,34 +100,6 @@ pub fn give_back(pages: &[[u8; 8]]) {
     for pages in pages.chunks(MAX_WRITE / 8) {
         let _ = call(&Hypercall::Release { pages });
     }
-}
-
-// ## Stdin
-
-/// Read stdin into `buf`: 0 at its end. With nothing ahead, the READ on STDIN
-/// finds none yet (-EAGAIN) and the thread waits as a host socket's reader
-/// does, the idle wait's POLL awaiting STDIN (`net::wait`), other threads
-/// running meanwhile. O_NONBLOCK is ignored: a poll says stdin is always
-/// readable, so a non-blocking reader would spin.
-pub fn stdin_read(buf: &mut [u8]) -> Result<usize> {
-    let ahead = &mut PORT.get().stdin_ahead;
-    if ahead.is_empty() {
-        let (n, data) = call(&Hypercall::ReadStdin { most: MAX_READ });
-        if n == Err(EAGAIN) {
-            net::awaits(STDIN, POLLIN);
-            return Err(crate::BLOCK);
-        }
-        ahead.extend(&data[..n.unwrap()]);
-    }
-    let n = buf.len().min(ahead.len());
-    crate::copy_front(ahead, &mut buf[..n]);
-    ahead.drain(..n);
-    Ok(n)
-}
-
-/// Drop the stdin read ahead: a served command's that it never read.
-pub fn drop_stdin_ahead() {
-    PORT.get().stdin_ahead.clear();
 }
 
 // ## The end of the run

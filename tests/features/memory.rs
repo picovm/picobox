@@ -582,7 +582,7 @@ print(mapped, same, free() - before)";
 fn refused(code: &[u8]) -> String {
     let memory = 64 << 20;
     let run = Run { ram: memory, ..test_run(&[], &[], "/") };
-    let boot = run.boot_block(0, false, "");
+    let boot = run.boot_block(0, false, &[]);
     // The "kernel" in a file, page-padded, as a VM maps it (`Vm::new`).
     let thread = std::thread::current().id();
     let path = std::env::temp_dir().join(format!("nook-refused-{}-{thread:?}", std::process::id()));

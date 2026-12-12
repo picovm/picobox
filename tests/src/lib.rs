@@ -81,10 +81,10 @@ impl Source for Captured {
             Stream::Stdout => &mut self.output,
             Stream::Stderr => &mut self.errors,
             Stream::Log => &mut self.log,
-            // A served command's end, shown in the output as a line of its
+            // A served command's end (init's EXITED frame), shown in the output as a line of its
             // own (the real host's is out of band: `kernook::env`).
-            Stream::Status => {
-                let code = i32::from_le_bytes(bytes.try_into().unwrap());
+            Stream::Events => {
+                let code = i32::from_le_bytes(bytes[bytes.len() - 4..].try_into().unwrap()); // EXITED's
                 self.output.extend(format!("= {code}\n").as_bytes());
                 return Ok(());
             }

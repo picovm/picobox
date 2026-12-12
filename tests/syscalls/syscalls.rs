@@ -738,7 +738,7 @@ fn inet() {
 
 /// A host whose stdin never has anything yet (`Host::input`, a pipe never
 /// written, its writer kept so it never reads as ended): a reader of it
-/// awaits STDIN in the idle wait's POLL.
+/// awaits CONTROL in the idle wait's POLL.
 struct NothingYet {
     captured: Captured,
     input: io::PipeReader,
@@ -778,10 +778,10 @@ fn zeroread() {
 }
 
 /// Only in the VM: natively nothing is refused (Linux has no such limit).
-/// 810 refusals, not 9,000 less 8,191 (POLL_ROOM): STDIN's entry takes one of the
+/// 810 refusals, not 9,000 less 8,191 (POLL_ROOM): CONTROL's entry takes one of the
 /// POLL's places (a fact of the design), so a blocked stdin reader beside
 /// every channel awaited still fits (it overran the POLL, a kernel panic,
-/// when STDIN's place wasn't counted). Logged once.
+/// when CONTROL's place wasn't counted). Logged once.
 #[test]
 fn manychannels() {
     let header = Header { image: String::new(), run: test_run(&["/prog"], &[], "/") };

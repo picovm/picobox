@@ -60,13 +60,13 @@ impl Parent {
 /// `header` as a journal's first record, framed by its length (u32): the
 /// image, NUL-ended, then the boot block the run hands its guest first
 /// (abi's bytes, `Run::boot_block`), but for three fields that aren't the
-/// run's: the metadata's place and the program's path (the image gives
-/// both: a replay finds them again) and the log level (a replay logs as it
-/// asks), each 0 or empty; then `parent`'s name, NUL-ended, and
+/// run's: the metadata's place (the image gives it: a replay finds it
+/// again), our init (the nook's, `INIT`) and the log level (a replay logs
+/// as it asks), each 0 or empty; then `parent`'s name, NUL-ended, and
 /// its end (none: empty, and 0).
 pub(crate) fn header_record(header: &Header, parent: Option<&Parent>) -> Vec<u8> {
     let (name, end) = parent.map_or(("", 0), |p| (p.name.as_str(), p.end));
-    let boot = header.run.boot_block(0, false, "");
+    let boot = header.run.boot_block(0, false, &[]);
     let parts: [&[u8]; 6] =
         [header.image.as_bytes(), &[0], &boot, name.as_bytes(), &[0], &end.to_le_bytes()];
     framed(&parts.concat())
@@ -194,7 +194,8 @@ pub fn parse(journal: &[u8]) -> Result<(Header, &[u8]), Box<dyn Error>> {
 }
 
 /// A header record's bytes (past its length) back into its `Header`, its
-/// boot block by abi's `read_boot`, and its parent.
+/// boot block by abi's `read_boot` (its run in CONTROL's first frame), and
+/// its parent.
 pub(crate) fn header(bytes: &[u8]) -> Result<(Header, Option<Parent>), Box<dyn Error>> {
     let nul = bytes.iter().position(|&b| b == 0).ok_or("not a journal")?;
     let after_image = &bytes[nul + 1..];
@@ -202,20 +203,22 @@ pub(crate) fn header(bytes: &[u8]) -> Result<(Header, Option<Parent>), Box<dyn E
     if block.len() < size_of::<Boot>() {
         return Err("not a journal".into());
     }
-    let (boot, strings) = read_boot(block);
-    let mut strings = strings.map(|s| String::from_utf8(s.to_vec()));
-    let mut take = |n| strings.by_ref().take(n as usize).collect::<Result<Vec<_>, _>>();
+    let (boot, _, control) = read_boot(block);
+    let (argc, envc, strings, _) = kernook_init::command(&control[kernook_init::HEAD..]);
+    let mut strings = strings.split(|&b| b == 0).map(|s| String::from_utf8(s.to_vec()));
+    let mut take = |n| strings.by_ref().take(n).collect::<Result<Vec<_>, _>>();
+    let cwd = take(1)?.concat();
     let run = Run {
-        cmd: take(boot.argc)?,
-        env: take(boot.envc)?,
-        cwd: take(1)?.concat(),
+        cmd: take(argc)?,
+        env: take(envc)?,
+        cwd,
         boot_time_ns: boot.boot_time_ns,
         seed: boot.seed,
         ram: boot.ram,
-        serve: boot.serve != 0,
+        serve: control[0] == kernook_init::SERVE,
     };
-    take(1)?; // the program's path, empty
-    let name = take(1)?.concat();
+    let after = &block[size_of::<Boot>() + control.len()..];
+    let name = String::from_utf8(after.strip_suffix(&[0]).ok_or("not a journal")?.to_vec())?;
     let parent = (!name.is_empty()).then(|| Parent { name, end: u64::from_le_bytes(*parent_end) });
     Ok((Header { image: String::from_utf8(bytes[..nul].to_vec())?, run }, parent))
 }
@@ -267,11 +270,11 @@ pub fn show(journal: &[u8], verbose: bool) -> Result<String, Box<dyn Error>> {
             continue;
         }
         let line = match (op, channel) {
-            (READ, STDIN) if result > 0 => format!("stdin {:?}", String::from_utf8_lossy(data)),
-            (READ, STDIN) if result == -libc::EAGAIN as i64 => {
+            (READ, CONTROL) if result > 0 => format!("stdin {:?}", String::from_utf8_lossy(data)),
+            (READ, CONTROL) if result == -libc::EAGAIN as i64 => {
                 "stdin none yet (a stop, or a wait)".into()
             }
-            (READ, STDIN) if result == 0 => "stdin closed".into(),
+            (READ, CONTROL) if result == 0 => "stdin closed".into(),
             (DIAL | LISTEN, _) => {
                 format!("{} on {channel}: {result}", OP_NAMES[op as usize])
             }
@@ -771,13 +774,13 @@ mod tests {
         let s = 1_000_000_000;
         let journal = [
             header_record(&header(), None),
-            response(READ, STDIN, 3, s, b"ls\n"),
+            response(READ, CONTROL, 3, s, b"ls\n"),
             response(DIAL, 4, 0, 0, b""),
             response(POLL, 0, 0, 2 * s, &[1, 0, 0, 0]),
             response(READ, 4, 5, 2 * s, b"hello"),
             response(READ, 4, 2, 3 * s, b"!!"),
-            response(READ, STDIN, -libc::EAGAIN as i64, 0, b""),
-            response(READ, STDIN, 0, 0, b""),
+            response(READ, CONTROL, -libc::EAGAIN as i64, 0, b""),
+            response(READ, CONTROL, 0, 0, b""),
         ]
         .concat();
         let shown = "       0  stdin \"ls\\n\"

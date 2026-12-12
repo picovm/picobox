@@ -39,13 +39,11 @@ the boot block as abi encodes it, which the VMM copies to `HYPERCALL_AREA`'s sta
 reading but for RAM's size (the host's `Run`, the command, its
 environment and directory, the wall clock at boot, the random seed, and
 RAM's size, and whether the kernel sends its log, written by `Run::boot_block`:
-abi's `Boot` head, where the image's metadata is among it, then argv,
-envp, cwd, and the program's path as NUL-ended strings, by abi's
-`boot_block`; the host finds the program by searching `PATH` for argv[0]
-in the image's tree (`kernook::program`: an argv[0] with a slash as it is;
-else the first entry's `<entry>/<argv[0]>` that is a regular file with an
-exec bit, symlinks followed, an empty entry meaning `/`; empty if none,
-which the kernel fails to exec, exit 127); the kernel reads it back with abi's `read_boot` before its first call, which writes over it), and the image's files: its
+abi's `Boot` head, where the image's metadata is among it, then our
+init's file (`kernook::INIT`) and CONTROL's first frame, init's (the
+command, its environment and directory: `RUN` or `SERVE`,
+`kernook-init`), by abi's `boot_block`; init searches `PATH`, in the
+guest; the kernel reads it back with abi's `read_boot` before its first call, which writes over it), and the image's files: its
 layers, then its metadata, as `Image` (each file's fd and length, and
 where guest memory's 4 KiB pages end, which the host works out from
 RAM's size and the metadata's inode count, abi's `small_pages_end`: the
@@ -145,14 +143,15 @@ A request is a `Hypercall`, an enum with a variant per operation (and
 from boot, and an EXIT of `KERNEL_PANIC`): the
 kernel writes one only by `encode`, and the VMM reads one only by
 `decode`. Only POLL waits, for time to pass or
-a channel (STDIN too). There are no messages and no queues: a channel's bytes wait in
+a channel (CONTROL too). There are no messages and no queues: a channel's bytes wait in
 the host socket's own buffers, which also do the flow control, until a
-call takes them. Channels 0 to 4 exist from boot: `STDIN`, `STDOUT`,
+call takes them. Channels 0 to 4 exist from boot, our init's fds, as sockets: `CONTROL`
+(init's frames, and after a run's first its stdin), `STDOUT`,
 `STDERR` (`nook run` keeps them apart, as `docker run` does), `LOG`,
 the kernel's log, sent only if the boot block's `log` (a bool) asks (`nook run
 --log` shows it on stderr, so a program's output is its own, as under
-docker), and `STATUS`, a live environment's commands' exit codes, an
-i32 each (`running.md`). The VMM can also stop the guest where it is about to run an address
+docker), and `EVENTS`, init's frames back (a live environment's
+commands' exit codes, `running.md`). The VMM can also stop the guest where it is about to run an address
 (`Vm::probe`: the CPU's four breakpoint registers, set through KVM's guest
 debugging; `run` returns `Ran::Probe` and goes on from there with the
 instruction run once, so a probe's exit adds no guest instruction). With a
@@ -160,7 +159,7 @@ probe armed KVM sends every debug exception to the VMM, a program's own trap
 flag's too, which it injects back into the guest. `kernook/src/profile.rs`'s
 syscall trace is two or three of them (`debugging.md`). The guest numbers the channels it dials, the lowest number
 from 5 (`FIRST_DIALED`) it isn't using, 8,190 of them (below
-`net::PAST_DIALED`; with STDIN, the 8,191 pairs one POLL lists,
+`net::PAST_DIALED`; with CONTROL, the 8,191 pairs one POLL lists,
 `POLL_ROOM`; abi's `Channel` takes up to `FIRST_DIALED` + `POLL_ROOM`), so a DIAL's response carries no
 number, and a replay, which dials nothing, numbers them the same.
 
@@ -178,11 +177,11 @@ A sockaddr is an internet one, a sockaddr_in or a
 sockaddr_in6, exactly as abi's `sockaddr` writes it (flow and scope 0):
 `decode` takes no other. A response is a `Response` head, then the data given;
 its time is the host's only on a response that brings something from
-outside (a READ's, on STDIN or a dialed channel, or an ACCEPT's, none an
+outside (a READ's, on CONTROL or a dialed channel, or an ACCEPT's, none an
 -errno, and a POLL's), 0 on the rest. A call on
 a channel the host doesn't know (a branch's copy's, one a replay dialed)
 is -ECONNRESET, but a HANGUP's of all of it, 0, and a DIAL's, which dials it. errnos are Linux's, and so are
-sockaddrs in responses (sockaddr_in and sockaddr_in6, from the host's calls as they are). The VMM responds to a WRITE on STDOUT, STDERR, LOG, or STATUS and to RELEASE
+sockaddrs in responses (sockaddr_in and sockaddr_in6, from the host's calls as they are). The VMM responds to a WRITE on STDOUT, STDERR, LOG, or EVENTS and to RELEASE
 itself, and EXIT has no response; a `Host` responds to the rest.
 
 | op | channel | arg | flags | data | Response |
@@ -190,10 +189,10 @@ itself, and EXIT has no response; a `Host` responds to the rest.
 | DIAL (1) | a free one, from `FIRST_DIALED`, the guest's choice; or a dialed one, to dial again | - | the kind (`Kind`): 0 TCP, 1 UDP, 2 ICMP; with 256 (IPV6) for a UDP or ICMP socket of IPv6 (a TCP one's family is its address's) | TCP: the peer, a sockaddr; UDP: the peer it connects to, a sockaddr, or none; ICMP: none | a free channel: 0, a TCP connect going on in the background, a UDP socket connected to its peer if it has one (else each send names where to), or the family's ICMP datagram socket (Linux's ping socket); or -errno, no channel then. A dialed one: the host's connect again (to the peer named; -EISCONN with none), which for a stream is Linux's repeated connect's answer, -EALREADY going on, 0 or -EISCONN done, or its error |
 | LISTEN (2) | a free one | the port | - | - | 0, the host listening at that port on the environment's `--addr`; -EACCES with no `--addr`, -EMFILE past `MAX_LISTENERS`, or bind's error (-EADDRINUSE: taken) |
 | ACCEPT (3) | a listening one | a free channel for the connection | - | - | that channel, then the peer in `SOCKADDR_IN6_SIZE` bytes; or -errno (-EAGAIN: none yet; -EINVAL: not a listener) |
-| READ (4) | a dialed one, a stream's or a datagram one's; or `STDIN` | the most to take, at most `MAX_READ` | 1 to peek (Linux's MSG_PEEK), or 0; on `STDIN` 0 | - | how many came (0: the end), at most the most, then the bytes, on a datagram channel after the sender in `SOCKADDR_IN6_SIZE` bytes; or -errno (-EAGAIN: none yet); never waits. On `STDIN`: with the time of `Source::now`, -EAGAIN for none yet (a live environment's, for a POLL on STDIN; `nook run -i` reads blocking), and the host may stop the VM after it |
-| WRITE (5) | a dialed one; or `STDOUT`, `STDERR`, `LOG`, or `STATUS` (`Stream`) | - | 1 (TO) for an address first (a dialed one's alone: the kernel's, a datagram's), or 0 | the destination if TO, a sockaddr (its family says its length), then the bytes | how many the socket took, or -errno (-EAGAIN: none fit; a stream's with an address the host socket's own answer, Linux's -EISCONN); on `STDOUT`, `STDERR`, `LOG`, or `STATUS` their count, all taken (`Host::output`) |
+| READ (4) | a dialed one, a stream's or a datagram one's; or `CONTROL` | the most to take, at most `MAX_READ` | 1 to peek (Linux's MSG_PEEK), or 0; on `CONTROL` 0 | - | how many came (0: the end), at most the most, then the bytes, on a datagram channel after the sender in `SOCKADDR_IN6_SIZE` bytes; or -errno (-EAGAIN: none yet); never waits. On `CONTROL`: with the time of `Source::now`, -EAGAIN for none yet (a live environment's, for a POLL on CONTROL; `nook run -i` reads blocking), and the host may stop the VM after it |
+| WRITE (5) | a dialed one; or `STDOUT`, `STDERR`, `LOG`, or `EVENTS` (`Stream`) | - | 1 (TO) for an address first (a dialed one's alone: the kernel's, a datagram's), or 0 | the destination if TO, a sockaddr (its family says its length), then the bytes | how many the socket took, or -errno (-EAGAIN: none fit; a stream's with an address the host socket's own answer, Linux's -EISCONN); on `STDOUT`, `STDERR`, `LOG`, or `EVENTS` their count, all taken (`Host::output`) |
 | HANGUP (6) | a dialed one | - | 0, 1, 2: a direction, Linux's SHUT_RD, SHUT_WR, SHUT_RDWR, the channel staying; 3: all of it, the channel gone (`How`) | - | a direction: the host's shutdown's 0 or -errno (a listener's, or an unconnected datagram socket's, -ENOTCONN, as Linux's); all of it: 0 |
-| POLL (7) | - | the frames freed since the last give-back, less those taken again since (`free_frames`) | - | a timeout (u64 ns, `FOREVER` for none), then a (channel, events) pair of u32s for each channel awaited (dialed ones, STDIN), each once (the kernel's; `decode` checks no repeats, harmless to the host), one at least; events: POLLIN, POLLOUT, and `EDGE` | the ns that passed, then a u32 of events for each pair, in its order (0: none yet); a channel with an error or hung up, or unknown (STDIN never is), has all it awaits at once with POLLERR and POLLHUP, and an unknown one `EDGE` and POLLNVAL too; none ready by the timeout, which the host may cut short (`Live::give_back`): the host wants memory back (RELEASE) |
+| POLL (7) | - | the frames freed since the last give-back, less those taken again since (`free_frames`) | - | a timeout (u64 ns, `FOREVER` for none), then a (channel, events) pair of u32s for each channel awaited (dialed ones, CONTROL), each once (the kernel's; `decode` checks no repeats, harmless to the host), one at least; events: POLLIN, POLLOUT, and `EDGE` | the ns that passed, then a u32 of events for each pair, in its order (0: none yet); a channel with an error or hung up, or unknown (CONTROL never is), has all it awaits at once with POLLERR and POLLHUP, and an unknown one `EDGE` and POLLNVAL too; none ready by the timeout, which the host may cut short (`Live::give_back`): the host wants memory back (RELEASE) |
 | RELEASE (8) | - | - | - | the addresses (u64s) of free whole 2 MiB pages (`HUGE_PAGE_SIZE`), each 2 MiB-aligned | the data's length, all taken; the pages read as their old data or zero after, and those not whole pages of RAM are skipped |
 | EXIT (9) | - | the program's exit code, its low byte (at most 255); or `KERNEL_PANIC` (256), a kernel panic, its line in the log before | - | - | none: the VM is done (after a panic `nook` exits 255) |
 
@@ -206,7 +205,7 @@ connection's bytes cross the same way; RELEASE gives memory back, the
 one thing the host takes that isn't bytes; and EXIT ends the VM
 (a kernel panic's makes `nook` exit 255, after the registers and the rip's
 function: `debugging.md`). A connection's READ never waits,
-so the VM waits only in POLL, and in a READ on STDIN from a host that
+so the VM waits only in POLL, and in a READ on CONTROL from a host that
 reads it blocking (`nook run -i`). POLL's `EDGE` is
 EPOLLET's edges, from an epoll per host socket (`network.md`). When the
 guest gives memory back is the host's call (`Live::give_back`,
@@ -218,15 +217,15 @@ answer to the next call) has `release` drop the pages (`MADV_DONTNEED`), shared 
 copy, rather than free them lazily (`MADV_FREE`, which skips a page
 another process maps).
 
-The responses of all but output (a WRITE on STDOUT, STDERR, LOG, or STATUS), RELEASE,
+The responses of all but output (a WRITE on STDOUT, STDERR, LOG, or EVENTS), RELEASE,
 and EXIT come from outside the VM: those are the inputs a journal
-records, one record each, whatever the call. A READ on STDIN is made
+records, one record each, whatever the call. A READ on CONTROL is made
 when a read of stdin finds nothing the kernel read ahead; with nothing
-yet (-EAGAIN) the reader waits on STDIN as on a socket, and a POLL
-listing STDIN polls `Source::stdin_fd` (a live environment's listening
+yet (-EAGAIN) the reader waits on CONTROL as on a socket, and a POLL
+listing CONTROL polls `Source::stdin_fd` (a live environment's listening
 socket), so between commands the guest runs on. `nook run -i`'s
 terminal is read blocking still (`Source::stdin_fd` none): its whole VM
-waits at the READ on STDIN, as before. A live environment stops after a READ on STDIN
+waits at the READ on CONTROL, as before. A live environment stops after a READ on CONTROL
 it responds to with -EAGAIN; poll says stdin is always readable (a known gap).
 Memory goes back by RELEASE, a call of its own (a list of free 2 MiB
 pages' addresses), not with an input. A LISTEN crosses only its port: the host listens at the environment's `--addr`, or
@@ -246,14 +245,14 @@ length short of a head or past the request area (`REQUEST_HEAD` + 64 KiB), ends 
 Then it decodes the request once, in place, before any `Host` sees it, so that
 none, a replay's, can skip it: `decode`, abi's, is the only way to a
 `Hypercall` (a plain enum, a
-variant per operation, and one for each of READ and WRITE on a channel from boot, with that channel's rules: `ReadStdin` reads STDIN, no peek; `WriteOutput` a `Stream`, no address; and `Panic`, an EXIT whose code is `KERNEL_PANIC`; each field in range, which is all a
+variant per operation, and one for each of READ and WRITE on a channel from boot, with that channel's rules: `ReadStdin` reads CONTROL, no peek; `WriteOutput` a `Stream`, no address; and `Panic`, an EXIT whose code is `KERNEL_PANIC`; each field in range, which is all a
 `Host` is handed: a live host hands `Net` the `Hypercall`, whose functions
 take its fields and read the bytes no more): an
 op it knows, each channel as its row says (a dialed one a `Channel`), each
 sockaddr an internet one exactly as `sockaddr` writes it (a WRITE's at its data's start), a
 most at most `MAX_READ`, a port within a u16, an exit code within a byte (or `KERNEL_PANIC`), flags within
 what their row has, a POLL's timeout and whole pairs (one at least, each
-STDIN or a dialed channel, its events within POLLIN, POLLOUT, and `EDGE`),
+CONTROL or a dialed channel, its events within POLLIN, POLLOUT, and `EDGE`),
 and a RELEASE's whole aligned u64s. Any other
 request ends the VM, `Exit::Refused`, saying what it was (`nook` reports it and exits 255).
 So a guest's request ends its VM, Refused, and never panics the
@@ -289,10 +288,10 @@ end, summed, could wrap past 2^64 to 0 and pass the bound). The sites:
 | Site | The guest's number | Checked by |
 |---|---|---|
 | `hypercall` | the port's length, the request's | `request_len`: 4 bytes, a head to `REQUEST_HEAD` + 64 KiB |
-| `Host::respond`, a READ on STDIN | `arg`, the most to read | `decode`: at most MAX_READ |
+| `Host::respond`, a READ on CONTROL | `arg`, the most to read | `decode`: at most MAX_READ |
 | `respond.rs`'s `send` (a WRITE with an address) | the destination, at the data's start | `decode`: within the request's data, an internet sockaddr exactly as `sockaddr` writes it (its family says its length) |
 | `respond.rs`'s `recv` | `arg`, the most to take | `decode`: at most MAX_READ, the response's room past a datagram's sender's |
-| `respond.rs`'s `wait` | the pairs' channels | `decode`: whole pairs, each STDIN or a `Channel` |
+| `respond.rs`'s `wait` | the pairs' channels | `decode`: whole pairs, each CONTROL or a `Channel` |
 | `release` (RELEASE) | each 2 MiB page's address | `decode`: aligned; `runs`: a whole page below RAM's end, each before runs are made |
 | `kernook/src/profile.rs`'s `kernel_word` (by its `word`: the trace, and `report`, where a failed run's guest was) | an address in the kernel's half | within `Vm::guest_memory`, or None |
 
@@ -355,14 +354,14 @@ drives one with no vCPU (the guest's dialed channels are a live host's,
 below). Everything else (the file tree, processes, time, even
 the call area) is
 in guest RAM. `Vm::run` hands a hypercall's exit to `hypercall`,
-which turns it into calls on a `Host`: a WRITE on STDOUT, STDERR, LOG, or STATUS goes to its `output`, with the stream
+which turns it into calls on a `Host`: a WRITE on STDOUT, STDERR, LOG, or EVENTS goes to its `output`, with the stream
 (the terminal for `nook run`, a live environment's server, a buffer in
 tests, a journal wrapping any of them), and the VMM responds to it; every
 other call but RELEASE and EXIT goes to `Host::respond` as its `Hypercall`,
 with the response area's data, where the response's data goes; the
 host returns the response's head (`Response::to`'s), its data's length,
 and whether to stop, and the VMM checks it and writes the head. A live host
-(`Live`, the kernook crate's) responds to it: a READ on STDIN by its
+(`Live`, the kernook crate's) responds to it: a READ on CONTROL by its
 `Source::stdin` (its `Input`: so many bytes; -EAGAIN for `NoneYet`, which only
 a source with a `stdin_fd` says; or -EAGAIN and a stop for `Pause`), with the time from `Source::now` (the host's clock unless
 the source says otherwise: tests say none); the rest from its `Net`,

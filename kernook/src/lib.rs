@@ -19,8 +19,6 @@ pub mod store;
 mod symbols;
 
 use kernook_abi::*;
-use kernook_image::tree::{ROOT, Tree};
-use kernook_image::{S_IFMT, S_IFREG};
 pub use kernook_vmm::{Exit, Frozen, Host, Ran, Then, Vm};
 use kernook_vmm::{Image, Mmap};
 pub use profile::Tracing;
@@ -41,6 +39,9 @@ const KERNEL_SYMTAB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/kernook-k
 const KERNEL_STRTAB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/kernook-kernel.strtab"));
 /// KERNEL's digest (build.rs): what a samples file is checked by.
 pub const KERNEL_DIGEST: &str = env!("KERNOOK_KERNEL_DIGEST");
+/// Our init (kernook-init), built for its own target, as the kernel is:
+/// the boot block carries it, and the kernel boots it as pid 1.
+pub const INIT: &[u8] = include_bytes!(env!("CARGO_BIN_FILE_KERNOOK_INIT"));
 // The kernel, its bss too (the flat binary holds it as zeros), fits its slot.
 const _: () = assert!(KERNEL.len() <= (KERNEL_SLOT.1 - KERNEL_SLOT.0) as usize);
 
@@ -65,29 +66,48 @@ pub struct Run {
     pub seed: u32,
     /// RAM, in bytes, a whole number of pages: 64 MiB at least.
     pub ram: u64,
-    /// A live environment's (`nook run -d`): the kernel runs `cmd` in the
-    /// background and serves commands on stdin (`env/`).
+    /// A live environment's (`nook run -d`): our init runs `cmd` in the
+    /// background and serves commands on CONTROL (`env/`).
     pub serve: bool,
 }
 
 impl Run {
     /// The boot block that starts this run, on an image whose metadata is
-    /// at `meta` (past its layers), its command the program at `program`
-    /// (`kernook::program`), the kernel logging as `log` says.
-    pub fn boot_block(&self, meta: u64, log: bool, program: &str) -> Vec<u8> {
+    /// at `meta` (past its layers), with `init` (ours, `INIT`; none in a
+    /// journal's header), the kernel logging as `log` says.
+    pub fn boot_block(&self, meta: u64, log: bool, init: &[u8]) -> Vec<u8> {
+        let kind = if self.serve { kernook_init::SERVE } else { kernook_init::RUN };
+        let control = command_frame(kind, &self.cwd, &self.cmd, &self.env, &[]);
         let head = Boot {
             meta,
             boot_time_ns: self.boot_time_ns,
             seed: self.seed,
-            argc: self.cmd.len() as u32,
-            envc: self.env.len() as u32,
+            init: init.len() as u32,
+            control: control.len() as u32,
             log: log as u8,
-            serve: self.serve as u8,
             ram: self.ram,
         };
-        let strings = self.cmd.iter().chain(&self.env).chain([&self.cwd]).map(String::as_str);
-        boot_block(head, strings.chain([program]))
+        boot_block(head, init, &control)
     }
+}
+
+/// A frame of `kind` for our init (kernook-init's): a command's payload,
+/// its directory `cwd`, `argv`, its variables `env`, then `stdin`.
+pub fn command_frame(
+    kind: u8,
+    cwd: &str,
+    argv: &[String],
+    env: &[String],
+    stdin: &[u8],
+) -> Vec<u8> {
+    let mut strings = Vec::new();
+    for s in [cwd].into_iter().chain(argv.iter().chain(env).map(String::as_str)) {
+        strings.extend(s.as_bytes());
+        strings.push(0);
+    }
+    let counts = [argv.len(), env.len(), strings.len()].map(|n| (n as u32).to_le_bytes());
+    let len = kernook_init::COUNTS + strings.len() + stdin.len();
+    [&kernook_init::head(kind, len)[..], counts.as_flattened(), &strings, stdin].concat()
 }
 
 /// A fresh VM, with our kernel, to do `run` on an image's files `layers`
@@ -99,8 +119,7 @@ pub fn boot(layers: &[Layer], run: &Run, log: bool) -> Result<Vm, Box<dyn Error>
     if run.ram < 64 << 20 || run.ram + image_len > MEMORY_MAX {
         return Err("a VM's RAM is 64 MiB or more, and 512 GiB at most with the image".into());
     }
-    let tree = Tree::new(layers.last().unwrap());
-    let boot = run.boot_block(meta, log, &program(&tree, run));
+    let boot = run.boot_block(meta, log, INIT);
     if boot.len() > (HYPERCALL_AREA.1 - HYPERCALL_AREA.0) as usize {
         return Err("the command and its environment are too long".into());
     }
@@ -147,36 +166,6 @@ fn kernel_file() -> io::Result<File> {
     let written = store::write_aside(&path, write);
     written.map_err(|e| io::Error::other(e.to_string()))?;
     File::open(&path)
-}
-
-/// The path of the program `run`'s command names in the image `tree`: a
-/// command with a slash as it is; otherwise the first of `PATH`'s entries
-/// (in `run.env`) whose `<entry>/<command>` is a regular file with an
-/// exec bit, relative entries from the working directory (an empty entry
-/// is then `/<command>`, not the working directory's, as the kernel's
-/// search was); empty if none, which the kernel can't exec (ENOENT: exit
-/// 127, a shell's "command not found"). Done on the host, as the image's
-/// files are all there is at boot.
-fn program(tree: &Tree, run: &Run) -> String {
-    let cmd = &run.cmd[0];
-    if cmd.contains('/') {
-        return cmd.clone();
-    }
-    let path = run.env.iter().find_map(|e| e.strip_prefix("PATH=")).unwrap_or("");
-    // None if the working directory is missing: the kernel makes it, empty.
-    let cwd = tree.walk(ROOT, run.cwd.as_bytes());
-    let is_program = |candidate: &String| {
-        let from = if candidate.starts_with('/') { Some(ROOT) } else { cwd };
-        let found = from.and_then(|from| tree.walk(from, candidate.as_bytes()));
-        let mode = found.map(|ino| tree.mode(ino));
-        mode.is_some_and(|mode| {
-            let is_file = mode & S_IFMT == S_IFREG;
-            let executable = mode & 0o111 != 0;
-            is_file && executable
-        })
-    };
-    let mut candidates = path.split(':').map(|dir| format!("{dir}/{cmd}"));
-    candidates.find(is_program).unwrap_or_default()
 }
 
 /// An image's file (a layer, or its metadata), open and mapped read-only,

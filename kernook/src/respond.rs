@@ -45,13 +45,13 @@ pub trait Source {
     /// What the guest sends out on `stream` (`Host::output`).
     fn output(&mut self, stream: Stream, bytes: &[u8]) -> io::Result<()>;
     /// Read stdin, at most `buf`'s length (the READ's `most`), for a READ
-    /// on STDIN: its end at once for a run with none. A source with an
+    /// on CONTROL: its end at once for a run with none. A source with an
     /// `stdin_fd` responds at once, `NoneYet` for nothing yet; one without
     /// blocks (the VM waits), and is never `NoneYet`.
     fn stdin(&mut self, _buf: &mut [u8]) -> io::Result<Input> {
         Ok(Input::Read(0))
     }
-    /// What a POLL awaiting STDIN polls: an fd readable once `stdin` would
+    /// What a POLL awaiting CONTROL polls: an fd readable once `stdin` would
     /// not be `NoneYet` (none for a source whose `stdin` never is).
     fn stdin_fd(&self) -> Option<RawFd> {
         None
@@ -114,9 +114,9 @@ impl<S: Source> Host for Live<S> {
         self.source.output(stream, bytes)
     }
 
-    /// A READ on STDIN, read by `stdin` (which may stop the VM), with the
+    /// A READ on CONTROL, read by `stdin` (which may stop the VM), with the
     /// time from `now`; the rest from `net`, a POLL polling `stdin_fd` for
-    /// STDIN, cut short to `give_back` once at least `KEEP` frames were
+    /// CONTROL, cut short to `give_back` once at least `KEEP` frames were
     /// freed: if nothing came by then, the guest gives back; after a
     /// branch, at once (`AfterBranch`).
     fn respond(
@@ -283,7 +283,7 @@ impl Net {
     }
 
     /// Serve a call on the network, or a POLL (polling `stdin`,
-    /// `Source::stdin_fd`, for STDIN), its response's data in `out`: the
+    /// `Source::stdin_fd`, for CONTROL), its response's data in `out`: the
     /// result, and the data's length.
     pub(crate) fn respond(&mut self, call: Hypercall, out: &mut [u8], stdin: i32) -> (i64, usize) {
         let reset = (-libc::ECONNRESET as i64, 0);
@@ -345,7 +345,7 @@ impl Net {
             .map(|entry| {
                 let (channel, events) = interest(entry);
                 // A channel gone is -1, which poll skips: its response below.
-                let (socket, edges) = if channel == STDIN {
+                let (socket, edges) = if channel == CONTROL {
                     (stdin, -1) // no edges
                 } else {
                     let fds =
@@ -359,13 +359,13 @@ impl Net {
                 [pollfd(socket, polled), pollfd(edges, edge)]
             })
             .collect();
-        // Not worked out from the fds (STDIN's awaiting only an edge are -1
-        // too). STDIN with no fd to poll, a source's that blocks, is
+        // Not worked out from the fds (CONTROL's awaiting only an edge are -1
+        // too). CONTROL with no fd to poll, a source's that blocks, is
         // answered at once as a channel gone is: ready for what it awaits.
-        // With one, STDIN awaiting its edge alone (it has none, and the
+        // With one, CONTROL awaiting its edge alone (it has none, and the
         // kernel awaits it with POLLIN only) waits out the timeout.
         let gone = |entry: &[u8; 8]| match interest(entry) {
-            (STDIN, _) => stdin < 0,
+            (CONTROL, _) => stdin < 0,
             (channel, _) => !self.channels.contains_key(&channel),
         };
         let any_gone = listed.iter().any(gone);
@@ -548,7 +548,7 @@ mod tests {
         }
     }
 
-    /// STDIN with an fd to poll is no channel gone: awaiting only its edge
+    /// CONTROL with an fd to poll is no channel gone: awaiting only its edge
     /// (it has none), a POLL's response for it is nothing, not POLLNVAL|EDGE
     /// (a gone channel's). With none (its source blocks), it is ready at
     /// once for what it awaits.
@@ -556,7 +556,7 @@ mod tests {
     fn stdin_with_an_fd_is_never_gone() {
         let awaiting = |events: u32| {
             let mut pair = [0; 8];
-            pair[..4].copy_from_slice(&STDIN.to_le_bytes());
+            pair[..4].copy_from_slice(&CONTROL.to_le_bytes());
             pair[4..].copy_from_slice(&events.to_le_bytes());
             pair
         };

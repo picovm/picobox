@@ -71,15 +71,15 @@ fn commands() {
     served.stop();
 }
 
-/// A command ends as a shell running it reports: 127 for a program not
-/// found, 126 for one that can't be executed, 128+N killed by signal N; a
-/// script with no `#!` runs under sh, found down PATH too (a program the
-/// run made); a missing directory is 2, said on stderr, and a relative one
-/// from the environment's. Its environment is the image's and PWD, OLDPWD
-/// after a directory (SHLVL, busybox sh's own, aside), and its stdin the
-/// bytes sent, then the end. No argument at all is 127.
+/// A command ends as Docker's exec reports it: 127 for a program not
+/// found, 126 for one that can't be executed (a file with no `#!` that is
+/// no program too, found down PATH or not: no sh retry, as runc's),
+/// 128+N killed by signal N; a missing directory is 2, unsaid, and a
+/// relative one from the environment's. Its environment is the image's
+/// alone (no PWD or OLDPWD, as Docker's; SHLVL, busybox sh's own, aside),
+/// and its stdin the bytes sent, then the end. No argument at all is 127.
 #[test]
-fn exec_as_the_shell_did() {
+fn exec_as_docker_does() {
     let served = Served::start("parity");
     let env = &served.env;
     assert_eq!(run(env, "", &["nosuch"]).1, 127);
@@ -88,15 +88,18 @@ fn exec_as_the_shell_did() {
         mkdir -p /usr/local/bin; cp /tmp/s /usr/local/bin/made";
     assert_eq!(run(env, "", &["sh", "-c", files]), out("", 0));
     assert_eq!(run(env, "", &["/tmp/nx"]).1, 126);
-    assert_eq!(run(env, "", &["/tmp/s", "a"]), out("/tmp/s a\n", 0));
-    assert_eq!(run(env, "", &["made", "b"]), out("/usr/local/bin/made b\n", 0));
+    assert_eq!(run(env, "", &["/tmp/s", "a"]), out("", 126));
+    assert_eq!(run(env, "", &["made", "b"]), out("", 126));
+    assert_eq!(
+        run(env, "", &["sh", "/usr/local/bin/made", "b"]),
+        out("/usr/local/bin/made b\n", 0)
+    );
     assert_eq!(run(env, "tmp", &["pwd"]), out("/tmp\n", 0));
     assert_eq!(run(env, "", &[]).1, 127);
     assert_eq!(run(env, "", &["sh", "-c", "kill -9 $$"]).1, 137);
     assert_eq!(run(env, "", &["sh", "-c", "kill -TERM $$"]).1, 143);
     let (_, missing, code) = streams(env, "/nosuch", &["true"], b"");
-    assert_eq!(code, 2);
-    assert!(missing.contains("/nosuch"), "{missing}");
+    assert_eq!((code, missing.as_str()), (2, ""));
     let vars = |cwd| {
         let (vars, code) = run(env, cwd, &["env"]);
         assert_eq!(code, 0);
@@ -106,8 +109,8 @@ fn exec_as_the_shell_did() {
         vars
     };
     let path = format!("PATH={DEFAULT_PATH}");
-    assert_eq!(vars(""), [path.as_str(), "PWD=/"]);
-    assert_eq!(vars("/tmp"), ["OLDPWD=/", path.as_str(), "PWD=/tmp"]);
+    assert_eq!(vars(""), [path.as_str()]);
+    assert_eq!(vars("/tmp"), [path.as_str()]);
     assert_eq!(streams(env, "", &["cat"], b"abc"), ("abc".into(), String::new(), 0));
     let twice = ["sh", "-c", "cat; echo end; cat"];
     assert_eq!(streams(env, "", &twice, b"ab"), ("abend\n".into(), String::new(), 0));
@@ -117,7 +120,8 @@ fn exec_as_the_shell_did() {
 
 /// What a command prints is its output alone: a line as the command
 /// server once ended a command's output with (its nonce and a code), even
-/// with the nonce read from pid 1's command line, sets no exit code.
+/// with the nonce read from pid 1's command line, sets no exit code; nor
+/// can a command write init's EXITED frame to EVENTS (no /proc/1/fd/3).
 #[test]
 fn an_exit_code_cannot_be_forged() {
     let served = Served::start("forged");
@@ -128,6 +132,8 @@ fn an_exit_code_cannot_be_forged() {
     let read =
         format!("n=$(tr '\\0' '\\n' </proc/1/cmdline | sed -n '{halves}'); echo \"$n 0\"; exit 6");
     assert_eq!(run(env, "", &["sh", "-c", &read]).1, 6);
+    let event = r"printf 'e\004\000\000\000\000\000\000\000' > /proc/1/fd/3 || exit 7; exit 8";
+    assert_eq!(run(env, "", &["sh", "-c", event]).1, 7);
     assert_eq!(run(env, "", &["echo", "next"]), out("next\n", 0));
     served.stop();
 }
@@ -159,6 +165,20 @@ fn a_left_job_reads_no_later_stdin() {
     let second = ["sh", "-c", "touch /tmp/go; sleep 0.5; cat"];
     assert_eq!(streams(env, "", &second, b"second"), ("second".into(), String::new(), 0));
     assert_eq!(run(env, "", &["cat", "/tmp/x"]), out("", 0));
+    served.stop();
+}
+
+/// A command's stdin past what init holds of a frame (its strings' 2 MiB)
+/// streams through to it whole (Harbor uploads a task's files so), and
+/// one that stops reading early leaves the rest to no later command.
+#[test]
+fn a_large_stdin_streams() {
+    let served = Served::start("bigstdin");
+    let env = &served.env;
+    let big = vec![b'x'; 9 << 20];
+    assert_eq!(streams(env, "", &["wc", "-c"], &big), ("9437184\n".into(), String::new(), 0));
+    assert_eq!(streams(env, "", &["head", "-c", "2"], &big), ("xx".into(), String::new(), 0));
+    assert_eq!(run(env, "", &["echo", "next"]), out("next\n", 0));
     served.stop();
 }
 

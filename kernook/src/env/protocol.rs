@@ -3,25 +3,19 @@
 
 use std::io;
 
-/// A command's request: its length (a u64), then the kernel's request
-/// (its serve.rs: a head of the stdin's length, a u64, and the strings'
-/// length, a u32; the directory and the arguments, each NUL-ended; the
-/// stdin). The length tells a request whole from one cut short (its
-/// client killed while writing it), which the server drops. A NUL in an
-/// argument or the directory is EINVAL, as execve has no way to pass one.
+/// A command's request: its length (a u64), then our init's EXEC frame
+/// (kernook-init's: the directory, empty for the environment's; the
+/// arguments; no variables; the stdin). The length tells a request whole
+/// from one cut short (its client killed while writing it), which the
+/// server drops. A NUL in an argument or the directory is EINVAL, as
+/// execve has no way to pass one.
 pub(super) fn request(cwd: &str, argv: &[String], stdin: &[u8]) -> io::Result<Vec<u8>> {
-    let mut strings = Vec::new();
-    for s in [cwd].into_iter().chain(argv.iter().map(String::as_str)) {
-        if s.contains('\0') {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
-        strings.extend(s.as_bytes());
-        strings.push(0);
+    if [cwd].into_iter().chain(argv.iter().map(String::as_str)).any(|s| s.contains('\0')) {
+        return Err(io::ErrorKind::InvalidInput.into());
     }
-    let head = [&(stdin.len() as u64).to_le_bytes()[..], &(strings.len() as u32).to_le_bytes()];
-    let body = [&head.concat()[..], &strings, stdin].concat();
-    let len = (body.len() as u64).to_le_bytes();
-    Ok([&[Ask::Exec as u8][..], &len, &body].concat())
+    let frame = crate::command_frame(kernook_init::EXEC, cwd, argv, &[], stdin);
+    let len = (frame.len() as u64).to_le_bytes();
+    Ok([&[Ask::Exec as u8][..], &len, &frame].concat())
 }
 
 /// What a client asks of the control socket, its request's first byte

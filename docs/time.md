@@ -51,7 +51,7 @@ connect waits in the VMM, whose DIAL response carries no time, so no
 virtual time passes over it: a test timing one reads near zero. What comes from outside has real dates (TLS certificates'
 validity, signed package lists, tokens, servers checking our clock), and
 by the time any of it is checked, the first DNS answer has set the clock.
-Input brings it too: a READ on STDIN on a host that keeps real time
+Input brings it too: a READ on CONTROL on a host that keeps real time
 (`nook run -i`, a live environment's commands) carries the host's time,
 so between an agent's commands the clock moves on as real time did
 (seconds of the model's thinking), and file times, `date`, and Python's

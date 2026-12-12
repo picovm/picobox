@@ -19,7 +19,7 @@ abi's decoder, so the journal has no encoding of its own, then its parent (a bra
 empty and 0 for a run's; a checkpoint starts with the same record);
 then each response from outside, as written into the
 hypercall buffer, a length and the bytes (one kind for every call's,
-`Host::respond`'s, `vmm.md`: a READ's (on STDIN or a dialed channel), a
+`Host::respond`'s, `vmm.md`: a READ's (on CONTROL or a dialed channel), a
 DIAL's, LISTEN's, ACCEPT's, WRITE's, POLL's, or HANGUP's result and bytes, and the host's time, 0
 where nothing came, `time.md`). Output, pages given back (RELEASE), the calls'
 requests, and the exit aren't recorded; a POLL the host answered early
@@ -167,7 +167,7 @@ given), so it replays from the start and branches in turn. At 0 it boots
 and replays nothing.
 `nook exec --position <file>` reports the position after its command
 (the responses the VM had been given when the kernel sent the command's
-exit code on STATUS: `running.md`),
+exit code on EVENTS: `running.md`),
 which a harness keeps for `--at` (the benchmark harness, the `cli` test); a
 journal read after the command may hold more (the idle guest's waits),
 and a checkpoint or branch taken after it is always past it (the stop is

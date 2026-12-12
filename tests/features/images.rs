@@ -392,9 +392,8 @@ fn command_found_on_path() {
     let env = ["PATH=/missing:/etc:/bin:/usr/bin"];
     let found = vm_log(busybox(), &["readlink", "/proc/self/exe"], &env, "/", None).0;
     assert_eq!((&found.output[..], found.exit), ("/bin/readlink\n", Exit::Code(0)));
-    let (nowhere, log) = vm_log(busybox(), &["nowhere"], &env, "/", None);
+    let nowhere = vm_log(busybox(), &["nowhere"], &env, "/", None).0;
     assert_eq!(nowhere.exit, Exit::Code(127));
-    assert!(log.contains("nowhere: errno 2\n"), "{log}");
 }
 
 /// The search skips a name that is no program (a file without an exec bit,
@@ -402,7 +401,8 @@ fn command_found_on_path() {
 /// slash), follows a symlinked directory, takes the first of two, and runs
 /// the path as it built it (a script's `$0`): relative entries from the
 /// working directory, `..` too; a command with a slash isn't searched
-/// for, and one that isn't a program is EACCES.
+/// for; one found that isn't a program (EACCES) ends 126, as Docker's, one
+/// found nowhere 127.
 #[test]
 fn path_search_rules() {
     use kernook_tests::{Content::*, layer_of};
@@ -430,14 +430,9 @@ fn path_search_rules() {
     assert_eq!(run("hello", ":first", "/").0.output, "first first/hello\n");
     assert_eq!(run("hello", "../first", "/second").0.output, "first ../first/hello\n");
     assert_eq!(run("./hello", "/first", "/second").0.output, "second ./hello\n");
-    let (none, log) = run("hello", "/plain:/dir:/dangling", "/");
-    assert_eq!((none.exit, log.contains("hello: errno 2\n")), (Exit::Code(127), true), "{log}");
-    let (plain, log) = run("/plain/hello", "/first", "/");
-    assert_eq!(
-        (plain.exit, log.contains("/plain/hello: errno 13\n")),
-        (Exit::Code(127), true),
-        "{log}"
-    );
+    assert_eq!(run("hello", "/plain:/dir:/dangling", "/").0.exit, Exit::Code(126));
+    assert_eq!(run("hello", "/dangling", "/").0.exit, Exit::Code(127));
+    assert_eq!(run("/plain/hello", "/first", "/").0.exit, Exit::Code(126));
 }
 
 /// Ubuntu 26.04's coreutils, uutils': one Rust program for all, which
@@ -451,7 +446,7 @@ fn uutils_coreutils() {
     let script = "cat /etc/hostname; head -c 4 /etc/os-release; echo";
     let out = vm(ubuntu, &["sh", "-c", script]);
     assert_eq!((&out.output[..], out.exit), ("localhost.localdomain\nPRET\n", Exit::Code(0)));
-    // The first command, found on PATH by the host (`kernook::program`), not a shell.
+    // The first command, found on PATH by our init, not a shell.
     let date = vm(ubuntu, &["date", "-u", "-d", "@0", "+%F"]);
     assert_eq!((&date.output[..], date.exit), ("1970-01-01\n", Exit::Code(0)));
 }
@@ -479,7 +474,7 @@ fn a_seed_per_run() {
         assert_eq!(kernook_tests::replay(busybox(), &journal, true), first, "a replay differs");
         first.0.output
     };
-    assert_eq!(urandom(0), " 6e 68 36 ca bf c2 1f 35\n");
+    assert_eq!(urandom(0), " 66 d4 6d 1b 8f a2 a9 88\n"); // after init's exec drew its AT_RANDOM
     assert_eq!(urandom(1), urandom(1));
     assert_ne!(urandom(1), urandom(0));
     assert_ne!(urandom(2), urandom(1));

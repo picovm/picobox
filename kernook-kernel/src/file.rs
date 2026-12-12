@@ -5,11 +5,11 @@
 //!
 //! An open file's operations (`OpenFile`'s read_at, write_at, ready,
 //! unread, room) each match once on its `Target`, and what each does is
-//! with its type: an object's, a VMM channel's (fd 0 to 2) in vmm.rs, a
-//! pipe's `PipeEnd` in pipe.rs, a socket's in socket.rs, a terminal's in
-//! pty.rs, an eventfd's and an epoll's in poll.rs; a tree file's then on
-//! its inode's `Body`: a regular file's `Inode` methods over its `Pages` in
-//! fs.rs, a device's `dev_read` in pseudo.rs.
+//! with its type: a pipe's `PipeEnd` in pipe.rs, a socket's (the VMM's
+//! channels' too) in socket.rs, a terminal's in pty.rs, an eventfd's and
+//! an epoll's in poll.rs; a tree file's then on its inode's `Body`: a
+//! regular file's `Inode` methods over its `Pages` in fs.rs, a device's
+//! `dev_read` in pseudo.rs.
 //!
 //! Sections, in order:
 //! - Open files: `OpenFile`, its `Target`, and what each kind does.
@@ -27,13 +27,12 @@ use crate::poll::{Epoll, EventFd};
 use crate::pseudo::{self, ProcNode};
 use crate::pty::PtyEnd;
 use crate::time::SEC;
-use crate::{Global, Result, hypercall, socket, user, would_block};
+use crate::{Global, Result, socket, user, would_block};
 use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 use core::mem::offset_of;
-use kernook_abi::*;
 use kernook_image::tree::{Perm, Stat};
 use kernook_image::{DEV_PTMX, DEV_TTY};
 use linux_raw_sys::errno::*;
@@ -69,12 +68,6 @@ pub enum Target {
         pos: u64,
         last_name: Option<Box<[u8]>>,
     },
-    /// The VMM's stdin (fd 0 at boot, `fd::init`) as the request it names
-    /// gives it: 0, all of it (a run's, or pid 1's); a served command's,
-    /// its request's (`serve.rs`).
-    Stdin(u32),
-    /// A VMM output channel's end (STDOUT or STDERR): fd 1's and 2's.
-    Stdio(u32),
     /// A pipe's end (pipe2's, or a named pipe's opened).
     Pipe(PipeEnd),
     /// An internet socket, or a Unix one (a socketpair's end too).
@@ -96,9 +89,6 @@ pub fn open_file(target: Target, flags: u32) -> OpenFileRef {
 /// heap's layout, and no kernel address shows. From 2^32, past any tree
 /// file's (`fs::Fs.next_ino` counts from the image's inodes).
 static OBJECT_INO: Global<u64> = Global::new(1 << 32);
-
-/// Stdio's channel 0's number, channel N's N less.
-const STDIO_INO: u64 = u64::MAX - 1;
 
 /// A new pipe's or socket's number, its own for its life.
 pub fn object_ino() -> u64 {
@@ -135,17 +125,15 @@ impl OpenFile {
     }
 
     /// An object's number, stat, and device number, as its fstat says them, made from its
-    /// target: a channel a pipe of its own, as stdio's pipes are under
-    /// docker; a pipe's end its pipe's; a socket its own; a terminal's end a
-    /// character device's; an eventfd or an epoll Linux's anonymous inode,
-    /// one number for them all. One name, no size, time 0. The numbers are
-    /// `object_ino`'s, or `u64::MAX` (the anonymous inode's) and STDIO_INO's
-    /// below it, so none meets a tree file's.
+    /// target: a pipe's end its pipe's; a socket its own (the VMM's
+    /// channels' too: stdio is sockets); a terminal's end a character
+    /// device's; an eventfd or an epoll Linux's anonymous inode, one number
+    /// for them all. One name, no size, time 0. The numbers are
+    /// `object_ino`'s, or `u64::MAX` (the anonymous inode's), so none meets a
+    /// tree file's.
     fn object_stat(&self) -> (u64, Stat, u32) {
         // A device's number is a terminal's alone.
         let (ino, mode, rdev) = match &self.target {
-            Target::Stdin(_) => (STDIO_INO - STDIN as u64, S_IFIFO | 0o600, 0),
-            Target::Stdio(channel) => (STDIO_INO - *channel as u64, S_IFIFO | 0o600, 0),
             // Its pipe's, which both its ends have, as Linux's.
             Target::Pipe(ends) => (ends.pipe().borrow().ino, S_IFIFO | 0o600, 0),
             // Its own, as Linux's sockfs gives each socket an inode.
@@ -183,10 +171,8 @@ impl OpenFile {
             Target::File { inode, pos } => (&*inode, pos),
             Target::Dir { .. } => return Err(EISDIR),
             // No bytes asked: 0 at once, as Linux's pipe_read, not a wait
-            // for input (nor, for stdin, a READ on STDIN journaled).
-            Target::Stdin(_) | Target::Pipe(_) if out.is_empty() => return Ok(0),
-            Target::Stdin(request) => return Ok(crate::serve::stdin_read(*request, out)? as u64),
-            Target::Stdio(_) => return Ok(0), // stdout's or stderr's, reopened to read
+            // for input.
+            Target::Pipe(_) if out.is_empty() => return Ok(0),
             Target::Pipe(ends) => return Ok(ends.recv(out, nonblock, 0, false)?.0 as u64),
             Target::Socket(socket) => return Ok(socket::recv(socket, out, nonblock, 0)?.len),
             Target::Pty(end) => return Ok(end.read(out, nonblock)? as u64),
@@ -222,17 +208,6 @@ impl OpenFile {
         let (nonblock, append) = (self.nonblock(), self.flags & O_APPEND != 0);
         let (file, pos) = match &mut self.target {
             Target::File { inode, pos } => (&*inode, pos),
-            // Dropped: stdin's reopened to write (/proc/self/fd/0).
-            Target::Stdin(_) => return Ok((bytes.len() as u64, 0)),
-            Target::Stdio(channel) => {
-                let stream = if *channel == STDOUT { Stream::Stdout } else { Stream::Stderr };
-                // A WRITE at a time, none after one that absorbed a fault:
-                // a huge buffer over a gap would go out as zeros without end.
-                for chunk in bytes.chunks(MAX_WRITE).take_while(|_| !user::absorbed()) {
-                    hypercall::output(stream, chunk);
-                }
-                return Ok((bytes.len() as u64, 0));
-            }
             // SIGPIPE if no reader is left (a socket's is `socket::send`'s,
             // which may not want it).
             Target::Pipe(ends) => {
@@ -374,15 +349,14 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
         Body::Dev(DEV_PTMX) => Some(Target::Pty(crate::pty::open_master()?)),
         Body::Dev(DEV_TTY) => Some(Target::Pty(crate::pty::open_tty()?)),
         Body::Terminal(pty, _) => Some(Target::Pty(crate::pty::open_terminal(pty)?)),
-        // /proc/self/fd/N of an object: a channel's (/dev/stdout) opens it
-        // again, a pipe's end a new end of its pipe as the open asks (a
+        // /proc/self/fd/N of an object: stdout's socket (/dev/stdout) opens
+        // it again (`socket::reopens`), a pipe's end a new end of its pipe as the open asks (a
         // write end's to read too, as Linux's), a terminal's its terminal;
-        // a socket's, an eventfd's, or an epoll's doesn't, as Linux's.
+        // another socket's, an eventfd's, or an epoll's doesn't, as Linux's.
         Body::Object(file) => Some(match &file.borrow().target {
-            Target::Stdin(request) => Target::Stdin(*request),
-            Target::Stdio(c) => Target::Stdio(*c),
             Target::Pipe(ends) => Target::Pipe(crate::pipe::open_end(ends.pipe(), flags)),
             Target::Pty(end) => Target::Pty(end.reopen()?),
+            Target::Socket(socket) if socket::reopens(socket) => Target::Socket(socket.clone()),
             Target::Socket(_) => return Err(ENXIO), // as Linux's
             _ => return Err(EACCES),
         }),

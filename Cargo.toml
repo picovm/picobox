@@ -31,6 +31,16 @@ opt-level = 1
 # one, 442,528 bytes with it (-81 KB).
 codegen-units = 1
 
+# Our init, which every boot block carries (512 KiB at most): optimized
+# for size and stripped in a debug build too (unoptimized, with its debug
+# information, it outgrew the block).
+[profile.dev.package.kernook-init]
+opt-level = "s"
+debug = false
+strip = true
+[profile.release.package.kernook-init]
+strip = true
+
 [profile.release]
 panic = "abort"
 
