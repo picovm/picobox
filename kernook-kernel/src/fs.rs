@@ -1255,7 +1255,6 @@ fn under(dir: &InodeRef, inode: &InodeRef) -> bool {
 /// /proc/self/exe, made only when read (Linux's
 /// `d_path` of its `exe_file`): a hard-linked program reads by the name it
 /// was run by (busybox's applets), symlinks resolved.
-#[derive(Clone)]
 pub struct ExecName {
     dir: InodeRef,
     name: Box<[u8]>,

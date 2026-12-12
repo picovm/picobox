@@ -15,7 +15,7 @@
 //! - Waiting: what blocked threads await, and the WAIT that asks for it.
 
 use crate::sched::{self, Key};
-use crate::socket::Received;
+use crate::socket::{FAMILY_LEN, Received};
 use crate::{Global, Result, frame, hypercall, process, would_block};
 use alloc::vec::Vec;
 use core::net::SocketAddr;
@@ -182,17 +182,17 @@ pub enum Outbound {
     },
 }
 
-/// A guest's TCP listener on the host's loopback too, at `at`: its
+/// A guest's TCP listener on the host's loopback too, at `port`: its
 /// channel, or none if the host can't listen there (a port the host has
 /// taken, logged), the listener then the guest's alone; none, unlogged,
 /// for a VM whose listeners are its own (EACCES: no `--addr`); EMFILE
 /// past the VMM's most listeners.
-pub fn listen(at: SocketAddr) -> Result<Option<Dialed>> {
-    match dial(|channel| Hypercall::Listen { channel, port: at.port() }) {
+pub fn listen(port: u16) -> Result<Option<Dialed>> {
+    match dial(|channel| Hypercall::Listen { channel, port }) {
         Err(EMFILE) => Err(EMFILE),
         Err(EACCES) => Ok(None),
         listened => Ok(listened
-            .inspect_err(|e| crate::missing!("a listen on the host's {at} (errno {e})"))
+            .inspect_err(|e| crate::missing!("a listen on the host's port {port} (errno {e})"))
             .ok()),
     }
 }
@@ -427,9 +427,6 @@ fn datagram_to(family: u32, to: &[u8]) -> Result<Option<SocketAddr>> {
     }
     inet_addr(&to).map(Some).ok_or(EINVAL)
 }
-
-/// The bytes a sockaddr's family takes.
-const FAMILY_LEN: usize = 2;
 
 /// A datagram socket's channel, dialed at its first send or connect, for
 /// its family only (a sockaddr's first field): its sends name where to.

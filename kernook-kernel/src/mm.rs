@@ -97,12 +97,6 @@ pub(crate) fn mm() -> &'static mut Mm {
     crate::process::mm_slot().as_ref().unwrap().get()
 }
 
-impl Mm {
-    pub fn activate(&self) {
-        paging::activate(self.pml4);
-    }
-}
-
 impl Drop for Mm {
     /// Free its pages and page tables. It must not be the active one.
     fn drop(&mut self) {
@@ -126,7 +120,7 @@ pub fn fork() -> MmRef {
     for v in &cur.vmas {
         paging::share_pages(cur.pml4, new.pml4, v.start, v.end, v.map.is_shared());
     }
-    cur.activate(); // flush the TLB of the pages made read-only
+    paging::activate(cur.pml4); // flush the TLB of the pages made read-only
     Rc::new(Global::new(new))
 }
 
@@ -137,7 +131,7 @@ pub fn new_space(exe: Rc<crate::fs::Program>, argv: Rc<Vec<Vec<u8>>>) {
     let stack = Vma { start, end, prot: RW, map: Map::Anon };
     let pml4 = paging::new_page_table();
     let new = Mm { pml4, exe, argv, vmas: vec![stack], start_brk: 0, brk: 0 };
-    new.activate();
+    paging::activate(new.pml4);
     *crate::process::mm_slot() = Some(Rc::new(Global::new(new)));
 }
 
@@ -457,7 +451,7 @@ fn is_free(start: u64, end: u64) -> bool {
 
 /// The page tables follow VMAs lazily: the first touch of a page faults
 /// here. The signal for an access not allowed, else none.
-pub fn page_fault(addr: u64, write: bool) -> core::result::Result<(), u32> {
+pub fn page_fault(addr: u64, write: bool) -> Result<()> {
     let mm = mm();
     let Some(v) = vma_at(&mm.vmas, addr) else { return Err(SIGSEGV) };
     let page = addr & !(PAGE - 1);

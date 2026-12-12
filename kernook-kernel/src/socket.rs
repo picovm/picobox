@@ -8,8 +8,7 @@
 //! and epoll work as for any file.
 //!
 //! Each syscall here takes its arguments, then matches on the socket's
-//! `State`; then sockets as files, connections inside the guest, the calls
-//! that take a struct msghdr, and the addresses' reading and writing.
+//! `State`.
 //!
 //! Sections, in order:
 //! - Sockets: `Socket` and its `State`.
@@ -241,9 +240,7 @@ pub fn listen(fd: u64) -> Result<u64> {
     }
     // Replacing a host socket closes it.
     let host = match s.local.addr() {
-        Some(Addr::Inet(at)) => {
-            net::listen(SocketAddr::new(Ipv4Addr::LOCALHOST.into(), at.port()))?
-        }
+        Some(Addr::Inet(at)) => net::listen(at.port())?,
         _ => None,
     };
     s.state = State::Listening { queue: VecDeque::new(), connections: 0, host };
@@ -1003,7 +1000,7 @@ fn user_sockaddr(addr: u64, len: u64) -> Result<&'static [u8]> {
 }
 
 /// Every sockaddr starts with its family, in this many bytes.
-const FAMILY_LEN: usize = 2;
+pub(crate) const FAMILY_LEN: usize = 2;
 
 /// A sockaddr_un's family: all of an unnamed one's address.
 const UNNAMED_UNIX: [u8; 2] = (AF_UNIX as u16).to_le_bytes();

@@ -353,7 +353,7 @@ impl KernelHeap {
         if *top > HEAP_END {
             out_of_memory();
         }
-        map_heap(block, size);
+        paging::map_kernel(block, size / PAGE, &mut heap_frame);
         block as *mut u8
     }
 }
@@ -361,11 +361,6 @@ impl KernelHeap {
 /// A frame for the heap, which needn't be zeroed.
 fn heap_frame() -> u64 {
     take(Pool::Kept, false)
-}
-
-/// Map [addr, addr + len) of the heap, each page to a heap frame.
-fn map_heap(addr: u64, len: u64) {
-    paging::map_kernel(addr, len / PAGE, &mut heap_frame);
 }
 
 // ## Giving frames back

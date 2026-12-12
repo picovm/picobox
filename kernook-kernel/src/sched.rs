@@ -23,7 +23,7 @@
 
 use crate::arch::Regs;
 use crate::process::{State, TASKS, Thread, current, process, processes};
-use crate::{BLOCK, Global, Result, hypercall, mm, net, signal, user};
+use crate::{BLOCK, Global, Result, hypercall, mm, net, paging, signal, user};
 use alloc::collections::VecDeque;
 use alloc::rc::Rc;
 use linux_raw_sys::errno::*;
@@ -492,7 +492,7 @@ fn switch(regs: &mut Regs, next: usize) {
         let t = &mut tasks.threads[next];
         let State::Live { mm: Some(new), .. } = &t.process.get().state else { unreachable!() };
         if !old.is_some_and(|old| Rc::ptr_eq(&old, new)) {
-            new.get().activate();
+            paging::activate(new.get().pml4);
         }
         // Current from here: a fault writing its memory is in its space.
         let left = core::mem::replace(&mut tasks.current, next);

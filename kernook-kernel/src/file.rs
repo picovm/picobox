@@ -90,11 +90,6 @@ pub fn open_file(target: Target, flags: u32) -> OpenFileRef {
     Rc::new(RefCell::new(OpenFile { target, flags }))
 }
 
-/// A file of the tree opened, at its start.
-pub fn file(inode: InodeRef) -> Target {
-    Target::File { inode, pos: 0 }
-}
-
 /// The last number given a pipe or a socket (`object_ino`). Counted, not
 /// its address: a run's numbers, and so its journal, don't depend on the
 /// heap's layout, and no kernel address shows. From 2^32, past any tree
@@ -407,7 +402,11 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
         _ => {}
     }
     drop(n);
-    let target = if dir { Target::Dir { inode, pos: 0, last_name: None } } else { file(inode) };
+    let target = if dir {
+        Target::Dir { inode, pos: 0, last_name: None }
+    } else {
+        Target::File { inode, pos: 0 }
+    };
     install(open_file(target, kept), 0, cloexec)
 }
 

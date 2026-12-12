@@ -243,7 +243,7 @@ pub fn fcntl(fd: u64, cmd: u64, arg: u64) -> Result<u64> {
         F_SETFL => {
             let mut f = f.borrow_mut();
             let settable = O_NONBLOCK | O_APPEND;
-            f.flags = f.flags & !settable | arg as u32 & settable;
+            f.flags = (f.flags & !settable) | (arg as u32 & settable);
             Ok(0)
         }
         F_GETFL => Ok(f.borrow().flags as u64),
