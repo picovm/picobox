@@ -175,8 +175,12 @@ impl Mmap {
         let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
         // Whole 2 MiB pages, which Linux (6.7 on) places on a 2 MiB
         // boundary: KVM maps a 2 MiB host page as one only where guest and
-        // host addresses agree within it.
-        let m = Self::new(len.next_multiple_of(2 << 20), prot, flags, -1)?;
+        // host addresses agree within it. The tail is unmapped after: left,
+        // it merged with writable memory mapped just past it (another VM's
+        // RAM, in tests), which smaps then counted as this VM's.
+        let mut m = Self::new(len.next_multiple_of(2 << 20), prot, flags, -1)?;
+        unsafe { libc::munmap(m.ptr.add(len).cast(), m.len - len) };
+        m.len = len;
         let meta = unsafe { kernook_image::meta::Meta::at(image.last().unwrap().ptr) };
         let low = kernook_abi::small_pages_end(len as u64, meta.inodes.len() as u64) as usize;
         let high = ram - SMALL_TOP;

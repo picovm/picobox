@@ -617,6 +617,30 @@ fn ram_is_aligned_for_2_mib_pages() {
     assert_eq!(vm.memory().start % (2 << 20), 0);
 }
 
+/// A VM's memory is mappings of its own, so smaps (`resident`) counts its
+/// pages alone: the tail that rounds it up to 2 MiB, writable, merged with
+/// the next VM's RAM, mapped just past it, and an idle shell beside a
+/// busybox VM held 4,112 KiB, its neighbour's kernel too.
+#[test]
+fn a_vms_mappings_are_its_own() {
+    let image = image(&reference("busybox"));
+    let vms: Vec<_> = (0..2).map(|_| boot(image, &["true"], &[], "/")).collect();
+    for vm in &vms {
+        let memory = vm.memory();
+        for line in smaps(vm).lines() {
+            let Some((from, to)) = line.split_whitespace().next().unwrap().split_once('-') else {
+                continue;
+            };
+            let range =
+                usize::from_str_radix(from, 16).unwrap()..usize::from_str_radix(to, 16).unwrap();
+            assert!(
+                memory.start <= range.start && range.end <= memory.end,
+                "{line} in {memory:x?}"
+            );
+        }
+    }
+}
+
 /// How much of `vm`'s guest RAM and disk the host holds now and can't take
 /// back, in bytes: its own pages (anonymous: not the image's pages in the
 /// page cache, shared, but its copies of those it wrote), less what was
