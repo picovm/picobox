@@ -31,8 +31,8 @@ operations! {
     DIAL = 1,
     LISTEN = 2,
     ACCEPT = 3,
-    READ = 4,
-    WRITE = 5,
+    RECV = 4,
+    SEND = 5,
     HANGUP = 6,
     POLL = 7,
     RELEASE = 8,
@@ -55,10 +55,10 @@ pub const AWAITABLE: u32 = POLLIN | POLLOUT | EDGE;
 const POLLIN: u32 = 0x1;
 const POLLOUT: u32 = 0x4;
 
-/// The most one WRITE carries, and one READ brings (past a datagram's
+/// The most one SEND carries, and one RECV brings (past a datagram's
 /// sender: a sockaddr_in6's size).
-pub const MAX_WRITE: usize = 64 << 10;
-pub const MAX_READ: usize = RESPONSE_AREA - RESPONSE_HEAD - SOCKADDR_IN6_SIZE;
+pub const MAX_SEND: usize = 64 << 10;
+pub const MAX_RECV: usize = RESPONSE_AREA - RESPONSE_HEAD - SOCKADDR_IN6_SIZE;
 pub const SOCKADDR_IN6_SIZE: usize = 28;
 const RESPONSE_AREA: usize = 64 << 10;
 
@@ -70,9 +70,9 @@ const RESPONSE_AREA: usize = 64 << 10;
 pub const CONTROL: u32 = 0;
 pub const STDOUT: u32 = 1;
 pub const STDERR: u32 = 2;
-pub const LOG: u32 = 3;
+pub const CONSOLE: u32 = 3;
 pub const FIRST_DIALED: u32 = 4;
-pub const POLL_ROOM: usize = (MAX_WRITE - size_of::<u64>()) / PAIR_SIZE;
+pub const POLL_ROOM: usize = (MAX_SEND - size_of::<u64>()) / PAIR_SIZE;
 /// A POLL's pair: a channel and its events, u32s.
 const PAIR_SIZE: usize = 2 * size_of::<u32>();
 
@@ -81,7 +81,7 @@ const PAIR_SIZE: usize = 2 * size_of::<u32>();
 /// write goes out in whole WRITEs.
 #[repr(C)]
 pub struct Shared {
-    pub request: [u8; REQUEST_HEAD + MAX_WRITE],
+    pub request: [u8; REQUEST_HEAD + MAX_SEND],
     pub response: [u8; RESPONSE_AREA],
 }
 
@@ -97,12 +97,11 @@ impl Channel {
     pub fn number(self) -> u32 {
         self.0
     }
-    /// The fixed channels, by name. CONSOLE is the
-    /// channel abi calls LOG until a later change.
+    /// The fixed channels, by name.
     pub const CONTROL: Channel = Channel(CONTROL);
     pub const STDOUT: Channel = Channel(STDOUT);
     pub const STDERR: Channel = Channel(STDERR);
-    pub const CONSOLE: Channel = Channel(LOG);
+    pub const CONSOLE: Channel = Channel(CONSOLE);
     /// Whether the guest dialed it, rather than a fixed one.
     pub fn dialed(self) -> bool {
         self.0 >= FIRST_DIALED
@@ -136,7 +135,7 @@ pub enum How {
     All,
 }
 
-/// A WRITE's flags: TO, its data starting with where to (a sockaddr).
+/// A SEND's flags: TO, its data starting with where to (a sockaddr).
 const TO: u32 = 1;
 
 /// A request's data's fixed part, before its bytes: none, an address (a
@@ -154,11 +153,11 @@ enum Fixed {
 /// connect(2)); `Listen` makes a listener at
 /// `port` on the host, at the environment's own loopback address (`--addr`;
 /// EACCES without one: the CLI's `respond.rs`), whose `Accept`s take each
-/// connection on a channel of the guest's choice; a `Write` goes to its
+/// connection on a channel of the guest's choice; a `Send` goes to its
 /// channel's peer, or `to` (a datagram's), as write(2) and sendto(2); a
 /// `Hangup` ends a direction or the channel; a `Poll` lists (channel,
 /// events) pairs, u32s, each channel once, and its timeout; `Release`
-/// gives back 2 MiB pages, by address. A READ and a WRITE take a fixed
+/// gives back 2 MiB pages, by address. A RECV and a SEND take a fixed
 /// channel as a dialed one, by `decode`'s rule of which takes which;
 /// every other call, a dialed one alone. `Panic` is an EXIT whose code
 /// is `KERNEL_PANIC`.
@@ -167,8 +166,8 @@ pub enum Hypercall<'a> {
     Dial { channel: Channel, kind: Kind },
     Listen { channel: Channel, port: u16 },
     Accept { listener: Channel, into: Channel },
-    Read { channel: Channel, most: usize, peek: bool },
-    Write { channel: Channel, to: Option<SocketAddr>, bytes: &'a [u8] },
+    Recv { channel: Channel, most: usize, peek: bool },
+    Send { channel: Channel, to: Option<SocketAddr>, bytes: &'a [u8] },
     Hangup { channel: Channel, how: How },
     Poll { timeout: u64, interests: &'a [[u8; PAIR_SIZE]] },
     Release { pages: &'a [[u8; 8]] },
@@ -217,12 +216,12 @@ impl Hypercall<'_> {
             }
             Listen { channel, port } => (LISTEN, channel.0, port.into(), 0, Fixed::None, none),
             Accept { listener, into } => (ACCEPT, listener.0, into.0, 0, Fixed::None, none),
-            Read { channel, most, peek } => {
-                (READ, channel.0, most as u32, peek as u32, Fixed::None, none)
+            Recv { channel, most, peek } => {
+                (RECV, channel.0, most as u32, peek as u32, Fixed::None, none)
             }
-            Write { channel, to, bytes } => {
+            Send { channel, to, bytes } => {
                 let flags = if to.is_some() { TO } else { 0 };
-                (WRITE, channel.0, 0, flags, to.map_or(Fixed::None, Fixed::Address), bytes)
+                (SEND, channel.0, 0, flags, to.map_or(Fixed::None, Fixed::Address), bytes)
             }
             Hangup { channel, how } => (HANGUP, channel.0, 0, how as u32, Fixed::None, none),
             Poll { timeout, interests } => {
@@ -248,7 +247,7 @@ impl Hypercall<'_> {
         let data = &request[REQUEST_HEAD..];
         let channel = Channel::new(number);
         let dialed = |number| Channel::new(number).filter(|channel| channel.dialed());
-        let most = (arg as usize <= MAX_READ).then_some(arg as usize);
+        let most = (arg as usize <= MAX_RECV).then_some(arg as usize);
         let call = || {
             Some(match op {
                 DIAL => {
@@ -266,17 +265,17 @@ impl Hypercall<'_> {
                 ACCEPT => Accept { listener: dialed(number)?, into: dialed(arg)? },
                 // Which fixed channel takes which: CONTROL alone is
                 // read, with no peek; any is written, with no address.
-                READ => match (number, flags) {
-                    (CONTROL, 0) => Read { channel: channel?, most: most?, peek: false },
-                    (_, 0 | 1) => Read { channel: dialed(number)?, most: most?, peek: flags == 1 },
+                RECV => match (number, flags) {
+                    (CONTROL, 0) => Recv { channel: channel?, most: most?, peek: false },
+                    (_, 0 | 1) => Recv { channel: dialed(number)?, most: most?, peek: flags == 1 },
                     _ => return None,
                 },
-                WRITE => match flags {
-                    0 => Write { channel: channel?, to: None, bytes: data },
+                SEND => match flags {
+                    0 => Send { channel: channel?, to: None, bytes: data },
                     TO => {
                         let to = inet_addr(data)?;
                         let bytes = data.strip_prefix(&sockaddr(to)[..])?;
-                        Write { channel: dialed(number)?, to: Some(to), bytes }
+                        Send { channel: dialed(number)?, to: Some(to), bytes }
                     }
                     _ => return None,
                 },
@@ -326,7 +325,7 @@ impl Hypercall<'_> {
     /// none: respond.rs). `Response::to` keeps a time by it, and `check_response`
     /// tests one.
     pub fn brings_input(&self) -> bool {
-        matches!(self, Read { .. } | Accept { .. } | Poll { .. })
+        matches!(self, Recv { .. } | Accept { .. } | Poll { .. })
     }
 }
 
@@ -446,12 +445,12 @@ mod tests {
             Dial { channel, kind: Kind::Udp { v6: true, to: Some(v6) } },
             Listen { channel, port: 8080 },
             Accept { listener: channel, into: last },
-            Read { channel: Channel::CONTROL, most: MAX_READ, peek: false },
-            Read { channel, most: 7, peek: true },
-            Write { channel, to: None, bytes: b"bytes" },
-            Write { channel, to: Some(v6), bytes: b"datagram" },
-            Write { channel, to: Some(to), bytes: b"" },
-            Write { channel: Channel::CONSOLE, to: None, bytes: b"log" },
+            Recv { channel: Channel::CONTROL, most: MAX_RECV, peek: false },
+            Recv { channel, most: 7, peek: true },
+            Send { channel, to: None, bytes: b"bytes" },
+            Send { channel, to: Some(v6), bytes: b"datagram" },
+            Send { channel, to: Some(to), bytes: b"" },
+            Send { channel: Channel::CONSOLE, to: None, bytes: b"log" },
             Hangup { channel, how: How::Write },
             Hangup { channel: last, how: How::All },
             Poll { timeout: FOREVER, interests: &pairs },
@@ -471,14 +470,14 @@ mod tests {
     #[test]
     fn only_input_is_timed() {
         let channel = Channel::new(FIRST_DIALED).unwrap();
-        let read = Read { channel, most: 7, peek: false };
-        let write = Write { channel, to: None, bytes: b"x" };
+        let read = Recv { channel, most: 7, peek: false };
+        let write = Send { channel, to: None, bytes: b"x" };
         let times = [(read, 3), (read, -11), (write, 1)].map(|(call, n)| Response::to(&call, n, 9));
         assert_eq!(times.map(|response| response.time), [9, 9, 0]);
     }
 
     /// A field out of its range is no `Hypercall`: a channel not dialed, a
-    /// READ past what a response holds, an exit code past a byte, a POLL
+    /// RECV past what a response holds, an exit code past a byte, a POLL
     /// with no pairs, an event no POLL awaits, a page not 2 MiB-aligned, a
     /// fixed channel read, written, or dialed against its rules, an
     /// address cut short.
@@ -493,7 +492,7 @@ mod tests {
         let forever = FOREVER.to_le_bytes();
         assert!(request(HANGUP, STDOUT, 0, 3, &[]));
         assert!(request(HANGUP, FIRST_DIALED + POLL_ROOM as u32, 0, 3, &[]));
-        assert!(request(READ, FIRST_DIALED, MAX_READ as u32 + 1, 0, &[]));
+        assert!(request(RECV, FIRST_DIALED, MAX_RECV as u32 + 1, 0, &[]));
         assert!(request(EXIT, 0, KERNEL_PANIC + 1, 0, &[]));
         assert!(request(POLL, 0, 0, 0, &forever));
         assert!(request(POLL, 0, 0, 0, &[&forever[..], &[4, 0, 0, 0, 2, 0, 0, 0]].concat()));
@@ -502,17 +501,17 @@ mod tests {
         assert!(request(17, 0, 0, 0, &[]));
         let d = FIRST_DIALED;
         assert!(request(DIAL, d, 0, 3, &[]) && request(DIAL, d, 0, UDP, &[1, 0, 0, 0]));
-        assert!(request(HANGUP, d, 0, 4, &[]) && request(READ, d, 0, 2, &[]));
+        assert!(request(HANGUP, d, 0, 4, &[]) && request(RECV, d, 0, 2, &[]));
         assert!(request(LISTEN, d, 1 << 16, 0, &[]) && request(ACCEPT, d, CONTROL, 0, &[]));
-        assert!(request(READ, CONTROL, 0, 1, &[]) && request(READ, STDOUT, 0, 0, &[]));
+        assert!(request(RECV, CONTROL, 0, 1, &[]) && request(RECV, STDOUT, 0, 0, &[]));
         let to = sockaddr("10.0.0.1:53".parse().unwrap());
-        assert!(request(WRITE, CONTROL, 0, TO, &to) && request(WRITE, STDOUT, 0, TO, &to));
-        assert!(request(WRITE, d, 0, TO, &to[..15]) && request(WRITE, d, 0, 2, b"x"));
-        assert!(request(WRITE, STDERR, 0, TO, &to) && request(WRITE, LOG, 0, TO, &to));
+        assert!(request(SEND, CONTROL, 0, TO, &to) && request(SEND, STDOUT, 0, TO, &to));
+        assert!(request(SEND, d, 0, TO, &to[..15]) && request(SEND, d, 0, 2, b"x"));
+        assert!(request(SEND, STDERR, 0, TO, &to) && request(SEND, CONSOLE, 0, TO, &to));
         assert!(request(DIAL, d, 0, TCP | IPV6, &to));
-        assert!(request(DIAL, LOG, 0, ICMP, &[]) && request(LISTEN, CONTROL, 80, 0, &[]));
+        assert!(request(DIAL, CONSOLE, 0, ICMP, &[]) && request(LISTEN, CONTROL, 80, 0, &[]));
         assert!(request(HANGUP, CONTROL, 0, 3, &[]) && request(ACCEPT, CONTROL, d, 0, &[]));
-        assert!(request(READ, LOG, 1, 0, &[]) && request(READ, STDERR, 1, 0, &[]));
+        assert!(request(RECV, CONSOLE, 1, 0, &[]) && request(RECV, STDERR, 1, 0, &[]));
         assert!(request(POLL, 0, 0, 0, &[&forever[..], &pair((STDOUT, 1))].concat()));
     }
 
@@ -525,16 +524,16 @@ mod tests {
         let mut buf = [0u8; 64];
         let channel = Channel::new(FIRST_DIALED).unwrap();
         let to: SocketAddr = "10.0.0.1:53".parse().unwrap();
-        let len = Write { channel, to: Some(to), bytes: b"q" }.encode(&mut buf);
+        let len = Send { channel, to: Some(to), bytes: b"q" }.encode(&mut buf);
         let address = [&[2, 0, 0, 53, 10, 0, 0, 1][..], &[0; 8]].concat();
-        let want = [words(&[WRITE, FIRST_DIALED, 0, TO]), address, b"q".to_vec()].concat();
+        let want = [words(&[SEND, FIRST_DIALED, 0, TO]), address, b"q".to_vec()].concat();
         assert_eq!(&buf[..len], &want[..]);
         let pairs = [[0, 0, 0, 0, 1, 0, 0, 0]];
         let len = Poll { timeout: 7, interests: &pairs }.encode(&mut buf);
         let want = [words(&[POLL, 0, 0, 0, 7, 0, CONTROL, 1])].concat();
         assert_eq!(&buf[..len], &want[..]);
         let stderr = Channel::STDERR;
-        let len = Write { channel: stderr, to: None, bytes: b"e" }.encode(&mut buf);
-        assert_eq!(&buf[..len], &[words(&[WRITE, STDERR, 0, 0]), b"e".to_vec()].concat()[..]);
+        let len = Send { channel: stderr, to: None, bytes: b"e" }.encode(&mut buf);
+        assert_eq!(&buf[..len], &[words(&[SEND, STDERR, 0, 0]), b"e".to_vec()].concat()[..]);
     }
 }

@@ -15,7 +15,7 @@
 //! the target maps its own copy, by digest; nor its journal, which must be at its path there
 //! (`nook journal --flatten` to move one alone). A branch of it records
 //! on from that journal, and
-//! `nook branch <journal> --at` starts from the nearest one at or before
+//! `nook replay <journal> --at` starts from the nearest one at or before
 //! its position.
 //! Nothing checks a checkpoint came from this build: one from another may
 //! misbehave, its untouched kernel pages this build's (by design,

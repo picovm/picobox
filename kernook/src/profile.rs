@@ -89,7 +89,7 @@ pub enum Tracing {
 /// A trace under way (`kernook::run_with`'s): a line to `out` for each syscall:
 /// the journal's position at its entry (the responses before it: its
 /// first response, if it has one, is the journal's at that index, and
-/// `nook branch --at` it stops just before it), virtual time (ns), the
+/// `nook replay --at` it stops just before it), virtual time (ns), the
 /// thread (its slot in the kernel's table: its tid less one until a slot
 /// is reused), the name, the first three arguments, the result (an errno
 /// negative; "wait" if it must wait, as each retry is a line of its own),

@@ -34,7 +34,7 @@ use core::cell::{Cell, RefCell, RefMut};
 use core::mem::ManuallyDrop;
 use core::num::NonZeroU64;
 use core::ops::{Bound, Range};
-use kernook_image::tree::{Dentry, Dinode, MAX_SYMLINKS, Perm, Stat, Tree, key};
+use kernook_image::meta::{Dentry, Dinode, MAX_SYMLINKS, Meta, Perm, Stat, key};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
@@ -55,10 +55,10 @@ pub struct Inode {
     /// Where its name is (`Name`).
     name: Name,
     /// Whether its slot in `Fs.inodes` holds a count of it too, so that it
-    /// lives on: an image inode once changed (`keep`), a directory's names
+    /// lives on: an image inode once changed (`make_upper`), a directory's names
     /// or time too, until its last name goes. Here, not in the slot: a
     /// slot is a pointer, 8 bytes, with no room but a tag in its low bits.
-    kept: bool,
+    upper: bool,
     pub body: Body,
 }
 
@@ -225,7 +225,7 @@ impl Dir {
         image: &'static [Dentry],
         after: Option<&[u8]>,
     ) -> impl Iterator<Item = (&'a [u8], u64, u32)> + use<'a> {
-        let meta: &'static Tree = &FS.get().lower;
+        let meta: &'static Meta = &FS.get().lower;
         let of_image = move |e: &'static Dentry| (meta.name(e), e.ino() as u64, e.ty());
         // The image's names past `after`: from the one after it, or from
         // where it would be if it isn't one of them.
@@ -288,7 +288,7 @@ pub enum Pages {
 /// The tree, from the boot block (`init`).
 struct Fs {
     /// The image's metadata, where the boot block says.
-    lower: Tree<'static> = Tree::EMPTY,
+    lower: Meta<'static> = Meta::EMPTY,
     next_ino: u64 = 0,
     /// Each distinct (mode, uid, gid) an inode has, by index: the image's
     /// (its metadata's perms, copied at boot), then those a program made.
@@ -298,7 +298,7 @@ struct Fs {
     /// it lives, so that a name's lookup finds the one inode of its file (a
     /// hard link's names are one dinode): one held (open, mapped, a cwd, a
     /// child's parent, one of `Lookup.recent`), or changed from the image's
-    /// (`keep`: a directory's names too). Any other is freed when its last
+    /// (`make_upper`: a directory's names too). Any other is freed when its last
     /// holder lets go, clearing its slot (`Inode`'s `Drop`), and made again
     /// by the next lookup. Off the heap, in memory the host zeroed
     /// (`frame::init`): a slot reads `None` (zero) until written, and a
@@ -315,7 +315,7 @@ const _: () = assert!(size_of::<Slot>() == kernook_abi::INODE_SLOT_BYTES as usiz
 
 /// The tree of the image `lower`, its inodes' table of `len` slots at
 /// `table` (`frame::init`'s), every slot `None`.
-pub fn init(lower: Tree<'static>, (table, len): (u64, usize)) {
+pub fn init(lower: Meta<'static>, (table, len): (u64, usize)) {
     // SAFETY: the table is `frame::init`'s (its SAFETY), made only here;
     // zeros are values: a `Slot` is a word, aligned as one (asserted
     // above), and zero is `None`.
@@ -324,11 +324,11 @@ pub fn init(lower: Tree<'static>, (table, len): (u64, usize)) {
     let next_ino = lower.dinodes.len() as u64;
     *FS.get() = Fs { lower, next_ino, perms: lower.perms.to_vec(), inodes };
     // Held for good, so that its slot always has it (`tree_root`).
-    core::mem::forget(from_lower(kernook_image::tree::ROOT, Name::Root));
+    core::mem::forget(from_lower(kernook_image::meta::ROOT, Name::Root));
 }
 
 pub fn tree_root() -> InodeRef {
-    let slot = FS.get().inodes[kernook_image::tree::ROOT as usize];
+    let slot = FS.get().inodes[kernook_image::meta::ROOT as usize];
     alive(slot.expect("the root lives (`init`)"))
 }
 
@@ -341,7 +341,7 @@ pub fn new_inode(mode: u32, body: Body) -> InodeRef {
 /// fstat's.
 pub fn object_inode(ino: u64, stat: Stat, file: crate::file::OpenFileRef) -> InodeRef {
     let body = Body::Object(file);
-    Rc::new(RefCell::new(Inode { ino, stat, name: Name::None, kept: false, body }))
+    Rc::new(RefCell::new(Inode { ino, stat, name: Name::None, upper: false, body }))
 }
 
 pub fn perm(at: u32) -> Perm {
@@ -374,7 +374,7 @@ pub fn change(inode: &InodeRef) -> RefMut<'_, Inode> {
         core::hint::cold_path();
         missing!("an object's mode, ids, or time (not kept)");
     }
-    n.keep();
+    n.make_upper();
     n
 }
 
@@ -402,12 +402,12 @@ impl Inode {
     /// kept from now on by a count its slot holds, as it can't be made
     /// again (The kernel's own, past the image's, are their directory's).
     /// Not once its last name is gone: then it lives while held.
-    fn keep(&mut self) {
-        if !self.kept
+    fn make_upper(&mut self) {
+        if !self.upper
             && self.stat.nlink > 0
             && let Some(Some(slot)) = FS.get().inodes.get(self.ino as usize)
         {
-            self.kept = true;
+            self.upper = true;
             // SAFETY: a slot holds a live inode's `Rc` pointer: `Drop`
             // clears it before the inode goes.
             unsafe { Rc::increment_strong_count(slot.as_ptr()) };
@@ -450,7 +450,7 @@ impl Drop for Inode {
                 _ => false,
             };
             // One whose last name is gone is never found again.
-            let remade = self.stat.nlink > 0 && !self.kept;
+            let remade = self.stat.nlink > 0 && !self.upper;
             debug_assert!(!remade || (self.stat == image() && !copied), "{} lost", self.ino);
             *slot = None;
         }
@@ -478,7 +478,7 @@ fn from_lower(ino: u32, name: Name) -> InodeRef {
         S_IFCHR => Body::Dev(dinode.off),
         _ => Body::File(Pages::Lower(dinode.off)),
     };
-    let n = Inode { ino: ino as u64, stat: dinode.stat, name, kept: false, body };
+    let n = Inode { ino: ino as u64, stat: dinode.stat, name, upper: false, body };
     let inode = Rc::new(RefCell::new(n));
     FS.get().inodes[ino as usize] = core::ptr::NonNull::new(Rc::as_ptr(&inode).cast_mut());
     if is_dir(&inode) {
@@ -498,12 +498,12 @@ fn new_owned(perm: Perm, body: Body) -> InodeRef {
     let perm = perm_index(perm);
     let mtime = crate::time::realtime_ns();
     let stat = Stat { perm, nlink, mtime, size };
-    Rc::new(RefCell::new(Inode { ino, stat, name: Name::None, kept: false, body }))
+    Rc::new(RefCell::new(Inode { ino, stat, name: Name::None, upper: false, body }))
 }
 
 /// The inode a slot holds (its `Drop` clears the slot): one holder more.
 fn alive(p: core::ptr::NonNull<RefCell<Inode>>) -> InodeRef {
-    // SAFETY: as `keep`'s; `ManuallyDrop`, so the slot's pointer is
+    // SAFETY: as `make_upper`'s; `ManuallyDrop`, so the slot's pointer is
     // borrowed, not its count taken.
     Rc::clone(&ManuallyDrop::new(unsafe { Rc::from_raw(p.as_ptr()) }))
 }
@@ -532,7 +532,7 @@ impl Inode {
     /// (a write, a truncate, a write to a shared mapping). None, still
     /// lower, if RAM can't hold them.
     fn copy_up(&mut self, len: u64) -> Option<&mut Vec<Option<NonZeroU64>>> {
-        self.keep();
+        self.make_upper();
         if let Pages::Lower(first) = *self.data() {
             let pages = self.stat.size.min(len).div_ceil(PAGE);
             if frame::free_bytes() < pages * PAGE {
@@ -713,7 +713,7 @@ impl Found {
                 let n = inode.borrow();
                 let of_image = n.ino < FS.get().lower.dinodes.len() as u64;
                 let named = n.stat.nlink > 0;
-                of_image && named && !n.kept
+                of_image && named && !n.upper
             }
             Found::Lower { .. } => true,
         }
@@ -860,7 +860,7 @@ fn lookup_one(dir: &Found, name: &[u8]) -> Option<(Spot, Option<Found>)> {
         }
         Found::Lower { .. } => return None,
     };
-    let meta: &'static Tree = &FS.get().lower;
+    let meta: &'static Meta = &FS.get().lower;
     let at = match children.get(*hint as usize).filter(|e| meta.order(e, key, name).is_eq()) {
         Some(_) => Ok(*hint as usize),
         None => meta.search(children, name),
@@ -1200,12 +1200,12 @@ pub fn remove(w: &Walk, want_dir: bool) -> Result<()> {
     let mut n = inode.borrow_mut();
     // A directory has one name, whatever its count says: none now. Its
     // last name gone, a kept image inode's slot lets go of it: it lives
-    // while held, and a change through an fd takes no count again (`keep`).
+    // while held, and a change through an fd takes no count again (`make_upper`).
     n.stat.nlink = if dir { 0 } else { n.stat.nlink - 1 };
     if n.stat.nlink > 0 {
-        n.keep();
-    } else if core::mem::take(&mut n.kept) {
-        // SAFETY: the count `keep` added; `inode` holds another, so this
+        n.make_upper();
+    } else if core::mem::take(&mut n.upper) {
+        // SAFETY: the count `make_upper` added; `inode` holds another, so this
         // doesn't free it.
         unsafe { Rc::decrement_strong_count(Rc::as_ptr(inode)) };
     }

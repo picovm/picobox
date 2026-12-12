@@ -40,7 +40,7 @@ Three interfaces cross the boundaries, each named for what it is:
 
 - **the hypercalls**: the guest kernel to the VMM, the machine's
   boundary (`kernook-abi`'s `Hypercall`, `vmm.md`): DIAL to EXIT on
-  numbered channels, those from boot (CONTROL, STDOUT, STDERR, LOG) as
+  numbered channels, those from boot (CONTROL, STDOUT, STDERR, CONSOLE) as
   plain as the dialed ones, as Linux's system calls are a program's;
 - **the VM API**: a client to an environment's server, on its control
   socket, for branch, snapshot, checkpoint, stop, and exec
@@ -50,7 +50,7 @@ Three interfaces cross the boundaries, each named for what it is:
 
 The VM API and the exec protocol share one message format (a type
 byte, a u32 length, the payload), and an exec's messages go through the
-server to init as they are. The kernel's log, on LOG, is output alone.
+server to init as they are. The kernel's console, on CONSOLE, is output alone.
 
 ## The one cut
 
@@ -92,7 +92,7 @@ nothing else is runnable, where a container waits it out.
 | | Containers (runc, crun) | gVisor | Firecracker, Kata | rr, Hermit, DetTrace | Kernook |
 |---|---|---|---|---|---|
 | Kernel the program sees | the host's Linux | the Sentry (Go), in user space | a full Linux guest | the host's Linux, intercepted | ours, in a VM |
-| Boundary | the host kernel's syscalls | Sentry + seccomp | a VMM with virtio devices | none (a debugger, a test tool) | 1 I/O port, synchronous requests |
+| Boundary | the host kernel's syscalls | Sentry + seccomp | a VMM with virtio devices | none (a debugger, a test tool) | 1 hypercall (an I/O port write), synchronous requests |
 | Deterministic | no | no | no | yes (by intercepting, at a cost) | yes, by construction |
 | Record and replay | no | no | no | rr: yes, for debugging | yes: inputs only, offline |
 | Branch a live environment | no (CRIU checkpoints) | checkpoint/restore | restore from a snapshot | no | yes, in milliseconds |
@@ -172,7 +172,7 @@ interception.
   readiness, the host's time (when the guest gives memory back follows from
   them), and a branch (a POLL answered early: `memory.md`). Only one call waits (POLL), for time
   to pass or for a host channel. A read of stdin with nothing read ahead
-  asks the host for the next input (a READ on CONTROL; `nook run -i`'s
+  asks the host for the next input (a RECV on CONTROL; `nook run -i`'s
   host responds when input comes, the VM waiting); with none yet in a
   live environment (-EAGAIN), the thread waits as a host socket's reader does, other
   threads running, and the idle wait's POLL awaits CONTROL among the
@@ -266,7 +266,7 @@ failed or never ends, the snapshot taken before it is branched and the
 environment stopped (a new id: there is no restore in place). And because a
 run is a function of its image and its journal, a recorded environment
 branches at any response after the fact, even once it is gone: `nook
-branch <journal> --at <n>` replays its first n responses and goes on live,
+replay <journal> --at <index>` replays its first n responses and goes on live,
 mid-command or between commands (`journals.md`). So a state is held in four forms: **live**, an
 environment running in its VM; a **snapshot**, its guest memory and vCPU
 kept in a process with no VM (fast, gone with that process); a
@@ -282,8 +282,8 @@ are a cache over replay, and so is a checkpoint while the journal that
 reached it is kept; a journal starts at boot and replays from there. A
 branch's journal copies nothing: it points at its parent's and where it
 branched, then holds its own responses,
-and so does a checkpoint, so an environment branched from it records on, and `nook branch <journal> --at
-<n>` starts from the nearest checkpoint at or before n beside the journal
+and so does a checkpoint, so an environment branched from it records on, and `nook replay <journal> --at
+<index>` starts from the nearest checkpoint at or before n beside the journal
 Determinism makes branching meaningful: two copies
 given the same command produce the same result, so differences come
 from the actions, not from noise.
@@ -427,7 +427,7 @@ SWE-bench's amd64 only; the
 arm64 port the prototype began on is in git history). The host runs Linux
 6.8 or later (a KVM memory slot's cost grows with its size on Ubuntu's
 6.8, so with RAM and the image: `vmm.md`). The syscalls are the ones real images have needed: `nook
-run --log` shows each missing one once (and each missing `/proc` or
+run --console` shows each missing one once (and each missing `/proc` or
 `/sys` path), and the parity runs against docker say
 which come next.
 

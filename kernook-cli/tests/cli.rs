@@ -85,20 +85,20 @@ fn pinned(name: &str) -> String {
     spec[name]["image"].as_str().unwrap().into()
 }
 
-/// The kernel's log comes only with `--log`: without it, a program's
+/// The kernel's console comes only with `--console`: without it, a program's
 /// stderr is its own and nothing missing is reported.
 #[test]
-fn log_only_when_asked() {
+fn console_only_when_asked() {
     let image = pinned("busybox");
     let stderr = |log: &[&str]| {
         let args = [&["run"], log, &[&image, "cat", "/proc/no-such-file"]].concat();
         String::from_utf8(nook_command().args(args).output().unwrap().stderr).unwrap()
     };
     assert!(!stderr(&[]).contains("missing"));
-    assert!(stderr(&["--log"]).contains("missing /proc/no-such-file"));
+    assert!(stderr(&["--console"]).contains("missing /proc/no-such-file"));
 }
 
-/// `--trace` prints a line per syscall, which `--log` doesn't, and a
+/// `--trace` prints a line per syscall, which `--console` doesn't, and a
 /// journal recorded without it replays with it (`a_trace_changes_nothing`);
 /// an environment (`-d`) refuses it, as it does `--sample`.
 #[test]
@@ -109,7 +109,9 @@ fn trace_only_when_asked() {
         String::from_utf8(nook_command().args(args).output().unwrap().stderr).unwrap()
     };
     let write = " write 0x1 "; // echo's write(1, ...)
-    assert!(!stderr(&["run", "--log", "--journal", journal, &image, "echo", "hi"]).contains(write));
+    assert!(
+        !stderr(&["run", "--console", "--journal", journal, &image, "echo", "hi"]).contains(write)
+    );
     assert!(stderr(&["run", "--trace", &image, "echo", "hi"]).contains(write));
     assert!(stderr(&["replay", "--trace", journal]).contains(write));
     let detached = nook_command().args(["run", "-d", "--trace", &image]).output().unwrap();
@@ -149,7 +151,7 @@ fn a_trace_line_joins_its_journal() {
     let shown = nook(&["journal", "-v", journal]);
     let responses: Vec<Vec<&str>> = shown.lines().map(|l| l.split_whitespace().collect()).collect();
     let reads: Vec<(&str, &str)> = responses.iter().map(|w| (w[0], w[5])).collect();
-    assert_eq!((responses[0][2], reads), ("READ", vec![("0", "3"), ("1", "0")]), "{shown}");
+    assert_eq!((responses[0][2], reads), ("RECV", vec![("0", "3"), ("1", "0")]), "{shown}");
     let cut = fresh(concat!(env!("CARGO_TARGET_TMPDIR"), "/joined-cut.nook"));
     // The journal less its last record: each a length (u32), then its bytes.
     let mut bytes = std::fs::read(journal).unwrap();
@@ -423,7 +425,7 @@ fn a_missing_working_directory_is_made() {
 #[test]
 fn a_working_directory_through_a_file() {
     for path in ["/etc/passwd/x", "/etc/passwd"] {
-        let run = ["run", "--log", "-w", path, &pinned("busybox"), "true"];
+        let run = ["run", "--console", "-w", path, &pinned("busybox"), "true"];
         let ran = nook_command().args(run).output().unwrap();
         let why = String::from_utf8(ran.stderr).unwrap();
         assert_eq!(ran.status.code(), Some(125), "{why}");
@@ -438,12 +440,12 @@ fn hostname() {
     assert_eq!(nook(&["run", &pinned("busybox"), "uname", "-n"]), "kernook\n");
 }
 
-/// `nook replay --log` shows the kernel's log, as `nook run --log` does.
+/// `nook replay --console` shows the kernel's console, as `nook run --console` does.
 #[test]
-fn replay_log() {
+fn replay_console() {
     let journal = fresh(concat!(env!("CARGO_TARGET_TMPDIR"), "/missing.nook"));
     nook(&["run", "--journal", journal, &pinned("busybox"), "cat", "/proc/no-such-file"]);
-    let replay = nook_command().args(["replay", "--log", journal]).output().unwrap();
+    let replay = nook_command().args(["replay", "--console", journal]).output().unwrap();
     let stderr = String::from_utf8(replay.stderr).unwrap();
     assert!(stderr.contains("missing /proc/no-such-file"), "{stderr}");
 }
@@ -462,7 +464,7 @@ fn a_seed_replays() {
     assert_eq!(nook(&["replay", journal]), seeded);
 }
 
-/// A journal recorded with `--log` replays without it, the header holding
+/// A journal recorded with `--console` replays without it, the header holding
 /// no level: the log takes no heap, so it can't move where a run runs out
 /// of memory (when it kept each missing path, this one replayed without it
 /// printed more lines before its end, 120, not 103, and diverged). The
@@ -481,7 +483,8 @@ for line in sys.stdin:
     held.append(b'x' * (1 << 20))
     print(len(held), flush=True)";
     let image = pinned("python");
-    let args = ["run", "-i", "--log", "--journal", journal, "-m", "128m", &image, "python3", "-c"];
+    let args =
+        ["run", "-i", "--console", "--journal", journal, "-m", "128m", &image, "python3", "-c"];
     let mut run = nook_command()
         .args(args)
         .arg(program)
@@ -756,7 +759,7 @@ fn mkfifo(path: &str) {
 }
 
 /// The journal `read` gives (into what it has read so far), once it is at
-/// the environment's first wait for a command (its last response a READ's
+/// the environment's first wait for a command (its last response a RECV's
 /// none yet, -EAGAIN, a 10 ms read bringing nothing more): then nothing
 /// more is written until a client asks.
 fn until_waiting(mut read: impl FnMut(&mut Vec<u8>)) -> Vec<u8> {
@@ -764,8 +767,8 @@ fn until_waiting(mut read: impl FnMut(&mut Vec<u8>)) -> Vec<u8> {
     let mut before = None;
     let none_yet = -libc::EAGAIN as i64;
     let waiting = |journal: &[u8]| {
-        kernook::journal::parse(journal).is_ok_and(|(_, records)| {
-            let responses = records_of(records);
+        kernook::journal::parse(journal).is_ok_and(|(_, events)| {
+            let responses = events_of(events);
             responses.last().is_some_and(|(result, _)| *result == none_yet)
         })
     };
@@ -1214,7 +1217,7 @@ fn ram_and_command_must_fit() {
 /// A command near the boot block's 512 KiB (four arguments of 120 KiB,
 /// each under Linux's MAX_ARG_STRLEN) boots, its program finding every
 /// byte: the kernel reads the boot block out of the call area before its
-/// first call writes there (here the log's, `--log`, and stdin's read,
+/// first call writes there (here the log's, `--console`, and stdin's read,
 /// whose response is that read's alone); and its journal replays it the
 /// same.
 #[test]
@@ -1225,7 +1228,7 @@ fn a_command_near_the_boot_limit() {
     let script = "read line; echo $line $#; for a; do echo ${#a} $(printf %.1s \"$a\"); done";
     let cmd = [&pinned("busybox"), "sh", "-c", script, "sh"];
     let mut run = nook_command();
-    run.args(["run", "-i", "--log", "--journal", journal]).args(cmd).args(&args);
+    run.args(["run", "-i", "--console", "--journal", journal]).args(cmd).args(&args);
     let mut child =
         run.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().map(Owned::new).unwrap();
     child.stdin.take().unwrap().write_all(b"in\n").unwrap();
@@ -1298,7 +1301,7 @@ fn snapshot_and_branch() {
     let data = kernook::store::data_dir();
     let bin = std::path::Path::new(env!("CARGO_BIN_EXE_nook"));
     let env = start(bin, &[&pinned("busybox")]).unwrap();
-    let _env = Stopping(env.id().to_owned());
+    let _env = Stopping(env.name().to_owned());
     let run = |env: &Env, cmd: &str| {
         let mut out = Vec::new();
         let argv = ["sh".into(), "-c".into(), cmd.into()];
@@ -1310,30 +1313,30 @@ fn snapshot_and_branch() {
     };
     run(&env, "echo kept > /f");
     let snapshot = env.snapshot().unwrap();
-    let _snapshot = Stopping(snapshot.id().to_owned());
-    // Only an environment runs commands: a snapshot's id is none.
-    let ran = nook_command().args(["exec", snapshot.id(), "true"]).output().unwrap();
+    let _snapshot = Stopping(snapshot.name().to_owned());
+    // Only an environment runs commands: a snapshot's name is none.
+    let ran = nook_command().args(["exec", snapshot.name(), "true"]).output().unwrap();
     let err = String::from_utf8_lossy(&ran.stderr);
     assert!(!ran.status.success() && err.contains("no such environment"), "{err}");
     // Nor snapshots: a snapshot of one fails.
-    let again = nook_command().args(["snapshot", snapshot.id()]).output().unwrap();
+    let again = nook_command().args(["snapshot", snapshot.name()]).output().unwrap();
     let err = String::from_utf8_lossy(&again.stderr);
     assert!(!again.status.success() && err.contains("the snapshot failed"), "{err}");
     let pid = run(&env, "echo $$; echo changed > /f");
-    let id = env.id().to_owned();
+    let id = env.name().to_owned();
     let copy = snapshot.branch().unwrap();
-    let _copy = Stopping(copy.id().to_owned());
+    let _copy = Stopping(copy.name().to_owned());
     assert_eq!(run(&copy, "echo $$; cat /f"), format!("{pid}kept\n"));
     run(&copy, "echo copy > /f");
     assert_eq!(run(&env, "cat /f"), "changed\n");
-    // `nook branch` of an environment prints the copy's id.
-    let cli = Env::open(&data, nook(&["branch", copy.id()]).trim()).unwrap();
-    let _cli = Stopping(cli.id().to_owned());
+    // `nook branch` of an environment prints the copy's name.
+    let cli = Env::open(&data, nook(&["branch", copy.name()]).trim()).unwrap();
+    let _cli = Stopping(cli.name().to_owned());
     assert_eq!(run(&cli, "cat /f"), "copy\n");
     cli.stop().unwrap();
 
     snapshot.stop().unwrap();
-    assert!(kernook::env::Snapshot::open(&data, snapshot.id()).is_err(), "the snapshot is left");
+    assert!(kernook::env::Snapshot::open(&data, snapshot.name()).is_err(), "the snapshot is left");
     assert!(snapshot.branch().is_err(), "a stopped snapshot branched");
     assert_eq!(run(&copy, "cat /f"), "copy\n");
     copy.stop().unwrap();
@@ -1349,11 +1352,11 @@ fn a_snapshot_out_of_fds_waits_idle() {
     let data = kernook::store::data_dir();
     let bin = std::path::Path::new(env!("CARGO_BIN_EXE_nook"));
     let env = start(bin, &[&pinned("busybox")]).unwrap();
-    let _env = Stopping(env.id().to_owned());
+    let _env = Stopping(env.name().to_owned());
     let snapshot = env.snapshot().unwrap();
-    let _snapshot = Stopping(snapshot.id().to_owned());
+    let _snapshot = Stopping(snapshot.name().to_owned());
     // Its server's pid from its record (read, not listed: a list sweeps).
-    let record = data.join("run").join(format!("{}.json", snapshot.id()));
+    let record = data.join("run").join(format!("{}.json", snapshot.name()));
     let record: serde_json::Value =
         serde_json::from_slice(&std::fs::read(record).unwrap()).unwrap();
     let pid = record["pid"].as_i64().unwrap() as i32;
@@ -1375,7 +1378,7 @@ fn a_snapshot_out_of_fds_waits_idle() {
         let tick = |n: usize| fields[n - 3].parse::<u64>().unwrap();
         tick(14) + tick(15)
     };
-    let again = kernook::env::Snapshot::open(&data, snapshot.id()).unwrap();
+    let again = kernook::env::Snapshot::open(&data, snapshot.name()).unwrap();
     let branching = std::thread::spawn(move || again.branch());
     std::thread::sleep(std::time::Duration::from_millis(200));
     let before = cpu();
@@ -1383,7 +1386,7 @@ fn a_snapshot_out_of_fds_waits_idle() {
     let spent = cpu() - before;
     unsafe { libc::prlimit(pid, libc::RLIMIT_NOFILE, &limit, std::ptr::null_mut()) };
     let copy = branching.join().unwrap().unwrap();
-    let _copy = Stopping(copy.id().to_owned());
+    let _copy = Stopping(copy.name().to_owned());
     assert!(spent < 10, "{spent} ticks of a second spent waiting");
 }
 
@@ -1407,7 +1410,7 @@ fn ps_shows_the_tree_by_parent() {
     let records = || -> std::collections::HashMap<String, serde_json::Value> {
         let lines = nook(&["ps", "--json"]);
         let records = lines.lines().map(|line| serde_json::from_str(line).unwrap());
-        records.map(|r: serde_json::Value| (r["id"].as_str().unwrap().to_owned(), r)).collect()
+        records.map(|r: serde_json::Value| (r["name"].as_str().unwrap().to_owned(), r)).collect()
     };
     let listed = records();
     assert!(listed[&env]["parent"].is_null(), "{}", listed[&env]);
@@ -1415,8 +1418,8 @@ fn ps_shows_the_tree_by_parent() {
     assert!(listed[&env]["memory"].as_u64().unwrap() > 0, "{}", listed[&env]);
     for (copy, source) in [(&branch, &env), (&snapshot, &env), (&started, &snapshot)] {
         let parent = &listed[copy]["parent"];
-        assert_eq!(parent["id"], **source, "{copy}: {parent}");
-        assert!(parent["position"].as_u64().unwrap() > 0, "{copy}: {parent}");
+        assert_eq!(parent["name"], **source, "{copy}: {parent}");
+        assert!(parent["index"].as_u64().unwrap() > 0, "{copy}: {parent}");
     }
     let tree = nook(&["ps"]);
     // Started seconds ago: in the record since 1970, in the tree as an age.
@@ -1437,13 +1440,13 @@ fn ps_shows_the_tree_by_parent() {
     assert_eq!([root.1, branched.1, kept.1, from_kept.1], [0, 2, 2, 4], "{tree}");
     assert!((root.0 + 1..=root.0 + 3).contains(&branched.0), "{tree}");
     assert!(kept.0 > root.0 && from_kept.0 == kept.0 + 1, "{tree}");
-    let position = &listed[&branch]["parent"]["position"];
+    let position = &listed[&branch]["parent"]["index"];
     assert!(tree.lines().nth(branched.0).unwrap().ends_with(&format!("at {position}")), "{tree}");
 
     nook(&["stop", &env]);
     let listed = records();
     assert!(!listed.contains_key(&env), "a stopped environment listed");
-    assert_eq!(listed[&branch]["parent"]["id"], *env);
+    assert_eq!(listed[&branch]["parent"]["name"], *env);
     let tree = nook(&["ps"]);
     let gone = tree.lines().position(|line| line == format!("{env} (gone)"));
     let gone = gone.unwrap_or_else(|| panic!("{env} not marked gone: {tree}"));
@@ -1514,8 +1517,8 @@ fn branches_point_at_their_parents() {
     }
     let (parent, chained) = (format!("{journal}.{a}"), format!("{journal}.{a}.{b}"));
     let flat = nook_command().args(["journal", "--flatten", &chained]).output().unwrap().stdout;
-    let own = records(&std::fs::read(&chained).unwrap()).len();
-    assert!(own < records(&flat).len(), "{own} responses of its own");
+    let own = events(&std::fs::read(&chained).unwrap()).len();
+    assert!(own < events(&flat).len(), "{own} responses of its own");
     let copy = format!("{journal}.copy");
     std::fs::write(&copy, &flat).unwrap();
     let replayed = nook(&["replay", &chained]);
@@ -1534,13 +1537,13 @@ fn branches_point_at_their_parents() {
     std::fs::remove_file(&journal).unwrap();
 }
 
-/// A checkpoint branched from its file (`nook branch <file>`): the new
+/// A checkpoint restored from its file (`nook restore <file>`): the new
 /// environment has what the original had at the checkpoint, not what it
-/// did after; a file that isn't there is taken for an id; and an
+/// did after; a file that isn't there is an error; and an
 /// unrecorded environment, or a snapshot, has no checkpoint, leaving no
 /// file.
 #[test]
-fn branch_a_checkpoint() {
+fn restore_a_checkpoint() {
     let (tmp, pid) = (env!("CARGO_TARGET_TMPDIR"), std::process::id());
     let (journal, file) =
         (format!("{tmp}/checkpointed-{pid}.nook"), format!("{tmp}/checkpoint-{pid}"));
@@ -1549,7 +1552,7 @@ fn branch_a_checkpoint() {
     nook(&["exec", id, "sh", "-c", "echo kept > /f"]);
     nook(&["checkpoint", id, &file]);
     nook(&["exec", id, "sh", "-c", "echo changed > /f"]);
-    let from_file = Stopping::start(&["branch", &file]);
+    let from_file = Stopping::start(&["restore", &file]);
     let from_file: &str = &from_file;
     assert_eq!(nook(&["exec", from_file, "cat", "/f"]), "kept\n");
     assert_eq!(nook(&["exec", id, "cat", "/f"]), "changed\n");
@@ -1565,12 +1568,12 @@ fn branch_a_checkpoint() {
     for env in [id, from_file, &snapshot, &unrecorded] {
         nook(&["stop", env]);
     }
-    let gone = nook_command().args(["branch", &file]).output().unwrap();
+    let gone = nook_command().args(["restore", &file]).output().unwrap();
     let why = String::from_utf8_lossy(&gone.stderr);
     assert!(why.contains("no such environment"), "{why}");
-    // A journal is no checkpoint (its header has no parent): it branches
-    // only with `--at`.
-    let journal_alone = nook_command().args(["branch", &journal]).output().unwrap();
+    // A journal is no checkpoint (its header has no parent): it replays
+    // with `--at`.
+    let journal_alone = nook_command().args(["restore", &journal]).output().unwrap();
     let why = String::from_utf8_lossy(&journal_alone.stderr);
     assert!(!journal_alone.status.success() && why.contains("not a checkpoint"), "{why}");
     for file in branches_of(&journal) {
@@ -1590,14 +1593,14 @@ fn fresh(path: &str) -> &str {
 /// that have returned.
 fn position(journal: &str) -> usize {
     let bytes = kernook::journal::read(journal.as_ref()).unwrap();
-    kernook::journal::responses(kernook::journal::parse(&bytes).unwrap().1)
+    kernook::journal::events(kernook::journal::parse(&bytes).unwrap().1)
 }
 
-/// `cmd` run in environment `id`, by `nook exec --position`: the position
+/// `cmd` run in environment `id`, by `nook exec --index`: the position
 /// it reports after the command.
 fn exec_at(id: &str, cmd: &str) -> String {
     let file = format!("{}/position-{}", env!("CARGO_TARGET_TMPDIR"), std::process::id());
-    nook(&["exec", "--position", &file, id, "sh", "-c", cmd]);
+    nook(&["exec", "--index", &file, id, "sh", "-c", cmd]);
     let at = std::fs::read_to_string(&file).unwrap();
     std::fs::remove_file(&file).unwrap();
     at.trim().to_owned()
@@ -1622,7 +1625,7 @@ fn branches_of(journal: &str) -> Vec<std::ffi::OsString> {
 /// started; past the last response, or past any, there is no such response;
 /// and a run's journal, not an environment's, can't be branched.
 #[test]
-fn branch_a_recording() {
+fn replay_a_recording_at() {
     let journal = format!("{}/branch-{}.nook", env!("CARGO_TARGET_TMPDIR"), std::process::id());
     fresh(&journal);
     let id = Stopping::start(&["run", "-d", "--journal", &journal, &pinned("busybox")]);
@@ -1639,8 +1642,8 @@ fn branch_a_recording() {
     let shown = nook(&["journal", "-v", &journal]);
     let next = shown.lines().find(|l| l.split_whitespace().next() == Some(&one[..]));
     let next: Vec<&str> = next.unwrap().split_whitespace().collect();
-    assert_eq!(next[2..6], ["READ", "on", "0", "-11"], "{one}: {shown}");
-    let branch = Stopping::start(&["branch", &journal, "--at", &one]);
+    assert_eq!(next[2..6], ["RECV", "on", "0", "-11"], "{one}: {shown}");
+    let branch = Stopping::start(&["replay", &journal, "--at", &one]);
     let branch: &str = &branch;
     let branched = format!("{journal}.{branch}");
     assert_eq!(nook(&["exec", branch, "cat", "/f"]), "one\n");
@@ -1654,30 +1657,30 @@ fn branch_a_recording() {
     assert!(replayed.contains("one\n") && replayed.contains("one\nthree\n"), "{replayed}");
     assert!(!replayed.contains("two"), "{replayed}");
     // The branch's journal counts its responses on from the recording's.
-    let again = Stopping::start(&["branch", &branched, "--at", &three]);
+    let again = Stopping::start(&["replay", &branched, "--at", &three]);
     let again: &str = &again;
     assert_eq!(nook(&["exec", again, "cat", "/f"]), "one\nthree\n");
     nook(&["stop", again]);
 
-    let start = Stopping::start(&["branch", &journal, "--at", "0"]);
+    let start = Stopping::start(&["replay", &journal, "--at", "0"]);
     let start: &str = &start;
     assert_eq!(nook(&["exec", start, "sh", "-c", "test -e /f || echo none"]), "none\n");
     nook(&["stop", start]);
     let past = (position(&journal) + 1).to_string();
     let before = branches_of(&journal);
-    let past = nook_command().args(["branch", &journal, "--at", &past]).output().unwrap();
+    let past = nook_command().args(["replay", &journal, "--at", &past]).output().unwrap();
     assert!(!past.status.success());
     let why = String::from_utf8_lossy(&past.stderr);
     assert!(why.contains("no response"), "{why}");
     // A failed branch leaves no journal of its own.
     assert_eq!(branches_of(&journal), before);
-    let huge = nook_command().args(["branch", &journal, "--at", &usize::MAX.to_string()]).output();
+    let huge = nook_command().args(["replay", &journal, "--at", &usize::MAX.to_string()]).output();
     assert!(String::from_utf8_lossy(&huge.unwrap().stderr).contains("no response"));
     // A run's journal, not an environment's, can't be branched.
     let run = format!("{journal}.run");
     fresh(&run);
     nook(&["run", "--journal", &run, &pinned("busybox"), "echo", "hi"]);
-    let not = nook_command().args(["branch", &run, "--at", "0"]).output().unwrap();
+    let not = nook_command().args(["replay", &run, "--at", "0"]).output().unwrap();
     let why = String::from_utf8_lossy(&not.stderr);
     assert!(why.contains("not a live environment's journal"), "{why}");
 }
@@ -1710,7 +1713,7 @@ fn a_journal_is_never_recorded_over() {
     let why = String::from_utf8_lossy(&over.stderr);
     assert!(!over.status.success() && why.contains("exists"), "{why}");
     nook(&["run", "--journal", &again, &pinned("busybox"), "echo", "two"]);
-    let branch = Stopping::start(&["branch", &checkpoint]);
+    let branch = Stopping::start(&["restore", &checkpoint]);
     let branch: &str = &branch;
     assert_eq!(nook(&["exec", branch, "cat", "/f"]), "one\n");
     nook(&["stop", branch]);
@@ -1726,10 +1729,10 @@ fn a_journal_is_never_recorded_over() {
 /// a branch of it records on from there, a branch of that
 /// journal beside it, and its journal replays
 /// from boot to the outputs the environment and the branch gave; and
-/// `nook branch <journal> --at` past the checkpoint (beside the journal)
+/// `nook replay <journal> --at` past the checkpoint (beside the journal)
 /// reaches the state the recording had there.
 #[test]
-fn branch_a_recorded_checkpoint() {
+fn replay_at_a_checkpoint() {
     let journal = format!("{}/recorded-{}.nook", env!("CARGO_TARGET_TMPDIR"), std::process::id());
     fresh(&journal);
     let id = Stopping::start(&["run", "-d", "--journal", &journal, &pinned("busybox")]);
@@ -1740,19 +1743,19 @@ fn branch_a_recorded_checkpoint() {
     nook(&["exec", id, "sh", "-c", "echo two >> /f"]);
     let two = position(&journal).to_string();
     nook(&["stop", id]);
-    let branch = Stopping::start(&["branch", &checkpoint]);
+    let branch = Stopping::start(&["restore", &checkpoint]);
     let branch: &str = &branch;
     let three = nook(&["exec", branch, "sh", "-c", "echo three >> /f; cat /f"]);
     nook(&["stop", branch]);
     assert_eq!((&one[..], &three[..]), ("one\n", "one\nthree\n"));
     let replay = nook_command().args(["replay", &format!("{journal}.{branch}")]).output().unwrap();
     assert!(replay.status.success(), "{}", String::from_utf8_lossy(&replay.stderr));
-    // Each command's output, then its exit (`<id> <status>`).
+    // Each command's output, then its exit (`<name> <status>`).
     let replayed = String::from_utf8(replay.stdout).unwrap();
     let outputs: String =
         replayed.lines().filter(|l| !l.ends_with(" 0")).map(|l| l.to_owned() + "\n").collect();
     assert_eq!(outputs, one + &three, "{replayed}");
-    let at = Stopping::start(&["branch", &journal, "--at", &two]);
+    let at = Stopping::start(&["replay", &journal, "--at", &two]);
     let at: &str = &at;
     assert_eq!(nook(&["exec", at, "cat", "/f"]), "one\ntwo\n");
     nook(&["stop", at]);
@@ -1762,7 +1765,7 @@ fn branch_a_recorded_checkpoint() {
     // before it, the branch boots.
     let bytes = std::fs::read(&checkpoint).unwrap();
     std::fs::write(&checkpoint, &bytes[..bytes.len() - 16]).unwrap();
-    let cut = nook_command().args(["branch", &journal, "--at", &two]).output().unwrap();
+    let cut = nook_command().args(["replay", &journal, "--at", &two]).output().unwrap();
     assert!(!cut.status.success());
     // One pointing at another journal (its name's last byte changed,
     // before the NUL and the end that end the header) is passed over,
@@ -1771,10 +1774,10 @@ fn branch_a_recorded_checkpoint() {
     let mut other = bytes[..bytes.len() - 16].to_vec();
     other[header - 8 - 2] ^= 1;
     std::fs::write(&checkpoint, other).unwrap();
-    let booted = Stopping::start(&["branch", &journal, "--at", &two]);
+    let booted = Stopping::start(&["replay", &journal, "--at", &two]);
     assert_eq!(nook(&["exec", &booted, "cat", "/f"]), "one\ntwo\n");
     nook(&["stop", &booted]);
-    let start = Stopping::start(&["branch", &journal, "--at", "0"]);
+    let start = Stopping::start(&["replay", &journal, "--at", "0"]);
     nook(&["stop", &start]);
     for file in [journal, checkpoint] {
         std::fs::remove_file(file).unwrap();
@@ -1807,33 +1810,33 @@ fn stdin_read_ahead() {
     let out = child.wait_with_output().unwrap();
     writer.join().unwrap();
     assert_eq!((out.status.code(), out.stdout == input.as_bytes()), (Some(0), true));
-    let reads = records(&std::fs::read(journal).unwrap()).len();
+    let reads = events(&std::fs::read(journal).unwrap()).len();
     assert!(reads < 10, "{reads} reads of the host");
 }
 
 /// The responses after a journal's header, each from outside (here a read
 /// of the host's stdin): its result and its data, past the response's head.
-fn records(journal: &[u8]) -> Vec<(i64, Vec<u8>)> {
-    records_of(kernook::journal::parse(journal).unwrap().1)
+fn events(journal: &[u8]) -> Vec<(i64, Vec<u8>)> {
+    events_of(kernook::journal::parse(journal).unwrap().1)
 }
 
-/// `records`' responses in a journal's responses, the whole ones.
-fn records_of(mut records: &[u8]) -> Vec<(i64, Vec<u8>)> {
+/// `events`' responses in a journal's responses, the whole ones.
+fn events_of(mut events: &[u8]) -> Vec<(i64, Vec<u8>)> {
     let mut responses = Vec::new();
-    while let Some((len, rest)) = records.split_first_chunk() {
+    while let Some((len, rest)) = events.split_first_chunk() {
         let Some(response) = rest.get(..u32::from_le_bytes(*len) as usize) else { break };
         let kernook_abi::Response { result, .. } = kernook_abi::Response::read(response);
         responses.push((result, response[kernook_abi::RESPONSE_HEAD..].to_vec()));
-        records = &rest[response.len()..];
+        events = &rest[response.len()..];
     }
     responses
 }
 
-/// An input is one call, so one record, its bytes: `cat` of one line
+/// An input is one call, so one event, its bytes: `cat` of one line
 /// makes two, the line and the end (a POLL's record before each, the old
 /// two-call shape, would show).
 #[test]
-fn one_record_per_input() {
+fn one_event_per_input() {
     let journal = fresh(concat!(env!("CARGO_TARGET_TMPDIR"), "/input.nook"));
     let mut child = nook_command()
         .args(["run", "-i", "--journal", journal, &pinned("busybox"), "cat"])
@@ -1846,7 +1849,7 @@ fn one_record_per_input() {
     let out = child.wait_with_output().unwrap();
     assert_eq!((out.status.code(), &out.stdout[..]), (Some(0), &b"x\n"[..]));
     let inputs = [(2, b"x\n".to_vec()), (0, vec![])];
-    assert_eq!(records(&std::fs::read(journal).unwrap()), inputs);
+    assert_eq!(events(&std::fs::read(journal).unwrap()), inputs);
 }
 
 /// A run without `-i` reads no stdin: fd 0 is at its end at once, even
@@ -1872,7 +1875,7 @@ fn no_stdin_ends_at_once() {
     let out = child.wait_with_output().unwrap();
     drop(open);
     assert_eq!((out.status.code(), &out.stdout[..]), (Some(0), &b""[..]));
-    assert_eq!(records(&std::fs::read(journal).unwrap()), [(0, vec![])]);
+    assert_eq!(events(&std::fs::read(journal).unwrap()), [(0, vec![])]);
 }
 
 /// Under `nook run`, the program's fd 0 is read-only, as a pipe's read
@@ -1959,7 +1962,7 @@ fn remove_an_image() {
     // Our layer, which every image gets, stays: no image names it.
     // Kept by its init's digest, nook's (this test's build of init may
     // differ).
-    let trees = left(kernook::store::tree_path(&store, ""));
+    let trees = left(kernook::store::meta_path(&store, ""));
     let ours = trees.first().filter(|name| name.starts_with("ours-")).expect("our layer");
     assert_eq!(trees, [ours.clone(), format!("{ours}.json")], "a tree is left");
     assert_eq!(left(kernook::oci::blob(&store, "")), Vec::<String>::new(), "a blob is left");
@@ -2069,7 +2072,7 @@ fn nook_is_static_pie() {
 }
 
 /// A server killed (SIGKILL, as an `--end-with` server's end is) can't
-/// remove its control socket or its record: `nook gc` would sweep both
+/// remove its API socket or its record: `nook gc` would sweep both
 /// (here only listed: `--dry-run`, the store being the user's), `nook ps`
 /// doesn't list it and removes them, a request then says there is no
 /// such environment, and nothing of it is left in run/.

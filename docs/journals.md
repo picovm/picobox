@@ -19,8 +19,8 @@ abi's decoder, so the journal has no encoding of its own, then its parent (a bra
 empty and 0 for a run's; a checkpoint starts with the same record);
 then each response from outside, as written into the
 hypercall buffer, a length and the bytes (one kind for every call's,
-`Host::respond`'s, `vmm.md`: a READ's (on CONTROL or a dialed channel), a
-DIAL's, LISTEN's, ACCEPT's, WRITE's, POLL's, or HANGUP's result and bytes, and the host's time, 0
+`Host::respond`'s, `vmm.md`: a RECV's (on CONTROL or a dialed channel), a
+DIAL's, LISTEN's, ACCEPT's, SEND's, POLL's, or HANGUP's result and bytes, and the host's time, 0
 where nothing came, `time.md`). Output, pages given back (RELEASE), the calls'
 requests, and the exit aren't recorded; a give-back follows from a POLL's
 response (its timeout passed, or the host's early answer after a
@@ -43,8 +43,8 @@ recorded, then exits by itself:
 - a call when the journal has no response left fails at once, "the
   program asked for input past its end";
 - a call other than the one the next response names (each response's head
-  holds its call's op and channel) fails there, "position 2008: the run
-  asked READ on 5, the recording's response was POLL on 0";
+  holds its call's op and channel) fails there, "event 2008: the run
+  asked RECV on 5, the recording's response was POLL on 0";
 - an exit while responses are left fails there, "the program exited
   early";
 - a response longer than the call's buffer fails, "a smaller buffer";
@@ -52,7 +52,7 @@ recorded, then exits by itself:
   past what it asked, which the kernel would copy past its buffer, an
   accept onto another channel than it named, a POLL's words not one a
   pair, the host's time on a call that brings no input) fails there,
-  "position 9: a response to Read { channel: Channel(0), most: 2, peek:
+  "event 9: a response to Recv { channel: Channel(0), most: 2, peek:
   false } the guest can't be handed: ..." (a diverged run's, or a corrupted journal's);
 - a journal cut short inside a response (a run killed as it wrote) fails
   where it ends.
@@ -82,17 +82,17 @@ replayed a journal yet).
 The table is fixed per `nook` build, so the journal doesn't name it.
 
 The tests hold every run in the VM to more: each is recorded and
-replayed, and the two must match, output, exit, and kernel log (`vm` in
+replayed, and the two must match, output, exit, and kernel console (`vm` in
 `tests/src/lib.rs`, which keeps both outputs to compare). Two live runs
 needn't: the network brings in the host's time and which socket is
 ready first. Headless Chromium's `--dump-dom`
 asks Google's servers for updates on its own, and when its DNS answers
 came in another order, its threads read /proc in another.
 
-A replay's kernel logs as `--log` asks, whatever the run's did: the log
+A replay's kernel logs as `--console` asks, whatever the run's did: the log
 takes no heap (`kernel.md`), so a run is the same at any level, and the
 header doesn't record it. A journal recorded without the log replays
-exactly with `--log` (`the_log_is_no_part_of_a_run`) and `--trace`
+exactly with `--console` (`the_console_is_no_part_of_a_run`) and `--trace`
 (`a_trace_changes_nothing`: the VMM's probes add no guest instruction).
 
 A journal starts at boot. A checkpoint of a recorded environment
@@ -104,7 +104,7 @@ environment that wasn't recorded has no checkpoint.
 
 Nothing is copied.
 A branch's journal (a live branch's, a snapshot's copy's, `--at`'s,
-a checkpoint's branch's) is the file `<parent>.<id>` beside its parent's
+a checkpoint's branch's) is the file `<parent>.<name>` beside its parent's
 journal, its header naming the parent (by its file name, so a directory
 moved whole still reads) and the parent's end: the byte offset in the
 parent's journal, read whole, where the branch's starts; then only its
@@ -112,7 +112,7 @@ own responses. A checkpoint's header points the same way, at its
 journal's full path (a checkpoint may be written anywhere). The parent
 may go on growing (a live environment appends after a branch), and the
 prefix up to the end never changes, since a journal only appends. The
-response count isn't stored: it is the reading's (`journal::responses`).
+response count isn't stored: it is the reading's (`journal::events`).
 After a live branch or snapshot, the original's and each copy's journal
 hold at most one response more than the run would have unbranched: the POLL the
 host answers at once there for the guest to give back (
@@ -144,7 +144,7 @@ as it was for as long as the journal is there
 checkpoints no longer read, so whoever removes a journal removes its
 branches (`<journal>.*`, beside it) with it: the benchmark harness removes the
 task's directory whole, and Harbor's trial directories (`nook.journal`
-and, in earlier jobs, its branches' `nook.journal.<id>`) go whole as jobs are
+and, in earlier jobs, its branches' `nook.journal.<name>`) go whole as jobs are
 cleaned; nook removes no journal but a branch's own whose start failed.
 A live environment's journal is named in full (from `nook run -d
 --journal`'s and `--at`'s paths), as a checkpoint names it.
@@ -153,20 +153,20 @@ A live environment's journal is named in full (from `nook run -d
 
 A position in a journal is a count of its responses: a VM stops only
 after a response (`vmm.md`), so a replay can stop after any of them, at
-whatever call that was, mid-command too. `nook branch <journal> --at
-<n>` (`kernook::env::replay_at`) starts a new environment as the
+whatever call that was, mid-command too. `nook replay <journal> --at
+<index>` (`kernook::env::replay`) starts a new environment as the
 recorded one was after its n-th response: its VM starts from the nearest
 checkpoint at or before there (a file beside the journal named
 `<journal>.<anything>.checkpoint` pointing at this journal: one of
 another, a branch's named so, is passed over), or boots, replays the
 journal on (`Replay::from`, `Replay::until`),
 stops after that response, and from there serves as any environment
-does, journaling to `<journal>.<id>`: a branch of the recording there,
+does, journaling to `<journal>.<name>`: a branch of the recording there,
 then its own responses (`Replay::record`, which points as far as the
 VM was given it: a recording can't go on from responses its VM wasn't
 given), so it replays from the start and branches in turn. At 0 it boots
 and replays nothing.
-`nook exec --position <file>` reports the position after its command
+`nook exec --index <file>` reports the position after its command
 (the responses the VM had been given when the kernel sent the command's
 exit code on CONTROL: `running.md`),
 which a harness keeps for `--at` (the benchmark harness, the `cli` test); a
@@ -180,7 +180,7 @@ branch a call on one is `ECONNRESET`, as a branch's copy's are
 (`running.md`), and new ones take numbers the guest isn't using. The
 replay to the position is checked as any replay is (above): one that
 asks past the journal's end fails, and one that exits first is "no
-response n" (either fails the branch, its `<journal>.<id>` removed); one
+response n" (either fails the branch, its `<journal>.<name>` removed); one
 that diverged but asks as often reaches the position in
 another state, and the branch starts there unnoticed (a known gap; no
 state ids either).
@@ -189,7 +189,7 @@ state ids either).
 
 `nook journal FILE` (`journal::show` of `journal::read`) reads a journal without a VM: a
 line per thing a person recognizes, each at its position (the
-responses before it, what `--at` takes, so `nook branch FILE --at` that
+responses before it, what `--at` takes, so `nook replay FILE --at` that
 number starts just before it): stdin's inputs with their text (a live
 environment's commands), a stdin with none yet (where a stop or a wait
 came), stdin's end ("stdin closed"), a DIAL's or LISTEN's result, and each run of
@@ -199,5 +199,5 @@ the guest got it: a peek (`MSG_PEEK`) and the read after it both count,
 and a datagram's 28-byte sender before its bytes does too. `-v` shows
 them apart: every response on its own line (a peek is one, the read after
 it another), with its position, seconds since the first host time (`-`
-for none), its call (its op and channel: a read of stdin is "READ on 0"), its result (a datagram's bytes alone) and its
+for none), its call (its op and channel: a read of stdin is "RECV on 0"), its result (a datagram's bytes alone) and its
 length (with the sender), and its first 32 bytes escaped.

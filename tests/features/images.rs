@@ -4,7 +4,7 @@
 //! made an image (`nook image`).
 
 use kernook::{Exit, Layer};
-use kernook_image::tree::{ROOT, Tables, Tree};
+use kernook_image::meta::{Meta, ROOT, Tables};
 use kernook_image::{layer, merge, root};
 use kernook_tests::{Outcome, changesets, image, reference, vm, vm_log, with_meta};
 use std::collections::HashMap;
@@ -124,10 +124,10 @@ fn a_name_s_key_is_its_first_eight_bytes() {
         let mut padded = [0; 8];
         let n = len.min(8);
         padded[..n].copy_from_slice(&name[..n]);
-        let key = kernook_image::tree::key(&name[..len]);
+        let key = kernook_image::meta::key(&name[..len]);
         assert_eq!(key, u64::from_be_bytes(padded), "a name of {len} bytes");
     }
-    assert!(kernook_image::tree::key(b"a") < kernook_image::tree::key(b"a\x01"));
+    assert!(kernook_image::meta::key(b"a") < kernook_image::meta::key(b"a\x01"));
 }
 
 #[test]
@@ -135,7 +135,7 @@ fn busybox_files() {
     let (_tree, layers) = busybox().split_last().unwrap();
     let changesets = changesets(layers);
     let trees: Vec<Tables> = changesets.iter().map(layer).collect();
-    let layers: Vec<Tree> = trees.iter().map(Tables::meta).collect();
+    let layers: Vec<Meta> = trees.iter().map(Tables::meta).collect();
     // The image's top directories, the kernel's /proc among them.
     let mut names = Vec::new();
     merge(&layers, &root(&layers).sources, |name, _| {
@@ -165,7 +165,7 @@ fn busybox_files() {
 #[test]
 fn inode_numbers_are_meta_inodes() {
     let (meta, _) = busybox().split_last().unwrap();
-    let meta = Tree::new(meta);
+    let meta = Meta::new(meta);
     let at = |dir, name: &str| {
         let children = meta.children(dir);
         &children[meta.search(children, name.as_bytes()).unwrap()]
@@ -522,7 +522,7 @@ fn a_seed_per_run() {
 #[test]
 fn a_committed_image_runs() {
     let data = kernook::store::data_dir();
-    let tree = Tree::new(busybox().last().unwrap());
+    let tree = Meta::new(busybox().last().unwrap());
     let ino = |path: &str| tree.walk(ROOT, path.as_bytes()).unwrap();
     let mut listing = b"/\0".to_vec();
     for e in tree.children(&tree.dinodes[ROOT as usize]) {
@@ -553,7 +553,7 @@ fn a_committed_image_runs() {
 
     let base = kernook::oci::resolve(&data, &reference("busybox")).unwrap().unwrap();
     let name = "localhost/nook-test-commit:images";
-    kernook::oci::commit(&data, &base, name, &dump[..], &listing).unwrap();
+    kernook::oci::image(&data, &base, name, &dump[..], &listing).unwrap();
     let (_, image) = kernook::store::image(&data, name).unwrap();
     let script = "cat /hello; [ -e /etc/group ] || echo gone; [ -e /etc/passwd ] || echo moved; \
         head -c 5 /etc/passwd2";

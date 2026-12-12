@@ -96,11 +96,11 @@ extern "C" fn kmain() -> ! {
     pseudo::seed(boot.seed);
     // SAFETY: the image's metadata is where the boot block says, whole,
     // and never written while the run lasts.
-    let meta = unsafe { kernook_image::tree::Tree::at(paging::phys(boot.ram + boot.meta)) };
+    let meta = unsafe { kernook_image::meta::Meta::at(paging::phys(boot.ram + boot.meta)) };
     let inodes = frame::init(boot.ram, boot.meta + meta.span() as u64, meta.dinodes.len());
     // Copied before the first call, which writes over the boot block.
     let control = control.to_vec();
-    hypercall::PORT.get().logging = boot.log != 0;
+    hypercall::PORT.get().logging = boot.console != 0;
     fs::init(meta, inodes);
     net::init(control);
     process::init(fd::init());

@@ -26,7 +26,7 @@ env = kernook.run(image, journal=journal)
 at = []
 def ran(argv, **kw):
     r = env.exec(argv, **kw)
-    at.append(r.position)
+    at.append(r.index)
     return r
 r = ran(["cat"], stdin=b"in\nput")
 assert (r.stdout, r.stderr, r.exit_code) == (b"in\nput", b"", 0), r
@@ -102,7 +102,7 @@ except ValueError:
 
 # Not ending with this process: `with` stops it, a failed assert too.
 with kernook.run(image, detach=True) as detached:
-    same = kernook.Env.open(detached.id)
+    same = kernook.Env.open(detached.name)
     assert same.exec(["true"]).exit_code == 0
     same.stop()
 
@@ -120,12 +120,12 @@ with started[0] as env:
 # snapshot, stop the old environment) with no `detach`.
 env = kernook.run(image)
 copy, snapshot = env.branch(), env.snapshot()
-listed = {status["id"]: status for status in kernook.list()}
-ours = listed[env.id]
+listed = {status["name"]: status for status in kernook.list()}
+ours = listed[env.name]
 assert ours["parent"] is None and ours["memory"] > 0, ours
 assert 0 <= time.time() - ours["started"] < 600, ours
-for status in [listed[copy.id], listed[snapshot.id]]:
-    assert status["parent"]["id"] == env.id and status["parent"]["position"] > 0, status
+for status in [listed[copy.name], listed[snapshot.name]]:
+    assert status["parent"]["name"] == env.name and status["parent"]["index"] > 0, status
     assert status["image"] == image and status["pid"] != ours["pid"], status
 env.stop()
 assert copy.exec(["true"]).exit_code == 0
@@ -158,11 +158,11 @@ fn an_environment_ends_with_its_starter() {
     let script = r#"
 import os, sys, time, kernook
 env = kernook.run(sys.argv[1])
-ids = [env.id]
+ids = [env.name]
 if sys.argv[2] == "copies":
     copies = [env.branch(), env.snapshot()]
     env.stop()
-    ids = [copy.id for copy in copies]
+    ids = [copy.name for copy in copies]
 print(os.getpid(), *ids, flush=True)
 if sys.argv[2] == "busy":
     env.exec(["sh", "-c", "while :; do :; done"])  # killed mid-command

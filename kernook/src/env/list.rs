@@ -1,7 +1,7 @@
-//! The records of the environments and snapshots, `run/<id>.json` beside
-//! their control sockets, and what lists them (`nook ps`).
+//! The records of the environments and snapshots, `run/<name>.json` beside
+//! their API sockets, and what lists them (`nook ps`).
 
-use super::client::id;
+use super::client::name_of;
 use serde_json::{Value, json};
 use std::fs;
 use std::io;
@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// A control socket listening at `path`, a new name: bound (and listening)
+/// An API socket listening at `path`, a new name: bound (and listening)
 /// under a name of its own first, then linked there, so it is never at
 /// `path` between its bind and its listen, when a connect is refused as at
 /// a dead server's (`stale`); a name taken fails the link.
@@ -23,10 +23,10 @@ fn listen(path: &Path) -> io::Result<UnixListener> {
     Ok(listener)
 }
 
-/// An environment's or a snapshot's record, `<id>.json` beside its control
+/// An environment's or a snapshot's record, `<name>.json` beside its control
 /// socket (`publish`), with its server's memory as it is listed (`list`).
 pub struct Status {
-    pub id: String,
+    pub name: String,
     /// Its image's reference (`nook run`'s), or `sha256:<digest>` for a
     /// replay or a restore (all a journal or checkpoint names); a copy's
     /// is its source's.
@@ -50,9 +50,9 @@ impl Status {
     /// Its record, as its file holds it (`publish`): all but its `memory`.
     fn record(&self) -> Value {
         let parent = self.parent.as_ref();
-        let parent = parent.map(|(id, position)| json!({"id": id, "position": position}));
+        let parent = parent.map(|(id, position)| json!({"name": id, "index": position}));
         json!({
-            "id": self.id, "image": self.image, "pid": self.pid, "pid_start": self.pid_start,
+            "name": self.name, "image": self.image, "pid": self.pid, "pid_start": self.pid_start,
             "started": self.started, "parent": parent,
         })
     }
@@ -65,15 +65,15 @@ impl Status {
     }
 }
 
-/// This process's record as the server of the control socket `socket`,
-/// `<id>.json` beside it, before the socket is bound (so a socket always
+/// This process's record as the server of the API socket `socket`,
+/// `<name>.json` beside it, before the socket is bound (so a socket always
 /// has one; one without a socket yet is starting): written aside, then
 /// linked into place whole, so no reader sees part of one; a name taken
 /// fails the link, as `listen`'s.
 fn publish(socket: &Path, image: &str, parent: Option<(String, u64)>) -> io::Result<()> {
     let pid = process::id();
     let status = Status {
-        id: id(socket).to_owned(),
+        name: name_of(socket).to_owned(),
         image: image.to_owned(),
         pid,
         pid_start: pid_start(pid).ok_or_else(|| io::Error::other("no /proc/self/stat"))?,
@@ -88,7 +88,7 @@ fn publish(socket: &Path, image: &str, parent: Option<(String, u64)>) -> io::Res
     linked
 }
 
-/// The control socket at `path` (`listen`), its record published first
+/// The API socket at `path` (`listen`), its record published first
 /// (`publish`), so a socket always has one: removed if the bind fails.
 pub(super) fn published(
     path: &Path,
@@ -99,14 +99,14 @@ pub(super) fn published(
     listen(path).inspect_err(|_| _ = fs::remove_file(path.with_extension("json")))
 }
 
-/// Remove the control socket `socket` and, first, its record (`publish`).
+/// Remove the API socket `socket` and, first, its record (`publish`).
 pub(super) fn unpublish(socket: &Path) -> io::Result<()> {
     let _ = fs::remove_file(socket.with_extension("json"));
     fs::remove_file(socket)
 }
 
 /// The environments and snapshots in the data directory `data`, by their
-/// records (`run/<id>.json`), those whose servers are there (`listed`): a
+/// records (`run/<name>.json`), those whose servers are there (`listed`): a
 /// record whose server has gone is removed with its socket, as `ask`
 /// removes a refused socket.
 pub fn list(data: &Path) -> io::Result<Vec<Status>> {
@@ -144,11 +144,11 @@ pub(crate) fn listed(path: &Path) -> Option<Status> {
     let memory = resident(pid)?;
     let parent = match &json["parent"] {
         Value::Null => None,
-        parent => Some((parent["id"].as_str()?.to_owned(), parent["position"].as_u64()?)),
+        parent => Some((parent["name"].as_str()?.to_owned(), parent["index"].as_u64()?)),
     };
     let text = |key: &str| Some(json[key].as_str()?.to_owned());
     Some(Status {
-        id: text("id")?,
+        name: text("name")?,
         image: text("image")?,
         pid,
         pid_start: started_at,
@@ -168,8 +168,8 @@ fn pid_start(pid: u32) -> Option<u64> {
     fields.split(' ').nth(22 - 3)?.parse().ok()
 }
 
-/// The control socket beside the record `path`: `<id>.snap` if it is
-/// there (a snapshot's), else `<id>.sock`.
+/// The API socket beside the record `path`: `<name>.snap` if it is
+/// there (a snapshot's), else `<name>.sock`.
 fn socket_of(path: &Path) -> PathBuf {
     let snap = path.with_extension("snap");
     if snap.exists() { snap } else { path.with_extension("sock") }
@@ -202,7 +202,7 @@ mod tests {
         let record = socket.with_extension("json");
         let ours = listed(&record).expect("its own record");
         assert_eq!(
-            (ours.id.as_str(), ours.image.as_str(), ours.pid),
+            (ours.name.as_str(), ours.image.as_str(), ours.pid),
             ("env", "busybox", process::id())
         );
         assert_eq!(ours.parent, Some(("parent".into(), 7)));

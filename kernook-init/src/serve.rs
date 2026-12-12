@@ -78,7 +78,7 @@ pub fn serve(memory: &mut Memory) -> ! {
                 exited(code);
             }
         }
-        // CONTROL read before any wait, so that its READ's none yet is the
+        // CONTROL read before any wait, so that its RECV's none yet is the
         // last response before the idle wait; read while a STDIN message is
         // fed too, so a SIGNAL never waits behind stdin a command doesn't
         // take (the host sends the next STDIN only once this one is taken).

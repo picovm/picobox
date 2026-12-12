@@ -63,7 +63,7 @@ libfuzzer_sys::fuzz_target!(|bytes: &[u8]| {
         memory.ram_mut()[area..][..written.len()].copy_from_slice(written);
         let len = <[u8; 4]>::try_from(&port[..]).map(u32::from_le_bytes);
         let request = len.ok().map(|len| len as usize).filter(|len| {
-            (REQUEST_HEAD..=REQUEST_HEAD + MAX_WRITE).contains(len)
+            (REQUEST_HEAD..=REQUEST_HEAD + MAX_SEND).contains(len)
         });
         let request = request.map(|len| memory.ram()[area..][..len].to_vec());
         let call = request.as_deref().map(Hypercall::decode);
@@ -84,7 +84,7 @@ libfuzzer_sys::fuzz_target!(|bytes: &[u8]| {
         match (call, ran) {
             (Hypercall::Exit { code }, Ok(Some(Ran::Exited(Exit::Code(c))))) => assert_eq!(c, code),
             (Hypercall::Panic, Ok(Some(Ran::Exited(Exit::KernelPanic)))) => {}
-            (Hypercall::Write { channel, .. }, Ok(None)) if !channel.dialed() => {}
+            (Hypercall::Send { channel, .. }, Ok(None)) if !channel.dialed() => {}
             (Hypercall::Release { .. }, Ok(None)) => {}
             (call, ran) => {
                 let (head, len) = host.given.expect("the host was asked");
@@ -98,7 +98,7 @@ libfuzzer_sys::fuzz_target!(|bytes: &[u8]| {
                 // read's count within what it asked, an accept's the channel
                 // it named, a POLL's words one a pair, time only on input.
                 let handed = match call {
-                    Hypercall::Read { most, .. } => {
+                    Hypercall::Recv { most, .. } => {
                         written.result <= most as i64
                     }
                     Hypercall::Accept { into, .. } => {

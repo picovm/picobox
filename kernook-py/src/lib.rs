@@ -2,7 +2,7 @@
 //! over `kernook::env`, the client `nook` itself is (docs/running.md,
 //! "Python"). A start spawns `nook` (a fork inside a Python process of
 //! many threads could deadlock its child on a lock another thread held)
-//! and attaches to the new environment's control socket; everything else
+//! and attaches to the new environment's API socket; everything else
 //! is a request on that socket, in this process.
 
 use kernook::env;
@@ -57,19 +57,19 @@ struct Snapshot {
 }
 
 /// A command's output, errors, exit code, and the journal position after
-/// it (`nook branch <journal> --at` and `replay`'s `at`).
+/// it (`nook replay <journal> --at` and `replay`'s `at`).
 #[pyclass(frozen, get_all, name = "Result", module = "kernook")]
 struct Ran {
     stdout: Py<PyBytes>,
     stderr: Py<PyBytes>,
     exit_code: i32,
-    position: u64,
+    index: u64,
 }
 
 /// The environments and snapshots there are (`nook ps`), live and
 /// detached, this process's and others': each one's record as `nook ps
 /// --json` prints it, a dict (`started` in seconds since 1970, `parent`
-/// None or `{"id", "position"}`, `memory` its server's resident bytes).
+/// None or `{"name", "index"}`, `memory` its server's resident bytes).
 #[pyfunction]
 fn list(py: Python<'_>) -> PyResult<Vec<Bound<'_, PyAny>>> {
     let loads = py.import("json")?.getattr("loads")?;
@@ -86,8 +86,8 @@ impl Env {
     }
 
     #[getter]
-    fn id(&self) -> &str {
-        self.env.id()
+    fn name(&self) -> &str {
+        self.env.name()
     }
 
     /// Run `argv` (in `cwd`, or the image's directory; with `env`'s
@@ -125,7 +125,7 @@ impl Env {
                     stderr: PyBytes::new(py, &err).unbind(),
                     // Its low byte, as `nook exec`'s exit leaves it.
                     exit_code: code & 0xFF,
-                    position,
+                    index: position,
                 });
             }
             Err(e) if e.kind() == io::ErrorKind::TimedOut => {
@@ -214,8 +214,8 @@ impl Env {
 #[pymethods]
 impl Snapshot {
     #[getter]
-    fn id(&self) -> &str {
-        self.snapshot.id()
+    fn name(&self) -> &str {
+        self.snapshot.name()
     }
 
     /// A new environment in the snapshot's state.
@@ -238,7 +238,7 @@ impl Snapshot {
 #[pyfunction]
 #[pyo3(signature = (
     image, args=Vec::new(), *, memory=None, addr=None, seed=None, journal=None,
-    cwd=None, name=None, entrypoint=None, log=false, detach=false, timeout=None,
+    cwd=None, name=None, entrypoint=None, console=false, detach=false, timeout=None,
 ))]
 #[allow(clippy::too_many_arguments)] // Python's keywords, `nook run`'s flags
 fn run(
@@ -252,7 +252,7 @@ fn run(
     cwd: Option<String>,
     name: Option<String>,
     entrypoint: Option<String>,
-    log: bool,
+    console: bool,
     detach: bool,
     timeout: Option<f64>,
 ) -> PyResult<Env> {
@@ -276,29 +276,29 @@ fn run(
             flags.extend([flag.into(), value]);
         }
     }
-    if log {
-        flags.push("--log".into());
+    if console {
+        flags.push("--console".into());
     }
     let rest = [flags, vec![image], args].concat();
     started(py, &["run", "-d"], rest, detach, limit(timeout)?)
 }
 
 /// A new environment from the checkpoint at `path` (`Env.checkpoint`), as
-/// `nook branch <file>`; it ends with this process unless `detach`.
+/// `nook restore <file>`; it ends with this process unless `detach`.
 #[pyfunction]
 #[pyo3(signature = (path, *, detach=false))]
 fn restore(py: Python<'_>, path: PathBuf, detach: bool) -> PyResult<Env> {
-    started(py, &["branch"], vec![path.to_string_lossy().into_owned()], detach, None)
+    started(py, &["restore"], vec![path.to_string_lossy().into_owned()], detach, None)
 }
 
 /// The recorded environment of `journal` as it was at position `at` (a
-/// command's `position`), as `nook branch <journal> --at`; it ends with
+/// command's `position`), as `nook replay <journal> --at`; it ends with
 /// this process unless `detach`.
 #[pyfunction]
 #[pyo3(signature = (journal, at, *, detach=false))]
 fn replay(py: Python<'_>, journal: PathBuf, at: u64, detach: bool) -> PyResult<Env> {
     let journal = journal.to_string_lossy().into_owned();
-    started(py, &["branch"], vec![journal, "--at".into(), at.to_string()], detach, None)
+    started(py, &["replay"], vec![journal, "--at".into(), at.to_string()], detach, None)
 }
 
 /// The environment `nook <subcommand> <rest>` starts (`run -d` or
@@ -457,7 +457,7 @@ fn threads(pid: u32) -> String {
     said
 }
 
-/// An error of the control socket or its server: `Error` for an
+/// An error of the API socket or its server: `Error` for an
 /// environment not there or ended (gone mid-command: the answer cut short,
 /// or the socket reset), else the OSError it is, with its errno.
 fn ended(e: io::Error) -> PyErr {

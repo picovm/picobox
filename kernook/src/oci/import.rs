@@ -1,6 +1,6 @@
 //! Convert an image's layers, pulled into the store (see `store`), one at a
 //! time, each into its blocks and its changeset, whiteouts kept in it for
-//! the image's tree to merge them by (`store::layers`).
+//! the image's metadata to merge them by (`store::layers`).
 //! Runs on the host, once per layer; the VMM itself never parses images.
 
 use kernook_image::{
@@ -212,7 +212,7 @@ pub fn ours(out: &mut File) -> io::Result<Changeset> {
 #[cfg(test)]
 mod tests {
     use kernook_abi::HUGE_PAGE_SIZE;
-    use kernook_image::tree::{Dentry, Dinode, ROOT, Tables, Tree, key};
+    use kernook_image::meta::{Dentry, Dinode, Meta, ROOT, Tables, key};
     use kernook_image::{
         At, IMPLIED, Merged, OPAQUE, S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, layer, merge, root,
     };
@@ -225,7 +225,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// `dir`'s child `name` in `meta`, which must be there.
-    fn child<'a>(meta: &Tree<'a>, dir: &Dinode, name: &[u8]) -> &'a Dentry {
+    fn child<'a>(meta: &Meta<'a>, dir: &Dinode, name: &[u8]) -> &'a Dentry {
         let children = meta.children(dir);
         &children[meta.search(children, name).unwrap()]
     }
@@ -354,15 +354,15 @@ mod tests {
     }
 
     impl View {
-        fn meta(&self) -> Tree<'_> {
-            Tree::new(&self.1)
+        fn meta(&self) -> Meta<'_> {
+            Meta::new(&self.1)
         }
 
-        fn layers(&self) -> Vec<Tree<'_>> {
+        fn layers(&self) -> Vec<Meta<'_>> {
             self.2.iter().map(Tables::meta).collect()
         }
 
-        fn layer(&self, i: usize) -> Tree<'_> {
+        fn layer(&self, i: usize) -> Meta<'_> {
             self.2[i].meta()
         }
 
@@ -508,14 +508,14 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// An image's tree is made from its layers' changesets alone: with the
-    /// blobs gone, it is made again (a `TREE` bump's) the same.
+    /// An image's metadata is made from its layers' changesets alone: with the
+    /// blobs gone, it is made again (a `META` bump's) the same.
     #[test]
     fn a_tree_needs_no_blob() {
         let dir = scratch("no-blob");
         let layers = [tar_layer(|t| file(t, "a", b"x")), tar_layer(|t| file(t, ".wh.a", b""))];
         let manifest = layout(&dir, GZIP, &layers);
-        let tree = crate::store::tree_path(&dir, &manifest);
+        let tree = crate::store::meta_path(&dir, &manifest);
         crate::store::layers(&dir, &manifest).unwrap();
         let first = fs::read(&tree).unwrap();
         for hex in layer_hexes(&dir, &manifest) {

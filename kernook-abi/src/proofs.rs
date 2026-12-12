@@ -28,7 +28,7 @@ fn decoded_slices_within_request() {
     let request = any_request(&bytes);
     let Ok(call) = Hypercall::decode(request) else { return };
     let slice = match call {
-        Write { bytes, .. } => bytes,
+        Send { bytes, .. } => bytes,
         Poll { interests, .. } => interests.as_flattened(),
         Release { pages } => pages.as_flattened(),
         _ => return,
@@ -85,7 +85,7 @@ fn hypercalls_round_trip() {
         kani::assume(u64::from_le_bytes(*page).is_multiple_of(HUGE_PAGE_SIZE));
     }
     let channel = any_dialed();
-    let most = kani::any_where(|&most: &usize| most <= MAX_READ);
+    let most = kani::any_where(|&most: &usize| most <= MAX_RECV);
     let call = match kani::any::<u8>() {
         0 => Dial { channel, kind: Kind::Tcp { to: any_address() } },
         1 => {
@@ -95,13 +95,13 @@ fn hypercalls_round_trip() {
         2 => Dial { channel, kind: Kind::Icmp { v6: kani::any() } },
         3 => Listen { channel, port: kani::any() },
         4 => Accept { listener: channel, into: any_dialed() },
-        5 => Read { channel: Channel::CONTROL, most, peek: false },
-        6 => Read { channel, most, peek: kani::any() },
+        5 => Recv { channel: Channel::CONTROL, most, peek: false },
+        6 => Recv { channel, most, peek: kani::any() },
         7 => {
             let to = if kani::any() { Some(any_address()) } else { None };
-            Write { channel, to, bytes }
+            Send { channel, to, bytes }
         }
-        8 => Write { channel: any_channel(), to: None, bytes },
+        8 => Send { channel: any_channel(), to: None, bytes },
         9 => {
             let how = [How::Read, How::Write, How::Both, How::All];
             Hangup { channel, how: how[kani::any_where(|&i: &usize| i < 4)] }
@@ -132,7 +132,7 @@ macro_rules! per_op {
     ($n:literal, $unwind:literal) => {
         use super::*;
         per_op!(@ $n, $unwind, dial = DIAL, listen = LISTEN, accept = ACCEPT,
-            read = READ, write = WRITE, hangup = HANGUP, poll = POLL, release = RELEASE, exit = EXIT,
+            read = RECV, write = SEND, hangup = HANGUP, poll = POLL, release = RELEASE, exit = EXIT,
             unknown = kani::any_where(|&op: &u32| op == 0 || op > EXIT));
     };
     (@ $n:literal, $unwind:literal, $($name:ident = $op:expr),*) => {$(

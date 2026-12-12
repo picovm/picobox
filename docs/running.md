@@ -53,7 +53,7 @@ part in it. The fields, in order:
   time it was enabled and the time it had a PMU counter: with more
   events on a CPU than it has counters (a host `perf stat` beside nook)
   the kernel takes turns among them, and a count that lost its counter
-  for a while reads `unavailable (multiplexed)` (JSON `null`, so the benchmark harness
+  for a while reads `multiplexed` (JSON `null`, so the benchmark harness
   check fails rather than keep it), never a scaled or short number (a
   pinned one would read nothing once it lost its counter). It is opened
   only under `--stat`: opening and reading it cost a cold `nook run
@@ -76,7 +76,7 @@ part in it. The fields, in order:
 - `hypercalls`, and `hypercalls_<kind>` for dial, listen, accept,
   read, write, hangup, and poll: the calls the host answers or takes
   output from (`stat::Counting`, around the host; a write the kernel's
-  log's too, with `--log`; a RELEASE, the EXIT,
+  log's too, with `--console`; a RELEASE, the EXIT,
   and a PANIC are the VMM's alone, so not among them; KVM's `io_exits`
   has every call).
 - `stdin_bytes`, `stdout_bytes`, `stderr_bytes`, `net_sent_bytes`,
@@ -106,7 +106,7 @@ its count would start at the branch.
 ## Live environments (`kernook/src/env/`)
 
 In six files: `env/mod.rs` (the module comment, and what the others
-export), `protocol.rs` (the control socket's bytes, below), `server.rs`
+export), `protocol.rs` (the API socket's bytes, below), `server.rs`
 (the server and its forked copies, snapshots, and checkpoints),
 `start.rs` (starting one: booted, replayed, or restored), `client.rs`
 (`Env` and `Snapshot`), and `list.rs` (the records, and `nook ps`).
@@ -115,8 +115,8 @@ Agent harnesses start a container and run many commands in it, as
 `docker run -d` and `docker exec` do, so `nook` takes the same arguments
 (`run -d --name -w -e --rm`, `exec -w -e`, `stop`, `rm -f`). `nook run -d`
 (`kernook::env::start`, of the run `kernook::env::plan` makes, as `nook run`'s)
-forks a process that boots the VM, listens on its control socket,
-`run/<id>.sock` in the data directory (below, "The control socket"),
+forks a process that boots the VM, listens on its API socket,
+`run/<name>.sock` in the data directory (below, "The API socket"),
 and serves the environment (`kernook::env::serve`); `nook` prints the id
 once the VM is up. With `--end-with <pid>` (`Options::end_with`: the
 Python binding's start, below) it doesn't fork: the `nook` its starter
@@ -126,15 +126,15 @@ the end, and the kernel kills it once the starter ends
 parent), mid-command too. The starter is the environment's owner: the
 server holds a pidfd of it, which its branches and snapshots, forks of
 the server, inherit, and each one's idle wait polls it beside the
-control socket (an epoll of the two is its `stdin_fd`), ending as a stop
+API socket (an epoll of the two is its `stdin_fd`), ending as a stop
 does once the owner has ended; so a copy outlives what it was copied
 from, and ends with the owner, a copy busy with a command once that
-command ends (a known gap). `nook branch <journal> --at` and `nook branch
+command ends (a known gap). `nook replay <journal> --at` and `nook restore
 <file>` take the flag too. The child lets go of the terminal at
 once, since harnesses read `docker run -d`'s output until it closes,
 and before booting closes every other fd it inherited (those without
 close-on-exec: a caller's flock'd lock stayed held as long as the
-environment lived) (with `--log`, the kernel's log goes to `run/<id>.log` beside it; `--trace`,
+environment lived) (with `--console`, the kernel's console goes to `run/<name>.console` beside it; `--trace`,
 a line per syscall from outside the guest, is for `nook run` and `nook
 replay`, and refused with `-d`, as `--sample` and `--stat` are: replay a daemon's journal with `--trace` instead;
 `debugging.md`). Each guest socket
@@ -222,7 +222,7 @@ E2BIG's, a command of more strings, or longer ones, than an exec takes,
 and a message whose counts promise more strings than it holds, each
 failing alone). When it ends (128 + the signal for one killed, as a
 shell reports it), init sends an `EXITED` message with its code on
-CONTROL (a WRITE on it), out of band: no output can forge it, as a
+CONTROL (a SEND on it), out of band: no output can forge it, as a
 marker in the output could be (the sh command server's nonce was
 readable in /proc/1/cmdline). A `SIGNAL` message's signal goes to the
 command's process group. A command whose client hangs up (a harness's
@@ -237,15 +237,15 @@ command ignored it (one spinning on syscalls, its virtual clock never
 reaching the deadline, kept the stop waiting for good). What would
 bring the grace back is keeping a stopped environment's files, such as
 a commit on stop. The client side is `kernook::env`'s: an `Env`
-(`Env::open`, `<id>.sock`) runs commands (`exec`), copies (`branch`, an
+(`Env::open`, `<name>.sock`) runs commands (`exec`), copies (`branch`, an
 `Env`; `snapshot`, a `Snapshot`, below), checkpoints, and stops, a
-request on the control socket each, and a `Snapshot` (`Snapshot::open`,
-`<id>.snap`) branches and stops. `nook exec`, `nook branch`, and the
-others are they, from the command line (`nook branch <id>` and `nook
-stop <id>` take either kind's id); a snapshot is no `Env`, so `nook
+request on the API socket each, and a `Snapshot` (`Snapshot::open`,
+`<name>.snap`) branches and stops. `nook exec`, `nook branch`, and the
+others are they, from the command line (`nook branch <name>` and `nook
+stop <name>` take either kind's id); a snapshot is no `Env`, so `nook
 exec` of its id says no such environment, and `nook checkpoint` of it
 that it has none. `exec` sends a
-command and its stdin (below, "The control socket"; the length tells a
+command and its stdin (below, "The API socket"; the length tells a
 request whole from one its client was killed while writing, which the
 server drops, not taking the next client's bytes as its rest; a client
 whose read fails is dropped too), and gets its output and errors in chunks, each tagged with its stream, in the
@@ -255,8 +255,8 @@ code (`nook exec`'s own) and the journal position after the command:
 the responses the VM had been given when init sent the exit
 (`Server::at`, counted by `Source::responded` at each; a copy's goes on
 from its original's, and a replayed start's from the replay's), so
-`nook branch <journal> --at` that position starts as the command left
-the environment (`journals.md`). `nook exec --position <file>` writes
+`nook replay <journal> --at` that position starts as the command left
+the environment (`journals.md`). `nook exec --index <file>` writes
 it to the file (a decimal and a newline; nothing if nook fails), not to
 the command's output or errors, which stay docker's; `nook exec -i` sends its own stdin as it reads it, and `nook exec -e` runs the command under
 `env`. `nook exec -t` runs it on a terminal (above) of 24x80, whatever the
@@ -271,7 +271,7 @@ it raw), and
 fails as docker's, "the input device is not a TTY", exit 1, with stdin
 no tty. Keystrokes are
 STDIN messages, journaled as any input, so a terminal's session
-replays. A request on the control socket is a step of 0.53 ms (`true`), where a
+replays. A request on the API socket is a step of 0.53 ms (`true`), where a
 `nook exec` process is 1.8, most of the difference nook's own exec to
 main (see the measurements): a harness that keeps one connection saves about
 1.3 ms a step over one that runs `nook exec` per step (Harbor's
@@ -288,7 +288,7 @@ python:3-slim` is enough, the image's `python3` exiting at once.
 
 Commands run one at a time, in arrival order. While the server waits for
 the next one, the guest runs on: init's read of CONTROL finds no
-command yet (the READ's -EAGAIN) and waits as a host socket's read does,
+command yet (the RECV's -EAGAIN) and waits as a host socket's read does,
 the idle wait's POLL awaiting CONTROL (the server's listening socket) and
 taking real time to the soonest deadline, so a job in the background
 (an entrypoint's setup, a pane's command under tmux, a daemon's timer)
@@ -299,7 +299,7 @@ in the background the VM sleeps in that one POLL, after a first one of
 interactive run left idle keeps its memory: `-d` for a long-lived one. A busy job is no bar:
 every 1,000 syscalls, a thread's or those of threads that hand the CPU
 to each other (a pipeline's ends), the scheduler looks at the awaited
-channels (a POLL with a timeout of 0, a journal record each while a
+channels (a POLL with a timeout of 0, a journal event each while a
 busy job runs beside the wait). A job that makes no syscalls holds out
 the next command, a branch, a snapshot, a checkpoint, and a stop's
 request (a known gap), until `nook stop` kills it. What a background job
@@ -318,11 +318,11 @@ out ends its trial (the Harbor adapter, the benchmarks, "A step
 past its timeout"); docker's harness would let the agent go on. One that takes the request answers
 at once (`Reply::Taken`), and `nook stop` then waits, however long (a journal's
 end slow to write), for `Reply::Stopped`, sent once its journal is whole and
-its control socket gone, so a harness can replay the journal, or start another
+its API socket gone, so a harness can replay the journal, or start another
 environment of the same name, as soon as stop returns; one that ends
 without it (its journal unwritable) fails the stop. A server killed
 (SIGKILL, as an `--end-with` server's end, or the OOM killer) can't
-remove its control socket or its record (below): the next request on
+remove its API socket or its record (below): the next request on
 it, refused, removes both and fails as one for an id that isn't there
 ("no such environment"); `nook ps` removes them too, and a bare `nook
 gc` sweeps those (`images.md`); its log stays, the
@@ -333,11 +333,11 @@ it: for those milliseconds the stopped VM's memory is still the host's
 whole, not that the process has exited: a caller that needs that waits on
 its pid.
 
-## The control socket (`run/<id>.sock`)
+## The API socket (`run/<name>.sock`)
 
 Every client reaches a live environment's server over its control
-socket (crosvm's term), `run/<id>.sock` in the data directory, a Unix
-stream socket the serving process binds; a snapshot's is `<id>.snap`.
+socket (crosvm's term), `run/<name>.sock` in the data directory, a Unix
+stream socket the serving process binds; a snapshot's is `<name>.snap`.
 What it speaks is **the VM API**, the second of the three interfaces
 (`design.md`): a client to the environment's server; the third, **the
 exec protocol**, is the server's to init on CONTROL (above), and the
@@ -353,8 +353,8 @@ message, then reads the reply until the server closes:
 | Request | Messages | Reply |
 |---|---|---|
 | exec | init's `EXEC` (`x`), then `STDIN` messages (`i`), at most `MOST_STDIN` (64 KiB) each, an empty one last, and any `SIGNAL` (`k`) | messages `o` (output) or `e` (errors), the bytes, in the order the command wrote them; then `x`, the exit code (i32) and the journal position (u64) |
-| branch | `b` | the copy's id (its socket `<id>.sock`); nothing if the branch failed |
-| snapshot | `k` | the snapshot's id (its socket `<id>.snap`); nothing if it failed |
+| branch | `b` | the copy's name (its socket `<name>.sock`); nothing if the branch failed |
+| snapshot | `k` | the snapshot's name (its socket `<name>.snap`); nothing if it failed |
 | checkpoint | `c` | the checkpoint's stream (`checkpoint.rs`), ending in `checkpoint::END`; cut short if refused (unrecorded) or failed |
 | stop | `s` | `t` once the server takes it (a server that doesn't within a second is killed: below), then `s` once the journal is whole and the socket gone |
 
@@ -373,14 +373,14 @@ closes with no reply. The exit code is the command's, as init's
 `EXITED` brought it, and `nook exec` exits with its low byte, as the
 Python binding returns it. The position counts the responses the VM
 had been given when init sent the exit (`Server::at`), what `nook
-branch <journal> --at` takes (above): a count of that run's responses,
+replay <journal> --at` takes (above): a count of that run's responses,
 not the same for one command sent by two clients (how the request's
 bytes reach the guest, in how many POLLs and reads, can differ), but in
 each client's journal where its command left the environment. An exec
 reply that ends before its `x` is a server gone mid-command (`nook
 exec`: "the command ended unfinished").
 
-Beside each socket is its server's record, `run/<id>.json`, which no
+Beside each socket is its server's record, `run/<name>.json`, which no
 request asks for: written once by the server, before it binds the
 socket (aside, then hard-linked into place, so no reader sees part of
 one, and a name taken fails the link as the socket's does), and
@@ -389,7 +389,7 @@ removed with the socket when the server ends (`publish`, `unpublish`):
 reference as `nook run` was given it, the server's pid and when that
 process started (`/proc/<pid>/stat`'s ticks since boot), its start in
 seconds since 1970, and a copy's (a branch's or a snapshot's)
-`parent`, `{"id", "position"}`, its source and the position it was
+`parent`, `{"name", "index"}`, its source and the position it was
 copied at, or null. A branch of a snapshot names the snapshot; a
 branch from a journal (`--at`) or a checkpoint has no parent and names
 its image `sha256:<digest>`, all the journal or checkpoint holds. If a
@@ -403,28 +403,28 @@ in each); one whose socket isn't bound yet, its server starting, is
 listed too. Any other is removed with its socket, as a refused
 request's are, and `nook run -d --name` frees a gone one's name so.
 Listing must not touch a guest's journal, which is why there is no
-status request on the control socket, and the listing never connects
+status request on the API socket, and the listing never connects
 to one: a connect wakes a waiting guest and writes to its journal
 (measured: two responses for each listing, which moved positions and
 broke the tests that fill a journal's FIFO exactly). `nook ps` (`ls`
 too) prints them as a tree by parent, oldest first: a line each, its
 id, image, age (`5s`, `3m`, `2h`, `4d`), and memory, a copy's indented
 under its source with `at <position>`, and one whose source has gone
-under a `<id> (gone)` line; `nook ps --json` prints a record a line,
+under a `<name> (gone)` line; `nook ps --json` prints a record a line,
 with its `memory` in bytes.
 
 ## Branch (`Env::branch`, `nook branch`)
 
 `nook branch <state>` is the one command that makes an environment from
 a state, as `nook run -d` makes one from an image: from a live
-environment's id or a snapshot's (here and below), a checkpoint's file
+environment's name or a snapshot's (here and below), a checkpoint's file
 (Checkpoint, below), or `<journal> --at <n>`
-(`journals.md`); it prints the new environment's id. An argument that is
+(`journals.md`); it prints the new environment's name. An argument that is
 a file that exists is a checkpoint, any other an id (random hex,
 or `nook run -d --name`'s), so a file wins over an environment of the
 same name. There is no restore in place (Snapshot's branch, below).
 
-`nook branch <id>` copies a live environment between commands: the copy is a
+`nook branch <name>` copies a live environment between commands: the copy is a
 new environment, with a new id and socket, in the state the original was
 in, and the two go on apart. The environment stops at init's read
 of its next request: its `Server` responds to it with -EAGAIN, nothing yet, and
@@ -440,7 +440,7 @@ to the process that made it, so the copy makes its own KVM VM over that
 RAM and a vCPU in the original's state (`Frozen::resume`): registers,
 segment and control registers, the `xsave` area, XCR0, and the syscall
 MSRs. They are read after one more `KVM_RUN` with
-`immediate_exit`, which first completes the `out` of the READ on STDIN just responded to.
+`immediate_exit`, which first completes the `out` of the RECV on STDIN just responded to.
 
 What lives outside the VM is the copy's to sort out. Host sockets stay
 the original's, since a connection can't be in two places: the copy's
@@ -451,7 +451,7 @@ connections; DMTCP checkpoints both ends; related work): a program
 that wants the network again reconnects, so a branch point should sit
 between commands, not inside a download.
 The journal (with `--journal`) isn't copied: the copy journals to
-`<file>.<id>`, a branch of the original's (`journals.md`), whose
+`<file>.<name>`, a branch of the original's (`journals.md`), whose
 header points at `<file>` and at how far it had come at the stop (the
 `Record`'s length then, which the forked copy holds), then only the
 copy's own responses (and a branch of the copy points at the copy's), so
@@ -462,9 +462,9 @@ it points at. The copy writes that header once its socket is bound
 request that fails before the fork (the VM's state unread, no fork)
 fails to its caller alone: the original drops its connection unanswered
 and goes on serving. A recorded environment can also be branched
-after it is gone, from its journal at any response (`nook branch
-<journal> --at <n>`, `journals.md`): n counts responses, and a harness
-takes the position after a command from `nook exec --position` (above);
+after it is gone, from its journal at any response (`nook replay
+<journal> --at <index>`, `journals.md`): n counts responses, and a harness
+takes the position after a command from `nook exec --index` (above);
 `nook journal <journal>` lists each command and
 download with its position, to pick one.
 
@@ -487,7 +487,7 @@ branch, `Vm::save` reads its vCPU there, and `serve` forks the process; the
 child, the snapshot, instead of resuming, keeps guest RAM and the image (shared copy-on-write
 with the environment, which goes on) and the vCPU's state, and lets the
 KVM VM go (`Vm::freeze`), so it holds no VM and runs nothing. It
-serves `<id>.snap` beside the environment's control socket (`keep`), not a
+serves `<name>.snap` beside the environment's API socket (`keep`), not a
 `.sock`, and drops a command (it runs nothing; above). It answers two
 requests, a branch in a child it forks, so the snapshot stays for the
 next:
@@ -507,7 +507,7 @@ host connections reset (`ECONNRESET`), and a journal of its own (with
 `--journal`). A snapshot has none: it keeps the environment's journal's
 name and its length at the snapshot (in its forked `Record`), and each
 copy's journal is a branch of it there (as a branch's is, `own`), in
-`<file>.<id>`; so a branch of a snapshot replays from the start, without
+`<file>.<name>`; so a branch of a snapshot replays from the start, without
 the commands the environment ran after the snapshot, and the snapshot
 costs the same whatever the journal's size. The environment only appends
 to the file, stopped or killed (a step past its timeout,
@@ -517,9 +517,9 @@ does. The processes that serve
 environments and snapshots ignore `SIGCHLD`, so the copies they fork,
 ended, leave nothing behind. Each forked child first lets go of its parent's socket
 path (`disown`), so that if it fails before it has its own, it doesn't
-remove the parent's on its way out. With `--log`, each copy (of an
-environment or a snapshot) writes its kernel's log to its own
-`run/<id>.log`; a snapshot runs nothing, so it logs nothing.
+remove the parent's on its way out. With `--console`, each copy (of an
+environment or a snapshot) writes its kernel's console to its own
+`run/<name>.console`; a snapshot runs nothing, so it logs nothing.
 
 Costs: a branch of a snapshot was measured on the old host only, to
 measure again here. A snapshot (`nook snapshot`, from the command line)
@@ -540,14 +540,14 @@ cold, 6 ms warm). So the fork is not it, and Harbor's first snapshot
 once the server waits for its first command, which moves the cost into
 the start, where it belongs, but doesn't remove it.
 
-## Checkpoint (`Env::checkpoint`, `nook checkpoint`; `kernook::env::restore`, `nook branch <file>`)
+## Checkpoint (`Env::checkpoint`, `nook checkpoint`; `kernook::env::restore`, `nook restore <file>`)
 
 A checkpoint is a snapshot as a byte stream, to move an environment to
 another machine or keep it past the host's life:
-2026-11-09): `nook checkpoint <id> <file>` writes a recorded
+2026-11-09): `nook checkpoint <name> <file>` writes a recorded
 environment's to a file, a new one as a journal is (one there, the
-environment's own journal too, is refused), and `nook branch <file>` starts a new
-environment from one and prints its id, as `nook run -d` does. Only
+environment's own journal too, is refused), and `nook restore <file>` starts a new
+environment from one and prints its name, as `nook run -d` does. Only
 these explicit commands make one. Files only, and always pointing at a
 journal (cut both: the pipe through stdin and
 stdout, and an unrecorded environment's checkpoint, were removed); an
@@ -582,12 +582,12 @@ stream eagerly into a fresh VM's memory (`checkpoint::read`; mapping
 the file instead would split RAM's 2 MiB pages into 4 KiB ones on the
 guest's writes), a
 `kernook_vmm::Frozen`, which resumes as a branch's copy does: host
-connections reset, the kernel's log as it was (`nook branch` takes no
-`--log`: the kernel read its flag at boot). The stream ends in a mark
+connections reset, the kernel's console as it was (`nook branch` takes no
+`--console`: the kernel read its flag at boot). The stream ends in a mark
 (`checkpoint::END`), which the client checks: one cut short (the writer
 failed, or was killed) fails `nook checkpoint`, which removes the file.
 The new environment records on from the checkpoint's journal, a branch
-of it in `<journal>.<id>` beside it,
+of it in `<journal>.<name>` beside it,
 so it replays from boot (`journals.md`).
 
 Costs: the measurements ("Checkpoints").
@@ -602,10 +602,10 @@ environments with the client `nook` is, no protocol of its own:
   name=, entrypoint=, log=, detach=False, timeout=None) -> Env`, `nook
   run -d`'s flags (`memory` in bytes, or a size as `-m` takes it: `8g`);
   not up within `timeout` seconds, its `nook` is killed and
-  `kernook.Timeout` raised (not with `detach`, whose `nook` forks); `kernook.restore(path)` (`nook branch <file>`) and
-  `kernook.replay(journal, at=position)` (`nook branch <journal>
+  `kernook.Timeout` raised (not with `detach`, whose `nook` forks); `kernook.restore(path)` (`nook restore <file>`) and
+  `kernook.replay(journal, at=position)` (`nook replay <journal>
   --at`), each with `detach=` too;
-- `Env.open(id)`, `.id`; `.exec(argv, cwd=None, env=None, stdin=b"",
+- `Env.open(name)`, `.name`; `.exec(argv, cwd=None, env=None, stdin=b"",
   timeout=None)` returns a `Result` (`stdout`, `stderr`, bytes;
   `exit_code`, the low byte as `nook exec` exits with it; `position`,
   `--at`'s); `.branch() -> Env`, `.snapshot() -> Snapshot`,
@@ -642,7 +642,7 @@ server when the thread that spawned it ends, not the process, so every
 start is spawned by one thread of the module's that never ends
 (asyncio's pool threads do: the signal is what ends a server busy with
 a command, which its idle wait wouldn't see); the binding waits for an
-attached server once it is stopped. Everything else is a request on the control socket, in the
+attached server once it is stopped. Everything else is a request on the API socket, in the
 calling thread, with the GIL released: a warm `exec` of `true` is
 the measurements'.
 
@@ -701,14 +701,14 @@ one past 4,096 bytes, a write that fails) ends the dump, `dump: <path>:
 errno <e>` on stderr and exit code 1, its tar cut short; a bad usage,
 code 2. The output goes in 64 KiB writes.
 
-`nook image <id> <image>` is as `docker commit`: it names `<image>` an
+`nook image <name> <image>` is as `docker commit`: it names `<image>` an
 image of the environment's files, its image with one layer more, of
 what its run changed, and prints its digest; `nook run <image>` runs it.
 It branches the environment and runs `dump --changed /` in the copy,
 which writes only what lacks NODUMP (`files.md`: what the run made or
 changed), and on stderr each changed directory's names, with their
 inode numbers and NODUMP; the copy stops after, and the environment goes
-on untouched. The host (`oci::commit`) makes the layer of them
+on untouched. The host (`oci::image`) makes the layer of them
 (`images.md`): whiteouts for the image's names gone from a changed
 directory, and, from its own copy of the image, what a rename or a move
 put at a new path (a renamed inode keeps NODUMP, so the dump has none of
@@ -716,7 +716,7 @@ it): a file's data, or a directory and all the image has in it. The base
 image is the one the environment's record names (`nook ps`'s), resolved
 when the image is made.
 
-`nook cp <id>:<path> <dest>` is as `docker cp` out of a container: it
+`nook cp <name>:<path> <dest>` is as `docker cp` out of a container: it
 runs `dump <path>` in the environment and unpacks the tar on the host
 (`unpack`): a file to `<dest>`, or into it under its own name if it is
 a directory; a directory as a tree at `<dest>`, or under its own name
@@ -776,10 +776,10 @@ password (`-nopw`) instead of waiting for one; but every guest listener
 at `--addr` is on the host's loopback, and this host has several local
 users, so a desktop without a password is open to every one of them.
 A screenshot is taken in the guest and copied out:
-`nook exec <id> sh -c 'xwd -root -display :1 | xwdtopnm | pnmtopng > /tmp/shot.png'`
-(desktop-ubuntu's netpbm), then `nook exec <id> cat /tmp/shot.png > shot.png`;
+`nook exec <name> sh -c 'xwd -root -display :1 | xwdtopnm | pnmtopng > /tmp/shot.png'`
+(desktop-ubuntu's netpbm), then `nook exec <name> cat /tmp/shot.png > shot.png`;
 the figure is arranged first by the benchmark harness's script
-(`nook exec -i <id> sh -s wide < figure.sh`, or
+(`nook exec -i <name> sh -s wide < figure.sh`, or
 `small`, on a desktop run with `-e DPI=120`, Wikipedia's main page as
 `SITE`, and `-e SCREEN=1400x420` or `720x450`: Firefox and an
 xfce4-terminal's `ps` list, its pid 1 our init, and in the wide one

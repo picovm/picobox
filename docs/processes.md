@@ -224,7 +224,7 @@ at CONTROL's end (the environment's stop, the VM exiting 0; no signal
 ends it, `signal::kills`), the image's command and each command its
 children, and it reaps whatever ends (orphans too) on each SIGCHLD. `setsid` returns the pid (there is one session), and process
 groups are kept per process (`setpgid`, `getpgid`, `getpgrp`; `getpgid`
-of a thread's tid is unsupported, `ESRCH`, as no traced program asks it; a fork's
+of a thread's tid is missing, `ESRCH`, as no traced program asks it; a fork's
 child is in its parent's; `setsid` makes a process its own group), which
 `kill` sends to (0: the caller's; -g: group g; -1, every process, is
 logged as missing); `getsid` gives the group. Every process has nice 0

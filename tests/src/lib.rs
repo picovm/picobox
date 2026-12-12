@@ -94,7 +94,7 @@ impl Source for Captured {
                 }
                 return Ok(());
             }
-            _ => &mut self.log, // LOG
+            _ => &mut self.log, // CONSOLE
         };
         to.extend(bytes);
         Ok(())
@@ -120,7 +120,7 @@ impl Source for Captured {
 }
 
 /// A fresh VM to run `cmd` on `image`, as a test does: the earliest wall
-/// clock, the usual RAM, and the kernel's log (tests read it).
+/// clock, the usual RAM, and the kernel's console (tests read it).
 pub fn boot(image: &[Layer], cmd: &[&str], env: &[&str], cwd: &str) -> Vm {
     kernook::boot(image, &test_run(cmd, env, cwd), true).unwrap()
 }
@@ -172,7 +172,7 @@ pub fn vm_log(
 }
 
 /// Run `cmd` on `image` once, with the host's trace (`kernook::Tracing`): a line per
-/// syscall after the kernel's log: the outcome, and the log.
+/// syscall after the kernel's console: the outcome, and the log.
 pub fn vm_trace(image: &[Layer], cmd: &[&str]) -> (Outcome, String) {
     let mut host = Live::new(Captured::default());
     let mut vm = kernook::boot(image, &test_run(cmd, &[], "/"), true).unwrap();
@@ -196,7 +196,7 @@ pub fn vm_instructions(image: &[Layer], cmd: &[&str]) -> (Outcome, u64) {
 }
 
 /// Run `run` on `image`, served by `host`, a live `Captured` or a journal
-/// wrapping one, which `finish` unwraps: the outcome, and the kernel's log
+/// wrapping one, which `finish` unwraps: the outcome, and the kernel's console
 /// (at the level `log`).
 pub fn run_on<H: Host>(
     image: &[Layer],
@@ -216,14 +216,14 @@ pub fn exited(ran: Ran) -> Exit {
     exit
 }
 
-/// What a run `host` served printed and how it ended, and the kernel's log.
+/// What a run `host` served printed and how it ended, and the kernel's console.
 fn outcome(host: Captured, exit: Exit) -> (Outcome, String) {
     let output = String::from_utf8_lossy(&host.output).into();
     (Outcome { output, exit }, String::from_utf8_lossy(&host.log).into_owned())
 }
 
 /// Run `header`'s run on `image`, served by `host` and recorded: the
-/// outcome and the kernel's log, and the journal.
+/// outcome and the kernel's console, and the journal.
 pub fn record(
     image: &[Layer],
     header: &Header,
@@ -243,7 +243,7 @@ pub fn record(
 /// gives an environment one).
 pub const LISTEN_AT: std::net::Ipv4Addr = std::net::Ipv4Addr::new(127, 0, 9, 9);
 
-/// Replay `journal` on `image`: the outcome, and the kernel's log.
+/// Replay `journal` on `image`: the outcome, and the kernel's console.
 pub fn replay(image: &[Layer], journal: &[u8], log: bool) -> (Outcome, String) {
     let (header, _) = journal::parse(journal).unwrap();
     let mut replay = Replay::new(Captured::default(), journal).unwrap();
@@ -364,7 +364,7 @@ pub fn image_of(name: &str, files: &[(&str, Content)]) -> Vec<Layer> {
 /// target/images/<BUILD>/<name>.meta, as the store makes an image's.
 pub fn with_meta(name: &str, mut layers: Vec<Layer>) -> Vec<Layer> {
     let path = images().join(format!("{name}.meta"));
-    kernook::store::write_tree(&path, &layers).unwrap();
+    kernook::store::write_meta(&path, &layers).unwrap();
     layers.push(Layer::open(&path).unwrap());
     layers
 }

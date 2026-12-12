@@ -33,7 +33,7 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 | `poll.rs` | `poll`, `select`, `epoll`, `eventfd` | `files.md` |
 | **The network** | depends on files (a socket is one, its streams pipes) and the hypercalls | |
 | `socket.rs` | sockets: the socket syscalls, and sockets as files (send, receive, readiness), each by the socket's `State`; connections inside the guest (loopback, Unix stream and datagram sockets, socketpairs), and the route-netlink socket with its canned answers (`route`, the dumps in `data/`); `sendmsg` and `recvmsg` with control messages; socket addresses read and written back | `network.md` |
-| `net.rs` | sockets whose peer is outside, reached by connecting out through the VMM (`Outbound`), and waiting for them | `network.md` |
+| `net.rs` | sockets whose peer is outside, reached by connecting out through the VMM (`Dialed`), and waiting for them | `network.md` |
 
 The files are flat; a call into another file names it (`sched::wake`).
 Imports, across the kernel, the VMM, the abi, the image, the CLI, and
@@ -299,13 +299,13 @@ family, type, or
 protocol not there (`EAFNOSUPPORT`, or `EOPNOTSUPP`, `EINVAL`; netlink's
 protocols but route's `EPROTONOSUPPORT`: `network.md`). What is approximated on
 purpose, without a log, is a known difference from Linux. The kernel sends its log only
-when the boot block's `log` (a bool, kept in `hypercall::Port.logging`) says so: true
-for `nook run --log`, the benchmark runners, and the tests; otherwise
+when the boot block's `console` (a bool, kept in `hypercall::Port.logging`) says so: true
+for `nook run --console`, the benchmark runners, and the tests; otherwise
 `log!` and `missing` do nothing, not even format their message. The log
 takes nothing from the heap (`missing` keeps 256 hashes, not strings,
 and past them logs each line every time it comes), so
 it is no part of a run: a journal recorded without it replays the same
-with it (`memory.rs`'s `the_log_is_no_part_of_a_run`). A line per syscall
+with it (`memory.rs`'s `the_console_is_no_part_of_a_run`). A line per syscall
 is not the kernel's: `nook run --trace` (and `nook replay --trace`) has
 the VMM stop the guest at `handle_syscall` and where it returns and
 reads the line from guest memory (`kernook/src/profile.rs`, `vmm.md`), so the
@@ -344,8 +344,8 @@ buffer over a gap would grow the record until RAM ran out, or go out
 as zeros without end. So do `/dev/zero`'s read and `getrandom`'s (a
 page at a time), a file's read (`fs::read_pages`, a page; a hole of a
 TiB too) and write (`fs::write`, a page), and a write to stdout or
-stderr (a WRITE on STDOUT or STDERR, `MAX_WRITE`); a pipe's or a socket's write, and every read
-but those, copy at most a buffer's or a WRITE's worth, bounded already.
+stderr (a SEND on STDOUT or STDERR, `MAX_SEND`); a pipe's or a socket's write, and every read
+but those, copy at most a buffer's or a SEND's worth, bounded already.
 A syscall about to act for good on what it read fails first:
 `read_struct`, `read_bytes`, and `cstr` are `EFAULT` once a fault was
 absorbed (a signal mask, an action, an address, clone3's arguments, a
@@ -366,7 +366,7 @@ for it. A page no mapping gives (a shared mapping's far past its
 file's end, SIGBUS's) so kills the process or is skipped, not a panic. It reaches the
 VMM through `hypercall.rs`: a guest makes hypercalls, of nine kinds, each written by abi's `encode`,
 through the port, one per VM exit, a request and its response
-(`hypercall::call`), and over them output, the run's end, the kernel's log,
+(`hypercall::call`), and over them output, the run's end, the kernel's console,
 frames given back, and waits (`hypercall::wait`); CONTROL's reads,
 kept ahead of the reader (`net::read_control`), and the network's calls are `net.rs`'s (`network.md`).
 

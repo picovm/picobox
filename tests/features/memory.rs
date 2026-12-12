@@ -777,14 +777,14 @@ fn image_copies(vm: &Vm) -> usize {
     kb << 10
 }
 
-/// The kernel's log takes nothing from the run: a journal recorded with no
+/// The kernel's console takes nothing from the run: a journal recorded with no
 /// log replays the same at every level. Fifteen hundred distinct paths
 /// missing under /proc (each a `missing` line, once) and then a file
 /// written until the 64 MiB are full: the pages it got (`dd`'s count) are
 /// what the heap left, and were fewer by 36 when the log kept each line in
 /// a set on the heap.
 #[test]
-fn the_log_is_no_part_of_a_run() {
+fn the_console_is_no_part_of_a_run() {
     let script = "i=0; while [ $i -lt 1500 ]; do cat /proc/nothing$i 2>/dev/null; i=$((i+1)); done
 dd if=/dev/zero of=/f bs=4k count=100000 2>&1";
     let busybox = image(&reference("busybox"));

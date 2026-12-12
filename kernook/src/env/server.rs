@@ -1,7 +1,7 @@
-//! The server of a live environment's control socket, and its forked
+//! The server of a live environment's API socket, and its forked
 //! children's: a copy's, a snapshot's, and a checkpoint's.
 
-use super::client::id;
+use super::client::name_of;
 use super::list::{published, unpublish};
 use super::protocol::{Ask, MOST_STDIN, Reply, message, read_message};
 use super::start::{private_file, random_hex};
@@ -32,7 +32,7 @@ enum Pause {
 /// VM's stdin, and its output goes back to the client that asked.
 pub struct Server {
     listener: UnixListener,
-    /// The control socket's path, removed when the environment is gone;
+    /// The API socket's path, removed when the environment is gone;
     /// none in a forked child until it owns one (`disown`, `own`).
     path: Option<PathBuf>,
     /// The messages the guest is given, and how far it has read them: an
@@ -50,8 +50,8 @@ pub struct Server {
     /// What paused the VM, a branch, snapshot, or checkpoint, and the
     /// client that asked, answered by the copy.
     paused_by: Option<(Pause, UnixStream)>,
-    /// The kernel's log, with `--log`: `<id>.log` beside the control socket.
-    log: Option<File>,
+    /// The kernel's console, with `--console`: `<name>.console` beside the API socket.
+    console: Option<File>,
     /// The responses the VM has been given, its journal's (`--at`'s)
     /// position: a copy's goes on from its original's, as its journal does.
     pub at: u64,
@@ -71,7 +71,7 @@ impl Server {
     pub fn new(
         listener: UnixListener,
         path: PathBuf,
-        log: Option<File>,
+        console: Option<File>,
         owner: Option<OwnedFd>,
         image: String,
     ) -> io::Result<Self> {
@@ -87,7 +87,7 @@ impl Server {
             command: Command::Idle,
             stopper: None,
             paused_by: None,
-            log,
+            console,
             at: 0,
         })
     }
@@ -288,13 +288,13 @@ impl Command {
 
 impl Source for Server {
     fn output(&mut self, channel: Channel, bytes: &[u8]) -> io::Result<()> {
-        match (channel, &mut self.log) {
+        match (channel, &mut self.console) {
             (Channel::STDOUT, _) => self.send(Reply::Stdout, bytes),
             (Channel::STDERR, _) => self.send(Reply::Stderr, bytes),
             // Init's: a STDIN taken, or a command's end.
             (Channel::CONTROL, _) if bytes.first() == Some(&STDIN) => self.taken()?,
             (Channel::CONTROL, _) => self.exited(bytes),
-            (_, Some(log)) => log.write_all(bytes)?,
+            (_, Some(console)) => console.write_all(bytes)?,
             (_, None) => {}
         }
         Ok(())
@@ -422,20 +422,20 @@ fn respond(
 /// In a forked child, first: the parent's socket is not ours to remove
 /// when we end (until `own` gives us one of our own), nor its VM's
 /// sockets ours to use (our copies of them closed: in the copy, a call on
-/// a channel dialed before is ECONNRESET). Returns a new control socket's
-/// path beside the parent's, `<id>.<kind>` for a new id, and what the
+/// a channel dialed before is ECONNRESET). Returns a new API socket's
+/// path beside the parent's, `<name>.<kind>` for a new id, and what the
 /// copy's record names as its source (`publish`): the parent's id and
 /// position.
 fn disown(host: &mut Served, kind: &str) -> io::Result<(PathBuf, (String, u64))> {
     let live = host.host();
     let theirs = live.source.path.take().expect("the parent's socket");
-    let parent = (id(&theirs).to_owned(), live.source.at);
+    let parent = (name_of(&theirs).to_owned(), live.source.at);
     live.net = Net::default(); // a copy's servers are its own (no address)
     Ok((theirs.with_file_name(format!("{}.{kind}", random_hex(6)?)), parent))
 }
 
 /// A forked child's copy: `snapshot` a VM again, serving a new socket,
-/// `<id>.sock`, until it is stopped.
+/// `<name>.sock`, until it is stopped.
 fn copy(
     snapshot: kernook_vmm::Frozen,
     mut host: Served,
@@ -445,18 +445,18 @@ fn copy(
     let (path, parent) = disown(&mut host, "sock")?;
     let vm = snapshot.resume()?;
     // Its own, not interleaved with the original's.
-    let log = path.with_extension("log");
+    let console = path.with_extension("console");
     let journal = own(&mut host, from, path, client, parent)?;
     let server = &mut host.host().source;
-    if server.log.is_some() {
-        server.log = Some(File::create(log)?);
+    if server.console.is_some() {
+        server.console = Some(File::create(console)?);
     }
     serve(vm, host, journal)
 }
 
 /// In a new copy or snapshot (after `disown`): serve at `path`, a new
 /// socket, from now on, journaling (a copy, with `from`) to
-/// `<journal>.<id>` (returned), a branch of `from`'s journal as far as
+/// `<journal>.<name>` (returned), a branch of `from`'s journal as far as
 /// `host` had recorded it, nothing of it copied; then answer `client`
 /// with the id, `path`'s stem. Its record (`publish`) names `parent`,
 /// the source and its position.
@@ -488,7 +488,7 @@ fn own(
 
 /// A snapshot's process: it holds `snapshot` (guest RAM and the disk,
 /// shared copy-on-write with the environment, and no KVM VM) and serves
-/// `<id>.snap` beside the environment's control socket: `b` makes a new
+/// `<name>.snap` beside the environment's API socket: `b` makes a new
 /// environment from it, and `s` ends it. Each copy resumes in a child, so
 /// the snapshot stays for the next. It has no journal: `from`
 /// is the environment's, `host` its recording as far as the snapshot,

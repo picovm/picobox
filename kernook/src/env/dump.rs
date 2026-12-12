@@ -25,13 +25,13 @@ impl Env {
     }
 
     /// `nook image`: name `reference` an image of the environment's files,
-    /// its image with a layer of what its run changed (`oci::commit`), read
+    /// its image with a layer of what its run changed (`oci::image`), read
     /// by `dump --changed /` in a branch, which ends after: the environment
     /// itself goes on untouched. Returns the new manifest's digest (hex).
     pub fn image(&self, reference: &str) -> Result<String, Box<dyn Error>> {
         let data = self.data();
         let record = listed(&self.socket.with_extension("json"));
-        let image = record.ok_or_else(|| format!("{}: no record", self.id()))?.image;
+        let image = record.ok_or_else(|| format!("{}: no record", self.name()))?.image;
         // A replay's or a restore's is its digest (`Status::image`).
         let base = match image.strip_prefix("sha256:") {
             Some(hex) => hex.to_owned(),
@@ -45,7 +45,7 @@ impl Env {
             copy.exec("/", &argv, &[], false, Box::new(io::empty()), &mut out, &mut listing)
         });
         let stopped = copy.stop();
-        let commit = |dump| oci::commit(data, &base, reference, dump, &listing);
+        let commit = |dump| oci::image(data, &base, reference, dump, &listing);
         let committed = match (ran, stopped) {
             (Ok((code, _)), _) if code != 0 => Err(failed(code, &listing).into()),
             (Ok(_), Ok(())) => File::open(&aside).map_err(Box::from).and_then(commit),
@@ -55,7 +55,7 @@ impl Env {
         committed
     }
 
-    /// `nook cp <id>:<path> <dest>`: the environment's `path` (`dump
+    /// `nook cp <name>:<path> <dest>`: the environment's `path` (`dump
     /// <path>`), unpacked at `dest` as `docker cp` does (`unpack`).
     pub fn cp(&self, path: &str, dest: &Path) -> Result<(), Box<dyn Error>> {
         let (tar, mut out) = io::pipe()?;

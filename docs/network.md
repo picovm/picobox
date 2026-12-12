@@ -27,7 +27,7 @@ call matches on it:
 - `Datagram`: a Unix datagram socket, its `PipeEnd` (below) and the peer it
   connected to, if any (none: its getpeername is `ENOTCONN`).
 - `Netlink`: a route netlink socket, its `PipeEnd` holding the answers.
-- `Host`: the VMM's (`net.rs`'s `Outbound`), where an internet socket
+- `Host`: the VMM's (`net.rs`'s `Dialed`), where an internet socket
   starts, in a phase of its own, each holding only what it has: a stream
   `Unconnected`, then `Connecting` (a channel and the peer, the outcome
   not yet told to the program: by a poll finding it done, `SO_ERROR`, or
@@ -50,7 +50,7 @@ which the socket keeps as its own address and its peer's, and written
 as a sockaddr wherever one goes out (to the program, a sockaddr_in's or
 sockaddr_in6's length, or a Unix one's family, path, and NUL, whatever
 bind or connect was given, as Linux's); to the VMM it goes as the
-`SocketAddr` itself (a DIAL's peer, a WRITE's, a connected datagram
+`SocketAddr` itself (a DIAL's peer, a SEND's, a connected datagram
 socket's for its sends without an address), which abi's `encode` writes
 as a sockaddr and `decode` reads back; a
 datagram's sender from the host is
@@ -83,14 +83,14 @@ host's recvfrom wrote it. `nook` gives every run
 the network, as Docker gives a container by default, and no option takes
 it away (an RL episode that must repeat exactly replays its journal, or
 uses no network). The calls are `vmm.md`'s: a connection is a channel
-the kernel numbers and DIALs, its bytes go out by WRITE (with an address, a
-datagram's) and come in by READ, a POLL says which are ready, and
+the kernel numbers and DIALs, its bytes go out by SEND (with an address, a
+datagram's) and come in by RECV, a POLL says which are ready, and
 HANGUP ends it (a direction, or all of it). Each socket call
 is a call on its channel, responded to at once from the host's socket (only
 a POLL waits), whose
 buffers hold the bytes both ways and do the flow control: the kernel
 keeps no bytes, and a send takes what the host's socket takes now, at
-most one WRITE (64 KiB), and would block if none (a peer that doesn't
+most one SEND (64 KiB), and would block if none (a peer that doesn't
 read stops it, as on Linux; a close returns at once, the host's socket
 sending what it holds as Linux's does). A stream's connect goes on in
 the background: a non-blocking one is `EINPROGRESS` (`EALREADY`
@@ -120,18 +120,18 @@ Linux (glibc's resolver moves on to its next server at once); a ping
 socket's host socket never connects, its sends naming the peer. A
 datagram the host's socket can't send at once waits, as a stream's send does (`EAGAIN` if non-blocking).
 
-A receive is a READ (`MSG_PEEK` passed on: how wget reads a response's
+A receive is a RECV (`MSG_PEEK` passed on: how wget reads a response's
 head; `MSG_TRUNC` not, so a host datagram's receive says only what it
 copied, and its `recvmsg` no `MSG_TRUNC` in `msg_flags`), so a read of a busy connection is a VM exit, as each read of a
 host socket was before channels (the measurements). A stream's receive
-takes all there is up to its buffer, a READ per `MAX_READ` while each came
+takes all there is up to its buffer, a RECV per `MAX_RECV` while each came
 full, as Linux's does (tokio takes a short read as the socket drained
 and waits for an edge; uv's downloads timed out so). A recvmsg
 of a stream takes all there is too, through its bounce buffer of at
-most `MAX_READ` for the iovecs a part at a time while each part came
-full (cut for one READ on 2026-11-14, it left bytes an edge-triggered
+most `MAX_RECV` for the iovecs a part at a time while each part came
+full (cut for one RECV on 2026-11-14, it left bytes an edge-triggered
 reader never came back for: network.rs's
-`an_edge_triggered_reader_drains_a_stream`); a datagram's is one READ,
+`an_edge_triggered_reader_drains_a_stream`); a datagram's is one RECV,
 one datagram. Each arrival is
 a new edge for EPOLLET, as on Linux, read dry or not (mio registers
 every socket `EPOLLIN|EPOLLOUT|EPOLLET`): a poll can't see more bytes
@@ -271,8 +271,8 @@ first, then ACCEPTs on the listening channel, naming the channel the
 kernel picked for the connection (`into`): the host `accept4`s onto that
 channel and responds with it and the peer's sockaddr (`-EAGAIN`: none
 yet, and the listener awaits POLLIN). The accepted socket is a host
-stream connected (`Outbound::Connected`), so it reads, writes, and polls
-as an outbound one; an IPv6 listener's IPv4 peer is IPv4-mapped, as
+stream connected (`Dialed::Connected`), so it reads, writes, and polls
+as a dialed one; an IPv6 listener's IPv4 peer is IPv4-mapped, as
 Linux gives it. An accept with no fd left (`EMFILE`, which it returns)
 drops the connection it took from the host (its peer reads the end),
 logged as missing, where Linux's stays queued: the listener isn't
@@ -288,7 +288,7 @@ the connection dropped (its peer reads the end). The listener's readiness is its
 channel's POLLIN (the host's poll of a listening socket), its EPOLLET
 events the queue's count and the channel's edges, and its close the
 channel's HANGUP (all), which closes the host's socket. An accept's
-response is an input as a READ's, recorded in the journal (the VMM checks it names the channel asked for: `check_response`), so a session with
+response is an input as a RECV's, recorded in the journal (the VMM checks it names the channel asked for: `check_response`), so a session with
 incoming connections replays. A branch's copy has lost the host's
 listener (the host's `ECONNRESET` at its next accept, which then waits
 or is `EAGAIN`): the copy's listener goes on in the guest alone. A
@@ -299,7 +299,7 @@ through its host socket, on a port the host picks: nothing sent to the
 bound address arrives, so UDP between the guest's processes doesn't work
 (LMbench's lat_udp; logged as missing), and a datagram to the guest's
 own address (loopback, any address, eth0's) is `EPERM` in the guest
-(`Outbound::send`), never sent: the host's sockets would take it to the
+(`Dialed::send`), never sent: the host's sockets would take it to the
 host's loopback. Our layer on top
 of every image (`import::ours`) puts an `/etc/hosts` naming localhost,
 and the hostname (`kernook`) at the guest's address, in place of the
@@ -348,7 +348,7 @@ sender was bound.
 
 The VMM's sockets are the host's, and a guest's address goes to them as
 it is (no filter at all): every way out,
-a DIAL (again too) and a datagram's WRITE with an address, names a decoded
+a DIAL (again too) and a datagram's SEND with an address, names a decoded
 `SocketAddr` (an IPv4 UDP socket's sendto to AF_UNSPEC is read as
 AF_INET's by the kernel first, as Linux's), which the host's sockets
 route. What a guest reaches is then what a container on Docker's

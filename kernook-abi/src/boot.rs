@@ -28,11 +28,11 @@ pub struct Boot {
     pub seed: u32,
     /// The length of CONTROL's first message, after it.
     pub control: u32,
-    /// Whether the kernel sends its log on channel LOG (`nook run --log`):
+    /// Whether the kernel sends its log on channel CONSOLE (`nook run --console`):
     /// only someone reading it asks, so a run nobody watches spends nothing
     /// on it. 1 or 0: a byte, not a bool, as the host reads a boot block
     /// back from a journal's bytes, where a bool's other values are UB.
-    pub log: u8,
+    pub console: u8,
     /// RAM, in bytes.
     pub ram: u64,
 }
@@ -124,12 +124,12 @@ mod tests {
     /// message.
     #[test]
     fn boot_block_round_trips() {
-        let head = Boot { meta: 1, boot_time_ns: 2, seed: 3, control: 2, log: 1, ram: 5 };
+        let head = Boot { meta: 1, boot_time_ns: 2, seed: 3, control: 2, console: 1, ram: 5 };
         let block = boot_block(head, b"rx");
         let (boot, control) = read_boot(&block);
-        let (meta, time, seed, log, ram) =
-            (boot.meta, boot.boot_time_ns, boot.seed, boot.log, boot.ram);
-        assert_eq!((meta, time, seed, log, ram), (1, 2, 3, 1, 5));
+        let (meta, time, seed, console, ram) =
+            (boot.meta, boot.boot_time_ns, boot.seed, boot.console, boot.ram);
+        assert_eq!((meta, time, seed, console, ram), (1, 2, 3, 1, 5));
         assert_eq!(control, b"rx");
     }
 }

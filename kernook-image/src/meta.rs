@@ -128,7 +128,7 @@ pub struct Perm {
 const _: () = assert!(size_of::<Dentry>() == 16 && size_of::<Dinode>() == 32);
 
 #[derive(Clone, Copy)]
-pub struct Tree<'a> {
+pub struct Meta<'a> {
     pub dentries: &'a [Dentry],
     pub dinodes: &'a [Dinode],
     pub perms: &'a [Perm],
@@ -148,34 +148,34 @@ impl Header {
     }
 }
 
-impl Tree<'static> {
+impl Meta<'static> {
     /// No files: the kernel's tree until boot reads the image's.
-    pub const EMPTY: Tree<'static> =
-        Tree { dentries: &[], dinodes: &[], perms: &[], names: &[], len: 0 };
+    pub const EMPTY: Meta<'static> =
+        Meta { dentries: &[], dinodes: &[], perms: &[], names: &[], len: 0 };
 
     /// The metadata at `at`.
     ///
     /// # Safety
     /// Metadata is at `at`, from a page boundary, and stays there.
-    pub unsafe fn at(at: *const u8) -> Tree<'static> {
+    pub unsafe fn at(at: *const u8) -> Meta<'static> {
         // SAFETY: the metadata starts with its Header (integers alone), at a
         // page boundary, so aligned.
         let len = unsafe { &*at.cast::<Header>() }.len();
         // SAFETY: the metadata is the `len` bytes its Header says, and stays.
-        Tree::new(unsafe { slice::from_raw_parts(at, len) })
+        Meta::new(unsafe { slice::from_raw_parts(at, len) })
     }
 }
 
-impl<'a> Tree<'a> {
+impl<'a> Meta<'a> {
     /// The metadata that `bytes` start with (from a page boundary).
-    pub fn new(bytes: &'a [u8]) -> Tree<'a> {
+    pub fn new(bytes: &'a [u8]) -> Meta<'a> {
         let mut rest = bytes;
         let h = &table::<Header>(&mut rest, 1)[0];
         let dentries = table(&mut rest, h.dentries);
         let dinodes = table(&mut rest, h.dinodes);
         let perms = table(&mut rest, h.perms);
         let names = table(&mut rest, h.names);
-        Tree { dentries, dinodes, perms, names, len: h.len() }
+        Meta { dentries, dinodes, perms, names, len: h.len() }
     }
 
     /// Its length to its last page's end.
@@ -365,8 +365,8 @@ impl<'a> Tables<'a> {
 
     /// Them, read as a mapped tree is (a layer's, for `merge`: never
     /// mapped, so no length).
-    pub fn meta(&self) -> Tree<'_> {
-        Tree {
+    pub fn meta(&self) -> Meta<'_> {
+        Meta {
             dentries: &self.dentries,
             dinodes: &self.dinodes,
             perms: &self.perms,

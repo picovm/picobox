@@ -7,7 +7,7 @@ use super::{blob, complete, edit_names, lock_names, name, qualified, sha256_hex}
 use crate::Layer;
 use crate::store::{self, write_aside};
 use kernook_abi::HUGE_PAGE_SIZE;
-use kernook_image::tree::{Dinode, Perm, ROOT, Tree};
+use kernook_image::meta::{Dinode, Meta, Perm, ROOT};
 use kernook_image::{PAGE, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG};
 use ring::digest::{Context, SHA256};
 use serde_json::{Value, json};
@@ -66,7 +66,7 @@ fn listings(bytes: &[u8]) -> Result<BTreeMap<String, Vec<Named>>, Box<dyn Error>
 /// last, then its tree), whose inode numbers are the guest's for what came
 /// from it unchanged.
 struct Base<'a> {
-    tree: Tree<'a>,
+    tree: Meta<'a>,
     blocks: &'a [Layer],
 }
 
@@ -234,7 +234,7 @@ pub(crate) fn layer(
     out: impl Write,
 ) -> Result<(), Box<dyn Error>> {
     let (tree, blocks) = image.split_last().ok_or("an image without a tree")?;
-    let base = Base { tree: Tree::new(tree), blocks };
+    let base = Base { tree: Meta::new(tree), blocks };
     let changed = listings(listing)?;
     let tar = tar::Builder::new(out);
     let todo = vec![(String::new(), ROOT, Some(ROOT))];
@@ -277,7 +277,7 @@ pub(crate) fn layer(
 /// committed twice are one layer; its config the base's, the layer's
 /// digest added to its `diff_ids`. The layer is converted, and the image's
 /// tree made, as a pull's are. Returns the new manifest's digest (hex).
-pub fn commit(
+pub fn image(
     data: &Path,
     base: &str,
     reference: &str,
@@ -405,8 +405,8 @@ mod tests {
             Store { data, base, image }
         }
 
-        fn tree(&self) -> Tree<'_> {
-            Tree::new(self.image.last().unwrap())
+        fn tree(&self) -> Meta<'_> {
+            Meta::new(self.image.last().unwrap())
         }
 
         /// The base image's inode at `path`, as the guest numbers it.
@@ -441,9 +441,9 @@ mod tests {
         }
 
         /// The image committed of `dump` and `listing`, its files mapped.
-        fn commit(&self, dump: tar::Builder<Vec<u8>>, listing: &[u8]) -> Image {
+        fn image(&self, dump: tar::Builder<Vec<u8>>, listing: &[u8]) -> Image {
             let dump = dump.into_inner().unwrap();
-            let hex = commit(&self.data, &self.base, "commit-test", &dump[..], listing).unwrap();
+            let hex = image(&self.data, &self.base, "commit-test", &dump[..], listing).unwrap();
             Image(store::layers(&self.data, &hex).unwrap())
         }
     }
@@ -459,7 +459,7 @@ mod tests {
     impl Image {
         fn base(&self) -> Base<'_> {
             let (tree, blocks) = self.0.split_last().unwrap();
-            Base { tree: Tree::new(tree), blocks }
+            Base { tree: Meta::new(tree), blocks }
         }
 
         fn ino(&self, path: &str) -> Option<u32> {
@@ -510,7 +510,7 @@ mod tests {
         store.list(&mut listing, "", Some("/"), &[], &[("added", NEW, false)]);
         let mut tar = dump();
         file(&mut tar, "added", b"new");
-        let image = store.commit(tar, &listing);
+        let image = store.image(tar, &listing);
         assert_eq!(image.read("added"), some(b"new"));
         assert_eq!(image.read("keep"), some(b"keep"));
     }
@@ -521,7 +521,7 @@ mod tests {
         let store = Store::new("changed");
         let mut tar = dump();
         file(&mut tar, "etc/passwd", b"root2");
-        let image = store.commit(tar, &[]);
+        let image = store.image(tar, &[]);
         assert_eq!(image.read("etc/passwd"), some(b"root2"));
         assert_eq!(image.read("etc/gone"), some(b"x"));
     }
@@ -534,7 +534,7 @@ mod tests {
         store.list(&mut listing, "etc", Some("etc"), &["gone"], &[]);
         let mut tar = dump();
         dir(&mut tar, "etc/");
-        let image = store.commit(tar, &listing);
+        let image = store.image(tar, &listing);
         assert_eq!(image.read("etc/gone"), None);
         assert_eq!(image.read("etc/passwd"), some(b"root"));
     }
@@ -545,7 +545,7 @@ mod tests {
         let store = Store::new("deleted-dir");
         let mut listing = Vec::new();
         store.list(&mut listing, "", Some("/"), &["tree"], &[]);
-        let image = store.commit(dump(), &listing);
+        let image = store.image(dump(), &listing);
         assert_eq!(image.ino("tree"), None);
         assert_eq!(image.read("keep"), some(b"keep"));
     }
@@ -557,7 +557,7 @@ mod tests {
         let store = Store::new("renamed");
         let mut listing = Vec::new();
         store.list(&mut listing, "", Some("/"), &["keep"], &[("kept", store.ino("keep"), true)]);
-        let image = store.commit(dump(), &listing);
+        let image = store.image(dump(), &listing);
         assert_eq!(image.read("kept"), some(b"keep"));
         assert_eq!(image.ino("keep"), None);
     }
@@ -573,7 +573,7 @@ mod tests {
         let mut tar = dump();
         dir(&mut tar, "new/");
         dir(&mut tar, "old/");
-        let image = store.commit(tar, &listing);
+        let image = store.image(tar, &listing);
         assert_eq!(image.read("new/dir/a"), some(b"a"));
         assert_eq!(image.read("new/dir/sub/b"), some(b"b"));
         assert_eq!(image.ino("old/dir"), None);
@@ -593,7 +593,7 @@ mod tests {
         file(&mut tar, "dir/a", b"a2");
         dir(&mut tar, "dir/sub/");
         file(&mut tar, "dir/sub/c", b"c");
-        let image = store.commit(tar, &listing);
+        let image = store.image(tar, &listing);
         assert_eq!(image.read("dir/a"), some(b"a2"));
         assert_eq!(image.read("dir/sub/b"), None);
         assert_eq!(image.read("dir/sub/c"), some(b"c"));
@@ -610,7 +610,7 @@ mod tests {
         store.list(&mut listing, "old/dir/sub", Some("old/dir/sub"), &["b"], &[]);
         let mut tar = dump();
         dir(&mut tar, "old/dir/sub/");
-        let image = store.commit(tar, &listing);
+        let image = store.image(tar, &listing);
         assert_eq!(image.read("old/dir/sub/b"), None);
         assert_eq!(image.read("old/dir/sub/d"), some(b"d"));
     }
@@ -628,7 +628,7 @@ mod tests {
         file(&mut tar, "hl", b"hl");
         let mut h = header(tar::EntryType::Link, 0, 0o644);
         tar.append_link(&mut h, "hl2", "hl").unwrap();
-        let image = store.commit(tar, &listing);
+        let image = store.image(tar, &listing);
         assert_eq!(image.read("hl2"), some(b"hl"));
         assert_eq!(image.ino("hl2"), image.ino("hl"));
     }
@@ -644,7 +644,7 @@ mod tests {
         let mut tar = dump();
         dir(&mut tar, "tree/");
         file(&mut tar, "tree/x", b"again");
-        let image = store.commit(tar, &listing);
+        let image = store.image(tar, &listing);
         assert_eq!(image.read("tree/x"), some(b"again"));
         assert_eq!(image.ino("tree/z"), None);
     }
@@ -660,7 +660,7 @@ mod tests {
         store.list(&mut listing, "old", Some("old"), &["dir"], &[]);
         let mut tar = dump();
         dir(&mut tar, "old/");
-        let image = store.commit(tar, &listing);
+        let image = store.image(tar, &listing);
         assert_eq!(image.read("tree/a"), some(b"a"));
         assert_eq!(image.read("tree/sub/b"), some(b"b"));
         assert_eq!(image.ino("tree/x"), None);
@@ -679,9 +679,8 @@ mod tests {
             file(&mut tar, "added", b"new");
             tar.into_inner().unwrap()
         };
-        let first = commit(&store.data, &store.base, "commit-test", &dump()[..], &listing).unwrap();
-        let second =
-            commit(&store.data, &store.base, "commit-test", &dump()[..], &listing).unwrap();
+        let first = image(&store.data, &store.base, "commit-test", &dump()[..], &listing).unwrap();
+        let second = image(&store.data, &store.base, "commit-test", &dump()[..], &listing).unwrap();
         assert_eq!(first, second);
     }
 }

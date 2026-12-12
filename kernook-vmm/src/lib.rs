@@ -42,7 +42,7 @@ use std::{ptr, slice};
 /// other write (a taken-over kernel's) is refused.
 fn request_len(port: &[u8]) -> Result<usize, String> {
     let written = port.try_into().map(|bytes| u32::from_le_bytes(bytes) as usize);
-    let len = written.ok().filter(|len| (REQUEST_HEAD..=REQUEST_HEAD + MAX_WRITE).contains(len));
+    let len = written.ok().filter(|len| (REQUEST_HEAD..=REQUEST_HEAD + MAX_SEND).contains(len));
     len.ok_or_else(|| format!("a hypercall write the kernel never makes: {port:?}"))
 }
 
@@ -58,7 +58,7 @@ fn request_len(port: &[u8]) -> Result<usize, String> {
 pub fn check_response(call: &Hypercall, response: &Response, len: usize) -> Result<(), String> {
     let result = response.result;
     let fits = match *call {
-        Hypercall::Read { most, .. } => result <= most as i64,
+        Hypercall::Recv { most, .. } => result <= most as i64,
         Hypercall::Accept { into, .. } => result < 0 || result == into.number() as i64,
         Hypercall::Poll { interests, .. } => {
             result >= 0 && len == interests.len() * size_of::<u32>()
@@ -93,7 +93,7 @@ pub fn runs(pages: &[[u8; 8]], ram: u64) -> Vec<std::ops::Range<u64>> {
 pub trait Host {
     /// What the guest sends out on `channel`, one from boot: the program's
     /// output (STDOUT, fd 1), its errors (STDERR, fd 2), kernel messages
-    /// (LOG), or init's messages (CONTROL).
+    /// (CONSOLE), or init's messages (CONTROL).
     fn output(&mut self, channel: Channel, bytes: &[u8]) -> io::Result<()>;
     /// A call whose response comes from outside the VM (all but output,
     /// RELEASE, and the end): a live host's (the kernook crate's `respond`),
@@ -249,10 +249,10 @@ pub fn hypercall(
         Ok(call) => call,
         Err(why) => return Ok(Some(Ran::Exited(Exit::Refused(why)))),
     };
-    // Output (a WRITE on a channel from boot: `decode` gives it no
+    // Output (a SEND on a channel from boot: `decode` gives it no
     // address), and pages given back: all taken, nothing from outside.
     let (response, then) = match call {
-        Hypercall::Write { channel, bytes, .. } if !channel.dialed() => {
+        Hypercall::Send { channel, bytes, .. } if !channel.dialed() => {
             host.output(channel, bytes)?;
             (Response::to(&call, bytes.len() as i64, 0), Then::Run)
         }
@@ -844,7 +844,7 @@ mod tests {
                 && check_response(&call, &Response { time, ..Response::to(&call, result, 0) }, len)
                     .is_ok()
         };
-        let read = Hypercall::Read { channel: listener, most: 10, peek: false };
+        let read = Hypercall::Recv { channel: listener, most: 10, peek: false };
         assert!(fits(read, 10, 1, 10) && !fits(read, 11, 1, 11));
         let accept = Hypercall::Accept { listener, into };
         assert!(fits(accept, 6, 1, 28) && fits(accept, -11, 0, 0) && !fits(accept, 7, 1, 28));
@@ -864,11 +864,11 @@ mod tests {
     }
 
     /// The port write is 4 bytes, a length from REQUEST_HEAD to REQUEST_HEAD
-    /// plus MAX_WRITE; anything else is refused.
+    /// plus MAX_SEND; anything else is refused.
     #[test]
     fn a_request_len_within_its_bounds() {
         let len = |len: usize| request_len(&(len as u32).to_le_bytes());
-        let most = REQUEST_HEAD + MAX_WRITE;
+        let most = REQUEST_HEAD + MAX_SEND;
         assert_eq!((len(REQUEST_HEAD), len(most)), (Ok(REQUEST_HEAD), Ok(most)));
         assert!(len(REQUEST_HEAD - 1).is_err() && len(most + 1).is_err());
         let head = (REQUEST_HEAD as u32).to_le_bytes();

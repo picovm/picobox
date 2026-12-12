@@ -3,7 +3,7 @@
 An OCI image (layers of tarballs) is pulled once and each of its layers
 converted, once whatever images share it, into its blocks (its files'
 data, each page-aligned) and its changeset (its paths and what each is,
-in JSON); the changesets are merged once into the image's tree, the
+in JSON); the changesets are merged once into the image's metadata, the
 binary form the kernel reads in place. A VM maps an image's blocks and
 its tree privately, each from a 2 MiB boundary, into guest memory after
 its RAM, and the kernel reads the tree for names, modes, and sizes, and
@@ -30,14 +30,14 @@ a pull, if either is (`oci::here`): a pull fetches only what neither
 has. A run of an image a layer of which has neither fails, saying to
 pull it again. Each cached format has a version (`store.rs`):
 `CHANGESET`, what conversion writes (blocks and changeset), a bump of
-which converts every layer again from its blob; and `TREE`, what the
+which converts every layer again from its blob; and `META`, what the
 merge writes, a bump of which only merges the changesets again, reading
-no blob: the kernel's format (`tree.rs`) is the tree's alone, so a change
+no blob: the kernel's format (`meta.rs`) is the tree's alone, so a change
 to its records costs a merge, under half a second an image, not a
 conversion. Our layers are kept in a directory per `CHANGESET`,
 `layers/<c>/` (blocks `<hex>`, changeset `<hex>.json`), and the trees,
 one per image (per manifest), with our layer over every image, in one
-per `CHANGESET` and `TREE`, `tree/<c>.<t>/`, so a bump's files are made
+per `CHANGESET` and `META`, `meta/<c>.<t>/`, so a bump's files are made
 on first use and the old ones are left until `nook gc` (below) removes
 their directories. The layout is in
 `store.rs`'s module comment; live environments' sockets, records, and
@@ -47,7 +47,7 @@ The code is in two halves. The OCI image format's is `oci`
 (kernook/src/oci/): the names and blobs under `oci/`, manifests, a pull
 (`oci/registry.rs`) and a load, the conversion of a layer's blob to our
 format (`oci/import.rs`), the image config (`oci/config.rs`), and an
-environment's changes as a layer of a new image (`oci/commit.rs`). Our own
+environment's changes as a layer of a new image (`oci/layer.rs`). Our own
 store's is `store` (store.rs): our layers, the trees, our layer over
 every image, and `gc`.
 
@@ -118,9 +118,9 @@ and `online`, beside what an image has under /sys; and
 docker's `/etc/hosts` and `/etc/resolv.conf` (`network.md`), in place of
 the image's; and our init, `/kernook-init` (`running.md`), in place of
 any of the image's, zeros after it to 32 KiB (`INIT_ROOM`), so that
-its bytes change neither our layer's changeset nor any image's tree:
+its bytes change neither our layer's changeset nor any image's metadata:
 our layer's blocks alone are kept per init, by its digest (`store.rs`)
-(`import::ours`, kept under `TREE`'s version, so a change to
+(`import::ours`, kept under `META`'s version, so a change to
 it converts no image's layer). An image's own devices (and FIFOs) aren't
 converted. The VMM never parses a layer, nor a tree. The formats
 (`kernook-image/src/lib.rs`, which describes them) are the contract
@@ -150,12 +150,12 @@ its layer's blob, checking again once it holds it whether another
 converted it meanwhile: runs at once of an image not
 yet converted (trials of a new image) convert each layer once.
 Once an image's layers are converted, `store::layers` merges their
-changesets into its tree (`kernook_image::write_tree`, `merge.rs`): each
+changesets into its tree (`kernook_image::write_meta`, `merge.rs`): each
 changeset made a layer's tree in memory (`kernook_image::layer`, in the
 tree's format, with what only layers have: whiteouts, an inode of mode
 0, and a directory's flags, opaque and implied, as bits above a mode's),
 then merged, cached by the manifest's digest (and the two versions, `CHANGESET` and
-`TREE`), so
+`META`), so
 every way an image comes in (a pull, a build loaded by `nook load`) gets
 its tree before its first run; the importer's tests check the tree
 against the merge. A cached tree points into its layers' blocks, so it
@@ -171,7 +171,7 @@ an older layer's file fails the conversion (docker writes none: its layers'
 links are within the layer), as does a GNU sparse file (docker writes
 none either; GNU tar's `-S` does). The metadata is the merged tree, breadth
 first, with no whiteouts or flags, in the format
-`kernook-image/src/tree.rs` describes, which the kernel reads where it
+`kernook-image/src/meta.rs` describes, which the kernel reads where it
 is mapped, each part a slice of `repr(C)` structs cast from the bytes,
 no field decoded: directory entries (dentries, `tree::Dentry`) apart
 from inodes, a dentry 16 bytes (a page holds 256,
@@ -214,10 +214,10 @@ startup's cost (the measurements), and its inode numbers are small and
 stable.
 
 An image made of an environment (`nook image`, `running.md`) is the
-base image with one layer more, made on the host (`oci/commit.rs`'s
+base image with one layer more, made on the host (`oci/layer.rs`'s
 `commit`) as a tar that conversion reads as it reads a pulled layer:
 the names the image has elsewhere now (a rename or a move, by inode
-number), copied from the image's tree and blocks, a directory with all
+number), copied from the image's metadata and blocks, a directory with all
 the image has under it; then what `dump --changed /` wrote; then OCI's
 `.wh.<name>` whiteouts for the image's names gone from each changed
 directory (a directory deleted and made again, its old names too). The
@@ -225,7 +225,7 @@ tar is a blob of the store's like a pulled layer's, by its digest (the
 same changes twice are one layer), `application/vnd.oci.image.layer.v1.tar`
 in a manifest of the base's layers and it, its config the base's with
 the layer's digest appended to `rootfs.diff_ids`; it is converted, and
-the image's tree made, before the name is written, as a pull's. A
+the image's metadata made, before the name is written, as a pull's. A
 renamed image file that had other names in the image is a file of its
 own in the new image (a layer's hard link can't reach a lower layer's
 file: a known gap).
@@ -233,7 +233,7 @@ file: a known gap).
 The image's config (entrypoint, command, environment, working directory,
 and creation time) is read on the host by `oci::config` and passed in
 the boot block; the kernel never sees it. The host also finds the
-command on `PATH` in the image's tree and passes its path (`vmm.md`).
+command on `PATH` in the image's metadata and passes its path (`vmm.md`).
 The kernel makes the working directory where missing, as Docker does; one through or at a file, or at
 a dangling symlink (a known difference from Linux), ends the run before the command, as
 Docker's refusal does: exit 125, `working directory <path>: not a
@@ -248,7 +248,7 @@ remove the images they built so. Then it marks what the names left
 reach at the current versions (each named manifest, its config and
 layers as pulled, our layers of them, its tree, and our layer for this
 nook's init: another init's is swept, and made again at its next run) and
-sweeps the rest of the current versions' `oci/`, `layers/`, and `tree/`:
+sweeps the rest of the current versions' `oci/`, `layers/`, and `meta/`:
 what no name reaches (an image forgotten, whose files no other image
 names; images share layers), and the files a killed write left beside
 their place (`.tmp<pid>-<n>`, of a process gone; a live writer's
@@ -256,8 +256,8 @@ stays). Older versions' directories, and `meta/` (the older trees),
 go whole only with a bare `nook gc`: they are every image's (a
 Harbor job's `gc <image>` once took the shared store's, 21.3 GiB on
 2026-11-14), and neither Harbor's environment nor `--evict` runs one;
-a bare `nook gc` also removes the control sockets in `run/` no server
-listens on any more, and the records (`<id>.json`) whose servers have gone
+a bare `nook gc` also removes the API sockets in `run/` no server
+listens on any more, and the records (`<name>.json`) whose servers have gone
 (a server killed by SIGKILL, as `--end-with`'s are, can't remove its
 own; `running.md`), and every kernel in `kernel/` but its own build's.
 Each nook build that runs writes its kernel there once, about 360 KB

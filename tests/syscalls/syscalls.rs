@@ -503,10 +503,10 @@ fn a_fault_absorbed_mid_copy_out() {
         a pipe from a buffer into a gap: EFAULT true, it holds 5000\n";
     let last = "\nstdout of 256 MiB from a buffer into a gap: EFAULT true\n";
     let (before, _) = out.output.rsplit_once(last).expect("the huge write's line");
-    // Between them, one WRITE of zeros (the mapped page's, then the gap's).
+    // Between them, one SEND of zeros (the mapped page's, then the gap's).
     let zeros = before.trim_end_matches('\0');
     assert!(zeros.ends_with(first), "{out:?}");
-    let send = kernook_abi::MAX_WRITE;
+    let send = kernook_abi::MAX_SEND;
     assert_eq!(before.len() - zeros.len(), send, "{out:?}");
     assert_eq!(log.matches("absorbed: syscall 1's fault").count(), 3, "{log}");
 }

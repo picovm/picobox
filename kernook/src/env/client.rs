@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 /// A live environment, what `nook exec`, `nook branch`, `nook snapshot`,
 /// `nook checkpoint`, and `nook stop` take: requests on its control
-/// socket, `<id>.sock`.
+/// socket, `<name>.sock`.
 #[derive(Clone)]
 pub struct Env {
     pub socket: PathBuf,
@@ -23,20 +23,20 @@ pub struct Env {
 
 /// A snapshot of a live environment (`Env::snapshot`): it runs nothing,
 /// and makes environments in its state (`branch`) until it is stopped.
-/// Its control socket is `<id>.snap`.
+/// Its API socket is `<name>.snap`.
 pub struct Snapshot {
     pub socket: PathBuf,
 }
 
 impl Env {
     /// The live environment `id`, in the data directory `data` (a
-    /// snapshot's id is none).
+    /// snapshot's name is none).
     pub fn open(data: &Path, id: &str) -> io::Result<Env> {
         Ok(Env { socket: socket(data, id, "sock")? })
     }
 
-    pub fn id(&self) -> &str {
-        id(&self.socket)
+    pub fn name(&self) -> &str {
+        name_of(&self.socket)
     }
 
     /// Run `argv` in directory `cwd` (empty: the environment's), with `env`
@@ -148,8 +148,8 @@ impl Snapshot {
         Ok(Snapshot { socket: socket(data, id, "snap")? })
     }
 
-    pub fn id(&self) -> &str {
-        id(&self.socket)
+    pub fn name(&self) -> &str {
+        name_of(&self.socket)
     }
 
     /// A new environment in the snapshot's state.
@@ -163,8 +163,8 @@ impl Snapshot {
     }
 }
 
-/// The id of the environment or snapshot whose control socket is `socket`.
-pub(super) fn id(socket: &Path) -> &str {
+/// The id of the environment or snapshot whose API socket is `socket`.
+pub(super) fn name_of(socket: &Path) -> &str {
     socket.file_stem().unwrap().to_str().unwrap()
 }
 
@@ -174,7 +174,7 @@ fn branch(socket: &Path) -> io::Result<Env> {
 }
 
 /// `ask`'s answer from the server at `socket` (a branch or a snapshot),
-/// the id of a copy, whose socket is `<id>.sock` or `<id>.snap` (none: the
+/// the id of a copy, whose socket is `<name>.sock` or `<name>.snap` (none: the
 /// copy failed).
 fn copy_of(socket: &Path, ask: Ask) -> io::Result<PathBuf> {
     let (kind, what) = if ask == Ask::Branch { ("sock", "branch") } else { ("snap", "snapshot") };
@@ -225,7 +225,7 @@ fn stop(socket: &Path) -> io::Result<()> {
             if stopped != Some(Reply::Stopped) {
                 let why = format!(
                     "{} failed as it stopped: its journal, if any, is cut short",
-                    id(socket)
+                    name_of(socket)
                 );
                 return Err(io::Error::other(why));
             }
@@ -241,7 +241,7 @@ fn stop(socket: &Path) -> io::Result<()> {
     }
 }
 
-/// The control socket of `id` in the data directory `data`, `<id>.<kind>`.
+/// The API socket of `id` in the data directory `data`, `<name>.<kind>`.
 fn socket(data: &Path, id: &str, kind: &str) -> io::Result<PathBuf> {
     let socket = data.join("run").join(format!("{id}.{kind}"));
     if !socket.exists() {
@@ -270,7 +270,7 @@ fn connect(socket: &Path) -> io::Result<UnixStream> {
             io::ErrorKind::ConnectionRefused => _ = unpublish(socket),
             _ => return e,
         }
-        let missing = format!("no such environment: {}", id(socket));
+        let missing = format!("no such environment: {}", name_of(socket));
         io::Error::new(io::ErrorKind::NotFound, missing)
     })
 }

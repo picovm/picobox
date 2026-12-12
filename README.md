@@ -132,7 +132,7 @@ commands in it, each seeing what the last left. A branch is a second
 machine: it starts with everything the original had, then goes its own way.
 
 ```sh
-orig=$(nook run -d busybox:musl)               # start one; prints its id
+orig=$(nook run -d busybox:musl)               # start one; prints its name
 nook exec $orig sh -c 'echo orig > /tmp/name'  # each command sees what the last left
 copy=$(nook branch $orig)                      # copy it
 nook exec $copy sh -c 'echo copy > /tmp/name'  # change the copy
@@ -187,16 +187,16 @@ numbers, in the measurements.
 | Command | What it does |
 |---|---|
 | `nook run [options] <image> [args]...` | Run an image in a fresh VM, as `docker run` does, and exit with its exit code. |
-| `nook run -d [options] <image> [args]...` | Start a live environment in the background and print its id. |
-| `nook exec [-i] [-t] [-w dir] [-e K=V]... [--position file] <id> <cmd>...` | Run a command in an environment (with `-i`, its stdin ours; with `-t`, on a terminal of 24x80, `-it` typing on it from ours in raw mode): its output and errors, apart (on a terminal, as it shows them), then its exit code; with `--position`, the journal position after it written to the file (`nook branch <journal> --at`'s n). |
-| `nook branch <id>` | Copy an environment, copy-on-write, and print the copy's id (from a snapshot: a new environment in its state; to take a step back, branch the snapshot taken before it and stop the old one). |
-| `nook branch <file>` | A new environment from a checkpoint, its image already pulled; print its id. It records on in `<journal>.<id>`, beside the journal the checkpoint points at. An argument that is a file that exists is a checkpoint; any other, an id. |
-| `nook branch <journal> --at <n>` | A new environment as a recorded one (`--journal`) was after its n-th response (a position: after a command, or inside one): from the nearest checkpoint beside the journal at or before there (`<journal>.<anything>.checkpoint`), or boot, its journal replayed to there, then live; print its id. |
-| `nook snapshot <id>` | Keep an environment's state as a snapshot (no VM, nothing running) and print its id. |
-| `nook checkpoint <id> <file>` | Write a recorded environment's state to a file, to branch on another machine (it points at the environment's journal, which must be there too); the environment goes on. A file already there is refused. |
-| `nook image <id> <image>` | Name `<image>` an image of an environment's files, as `docker commit` does: its image with a layer of what its run changed (read in a branch, so the environment goes on untouched); print its digest. `nook run <image>` runs it (`docs/running.md`). |
-| `nook cp <id>:<path> <dest>` | Copy a file or a directory out of an environment to the host, as `docker cp` does. |
-| `nook stop <id>`, `nook rm -f <id>` | End an environment, or free a snapshot. |
+| `nook run -d [options] <image> [args]...` | Start a live environment in the background and print its name. |
+| `nook exec [-i] [-t] [-w dir] [-e K=V]... [--index file] <name> <cmd>...` | Run a command in an environment (with `-i`, its stdin ours; with `-t`, on a terminal of 24x80, `-it` typing on it from ours in raw mode): its output and errors, apart (on a terminal, as it shows them), then its exit code; with `--index`, the journal position after it written to the file (`nook replay <journal> --at`'s n). |
+| `nook branch <name>` | Copy an environment, copy-on-write, and print the copy's name (from a snapshot: a new environment in its state; to take a step back, branch the snapshot taken before it and stop the old one). |
+| `nook restore <file>` | A new environment from a checkpoint, its image already pulled; print its name. It records on in `<journal>.<name>`, beside the journal the checkpoint points at. |
+| `nook replay <journal> --at <index>` | A new environment as a recorded one (`--journal`) was after its n-th response (a position: after a command, or inside one): from the nearest checkpoint beside the journal at or before there (`<journal>.<anything>.checkpoint`), or boot, its journal replayed to there, then live; print its name. |
+| `nook snapshot <name>` | Keep an environment's state as a snapshot (no VM, nothing running) and print its name. |
+| `nook checkpoint <name> <file>` | Write a recorded environment's state to a file, to branch on another machine (it points at the environment's journal, which must be there too); the environment goes on. A file already there is refused. |
+| `nook image <name> <image>` | Name `<image>` an image of an environment's files, as `docker commit` does: its image with a layer of what its run changed (read in a branch, so the environment goes on untouched); print its digest. `nook run <image>` runs it (`docs/running.md`). |
+| `nook cp <name>:<path> <dest>` | Copy a file or a directory out of an environment to the host, as `docker cp` does. |
+| `nook stop <name>`, `nook rm -f <name>` | End an environment, or free a snapshot. |
 | `nook ps [--json]`, `nook ls` | List the environments and snapshots there are as a tree by parent (a copy under its source, at the position it was copied at; a source gone, marked so), each with its image, age, and memory; `--json`, their records (`docs/running.md`). |
 | `nook replay <file>` | Rerun a recorded run from its journal, offline, checking that it makes the calls recorded, each responded to from the journal (not its output); `--sample <samples>` samples it and `--stat` counts it as `nook run`'s do. |
 | `nook report <samples>` | Print a run's or replay's samples (`--sample`) by kernel function, the names nook's own (only the nook that wrote them reads them). |
@@ -207,7 +207,7 @@ numbers, in the measurements.
 | `nook --version` | Print the commit it was built from, `-dirty` after it if nook's sources had uncommitted changes (the benchmark harness checks it against the tree's before measuring, and refuses a dirty one). |
 | `nook gc [--dry-run] [--blobs] [<image>...]` | The one command that deletes: first forget the names given (as `docker rmi`), then remove all no name reaches (`docs/images.md`), and, with no image given, older format versions' files and other builds' kernels, each printed with its size; `--blobs` also the blobs of layers already converted; `--dry-run` only prints what would go. |
 
-Options of `nook run`: `-i` (our stdin), `-d`, `--name <id>`, `-w <dir>`,
+Options of `nook run`: `-i` (our stdin), `-d`, `--name <name>`, `-w <dir>`,
 `-e K=V` (repeatable: the variable K set to V, the image's or a new one,
 as `docker run -e`; K=V only, not docker's `-e K` from our own),
 `-m <size>` (RAM, programs' and the files a run writes: `512m`, `8g`;
@@ -223,10 +223,10 @@ JSON line: `docs/running.md`, "A run's counts"), `--rm`
 for `nook pull` and `load`) never starts with `-`: one that does is an
 option nook doesn't know, exit 2 before any pull.
 
-`nook run --log` (and `nook replay --log`) shows the kernel's log, among it
+`nook run --console` (and `nook replay --console`) shows the kernel's console, among it
 each syscall it doesn't implement (`missing syscall N`) and each `/proc`
 or `/sys` path that isn't there (`missing /proc/...`); most programs
-carry on without them. Without `--log` the kernel doesn't send it at all.
+carry on without them. Without `--console` the kernel doesn't send it at all.
 `--trace` (on `nook run` and `nook replay`) prints a line per syscall
 (the journal's position, virtual time in ns, thread, name, three
 arguments, result, guest instructions), for a run that hangs or spins,
@@ -253,7 +253,7 @@ the related work.
 | `kernook-kernel` | the guest kernel (`no_std`): the Linux syscalls programs need | ~7,300 |
 | `kernook-vmm` | the VMM, the whole boundary between guest and host; starts the kernel it is given (with the host's `respond`, answering its calls: ~700) | ~400 |
 | `kernook-abi` | the memory map, the hypercall's nine calls (`Hypercall`, its `encode` and `decode`) and their heads, and how an internet address reads, shared by VMM and kernel | ~400 |
-| `kernook-image` | a layer's blocks (its files' data) and changeset, and an image's tree, its layers' changesets merged: written on the host, mapped privately into each VM's memory after its RAM, each from a 2 MiB boundary | ~600 |
+| `kernook-image` | a layer's blocks (its files' data) and changeset, and an image's metadata, its layers' changesets merged: written on the host, mapped privately into each VM's memory after its RAM, each from a 2 MiB boundary | ~600 |
 | `kernook` | the host's side but for the VMM: images, journals, live environments, and the kernel a VM boots | ~2,200 |
 | `kernook-cli` | the `nook` command over them | ~300 |
 | `kernook-py` | the Python binding, `kernook.Env` and `kernook.Snapshot` over `kernook`'s client (`docs/running.md`, "Python") | ~300 |

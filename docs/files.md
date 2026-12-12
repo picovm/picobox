@@ -167,7 +167,7 @@ clearing the slot, and the next lookup makes it again from its dinode.
 A directory none holds is freed so too, unless it has changed. A
 file at its first change from the image, and a directory at its (a name
 added or removed, its time: `name_it` and `unname` go through
-`change`), is held by its slot too (`Inode::keep`), until its last name goes (a directory, its
+`change`), is held by its slot too (`Inode::make_upper`), until its last name goes (a directory, its
 one name): a change goes through one of two places, `copy_up` for its
 data and `fs::change` for its stat (mode, ids, time, count of names),
 and in a debug build an inode freed unkept that differs from the image's
@@ -218,7 +218,7 @@ mounts hide them: boot names nothing. A device is an inode of type
 (`pseudo::dev_read`). Boot only reads /proc's and /proc/self's inode
 numbers from the metadata (`pseudo::init_proc`). Our init is there too,
 `/kernook-init` (`running.md`): `ls -l` shows it 32,768 bytes, its ELF
-then zeros to `INIT_ROOM`, so that no image's tree changes with init's
+then zeros to `INIT_ROOM`, so that no image's metadata changes with init's
 bytes (`images.md`); the loader reads only the ELF's segments. The devices
 seek to 0, as Linux's do (Python's `open(os.devnull, "r+b")` checks that
 it can).
@@ -281,9 +281,9 @@ leaves garbage there).
 pid 1's (our init's) fds are the VMM's channels from boot, each a Unix
 stream socket (`socket::boot_channel`, `S_IFSOCK`; a known difference from Linux): 0 is
 CONTROL, read as a host socket's stream is (`net::read_control`), its
-first message the boot block's, then what a READ on CONTROL brings (up
-to `MAX_READ`), kept ahead of the reader: a shell's `read` takes a byte
-a call, and a READ each cost 17 us a byte; with none yet
+first message the boot block's, then what a RECV on CONTROL brings (up
+to `MAX_RECV`), kept ahead of the reader: a shell's `read` takes a byte
+a call, and a RECV each cost 17 us a byte; with none yet
 (-EAGAIN) the reader waits on CONTROL as on a host socket, other
 threads running (`running.md`), or with O_NONBLOCK gets EAGAIN,
 and a poll asks the host whether it is readable (its channel is
@@ -433,7 +433,7 @@ one open only to write) is `EBADF`, and one of a type other than the
 three `EINVAL`, as on Linux (SQLite, closing a
 read-only connection, deletes the WAL when it gets the lock), `statfs`
 describes a tmpfs (of a path or fd that is there: `ENOENT` or `EBADF`
-otherwise, as Linux's), `fallocate` is unsupported (callers fall back), and
+otherwise, as Linux's), `fallocate` is missing (callers fall back), and
 `utimensat` sets the modification time and fails on a missing file
 (busybox's `touch` creates one then); `utimes` is the same with
 timevals (bullseye's apt sets each fetched file's time so:

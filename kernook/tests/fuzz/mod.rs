@@ -85,7 +85,7 @@ pub fn steps(mut bytes: &[u8]) {
         // family (an internet one's bytes as `sockaddr` writes them: decode
         // takes no other). A POLL waits a millisecond at most: one with no
         // deadline (FOREVER) would block the fuzzer for good.
-        if op == DIAL || (op == WRITE && flags != 0) {
+        if op == DIAL || (op == SEND && flags != 0) {
             let v4 = Ipv4Addr::LOCALHOST;
             let at = match u16::from_le_bytes([data[0], data[1]]) as i32 {
                 libc::AF_INET6 => (v4.to_ipv6_mapped(), *peer).into(),

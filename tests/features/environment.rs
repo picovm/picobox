@@ -213,7 +213,7 @@ fn stdin_streams_as_it_comes() {
     served.stop();
 }
 
-/// A connection to `served`'s control socket.
+/// A connection to `served`'s API socket.
 fn connected(served: &Served) -> std::os::unix::net::UnixStream {
     std::os::unix::net::UnixStream::connect(served.dir.join("env.sock")).unwrap()
 }
@@ -420,7 +420,7 @@ fn files_in_and_out() {
 
 /// A branch makes a copy that goes on apart, with its own journal, the
 /// original's up to the branch (branching the copy, the copy's), and its
-/// own kernel log; stopping ends each, and leaves no journal but theirs.
+/// own kernel console; stopping ends each, and leaves no journal but theirs.
 #[test]
 fn branches() {
     let served = Served::start("branches");
@@ -429,14 +429,14 @@ fn branches() {
     assert_eq!(run(env, "", &echo), out("out\n", 3));
     assert_eq!(run(env, "", &["sh", "-c", "echo kept > /tmp/f"]), out("", 0));
     let copy = env.branch().unwrap();
-    let id = copy.id().to_owned();
+    let id = copy.name().to_owned();
     assert_eq!(run(&copy, "", &["sh", "-c", "echo copy > /tmp/f"]), out("", 0));
     assert_eq!(run(env, "", &["cat", "/tmp/f"]), out("kept\n", 0));
-    // The copy's kernel log is its own: a missing /proc path, logged.
+    // The copy's kernel console is its own: a missing /proc path, logged.
     assert_eq!(run(&copy, "", &["cat", "/proc/in-the-copy"]).1, 1);
     assert_eq!(run(&copy, "", &["cat", "/tmp/f"]), out("copy\n", 0));
     let copy2 = copy.branch().unwrap();
-    let id2 = copy2.id().to_owned();
+    let id2 = copy2.name().to_owned();
     copy2.stop().unwrap();
     copy.stop().unwrap();
     let (dir, record) = (served.dir.clone(), served.record.clone());
@@ -448,9 +448,9 @@ fn branches() {
         assert!(!name.starts_with("journal.") || env_journal, "{name}");
         assert!(name.matches('.').count() <= 2, "{name}");
     }
-    let copy_log = fs::read_to_string(dir.join(format!("{id}.log"))).unwrap();
+    let copy_log = fs::read_to_string(dir.join(format!("{id}.console"))).unwrap();
     assert!(copy_log.contains("missing /proc/in-the-copy"), "{copy_log}");
-    let log = fs::read_to_string(dir.join("env.log")).unwrap();
+    let log = fs::read_to_string(dir.join("env.console")).unwrap();
     assert!(!log.contains("in-the-copy"), "{log}");
 
     // Each journal replays its own branch, from the start (a copy of the
@@ -505,7 +505,7 @@ fn checkpoints() {
 /// leaves no journal, and the original goes on.
 #[test]
 fn a_failed_branch_leaves_no_journal() {
-    // `<dir>/env.sock` 100 bytes, so `<dir>/<id>.sock` is 109: past the 107
+    // `<dir>/env.sock` 100 bytes, so `<dir>/<name>.sock` is 109: past the 107
     // a socket's path may have.
     let prefix = format!("/tmp/nook-env-{}-", process::id());
     let served = Served::start(&"x".repeat(100 - "/env.sock".len() - prefix.len()));
@@ -589,7 +589,7 @@ impl Served {
             let socket = socket.clone();
             let record = record.clone();
             move || {
-                let log = File::create(socket.with_extension("log")).unwrap();
+                let log = File::create(socket.with_extension("console")).unwrap();
                 let digest = format!("sha256:{}", header.image);
                 let env = kernook::Live::new(
                     Server::new(listener, socket, Some(log), None, digest).unwrap(),

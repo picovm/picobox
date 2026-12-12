@@ -7,18 +7,18 @@
 //! journaled like any.
 //!
 //! Clients (`Env`) reach the environment's `Server` over its control
-//! socket, `run/<id>.sock`: a request is a message (an `Ask`; for a
+//! socket, `run/<name>.sock`: a request is a message (an `Ask`; for a
 //! command, init's EXEC and STDIN messages), and the answer `Reply`
-//! messages, or a copy's id, or a checkpoint's stream (`checkpoint`):
-//! `docs/running.md`, "The control socket", has the table. Beside the
-//! socket is its server's record, `run/<id>.json` (`publish`), which
+//! messages, or a copy's name, or a checkpoint's stream (`checkpoint`):
+//! `docs/running.md`, "The API socket", has the table. Beside the
+//! socket is its server's record, `run/<name>.json` (`publish`), which
 //! `list` (`nook ps`) reads.
 //!
 //! A branch stops the VM between commands (`Ran::Stopped`), reads its vCPU
 //! (`Vm::save`), and forks the process; the child resumes the VM in a KVM
-//! VM of its own (`Frozen::resume`) and serves its own control socket from then
+//! VM of its own (`Frozen::resume`) and serves its own API socket from then
 //! on (`serve`). A snapshot's child instead keeps it as a
-//! `kernook_vmm::Frozen`, answering with its id and serving `<id>.snap`
+//! `kernook_vmm::Frozen`, answering with its id and serving `<name>.snap`
 //! (`keep`): `b` branches a new environment from it, and `s` ends it
 //! (any other ask is dropped: a snapshot runs nothing). A checkpoint's
 //! child writes the snapshot it holds, pointing at the journal so far, to
@@ -36,4 +36,4 @@ pub use client::{Env, Snapshot};
 pub(crate) use list::listed;
 pub use list::{Status, list};
 pub use server::{Server, serve};
-pub use start::{Options, journal, plan, replay_at, restore, start};
+pub use start::{Options, journal, plan, replay, restore, start};

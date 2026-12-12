@@ -72,7 +72,7 @@ impl Host for Idle {
     }
     fn respond(&mut self, call: Hypercall, data: &mut [u8]) -> io::Result<(Response, usize, Then)> {
         match call {
-            Hypercall::Read { channel, .. } if channel == Channel::CONTROL => {
+            Hypercall::Recv { channel, .. } if channel == Channel::CONTROL => {
                 let pausing = self.input().front().is_none_or(Option::is_none);
                 if pausing && !std::mem::replace(&mut self.idled, true) {
                     return Ok((Response::to(&call, -libc::EAGAIN as i64, 0), 0, Then::Run));

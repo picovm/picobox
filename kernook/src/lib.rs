@@ -44,13 +44,13 @@ pub const KERNEL_DIGEST: &str = env!("KERNOOK_KERNEL_DIGEST");
 /// boots as pid 1.
 pub const INIT: &[u8] = include_bytes!(env!("CARGO_BIN_FILE_KERNOOK_INIT"));
 /// INIT's file in our layer, zeros after it: one length whatever its bytes,
-/// so our layer's changeset, and so every image's tree, stay the same as
+/// so our layer's changeset, and so every image's metadata, stay the same as
 /// init changes, and only our layer's blocks are kept per init
 /// (`store::ours`, by `INIT_DIGEST`).
 pub const INIT_ROOM: usize = 32 << 10;
 const _: () = assert!(
     INIT.len() <= INIT_ROOM,
-    "init outgrew INIT_ROOM: raise INIT_ROOM, and bump store.rs's TREE (every tree changes)"
+    "init outgrew INIT_ROOM: raise INIT_ROOM, and bump store.rs's META (every image's metadata changes)"
 );
 /// INIT's FNV-1a, at compile time.
 pub const INIT_DIGEST: u64 = {
@@ -96,7 +96,7 @@ pub struct Run {
 impl Run {
     /// The boot block that starts this run, on an image whose metadata is
     /// at `meta` (past its layers), the kernel logging as `log` says.
-    pub fn boot_block(&self, meta: u64, log: bool) -> Vec<u8> {
+    pub fn boot_block(&self, meta: u64, console: bool) -> Vec<u8> {
         let flags = if self.serve { kernook_init::BACKGROUND } else { 0 };
         let entry = exec_message(flags, &self.cwd, &self.cmd, &self.env);
         let head = Boot {
@@ -104,7 +104,7 @@ impl Run {
             boot_time_ns: self.boot_time_ns,
             seed: self.seed,
             control: entry.len() as u32,
-            log: log as u8,
+            console: console as u8,
             ram: self.ram,
         };
         boot_block(head, &entry)
@@ -128,13 +128,13 @@ pub fn exec_message(flags: u8, cwd: &str, argv: &[String], env: &[String]) -> Ve
 /// A fresh VM, with our kernel, to do `run` on an image's files `layers`
 /// (its layers, oldest first, then its metadata); the kernel sends its log as
 /// `log` says. Its RAM and command must fit in guest memory.
-pub fn boot(layers: &[Layer], run: &Run, log: bool) -> Result<Vm, Box<dyn Error>> {
+pub fn boot(layers: &[Layer], run: &Run, console: bool) -> Result<Vm, Box<dyn Error>> {
     let meta = files_end(&layers[..layers.len() - 1]).next_multiple_of(HUGE_PAGE_SIZE);
     let image_len = files_end(layers);
     if run.ram < 64 << 20 || run.ram + image_len > MEMORY_MAX {
         return Err("a VM's RAM is 64 MiB or more, and 512 GiB at most with the image".into());
     }
-    let boot = run.boot_block(meta, log);
+    let boot = run.boot_block(meta, console);
     if boot.len() > (HYPERCALL_AREA.1 - HYPERCALL_AREA.0) as usize {
         return Err("the command and its environment are too long".into());
     }
@@ -215,7 +215,7 @@ impl std::ops::Deref for Layer {
 pub fn image(layers: &[Layer], ram: u64) -> io::Result<Image> {
     // SAFETY: the last layer is the metadata, mapped from its start (a page
     // boundary), and `layers` holds it while `meta` is read.
-    let meta = unsafe { kernook_image::tree::Tree::at(layers.last().unwrap().as_ptr()) };
+    let meta = unsafe { kernook_image::meta::Meta::at(layers.last().unwrap().as_ptr()) };
     let files = layers.iter().map(|layer| (layer.file.as_raw_fd(), layer.len())).collect();
     let inodes = meta.dinodes.len() as u64;
     let small_pages_end = kernook_abi::small_pages_end(ram + files_end(layers), inodes);

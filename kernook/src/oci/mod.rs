@@ -5,14 +5,14 @@
 //! blob to our format (`import`), which `store` keeps beside them. An
 //! image's config, how it says to start, is read here too (`config`).
 
-mod commit;
 mod config;
 pub(crate) mod import;
+mod layer;
 mod registry;
 
-pub use commit::commit;
 pub use config::{Config, EARLIEST, config};
 pub use kernook_init::DEFAULT_PATH;
+pub use layer::image;
 
 use crate::store::{converted, if_there, write_aside};
 use registry::{Reference, Version, fetch, write_blob};

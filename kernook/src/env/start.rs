@@ -69,10 +69,10 @@ pub struct Options<'a> {
     pub memory: Option<u64>,
     /// `--seed`: the random stream's seed (`time.md`), 0 by default.
     pub seed: u32,
-    /// `--log`: the kernel's log, in `run/<id>.log` (a run's: on stderr).
-    pub log: bool,
+    /// `--console`: the kernel's console, in `run/<name>.console` (a run's: on stderr).
+    pub console: bool,
     /// `--end-with`: the starter's pid, this process's parent. This process
-    /// serves the environment itself (no fork), printing its id on stdout
+    /// serves the environment itself (no fork), printing its name on stdout
     /// once it is up and never returning, and it, its branches, and its
     /// snapshots end when the starter, their owner, does (`end_with`, and
     /// `Server::owner` for the copies, which outlive what they were copied
@@ -122,7 +122,7 @@ pub fn plan(
 /// `nook run -d`: a new environment of the run `header` (`plan`'s of
 /// `reference`), its command run in the background and the commands
 /// asked of it served by its kernel (`Run::serve`), its VM served by a
-/// process of its own until it is stopped. As `replay_at` and
+/// process of its own until it is stopped. As `replay` and
 /// `restore`, it forks: the caller must have one thread.
 pub fn start(
     data: &Path,
@@ -135,15 +135,15 @@ pub fn start(
     detach(data, image, &header, opts, Start::Boot { reference })
 }
 
-/// `nook branch <journal> --at <n>`: the recorded environment as it was
-/// after its n-th response (a position: `journal::responses`), whatever the
+/// `nook replay <journal> --at <index>`: the recorded environment as it was
+/// after its n-th response (a position: `journal::events`), whatever the
 /// guest was doing, live: a new environment's VM starts from the nearest
 /// checkpoint of the journal at or before there (a file beside it named
 /// `<journal>.<anything>.checkpoint` pointing at this journal), or
 /// boots, replays the journal on to there, then serves as `start`'s do,
-/// journaling to `<journal>.<id>`, a branch of the recording there (a
+/// journaling to `<journal>.<name>`, a branch of the recording there (a
 /// fork, as `start`'s).
-pub fn replay_at(
+pub fn replay(
     data: &Path,
     file: &str,
     n: usize,
@@ -170,7 +170,7 @@ pub fn replay_at(
         }
         let Some(prefix) = journal.get(..parent.end as usize) else { continue };
         let Ok((_, responses)) = journal::parse(prefix) else { continue };
-        let at = journal::responses(responses);
+        let at = journal::events(responses);
         if at <= n && nearest.as_ref().is_none_or(|(_, near)| at > *near) {
             nearest = Some((input, at));
         }
@@ -191,10 +191,10 @@ fn full(path: &str) -> io::Result<String> {
     Ok(std::path::absolute(path)?.to_string_lossy().into_owned())
 }
 
-/// `nook branch <file>`: a new environment from the checkpoint `file`, in
+/// `nook restore <file>`: a new environment from the checkpoint `file`, in
 /// the image it names (which must be in the store: it names only the
 /// digest), recorded on from the checkpoint's journal, a branch of it
-/// there in `<journal>.<id>`; a fork, as `start`'s.
+/// there in `<journal>.<name>`; a fork, as `start`'s.
 pub fn restore(data: &Path, file: &str, end_with: Option<u32>) -> Result<Env, Box<dyn Error>> {
     let mut input = BufReader::new(File::open(file).map_err(|e| format!("{file}: {e}"))?);
     let (header, parent) = checkpoint::header(&mut input)?;
@@ -202,7 +202,7 @@ pub fn restore(data: &Path, file: &str, end_with: Option<u32>) -> Result<Env, Bo
         .map_err(|e| format!("image sha256:{} (nook pull it): {e}", header.image))?;
     let state = Box::new(checkpoint::read(&mut input, &header, &image)?);
     let journal = parent.journal(Path::new("/"), &mut Vec::new())?; // named in full
-    let n = journal::responses(journal::parse(&journal)?.1);
+    let n = journal::events(journal::parse(&journal)?.1);
     let start = Start::Replay { file: &parent.name, journal: &journal, n, state: Some((state, n)) };
     detach(data, &image, &header, &Options { end_with, ..Options::default() }, start)
 }
@@ -210,8 +210,8 @@ pub fn restore(data: &Path, file: &str, end_with: Option<u32>) -> Result<Env, Bo
 /// How `detach`'s VM begins: booted (`start`, of the image `reference`);
 /// or a journal (its file and bytes, as `journal::read` gives them)
 /// replayed to its `n`-th response, from a boot or from a checkpoint's
-/// `state` at its position, and recorded on in `<file>.<id>`, a branch of
-/// it there (`replay_at`, and `restore` with nothing to replay).
+/// `state` at its position, and recorded on in `<file>.<name>`, a branch of
+/// it there (`replay`, and `restore` with nothing to replay).
 enum Start<'a> {
     Boot { reference: &'a str },
     Replay { file: &'a str, journal: &'a [u8], n: usize, state: Option<(Box<Frozen>, usize)> },
@@ -266,9 +266,9 @@ fn detach(
         // if the start fails (by `Server`'s drop once there is one), never
         // by the starter, which may find a name another start took.
         let listener = published(&path, &image_named, None)?;
-        let log = opts.log.then(|| File::create(path.with_extension("log"))).transpose()?;
+        let log = opts.console.then(|| File::create(path.with_extension("console"))).transpose()?;
         let server = Server::new(listener, path.clone(), log, owner, image_named)?;
-        let boot = || crate::boot(image, &header.run, opts.log);
+        let boot = || crate::boot(image, &header.run, opts.console);
         let mut env = Live::new(server);
         env.net.listen_at = address;
         let (file, bytes, n, state) = match start {
@@ -407,7 +407,7 @@ fn close_inherited() -> io::Result<()> {
     Ok(())
 }
 
-/// A replay's host to its point (`replay_at`): output dropped, no stdin.
+/// A replay's host to its point (`replay`): output dropped, no stdin.
 struct Quiet;
 
 impl Source for Quiet {

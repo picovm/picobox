@@ -34,7 +34,7 @@ const KVM: [&str; 7] =
     ["exits", "io_exits", "mmio_exits", "halt_exits", "irq_exits", "signal_exits", "pf_taken"];
 
 /// What a host saw of the guest's calls (`Counting`): each kind's count,
-/// the responses (a journal's records), and the bytes of stdin, stdout,
+/// the responses (a journal's events), and the bytes of stdin, stdout,
 /// stderr, and the network's each way.
 #[derive(Default)]
 pub struct Calls {
@@ -87,7 +87,7 @@ impl<H: Host> Host for Counting<H> {
             Hypercall::Dial { .. } => calls.add("dial"),
             Hypercall::Listen { .. } => calls.add("listen"),
             Hypercall::Accept { .. } => calls.add("accept"),
-            Hypercall::Read { channel, peek, .. } => {
+            Hypercall::Recv { channel, peek, .. } => {
                 calls.add("read");
                 if channel == Channel::CONTROL {
                     calls.stdin += moved;
@@ -96,7 +96,7 @@ impl<H: Host> Host for Counting<H> {
                     calls.received += moved;
                 }
             }
-            Hypercall::Write { .. } => {
+            Hypercall::Send { .. } => {
                 calls.add("write");
                 calls.sent += moved;
             }
@@ -172,7 +172,7 @@ impl Stat {
     fn fields(&self, calls: &Calls, journal: Option<u64>) -> Vec<(String, Value)> {
         let read = |counter: &Option<File>| match counter.as_ref().map(profile::timed_count) {
             Some(Ok(Some(count))) => Ok(count),
-            Some(Ok(None)) => Err("unavailable (multiplexed)"),
+            Some(Ok(None)) => Err("multiplexed"),
             _ => Err("unavailable"),
         };
         let usage = rusage();

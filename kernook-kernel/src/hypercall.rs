@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 use core::fmt::{self, Write};
 use core::panic::PanicInfo;
 use kernook_abi::{Channel, Shared};
-use kernook_abi::{HYPERCALL_AREA, Hypercall, MAX_WRITE, RESPONSE_HEAD, Response};
+use kernook_abi::{HYPERCALL_AREA, Hypercall, MAX_SEND, RESPONSE_HEAD, Response};
 
 // ## The log macros (main.rs declares this module first, so every file has them)
 
@@ -110,17 +110,17 @@ pub fn wait(timeout: u64, channels: impl Iterator<Item = (u32, u32)>) -> (u64, &
     (waited.unwrap() as u64, &response.as_chunks::<4>().0[..interests.len()])
 }
 
-/// Bytes out on CONTROL, STDOUT, STDERR, or LOG, all taken, a WRITE per
+/// Bytes out on CONTROL, STDOUT, STDERR, or CONSOLE, all taken, a SEND per
 /// request area full.
 pub fn output(channel: Channel, bytes: &[u8]) {
-    for bytes in bytes.chunks(MAX_WRITE) {
-        let _ = call(&Hypercall::Write { channel, to: None, bytes });
+    for bytes in bytes.chunks(MAX_SEND) {
+        let _ = call(&Hypercall::Send { channel, to: None, bytes });
     }
 }
 
 /// Give the host back free 2 MiB pages (their addresses).
 pub fn give_back(pages: &[[u8; 8]]) {
-    for pages in pages.chunks(MAX_WRITE / size_of::<[u8; 8]>()) {
+    for pages in pages.chunks(MAX_SEND / size_of::<[u8; 8]>()) {
         let _ = call(&Hypercall::Release { pages });
     }
 }

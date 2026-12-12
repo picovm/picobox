@@ -44,7 +44,7 @@ pub enum Input {
 pub trait Source {
     /// What the guest sends out on `stream` (`Host::output`).
     fn output(&mut self, channel: Channel, bytes: &[u8]) -> io::Result<()>;
-    /// Read stdin, at most `buf`'s length (the READ's `most`), for a READ
+    /// Read stdin, at most `buf`'s length (the RECV's `most`), for a RECV
     /// on CONTROL: its end at once for a run with none. A source with an
     /// `stdin_fd` responds at once, `NoneYet` for nothing yet; one without
     /// blocks (the VM waits), and is never `NoneYet`.
@@ -100,7 +100,7 @@ impl<S: Source> Host for Live<S> {
         self.source.output(channel, bytes)
     }
 
-    /// A READ on CONTROL, read by `stdin` (which may stop the VM), with the
+    /// A RECV on CONTROL, read by `stdin` (which may stop the VM), with the
     /// time from `now`; the rest from `net`, a POLL polling `stdin_fd` for
     /// CONTROL; after a branch, the next POLL with a timeout at once
     /// (`AfterBranch`).
@@ -119,7 +119,7 @@ impl<S: Source> Host for Live<S> {
             return Ok((Response::to(&call, 0, host_time()), len, Then::Run));
         }
         let most = match call {
-            Hypercall::Read { channel, most, .. } if channel == Channel::CONTROL => most,
+            Hypercall::Recv { channel, most, .. } if channel == Channel::CONTROL => most,
             _ => {
                 // No stdin fd is -1, which a poll skips.
                 let stdin = self.source.stdin_fd().unwrap_or(-1);
@@ -131,7 +131,7 @@ impl<S: Source> Host for Live<S> {
         };
         // Read into a buffer of ours, then copied: a pipe's read straight
         // into guest memory took 9% longer than the copy (the measurements).
-        let mut bytes = [0; MAX_READ];
+        let mut bytes = [0; MAX_RECV];
         let none_yet = Response::to(&call, -libc::EAGAIN as i64, 0);
         let n = match self.source.stdin(&mut bytes[..most])? {
             Input::Read(n) => n,
@@ -281,7 +281,7 @@ impl Net {
                 self.channels.remove(&channel.number());
                 (0, 0)
             }
-            Hypercall::Write { channel, to, bytes } => {
+            Hypercall::Send { channel, to, bytes } => {
                 self.dialed(channel).map_or(reset, |(fd, _)| (send(fd, to, bytes), 0))
             }
             Hypercall::Accept { listener, into } => match self.dialed(listener) {
@@ -289,7 +289,7 @@ impl Net {
                 Some(_) => (-libc::EINVAL as i64, 0),
                 None => reset,
             },
-            Hypercall::Read { channel, most, peek } => match self.dialed(channel) {
+            Hypercall::Recv { channel, most, peek } => match self.dialed(channel) {
                 Some((fd, kind)) => {
                     let flags = if peek { libc::MSG_PEEK } else { 0 };
                     recv(fd, kind == Socket::Datagram, most, flags, out)

@@ -8,7 +8,7 @@ use crate::fs::{self, Body, Dir, Inode, InodeRef, new_inode};
 use crate::time::{GOLDEN, xorshift};
 use crate::{Global, Result, fd, frame, mm, process, time, user};
 use core::mem::offset_of;
-use kernook_image::tree::Tree;
+use kernook_image::meta::Meta;
 use kernook_image::{DEV_NULL, DEV_RANDOM, DEV_URANDOM, DEV_ZERO};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
@@ -105,12 +105,12 @@ static PROC: Global<[u64; 2]> = Global::new([0, 0]);
 
 /// /proc's and /proc/self's numbers, found in the image's `meta` (an
 /// inode's is its place there): boot makes nothing for /proc.
-pub fn init_proc(meta: &Tree) {
+pub fn init_proc(meta: &Meta) {
     let child = |dir: u32, name: &[u8]| {
         let children = meta.children(&meta.dinodes[dir as usize]);
         children[meta.search(children, name).unwrap()].ino()
     };
-    let proc = child(kernook_image::tree::ROOT, b"proc");
+    let proc = child(kernook_image::meta::ROOT, b"proc");
     *PROC.get() = [proc as u64, child(proc, b"self") as u64];
 }
 

@@ -1,4 +1,4 @@
-//! The VM API's wire format, the control socket's: messages as our init's
+//! The VM API's wire format, the API socket's: messages as our init's
 //! are (kernook-init: a type byte, a u32 length, then the payload,
 //! little-endian), an ask's type an `Ask`, a reply's a `Reply`.
 
@@ -35,7 +35,7 @@ pub(super) fn message(kind: u8, payload: &[u8]) -> Vec<u8> {
     [&head(kind, payload.len())[..], payload].concat()
 }
 
-/// The most a message's payload holds on the control socket: an EXEC's
+/// The most a message's payload holds on the API socket: an EXEC's
 /// strings fill init's 2 MiB room at most; one longer is refused before
 /// anything is taken for it.
 const MOST_PAYLOAD: usize = 4 << 20;
@@ -54,7 +54,7 @@ pub(super) fn read_message(from: &mut impl Read) -> io::Result<(u8, Vec<u8>)> {
     Ok((head[0], payload))
 }
 
-/// What a client asks of the control socket, its first message's type
+/// What a client asks of the API socket, its first message's type
 /// (the variant's value: `ask as u8`), its payload empty but an exec's.
 #[derive(Clone, Copy, PartialEq)]
 #[repr(u8)]
@@ -81,7 +81,7 @@ impl Ask {
 /// or `Stderr`, the bytes, then `Exited`, an i32 code and a u64 position;
 /// a stop's, `Taken` once the server has taken it, `Stopped` once it has
 /// ended, its journal whole, both empty. (A branch's or a snapshot's reply
-/// is the copy's id, and a checkpoint's its stream, as they are.)
+/// is the copy's name, and a checkpoint's its stream, as they are.)
 #[derive(Clone, Copy, PartialEq)]
 #[repr(u8)]
 pub(super) enum Reply {

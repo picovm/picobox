@@ -1,11 +1,11 @@
 //! The data directory (`data_dir`): images pulled from their registries,
 //! each file as the registry serves it and named by its digest, and our
 //! layers converted from them (each layer once, whatever images share it),
-//! with each image's tree, which merges its layers' changesets, made from
+//! with each image's metadata, which merges its layers' changesets, made from
 //! them alone (no blob read). A layer's blob is kept once it is converted
 //! (2026-11-13), so a `CHANGESET` bump
 //! converts again from it (until `nook gc --blobs`); a layer whose blob
-//! an earlier store removed is pulled (or loaded) again. A `TREE` bump
+//! an earlier store removed is pulled (or loaded) again. A `META` bump
 //! needs no blob.
 //!
 //! ```text
@@ -19,11 +19,11 @@
 //!                          conversion version <c> (`CHANGESET`) writes them
 //! layers/<c>/<hex>.json    its changeset, written first, so blocks here
 //!                          are a layer converted
-//! tree/<c>.<t>/<hex>       the tree of the image of manifest <hex>: its
-//!                          layers merged (`kernook_image::write_tree`),
-//!                          as tree version <t> (`TREE`) writes it
-//! tree/<c>.<t>/ours-<i>    our layer over every image (`import::ours`),
-//!   and ours-<i>.json      kept under `TREE`, so a change to it makes
+//! meta/<c>.<t>/<hex>       the metadata of the image of manifest <hex>: its
+//!                          layers merged (`kernook_image::write_meta`),
+//!                          as metadata version <t> (`META`) writes it
+//! meta/<c>.<t>/ours-<i>    our layer over every image (`import::ours`),
+//!   and ours-<i>.json      kept under `META`, so a change to it makes
 //!                          trees again, converting no layer; and by
 //!                          our init's digest <i> (`INIT_DIGEST`), whose
 //!                          bytes alone change no tree (`INIT_ROOM`)
@@ -102,10 +102,10 @@ pub fn image(data: &Path, reference: &str) -> Result<(String, Vec<Layer>), Box<d
 /// layer again, from its blob.
 const CHANGESET: u32 = 15;
 
-/// What `write_tree` writes: bump it when that changes (the kernel's
+/// What `write_meta` writes: bump it when that changes (the kernel's
 /// format), since trees are kept under it (and `CHANGESET`, as they are
 /// made of the changesets); it converts no layer.
-const TREE: u32 = 34;
+const META: u32 = 35;
 
 /// The blocks of the layer blob `hex`.
 pub fn converted(data: &Path, hex: &str) -> PathBuf {
@@ -118,8 +118,8 @@ pub fn changeset(blocks: &Path) -> PathBuf {
 }
 
 /// The tree of the image of manifest `hex` (or `ours`, our layer's blocks).
-pub fn tree_path(data: &Path, hex: &str) -> PathBuf {
-    data.join(format!("tree/{CHANGESET}.{TREE}/{hex}"))
+pub fn meta_path(data: &Path, hex: &str) -> PathBuf {
+    data.join(format!("meta/{CHANGESET}.{META}/{hex}"))
 }
 
 /// Our files of the image of manifest `hex`, mapped, as a VM boots from
@@ -154,9 +154,9 @@ pub fn layers(data: &Path, hex: &str) -> Result<Vec<Layer>, Box<dyn Error>> {
     }
     let mut files = opened.into_iter().map(Option::unwrap).collect::<Result<Vec<_>, _>>()?;
     files.push(ours);
-    let tree = tree_path(data, hex);
+    let tree = meta_path(data, hex);
     if !tree.exists() {
-        write_tree(&tree, &files)?;
+        write_meta(&tree, &files)?;
     }
     files.push(Layer::open(&tree)?);
     Ok(files)
@@ -164,14 +164,14 @@ pub fn layers(data: &Path, hex: &str) -> Result<Vec<Layer>, Box<dyn Error>> {
 
 /// Write to `path` the tree of `layers` (their blocks, oldest first), from
 /// their changesets.
-pub fn write_tree(path: &Path, layers: &[Layer]) -> Result<(), Box<dyn Error>> {
+pub fn write_meta(path: &Path, layers: &[Layer]) -> Result<(), Box<dyn Error>> {
     let read = |blocks: &Layer| -> Result<Changeset, Box<dyn Error>> {
         Ok(serde_json::from_slice(&fs::read(changeset(&blocks.path))?)?)
     };
     let changesets = layers.iter().map(read).collect::<Result<Vec<_>, _>>()?;
     let lens = layers.iter().map(|blocks| blocks.len() as u64);
     let layers: Vec<_> = lens.zip(&changesets).collect();
-    write_aside(path, |f| Ok(kernook_image::write_tree(&layers, BufWriter::new(f))?))
+    write_aside(path, |f| Ok(kernook_image::write_meta(&layers, BufWriter::new(f))?))
 }
 
 /// Write the layer `write` writes, its blocks to `blocks` and its
@@ -213,7 +213,7 @@ fn layer(data: &Path, descriptor: &Value) -> Result<Layer, Box<dyn Error>> {
 
 /// Where our layer is kept, for this nook's init.
 fn ours_path(data: &Path) -> PathBuf {
-    tree_path(data, &format!("ours-{:016x}", crate::INIT_DIGEST))
+    meta_path(data, &format!("ours-{:016x}", crate::INIT_DIGEST))
 }
 
 /// Where this build's kernel is kept (`kernook::kernel`), by its digest.
@@ -222,12 +222,12 @@ pub(crate) fn kernel_path(data: &Path) -> PathBuf {
 }
 
 /// Our layer over every image (`import::ours`), mapped, written unless
-/// already there: kept under `TREE`, so a change to it makes trees again,
+/// already there: kept under `META`, so a change to it makes trees again,
 /// and no image's layer is converted again for it.
 pub fn ours(data: &Path) -> Result<Layer, Box<dyn Error>> {
     let path = ours_path(data);
     fs::create_dir_all(converted(data, ""))?;
-    fs::create_dir_all(tree_path(data, ""))?;
+    fs::create_dir_all(meta_path(data, ""))?;
     if !path.exists() {
         convert(&path, |f| Ok(import::ours(f)?))?;
     }
@@ -267,7 +267,7 @@ pub fn gc(
             return Err(format!("no image {image}").into());
         }
     }
-    let dirs = [data.join("oci/blobs"), blob(data, ""), converted(data, ""), tree_path(data, "")];
+    let dirs = [data.join("oci/blobs"), blob(data, ""), converted(data, ""), meta_path(data, "")];
     let ours = ours_path(data);
     let mut keep: HashSet<PathBuf> = [
         data.join("oci/names"),
@@ -278,7 +278,7 @@ pub fn gc(
     ]
     .into();
     for (_, hex) in &names {
-        keep.extend([blob(data, hex), tree_path(data, hex)]);
+        keep.extend([blob(data, hex), meta_path(data, hex)]);
         for named in named(data, hex)?.unwrap_or_default() {
             let blocks = converted(data, &named);
             // A config has no blocks: its blob always stays.
@@ -294,14 +294,14 @@ pub fn gc(
     let roots = if images.is_empty() {
         ["oci", "layers", "tree", "meta", "kernel"].map(|dir| data.join(dir)).to_vec()
     } else {
-        vec![data.join("oci"), converted(data, ""), tree_path(data, "")]
+        vec![data.join("oci"), converted(data, ""), meta_path(data, "")]
     };
     for root in roots {
         if let Some(entries) = if_there(fs::read_dir(root))? {
             sweep(entries, &dirs, &keep, &mut gone, &mut locks)?;
         }
     }
-    // Environments' and snapshots' control sockets no server listens on,
+    // Environments' and snapshots' API sockets no server listens on,
     // and records whose servers have gone (`env::listed`): one killed, as
     // `--end-with`'s are, can't remove its own.
     if images.is_empty()
@@ -456,13 +456,13 @@ mod tests {
         let manifest = |layers: &[&str]| {
             let hex = store(&serde_json::to_vec(&manifest(layers, &config)).unwrap());
             pull(&data, &format!("busybox@sha256:{hex}")).unwrap(); // here: names it
-            fs::write(tree_path(&data, &hex), b"").unwrap();
+            fs::write(meta_path(&data, &hex), b"").unwrap();
             hex
         };
         let (gone, kept) = (manifest(&[&shared, &own]), manifest(&[&shared]));
         let pinned = |hex: &str| format!("busybox@sha256:{hex}");
         let own_blocks = converted(&data, &own);
-        let mut goes = [blob(&data, &gone), tree_path(&data, &gone), blob(&data, &own)].to_vec();
+        let mut goes = [blob(&data, &gone), meta_path(&data, &gone), blob(&data, &own)].to_vec();
         goes.extend([changeset(&own_blocks), own_blocks]);
         goes.sort();
         let swept = |dry_run| {
@@ -476,7 +476,7 @@ mod tests {
         assert_eq!(resolve(&data, &pinned(&gone)).unwrap(), Some(gone.clone()));
         assert_eq!(swept(false), goes);
         assert!(goes.iter().all(|path| !path.exists()));
-        assert!(tree_path(&data, &kept).exists() && converted(&data, &shared).exists());
+        assert!(meta_path(&data, &kept).exists() && converted(&data, &shared).exists());
         assert!(complete(&data, &kept).unwrap());
         assert_eq!(resolve(&data, &pinned(&gone)).unwrap(), None);
         assert_eq!(resolve(&data, &pinned(&kept)).unwrap(), Some(kept.clone()));
@@ -569,7 +569,7 @@ mod tests {
         }
         let named = store(&serde_json::to_vec(&manifest(&[&layer], &config)).unwrap());
         pull(&data, &format!("busybox@sha256:{named}")).unwrap(); // here: names it
-        fs::write(tree_path(&data, &named), b"").unwrap();
+        fs::write(meta_path(&data, &named), b"").unwrap();
         let old = [data.join("layers/1"), data.join("meta/1.2")];
         for dir in &old {
             fs::create_dir_all(dir).unwrap();
@@ -598,7 +598,7 @@ mod tests {
         assert!(goes.iter().all(|path| !path.exists()));
         let kept = [blob(&data, &named), blob(&data, &config), blob(&data, &layer)];
         assert!(kept.iter().all(|path| path.exists()));
-        assert!(converted(&data, &layer).exists() && tree_path(&data, &named).exists());
+        assert!(converted(&data, &layer).exists() && meta_path(&data, &named).exists());
         assert!(changeset(&converted(&data, &layer)).exists());
         assert!(ours_path(&data).exists() && live.exists() && ours_kernel.exists());
         assert!(complete(&data, &named).unwrap());
@@ -615,15 +615,15 @@ mod tests {
         // so a change to it makes trees again, converting no layer.
         let layer =
             [include_str!("../../kernook-image/src/builder.rs"), include_str!("oci/import.rs")];
-        // import.rs too: our layer is kept under TREE (`ours`), so a change
-        // to it alone needs `TREE`'s bump, not `CHANGESET`'s.
-        let tree = [
+        // import.rs too: our layer is kept under META (`ours`), so a change
+        // to it alone needs `META`'s bump, not `CHANGESET`'s.
+        let meta = [
             include_str!("../../kernook-image/src/lib.rs"),
-            include_str!("../../kernook-image/src/tree.rs"),
+            include_str!("../../kernook-image/src/meta.rs"),
             include_str!("../../kernook-image/src/merge.rs"),
             include_str!("oci/import.rs"),
         ];
-        assert_eq!((CHANGESET, digest(&layer).as_str()), (15, "3d9834325cc8766c"));
-        assert_eq!((TREE, digest(&tree).as_str()), (34, "a76d96277953a314"));
+        assert_eq!((CHANGESET, digest(&layer).as_str()), (15, "19bf1141f17aa559"));
+        assert_eq!((META, digest(&meta).as_str()), (35, "bc4bbb0c589fe58a"));
     }
 }

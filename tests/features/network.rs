@@ -225,11 +225,11 @@ except OSError as e: print(type(e).__name__)",
     assert_eq!(got, Outcome { output: want.into(), exit: Exit::Code(0) }, "{log}");
 }
 
-/// A host stream with more than one READ waiting (1 MiB sent, then the
+/// A host stream with more than one RECV waiting (1 MiB sent, then the
 /// sender pausing, not closing), read under EPOLLET as tokio does: until
 /// a short read, taken as drained, then a wait for the next edge. read
 /// and recvmsg each take all there is, so a short read means drained; a
-/// recvmsg of one READ left bytes that no edge would announce, and the
+/// recvmsg of one RECV left bytes that no edge would announce, and the
 /// reader waited for ever (here, its 2 s poll ran out).
 #[test]
 fn an_edge_triggered_reader_drains_a_stream() {
@@ -405,11 +405,11 @@ for _ in range(25):
     answering.join().unwrap();
 }
 
-/// Two host datagrams, the first of `MAX_READ` (65,484) bytes or more:
+/// Two host datagrams, the first of `MAX_RECV` (65,484) bytes or more:
 /// each recvmsg takes one. The first filled recvmsg's first part, and
 /// its loop for more (since cut) took the second into it, cutting the
 /// first to the second's 5 bytes and losing the second. (The first itself
-/// comes cut to `MAX_READ`, without MSG_TRUNC: a known gap.)
+/// comes cut to `MAX_RECV`, without MSG_TRUNC: a known gap.)
 #[test]
 fn recvmsg_takes_one_large_datagram() {
     let host = host_address();
@@ -839,7 +839,7 @@ except BrokenPipeError: print('EPIPE')",
         thread::sleep(Duration::from_millis(100));
         close_with_reset(conn);
     });
-    // A reset just after as many bytes as one READ brings (64 KiB less the
+    // A reset just after as many bytes as one RECV brings (64 KiB less the
     // heads and a sockaddr's room): the read gets them all and meets the
     // reset, which the next call finds, a send too (ECONNRESET, as Linux
     // keeps it), not lost to the read.
