@@ -97,8 +97,8 @@ How it works in detail: `docs/design.md`.
   (must match the VM), and commands from real images (`containers.json`)
   against podman; the benchmark harness measures times and guest
   instructions against the references and another commit.
-- measurements that steer the work, each with its scripts
-  (`syscalls/`: which syscalls agent workloads make).
+  `swebench/` runs SWE-bench Verified tasks' tests under podman and
+  under `wl` and compares (Python, uv).
 
 Development is on x86-64; the arm64 code is kept as a second backend. On
 the earlier arm64 host (KVM nested in an Apple Silicon VM), a syscall
