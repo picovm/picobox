@@ -110,7 +110,6 @@ macro_rules! unsupported {
     }};
 }
 
-#[unsafe(no_mangle)]
 extern "C" fn kmain() -> ! {
     arch::init();
     // The boot information's fixed part, as the VMM wrote it.
@@ -149,7 +148,6 @@ extern "C" fn kmain() -> ! {
 }
 
 /// Called by arch.rs's `syscall_entry` for every syscall.
-#[unsafe(no_mangle)]
 extern "C" fn handle_syscall(regs: &mut Regs) {
     proc::new_try();
     let ret = syscall(regs);
