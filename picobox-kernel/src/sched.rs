@@ -16,8 +16,8 @@
 //! - The one CPU.
 
 use crate::arch::Regs;
-use crate::process::{State, TASKS, Thread, current, process, processes};
-use crate::time::{self, SEC};
+use crate::process::{State, TASKS, Thread, current, processes};
+use crate::time;
 use crate::wait::{self, BLOCK, wait_until};
 use crate::{OneCpu, Result, Unchecked, hypercall, net, paging, signal, user};
 use alloc::collections::VecDeque;
@@ -48,8 +48,6 @@ struct Sched {
     /// Syscalls since the host channels were last looked at (`poll_blocked`),
     /// whichever threads made them (see `SLICE`).
     syscalls: Cell<u32> = Cell::new(0),
-    /// The earliest process's alarm (`alarms_changed`).
-    next_alarm: Cell<Option<u64>> = Cell::new(None),
 }
 
 static SCHED: OneCpu<Sched> = OneCpu(Sched { .. });
@@ -125,7 +123,7 @@ pub fn rdtsc_done(regs: &mut Regs) {
 /// waiting that it doesn't block, or its slice up.
 #[inline(always)]
 fn switch_due(t: &Thread) -> bool {
-    let alarm = SCHED.next_alarm.get().is_some_and(|w| w <= time::monotonic());
+    let alarm = time::next_alarm().is_some_and(|w| w <= time::monotonic());
     let signal = t.pending() & !t.signals.mask != 0;
     alarm || signal || SCHED.syscalls.get() >= SLICE
 }
@@ -232,7 +230,7 @@ fn next_runnable() -> Option<usize> {
 /// would end it (by design, as running out of memory ends it).
 fn idle(gave_way: bool) -> bool {
     let deadlines = TASKS.get().threads.iter().filter_map(Thread::deadline);
-    let soonest = deadlines.chain(SCHED.next_alarm.get()).min();
+    let soonest = deadlines.chain(time::next_alarm()).min();
     let left = soonest.map(|when| when.saturating_sub(time::monotonic()));
     if gave_way {
         let wait = left.map_or(YIELD_WAIT, |left| left.min(YIELD_WAIT));
@@ -318,62 +316,17 @@ pub fn clock_nanosleep(clock: u64, flags: u64, req: u64) -> Result<u64> {
     Ok(0)
 }
 
-// ## Interval timers: a process's deadline
-
-/// setitimer(ITIMER_REAL): SIGALRM in virtual time, once (a repeating timer
-/// is logged as missing). The timers of CPU time are EINVAL: it isn't
-/// counted.
-pub fn setitimer(which: u64, new: u64, old: u64) -> Result<u64> {
-    if which != ITIMER_REAL as u64 {
-        return Err(EINVAL);
-    }
-    // struct itimerval: the interval, then the value, as timevals.
-    let left = alarm_left();
-    user::write_unless_null(old, &[0, 0, left / SEC, left % SEC / 1000])?;
-    if new != 0 {
-        if time::timeval(new)? != Some(0) {
-            missing!("setitimer's interval (fires once)");
-        }
-        set_alarm(time::timeval(new + size_of::<timeval>() as u64)?.unwrap());
-    }
-    Ok(0)
-}
-
-/// alarm: the seconds left of the timer before, rounded up.
-pub fn alarm(secs: u64) -> Result<u64> {
-    let left = alarm_left();
-    set_alarm(secs as u32 as u64 * SEC);
-    Ok(left.div_ceil(SEC))
-}
-
-pub(crate) fn set_alarm(value: u64) {
-    // One past `time::deadline`'s NEVER is none: a wait that jumped the clock
-    // to it would run time off its end.
-    process().alarm = time::deadline((value != 0).then_some(value), false, CLOCK_MONOTONIC);
-    alarms_changed();
-}
-
-/// What is left of the current process's alarm.
-fn alarm_left() -> u64 {
-    process().alarm.map_or(0, |when| when.saturating_sub(time::monotonic()))
-}
-
-/// A process's alarm was set or cleared: find the earliest again.
-fn alarms_changed() {
-    SCHED.next_alarm.set(processes().filter_map(|p| p.alarm).min());
-}
-
-/// SIGALRM for each alarm due. Only off the exit path's common case,
-/// which tests `next_alarm` itself.
+/// SIGALRM for each alarm due (time.rs's), in the processes' order. Only
+/// off the exit path's common case, which tests `time::next_alarm` itself.
 fn fire_alarms() {
     let now = time::monotonic();
+    let due = |pid: &u32| time::alarm_of(*pid).is_some_and(|when| when <= now);
     // Found afresh after each: `signal::send` takes the table, so the
     // search's iterator, though it lives to the body's end, is not used
     // again.
-    while let Some(p) = processes().find(|p| p.alarm.is_some_and(|when| when <= now)) {
-        p.alarm = None;
-        signal::send(p.pid, SIGALRM, None, 0);
-        alarms_changed();
+    while let Some(pid) = processes().map(|p| p.pid).find(due) {
+        time::set_alarm(pid, 0);
+        signal::send(pid, SIGALRM, None, 0);
     }
 }
 

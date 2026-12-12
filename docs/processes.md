@@ -419,8 +419,10 @@ a timeout restart; a futex wait with one and a wait through
 again, otherwise. Timers:
 `setitimer`'s and `alarm`'s real-time timer is a deadline in virtual
 time per process, firing once (an interval is logged as missing;
-`sched::fire_alarms` sends SIGALRM; the earliest is kept
-(`Sched.next_alarm`), found again when one is set, fires, or its
+the deadlines are time.rs's, by pid (`time::set_alarm`, which never
+asks for the process: its callers pass the pid), and `sched::fire_alarms`
+sends SIGALRM for those due, in the processes' order; the earliest is
+kept (`time::next_alarm`), found again when one is set, fires, or its
 process exits; the scheduler jumps time
 to it when every thread waits; one too far off to come, past
 `time::deadline`'s `NEVER`, is none, as a wait's timeout is), and

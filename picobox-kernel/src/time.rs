@@ -6,9 +6,11 @@
 //! guest booted on the wall clock; CLOCK_REALTIME is their sum. Real time
 //! comes in only through responses the journal records.
 //!
-//! Sections, in order: clocks; timeouts and deadlines.
+//! Sections, in order: clocks; timeouts and deadlines; interval timers
+//! (each process's alarm, by pid: the scheduler sends its SIGALRM).
 
-use crate::{OneCpu, Result, user};
+use crate::{OneCpu, Result, Unchecked, user};
+use alloc::vec::Vec;
 use core::cell::Cell;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
@@ -49,6 +51,10 @@ struct Clock {
     /// random generator's, so that how often a program reads rdtsc doesn't
     /// change what getrandom gives.
     noise: Cell<u64> = Cell::new(GOLDEN),
+    /// Each process's alarm, by pid, as setitimer(ITIMER_REAL) or alarm
+    /// set it (`set_alarm`), and the earliest of them.
+    alarms: Unchecked<Vec<(u32, u64)>> = Unchecked::new(Vec::new()),
+    next_alarm: Cell<Option<u64>> = Cell::new(None),
 }
 
 static CLOCK: OneCpu<Clock> = OneCpu(Clock { .. });
@@ -186,4 +192,60 @@ pub fn deadline(ns: Option<u64>, absolute: bool, clock: u32) -> Option<u64> {
     let when =
         if absolute { ns?.saturating_sub(offset(clock)) } else { monotonic().saturating_add(ns?) };
     (when < NEVER).then_some(when)
+}
+
+// ## Interval timers: a process's alarm
+
+/// setitimer(ITIMER_REAL): SIGALRM in virtual time, once (a repeating timer
+/// is logged as missing). The timers of CPU time are EINVAL: it isn't
+/// counted.
+pub fn setitimer(pid: u32, which: u64, new: u64, old: u64) -> Result<u64> {
+    if which != ITIMER_REAL as u64 {
+        return Err(EINVAL);
+    }
+    // struct itimerval: the interval, then the value, as timevals.
+    let left = alarm_left(pid);
+    user::write_unless_null(old, &[0, 0, left / SEC, left % SEC / 1000])?;
+    if new != 0 {
+        if timeval(new)? != Some(0) {
+            missing!("setitimer's interval (fires once)");
+        }
+        set_alarm(pid, timeval(new + size_of::<timeval>() as u64)?.unwrap());
+    }
+    Ok(0)
+}
+
+/// alarm: the seconds left of the timer before, rounded up.
+pub fn alarm(pid: u32, secs: u64) -> Result<u64> {
+    let left = alarm_left(pid);
+    set_alarm(pid, secs as u32 as u64 * SEC);
+    Ok(left.div_ceil(SEC))
+}
+
+/// Process `pid`'s alarm, `value` from now (0: none), the earliest found
+/// again. A fork's child has none, exec keeps it, an exit clears it.
+pub fn set_alarm(pid: u32, value: u64) {
+    // One past `deadline`'s NEVER is none: a wait that jumped the clock
+    // to it would run time off its end.
+    let when = deadline((value != 0).then_some(value), false, CLOCK_MONOTONIC);
+    let alarms = CLOCK.alarms.get();
+    alarms.retain(|&(of, _)| of != pid);
+    alarms.extend(when.map(|when| (pid, when)));
+    CLOCK.next_alarm.set(alarms.iter().map(|&(_, when)| when).min());
+}
+
+/// When process `pid`'s alarm is due, if it has one.
+pub fn alarm_of(pid: u32) -> Option<u64> {
+    CLOCK.alarms.get().iter().find(|&&(of, _)| of == pid).map(|&(_, when)| when)
+}
+
+/// The earliest process's alarm: the exit path's one load.
+#[inline(always)]
+pub fn next_alarm() -> Option<u64> {
+    CLOCK.next_alarm.get()
+}
+
+/// What is left of process `pid`'s alarm.
+fn alarm_left(pid: u32) -> u64 {
+    alarm_of(pid).map_or(0, |when| when.saturating_sub(monotonic()))
 }

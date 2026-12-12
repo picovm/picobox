@@ -229,8 +229,8 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_sched_yield => sched::sched_yield(),
         __NR_clock_nanosleep => sched::clock_nanosleep(a0, a1, a2),
         __NR_nanosleep => sched::clock_nanosleep(CLOCK_MONOTONIC as u64, 0, a0),
-        __NR_setitimer => sched::setitimer(a0, a1, a2),
-        __NR_alarm => sched::alarm(a0),
+        __NR_setitimer => time::setitimer(process::process().pid, a0, a1, a2),
+        __NR_alarm => time::alarm(process::process().pid, a0),
         // The one CPU. Every process has nice 0, which getpriority gives as
         // 20 - nice, and setting it changes nothing (CPU time isn't
         // counted).

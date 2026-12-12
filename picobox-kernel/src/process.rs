@@ -18,7 +18,7 @@ use crate::pty::Pty;
 use crate::sched;
 use crate::signal::{self, AltStack, ProcessSignals, ThreadSignals};
 use crate::wait::{self, BLOCK, Key, Run, Waits, Wake, futex_key, futex_wake, unpark};
-use crate::{Result, Unchecked, fd, hypercall, mm, paging, user};
+use crate::{Result, Unchecked, fd, hypercall, mm, paging, time, user};
 use alloc::rc::{Rc, Weak};
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
@@ -37,10 +37,6 @@ pub(crate) struct Process {
     /// Its group (kill(-pgid)).
     pub(crate) pgid: u32,
     pub(crate) signals: ProcessSignals,
-    /// When its real-time timer fires, in virtual time, once (set by
-    /// setitimer(ITIMER_REAL) and alarm: sched.rs); a fork's child has none;
-    /// exec keeps it.
-    pub(crate) alarm: Option<u64>,
     pub(crate) state: State,
     /// Whom it acts as: its threads' (glibc and musl change every thread's
     /// at once, which Linux keeps per thread).
@@ -127,8 +123,7 @@ pub(crate) static TASKS: Unchecked<Tasks> = Unchecked::new(Tasks { .. });
 pub fn init(files: fd::Files) {
     let state = State::Live { mm: None, files };
     let (signals, cred) = (ProcessSignals::default(), Cred::default());
-    let first =
-        Process { pid: 1, ppid: 0, pgid: 1, signals, alarm: None, state, cred, tty: Weak::new() };
+    let first = Process { pid: 1, ppid: 0, pgid: 1, signals, state, cred, tty: Weak::new() };
     let first = Rc::new(Unchecked::new(first));
     let tasks = TASKS.get();
     tasks.processes.push(first.clone());
@@ -275,7 +270,6 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
             ppid: if has(CLONE_PARENT) { p.ppid } else { p.pid },
             pgid: p.pgid,
             signals: ProcessSignals { actions, ..Default::default() },
-            alarm: None,
             state: State::Live { mm: forked.or_else(|| mm.clone()), files: files.clone() },
             cred: p.cred,
             tty: p.tty.clone(),
@@ -436,11 +430,11 @@ pub(crate) fn code_of(status: u32) -> u32 {
 /// (`code_of` its status).
 pub(crate) fn end_process(status: u32) -> Result<u64> {
     user::put_back(0); // what a syscall absorbed, before its space goes
-    let pid = process().pid; // a copy: `set_alarm` takes the process
+    let pid = process().pid;
     if pid == 1 {
         hypercall::exit(code_of(status) as u64);
     }
-    sched::set_alarm(0);
+    time::set_alarm(pid, 0);
     threads_of(pid).for_each(wait::exit); // their waits stale
     // Off its page tables first: the last to let go of its space frees them.
     paging::activate(picobox_abi::BOOT_PAGE_TABLES.0);
