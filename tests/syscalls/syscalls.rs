@@ -511,6 +511,35 @@ fn a_freed_slot_is_nobody_elses() {
     assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(0)));
 }
 
+/// The scratch frame an absorbed fault maps is the kernel's for good, so
+/// it comes from the end of RAM whose frames outlive programs: a program
+/// that frees a page and then has a fault absorbed there leaves as many 2 MiB
+/// pages all free (abi's `FREE_COUNTS`, what the host takes back) as one
+/// whose write had none.
+#[test]
+fn the_scratch_page_holds_no_programs_page() {
+    use picobox_abi::{FREE_COUNT_BYTES, FREE_COUNTS, HUGE_PAGE_FRAMES, HUGE_PAGE_SIZE};
+    // The 2 MiB pages all free after a run, what it wrote (the absorbed
+    // write's byte the scratch page's zero), and whether a fault was
+    // absorbed.
+    let all_free = |args: &[&str]| {
+        let run = test_run(&[&["/prog"], args].concat(), &[], "/");
+        let mut vm = picobox_host::boot(image(&program("freedfault")), &run, true).unwrap();
+        let mut host = Live::new(Captured::default());
+        let ran = picobox_host::run(&mut vm, &mut host).unwrap();
+        assert_eq!(picobox_tests::exited(ran), Exit::Code(0));
+        let len = (picobox_host::RAM_SIZE / HUGE_PAGE_SIZE * FREE_COUNT_BYTES) as usize;
+        let bytes = &vm.guest_memory()[FREE_COUNTS as usize..][..len];
+        let (counts, _) = bytes.as_chunks::<2>();
+        let free = counts.iter().filter(|&&c| u16::from_le_bytes(c) == HUGE_PAGE_FRAMES);
+        let absorbed = String::from_utf8_lossy(&host.source.console).contains("absorbed: ");
+        (free.count(), host.source.output, absorbed)
+    };
+    let (without, written, absorbed) = all_free(&[]);
+    assert_eq!((written.as_slice(), absorbed, without > 0), (&b"x"[..], false, true));
+    assert_eq!(all_free(&["fault"]), (without, vec![0], true));
+}
+
 /// A fault absorbed while the kernel copies a program's bytes into the
 /// hypercall buffer (a write to stdout) is logged as the syscall returns,
 /// not through that buffer in the middle of the copy: the run goes on.

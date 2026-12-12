@@ -45,8 +45,9 @@ First come each 2 MiB page's free count (`FREE_COUNTS`), then each
 frame's count and the free lists, with room for every frame of RAM and
 the image, then the table of the image's inodes (`fs::Fs.inodes`), then
 files' pages and the kernel heap's frames (and the kernel's own page
-tables), growing up; programs' pages and their page tables are handed
-out from the top of RAM down (RAM's size comes in the boot block: 2 GiB,
+tables, and the scratch frame an absorbed fault maps), growing up;
+programs' pages and their page tables are handed out from the top of
+RAM down (RAM's size comes in the boot block: 2 GiB,
 or `pbox run -m`). The caller says which (`frame::Pool`). Files' pages,
 not the heap, are what kept 2 MiB pages from going back: the files a
 step writes outlive the programs that wrote them, and from the same end

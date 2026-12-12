@@ -41,7 +41,8 @@ pub enum Pool {
     /// A program's pages and its page tables, which go with them: the top.
     Programs,
     /// What outlives a program: files' pages, the heap's (which it never
-    /// frees), and the kernel's page tables: the bottom.
+    /// frees), the kernel's page tables, and the scratch frame an absorbed
+    /// fault maps (`user::absorb`): the bottom.
     Kept,
 }
 
