@@ -1,10 +1,12 @@
 # The kernel
 
-`picobox-kernel` is a small Linux-compatible kernel, `no_std` Rust, that
-runs unmodified Linux programs: it implements the syscalls real programs
-use, as they use them, and nothing else. It trusts the program (it is not
-the boundary: see [vmm.md](vmm.md)), which keeps it simple. Its files, in
-`picobox-kernel/src`, each with its job and the document that explains it:
+`picobox-kernel` is a small kernel, written in `no_std` Rust, that runs
+unmodified Linux programs. It implements the system calls that real
+programs use, in the ways they use them, and nothing else. It trusts the
+program, which keeps it simple: the security boundary is the VMM
+([vmm.md](vmm.md)), not the kernel. The table below lists its files, in
+`picobox-kernel/src`, each with its job and the document that explains
+it.
 
 | File | Job | Document |
 |---|---|---|

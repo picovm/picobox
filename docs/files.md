@@ -1,13 +1,14 @@
 # Files
 
-The file system a program sees is the image plus its own writes: a tree
-that starts as the image and fills in on first use, over the image's
-pages, mapped into guest memory at `LAYERS`, never written: a file from
-the image is copied whole into the guest's frames on its first change.
-No overlay file system at run time (the host merged the layers into the
-image's metadata, once, at import), no host files, and since it is the VM's
-memory, it branches with the VM. Pipes, sockets' readiness, and polling
-live here too.
+The file system a program sees is the image plus the program's own
+writes. The image's files are mapped into guest memory at `LAYERS` and
+never written: a file from the image is copied whole into the guest's
+own frames the first time it changes. There is no overlay file system at
+run time, because the host merged the image's layers into its metadata
+once, when it imported the image. No host files are visible. Since the
+whole tree lives in the VM's memory, it is copied along when the
+environment branches. Pipes, sockets' readiness, and polling are
+described here too.
 
 ## Files (`fs.rs`, `pseudo.rs`, `file.rs`, `fd.rs`, `pipe.rs`)
 

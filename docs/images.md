@@ -1,13 +1,15 @@
 # Images
 
-An OCI image (layers of tarballs) is pulled once and each of its layers
-converted, once whatever images share it, into its blocks (its files'
-data, each page-aligned) and its changeset (its paths and what each is,
-in JSON); the changesets are merged once into the image's metadata, the
-binary form the kernel reads in place. A VM maps an image's metadata and
-its blocks privately into guest memory at fixed bases (`META`, `LAYERS`),
-each layer's blocks from a 2 MiB boundary, and the kernel reads the metadata for names, modes, and sizes, and
-the blocks for files' data: no unpacking per run, and VMs share one copy
+An OCI image is a stack of layers, each a tarball. Picobox pulls an
+image once and converts each layer once, however many images share it.
+A converted layer has two parts: its blocks, which hold its files' data
+with each file page-aligned, and its changeset, a JSON list of its paths
+and what each one is. An image's changesets are then merged, once, into
+the image's metadata, a binary form the kernel reads in place. Each VM
+maps the metadata and the blocks into guest memory at fixed bases
+(`META`, `LAYERS`), each layer's blocks from a 2 MiB boundary. The
+kernel reads names, modes, and sizes from the metadata, and files' data
+from the blocks. So nothing is unpacked per run, and VMs share one copy
 of a layer's blocks in the host's page cache, whatever image they run.
 
 ## How images work

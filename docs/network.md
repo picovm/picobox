@@ -1,15 +1,14 @@
 # The network
 
-The guest has no network stack: an internet socket's connection is a
-byte channel the VMM dials on a host socket, so the host's TCP/IP does
-the protocol.
-Loopback stays inside the guest, so the host's 127.0.0.1 is out of its
-reach. The guest reaches wherever the host's sockets do, unfiltered
-(below), the host itself at its other addresses (as a container
-reaches its host's bridge), and a guest's TCP listener is
-one on the host too, at its environment's own loopback address,
-as `docker run -p 127.x.y.z:P:P` would make it for each port; with
-`--no-publish`, none.
+The guest has no network stack. Each connection of an internet socket
+is a byte channel that the VMM opens as a host socket, so the host's
+TCP/IP does the protocol work. Loopback stays inside the guest, so the
+host's 127.0.0.1 is out of the guest's reach. Any other address is
+reached as the host's sockets reach it, unfiltered (below), including
+the host's own other addresses, as a container reaches its host's
+bridge. A guest's TCP listener is one on the host too, at its
+environment's own loopback address, as `docker run -p 127.x.y.z:P:P`
+would make it for each port. With `--no-publish` there is none.
 
 ## How it works (`socket.rs`, `inet.rs`, `netdev.rs`; the VMM's `picobox-vmm/src/live.rs`)
 

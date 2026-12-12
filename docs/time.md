@@ -1,10 +1,10 @@
 # Time and randomness
 
-Time inside the VM is virtual, so runs repeat; real time enters only
-with the network's responses and stdin, where it is needed (certificates,
-signed package lists), and is journaled with them, so replays repeat
-too. Randomness is one stream from a fixed state. Why it is done this way, and what it costs:
-[design.md](design.md).
+Time inside the VM is virtual, so runs repeat. Real time enters only
+where it is needed (certificates, signed package lists): with the
+network's responses and stdin, journaled with them, so replays repeat
+too. Randomness is one stream from a fixed state. Why it is done this
+way, and what it costs, is in [design.md](design.md).
 
 ## How time works
 

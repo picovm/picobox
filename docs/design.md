@@ -1,16 +1,17 @@
 # Design
 
-What Picobox is, how it differs from what exists, and the ideas that
-make it work. Each part has its own document, below; the README has how
-to use it; "What it is for", below, has what it is for.
+This document says what Picobox is, how it differs from other sandboxes,
+and the ideas that make it work. Each part of the system has a document
+of its own, listed under "The parts" below. The README shows how to use
+Picobox, and "What it is for", below, says what it is for.
 
 ## The problem
 
-Agents run their commands in sandboxes: personal-assistant agents, the
-main motivation, in VMs with a shell, files, and a browser; agent
-benchmarks and RL, a second one, in containers (a SWE-bench task is a
-Docker image, a repository, and a test command). Three things that work
-needs, containers don't give:
+Agents run their commands in sandboxes. Personal-assistant agents, the
+main motivation, run in VMs with a shell, files, and a browser. Agent
+benchmarks and RL, the second, run in containers: a SWE-bench task is a
+Docker image, a repository, and a test command. That work needs three
+things that containers don't give:
 
 - **The same result every time.** Test outcomes depend on scheduling,
   clocks, and random seeds, so an episode's reward is noisy, and a failure
@@ -26,18 +27,24 @@ images, mini-swe-agent's `docker run -d` and `docker exec`.
 
 ## What Picobox is
 
-`pbox run` runs an OCI image in a picoVM, a deviceless micro-VM whose
-kernel and VMM are made for each other: a small
-Linux-compatible kernel written for this, kept small, behind a VMM whose whole interface to the guest is seven
-hypercalls, each a write to one I/O port: bytes on numbered channels, each call synchronous; a halt ends the run. Inside, a run is deterministic: one vCPU, threads switching
-only at syscalls, virtual time, randomness from a fixed state. Everything the run
-takes in from outside (stdin, the network, the host's time) comes in
-those calls' responses, so a journal of them, its events, replays the run
-exactly. What `pbox run` starts is an environment, the VM and its
-host process: a live one (`-d`) serves commands until it is stopped,
-and one without `-d` is a short one, ending with its program; the
-journal is the environment's. A live environment can be
-branched: the whole VM, copy-on-write, in milliseconds.
+`pbox run` runs an OCI image in a picoVM: a micro-VM with no devices,
+whose kernel and VMM are made for each other. The kernel is a small
+Linux-compatible one, written for Picobox. The VMM's whole interface to
+the guest is seven hypercalls, each a write to one I/O port that carries
+bytes on numbered channels. Each call is synchronous, and a halt ends
+the run.
+
+Inside, a run is deterministic: one vCPU, threads that switch only at
+system calls, virtual time, and randomness from a fixed state.
+Everything the run takes in from outside (stdin, the network, the host's
+time) comes in the responses to those calls. So a journal of the
+responses, its events, replays the run exactly.
+
+What `pbox run` starts is an environment: the VM and the host process
+that runs it. A live environment (`-d`) serves commands until it is
+stopped; one started without `-d` ends with its program. The journal
+belongs to the environment. A live environment can be branched: the
+whole VM is copied, copy-on-write, in milliseconds.
 
 Three interfaces cross the boundaries, each named for what it is:
 

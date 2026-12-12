@@ -1,9 +1,10 @@
 # Processes and threads
 
-One vCPU, and threads switch only at syscalls: this is where determinism
-starts. A syscall that must wait doesn't wait in the kernel: it rewinds to
-the `syscall` instruction and is retried when something has happened, so
-the kernel needs no threads of its own and one stack.
+An environment has one vCPU, and its threads switch only at system
+calls: this is where determinism starts. A system call that must wait
+does not wait inside the kernel. It rewinds to the `syscall` instruction
+and is retried once something has happened. So the kernel needs no
+threads of its own, and only one stack.
 
 ## Processes and threads (`task.rs`, `wait.rs`, `sched.rs`, `arch.rs`)
 

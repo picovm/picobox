@@ -1,9 +1,10 @@
 # Journals: record and replay
 
-A journal holds what an environment took in, its **events** (the calls'
-responses that come from outside: stdin, the network, the host's time),
-each at its **index**, not how it exited; since the guest is
-deterministic, that is enough to run it again, offline.
+A journal records what an environment took in from outside: stdin, the
+network, and the host's time. Each input is an **event**, the response
+to one of the guest's calls, and has its own **index** in the journal.
+The journal holds no output, and not how the run exited. Since the
+guest is deterministic, its inputs are enough to run it again, offline.
 
 ## How journals work
 

@@ -1,9 +1,10 @@
 # Environments: the server, branches, snapshots, and checkpoints
 
-How a live environment works inside `pbox`: the process that serves it,
-the API socket clients reach it on, and the copies made of it (a branch,
-a snapshot, a checkpoint, a restore, a replay to an index). How to run
-images and environments is [running.md](running.md)'s.
+This document is about how a live environment works inside `pbox`. It
+covers the process that serves the environment, the API socket that
+clients reach it on, and the ways its state is copied or kept: a branch,
+a snapshot, a checkpoint, a restore, and a replay to an index. How to
+run images and environments is in [running.md](running.md).
 
 ## Live environments (`picobox-host/src/env/`)
 

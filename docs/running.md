@@ -1,11 +1,12 @@
 # Running: `pbox run`, the Python binding, files, images, and GUIs
 
-`pbox` runs images as `docker run` does, keeps environments alive for
-harnesses as `docker run -d` and `docker exec` do, and branches a live
-environment, copy-on-write, between two commands. This page is how to
-use it; how a live environment and its branches work (its server and
-init, the API socket, branch, snapshot, checkpoint, restore, replay to
-an index) is [environments.md](environments.md)'s.
+`pbox` runs images as `docker run` does. It also keeps environments
+alive for harnesses, as `docker run -d` and `docker exec` do, and
+branches a live environment, copy-on-write, between two commands. This
+page is how to use it. How a live environment and its branches work
+inside (its server and init, the API socket, branch, snapshot,
+checkpoint, restore, and replay to an index) is in
+[environments.md](environments.md).
 
 `pbox` is two binaries of one build (picobox-host's; `cargo install
 --path picobox-host` installs both, side by side). `pbox` itself
@@ -19,9 +20,10 @@ place for those, with their arguments, and `pbox run` runs `pbox-images
 local` for an image not here whole (`store::local`: not named here, or
 with a layer not converted), then goes on: as `store::image`, it pulls
 an image not named here, else converts the layers whose blobs a load
-or a build left, pulling nothing. So a start of an image here
-is one exec, and the process a guest talks to links no TLS,
-HTTP, archive or build code: about half the text of the two in one. The tests' `pbox` is the artifact
+or a build left, pulling nothing. So starting an image that is already here
+takes one exec. And the process a guest talks to links no TLS, HTTP,
+archive, or build code, so its code is about half the size of one
+binary holding both. The tests' `pbox` is the artifact
 dependency's, which cargo keeps apart from `pbox-images`: both are
 hard-linked into one directory (`picobox_tests::pbox`).
 

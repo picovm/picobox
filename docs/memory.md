@@ -1,20 +1,22 @@
 # Memory
 
+Guest physical memory starts with the kernel's first GiB, where its heap
+is. After it comes one pool of frames, each part at a fixed base: RAM
+from `RAM_START` (1 GiB), and the image, its metadata at `META` and its
+layers at `LAYERS`. The kernel splits RAM between programs and files.
+An image's files start out as the image's own frames, which are never
+written; a file's copies and new pages are RAM's. Each process gets an
+address space whose pages arrive when first touched: zeroed, copied, or,
+for a file's pages, mapped in place. `fork` shares everything
+copy-on-write. Frames are allocated in a fixed order, so the same run
+gets the same addresses.
+
+The words this document uses:
+
 - **frame**: a 4 KiB page of guest-physical memory, the kernel's unit of allocation and (RAM's) of `FRAMES`.
 - **2 MiB page**: 2 MiB of RAM on a 2 MiB boundary, the host's unit: one transparent huge page backs it (but RAM's first and last), and `HUGE_PAGES`' `allocated` counts its frames allocated so give-back can return it whole once none is. The guest never maps one; the kernel's own window and direct map are 1 GiB pages.
 - **extent**: a range of consecutive pages: a checkpoint's, in its file as guest address, page count and bytes; an unchanged image file's ([files.md](files.md)'s L1).
 - **run**: a VM's, from boot to its end, and nothing else.
-
-Guest physical memory is the kernel's first GiB, then one pool of
-frames, RAM and the image, each from a fixed base (`RAM_START` at 1 GiB, the
-image's metadata at `META` and its layers at `LAYERS`), which the kernel
-splits between programs and files (its heap is in the first GiB): the
-image's files start as its frames, never written, and files' copies and
-new pages are RAM's. Each process gets an address space whose pages
-arrive on first touch: zeroed, copied, or, for a file's pages, mapped in
-place. `fork` shares
-everything copy-on-write. Allocation is in a fixed order, so the same
-run gets the same addresses.
 
 ## Physical memory (`frame.rs`, `heap.rs`)
 

@@ -1,16 +1,21 @@
 # The VMM: the boundary
 
-`picobox-vmm` turns KVM into the smallest machine our kernel needs: one
-vCPU, guest RAM, the image mapped read-only after it, and seven hypercalls,
-each a write to one I/O port, through which the guest asks the host for anything, and a halt that ends the run. It is the security
-boundary: whatever the guest does, it reaches the host only through those
-hypercalls and that halt, the first of the three interfaces ([design.md](design.md)): **the
-hypercalls**, the kernel to the VMM; the VM API and the exec protocol
-above them are [running.md](running.md)'s and [environments.md](environments.md)'s. Only `picobox-host` uses it, its files naming what they take from it, and its root re-exporting what `pbox`,
-and the tests need (`Vm`, `Responder`, `Exit`, `Ran`, `Then`, `VmState`; live.rs's `Live`, `Net`, `HostIo`, `Input`), so the
-boundary's interface is the one `picobox-host` sees. Responding to the guest's calls
-live, stdin and the network, is the VMM's too (`picobox-vmm/src/live.rs`), what a
-`HostIo` of the host's gives it aside. Its code:
+`picobox-vmm` turns KVM into the smallest machine Picobox's kernel
+needs: one vCPU, guest RAM, and the image mapped read-only after it. The
+guest asks the host for anything through seven hypercalls, each a write
+to one I/O port, and ends the run with a halt. The VMM is the security
+boundary: whatever the guest does, it reaches the host only through
+those hypercalls and that halt. Of the three interfaces in
+[design.md](design.md), this one is **the hypercalls**, from the kernel
+to the VMM; the VM API and the exec protocol above it are in
+[running.md](running.md) and [environments.md](environments.md).
+
+Only `picobox-host` uses the VMM. Its root re-exports what `pbox` and
+the tests need (`Vm`, `Responder`, `Exit`, `Ran`, `Then`, `VmState`;
+live.rs's `Live`, `Net`, `HostIo`, `Input`), so that is the whole
+interface the host sees. The VMM also answers the guest's calls live,
+for stdin and the network (`picobox-vmm/src/live.rs`), given a `HostIo`
+from the host. Its code:
 
 | File | Its job |
 |---|---|

@@ -1,9 +1,9 @@
 # Picobox
 
 A sandbox for AI agents. Picobox runs any container image, unmodified,
-in a picoVM: a tiny deviceless VM, its kernel and VMM made for each
-other, that cold-starts in 1.58 ms, idles in about 1 MB, and branches
-while running in 2.3-3.4 ms.
+in a picoVM: a tiny VM with no virtual devices, whose kernel and VMM are
+made for each other. An environment cold-starts in 1.58 ms, idles in
+about 1 MB of memory, and branches while running in 2.3-3.4 ms.
 
 ![An Xfce desktop running in one Picobox environment: Chrome, GIMP, a file manager and LibreOffice Writer, and a terminal showing that the kernel is Picobox's](docs/desktop.png)
 
@@ -93,11 +93,11 @@ Language runtimes and their package managers (Python, Node, Go, Rust,
 Java, C), databases, headless Chrome, desktop programs (Xfce, Firefox,
 GIMP, LibreOffice), and Windows programs under Wine. A desktop's
 display is a VNC server in the guest, at the environment's address on
-the host: a VNC client reaches it through an ssh tunnel
-(`ssh -L 5900:<its address>:5900`), or a browser through noVNC in the
+the host. A VNC client reaches it through an ssh tunnel
+(`ssh -L 5900:<its address>:5900`), and a browser through noVNC in the
 image ([docs/running.md](docs/running.md#seeing-a-gui-program)). Each
-change is checked against a list of images and commands with the output
-docker gives ([tests/commands](tests/commands/commands.json), [tests/apps](tests/apps/apps.json)).
+change is checked against a list of images and commands, compared with
+the output docker gives ([tests/commands](tests/commands/commands.json), [tests/apps](tests/apps/apps.json)).
 
 ## Limits
 
