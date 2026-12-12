@@ -300,7 +300,7 @@ impl OpenFile {
 /// closes it unread).
 fn make_maps(file: &InodeRef) -> Result<()> {
     let Kind::Proc(ProcFile::Maps) = file.borrow().kind else { return Ok(()) };
-    file.borrow_mut().kind = Kind::File(Pages::default());
+    file.borrow_mut().kind = Kind::File(Pages::Frames(Vec::new()));
     // RAM full (no frame taken): the next read tries again, not an EOF.
     let undo = |_: &_| file.borrow_mut().kind = Kind::Proc(ProcFile::Maps);
     fs::write(file, 0, &mm::maps()).map(drop).inspect_err(undo)
@@ -388,7 +388,7 @@ fn find_or_create(dirfd: u64, path: &[u8], flags: u32, mode: u32) -> Result<Inod
     let mode = S_IFREG | mode & 0o7777 & !files().umask;
     fs::walk_at(dirfd, path, flags & (O_EXCL | O_NOFOLLOW) == 0, |w| match w.found {
         Some(_) if flags & O_EXCL == 0 => w.inode().ok_or(ENOENT),
-        _ => fs::create(&w, mode, Kind::File(Pages::default())),
+        _ => fs::create(&w, mode, Kind::File(Pages::Frames(Vec::new()))),
     })
 }
 

@@ -7,7 +7,7 @@
 //! here too, in place, a fault at a bad address absorbed.
 
 use crate::frame::{self, PAGE};
-use crate::fs::{InodeRef, Kind, Pages};
+use crate::fs::{InodeRef, Kind, Pages, new_inode};
 use crate::{Global, Result, paging};
 use alloc::rc::Rc;
 use alloc::vec;
@@ -542,9 +542,7 @@ pub fn mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -> Re
         // Shared anonymous memory is a file of its own that no directory
         // holds, as Linux's shmem, so fork shares its pages as any shared
         // file mapping's (Python's mmap.mmap(-1, n), then os.fork).
-        _ if shared => {
-            (Some(crate::fs::new_inode(S_IFREG | 0o600, Kind::File(Pages::default()))), true)
-        }
+        _ if shared => (Some(new_inode(S_IFREG | 0o600, Kind::File(Pages::Frames(vec![])))), true),
         _ => (None, true),
     };
     if !may_write && prot as u32 & PROT_WRITE != 0 {

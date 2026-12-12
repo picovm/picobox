@@ -157,7 +157,7 @@ fn pid_text(p: &proc::Process, space: Option<&mm::Mm>, name: &[u8]) -> Result<In
         .into_bytes(),
         _ => return Err(ENOENT),
     };
-    let inode = new_inode(S_IFREG | 0o444, Kind::File(Pages::default()));
+    let inode = new_inode(S_IFREG | 0o444, Kind::File(Pages::Frames(alloc::vec::Vec::new())));
     fs::write(&inode, 0, &text)?;
     Ok(inode)
 }

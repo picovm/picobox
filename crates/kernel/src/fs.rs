@@ -232,13 +232,11 @@ impl Dir {
 /// none of reads as zeros. Where its pages in the image start, and its
 /// length, are its inode's dinode's (`off`, `size`): the inode's methods below
 /// read and write it.
-#[derive(Default)]
-pub struct Pages {
-    /// How many of its pages in the image are its: all a lower file's
-    /// (then it has no frames), none once it is copied, or a new file's.
-    image_pages: u64,
+pub enum Pages {
+    /// A lower file's: its pages in the image, as many as its size has.
+    Image,
     /// Each page's frame, 0 for none (frame 0 is the boot page tables').
-    frames: Vec<u64>,
+    Frames(Vec<u64>),
 }
 
 /// A regular file's methods: each panics on any other inode.
@@ -269,9 +267,8 @@ impl Inode {
     /// lower, if RAM can't hold them.
     fn copy_up(&mut self, len: u64) -> Option<&mut Vec<u64>> {
         self.keep();
-        let image_pages = self.data().image_pages;
-        if image_pages > 0 {
-            let pages = image_pages.min(len.div_ceil(PAGE));
+        if let Pages::Image = self.data() {
+            let pages = self.dinode.size.min(len).div_ceil(PAGE);
             if frame::free_bytes() < pages * PAGE {
                 return None;
             }
@@ -280,9 +277,10 @@ impl Inode {
                 frame::bytes(frame).copy_from_slice(frame::bytes(self.image_page(index)));
                 frame
             };
-            *self.data_mut() = Pages { image_pages: 0, frames: (0..pages).map(copy).collect() };
+            *self.data_mut() = Pages::Frames((0..pages).map(copy).collect());
         }
-        Some(&mut self.data_mut().frames)
+        let Pages::Frames(frames) = self.data_mut() else { unreachable!("copied") };
+        Some(frames)
     }
 
     /// Cut or grow it to `len` (ENOSPC if what a lower file keeps doesn't
@@ -335,7 +333,8 @@ impl Inode {
     /// Its first page in the image and how many of its pages are there: 0
     /// for a file changed or new.
     pub fn image_extent(&self) -> (u32, u32) {
-        (self.dinode.off, self.data().image_pages as u32)
+        let n = if let Pages::Image = self.data() { self.dinode.size.div_ceil(PAGE) } else { 0 };
+        (self.dinode.off, n as u32)
     }
 
     /// Page `index`, if the file has it: in the image, or a frame.
@@ -345,10 +344,10 @@ impl Inode {
 
     /// `page`, its kind checked once for many pages (a fault's around).
     pub fn pages(&self) -> impl Fn(u64) -> Option<u64> + '_ {
-        let (data, image) = (self.data(), self.image_page(0));
-        move |index| match index < data.image_pages {
-            true => Some(image + index * PAGE),
-            false => data.frames.get(index as usize).copied().filter(|&f| f != 0),
+        let (data, image, size) = (self.data(), self.image_page(0), self.dinode.size);
+        move |index| match data {
+            Pages::Image => (index * PAGE < size).then_some(image + index * PAGE),
+            Pages::Frames(frames) => frames.get(index as usize).copied().filter(|&f| f != 0),
         }
     }
 }
@@ -405,8 +404,8 @@ pub fn write(inode: &InodeRef, off: u64, bytes: &[u8]) -> Result<usize> {
 impl Drop for Inode {
     fn drop(&mut self) {
         // A lower file's pages stay the image's.
-        if let Kind::File(data) = &self.kind {
-            data.frames.iter().copied().filter(|&f| f != 0).for_each(frame::put);
+        if let Kind::File(Pages::Frames(frames)) = &self.kind {
+            frames.iter().copied().filter(|&f| f != 0).for_each(frame::put);
         }
         // An image inode's slot is its alone: no other is made of its
         // dinode while it lives (and none once its last name is gone).
@@ -416,7 +415,7 @@ impl Drop for Inode {
             // (A closure, so that a release build reads nothing.)
             let image = || META.get().inodes[slot_of(self.ino)];
             let copied = match &self.kind {
-                Kind::File(data) => !data.frames.is_empty(),
+                Kind::File(Pages::Frames(frames)) => !frames.is_empty(),
                 Kind::Dir(dir) => dir.changes.is_some(),
                 _ => false,
             };
@@ -512,7 +511,7 @@ fn from_image(ino: u32, dentry: u32, parent: Option<InodeRef>) -> InodeRef {
         S_IFDIR => Kind::Dir(Dir::default()),
         S_IFLNK => Kind::Symlink(meta.target(&dinode).into()),
         S_IFCHR => Kind::Dev,
-        _ => Kind::File(Pages { image_pages: dinode.size.div_ceil(PAGE), frames: Vec::new() }),
+        _ => Kind::File(Pages::Image),
     };
     let n = Inode { ino: ino_of(ino), dinode, parent, dentry, kept: false, kind };
     let inode = Rc::new(RefCell::new(n));
