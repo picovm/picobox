@@ -4,6 +4,8 @@
 //! compares with podman. Performance: the benchmarks. This library is what
 //! they share: running a VM in-process, and the images.
 
+pub mod backends;
+
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::io::{self, Write};

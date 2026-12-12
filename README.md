@@ -183,8 +183,8 @@ implement (`unimplemented syscall N`); most programs carry on without one.
 - `eval/`: measuring it: test programs run in the VM and natively, commands
   from real images checked against podman (`containers.json`), the
   benchmark (run after `eval/setup.sh`:
-  against native, crun, gVisor, and podman), and SWE-bench parity
-  (`eval/swebench`).
+  against native, crun, gVisor, and podman, in `src/backends.rs`), and
+  SWE-bench parity against podman and gVisor (`eval/swebench`).
 
 `./test.sh` runs everything that must pass before a push; the repository's rules and
 the task list say how to work here and what is next.
