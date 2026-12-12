@@ -315,7 +315,9 @@ has ::1 as well, left out so glibc's `AI_ADDRCONFIG` finds IPv4 and no
 IPv6, as in a Docker container. As Linux's,
 a message whose length is wrong or without NLM_F_REQUEST gets no
 answer (only a send's first message is read, glibc sending one; more
-are logged as missing), and any other request (not a dump, or
+are logged as missing), an RTM_GETLINK of one interface by its index
+(iproute2's `ip route` names a route's device so) is that interface's
+message of the dump, flags 0, and any other request (not a dump, or
 another type) is an NLMSG_ERROR of `EOPNOTSUPP` echoing it, logged as
 missing; an answer that doesn't fit what is unread is `ENOBUFS`, and
 files passed with a request go nowhere. Another netlink protocol (audit,

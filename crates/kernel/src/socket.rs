@@ -1107,7 +1107,8 @@ const ROUTES: &[u8] = include_bytes!("rtm_getroute.bin");
 
 /// struct nlmsghdr's size.
 const NLMSG_HDRLEN: usize = 16;
-/// struct nlmsghdr's sequence number and port id.
+/// struct nlmsghdr's flags, sequence number, and port id.
+const NLMSG_FLAGS: Range<usize> = 6..8;
 const NLMSG_SEQ: Range<usize> = 8..12;
 const NLMSG_PORT: Range<usize> = 12..16;
 /// NLMSG_DONE's message: a header and an error code, 0.
@@ -1116,7 +1117,8 @@ const DONE_LEN: usize = NLMSG_HDRLEN + 4;
 /// A route netlink socket's answer to the request sent (a struct
 /// nlmsghdr, then its body): a dump of the interfaces (RTM_GETLINK), or of
 /// their IPv4 addresses (RTM_GETADDR) or routes (RTM_GETROUTE; none for
-/// IPv6); any other an error, EOPNOTSUPP, logged as missing. As Linux's,
+/// IPv6), or one interface by its index (`link`); any other an error,
+/// EOPNOTSUPP, logged as missing. As Linux's,
 /// nothing for a message whose length is wrong or without NLM_F_REQUEST,
 /// and each message carries the request's sequence number and the
 /// socket's own port id, 0, whatever port id the request put. glibc sends
@@ -1149,6 +1151,8 @@ fn route(sent: &[u8]) -> Vec<u8> {
         of_family(ADDRS)
     } else if dump && ty == RTM_GETROUTE as u32 {
         of_family(ROUTES)
+    } else if let Some(one) = link(request).filter(|_| !dump && ty == RTM_GETLINK as u32) {
+        one
     } else {
         crate::missing!("netlink route request {ty}, flags {flags:#x}");
         // struct nlmsghdr (no flags; the sequence and port set below), then
@@ -1166,4 +1170,26 @@ fn route(sent: &[u8]) -> Vec<u8> {
         at += u32::from_le_bytes(message[..4].try_into().unwrap()) as usize;
     }
     answer
+}
+
+/// struct ifinfomsg's index, after its family, padding, and type.
+const IFI_INDEX: Range<usize> = NLMSG_HDRLEN + 4..NLMSG_HDRLEN + 8;
+
+/// The interface a request's struct ifinfomsg names by its index
+/// (iproute2's `ip route` names a route's device so): its message of the
+/// dump, flags 0 (not one of many), or None if there is none.
+fn link(request: &[u8]) -> Option<Vec<u8>> {
+    let index = request.get(IFI_INDEX)?;
+    let mut at = 0;
+    while at < LINKS.len() - DONE_LEN {
+        let len = u32::from_le_bytes(LINKS[at..at + 4].try_into().unwrap()) as usize;
+        let message = &LINKS[at..at + len];
+        if &message[IFI_INDEX] == index {
+            let mut one = message.to_vec();
+            one[NLMSG_FLAGS].fill(0);
+            return Some(one);
+        }
+        at += len;
+    }
+    None
 }

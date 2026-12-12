@@ -2,7 +2,9 @@
 //! gloo): an RTM_GETLINK dump lists loopback first, index 1, with its
 //! name, type, and flags; an RTM_GETADDR dump of IPv4 its 127.0.0.1/8,
 //! permanent, scope host, labeled; an RTM_GETROUTE dump of IPv4 has a
-//! route through loopback's 127.0.0.1; each dump ends in NLMSG_DONE. Only
+//! route through loopback's 127.0.0.1; each dump ends in NLMSG_DONE. An
+//! RTM_GETLINK of index 1 alone (iproute2's, naming a route's device) is
+//! loopback's message, not one of many, and nothing after it. Only
 //! loopback is compared: the host's other interfaces are its own. A
 //! message too short for its length is dropped, one without NLM_F_REQUEST
 //! passed over (nothing to read), and an unknown request is an
@@ -153,6 +155,28 @@ fn main() -> u64 {
         loopback |= ty == RTM_NEWROUTE && attr(m, 28, RTA_DST) == [127, 0, 0, 1];
     });
     println!("a route to 127.0.0.1: {loopback}");
+
+    // struct nlmsghdr, then struct ifinfomsg: family, padding, type, index.
+    let mut one = [0u8; 32];
+    one[..4].copy_from_slice(&32u32.to_le_bytes());
+    one[4..6].copy_from_slice(&RTM_GETLINK.to_le_bytes());
+    one[6..8].copy_from_slice(&NLM_F_REQUEST.to_le_bytes());
+    one[20..24].copy_from_slice(&1u32.to_le_bytes());
+    syscall6(__NR_sendto, fd, one.as_ptr() as u64, 32, 0, 0, 0);
+    let n = syscall6(__NR_recvfrom, fd, buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0, 0);
+    let (len, ty, flags) = (u32_at(&buf, 0) as i64, u16_at(&buf, 4), u16_at(&buf, 6));
+    let new = ty == RTM_NEWLINK; // an error has no attributes to walk
+    let name = if new { name(attr(&buf[..len as usize], 32, IFLA_IFNAME)) } else { "" };
+    let index = u32_at(&buf, 20);
+    let mut spare = [0u8; 16];
+    let more =
+        syscall6(__NR_recvfrom, fd, spare.as_mut_ptr() as u64, 16, MSG_DONTWAIT as u64, 0, 0);
+    println!(
+        "link 1 alone: whole {}, new {}, flags {flags}, index {index}, {name}, then EAGAIN {}",
+        n == len,
+        new,
+        -more == EAGAIN as i64
+    );
 
     // Too short for its length, and without NLM_F_REQUEST: no answer.
     send(fd, RTM_GETLINK, NLM_F_REQUEST | NLM_F_DUMP, 0, 64);
