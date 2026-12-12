@@ -160,7 +160,8 @@ fn declare(
 /// Our layer's paths over every image (`import::ours`): a stage's
 /// metadata has them over the image's own, where docker's image has its
 /// own, so a COPY --from through them is refused.
-const OURS: [&str; 6] = ["dev", "proc", "sys", "etc/hosts", "etc/resolv.conf", "pbox-init"];
+const OURS: [&str; 6] =
+    ["dev", "proc", "sys", "etc/hosts", "etc/resolv.conf", picobox_image::INIT_NAME];
 
 /// Whether layer path `path` is one of `OURS`, under one, or above one.
 fn is_through_ours(path: &str) -> bool {

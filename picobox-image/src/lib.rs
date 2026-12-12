@@ -50,6 +50,10 @@ pub use builder::{Changeset, Kind, LayerBuilder, Node};
 #[cfg(feature = "std")]
 pub use merge::{LayerIno, Merged, layer_meta, merge, root, write_meta};
 
+/// Our init's name (picobox-init's binary), a file in the root of our
+/// layer over every image.
+pub const INIT_NAME: &str = "pbox-init";
+
 pub const S_IFMT: u32 = 0o170000;
 pub const S_IFDIR: u32 = 0o040000;
 pub const S_IFREG: u32 = 0o100000;

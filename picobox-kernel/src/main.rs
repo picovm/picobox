@@ -111,9 +111,6 @@ pub type Result<T> = core::result::Result<T, Errno>;
 
 // ## Boot and the syscalls
 
-/// Our init (picobox-init), a file of our layer over every image.
-const INIT: &[u8] = b"/pbox-init";
-
 extern "C" fn kmain() -> ! {
     arch::init();
     let (boot, control) = read_boot(hypercall::boot_block());
@@ -130,8 +127,9 @@ extern "C" fn kmain() -> ! {
     task::init(fd::init());
 
     // Our init, pid 1, takes no arguments: CONTROL says what to run.
-    let argv = vec![INIT.to_vec()];
-    let loaded = exec::exec(INIT, argv, &[]).expect("pbox-init missing or not executable");
+    let init = [b"/", picobox_image::INIT_NAME.as_bytes()].concat();
+    let argv = vec![init.clone()];
+    let loaded = exec::exec(&init, argv, &[]).expect("pbox-init missing or not executable");
     arch::enter_user(&loaded.expect("pbox-init's segments don't fit the address space"))
 }
 

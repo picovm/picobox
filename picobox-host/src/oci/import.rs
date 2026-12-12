@@ -217,7 +217,7 @@ pub fn ours(out: &mut File) -> io::Result<Changeset> {
     }
     let zeros = io::repeat(0).take((crate::INIT_ROOM - crate::INIT.len()) as u64);
     let kind = builder.file(crate::INIT.chain(zeros))?;
-    builder.insert("pbox-init", Node::new(kind, 0o555));
+    builder.insert(picobox_image::INIT_NAME, Node::new(kind, 0o555));
     builder.finish()
 }
 

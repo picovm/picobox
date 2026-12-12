@@ -22,7 +22,8 @@ use std::time::{Duration, UNIX_EPOCH};
 
 /// Init's tool `args`, as a command.
 fn tool(args: &[&str]) -> Vec<String> {
-    ["/pbox-init"].iter().chain(args).map(|s| s.to_string()).collect()
+    let init = format!("/{}", picobox_image::INIT_NAME);
+    [init].into_iter().chain(args.iter().map(|s| s.to_string())).collect()
 }
 
 impl Env {
