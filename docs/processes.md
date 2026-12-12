@@ -160,10 +160,9 @@ SIGCHLD: `wait4` returns the child), unless the handler asks it
 restarted (`SA_RESTART`) and it isn't `pause`, `rt_sigsuspend`, a poll,
 or a sleep, which run again otherwise and would wait on. Timers:
 `setitimer`'s and `alarm`'s real-time timer is a deadline in virtual
-time per process, and with an interval fires again every interval
-(expiries missed meanwhile are one signal, as on Linux; John the Ripper's
-status timer repeats); `signal::fire_timers` sends SIGALRM, and the
-scheduler jumps time to the next one when every thread waits, and `pause` waits for a signal
+time per process, firing once (an interval is logged as missing;
+`signal::fire_timers` sends SIGALRM; the scheduler jumps time to the
+next one when every thread waits), and `pause` waits for a signal
 (`rt_sigsuspend` with the mask it has); the timers of CPU time
 (`ITIMER_VIRTUAL`, `ITIMER_PROF`) are `EINVAL`, CPU time not being
 counted; `getitimer` and `timer_create` aren't there. A sleep a signal
