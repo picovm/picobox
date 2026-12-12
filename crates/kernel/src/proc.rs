@@ -152,11 +152,6 @@ pub fn init(files: fd::Files) {
     tasks.threads.push(Thread::new(1, first));
 }
 
-/// The current thread's `awaits`.
-pub fn awaits() -> &'static mut Vec<(u32, u32)> {
-    &mut cur().awaits
-}
-
 /// A new try of the current thread's syscall, which finds anew what isn't
 /// ready.
 pub fn new_try() {
@@ -189,11 +184,6 @@ pub(crate) fn processes() -> impl Iterator<Item = &'static mut Process> {
 /// Process `pid`, live or a zombie.
 pub(crate) fn find(pid: u32) -> Option<&'static mut Process> {
     processes().find(|p| p.pid == pid)
-}
-
-/// The running thread's FPU state, with its TLS pointer (`arch::arch_prctl`).
-pub fn fpu() -> &'static mut FpuState {
-    &mut cur().fpu
 }
 
 /// The running process's address space (`mm::space` is the space itself).

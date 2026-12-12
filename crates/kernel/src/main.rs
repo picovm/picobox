@@ -339,7 +339,7 @@ fn syscall(frame: &mut TrapFrame) -> Result<u64> {
         __NR_getsid => proc::getpgid(a0),
         __NR_setpgid => proc::setpgid(a0, a1),
         __NR_setsid => proc::setsid(),
-        __NR_arch_prctl => arch::arch_prctl(proc::fpu(), a0, a1),
+        __NR_arch_prctl => arch::arch_prctl(&mut proc::cur().fpu, a0, a1),
 
         // User and group ids: proc.rs
         __NR_getuid => Ok(proc::process().ids.ruid as u64),
