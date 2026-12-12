@@ -64,6 +64,9 @@ use picobox_abi::*;
 /// a page fault while a syscall writes to the program takes the space the
 /// syscall may hold (`mincore`), which a `RefCell` would refuse.
 /// In Rust's terms, `core::cell::SyncUnsafeCell` with an unchecked `&mut` getter.
+/// Transparent, so a static's address is its `T`'s: the host's trace
+/// reads `TASKS` and `CLOCK` there (picobox-host/src/profile.rs).
+#[repr(transparent)]
 pub struct Global<T>(core::cell::UnsafeCell<T>);
 
 // SAFETY: one CPU, no preemption, no interrupts: no two threads ever
