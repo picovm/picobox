@@ -116,6 +116,11 @@ fn main() -> u64 {
     at(__NR_mkdirat, c"data/w/d/e", 0o755);
     let under = rename2(c"data/w/d", c"data/w/d/e/f", 0);
     println!("under itself: EINVAL {}", -under == EINVAL as i64);
+    // A directory moved: its ".." is where it went.
+    rename2(c"data/w/d/e", c"data/w/e", 0);
+    let ino = |path| guest::stat(path, 0).map(|st| st.st_ino);
+    println!("moved: .. is its new parent {}", ino(c"data/w/e/..") == ino(c"data/w"));
+    rename2(c"data/w/e", c"data/w/d/e", 0);
     at(__NR_unlinkat, c"data/w/d/e", AT_REMOVEDIR as u64);
     at(__NR_unlinkat, c"data/w/d", AT_REMOVEDIR as u64);
 
