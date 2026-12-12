@@ -601,20 +601,25 @@ fn walk<T>(
         return Err(ENOENT);
     }
     let mut dir = if path.starts_with(b"/") { fd::root_dir() } else { start.clone() };
-    let mut names = path.split(|&b| b == b'/').filter(|c| !c.is_empty()).peekable();
-    // "/" alone is the root, as "." is the directory.
-    let mut name = names.next().unwrap_or(b".");
+    let mut rest = skip_slashes(path);
     loop {
+        // The next name, and what follows it past its slashes: the path
+        // split by one scan, so the last name is known as it is taken.
+        let (name, after) =
+            rest.split_at(rest.iter().position(|&b| b == b'/').unwrap_or(rest.len()));
+        rest = skip_slashes(after);
+        let end = rest.is_empty();
         if !is_dir(&dir) {
             return Err(ENOTDIR);
         }
         let (place, inode) = match name {
-            b"." => (Err(EINVAL), Some(dir.clone())),
+            // "/" alone ("") is the root, as "." is the directory.
+            b"." | b"" => (Err(EINVAL), Some(dir.clone())),
             b".." if Rc::ptr_eq(&dir, &fd::root_dir()) => (Err(EINVAL), Some(dir.clone())),
             b".." => (Err(EINVAL), Some(parent(&dir))),
             // A process's names: none to make (ENOENT) or remove (EPERM), as Linux.
             _ if matches!(dir.borrow().kind, Kind::Proc(_)) => {
-                let link = !follow && names.peek().is_none();
+                let link = !follow && end;
                 (Err(EPERM), Some(pseudo::proc_child(&dir, name, link)?))
             }
             _ => match lookup_one(&dir, name) {
@@ -624,7 +629,6 @@ fn walk<T>(
                 (place, inode) => (Ok(place), inode),
             },
         };
-        let end = names.peek().is_none();
         let target = inode.as_ref().filter(|_| !end || follow).and_then(link_target);
         if let Some(target) = target {
             if *links == MAX_SYMLINKS {
@@ -648,8 +652,11 @@ fn walk<T>(
         } else {
             dir = inode.ok_or(ENOENT)?;
         }
-        name = names.next().unwrap();
     }
+}
+
+fn skip_slashes(path: &[u8]) -> &[u8] {
+    &path[path.iter().position(|&b| b != b'/').unwrap_or(path.len())..]
 }
 
 /// A walk's inode, which it must have. A function, not a closure: a

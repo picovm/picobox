@@ -58,6 +58,10 @@ fn main() -> u64 {
     show_stat(c"data/link", 0);
     show_stat(c"data/link", AT_SYMLINK_NOFOLLOW);
     show_stat(c"data/sub/inner.txt", 0);
+    // Slashes: "/" alone, doubled, and trailing, each name read once.
+    for path in [c"/", c"///", c"data//sub//", c"data///hello.txt", c"data/hello.txt//"] {
+        show_stat(path, AT_SYMLINK_NOFOLLOW);
+    }
 
     let n = guest::syscall4(
         __NR_readlinkat,
