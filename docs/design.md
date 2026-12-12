@@ -191,9 +191,11 @@ vCPU state. Because all guest state (processes, files, the clock) lives
 in guest RAM, nothing else needs copying: 0.3 ms to fork, 0.8 ms until the
 copy runs, and each side pays only for the pages it writes. Each branch's
 journal continues from the original's, so every branch replays from the
-start. Determinism makes branching meaningful: two copies given the same
-command produce the same result, so differences come from the actions,
-not from noise.
+start. A checkpoint is a fork kept idle, with no KVM VM: it runs nothing,
+but forks new environments in its state or restores one in place (the
+same id), an undo for a step that failed or never ends. Determinism
+makes branching meaningful: two copies given the same command produce
+the same result, so differences come from the actions, not from noise.
 
 ### Images mapped in place
 

@@ -166,8 +166,9 @@ fn out_of_memory() {
 }
 
 /// The Python client (python/worldline.py): commands with their exit code
-/// and output, stderr merged, a directory, and a fork that goes on apart,
-/// as `wl exec` and `wl fork` give them over the same socket.
+/// and output, stderr merged, a directory, a fork that goes on apart, and
+/// a checkpoint restored and forked, as the Rust client gives them over
+/// the same socket.
 #[test]
 fn python_client() {
     let script = r#"
@@ -177,7 +178,12 @@ print(env.exec(["sh", "-c", "echo a > /f; echo out; echo err >&2; exit 3"]))
 copy = env.fork()
 print(copy.exec(["sh", "-c", "echo b >> f; cat f"], cwd="/"))
 print(env.exec(["cat", "/f"]))
-copy.stop(); env.stop()
+snap = env.checkpoint()
+env.exec(["rm", "/f"])
+env.restore(snap)
+fresh = snap.fork()
+print(env.exec(["cat", "/f"]), fresh.exec(["cat", "/f"]))
+snap.stop(); fresh.stop(); copy.stop(); env.stop()
 "#;
     let python = concat!(env!("CARGO_MANIFEST_DIR"), "/../../python");
     let wl = env!("CARGO_BIN_EXE_wl");
@@ -185,7 +191,8 @@ copy.stop(); env.stop()
         Command::new("python3").args(["-B", "-c", script, python, wl, &pinned("busybox")]).output();
     let out = out.unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    let expected = "(3, b'out\\nerr\\n')\n(0, b'a\\nb\\n')\n(0, b'a\\n')\n";
+    let expected =
+        "(3, b'out\\nerr\\n')\n(0, b'a\\nb\\n')\n(0, b'a\\n')\n(0, b'a\\n') (0, b'a\\n')\n";
     assert_eq!(String::from_utf8(out.stdout).unwrap(), expected);
 }
 
@@ -213,4 +220,94 @@ fn rust_client() {
     copy.stop().unwrap();
     env.stop().unwrap();
     assert!(Env::open(&host::store::data_dir(), env.id()).is_err(), "still there");
+}
+
+/// A checkpoint keeps an environment's state, memory and files: restored
+/// (twice), the environment is back in it in place, its next pid the
+/// same; a restore that names no environment fails, leaving the snapshot
+/// and the environment as they were; another environment restores to it
+/// too; a fork of the snapshot starts in it and goes on apart; a restore
+/// ends a command that never would; a stopped snapshot is gone, and it was
+/// never an environment.
+#[test]
+fn checkpoint_and_restore() {
+    use host::env::{Env, Snapshot};
+    let data = host::store::data_dir();
+    let bin = std::path::Path::new(env!("CARGO_BIN_EXE_wl"));
+    let env = Env::start(bin, &[&pinned("busybox")]).unwrap();
+    let run = |env: &Env, cmd: &str| {
+        let mut out = Vec::new();
+        let code = env.exec("", &["sh".into(), "-c".into(), cmd.into()], &mut out).unwrap();
+        assert_eq!(code, 0, "{cmd}");
+        String::from_utf8(out).unwrap()
+    };
+    run(&env, "echo kept > /f");
+    let snapshot = env.checkpoint().unwrap();
+    assert!(Env::open(&data, snapshot.id()).is_err(), "a snapshot is no environment");
+    let pid = run(&env, "echo $$; echo changed > /f");
+    let id = env.id().to_owned();
+    for _ in 0..2 {
+        env.restore(&snapshot).unwrap();
+        assert_eq!(Env::open(&data, &id).unwrap().id(), id);
+        assert_eq!(run(&env, "echo $$; cat /f"), format!("{pid}kept\n"));
+        run(&env, "echo again > /f");
+    }
+    let nothing = Env { socket: data.join("run/nowhere.sock") };
+    assert!(nothing.restore(&snapshot).is_err(), "nothing restored");
+    assert!(Snapshot::open(&data, snapshot.id()).is_ok(), "a failed restore ended the snapshot");
+    assert_eq!(run(&env, "cat /f"), "again\n");
+    let other = Env::start(bin, &[&pinned("busybox")]).unwrap();
+    other.restore(&snapshot).unwrap();
+    assert_eq!(run(&other, "cat /f"), "kept\n");
+    other.stop().unwrap();
+    let copy = snapshot.fork().unwrap();
+    assert_eq!(run(&copy, "echo $$; cat /f"), format!("{pid}kept\n"));
+    run(&copy, "echo copy > /f");
+    assert_eq!(run(&env, "cat /f"), "again\n");
+
+    let endless = std::thread::spawn({
+        let env = Env { socket: env.socket.clone() };
+        move || {
+            env.exec("", &["sh".into(), "-c".into(), "while :; do :; done".into()], &mut Vec::new())
+        }
+    });
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    env.restore(&snapshot).unwrap();
+    assert!(endless.join().unwrap().is_err(), "the endless command answered");
+    assert_eq!(run(&env, "cat /f"), "kept\n");
+
+    snapshot.stop().unwrap();
+    assert!(Snapshot::open(&data, snapshot.id()).is_err(), "the snapshot is left");
+    assert!(snapshot.fork().is_err(), "a stopped snapshot forked");
+    assert_eq!(run(&copy, "cat /f"), "copy\n");
+    copy.stop().unwrap();
+    env.stop().unwrap();
+}
+
+/// A restored environment's journal is the snapshot's, the commands since
+/// the checkpoint left out, continued: it replays the branch kept; so is a
+/// fork of the snapshot's. With `wl checkpoint`, `wl restore`, and `wl
+/// fork` of a snapshot.
+#[test]
+fn restore_journals() {
+    let journal = format!("{}/restore-{}.wl", env!("CARGO_TARGET_TMPDIR"), std::process::id());
+    let id = wl(&["run", "-d", "--record", &journal, &pinned("busybox")]);
+    let id = id.trim();
+    wl(&["exec", id, "echo", "before"]);
+    let snapshot = wl(&["checkpoint", id]);
+    let snapshot = snapshot.trim();
+    assert_eq!(wl(&["exec", id, "echo", "dropped"]), "dropped\n");
+    wl(&["restore", id, snapshot]);
+    assert_eq!(wl(&["exec", id, "echo", "after"]), "after\n");
+    let copy = wl(&["fork", snapshot]);
+    let copy = copy.trim();
+    assert_eq!(wl(&["exec", copy, "echo", "forked"]), "forked\n");
+    for env in [id, copy, snapshot] {
+        wl(&["stop", env]);
+    }
+    for (env, kept, not) in [(id, "after", "forked"), (copy, "forked", "after")] {
+        let replayed = wl(&["replay", &format!("{journal}.{snapshot}.{env}")]);
+        assert!(replayed.contains("before\n") && replayed.contains(kept), "{replayed}");
+        assert!(!replayed.contains("dropped") && !replayed.contains(not), "{replayed}");
+    }
 }

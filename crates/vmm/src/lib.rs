@@ -26,6 +26,7 @@ mod net;
 /// it: SWE-bench Multilingual's tokio builds and tests in 1 GiB, ruff in 2.
 pub const RAM_SIZE: u64 = 2 << 30;
 
+pub use arch::State;
 pub use net::{Net, socket_addr};
 
 /// The host's time, in ns since 1970: what the network's answers carry,
@@ -84,7 +85,7 @@ pub enum Exit {
     Code(u8),
     KernelPanic,
     /// The host paused the VM at a read of stdin: `run` resumes it, with
-    /// the read, and `fork` copies it.
+    /// the read, and `save` reads it for a fork or checkpoint.
     Paused,
 }
 
@@ -186,7 +187,7 @@ pub struct Vm {
     // Dropped in this order: the vCPU and the VM before the memory they map.
     vcpu: VcpuFd,
     /// Kept open: the vCPU belongs to it.
-    vm: VmFd,
+    _vm: VmFd,
     ram: Mmap,
     disk: Mmap,
     /// Paused at a read of stdin of at most this many bytes.
@@ -228,7 +229,7 @@ impl Vm {
         let disk = Mmap::disk(image)?;
         let (kvm, vm) = kvm_vm(&ram, &disk)?;
         let vcpu = arch::create_vcpu(&kvm, &vm, ram.as_mut_slice())?;
-        Ok(Vm { vcpu, vm, ram, disk, paused: None })
+        Ok(Vm { vcpu, _vm: vm, ram, disk, paused: None })
     }
 
     /// Where guest RAM and the disk are in this process, for measuring what
@@ -237,24 +238,19 @@ impl Vm {
         [&self.ram, &self.disk].map(|m| m.ptr as usize..m.ptr as usize + m.len)
     }
 
-    /// A copy of this paused VM in a new process: `fork` returns true
-    /// there and false here. The child's guest RAM is the host's
-    /// copy-on-write copy of ours, under its own KVM VM (KVM keeps a VM to
-    /// the process that made it) and a vCPU in this one's state; both then
-    /// run on their own, each with the read to answer.
-    pub fn fork(&mut self) -> Result<bool, Box<dyn Error>> {
-        assert!(self.paused.is_some(), "fork: the VM isn't paused");
-        let state = arch::save(&mut self.vcpu)?;
-        match unsafe { libc::fork() } {
-            -1 => Err(io::Error::last_os_error().into()),
-            0 => {
-                let (kvm, vm) = kvm_vm(&self.ram, &self.disk)?;
-                self.vcpu = arch::restore(&kvm, &vm, &state)?;
-                self.vm = vm;
-                Ok(true)
-            }
-            _ => Ok(false),
-        }
+    /// The state of this paused VM's vCPU, read here, where its KVM VM was
+    /// made.
+    pub fn save(&mut self) -> Result<State, Box<dyn Error>> {
+        assert!(self.paused.is_some(), "the VM isn't paused");
+        arch::save(&mut self.vcpu)
+    }
+
+    /// This VM in `state` (`save`'s), its KVM VM let go: in a forked
+    /// process, whose guest RAM and disk are the host's copy-on-write copy
+    /// of ours, a VM to `resume` there (KVM keeps a VM to the process that
+    /// made it) or keep as a checkpoint.
+    pub fn snapshot(self, state: State) -> Snapshot {
+        Snapshot { ram: self.ram, disk: self.disk, state, paused: self.paused }
     }
 
     /// Run until the program exits, the kernel panics, or `host` pauses
@@ -322,6 +318,25 @@ impl Vm {
             Err(e) => return Err(e.into()),
         }
         Ok(true)
+    }
+}
+
+/// A paused VM without a KVM VM: guest RAM, the disk, and the vCPU's
+/// state. A process holding one forks to `resume` it, so that it stays
+/// for the next.
+pub struct Snapshot {
+    ram: Mmap,
+    disk: Mmap,
+    state: State,
+    paused: Option<usize>,
+}
+
+impl Snapshot {
+    /// A VM again, in a KVM VM of its own.
+    pub fn resume(self) -> Result<Vm, Box<dyn Error>> {
+        let (kvm, vm) = kvm_vm(&self.ram, &self.disk)?;
+        let vcpu = arch::restore(&kvm, &vm, &self.state)?;
+        Ok(Vm { vcpu, _vm: vm, ram: self.ram, disk: self.disk, paused: self.paused })
     }
 }
 

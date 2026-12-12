@@ -225,8 +225,10 @@ host faulting pages in.
 | `wl run [options] <image> [args]...` | Run an image in a fresh VM, as `docker run` does, and exit with its exit code. |
 | `wl run -d [options] <image> [args]...` | Start a live environment in the background and print its id. |
 | `wl exec [-w dir] [-e K=V]... <id> <cmd>...` | Run a command in an environment: its output (stderr merged), then its exit code. |
-| `wl fork <id>` | Copy an environment, copy-on-write, and print the copy's id. |
-| `wl stop <id>`, `wl rm -f <id>` | End an environment. |
+| `wl fork <id>` | Copy an environment, copy-on-write, and print the copy's id (from a snapshot: a new environment in its state). |
+| `wl checkpoint <id>` | Keep an environment's state as a snapshot (no VM, nothing running) and print its id. |
+| `wl restore <id> <snapshot>` | Put an environment back in a snapshot's state, in place: the same id. |
+| `wl stop <id>`, `wl rm -f <id>` | End an environment, or free a snapshot. |
 | `wl replay <file>` | Rerun a recorded run from its journal, offline, checking its output. |
 | `wl replay --trace <file>` | The same, printing everything that crossed the boundary (stdin, output, network requests decoded) as JSON lines. |
 | `wl pull <image>` | Fetch an image (or refresh a tag) and print its digest. |

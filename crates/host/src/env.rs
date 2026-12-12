@@ -10,21 +10,27 @@
 //! newline escaped as `\\` and `\n`. After its output comes `<nonce>
 //! <exit code>\n`; the nonce is random per environment, so output doesn't
 //! fake it. Clients (`Env`) reach the environment's `Server` over a Unix
-//! socket: `x` and a command's lines, `f` to fork, or `s` to stop; for a
-//! command the answer is chunks of output (a u32 length, then the bytes)
-//! and then a zero length and the exit code (i32), and for a fork the new
-//! copy's id.
+//! socket: `x` and a command's lines, `f` to fork, `c` to checkpoint, or
+//! `s` to stop; for a command the answer is chunks of output (a u32
+//! length, then the bytes) and then a zero length and the exit code (i32),
+//! and for a fork or checkpoint the new copy's or snapshot's id.
 //!
-//! A fork pauses the VM between commands (`Exit::Paused`) and copies it
-//! (`Vm::fork`); the copy serves its own socket from then on (`serve`).
+//! A fork pauses the VM between commands (`Exit::Paused`), reads its vCPU
+//! (`Vm::save`), and forks the process; the child resumes the VM in a KVM
+//! VM of its own (`Snapshot::resume`) and serves its own socket from then
+//! on (`serve`). A checkpoint's child instead keeps it as a
+//! `worldline_vmm::Snapshot`, answering with its id and serving `<id>.snap`
+//! (`keep`): `f` forks a new environment from it, `r` and an environment's
+//! id restore that one, and `s` ends it.
 
 use crate::journal::Record;
 use std::error::Error;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{self, Command};
 use worldline_vmm::{Exit, Host, Net, Vm};
 
 /// The server: the environment's own command (as `docker run -d`'s) runs in
@@ -71,8 +77,9 @@ pub struct Server {
     out: Vec<u8>,
     /// The client that asked to stop, answered when the VM is gone.
     stopper: Option<UnixStream>,
-    /// The client that asked to fork, answered by the copy.
-    forker: Option<UnixStream>,
+    /// What paused the VM, `f` (fork) or `c` (checkpoint), and the client
+    /// that asked, answered by the copy.
+    paused_by: Option<(u8, UnixStream)>,
     net: Net,
     log: Box<dyn Write>,
 }
@@ -93,20 +100,9 @@ impl Server {
             client: None,
             out: Vec::new(),
             stopper: None,
-            forker: None,
+            paused_by: None,
             net,
             log,
-        }
-    }
-
-    /// In the forked copy: serve at `path` from now on, the parent's
-    /// connections reset, and answer who asked with our `id`.
-    fn forked(&mut self, id: &str, listener: UnixListener, path: PathBuf) {
-        self.listener = listener;
-        self.path = path;
-        self.net.reset();
-        if let Some(mut forker) = self.forker.take() {
-            let _ = forker.write_all(id.as_bytes());
         }
     }
 
@@ -170,8 +166,8 @@ impl Host for Server {
                     self.stopper = Some(client);
                     return Ok(0); // end of input: the server exits, and the VM
                 }
-                Some((b'f', _)) => {
-                    self.forker = Some(client);
+                Some((&ask @ (b'f' | b'c'), _)) => {
+                    self.paused_by = Some((ask, client));
                     return Err(io::ErrorKind::Interrupted.into()); // pause
                 }
                 _ => {}
@@ -198,36 +194,170 @@ impl Drop for Server {
     }
 }
 
+type Served = Record<Server, Box<dyn Write>>;
+
 /// Serve an environment: run its VM until a client stops it, forking it
-/// when one asks. The copy, in a new process, gets a new id and socket
-/// beside ours, and its own journal: `record`'s (if any) so far. Returns
-/// once the VM is gone.
-pub fn serve(
-    mut vm: Vm,
-    mut host: Record<Server, Box<dyn Write>>,
-    mut record: Option<String>,
-) -> Result<(), Box<dyn Error>> {
+/// or checkpointing it when one asks. The copy (a fork, `copy`) or the
+/// snapshot (a checkpoint, `keep`), in a new process, gets a new id and
+/// socket beside ours, and its own journal: `record`'s (if any) so far.
+/// Returns once the VM is gone.
+pub fn serve(mut vm: Vm, mut host: Served, record: Option<String>) -> Result<(), Box<dyn Error>> {
+    // Copies and snapshots, our children, end with no one to wait for them.
+    unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
     let exit = loop {
-        match vm.run(&mut host)? {
-            Exit::Paused if vm.fork()? => {
-                let id = random_hex(6)?;
-                let path = host.host().path.with_file_name(format!("{id}.sock"));
-                if let Some(file) = &record {
-                    let copy = format!("{file}.{id}");
-                    fs::copy(file, &copy)?;
-                    host.set_out(Box::new(File::options().append(true).open(&copy)?));
-                    record = Some(copy); // a fork of the copy copies its journal
-                }
-                host.host().forked(&id, UnixListener::bind(&path)?, path);
+        let exit = vm.run(&mut host)?;
+        if exit != Exit::Paused {
+            break exit;
+        }
+        let (ask, client) = host.host().paused_by.take().expect("paused by a client");
+        let kind = if ask == b'f' { "sock" } else { "snap" };
+        let path = host.host().path.with_file_name(format!("{}.{kind}", random_hex(6)?));
+        // Here, before we go on and may journal more.
+        let journal = branch(&record, &path)?;
+        let state = vm.save()?;
+        match unsafe { libc::fork() } {
+            -1 => return Err(io::Error::last_os_error().into()),
+            0 => {
+                let snapshot = vm.snapshot(state);
+                let done = match ask {
+                    b'f' => copy(snapshot, host, journal, path, false, client),
+                    _ => keep(snapshot, host, journal, path, client),
+                };
+                process::exit(if done.is_ok() { 0 } else { 1 })
             }
-            Exit::Paused => host.host().forker = None, // the copy answers
-            exit => break exit,
+            _ => {} // the copy or the snapshot answers
         }
     };
     let env = host.finish(&exit)?;
     drop(vm); // gone before `wl stop` returns: dropping `env` answers it
     drop(env);
     Ok(())
+}
+
+/// In a forked child, first: the parent's socket is not ours to remove
+/// when we end (until `own` gives us one of our own).
+fn disown(host: &mut Served) {
+    host.host().path = PathBuf::new();
+}
+
+/// The journal of a new copy or snapshot served at `path`: `record`'s (if
+/// any) so far, copied to `<journal>.new` (`own` renames it), where
+/// `<journal>` is `<record>.<id>`, which a fork of it copies in turn.
+fn branch(record: &Option<String>, path: &Path) -> io::Result<Option<String>> {
+    let Some(file) = record else { return Ok(None) };
+    let journal = format!("{file}.{}", path.file_stem().unwrap().to_string_lossy());
+    fs::copy(file, format!("{journal}.new"))?;
+    Ok(Some(journal))
+}
+
+/// A forked child's copy: `snapshot` a VM again, serving `path` (a new
+/// socket, or the environment's to `restore`) until it is stopped.
+fn copy(
+    snapshot: worldline_vmm::Snapshot,
+    mut host: Served,
+    journal: Option<String>,
+    path: PathBuf,
+    restore: bool,
+    client: UnixStream,
+) -> Result<(), Box<dyn Error>> {
+    disown(&mut host);
+    let vm = snapshot.resume()?;
+    own(&mut host, &journal, path, restore, client)?;
+    serve(vm, host, journal)
+}
+
+/// In a new copy or snapshot (after `disown`): serve at `path` from now
+/// on, a new socket or, to `restore`, the environment's there
+/// (`take_over`), the parent's host connections reset, journaling to
+/// `journal` (`branch`'s); then answer `client` with the id, `path`'s
+/// stem.
+fn own(
+    host: &mut Served,
+    journal: &Option<String>,
+    path: PathBuf,
+    restore: bool,
+    mut client: UnixStream,
+) -> io::Result<()> {
+    let listener = if restore { take_over(&path) } else { UnixListener::bind(&path) };
+    if let (Err(_), Some(journal)) = (&listener, journal) {
+        let _ = fs::remove_file(format!("{journal}.new"));
+    }
+    let id = path.file_stem().unwrap().to_string_lossy().into_owned();
+    let server = host.host();
+    server.listener = listener?;
+    server.path = path;
+    server.net.reset();
+    if let Some(journal) = journal {
+        // Renamed: a predecessor restored from here too, killed, may still
+        // be writing the one it replaces.
+        fs::rename(format!("{journal}.new"), journal)?;
+        host.set_out(Box::new(File::options().append(true).open(journal)?));
+    }
+    let _ = client.write_all(id.as_bytes());
+    Ok(())
+}
+
+/// A snapshot's process: it holds `snapshot` (guest RAM and the disk,
+/// shared copy-on-write with the environment checkpointed, and no KVM VM)
+/// and serves `path`, `<id>.snap` beside the environment's socket: `f`
+/// makes a new environment from it, `r` and an environment's id restore
+/// that one to it in place, and `s` ends it. Each copy resumes in
+/// a child, so the snapshot stays for the next.
+fn keep(
+    snapshot: worldline_vmm::Snapshot,
+    mut host: Served,
+    record: Option<String>,
+    path: PathBuf,
+    client: UnixStream,
+) -> Result<(), Box<dyn Error>> {
+    disown(&mut host);
+    own(&mut host, &record, path, false, client)?;
+    loop {
+        let Ok((mut client, _)) = host.host().listener.accept() else { continue };
+        let mut ask = Vec::new();
+        if client.read_to_end(&mut ask).is_err() {
+            continue; // a client gone: the snapshot stays for the next
+        }
+        let (id, restore) = match ask.split_first() {
+            Some((b'f', _)) => {
+                let Ok(id) = random_hex(6) else { continue };
+                (id, false)
+            }
+            Some((b'r', env)) => (String::from_utf8_lossy(env).into_owned(), true),
+            Some((b's', _)) => {
+                // Our memory freed and socket removed before `client` is
+                // answered.
+                drop(snapshot);
+                drop(host);
+                return Ok(());
+            }
+            _ => continue,
+        };
+        let path = host.host().path.with_file_name(format!("{id}.sock"));
+        // Copied before a restore takes the socket, so that a failed copy
+        // leaves the environment as it was.
+        let Ok(journal) = branch(&record, &path) else { continue };
+        match unsafe { libc::fork() } {
+            -1 => continue, // the client answered with nothing: failed
+            0 => {
+                let done = copy(snapshot, host, journal, path, restore, client);
+                process::exit(if done.is_ok() { 0 } else { 1 })
+            }
+            _ => {} // the copy answers
+        }
+    }
+}
+
+/// A listener at `path` in place of its environment's, whose process is
+/// then killed, busy or not: a restore ends a command that never would.
+/// Not waited for (its exit, freeing 2 GiB of mappings, takes ~20 ms).
+fn take_over(path: &Path) -> io::Result<UnixListener> {
+    let old = peer_pid(&UnixStream::connect(path)?)?;
+    let temp = path.with_extension(random_hex(4)?);
+    let listener = UnixListener::bind(&temp)?;
+    fs::rename(&temp, path)?;
+    unsafe { libc::kill(old, libc::SIGKILL) };
+    Ok(listener)
 }
 
 /// Random hex, for ids and nonces.
@@ -292,12 +422,22 @@ impl Env {
 
     /// A copy of the environment, between commands, beside it.
     pub fn fork(&self) -> io::Result<Env> {
-        let mut id = String::new();
-        ask(&self.socket, b"f")?.read_to_string(&mut id)?;
-        if id.is_empty() {
-            return Err(io::Error::other("the fork failed"));
-        }
-        Ok(Env { socket: self.socket.with_file_name(format!("{id}.sock")) })
+        fork(&self.socket)
+    }
+
+    /// A snapshot of the environment, between commands: it runs nothing,
+    /// but makes environments in this state (`Snapshot::fork`) or puts one
+    /// back in it (`restore`).
+    pub fn checkpoint(&self) -> io::Result<Snapshot> {
+        let id = answered(ask(&self.socket, b"c")?, "the checkpoint failed")?;
+        Ok(Snapshot { socket: self.socket.with_file_name(format!("{id}.snap")) })
+    }
+
+    /// Put the environment back in `snapshot`'s state, in place: the same
+    /// id and socket. A command running (one that never ends) is ended.
+    pub fn restore(&self, snapshot: &Snapshot) -> io::Result<()> {
+        let request = [b"r", self.id().as_bytes()].concat();
+        answered(ask(&snapshot.socket, &request)?, "the restore failed").map(|_| ())
     }
 
     /// End the environment, returning once its VM is gone. One busy with
@@ -320,6 +460,54 @@ impl Env {
     }
 }
 
+/// A checkpoint of an environment (`Env::checkpoint`), served by a
+/// process of its own that holds its memory but no VM.
+pub struct Snapshot {
+    pub socket: PathBuf,
+}
+
+impl Snapshot {
+    /// The snapshot `id`, in the data directory `data`.
+    pub fn open(data: &Path, id: &str) -> io::Result<Snapshot> {
+        let socket = data.join("run").join(format!("{id}.snap"));
+        if !socket.exists() {
+            let missing = format!("no such snapshot: {id}");
+            return Err(io::Error::new(io::ErrorKind::NotFound, missing));
+        }
+        Ok(Snapshot { socket })
+    }
+
+    pub fn id(&self) -> &str {
+        self.socket.file_stem().unwrap().to_str().unwrap()
+    }
+
+    /// A new environment in the snapshot's state, beside it.
+    pub fn fork(&self) -> io::Result<Env> {
+        fork(&self.socket)
+    }
+
+    /// End the snapshot, freeing its memory.
+    pub fn stop(&self) -> io::Result<()> {
+        ask(&self.socket, b"s")?.read_to_end(&mut Vec::new()).map(|_| ())
+    }
+}
+
+/// Ask the environment or snapshot at `socket` for a new environment.
+fn fork(socket: &Path) -> io::Result<Env> {
+    let id = answered(ask(socket, b"f")?, "the fork failed")?;
+    Ok(Env { socket: socket.with_file_name(format!("{id}.sock")) })
+}
+
+/// The id `s` answers with; none is `failed`.
+fn answered(mut s: UnixStream, failed: &str) -> io::Result<String> {
+    let mut id = String::new();
+    s.read_to_string(&mut id)?;
+    if id.is_empty() {
+        return Err(io::Error::other(failed.to_owned()));
+    }
+    Ok(id)
+}
+
 /// Send `request` to the server at `socket`; the connection, for the answer.
 fn ask(socket: &Path, request: &[u8]) -> io::Result<UnixStream> {
     let mut s = UnixStream::connect(socket)?;
@@ -332,7 +520,7 @@ fn ask(socket: &Path, request: &[u8]) -> io::Result<UnixStream> {
 fn peer_pid(s: &UnixStream) -> io::Result<i32> {
     let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
     let mut len = size_of::<libc::ucred>() as libc::socklen_t;
-    let fd = std::os::fd::AsRawFd::as_raw_fd(s);
+    let fd = s.as_raw_fd();
     let opt = (&raw mut cred).cast();
     match unsafe { libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_PEERCRED, opt, &mut len) } {
         0 => Ok(cred.pid),

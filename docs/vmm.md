@@ -8,7 +8,7 @@ register. About 600 lines of code:
 
 | File | Its job |
 |---|---|
-| `crates/vmm/src/lib.rs` | `Vm`: guest RAM, the disk, the boot block, the run loop that answers the guest's calls, and `fork` |
+| `crates/vmm/src/lib.rs` | `Vm`: guest RAM, the disk, the boot block, the run loop that answers the guest's calls, and the `Snapshot` a fork or checkpoint copies |
 | `crates/vmm/src/arch.rs` | the vCPU: boot page tables, 64-bit mode, CPUID, and its state for a fork |
 | `crates/vmm/src/net.rs` | `Net`: the guest's sockets as host sockets, and where they may reach |
 | `crates/abi` | what both sides share: the memory map, the boot block, the calls' byte layout, the MSRs the kernel sets, the boot page tables' entries |
@@ -67,7 +67,12 @@ into calls on a `Host` (stdout, stderr, log, read, net): the terminal for
 `NET_*` request goes whole to `Host::net`, which passes it to
 `Net::call`, so that a journal wrapping the `Host` records the answer. A
 `Host` can pause the VM at a read of stdin (`Exit::Paused`); `run`
-resumes it with the read, and `Vm::fork` copies it.
+resumes it with the read. A fork or checkpoint copies a paused VM:
+`Vm::save` reads the vCPU's state where its KVM VM was made (KVM keeps a
+VM to the process that made it), and in a forked process `Vm::snapshot`
+lets that KVM VM go, leaving a `Snapshot` (guest RAM, the disk, the
+state), which `Snapshot::resume` makes a VM again in the process that
+calls it: the fork's child at once, a checkpoint's for each copy.
 
 CPUID is not the host's but a fixed table, `PINNED` in `arch.rs`, the
 same on every host: glibc picks its string functions and copy
@@ -109,7 +114,7 @@ first touch, VMs share those they only read in the host's page cache,
 and the host copies one a VM writes, for it alone; a fork copies the
 disk as it does RAM; files' new pages are in 2 MiB host pages
 (`memory.md`). RAM and the disk are a KVM memory slot each, mapped
-whole at boot, which `Vm::fork`'s copy registers again.
+whole at boot, which `Snapshot::resume` registers again.
 
 The host needs a kernel where a memory slot's cost doesn't grow with its
 size: Linux 7.0, where a slot takes about 45 µs whatever its size. Not
@@ -127,8 +132,8 @@ starts the vCPU in 64-bit mode at the kernel's entry. The lower half of
 every address space belongs to the program.
 
 The kernel's `kmain` (`main.rs`) has `arch.rs` install its GDT, TSS,
-and IDT and enable `syscall` (the MSRs it sets are `KERNEL_MSRS`, which
-`Vm::fork` copies), then sets up the heap and frames, the file tree, and
-pid 1, and runs the command from the boot block. `CR4.TSD` makes `rdtsc`
+and IDT and enable `syscall` (the MSRs it sets are `KERNEL_MSRS`, which a
+fork's vCPU state carries), then sets up the heap and frames, the file
+tree, and pid 1, and runs the command from the boot block. `CR4.TSD` makes `rdtsc`
 and `rdtscp` fault in user mode; the kernel emulates them from virtual
 time.

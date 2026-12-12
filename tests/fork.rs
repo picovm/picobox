@@ -1,6 +1,7 @@
-//! Forking a VM: a copy in a new process, its guest memory the host's
-//! copy-on-write copy. Its own binary, so that no other test's threads are
-//! running when the process forks.
+//! Forking a VM (`Vm::save`, then `Snapshot::resume` in the child): a
+//! copy in a new process, its guest memory the host's copy-on-write copy.
+//! Its own binary, so that no other test's threads are running when the
+//! process forks.
 
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
@@ -28,7 +29,11 @@ fn fork() {
 
     let (mut from_child, mut to_parent) = UnixStream::pair().unwrap();
     let start = Instant::now();
-    let child = vm.fork().unwrap();
+    let state = vm.save().unwrap();
+    let child = unsafe { libc::fork() } == 0;
+    if child {
+        vm = vm.snapshot(state).resume().unwrap(); // a KVM VM of its own
+    }
     let forked = start.elapsed();
     let branch = if child { "child" } else { "parent" };
     host.input.push_back(Some(format!("{branch}\n").into_bytes()));

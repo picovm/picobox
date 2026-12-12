@@ -69,22 +69,25 @@ a loop) would hold the environment, so `wl stop` gives an environment a
 second to take its request and then kills its process (the socket's
 owner, from `SO_PEERCRED`; the serving process binds it, not the `wl run
 -d` that exits once it is up): a harness that times out a step can
-always stop the environment and start another. Ending just the command
-would need the host to signal the guest while it runs, which the
-boundary has no way to do: only the guest makes requests.
+always stop the environment and start another, or restore it to a
+checkpoint taken before the step (below), which ends the command with
+the process serving it. Ending just the command would need the host to
+signal the guest while it runs, which the boundary has no way to do:
+only the guest makes requests.
 
-## Fork (`Vm::fork`, `wl fork`)
+## Fork (`Env::fork`, `wl fork`)
 
 `wl fork <id>` copies a live environment between commands: the copy is a
 new environment, with a new id and socket, in the state the original was
 in, and the two go on apart. The environment pauses at the server's read
 of its next command (its `Server` answers the read with `Interrupted`), and
-`Vm::fork` (in `serve`) forks the host process: the copy's guest RAM is
-the host's copy-on-write copy, so forking copies nothing, and a page is
-copied when either side writes it. KVM keeps a VM to the process that made it, so the
-copy makes its own KVM VM over that RAM and a vCPU in the original's
-state: registers, segment and control registers, the `xsave` area, XCR0,
-and the syscall MSRs. They are read after one more `KVM_RUN` with
+`serve` reads the vCPU's state (`Vm::save`) and forks the host process:
+the copy's guest RAM is the host's copy-on-write copy, so forking copies
+nothing, and a page is copied when either side writes it. KVM keeps a VM
+to the process that made it, so the copy makes its own KVM VM over that
+RAM and a vCPU in the original's state (`Snapshot::resume`): registers,
+segment and control registers, the `xsave` area, XCR0, and the syscall
+MSRs. They are read after one more `KVM_RUN` with
 `immediate_exit`, which completes the read's MMIO write first.
 
 What lives outside the VM is the copy's to sort out. Host sockets stay
@@ -110,3 +113,55 @@ the copy. Writing 16 MB takes 9 ms before a fork and 63 ms after, and
 leaves each side with about 33 MB of its own; reading costs nothing
 extra. So a copy costs what it writes, and an original that only serves
 as a template, never run again, costs nothing.
+
+## Checkpoint and restore (`Env::checkpoint`, `Env::restore`)
+
+`checkpoint` keeps an environment's state, between commands, to come back
+to: the undo RL and tree search want. The environment pauses as for a
+fork, `Vm::save` reads its vCPU there, and `serve` forks the process; the
+child, the snapshot, instead of resuming, keeps guest RAM and the disk (shared copy-on-write
+with the environment, which goes on) and the vCPU's state, and lets the
+KVM VM go (`Vm::snapshot`), so it holds no VM and runs nothing. It
+serves `<id>.snap` beside the environment's socket (`keep`), not a
+`.sock`, so `wl exec` doesn't find it, and answers three requests, each
+but the last in a child it forks, so the snapshot stays for the next:
+
+- **fork** (`Snapshot::fork`, `wl fork <snapshot>`): a new environment in
+  its state, as `wl fork` of the environment would have made then.
+- **restore** (`Env::restore`, `wl restore <id> <snapshot>`, the
+  request naming the environment's id): the snapshot copies the journal
+  (below) and forks; the child binds a socket beside the environment's, renames it over the
+  old one, and kills the environment's process (its pid from
+  `SO_PEERCRED`), busy or not, without waiting for it to exit (20 ms,
+  for its 2 GiB of mappings) (`take_over`); so the environment is back
+  in the snapshot's state in place, the same id and socket, and a
+  command that never ends is ended. A restore that fails before the
+  rename leaves the environment as it was. An environment stopped, or
+  restored again, while it is restored may lose the new socket: a
+  client shouldn't do both at once. Restoring twice, or another environment,
+  from one snapshot works the same.
+- **stop** (`Snapshot::stop`, `wl stop <snapshot>`): it ends, its memory
+  freed.
+
+A copy made from a snapshot is the environment of a fork in all else:
+host connections reset (`ECONNRESET`), and a journal of its own (with
+`--record`): the snapshot's (`<file>.<snapshot>`, the environment's up to
+the checkpoint) copied (`branch`, by the process forking, before it
+journals more) to `<file>.<snapshot>.<id>`, whether `<id>` is a
+new environment's or the restored one's; so a restored environment's
+journal replays the branch kept, from the start, and the restored one's
+journal before it stays where it was (a second restore from the same
+snapshot replaces the first's). The processes that serve environments
+and snapshots ignore `SIGCHLD`, so the copies they fork, ended, leave
+nothing behind. Each forked child first lets go of its parent's socket
+path (`disown`), so that if it fails before it has its own, it doesn't
+remove the parent's on its way out. With `--log`, copies and snapshots
+go on writing the original's `run/<id>.log`.
+
+Costs (`python/worldline.py`, a `python:3-slim` environment after a
+Python step, unpinned; medians of 50, over runs): a checkpoint takes
+0.7-0.9 ms, a restore 1.4-1.5 ms (a new KVM VM and vCPU, as a fork's
+copy; the old process's exit isn't waited for), and a fork of a snapshot
+1.1-1.3 ms. An idle snapshot holds 0.23 MB of its own
+(anonymous and kernel memory, in a cgroup: page tables), an idle fork of
+the same environment 0.63 MB (its KVM VM too).
