@@ -17,6 +17,9 @@ use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command};
 
+/// What Docker sets when an image doesn't.
+pub const DEFAULT_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+
 /// Fetch `reference` (e.g. `busybox:musl`, or pinned: `busybox@sha256:...`)
 /// for this host's platform, and return its manifest digest.
 pub fn pull(data: &Path, reference: &str) -> Result<String, Box<dyn Error>> {
@@ -51,8 +54,8 @@ fn resolve(data: &Path, reference: &str) -> Result<Option<String>, Box<dyn Error
 
 /// How an image says to start it (the OCI image config).
 pub struct Config {
-    pub entrypoint: Vec<String>,
-    pub cmd: Vec<String>,
+    entrypoint: Vec<String>,
+    cmd: Vec<String>,
     pub env: Vec<String>,
     pub cwd: String,
 }
@@ -97,13 +100,7 @@ pub fn config(data: &Path, reference: &str) -> Result<Config, Box<dyn Error>> {
             .collect()
     };
     let mut env = strings(&config["Env"]);
-    for (name, default) in [
-        (
-            "PATH",
-            "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-        ),
-        ("HOME", "/root"),
-    ] {
+    for (name, default) in [("PATH", DEFAULT_PATH), ("HOME", "/root")] {
         if !env.iter().any(|e| e.starts_with(&format!("{name}="))) {
             env.push(format!("{name}={default}"));
         }

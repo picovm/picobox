@@ -32,7 +32,7 @@ fn main() -> u64 {
 
     // mremap: growing keeps the contents, wherever the mapping goes.
     unsafe { again.write(42) };
-    let blocker = mmap(4096); // likely right after, so it must move
+    let _blocker = mmap(4096); // likely right after, so it must move
     let grown = unsafe {
         guest::syscall6(
             __NR_mremap,
@@ -55,6 +55,5 @@ fn main() -> u64 {
         shrunk == grown as i64,
         unsafe { grown.read() }
     );
-    let _ = blocker;
     0
 }

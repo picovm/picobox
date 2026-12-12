@@ -3,8 +3,6 @@
 use std::process::Command;
 use worldline_vmm::{Exit, Mmap, Vm};
 
-const PATH: &str = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
-
 #[derive(Debug, PartialEq)]
 pub struct Outcome {
     pub output: String,
@@ -13,7 +11,13 @@ pub struct Outcome {
 
 /// Run `cmd` on `image` in the VM twice; both runs must match exactly.
 pub fn vm(image: &Mmap, cmd: &[&str]) -> Outcome {
-    vm_log(image, cmd, &[PATH], "/").0
+    vm_log(
+        image,
+        cmd,
+        &[&format!("PATH={}", wl::store::DEFAULT_PATH)],
+        "/",
+    )
+    .0
 }
 
 /// The same, with an environment and a directory, and returning the

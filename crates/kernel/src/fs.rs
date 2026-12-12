@@ -98,7 +98,7 @@ pub fn root() -> NodeRef {
 
 pub fn init() {
     let img = image();
-    *NEXT_INO.get() = img.len() as u64; // image entries use 1..=len
+    *NEXT_INO.get() = img.entries() as u64; // image entries use 1..=entries
     *ROOT.get() = Some(from_image(&img, img.root(), Weak::new()));
     let dev = match resolve(&root(), b"/dev", true) {
         Ok(dev) => dev,

@@ -23,7 +23,7 @@ mod arch;
 
 /// The guest kernel, built by cargo as an artifact dependency for its own
 /// target. It is part of the VMM: a VMM version always runs the same kernel.
-pub const KERNEL: &[u8] = include_bytes!(env!("CARGO_BIN_FILE_WORLDLINE_KERNEL"));
+const KERNEL: &[u8] = include_bytes!(env!("CARGO_BIN_FILE_WORLDLINE_KERNEL"));
 
 /// How the guest ended.
 #[derive(Debug, PartialEq, Eq)]

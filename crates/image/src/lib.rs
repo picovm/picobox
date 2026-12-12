@@ -33,7 +33,7 @@ mod builder;
 #[cfg(feature = "std")]
 pub use builder::{Blob, Builder, Kind, Node};
 
-pub const MAGIC: [u8; 8] = *b"WLIMG\0\0\x03";
+const MAGIC: [u8; 8] = *b"WLIMG\0\0\x03";
 const ENTRY: usize = 64;
 
 pub const S_IFMT: u32 = 0o170000;
@@ -66,10 +66,6 @@ impl Entry {
     pub fn is_dir(&self) -> bool {
         self.mode & S_IFMT == S_IFDIR
     }
-
-    pub fn is_symlink(&self) -> bool {
-        self.mode & S_IFMT == S_IFLNK
-    }
 }
 
 impl<'a> Image<'a> {
@@ -85,12 +81,9 @@ impl<'a> Image<'a> {
         u64::from_le_bytes(self.0[o..o + 8].try_into().unwrap())
     }
 
-    pub fn len(&self) -> usize {
+    /// How many entries there are.
+    pub fn entries(&self) -> usize {
         self.u64_at(8) as usize
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
     }
 
     pub fn entry(&self, index: u32) -> Entry {

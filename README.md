@@ -95,8 +95,7 @@ How it works in detail: `docs/design.md`.
   and `pip --version` from python:3-slim. It has a writable in-memory
   file system over the image, its own page tables with pages allocated
   on first touch, and virtual time (even rdtsc); other syscalls return
-  `-ENOSYS`. No processes yet (fork, pipes). Arch code (entry,
-  traps, user mode) is in `src/arch/`.
+  `-ENOSYS`. Arch code (entry, traps, user mode) is in `src/arch/`.
 - `crates/abi`: the memory map and MMIO registers, shared by both sides.
 - `crates/guest-tests`: static `no_std` Linux programs. Each runs twice in
   the VM (the runs must match) and natively (must match the VM).
@@ -110,7 +109,7 @@ handled in the guest cost about 33 ns and a VM exit about 31 µs.
 ## Build and test
 
 ```sh
-./setup.sh                 # gcc, skopeo, rustup, the pinned toolchain and targets
+./setup.sh                 # gcc, skopeo, podman, rustup, the pinned toolchain and targets
 ./check.sh                 # everything that must pass before a push
 ./wl.sh run <image> [cmd]  # build wl if needed and run the image in a fresh VM
 ```

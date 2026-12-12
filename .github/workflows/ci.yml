@@ -10,6 +10,6 @@ jobs:
       - uses: actions/cache@v6
         with:
           path: data/oci
-          key: oci-${{ hashFiles('crates/wl/tests/*.rs') }}
+          key: oci-${{ hashFiles('crates/wl/tests/containers.json') }}
           restore-keys: oci-
       - run: ./check.sh

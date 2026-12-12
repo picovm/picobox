@@ -1,8 +1,7 @@
 //! fork, pipe, and wait4: the child writes to a pipe and exits with a
 //! code; the parent reads until EOF (the child's end closes when it exits)
-//! and collects the code; a variable both write stays separate. Then many short-lived children: their memory
-//! must be freed, or the VM runs out. Then many short-lived children: their memory
-//! must be freed, or the VM runs out.
+//! and collects the code; a variable both write stays separate. Then many
+//! short-lived children: their memory must be freed, or the VM runs out.
 
 #![no_std]
 #![no_main]
