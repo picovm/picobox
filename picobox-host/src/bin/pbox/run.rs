@@ -14,7 +14,7 @@ use picobox_host::store;
 use picobox_host::{Exit, HostIo, Input, Live, Ran, Vm};
 use std::error::Error;
 use std::io::{self, Read, Write};
-use std::os::fd::RawFd;
+use std::os::fd::{IntoRawFd, RawFd};
 use std::path::Path;
 use std::process;
 use std::time::Instant;
@@ -257,11 +257,10 @@ fn exit_before_teardown(vm: Vm) {
     // SAFETY: stdio, flushed, which nothing writes again: the process
     // exits next.
     (0..3).for_each(|fd| _ = unsafe { libc::close(fd) });
-    // SAFETY: no memory involved.
-    let pidfd = unsafe { libc::syscall(libc::SYS_pidfd_open, libc::getpid(), 0) };
-    if pidfd < 0 {
+    // Its number alone, open until we exit.
+    let Ok(pidfd) = picobox_host::env::pidfd(process::id()).map(IntoRawFd::into_raw_fd) else {
         return;
-    }
+    };
     extern "C" fn teardown(pidfd: *mut libc::c_void) -> libc::c_int {
         let fd = pidfd as libc::c_int; // a number, not a pointer
         let mut ended = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };

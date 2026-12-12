@@ -7,7 +7,7 @@ use super::list::{listed, listen_with_record, remove_with_record};
 use super::server::{
     Held, Served, Server, exit, free_address, hold_address, serve, serve_snapshot,
 };
-use super::{private_file, random_hex};
+use super::{pidfd, private_file, random_hex};
 use crate::ImageFile;
 use crate::checkpoint;
 use crate::journal::{self, Header, Prefix};
@@ -22,7 +22,7 @@ use std::error::Error;
 use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Write};
 use std::net::{Ipv4Addr, UdpSocket};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process;
@@ -425,17 +425,6 @@ fn end_with(starter: u32) -> io::Result<()> {
         return Err(io::Error::other("its starter has ended"));
     }
     Ok(())
-}
-
-/// A pidfd of process `pid`: readable once it has ended.
-fn pidfd(pid: u32) -> io::Result<OwnedFd> {
-    // SAFETY: no memory involved.
-    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: a new fd, owned by nothing else.
-    Ok(unsafe { OwnedFd::from_raw_fd(fd as i32) })
 }
 
 /// The fds our caller left open (a flock'd lock, say), which an

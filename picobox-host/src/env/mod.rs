@@ -40,6 +40,7 @@ pub use transfer::{Entry, bytes, read_entry};
 
 use std::fs::File;
 use std::io::{self, Read};
+use std::os::fd::{FromRawFd, OwnedFd};
 use std::path::Path;
 
 /// The name of the environment or snapshot whose API socket is `socket`.
@@ -52,6 +53,17 @@ fn random_hex(bytes: usize) -> io::Result<String> {
     let mut buf = vec![0; bytes];
     File::open("/dev/urandom")?.read_exact(&mut buf)?;
     Ok(buf.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// A pidfd of process `pid`: readable once it has ended.
+pub fn pidfd(pid: u32) -> io::Result<OwnedFd> {
+    // SAFETY: no memory involved.
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: a new fd, owned by nothing else.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd as i32) })
 }
 
 /// Whether `fd` is readable within `ms` milliseconds (-1: waiting as long
