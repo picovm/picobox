@@ -26,7 +26,7 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 use core::mem::offset_of;
 use kernook_abi::*;
-use kernook_image::meta::{Dinode, Perm};
+use kernook_image::meta::{Perm, Stat};
 use kernook_image::{DEV_PTMX, DEV_TTY};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
@@ -116,20 +116,20 @@ impl OpenFile {
         match &self.target {
             Target::File { inode, .. } | Target::Dir { inode, .. } => stat_of(inode),
             _ => {
-                let (ino, dinode) = self.object_dinode();
-                stat(ino, &dinode)
+                let (ino, st, rdev) = self.object_stat();
+                stat(ino, &st, rdev)
             }
         }
     }
 
-    /// An object's number and dinode, as its fstat says them, made from its
+    /// An object's number, stat, and device number, as its fstat says them, made from its
     /// target: a channel a pipe of its own, as stdio's pipes are under
     /// docker; a pipe's end its pipe's; a socket its own; a terminal's end a
     /// character device's; an eventfd or an epoll Linux's anonymous inode,
     /// one number for them all. One name, no size, time 0. The numbers are
     /// `object_ino`'s, or near `u64::MAX`, so none meets a tree file's.
-    pub fn object_dinode(&self) -> (u64, Dinode) {
-        // A device's number (`off`, as a node's) is a terminal's alone.
+    pub fn object_stat(&self) -> (u64, Stat, u32) {
+        // A device's number is a terminal's alone.
         let (ino, mode, rdev) = match &self.target {
             Target::Stdio(channel) => (u64::MAX - 1 - *channel as u64, S_IFIFO | 0o600, 0),
             // Its pipe's, which both its ends have, as Linux's.
@@ -145,7 +145,7 @@ impl OpenFile {
             Target::EventFd(_) | Target::Epoll(_) => (u64::MAX, S_IFREG | 0o600, 0),
             Target::File { .. } | Target::Dir { .. } => unreachable!("a file of the tree"),
         };
-        (ino, Dinode { perm: object_perm(mode), nlink: 1, off: rdev, ..Dinode::default() })
+        (ino, Stat { perm: object_perm(mode), nlink: 1, ..Stat::default() }, rdev)
     }
 
     pub fn readable(&self) -> bool {
@@ -192,7 +192,7 @@ impl OpenFile {
                 drop(inode); // fs::read borrows it
                 fs::read(file, *pos, out)
             }
-            Body::Dev => pseudo::dev_read(inode.dinode.off, out),
+            Body::Dev(rdev) => pseudo::dev_read(*rdev, out),
             // A symlink with O_PATH (the other kinds open as another).
             _ => return Err(EISDIR),
         };
@@ -239,13 +239,13 @@ impl OpenFile {
         let mut inode = file.borrow_mut();
         let n = match &mut inode.body {
             Body::File(_) => {
-                let off = if append { inode.dinode.size } else { *pos };
+                let off = if append { inode.stat.size } else { *pos };
                 drop(inode); // fs::write borrows it
                 let n = fs::write(file, off, bytes)? as u64;
                 *pos = off + n;
                 return Ok((n, off));
             }
-            Body::Dev => bytes.len() as u64, // dropped
+            Body::Dev(_) => bytes.len() as u64, // dropped
             // A symlink with O_PATH.
             _ => return Err(EINVAL),
         };
@@ -341,8 +341,8 @@ pub fn as_inode(file: &OpenFileRef) -> InodeRef {
     if let Some(inode) = f.inode() {
         return inode.clone();
     }
-    let (ino, dinode) = f.object_dinode();
-    fs::object_inode(ino, dinode, file.clone())
+    let (ino, stat, _) = f.object_stat();
+    fs::object_inode(ino, stat, file.clone())
 }
 
 /// open: the file at `path`, made if missing with O_CREAT, as `flags` ask.
@@ -356,13 +356,12 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
     // Some files open as another: a named pipe as an end of its pipe;
     // /dev/ptmx as a new pseudo-terminal's master, /dev/pts/N as its
     // terminal, /dev/tty as the caller's controlling one (pty.rs).
-    let off = inode.borrow().dinode.off;
     let object = match &mut inode.borrow_mut().body {
         Body::Fifo(_) if flags & O_DIRECTORY != 0 => return Err(ENOTDIR),
         Body::Fifo(pipe) => Some(Target::Pipe(crate::pipe::open_fifo(pipe, flags & O_ACCMODE))),
-        Body::Dev if off == DEV_PTMX => Some(Target::Pty(crate::pty::open_master()?)),
-        Body::Dev if off == DEV_TTY => Some(Target::Pty(crate::pty::open_tty()?)),
-        Body::Terminal(pty) => Some(Target::Pty(crate::pty::open_terminal(pty)?)),
+        Body::Dev(DEV_PTMX) => Some(Target::Pty(crate::pty::open_master()?)),
+        Body::Dev(DEV_TTY) => Some(Target::Pty(crate::pty::open_tty()?)),
+        Body::Terminal(pty, _) => Some(Target::Pty(crate::pty::open_terminal(pty)?)),
         // /proc/self/fd/N of an object: a channel's (/dev/stdout) opens it
         // again, a pipe's end a new end of its pipe as the open asks (a
         // write end's to read too, as Linux's), a terminal's its terminal;
@@ -445,14 +444,14 @@ pub fn lseek(fd: u64, off: u64, whence: u64) -> Result<u64> {
         _ => return Err(ESPIPE),
     };
     let size = match &inode.borrow().body {
-        Body::File(_) => inode.borrow().dinode.size as i64,
+        Body::File(_) => inode.borrow().stat.size as i64,
         Body::Dir(_) => 0,
         // A /proc text not made yet, which a seek doesn't make: as Linux's
         // seq_file, no end to seek from (Python's open asks where it is).
         Body::Proc(ProcFile::Maps) if whence as u32 == SEEK_END => return Err(EINVAL),
         Body::Proc(ProcFile::Maps) => 0,
         // As Linux's: at 0, whatever was asked (Python checks that it can).
-        Body::Dev => return Ok(0),
+        Body::Dev(_) => return Ok(0),
         _ => return Err(ESPIPE),
     };
     let base = match whence as u32 {
@@ -522,7 +521,7 @@ pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
     // Going on where it was; else from the start, to the position sought.
     let mut last = last_name.take();
     let skip = if last.is_some() { 0 } else { pos.saturating_sub(DOTS) as usize };
-    let mut rest = names.list(&n.dinode, last.as_deref()).skip(skip);
+    let mut rest = names.list(n.image(), last.as_deref()).skip(skip);
     let out = mm::bytes_mut(buf, len as usize)?;
     let mut used = 0;
     let mut given = None;
@@ -673,11 +672,14 @@ fn found_at_flags(dirfd: u64, path: u64, flags: u64) -> Result<Found> {
 }
 
 /// What stat says of what a walk found: an inode (`stat_of`), or an image
-/// file none holds, from its dinode.
+/// file none holds, from its dinode (a device's number its `off`).
 fn stat_found(found: &Found) -> stat {
     match *found {
         Found::Inode(ref inode) => stat_of(inode),
-        Found::Lower { dino, .. } => stat(found.ino(), fs::dinode(dino)),
+        Found::Lower { dino, .. } => {
+            let dinode = fs::dinode(dino);
+            stat(found.ino(), &dinode.stat, dinode.off)
+        }
     }
 }
 
@@ -693,7 +695,7 @@ fn changeable_at(dirfd: u64, path: u64, flags: u64) -> Result<InodeRef> {
     changeable(path_at(dirfd, path, flags & AT_SYMLINK_NOFOLLOW == 0)?)
 }
 
-/// `inode`, if its dinode may change: an object's, walked to through
+/// `inode`, if its stat may change: an object's, walked to through
 /// /proc/self/fd/N, has none (EOPNOTSUPP, Linux's anonymous inode's
 /// answer; not a pipe's, a socket's, or a terminal's: a known gap).
 fn changeable(inode: InodeRef) -> Result<InodeRef> {
@@ -720,27 +722,27 @@ fn changeable_of(fd: u64) -> Result<InodeRef> {
     Ok(as_inode(file))
 }
 
-/// What stat says of inode `ino`.
-fn stat(ino: u64, dinode: &Dinode) -> stat {
+/// What stat says of inode `ino`, a device's number `rdev`.
+fn stat(ino: u64, of: &Stat, rdev: u32) -> stat {
     let mut st: stat = unsafe { core::mem::zeroed() };
     st.st_dev = 1;
     st.st_ino = ino;
-    let perm = fs::perm(dinode.perm);
-    st.st_nlink = dinode.nlink as _;
+    let perm = fs::perm(of.perm);
+    st.st_nlink = of.nlink as _;
     st.st_mode = perm.mode as _;
     st.st_uid = perm.uid as _;
     st.st_gid = perm.gid as _;
     st.st_blksize = 4096;
     if perm.mode & S_IFMT == S_IFCHR {
-        st.st_rdev = dinode.off as _;
+        st.st_rdev = rdev as _;
     }
-    let secs = dinode.mtime.div_euclid(SEC as i64);
-    let nsec = dinode.mtime.rem_euclid(SEC as i64);
+    let secs = of.mtime.div_euclid(SEC as i64);
+    let nsec = of.mtime.rem_euclid(SEC as i64);
     (st.st_atime, st.st_mtime, st.st_ctime) = (secs as _, secs as _, secs as _);
     (st.st_atime_nsec, st.st_mtime_nsec, st.st_ctime_nsec) = (nsec as _, nsec as _, nsec as _);
     // A directory's size is a block's, as ext4's (its inode's `size` is
     // its children in the metadata).
-    st.st_size = if perm.mode & S_IFMT == S_IFDIR { 4096 } else { dinode.size as _ };
+    st.st_size = if perm.mode & S_IFMT == S_IFDIR { 4096 } else { of.size as _ };
     // Blocks of 512 bytes, as allocated in 4 KiB ones (a short symlink's
     // target is kept in its inode): ls -l's total counts them.
     if st.st_mode & S_IFMT != S_IFLNK {
@@ -750,10 +752,16 @@ fn stat(ino: u64, dinode: &Dinode) -> stat {
 }
 
 /// What stat says of `inode`: /proc's files have no size, as Linux's, and
-/// /proc/self/task's link count is 2 and one per thread.
+/// /proc/self/task's link count is 2 and one per thread; an object's is its
+/// fstat.
 fn stat_of(inode: &InodeRef) -> stat {
     let n = inode.borrow();
-    let mut st = stat(n.ino, &n.dinode);
+    let rdev = match n.body {
+        Body::Dev(rdev) | Body::Terminal(_, rdev) => rdev,
+        Body::Object(ref file) => return file.borrow().stat(),
+        _ => 0,
+    };
+    let mut st = stat(n.ino, &n.stat, rdev);
     if let Body::Proc(file) = n.body {
         (st.st_size, st.st_blocks) = (0, 0);
         if let ProcFile::Task = file {
@@ -947,8 +955,8 @@ pub fn utimensat(dirfd: u64, path: u64, times: u64, flags: u64) -> Result<u64> {
     let mut n = fs::change(&inode);
     match nsec as u32 {
         UTIME_OMIT => {}
-        UTIME_NOW => n.dinode.mtime = crate::time::realtime_ns(),
-        _ => n.dinode.mtime = secs.saturating_mul(SEC as i64).saturating_add(nsec), // clamped, as Linux's
+        UTIME_NOW => n.stat.mtime = crate::time::realtime_ns(),
+        _ => n.stat.mtime = secs.saturating_mul(SEC as i64).saturating_add(nsec), // clamped, as Linux's
     }
     Ok(0)
 }
@@ -962,7 +970,7 @@ pub fn utimes(path: u64, times: u64) -> Result<u64> {
         // The second timeval: modification.
         _ => crate::time::timeval(times + size_of::<timeval>() as u64)?.unwrap() as i64,
     };
-    fs::change(&inode).dinode.mtime = mtime;
+    fs::change(&inode).stat.mtime = mtime;
     Ok(0)
 }
 

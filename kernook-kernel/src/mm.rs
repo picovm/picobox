@@ -409,7 +409,7 @@ pub fn page_fault(addr: u64, write: bool) -> core::result::Result<(), u32> {
             let frame = inode.page_for_write(at / PAGE).ok_or(SIGBUS)?;
             frame::get(frame);
             paging::set_entry(e, page, frame, v.prot);
-        } else if !write && inode.page(at / PAGE).is_none() && at < inode.dinode.size {
+        } else if !write && inode.page(at / PAGE).is_none() && at < inode.stat.size {
             // A private read of a hole: the file's page, made now and
             // mapped in place, so a later write through a shared mapping
             // shows here, as on Linux (Wine's session memory). A file in

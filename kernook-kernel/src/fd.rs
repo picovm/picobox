@@ -364,7 +364,7 @@ fn record_lock(f: &OpenFile, cmd: u32, arg: u64) -> Result<u64> {
         (SEEK_SET, _) => 0,
         (SEEK_CUR, Target::File { pos, .. } | Target::Dir { pos, .. }) => *pos,
         (SEEK_CUR, _) => 0, // a stream's, never locked
-        (SEEK_END, _) => f.inode().map_or(0, |inode| inode.borrow().dinode.size),
+        (SEEK_END, _) => f.inode().map_or(0, |inode| inode.borrow().stat.size),
         _ => return Err(EINVAL),
     };
     // A negative length is the bytes before; 0 is to the end, however far.

@@ -43,19 +43,22 @@ a terminal); the mode holds the type (`from_lower` takes the kind from
 it). A Unix socket's name (bind's) is `Body::Socket`, holding its
 socket weakly: a connect follows the name wherever it goes (renamed,
 linked), a closed socket's name is a dead link (ECONNREFUSED, as
-Linux's), and it opens as nothing (ENXIO, as Linux's). An inode holds its number and its `Dinode`, an
-image inode's copied whole from the metadata when it is made, a new
-inode's set then: its mode and ids (`perm`, a place in the table of
-distinct (mode, uid, gid), below), link count, and time, a
-file's first page in the image (`off`) and its length (`size`), a
-symlink's target's length, a directory's children in the metadata,
-which stay as the metadata has them (none for a directory the program
-made), and the image's directory of it (`parent`: a directory's is read,
-for its `..` and the inode made for a directory nobody holds yet,
-`Found::into_dir` and `Found::parent`; a file's is written by the
-importer and never read, since a file's path comes from its inode's
-`parent`, the directory it was found in), so stat reads one `Dinode` whatever
-made it. The `Dinode` is 32 bytes, 128 a page: its mode, uid, and gid
+Linux's), and it opens as nothing (ENXIO, as Linux's). An inode holds its number and its `Stat`
+(`meta::Stat`, the `Dinode`'s first 24 bytes: one shape in the image
+and in memory), an image inode's copied from its dinode when it is made, a new inode's set then: its mode and ids (`perm`, a place in the
+table of distinct (mode, uid, gid), below), link count, time, and size (a
+file's or a symlink's length, a directory's count of children in the
+metadata, which stay as the metadata has them: none for a directory the
+program made), so stat reads one `Stat` whatever made it (`file::stat`).
+The rest of a dinode is the body's where it needs it: a lower file's
+first page in the image (`Pages::Lower`), a directory's first child
+dentry (`Dir`), a device's number (`Body::Dev`; a terminal's is
+`Body::Terminal`'s). A dinode's `parent` stays in the metadata: an
+inode's parent is its `Name` (below), and a directory nobody holds is as
+the image has it, never moved (one moved is held by its new parent's
+names), so its `..`, and the inode made for it, read its dinode's
+(`Found::into_dir`, `Found::parent`); a file's is written by the importer
+and never read. The `Dinode` is 32 bytes (its `Stat`, `off`, `parent`), 128 a page: its mode, uid, and gid
 are one `u32`, a place in a table of each distinct (mode, uid, gid), as
 an image has few (13 to 27 the benchmark images': metadata -10 to
 -11%). One table for the lower and the upper (`fs::PERMS`): the
@@ -160,9 +163,9 @@ file at its first change from the image, and a directory at its (a name
 added or removed, its time: `name_it` and `unname` go through
 `change`), is held by its slot too (`Inode::keep`), until its last name goes (a directory, its
 one name): a change goes through one of two places, `copy_up` for its
-data and `fs::change` for its dinode (mode, ids, time, count of names),
+data and `fs::change` for its stat (mode, ids, time, count of names),
 and in a debug build an inode freed unkept that differs from the image's
-(its dinode, pages copied up, or a directory's changed names) panics, so
+(its stat, pages copied up, or a directory's changed names) panics, so
 a path that forgot is caught. The last 16 image directories made are held
 a while (`fs::RECENT`): fts (rm -rf, find) opens each directory it reads
 twice, closing the first fd before the second, and each was made twice
@@ -203,8 +206,8 @@ in them as it is looked up, below) are in the metadata, from our
 layer over every image's (`import::ours`, `images.md`), its /dev and
 /proc opaque, so an image's own names there are hidden, as docker's
 mounts hide them: boot names nothing. A device is an inode of type
-`S_IFCHR`, its number in `off` (stat's `st_rdev`), which `from_lower`
-makes a device inode whose reads that number chooses
+`S_IFCHR`, its number in its dinode's `off` (stat's `st_rdev`), which
+`from_lower` makes a device inode (`Body::Dev`) whose reads that number chooses
 (`pseudo::dev_read`). Boot only reads /proc's and /proc/self's inode
 numbers from the metadata (`pseudo::init_proc`). The devices
 seek to 0, as Linux's do (Python's `open(os.devnull, "r+b")` checks that
@@ -229,7 +232,7 @@ fixed at the open), or an object no path names, which has no inode, no
 dinode, and no inode number of the tree's: a VMM channel's end (fd 0 to
 2's), a pipe's end, a socket, a pseudo-terminal's end, an eventfd, or an
 epoll, each kind's state its own. An object's fstat is made from its kind, as
-Linux's anonymous inode answers (`OpenFile::object_dinode`): a channel a
+Linux's anonymous inode answers (`OpenFile::object_stat`): a channel a
 pipe of its own (`S_IFIFO` 0600, its link `pipe:[N]`), a pipe's end its
 pipe's (`S_IFIFO` 0600, one number for both its ends, as Linux's: given
 from a counter of its own as the pipe is made, `file::object_ino`, from
@@ -633,7 +636,7 @@ Three kinds of state, by where they live:
 | | What | In a commit | In a checkpoint |
 |---|---|---|---|
 | **Lower** | in the image and never changed: an inode's number and type (chmod can't change `S_IFMT`, so a lower dentry's `ty` holds while it is visible), a file's extent, a symlink's target (a new target is a new symlink, so symlinks are never copied), a lower directory's first parent | no | no |
-| **Upper** | the run's file-system content, copied up from the lower or created: the 32-byte record copied once (its perm, nlink, mtime, size), a file's contents copied up whole, a directory's names as a delta (a flag byte per lower name removed, and a map of the names added), new inodes and their data | yes | yes |
+| **Upper** | the run's file-system content, copied up from the lower or created: the 32-byte record's `Stat` copied once, whole (its perm, nlink, mtime, size), a file's contents copied up whole, a directory's names as a delta (a flag byte per lower name removed, and a map of the names added), new inodes and their data | yes | yes |
 | **Runtime** | running processes' state: an in-memory inode's count of holders (which decides its life), opens, mappings, cwd and root, deleted-but-open; open files (position, flags, cursor); fd tables; pipes, sockets, eventfd, epoll, special files' objects; frames and mappings; caches (`/proc`, hints, `INODES`) | no | yes |
 
 An in-memory inode must exist when its file has upper state or is
@@ -669,7 +672,7 @@ again). The measurement chose it over one ordered map from a name to a
 inode or a whiteout, a layer's directory exactly, which costs more on
 real commands for fewer lines. An opaque directory stores nothing: rmdir then mkdir names
 a new inode whose lower range is empty. What is shared between the
-layers is the `Dinode` record (whole, since stage 2) and the meaning of a
+layers is the `Stat` (the record's perm, nlink, mtime, and size) and the meaning of a
 directory and of a file's data, not the containers: the lower one is
 packed and sorted, read in place; the upper takes inserts, removals, and renames. A layer written
 from the upper (`nook commit`, (5)) derives what it needs at the walk:

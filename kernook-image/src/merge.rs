@@ -1,7 +1,7 @@
 //! An image's layers merged, as the OCI image spec merges them, into its
 //! metadata (`meta`): once, on the host, when the image is imported.
 
-use crate::meta::{Dinode, Meta, Perm, Tables, fits};
+use crate::meta::{Dinode, Meta, Perm, Stat, Tables, fits};
 use crate::{IMPLIED, OPAQUE, PAGE, S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, layer};
 use kernook_abi::HUGE_PAGE_SIZE;
 use std::collections::HashMap;
@@ -179,7 +179,7 @@ pub fn write_meta(layers: &[impl Deref<Target = [u8]>], mut out: impl Write) -> 
     let mut parents = vec![0; tree.len()];
     for (i, &(name, ref m)) in tree.iter().enumerate() {
         if let Some(&ino) = inodes.get(&m.at) {
-            t.dinodes[ino as usize].nlink += 1;
+            t.dinodes[ino as usize].stat.nlink += 1;
             t.dentry(name, ino);
             continue;
         }
@@ -195,11 +195,12 @@ pub fn write_meta(layers: &[impl Deref<Target = [u8]>], mut out: impl Write) -> 
                 parents[children[i].clone()].fill(ino);
                 (2 + fits(dirs), fits(children[i].start), kids.len() as u64)
             }
-            S_IFLNK => (1, t.name(layers[m.at.0].target(own)), own.size),
-            _ => (1, fits(bases[m.at.0] + own.off as u64), own.size),
+            S_IFLNK => (1, t.name(layers[m.at.0].target(own)), own.stat.size),
+            _ => (1, fits(bases[m.at.0] + own.off as u64), own.stat.size),
         };
         let perm = t.perm(Perm { mode: perm.mode & !(OPAQUE | IMPLIED), ..*perm });
-        t.inode(Dinode { perm, nlink, off, parent: parents[i], size, mtime: shown.mtime });
+        let stat = Stat { perm, nlink, mtime: shown.stat.mtime, size };
+        t.inode(Dinode { stat, off, parent: parents[i] });
         inodes.insert(m.at, ino);
         t.dentry(name, ino);
     }

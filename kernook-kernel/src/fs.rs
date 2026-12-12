@@ -19,7 +19,7 @@ use alloc::vec::Vec;
 use core::cell::{RefCell, RefMut};
 use core::mem::ManuallyDrop;
 use core::ops::{Bound, Range};
-use kernook_image::meta::{Dinode, Meta, Perm, key};
+use kernook_image::meta::{Dentry, Dinode, Meta, Perm, Stat, key};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
@@ -27,19 +27,20 @@ pub type InodeRef = Rc<RefCell<Inode>>;
 
 pub struct Inode {
     pub ino: u64,
-    /// The metadata's form of it (its `Dinode`), an image inode's copied whole from there:
-    /// its mode and ids (by their index in `PERMS`), its count of names (a directory's: its name, its
-    /// ".", and each subdirectory's ".."); its last change (written, truncated, or,
-    /// for a directory, a name added or removed; atime and ctime say the
-    /// same); a file's first page in the image (`off`, none for a new
-    /// file) and its length; a symlink's target's length; a directory's
-    /// children in the metadata (none for a new one), which stay as they are.
-    pub dinode: Dinode,
+    /// What stat says of it, an image inode's copied from its dinode: its
+    /// mode and ids (by their index in `PERMS`), its count of names (a
+    /// directory's: its name, its ".", and each subdirectory's ".."); its
+    /// last change (written, truncated, or, for a directory, a name added
+    /// or removed; atime and ctime say the same); a file's or a symlink's
+    /// length; a directory's number of children in the metadata (none for
+    /// a new one), which stay as they are.
+    pub stat: Stat,
     /// Where its name is (`Name`).
     name: Name,
     /// Whether its slot in `INODES` holds a count of it too, so that it
     /// lives on: an image inode once changed (`keep`), a directory's names
-    /// or time too, until its last name goes.
+    /// or time too, until its last name goes. Here, not in the slot: a
+    /// slot is a pointer, 8 bytes, with no room but a tag in its low bits.
     kept: bool,
     pub body: Body,
 }
@@ -53,15 +54,15 @@ pub enum Body {
     /// Its target: an image symlink's borrowed from the metadata, not copied.
     Symlink(Cow<'static, [u8]>),
     Dir(Dir),
-    /// A device: its number is its dinode's `off` (`pseudo::dev_read`).
-    Dev,
+    /// A device, by its number (`st_rdev`, `pseudo::dev_read`).
+    Dev(u32),
     /// A file of /proc the kernel answers when it is used (/proc/self's for
     /// the process using it).
     Proc(ProcFile),
     /// A named pipe (mknod, mkfifo): opening it gives an end of its pipe.
     Fifo(crate::pipe::PipeRef),
-    /// /dev/pts/N: opening it gives its terminal end.
-    Terminal(alloc::rc::Weak<RefCell<crate::pty::Pty>>),
+    /// /dev/pts/N, and its device number: opening it gives its terminal end.
+    Terminal(alloc::rc::Weak<RefCell<crate::pty::Pty>>, u32),
     /// A Unix socket's name (bind's): connects find the socket through it,
     /// wherever the name goes (renamed, linked); a closed one's is dead.
     Socket(alloc::rc::Weak<RefCell<crate::socket::Socket>>),
@@ -86,12 +87,14 @@ enum Name {
     None,
 }
 
-/// A directory: its children in the metadata (its inode's dinode's, sorted by
-/// name, read in place; their inodes, once made, are `INODES`'), and the
+/// A directory: its children in the metadata (sorted by name, read in
+/// place: `Inode::image`; their inodes, once made, are `INODES`'), and the
 /// program's changes, made when first needed, so that an inode stays in a
 /// 128-byte block.
 #[derive(Default)]
 pub struct Dir {
+    /// Its first child's dentry in the metadata (its count is its size).
+    first: u32,
     /// The image name last looked up, by position: looked up again first.
     hint: u32,
     changes: Option<Box<Changes>>,
@@ -173,27 +176,31 @@ impl Dir {
         self.changes.as_ref().is_some_and(|c| c.is_gone(at))
     }
 
-    /// Mark the image's name `at` among `dinode`'s children removed, or
+    /// Its children in the metadata, `stat` its inode's.
+    fn image(&self, stat: &Stat) -> &'static [Dentry] {
+        &META.get().dentries[self.first as usize..][..stat.size as usize]
+    }
+
+    /// Mark the image's name `at` among its `children` ones removed, or
     /// there again.
-    fn set_gone(&mut self, dinode: &Dinode, at: usize, gone: bool) {
+    fn set_gone(&mut self, children: usize, at: usize, gone: bool) {
         let changes = self.changes.get_or_insert_default();
-        changes.gone.resize(dinode.children(), false);
+        changes.gone.resize(children, false);
         changes.gone[at] = gone;
     }
 
-    /// Its names in order, after `after` (`dinode` is its inode's): each
-    /// one's name, inode, and type, mode's `S_IFMT` bits (an image name's
-    /// from its dentry, making no inode).
+    /// Its names in order, after `after` (`image` its inode's): each one's
+    /// name, inode, and type, mode's `S_IFMT` bits (an image name's from
+    /// its dentry, making no inode).
     pub fn list<'a>(
         &'a self,
-        dinode: &Dinode,
+        image: &'static [Dentry],
         after: Option<&[u8]>,
     ) -> impl Iterator<Item = (&'a [u8], u64, u32)> + use<'a> {
         let meta: &'static Meta = META.get();
-        let image = meta.children(dinode);
         // The image's names past `after`: from the one after it, or from
         // where it would be if it isn't one of them.
-        let skip = match after.map(|name| meta.search(dinode, name)) {
+        let skip = match after.map(|name| meta.search(image, name)) {
             None => 0,
             Some(Ok(at)) => at + 1,
             Some(Err(at)) => at,
@@ -232,12 +239,12 @@ impl Dir {
 /// start: one or the other, never both. Its frames are freed when it is
 /// deleted (shared anonymous memory's when its last mapping goes), its
 /// image pages never. A page's bytes past the end are zeros; a page it has
-/// none of reads as zeros. Where its pages in the image start, and its
-/// length, are its inode's dinode's (`off`, `size`): the inode's methods below
-/// read and write it.
+/// none of reads as zeros. Its length is its inode's (`stat.size`): the
+/// inode's methods below read and write it.
 pub enum Pages {
-    /// A lower file's: its pages in the image, as many as its size has.
-    Lower,
+    /// A lower file's: its pages in the image from this one, as many as its
+    /// size has.
+    Lower(u32),
     /// Each page's frame, 0 for none (frame 0 is the boot page tables').
     Upper(Vec<u64>),
 }
@@ -254,14 +261,9 @@ impl Inode {
         data
     }
 
-    /// Its page `index` in the image, which it has.
-    fn image_page(&self, index: u64) -> u64 {
-        frame::ram() + (self.dinode.off as u64 + index) * PAGE
-    }
-
     /// Copy what is at `off` into `out`, up to the end; how much.
     pub fn read(&self, off: u64, out: &mut [u8]) -> usize {
-        read_pages(self.dinode.size, off, out, |index| self.page(index))
+        read_pages(self.stat.size, off, out, |index| self.page(index))
     }
 
     /// Its frames, a lower file's first made: its first `len` bytes (all,
@@ -270,14 +272,14 @@ impl Inode {
     /// lower, if RAM can't hold them.
     fn copy_up(&mut self, len: u64) -> Option<&mut Vec<u64>> {
         self.keep();
-        if let Pages::Lower = self.data() {
-            let pages = self.dinode.size.min(len).div_ceil(PAGE);
+        if let Pages::Lower(first) = *self.data() {
+            let pages = self.stat.size.min(len).div_ceil(PAGE);
             if frame::free_bytes() < pages * PAGE {
                 return None;
             }
             let copy = |index| {
                 let frame = frame::alloc_to_overwrite();
-                frame::bytes(frame).copy_from_slice(frame::bytes(self.image_page(index)));
+                frame::bytes(frame).copy_from_slice(frame::bytes(image_page(first, index)));
                 frame
             };
             *self.data_mut() = Pages::Upper((0..pages).map(copy).collect());
@@ -305,8 +307,8 @@ impl Inode {
                 frame::put(core::mem::take(frame));
             }
         }
-        self.dinode.size = len;
-        self.dinode.mtime = crate::time::realtime_ns();
+        self.stat.size = len;
+        self.stat.mtime = crate::time::realtime_ns();
         Ok(())
     }
 
@@ -315,7 +317,7 @@ impl Inode {
     /// where a program's page ends the run (no RAM is kept back for the
     /// steps after it: no task has needed one).
     pub fn page_for_write(&mut self, index: u64) -> Option<u64> {
-        let frames = self.copy_up(self.dinode.size)?;
+        let frames = self.copy_up(self.stat.size)?;
         let index = index as usize;
         // The map's slots up to the page are heap, whose growth past RAM
         // ends the run: a write far past the data (a sparse file) is ENOSPC
@@ -339,8 +341,8 @@ impl Inode {
     /// Its first page in the image and how many of its pages are there: 0
     /// for a file changed or new.
     pub fn lower_extent(&self) -> (u32, u32) {
-        let n = if let Pages::Lower = self.data() { self.dinode.size.div_ceil(PAGE) } else { 0 };
-        (self.dinode.off, n as u32)
+        let Pages::Lower(first) = *self.data() else { return (0, 0) };
+        (first, self.stat.size.div_ceil(PAGE) as u32)
     }
 
     /// Page `index`, if the file has it: in the image, or a frame.
@@ -350,12 +352,17 @@ impl Inode {
 
     /// `page`, its kind checked once for many pages (a fault's around).
     pub fn pages(&self) -> impl Fn(u64) -> Option<u64> + '_ {
-        let (data, image, size) = (self.data(), self.image_page(0), self.dinode.size);
-        move |index| match data {
-            Pages::Lower => (index * PAGE < size).then_some(image + index * PAGE),
-            Pages::Upper(frames) => frames.get(index as usize).copied().filter(|&f| f != 0),
+        let (data, size) = (self.data(), self.stat.size);
+        move |index| match *data {
+            Pages::Lower(first) => (index * PAGE < size).then(|| image_page(first, index)),
+            Pages::Upper(ref frames) => frames.get(index as usize).copied().filter(|&f| f != 0),
         }
     }
+}
+
+/// Page `index` in the image of a lower file whose pages start at `first`.
+fn image_page(first: u32, index: u64) -> u64 {
+    frame::ram() + (first as u64 + index) * PAGE
 }
 
 /// `Inode::read` into the program's memory: the inode is borrowed to find
@@ -363,7 +370,7 @@ impl Inode {
 /// this same file not touched yet, whose fault borrows it (`mm::page_fault`;
 /// in the closure, the borrow ends before the copy).
 pub fn read(inode: &InodeRef, off: u64, out: &mut [u8]) -> usize {
-    let size = inode.borrow().dinode.size;
+    let size = inode.borrow().stat.size;
     read_pages(size, off, out, |index| inode.borrow().page(index))
 }
 
@@ -403,9 +410,9 @@ pub fn write(inode: &InodeRef, off: u64, bytes: &[u8]) -> Result<usize> {
     if done == 0 {
         return Err(ENOSPC);
     }
-    let dinode = &mut inode.borrow_mut().dinode;
-    dinode.size = dinode.size.max(off + done as u64);
-    dinode.mtime = crate::time::realtime_ns();
+    let stat = &mut inode.borrow_mut().stat;
+    stat.size = stat.size.max(off + done as u64);
+    stat.mtime = crate::time::realtime_ns();
     Ok(done)
 }
 
@@ -488,14 +495,14 @@ pub fn init(meta: Meta<'static>, inodes: &'static mut [Slot]) {
 /// An inode made of the metadata's dinode `dino`, found by `dentry`, in `INODES`.
 fn from_lower(dino: u32, name: Name) -> InodeRef {
     let meta = *META.get();
-    let dinode = meta.dinodes[dino as usize];
-    let body = match perm(dinode.perm).mode & S_IFMT {
-        S_IFDIR => Body::Dir(Dir::default()),
-        S_IFLNK => Body::Symlink(meta.target(&dinode).into()),
-        S_IFCHR => Body::Dev,
-        _ => Body::File(Pages::Lower),
+    let dinode = &meta.dinodes[dino as usize];
+    let body = match perm(dinode.stat.perm).mode & S_IFMT {
+        S_IFDIR => Body::Dir(Dir { first: dinode.off, ..Dir::default() }),
+        S_IFLNK => Body::Symlink(meta.target(dinode).into()),
+        S_IFCHR => Body::Dev(dinode.off),
+        _ => Body::File(Pages::Lower(dinode.off)),
     };
-    let n = Inode { ino: ino_of(dino), dinode, name, kept: false, body };
+    let n = Inode { ino: ino_of(dino), stat: dinode.stat, name, kept: false, body };
     let inode = Rc::new(RefCell::new(n));
     INODES.get()[dino as usize] = core::ptr::NonNull::new(Rc::as_ptr(&inode).cast_mut());
     if is_dir(&inode) {
@@ -522,16 +529,16 @@ fn new_owned(perm: Perm, body: Body) -> InodeRef {
     let size = if let Body::Symlink(target) = &body { target.len() as u64 } else { 0 };
     let perm = perm_at(perm);
     let mtime = crate::time::realtime_ns();
-    let dinode = Dinode { perm, nlink, mtime, size, ..Dinode::default() };
+    let stat = Stat { perm, nlink, mtime, size };
     let ino = *NEXT_INO.get();
-    Rc::new(RefCell::new(Inode { ino, dinode, name: Name::None, kept: false, body }))
+    Rc::new(RefCell::new(Inode { ino, stat, name: Name::None, kept: false, body }))
 }
 
-/// An object's inode for a walk (`Body::Object`): its number and dinode
-/// its fstat's, so that its stat is.
-pub fn object_inode(ino: u64, dinode: Dinode, file: crate::file::OpenFileRef) -> InodeRef {
+/// An object's inode for a walk (`Body::Object`): its number and stat its
+/// fstat's.
+pub fn object_inode(ino: u64, stat: Stat, file: crate::file::OpenFileRef) -> InodeRef {
     let body = Body::Object(file);
-    Rc::new(RefCell::new(Inode { ino, dinode, name: Name::None, kept: false, body }))
+    Rc::new(RefCell::new(Inode { ino, stat, name: Name::None, kept: false, body }))
 }
 
 impl Drop for Inode {
@@ -546,15 +553,15 @@ impl Drop for Inode {
             // One not kept is made again as the image has it: a change made
             // without keeping it (`change`, `copy_up`) would be lost.
             // (A closure, so that a release build reads nothing.)
-            let image = || META.get().dinodes[slot_of(self.ino)];
+            let image = || META.get().dinodes[slot_of(self.ino)].stat;
             let copied = match &self.body {
                 Body::File(Pages::Upper(frames)) => !frames.is_empty(),
                 Body::Dir(dir) => dir.changes.is_some(),
                 _ => false,
             };
             // One whose last name is gone is never found again.
-            let found = self.dinode.nlink > 0 && !self.kept;
-            debug_assert!(!found || (self.dinode == image() && !copied), "{} lost", self.ino);
+            let found = self.stat.nlink > 0 && !self.kept;
+            debug_assert!(!found || (self.stat == image() && !copied), "{} lost", self.ino);
             *slot = None;
         }
         // Parents held only by their child (a deep tree removed from the
@@ -575,7 +582,7 @@ pub fn is_dir(inode: &InodeRef) -> bool {
     inode.borrow().mode() & S_IFMT == S_IFDIR
 }
 
-/// `inode`'s dinode to change (its mode, ids, time, or count of names):
+/// `inode`'s stat to change (its mode, ids, time, or count of names):
 /// an image inode's kept from now on.
 pub fn change(inode: &InodeRef) -> RefMut<'_, Inode> {
     let mut n = inode.borrow_mut();
@@ -585,7 +592,7 @@ pub fn change(inode: &InodeRef) -> RefMut<'_, Inode> {
 
 impl Inode {
     pub fn perm(&self) -> Perm {
-        perm(self.dinode.perm)
+        perm(self.stat.perm)
     }
 
     pub fn mode(&self) -> u32 {
@@ -594,16 +601,16 @@ impl Inode {
 
     /// Its mode and owner now `perm` (an inode to change: `change`'s).
     pub fn set_perm(&mut self, perm: Perm) {
-        self.dinode.perm = perm_at(perm);
+        self.stat.perm = perm_at(perm);
     }
 
-    /// An image inode at its first change from the image's dinode or data:
+    /// An image inode at its first change from the image's stat or data:
     /// kept from now on by a count its slot holds, as it can't be made
     /// again (The kernel's own, past the image's, are their directory's).
     /// Not once its last name is gone: then it lives while held.
     pub fn keep(&mut self) {
         if !self.kept
-            && self.dinode.nlink > 0
+            && self.stat.nlink > 0
             && let Some(Some(slot)) = INODES.get().get(slot_of(self.ino))
         {
             self.kept = true;
@@ -611,12 +618,11 @@ impl Inode {
         }
     }
 
-    /// A directory's inode and `Dir`.
-    fn dir(&mut self) -> Result<(&Dinode, &mut Dir)> {
-        match self {
-            Inode { dinode, body: Body::Dir(dir), .. } => Ok((dinode, dir)),
-            _ => Err(ENOTDIR),
-        }
+    /// A directory's children in the metadata (`Dir::image`); none for
+    /// anything else.
+    pub fn image(&self) -> &'static [Dentry] {
+        let Body::Dir(dir) = &self.body else { return &[] };
+        dir.image(&self.stat)
     }
 
     /// A directory's names in order, after `after` (`Dir::list`).
@@ -625,7 +631,7 @@ impl Inode {
         after: Option<&[u8]>,
     ) -> Result<impl Iterator<Item = (&'a [u8], u64, u32)> + use<'a>> {
         let Body::Dir(dir) = &self.body else { return Err(ENOTDIR) };
-        Ok(dir.list(&self.dinode, after))
+        Ok(dir.list(self.image(), after))
     }
 }
 
@@ -692,7 +698,7 @@ impl Found {
     pub fn mode(&self) -> u32 {
         match *self {
             Found::Inode(ref inode) => inode.borrow().mode(),
-            Found::Lower { dino, .. } => perm(dinode(dino).perm).mode,
+            Found::Lower { dino, .. } => perm(dinode(dino).stat.perm).mode,
         }
     }
 
@@ -744,31 +750,32 @@ enum Spot {
 fn lookup_one(dir: &Found, name: &[u8]) -> Option<(Spot, Option<Found>)> {
     let key = key(name);
     let mut n;
-    let (dinode, d, hint) = match *dir {
+    let (first, children, d, hint) = match *dir {
         Found::Inode(ref inode) => {
             n = inode.borrow_mut();
-            let Inode { dinode, body: Body::Dir(d), .. } = &mut *n else { return None };
+            let Inode { stat, body: Body::Dir(d), .. } = &mut *n else { return None };
             let added = d.changes.as_ref().and_then(|c| c.added.get(&(key, name) as &dyn Named));
             if let Some(inode) = added {
                 return Some((Spot::Upper, Some(Found::Inode(inode.clone()))));
             }
-            let Dir { hint, changes } = d;
-            (&*dinode, changes.as_deref(), hint)
+            let children = d.image(stat);
+            let Dir { first, hint, changes } = d;
+            (*first, children, changes.as_deref(), hint)
         }
         Found::Lower { dino, .. } if dir.is_dir() => {
             let (of, hint) = &mut HINTS.get()[dino as usize % HINTS_LEN];
             if *of != dino {
                 (*of, *hint) = (dino, u32::MAX);
             }
-            (dinode(dino), None, hint)
+            let dinode = dinode(dino);
+            (dinode.off, META.get().children(dinode), None, hint)
         }
         Found::Lower { .. } => return None,
     };
     let meta: &'static Meta = META.get();
-    let children = meta.children(dinode);
     let at = match children.get(*hint as usize).filter(|e| meta.order(e, key, name).is_eq()) {
         Some(_) => Ok(*hint as usize),
-        None => meta.search(dinode, name),
+        None => meta.search(children, name),
     };
     let Ok(at) = at else { return Some((Spot::Upper, None)) };
     let spot = Spot::Lower(at as u32);
@@ -777,7 +784,7 @@ fn lookup_one(dir: &Found, name: &[u8]) -> Option<(Spot, Option<Found>)> {
     }
     *hint = at as u32;
     let e = &children[at];
-    Some((spot, Some(lower(e.dino(), dinode.off + at as u32, e.ty()))))
+    Some((spot, Some(lower(e.dino(), first + at as u32, e.ty()))))
 }
 
 /// The image name last looked up in a directory none holds, by its
@@ -813,17 +820,17 @@ fn name_it(dir: &InodeRef, bytes: &[u8], spot: Spot, inode: InodeRef) {
     inode.borrow_mut().name = Name::In { dir: dir.clone(), entry: 0 };
     // A change, so an image directory's kept (`change`).
     let mut n = change(dir);
-    n.dinode.mtime = crate::time::realtime_ns();
+    n.stat.mtime = crate::time::realtime_ns();
     if is_dir(&inode) {
-        n.dinode.nlink += 1;
+        n.stat.nlink += 1;
     }
-    let (dinode, d) = n.dir().unwrap();
+    let Inode { stat, body: Body::Dir(d), .. } = &mut *n else { unreachable!("a directory") };
     let ino = inode.borrow().ino;
     match spot {
         // Its own image name (renamed away and back): there again, its
         // inode still in `INODES`, as an inode with no names left isn't linked.
-        Spot::Lower(at) if ino_of(META.get().children(dinode)[at as usize].dino()) == ino => {
-            d.set_gone(dinode, at as usize, false)
+        Spot::Lower(at) if ino_of(d.image(stat)[at as usize].dino()) == ino => {
+            d.set_gone(stat.size as usize, at as usize, false)
         }
         _ => {
             drop(d.changes.get_or_insert_default().added.insert((key(bytes), bytes.into()), inode))
@@ -835,13 +842,13 @@ fn name_it(dir: &InodeRef, bytes: &[u8], spot: Spot, inode: InodeRef) {
 /// `is_dir`: its time now.
 fn unname(dir: &InodeRef, name: &[u8], spot: Spot, is_dir: bool) {
     let mut n = change(dir); // as name_it's
-    n.dinode.mtime = crate::time::realtime_ns();
+    n.stat.mtime = crate::time::realtime_ns();
     if is_dir {
-        n.dinode.nlink -= 1;
+        n.stat.nlink -= 1;
     }
-    let (dinode, d) = n.dir().unwrap();
+    let Inode { stat, body: Body::Dir(d), .. } = &mut *n else { unreachable!("a directory") };
     match spot {
-        Spot::Lower(at) => d.set_gone(dinode, at as usize, true),
+        Spot::Lower(at) => d.set_gone(stat.size as usize, at as usize, true),
         _ => drop(d.changes.as_mut().unwrap().added.remove(&(key(name), name) as &dyn Named)),
     }
 }
@@ -1118,7 +1125,7 @@ fn free(w: &Walk) -> Result<Spot> {
 
 /// Whether `dir` is a directory removed (rmdir counts its names 0).
 fn removed(dir: &Found) -> bool {
-    matches!(dir, Found::Inode(dir) if dir.borrow().dinode.nlink == 0)
+    matches!(dir, Found::Inode(dir) if dir.borrow().stat.nlink == 0)
 }
 
 /// Remove the walk's last name: a directory (which must be empty) if
@@ -1129,7 +1136,7 @@ pub fn remove(w: &Walk, want_dir: bool) -> Result<()> {
     if let Some(found @ &Found::Lower { dino, .. }) = w.found.as_ref()
         && !want_dir
         && !found.is_dir()
-        && dinode(dino).nlink == 1
+        && dinode(dino).stat.nlink == 1
     {
         unname(&w.dir(), w.name, w.spot?, false);
         return Ok(());
@@ -1147,8 +1154,8 @@ pub fn remove(w: &Walk, want_dir: bool) -> Result<()> {
     // A directory has one name, whatever its count says: none now. Its
     // last name gone, a kept image inode's slot lets go of it: it lives
     // while held, and a change through an fd takes no count again (`keep`).
-    n.dinode.nlink = if matches!(n.body, Body::Dir(_)) { 0 } else { n.dinode.nlink - 1 };
-    if n.dinode.nlink > 0 {
+    n.stat.nlink = if matches!(n.body, Body::Dir(_)) { 0 } else { n.stat.nlink - 1 };
+    if n.stat.nlink > 0 {
         n.keep();
     } else if core::mem::take(&mut n.kept) {
         unsafe { Rc::decrement_strong_count(Rc::as_ptr(inode)) };
@@ -1164,11 +1171,11 @@ pub fn link(inode: &InodeRef, w: &Walk) -> Result<()> {
     }
     // One whose names are all gone, though open, stays gone, as on Linux
     // (no O_TMPFILE here).
-    if inode.borrow().dinode.nlink == 0 {
+    if inode.borrow().stat.nlink == 0 {
         return Err(ENOENT);
     }
     name_it(&w.dir(), w.name, spot, inode.clone());
-    change(inode).dinode.nlink += 1;
+    change(inode).stat.nlink += 1;
     Ok(())
 }
 
@@ -1244,11 +1251,11 @@ fn push_name(path: &mut Vec<u8>, parent: &InodeRef, inode: &InodeRef) {
     let (p, n) = (parent.borrow(), inode.borrow());
     let Body::Dir(d) = &p.body else { unreachable!() };
     let Name::In { entry, .. } = n.name else { unreachable!("named: it has a parent") };
-    let (meta, at) = (META.get(), entry.wrapping_sub(p.dinode.off) as usize);
-    let found = meta.children(&p.dinode).get(at).filter(|_| !d.is_gone(at));
+    let at = entry.wrapping_sub(d.first) as usize;
+    let found = p.image().get(at).filter(|_| !d.is_gone(at));
     // Named here since, or that name gone: another name here for it.
     let walk = || p.names(None).unwrap().find(|&(_, ino, _)| ino == n.ino).map(|(name, ..)| name);
-    path.extend_from_slice(found.map(|e| meta.name(e)).or_else(walk).unwrap_or(b"(deleted)"));
+    path.extend_from_slice(found.map(|e| META.get().name(e)).or_else(walk).unwrap_or(b"(deleted)"));
 }
 
 /// Where exec found a program: its directory and its name there, for
@@ -1277,7 +1284,7 @@ pub fn program_path(Program { file, name }: &Program) -> Vec<u8> {
         path.push(b'/');
     }
     path.extend_from_slice(&name.name);
-    if file.borrow().dinode.nlink == 0 {
+    if file.borrow().stat.nlink == 0 {
         path.extend_from_slice(b" (deleted)");
     }
     path

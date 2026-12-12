@@ -11,7 +11,7 @@ use linux_raw_sys::general::*;
 
 // ## Devices
 
-/// A read of device `number` (its dinode's `off`), one of /dev's, which our
+/// A read of device `number` (`Body::Dev`'s), one of /dev's, which our
 /// layer over every image names (`import::ours`; an image's own devices
 /// aren't imported): zeros, random bytes, or the end.
 pub fn dev_read(number: u32, out: &mut [u8]) -> usize {
@@ -72,8 +72,8 @@ static PROC: Global<[u64; 2]> = Global::new([0; 2]);
 /// inode's is its place there, plus one): boot makes nothing for /proc.
 pub fn init_proc(meta: &Meta) {
     let child = |dir: u32, name: &[u8]| {
-        let dir = &meta.dinodes[dir as usize];
-        meta.children(dir)[meta.search(dir, name).unwrap()].dino()
+        let children = meta.children(&meta.dinodes[dir as usize]);
+        children[meta.search(children, name).unwrap()].dino()
     };
     let proc = child(meta.dentries[0].dino(), b"proc");
     *PROC.get() = [proc as u64 + 1, child(proc, b"self") as u64 + 1];

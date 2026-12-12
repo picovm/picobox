@@ -130,10 +130,11 @@ table has come near 16 MiB, the store's largest 1.71 MB) and its length
 its inode's place in the inodes (28 bits) and its type (the top 4, so a
 listing reads no inode; `Dentry::dino`, `ty`, `name_len` unpack them),
 and an
-inode (32 bytes) its mode, uid, and gid as a place in the
+inode (32 bytes) its `Stat` (24 bytes, the one the kernel's inodes keep):
+its mode, uid, and gid as a place in the
 metadata's table of each distinct (mode, uid, gid) (12 bytes each,
 after the inodes; an image has 13 to 27), link count, mtime (in ns, as the kernel keeps it: tar's
-seconds multiplied at import), size, where the data is (a device's
+seconds multiplied at import), and size; then where the data is (a device's
 number, `st_rdev`), and its directory (`parent`: a directory's one
 parent, anything else's first name's; for one variant, which kept
 no node to hold it); so a hard

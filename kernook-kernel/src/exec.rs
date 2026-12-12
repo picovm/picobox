@@ -145,7 +145,7 @@ fn find_program(cmd: &[u8], envp: &[Vec<u8>], search: bool) -> Result<(Program, 
 fn head(inode: &InodeRef) -> &'static [u8] {
     let inode = inode.borrow();
     let Body::File(_) = inode.body else { return &[] };
-    let len = inode.dinode.size.min(frame::PAGE) as usize;
+    let len = inode.stat.size.min(frame::PAGE) as usize;
     inode.page(0).map_or(&[], |page| &frame::bytes(page)[..len])
 }
 
@@ -174,10 +174,10 @@ fn parse(inode: InodeRef) -> Option<Elf> {
     let file = inode.borrow();
     let Body::File(_) = file.body else { return None };
     let h: elf64_hdr = read(&file, 0);
-    if file.dinode.size < size_of::<elf64_hdr>() as u64 || !h.e_ident.starts_with(b"\x7fELF\x02") {
+    if file.stat.size < size_of::<elf64_hdr>() as u64 || !h.e_ident.starts_with(b"\x7fELF\x02") {
         return None;
     }
-    let in_file = |end: Option<u64>| end.is_some_and(|end| end <= file.dinode.size);
+    let in_file = |end: Option<u64>| end.is_some_and(|end| end <= file.stat.size);
     let (size, n) = (h.e_phentsize as u64, h.e_phnum as u64);
     if !matches!(h.e_type as u32, ET_EXEC | ET_DYN)
         || size < size_of::<elf64_phdr>() as u64

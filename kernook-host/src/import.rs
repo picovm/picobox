@@ -195,7 +195,8 @@ mod tests {
 
     /// `dir`'s child `name` in `meta`, which must be there.
     fn child<'a>(meta: &Meta<'a>, dir: &Dinode, name: &[u8]) -> &'a Dentry {
-        &meta.children(dir)[meta.search(dir, name).unwrap()]
+        let children = meta.children(dir);
+        &children[meta.search(children, name).unwrap()]
     }
 
     /// Where one test builds its layout.
@@ -280,7 +281,7 @@ mod tests {
         let mut seen = Seen::default();
         view.check(&root(&view.layers()), 0, &mut seen);
         for (ino, names) in seen.names {
-            assert_eq!(view.meta().dinodes[ino as usize].nlink, names, "a file's link count");
+            assert_eq!(view.meta().dinodes[ino as usize].stat.nlink, names, "a file's link count");
         }
         view.check_parents();
         Ok(view)
@@ -330,7 +331,7 @@ mod tests {
         fn shown(&self, m: &Merged) -> (u32, u32, u32, i64) {
             let (inode, layer) = (self.inode(m.shown), self.layer(m.shown.0));
             let p = layer.perm(&inode);
-            (p.mode & !(OPAQUE | IMPLIED), p.uid, p.gid, inode.mtime)
+            (p.mode & !(OPAQUE | IMPLIED), p.uid, p.gid, inode.stat.mtime)
         }
 
         /// The metadata has `dir` (merged) as inode `ino`, and every directory
@@ -350,19 +351,20 @@ mod tests {
                 meta.children(at).iter().all(|e| e.ty() == meta.perm(meta.inode(e)).mode & S_IFMT)
             );
             let dirs = entries.iter().filter(|(_, m)| m.is_dir()).count();
-            assert_eq!(at.nlink as usize, 2 + dirs);
+            assert_eq!(at.stat.nlink as usize, 2 + dirs);
             for ((name, m), e) in entries.iter().zip(meta.children(at)) {
                 assert_eq!(*seen.inode_of.entry(m.at).or_insert(e.dino()), e.dino(), "{name}");
                 assert_eq!(*seen.at_of.entry(e.dino()).or_insert(m.at), m.at, "{name}");
                 let inode = meta.inode(e);
                 let p = meta.perm(inode);
-                assert_eq!((p.mode, p.uid, p.gid, inode.mtime), self.shown(m), "{name}");
+                assert_eq!((p.mode, p.uid, p.gid, inode.stat.mtime), self.shown(m), "{name}");
                 match p.mode & S_IFMT {
                     S_IFCHR => assert_eq!(inode.off, self.inode(m.at).off, "{name}"),
                     S_IFDIR => self.check(m, e.dino(), seen),
                     S_IFLNK => assert_eq!(meta.target(inode), self.data_of(m), "{name}"),
                     _ => {
-                        let on_disk = self.disk(inode.off as usize * PAGE, inode.size as usize);
+                        let on_disk =
+                            self.disk(inode.off as usize * PAGE, inode.stat.size as usize);
                         assert_eq!(on_disk, self.data_of(m), "{name}");
                         *seen.names.entry(e.dino()).or_default() += 1;
                     }
@@ -426,7 +428,7 @@ mod tests {
             let (layer, inode) = (self.layer(m.at.0), self.inode(m.at));
             match layer.perm(&inode).mode & S_IFMT {
                 S_IFLNK => layer.target(&inode),
-                _ => &self.0[m.at.0][inode.off as usize * PAGE..][..inode.size as usize],
+                _ => &self.0[m.at.0][inode.off as usize * PAGE..][..inode.stat.size as usize],
             }
         }
 
@@ -495,11 +497,11 @@ mod tests {
         assert_eq!(img.data(&["bin", "sh"]), b"bb");
         // A hard link is the same inode, with two names.
         let (bb, sh) = (img.lookup(&["bin", "busybox"]).at, img.lookup(&["bin", "sh"]).at);
-        assert_eq!((bb, img.inode(bb).nlink), (sh, 2));
+        assert_eq!((bb, img.inode(bb).stat.nlink), (sh, 2));
         let meta = img.meta();
         let bin = meta.inode(child(&meta, &meta.dinodes[0], b"bin"));
         let [bb, sh] = [&b"busybox"[..], b"sh"].map(|name| child(&meta, bin, name).dino());
-        assert_eq!((bb, meta.dinodes[bb as usize].nlink), (sh, 2), "in the metadata too");
+        assert_eq!((bb, meta.dinodes[bb as usize].stat.nlink), (sh, 2), "in the metadata too");
         // Every file has pages of its own: it starts on a page boundary,
         // and zeros follow it to the next one (the guest writes it there).
         for path in [&["bin", "big"][..], &["bin", "sh"], &["etc", "passwd"]] {
@@ -712,7 +714,7 @@ mod tests {
         assert_eq!((ax, bx), (cy, dy));
         assert_ne!(ax, bx);
         assert_eq!((img.data(&["c", "y"]), img.data(&["d", "y"])), (&b"lo"[..], &b"up"[..]));
-        assert_eq!(meta.dinodes[ax as usize].nlink, 2);
+        assert_eq!(meta.dinodes[ax as usize].stat.nlink, 2);
     }
 
     /// A file's parent is its first name's directory breadth first, as the
@@ -743,7 +745,7 @@ mod tests {
         let img = build("link-whiteout", GZIP, &[lower, upper]).unwrap();
         let meta = img.meta();
         let a = child(&meta, &meta.dinodes[0], b"a");
-        assert_eq!(meta.inode(a).nlink, 1);
+        assert_eq!(meta.inode(a).stat.nlink, 1);
     }
 
     /// A time past what ns since 1970 hold in an `i64` (2262) fails the

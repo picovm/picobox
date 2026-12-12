@@ -189,7 +189,10 @@ such a step. An image file's inode (`fs::INODES`, by dinode, above)
 lives while something holds it or it differs from the image's, a
 directory's until its name goes (`files.md`): a walk that stats every
 name (`find -ls`) leaves the directories' nodes alone, 1.3 MB on a
-SWE-bench django image, where keeping all of them held 8.6 MB.
+SWE-bench django image, where keeping all of them held 8.6 MB. An
+inode in the heap, its `Rc` counts with it, is 112 bytes, in the 128-byte
+class: it holds its `Stat` (24 bytes), not its whole dinode (32), and a
+body holds what of the rest it needs (`files.md`).
 
 A shell waiting for its first command holds about 470 KiB of guest RAM
 with busybox's image, 556 KiB with python's or a SWE-bench django

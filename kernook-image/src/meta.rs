@@ -72,12 +72,8 @@ impl Dentry {
 #[repr(C)]
 #[derive(Clone, Copy, Default, PartialEq)]
 pub struct Dinode {
-    /// Its mode and owner, by their place in the perms: an image has
-    /// few distinct ones (10 to 32), so each is stored once.
-    pub perm: u32,
-    /// A file's or symlink's names; a directory's 2 and one per
-    /// subdirectory.
-    pub nlink: u32,
+    /// What stat says of it, as the kernel's inodes keep it too.
+    pub stat: Stat,
     /// A file's first page in the image's layers (a layer's: in the layer), a
     /// symlink's target in the names, a directory's first child dentry, a
     /// device's number (`st_rdev`).
@@ -86,6 +82,19 @@ pub struct Dinode {
     /// (the root's is itself), anything else's its first name's (an
     /// image's metadata alone: a layer's is 0).
     pub parent: u32,
+}
+
+/// What stat(2) says of an inode but its number and device: a dinode's,
+/// and the kernel's inodes'.
+#[repr(C)]
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct Stat {
+    /// Its mode and owner, by their place in the perms: an image has
+    /// few distinct ones (10 to 32), so each is stored once.
+    pub perm: u32,
+    /// A file's or symlink's names; a directory's 2 and one per
+    /// subdirectory.
+    pub nlink: u32,
     /// Its last change, in ns since 1970.
     pub mtime: i64,
     /// A file's or symlink's length; a directory's number of children.
@@ -127,7 +136,7 @@ impl Header {
 
 impl Dinode {
     pub fn children(&self) -> usize {
-        self.size as usize
+        self.stat.size as usize
     }
 }
 
@@ -167,7 +176,7 @@ impl<'a> Meta<'a> {
     }
 
     pub fn perm(&self, i: &Dinode) -> &'a Perm {
-        &self.perms[i.perm as usize]
+        &self.perms[i.stat.perm as usize]
     }
 
     #[inline]
@@ -178,7 +187,7 @@ impl<'a> Meta<'a> {
 
     /// A symlink's target.
     pub fn target(&self, i: &Dinode) -> &'a [u8] {
-        &self.names[i.off as usize..][..i.size as usize]
+        &self.names[i.off as usize..][..i.stat.size as usize]
     }
 
     #[inline]
@@ -186,16 +195,16 @@ impl<'a> Meta<'a> {
         &self.dentries[dir.off as usize..][..dir.children()]
     }
 
-    /// Where `name` is among `dir`'s children (sorted by name), or would
-    /// be, by binary search, comparing keys before names.
-    pub fn search(&self, dir: &Dinode, name: &[u8]) -> Result<usize, usize> {
+    /// Where `name` is among a directory's `children` (sorted by name), or
+    /// would be, by binary search, comparing keys before names.
+    pub fn search(&self, children: &[Dentry], name: &[u8]) -> Result<usize, usize> {
         // No children (as every directory a program made has): no key to
         // make (startup -1.6% of guest instructions).
-        if dir.children() == 0 {
+        if children.is_empty() {
             return Err(0);
         }
         let key = key(name);
-        self.children(dir).binary_search_by(|e| self.order(e, key, name))
+        children.binary_search_by(|e| self.order(e, key, name))
     }
 
     /// How `e` orders against `name`, whose `key` is `key`: two names of at
@@ -258,7 +267,7 @@ impl<'a> Tables<'a> {
     /// comes from it.
     pub fn dentry(&mut self, name: &'a [u8], ino: u32) {
         let at = self.name(name);
-        let ty = self.perms[self.dinodes[ino as usize].perm as usize].mode & crate::S_IFMT;
+        let ty = self.perms[self.dinodes[ino as usize].stat.perm as usize].mode & crate::S_IFMT;
         self.dentries.push(Dentry::new(key(name), at, name.len(), ino, ty));
     }
 

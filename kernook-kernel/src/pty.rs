@@ -74,7 +74,7 @@ pub fn open_master() -> Result<End> {
     let n = *NEXT.get();
     *NEXT.get() += 1;
     // The node first, for its number (`Pty::ino`); its terminal once made.
-    let node = at_pts(n, |w| fs::create(&w, S_IFCHR | 0o620, Body::Terminal(Weak::new())))?;
+    let node = at_pts(n, |w| fs::create(&w, S_IFCHR | 0o620, Body::Terminal(Weak::new(), 0)))?;
     let pty = Rc::new(RefCell::new(Pty {
         n,
         ino: node.borrow().ino,
@@ -84,8 +84,7 @@ pub fn open_master() -> Result<End> {
         input: Pipe::fifo(),
         output: Pipe::fifo(),
     }));
-    node.borrow_mut().dinode.off = TERMINAL_RDEV | n;
-    node.borrow_mut().body = Body::Terminal(Rc::downgrade(&pty));
+    node.borrow_mut().body = Body::Terminal(Rc::downgrade(&pty), TERMINAL_RDEV | n);
     Ok(open(&pty, DEV_PTMX))
 }
 
