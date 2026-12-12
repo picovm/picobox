@@ -383,48 +383,56 @@ pub fn sigpipe(ret: Result<u64>) -> Result<u64> {
     ret
 }
 
-/// Each process's real-time timer (setitimer's ITIMER_REAL, alarm), by
-/// pid: when it fires, in virtual time, once. A fork's child has none;
-/// exec keeps it, as on Linux.
-static TIMERS: Global<BTreeMap<u32, u64>> = Global::new(BTreeMap::new());
-
-/// What is left of the current process's timer.
-fn timer() -> u64 {
-    TIMERS.get().get(&cur().pid).map_or(0, |when| when.saturating_sub(time::now()))
+/// A process's real-time timer (setitimer's ITIMER_REAL, alarm): when it
+/// next fires, in virtual time, and then every `interval` (0: once).
+#[derive(Clone, Copy)]
+struct Timer {
+    when: u64,
+    interval: u64,
 }
 
-fn arm(value: u64) {
+/// Each process's timer, by pid. A fork's child has none; exec keeps it,
+/// as on Linux.
+static TIMERS: Global<BTreeMap<u32, Timer>> = Global::new(BTreeMap::new());
+
+/// What is left of the current process's timer, and its interval.
+fn timer() -> (u64, u64) {
+    let timer = TIMERS.get().get(&cur().pid).copied();
+    timer.map_or((0, 0), |t| (t.when.saturating_sub(time::now()), t.interval))
+}
+
+fn arm(value: u64, interval: u64) {
     if value == 0 {
         TIMERS.get().remove(&cur().pid);
     } else {
-        TIMERS.get().insert(cur().pid, time::now().saturating_add(value));
+        let when = time::now().saturating_add(value);
+        TIMERS.get().insert(cur().pid, Timer { when, interval });
     }
 }
 
-/// setitimer(ITIMER_REAL): SIGALRM in virtual time, once (a repeating timer
-/// is logged as missing). The timers of CPU time are EINVAL: it isn't
+/// setitimer(ITIMER_REAL): SIGALRM in virtual time, after the value and
+/// then every interval. The timers of CPU time are EINVAL: it isn't
 /// counted.
 pub fn setitimer(which: u64, new: u64, old: u64) -> Result<u64> {
     if which != ITIMER_REAL as u64 {
         return Err(EINVAL);
     }
     // struct itimerval: the interval, then the value, as timevals.
-    let left = timer();
-    crate::user::write_u64s(old, &[0, 0, left / SEC, left % SEC / 1000]);
+    let usecs = |ns: u64| [ns / SEC, ns % SEC / 1000];
+    let (left, interval) = timer();
+    crate::user::write_u64s(old, &[usecs(interval), usecs(left)].concat());
     if new != 0 {
         let [is, ius, vs, vus]: [u64; 4] = user::read_struct(new);
-        if is != 0 || ius != 0 {
-            crate::host::missing(format_args!("setitimer's interval (fires once)"));
-        }
-        arm(vs.saturating_mul(SEC).saturating_add(vus * 1000));
+        let ns = |s: u64, us: u64| s.saturating_mul(SEC).saturating_add(us.saturating_mul(1000));
+        arm(ns(vs, vus), ns(is, ius));
     }
     Ok(0)
 }
 
 /// alarm: the seconds left of the timer before, rounded up.
 pub fn alarm(secs: u64) -> Result<u64> {
-    let left = timer();
-    arm(secs as u32 as u64 * SEC);
+    let (left, _) = timer();
+    arm(secs as u32 as u64 * SEC, 0);
     Ok(left.div_ceil(SEC))
 }
 
@@ -435,9 +443,15 @@ pub(super) fn fire_timers() {
         return; // on every syscall: mostly no timer at all
     }
     let due: Vec<u32> =
-        TIMERS.get().iter().filter(|(_, when)| **when <= now).map(|(&pid, _)| pid).collect();
+        TIMERS.get().iter().filter(|(_, t)| t.when <= now).map(|(&pid, _)| pid).collect();
     for pid in due {
-        TIMERS.get().remove(&pid);
+        let timer = TIMERS.get().remove(&pid).unwrap();
+        // Again after its interval, if any; expiries missed meanwhile are
+        // one signal, as on Linux.
+        if let Some(missed) = (now - timer.when).checked_div(timer.interval) {
+            let when = timer.when.saturating_add((missed + 1).saturating_mul(timer.interval));
+            TIMERS.get().insert(pid, Timer { when, ..timer });
+        }
         send(pid, SIGALRM, None);
     }
 }
@@ -449,7 +463,7 @@ pub(super) fn drop_timer(pid: u32) {
 
 /// When the next timer fires.
 pub(super) fn next_timer() -> Option<u64> {
-    TIMERS.get().values().copied().min()
+    TIMERS.get().values().map(|t| t.when).min()
 }
 
 /// kill: a signal for a process (pid > 0), the caller's group (0), or group
