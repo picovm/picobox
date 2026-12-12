@@ -1,19 +1,122 @@
 # Picobox
 
-Picobox gives AI agents deterministic, branchable environments, built
-by designing the guest kernel and the VMM together. An environment is a
-deterministic state machine: its state depends only on where it started
-and what it took in from outside (commands, network data, the host's
-time). Picobox is a picoVM for unmodified container images: a tiny VM
-with no virtual devices. All of an environment's state is guest memory, so it can be snapshotted
-and branched while it runs, checkpointed to a file and restored, and
-recorded and replayed exactly. An environment cold-starts in 1.58 ms,
-idles in about 1 MB of memory, and branches while running in
-2.3-3.4 ms.
+[![arXiv](https://img.shields.io/badge/arXiv-2612.16603-b31b1b.svg)](https://arxiv.org/abs/2612.16603)
 
-![An environment as a state machine: inputs move it from state to state, a journal of them rebuilds any state, and a branch forks one](docs/state-machine.svg)
+**Deterministic, branchable sandboxes for AI agents.** Read the preprint:
+[PicoVMs: Deterministic, Branchable Agent Environments via Kernel–VMM
+Co-Design](https://arxiv.org/abs/2612.16603) (arXiv:2612.16603).
 
-## Sixty seconds of it
+Picobox runs each environment in a picoVM: a tiny KVM virtual machine
+that runs unmodified container images on Picobox's own guest kernel. The kernel and the VMM are
+designed together, around three principles: a **deviceless interface**
+(seven hypercalls in place of virtual hardware), **self-contained state**
+(everything lives in guest memory) and **deterministic execution**. An
+environment is then a deterministic state machine, which can be forked,
+rewound and replayed.
+
+**The kernel and VMM together are 8.6k lines of Rust**: a 7.8k-line
+guest kernel and a 0.8k-line VMM, with no virtual devices. The kernel
+is the size of a teaching one (xv6's is 5.2k lines, Linux 0.01's 7.1k),
+yet runs Chrome, VS Code and JupyterLab from unmodified images. For
+scale, gVisor's Sentry, its kernel, is 149k lines of Go; Firecracker's
+VMM is 90k lines of Rust, and it boots Linux, which has over 30 million
+(lines of code, counted with tokei).
+
+**8.6k lines** of kernel and VMM · **1.58 ms** cold start · **~1 MB**
+idle · a running 2 GB environment branched in **3.4 ms** · **98.7%** of
+1,067 agent tasks passing
+
+- **Deterministic.** The clock is virtual (it starts at the same moment
+  and advances with the program's system calls), threads switch only at
+  system calls, and randomness comes from a fixed seed, so the same
+  inputs give the same world. Recorded with `--journal`, everything from outside
+  (commands, network responses, the host's clock) goes into a compact
+  journal: a run replays identically, offline, or branches live at any
+  of its steps.
+- **Lightweight.** A cold start in
+  **1.58 ms** (1,126x faster than Kata Containers on Firecracker,
+  "Kata-Firecracker" below), about **1 MB** of host memory idle, and
+  **178x** as many environments as Kata-Firecracker in 32 GB.
+- **Branchable.** A running environment, its processes, files and
+  memory, forks copy-on-write in **2.3 ms** with 64 MB of memory dirty,
+  **3.4 ms** with 2 GB (**119x** and **314x** faster than
+  Kata-Firecracker). A recorded one also checkpoints to a file and
+  restores elsewhere.
+- **Linux ABI compatible.** About **165** Linux system calls, enough for
+  the unmodified container images agents use: run inside Picobox, the
+  official solutions of six agent benchmarks' tasks pass their tests
+  (below), a median **1.34x** faster than on Kata-Firecracker.
+- **Host-coordinated memory.** Guest RAM is the host's demand-zeroed
+  memory, so neither boot time nor host memory grows with the RAM
+  configured, and the VMM hands emptied pages back to the host
+  directly, with no guest involvement.
+- **A direct-access container filesystem.** An image's merged metadata
+  and file data are mapped read-only into guest memory: shared through
+  the host's page cache by every environment of that image, and read
+  with no guest page cache and no exit to the VMM. Writes go to an
+  in-memory upper layer, so files branch with the processes.
+
+![Picobox's launching and branching, relative to Kata Containers on Firecracker: a cold start of true in 1.58 ms (1,126x), 26k environments launched in 30 s (253x), 32k in 32 GB (178x), and a running environment branched with 64 MB dirty in 2.3 ms (119x) or 2 GB in 3.4 ms (314x)](docs/teaser.png)
+
+*Launching and branching, relative to Kata Containers on Firecracker
+(1x; Docker, gVisor, Kata on QEMU and bare Firecracker beside it), on a
+two-socket Xeon Silver 4314. Details in the preprint.*
+
+## Getting started
+
+Picobox needs an x86-64 Linux host with KVM, Linux 6.8 or newer.
+`./setup.sh` prepares one (written for Ubuntu; sudo for what changes
+the system):
+
+```sh
+git clone https://github.com/picovm/picobox && cd picobox
+./setup.sh                                  # once: build tools and /dev/kvm
+cargo install --locked --path picobox-host  # installs pbox
+pbox run python:3-slim python3 -c 'print("hello from a picoVM")'
+```
+
+`pbox` takes `docker run`'s common arguments, and images come from
+Docker Hub or any registry. The rest of it:
+
+| Command | Does |
+|---|---|
+| `pbox run -d <image>`, `pbox exec <env> <cmd>` | a live environment, and a command in it |
+| `pbox branch <env>` | a running copy, processes and files included |
+| `pbox snapshot <env>`, `pbox checkpoint`, `pbox restore` | a state held in memory, written to a file, and read back |
+| `pbox run --journal <file>`, `pbox replay <file>` | record a run, and replay it offline |
+| `pbox branch <journal> --at <index>`, `pbox journal <file>` | a live environment at any step of a recording, and the steps |
+| `pbox ps`, `pbox stop <env>` | what is running, and ending it |
+
+What Picobox leaves out, on purpose:
+
+- one vCPU an environment: threads run, but one at a time;
+- x86-64 hosts with KVM only, and no GPU;
+- no mounts, one file system an environment, and one user;
+- servers reachable from the host's loopback only.
+
+Before running untrusted code, read the rest, and what a journal holds:
+[design.md's Limits](docs/design.md#limits).
+
+<details>
+<summary>What <code>./setup.sh</code> changes</summary>
+
+- It installs the build tools: gcc, python3-venv (for installing the
+  Python module, below), rustup, and the Rust toolchain the repository
+  pins. With `--dev`, it also installs Kani and cargo-fuzz, which the
+  proofs and the fuzzer need.
+- It lets you use KVM and sets two kernel settings, each only if the
+  host doesn't allow it already. A udev rule
+  (`/etc/udev/rules.d/60-picobox-kvm.rules`) gives you `/dev/kvm`. Two
+  sysctl files (`/etc/sysctl.d/60-picobox-<name>.conf`) set
+  `perf_event_paranoid` to 1, so that Picobox can count the guest's
+  instructions, and `ping_group_range` to your group, so that
+  `ping` works in a guest.
+
+Picobox keeps images, and the records of live environments, in
+`$XDG_DATA_HOME/picobox` (`~/.local/share/picobox` if it is unset).
+</details>
+
+## A tour
 
 Run the same program twice and get the same world twice: the random
 number, the UUID, the clock.
@@ -39,8 +142,8 @@ $ pbox replay r.pbox                        # offline: the recorded one
 88460
 ```
 
-Fork a running environment, processes and files and all, in a few milliseconds,
-and let the two go separate ways.
+Branch a running environment, processes and files and all, in a few
+milliseconds, and let the two go separate ways.
 
 ```console
 $ env=$(pbox run -d python:3-slim)
@@ -50,83 +153,29 @@ $ pbox exec $b sh -c 'echo changed > /tmp/f'
 $ pbox exec $env cat /tmp/f; pbox exec $b cat /tmp/f
 original
 changed
+$ pbox stop $env; pbox stop $b
 ```
 
 Go back to any point of a recorded session, live. Record a session
-that overwrites a file twice, then branch its journal at each point
-(`pbox journal` lists them, `pbox exec --index <file>` saves the one after a
-command):
+that overwrites a file twice, saving the journal's index after the
+first command (`--index`), then branch the journal there:
 
 ```console
 $ env=$(pbox run -d --journal notes.pbox python:3-slim)
-$ pbox exec $env sh -c 'echo "draft 1" > /tmp/notes'
+$ pbox exec --index i1 $env sh -c 'echo "draft 1" > /tmp/notes'
 $ pbox exec $env sh -c 'echo "draft 2" > /tmp/notes'
 $ pbox stop $env
-$ b=$(pbox branch notes.pbox --at 4)        # after the first command
+$ b=$(pbox branch notes.pbox --at $(cat i1))
 $ pbox exec $b cat /tmp/notes
 draft 1
 ```
-
-The flip side of all this: randomness is deterministic, so a key or
-token made inside an environment is the same every run (Limits, below).
-
-## Numbers
-
-Measured on a two-socket Xeon Silver 4314, against Kata Containers on
-Firecracker, the hardware-isolated way most agent platforms run today:
-
-| | Picobox | |
-|---|---|---|
-| Cold start of `true` (busybox) | 1.58 ms | 1,126x faster |
-| A fresh idle environment's host memory | 0.99 MB | 178x as many in 32 GB |
-| Branch a running 2 GB environment, then run `true` | 3.4 ms | 314x faster |
-| Agent benchmark tasks | median 1.34x faster | |
-| Tasks passing (six benchmarks, reference solutions) | 98.7% of 1,067 | |
-
-Against the fairest rival for starting many environments, restoring a
-booted snapshot, the gap is smaller and still wide: Firecracker restores
-one and runs `true` in a Python image in 10.6 ms, where Picobox starts
-one cold in 2.55 ms; and 32 GB holds 1,889 restored Kata-FC
-environments, against 40,855 Picobox branches. Part of the task
-speedup is virtual time: a program sleeping on a timer, with nothing
-else to run, doesn't wait for the wall clock.
-
-## Quick start
-
-Picobox needs an x86-64 host with KVM, running Linux 6.8 or newer.
-`./setup.sh` prepares such a host. It is written for Ubuntu, and it uses
-sudo for the steps that change the system. It does two things:
-
-- It installs the build tools: gcc, python3-venv (for installing the
-  Python module, below), rustup, and the Rust toolchain the repository
-  pins. With `--dev`, it also installs Kani and cargo-fuzz, which the
-  proofs and the fuzzer need.
-- It lets you use KVM and sets two kernel settings, each only if the
-  host doesn't allow it already. A udev rule
-  (`/etc/udev/rules.d/60-picobox-kvm.rules`) gives you `/dev/kvm`. Two
-  sysctl files (`/etc/sysctl.d/60-picobox-<name>.conf`) set
-  `perf_event_paranoid` to 1, so that Picobox can count the guest's
-  instructions, and `ping_group_range` to your group, so that
-  `ping` works in a guest.
-
-Picobox keeps images, and the records of live environments, in
-`$XDG_DATA_HOME/picobox` (`~/.local/share/picobox` if it is unset).
-
-```sh
-./setup.sh                                 # once (sudo)
-cargo install --locked --path picobox-host # installs pbox
-pbox run python:3-slim python3 -c 'print("hello")'
-```
-
-`pbox` takes `docker run`'s common arguments, and images come from
-Docker Hub or any registry.
 
 ## From Python
 
 ```python
 import picobox
 
-env = picobox.run("python:3-slim")           # up until stopped
+env = picobox.run("python:3-slim")           # runs until stopped
 env.exec(["pip", "install", "requests"])     # set up once
 env.write("/app/main.py", b"import requests\nprint(requests.__version__)\n")
 branches = env.branches(64)                  # 64 running branches of that state
@@ -143,92 +192,103 @@ wheel works with Python 3.9 or newer.
 [docs/running.md](docs/running.md#python-picobox-py) lists every call.
 From Rust, the entry points are `picobox_host::env`'s `Env` and `Snapshot`.
 
-## What runs
+## Runs unmodified images
 
-![An Xfce desktop running in one Picobox environment: Chrome, GIMP, a file manager and LibreOffice Writer, and a terminal showing that the kernel is Picobox's](docs/desktop.png)
+![One picoVM running an Xfce desktop: VS Code's terminal running hello world in seven languages on Picobox's kernel, Firefox with JupyterLab plotting with numpy and matplotlib, and LibreOffice Calc charting start times](docs/one-picovm.png)
 
-*Unmodified desktop programs on Picobox's own kernel: `uname` names
-Picobox, process 1 is its init, and `/dev` is empty because the VM has
-no devices.*
+*One picoVM, seen from the host over VNC: an Xfce desktop with VS Code
+running hello world in C, C++, Rust, Go, Java, Python and Node.js in its
+terminal; Firefox with JupyterLab; and LibreOffice Calc. The terminal's
+first lines show that this is not Linux but Picobox's own kernel, and
+that `/dev` holds a few fixed files rather than devices.*
 
-Language runtimes and their package managers (Python, Node, Go, Rust,
-Java, C), databases, headless Chrome, desktop programs (Xfce, Firefox,
-GIMP, LibreOffice), and Windows programs under Wine. A desktop's
-display is a VNC server in the guest, at the environment's address on
-the host. A VNC client reaches it through an ssh tunnel
-(`ssh -L 5900:<its address>:5900`,
-[docs/running.md](docs/running.md#seeing-a-gui-program)). Each
-change is checked against a list of images and commands, compared with
-the output docker gives ([tests/images](tests/images/images.json)).
+Images come from Docker Hub or any registry, as they are:
 
-## Limits
+```console
+$ pbox run python:3-slim python3 -V
+Python 3.15.3
+$ pbox run node:22-slim node -p process.version
+v22.24.0
+$ pbox run golang:1.23 go version
+go version go1.23.12 linux/amd64
+$ pbox run keinos/sqlite3 sqlite3 :memory: 'select sqlite_version(), 6*7'
+3.55.0|42
+$ pbox run jrottenberg/ffmpeg -version | head -1
+ffmpeg version 9.1 Copyright (c) 2000-2026 the FFmpeg developers
+$ pbox run curlimages/curl -sI https://example.com | head -1
+HTTP/2 200
+$ pbox run alpine/git clone --depth 1 https://github.com/octocat/Hello-World
+Cloning into 'Hello-World'...
+$ pbox run --entrypoint google-chrome apify/actor-python-playwright-chrome \
+    --headless --no-sandbox --dump-dom https://example.com 2>/dev/null | grep -o '<title>.*</title>'
+<title>Example Domain</title>
+```
 
-- Randomness is deterministic: a key or token made inside an environment
-  is the same every run, unless something from outside is written to
-  `/dev/urandom` first. Don't mint long-lived secrets in one.
-- x86-64 Linux hosts with KVM only.
-- Linux 6.8 or later on the host: it places a large anonymous mapping on
-  a 2 MiB boundary, so guest RAM gets whole 2 MiB pages, and a checkpoint
-  finds its pages with `PAGEMAP_SCAN`.
-- One vCPU per environment. Threads switch at system calls; a thread that
-  spins without making one keeps the CPU until it does. CPU time is not
-  counted: a program timing its own computation sees it take none.
-- Picobox covers the part of the Linux interface that programs were
-  found to need, not all of it. Its kernel implements about 165 Linux
-  system calls; about 30 more are accepted and do nothing, or refused
-  with Linux's error. A missing call fails as an older Linux would, and
-  is logged.
-- Files an environment writes live in its memory. One user per environment:
-  file permissions are kept and reported but not enforced. No inotify.
-- The VMM is the isolation boundary. Its decoding of the guest's
-  requests is fuzzed and model-checked with Kani ([docs/vmm.md](docs/vmm.md)),
-  but it has had no outside audit, and the VMM process itself is not
-  confined (no seccomp filter or jail): it runs with its user's rights.
-- A guest's network is the host's: it reaches what the host reaches,
-  unfiltered, so a host that runs untrusted code firewalls it. A guest's
-  listeners are on the host's loopback, where every local user reaches
-  them, unless started with `--no-publish`.
-- A journal records every input, secrets included (an API key passed
-  with `-e`, every network response): keep journals private.
-- Replay is checked on one kind of CPU; a journal replayed on another
-  (Intel against AMD) is untested.
+### A desktop
 
-## Concepts
+A GUI program draws on an X server in the guest, and a VNC server there
+shows it at the environment's address on the host
+([docs/running.md](docs/running.md#seeing-a-gui-program)). The desktop
+above is the tests' image, built from
+[tests/images/Dockerfile](tests/images/Dockerfile): Xfce, VS Code,
+Firefox, JupyterLab, LibreOffice and compilers for seven languages.
 
-- **Environment**: what `pbox run` starts, an image's programs running
-  in a picoVM. A live one (`pbox run -d`) takes commands (`pbox exec`)
-  until it is stopped.
-- **picoVM**: a KVM virtual machine with one vCPU and no virtual
-  devices, running Picobox's own kernel. It reaches the host only
-  through seven hypercalls to a small VMM made for that kernel.
-- **Branch**: a running copy of a live environment, its processes and
-  files included, made between two commands (`pbox branch`). The two
-  then go on separately.
-- **Snapshot**: an environment's state held in memory, not running, to
-  branch from later (`pbox snapshot`).
-- **Checkpoint**: a snapshot written to a file, which outlives the host
-  process and can be restored elsewhere (`pbox checkpoint`, `pbox restore`).
-- **Journal**: the record of everything a run took in from outside:
-  stdin, network responses, the host's time. Replaying it (`pbox replay`)
-  repeats the run exactly, offline.
-- **Init layer**: a small layer Picobox adds over every image. It holds
-  `/pbox-init`, the init that runs a live environment's commands, and
-  the fixed files of `/dev`, `/proc` and `/sys`.
+```console
+$ pbox build -t desktop tests/images
+$ pbox run -d -m 6g --name desktop desktop  # 6 GB of RAM, used only as touched
+desktop
+$ pbox ps                                   # its address on the host
+desktop  desktop  3479.1 MiB  127.0.81.1
+$ vncviewer 127.0.81.1::5900
+```
+
+The VNC server has no password, as its address is the host's own; from
+another machine, forward it (`ssh -L 5900:127.0.81.1:5900 <host>`).
+
+### How it is checked
+
+On six agent benchmarks, each task's official solution, run inside
+Picobox, passes its tests for 98.7% of 1,067 tasks: 100% of the
+personal-assistant suites (AppWorld,
+TUA-Bench, OSWorld Apps), 99.0% of SWE-bench Verified, 99.6% of
+Polyglot, 90.4% of Terminal-Bench 2. Every change is checked against
+images whose output must match Docker's byte for byte
+([tests/images](tests/images/images.json)):
+
+| Image | What is checked |
+|---|---|
+| `python` | subprocesses, multiprocessing, asyncio, SQLite's WAL and locks, TCP over loopback |
+| `golang` | gcc and `go build`, then the programs they make |
+| `apify/actor-python-playwright-chrome` | headless Chrome rendering a page, filling a form, taking a screenshot |
+| `e2bdev/code-interpreter` | a Jupyter kernel running a cell, matplotlib, docx and xlsx, ImageMagick, V8 |
+| `gotenberg/gotenberg` | LibreOffice converting docx to PDF and CSV |
+| `jrottenberg/ffmpeg`, `minidocks/poppler` | encoding video, reading a PDF |
+| `debian`, `busybox`, `alpine/git` | the shell's tools, `/proc` and `/dev`, tar, git |
 
 ## How it works
 
-Picobox runs its own small kernel, about 7,700 lines of Rust, in a KVM VM
-in place of Linux. Everything that crosses to the host (output, input,
-network sockets) goes through seven hypercalls to a VMM of about 800
-lines. There are no virtual devices. An image is mapped into the VM's
-memory in place, so an environment's whole state is guest memory, and a
-branch is the host's copy-on-write `fork` of the VMM's process. Because
-time is virtual and threads switch only at system calls, a journal of a
-run's inputs is enough to replay it.
+Picobox's kernel and VMM are one design, each built for the other,
+whereas a microVM pairs a general-purpose kernel with emulated
+hardware:
 
-Line counts here are of code only, in `picobox-kernel/src` and
-`picobox-vmm/src`: not blank lines, comments, a file's tests (from
-`#[cfg(test)]` on), or Kani's proofs.
+- **Deviceless interface.** The guest has no virtual devices. Its kernel,
+  about 7,800 lines of Rust in place of Linux, reaches the host through
+  seven hypercalls to a VMM of about 800 lines. Every external event
+  (output, input, network) crosses that one boundary, so a journal only
+  has to watch it.
+- **Self-contained state.** An image is mapped into the VM's memory in
+  place, written files and processes live in guest RAM, and the VMM
+  reads the kernel's own allocation table to hand emptied 2 MB pages
+  back to the host. An environment's whole state is guest memory, so a
+  branch is the host's copy-on-write `fork` of the VMM's process, and a
+  checkpoint is the vCPU's registers and the guest's non-zero pages, with
+  no kernel objects to serialize.
+- **Deterministic execution.** Time is virtual and threads switch only at
+  system calls, so a run's state depends only on its inputs, and a
+  journal of them is enough to replay it.
+
+The preprint has the whole design and its evaluation:
+[arXiv:2612.16603](https://arxiv.org/abs/2612.16603).
 
 ## Documents
 
@@ -250,6 +310,31 @@ names its code.
 | [time.md](docs/time.md) | virtual time, real time from the network, and randomness |
 | [network.md](docs/network.md) | sockets through the VMM, loopback, the host's addresses, DNS |
 
+<details>
+<summary>The words these documents use</summary>
+
+- **Environment**: what `pbox run` starts, an image's programs running
+  in a picoVM. A live one (`pbox run -d`) takes commands (`pbox exec`)
+  until it is stopped.
+- **picoVM**: a KVM virtual machine with one vCPU and no virtual
+  devices, running Picobox's own kernel. It reaches the host only
+  through seven hypercalls to a small VMM made for that kernel.
+- **Branch**: a running copy of a live environment, its processes and
+  files included, made between two commands (`pbox branch`). The two
+  then go on separately.
+- **Snapshot**: an environment's state held in memory, not running, to
+  branch from later (`pbox snapshot`).
+- **Checkpoint**: a recorded environment's snapshot written to a file,
+  which outlives the host process and can be restored elsewhere (`pbox checkpoint`, `pbox restore`).
+- **Journal**: the record of everything a run took in from outside:
+  stdin, network responses, the host's time. Replaying it (`pbox replay`)
+  repeats the run exactly, offline.
+- **Init layer**: a small layer Picobox adds over every image. It holds
+  `/pbox-init`, the init that runs a live environment's commands, and
+  the fixed files of `/dev`, `/proc` and `/sys`.
+
+</details>
+
 ## Testing
 
 The tests are in tiers, which `./test.sh` runs (its header lists them):
@@ -263,12 +348,24 @@ The tests are in tiers, which `./test.sh` runs (its header lists them):
 
 Most tiers are a directory of `tests/`, built as one test binary, except
 where a test needs a process of its own (`tests/Cargo.toml` says which).
-The tiers that run guests (all but lint, the proofs and the VMM's
-fuzzer; the unit tier too) need KVM. The tests pull images on first use
+Every tier needs KVM except lint, the proofs and the VMM's fuzzer. The tests pull images on first use
 into a store of their own,
 `${XDG_DATA_HOME:-~/.local/share}/picobox-test-store`; the images tier's
 images take several GB. The Python module's tests need Python 3.9 or
 newer.
+
+## Citing
+
+```bibtex
+@misc{picovms,
+  title         = {{PicoVMs}: Deterministic, Branchable Agent Environments via Kernel--{VMM} Co-Design},
+  author        = {Zhong, Shawn Wanxiang and Liao, Junxuan and Hao, Xiangpeng and Arpaci-Dusseau, Andrea C. and Arpaci-Dusseau, Remzi H.},
+  year          = {2026},
+  eprint        = {2612.16603},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.DC},
+}
+```
 
 ## License
 
