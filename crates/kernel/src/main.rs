@@ -118,7 +118,7 @@ extern "C" fn kmain() -> ! {
         core::slice::from_raw_parts(phys(BOOT_ADDR), (HYPERCALL_BUF_ADDR - BOOT_ADDR) as usize)
     };
     let (boot, strings) = read_boot(block);
-    *vmm::LOGGING.get() = boot.log;
+    *vmm::LOGGING.get() = boot.log != 0;
     time::init(boot.boot_time_ns, boot.seed);
     let meta = unsafe { kernook_image::meta::Meta::at(phys(boot.ram + boot.meta)) };
     fs::init(meta, frame::init(boot.ram, boot.meta + meta.span() as u64, meta.inodes.len()));

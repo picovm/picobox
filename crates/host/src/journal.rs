@@ -101,6 +101,9 @@ pub fn parse(journal: &[u8]) -> Result<(Header, &[u8]), Box<dyn Error>> {
 /// boot block by abi's `read_boot`.
 pub fn header(bytes: &[u8]) -> Result<Header, Box<dyn Error>> {
     let nul = bytes.iter().position(|&b| b == 0).ok_or("not a journal")?;
+    if bytes.len() - nul - 1 < size_of::<Boot>() {
+        return Err("not a journal".into());
+    }
     let (boot, strings) = read_boot(&bytes[nul + 1..]);
     let mut strings = strings.map(|s| String::from_utf8(s.to_vec()));
     let mut take = |n| strings.by_ref().take(n as usize).collect::<Result<Vec<_>, _>>();
@@ -423,6 +426,19 @@ mod tests {
             Record::new(Live::new(Fake::default()), &mut journal, &h).unwrap();
             assert_eq!(parse(&journal).unwrap().0, h);
         }
+    }
+
+    /// A header's bytes are a file's: any log byte reads (a replay logs as
+    /// it asks), and one cut short is not a journal, not a panic.
+    #[test]
+    fn a_header_of_any_bytes_reads_or_fails() {
+        let record = header_record(&header());
+        let boot = record.iter().skip(4).position(|&b| b == 0).unwrap() + 4 + 1;
+        let mut logs = record.clone();
+        logs[boot + std::mem::offset_of!(Boot, log)] = 2;
+        assert_eq!(parse(&logs).unwrap().0, header());
+        let short = &record[4..boot + size_of::<Boot>() - 1];
+        assert!(super::header(short).is_err());
     }
 
     #[test]

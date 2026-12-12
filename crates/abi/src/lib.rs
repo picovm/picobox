@@ -176,8 +176,9 @@ pub struct Boot {
     pub envc: u32,
     /// Whether the kernel sends its log on channel LOG (`nook run --log`):
     /// only someone reading it asks, so a run nobody watches spends nothing
-    /// on it.
-    pub log: bool,
+    /// on it. 1 or 0: a byte, not a bool, as the host reads a boot block
+    /// back from a journal's bytes, where a bool's other values are UB.
+    pub log: u8,
     /// RAM, in bytes.
     pub ram: u64,
 }
@@ -287,7 +288,8 @@ pub const MAX_RECV: usize = HYPERCALL_BUF_SIZE - RESPONSE_HEAD - SOCKADDR_IN6_SI
 /// A RECV's room for a datagram's sender: a sockaddr_in6's size.
 pub const SOCKADDR_IN6_SIZE: usize = 28;
 
-/// The head at the start of `buf`.
+/// The head at the start of `buf`. Every head is integers alone, so any
+/// bytes are one; a `bool` or a reference in a head would make this UB.
 pub fn read_head<T>(buf: &[u8]) -> T {
     unsafe { buf[..size_of::<T>()].as_ptr().cast::<T>().read_unaligned() }
 }
@@ -329,12 +331,12 @@ mod tests {
     /// empty one too, then the empty rest.
     #[test]
     fn boot_block_round_trips() {
-        let head = Boot { meta: 1, boot_time_ns: 2, seed: 3, argc: 2, envc: 1, log: true, ram: 4 };
+        let head = Boot { meta: 1, boot_time_ns: 2, seed: 3, argc: 2, envc: 1, log: 1, ram: 4 };
         let block = boot_block(head, ["sh", "", "A=b", "/"]);
         let (boot, strings) = read_boot(&block);
         let fields =
             (boot.meta, boot.boot_time_ns, boot.seed, boot.argc, boot.envc, boot.log, boot.ram);
-        assert_eq!(fields, (1, 2, 3, 2, 1, true, 4));
+        assert_eq!(fields, (1, 2, 3, 2, 1, 1, 4));
         let strings: Vec<&[u8]> = strings.collect();
         assert_eq!(strings, [&b"sh"[..], b"", b"A=b", b"/", b""]);
     }

@@ -61,7 +61,7 @@ impl Run {
             seed: self.seed,
             argc: self.cmd.len() as u32,
             envc: self.env.len() as u32,
-            log,
+            log: log as u8,
             ram: self.ram,
         };
         boot_block(head, self.cmd.iter().chain(&self.env).chain([&self.cwd]))
