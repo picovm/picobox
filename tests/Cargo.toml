@@ -51,5 +51,3 @@ worldline-vmm = { path = "../crates/vmm" }
 libc = "0.2"
 tar = { version = "0.4.46", default-features = false }
 
-# programs.rs runs the guest test programs in the VM.
-worldline-guest-tests = { path = "guest", artifact = "bin", target = "x86_64-unknown-none" }

@@ -638,7 +638,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tar",
- "worldline-guest-tests",
  "worldline-host",
  "worldline-tests",
  "worldline-vmm",
@@ -663,7 +662,6 @@ dependencies = [
  "ureq",
  "worldline-abi",
  "worldline-image",
- "worldline-kernel",
  "worldline-vmm",
 ]
 
@@ -688,7 +686,6 @@ dependencies = [
  "libc",
  "serde_json",
  "tar",
- "worldline-guest-tests",
  "worldline-host",
  "worldline-image",
  "worldline-vmm",

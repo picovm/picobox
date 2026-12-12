@@ -1,8 +1,6 @@
 //! Our layout: the kernel lives at KERNEL_VIRT + KERNEL_ADDR (the higher
 //! half, see worldline-abi), starting with `_start` (the .boot section), so the
-//! first byte of the image is the entry point. Set
-//! here rather than in .cargo/config.toml, which keys flags by target and
-//! would apply them to the guest test programs too.
+//! first byte of the image is the entry point.
 
 use worldline_abi::{KERNEL_ADDR, KERNEL_VIRT};
 

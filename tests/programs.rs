@@ -1,5 +1,5 @@
-//! Runs the test programs (tests/guest/src/bin/, built by cargo for
-//! their own target as an artifact dev-dependency) in the VM and natively.
+//! Runs the test programs (tests/guest/src/bin/, built for their own
+//! target: `worldline_tests::guest`) in the VM and natively.
 //!
 //! In the VM, a program runs as /prog on an image that also holds FIXTURE
 //! under /; natively, it runs in a directory holding FIXTURE. Programs use
@@ -14,7 +14,7 @@ use worldline_vmm::{Exit, Mmap};
 /// Path of a test program, e.g. `program!("hello")`.
 macro_rules! program {
     ($name:expr) => {
-        env!(concat!("CARGO_BIN_FILE_WORLDLINE_GUEST_TESTS_", $name))
+        worldline_tests::guest($name).to_str().unwrap()
     };
 }
 

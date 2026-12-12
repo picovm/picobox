@@ -1,9 +1,8 @@
 # rustup installs this toolchain, with the bare-metal target the kernel and
-# the guest test programs build for. Nightly for artifact dependencies (`bindeps`, see
-# .cargo/config.toml). Pinned to a date: the kernel binary is
-# part of an environment's identity, so the compiler should not drift.
+# the guest test programs build for. Pinned: the kernel binary is part of an
+# environment's identity, so the compiler should not drift.
 [toolchain]
-channel = "nightly-2026-10-16"
+channel = "1.99.1"
 profile = "minimal"
 components = ["rustfmt", "clippy", "rust-src"] # rust-src for editors
 targets = ["x86_64-unknown-none"]
