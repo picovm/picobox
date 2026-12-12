@@ -438,5 +438,14 @@ fn main() -> u64 {
     let read = guest::read(dir, &mut dents);
     let write = guest::open(c"/proc/self/fd", O_WRONLY);
     println!("/proc/self/fd's read {read}, open to write {write}");
+    // F_GETFL: the access mode and status flags, not open's own (O_CREAT,
+    // O_EXCL, O_TRUNC, O_NOCTTY, O_CLOEXEC), with O_LARGEFILE.
+    let once = O_CREAT | O_EXCL | O_TRUNC | O_NOCTTY | O_CLOEXEC;
+    let (path, flags) = (c"data/getfl".as_ptr() as u64, O_WRONLY | O_APPEND | once);
+    let made = guest::syscall4(__NR_openat, AT_FDCWD as u64, path, flags as u64, 0o644) as u64;
+    let read = guest::open(c"data/getfl", O_RDONLY | O_NOFOLLOW) as u64;
+    let getfl = |fd| guest::syscall3(__NR_fcntl, fd, F_GETFL as u64, 0);
+    println!("F_GETFL: made {:#o}, read {:#o}", getfl(made), getfl(read));
+    guest::syscall3(__NR_unlinkat, AT_FDCWD as u64, path, 0);
     0
 }

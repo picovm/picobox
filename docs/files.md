@@ -104,7 +104,10 @@ device's `Dev` in `dev.rs`, a pipe's `Stream` in `pipe.rs`, a socket's in
 `socket.rs`, an eventfd's `EventFd` in `poll.rs`; what a kind can't do
 fails as Linux's (a directory's read, /proc's too, and an open to write
 are `EISDIR`; an epoll fd's read and write `EINVAL`), never a silent end
-of file or a write taken. Open files are shared by
+of file or a write taken. An open file keeps the flags `F_GETFL` gives,
+as Linux's: the access mode and status flags, not open's own (`O_CREAT`,
+`O_EXCL`, `O_TRUNC`, `O_NOCTTY`, `O_CLOEXEC`), and `O_LARGEFILE`. Open
+files are shared by
 `dup` and `fork`, offset included, as in Linux; each fd also has a
 close-on-exec flag (`dup2` onto the same fd keeps it; `dup3` so is
 `EINVAL`). An open fd a call names is an int: its register's upper half

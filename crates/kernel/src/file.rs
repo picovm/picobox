@@ -200,7 +200,10 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
         _ => {}
     }
     drop(n);
-    install(open_file(node, flags), 0, flags & O_CLOEXEC != 0)
+    // Kept as F_GETFL gives them: without open's own, with O_LARGEFILE, as
+    // Linux's.
+    let kept = flags & !(O_CREAT | O_EXCL | O_NOCTTY | O_TRUNC | O_CLOEXEC) | O_LARGEFILE;
+    install(open_file(node, kept), 0, flags & O_CLOEXEC != 0)
 }
 
 /// The file at `path`, or with O_CREAT, if missing, a new empty one
