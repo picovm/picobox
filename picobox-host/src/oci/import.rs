@@ -499,7 +499,7 @@ mod tests {
     }
 
     /// A layer's blob in the store (one a load or pull kept, or from a
-    /// store before a later change) stays once converted at a first run, so a
+    /// store made when blobs were kept) stays once converted at a first run, so a
     /// conversion version's bump converts again from it; with both gone
     /// (any layer a load or pull converted, at a bump), it says to pull the
     /// image again.
@@ -1115,7 +1115,7 @@ mod tests {
     /// the load succeeds: one the stream's look doesn't take for a tar (a
     /// pre-POSIX tar, without ustar's magic) converts from its blob at the
     /// first run, as its media type says; one the converter refuses (a
-    /// sparse file) fails there, as it did before a later change.
+    /// sparse file) fails there, as one did when every blob was kept.
     #[test]
     fn a_layer_not_converted_on_load_keeps_its_blob() {
         let dir = scratch("load-kept");

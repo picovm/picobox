@@ -144,7 +144,7 @@ impl<S: Source> Host for Live<S> {
             }
         };
         // Read into a buffer of ours, then copied: a pipe's read straight
-        // into guest memory took 9% longer than the copy (the measurements).
+        // into guest memory took 9% longer than the copy.
         let mut bytes = [0; MAX_RECV];
         let none_yet = Response::to(&call, -libc::EAGAIN as i64, 0);
         let n = match self.source.stdin(&mut bytes[..most])? {

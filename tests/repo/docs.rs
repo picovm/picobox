@@ -1,9 +1,7 @@
-//! The docs (README.md, docs/*.md) name only what exists: every
-//! path they put in backticks is a file or directory, every Rust item
-//! (`a::b`) is defined, and every source file is named by some doc. What
-//! they say about it is for review to check. Archived documents are not read: it
-//! is history, and names what is gone; only its index is, for a row per
-//! plan.
+//! The docs (the Markdown files at the root and in docs/) name only what
+//! exists: every path they put in backticks is a file or directory, every
+//! Rust item (`a::b`) is defined, and every source file is named by some
+//! doc. What they say about it is for review to check.
 
 use picobox_tests::root;
 use std::fs;
@@ -12,11 +10,13 @@ use std::path::{Path, PathBuf};
 /// The docs, with their text.
 fn docs() -> Vec<(PathBuf, String)> {
     let root = root();
-    let mut paths = vec![root.join("README.md"), root.join("AGENTS.md"), root.join("TODO.md")];
-    for entry in fs::read_dir(root.join("docs")).unwrap() {
-        let path = entry.unwrap().path();
-        if path.extension().is_some_and(|e| e == "md") {
-            paths.push(path);
+    let mut paths = Vec::new();
+    for dir in [root.clone(), root.join("docs")] {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|e| e == "md") {
+                paths.push(path);
+            }
         }
     }
     (paths.into_iter())
@@ -27,13 +27,12 @@ fn docs() -> Vec<(PathBuf, String)> {
         .collect()
 }
 
-/// Files under `dir`, recursively, but for build output, data, and the
-/// related-work notes, which name no source files.
+/// Files under `dir`, recursively, but for build output and data.
 fn files(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
         let name = path.file_name().unwrap().to_string_lossy();
-        if name.starts_with('.') || ["target", "data", "related", "paper"].contains(&&*name) {
+        if name.starts_with('.') || ["target", "data"].contains(&&*name) {
             continue;
         }
         if path.is_dir() {
@@ -124,28 +123,8 @@ fn docs_name_what_exists() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// Every plan, open or closed (a page
-/// or a directory), has a row in the plan index.
-#[test]
-fn every_plan_has_a_row() {
-    let root = root();
-    let index = fs::read_to_string(root.join("docs/archive/README.md")).unwrap();
-    let mut missing = Vec::new();
-    for dir in ["docs/plans", "docs/archive"] {
-        for entry in fs::read_dir(root.join(dir)).unwrap() {
-            let name = entry.unwrap().file_name().into_string().unwrap();
-            let Some(rest) = name.strip_prefix('P') else { continue };
-            let number: String = rest.chars().take_while(char::is_ascii_digit).collect();
-            if !number.is_empty() && !index.contains(&format!("| P{number} |")) {
-                missing.push(format!("{dir}/{name}"));
-            }
-        }
-    }
-    assert!(missing.is_empty(), "no row in docs/archive/README.md for {missing:?}");
-}
-
-/// No merge or patch leftover is tracked: 2793a4ff committed a
-/// `.merge_file_*` copy of the kernel's main.rs by mistake.
+/// No merge or patch leftover is tracked: a `.merge_file_*` copy of the
+/// kernel's main.rs was once committed by mistake.
 #[test]
 fn no_merge_leftovers_tracked() {
     let out = std::process::Command::new("git").args(["ls-files"]).current_dir(root()).output();

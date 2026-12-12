@@ -145,8 +145,7 @@ impl Dump {
 
     /// A changed directory's names on stderr: its path, then a record an
     /// entry (its inode in decimal, `d` if it has NODUMP or else `-`, and
-    /// its name, apart by spaces); each record NUL-ended (the dump's "The
-    /// dump's format").
+    /// its name, apart by spaces); each record NUL-ended.
     fn list(&mut self, end: usize) {
         write_or_fail(2, &self.path[..=end]);
         self.each(end, Dump::name);

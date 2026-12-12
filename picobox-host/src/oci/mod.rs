@@ -298,7 +298,7 @@ pub fn blob(data: &Path, hex: &str) -> PathBuf {
 
 /// The manifest digest of `reference`, if pulled: its line found in the
 /// names' text, not `names`' pairs made of every line (85 us of a start
-/// with 356 names, the measurements).
+/// with 356 names).
 pub fn resolve(data: &Path, reference: &str) -> Result<Option<String>, Box<dyn Error>> {
     let name = Reference::parse(reference)?.qualified();
     let text = if_there(fs::read_to_string(data.join("oci/names")))?.unwrap_or_default();

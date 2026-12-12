@@ -44,8 +44,7 @@ which costs a retry, as `unpark` acts only on a thread parked on its
 key); so a syscall that never
 waits (a stat, a getdents) pays nothing for the lists at its end.
 Nothing wakes every thread: each wait is woken by its own event, and
-one that names no key only by its deadline or a signal (a later change's
-audit):
+one that names no key only by its deadline or a signal:
 
 | Wait | What ends it |
 |---|---|
@@ -240,7 +239,7 @@ session (`pam_limits`) fails without the three. Every thread is
 (ZeroMQ's threads read their policy and set it back). `ptrace(PTRACE_TRACEME)`
 succeeds, there being no tracer (an anti-debugging check asks so);
 tracing another process is `EPERM`, logged as missing (Wine's server
-reads and writes a child's memory so; a known gap).
+reads and writes a child's memory so).
 
 Whom a process acts as (`process.rs`'s `Cred`): its user and group ids, each
 real, effective, and saved, held by the process (Linux keeps them per
@@ -334,7 +333,7 @@ returns to it.
 
 A fault in a program is a signal (`signal::fault`): a page fault the memory
 map doesn't resolve is SIGSEGV with its address, `SEGV_MAPERR` for a page
-not present (a `PROT_NONE` one too: a known gap) and `SEGV_ACCERR` for one
+not present (a `PROT_NONE` one too, where Linux's is `SEGV_ACCERR`) and `SEGV_ACCERR` for one
 whose protection forbids the access (SIGBUS, `BUS_ADRERR`, for a
 shared mapping's page the file can't be given: `memory.md`); a general protection fault
 SIGSEGV with `SI_KERNEL`; `int3` (a breakpoint, as Chrome crashes)

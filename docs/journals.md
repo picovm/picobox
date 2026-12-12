@@ -32,8 +32,7 @@ response again (the timeout passed, nothing ready on that many
 channels), and a POLL awaiting another count fails there as a response
 that doesn't fit its call (below). It keeps its event, so indexes count
 it as before: 8 bytes with its length, not 28 and a word a channel, so
-a desktop's journal is about a quarter smaller (the desktop sessions,
-the measurements).
+a desktop's journal is about a quarter smaller.
 Output, pages given back (RELEASE), the calls'
 requests, and the exit aren't recorded; a give-back follows from a POLL's
 response (its timeout passed, its channel count alone, or the host's early
@@ -79,10 +78,9 @@ recorded, then exits by itself:
 The exit code is the replay's own result (`pbox replay` exits with it,
 as `pbox run` does); nothing in the journal is compared with it. Who
 needs the original's outcome compares it outside: the tests' `vm`
-compares the replay's output, exit, and console with the run's, and the benchmark harness
-replay` the trial's. A journal the harness ended (the run killed) looks
+compares the replay's output, exit, and console with the run's. A journal the harness ended (the run killed) looks
 like any other: its replay goes on past its last response until the guest
-asks for one more, or, if it never does, until the benchmark harness's replay bound.
+asks for one more, or, if it never does, until the harness's bound.
 
 Nothing else is compared. A response goes to the next call only if that
 call is the one it names (its op and channel), and neither the request's
@@ -91,9 +89,7 @@ kernel, a changed image, a bug) but makes the same calls on the same
 channels passes, and one that makes another call fails at the first,
 not necessarily where it went wrong; but a response must fit its call
 (the VMM's `check_response`, above: an ACCEPT's the channel it named), or the
-replay fails at it
-(a known gap; an earlier change removed the hashes that
-compared it).
+replay fails at it (the journal holds no hash of the output to compare).
 
 A replay on another machine should run the same: the guest's CPUID is a fixed table, not the host's (`vmm.md`),
 so programs pick the same code there (no second kind of CPU has
@@ -121,8 +117,7 @@ environment that wasn't recorded has no checkpoint.
 
 ## A branch's journal points at its parent's
 
-Nothing is copied.
-A branch's journal (a live branch's, a snapshot's copy's, `--at`'s,
+Nothing is copied. A branch's journal (a live branch's, a snapshot's copy's, `--at`'s,
 a restored environment's) is the file `<parent>.<name>` beside its parent's
 journal, its header naming the parent (by its file name, so a directory
 moved whole still reads) and the parent's end: the byte offset in the
@@ -134,8 +129,7 @@ prefix up to the end never changes, since a journal only appends. The
 response count isn't stored: it is the reading's (`journal::events`).
 After a live branch or snapshot, the original's and each copy's journal
 hold at most one response more than the run would have unbranched: the POLL the
-host answers at once there for the guest to give back (
-`memory.md`), recorded and replayed like any, and counted in
+host answers at once there for the guest to give back (`memory.md`), recorded and replayed like any, and counted in
 `Server::at`; a replay gives it as recorded.
 
 One reader, `journal::read`, gives a journal's bytes as one file
@@ -146,12 +140,11 @@ moved over its parent, is refused, naming the file); and
 `Replay` replays those, so a chain replays exactly the bytes a copy
 would have held (`a_branch_reads_as_its_copy`,
 `branches_point_at_their_parents`). `pbox replay`, `--at`, a
-restore, `pbox journal`, the benchmark harness's replay, and its steps
-read through it. `pbox journal --flatten FILE` writes it out, a journal
+restore, and `pbox journal` read through it. `pbox journal --flatten FILE` writes it out, a journal
 needing no other (to move a branch alone, or a checkpoint's journal to
 another machine). A parent missing fails at the read, naming its path;
-nothing compares the files (the repository's rules: no validation between our own
-files), so a parent found shorter than the end is "cut short".
+nothing compares the files (no validation between files pbox itself
+wrote), so a parent found shorter than the end is "cut short".
 
 A journal is never written over: `pbox run --journal FILE` refuses a
 FILE that exists ("exists: a journal is recorded to a new name",
@@ -161,10 +154,7 @@ journal, a branch beside it or a checkpoint anywhere, finds its prefix
 as it was for as long as the journal is there
 (`a_journal_is_never_recorded_over`). Removed, its branches and
 checkpoints no longer read, so whoever removes a journal removes its
-branches (`<journal>.*`, beside it) with it: the benchmark harness removes the
-task's directory whole, and Harbor's trial directories (`pbox.journal`
-and, in earlier jobs, its branches' `pbox.journal.<name>`) go whole as jobs are
-cleaned; pbox removes no journal but a branch's own whose start failed.
+branches (`<journal>.*`, beside it) with it; pbox removes no journal but a branch's own whose start failed.
 A live environment's journal is named in full (from `pbox run -d
 --journal`'s and `--at`'s paths), as a checkpoint names it.
 
@@ -188,7 +178,7 @@ replays nothing.
 `pbox exec --index <file>` reports the index after its command
 (the events the VM had been given when the kernel sent the command's
 exit code on CONTROL: `running.md`),
-which a harness keeps for `--at` (the benchmark harness, the `cli` test); a
+which a harness keeps for `--at` (the `cli` test does); a
 journal read after the command may hold more (the idle guest's waits),
 and a checkpoint or branch taken after it is always past it (the stop is
 a response), so `--at` that index starts from an earlier checkpoint. Replay waits for nothing
@@ -201,7 +191,7 @@ replay to the index is checked as any replay is (above): one that
 asks past the journal's end fails, and one that exits first is "no
 event n" (either fails the start, its `<journal>.<name>` removed); one
 that diverged but asks as often reaches the index in
-another state, and the new environment starts there unnoticed (a known gap; no
+another state, and the new environment starts there unnoticed (not fixed; no
 state ids either).
 
 ## Reading a journal
@@ -227,4 +217,4 @@ timeline (`running.md`): each RECV on CONTROL (the kernel's, for
 init's read, at most `MAX_RECV` bytes) that begins with an EXEC
 message, at its index, with its arguments. The server gives one message
 at a time, so a RECV starts at one; an EXEC longer than `MAX_RECV`
-spans two, its arguments cut short (a known gap).
+spans two, its arguments cut short (not fixed).

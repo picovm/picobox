@@ -146,7 +146,7 @@ fn main() -> u64 {
     // The first mapping, kept: right below the stack here.
     mmap(4096);
     // Under the TLB's page-by-page flush (one page and a few) and past it.
-    // Past it, a missing flush passes here on our host (a known gap): the
+    // Past it, a missing flush passes here on our host: the
     // other pages' entries seem gone without it.
     read_only(1);
     read_only(4);
@@ -648,7 +648,7 @@ fn main() -> u64 {
     guest::read(r, &mut bytes);
     let after = unsafe { (off as *const u64).read() };
     guest::println!("splice with its offset in a mapping of the file: {n} {bytes:?}, at {after}");
-    // Last: it leaves the stack in two mappings here (a known gap).
+    // Last: it leaves the stack in two mappings here, not Linux's one.
     top();
     0
 }

@@ -6,7 +6,7 @@
 //! timeout (Python's poll of a closed eventfd returned at once here, woken
 //! by the new eventfd that took the old one's address). The epoll_wait's
 //! return isn't compared: Linux's holds the old set and returns 0, here
-//! its last try looks its fd up again (a known gap).
+//! its last try looks its fd up again.
 
 #![no_std]
 #![no_main]

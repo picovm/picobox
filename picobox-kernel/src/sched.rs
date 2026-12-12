@@ -289,8 +289,8 @@ fn bucket(key: Key) -> usize {
 }
 
 /// How many lists the waiters are in (`Sched.waiters`), a power of two:
-/// `bucket` takes as many of the hash's bits (8). Measured, 16 to 256
-/// (the measurements' tuning constants).
+/// `bucket` takes as many of the hash's bits (8). Measured, 16 to 256: 256
+/// the fastest.
 const BUCKETS: usize = 256;
 
 /// Thread `slot`, about to wait, joins the list of each key it waits on,
@@ -456,7 +456,7 @@ fn next_runnable() -> Option<usize> {
 /// are real milliseconds away, and a wait to it stall a yielder that has
 /// work (processes.md). With no timeout, every thread is blocked for good
 /// (nothing will wake them): the run ends, as killed, as a harness's timeout
-/// would end it (decided, as running out of memory is).
+/// would end it (by design, as running out of memory ends it).
 fn idle(yielded: bool) -> bool {
     let deadlines = TASKS.get().threads.iter().filter_map(Thread::deadline);
     let soonest = deadlines.chain(SCHED.get().next_alarm).min();

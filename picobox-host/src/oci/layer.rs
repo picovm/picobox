@@ -385,8 +385,8 @@ pub fn changes(
 
 /// A layer, the plain tar `write` writes, stored by its digest, so the
 /// same layer stored twice is one: its hex and size, the tar's. It is kept
-/// converted, its tar removed once read (the rule for a pulled or loaded
-/// layer); a tar the converter refuses fails here, kept for nothing: it is
+/// converted, its tar removed once read (as a pulled or loaded
+/// layer's is); a tar the converter refuses fails here, kept for nothing: it is
 /// ours (a dump's or the context's), not a registry's.
 pub(crate) fn store_tar(
     data: &Path,

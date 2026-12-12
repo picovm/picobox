@@ -10,7 +10,7 @@
 //! ```
 //!
 //! Files' pages outlive the programs that wrote them, so they are kept
-//! apart, and what a step frees leaves whole 2 MiB pages to give back
+//! apart, and what a step frees leaves whole 2 MiB pages to give back.
 //! The heap's large blocks are mapped at HEAP_VIRT. Frames are
 //! counted (fork shares them), each end's freed ones reused first, and
 //! they go back to the host while the program waits for input

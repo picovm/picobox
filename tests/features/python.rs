@@ -249,8 +249,7 @@ time.sleep(600)
 /// An environment stopped through another handle (`Env.open`), then by
 /// the Env that started it: that stop raises, as the environment is gone,
 /// and its server, this process's child, is reaped all the same, not left
-/// a zombie (it was, to the process's end: a benchmark's pbox.py met one,
-/// 2026-11-18).
+/// a zombie (it was, to the process's end: a harness met one).
 #[test]
 fn a_failed_stop_reaps_its_server() {
     let script = r#"

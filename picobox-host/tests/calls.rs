@@ -211,7 +211,7 @@ fn a_wait_of_whole_pairs_only() {
 /// reset: a call on it is ECONNRESET, and a wait for it returns at once,
 /// ready for what it awaits, so the program finds out; a hangup of
 /// all of it is 0, and a DIAL dials it anew (the host can't tell it from a
-/// first: a known gap).
+/// first).
 #[test]
 fn a_channel_unknown_is_reset() {
     let mut host = Live::new(Input(vec![], 0));

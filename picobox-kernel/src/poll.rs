@@ -245,7 +245,7 @@ pub fn epoll_ctl(epfd: u64, op: u64, fd: u64, event: u64) -> Result<u64> {
     // an epoll_pwait that comes to it (with every such entry), or here
     // once its fd, now another file's, is named: then every such entry
     // goes, so a set never waited on doesn't keep them, and registering
-    // fresh fds sweeps nothing (the measurements).
+    // fresh fds sweeps nothing.
     if map.get(&fd).is_some_and(|i| i.file.strong_count() == 0) {
         map.retain(|_, i| i.file.strong_count() > 0);
     }

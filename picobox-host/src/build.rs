@@ -1,8 +1,8 @@
 //! `pbox build`: an image from a Dockerfile, built in pbox, with no
 //! docker. Each instruction makes the next layer or changes the config:
 //! FROM's image from the store (pulled if missing); a RUN in a new
-//! environment of the image so far, its changes then a layer (`Env::changed`,
-//! an earlier change's), its journal kept as the build's record, from which `replay`
+//! environment of the image so far, its changes then a layer (`Env::changed`),
+//! its journal kept as the build's record, from which `replay`
 //! makes the layer again, and cached as docker's are; a COPY's layer made
 //! on the host from the context, or with `--from` from an earlier stage's
 //! image or another image (each FROM starts a stage, the last one

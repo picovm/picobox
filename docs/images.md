@@ -43,13 +43,13 @@ refuses fails its step at once (the build's error names the RUN or COPY
 line), kept for nothing: it is ours, from a dump or the context, not a
 registry's. So a `CHANGESET`
 bump means pulling, or for an image built here loading, every image
-again (2026-11-17: keep the blob only when a layer can't be
-converted, and a format change means re-pulling); a built layer is
+again (a blob is kept only when a layer can't be converted, so a
+format change means re-pulling); a built layer is
 rebuilt by replaying its step's journal (`pbox build`'s cache, whose
 entry finds its layer gone; a COPY's is made again from the context, a
 COPY --from's from its source image), and
 a `pbox image` of an environment is gone; a layer whose blob a
-store still holds from before (25.4 GB of the user's on 2026-11-17)
+store still holds from before
 converts again from it until `pbox gc --blobs` takes it. A layer counts as here,
 for a pull, if either is (`oci::here`): a pull fetches only what neither
 has. A run of an image a layer of which has neither fails, saying to
@@ -95,9 +95,9 @@ renamed into place, so pulls at once (every `pbox` shares the store) see
 whole files; `names`, which every pull and load (and `pbox gc <image>`) changes, is changed
 under a lock held for that alone, and for `pbox gc` (readers need none). A test
 forgets the image it named by `oci::forget`, under the same lock, its files left
-for a `pbox gc`. Docker, the
-tests' and the benchmarks' reference, reads no layout: it pulls each image from
-its registry by digest (`runtimes::pull`). An image built locally goes
+for a `pbox gc`. Docker, as a
+reference to compare with, reads no layout: it pulls each image from
+its registry by digest. An image built locally goes
 into the store with no import of ours: `docker save --platform
 linux/amd64 <image>` writes it as a layout of its own (a tar, its one
 manifest the image's; its layers gzip, or tars, `rootfs.diff.tar`, for
@@ -108,9 +108,8 @@ converted as it is read (above), each checked against its digest as a
 pull's are (a stream cut
 short ends in a short entry, not an error), and its manifest named as a
 pull names it (a name with a digest must be that manifest's, or the
-load fails and names nothing), once all it names is here (the
-kernel benchmarks' images, the benchmarks' `from_docker`, and the
-Harbor environment's builds); nothing is unpacked on the way. Its
+load fails and names nothing), once all it names is here (images
+built by docker and loaded from `docker save`); nothing is unpacked on the way. Its
 manifest is checked where it is read, as a pull's is (`oci::digest`):
 one without layers, a config, or a descriptor's digest
 fails `pbox load` with a message. Without `--platform`, docker's
@@ -169,11 +168,10 @@ directory's opaque and implied markers; a symlink's target; a device's
 number; a whiteout), mode, uid, gid, and mtime; so a path, a symlink's
 target, or a hard link's that isn't UTF-8 fails the conversion, saying
 so (none does yet: on 2026-11-14 every path and link target of the
-112 images the benchmark harness lists as converted or convertible, 418 layers
+112 benchmark images then converted or convertible, 418 layers
 and 1,308,524 entries, was UTF-8). It is written before the blocks are
 renamed into place, so blocks there are a layer converted. The
-largest, the SWE-bench conda layer's (167,534 paths), is 35 MB
-(the measurements).
+largest, the SWE-bench conda layer's (167,534 paths), is 35 MB.
 
 `store::converted_layers` opens an image's layers if all are converted
 (`pbox`'s, which converts nothing: `store::local` for `pbox run`,
@@ -209,8 +207,7 @@ first, with no whiteouts or flags, in the format
 `picobox-image/src/meta.rs` describes, which the kernel reads where it
 is mapped, each part a slice of `repr(C)` structs cast from the bytes,
 no field decoded: directory entries (dentries, `meta::Dentry`) apart
-from inodes, a dentry 16 bytes (a page holds 256,
-2026-11-14), its name's first eight bytes as a number (`key`), then
+from inodes, a dentry 16 bytes (a page holds 256), its name's first eight bytes as a number (`key`), then
 one word of the name's place in the names (24 bits: no image's names
 table has come near 16 MiB, the store's largest 1.71 MB) and its length
 (8 bits, so a search reads no name of up to eight bytes), then one of
@@ -222,9 +219,8 @@ its mode, uid, and gid as a place in the
 metadata's table of each distinct (mode, uid, gid) (12 bytes each,
 after the inodes; an image has 12 to 40, the 64 stored on the test host, 2026-11-14), link count, mtime (in ns, as the kernel keeps it: tar's
 seconds multiplied at import), and size; then where the data is (a device's
-number, `st_rdev`), and a directory's one parent (`parent`, for a later change's
-variant C, which kept no node to hold it: rejected; 0,
-no inode, for anything else, whose parent is the name it was found by:
+number, `st_rdev`), and a directory's one parent (`parent`, since the
+kernel keeps no node of a directory's own to hold it; 0, no inode, for anything else, whose parent is the name it was found by:
 `files.md`); so a hard
 link is two dentries of one inode, its link count the names that show of
 it (one a newer layer whites out is gone from it); an image past the
@@ -245,7 +241,7 @@ nothing names, as 0 is no inode (glibc's readdir skips it), and the root
 inode 1 (`meta::ROOT`), in a layer's metadata as in an image's. The layers are merged at
 import, once, so the kernel reads one image's metadata however many layers it
 has: its layers add nothing to git's or
-startup's cost (the measurements), and its inode numbers are small and
+startup's cost, and its inode numbers are small and
 stable.
 
 An image made of an environment (`pbox image`, `running.md`) is the
@@ -264,7 +260,7 @@ the tar then removed (above), and the image's metadata made before the
 name is written, as a pull's. A
 renamed image file that had other names in the image is a file of its
 own in the new image (a layer's hard link can't reach a lower layer's
-file: a known gap).
+file).
 
 An image built from a Dockerfile (`pbox build`, `running.md`) is made of
 the same parts: each RUN's layer as `pbox image`'s, each COPY's a tar
@@ -287,11 +283,9 @@ Docker's refusal does: exit 125, `working directory <path>: not a
 directory` (or `no such file or directory`) on stderr.
 
 `pbox gc` (`store::gc`) is the one way anything in the store is
-deleted (the Nix
-way). With images (`pbox gc <image>...`) it first forgets those names
+deleted (the Nix way). With images (`pbox gc <image>...`) it first forgets those names
 (any not there fails it, before anything changes), as `docker rmi`
-does; Harbor's environment and the benchmark harness
-remove the images they built so. Then it marks what the names left
+does; a harness that builds images per task removes them so. Then it marks what the names left
 reach at the current versions (each named manifest, its config and
 layers as pulled, our layers of them, its metadata, and our layer for this
 pbox's init: another init's is swept, and made again at its next run) and
@@ -299,16 +293,16 @@ sweeps the rest of the current versions' `oci/`, `layers/`, and `meta/`:
 what no name reaches (an image forgotten, whose files no other image
 names; images share layers), and the files a killed write left beside
 their place (`.tmp<pid>-<n>`, once old: a live write keeps its file
-young). Older versions' directories, and `tree/` (the older metadata),
-go whole only with a bare `pbox gc`: they are every image's (a
-Harbor job's `gc <image>` once took the shared store's, 21.3 GiB on
-2026-11-14), and neither Harbor's environment nor `--evict` runs one;
+young). Older versions' directories, and `tree/` (the metadata's in an
+older layout), go whole only with a bare `pbox gc`: they are every image's (a
+harness's `gc <image>` once took a shared store's, 21.3 GiB), so a
+harness's per-image eviction never runs one;
 a bare `pbox gc` also removes the API sockets in `run/` no server
 listens on any more, and the records (`<name>.json`) whose servers have gone
 (a server killed by SIGKILL, as `--end-with`'s are, can't remove its
 own; `running.md`), and every kernel in `kernel/` but its own build's.
 Each pbox build that runs writes its kernel there once, about 360 KB
-(`picobox_host::kernel`; 381 of them, 143 MiB, on the user's store on
+(`picobox_host::kernel`; 381 of them, 143 MiB, on one store on
 2026-11-16). Removing another build's is safe: a VM keeps its mapping
 and its process the open file, a checkpoint maps the kernel of the
 build that restores it, and that build's next run writes its file
@@ -322,12 +316,12 @@ never converting from a blob that goes under it. What no name reached
 before the gc stays while younger than `store::GRACE` (10 minutes, by
 its mtime; git gc's grace for loose objects): `pbox build` stores a
 step's layer before the step names it, and a pull or load its
-blobs before naming the manifest, so an eviction beside them (Harbor's
-`--evict-each` beside Polyglot's `--pbox-build`, 2026-11-17) took a
+blobs before naming the manifest, so an eviction beside them (a
+harness evicting each task's image beside another's builds) took a
 layer a build then missed ("a blob of its image is gone"). Every file
 is written aside and renamed, so its mtime is its last write; a layer
-stored again (the same layer, a rebuild) is written again, so young
-(what can still go under a build: a known gap). What a name reached until this
+stored again (the same layer, a rebuild) is written again, so young.
+What a name reached until this
 gc (an image `gc <image>` forgets) goes at once, however young, so an
 eviction frees its disk at once; a write of the same digest meanwhile
 fails so too. Older versions' directories, other builds' kernels,
@@ -354,10 +348,3 @@ all it names is here, else it fetches again: a layer it found here may
 have been removed since. A journal of a run on an image whose layers
 are gone (removed, or of an older `CHANGESET`) replays only once the image is
 pulled (or loaded) again.
-
-## Design notes
-
-The store, leaner (old versions' files deleted, `docker save` loaded
-as a stream; both built): an earlier design. A layer's
-blocks apart from its changeset, the tree made from changesets (built,
-taking an earlier step).

@@ -292,7 +292,7 @@ fn boot_files() {
 /// own last) and in one of a single name. Chrome's processes list their
 /// libraries so at their start (in /usr/lib/x86_64-linux-gnu's 593
 /// names), and finding each mapping's name by walking its directory had
-/// been half the kernel's instructions there (the measurements).
+/// been half the kernel's instructions there.
 #[test]
 fn a_mapped_file_s_path_is_not_searched_for() {
     maps_cost_alike("mapped");
@@ -300,9 +300,9 @@ fn a_mapped_file_s_path_is_not_searched_for() {
 
 /// The same for a directory on its path that was made as an ancestor
 /// (`zz`, of `sub`, found by no dentry of its own), last of 4,000 names:
-/// it had walked them for each line (Python's /usr and /usr/lib in the benchmarks
-/// check's maps row), and now finds its name once, at
-/// its first print.
+/// it had walked them for each line (Python's /usr and /usr/lib, as the
+/// maps workload has them), and now finds its name once, at its first
+/// print.
 #[test]
 fn an_ancestor_s_name_is_not_searched_for() {
     maps_cost_alike("zz/sub/mapped");

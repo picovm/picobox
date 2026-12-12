@@ -289,8 +289,7 @@ print(rounds(2000), a - free())";
 /// An image directory changed, then held by nothing, keeps its change:
 /// a name removed from it is still gone after a walk of /usr/share has
 /// made and freed hundreds of directories since (more than the 16 last
-/// made that are held a while), as it is kept at its first change (an earlier
-/// A3; without, its inode was freed and made again as the image has it,
+/// made that are held a while), as it is kept at its first change (without, its inode was freed and made again as the image has it,
 /// and a debug build's check of what a freed inode loses panics).
 #[test]
 fn a_changed_directory_is_kept() {

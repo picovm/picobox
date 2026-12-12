@@ -65,13 +65,12 @@ port `HYPERCALL_PORT` (`picobox-abi`). The call area, abi's `Shared` at
 head and `MAX_SEND`, 256 KiB, of data) and then a response area (256 KiB
 less the request's head, a `Response` head and its data): 512 KiB, all of
 `HYPERCALL_AREA`, so a larger call moves the layout. 256 KiB, not 64: one
-stream 18.7 to 21.8 Gbit/s guest to host, 24.8 to 36.7 host to guest
-(exp-max-send, the measurements). The guest puts a request in the request area and
+stream 18.7 to 21.8 Gbit/s guest to host, 24.8 to 36.7 host to guest. The guest puts a request in the request area and
 writes its length to the port: one VM exit, and when the write completes,
 its response is in the response area, which only the VMM writes. A port, not an MMIO address: KVM hands a port write to
 the VMM from the exit's own information, where an MMIO write is a fault
 whose instruction it decodes and emulates first, so a call costs about a
-fifth less (the measurements). Not
+fifth less (measured). Not
 `vmcall` either: KVM handles that in the host kernel, and a port write
 reaches the userspace VMM with no decoding at all.
 
@@ -232,7 +231,7 @@ listing CONTROL polls `Source::stdin_fd` (a live environment's listening
 socket), so between commands the guest runs on. `pbox run -i`'s
 terminal is read blocking still (`Source::stdin_fd` none): its whole VM
 waits at the RECV on CONTROL, as before. A live environment stops after a RECV on CONTROL
-it responds to with -EAGAIN; poll says stdin is always readable (a known gap).
+it responds to with -EAGAIN; poll says stdin is always readable (not yet fixed).
 Memory goes back by RELEASE, a call of its own (a list of free 2 MiB
 pages' addresses), not with an input. A LISTEN crosses only its port: the host listens at the environment's address, or
 answers `EACCES` with `--no-publish` (at most 64 a VM, `MAX_LISTENERS`, a
@@ -338,8 +337,7 @@ tier; abi's unit tests round-trip every operation through `encode` and
 RAM's ends, and no part of a page. Kani proves what `decode` samples
 for every request up to 64 bytes, op by op (that a decoded call's
 slices lie within its request, up to 32 bytes), and the round trip within
-small bounds (`picobox-abi/src/proofs.rs`, `#[cfg(kani)]`; a one-time
-result, rerun on the cutoff). A request only a taken-over kernel sends harms only its
+small bounds (`picobox-abi/src/proofs.rs`, `#[cfg(kani)]`; run by hand, not by the tests). A request only a taken-over kernel sends harms only its
 own guest: a DIAL of one kind on a channel of another is the host's connect again on whatever socket it is, or -EISCONN for one naming no peer. What its
 programs choose is checked as Linux would: a connect's or bind's
 sockaddr not an internet one fails with `EAFNOSUPPORT` in the kernel, as
@@ -347,7 +345,7 @@ sockaddr not an internet one fails with `EAFNOSUPPORT` in the kernel, as
 an IPv6 one), so no request carries one, and the host makes only internet sockets:
 TCP, UDP, or, for an ICMP DIAL, the family's ICMP datagram socket, never a
 raw one. Each address a socket goes to, a DIAL's (again too)
-and a SEND's, goes to the host's socket as it is, unchecked,
+and a SEND's, goes to the host's socket as it is, unchecked (a guest's network is the host's, unfiltered),
 the host network's to route, as for a container: a kernel taken over
 could reach the host's loopback services this way, which the kernel
 never asks for (`network.md`; `design.md`'s Limits says what a guest
@@ -412,7 +410,7 @@ or AMD's since Zen 3, which have all of it; nothing checks: on an older
 host a program would fault on an instruction the guest was told exists.
 Left out: AVX-512, ADX, and the like, which current hosts vary in having
 (Haswell lacks them); RDRAND and RDSEED (KVM then makes them invalid
-instructions, SIGILL, but AMD's KVM can't trap RDRAND or RDSEED, so there they still work: a known gap),
+instructions, SIGILL, but AMD's KVM can't trap RDRAND or RDSEED, so there they still work),
 which are inputs a journal couldn't record; the hypervisor bit and KVM's
 paravirtual leaves (kvmclock reads host time); a brand string, which
 nothing has needed; and the TSC's frequency (leaves 0x15 and 0x16, zero:
@@ -443,8 +441,7 @@ the guest gets it, as it would have: slower, and the same every run.
 
 ## Profiling
 
-The sampling profiler (`pbox run --sample`; the measurements, "How it's
-measured", says how to use it) is the host's (`picobox-host/src/profile.rs`),
+The sampling profiler (`pbox run --sample`, read by `pbox report`) is the host's (`picobox-host/src/profile.rs`),
 the VMM's part `Ran::Signal`, `Vm::vcpu`, and `guest_memory`: the host
 sets the vCPU's signal mask itself (`profile::signal_mask`), so a signal
 reaches KVM_RUN, which then returns `EINTR` and `run` with
@@ -465,13 +462,13 @@ KVM_RUN returns, and `Profile::sample` takes it with a zero-timeout
 on. One that comes while the host responds to a call waits for the next
 KVM_RUN, which returns at once: the host's time is sampled at the
 guest's call. A sample reads the guest's registers (KVM_GET_REGS): its rip alone (`pbox
-report` names the kernel's; the measurements).
+report` names the kernel's).
 
 The guest can't see a sample: the exit and the register read change
 nothing in it, and no host time reaches it, so a profiled run's output,
 trace, and guest instruction and branch counts are an unprofiled run's
 (`picobox-cli/tests/cli.rs`' `sample_leaves_the_run_unchanged`). A
-sample costs a return to the VMM, about a call's cost (the measurements).
+sample costs a return to the VMM, about a call's cost.
 
 ## Memory map and boot
 
@@ -508,8 +505,7 @@ grace period, below).
 
 A slot's cost grows with its size on Ubuntu 24.04's stock 6.8, built
 with KVMGT (Intel GPU virtualization), which keeps two bytes for each
-page of every slot, so a start pays for the slots' size (more history
-in an earlier measurement). On Linux 7.0 a slot takes about 45 µs whatever its size, most of it
+page of every slot, so a start pays for the slots' size. On Linux 7.0 a slot takes about 45 µs whatever its size, most of it
 an SRCU grace period KVM waits out, asleep, with the callback on CPU 0
 (the measurements, on a branch's slot).
 The MSR filter goes in before the slots: `KVM_X86_SET_MSR_FILTER` waits out
@@ -521,8 +517,7 @@ The VMM (`boot_page_tables`) writes boot page tables at `BOOT_PAGE_TABLES` that 
 the kernel's 1 GiB at `KERNEL_VIRT` (the top 2 GiB of the address space)
 and the first 512 GiB of physical memory (RAM and the image) at
 `DIRECT_MAP`, in 1 GiB pages, global (`CR4.PGE`), so the TLB keeps them
-when the kernel switches between processes' page tables (what that saves:
-the measurements), and
+when the kernel switches between processes' page tables, and
 starts the vCPU in 64-bit mode at the kernel's entry. The kernel adds
 its heap's pages to these tables, global too (`frame.rs`), before any
 process's page tables copy their upper half. The lower half of every

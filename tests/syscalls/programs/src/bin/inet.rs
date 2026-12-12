@@ -222,8 +222,8 @@ fn main() -> u64 {
     at[2..4].copy_from_slice(&port.to_be_bytes());
     at[4..8].copy_from_slice(&host.octets());
     // Connected to it, then dissolved (connect to AF_UNSPEC): nothing goes
-    // to it or comes from it (Linux's first call is ECONNRESET, ours EPIPE:
-    // a known gap), and a connect after makes a new connection.
+    // to it or comes from it (Linux's first call is ECONNRESET, ours EPIPE),
+    // and a connect after makes a new connection.
     let s = inet();
     let connected = syscall4(__NR_connect, s, addr, 16, 0);
     // A connect given a bad sockaddr is EFAULT, the connection kept (its

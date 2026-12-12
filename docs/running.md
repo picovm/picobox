@@ -18,8 +18,7 @@ an image not named here, else converts the layers whose blobs a load
 or a build left, pulling nothing. So a start of an image here
 is one exec, as before, and the process a guest talks to links no TLS,
 HTTP, archive, build or UI code: 2.60 MB of text, against 5.50 MB
-for the two in one, and a start and a branch no slower (
-the measurements). The tests' `pbox` is the artifact
+for the two in one, and a start and a branch no slower. The tests' `pbox` is the artifact
 dependency's, which cargo keeps apart from `pbox-images`: both are
 hard-linked into one directory (`picobox_tests::pbox`).
 
@@ -29,7 +28,7 @@ libraries as they start; only `pbox-images`' name lookup (a pull's
 registry, a run's of an image not here too)
 loads the host's NSS modules, which must be of the glibc it was built
 with. So `pbox` runs where it was built (`cargo install` on the host);
-on another host its name lookup needs a matching glibc (a known gap).
+on another host its name lookup needs a matching glibc.
 
 ## Running an image
 
@@ -60,21 +59,20 @@ first; `images.md`).
 what the host saw of it, on stderr (stdout is the program's), a line a
 field, the value then its name, after a line `pbox stat:`, as `perf
 stat` does; `--stat=json` prints the same fields as one JSON line, the
-names its keys.
-Nothing is read from guest memory and the kernel has no
+names its keys. Nothing is read from guest memory and the kernel has no
 part in it. The fields, in order:
 
 - `instructions`: the guest's, by the counter pbox opens on the vCPU's
   thread (`profile::timed_counter`, the count perf's `instructions:G`
-  gives, and the benchmark harness's measure). Where it can't be opened
+  gives). Where it can't be opened
   (`kernel.perf_event_paranoid` above 1, no PMU, a container without
   perf events) the run is the same and it reads `unavailable` (JSON
   `null`). It is neither pinned nor grouped, and its read gives the
   time it was enabled and the time it had a PMU counter: with more
   events on a CPU than it has counters (a host `perf stat` beside pbox)
   the kernel takes turns among them, and a count that lost its counter
-  for a while reads `multiplexed` (JSON `null`, so the benchmark harness
-  check fails rather than keep it), never a scaled or short number (a
+  for a while reads `multiplexed` (JSON `null`, so a measurement
+  fails rather than keep it), never a scaled or short number (a
   pinned one would read nothing once it lost its counter). It is opened
   only under `--stat`: opening and reading it cost a cold `pbox run
   true` about 28 us, 1.6% of its 1.7 ms.
@@ -87,11 +85,11 @@ part in it. The fields, in order:
   unavailable where it is. Branches repeat exactly from run to run, the
   instructions only to about 1 ppm: a host interrupt inside a `rep`
   string instruction counts it twice, where no branch retires twice
-  (eight runs of one busybox loop: the measurements, the instruction count).
+  (eight runs of one busybox loop).
 - `wall_us`: from the command's start (before the image is read) to
   the stat's printing (after the journal's flush and the samples'
   write); `started_unix_us`, that start on the host's clock (µs since the
-  epoch, where other processes' logs are: the benchmark harness's breakdown); `vm_us`,
+  epoch, where other processes' logs are); `vm_us`,
   from the start to the run's own start: the image read, the VM made (its
   kernel copied in, KVM's VM, slots and vCPU), the journal opened, and
   `--sample`'s profile started, before the counters are opened;
@@ -162,7 +160,7 @@ the server, inherit, and each one's idle wait polls it beside the
 API socket (an epoll of the two is its `stdin_fd`), ending as a stop
 does once the owner has ended; so a copy outlives what it was copied
 from, and ends with the owner, a copy busy with a command once that
-command ends (a known gap). `pbox replay <journal> --at` and `pbox restore
+command ends. `pbox replay <journal> --at` and `pbox restore
 <file>` make a snapshot (Restore and Replay to an index, below), which
 forks; with `--end-with <pid>` its process holds a pidfd of `<pid>` as
 an owner, as a copy's, so it and its branches end once that process
@@ -190,8 +188,7 @@ the kernel is), a file of our layer over every image, `/pbox-init`
 (`images.md`; an image's own is hidden), which the kernel boots as pid
 1 with no arguments (as `ps` and /proc/1/cmdline show it; an orphan's
 new parent, which it reaps). Every boot pays for init, about 30k guest
-instructions
-(the measurements, "Costs kept on purpose", have the parts); its memory
+instructions; its memory
 is in its .bss, and what a foreground entrypoint touches starts in the
 page tables of its code, since that entrypoint's exec walks and frees
 each page table init made, about 1.1k instructions a table. Its fds
@@ -216,7 +213,7 @@ A command takes its user's gid, then its uid, just before its exec
 (its primary group alone: a known difference from Linux); serving, init itself stays
 root. Init adds, after the environment's variables, Docker's defaults for
 any it lacks (one there, even empty, is set): `PATH` (`DEFAULT_PATH`),
-`HOME` (the user's home, as runc's) and `HOSTNAME` (uname's nodename,
+`HOME` (its user's home, as runc's) and `HOSTNAME` (uname's nodename,
 `picobox`, as /etc/hosts gives it; Docker's is the container's
 hostname), so every later command has them too. Init makes the
 directory if missing; then, in the foreground, it execs the program in
@@ -321,10 +318,9 @@ no tty. Keystrokes are
 STDIN messages, journaled as any input, so a terminal's session
 replays. A request on the API socket is a step of 0.53 ms (`true`), where a
 `pbox exec` process is 1.8, most of the difference pbox's own exec to
-main (see the measurements): a harness that keeps one connection saves about
-1.3 ms a step over one that runs `pbox exec` per step (Harbor's
-`pbox.py` makes its requests through the Python binding, below:
-the benchmarks). So a command is the VM's stdin
+main (see the measurements): a harness that keeps one connection, as the
+Python binding (below) does, saves about 1.3 ms a step over one that
+runs `pbox exec` per step. So a command is the VM's stdin
 and its output the VM's output: `--journal` journals an environment like
 any run, and `pbox replay` replays it with no server at all.
 
@@ -342,15 +338,15 @@ taking real time to the soonest deadline, so a job in the background
 (an entrypoint's setup, a pane's command under tmux, a daemon's timer)
 runs while the model thinks, its sleeps taking real time; with nothing
 in the background the VM sleeps in that one POLL, after a first one of
-10 s with no command that has it give its free memory back (
-`memory.md`). `pbox run -i` reads its stdin in the host, so an
+10 s with no command that has it give its free memory back
+(`memory.md`). `pbox run -i` reads its stdin in the host, so an
 interactive run left idle keeps its memory: `-d` for a long-lived one. A busy job is no bar:
 every 1,000 syscalls, a thread's or those of threads that hand the CPU
 to each other (a pipeline's ends), the scheduler looks at the awaited
 channels (a POLL with a timeout of 0, a journal event each while a
 busy job runs beside the wait). A job that makes no syscalls holds out
 the next command, a branch, a snapshot, a checkpoint, and a stop's
-request (a known gap), until `pbox stop` kills it. What a background job
+request, until `pbox stop` kills it. What a background job
 writes to the console between commands goes to the next command's output. A command a
 client gave up on (a harness's timeout) is cancelled (above); one whose
 client waits and that never ends (a server,
@@ -362,9 +358,7 @@ process that took its pid; the serving process binds it, not the `pbox run
 -d` that exits once it is up): a harness that times out a step can
 always stop the environment, which ends the command with the process
 serving it, and start another, or branch a snapshot taken before the
-step (below) to go on in its place. Under Harbor a command that times
-out ends its trial (the Harbor adapter, the benchmarks, "A step
-past its timeout"); docker's harness would let the agent go on. One that takes the request answers
+step (below) to go on in its place. One that takes the request answers
 at once (`Reply::Taken`), and `pbox stop` then waits, however long (a journal's
 end slow to write), for `Reply::Stopped`, sent once its journal is whole and
 its API socket gone, so a harness can replay the journal, or start another
@@ -395,8 +389,7 @@ What it speaks is **the VM API**, the second of the three interfaces
 exec protocol**, is the server's to init on CONTROL (above), and the
 first, the hypercalls, `vmm.md`'s.
 The clients are `picobox_host::env`'s (`Env`, `Snapshot`: `pbox exec`, `pbox
-branch`, and the others; the benchmarks'; the Python binding's, below, Harbor's
-`pbox.py` among its users). The VM API on it takes init's message
+branch`, and the others; the Python binding's, below). The VM API on it takes init's message
 format (above: a type byte, a u32 length, the payload, little-endian),
 an ask's type its `Ask`, a reply's its `Reply` (both in
 `env/protocol.rs`). A connection carries one request, its first
@@ -559,8 +552,8 @@ exit and time, its journal range, its output or screen there (a frame,
 replayed), "Branch here", "Snapshot here", "Write checkpoint", the
 copies taken there, and at a live lane, a box to run a command at its
 live end, and its stop. Beside "Take screen": "Taking a screen adds
-three reads with no input (~90 B) to the journal; replay is unchanged"
-(a known gap); a frame replayed from a journal adds nothing to it, and
+three reads with no input (~90 B) to the journal; replay is unchanged";
+a frame replayed from a journal adds nothing to it, and
 interacting through noVNC is input, so journaled. The page polls only
 while it is shown. A live lane's name opens its environment view
 (`#env=<name>`): "Now", its screen (taken on demand, or once "Open the
@@ -632,9 +625,9 @@ the original's, since a connection can't be in two places: the copy's
 `Net` responds with `ECONNRESET` for them, and a wait finds them ready at once.
 Its listeners are its own again, at an address of its own, before it
 resumes (`network.md`; with `--no-publish`, the original has none on the host).
-This is decided (2026-10-20), and it is what every
+This is decided, and it is what every
 other branching or snapshot system does (Firecracker, E2B, and Modal drop
-connections; DMTCP checkpoints both ends; related work): a program
+connections; DMTCP checkpoints both ends): a program
 that wants the network again reconnects, so a branch point should sit
 between commands, not inside a download.
 The journal (with `--journal`) isn't copied: the copy journals to
@@ -663,9 +656,9 @@ client stops those that came, and the branch fails; none asked for is
 refused before the ask. Of each copy only its fork is the original's,
 about 0.15 ms; the pause and the resume are once a batch: 64 copies of a warm Python
 environment are ready in 14 ms on 15 cores (73 ms on one), and 1,000 in
-0.33 s (2.3 s on one; the measurements).
+0.33 s (2.3 s on one).
 
-Costs (the benchmarks; the numbers are in the measurements, A
+Costs (the numbers are in the measurements, A
 start, a step, and a branch on Linux 7.0): the original's `fork` copies
 page tables (guest RAM is in 2 MiB pages, so they are few), and the copy
 is a new KVM VM and vCPU, ready in 1-3 ms. The price comes
@@ -715,8 +708,8 @@ copy's journal is a branch of it there (as a branch's is, `own`), in
 `<file>.<name>`; so a branch of a snapshot replays from the start, without
 the commands the environment ran after the snapshot, and the snapshot
 costs the same whatever the journal's size. The environment only appends
-to the file, stopped or killed (a step past its timeout,
-the benchmark harness) included, and nothing records over a journal
+to the file, stopped or killed (a step past its timeout)
+included, and nothing records over a journal
 (`journals.md`), so what the copies point at stays as long as the file
 does. The processes that serve
 environments and snapshots ignore `SIGCHLD`, so the copies they fork,
@@ -748,23 +741,22 @@ the start, where it belongs, but doesn't remove it.
 ## Checkpoint (`Env::checkpoint`, `pbox checkpoint`)
 
 A checkpoint is a snapshot as a byte stream, to move an environment to
-another machine or keep it past the host's life:
-`pbox checkpoint <name> <file>` writes a snapshot's (of a
+another machine or keep it past the host's life: `pbox checkpoint <name> <file>` writes a snapshot's (of a
 recorded environment) to a file, a new one as a journal is (one there,
 the environment's own journal too, is refused), and `pbox restore
 <file>` makes a snapshot of one again (Restore, below). Of a live
 environment, it is its snapshot's, the snapshot then stopped
 (`Env::checkpoint`): one writer. Only
 these explicit commands make one. Files only, and always pointing at a
-journal (cut both: the pipe through stdin and
-stdout, and an unrecorded environment's checkpoint, were removed); an
+journal (no pipe through stdin and stdout, and no checkpoint of an
+unrecorded environment); an
 unrecorded environment's, or its snapshot's, is refused, leaving no file.
 Written in one pass and read in one. The format is
 `checkpoint.rs`'s module comment: the run's journal header (`Header`:
 the image's digest, the command, and the rest, RAM's size among them),
 pointing, as a branch's journal's does, at the environment's journal so
-far (its full path, the checkpoint being written anywhere, and its end),
-the vCPU's state (`picobox_vmm::Cpu`, KVM's structs as they
+far (its full path, the checkpoint being written anywhere, and its
+end), the vCPU's state (`picobox_vmm::Cpu`, KVM's structs as they
 are), then extents of guest memory
 (address, page count, bytes). The journal isn't in it: a checkpoint of
 a recorded environment needs its journal at the same path, there or on
@@ -773,15 +765,14 @@ another machine, or its restore fails naming it; `pbox journal --flatten
 way to move one alone. The image isn't in it: the target maps its
 own copy by digest, which must be in its store (`pbox pull
 <name>@sha256:<digest>`: the checkpoint has no repository name to pull
-from). Nothing checks it came from the same build of `pbox` (the user's
-call: no versions between our own components, so one from another build
-may misbehave), and nothing calls `fsync`.
+from). Nothing checks it came from the same build of `pbox` (no versions
+between our own components, so one from another build may misbehave), and nothing calls `fsync`.
 
 Writing: the snapshot's child writes the checkpoint to the client and
 exits (`write_checkpoint`), so an
 environment checkpointed goes on after the ~1 ms its snapshot takes,
 then gives back its free memory as after any snapshot (`AfterBranch`,
-Branch above; a checkpoint left it alone before a later change). The child finds the pages with `PAGEMAP_SCAN` (Linux
+Branch above). The child finds the pages with `PAGEMAP_SCAN` (Linux
 6.7) over its own copy of guest RAM, before it writes anything: pages
 present or swapped out, not the shared zero page, and not all zeros (RAM
 is in 2 MiB host pages, mostly zeros at first); not the image's, which
@@ -789,7 +780,7 @@ the guest never writes (`files.md`'s I1). The stream ends in a mark
 (`checkpoint::END`), which the client checks: one cut short (the writer
 failed, or was killed) fails `pbox checkpoint`, which removes the file.
 `checkpoint::pages` reads one's pages back without a VM, each with its
-guest address (the benchmark harness diffs successive checkpoints by them).
+guest address (so successive checkpoints can be diffed by them).
 
 Costs: the measurements ("Checkpoints").
 
@@ -883,17 +874,15 @@ start is spawned by one thread of the module's that never ends
 (asyncio's pool threads do: the signal is what ends a server busy with
 a command, which its idle wait wouldn't see); the binding waits for an
 attached server once it is stopped. Everything else is a request on the API socket, in the
-calling thread, with the GIL released: a warm `exec` of `true` is
-the measurements'.
+calling thread, with the GIL released.
 
 Built for Python with `uv tool run maturin build --release -m
 picobox-py/Cargo.toml` (its pyproject.toml names the module `picobox`, the
 Rust lib being picobox_py beside the crate `picobox-host`; a wheel in
 target/wheels; `uv pip install` it
-into the harness's environment: Harbor's is the benchmarks'); the benchmark harness
-builds it as an artifact of its own build instead and puts it on
-Harbor's PYTHONPATH (`harbor.rs`'s `python_path`), as pbox.py's PBOX is
-the tree's `pbox`; `tests/features/python.rs` (the
+into the harness's environment; a harness can instead build it as an
+artifact of its own build and put it on the PYTHONPATH, beside the tree's
+`pbox`); `tests/features/python.rs` (the
 features tier) builds the module as an artifact of the test and runs
 each call against live environments, and a killed Python process's
 end of its environments.
@@ -903,7 +892,7 @@ end of its environments.
 An assistant's uploads and results go over the command channel, with no
 host mount, as commands: a file in is `cat > path` with the bytes as its
 stdin (`pbox exec -i`), and out, `cat path`; a directory, `tar -x` and
-`tar -c` (Harbor's environment). The command reads its
+`tar -c`. The command reads its
 stdin straight from the VM's, in large pieces (with the sh command
 server, an argument went through the shell's `read`, a byte at a time,
 17 us a byte, so 300 KB as `printf` arguments took 19 s, and 12 ms as
@@ -916,8 +905,7 @@ a large journal); what comes out is output, not kept.
 
 Both run our init's tool mode, `/pbox-init dump [--changed] <path>`,
 as an ordinary command (an EXEC), which writes a tar of the path on its
-stdout (its format: "The dump's
-format"; `picobox-init/src/dump.rs`: init sees its arguments, where as
+stdout (`picobox-init/src/dump.rs`: init sees its arguments, where as
 pid 1 it has its name alone). Without `--changed`, everything; with it,
 only what lacks statx's NODUMP, what the run made or changed
 (`files.md`). Its entries are named by their paths without the leading
@@ -1110,17 +1098,17 @@ digest is the build's (`a_dockerfile_builds_and_replays`,
 `builds_share_their_steps`, `a_multi_stage_build`). A layer from the
 context or a base image must still be in the store. Two builds of one
 Dockerfile differ in their RUNs' file times, as docker's do. `pbox gc`
-neither reads nor removes `builds/` (a known gap).
+neither reads nor removes `builds/`.
 
 ## Seeing a GUI program
 
 A GUI program's display lives in the guest: an X server and a VNC server
-on it (the desktops' Xvnc, both in one, on 5900; wine-gui's Xvfb and
+on it (the desktops' Xvnc, both in one, on 5900; the Wine image's Xvfb and
 x11vnc, with noVNC serving that to a browser on 6080). A guest's TCP
 listener is also one on the host at its environment's address
 (`network.md`), which `pbox ls` shows: with 127.0.81.1 there, from a
 laptop `ssh -L 5900:127.0.81.1:5900 <dev machine>` and a VNC client at
-localhost:5900 show a desktop (for wine-gui, `ssh -L
+localhost:5900 show a desktop (for the Wine image, `ssh -L
 6080:127.0.81.1:6080` and http://localhost:6080/vnc.html). Each `pbox run -d` and each branch takes the first address
 from 127.0.81.1 to 127.0.255.255 that no live environment holds
 (`env/start.rs`'s `free_address`); `pbox run -d --publish 127.x.y.z` names one, in 127/8
@@ -1134,10 +1122,9 @@ listeners, so benchmark runs on a shared host stay apart (with
 option).
 Otherwise an environment's servers are on the host's loopback, where every
 local user of the host reaches them (below): on a shared machine, start
-environments with `--no-publish`, as Harbor's and
-the soak's are, a harness reaching its guest through exec.
-the Wine image is such an image, Notepad++ under Wine (the README's
-commands build, load, and run it with `pbox run -d --publish`). Its command starts Xvfb, waits until it takes
+environments with `--no-publish`, a harness reaching its guest through exec.
+A Wine image is such a program, Notepad++ under Wine, run with
+`pbox run -d --publish`. Its command starts Xvfb, waits until it takes
 connections (Notepad++ started before that exits, "nodrv_CreateWindow"),
 then openbox, `x11vnc -noshm -localhost -rfbauth`, websockify on
 0.0.0.0:6080, and Notepad++. Every guest listener is on the host's
@@ -1155,22 +1142,21 @@ The window manager is for Wine: without one, winex11 waits up to 2 s
 for a WM_STATE change only a window manager sends, so typing lagged by
 seconds; with openbox a key reaches the window in about 25 ms
 (2026-11-14).
-a benchmark image is a Linux desktop the same way: Xfce 4.18 (its
+A Linux desktop image runs the same way: Xfce 4.18 (its
 session, xfwm4, the panel, xfdesktop, on a D-Bus session bus) and
 Firefox ESR opening a local page, then a site, run with `-m 4g` and
-otherwise started as `wine-gui` is (each with an address of its own),
+otherwise started as the Wine image is (each with an address of its own),
 but for its display: TigerVNC's Xvnc, the X server and VNC server in one,
 on :0 and port 5900, with no noVNC or websockify in the guest (a browser
-sees it through noVNC and websockify run on the host:
-a benchmark script, which measured Xvnc against Xvfb and x11vnc,
-the measurements); the password goes in before it starts, as Xvnc takes it
+sees it through noVNC and websockify run on the host, Xvnc
+having been measured against Xvfb and x11vnc); the password goes in before it starts, as Xvnc takes it
 then. The desktop, the pages, and typing
 and clicks through VNC are as under docker, the captures the same pixels
 but a scrollbar's (2026-11-14), with no kernel change. xfwm4 runs
 without its compositor: one coming up after Firefox's window has Firefox
 reset its renderer, after which the window stays black or empty, under
 docker 1 start in 3, here every start (the schedule is the same each
-time). a benchmark script runs the same start.sh on Ubuntu 24.04,
+time). An Ubuntu 24.04 desktop image runs the same start script,
 its `$BROWSER` Mozilla's Firefox and no `$SITE` (2026-11-16).
 Both desktops take `-e SCREEN=WxH` (1280x800 without), `-e DPI=N` (96
 without: Xvnc's and Xfce's Xft/DPI, so text and widgets grow on a small
@@ -1185,14 +1171,7 @@ resolve names at the image's resolver (8.8.8.8) and fetch over TLS,
 for it). A measured session first points the guest's DNS at its own
 loopback, where nothing answers (`echo nameserver 127.0.0.1 >
 /etc/resolv.conf` before start.sh), and gives Firefox a profile
-with its background services off, as a benchmark script
-does.
+with its background services off.
 A screenshot is taken in the guest and copied out:
 `pbox exec <name> sh -c 'xwd -root -display :0 | xwdtopnm | pnmtopng > /tmp/shot.png'`
-(desktop-ubuntu's netpbm), then `pbox exec <name> cat /tmp/shot.png > shot.png`;
-the figure is arranged first by the benchmark harness's script
-(`pbox exec -i <name> sh -s wide < figure.sh`, or
-`small`, on a desktop run with `-e DPI=120`, Wikipedia's main page as
-`SITE`, and `-e SCREEN=1400x420` or `720x450`: Firefox and an
-xfce4-terminal's `ps` list, its pid 1 our init, and in the wide one
-Xfce's About window beside them, its System tab).
+(the image's netpbm), then `pbox exec <name> cat /tmp/shot.png > shot.png`.

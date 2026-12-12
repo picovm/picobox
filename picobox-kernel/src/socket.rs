@@ -822,7 +822,7 @@ fn port_listener(socket: &SocketRef, at: SocketAddr) -> Option<SocketRef> {
 /// passes fds so), and credentials once connected with SO_PASSCRED
 /// (`setsockopt`). A queue full (`network.md`) takes no more, but a
 /// non-blocking TCP connect's: Linux's is EINPROGRESS until there is room,
-/// a state of its own here (a known gap).
+/// a state not kept here.
 fn connect_inside(
     socket: &SocketRef,
     s: &mut Socket,
@@ -1246,7 +1246,7 @@ fn put_cmsg(control: &mut [u8], used: &mut usize, ty: u32, data: &[u8]) -> bool 
 /// A socket's own address, or its peer's, read once from the program's
 /// sockaddr: a Unix socket's path or none, or an internet one (a
 /// sockaddr_in6's flow and scope read as 0: the guest's own addresses
-/// have none, and a link-local peer's scope is lost, a known gap).
+/// have none, and a link-local peer's scope is lost).
 #[derive(Clone, PartialEq)]
 enum Addr {
     /// A Unix socket's path, never empty.

@@ -1,5 +1,5 @@
-//! statx's NODUMP, which marks what is the image's unchanged (an earlier change's
-//! mark for `pbox image`; a known difference from Linux): an image file, directory, and
+//! statx's NODUMP, which marks what is the image's unchanged (the
+//! mark `pbox image` reads; a known difference from Linux): an image file, directory, and
 //! symlink have it, also one held open (not one removed while held); a
 //! file written, chmodded, or made in the run lacks it, as does a
 //! directory whose names changed. VM only: a host's files lack it.

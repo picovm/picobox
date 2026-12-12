@@ -1,7 +1,6 @@
-//! Profiling a run (`pbox run --sample`, `pbox replay --sample`,
-//! the measurements): an instruction counter sends SIGPROF to the
-//! vCPU's thread, which ends `Vm::run` (`Ran::Signal`), and we sample the
-//! guest's rip there (`sample`), then run on. The counter lasts as long
+//! Profiling a run (`pbox run --sample`, `pbox replay --sample`): an
+//! instruction counter sends SIGPROF to the vCPU's thread, which ends
+//! `Vm::run` (`Ran::Signal`), and we sample the guest's rip there (`sample`), then run on. The counter lasts as long
 //! as the process: a run's ends with it. `pbox report` names the
 //! samples' kernel functions (`flat`) by the symbols pbox embeds.
 //!
@@ -250,7 +249,7 @@ pub struct Profile<'a> {
 impl<'a> Profile<'a> {
     /// Sample `vm` from now on, every PBOX_SAMPLE_EVERY guest
     /// instructions (100,000 unless it says), for `file`: where they go
-    /// (the instruction count), the same every run but for the counter's
+    /// (guest instructions, the measure of speed here), the same every run but for the counter's
     /// skid. SIGPROF is blocked on this thread but inside KVM_RUN
     /// (`signal_mask`), so it never interrupts a call of the host's
     /// own and is never delivered: `sample` takes it.
@@ -445,7 +444,7 @@ fn open((kind, config): Event, period: u64, read_format: u64) -> io::Result<File
 /// stack's top and where that is (a return address, in a function that
 /// has no frame of its own: compiler_builtins' memcpy), named by the
 /// symbols pbox embeds ("?" outside them). No walk up the stack: the
-/// release kernel has no frame pointers (they cost the instruction count's rows up
+/// release kernel has no frame pointers (they cost guest instructions up
 /// to 1.48%: docs/debugging.md).
 pub fn report(vm: &Vm) -> io::Result<String> {
     let regs = vm.vcpu().get_regs()?;

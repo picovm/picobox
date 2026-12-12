@@ -8,7 +8,7 @@
 //! `CHANGESET` bump means pulling (or loading) each image again, a
 //! build's RUN layer made again from its journal (a COPY's from the
 //! context, a `pbox image` one gone); a blob still here (one
-//! stored before the converter, until `pbox gc --blobs`) converts again from it. A
+//! stored when blobs were kept, until `pbox gc --blobs`) converts again from it. A
 //! `META` bump needs no blob.
 //!
 //! ```text
@@ -286,7 +286,7 @@ pub fn ours(data: &Path) -> Result<Layer, Box<dyn Error>> {
 /// the current versions' oci/, layers/, and meta/ goes: what no name
 /// reaches (an image forgotten, a pull killed part way), and the files a
 /// killed write left (`write_aside`'s). Older versions'
-/// directories, and tree/ (the metadata's from before a later change), go whole, but only
+/// directories, and tree/ (the metadata's old place), go whole, but only
 /// with no `images`: they are every image's, not those names'; so do other
 /// builds' kernels (`kernel_path`), which are no image's. Under the names'
 /// lock, so nothing gc takes is named meanwhile (a pull at once fetches
@@ -722,7 +722,7 @@ mod tests {
             include_str!("../../picobox-image/src/merge.rs"),
             include_str!("oci/import.rs"),
         ];
-        assert_eq!((CHANGESET, digest(&layer).as_str()), (15, "1e4edd30135e2dfc"));
-        assert_eq!((META, digest(&meta).as_str()), (38, "6c6f3c4fd143c6dc"));
+        assert_eq!((CHANGESET, digest(&layer).as_str()), (15, "48430ee4221644fa"));
+        assert_eq!((META, digest(&meta).as_str()), (38, "556191be308f891c"));
     }
 }

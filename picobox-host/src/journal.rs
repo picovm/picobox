@@ -287,7 +287,7 @@ pub fn events(mut events: &[u8]) -> impl Iterator<Item = Event<'_>> {
 /// with its arguments. The server
 /// gives one message at a time, so a RECV starts at one; an EXEC longer
 /// than the kernel's RECV (`MAX_RECV`) spans two, its arguments cut
-/// short (a known gap).
+/// short: the two are not joined, a known loss.
 pub fn commands(recorded: &[u8]) -> Vec<(usize, u64, Vec<String>)> {
     let read = |(at, event): (usize, Event)| match event {
         Event::Response(Response { op: RECV, channel: CONTROL, time, .. }, data)

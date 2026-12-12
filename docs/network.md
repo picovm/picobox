@@ -124,7 +124,7 @@ datagram the host's socket can't send at once waits, as a stream's send does (`E
 A receive is a RECV (`MSG_PEEK` passed on: how wget reads a response's
 head; `MSG_TRUNC` not, so a host datagram's receive says only what it
 copied, and its `recvmsg` no `MSG_TRUNC` in `msg_flags`), so a read of a busy connection is a VM exit, as each read of a
-host socket was before channels (the measurements). A stream's receive
+host socket was before channels. A stream's receive
 takes all there is up to its buffer, a RECV per `MAX_RECV` while each came
 full, as Linux's does (tokio takes a short read as the socket drained
 and waits for an edge; uv's downloads timed out so). A recvmsg
@@ -198,7 +198,7 @@ which Rust's `connect_timeout` takes as the sign to ask `SO_ERROR`.
 Every stream the host dials or accepts has Nagle off (`TCP_NODELAY`,
 `respond.rs`'s `NODELAY`), as nearly every client sets it: with it on,
 the second of a request's two writes waited 40 ms for the first's
-delayed ACK (the measurements), and a program's own options never reach
+delayed ACK, and a program's own options never reach
 the host's socket.
 Options are accepted, changing nothing, but kept, each logged as
 missing once (`setsockopt(level, name)`, `SO_RCVTIMEO` and `SO_SNDTIMEO`
@@ -222,8 +222,8 @@ A connect to `AF_UNSPEC` dissolves a host socket's association and
 hangs up its channel (getaddrinfo reuses its socket so), the next
 connect (a datagram socket's send too) dialing a new one, as Linux's
 disconnect resets a stream and drops a datagram socket's port; a Unix
-socket's is `EINVAL`, a stream connected inside the guest `EISCONN`
-(a known gap).
+socket's is `EINVAL`, a stream connected inside the guest `EISCONN`,
+where Linux's disconnect succeeds (no program has needed it).
 
 Loopback stays in the guest, as a container's own localhost does:
 binding is to a loopback address, eth0's (below), or any address (others
@@ -257,8 +257,8 @@ server that never accepts doesn't keep every connection, two pipes each.
 Past it, a blocking connect waits for an accept to make room, or for the
 listener's close (then `ECONNREFUSED`), as a Unix stream's does on
 Linux, and a loopback TCP one whose SYN is dropped. A non-blocking Unix
-connect is `EAGAIN` then; a non-blocking TCP one joins the queue anyway
-(a known gap).
+connect is `EAGAIN` then; a non-blocking TCP one joins the queue anyway,
+where Linux's stays `EINPROGRESS` until an accept makes room.
 
 Each environment has a loopback address of its own on the host
 (`running.md`: 127.0.81.1 and up, free ones, or `pbox run -d --publish
@@ -275,9 +275,8 @@ answers `EACCES` and the listener is the guest's alone, unlogged:
 benchmark runs on a shared host stay apart. Otherwise an environment's
 servers are on the host's loopback, where any local user reaches them: a server
 in the guest without authentication of its own is open to all of them,
-so on a shared machine an environment is started with `--no-publish`
-(a known gap); Harbor's and the soak's are, a harness reaching its guest
-through exec. A branch's copy has an address of its own: the original's
+so on a shared machine an environment is started with `--no-publish`; a harness reaching its guest
+through exec needs no listener published. A branch's copy has an address of its own: the original's
 listeners (`Net::listeners`, a channel and port each) are kept
 (`ListenAt::Copied`, a snapshot's too), and the copy, before its VM
 resumes, takes a free address and listens on each again, on its
@@ -389,7 +388,7 @@ not kept: a receive reports it unnamed, logged as missing when the
 sender was bound.
 
 The VMM's sockets are the host's, and a guest's address goes to them as
-it is (no filter at all): every way out,
+it is, unfiltered, as a container's (`design.md`, Limits): every way out,
 a DIAL (again too) and a datagram's SEND with an address, names a decoded
 `SocketAddr` (an IPv4 UDP socket's sendto to AF_UNSPEC is read as
 AF_INET's by the kernel first, as Linux's), which the host's sockets
@@ -486,17 +485,16 @@ bytes unread hears of it, once, as on Linux (the kernel marks the
 channel `gone`, its last edge kept, and awaits no more of it); a datagram
 socket's channel is dialed again at its next send, so a resolver's retry
 gets through; a DIAL again before any POLL found the channel gone dials a
-new connection: a known gap), and a replay never opens them (the journal has what their
+new connection, not fixed), and a replay never opens them (the journal has what their
 calls brought).
 
 ## Design notes (decided, not built)
 
-**Rejected: a host socket's readiness as a count** (7c): POLLs and
-host syscalls fell, wall time didn't; more history in
-an earlier design.
+**Rejected: a host socket's readiness as a count**: POLLs and
+host syscalls fell, wall time didn't.
 
 **Considered, waiting on a measurement:** a ring pair between guest and
-VMM, as io_uring's (2026-11-12). A ring written
+VMM, as io_uring's. A ring written
 while the guest runs is an input replay can't place, so completions
 would be read only at a synchronous call, and it reopens design.md's one
 port and synchronous calls. Its trigger: the profiler's time mode on

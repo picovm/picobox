@@ -10,8 +10,8 @@ edition.workspace = true
 # commands.json, apps.json, their scripts/); features/, pbox's own
 # (images' files and layers, live environments, forks, memory and what
 # the host holds of it, the network); repo/, the repository's checks
-# (docs, size). src/ is what they share, and what the benchmark harness takes its images
-# and the repo's root from; build.rs finds the test programs (cargo builds
+# (docs, size). src/ is what they share (images and the repo's root,
+# which other crates take too); build.rs finds the test programs (cargo builds
 # them, an artifact dependency).
 [lib]
 path = "src/lib.rs"
@@ -65,6 +65,10 @@ path = "repo/docs.rs"
 [[test]]
 name = "size"
 path = "repo/size.rs"
+
+[[test]]
+name = "public"
+path = "repo/public.rs"
 
 [dependencies]
 serde_json = "1.0.154"

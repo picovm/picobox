@@ -12,7 +12,7 @@
 //! one's), a SIGNAL sent to it, and how it ended said on CONTROL.
 //! Each command runs as its user, the entrypoint's by default (the
 //! image's USER); serving, init stays root. Orphans are reaped. Its
-//! parts: here the start (the user, the directory, then the foreground's
+//! parts: here the start (its user, the directory, then the foreground's
 //! exec or the background's serving), serve.rs the background's loop,
 //! spawn.rs a command's process, user.rs a user's ids, sys.rs the
 //! syscalls, dump.rs the tool a command runs it as (`/pbox-init dump

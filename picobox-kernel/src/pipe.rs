@@ -421,7 +421,7 @@ pub fn write(tx: &PipeRef, bytes: &[u8], files: Vec<OpenFileRef>, nonblock: bool
     let all_of_it = !nonblock && bytes.len() <= WHOLE_WRITE;
     let n = if all_of_it { bytes.len() } else { bytes.len().min(room) };
     pipe.buf.extend(&bytes[..n]);
-    // An empty datagram is dropped: a read finds nothing (a known gap).
+    // An empty datagram is dropped: a read finds nothing (Linux delivers it).
     if let Shape::Stream(messages) | Shape::Packets(messages) = &mut pipe.shape
         && n > 0
     {

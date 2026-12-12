@@ -2,7 +2,7 @@ cargo-features = ["profile-rustflags"]
 
 [workspace]
 # picobox-*/: the system. tests/: testing it (tests/syscalls/programs: its test programs).
-# the benchmarks: measuring it. The studies: what agent tasks need, measured on Linux.
+# The other members measure it and are not part of it.
 members = ["picobox-*", "tests", "tests/syscalls/programs", "bench", "study"]
 # The kernel and guest test programs build for bare-metal targets, so plain
 # `cargo build`/`cargo test` skip them; pbox embeds the kernel and the
@@ -36,8 +36,8 @@ codegen-units = 1
 # Our init, a file of our layer (32 KiB at most, `picobox_host::INIT_ROOM`):
 # optimized for size and stripped in a debug build too: unoptimized, with
 # its debug information, it outgrew the 512 KiB boot block that once
-# carried it. Its release is built for speed (22,872 bytes with a later change's
-# dump; at size 14,840, but startup +0.70%).
+# carried it. Its release is built for speed (22,872 bytes with its
+# dump tool; at size 14,840, but startup +0.70%).
 [profile.dev.package.picobox-init]
 opt-level = "s"
 debug = false
@@ -48,13 +48,13 @@ strip = true
 [profile.release]
 panic = "abort"
 
-# Shipped as the instruction count measures it: 16 units move guest instructions by
-# layout with unrelated edits (measured).
+# One unit, as it is measured: with 16, unrelated edits moved the guest's
+# instruction counts by changing the layout.
 [profile.release.package.picobox-kernel]
 codegen-units = 1
 
 # pbox linked statically (static-pie): a start loads no libc or libgcc_s,
-# 0.27 ms of a 7 ms cold start (measured; what it means for
+# 0.27 ms of a 7 ms cold start (what it means for
 # name lookup: running.md). Its package's units alone (`pbox` and its
 # tests): the Python binding (picobox-py), a shared library loaded
 # by Python, links dynamically, which a +crt-static unit can't.

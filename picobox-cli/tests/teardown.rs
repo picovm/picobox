@@ -5,7 +5,7 @@ use std::process::{Command, Stdio};
 
 /// The child that tears the VM down after `pbox run` has exited runs at
 /// SCHED_IDLE: on a busy core, woken by pbox's exit, it would otherwise
-/// run before the harness waiting for pbox (the measurements).
+/// run before the harness waiting for pbox.
 #[test]
 fn the_teardown_child_runs_idle() {
     assert_eq!(unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1) }, 0);

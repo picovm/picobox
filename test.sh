@@ -26,13 +26,7 @@
 # Once the images are pulled (into data/), nothing here reaches beyond this
 # host; the internet's cases (DNS upstream, PyPI) run with
 # `cargo test --release --test network -- --ignored`, before a push that
-# touches socket.rs, net.rs, or picobox-host's respond.rs. Harbor's trials of a
-# task built by docker (one cancelled in its build, one evicted as it stops,
-# one past its build timeout) run on the host's docker and its load: `cargo
-# test --release -p <benchmark crate> --lib -- --ignored an_image_whose
-# an_evicted_image a_build_past`, before a push that touches the benchmark harness or
-# how pbox.py tags its images; Kata on Firecracker's (`a_trial_under_kata`,
-# through sudo) before one that touches NerdctlKata or the benchmarks' kata setup.
+# touches socket.rs, net.rs, or picobox-host's respond.rs.
 set -e
 cd "$(dirname "$0")"
 # Each test binary runs under timeout (cargo's runner: not the builds), so
@@ -109,7 +103,7 @@ job clippy lints
 if on unit || on syscalls; then
 	job build-debug cargo test --no-run --lib --test syscalls
 fi
-cargo build --release --bin pbox --bin pbox-images # the benchmarks' live.rs tests drive it
+cargo build --release --bin pbox --bin pbox-images # tests that drive the binary run it
 cargo test --release --no-run
 if on syscalls; then
 	job syscalls cargo test --release --test syscalls
@@ -130,11 +124,10 @@ if on features; then
 fi
 finish
 # Then these, with little beside them: their cases race real time (the
-# network's servers, `pbox`'s teardown, the benchmark's spin), which load loses
-# more often: network's cases still flake (a known gap in
-# the evaluation and tests).
+# network's servers, `pbox`'s teardown, a spin's timing), which load
+# loses more often: network's cases still flake under load.
 if on unit; then
-	job unit cargo test --release --lib --bins --test docs --test size --test calls
+	job unit cargo test --release --lib --bins --test docs --test size --test public --test calls
 	job unit-debug cargo test --lib
 fi
 if on features; then

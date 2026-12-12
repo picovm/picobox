@@ -399,10 +399,9 @@ fn the_background_runs_between_commands() {
 /// A command is answered beside a main process that never blocks but
 /// makes syscalls: the guest looks at CONTROL at each slice's end
 /// (sched.rs's `SLICE`), so the wait is a slice's worth, not forever. One
-/// making none still holds it (a known gap: EXEC beside a CPU-bound
-/// process). The second command is timed, the first having waited out
-/// the boot; each runs on a thread of its own, so one never answered
-/// fails the test, not hangs it.
+/// making none still holds it, not yet fixed. The second command is timed,
+/// the first having waited out the boot; each runs on a thread of its
+/// own, so one never answered fails the test, not hangs it.
 #[test]
 fn a_command_runs_beside_a_busy_main_process() {
     let busy = ["sh", "-c", "while :; do echo; done >/dev/null"];

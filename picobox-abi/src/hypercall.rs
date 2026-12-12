@@ -10,8 +10,7 @@ use crate::{HUGE_PAGE_SIZE, inet_addr, inet_addr_exactly, sockaddr};
 /// The hypercall: an I/O port. Writing the length (u32, `out`) of a
 /// request in `Shared::request` makes the call; when the write completes,
 /// its response is in `Shared::response`. A port, not MMIO: KVM hands a
-/// port write over without decoding the instruction, a fifth of a call less
-/// (the measurements).
+/// port write over without decoding the instruction, a fifth of a call less.
 pub const HYPERCALL_PORT: u16 = 0x10;
 
 /// The calls' numbers, a constant an operation (docs/vmm.md's table), and

@@ -149,7 +149,7 @@ impl Changes {
 /// ordered and looked up by, so a lookup copies no name. The key is
 /// compared first, so names of up to eight bytes never compare their
 /// bytes (a memcmp call per compare had been most of the cost of looking
-/// up or adding a name: the measurements).
+/// up or adding a name).
 trait Named {
     fn parts(&self) -> (u64, &[u8]);
 }
@@ -209,7 +209,7 @@ impl Dir {
     /// Mark the image's name `at` among its `children` ones removed, or
     /// there again. Inlined, its `gone` a constant in each caller: `rm -rf`
     /// of an image's conda cache 0.9% fewer kernel instructions
-    /// (the measurements; `#[inline]` left it a call).
+    /// (`#[inline]` left it a call).
     #[inline(always)]
     fn set_gone(&mut self, children: usize, at: usize, gone: bool) {
         let changes = self.changes.get_or_insert_default();
@@ -235,8 +235,7 @@ impl Dir {
             Some(Err(at)) => at,
         };
         // With no changes, the image's names alone, one slice, not each
-        // through a merge with none (maps -7.8%, rm conda -3.7%:
-        // the measurements).
+        // through a merge with none (maps -7.8%, rm conda -3.7%).
         let unchanged = if self.changes.is_none() { &image[skip..] } else { &[] };
         let after = after.map(|name| (key(name), name));
         let after = after.as_ref().map_or(Bound::Unbounded, |a| Bound::Excluded(a as &dyn Named));
@@ -1045,7 +1044,7 @@ pub fn walk<T>(
         } else if end {
             // A lookup's trailing slash wants a directory (`inode_at` follows
             // then); a name to change leaves it to its call (unlink's and
-            // rename's `no_dir`; the others ignore it, a known gap).
+            // rename's `no_dir`; the others ignore it, unlike Linux).
             if follow && path.ends_with(b"/") && found.as_ref().is_some_and(|f| !f.is_dir()) {
                 return Err(ENOTDIR);
             }

@@ -45,7 +45,7 @@ accessors (`process()`, `current()`, `files()`, `mm()`), which come in
 by name; a glob brings a crate's constants, and its types with them
 (`use picobox_abi::*`); and an inline path (`crate::fs::Inode` written
 in the code) only breaks a clash of two names. The code doesn't follow
-it everywhere yet (a known gap: imports not yet by the rule).
+it everywhere yet.
 
 The lowest files (`arch.rs`, `paging.rs`, `frame.rs`, `hypercall.rs`)
 call nothing above them but `main.rs`'s `Global` and `Result`, except the clocks
@@ -68,7 +68,7 @@ by hand cost +181 lines). Existing types
 move to the right side when their code is next rewritten, not for their
 own sake.
 
-Looked at from scratch and kept (the design reviewer, 2026-11-12), so not
+Looked at from scratch and kept, so not
 reopened without a new reason: blocking by rewinding and retrying the
 syscall (SA_RESTART needs the rewind anyway; a kernel stack or a state
 machine per blocked call adds an allocation or a second code shape to
@@ -85,7 +85,7 @@ or across a copy to or from the program's memory (a fault there enters
 the kernel again, at a good address or a bad one, and reads the
 process's space: `mincore`, a read into the program's own mapping).
 Two live `&mut` to the same state are undefined behavior even when
-nothing goes wrong today; the places known to break it are in the known gaps.
+nothing goes wrong today; the places known to break it are in "Where state lives".
 The program's slices may cover memory no mapping allows (below), though
 Rust takes a reference to be readable: a load the compiler hoists faults
 and is absorbed like any, so at worst a syscall is `EFAULT` where its
@@ -99,8 +99,7 @@ A second rule, for waiting: a file's readiness (`ready`, a pipe's
 `room`, a host socket's `awaits`) names its keys whatever it finds
 (`processes.md`'s wait lists; as Linux's `->poll` calls `poll_wait`
 first), and which changes wake a key is the object's choice: a key named
-only while the thing was not ready lost a wake-up each time (a later change's
-four). A listener names its own key, which a connect wakes; an
+only while the thing was not ready lost a wake-up each time (four such were found). A listener names its own key, which a connect wakes; an
 unconnected socket names none, and is always ready (`POLLHUP`).
 
 ## Where state lives
@@ -204,8 +203,7 @@ compiler update or an inlining change could end, not a guarantee.
 - `paging::move_pages` (mremap) holds `unmap`'s walk's `&mut` to a leaf
   table while `entry_cursor` writes through another to the same table
   when the source and destination share it; the entries written are
-  others than those read, so no value cached is stale. Stands
-  (a known gap): one `&mut` at a time needs the moved entries buffered, an
+  others than those read, so no value cached is stale. Stands: one `&mut` at a time needs the moved entries buffered, an
   allocation or a stack array per mremap on the path that moves a
   program's heap.
 - The space held across the VMA list's own changes: `brk`, `mremap`,
@@ -227,9 +225,9 @@ compiler update or an inlining change could end, not a guarantee.
 - Two live `&mut` to the task table or `SCHED` at once in clone,
   switch (its thread held across `enqueue`), and reschedule (the table
   and `SCHED` held across `fire_alarms`, `look`, `next_runnable`,
-  `switch`, and `idle`). Stand (a known gap).
+  `switch`, and `idle`). Stand.
 - Overlapping buffers of one syscall alias as `&'static mut` slices.
-  Stands (a known gap): sound only while each syscall reads its inputs
+  Stands: sound only while each syscall reads its inputs
   before it writes its outputs, a habit, not a check.
 
 Pipes, sockets, and open file descriptions are no static's: their
@@ -271,7 +269,7 @@ and numpy 1.16's OpenBLAS asks `sched_getaffinity` for its mask into
 NULL. Any other syscall returns
 `ENOSYS` (programs often
 try one and fall back: solved tasks survived `pidfd_open`'s and
-`io_uring_setup`'s, the measurements).
+`io_uring_setup`'s).
 
 What a program asks for that isn't there fails as Linux would fail it
 (`ENOSYS`, `EINVAL`), or, where the program may well work without it, is
@@ -359,7 +357,7 @@ address, is a kernel bug, and panics, but for the accesses below that
 absorb their own. A signal frame the program's stack
 has no room for (`signal.rs`), or a `rt_sigreturn` from one that can't
 be read, kills the process with SIGSEGV (Linux would run a SIGSEGV handler
-first: a known gap), and the tid writes
+first), and the tid writes
 of `set_tid_address` (at exit), `CLONE_CHILD_SETTID`, and
 `CLONE_PARENT_SETTID` at a bad address are skipped, as Linux skips them
 (the child made all the same). These absorb their own faults, outside a

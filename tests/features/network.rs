@@ -106,7 +106,7 @@ print('slept')",
 /// A poll, select, or epoll_wait over many host sockets asks the VMM once
 /// (one POLL, a VM exit), not once per socket: idle Chromes' network
 /// threads retry epoll_waits over ten each, and those exits were nearly
-/// all the VM did (the measurements, "An idle Chrome"). And a blocking
+/// all the VM did. And a blocking
 /// connect, woken writable, is done with no DIAL again to ask, and a UDP
 /// connect makes no call.
 #[test]
@@ -356,7 +356,7 @@ print([e & select.EPOLLOUT != 0 for _, e in ep.poll(2)])",
 /// nothing yet (no host channel, so nothing to wait on) is woken by
 /// another thread's send from it, and gets the reply: on Linux the send
 /// binds the socket the receiver waits on. With no key for it, the
-/// receivers slept to their 5 s deadlines (an earlier audit).
+/// receivers slept to their 5 s deadlines.
 #[test]
 fn a_datagram_receiver_wakes_at_its_sockets_first_send() {
     let host = host_address();
@@ -915,7 +915,7 @@ except BrokenPipeError: print('EPIPE')",
     // meets the reset, which the next call finds, a send too (ECONNRESET,
     // as Linux keeps it), not lost to the read. (As many as one RECV brings
     // when it was 64 KiB; `MAX_RECV`'s 262,076 can't be: a reset drops what
-    // the host's receive buffer, 128,000 bytes here, didn't hold.)
+    // the host's receive buffer, 128,000 bytes here, didn't hold: a known loss.)
     let abrupt = TcpListener::bind((host, 0)).unwrap();
     let after_bytes = format!(
         "import select, socket

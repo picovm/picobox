@@ -381,7 +381,7 @@ fn stat_branches_repeat_exactly() {
 /// that samples were lost would show in the trace's stderr too), by guest
 /// instructions; samples come in proportion to instructions
 /// (half as many at twice the period), and a kernel one is a rip in its
-/// image (the measurements, "How it's measured").
+/// image.
 #[test]
 fn sample_leaves_the_run_unchanged() {
     use picobox_abi::*;
@@ -966,8 +966,7 @@ fn commands_bring_the_time() {
 
 /// A client killed while writing its request (a `pbox exec -i` with a
 /// large stdin) leaves it cut short: the environment drops it, not taking
-/// the next client's bytes as its rest, and the next command runs.
-/// Here the request is `x`, the length
+/// the next client's bytes as its rest, and the next command runs. Here the request is `x`, the length
 /// of the whole, and half of it.
 #[test]
 fn a_request_cut_short_is_dropped() {
@@ -1002,8 +1001,7 @@ fn a_request_cut_short_is_dropped() {
 /// Each guest socket is two of the host's fds in the environment's
 /// process: under a soft limit of 1024 (systemd's default, many
 /// containers'), a guest's 600 UDP sockets (connect sends nothing) all
-/// open, held by a child in the background, and the next command runs
-/// (state audit, vmm-host: input 1).
+/// open, held by a child in the background, and the next command runs.
 #[test]
 fn many_sockets_under_a_low_fd_limit() {
     use std::os::unix::process::CommandExt;
@@ -1468,7 +1466,7 @@ fn out_of_memory() {
     let fill = "import os\nf = open('/tmp/f', 'wb', buffering=0)\ntry:\n    while True: f.write(b'x' * (1 << 20))\nexcept OSError as e: f.close(); print(e.errno, 64 < os.path.getsize('/tmp/f') >> 20 < 128)\nos.remove('/tmp/f')\nopen('/tmp/g', 'wb').write(b'x' * (16 << 20))\nprint('ok')";
     assert_eq!(run(fill), (Some(0), "28 True\nok\n".into()));
     // In a shell that goes on (a live environment's), the child is killed
-    // and the shell goes on (until a later change, the run ended here too).
+    // and the shell goes on (once, the run ended here too).
     let child = format!("python3 -c \"{grab}\"\necho $?\n");
     assert_eq!(run_in("128m", &["sh"], &child), (Some(0), "137\n".into()));
     // The limit is on what is in use, not the most ever used: frames a
@@ -1684,7 +1682,7 @@ fn line_of(tree: &str, name: &str) -> (usize, usize) {
 /// A snapshot copies no journal: it keeps where in the environment's it
 /// was taken, and a branch of it journals a branch of the environment's
 /// there (the commands since left out), then its own, even once the
-/// environment is stopped (a step past its timeout: a benchmark runner): it
+/// environment is stopped (a step past its timeout, as a harness's): it
 /// replays the branch. With `pbox snapshot` and `pbox branch` of a
 /// snapshot.
 #[test]
@@ -2022,7 +2020,7 @@ fn a_journal_is_never_recorded_over() {
     std::fs::remove_dir_all(&elsewhere).unwrap();
 }
 
-/// A checkpoint of a recorded environment points at its journal so far
+/// A checkpoint of a recorded environment points at its journal so far:
 /// a branch of it records on from there, a branch of that
 /// journal beside it, and its journal replays
 /// from boot to the outputs the environment and the branch gave; and
@@ -2664,7 +2662,7 @@ for _ in range(200):
 }
 
 /// pbox loads no libraries as it starts, linked statically (0.27 ms of a
-/// cold start, the measurements): its ELF has no PT_INTERP, no dynamic loader.
+/// cold start): its ELF has no PT_INTERP, no dynamic loader.
 #[test]
 fn pbox_is_linked_statically() {
     // The ELF header's fields (64-bit, little-endian) and the type.

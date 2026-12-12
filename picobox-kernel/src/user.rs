@@ -20,7 +20,7 @@ use linux_raw_sys::general::*;
 // The program's memory, as syscalls read and write it: bytes and strings
 // at the addresses it passes, and values written back, used in place with
 // no look at the mappings. An address no mapping allows for the access
-// faults (but a touched page made PROT_NONE: a known gap), and the fault is
+// faults (but a touched page made PROT_NONE, not yet), and the fault is
 // absorbed (`absorb`): the syscall goes on, and fails with EFAULT as it
 // returns (`absorbing`). Only NULL and what is past the program's half
 // are EFAULT at once: Rust has no reference at NULL, and the kernel's own

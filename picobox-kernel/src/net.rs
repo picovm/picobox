@@ -37,8 +37,7 @@ use picobox_abi::{Kind, POLL_ROOM, SOCKADDR_IN6_SIZE, inet_addr};
 /// await it, so it never outgrows the request area. One POLL for all a poll's
 /// channels (or all the blocked threads'), each socket's `ready` taking
 /// its response: a POLL is a VM exit, and one per socket was most of what
-/// idle Chromes' VM did (their epoll_waits retried over ten sockets each:
-/// the measurements, "An idle Chrome").
+/// idle Chromes' VM did (their epoll_waits retried over ten sockets each).
 static CHANNELS: Global<Vec<Option<Readiness>>> = Global::new(Vec::new());
 
 /// The host channels' edges so far, all of them: each edge's number. A

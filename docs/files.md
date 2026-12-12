@@ -62,7 +62,7 @@ names), so its `..`, and the inode made for it, read its dinode's
 (`Found::into_dir`, `Found::parent`); a file's is 0 (no inode) in the
 metadata, its parent the directory its name was found in. The `Dinode` is 32 bytes (its `Stat`, `off`, `parent`), 128 a page: its mode, uid, and gid
 are one `u32`, a place in a table of each distinct (mode, uid, gid), as
-an image has few (13 to 27 the benchmark images': metadata -10 to
+an image has few (13 to 27 in benchmark images; metadata -10 to
 -11%). One table for the lower and the upper (`fs::Fs.perms`): the
 metadata's triples first, copied at boot, then each one a chmod, chown,
 or new inode makes that isn't there, appended (`fs::perm_index`, a scan;
@@ -71,7 +71,7 @@ type. A walk takes an unheld lower name's type from its dentry
 (`Found::Lower`'s `ty`; a parent's is a directory), not through its
 record and the table: that read cost startup +0.86% and rm conda
 +1.80%. A
-64-byte one, with the runtime fields it needs (holders, a delta's
+64-byte one, with the runtime fields an inode needs (holders, a delta's
 handle) in the metadata too, was not taken: 31% more metadata for zeros no
 image has (python:3-slim's 441 to 580 KB), and an in-memory `Inode` past
 its 128-byte heap class (136 bytes). Deleting removes the
@@ -85,7 +85,7 @@ directory would stay open for good), and the tree,
 being guest memory, will branch with the VM. Hard links are common: a
 SWE-bench task makes about 6,766 at the median, as the uv Harbor's
 adapter adds links packages from its cache, so `link` must be cheap
-(the measurements, "The file system"); the instruction count's "uv venv rm" makes 763.
+(measured over agents' runs on Linux); a `uv venv` then `rm` makes 763.
 Every call that takes a path walks it with `fs::walk`, from the cwd or
 a dirfd's, or the root's for an absolute path (its dirfd ignored, open or
 not, as Linux's), following the symlinks on
@@ -116,7 +116,7 @@ changes a name takes the place too (`fs::create`, `link`, `remove`,
 while other names come and go (rename's two, across its removal of what
 was there). The walk hands its end to a closure rather than returning
 it, so that a lookup builds nothing it doesn't use (returned, the walk's
-end had cost every lookup about 20 instructions: the measurements).
+end had cost every lookup about 20 instructions).
 But a closure makes a copy of the walk (4 to 6 KB of text), so only the
 calls on measured paths have their own: the lookups behind open, stat,
 access, and readlink (`inode_at`, `found_at`), open's create
@@ -132,7 +132,7 @@ copied it whole. A
 path with no last name to make is one Linux has there: ".", "..", and
 "/" make `EEXIST` (`mkdir`, `symlink`, `link`, `mknod`; tar makes "."
 first), and a Unix socket's `bind` `EADDRINUSE`, as Linux's; unlinking
-or renaming one is `EINVAL` (a known gap); "" is `ENOENT`, and so is
+or renaming one is `EINVAL` (Linux's `EISDIR`, `ENOTEMPTY`, or `EBUSY`); "" is `ENOENT`, and so is
 following a symlink to "" (made, unlike Linux's). A process's names in /proc are none to make (`ENOENT`)
 or remove (`EPERM`), as Linux's. A path in /proc, /sys, or /dev that a
 call fails with `ENOENT` is logged; for the calls through `walk_to`, only
@@ -151,7 +151,7 @@ the added names. An added name is kept with its first eight bytes as a
 number (`meta::key`), and the map compares those first, as the metadata
 compares its dentries, so two names of up to eight bytes never compare
 their bytes (a memcmp call per compare had been most of the cost of
-looking up or adding a name: see the measurements); a lookup borrows the
+looking up or adding a name); a lookup borrows the
 name it looks up, copying nothing (`fs::Named`). The inodes made of the
 image's dinodes are one table for the whole tree, by the dinode's place in
 the metadata, its inode number (`fs::Fs.inodes`, slot 0 unused; 8 bytes for each of the metadata's dinodes, off the
@@ -401,7 +401,7 @@ the reading end set `SO_PASSCRED`; what doesn't fit in the control
 buffer is dropped, `MSG_CTRUNC`. A stream read goes on through messages
 up to one with files and through it, as Linux's, and stops before
 another sender's if credentials are asked for; a peek copies as far and
-passes nothing (a known gap); a packet read takes one message and drops the rest of it,
+passes nothing (Linux's passes the next message's as new fds); a packet read takes one message and drops the rest of it,
 and a packet write goes in whole. Python's multiprocessing, PyTorch's
 DataLoader, and headless Chrome's processes pass fds so (Chrome finds a
 zygote child's pid in its credentials). The rest (`getsockname`,
@@ -579,7 +579,7 @@ first read (`pseudo::make_maps`), so an open never read makes nothing
 unread); stat gives it no size before, as Linux's. Read, it is a file made then from the
 address space (`mm::maps`: each mapping, its permissions, offset, and
 file, by `fs::path_of`, which names a file whose name in its directory is gone
-`<dir>/(deleted)`, where Linux's is `<dir>/<name> (deleted)` (a known gap), and shared anonymous memory's, which has none, `/dev/zero
+`<dir>/(deleted)`, where Linux's is `<dir>/<name> (deleted)`, and shared anonymous memory's, which has none, `/dev/zero
 (deleted)`, as Linux does; glibc finds the main thread's stack there,
 GraalVM's native images their heap). A file's path is found once for its
 mappings in a row (a library's segments, anonymous ones between them passed
@@ -640,8 +640,9 @@ always waited on, it is woken by its last reader's close (asyncio
 watches a child's stdin for `EPOLLIN` alone, beside its self-pipe, to
 see the `POLLERR` of the child closing it) and by a read only where a
 writer may lack room, under `PIPE_BUF` free or a seqpacket's message, so
-a read gives a writable pipe no edge, as on Linux; a Unix stream's,
-a known gap.) An
+a read gives a writable pipe no edge, as on Linux; a Unix stream's
+writer is not woken when its reader takes a whole message, where
+Linux's is.) An
 epoll is itself waited on: its waiters name its key (`Key::Epoll`,
 by its number), and every `epoll_ctl` that changes the set
 wakes them (`sched::wake`, no file's count moved, so no `EPOLLET`
@@ -671,14 +672,11 @@ other dead one; one that finds none sweeps nothing), or at an
 dead entry out, so a set never waited on doesn't keep them; any other
 `epoll_ctl` sweeps nothing, as one sweeping the set on every call was
 quadratic (Python's 500 pipes and their 1,000 registrations took 21.0M
-guest instructions, 9.3M after: the measurements).
+guest instructions, 9.3M after).
 
 ## Lower and upper
 
-The shape the layers keep (the design review, 2026-11-11):
-an upper layer over the lower one. What was measured and not adopted is
-numbered separately; what is not built, in the known gaps
-(Files).
+The shape the layers keep: an upper layer over the lower one.
 
 ### Inodes
 
@@ -733,26 +731,25 @@ path is printed (`fs::path_of`) parent by parent, in a loop up them
 (the kernel's one stack has no guard page; getcwd of one past PATH_MAX
 gives it, where Linux's is ENAMETOOLONG) that keeps each inode, then each name
 appended into the path once from the root down (each a `Vec` joined a
-byte at a time cost maps +12%: the measurements), each inode's name in
+byte at a time cost maps +12%), each inode's name in
 its parent being the metadata's dentry it was first found by
 (the place's `dentry`, set as the inode is made) while that dentry is
 the parent's and not removed, else whichever of the parent's names has
 its inode number, found by walking them (a file named by the program, or
 renamed): so an image file's own name, /proc/self/maps' commonest, costs
 no walk (Chrome's libraries' 593-name directory had made it half the
-kernel's instructions at Chrome's start: see the measurements). An inode
+kernel's instructions at Chrome's start). An inode
 found by no dentry (an image directory made as another's ancestor by
 `Found::into_dir` or by a "..", or a name the program gave) has its
 first print look for it among the parent's image names, by one scan for
 its inode number, and keep the dentry found, or `NO_DENTRY` for none
 (a `Cell`, as the walk of the parent may borrow the inode again), read
 under the same rule: so it is scanned once, and only if printed
-(scanned as each ancestor was made instead, rm pycache had cost
-+0.23%). A rename or link gives it `UNSEARCHED` again.
-Keeping where each open file was opened (Linux's `f_path`: V1,
-which landed and was cut back to the program's alone)
-gave a hard-linked file the name it was opened by for 80
-lines; a string made at each open (V2) cost grep +10.95%.
+(scanned as each ancestor was made instead, rm pycache had cost +0.23%). A rename or link gives it `UNSEARCHED` again.
+Keeping where each open file was opened (Linux's `f_path`) gave a
+hard-linked file the name it was opened by for 80 lines, cut back to
+the program's name alone; a string made at each open instead cost grep
++10.95%.
 
 ### Directories
 

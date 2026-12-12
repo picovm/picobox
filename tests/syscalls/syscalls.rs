@@ -151,7 +151,7 @@ fn expected_is_the_hosts() {
 /// address at or past 1 << 47 - 4096, the end of 4-level paging's user
 /// space, which 5-level's goes on past: mmap's MAP_FIXED page at
 /// 0x7ffffffff000 maps there, and tls's base at 1 << 47 is no EPERM. The
-/// kept files are 4-level Linux's, as the guest is (a known gap).
+/// kept files are 4-level Linux's, as the guest is.
 fn comparable(output: &str) -> String {
     let cpuinfo = fs::read_to_string("/proc/cpuinfo").unwrap();
     let flags = cpuinfo.lines().find(|l| l.starts_with("flags")).unwrap();
@@ -433,8 +433,7 @@ fn a_wait_wakes_for_its_own_event() {
 /// An alarm due fires at the first syscall past it, even in a run of
 /// syscalls that never block, where the exit path tests what is due
 /// itself (`sched::syscall_done`): alarmdue.rs's 100 us alarm, then
-/// clock reads, each a syscall of `time::CHARGE` (10 us:
-/// "Land the 10 µs charge now"), until its handler's getpid: 10.
+/// clock reads, each a syscall of `time::CHARGE` (10 us), until its handler's getpid: 10.
 #[test]
 fn an_alarm_fires_when_due() {
     let Some(lines) = marked("alarmdue") else { return };

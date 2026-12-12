@@ -32,7 +32,7 @@ fn an_idle_shell_is_small() {
     let mut vm = boot(&with_meta("many", layers), &["sh"], &["PATH=/bin"], "/");
     assert_eq!(picobox_host::run(&mut vm, &mut Captured::lines(&[])).unwrap(), Ran::Stopped);
     let held = resident(&vm) >> 10;
-    // Flaky under heavy load (a known gap): when it fails, say where.
+    // Flaky under heavy load: when it fails, say where.
     assert!(held < 2 << 10, "the host holds {held} KiB:\n{}", smaps(&vm));
 }
 
@@ -293,7 +293,7 @@ fn resident(vm: &Vm) -> usize {
 /// A program grows beside a file it writes, a page of each in turn (an
 /// install or a build writing its output as it goes), and ends, leaving
 /// the file: its memory goes back to the host whole, since files' pages
-/// are taken from the other end of RAM (earlier: from the same end, each
+/// are taken from the other end of RAM (taken from the same end, each
 /// 2 MiB page of the program's kept a page of the file, and none went
 /// back).
 #[test]

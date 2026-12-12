@@ -10,7 +10,7 @@ use linux_raw_sys::ioctl::TIOCSCTTY;
 use picobox_init::*;
 
 /// How a command's process is made: vfork's, which copies nothing and
-/// runs until its exec, or fork's (measured both).
+/// runs until its exec, or fork's (both measured; vfork's kept).
 const SPAWN: u32 = CLONE_VM | CLONE_VFORK | SIGCHLD;
 
 /// What a child starts from: its program's arguments and environment

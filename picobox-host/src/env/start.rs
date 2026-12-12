@@ -294,7 +294,7 @@ pub fn full(path: &str) -> io::Result<String> {
 
 /// `pbox restore <file>`: a snapshot of the checkpoint `file`'s state
 /// (`snapshot_at`), in the image it names (which must be in the store: it names
-/// only the digest), at the end of the journal the checkpoint points at
+/// only the digest), at the end of the journal the checkpoint points at.
 /// With `end_with`, as `replay`'s.
 pub fn restore(data: &Path, file: &str, end_with: Option<u32>) -> Result<Snapshot, Box<dyn Error>> {
     let mut input = BufReader::new(File::open(file).map_err(|e| format!("{file}: {e}"))?);

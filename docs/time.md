@@ -48,8 +48,8 @@ too) but one that ended at its own timeout (picobox-host's respond.rs, `timed_ou
 end, or an ACCEPT's connection; the rest carry 0 (a DIAL's, SEND's, HANGUP's, a read's -errno). A POLL that waited out its timeout, or a zero one that
 looked, and found nothing ready brings nothing: it carries 0, the
 guest's clock moves by exactly the timeout, and the journal holds only
-its channel count (`journals.md`); one answered early (a later change's after
-a branch, nothing ready) still carries the host's time. So the wall clock catches up to real time whenever a
+its channel count (`journals.md`); one answered early (after
+a branch, nothing ready: `memory.md`) still carries the host's time. So the wall clock catches up to real time whenever a
 POLL finds something ready or something is read (journaled with the response, so a replay
 sees the same), and the boot time moves forward (never
 back) so that the wall clock reads it (`catch_up_boot_time`). A blocking
@@ -119,4 +119,4 @@ differ (a branch goes on with its parent's state; the seed is taken only
 at boot). N seeds give N runs, each the same every time. One stream
 shared by every process is no source of reward noise on the tasks
 measured: shifting it by a byte changed no reward on 17 SWE-bench pytest
-tasks (a time review).
+tasks.

@@ -48,7 +48,7 @@ or `pbox run -m`). The caller says which (`frame::Pool`). Files' pages,
 not the heap, are what kept 2 MiB pages from going back: the files a
 step writes outlive the programs that wrote them, and from the same end
 they sat among the programs' freed pages (an allocation trace, since
-removed: a tag). Held after give-back, then the peak,
+removed, showed it). Held after give-back, then the peak,
 before and now: SWE-bench django-16493's patch and tests 94 MB to 23
 (peak 102 to 105, +2%), pip installing numpy and requests twice 229 to
 192 (peak 250 to 268, +7%); the soak, whose steps never idle long
@@ -74,7 +74,7 @@ it is a frame of the bottom's: freed ones first, else the next
 from the bottom (grown straight from physical memory, the heap could take
 only frames never handed out, and after a program of 110 MiB ended in 128
 MiB the kernel ran out with most of RAM free). It keeps what it was
-given: a class's pages, and a large block's, never go back (a known gap).
+given: a class's pages, and a large block's, never go back (not fixed).
 
 Hot paths don't allocate: a syscall a program makes over and over (a
 read or write of a file, a pipe, or `/dev/null`, `newfstatat` and
@@ -128,8 +128,7 @@ Guest RAM is `MAP_NORESERVE`, so `-m` can exceed what the host backs,
 and if the host runs out first, its OOM killer ends a process chosen by
 the whole host's load (not the same every run, and maybe another
 environment), where the guest running out ends this VM at the same
-instruction every run. Nothing yet makes `-m` the limit hit first (the
-question, 2026-11-06; a known gap): a conservative default (to
+instruction every run. Nothing yet makes `-m` the limit hit first (an open question): a conservative default (to
 decide now that files count against `-m`: ruff's build); a warning when
 `-m` exceeds physical memory and the host has no swap or zswap
 (`/proc/meminfo`); each environment in its own cgroup, `memory.max` at
@@ -191,7 +190,7 @@ layers, then its metadata, each from a 2 MiB boundary (the VMM maps each file
 private and read-only, so its pages stay shared with other VMs in the
 host's page cache, and a write to one ends the run: `vmm.md`). The
 boundaries, with `MADV_HUGEPAGE`, let the host map the page cache's 2 MiB
-pieces of every layer whole, and KVM then map them 2 MiB at a time ( a 1.7 GB copy
+pieces of every layer whole, and KVM then map them 2 MiB at a time (a 1.7 GB copy
 from the image 1.78 to 1.03 s, its EPT faults -74%). They cost host
 memory and address space: one cold SWE-bench trial left
 424 MB of its image's layers in the page cache where 4 KiB pieces left
@@ -254,18 +253,17 @@ time, which the POLL's response brings (its timeout passed, nothing
 ready): a journal records only its channel count (the guest's own:
 `journals.md`), and a replay makes it again and gives back at the same point; the host answers that POLL as any, after
 its timeout (a signal to the host, its poll interrupted, is no early
-answer: it polls again for the time left). Ten seconds is the least
-It allows: a model's turn is seconds (Crab's median 3.34 s), so the
+answer: it polls again for the time left). Ten seconds outlasts an agent's
+wait between commands: a model's turn is seconds (Crab's median 3.34 s), so the
 next command finds its pages whole (a 300 MiB toucher after 3 s idle
 took 275 ms, 147 with none), and memory still goes back soonest.
 Whole pages only: a 4 KiB frame given back splits the host's 2 MiB page
 it is in, and the next step pays an EPT fault for each 4 KiB of it (a
-300 MiB toucher's second run 70,000 of them, 352 ms against 167,
-the measurements); a page given back whole costs one. A run whose stdin
+300 MiB toucher's second run 70,000 of them, 352 ms against 167); a page given back whole costs one. A run whose stdin
 is a terminal or a file
 (`pbox run -i`, a one-shot run) waits for its input in the host, not
 in a POLL, so it never gives back: left idle it keeps its memory
-(`pbox run -d` for a long-lived one; a known gap). The kernel sends the pages (RELEASE, a
+(`pbox run -d` for a long-lived one). The kernel sends the pages (RELEASE, a
 call of its own, `hypercall::give_back`: a list of 2 MiB pages' addresses,
 found by counting each page's free frames in the room between the two
 free lists; the lists themselves, and what is allocated from them, stay as they

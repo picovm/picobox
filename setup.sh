@@ -2,8 +2,8 @@
 # It changes the host (sudo): agents run it only with the user's yes.
 # Install what's missing to build, run, test, and measure pbox (Ubuntu host
 # with KVM; Linux 6.8 works, 7.0's memory slots are cheaper: docs/vmm.md); then
-# `cargo install --locked --path picobox-cli` installs it. What only the
-# benchmarks need (docker and the other runtimes, Harbor) is in the benchmarks' own setup.
+# `cargo install --locked --path picobox-cli` installs it. What only
+# comparing it with other runtimes needs (docker and the others) is not here.
 #
 #     ./setup.sh [DATA]
 #
@@ -13,7 +13,11 @@ set -e
 place=${1:+$(realpath -m "$1")}
 cd "$(dirname "$0")"
 
-. bench/setup/common.sh # apt_install
+apt_install() {
+	[ -z "$*" ] && return
+	sudo apt-get update
+	sudo apt-get install -y "$@"
+}
 
 missing=
 command -v cc >/dev/null || missing="$missing gcc" # drives Rust's linker
@@ -46,8 +50,7 @@ if ! [ -r /dev/kvm ] || ! [ -w /dev/kvm ]; then
 fi
 
 # pbox may count the guest's instructions (--stat, --sample, --trace,
-# the instruction count: pbox's own counter, perf_event_open; until the next
-# reboot).
+# its own counter, perf_event_open; until the next reboot).
 [ "$(cat /proc/sys/kernel/perf_event_paranoid)" -le 1 ] || sudo sysctl -q kernel.perf_event_paranoid=1
 # A guest's ping socket is the host's, made as pbox's user (its group in
 # net.ipv4.ping_group_range; some hosts have "1 0", none: docs/network.md),

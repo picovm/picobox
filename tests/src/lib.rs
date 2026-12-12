@@ -1,5 +1,5 @@
-//! What the tests share, and the benchmarks take their images and the repo's root
-//! from: the images (commands.json's, apps.json's, and the few a features
+//! What the tests share, and other crates take their images and the
+//! repo's root from: the images (commands.json's, apps.json's, and the few a features
 //! test pins itself, pulled and mapped as `pbox run` does), running a VM in-process with a host that feeds it
 //! input and keeps its output (`Captured`), and running a tier's cases
 //! (`cases`).
@@ -213,7 +213,7 @@ pub fn vm_trace(image: &[Layer], cmd: &[&str]) -> (Outcome, String) {
 }
 
 /// Run `cmd` on `image` once, as `vm_trace` does: the outcome, and its guest
-/// instructions (perf's `instructions:G`, as the benchmarks count them),
+/// instructions (perf's `instructions:G`),
 /// the same every run.
 pub fn vm_instructions(image: &[Layer], cmd: &[&str]) -> (Outcome, u64) {
     let env = [&format!("PATH={}", picobox_host::oci::DEFAULT_PATH)[..]];

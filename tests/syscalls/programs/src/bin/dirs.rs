@@ -264,7 +264,7 @@ fn moved() {
 
 /// Calls that make or move a name whose path ends in "." or "..": none
 /// makes an entry (`fs::last_name` gives the dot itself). Rename's errno
-/// isn't printed: EINVAL here, EBUSY on Linux (a known gap).
+/// isn't printed: EINVAL here, EBUSY on Linux.
 fn dots() {
     let p = |name: &str| path!("made/dots/{name}");
     at(__NR_mkdirat, &path!("made/dots"), 0o755);

@@ -18,8 +18,8 @@
 //! `pbox replay <journal> --at` starts from the nearest one at or before
 //! its index.
 //! Nothing checks a checkpoint came from this build: one from another may
-//! misbehave, its untouched kernel pages this build's (by design,
-//! 2026-11-09).
+//! misbehave, its untouched kernel pages this build's (no versions
+//! between our own components).
 
 use crate::journal::{self, Header, Parent};
 use picobox_abi::*;

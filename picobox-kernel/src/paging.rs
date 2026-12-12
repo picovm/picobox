@@ -29,7 +29,7 @@ const USER_ENTRIES: usize = ENTRIES / 2;
 /// Past this many pages, an unmap or mprotect flushes the TLB once (all
 /// but the kernel's global entries) rather than page by page. Linux's
 /// ceiling is 33 (`tlb_single_page_flush_ceiling`), sized for many CPUs;
-/// on our one, 1 to 32 measured alike (the measurements), and a lower value
+/// on our one, 1 to 32 measured alike, and a lower value
 /// would refill the whole TLB after each small mprotect (a JIT's W^X, a GC).
 const FLUSH_ALL_PAST: usize = 32;
 /// The entries in a cache line (64 bytes), passed over together by one OR
@@ -97,7 +97,7 @@ pub fn free_user_half(pml4: u64) {
     fn free_level(entries: &[u64], level: u32) {
         // Most entries are empty (0): eight of them, a cache line, are
         // passed over with one OR of them and one branch, not one test and
-        // branch each, as `any` would (the instruction count's fork 24% fewer
+        // branch each, as `any` would (a fork 24% fewer
         // instructions). 256 and 512 entries are whole lines.
         let (lines, _) = entries.as_chunks::<LINE>();
         for line in lines.iter().filter(|l| l.iter().fold(0, |a, e| a | e) != 0) {
@@ -255,7 +255,7 @@ fn entry_cursor(pml4: u64) -> impl FnMut(u64) -> &'static mut u64 {
 /// Call `f` with the address and entry of each page mapped in [start,
 /// end) of the program's half, visiting only the entries in range. `f` is
 /// a type parameter, inlined in each caller's walk, not a call through a
-/// pointer per page (fork's instruction count: 1.7% fewer instructions).
+/// pointer per page (a fork 1.7% fewer instructions).
 fn walk(t: u64, level: u32, base: u64, start: u64, end: u64, f: &mut impl FnMut(u64, &mut u64)) {
     let size = span(level);
     let entries = if level == TOP { USER_ENTRIES } else { ENTRIES };
