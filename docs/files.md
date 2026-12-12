@@ -406,11 +406,13 @@ over 64-byte slots: 16 times denser, and an unchanged inode touches
 neither. The directory's hint, lost with the node, was measured
 (2026-11-12, measured, not adopted): gone, or one
 global last-lookup hint instead, git status in a SWE-bench image costs
-1.5% more either way (a path's directories are what it finds): the end
-state needs a hint per directory off the node, or pays that. To measure
-before believing it: a slot's word written per open and close (against
-today's node made once and kept), the `SLOT` load on every access,
-resident memory and host
+1.5% more either way (a path's directories are what it finds); kept
+off the node, in a table by the directory's inode number, `HINTS[ino %
+64] = (ino, position)` (512 bytes; a hit when the number is the
+directory's and the dentry there the name), within 0.25% of today's
+on all of them, is the form taken. To measure before believing it: a
+slot's word written per open and close (against today's node made once
+and kept), the `SLOT` load on every access, resident memory and host
 faults (the idle shell, `import django`, git status, the walk), and
 removals and creates.
 
