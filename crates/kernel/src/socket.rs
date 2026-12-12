@@ -46,8 +46,16 @@ enum State {
     Unconnected,
     /// Connections waiting for `accept`.
     Listening(VecDeque<SocketRef>),
-    /// Connected inside the guest (below), to `peer`.
+    /// A stream connected inside the guest (below), to `peer`.
     Connected { ends: Ends, peer: Addr },
+    /// A Unix datagram socket: its pipe its own queue of datagrams, which a
+    /// send puts in the one bound at its address (`unix_datagram`), or at
+    /// the `peer` it connected to; its write half only says whether it may
+    /// send.
+    Datagram { ends: Ends, peer: Option<Addr> },
+    /// A route netlink socket: its answers (`route`) wait in a pipe of its
+    /// own, each request's one message.
+    Netlink(Ends),
     /// The VMM's: where an internet socket starts, its connection a
     /// channel the VMM dials. It is hung up once the socket listens or
     /// connects inside the guest instead.
@@ -88,6 +96,8 @@ impl Socket {
     fn peer(&self) -> Option<Addr> {
         match &self.state {
             State::Connected { peer, .. } => Some(peer.clone()),
+            State::Datagram { peer, .. } => peer.clone(),
+            State::Netlink(_) => Some(Addr::Netlink),
             State::Host(Outbound::Connecting(_, peer) | Outbound::Connected(_, peer)) => {
                 Some(Addr::Inet(*peer))
             }
@@ -104,22 +114,14 @@ pub fn socket(domain: u64, type_and_flags: u64, protocol: u64) -> Result<u64> {
     let state = match (family, ty) {
         // A Unix socket stays in the guest; a stream is all programs needed.
         (AF_UNIX, SOCK_STREAM) => State::Unconnected,
-        // A Unix datagram socket's pipe is its own queue of datagrams,
-        // which a send puts in the one bound at its address
-        // (`unix_datagram`), or at the path it connected to; its write
-        // half only says whether it may send.
         (AF_UNIX, SOCK_DGRAM) => {
             let pipe = Pipe::datagram();
-            let ends = Ends { rx: Some(pipe.clone()), tx: Some(pipe) };
-            State::Connected { ends, peer: Addr::Unix(Vec::new()) }
+            State::Datagram { ends: Ends { rx: Some(pipe.clone()), tx: Some(pipe) }, peer: None }
         }
         (AF_INET | AF_INET6, SOCK_STREAM | SOCK_DGRAM) => State::Host(Outbound::new(ty)),
-        // A route netlink socket's answers (`route`) wait in a pipe of its
-        // own, each request's one message.
         (AF_NETLINK, SOCK_RAW | SOCK_DGRAM) if protocol as u32 == NETLINK_ROUTE => {
             let pipe = Pipe::socket(true);
-            let ends = Ends { rx: Some(pipe.clone()), tx: Some(pipe) };
-            State::Connected { ends, peer: Addr::Netlink }
+            State::Netlink(Ends { rx: Some(pipe.clone()), tx: Some(pipe) })
         }
         // Raw sockets, netlink, other families.
         _ => {
@@ -192,8 +194,8 @@ pub fn listen(fd: u64) -> Result<u64> {
     }
     match s.state {
         State::Listening(_) => return Ok(0),
-        State::Connected { .. } => return Err(EINVAL),
         State::Unconnected | State::Host(_) => {}
+        _ => return Err(EINVAL),
     }
     // A free port, which connects find the listener by.
     if matches!(s.local, Local::Unbound) && s.family != AF_UNIX {
@@ -235,17 +237,17 @@ pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
         s.state = State::Host(Outbound::new(s.ty));
         return Ok(0);
     }
-    if s.family == AF_UNIX && s.ty == SOCK_DGRAM {
+    if let State::Datagram { peer, .. } = &mut s.state {
         // Connecting only names the peer.
         unix_datagram(&socket, addr)?;
-        let State::Connected { peer, .. } = &mut s.state else { unreachable!("a datagram socket") };
-        *peer = Addr::Unix(unix_path(addr)?.to_vec());
+        *peer = Some(Addr::Unix(unix_path(addr)?.to_vec()));
         return Ok(0);
     }
     match &s.state {
         // A stream connects once, where a datagram socket may connect
         // again, to another peer.
-        State::Connected { .. } | State::Host(Outbound::Connected(..)) => return Err(EISCONN),
+        State::Connected { .. } | State::Netlink(_) => return Err(EISCONN),
+        State::Host(Outbound::Connected(..)) => return Err(EISCONN),
         State::Listening(_) => return Err(EINVAL),
         _ => {}
     }
@@ -293,7 +295,7 @@ pub fn shutdown(fd: u64, how: u64) -> Result<u64> {
     match &mut socket.borrow_mut().state {
         // Closing a direction is dropping that half of the connection: as
         // `Ends` of its own, whose drop counts that end closed.
-        State::Connected { ends, .. } => {
+        State::Connected { ends, .. } | State::Datagram { ends, .. } | State::Netlink(ends) => {
             let rx = ends.rx.take_if(|_| how != SHUT_WR);
             let tx = ends.tx.take_if(|_| how != SHUT_RD);
             drop(Ends { rx, tx });
@@ -389,32 +391,25 @@ pub fn send(
 ) -> Result<u64> {
     let s = &mut *socket.borrow_mut();
     let sent = match &mut s.state {
-        State::Connected { ends, peer } if s.family == AF_UNIX && s.ty == SOCK_DGRAM => {
-            if to.is_empty() && *peer == Addr::Unix(Vec::new()) {
-                return Err(ENOTCONN);
-            }
+        State::Datagram { ends, peer } => {
+            let to = match (to.is_empty(), peer) {
+                (false, _) => to.to_vec(),
+                (true, Some(peer)) => peer.bytes(),
+                (true, None) => return Err(ENOTCONN),
+            };
             // Shut for writing: no SIGPIPE, as Linux's.
             ends.tx.as_ref().ok_or(EPIPE)?;
             if s.local.addr().is_some() {
                 crate::missing!("a Unix datagram's sender (received as unnamed)");
             }
-            let to = if to.is_empty() { peer.bytes() } else { to.to_vec() };
-            let target = unix_datagram(socket, &to)?;
-            let queue = if Rc::ptr_eq(&target, socket) {
-                ends.rx.clone()
-            } else {
-                let State::Connected { ends, .. } = &target.borrow().state else {
-                    unreachable!("a datagram socket")
-                };
-                ends.rx.clone()
-            };
+            let queue = unix_datagram(socket, &to)?.unwrap_or_else(|| ends.rx.clone());
             // A receiver shut for reading is refused (Linux's EPIPE).
             let queue = queue.ok_or(ECONNREFUSED)?;
             return pipe::write(&queue, bytes, files, nonblock).map(|n| n as u64);
         }
         // A request's answer, into the socket's own pipe; files passed go
         // nowhere.
-        State::Connected { ends, .. } if s.family == AF_NETLINK => {
+        State::Netlink(ends) => {
             let answer = route(bytes);
             if answer.len() > ends.room() {
                 return Err(ENOBUFS);
@@ -434,19 +429,18 @@ pub fn send(
 pub fn recv(socket: &SocketRef, out: &mut [u8], nonblock: bool, peek: bool) -> Result<Received> {
     let s = &mut *socket.borrow_mut();
     let passcred = s.options.get(&(SOL_SOCKET, SO_PASSCRED)).is_some_and(|&on| on != 0);
-    match &mut s.state {
-        State::Connected { ends, peer } => {
-            // An unnamed sender's address is empty, as Linux gives it.
-            // A datagram's sender is not kept: unnamed too.
-            let datagram = s.family == AF_UNIX && s.ty == SOCK_DGRAM;
-            let unnamed = *peer == Addr::Unix(Vec::new()) || datagram;
-            let from = if unnamed { Vec::new() } else { peer.bytes() };
-            let (n, passed) = ends.recv(out, nonblock, peek, passcred)?;
-            Ok(Received { len: n as u64, from, passed })
-        }
-        State::Host(host) => host.recv(out, nonblock, peek, false),
-        _ => Err(ENOTCONN),
-    }
+    let (ends, from) = match &mut s.state {
+        // An unnamed sender's address is empty, as Linux gives it.
+        State::Connected { ends, peer } if *peer == Addr::Unix(Vec::new()) => (ends, Vec::new()),
+        State::Connected { ends, peer } => (ends, peer.bytes()),
+        // A datagram's sender is not kept: unnamed too.
+        State::Datagram { ends, .. } => (ends, Vec::new()),
+        State::Netlink(ends) => (ends, Addr::Netlink.bytes()),
+        State::Host(host) => return host.recv(out, nonblock, peek, false),
+        _ => return Err(ENOTCONN),
+    };
+    let (n, passed) = ends.recv(out, nonblock, peek, passcred)?;
+    Ok(Received { len: n as u64, from, passed })
 }
 
 /// A receive's bytes (`len`, in the buffer given), who sent them, and
@@ -462,7 +456,9 @@ pub struct Received {
 /// the guest; None for any other.
 pub fn unread(socket: &SocketRef) -> Option<usize> {
     match &socket.borrow().state {
-        State::Connected { ends, .. } => Some(ends.unread()),
+        State::Connected { ends, .. } | State::Datagram { ends, .. } | State::Netlink(ends) => {
+            Some(ends.unread())
+        }
         _ => None,
     }
 }
@@ -472,8 +468,7 @@ pub fn room(socket: &SocketRef) -> usize {
     let s = socket.borrow();
     match &s.state {
         // A Unix datagram socket sends into others' pipes, not its own.
-        State::Connected { .. } if s.family == AF_UNIX && s.ty == SOCK_DGRAM => usize::MAX,
-        State::Connected { ends, .. } => ends.room(),
+        State::Connected { ends, .. } | State::Netlink(ends) => ends.room(),
         _ => usize::MAX,
     }
 }
@@ -487,10 +482,8 @@ pub fn ready(socket: &SocketRef) -> ((bool, bool), u32) {
     match &mut s.state {
         // Writable always, sending into others' pipes (not as Linux's,
         // which asks the connected peer's).
-        State::Connected { ends, .. } if s.family == AF_UNIX && s.ty == SOCK_DGRAM => {
-            ((ends.ready().0, true), 0)
-        }
-        State::Connected { ends, .. } => (ends.ready(), 0),
+        State::Datagram { ends, .. } => ((ends.ready().0, true), 0),
+        State::Connected { ends, .. } | State::Netlink(ends) => (ends.ready(), 0),
         State::Listening(queue) => ((!queue.is_empty(), false), 0),
         State::Unconnected | State::Host(Outbound::Unconnected) => ((false, true), POLLHUP),
         State::Host(host) => host.ready(),
@@ -614,12 +607,19 @@ fn unix_listener(socket: &SocketRef, addr: &[u8]) -> Result<SocketRef> {
     unix_bound(addr)?.filter(|listener| can_accept(socket, listener)).ok_or(ECONNREFUSED)
 }
 
-/// The Unix datagram socket bound at a path, as `unix_listener` finds a
-/// listener: `EPROTOTYPE` if a stream's.
-fn unix_datagram(socket: &SocketRef, addr: &[u8]) -> Result<SocketRef> {
+/// The queue of the Unix datagram socket bound at a path (`None` within:
+/// shut for reading), as `unix_listener` finds a listener: `EPROTOTYPE`
+/// if a stream's; `None` if it is `socket`'s own, whose state the caller
+/// holds.
+fn unix_datagram(socket: &SocketRef, addr: &[u8]) -> Result<Option<Option<pipe::PipeRef>>> {
     let bound = unix_bound(addr)?.ok_or(ECONNREFUSED)?;
-    let datagram = Rc::ptr_eq(&bound, socket) || bound.borrow().ty == SOCK_DGRAM;
-    if datagram { Ok(bound) } else { Err(EPROTOTYPE) }
+    if Rc::ptr_eq(&bound, socket) {
+        return Ok(None);
+    }
+    match &bound.borrow().state {
+        State::Datagram { ends, .. } => Ok(Some(ends.rx.clone())),
+        _ => Err(EPROTOTYPE),
+    }
 }
 
 /// The socket bound at a Unix address's path, if any: ENOENT with no file

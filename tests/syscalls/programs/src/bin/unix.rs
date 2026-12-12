@@ -218,12 +218,18 @@ fn main() -> u64 {
     // socket bound at a path, by sendto or once connected; a read takes
     // one, what doesn't fit dropped; none there, EAGAIN. To a path with no
     // datagram socket bound, refused (a stream's, EPROTOTYPE); with no
-    // address and no peer, ENOTCONN. It polls writable.
+    // address and no peer, ENOTCONN, as is its getpeername. It polls
+    // writable.
     let dgram = || syscall6(__NR_socket, AF_UNIX as u64, SOCK_DGRAM as u64, 0, 0, 0, 0) as u64;
     addr[2..12].copy_from_slice(b"data/dgrm\0");
     let at = addr.as_ptr() as u64;
     let (d, c) = (dgram(), dgram());
     syscall6(__NR_bind, d, at, 16, 0, 0, 0);
+    let mut name = [0u8; 16];
+    let mut len = name.len() as u32;
+    let (n, l) = (name.as_mut_ptr() as u64, &raw mut len as u64);
+    let unpeered = syscall6(__NR_getpeername, d, n, l, 0, 0, 0);
+    println!("datagram getpeername, not connected: ENOTCONN {}", -unpeered == ENOTCONN as i64);
     let to = syscall6(__NR_sendto, c, b"one".as_ptr() as u64, 3, 0, at, 16);
     let connected = syscall6(__NR_connect, c, at, 16, 0, 0, 0);
     let sent = syscall6(__NR_sendto, c, b"twotwo".as_ptr() as u64, 6, 0, 0, 0);

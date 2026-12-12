@@ -8,15 +8,18 @@ does, as a container does.
 
 ## How it works (`socket.rs`, `net.rs`; the host's `crates/host/src/answer/net.rs`)
 
-A socket is in one of four states (`socket.rs`'s `State`), and each socket
+A socket is in one of six states (`socket.rs`'s `State`), and each socket
 call matches on it:
 
 - `Unconnected`: inside the guest, neither listening nor connected,
   where a Unix socket starts.
 - `Listening`: its queue of connections for `accept` (`accept4`'s flags
   but SOCK_NONBLOCK and SOCK_CLOEXEC are EINVAL first, as Linux's).
-- `Connected`: connected inside the guest (loopback,
+- `Connected`: a stream connected inside the guest (loopback,
   Unix, a socketpair), its `Ends` and the peer's address.
+- `Datagram`: a Unix datagram socket, its `Ends` (below) and the peer it
+  connected to, if any (none: its getpeername is `ENOTCONN`).
+- `Netlink`: a route netlink socket, its `Ends` holding the answers.
 - `Host`: the VMM's (`net.rs`'s `Outbound`), where an internet socket
   starts, in a phase of its own, each holding only what it has: a stream
   `Unconnected`, then `Connecting` (a channel and the peer, the outcome
