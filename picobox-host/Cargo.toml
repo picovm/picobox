@@ -6,11 +6,27 @@ license.workspace = true
 
 # The host's side but for the VMM: images (pulling them and converting their layers,
 # src/oci/ and src/store.rs), journals, live environments, and the
-# kernel a VM boots; the `pbox` command (picobox-cli) and the Python
-# binding (picobox-py) over them. Unit tests sit with the code; tests/ has
-# calls.rs, its calls answered by a live host, and the fuzz cases it replays.
+# kernel a VM boots; and over them the `pbox` command (src/bin/pbox.rs:
+# journals, live environments) and `pbox-images` (src/bin/pbox-images.rs,
+# the commands of images, which `pbox` execs; src/bin/args.rs both's).
+# The Python binding (picobox-py) is a crate of its own. Unit tests sit
+# with the code; tests/ has calls.rs, its calls answered by a live host,
+# and the fuzz cases it replays, and cli.rs, output.rs and teardown.rs,
+# which run the binaries as commands.
+autobins = false
+
 [lib]
 doctest = false
+
+[[bin]]
+name = "pbox"
+path = "src/bin/pbox.rs"
+test = false
+
+[[bin]]
+name = "pbox-images"
+path = "src/bin/pbox-images.rs"
+test = false
 
 [dependencies]
 flate2 = "1.1.10"
@@ -36,6 +52,8 @@ rustc-demangle = "0.1.28"
 picobox-kernel = { path = "../picobox-kernel", artifact = "bin", target = "x86_64-unknown-none" }
 linux-raw-sys = { version = "0.12.1", default-features = false, features = ["elf_uapi", "no_std"] }
 
-# The syscall names' check against the numbers (profile.rs).
 [dev-dependencies]
+# The syscall names' check against the numbers (profile.rs).
 linux-raw-sys = { version = "0.12.1", default-features = false, features = ["general", "no_std"] }
+# A static test program, an image's one file (cli.rs' `remove_an_image`).
+picobox-syscall-programs = { path = "../tests/syscalls/programs", artifact = "bin:zeroread", target = "x86_64-unknown-none" }

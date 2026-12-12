@@ -74,8 +74,7 @@ path = "repo/public.rs"
 [dependencies]
 serde_json = "1.0.154"
 # The library, and `pbox` (the Python binding's test spawns it).
-picobox-host = { path = "../picobox-host" }
-picobox-cli = { path = "../picobox-cli", artifact = ["bin:pbox", "bin:pbox-images"] }
+picobox-host = { path = "../picobox-host", artifact = ["bin:pbox", "bin:pbox-images"], lib = true }
 picobox-abi.workspace = true
 picobox-image = { workspace = true, features = ["std"] }
 libc = "0.2"

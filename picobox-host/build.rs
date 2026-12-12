@@ -11,6 +11,7 @@ use linux_raw_sys::elf_uapi::{ET_EXEC, SHF_ALLOC, SHT_NOBITS, SHT_SYMTAB, elf64_
 use std::env;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
+use std::process::Command;
 
 // The profiler's and the panic report's reader, `function` theirs alone.
 #[allow(dead_code)]
@@ -18,9 +19,10 @@ use std::path::Path;
 mod symbols;
 
 fn main() {
+    commit();
     let out = Path::new(&env::var("OUT_DIR").unwrap()).join("picobox-kernel");
     let elf = env::var("CARGO_BIN_FILE_PICOBOX_KERNEL").unwrap();
-    // Run again when the kernel is built again (and only then).
+    // Run again when the kernel is built again (and when `commit` says).
     println!("cargo:rerun-if-changed={elf}");
     // The flat binary, as `objcopy -O binary` writes it: each section loaded
     // with bytes in the file at its address less the first's, gaps zeroed;
@@ -82,5 +84,46 @@ fn main() {
         if let Some(symbol) = symbols.iter().find(|s| s.name == path) {
             println!("cargo:rustc-env=PICOBOX_{env}={}", symbol.addr);
         }
+    }
+}
+
+// PICOBOX_COMMIT, the commit pbox is built from (`pbox --version`; the benchmark harness's
+// build.rs is this function too, for its in-process replays), which the benchmark harness
+// checks against the tree's HEAD before it measures, "-dirty" after it if
+// pbox's sources (the core's crates and the build's files) have
+// uncommitted changes, which the benchmarks refuse to measure. Run again when HEAD
+// moves (its file, for a checkout or a detached HEAD; its reflog, for a
+// commit or a reset: a worktree's own two) and when one of those sources
+// changes.
+fn commit() {
+    let git = |args: &[&str]| Command::new("git").args(args).output().unwrap().stdout;
+    let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
+    let top = text(git(&["rev-parse", "--show-toplevel"]));
+    let top = Path::new(top.trim());
+    let sources = ["picobox-*", "Cargo.toml", "Cargo.lock", ".cargo", "rust-toolchain.toml"];
+    let of_sources = |args: &[&str]| {
+        let mut git = Command::new("git");
+        git.current_dir(top).args(args).arg("--").args(sources);
+        git.output().unwrap().stdout
+    };
+    // --no-optional-locks: a commit made while this builds isn't refused
+    // for the index's lock.
+    let changed = of_sources(&["--no-optional-locks", "status", "--porcelain", "-uno"]);
+    let dirty = if changed.is_empty() { "" } else { "-dirty" };
+    let commit = text(git(&["rev-parse", "HEAD"]));
+    println!("cargo:rustc-env=PICOBOX_COMMIT={}{dirty}", commit.trim());
+    for file in text(of_sources(&["ls-files"])).lines() {
+        println!("cargo:rerun-if-changed={}", top.join(file).display());
+    }
+    let paths = git(&[
+        "rev-parse",
+        "--path-format=absolute",
+        "--git-path",
+        "HEAD",
+        "--git-path",
+        "logs/HEAD",
+    ]);
+    for path in String::from_utf8(paths).unwrap().lines().filter(|p| Path::new(p).exists()) {
+        println!("cargo:rerun-if-changed={path}");
     }
 }

@@ -6,7 +6,7 @@ members = ["picobox-*", "tests", "tests/syscalls/programs"]
 # The kernel and guest test programs build for bare-metal targets, so plain
 # `cargo build`/`cargo test` skip them; pbox embeds the kernel and the
 # tests run the guest programs, each built for its own target.
-default-members = ["picobox-abi", "picobox-image", "picobox-vmm", "picobox-host", "picobox-cli", "tests"]
+default-members = ["picobox-abi", "picobox-image", "picobox-vmm", "picobox-host", "tests"]
 resolver = "3"
 
 [workspace.package]
@@ -55,12 +55,15 @@ codegen-units = 1
 
 # pbox linked statically (static-pie): a start loads no libc or libgcc_s,
 # 0.27 ms of a 7 ms cold start (what it means for
-# name lookup: running.md). Its package's units alone (`pbox` and its
-# tests): the Python binding (picobox-py), a shared library loaded
-# by Python, links dynamically, which a +crt-static unit can't.
-[profile.release.package.picobox-cli]
+# name lookup: running.md). Its package's units alone (the host's: its
+# library, `pbox`, `pbox-images` and their tests). The Python binding
+# (picobox-py), a shared library loaded by Python, is a package of its
+# own, linked dynamically, which a +crt-static unit can't be; the host's
+# library in it was built so too, which changes no code of it (none
+# reads the feature).
+[profile.release.package.picobox-host]
 rustflags = ["-Ctarget-feature=+crt-static"]
-[profile.dev.package.picobox-cli]
+[profile.dev.package.picobox-host]
 rustflags = ["-Ctarget-feature=+crt-static"]
 
 # The kernel and the test programs build as build dependencies (picobox-host's,

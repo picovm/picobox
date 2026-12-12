@@ -2386,7 +2386,7 @@ fn a_pinned_load_is_of_its_digest() {
     std::fs::remove_dir_all(&store).unwrap();
 }
 
-/// `pbox` is static-pie (picobox-cli's profile links it with
+/// `pbox` is static-pie (picobox-host's profile links it with
 /// +crt-static, Cargo.toml; running.md): no program interpreter, so a
 /// start loads no libraries, and position-independent.
 #[test]

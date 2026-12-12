@@ -1,5 +1,5 @@
 //! What both binaries parse their arguments with, `pbox` and
-//! `pbox-images` (images.rs), and the usage of both: a user types `pbox`
+//! `pbox-images` (pbox-images.rs), and the usage of both: a user types `pbox`
 //! for either's commands.
 
 use std::error::Error;

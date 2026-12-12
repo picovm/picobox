@@ -4,11 +4,12 @@
 harnesses as `docker run -d` and `docker exec` do, and copies a live
 environment, copy-on-write, between two commands.
 
-`pbox` is two binaries of one build (picobox-cli; `cargo install`
-installs both, side by side). `pbox` itself (`main.rs`) runs, drives
+`pbox` is two binaries of one build (picobox-host's; `cargo install
+--path picobox-host` installs both, side by side). `pbox` itself
+(`src/bin/pbox.rs`) runs, drives
 and reads environments: run, exec, branch, snapshot, checkpoint,
 restore, replay, stop, ps, journal, report; it serves every VM.
-`pbox-images` beside it (`images.rs`) has the commands of images:
+`pbox-images` beside it (`pbox-images.rs`) has the commands of images:
 pull, load, build, gc, image, and cp (`args.rs` the usage and the
 parsing both share). `pbox` execs it in its own
 place for those, with their arguments, and `pbox run` runs `pbox-images
@@ -22,7 +23,7 @@ for the two in one, and a start and a branch no slower. The tests' `pbox` is the
 dependency's, which cargo keeps apart from `pbox-images`: both are
 hard-linked into one directory (`picobox_tests::pbox`).
 
-Both are linked statically (Cargo.toml's picobox-cli profile: the
+Both are linked statically (Cargo.toml's picobox-host profile: the
 Python binding, a shared library, can't be) and load no
 libraries as they start; only `pbox-images`' name lookup (a pull's
 registry, a run's of an image not here too)

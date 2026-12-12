@@ -397,7 +397,7 @@ loopback address (none with `--no-publish`).
 | `images.md` | pulling, converting layers, the image format | `picobox-image`, `picobox-host/src/{store,import}.rs` |
 | `journals.md` | record and replay | `picobox-host/src/journal.rs` |
 | `debugging.md` | tracing a run's syscalls, a panic's report, call chains once | `picobox-host/src/profile.rs`, `picobox-host/src/symbols.rs` |
-| `running.md` | `pbox run`, live environments, and by verb branch, snapshot, checkpoint, restore, and replay to an index; `pbox` and `pbox-images`, the binaries; the Python binding, seeing a GUI program | `picobox-host`, `picobox-cli`, `picobox-py` |
+| `running.md` | `pbox run`, live environments, and by verb branch, snapshot, checkpoint, restore, and replay to an index; `pbox` and `pbox-images`, the binaries; the Python binding, seeing a GUI program | `picobox-host`, `picobox-py` |
 | `rl.md` | Picobox as an RL environment: reset, step, branch, snapshot, what is missing | |
 | `use-cases.md` | what it is for: assistants' sandboxes, RL and evaluation, and beyond | |
 | `programs.md` | what programs depend on: each Linux behavior a named program needed or broke on, and whether it is specified, documented, or undocumented | |

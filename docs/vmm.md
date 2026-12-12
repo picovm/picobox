@@ -75,22 +75,22 @@ fifth less (measured). Not
 reaches the userspace VMM with no decoding at all.
 
 **unsafe.** Each unsafe block in `picobox-vmm`, `picobox-abi`,
-`picobox-image`, `picobox-host`, and `picobox-cli` has a `// SAFETY:` comment saying why it holds; each crate
+`picobox-image`, and `picobox-host` has a `// SAFETY:` comment saying why it holds; each crate
 root (and picobox-host's build.rs) denies `unsafe_op_in_unsafe_fn` and clippy's
 `undocumented_unsafe_blocks`, so a new one without its comment fails the
 lints. The calls' heads (`Request`, `Response`, a POLL's pairs) are read and
 written a field at a time with no unsafe; `read_head` and
 `write_head`, left for the boot block and the kernel's own structs, are
 `unsafe fn`s (their `T` integers alone: no padding, bool, or
-references), so each call says so for its type. 82 blocks and 2 impls:
+references), so each call says so for its type. 92 blocks and 2 impls:
 `picobox-vmm` 15 and `Mmap`'s Send and Sync
 (guest memory through `Mmap`'s pointer: the call area, RELEASE's
 madvise, the mapping itself and `Memory::ram_mut`, its RAM alone, read-write;
 kvm-ioctls' `set_xsave` and `set_user_memory_region`;
 the boot block's head), `picobox-abi` 4, all in boot.rs (`read_head`
 and `write_head`, and the boot block's read and write), `picobox-image` 4 (the metadata read in place,
-`Tree::at` and `table`, and written out, `as_bytes`), `picobox-host` 55 and `picobox-cli` 8: libc calls with no std
-wrapper (sockets and epoll in respond.rs, fork and stdio in main.rs and
+`Tree::at` and `table`, and written out, `as_bytes`), `picobox-host` 69: libc calls with no std
+wrapper (sockets and epoll in respond.rs, fork and stdio in pbox.rs and
 env/, perf, signals, and KVM_SET_SIGNAL_MASK on the vCPU's fd in profile.rs,
 `getrusage` and KVM_GET_STATS_FD on the vCPU's fd in stat.rs), a new fd taken as owned, the
 checkpoint's `Cpu` as bytes, the metadata's `Tree::at`, build.rs's ELF
@@ -467,7 +467,7 @@ report` names the kernel's).
 The guest can't see a sample: the exit and the register read change
 nothing in it, and no host time reaches it, so a profiled run's output,
 trace, and guest instruction and branch counts are an unprofiled run's
-(`picobox-cli/tests/cli.rs`' `sample_leaves_the_run_unchanged`). A
+(`picobox-host/tests/cli.rs`' `sample_leaves_the_run_unchanged`). A
 sample costs a return to the VMM, about a call's cost.
 
 ## Memory map and boot

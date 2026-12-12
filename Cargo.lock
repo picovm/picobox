@@ -195,18 +195,6 @@ name = "picobox-abi"
 version = "0.1.0"
 
 [[package]]
-name = "picobox-cli"
-version = "0.1.0"
-dependencies = [
- "libc",
- "picobox-abi",
- "picobox-host",
- "picobox-syscall-programs",
- "serde_json",
- "tar",
-]
-
-[[package]]
 name = "picobox-host"
 version = "0.1.0"
 dependencies = [
@@ -218,6 +206,7 @@ dependencies = [
  "picobox-image",
  "picobox-init",
  "picobox-kernel",
+ "picobox-syscall-programs",
  "picobox-vmm",
  "ring",
  "rustc-demangle",
@@ -271,7 +260,6 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "picobox-abi",
- "picobox-cli",
  "picobox-host",
  "picobox-image",
  "picobox-py",
