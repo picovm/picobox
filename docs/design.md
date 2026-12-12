@@ -316,7 +316,8 @@ alone, as docker's mounts make them (an image's names there are hidden,
 and /proc's fixed names are in our layer, so boot makes nothing);
 no `/sys` (a path under it is `ENOENT`, logged); pseudo-terminals as
 tmux needs them, two pipes and a line discipline on write (no
-canonical mode, sessions, or /dev/tty); one user (ids kept and permission bits reported, but
+canonical mode, sessions, or /dev/tty); one user (ids kept, a new file the creator's, its group a
+set-group-ID directory's, and permission bits reported, but
 none enforced, it being one user's sandbox, but for an execute bit at
 exec and `access(X_OK)`, and only root taking ids it lacks); and one CPU
 (one vCPU per environment: CPU 0 in `sched_getaffinity` and `getcpu`,

@@ -772,6 +772,17 @@ pub fn create(w: &Walk, mode: u32, kind: Kind) -> Result<InodeRef> {
     // Free first: a new inode takes an inode number and reads the clock.
     let place = free(w)?;
     let inode = new_inode(mode, kind);
+    // The creator's, its group the directory's if that is set-group-ID
+    // (and so is a directory made in it), as Linux's: Postfix's delivery
+    // creates a mailbox as its recipient, then checks it is theirs.
+    let (cred, dir) = (crate::proc::ucred(), w.dir.borrow().dinode);
+    let mut n = inode.borrow_mut();
+    let inherit = dir.mode & S_ISGID != 0;
+    (n.dinode.uid, n.dinode.gid) = (cred.uid, if inherit { dir.gid } else { cred.gid });
+    if inherit && mode & S_IFMT == S_IFDIR {
+        n.dinode.mode |= S_ISGID;
+    }
+    drop(n);
     name_it(&w.dir, w.name, place, inode.clone());
     Ok(inode)
 }
