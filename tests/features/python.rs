@@ -492,7 +492,7 @@ fn is_running(pid: &str) -> bool {
     state != Some("Z")
 }
 
-/// The host's python3, 3.9 or newer (the module is abi3), with
+/// The host's python3 (3.12 or newer; the module is abi3, from 3.9) with
 /// the built module importable and this tree's `pbox`.
 fn python() -> Command {
     // Built as libpicobox_py.so; Python imports it as picobox.so (copied
