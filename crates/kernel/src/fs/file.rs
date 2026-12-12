@@ -120,16 +120,15 @@ fn read_at(f: &OpenFile, out: &mut [u8], off: u64) -> Result<u64> {
             Some(n) => n,
             None => return wait(),
         },
-        Kind::EventFd(count, semaphore) => {
+        Kind::EventFd(count) => {
             if out.len() < 8 {
                 return Err(EINVAL);
             }
             if *count == 0 {
                 return wait();
             }
-            let n = if *semaphore { 1 } else { *count };
-            *count -= n;
-            out[..8].copy_from_slice(&n.to_le_bytes());
+            out[..8].copy_from_slice(&count.to_le_bytes());
+            *count = 0;
             8
         }
         Kind::Dev(Dev::Stdin) => crate::host::stdin_read(out),
@@ -187,7 +186,7 @@ pub fn write_bytes(f: &FileRef, bytes: &[u8]) -> Result<u64> {
                 stream.write(bytes).map_err(|e| if e == BLOCK && nonblock { EAGAIN } else { e });
             return crate::signal::sigpipe(n.map(|n| n as u64));
         }
-        Kind::EventFd(count, _) => {
+        Kind::EventFd(count) => {
             let add = u64::from_le_bytes(bytes.get(..8).ok_or(EINVAL)?.try_into().unwrap());
             *count = count.checked_add(add).ok_or(EAGAIN)?;
             crate::proc::event();

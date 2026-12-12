@@ -81,8 +81,8 @@ with its main process: with its exit code, or 128 + the signal that
 killed it, as a shell reports it. `setsid` returns the pid (there is one
 session), and process groups are kept per process (`setpgid`, `getpgid`,
 `getpgrp`; a fork's child is in its parent's; `setsid` makes a process
-its own group), which `kill` sends to (0: the caller's; -1: every
-process but the caller and pid 1; -g: group g); `getsid` gives the
+its own group), which `kill` sends to (0: the caller's; -g: group g; -1, every
+process, is logged as missing); `getsid` gives the
 group. Every process has nice 0 (`getpriority` 20), and `setpriority`
 changes nothing: sudo's PAM session (`pam_limits`) fails without the
 three. `ptrace(PTRACE_TRACEME)` succeeds, there being no tracer (an
@@ -100,8 +100,8 @@ modes count only for execute (`faccessat`, `execve`).
 Signals (`proc/signal.rs`, a part of `proc.rs` that sees its threads)
 go as far as programs have needed. `rt_sigaction` records a process's
 handlers (shared by its threads, copied by `fork`, reset by `exec` but
-for ignored ones, as is the alternate signal stack), with their `sa_mask`, `SA_NODEFER`, and
-`SA_RESETHAND` as Linux's, and `rt_sigprocmask` each thread's mask;
+for ignored ones, as is the alternate signal stack), with their `sa_mask` (and the signal itself blocked while its handler runs;
+`SA_NODEFER` and `SA_RESETHAND` aren't there), and `rt_sigprocmask` each thread's mask;
 SIGKILL and SIGSTOP can't be caught or blocked. A child's exit makes SIGCHLD pending on its
 parent if it has a handler (its siginfo: `CLD_EXITED` and the exit code,
 or `CLD_KILLED` and the signal). On the way back from any syscall, a signal
@@ -154,7 +154,9 @@ SIGCHLD: `wait4` returns the child), unless the handler asks it restarted
 (`SA_RESTART`) and it isn't `pause`, `rt_sigsuspend`, a poll, or a sleep,
 which run again otherwise and would wait on. Timers: `setitimer`'s and
 `alarm`'s real-time timer is a deadline in virtual time per process,
-with its interval (`signal::fire_timers` sends SIGALRM; the scheduler
+firing once (an interval is logged as missing; `signal::fire_timers` sends SIGALRM; the scheduler
 jumps time to the next one when every thread waits), and `pause` waits
-for a signal (`rt_sigsuspend` with the mask it has); `ITIMER_VIRTUAL` and `ITIMER_PROF` never fire, CPU time
-not being counted, and `timer_create` isn't there.
+for a signal (`rt_sigsuspend` with the mask it has); the timers of CPU time
+(`ITIMER_VIRTUAL`, `ITIMER_PROF`) are `EINVAL`, CPU time not being counted;
+`getitimer` and `timer_create` aren't there. A sleep a signal interrupts
+doesn't say how much was left.

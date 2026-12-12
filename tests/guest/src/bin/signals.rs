@@ -391,15 +391,13 @@ fn main() -> u64 {
         nap();
         guest::exit(0);
     }
-    let (one, mut rem) = ([1u64, 0], [0u64; 2]);
-    let slept = syscall6(__NR_nanosleep, one.as_ptr() as u64, rem.as_mut_ptr() as u64, 0, 0, 0, 0);
+    let one = [1u64, 0];
+    let slept = syscall6(__NR_nanosleep, one.as_ptr() as u64, 0, 0, 0, 0, 0);
     syscall6(__NR_wait4, pid as u64, 0, 0, 0, 0, 0);
-    let left = rem[0] * 1_000_000_000 + rem[1];
     println!(
-        "read: EINTR {}; ready, then the handler: {ready}; sleep EINTR {}, some left {}",
+        "read: EINTR {}; ready, then the handler: {ready}; sleep EINTR {}",
         -eintr == EINTR as i64,
         -slept == EINTR as i64,
-        left > 0 && left <= 1_000_000_000 // in virtual time, maybe all of it
     );
 
     // Process groups (dune puts each job in its own and kills it whole).

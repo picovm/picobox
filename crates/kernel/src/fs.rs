@@ -67,8 +67,8 @@ pub enum Kind {
     /// /proc/self/task: only its link count, 2 and one per thread, which
     /// Chrome's sandbox reads to check a process is single-threaded.
     SelfTask,
-    /// eventfd: a counter (and EFD_SEMAPHORE).
-    EventFd(u64, bool),
+    /// eventfd: a counter, which a read takes whole.
+    EventFd(u64),
     Epoll(crate::poll::Epoll),
     /// A named pipe (mknod, mkfifo): opening it gives an end of its pipe.
     Fifo(pipe::PipeRef),

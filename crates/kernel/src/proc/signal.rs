@@ -65,6 +65,12 @@ pub fn rt_sigaction(sig: u64, new: u64, old: u64) -> Result<u64> {
     }
     let words = |addr| u64s(user::bytes(addr, 32));
     let new = (new != 0).then(|| Action(words(new).try_into().unwrap()));
+    // struct sigaction: the handler, flags, restorer, and mask.
+    if let Some(Action([_, flags, ..])) = &new
+        && flags & (SA_NODEFER | SA_RESETHAND) as u64 != 0
+    {
+        crate::host::missing("SA_NODEFER and SA_RESETHAND (ignored)".into());
+    }
     let actions = &mut cur().actions.borrow_mut().0[sig as usize - 1];
     crate::user::write_u64s(old, &actions.0);
     if let Some(new) = new {
@@ -194,18 +200,7 @@ fn run(frame: &mut TrapFrame, sig: u32) {
                 | __NR_clock_nanosleep
         );
         if flags & SA_RESTART as u64 == 0 || waits {
-            // A sleep tells what was left (nanosleep's rem; clock_nanosleep's
-            // for a relative time).
-            let [_, flags, _, rem, ..] = frame.args();
-            let rem = match nr {
-                __NR_nanosleep => flags,
-                __NR_clock_nanosleep if flags as u32 & TIMER_ABSTIME == 0 => rem,
-                _ => 0,
-            };
-            if let Some(when) = t.timeout.take() {
-                let left = when.saturating_sub(time::now());
-                crate::user::write_u64s(rem, &[left / SEC, left % SEC]);
-            }
+            t.timeout = None;
             frame.finish_syscall(-(EINTR as i64) as u64);
         }
     }
@@ -249,13 +244,7 @@ fn run(frame: &mut TrapFrame, sig: u32) {
     });
     crate::user::write_u64s(sp, &words);
     frame.enter_handler(handler, sp, [sig as u64, info, uc]);
-    if flags & SA_NODEFER as u64 == 0 {
-        t.sigmask |= bit(sig);
-    }
-    t.sigmask |= mask & !UNBLOCKABLE;
-    if flags & SA_RESETHAND as u64 != 0 {
-        t.actions.borrow_mut().0[sig as usize - 1] = Action::default();
-    }
+    t.sigmask |= bit(sig) | mask & !UNBLOCKABLE;
 }
 
 /// Back from a handler: the program's registers and mask as the frame
@@ -357,70 +346,61 @@ pub fn sigpipe(ret: Result<u64>) -> Result<u64> {
 }
 
 /// Each process's real-time timer (setitimer's ITIMER_REAL, alarm), by
-/// pid: when it next fires, in virtual time, and its interval. A fork's
-/// child has none; exec keeps it, as on Linux.
-static TIMERS: Global<BTreeMap<u32, (u64, u64)>> = Global::new(BTreeMap::new());
+/// pid: when it fires, in virtual time, once. A fork's child has none;
+/// exec keeps it, as on Linux.
+static TIMERS: Global<BTreeMap<u32, u64>> = Global::new(BTreeMap::new());
 
-/// What is left of the current process's timer, and its interval.
-fn timer() -> (u64, u64) {
-    let left = |(when, interval): &(u64, u64)| (when.saturating_sub(time::now()), *interval);
-    TIMERS.get().get(&cur().pid).map_or((0, 0), left)
+/// What is left of the current process's timer.
+fn timer() -> u64 {
+    TIMERS.get().get(&cur().pid).map_or(0, |when| when.saturating_sub(time::now()))
 }
 
-fn arm(value: u64, interval: u64) {
-    match value {
-        0 => _ = TIMERS.get().remove(&cur().pid),
-        _ => _ = TIMERS.get().insert(cur().pid, (time::now().saturating_add(value), interval)),
+fn arm(value: u64) {
+    if value == 0 {
+        TIMERS.get().remove(&cur().pid);
+    } else {
+        TIMERS.get().insert(cur().pid, time::now().saturating_add(value));
     }
 }
 
-/// struct itimerval: the interval, then the value, as timevals.
-fn itimerval(addr: u64, (left, interval): (u64, u64)) {
-    let tv = |ns: u64| [ns / SEC, ns % SEC / 1000];
-    crate::user::write_u64s(addr, &[tv(interval), tv(left)].concat());
-}
-
-/// ITIMER_REAL's SIGALRM comes in virtual time; ITIMER_VIRTUAL's and
-/// ITIMER_PROF's never do, as CPU time isn't counted.
+/// setitimer(ITIMER_REAL): SIGALRM in virtual time, once (a repeating timer
+/// is logged as missing). The timers of CPU time are EINVAL: it isn't
+/// counted.
 pub fn setitimer(which: u64, new: u64, old: u64) -> Result<u64> {
-    if which > 2 {
+    if which != ITIMER_REAL as u64 {
         return Err(EINVAL);
     }
-    itimerval(old, if which == 0 { timer() } else { (0, 0) });
-    if which == 0 && new != 0 {
+    // struct itimerval: the interval, then the value, as timevals.
+    let left = timer();
+    crate::user::write_u64s(old, &[0, 0, left / SEC, left % SEC / 1000]);
+    if new != 0 {
         let [is, ius, vs, vus] = u64s(user::bytes(new, 32))[..] else { unreachable!() };
-        if ius >= 1_000_000 || vus >= 1_000_000 {
-            return Err(EINVAL);
+        if is != 0 || ius != 0 {
+            crate::host::missing("setitimer's interval (fires once)".into());
         }
-        let ns = |s: u64, us: u64| s.saturating_mul(SEC).saturating_add(us * 1000);
-        arm(ns(vs, vus), ns(is, ius));
+        arm(vs.saturating_mul(SEC).saturating_add(vus * 1000));
     }
     Ok(0)
 }
 
 /// alarm: the seconds left of the timer before, rounded up.
 pub fn alarm(secs: u64) -> Result<u64> {
-    let (left, _) = timer();
-    arm(secs as u32 as u64 * SEC, 0);
+    let left = timer();
+    arm(secs as u32 as u64 * SEC);
     Ok(left.div_ceil(SEC))
 }
 
-/// SIGALRM for each timer due; it fires again after its interval, if any.
+/// SIGALRM for each timer due.
 pub(super) fn fire_timers() {
     let now = time::now();
     if next_timer().is_none_or(|when| when > now) {
         return; // on every syscall: mostly no timer at all
     }
     let due: Vec<u32> =
-        TIMERS.get().iter().filter(|(_, t)| t.0 <= now).map(|(&pid, _)| pid).collect();
+        TIMERS.get().iter().filter(|(_, when)| **when <= now).map(|(&pid, _)| pid).collect();
     for pid in due {
-        // One no thread takes (ignored, or pid 1's default) fires no more.
-        let taken = send(pid, SIGALRM, None).is_some();
-        let timers = TIMERS.get();
-        match timers.get_mut(&pid) {
-            Some((when, interval)) if taken && *interval > 0 => *when += *interval,
-            _ => _ = timers.remove(&pid),
-        }
+        TIMERS.get().remove(&pid);
+        send(pid, SIGALRM, None);
     }
 }
 
@@ -431,11 +411,11 @@ pub(super) fn drop_timer(pid: u32) {
 
 /// When the next timer fires.
 pub(super) fn next_timer() -> Option<u64> {
-    TIMERS.get().values().map(|t| t.0).min()
+    TIMERS.get().values().copied().min()
 }
 
-/// kill: a signal for a process (pid > 0), the caller's group (0), every
-/// process but the caller and pid 1 (-1), or group -pid. Signal 0 only
+/// kill: a signal for a process (pid > 0), the caller's group (0), or group
+/// -pid; every process (-1) is logged as missing. Signal 0 only
 /// checks the target is there (a zombie still is, as a process).
 pub fn kill(pid: u64, sig: u64) -> Result<u64> {
     let (pid, me) = (pid as i32, cur());
@@ -445,15 +425,13 @@ pub fn kill(pid: u64, sig: u64) -> Result<u64> {
     let leaders = PROCS.get().list.iter().filter(|t| t.tid == t.pid);
     let pids: Vec<u32> = match pid {
         1.. => leaders.filter(|t| t.pid as i32 == pid).map(|t| t.pid).collect(),
+        -1 => {
+            crate::host::missing("kill(-1) (ESRCH)".into());
+            Vec::new()
+        }
         _ => {
-            let group = match pid {
-                0 => Some(me.pgid),
-                -1 => None,
-                g => Some(g.unsigned_abs()),
-            };
-            let take = |t: &&Thread| t.zombie.is_none() && group.is_none_or(|g| t.pgid == g);
-            let others = |t: &&Thread| group.is_some() || t.pid != me.pid && t.pid != 1;
-            leaders.filter(take).filter(others).map(|t| t.pid).collect()
+            let group = if pid == 0 { me.pgid } else { pid.unsigned_abs() };
+            leaders.filter(|t| t.zombie.is_none() && t.pgid == group).map(|t| t.pid).collect()
         }
     };
     if pids.is_empty() {

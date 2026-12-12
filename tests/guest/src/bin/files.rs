@@ -150,10 +150,8 @@ fn main() -> u64 {
     let fstatat = guest::syscall4(__NR_newfstatat, at, 0, x.as_mut_ptr() as u64, 0);
     println!("NULL path: EFAULT {} {}", -null == EFAULT as i64, -fstatat == EFAULT as i64);
 
-    // close_range: CLOSE_RANGE_CLOEXEC marks, else closes; first > last is EINVAL.
+    // close_range closes; first > last is EINVAL.
     let (a, b) = (guest::open(c"data", O_RDONLY) as u64, guest::open(c"data", O_RDONLY) as u64);
-    guest::syscall3(__NR_close_range, b, b, 1 << 2);
-    println!("cloexec: {}", guest::syscall3(__NR_fcntl, b, F_GETFD as u64, 0));
     guest::syscall3(__NR_close_range, a, !0, 0);
     let closed = |fd| -guest::syscall3(__NR_fcntl, fd, F_GETFD as u64, 0) == EBADF as i64;
     println!("closed: {} {}", closed(a), closed(b));

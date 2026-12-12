@@ -102,7 +102,7 @@ nanoseconds because virtual time moves slowly (a session can sit within
 one second), and build tools compare to the nanosecond. A file's blocks are
 counted as a disk allocates them, in 4 KiB (a symlink, none), so
 `ls -l`'s total is as docker's. `statx` is `stat` in
-its form. `fchdir` and `close_range` are as Linux's. `chown` and `chmod` (and `fchmodat2`, which glibc tries first, and which takes
+its form. `fchdir` is as Linux's, and `close_range` closes (its flags aren't there). `chown` and `chmod` (and `fchmodat2`, which glibc tries first, and which takes
 `AT_EMPTY_PATH` for an fd itself; a symlink's target changes even with
 `AT_SYMLINK_NOFOLLOW`) change the
 node as for root, with no permission checks (none are made anywhere,

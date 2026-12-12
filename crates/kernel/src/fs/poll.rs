@@ -21,7 +21,7 @@ use linux_raw_sys::general::*;
 fn ready(f: &OpenFile) -> u32 {
     let (read, write) = match &f.node.borrow().kind {
         Kind::Pipe(stream) => stream.ready(),
-        Kind::EventFd(count, _) => (*count > 0, true),
+        Kind::EventFd(count) => (*count > 0, true),
         Kind::Inet(s) => crate::net::ready(s),
         _ => (true, true),
     };
@@ -180,7 +180,10 @@ pub fn epoll_pwait(epfd: u64, events: u64, max: u64, timeout: u64) -> Result<u64
 
 pub fn eventfd2(initval: u64, flags: u64) -> Result<u64> {
     let flags = flags as u32;
-    let node = fs::new_node(S_IFREG | 0o600, Kind::EventFd(initval, flags & EFD_SEMAPHORE != 0));
+    if flags & EFD_SEMAPHORE != 0 {
+        crate::host::missing("EFD_SEMAPHORE (a plain counter)".into());
+    }
+    let node = fs::new_node(S_IFREG | 0o600, Kind::EventFd(initval));
     let open = file::open_file(node, O_RDWR | flags & O_NONBLOCK);
     fd::install(open, 0, flags & EFD_CLOEXEC != 0)
 }
