@@ -263,7 +263,10 @@ another, so one outlives any thread; one sent to a thread (tkill,
 tgkill, a fault) is the thread's own and goes with it, as Linux's. On the way back from any syscall, a signal the thread doesn't
 block runs its handler: the kernel puts Linux's x86-64 frame on the
 program's stack (the restorer to return to, a ucontext with the
-registers and the old mask, a siginfo, and above them, 64-byte aligned,
+registers, the old mask, and a fault's error code, trap number, and a
+page fault's address, cr2, as Linux's (zeros for a signal sent: Wine
+tells an access violation from an illegal instruction by them), a
+siginfo, and above them, 64-byte aligned,
 the FPU state: xsave's area with Linux's magic numbers, which the
 sigcontext's `fpstate`, glibc's `uc_mcontext.fpregs`, points to), or on
 the alternate stack (`sigaltstack`) if the handler asks (`SA_ONSTACK`:

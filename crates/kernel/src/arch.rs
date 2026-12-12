@@ -404,8 +404,8 @@ pub struct Regs {
     r15: u64,
     /// An exception's vector and error code (pushed by its stub); 0 for a
     /// syscall.
-    vector: u64,
-    error: u64,
+    pub vector: u64,
+    pub error: u64,
     /// The CPU's frame, as iret takes it.
     rip: u64,
     cs: u64,
@@ -580,7 +580,7 @@ const BREAKPOINT: u64 = 3;
 const INVALID_OPCODE: u64 = 6;
 const STACK_SEGMENT: u64 = 12;
 const GENERAL_PROTECTION: u64 = 13;
-const PAGE_FAULT: u64 = 14;
+pub const PAGE_FAULT: u64 = 14;
 /// x87 (#MF, with CR0.NE) and SSE (#XM, with CR4.OSXMMEXCPT) exceptions
 /// a program unmasked (feenableexcept).
 const X87_FPU: u64 = 16;

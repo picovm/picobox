@@ -154,7 +154,7 @@ impl Thread {
 const UC_STACK: usize = 2;
 const UC_MCONTEXT: usize = 5;
 const MC_SEGMENTS: usize = UC_MCONTEXT + 18;
-const MC_OLDMASK: usize = UC_MCONTEXT + 21;
+const MC_ERR: usize = UC_MCONTEXT + 19;
 const MC_FPSTATE: usize = UC_MCONTEXT + 23;
 const UC_SIGMASK: usize = UC_MCONTEXT + 32;
 const UCONTEXT_SIZE: u64 = (UC_SIGMASK as u64 + 1) * 8;
@@ -257,7 +257,10 @@ fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) {
     ucontext[UC_MCONTEXT..][..18].copy_from_slice(&regs.sigcontext());
     // cs, gs, fs, ss, 16 bits each from the low end (gs and fs 0).
     ucontext[MC_SEGMENTS] = (crate::arch::USER_DS << 48) | crate::arch::USER_CS;
-    ucontext[MC_OLDMASK] = old_mask;
+    // A fault's error code, trap number (its vector), and a page fault's
+    // address, as Linux's (zeros for a signal sent: a syscall's).
+    let cr2 = if regs.vector == crate::arch::PAGE_FAULT { addr } else { 0 };
+    ucontext[MC_ERR..][..4].copy_from_slice(&[regs.error, regs.vector, old_mask, cr2]);
     ucontext[MC_FPSTATE] = fp;
     ucontext[UC_SIGMASK] = old_mask;
     let siginfo = &mut words[1 + UCONTEXT_SIZE as usize / 8..];
