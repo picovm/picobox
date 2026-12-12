@@ -144,8 +144,10 @@ and the first 512 GiB of physical memory (RAM, MMIO, the disk) at
 `DIRECT_MAP`, in 1 GiB pages, global (`CR4.PGE`), so the TLB keeps them
 when the kernel switches between processes' page tables (what that saves:
 the measurements), and
-starts the vCPU in 64-bit mode at the kernel's entry. The lower half of
-every address space belongs to the program.
+starts the vCPU in 64-bit mode at the kernel's entry. The kernel adds
+its heap's pages to these tables, global too (`frame.rs`), before any
+process's page tables copy their upper half. The lower half of every
+address space belongs to the program.
 
 The kernel's `kmain` (`main.rs`) has `arch.rs` install its GDT, TSS,
 and IDT and enable `syscall` (the MSRs it sets are `KERNEL_MSRS`, which a

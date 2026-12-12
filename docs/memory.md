@@ -22,20 +22,28 @@ The first 2 MiB hold the boot page tables, the kernel and its stack, the
 boot block, and `IO_BUF`. The kernel gets 512 KiB, which `Vm::new` checks
 before it copies one in (an unoptimized kernel would outgrow it,
 so debug builds compile it with `opt-level = 1`). The rest is one pool.
-The kernel heap (`linked_list_allocator`, which carves allocations from
-the bottom; a buddy allocator writes into every half it splits) holds the
-file tree (but not files' data, which is on the disk), and grows up from
-2 MiB, 2 MiB at a time. Page frames are handed out from the top of RAM down (RAM's size
-comes in the boot block: 2 GiB, or `wl run -m`). When they meet, by a
-program's page or the kernel's, the run ends, killed (137, as Docker's
-OOM killer: `frame::out_of_memory`), not a panic: environments are
-short-lived.
+First come each frame's count, with room for all of RAM, then the kernel
+heap's frames, growing up; page frames for programs and page tables are
+handed out from the top of RAM down (RAM's size comes in the boot block:
+2 GiB, or `wl run -m`). The kernel heap (`linked_list_allocator`, which
+carves allocations from the bottom; a buddy allocator writes into every
+half it splits) holds the file tree (but not files' data, which is on the
+disk). It is mapped at its own place in the kernel's half, a page at a
+time, so a page of it can be any frame: freed ones first, as programs'
+are, else the next from the bottom. Mapped straight from physical memory,
+it could grow only into frames never handed out, and after a program of
+110 MiB ended in 128 MiB the kernel ran out with most of RAM free.
 
-The heap's first allocations are the list of free frames and each
-frame's count, with room for all of RAM (`FRAME_LIST_BYTES`, 10 bytes a
-frame, which `small_pages` counts on; the host backs only what they
-fill). Grown later, each doubling would need a new buffer while the old
-is held, when a process frees GBs at once.
+The counts are outside the heap, since the heap counts the frames it
+takes. The heap's first allocation is the list of free frames, with room
+for all of RAM (with the counts, `FRAME_LIST_BYTES`, 10 bytes a frame,
+which `small_pages` counts on; the host backs only what they fill): grown
+later, each doubling would need a new buffer while the old is held, when
+a process frees GBs at once.
+
+When RAM is all used, by a program's page or the kernel's, the run ends,
+killed (137, as Docker's OOM killer: `frame::out_of_memory`), not a
+panic. The limit is the VM's: a harness that needs more raises `-m`.
 
 Never used frames need no zeroing, and freed ones are reused first, so
 the same run gets the same addresses. They carry a reference count, since

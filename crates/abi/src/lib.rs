@@ -69,10 +69,11 @@ use core::net::{IpAddr, SocketAddr};
 pub const PAGE_SIZE: u64 = 4096;
 /// The host's large pages, which back RAM above `small_pages`.
 pub const HUGE_PAGE_SIZE: u64 = 2 << 20;
-/// Where the kernel's heap starts, after the kernel and the boot block.
+/// Where the kernel's frame counts start, then its heap's frames, after
+/// the kernel and the boot block.
 pub const HEAP_START: u64 = 2 << 20;
-/// The kernel's frame lists' bytes for each frame of RAM: a free frame's
-/// address (u64) and a frame's count (u16). The heap's first allocations.
+/// The kernel's frame lists' bytes for each frame of RAM: a frame's count
+/// (u16), and a free frame's address (u64), the heap's first allocation.
 pub const FRAME_LIST_BYTES: u64 = 10;
 
 /// The host backs RAM above this with 2 MiB pages, below it with 4 KiB
@@ -89,6 +90,9 @@ pub const PAGE_TABLES: u64 = 0x1000;
 /// A page-table entry's bits, and the entries in a table.
 pub const PRESENT: u64 = 1 << 0;
 pub const WRITABLE: u64 = 1 << 1;
+/// Kept in the TLB across CR3 switches (with CR4.PGE): the kernel's half,
+/// the same in every address space.
+pub const GLOBAL: u64 = 1 << 8;
 pub const TABLE_ENTRIES: usize = 512;
 /// The kernel's link address (see crates/kernel/build.rs).
 pub const KERNEL_ADDR: u64 = 0x10_0000;

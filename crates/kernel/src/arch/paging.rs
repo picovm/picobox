@@ -4,7 +4,7 @@
 use alloc::vec::Vec;
 use core::arch::asm;
 use linux_raw_sys::general::*;
-use worldline_abi::{PAGE_TABLES, PRESENT, TABLE_ENTRIES as ENTRIES, WRITABLE};
+use worldline_abi::{GLOBAL, PAGE_TABLES, PRESENT, TABLE_ENTRIES as ENTRIES, WRITABLE};
 
 /// A page-table entry's bit (with worldline-abi's).
 const USER: u64 = 1 << 2;
@@ -45,9 +45,8 @@ fn table(phys: u64) -> &'static mut [u64; ENTRIES] {
     unsafe { &mut *crate::phys(phys).cast() }
 }
 
-/// The page table entry for `addr`, creating missing tables if `create`;
-/// else only a present one.
-fn entry(pml4: u64, addr: u64, create: bool) -> Option<&'static mut u64> {
+/// The last-level table for `addr`, creating missing tables if `create`.
+fn leaf_table(pml4: u64, addr: u64, create: bool) -> Option<u64> {
     let mut t = pml4;
     for level in (1..=TOP).rev() {
         let e = &mut table(t)[index(addr, level)];
@@ -59,7 +58,13 @@ fn entry(pml4: u64, addr: u64, create: bool) -> Option<&'static mut u64> {
         }
         t = *e & ADDR_MASK;
     }
-    let e = &mut table(t)[index(addr, 0)];
+    Some(t)
+}
+
+/// The page table entry for `addr`, creating missing tables if `create`;
+/// else only a present one.
+fn entry(pml4: u64, addr: u64, create: bool) -> Option<&'static mut u64> {
+    let e = &mut table(leaf_table(pml4, addr, create)?)[index(addr, 0)];
     (create || *e & PRESENT != 0).then_some(e)
 }
 
@@ -88,6 +93,21 @@ pub fn map_new(pml4: u64, addr: u64, frame: u64, prot: u32) -> bool {
         *e = frame | flags(prot);
     }
     new
+}
+
+/// Map the `count` pages from `addr` in the kernel's half, for the kernel
+/// alone, each to the frame `frame` gives: in the boot page tables, whose
+/// top level every new address space copies. A table's entries are filled
+/// in a run (the heap's first 1,024 pages, one walk each, were 10% of a
+/// boot's instructions).
+pub fn map_kernel(addr: u64, count: u64, frame: &mut dyn FnMut() -> u64) {
+    let mut leaf = 0;
+    for page in (addr..).step_by(1 << PAGE_SHIFT).take(count as usize) {
+        if page == addr || index(page, 0) == 0 {
+            leaf = leaf_table(PAGE_TABLES, page, true).unwrap();
+        }
+        table(leaf)[index(page, 0)] = frame() | PRESENT | WRITABLE | GLOBAL;
+    }
 }
 
 /// The frame mapped at `addr`, if any.

@@ -163,6 +163,14 @@ fn out_of_memory() {
     // same.
     let child = format!("python3 -c \"{grab}\"\necho $?\n");
     assert_eq!(run_in("128m", &["sh"], &child), (Some(137), String::new()));
+    // The limit is on what is in use, not the most ever used: frames a
+    // program freed serve the kernel's heap after it (150,000 files' nodes
+    // once 110 MiB is freed; the heap grew only into frames never handed
+    // out, and the run ended).
+    let big = "x = bytearray(110 << 20); x[::4096] = b'x' * len(x[::4096])";
+    let files = "for i in range(150000): open('/tmp/f%d' % i, 'w').close()";
+    let then = format!("python3 -c \"{big}\"\npython3 -c \"{files}\"\necho $?\n");
+    assert_eq!(run_in("128m", &["sh"], &then), (Some(0), "0\n".into()));
 }
 
 /// The Python client (python/worldline.py): commands with their exit code
