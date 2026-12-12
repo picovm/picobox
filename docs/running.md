@@ -81,7 +81,12 @@ process that took its pid; the serving process binds it, not the `nook run
 -d` that exits once it is up): a harness that times out a step can
 always stop the environment, which ends the command with the process
 serving it, and start another, or branch a snapshot taken before the
-step (below) to go on in its place. Ending just the command would need the host to
+step (below) to go on in its place. One that takes the request answers
+at once (`TAKEN`), and `nook stop` then waits, however long (a journal's
+end slow to write), for `STOPPED`, sent once its journal is whole and
+its VM gone, so a harness can replay the journal as soon as stop
+returns; one that ends without it (its journal unwritable) fails the
+stop. Ending just the command would need the host to
 signal the guest while it runs, which the boundary has no way to do:
 only the guest makes requests.
 

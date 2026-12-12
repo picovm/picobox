@@ -192,6 +192,94 @@ fn stop_a_busy_environment() {
     assert!(!left.unwrap().success(), "its VM is left running");
 }
 
+/// `nook stop` returns once the journal is whole, however long its end
+/// takes to write (a loaded host's disk): the environment took the
+/// request, so it isn't killed as a busy one is, its journal cut short.
+/// Here the journal is a FIFO, kept full from the wait for the first
+/// command until two seconds into the stop: then it replays.
+#[test]
+fn stop_waits_for_the_journal() {
+    let fifo = format!("{}/stop-{}.nook", env!("CARGO_TARGET_TMPDIR"), std::process::id());
+    let (id, pipe, mut journal) = recording_to_a_fifo(&fifo);
+    let mut filled = 0;
+    while let Ok(n) = (&pipe).write(&[0; 4096]) {
+        filled += n;
+    }
+    let stop = std::thread::spawn(move || nook_command().args(["stop", &id]).status().unwrap());
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let mut rest = Vec::new();
+    drain(&pipe, &mut rest); // the filling: the journal's end goes on
+    assert!(stop.join().unwrap().success());
+    drain(&pipe, &mut rest);
+    journal.extend(&rest[filled..]);
+    std::fs::remove_file(&fifo).unwrap();
+    std::fs::write(&fifo, journal).unwrap();
+    let replay = nook_command().args(["replay", &fifo]).output().unwrap();
+    assert!(replay.status.success(), "{}", String::from_utf8_lossy(&replay.stderr));
+}
+
+/// A stop the environment took but couldn't end as it should (here its
+/// journal's reader gone, so its next record fails) fails: its journal
+/// is cut short.
+#[test]
+fn a_failed_stop_fails() {
+    let tmp = env!("CARGO_TARGET_TMPDIR");
+    let fifo = format!("{tmp}/failed-stop-{}.nook", std::process::id());
+    let (id, pipe, _) = recording_to_a_fifo(&fifo);
+    drop(pipe);
+    let stop = nook_command().args(["stop", &id]).output().unwrap();
+    let why = String::from_utf8_lossy(&stop.stderr);
+    assert!(!stop.status.success() && why.contains("cut short"), "{why}");
+    std::fs::remove_file(&fifo).unwrap();
+}
+
+/// A recorded environment of busybox (its id) at its first wait for a
+/// command, journaling to the FIFO `fifo`, and the journal so far: then
+/// nothing more is written until a client asks. The FIFO's ends are ours,
+/// read and write (so nook's open finds a reader, and ours never an end),
+/// not blocking.
+fn recording_to_a_fifo(fifo: &str) -> (String, std::fs::File, Vec<u8>) {
+    use std::os::unix::fs::OpenOptionsExt;
+    let _ = std::fs::remove_file(fifo);
+    let path = std::ffi::CString::new(fifo).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+    let mut ends = std::fs::File::options();
+    let pipe = ends.read(true).write(true).custom_flags(libc::O_NONBLOCK).open(fifo).unwrap();
+    let id = nook(&["run", "-d", "--record", fifo, &pinned("busybox")]).trim().to_owned();
+    let mut journal = Vec::new();
+    let start = std::time::Instant::now();
+    while !tags(&journal).is_some_and(|tags| tags.ends_with(b"C")) {
+        assert!(start.elapsed().as_secs() < 30, "no wait for a command: {journal:?}");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        drain(&pipe, &mut journal);
+    }
+    (id, pipe, journal)
+}
+
+/// What `pipe` (not blocking) holds now, into `into`.
+fn drain(mut pipe: &std::fs::File, into: &mut Vec<u8>) {
+    let mut buf = [0; 1 << 16];
+    while let Ok(n) = io::Read::read(&mut pipe, &mut buf) {
+        into.extend(&buf[..n]);
+    }
+}
+
+/// The tags of a journal's records after its header (`journal.rs`), if
+/// it ends at a record's end.
+fn tags(journal: &[u8]) -> Option<Vec<u8>> {
+    let mut records = host::journal::parse(journal).ok()?.1;
+    let mut tags = Vec::new();
+    while let Some((&tag, rest)) = records.split_first() {
+        records = rest;
+        if tag != b'C' {
+            let len = u32::from_le_bytes(*records.first_chunk()?) as usize;
+            records = records.get(4 + len..)?;
+        }
+        tags.push(tag);
+    }
+    Some(tags)
+}
+
 /// A live environment's clock catches up to the host's when a command
 /// comes, as real time passes between an agent's steps.
 #[test]

@@ -16,7 +16,8 @@
 //! `STDERR`), a u32 length, and the bytes, in the order the command wrote
 //! them, then `EXITED` and the exit code (i32); for a branch or snapshot,
 //! the new copy's or snapshot's id; for a checkpoint, its stream
-//! (`checkpoint`).
+//! (`checkpoint`); for a stop, `TAKEN` at once, then `STOPPED` once the
+//! journal is whole and the VM gone.
 //!
 //! A branch pauses the VM between commands (`Exit::Paused`), reads its vCPU
 //! (`Vm::save`), and forks the process; the child resumes the VM in a KVM
@@ -100,6 +101,11 @@ const STDOUT: u8 = b'o';
 const STDERR: u8 = b'e';
 const EXITED: u8 = b'x';
 
+/// A stop's answers (`Env::stop`): as the server takes it, and once it
+/// has ended, its journal whole.
+const TAKEN: u8 = b't';
+const STOPPED: u8 = b's';
+
 /// The host side of a live environment: commands from clients become the
 /// VM's stdin, and its output goes back to the client that asked.
 pub struct Server {
@@ -113,7 +119,7 @@ pub struct Server {
     client: Option<UnixStream>,
     /// Output not yet sent: it may end in part of the marker.
     out: Vec<u8>,
-    /// The client that asked to stop, answered when the VM is gone.
+    /// The client that asked to stop, told `STOPPED` when the VM is gone.
     stopper: Option<UnixStream>,
     /// What paused the VM, `b` (branch), `k` (snapshot), or `c`
     /// (checkpoint), and the client that asked, answered by the copy.
@@ -238,6 +244,7 @@ impl Host for Server {
                     self.marked = false; // the next wait is a step of its own
                 }
                 Some((b's', _)) => {
+                    let _ = client.write_all(&[TAKEN]);
                     self.stopper = Some(client);
                     return Ok(0); // end of input: the server exits, and the VM
                 }
@@ -307,10 +314,12 @@ pub fn serve(mut vm: Vm, mut host: Served, record: Option<String>) -> Result<(),
             _ => drop(client), // theirs: the copy or the snapshot answers
         }
     };
-    let env = host.finish(&exit)?;
-    drop(vm); // gone before `nook stop` returns: dropping `env` answers it
-    drop(env);
-    Ok(())
+    let mut env = host.finish(&exit)?;
+    drop(vm); // gone before `nook stop` returns
+    if let Some(stopper) = &mut env.stopper {
+        let _ = stopper.write_all(&[STOPPED]);
+    }
+    Ok(()) // dropping `env` removes the socket, then ends the stop's connection
 }
 
 /// In a forked child, first: the parent's socket is not ours to remove
@@ -419,14 +428,16 @@ fn keep(
                 }
             }
             b"s" => {
+                let _ = client.write_all(&[TAKEN]);
                 // Our memory freed and socket removed before `client` is
-                // answered. Our journal goes too: the environment's up to
+                // told. Our journal goes too: the environment's up to
                 // here, copied for copies.
                 drop(snapshot);
                 if let Some(journal) = &record {
                     let _ = fs::remove_file(journal);
                 }
                 drop(host);
+                let _ = client.write_all(&[STOPPED]);
                 return Ok(());
             }
             _ => {}
@@ -538,15 +549,31 @@ impl Env {
         out.flush()
     }
 
-    /// End the environment, returning once its VM is gone, or the
-    /// snapshot, freeing its memory. An environment busy with a command
-    /// that never ends (a harness gave up on it) never reads the request:
-    /// after a second, its process is killed.
+    /// End the environment, returning once its journal is whole and its
+    /// VM gone, or the snapshot, freeing its memory. An environment busy
+    /// with a command that never ends (a harness gave up on it) never
+    /// takes the request: after a second without `TAKEN`, its process is
+    /// killed. One that took it is waited for however long it takes (its
+    /// journal's end slow to write), and fails if it ends without
+    /// `STOPPED` (that end not written).
     pub fn stop(&self) -> io::Result<()> {
         let mut s = ask(&self.socket, b"s")?;
         let server = peer(&s)?;
         s.set_read_timeout(Some(std::time::Duration::from_secs(1)))?;
-        match s.read_to_end(&mut Vec::new()) {
+        match s.read(&mut [0]) {
+            Ok(_) => {
+                s.set_read_timeout(None)?;
+                let mut end = Vec::new();
+                s.read_to_end(&mut end)?;
+                if end != [STOPPED] {
+                    let why = format!(
+                        "{} failed as it stopped: its journal, if any, is cut short",
+                        self.id()
+                    );
+                    return Err(io::Error::other(why));
+                }
+                Ok(())
+            }
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                 kill(&server);
                 // A pidfd reads as ready once its process has exited.
@@ -555,7 +582,7 @@ impl Env {
                 unsafe { libc::poll(&mut exited, 1, -1) };
                 fs::remove_file(&self.socket)
             }
-            r => r.map(|_| ()),
+            Err(e) => Err(e),
         }
     }
 }
