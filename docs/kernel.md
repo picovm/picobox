@@ -229,7 +229,7 @@ compiler update or an inlining change could end, not a guarantee.
   `find_gap`, or `is_free` took it again, and an insert may move the
   list's buffer. Fixed: those are `Mm`'s methods, on the space the
   syscall holds (`mmap` and `map_fixed` take it once too).
-- The scheduler's waiters held across a wake: `walk`'s retain held a
+- The scheduler's waiters held across a wake: `wake_waiters`'s retain held a
   list of `Sched.waiters` while `rouse` and `unpark` queued threads
   through `enqueue`, which took `SCHED` again for the run queue; and
   `send` and `next_runnable` held the task table across `enqueue`,

@@ -41,7 +41,7 @@ struct Sched {
     waiters: Unchecked<[VecDeque<Waiter>; BUCKETS]> =
         Unchecked::new([const { VecDeque::new() }; BUCKETS]),
     /// The threads that may run, other than the running one, by slot, in
-    /// the order they were queued (`enqueue`): a walk of `waiters` (`walk`)
+    /// the order they were queued (`enqueue`): a walk of `waiters` (`wake_waiters`)
     /// queues the threads it wakes.
     queue: Unchecked<VecDeque<usize>> = Unchecked::new(VecDeque::new()),
     /// The last wait's number (`Thread.wait_id`).
@@ -221,7 +221,7 @@ pub fn wait_until(deadline: Option<u64>) -> Result<()> {
 /// the blocked threads waiting on it look again.
 pub fn wake(key: Key) {
     SCHED.wakes.update(|n| n + 1);
-    walk(key, u64::MAX, rouse);
+    wake_waiters(key, u64::MAX, rouse);
 }
 
 /// Thread `i` may run now: it joins the run queue's end, unless it is
@@ -239,7 +239,7 @@ pub(crate) fn enqueue(i: usize) {
 }
 
 /// Blocked thread `i` looks again, if not woken already (then queued, or
-/// running: `switch`); its entry is taken either way (`walk`).
+/// running: `switch`); its entry is taken either way (`wake_waiters`).
 fn rouse(i: usize) -> bool {
     if let Run::Blocked { woken, .. } = &mut TASKS.get().threads[i].run
         && !*woken
@@ -253,7 +253,7 @@ fn rouse(i: usize) -> bool {
 /// `woken` is called for up to `n` threads waiting on `key`, the first to
 /// wait first, each then out of the list: how many it took (it says
 /// whether it did). The list's stale waiters go as it is walked.
-fn walk(key: Key, n: u64, mut woken: impl FnMut(usize) -> bool) -> u64 {
+fn wake_waiters(key: Key, n: u64, mut woken: impl FnMut(usize) -> bool) -> u64 {
     let mut count = 0;
     SCHED.waiters.get()[bucket(key)].retain(|w| {
         let live = live(&TASKS.get().threads, w);
@@ -275,7 +275,7 @@ fn live(threads: &[Thread], w: &Waiter) -> bool {
 }
 
 /// The list of `Sched.waiters` the threads waiting on `key` are in, with
-/// those of any other key of the same hash (`walk` matches `key`).
+/// those of any other key of the same hash (`wake_waiters` matches `key`).
 fn bucket(key: Key) -> usize {
     let n = match key {
         Key::Futex(FutexKey::Shared(physical)) => physical,
@@ -662,7 +662,7 @@ pub(crate) fn futex_wake(futex: FutexKey, n: u64) -> u64 {
 /// syscall returning `ret`: how many. One waiting is never the running
 /// thread, as no other runs before it is switched from.
 pub(crate) fn unpark(what: Key, n: u64, ret: Result<u64>) -> u64 {
-    walk(what, n, |i| {
+    wake_waiters(what, n, |i| {
         let t = &mut TASKS.get().threads[i];
         // An entry whose number matches after `Thread.wait_id` wrapped may be
         // an older wait's: only a thread parked on `what` is its waiter.
