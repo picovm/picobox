@@ -49,6 +49,9 @@ pub struct Node {
 // heap's 128-byte class: a node is made per file looked up.
 const _: () = assert!(2 * size_of::<usize>() + size_of::<RefCell<Node>>() <= 128);
 
+/// A tag of its own: in the niche of `Data`'s Vec, each match on a kind
+/// compared that Vec's capacity (an `rm -rf` of conda's packages +0.43%).
+#[repr(u8)]
 pub enum Kind {
     File(Data),
     /// Its target: an image symlink's borrowed from the index, not copied.
@@ -209,8 +212,8 @@ pub struct Data {
     /// How many of its pages in the image are its: all a lower file's
     /// (then it has no frames), none once it is copied, or a new file's.
     image_pages: u64,
-    /// Page index to frame.
-    frames: BTreeMap<u64, u64>,
+    /// Each page's frame, 0 for none (frame 0 is the boot page tables').
+    frames: Vec<u64>,
 }
 
 /// A regular file's methods: each panics on any other node.
@@ -239,7 +242,7 @@ impl Node {
     /// if it is shorter) copied from the image whole, on its first change
     /// (a write, a truncate, a write to a shared mapping). None, still
     /// lower, if RAM can't hold them.
-    fn copy_up(&mut self, len: u64) -> Option<&mut BTreeMap<u64, u64>> {
+    fn copy_up(&mut self, len: u64) -> Option<&mut Vec<u64>> {
         let image_pages = self.data().image_pages;
         if image_pages > 0 {
             let pages = image_pages.min(len.div_ceil(PAGE));
@@ -249,7 +252,7 @@ impl Node {
             let copy = |index| {
                 let frame = frame::alloc_to_overwrite();
                 frame::bytes(frame).copy_from_slice(frame::bytes(self.image_page(index)));
-                (index, frame)
+                frame
             };
             *self.data_mut() = Data { image_pages: 0, frames: (0..pages).map(copy).collect() };
         }
@@ -260,20 +263,18 @@ impl Node {
     /// fit in RAM).
     pub fn truncate(&mut self, len: u64) -> Result<()> {
         let frames = self.copy_up(len).ok_or(ENOSPC)?;
-        if let Some(&frame) = frames.get(&(len / PAGE)) {
+        if let Some(&frame) = frames.get((len / PAGE) as usize).filter(|&&f| f != 0) {
             frame::bytes(frame)[(len % PAGE) as usize..].fill(0);
         }
         // A frame past the end that a mapping still maps stays, zeroed, so
         // that the mapping goes on seeing the file if it grows again.
-        frames.retain(|&index, &mut frame| {
-            let keep = index * PAGE < len || frame::needs_copy(frame);
-            if !keep {
-                frame::release(frame);
-            } else if index * PAGE >= len {
-                frame::bytes(frame).fill(0);
+        for frame in frames.iter_mut().skip(len.div_ceil(PAGE) as usize).filter(|f| **f != 0) {
+            if frame::needs_copy(*frame) {
+                frame::bytes(*frame).fill(0);
+            } else {
+                frame::release(core::mem::take(frame));
             }
-            keep
-        });
+        }
         self.inode.size = len;
         self.inode.mtime = crate::time::realtime_ns();
         Ok(())
@@ -285,11 +286,12 @@ impl Node {
     /// steps after it: no task has needed one).
     pub fn frame(&mut self, index: u64) -> Option<u64> {
         let frames = self.copy_up(self.inode.size)?;
-        frames.get(&index).copied().or_else(|| {
-            let frame = (frame::free_bytes() > 0).then(frame::alloc)?;
-            frames.insert(index, frame);
-            Some(frame)
-        })
+        let index = index as usize;
+        frames.resize(frames.len().max(index + 1), 0);
+        if frames[index] == 0 {
+            frames[index] = (frame::free_bytes() > 0).then(frame::alloc)?;
+        }
+        Some(frames[index])
     }
 
     /// Page `index`, if the file has it: in the image, or a frame.
@@ -302,7 +304,7 @@ impl Node {
         let (data, image) = (self.data(), self.image_page(0));
         move |index| match index < data.image_pages {
             true => Some(image + index * PAGE),
-            false => data.frames.get(&index).copied(),
+            false => data.frames.get(index as usize).copied().filter(|&f| f != 0),
         }
     }
 }
@@ -357,7 +359,7 @@ impl Drop for Node {
     fn drop(&mut self) {
         // A lower file's pages stay the image's.
         if let Kind::File(data) = &self.kind {
-            data.frames.values().copied().for_each(frame::release);
+            data.frames.iter().copied().filter(|&f| f != 0).for_each(frame::release);
         }
     }
 }
@@ -416,7 +418,7 @@ fn from_image(ino: u32, parent: Weak<RefCell<Node>>) -> NodeRef {
     let kind = match inode.mode & S_IFMT {
         S_IFDIR => Kind::Dir(Dir::default()),
         S_IFLNK => Kind::Symlink(index.target(&inode).into()),
-        _ => Kind::File(Data { image_pages: inode.size.div_ceil(PAGE), frames: BTreeMap::new() }),
+        _ => Kind::File(Data { image_pages: inode.size.div_ceil(PAGE), frames: Vec::new() }),
     };
     let node = Rc::new(RefCell::new(Node { ino: ino as u64 + 1, inode, parent, kind }));
     NODES.get()[ino as usize] = Some(node.clone());

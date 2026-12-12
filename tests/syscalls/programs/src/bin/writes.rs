@@ -179,6 +179,10 @@ fn main() -> u64 {
     let nonzero = |b: &[u8]| b.iter().filter(|&&x| x != 0).count();
     let n = syscall4(__NR_pread64, fd, buf.as_mut_ptr() as u64, 10002, 0);
     println!("pages: read {n}, {:?}, {} nonzero", &buf[4095..4097], nonzero(&buf));
+    // A page never written, between two that are, reads as zeros.
+    syscall4(__NR_pwrite64, fd, b"d".as_ptr() as u64, 1, 5 * 4096);
+    let n = syscall4(__NR_pread64, fd, buf.as_mut_ptr() as u64, 4096, 4 * 4096);
+    println!("hole: read {n}, {} nonzero", nonzero(&buf[..n as usize]));
     for (cut, grow) in [(4096, 8192), (4000, 8192)] {
         syscall3(__NR_ftruncate, fd, cut, 0);
         syscall3(__NR_ftruncate, fd, grow, 0);
