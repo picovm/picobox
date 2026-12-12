@@ -889,6 +889,42 @@ fn a_multi_stage_build() {
     }
 }
 
+/// COPY --from reads its source's own tree, never the host's: a symlink
+/// to /etc/passwd and one to ../../.. (past the root, the root), each
+/// followed, from a stage and from an image built of the same, give the
+/// source's /etc/passwd (busybox's), not the host's.
+#[test]
+fn a_copy_from_stays_in_its_source() {
+    let tag = format!("localhost/pbox-test-links:{}", std::process::id());
+    let dir = std::env::temp_dir().join(format!("pbox-build-links-{}", std::process::id()));
+    remove(&dir);
+    let owned = Owned { envs: Vec::new(), image: tag.clone(), dir: dir.clone() };
+    fs::create_dir_all(&dir).unwrap();
+    let busybox = reference("busybox");
+    let source = format!(
+        "FROM {busybox} AS src\nRUN mkdir /out && ln -s /etc/passwd /out/pw && ln -s ../../.. /out/up # {}\n",
+        std::process::id() // so no earlier build's step is a hit
+    );
+    fs::write(dir.join("Source"), &source).unwrap();
+    pbox(&["build", "-t", &tag, "-f", dir.join("Source").to_str().unwrap(), dir.to_str().unwrap()]);
+    let dockerfile = format!(
+        "{source}FROM scratch\nCOPY --from=src /out/pw /out/up/etc/passwd /stage/\n\
+        COPY --from={tag} /out/pw /out/up/etc/passwd /image/\nCOPY --from={busybox} /bin/busybox /bin/\n\
+        ENTRYPOINT [\"/bin/busybox\", \"cat\", \"/stage/pw\", \"/stage/passwd\", \"/image/pw\", \"/image/passwd\"]\n"
+    );
+    fs::write(dir.join("Dockerfile"), dockerfile).unwrap();
+    // The same name, now the image's: the COPY --from resolved it first.
+    let built = pbox(&["build", "-t", &tag, dir.to_str().unwrap()]);
+    let theirs = pbox(&["run", &busybox, "cat", "/etc/passwd"]);
+    let host = fs::read_to_string("/etc/passwd").unwrap();
+    assert_ne!(theirs, host);
+    assert_eq!(pbox(&["run", &tag]), theirs.repeat(4), "the source's, not the host's");
+    drop(owned);
+    let data = picobox_host::store::data_dir();
+    let _ =
+        fs::remove_dir_all(data.join("builds").join(built.trim().strip_prefix("sha256:").unwrap()));
+}
+
 /// A RUN that fails ends the build, its record kept, the journal of the
 /// RUN's environment among it and named in the error: replayed, it runs the command that failed
 /// again, its output the same.
