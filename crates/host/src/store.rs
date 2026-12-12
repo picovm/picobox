@@ -24,7 +24,6 @@
 //! (index.lock), held only for that and for `remove`.
 
 use crate::{Mmap, RAM_SIZE, Run, import};
-use kernook_image::Image;
 use ring::digest::{Context, SHA256};
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -527,11 +526,11 @@ pub fn image(data: &Path, reference: &str) -> Result<(String, Vec<PathBuf>), Box
 
 /// What conversion writes: bump it when that changes (the format, or what
 /// `import` adds), since layers are kept under it.
-const LAYER: u32 = 7;
+const LAYER: u32 = 9;
 
 /// What `write_index` writes: bump it when that changes, since indexes
 /// are kept under it (and `LAYER`, as they are made of the layers).
-const INDEX: u32 = 10;
+const INDEX: u32 = 12;
 
 /// Our layer of the layer blob `hex` (or `etc`).
 fn converted(data: &Path, hex: &str) -> PathBuf {
@@ -572,7 +571,6 @@ pub fn layers(data: &Path, hex: &str) -> Result<Vec<PathBuf>, Box<dyn Error>> {
     let index = indexed(data, hex);
     if !index.exists() {
         let layers = paths.iter().map(|p| Mmap::layer(p)).collect::<io::Result<Vec<_>>>()?;
-        let layers: Vec<Image> = layers.iter().map(|l| Image::new(l)).collect();
         write_aside(&index, |f| Ok(kernook_image::write_index(&layers, BufWriter::new(f))?))?;
     }
     paths.push(index);
@@ -839,11 +837,12 @@ mod tests {
         let layer = [
             include_str!("../../image/src/lib.rs"),
             include_str!("../../image/src/builder.rs"),
+            include_str!("../../image/src/index.rs"),
             include_str!("import.rs"),
         ];
         let index =
             [include_str!("../../image/src/index.rs"), include_str!("../../image/src/merge.rs")];
-        assert_eq!((LAYER, digest(&layer).as_str()), (7, "813d2400306e2d9a"));
-        assert_eq!((INDEX, digest(&index).as_str()), (10, "937e3e91f2d38f0d"));
+        assert_eq!((LAYER, digest(&layer).as_str()), (9, "58966aab6e3a6b87"));
+        assert_eq!((INDEX, digest(&index).as_str()), (12, "ebbd01eafaed887d"));
     }
 }

@@ -3,54 +3,46 @@
 //! index, which merges them. The guest kernel reads the index alone, and
 //! the files' data in place in the layers, each VM in its own copy (the
 //! host's files are never written). The format is the contract between the
-//! two, so writers and readers live here together: the readers, of a layer
-//! (`Image`) and of an index (`index::Index`, which the kernel reads); the
-//! writers, of a layer (`Builder`) and of an index (`write_index`, by
-//! `merge`), on the host's side alone (`std`).
+//! two, so writers and readers live here together: one reader, of an
+//! index (`index::Index`), which the kernel reads and a layer's tree is
+//! (`layer`); the writers, of a layer (`Builder`) and of an image's index
+//! (`write_index`, by `merge`), on the host's side alone (`std`).
 //!
 //! A layer:
 //!
 //! ```text
-//! 0   entry count, u64
-//! 8   offset of the entries, u64
-//! 16  file data, names, and symlink targets, at offsets the entries give
-//!     then the entries, ENTRY bytes each; entry 0 is the root directory
+//! 0     where its index starts, u64
+//! 4096  file data, each file from a page boundary
+//!       then its tree, an index (index.rs), from a page boundary
 //! ```
 //!
 //! The format has no magic or version: the host's cache names it
 //! (crates/host/src/store.rs), and only this build writes and reads it.
 //!
-//! The entries come last so that a writer can stream file data out as
-//! the layer is read and add the entries once its tree is final. Each file's
-//! data starts at a multiple of 4096 and has its pages to itself (zeros
-//! after it to the next page), so that the kernel can map them in place and
-//! write the file there.
+//! The tree comes last so that a writer can stream file data out as the
+//! layer is read and add the tree once it is final; its place goes at the
+//! start, written last, as the end of a file being streamed isn't known.
+//! Each file's data starts at a multiple of 4096 and has its pages to
+//! itself (zeros after it to the next page), so that the kernel can map
+//! them in place and write the file there.
 //!
-//! Entry fields (little-endian): mode (type and permissions), uid, gid,
-//! 4 bytes unused, name offset and length, link count, mtime, size,
-//! `off`, inode, and flags. For a file or symlink, `size` bytes of data
-//! (the contents or the target) start at offset `off` in the layer; for a
-//! directory, its `size` children are entries `off..`, sorted by name
-//! (`merge` reads them in step), its link count 1. Hard links are entries
-//! with the same inode: the index of the first of them, in the layer. A
-//! whiteout (an entry of no type, mode 0) hides its name in lower layers;
-//! a directory's flags say whether it hides what lower layers have under
-//! it (`OPAQUE`), and whether the layer only implies it, holding entries
-//! under it, so its metadata is a lower layer's (`IMPLIED`).
+//! A layer's index is an image's (index.rs), but for what only layers
+//! have: a file's `off` is its first page in the layer; a whiteout (an
+//! inode of no type, mode 0) hides its name in lower layers; a
+//! directory's mode says whether it hides what lower layers have under it
+//! (`OPAQUE`), and whether the layer only implies it, holding entries
+//! under it, so its metadata is a lower layer's (`IMPLIED`); and a
+//! directory's link count is 1.
 //!
-//! An index is the image as the guest sees it, its layers merged as the
-//! OCI image spec merges them (`merge`), in a format of its own
-//! (index.rs): no whiteouts and no flags, a directory's children in order
-//! of name, and its
-//! files' data the layers', on the disk, where the layers lie one after
-//! another, each from a page boundary, and the index after them.
+//! An image's index is the image as the guest sees it, its layers merged
+//! as the OCI image spec merges them (`merge`): no whiteouts and no flags,
+//! and its files' data the layers', on the disk, where the layers lie one
+//! after another, each from a page boundary, and the index after them.
 
 #![no_std]
 
 #[cfg(feature = "std")]
 extern crate std;
-
-use core::cmp::Ordering;
 
 pub mod index;
 
@@ -63,140 +55,19 @@ pub use builder::{Builder, Kind, Node};
 #[cfg(feature = "std")]
 pub use merge::{At, Merged, merge, root, write_index};
 
-const ENTRY: usize = 64;
-
 pub const S_IFMT: u32 = 0o170000;
 pub const S_IFDIR: u32 = 0o040000;
 pub const S_IFREG: u32 = 0o100000;
 pub const S_IFLNK: u32 = 0o120000;
 
-/// Entry flags: a directory hiding lower layers' entries under it, and one
-/// the layer has only as the parent of its entries.
-pub const OPAQUE: u32 = 1;
-pub const IMPLIED: u32 = 2;
+/// A layer's directory's mode bits above a mode's: it hides lower layers'
+/// entries under it, and the layer has it only as the parent of its
+/// entries.
+pub const OPAQUE: u32 = 1 << 16;
+pub const IMPLIED: u32 = 1 << 17;
 
-#[derive(Clone, Copy)]
-pub struct Image<'a>(&'a [u8]);
-
-#[derive(Clone, Copy)]
-pub struct Entry {
-    pub index: u32,
-    pub mode: u32,
-    pub uid: u32,
-    pub gid: u32,
-    name_off: u64,
-    name_len: u32,
-    /// Names (entries) of this inode; a directory's, as the format says.
-    pub nlink: u32,
-    pub mtime: i64,
-    pub size: u64,
-    /// Where a file's or symlink's data starts in the layer,
-    /// or a directory's first child.
-    pub off: u64,
-    /// The index of the inode's first entry: hard links share it.
-    pub ino: u32,
-    pub flags: u32,
-}
-
-impl Entry {
-    pub fn is_dir(&self) -> bool {
-        self.mode & S_IFMT == S_IFDIR
-    }
-
-    pub fn is_whiteout(&self) -> bool {
-        self.mode & S_IFMT == 0
-    }
-
-    /// Append it to `out` as the format writes it (its `index` is where).
-    #[cfg(feature = "std")]
-    fn put(&self, out: &mut std::vec::Vec<u8>) {
-        out.extend(self.mode.to_le_bytes());
-        out.extend(self.uid.to_le_bytes());
-        out.extend(self.gid.to_le_bytes());
-        out.extend(0u32.to_le_bytes()); // unused
-        out.extend(self.name_off.to_le_bytes());
-        out.extend(self.name_len.to_le_bytes());
-        out.extend(self.nlink.to_le_bytes());
-        out.extend(self.mtime.to_le_bytes());
-        out.extend(self.size.to_le_bytes());
-        out.extend(self.off.to_le_bytes());
-        out.extend(self.ino.to_le_bytes());
-        out.extend(self.flags.to_le_bytes());
-    }
-}
-
-impl<'a> Image<'a> {
-    pub const fn new(bytes: &'a [u8]) -> Self {
-        Image(bytes)
-    }
-
-    /// Its length to its last page's end: where the next one starts.
-    pub fn span(&self) -> usize {
-        self.0.len().next_multiple_of(4096)
-    }
-
-    fn u32_at(&self, o: usize) -> u32 {
-        u32::from_le_bytes(self.0[o..o + 4].try_into().unwrap())
-    }
-
-    fn u64_at(&self, o: usize) -> u64 {
-        u64::from_le_bytes(self.0[o..o + 8].try_into().unwrap())
-    }
-
-    /// How many entries there are.
-    pub fn entries(&self) -> usize {
-        self.u64_at(0) as usize
-    }
-
-    pub fn entry(&self, index: u32) -> Entry {
-        let o = self.u64_at(8) as usize + index as usize * ENTRY;
-        Entry {
-            index,
-            mode: self.u32_at(o),
-            uid: self.u32_at(o + 4),
-            gid: self.u32_at(o + 8),
-            name_off: self.u64_at(o + 16),
-            name_len: self.u32_at(o + 24),
-            nlink: self.u32_at(o + 28),
-            mtime: self.u64_at(o + 32) as i64,
-            size: self.u64_at(o + 40),
-            off: self.u64_at(o + 48),
-            ino: self.u32_at(o + 56),
-            flags: self.u32_at(o + 60),
-        }
-    }
-
-    pub fn root(&self) -> Entry {
-        self.entry(0)
-    }
-
-    pub fn name(&self, e: &Entry) -> &'a [u8] {
-        &self.0[e.name_off as usize..][..e.name_len as usize]
-    }
-
-    /// A file's contents or a symlink's target, in a layer.
-    pub fn data(&self, e: &Entry) -> &'a [u8] {
-        &self.0[e.off as usize..][..e.size as usize]
-    }
-
-    pub fn children(&self, dir: &Entry) -> impl Iterator<Item = Entry> + use<'a> {
-        let img = *self;
-        (dir.off as u32..(dir.off + dir.size) as u32).map(move |i| img.entry(i))
-    }
-
-    /// `dir`'s child `name`, by binary search: children are sorted by name.
-    pub fn child(&self, dir: &Entry, name: &[u8]) -> Option<Entry> {
-        let mut low = dir.off as u32;
-        let mut high = (dir.off + dir.size) as u32;
-        while low < high {
-            let mid = low + (high - low) / 2;
-            let e = self.entry(mid);
-            match self.name(&e).cmp(name) {
-                Ordering::Less => low = mid + 1,
-                Ordering::Greater => high = mid,
-                Ordering::Equal => return Some(e),
-            }
-        }
-        None
-    }
+/// The tree of `layer`, a layer's whole file (from a page boundary).
+pub fn layer(layer: &[u8]) -> index::Index<'_> {
+    let at = u64::from_le_bytes(layer[..8].try_into().unwrap());
+    index::Index::new(&layer[at as usize..])
 }

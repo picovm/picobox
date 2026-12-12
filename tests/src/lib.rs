@@ -9,7 +9,7 @@ pub mod cases;
 use host::journal::{self, Header, Record, Replay};
 use host::store::EARLIEST;
 use host::{Exit, Host, Mmap, Run, Vm};
-use kernook_image::{Builder, Image, Node};
+use kernook_image::{Builder, Node};
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
@@ -270,9 +270,8 @@ pub fn image_of(name: &str, files: &[(&str, Content)]) -> Vec<Mmap> {
 /// target/images/<name>.index, as the store makes an image's.
 pub fn with_index(name: &str, mut layers: Vec<Mmap>) -> Vec<Mmap> {
     let path = root().join(format!("target/images/{name}.index"));
-    let images: Vec<Image> = layers.iter().map(|l| Image::new(l)).collect();
     let out = io::BufWriter::new(fs::File::create(&path).unwrap());
-    kernook_image::write_index(&images, out).unwrap();
+    kernook_image::write_index(&layers, out).unwrap();
     layers.push(Mmap::layer(&path).unwrap());
     layers
 }

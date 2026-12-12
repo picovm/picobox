@@ -1,17 +1,19 @@
 //! Build a layer from its file tree, writing as it goes: file contents as
-//! they arrive, then, once the tree is final, names and the entries. Only
+//! they arrive, then, once the tree is final, the tree as an index. Only
 //! metadata stays in memory. Contents the layer later replaces stay in it,
 //! unreferenced, and so does the padding that page-aligns every file (6%
 //! of python:3-slim).
 
-use crate::{ENTRY, Entry, IMPLIED, OPAQUE, S_IFDIR, S_IFLNK, S_IFREG};
+use crate::index::{Tables, fits};
+use crate::{IMPLIED, OPAQUE, S_IFDIR, S_IFLNK, S_IFREG};
 use std::collections::{BTreeMap, HashMap};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::string::String;
 use std::vec::Vec;
 use std::{format, vec};
 
-const HEADER: u64 = 16;
+/// Where the layer's index starts, a u64 (lib.rs).
+const HEADER: u64 = 8;
 const PAGE: u64 = 4096;
 
 /// File contents, already written. Hard links share one: `id` tells them
@@ -40,7 +42,8 @@ pub struct Node {
     pub uid: u32,
     pub gid: u32,
     pub mtime: i64,
-    /// `OPAQUE` and `IMPLIED`, for a directory.
+    /// `OPAQUE` and `IMPLIED`, for a directory: or-ed into its mode in the
+    /// layer.
     pub flags: u32,
 }
 
@@ -180,11 +183,13 @@ impl<W: Write + Seek> Builder<W> {
             .collect()
     }
 
-    /// Write names and the entries, fill in the header, and return `out`.
+    /// Write the tree, an index, put where it is at the start, and return
+    /// `out`.
     pub fn finish(self) -> io::Result<W> {
         let Builder { nodes, mut out, end, .. } = self;
-        // The last file's last page is its own too.
-        let mut end = pad(&mut out, end)?;
+        // The last file's last page is its own too, and the index starts
+        // on a page boundary.
+        let end = pad(&mut out, end)?;
 
         // Lay out entries breadth-first, so that each directory's children
         // are contiguous; within a directory they are sorted by name, since
@@ -198,63 +203,43 @@ impl<W: Write + Seek> Builder<W> {
         let mut i = 0;
         while i < order.len() {
             let kids = children.get(order[i]).map_or(&[][..], |v| v);
-            first_child.push(order.len() as u64);
+            first_child.push(fits(order.len()));
             order.extend(kids);
             i += 1;
         }
 
-        // Hard links: each file's first entry (its inode) and link count.
-        let mut inodes: HashMap<u32, (u32, u32)> = HashMap::new();
-        for (i, path) in order.iter().enumerate() {
-            if let Kind::File(b) = nodes[*path].kind {
-                inodes.entry(b.id).or_insert((i as u32, 0)).1 += 1;
-            }
-        }
-
-        // Names and symlink targets, identical ones stored once.
-        let mut stored = HashMap::new();
-        let mut push = |bytes| push(&mut stored, &mut out, &mut end, bytes);
-        let mut entries = Vec::with_capacity(order.len() * ENTRY);
+        let mut t = Tables::default();
+        // Hard links: each file's inode, by its blob.
+        let mut inodes = HashMap::new();
         for (i, path) in order.iter().enumerate() {
             let node = &nodes[*path];
-            let name = &path[path.rfind('/').map_or(0, |j| j + 1)..];
-            let name_off = push(name.as_bytes())?;
-            let (ino, nlink) = match &node.kind {
-                Kind::File(b) => inodes[&b.id],
-                _ => (i as u32, 1),
-            };
+            let name = &path.as_bytes()[path.rfind('/').map_or(0, |j| j + 1)..];
+            if let Kind::File(b) = node.kind
+                && let Some(&ino) = inodes.get(&b.id)
+            {
+                t.inodes[ino as usize].nlink += 1;
+                t.entry(name, ino);
+                continue;
+            }
             let (ty, size, off) = match &node.kind {
                 Kind::Whiteout => (0, 0, 0),
-                Kind::File(b) => (S_IFREG, b.len, b.off),
-                Kind::Symlink(t) => (S_IFLNK, t.len() as u64, push(t)?),
+                Kind::File(b) => (S_IFREG, b.len, fits(b.off / PAGE)),
+                Kind::Symlink(target) => (S_IFLNK, target.len() as u64, t.name(target)),
                 Kind::Dir => {
                     let n = children.get(path).map_or(0, |v| v.len());
                     (S_IFDIR, n as u64, first_child[i])
                 }
             };
-            let entry = Entry {
-                index: i as u32,
-                mode: ty | node.mode & 0o7777,
-                uid: node.uid,
-                gid: node.gid,
-                name_off,
-                name_len: name.len() as u32,
-                nlink,
-                mtime: node.mtime,
-                size,
-                off,
-                ino,
-                flags: node.flags,
-            };
-            entry.put(&mut entries);
+            let mode = ty | node.mode & 0o7777 | node.flags;
+            let ino = t.inode((mode, node.uid, node.gid), 1, off, node.mtime, size);
+            if let Kind::File(b) = node.kind {
+                inodes.insert(b.id, ino);
+            }
+            t.entry(name, ino);
         }
-        drop(push);
-        let table = end;
-        out.write_all(&entries)?;
-
+        t.write(&mut out)?;
         out.seek(SeekFrom::Start(0))?;
-        out.write_all(&(order.len() as u64).to_le_bytes())?;
-        out.write_all(&table.to_le_bytes())?;
+        out.write_all(&end.to_le_bytes())?;
         out.flush()?;
         Ok(out)
     }
@@ -268,20 +253,4 @@ fn pad(out: &mut impl Write, end: u64) -> io::Result<u64> {
     let to = end.next_multiple_of(PAGE);
     io::copy(&mut io::repeat(0).take(to - end), out)?;
     Ok(to)
-}
-
-/// Write `bytes` at `end`, unless already written; return their offset.
-pub(crate) fn push<'a>(
-    stored: &mut HashMap<&'a [u8], u64>,
-    out: &mut impl Write,
-    end: &mut u64,
-    bytes: &'a [u8],
-) -> io::Result<u64> {
-    if let Some(&off) = stored.get(bytes) {
-        return Ok(off);
-    }
-    out.write_all(bytes)?;
-    stored.insert(bytes, *end);
-    *end += bytes.len() as u64;
-    Ok(*end - bytes.len() as u64)
 }

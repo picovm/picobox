@@ -18,7 +18,7 @@ use alloc::vec::Vec;
 use core::cell::{RefCell, RefMut};
 use core::ops::{Bound, Range};
 use kernook_abi::{STDERR, STDOUT};
-use kernook_image::index::{Entry, Index};
+use kernook_image::index::{Index, Inode};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
@@ -67,7 +67,7 @@ pub enum Kind {
 /// another moved to the name), and the program's changes. Each part is
 /// made when first needed, so that a node stays in a 128-byte block.
 pub struct Dir {
-    /// Its entry in the index; None for one the program made.
+    /// Its inode in the index; None for one the program made.
     image: Option<u32>,
     /// The image name last looked up, by position: looked up again first.
     hint: u32,
@@ -96,22 +96,22 @@ impl Dir {
         self.changes.as_ref()?.added.get(name)
     }
 
-    /// Its entry in the index, if it has one.
-    fn entry(&self) -> Option<&'static Entry> {
+    /// Its inode in the index, if it has one.
+    fn inode(&self) -> Option<&'static Inode> {
         let index: &'static Index = INDEX.get();
-        self.image.map(|at| &index.entries[at as usize])
+        self.image.map(|at| &index.inodes[at as usize])
     }
 
     /// Where `name` is among the image's names, by binary search.
     fn search(&self, name: &[u8]) -> core::result::Result<usize, usize> {
-        self.entry().map_or(Err(0), |dir| INDEX.get().search(dir, name))
+        self.inode().map_or(Err(0), |dir| INDEX.get().search(dir, name))
     }
 
     /// The node of the image's name `at`, if one is made (`nodes` made
     /// now if it isn't).
     fn node(&mut self, at: usize) -> &mut Option<NodeRef> {
         if self.nodes.is_empty() {
-            self.nodes = alloc::vec![None; self.entry().unwrap().children()].into();
+            self.nodes = alloc::vec![None; self.inode().unwrap().children()].into();
         }
         &mut self.nodes[at]
     }
@@ -122,7 +122,7 @@ impl Dir {
 
     /// Mark the image's name `at` removed, or there again.
     fn set_gone(&mut self, at: usize, gone: bool) {
-        let children = self.entry().unwrap().children();
+        let children = self.inode().unwrap().children();
         let changes = self.changes();
         if changes.gone.is_empty() {
             changes.gone = alloc::vec![false; children];
@@ -137,7 +137,7 @@ impl Dir {
         after: Option<&[u8]>,
     ) -> impl Iterator<Item = (&'a [u8], u64, u32)> + use<'a> {
         let index: &'static Index = INDEX.get();
-        let (first, image) = self.entry().map_or((0, &[][..]), |d| (d.off, index.children(d)));
+        let image = self.inode().map_or(&[][..], |d| index.children(d));
         let skip = after.map_or(0, |name| self.search(name).map_or_else(|at| at, |at| at + 1));
         let mut image = (skip..image.len())
             .filter(move |&i| !self.is_gone(i))
@@ -161,9 +161,7 @@ impl Dir {
             if let Some(Some(node)) = self.nodes.get(i) {
                 return Some((index.name(e), node.borrow().ino, node.borrow().mode));
             }
-            let at = first + i as u32;
-            let ino = if index.meta(e).mode & S_IFMT == S_IFDIR { at } else { index.link(at).0 };
-            Some((index.name(e), ino as u64 + 1, index.meta(e).mode))
+            Some((index.name(e), e.ino as u64 + 1, index.meta(index.inode(e)).mode))
         })
     }
 }
@@ -335,9 +333,9 @@ impl Dev {
 static INDEX: Global<Index<'static>> = Global::new(Index::EMPTY);
 static ROOT: Global<Option<NodeRef>> = Global::new(None);
 static NEXT_INO: Global<u64> = Global::new(0);
-/// The image's files with hard links, by inode (their first entry): their
-/// names share one node, kept for the run: one made again would claim its
-/// pages again, freed with the first.
+/// The image's files with hard links, by inode: their names share one
+/// node, kept for the run: one made again would claim its pages again,
+/// freed with the first.
 static LINKED: Global<BTreeMap<u32, NodeRef>> = Global::new(BTreeMap::new());
 
 pub fn tree_root() -> NodeRef {
@@ -347,9 +345,9 @@ pub fn tree_root() -> NodeRef {
 /// The tree of the image's `index`, and the kernel's own files.
 pub fn init(index: Index<'static>) {
     *INDEX.get() = index;
-    // The index's entries are inodes 1 on (`from_image`); then the kernel's.
-    *NEXT_INO.get() = index.entries.len() as u64;
-    *ROOT.get() = Some(from_image(0, &index.entries[0], Weak::new()));
+    // The index's inodes are inodes 1 on (`from_image`); then the kernel's.
+    *NEXT_INO.get() = index.inodes.len() as u64;
+    *ROOT.get() = Some(from_image(index.entries[0].ino, Weak::new()));
     let dev_dir = mkdir_p(b"/dev", 0o755);
     mkdir_p(b"/dev/shm", 0o1777); // POSIX shared memory and semaphores (multiprocessing)
     let chr = |dev| (S_IFCHR | 0o666, Kind::Dev(dev));
@@ -378,33 +376,33 @@ pub fn link_target(node: &NodeRef) -> Option<Vec<u8>> {
     }
 }
 
-/// The node of the index's entry `e`, its `at`th.
-fn from_image(at: u32, e: &Entry, parent: Weak<RefCell<Node>>) -> NodeRef {
+/// The node of the index's inode `ino`.
+fn from_image(ino: u32, parent: Weak<RefCell<Node>>) -> NodeRef {
     let index = *INDEX.get();
-    let meta = index.meta(e);
-    let dir = meta.mode & S_IFMT == S_IFDIR;
-    let (ino, nlink) = if dir { (at, e.dir_nlink()) } else { index.link(at) };
-    let linked = nlink > 1 && !dir;
+    let inode = &index.inodes[ino as usize];
+    let meta = index.meta(inode);
+    let linked = inode.nlink > 1 && meta.mode & S_IFMT != S_IFDIR;
     if linked && let Some(node) = LINKED.get().get(&ino) {
         return node.clone();
     }
     let kind = match meta.mode & S_IFMT {
-        S_IFDIR => Kind::Dir(Dir::new(Some(at))),
-        S_IFLNK => Kind::Symlink(index.target(e).to_vec()),
+        S_IFDIR => Kind::Dir(Dir::new(Some(ino))),
+        S_IFLNK => Kind::Symlink(index.target(inode).to_vec()),
         // Its data is in its layer, from page `off`.
         _ => {
-            let (image, image_pages) = (frame::ram() + e.off as u64 * PAGE, e.size.div_ceil(PAGE));
+            let image = frame::ram() + inode.off as u64 * PAGE;
+            let image_pages = inode.size.div_ceil(PAGE);
             frame::claim(image, image_pages);
-            Kind::File(Data { image, image_pages, frames: BTreeMap::new(), len: e.size })
+            Kind::File(Data { image, image_pages, frames: BTreeMap::new(), len: inode.size })
         }
     };
     let node = Rc::new(RefCell::new(Node {
         ino: ino as u64 + 1,
-        nlink,
+        nlink: inode.nlink,
         mode: meta.mode,
         uid: meta.uid,
         gid: meta.gid,
-        mtime: e.mtime * SEC as i64,
+        mtime: inode.mtime * SEC as i64,
         parent,
         kind,
     }));
@@ -456,8 +454,8 @@ pub fn child(dir: &NodeRef, name: &[u8]) -> Result<NodeRef> {
         return Ok(node.clone());
     }
     let index: &'static Index = INDEX.get();
-    if let (Some(Some(node)), Some(dir_entry)) = (d.nodes.get(d.hint as usize), d.entry()) {
-        let e = &index.children(dir_entry)[d.hint as usize];
+    if let (Some(Some(node)), Some(dir_inode)) = (d.nodes.get(d.hint as usize), d.inode()) {
+        let e = &index.children(dir_inode)[d.hint as usize];
         if index.order(e, kernook_image::index::key(name), name).is_eq() {
             return Ok(node.clone());
         }
@@ -467,10 +465,9 @@ pub fn child(dir: &NodeRef, name: &[u8]) -> Result<NodeRef> {
         return Err(ENOENT);
     }
     d.hint = at as u32;
-    let dir_entry = d.entry().unwrap();
+    let dir_inode = d.inode().unwrap();
     let node = d.node(at).get_or_insert_with(|| {
-        let e = &INDEX.get().children(dir_entry)[at];
-        from_image(dir_entry.off + at as u32, e, Rc::downgrade(dir))
+        from_image(INDEX.get().children(dir_inode)[at].ino, Rc::downgrade(dir))
     });
     Ok(node.clone())
 }

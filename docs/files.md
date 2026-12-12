@@ -21,8 +21,10 @@ in its pages there, and its pages past them, or a new file's, are frames
 of its own (`fs::Data`; mappings of the file map them: see memory.md). Deleting removes the name (an image name is marked removed), so the guest writes no
 whiteouts; a hard link is a second name for the same node, which counts
 its names, and the tree, being guest memory, will branch with the VM. Inode
-numbers are the index's entry indices plus one (a hard link's are its
-first entry's), then a counter from there, so an image's are the same
+numbers are the index's inode indices plus one (a hard link's two
+names in the image are one inode there, and one node: the kernel keeps
+the nodes of the image's files with more than one name, by inode,
+`LINKED`), then a counter from there, so an image's are the same
 whatever a run did first, and small (git keeps 32 bits of them). A
 directory is an overlay (`fs::Dir`): its children in the index, sorted
 by name and read where they are mapped; the nodes lookups made of them,

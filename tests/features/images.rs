@@ -4,7 +4,7 @@
 
 use host::{Exit, Mmap};
 use kernook_image::index::Index;
-use kernook_image::{Image, merge, root};
+use kernook_image::{layer, merge, root};
 use kernook_tests::{Captured, boot, image, reference, vm, vm_log, with_index};
 
 fn busybox() -> &'static [Mmap] {
@@ -14,9 +14,9 @@ fn busybox() -> &'static [Mmap] {
 /// The kernel's file system over layers (their index), as busybox's
 /// applets see it:
 /// whiteouts, opaque and implied directories, a file over a directory
-/// and a directory over a file, hard links in two layers at the same
-/// entry index (one node: a write through one name shows through the
-/// other, and its link count drops when a name goes). A lookup in a directory not read yet (`fs::child`) finds
+/// and a directory over a file, hard links in two layers, one across
+/// two directories (one node: a write through one name shows through the
+/// others, and its link count drops when a name goes). A lookup in a directory not read yet (`fs::child`) finds
 /// what the full read (`fs::entries`) would, before and after it; the
 /// full read keeps the nodes lookups made; and inode numbers are unique
 /// across layers.
@@ -57,6 +57,7 @@ fn layers_in_the_kernel() {
             ("m/q2", Link("m/q1")),
             ("m/h1", File(b"h", 0o644)),
             ("m/h2", Link("m/h1")),
+            ("m/d/h3", Link("m/h1")),
         ],
     );
     let l3 = layer_of(
@@ -75,8 +76,8 @@ fn layers_in_the_kernel() {
         cat /m/p1 /m/q1 /m/w/new /m/f/new /m/g; echo; ls /m/d /m/o /m/t /m/w";
     let script = format!(
         "{queries}; echo ==; exec 3>>/m/x; cat /m/h1; echo; [ -e /m/d/new ] || touch /m/d/new; \
-         ls -R /m; echo more >&3; cat /m/x; echo hh >> /m/h1; cat /m/h2; \
-         stat -c %i /m/h1 /m/h2 | uniq | wc -l; \
+         ls -R /m; echo more >&3; cat /m/x; echo hh >> /m/h1; cat /m/h2 /m/d/h3; \
+         stat -c %i /m/h1 /m/h2 /m/d/h3 | uniq | wc -l; \
          stat -c %h /m/h1; rm /m/h2; stat -c %h /m/h1; rm /m/d/a; [ -e /m/d/a ] || echo removed; \
          echo ==; {queries}; echo ==; touch /tmp/new; \
          find / -path /proc -prune -o -print | while read f; do stat -c '%i %h %F' \"$f\"; done \
@@ -93,12 +94,12 @@ fn layers_in_the_kernel() {
              /m/d:\n{d}sub\n\n/m/o:\nnew\n\n/m/t:\nnew\nold\n\n/m/w:\nnew\n"
         )
     };
-    assert_eq!(parts[0], queried("a\nc\n"), "before /m is listed");
+    assert_eq!(parts[0], queried("a\nc\nh3\n"), "before /m is listed");
     let listed = "h\n/m:\nd\nf\ng\nh1\nh2\no\np1\np2\nq1\nq2\nt\nw\nx\n\n\
-        /m/d:\na\nc\nnew\nsub\n\n/m/d/sub:\nx\n\n/m/f:\nnew\n\n/m/o:\nnew\n\n\
-        /m/t:\nnew\nold\n\n/m/w:\nnew\nxmore\nhhh\n1\n2\n1\nremoved\n";
+        /m/d:\na\nc\nh3\nnew\nsub\n\n/m/d/sub:\nx\n\n/m/f:\nnew\n\n/m/o:\nnew\n\n\
+        /m/t:\nnew\nold\n\n/m/w:\nnew\nxmore\nhhh\nhhh\n1\n3\n2\nremoved\n";
     assert_eq!(parts[1], listed, "listed");
-    assert_eq!(parts[2], queried("c\nnew\n"), "after /m is listed");
+    assert_eq!(parts[2], queried("c\nh3\nnew\n"), "after /m is listed");
     assert_eq!(parts[3], "", "inode numbers repeat");
 }
 
@@ -106,7 +107,7 @@ fn layers_in_the_kernel() {
 #[test]
 fn busybox_files() {
     let (_index, layers) = busybox().split_last().unwrap();
-    let layers: Vec<Image> = layers.iter().map(|l| Image::new(l)).collect();
+    let layers: Vec<Index> = layers.iter().map(|l| layer(l)).collect();
     // The image's top directories, and /proc, which the kernel adds.
     let mut names = Vec::new();
     merge(&layers, &root(&layers).sources, |name, _| {
@@ -117,27 +118,47 @@ fn busybox_files() {
     assert_eq!(vm(busybox(), &["ls", "/"]).output, names.concat());
 
     let img = layers[0];
-    let etc = img.child(&img.root(), b"etc").unwrap();
-    let passwd = img.data(&img.child(&etc, b"passwd").unwrap());
+    let etc = img.inode(img.find(&img.inodes[0], b"etc").unwrap());
+    let passwd = img.inode(img.find(etc, b"passwd").unwrap());
+    let passwd = &busybox()[0][passwd.off as usize * 4096..][..passwd.size as usize];
     let cat = vm(busybox(), &["cat", "/etc/passwd"]);
     assert_eq!((cat.output.as_bytes(), cat.exit), (passwd, Exit::Code(0)));
 }
 
-/// An image's inode numbers are its index's entries, plus one (a hard
-/// link's, its first entry's), whichever layer a file is in (/etc/hosts is
+/// An image's inode numbers are its index's inodes, plus one (a hard
+/// link's names one inode), whichever layer a file is in (/etc/hosts is
 /// in the one every image gets on top): small, where git keeps 32 bits of
 /// them, and the same whatever a run looked up first.
 #[test]
-fn inode_numbers_are_index_entries() {
+fn inode_numbers_are_index_inodes() {
     let (index, _) = busybox().split_last().unwrap();
-    let index = unsafe { Index::at(index.as_ptr()) };
+    let index = Index::new(index);
     let at = |dir, name: &str| index.find(dir, name.as_bytes()).unwrap();
-    let root = &index.entries[0];
-    let ((bin, bin_entry), (_, etc)) = (at(root, "bin"), at(root, "etc"));
-    let inos = [index.link(at(etc, "hosts").0).0, index.link(at(bin_entry, "sh").0).0, bin];
-    let inos = inos.map(|i| i + 1);
+    let root = &index.inodes[0];
+    let (bin, etc) = (at(root, "bin"), at(root, "etc"));
+    let inos = [at(index.inode(etc), "hosts"), at(index.inode(bin), "sh"), bin];
+    let inos = inos.map(|e| e.ino + 1);
     let out = vm(busybox(), &["stat", "-c", "%i", "/etc/hosts", "/bin/sh", "/bin"]);
     assert_eq!(out.output, inos.map(|i| format!("{i}\n")).concat());
+}
+
+/// A listing's inode numbers (getdents' `d_ino`, read from the index for
+/// a name with no node) are the ones `stat` gives, files' and
+/// directories', in the image's layers and the one on top.
+#[test]
+fn listed_inodes_are_stat_inodes() {
+    let python = image(&reference("python"));
+    let script = "import os\n\
+        for d in ['/', '/etc', '/usr/bin']:\n\
+        \x20   listed = list(os.scandir(d))\n\
+        \x20   print(len(listed), *[e.name for e in listed if e.inode() != os.lstat(e.path).st_ino])\n";
+    let env = [&format!("PATH={}", host::store::DEFAULT_PATH)[..]];
+    let out = vm_log(python, &["python3", "-"], &env, "/", Some(script.as_bytes())).0;
+    let lines: Vec<&str> = out.output.lines().collect();
+    assert_eq!(lines.len(), 3, "{}", out.output);
+    for line in lines {
+        assert!(line.parse::<u32>().is_ok_and(|n| n > 5), "names whose inodes differ: {line}");
+    }
 }
 
 /// The design's first promise: a program run twice runs the same, though

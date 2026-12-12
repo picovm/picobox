@@ -61,7 +61,7 @@ logs or stores the login.
 
 Conversion (`import.rs`) reads a layer's tar, streaming, into a
 `Builder` (`builder.rs`), which writes the format, keeping its whiteouts
-and opaque directories as entries; every image gets one more layer on
+and opaque directories in its tree; every image gets one more layer on
 top, ours, with docker's `/etc/hosts` and `/etc/resolv.conf`
 (`import::etc`, `network.md`). The VMM never parses a layer, nor an
 index. The format (`crates/image/src/lib.rs`, which describes its bytes)
@@ -69,9 +69,15 @@ is the contract between converter and kernel, which are one build, so it
 has no magic or version. Every file starts on a page boundary and has
 its pages to itself (zeros after it), so its pages map straight into
 programs and the guest writes the file in place (+3 to 6% of an image:
-python:3-slim 117 to 124 MiB, a SWE-bench image 2.79 to 2.86 GiB). The
-entries come last, so the writer can stream data as the layer is read
-and add the entries once its tree is final.
+python:3-slim 117 to 124 MiB, a SWE-bench image 2.79 to 2.86 GiB). A
+layer's tree is an index, in the image's index's format (below), with
+what only layers have: whiteouts (an inode of mode 0), and a
+directory's flags (opaque, implied) as bits above a mode's; so the host
+reads layers as the kernel reads the index, in place, with one reader.
+The tree comes last, from a page boundary, so the writer can stream data
+as the layer is read and add the tree once it is final; where it starts
+is a `u64` at the layer's start, written last (the first file's data is
+from the first page boundary).
 
 Once an image's layers are converted, `store::layers` merges them into
 its index (`kernook_image::write_index`, `merge.rs`), cached beside the layers
@@ -89,24 +95,28 @@ directory a layer only implies, holding entries of its own under it,
 keeps a lower layer's metadata, so a layer adding to /tmp leaves it
 1777. A hard link to a lower layer's file fails the conversion (docker
 writes none: its layers' links are within the layer). The index is the
-merged tree, breadth first, with no whiteouts or flags, in a format of
-its own (`crates/image/src/index.rs`), which the kernel reads where it
+merged tree, breadth first, with no whiteouts or flags, in the format
+`crates/image/src/index.rs` describes, which the kernel reads where it
 is mapped, each part a slice of `repr(C)` structs cast from the bytes,
-no field decoded: 40-byte entries (a page holds 102), each distinct
-mode, uid, and gid once in a table an entry points into by a `u16` (an
-image with more than 65,536 of them fails its import, as one past the
-index's `u32` offsets would; none has come near), the files
-with hard links in a table of their own, and the names (and symlinks'
-targets) each stored once. A directory's children are contiguous and in
-order of name (each entry holds its name's first four bytes, `key`), so
+no field decoded: directory entries apart from inodes, an entry (24
+bytes, a page holds 170) a name and its inode's place in the inodes
+(32 bytes: mode, uid, and gid by their place in a table holding each
+distinct one once, link count, mtime, size, and where the data is), so
+a hard link is two entries of one inode, its link count the names that
+show of it (one an upper layer whites out is gone from it); an image
+past the index's `u32` counts and offsets fails its import (none has
+come near); and the names (and symlinks' targets) each stored once. A directory's children are
+contiguous and in order of name (each entry holds its name's first
+eight bytes, `key`), so
 the kernel finds one name by binary search, comparing those before the
 name, and lists a directory in the same order everywhere (`files.md`);
 a directory's link count is counted (2 and one per subdirectory), so
 `stat` of one needs no listing; a file's data is where it is on the
 disk, in its layer, by its first page (the layers are one after
 another, each from a page boundary, and the index after them, so a
-layer's place is the sum of the spans before it); and an entry's inode
-number is its index (a hard link's, its first entry's). Merging at
+layer's place is the sum of the spans before it); and a name's inode
+number is its inode's place, plus one (a hard link's two names one
+inode). Merging at
 import, once, replaced the kernel merging each directory of several
 layers as it first read it: git's and
 startup's cost of an image in layers went (the measurements), and the
