@@ -306,8 +306,10 @@ of preparing an image (pull, convert) is not a goal.
 What the kernel assumes of the machine and the system it presents,
 true today and relied on: one file system and no mounts (every path's
 `st_dev` is 1, `statfs` the same tmpfs answer everywhere, `rename` and
-`link` never `EXDEV`, `mount` `ENOSYS`); no `/sys` (a path under it is
-`ENOENT`, logged); no terminal (no /dev/tty or /dev/pts, every terminal
+`link` never `EXDEV`, `mount` `ENOSYS`); /dev and /proc the kernel's
+alone, as docker's mounts make them (an image's names there are hidden,
+and /proc's fixed names are in our layer, so boot makes nothing);
+no `/sys` (a path under it is `ENOENT`, logged); no terminal (no /dev/tty or /dev/pts, every terminal
 ioctl `ENOTTY`); one user (ids kept and permission bits reported, but
 none enforced, it being one user's sandbox, but for an execute bit at
 exec and `access(X_OK)`, and only root taking ids it lacks); and one CPU
