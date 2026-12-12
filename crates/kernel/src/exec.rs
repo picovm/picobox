@@ -212,8 +212,8 @@ fn load_elf(elf: &Elf, dyn_base: impl FnOnce(u64) -> u64) -> Loaded {
         ET_DYN => dyn_base(hi - lo) - lo,
         _ => panic!("not an executable"),
     };
-    // Whole image pages map in place. Two segments sharing a page are not
-    // supported.
+    // Whole image pages map in place. A page two segments share is the
+    // later's, as on Linux.
     for ph in loads() {
         let bit = |pf, prot| if ph.p_flags & pf != 0 { prot } else { 0 };
         let prot = bit(PF_R, PROT_READ) | bit(PF_W, PROT_WRITE) | bit(PF_X, PROT_EXEC);
@@ -232,11 +232,11 @@ fn load_elf(elf: &Elf, dyn_base: impl FnOnce(u64) -> u64) -> Loaded {
             mm::map_fixed(file_end, end, prot, None);
         }
         // .bss starting mid-page: the rest of that page is zeros, not what
-        // follows in the file.
-        if ph.p_memsz > ph.p_filesz && ph.p_filesz > 0 {
+        // follows in the file; in a read-only segment, as on Linux (whose
+        // zeroing faults there, the fault ignored), what follows.
+        if ph.p_memsz > ph.p_filesz && ph.p_filesz > 0 && prot & PROT_WRITE != 0 {
             let tail = addr + ph.p_filesz;
             mm::bytes_mut(tail, (file_end - tail) as usize).unwrap().fill(0);
-            assert!(!mm::absorbed(), "a read-only segment's .bss"); // not supported
         }
     }
     // Where the program headers are in memory: PT_PHDR says, or else the

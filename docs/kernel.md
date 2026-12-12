@@ -240,9 +240,10 @@ file and its interpreter can be loaded (`ENOEXEC` if not, before the old
 program is gone), and loads it: each segment is mapped
 from the file with its protections, like `mmap` (pages load on first touch,
 in place: the file's page on the disk), with the rest of its last file
-page zeroed when `.bss` starts there; segments sharing a page are not
-supported, nor a read-only one whose `.bss` starts mid-page (the
-kernel panics). If it names an interpreter (`PT_INTERP`, the image's own
+page zeroed when `.bss` starts there, but in a read-only segment (Linux's
+zeroing faults there, and it ignores the fault); a page two segments
+share is the later's, mapped over the earlier, as Linux's `MAP_FIXED`
+leaves it. If it names an interpreter (`PT_INTERP`, the image's own
 `ld.so`), that is loaded too and runs first, doing the dynamic linking with
 ordinary syscalls. The initial stack has argv, envp, and an auxv
 (`AT_PHDR`, `AT_BASE`, `AT_ENTRY`, `AT_RANDOM`, `AT_EXECFN`, ...). An

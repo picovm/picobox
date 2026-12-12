@@ -139,6 +139,16 @@ fn main() -> u64 {
         -run(c"data/loop", &null) == ELOOP as i64,
         -run(c"data/bad", &null) == ENOEXEC as i64
     );
+    // A program of one read-only segment whose .bss starts mid-page runs
+    // (a kernel panic once), and reads the byte after its file part as the
+    // file has it, not zeroed: Linux's zeroing faults there, and is
+    // ignored. It exits with that byte.
+    script(c"data/rodata-bss", &[&read_only_bss()]);
+    if guest::fork() == 0 {
+        run(c"data/rodata-bss", &null);
+        guest::exit(1);
+    }
+    println!("a read-only segment's .bss: exit {}", guest::wait(-1) >> 8);
     // 3 MiB of arguments, past the 2 MiB an 8 MiB stack rlimit allows.
     let mut big = [ARG.as_ptr(); 49];
     big[48] = core::ptr::null();
@@ -195,6 +205,43 @@ fn main() -> u64 {
     loop {
         syscall3(__NR_sched_yield, 0, 0, 0); // until the thread's exec ends this
     }
+}
+
+/// A static ELF file, its one segment read-only and executable at 0x400000:
+/// the headers, then code exiting with the byte at `TAIL`, the file's last,
+/// past the segment's file part (its .bss).
+fn read_only_bss() -> [u8; 136] {
+    const BASE: u64 = 0x400000;
+    const CODE: u64 = 64 + 56; // after the ELF header and the one program header
+    const TAIL: u64 = CODE + 15;
+    let mut file = [0u8; 136];
+    let mut at = 0;
+    let mut put = |bytes: &[u8]| {
+        file[at..at + bytes.len()].copy_from_slice(bytes);
+        at += bytes.len();
+    };
+    put(b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0");
+    put(&2u16.to_le_bytes()); // ET_EXEC
+    put(&0x3eu16.to_le_bytes()); // x86-64
+    put(&1u32.to_le_bytes());
+    put(&(BASE + CODE).to_le_bytes()); // entry
+    put(&64u64.to_le_bytes()); // program headers
+    put(&[0; 12]); // no sections; flags
+    // The sizes of the headers, one program header, no sections.
+    for half in [64u16, 56, 1, 64, 0, 0] {
+        put(&half.to_le_bytes());
+    }
+    put(&1u32.to_le_bytes()); // PT_LOAD
+    put(&5u32.to_le_bytes()); // PF_R | PF_X
+    // Its offset, addresses, sizes in the file and in memory, alignment.
+    for word in [0, BASE, BASE, TAIL, 0x2000, 0x1000] {
+        put(&u64::to_le_bytes(word));
+    }
+    put(&[0x0f, 0xb6, 0x3c, 0x25]); // movzx edi, byte ptr [BASE + TAIL]
+    put(&((BASE + TAIL) as u32).to_le_bytes());
+    put(&[0xb8, 60, 0, 0, 0, 0x0f, 0x05]); // exit
+    put(&[7]);
+    file
 }
 
 static mut ALT_STACK: [u8; 16384] = [0; 16384];
