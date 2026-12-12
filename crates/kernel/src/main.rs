@@ -24,8 +24,8 @@ const fn phys(p: u64) -> *mut u8 {
 /// Devices our VMM provides: MMIO addresses with no RAM behind them.
 const CONSOLE: *mut u8 = phys(worldline_abi::CONSOLE);
 const EXIT: *mut u8 = phys(worldline_abi::EXIT);
-const PANIC: *mut u8 = phys(worldline_abi::PANIC);
 const LOG: *mut u8 = phys(worldline_abi::LOG);
+const READ: *mut u8 = phys(worldline_abi::READ);
 const BOOT: *mut u8 = phys(worldline_abi::BOOT);
 
 #[cfg_attr(target_arch = "x86_64", path = "arch/x86_64/mod.rs")]
@@ -77,17 +77,17 @@ macro_rules! log {
 #[unsafe(no_mangle)]
 extern "C" fn kmain() -> ! {
     arch::init();
+    let flags = unsafe { BOOT.add(16).cast::<u32>().read() };
     frame::init();
     mm::init();
     fs::init();
-    file::init();
+    file::init(flags & worldline_abi::BOOT_STDIN != 0);
     proc::init();
+    prof::init(flags & worldline_abi::BOOT_PROFILE != 0);
 
     // The boot strings: argc arguments, envc environment entries, the cwd.
     let argc = unsafe { BOOT.add(8).cast::<u32>().read() } as usize;
     let envc = unsafe { BOOT.add(12).cast::<u32>().read() } as usize;
-    let flags = unsafe { BOOT.add(16).cast::<u32>().read() };
-    prof::init(flags & worldline_abi::BOOT_PROFILE != 0);
     assert!(argc >= 1 && argc + envc <= 256, "bad boot command");
     let mut next = BOOT.wrapping_add(20);
     let strings: [&[u8]; 257] = core::array::from_fn(|i| {
@@ -226,7 +226,7 @@ pub const BLOCK: u32 = u32::MAX;
 /// exit(code): like Linux, only the low 8 bits of the code count.
 fn sys_exit(code: u64) -> ! {
     prof::report();
-    unsafe { EXIT.write_volatile(code as u8) };
+    unsafe { EXIT.cast::<u64>().write_volatile(code & 0xff) };
     unreachable_vm_stopped()
 }
 
@@ -253,14 +253,28 @@ fn user_cstr(addr: u64) -> Result<&'static [u8]> {
     Ok(user_bytes(addr, len))
 }
 
-/// Output to CONSOLE or LOG goes through OUT_BUF: each write of its length
+const IO_BUF: *mut u8 = phys(worldline_abi::IO_BUF);
+
+/// Output to CONSOLE or LOG goes through IO_BUF: each write of its length
 /// is one VM exit.
 fn out(reg: *mut u8, bytes: &[u8]) {
-    for chunk in bytes.chunks(worldline_abi::OUT_BUF_SIZE) {
+    for chunk in bytes.chunks(worldline_abi::IO_BUF_SIZE) {
         unsafe {
-            phys(worldline_abi::OUT_BUF).copy_from_nonoverlapping(chunk.as_ptr(), chunk.len());
+            IO_BUF.copy_from_nonoverlapping(chunk.as_ptr(), chunk.len());
             reg.cast::<u64>().write_volatile(chunk.len() as u64);
         }
+    }
+}
+
+/// Read stdin into `buf`, waiting for it: 0 at its end. The whole VM waits,
+/// so nothing else runs meanwhile, and the run doesn't depend on timing.
+fn stdin_read(buf: &mut [u8]) -> usize {
+    let max = buf.len().min(worldline_abi::IO_BUF_SIZE - 8);
+    unsafe {
+        READ.cast::<u64>().write_volatile(max as u64);
+        let n = (IO_BUF.cast::<u64>().read_volatile() as usize).min(max);
+        buf[..n].copy_from_slice(slice::from_raw_parts(IO_BUF.add(8), n));
+        n
     }
 }
 
@@ -268,7 +282,7 @@ fn console_write(bytes: &[u8]) {
     out(CONSOLE, bytes);
 }
 
-/// After a write to EXIT or PANIC the VMM stops the VM; this never runs.
+/// After a write to EXIT the VMM stops the VM; this never runs.
 fn unreachable_vm_stopped() -> ! {
     loop {
         core::hint::spin_loop();
@@ -287,6 +301,6 @@ impl Write for Log {
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
     log!("kernel {info}");
-    unsafe { PANIC.write_volatile(0) };
+    unsafe { EXIT.cast::<u64>().write_volatile(worldline_abi::EXIT_PANIC) };
     unreachable_vm_stopped()
 }

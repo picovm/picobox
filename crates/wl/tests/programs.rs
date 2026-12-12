@@ -65,7 +65,7 @@ fn run_natively(program: &str) -> Outcome {
             Fixture::Symlink(target) => unix::fs::symlink(target, &path).unwrap(),
         }
     }
-    let outcome = native(Command::new(program).current_dir(&dir));
+    let outcome = native(Command::new(program).current_dir(&dir), "");
     fs::remove_dir_all(&dir).unwrap();
     outcome
 }

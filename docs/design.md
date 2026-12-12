@@ -12,26 +12,30 @@ are not checked, and the program could take over the kernel. That is safe
 for the host, but a program that took over the kernel could break
 determinism, e.g. by reading the real time stamp counter.
 
-Everything the guest gets from the host is fixed before it starts: the
-kernel binary, the boot block (argv, envp, cwd, flags), and the image. At run time the
-guest only writes: program output, kernel messages, the exit code, a panic.
-The image is the only host data the guest reads, by design: no host
-mounts or shared directories. A program's files are the image plus what it
-writes, all in guest memory, so nothing on the host changes under it and a
-fork of the VM forks its files.
-The VMM's whole interface is four MMIO registers (`crates/abi`):
+Before the guest starts, the host gives it the kernel binary, the boot
+block (argv, envp, cwd, flags), and the image. The image is the only host
+data the guest reads, by design: no host mounts or shared directories. A
+program's files are the image plus what it writes, all in guest memory, so
+nothing on the host changes under it and a fork of the VM forks its files.
+At run time the guest writes output, kernel messages, and its exit, and
+reads stdin (only with `wl run -i`); the network will come the same way.
+That is the VMM's whole interface: four MMIO registers (`crates/abi`), with
+data passed in `IO_BUF` (64 KiB of guest RAM), so a write or read is one
+VM exit:
 
 | Register | Meaning |
 |---|---|
-| `CONSOLE` | output: the u64 written is how much of `OUT_BUF` (guest RAM) to print |
+| `CONSOLE` | output: the u64 written is how much of `IO_BUF` to print |
 | `LOG` | kernel messages, the same way, to stderr |
-| `EXIT` | the program exited; the byte written is its code |
-| `PANIC` | the kernel panicked, after logging why |
+| `READ` | read stdin: at most the u64 written; the VMM puts the count (u64, 0 at the end) and the bytes in `IO_BUF` |
+| `EXIT` | the VM is done: the u64 written is the program's exit code, or 256 if the kernel panicked (after logging why) |
 
 Any other exit (another address, port I/O, a read) ends the VM with an
 error. The VMM's state is one struct, `Vm` (`crates/vmm/src/lib.rs`): the
 vCPU, the KVM VM, guest RAM, and the image it maps; everything else (the
-file tree, processes, time, even `OUT_BUF`) is in guest RAM. CPUID is the host's, minus RDRAND, RDSEED, and KVM's paravirtual
+file tree, processes, time, even `IO_BUF`) is in guest RAM. `Vm::run`
+turns the exits into calls on a `Host` (console, log, read): the terminal
+for `wl run`, a buffer in tests, a journal wrapping either. CPUID is the host's, minus RDRAND, RDSEED, and KVM's paravirtual
 leaves (on AMD, RDRAND still works; see the README's risks).
 
 ## Memory map and boot
@@ -58,7 +62,7 @@ the kernel emulates it from virtual time.
 The host backs guest RAM with 2 MiB pages and zeroes each the first time
 it is touched, so the layout keeps a run's memory together. The first
 2 MiB hold the boot page tables, the kernel and its stack, the boot block,
-and `OUT_BUF`. The rest is one pool: the kernel heap
+and `IO_BUF`. The rest is one pool: the kernel heap
 (`linked_list_allocator`, which carves allocations from the bottom; a
 buddy allocator writes into every half it splits), holding the file tree
 and written file data, grows up from 2 MiB, 2 MiB at a time, and page
@@ -148,8 +152,11 @@ then a counter; directory order is by
 name. `/dev/null` is added at boot.
 
 Open files are shared by `dup` and `fork`, offset included, as in Linux;
-each fd also has a close-on-exec flag. fd 0 is `/dev/null`; 1 and 2 share
-the console, which looks like a pipe, as under `docker run` without `-t`.
+each fd also has a close-on-exec flag. fd 0 is `/dev/null`, or with
+`wl run -i` a pipe whose reads ask the VMM (`READ`); the whole VM waits for
+the answer, so nothing runs meanwhile and the run doesn't depend on when
+input comes (poll says it is always readable). 1 and 2 share the console,
+which looks like a pipe, as under `docker run` without `-t`.
 Pipes have unbounded buffers, so writers never block; a read blocks while
 the pipe is empty and has writers (or fails with `EAGAIN` with
 `O_NONBLOCK`, set at open, by `fcntl`, or by `ioctl(FIONBIO)`). `ioctl`
@@ -218,6 +225,21 @@ format in `data/images`:
 a file tree whose directories' children are sorted (lookup is a binary
 search) and whose larger files' data is page-aligned (so it can be mapped
 in place). The format is described in `crates/image/src/lib.rs`.
+
+## Journals (`crates/wl/src/journal.rs`)
+
+`wl run --record FILE` writes a run's transcript: a JSON header line with
+what ran (the image's manifest digest, the command, environment, and
+directory as resolved from its config, and whether it had stdin), then a
+record per read of stdin (`I`) and per write of output (`O`), each a tag,
+a u32 length, and the bytes, and at the end `E` and the exit (u16; 256 for
+a kernel panic). It wraps the `Host`, so it sees exactly what crosses the
+boundary. `wl replay FILE` boots the same image and command, answers reads
+from the `I` records instead of stdin, and checks every write against the
+next `O` record and the exit against `E`: the guest is deterministic, so
+any difference (another kernel, a changed image, a bug) stops the replay
+at the first output that differs. Outputs are not needed to replay, but
+storing them makes the check exact and the journal readable on its own.
 
 ## Profiling (`prof.rs`)
 

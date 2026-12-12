@@ -134,6 +134,11 @@ the same arguments as `docker run`):
   echo hi > f && git add f && git -c user.name=me -c user.email=me@x commit -qm first &&
   git log --oneline'
 
+# With -i the program reads our stdin; --record keeps a journal of the run,
+# which replays without it, checking the output is the same.
+echo 'print(6 * 7)' | ./wl.sh run -i --record j.wl python:3-slim python3   # 42
+./wl.sh replay j.wl                                           # 42 again
+
 ./wl.sh run --profile python:3-slim pip --version             # also log where the kernel's time went
 ./wl.sh pull busybox:musl                                     # refresh a tag; prints the digest
 ```

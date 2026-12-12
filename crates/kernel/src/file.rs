@@ -77,16 +77,18 @@ fn cwd() -> NodeRef {
     FILES.get().cwd.clone().unwrap()
 }
 
-/// stdin reads as empty (/dev/null); stdout and stderr share one console.
-pub fn init() {
+/// stdin is the VMM's (a pipe, as under `docker run -i`) or else empty
+/// (/dev/null); stdout and stderr share one console.
+pub fn init(stdin: bool) {
     let console = open_file(
         fs::new_node(S_IFIFO | 0o600, Kind::Dev(Dev::Console)),
         O_WRONLY,
     );
-    let null = open_file(
-        fs::new_node(S_IFCHR | 0o666, Kind::Dev(Dev::Null)),
-        O_RDONLY,
-    );
+    let stdin = match stdin {
+        true => fs::new_node(S_IFIFO | 0o600, Kind::Dev(Dev::Stdin)),
+        false => fs::new_node(S_IFCHR | 0o666, Kind::Dev(Dev::Null)),
+    };
+    let stdin = open_file(stdin, O_RDONLY);
     let fd = |file| {
         Some(Fd {
             file,
@@ -94,7 +96,7 @@ pub fn init() {
         })
     };
     *FILES.get() = Files {
-        fds: alloc::vec![fd(null), fd(console.clone()), fd(console)],
+        fds: alloc::vec![fd(stdin), fd(console.clone()), fd(console)],
         cwd: Some(fs::root()),
     };
 }
@@ -258,6 +260,7 @@ fn read_at(f: &OpenFile, out: &mut [u8], off: u64) -> Result<u64> {
             out[..8].copy_from_slice(&n.to_le_bytes());
             8
         }
+        Kind::Dev(Dev::Stdin) => crate::stdin_read(out),
         Kind::Dir { .. } => return Err(EISDIR),
         _ => 0,
     };

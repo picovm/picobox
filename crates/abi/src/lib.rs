@@ -7,13 +7,16 @@
 //! 0x00_0000_0000  RAM, RAM_SIZE bytes
 //!   0x0000_1000    x86-64: the boot page tables, written by the VMM
 //!   0x0010_0000    kernel, a flat binary; its stack grows down from here
-//!   0x0018_0000    BOOT: boot information, written by the VMM (up to OUT_BUF)
-//!   0x001c_0000    OUT_BUF: output on its way out (CONSOLE, LOG), OUT_BUF_SIZE bytes
+//!   0x0018_0000    BOOT: boot information, written by the VMM (up to IO_BUF)
+//!   0x001c_0000    IO_BUF: what crosses the boundary, IO_BUF_SIZE bytes
 //!   0x0020_0000    the rest: the kernel's (its heap, page frames)
-//! 0x40_0000_0000  CONSOLE: the length written here (u64) of OUT_BUF is output
-//! 0x40_0000_0008  EXIT: the program exited; the byte written is its exit code
-//! 0x40_0000_0010  PANIC: the kernel panicked (after logging why)
-//! 0x40_0000_0018  LOG: kernel messages, like CONSOLE but not program output
+//! 0x40_0000_0000  CONSOLE: the length written here (u64) of IO_BUF is output
+//! 0x40_0000_0008  EXIT: the VM is done; the u64 written is the program's exit
+//!                 code, or EXIT_PANIC if the kernel panicked (after logging why)
+//! 0x40_0000_0010  LOG: kernel messages, like CONSOLE but not program output
+//! 0x40_0000_0018  READ: read stdin, at most the u64 written; the VMM puts
+//!                 how much it read (u64, 0 at the end) and then the bytes
+//!                 in IO_BUF
 //! 0x60_0000_0000  IMAGE: the file system image (worldline-image), read-only
 //! ```
 //!
@@ -40,16 +43,19 @@ pub const KERNEL_ADDR: u64 = 0x10_0000;
 pub const BOOT: u64 = 0x18_0000;
 /// Boot flag: log where the kernel's time went, at exit.
 pub const BOOT_PROFILE: u32 = 1;
-/// Output goes through memory: a VM exit per write, not per 8 bytes.
-pub const OUT_BUF: u64 = 0x1c_0000;
-pub const OUT_BUF_SIZE: usize = 64 << 10;
+/// Boot flag: fd 0 reads from READ; otherwise it is /dev/null.
+pub const BOOT_STDIN: u32 = 2;
+/// Data goes through memory: a VM exit per write or read, not per 8 bytes.
+pub const IO_BUF: u64 = 0x1c_0000;
+pub const IO_BUF_SIZE: usize = 64 << 10;
 
 /// MMIO and the image sit far above RAM (256 and 384 GiB), within the
 /// kernel's 512 GiB direct map, so RAM can grow.
 pub const CONSOLE: u64 = 0x40_0000_0000;
 pub const EXIT: u64 = 0x40_0000_0008;
-pub const PANIC: u64 = 0x40_0000_0010;
-pub const LOG: u64 = 0x40_0000_0018;
+pub const LOG: u64 = 0x40_0000_0010;
+pub const READ: u64 = 0x40_0000_0018;
+pub const EXIT_PANIC: u64 = 256;
 
 pub const IMAGE: u64 = 0x60_0000_0000;
 

@@ -8,14 +8,14 @@ use kvm_bindings::*;
 use kvm_ioctls::{Kvm, VcpuExit, VcpuFd, VmFd};
 use std::error::Error;
 use std::fs::File;
-use std::io::{self, Write};
+use std::io;
 use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::{ptr, slice};
 use worldline_abi::{
-    BOOT, BOOT_PROFILE, CONSOLE, EXIT, IMAGE, KERNEL_ADDR, LOG, OUT_BUF, OUT_BUF_SIZE, PANIC,
-    RAM_SIZE,
+    BOOT, CONSOLE, EXIT, EXIT_PANIC, IMAGE, IO_BUF, IO_BUF_SIZE, KERNEL_ADDR, LOG, RAM_SIZE, READ,
 };
+pub use worldline_abi::{BOOT_PROFILE, BOOT_STDIN};
 
 #[cfg_attr(target_arch = "x86_64", path = "arch/x86_64.rs")]
 #[cfg_attr(target_arch = "aarch64", path = "arch/aarch64.rs")]
@@ -24,6 +24,17 @@ mod arch;
 /// The guest kernel, built by cargo as an artifact dependency for its own
 /// target. It is part of the VMM: a VMM version always runs the same kernel.
 const KERNEL: &[u8] = include_bytes!(env!("CARGO_BIN_FILE_WORLDLINE_KERNEL"));
+
+/// What the guest asks of the host while it runs: all of the boundary
+/// after boot. (A journal records a run by wrapping one.)
+pub trait Host {
+    /// The program's output.
+    fn console(&mut self, bytes: &[u8]) -> io::Result<()>;
+    /// Kernel messages.
+    fn log(&mut self, bytes: &[u8]) -> io::Result<()>;
+    /// Read stdin (asked only if the VM has it): 0 at its end.
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize>;
+}
 
 /// How the guest ended.
 #[derive(Debug, PartialEq, Eq)]
@@ -109,13 +120,14 @@ pub struct Vm<'a> {
 impl<'a> Vm<'a> {
     /// A fresh VM about to start the kernel, which will run `cmd` (argv)
     /// with environment `env` in directory `cwd` (created if missing), on
-    /// the file system `image` (worldline-image format).
+    /// the file system `image` (worldline-image format). `flags` are
+    /// `BOOT_*`: whether the program has stdin, and profiling.
     pub fn new(
         image: &'a Mmap,
         cmd: &[&str],
         env: &[&str],
         cwd: &str,
-        profile: bool,
+        flags: u32,
     ) -> Result<Self, Box<dyn Error>> {
         let mut ram = Mmap::anon(RAM_SIZE as usize)?;
         let mem = ram.as_mut_slice();
@@ -123,13 +135,12 @@ impl<'a> Vm<'a> {
         let mut boot = (image.len() as u64).to_le_bytes().to_vec();
         boot.extend((cmd.len() as u32).to_le_bytes());
         boot.extend((env.len() as u32).to_le_bytes());
-        let flags = if profile { BOOT_PROFILE } else { 0 };
         boot.extend(flags.to_le_bytes());
         for s in cmd.iter().chain(env).chain([&cwd]) {
             boot.extend(s.as_bytes());
             boot.push(0);
         }
-        if boot.len() > (OUT_BUF - BOOT) as usize {
+        if boot.len() > (IO_BUF - BOOT) as usize {
             return Err("the command and its environment are too long".into());
         }
         mem[BOOT as usize..][..boot.len()].copy_from_slice(&boot);
@@ -165,25 +176,30 @@ impl<'a> Vm<'a> {
         })
     }
 
-    /// Run until the program exits or the kernel panics, sending the
-    /// program's output to `console` and kernel messages to `log`.
-    pub fn run(
-        &mut self,
-        console: &mut dyn Write,
-        log: &mut dyn Write,
-    ) -> Result<Exit, Box<dyn Error>> {
+    /// Run until the program exits or the kernel panics, asking `host` for
+    /// what the guest needs.
+    pub fn run(&mut self, host: &mut dyn Host) -> Result<Exit, Box<dyn Error>> {
         loop {
             match self.vcpu.run()? {
-                VcpuExit::MmioWrite(reg @ (CONSOLE | LOG), data) => {
-                    let len = u64::from_le_bytes(data.try_into()?) as usize;
-                    let bytes = &self.ram[OUT_BUF as usize..][..len.min(OUT_BUF_SIZE)];
+                VcpuExit::MmioWrite(reg @ (CONSOLE | LOG | READ), data) => {
+                    let len = (u64::from_le_bytes(data.try_into()?) as usize).min(IO_BUF_SIZE);
+                    let buf = &mut self.ram.as_mut_slice()[IO_BUF as usize..][..IO_BUF_SIZE];
                     match reg {
-                        CONSOLE => console.write_all(bytes)?,
-                        _ => log.write_all(bytes)?,
+                        CONSOLE => host.console(&buf[..len])?,
+                        LOG => host.log(&buf[..len])?,
+                        _ => {
+                            let (count, bytes) = buf.split_at_mut(8);
+                            let n = host.read(&mut bytes[..len.min(IO_BUF_SIZE - 8)])?;
+                            count.copy_from_slice(&(n as u64).to_le_bytes());
+                        }
                     }
                 }
-                VcpuExit::MmioWrite(EXIT, data) => return Ok(Exit::Code(data[0])),
-                VcpuExit::MmioWrite(PANIC, _) => return Ok(Exit::KernelPanic),
+                VcpuExit::MmioWrite(EXIT, data) => {
+                    return Ok(match u64::from_le_bytes(data.try_into()?) {
+                        EXIT_PANIC => Exit::KernelPanic,
+                        code => Exit::Code(code as u8),
+                    });
+                }
                 exit => return Err(format!("unexpected VM exit: {exit:?}").into()),
             }
         }

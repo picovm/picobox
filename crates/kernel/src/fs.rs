@@ -97,6 +97,8 @@ impl Data {
 #[derive(Clone, Copy)]
 pub enum Dev {
     Null,
+    /// fd 0 with `wl run -i`: the VMM's stdin.
+    Stdin,
     /// stdout and stderr; a pipe, as under `docker run` without `-t`.
     Console,
 }

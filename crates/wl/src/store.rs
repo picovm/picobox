@@ -38,7 +38,7 @@ pub fn pull(data: &Path, reference: &str) -> Result<String, Box<dyn Error>> {
 }
 
 /// The manifest digest of `reference`, if pulled.
-fn resolve(data: &Path, reference: &str) -> Result<Option<String>, Box<dyn Error>> {
+pub fn resolve(data: &Path, reference: &str) -> Result<Option<String>, Box<dyn Error>> {
     let index = data.join("oci/index.json");
     if !index.exists() {
         return Ok(None);
