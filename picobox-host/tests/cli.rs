@@ -1576,6 +1576,30 @@ fn snapshot_and_branch() {
     assert!(Env::open(&data, &id).is_err(), "a stopped environment is left");
 }
 
+/// `pbox stop` of a snapshot's name stops it: `pbox ps` lists it no more.
+#[test]
+fn a_snapshot_stops_by_name() {
+    let env = Stopping::run(&[&pinned("busybox")]);
+    let snapshot = Stopping::start(&["snapshot", &env]);
+    assert!(pbox(&["ps"]).contains(&*snapshot), "the snapshot isn't listed");
+    let stopped = pbox_command().args(["stop", &snapshot]).output().unwrap();
+    assert!(stopped.status.success(), "{}", String::from_utf8_lossy(&stopped.stderr));
+    assert!(!pbox(&["ps"]).contains(&*snapshot), "a stopped snapshot is listed");
+}
+
+/// `pbox branch --copies 3` of an environment makes three live copies,
+/// each answering an exec.
+#[test]
+fn an_environment_branches_into_copies() {
+    let env = Stopping::run(&[&pinned("busybox")]);
+    let names = pbox(&["branch", &env, "--copies", "3"]);
+    let copies: Vec<Stopping> = names.lines().map(|name| Stopping(name.to_owned())).collect();
+    assert_eq!(copies.len(), 3, "{names}");
+    for copy in &copies {
+        assert_eq!(pbox(&["exec", copy, "echo", "up"]), "up\n", "{}", copy.0);
+    }
+}
+
 /// A snapshot out of fds (its accept EMFILE) waits for one without
 /// spinning: a second of a branch waiting costs it little CPU, and the
 /// branch is answered once fds are there again.
