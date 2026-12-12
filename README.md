@@ -141,6 +141,13 @@ echo 'print(6 * 7)' | ./wl.sh run -i --record j.wl python:3-slim python3   # 42
 ./wl.sh run --net --record f.wl python:3-slim pip install six
 ./wl.sh replay f.wl
 
+# A live environment, as docker run -d and docker exec, which agent
+# harnesses drive: each command sees what the last left.
+id=$(./wl.sh run -d python:3-slim sleep 2h)
+./wl.sh exec -w /tmp $id sh -c 'echo hi > f'
+./wl.sh exec -w /tmp $id cat f                                # hi
+./wl.sh stop $id
+
 ./wl.sh run --profile python:3-slim pip --version             # also log where the kernel's time went
 ./wl.sh pull busybox:musl                                     # refresh a tag; prints the digest
 ```

@@ -304,6 +304,35 @@ any difference (another kernel, a changed image, a bug) stops the replay
 at the first output that differs. Outputs are not needed to replay, but
 storing them makes the check exact and the journal readable on its own.
 
+## Live environments (`crates/wl/src/env.rs`)
+
+Agent harnesses start a container and run many commands in it, as
+`docker run -d` and `docker exec` do, so `wl` takes the same arguments
+(`run -d --name -w --rm`, `exec -w -e`, `stop`, `rm -f`). `wl run -d`
+forks a process that boots the VM and listens on `data/run/<id>.sock`,
+and prints the id once the VM is up; the child lets go of the terminal at
+once, since harnesses read `docker run -d`'s output until it closes.
+
+The kernel knows nothing of this: the VM's program is a small POSIX `sh`
+script, the command server, which starts the environment's own command
+in the background (its output dropped, as `docker run -d` keeps it out of
+`exec`'s), then reads commands on its stdin and runs each in a subshell
+with stdin empty and stderr merged into stdout (what mini-swe-agent and
+SWE-bench's evaluator read). A command comes as lines (the directory, the
+argument count, the arguments, with `\` and newline escaped); after its
+output the script prints a random per-environment nonce and the exit
+code, which the host strips. `wl exec` sends a command over the socket
+and gets its output in chunks, then its exit code, which becomes its
+own; `-e` runs the command under `env`. So a command is the VM's stdin
+and its output the VM's output: `--record` journals an environment like
+any run, and `wl replay` replays it with no server at all.
+
+Commands run one at a time, in arrival order. While the server waits for
+the next one, the whole VM waits (a read of stdin is a call to the host),
+so nothing in the background runs between commands, and virtual time
+doesn't pass; a command a client gave up on (a harness's timeout) runs
+to its end, its output dropped.
+
 ## Profiling (`prof.rs`)
 
 The kernel counts calls and cycles (the host's cycle counter, which the
