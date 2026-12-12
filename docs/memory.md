@@ -84,7 +84,7 @@ and if the host runs out first, its OOM killer ends a process chosen by
 the whole host's load (not the same every run, and maybe another
 environment), where the guest running out ends this VM at the same
 instruction every run. Nothing yet makes `-m` the limit hit first (the
-question, 2026-11-06; left for later): a conservative default (to
+question, 2026-11-06; a known gap): a conservative default (to
 decide now that files count against `-m`: ruff's build); a warning when
 `-m` exceeds physical memory and the host has no swap or zswap
 (`/proc/meminfo`); each environment in its own cgroup, `memory.max` at
