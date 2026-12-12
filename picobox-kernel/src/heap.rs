@@ -34,10 +34,6 @@ const SMALL: usize = (PAGE.trailing_zeros() - SMALLEST.trailing_zeros() + 1) as 
 #[global_allocator]
 static HEAP: OneCpu<KernelHeap> = OneCpu(KernelHeap { .. });
 
-/// The heap's allocations so far, counted in debug builds only (0 in
-/// release): hot paths make none (memory.md), as the trace's lines show.
-pub static HEAP_ALLOCS: OneCpu<Cell<u64>> = OneCpu(Cell::new(0));
-
 /// The bytes of the heap's room handed out, its free blocks among them:
 /// /proc/meminfo's Slab, as the heap is outside RAM (`MemFree`).
 pub fn used() -> u64 {
@@ -56,9 +52,6 @@ pub fn left() -> u64 {
 // are cut once each, and the room's are handed out once each.
 unsafe impl GlobalAlloc for OneCpu<KernelHeap> {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        if cfg!(debug_assertions) {
-            HEAP_ALLOCS.update(|n| n + 1);
-        }
         let class = class(layout);
         let free = &self.free[class];
         let block = free.get();

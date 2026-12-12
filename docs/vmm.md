@@ -162,7 +162,7 @@ the kernel's console, sent only if the boot block's `console` (a bool) asks (`pb
 --console` shows it on stderr, so a program's output is its own, as under
 docker). The host can also stop the guest where it is about to run an address
 (`picobox_host::profile::probe`, on the vCPU `Vm::vcpu` hands it: the CPU's four breakpoint registers, set through KVM's guest
-debugging), or just after it writes a word (`watch`, a watchpoint in one of them). With a probe armed, KVM sends every debug exception to the VMM,
+debugging). With a probe armed, KVM sends every debug exception to the VMM,
 a program's own trap flag's too, and `run` returns each, `Ran::Debug`,
 for the host: `profile::debugged` injects a program's back into the guest,
 and the trace runs on past a probe's with its instruction run once (RF),

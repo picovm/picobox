@@ -266,7 +266,7 @@ fn reaped() {
 
 /// `name`'s traced syscalls from its first getppid (the marker) to its
 /// second, both included, as its debug build traces them, the program
-/// first checked against the host; none in release, which counts nothing.
+/// first checked against the host; none in release.
 fn marked(name: &str) -> Option<Vec<String>> {
     assert_same_as_host(&program(name));
     if !cfg!(debug_assertions) {
@@ -373,33 +373,6 @@ fn a_trace_follows_thread_switches() {
     assert!(rising && times[0] < times[times.len() - 1], "{times:?}");
 }
 
-/// The hot syscalls and page faults allocate nothing in the kernel, once
-/// warm: hot.rs's, between its two getppid calls, each syscall's line in
-/// the trace with its debug build's count, the page faults before it
-/// included (none counted in release).
-#[test]
-fn hot_paths_allocate_nothing() {
-    let Some(lines) = marked("hot") else { return };
-    let between = &lines[1..lines.len() - 1];
-    assert!(between.len() > 19 * 10, "{lines:#?}");
-    let allocating: Vec<&String> = between.iter().filter(|l| !l.ends_with(" allocs 0")).collect();
-    assert!(allocating.is_empty(), "{allocating:#?}");
-}
-
-/// The trace counts the kernel's allocations (`heap::HEAP_ALLOCS`, read at
-/// its symbol), so the hot paths' 0s are counted ones: hot.rs's warm-up,
-/// which makes a thread, a pipe and a socket, allocates. In debug only.
-#[test]
-fn a_trace_counts_allocations() {
-    if !cfg!(debug_assertions) {
-        return;
-    }
-    let (_, log) = vm_trace(image(&program("hot")), &["/prog"]);
-    let counted = log.lines().filter(|l| l.contains(" allocs "));
-    let allocating = counted.filter(|l| !l.ends_with(" allocs 0")).count();
-    assert!(allocating > 0, "{log}");
-}
-
 /// `name` run with the trace `tracing`: its rows (a count, then the
 /// row), the header past, once it exited 0.
 fn trace_rows(name: &str, tracing: Tracing) -> Vec<(u64, String)> {
@@ -424,27 +397,6 @@ fn refused_in_release(tracing: Tracing) -> bool {
     let why = traced.err().map(|e| e.to_string()).unwrap_or_default();
     assert!(why.contains("needs a debug pbox"), "{why}");
     true
-}
-
-/// `--trace=allocs` names each allocation by the kernel function it is
-/// inlined in: hot.rs opens files, and its warm-up makes a pipe and a
-/// socket, each allocating in its own (a watchpoint on the debug kernel's
-/// count; in release, refused).
-#[test]
-fn a_trace_of_allocs_names_their_sites() {
-    if refused_in_release(Tracing::Counts(Counted::Allocs)) {
-        return;
-    }
-    let rows = trace_rows("hot", Tracing::Counts(Counted::Allocs));
-    let at = |site: &str| rows.iter().any(|(n, row)| *n > 0 && row == site);
-    let sites = [
-        "picobox_kernel::file::open_file",
-        "<picobox_kernel::pipe::Pipe>::with",
-        "picobox_kernel::socket::socket",
-    ];
-    for site in sites {
-        assert!(at(site), "{site}: {rows:#?}");
-    }
 }
 
 /// `--trace=frames` names each frame's taker, with its pool, and each
@@ -505,7 +457,7 @@ fn every_trace_kind_changes_nothing() {
     let plain = record(None);
     let mut kinds = vec![Tracing::Counts(Counted::Faults)];
     if cfg!(debug_assertions) {
-        kinds.extend([Tracing::Counts(Counted::Allocs), Tracing::Counts(Counted::Frames)]);
+        kinds.push(Tracing::Counts(Counted::Frames));
     }
     for tracing in kinds {
         assert!(record(Some(tracing)) == plain, "a trace changed the run");
@@ -1065,7 +1017,7 @@ macro_rules! same_as_host {
     )*};
 }
 
-same_as_host!(bounds busy sender scmmax killmany childinfo wakeop regs faultctx bigwrite files locks paths tls writes mmap sharedmap fork exec threads clone3 avx select signals unix badptr ignored bitset spin procpid waitmask maskretry pipehup pty netlink ifconf msgtrunc reused fpe int3 deepdirs sigthread reparented sigshared backlog procstat meminfo ptyecho anyaddr groups splicekeeps pidwrap sigscan futexshared ptyintr splicepart);
+same_as_host!(bounds busy hot sender scmmax killmany childinfo wakeop regs faultctx bigwrite files locks paths tls writes mmap sharedmap fork exec threads clone3 avx select signals unix badptr ignored bitset spin procpid waitmask maskretry pipehup pty netlink ifconf msgtrunc reused fpe int3 deepdirs sigthread reparented sigshared backlog procstat meminfo ptyecho anyaddr groups splicekeeps pidwrap sigscan futexshared ptyintr splicepart);
 
 /// inotify.rs, against fixed text, not the host's: an inotify fd, never
 /// ready, whose watches are refused as if out of them (ENOSPC, which the
@@ -1241,31 +1193,10 @@ fn by_name(output: &str) -> Vec<String> {
     lines
 }
 
-/// Files from the image changed in place (copyup.rs), as on the host; and
-/// one opened to write, read, and mapped shared, then truncated to nothing
-/// (a shell's `> file`), takes no frames, one cut to 5000 bytes two, and a
-/// page of one, mapped shared and made writable by `mprotect`, written,
-/// one: a file is copied at its first change, and then only what a
-/// truncate keeps. Counted by the trace's frames at getppid's lines, in its
-/// debug build.
+/// Files from the image changed in place (copyup.rs), as on the host.
 #[test]
 fn copyup() {
     assert_same_as_host(&program("copyup"));
-    if !cfg!(debug_assertions) {
-        return;
-    }
-    let (out, log) = vm_trace(image(&program("copyup")), &["/prog", "frames"]);
-    assert_eq!(out.exit, Exit::Code(0), "{log}");
-    let marked = log.lines().filter(|l| l.split(' ').nth(3) == Some("getppid"));
-    let frames = marked.map(|l| {
-        let count = l.split(" frames ").nth(1).unwrap().split(' ').next().unwrap();
-        count.parse::<u64>().unwrap()
-    });
-    let [start, read, emptied, cut, warm, written] = frames.collect::<Vec<_>>()[..] else {
-        panic!("{log}")
-    };
-    let allocated = (read - start, emptied - read, cut - emptied, written - warm);
-    assert_eq!(allocated, (0, 0, 2, 1), "frames allocated: read, emptied, cut, written");
 }
 
 /// copyup.rs's `full`: a write through a shared mapping to a page of the

@@ -12,9 +12,8 @@
 //! no instruction is added: a traced run is the run, its journal the same.
 //! The addresses are the kernel's symbols, found when it is built
 //! (build.rs). Or, summed up (`--trace=summary`), a row per syscall at the
-//! end. Or another kind, one a run: the heap's allocations, frames allocated
-//! and freed, or page faults, each a row summed at the end by what
-//! caused it (`Counted`). And where a failed run's guest was (`report`).
+//! end. Or another kind, one a run: frames allocated and freed, or page
+//! faults, each a row summed at the end by what caused it (`Counted`). And where a failed run's guest was (`report`).
 //! docs/debugging.md has them all.
 
 use crate::Vm;
@@ -54,13 +53,6 @@ const MONOTONIC_NS: u64 = address(env!("PICOBOX_MONOTONIC_NS"));
 const TASKS: u64 = address(env!("PICOBOX_TASKS"));
 /// Where the kernel switches threads, `reschedule`.
 const RESCHEDULE: u64 = address(env!("PICOBOX_RESCHEDULE"));
-/// The kernel's debug counters (frames allocated, heap allocations): only
-/// there in a debug build.
-const COUNTERS: Option<(u64, u64)> =
-    match (option_env!("PICOBOX_FRAMES_ALLOCATED"), option_env!("PICOBOX_HEAP_ALLOCS")) {
-        (Some(frames), Some(allocs)) => Some((address(frames), address(allocs))),
-        _ => None,
-    };
 /// Where a frame is allocated, `frame::try_alloc`, and where one is freed,
 /// `Frames::push`: only in a debug build, as release inlines them.
 const FRAME_POINTS: Option<[u64; 2]> =
@@ -94,8 +86,8 @@ pub fn name(nr: u64) -> String {
 
 /// What a trace writes: a line per syscall, or, at the run's end, a
 /// count and the instructions per syscall (`pbox run --trace=summary`);
-/// or, at the end, the rows of a kind that counts (`--trace=allocs`,
-/// `frames`, `faults`).
+/// or, at the end, the rows of a kind that counts (`--trace=frames`,
+/// `faults`).
 pub enum Tracing {
     Lines,
     Summary,
@@ -104,10 +96,6 @@ pub enum Tracing {
 
 /// What a counting trace counts, a row per what caused it.
 pub enum Counted {
-    /// The heap's allocations, by the kernel function each is inlined
-    /// in: a watchpoint on the debug kernel's count (`COUNTERS`), whose
-    /// trap is just past the count's write, in that function.
-    Allocs,
     /// Frames allocated, by caller and pool, and freed, by caller (`FRAME_POINTS`).
     Frames,
     /// Page faults, by where, the CPU's mode, the access, and whether the
@@ -124,8 +112,7 @@ pub enum Counted {
 /// negative; "wait" if it must wait, as each retry is a line of its own),
 /// and the guest's instructions from entry to there ("ins", perf's
 /// `instructions:G`: the kernel's work for it, and in a switch the next
-/// thread's too, up to `reschedule`); in a debug build the frames allocated
-/// so far and the heap allocations since the previous line.
+/// thread's too, up to `reschedule`).
 ///
 /// A line is written where the syscall is over and its thread goes on
 /// (`handle_syscall`'s return), or, if the kernel switches threads first,
@@ -145,12 +132,11 @@ enum Kind {
     Rows(Rows),
 }
 
-/// The syscall entered and not yet written, the heap's count at the last
-/// line, the counter of guest instructions, and, summing up, each name's
-/// lines and instructions in place of the lines.
+/// The syscall entered and not yet written, the counter of guest
+/// instructions, and, summing up, each name's lines and instructions in
+/// place of the lines.
 struct Syscalls {
     pending: Option<Entry>,
-    allocs_before: u64,
     instructions: File,
     summary: Option<BTreeMap<String, (u64, u64)>>,
 }
@@ -172,7 +158,6 @@ impl<'a> Trace<'a> {
             Tracing::Summary => Some(BTreeMap::new()),
             Tracing::Counts(counted) => {
                 match counted {
-                    Counted::Allocs => watch(vm, debug_only(COUNTERS, "allocs")?.1)?,
                     Counted::Frames => probe(vm, &debug_only(FRAME_POINTS, "frames")?)?,
                     Counted::Faults => probe(vm, &[PAGE_FAULT_STUB])?,
                 }
@@ -182,7 +167,7 @@ impl<'a> Trace<'a> {
         };
         probe(vm, &[HANDLE_SYSCALL])?;
         let instructions = counter(0)?;
-        let syscalls = Syscalls { pending: None, allocs_before: 0, instructions, summary };
+        let syscalls = Syscalls { pending: None, instructions, summary };
         Ok(Trace { kind: Kind::Syscalls(syscalls), out })
     }
 
@@ -218,7 +203,7 @@ impl<'a> Trace<'a> {
             let (lines, sum) = summary.entry(name(entry.nr)).or_default();
             *lines += 1;
             *sum += spent;
-        } else if let Some(line) = line(vm, &entry, frame, spent, &mut syscalls.allocs_before) {
+        } else if let Some(line) = line(vm, &entry, frame, spent) {
             writeln!(self.out, "{line}")?;
         }
         Ok(())
@@ -232,7 +217,6 @@ impl<'a> Trace<'a> {
             Kind::Syscalls(syscalls) => syscalls.summary,
             Kind::Rows(rows) => {
                 let header = match rows.counted {
-                    Counted::Allocs => "allocs site",
                     Counted::Frames => "frames caller what",
                     Counted::Faults => "faults where mode access page",
                 };
@@ -250,12 +234,10 @@ impl<'a> Trace<'a> {
 
 impl Rows {
     /// `Trace::hit`'s, `regs` the vCPU's at the probe `at`: its row
-    /// counted. A watchpoint's trap is past its write; an instruction
-    /// probe's instruction runs on resuming (RF).
+    /// counted; the probe's instruction runs on resuming (RF).
     fn hit(&mut self, vm: &Vm, at: u64, mut regs: kvm_regs) -> Result<(), Box<dyn Error>> {
         let function = |addr| symbols::function(&self.symbols, addr).unwrap_or("?");
         let row = match self.counted {
-            Counted::Allocs => function(regs.rip).to_string(),
             Counted::Frames => {
                 let caller = word(vm, regs.rsp).map_or("?", function);
                 let [take, _] = FRAME_POINTS.unwrap();
@@ -269,10 +251,8 @@ impl Rows {
             }
             Counted::Faults => fault(vm, regs.rsp)?,
         };
-        if !matches!(self.counted, Counted::Allocs) {
-            regs.rflags |= RFLAGS_RF;
-            vm.vcpu().set_regs(&regs)?;
-        }
+        regs.rflags |= RFLAGS_RF;
+        vm.vcpu().set_regs(&regs)?;
         *self.counts.entry(row).or_default() += 1;
         Ok(())
     }
@@ -329,9 +309,8 @@ fn entry(vm: &Vm, frame: u64, index: usize, instructions: u64) -> Option<Entry> 
 }
 
 /// `entry`'s line, its result in the frame at `frame`, `spent` guest
-/// instructions after its entry; `allocs_before` is the heap allocations
-/// at the last line.
-fn line(vm: &Vm, entry: &Entry, frame: u64, spent: u64, allocs_before: &mut u64) -> Option<String> {
+/// instructions after its entry.
+fn line(vm: &Vm, entry: &Entry, frame: u64, spent: u64) -> Option<String> {
     let Entry { index, thread, rip, nr, args: [a0, a1, a2], .. } = *entry;
     let result = reg(vm, frame, RAX)? as i64;
     let result = match result {
@@ -342,15 +321,7 @@ fn line(vm: &Vm, entry: &Entry, frame: u64, spent: u64, allocs_before: &mut u64)
     };
     let time = word(vm, MONOTONIC_NS)?;
     let name = name(nr);
-    let mut line =
-        format!("{index} {time} {thread} {name} {a0:#x} {a1:#x} {a2:#x} = {result} ins {spent}");
-    if let Some((frames, allocs)) = COUNTERS {
-        let allocs = word(vm, allocs)?;
-        let frames = word(vm, frames)?;
-        line += &format!(" frames {frames} allocs {}", allocs.wrapping_sub(*allocs_before));
-        *allocs_before = allocs;
-    }
-    Some(line)
+    Some(format!("{index} {time} {thread} {name} {a0:#x} {a1:#x} {a2:#x} = {result} ins {spent}"))
 }
 
 /// A debug kernel's `points` for the trace `kind`, or why there are none.
@@ -641,22 +612,6 @@ pub fn probe(vm: &Vm, addrs: &[u64]) -> io::Result<()> {
         debug.arch.debugreg[i] = *addr;
         debug.arch.debugreg[7] |= 1 << (2 * i); // enabled, to run (RW and LEN 0)
     }
-    Ok(vm.vcpu().set_guest_debug(&debug)?)
-}
-
-/// Stop `Vm::run` (`Ran::Debug`) just after each guest write to the word
-/// at `addr` (8-aligned), at the next instruction: a watchpoint, in the
-/// first breakpoint register, with no change to what the guest does.
-fn watch(vm: &Vm, addr: u64) -> io::Result<()> {
-    const ENABLED: u64 = 1;
-    const ON_WRITES: u64 = 0b01 << 16; // DR7's RW0
-    const EIGHT_BYTES: u64 = 0b10 << 18; // its LEN0
-    let mut debug = kvm_guest_debug {
-        control: KVM_GUESTDBG_ENABLE | KVM_GUESTDBG_USE_HW_BP,
-        ..Default::default()
-    };
-    debug.arch.debugreg[0] = addr;
-    debug.arch.debugreg[7] = ENABLED | ON_WRITES | EIGHT_BYTES;
     Ok(vm.vcpu().set_guest_debug(&debug)?)
 }
 

@@ -71,9 +71,9 @@ fn main() {
     // Where the kernel's trace probes (src/profile.rs): the addresses of
     // symbols, by their demangled paths.
     let symbols = symbols::symbols(section(symtab), section(strtab));
-    // The debug counters, and the frames' take and free (the release
-    // kernel inlines them), only where a debug kernel has them; the others
-    // always (profile.rs's `env!` stops the build without one).
+    // The frames' take and free (the release kernel inlines them), only
+    // where a debug kernel has them; the others always (profile.rs's
+    // `env!` stops the build without one).
     for (env, path) in [
         ("HANDLE_SYSCALL", "picobox_kernel::handle_syscall"),
         ("MONOTONIC_NS", "picobox_kernel::time::CLOCK"),
@@ -82,8 +82,6 @@ fn main() {
         ("EXCEPTION_STUBS", "picobox_kernel::arch::exception_stubs"),
         ("TRY_ALLOC", "picobox_kernel::frame::try_alloc"),
         ("FRAMES_PUSH", "<picobox_kernel::frame::Frames>::push"),
-        ("FRAMES_ALLOCATED", "picobox_kernel::frame::FRAMES_ALLOCATED"),
-        ("HEAP_ALLOCS", "picobox_kernel::heap::HEAP_ALLOCS"),
     ] {
         if let Some(symbol) = symbols.iter().find(|s| s.name == path) {
             println!("cargo:rustc-env=PICOBOX_{env}={}", symbol.addr);

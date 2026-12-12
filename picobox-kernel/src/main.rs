@@ -62,7 +62,7 @@ use picobox_abi::*;
 /// with no rule to keep (an `Unchecked` field in such a struct keeps
 /// `Unchecked`'s). The other kind is `Unchecked`.
 /// Transparent, so a static's address is its `T`'s: the host's trace reads
-/// `CLOCK` and the debug counters there (picobox-host/src/profile.rs).
+/// `CLOCK` there (picobox-host/src/profile.rs).
 #[repr(transparent)]
 pub struct OneCpu<T>(pub T);
 

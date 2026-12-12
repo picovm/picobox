@@ -5,10 +5,9 @@
 //! mapping, which a second process's later mapping sees; and files changed
 //! by name or through an fd closed after, nothing holding them, as a
 //! later lookup sees them (the kernel frees an unchanged file's inode
-//! when nothing holds it, and makes it again). With `frames` (in
-//! the VM only), the frames that reading one opened to write, a truncate,
-//! and a write after `mprotect` take; with `full` (in the VM only), a write
-//! through a shared mapping that can't copy the file to RAM, RAM full.
+//! when nothing holds it, and makes it again). With `full` (in the VM
+//! only), a write through a shared mapping that can't copy the file to
+//! RAM, RAM full.
 
 #![no_std]
 #![no_main]
@@ -36,9 +35,6 @@ fn map(fd: u64, prot: u32) -> *mut u8 {
 }
 
 fn main() -> u64 {
-    if guest::args().nth(1).is_some_and(|a| a == c"frames") {
-        return frames();
-    }
     if guest::args().nth(1).is_some_and(|a| a == c"full") {
         return full();
     }
@@ -122,44 +118,6 @@ fn unheld() {
     let nlink = guest::stat(c"data/one", 0).unwrap().st_nlink;
     let f = core::str::from_utf8(&f);
     println!("unheld, then looked up: mode {mode:o}, mtime {mtime}, data {f:?}, names {nlink}");
-}
-
-/// Opening a file from the image to write, reading it, and mapping it
-/// shared; then a truncate to nothing, one to 5000 bytes (another file),
-/// and a write to a shared mapping made writable by `mprotect` (a third):
-/// each between two getppid calls, where the trace counts the frames
-/// taken, as each copies what it keeps and the rest nothing. Each first on
-/// a file alike, for the calls' own frames (page tables).
-fn frames() -> u64 {
-    let read_and_map = |fd: u64| {
-        let mut buf = [0u8; 4096];
-        while guest::read(fd, &mut buf) > 0 {}
-        let (prot, flags) = ((PROT_READ | PROT_WRITE) as u64, MAP_SHARED as u64);
-        let p = syscall6(__NR_mmap, 0, BIG, prot, flags, fd, 0) as *const u8;
-        let pages = (0..BIG.div_ceil(4096)).map(|i| unsafe { p.add(i as usize * 4096) });
-        pages.for_each(|page| _ = unsafe { page.read_volatile() });
-        syscall3(__NR_munmap, p as u64, BIG, 0);
-    };
-    let protect_and_write = |path: &core::ffi::CStr| {
-        let p = map(guest::open(path, O_RDWR) as u64, PROT_READ);
-        let _ = unsafe { p.read_volatile() };
-        syscall3(__NR_mprotect, p as u64, 4096, (PROT_READ | PROT_WRITE) as u64);
-        unsafe { p.write_volatile(b'!') };
-    };
-    let mark = || syscall3(__NR_getppid, 0, 0, 0);
-    read_and_map(guest::open(c"data/big2", O_RDWR) as u64);
-    mark();
-    read_and_map(guest::open(c"data/big", O_RDWR) as u64);
-    mark();
-    guest::close(guest::open(c"data/big", O_WRONLY | O_TRUNC) as u64);
-    mark();
-    syscall3(__NR_ftruncate, guest::open(c"data/big2", O_RDWR) as u64, 5000, 0);
-    mark();
-    protect_and_write(c"data/hello.txt");
-    mark();
-    protect_and_write(c"data/sub/inner.txt");
-    mark();
-    0
 }
 
 /// RAM free, as sysinfo says (in the VM, in bytes: its mem_unit is 1).

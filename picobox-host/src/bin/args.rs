@@ -7,7 +7,7 @@ use std::process;
 
 pub const USAGE: &str = "usage: pbox pull <image> | pbox load <image> (docker save's, on stdin) | pbox gc [--dry-run] [--blobs] [<image>...]
        pbox build [-t <image>] [-f <Dockerfile>] [--build-arg K=V]... [--no-cache] [-m <size>] <context> | pbox build --replay sha256:<hex>
-       pbox run [-i] [-d] [--publish <127.x.y.z> | --no-publish] [--console] [--trace[=syscalls|summary|allocs|frames|faults]] [--stat[=json]] [--name <name>] [-w <dir>] [-e K=V]... [-m <size>]
+       pbox run [-i] [-d] [--publish <127.x.y.z> | --no-publish] [--console] [--trace[=syscalls|summary|frames|faults]] [--stat[=json]] [--name <name>] [-w <dir>] [-e K=V]... [-m <size>]
                 [--journal <file>] [--sample <samples>] [--entrypoint <cmd>] [--end-with <pid>] <image> [args]...
        pbox exec [-i] [-t] [-u <user>[:<group>]] [-w <dir>] [-e K=V]... [--index <file>] [--stat[=json]] <name> <cmd>...
        pbox snapshot <name> (a live environment to a snapshot: read-only, point in time, copy-on-write, in memory)
@@ -17,7 +17,7 @@ pub const USAGE: &str = "usage: pbox pull <image> | pbox load <image> (docker sa
        pbox branch <file> | pbox branch <journal> --at <index> [--end-with <pid>] (a restore or a replay, branched, the snapshot then stopped)
        pbox image <name> <image> | pbox cp <name>:<path> <dest>
        pbox stop <name> | pbox rm -f <name> | pbox ps [--json] (or ls)
-       pbox replay [--console] [--trace[=syscalls|summary|allocs|frames|faults]] [--stat[=json]] [--sample <samples>] <journal>
+       pbox replay [--console] [--trace[=syscalls|summary|frames|faults]] [--stat[=json]] [--sample <samples>] <journal>
        pbox report <samples> (its kernel functions, of a run's or replay's --sample)
        pbox journal [-v] <file> | pbox journal --flatten <file>
        pbox --version (the commit it was built from, -dirty if with uncommitted changes)";

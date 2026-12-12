@@ -24,10 +24,10 @@
 //! (abi's `HUGE_PAGES`).
 //! docs/memory.md says why each is so.
 
+use crate::Unchecked;
 use crate::arch::phys;
-use crate::{OneCpu, Unchecked};
 use core::ops::Range;
-use core::{cell::Cell, mem, slice};
+use core::{mem, slice};
 use picobox_abi::*;
 
 pub const PAGE: u64 = picobox_abi::PAGE_SIZE;
@@ -100,12 +100,6 @@ struct Frames {
 /// fails as out of memory.
 static RAM: Unchecked<Frames> = Unchecked::new(Frames { pages: &mut [], frames: &mut [], .. });
 const _: () = assert!(size_of::<u32>() == FRAME_BYTES as usize);
-
-/// The frames `try_alloc` allocated so far, counted
-/// in debug builds only (0 in release), for the host's syscall trace (`picobox-host/src/profile.rs`),
-/// whose lines the copyup test counts: a truncate of a file from the
-/// image copies only what it keeps (files.md).
-pub static FRAMES_ALLOCATED: OneCpu<Cell<u64>> = OneCpu(Cell::new(0));
 
 impl Frames {
     /// A frame freed at `end`, from its list's first page; zeroed if
@@ -262,9 +256,6 @@ pub fn alloc(pool: Pool, zero: bool) -> u64 {
 /// untouched one, else (the ends met) one freed at the other end; none
 /// once RAM is all used.
 pub fn try_alloc(pool: Pool, zero: bool) -> Option<u64> {
-    if cfg!(debug_assertions) {
-        FRAMES_ALLOCATED.update(|n| n + 1);
-    }
     let end = if pool == Pool::Program { TOP } else { BOTTOM };
     // Its ref count is 0 (one holder) either way: never written, or its
     // link set back as it is allocated.
