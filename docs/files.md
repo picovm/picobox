@@ -337,9 +337,11 @@ discipline first: typed `\r` read as `\n`, echo, ^C (`VINTR`; 0 is
 none, a NUL typed as itself) as SIGINT to the foreground group (TIOCSPGRP, a negative one `EINVAL`; TIOCSCTTY sets
 it to the caller's), and
 shown `\n` as `\r\n`. Termios and the window size are kept for programs
-to read back. The terminal closed, the master reads `EIO`; the master
-closed, the terminal reads the end and writes `EIO`. What is faked is
-in the known differences from Linux. TIOCSCTTY makes the terminal the caller's controlling
+to read back; a resize (TIOCSWINSZ) signals the foreground group
+SIGWINCH, so a tmux pane's program redraws. The terminal closed, the
+master reads `EIO`; the master closed, the terminal reads the end and
+writes `EIO`. What is faked is a known difference from Linux. TIOCSCTTY makes the
+terminal the caller's controlling
 one, inherited at fork and cleared by setsid; /dev/tty (5:0) opens it,
 `ENXIO` with none.
 
