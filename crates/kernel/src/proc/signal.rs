@@ -3,6 +3,7 @@
 //! process.
 
 use super::*;
+use alloc::collections::BTreeMap;
 
 /// A thread's stack for handlers (sigaltstack's stack_t): none at first
 /// (SS_DISABLE).
@@ -127,7 +128,10 @@ const FRAME: u64 = 8 + UCONTEXT + 128;
 pub fn deliver(frame: &mut TrapFrame) {
     let t = cur();
     let ready = t.pending & !t.sigmask;
-    if ready == 0 {
+    // Just switched to, at a syscall that blocked: it runs again first, as
+    // Linux checks again before it gives EINTR (a child's exit both ends
+    // wait4 and sends SIGCHLD); blocking again, it gets the signal then.
+    if ready == 0 || t.retry && t.blocked.is_none() {
         return;
     }
     let sig = ready.trailing_zeros() + 1;
@@ -158,6 +162,42 @@ fn run(frame: &mut TrapFrame, sig: u32) {
     // first syscall (Go's rt_sigreturn) would end with its result.
     if let Some(ret) = t.woken.take() {
         frame.finish_syscall(ret.unwrap_or_else(|e| -(e as i64) as u64));
+        t.retry = false;
+    }
+    // Blocked in a syscall that would run again: Linux ends it, EINTR,
+    // unless the handler asks it restarted (SA_RESTART) and it isn't a wait
+    // for a signal, a poll, or a sleep (pause would wait on forever).
+    if core::mem::take(&mut t.retry) {
+        (t.wait, t.blocked) = (None, None);
+        let nr = frame.rax as u32;
+        let waits = matches!(
+            nr,
+            __NR_pause
+                | __NR_rt_sigsuspend
+                | __NR_poll
+                | __NR_ppoll
+                | __NR_select
+                | __NR_pselect6
+                | __NR_epoll_wait
+                | __NR_epoll_pwait
+                | __NR_nanosleep
+                | __NR_clock_nanosleep
+        );
+        if flags & SA_RESTART as u64 == 0 || waits {
+            // A sleep tells what was left (nanosleep's rem; clock_nanosleep's
+            // for a relative time).
+            let [_, flags, _, rem, ..] = frame.args();
+            let rem = match nr {
+                __NR_nanosleep => flags,
+                __NR_clock_nanosleep if flags as u32 & TIMER_ABSTIME == 0 => rem,
+                _ => 0,
+            };
+            if let Some(when) = t.timeout.take() {
+                let left = when.saturating_sub(time::now());
+                crate::write_u64s(rem, &[left / 1_000_000_000, left % 1_000_000_000]);
+            }
+            frame.finish_syscall(-(EINTR as i64) as u64);
+        }
     }
     let old_mask = t.suspend_mask.take().unwrap_or(t.sigmask);
     let mut cpu = Cpu::default();
@@ -224,9 +264,7 @@ pub fn rt_sigreturn(frame: &mut TrapFrame) -> Result<u64> {
 
 pub fn sigaltstack(new: u64, old: u64) -> Result<u64> {
     let t = cur();
-    if old != 0 {
-        user_bytes_mut(old, 24).copy_from_slice(&t.sigaltstack.0);
-    }
+    crate::write_u64s(old, &u64s(&t.sigaltstack.0));
     if new != 0 {
         t.sigaltstack.0.copy_from_slice(user_bytes(new, 24));
     }
@@ -277,10 +315,11 @@ fn send(pid: u32, sig: u32, tid: Option<u32>) -> Option<usize> {
     let t = &mut list[i];
     t.pending |= bit(sig);
     // A thread waiting in a futex (tokio's, for its self-pipe's reader) or
-    // asleep runs the handler (or ends), then the syscall again, from the
-    // start; one blocked looks again.
+    // asleep stops waiting, for the handler (or its end): its syscall ends
+    // EINTR or runs again (`run`), keeping its deadline; one blocked looks
+    // again.
     if t.wait.take().is_some() {
-        (t.timeout, t.blocked) = (None, None);
+        t.blocked = None;
     }
     event();
     Some(i)
@@ -303,36 +342,116 @@ pub fn sigpipe(ret: Result<u64>) -> Result<u64> {
     ret
 }
 
+/// Each process's real-time timer (setitimer's ITIMER_REAL, alarm), by
+/// pid: when it next fires, in virtual time, and its interval. A fork's
+/// child has none; exec keeps it, as on Linux.
+static TIMERS: Global<BTreeMap<u32, (u64, u64)>> = Global::new(BTreeMap::new());
+
+/// What is left of the current process's timer, and its interval.
+fn timer() -> (u64, u64) {
+    let left = |(when, interval): &(u64, u64)| (when.saturating_sub(time::now()), *interval);
+    TIMERS.get().get(&cur().pid).map_or((0, 0), left)
+}
+
+fn arm(value: u64, interval: u64) {
+    match value {
+        0 => _ = TIMERS.get().remove(&cur().pid),
+        _ => _ = TIMERS.get().insert(cur().pid, (time::now().saturating_add(value), interval)),
+    }
+}
+
+/// struct itimerval: the interval, then the value, as timevals.
+fn itimerval(addr: u64, (left, interval): (u64, u64)) {
+    let tv = |ns: u64| [ns / 1_000_000_000, ns % 1_000_000_000 / 1000];
+    crate::write_u64s(addr, &[tv(interval), tv(left)].concat());
+}
+
+/// ITIMER_REAL's SIGALRM comes in virtual time; ITIMER_VIRTUAL's and
+/// ITIMER_PROF's never do, as CPU time isn't counted.
+pub fn setitimer(which: u64, new: u64, old: u64) -> Result<u64> {
+    if which > 2 {
+        return Err(EINVAL);
+    }
+    itimerval(old, if which == 0 { timer() } else { (0, 0) });
+    if which == 0 && new != 0 {
+        let [is, ius, vs, vus] = u64s(user_bytes(new, 32))[..] else { unreachable!() };
+        if ius >= 1_000_000 || vus >= 1_000_000 {
+            return Err(EINVAL);
+        }
+        let ns = |s: u64, us: u64| s.saturating_mul(1_000_000_000).saturating_add(us * 1000);
+        arm(ns(vs, vus), ns(is, ius));
+    }
+    Ok(0)
+}
+
+/// alarm: the seconds left of the timer before, rounded up.
+pub fn alarm(secs: u64) -> Result<u64> {
+    let (left, _) = timer();
+    arm(secs as u32 as u64 * 1_000_000_000, 0);
+    Ok(left.div_ceil(1_000_000_000))
+}
+
+/// Wait until a signal comes (pause).
+pub fn pause() -> Result<u64> {
+    let t = cur();
+    if t.pending & !t.sigmask == 0 { Err(BLOCK) } else { Err(EINTR) }
+}
+
+/// SIGALRM for each timer due; it fires again after its interval, if any.
+pub(super) fn fire_timers() {
+    let now = time::now();
+    if next_timer().is_none_or(|when| when > now) {
+        return; // on every syscall: mostly no timer at all
+    }
+    let due: Vec<u32> =
+        TIMERS.get().iter().filter(|(_, t)| t.0 <= now).map(|(&pid, _)| pid).collect();
+    for pid in due {
+        // One no thread takes (ignored, or pid 1's default) fires no more.
+        let taken = send(pid, SIGALRM, None).is_some();
+        let timers = TIMERS.get();
+        match timers.get_mut(&pid) {
+            Some((when, interval)) if taken && *interval > 0 => *when += *interval,
+            _ => _ = timers.remove(&pid),
+        }
+    }
+}
+
+/// A process's timer goes with it.
+pub(super) fn drop_timer(pid: u32) {
+    TIMERS.get().remove(&pid);
+}
+
+/// When the next timer fires.
+pub(super) fn next_timer() -> Option<u64> {
+    TIMERS.get().values().map(|t| t.0).min()
+}
+
 /// kill: a signal for a process (pid > 0: process groups aren't kept, and
 /// one holding every process would take in pid 1 and the harness's shell,
 /// so a group is ESRCH). Signal 0 only checks it is there (a zombie still
 /// is).
 pub fn kill(pid: u64, sig: u64) -> Result<u64> {
-    let (pid, sig) = (pid as i32, sig as u32);
-    if sig > 64 {
-        return Err(EINVAL);
-    }
-    let procs = PROCS.get();
-    let there = procs.list.iter().any(|t| t.tid == t.pid && t.pid as i32 == pid);
-    if pid <= 0 || !there {
+    let there = PROCS.get().list.iter().any(|t| t.tid == t.pid && t.pid as i32 == pid as i32);
+    if pid as i32 <= 0 || !there {
         return Err(ESRCH);
     }
-    if sig != 0 {
-        send(pid as u32, sig, None);
-    }
-    Ok(0)
+    signal_to(pid as u32, sig, None)
 }
 
 /// tgkill and tkill: a signal for one thread (glibc's raise and abort).
 pub fn tkill(tid: u64, sig: u64) -> Result<u64> {
-    let sig = sig as u32;
-    if sig > 64 {
-        return Err(EINVAL);
-    }
     let t = PROCS.get().list.iter().find(|t| t.tid == tid as u32 && !t.exited);
-    let pid = t.ok_or(ESRCH)?.pid;
-    if sig != 0 {
-        send(pid, sig, Some(tid as u32));
+    signal_to(t.ok_or(ESRCH)?.pid, sig, Some(tid as u32))
+}
+
+/// Signal 0 only checks the target is there; one past 64 is EINVAL.
+fn signal_to(pid: u32, sig: u64, tid: Option<u32>) -> Result<u64> {
+    match sig {
+        65.. => Err(EINVAL),
+        0 => Ok(0),
+        _ => {
+            send(pid, sig as u32, tid);
+            Ok(0)
+        }
     }
-    Ok(0)
 }

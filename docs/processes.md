@@ -94,9 +94,9 @@ all. `rt_sigsuspend` waits until one comes, as busybox sh's `wait` does
 for SIGCHLD. `ppoll`, `pselect6`, and `epoll_pwait` wait with the mask they
 are given the same way (`proc::masked`: GNU make lets SIGCHLD in only
 while it waits for a job). A thread the signal goes to while it waits in a futex or
-sleeps stops waiting, runs the handler, and makes the syscall again
-(tokio's runtime waits so while its self-pipe's reader waits for the
-handler). One woken from a wait ends that syscall before the handler
+sleeps stops waiting, for the handler (tokio's runtime waits so while
+its self-pipe's reader waits for the handler); its syscall then ends or
+runs again as below. One woken from a wait ends that syscall before the handler
 runs, so that the handler's first syscall (Go's `rt_sigreturn`) doesn't
 end with its result.
 
@@ -123,6 +123,17 @@ one of the process's and doesn't block it, else to one that doesn't, and
 stops a futex wait or a sleep as for SIGCHLD; with no handler, a signal
 whose default is to end the process ends it when one of its threads next
 runs, with that signal as its wait status (SIGKILL always does), but pid
-1, which Linux spares as a namespace's init. There are no timers
-(`alarm`, `setitimer`, `timer_create`) yet. A write with no reader left
+1, which Linux spares as a namespace's init. A write with no reader left
 sends SIGPIPE to the writer (`files.md`).
+
+A handler that comes while its thread is blocked in a syscall ends the
+syscall, EINTR (a sleep writing what was left), as Linux does, after the
+syscall has looked once more (a child's exit both ends `wait4` and sends
+SIGCHLD: `wait4` returns the child), unless the handler asks it restarted
+(`SA_RESTART`) and it isn't `pause`, `rt_sigsuspend`, a poll, or a sleep,
+which run again otherwise and would wait on. Timers: `setitimer`'s and
+`alarm`'s real-time timer is a deadline in virtual time per process,
+with its interval (`signal::fire_timers` sends SIGALRM; the scheduler
+jumps time to the next one when every thread waits), and `pause` waits
+for a signal; `ITIMER_VIRTUAL` and `ITIMER_PROF` never fire, CPU time
+not being counted, and `timer_create` isn't there.

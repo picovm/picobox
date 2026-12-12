@@ -22,8 +22,8 @@ use linux_raw_sys::general::*;
 mod signal;
 use signal::{Actions, AltStack, sigchld};
 pub use signal::{
-    deliver, fault, kill, masked, rt_sigaction, rt_sigprocmask, rt_sigreturn, rt_sigsuspend,
-    sigaltstack, sigpipe, tkill,
+    alarm, deliver, fault, kill, masked, pause, rt_sigaction, rt_sigprocmask, rt_sigreturn,
+    rt_sigsuspend, setitimer, sigaltstack, sigpipe, tkill,
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -61,6 +61,9 @@ struct Thread {
     timeout: Option<u64>,
     /// What the blocked syscall returns when retried, once woken.
     woken: Option<Result<u64>>,
+    /// Its frame is at a syscall that blocked, to run again (a handler
+    /// that comes first ends it, EINTR, or not: see signal::run).
+    retry: bool,
     /// Gave the CPU away (sched_yield): others go first.
     yielded: bool,
     /// Syscalls since it was switched to (see `SLICE`).
@@ -103,8 +106,9 @@ impl Thread {
     fn runnable(&self, events: u64) -> bool {
         !self.exited
             && self.vfork_child.is_none()
-            && self.wait.is_none()
-            && self.blocked.is_none_or(|b| b < events)
+            // A signal for it ends its wait, or not (signal::run).
+            && (self.pending & !self.sigmask != 0
+                || self.wait.is_none() && self.blocked.is_none_or(|b| b < events))
     }
 }
 
@@ -266,9 +270,10 @@ pub fn set_timeout(timeout: Option<u64>) {
     t.timeout = t.timeout.or(timeout);
 }
 
-/// The current thread's syscall is done: no wait to end.
+/// The current thread's syscall ended (not to run again): no wait.
 pub fn clear_timeout() {
-    cur().timeout = None;
+    let t = cur();
+    (t.timeout, t.retry) = (None, false);
 }
 
 /// Whether the current thread's poll timed out: its retry looks once
@@ -285,7 +290,8 @@ pub fn woken() -> Option<Result<u64>> {
 /// The current thread's syscall must wait; it runs again later.
 pub fn block(frame: &mut TrapFrame) {
     frame.restart_syscall();
-    cur().blocked = Some(PROCS.get().events);
+    let t = cur();
+    (t.blocked, t.retry) = (Some(PROCS.get().events), true);
 }
 
 /// A thread that never blocks lets the others run after this many
@@ -303,6 +309,7 @@ const SLICE: u32 = 1000;
 /// lets a sleeper wake).
 pub fn reschedule(frame: &mut TrapFrame) {
     let procs = PROCS.get();
+    signal::fire_timers();
     for t in procs.list.iter_mut().filter(|t| t.timeout.is_some_and(|w| w <= time::now())) {
         time_out(t);
     }
@@ -334,7 +341,9 @@ pub fn reschedule(frame: &mut TrapFrame) {
         // Not a killed process's threads.
         let live = procs.list.iter().enumerate().filter(|(_, t)| !t.exited);
         let earliest = live.filter_map(|(i, t)| Some((t.timeout?, i))).min();
-        let left = earliest.map(|(when, _)| when.saturating_sub(time::now()));
+        let timer = signal::next_timer();
+        let soonest = [earliest.map(|(when, _)| when), timer].into_iter().flatten().min();
+        let left = soonest.map(|when| when.saturating_sub(time::now()));
         // A yielding thread only looks: it may be waiting on no socket.
         let wait = if yielded { Some(0) } else { left };
         let before_wait = procs.events;
@@ -343,6 +352,12 @@ pub fn reschedule(frame: &mut TrapFrame) {
             if procs.events != before_wait {
                 continue; // a socket is ready
             }
+        }
+        // A timer first: time jumps to it, and its signal may wake someone.
+        if let Some(when) = timer.filter(|&t| earliest.is_none_or(|(w, _)| t <= w)) {
+            time::jump_to(when);
+            signal::fire_timers();
+            continue;
         }
         let Some((when, i)) = earliest else {
             if yielded {
@@ -553,6 +568,7 @@ fn end_threads(which: impl Fn(&Thread) -> bool) {
 /// as a shell reports it).
 fn end_process(status: u32) -> Result<u64> {
     let pid = cur().pid;
+    signal::drop_timer(pid);
     if pid == 1 {
         sys_exit(match status & 0x7f {
             0 => status >> 8,

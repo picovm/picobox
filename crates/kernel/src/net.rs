@@ -209,12 +209,8 @@ fn socket_of(fd: u64) -> Result<(SocketRef, bool)> {
     }
 }
 
-/// Whether `fd` is a socketpair's end (a pipe each way): to the calls
-/// that name sockets, an unnamed Unix stream socket.
-fn pair_end(fd: u64) -> bool {
-    matches!(peer(fd, 0), Ok(Peer::Pair(..)))
-}
-
+/// A socketpair's end (a pipe each way) is, to the calls that name
+/// sockets, an unnamed Unix stream socket.
 const UNNAMED: [u8; 2] = (AF_UNIX as u16).to_le_bytes();
 
 /// What a call that would block does: fail, or wait.
@@ -515,7 +511,7 @@ fn write_addr(sockaddr: &[u8], addr: u64, addr_len: u64) {
 }
 
 pub fn getpeername(fd: u64, addr: u64, addr_len: u64) -> Result<u64> {
-    if pair_end(fd) {
+    if matches!(peer(fd, 0), Ok(Peer::Pair(..))) {
         write_addr(&UNNAMED, addr, addr_len);
         return Ok(0);
     }
@@ -528,7 +524,7 @@ pub fn getpeername(fd: u64, addr: u64, addr_len: u64) -> Result<u64> {
 /// the peer's form: an IPv6 socket connected to an IPv4 address has an
 /// IPv4-mapped one (glibc's getaddrinfo asserts it, sorting addresses).
 pub fn getsockname(fd: u64, addr: u64, addr_len: u64) -> Result<u64> {
-    if pair_end(fd) {
+    if matches!(peer(fd, 0), Ok(Peer::Pair(..))) {
         write_addr(&UNNAMED, addr, addr_len);
         return Ok(0);
     }
@@ -571,7 +567,11 @@ pub fn setsockopt(fd: u64) -> Result<u64> {
 /// SO_TYPE is the type; any other option reads as 0 (SO_ERROR: no error,
 /// since connecting finishes at once).
 pub fn getsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<u64> {
-    let ty = if pair_end(fd) { SOCK_STREAM } else { socket_of(fd)?.0.borrow().ty };
+    let ty = if matches!(peer(fd, 0), Ok(Peer::Pair(..))) {
+        SOCK_STREAM
+    } else {
+        socket_of(fd)?.0.borrow().ty
+    };
     let value = match (level as u32, name as u32) {
         (SOL_SOCKET, SO_TYPE) => ty,
         _ => 0,

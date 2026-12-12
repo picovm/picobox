@@ -329,5 +329,71 @@ fn main() -> u64 {
         (-r == EINTR as i64, sig, status, mask(u32::MAX, 0) & chld != 0)
     };
     println!("pselect6 with a mask: {:?}; ppoll: {:?}", waits(false), waits(true));
+
+    // Timers: setitimer's SIGALRM ends pause; alarm says what was left;
+    // with no handler, an alarm ends its process.
+    let act = [count as *const () as u64, SA_RESTORER as u64, restorer, 0];
+    syscall6(__NR_rt_sigaction, SIGALRM as u64, act.as_ptr() as u64, 0, 8, 0, 0);
+    unsafe { CAUGHT = 0 };
+    let ten_ms = [0u64, 0, 0, 10_000]; // it_interval, it_value: timevals
+    syscall6(__NR_setitimer, ITIMER_REAL as u64, ten_ms.as_ptr() as u64, 0, 0, 0, 0);
+    let paused = syscall6(__NR_pause, 0, 0, 0, 0, 0, 0);
+    syscall6(__NR_alarm, 5, 0, 0, 0, 0, 0);
+    let left = syscall6(__NR_alarm, 0, 0, 0, 0, 0, 0);
+    let pid = syscall6(__NR_clone, SIGCHLD as u64, 0, 0, 0, 0, 0);
+    if pid == 0 {
+        let act = [0u64, 0, 0, 0];
+        syscall6(__NR_rt_sigaction, SIGALRM as u64, act.as_ptr() as u64, 0, 8, 0, 0);
+        syscall6(__NR_alarm, 1, 0, 0, 0, 0, 0);
+        let five = [5u64, 0];
+        syscall6(__NR_nanosleep, five.as_ptr() as u64, 0, 0, 0, 0, 0);
+        guest::exit(0);
+    }
+    let alarmed = status(pid as u64) & 0x7f;
+    println!(
+        "setitimer: pause EINTR {}, handler ran {}; alarm left {left}; unhandled: signal {alarmed}",
+        -paused == EINTR as i64,
+        unsafe { CAUGHT }
+    );
+
+    // A blocked syscall a handler interrupts: EINTR without SA_RESTART;
+    // but a read the child's write made ready returns it, then the handler
+    // runs; a sleep tells what was left.
+    let act = [count as *const () as u64, SA_RESTORER as u64, restorer, 0];
+    syscall6(__NR_rt_sigaction, SIGCHLD as u64, act.as_ptr() as u64, 0, 8, 0, 0);
+    mask(SIG_UNBLOCK, chld);
+    let interrupted = |write: bool| {
+        let mut fds = [0u32; 2];
+        syscall6(__NR_pipe2, fds.as_mut_ptr() as u64, 0, 0, 0, 0, 0);
+        let pid = syscall6(__NR_clone, SIGCHLD as u64, 0, 0, 0, 0, 0);
+        if pid == 0 {
+            if write {
+                guest::write(fds[1] as u64, b"x");
+            }
+            guest::exit(0);
+        }
+        let mut buf = [0u8; 1];
+        let r = guest::read(fds[0] as u64, &mut buf);
+        syscall6(__NR_wait4, pid as u64, 0, 0, 0, 0, 0);
+        guest::close(fds[0] as u64);
+        guest::close(fds[1] as u64);
+        r
+    };
+    let eintr = interrupted(false);
+    let ready = interrupted(true);
+    let pid = syscall6(__NR_clone, SIGCHLD as u64, 0, 0, 0, 0, 0);
+    if pid == 0 {
+        guest::exit(0);
+    }
+    let (one, mut rem) = ([1u64, 0], [0u64; 2]);
+    let slept = syscall6(__NR_nanosleep, one.as_ptr() as u64, rem.as_mut_ptr() as u64, 0, 0, 0, 0);
+    syscall6(__NR_wait4, pid as u64, 0, 0, 0, 0, 0);
+    let left = rem[0] * 1_000_000_000 + rem[1];
+    println!(
+        "read: EINTR {}; ready, then the handler: {ready}; sleep EINTR {}, some left {}",
+        -eintr == EINTR as i64,
+        -slept == EINTR as i64,
+        left > 0 && left <= 1_000_000_000 // in virtual time, maybe all of it
+    );
     0
 }

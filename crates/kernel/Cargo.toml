@@ -6,7 +6,7 @@ edition.workspace = true
 [dependencies]
 linked_list_allocator = { version = "0.10.6", default-features = false }
 worldline-image.workspace = true
-linux-raw-sys = { version = "0.12.1", default-features = false, features = ["auxvec", "elf_uapi", "errno", "general", "ioctl", "net", "no_std", "system"] }
+linux-raw-sys = { version = "0.12.1", default-features = false, features = ["auxvec", "elf_uapi", "errno", "general", "ioctl", "net", "no_std", "prctl", "system"] }
 worldline-abi.workspace = true
 
 [build-dependencies]

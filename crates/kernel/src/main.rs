@@ -182,8 +182,11 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_sendfile => file::sendfile(a0, a1, a2, a3),
             __NR_splice | __NR_copy_file_range => file::splice(a0, a1, a2, a3, a4),
             __NR_prctl => sys::prctl(a0, a1),
+            __NR_setitimer => proc::setitimer(a0, a1, a2),
+            __NR_getitimer => proc::setitimer(a0, 0, a1),
+            __NR_alarm => proc::alarm(a0),
+            __NR_pause => proc::pause(),
             __NR_capget => sys::capget(a1),
-            __NR_capset => Ok(0),
             __NR_ioctl => fd::ioctl(a0, a1, a2),
             __NR_ppoll => {
                 proc::masked(a3, poll::poll(a0, a1, (a2 != 0).then(|| time::timespec(a2))))
@@ -209,10 +212,10 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_dup => fd::dup(a0),
             __NR_dup3 => fd::dup3(a0, a1, a2),
             // flock is always granted (one environment, few contenders),
-            // there is nothing to persist, and advice is only advice.
-            __NR_flock | __NR_fsync | __NR_fdatasync | __NR_sync_file_range | __NR_fadvise64 => {
-                Ok(0)
-            }
+            // there is nothing to persist, advice is only advice, and root
+            // has every capability already.
+            __NR_flock | __NR_fsync | __NR_fdatasync | __NR_sync_file_range | __NR_fadvise64
+            | __NR_capset => Ok(0),
             __NR_brk => mm::brk(a0),
             __NR_mmap => mm::mmap(a0, a1, a2, a3, a4, a5),
             __NR_munmap => mm::munmap(a0, a1),
