@@ -194,7 +194,7 @@ numbers, in the measurements.
 | `nook journal --flatten <file>` | Write a journal to stdout whole, its parents' responses in it (a branch's file points at its parent's), to move it alone. |
 | `nook pull <image>` | Fetch an image (or refresh a tag) and print its digest; from Docker Hub with the login in `~/.docker/config.json`, if any (`docs/images.md`). |
 | `nook load <image>` | Take what `docker save --platform linux/amd64` writes, on stdin, into the store as `<image>`, as `docker load` does. |
-| `nook --version` | Print the commit it was built from (the benchmark harness checks it against the tree's before measuring). |
+| `nook --version` | Print the commit it was built from, `-dirty` after it if nook's sources had uncommitted changes (the benchmark harness checks it against the tree's before measuring, and refuses a dirty one). |
 | `nook rmi <image>` | Remove an image's name, as `docker rmi` does; once no name is left, the image: the blobs and our layers of them that no other image there has. |
 | `nook gc [--dry-run]` | Remove older format versions' files and all no name reaches (`docs/images.md`), each printed with its size; `--dry-run` only prints them. |
 

@@ -82,12 +82,26 @@ fn main() {
     }
     println!("cargo:rustc-env=KERNOOK_KERNEL_ELF={}", elf.display());
     // The commit nook is built from (`nook --version`), which the benchmarks check
-    // against the tree's HEAD before it measures. Run again when HEAD moves:
-    // its file (a checkout, a detached HEAD) and its reflog (a commit, a
-    // reset); a worktree's own two. Uncommitted changes aren't in it.
+    // against the tree's HEAD before it measures, "-dirty" after it if
+    // nook's sources (the core's crates, this one, and the build's files)
+    // have uncommitted changes, which the benchmarks refuse to measure. Run again
+    // when HEAD moves: its file (a checkout, a detached HEAD) and its
+    // reflog (a commit, a reset), a worktree's own two; and when one of
+    // those sources changes.
     let git = |args: &[&str]| Command::new("git").args(args).output().unwrap().stdout;
-    let commit = String::from_utf8(git(&["rev-parse", "HEAD"])).unwrap();
-    println!("cargo:rustc-env=KERNOOK_COMMIT={}", commit.trim());
+    let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
+    let top = text(git(&["rev-parse", "--show-toplevel"]));
+    let top = Path::new(top.trim());
+    let sources = ["kernook-*", "Cargo.toml", "Cargo.lock", ".cargo", "rust-toolchain.toml"];
+    let in_top =
+        |args: &[&str]| git(&[&["-C", top.to_str().unwrap()], args, &["--"], &sources].concat());
+    let changed = in_top(&["status", "--porcelain", "--untracked-files=no"]);
+    let dirty = if changed.is_empty() { "" } else { "-dirty" };
+    let commit = text(git(&["rev-parse", "HEAD"]));
+    println!("cargo:rustc-env=KERNOOK_COMMIT={}{dirty}", commit.trim());
+    for file in text(in_top(&["ls-files"])).lines() {
+        println!("cargo:rerun-if-changed={}", top.join(file).display());
+    }
     let paths = git(&[
         "rev-parse",
         "--path-format=absolute",
