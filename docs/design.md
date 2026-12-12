@@ -204,7 +204,9 @@ image's creation and only steps forward to the host's time a response
 carries (`time.md` has how).
 
 What this costs: CPU time is not counted, so a computation that doesn't
-read the clock appears to take no time.
+read the clock appears to take no time, and a timer in the guest (`timeout
+N`, SIGALRM, a watchdog) never fires around it; with no preemption, a pure
+CPU loop also starves the guest's other processes (a known difference from Linux).
 
 ### Journals hold inputs
 
