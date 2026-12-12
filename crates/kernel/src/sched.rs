@@ -22,11 +22,13 @@ struct Sched {
     /// this (`None`: none has a deadline), so their deadlines are looked at
     /// only once the clock reaches it (`next_runnable`).
     soonest: Option<u64>,
-    /// The parked threads, other than the running one, by slot, in lists
-    /// by a hash of what they wait on (`bucket`), each in the order they
-    /// parked: Linux's futex hash table. A list keeps its room, so parking
+    /// The waiters, blocked or parked, in lists by a hash of what they wait
+    /// on (`bucket`), each in the order they began to wait: Linux's wait
+    /// queues, and its futex hash table. A list keeps its room, so waiting
     /// allocates nothing once warm.
-    parked: [VecDeque<usize>; BUCKETS],
+    waiters: [VecDeque<Waiter>; BUCKETS],
+    /// The last wait's number (`Thread.wait`).
+    waits: u64,
     /// Bumped by anything that may unblock a thread (`wake_all`).
     wakes: u64,
     /// The running thread gave the CPU away (sched_yield): others go first.
@@ -43,7 +45,8 @@ struct Sched {
 static SCHED: Global<Sched> = Global::new(Sched {
     queue: VecDeque::new(),
     soonest: None,
-    parked: [const { VecDeque::new() }; BUCKETS],
+    waiters: [const { VecDeque::new() }; BUCKETS],
+    waits: 0,
     wakes: 0,
     yielded: false,
     syscalls: 0,
@@ -72,15 +75,39 @@ pub(crate) enum Run {
     /// wait, at a wake of its futex; a vfork parent, at its child's exec or
     /// exit. A futex wait also runs again past its deadline (the retry
     /// returns ETIMEDOUT) or for a signal.
-    Parked { on: ParkedOn, deadline: Option<u64> },
+    Parked { on: Key, deadline: Option<u64> },
     /// Its slot is free once out of the run queue (`Tasks.threads`).
     Exited,
 }
 
+/// What a thread waits on.
 #[derive(Clone, Copy, PartialEq)]
-pub(crate) enum ParkedOn {
+pub(crate) enum Key {
     Futex(FutexKey),
-    Vfork { child: u32 },
+    Vfork {
+        child: u32,
+    },
+    /// An object, by its address: a pipe's read side (its write side's is
+    /// the next), an eventfd.
+    Object(usize),
+    /// An epoll's set, by its address: a change of it wakes its waiters,
+    /// to look at what they should wait on now (another thread's
+    /// epoll_ctl: tokio registers a connection from a worker while its
+    /// driver waits); the wake count left alone, as nothing they may
+    /// report changed (its new entries report anyway), so EPOLLET entries
+    /// see no edge.
+    Epoll(usize),
+    /// A host channel, by its number.
+    Channel(u32),
+}
+
+/// A thread in a list of `Sched.waiters`, while its wait is the one it
+/// began then (`Thread.wait`); else it is stale, and goes at the list's
+/// next walk.
+struct Waiter {
+    slot: usize,
+    wait: u64,
+    on: Key,
 }
 
 /// A futex: in a shared mapping its physical address, the same in every
@@ -105,7 +132,7 @@ impl Thread {
             Run::Ready => true,
             Run::Blocked { woken, deadline, .. } => signal || woken || past(deadline),
             Run::Parked { on, deadline } => {
-                let interruptible = !matches!(on, ParkedOn::Vfork { .. });
+                let interruptible = !matches!(on, Key::Vfork { .. });
                 (signal && interruptible) || past(deadline)
             }
             Run::Exited => false,
@@ -125,34 +152,52 @@ impl Thread {
 // and marks the thread, and the scheduler runs it again when it may get further.
 
 /// Something happened that may unblock a thread: a process exited, a
-/// connection came; every blocked thread looks again.
+/// connection came, a signal was sent; every blocked thread looks again
+/// (those waiting on no key are woken only so, or by their deadline).
 pub fn wake_all() {
-    wake(u64::MAX);
-}
-
-/// The objects of `bits` changed (a pipe written, or read making room, an
-/// eventfd written, a host channel ready): the blocked threads waiting on one of
-/// them look again (those that said nothing of what they wait on wait on
-/// every key: `syscall_done`).
-pub fn wake(bits: u64) {
     SCHED.get().wakes += 1;
-    rouse(bits);
+    for i in 0..TASKS.get().threads.len() {
+        rouse(i);
+    }
 }
 
-/// The blocked threads waiting on one of `bits` look again, the wake
-/// count left alone: nothing they may report changed (an epoll's set,
-/// whose new entries report anyway), so EPOLLET entries see no edge.
-pub fn rouse(bits: u64) {
-    let threads = &mut TASKS.get().threads;
-    for (i, t) in threads.iter_mut().enumerate().filter(|(_, t)| t.wake_mask & bits != 0) {
-        // One woken already is queued, or running (`switch`).
-        if let Run::Blocked { woken, .. } = &mut t.run
-            && !*woken
-        {
-            *woken = true;
-            enqueue(i);
-        }
+/// What `key` names changed (a pipe written, or read where a writer may
+/// lack room, an eventfd written, a host channel ready, an epoll's set):
+/// the blocked threads waiting on it look again.
+pub fn wake(key: Key) {
+    if !matches!(key, Key::Epoll(_)) {
+        SCHED.get().wakes += 1;
     }
+    walk(key, u64::MAX, rouse);
+}
+
+/// Blocked thread `i` looks again, if not woken already (then queued, or
+/// running: `switch`).
+fn rouse(i: usize) {
+    if let Run::Blocked { woken, .. } = &mut TASKS.get().threads[i].run
+        && !*woken
+    {
+        *woken = true;
+        enqueue(i);
+    }
+}
+
+/// `woken` is called for up to `n` threads waiting on `key`, the first to
+/// wait first, each then out of the list: how many. The list's stale
+/// waiters go as it is walked.
+fn walk(key: Key, n: u64, mut woken: impl FnMut(usize)) -> u64 {
+    let threads = &TASKS.get().threads;
+    let mut count = 0;
+    SCHED.get().waiters[bucket(key)].retain(|w| {
+        let live = threads[w.slot].wait == w.wait;
+        let wake = live && w.on == key && count < n;
+        if wake {
+            woken(w.slot);
+            count += 1;
+        }
+        live && !wake
+    });
+    count
 }
 
 /// Thread `i` may run now: it joins the run queue's end, unless it is
@@ -169,41 +214,48 @@ pub(crate) fn enqueue(i: usize) {
     }
 }
 
-/// An object's bit in a thread's wake mask (`Thread.wake_mask`), from its
-/// identity (a pipe's or an eventfd's address, a host channel's number):
-/// one of 63, both sides calling this; the 64th is `TIME_ONLY`'s.
-pub fn wake_bit(identity: usize) -> u64 {
-    1 << (hash(identity as u64) % 63)
-}
-
 /// A number's hash, of 6 bits (a multiplicative hash's top ones).
 fn hash(n: u64) -> u64 {
     n.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 58
 }
 
-/// How many lists the parked threads are in (`Sched.parked`): one of 6
-/// bits' hash.
+/// How many lists the waiters are in (`Sched.waiters`): one of 6 bits'
+/// hash.
 const BUCKETS: usize = 64;
 
-/// The list of `Sched.parked` the threads parked on `on` are in, with
-/// those of any other `ParkedOn` of the same hash (`unpark` matches `on`).
-fn bucket(on: ParkedOn) -> usize {
-    hash(match on {
-        ParkedOn::Futex(FutexKey::Shared(physical)) => physical,
-        ParkedOn::Futex(FutexKey::Private { pid, addr }) => addr ^ pid as u64,
-        ParkedOn::Vfork { child } => child as u64,
+/// The list of `Sched.waiters` the threads waiting on `key` are in, with
+/// those of any other key of the same hash (`walk` matches `key`).
+fn bucket(key: Key) -> usize {
+    hash(match key {
+        Key::Futex(FutexKey::Shared(physical)) => physical,
+        Key::Futex(FutexKey::Private { pid, addr }) => addr ^ pid as u64,
+        Key::Vfork { child: id } | Key::Channel(id) => id as u64,
+        Key::Object(address) | Key::Epoll(address) => address as u64,
     }) as usize
 }
 
-/// The wake mask's bit that no object has: a wait with a deadline that
-/// named no object (a sleep) waits on it alone, so it wakes only at its
-/// deadline, for a signal, or for a `wake_all`.
-const TIME_ONLY: u64 = 1 << 63;
-
-/// The current syscall found the object of `bit` not ready: its thread, if
+/// The current syscall's try looks at what `key` names, whatever it finds
+/// (as Linux's `->poll` calls `poll_wait` before it tests): its thread, if
 /// it blocks, waits for a `wake` of it.
-pub fn waits_on(bit: u64) {
-    current().wake_mask |= bit;
+pub fn wait_on(key: Key) {
+    current().waits.push(key);
+}
+
+/// Thread `slot`, about to wait, joins the list of each key it waits on,
+/// a list's stale waiters gone first if it would grow.
+fn listen(slot: usize, t: &mut Thread) {
+    let sched = SCHED.get();
+    sched.waits += 1;
+    t.wait = sched.waits;
+    let parked = if let Run::Parked { on, .. } = t.run { Some(on) } else { None };
+    for on in t.waits.iter().copied().chain(parked) {
+        let list = &mut sched.waiters[bucket(on)];
+        if list.len() == list.capacity() {
+            let threads = &TASKS.get().threads;
+            list.retain(|w| threads[w.slot].wait == w.wait);
+        }
+        list.push_back(Waiter { slot, wait: t.wait, on });
+    }
 }
 
 /// The wake count, moved by every `wake`: whether anything
@@ -221,9 +273,6 @@ pub fn wait_until(deadline: Option<u64>) -> Result<()> {
     let deadline = t.deadline().or(deadline);
     if deadline.is_some_and(|when| when <= time::monotonic()) {
         return Ok(());
-    }
-    if deadline.is_some() && t.wake_mask == 0 {
-        t.wake_mask = TIME_ONLY;
     }
     t.run = Run::Blocked { woken: false, deadline, restartable: false };
     Err(BLOCK)
@@ -252,16 +301,12 @@ pub fn syscall_done(regs: &mut Regs, ret: Result<u64>) {
     match ret {
         Err(BLOCK) => {
             regs.rewind_syscall();
-            // It found nothing it names not ready (a wait4, an accept, a
-            // pause): any change may be its.
-            if t.wake_mask == 0 {
-                t.wake_mask = u64::MAX;
-            }
             match &mut t.run {
                 Run::Blocked { woken, .. } => *woken = false,
                 Run::Parked { .. } => {} // until unparked
                 run => *run = Run::Blocked { woken: false, deadline: None, restartable: true },
             }
+            listen(TASKS.get().current, t);
         }
         _ => {
             // A retry that ended, or one about to wait whose fault was
@@ -383,7 +428,7 @@ fn idle(yielded: bool) -> Option<usize> {
     let wait = if yielded { Some(left.unwrap_or(YIELD_WAIT).min(YIELD_WAIT)) } else { left };
     if !yielded && wait.is_none_or(|wait| wait > GIVE_BACK_AFTER) && frame::to_give_back() {
         match look(Some(GIVE_BACK_AFTER)) {
-            Some(0) => {
+            Some(false) => {
                 frame::give_back(); // nothing came: then look again
                 return None;
             }
@@ -392,7 +437,7 @@ fn idle(yielded: bool) -> Option<usize> {
         }
     }
     let ready = look(wait);
-    if ready.is_some_and(|bits| bits != 0) {
+    if ready == Some(true) {
         return None; // a channel is ready
     }
     if yielded && (ready.is_some() || soonest.is_none()) {
@@ -408,16 +453,12 @@ fn idle(yielded: bool) -> Option<usize> {
 }
 
 /// Wait up to `wait` (none: no limit) for the host channels blocked
-/// threads await, waking those ready: their keys, or None if nothing was
-/// awaited (no WAIT made).
-fn look(wait: Option<u64>) -> Option<u64> {
+/// threads await, waking those ready: whether any was, or None if nothing
+/// was awaited (no WAIT made).
+fn look(wait: Option<u64>) -> Option<bool> {
     SCHED.get().unlooked = 0;
     let blocked = TASKS.get().threads.iter().filter(|t| matches!(t.run, Run::Blocked { .. }));
-    let ready = net::wait(wait, blocked.flat_map(|t| t.awaits.iter().copied()));
-    if let Some(bits) = ready.filter(|&bits| bits != 0) {
-        wake(bits);
-    }
-    ready
+    net::wait(wait, blocked.flat_map(|t| t.awaits.iter().copied()))
 }
 
 /// Run thread `next`: save the current one's registers, load `next`'s, and
@@ -455,12 +496,6 @@ fn switch(regs: &mut Regs, next: usize) {
         if let Some(when) = me.deadline() {
             sched.soonest = Some(sched.soonest.unwrap_or(when).min(when));
         }
-        // A parked thread off the CPU waits among its futex's waiters (or
-        // its vfork child's), until unparked, switched to again, or ended.
-        if let Run::Parked { on, .. } = me.run {
-            sched.parked[bucket(on)].push_back(left);
-        }
-        unlist(&tasks.threads[next]);
     }
     // Switched to at a syscall that blocked: it runs it again.
     if let Run::Blocked { woken, .. } = &mut tasks.threads[next].run {
@@ -512,7 +547,7 @@ pub fn futex(addr: u64, op: u64, val: u64, timeout: u64) -> Result<u64> {
             let clock = if realtime { CLOCK_REALTIME } else { CLOCK_MONOTONIC };
             let deadline =
                 first.or(time::deadline(time::timeout(timeout)?, cmd != FUTEX_WAIT, clock));
-            current().run = Run::Parked { on: ParkedOn::Futex(futex_key(addr, op)), deadline };
+            current().run = Run::Parked { on: Key::Futex(futex_key(addr, op)), deadline };
             Err(BLOCK)
         }
         FUTEX_WAKE | FUTEX_WAKE_BITSET => Ok(futex_wake(futex_key(addr, op), val)),
@@ -522,7 +557,7 @@ pub fn futex(addr: u64, op: u64, val: u64, timeout: u64) -> Result<u64> {
 
 /// Wake up to `n` threads waiting on `futex`.
 pub(crate) fn futex_wake(futex: FutexKey, n: u64) -> u64 {
-    let woken = unpark(ParkedOn::Futex(futex), n, Ok(0));
+    let woken = unpark(Key::Futex(futex), n, Ok(0));
     // The woken go first, as with Linux's wakeup preemption: a waker that
     // computes without syscalls would otherwise starve them (V8's compiler
     // threads).
@@ -531,38 +566,21 @@ pub(crate) fn futex_wake(futex: FutexKey, n: u64) -> u64 {
 }
 
 /// Wake up to `n` threads parked on `what`, the first to park first, their
-/// syscall returning `ret` (a parked thread is never the running one): how
-/// many.
-pub(crate) fn unpark(what: ParkedOn, n: u64, ret: Result<u64>) -> u64 {
-    let tasks = TASKS.get();
-    let mut woken = 0;
-    SCHED.get().parked[bucket(what)].retain(|&i| {
-        let t = &mut tasks.threads[i];
-        let wake = woken < n && matches!(t.run, Run::Parked { on, .. } if on == what);
-        if wake {
-            t.run = Run::Ready;
-            t.arch.regs.finish_syscall(ret);
-            enqueue(i);
-            woken += 1;
-        }
-        !wake
-    });
-    woken
+/// syscall returning `ret`: how many. One waiting is never the running
+/// thread, as no other runs before it is switched from.
+pub(crate) fn unpark(what: Key, n: u64, ret: Result<u64>) -> u64 {
+    walk(what, n, |i| {
+        let t = &mut TASKS.get().threads[i];
+        t.run = Run::Ready;
+        t.reset_waits();
+        t.arch.regs.finish_syscall(ret);
+        enqueue(i);
+    })
 }
 
-/// Thread `t`, if parked, is in its list no more: it runs again (past its
-/// deadline, or for a signal), or it ended.
-fn unlist(t: &Thread) {
-    if let Run::Parked { on, .. } = t.run {
-        let tasks = TASKS.get();
-        SCHED.get().parked[bucket(on)].retain(|&i| tasks.threads[i].tid != t.tid);
-    }
-}
-
-/// A thread ends (its process exec'd or ended), out of its list if parked
-/// (on a futex, or a vfork parent). The running thread is in none (`exit`).
+/// A thread ends (its process exec'd or ended): its waits are stale.
 pub(crate) fn end(t: &mut Thread) {
-    unlist(t);
+    t.reset_waits();
     t.run = Run::Exited;
 }
 

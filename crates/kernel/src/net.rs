@@ -9,8 +9,9 @@
 //! threads wait on, so only such channels make time pass for real; with
 //! none, time jumps as usual.
 
+use crate::sched::{self, Key};
 use crate::socket::{self, Received};
-use crate::{Global, Result, proc, sched, vmm, would_block};
+use crate::{Global, Result, proc, vmm, would_block};
 use alloc::vec::Vec;
 use core::net::SocketAddr;
 use kernook_abi::{
@@ -67,7 +68,7 @@ pub fn init() {
 /// its next EDGE): what its thread waits on if it blocks (`wait`).
 pub fn awaits(channel: u32, events: u32) {
     proc::current().awaits.push(Await { channel, events });
-    sched::waits_on(sched::wake_bit(channel as usize));
+    sched::wait_on(Key::Channel(channel));
 }
 
 /// An internet socket's connection, which the VMM holds, in its phases: a
@@ -329,14 +330,14 @@ impl Outbound {
 pub fn ask(channels: impl Iterator<Item = u32>) {
     let all = POLLIN | POLLOUT | EDGE;
     channels.for_each(|id| CHANNELS.get()[id as usize].as_mut().unwrap().asked = all);
-    wait_for(0);
+    wait_for(0, false);
 }
 
 /// When no thread can run: wait until a channel the blocked threads wait
 /// on (`awaited`, theirs together) is ready, or `timeout` ns (if any)
-/// pass. The ready ones' keys (`sched::wake_bit`; 0: none), whose waiters the
-/// scheduler wakes; None if no channel was awaited (no WAIT made).
-pub fn wait(timeout: Option<u64>, awaited: impl Iterator<Item = Await>) -> Option<u64> {
+/// pass, waking the ready ones' waiters: whether any was; None if no
+/// channel was awaited (no WAIT made).
+pub fn wait(timeout: Option<u64>, awaited: impl Iterator<Item = Await>) -> Option<bool> {
     for Await { channel: id, events } in awaited {
         // Hung up since; or gone, its reset, taken, all it had (an EPOLLET
         // entry awaits more).
@@ -344,34 +345,35 @@ pub fn wait(timeout: Option<u64>, awaited: impl Iterator<Item = Await>) -> Optio
             channel.asked |= events;
         }
     }
-    wait_for(timeout.unwrap_or(FOREVER))
+    wait_for(timeout.unwrap_or(FOREVER), true)
 }
 
 /// One WAIT for the channels asked about, each for the events asked; their
-/// answers kept. The ready ones' keys (`sched::wake_bit`; 0: none); None
-/// if none was asked about (no WAIT made).
-fn wait_for(timeout: u64) -> Option<u64> {
+/// answers kept, and the ready ones' waiters woken if `wake` (those of an
+/// edge whatever it is). Whether any was ready; None if none was asked
+/// about (no WAIT made).
+fn wait_for(timeout: u64, wake: bool) -> Option<bool> {
     let all = || CHANNELS.get().iter_mut().zip(0..).filter_map(|(c, id)| Some((id, c.as_mut()?)));
     let asked = || all().filter(|(_, c)| c.asked != 0);
     asked().next()?;
     let responses = vmm::wait(timeout, asked().map(|(id, c)| (id, c.asked)));
-    let mut ready = 0;
+    let mut ready = false;
     for ((id, channel), response) in asked().zip(responses) {
         let events = u32::from_le_bytes(*response);
         (channel.asked, channel.response) = (0, events);
-        let key = sched::wake_bit(id as usize);
-        if events & EDGE != 0 {
-            // A thread may wait for it (an EPOLLET entry, poll.rs), which
-            // the VMM won't answer again: the edge is taken.
-            sched::wake(key);
+        // A thread may wait for an edge (an EPOLLET entry, poll.rs), which
+        // the VMM won't answer again: the edge is taken.
+        let edge = events & EDGE != 0;
+        if edge || (wake && events != 0) {
+            sched::wake(Key::Channel(id));
+        }
+        if edge {
             if !channel.gone {
                 channel.edge = sched::wake_count();
             }
             channel.gone |= events & POLLNVAL != 0;
         }
-        if events != 0 {
-            ready |= key;
-        }
+        ready |= events != 0;
     }
     Some(ready)
 }

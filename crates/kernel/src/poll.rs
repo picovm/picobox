@@ -11,7 +11,8 @@
 
 use crate::fd;
 use crate::file::{OpenFile, Target};
-use crate::{BLOCK, Result, mm, net, sched, signal, time, would_block};
+use crate::sched::{self, Key};
+use crate::{BLOCK, Result, mm, net, signal, time, would_block};
 use alloc::collections::BTreeMap;
 use alloc::rc::{Rc, Weak};
 
@@ -153,12 +154,9 @@ fn interests(epfd: u64) -> Result<Interests> {
     }
 }
 
-/// An epoll's bit in the wake mask (`sched::wake_bit`), by its set's
-/// address: its waiters wait on it, and a change of the set wakes them,
-/// to look at what they should wait on now (another thread's epoll_ctl:
-/// tokio registers a connection from a worker while its driver waits).
-fn wake_bit(map: &Interests) -> u64 {
-    sched::wake_bit(Rc::as_ptr(map) as usize)
+/// An epoll's key, by its set's address (`Key::Epoll`).
+fn key(map: &Interests) -> Key {
+    Key::Epoll(Rc::as_ptr(map) as usize)
 }
 
 pub fn epoll_ctl(epfd: u64, op: u64, fd: u64, event: u64) -> Result<u64> {
@@ -187,7 +185,7 @@ pub fn epoll_ctl(epfd: u64, op: u64, fd: u64, event: u64) -> Result<u64> {
         EPOLL_CTL_DEL => drop(map.remove(&fd)),
         _ => return Err(EINVAL),
     }
-    sched::rouse(wake_bit(&set));
+    sched::wake(key(&set));
     Ok(0)
 }
 
@@ -198,7 +196,7 @@ pub fn epoll_pwait(epfd: u64, events: u64, max: u64, wait: Wait) -> Result<u64> 
     }
     let max = max as usize;
     let set = interests(epfd)?;
-    sched::waits_on(wake_bit(&set));
+    sched::wait_on(key(&set));
     let mut map = set.borrow_mut();
     // EFAULT before any interest is marked reported, for NULL or past the
     // program's half (at a bad address in it, as it returns).
@@ -252,7 +250,7 @@ impl EventFd {
     pub fn read(&self, out: &mut [u8], nonblock: bool) -> Result<usize> {
         let out: &mut [u8; 8] = out.first_chunk_mut().ok_or(EINVAL)?;
         if self.0.get() == 0 {
-            sched::waits_on(self.wake_bit());
+            sched::wait_on(self.key());
             return Err(would_block(nonblock));
         }
         *out = self.0.take().to_le_bytes();
@@ -267,7 +265,7 @@ impl EventFd {
             return Err(EINVAL);
         }
         self.0.set(self.0.get().checked_add(add).ok_or(EAGAIN)?);
-        sched::wake(self.wake_bit());
+        sched::wake(self.key());
         Ok(bytes.len())
     }
 
@@ -275,12 +273,12 @@ impl EventFd {
     /// readable, as an EPOLLET entry that reported it waits for its next
     /// write (mio's waker, which is never read).
     pub fn ready(&self) -> (bool, bool) {
-        sched::waits_on(self.wake_bit());
+        sched::wait_on(self.key());
         (self.0.get() > 0, true)
     }
 
-    /// Its bit in the wake mask (`sched::wake_bit`), by its address.
-    fn wake_bit(&self) -> u64 {
-        sched::wake_bit(self as *const EventFd as usize)
+    /// Its key, by its address.
+    fn key(&self) -> Key {
+        Key::Object(self as *const EventFd as usize)
     }
 }

@@ -4,7 +4,8 @@
 
 use crate::fd::install_target;
 use crate::file::{FileRef, Target};
-use crate::{Result, copy_front, mm, proc, sched, would_block};
+use crate::sched::{self, Key};
+use crate::{Result, copy_front, mm, proc, would_block};
 use alloc::collections::VecDeque;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
@@ -68,17 +69,17 @@ fn same_sender(a: &ucred, b: &ucred) -> bool {
 
 pub type PipeRef = Rc<RefCell<Pipe>>;
 
-/// A pipe's read side's bit in the wake mask (`sched::wake_bit`), by its
-/// address: a write, and its last writer's close, wake it.
-fn read_bit(pipe: &PipeRef) -> u64 {
-    sched::wake_bit(Rc::as_ptr(pipe) as usize)
+/// A pipe's read side's key, by its address: a write, and its last
+/// writer's close, wake it.
+fn read_side(pipe: &PipeRef) -> Key {
+    Key::Object(Rc::as_ptr(pipe) as usize)
 }
 
 /// Its write side's: a read that leaves room for a write it lacked room
 /// for, and its last reader's close, wake it, as Linux's two wait queues
 /// (so a writable writer gets no wake, and no EPOLLET edge, from a read).
-fn write_bit(pipe: &PipeRef) -> u64 {
-    sched::wake_bit(Rc::as_ptr(pipe) as usize + 1)
+fn write_side(pipe: &PipeRef) -> Key {
+    Key::Object(Rc::as_ptr(pipe) as usize + 1)
 }
 
 impl Pipe {
@@ -207,7 +208,7 @@ impl Ends {
             if pipe.no_writer() {
                 return Ok((0, Default::default()));
             }
-            sched::waits_on(read_bit(rx));
+            sched::wait_on(read_side(rx));
             return Err(would_block(nonblock));
         }
         let Pipe { buf, shape, .. } = &mut *pipe;
@@ -257,7 +258,7 @@ impl Ends {
         }
         buf.drain(..taken);
         if writer_may_wait {
-            sched::wake(write_bit(rx));
+            sched::wake(write_side(rx));
         }
         Ok((n, passed))
     }
@@ -284,7 +285,7 @@ impl Ends {
     /// writable, a splice's room).
     pub fn room(&self) -> usize {
         let Some(tx) = &self.tx else { return 0 };
-        sched::waits_on(write_bit(tx));
+        sched::wait_on(write_side(tx));
         let p = tx.borrow();
         if p.no_reader() { usize::MAX } else { CAPACITY.saturating_sub(p.buf.len()) }
     }
@@ -295,7 +296,7 @@ impl Ends {
     /// waited on even while writable.
     pub fn broken(&self) -> bool {
         let Some(tx) = &self.tx else { return false };
-        sched::waits_on(write_bit(tx));
+        sched::wait_on(write_side(tx));
         tx.borrow().no_reader()
     }
 
@@ -304,7 +305,7 @@ impl Ends {
     /// its next write (or for room).
     pub fn ready(&self) -> (bool, bool) {
         let read = self.rx.as_ref().is_some_and(|p| {
-            sched::waits_on(read_bit(p));
+            sched::wait_on(read_side(p));
             !p.borrow().buf.is_empty() || p.borrow().no_writer()
         });
         (read, self.room() >= PIPE_BUF) // or no reader left: EPIPE
@@ -325,7 +326,7 @@ pub fn write(tx: &PipeRef, bytes: &[u8], files: Vec<FileRef>, nonblock: bool) ->
     let room = CAPACITY.saturating_sub(pipe.buf.len());
     let whole = packets || bytes.len() <= PIPE_BUF;
     if room == 0 || (whole && bytes.len() > room) {
-        sched::waits_on(write_bit(tx));
+        sched::wait_on(write_side(tx));
         return Err(would_block(nonblock));
     }
     let n = bytes.len().min(room);
@@ -335,7 +336,7 @@ pub fn write(tx: &PipeRef, bytes: &[u8], files: Vec<FileRef>, nonblock: bool) ->
     {
         messages.push_back(Message { len: n, files, cred: proc::ucred() });
     }
-    sched::wake(read_bit(tx));
+    sched::wake(read_side(tx));
     Ok(n)
 }
 
@@ -343,7 +344,7 @@ pub fn write(tx: &PipeRef, bytes: &[u8], files: Vec<FileRef>, nonblock: bool) ->
 /// until it is read below): a terminal's echo.
 pub fn put(pipe: &PipeRef, bytes: &[u8]) {
     pipe.borrow_mut().buf.extend(bytes);
-    sched::wake(read_bit(pipe));
+    sched::wake(read_side(pipe));
 }
 
 /// Closing an end may unblock a reader or writer on the other.
@@ -351,11 +352,11 @@ impl Drop for Ends {
     fn drop(&mut self) {
         if let Some(rx) = &self.rx {
             *rx.borrow_mut().readers.as_mut().unwrap() -= 1;
-            sched::wake(write_bit(rx));
+            sched::wake(write_side(rx));
         }
         if let Some(tx) = &self.tx {
             *tx.borrow_mut().writers.as_mut().unwrap() -= 1;
-            sched::wake(read_bit(tx));
+            sched::wake(read_side(tx));
         }
     }
 }

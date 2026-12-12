@@ -9,7 +9,7 @@
 use crate::arch::{Context, Regs};
 use crate::fs::Inode;
 use crate::pty::Pty;
-use crate::sched::{self, ParkedOn, Run, alarms_changed, futex_key, futex_wake, unpark, wake_all};
+use crate::sched::{self, Key, Run, alarms_changed, futex_key, futex_wake, unpark, wake_all};
 use crate::signal::{self, AltStack, SigActions};
 use crate::{BLOCK, Global, Result, fd, mm, paging, vmm};
 use alloc::rc::{Rc, Weak};
@@ -71,10 +71,12 @@ pub(crate) struct Thread {
     /// (`reset_waits`) as it goes back to the program, so it keeps its
     /// room.
     pub(crate) awaits: Vec<crate::net::Await>,
-    /// The bits of the objects its syscall found not ready (`sched::wake_bit`),
-    /// cleared with `awaits`: while it is blocked, what it waits on (0:
-    /// unknown, anything).
-    pub(crate) wake_mask: u64,
+    /// What its syscall's try looked at (`sched::wait_on`), cleared with
+    /// `awaits`: while it is blocked, what it waits on.
+    pub(crate) waits: Vec<sched::Key>,
+    /// Its wait's number, while it waits (`sched::listen`; 0: none): its
+    /// entries in the waiters' lists with another are stale.
+    pub(crate) wait: u64,
     /// In the run queue (`Sched.queue`).
     pub(crate) queued: bool,
     pub(crate) arch: Context,
@@ -91,7 +93,8 @@ impl Thread {
     /// anew), not while it waits.
     pub(crate) fn reset_waits(&mut self) {
         self.awaits.clear();
-        self.wake_mask = 0;
+        self.waits.clear();
+        self.wait = 0;
     }
 
     fn new(tid: u32, process: ProcessRef) -> Thread {
@@ -106,7 +109,8 @@ impl Thread {
             pending: 0,
             saved_sigmask: None,
             awaits: Vec::new(),
-            wake_mask: 0,
+            waits: Vec::new(),
+            wait: 0,
             queued: false,
             arch: Context::default(),
         }
@@ -294,7 +298,7 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
     t.set_child_tid = if has(CLONE_CHILD_SETTID) { ctid } else { 0 };
     t.sigmask = me.sigmask;
     if has(CLONE_VFORK) {
-        me.run = Run::Parked { on: ParkedOn::Vfork { child: tid }, deadline: None };
+        me.run = Run::Parked { on: Key::Vfork { child: tid }, deadline: None };
     }
     // The first exited thread's slot not in the run queue (one there would
     // be queued twice), or a new one.
@@ -354,7 +358,7 @@ pub fn begin_new_exec() {
     t.clear_child_tid = 0;
     t.arch = Context::default();
     t.arch.restore();
-    unpark(ParkedOn::Vfork { child: p.pid }, 1, Ok(p.pid as u64));
+    unpark(Key::Vfork { child: p.pid }, 1, Ok(p.pid as u64));
 }
 
 /// exit: the thread ends, and its process with its last thread.
@@ -365,7 +369,7 @@ pub fn exit(code: u64) -> Result<u64> {
         mm::write_if_mapped(me.clear_child_tid, &0u32);
         futex_wake(futex_key(me.clear_child_tid, 0), 1);
     }
-    me.run = Run::Exited; // running, so in no parked list (`sched::end`)
+    me.run = Run::Exited;
     if thread_count() > 0 {
         wake_all();
         return Ok(0);
@@ -397,7 +401,7 @@ pub(crate) fn end_process(status: u32) -> Result<u64> {
     // Off its page tables first: the last to let go of its space frees them.
     paging::activate(kernook_abi::BOOT_PAGE_TABLES);
     p.state = State::Zombie(status);
-    unpark(ParkedOn::Vfork { child: p.pid }, 1, Ok(p.pid as u64));
+    unpark(Key::Vfork { child: p.pid }, 1, Ok(p.pid as u64));
     processes().filter(|c| c.ppid == p.pid).for_each(|c| c.ppid = 1);
     if signal::sigchld(p.ppid, p.pid, status) {
         TASKS.get().processes.retain(|c| c.get().pid != p.pid);
