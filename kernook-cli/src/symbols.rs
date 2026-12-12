@@ -1,5 +1,5 @@
 //! The kernel's symbols from its ELF's .symtab and .strtab, which nook
-//! embeds (`cli::KERNEL_SYMBOLS`): build.rs finds the trace's probes by
+//! embeds (`cli::KERNEL_SYMTAB`): build.rs finds the trace's probes by
 //! them (this file is its module too), and the profiler and a panic's
 //! report name the kernel's functions by them, with no file or tool
 //! beside the binary.

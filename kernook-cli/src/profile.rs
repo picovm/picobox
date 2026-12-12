@@ -235,27 +235,33 @@ fn line(vm: &Vm, entry: &Entry, frame: u64, spent: u64, allocs_before: &mut u64)
     Some(line)
 }
 
-/// A run being profiled.
-pub struct Profile {
+/// A run being profiled (`--profile <file>`).
+pub struct Profile<'a> {
     /// The counter that signals, one that only counts (which perf never
     /// stops), and the period.
     counters: ([File; 2], u64),
     /// The guest's rip at each SIGPROF.
     samples: Vec<u64>,
+    /// Where `write` puts them.
+    file: &'a str,
 }
 
-impl Profile {
-    /// Sample `vm` from now on, every `every` guest instructions: where
-    /// they go (the instruction count), the same every run but for the
-    /// counter's skid. SIGPROF is blocked on this thread but inside
-    /// KVM_RUN (`Vm::signal_mask`), so it never interrupts a call of the
-    /// host's own and is never delivered: `sample` takes it.
-    pub fn start(vm: &mut Vm, every: u64) -> io::Result<Self> {
+impl<'a> Profile<'a> {
+    /// Sample `vm` from now on, every NOOK_PROFILE_EVERY guest
+    /// instructions (100,000 unless it says), for `file`: where they go
+    /// (the instruction count), the same every run but for the counter's
+    /// skid. SIGPROF is blocked on this thread but inside KVM_RUN
+    /// (`Vm::signal_mask`), so it never interrupts a call of the host's
+    /// own and is never delivered: `sample` takes it.
+    pub fn start(vm: &mut Vm, file: &'a str) -> Result<Self, Box<dyn Error>> {
+        let every = std::env::var("NOOK_PROFILE_EVERY").map(|n| n.parse::<u64>().ok());
+        let every = every.unwrap_or(Some(100_000));
+        let every = every.filter(|&n| n > 0).ok_or("NOOK_PROFILE_EVERY: not a count")?;
         unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &sigprof(), ptr::null_mut()) };
         vm.signal_mask()?;
         let tid = unsafe { libc::gettid() };
         let counters = [signal(counter(every)?, tid)?, counter(0)?];
-        Ok(Profile { counters: (counters, every), samples: Vec::new() })
+        Ok(Profile { counters: (counters, every), samples: Vec::new(), file })
     }
 
     /// Sample `vm`, which a SIGPROF stopped (`Ran::Signal`; one that came
@@ -269,18 +275,19 @@ impl Profile {
         Ok(())
     }
 
-    /// Write `vm`'s samples to `file`: the line `nook <commit>`, this
-    /// build's (`cli::COMMIT`: its kernel's names alone are the samples'),
-    /// then each sample's rip, a little-endian u64. By instructions, warn
-    /// if they are fewer than the instructions counted give: perf stops a
-    /// counter that interrupts more often than
+    /// Write the samples to the file: the line `nook <commit> kernel
+    /// <digest>`, this build's (`cli::KERNEL_DIGEST`: its kernel's names
+    /// alone are the samples'), then each sample's rip, a little-endian
+    /// u64. By instructions, warn if they are fewer than the instructions
+    /// counted give: perf stops a counter that interrupts more often than
     /// kernel.perf_event_max_sample_rate allows, for the rest of the tick,
     /// so what ran then has none.
-    pub fn write(&self, file: &str) -> io::Result<()> {
+    pub fn write(&self) -> io::Result<()> {
         let samples = &self.samples;
-        let mut bytes = format!("nook {}\n", crate::COMMIT).into_bytes();
+        let header = format!("nook {} kernel {}\n", crate::COMMIT, crate::KERNEL_DIGEST);
+        let mut bytes = header.into_bytes();
         bytes.extend(samples.iter().flat_map(|rip| rip.to_le_bytes()));
-        std::fs::write(file, bytes)?;
+        std::fs::write(self.file, bytes)?;
         let ([_, total], period) = &self.counters;
         let due = count(total)? / period;
         if samples.len() as u64 * 10 < due * 9 {
@@ -294,14 +301,21 @@ impl Profile {
     }
 }
 
-/// The rips `write` wrote to `file`; an error if another build wrote them.
+/// The rips `write` wrote to `file`; an error if another kernel's
+/// samples (its digest not this build's: the commit alone can't tell two
+/// -dirty builds apart).
 pub fn read(file: &str) -> Result<Vec<u64>, Box<dyn Error>> {
     let bytes = std::fs::read(file).map_err(|e| format!("{file}: {e}"))?;
     let nl = bytes.iter().position(|&b| b == b'\n').ok_or("not a samples file")?;
-    let theirs = String::from_utf8_lossy(&bytes[..nl]);
-    let theirs = theirs.strip_prefix("nook ").ok_or("not a samples file")?;
-    if theirs != crate::COMMIT {
-        return Err(format!("profiled by nook {theirs}; this is {}", crate::COMMIT).into());
+    let header = String::from_utf8_lossy(&bytes[..nl]);
+    let header = header.strip_prefix("nook ").and_then(|rest| rest.split_once(" kernel "));
+    let (commit, digest) = header.ok_or("not a samples file")?;
+    if digest != crate::KERNEL_DIGEST {
+        let (ours, our_commit) = (crate::KERNEL_DIGEST, crate::COMMIT);
+        let why = format!(
+            "profiled on kernel {digest} (nook {commit}); this is {ours} (nook {our_commit})"
+        );
+        return Err(why.into());
     }
     let rips = bytes[nl + 1..].as_chunks::<8>().0;
     Ok(rips.iter().map(|rip| u64::from_le_bytes(*rip)).collect())
@@ -330,11 +344,10 @@ pub fn flat(file: &str) -> Result<String, Box<dyn Error>> {
     Ok(flat)
 }
 
-/// The kernel's symbols, from those nook embeds (`cli::KERNEL_SYMBOLS`),
+/// The kernel's symbols, from those nook embeds (`cli::KERNEL_SYMTAB`),
 /// in its half: not the linker's constants (absolute, at small values).
 fn kernel_symbols() -> Vec<Symbol> {
-    let [symtab, strtab] = crate::KERNEL_SYMBOLS;
-    let symbols = symbols::symbols(symtab, strtab);
+    let symbols = symbols::symbols(crate::KERNEL_SYMTAB, crate::KERNEL_STRTAB);
     symbols.into_iter().filter(|s| s.addr >= KERNEL_VIRT).collect()
 }
 

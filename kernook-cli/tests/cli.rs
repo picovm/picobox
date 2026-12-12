@@ -168,7 +168,11 @@ fn nook_alone_names_the_kernels_functions() {
     let forks = "for i in $(seq 20); do echo $i | cat >/dev/null; done; cat";
     let run = ["run", "-i", "--record", &journal, &pinned("busybox"), "sh", "-c", forks];
     assert!(alone(&run).status.success());
-    assert!(alone(&["replay", "--profile", &samples, &journal]).status.success());
+    // A profiled replay is the replay: its output and exit the same.
+    let profiled = alone(&["replay", "--profile", &samples, &journal]);
+    let plain = alone(&["replay", &journal]);
+    assert!(profiled.status.success(), "{}", String::from_utf8_lossy(&profiled.stderr));
+    assert_eq!((profiled.status.code(), &profiled.stdout), (plain.status.code(), &plain.stdout));
     let flat = String::from_utf8(alone(&["profile", &samples]).stdout).unwrap();
     assert!(flat.contains("kernook_kernel::"), "{flat}");
     // The journal less its last record (each a u32 length, then its
@@ -183,13 +187,24 @@ fn nook_alone_names_the_kernels_functions() {
     std::fs::write(&journal, bytes).unwrap();
     let failed = String::from_utf8(alone(&["replay", &journal]).stderr).unwrap();
     assert!(failed.contains(" is in kernook_kernel::"), "{failed}");
-    let mut other = std::fs::read(&samples).unwrap();
-    other[5] ^= 1; // the commit's first digit
-    std::fs::write(&samples, other).unwrap();
+    // Samples are keyed on the kernel's digest, not the commit: another
+    // commit's, of this kernel, are read; this commit's, of another
+    // kernel, are refused.
+    let ours = format!("nook {} kernel {}\n", cli::COMMIT, cli::KERNEL_DIGEST);
+    let rips = std::fs::read(&samples).unwrap().split_off(ours.len());
+    let with_header = |header: &str| [header.as_bytes(), &rips].concat();
+    let other_commit = format!("nook 0123-dirty kernel {}\n", cli::KERNEL_DIGEST);
+    std::fs::write(&samples, with_header(&other_commit)).unwrap();
+    assert_eq!(String::from_utf8(alone(&["profile", &samples]).stdout).unwrap(), flat);
+    let other_kernel = format!("nook {} kernel 0123456789abcdef\n", cli::COMMIT);
+    std::fs::write(&samples, with_header(&other_kernel)).unwrap();
     let refused = alone(&["profile", &samples]);
     let why = String::from_utf8(refused.stderr).unwrap();
-    assert!(!refused.status.success() && why.contains("profiled by nook "), "{why}");
-    assert!(why.ends_with(&format!("; this is {}\n", cli::COMMIT)), "{why}");
+    let (commit, digest) = (cli::COMMIT, cli::KERNEL_DIGEST);
+    let expected = format!(
+        "nook: profiled on kernel 0123456789abcdef (nook {commit}); this is {digest} (nook {commit})\n"
+    );
+    assert!(!refused.status.success() && why == expected, "{why}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -910,6 +925,11 @@ fn branch_a_checkpoint() {
     let gone = nook_command().args(["branch", &file]).output().unwrap();
     let why = String::from_utf8_lossy(&gone.stderr);
     assert!(why.contains("no such environment"), "{why}");
+    // A journal is no checkpoint (its header has no parent): it branches
+    // only with `--at`.
+    let journal_alone = nook_command().args(["branch", &journal]).output().unwrap();
+    let why = String::from_utf8_lossy(&journal_alone.stderr);
+    assert!(!journal_alone.status.success() && why.contains("not a checkpoint"), "{why}");
     for file in branches_of(&journal) {
         std::fs::remove_file(std::path::Path::new(&journal).with_file_name(file)).unwrap();
     }
@@ -1232,12 +1252,19 @@ fn remove_an_image() {
     let nook = |args: &[&str]| nook_command().env("HOME", &home).args(args).output().unwrap();
     assert!(load(&home, "localhost/built", &save).status.success());
     assert_eq!(nook(&["run", "localhost/built", "echo", "hi"]).stdout, b"hi\n");
-    // The same image by another name stays while that name does, as docker
-    // rmi leaves an image another tag names.
+    // The same image by another name stays while that name does, as
+    // `docker rmi` leaves an image another tag names.
     assert!(load(&home, "localhost/other", &save).status.success());
     assert!(nook(&["gc", "localhost/other"]).status.success());
     assert_eq!(nook(&["run", "localhost/built", "echo", "hi"]).stdout, b"hi\n");
     assert!(!nook(&["run", "localhost/other", "true"]).status.success(), "a removed name ran");
+    // A flag gc doesn't know is refused, and a dry run removes nothing:
+    // the image still runs after both.
+    assert_eq!(nook(&["gc", "--dryrun", "localhost/built"]).status.code(), Some(2));
+    let dry = nook(&["gc", "--dry-run", "localhost/built"]);
+    let said = String::from_utf8_lossy(&dry.stdout);
+    assert!(dry.status.success() && said.contains("would go"), "{said}");
+    assert_eq!(nook(&["run", "localhost/built", "echo", "hi"]).stdout, b"hi\n");
     assert!(nook(&["gc", "localhost/built"]).status.success());
     let store = home.join(".local/share/kernook");
     let left = |dir: std::path::PathBuf| -> Vec<String> {

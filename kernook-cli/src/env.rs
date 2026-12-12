@@ -342,17 +342,15 @@ fn respond(
     path: PathBuf,
     mut client: UnixStream,
 ) -> ! {
-    let done = match ask {
-        b'b' => copy(snapshot, host, from, path, client),
-        b'k' => keep(snapshot, host, from, path, client),
-        _ => match from {
-            Some(name) => {
-                let journal = host.so_far(&name);
-                checkpoint::write(&mut client, host.header(), &journal, &snapshot)
-                    .map_err(Into::into)
-            }
-            None => Err("not recorded".into()),
-        },
+    let done = match (ask, from) {
+        (b'b', from) => copy(snapshot, host, from, path, client),
+        (b'k', from) => keep(snapshot, host, from, path, client),
+        (_, Some(name)) => {
+            let journal = host.so_far(&name);
+            let written = checkpoint::write(&mut client, host.header(), &journal, &snapshot);
+            written.map_err(Into::into)
+        }
+        (_, None) => Err("not recorded".into()),
     };
     process::exit(if done.is_ok() { 0 } else { 1 })
 }
@@ -570,10 +568,10 @@ impl Client {
     }
 
     /// Write the environment's state, between commands (it goes on once
-    /// the state is read), or the snapshot's, to `out` as a checkpoint
-    /// (`checkpoint`); one that doesn't end in `checkpoint::END` was cut
-    /// short (the writer failed, or was killed) or refused (a snapshot's,
-    /// or an unrecorded environment's).
+    /// the state is read), to `out` as a checkpoint (`checkpoint`); one
+    /// that doesn't end in `checkpoint::END` was cut short (the writer
+    /// failed, or was killed) or refused (a snapshot's, or an unrecorded
+    /// environment's).
     pub fn checkpoint(&self, out: &mut dyn Write) -> io::Result<()> {
         let mut s = ask(&self.socket, b"c")?;
         let mut buf = vec![0; 1 << 16];
@@ -598,9 +596,9 @@ impl Client {
     /// socket gone (its VM torn down after), or the snapshot, freeing its
     /// memory. An environment busy with a command that never ends (a
     /// harness gave up on it) never takes the request: after a second
-    /// without `TAKEN`, its process is killed. One that took it is waited for however long it takes (its
-    /// journal's end slow to write), and fails if it ends without
-    /// `STOPPED` (that end not written).
+    /// without `TAKEN`, its process is killed. One that took it is waited
+    /// for however long it takes (its journal's end slow to write), and
+    /// fails if it ends without `STOPPED` (that end not written).
     pub fn stop(&self) -> io::Result<()> {
         let mut s = ask(&self.socket, b"s")?;
         let server = peer(&s)?;

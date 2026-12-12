@@ -8,8 +8,9 @@
 //! guest memory, each its guest physical address and page count (u64s)
 //! and those pages' bytes, ended by `END`, an extent of no pages at an
 //! address no extent has, so that a client sees a stream cut short. The
-//! extents are RAM's present pages but those all zeros (a restored VM's RAM starts zeroed). The image isn't in it
-//! (the guest never writes it, `files.md`'s I1): the target maps its own
+//! extents are RAM's present pages but those all zeros (a restored VM's
+//! RAM starts zeroed). The image isn't in it (the guest never writes it,
+//! `files.md`'s I1): the target maps its own
 //! copy, by digest; nor its journal, which must be at its path there
 //! (`nook journal --flatten` to move one alone). A branch of it records
 //! on from that journal, and
@@ -32,8 +33,8 @@ const PAGE: usize = PAGE_SIZE as usize;
 /// A checkpoint's last 16 bytes: address `u64::MAX`, no pages.
 pub const END: [u8; 16] = [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0, 0, 0, 0, 0];
 
-/// Write `snapshot`, of a run of `header` and its `journal` so far, to `out`. The pages are found before anything is
-/// written.
+/// Write `snapshot`, of a run of `header` and its `journal` so far, to
+/// `out`. The pages are found before anything is written.
 pub fn write(
     out: &mut dyn Write,
     header: &Header,

@@ -5,6 +5,7 @@
 
 use linux_raw_sys::elf_uapi::{ET_EXEC, SHF_ALLOC, SHT_NOBITS, SHT_SYMTAB, elf64_hdr, elf64_shdr};
 use std::env;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 use std::process::Command;
 
@@ -45,6 +46,12 @@ fn main() {
             flat[to..to + len].copy_from_slice(&image[from..from + len]);
         }
     }
+    // The kernel's own digest, which a samples file carries (profile.rs):
+    // exact where the commit isn't (two -dirty builds of one commit).
+    // DefaultHasher::new is the same in every process of one toolchain.
+    let mut digest = DefaultHasher::new();
+    flat.hash(&mut digest);
+    println!("cargo:rustc-env=KERNOOK_KERNEL_DIGEST={:016x}", digest.finish());
     std::fs::write(out.with_extension("bin"), flat).unwrap();
     let section = |s: &elf64_shdr| &image[s.sh_offset as usize..][..s.sh_size as usize];
     let symtab = headers.iter().find(|s| s.sh_type == SHT_SYMTAB).unwrap();

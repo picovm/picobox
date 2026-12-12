@@ -4,8 +4,9 @@
 //! with each image's tree, which merges its layers' changesets, made from
 //! them alone (no blob read). A layer's blob is kept once it is converted
 //! (2026-11-13), so a `CHANGESET` bump
-//! converts again from it (until `nook gc --blobs`); a layer whose blob an earlier store removed is
-//! pulled (or loaded) again. A `TREE` bump needs no blob.
+//! converts again from it (until `nook gc --blobs`); a layer whose blob
+//! an earlier store removed is pulled (or loaded) again. A `TREE` bump
+//! needs no blob.
 //!
 //! ```text
 //! oci/
@@ -118,8 +119,8 @@ fn write_names(data: &Path, names: &[(String, String)]) -> Result<(), Box<dyn Er
 /// blobs that aren't here written into the store's as they come, each
 /// checked against its digest (a stream cut short ends in a short entry,
 /// not an error), and its manifest named `reference`, as a pull names it,
-/// once all it names is here (a `gc` at once may have taken a blob before it was named: then it fails, to be loaded
-/// again).
+/// once all it names is here (a `gc` at once may have taken a blob before
+/// it was named: then it fails, to be loaded again).
 pub fn load(data: &Path, save: impl Read, reference: &str) -> Result<(), Box<dyn Error>> {
     let reference = qualified(reference)?;
     fs::create_dir_all(data.join("oci/blobs/sha256"))?;
@@ -669,10 +670,11 @@ pub fn gc(
     let mut names = names(data)?;
     for image in images {
         let image = qualified(image)?;
-        if !names.iter().any(|(name, _)| *name == image) {
+        let before = names.len();
+        names.retain(|(name, _)| *name != image);
+        if names.len() == before {
             return Err(format!("no image {image}").into());
         }
-        names.retain(|(name, _)| *name != image);
     }
     let dirs = [
         data.join("oci"),
@@ -935,7 +937,8 @@ mod tests {
         assert!(complete(&data, &kept).unwrap());
         assert_eq!(resolve(&data, &pinned(&gone)).unwrap(), None);
         assert_eq!(resolve(&data, &pinned(&kept)).unwrap(), Some(kept.clone()));
-        assert!(gc(&data, &[&pinned(&gone), &pinned(&kept)], false, false).is_err());
+        // A name not there (now `gone`) fails the gc, the names before it kept.
+        assert!(gc(&data, &[&pinned(&kept), &pinned(&gone)], false, false).is_err());
         assert_eq!(resolve(&data, &pinned(&kept)).unwrap(), Some(kept.clone()));
         // A pull that found a layer here which is then evicted (as pulled
         // and ours) fetches again.
@@ -973,6 +976,32 @@ mod tests {
         drop(conversion);
         assert_eq!(paths(gc(&data, &[], false, true).unwrap()), [blob(&data, &converting)]);
         assert!([&named, &pending, &config].iter().all(|hex| blob(&data, hex).exists()));
+        fs::remove_dir_all(&data).unwrap();
+    }
+
+    /// A conversion that waited on a blob's lock while a gc swept the blob
+    /// fails "pull again" (not converting a file that is gone).
+    #[test]
+    fn a_conversion_after_a_sweep_says_pull_again() {
+        let data = std::env::temp_dir().join(format!("nook-swept-{}", process::id()));
+        fs::create_dir_all(data.join("oci/blobs/sha256")).unwrap();
+        ours(&data).unwrap();
+        let hex = sha256(b"swept");
+        fs::write(blob(&data, &hex), b"swept").unwrap();
+        let sweep = File::open(blob(&data, &hex)).unwrap();
+        sweep.lock().unwrap();
+        let descriptor = json!({ "digest": format!("sha256:{hex}") });
+        let waited = std::thread::scope(|scope| {
+            let conversion =
+                scope.spawn(|| layer(&data, &descriptor).map(drop).map_err(|e| e.to_string()));
+            std::thread::sleep(std::time::Duration::from_millis(100)); // it waits on the lock
+            fs::remove_file(blob(&data, &hex)).unwrap();
+            drop(sweep);
+            conversion.join().unwrap()
+        });
+        let why = waited.unwrap_err();
+        assert!(why.contains("pull the image again"), "{why}");
+        assert!(!converted(&data, &hex).exists());
         fs::remove_dir_all(&data).unwrap();
     }
 

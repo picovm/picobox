@@ -29,12 +29,12 @@ use std::path::{Path, PathBuf};
 /// a `nook` always runs the kernel it was built with.
 pub const KERNEL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/kernook-kernel.bin"));
 /// Its ELF's .symtab and .strtab, for its functions' names (`symbols`).
-const KERNEL_SYMBOLS: [&[u8]; 2] = [
-    include_bytes!(concat!(env!("OUT_DIR"), "/kernook-kernel.symtab")),
-    include_bytes!(concat!(env!("OUT_DIR"), "/kernook-kernel.strtab")),
-];
+const KERNEL_SYMTAB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/kernook-kernel.symtab"));
+const KERNEL_STRTAB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/kernook-kernel.strtab"));
 /// The commit this build is of (build.rs; `nook --version`).
 pub const COMMIT: &str = env!("KERNOOK_COMMIT");
+/// KERNEL's digest (build.rs): what a samples file is checked by.
+pub const KERNEL_DIGEST: &str = env!("KERNOOK_KERNEL_DIGEST");
 // The kernel, its bss too (the flat binary holds it as zeros), fits its slot.
 const _: () = assert!(KERNEL.len() <= (KERNEL_SLOT.1 - KERNEL_SLOT.0) as usize);
 
