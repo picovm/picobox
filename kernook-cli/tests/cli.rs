@@ -1107,8 +1107,9 @@ fn branch_a_recording() {
     assert!(why.contains("not a live environment's journal"), "{why}");
 }
 
-/// A journal is never recorded over: recording onto one fails, so
-/// a checkpoint written outside its directory, once the run is recorded
+/// A journal is never recorded over: recording onto one fails, as
+/// does a checkpoint written onto one (the environment's own here), so a
+/// checkpoint written outside its directory, once the run is recorded
 /// again under a new name, still branches from the prefix it was taken at.
 #[test]
 fn a_journal_is_never_recorded_over() {
@@ -1125,6 +1126,9 @@ fn a_journal_is_never_recorded_over() {
     let id = id.trim();
     nook(&["exec", id, "sh", "-c", "echo one > /f"]);
     nook(&["checkpoint", id, &checkpoint]);
+    let onto = nook_command().args(["checkpoint", id, &journal]).output().unwrap();
+    let why = String::from_utf8_lossy(&onto.stderr);
+    assert!(!onto.status.success() && why.contains("exists"), "{why}");
     nook(&["stop", id]);
     let over = ["run", "--record", &journal, &pinned("busybox"), "true"];
     let over = nook_command().args(over).output().unwrap();

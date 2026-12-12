@@ -273,7 +273,8 @@ the start, where it belongs, but doesn't remove it.
 A checkpoint is a snapshot as a byte stream, to move an environment to
 another machine or keep it past the host's life:
 2026-11-09): `nook checkpoint <id> <file>` writes a recorded
-environment's to a file, and `nook branch <file>` starts a new
+environment's to a file, a new one as a journal is (one there, the
+environment's own journal too, is refused), and `nook branch <file>` starts a new
 environment from one and prints its id, as `nook run -d` does. Only
 these explicit commands make one. Files only, and always pointing at a
 journal (cut both: the pipe through stdin and
