@@ -5,7 +5,7 @@
 # The default touches no docker. With --all (after changing containers.json,
 # the importer, the image format, or the kernel in depth), also the slow
 # container cases, and docker's checks of the cases' expected outputs and
-# of each image's flattened tree (docker comes with ./setup.sh --all; its
+# of each image's merged tree (docker comes with ./setup.sh --all; its
 # first pull of each image takes minutes): skipped, loudly, when docker
 # doesn't answer.
 set -e

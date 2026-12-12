@@ -1,7 +1,9 @@
 //! The file system: one in-memory tree that starts as the image (its
 //! layers, one after another from the start of the disk, DISK) and is
-//! filled in lazily. A directory's entries are read on first use, merged
-//! across the layers that have it (`kernook_image::merge`); a file's data is
+//! filled in lazily. A directory's entries are read the first time it is
+//! listed or changed, merged across the layers that have it
+//! (`kernook_image::merge`), and a lookup before then makes only the node
+//! it finds (`child`); a file's data is
 //! its pages on the disk, a layer's written in place (`Data`). Deleting just
 //! removes the node, so the guest writes no whiteouts, and since the tree
 //! lives in guest memory, a fork of the VM copies it too.
@@ -66,7 +68,7 @@ pub enum Kind {
 
 /// A regular file's contents, in pages on the disk, which mappings of the
 /// file map too: a file from the image starts as its pages there (its
-/// own, as the flattener page-aligns every file), written in place, and
+/// own, as conversion page-aligns every file), written in place, and
 /// pages past them are frames of its own, given back when it is deleted
 /// (shared anonymous memory's, in RAM, when its last mapping goes).
 /// A page's bytes past the end are zeros; a page it has none of reads as
@@ -247,16 +249,15 @@ pub fn tree_root() -> NodeRef {
 }
 
 pub fn init() {
-    let count = crate::boot().layers;
     let mut at = kernook_abi::DISK;
-    for _ in 0..count {
+    while at < kernook_abi::DISK + crate::boot().image_len {
         let img = unsafe { Image::at(crate::phys(at)) };
         at += img.span() as u64;
         LAYERS.get().push(img);
     }
     // A layer's entries are inodes layer << 32 + 1 on (`from_image`); then
     // the kernel's own.
-    *NEXT_INO.get() = (count as u64) << 32;
+    *NEXT_INO.get() = (layers().len() as u64) << 32;
     *ROOT.get() = Some(from_image(kernook_image::root(layers()), Weak::new()));
     let dev_dir = mkdir_p(b"/dev", 0o755);
     mkdir_p(b"/dev/shm", 0o1777); // POSIX shared memory and semaphores (multiprocessing)
@@ -343,7 +344,9 @@ pub fn is_dir(node: &NodeRef) -> bool {
     matches!(node.borrow().kind, Kind::Dir { .. } | Kind::Proc(ProcFile::Fd | ProcFile::Task))
 }
 
-/// A directory's entries, read from the image on first use.
+/// A directory's entries, merged from the layers the first time it is
+/// listed or changed (a lookup alone uses `child`), the nodes lookups made
+/// kept.
 pub fn entries(dir: &NodeRef) -> Result<RefMut<'_, BTreeMap<Vec<u8>, NodeRef>>> {
     let mut node = dir.borrow_mut();
     let Kind::Dir { entries, unread } = &mut node.kind else { return Err(ENOTDIR) };

@@ -105,7 +105,8 @@ impl<W: Write + Seek> Builder<W> {
 
     /// Add or replace `path`, implying missing parent directories. A
     /// directory replacing a directory keeps its children, and one
-    /// replacing a whiteout hides what lower layers have under it.
+    /// replacing anything else (a whiteout, a file) hides what lower layers
+    /// have under it.
     pub fn insert(&mut self, path: &str, mut node: Node) {
         let path = normalize(path);
         // From the top down: making a directory clears what is under its
@@ -113,16 +114,17 @@ impl<W: Write + Seek> Builder<W> {
         let ancestors = path.match_indices('/').map(|(i, _)| &path[..i]);
         for p in ancestors {
             if !self.nodes.get(p).is_some_and(Node::is_dir) {
-                // In place of a whiteout, lower layers' entries stay hidden.
-                let whiteout = matches!(self.nodes.get(p), Some(Node { kind: Kind::Whiteout, .. }));
-                let flags = if whiteout { IMPLIED | OPAQUE } else { IMPLIED };
+                // In place of what isn't a directory (a whiteout, a file),
+                // lower layers' entries stay hidden.
+                let replaced = self.nodes.contains_key(p);
+                let flags = if replaced { IMPLIED | OPAQUE } else { IMPLIED };
                 self.remove(p);
                 self.nodes.insert(p.into(), Node { flags, ..Node::dir(0o755) });
             }
         }
         match self.nodes.get(&path) {
             Some(old) if old.is_dir() && node.is_dir() => node.flags |= old.flags & OPAQUE,
-            Some(Node { kind: Kind::Whiteout, .. }) if node.is_dir() => node.flags |= OPAQUE,
+            Some(_) if node.is_dir() => node.flags |= OPAQUE,
             _ => {}
         }
         if !node.is_dir() {

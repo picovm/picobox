@@ -125,7 +125,8 @@ aren't in RAM, so ruff's build, which outgrew 4 GiB, fits in 2 (not 1). The kern
 take room for all of RAM, but the host backs only what they fill. Most
 of RAM is in 2 MiB host pages (`memory.md` says where, and why). The
 disk (`Mmap::disk`) is 128 GiB of host address space reserved for
-nothing, the image file mapped private over its start: its pages load on
+nothing, the image's layers' files mapped private, one after another,
+over its start: its pages load on
 first touch, VMs share those they only read in the host's page cache,
 and the host copies one a VM writes, for it alone; a branch copies the
 disk as it does RAM; files' new pages are in 2 MiB host pages

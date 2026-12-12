@@ -14,7 +14,8 @@
 //! 0x40_0000_0000  CALL: the one register. Writing the length (u64) of a
 //!                 request in IO_BUF asks the VMM for it; when the write
 //!                 completes, the answer is in IO_BUF
-//! 0x60_0000_0000  DISK: the file system image (kernook-image), then
+//! 0x60_0000_0000  DISK: the image's layers (kernook-image), one after
+//!                 another, then
 //!                 room for files' new pages, DISK_SIZE bytes in all; the
 //!                 VM's own copy, written in place (docs/memory.md)
 //! ```
@@ -106,7 +107,6 @@ pub struct Boot {
     /// from DISK, oldest first, each from a page boundary, and the disk's
     /// free frames start after them.
     pub image_len: u64,
-    pub layers: u32,
     /// The wall clock at boot, in ns since 1970.
     pub boot_time_ns: u64,
     pub argc: u32,

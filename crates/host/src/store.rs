@@ -18,7 +18,7 @@
 //! Every `nook` shares the store, so each file is written aside and renamed
 //! into place: no reader, or pull at once, sees one partly written; and
 //! index.json, which every pull changes, is changed under a lock
-//! (index.lock), held only for that and for deleting blobs (`remove`).
+//! (index.lock), held only for that and for `remove`.
 
 use crate::{RAM_SIZE, Run, import};
 use ring::digest::{Context, SHA256};
@@ -80,7 +80,7 @@ fn name(manifests: &mut Vec<Value>, name: &str, mut descriptor: Value) {
 }
 
 /// index.json's lock, held until dropped: for each change to it, and for
-/// evicting blobs (`remove`).
+/// `remove`.
 fn lock_index(data: &Path) -> io::Result<File> {
     let lock = File::create(data.join("oci/index.lock"))?;
     lock.lock()?;

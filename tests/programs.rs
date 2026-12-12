@@ -52,6 +52,7 @@ fn run_natively(program: &str) -> Outcome {
                 fs::set_permissions(&path, unix::fs::PermissionsExt::from_mode(*mode)).unwrap();
             }
             Content::Symlink(target) => unix::fs::symlink(target, &path).unwrap(),
+            _ => unreachable!("the fixture has files and symlinks"),
         }
     }
     let outcome = native(Command::new(program).current_dir(&dir), "");

@@ -191,44 +191,63 @@ pub struct Merged {
     pub layer: usize,
     pub entry: Entry,
     pub sources: Vec<At>,
-    /// A lower layer's non-directory or whiteout here hides those below.
+    /// Lower layers' entries under it don't show (an opaque directory).
+    opaque: bool,
+    /// Nothing lower shows: it, or a lower layer's entry, isn't a directory.
     closed: bool,
 }
 
 impl Merged {
     fn new(layer: usize, entry: Entry) -> Self {
-        let sources = if entry.is_dir() { vec![(layer, entry.index)] } else { Vec::new() };
-        Merged { layer, entry, sources, closed: false }
+        let dir = entry.is_dir();
+        let sources = if dir { vec![(layer, entry.index)] } else { Vec::new() };
+        Merged { layer, entry, sources, opaque: entry.flags & OPAQUE != 0, closed: !dir }
     }
 
-    /// The same name in a lower layer: under a directory, if this is one
-    /// and nothing above hid lower layers' entries, its own show too.
-    fn lower(&mut self, layers: &[Image], layer: usize, e: Entry) {
-        if self.closed || !self.entry.is_dir() || !e.is_dir() {
+    /// The same name in a lower layer: under a directory, its entries show
+    /// too, unless one above hid them, and it gives an implied directory
+    /// its metadata.
+    fn lower(&mut self, layer: usize, e: Entry) {
+        if self.closed || !e.is_dir() {
             self.closed = true;
             return;
         }
-        let &(newest, index) = self.sources.last().unwrap();
-        if layers[newest].entry(index).flags & OPAQUE != 0 {
-            return;
-        }
-        self.sources.push((layer, e.index));
         if self.entry.flags & IMPLIED != 0 && e.flags & IMPLIED == 0 {
             let Entry { mode, uid, gid, mtime, .. } = e;
             self.entry =
                 Entry { mode, uid, gid, mtime, flags: self.entry.flags & !IMPLIED, ..self.entry };
         }
+        if !self.opaque {
+            self.sources.push((layer, e.index));
+            self.opaque = e.flags & OPAQUE != 0;
+        }
     }
+
+    /// Whether lower layers can add nothing: no entries, nor metadata.
+    fn done(&self) -> bool {
+        self.closed || self.opaque && self.entry.flags & IMPLIED == 0
+    }
+}
+
+/// What shows of one name, given its entry in each layer that has it,
+/// newest first: nothing under a whiteout.
+fn fold(mut found: impl Iterator<Item = (usize, Entry)>) -> Option<Merged> {
+    let (layer, e) = found.next()?;
+    if e.is_whiteout() {
+        return None;
+    }
+    let mut m = Merged::new(layer, e);
+    while !m.done()
+        && let Some((layer, e)) = found.next()
+    {
+        m.lower(layer, e);
+    }
+    Some(m)
 }
 
 /// The root of `layers` (oldest first).
 pub fn root(layers: &[Image]) -> Merged {
-    let top = layers.len() - 1;
-    let mut root = Merged::new(top, layers[top].root());
-    for layer in (0..top).rev() {
-        root.lower(layers, layer, layers[layer].root());
-    }
-    root
+    fold((0..layers.len()).rev().map(|layer| (layer, layers[layer].root()))).unwrap()
 }
 
 /// A directory's entries, its `sources` (`Merged`'s) merged, as the OCI
@@ -257,13 +276,10 @@ pub fn merge<'a>(layers: &[Image<'a>], sources: &[At], mut each: impl FnMut(&'a 
         loop {
             match (upper.peek(), lower.peek()) {
                 (Some((above, _)), Some((name, _))) if above == name => {
+                    // A whiteout above is closed: it hides this.
                     let (name, mut m) = upper.next().unwrap();
                     let (_, e) = lower.next().unwrap();
-                    // A whiteout above hides this; a name kept above stops at what
-                    // isn't a directory here.
-                    if !m.entry.is_whiteout() {
-                        m.lower(layers, layer, e);
-                    }
+                    m.lower(layer, e);
                     merged.push((name, m));
                 }
                 (Some((above, _)), Some((name, _))) if above < name => {
@@ -286,23 +302,10 @@ pub fn merge<'a>(layers: &[Image<'a>], sources: &[At], mut each: impl FnMut(&'a 
 /// The entry `merge` would give for `name`, found in each layer by binary
 /// search, the other names left unread.
 pub fn find(layers: &[Image], sources: &[At], name: &[u8]) -> Option<Merged> {
-    let mut found: Option<Merged> = None;
-    for &(layer, index) in sources {
+    fold(sources.iter().filter_map(|&(layer, index)| {
         let img = layers[layer];
-        let Some(e) = img.child(&img.entry(index), name) else { continue };
-        if e.is_whiteout() {
-            break;
-        }
-        match &mut found {
-            None => found = Some(Merged::new(layer, e)),
-            Some(m) => m.lower(layers, layer, e),
-        }
-        // What isn't a directory here hides the name in the layers below.
-        if !e.is_dir() {
-            break;
-        }
-    }
-    found
+        Some((layer, img.child(&img.entry(index), name)?))
+    }))
 }
 
 /// How many directories `merge` would give, without making its entries

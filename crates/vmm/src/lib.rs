@@ -119,7 +119,7 @@ impl Mmap {
     }
 
     /// A layer's file, read-only, rounded up to whole pages.
-    pub fn image(path: &Path) -> io::Result<Self> {
+    pub fn layer(path: &Path) -> io::Result<Self> {
         let file = File::open(path)?;
         let len = file.metadata()?.len() as usize;
         let mut m = Self::new(len, libc::PROT_READ, libc::MAP_PRIVATE, file.as_raw_fd())?;
@@ -221,7 +221,6 @@ impl Vm {
         mem[KERNEL_ADDR as usize..][..kernel.len()].copy_from_slice(kernel);
         let head = Boot {
             image_len: layers.iter().map(|l| l.len as u64).sum(),
-            layers: layers.len() as u32,
             boot_time_ns: run.time,
             argc: run.cmd.len() as u32,
             envc: run.env.len() as u32,
@@ -405,7 +404,7 @@ mod tests {
     /// A kernel too large would lose its end to the boot block.
     #[test]
     fn the_kernel_fits_below_the_boot_block() {
-        let image = Mmap::image(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml").as_path());
+        let image = Mmap::layer(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml").as_path());
         let run = Run {
             cmd: vec![],
             env: vec![],

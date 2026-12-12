@@ -4,7 +4,7 @@
 
 use host::store::EARLIEST;
 use host::{Exit, Run};
-use kernook_tests::{Captured, boot, image, kb, reference, resident, smaps};
+use kernook_tests::{Captured, boot, image, kb, reference, resident, smaps, vm};
 
 /// A shell runs `dd` with a 128 MiB buffer and waits for its next command:
 /// the host then holds far less than the 128 MiB the guest touched (the
@@ -17,6 +17,37 @@ fn freed_memory_goes_back() {
     assert_eq!(vm.run(&mut Captured::lines(&[dd])).unwrap(), Exit::Paused);
     let held = resident(&vm) >> 20;
     assert!(held < 96, "the host holds {held} MiB");
+}
+
+/// The kernel heap reuses what it frees: making and removing a thousand
+/// files and directories again and again, after a first round, leaves the
+/// free memory (sysinfo's) where it was; a size class's free list that
+/// lost its blocks, or gave them to another class, grew the heap every
+/// round. Prints the KiB lost, then what the first round took (the
+/// heap's growth, which shows the measure sees it).
+#[test]
+fn the_heap_reuses_what_it_frees() {
+    let script = "import os
+def free():
+    return os.sysconf('SC_AVPHYS_PAGES') * 4
+def make(n):
+    for i in range(n):
+        os.mkdir(f'/tmp/d{i}')
+        open(f'/tmp/d{i}/f', 'w').close()
+def remove(n):
+    for i in range(n):
+        os.remove(f'/tmp/d{i}/f')
+        os.rmdir(f'/tmp/d{i}')
+z = free()
+make(1000); remove(1000)
+a = free()
+for _ in range(3):
+    make(1000); remove(1000)
+print(a - free(), z - a)";
+    let out = vm(image(&reference("python")), &["python3", "-c", script]);
+    let kib: Vec<i64> = out.output.split_whitespace().map(|n| n.parse().unwrap()).collect();
+    assert!(kib[1] > 256, "the first round took {} KiB: the measure sees nothing", kib[1]);
+    assert!(kib[0] < kib[1] / 4, "the heap grew {} KiB in three rounds", kib[0]);
 }
 
 /// A step fills 256 MiB and exits; the next maps 256 MiB, made of the

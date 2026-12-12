@@ -413,9 +413,10 @@ fn stdin_read_ahead() {
     assert!(reads < 10, "{reads} reads of the host");
 }
 
-/// `nook rmi` removes an image as loaded: our image of it and its blobs,
-/// leaving nothing in a store of its own (HOME), so a harness that built
-/// an image for one trial keeps no copy.
+/// `nook rmi` removes an image as loaded: our layers of it and its blobs,
+/// leaving nothing in a store of its own (HOME) but the layer every image
+/// gets on top, so a harness that built an image for one trial keeps no
+/// copy.
 #[test]
 fn remove_an_image() {
     let pinned = pinned("busybox");
@@ -442,9 +443,14 @@ fn remove_an_image() {
     assert_eq!(nook(&["run", "localhost/rmi", "echo", "hi"]).stdout, b"hi\n");
     assert!(nook(&["rmi", "localhost/rmi"]).status.success());
     let store = home.join(".local/share/kernook");
-    let left = |dir: &str| std::fs::read_dir(store.join(dir)).map_or(0, |d| d.count());
-    assert_eq!(left("images"), 0, "our image is left");
-    assert_eq!(left("oci/blobs/sha256"), 0, "a blob is left");
+    let left = |dir: &str| -> Vec<String> {
+        let files = std::fs::read_dir(store.join(dir)).unwrap();
+        files.map(|f| f.unwrap().file_name().into_string().unwrap()).collect()
+    };
+    // The layer every image gets on top stays: no image names it.
+    let ours = left("layers");
+    assert!(ours.iter().all(|f| f.starts_with("etc.")), "our layers are left: {ours:?}");
+    assert_eq!(left("oci/blobs/sha256"), Vec::<String>::new(), "a blob is left");
     assert!(!nook(&["run", "localhost/rmi", "true"]).status.success(), "a removed image ran");
     assert!(!nook(&["rmi", "localhost/rmi"]).status.success(), "no such image, removed");
     std::fs::remove_dir_all(&home).unwrap();

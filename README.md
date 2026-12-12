@@ -190,7 +190,7 @@ the related work.
 | `crates/kernel` | the guest kernel (`no_std`): the Linux syscalls programs need | ~5,300 |
 | `crates/vmm` | the VMM, the whole boundary between guest and host; starts the kernel it is given | ~600 |
 | `crates/abi` | the memory map, the register's requests, and how an internet address reads, shared by VMM and kernel | ~90 |
-| `crates/image` | our image format, written on the host, mapped privately as each VM's disk | ~300 |
+| `crates/image` | our layer format and the merge of layers, written on the host, mapped privately one after another into each VM's disk | ~450 |
 | `crates/host` | the host's side but for the VMM: images, journals, live environments, and the `nook` command over them | ~1,800 |
 | `python/kernook.py` | live environments from Python, over their sockets (`docs/running.md`) | ~80 |
 | `tests/` | testing it: test programs (`tests/guest`) run in the VM and natively, real images (`containers.json`) against what docker prints, live environments, branches, memory, the store's concurrent pulls, the docs' and the core's size checks | ~3,700 |

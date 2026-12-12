@@ -110,11 +110,9 @@ fn apply_layer<W: Write + Seek>(
 /// merges them (`kernook_image::merge`).
 #[cfg(test)]
 mod tests {
-    use super::{etc, layer};
-    use kernook_image::{Image, Merged, S_IFLNK, S_IFMT, merge, root};
-    use serde_json::Value;
+    use kernook_image::{At, Image, Merged, S_IFLNK, S_IFMT, find, merge, root, subdirs};
     use std::fs;
-    use std::io::{Cursor, Write};
+    use std::io::Write;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -187,23 +185,27 @@ mod tests {
     }
 
     /// Our layers of an image of `layers` (gzip tar layers, bottom first),
-    /// then the /etc one, or the error.
+    /// as the store converts them (`store::layers`), then the /etc one,
+    /// checked (`View::check`); or the error.
     fn build(name: &str, media_type: &str, layers: &[Vec<u8>]) -> Result<View, String> {
         let dir = scratch(name);
         let manifest = layout(&dir, media_type, layers);
-        let manifest: Value =
-            serde_json::from_slice(&fs::read(crate::store::blob(&dir, &manifest)).unwrap())
-                .unwrap();
-        let converted: Result<Vec<Vec<u8>>, _> = (manifest["layers"].as_array().unwrap().iter())
-            .map(|d| layer(&dir, d, Cursor::new(Vec::new())).map(Cursor::into_inner))
-            .chain([etc(Cursor::new(Vec::new())).map(Cursor::into_inner)])
-            .collect();
+        let converted = crate::store::layers(&dir, &manifest)
+            .map(|paths| paths.iter().map(|p| fs::read(p).unwrap()).collect());
         fs::remove_dir_all(&dir).unwrap();
-        converted.map(View).map_err(|e| e.to_string())
+        let view = View(converted.map_err(|e| e.to_string())?);
+        view.check(&root(&view.layers()));
+        Ok(view)
     }
 
     /// An image's layers, as the kernel sees them.
     struct View(Vec<Vec<u8>>);
+
+    /// What tells two merged entries apart.
+    fn key(m: &Merged) -> (usize, u32, u32, u32, i64, Vec<At>) {
+        let e = m.entry;
+        (m.layer, e.index, e.mode, e.uid, e.mtime, m.sources.clone())
+    }
 
     impl View {
         fn layers(&self) -> Vec<Image<'_>> {
@@ -219,10 +221,34 @@ mod tests {
             entries
         }
 
+        /// In `dir` and every directory under it, `find` gives what `merge`
+        /// does for each name any of its layers has (a whiteout's too), and
+        /// `subdirs` counts its directories, as the kernel's lookups and
+        /// stat need.
+        fn check(&self, dir: &Merged) {
+            let layers = self.layers();
+            let entries = self.entries(dir);
+            for &(layer, index) in &dir.sources {
+                let img = layers[layer];
+                for e in img.children(&img.entry(index)) {
+                    let name = img.name(&e);
+                    let merged = entries.iter().find(|(n, _)| n.as_bytes() == name);
+                    let found = find(&layers, &dir.sources, name);
+                    assert_eq!(found.as_ref().map(key), merged.map(|(_, m)| key(m)), "{name:?}");
+                }
+            }
+            let dirs = entries.iter().filter(|(_, m)| m.entry.is_dir()).count();
+            assert_eq!(subdirs(&layers, &dir.sources), dirs);
+            for (_, m) in entries.iter().filter(|(_, m)| m.entry.is_dir()) {
+                self.check(m);
+            }
+        }
+
         fn lookup(&self, path: &[&str]) -> Merged {
-            let mut node = root(&self.layers());
+            let layers = self.layers();
+            let mut node = root(&layers);
             for c in path {
-                node = self.entries(&node).into_iter().find(|(name, _)| name == c).unwrap().1;
+                node = find(&layers, &node.sources, c.as_bytes()).unwrap();
             }
             node
         }
@@ -273,9 +299,8 @@ mod tests {
         // Every file has pages of its own: it starts on a page boundary,
         // and zeros follow it to the next one (the guest writes it there).
         for path in [&["bin", "big"][..], &["bin", "sh"], &["etc", "passwd"]] {
-            let m = img.lookup(path);
-            let bytes = &img.0[m.layer];
-            let data = Image::new(bytes).data(&m.entry);
+            let bytes = &img.0[img.lookup(path).layer];
+            let data = img.data(path);
             let off = data.as_ptr() as usize - bytes.as_ptr() as usize;
             let end = (off + data.len()).next_multiple_of(4096);
             assert_eq!(off % 4096, 0, "{path:?} isn't page-aligned");
@@ -353,9 +378,67 @@ mod tests {
         assert_eq!(img.names(&["f"]), ["new"]);
     }
 
+    /// A layer's whiteout and opaque markers hide lower layers' entries
+    /// in any order with its own: a directory then its whiteout, a
+    /// whiteout then the directory, an opaque marker before the directory's
+    /// entry; and a directory replacing what the layer had there (a file),
+    /// or implied under it.
+    #[test]
+    fn markers_in_any_order() {
+        let lower = tar_layer(|t| {
+            for d in ["g", "h", "k", "s", "u"] {
+                file(t, &format!("{d}/old"), b"old");
+            }
+        });
+        let upper = tar_layer(|t| {
+            dir(t, "g");
+            file(t, "g/new", b"new");
+            file(t, ".wh.g", b"");
+            file(t, ".wh.h", b"");
+            dir(t, "h");
+            file(t, "h/new", b"new");
+            file(t, "k/.wh..wh..opq", b"");
+            dir(t, "k");
+            file(t, "k/new", b"new");
+            file(t, "s", b"a file");
+            dir(t, "s");
+            file(t, "s/new", b"new");
+            file(t, "u", b"a file");
+            file(t, "u/new", b"new");
+        });
+        let img = build("orders", GZIP, &[lower, upper]).unwrap();
+        for d in ["g", "h", "k", "s", "u"] {
+            assert_eq!(img.names(&[d]), ["new"], "{d}");
+        }
+    }
+
+    /// Thirty-four layers, each adding a name and replacing one, one of
+    /// them whiting out an earlier one's.
+    #[test]
+    fn many_layers() {
+        let layers: Vec<Vec<u8>> = (0..34)
+            .map(|i| {
+                tar_layer(|t| {
+                    file(t, &format!("m/n{i}"), format!("{i}").as_bytes());
+                    file(t, "m/same", format!("{i}").as_bytes());
+                    if i == 10 {
+                        file(t, "m/.wh.n3", b"");
+                    }
+                })
+            })
+            .collect();
+        let img = build("many", GZIP, &layers).unwrap();
+        let names = img.names(&["m"]);
+        assert_eq!(names.len(), 34, "{names:?}"); // n0 to n33 but n3, and same
+        assert!(!names.contains(&"n3".into()));
+        assert_eq!(img.data(&["m", "same"]), b"33");
+        assert_eq!(img.data(&["m", "n0"]), b"0");
+    }
+
     /// A layer may leave out its directories' entries: they are implied, at
     /// any depth, and an implied directory keeps a lower layer's metadata
-    /// (a layer adding a file to /tmp leaves it 1777).
+    /// (a layer adding a file to /tmp leaves it 1777), through several
+    /// layers, and opaque too.
     #[test]
     fn implied_directories() {
         let lower = tar_layer(|t| {
@@ -367,9 +450,18 @@ mod tests {
             file(t, "a/b/c", b"c");
             file(t, "tmp/new", b"new");
         });
-        let img = build("implied", GZIP, &[lower, upper]).unwrap();
+        let top = tar_layer(|t| file(t, "tmp/top", b"top"));
+        let img = build("implied", GZIP, &[lower.clone(), upper, top]).unwrap();
         assert_eq!(img.names(&["a", "b"]), ["c"]);
-        assert_eq!(img.names(&["tmp"]), ["new", "old"]);
+        assert_eq!(img.names(&["tmp"]), ["new", "old", "top"]);
+        assert_eq!(img.lookup(&["tmp"]).entry.mode, 0o41777);
+        // Implied and opaque: lower entries hidden, the metadata still theirs.
+        let opaque = tar_layer(|t| {
+            file(t, "tmp/.wh..wh..opq", b"");
+            file(t, "tmp/new", b"new");
+        });
+        let img = build("implied-opaque", GZIP, &[lower, opaque]).unwrap();
+        assert_eq!(img.names(&["tmp"]), ["new"]);
         assert_eq!(img.lookup(&["tmp"]).entry.mode, 0o41777);
     }
 

@@ -83,7 +83,7 @@ pub fn image(reference: &str) -> &'static [Mmap] {
     let mut cache = CACHE.lock().unwrap();
     cache.entry(reference.into()).or_insert_with(|| {
         let (_, paths) = host::store::image(&host::store::data_dir(), reference).unwrap();
-        paths.iter().map(|p| Mmap::image(p).unwrap()).collect::<Vec<_>>().leak()
+        paths.iter().map(|p| Mmap::layer(p).unwrap()).collect::<Vec<_>>().leak()
     })
 }
 
@@ -353,31 +353,55 @@ pub fn guest(name: &str) -> PathBuf {
     PathBuf::from(env!("KERNOOK_GUEST")).join(name)
 }
 
-/// What a file of an image made by `image_of` is.
+/// What a file of an image made by `image_of` (or a layer by `layer_of`)
+/// is.
 #[derive(Clone, Copy)]
 pub enum Content<'a> {
     /// Its bytes and mode.
     File(&'a [u8], u32),
     /// A symlink, to this.
     Symlink(&'a str),
+    /// A directory, with this mode.
+    Dir(u32),
+    /// A hard link to this path, earlier in the layer.
+    Link(&'a str),
+    /// A whiteout: the name is gone from lower layers.
+    Whiteout,
+    /// What lower layers have under this directory is hidden.
+    Opaque,
 }
 
-/// An image of `files` (each its path in the image, and what it is), at
-/// target/images/<name>.image, mapped as `nook run` maps an image.
-pub fn image_of(name: &str, files: &[(&str, Content)]) -> Vec<Mmap> {
+/// A layer of `files` (each its path, and what it is), at
+/// target/images/<name>.layer, mapped as `nook run` maps a layer.
+pub fn layer_of(name: &str, files: &[(&str, Content)]) -> Mmap {
     let dir = root().join("target/images");
     fs::create_dir_all(&dir).unwrap();
-    let path = dir.join(format!("{name}.image"));
+    let path = dir.join(format!("{name}.layer"));
     let mut tree = Builder::new(fs::File::create(&path).unwrap()).unwrap();
     for (at, content) in files {
         let node = match content {
             Content::File(data, mode) => Node::new(tree.file(*data).unwrap(), *mode),
             Content::Symlink(target) => Node::symlink(target),
+            Content::Dir(mode) => Node::dir(*mode),
+            Content::Link(target) => tree.get(target).unwrap().clone(),
+            Content::Whiteout => {
+                tree.whiteout(at);
+                continue;
+            }
+            Content::Opaque => {
+                tree.opaque(at);
+                continue;
+            }
         };
         tree.insert(at, node);
     }
     tree.finish().unwrap();
-    vec![Mmap::image(&path).unwrap()]
+    Mmap::layer(&path).unwrap()
+}
+
+/// An image of one layer of `files` (`layer_of`).
+pub fn image_of(name: &str, files: &[(&str, Content)]) -> Vec<Mmap> {
+    vec![layer_of(name, files)]
 }
 
 /// Run `cmd` on the host with `stdin` as its input.

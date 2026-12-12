@@ -2,7 +2,9 @@
 
 The file system a program sees is the image plus its own writes: a tree
 that starts as the image and fills in on first use, over the VM's own
-disk, where files are written in place. No overlay, no host files, and
+disk, where files are written in place. No overlay file system at run
+time (layers merge once a directory, into the tree, and copy-up is per
+page, by the host), no host files, and
 since it is the VM's memory, it branches with the VM. Pipes, sockets' readiness,
 and polling live here too.
 
@@ -21,7 +23,7 @@ in its pages there, and its pages past them, or a new file's, are frames
 of its own (`fs::Data`; mappings of the file map them: see memory.md). Deleting removes the node, so the guest writes no
 whiteouts; a hard link is a second name for the same node, which counts
 its names, and the tree, being guest memory, will branch with the VM. Inode
-numbers are a layer's entry indices, the layer in the high 32 bits (a
+numbers are a layer's entry indices plus one, the layer in the high 32 bits (a
 hard link's are its first entry's), then a counter; directory order is by
 name, and `getdents64` resumes after the last name it returned, so
 entries removed meanwhile (`rm -r` deleting as it reads) don't make it

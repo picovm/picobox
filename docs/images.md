@@ -77,7 +77,8 @@ layer's metadata, so a layer adding to /tmp leaves it 1777. A hard link
 to a lower layer's file fails the conversion (docker writes none: its
 layers' links are within the layer). Directories' children are sorted by
 name, so a directory lists in the same order everywhere, and the kernel
-reads them all into its tree on the directory's first use. Every file
+finds one name by binary search in each layer, reading them all into its
+tree only when the directory is first listed or changed (`files.md`). Every file
 starts on a page boundary and has its pages to itself (zeros after it),
 so its pages map straight into programs and the guest writes the file in
 place (+3 to 6% of an image: python:3-slim 117 to 124 MiB, a SWE-bench
