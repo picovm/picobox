@@ -102,9 +102,8 @@ pub fn wake(bits: u64) {
 /// count left alone: nothing they may report changed (an epoll's set,
 /// whose new entries report anyway), so EPOLLET entries see no edge.
 pub fn rouse(bits: u64) {
-    for (i, t) in
-        TASKS.get().threads.iter_mut().enumerate().filter(|(_, t)| t.wake_mask & bits != 0)
-    {
+    let threads = &mut TASKS.get().threads;
+    for (i, t) in threads.iter_mut().enumerate().filter(|(_, t)| t.wake_mask & bits != 0) {
         // One woken already is queued, or running (`switch`).
         if let Run::Blocked { woken: woken @ false, .. } = &mut t.run {
             *woken = true;
