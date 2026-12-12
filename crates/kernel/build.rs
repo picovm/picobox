@@ -9,9 +9,8 @@ fn main() {
     for arg in [
         format!("--image-base={KERNEL_ADDR:#x}"),
         format!("--section-start=.boot={KERNEL_ADDR:#x}"),
-        "-zmax-page-size=4096".into(), // no 64 KiB gaps between sections
-        "-znorelro".into(),            // RELRO padding has no place in a flat binary
-        "--oformat=binary".into(),     // a flat binary is what the VMM loads
+        "-znorelro".into(),        // RELRO padding has no place in a flat binary
+        "--oformat=binary".into(), // a flat binary is what the VMM loads
     ] {
         println!("cargo:rustc-link-arg-bins={arg}");
     }
