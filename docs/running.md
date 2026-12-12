@@ -1000,9 +1000,10 @@ strips tabs, is refused: none of them uses it). In order:
   ending in `/`, as docker's. A directory's contents go into `<dest>`;
   a file goes to `<dest>`, or into it if it ends in `/` or `.`, or is a
   WORKDIR or a directory of the image. A relative `<dest>` is from
-  WORKDIR, and the directory it goes into is found through the image's
-  symlinks, as docker's (`/bin/` where `/bin` links to `usr/bin`, as
-  Terminal-Bench 2's uv is copied; `a_copy_through_a_symlink`);
+  WORKDIR, and is found through the image's symlinks, as docker's
+  (`/bin/` where `/bin` links to `usr/bin`, as Terminal-Bench 2's uv is
+  copied; a file onto a link to a file is written through it;
+  `a_copy_through_a_symlink`);
   directories made for it are 0755, root's. Entries are root's,
   keep their file's mode and time, and go in name order; symlinks under
   a directory stay symlinks, and a source must resolve inside the

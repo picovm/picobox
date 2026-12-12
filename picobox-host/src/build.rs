@@ -529,28 +529,24 @@ impl Building<'_> {
     /// Where COPY puts a source named `name` (a directory if `dir`) given
     /// `dest`: a directory's contents go into `dest`; a file goes to
     /// `dest`, or into it if it ends in `/` or `.`, or is a WORKDIR or a
-    /// directory of the image. A relative `dest` is from WORKDIR; the
-    /// directory it goes into is found through the image's symlinks (`real`).
+    /// directory of the image. A relative `dest` is from WORKDIR, found
+    /// through the image's symlinks (`real`): a file onto a link to a file
+    /// is written through it, as docker's.
     fn target(&mut self, dest: &str, name: &str, dir: bool) -> Result<String, Box<dyn Error>> {
         let at = layer_path(&self.image.config["config"], dest);
         let slash = dest.ends_with('/') || dest == "." || dest.ends_with("/.");
         let named_dir = slash || self.workdirs.contains(&at);
         let into = !dir && (named_dir || self.is_dir(&at)?);
-        if into {
-            return Ok(join(&self.real(&at)?, name));
-        }
-        if dir {
-            return self.real(&at);
-        }
-        let (parent, file) = at.rsplit_once('/').unwrap_or(("", &at));
-        Ok(join(&self.real(parent)?, file))
+        let real = self.real(&at)?;
+        Ok(if into { join(&real, name) } else { real })
     }
 
     /// Layer path `path` with each symlink on it in the image so far
     /// followed (an absolute target from the root, a relative one from its
     /// directory), as docker copies through one (`/bin/` where `/bin` links
     /// to `usr/bin`: Terminal-Bench 2's uv); past the image's names, as
-    /// it is.
+    /// it is. Not `Meta::walk`, which gives an inode and none past a name
+    /// the image lacks, where a COPY makes the rest.
     fn real(&mut self, path: &str) -> Result<String, Box<dyn Error>> {
         let (_, layers) = self.stored()?;
         let meta = Meta::new(layers.last().unwrap());
