@@ -1,4 +1,5 @@
 exit 0
+1 pages made read-only, written: 1 faulted
 4 pages made read-only, written: 4 faulted
 64 pages made read-only, written: 64 faulted
 edges: 15 and 15 of 15 kept, writes faulted 0b10000001000

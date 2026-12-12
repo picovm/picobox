@@ -27,8 +27,10 @@ const TOP: u32 = 3;
 /// The top level's lower half: the program's.
 const USER_ENTRIES: usize = ENTRIES / 2;
 /// Past this many pages, an unmap or mprotect flushes the TLB once (all
-/// but the kernel's global entries) rather than page by page, as Linux
-/// does past 33 (`tlb_single_page_flush_ceiling`).
+/// but the kernel's global entries) rather than page by page. Linux's
+/// ceiling is 33 (`tlb_single_page_flush_ceiling`), sized for many CPUs;
+/// on our one, 1 to 32 measured alike (the measurements), and a lower value
+/// would refill the whole TLB after each small mprotect (a JIT's W^X, a GC).
 const FLUSH_ALL_PAST: usize = 32;
 /// The entries in a cache line (64 bytes), passed over together by one OR
 /// when all are 0 (`walk`, `free_user_half`).

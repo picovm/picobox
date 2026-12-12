@@ -145,9 +145,10 @@ fn main() -> u64 {
         |len: u64| guest::syscall6(__NR_mmap, 0, len, prot as u64, flags as u64, u64::MAX, 0);
     // The first mapping, kept: right below the stack here.
     mmap(4096);
-    // Under the TLB's page-by-page flush and past it. Past it, the 32
-    // `invlpg`s before the one flush seem to drop the other pages' entries
-    // too on our host, so a missing flush passes here (a known gap).
+    // Under the TLB's page-by-page flush (one page and a few) and past it.
+    // Past it, a missing flush passes here on our host (a known gap): the
+    // other pages' entries seem gone without it.
+    read_only(1);
     read_only(4);
     read_only(64);
     edges();
