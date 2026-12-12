@@ -64,6 +64,10 @@ pub(crate) struct Thread {
     /// while it is blocked, what it waits on (`outbound::wait`). Cleared
     /// as each try of a syscall starts, so it keeps its room.
     pub(crate) awaits: Vec<(u32, u32)>,
+    /// The keys of the objects its syscall found not ready (`sched::key`),
+    /// cleared with `awaits`: while it is blocked, what it waits on (0:
+    /// unknown, anything).
+    pub(crate) waits: u64,
     pub(crate) frame: TrapFrame,
     pub(crate) fpu: FpuState,
 }
@@ -87,6 +91,7 @@ impl Thread {
             child: ChildExit::default(),
             suspend_mask: None,
             awaits: Vec::new(),
+            waits: 0,
             frame: TrapFrame::default(),
             fpu: FpuState::default(),
         }
@@ -155,6 +160,14 @@ pub fn started() -> bool {
 /// The current thread's `awaits`.
 pub fn awaits() -> &'static mut Vec<(u32, u32)> {
     &mut cur().awaits
+}
+
+/// A new try of the current thread's syscall, which finds anew what isn't
+/// ready.
+pub fn new_try() {
+    let t = cur();
+    t.awaits.clear();
+    t.waits = 0;
 }
 
 /// The running thread.

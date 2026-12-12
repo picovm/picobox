@@ -43,6 +43,7 @@ const SOCKADDR_STORAGE: usize = 128;
 /// its next EDGE): what its thread waits on if it blocks (`wait`).
 pub fn awaits(channel: u32, events: u32) {
     proc::awaits().push((channel, events));
+    sched::waits_on(sched::key(channel as usize));
 }
 
 /// An internet socket's connection, which the VMM holds: a channel once
@@ -265,22 +266,24 @@ pub fn ask(channels: impl Iterator<Item = u32>) {
 
 /// When no thread can run: wait until a channel the blocked threads wait
 /// on (`awaited`, theirs together) is ready, or `timeout` ns (if any)
-/// pass. True if one is (the scheduler then looks again).
-pub fn wait(timeout: Option<u64>, awaited: impl Iterator<Item = (u32, u32)>) -> bool {
+/// pass. The ready ones' keys (`sched::key`; 0: none), whose waiters the
+/// scheduler wakes.
+pub fn wait(timeout: Option<u64>, awaited: impl Iterator<Item = (u32, u32)>) -> u64 {
     wait_for(timeout.unwrap_or(FOREVER), awaited.filter(|(id, _)| CHANNELS.get().contains_key(id)))
 }
 
 /// One WAIT for `channels` and the events each awaits, a channel listed
 /// twice (two threads' waits, a poll's two fds of a socket) once, for
 /// both's events, so many threads waiting on the same channels don't
-/// outgrow HYPERCALL_BUF; the answers in ANSWERS. True if one is ready.
-fn wait_for(timeout: u64, channels: impl Iterator<Item = (u32, u32)>) -> bool {
+/// outgrow HYPERCALL_BUF; the answers in ANSWERS. The ready ones' keys
+/// (`sched::key`; 0: none).
+fn wait_for(timeout: u64, channels: impl Iterator<Item = (u32, u32)>) -> u64 {
     let (asked, answers) = (ASKED.get(), ANSWERS.get());
     asked.clear();
     asked.extend(channels);
     answers.clear();
     if asked.is_empty() {
-        return false;
+        return 0;
     }
     asked.sort_unstable();
     asked.dedup_by(|(id, events), (kept, all)| {
@@ -288,15 +291,20 @@ fn wait_for(timeout: u64, channels: impl Iterator<Item = (u32, u32)>) -> bool {
         id == kept
     });
     answers.extend(vmm::wait(timeout, asked));
+    let mut ready = 0;
     for (&(id, _), &events) in asked.iter().zip(answers.iter()) {
+        let key = sched::key(id as usize);
         if events & EDGE != 0 {
             // A thread may wait for it (an EPOLLET entry, poll.rs), which
             // the VMM won't answer again: the edge is taken.
-            sched::notify();
+            sched::notify_key(key);
             *CHANNELS.get().get_mut(&id).unwrap() = sched::event_count();
         }
+        if events != 0 {
+            ready |= key;
+        }
     }
-    answers.iter().any(|&ready| ready != 0)
+    ready
 }
 
 /// When channel `id` had its last edge (the event count then, so a

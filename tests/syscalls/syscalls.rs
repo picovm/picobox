@@ -151,6 +151,20 @@ fn a_timed_out_wait_is_looked_at_once() {
     assert!(looked <= 2 * 2, "{looked} looked at: {lines:#?}");
 }
 
+/// A change wakes the threads waiting on what changed, not every blocked
+/// one (the wake mask): wakes.rs's one pipe write makes one of its four
+/// blocked readers read again, and its sleeper, beside a thread changing
+/// a pipe of its own, tries twice, to sleep and at its time.
+#[test]
+fn a_change_wakes_its_waiters() {
+    let Some(lines) = marked("wakes") else { return };
+    let tries = |nr: &str| {
+        let others = lines.iter().filter(|l| l.split(' ').nth(1) != Some("1"));
+        others.filter(|l| l.split(' ').nth(2) == Some(nr)).count()
+    };
+    assert_eq!((tries("0"), tries("35")), (1, 2), "{lines:#?}"); // read, nanosleep
+}
+
 /// A futex wait an ignored signal made look again, ending in EAGAIN, is
 /// over: a wake after it finds no waiter, where it would end the syscall
 /// (its registers past it) a second time.

@@ -55,7 +55,10 @@ impl Thread {
         let signal = self.pending & !self.sigmask != 0;
         match self.run {
             Run::Ready => true,
-            Run::Blocked { since, .. } => signal || since.is_none_or(|s| s < events),
+            // One that said what it waits on is woken by its keys alone.
+            Run::Blocked { since, .. } => {
+                signal || since.is_none_or(|s| self.waits == 0 && s < events)
+            }
             Run::Futex { .. } => signal,
             Run::Vfork(_) | Run::Exited => false,
         }
@@ -73,10 +76,40 @@ impl Thread {
 // Blocking. A syscall that must wait returns BLOCK; `block` rewinds it and
 // marks the thread, and the scheduler runs it again when it may get further.
 
-/// Something happened that may unblock a thread: a pipe was written or
-/// closed, a process exited.
+/// Something happened that may unblock a thread: a process exited, a
+/// connection came; every blocked thread looks again.
 pub fn notify() {
-    TASKS.get().events += 1;
+    notify_key(u64::MAX);
+}
+
+/// The objects of `keys` changed (a pipe written or read, an eventfd
+/// written, a host channel ready): the blocked threads waiting on one of
+/// them look again, and those that said nothing of what they wait on.
+pub fn notify_key(keys: u64) {
+    let tasks = TASKS.get();
+    tasks.events += 1;
+    for t in tasks.threads.iter_mut().filter(|t| t.waits & keys != 0) {
+        if let Run::Blocked { since, .. } = &mut t.run {
+            *since = None;
+        }
+    }
+}
+
+/// An object's bit in a thread's wake mask (`Thread::waits`), from its
+/// identity (a pipe's or an eventfd's address, a host channel's number):
+/// one of 63, both sides calling this; the 64th is `TIME_ONLY`'s.
+pub fn key(identity: usize) -> u64 {
+    1 << (((identity as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 58) % 63)
+}
+
+/// No object's key: a wait with a deadline that found nothing not ready (a
+/// sleep) wakes only at it, for a signal, or for a `notify`.
+const TIME_ONLY: u64 = 1 << 63;
+
+/// The current syscall found the object of `key` not ready: its thread, if
+/// it blocks, waits for a `notify_key` of it.
+pub fn waits_on(key: u64) {
+    cur().waits |= key;
 }
 
 /// The event count: a blocked thread retries once it has moved.
@@ -108,9 +141,13 @@ pub fn syscall_done() {
 /// retries the thread then). A retry keeps the first deadline: the
 /// callers' come from now, so would be later each time.
 pub fn wait_until(deadline: Option<u64>) -> Result<()> {
-    let deadline = cur().deadline().or(deadline);
+    let t = cur();
+    let deadline = t.deadline().or(deadline);
     if deadline.is_some_and(|when| when <= time::monotonic()) {
         return Ok(());
+    }
+    if deadline.is_some() && t.waits == 0 {
+        t.waits = TIME_ONLY;
     }
     wait_as(Run::Blocked { since: None, deadline, restarts: false });
     Err(BLOCK)
@@ -244,8 +281,9 @@ fn idle(yielded: bool, frame: &mut TrapFrame) -> Option<usize> {
     let wait = if yielded { Some(0) } else { left };
     let blocked = tasks.threads.iter().filter(|t| matches!(t.run, Run::Blocked { .. }));
     let awaited = blocked.flat_map(|t| t.awaits.iter().copied());
-    if outbound::wait(wait, awaited) {
-        notify();
+    let ready = outbound::wait(wait, awaited);
+    if ready != 0 {
+        notify_key(ready);
         return None; // a socket is ready
     }
     if let Some(when) = soonest {

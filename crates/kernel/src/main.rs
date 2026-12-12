@@ -151,7 +151,7 @@ extern "C" fn kmain() -> ! {
 /// Called by arch.rs's `syscall_entry` for every syscall.
 #[unsafe(no_mangle)]
 extern "C" fn handle_syscall(frame: &mut TrapFrame) {
-    proc::awaits().clear(); // a new try, which finds anew
+    proc::new_try();
     let ret = syscall(frame);
     if *vmm::LOG_LEVEL.get() == kernook_abi::Log::Trace {
         trace(frame, ret);

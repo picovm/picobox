@@ -20,7 +20,14 @@ sets). So there are no kernel threads and one kernel stack
 serves all. Which blocked threads are worth retrying comes from an event
 count, bumped whenever a pipe or an eventfd is written, a pipe is closed,
 a thread or process exits, a socket becomes ready, a connection waits
-to be accepted, or a signal is sent. Waits with a timeout end when virtual time
+to be accepted, or a signal is sent; but a thread that said what it waits
+on retries only when one of those things changes (the wake mask,
+`Thread::waits`: a bit per object its syscall found not ready, a pipe,
+an eventfd, a host channel, hashed by `sched::key`, which a change of the
+object names too, `sched::notify_key`; a notify without a key, as an
+exit's, wakes every blocked thread). A wait with a deadline that found
+nothing not ready, a sleep, has the one bit no object has, so it wakes
+only at its deadline, for a signal, or for a notify without a key. Waits with a timeout end when virtual time
 reaches it (a retried wait keeps its first deadline); the scheduler keeps
 the soonest deadline as each wait starts (`wait_as`), and looks at the
 threads only once it has passed, not after every syscall; then it keeps

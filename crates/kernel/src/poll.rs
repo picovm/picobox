@@ -193,6 +193,7 @@ impl EventFd {
     pub fn read(&mut self, out: &mut [u8], nonblock: bool) -> Result<usize> {
         let out: &mut [u8; 8] = out.first_chunk_mut().ok_or(EINVAL)?;
         if self.0 == 0 {
+            sched::waits_on(self.key());
             return Err(would_block(nonblock));
         }
         *out = core::mem::take(&mut self.0).to_le_bytes();
@@ -203,12 +204,21 @@ impl EventFd {
     pub fn write(&mut self, bytes: &[u8]) -> Result<usize> {
         let add = u64::from_le_bytes(*bytes.first_chunk().ok_or(EINVAL)?);
         self.0 = self.0.checked_add(add).ok_or(EAGAIN)?;
-        sched::notify();
+        sched::notify_key(self.key());
         Ok(bytes.len())
     }
 
-    /// Whether a read, and a write, would go ahead now.
+    /// Whether a read, and a write, would go ahead now (a read that
+    /// wouldn't is waited on).
     pub fn ready(&self) -> (bool, bool) {
+        if self.0 == 0 {
+            sched::waits_on(self.key());
+        }
         (self.0 > 0, true)
+    }
+
+    /// Its key in the wake mask (`sched::key`), by its address.
+    fn key(&self) -> u64 {
+        sched::key(self as *const EventFd as usize)
     }
 }

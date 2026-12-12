@@ -63,6 +63,11 @@ fn same_sender(a: &ucred, b: &ucred) -> bool {
 
 pub type PipeRef = Rc<RefCell<Pipe>>;
 
+/// A pipe's key in the wake mask (`sched::key`), by its address.
+fn key(pipe: &PipeRef) -> u64 {
+    sched::key(Rc::as_ptr(pipe) as usize)
+}
+
 impl Pipe {
     fn no_reader(&self) -> bool {
         self.readers == 0 && self.had_reader
@@ -150,11 +155,14 @@ impl Stream {
     /// waits and leaves it there, passing nothing. With nothing there yet
     /// but more to come, it waits, or fails if `nonblock`.
     pub fn recv(&self, out: &mut [u8], nonblock: bool, peek: bool) -> Result<(usize, Passed)> {
-        let Some(pipe) = &self.rx else { return Ok((0, Default::default())) };
-        let mut pipe = pipe.borrow_mut();
+        let Some(rx) = &self.rx else { return Ok((0, Default::default())) };
+        let mut pipe = rx.borrow_mut();
         if pipe.buf.is_empty() {
-            let end = Ok((0, Default::default()));
-            return if pipe.no_writer() { end } else { Err(would_block(nonblock)) };
+            if pipe.no_writer() {
+                return Ok((0, Default::default()));
+            }
+            sched::waits_on(key(rx));
+            return Err(would_block(nonblock));
         }
         if peek {
             // All there is, or a seqpacket's next message.
@@ -201,7 +209,7 @@ impl Stream {
         }
         copy_front(buf, &mut out[..n]);
         buf.drain(..n + dropped);
-        sched::notify(); // room for a writer
+        sched::notify_key(key(rx)); // room for a writer
         Ok((n, passed))
     }
 
@@ -213,7 +221,8 @@ impl Stream {
     pub fn send(&self, bytes: &[u8], files: Vec<FileRef>, nonblock: bool) -> Result<usize> {
         // No write half: a socket shut for writing (a pipe's read end
         // fails EBADF before here, by its mode).
-        let mut pipe = self.tx.as_ref().ok_or(EPIPE)?.borrow_mut();
+        let tx = self.tx.as_ref().ok_or(EPIPE)?;
+        let mut pipe = tx.borrow_mut();
         if pipe.no_reader() {
             return Err(EPIPE); // and SIGPIPE: see signal::sigpipe
         }
@@ -223,6 +232,7 @@ impl Stream {
         let room = CAPACITY - pipe.buf.len();
         let whole = pipe.packets || bytes.len() <= PIPE_BUF;
         if room == 0 || whole && bytes.len() > room {
+            sched::waits_on(key(tx));
             return Err(would_block(nonblock));
         }
         let n = bytes.len().min(room);
@@ -232,7 +242,7 @@ impl Stream {
         {
             messages.push_back(Message { len: n, files, cred: proc::credentials() });
         }
-        sched::notify();
+        sched::notify_key(key(tx));
         Ok(n)
     }
 
@@ -256,13 +266,20 @@ impl Stream {
         self.tx.as_ref().is_some_and(|p| p.borrow().no_reader())
     }
 
-    /// Whether a read, and a write, would go ahead now.
+    /// Whether a read, and a write, would go ahead now (what wouldn't is
+    /// waited on).
     pub fn ready(&self) -> (bool, bool) {
         let read = self.rx.as_ref().is_some_and(|p| {
-            let p = p.borrow();
-            !p.buf.is_empty() || p.no_writer()
+            let ready = !p.borrow().buf.is_empty() || p.borrow().no_writer();
+            if !ready {
+                sched::waits_on(key(p));
+            }
+            ready
         });
         let write = self.room() >= PIPE_BUF; // or no reader left: EPIPE
+        if !write && let Some(tx) = &self.tx {
+            sched::waits_on(key(tx));
+        }
         (read, write)
     }
 }
