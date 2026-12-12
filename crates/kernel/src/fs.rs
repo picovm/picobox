@@ -162,8 +162,10 @@ impl Dir {
     /// A directory whose added names are `names` (/proc/self/fd's as it is
     /// read; /proc's processes, beside its names in the metadata).
     pub fn of(names: impl Iterator<Item = (Box<[u8]>, InodeRef)>) -> Dir {
-        let added = names.map(|(name, inode)| ((key(&name), name), inode)).collect();
-        Dir { changes: Some(Box::new(Changes { added, ..Changes::default() })), ..Dir::default() }
+        // Inserted one by one: `collect` sorts first, and its sort was 19 KB of text.
+        let mut changes = Box::<Changes>::default();
+        changes.added.extend(names.map(|(name, inode)| ((key(&name), name), inode)));
+        Dir { changes: Some(changes), ..Dir::default() }
     }
 
     fn is_gone(&self, at: usize) -> bool {
