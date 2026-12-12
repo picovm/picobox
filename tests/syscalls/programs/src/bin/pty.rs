@@ -69,6 +69,16 @@ fn main() -> u64 {
     let mut fst: stat = unsafe { core::mem::zeroed() };
     syscall3(__NR_fstat, term, &raw mut fst as u64, 0);
     println!("its fd is that file: {}", (fst.st_ino, fst.st_rdev) == (st.st_ino, st.st_rdev));
+    // The master is /dev/ptmx's device; the terminal's /proc/self/fd/N
+    // opens a terminal again.
+    syscall3(__NR_fstat, master, &raw mut fst as u64, 0);
+    let again = guest::open(fd_path.cstr(), O_RDWR | O_NOCTTY);
+    let tty = ioctl(again.max(0) as u64, TCGETS, &raw mut tio as u64) == 0;
+    println!(
+        "the master /dev/ptmx's: {}; its fd opened again a terminal {tty}",
+        fst.st_rdev == 5 << 8 | 2
+    );
+    guest::close(again.max(0) as u64);
 
     let mut buf = [0u8; 64];
     println!("nothing to read yet: {}", poll_in(master, 0));

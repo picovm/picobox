@@ -12,7 +12,7 @@
 //! readable at once); no sessions: TIOCSCTTY is refused to no one and
 //! sets the foreground group; numbers are not reused.
 
-use crate::fs::{self, InodeRef, Kind};
+use crate::fs::{self, Kind};
 use crate::pipe::{Ends, Pipe, PipeRef};
 use crate::{Global, Result, mm};
 use alloc::rc::{Rc, Weak};
@@ -59,6 +59,9 @@ pub struct End {
     pub ends: Ends,
     pty: Rc<RefCell<Pty>>,
     master: bool,
+    /// The device number its fstat gives: /dev/ptmx's, /dev/pts/N's, or
+    /// /dev/tty's, as it was opened.
+    pub rdev: u32,
 }
 
 fn path(n: u32) -> Vec<u8> {
@@ -74,7 +77,7 @@ fn at_pts<T>(n: u32, last: impl FnOnce(fs::Walk) -> Result<T>) -> Result<T> {
 
 /// /dev/ptmx opened: a new pseudo-terminal, /dev/pts/N made for it, and its
 /// master end.
-pub fn open_master() -> Result<InodeRef> {
+pub fn open_master() -> Result<End> {
     let n = *NEXT.get();
     *NEXT.get() += 1;
     let pty = Rc::new(RefCell::new(Pty {
@@ -93,26 +96,23 @@ pub fn open_master() -> Result<InodeRef> {
 }
 
 /// /dev/pts/N opened: its terminal end.
-pub fn open_terminal(pty: &Weak<RefCell<Pty>>) -> Result<InodeRef> {
+pub fn open_terminal(pty: &Weak<RefCell<Pty>>) -> Result<End> {
     let pty = pty.upgrade().ok_or(EIO)?;
     Ok(open(&pty, false, TERMINAL_RDEV | pty.borrow().n))
 }
 
 /// /dev/tty opened: the caller's controlling terminal's terminal end;
 /// with none, ENXIO, as Linux's.
-pub fn open_tty() -> Result<InodeRef> {
+pub fn open_tty() -> Result<End> {
     let tty = crate::proc::process().tty.upgrade().ok_or(ENXIO)?;
     Ok(open(&tty, false, DEV_TTY))
 }
 
-/// An end of `pty`, a node of its own, as a pipe's ends are.
-fn open(pty: &Rc<RefCell<Pty>>, master: bool, rdev: u32) -> InodeRef {
+/// An end of `pty`, an object of its own, as a pipe's ends are.
+fn open(pty: &Rc<RefCell<Pty>>, master: bool, rdev: u32) -> End {
     let p = pty.borrow();
     let (rx, tx) = if master { (&p.output, &p.input) } else { (&p.input, &p.output) };
-    let end = End { ends: Ends::open(rx, tx), pty: pty.clone(), master };
-    let inode = fs::new_inode(S_IFCHR | 0o620, Kind::Pty(end));
-    inode.borrow_mut().dinode.off = rdev;
-    inode
+    End { ends: Ends::open(rx, tx), pty: pty.clone(), master, rdev }
 }
 
 /// Both ends closed: /dev/pts/N goes.
@@ -123,6 +123,15 @@ impl Drop for Pty {
 }
 
 impl End {
+    /// The terminal's end again, through /proc/self/fd/N, as Linux opens
+    /// its /dev/pts/N; a master's is /dev/ptmx's, a new terminal (not here).
+    pub fn reopen(&self) -> Result<End> {
+        if self.master {
+            return Err(crate::unsupported!(ENXIO, "a terminal master's /proc/self/fd reopened"));
+        }
+        Ok(open(&self.pty, false, self.rdev))
+    }
+
     /// The terminal's inode number, which its fstat gives (`Pty::ino`).
     pub fn ino(&self) -> Option<u64> {
         (!self.master).then(|| self.pty.borrow().ino)

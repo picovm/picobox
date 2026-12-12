@@ -71,15 +71,11 @@ pub enum Kind {
     Dir(Dir),
     /// A device: its number is its record's `off` (`pseudo::dev_read`).
     Dev,
-    /// A pipe's end.
-    /// A socket: an internet one, or a Unix one (a socketpair's end too).
     /// A file of /proc the kernel answers when it is used (/proc/self's for
     /// the process using it).
     Proc(ProcFile),
     /// A named pipe (mknod, mkfifo): opening it gives an end of its pipe.
     Fifo(crate::pipe::PipeRef),
-    /// An end of a pseudo-terminal.
-    Pty(crate::pty::End),
     /// /dev/pts/N: opening it gives its terminal end.
     Terminal(alloc::rc::Weak<RefCell<crate::pty::Pty>>),
     /// /proc/self/fd/N followed, N's file an object (`file::Target`), which

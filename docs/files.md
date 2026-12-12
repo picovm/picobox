@@ -166,7 +166,7 @@ the one thing every kind has) and a `Target`: a file of the tree (its
 inode and position, `Target::File`), a directory (its inode, position,
 and listing's last name, `Target::Dir`; the kind fixed at the open), or
 an object no path names, which has no inode,
-no record, and no inode number (a VMM channel's end, fd 0 to 2's; a pipe's end; a socket; an eventfd; an epoll; a later change moves the
+no record, and no inode number (a VMM channel's end, fd 0 to 2's; a pipe's end; a socket; a pseudo-terminal's end; an eventfd; an epoll; a later change moved the
 others a kind at a time). An object's fstat is made from its kind, as
 Linux's anonymous inode answers (`OpenFile::object_record`): a channel a
 pipe of its own (`S_IFIFO` 0600, its link `pipe:[N]`), a pipe's end its
@@ -235,7 +235,11 @@ then the end, as Linux's waiting open would. `mknod` makes nothing else
 Pseudo-terminals (`pty.rs`): opening /dev/ptmx (5:2) makes one, its
 terminal /dev/pts/N (136:N), named until both ends close. A
 pseudo-terminal is two pipes, what is typed and what is shown, each end
-a pipe's ends to read and poll; a write goes through the line
+an object (`Target::Pty`) holding a pipe's ends to read and poll, its
+fstat a character device's (the master /dev/ptmx's number, the terminal
+/dev/pts/N's number and inode, as ttyname compares them), its link the
+terminal's path, and the terminal's /proc/self/fd/N opening a terminal
+end again (a master's is `ENXIO`, logged: Linux's opens a new one); a write goes through the line
 discipline first: typed `\r` read as `\n`, echo, ^C as SIGINT to the
 foreground group (TIOCSPGRP; TIOCSCTTY sets it to the caller's), and
 shown `\n` as `\r\n`. Termios and the window size are kept for programs

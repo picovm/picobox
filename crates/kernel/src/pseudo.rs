@@ -208,21 +208,18 @@ pub fn fd_entries() -> Dir {
 /// path walked.
 fn fd_link(file: &FileRef) -> InodeRef {
     let f = file.borrow();
-    let Some(inode) = f.inode() else {
-        let kind = match f.target {
-            Target::Channel(_) | Target::Pipe(_) => "pipe",
-            Target::Socket(_) => "socket",
-            _ => "anon_inode",
-        };
-        let target = alloc::format!("{kind}:[{}]", f.stat().st_ino).into_bytes();
-        return new_inode(S_IFLNK | 0o777, Kind::Symlink(target.into()));
+    let kind = match &f.target {
+        Target::File { inode, .. } | Target::Dir { inode, .. } if fs::has_name(inode) => {
+            return new_inode(S_IFLNK | 0o777, Kind::Symlink(fs::path_of(inode).into()));
+        }
+        // A terminal's is its /dev/pts/N (ttyname reads it).
+        Target::Pty(end) if let Some(path) = end.path() => {
+            return new_inode(S_IFLNK | 0o777, Kind::Symlink(path.into()));
+        }
+        Target::Channel(_) | Target::Pipe(_) => "pipe",
+        Target::Socket(_) => "socket",
+        _ => "anon_inode",
     };
-    let named = fs::has_name(inode);
-    let n = inode.borrow();
-    let target = match n.kind {
-        _ if named => fs::path_of(inode),
-        Kind::Pty(ref end) if let Some(path) = end.path() => path,
-        _ => alloc::format!("anon_inode:[{}]", n.ino).into_bytes(),
-    };
+    let target = alloc::format!("{kind}:[{}]", f.stat().st_ino).into_bytes();
     new_inode(S_IFLNK | 0o777, Kind::Symlink(target.into()))
 }

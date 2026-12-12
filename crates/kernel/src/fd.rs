@@ -3,7 +3,7 @@
 //! (and offset) with the original.
 
 use crate::file::{FileRef, Target, open_file};
-use crate::fs::{self, InodeRef, Kind};
+use crate::fs::{self, InodeRef};
 use crate::proc::files;
 use crate::{Result, mm};
 use alloc::vec::Vec;
@@ -197,8 +197,8 @@ pub fn ioctl(fd: u64, req: u64, arg: u64) -> Result<u64> {
         // Succeeds (as F_SETOWN does) though SIGIO is never sent: nginx
         // spawns no workers if it fails.
         FIOASYNC => Ok(0),
-        _ => match &f.borrow().inode().ok_or(ENOTTY)?.borrow().kind {
-            Kind::Pty(end) => crate::pty::ioctl(end, req as u32, arg),
+        _ => match &f.borrow().target {
+            Target::Pty(end) => crate::pty::ioctl(end, req as u32, arg),
             _ => Err(ENOTTY), // only pseudo-terminals are terminals
         },
     }
