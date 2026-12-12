@@ -8,6 +8,8 @@
 #![no_main]
 #![allow(non_upper_case_globals)] // linux-raw-sys names, e.g. __NR_read
 
+extern crate alloc;
+
 use core::fmt::{self, Write};
 use core::panic::PanicInfo;
 use core::slice;
@@ -25,11 +27,37 @@ const LOG: *mut u8 = worldline_abi::LOG as *mut u8;
 #[cfg_attr(target_arch = "aarch64", path = "arch/aarch64.rs")]
 mod arch;
 mod exec;
+mod file;
 mod fs;
 mod mm;
 mod sys;
 
 use arch::TrapFrame;
+
+/// Kernel state. Safe to hand out as `&mut`: one CPU and no preemption, so
+/// nothing else runs while a syscall uses it (callers don't hold it across
+/// calls that may use it again).
+pub struct Global<T>(core::cell::UnsafeCell<T>);
+
+unsafe impl<T> Sync for Global<T> {}
+
+impl<T> Global<T> {
+    pub const fn new(value: T) -> Self {
+        Global(core::cell::UnsafeCell::new(value))
+    }
+
+    #[allow(clippy::mut_from_ref)]
+    pub fn get(&self) -> &mut T {
+        unsafe { &mut *self.0.get() }
+    }
+}
+
+/// A syscall's result: a value or an errno.
+pub type Result<T> = core::result::Result<T, u32>;
+
+/// One CPU and no preemption, so the lock is never contended.
+#[global_allocator]
+static HEAP: buddy_system_allocator::LockedHeap<32> = buddy_system_allocator::LockedHeap::empty();
 
 /// Kernel messages, which are not program output.
 #[macro_export]
@@ -43,6 +71,12 @@ macro_rules! log {
 #[unsafe(no_mangle)]
 extern "C" fn kmain() -> ! {
     arch::init();
+    unsafe {
+        HEAP.lock()
+            .init(mm::HEAP_START as usize, mm::HEAP_SIZE as usize)
+    };
+    fs::init();
+    file::init();
 
     // The boot strings: argc arguments, then envc environment entries.
     let argc = unsafe { ((BOOT + 8) as *const u32).read() } as usize;
@@ -62,25 +96,37 @@ extern "C" fn kmain() -> ! {
 
 /// Called by the arch code for every syscall.
 fn syscall(frame: &mut TrapFrame) {
-    let [a0, a1, a2, a3, a4, a5] = frame.args();
-    let ret = match frame.syscall_nr() as u32 {
-        __NR_read => fs::read(a0, a1, a2),
-        __NR_write => fs::write(a0, a1, a2),
-        __NR_pread64 => fs::pread64(a0, a1, a2, a3),
-        __NR_openat => fs::openat(a0, a1, a2),
-        __NR_close => fs::close(a0),
-        __NR_lseek => fs::lseek(a0, a1, a2),
-        __NR_fstat => fs::fstat(a0, a1),
-        __NR_newfstatat => fs::newfstatat(a0, a1, a2, a3),
-        __NR_getdents64 => fs::getdents64(a0, a1, a2),
-        __NR_readlinkat => fs::readlinkat(a0, a1, a2, a3),
-        __NR_faccessat => fs::faccessat(a0, a1, a2),
+    let (nr, a) = arch::translate(frame.syscall_nr() as u32, frame.args());
+    let [a0, a1, a2, a3, a4, a5] = a;
+    let ret = match nr {
+        __NR_read => file::read(a0, a1, a2),
+        __NR_write => file::write(a0, a1, a2),
         __NR_writev => sys::writev(a0, a1, a2),
-        __NR_sendfile => fs::sendfile(a0, a1, a2, a3),
-        __NR_ioctl => fs::ioctl(a0, a1),
-        __NR_fcntl => fs::fcntl(a0, a1, a2),
-        __NR_dup => fs::dup(a0, 0),
-        __NR_dup3 => fs::dup2(a0, a1),
+        __NR_pread64 => file::pread64(a0, a1, a2, a3),
+        __NR_openat => file::openat(a0, a1, a2, a3),
+        __NR_close => file::close(a0),
+        __NR_lseek => file::lseek(a0, a1, a2),
+        __NR_ftruncate => file::ftruncate(a0, a1),
+        __NR_fstat => file::fstat(a0, a1),
+        __NR_newfstatat => file::newfstatat(a0, a1, a2, a3),
+        __NR_getdents64 => file::getdents64(a0, a1, a2),
+        __NR_readlinkat => file::readlinkat(a0, a1, a2, a3),
+        __NR_faccessat => file::faccessat(a0, a1, a2),
+        __NR_mkdirat => file::mkdirat(a0, a1, a2),
+        __NR_symlinkat => file::symlinkat(a0, a1, a2),
+        __NR_unlinkat => file::unlinkat(a0, a1, a2),
+        __NR_renameat => file::renameat(a0, a1, a2, a3),
+        __NR_fchmodat => file::fchmodat(a0, a1, a2),
+        __NR_umask => file::umask(a0),
+        __NR_chdir => file::chdir(a0),
+        __NR_getcwd => file::getcwd(a0, a1),
+        __NR_sendfile => file::sendfile(a0, a1, a2, a3),
+        __NR_ioctl => file::ioctl(a0, a1),
+        __NR_ppoll => file::ppoll(a0, a1),
+        __NR_fcntl => file::fcntl(a0, a1, a2),
+        __NR_dup => file::dup(a0),
+        __NR_dup3 => file::dup2(a0, a1),
+        __NR_fsync | __NR_fdatasync => Ok(0), // nothing to persist
         __NR_brk => mm::brk(a0),
         __NR_mmap => mm::mmap(a0, a1, a3, a4, a5),
         __NR_munmap | __NR_mprotect | __NR_madvise => Ok(0), // nothing to free or protect yet
@@ -89,32 +135,14 @@ fn syscall(frame: &mut TrapFrame) {
         __NR_uname => sys::uname(a0),
         __NR_rt_sigaction => sys::rt_sigaction(a2, a3),
         __NR_rt_sigprocmask => sys::rt_sigprocmask(a2, a3),
-        __NR_getcwd => sys::getcwd(a0),
         __NR_set_tid_address | __NR_getpid | __NR_gettid => Ok(1),
         __NR_getppid => Ok(0),
         __NR_getuid | __NR_geteuid | __NR_getgid | __NR_getegid => Ok(0), // root
         __NR_exit | __NR_exit_group => sys_exit(a0),
-        // x86-64's older forms of the calls above.
-        #[cfg(target_arch = "x86_64")]
-        __NR_open => fs::openat(AT_FDCWD as u64, a0, a1),
-        #[cfg(target_arch = "x86_64")]
-        __NR_stat => fs::newfstatat(AT_FDCWD as u64, a0, a1, 0),
-        #[cfg(target_arch = "x86_64")]
-        __NR_lstat => fs::newfstatat(AT_FDCWD as u64, a0, a1, AT_SYMLINK_NOFOLLOW as u64),
-        #[cfg(target_arch = "x86_64")]
-        __NR_readlink => fs::readlinkat(AT_FDCWD as u64, a0, a1, a2),
-        #[cfg(target_arch = "x86_64")]
-        __NR_access => fs::faccessat(AT_FDCWD as u64, a0, a1),
-        #[cfg(target_arch = "x86_64")]
-        __NR_dup2 => fs::dup2(a0, a1),
-        #[cfg(target_arch = "x86_64")]
-        __NR_time => sys::time(a0),
-        #[cfg(target_arch = "x86_64")]
-        __NR_arch_prctl => arch::arch_prctl(a0, a1),
-        nr => {
+        nr => arch::syscall(nr, a).unwrap_or_else(|| {
             log!("unimplemented syscall {nr}");
             Err(ENOSYS)
-        }
+        }),
     };
     frame.set_ret(ret.unwrap_or_else(|e| -(e as i64) as u64));
 }
@@ -140,7 +168,7 @@ fn user_bytes_mut(addr: u64, len: usize) -> &'static mut [u8] {
 }
 
 /// A NUL-terminated path from the program.
-fn user_cstr(addr: u64) -> fs::Result<&'static [u8]> {
+fn user_cstr(addr: u64) -> Result<&'static [u8]> {
     let bytes = user_bytes(addr, PATH_MAX as usize);
     let len = bytes.iter().position(|&b| b == 0).ok_or(ENAMETOOLONG)?;
     Ok(&bytes[..len])

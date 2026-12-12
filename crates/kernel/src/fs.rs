@@ -1,378 +1,320 @@
-//! The file system: the read-only image the VMM mapped at IMAGE, and the
-//! file descriptor table. Writes to files are not supported yet.
+//! The file system: one in-memory tree that starts as the image (mapped
+//! read-only at IMAGE) and is filled in lazily. A directory's entries are
+//! read from the image on first use; a file's data points into the image
+//! until its first write copies it. Deleting just removes the node, so
+//! there are no whiteouts, and since the tree lives in guest memory, a
+//! fork of the VM copies it too.
 
-use crate::{console_write, user_bytes, user_bytes_mut, user_cstr};
-use core::mem::size_of;
+use crate::{Global, Result};
+use alloc::collections::BTreeMap;
+use alloc::rc::{Rc, Weak};
+use alloc::vec::Vec;
+use core::cell::{RefCell, RefMut};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
-use linux_raw_sys::ioctl::{FIOCLEX, FIONCLEX};
 use worldline_image::{Entry, Image};
 
-pub type Result<T> = core::result::Result<T, u32>;
+pub type NodeRef = Rc<RefCell<Node>>;
 
-/// Image length, from the boot information.
+pub struct Node {
+    pub ino: u64,
+    /// File type and permissions, as in `st_mode`.
+    pub mode: u32,
+    pub uid: u32,
+    pub gid: u32,
+    pub mtime: i64,
+    /// Dangling for the root, whose parent is itself.
+    parent: Weak<RefCell<Node>>,
+    pub kind: Kind,
+}
+
+pub enum Kind {
+    File(Data),
+    Symlink(Data),
+    /// `unread`: the image entry whose children are not in `entries` yet.
+    Dir {
+        entries: BTreeMap<Vec<u8>, NodeRef>,
+        unread: Option<u32>,
+    },
+    Dev(Dev),
+}
+
+pub enum Data {
+    Image(&'static [u8]),
+    Owned(Vec<u8>),
+}
+
+impl Data {
+    pub fn bytes(&self) -> &[u8] {
+        match self {
+            Data::Image(b) => b,
+            Data::Owned(v) => v,
+        }
+    }
+
+    /// For writing: copies image data on first use.
+    pub fn owned(&mut self) -> &mut Vec<u8> {
+        if let Data::Image(b) = self {
+            *self = Data::Owned(b.to_vec());
+        }
+        match self {
+            Data::Owned(v) => v,
+            Data::Image(_) => unreachable!(),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Dev {
+    Null,
+    Zero,
+    /// Deterministic: the same bytes every run.
+    Random,
+    /// stdout and stderr; a pipe, as under `docker run` without `-t`.
+    Console,
+}
+
 pub fn image() -> Image<'static> {
     let len = unsafe { (worldline_abi::BOOT as *const u64).read() } as usize;
     let bytes = unsafe { core::slice::from_raw_parts(worldline_abi::IMAGE as *const u8, len) };
     Image::new(bytes).expect("bad image")
 }
 
-#[derive(Clone, Copy)]
-enum Fd {
-    Closed,
-    /// Reads as empty; no input yet.
-    Stdin,
-    Console,
-    /// A file or directory; for a directory, `pos` counts entries.
-    File {
-        entry: u32,
-        pos: u64,
-    },
+static ROOT: Global<Option<NodeRef>> = Global::new(None);
+static NEXT_INO: Global<u64> = Global::new(0);
+
+pub fn root() -> NodeRef {
+    ROOT.get().clone().unwrap()
 }
 
-static mut FDS: [Fd; 256] = {
-    let mut fds = [Fd::Closed; 256];
-    fds[0] = Fd::Stdin;
-    fds[1] = Fd::Console;
-    fds[2] = Fd::Console;
-    fds
-};
-
-/// One CPU and no preemption, so no one else holds this reference.
-#[allow(clippy::deref_addrof)] // `&mut FDS` is denied in Rust 2024
-fn fds() -> &'static mut [Fd; 256] {
-    unsafe { &mut *(&raw mut FDS) }
-}
-
-fn fd(fd: u64) -> Result<&'static mut Fd> {
-    match fds().get_mut(fd as usize) {
-        Some(Fd::Closed) | None => Err(EBADF),
-        Some(f) => Ok(f),
+pub fn init() {
+    let img = image();
+    *NEXT_INO.get() = img.len() as u64; // image entries use 1..=len
+    *ROOT.get() = Some(from_image(&img, img.root(), Weak::new()));
+    let dev = match resolve(&root(), b"/dev", true) {
+        Ok(dev) => dev,
+        Err(_) => insert(&root(), b"dev", S_IFDIR | 0o755, empty_dir()).unwrap(),
+    };
+    let devices: [(&[u8], Dev); 4] = [
+        (b"null", Dev::Null),
+        (b"zero", Dev::Zero),
+        (b"random", Dev::Random),
+        (b"urandom", Dev::Random),
+    ];
+    for (name, d) in devices {
+        let _ = insert(&dev, name, S_IFCHR | 0o666, Kind::Dev(d));
     }
+}
+
+fn from_image(img: &Image<'static>, e: Entry, parent: Weak<RefCell<Node>>) -> NodeRef {
+    let kind = match e.mode & S_IFMT {
+        S_IFDIR => Kind::Dir {
+            entries: BTreeMap::new(),
+            unread: Some(e.index),
+        },
+        S_IFLNK => Kind::Symlink(Data::Image(img.data(&e))),
+        _ => Kind::File(Data::Image(img.data(&e))),
+    };
+    Rc::new(RefCell::new(Node {
+        ino: e.index as u64 + 1,
+        mode: e.mode,
+        uid: e.uid,
+        gid: e.gid,
+        mtime: e.mtime,
+        parent,
+        kind,
+    }))
+}
+
+pub fn empty_dir() -> Kind {
+    Kind::Dir {
+        entries: BTreeMap::new(),
+        unread: None,
+    }
+}
+
+/// A node not (yet) in the tree.
+pub fn new_node(mode: u32, kind: Kind) -> NodeRef {
+    *NEXT_INO.get() += 1;
+    let ino = *NEXT_INO.get();
+    Rc::new(RefCell::new(Node {
+        ino,
+        mode,
+        uid: 0,
+        gid: 0,
+        mtime: crate::sys::now_secs(),
+        parent: Weak::new(),
+        kind,
+    }))
+}
+
+pub fn is_dir(node: &NodeRef) -> bool {
+    matches!(node.borrow().kind, Kind::Dir { .. })
+}
+
+/// A directory's entries, read from the image on first use.
+pub fn entries(dir: &NodeRef) -> Result<RefMut<'_, BTreeMap<Vec<u8>, NodeRef>>> {
+    let mut node = dir.borrow_mut();
+    let Kind::Dir { entries, unread } = &mut node.kind else {
+        return Err(ENOTDIR);
+    };
+    if let Some(index) = unread.take() {
+        let img = image();
+        for e in img.children(&img.entry(index)) {
+            let child = from_image(&img, e, Rc::downgrade(dir));
+            entries.insert(img.name(&e).to_vec(), child);
+        }
+    }
+    Ok(RefMut::map(node, |n| match &mut n.kind {
+        Kind::Dir { entries, .. } => entries,
+        _ => unreachable!(),
+    }))
+}
+
+pub fn parent(node: &NodeRef) -> NodeRef {
+    let parent = node.borrow().parent.upgrade();
+    parent.unwrap_or_else(|| node.clone())
 }
 
 /// Resolve `path` from `start`, following symlinks, and the last component
 /// too if `follow`.
-fn resolve(start: Entry, path: &[u8], follow: bool) -> Result<Entry> {
+pub fn resolve(start: &NodeRef, path: &[u8], follow: bool) -> Result<NodeRef> {
     resolve_depth(start, path, follow, 0)
 }
 
-fn resolve_depth(start: Entry, path: &[u8], follow: bool, depth: u32) -> Result<Entry> {
-    let img = image();
+fn resolve_depth(start: &NodeRef, path: &[u8], follow: bool, depth: u32) -> Result<NodeRef> {
     let mut cur = if path.starts_with(b"/") {
-        img.root()
+        root()
     } else {
-        start
+        start.clone()
     };
     let mut parts = path
         .split(|&b| b == b'/')
         .filter(|c| !c.is_empty())
         .peekable();
     while let Some(name) = parts.next() {
-        if !cur.is_dir() {
+        let last = parts.peek().is_none();
+        if !is_dir(&cur) {
             return Err(ENOTDIR);
         }
-        let last = parts.peek().is_none();
         cur = match name {
             b"." => cur,
-            b".." => img.entry(cur.parent),
+            b".." => parent(&cur),
             _ => {
-                let next = img.child(&cur, name).ok_or(ENOENT)?;
-                if next.is_symlink() && (!last || follow || path.ends_with(b"/")) {
-                    if depth == 40 {
-                        return Err(ELOOP);
+                let next = entries(&cur)?.get(name).cloned().ok_or(ENOENT)?;
+                let target = match &next.borrow().kind {
+                    Kind::Symlink(t) if !last || follow || path.ends_with(b"/") => {
+                        Some(t.bytes().to_vec())
                     }
-                    resolve_depth(cur, img.data(&next), true, depth + 1)?
-                } else {
-                    next
+                    _ => None,
+                };
+                match target {
+                    Some(_) if depth == 40 => return Err(ELOOP),
+                    Some(t) => resolve_depth(&cur, &t, true, depth + 1)?,
+                    None => next,
                 }
             }
         };
     }
-    if path.ends_with(b"/") && !cur.is_dir() {
+    if path.ends_with(b"/") && !is_dir(&cur) {
         return Err(ENOTDIR);
     }
     Ok(cur)
 }
 
-/// Resolve a path argument relative to `dirfd`.
-pub fn lookup(dirfd: u64, path: &[u8], follow: bool) -> Result<Entry> {
-    let start = if dirfd as i32 == AT_FDCWD {
-        image().root() // no chdir yet
-    } else {
-        match fd(dirfd)? {
-            Fd::File { entry, .. } => image().entry(*entry),
-            _ => return Err(ENOTDIR),
+/// The directory that would hold `path`, and the last component's name.
+pub fn resolve_parent<'a>(start: &NodeRef, path: &'a [u8]) -> Result<(NodeRef, &'a [u8])> {
+    let mut path = path;
+    while path.len() > 1 && path.ends_with(b"/") {
+        path = &path[..path.len() - 1];
+    }
+    let (dir, name) = match path.iter().rposition(|&b| b == b'/') {
+        Some(i) => (resolve(start, &path[..i.max(1)], true)?, &path[i + 1..]),
+        None => (start.clone(), path),
+    };
+    match name {
+        b"" | b"." | b".." => Err(EINVAL),
+        _ => Ok((dir, name)),
+    }
+}
+
+/// Add a new node named `name` to `dir`.
+pub fn insert(dir: &NodeRef, name: &[u8], mode: u32, kind: Kind) -> Result<NodeRef> {
+    let mut entries = entries(dir)?;
+    if entries.contains_key(name) {
+        return Err(EEXIST);
+    }
+    let node = new_node(mode, kind);
+    node.borrow_mut().parent = Rc::downgrade(dir);
+    entries.insert(name.to_vec(), node.clone());
+    Ok(node)
+}
+
+/// Remove `name` from `dir`: a directory (which must be empty) if
+/// `want_dir`, anything else otherwise.
+pub fn remove(dir: &NodeRef, name: &[u8], want_dir: bool) -> Result<()> {
+    let node = entries(dir)?.get(name).cloned().ok_or(ENOENT)?;
+    match (is_dir(&node), want_dir) {
+        (true, false) => return Err(EISDIR),
+        (false, true) => return Err(ENOTDIR),
+        (true, true) if !entries(&node)?.is_empty() => return Err(ENOTEMPTY),
+        _ => {}
+    }
+    entries(dir)?.remove(name);
+    Ok(())
+}
+
+pub fn rename(from: &NodeRef, old: &[u8], to: &NodeRef, new: &[u8]) -> Result<()> {
+    let node = entries(from)?.get(old).cloned().ok_or(ENOENT)?;
+    if let Some(existing) = entries(to)?.get(new).cloned() {
+        if Rc::ptr_eq(&existing, &node) {
+            return Ok(());
         }
-    };
-    if path.is_empty() {
-        return Err(ENOENT);
+        remove(to, new, is_dir(&node))?;
     }
-    resolve(start, path, follow)
+    entries(from)?.remove(old);
+    node.borrow_mut().parent = Rc::downgrade(to);
+    entries(to)?.insert(new.to_vec(), node);
+    Ok(())
 }
 
-pub fn openat(dirfd: u64, path: u64, flags: u64) -> Result<u64> {
-    let flags = flags as u32;
-    let e = lookup(dirfd, user_cstr(path)?, flags & O_NOFOLLOW == 0)?;
-    if flags & O_ACCMODE != O_RDONLY || flags & (O_CREAT | O_TRUNC) != 0 {
-        return Err(EROFS);
+/// The absolute path of a directory, from its parents.
+pub fn path_of(dir: &NodeRef) -> Vec<u8> {
+    let parent = parent(dir);
+    if Rc::ptr_eq(&parent, dir) {
+        return b"/".to_vec();
     }
-    if e.is_symlink() {
-        return Err(ELOOP);
+    let mut path = path_of(&parent);
+    if path.len() > 1 {
+        path.push(b'/');
     }
-    if flags & O_DIRECTORY != 0 && !e.is_dir() {
-        return Err(ENOTDIR);
-    }
-    let n = fds()
-        .iter()
-        .position(|f| matches!(f, Fd::Closed))
-        .ok_or(EMFILE)?;
-    fds()[n] = Fd::File {
-        entry: e.index,
-        pos: 0,
-    };
-    Ok(n as u64)
+    let entries = entries(&parent).unwrap();
+    let (name, _) = entries.iter().find(|(_, n)| Rc::ptr_eq(n, dir)).unwrap();
+    path.extend_from_slice(name);
+    path
 }
 
-pub fn close(n: u64) -> Result<u64> {
-    *fd(n)? = Fd::Closed;
-    Ok(0)
-}
-
-pub fn read(n: u64, buf: u64, len: u64) -> Result<u64> {
-    match fd(n)? {
-        Fd::Stdin => Ok(0),
-        Fd::Console | Fd::Closed => Err(EBADF),
-        Fd::File { entry, pos } => {
-            let got = read_at(*entry, buf, len, *pos)?;
-            *pos += got;
-            Ok(got)
-        }
-    }
-}
-
-pub fn pread64(n: u64, buf: u64, len: u64, off: u64) -> Result<u64> {
-    match fd(n)? {
-        Fd::File { entry, .. } => read_at(*entry, buf, len, off),
-        _ => Err(ESPIPE),
-    }
-}
-
-fn read_at(entry: u32, buf: u64, len: u64, off: u64) -> Result<u64> {
-    let img = image();
-    let e = img.entry(entry);
-    if e.is_dir() {
-        return Err(EISDIR);
-    }
-    let data = img.data(&e);
-    let data = &data[(off as usize).min(data.len())..];
-    let n = data.len().min(len as usize);
-    user_bytes_mut(buf, n).copy_from_slice(&data[..n]);
-    Ok(n as u64)
-}
-
-pub fn write(n: u64, buf: u64, len: u64) -> Result<u64> {
-    match fd(n)? {
-        Fd::Console => {
-            console_write(user_bytes(buf, len as usize));
-            Ok(len)
-        }
-        _ => Err(EBADF),
-    }
-}
-
-pub fn lseek(n: u64, off: u64, whence: u64) -> Result<u64> {
-    let Fd::File { entry, pos } = fd(n)? else {
-        return Err(ESPIPE);
-    };
-    let base = match whence as u32 {
-        SEEK_SET => 0,
-        SEEK_CUR => *pos as i64,
-        SEEK_END => image().entry(*entry).size as i64,
-        _ => return Err(EINVAL),
-    };
-    let new = base
-        .checked_add(off as i64)
-        .filter(|&p| p >= 0)
-        .ok_or(EINVAL)?;
-    *pos = new as u64;
-    Ok(new as u64)
-}
-
-pub fn fstat(n: u64, buf: u64) -> Result<u64> {
-    let st = match fd(n)? {
-        Fd::Stdin => special_stat(S_IFCHR | 0o666), // like /dev/null
-        Fd::Console => special_stat(S_IFIFO | 0o600), // like a pipe
-        Fd::File { entry, .. } => entry_stat(&image().entry(*entry)),
-        Fd::Closed => return Err(EBADF),
-    };
-    write_stat(buf, st)
-}
-
-pub fn newfstatat(dirfd: u64, path: u64, buf: u64, flags: u64) -> Result<u64> {
-    let flags = flags as u32;
-    let path = user_cstr(path)?;
-    if path.is_empty() && flags & AT_EMPTY_PATH != 0 {
-        return fstat(dirfd, buf);
-    }
-    let e = lookup(dirfd, path, flags & AT_SYMLINK_NOFOLLOW == 0)?;
-    write_stat(buf, entry_stat(&e))
-}
-
-fn write_stat(buf: u64, st: stat) -> Result<u64> {
-    let bytes =
-        unsafe { core::slice::from_raw_parts(&st as *const stat as *const u8, size_of::<stat>()) };
-    user_bytes_mut(buf, bytes.len()).copy_from_slice(bytes);
-    Ok(0)
-}
-
-fn special_stat(mode: u32) -> stat {
+pub fn stat(node: &NodeRef) -> stat {
     let mut st: stat = unsafe { core::mem::zeroed() };
-    st.st_mode = mode as _;
-    st.st_nlink = 1;
-    st.st_blksize = 4096;
-    st
-}
-
-fn entry_stat(e: &Entry) -> stat {
-    let img = image();
-    let mut st = special_stat(e.mode);
-    st.st_dev = 1;
-    st.st_ino = e.index as u64 + 1;
-    st.st_uid = e.uid as _;
-    st.st_gid = e.gid as _;
-    if e.is_dir() {
-        st.st_size = 4096;
-        st.st_nlink = 2 + img.children(e).filter(Entry::is_dir).count() as u64;
-    } else {
-        st.st_size = e.size as _;
+    {
+        let n = node.borrow();
+        (st.st_ino, st.st_mode, st.st_uid, st.st_gid) =
+            (n.ino, n.mode as _, n.uid as _, n.gid as _);
+        let t = n.mtime as _;
+        (st.st_atime, st.st_mtime, st.st_ctime) = (t, t, t);
+        if let Kind::File(d) | Kind::Symlink(d) = &n.kind {
+            st.st_size = d.bytes().len() as _;
+        }
+    }
+    (st.st_dev, st.st_nlink, st.st_blksize) = (1, 1, 4096);
+    if is_dir(node) {
+        let subdirs = entries(node)
+            .unwrap()
+            .values()
+            .filter(|c| is_dir(c))
+            .count();
+        (st.st_size, st.st_nlink) = (4096, 2 + subdirs as u64);
     }
     st.st_blocks = (st.st_size + 511) / 512;
-    (st.st_atime, st.st_mtime, st.st_ctime) = (e.mtime as _, e.mtime as _, e.mtime as _);
     st
-}
-
-pub fn getdents64(n: u64, buf: u64, len: u64) -> Result<u64> {
-    let Fd::File { entry, pos } = fd(n)? else {
-        return Err(ENOTDIR);
-    };
-    let img = image();
-    let dir = img.entry(*entry);
-    if !dir.is_dir() {
-        return Err(ENOTDIR);
-    }
-    let out = user_bytes_mut(buf, len as usize);
-    let mut used = 0;
-    // Positions 0 and 1 are "." and "..", then the children in order.
-    loop {
-        let (e, name): (Entry, &[u8]) = match *pos {
-            0 => (dir, b"."),
-            1 => (img.entry(dir.parent), b".."),
-            p => match img.nth_child(&dir, p - 2) {
-                Some(e) => (e, img.name(&e)),
-                None => break,
-            },
-        };
-        // d_ino, d_off, d_reclen, d_type, name, NUL, padded to 8 bytes.
-        let reclen = (19 + name.len() + 1).next_multiple_of(8);
-        if used + reclen > out.len() {
-            if used == 0 {
-                return Err(EINVAL);
-            }
-            break;
-        }
-        let rec = &mut out[used..used + reclen];
-        rec.fill(0);
-        rec[0..8].copy_from_slice(&(e.index as u64 + 1).to_le_bytes());
-        rec[8..16].copy_from_slice(&(*pos + 1).to_le_bytes());
-        rec[16..18].copy_from_slice(&(reclen as u16).to_le_bytes());
-        rec[18] = (e.mode >> 12) as u8; // DT_* is the S_IF* type, shifted
-        rec[19..19 + name.len()].copy_from_slice(name);
-        used += reclen;
-        *pos += 1;
-    }
-    Ok(used as u64)
-}
-
-pub fn readlinkat(dirfd: u64, path: u64, buf: u64, len: u64) -> Result<u64> {
-    let e = lookup(dirfd, user_cstr(path)?, false)?;
-    if !e.is_symlink() {
-        return Err(EINVAL);
-    }
-    let target = image().data(&e);
-    let n = target.len().min(len as usize);
-    user_bytes_mut(buf, n).copy_from_slice(&target[..n]);
-    Ok(n as u64)
-}
-
-pub fn faccessat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
-    let e = lookup(dirfd, user_cstr(path)?, true)?;
-    let mode = mode as u32;
-    if mode & W_OK != 0 {
-        return Err(EROFS);
-    }
-    // We run as root: only execute permission can be missing.
-    if mode & X_OK != 0 && !e.is_dir() && e.mode & 0o111 == 0 {
-        return Err(EACCES);
-    }
-    Ok(0)
-}
-
-/// Copy from a file to any fd, as read + write. `offset`, if not NULL,
-/// replaces the file position.
-pub fn sendfile(out: u64, input: u64, offset: u64, count: u64) -> Result<u64> {
-    let mut buf = [0u8; 4096];
-    let ptr = buf.as_mut_ptr() as u64;
-    let len = count.min(buf.len() as u64);
-    let n = if offset == 0 {
-        read(input, ptr, len)?
-    } else {
-        let off = user_bytes_mut(offset, 8);
-        let pos = u64::from_le_bytes(off[..].try_into().unwrap());
-        let n = pread64(input, ptr, len, pos)?;
-        off.copy_from_slice(&(pos + n).to_le_bytes());
-        n
-    };
-    write(out, ptr, n)
-}
-
-/// Nothing is a terminal; close-on-exec is moot without execve.
-pub fn ioctl(n: u64, req: u64) -> Result<u64> {
-    fd(n)?;
-    match req as u32 {
-        FIOCLEX | FIONCLEX => Ok(0),
-        _ => Err(ENOTTY),
-    }
-}
-
-pub fn fcntl(n: u64, cmd: u64, arg: u64) -> Result<u64> {
-    let f = *fd(n)?;
-    match cmd as u32 {
-        F_DUPFD | F_DUPFD_CLOEXEC => dup(n, arg),
-        F_GETFD | F_SETFD | F_SETFL => Ok(0),
-        F_GETFL => Ok(if matches!(f, Fd::Console) {
-            O_WRONLY
-        } else {
-            O_RDONLY
-        } as u64),
-        _ => Err(EINVAL),
-    }
-}
-
-/// Duplicate `n` into the lowest free fd >= `min`.
-pub fn dup(n: u64, min: u64) -> Result<u64> {
-    let f = *fd(n)?;
-    let free = fds()
-        .iter()
-        .skip(min as usize)
-        .position(|f| matches!(f, Fd::Closed));
-    let new = min as usize + free.ok_or(EMFILE)?;
-    fds()[new] = f;
-    Ok(new as u64)
-}
-
-pub fn dup2(n: u64, new: u64) -> Result<u64> {
-    let f = *fd(n)?;
-    *fds().get_mut(new as usize).ok_or(EBADF)? = f;
-    Ok(new)
 }

@@ -227,3 +227,17 @@ fn busybox_files() {
 fn tls() {
     assert_same_as_host(program!("tls"));
 }
+
+#[test]
+fn writes() {
+    assert_same_as_host(program!("writes"));
+}
+
+/// Redirections, with shell builtins only (no fork yet).
+#[test]
+fn busybox_shell_writes() {
+    let script =
+        "echo hi > /tmp/x; echo more >> /tmp/x; while read l; do echo \"<$l>\"; done < /tmp/x";
+    let out = vm(busybox(), &["sh", "-c", script]);
+    assert_eq!(out.output, "<hi>\n<more>\n");
+}

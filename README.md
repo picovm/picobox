@@ -81,8 +81,9 @@ little memory, fast startup.
   the host and read in place by the kernel.
 - `crates/kernel`: `no_std` Rust. Runs a static Linux program (including
   static-pie) from the image in user mode and implements what busybox
-  needs: reading files and directories, console output, `brk`/`mmap`,
-  TLS, virtual time; other syscalls return `-ENOSYS`. Arch code (entry,
+  needs: a writable in-memory file system over the image, console
+  output, `brk`/`mmap`, TLS, virtual time; other syscalls return
+  `-ENOSYS`. Arch code (entry,
   traps, user mode) is in `src/arch/`.
 - `crates/abi`: the memory map and MMIO registers, shared by both sides.
 - `crates/guest-tests`: static `no_std` Linux programs. Each runs twice in

@@ -1,7 +1,8 @@
 //! Starting a program: find it, load its ELF file, and build its initial
 //! stack.
 
-use crate::{arch, fs, log, mm, sys_exit, user_bytes_mut};
+use crate::fs::{Kind, NodeRef};
+use crate::{Result, arch, file, log, mm, sys_exit, user_bytes_mut};
 use linux_raw_sys::auxvec::*;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
@@ -17,17 +18,22 @@ pub fn exec(argv: &[&[u8]], envp: &[&[u8]]) -> ! {
             sys_exit(127) // like a shell's "command not found"
         }
     };
-    let elf = load_elf(fs::image().data(&file));
+    let node = file.borrow();
+    let Kind::File(data) = &node.kind else {
+        unreachable!()
+    };
+    let elf = load_elf(data.bytes());
     let sp = build_stack(mm::STACK_TOP, argv, envp, &elf);
     arch::enter_user(elf.entry, sp as *mut u64)
 }
 
 /// The program file for a command, searching PATH if it has no slash.
-fn find_program(cmd: &[u8], envp: &[&[u8]]) -> fs::Result<worldline_image::Entry> {
+fn find_program(cmd: &[u8], envp: &[&[u8]]) -> Result<NodeRef> {
     let is_program = |path: &[u8]| {
-        let e = fs::lookup(AT_FDCWD as u64, path, true)?;
-        match e.mode & S_IFMT == S_IFREG && e.mode & 0o111 != 0 {
-            true => Ok(e),
+        let node = file::lookup(AT_FDCWD as u64, path, true)?;
+        let mode = node.borrow().mode;
+        match mode & S_IFMT == S_IFREG && mode & 0o111 != 0 {
+            true => Ok(node),
             false => Err(EACCES),
         }
     };
