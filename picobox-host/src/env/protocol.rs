@@ -1,9 +1,9 @@
 //! The VM API's wire format, the API socket's: messages as our init's
 //! are (picobox-init: a type byte, a u32 length, then the payload,
-//! little-endian), an ask's type an `Request`, a reply's a `Reply`.
+//! little-endian), an ask's type a `request`, a reply's a `reply`.
 
 use crate::stat::Count;
-use picobox_init::{EXEC, HEAD, head, payload_len};
+use picobox_init::{HEAD, head, payload_len};
 use std::io::{self, Read};
 
 /// A command's ask: init's EXEC message (the directory and the user spec, each
@@ -29,7 +29,7 @@ pub(super) fn exec(
 
 /// An EXEC's flag for the server alone (`pbox exec --stat`): the
 /// command's guest instructions, counted until it exits, follow its
-/// `Exited`.
+/// `EXITED`.
 pub const COUNTED: u8 = 1 << 7;
 
 /// Whether the EXEC whose payload is `payload` is counted, `COUNTED`
@@ -43,16 +43,16 @@ pub(super) fn uncounted(payload: &mut [u8]) -> bool {
     counted
 }
 
-/// What an `Exited` says: the command's exit code, the journal index
+/// What an `EXITED` says: the command's exit code, the journal index
 /// after it, and its count, if it was counted.
 pub type Exited = (i32, u64, Option<Count>);
 
-/// An `Exited`'s count's tags, after its index (none: not counted).
+/// An `EXITED`'s count's tags, after its index (none: not counted).
 const COUNTED_TAG: u8 = 0;
 const UNAVAILABLE_TAG: u8 = 1;
 const MULTIPLEXED_TAG: u8 = 2;
 
-/// `Exited`'s payload: `code`, init's (an i32, the guest's bytes), the
+/// `EXITED`'s payload: `code`, init's (an i32, the guest's bytes), the
 /// index, and the count, if the command was counted: its tag, then a
 /// count's u64.
 pub(super) fn exited(code: &[u8], index: u64, count: Option<Count>) -> Vec<u8> {
@@ -65,7 +65,7 @@ pub(super) fn exited(code: &[u8], index: u64, count: Option<Count>) -> Vec<u8> {
     [code, &index.to_le_bytes(), &count].concat()
 }
 
-/// An `Exited`'s code, index, and count (`exited`); None if it is cut
+/// An `EXITED`'s code, index, and count (`exited`); None if it is cut
 /// short.
 pub(super) fn read_exited(payload: &[u8]) -> Option<Exited> {
     let (code, rest) = payload.split_first_chunk()?;
@@ -109,72 +109,66 @@ pub(super) fn read_message(from: &mut impl Read) -> io::Result<(u8, Vec<u8>)> {
     Ok((head[0], payload))
 }
 
-/// The copies a branch's payload asks for, a u32; none if it is no
-/// u32.
-pub(super) fn copies(payload: &[u8]) -> Option<u32> {
-    Some(u32::from_le_bytes(payload.try_into().ok()?))
+/// What a client asks of the API socket: its first message's type, its
+/// payload empty but an exec's, a branch's, and a checkpoint's (`Ask`).
+pub(super) mod request {
+    pub(in crate::env) use picobox_init::EXEC;
+    pub(in crate::env) const BRANCH: u8 = b'b';
+    pub(in crate::env) const SNAPSHOT: u8 = b'k';
+    pub(in crate::env) const CHECKPOINT: u8 = b'c';
+    pub(in crate::env) const STOP: u8 = b's';
 }
 
-/// What a client asks of the API socket, its first message's type
-/// (the variant's value: `ask as u8`), its payload empty but an exec's,
-/// a branch's, and a checkpoint's.
-#[derive(Clone, Copy, PartialEq)]
-#[repr(u8)]
-pub(super) enum Request {
-    /// Run a command (`exec`).
-    Exec = EXEC,
-    /// Copies of the environment or snapshot, how many its payload's
-    /// u32 says (`copies`).
-    Branch = b'b',
-    Snapshot = b'k',
+/// A client's ask, read whole.
+pub(super) enum Ask {
+    /// Run a command (`exec`): its EXEC's payload.
+    Exec(Vec<u8>),
+    /// Copies of the environment or snapshot, so many (the payload's u32).
+    Branch(u32),
+    Snapshot,
     /// Write a checkpoint (a recorded environment's) to a new file beside
     /// its journal, named by the payload (`Snapshot::checkpoint`).
-    Checkpoint = b'c',
-    Stop = b's',
+    Checkpoint(Vec<u8>),
+    /// A stop, the client told `TAKEN`.
+    Stop,
 }
 
-impl Request {
-    /// Every variant: one left out reads as no ask, its request dropped.
-    const ALL: [Request; 5] =
-        [Request::Exec, Request::Branch, Request::Snapshot, Request::Checkpoint, Request::Stop];
-
-    pub(super) fn from_byte(byte: u8) -> Option<Request> {
-        Self::ALL.into_iter().find(|&ask| ask as u8 == byte)
+impl Ask {
+    /// The ask a message of `kind` and `payload` is, if any a server takes.
+    pub(super) fn read(kind: u8, payload: Vec<u8>) -> Option<Ask> {
+        Some(match kind {
+            request::EXEC => Ask::Exec(payload),
+            request::BRANCH => Ask::Branch(u32::from_le_bytes(payload.try_into().ok()?)),
+            request::SNAPSHOT => Ask::Snapshot,
+            request::CHECKPOINT => Ask::Checkpoint(payload),
+            request::STOP => Ask::Stop,
+            _ => return None,
+        })
     }
 }
 
-/// The server's replies' types: a command's output as it comes, `Stdout`
-/// or `Stderr`, the bytes, then `Exited`, an i32 code and a u64 index
+/// The server's replies' types: a command's output as it comes, `STDOUT`
+/// or `STDERR`, the bytes, then `EXITED`, an i32 code and a u64 index
 /// (and a counted command's count: `exited`);
-/// a stop's, `Taken` once the server has taken it, `Stopped` once it has
-/// ended, its journal whole; a checkpoint's, `Written` once its file is
-/// whole; all three empty. (A branch's or a snapshot's reply is each
-/// copy's name, a line each, as it is.)
-#[derive(Clone, Copy, PartialEq)]
-#[repr(u8)]
-pub(super) enum Reply {
-    Stdout = b'o',
-    Stderr = b'e',
-    Exited = b'x',
-    Taken = b't',
-    Stopped = b's',
-    Written = b'w',
-}
-
-impl Reply {
-    const ALL: [Reply; 6] =
-        [Reply::Stdout, Reply::Stderr, Reply::Exited, Reply::Taken, Reply::Stopped, Reply::Written];
-
-    pub(super) fn from_byte(byte: u8) -> Option<Reply> {
-        Self::ALL.into_iter().find(|&reply| reply as u8 == byte)
-    }
+/// a stop's, `TAKEN` once the server has taken it, `STOPPED` once it has
+/// ended, its journal whole; a checkpoint's, `TAKEN` and the file's path
+/// once it is made, `WRITTEN` once it is whole; the rest empty. (A
+/// branch's or a snapshot's reply is each copy's name, a line each, as it
+/// is.)
+pub(super) mod reply {
+    pub(in crate::env) const STDOUT: u8 = b'o';
+    pub(in crate::env) const STDERR: u8 = b'e';
+    pub(in crate::env) const EXITED: u8 = b'x';
+    pub(in crate::env) const TAKEN: u8 = b't';
+    pub(in crate::env) const STOPPED: u8 = b's';
+    pub(in crate::env) const WRITTEN: u8 = b'w';
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// An `Exited` reads back as written, each count or none; one cut
+    /// An `EXITED` reads back as written, each count or none; one cut
     /// short, or with a tag no count has, is none.
     #[test]
     fn exited_reads_back() {

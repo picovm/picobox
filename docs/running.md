@@ -132,8 +132,8 @@ counter on its thread, the vCPU's, as it takes a counted EXEC (a flag
 of the API socket's, `COUNTED`; init ignores it, and it is taken off
 before the guest is given the EXEC, so a counted command's journal is
 byte for byte an uncounted one's), and reads it once it has taken the
-EXITED, sending it after the journal index in `Exited`; an uncounted
-exec opens none and its `Exited` has no count. It is the vCPU's guest
+EXITED, sending it after the journal index in `EXITED`; an uncounted
+exec opens none and its `EXITED` has no count. It is the vCPU's guest
 instructions from just before the EXEC is handed to the guest to once
 the host has taken the EXITED: everything the guest runs meanwhile, its
 kernel's own instructions too (init, the entrypoint, any background

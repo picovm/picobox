@@ -7,9 +7,9 @@
 //! journaled like any.
 //!
 //! Clients (`Env`) reach the environment's `Server` over its API
-//! socket, `run/<name>.sock`: a request is a message (an `Request`; for a
-//! command, init's EXEC and STDIN messages), and the answer `Reply`
-//! messages (a checkpoint's, `Written` once its file is whole), or a
+//! socket, `run/<name>.sock`: a request is a message (its type a `request`
+//! byte; for a command, init's EXEC and STDIN messages), and the answer
+//! `reply` messages (a checkpoint's, `WRITTEN` once its file is whole), or a
 //! copy's name: `docs/environments.md`, "The API socket", has the table. Beside the
 //! socket is its server's record, `run/<name>.json` (`write_record`), which
 //! `list` (`pbox ps`) reads.

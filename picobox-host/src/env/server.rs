@@ -2,7 +2,7 @@
 //! children's: a copy's, a snapshot's, and a checkpoint's.
 
 use super::list::{Parent, listen_with_record, remove_with_record};
-use super::protocol::{self, MOST_STDIN, Reply, Request, message, read_message};
+use super::protocol::{self, Ask, MOST_STDIN, message, read_message, reply, request};
 use super::start::{free_address, random_hex};
 use super::{doing_of, name_of, private_file, readable};
 use crate::checkpoint;
@@ -138,9 +138,9 @@ impl Server {
 
     /// A chunk of the command's output to its client; a client gone (timed
     /// out) has it cancelled.
-    fn send(&mut self, reply: Reply, bytes: &[u8]) {
+    fn send(&mut self, kind: u8, bytes: &[u8]) {
         let Command::For { client, .. } = &mut self.command else { return };
-        if client.write_all(&message(reply as u8, bytes)).is_err() {
+        if client.write_all(&message(kind, bytes)).is_err() {
             self.cancel(false);
         }
     }
@@ -194,7 +194,7 @@ impl Server {
         if let Command::For { mut client, counter, .. } = command {
             let count = counter.map(|counter| Count::read(&counter));
             let reply = protocol::exited(code, self.index, count);
-            let _ = client.write_all(&message(Reply::Exited as u8, &reply));
+            let _ = client.write_all(&message(reply::EXITED, &reply));
         }
     }
 
@@ -253,7 +253,7 @@ impl Server {
                         self.command = Command::Idle;
                         continue;
                     }
-                    self.give(&message(Request::Exec as u8, &payload));
+                    self.give(&message(request::EXEC, &payload));
                     let argv = crate::argv(&payload);
                     self.note(json!({"argv": argv, "started": now(), "at": self.index}));
                     return Ok(None);
@@ -360,24 +360,11 @@ fn now() -> f64 {
 
 /// What a client asked that its server answers once the VM has stopped.
 enum Asked {
-    /// A stop: the client told `Stopped` once the journal is whole.
+    /// A stop: the client told `STOPPED` once the journal is whole.
     Stop(UnixStream),
     /// A pause for a branch or a snapshot: the copy's answer to the
     /// client, and how many copies it asked for.
     Pause(Answer, UnixStream, u32),
-}
-
-/// A client's ask, read whole (`next_ask`).
-enum Ask {
-    /// A command, its EXEC's payload.
-    Exec(Vec<u8>),
-    /// So many copies.
-    Branch(u32),
-    Snapshot,
-    /// A checkpoint, written to the file its payload names.
-    Checkpoint(Vec<u8>),
-    /// A stop, the client told `Taken`.
-    Stop,
 }
 
 /// How long a server waits on each read of a client's ask: the VM waits
@@ -393,20 +380,10 @@ fn next_ask(listener: &UnixListener) -> io::Result<Option<(UnixStream, Ask)>> {
     let (mut client, _) = listener.accept()?;
     client.set_read_timeout(Some(ASK_WITHIN))?;
     let Ok((kind, payload)) = read_message(&mut client) else { return Ok(None) };
-    let ask = match Request::from_byte(kind) {
-        Some(Request::Exec) => Ask::Exec(payload),
-        Some(Request::Branch) => match protocol::copies(&payload) {
-            Some(copies) => Ask::Branch(copies),
-            None => return Ok(None),
-        },
-        Some(Request::Snapshot) => Ask::Snapshot,
-        Some(Request::Checkpoint) => Ask::Checkpoint(payload),
-        Some(Request::Stop) => {
-            let _ = client.write_all(&message(Reply::Taken as u8, &[]));
-            Ask::Stop
-        }
-        None => return Ok(None),
-    };
+    let Some(ask) = Ask::read(kind, payload) else { return Ok(None) };
+    if let Ask::Stop = ask {
+        let _ = client.write_all(&message(reply::TAKEN, &[]));
+    }
     Ok(Some((client, ask)))
 }
 
@@ -435,8 +412,8 @@ enum Command {
 impl HostIo for Server {
     fn output(&mut self, channel: Channel, bytes: &[u8]) -> io::Result<()> {
         match (channel, &mut self.console) {
-            (Channel::STDOUT, _) => self.send(Reply::Stdout, bytes),
-            (Channel::STDERR, _) => self.send(Reply::Stderr, bytes),
+            (Channel::STDOUT, _) => self.send(reply::STDOUT, bytes),
+            (Channel::STDERR, _) => self.send(reply::STDERR, bytes),
             // Init's: a STDIN taken, or a command's end.
             (Channel::CONTROL, _) if bytes.first() == Some(&STDIN) => self.taken()?,
             (Channel::CONTROL, _) => self.exited(bytes),
@@ -535,7 +512,7 @@ pub fn serve(mut vm: Vm, mut host: Served) -> Result<(), Box<dyn Error>> {
     let asked = env.source.asked.take();
     drop(env); // its socket removed: the name is free once the stop returns
     if let Some(Asked::Stop(mut stopper)) = asked {
-        let _ = stopper.write_all(&message(Reply::Stopped as u8, &[]));
+        let _ = stopper.write_all(&message(reply::STOPPED, &[]));
     } // the stop's connection ended: it returns
     // KVM's teardown (closing the vCPU's fd waits for RCU, 15-20 ms) after
     // the answer, as `pbox run` exits before it.
@@ -569,11 +546,11 @@ pub(super) fn exit(done: Result<(), Box<dyn Error>>) -> ! {
 /// pointing at the journal `host` recorded up to it, and its index
 /// there, written to a new file beside that journal,
 /// `<journal>.<name>.checkpoint`, its owner's alone (as a journal is);
-/// `Taken` and its path to `client` once the file is made, `Written`
+/// `TAKEN` and its path to `client` once the file is made, `WRITTEN`
 /// once it is whole. Only a recorded environment's has one, and a name
 /// (a file name) is written once; refused or failed, `client` hears why
-/// (`Stderr`), and removes the file `Taken` named, as it does whenever
-/// no `Written` comes.
+/// (`STDERR`), and removes the file `TAKEN` named, as it does whenever
+/// no `WRITTEN` comes.
 fn write_checkpoint(
     snapshot: &picobox_vmm::VmState,
     host: &Served,
@@ -590,9 +567,9 @@ fn write_checkpoint(
     let new = File::options().write(true).create_new(true).mode(0o600).open(&path);
     let exists = |e: io::Error| format!("{path}: {e} (a checkpoint is written to a new name)");
     let mut out = new.map_err(exists)?;
-    client.write_all(&message(Reply::Taken as u8, path.as_bytes()))?;
+    client.write_all(&message(reply::TAKEN, path.as_bytes()))?;
     checkpoint::write(&mut out, &host.header, journal, host.host.source.index, snapshot)?;
-    Ok(client.write_all(&message(Reply::Written as u8, &[]))?)
+    Ok(client.write_all(&message(reply::WRITTEN, &[]))?)
 }
 
 /// In a forked child, first: the parent's socket is not ours to remove
@@ -759,7 +736,7 @@ pub(super) fn serve_snapshot(
                     let written = write_checkpoint(&snapshot, &host, &mut client, &name);
                     if let Err(e) = &written {
                         let why = e.to_string();
-                        let _ = client.write_all(&message(Reply::Stderr as u8, why.as_bytes()));
+                        let _ = client.write_all(&message(reply::STDERR, why.as_bytes()));
                     }
                     exit(written)
                 }
@@ -770,7 +747,7 @@ pub(super) fn serve_snapshot(
                 // told.
                 drop(snapshot);
                 drop(host);
-                let _ = client.write_all(&message(Reply::Stopped as u8, &[]));
+                let _ = client.write_all(&message(reply::STOPPED, &[]));
                 return Ok(());
             }
             Ask::Exec(_) | Ask::Snapshot => continue,

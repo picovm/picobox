@@ -2,7 +2,7 @@
 //! socket.
 
 use super::list::{Listing, listed, remove_with_record};
-use super::protocol::{self, Exited, MOST_STDIN, Reply, Request, message, read_message};
+use super::protocol::{self, Exited, MOST_STDIN, message, read_message, reply, request};
 use super::{name_of, readable};
 use picobox_init::{HEAD, STDIN, head};
 use std::ffi::OsStr;
@@ -121,7 +121,7 @@ impl Env {
     /// state: it can be branched, checkpointed, or stopped, and runs no
     /// command.
     pub fn snapshot(&self) -> io::Result<Snapshot> {
-        let mut s = ask(&self.socket, Request::Snapshot, &[])?;
+        let mut s = ask(&self.socket, request::SNAPSHOT, &[])?;
         let mut name = String::new();
         s.read_to_string(&mut name)?;
         match name.trim_end() {
@@ -170,25 +170,25 @@ impl Snapshot {
     /// The snapshot as a checkpoint (`checkpoint`) named `name`, a new
     /// file beside its journal, `<journal>.<name>.checkpoint`: `pbox
     /// checkpoint`'s; its path returned. The snapshot's child makes the
-    /// file and writes it, saying `Taken` and its path once the file is
-    /// made, and `Written` once it is whole, or else why not (`Stderr`):
+    /// file and writes it, saying `TAKEN` and its path once the file is
+    /// made, and `WRITTEN` once it is whole, or else why not (`STDERR`):
     /// refused (an unrecorded environment's, a name taken, or no file
-    /// name) or failed. With no `Written` (failed, or the writer killed)
+    /// name) or failed. With no `WRITTEN` (failed, or the writer killed)
     /// the file is removed. Made new (O_EXCL), never into one there, which
     /// a restore may map (`checkpoint::read`). An error of kind Other (not
     /// AlreadyExists, which the binding would raise as FileExistsError,
     /// not picobox.Error).
     pub fn checkpoint(&self, name: &str) -> io::Result<PathBuf> {
         let mut reply = Vec::new();
-        let asked = ask(&self.socket, Request::Checkpoint, name.as_bytes());
+        let asked = ask(&self.socket, request::CHECKPOINT, name.as_bytes());
         let answered = asked.and_then(|mut s| s.read_to_end(&mut reply));
         let (mut path, mut why) = (None, "the checkpoint failed".to_owned());
         let mut replies = &reply[..];
         while let Ok((kind, payload)) = read_message(&mut replies) {
-            match Reply::from_byte(kind) {
-                Some(Reply::Taken) => path = Some(PathBuf::from(OsStr::from_bytes(&payload))),
-                Some(Reply::Written) => return path.ok_or(io::ErrorKind::InvalidData.into()),
-                Some(Reply::Stderr) => why = String::from_utf8_lossy(&payload).into_owned(),
+            match kind {
+                reply::TAKEN => path = Some(PathBuf::from(OsStr::from_bytes(&payload))),
+                reply::WRITTEN => return path.ok_or(io::ErrorKind::InvalidData.into()),
+                reply::STDERR => why = String::from_utf8_lossy(&payload).into_owned(),
                 _ => {}
             }
         }
@@ -214,7 +214,7 @@ pub fn branches(socket: &Path, copies: u32) -> io::Result<Vec<Env>> {
     if copies == 0 {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "a branch of no copies"));
     }
-    let mut s = ask(socket, Request::Branch, &copies.to_le_bytes())?;
+    let mut s = ask(socket, request::BRANCH, &copies.to_le_bytes())?;
     let mut names = String::new();
     s.read_to_string(&mut names)?;
     let copy = |name: &str| Env { socket: socket.with_file_name(format!("{name}.sock")) };
@@ -253,11 +253,11 @@ fn replies(
             io::ErrorKind::WouldBlock => io::ErrorKind::TimedOut.into(),
             _ => ended(),
         })?;
-        let to: &mut dyn Write = match Reply::from_byte(kind) {
-            Some(Reply::Exited) => {
+        let to: &mut dyn Write = match kind {
+            reply::EXITED => {
                 return protocol::read_exited(&payload).ok_or_else(ended);
             }
-            Some(Reply::Stderr) => err,
+            reply::STDERR => err,
             _ => out,
         };
         to.write_all(&payload)?;
@@ -265,7 +265,7 @@ fn replies(
     }
 }
 
-/// How long `stop` waits for `Taken` before it kills the server: a
+/// How long `stop` waits for `TAKEN` before it kills the server: a
 /// healthy one on a loaded host can take seconds, and a kill may cut its
 /// journal short. A command that never ends costs its harness these
 /// seconds once.
@@ -276,20 +276,20 @@ const TAKEN_WITHIN: std::time::Duration = std::time::Duration::from_secs(10);
 /// gone (its VM torn down after), or the snapshot's memory freed. An
 /// environment busy with a command that never ends (a harness gave up on
 /// it), or whose journal's reader stalls before the stop's own response
-/// is written, never takes the request: after `TAKEN_WITHIN` without `Taken`,
+/// is written, never takes the request: after `TAKEN_WITHIN` without `TAKEN`,
 /// its process is killed, and the stop fails: its journal may be cut
 /// short. One that took it is waited for however long it
 /// takes (its journal's end slow to write), and fails if it ends without
-/// `Stopped` (that end not written).
+/// `STOPPED` (that end not written).
 pub fn stop(socket: &Path) -> io::Result<()> {
-    let mut s = ask(socket, Request::Stop, &[])?;
+    let mut s = ask(socket, request::STOP, &[])?;
     let server = peer(&s)?;
     s.set_read_timeout(Some(TAKEN_WITHIN))?;
     match read_message(&mut s) {
         Ok(_) => {
             s.set_read_timeout(None)?;
-            let stopped = read_message(&mut s).ok().and_then(|(kind, _)| Reply::from_byte(kind));
-            if stopped != Some(Reply::Stopped) {
+            let stopped = read_message(&mut s).map(|(kind, _)| kind);
+            if stopped.ok() != Some(reply::STOPPED) {
                 let why = format!(
                     "{} failed as it stopped: its journal, if any, is cut short",
                     name_of(socket)
@@ -332,11 +332,11 @@ fn socket(data: &Path, name: &str, kind: &str) -> io::Result<PathBuf> {
     Ok(socket)
 }
 
-/// Send `ask` with `payload` to the server at `socket`; the connection,
-/// for the answer.
-fn ask(socket: &Path, ask: Request, payload: &[u8]) -> io::Result<UnixStream> {
+/// Send an ask, a message of `kind` (a `request`) and `payload`, to the
+/// server at `socket`; the connection, for the answer.
+fn ask(socket: &Path, kind: u8, payload: &[u8]) -> io::Result<UnixStream> {
     let mut s = connect(socket)?;
-    s.write_all(&message(ask as u8, payload))?;
+    s.write_all(&message(kind, payload))?;
     s.shutdown(std::net::Shutdown::Write)?;
     Ok(s)
 }

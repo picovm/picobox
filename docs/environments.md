@@ -243,8 +243,8 @@ process that took its pid; the serving process binds it, not the `pbox run
 always stop the environment, which ends the command with the process
 serving it, and start another, or branch a snapshot taken before the
 step (below) to go on in its place. One that takes the request answers
-at once (`Reply::Taken`), and `pbox stop` then waits, however long (a journal's
-end slow to write), for `Reply::Stopped`, sent once its journal is whole and
+at once (`reply::TAKEN`), and `pbox stop` then waits, however long (a journal's
+end slow to write), for `reply::STOPPED`, sent once its journal is whole and
 its API socket gone, so a harness can replay the journal, or start another
 environment of the same name, as soon as stop returns; one that ends
 without it (its journal unwritable) fails the stop, its journal cut short;
@@ -275,7 +275,7 @@ first, the hypercalls, `vmm.md`'s.
 The clients are `picobox_host::env`'s (`Env`, `Snapshot`: `pbox exec`, `pbox
 branch`, and the others; the Python binding's, below). The VM API on it takes init's message
 format (above: a type byte, a u32 length, the payload, little-endian),
-a request's type its `Request`, a reply's its `Reply` (both in
+a request's type a `request` byte, a reply's a `reply` byte (both in
 `env/protocol.rs`). A connection carries one request, its first
 message, then reads the reply until the server closes:
 
@@ -292,7 +292,7 @@ read's wait: a client stopped between its connect and its message) is
 let go with no reply, on a live environment's socket, whose VM waits
 with its server meanwhile, and on a snapshot's alike.
 
-A snapshot's socket takes `b` and `s` alone. An exec's messages go to
+A snapshot's socket takes `b`, `c`, and `s` alone. An exec's messages go to
 init as they are (`Server::take_from_client`): the `EXEC` first, then each
 of the rest once it has come whole (a STDIN once init has taken the one
 before, above), so the client streams its stdin
