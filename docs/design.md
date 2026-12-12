@@ -188,9 +188,16 @@ the pages it writes (the costs: `running.md`). Each branch's
 journal continues from the original's, so every branch replays from the
 start. A snapshot is a branch kept idle, with no KVM VM: it runs nothing,
 but branches new environments in its state or restores one in place (the
-same id), to take back a step that failed or never ends. Determinism
-makes branching meaningful: two copies given the same command produce
-the same result, so differences come from the actions, not from noise.
+same id), to take back a step that failed or never ends. And because a
+run is a function of its image and its journal, a recorded environment
+branches at any step after the fact, even once it is gone: `nook branch
+<journal> --at <k>` replays its first k commands and goes on live
+(`journals.md`). So a state is reached three ways: a live environment,
+a snapshot (in memory, fast, gone with its process), or a journal and a
+step (on disk, any step, at the cost of replaying it); snapshots are a
+cache over replay. Determinism makes branching meaningful: two copies
+given the same command produce the same result, so differences come
+from the actions, not from noise.
 
 ### Images mapped in place
 
@@ -201,7 +208,7 @@ library) and writes files in place, and the host copies a page only when
 it is written, for that VM alone. So starting costs nothing per file,
 many VMs share one copy of an image in the host's page cache, and the
 file system the guest sees is the image plus its own writes, on its
-disk, which forks with it. Files' pages aren't in RAM, so `-m` limits
+disk, which branches with it. Files' pages aren't in RAM, so `-m` limits
 programs, as docker's does.
 
 ### Docker's interface, kept outside the kernel
@@ -210,7 +217,13 @@ Harnesses call `docker run -d` and `docker exec`; `nook` takes the same
 arguments. A live environment's program is a small shell script that
 reads commands on stdin and runs them; `nook exec` feeds it over a socket.
 So the kernel knows nothing of environments, and a whole agent session is
-one run: journaled, replayable, and branchable like any other.
+one run: journaled, replayable, and branchable like any other. Commands
+are the interface, as `docker exec`'s: each one a request with no stdin
+and no terminal, its output and exit code the answer, so a step is one
+request with a clear end, where branches, snapshots, and a journal's
+steps fall. An interactive terminal (tmux, a REPL) is left out (the
+user, 2026-11-03): only Terminal-Bench's agent drives one, and its steps
+would have no end to mark.
 
 ### The network at the socket level
 
