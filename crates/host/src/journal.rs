@@ -2,8 +2,8 @@
 //! a tag, then its fields, each a length (u32) and the bytes: first `H`,
 //! what ran and when (see `Header`), then a record per read of
 //! stdin (`I`, then `T`: when it came) and per network answer (`N`); at
-//! the end come `E`, the exit (u16: the code, or EXIT_PANIC, 256, for
-//! a kernel panic), and a hash (u64) of all the run sent out: its output,
+//! the end come `E`, the exit (u16: the code, or `PANICKED` for a
+//! kernel panic), and a hash (u64) of all the run sent out: its output,
 //! errors, and network requests. The guest is deterministic, so the same image,
 //! command, and inputs give the same output and requests: replay answers
 //! from the journal and checks the hash. Output isn't kept: the replay
@@ -38,10 +38,14 @@ impl Sent {
     }
 }
 
+/// A kernel panic's exit, past any program's code: the journal's own,
+/// which the abi's (`EXIT_PANIC`) may change without changing it.
+const PANICKED: u16 = 256;
+
 pub fn exit_code(exit: &Exit) -> u16 {
     match exit {
         Exit::Code(c) => *c as u16,
-        Exit::KernelPanic => worldline_abi::EXIT_PANIC as u16,
+        Exit::KernelPanic => PANICKED,
         Exit::Paused => unreachable!("a run ends at an exit, not a pause"),
     }
 }
@@ -370,6 +374,17 @@ mod tests {
     fn other_output_is_caught() {
         let err = replay(&record(), b"< ").unwrap_err();
         assert!(err.to_string().ends_with("other output or network requests"), "{err}");
+    }
+
+    /// A panic's exit is 256 in every journal, those written before too.
+    #[test]
+    fn a_panic_is_256() {
+        let mut journal = Vec::new();
+        Record::new(Fake::default(), &mut journal, &header())
+            .unwrap()
+            .finish(&Exit::KernelPanic)
+            .unwrap();
+        assert_eq!(journal[journal.len() - 10..][..2], 256u16.to_le_bytes());
     }
 
     #[test]
