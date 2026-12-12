@@ -131,8 +131,8 @@ pub enum Ran {
         pc: u64,
         dr6: u64,
     },
-    /// A signal interrupted the guest (a wall limit's); `run` goes on from
-    /// there.
+    /// A signal interrupted the guest (a terminal's Ctrl-Z and `fg`, SIGSTOP
+    /// and SIGCONT); `run` goes on from there.
     Signal,
 }
 
