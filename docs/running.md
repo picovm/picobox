@@ -441,7 +441,9 @@ copy made between commands (here). A checkpoint (Restore, below) and a
 recording at an index (Replay to an index, below) each give a snapshot,
 branched as often as wanted; `pbox branch <file>` and `pbox branch
 <journal> --at <index>` are the two steps as one, the snapshot stopped
-once it is branched. A name is random hex, or `pbox run -d --name`'s.
+once it is branched; with `--end-with <pid>`, as `pbox restore`'s and
+`pbox replay --at`'s, the branch ends with that process. A name is
+random hex, or `pbox run -d --name`'s.
 There is no restore in place (Snapshot's branch, below).
 
 `pbox branch <name>` copies a live environment between commands: the copy is a
