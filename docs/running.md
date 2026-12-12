@@ -69,22 +69,33 @@ at about 500 sockets. A client the server can't accept (out of fds at
 the hard limit) waits while the guest runs on, not ending the
 environment.
 
-The kernel knows nothing of this: the VM's program is a small POSIX `sh`
-script, the command server, which starts the environment's own command
-in the background (its output dropped, as `docker run -d` keeps it out of
-`exec`'s) and then reads commands on its stdin and runs each in a
-subshell, its output and errors apart, as `docker exec` keeps them (a
-harness that wants them merged merges them: mini-swe-agent on its side,
-our SWE-bench runner in the command, as SWE-bench's evaluator needs). A
-command comes as lines (the directory, the argument count, the
-arguments, with `\` and newline escaped, which the script undoes only in
-those that have a `\`: undoing takes a command substitution, a fork, and
-it was a third of a step, and its stdin's byte count), then those bytes,
-which the script gives the command with `head -c` (none: stdin empty,
-and no `head` run); after its output
-the script prints a random per-environment nonce (split in two in the
-script, so its argv, which `ps` prints, never holds it whole) and the exit code,
-which the host strips. The client side is `kernook::env`'s: an `Env`
+The kernel serves the commands itself (`kernook-kernel/src/serve.rs`;
+`Run::serve`, the boot block's `serve`): pid 1 is the kernel's, a page
+of code calling a call of its own, `serve`, in a loop (`init`, as `ps`
+and /proc/1/cmdline show it; an orphan's new parent, which it reaps).
+It starts the environment's own command in the background, found down
+PATH, its stdio /dev/null (its output dropped, as `docker run -d` keeps
+it out of `exec`'s), and then reads requests on its stdin and forks
+each command, its output and errors apart, as `docker exec` keeps them
+(a harness that wants them merged merges them: mini-swe-agent on its
+side, our SWE-bench runner in the command, as SWE-bench's evaluator
+needs). A request is a head (its stdin's length, the argument count,
+the strings' length), the directory (empty: the environment's) and the
+arguments, each NUL-ended, then the stdin: no escaping, as no shell
+parses it. The child finds its program down PATH as a shell does (a
+file with no `#!` that isn't a program runs under /bin/sh), its stdin
+the request's bytes read straight from the VM's stdin and ending where
+they do (none: /dev/null), in the directory asked for, with the
+environment the boot's and PWD (OLDPWD too after a directory), as the
+sh command server before it gave them (busybox's SHLVL aside). One
+that can't start ends as that shell's did, a line of ours on stderr: 2
+for a directory missing, 127 for a program not found, 126 for one that
+can't run. When the command ends (128 + the signal for one killed, as a
+shell reports it), pid 1 sends its exit code on STATUS (`Stream::Status`),
+out of band: no output can forge it, as a marker in the output could be
+(the sh command server's nonce was readable in /proc/1/cmdline). The
+stdin the command didn't read is dropped, the kernel's read ahead and
+the rest the host holds (`Server::exited`). The client side is `kernook::env`'s: an `Env`
 (`Env::open`, `<id>.sock`) runs commands (`exec`), copies (`branch`, an
 `Env`; `snapshot`, a `Snapshot`, below), checkpoints, and stops, a
 request on the control socket each, and a `Snapshot` (`Snapshot::open`,
@@ -100,7 +111,7 @@ whose read fails is dropped too), and gets its output and errors in chunks, each
 order the command wrote them (deterministic, as all the guest does: so
 a client merging the two gets their true interleaving), then its exit
 code (`nook exec`'s own) and the journal position after the command:
-the responses the VM had been given when the server printed the exit
+the responses the VM had been given when the kernel sent the exit
 (`Server::at`, counted by `Source::responded` at each; a copy's goes on
 from its original's, and a replayed start's from the replay's), so
 `nook branch <journal> --at` that position starts as the command left
@@ -192,17 +203,15 @@ numbers are little-endian:
 | checkpoint | `c` | the checkpoint's stream (`checkpoint.rs`), ending in `checkpoint::END`; cut short if refused (unrecorded) or failed |
 | stop | `s` | `t` once the server takes it, then `s` once the journal is whole and the socket gone |
 
-A snapshot's socket takes `b` and `s` alone. An exec's body is lines,
-each ending in a newline: the directory (empty: the environment's),
-the argument count, the arguments, and its stdin's byte count; then
-those bytes. The directory and the arguments have `\` written `\\` and
-a newline `\n` (`escape`), which the command server undoes. A body
+A snapshot's socket takes `b` and `s` alone. An exec's body is the
+kernel's request (above, `request`): its stdin's length (u64), the
+argument count and the strings' length (u32s), the directory (empty:
+the environment's) and the arguments, each NUL-ended, then the stdin. A body
 shorter than its length (its client killed while writing) is dropped,
 and a request the server doesn't know closes with no reply. The exit
-code is the command's, -1 if the server can't parse it (a command that
-printed the marker itself), and `nook exec` exits with its low byte
-(-1 is 255), as the Python binding returns it. The position counts the
-responses the VM had been given when the server printed the exit
+code is the command's, as STATUS brought it, and `nook exec` exits with
+its low byte, as the Python binding returns it. The position counts the
+responses the VM had been given when the kernel sent the exit
 (`Server::at`), what `nook branch <journal> --at` takes (above): a count
 of that run's responses, not the same for one command sent by two
 clients (how the request's bytes reach the guest, in how many POLLs and
@@ -361,7 +370,7 @@ journal on this host's ext4 disk, 5.6 to 6.7 ms (2026-11-13), as with a
 1 MB one (4.8 to 6.2), where copying the 200 MB journal, as a snapshot
 did before, took 83 to 166 ms. The first request to a new environment,
 whatever it is, takes longer when the image's files are cold in the host's page
-cache: the guest is still booting into its command server, reading the
+cache: the guest is still booting to its first wait for a request, reading the
 image's pages from disk (it is mapped in place). fix-git's 12 mapped
 files (317 MB) evicted (`posix_fadvise` DONTNEED), a new environment's
 first snapshot took 444, 858, and 960 ms, and 5 ms warm right after, in
@@ -494,13 +503,12 @@ end of its environments.
 An assistant's uploads and results go over the command channel, with no
 host mount, as commands: a file in is `cat > path` with the bytes as its
 stdin (`nook exec -i`), and out, `cat path`; a directory, `tar -x` and
-`tar -c` (Harbor's environment). Stdin is copied with
-`head -c` in large pieces (an argument goes through the shell's `read`,
-a byte at a time, 17 us a byte, so 300 KB as `printf` arguments took 19
-s, and takes 12 ms as stdin; 50 MB, 1 s in and 0.3 s out). The script
-drains what a command left of its stdin, so the next command is read
-where it starts (an image with a shell but no `head`, which we haven't
-met, would lose that). A missing path fails with the shell's message on
+`tar -c` (Harbor's environment). The command reads its
+stdin straight from the VM's, in large pieces (with the sh command
+server, an argument went through the shell's `read`, a byte at a time,
+17 us a byte, so 300 KB as `printf` arguments took 19 s, and 12 ms as
+stdin; 50 MB, 1 s in and 0.3 s out). What a command left of its stdin
+is dropped, so the next request is read where it starts. A missing path fails with the shell's message on
 stderr. What goes in is input, so the journal keeps it (a large upload,
 a large journal); what comes out is output, not kept.
 

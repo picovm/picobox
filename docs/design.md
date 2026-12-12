@@ -443,13 +443,13 @@ Decided (moved from the known gaps, 2026-11-14):
   loopback, which nothing refuses now. A host that runs untrusted code
   firewalls what it must (a network namespace, egress rules for nook's
   user).
-- **A command's exit code and output can be forged** by a process an
-  earlier command left behind: the command server's nonce is readable
-  in /proc/1/cmdline (as two quoted halves, so only a process that joins
-  them prints the marker), so it can print the marker and "exit 0", and a
-  leftover job holding stdout writes into later commands' output. Guest
-  userspace is trusted, so nothing is built; a later change
-  (archived) closed both.
+- **A command's output can be forged** by a process an earlier command
+  left behind: a leftover job holding stdout writes into later commands'
+  output. Its exit code can't be: the kernel sends it out of band
+  (`running.md`), where the sh command server's marker in the
+  output could be printed by any process that read its nonce. Guest
+  userspace is trusted, so nothing more is built;
+  An earlier change closed both.
 
 Not now (the user's), beside what is out of scope above: new suites
 until the five are done (famous ones with ground
