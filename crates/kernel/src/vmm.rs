@@ -135,13 +135,12 @@ pub fn wait(timeout: u64, channels: impl Iterator<Item = (u32, u32)>) -> (u64, &
     (waited.unwrap() as u64, &response.as_chunks::<4>().0[..n])
 }
 
-/// Bytes out on STDOUT, STDERR, or LOG, all taken (their count returned),
-/// a SEND per HYPERCALL_BUF_ADDR full.
-pub fn out(channel: u32, bytes: &[u8]) -> usize {
+/// Bytes out on STDOUT, STDERR, or LOG, all taken, a SEND per
+/// HYPERCALL_BUF_ADDR full.
+pub fn out(channel: u32, bytes: &[u8]) {
     for chunk in bytes.chunks(MAX_SEND) {
         let _ = call(SEND, channel, 0, 0, &[chunk]);
     }
-    bytes.len()
 }
 
 /// Give the host back free 2 MiB pages (their addresses, as u64s).
