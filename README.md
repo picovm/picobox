@@ -10,7 +10,7 @@ micro-VM with our own small kernel instead of Linux. Unlike a container:
   run: time, randomness, and scheduling are the kernel's.
 - **Recordable.** A run's inputs go in a journal that replays offline.
 - **Forkable.** A live environment copies itself in 3 ms.
-- **Fast and small.** Starts in 4 ms. The kernel is ~5,000 lines, the VMM
+- **Fast and small.** Starts in 4 ms. The kernel is ~5,200 lines, the VMM
   ~600, and their whole interface is one register.
 
 ## Quick start
@@ -214,8 +214,8 @@ A live environment's operations (the benchmarks):
 <!-- /benchmark micro -->
 
 An idle podman container holds its `sleep` alone; an idle `wl`
-environment, its own kernel, the files programs wrote (in memory), and
-up to 32 MiB they freed, kept so that the next step starts without the
+environment, its own kernel, the files programs wrote (on its disk, in
+memory), and up to 64 MiB they freed (32 of RAM's, 32 of the disk's), kept so that the next step starts without the
 host faulting pages in.
 
 ## Commands
@@ -272,13 +272,13 @@ the related work.
 
 | Part | What | Lines of code |
 |---|---|---|
-| `crates/kernel` | the guest kernel (`no_std`): the Linux syscalls programs need | ~4,900 |
+| `crates/kernel` | the guest kernel (`no_std`): the Linux syscalls programs need | ~5,200 |
 | `crates/vmm` | the VMM, the whole boundary between guest and host; starts the kernel it is given | ~600 |
 | `crates/abi` | the memory map and the register's requests, shared by VMM and kernel | ~70 |
 | `crates/image` | our image format, written on the host, mapped privately as each VM's disk | ~300 |
 | `crates/host` | the host's side but for the VMM: images, journals, live environments, and the `wl` command over them | ~1,800 |
-| `python/worldline.py` | live environments from Python, over their sockets (`docs/running.md`) | ~50 |
-| `tests/` | testing it: test programs (`tests/guest`) run in the VM and natively, real images (`containers.json`) against what docker prints, live environments, forks, memory, the store's concurrent pulls, the docs' and the core's size checks | ~3,100 |
+| `python/worldline.py` | live environments from Python, over their sockets (`docs/running.md`) | ~80 |
+| `tests/` | testing it: test programs (`tests/guest`) run in the VM and natively, real images (`containers.json`) against what docker prints, live environments, forks, memory, the store's concurrent pulls, the docs' and the core's size checks | ~3,700 |
 
 Lines of code are neither blank nor comments, as `tests/size.rs` counts
 them. `./test.sh` runs everything that must pass before a push, and

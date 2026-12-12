@@ -22,6 +22,7 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 | `fs/file.rs` | open files and the file syscalls | `files.md` |
 | `fs/fd.rs` | a process's fd table and working directory, `ioctl`, `fcntl` | `files.md` |
 | `fs/pipe.rs` | pipes, and the streams of sockets connected in the guest | `files.md` |
+| `fs/pty.rs` | pseudo-terminals: `/dev/ptmx`, `/dev/pts/N`, the terminal ioctls | `files.md` |
 | `fs/poll.rs` | `poll`, `select`, `epoll`, `eventfd` | `files.md` |
 | `net.rs` | sockets: internet ones through the VMM, loopback and Unix ones inside | `network.md` |
 | `net/msg.rs` | `sendmsg`, `recvmsg`, and control messages | `network.md` |

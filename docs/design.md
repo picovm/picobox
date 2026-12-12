@@ -26,7 +26,7 @@ images, mini-swe-agent's `docker run -d` and `docker exec`.
 ## What Worldline is
 
 `wl run` runs an OCI image in a micro-VM whose kernel is ours: a small
-Linux-compatible kernel written for this (about 4,900 lines of Rust code),
+Linux-compatible kernel written for this (about 5,200 lines of Rust code),
 behind a VMM (under 600) whose whole interface to the guest is one
 register. Inside, a run is deterministic: one vCPU, threads switching
 only at syscalls, virtual time, seeded randomness. Everything the run
@@ -231,16 +231,17 @@ that runs untrusted code firewalls what it must).
 | Document | What | Code |
 |---|---|---|
 | `vmm.md` | the boundary: one register, memory map, boot | `crates/vmm`, `crates/abi` |
-| `kernel.md` | how syscalls are answered; starting programs | `crates/kernel/src/main.rs`, `user.rs`, `host.rs`, `sys.rs`, `proc/exec.rs` |
+| `kernel.md` | how syscalls are answered; starting programs | `crates/kernel/src/main.rs`, `user.rs`, `host.rs`, `sys.rs`, `proc/exec.rs`, `arch.rs` |
 | `memory.md` | frames, address spaces, page faults, copy-on-write | `frame.rs`, `mm.rs`, `arch/paging.rs` |
 | `processes.md` | threads, scheduling at syscalls, blocking, signals, ids | `proc.rs`, `proc/signal.rs`, `proc/cred.rs`, `arch/trap.rs` |
-| `files.md` | the file tree over the image, fds, pipes, polling | `fs.rs`, `fs/file.rs`, `fs/fd.rs`, `fs/pipe.rs`, `fs/poll.rs` |
+| `files.md` | the file tree over the image, fds, pipes, pseudo-terminals, polling | `fs.rs`, `fs/file.rs`, `fs/fd.rs`, `fs/pipe.rs`, `fs/pty.rs`, `fs/poll.rs` |
 | `time.md` | virtual time; real time from the network | `time.rs` |
 | `network.md` | sockets at the VMM, loopback, the host's addresses, DNS | `net.rs`, `net/msg.rs`, `crates/vmm/src/net.rs` |
 | `images.md` | pulling, flattening, the image format | `crates/image`, `crates/host/src/{store,import}.rs` |
 | `journals.md` | record and replay | `crates/host/src/journal.rs` |
 | `running.md` | `wl run`, live environments, fork | `crates/host` |
 | `rl.md` | Worldline as an RL environment: reset, step, branch, density, best-of-N search | |
+| `use-cases.md` | what it is for, beyond benchmarks | |
 
 ## Limits
 
