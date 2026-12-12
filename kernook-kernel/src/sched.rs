@@ -465,14 +465,15 @@ fn idle(yielded: bool) -> bool {
     if yielded {
         let wait = left.map_or(YIELD_WAIT, |left| left.min(YIELD_WAIT));
         match look(Some(wait)) {
-            Some(true) => return false, // a channel is ready, or memory went back
-            Some(false) => {}           // the look waited it out
-            None => time::jump_to(time::monotonic() + wait), // nothing awaited: the time passes here
+            net::Waited::Ready => return false,
+            net::Waited::TimedOut => {}
+            // Nothing awaited: the time passes here.
+            net::Waited::NothingAwaited => time::jump_to(time::monotonic() + wait),
         }
         return true;
     }
-    if look(left) == Some(true) {
-        return false; // a channel is ready, or memory went back
+    if let net::Waited::Ready = look(left) {
+        return false;
     }
     let Some(when) = soonest else {
         log!("every thread is blocked for good: the run ends, killed");
@@ -484,9 +485,8 @@ fn idle(yielded: bool) -> bool {
 }
 
 /// Wait up to `wait` (none: no limit) for the host channels blocked
-/// threads await, waking those ready: whether any was, or memory went
-/// back (`net::wait`); None if nothing was awaited (no POLL made).
-fn look(wait: Option<u64>) -> Option<bool> {
+/// threads await, waking those ready (`net::wait`).
+fn look(wait: Option<u64>) -> net::Waited {
     SCHED.get().syscalls = 0;
     let blocked = TASKS.get().threads.iter().filter(|t| matches!(t.run, Run::Blocked { .. }));
     net::wait(wait, blocked.flat_map(|t| t.sched.awaits.iter().copied()))

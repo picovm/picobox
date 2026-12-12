@@ -549,16 +549,25 @@ pub fn ask(channels: impl Iterator<Item = u32>) {
 /// left it (docs/memory.md).
 const GIVE_BACK_AFTER: u64 = 10_000_000_000;
 
+/// What a `wait` came to.
+pub enum Waited {
+    /// A channel was ready, or memory went back: look again, for the time
+    /// left.
+    Ready,
+    /// The timeout passed, nothing ready.
+    TimedOut,
+    /// No channel was awaited: no POLL made.
+    NothingAwaited,
+}
+
 /// When no thread can run: wait until a channel the blocked threads wait
 /// on (`awaited`, theirs together) is ready, or `timeout` ns (if any)
-/// pass, waking the ready ones' waiters: whether any was, or memory went
-/// back (look again, for the time left); None if no channel was awaited
-/// (no POLL made). With enough freed and no deadline sooner, the POLL
-/// waits `GIVE_BACK_AFTER` at most, and nothing ready by then, the free
-/// memory goes back; after a branch too, when the host answers at once
-/// with nothing ready. The POLL's response decides, so a replay
-/// gives back where the run did.
-pub fn wait(timeout: Option<u64>, awaited: impl Iterator<Item = Await>) -> Option<bool> {
+/// pass, waking the ready ones' waiters. With enough freed and no
+/// deadline sooner, the POLL waits `GIVE_BACK_AFTER` at most, and nothing
+/// ready by then, the free memory goes back; after a branch too, when the
+/// host answers at once with nothing ready. The POLL's response
+/// decides, so a replay gives back where the run did.
+pub fn wait(timeout: Option<u64>, awaited: impl Iterator<Item = Await>) -> Waited {
     for Await { channel: id, events } in awaited {
         // Hung up since; or gone, its reset, taken, all it had (an EPOLLET
         // entry awaits more).
@@ -569,14 +578,14 @@ pub fn wait(timeout: Option<u64>, awaited: impl Iterator<Item = Await>) -> Optio
     let timeout = timeout.unwrap_or(FOREVER);
     let giving_back = timeout > GIVE_BACK_AFTER && frame::enough_freed();
     let capped = if giving_back { GIVE_BACK_AFTER } else { timeout };
-    let (waited, ready) = wait_for(capped, true)?;
+    let Some((waited, ready)) = wait_for(capped, true) else { return Waited::NothingAwaited };
     let early = waited < capped;
     let give_back = !ready && (giving_back || early);
     // Only now, the responses read: RELEASE writes where they are.
     if give_back {
         frame::give_back();
     }
-    Some(ready || give_back)
+    if ready || give_back { Waited::Ready } else { Waited::TimedOut }
 }
 
 /// One POLL for the channels asked about, each for the events asked; their
