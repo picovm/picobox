@@ -325,27 +325,44 @@ it is memory, and after I1 RAM's frames alone.
 
 **The end state for the upper layer's inodes, if measurement allows**
 (the design review, 2026-11-11; an experiment after step
-(4) and the lookup's cuts): a table at a fixed address, a 64-byte slot
-an inode at `INODES + ino * 64`, host-zeroed and backed only where
-touched (as `frame::REFS` is; `small_pages` covering it), lower inodes
-at their numbers and the run's above them. A slot is the 40-byte record
-(its pad the count of holders), the delta's box, the parent as an inode
-number (cleared when its name goes), flags (present, dead), and a
-directory's hint. A reference is then a `Copy` inode number, with no
-`Rc`, `RefCell`, `Weak`, `NODES`, or allocation for a lower inode, and a
-stale one can only find a slot "not present" or "dead", never another
-file, given two rules: a number the run made is never reused, and a
-deleted lower inode is marked dead, not taken fresh from the index
-again. Long-lived holders (open files, mappings, cwd, root) hold a small
-handle whose clone and drop move the count, so early returns are right
-by construction; a walk copies the number. Its cost is in pages, which
-guest instructions don't count: a path's components land one per level,
-not packed as today's nodes are, so it is judged by start time, resident
-memory (the idle shell, `import django`), and host page faults and table
-pages touched (startup, the import, git status, the walk). If pages cost
-more than nodes saved: slots packed in allocation order, found through
-`NODES` holding a slot number. The run's inodes are then bounded
-(ENOSPC; half of RAM's pages, as tmpfs, by default).
+(4) and the lookup's cuts): one 64-byte `Dinode`, the same struct in the
+index and in memory, and a table of them at a fixed address,
+`INODES + ino * 64`, host-zeroed and backed only where touched (as
+`frame::REFS` is; `small_pages` covering it), lower inodes at their
+numbers and the run's above them. The inode number is the slot's
+position. Its fields: mode, uid, gid, nlink, off, mtime, size as now;
+`parent` (a directory's parent, which the image stores and a rename
+updates; for a file, one directory that names it, for printing a path);
+and, zero in the image, `holders` (opens, mappings, cwd, root), `delta`
+(a u32 handle into a table of deltas held inline: a file's pages, a
+directory's names, a symlink's new target; 0 for none), and a
+directory's `hint`; 16 bytes spare, zero (no job for them in the image
+until something measured asks). The inode array starts on a multiple of
+64 bytes in the index, a record one cache line. First use copies the
+index's 64 bytes into the slot. No flags: present is `mode != 0` (a
+slot never used is zero); dead is present with `nlink` and `holders`
+both 0, which only a transition reaches (the last close of an unlinked
+file, the last name of an unheld one), and the delta and frames are
+released at that transition, never found by a scan. Eviction of a clean,
+unheld, named inode zeroes its slot (present again on next use), the one
+way back to mode 0, checking clean and unheld together. So a reference is
+a `Copy` inode number, with no `Rc`, `RefCell`, `Weak`, `NODES`, or
+allocation for a lower inode, and a stale one can only find a slot not
+present or dead, never another file, given that a number the run made is
+never reused. Long-lived holders hold a small handle whose clone and drop
+move `holders`, so early returns are right by construction; a walk copies
+the number. Nameless inodes (shared anonymous memory's file, a /proc
+file per open) are born holding: their constructor returns the handle.
+rmdir sets a directory's `nlink` to 0, as Linux does (it reports 1
+today). Its cost is in pages, which guest instructions don't count: a
+path's components land one per level, not packed as today's nodes are,
+so it is judged by start time, resident memory (the idle shell, `import
+django`), and host page faults and table pages touched (startup, the
+import, git status, the walk). If pages cost more than nodes saved:
+slots packed in allocation order, found through `NODES` holding a slot
+number. The run's inodes are then bounded (ENOSPC; half of RAM's pages,
+as tmpfs, by default). It costs +24 bytes an inode in the index (python's
++135 KB on 442 KB), a format bump with the store split's.
 
 Considered and not taken (so not proposed again without a new reason):
 
