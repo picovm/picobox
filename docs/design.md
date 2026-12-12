@@ -232,7 +232,8 @@ auxv (`AT_PHDR`, `AT_BASE`, `AT_ENTRY`, `AT_RANDOM`, ...).
 (`arch::translate`). A syscall returns a value or an errno, or `BLOCK`.
 Each one is real, a fixed answer (`uname`, `prlimit64`, uid 0), a no-op
 (`madvise`, `fsync`), or the error Linux would give in our situation
-(`rseq`; `socket` without the network) when programs cope with it.
+(`rseq`; `socket` without the network; the `*xattr` calls, as on a file
+system without extended attributes) when programs cope with it.
 Anything else returns `ENOSYS` and logs it, once per syscall (programs
 often try one and fall back, as glibc does from `clone3` to `clone`).
 Numbers, errno values, and structs come from `linux-raw-sys`.

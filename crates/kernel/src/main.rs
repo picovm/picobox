@@ -148,6 +148,10 @@ fn syscall(frame: &mut TrapFrame) {
             // Optional for a file system; callers fall back (Go's linker
             // ftruncates instead).
             __NR_fallocate => Err(EOPNOTSUPP),
+            // No extended attributes, as on a file system without them.
+            __NR_getxattr | __NR_lgetxattr | __NR_fgetxattr | __NR_listxattr | __NR_llistxattr
+            | __NR_flistxattr | __NR_setxattr | __NR_lsetxattr | __NR_fsetxattr
+            | __NR_removexattr | __NR_lremovexattr | __NR_fremovexattr => Err(EOPNOTSUPP),
             __NR_utimensat => Ok(0), // file times stay their creation's
             __NR_fstat => file::fstat(a0, a1),
             __NR_newfstatat => file::newfstatat(a0, a1, a2, a3),
