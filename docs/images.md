@@ -33,12 +33,13 @@ fails at its first run as before) is kept as a blob and converted at
 its first run, as its media type says. A pulled or loaded blob
 is written aside as it is read and removed once the layer is converted,
 so it seldom reaches the disk (writeback is cancelled). A layer `pbox
-image` or `pbox build` makes (below) follows the same rule: its tar is
-written aside whole, hashed, converted (`oci::store_tar`), and removed,
-kept as the blob only if the converter refuses it, for the next
-conversion (the build's next step, or the image's first run) to fail on
+image` or `pbox build` makes (below) is kept the same way: its tar is
+written aside whole, hashed, converted (`oci::store_tar`), and removed
 (one form of a layer in the store; a built layer was kept as both,
-3.40 GiB of tars for Polyglot's 213 builds). So a `CHANGESET`
+3.40 GiB of tars for Polyglot's 213 builds). A tar the converter
+refuses fails its step at once (the build's error names the RUN or COPY
+line), kept for nothing: it is ours, from a dump or the context, not a
+registry's. So a `CHANGESET`
 bump means pulling, or for an image built here loading, every image
 again (2026-11-17: keep the blob only when a layer can't be
 converted, and a format change means re-pulling); a built layer is

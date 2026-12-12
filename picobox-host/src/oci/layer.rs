@@ -347,40 +347,27 @@ pub fn changes(
 /// A layer, the plain tar `write` writes, stored by its digest, so the
 /// same layer stored twice is one: its hex and size, the tar's. It is kept
 /// converted, its tar removed once read (the rule for a pulled or loaded
-/// layer); a tar the converter refuses is kept as the blob, to fail at the
-/// next conversion (a build's next step, or the image's first run).
+/// layer); a tar the converter refuses fails here, kept for nothing: it is
+/// ours (a dump's or the context's), not a registry's.
 pub(crate) fn store_tar(
     data: &Path,
     write: impl FnOnce(&mut BufWriter<File>) -> Result<(), Box<dyn Error>>,
 ) -> Result<(String, u64), Box<dyn Error>> {
     let aside = store::aside(&blob(data, "layer"));
-    let written = File::create(&aside).map_err(Box::from).and_then(|f| {
+    let stored = File::create(&aside).map_err(Box::from).and_then(|f| {
         let mut out = BufWriter::new(f);
         write(&mut out)?;
         out.flush()?;
         let mut hash = Hashing::new();
         io::copy(&mut File::open(&aside)?, &mut hash)?;
-        Ok((hash.hex(), fs::metadata(&aside)?.len()))
+        let (hex, size) = (hash.hex(), fs::metadata(&aside)?.len());
+        store::convert(&store::converted(data, &hex), |f| super::import::layer(&aside, TAR, f))?;
+        Ok((hex, size))
     });
-    let (hex, size) = match written {
-        Ok(written) => written,
-        Err(e) => {
-            let _ = fs::remove_file(&aside);
-            return Err(e);
-        }
-    };
-    let converted =
-        store::convert(&store::converted(data, &hex), |f| super::import::layer(&aside, TAR, f));
-    match converted {
-        // Not checked: a gc may have taken the tar, young no more, as it
-        // was converted (`store::GRACE`); the layer is whole all the same.
-        Ok(()) => drop(fs::remove_file(&aside)),
-        Err(refused) => {
-            eprintln!("pbox: a layer kept as a tar, to convert at its first run: {refused}");
-            fs::rename(&aside, blob(data, &hex))?;
-        }
-    }
-    Ok((hex, size))
+    // Not checked: a gc may have taken the tar, young no more, as it was
+    // converted (`store::GRACE`); the layer is whole all the same.
+    let _ = fs::remove_file(&aside);
+    stored
 }
 
 /// An image as its manifest and config, read from the store and changed
@@ -820,5 +807,33 @@ mod tests {
             layered(&store.data, &store.base, "layer-test", layer).unwrap()
         };
         assert_eq!(made(), made());
+    }
+
+    /// A tar the converter refuses (a sparse file) fails its step at once,
+    /// leaving neither a tar nor a layer: ours, it is never kept for later.
+    #[test]
+    fn a_refused_tar_fails_leaving_nothing() {
+        let store = Store::new("refused");
+        let files = || {
+            let dirs = [blob(&store.data, ""), store::converted(&store.data, "")];
+            let names = dirs.iter().flat_map(|d| fs::read_dir(d).unwrap());
+            names.map(|e| e.unwrap().file_name()).collect::<BTreeSet<_>>()
+        };
+        let before = files();
+        let error = store_tar(&store.data, |out| {
+            let mut h = tar::Header::new_gnu();
+            h.set_entry_type(tar::EntryType::GNUSparse);
+            h.set_size(512);
+            let gnu = h.as_gnu_mut().unwrap();
+            gnu.sparse[0].set_length(512);
+            gnu.set_real_size(512);
+            h.set_cksum();
+            let mut tar = tar::Builder::new(out);
+            tar.append_data(&mut h, "s", &[b'x'; 512][..])?;
+            Ok(tar.finish()?)
+        });
+        let error = error.unwrap_err().to_string();
+        assert!(error.contains("sparse"), "{error}");
+        assert_eq!(files(), before, "a refused tar left a file");
     }
 }
