@@ -269,7 +269,7 @@ pub fn mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -> Re
     if len == 0 || !addr.is_multiple_of(PAGE) || !off.is_multiple_of(PAGE) {
         return Err(EINVAL);
     }
-    let len = len.checked_next_multiple_of(PAGE).ok_or(ENOMEM)?;
+    let len = page_end(0, len).map_err(|_| ENOMEM)?; // longer than there is room
     let shared = flags & MAP_SHARED != 0;
     let node = match flags & MAP_ANONYMOUS {
         0 => Some(crate::file::mappable(fd)?),

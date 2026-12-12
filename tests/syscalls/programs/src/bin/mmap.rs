@@ -148,10 +148,12 @@ fn main() -> u64 {
     let madvise = guest::syscall3(__NR_madvise, grown as u64, huge, MADV_DONTNEED as u64);
     let to_huge = guest::syscall6(__NR_mremap, grown as u64, 4096, huge, may, 0, 0);
     let from_huge = guest::syscall6(__NR_mremap, grown as u64, huge, 4096, may, 0, 0);
+    let mmap_huge = mmap(huge - 4095);
     let brk = guest::syscall3(__NR_brk, 0, 0, 0);
     let brk_huge = guest::syscall3(__NR_brk, huge - 1, 0, 0);
     guest::println!(
-        "huge lengths: munmap {} {}, madvise {}, mremap {} {}: EINVAL; brk stays {}; still {}",
+        "huge lengths: mmap ENOMEM {}; munmap {} {}, madvise {}, mremap {} {}: EINVAL; brk stays {}; still {}",
+        -mmap_huge == ENOMEM as i64,
         einval(munmap),
         einval(past),
         einval(madvise),
