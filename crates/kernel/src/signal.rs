@@ -143,7 +143,7 @@ const MC_FPSTATE: usize = UC_MCONTEXT + 23;
 const UC_SIGMASK: usize = UC_MCONTEXT + 32;
 const UCONTEXT: u64 = (UC_SIGMASK as u64 + 1) * 8;
 /// The signal frame: the return address, the ucontext, a siginfo.
-const FRAME: u64 = 8 + UCONTEXT + 128;
+const SIGFRAME: u64 = 8 + UCONTEXT + 128;
 /// Above it, 64-byte aligned, the FPU state (the fpstate the sigcontext
 /// points to): xsave's area, Linux's software bytes in its legacy part
 /// saying it is one (struct _fpx_sw_bytes: magic1, the size with magic2,
@@ -170,7 +170,7 @@ fn fpstate(fpu: &FpuState) -> [u8; FPSTATE] {
 /// On the way back to the program: if a signal waits that it doesn't
 /// block, run its handler. The frame, with the FPU state, goes on the
 /// program's stack, below its red zone, as Linux lays it out.
-pub fn deliver(frame: &mut TrapFrame) {
+pub fn deliver(regs: &mut TrapFrame) {
     let t = current();
     let ready = t.pending & !t.sigmask;
     // Just switched to, at a syscall that blocked: it runs again first, as
@@ -182,17 +182,17 @@ pub fn deliver(frame: &mut TrapFrame) {
     }
     let sig = ready.trailing_zeros() + 1;
     t.pending &= !bit(sig);
-    act_on(frame, sig, SI_USER, 0);
+    act_on(regs, sig, SI_USER, 0);
 }
 
 /// Act on `sig` for the current thread: run its handler, or end the
 /// process if that is the default. `code` and `addr` are its siginfo's
 /// si_code and si_addr (a fault's; a sent signal's are SI_USER and 0).
-fn act_on(frame: &mut TrapFrame, sig: u32, code: u32, addr: u64) {
+fn act_on(regs: &mut TrapFrame, sig: u32, code: u32, addr: u64) {
     let t = current();
     let Action { handler, flags, restorer, mask } = *process().actions.get(sig);
     if handler == SIG_DFL && kills(process().pid, sig) {
-        return killed(frame, sig);
+        return killed(regs, sig);
     }
     if handler == SIG_DFL || handler == SIG_IGN {
         // SIG_DFL (one that does nothing) or SIG_IGN; a wait's mask goes,
@@ -213,7 +213,7 @@ fn act_on(frame: &mut TrapFrame, sig: u32, code: u32, addr: u64) {
     if let Some(restarts) = restarts {
         t.run = Run::Ready;
         if flags & SA_RESTART as u64 == 0 || !restarts {
-            frame.finish_syscall(Err(EINTR));
+            regs.finish_syscall(Err(EINTR));
         }
     }
     let old_mask = t.saved_mask();
@@ -221,22 +221,22 @@ fn act_on(frame: &mut TrapFrame, sig: u32, code: u32, addr: u64) {
     // On the alternate stack if the handler asks (SA_ONSTACK) and there is
     // one (Go's handlers insist), unless already on it.
     let alt = &t.sigaltstack;
-    let on_alt = (alt.sp..alt.sp + alt.size).contains(&frame.rsp);
+    let on_alt = (alt.sp..alt.sp + alt.size).contains(&regs.rsp);
     let use_alt = flags & SA_ONSTACK as u64 != 0 && alt.flags & SS_DISABLE as u64 == 0;
     let top = if use_alt && !on_alt {
         alt.sp + alt.size
     } else {
-        frame.rsp.wrapping_sub(128) // below the red zone
+        regs.rsp.wrapping_sub(128) // below the red zone
     };
     let fp = top.wrapping_sub(FPSTATE as u64) & !63;
-    let sp = (fp.wrapping_sub(FRAME) & !15).wrapping_sub(8);
+    let sp = (fp.wrapping_sub(SIGFRAME) & !15).wrapping_sub(8);
     let uc = sp + 8;
     let info = uc + UCONTEXT;
-    let mut words = [0u64; FRAME as usize / 8];
+    let mut words = [0u64; SIGFRAME as usize / 8];
     words[0] = restorer;
     let ucontext = &mut words[1..];
     ucontext[UC_STACK..][..3].copy_from_slice(&[alt.sp, alt.flags, alt.size]);
-    ucontext[UC_MCONTEXT..][..18].copy_from_slice(&frame.sigcontext());
+    ucontext[UC_MCONTEXT..][..18].copy_from_slice(&regs.sigcontext());
     // cs, gs, fs, ss, 16 bits each from the low end (gs and fs 0).
     ucontext[MC_SEGMENTS] = crate::arch::USER_DS << 48 | crate::arch::USER_CS;
     ucontext[MC_OLDMASK] = old_mask;
@@ -252,18 +252,18 @@ fn act_on(frame: &mut TrapFrame, sig: u32, code: u32, addr: u64) {
     // process is killed by SIGSEGV, as Linux's force_sigsegv does.
     let written = mm::write_struct(sp, &words).and(mm::write_struct(fp, &fpstate(&t.fpu)));
     if written.is_err() {
-        return killed(frame, SIGSEGV);
+        return killed(regs, SIGSEGV);
     }
-    frame.enter_handler(handler, sp, [sig as u64, info, uc]);
+    regs.enter_handler(handler, sp, [sig as u64, info, uc]);
     t.sigmask |= bit(sig) | mask & !UNBLOCKABLE;
 }
 
 /// Killed by `sig`: the process ends, and the next thread runs (and maybe
 /// gets a signal of its own).
-fn killed(frame: &mut TrapFrame, sig: u32) {
+fn killed(regs: &mut TrapFrame, sig: u32) {
     let _ = end_process(sig);
-    reschedule(frame);
-    deliver(frame);
+    reschedule(regs);
+    deliver(regs);
 }
 
 /// Back from a handler: the program's registers and mask as the frame
@@ -271,12 +271,12 @@ fn killed(frame: &mut TrapFrame, sig: u32) {
 /// at the sigcontext's fpstate (none: the initial state), whatever its
 /// software bytes say; one xrstor would fault on ends the process,
 /// SIGSEGV, as on Linux (which takes a misaligned one too).
-pub fn rt_sigreturn(frame: &mut TrapFrame) -> Result<u64> {
-    let uc = frame.rsp; // the handler returned: sp is at uc
+pub fn rt_sigreturn(regs: &mut TrapFrame) -> Result<u64> {
+    let uc = regs.rsp; // the handler returned: sp is at uc
     let Ok(ucontext) = mm::read_struct::<[u64; UCONTEXT as usize / 8]>(uc) else {
         return end_process(SIGSEGV); // as for a frame that can't be written
     };
-    frame.set_sigcontext(ucontext[UC_MCONTEXT..][..18].try_into().unwrap());
+    regs.set_sigcontext(ucontext[UC_MCONTEXT..][..18].try_into().unwrap());
     let t = current();
     t.sigmask = ucontext[UC_SIGMASK] & !UNBLOCKABLE;
     let restored = match ucontext[MC_FPSTATE] {
@@ -287,7 +287,7 @@ pub fn rt_sigreturn(frame: &mut TrapFrame) -> Result<u64> {
         return end_process(SIGSEGV);
     }
     t.fpu.restore();
-    Ok(frame.rax) // the syscall's result becomes rax: keep the restored one
+    Ok(regs.rax) // the syscall's result becomes rax: keep the restored one
 }
 
 pub fn sigaltstack(new: u64, old: u64) -> Result<u64> {
@@ -302,12 +302,12 @@ pub fn sigaltstack(new: u64, old: u64) -> Result<u64> {
 /// A fault in the program: its handler runs if it has one and doesn't
 /// block the signal; otherwise the process ends, killed by it (Linux
 /// forces the default action so).
-pub fn fault(sig: u32, code: u32, addr: u64, frame: &mut TrapFrame) {
+pub fn fault(sig: u32, code: u32, addr: u64, regs: &mut TrapFrame) {
     let handler = process().actions.get(sig).handler;
     if handler == SIG_DFL || handler == SIG_IGN || current().sigmask & bit(sig) != 0 {
-        return killed(frame, sig); // pid 1 too
+        return killed(regs, sig); // pid 1 too
     }
-    act_on(frame, sig, code, addr);
+    act_on(regs, sig, code, addr);
 }
 
 /// Whether a signal's default action ends process `pid`: not for the

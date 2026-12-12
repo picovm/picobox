@@ -150,21 +150,21 @@ extern "C" fn kmain() -> ! {
 
 /// Called by arch.rs's `syscall_entry` for every syscall.
 #[unsafe(no_mangle)]
-extern "C" fn handle_syscall(frame: &mut TrapFrame) {
+extern "C" fn handle_syscall(regs: &mut TrapFrame) {
     proc::new_try();
-    let ret = syscall(frame);
+    let ret = syscall(regs);
     if *vmm::LOG_LEVEL.get() == kernook_abi::Log::Trace {
-        trace(frame, ret);
+        trace(regs, ret);
     }
     match ret {
-        Err(BLOCK) => sched::block(frame),
+        Err(BLOCK) => sched::block(regs),
         _ => {
             sched::syscall_done();
-            frame.set_result(ret);
+            regs.set_result(ret);
         }
     }
-    sched::reschedule(frame);
-    signal::deliver(frame); // a handler first, if a signal waits
+    sched::reschedule(regs);
+    signal::deliver(regs); // a handler first, if a signal waits
 }
 
 /// A syscall's line in the log, with `--log=trace`: virtual time (ns), the
@@ -173,14 +173,14 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
 /// but for a futex wait a wake ends, which has none),
 /// and in debug builds the heap allocations since the previous line (the
 /// syscall's, and those of the page faults before it) and the frames taken
-/// so far (`frame::TAKEN`). Read from the frame
+/// so far (`frame::TAKEN`). Read from `regs`
 /// after the syscall, not saved before it (with the trace off, fork's
 /// guest instructions +2.7% saved, +2.4% this way): so execve's and
-/// rt_sigreturn's line shows the frame they loaded.
+/// rt_sigreturn's line shows the registers they loaded.
 #[cold]
-fn trace(frame: &TrapFrame, ret: Result<u64>) {
+fn trace(regs: &TrapFrame, ret: Result<u64>) {
     let allocs = *frame::ALLOCS.get() - *TRACED.get();
-    let (nr, [a0, a1, a2, ..]) = (frame.rax, frame.args());
+    let (nr, [a0, a1, a2, ..]) = (regs.rax, regs.args());
     let ret = match ret {
         Ok(v) => alloc::format!("{v:#x}"),
         Err(BLOCK) => "wait".into(),
@@ -200,10 +200,10 @@ fn trace(frame: &TrapFrame, ret: Result<u64>) {
 /// `frame::ALLOCS` at the end of the last traced syscall's line.
 static TRACED: Global<u64> = Global::new(0);
 
-/// The syscall `frame` asks for, by its number in rax.
-fn syscall(frame: &mut TrapFrame) -> Result<u64> {
-    let nr = frame.rax as u32;
-    let [a0, a1, a2, a3, a4, a5] = frame.args();
+/// The syscall `regs` asks for, by its number in rax.
+fn syscall(regs: &mut TrapFrame) -> Result<u64> {
+    let nr = regs.rax as u32;
+    let [a0, a1, a2, a3, a4, a5] = regs.args();
     const CWD: u64 = AT_FDCWD as u64;
     // x86-64's older calls sit beside the ones that replaced them.
     match nr {
@@ -336,11 +336,11 @@ fn syscall(frame: &mut TrapFrame) -> Result<u64> {
         __NR_msync => Ok(0), // nothing to persist
 
         // Processes and threads: proc.rs, exec.rs, arch.rs
-        __NR_clone => proc::clone(frame, a0 & proc::CLONE_FLAGS, a1, a2, a3, a4),
-        __NR_clone3 => proc::clone3(frame, a0, a1),
-        __NR_fork => proc::clone(frame, SIGCHLD as u64, 0, 0, 0, 0),
-        __NR_vfork => proc::clone(frame, (CLONE_VM | CLONE_VFORK | SIGCHLD) as u64, 0, 0, 0, 0),
-        __NR_execve => exec::execve(frame, a0, a1, a2),
+        __NR_clone => proc::clone(regs, a0 & proc::CLONE_FLAGS, a1, a2, a3, a4),
+        __NR_clone3 => proc::clone3(regs, a0, a1),
+        __NR_fork => proc::clone(regs, SIGCHLD as u64, 0, 0, 0, 0),
+        __NR_vfork => proc::clone(regs, (CLONE_VM | CLONE_VFORK | SIGCHLD) as u64, 0, 0, 0, 0),
+        __NR_execve => exec::execve(regs, a0, a1, a2),
         __NR_exit => proc::exit(a0),
         __NR_exit_group => proc::end_process(proc::exited_with(a0)), // every thread
         __NR_wait4 => proc::wait4(a0, a1, a2),
@@ -412,7 +412,7 @@ fn syscall(frame: &mut TrapFrame) -> Result<u64> {
         // Signals: signal.rs
         __NR_rt_sigaction => signal::rt_sigaction(a0, a1, a2),
         __NR_rt_sigprocmask => signal::rt_sigprocmask(a0, a1, a2),
-        __NR_rt_sigreturn => signal::rt_sigreturn(frame),
+        __NR_rt_sigreturn => signal::rt_sigreturn(regs),
         __NR_rt_sigsuspend => signal::rt_sigsuspend(Some(mm::read_struct::<u64>(a0)?)),
         __NR_pause => signal::rt_sigsuspend(None),
         __NR_rt_sigtimedwait => signal::sigtimedwait(a0, a1, a2),

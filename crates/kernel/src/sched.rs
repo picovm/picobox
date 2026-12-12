@@ -22,13 +22,13 @@ use linux_raw_sys::general::*;
 pub(crate) enum Run {
     /// Running, or ready to.
     Ready,
-    /// Its frame is at a syscall that blocked, to run again once `woken`
+    /// Its registers are at a syscall that blocked, to run again once `woken`
     /// (by a `notify_key` of what it waits on, or a switch to it) or past
     /// its `deadline`, which a retried wait keeps (its first).
     /// `restarts`: a handler with SA_RESTART runs it again, as a read; a
     /// wait for an event or a time (`wait_until`'s) ends, EINTR.
     Blocked { woken: bool, deadline: Option<u64>, restarts: bool },
-    /// Its frame at a syscall woken by `unpark`, which writes its result: a
+    /// Its registers at a syscall woken by `unpark`, which writes its result: a
     /// futex wait's by a wake of it, a vfork parent's by its child's exec
     /// or exit. A futex wait also runs again past its deadline (its retry
     /// returns ETIMEDOUT) or for a signal.
@@ -127,8 +127,8 @@ pub fn event_count() -> u64 {
 }
 
 /// The current thread's syscall must wait; it runs again later.
-pub fn block(frame: &mut TrapFrame) {
-    frame.restart_syscall();
+pub fn block(regs: &mut TrapFrame) {
+    regs.restart_syscall();
     let t = current();
     // It found nothing it names not ready (a wait4, an accept, a pause):
     // any change may be its.
@@ -181,7 +181,7 @@ const SLICE: u32 = 1000;
 /// to the next one that can, round robin; if none can, wait (`idle`) until
 /// one can. A thread that yielded with nothing else runnable waits like
 /// this too, so spinning on sched_yield lets a sleeper wake.
-pub fn reschedule(frame: &mut TrapFrame) {
+pub fn reschedule(regs: &mut TrapFrame) {
     let tasks = TASKS.get();
     fire_timers();
     let events_before = tasks.events;
@@ -193,7 +193,7 @@ pub fn reschedule(frame: &mut TrapFrame) {
         }
         tasks.syscalls = 0;
         if let Some(i) = next_runnable() {
-            switch(frame, i);
+            switch(regs, i);
         }
         return;
     }
@@ -210,7 +210,7 @@ pub fn reschedule(frame: &mut TrapFrame) {
             break i;
         }
     };
-    switch(frame, next);
+    switch(regs, next);
 }
 
 /// The next thread after the current one, round robin, that can run.
@@ -274,13 +274,13 @@ fn jump(yielded: bool, soonest: Option<u64>) -> Option<usize> {
 /// Run thread `next`: save the current one's registers, load `next`'s, and
 /// its page tables if its space is another; then drop exited threads from
 /// the table (the current one may have been one).
-fn switch(frame: &mut TrapFrame, next: usize) {
+fn switch(regs: &mut TrapFrame, next: usize) {
     let tasks = TASKS.get();
     let mut set_tid = 0;
     if next != tasks.current {
         let me = &mut tasks.threads[tasks.current];
         if me.live() {
-            me.frame = frame.clone();
+            me.regs = regs.clone();
             me.fpu.save();
         }
         let old =
@@ -295,7 +295,7 @@ fn switch(frame: &mut TrapFrame, next: usize) {
         tasks.syscalls = 0;
         set_tid = core::mem::take(&mut t.set_tid);
         t.fpu.restore();
-        *frame = t.frame.clone();
+        *regs = t.regs.clone();
     }
     // Switched to at a syscall that blocked: it runs it again.
     if let Run::Blocked { woken, .. } = &mut tasks.threads[next].run {
@@ -375,7 +375,7 @@ pub(crate) fn unpark(what: On, n: u64, ret: Result<u64>) -> u64 {
     let mut woken = 0;
     for t in parked.take(n as usize) {
         t.run = Run::Ready;
-        t.frame.finish_syscall(ret);
+        t.regs.finish_syscall(ret);
         woken += 1;
     }
     woken

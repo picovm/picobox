@@ -307,9 +307,9 @@ pub fn arch_prctl(fpu: &mut FpuState, code: u64, addr: u64) -> crate::Result<u64
     Ok(0)
 }
 
-/// Start running the program `frame` describes, in user mode.
-pub fn enter_user(frame: &TrapFrame) -> ! {
-    unsafe { asm!("mov rsp, {}", "jmp syscall_return", in(reg) frame, options(noreturn)) }
+/// Start running the program `regs` describes, in user mode.
+pub fn enter_user(regs: &TrapFrame) -> ! {
+    unsafe { asm!("mov rsp, {}", "jmp syscall_return", in(reg) regs, options(noreturn)) }
 }
 
 /// The program's registers, saved by `syscall_entry` or an exception's
@@ -499,33 +499,33 @@ const GENERAL_PROTECTION: u64 = 13;
 const PAGE_FAULT: u64 = 14;
 
 #[unsafe(no_mangle)]
-extern "C" fn handle_exception(frame: &mut TrapFrame) {
+extern "C" fn handle_exception(regs: &mut TrapFrame) {
     let cr2: u64;
     unsafe { asm!("mov {}, cr2", out(reg) cr2) };
     // A page fault's error code: bit 0, the page was present (a protection
     // fault); bit 1, the access was a write.
-    if frame.vector == PAGE_FAULT && crate::mm::page_fault(cr2, frame.error & 1 << 1 != 0) {
+    if regs.vector == PAGE_FAULT && crate::mm::page_fault(cr2, regs.error & 1 << 1 != 0) {
         return;
     }
     // rdtsc and rdtscp in user mode fault (CR4.TSD); they read virtual
     // time instead. glibc's ld.so uses rdtsc at startup.
-    if frame.vector == GENERAL_PROTECTION && frame.in_user_mode() {
+    if regs.vector == GENERAL_PROTECTION && regs.in_user_mode() {
         // The faulting instruction's bytes: 0f 31 is rdtsc, 0f 01 f9 rdtscp
         // (which also gives the CPU's number in ecx). Either answers in
         // edx:eax, and the program goes on after it.
-        let code = crate::mm::bytes(frame.rip, 3).unwrap_or_default();
+        let code = crate::mm::bytes(regs.rip, 3).unwrap_or_default();
         let len = match code {
             [0x0f, 0x31, _] => 2,
             [0x0f, 0x01, 0xf9] => {
-                frame.rcx = 0; // TSC_AUX: CPU 0
+                regs.rcx = 0; // TSC_AUX: CPU 0
                 3
             }
             _ => 0,
         };
         if len > 0 {
             let ns = crate::time::tsc();
-            (frame.rax, frame.rdx) = (ns & 0xffff_ffff, ns >> 32);
-            frame.rip += len;
+            (regs.rax, regs.rdx) = (ns & 0xffff_ffff, ns >> 32);
+            regs.rip += len;
             return;
         }
     }
@@ -533,21 +533,21 @@ extern "C" fn handle_exception(frame: &mut TrapFrame) {
     // reads address 0 for its null checks), or the process ends. An
     // undefined instruction still panics: RDRAND, which Intel's KVM traps,
     // must not pass unnoticed.
-    if frame.in_user_mode() {
-        let fault = match frame.vector {
-            0 => Some((SIGFPE, FPE_INTDIV, frame.rip)), // divide error
+    if regs.in_user_mode() {
+        let fault = match regs.vector {
+            0 => Some((SIGFPE, FPE_INTDIV, regs.rip)), // divide error
             GENERAL_PROTECTION => Some((SIGSEGV, SI_KERNEL, 0)),
-            PAGE_FAULT if frame.error & 1 == 0 => Some((SIGSEGV, SEGV_MAPERR, cr2)),
+            PAGE_FAULT if regs.error & 1 == 0 => Some((SIGSEGV, SEGV_MAPERR, cr2)),
             PAGE_FAULT => Some((SIGSEGV, SEGV_ACCERR, cr2)),
             _ => None,
         };
         if let Some((sig, code, addr)) = fault {
-            return crate::signal::fault(sig, code, addr, frame);
+            return crate::signal::fault(sig, code, addr, regs);
         }
     }
-    let mode = if frame.in_user_mode() { "user" } else { "kernel" };
+    let mode = if regs.in_user_mode() { "user" } else { "kernel" };
     panic!(
         "exception {} in {mode} mode at rip={:#x}, error code {:#x}, cr2={cr2:#x}",
-        frame.vector, frame.rip, frame.error
+        regs.vector, regs.rip, regs.error
     );
 }

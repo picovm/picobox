@@ -315,7 +315,7 @@ fn read<T: Copy>(file: &fs::Inode, offset: u64) -> T {
 
 // execve: the syscall, which replaces the calling process's program.
 
-pub fn execve(frame: &mut TrapFrame, path: u64, argv: u64, envp: u64) -> Result<u64> {
+pub fn execve(regs: &mut TrapFrame, path: u64, argv: u64, envp: u64) -> Result<u64> {
     // Linux's limit on the arguments and environment together, a quarter
     // of the stack rlimit: glibc's ARG_MAX, by which xargs sizes its
     // batches. Past it, the new program's stack would outgrow its VMA.
@@ -324,7 +324,7 @@ pub fn execve(frame: &mut TrapFrame, path: u64, argv: u64, envp: u64) -> Result<
     let envp = user_strings(envp, &mut room)?;
     let (entry, sp) = exec(mm::path(path)?, argv, envp, false)?;
     proc::exec();
-    *frame = TrapFrame::new(entry, sp);
+    *regs = TrapFrame::new(entry, sp);
     Ok(0)
 }
 

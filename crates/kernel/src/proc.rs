@@ -70,7 +70,7 @@ pub(crate) struct Thread {
     /// cleared with `awaits`: while it is blocked, what it waits on (0:
     /// unknown, anything).
     pub(crate) waits: u64,
-    pub(crate) frame: TrapFrame,
+    pub(crate) regs: TrapFrame,
     pub(crate) fpu: FpuState,
 }
 
@@ -93,7 +93,7 @@ impl Thread {
             suspend_mask: None,
             awaits: Vec::new(),
             waits: 0,
-            frame: TrapFrame::default(),
+            regs: TrapFrame::default(),
             fpu: FpuState::default(),
         }
     }
@@ -216,7 +216,7 @@ pub const CLONE_FLAGS: u64 = u32::MAX as u64;
 /// copy of the memory (with CLONE_VM, the same) and of the file table,
 /// sharing the open files; a thread, its process's.
 pub fn clone(
-    frame: &TrapFrame,
+    regs: &TrapFrame,
     flags: u64,
     stack: u64,
     ptid: u64,
@@ -279,10 +279,10 @@ pub fn clone(
         child
     };
     let mut t = Thread::new(tid, process);
-    t.frame = frame.clone();
-    t.frame.rax = 0;
+    t.regs = regs.clone();
+    t.regs.rax = 0;
     if stack != 0 {
-        t.frame.rsp = stack;
+        t.regs.rsp = stack;
     }
     me.fpu.save();
     t.fpu = me.fpu.clone();
@@ -308,7 +308,7 @@ pub fn clone(
 /// arguments in a struct clone_args, the stack a range, and one flag
 /// more, CLONE_CLEAR_SIGHAND. A child's tid asked for (`set_tid`) and a
 /// cgroup aren't there; the exit signal goes to clone with the flags.
-pub fn clone3(frame: &TrapFrame, args: u64, size: u64) -> Result<u64> {
+pub fn clone3(regs: &TrapFrame, args: u64, size: u64) -> Result<u64> {
     // glibc's size, the whole struct; Linux takes an older, smaller one too
     // (but none under 64 bytes).
     if size != size_of::<clone_args>() as u64 {
@@ -326,7 +326,7 @@ pub fn clone3(frame: &TrapFrame, args: u64, size: u64) -> Result<u64> {
     }
     // clone's stack is where the stack pointer starts: the range's top.
     let flags = a.flags | a.exit_signal & CSIGNAL as u64;
-    clone(frame, flags, a.stack.wrapping_add(a.stack_size), a.parent_tid, a.child_tid, a.tls)
+    clone(regs, flags, a.stack.wrapping_add(a.stack_size), a.parent_tid, a.child_tid, a.tls)
 }
 
 /// The process's part of execve, once the new program is loaded: its
