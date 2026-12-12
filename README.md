@@ -39,7 +39,7 @@ $ pbox replay r.pbox                        # offline: the recorded one
 88460
 ```
 
-Fork a running environment, processes and files and all, in about 3 ms,
+Fork a running environment, processes and files and all, in a few milliseconds,
 and let the two go separate ways.
 
 ```console
@@ -69,16 +69,17 @@ platforms run today:
 
 | | Picobox | |
 |---|---|---|
-| Cold start of `true` in a Python image | 1.58 ms | 1,126x faster |
-| Idle environment's host memory | 0.99 MB | 178x as many in 32 GB |
-| Branch a running 2 GB environment | 3.4 ms | 314x faster |
+| Cold start of `true` (busybox) | 1.58 ms | 1,126x faster |
+| A fresh idle environment's host memory | 0.99 MB | 178x as many in 32 GB |
+| Branch a running 2 GB environment, then run `true` | 3.4 ms | 314x faster |
 | Agent benchmark tasks | median 1.34x faster | |
 | Tasks passing (six benchmarks, reference solutions) | 98.7% of 1,067 | |
 
-Against the fairest rival for starting many sandboxes, Firecracker
-restoring a booted snapshot, the gap is smaller and still wide: 10.6 ms
-to run `true` against Picobox's 2.55 ms, and 1,889 Kata-FC environments
-restored into 32 GB against 40,855 Picobox branches. Part of the task
+Against the fairest rival for starting many environments, restoring a
+booted snapshot, the gap is smaller and still wide: Firecracker restores
+one and runs `true` in a Python image in 10.6 ms, where Picobox starts
+one cold in 2.55 ms; and 32 GB holds 1,889 restored Kata-FC
+environments, against 40,855 Picobox branches. Part of the task
 speedup is virtual time: a program sleeping on a timer, with nothing
 else to run, doesn't wait for the wall clock.
 
