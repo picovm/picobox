@@ -1,0 +1,30 @@
+//! `wl` as a command, run from the repository (where its data/ is).
+
+use std::process::Command;
+
+fn wl(args: &[&str]) -> String {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+    let out = Command::new(env!("CARGO_BIN_EXE_wl"))
+        .args(args)
+        .current_dir(root)
+        .output();
+    String::from_utf8(out.unwrap().stdout).unwrap()
+}
+
+/// busybox, pinned as the tests pin it.
+fn busybox() -> String {
+    let spec: serde_json::Value =
+        serde_json::from_str(include_str!("../../../eval/containers.json")).unwrap();
+    spec["busybox"]["image"].as_str().unwrap().into()
+}
+
+/// The network by default, as docker's; `--network none`, none (a DNS
+/// lookup fails).
+#[test]
+fn network_none() {
+    let lookup = "nslookup one.one.one.one >/dev/null 2>&1; echo $?";
+    let image = busybox();
+    assert_eq!(wl(&["run", &image, "sh", "-c", lookup]), "0\n");
+    let offline = wl(&["run", "--network", "none", &image, "sh", "-c", lookup]);
+    assert_ne!(offline, "0\n");
+}

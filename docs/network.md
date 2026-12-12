@@ -10,7 +10,9 @@ Internet sockets go to the VMM at the socket level, as gVisor's host
 network and libkrun's TSI do: the VMM makes the calls on host sockets, so
 the host's TCP/IP does the protocol, and there is no network stack in the
 guest and no network card. `wl` gives every run the network, as Docker
-gives a container by default; each guest socket has a host socket; the VMM's connect blocks (the whole VM waits), and its sends and
+gives a container by default, and with `--network none`, none (the VMM
+opens no socket; loopback in the guest still works: an RL episode that
+must repeat exactly runs this way); each guest socket has a host socket; the VMM's connect blocks (the whole VM waits), and its sends and
 receives don't. A send can name an address and a receive reports the
 sender, so UDP works connected or not; `sendmmsg` and `recvmsg` (the
 resolvers' calls) are `sendto` and `recvfrom` over iovecs. The kernel
