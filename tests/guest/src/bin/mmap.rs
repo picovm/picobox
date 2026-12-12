@@ -2,7 +2,8 @@
 //! touched: pages are allocated on first use. /proc/self/maps lists the
 //! mappings (glibc finds the main thread's stack there, GraalVM its image).
 //! Two processes mapping a file shared see each other's writes (mvnd's
-//! client and daemon meet so).
+//! client and daemon meet so). An address given without MAP_FIXED is taken
+//! when free, and moved when not (Wine places Windows' memory so).
 
 #![no_std]
 #![no_main]
@@ -40,6 +41,18 @@ fn main() -> u64 {
     guest::println!("munmap {}", guest::syscall3(__NR_munmap, base as u64, SIZE, 0));
     let again = mmap(4096) as *mut u64;
     guest::println!("fresh page reads {}", unsafe { again.read() });
+
+    // An address hint: taken when the range is free, another when not;
+    // MAP_FIXED_NOREPLACE at a free range, the same.
+    let at = |addr: u64, more: u32| {
+        guest::syscall6(__NR_mmap, addr, 4096, prot as u64, (flags | more) as u64, u64::MAX, 0)
+            as u64
+    };
+    let hint = 0x3000_0000_0000;
+    guest::println!("hint taken: {}", at(hint, 0) == hint);
+    guest::println!("taken hint moved: {}", at(hint, 0) != hint);
+    let noreplace = hint + (1 << 20);
+    guest::println!("MAP_FIXED_NOREPLACE: {}", at(noreplace, MAP_FIXED_NOREPLACE) == noreplace);
 
     // MADV_DONTNEED drops a private page: it is gone (mincore) and reads
     // as zero again. Past a mapping, mincore is ENOMEM.

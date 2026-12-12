@@ -317,13 +317,18 @@ pub fn mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -> Re
     };
     let regular = |(node, _): &(NodeRef, u64)| matches!(node.borrow().kind, Kind::File(_));
     let shared = flags & MAP_SHARED != 0 && file.as_ref().is_some_and(regular);
-    let start = match flags & MAP_FIXED {
-        0 => find_gap(len)?,
-        _ => {
-            addr.checked_add(len).filter(|&e| e <= USER_END).ok_or(EINVAL)?;
-            unmap(addr, addr + len);
-            addr
-        }
+    // Without MAP_FIXED, `addr` is a hint, taken if the range is free (Wine
+    // lays out Windows' memory so); MAP_FIXED_NOREPLACE is one too.
+    let end = addr.checked_add(len).filter(|&e| e <= USER_END);
+    let free = end.is_some_and(|end| space().vmas.iter().all(|v| v.end <= addr || end <= v.start));
+    let start = if flags & MAP_FIXED != 0 {
+        end.ok_or(EINVAL)?;
+        unmap(addr, addr + len);
+        addr
+    } else if addr != 0 && free {
+        addr
+    } else {
+        find_gap(len)?
     };
     insert(start, start + len, prot as u32, file, shared);
     Ok(start)
