@@ -602,7 +602,7 @@ fn a_stop_waits_for_no_entrypoint() {
 /// (no `-d`) and beside a command (args or `--entrypoint`).
 #[test]
 fn idle_runs_no_command() {
-    let busybox = pinned("busybox");
+    let busybox = reference("busybox");
     let runs = [
         pbox_command().args(["run", "--idle", &busybox]).output().unwrap(),
         detached(&["--idle", &busybox, "true"]).output().unwrap(),
