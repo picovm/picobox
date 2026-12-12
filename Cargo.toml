@@ -19,5 +19,10 @@ worldline-image = { path = "crates/image" }
 [profile.dev]
 panic = "abort"
 
+# Unoptimized, the kernel outgrows its 512 KiB in guest RAM; overflow checks
+# and debug assertions stay on.
+[profile.dev.package.worldline-kernel]
+opt-level = 1
+
 [profile.release]
 panic = "abort"
