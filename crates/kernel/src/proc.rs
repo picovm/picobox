@@ -405,9 +405,11 @@ pub fn reschedule(frame: &mut TrapFrame) {
             // or stdin) will wake them. Their processes are killed, as a
             // harness's timeout would kill them, so a live environment's
             // shell (pid 1) reports the command's end and lives on; with
-            // pid 1 the one stuck, the run ends, as killed.
-            let stuck = procs.list.iter().filter(|t| t.tid == t.pid && !t.exited && t.pid != 1);
-            let stuck: Vec<u32> = stuck.map(|t| t.pid).collect();
+            // pid 1 the one stuck, the run ends, as killed. Any thread
+            // counts, not only the first, which may have exited before the
+            // others (pthread_exit).
+            let stuck = procs.list.iter().filter(|t| !t.exited && t.pid != 1);
+            let stuck: alloc::collections::BTreeSet<u32> = stuck.map(|t| t.pid).collect();
             if stuck.is_empty() {
                 crate::log!("every thread is blocked for good: the run ends, killed");
                 crate::sys_exit(128 + SIGKILL as u64);

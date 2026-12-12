@@ -96,13 +96,14 @@ fn undefined_instruction_panics_kernel() {
 }
 
 /// Every thread blocked for good ends the stuck processes, not the VM's
-/// kernel: the child first, then pid 1 (exit 137, as killed).
+/// kernel: the children first (one whose first thread has exited too),
+/// then pid 1 (exit 137, as killed).
 #[test]
 fn stuck_processes_are_killed() {
     let out = run_in_vm(program!("stuck"));
     assert_eq!(
         (out.output.as_str(), out.exit),
-        ("the stuck child was killed: true\n", Exit::Code(137))
+        ("the stuck child was killed: true\nwith its first thread gone: true\n", Exit::Code(137))
     );
 }
 

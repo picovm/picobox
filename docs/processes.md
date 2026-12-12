@@ -24,7 +24,8 @@ reaches it (a retried wait keeps its first deadline). When no thread can
 run and a program waits for a socket, the VMM waits for the network, up
 to the earliest timeout, and time moves as far as that took; otherwise
 time jumps to the earliest timeout, and with none the threads are stuck
-for good: their processes are killed (SIGKILL), as a harness's timeout
+for good: their processes (each with a thread left, its first or not)
+are killed (SIGKILL), as a harness's timeout
 would kill them, so a live environment's shell (pid 1) reports the
 command's end (137) and lives on; with only pid 1 stuck, the run ends,
 as killed (137). A thread that yields (`sched_yield`) while no other can run
