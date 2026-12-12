@@ -97,14 +97,14 @@ fn stuck_processes_are_killed() {
 }
 
 /// rdtsc rises, with steps that vary, unlike back-to-back reads of a real
-/// TSC (so not compared with the host): see timer.rs.
+/// TSC (so not compared with the host), and rdtscp reads the same clock, on
+/// CPU 0: see timer.rs.
 #[test]
 fn timer() {
     let out = run_in_vm(program!("timer"));
-    assert_eq!(
-        (out.output.as_str(), out.exit),
-        ("advances: true\nsteps vary: true\n", Exit::Code(0))
-    );
+    let expected = "advances: true\nsteps vary: true\n\
+        rdtscp between rdtsc's reads: true\nrdtscp's CPU: 0\n";
+    assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(0)));
 }
 
 /// Only Intel's KVM can trap RDRAND (AMD has no intercept for it).

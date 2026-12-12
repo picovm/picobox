@@ -1,6 +1,6 @@
-//! rdtsc must work, as programs use it (glibc's ld.so does), but read
-//! virtual time: the kernel traps and emulates it, so two runs in the VM
-//! see the same values.
+//! rdtsc and rdtscp must work, as programs use them (glibc's ld.so uses
+//! rdtsc), but read virtual time: the kernel traps and emulates them, so
+//! two runs in the VM see the same values.
 
 #![no_std]
 #![no_main]
@@ -23,5 +23,19 @@ fn main() -> u64 {
         *d = rdtsc().wrapping_neg().wrapping_add(rdtsc());
     }
     guest::println!("steps vary: {}", deltas[0] != deltas[1] || deltas[1] != deltas[2]);
+    // rdtscp reads the same clock, and its CPU number (TSC_AUX) is 0, the
+    // only CPU.
+    let rdtscp = || {
+        let (lo, hi, cpu): (u32, u32, u32);
+        unsafe {
+            core::arch::asm!("rdtscp", out("eax") lo, out("edx") hi, inout("ecx") u32::MAX => cpu)
+        };
+        ((hi as u64) << 32 | lo as u64, cpu)
+    };
+    let before = rdtsc();
+    let (t, cpu) = rdtscp();
+    let after = rdtsc();
+    guest::println!("rdtscp between rdtsc's reads: {}", before < t && t < after);
+    guest::println!("rdtscp's CPU: {cpu}");
     0
 }
