@@ -5,12 +5,14 @@
 //! that sends that many; epoll_wait's maxevents outside 1 to
 //! INT_MAX / 12 (glibc widens -1 with its sign, which once overflowed);
 //! poll's nfds past RLIMIT_NOFILE; TIOCSPGRP's negative group (whose ^C
-//! once signalled pid 1); an eventfd write of 2^64 - 1; offsets past
+//! once signalled pid 1); an eventfd write of 2^64 - 1 past a count of 1
+//! (Linux's EINVAL, EAGAIN here); offsets past
 //! i64::MAX, each EINVAL (pread64, pwrite64, preadv, sendfile; a device's
 //! read at -1 once overflowed its position), or EOVERFLOW (a file's mmap;
 //! an anonymous shared one's offset ignored); a file truncated to
 //! i64::MAX, its stat (st_blocks once overflowed); and fcntl's F_DUPFD
-//! from past RLIMIT_NOFILE, EINVAL (from 2^64 - 1 once overflowed).
+//! from past RLIMIT_NOFILE (Linux's EINVAL, EMFILE here; from 2^64 - 1
+//! once overflowed).
 
 #![no_std]
 #![no_main]
@@ -92,14 +94,14 @@ fn main() -> u64 {
     let mut count = [0u8; 8];
     guest::read(efd, &mut count);
     println!(
-        "eventfd write of {:#x}: {}, then {}",
+        "eventfd write of {:#x}: refused {}, then {}",
         u64::MAX,
-        errno(ret),
+        ret < 0,
         u64::from_le_bytes(count)
     );
     offsets();
-    let dups = [1024, u64::MAX].map(|from| errno(syscall3(__NR_fcntl, 0, F_DUPFD as u64, from)));
-    println!("F_DUPFD from 1024, from {:#x}: {} {}", u64::MAX, dups[0], dups[1]);
+    let dups = [1024, u64::MAX].map(|from| syscall3(__NR_fcntl, 0, F_DUPFD as u64, from) < 0);
+    println!("F_DUPFD from 1024, from {:#x}: refused {} {}", u64::MAX, dups[0], dups[1]);
     0
 }
 

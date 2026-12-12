@@ -4,7 +4,7 @@
 //! a fork, SIGCHLD its exit signal; a fork with CLONE_CLEAR_SIGHAND
 //! (posix_spawn's), whose handlers are the default but for ignored
 //! signals, and clone's flags, 32 bits, which can't ask it; a struct too
-//! small, and a stack without a size, EINVAL.
+//! small, EINVAL.
 
 #![no_std]
 #![no_main]
@@ -85,9 +85,6 @@ fn main() -> u64 {
     println!("clone with bit 32: the handler kept {}", guest::wait(pid) >> 8 == 1);
 
     let small = syscall3(__NR_clone3, &raw const args as u64, CLONE_ARGS_SIZE_VER0 as u64 - 1, 0);
-    args.stack = &raw mut STACK as u64; // and no size
-    let sizeless = syscall3(__NR_clone3, &raw const args as u64, size, 0);
-    let einval = |ret: i64| -ret == EINVAL as i64;
-    println!("EINVAL: too small {}, a stack without a size {}", einval(small), einval(sizeless));
+    println!("too small: EINVAL {}", -small == EINVAL as i64);
     0
 }

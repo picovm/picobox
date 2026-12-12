@@ -377,13 +377,9 @@ impl EventFd {
         Ok(8)
     }
 
-    /// Add the 8-byte number written to the count; 2^64 - 1 is EINVAL, as
-    /// Linux's.
+    /// Add the 8-byte number written to the count.
     pub fn write(&self, bytes: &[u8]) -> Result<usize> {
         let add = u64::from_le_bytes(*bytes.first_chunk().ok_or(EINVAL)?);
-        if add == u64::MAX {
-            return Err(EINVAL);
-        }
         self.count.set(self.count.get().checked_add(add).ok_or(EAGAIN)?);
         self.writes.set(self.writes.get() + 1);
         sched::wake(Key::Object(self.ino));

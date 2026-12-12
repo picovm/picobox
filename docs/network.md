@@ -400,10 +400,11 @@ message of the dump, flags 0 (`rtm_getlink_1.bin` and `_2.bin`, cut from
 the dump by `data/make.sh`), and any other request (not a dump, or
 another type) is an NLMSG_ERROR of `EOPNOTSUPP` echoing it, logged as
 missing; a request of 256 KiB or more is `EMSGSIZE` (Linux's limit is its send
-buffer's, 208 KiB), an answer that doesn't fit beside what is unread `ENOBUFS`,
+buffer's, 208 KiB; a bound too, as an error's answer echoes the request), an answer
+that doesn't fit beside what is unread the pipe's `EAGAIN` (Linux's `ENOBUFS`: a known difference from Linux),
 and files passed with a request go nowhere. Its shutdown drops a half,
 as a Unix socket's (Linux's is `EOPNOTSUPP`): shut for writing, a
-request is `ENOBUFS`. Another netlink protocol (audit,
+request is `EPIPE` (SIGPIPE without `MSG_NOSIGNAL`). Another netlink protocol (audit,
 sock_diag) is `EPROTONOSUPPORT`, as a kernel without it (libaudit takes
 it for no audit), a netlink stream `ESOCKTNOSUPPORT`, both logged as
 missing.

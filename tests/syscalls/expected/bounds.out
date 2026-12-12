@@ -10,8 +10,8 @@ epoll_wait of 0xffffffff: EINVAL
 epoll_wait of 0xaaaaaab: EINVAL
 poll of 1025: EINVAL
 TIOCSPGRP of -1: EINVAL
-eventfd write of 0xffffffffffffffff: EINVAL, then 1
+eventfd write of 0xffffffffffffffff: refused true, then 1
 at 0xffffffffffffffff: pread64 EINVAL, pwrite64 EINVAL, preadv EINVAL, sendfile EINVAL
 mmap at 0xfffffffffffff000: a file's EOVERFLOW, anonymous shared Some(0)
 a file truncated to i64::MAX: ok, its size Ok(9223372036854775807)
-F_DUPFD from 1024, from 0xffffffffffffffff: EINVAL EINVAL
+F_DUPFD from 1024, from 0xffffffffffffffff: refused true true

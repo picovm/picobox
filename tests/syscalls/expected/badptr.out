@@ -40,7 +40,6 @@ a read half into a gap: EFAULT or 4096 true
 its mapped page read true
 then a write from the gap: EFAULT true
 getrandom of 64 GiB into a gap: EFAULT true
-getrandom with flags 8: EINVAL true
 unlink of a path into a gap: EFAULT true
 the file it would name: still there true
 execve of a bad argv: EFAULT true

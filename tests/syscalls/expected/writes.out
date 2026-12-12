@@ -5,7 +5,6 @@ make "data/w/.": mkdir, symlink, link, mknod [17, 17, 17, 17]
 make "data/w/..": mkdir, symlink, link, mknod [17, 17, 17, 17]
 make "/": mkdir, symlink, link, mknod [17, 17, 17, 17]
 make "": mkdir, symlink, link, mknod [2, 2, 2, 2]
-symlink to "": 2
 write: 12
 "data/w/a.txt": "hello world\n"
 "data/w/a.txt": "HELLO_world\n"

@@ -1320,11 +1320,7 @@ pub fn mknodat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
 }
 
 pub fn symlinkat(target: u64, dirfd: u64, path: u64) -> Result<u64> {
-    // An empty target is none, as on Linux.
     let target = user::path(target)?;
-    if target.is_empty() {
-        return Err(ENOENT);
-    }
     let link = Body::Symlink(target.to_vec().into());
     walk_arg(dirfd, user::path(path)?, |w| create(w, S_IFLNK | 0o777, link))?;
     Ok(0)
@@ -1413,10 +1409,6 @@ pub fn utimensat(dirfd: u64, path: u64, times: u64, flags: u64) -> Result<u64> {
             (t.tv_sec, t.tv_nsec)
         }
     };
-    let special = [UTIME_NOW, UTIME_OMIT].map(|u| u as i64).contains(&nsec);
-    if !special && !(0..SEC as i64).contains(&nsec) {
-        return Err(EINVAL);
-    }
     let mut n = change(&inode);
     match nsec as u32 {
         UTIME_OMIT => {}

@@ -132,8 +132,8 @@ copied it whole. A
 path with no last name to make is one Linux has there: ".", "..", and
 "/" make `EEXIST` (`mkdir`, `symlink`, `link`, `mknod`; tar makes "."
 first), and a Unix socket's `bind` `EADDRINUSE`, as Linux's; unlinking
-or renaming one is `EINVAL` (a known gap); "" is `ENOENT`, and so is a
-symlink to "". A process's names in /proc are none to make (`ENOENT`)
+or renaming one is `EINVAL` (a known gap); "" is `ENOENT`, and so is
+following a symlink to "" (made, unlike Linux's). A process's names in /proc are none to make (`ENOENT`)
 or remove (`EPERM`), as Linux's. A path in /proc, /sys, or /dev that a
 call fails with `ENOENT` is logged; for the calls through `walk_to`, only
 where the walk itself fails.
@@ -232,7 +232,7 @@ pipes, and in-guest sockets' streams, `pipe.rs`;
 open files and their syscalls, and stat, access, and statfs, `file.rs`;
 and each process's file table (fds, growing as they open, up to its
 soft RLIMIT_NOFILE, else `EMFILE` (`dup2` to
-one past it `EBADF`): Docker's 1,024 at first, raised by `setrlimit` up
+one past it `EBADF`): Docker's 1,024 at first, raised by `prlimit64` up
 to the hard 524,288, the process's own and inherited at fork;
 working directory; root, `/` until `chroot`, where
 absolute paths start and `..` stops, as Terminal-Bench's path-tracing
@@ -414,7 +414,10 @@ or the end (`l_whence`), a length of 0 is to the end however far it
 grows, a process's own locks never conflict (a new one replaces what it
 held of its range; touching ones aren't joined), and an
 unlock lets go of its range alone; a type other than the three is
-`EINVAL`, as an unlock is to `F_GETLK`. A
+`EINVAL`, as an unlock is to `F_GETLK`, and a lock the fd's mode can't
+take (a write lock on a file open only to read, or a read lock on one
+open only to write) `EBADF`, as Linux's (SQLite, closing a read-only
+connection, deletes the WAL when it gets the lock). A
 process's lock on a file of the tree holds until it unlocks it or
 closes any fd of the file (`Fd`'s `Drop`; an exit closes them all), as
 Linux's: SQLite's unix VFS defers its closes while it holds a lock, and
@@ -427,11 +430,8 @@ or an exit's that lets one go.
 Some answers are fixed: `flock` and open file descriptions' locks
 (`F_OFD_SETLK`, `F_OFD_SETLKW`) always succeed (one environment, few
 contenders; `F_OFD_GETLK`, which no traced program asks, is
-missing), but an `F_OFD_*` lock, as a record lock, the fd's mode
-can't take (a write lock on a file open only to read, or a read lock on
-one open only to write) is `EBADF`, and one of a type other than the
-three `EINVAL`, as on Linux (SQLite, closing a
-read-only connection, deletes the WAL when it gets the lock), `statfs`
+missing; one of any type, or one the fd's mode can't take, is granted
+too: a known difference from Linux), `statfs`
 describes a tmpfs (of a path or fd that is there: `ENOENT` or `EBADF`
 otherwise, as Linux's), `fallocate` is missing (callers fall back), and
 `utimensat` sets the modification time and fails on a missing file
@@ -594,8 +594,7 @@ KiB of room or no readers left (`EPIPE`; a pipe's write end then also
 reports `POLLERR`, as Linux's does: asyncio learns
 from it that a child closed its stdin; a socket's doesn't, as on Linux),
 a stream socket never connected hung up (`POLLHUP`) and writable, as
-Linux's, an eventfd (a counter) readable with a count (a write of
-2^64 - 1 is `EINVAL`, as Linux's), a host socket as
+Linux's, an eventfd (a counter) readable with a count, a host socket as
 `network.md` says, everything else always. As on Linux, poll and epoll
 report `POLLERR` and `POLLHUP` whether asked for or not (a one-shot
 epoll entry only until it reports), and select counts either as
@@ -726,7 +725,7 @@ a hard-linked file may print by another of its names, or as deleted
 once that directory's name for it is gone though another names it). A
 path is printed (`fs::path_of`) parent by parent, in a loop up them
 (the kernel's one stack has no guard page; getcwd of one past PATH_MAX
-is ENAMETOOLONG, as Linux's) that keeps each inode, then each name
+gives it, where Linux's is ENAMETOOLONG) that keeps each inode, then each name
 appended into the path once from the root down (each a `Vec` joined a
 byte at a time cost maps +12%: the measurements), each inode's name in
 its parent being the metadata's dentry it was first found by

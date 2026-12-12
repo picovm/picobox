@@ -75,9 +75,6 @@ pub fn close_range(first: u64, last: u64, flags: u64) -> Result<u64> {
     if flags != 0 {
         return Err(missing!(EINVAL, "close_range's flags"));
     }
-    if first > last {
-        return Err(EINVAL);
-    }
     let fds = fds();
     let end = (last.saturating_add(1) as usize).min(fds.len());
     fds.iter_mut().take(end).skip(first as usize).for_each(|slot| *slot = None);
@@ -118,12 +115,10 @@ pub fn file(fd: u64) -> Result<&'static OpenFileRef> {
     Ok(&slot(fd)?.file)
 }
 
-/// Put `file` at the lowest free fd >= `min`, if below the limit.
+/// Put `file` at the lowest free fd >= `min`, if below the limit. `min`
+/// is an int (F_DUPFD's), so the search can't overflow.
 pub fn install(file: OpenFileRef, min: usize, cloexec: bool) -> Result<u64> {
     let Files { fds, nofile, .. } = files();
-    if min >= *nofile {
-        return Err(EINVAL); // F_DUPFD's from past the limit, as Linux's
-    }
     let fd = (min..).find(|&i| fds.get(i).is_none_or(|f| f.is_none())).unwrap();
     if fd >= *nofile {
         return Err(EMFILE);
@@ -216,13 +211,10 @@ pub fn chroot(path: u64) -> Result<u64> {
     Ok(0)
 }
 
-/// getcwd: a path past PATH_MAX is ENAMETOOLONG, as Linux's.
+/// getcwd: a path of any length (Linux's past PATH_MAX is ENAMETOOLONG).
 pub fn getcwd(buf: u64, size: u64) -> Result<u64> {
     let mut path = fs::path_of(&cwd());
     path.push(0);
-    if path.len() > PATH_MAX as usize {
-        return Err(ENAMETOOLONG);
-    }
     if path.len() > size as usize {
         return Err(ERANGE);
     }
@@ -261,13 +253,7 @@ pub fn fcntl(fd: u64, cmd: u64, arg: u64) -> Result<u64> {
         F_SETOWN => Ok(0),
         F_SETLK | F_SETLKW | F_GETLK => record_lock(&f.borrow(), cmd as u32, arg),
         // Open file descriptions' locks (systemd's) are always granted.
-        F_OFD_SETLK | F_OFD_SETLKW => {
-            let l_type = user::read_struct::<i16>(arg)? as u32; // flock's first field
-            if !matches!(l_type, F_RDLCK | F_WRLCK | F_UNLCK) {
-                return Err(EINVAL);
-            }
-            access_for(&f.borrow(), l_type).map(|_| 0)
-        }
+        F_OFD_SETLK | F_OFD_SETLKW => Ok(0),
         _ => Err(missing!(EINVAL, "fcntl {cmd}")),
     }
 }

@@ -327,9 +327,6 @@ pub fn clone3(regs: &Regs, args: u64, size: u64) -> Result<u64> {
     if a.flags & !(CLONE_LEGACY_FLAGS | CLONE_CLEAR_SIGHAND) != 0 {
         return Err(missing!(EINVAL, "clone3 flags {:#x}", a.flags));
     }
-    if (a.stack == 0) != (a.stack_size == 0) {
-        return Err(EINVAL);
-    }
     // clone's stack is where the stack pointer starts: the range's top.
     let flags = a.flags | a.exit_signal & CSIGNAL as u64;
     clone(regs, flags, a.stack.wrapping_add(a.stack_size), a.parent_tid, a.child_tid, a.tls)
@@ -528,9 +525,6 @@ pub fn getpgid(pid: u64) -> Result<u64> {
 pub fn setpgid(pid: u64, pgid: u64) -> Result<u64> {
     let me = process().pid;
     let pid = if pid == 0 { me } else { pid as u32 };
-    if (pgid as i64) < 0 {
-        return Err(EINVAL);
-    }
     let p = find(pid).filter(|p| pid == me || p.ppid == me).ok_or(ESRCH)?;
     p.pgid = if pgid == 0 { pid } else { pgid as u32 };
     Ok(0)

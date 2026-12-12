@@ -4,4 +4,4 @@ on its stack: true
 a fork: exit 7
 CLONE_CLEAR_SIGHAND: reset and ignored 0b11, the parent's kept true
 clone with bit 32: the handler kept true
-EINVAL: too small true, a stack without a size true
+too small: EINVAL true

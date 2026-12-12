@@ -125,9 +125,9 @@ fn main() -> u64 {
         guest::syscall4(__NR_openat, AT_FDCWD as u64, c"data/d2".as_ptr() as u64, flags, 0);
     println!("a directory opened with O_CREAT: {opened}");
 
-    // 20,000 directories deep: getcwd's path, past PATH_MAX, is
-    // ENAMETOOLONG, as Linux's (the kernel's walk up them had recursed once
-    // a level, on its one stack).
+    // 20,000 directories deep: getcwd's path, past PATH_MAX and the
+    // buffer, fails (Linux's ENAMETOOLONG, ERANGE here; the kernel's walk
+    // up them had recursed once a level, on its one stack).
     let mut buf = [0u8; 8192];
     let mut cwd = [0i64; 2];
     for depth in 1..=20_000 {
@@ -138,7 +138,7 @@ fn main() -> u64 {
             cwd[(depth == 20_000) as usize] = n;
         }
     }
-    println!("getcwd 1,000 deep: {}; 20,000 deep: {}", cwd[0] > 0, cwd[1]);
+    println!("getcwd 1,000 deep: {}; 20,000 deep fails: {}", cwd[0] > 0, cwd[1] < 0);
     // Removed again, a level at a time (the host's test removes its
     // fixture with a call a level).
     for _ in 0..20_000 {

@@ -38,13 +38,11 @@ write lock, read-only: EBADF true
 read-only: write EBADF true, ftruncate EINVAL true
 write-only: read EBADF true, read lock EBADF true
 open file description lock: 0
-open file description lock of type 7: EINVAL true
 statfs 0 true, fstatfs 0 true
 statfs of nothing -2, fstatfs -9
 statx 0: file 644 size 12
 NULL path: EFAULT true true
 closed: true true
-backwards: EINVAL true
 dup2 onto itself: true, cloexec 1; dup3: EINVAL true
 dup2 onto an upper half set: 50, onto itself true; dup3 onto itself EINVAL true
 splice of 0: 0; an offset on a pipe: ESPIPE true

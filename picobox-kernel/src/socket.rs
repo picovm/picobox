@@ -529,13 +529,12 @@ pub fn send(
         Link::Netlink(ends) => {
             // Past what a send gathers (sendmsg's stops at `MOST_SENT`); Linux's
             // limit is its send buffer's, 208 KiB, and no request is near.
+            // A bound: an error's answer echoes the request.
             if bytes.len() >= MOST_SENT {
                 return Err(EMSGSIZE);
             }
+            // An answer with no room is the pipe's EAGAIN (Linux's ENOBUFS).
             let answer = route(bytes);
-            if answer.len() > ends.room() {
-                return Err(ENOBUFS);
-            }
             ends.send(&answer, Vec::new(), true).map(|_| bytes.len() as u64)
         }
         Link::Connected { ends, .. } => ends.send(bytes, files, nonblock).map(|n| n as u64),

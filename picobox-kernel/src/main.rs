@@ -132,7 +132,7 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_gettimeofday => time::gettimeofday(a0),
         __NR_time => time::time(a0),
         __NR_clock_getres => time::clock_getres(a1),
-        __NR_getrandom => pseudo::getrandom(a0, a1, a2),
+        __NR_getrandom => pseudo::getrandom(a0, a1),
         __NR_uname => pseudo::uname(a0),
         __NR_sysinfo => pseudo::sysinfo(a0),
 
@@ -177,7 +177,6 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         // capability already).
         __NR_prlimit64 => process::prlimit64(a1, a2, a3),
         __NR_getrlimit => process::prlimit64(a0, 0, a1),
-        __NR_setrlimit => process::prlimit64(a0, a1, 0),
         __NR_getrusage => process::getrusage(a1),
         __NR_prctl => process::prctl(a0, a1),
         __NR_capget => process::capget(a0, a1),

@@ -41,10 +41,8 @@ pub fn seed(seed: u32) {
     *RANDOM.get() ^= (seed as u64).wrapping_mul(GOLDEN);
 }
 
-pub fn getrandom(buf: u64, len: u64, flags: u64) -> Result<u64> {
-    if flags & !(GRND_NONBLOCK | GRND_RANDOM | GRND_INSECURE) as u64 != 0 {
-        return Err(EINVAL);
-    }
+/// getrandom: its flags change nothing here (the stream never blocks).
+pub fn getrandom(buf: u64, len: u64) -> Result<u64> {
     random(user::bytes_mut(buf, len as usize)?);
     Ok(len)
 }

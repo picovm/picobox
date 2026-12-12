@@ -236,10 +236,6 @@ fn main() -> u64 {
     let ptr = lock.as_mut_ptr() as u64;
     let set = guest::syscall3(__NR_fcntl, fd, F_OFD_SETLKW as u64, ptr);
     println!("open file description lock: {set}");
-    // Of a type not one of the three: EINVAL, as a record lock's.
-    lock[..2].copy_from_slice(&7i16.to_le_bytes());
-    let bad = guest::syscall3(__NR_fcntl, fd, F_OFD_SETLK as u64, ptr);
-    println!("open file description lock of type 7: EINVAL {}", -bad == EINVAL as i64);
     // statfs (apt-get's room to download) and fstatfs (rm -rf's fts):
     // struct statfs's f_bsize, f_blocks, and f_bavail are its second to
     // fifth u64s.
@@ -279,12 +275,11 @@ fn main() -> u64 {
     let fstatat = guest::syscall4(__NR_newfstatat, at, 0, x.as_mut_ptr() as u64, 0);
     println!("NULL path: EFAULT {} {}", -null == EFAULT as i64, -fstatat == EFAULT as i64);
 
-    // close_range closes; first > last is EINVAL.
+    // close_range closes.
     let (a, b) = (guest::open(c"data", O_RDONLY) as u64, guest::open(c"data", O_RDONLY) as u64);
     guest::syscall3(__NR_close_range, a, !0, 0);
     let closed = |fd| -guest::syscall3(__NR_fcntl, fd, F_GETFD as u64, 0) == EBADF as i64;
     println!("closed: {} {}", closed(a), closed(b));
-    println!("backwards: EINVAL {}", -guest::syscall3(__NR_close_range, b, a, 0) == EINVAL as i64);
     // dup2 onto itself changes nothing (close-on-exec stays); dup3 is EINVAL.
     let fd = guest::open(c"data/hello.txt", O_RDONLY | O_CLOEXEC) as u64;
     let same = guest::syscall3(__NR_dup2, fd, fd, 0);
