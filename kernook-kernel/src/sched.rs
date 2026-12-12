@@ -488,7 +488,7 @@ fn switch(regs: &mut Regs, next: usize) {
     let me = &mut tasks.threads[tasks.current];
     if me.live() {
         me.arch.regs = regs.clone();
-        me.arch.save();
+        me.arch.save_fpu();
     }
     let old = if let State::Live { mm, .. } = &me.process.get().state { mm.clone() } else { None };
     let t = &mut tasks.threads[next];
@@ -500,7 +500,7 @@ fn switch(regs: &mut Regs, next: usize) {
     let left = core::mem::replace(&mut tasks.current, next);
     let set_child_tid = core::mem::take(&mut t.set_child_tid);
     let tid = t.tid;
-    t.arch.restore();
+    t.arch.restore_fpu_and_bases();
     *regs = t.arch.regs.clone();
     // Off the CPU, it waits in the run queue if it can run, else for what
     // will queue it; its deadline counts either way, as one that could run

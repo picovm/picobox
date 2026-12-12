@@ -368,7 +368,7 @@ pub fn rt_sigreturn(regs: &mut Regs) -> Result<u64> {
     if !restored {
         return end_process(SIGSEGV);
     }
-    t.arch.restore();
+    t.arch.restore_fpu_and_bases();
     Ok(regs.rax) // the syscall's result becomes rax: keep the restored one
 }
 
@@ -443,7 +443,7 @@ fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) {
         }
     }
     let old_mask = t.sigmask_to_save();
-    t.arch.save();
+    t.arch.save_fpu();
     // On the alternate stack if the handler asks (SA_ONSTACK) and there is
     // one (Go's handlers insist), unless already on it.
     let alt = &t.signals.altstack;
@@ -487,7 +487,7 @@ fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) {
     // Linux's (the program's is in the frame): else an exception the
     // program unmasked would trap again in the handler's own float code.
     t.arch.set_area(None);
-    t.arch.restore();
+    t.arch.restore_fpu_and_bases();
     regs.enter_handler(handler, sp, [sig as u64, info, uc]);
     t.signals.mask |= bit(sig) | (mask & !UNBLOCKABLE);
 }

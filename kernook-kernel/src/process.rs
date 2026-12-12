@@ -270,7 +270,7 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
         child
     };
     let mut t = Thread::new(tid, process, me.comm);
-    me.arch.save();
+    me.arch.save_fpu();
     t.arch = me.arch.clone();
     t.arch.regs = regs.clone();
     t.arch.regs.rax = 0;
@@ -401,7 +401,7 @@ pub fn begin_new_exec() {
     t.signals.altstack = AltStack::default();
     t.clear_child_tid = 0;
     t.arch = Context::default();
-    t.arch.restore();
+    t.arch.restore_fpu_and_bases();
     unpark(Key::Vfork(p.pid), 1, Ok(p.pid as u64));
 }
 

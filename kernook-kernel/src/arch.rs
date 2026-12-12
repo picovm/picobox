@@ -514,7 +514,7 @@ impl Default for Context {
 impl Context {
     // xsave and xrstor take a mask of register sets in edx:eax: all ones,
     // every set XCR0 has on. The area must be 64-byte aligned (`align(64)`).
-    pub fn save(&mut self) {
+    pub fn save_fpu(&mut self) {
         let p = self.xsave.as_mut_ptr();
         // SAFETY: the area is 64-byte aligned and XSAVE_SIZE, all that
         // XCR0's sets take; xsave writes only it.
@@ -544,9 +544,9 @@ impl Context {
         true
     }
 
-    pub fn restore(&self) {
+    pub fn restore_fpu_and_bases(&self) {
         let p = self.xsave.as_ptr();
-        // SAFETY: as `save`'s; and the area is one xsave wrote, the initial
+        // SAFETY: as `save_fpu`'s; and the area is one xsave wrote, the initial
         // one, or one `set_area` checked has nothing xrstor faults on.
         unsafe { asm!("xrstor64 [{}]", in(reg) p, in("eax") -1, in("edx") -1) };
         self.write_bases();
