@@ -4,7 +4,7 @@
 vCPU, guest RAM, the image mapped read-only, and one register through
 which the guest asks the host for anything. It is the security boundary:
 whatever the guest does, it reaches the host only through that
-register. About 800 lines:
+register. About 600 lines of code:
 
 | File | Its job |
 |---|---|
@@ -21,17 +21,17 @@ are not checked, and the program could take over the kernel. That is safe
 for the host, but a program that took over the kernel could break
 determinism, e.g. by reading the real time stamp counter.
 
-Before the guest starts, the host gives it the kernel binary (`wl`
-embeds it, `host::KERNEL`, and passes it to `Vm::new`: the VMM doesn't build or
-choose the guest), the boot
-block (the image's length, the wall clock at boot, flags, argv, envp, and
-cwd), and the image. The image is the only host
-data the guest reads, by design: no host mounts or shared directories. A
+Before the guest starts, the host gives `Vm::new` the kernel binary
+(`wl` embeds it, `host::KERNEL`; the VMM doesn't build or choose it),
+the boot block (the image's length, the wall clock at boot, flags, argv,
+envp, and cwd), and the image. The image is the only host data the guest
+reads, by design: no host mounts or shared directories. A
 program's files are the image plus what it writes, all in guest memory, so
 nothing on the host changes under it and a fork of the VM forks its files.
 At run time the guest writes output, kernel messages, and its exit, reads
 stdin (with `wl run -i`, and in a live environment, where stdin carries
 the commands), uses the network, and gives freed memory back.
+
 That is the VMM's whole interface: one MMIO register, `CALL`
 (`crates/abi`). The guest puts a request in `IO_BUF` (64 KiB of guest
 RAM) and writes its length to `CALL`: one VM exit, and when the write
@@ -54,42 +54,49 @@ Any other exit (another address, port I/O, a read) ends the VM with an
 error. The kernel is ours, built with the VMM, so its requests aren't
 checked: it sends no other op, and a malformed request would panic the
 VMM (bounds checks keep it safe); what its programs choose (a socket's
-family, an address) is, as `network.md` says. The VMM's state is one struct, `Vm` (`crates/vmm/src/lib.rs`): the
-vCPU, the KVM VM, guest RAM, and the image it maps; everything else (the
-file tree, processes, time, even `IO_BUF`) is in guest RAM, but for the
-host sockets of a run with the network (`Net`, which the `Host` holds).
-`Vm::run` turns the exits into calls on a `Host` (stdout, stderr, log, read,
-net): the terminal for `wl run`, a buffer in tests, a journal wrapping
-either. It answers `WRITE`, `READ`, `RELEASE`, and `EXIT` itself, through
-the `Host`'s methods; a `NET_*` request goes whole to `Host::net`, which
-passes it to `Net::call`, so that a journal wrapping the `Host` can
-record the answer. A `Host` can pause the VM at a read of stdin (`Exit::Paused`);
-`run` resumes it with the read, and `Vm::fork` copies it. CPUID is the host's, minus RDRAND, RDSEED, the hypervisor bit,
-and KVM's paravirtual leaves (on AMD, RDRAND still works; see the README's risks). As on Linux,
-the kernel enables the extended state the CPU has (`CR4.OSXSAVE`; XCR0:
-x87, SSE, AVX, AVX-512), so programs can use AVX and read XCR0 with
-`xgetbv`, which numpy does at start-up.
+family, an address) is, as `network.md` says.
+
+The VMM's state is one struct, `Vm` (`crates/vmm/src/lib.rs`): the vCPU,
+the KVM VM, guest RAM, and the image it maps. Everything else (the file
+tree, processes, time, even `IO_BUF`) is in guest RAM, but for a run's
+host sockets (`Net`, which the `Host` holds). `Vm::run` turns the exits
+into calls on a `Host` (stdout, stderr, log, read, net): the terminal for
+`wl run`, a buffer in tests, a journal wrapping either. It answers
+`WRITE`, `READ`, `RELEASE`, and `EXIT` through the `Host`'s methods; a
+`NET_*` request goes whole to `Host::net`, which passes it to
+`Net::call`, so that a journal wrapping the `Host` records the answer. A
+`Host` can pause the VM at a read of stdin (`Exit::Paused`); `run`
+resumes it with the read, and `Vm::fork` copies it.
+
+CPUID is the host's, minus RDRAND, RDSEED, the hypervisor bit, and KVM's
+paravirtual leaves (AMD's KVM can't trap RDRAND, so there it still
+works). As on Linux, the kernel enables the extended state the CPU has
+(`CR4.OSXSAVE`; XCR0: x87, SSE, AVX, AVX-512), so programs can use AVX
+and read XCR0 with `xgetbv`, which numpy does at start-up.
 
 ## Memory map and boot
 
 Guest physical memory (`crates/abi`) is RAM at 0, MMIO at 256 GiB, and
 the image at 384 GiB, out of RAM's way. RAM is 8 GiB, of which the host
-allocates only what is touched, but KVM's bookkeeping for the memory slot
-grows with its size: 0.16 ms a GiB, so a start takes 6.0 ms, not 4.9 ms
-with 1 GiB, which cargo builds outgrow. The kernel's frame lists take
-room for all of RAM, but the host backs only what they fill. RAM is in
-2 MiB host pages above `small_pages` (24 MiB with 8 GiB), but for the
-top 2 MiB: memory-heavy programs run 10-20% faster, for about 15 MiB
-more host memory per VM. The image is a read-only memory slot: the VMM
-gets the image file mapped, so its pages load on first touch and VMs
-share them in the host's page cache. The VMM (`arch.rs`) writes boot page tables at `PAGE_TABLES` that map the
-kernel's 1 GiB at `KERNEL_VIRT` (the top 2 GiB of the address space)
-and the first 512 GiB of physical memory (RAM, MMIO, the image) at
-`DIRECT_MAP`, in 1 GiB pages, and starts the vCPU in 64-bit mode at the kernel's entry.
-The lower half of every address space belongs to the program.
+allocates only what is touched, but KVM's bookkeeping for the memory
+slot grows with its size: 0.16 ms a GiB, so a start takes 6.0 ms, not
+4.9 ms with 1 GiB, which cargo builds outgrow. The kernel's frame lists
+take room for all of RAM, but the host backs only what they fill. Most
+of RAM is in 2 MiB host pages (`memory.md` says where, and why). The
+image is a read-only memory slot: the VMM gets the image file mapped, so
+its pages load on first touch and VMs share them in the host's page
+cache.
 
-The kernel (`arch/mod.rs`) installs its GDT, TSS, and IDT, enables `syscall`
-(the MSRs it sets are `KERNEL_MSRS`, which `Vm::fork` copies),
-sets up the heap, physical frames, the file tree, pid 1, and runs the
-command from the boot block. `CR4.TSD` makes `rdtsc` and `rdtscp` fault
-in user mode; the kernel emulates them from virtual time.
+The VMM (`arch.rs`) writes boot page tables at `PAGE_TABLES` that map
+the kernel's 1 GiB at `KERNEL_VIRT` (the top 2 GiB of the address space)
+and the first 512 GiB of physical memory (RAM, MMIO, the image) at
+`DIRECT_MAP`, in 1 GiB pages, and starts the vCPU in 64-bit mode at the
+kernel's entry. The lower half of every address space belongs to the
+program.
+
+The kernel's `kmain` (`main.rs`) has `arch/mod.rs` install its GDT, TSS,
+and IDT and enable `syscall` (the MSRs it sets are `KERNEL_MSRS`, which
+`Vm::fork` copies), then sets up the heap and frames, the file tree, and
+pid 1, and runs the command from the boot block. `CR4.TSD` makes `rdtsc`
+and `rdtscp` fault in user mode; the kernel emulates them from virtual
+time.

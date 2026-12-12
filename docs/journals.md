@@ -6,21 +6,19 @@ run it again, offline, and check it.
 
 ## How journals work
 
-A journal holds what a run took in, no more: `wl run --record FILE`
-writes records, each a tag and then its fields, each a u32 length and
-the bytes: first `H`, what ran (the image's manifest digest; the command
-and environment, as resolved from its config, each string ending in a
-NUL, which none can hold; the directory; whether it had stdin; the wall
-clock at boot; and RAM's size), then a record per read of stdin (`I`,
-then `T`: the host's time when it came) and per network answer (`N`),
-and at the end `E`, the exit (u16; 256 for a kernel panic),
-and a hash (u64, FNV-1a) of all the run sent out: its output, errors,
-and network requests, each tagged with its length. It wraps the `Host`, so it sees
-exactly what crosses the boundary, but for kernel messages (`LOG`),
-which it neither keeps nor hashes. Output is not kept: the guest is
-deterministic, so the replay makes it again. A run with no input records
-only its header and end, some 200 bytes however much it prints. Without
-`--record`, `wl` records the run to nowhere, so both run the same code.
+`wl run --record FILE` writes a journal (`journal.rs`, whose module
+comment has the bytes): a header of what ran (the image's manifest digest,
+the command and environment as resolved from its config, the directory,
+whether it had stdin, the wall clock at boot, and RAM's size); then a
+record per read of stdin, with the host's time when it came, and per
+network answer; and at the end, the exit and a hash (FNV-1a) of all the
+run sent out: its output, errors, and network requests. It wraps the
+`Host`, so it sees exactly what crosses the boundary, but for kernel
+messages (`LOG`), which it neither keeps nor hashes. Output is not kept:
+the guest is deterministic, so the replay makes it again. A run with no
+input records only its header and end, a few hundred bytes however much
+it prints. Without `--record`, `wl` records the run to nowhere, so both
+run the same code.
 
 `wl replay FILE` boots the same image and command at the same time,
 answers reads and network requests from the journal in order (so it runs

@@ -1,6 +1,6 @@
 //! Minimal KVM VMM (x86-64). Maps a file system image read-only into the
-//! guest, copies the guest kernel it is given and the command into guest RAM, and
-//! starts the kernel, which does everything else. The memory map and
+//! guest, copies the kernel it is given and the command into guest RAM,
+//! and starts the kernel, which does everything else. The memory map and
 //! the one register's requests are defined in `worldline-abi`; arch.rs
 //! sets up the vCPU.
 

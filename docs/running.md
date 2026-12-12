@@ -7,26 +7,28 @@ environment, copy-on-write, between two commands.
 ## Running an image
 
 `wl run` starts an image as `docker run` would: its config (read from
-the data directory by `store::config`; the kernel never sees it) gives the
-entrypoint and command, which `--entrypoint` and the command line
-override, RAM (8 GiB, or `-m` as `512m` or `2g`), the environment (with Docker's default `PATH` and `HOME` when
-missing), and the working directory, which the boot block passes to the
-kernel (created if missing). Destroying a VM takes about 10 ms (KVM waits
-for RCU grace periods), so `wl run` exits first: a child inherits the VM
-and tears it down once `wl` is gone. The child shares `wl`'s memory
-(`CLONE_VM`; a fork copied guest RAM's page tables, 2 ms), and `wl`
-closes its stdio before making it, so a harness reading the output until
-it closes doesn't wait out the teardown (`busybox echo` takes 5 ms end to end).
+the data directory by `store::config`; the kernel never sees it) gives
+the entrypoint and command, which `--entrypoint` and the command line
+override, RAM (8 GiB, or `-m` as `512m` or `2g`), the environment (with
+Docker's default `PATH` and `HOME` when missing), and the working
+directory, which the boot block passes to the kernel (created if
+missing). Destroying a VM takes about 10 ms (KVM waits for RCU grace
+periods), so `wl run` exits first: a child inherits the VM and tears it
+down once `wl` is gone. The child shares `wl`'s memory (`CLONE_VM`; a
+fork copied guest RAM's page tables, 2 ms), and `wl` closes its stdio
+before making it, so a harness reading the output until it closes
+doesn't wait out the teardown (`busybox echo` takes 5 ms end to end).
 
 ## Live environments (`crates/host/src/env.rs`)
 
 Agent harnesses start a container and run many commands in it, as
 `docker run -d` and `docker exec` do, so `wl` takes the same arguments
 (`run -d --name -w --rm`, `exec -w -e`, `stop`, `rm -f`). `wl run -d`
-forks a process that boots the VM and listens on `run/<id>.sock` in the data directory,
-and prints the id once the VM is up; the child lets go of the terminal at
-once, since harnesses read `docker run -d`'s output until it closes (with
-`--log`, the kernel's log goes to `run/<id>.log` beside it).
+forks a process that boots the VM and listens on `run/<id>.sock` in the
+data directory, and prints the id once the VM is up; the child lets go
+of the terminal at once, since harnesses read `docker run -d`'s output
+until it closes (with `--log`, the kernel's log goes to `run/<id>.log`
+beside it).
 
 The kernel knows nothing of this: the VM's program is a small POSIX `sh`
 script, the command server, which starts the environment's own command
@@ -49,18 +51,19 @@ main process, so harnesses give it one that waits (`sleep 2h`, `tail -f
 python:3-slim` is enough, the image's `python3` exiting at once.
 
 Commands run one at a time, in arrival order. While the server waits for
-the next one, the whole VM waits (a read of stdin is a call to the host),
-so nothing in the background runs between commands and the monotonic
-clock doesn't move, but the wall clock catches up to the host's time
-when the next command arrives (`time.md`); a command a client gave up on (a harness's timeout) runs
-to its end, its output dropped, and the commands after it wait. One that
-never ends (a server, a loop) would hold the environment, so `wl stop`
-gives an environment a second to take its request and then kills its
-process (the socket's owner, from `SO_PEERCRED`; the serving process
-binds it, not the `wl run -d` that exits once it is up): a harness that times
-out a step can always stop the environment and start another. Ending
-just the command would need the host to signal the guest while it runs,
-which the boundary has no way to do: only the guest makes requests.
+the next one, the whole VM waits (a read of stdin is a call to the
+host), so nothing in the background runs between commands and the
+monotonic clock doesn't move, but the wall clock catches up to the
+host's time when the next command arrives (`time.md`); a command a
+client gave up on (a harness's timeout) runs to its end, its output
+dropped, and the commands after it wait. One that never ends (a server,
+a loop) would hold the environment, so `wl stop` gives an environment a
+second to take its request and then kills its process (the socket's
+owner, from `SO_PEERCRED`; the serving process binds it, not the `wl run
+-d` that exits once it is up): a harness that times out a step can
+always stop the environment and start another. Ending just the command
+would need the host to signal the guest while it runs, which the
+boundary has no way to do: only the guest makes requests.
 
 ## Fork (`Vm::fork`, `wl fork`)
 

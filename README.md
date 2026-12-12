@@ -9,17 +9,16 @@ micro-VM with our own small kernel instead of Linux. Unlike a container:
 - **Deterministic.** The same image and inputs give the same output, every
   run: time, randomness, and scheduling are the kernel's.
 - **Recordable.** A run's inputs go in a journal that replays offline.
-- **Forkable.** A live environment copies itself in 2 ms.
-- **Fast and small.** Starts in 6 ms. The kernel is ~5,000 lines, the VMM
-  ~800, and their whole interface is one register.
+- **Forkable.** A live environment copies itself in 3 ms.
+- **Fast and small.** Starts in 4 ms. The kernel is ~5,000 lines, the VMM
+  ~600, and their whole interface is one register.
 
 ## Numbers
 
-Each workload cold, under `wl` and other runtimes, each on one core
-(the benchmarks measure them and write these
-tables; the
-commands are in the benchmarks; native can't run images whose
-working directory isn't `/`).
+Each workload cold, under `wl` and other runtimes, each on one core.
+The benchmark harness measures them and writes these
+tables; the commands are in the benchmark harness. Native can't run
+images whose working directory isn't `/`.
 
 <!-- benchmark macro -->
 
@@ -183,7 +182,7 @@ machine: it starts with everything the original had, then goes its own way.
 ```sh
 orig=$(wl run -d busybox:musl)               # start one; prints its id
 wl exec $orig sh -c 'echo orig > /tmp/name'  # each command sees what the last left
-copy=$(wl fork $orig)                        # copy it, in 2 ms
+copy=$(wl fork $orig)                        # copy it, in 3 ms
 wl exec $copy sh -c 'echo copy > /tmp/name'  # change the copy
 wl exec $orig cat /tmp/name                  # orig: untouched
 wl exec $copy cat /tmp/name                  # copy
@@ -244,9 +243,10 @@ carry on without them. Without `--log` the kernel doesn't send it at all.
 - **The VMM is the security boundary, not the guest kernel.** The kernel
   trusts the program; the VMM checks everything that crosses to the host.
 - **One narrow boundary.** Output, stdin, and the network cross one MMIO
-  register, as synchronous requests. The network crosses at the socket level: no TCP/IP stack in
-  the guest and no emulated network card. That boundary is also what the
-  journal records: the answers that came in, not the guest's syscalls.
+  register, as synchronous requests. The network crosses at the socket
+  level: no TCP/IP stack in the guest and no emulated network card. That
+  boundary is also what the journal records: the answers that came in,
+  not the guest's syscalls.
 - **The file system is memory.** An image is flattened once into a
   read-only format the guest maps in place, shared between VMs; writes
   live in the VM's memory, so fork covers files too.
@@ -260,14 +260,16 @@ the related work.
 
 ## The repository
 
-| Part | What | Lines of Rust |
+| Part | What | Lines of code |
 |---|---|---|
-| `crates/kernel` | the guest kernel (`no_std`): the Linux syscalls programs need | ~5,000 |
-| `crates/vmm` | the VMM, the whole boundary between guest and host; starts the kernel it is given | ~800 |
-| `crates/abi` | the memory map and the register's requests, shared by VMM and kernel | ~100 |
-| `crates/image` | our read-only image format, written on the host, read in place by the kernel | ~450 |
-| `crates/host` | the host's side but for the VMM: images, journals, live environments, and the `wl` command over them | ~2,100 |
-| `tests/` | testing it: test programs (`tests/guest`) run in the VM and natively, real images (`containers.json`) against what docker prints, forks, memory, the store's concurrent pulls, the docs' and the core's size checks | ~3,500 |
+| `crates/kernel` | the guest kernel (`no_std`): the Linux syscalls programs need | ~4,900 |
+| `crates/vmm` | the VMM, the whole boundary between guest and host; starts the kernel it is given | ~600 |
+| `crates/abi` | the memory map and the register's requests, shared by VMM and kernel | ~70 |
+| `crates/image` | our read-only image format, written on the host, read in place by the kernel | ~300 |
+| `crates/host` | the host's side but for the VMM: images, journals, live environments, and the `wl` command over them | ~1,800 |
+| `tests/` | testing it: test programs (`tests/guest`) run in the VM and natively, real images (`containers.json`) against what docker prints, forks, memory, the store's concurrent pulls, the docs' and the core's size checks | ~3,100 |
 
-`./test.sh` runs everything that must pass before a push, the benchmarks measure it; the repository's rules and
-the task list say how to work here and what is next.
+Lines of code are neither blank nor comments, as `tests/size.rs` counts
+them. `./test.sh` runs everything that must pass before a push, and
+The benchmark harness measures it; the repository's rules say how to work here
+and what is next.

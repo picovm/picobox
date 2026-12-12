@@ -1,5 +1,6 @@
-//! A process's fd table and working directory. As in Linux, a dup'd or
-//! inherited fd shares its open file (and offset) with the original.
+//! A process's fd table and working directory, and `ioctl` and `fcntl`
+//! on an fd. As in Linux, a dup'd or inherited fd shares its open file
+//! (and offset) with the original.
 
 use crate::file::{FileRef, open_file};
 use crate::fs::{self, Dev, Kind, NodeRef, lookup};

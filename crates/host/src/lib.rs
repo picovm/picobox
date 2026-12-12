@@ -1,6 +1,7 @@
-//! The host side of images (pulling them into data/ and flattening them
-//! into our format) and journals. The `wl` command (main.rs) runs them with
-//! `worldline_vmm`.
+//! The host's side, but for the VMM: images (pulling them into data/ and
+//! flattening them into our format), journals and their traces, live
+//! environments, and the kernel a VM boots. The `wl` command (main.rs)
+//! runs them with `worldline_vmm`.
 
 pub mod env;
 mod import;

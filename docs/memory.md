@@ -8,44 +8,51 @@ order, so the same run gets the same addresses.
 
 ## Physical memory (`frame.rs`)
 
-The host backs guest RAM with 2 MiB pages (but below `small_pages`,
-24 MiB with 8 GiB, where the kernel, the frame lists, and the start of
-the heap touch little, and in the top 2 MiB, where programs' frames
-start: an idle shell's few hundred KB would take a whole 2 MiB page)
-and zeroes each the
-first time it is touched, so the layout keeps a run's memory together. The first
-2 MiB hold the boot page tables, the kernel and its stack, the boot block,
-and `IO_BUF`; the kernel gets 512 KiB, which `wl` checks when it
-is compiled, beside `KERNEL` (an unoptimized kernel would outgrow it, so debug builds compile
-it with `opt-level = 1`). The rest is one pool: the kernel heap
-(`linked_list_allocator`, which carves allocations from the bottom; a
-buddy allocator writes into every half it splits), holding the file tree
-and written file data, grows up from 2 MiB, 2 MiB at a time, and page
-frames are handed out from the top of RAM down (RAM's size comes in the
-boot block: 8 GiB, or `wl run -m`). When they would meet, 16 MiB is kept
-for the kernel (page tables, its heap). The heap's first allocations
-are the list of free frames and each frame's count, with room for all of
-RAM (`FRAME_LIST_BYTES`, 10, a frame, which `small_pages` counts on;
-the host backs only what they fill): grown later,
-each doubling would need a new buffer while the old is held, more than
-the reserve once a process killed for memory frees GBs at once. A program's page that would take
-it (`frame::alloc_user`) kills the process (SIGKILL; 137, as Docker's OOM
-killer; the run ends if it was pid 1): it gets a scratch frame meanwhile (one below the heap, not counted, so
-mapping it any number of times is free),
-so that a fault, or the kernel's copy into its memory, completes. A file
-that can't grow gets `ENOSPC`, as a full tmpfs answers (`frame::for_files`:
-its data's allocations may not take the reserve). A file's data is one
-buffer, doubled while RAM allows, so with little RAM a file reaches only
-part of what is free (132 MiB of 256); and frames programs freed don't
-return to the heap, so after a process peaked near the limit, files get
-less (a file's data in pages would lift both). Never used frames need no zeroing, and
-freed ones are reused first, so the same run gets the same addresses;
-they carry a reference count, since fork shares them (and a file's frames
-for shared mappings count the file's own reference). The image's pages
-are mapped in place and never counted. A shell waiting for its first
-command holds about 2.5 MB of guest RAM: one 2 MiB page at the top, and
-the few 4 KiB pages of the bottom it touches (whole 2 MiB pages there
-made it 6).
+The host backs guest RAM with 2 MiB pages and zeroes each the first time
+it is touched, so the layout keeps a run's memory together. Two ends use
+4 KiB pages instead: below `small_pages` (24 MiB with 8 GiB), where the
+kernel, the frame lists, and the start of the heap touch little, and the
+top 2 MiB, where programs' frames start (an idle shell's few hundred KB
+would take a whole 2 MiB page). The 2 MiB pages make memory-heavy
+programs 10-20% faster, for about 15 MiB more host memory per VM.
+
+The first 2 MiB hold the boot page tables, the kernel and its stack, the
+boot block, and `IO_BUF`. The kernel gets 512 KiB, which `wl` checks when
+it is compiled, beside `KERNEL` (an unoptimized kernel would outgrow it,
+so debug builds compile it with `opt-level = 1`). The rest is one pool.
+The kernel heap (`linked_list_allocator`, which carves allocations from
+the bottom; a buddy allocator writes into every half it splits) holds the
+file tree and written file data, and grows up from 2 MiB, 2 MiB at a
+time. Page frames are handed out from the top of RAM down (RAM's size
+comes in the boot block: 8 GiB, or `wl run -m`). When they would meet,
+16 MiB is kept for the kernel (page tables, its heap).
+
+The heap's first allocations are the list of free frames and each
+frame's count, with room for all of RAM (`FRAME_LIST_BYTES`, 10 bytes a
+frame, which `small_pages` counts on; the host backs only what they
+fill). Grown later, each doubling would need a new buffer while the old
+is held: more than the reserve once a process killed for memory frees
+GBs at once.
+
+A program's page that would take the reserve (`frame::alloc_user`) kills
+the process (SIGKILL; 137, as Docker's OOM killer; the run ends if it was
+pid 1). Meanwhile it gets a scratch frame (one below the heap, not
+counted, so mapping it any number of times is free), so that a fault, or
+the kernel's copy into its memory, completes. A file that can't grow gets
+`ENOSPC`, as a full tmpfs answers (`frame::for_files`: its data's
+allocations may not take the reserve). A file's data is one buffer,
+doubled while RAM allows, so with little RAM a file reaches only part of
+what is free (132 MiB of 256); and frames programs freed don't return to
+the heap, so after a process peaked near the limit, files get less (a
+file's data in pages would lift both).
+
+Never used frames need no zeroing, and freed ones are reused first, so
+the same run gets the same addresses. They carry a reference count, since
+fork shares them (and a file's frames for shared mappings count the
+file's own reference). The image's pages are mapped in place and never
+counted. A shell waiting for its first command holds about 2.5 MB of
+guest RAM: one 2 MiB page at the top, and the few 4 KiB pages of the
+bottom it touches (whole 2 MiB pages there made it 6).
 
 Memory goes back to the host when the program waits for input (a live
 environment, between commands: a VM exit that happens anyway): the
@@ -65,19 +72,20 @@ page the first time the guest touches it.
 
 ## Virtual memory (`mm.rs`, `arch/paging.rs`)
 
-A process's address space (`Space`) is its page table plus a sorted `Vec`
-of VMAs: a range, its protection, and optionally a file and offset (for
-`mmap` of a file). A private mapping is a snapshot of the file: nothing
-else writes it meanwhile, we assume. A `MAP_SHARED` mapping of a file
-maps the file's own frames (its node's `shared_frames`, made on first touch and freed
-when no mapping maps them), as every shared mapping of the file does, in
-any process and across `fork`: they see each other's writes (mvnd's
-client and its daemon meet in a shared file), and `write`, `ftruncate`,
-and `O_TRUNC` update them (`mm::refresh`). A writable one copies its
-touched pages back into the file when it is unmapped (`munmap`, or the
-last exit or exec of the processes sharing the space) or made read-only, which is enough for Go's linker, which writes its
-output that way; a `read` before then sees the old data. Pages are allocated on first touch, in the page fault
-handler:
+A process's address space (`Space`) is its page table plus a sorted
+`Vec` of VMAs: a range, its protection, and optionally a file and offset
+(for `mmap` of a file). A private mapping is a snapshot of the file:
+nothing else writes it meanwhile, we assume. A `MAP_SHARED` mapping of a
+file maps the file's own frames (its node's `shared_frames`, made on
+first touch and freed when no mapping maps them), as every shared
+mapping of the file does, in any process and across `fork`: they see
+each other's writes (mvnd's client and its daemon meet in a shared
+file), and `write`, `ftruncate`, and `O_TRUNC` update them
+(`mm::refresh`). A writable one copies its touched pages back into the
+file when it is unmapped (`munmap`, or the last exit or exec of the
+processes sharing the space) or made read-only, which is enough for Go's
+linker, which writes its output that way; a `read` before then sees the
+old data. Pages are allocated on first touch, in the page fault handler:
 
 - anonymous: a zeroed frame;
 - a shared file mapping's: the file's frame for that page;
@@ -86,24 +94,26 @@ handler:
 - any other file page: a copy of the data (the tail past the end of the
   file reads as zero).
 
-`fork` shares every mapped page, read-only in both processes (but a shared
-mapping's, which stay writable), with one TLB flush; a write fault
-on a shared page copies it, or just makes it writable if no one else maps
-it any more (copy-on-write). `mmap` places mappings top-down below an 8 MiB
-stack that ends at `0x7fff_ffff_f000`, at a fixed address, or at the
-address hinted if that range is free (Wine lays out Windows' memory so;
-`MAP_FIXED_NOREPLACE` is a hint too, a known difference from Linux); `munmap`,
-`mprotect`, and `brk` split VMAs, and anonymous memory mapped next to
-anonymous memory alike joins its VMA, but the stack's, as on Linux (malloc maps each big
-block: 12,000 of them took Python 1.5 s, now 0.1 s); `mremap` shrinks a mapping, grows it in
-place, or moves its page table entries to a new range. Walks of the page tables (unmapping,
-`mprotect`) visit only the entries in their range and skip missing tables; the space's pages and page tables go, in one walk, when the last thread
-holding it exits or execs. A page table entry is flushed from the TLB
-only if it was present. `madvise(MADV_DONTNEED)`
-(and `MADV_FREE`) drops a private mapping's pages, so they read as zeros,
-or the file, again, as allocators expect (jemalloc checks); `mincore`
-says which pages are present, and `ENOMEM` past a mapping (GNU grep finds
-the stack's end so).
+`fork` shares every mapped page, read-only in both processes (but a
+shared mapping's, which stay writable), with one TLB flush; a write
+fault on a shared page copies it, or just makes it writable if no one
+else maps it any more (copy-on-write). `mmap` places mappings top-down
+below an 8 MiB stack that ends at `0x7fff_ffff_f000`, at a fixed
+address, or at the address hinted if that range is free (Wine lays out
+Windows' memory so; `MAP_FIXED_NOREPLACE` is a hint too, a known difference from Linux);
+`munmap`, `mprotect`, and `brk` split VMAs, and anonymous memory mapped
+next to anonymous memory alike joins its VMA, but the stack's, as on
+Linux (malloc maps each big block: 12,000 of them took Python 1.5 s, now
+0.1 s); `mremap` shrinks a mapping, grows it in place, or moves its page
+table entries to a new range. Walks of the page tables (unmapping,
+`mprotect`) visit only the entries in their range and skip missing
+tables; the space's pages and page tables go, in one walk, when the last
+thread holding it exits or execs. A page table entry is flushed from the
+TLB only if it was present. `madvise(MADV_DONTNEED)` (and `MADV_FREE`)
+drops a private mapping's pages, so they read as zeros, or the file,
+again, as allocators expect (jemalloc checks); `mincore` says which
+pages are present, and `ENOMEM` past a mapping (GNU grep finds the
+stack's end so).
 
 Layout: a program linked at a fixed address lives there; a
 position-independent one at `0x5555_5555_4000`, as Linux does without

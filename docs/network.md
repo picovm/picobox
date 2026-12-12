@@ -7,65 +7,73 @@ Loopback stays inside the guest. The VMM decides where the guest may go.
 ## How it works (`net.rs`, `net/msg.rs`; the VMM's `crates/vmm/src/net.rs`)
 
 Internet sockets go to the VMM at the socket level, as gVisor's host
-network and libkrun's TSI do: the VMM makes the calls on host sockets, so
-the host's TCP/IP does the protocol, and there is no network stack in the
-guest and no network card. `wl` gives every run the network, as Docker
-gives a container by default, and with `--network none`, none (the VMM
-opens no socket; loopback in the guest still works: an RL episode that
-must repeat exactly runs this way); each guest socket has a host socket; the VMM's connect blocks (the whole VM waits), and its sends and
-receives don't. A stream's receive takes all there is up to its buffer,
-in as many VMM calls as that takes, as Linux's does (tokio takes a short
-read as the socket drained and waits for an edge; uv's downloads timed
-out so); one that leaves the host socket empty (a short read, or none
-without blocking) is an event (`proc::notify`), so EPOLLET reports bytes
-that come before the next epoll_wait, as a new edge on Linux (a receive
-about to block makes none: two would wake each other for good). An error
-the host gives after data waits in the socket for the next receive. A send can name an address and a
-receive reports the sender, so UDP works connected or not; `sendmmsg` and `recvmsg` (the
-resolvers' calls) are `sendto` and `recvfrom` over iovecs (`net/msg.rs`, which also reads and
-writes the control messages a socketpair passes). The kernel
-keeps what programs see: the fd, the addresses, and readiness: poll and
-epoll ask the VMM (a wait with no time to wait), and what a program found
-not ready (a poll, or a receive or send that would block) is what the VMM
-waits for when no thread can run; a host socket's error or hangup makes
-it readable and writable, for the next call to find. Options are
-accepted, changing nothing, but kept: `getsockopt` reads one back as set
-(gRPC checks `TCP_NODELAY` so), `SO_TYPE` as the type, and 0 for anything
-else (`SO_ERROR`: connecting finishes at once). A connect to
-`AF_UNSPEC` dissolves the association (getaddrinfo reuses its socket
-so); a connected stream socket is `EISCONN`.
-A VMM without the network (`Net::default()`, in tests and replays)
-opens no host socket, whatever the kernel asks (a program could take over
-the kernel, so the kernel can't be what decides), and the kernel's socket
+network and libkrun's TSI do: the VMM makes the calls on host sockets,
+so the host's TCP/IP does the protocol, and there is no network stack in
+the guest and no network card. `wl` gives every run the network, as
+Docker gives a container by default; with `--network none` it gets none
+(the VMM opens no socket; loopback in the guest still works: an RL
+episode that must repeat exactly runs this way). Each guest socket has a
+host socket. The VMM's connect blocks (the whole VM waits), and its
+sends and receives don't.
+
+A stream's receive takes all there is up to its buffer, in as many VMM
+calls as that takes, as Linux's does (tokio takes a short read as the
+socket drained and waits for an edge; uv's downloads timed out so); one
+that leaves the host socket empty (a short read, or none without
+blocking) is an event (`proc::notify`), so EPOLLET reports bytes that
+come before the next epoll_wait, as a new edge on Linux (a receive about
+to block makes none: two would wake each other for good). An error the
+host gives after data waits in the socket for the next receive.
+
+A send can name an address and a receive reports the sender, so UDP
+works connected or not; `sendmmsg` and `recvmsg` (the resolvers' calls)
+are `sendto` and `recvfrom` over iovecs (`net/msg.rs`, which also reads
+and writes the control messages a socketpair passes).
+
+The kernel keeps what programs see: the fd, the addresses, and
+readiness: poll and epoll ask the VMM (a wait with no time to wait), and
+what a program found not ready (a poll, or a receive or send that would
+block) is what the VMM waits for when no thread can run; a host socket's
+error or hangup makes it readable and writable, for the next call to
+find. Options are accepted, changing nothing, but kept: `getsockopt`
+reads one back as set (gRPC checks `TCP_NODELAY` so), `SO_TYPE` as the
+type, and 0 for anything else (`SO_ERROR`: connecting finishes at once).
+A connect to `AF_UNSPEC` dissolves the association (getaddrinfo reuses
+its socket so); a connected stream socket is `EISCONN`.
+
+A VMM without the network (`Net::default()`, in tests and replays) opens
+no host socket, whatever the kernel asks (a program could take over the
+kernel, so the kernel can't be what decides), and the kernel's socket
 then reaches only the guest's own loopback.
 
-Loopback stays in the guest, as a container's
-own localhost does: binding is to a loopback address or any address
-(others `EADDRNOTAVAIL`), ports kept per family (port 0 picks one in
+Loopback stays in the guest, as a container's own localhost does:
+binding is to a loopback address or any address (others
+`EADDRNOTAVAIL`), ports kept per family (port 0 picks one in
 32768-60999), `listen` makes a queue, and a connect to that port at
 127.0.0.1, ::1, or any address puts a connection in it (an IPv4 connect
-reaches an IPv6 listener when no IPv4 one is there): two
-pipes, one each way (`Stream`), the same as a socketpair. A client bound
-to any address is then from the address it reached, as Linux picks it
-(Redis lets only loopback peers in). Unix stream sockets work the same
-way, by path: `bind` makes a socket file, `connect` finds its listener
-by the file's inode (`ENOENT` with no file, `ECONNREFUSED` with no
-listener); abstract names, datagrams, and the abstract name Linux binds
-an unbound socket to at `listen` aren't there. With nothing
-listening there, the connect goes to the VMM, which refuses it
-(`ECONNREFUSED`); a VMM without the network refuses it too, and other
-addresses are `ENETUNREACH`. Flattening (`import.rs`) puts an `/etc/hosts` naming localhost in place
-of the image's, as Docker does in every container, so `localhost` resolves.
+reaches an IPv6 listener when no IPv4 one is there): two pipes, one each
+way (`Stream`), the same as a socketpair. A client bound to any address
+is then from the address it reached, as Linux picks it (Redis lets only
+loopback peers in). With nothing listening there, the connect goes to
+the VMM, which refuses it (`ECONNREFUSED`); a VMM without the network
+refuses it too, and other addresses are `ENETUNREACH`. Flattening
+(`import.rs`) puts an `/etc/hosts` naming localhost in place of the
+image's, as Docker does in every container, so `localhost` resolves.
+
+Unix stream sockets work the same way, by path: `bind` makes a socket
+file, `connect` finds its listener by the file's inode (`ENOENT` with no
+file, `ECONNREFUSED` with no listener); abstract names, datagrams, and
+the abstract name Linux binds an unbound socket to at `listen` aren't
+there.
 
 The VMM is the boundary, so it decides where the guest may go: the
-internet only. Loopback and unspecified addresses answer
-`ECONNREFUSED`, as a container's own localhost does with nothing
-listening, and link-local (cloud metadata at 169.254.169.254), private,
-shared (CGNAT), and broadcast addresses `ENETUNREACH` (an IPv4-mapped
-IPv6 address counts as IPv4). Every connect and every send
-naming an address is checked.
-(`Reach::AlsoHost` lets a test's guest reach a server on the host's
-loopback.)
+internet only. Loopback and unspecified addresses answer `ECONNREFUSED`,
+as a container's own localhost does with nothing listening, and
+link-local (cloud metadata at 169.254.169.254), private, shared (CGNAT),
+and broadcast addresses `ENETUNREACH` (an IPv4-mapped IPv6 address
+counts as IPv4). Every connect and every send naming an address is
+checked. (`Reach::AlsoHost` lets a test's guest reach a server on the
+host's loopback.)
 
 DNS is the program's own (libc reads `/etc/resolv.conf` and asks over
 UDP), so it needs only that file: flattening puts one in place of the

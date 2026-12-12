@@ -25,13 +25,13 @@ images, mini-swe-agent's `docker run -d` and `docker exec`.
 ## What Worldline is
 
 `wl run` runs an OCI image in a micro-VM whose kernel is ours: a small
-Linux-compatible kernel written for this (about 4,000 lines of Rust code),
+Linux-compatible kernel written for this (about 4,900 lines of Rust code),
 behind a VMM (under 600) whose whole interface to the guest is one
 register. Inside, a run is deterministic: one vCPU, threads switching
 only at syscalls, virtual time, seeded randomness. Everything the run
 takes in from outside (stdin, network answers) crosses that register,
 so a journal of it replays the run exactly. A live environment can be
-forked: the whole VM, copy-on-write, in about 2 ms.
+forked: the whole VM, copy-on-write, in about 3 ms.
 
 ## The one cut
 
@@ -65,13 +65,12 @@ nothing else is runnable, where a container waits it out.
 | Boundary | the host kernel's syscalls | Sentry + seccomp | a VMM with virtio devices | none (a debugger, a test tool) | 1 MMIO register, synchronous requests |
 | Deterministic | no | no | no | yes (by intercepting, at a cost) | yes, by construction |
 | Record and replay | no | no | no | rr: yes, for debugging | yes: inputs only, offline |
-| Fork a live environment | no (CRIU checkpoints) | checkpoint/restore | restore from a snapshot | no | yes: about 2 ms |
-| Start (`busybox true`) | 11 ms (crun) | 67 ms | ~125 ms (a Linux boot) | — | 6 ms |
-| Overhead on real work | 1.0× (pip) | 1.2× (pip) | ~1× | DetTrace: 3.5× on builds (ptrace) | 1.0× (pip) |
+| Fork a live environment | no (CRIU checkpoints) | checkpoint/restore | restore from a snapshot | no | yes: about 3 ms |
+| Start (`busybox true`) | 14 ms (crun) | 112 ms | ~125 ms (a Linux boot) | — | 4 ms |
+| Overhead on real work | 1.0× (pip) | 1.3× (pip) | ~1× | DetTrace: 3.5× on builds (ptrace) | 1.0× (pip) |
 
-(Measured with the benchmarks where a number names a
-workload; the others are reported in the related-work notes, in
-the related work.)
+(Measured with the benchmarks where a number names a workload; the
+others are from related work.)
 
 The closest systems each give up something we keep:
 
@@ -98,24 +97,24 @@ fork simple, while running unmodified images.
 ### A kernel we own, behind a tiny boundary
 
 The guest kernel implements Linux's syscalls as programs need them, and
-returns `ENOSYS` (logged once) for the rest; which come next is driven by
-real images (`tests/containers.json`, SWE-bench). It is not the security
-boundary: it trusts the program, checks no pointers, and runs in the
-same VM. The boundary is the VMM: the guest can write output, read
-stdin, ask for network operations, give memory back, and exit, and
-nothing else; any other
-VM exit ends the VM. There are no devices, no host mounts, no shared
-directories: the image is the only host data the guest reads. A program
-that took over our kernel could break its own determinism, not the host.
-Programs still run in user mode (ring 3), for Linux's behavior rather
-than for safety: a touch of a guard page (`PROT_NONE`, mapped without the
-user bit) or a wild write into the kernel faults, and the program gets
-`SIGSEGV` as on Linux, where in ring 0 it would corrupt the kernel; and
-a fault switches to the kernel's stack, sparing the 128 bytes below the
-program's stack pointer that x86-64 code may use. Ring 0 could keep the
-first with not-present pages and the second with a stack per exception
-(IST), but not the third without protection keys this hardware lacks,
-for some 15 lines and a few cycles a syscall.
+returns `ENOSYS` (logged once) for the rest; which come next is driven
+by real images (`tests/containers.json`, SWE-bench). It is not the
+security boundary: it trusts the program, checks no pointers, and runs
+in the same VM. The boundary is the VMM: the guest can write output,
+read stdin, ask for network operations, give memory back, and exit, and
+nothing else; any other VM exit ends the VM. There are no devices, no
+host mounts, no shared directories: the image is the only host data the
+guest reads. A program that took over our kernel could break its own
+determinism, not the host. Programs still run in user mode (ring 3), for
+Linux's behavior rather than for safety: a touch of a guard page
+(`PROT_NONE`, mapped without the user bit) or a wild write into the
+kernel faults, and the program gets `SIGSEGV` as on Linux, where in ring
+0 it would corrupt the kernel; and a fault switches to the kernel's
+stack, sparing the 128 bytes below the program's stack pointer that
+x86-64 code may use. Ring 0 could keep the first with not-present pages
+and the second with a stack per exception (IST), but not the third
+without protection keys this hardware lacks, for some 15 lines and a few
+cycles a syscall.
 
 Owning the kernel is what makes the rest simple: the scheduler,
 the clock, the random source, the file system, and the address-space
@@ -175,7 +174,7 @@ A journal is the header (image digest, command, environment, directory,
 start time), each stdin read, each network answer, the exit, and one hash
 of everything the run sent out (output and network requests). Output is
 not stored: replay produces it again, and the hash proves it is the same.
-A run with no input journals in about 400 bytes, however much it prints;
+A run with no input journals in a few hundred bytes, however much it prints;
 a run that fetched from the internet replays offline, years later. The
 journal is written at the boundary, so it covers what the guest does in
 full, and costs nothing per syscall.
@@ -225,12 +224,12 @@ private networks, or cloud metadata.
 | Document | What | Code |
 |---|---|---|
 | `vmm.md` | the boundary: one register, memory map, boot | `crates/vmm`, `crates/abi` |
-| `kernel.md` | how syscalls are answered; starting programs | `crates/kernel/src/main.rs`, `proc/exec.rs` |
-| `memory.md` | frames, address spaces, page faults, copy-on-write | `frame.rs`, `mm.rs` |
-| `processes.md` | threads, scheduling at syscalls, blocking | `proc.rs` |
+| `kernel.md` | how syscalls are answered; starting programs | `crates/kernel/src/main.rs`, `user.rs`, `host.rs`, `sys.rs`, `proc/exec.rs` |
+| `memory.md` | frames, address spaces, page faults, copy-on-write | `frame.rs`, `mm.rs`, `arch/paging.rs` |
+| `processes.md` | threads, scheduling at syscalls, blocking, signals, ids | `proc.rs`, `proc/signal.rs`, `proc/cred.rs`, `arch/trap.rs` |
 | `files.md` | the file tree over the image, fds, pipes, polling | `fs.rs`, `fs/file.rs`, `fs/fd.rs`, `fs/pipe.rs`, `fs/poll.rs` |
 | `time.md` | virtual time; real time from the network | `time.rs` |
-| `network.md` | sockets at the VMM, loopback, egress policy, DNS | `net.rs`, `crates/vmm/src/net.rs` |
+| `network.md` | sockets at the VMM, loopback, egress policy, DNS | `net.rs`, `net/msg.rs`, `crates/vmm/src/net.rs` |
 | `images.md` | pulling, flattening, the image format | `crates/image`, `crates/host/src/{store,import}.rs` |
 | `journals.md` | record and replay | `crates/host/src/journal.rs` |
 | `running.md` | `wl run`, live environments, fork | `crates/host` |
@@ -239,10 +238,11 @@ private networks, or cloud metadata.
 ## Limits
 
 One vCPU per environment; signals as far as programs have needed
-(handlers, `kill`, faults as SIGSEGV and SIGFPE, `alarm` and
-`setitimer` in virtual time, process groups); no preemption between syscalls, so a thread spinning without them is stopped only
-from outside; CPU time not counted; no permission checks inside (it's
-one user's sandbox); x86-64 with KVM only. The syscalls are the ones
-real images have needed: `wl` logs each missing one once (and each
-missing `/proc` or `/sys` path), and the
-parity runs against podman (the benchmarks) say which come next.
+(handlers, `kill`, faults as SIGSEGV and SIGFPE, `alarm` and `setitimer`
+in virtual time, process groups); no preemption between syscalls, so a
+thread spinning without them is stopped only from outside; CPU time not
+counted; no permission checks inside (it's one user's sandbox); x86-64
+with KVM only. The syscalls are the ones real images have needed: `wl
+run --log` shows each missing one once (and each missing `/proc` or
+`/sys` path), and the parity runs against podman say
+which come next.

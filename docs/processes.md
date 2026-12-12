@@ -61,35 +61,37 @@ at once, and its main thread waited forever to see the command exit
 `fork` creates a process with a copy of the memory; `vfork` and
 `posix_spawn` (`CLONE_VM`) one sharing it, as in Linux, so the child's
 writes (glibc's report of a failed exec) reach the parent, which waits
-(`CLONE_VFORK`) until the child execs or exits (from any of its threads); `clone` with
-`CLONE_VM | CLONE_THREAD` creates a thread. `CLONE_SETTLS` and
-`CLONE_PARENT_SETTID` are as Linux's; `CLONE_CHILD_SETTID`'s tid is
-written when the child first runs, so it lands in the child's memory.
-A futex is its address in its process, unless it is in a shared
-mapping and not `FUTEX_PRIVATE_FLAG`: then its physical address
-(`mm::futex_key`), so a wake in one process reaches a waiter in another,
-as Linux keys it by its page (glibc's process-shared semaphores, which
-Python's multiprocessing locks are, in `/dev/shm`). A thread's exit zeroes and wakes
-its `CLONE_CHILD_CLEARTID` word (pthread_join), and the last thread's exit
-ends the process; `exit_group` ends them all. `execve` replaces the
-program after checking it can (errors leave the old one), ends the other
-threads, closes fds marked close-on-exec, and starts with the initial
-FPU state and no TLS pointer. An exited process stays a zombie for
-`wait4` (a pid, or any child for pid ≤ 0, and `WNOHANG`), and its
-children go to pid 1. When pid 1 exits, the VM does, as a container does
-with its main process: with its exit code, or 128 + the signal that
-killed it, as a shell reports it. `setsid` returns the pid (there is one
-session), and process groups are kept per process (`setpgid`, `getpgid`,
-`getpgrp`; a fork's child is in its parent's; `setsid` makes a process
-its own group), which `kill` sends to (0: the caller's; -g: group g; -1, every
-process, is logged as missing); `getsid` gives the
-group. Every process has nice 0 (`getpriority` 20), and `setpriority`
-changes nothing: sudo's PAM session (`pam_limits`) fails without the
-three. `ptrace(PTRACE_TRACEME)` succeeds, there being no tracer (an
-anti-debugging check asks so); tracing another process is `EPERM`.
+(`CLONE_VFORK`) until the child execs or exits (from any of its
+threads); `clone` with `CLONE_VM | CLONE_THREAD` creates a thread.
+`CLONE_SETTLS` and `CLONE_PARENT_SETTID` are as Linux's;
+`CLONE_CHILD_SETTID`'s tid is written when the child first runs, so it
+lands in the child's memory. A futex is its address in its process,
+unless it is in a shared mapping and not `FUTEX_PRIVATE_FLAG`: then its
+physical address (`mm::futex_key`), so a wake in one process reaches a
+waiter in another, as Linux keys it by its page (glibc's process-shared
+semaphores, which Python's multiprocessing locks are, in `/dev/shm`). A
+thread's exit zeroes and wakes its `CLONE_CHILD_CLEARTID` word
+(pthread_join), and the last thread's exit ends the process;
+`exit_group` ends them all. `execve` replaces the program after checking
+it can (errors leave the old one), ends the other threads, closes fds
+marked close-on-exec, and starts with the initial FPU state and no TLS
+pointer. An exited process stays a zombie for `wait4` (a pid, or any
+child for pid ≤ 0, and `WNOHANG`), and its children go to pid 1. When
+pid 1 exits, the VM does, as a container does with its main process:
+with its exit code, or 128 + the signal that killed it, as a shell
+reports it. `setsid` returns the pid (there is one session), and process
+groups are kept per process (`setpgid`, `getpgid`, `getpgrp`; a fork's
+child is in its parent's; `setsid` makes a process its own group), which
+`kill` sends to (0: the caller's; -g: group g; -1, every process, is
+logged as missing); `getsid` gives the group. Every process has nice 0
+(`getpriority` 20), and `setpriority` changes nothing: sudo's PAM
+session (`pam_limits`) fails without the three. `ptrace(PTRACE_TRACEME)`
+succeeds, there being no tracer (an anti-debugging check asks so);
+tracing another process is `EPERM`.
 
 Whom a process acts as (`proc/cred.rs`): its user and group ids, each
-real, effective, and saved, and its supplementary groups; root at first.
+real, effective, and saved, and its supplementary groups, held by each
+thread and copied by `clone`; root at first.
 `setresuid` and the like change them, and only root (effective uid 0)
 may take an id it doesn't already have, so a process that dropped all
 three can't come back: apt drops to `_apt` and checks that. Nothing else
@@ -97,28 +99,30 @@ reads them but `getuid` and the like, a socketpair's credentials
 (`cred::current`), and no permission is checked against them: files'
 modes count only for execute (`faccessat`, `execve`).
 
-Signals (`proc/signal.rs`, a part of `proc.rs` that sees its threads)
-go as far as programs have needed. `rt_sigaction` records a process's
+Signals (`proc/signal.rs`, a part of `proc.rs` that sees its threads) go
+as far as programs have needed. `rt_sigaction` records a process's
 handlers (shared by its threads, copied by `fork`, reset by `exec` but
-for ignored ones, as is the alternate signal stack), with their `sa_mask` (and the signal itself blocked while its handler runs;
-`SA_NODEFER` and `SA_RESETHAND` aren't there), and `rt_sigprocmask` each thread's mask;
-SIGKILL and SIGSTOP can't be caught or blocked. A child's exit makes SIGCHLD pending on its
-parent if it has a handler (its siginfo: `CLD_EXITED` and the exit code,
-or `CLD_KILLED` and the signal). On the way back from any syscall, a signal
-the thread doesn't block runs its handler: the kernel puts Linux's
-x86-64 frame on the program's stack (the restorer to return to, a
-ucontext with the registers and the old mask, a siginfo), or on the
-alternate stack (`sigaltstack`) if the handler asks (`SA_ONSTACK`: Go's
-do), and keeps the FPU state itself until `rt_sigreturn` restores it
-all. `rt_sigsuspend` waits until one comes, as busybox sh's `wait` does
-for SIGCHLD. `ppoll`, `pselect6`, and `epoll_pwait` wait with the mask they
-are given the same way (`signal::with_sigmask`: GNU make lets SIGCHLD in only
-while it waits for a job). A thread the signal goes to while it waits in a futex or
-sleeps stops waiting, for the handler (tokio's runtime waits so while
-its self-pipe's reader waits for the handler); its syscall then ends or
-runs again as below. One woken from a wait ends that syscall before the handler
-runs, so that the handler's first syscall (Go's `rt_sigreturn`) doesn't
-end with its result.
+for ignored ones, as is the alternate signal stack), with their
+`sa_mask` (and the signal itself blocked while its handler runs;
+`SA_NODEFER` and `SA_RESETHAND` aren't there), and `rt_sigprocmask` each
+thread's mask; SIGKILL and SIGSTOP can't be caught or blocked. A child's
+exit makes SIGCHLD pending on its parent if it has a handler (its
+siginfo: `CLD_EXITED` and the exit code, or `CLD_KILLED` and the
+signal). On the way back from any syscall, a signal the thread doesn't
+block runs its handler: the kernel puts Linux's x86-64 frame on the
+program's stack (the restorer to return to, a ucontext with the
+registers and the old mask, a siginfo), or on the alternate stack
+(`sigaltstack`) if the handler asks (`SA_ONSTACK`: Go's do), and keeps
+the FPU state itself until `rt_sigreturn` restores it all.
+`rt_sigsuspend` waits until one comes, as busybox sh's `wait` does for
+SIGCHLD. `ppoll`, `pselect6`, and `epoll_pwait` wait with the mask they
+are given the same way (`signal::with_sigmask`: GNU make lets SIGCHLD in
+only while it waits for a job). A thread the signal goes to while it
+waits in a futex or sleeps stops waiting, for the handler (tokio's
+runtime waits so while its self-pipe's reader waits for the handler);
+its syscall then ends or runs again as below. One woken from a wait ends
+that syscall before the handler runs, so that the handler's first
+syscall (Go's `rt_sigreturn`) doesn't end with its result.
 
 A fault in a program is a signal (`signal::fault`): a page fault the memory
 map doesn't resolve is SIGSEGV with its address, `SEGV_MAPERR` for a page
@@ -150,13 +154,14 @@ sends SIGPIPE to the writer (`files.md`).
 A handler that comes while its thread is blocked in a syscall ends the
 syscall, EINTR (a sleep writing what was left), as Linux does, after the
 syscall has looked once more (a child's exit both ends `wait4` and sends
-SIGCHLD: `wait4` returns the child), unless the handler asks it restarted
-(`SA_RESTART`) and it isn't `pause`, `rt_sigsuspend`, a poll, or a sleep,
-which run again otherwise and would wait on. Timers: `setitimer`'s and
-`alarm`'s real-time timer is a deadline in virtual time per process,
-firing once (an interval is logged as missing; `signal::fire_timers` sends SIGALRM; the scheduler
-jumps time to the next one when every thread waits), and `pause` waits
-for a signal (`rt_sigsuspend` with the mask it has); the timers of CPU time
-(`ITIMER_VIRTUAL`, `ITIMER_PROF`) are `EINVAL`, CPU time not being counted;
-`getitimer` and `timer_create` aren't there. A sleep a signal interrupts
-doesn't say how much was left.
+SIGCHLD: `wait4` returns the child), unless the handler asks it
+restarted (`SA_RESTART`) and it isn't `pause`, `rt_sigsuspend`, a poll,
+or a sleep, which run again otherwise and would wait on. Timers:
+`setitimer`'s and `alarm`'s real-time timer is a deadline in virtual
+time per process, firing once (an interval is logged as missing;
+`signal::fire_timers` sends SIGALRM; the scheduler jumps time to the
+next one when every thread waits), and `pause` waits for a signal
+(`rt_sigsuspend` with the mask it has); the timers of CPU time
+(`ITIMER_VIRTUAL`, `ITIMER_PROF`) are `EINVAL`, CPU time not being
+counted; `getitimer` and `timer_create` aren't there. A sleep a signal
+interrupts doesn't say how much was left.

@@ -1,5 +1,6 @@
 //! Open files and the file syscalls: paths, reading and writing, metadata,
-//! directories, pipes and socketpairs. The fd table is in fd.rs.
+//! directories, and making pipes and socketpairs (which pipe.rs has). The
+//! fd table is in fd.rs.
 
 use crate::fd::{self, files, install};
 use crate::fs::{self, Data, Dev, Kind, NodeRef, lookup, start};

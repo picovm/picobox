@@ -1,15 +1,12 @@
 # Time and randomness
 
 Time inside the VM is virtual, so runs repeat; real time enters only
-through the network, where it is needed (certificates, signed package
-lists), and is journaled with the network's answers, so replays repeat
+with the network's answers and stdin, where it is needed (certificates,
+signed package lists), and is journaled with them, so replays repeat
 too. Randomness is seeded. Why it is done this way, and what it costs:
 `design.md`.
 
 ## How time works
-
-Time inside the VM is virtual, so runs repeat; real time enters only
-through the network and stdin, where it matters.
 
 Time since boot (`CLOCK_MONOTONIC` and the other boot clocks) is a
 counter that advances 1 µs per read (`clock_gettime`, `gettimeofday`,

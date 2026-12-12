@@ -36,34 +36,39 @@ names (`fd`, `file`, `poll`, `cred`, `exec`, `signal`).
 ## Syscalls (`main.rs`, `sys.rs`, `user.rs`, `host.rs`)
 
 `handle_syscall` dispatches on the number, in groups that each name the
-file handling them; x86-64's older calls (`open`, `creat`,
-`stat`, `fork`, `pipe`, ...) are rows of the same table, calling the newer
-calls' handlers. A syscall returns a value or an errno, or `BLOCK`.
-Each one is real, a fixed answer (`uname`, `prlimit64`; `sysinfo` with
-the RAM and what is free, `getrusage` with nothing counted, `capget`
-root's capabilities, `prctl`'s settings accepted (EINVAL for an option
-not there), `getcpu` CPU 0,
-node 0: without it the JVM calls the vsyscall page, which isn't mapped), a no-op
-(`fsync`, `fadvise64`), or the error Linux would give in our situation
-(`rseq`; `socket` without the network; the `*xattr` calls, as on a file
-system without extended attributes) when programs cope with it.
+file handling them; x86-64's older calls (`open`, `creat`, `stat`,
+`fork`, `pipe`, ...) are rows of the same table, calling the newer calls'
+handlers. A syscall returns a value or an errno, or `BLOCK`. Each is real,
+or else:
+
+- a fixed answer: `uname`, `prlimit64`, `sysinfo` with the RAM and what
+  is free, `getrusage` with nothing counted, `capget` root's
+  capabilities, `prctl`'s settings accepted (EINVAL for an option not
+  there), `getcpu` CPU 0, node 0 (without it the JVM calls the vsyscall
+  page, which isn't mapped);
+- a no-op: `fsync`, `fadvise64`;
+- the error Linux would give in our situation, when programs cope with
+  it: `rseq`; `socket` without the network; the `*xattr` calls, as on a
+  file system without extended attributes.
+
 A NULL path is `EFAULT`, as on Linux (Rust's standard library probes
-`statx` and `fstatat` so). Anything else returns `ENOSYS` (programs
-often try one and fall back, as glibc does from `clone3` to `clone`).
+`statx` and `fstatat` so). Anything else returns `ENOSYS` (programs often
+try one and fall back, as glibc does from `clone3` to `clone`).
+
 What a program asks for that isn't there fails as Linux would fail it
 (`ENOSYS`, `EINVAL`), or, where the program may well work without it, is
 ignored; either way it is logged once (`host::missing`), so a run's log
-says what to add next. The kernel sends its log only when the boot block
-asks (`host::LOGGING`: `wl run --log`, the benchmark runners, which
-report what was missing, and the tests); otherwise `log!` and `missing`
-do nothing, not even format their message. Logged: a
-syscall not there (`ENOSYS`); a path under `/proc` or `/sys` not there
-(`ENOENT`); `kill(-1)` (`ESRCH`); files passed, or control messages
-asked for, on a socket other than a socketpair (dropped; none come);
-`SA_NODEFER` and `SA_RESETHAND` (ignored); a repeating `setitimer`
-(fires once); `EFD_SEMAPHORE` (a plain counter); `close_range`'s flags
-(`EINVAL`). What is approximated
-on purpose, without a log, is in the known differences from Linux.
+says what to add next. Logged: a syscall not there (`ENOSYS`); a path
+under `/proc` or `/sys` not there (`ENOENT`); `kill(-1)` (`ESRCH`); files
+passed, or control messages asked for, on a socket other than a
+socketpair (dropped; none come); `SA_NODEFER` and `SA_RESETHAND`
+(ignored); a repeating `setitimer` (fires once); `EFD_SEMAPHORE` (a plain
+counter); `close_range`'s flags (`EINVAL`). What is approximated on
+purpose, without a log, is a known difference from Linux. The kernel sends its log only
+when the boot block asks (`host::LOGGING`: `wl run --log`, the benchmark
+runners, and the tests); otherwise `log!` and `missing` do nothing, not
+even format their message.
+
 Numbers, errno values, and structs come from `linux-raw-sys`. A syscall
 reads and writes the program's memory with `user.rs`'s helpers (pointers
 unchecked: a bad one faults in the kernel, which panics), and reaches the

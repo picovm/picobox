@@ -26,125 +26,135 @@ boot, and `/dev/shm`, where glibc keeps POSIX semaphores (Python's
 devices seek to 0, as Linux's do (Python's `open(os.devnull, "r+b")`
 checks that it can).
 
-The tree is `fs.rs`; pipes and socketpairs `fs/pipe.rs`; open files and their syscalls are `fs/file.rs`, and each
-process's file table (fds, at most 1024, else `EMFILE`; working
-directory; umask; shared under `CLONE_FILES` until
-exec, copied by `fork`) `fs/fd.rs`. Open files are shared by
-`dup` and `fork`, offset included, as in Linux; each fd also has a
-close-on-exec flag (`dup2` onto the same fd keeps it; `dup3` so is
-`EINVAL`). fd 0 is `/dev/null`, or with
-`wl run -i` and in a live environment a pipe whose reads ask the VMM
-(`READ`; `FIONREAD` on it is `ENOTTY`); the whole VM waits for
-the answer, so nothing runs meanwhile and the run doesn't depend on when
-input comes (poll says it is always readable). 1 and 2 write to the VMM's
-`STDOUT` and `STDERR`, kept apart as `docker run` keeps them, each like a
-pipe, as without `-t`.
+The tree is `fs.rs`; pipes and socketpairs `fs/pipe.rs`; open files and
+their syscalls are `fs/file.rs`, and each process's file table (fds, at
+most 1024, else `EMFILE`; working directory; umask; shared under
+`CLONE_FILES` until exec, copied by `fork`) `fs/fd.rs`. Open files are
+shared by `dup` and `fork`, offset included, as in Linux; each fd also
+has a close-on-exec flag (`dup2` onto the same fd keeps it; `dup3` so is
+`EINVAL`).
+
+fd 0 is `/dev/null`, or with `wl run -i` and in a live environment a
+pipe whose reads ask the VMM (`READ`; `FIONREAD` on it is `ENOTTY`); the
+whole VM waits for the answer, so nothing runs meanwhile and the run
+doesn't depend on when input comes (poll says it is always readable). 1
+and 2 write to the VMM's `STDOUT` and `STDERR`, kept apart as `docker
+run` keeps them, each like a pipe, as without `-t`.
+
 `sendfile`, `splice`, and `copy_file_range` (cp tries it first) copy
-between fds as a read and a write (GNU grep
-drains its input into `/dev/null` with `splice`): a file's position moves
-by what was written, and a read takes no more than a pipe or socket out
-has room for. `readv` and `writev`
-take the buffers in turn and stop at a short
-transfer, as Linux does: a socket takes what it can, and the program
-writes the rest. A named pipe (`mknod`, `mkfifo`: valgrind's vgdb) is
-a node holding a pipe, whose opening gives one of its ends
-(`pipe::open_fifo`). Opening doesn't wait for the other end as Linux's
-does, but until a writer has opened a read waits rather than ending,
-and until a reader has a write goes in rather than failing. A new pipe
-starts once both ends have opened and all have closed, as on Linux, and
-not before: a writer done before the reader opens (`echo hi > p & cat
-p`) leaves what it wrote, then the end, as Linux's waiting open would.
-`mknod` makes nothing else but empty files. A pipe (`fs/pipe.rs`) holds 64 KiB, as Linux's (`pipe::CAPACITY`): a
+between fds as a read and a write (GNU grep drains its input into
+`/dev/null` with `splice`): a file's position moves by what was written,
+and a read takes no more than a pipe or socket out has room for. `readv`
+and `writev` take the buffers in turn and stop at a short transfer, as
+Linux does: a socket takes what it can, and the program writes the rest.
+
+A named pipe (`mknod`, `mkfifo`: valgrind's vgdb) is a node holding a
+pipe, whose opening gives one of its ends (`pipe::open_fifo`). Opening
+doesn't wait for the other end as Linux's does, but until a writer has
+opened a read waits rather than ending, and until a reader has a write
+goes in rather than failing. A new pipe starts once both ends have
+opened and all have closed, as on Linux, and not before: a writer done
+before the reader opens (`echo hi > p & cat p`) leaves what it wrote,
+then the end, as Linux's waiting open would. `mknod` makes nothing else
+but empty files.
+
+A pipe (`fs/pipe.rs`) holds 64 KiB, as Linux's (`pipe::CAPACITY`): a
 write of up to 4 KiB goes in whole or waits for room (`EAGAIN` with
-`O_NONBLOCK` or `MSG_DONTWAIT`), a larger one takes what fits; unbounded, a writer running
-ahead of its reader filled memory, and `yes | head` never let `head` run
-(the scheduler switches only when a thread blocks). Writing with no
-readers left is `EPIPE` and SIGPIPE to the writer (`signal::sigpipe`; a
-`send` with `MSG_NOSIGNAL` on an internet socket gets none, on a
-socketpair one still); a read blocks while the pipe
-is empty and has writers (or fails with `EAGAIN` with `O_NONBLOCK`, set at
-open, by `fcntl`, or by `ioctl(FIONBIO)`); `ioctl(FIONREAD)` says how
-much a read would get from a pipe (the JDK's `available()` asks), and
-is `ENOTTY` for anything else (glibc's resolver asks a UDP socket, and
-copes; an answer of 0 broke it). `ioctl(FIOASYNC)` and `fcntl(F_SETOWN)`
-succeed, though no SIGIO ever comes (nginx's master spawns no worker
-without them). `ioctl` says nothing is a terminal. A
-`socketpair` (Unix, stream or seqpacket) is two pipes, one each way: an
-end (a `Stream`) reads one buffer and writes the other, where a pipe's
-read end has only the first and its write end only the second. A
-socketpair's pipe also keeps each write as a message (`pipe::Pipe::socket`):
-its length, the files it passed (`SCM_RIGHTS`, from `sendmsg`'s control
-messages), and the sender's pid, uid, and gid. `recvmsg` gives a
-message's files with its first byte, each a new fd, as control messages,
-and the sender's credentials (`SCM_CREDENTIALS`) if the reading end set
-`SO_PASSCRED`; what doesn't fit in the control buffer is dropped,
-`MSG_CTRUNC`. A stream read goes on through messages but stops before
-one with files, or another sender's if credentials are asked for; a
-seqpacket read takes one message and drops the rest of it, and a
-seqpacket write goes in whole. Python's multiprocessing, PyTorch's
+`O_NONBLOCK` or `MSG_DONTWAIT`), a larger one takes what fits;
+unbounded, a writer running ahead of its reader filled memory, and
+`yes | head` never let `head` run (the scheduler switches only when a thread
+blocks). Writing with no readers left is `EPIPE` and SIGPIPE to the
+writer (`signal::sigpipe`; a `send` with `MSG_NOSIGNAL` on an internet
+socket gets none, on a socketpair one still); a read blocks while the
+pipe is empty and has writers (or fails with `EAGAIN` with `O_NONBLOCK`,
+set at open, by `fcntl`, or by `ioctl(FIONBIO)`); `ioctl(FIONREAD)` says
+how much a read would get from a pipe (the JDK's `available()` asks),
+and is `ENOTTY` for anything else (glibc's resolver asks a UDP socket,
+and copes; an answer of 0 broke it). `ioctl(FIOASYNC)` and
+`fcntl(F_SETOWN)` succeed, though no SIGIO ever comes (nginx's master
+spawns no worker without them). `ioctl` says nothing is a terminal.
+
+A `socketpair` (Unix, stream or seqpacket) is two pipes, one each way:
+an end (a `Stream`) reads one buffer and writes the other, where a
+pipe's read end has only the first and its write end only the second. A
+socketpair's pipe also keeps each write as a message
+(`pipe::Pipe::socket`): its length, the files it passed (`SCM_RIGHTS`,
+from `sendmsg`'s control messages), and the sender's pid, uid, and gid.
+`recvmsg` gives a message's files with its first byte, each a new fd, as
+control messages, and the sender's credentials (`SCM_CREDENTIALS`) if
+the reading end set `SO_PASSCRED`; what doesn't fit in the control
+buffer is dropped, `MSG_CTRUNC`. A stream read goes on through messages
+but stops before one with files, or another sender's if credentials are
+asked for; a seqpacket read takes one message and drops the rest of it,
+and a seqpacket write goes in whole. Python's multiprocessing, PyTorch's
 DataLoader, and headless Chrome's processes pass fds so (Chrome finds a
 zygote child's pid in its credentials). `getsockname`, `getpeername`,
 and `getsockopt(SO_TYPE)` answer for an unnamed Unix stream socket
 (Python's asyncio wraps its self-pipe's ends as sockets, and asks);
 `setsockopt` keeps only `SO_PASSCRED`, and `shutdown` drops the end's
-halves it names, as a loopback stream's. Some answers are fixed: `flock` and `fcntl`'s record
-locks always succeed (one environment, few contenders; `F_GETLK` finds
-nothing in the way), but a write lock on a file open only to read, or a
-read lock on one open only to write, is `EBADF`, as on Linux (SQLite,
-closing a read-only connection, deletes the WAL when it gets the lock), `statfs` describes a tmpfs, `fallocate` is
-unsupported (callers fall back), and `utimensat` sets the modification
-time and fails on a missing file (busybox's `touch` creates one then). A
-node keeps one time, in nanoseconds (stat's atime and ctime say the
-same): set when it is made, written, or truncated, or for a directory
-when a name is created, linked, renamed, or unlinked. Without it, `git status` missed a
-same-size edit (its index trusts the times) and `make` rebuilt nothing;
-nanoseconds because virtual time moves slowly (a session can sit within
-one second), and build tools compare to the nanosecond. A file's blocks are
-counted as a disk allocates them, in 4 KiB (a symlink, none), so
-`ls -l`'s total is as docker's. `statx` is `stat` in
-its form. `fchdir` is as Linux's, and `close_range` closes (its flags aren't there). `chown` and `chmod` (and `fchmodat2`, which glibc tries first, and which takes
-`AT_EMPTY_PATH` for an fd itself; a symlink's target changes even with
-`AT_SYMLINK_NOFOLLOW`) change the
-node as for root, with no permission checks (none are made anywhere,
-but on changing ids, and `access(X_OK)`, which fails on a file with no
-execute bit). A thread has a user and a group id, each real,
-effective, and saved, and supplementary groups (root at first, copied by
-`clone`); the set*id calls follow Linux's rules, so a process that drops
-root can switch back only while an id it kept is 0 (apt drops to `_apt`
-and checks that it can't). Files are still created as root. `/proc/self/exe` is a symlink to the running
-program's file, by the path exec found it at, made absolute, with a
-symlink at its end followed to the file ($ORIGIN in a venv's python's
-RPATH is the real python's directory).
-`/proc/self/fd/N` is fd N's file, opened again (a pipe's end is the
-same end: bash's `<(...)` hands a pipe on as `/dev/fd/N`), and `/dev/fd`,
-`/dev/stdin`, `/dev/stdout`, and `/dev/stderr` are links into it.
-`readlink` of `/proc/self/fd/N` gives the file's path (by `fs::path_of`)
-or, for a nameless one, its kind and inode (`pipe:[ino]`, `socket:[ino]`,
-`anon_inode:[ino]`; an opened FIFO is a pipe), as Linux's link does
-(systemd finds an fd's path so), though `lstat` sees the file; `/proc/self/fd` can't be opened (ENOTDIR).
-`/proc/self/task` is a directory with only a link count, 2 and one per
-thread of the process (`proc::threads`), as Linux's: Chrome's sandbox
-checks a process is single-threaded so; it lists no entries.
-`/proc/self/maps`, opened, is a file made then from the address space
-(`mm::maps`: each mapping, its permissions, offset, and file, by
-`fs::path_of`, which names a file whose first name is gone `(deleted)`;
-glibc finds the main thread's stack there, GraalVM's native images their
-heap).
-Those are the only files in `/proc`. `renameat2` takes `RENAME_NOREPLACE` (uv installs
-so); neither it nor `rename` moves a directory under itself (EINVAL).
+halves it names, as a loopback stream's.
 
-`fs/poll.rs` has readiness: a pipe's or socketpair's end is readable with
-data or no writers left and writable with 4 KiB of room or no readers left (`EPIPE`), an eventfd (a
-counter) readable with a count, an internet socket as the network section
-says, everything else always. `ppoll`, `poll` (x86-64's, with a timeout
-in ms), `pselect6`, `select` (x86-64's, with a timeval; neither writes back
-the time left), and `epoll_pwait` report it, and wait (blocking, with a timeout in
-virtual time) when nothing is ready; epoll's `EPOLLET` entries report
-what became ready since their last look, or all that is ready if anything
+Some answers are fixed: `flock` and `fcntl`'s record locks always
+succeed (one environment, few contenders; `F_GETLK` finds nothing in the
+way), but a write lock on a file open only to read, or a read lock on
+one open only to write, is `EBADF`, as on Linux (SQLite, closing a
+read-only connection, deletes the WAL when it gets the lock), `statfs`
+describes a tmpfs, `fallocate` is unsupported (callers fall back), and
+`utimensat` sets the modification time and fails on a missing file
+(busybox's `touch` creates one then).
+
+A node keeps one time, in nanoseconds (stat's atime and ctime say the
+same): set when it is made, written, or truncated, or for a directory
+when a name is created, linked, renamed, or unlinked. Without it, `git
+status` missed a same-size edit (its index trusts the times) and `make`
+rebuilt nothing; nanoseconds because virtual time moves slowly (a
+session can sit within one second), and build tools compare to the
+nanosecond. A file's blocks are counted as a disk allocates them, in 4
+KiB (a symlink, none), so `ls -l`'s total is as docker's. `statx` is
+`stat` in its form. `fchdir` is as Linux's, and `close_range` closes
+(its flags aren't there). `chown` and `chmod` (and `fchmodat2`, which
+glibc tries first, and which takes `AT_EMPTY_PATH` for an fd itself; a
+symlink's target changes even with `AT_SYMLINK_NOFOLLOW`) change the
+node as for root, with no permission checks (none are made anywhere, but
+on changing ids, and `access(X_OK)`, which fails on a file with no
+execute bit). Files are created as root, whatever ids a process took
+(`processes.md`).
+
+`/proc/self/exe` is a symlink to the running program's file, by the path
+exec found it at, made absolute, with a symlink at its end followed to
+the file ($ORIGIN in a venv's python's RPATH is the real python's
+directory). `/proc/self/fd/N` is fd N's file, opened again (a pipe's end
+is the same end: bash's `<(...)` hands a pipe on as `/dev/fd/N`), and
+`/dev/fd`, `/dev/stdin`, `/dev/stdout`, and `/dev/stderr` are links into
+it. `readlink` of `/proc/self/fd/N` gives the file's path (by
+`fs::path_of`) or, for a nameless one, its kind and inode (`pipe:[ino]`,
+`socket:[ino]`, `anon_inode:[ino]`; an opened FIFO is a pipe), as
+Linux's link does (systemd finds an fd's path so), though `lstat` sees
+the file; `/proc/self/fd` can't be opened (ENOTDIR). `/proc/self/task`
+is a directory with only a link count, 2 and one per thread of the
+process (`proc::threads`), as Linux's: Chrome's sandbox checks a process
+is single-threaded so; it lists no entries. `/proc/self/maps`, opened,
+is a file made then from the address space (`mm::maps`: each mapping,
+its permissions, offset, and file, by `fs::path_of`, which names a file
+whose first name is gone `(deleted)`; glibc finds the main thread's
+stack there, GraalVM's native images their heap). Those are the only
+files in `/proc`. `renameat2` takes `RENAME_NOREPLACE` (uv installs so);
+neither it nor `rename` moves a directory under itself (EINVAL).
+
+`fs/poll.rs` has readiness: a pipe's or socketpair's end is readable
+with data or no writers left and writable with 4 KiB of room or no
+readers left (`EPIPE`), an eventfd (a counter) readable with a count, an
+internet socket as `network.md` says, everything else always.
+`ppoll`, `poll` (x86-64's, with a timeout in ms), `pselect6`, `select`
+(x86-64's, with a timeval; neither writes back the time left), and
+`epoll_pwait` report it, and wait (blocking, with a timeout in virtual
+time) when nothing is ready; epoll's `EPOLLET` entries report what
+became ready since their last look, or all that is ready if anything
 that may unblock a thread happened since (`proc::notify`). On Linux each
-new event is an edge, even on a file already ready (mio's waker writes an
-eventfd it never reads, and tokio programs slept through it to their
+new event is an edge, even on a file already ready (mio's waker writes
+an eventfd it never reads, and tokio programs slept through it to their
 timeouts); this reports more edges than Linux, never fewer.
+
 `EPOLLONESHOT` entries report once. An entry holds its file weakly: once
 the file is closed for good it is gone, so its fd, reused, can be added
 again.
