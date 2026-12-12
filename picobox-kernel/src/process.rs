@@ -14,7 +14,6 @@
 //! - Whom a process acts as: its user and group ids.
 
 use crate::arch::{Context, Regs};
-use crate::fs::Vnode;
 use crate::pty::Pty;
 use crate::sched::{self, BLOCK, Key, Run, ThreadSched, futex_key, futex_wake, unpark};
 use crate::signal::{self, AltStack, ProcessSignals, ThreadSignals};
@@ -247,7 +246,7 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
         return Err(EINVAL);
     }
     // As arch_prctl's: the switch's wrmsr would fault on a non-canonical base.
-    if has(CLONE_SETTLS) && tls >= crate::arch::TASK_SIZE_MAX {
+    if has(CLONE_SETTLS) && tls >= crate::mm::TASK_SIZE_MAX {
         return Err(EPERM);
     }
     let exit_signal = flags as u32 & CSIGNAL;
@@ -621,6 +620,36 @@ pub fn prctl(option: u64, arg: u64) -> Result<u64> {
     }
 }
 
+/// arch_prctl's code for gs's base (Linux's asm/prctl.h; linux-raw-sys
+/// has only ARCH_SET_FS).
+const ARCH_SET_GS: u32 = 0x1001;
+const ARCH_GET_GS: u32 = 0x1004;
+
+/// Setting the TLS pointer (fs's base), or gs's base (Thunderbird's
+/// wasm2c sandboxes point it at their memory). Kept in the thread's `arch`
+/// too: with CR4.FSGSBASE off, only this and clone set them, so a switch
+/// needn't read them back.
+pub fn arch_prctl(arch: &mut Context, code: u64, addr: u64) -> Result<u64> {
+    // Wine's exception path reads gs's base back, into `addr`.
+    if code as u32 == ARCH_GET_GS {
+        user::write_struct(addr, &arch.gs_base)?;
+        return Ok(0);
+    }
+    let base = match code as u32 {
+        ARCH_SET_FS => &mut arch.fs_base,
+        ARCH_SET_GS => &mut arch.gs_base,
+        _ => return Err(missing!(EINVAL, "arch_prctl {code:#x}")),
+    };
+    // Past the program's half, as Linux refuses it: a non-canonical base
+    // would fault our wrmsr.
+    if addr >= mm::TASK_SIZE_MAX {
+        return Err(EPERM);
+    }
+    *base = addr;
+    arch.write_bases();
+    Ok(0)
+}
+
 /// A container's root's capabilities, Docker's defaults but CAP_NET_RAW
 /// (a raw socket is missing), effective and permitted, and the bounding
 /// set (/proc/<pid>/status's CapBnd).
@@ -731,19 +760,4 @@ fn set_ids(kind: IdKind, new: [Option<u32>; 3]) -> Result<u64> {
 pub fn ucred() -> ucred {
     let p = process();
     ucred { pid: p.pid, uid: p.cred.euid, gid: p.cred.egid }
-}
-
-/// After execve of `vnode`: a set-user-ID program runs as the file's owner
-/// (sudo checks it is root), and the saved uid is the effective one, as
-/// POSIX's exec has it. A set-group-ID program's group isn't taken.
-pub fn exec_ids(vnode: &Vnode) {
-    let perm = vnode.perm();
-    if perm.mode & (S_ISGID | S_IXGRP) == (S_ISGID | S_IXGRP) {
-        missing!("set-group-ID exec (not taken)");
-    }
-    let cred = &mut process().cred;
-    if perm.mode & S_ISUID != 0 {
-        cred.euid = perm.uid;
-    }
-    cred.suid = cred.euid;
 }

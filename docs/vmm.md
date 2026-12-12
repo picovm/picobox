@@ -97,7 +97,7 @@ wrapper (fork and stdio in pbox.rs and
 env/, perf, signals, and KVM_SET_SIGNAL_MASK on the vCPU's fd in profile.rs,
 `getrusage` and KVM_GET_STATS_FD on the vCPU's fd in stat.rs), a new fd taken as owned, the
 checkpoint's `Cpu` as bytes, the metadata's `Tree::at`, build.rs's ELF
-headers. env/'s 16 (start.rs 8, server.rs 5, client.rs 3): three forks
+headers. env/'s 16 (start.rs 8, server.rs 4, client.rs 3, mod.rs 1): three forks
 (relying on the server being one thread, so the child has every lock as
 it was), the child's `setsid` and `dup2` onto stdio (std's handles go on
 using fds 0-2, now /dev/null), SIGCHLD ignored, the inherited fds'

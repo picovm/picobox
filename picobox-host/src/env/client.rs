@@ -3,7 +3,7 @@
 
 use super::list::{Status, listed, remove_with_record};
 use super::protocol::{self, Ask, Exited, MOST_STDIN, Reply, message, read_message};
-use super::server::readable;
+use super::{name_of, readable};
 use picobox_init::{HEAD, STDIN, head};
 use std::ffi::OsStr;
 use std::fs;
@@ -190,11 +190,6 @@ impl Snapshot {
     pub fn stop(&self) -> io::Result<()> {
         stop(&self.socket)
     }
-}
-
-/// The name of the environment or snapshot whose API socket is `socket`.
-pub(super) fn name_of(socket: &Path) -> &str {
-    socket.file_stem().unwrap().to_str().unwrap()
 }
 
 /// `copies` new environments from the environment or snapshot at `socket`,

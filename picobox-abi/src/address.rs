@@ -1,6 +1,5 @@
 //! Internet addresses, as sockaddrs.
 
-use crate::SOCKADDR_IN6_SIZE;
 use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 /// A sockaddr's family (its first two bytes), and where an internet one's
@@ -11,6 +10,7 @@ const SIN_PORT: usize = 2;
 const SIN_ADDR: usize = 4;
 const SIN6_ADDR: usize = 8;
 const SOCKADDR_IN_SIZE: usize = 16;
+pub const SOCKADDR_IN6_SIZE: usize = 28;
 
 /// What a sockaddr_in or sockaddr_in6 says, or None (another family, or
 /// shorter than Linux takes: a sockaddr_in6 may leave out its scope id).

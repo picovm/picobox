@@ -8,6 +8,7 @@
 //! Sections, in order:
 //! - What every file shares: `Unchecked`, `Result`.
 //! - Boot and the syscalls: `kmain`, and the syscall table by subsystem.
+//! - Exceptions: `handle_exception`, which arch.rs's entry calls.
 
 #![no_std]
 #![feature(default_field_values)] // a state static's fields say their start
@@ -117,7 +118,7 @@ extern "C" fn kmain() -> ! {
     time::init_clock(boot.boot_time_ns);
     // SAFETY: the image's metadata is at META, whole, and never written
     // while the run lasts.
-    let meta = unsafe { picobox_image::meta::Meta::at(paging::phys(picobox_abi::META)) };
+    let meta = unsafe { picobox_image::meta::Meta::at(arch::phys(picobox_abi::META)) };
     frame::init(boot.ram);
     heap::init();
     // Copied before the first call, which writes over the boot block.
@@ -169,7 +170,7 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_mincore => mm::mincore(a0, a1, a2),
         __NR_msync => Ok(0), // nothing to persist
 
-        // Processes: process.rs, exec.rs, arch.rs, sched.rs, signal.rs
+        // Processes: process.rs, exec.rs, sched.rs, signal.rs
         __NR_clone => process::clone(regs, a0 & process::CLONE_LEGACY_FLAGS, a1, a2, a3, a4),
         __NR_clone3 => process::clone3(regs, a0, a1),
         __NR_fork => process::clone(regs, SIGCHLD as u64, 0, 0, 0, 0),
@@ -189,7 +190,7 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_getsid => process::getpgid(a0),
         __NR_setpgid => process::setpgid(a0, a1),
         __NR_setsid => process::setsid(),
-        __NR_arch_prctl => arch::arch_prctl(&mut process::current().arch, a0, a1),
+        __NR_arch_prctl => process::arch_prctl(&mut process::current().arch, a0, a1),
         // PTRACE_TRACEME succeeds, as there is no tracer: anti-debugging
         // checks read its failure as a debugger. Tracing another process
         // isn't supported.
@@ -389,4 +390,107 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         // Programs often try one and fall back.
         nr => Err(missing!(ENOSYS, "syscall {nr}")),
     }
+}
+
+// ## Exceptions
+
+const DIVIDE_ERROR: u64 = 0;
+const DEBUG: u64 = 1;
+const INVALID_OPCODE: u64 = 6;
+const STACK_SEGMENT: u64 = 12;
+const GENERAL_PROTECTION: u64 = 13;
+pub const PAGE_FAULT: u64 = 14;
+/// x87 (#MF, with CR0.NE) and SSE (#XM, with CR4.OSXMMEXCPT) exceptions
+/// a program unmasked (feenableexcept).
+const X87_FPU: u64 = 16;
+const SIMD_FP: u64 = 19;
+/// A page fault's error code: the page was present (a protection fault);
+/// the access was a write.
+const PF_PROT: u64 = 1 << 0;
+const PF_WRITE: u64 = 1 << 1;
+/// rdtsc and rdtscp, which fault in user mode (CR4.TSD) and are emulated;
+/// rdtscp also gives the CPU's number in ecx.
+const RDTSC: [u8; 2] = [0x0f, 0x31];
+const RDTSCP: [u8; 3] = [0x0f, 0x01, 0xf9];
+/// int 0x80, Linux's 32-bit syscall entry, a general-protection fault here.
+const INT_80: [u8; 2] = [0xcd, 0x80];
+
+extern "C" fn handle_exception(regs: &mut Regs) {
+    let cr2: u64;
+    // SAFETY: reads a register (the faulting address), no memory.
+    unsafe { core::arch::asm!("mov {}, cr2", out(reg) cr2) };
+    // One `page_fault` refuses during a syscall (the kernel's, as no program
+    // code runs then) or `user::on_its_own`, in the program's half, is
+    // absorbed (`user::absorb`).
+    let write = regs.error & PF_WRITE != 0;
+    let paged = (regs.vector == PAGE_FAULT).then(|| mm::page_fault(cr2, write));
+    // RAM can't hold the page: in a syscall, which can't be abandoned half
+    // done, or for pid 1, whose end is the run's, the run ends as before.
+    if paged == Some(Err(SIGKILL)) {
+        let pid_1 = process::process().pid == 1;
+        if !regs.in_user_mode() || pid_1 {
+            frame::out_of_memory();
+        }
+    }
+    let absorbed = matches!(paged, Some(Err(_))) && user::absorb(cr2);
+    if paged == Some(Ok(())) || absorbed {
+        return;
+    }
+    if regs.in_user_mode() {
+        // rdtsc and rdtscp in user mode fault (CR4.TSD); they read virtual
+        // time instead. glibc's ld.so uses rdtsc at startup. An int 0x80
+        // faults too, and is logged.
+        if regs.vector == GENERAL_PROTECTION {
+            // The faulting instruction's bytes; both instructions answer in
+            // edx:eax, and the program goes on after it.
+            let code = user::read_if_mapped::<[u8; 3]>(regs.rip).unwrap_or_default();
+            let len = if code.starts_with(&RDTSC) {
+                RDTSC.len()
+            } else if code == RDTSCP {
+                regs.rcx = 0; // TSC_AUX: CPU 0
+                RDTSCP.len()
+            } else {
+                0
+            };
+            if len > 0 {
+                let ns = time::tsc();
+                (regs.rax, regs.rdx) = (ns & 0xffff_ffff, ns >> 32);
+                regs.rip += len as u64;
+                return sched::rdtsc_done(regs);
+            }
+            if code.starts_with(&INT_80) {
+                missing!("int 0x80 from 64-bit code (SIGSEGV)");
+            }
+        }
+        // Other faults in the program are signals: its handler runs (the JVM
+        // reads address 0 for its null checks), or the process ends.
+        let signal = match regs.vector {
+            DIVIDE_ERROR => Some((SIGFPE, FPE_INTDIV, regs.rip)),
+            // Linux's code names the first unmasked flag; "unknown" is enough
+            // for a program that unmasked one.
+            X87_FPU | SIMD_FP => Some((SIGFPE, FPE_FLTUNK, regs.rip)),
+            DEBUG => Some((SIGTRAP, TRAP_TRACE, regs.rip)), // the trap flag (popf, sigreturn)
+            arch::BREAKPOINT => Some((SIGTRAP, SI_KERNEL, 0)), // int3: Linux's code and address
+            INVALID_OPCODE => {
+                // Logged: RDRAND, which Intel's KVM traps, must not pass unnoticed.
+                missing!("an undefined instruction (SIGILL)");
+                Some((SIGILL, ILL_ILLOPN, regs.rip))
+            }
+            STACK_SEGMENT => Some((SIGBUS, SI_KERNEL, 0)), // a stack pointer not canonical
+            GENERAL_PROTECTION => Some((SIGSEGV, SI_KERNEL, 0)),
+            PAGE_FAULT if paged == Some(Err(SIGBUS)) => Some((SIGBUS, BUS_ADRERR, cr2)),
+            PAGE_FAULT if paged == Some(Err(SIGKILL)) => Some((SIGKILL, SI_KERNEL, 0)),
+            PAGE_FAULT if regs.error & PF_PROT == 0 => Some((SIGSEGV, SEGV_MAPERR, cr2)),
+            PAGE_FAULT => Some((SIGSEGV, SEGV_ACCERR, cr2)),
+            _ => None,
+        };
+        if let Some((sig, code, addr)) = signal {
+            return signal::fault(sig, code, addr, regs);
+        }
+    }
+    let mode = if regs.in_user_mode() { "user" } else { "kernel" };
+    panic!(
+        "exception {} in {mode} mode at rip={:#x}, error code {:#x}, cr2={cr2:#x}",
+        regs.vector, regs.rip, regs.error
+    );
 }

@@ -10,10 +10,9 @@
 //! - Address spaces and VMAs: `Mm`, `Map`, fork, exec's new space, the VMA
 //!   list.
 //! - The mapping syscalls: `brk`, `mmap`, `munmap`, `mremap`, `mprotect`,
-//!   `madvise`, `mincore`, and /proc/self/maps.
+//!   `madvise`, `mincore`.
 //! - Page faults.
 
-use crate::arch::TASK_SIZE_MAX;
 use crate::frame::{self, PAGE};
 use crate::fs::{Body, VnodeRef, new_vnode};
 use crate::{Result, Unchecked, paging, user};
@@ -31,14 +30,16 @@ pub const PIE_BASE: u64 = 0x5555_5555_4000;
 pub const STACK_TOP: u64 = 0x7fff_ffff_f000;
 pub const STACK_SIZE: u64 = 8 << 20;
 pub const MMAP_TOP: u64 = STACK_TOP - STACK_SIZE;
+/// Linux's highest user address plus one, less a guard page.
+pub const TASK_SIZE_MAX: u64 = (1 << 47) - PAGE;
 const RW: u32 = PROT_READ | PROT_WRITE;
 
 #[derive(Clone)]
-struct Vma {
-    start: u64,
-    end: u64,
-    prot: u32,
-    map: Map,
+pub(crate) struct Vma {
+    pub(crate) start: u64,
+    pub(crate) end: u64,
+    pub(crate) prot: u32,
+    pub(crate) map: Map,
 }
 
 /// What a VMA maps: a file through its vnode, at `offset` in it.
@@ -66,7 +67,7 @@ impl Map {
         Map::Private { vnode, offset, extent }
     }
 
-    fn is_shared(&self) -> bool {
+    pub fn is_shared(&self) -> bool {
         matches!(self, Map::Shared { .. })
     }
 }
@@ -85,7 +86,7 @@ pub struct Mm {
     pub(crate) exe: Rc<crate::fs::Program>,
     pub(crate) argv: Rc<Vec<Vec<u8>>>,
     /// Sorted, non-overlapping.
-    vmas: Vec<Vma>,
+    pub(crate) vmas: Vec<Vma>,
     start_brk: u64,
     brk: u64,
 }
@@ -431,37 +432,6 @@ pub fn set_brk(end: u64) {
     let mm = mm();
     mm.start_brk = end.next_multiple_of(PAGE);
     mm.brk = mm.start_brk;
-}
-
-/// /proc/self/maps's lines: each mapping, its permissions, and its file.
-pub fn maps() -> Vec<u8> {
-    let mut out = Vec::new();
-    // The last file's path: a library's segments are mappings of one file
-    // in a row, so its path is found once.
-    let mut last: Option<(&VnodeRef, Vec<u8>)> = None;
-    for v in &mm().vmas {
-        let bit = |b: u32, c: char| if v.prot & b != 0 { c } else { '-' };
-        let (r, w, x) = (bit(PROT_READ, 'r'), bit(PROT_WRITE, 'w'), bit(PROT_EXEC, 'x'));
-        let (off, ino, path): (u64, u64, &[u8]) = match &v.map {
-            Map::Anon if v.end == STACK_TOP => (0, 0, b"[stack]"),
-            Map::Anon => (0, 0, b""),
-            Map::Private { vnode, offset, .. } | Map::Shared { vnode, offset, .. } => {
-                let path = match last.take() {
-                    Some((file, path)) if Rc::ptr_eq(file, vnode) => path,
-                    _ if crate::fs::has_name(vnode) => crate::fs::path_of(vnode),
-                    // A file with no name in the tree is shared anonymous
-                    // memory's (never named), and Linux names it so.
-                    _ => b"/dev/zero (deleted)".to_vec(),
-                };
-                (*offset, vnode.borrow().ino, &last.insert((vnode, path)).1)
-            }
-        };
-        let s = if v.map.is_shared() { 's' } else { 'p' };
-        let (start, end) = (v.start, v.end);
-        let line = alloc::format!("{start:x}-{end:x} {r}{w}{x}{s} {off:08x} 00:00 {ino} ");
-        out.extend(line.bytes().chain(path.iter().copied()).chain(*b"\n"));
-    }
-    out
 }
 
 /// The end of [addr, addr + len) in whole pages; `addr` must start one,

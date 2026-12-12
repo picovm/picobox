@@ -4,6 +4,7 @@
 
 use super::client::{Env, Snapshot};
 use super::list::{listed, listen_with_record, remove_with_record};
+use super::private_file;
 use super::server::{Held, Served, Server, exit, hold, serve};
 use crate::checkpoint;
 use crate::journal::{self, Header, Parent};
@@ -23,14 +24,6 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process;
-
-/// A new file at `path` (emptied if there) that only its owner reads,
-/// whatever the umask: a journal, which holds all that came
-/// in (a password written through `pbox exec -i` too).
-pub(super) fn private_file(path: impl AsRef<Path>) -> io::Result<File> {
-    use std::os::unix::fs::OpenOptionsExt;
-    File::options().write(true).create(true).truncate(true).mode(0o600).open(path)
-}
 
 /// Where an environment's servers are on the host (`Options::addr`).
 #[derive(Default, Clone, Copy)]

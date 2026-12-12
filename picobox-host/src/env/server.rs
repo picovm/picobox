@@ -1,10 +1,10 @@
 //! The server of a live environment's API socket, and its forked
 //! children's: a copy's, a snapshot's, and a checkpoint's.
 
-use super::client::name_of;
 use super::list::{listen_with_record, remove_with_record};
 use super::protocol::{self, Ask, MOST_STDIN, Reply, message, read_message};
-use super::start::{free_address, private_file, random_hex};
+use super::start::{free_address, random_hex};
+use super::{doing_of, name_of, private_file, readable};
 use crate::checkpoint;
 use crate::profile;
 use crate::record::Record;
@@ -231,7 +231,7 @@ impl Server {
                     let open = || profile::timed_counter(profile::INSTRUCTIONS).ok();
                     let counter = counted.then(open);
                     self.give(&message(kind, &payload));
-                    let argv = protocol::argv(&payload);
+                    let argv = crate::argv(&payload);
                     self.note(json!({"argv": argv, "started": now(), "at": self.at}));
                     self.command =
                         Command::For { client, wait, writing: true, feeding: false, counter };
@@ -318,19 +318,6 @@ impl Server {
         }
         self.command.watch()
     }
-}
-
-/// Where what environment `name` runs is written, for people to see,
-/// never its guest's (docs/running.md, "What an environment has run"):
-/// the data directory `data`'s `recordings/<name>.doing`, JSON lines:
-/// its journal and a copy's parent first, then each command's start, `{"argv", "started",
-/// "at"}`, and end, `{"code", "ended", "after"}` (seconds since 1970,
-/// journal indexes, its exit code). Appended, so a reader sees whole
-/// lines but perhaps the last. A file, not a request: a request would
-/// wake the guest, into its journal. A recorded environment's stays once
-/// it is gone (`remove_with_record`), its recording's.
-pub fn doing_of(data: &Path, name: &str) -> PathBuf {
-    data.join("recordings").join(format!("{name}.doing"))
 }
 
 /// Seconds since 1970, to the millisecond.
@@ -746,14 +733,6 @@ fn waits(listener: &UnixListener, owner: Option<&OwnedFd>) -> io::Result<OwnedFd
     let owner = owner.map(|owner| owner.as_raw_fd());
     let fds: Vec<i32> = [Some(listener.as_raw_fd()), owner].into_iter().flatten().collect();
     epoll(&fds, libc::EPOLLIN as u32)
-}
-
-/// Whether `fd` is readable within `ms` milliseconds (-1: waiting as long
-/// as it takes; false if a signal cut the wait short).
-pub fn readable(fd: i32, ms: i32) -> bool {
-    let mut ready = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
-    // SAFETY: one pollfd, `ready`.
-    unsafe { libc::poll(&mut ready, 1, ms) > 0 }
 }
 
 /// `epoll_of`, its -errno an `io::Error`.

@@ -520,7 +520,7 @@ fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) -> bool {
     ucontext[MC_SEGMENTS] = (crate::arch::USER_DS << 48) | crate::arch::USER_CS;
     // A fault's error code, trap number (its vector), and a page fault's
     // address, as Linux's (zeros for a signal sent: a syscall's).
-    let cr2 = if regs.vector == crate::arch::PAGE_FAULT { addr } else { 0 };
+    let cr2 = if regs.vector == crate::PAGE_FAULT { addr } else { 0 };
     ucontext[MC_ERR..][..4].copy_from_slice(&[regs.error, regs.vector, old_mask, cr2]);
     ucontext[MC_FPSTATE] = fp;
     ucontext[UC_SIGMASK] = old_mask;

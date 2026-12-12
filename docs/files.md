@@ -606,7 +606,7 @@ up, is a file of its own (`ProcNode::Maps`), its text made at an open's
 first read (`pseudo::make_maps`), so an open never read makes nothing
 (chromedriver's thread that forks Chrome opens it and closes it
 unread); stat gives it no size before, as Linux's. Read, it is a file made then from the
-address space (`mm::maps`: each mapping, its permissions, offset, and
+address space (`pseudo.rs`'s `maps`: each mapping, its permissions, offset, and
 file, by `fs::path_of`, which names a file whose name in its directory is gone
 `<dir>/(deleted)`, where Linux's is `<dir>/<name> (deleted)`, and shared anonymous memory's, which has none, `/dev/zero
 (deleted)`, as Linux does; glibc finds the main thread's stack there,

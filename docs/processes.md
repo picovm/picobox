@@ -371,7 +371,7 @@ handler, into one, or a new program. sysret needs a canonical rip (one
 that isn't faults in the kernel, on the program's stack, on Intel), and
 rip always is: a rip the program sets that isn't canonical becomes 0,
 where it faults, and the program's half ends a page short of 2^47
-(`arch::TASK_SIZE_MAX`), as Linux's, so the page below 2^47 can't be
+(`mm::TASK_SIZE_MAX`), as Linux's, so the page below 2^47 can't be
 mapped (`ENOMEM`) and no `syscall` returns to 2^47.
 
 `kill` sends a signal to a process or a group (`ESRCH` when none is

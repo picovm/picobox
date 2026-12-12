@@ -6,8 +6,11 @@
 
 use crate::file::{Backing, OpenFileRef, as_vnode, unheld};
 use crate::fs::{self, Body, Dir, Vnode, VnodeRef, new_vnode};
+use crate::mm::{self, Map};
 use crate::time::{GOLDEN, xorshift};
-use crate::{OneCpu, Result, fd, frame, mm, process, time, user};
+use crate::{OneCpu, Result, fd, frame, process, time, user};
+use alloc::rc::Rc;
+use alloc::vec::Vec;
 use core::{cell::Cell, mem::offset_of};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
@@ -231,7 +234,38 @@ pub fn make_maps(file: &VnodeRef) -> Result<()> {
     file.borrow_mut().body = Body::EMPTY_FILE;
     // RAM full (no frame taken): the next read tries again, not an EOF.
     let undo = |_: &_| file.borrow_mut().body = Body::Proc(ProcNode::Maps);
-    fs::write(file, 0, &mm::maps()).map(drop).inspect_err(undo)
+    fs::write(file, 0, &maps()).map(drop).inspect_err(undo)
+}
+
+/// /proc/self/maps's lines: each mapping, its permissions, and its file.
+fn maps() -> Vec<u8> {
+    let mut out = Vec::new();
+    // The last file's path: a library's segments are mappings of one file
+    // in a row, so its path is found once.
+    let mut last: Option<(&VnodeRef, Vec<u8>)> = None;
+    for v in &mm::mm().vmas {
+        let bit = |b: u32, c: char| if v.prot & b != 0 { c } else { '-' };
+        let (r, w, x) = (bit(PROT_READ, 'r'), bit(PROT_WRITE, 'w'), bit(PROT_EXEC, 'x'));
+        let (off, ino, path): (u64, u64, &[u8]) = match &v.map {
+            Map::Anon if v.end == mm::STACK_TOP => (0, 0, b"[stack]"),
+            Map::Anon => (0, 0, b""),
+            Map::Private { vnode, offset, .. } | Map::Shared { vnode, offset, .. } => {
+                let path = match last.take() {
+                    Some((file, path)) if Rc::ptr_eq(file, vnode) => path,
+                    _ if fs::has_name(vnode) => fs::path_of(vnode),
+                    // A file with no name in the tree is shared anonymous
+                    // memory's (never named), and Linux names it so.
+                    _ => b"/dev/zero (deleted)".to_vec(),
+                };
+                (*offset, vnode.borrow().ino, &last.insert((vnode, path)).1)
+            }
+        };
+        let s = if v.map.is_shared() { 's' } else { 'p' };
+        let (start, end) = (v.start, v.end);
+        let line = alloc::format!("{start:x}-{end:x} {r}{w}{x}{s} {off:08x} 00:00 {ino} ");
+        out.extend(line.bytes().chain(path.iter().copied()).chain(*b"\n"));
+    }
+    out
 }
 
 /// A process's directory, as it is listed or looked up.

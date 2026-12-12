@@ -365,10 +365,11 @@ pub fn syscall_done(regs: &mut Regs, ret: Result<u64>) {
     }
 }
 
-/// An emulated rdtsc or rdtscp (arch.rs's): it moved time, as a syscall
-/// does, so it counts toward the slice, and a switch due then is taken as
-/// after a syscall. Whatever moves virtual time goes through the slice: a
-/// thread spinning on rdtsc for another (a timing loop) lets it run.
+/// An emulated rdtsc or rdtscp (main.rs's `handle_exception`'s): it
+/// moved time, as a syscall does, so it counts toward the slice, and a
+/// switch due then is taken as after a syscall. Whatever moves virtual
+/// time goes through the slice: a thread spinning on rdtsc for another (a
+/// timing loop) lets it run.
 pub fn rdtsc_done(regs: &mut Regs) {
     SCHED.syscalls.update(|n| n + 1);
     if switch_due(current()) {

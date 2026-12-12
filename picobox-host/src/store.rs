@@ -301,7 +301,9 @@ pub fn ours(data: &Path) -> Result<Layer, Box<dyn Error>> {
 /// are no image's. Under the names' lock, so nothing gc takes is named
 /// meanwhile (a pull at once fetches again: `pull`); a blob a conversion
 /// holds the lock of (`layer`) stays, and so does what no name reached
-/// before this gc, written within `GRACE`. Returns each path that goes
+/// before this gc, written within `GRACE`. `servers_gone` go too:
+/// environments' and snapshots' files whose servers have gone
+/// (`env::gone`'s, which a bare gc passes). Returns each path that goes
 /// and its size on disk, removed (and the names forgotten) unless
 /// `dry_run`.
 pub fn gc(
@@ -309,6 +311,7 @@ pub fn gc(
     images: &[&str],
     dry_run: bool,
     blobs: bool,
+    servers_gone: Vec<PathBuf>,
 ) -> Result<Vec<(PathBuf, u64)>, Box<dyn Error>> {
     let _lock = lock_names(data)?;
     let mut names = names(data)?;
@@ -365,10 +368,7 @@ pub fn gc(
             sweep(entries, &dirs, &keeps, &mut gone, &mut locks)?;
         }
     }
-    // Environments' and snapshots' files whose servers have gone.
-    if images.is_empty() {
-        gone.extend(crate::env::gone(data)?.into_iter().map(|path| (path, 0)));
-    }
+    gone.extend(servers_gone.into_iter().map(|path| (path, 0)));
     if dry_run {
         return Ok(gone);
     }
@@ -564,7 +564,7 @@ mod tests {
         fs::write(&stale_kernel, b"kernel").unwrap();
         aged(&stale_kernel);
         let swept = |dry_run| {
-            let gone = gc(&data, &[&pinned(&gone)], dry_run, false).unwrap();
+            let gone = gc(&data, &[&pinned(&gone)], dry_run, false, Vec::new()).unwrap();
             let mut gone: Vec<PathBuf> = gone.into_iter().map(|g| g.0).collect();
             gone.sort();
             gone
@@ -580,7 +580,7 @@ mod tests {
         assert!(stale_kernel.exists());
         assert_eq!(resolve(&data, &pinned(&kept)).unwrap(), Some(kept.clone()));
         // A name not there (now `gone`) fails the gc, the names before it kept.
-        assert!(gc(&data, &[&pinned(&kept), &pinned(&gone)], false, false).is_err());
+        assert!(gc(&data, &[&pinned(&kept), &pinned(&gone)], false, false, Vec::new()).is_err());
         assert_eq!(resolve(&data, &pinned(&kept)).unwrap(), Some(kept.clone()));
         // A pull that found a layer here which is then evicted (as pulled
         // and ours) fetches again.
@@ -614,10 +614,13 @@ mod tests {
         let conversion = File::open(blob(&data, &converting)).unwrap();
         conversion.lock().unwrap();
         let paths = |gone: Vec<(PathBuf, u64)>| gone.into_iter().map(|g| g.0).collect::<Vec<_>>();
-        assert_eq!(paths(gc(&data, &[], false, true).unwrap()), [blob(&data, &done)]);
+        assert_eq!(paths(gc(&data, &[], false, true, Vec::new()).unwrap()), [blob(&data, &done)]);
         assert!(complete(&data, &named).unwrap());
         drop(conversion);
-        assert_eq!(paths(gc(&data, &[], false, true).unwrap()), [blob(&data, &converting)]);
+        assert_eq!(
+            paths(gc(&data, &[], false, true, Vec::new()).unwrap()),
+            [blob(&data, &converting)]
+        );
         assert!([&named, &pending, &config].iter().all(|hex| blob(&data, hex).exists()));
         fs::remove_dir_all(&data).unwrap();
     }
@@ -695,15 +698,15 @@ mod tests {
         goes.extend([blob(&data, &unnamed), changeset(&unnamed_blocks), unnamed_blocks, killed]);
         goes.push(stale_kernel);
         goes.sort();
-        assert!(gc(&data, &[], false, false).unwrap().is_empty(), "a young file went");
+        assert!(gc(&data, &[], false, false, Vec::new()).unwrap().is_empty(), "a young file went");
         goes.iter().for_each(|path| aged(path));
         aged(&ours_kernel); // kept however old
         let mut gone: Vec<PathBuf> =
-            gc(&data, &[], true, false).unwrap().into_iter().map(|g| g.0).collect();
+            gc(&data, &[], true, false, Vec::new()).unwrap().into_iter().map(|g| g.0).collect();
         gone.sort();
         assert_eq!(gone, goes);
         assert!(goes.iter().all(|path| path.exists()), "a dry run removes nothing");
-        gc(&data, &[], false, false).unwrap();
+        gc(&data, &[], false, false, Vec::new()).unwrap();
         assert!(goes.iter().all(|path| !path.exists()));
         let kept = [blob(&data, &named), blob(&data, &config), blob(&data, &layer)];
         assert!(kept.iter().all(|path| path.exists()));

@@ -3,7 +3,7 @@
 use core::mem::offset_of;
 use core::net::SocketAddr;
 
-use crate::{inet_addr, inet_addr_exactly, sockaddr};
+use crate::{SOCKADDR_IN6_SIZE, inet_addr, inet_addr_exactly, sockaddr};
 
 // ## The calls
 
@@ -57,7 +57,6 @@ const POLLOUT: u32 = 0x4;
 /// sender: a sockaddr_in6's size).
 pub const MAX_SEND: usize = 256 << 10;
 pub const MAX_RECV: usize = RESPONSE_AREA - RESPONSE_HEAD - SOCKADDR_IN6_SIZE;
-pub const SOCKADDR_IN6_SIZE: usize = 28;
 /// The call area, request and response, is 2 MAX_SEND: as much as
 /// HYPERCALL_AREA holds (memory.rs's assert).
 const RESPONSE_AREA: usize = MAX_SEND - REQUEST_HEAD;

@@ -1,9 +1,9 @@
 //! The kernel heap, a user of RAM's frames: its large blocks are mapped
 //! at HEAP_VIRT. docs/memory.md says why.
 
-use crate::OneCpu;
+use crate::arch::phys;
 use crate::frame::{PAGE, kernel, out_of_memory};
-use crate::paging::{self, phys};
+use crate::{OneCpu, paging};
 use core::alloc::{GlobalAlloc, Layout};
 use core::{cell::Cell, ptr};
 use picobox_abi::{BOOT_PAGE_TABLES, MEMORY_MAX};

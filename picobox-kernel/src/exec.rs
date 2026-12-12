@@ -1,8 +1,8 @@
-//! Starting a program: find it, load its ELF file, and build its initial
-//! stack.
+//! Starting a program: find it, load its ELF file, build its initial
+//! stack, and take a set-user-ID program's ids.
 
-use crate::arch::{Regs, TASK_SIZE_MAX};
-use crate::fs::{self, Body, Program, VnodeRef};
+use crate::arch::Regs;
+use crate::fs::{self, Body, Program, Vnode, VnodeRef};
 use crate::{Result, frame, mm, process, user};
 use alloc::rc::Rc;
 use alloc::vec;
@@ -87,7 +87,7 @@ pub fn exec(path: &[u8], mut argv: Vec<Vec<u8>>, envp: Vec<Vec<u8>>) -> Result<O
     // From the old space, before it goes (`path` is in it).
     process::set_comm(path.rsplit(|&b| b == b'/').next().unwrap());
     mm::new_space(Rc::new(program), argv.clone());
-    process::exec_ids(&elf.vnode.borrow());
+    exec_ids(&elf.vnode.borrow());
     let program = load_elf(&elf, base);
     mm::set_brk(end);
     // A dynamically linked program starts in its interpreter (ld.so),
@@ -96,6 +96,21 @@ pub fn exec(path: &[u8], mut argv: Vec<Vec<u8>>, envp: Vec<Vec<u8>>) -> Result<O
     let entry = ld.map_or(program.entry, |ld| ld.entry);
     let sp = build_stack(&argv, &envp, &execfn, &program, ld_base);
     Ok(Some((entry, sp)))
+}
+
+/// After execve of `vnode`: a set-user-ID program runs as the file's owner
+/// (sudo checks it is root), and the saved uid is the effective one, as
+/// POSIX's exec has it. A set-group-ID program's group isn't taken.
+fn exec_ids(vnode: &Vnode) {
+    let perm = vnode.perm();
+    if perm.mode & (S_ISGID | S_IXGRP) == (S_ISGID | S_IXGRP) {
+        missing!("set-group-ID exec (not taken)");
+    }
+    let cred = &mut process::process().cred;
+    if perm.mode & S_ISUID != 0 {
+        cred.euid = perm.uid;
+    }
+    cred.suid = cred.euid;
 }
 
 /// A NULL-terminated array of strings from the program (argv, envp), or
@@ -190,7 +205,7 @@ fn parse(vnode: VnodeRef) -> Option<Elf> {
 }
 
 /// The struct at `offset` in an ELF file: a header, all integers.
-fn read<T: Copy>(file: &fs::Vnode, offset: u64) -> T {
+fn read<T: Copy>(file: &Vnode, offset: u64) -> T {
     let mut bytes = [0; size_of::<elf64_hdr>()]; // the larger header read (phdr: 56)
     file.read(offset, &mut bytes[..size_of::<T>()]);
     // SAFETY: `T` is an ELF header, integers alone: any bytes (a short
@@ -214,7 +229,7 @@ fn place(elf: &Elf, dyn_at: impl FnOnce(u64) -> Option<u64>) -> Option<(u64, u64
         // refuses: a fault adds to its offset.
         let file_end = ph.p_offset.checked_add(ph.p_filesz);
         let past_files = ph.p_filesz > 0 && file_end.is_none_or(|e| e > i64::MAX as u64);
-        if !aligned || ph.p_filesz > ph.p_memsz || end > TASK_SIZE_MAX || past_files {
+        if !aligned || ph.p_filesz > ph.p_memsz || end > mm::TASK_SIZE_MAX || past_files {
             return None;
         }
         (lo, hi) = (lo.min(ph.p_vaddr), hi.max(end));
@@ -225,7 +240,7 @@ fn place(elf: &Elf, dyn_at: impl FnOnce(u64) -> Option<u64>) -> Option<(u64, u64
         _ => 0, // ET_EXEC (`parse`)
     };
     let end = base.wrapping_add(hi);
-    (end <= TASK_SIZE_MAX).then_some((base, end))
+    (end <= mm::TASK_SIZE_MAX).then_some((base, end))
 }
 
 /// Map each PT_LOAD segment from the file at its address plus `base`

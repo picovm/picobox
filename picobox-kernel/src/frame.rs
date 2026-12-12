@@ -23,7 +23,7 @@
 //! them, which takes back the pages all free (abi's `HUGE_FREE`).
 //! docs/memory.md says why each is so.
 
-use crate::paging::phys;
+use crate::arch::phys;
 use crate::{OneCpu, Unchecked};
 use core::ops::Range;
 use core::{cell::Cell, mem, slice};

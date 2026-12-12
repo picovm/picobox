@@ -301,8 +301,9 @@ harness's `gc <image>` once took a shared store's, 21.3 GiB), so a
 harness's per-image eviction never runs one;
 a bare `pbox gc` also removes the API sockets in `run/` no server
 listens on any more, and the records (`<name>.json`) whose servers have gone
-(a server killed by SIGKILL, as `--end-with`'s are, can't remove its
-own; `running.md`), every step cache in `builds/cache/` but its own
+(`env::gone`'s list, which `pbox gc` hands `store::gc`; a server
+killed by SIGKILL, as `--end-with`'s are, can't remove its own;
+`running.md`), every step cache in `builds/cache/` but its own
 build's (`running.md`), and every kernel in `kernel/` but its own build's.
 Each pbox build that runs writes its kernel there once, about 360 KB
 (`picobox_host::kernel`; 381 of them, 143 MiB, on one store). Removing another build's is safe: a VM keeps its mapping

@@ -314,7 +314,7 @@ const _: () = assert!(size_of::<Slot>() == picobox_abi::VNODE_OF_BYTES as usize)
 /// The tree of `image`, its vnodes' table a slot for each of
 /// its image inodes, every slot `None`.
 pub fn init(image: Meta<'static>) {
-    let table = crate::paging::phys(picobox_abi::VNODE_OF.0).cast();
+    let table = crate::arch::phys(picobox_abi::VNODE_OF.0).cast();
     // SAFETY: the table's room in abi's layout, the kernel's alone, has a
     // slot for each of the most image inodes an image has (picobox-image's
     // `write_meta` refuses more), made only here; zeros are values: a

@@ -2,8 +2,8 @@
 //! their API sockets, and what lists them (`pbox ps`) and finds a dead
 //! server's (`pbox gc`).
 
-use super::client::{name_of, stale};
-use super::server::doing_of;
+use super::client::stale;
+use super::{doing_of, name_of};
 use serde_json::{Value, json};
 use std::fs;
 use std::io;
@@ -157,7 +157,7 @@ pub fn list(data: &Path) -> io::Result<Vec<Status>> {
 /// The API sockets in the data directory `data` no server listens on, and
 /// the records whose servers have gone (`listed`): what `pbox gc` removes,
 /// as a server killed (`--end-with`'s) can't remove its own.
-pub(crate) fn gone(data: &Path) -> io::Result<Vec<PathBuf>> {
+pub fn gone(data: &Path) -> io::Result<Vec<PathBuf>> {
     let Some(entries) = crate::store::if_there(fs::read_dir(data.join("run")))? else {
         return Ok(Vec::new());
     };

@@ -191,7 +191,7 @@ pub fn commands(recorded: &[u8]) -> Vec<(usize, u64, Vec<String>)> {
             if data.first() == Some(&picobox_init::EXEC) =>
         {
             let message = data.get(picobox_init::HEAD..).unwrap_or_default();
-            Some((at, time, crate::env::argv(message)))
+            Some((at, time, crate::argv(message)))
         }
         _ => None,
     };

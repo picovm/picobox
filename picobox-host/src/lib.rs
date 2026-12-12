@@ -21,6 +21,7 @@ pub mod store;
 mod symbols;
 
 use picobox_abi::*;
+use picobox_init::{COUNTS, FLAGS};
 pub use picobox_vmm::live::{Input, Live, Net, Source};
 pub use picobox_vmm::{Exit, Frozen, Ran, Responder, Then, Vm};
 use picobox_vmm::{Image, Mmap};
@@ -126,6 +127,16 @@ pub fn exec_message(flags: u8, cwd: &str, user: &str, argv: &[String], env: &[St
     let len = picobox_init::FLAGS + picobox_init::COUNTS + strings.len();
     let head = picobox_init::head(picobox_init::EXEC, len);
     [&head[..], &[flags], counts.as_flattened(), &strings].concat()
+}
+
+/// The arguments of the EXEC whose payload is `payload` (`exec_message`'s),
+/// for people to read (what `env::doing_of` names).
+pub fn argv(payload: &[u8]) -> Vec<String> {
+    let Some(argc) = payload.get(FLAGS..FLAGS + 4) else { return Vec::new() };
+    let argc = u32::from_le_bytes(argc.try_into().unwrap()) as usize;
+    let strings = payload.get(FLAGS + COUNTS..).unwrap_or_default().split(|&b| b == 0);
+    // After the directory and the user.
+    strings.skip(2).take(argc).map(|s| String::from_utf8_lossy(s).into_owned()).collect()
 }
 
 /// A fresh VM, with our kernel, to do `run` on an image's files `layers`

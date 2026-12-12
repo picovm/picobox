@@ -7,8 +7,7 @@
 //! - The program's memory, as syscalls read and write it.
 //! - Absorbed faults: a syscall's fault at a bad address, then EFAULT.
 
-use crate::arch::TASK_SIZE_MAX;
-use crate::mm::mm;
+use crate::mm::{TASK_SIZE_MAX, mm};
 use crate::{OneCpu, Result, Unchecked, frame, paging};
 use alloc::vec::Vec;
 use core::{cell::Cell, slice};

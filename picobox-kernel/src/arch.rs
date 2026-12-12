@@ -1,24 +1,21 @@
 //! The x86-64 CPU, as the kernel uses it: its setup (GDT, TSS, IDT, and
 //! LSTAR; the VMM sets the other syscall MSRs, CR4, and XCR0), and
 //! entering and leaving the kernel (the entry points, the program's saved
-//! state, and exceptions). The VMM enters `_start` here in 64-bit mode, in
-//! the higher half (its side is picobox-vmm's `create_vcpu`); page tables
-//! are paging.rs's. We use Linux's segment selectors so that programs see
-//! the same cs and ss.
+//! state, and exceptions, which main.rs's `handle_exception` handles).
+//! The VMM enters `_start` here in 64-bit mode, in the higher half (its
+//! side is picobox-vmm's `create_vcpu`); page tables are paging.rs's. We
+//! use Linux's segment selectors so that programs see the same cs and ss.
 //!
 //! Sections, in order:
 //! - Setup: the segment selectors, GDT, TSS, and IDT, and `init`.
 //! - Entering and leaving the kernel: `_start`, the syscall and exception
 //!   entries, `enter_user`.
 //! - The saved registers: `Regs`.
-//! - A thread's CPU state: `Context` (the xsave area, fs's and gs's bases),
-//!   `arch_prctl`.
-//! - Exceptions: `handle_exception`.
+//! - A thread's CPU state: `Context` (the xsave area, fs's and gs's bases).
+//! - The direct map: `phys`.
 
 use core::arch::{asm, naked_asm};
 use core::mem::offset_of;
-use linux_raw_sys::errno::*;
-use linux_raw_sys::general::*;
 use picobox_abi::*;
 
 // ## Setup
@@ -95,6 +92,7 @@ static mut IDT: [u64; 2 * EXCEPTIONS] = [0; 2 * EXCEPTIONS];
 const INTERRUPT_GATE: u64 = 0x8e;
 /// The same at DPL 3, for `int3` (a breakpoint), which a program may raise.
 const USER_INTERRUPT_GATE: u64 = 0xee;
+pub const BREAKPOINT: u64 = 3;
 
 /// The operand of lgdt and lidt: the table's size less one, and where.
 #[repr(C, packed)]
@@ -311,7 +309,7 @@ extern "C" fn exception_entry() -> ! {
         saved!(pop),
         "add rsp, {rip} - {vector}", // past the vector and error code
         "iretq",
-        handle_exception = sym handle_exception,
+        handle_exception = sym crate::handle_exception,
         vector = const offset_of!(Regs, vector),
         rip = const offset_of!(Regs, rip),
     )
@@ -336,8 +334,8 @@ pub fn enter_user(regs: &Regs) -> ! {
 pub struct Regs {
     pub rax: u64,
     rbx: u64,
-    rcx: u64,
-    rdx: u64,
+    pub rcx: u64,
+    pub rdx: u64,
     rsi: u64,
     rdi: u64,
     rbp: u64,
@@ -354,7 +352,7 @@ pub struct Regs {
     pub vector: u64,
     pub error: u64,
     /// The CPU's frame, as iret takes it.
-    rip: u64,
+    pub rip: u64,
     cs: u64,
     rflags: u64,
     pub rsp: u64,
@@ -385,7 +383,7 @@ impl Regs {
         [self.rdi, self.rsi, self.rdx, self.r10, self.r8, self.r9]
     }
 
-    fn in_user_mode(&self) -> bool {
+    pub fn in_user_mode(&self) -> bool {
         self.cs & 0b11 == 3 // the selector's privilege level (RPL): 3, a program's
     }
 
@@ -456,15 +454,8 @@ pub struct Context {
     xsave: [u8; XSAVE_SIZE],
     pub fs_base: u64,
     pub regs: Regs,
-    gs_base: u64,
+    pub gs_base: u64,
 }
-
-/// arch_prctl's code for gs's base (Linux's asm/prctl.h; linux-raw-sys
-/// has only ARCH_SET_FS).
-const ARCH_SET_GS: u32 = 0x1001;
-const ARCH_GET_GS: u32 = 0x1004;
-/// Linux's highest user address plus one, less a guard page.
-pub const TASK_SIZE_MAX: u64 = (1 << 47) - crate::frame::PAGE;
 
 /// Offsets in the xsave area: MXCSR, SSE's control and status register (its
 /// upper 16 bits reserved), in the legacy part; the header's XSTATE_BV (the
@@ -475,31 +466,6 @@ const XSTATE_BV: usize = 512;
 const XCOMP_BV: usize = 520;
 /// MXCSR's reset value: every float exception masked, round to nearest.
 const MXCSR_DEFAULT: u32 = 0x1f80;
-
-/// Setting the TLS pointer (fs's base), or gs's base (Thunderbird's
-/// wasm2c sandboxes point it at their memory). Kept in the thread's `arch`
-/// too: with CR4.FSGSBASE off, only this and clone set them, so a switch
-/// needn't read them back.
-pub fn arch_prctl(arch: &mut Context, code: u64, addr: u64) -> crate::Result<u64> {
-    // Wine's exception path reads gs's base back, into `addr`.
-    if code as u32 == ARCH_GET_GS {
-        crate::user::write_struct(addr, &arch.gs_base)?;
-        return Ok(0);
-    }
-    let base = match code as u32 {
-        ARCH_SET_FS => &mut arch.fs_base,
-        ARCH_SET_GS => &mut arch.gs_base,
-        _ => return Err(missing!(EINVAL, "arch_prctl {code:#x}")),
-    };
-    // Past the program's half, as Linux refuses it: a non-canonical base
-    // would fault our wrmsr.
-    if addr >= TASK_SIZE_MAX {
-        return Err(EPERM);
-    }
-    *base = addr;
-    arch.write_bases();
-    Ok(0)
-}
 
 impl Default for Context {
     /// As after exec: every component in its initial state (the header's
@@ -552,7 +518,7 @@ impl Context {
         self.write_bases();
     }
 
-    fn write_bases(&self) {
+    pub fn write_bases(&self) {
         // SAFETY: both bases are canonical: 0, or an address in the
         // program's half (`arch_prctl` and clone's CLONE_SETTLS refuse others).
         unsafe { wrmsr(MSR_FS_BASE, self.fs_base) };
@@ -561,106 +527,10 @@ impl Context {
     }
 }
 
-// ## Exceptions
+// ## The direct map
 
-const DIVIDE_ERROR: u64 = 0;
-const DEBUG: u64 = 1;
-const BREAKPOINT: u64 = 3;
-const INVALID_OPCODE: u64 = 6;
-const STACK_SEGMENT: u64 = 12;
-const GENERAL_PROTECTION: u64 = 13;
-pub const PAGE_FAULT: u64 = 14;
-/// x87 (#MF, with CR0.NE) and SSE (#XM, with CR4.OSXMMEXCPT) exceptions
-/// a program unmasked (feenableexcept).
-const X87_FPU: u64 = 16;
-const SIMD_FP: u64 = 19;
-/// A page fault's error code: the page was present (a protection fault);
-/// the access was a write.
-const PF_PROT: u64 = 1 << 0;
-const PF_WRITE: u64 = 1 << 1;
-/// rdtsc and rdtscp, which fault in user mode (CR4.TSD) and are emulated;
-/// rdtscp also gives the CPU's number in ecx.
-const RDTSC: [u8; 2] = [0x0f, 0x31];
-const RDTSCP: [u8; 3] = [0x0f, 0x01, 0xf9];
-/// int 0x80, Linux's 32-bit syscall entry, a general-protection fault here.
-const INT_80: [u8; 2] = [0xcd, 0x80];
-
-extern "C" fn handle_exception(regs: &mut Regs) {
-    let cr2: u64;
-    // SAFETY: reads a register (the faulting address), no memory.
-    unsafe { asm!("mov {}, cr2", out(reg) cr2) };
-    // One `page_fault` refuses during a syscall (the kernel's, as no program
-    // code runs then) or `user::on_its_own`, in the program's half, is
-    // absorbed (`user::absorb`).
-    let write = regs.error & PF_WRITE != 0;
-    let paged = (regs.vector == PAGE_FAULT).then(|| crate::mm::page_fault(cr2, write));
-    // RAM can't hold the page: in a syscall, which can't be abandoned half
-    // done, or for pid 1, whose end is the run's, the run ends as before.
-    if paged == Some(Err(SIGKILL)) {
-        let pid_1 = crate::process::process().pid == 1;
-        if !regs.in_user_mode() || pid_1 {
-            crate::frame::out_of_memory();
-        }
-    }
-    let absorbed = matches!(paged, Some(Err(_))) && crate::user::absorb(cr2);
-    if paged == Some(Ok(())) || absorbed {
-        return;
-    }
-    if regs.in_user_mode() {
-        // rdtsc and rdtscp in user mode fault (CR4.TSD); they read virtual
-        // time instead. glibc's ld.so uses rdtsc at startup. An int 0x80
-        // faults too, and is logged.
-        if regs.vector == GENERAL_PROTECTION {
-            // The faulting instruction's bytes; both instructions answer in
-            // edx:eax, and the program goes on after it.
-            let code = crate::user::read_if_mapped::<[u8; 3]>(regs.rip).unwrap_or_default();
-            let len = if code.starts_with(&RDTSC) {
-                RDTSC.len()
-            } else if code == RDTSCP {
-                regs.rcx = 0; // TSC_AUX: CPU 0
-                RDTSCP.len()
-            } else {
-                0
-            };
-            if len > 0 {
-                let ns = crate::time::tsc();
-                (regs.rax, regs.rdx) = (ns & 0xffff_ffff, ns >> 32);
-                regs.rip += len as u64;
-                return crate::sched::rdtsc_done(regs);
-            }
-            if code.starts_with(&INT_80) {
-                missing!("int 0x80 from 64-bit code (SIGSEGV)");
-            }
-        }
-        // Other faults in the program are signals: its handler runs (the JVM
-        // reads address 0 for its null checks), or the process ends.
-        let signal = match regs.vector {
-            DIVIDE_ERROR => Some((SIGFPE, FPE_INTDIV, regs.rip)),
-            // Linux's code names the first unmasked flag; "unknown" is enough
-            // for a program that unmasked one.
-            X87_FPU | SIMD_FP => Some((SIGFPE, FPE_FLTUNK, regs.rip)),
-            DEBUG => Some((SIGTRAP, TRAP_TRACE, regs.rip)), // the trap flag (popf, sigreturn)
-            BREAKPOINT => Some((SIGTRAP, SI_KERNEL, 0)),    // int3: Linux's code and address
-            INVALID_OPCODE => {
-                // Logged: RDRAND, which Intel's KVM traps, must not pass unnoticed.
-                missing!("an undefined instruction (SIGILL)");
-                Some((SIGILL, ILL_ILLOPN, regs.rip))
-            }
-            STACK_SEGMENT => Some((SIGBUS, SI_KERNEL, 0)), // a stack pointer not canonical
-            GENERAL_PROTECTION => Some((SIGSEGV, SI_KERNEL, 0)),
-            PAGE_FAULT if paged == Some(Err(SIGBUS)) => Some((SIGBUS, BUS_ADRERR, cr2)),
-            PAGE_FAULT if paged == Some(Err(SIGKILL)) => Some((SIGKILL, SI_KERNEL, 0)),
-            PAGE_FAULT if regs.error & PF_PROT == 0 => Some((SIGSEGV, SEGV_MAPERR, cr2)),
-            PAGE_FAULT => Some((SIGSEGV, SEGV_ACCERR, cr2)),
-            _ => None,
-        };
-        if let Some((sig, code, addr)) = signal {
-            return crate::signal::fault(sig, code, addr, regs);
-        }
-    }
-    let mode = if regs.in_user_mode() { "user" } else { "kernel" };
-    panic!(
-        "exception {} in {mode} mode at rip={:#x}, error code {:#x}, cr2={cr2:#x}",
-        regs.vector, regs.rip, regs.error
-    );
+/// The kernel's address for physical address `p`: the direct map, the
+/// kernel's half, which the boot page tables map.
+pub const fn phys(p: u64) -> *mut u8 {
+    (DIRECT_MAP + p) as *mut u8
 }

@@ -34,9 +34,47 @@ mod server;
 mod start;
 
 pub use client::{Env, Snapshot, api_socket, branches, stop};
-pub(crate) use list::gone;
+pub use list::gone;
 pub use list::{Status, list, read_doing};
 pub use picobox_init::TERMINAL;
-pub use protocol::{COUNTED, Exited, argv};
-pub use server::{Server, doing_of, readable, serve};
+pub use protocol::{COUNTED, Exited};
+pub use server::{Server, serve};
 pub use start::{Addr, Options, full, journal, plan, random_hex, replay, restore, start};
+
+use std::fs::File;
+use std::io;
+use std::path::{Path, PathBuf};
+
+/// The name of the environment or snapshot whose API socket is `socket`.
+fn name_of(socket: &Path) -> &str {
+    socket.file_stem().unwrap().to_str().unwrap()
+}
+
+/// Where what environment `name` runs is written, for people to see,
+/// never its guest's (docs/running.md, "What an environment has run"):
+/// the data directory `data`'s `recordings/<name>.doing`, JSON lines:
+/// its journal and a copy's parent first, then each command's start, `{"argv", "started",
+/// "at"}`, and end, `{"code", "ended", "after"}` (seconds since 1970,
+/// journal indexes, its exit code). Appended, so a reader sees whole
+/// lines but perhaps the last. A file, not a request: a request would
+/// wake the guest, into its journal. A recorded environment's stays once
+/// it is gone (`remove_with_record`), its recording's.
+pub fn doing_of(data: &Path, name: &str) -> PathBuf {
+    data.join("recordings").join(format!("{name}.doing"))
+}
+
+/// Whether `fd` is readable within `ms` milliseconds (-1: waiting as long
+/// as it takes; false if a signal cut the wait short).
+pub fn readable(fd: i32, ms: i32) -> bool {
+    let mut ready = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+    // SAFETY: one pollfd, `ready`.
+    unsafe { libc::poll(&mut ready, 1, ms) > 0 }
+}
+
+/// A new file at `path` (emptied if there) that only its owner reads,
+/// whatever the umask: a journal, which holds all that came
+/// in (a password written through `pbox exec -i` too).
+fn private_file(path: impl AsRef<Path>) -> io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    File::options().write(true).create(true).truncate(true).mode(0o600).open(path)
+}

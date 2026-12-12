@@ -52,7 +52,7 @@ records only its header, a few hundred bytes however much it prints.
 Without `--journal`, `pbox` records the run to nowhere, so both run the
 same code. Journals (`--journal`'s, a branch's, a replay's recording) and
 checkpoints are created for their owner alone (0600, whatever the umask:
-env/start.rs's `private_file`), as they hold all that came in.
+env/mod.rs's `private_file`), as they hold all that came in.
 
 `pbox replay FILE` boots the same image and command at the same time,
 responds to each such call from the journal in order, whatever it asks,

@@ -133,8 +133,9 @@ process), not the command's alone, and not the host's.
 
 ## Live environments (`picobox-host/src/env/`)
 
-In six files: `env/mod.rs` (the module comment, and what the others
-export), `protocol.rs` (the API socket's bytes, below), `server.rs`
+In six files: `env/mod.rs` (the module comment, what the others
+export, and the helpers they share: `name_of`, `doing_of`, `readable`,
+`private_file`), `protocol.rs` (the API socket's bytes, below), `server.rs`
 (the server and its forked copies, snapshots, and checkpoints),
 `start.rs` (starting one: booted, replayed, or restored), `client.rs`
 (`Env` and `Snapshot`), and `list.rs` (the records, and `pbox ps`).
@@ -461,14 +462,14 @@ under a `<name> (gone)` line; `pbox ps --json` prints a record a line,
 with its `memory` in bytes and its `doing` (below).
 
 What an environment has run is `recordings/<name>.doing` in the data
-directory (`server.rs`'s `doing_of`), for people to see (`pbox ps
+directory (`env/mod.rs`'s `doing_of`), for people to see (`pbox ps
 --json`'s `doing`), never the guest's: JSON lines, appended
 as it goes, the owner's alone (0600: arguments can hold what a journal
 does). The first is `{"journal"}`, its journal's full path or null,
 written as the server starts serving (a copy's: its own journal, the
 branch of its original's, and its own commands from there); then each
 command's start, `{"argv", "started", "at"}`, its arguments (init's
-EXEC's, `protocol::argv`), when it started in seconds since 1970, and
+EXEC's, lib.rs's `argv`), when it started in seconds since 1970, and
 the journal index then, as the server gives it to init; and its end,
 `{"code", "ended", "after"}`, its exit code, when, and the index after
 it (its `x` reply's). `read_doing` folds them, a last line cut short
