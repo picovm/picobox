@@ -258,8 +258,11 @@ siginfo: `CLD_EXITED` and the exit code, or `CLD_KILLED` and the
 signal, of the child that exited last, kept on the parent process); any other sent signal's siginfo has `SI_USER` and no sender
 (`raise`'s too, where Linux has `SI_TKILL`). A signal sent to the
 process (kill, a child's SIGCHLD) is pending on one thread and marked
-as the process's (`Thread::shared`), and at that thread's exit goes on to
-another, so one outlives any thread; one sent to a thread (tkill,
+as the process's (`Thread::shared`), and moves as Linux's shared queue
+would let another thread take it in two cases: at its thread's exit to
+one that doesn't block it (as `send` picks; else the first), and at an
+exec to the thread that goes on, so one outlives any thread (the dedicated-signal-thread pattern,
+`sigthread`); one sent to a thread (tkill,
 tgkill, a fault) is the thread's own and goes with it, as Linux's. On the way back from any syscall, a signal the thread doesn't
 block runs its handler: the kernel puts Linux's x86-64 frame on the
 program's stack (the restorer to return to, a ucontext with the

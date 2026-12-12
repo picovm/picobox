@@ -78,6 +78,11 @@ fn bit(sig: u32) -> u64 {
     1 << (sig - 1)
 }
 
+/// The signals of `set`, a bit each.
+pub(crate) fn signals(set: u64) -> impl Iterator<Item = u32> {
+    (1..=64).filter(move |&sig| set & bit(sig) != 0)
+}
+
 /// Signals no mask may block.
 const UNBLOCKABLE: u64 = 1 << (SIGKILL - 1) | 1 << (SIGSTOP - 1);
 

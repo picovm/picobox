@@ -373,8 +373,13 @@ pub fn clone3(regs: &Regs, args: u64, size: u64) -> Result<u64> {
 pub fn begin_new_exec() {
     let t = current();
     let p = process();
-    // Its other threads end, their waits stale.
-    threads_of(p.pid).filter(|other| other.tid != t.tid).for_each(|o| o.run = Run::Exited);
+    // Its other threads end, their waits stale, their process's signals
+    // pending on this one.
+    for other in threads_of(p.pid).filter(|other| other.tid != t.tid) {
+        t.pending |= other.shared;
+        t.shared |= core::mem::take(&mut other.shared);
+        other.run = Run::Exited;
+    }
     fd::close_on_exec();
     p.actions = signal::after_exec(&p.actions);
     t.saved_sigmask = None;
@@ -397,13 +402,11 @@ pub fn exit(code: u64) -> Result<u64> {
     }
     me.run = Run::Exited;
     let (pid, shared) = (me.pid(), core::mem::take(&mut me.shared));
-    let threads = &mut TASKS.get().threads;
-    if let Some(other) = threads.iter().position(|t| t.live() && t.pid() == pid) {
-        // Its process's signals go on to another thread, queued to see
-        // them (a signal it doesn't block ends its wait).
-        threads[other].pending |= shared;
-        threads[other].shared |= shared;
-        sched::enqueue(other);
+    if threads_of(pid).next().is_some() {
+        // Its process's signals go on, each to a thread as `send` picks
+        // one: one that doesn't block it if there is, queued to see it (a
+        // signal it doesn't block ends its wait).
+        signal::signals(shared).for_each(|sig| signal::send(pid, sig, None));
         return Ok(0);
     }
     end_process(exited_with(code))
