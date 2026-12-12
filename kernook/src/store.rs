@@ -728,15 +728,21 @@ pub fn gc(
             sweep(entries, &dirs, &keep, &mut gone, &mut locks)?;
         }
     }
-    // Environments' and snapshots' control sockets no server listens on
-    // (one killed, as `--end-with`'s are, can't remove its own).
+    // Environments' and snapshots' control sockets no server listens on,
+    // and records whose servers have gone (`env::listed`): one killed, as
+    // `--end-with`'s are, can't remove its own.
     if images.is_empty()
         && let Some(entries) = if_there(fs::read_dir(data.join("run")))?
     {
         for entry in entries {
             let path = entry?.path();
             let kind = path.extension().and_then(|kind| kind.to_str());
-            if matches!(kind, Some("sock" | "snap")) && crate::env::stale(&path) {
+            let stale = match kind {
+                Some("sock" | "snap") => crate::env::stale(&path),
+                Some("json") => crate::env::listed(&path).is_none(),
+                _ => false,
+            };
+            if stale {
                 gone.push((path, 0));
             }
         }
@@ -749,10 +755,11 @@ pub fn gc(
         write_names(data, &names)?;
     }
     for (path, _) in &gone {
-        if path.is_dir() {
-            fs::remove_dir_all(path)?;
-        } else {
-            fs::remove_file(path)?;
+        let removed = if path.is_dir() { fs::remove_dir_all(path) } else { fs::remove_file(path) };
+        match removed {
+            // A record or socket its server removed since, as it stopped.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            removed => removed?,
         }
     }
     Ok(gone)

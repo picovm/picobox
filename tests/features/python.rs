@@ -22,7 +22,7 @@ echo "$n not-a-code""#;
 #[test]
 fn each_call_on_a_live_environment() {
     let script = r#"
-import errno, os, sys, kernook
+import errno, os, sys, time, kernook
 image, dir, unparsed = sys.argv[1:]
 journal = os.path.join(dir, "journal")
 env = kernook.run(image, record=journal)
@@ -116,6 +116,13 @@ with started[0] as env:
 # snapshot, stop the old environment) with no `detach`.
 env = kernook.run(image)
 copy, snapshot = env.branch(), env.snapshot()
+listed = {status["id"]: status for status in kernook.list()}
+ours = listed[env.id]
+assert ours["parent"] is None and ours["memory"] > 0, ours
+assert 0 <= time.time() - ours["started"] < 600, ours
+for status in [listed[copy.id], listed[snapshot.id]]:
+    assert status["parent"]["id"] == env.id and status["parent"]["position"] > 0, status
+    assert status["image"] == image and status["pid"] != ours["pid"], status
 env.stop()
 assert copy.exec(["true"]).exit_code == 0
 back = snapshot.start()
@@ -139,8 +146,8 @@ print("ok")
 /// too (a loop with no syscalls, which no wait between requests sees; a
 /// `sleep` would end at once, the guest's time jumping), and so do
 /// copies of it, here a branch and a snapshot whose environment was
-/// stopped first (each watching its owner). A socket the killed server
-/// couldn't remove goes at the next request (`nook exec`'s "no such
+/// stopped first (each watching its owner). A socket and record the killed
+/// server couldn't remove go at the next request (`nook exec`'s "no such
 /// environment").
 #[test]
 fn an_environment_ends_with_its_starter() {
@@ -182,7 +189,7 @@ time.sleep(600)
             let said = exec.args(["exec", id, "true"]).output().unwrap();
             let why = String::from_utf8_lossy(&said.stderr);
             assert!(why.contains("no such environment"), "{id}: {why}");
-            for kind in ["sock", "snap"] {
+            for kind in ["sock", "snap", "json"] {
                 assert!(!run.join(format!("{id}.{kind}")).exists(), "{id}.{kind} is left");
             }
         }

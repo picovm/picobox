@@ -190,6 +190,7 @@ numbers, in the measurements.
 | `nook snapshot <id>` | Keep an environment's state as a snapshot (no VM, nothing running) and print its id. |
 | `nook checkpoint <id> <file>` | Write a recorded environment's state to a file, to branch on another machine (it points at the environment's journal, which must be there too); the environment goes on. A file already there is refused. |
 | `nook stop <id>`, `nook rm -f <id>` | End an environment, or free a snapshot. |
+| `nook ps [--json]`, `nook ls` | List the environments and snapshots there are as a tree by parent (a copy under its source, at the position it was copied at; a source gone, marked so), each with its image, age, and memory; `--json`, their records (`docs/running.md`). |
 | `nook replay <file>` | Rerun a recorded run from its journal, offline, checking that it makes the calls recorded, each responded to from the journal (not its output); `--profile <samples>` samples it as `nook run --profile` does. |
 | `nook profile <samples>` | Print a run's or replay's samples (`--profile`) by kernel function, the names nook's own (only the nook that wrote them reads them). |
 | `nook journal [-v] <file>` | Read a journal without running it: its inputs (commands, downloads) at their positions; `-v`, every response. |

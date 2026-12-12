@@ -16,7 +16,8 @@
 //! `Ask`'s byte (and for a command, a length and the command; one cut
 //! short is dropped), and the answer `ExecReply`'s chunks, or a copy's id, or
 //! a checkpoint's stream (`checkpoint`): `docs/running.md`, "The control
-//! socket", has the table.
+//! socket", has the table. Beside the socket is its server's record,
+//! `run/<id>.json` (`publish`), which `list` (`nook ps`) reads.
 //!
 //! A branch stops the VM between commands (`Ran::Stopped`), reads its vCPU
 //! (`Vm::save`), and forks the process; the child resumes the VM in a KVM
@@ -35,6 +36,7 @@ use crate::store;
 use crate::{Frozen, Layer};
 use kernook_abi::{HUGE_PAGE_SIZE, Stream};
 use kernook_vmm::{Ran, Vm};
+use serde_json::{Value, json};
 use std::error::Error;
 use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Write};
@@ -43,6 +45,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The server: the environment's own command (as `docker run -d`'s) runs in
 /// the background with its output dropped, then each command in a
@@ -229,6 +232,9 @@ pub struct Server {
     /// What its idle wait polls (`stdin_fd`): an epoll of the listener and
     /// the owner's pidfd (`waits`).
     wait: OwnedFd,
+    /// Its image, as its record names it (`publish`), which its copies'
+    /// name too.
+    image: String,
 }
 
 impl Server {
@@ -238,8 +244,10 @@ impl Server {
         nonce: &str,
         log: Option<File>,
         owner: Option<OwnedFd>,
+        image: String,
     ) -> io::Result<Self> {
         Ok(Server {
+            image,
             wait: waits(&listener, owner.as_ref())?,
             owner,
             listener,
@@ -387,7 +395,7 @@ impl Source for Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
+        let _ = unpublish(&self.path);
     }
 }
 
@@ -469,12 +477,15 @@ fn respond(
 /// In a forked child, first: the parent's socket is not ours to remove
 /// when we end (until `own` gives us one of our own), nor its VM's
 /// sockets ours to use (our copies of them closed: in the copy, a call on
-/// a channel dialed before is ECONNRESET).
-fn disown(host: &mut Served) {
+/// a channel dialed before is ECONNRESET). Returns what the copy's record
+/// names as its source (`publish`): the parent's id and position.
+fn disown(host: &mut Served) -> (String, u64) {
     let live = host.host();
+    let parent = (id(&live.source.path).to_owned(), live.source.at);
     live.source.path = PathBuf::new();
     live.source.address = None;
     live.net = Net::default(); // a copy's servers are its own (no address)
+    parent
 }
 
 /// A forked child's copy: `snapshot` a VM again, serving `path`, a new
@@ -486,9 +497,9 @@ fn copy(
     path: PathBuf,
     client: UnixStream,
 ) -> Result<(), Box<dyn Error>> {
-    disown(&mut host);
+    let parent = disown(&mut host);
     let vm = snapshot.resume()?;
-    let journal = own(&mut host, from, path, client)?;
+    let journal = own(&mut host, from, path, client, parent)?;
     let server = &mut host.host().source;
     if server.log.is_some() {
         // Its own, not interleaved with the original's.
@@ -501,7 +512,8 @@ fn copy(
 /// socket, from now on, journaling (a copy, with `from`) to
 /// `<journal>.<id>` (returned), a branch of `from`'s journal as far as
 /// `host` had recorded it, nothing of it copied; then answer `client`
-/// with the id, `path`'s stem.
+/// with the id, `path`'s stem. Its record (`publish`) names `parent`,
+/// the source and its position.
 /// The journal is written once the socket is ours, so a copy that fails
 /// before it serves leaves none.
 fn own(
@@ -509,10 +521,13 @@ fn own(
     from: Option<String>,
     path: PathBuf,
     mut client: UnixStream,
+    (parent, at): (String, u64),
 ) -> io::Result<Option<String>> {
     let id = path.file_stem().unwrap().to_string_lossy().into_owned();
     let server = &mut host.host().source;
-    server.listener = listen(&path)?;
+    publish(&path, &server.image, Some((&parent, at)))?;
+    let record = path.with_extension("json");
+    server.listener = listen(&path).inspect_err(|_| _ = fs::remove_file(&record))?;
     server.path = path; // its socket's, which it removes from here on
     server.wait = waits(&server.listener, server.owner.as_ref())?;
     let journal = match from {
@@ -542,8 +557,8 @@ fn keep(
     path: PathBuf,
     client: UnixStream,
 ) -> Result<(), Box<dyn Error>> {
-    disown(&mut host);
-    own(&mut host, None, path, client)?;
+    let parent = disown(&mut host);
+    own(&mut host, None, path, client, parent)?;
     loop {
         let server = &host.host().source;
         if !readable(server.wait.as_raw_fd(), -1) {
@@ -683,19 +698,20 @@ pub fn plan(
     Ok(Some((image, Header { image: hex, run })))
 }
 
-/// `nook run -d`: a new environment of the run `header` (`plan`'s), its
-/// command under the command server (`command`), served by a process of
-/// its own until it is stopped. As `replay_at` and `restore`, it forks:
-/// the caller must have one thread.
+/// `nook run -d`: a new environment of the run `header` (`plan`'s of
+/// `reference`), its command under the command server (`command`), served
+/// by a process of its own until it is stopped. As `replay_at` and
+/// `restore`, it forks: the caller must have one thread.
 pub fn start(
     data: &Path,
+    reference: &str,
     image: &[Layer],
     mut header: Header,
     opts: &Options,
 ) -> Result<Env, Box<dyn Error>> {
     // The command server's marker, random per environment.
     header.run.cmd = command(&random_hex(8)?, &header.run.cmd);
-    detach(data, image, &header, opts, Start::Boot)
+    detach(data, image, &header, opts, Start::Boot { reference })
 }
 
 /// `nook branch <journal> --at <n>`: the recorded environment as it was
@@ -769,13 +785,13 @@ pub fn restore(data: &Path, file: &str, end_with: Option<u32>) -> Result<Env, Bo
     detach(data, &image, &header, &Options { end_with, ..Options::default() }, start)
 }
 
-/// How `detach`'s VM begins: booted (`start`); or a journal (its file and
-/// bytes, as `journal::read` gives them) replayed to its `n`-th response,
-/// from a boot or from a checkpoint's `state` at its position, and
-/// recorded on in `<file>.<id>`, a branch of it there
-/// (`replay_at`, and `restore` with nothing to replay).
+/// How `detach`'s VM begins: booted (`start`, of the image `reference`);
+/// or a journal (its file and bytes, as `journal::read` gives them)
+/// replayed to its `n`-th response, from a boot or from a checkpoint's
+/// `state` at its position, and recorded on in `<file>.<id>`, a branch of
+/// it there (`replay_at`, and `restore` with nothing to replay).
 enum Start<'a> {
-    Boot,
+    Boot { reference: &'a str },
     Replay { file: &'a str, journal: &'a [u8], n: usize, state: Option<(Box<Frozen>, usize)> },
 }
 
@@ -795,12 +811,22 @@ fn detach(
     let dir = data.join("run");
     fs::create_dir_all(&dir)?;
     let path = dir.join(format!("{id}.sock"));
-    if path.exists() {
+    let json = path.with_extension("json");
+    if json.exists() && listed(&json).is_none() {
+        let _ = unpublish(&path); // a gone server's, as `list` removes it
+    }
+    if path.exists() || json.exists() {
         return Err(format!("{id} exists (nook rm -f {id})").into());
     }
     let record = match start {
         Start::Replay { file, .. } => Some(full(&format!("{file}.{id}"))?),
-        Start::Boot => opts.record.map(full).transpose()?,
+        Start::Boot { .. } => opts.record.map(full).transpose()?,
+    };
+    // A replay's or a restore's image by its digest, all its journal or
+    // checkpoint names, and no parent: neither names an environment.
+    let image_named = match start {
+        Start::Boot { reference } => reference.to_owned(),
+        Start::Replay { .. } => format!("sha256:{}", header.image),
     };
     // Held here, so a taken address fails before the fork; the child keeps it.
     let address = opts.addr.map(hold_address).transpose()?;
@@ -810,15 +836,23 @@ fn detach(
     // and its recording begun.
     let ready = || -> Result<(Vm, Served), Box<dyn Error>> {
         close_inherited()?;
-        let listener = listen(&path)?;
-        let boot = || crate::boot(image, &header.run, opts.log);
         let out = journal(record.as_deref())?;
-        let log = if opts.log { Some(File::create(path.with_extension("log"))?) } else { None };
         let owner = opts.end_with.map(pidfd).transpose()?;
-        let mut env = Live::new(Server::new(listener, path.clone(), &nonce, log, owner)?);
+        // From its record on, what is made here is removed by this process
+        // if the start fails (by `Server`'s drop once there is one), never
+        // by the starter, which may find a name another start took.
+        publish(&path, &image_named, None)?;
+        let json = path.with_extension("json");
+        let listener = listen(&path).inspect_err(|_| _ = fs::remove_file(&json))?;
+        let mut server = Server::new(listener, path.clone(), &nonce, None, owner, image_named)?;
+        if opts.log {
+            server.log = Some(File::create(path.with_extension("log"))?);
+        }
+        let boot = || crate::boot(image, &header.run, opts.log);
+        let mut env = Live::new(server);
         (env.source.address, env.net.listen_at) = (address, opts.addr);
         let (file, bytes, n, state) = match start {
-            Start::Boot => return Ok((boot()?, Record::new(env, out, header)?)),
+            Start::Boot { .. } => return Ok((boot()?, Record::new(env, out, header)?)),
             Start::Replay { file, journal: bytes, n, state } => (file, bytes, n, state),
         };
         let (mut vm, at) = match state {
@@ -844,7 +878,6 @@ fn detach(
             Err(e) => {
                 // A journal begun for a start that failed (a replay's).
                 let _ = record.as_deref().map(fs::remove_file);
-                let _ = fs::remove_file(&path);
                 return Err(format!("the environment didn't start: {e}").into());
             }
         };
@@ -886,10 +919,7 @@ fn detach(
     from_child.read_to_string(&mut status)?;
     match status.as_str() {
         "up" => Ok(Env { socket: path }),
-        why => {
-            let _ = fs::remove_file(&path);
-            Err(format!("the environment didn't start: {why}").into())
-        }
+        why => Err(format!("the environment didn't start: {why}").into()),
     }
 }
 
@@ -1213,7 +1243,7 @@ fn stop(socket: &Path) -> io::Result<()> {
             kill(&server);
             // A pidfd reads as ready once its process has exited.
             readable(server.as_raw_fd(), -1);
-            fs::remove_file(socket)
+            unpublish(socket)
         }
         Err(e) => Err(e),
     }
@@ -1238,7 +1268,7 @@ fn ask(socket: &Path, request: &[u8]) -> io::Result<UnixStream> {
                 io::ErrorKind::NotFound => {} // stopped since it was opened
                 // No server listens on it: its server was killed (SIGKILL,
                 // as `end_with`'s), so it couldn't remove the socket.
-                io::ErrorKind::ConnectionRefused => _ = fs::remove_file(socket),
+                io::ErrorKind::ConnectionRefused => _ = unpublish(socket),
                 _ => return Err(e),
             }
             let missing = format!("no such environment: {}", id(socket));
@@ -1256,6 +1286,158 @@ fn ask(socket: &Path, request: &[u8]) -> io::Result<UnixStream> {
 pub fn stale(socket: &Path) -> bool {
     let refused = UnixStream::connect(socket).err().map(|e| e.kind());
     refused == Some(io::ErrorKind::ConnectionRefused)
+}
+
+/// An environment's or a snapshot's record, `<id>.json` beside its control
+/// socket (`publish`), with its server's memory as it is listed (`list`).
+pub struct Status {
+    pub id: String,
+    /// Its image's reference (`nook run`'s), or `sha256:<digest>` for a
+    /// replay or a restore (all a journal or checkpoint names); a copy's
+    /// is its source's.
+    pub image: String,
+    /// Its server's process, and when that process started, in clock
+    /// ticks since boot (`pid_start`): one given the pid since has another.
+    pub pid: u32,
+    pub pid_start: u64,
+    /// When its server started, in seconds since 1970.
+    pub started: u64,
+    /// A copy's (a branch's or a snapshot's) source and the position it
+    /// was copied at; none for one started, replayed, or restored.
+    pub parent: Option<(String, u64)>,
+    /// Its server's resident memory (VmRSS) as it is listed, in bytes (not
+    /// in the record): the guest RAM it has touched, what it shares with
+    /// its copies counted in each.
+    pub memory: u64,
+}
+
+impl Status {
+    /// Its record with its `memory` (`nook ps --json`'s).
+    pub fn json(&self) -> Value {
+        let parent = self.parent.as_ref().map(|(id, at)| (id.as_str(), *at));
+        let process = (self.pid, self.pid_start);
+        let mut json = record(&self.id, &self.image, process, self.started, parent);
+        json["memory"] = self.memory.into();
+        json
+    }
+}
+
+/// An environment's or a snapshot's record (`Status`), as its file holds
+/// it: `process` is its server's pid and `pid_start`.
+fn record(
+    id: &str,
+    image: &str,
+    (pid, pid_start): (u32, u64),
+    started: u64,
+    parent: Option<(&str, u64)>,
+) -> Value {
+    let parent = parent.map(|(id, position)| json!({"id": id, "position": position}));
+    json!({
+        "id": id, "image": image, "pid": pid, "pid_start": pid_start, "started": started,
+        "parent": parent,
+    })
+}
+
+/// This process's record as the server of the control socket `socket`,
+/// `<id>.json` beside it, before the socket is bound (so a socket always
+/// has one; one without a socket yet is starting): written aside, then
+/// linked into place whole, so no reader sees part of one; a name taken
+/// fails the link, as `listen`'s.
+fn publish(socket: &Path, image: &str, parent: Option<(&str, u64)>) -> io::Result<()> {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+    let pid = process::id();
+    let process = (pid, pid_start(pid).ok_or_else(|| io::Error::other("no /proc/self/stat"))?);
+    let record = record(id(socket), image, process, now, parent);
+    let aside = socket.with_extension(format!("{}.json.new", process::id()));
+    fs::write(&aside, record.to_string())?;
+    let linked = fs::hard_link(&aside, socket.with_extension("json"));
+    fs::remove_file(&aside)?;
+    linked
+}
+
+/// Remove the control socket `socket` and, first, its record (`publish`).
+fn unpublish(socket: &Path) -> io::Result<()> {
+    let _ = fs::remove_file(socket.with_extension("json"));
+    fs::remove_file(socket)
+}
+
+/// The environments and snapshots in the data directory `data`, by their
+/// records (`run/<id>.json`), those whose servers are there (`listed`): a
+/// record whose server has gone is removed with its socket, as `ask`
+/// removes a refused socket.
+pub fn list(data: &Path) -> io::Result<Vec<Status>> {
+    let run = data.join("run");
+    let mut all = Vec::new();
+    if !run.exists() {
+        return Ok(all);
+    }
+    for entry in fs::read_dir(run)? {
+        let path = entry?.path();
+        if path.extension() != Some("json".as_ref()) {
+            continue;
+        }
+        match listed(&path) {
+            Some(status) => all.push(status),
+            None => _ = unpublish(&socket_of(&path)),
+        }
+    }
+    Ok(all)
+}
+
+/// The record at `path`, if its server is there: its pid is a process's
+/// that started when the record's did (not another's since), and not a
+/// zombie's (which holds no memory). Read from /proc alone: a connect to
+/// the socket would wake the guest, a few responses in its journal. One
+/// whose socket isn't bound yet, its server starting, is there. None for
+/// one removed since too.
+pub(crate) fn listed(path: &Path) -> Option<Status> {
+    let json: Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+    let pid = u32::try_from(json["pid"].as_u64()?).ok()?;
+    let started_at = json["pid_start"].as_u64()?;
+    if pid_start(pid) != Some(started_at) {
+        return None;
+    }
+    let memory = resident(pid)?;
+    let parent = match &json["parent"] {
+        Value::Null => None,
+        parent => Some((parent["id"].as_str()?.to_owned(), parent["position"].as_u64()?)),
+    };
+    let text = |key: &str| Some(json[key].as_str()?.to_owned());
+    Some(Status {
+        id: text("id")?,
+        image: text("image")?,
+        pid,
+        pid_start: started_at,
+        started: json["started"].as_u64()?,
+        parent,
+        memory,
+    })
+}
+
+/// When process `pid` started, in clock ticks since boot (its stat's 22nd
+/// field); None if there is no such process.
+fn pid_start(pid: u32) -> Option<u64> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // The fields from the third on, after the name (which may hold
+    // spaces) in parentheses.
+    let (_, fields) = stat.rsplit_once(") ")?;
+    fields.split(' ').nth(22 - 3)?.parse().ok()
+}
+
+/// The control socket beside the record `path`: `<id>.snap` if it is
+/// there (a snapshot's), else `<id>.sock`.
+fn socket_of(path: &Path) -> PathBuf {
+    let snap = path.with_extension("snap");
+    if snap.exists() { snap } else { path.with_extension("sock") }
+}
+
+/// Process `pid`'s resident memory (its VmRSS), in bytes; None if there
+/// is no such process, or it is a zombie, which has none.
+fn resident(pid: u32) -> Option<u64> {
+    let status = fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    let rss = status.lines().find_map(|line| line.strip_prefix("VmRSS:"))?;
+    let kib: u64 = rss.trim().strip_suffix(" kB")?.parse().ok()?;
+    Some(kib << 10)
 }
 
 /// Linux's since 6.5; not in libc yet.
@@ -1283,4 +1465,42 @@ fn kill(pidfd: &OwnedFd) {
     let fd = pidfd.as_raw_fd();
     // SAFETY: no memory involved (no siginfo).
     unsafe { libc::syscall(libc::SYS_pidfd_send_signal, fd, libc::SIGKILL, no_info, 0) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A record is listed while its pid is the process that wrote it, and
+    /// not once that pid is another's (its start differs) or no process's;
+    /// `list` then removes it and its socket. One with no socket yet (its
+    /// server starting) is listed.
+    #[test]
+    fn a_record_is_its_servers_alone() {
+        let run = std::env::temp_dir().join(format!("nook-records-{}", process::id()));
+        let _ = fs::remove_dir_all(&run);
+        fs::create_dir_all(run.join("run")).unwrap();
+        let socket = run.join("run/env.sock");
+        publish(&socket, "busybox", Some(("parent", 7))).unwrap();
+        let record = socket.with_extension("json");
+        let ours = listed(&record).expect("its own record");
+        assert_eq!(
+            (ours.id.as_str(), ours.image.as_str(), ours.pid),
+            ("env", "busybox", process::id())
+        );
+        assert_eq!(ours.parent, Some(("parent".into(), 7)));
+        assert!(ours.memory > 0);
+        let mut json: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+        json["pid_start"] = (ours.pid_start + 1).into();
+        fs::write(&record, json.to_string()).unwrap();
+        assert!(listed(&record).is_none(), "a pid reused since");
+        json["pid_start"] = ours.pid_start.into();
+        json["pid"] = u32::MAX.into(); // past any pid_max
+        fs::write(&record, json.to_string()).unwrap();
+        assert!(listed(&record).is_none(), "no such process");
+        fs::write(&socket, "").unwrap();
+        assert!(list(&run).unwrap().is_empty());
+        assert!(!record.exists() && !socket.exists(), "a gone record or its socket left");
+        fs::remove_dir_all(&run).unwrap();
+    }
 }

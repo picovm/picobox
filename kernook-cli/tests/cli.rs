@@ -914,6 +914,79 @@ fn snapshot_and_branch() {
     assert!(Env::open(&data, &id).is_err(), "a stopped environment is left");
 }
 
+/// `nook ps` lists environments and snapshots as a tree by parent: a
+/// branch and a snapshot under the environment, a branch of the snapshot
+/// under that, each copy at the position it was copied at, and `nook ls`
+/// is the same; `--json` gives each record. Once the environment is
+/// stopped, its copies are listed under its id, marked gone.
+#[test]
+fn ps_shows_the_tree_by_parent() {
+    let _alone = sweeps_alone();
+    let image = pinned("busybox");
+    let env = nook(&["run", "-d", &image]).trim().to_owned();
+    let mut stopping = Stopping(vec![env.clone()]);
+    nook(&["exec", &env, "true"]);
+    let branch = nook(&["branch", &env]).trim().to_owned();
+    let snapshot = nook(&["snapshot", &env]).trim().to_owned();
+    let started = nook(&["branch", &snapshot]).trim().to_owned();
+    stopping.0.extend([branch.clone(), snapshot.clone(), started.clone()]);
+    // Ours, by id: other tests' run beside.
+    let records = || -> std::collections::HashMap<String, serde_json::Value> {
+        let lines = nook(&["ps", "--json"]);
+        let records = lines.lines().map(|line| serde_json::from_str(line).unwrap());
+        records.map(|r: serde_json::Value| (r["id"].as_str().unwrap().to_owned(), r)).collect()
+    };
+    let listed = records();
+    assert!(listed[&env]["parent"].is_null(), "{}", listed[&env]);
+    assert_eq!(listed[&env]["image"], *image);
+    assert!(listed[&env]["memory"].as_u64().unwrap() > 0, "{}", listed[&env]);
+    for (copy, source) in [(&branch, &env), (&snapshot, &env), (&started, &snapshot)] {
+        let parent = &listed[copy]["parent"];
+        assert_eq!(parent["id"], **source, "{copy}: {parent}");
+        assert!(parent["position"].as_u64().unwrap() > 0, "{copy}: {parent}");
+    }
+    let tree = nook(&["ps"]);
+    // Started seconds ago: in the record since 1970, in the tree as an age.
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let ago = now.unwrap().as_secs() - listed[&env]["started"].as_u64().unwrap();
+    assert!(ago < 600, "{}", listed[&env]);
+    let line = tree.lines().nth(line_of(&tree, &env).0).unwrap();
+    let age = line.split("  ").nth(2).unwrap();
+    let seconds = age.strip_suffix('s').and_then(|n| n.parse::<u64>().ok());
+    assert!(seconds.is_some_and(|n| n < 60) || age.ends_with('m'), "{line}");
+    // Ours the same (others' start and stop meanwhile).
+    let ls = nook(&["ls"]);
+    for id in [&env, &branch, &snapshot, &started] {
+        assert_eq!(line_of(&tree, id).1, line_of(&ls, id).1, "{tree}{ls}");
+    }
+    let (root, branched) = (line_of(&tree, &env), line_of(&tree, &branch));
+    let (kept, from_kept) = (line_of(&tree, &snapshot), line_of(&tree, &started));
+    assert_eq!([root.1, branched.1, kept.1, from_kept.1], [0, 2, 2, 4], "{tree}");
+    assert!((root.0 + 1..=root.0 + 3).contains(&branched.0), "{tree}");
+    assert!(kept.0 > root.0 && from_kept.0 == kept.0 + 1, "{tree}");
+    let position = &listed[&branch]["parent"]["position"];
+    assert!(tree.lines().nth(branched.0).unwrap().ends_with(&format!("at {position}")), "{tree}");
+
+    nook(&["stop", &env]);
+    let listed = records();
+    assert!(!listed.contains_key(&env), "a stopped environment listed");
+    assert_eq!(listed[&branch]["parent"]["id"], *env);
+    let tree = nook(&["ps"]);
+    let gone = tree.lines().position(|line| line == format!("{env} (gone)"));
+    let gone = gone.unwrap_or_else(|| panic!("{env} not marked gone: {tree}"));
+    let (branched, kept) = (line_of(&tree, &branch), line_of(&tree, &snapshot));
+    assert_eq!([branched.1, kept.1, line_of(&tree, &started).1], [2, 2, 4], "{tree}");
+    assert!(branched.0 > gone && kept.0 > gone, "{tree}");
+}
+
+/// The line `nook ps` printed for `id`, and its indent.
+fn line_of(tree: &str, id: &str) -> (usize, usize) {
+    let line = tree.lines().position(|line| line.trim_start().starts_with(&format!("{id} ")));
+    let line = line.unwrap_or_else(|| panic!("{id} not listed: {tree}"));
+    let text = tree.lines().nth(line).unwrap();
+    (line, text.len() - text.trim_start().len())
+}
+
 /// A snapshot copies no journal: it keeps where in the environment's it
 /// was taken, and a branch of it journals a branch of the environment's
 /// there (the commands since left out), then its own, even once the
@@ -1503,12 +1576,13 @@ fn nook_is_static_pie() {
 }
 
 /// A server killed (SIGKILL, as an `--end-with` server's end is) can't
-/// remove its control socket: `nook gc` would sweep it (here only
-/// listed: `--dry-run`, the store being the user's), and the next request
-/// removes it, saying there is no such environment, and leaves nothing of
-/// it in run/.
+/// remove its control socket or its record: `nook gc` would sweep both
+/// (here only listed: `--dry-run`, the store being the user's), `nook ps`
+/// doesn't list it and removes them, a request then says there is no
+/// such environment, and nothing of it is left in run/.
 #[test]
 fn a_killed_servers_socket_is_removed() {
+    let _alone = sweeps_alone();
     let name = format!("killed-{}", std::process::id());
     let ours = ["run", "-d", "--name", &name];
     nook(&[&ours[..], &[&pinned("busybox")]].concat());
@@ -1530,8 +1604,15 @@ fn a_killed_servers_socket_is_removed() {
     let run = kernook::store::data_dir().join("run");
     let socket = run.join(format!("{name}.sock"));
     assert!(socket.exists(), "the killed server removed its socket after all");
+    let record = run.join(format!("{name}.json"));
+    assert!(record.exists(), "the killed server removed its record after all");
     let listed = nook(&["gc", "--dry-run"]);
     assert!(listed.contains(&*socket.to_string_lossy()), "gc doesn't sweep it: {listed}");
+    assert!(listed.contains(&*record.to_string_lossy()), "gc doesn't sweep it: {listed}");
+    // `nook ps` doesn't list it, and removes its record (and socket).
+    let ps = nook(&["ps", "--json"]);
+    assert!(!ps.contains(&format!("\"{name}\"")), "listed: {ps}");
+    assert!(!record.exists(), "nook ps left its record");
     let exec = nook_command().args(["exec", &name, "true"]).output().unwrap();
     let why = String::from_utf8_lossy(&exec.stderr);
     assert!(!exec.status.success() && why.contains("no such environment"), "{why}");
@@ -1702,4 +1783,11 @@ fn nook_is_linked_statically() {
     let size = read(E_PHENTSIZE, 2) as usize;
     let types = (0..read(E_PHNUM, 2) as usize).map(|i| read(at + i * size, 4));
     assert!(!types.collect::<Vec<_>>().contains(&PT_INTERP), "nook has a dynamic loader");
+}
+
+/// Held by the tests whose `nook ps` sweeps run/ and by the one whose
+/// killed server's files must stay until it sweeps them itself.
+fn sweeps_alone() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }

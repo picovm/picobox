@@ -40,8 +40,8 @@ one per image (per manifest), with our layer over every image, in one
 per `CHANGESET` and `TREE`, `tree/<c>.<t>/`, so a bump's files are made
 on first use and the old ones are left until `nook gc` (below) removes
 their directories. The layout is in
-`store.rs`'s module comment; live environments' sockets and logs go in
-`run/` beside it (`running.md`).
+`store.rs`'s module comment; live environments' sockets, records, and
+logs go in `run/` beside it (`running.md`).
 
 `store.rs` pulls and resolves references with its own client (HTTPS
 with `ureq`, sha256 with `ring`), for Docker Hub, where most images the
@@ -221,8 +221,9 @@ go whole only with a bare `nook gc`: they are every image's (a
 Harbor job's `gc <image>` once took the shared store's, 21.3 GiB on
 2026-11-14), and neither Harbor's environment nor `--evict` runs one;
 a bare `nook gc` also removes the control sockets in `run/` no server
-listens on any more (a server killed by SIGKILL, as `--end-with`'s are,
-can't remove its own; `running.md`). A
+listens on any more, and the records (`<id>.json`) whose servers have gone
+(a server killed by SIGKILL, as `--end-with`'s are, can't remove its
+own; `running.md`). A
 blob whose lock is held, a layer being converted (`layer` holds its
 blob's lock), stays, though no name reaches it (a conversion of an
 image forgotten meanwhile); the sweep takes the lock of each file it

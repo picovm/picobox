@@ -159,9 +159,10 @@ its control socket gone, so a harness can replay the journal, or start another
 environment of the same name, as soon as stop returns; one that ends
 without it (its journal unwritable) fails the stop. A server killed
 (SIGKILL, as an `--end-with` server's end, or the OOM killer) can't
-remove its control socket: the next request on it, refused, removes it
-and fails as one for an id that isn't there ("no such environment"),
-and a bare `nook gc` sweeps those (`images.md`); its log stays, the
+remove its control socket or its record (below): the next request on
+it, refused, removes both and fails as one for an id that isn't there
+("no such environment"); `nook ps` removes them too, and a bare `nook
+gc` sweeps those (`images.md`); its log stays, the
 evidence of what killed it. The VM's teardown
 (KVM's, 15-20 ms) comes after the answer, as `nook run` exits before
 it: for those milliseconds the stopped VM's memory is still the host's
@@ -209,6 +210,39 @@ reads, can differ), but in each client's journal where its command left
 the environment. An exec reply that
 ends before its `x` is a server gone mid-command (`nook exec`: "the
 command ended unfinished").
+
+Beside each socket is its server's record, `run/<id>.json`, which no
+request asks for: written once by the server, before it binds the
+socket (aside, then hard-linked into place, so no reader sees part of
+one, and a name taken fails the link as the socket's does), and
+removed with the socket when the server ends (`publish`, `unpublish`):
+`{"id", "image", "pid", "pid_start", "started", "parent"}`, the image's
+reference as `nook run` was given it, the server's pid and when that
+process started (`/proc/<pid>/stat`'s ticks since boot), its start in
+seconds since 1970, and a copy's (a branch's or a snapshot's)
+`parent`, `{"id", "position"}`, its source and the position it was
+copied at, or null. A branch of a snapshot names the snapshot; a
+branch from a journal (`--at`) or a checkpoint has no parent and names
+its image `sha256:<digest>`, all the journal or checkpoint holds. If a
+start fails, the process that wrote the record removes it and the
+socket (the starter doesn't: the name may be another start's that won
+it). `kernook::env::list` (`nook ps`, `kernook.list()`) reads them from
+/proc alone: one is listed if its pid is a process that started at its
+`pid_start` (a pid reused since has another) and isn't a zombie, its
+VmRSS read as `memory` (guest RAM touched, what copies share counted
+in each); one whose socket isn't bound yet, its server starting, is
+listed too. Any other is removed with its socket, as a refused
+request's are, and `nook run -d --name` frees a gone one's name so.
+Listing must not touch a guest's journal, which is why there is no
+status request on the control socket, and the listing never connects
+to one: a connect wakes a waiting guest and writes to its journal
+(measured: two responses for each listing, which moved positions and
+broke the tests that fill a journal's FIFO exactly). `nook ps` (`ls`
+too) prints them as a tree by parent, oldest first: a line each, its
+id, image, age (`5s`, `3m`, `2h`, `4d`), and memory, a copy's indented
+under its source with `at <position>`, and one whose source has gone
+under a `<id> (gone)` line; `nook ps --json` prints a record a line,
+with its `memory` in bytes.
 
 ## Branch (`Env::branch`, `nook branch`)
 
@@ -407,7 +441,9 @@ environments with the client `nook` is, no protocol of its own:
   `exit_code`, the low byte as `nook exec` exits with it; `position`,
   `--at`'s); `.branch() -> Env`, `.snapshot() -> Snapshot`,
   `.checkpoint(path)`, `.stop()`, and `with ... as env:`, which stops
-  it; `Snapshot.start() -> Env`, `.drop()`, `.id`. `exec` with `env`
+  it; `Snapshot.start() -> Env`, `.drop()`, `.id`; `kernook.list()`,
+  every environment and snapshot there is, this process's or not, a
+  dict each: its record as `nook ps --json` prints it (above). `exec` with `env`
   runs the command under `env K=V...`, as `nook exec -e`; an argument
   (or `cwd`) of 128 KiB or more is `OSError` E2BIG, as `nook exec`'s
   execve refuses it; past `timeout` seconds the environment is stopped

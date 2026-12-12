@@ -66,6 +66,17 @@ struct Ran {
     position: u64,
 }
 
+/// The environments and snapshots there are (`nook ps`), live and
+/// detached, this process's and others': each one's record as `nook ps
+/// --json` prints it, a dict (`started` in seconds since 1970, `parent`
+/// None or `{"id", "position"}`, `memory` its server's resident bytes).
+#[pyfunction]
+fn list(py: Python<'_>) -> PyResult<Vec<Bound<'_, PyAny>>> {
+    let loads = py.import("json")?.getattr("loads")?;
+    let all = env::list(&kernook::store::data_dir())?;
+    all.iter().map(|status| loads.call1((status.json().to_string(),))).collect()
+}
+
 #[pymethods]
 impl Env {
     /// The live environment `id`, started elsewhere (`nook run -d`).
@@ -476,5 +487,5 @@ fn ended(e: io::Error) -> PyErr {
 #[pymodule(name = "kernook")]
 mod python {
     #[pymodule_export]
-    use super::{Env, Error, Ran, Snapshot, Timeout, replay, restore, run};
+    use super::{Env, Error, Ran, Snapshot, Timeout, list, replay, restore, run};
 }
