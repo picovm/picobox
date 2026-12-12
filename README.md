@@ -134,10 +134,12 @@ nook stop $id
 ## Numbers
 
 The benchmark harness measures `nook` against native Linux, containers (docker,
-podman), gVisor, and Kata, each on one core: commands cold (`macro`;
-the commands are in the benchmark harness), kernel operations
-(`kernel`: LMbench, from one image), and a live environment's operations
-(`micro`), each run kept in the data directory; the benchmark harness serves
+podman), gVisor, and Kata (on QEMU and Cloud Hypervisor), each on one
+core, at three levels: the
+kernel's operations (`syscall`: LMbench, from one image), commands
+(`commands`: each cold, in a fresh environment, and warm, in a live one;
+the commands are in the benchmark harness), and benchmarks' tasks
+(`tasks`), each run kept in the data directory; the benchmark harness serves
 shows them, at http://127.0.0.1:8000/.
 How each is measured is in the benchmark documents; what changed the
 numbers, in the measurements.

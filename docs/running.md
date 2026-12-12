@@ -58,7 +58,7 @@ before the command runs, and `nook exec -e` runs the command under
 `env`. `python/kernook.py` mirrors it for trainers and
 harnesses in Python (the same names, `open` being `Env(id)`; stopping
 runs `nook stop`, for its fallback below), and a step costs 0.5 ms (`true`;
-the benchmarks, load ~20) where a `nook exec` process costs 1.5. So a command is the VM's stdin
+the benchmarks, warm, load ~20) where a `nook exec` process costs 1.5. So a command is the VM's stdin
 and its output the VM's output: `--record` journals an environment like
 any run, and `nook replay` replays it with no server at all.
 

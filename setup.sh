@@ -47,7 +47,15 @@ if [ "$1" = --all ]; then
 			zstd -dc | sudo tar -C / -x
 		sudo ln -sf /opt/kata/runtime-rs/bin/containerd-shim-kata-v2 /usr/local/bin/containerd-shim-kata-v2
 	fi
-	# Both as docker runtimes (Harbor's kata environment takes either:
+	# Kata on Cloud Hypervisor too (its default, kata, is QEMU): a shim of
+	# its own name. The shim takes only its default configuration's path
+	# (KATA_CONF_FILE naming another shipped one is refused), so it runs in
+	# a mount namespace of its own where that path is Cloud Hypervisor's.
+	conf=/opt/kata/share/defaults/kata-containers/runtime-rs
+	printf '#!/bin/sh\nexec unshare -m sh -c '"'"'mount --bind %s/configuration-clh-runtime-rs.toml %s/configuration.toml && exec /opt/kata/runtime-rs/bin/containerd-shim-kata-v2 "$@"'"'"' sh "$@"\n' "$conf" "$conf" |
+		sudo tee /usr/local/bin/containerd-shim-kata-clh-v2 >/dev/null
+	sudo chmod +x /usr/local/bin/containerd-shim-kata-clh-v2
+	# All as docker runtimes (Harbor's kata environment takes any:
 	# --ek kata_runtime=runsc), merged into the daemon's config, which a
 	# SIGHUP reloads with no restart: running containers go on. gVisor
 	# writes the container's files through to the host (--overlay2=none),
@@ -58,6 +66,7 @@ p = "/etc/docker/daemon.json"
 c = json.load(open(p)) if os.path.exists(p) else {}
 c.setdefault("runtimes", {}).update({
     "kata": {"runtimeType": "io.containerd.kata.v2"},
+    "kata-clh": {"runtimeType": "io.containerd.kata-clh.v2"},
     "runsc": {"path": "/usr/bin/runsc", "runtimeArgs": ["--overlay2=none"]},
 })
 os.makedirs("/etc/docker", exist_ok=True)
