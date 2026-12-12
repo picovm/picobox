@@ -152,7 +152,6 @@ pub fn write_from(fd: u64, bytes: &[u8]) -> Result<u64> {
     write_bytes(&file(fd)?, bytes)
 }
 
-/// A write at `off`, leaving the file position alone.
 pub fn pwrite64(fd: u64, buf: u64, len: u64, off: u64) -> Result<u64> {
     write_at(&file(fd)?, user_bytes(buf, len as usize), off)
 }
@@ -338,9 +337,9 @@ pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
 pub fn readlinkat(dirfd: u64, path: u64, buf: u64, len: u64) -> Result<u64> {
     let name = user_cstr(path)?;
     let node = lookup(dirfd, name, false)?;
-    // /proc/self/fd/N links to fd N's file, by its path (systemd finds an
-    // fd's so), or a nameless one's kind and inode, as Linux names them.
-    // (Only a path through an fd directory takes the second lookup.)
+    // /proc/self/fd/N: the fd's path, or Linux's "kind:[inode]" for a
+    // nameless file. Only a path through an fd directory takes the second
+    // lookup.
     let through_fd = || name.windows(3).any(|w| w == b"fd/");
     let target = match fs::link_target(&node) {
         Some(target) => target,
@@ -481,8 +480,8 @@ pub fn sendfile(out: u64, input: u64, offset: u64, count: u64) -> Result<u64> {
     splice(input, offset, out, 0, count)
 }
 
-/// Copy between fds, as read + write (Linux wants a pipe at one end; GNU
-/// grep drains its input into /dev/null so). An offset, if not NULL,
+/// Copy between fds, as read + write, with no pipe needed at either end,
+/// unlike Linux (GNU grep splices into /dev/null). An offset, if not NULL,
 /// stands for that file's position and moves on. A file's position moves
 /// by what was written; a pipe's bytes are gone even if the write fails.
 pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Result<u64> {

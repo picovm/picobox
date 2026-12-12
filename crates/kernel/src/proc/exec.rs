@@ -197,9 +197,8 @@ fn load_elf(node: &NodeRef, dyn_base: impl FnOnce(u64) -> u64) -> Loaded {
         ET_DYN => dyn_base(hi - lo) - lo,
         _ => panic!("not an executable"),
     };
-    // Map each segment from the file, as Linux does: its pages load on
-    // first touch, in place if they are whole image pages. Two segments
-    // sharing a page are not supported.
+    // Whole image pages map in place. Two segments sharing a page are not
+    // supported.
     for ph in loads() {
         let bit = |pf, prot| if ph.p_flags & pf != 0 { prot } else { 0 };
         let prot = bit(PF_R, PROT_READ) | bit(PF_W, PROT_WRITE) | bit(PF_X, PROT_EXEC);

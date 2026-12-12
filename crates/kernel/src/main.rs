@@ -39,7 +39,6 @@ mod net;
 mod proc;
 mod sys;
 mod time;
-// Short names for the parts inside fs/, mm/, and proc/, crate-wide.
 use fs::{fd, file, poll};
 use mm::frame;
 use proc::exec;
@@ -235,9 +234,9 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_kill => proc::kill(a0, a1),
             __NR_getpgrp => proc::getpgid(0),
             __NR_getpgid => proc::getpgid(a0),
-            // Asking to be traced succeeds, there being no tracer (an
-            // anti-debugging check: Terminal-Bench's vulnerable-secret);
-            // tracing another isn't there.
+            // PTRACE_TRACEME succeeds, as there is no tracer: anti-debugging
+            // checks read its failure as a debugger. Tracing another process
+            // isn't supported.
             __NR_ptrace if a0 == PTRACE_TRACEME as u64 => Ok(0),
             __NR_ptrace => Err(EPERM),
             // One session is kept (see setsid): its group stands in.
@@ -366,7 +365,7 @@ fn user_bytes_mut(addr: u64, len: usize) -> &'static mut [u8] {
     if len == 0 { &mut [] } else { unsafe { slice::from_raw_parts_mut(addr as *mut u8, len) } }
 }
 
-/// Write to an optional (non-NULL) user pointer.
+/// Write `values` at `addr`, unless it is NULL.
 pub fn write_u64s(addr: u64, values: &[u64]) {
     if addr != 0 {
         let out = user_bytes_mut(addr, values.len() * 8);
@@ -398,7 +397,7 @@ fn user_cstr(addr: u64) -> Result<&'static [u8]> {
 /// Reads only up to the NUL, since the bytes after it may not be mapped.
 fn user_str(addr: u64, max: usize, too_long: u32) -> Result<&'static [u8]> {
     if addr == 0 {
-        return Err(EFAULT); // probed for so (Rust's standard library does)
+        return Err(EFAULT); // Rust's std probes with NULL
     }
     let len = (0..max).find(|&i| unsafe { *(addr as *const u8).add(i) } == 0).ok_or(too_long)?;
     Ok(user_bytes(addr, len))

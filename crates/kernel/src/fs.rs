@@ -96,7 +96,7 @@ impl Pipe {
         pipe
     }
 
-    /// A named pipe's, with no end open yet.
+    /// For a named pipe: no end open yet.
     pub fn fifo() -> PipeRef {
         Rc::new(RefCell::new(Pipe::default()))
     }
@@ -152,11 +152,10 @@ impl Stream {
         Some(n)
     }
 
-    /// A pipe holds `CAPACITY`: a writer that runs ahead of its reader
-    /// waits (BLOCK) rather than filling memory (and `yes | head` never let
-    /// head run). A write of up to 4 KiB goes in whole, as POSIX has it; a
-    /// larger one takes what fits, so that poll's writable (4 KiB of room)
-    /// means some of any write goes in.
+    /// A writer ahead of its reader blocks once the pipe holds `CAPACITY`.
+    /// Writes up to 4 KiB go in whole (POSIX's PIPE_BUF); larger ones take
+    /// what fits, so poll's writable (4 KiB free) means any write makes
+    /// progress.
     pub fn write(&self, bytes: &[u8]) -> Result<usize> {
         let mut pipe = self.tx.as_ref().ok_or(EBADF)?.borrow_mut();
         if pipe.readers == 0 && pipe.had_reader {
@@ -486,7 +485,6 @@ pub fn insert(dir: &NodeRef, name: &[u8], mode: u32, kind: Kind) -> Result<NodeR
     Ok(node)
 }
 
-/// `node` changed now.
 pub fn touch(node: &NodeRef) {
     node.borrow_mut().mtime = crate::time::wall_ns();
 }
@@ -587,7 +585,8 @@ pub fn path_of(dir: &NodeRef) -> Vec<u8> {
     if path.len() > 1 {
         path.push(b'/');
     }
-    // A file's first name may be gone (its parent is where it was made).
+    // Its parent is where it was made or last moved to; its name there may
+    // be gone (removed, though open or still linked elsewhere).
     let entries = entries(&parent).unwrap();
     let name = entries.iter().find(|(_, n)| Rc::ptr_eq(n, dir));
     path.extend_from_slice(name.map_or(&b"(deleted)"[..], |(name, _)| name));
@@ -617,7 +616,6 @@ pub fn stat(node: &NodeRef) -> stat {
     st.st_uid = n.uid as _;
     st.st_gid = n.gid as _;
     st.st_blksize = 4096;
-    // Only mtime is kept: atime and ctime are the same.
     let secs = n.mtime.div_euclid(NS);
     let nsec = n.mtime.rem_euclid(NS);
     (st.st_atime, st.st_mtime, st.st_ctime) = (secs as _, secs as _, secs as _);

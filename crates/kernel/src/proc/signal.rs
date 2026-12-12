@@ -23,7 +23,8 @@ impl Default for AltStack {
 #[derive(Clone, Copy, Default)]
 pub(super) struct Action([u64; 4]);
 
-/// Every signal's action (Default goes only to arrays of 32).
+/// Every signal's action (Default isn't derived for arrays over 32, hence
+/// the impl).
 #[derive(Clone, Copy)]
 pub(super) struct Table([Action; 64]);
 pub(super) type Actions = Rc<RefCell<Table>>;
@@ -100,10 +101,10 @@ pub fn rt_sigsuspend(mask: Option<u64>) -> Result<u64> {
     Err(EINTR)
 }
 
-/// A wait that passes a mask (ppoll, pselect6, epoll_pwait: a sigset at
-/// `set`, or none): while it would block, a signal the mask lets in ends
-/// it, EINTR, and the handler runs, the old mask back after, as for
-/// rt_sigsuspend (GNU make lets SIGCHLD in only so, waiting for a job).
+/// A wait that passes a sigmask (ppoll, pselect6, epoll_pwait; `set` 0
+/// for none): if it would block, it waits as rt_sigsuspend with that mask,
+/// so a signal the mask lets in ends it with EINTR and the old mask is
+/// back after the handler.
 pub fn masked(set: u64, ret: Result<u64>) -> Result<u64> {
     if set == 0 || ret != Err(BLOCK) {
         return ret;
@@ -137,8 +138,8 @@ pub fn deliver(frame: &mut TrapFrame) {
     }
     let sig = ready.trailing_zeros() + 1;
     t.pending &= !bit(sig);
-    // One that waited blocked, now unblocked: pid 1 is spared its default
-    // end, as when sent (`send`); the kernel's SIGKILL (out of memory) not.
+    // Blocked when sent, now unblocked: spare pid 1 its default end, as
+    // `send` does, except for the kernel's own SIGKILL (out of memory).
     let handler = t.actions.borrow().0[sig as usize - 1].0[0];
     if t.pid == 1 && sig != SIGKILL && handler == 0 && fatal(sig) {
         // A wait's mask goes, as in `run`.
@@ -300,11 +301,11 @@ fn fatal(sig: u32) -> bool {
     !matches!(sig, SIGCHLD | SIGCONT | SIGSTOP | SIGTSTP | SIGTTIN | SIGTTOU | SIGURG | SIGWINCH)
 }
 
-/// `sig` for process `pid` (to thread `tid` if given, else to the current
-/// thread if it is one of its and doesn't block it, else to one that
-/// doesn't, else to any), unless the process ignores it, or it is pid 1
-/// and would end (as Linux spares a namespace's init), and doesn't block
-/// it; that thread's index.
+/// Send `sig` to process `pid`: to `tid` if given, else the current thread
+/// if it is in `pid` and doesn't block it, else any thread that doesn't,
+/// else the first. Returns that thread's index, or None if the signal is
+/// dropped: unblocked, and ignored (explicitly or by default) or, for pid
+/// 1, fatal by default (Linux spares a namespace's init).
 fn send(pid: u32, sig: u32, tid: Option<u32>) -> Option<usize> {
     let procs = PROCS.get();
     let list = &mut procs.list;
@@ -327,9 +328,8 @@ fn send(pid: u32, sig: u32, tid: Option<u32>) -> Option<usize> {
     let wakes = open(&list[i]);
     let t = &mut list[i];
     t.pending |= bit(sig);
-    // A thread waiting in a futex (tokio's, for its self-pipe's reader) or
-    // asleep stops waiting, for the handler (or its end): its syscall ends
-    // EINTR or runs again (`run`), keeping its deadline; one blocked looks
+    // A futex wait or sleep ends for the handler: the syscall gives EINTR
+    // or restarts (`run`) with its deadline kept. A blocked thread looks
     // again.
     if wakes && t.wait.take().is_some() {
         t.blocked = None;
@@ -404,9 +404,8 @@ pub fn alarm(secs: u64) -> Result<u64> {
     Ok(left.div_ceil(1_000_000_000))
 }
 
-/// rt_sigtimedwait (sigwait; OCaml's Thread.wait_signal): a signal of
-/// `set` that waits, taken, its number back; or a wait for one, until the
-/// timeout if any (EAGAIN).
+/// rt_sigtimedwait: take a pending signal in `set` and return its number,
+/// or wait for one until the timeout (EAGAIN).
 pub fn sigtimedwait(set: u64, info: u64, timeout: u64) -> Result<u64> {
     let set = crate::user_u64(set) & !UNBLOCKABLE;
     // On any thread of the process: one blocking it may have it (OCaml's

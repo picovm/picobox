@@ -21,9 +21,9 @@
 //!                 the bytes in IO_BUF
 //! 0x40_0000_0020  NET: a network request (see below) of the u64 written
 //!                 bytes in IO_BUF; the VMM puts the answer there
-//! 0x40_0000_0028  RELEASE: free frames the host may take back (they read as
-//!                 their old data or zero after): the u64 written is how many bytes of their
-//!                 addresses (u64s) are in IO_BUF
+//! 0x40_0000_0028  RELEASE: free frames the host may take back (they then
+//!                 read as old data or zero); the u64 written is the byte
+//!                 length of their addresses (u64s) in IO_BUF
 //! 0x40_0000_0030  STDERR: like STDOUT, for fd 2
 //! 0x60_0000_0000  IMAGE: the file system image (worldline-image), read-only
 //! ```
@@ -63,10 +63,9 @@
 #![no_std]
 
 /// RAM unless a run asks for another size (`wl run -m`). The host
-/// allocates only what the guest touches, but registering the memory with
-/// KVM takes time in proportion to its size (0.16 ms a GiB: a run starts
-/// in 6.0 ms with 8 GiB, 4.9 ms with 1 GiB). cargo building tokio or ruff
-/// needs more than 1 GiB; Docker sets no limit.
+/// allocates only what the guest touches, but registering memory with KVM
+/// takes time in proportion to its size (about 0.16 ms a GiB). Large cargo
+/// builds need more than 1 GiB; Docker sets no limit.
 pub const RAM_SIZE: u64 = 8 << 30;
 
 /// The host backs RAM above this with 2 MiB pages, below it with 4 KiB

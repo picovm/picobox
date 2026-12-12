@@ -196,8 +196,8 @@ fn bind_to(socket: &SocketRef, s: &mut Socket, addr: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// A sockaddr_un's path (an abstract name, with a leading NUL, nothing
-/// has needed).
+/// A sockaddr_un's path (abstract names, with a leading NUL, aren't
+/// supported).
 fn unix_path(addr: &[u8]) -> Result<&[u8]> {
     if addr.len() > 110 || addr.get(..2) != Some(&UNNAMED) {
         return Err(EINVAL);
@@ -363,16 +363,16 @@ pub fn recv(socket: &SocketRef, out: &mut [u8], nonblock: bool) -> Result<(u64, 
     let host = s.host.ok_or(ENOTCONN)?;
     let mut got = 0;
     let mut from = Vec::new();
-    // A stream's receive takes all there is, up to `out`, as Linux's: tokio
-    // takes a short read as the socket drained (and waits for more), so
-    // what crosses the VMM at once mustn't cut it short. A datagram is one.
+    // A stream's receive takes all there is, up to `out`, as Linux's:
+    // edge-triggered readers (tokio) take a short read as drained, so the
+    // VMM's per-call limit mustn't cut it short. A datagram is one call.
     loop {
         let max = (out.len() - got).min(IO_BUF_SIZE - 16 - 4 - NET_ADDR_SIZE);
         let (n, data) = match call(NET_RECV, host, &[&(max as u32).to_le_bytes()]) {
             (Ok(n), data) => (n, data),
             (Err(EAGAIN), _) if got == 0 => {
-                // A thread about to block gains nothing by the event, and two
-                // would wake each other for good.
+                // Only a non-blocking receive makes an event: two blocked
+                // receivers would wake each other forever.
                 if nonblock {
                     crate::proc::event();
                 }
@@ -381,7 +381,8 @@ pub fn recv(socket: &SocketRef, out: &mut [u8], nonblock: bool) -> Result<(u64, 
             }
             (Err(EAGAIN), _) => break,
             (Err(e), _) if got == 0 => return Err(e),
-            // Taken from the host socket: Linux's comes with the next receive.
+            // An error after data: return the data now and the error on the
+            // next receive, as Linux does.
             (Err(e), _) => {
                 s.error = Some(e);
                 break;

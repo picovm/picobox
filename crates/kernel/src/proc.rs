@@ -64,7 +64,7 @@ struct Thread {
     /// Its frame is at a syscall that blocked, to run again (a handler
     /// that comes first ends it, EINTR, or not: see signal::run).
     retry: bool,
-    /// Its process's group (kill(-g); dune kills a job's whole group).
+    /// Its process's group (kill(-pgid)).
     pgid: u32,
     /// Gave the CPU away (sched_yield): others go first.
     yielded: bool,
@@ -164,7 +164,7 @@ pub fn event() {
     PROCS.get().events += 1;
 }
 
-/// How many events there have been: what has happened since a count.
+/// The event count: a blocked thread retries once it has moved.
 pub fn events() -> u64 {
     PROCS.get().events
 }
@@ -338,13 +338,12 @@ pub fn block(frame: &mut TrapFrame) {
 const SLICE: u32 = 1000;
 
 /// After a syscall: if the current thread can't go on (or yielded), switch
-/// to the next one that can, round robin. With none, we wait for the
-/// sockets programs wait on, if any, up to the earliest timeout, and time
-/// passes as long as that took; otherwise time jumps to the earliest
-/// timeout; with no timeout either, the processes stuck so are killed. A thread that yielded
-/// with no other able to run is as if it waited, until something happens
-/// (time jumps to the earliest timeout, so that spinning on sched_yield
-/// lets a sleeper wake).
+/// to the next one that can, round robin. If none can, wait for the host
+/// sockets programs wait on, up to the earliest timeout (time passes as
+/// long as that took), or else jump to that timeout; with no timeout
+/// either, kill the stuck processes. A thread that yielded with nothing
+/// else runnable waits like this too, so spinning on sched_yield lets a
+/// sleeper wake.
 pub fn reschedule(frame: &mut TrapFrame) {
     let procs = PROCS.get();
     signal::fire_timers();
@@ -371,7 +370,8 @@ pub fn reschedule(frame: &mut TrapFrame) {
         if let Some(i) = others.find(|&i| procs.list[i].runnable(procs.events)) {
             break i;
         }
-        // Woken (by a ready socket, say), or yielding with nothing new.
+        // This thread goes on if it can (woken by a ready socket, say), but
+        // one that yielded only once something has happened since.
         let me = &procs.list[cur];
         if me.runnable(procs.events) && !(yielded && procs.events == events_before) {
             break cur;
@@ -616,8 +616,7 @@ fn end_process(status: u32) -> Result<u64> {
             sig => 128 + sig,
         } as u64);
     }
-    // Its memory and files go now, the zombie's too, once off its page
-    // tables, and out of the loop: dropping files may call event().
+    // Off this process's page tables before its space is freed.
     crate::arch::activate(worldline_abi::PAGE_TABLES);
     end_threads(|t| t.pid == pid);
     release_vfork_parent();
@@ -693,10 +692,9 @@ fn futex_wake(addr: u64, n: u64) -> u64 {
     let waiting = PROCS.get().list.iter_mut();
     let waiting = waiting.filter(|t| t.pid == pid && t.wait == Some(Wait::Futex(addr)));
     let woken = waiting.take(n as usize).map(|t| wake(t, Ok(0))).count() as u64;
-    // The woken go first, as Linux's wakeup preemption has them: a waker
-    // that computes on without a syscall would keep them waiting (V8 hands
-    // its optimizing compiler's work to a thread, and node ran its
-    // interpreter twice as long).
+    // The woken go first, as with Linux's wakeup preemption: a waker that
+    // computes without syscalls would otherwise starve them (V8's compiler
+    // threads).
     cur().yielded |= woken > 0;
     woken
 }

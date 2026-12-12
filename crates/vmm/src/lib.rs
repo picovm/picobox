@@ -76,12 +76,10 @@ unsafe impl Send for Mmap {}
 unsafe impl Sync for Mmap {}
 
 impl Mmap {
-    /// Zeroed memory of at least `len` bytes, for guest RAM: in 2 MiB host
-    /// pages where possible, so the guest's TLB misses walk shorter EPT
-    /// tables (memory-heavy programs run up to 20% faster; a VM's pages are
-    /// then allocated 2 MiB at a time). Not below `small_pages`: the
-    /// kernel, its frame lists, and the start of its heap touch little of
-    /// that, and whole 2 MiB pages there cost a VM MBs at no gain in speed.
+    /// Zeroed memory of at least `len` bytes for guest RAM, in 2 MiB host
+    /// pages where possible: shorter EPT walks make memory-heavy programs
+    /// up to 20% faster. Not below `small_pages`, where the kernel touches
+    /// little and whole 2 MiB pages would cost each VM MBs for nothing.
     fn anon(len: usize) -> io::Result<Self> {
         let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
         let m = Self::new(len, libc::PROT_READ | libc::PROT_WRITE, flags, -1)?;
@@ -199,8 +197,8 @@ impl<'a> Vm<'a> {
     /// A copy of this paused VM in a new process: `fork` returns true
     /// there and false here. The child's guest RAM is the host's
     /// copy-on-write copy of ours, under its own KVM VM (KVM keeps a VM to
-    /// the process that made it) and a vCPU in this one's state; the two
-    /// go on apart, each with the read to answer.
+    /// the process that made it) and a vCPU in this one's state; both then
+    /// run on their own, each with the read to answer.
     pub fn fork(&mut self) -> Result<bool, Box<dyn Error>> {
         if self.paused.is_none() {
             return Err("fork: the VM isn't paused".into());

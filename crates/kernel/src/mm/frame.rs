@@ -7,14 +7,13 @@
 //! ```
 //!
 //! They meet when RAM runs out. The host backs RAM with 2 MiB pages (above
-//! `small_pages`) and zeroes each on first touch, so both stay packed at
-//! their ends, and freed
-//! frames are reused first (LIFO): a run touches few host pages, and
-//! addresses are the same every run. Freed frames go back to the host
-//! (`give_back`) while the program waits for input, so a live environment
-//! holds the memory it uses, not the most it ever used. Frames are counted: fork shares them
-//! until one side writes. The image's pages (above RAM) are mapped in
-//! place, never counted or freed.
+//! `small_pages`) and zeroes each on first touch, so both regions stay
+//! packed at their ends, and freed frames are reused first (LIFO): a run
+//! touches few host pages, and addresses are the same every run. Freed
+//! frames go back to the host (`give_back`) while the program waits for
+//! input, so a live environment holds what it uses, not its peak. Frames
+//! are counted: fork shares them until one side writes. The image's pages
+//! (above RAM) are mapped in place, never counted or freed.
 
 use crate::{Global, phys};
 use alloc::vec::Vec;
@@ -35,9 +34,9 @@ static FREE: Global<Vec<u64>> = Global::new(Vec::new());
 /// FREE[..RELEASED] went back to the host, lazily: they read as their old
 /// data or as zero.
 static RELEASED: Global<usize> = Global::new(0);
-/// How many mappings share each frame handed out, from the top of RAM down;
-/// a file's frame for shared
-/// mappings counts one more, the file's own (see `Node::pages`).
+/// How many mappings share each frame handed out, from the top of RAM
+/// down; a file's frame for shared mappings counts one more, the file's
+/// own (see `Node::pages`).
 static REFS: Global<Vec<u16>> = Global::new(Vec::new());
 
 /// `frame`'s place in REFS; None above RAM (the image's pages).
@@ -81,11 +80,10 @@ pub fn init(ram: u64) {
     *RAM.get() = ram;
     *NEXT.get() = ram;
     unsafe { HEAP.0.get().init(phys(HEAP_START), HEAP_GROWTH) };
-    // Room for every frame, first on the heap (where the VMM's
-    // small_pages expects them): grown later, each doubling would need a
-    // new buffer while holding the old, more than the reserve once a
-    // process killed for memory frees GBs at once. The host backs only
-    // what they fill.
+    // Room for every frame, reserved now, on the heap where the VMM's
+    // small_pages expects it: growing by doubling later would hold two
+    // buffers at once, more than the reserve when a killed process frees
+    // GBs. The host backs only the pages that fill.
     FREE.get().reserve_exact((ram / PAGE) as usize);
     REFS.get().reserve_exact((ram / PAGE) as usize);
 }
@@ -112,8 +110,8 @@ pub fn out_of_memory() -> bool {
     core::mem::take(OOM.get())
 }
 
-/// `f`, its heap allocations files' data: they fail (null) rather than
-/// take the reserve.
+/// Run `f` with its heap allocations counted as files' data: they fail
+/// (null) rather than take the reserve.
 pub fn for_files<T>(f: impl FnOnce() -> T) -> T {
     *FILES.get() = true;
     let r = f();

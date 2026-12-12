@@ -49,8 +49,8 @@ pub fn root() -> NodeRef {
     if crate::proc::started() { files().root.clone() } else { fs::root() }
 }
 
-/// stdin is the VMM's (a pipe, as under `docker run -i`) or else empty
-/// (/dev/null); stdout and stderr are the VMM's, apart.
+/// stdin is the VMM's (a pipe, as under `docker run -i`) or /dev/null;
+/// stdout and stderr are the VMM's, kept separate.
 pub fn init(stdin: bool) -> FilesRef {
     let out = |dev| open_file(fs::new_node(S_IFIFO | 0o600, Kind::Dev(dev)), O_WRONLY);
     let stdin = if stdin {
@@ -146,7 +146,7 @@ fn cd(node: NodeRef) -> Result<u64> {
     Ok(0)
 }
 
-/// Terminal-Bench's path-tracing runs its program in a chroot jail.
+/// chroot: `path` becomes where absolute paths start and `..` stops.
 pub fn chroot(path: u64) -> Result<u64> {
     let node = lookup(AT_FDCWD as u64, user_cstr(path)?, true)?;
     if !fs::is_dir(&node) {
@@ -208,8 +208,8 @@ pub fn ioctl(fd: u64, req: u64, arg: u64) -> Result<u64> {
         }
         _ => {
             file(fd)?;
-            // SIGIO is never sent, but nginx's master asks for it on its
-            // channel to a worker (and F_SETOWN), and spawns none without.
+            // FIOASYNC (and F_SETOWN) succeed though SIGIO is never sent:
+            // nginx spawns no workers if they fail.
             if req as u32 == FIOASYNC { Ok(0) } else { Err(ENOTTY) } // nothing is a terminal
         }
     }
@@ -239,11 +239,9 @@ pub fn fcntl(fd: u64, cmd: u64, arg: u64) -> Result<u64> {
         }
         F_GETFL => Ok(f.borrow().flags as u64),
         F_SETOWN => Ok(0),
-        // Record locks are always granted, as flock's: one environment, few
-        // contenders, but a write lock needs the file open to write, a read
-        // lock to read, as on Linux (SQLite, closing a read-only connection,
-        // deletes the WAL if it gets one). So nothing is in the way: l_type
-        // (struct flock's first field) becomes F_UNLCK.
+        // Record locks are always granted, as flock's, but as on Linux a
+        // lock needs the matching access mode (SQLite deletes the WAL if a
+        // read-only connection gets a write lock as it closes).
         F_SETLK | F_SETLKW | F_OFD_SETLK | F_OFD_SETLKW => {
             let l_type = i16::from_le_bytes(user_bytes(arg, 2).try_into().unwrap()) as u32;
             match (l_type, f.borrow().flags & O_ACCMODE) {
@@ -251,6 +249,7 @@ pub fn fcntl(fd: u64, cmd: u64, arg: u64) -> Result<u64> {
                 _ => Ok(0),
             }
         }
+        // Nothing is in the way: l_type (flock's first field) becomes F_UNLCK.
         F_GETLK | F_OFD_GETLK => {
             user_bytes_mut(arg, 2).copy_from_slice(&(F_UNLCK as i16).to_le_bytes());
             Ok(0)

@@ -136,10 +136,10 @@ fn unshare(pml4: u64, page: u64, frame: u64, prot: u32) -> u64 {
 fn insert(start: u64, end: u64, prot: u32, file: Option<(NodeRef, u64)>, shared: bool) {
     let vmas = &mut space().vmas;
     let i = vmas.partition_point(|v| v.start < start);
-    // Anonymous memory next to anonymous memory alike joins it, as on
-    // Linux: malloc maps each big block, and walks of the list (find_gap's
-    // on every mmap) grew with their count. Not the stack, right above the
-    // mmap area: glibc finds it in /proc/self/maps.
+    // Merge with an adjacent anonymous VMA of the same protection, as Linux
+    // does, so the list (walked by find_gap on every mmap) doesn't grow with
+    // each malloc'd block. Not the stack, just above the mmap area: glibc
+    // looks for it in /proc/self/maps.
     if file.is_none() {
         let alike = |v: &Vma| v.file.is_none() && v.prot == prot && v.end != STACK_TOP;
         let below = i > 0 && vmas[i - 1].end == start && alike(&vmas[i - 1]);
@@ -227,8 +227,9 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
         return false;
     }
     if let Some(frame) = arch::frame(space.pml4, page) {
-        // Present: a write to a page shared since fork, or from the image,
-        // or one a shared mapping made writable maps.
+        // Already mapped, so a write to a read-only page: copy-on-write
+        // (after fork, or from the image), or a shared mapping's page to
+        // make writable.
         if !write {
             return false;
         }
@@ -259,8 +260,8 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
     }
     let file = v.file.as_ref().map(|(node, off)| (node.borrow(), (off + page - v.start) as usize));
     let frame = match file.as_ref().map(|(node, from)| (&node.kind, *from)) {
-        // A whole, page-aligned page of the image, read: map it in place,
-        // read only (a write copies it, as one now does below).
+        // A whole, page-aligned image page, read: map it in place,
+        // read-only; a write faults and copies it.
         Some((Kind::File(Data::Image(data)), from))
             if !write
                 && from + PAGE as usize <= data.len()
@@ -458,8 +459,8 @@ pub fn mprotect(addr: u64, len: u64, prot: u64) -> Result<u64> {
     split(end);
     let space = space();
     for v in space.vmas.iter_mut().filter(|v| addr <= v.start && v.end <= end) {
-        // Made read-only, a shared mapping is written back now (only a
-        // writable one is, at its unmap).
+        // A shared mapping made read-only is written back now (otherwise
+        // at unmap).
         if prot as u32 & PROT_WRITE == 0 {
             write_back(space.pml4, v);
         }
