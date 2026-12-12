@@ -176,10 +176,12 @@ impl Reference {
 }
 
 const DOCKER_HUB: &str = "docker.io";
+const GITHUB: &str = "ghcr.io";
 
 /// A registry's API for one repository: Docker Hub's with a pull token (for
-/// the login `docker_hub_login` finds, if any, else anonymous), another's (Microsoft's, which has Playwright's images) as it lets
-/// anyone pull.
+/// the login `docker_hub_login` finds, if any, else anonymous), GitHub's
+/// (AppWorld's image) with an anonymous one, another's (Microsoft's, which
+/// has Playwright's images) as it lets anyone pull.
 struct Registry {
     agent: Agent,
     base: String,
@@ -190,11 +192,17 @@ impl Registry {
     fn new(reference: &Reference) -> Result<Registry, Box<dyn Error>> {
         let agent = Agent::new_with_defaults();
         let (repository, registry) = (&reference.repository, &reference.registry);
+        let base = format!("https://{registry}/v2/{repository}");
+        let scope = format!("repository:{repository}:pull");
+        if registry == GITHUB {
+            let mut response = agent.get("https://ghcr.io/token").query("scope", &scope).call()?;
+            let answer: Value = serde_json::from_slice(&response.body_mut().read_to_vec()?)?;
+            let token = answer["token"].as_str().ok_or("GitHub gave no token")?.to_owned();
+            return Ok(Registry { agent, base, token: Some(token) });
+        }
         if registry != DOCKER_HUB {
-            let base = format!("https://{registry}/v2/{repository}");
             return Ok(Registry { agent, base, token: None });
         }
-        let scope = format!("repository:{repository}:pull");
         let token_for = |login: Option<&str>| {
             let mut request = (agent.get("https://auth.docker.io/token"))
                 .query("service", "registry.docker.io")
