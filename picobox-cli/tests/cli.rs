@@ -1674,7 +1674,7 @@ fn fresh(path: &str) -> &str {
 /// have returned.
 fn index(journal: &str) -> usize {
     let bytes = picobox::journal::read(journal.as_ref()).unwrap();
-    picobox::journal::events(picobox::journal::parse(&bytes).unwrap().1)
+    picobox::journal::events(picobox::journal::parse(&bytes).unwrap().1).count()
 }
 
 /// `cmd` run in environment `name`, by `pbox exec --index`: the index it

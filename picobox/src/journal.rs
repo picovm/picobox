@@ -256,15 +256,25 @@ pub(crate) fn header(bytes: &[u8]) -> Result<(Header, Option<Parent>), Box<dyn E
     Ok((Header { image: String::from_utf8(bytes[..nul].to_vec())?, run }, parent))
 }
 
-/// How many whole responses a journal's responses (after its header) hold: a
-/// index (`Replay::until`), such as after the commands so far of a
-/// journal still being written.
-pub fn events(mut events: &[u8]) -> usize {
-    let mut n = 0;
-    while field(&mut events).is_ok() {
-        n += 1;
-    }
-    n
+/// An event of a journal: a response and its data, or a POLL's own
+/// timeout, its channel count (`timeout_channels`).
+#[derive(Debug, PartialEq)]
+pub enum Event<'a> {
+    Response(Response, &'a [u8]),
+    Timeout(u32),
+}
+
+/// A journal's events (after its header), in order: the whole ones, so
+/// their count is an index (`Replay::until`), such as after the commands
+/// so far of a journal still being written.
+pub fn events(mut events: &[u8]) -> impl Iterator<Item = Event<'_>> {
+    std::iter::from_fn(move || {
+        let bytes = field(&mut events).ok()?;
+        Some(match timeout_channels(bytes) {
+            Some(channels) => Event::Timeout(channels),
+            None => Event::Response(Response::read(bytes), &bytes[RESPONSE_HEAD..]),
+        })
+    })
 }
 
 /// A journal as a person reads it (`pbox journal`), with no VM: a line
@@ -276,18 +286,13 @@ pub fn events(mut events: &[u8]) -> usize {
 /// out. `verbose`: every response instead, a POLL's own timeout (its
 /// channel count, `timed_out`) as "timeout".
 pub fn show(journal: &[u8], verbose: bool) -> Result<String, Box<dyn Error>> {
-    let (_, mut events) = parse(journal)?;
-    let mut all = Vec::new();
-    while let Ok(bytes) = field(&mut events) {
-        all.push(bytes);
-    }
-    let times: Vec<u64> = all
-        .iter()
-        .filter(|bytes| timeout_channels(bytes).is_none())
-        .map(|bytes| Response::read(bytes).time)
-        .filter(|&t| t > 0)
-        .collect();
-    let first = times.first().copied().unwrap_or(0);
+    let (_, all) = parse(journal)?;
+    let first = events(all)
+        .find_map(|event| match event {
+            Event::Response(Response { time, .. }, _) if time > 0 => Some(time),
+            _ => None,
+        })
+        .unwrap_or(0);
     let secs = |t: u64| (t.saturating_sub(first)) as f64 / 1e9;
     let mut out = String::new();
     let mut reads: Option<ReadRun> = None;
@@ -298,19 +303,20 @@ pub fn show(journal: &[u8], verbose: bool) -> Result<String, Box<dyn Error>> {
                 &format!("{at:>8}  RECV on {channel}: {reads} reads, {bytes} bytes, {span:.3} s\n");
         }
     };
-    for (at, bytes) in all.iter().enumerate() {
-        if let Some(channels) = timeout_channels(bytes) {
-            if verbose {
-                let len = channels as usize * size_of::<u32>();
-                out += &format!(
-                    "{at:>8} {:>10} {:<14} {:>8} {len:>6} \n",
-                    "-", "POLL on 0", "timeout"
-                );
+    for (at, event) in events(all).enumerate() {
+        let (Response { op, channel, result, time }, data) = match event {
+            Event::Response(response, data) => (response, data),
+            Event::Timeout(channels) => {
+                if verbose {
+                    let len = channels as usize * size_of::<u32>();
+                    out += &format!(
+                        "{at:>8} {:>10} {:<14} {:>8} {len:>6} \n",
+                        "-", "POLL on 0", "timeout"
+                    );
+                }
+                continue;
             }
-            continue;
-        }
-        let Response { op, channel, result, time } = Response::read(bytes);
-        let data = &bytes[RESPONSE_HEAD..];
+        };
         if verbose {
             let t = if time > 0 { format!("{:.3}", secs(time)) } else { "-".into() };
             let call = call_name(op, channel);
@@ -766,10 +772,10 @@ mod tests {
         let mut stopped = Replay::new(Fake::default(), &journal).unwrap().until(2);
         assert_eq!(guest(&mut stopped).unwrap(), Ran::Stopped);
         assert_eq!(stopped.host.output, b"> x\n");
-        assert_eq!(events(stopped.rest()), 1);
-        assert_eq!(events(all), 3);
+        assert_eq!(events(stopped.rest()).count(), 1);
+        assert_eq!(events(all).count(), 3);
         // The last response's length, cut short.
-        assert_eq!(events(&all[..all.len() - 1]), 2);
+        assert_eq!(events(&all[..all.len() - 1]).count(), 2);
     }
 
     /// A directory of its own for a test's files, empty.
@@ -795,10 +801,10 @@ mod tests {
             let branch = dir.join(format!("p.{at}"));
             let out = File::create(&branch).unwrap();
             replay.record(Live::new(Fake::default()), out, parent.to_str().unwrap()).unwrap();
-            assert_eq!(events(&own(&branch)), 0);
+            assert_eq!(events(&own(&branch)).count(), 0);
             let read = read(&branch).unwrap();
             assert!(journal.starts_with(&read));
-            assert_eq!(events(parse(&read).unwrap().1), at);
+            assert_eq!(events(parse(&read).unwrap().1).count(), at);
         }
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -844,7 +850,7 @@ mod tests {
         let [p, b] = [p, b].map(|file| moved.join(file.file_name().unwrap()));
         let chained = read(&b).unwrap();
         assert_eq!(chained, copy);
-        assert_eq!(events(&own(&b)), 1);
+        assert_eq!(events(&own(&b)).count(), 1);
         assert_eq!(replay(&chained).unwrap(), b"> x\n> yz\n");
         fs::remove_file(&p).unwrap();
         let err = read(&b).unwrap_err().to_string();
@@ -913,6 +919,21 @@ mod tests {
         let verbose = show(&journal, true).unwrap();
         let lines: String = verbose.lines().skip(2).take(2).map(|l| format!("{l}\n")).collect();
         assert_eq!(lines, every);
+    }
+
+    /// A journal's events, each a response with its data or a POLL's own
+    /// timeout, in order; one cut short ends them.
+    #[test]
+    fn a_journals_events() {
+        let timeout = [4u32.to_le_bytes(), 2u32.to_le_bytes()].concat();
+        let responses =
+            [response(RECV, 4, 5, 7, b"hello"), timeout, response(DIAL, 5, 0, 0, b"")].concat();
+        let hello = Response { op: RECV, channel: 4, result: 5, time: 7 };
+        let dial = Response { op: DIAL, channel: 5, result: 0, time: 0 };
+        let all = [Event::Response(hello, b"hello"), Event::Timeout(2), Event::Response(dial, b"")];
+        assert_eq!(events(&responses).collect::<Vec<_>>(), all);
+        let cut = &responses[..responses.len() - 1];
+        assert_eq!(events(cut).collect::<Vec<_>>(), all[..2]);
     }
 
     /// A POLL of stdin (CONTROL) for a second, asked of `host`: its

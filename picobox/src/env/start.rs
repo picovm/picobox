@@ -164,7 +164,7 @@ pub fn replay(data: &Path, file: &str, n: usize) -> Result<Snapshot, Box<dyn Err
         }
         let Some(prefix) = journal.get(..parent.end as usize) else { continue };
         let Ok((_, responses)) = journal::parse(prefix) else { continue };
-        let at = journal::events(responses);
+        let at = journal::events(responses).count();
         if at <= n && nearest.as_ref().is_none_or(|(_, near)| at > *near) {
             nearest = Some((input, at));
         }
@@ -192,7 +192,7 @@ pub fn restore(data: &Path, file: &str) -> Result<Snapshot, Box<dyn Error>> {
         .map_err(|e| format!("image sha256:{} (pbox pull it): {e}", header.image))?;
     let state = checkpoint::read(&mut input, &header, &image)?;
     let journal = parent.journal(Path::new("/"), &mut Vec::new())?; // named in full
-    let n = journal::events(journal::parse(&journal)?.1);
+    let n = journal::events(journal::parse(&journal)?.1).count();
     snapshot_at(data, &image, &header, &parent.name, &journal, n, Some((state, n)))
 }
 
