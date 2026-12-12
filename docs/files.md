@@ -219,7 +219,9 @@ from it that a child closed its stdin; a socket's doesn't, as on Linux),
 an eventfd (a counter) readable with a count, a host socket as
 `network.md` says, everything else always.
 `ppoll`, `poll` (x86-64's, with a timeout in ms), `pselect6`, `select`
-(x86-64's, with a timeval; neither writes back the time left), and
+(x86-64's, with a timeval; neither writes back the time left; their
+sets on the stack, with `n` cut to the fd table's 1,024, as Linux cuts
+it to its table's size, so no bit past it is read), and
 `epoll_pwait` report it, and wait (blocking, with a timeout in virtual
 time) when nothing is ready; epoll's `EPOLLET` entries report what
 became ready since their last look, or all that is ready if anything

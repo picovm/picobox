@@ -1,6 +1,7 @@
 //! select and pselect6 on a pipe: what is ready; nothing ready, at once
 //! and after a timeout (the sets come back empty); waiting until a child
-//! writes; and a closed fd.
+//! writes; n far past the fd table, which only the table's bits count
+//! for (the set at the end of a mapping); and a closed fd.
 
 #![no_std]
 #![no_main]
@@ -57,6 +58,15 @@ fn main() -> u64 {
     let n = pselect6(r + 1, &mut read, None);
     println!("the child wrote: {n}, read {:#x}", read[0]);
     guest::wait(-1);
+
+    // n far past the table: the bytes past its bits, unmapped, aren't read.
+    let (prot, flags) = ((PROT_READ | PROT_WRITE) as u64, (MAP_PRIVATE | MAP_ANONYMOUS) as u64);
+    let at = syscall6(__NR_mmap, 0, 2 * 4096, prot, flags, !0, 0) as u64;
+    syscall6(__NR_munmap, at + 4096, 4096, 0, 0, 0, 0);
+    let end = (at + 4096 - 128) as *mut [u64; 16];
+    unsafe { end.write(set(w)) };
+    let n = syscall6(__NR_select, 1 << 20, 0, end as u64, 0, tv.as_ptr() as u64, 0);
+    println!("n past the table: {n}");
 
     guest::close(w);
     let mut write = set(w);

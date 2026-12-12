@@ -12,7 +12,7 @@ use linux_raw_sys::general::*;
 use linux_raw_sys::ioctl::{FIOASYNC, FIOCLEX, FIONBIO, FIONCLEX, FIONREAD};
 
 /// The most fds a process can have open, as Linux's default RLIMIT_NOFILE.
-const MAX_FDS: usize = 1024;
+pub const MAX_FDS: usize = 1024;
 
 #[derive(Clone)]
 struct Fd {

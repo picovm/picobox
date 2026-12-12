@@ -13,7 +13,7 @@ use crate::fs::{self, Kind};
 use crate::{Result, proc, user, would_block};
 use alloc::collections::BTreeMap;
 use alloc::rc::{Rc, Weak};
-use alloc::vec;
+
 use core::cell::RefCell;
 use core::mem::offset_of;
 use linux_raw_sys::errno::*;
@@ -51,16 +51,19 @@ pub fn poll(fds: u64, count: u64, timeout: Option<u64>) -> Result<u64> {
 /// select and pselect6: three fd sets (bitmaps of `n` bits: to read, to
 /// write, exceptional conditions, which never come) are what to wait for,
 /// and come back holding what is ready. Waits up to `timeout` ns, if any.
+/// Bits past the fd table's end are neither read nor written, as on Linux.
 pub fn select(n: u64, sets: [u64; 3], timeout: Option<u64>) -> Result<u64> {
-    let len = (n as usize).div_ceil(64) * 8;
-    let get = |addr: u64| match addr {
-        0 => Ok(vec![0; len]),
-        _ => user::bytes(addr, len).map(<[u8]>::to_vec),
-    };
-    let want = [get(sets[0])?, get(sets[1])?, get(sets[2])?];
-    let mut got = [vec![0u8; len], vec![0; len], vec![0; len]];
+    let n = (n as usize).min(fd::MAX_FDS);
+    let len = n.div_ceil(64) * 8;
+    let mut want = [[0u8; fd::MAX_FDS / 8]; 3];
+    for (set, addr) in want.iter_mut().zip(sets) {
+        if addr != 0 {
+            set[..len].copy_from_slice(user::bytes(addr, len)?);
+        }
+    }
+    let mut got = [[0u8; fd::MAX_FDS / 8]; 3];
     let mut found = 0;
-    for fd in 0..n as usize {
+    for fd in 0..n {
         let (byte, bit) = (fd / 8, 1 << (fd % 8));
         if want.iter().all(|s| s[byte] & bit == 0) {
             continue;
@@ -76,7 +79,7 @@ pub fn select(n: u64, sets: [u64; 3], timeout: Option<u64>) -> Result<u64> {
     found_or_wait(found, timeout)?;
     for (addr, set) in sets.into_iter().zip(got) {
         if addr != 0 {
-            user::bytes_mut(addr, len)?.copy_from_slice(&set);
+            user::bytes_mut(addr, len)?.copy_from_slice(&set[..len]);
         }
     }
     Ok(found)
