@@ -9,7 +9,7 @@
 //! threads wait on, so only such channels make time pass for real; with
 //! none, time jumps as usual.
 
-use crate::net::{self, Received};
+use crate::socket::{self, Received};
 use crate::{Global, Result, proc, sched, vmm, would_block};
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
@@ -47,7 +47,7 @@ pub fn awaits(channel: u32, events: u32) {
 
 /// An internet socket's connection, which the VMM holds: a channel once
 /// it connects (or, a datagram socket's, once it sends), hung up with it.
-pub struct HostSocket {
+pub struct Outbound {
     pub(crate) channel: Option<u32>,
     pub(crate) stream: bool,
     family: u32,
@@ -60,10 +60,10 @@ pub struct HostSocket {
     error: Option<u32>,
 }
 
-impl HostSocket {
-    pub fn new(family: u32, ty: u32) -> HostSocket {
+impl Outbound {
+    pub fn new(family: u32, ty: u32) -> Outbound {
         let stream = ty == SOCK_STREAM;
-        HostSocket { channel: None, stream, family, peer: None, connecting: false, error: None }
+        Outbound { channel: None, stream, family, peer: None, connecting: false, error: None }
     }
 
     /// Dial `to` on a new channel, the lowest free one (a stream's connect
@@ -82,7 +82,7 @@ impl HostSocket {
     /// for its family only: its sends name where to.
     fn datagram_channel(&mut self) -> Result<u32> {
         if self.channel.is_none() {
-            self.dial(&net::any_addr(self.family))?;
+            self.dial(&socket::any_addr(self.family))?;
         }
         Ok(self.channel.unwrap())
     }
@@ -140,7 +140,7 @@ impl HostSocket {
         }
     }
 
-    /// A receive (see `net::recv`): a datagram and its sender, or a
+    /// A receive (see `socket::recv`): a datagram and its sender, or a
     /// stream's bytes, all there are, up to `out`, as Linux's:
     /// edge-triggered readers (tokio) take a short read as drained, so the
     /// VMM's per-call limit mustn't cut it short.
@@ -159,7 +159,7 @@ impl HostSocket {
                     let (from, bytes) = data.split_at(from_len);
                     out[got..got + n].copy_from_slice(&bytes[..n]);
                     if !self.stream {
-                        let v4 = net::is_family(from, AF_INET);
+                        let v4 = socket::is_family(from, AF_INET);
                         let from = from[..if v4 { SOCKADDR_IN_SIZE } else { from_len }].to_vec();
                         return Ok(Received { len: n as u64, from, passed: Default::default() });
                     }
@@ -251,7 +251,7 @@ impl HostSocket {
     }
 }
 
-impl Drop for HostSocket {
+impl Drop for Outbound {
     fn drop(&mut self) {
         self.hangup();
     }

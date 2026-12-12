@@ -7,7 +7,7 @@
 use crate::arch::TrapFrame;
 use crate::proc::{TASKS, Thread, cur, process, processes};
 use crate::time::{self, SEC};
-use crate::{BLOCK, Global, Result, mm, net_host, signal, user, vmm};
+use crate::{BLOCK, Global, Result, mm, outbound, signal, user, vmm};
 use alloc::rc::Rc;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
@@ -244,7 +244,7 @@ fn idle(yielded: bool, frame: &mut TrapFrame) -> Option<usize> {
     let wait = if yielded { Some(0) } else { left };
     let blocked = tasks.threads.iter().filter(|t| matches!(t.run, Run::Blocked { .. }));
     let awaited = blocked.flat_map(|t| t.awaits.iter().copied());
-    if net_host::wait(wait, awaited) {
+    if outbound::wait(wait, awaited) {
         notify();
         return None; // a socket is ready
     }

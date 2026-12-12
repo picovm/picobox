@@ -5,14 +5,14 @@
 //! (a write, data arriving) came since: as Linux, where each new event is
 //! an edge, even on a file already ready (mio's waker, an eventfd it never
 //! reads, counts on it). A host socket's events are its own, the edges the
-//! VMM saw (`net_host::edges`); the rest are counted for all files
+//! VMM saw (`outbound::edges`); the rest are counted for all files
 //! together, so a report may come without one for this file, which
 //! edge-triggered users allow.
 
 use crate::fd;
 use crate::file::OpenFile;
 use crate::fs::{self, Kind};
-use crate::{Result, net_host, sched, time, user, would_block};
+use crate::{Result, outbound, sched, time, user, would_block};
 use alloc::collections::BTreeMap;
 use alloc::rc::{Rc, Weak};
 
@@ -39,7 +39,7 @@ pub fn poll(fds: u64, count: u64, timeout: Option<u64>) -> Result<u64> {
     let len = (count as usize).checked_mul(size_of::<pollfd>()).ok_or(EINVAL)?;
     let fds = user::bytes_mut(fds, len)?.as_chunks_mut::<{ size_of::<pollfd>() }>().0;
     let channel = |p: &[u8; _]| fd::get(read_head::<pollfd>(p).fd as u64).ok()?.borrow().channel();
-    net_host::ask(fds.iter().filter_map(channel));
+    outbound::ask(fds.iter().filter_map(channel));
     let mut found = 0;
     for p in fds {
         let pollfd { fd, events, .. } = read_head(p);
@@ -72,7 +72,7 @@ pub fn select(n: u64, sets: [u64; 3], timeout: Option<u64>) -> Result<u64> {
     let mut got = [[0u8; fd::MAX_FDS / 8]; 3];
     let wanted = |&fd: &usize| want.iter().any(|s| s[fd / 8] & 1 << (fd % 8) != 0);
     let channel = |fd: usize| fd::get(fd as u64).ok()?.borrow().channel();
-    net_host::ask((0..n).filter(wanted).filter_map(channel));
+    outbound::ask((0..n).filter(wanted).filter_map(channel));
     let mut found = 0;
     for fd in (0..n).filter(wanted) {
         let (byte, bit) = (fd / 8, 1 << (fd % 8));
@@ -148,7 +148,7 @@ pub fn epoll_pwait(epfd: u64, events: u64, max: u64, timeout: u64) -> Result<u64
     // EFAULT before any interest is marked reported.
     user::bytes_mut(events, max as usize * EVENT_SIZE)?;
     map.retain(|_, i| i.file.strong_count() > 0); // closed for good
-    net_host::ask(map.values().filter_map(|i| i.file.upgrade()?.borrow().channel()));
+    outbound::ask(map.values().filter_map(|i| i.file.upgrade()?.borrow().channel()));
     let mut n = 0;
     for interest in map.values_mut() {
         if n == max as usize {
@@ -157,7 +157,7 @@ pub fn epoll_pwait(epfd: u64, events: u64, max: u64, timeout: u64) -> Result<u64
         let f = interest.file.upgrade().unwrap();
         let now = f.borrow().ready() & (interest.events | EPOLLERR | EPOLLHUP);
         let channel = f.borrow().channel();
-        let count = channel.map_or_else(sched::event_count, net_host::edges);
+        let count = channel.map_or_else(sched::event_count, outbound::edges);
         let edge = interest.events & EPOLLET != 0;
         let report = if edge && count == interest.seen { now & !interest.reported } else { now };
         interest.reported = now;
@@ -170,7 +170,7 @@ pub fn epoll_pwait(epfd: u64, events: u64, max: u64, timeout: u64) -> Result<u64
             }
             n += 1;
         } else if edge && let Some(id) = channel {
-            net_host::awaits(id, EDGE); // nothing new: until the next edge
+            outbound::awaits(id, EDGE); // nothing new: until the next edge
         }
     }
     found_or_wait(n as u64, time::timeout_ms(timeout))

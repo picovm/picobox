@@ -23,7 +23,6 @@ const fn phys(p: u64) -> *mut u8 {
 const BOOT: *mut u8 = phys(kernook_abi::BOOT);
 
 mod arch;
-mod cred;
 mod dev;
 mod exec;
 mod fd;
@@ -32,9 +31,7 @@ mod fixed;
 mod frame;
 mod fs;
 mod mm;
-mod net;
-mod net_host;
-mod net_local;
+mod outbound;
 mod paging;
 mod pipe;
 mod poll;
@@ -42,6 +39,7 @@ mod proc;
 mod procfs;
 mod sched;
 mod signal;
+mod socket;
 mod time;
 mod user;
 mod vmm;
@@ -343,17 +341,17 @@ fn syscall(frame: &mut TrapFrame) -> Result<u64> {
         __NR_setsid => proc::setsid(),
         __NR_arch_prctl => arch::arch_prctl(proc::fpu(), a0, a1),
 
-        // User and group ids: cred.rs
+        // User and group ids: proc.rs
         __NR_getuid => Ok(proc::process().ids.ruid as u64),
         __NR_geteuid => Ok(proc::process().ids.euid as u64),
         __NR_getgid => Ok(proc::process().ids.rgid as u64),
         __NR_getegid => Ok(proc::process().ids.egid as u64),
-        __NR_getresuid => cred::getresid(cred::uids, [a0, a1, a2]),
-        __NR_getresgid => cred::getresid(cred::gids, [a0, a1, a2]),
-        __NR_setuid => cred::setid(cred::uids, a0),
-        __NR_setgid => cred::setid(cred::gids, a0),
-        __NR_setresuid => cred::setresid(cred::uids, [a0, a1, a2]),
-        __NR_setresgid => cred::setresid(cred::gids, [a0, a1, a2]),
+        __NR_getresuid => proc::getresid(proc::Kind::User, [a0, a1, a2]),
+        __NR_getresgid => proc::getresid(proc::Kind::Group, [a0, a1, a2]),
+        __NR_setuid => proc::setid(proc::Kind::User, a0),
+        __NR_setgid => proc::setid(proc::Kind::Group, a0),
+        __NR_setresuid => proc::setresid(proc::Kind::User, [a0, a1, a2]),
+        __NR_setresgid => proc::setresid(proc::Kind::Group, [a0, a1, a2]),
         // No supplementary groups: getgroups gives none, and root's
         // setgroups keeps none (apt checks only that it is in no group but
         // its own).
@@ -376,42 +374,56 @@ fn syscall(frame: &mut TrapFrame) -> Result<u64> {
         __NR_tgkill => signal::tkill(a1, a2),
         __NR_tkill => signal::tkill(a0, a1),
 
-        // Sockets: net.rs
-        __NR_socket => net::socket(a0, a1, a2),
-        __NR_socketpair => net::socketpair(a0, a1, a3),
-        __NR_bind => net::bind(a0, a1, a2),
-        __NR_listen => net::listen(a0),
-        __NR_accept4 => net::accept4(a0, a1, a2, a3),
-        __NR_accept => net::accept4(a0, a1, a2, 0),
-        __NR_connect => net::connect(a0, a1, a2),
-        __NR_sendto => net::sendto(a0, a1, a2, a3, a4, a5),
-        __NR_recvfrom => net::recvfrom(a0, a1, a2, a3, a4, a5),
-        __NR_sendmsg => net::sendmsg(a0, a1, a2),
-        __NR_sendmmsg => net::sendmmsg(a0, a1, a2, a3),
-        __NR_recvmsg => net::recvmsg(a0, a1, a2),
-        __NR_shutdown => net::shutdown(a0, a1),
-        __NR_getsockname => net::getsockname(a0, a1, a2),
-        __NR_getpeername => net::getpeername(a0, a1, a2),
-        __NR_setsockopt => net::setsockopt(a0, a1, a2, a3, a4),
-        __NR_getsockopt => net::getsockopt(a0, a1, a2, a3, a4),
+        // Sockets: socket.rs
+        __NR_socket => socket::socket(a0, a1, a2),
+        __NR_socketpair => socket::socketpair(a0, a1, a3),
+        __NR_bind => socket::bind(a0, a1, a2),
+        __NR_listen => socket::listen(a0),
+        __NR_accept4 => socket::accept4(a0, a1, a2, a3),
+        __NR_accept => socket::accept4(a0, a1, a2, 0),
+        __NR_connect => socket::connect(a0, a1, a2),
+        __NR_sendto => socket::sendto(a0, a1, a2, a3, a4, a5),
+        __NR_recvfrom => socket::recvfrom(a0, a1, a2, a3, a4, a5),
+        __NR_sendmsg => socket::sendmsg(a0, a1, a2),
+        __NR_sendmmsg => socket::sendmmsg(a0, a1, a2, a3),
+        __NR_recvmsg => socket::recvmsg(a0, a1, a2),
+        __NR_shutdown => socket::shutdown(a0, a1),
+        __NR_getsockname => socket::getsockname(a0, a1, a2),
+        __NR_getpeername => socket::getpeername(a0, a1, a2),
+        __NR_setsockopt => socket::setsockopt(a0, a1, a2, a3, a4),
+        __NR_getsockopt => socket::getsockopt(a0, a1, a2, a3, a4),
 
-        // Fixed answers: fixed.rs, and one-liners here
+        // Fixed answers, by subject as in fixed.rs. The system:
         __NR_uname => fixed::uname(a0),
         __NR_sysinfo => fixed::sysinfo(a0),
+        // PTRACE_TRACEME succeeds, as there is no tracer: anti-debugging
+        // checks read its failure as a debugger. Tracing another process
+        // isn't supported.
+        __NR_ptrace if a0 == PTRACE_TRACEME as u64 => Ok(0),
+        __NR_ptrace => Err(EPERM),
+        __NR_rseq | __NR_set_robust_list => Err(ENOSYS), // glibc copes
+
+        // A process's limits and usage, and its settings (root has every
+        // capability already).
         __NR_prlimit64 => fixed::prlimit64(a1, a3),
         __NR_getrlimit => fixed::prlimit64(a0, a1),
         __NR_getrusage => fixed::getrusage(a1),
         __NR_prctl => fixed::prctl(a0, a1),
+        __NR_capset => Ok(0),
+
+        // The one CPU. Every process has nice 0, which getpriority gives as
+        // 20 - nice, and setting it changes nothing (CPU time isn't
+        // counted).
         __NR_sched_getaffinity => fixed::sched_getaffinity(a1, a2),
         __NR_sched_getparam => fixed::sched_getparam(a1),
         __NR_sched_getscheduler => Ok(SCHED_NORMAL as u64),
         __NR_sched_setscheduler => Ok(0),
         __NR_getcpu => fixed::getcpu(a0, a1),
-        __NR_statfs | __NR_fstatfs => fixed::statfs(a1),
-        // Every process has nice 0, which getpriority gives as 20 - nice,
-        // and setting it changes nothing (CPU time isn't counted).
         __NR_getpriority => Ok(20),
         __NR_setpriority => Ok(0),
+
+        // The file system.
+        __NR_statfs | __NR_fstatfs => fixed::statfs(a1),
         // Optional for a file system; callers fall back (Go's linker
         // ftruncates instead).
         __NR_fallocate => Err(unsupported!(EOPNOTSUPP, "fallocate")),
@@ -419,18 +431,10 @@ fn syscall(frame: &mut TrapFrame) -> Result<u64> {
         __NR_getxattr | __NR_lgetxattr | __NR_fgetxattr | __NR_listxattr | __NR_llistxattr
         | __NR_flistxattr | __NR_setxattr | __NR_lsetxattr | __NR_fsetxattr | __NR_removexattr
         | __NR_lremovexattr | __NR_fremovexattr => Err(EOPNOTSUPP),
-        // flock is always granted (one environment, few contenders),
-        // there is nothing to persist, advice is only advice, and root
-        // has every capability already.
-        __NR_flock | __NR_fsync | __NR_fdatasync | __NR_msync | __NR_fadvise64 | __NR_capset => {
-            Ok(0)
-        }
-        // PTRACE_TRACEME succeeds, as there is no tracer: anti-debugging
-        // checks read its failure as a debugger. Tracing another process
-        // isn't supported.
-        __NR_ptrace if a0 == PTRACE_TRACEME as u64 => Ok(0),
-        __NR_ptrace => Err(EPERM),
-        __NR_rseq | __NR_set_robust_list => Err(ENOSYS), // glibc copes
+        // flock is always granted (one environment, few contenders), there
+        // is nothing to persist, and advice is only advice.
+        __NR_flock | __NR_fsync | __NR_fdatasync | __NR_msync | __NR_fadvise64 => Ok(0),
+
         // Programs often try one and fall back.
         nr => Err(unsupported!(ENOSYS, "syscall {nr}")),
     }

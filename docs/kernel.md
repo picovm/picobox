@@ -10,11 +10,10 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 |---|---|---|
 | `main.rs` | `kmain`, and the syscall dispatch: a table of contents, each group naming its file; what the files share (`Global`, `Result`, `BLOCK`, `log!`, `copy_front`) | here |
 | `vmm.rs` | the VMM as the kernel reaches it: the calls, output, stdin, the end, the log | here, `vmm.md` |
-| `proc.rs` | threads and processes: clone, exec's part, exit, wait, ids of process and group | `processes.md` |
+| `proc.rs` | threads and processes: clone, exec's part, exit, wait, ids of process and group; whom a process acts as, its user and group ids | `processes.md` |
 | `sched.rs` | where a thread is (`Run`), blocking and waking, the scheduler and switching, futexes, sleeps, interval timers | `processes.md` |
 | `exec.rs` | starting a program: its ELF file and first stack; `execve` | here |
 | `signal.rs` | signals | `processes.md` |
-| `cred.rs` | user and group ids | `processes.md` |
 | `fixed.rs` | the fixed answers, known differences from Linux: `uname`, `sysinfo` (RAM, free and total), limits, usage, `prctl`, the scheduling priority, the one CPU, `statfs` | here |
 | `frame.rs` | physical frames and the kernel heap | `memory.md` |
 | `mm.rs` | a process's address space: VMAs, `mmap`, page faults, `brk` | `memory.md` |
@@ -26,9 +25,8 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 | `fd.rs` | a process's fd table and working directory, `ioctl`, `fcntl` | `files.md` |
 | `pipe.rs` | pipes, and the streams of sockets connected in the guest | `files.md` |
 | `poll.rs` | `poll`, `select`, `epoll`, `eventfd` | `files.md` |
-| `net.rs` | sockets: the socket syscalls, and sockets as files (send, receive, readiness), each by the socket's `State`; `sendmsg` and `recvmsg` with control messages; socket addresses read and written back | `network.md` |
-| `net_local.rs` | connections inside the guest: loopback, Unix sockets, socketpairs | `network.md` |
-| `net_host.rs` | internet sockets through the VMM, and waiting for them | `network.md` |
+| `socket.rs` | sockets: the socket syscalls, and sockets as files (send, receive, readiness), each by the socket's `State`; connections inside the guest (loopback, Unix sockets, socketpairs); `sendmsg` and `recvmsg` with control messages; socket addresses read and written back | `network.md` |
+| `outbound.rs` | sockets whose peer is outside, reached by connecting out through the VMM (`Outbound`), and waiting for them | `network.md` |
 | `time.rs` | virtual clocks, and the random source | `time.md` |
 | `arch.rs` | the x86-64 CPU: its setup (GDT, TSS, IDT with Linux's selectors, `syscall`, FPU and AVX state), and entering and leaving the kernel (syscalls, faults, the saved registers) | here, `processes.md` |
 | `paging.rs` | page tables | `memory.md` |
@@ -132,7 +130,7 @@ VMM through `vmm.rs`: one call per VM exit, a request and its answer
 (`vmm::call`), and over them output, the run's end, the kernel's log,
 frames given back, waits (`vmm::wait`), and stdin, which
 `vmm::stdin_read` keeps ahead of the reads (a WAIT on it alone, then a
-RECV); the network's calls are `net_host.rs`'s (`network.md`).
+RECV); the network's calls are `outbound.rs`'s (`network.md`).
 
 ## Programs (`exec.rs`)
 

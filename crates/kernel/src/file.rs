@@ -7,7 +7,7 @@
 //! room) each match once on its node's `Kind`, and what each kind does is
 //! with its type: a regular file's `Node` methods over its `Data` in fs.rs,
 //! a device's `Dev` in dev.rs, a pipe's `Stream` in pipe.rs, a socket's in
-//! net.rs, an eventfd's in poll.rs.
+//! socket.rs, an eventfd's in poll.rs.
 
 use crate::dev::Dev;
 use crate::fd::{self, install};
@@ -15,7 +15,7 @@ use crate::fs::{self, Data, Kind, NodeRef, lookup, start};
 use crate::proc::files;
 use crate::procfs::{self, ProcFile};
 use crate::time::SEC;
-use crate::{Result, net, user, would_block};
+use crate::{Result, socket, user, would_block};
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::cell::RefCell;
@@ -59,7 +59,7 @@ impl OpenFile {
             }
             Kind::Dev(dev) => dev.read(out),
             Kind::Pipe(stream) => stream.recv(out, nonblock, false)?.0,
-            Kind::Socket(socket) => net::recv(socket, out, nonblock, false)?.len as usize,
+            Kind::Socket(socket) => socket::recv(socket, out, nonblock, false)?.len as usize,
             Kind::EventFd(eventfd) => eventfd.read(out, nonblock)?,
             Kind::Dir(_) => return Err(EISDIR),
             _ => 0,
@@ -84,12 +84,12 @@ impl OpenFile {
                 n
             }
             Kind::Dev(dev) => dev.write(bytes) as u64,
-            // SIGPIPE if no reader is left (a socket's is `net::send_to`'s,
+            // SIGPIPE if no reader is left (a socket's is `socket::send_to`'s,
             // which may not want it).
             Kind::Pipe(stream) => {
                 crate::signal::sigpipe(stream.send(bytes, Vec::new(), nonblock).map(|n| n as u64))?
             }
-            Kind::Socket(socket) => net::send_to(socket, nonblock, bytes, &[], Vec::new(), 0)?,
+            Kind::Socket(socket) => socket::send_to(socket, nonblock, bytes, &[], Vec::new(), 0)?,
             Kind::EventFd(eventfd) => eventfd.write(bytes)? as u64,
             _ => bytes.len() as u64,
         };
@@ -106,11 +106,11 @@ impl OpenFile {
 
     /// What the file is ready for, as POLL* bits (the same values as
     /// EPOLL*); anything but a pipe, a socket, or an eventfd is always
-    /// ready. A host socket's comes from its poll's `net_host::ask`.
+    /// ready. A host socket's comes from its poll's `outbound::ask`.
     pub fn ready(&self) -> u32 {
         let ((read, write), broken) = match &self.node.borrow().kind {
             Kind::Pipe(stream) => (stream.ready(), stream.broken()),
-            Kind::Socket(socket) => (net::ready(socket), false),
+            Kind::Socket(socket) => (socket::ready(socket), false),
             Kind::EventFd(eventfd) => (eventfd.ready(), false),
             _ => ((true, true), false),
         };
@@ -120,11 +120,11 @@ impl OpenFile {
         readable | writable | error
     }
 
-    /// The host channel a poll of the file asks about (`net_host::ask`),
+    /// The host channel a poll of the file asks about (`outbound::ask`),
     /// if any.
     pub fn channel(&self) -> Option<u32> {
         match &self.node.borrow().kind {
-            Kind::Socket(socket) => net::channel(socket),
+            Kind::Socket(socket) => socket::channel(socket),
             _ => None,
         }
     }
@@ -135,7 +135,7 @@ impl OpenFile {
     pub fn waiting(&self) -> Result<usize> {
         match &self.node.borrow().kind {
             Kind::Pipe(stream) => Ok(stream.waiting()),
-            Kind::Socket(socket) => net::waiting(socket).ok_or(ENOTTY),
+            Kind::Socket(socket) => socket::waiting(socket).ok_or(ENOTTY),
             _ => Err(ENOTTY),
         }
     }
@@ -145,7 +145,7 @@ impl OpenFile {
     fn room(&self) -> usize {
         match &self.node.borrow().kind {
             Kind::Pipe(stream) => stream.room(),
-            Kind::Socket(socket) => net::room(socket),
+            Kind::Socket(socket) => socket::room(socket),
             _ => usize::MAX,
         }
     }

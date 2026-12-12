@@ -6,17 +6,17 @@ the protocol.
 Loopback stays inside the guest. The guest reaches wherever the host
 does, as a container does.
 
-## How it works (`net.rs`, `net_local.rs`, `net_host.rs`; the VMM's `crates/vmm/src/net.rs`)
+## How it works (`socket.rs`, `outbound.rs`; the VMM's `crates/vmm/src/net.rs`)
 
-A socket is in one of four states (`net.rs`'s `State`), and each socket
+A socket is in one of four states (`socket.rs`'s `State`), and each socket
 call matches on it:
 
 - `Unconnected`: inside the guest, neither listening nor connected,
   where a Unix socket starts.
 - `Listening`: its queue of connections for `accept`.
-- `Connected`: connected inside the guest (`net_local.rs`: loopback,
+- `Connected`: connected inside the guest (loopback,
   Unix, a socketpair), a `Stream` and the peer's address.
-- `Host`: the VMM's (`net_host.rs`), where an internet socket starts:
+- `Host`: the VMM's (`outbound.rs`'s `Outbound`), where an internet socket starts:
   a channel once it connects (a datagram socket's, once it sends or
   connects), or none yet.
 
@@ -25,8 +25,8 @@ socket, hanging up its channel. A connected socket's connect is `EISCONN` (a
 datagram socket may connect again), a listening one's `EINVAL`, and so is
 listening once connected inside the guest. The type, family, own address
 once bound, and options are the socket's in every state. The end of
-`net.rs` reads and writes addresses; a bind's and a connect's (an internet
-one's port and IP, a Unix one's path) are `net_local.rs`'s, their only user.
+`socket.rs` reads and writes addresses: their family, an internet one's
+port and IP, a Unix one's path.
 
 Internet sockets go to the VMM at the socket level, as gVisor's host
 network and libkrun's TSI do: the VMM holds a host socket for each
@@ -80,7 +80,7 @@ chromedriver peek so).
 
 A send can name an address and a receive reports the sender, so UDP
 works connected or not; `sendmmsg` and `recvmsg` (the resolvers' calls)
-are `sendto` and `recvfrom` over iovecs (`net.rs`'s `sendmsg` and `recvmsg`,
+are `sendto` and `recvfrom` over iovecs (`socket.rs`'s `sendmsg` and `recvmsg`,
 which also read
 and writes the control messages a Unix socket passes).
 

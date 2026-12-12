@@ -3,7 +3,7 @@
 
 use crate::arch::TrapFrame;
 use crate::fs::{self, Kind, NodeRef};
-use crate::{Result, cred, frame, mm, proc, user};
+use crate::{Result, frame, mm, proc, user};
 use alloc::vec;
 use alloc::vec::Vec;
 use linux_raw_sys::auxvec::*;
@@ -56,7 +56,7 @@ pub fn exec(
     // Before the old program is gone: /proc/self/exe may be the path
     // (Chrome starts its helpers so).
     mm::new_space(exe_path(found));
-    cred::exec(&elf.node.borrow());
+    proc::exec_ids(&elf.node.borrow());
     let program = load_elf(&elf, |_| mm::PIE_BASE);
     mm::set_brk(program.end);
     // A dynamically linked program starts in its interpreter (ld.so),

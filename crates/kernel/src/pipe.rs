@@ -5,7 +5,7 @@
 use crate::fd::install_node;
 use crate::file::FileRef;
 use crate::fs::Kind;
-use crate::{Result, copy_front, cred, sched, user, would_block};
+use crate::{Result, copy_front, proc, sched, user, would_block};
 use alloc::collections::VecDeque;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
@@ -230,7 +230,7 @@ impl Stream {
         if let Some(messages) = &mut pipe.messages
             && n > 0
         {
-            messages.push_back(Message { len: n, files, cred: cred::current() });
+            messages.push_back(Message { len: n, files, cred: proc::credentials() });
         }
         sched::notify();
         Ok(n)

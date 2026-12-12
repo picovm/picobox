@@ -1,4 +1,5 @@
-//! Processes and threads (scheduling them is sched.rs's).
+//! Processes and threads (scheduling them is sched.rs's), and whom a
+//! process acts as.
 //!
 //! A `Process` is what its threads share: its pid (its first thread's
 //! tid), parent, group, handlers, alarm timer, address space, and files,
@@ -6,13 +7,15 @@
 //! where it is (`Run`): ready, blocked, waiting, woken, or exited.
 
 use crate::arch::{FpuState, TrapFrame};
+use crate::fs::Node;
 use crate::sched::{Run, alarms_changed, futex_at, futex_wake, notify};
 use crate::signal::{self, AltStack, ChildExit, SigActions};
-use crate::{BLOCK, Global, Result, cred, fd, mm, user, vmm};
+use crate::{BLOCK, Global, Result, fd, mm, user, vmm};
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
+use linux_raw_sys::net::ucred;
 
 /// What a process's threads share (Linux's signal_struct and sighand, and
 /// the mm and files its threads point to).
@@ -34,7 +37,7 @@ pub(crate) struct Process {
     files: Option<fd::Files>,
     /// Whom it acts as: its threads' (glibc and musl change every thread's
     /// at once, which Linux keeps per thread).
-    pub(crate) ids: cred::Ids,
+    pub(crate) ids: Ids,
 }
 
 type ProcessRef = Rc<Global<Process>>;
@@ -58,7 +61,7 @@ pub(crate) struct Thread {
     /// The mask before rt_sigsuspend, for the handler it ends in to restore.
     pub(crate) suspend_mask: Option<u64>,
     /// What its syscall found not ready, host channels and POLL* events:
-    /// while it is blocked, what it waits on (`net_host::wait`). Cleared
+    /// while it is blocked, what it waits on (`outbound::wait`). Cleared
     /// as each try of a syscall starts, so it keeps its room.
     pub(crate) awaits: Vec<(u32, u32)>,
     pub(crate) frame: TrapFrame,
@@ -519,4 +522,89 @@ pub fn getpgid(pid: u64) -> Result<u64> {
 pub fn setsid() -> Result<u64> {
     setpgid(0, 0)?;
     getpid()
+}
+
+// Whom a process acts as: its user and group ids (real, effective, and
+// saved), and the syscalls that read and change them. Root at first; apt
+// drops to its own user and checks it can't come back.
+
+/// Root at first.
+#[derive(Clone, Copy, Default)]
+pub struct Ids {
+    pub ruid: u32,
+    pub euid: u32,
+    pub suid: u32,
+    pub rgid: u32,
+    pub egid: u32,
+    pub sgid: u32,
+}
+
+/// Which ids a syscall takes: the user's or the group's.
+pub enum Kind {
+    User,
+    Group,
+}
+
+impl Ids {
+    /// The user's three ids (real, effective, saved); `Group`, the group's.
+    fn triple(&mut self, kind: Kind) -> [&mut u32; 3] {
+        match kind {
+            Kind::User => [&mut self.ruid, &mut self.euid, &mut self.suid],
+            Kind::Group => [&mut self.rgid, &mut self.egid, &mut self.sgid],
+        }
+    }
+}
+
+/// The current process's credentials, as SCM_CREDENTIALS gives them: its
+/// pid and effective uid and gid.
+pub fn credentials() -> ucred {
+    let p = process();
+    ucred { pid: p.pid, uid: p.ids.euid, gid: p.ids.egid }
+}
+
+/// getresuid and getresgid.
+pub fn getresid(kind: Kind, ptrs: [u64; 3]) -> Result<u64> {
+    let ids = process().ids.triple(kind).map(|id| *id);
+    for (p, value) in ptrs.into_iter().zip(ids) {
+        user::write_struct(p, &value)?;
+    }
+    Ok(0)
+}
+
+/// setresuid and setresgid (-1: unchanged). Only root (effective uid 0)
+/// may pick ids it doesn't already have, so a process that dropped all
+/// three can't come back (apt checks that).
+pub fn setresid(kind: Kind, new: [u64; 3]) -> Result<u64> {
+    let ids = &mut process().ids;
+    let root = ids.euid == 0;
+    let ids = ids.triple(kind);
+    let new = new.map(|n| n as u32);
+    let had = |n: u32| ids.iter().any(|id| **id == n);
+    if !root && new.iter().any(|&n| n != u32::MAX && !had(n)) {
+        return Err(EPERM);
+    }
+    for (old, n) in ids.into_iter().zip(new).filter(|(_, n)| *n != u32::MAX) {
+        *old = n;
+    }
+    Ok(0)
+}
+
+/// After execve of `file`: a set-user-ID program runs as the file's owner
+/// (sudo checks it is root), and the saved uid is the effective one, as
+/// POSIX's exec has it. A set-group-ID program's group isn't taken.
+pub fn exec_ids(file: &Node) {
+    if file.inode.mode & (S_ISGID | S_IXGRP) == S_ISGID | S_IXGRP {
+        crate::missing!("set-group-ID exec (not taken)");
+    }
+    let ids = &mut process().ids;
+    if file.inode.mode & S_ISUID != 0 {
+        ids.euid = file.inode.uid;
+    }
+    ids.suid = ids.euid;
+}
+
+/// setuid and setgid: root sets all three ids, others the effective one.
+pub fn setid(kind: Kind, value: u64) -> Result<u64> {
+    let new = if process().ids.euid == 0 { [value; 3] } else { [u64::MAX, value, u64::MAX] };
+    setresid(kind, new)
 }
