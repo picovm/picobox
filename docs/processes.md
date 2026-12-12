@@ -11,9 +11,9 @@ One vCPU and cooperative scheduling: a thread runs until a syscall blocks
 or it exits. A blocking syscall (a read of an empty pipe, `wait4`, `poll`
 with nothing ready, a futex wait, a sleep) doesn't wait inside the kernel:
 it rewinds the program's instruction pointer to its `syscall` instruction
-and marks the thread blocked; when the thread runs again, it simply
-retries (a futex wait that a wake ends doesn't: its result is written
-into its registers, past the `syscall`, and it goes on from there; a
+and marks the thread waiting; when the thread runs again, it simply
+retries (a futex wait that a wake ends, and a vfork parent, take the
+wake as their answer, 0 or the tid clone made, without looking again; a
 wait past its deadline retries once more without waiting: a futex wait
 returns ETIMEDOUT before it reads its word, a poll reports what is ready
 by then, and select empties its sets). So there are no kernel threads and one kernel stack
@@ -37,12 +37,12 @@ set changed), which walks the one list and wakes the waiters on that
 key, each then out of the list. Nothing is removed otherwise: as the
 thread goes back to the program, its waits are forgotten
 (`Thread::reset_waits`, with the awaited host channels), and an entry
-is stale once its thread waits no more (its `Run` neither blocked nor
-parked) or waits again under a new number, dropped at its list's next
+is stale once its thread waits no more (its `Run` not `Waiting`) or
+waits again under a new number, dropped at its list's next
 walk, or when a push would grow the list (the number is 32 bits, so a
 `Thread` fits 1,216 bytes: after a wrap an older entry may look live,
-which costs a retry, as `unpark` acts only on a thread parked on its
-key); so a syscall that never
+which costs at most a retry of another wait, as a wake takes only a
+thread whose wait looks at its key now, `Thread::waits_on`); so a syscall that never
 waits (a stat, a getdents) pays nothing for the lists at its end.
 Nothing wakes every thread: each wait is woken by its own event, and
 one that names no key only by its deadline or a signal:
@@ -58,15 +58,18 @@ one that names no key only by its deadline or a signal:
 A thread's exit, not its process's last, wakes its joiner (its tid's
 futex); nothing else waits on it.
 
-A futex wait and a vfork parent name their key in their `Run`
-(`Parked`); every other wait names its keys as it looks: a pipe's or
+Every wait names its keys as it looks (a futex wait its futex, a vfork
+parent its child by `Key::Vfork`): a pipe's or
 an in-guest socket's sides, an eventfd, a host channel (a stream's
 connect and receive, a send's room, stdin), a datagram socket's
 channel still to come (its key the socket's number: its first send, another
 thread's, dials it), an epoll's set, a file's record locks (`F_SETLKW`'s
-`Key::Object` by the file's inode number: `files.md`). Woken (a blocked `Run`'s `woken`: by a change it waits on, or a
-switch to it), or past its deadline, it retries. Every `wait::wake`
-(not an unpark) also moves the wake count, which only says whether anything happened, for a
+`Key::Object` by the file's inode number: `files.md`). Woken (its
+`Run`'s `woke`: `By` the key of a change it waits on, or `Again` at a
+switch to it), or past its deadline, it retries; a futex wait and a
+vfork parent take `By` as their answer (0; the child's tid), not
+looking again (the futex word may not have changed yet). Every
+`wait::wake` (not a futex's or a vfork's `wake_some`) also moves the wake count, which only says whether anything happened, for a
 yield (below); epoll's edges are each file's own count (`files.md`). Waits with a timeout end when virtual time
 reaches it (a retried wait keeps its first deadline): a thread waiting
 past its deadline is runnable, as one woken is, and the scheduler looks
@@ -120,16 +123,20 @@ asks for, is `EINVAL` and logged as missing. A new thread
 own, which no program has, is logged as missing). A thread (`Thread`) holds what is its own: its tid, registers, signal mask
 and pending signals, alternate stack, name (`comm`: `files.md`), and where it
 is in its wait (`Run`, which only `wait.rs` reads or writes, the
-scheduler asking it): ready; blocked at a syscall to retry once woken (by a change it
-waits on, or once switched to) or past its deadline, with the deadline its
-retries keep (a sleep is such a wait, with only a deadline); parked,
-woken by name, with its syscall's result (`wait::unpark`): a futex
-wait by a wake of its futex, a vfork parent by its child's exec or
-exit, with the child's tid (a futex wait also runs again past its
-deadline, to return ETIMEDOUT, or for a signal), in the list of its
-key with the blocked (as Linux's futex hash table), in the order it
-parked, so a wake looks only at the threads of its list (a list keeps
-its room, so a wait allocates nothing once warm); or exited, its slot free once out of the run queue. The syscall entry saves all
+scheduler asking it): ready; waiting at a syscall to retry once woken
+(`woke`: by a change it waits on, or once switched to) or past its
+deadline, with the deadline its retries keep (a sleep is such a wait,
+with only a deadline), and what a signal it doesn't block does
+(`on_signal`): end it, the syscall run again after a handler with
+SA_RESTART (a read, a futex wait without a timeout); end it with EINTR
+(a wait for an event or a time, `wait_until`'s, and a futex wait with
+a timeout); or nothing (a vfork parent, until its child's exec, the
+exit of the thread clone made, whose tid it returns, or its process's
+end); a futex wait (woken by `wait::wake_some` of its futex, in the
+list of its key as Linux's futex hash table has it, so a wake looks
+only at the threads of its list; a list keeps its room, so a wait
+allocates nothing once warm) returns 0, past its deadline ETIMEDOUT; or
+exited, its slot free once out of the run queue. The syscall entry saves all
 of a thread's registers (`Regs`), in the layout an exception's
 entry saves them in (as Linux's `pt_regs`), so a fault's signal works on
 the frame it came with, and a syscall that must leave by `iretq` does so
@@ -149,7 +156,7 @@ beside its `Run`, the slice's count, and the signal and alarm check
 | Yield | `sched_yield` | the others first; alone, it waits up to `YIELD_WAIT` (`sched::idle`) for the host channels others await, that time passing |
 | Idle | a `poll`, `select` or `epoll_wait` (and their `p` forms) with a zero timeout found nothing ready, another thread queued (`sched::yield_to_others`) | as Yield. A pipe write doesn't yield to the reader it wakes, so a poller spinning for another's write ran out its slice each handoff: LMbench's `benchmp` child, polling its pipe for its parent's bytes, reran its setup 263 times a process of `lat_mem_rd 64m` against 5 natively (`handoff.rs`: up to 995 polls a handoff before, one after). A lone poller goes on, as a yield with nothing else to run would wait `YIELD_WAIT` (`handoff.rs` times 100 such polls); a thread queued that can no longer run (it exited) makes the poller wait it once |
 | Handoff | it woke a futex waiter (`FUTEX_WAKE`: `wait::Wake::Handoff`; every other wake is `Wake::Sync`, named after Linux's `WF_SYNC`, which never preempts) | as Yield, the woken first, as Linux's wakeup preemption: without it, a waker that computes on without syscalls kept them waiting, and node ran twice the instructions, its optimizing compiler's thread never getting to run |
-| Block | it can't go on: blocked, parked, or exited | the next that can, or `idle` until one can |
+| Block | it can't go on: waiting, or exited | the next that can, or `idle` until one can |
 | Slice | 1,000 syscalls (`SLICE`; an emulated rdtsc or rdtscp, which moves time as one does, counts as one: `rdtsc_done`) since the host channels were last looked at | a look, without waiting, at the host channels blocked threads await (`sched::poll_blocked`), then the next thread, as Linux would preempt it |
 | Signal | a signal it doesn't block, or an alarm, is due | it goes on, and `signal::deliver` acts |
 
@@ -159,8 +166,8 @@ slice's look is taken whenever the count is up, a thread that gave way
 at its slice's end looking too. The next thread is chosen round robin:
 the threads that
 can run, but the running one, wait in a run queue (`Sched.queue`, as Linux's
-runqueue), joining its end as they come to (made, woken by a change
-or an unpark, sent a signal, past their deadline, or switched from while
+runqueue), joining its end as they come to (made, woken by a change,
+sent a signal, past their deadline, or switched from while
 they still could), so the scheduler takes its first, walking the table
 only once a deadline has passed (above) or when no thread can run;
 one that can't any more by its turn (it exited, or another thread took
@@ -355,8 +362,8 @@ its timeout unmapped meanwhile: `poll::unmasked`), and a signal the wait held ba
 waits (in a futex, a sleep, a poll) stops waiting, for the handler (tokio's
 runtime waits so while its self-pipe's reader waits for the handler);
 its syscall then ends or runs again as below. One woken from a futex
-wait has its result in its registers already, so its handler, run then,
-returns to it.
+wait runs its retry first, which returns 0, and the signal's handler
+after it.
 
 A fault in a program is a signal (`signal::fault`): a page fault the memory
 map doesn't resolve is SIGSEGV with its address, `SEGV_MAPERR` for a page
@@ -410,12 +417,12 @@ only once none is left. `rt_sigtimedwait` takes a waiting signal of its
 set, or waits for one (EAGAIN at its timeout). A write with no reader left
 sends SIGPIPE to the writer (`files.md`).
 
-A handler that comes while its thread is blocked in a syscall ends the
+A handler that comes while its thread waits in a syscall ends the
 syscall, EINTR, as Linux does, after the
 syscall has looked once more (a child's exit both ends `wait4` and sends
 SIGCHLD: `wait4` returns the child), unless the handler asks it
-restarted (`SA_RESTART`) and the wait restarts. The blocked thread says
-which: a wait that returned `BLOCK` (a read, `wait4`) and a futex wait without
+restarted (`SA_RESTART`) and the wait restarts. Its wait's `on_signal`
+says which (a vfork parent's, `Ignore`, isn't ended at all): a wait that returned `BLOCK` (a read, `wait4`) and a futex wait without
 a timeout restart; a futex wait with one and a wait through
 `wait::wait_until` (a sleep, a poll, `select`, `epoll_wait`,
 `rt_sigtimedwait`, `pause` and `rt_sigsuspend`) don't, as Linux's -ERESTARTNOHAND and

@@ -441,7 +441,7 @@ pub fn deliver(regs: &mut Regs) {
         let t = current();
         t.reset_waits(); // `syscall_done` did, but for a thread that ran again
         let ready = t.pending() & !t.signals.mask;
-        // Just switched to, at a syscall that blocked: it runs again first, as
+        // Just switched to, at a syscall that waits: it runs again first, as
         // Linux checks again before it gives EINTR (a child's exit both ends
         // wait4 and sends SIGCHLD); blocking again, it gets the signal then
         // (one whose deadline passed, a sleep, returns 0 first).
@@ -490,7 +490,7 @@ fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) -> bool {
         }
         return true;
     }
-    // Blocked in a syscall that would run again: Linux ends it, EINTR,
+    // Waiting in a syscall that would run again: Linux ends it, EINTR,
     // unless the handler asks it restarted (SA_RESTART) and it restarts.
     if end_for_signal(t, flags & SA_RESTART as u64 != 0) {
         regs.finish_syscall(Err(EINTR));

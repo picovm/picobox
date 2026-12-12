@@ -20,7 +20,7 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 | `user.rs` | the kernel's access to the program's memory (Linux's uaccess): what syscalls read and write at the addresses it passes, in place, a copy's fault at a bad address absorbed into the syscall's EFAULT | here |
 | **Processes** | depends on memory and the machine, and on files for exec, a process's fds | |
 | `task.rs` | threads and processes: clone, exec's part, exit, wait, ids of process and group, limits, usage, `prctl`, `arch_prctl`; whom a process acts as, its user and group ids | `processes.md` |
-| `wait.rs` | where a thread is in its wait (`Run`, which only it reads or writes: whether a thread can run, a wait begun, ended, switched to, ended for a signal or by an exit), what it waits on (`Key`, `Waits`), blocking and waking (`BLOCK`, `would_block`, `wait_on`, `wait_until`, `wake`, `unpark`), the waiters' hashed lists, futexes | `processes.md` |
+| `wait.rs` | where a thread is in its wait (`Run`, which only it reads or writes: whether a thread can run, a wait begun, ended, switched to, ended for a signal or by an exit), what it waits on (`Key`, `Waits`), blocking and waking (`BLOCK`, `would_block`, `wait_on`, `wait_until`, `wake`, `wake_some`), the waiters' hashed lists, futexes | `processes.md` |
 | `sched.rs` | the run queue (`make_runnable`), the scheduler and switching, sleeps, a due alarm's SIGALRM; the one CPU (`sched_getaffinity`, `sched_getparam`, `getcpu`); virtual time advanced when every thread waits | `processes.md`, `time.md` |
 | `time.rs` | the clocks (virtual time since boot and the boot time; `clock_gettime`, `gettimeofday`, `time`; rdtsc's reading, `tsc`), `xorshift` and `GOLDEN` (the random generator's and the scheduler's hash's too), timeouts and deadlines read from the program, and the interval timers (`setitimer`, `alarm`: each process's alarm by pid, its caller passing the pid) | `time.md`, `processes.md` |
 | `exec.rs` | starting a program: its ELF file and first stack, a set-user-ID program's ids; `execve` | here |
@@ -232,8 +232,8 @@ compiler update or an inlining change could end, not a guarantee.
   `find_gap`, or `is_free` took it again, and an insert may move the
   list's buffer. Fixed: those are `Mm`'s methods, on the space the
   syscall holds (`mmap` and `map_fixed` take it once too).
-- The scheduler's waiters held across a wake: `wake_waiters`'s retain held a
-  list of `Wait.waiters` while `rouse` and `unpark` queued threads
+- The scheduler's waiters held across a wake: `wake_some`'s retain held a
+  list of `Wait.waiters` while a wake queued threads
   through `make_runnable`, which took `SCHED` again for the run queue; and
   `send` and `next_runnable` held the task table across `make_runnable`,
   which takes it. Fixed: the run queue is an `Unchecked` of its own
@@ -244,7 +244,7 @@ compiler update or an inlining change could end, not a guarantee.
   of their own, so a `&mut` reaches one list at a time, never the whole
   of it; `enlist` works on
   the table its caller holds (`live` reads the table it is given), and
-  `syscall_done` takes its thread again after it.
+  `wait::begin` takes its thread again after it.
 - Two live `&mut` to the task table, `SCHED`, or a process at once:
   clone held the table while `current()` took it again; switch held its
   thread across `make_runnable`; reschedule held the table and `SCHED` across

@@ -1,0 +1,4 @@
+exit 0
+the child ran once: true
+the handler ran once: true
+the child's status: 0x0

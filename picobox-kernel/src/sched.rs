@@ -37,7 +37,7 @@ struct Sched {
     soonest: Cell<Option<u64>> = Cell::new(None),
     /// The threads that may run, other than the running one, by slot, in
     /// the order they were queued (`make_runnable`, the only way in): a
-    /// walk of `waiters` (`wake_waiters`) queues the threads it wakes.
+    /// walk of `waiters` (`wait::wake_some`) queues the threads it wakes.
     queue: Unchecked<VecDeque<usize>> = Unchecked::new(VecDeque::new()),
     /// The running thread gave the CPU away, others to go first: set by
     /// sched_yield, by a zero-timeout poll's `yield_to_others`, and by a
@@ -54,7 +54,7 @@ static SCHED: OneCpu<Sched> = OneCpu(Sched { .. });
 /// Thread `i` may run now, the only way into the run queue: it joins its
 /// end, unless it is there or running (a switch from it queues it if it
 /// can run). Whatever makes another thread runnable calls this: a thread
-/// made, a wake, an unpark, a signal sent, and a deadline passed, once
+/// made, a wake, a signal sent, and a deadline passed, once
 /// `next_runnable` sees it.
 pub(crate) fn make_runnable(i: usize) {
     let tasks = TASKS.get();

@@ -4,7 +4,7 @@
 //! A `Process` is what its threads share: its pid (its first thread's
 //! tid), parent, group, handlers, alarm timer, address space, and files,
 //! or its exit status. A `Thread` is its own registers, signal mask, and
-//! where it is (`Run`): ready, blocked, parked, or exited.
+//! where it is (`Run`): ready, waiting, or exited.
 //!
 //! Sections, in order:
 //! - Processes and threads: `Process`, `Thread`, `TASKS`, and finding them.
@@ -17,7 +17,7 @@ use crate::arch::{Context, Regs};
 use crate::pty::Pty;
 use crate::sched;
 use crate::signal::{self, ProcessSignals, ThreadSignals};
-use crate::wait::{self, BLOCK, Key, Run, Waits, Wake, futex_key, futex_wake, unpark};
+use crate::wait::{self, BLOCK, Key, Run, Waits, Wake, futex_key, futex_wake, wake_some};
 use crate::{Result, Unchecked, fd, hypercall, mm, paging, time, user};
 use alloc::rc::{Rc, Weak};
 use alloc::vec::Vec;
@@ -68,9 +68,7 @@ pub(crate) struct Thread {
     pub(crate) waits: Waits = Waits { .. },
     /// Its last wait's number (`wait::enlist`; 0: none yet): its entries
     /// in the waiters' lists with another, or once it waits no more, are
-    /// stale. 32 bits, so the thread fits 1,216 bytes: a wrap makes an
-    /// older entry look live, which costs a retry, never a wrong wake, as
-    /// `unpark` checks the key the thread is parked on.
+    /// stale. 32 bits, so the thread fits 1,216 bytes (a wrap: `wake_some`).
     pub(crate) wait_id: u32 = 0,
     /// In the run queue (`sched.rs`'s `Sched.queue`).
     pub(crate) queued: bool = false,
@@ -214,6 +212,9 @@ fn new_tid(tasks: &mut Tasks) -> u32 {
 /// copy of the memory (with CLONE_VM, the same) and of the file table,
 /// sharing the open files; a thread, its process's.
 pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64) -> Result<u64> {
+    if let Some(child) = wait::vfork_answered() {
+        return Ok(child);
+    }
     let has = |flag: u32| flags as u32 & flag != 0;
     // pid 1 has no parent to give its child, as Linux's: one with none
     // would panic the kernel as it ends (`signal::sigchld`).
@@ -292,7 +293,7 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
     let own_stack = has(CLONE_VM) && !has(CLONE_VFORK);
     t.signals = signal::for_new_thread(&me.signals, own_stack);
     if has(CLONE_VFORK) {
-        wait::park(me, Key::Vfork(tid));
+        wait::vfork_wait(me, tid);
     }
     // The first exited thread's slot not in the run queue (one there would
     // be queued twice), or a new one.
@@ -321,6 +322,11 @@ pub fn clone3(regs: &Regs, args: u64, size: u64) -> Result<u64> {
     if size != size_of::<clone_args>() as u64 {
         return Err(missing!(EINVAL, "clone3 of {size} bytes"));
     }
+    // Before the args are read: the vfork child, in the same memory, may
+    // have changed them.
+    if let Some(child) = wait::vfork_answered() {
+        return Ok(child);
+    }
     let a: clone_args = user::read_struct(args)?;
     if a.set_tid | a.set_tid_size != 0 {
         return Err(missing!(EINVAL, "clone3's set_tid"));
@@ -346,7 +352,7 @@ pub fn exit(code: u64) -> Result<u64> {
     // Its vfork parent must not wait for good once the thread clone made
     // is gone, though its process lives on (a first thread leaving before
     // the others) or never was its own (a CLONE_THREAD one).
-    unpark(Key::Vfork(me.tid), 1, Ok(me.tid as u64), Wake::Sync);
+    wake_some(Key::Vfork(me.tid), 1, Wake::Sync);
     if threads_of(me.pid()).next().is_some() {
         return Ok(0);
     }
@@ -407,7 +413,7 @@ pub fn begin_new_exec() {
     t.clear_child_tid = 0;
     t.context = Context::default();
     t.context.restore_fpu_and_bases();
-    unpark(Key::Vfork(p.pid), 1, Ok(p.pid as u64), Wake::Sync);
+    wake_some(Key::Vfork(p.pid), 1, Wake::Sync);
 }
 
 /// The wait status of a process that exited with `code`.
@@ -444,7 +450,7 @@ pub(crate) fn end_process(status: u32) -> Result<u64> {
     p.state = State::Zombie(status);
     // Before `processes()`, which takes `p` again.
     let own = (p.ppid, child_exit(p).unwrap()); // a zombie now
-    unpark(Key::Vfork(pid), 1, Ok(pid as u64), Wake::Sync);
+    wake_some(Key::Vfork(pid), 1, Wake::Sync);
     // Its children go to pid 1, which hears of those ended already, as
     // Linux's reparent_leader tells it (dumb-init reaps only on the SIGCHLD
     // it waits for); then its parent hears of it. Each child is reaped now
