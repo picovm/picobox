@@ -342,8 +342,8 @@ counter); `close_range`'s flags (`EINVAL`); `waitid` but for `P_PID` and `P_ALL`
 `SO_RCVTIMEO` and `SO_SNDTIMEO` (kept, no timeout taken), and its other options
 but those harmless to leave (kept, not taken: `network.md`); a socket of a
 family, type, or
-protocol not there (`EAFNOSUPPORT`, or `EOPNOTSUPP`, `EINVAL`; netlink's
-protocols but route's `EPROTONOSUPPORT`: `network.md`). What is approximated on
+protocol not there (`EAFNOSUPPORT`; netlink's other protocols and types
+`EPROTONOSUPPORT`: `network.md`). What is approximated on
 purpose, without a log, is a known difference from Linux. The kernel writes its console only
 when the boot block's `console` (a bool, kept in `hypercall::Calls.logging`) says so: true
 for `pbox run --console`, the benchmark runners, and the tests; otherwise

@@ -10,15 +10,15 @@
 //! passed over (nothing to read), and an unknown request is an
 //! NLMSG_ERROR of EOPNOTSUPP echoing it. Every message of an answer has
 //! the request's sequence number and the socket's own port id (as
-//! getsockname names it), whatever port id the request put. A netlink
-//! stream is ESOCKTNOSUPPORT, and a 1 MiB message EMSGSIZE.
+//! getsockname names it), whatever port id the request put. A 1 MiB
+//! message is EMSGSIZE.
 
 #![no_std]
 #![no_main]
 
-use guest::errno::{EAGAIN, EMSGSIZE, ESOCKTNOSUPPORT};
+use guest::errno::{EAGAIN, EMSGSIZE};
 use guest::linux::*;
-use guest::net::{AF_INET, MSG_DONTWAIT, SOCK_RAW, SOCK_STREAM};
+use guest::net::{AF_INET, MSG_DONTWAIT, SOCK_RAW};
 use guest::{println, syscall6};
 
 guest::entry!(main);
@@ -202,7 +202,5 @@ fn main() -> u64 {
     let sent = syscall6(__NR_sendto, fd, big as u64, BIG_LEN as u64, 0, 0, 0);
     println!("an unknown request of {BIG_LEN} bytes: EMSGSIZE {}", -sent == EMSGSIZE as i64);
 
-    let stream = syscall6(__NR_socket, AF_NETLINK, SOCK_STREAM as u64, NETLINK_ROUTE, 0, 0, 0);
-    println!("a stream: ESOCKTNOSUPPORT {}", -stream == ESOCKTNOSUPPORT as i64);
     0
 }

@@ -157,18 +157,11 @@ pub fn socket(domain: u64, type_and_flags: u64, protocol: u64) -> Result<u64> {
             let ends = PipeEnds::open(Some(&pipe), Some(&pipe));
             State::Connected { ends, peer: Addr::Netlink, cred: crate::task::ucred() }
         }
-        // Raw sockets, other internet protocols, netlink, other families.
+        // Anything else: another netlink protocol (audit, sock_diag) as one
+        // not built in, which libaudit takes for no audit; and raw sockets,
+        // other internet protocols, and other families, as no family.
         _ => {
-            let e = match family {
-                AF_UNIX => EOPNOTSUPP,
-                AF_INET | AF_INET6 if matches!(ty, SOCK_STREAM | SOCK_DGRAM) => EPROTONOSUPPORT,
-                AF_INET | AF_INET6 => EINVAL,
-                AF_NETLINK if !matches!(ty, SOCK_RAW | SOCK_DGRAM) => ESOCKTNOSUPPORT,
-                // Another protocol (audit, sock_diag), as one not built in:
-                // libaudit takes it for no audit.
-                AF_NETLINK => EPROTONOSUPPORT,
-                _ => EAFNOSUPPORT,
-            };
+            let e = if family == AF_NETLINK { EPROTONOSUPPORT } else { EAFNOSUPPORT };
             return Err(missing!(e, "socket({family}, {ty}, {protocol})"));
         }
     };

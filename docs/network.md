@@ -76,9 +76,9 @@ setting each echo's identifier and checksum. The host's
 `net.ipv4.ping_group_range` must take pbox's user, as for a `ping` run
 on the host (`setup.sh` widens it to every group, kept in /etc/sysctl.d:
 some hosts come with "1 0", no group); where it
-doesn't, that first send is `EACCES`, where Linux's `socket` would be. Another protocol is
-`EPROTONOSUPPORT`, logged as missing, and a raw socket `EINVAL` (so
-busybox's `ping`, which asks only for a raw one, fails).
+doesn't, that first send is `EACCES`, where Linux's `socket` would be. Another protocol,
+and a raw socket, is `EAFNOSUPPORT`, logged as missing (so busybox's
+`ping`, which asks only for a raw one, fails: a known difference from Linux).
 A reply's TTL, a control message (`IP_RECVTTL`) on the host, is not
 passed on: Wine and iputils print TTL 0. Every address a request names
 is an internet one (`decode` refuses another), which the host passes to
@@ -448,9 +448,8 @@ that doesn't fit beside what is unread the pipe's `EAGAIN` (Linux's `ENOBUFS`: a
 and files passed with a request go nowhere. Its shutdown drops a half,
 as a Unix socket's (Linux's is `EOPNOTSUPP`): shut for writing, a
 request is `EPIPE` (SIGPIPE without `MSG_NOSIGNAL`). Another netlink protocol (audit,
-sock_diag) is `EPROTONOSUPPORT`, as a kernel without it (libaudit takes
-it for no audit), a netlink stream `ESOCKTNOSUPPORT`, both logged as
-missing.
+sock_diag), or type, is `EPROTONOSUPPORT`, as a kernel without it
+(libaudit takes it for no audit), logged as missing.
 
 Our layer on top also puts fixed text in /proc/net, as Linux writes
 it: `dev`, the two devices with netlink's counters, and `route`,
