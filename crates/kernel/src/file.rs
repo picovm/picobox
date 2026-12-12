@@ -19,7 +19,7 @@ use crate::proc::files;
 use crate::pseudo::{self, ProcFile};
 use crate::pty::End;
 use crate::time::SEC;
-use crate::{Result, mm, socket, vmm, would_block};
+use crate::{Global, Result, mm, socket, vmm, would_block};
 use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
@@ -71,6 +71,18 @@ pub enum Target {
     Epoll(Epoll),
 }
 
+/// The last number given a pipe or a socket (`object_ino`). Counted, not
+/// its address: a run's numbers, and so its journal, don't depend on the
+/// heap's layout, and no kernel address shows. From 2^32, past any tree
+/// file's (`fs::NEXT_INO` counts from the image's inodes).
+static OBJECT_INO: Global<u64> = Global::new(1 << 32);
+
+/// A new pipe's or socket's number, its own for its life.
+pub fn object_ino() -> u64 {
+    *OBJECT_INO.get() += 1;
+    *OBJECT_INO.get()
+}
+
 impl OpenFile {
     /// The file of the tree it is of; none for an object.
     pub fn inode(&self) -> Option<&InodeRef> {
@@ -104,18 +116,18 @@ impl OpenFile {
     /// docker; a pipe's end its pipe's; a socket its own; a terminal's end a
     /// character device's; an eventfd or an epoll Linux's anonymous inode,
     /// one number for them all. One name, no size, time 0. The numbers are
-    /// addresses, or near `u64::MAX`, so none meets a tree file's.
+    /// `object_ino`'s, or near `u64::MAX`, so none meets a tree file's.
     pub fn object_record(&self) -> (u64, Dinode) {
         let (ino, mode) = match &self.target {
             Target::Channel(channel) => (u64::MAX - 1 - *channel as u64, S_IFIFO | 0o600),
             // Its pipe's, which both its ends have, as Linux's.
-            Target::Pipe(ends) => (Rc::as_ptr(ends.pipe()) as u64, S_IFIFO | 0o600),
+            Target::Pipe(ends) => (ends.pipe().borrow().ino, S_IFIFO | 0o600),
             // Its own, as Linux's sockfs gives each socket an inode.
-            Target::Socket(socket) => (Rc::as_ptr(socket) as u64, S_IFSOCK | 0o777),
+            Target::Socket(socket) => (socket.borrow().ino, S_IFSOCK | 0o777),
             // A terminal's its /dev/pts/N's (ttyname compares them); a
-            // master's its own.
+            // master's the pipe it reads.
             Target::Pty(end) => {
-                let ino = end.ino().unwrap_or(end as *const End as u64);
+                let ino = end.ino().unwrap_or_else(|| end.ends.pipe().borrow().ino);
                 return (
                     ino,
                     Dinode {

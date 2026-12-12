@@ -57,9 +57,34 @@ fn inode_numbers() -> u64 {
     0
 }
 
+/// In the VM only: the numbers of a pipe, a socket, and a terminal's
+/// master, made after `dirs` directories (the kernel's heap used more or
+/// less before them), so that a run's numbers don't depend on it.
+fn object_numbers(dirs: &str) -> u64 {
+    for i in 0..dirs.parse::<u32>().unwrap() {
+        let path = guest::path!("heap-{i}");
+        guest::syscall3(__NR_mkdirat, AT_FDCWD as u64, path.cstr().as_ptr() as u64, 0o755);
+    }
+    let ino = |fd: u64| {
+        let mut st: stat = unsafe { core::mem::zeroed() };
+        guest::syscall3(__NR_fstat, fd, &raw mut st as u64, 0);
+        st.st_ino
+    };
+    let (r, _) = guest::pipe(0);
+    let mut pair = [0u32; 2];
+    let (unix, stream) = (guest::net::AF_UNIX as u64, guest::net::SOCK_STREAM as u64);
+    guest::syscall4(__NR_socketpair, unix, stream, 0, pair.as_mut_ptr() as u64);
+    let master = guest::open(c"/dev/ptmx", O_RDWR | O_NOCTTY) as u64;
+    println!("pipe {}, socket {}, master {}", ino(r), ino(pair[0] as u64), ino(master));
+    0
+}
+
 fn main() -> u64 {
     if guest::args().nth(1) == Some(c"inodes") {
         return inode_numbers();
+    }
+    if guest::args().nth(1) == Some(c"objects") {
+        return object_numbers(guest::args().nth(2).unwrap().to_str().unwrap());
     }
     let mut buf = [0u8; 64];
 

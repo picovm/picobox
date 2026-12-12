@@ -364,6 +364,20 @@ fn an_object_walk_takes_no_inode_number() {
     assert_eq!(out.output, "a pipe's /proc/self/fd/N takes 0 more\n", "{out:?}");
 }
 
+/// A pipe's, a socket's, and a master's numbers are their own, not where
+/// the kernel's heap put them: the same after more of it was used (so a
+/// journal doesn't depend on the heap's layout, and no kernel address
+/// shows).
+#[test]
+fn an_objects_number_is_not_its_address() {
+    // An image of its own: files's test makes one of that name at once.
+    let bytes = fs::read(program("files")).unwrap();
+    let image = image_of("files-objects", &[("prog", Content::File(&bytes, 0o755))]);
+    let few = vm(&image, &["/prog", "objects", "0"]);
+    let many = vm(&image, &["/prog", "objects", "300"]);
+    assert_eq!(few, many);
+}
+
 /// pid 1 ends too, killed by SIGILL (exit 132): signals.rs has the rest.
 #[test]
 fn undefined_instruction_ends_the_program() {

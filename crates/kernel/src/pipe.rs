@@ -38,6 +38,8 @@ pub struct Pipe {
     /// are no edge of its.
     writes: u64,
     reads: u64,
+    /// Its number, which its ends' fstat gives (`file::object_ino`).
+    pub ino: u64,
 }
 
 /// What a pipe's writes are besides its bytes: nothing, or each one's
@@ -101,7 +103,9 @@ impl Pipe {
 
     /// A pipe of `shape` with its ends open (None: none yet).
     fn with(shape: Shape, readers: Option<usize>, writers: Option<usize>) -> PipeRef {
-        let pipe = Pipe { buf: VecDeque::new(), readers, writers, shape, writes: 0, reads: 0 };
+        let ino = crate::file::object_ino();
+        let buf = VecDeque::new();
+        let pipe = Pipe { buf, readers, writers, shape, writes: 0, reads: 0, ino };
         Rc::new(RefCell::new(pipe))
     }
 

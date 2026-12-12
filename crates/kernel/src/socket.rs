@@ -38,6 +38,8 @@ pub struct Socket {
     /// Options set, by level and name: they change nothing here, but read
     /// back as set (gRPC checks TCP_NODELAY so).
     options: BTreeMap<(u32, u32), u32>,
+    /// Its number, which its fstat gives (`file::object_ino`).
+    pub ino: u64,
 }
 
 enum State {
@@ -89,7 +91,8 @@ const IPPROTO_IP_LEVEL: u32 = linux_raw_sys::net::IPPROTO_IP as u32;
 
 impl Socket {
     fn new(ty: u32, family: u32, state: State) -> Socket {
-        Socket { ty, family, local: Local::Unbound, state, options: BTreeMap::new() }
+        let ino = crate::file::object_ino();
+        Socket { ty, family, local: Local::Unbound, state, options: BTreeMap::new(), ino }
     }
 
     /// The peer's address, once connected (or connecting).

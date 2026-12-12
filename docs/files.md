@@ -216,10 +216,12 @@ record, and no inode number of the tree's: a VMM channel's end (fd 0 to
 epoll, each kind's state its own. An object's fstat is made from its kind, as
 Linux's anonymous inode answers (`OpenFile::object_record`): a channel a
 pipe of its own (`S_IFIFO` 0600, its link `pipe:[N]`), a pipe's end its
-pipe's (`S_IFIFO` 0600, one number for both its ends, as Linux's: the
-pipe's address in the kernel's heap, the same in every run and replay,
-since the heap's allocations come in one order), a socket its own
-(`S_IFSOCK` 0777, its address too, its link `socket:[N]`), an eventfd
+pipe's (`S_IFIFO` 0600, one number for both its ends, as Linux's: given
+from a counter of its own as the pipe is made, `file::object_ino`, from
+2^32 up, not its address, so a run's numbers don't depend on the heap's
+layout and no kernel address shows), a socket its own (`S_IFSOCK` 0777,
+counted too, its link `socket:[N]`), a terminal's master the pipe it
+reads's, an eventfd
 or an epoll `S_IFREG` 0600, one name, no size, time 0, and one number for them all
 (Linux's one inode), past any tree file's. A change of its mode, ids,
 or time (`fchmod`, `fchown`, `futimens`) is an eventfd's or an epoll's
