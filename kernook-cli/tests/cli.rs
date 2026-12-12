@@ -1316,7 +1316,7 @@ fn remove_an_image() {
     let hex = pinned.rsplit(':').next().unwrap();
     let home = std::env::temp_dir().join(format!("nook-gc-{}", std::process::id()));
     // The blobs as pulled, unconverted, in a store of the test's own: the
-    // shared store keeps a layer's blob only until it is converted.
+    // shared store's converted layers' blobs go with `nook gc --blobs`.
     let pulled = home.join("pulled");
     cli::store::pull(&pulled, &pinned).unwrap();
     let blobs = pulled.join("oci/blobs/sha256");

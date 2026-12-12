@@ -53,7 +53,7 @@ use std::process;
 /// process to feed it). POSIX sh (and `head -c`, which busybox and
 /// coreutils have), so it runs on any image. `IFS=` keeps a line's
 /// leading and trailing blanks. busybox's `head -c` reads past its count
-/// on a pipe: harmless here, since `Server::read` gives no byte past the
+/// on a pipe: harmless here, since `Server::stdin` gives no byte past the
 /// command's. The command is `exec`'d in a subshell of its own, so a
 /// builtin (`exit`) can't skip the drain.
 const SERVER: &str = r#""$@" </dev/null >/dev/null 2>&1 &
@@ -536,7 +536,8 @@ impl Env {
 
     /// Run `argv` in directory `cwd` (empty: the environment's), `stdin`
     /// its input, writing its output to `out` and its errors to `err` as
-    /// they come; returns its exit code.
+    /// they come; returns its exit code and the journal position after it
+    /// (`Server::at`).
     pub fn exec(
         &self,
         cwd: &str,

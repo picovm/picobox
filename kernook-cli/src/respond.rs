@@ -2,7 +2,6 @@
 //! from outside, stdin (a `Source`'s) and the network (`Net`, the VM's
 //! host sockets), with the host's time. A journal records these responses
 //! by wrapping a `Live` host, and a replay gives them in its place.
-//! by path (kernook-vmm/fuzz).
 //!
 //! The network, at the socket level: the guest's dialed channels are host
 //! sockets here, which we use on its behalf (the calls: docs/vmm.md's table).
