@@ -46,6 +46,7 @@ mod vmm;
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use arch::Regs;
+use kernook_abi::{UTS_RELEASE, UTS_VERSION};
 
 /// Kernel state: the statics, and what is shared behind an `Rc`: a process
 /// (by its threads), its space (by vfork children). Safe to hand out as
@@ -437,11 +438,6 @@ pub fn would_block(nonblock: bool) -> u32 {
 }
 
 // The system.
-
-/// The kernel's release and version as programs see them (uname,
-/// /proc/version): a Linux new enough for what they check.
-pub const UTS_RELEASE: &str = "6.8.0";
-pub const UTS_VERSION: &str = "#1 SMP";
 
 /// The system, as programs ask about it.
 fn uname(buf: u64) -> Result<u64> {

@@ -132,16 +132,16 @@ or not); `.` carries its directory's inode (glibc's readdir skips inode
 and an empty `/dev/pts` (pseudo-terminals, below), `/dev/shm`,
 where glibc keeps POSIX semaphores (Python's `multiprocessing`; joblib
 falls back to serial without it), /dev's links into /proc/self/fd, and
-/proc's own files are in the metadata, from our layer over every
-image's (`import::ours`, `images.md`), its /dev and /proc opaque, so an
-image's own names there are hidden, as docker's mounts hide them: boot
-names nothing. A device is an inode of type `S_IFCHR`, its number in
-`off` (stat's `st_rdev`), which `from_image` makes a device inode
-whose reads that number chooses (`pseudo::dev_read`); a file of /proc is an inode of the type Linux gives it
-whose `off` is a number from `PROC_FILES` up, past any offset metadata
-holds, which `from_image` makes the kernel's file of that number
-(`ProcFile::numbered`), its `off` then 0. Boot only reads /proc's and
-/proc/self's inode numbers from the metadata (`pseudo::init_proc`). The devices
+/proc's two constant files, `cpuinfo` and `version` (below), and the
+directories /proc and /proc/self (the kernel answers each other name
+in them as it is looked up, below) are in the metadata, from our
+layer over every image's (`import::ours`, `images.md`), its /dev and
+/proc opaque, so an image's own names there are hidden, as docker's
+mounts hide them: boot names nothing. A device is an inode of type
+`S_IFCHR`, its number in `off` (stat's `st_rdev`), which `from_image`
+makes a device inode whose reads that number chooses
+(`pseudo::dev_read`). Boot only reads /proc's and /proc/self's inode
+numbers from the metadata (`pseudo::init_proc`). The devices
 seek to 0, as Linux's do (Python's `open(os.devnull, "r+b")` checks that
 it can).
 
@@ -290,8 +290,13 @@ changing ids, and `access(X_OK)`, which fails on a file with no execute
 bit). Files are created as root, whatever ids a process took
 (`processes.md`).
 
-`/proc`'s files are made by the kernel (`pseudo.rs`), named by its
-layer, not read from the image. `/proc/self/exe` is a symlink to the running program's file, by the path
+`/proc`'s files are made by the kernel (`pseudo.rs`), not read from the
+image: but for `cpuinfo` and `version`, files of our layer, each name in
+/proc, /proc/self, and /proc/<pid> is made as it is looked up, by a
+match on the name (`pseudo::lookup_proc` for /proc's processes,
+`pseudo::pid_file` for /proc/<pid>'s), /proc/self's as /proc/<pid>'s
+for the running process, and /proc/self's listing looks up the kernel's
+list of its names (`pseudo::SELF_NAMES`). `/proc/self/exe` is a symlink to the running program's file, by the path
 exec found it at, made absolute; through a symlink at its end, the
 file's own path, its directory's from the tree (`fs::path_of`), as
 Linux gives any ($ORIGIN in a venv's python's RPATH is the real
@@ -327,23 +332,26 @@ Tgid, Pid, PPid, Uid, Gid, and Threads (`pseudo::pid_file`). So a fork
 or an exit pays nothing for them, and no directory goes stale: a reaped
 process's is gone, and its number never names another (pids aren't
 reused); a file is the text of its lookup, and the directory itself
-lists nothing (getdents `ENOTDIR`: a known difference from Linux). `/proc/self`'s
-`stat`, `status`, and `cmdline` are the running process's (`ps` checks
-`/proc/self/stat` before it lists). A process's arguments are kept with
+lists nothing (getdents `ENOTDIR`: a known difference from Linux). `/proc/self` is the
+running process's, and lists its names (`ps` checks `/proc/self/stat`
+before it lists); `maps`, `fd`, and `task` are only the running
+process's (in /proc/self or its own /proc/<pid>). A process's arguments are kept with
 its space (`mm::Mm`'s `argv`, shared by a fork's copy). `/proc/cpuinfo` is CPU 0 and, of its flags, only
 SSE3's, `pni` (Debian's chromium launcher won't start
 without it); `/proc/version` is uname's (LibreOffice's launcher takes
-/proc for not mounted without it); each, opened, is a file of its own,
-its text made at the open's first read (`ProcFile::Text`,
-`OpenFile::make_text`; as `/proc/self/maps`, below), so an open never
-read makes nothing; stat gives it no
-size, as Linux's (an fstat after the first read, the text's). `/proc/self/maps`, read, is a file made then from the
+/proc for not mounted without it); both are constant, so our layer
+holds them as files (`import::ours`, from `kernook_abi::UTS_RELEASE`
+and `UTS_VERSION`), their sizes their texts'. `/proc/self/maps`, looked
+up, is a file of its own (`ProcFile::Maps`), its text made at an open's
+first read (`OpenFile::make_maps`), so an open never read makes nothing
+(chromedriver's thread that forks Chrome opens it and closes it
+unread); stat gives it no size before, as Linux's. Read, it is a file made then from the
 address space (`mm::maps`: each mapping, its permissions, offset, and
 file, by `fs::path_of`, which names a file whose name in its directory is gone
 `(deleted)`, and shared anonymous memory's, which has none, `/dev/zero
 (deleted)`, as Linux does; glibc finds the main thread's stack there,
 GraalVM's native images their heap). Those are the only files in
-`/proc`; its listing is its names in the metadata and each process's
+`/proc`; its listing is `self`, `cpuinfo`, `version`, and each process's
 directory (`pseudo::proc_entries`). `renameat2` takes `RENAME_NOREPLACE` (uv installs so); neither
 it nor `rename` moves a directory under itself (EINVAL).
 

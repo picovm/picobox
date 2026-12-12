@@ -5,8 +5,7 @@
 
 use crate::store;
 use kernook_image::{
-    Builder, DEV_NULL, DEV_PTMX, DEV_RANDOM, DEV_URANDOM, DEV_ZERO, Kind, Node, OPAQUE, PROC,
-    PROC_FILES, S_IFCHR,
+    Builder, DEV_NULL, DEV_PTMX, DEV_RANDOM, DEV_URANDOM, DEV_ZERO, Kind, Node, OPAQUE,
 };
 use serde_json::Value;
 use std::error::Error;
@@ -17,10 +16,17 @@ use std::path::Path;
 /// A second in ns, the format's times' unit (tar's are seconds).
 const SEC: i64 = 1_000_000_000;
 
-/// The files every image gets, in place of its own.
-const ETC: [(&str, &[u8]); 2] = [
-    ("etc/hosts", b"127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n"),
-    ("etc/resolv.conf", b"nameserver 8.8.8.8\nnameserver 8.8.4.4\n"),
+/// The files every image gets, in place of its own, and their modes.
+const ETC: [(&str, &[u8], u32); 4] = [
+    ("etc/hosts", b"127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n", 0o644),
+    ("etc/resolv.conf", b"nameserver 8.8.8.8\nnameserver 8.8.4.4\n", 0o644),
+    // CPU 0, and of its flags only SSE3's ("pni"), without which Debian's
+    // chromium launcher won't start.
+    ("proc/cpuinfo", b"processor\t: 0\nflags\t\t: pni\n\n", 0o444),
+    // uname's release and version (`kernook_abi::UTS_RELEASE`,
+    // `UTS_VERSION`: a test checks it); LibreOffice's launcher takes /proc
+    // for not mounted without it.
+    ("proc/version", b"Linux version 6.8.0 #1 SMP\n", 0o444),
 ];
 
 /// Write `out` the layer `descriptor` (a manifest's) names, in the store
@@ -103,11 +109,12 @@ const FD_LINKS: [(&str, &[u8]); 4] = [
 /// Write `out` our layer, which every image gets over its own. The
 /// kernel's /dev and /proc: /dev's devices the kernel answers
 /// (`DEVICES`), /dev/shm (where glibc keeps POSIX semaphores: Python's
-/// multiprocessing), the links into /proc/self/fd, and /proc's files
-/// (`kernook_image::PROC`; /proc/<pid> the kernel makes as each is looked
-/// up), both opaque, as docker mounts its own over an image's: what an
-/// image has there is never seen. And docker's /etc/hosts and
-/// /etc/resolv.conf (`ETC`), as docker writes them into every container,
+/// multiprocessing), the links into /proc/self/fd, and /proc (its
+/// constant files in `ETC`) and /proc/self, whose other files the kernel
+/// answers (`pseudo.rs`), both opaque, as docker mounts its own over an
+/// image's: what an image has there is never seen. And docker's
+/// /etc/hosts and /etc/resolv.conf (`ETC`), as docker writes them into
+/// every container,
 /// whatever the image has (ubuntu's are empty, busybox has neither):
 /// localhost resolves (loopback is the guest's), and names go to docker's
 /// fallback resolvers, Google's, which are public, so the VMM's policy
@@ -117,7 +124,7 @@ pub fn ours(out: &mut File) -> io::Result<()> {
     let opaque = Node { flags: OPAQUE, ..Node::dir(0o755) };
     tree.insert("dev", opaque.clone());
     for (path, number) in DEVICES {
-        tree.insert(path, Node::new(Kind::Kernel(S_IFCHR, number), 0o666));
+        tree.insert(path, Node::new(Kind::Device(number), 0o666));
     }
     tree.insert("dev/shm", Node::dir(0o1777));
     tree.insert("dev/pts", Node::dir(0o755)); // pseudo-terminals' (pty.rs)
@@ -126,12 +133,9 @@ pub fn ours(out: &mut File) -> io::Result<()> {
     }
     tree.insert("proc", Node { mode: 0o555, ..opaque });
     tree.insert("proc/self", Node::dir(0o555));
-    for (number, (path, ty, mode)) in (PROC_FILES..).zip(PROC) {
-        tree.insert(path, Node::new(Kind::Kernel(ty, number), mode));
-    }
-    for (path, data) in ETC {
+    for (path, data, mode) in ETC {
         let kind = tree.file(data)?;
-        tree.insert(path, Node::new(kind, 0o644));
+        tree.insert(path, Node::new(kind, mode));
     }
     tree.finish()?;
     Ok(())
@@ -141,10 +145,10 @@ pub fn ours(out: &mut File) -> io::Result<()> {
 /// (`kernook_image::merge`), as their metadata has them.
 #[cfg(test)]
 mod tests {
+    use kernook_abi::{UTS_RELEASE, UTS_VERSION};
     use kernook_image::meta::{Dentry, Dinode, Meta, key};
     use kernook_image::{
-        At, IMPLIED, Merged, OPAQUE, PROC_FILES, S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, is_kernel_file,
-        layer, merge, root,
+        At, IMPLIED, Merged, OPAQUE, S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, layer, merge, root,
     };
     use std::collections::HashMap;
     use std::fs;
@@ -316,9 +320,7 @@ mod tests {
                 let in_meta = (inode.mode, inode.uid, inode.gid, inode.mtime);
                 assert_eq!(in_meta, self.shown(m), "{name}");
                 match inode.mode & S_IFMT {
-                    _ if is_kernel_file(inode) => {
-                        assert_eq!(inode.off, self.inode(m.at).off, "{name}")
-                    }
+                    S_IFCHR => assert_eq!(inode.off, self.inode(m.at).off, "{name}"),
                     S_IFDIR => self.check(m, e.ino, seen),
                     S_IFLNK => assert_eq!(meta.target(inode), self.data_of(m), "{name}"),
                     _ => {
@@ -339,7 +341,7 @@ mod tests {
             parent[0] = Some(0);
             let mut dirs: Vec<u32> = (0..meta.inodes.len() as u32)
                 .map(|i| (i, &meta.inodes[i as usize]))
-                .filter(|(_, d)| d.mode & S_IFMT == S_IFDIR && !is_kernel_file(d))
+                .filter(|(_, d)| d.mode & S_IFMT == S_IFDIR)
                 .map(|(i, _)| i)
                 .collect();
             dirs.sort_by_key(|&i| meta.inodes[i as usize].off);
@@ -737,7 +739,7 @@ mod tests {
         assert_eq!(own.data(&["etc", "resolv.conf"]), b"nameserver 8.8.8.8\nnameserver 8.8.4.4\n");
     }
 
-    /// /dev's devices, shm, and links, and /proc's files, are the kernel's
+    /// /dev's devices, shm, and links, and /proc and /proc/self, are the kernel's
     /// over every image, as docker's mounts are: what an image has under
     /// /dev and /proc (a file, a whiteout, a name of its own) is hidden.
     #[test]
@@ -749,11 +751,11 @@ mod tests {
         ];
         assert_eq!(bare.names(&["dev"]), dev);
         assert_eq!(bare.names(&["proc"]), ["cpuinfo", "self", "version"]);
-        assert_eq!(bare.names(&["proc", "self"]), ["exe", "fd", "maps", "task"]);
+        let version = format!("Linux version {UTS_RELEASE} {UTS_VERSION}\n");
+        assert_eq!(bare.data(&["proc", "version"]), version.as_bytes());
+        assert!(bare.names(&["proc", "self"]).is_empty());
         let null = bare.inode(bare.lookup(&["dev", "null"]).at);
         assert_eq!((null.mode, null.off), (S_IFCHR | 0o666, 0x103));
-        let fd = bare.inode(bare.lookup(&["proc", "self", "fd"]).at);
-        assert_eq!((fd.mode, fd.off), (S_IFDIR | 0o500, PROC_FILES + 2));
         assert_eq!(bare.shown(&bare.lookup(&["dev", "shm"])).0, S_IFDIR | 0o1777);
         assert_eq!(bare.data(&["dev", "stdin"]), b"/proc/self/fd/0");
         let own = tar_layer(|t| {

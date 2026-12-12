@@ -57,7 +57,7 @@ impl OpenFile {
         if !self.readable() {
             return Err(EBADF);
         }
-        self.make_text()?;
+        self.make_maps()?;
         let nonblock = self.nonblock();
         let mut inode = self.inode.borrow_mut();
         let n = match &mut inode.kind {
@@ -158,16 +158,16 @@ impl OpenFile {
         }
     }
 
-    /// A /proc text file's text, made at the first read of this open, the
+    /// /proc/self/maps' text, made at the first read of this open, the
     /// inode then a file of it: as Linux makes it as it is read, so an open
     /// never read costs nothing (chromedriver's thread that forks Chrome
-    /// opens /proc/self/maps and closes it unread).
-    fn make_text(&self) -> Result<()> {
-        let Kind::Proc(ProcFile::Text(text)) = self.inode.borrow().kind else { return Ok(()) };
+    /// opens it and closes it unread).
+    fn make_maps(&self) -> Result<()> {
+        let Kind::Proc(ProcFile::Maps) = self.inode.borrow().kind else { return Ok(()) };
         self.inode.borrow_mut().kind = Kind::File(Pages::default());
         // RAM full (no frame taken): the next read tries again, not an EOF.
-        let undo = |_: &_| self.inode.borrow_mut().kind = Kind::Proc(ProcFile::Text(text));
-        fs::write(&self.inode, 0, &text()).map(drop).inspect_err(undo)
+        let undo = |_: &_| self.inode.borrow_mut().kind = Kind::Proc(ProcFile::Maps);
+        fs::write(&self.inode, 0, &mm::maps()).map(drop).inspect_err(undo)
     }
 
     /// Whether the file is a stream, with no position: a pipe or a socket.
@@ -186,14 +186,11 @@ pub fn open_file(inode: InodeRef, flags: u32) -> FileRef {
 pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
     let flags = flags as u32;
     let inode = find_or_create(dirfd, mm::path(path)?, flags, mode as u32)?;
-    // Some files open as another: a /proc text file (`ProcFile::Text`:
-    // /proc/self/maps, cpuinfo, version) as one of its own, its text made at
-    // its first read (`make_text`); a named pipe as an end of its pipe;
+    // Some files open as another: a named pipe as an end of its pipe;
     // /dev/ptmx as a new pseudo-terminal's master, /dev/pts/N as its
     // terminal (pty.rs).
     let off = inode.borrow().dinode.off;
     let inode = match &mut inode.borrow_mut().kind {
-        Kind::Proc(text @ ProcFile::Text(_)) => fs::new_inode(S_IFREG | 0o444, Kind::Proc(*text)),
         Kind::Fifo(pipe) => {
             fs::new_inode(S_IFIFO | 0o600, crate::pipe::open_fifo(pipe, flags & O_ACCMODE))
         }
@@ -208,7 +205,7 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
     match &mut n.kind {
         // Found itself only with O_NOFOLLOW, and opened so only with
         // O_PATH (glibc's fchmodat with AT_SYMLINK_NOFOLLOW: GNU tar -x).
-        Kind::Symlink(_) | Kind::Proc(ProcFile::Exe) if flags & O_PATH == 0 => return Err(ELOOP),
+        Kind::Symlink(_) if flags & O_PATH == 0 => return Err(ELOOP),
         _ if dir && writable => return Err(EISDIR),
         _ if flags & O_DIRECTORY != 0 && !dir => return Err(ENOTDIR),
         // A Unix socket's file (bind's) opens as nothing, as Linux's, not
@@ -277,8 +274,8 @@ pub fn lseek(fd: u64, off: u64, whence: u64) -> Result<u64> {
         Kind::Dir(_) => 0,
         // A /proc text not made yet, which a seek doesn't make: as Linux's
         // seq_file, no end to seek from (Python's open asks where it is).
-        Kind::Proc(ProcFile::Text(_)) if whence as u32 == SEEK_END => return Err(EINVAL),
-        Kind::Proc(ProcFile::Text(_)) => 0,
+        Kind::Proc(ProcFile::Maps) if whence as u32 == SEEK_END => return Err(EINVAL),
+        Kind::Proc(ProcFile::Maps) => 0,
         // As Linux's: at 0, whatever was asked (Python checks that it can).
         Kind::Dev => return Ok(0),
         _ => return Err(ESPIPE),
@@ -326,8 +323,8 @@ pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
             links = pseudo::fd_entries();
             &links
         }
-        Kind::Dir(_) if pseudo::proc_which(n.ino) == Some(0) => {
-            links = pseudo::proc_entries();
+        Kind::Dir(_) if let Some(which) = pseudo::proc_which(n.ino) => {
+            links = pseudo::proc_entries(which)?;
             &links
         }
         Kind::Dir(names) => names,

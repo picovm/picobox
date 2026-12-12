@@ -88,6 +88,12 @@
 
 // ## The memory map
 
+/// The kernel's release and version as programs see them (uname, and
+/// /proc/version, our layer's file: the host's `import::ETC`, checked
+/// against these): a Linux new enough for what they check.
+pub const UTS_RELEASE: &str = "6.8.0";
+pub const UTS_VERSION: &str = "#1 SMP";
+
 pub const PAGE_SIZE: u64 = 4096;
 /// The host's large pages, which back RAM above `small_pages_end`.
 const HUGE_PAGE_SIZE: u64 = 2 << 20;

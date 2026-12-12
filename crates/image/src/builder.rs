@@ -5,7 +5,7 @@
 //! of python:3-slim).
 
 use crate::meta::{Dinode, Tables, fits};
-use crate::{IMPLIED, OPAQUE, PAGE, S_IFDIR, S_IFLNK, S_IFREG};
+use crate::{IMPLIED, OPAQUE, PAGE, S_IFCHR, S_IFDIR, S_IFLNK, S_IFREG};
 use std::collections::{BTreeMap, HashMap};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::string::String;
@@ -29,10 +29,8 @@ pub enum Kind {
     File(Blob),
     Dir,
     Symlink(Vec<u8>),
-    /// A file the kernel answers, of type `S_IFCHR` (a device) or the type
-    /// of one of /proc's, by its number (`DEV_NULL`, ..., or `PROC_FILES`
-    /// and its place in `PROC`).
-    Kernel(u32, u32),
+    /// A device the kernel answers, by its number (`DEV_NULL`, ...).
+    Device(u32),
     /// The name is gone from lower layers.
     Whiteout,
 }
@@ -215,7 +213,7 @@ impl<W: Write + Seek> Builder<W> {
                 Kind::Whiteout => (0, 0, 0),
                 Kind::File(b) => (S_IFREG, b.len, fits(b.off / PAGE)),
                 Kind::Symlink(target) => (S_IFLNK, target.len() as u64, t.name(target)),
-                &Kind::Kernel(ty, number) => (ty, 0, number),
+                &Kind::Device(number) => (S_IFCHR, 0, number),
                 Kind::Dir => {
                     let n = children.get(path).map_or(0, |v| v.len());
                     (S_IFDIR, n as u64, first_child[i])

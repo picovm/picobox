@@ -2,7 +2,7 @@
 //! metadata (`meta`): once, on the host, when the image is imported.
 
 use crate::meta::{Dinode, Meta, Tables, fits};
-use crate::{IMPLIED, OPAQUE, PAGE, S_IFDIR, S_IFLNK, S_IFMT, is_kernel_file, layer};
+use crate::{IMPLIED, OPAQUE, PAGE, S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, layer};
 use std::collections::HashMap;
 use std::io::{self, Write};
 use std::ops::Deref;
@@ -33,11 +33,9 @@ fn inode<'a>(layers: &[Meta<'a>], (layer, ino): At) -> &'a Dinode {
 }
 
 impl Merged {
-    /// `dinode`, at `at`: a directory of /proc's the kernel answers
-    /// (/proc/self/fd) has no entries to merge.
     fn new(at: At, dinode: &Dinode) -> Self {
         let mode = dinode.mode;
-        let dir = mode & S_IFMT == S_IFDIR && !is_kernel_file(dinode);
+        let dir = mode & S_IFMT == S_IFDIR;
         let sources = if dir { vec![at] } else { Vec::new() };
         Merged { at, shown: at, sources, mode, opaque: mode & OPAQUE != 0, closed: !dir }
     }
@@ -183,8 +181,8 @@ pub fn write_meta(layers: &[impl Deref<Target = [u8]>], mut out: impl Write) -> 
         let (own, shown) = (inode(&layers, m.at), inode(&layers, m.shown));
         let ino = fits(t.inodes.len());
         let (nlink, off, size) = match shown.mode & S_IFMT {
-            // Its number, the kernel's: a directory's links Linux's 2.
-            ty if is_kernel_file(own) => (1 + (ty == S_IFDIR) as u32, own.off, 0),
+            // A device: its number, the kernel's.
+            S_IFCHR => (1, own.off, 0),
             S_IFDIR => {
                 let kids = &tree[children[i].clone()];
                 let dirs = kids.iter().filter(|(_, m)| m.is_dir()).count();

@@ -19,7 +19,6 @@ use core::cell::{RefCell, RefMut};
 use core::mem::ManuallyDrop;
 use core::ops::{Bound, Range};
 use kernook_abi::Log;
-use kernook_image::PROC_FILES;
 use kernook_image::meta::{Dinode, Meta, key};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
@@ -490,7 +489,6 @@ pub fn init(meta: Meta<'static>, inodes: &'static mut [Slot]) {
 pub fn link_target(inode: &InodeRef) -> Option<Cow<'static, [u8]>> {
     match &inode.borrow().kind {
         Kind::Symlink(t) => Some(t.clone()),
-        Kind::Proc(ProcFile::Exe) => Some(crate::mm::exe().into()),
         _ => None,
     }
 }
@@ -498,23 +496,17 @@ pub fn link_target(inode: &InodeRef) -> Option<Cow<'static, [u8]>> {
 /// An inode made of the metadata's dinode `ino`, found by `dentry`, in `INODES`.
 fn from_image(ino: u32, dentry: u32, parent: Weak<RefCell<Inode>>) -> InodeRef {
     let meta = *META.get();
-    let mut dinode = meta.inodes[ino as usize];
+    let dinode = meta.inodes[ino as usize];
     let kind = match dinode.mode & S_IFMT {
-        // Its number taken from `off`, 0 then as a kernel-made inode's: no
-        // names in the metadata (/proc/self/fd's listing reads them).
-        _ if dinode.off >= PROC_FILES => {
-            Kind::Proc(ProcFile::numbered(core::mem::take(&mut dinode.off)))
-        }
         S_IFDIR => Kind::Dir(Dir::default()),
         S_IFLNK => Kind::Symlink(meta.target(&dinode).into()),
         S_IFCHR => Kind::Dev,
         _ => Kind::File(Pages { image_pages: dinode.size.div_ceil(PAGE), frames: Vec::new() }),
     };
-    let kept = matches!(kind, Kind::Dir(_) | Kind::Proc(_));
+    let kept = matches!(kind, Kind::Dir(_));
     let n = Inode { ino: ino_of(ino), dinode, parent, dentry, kept, kind };
     let inode = Rc::new(RefCell::new(n));
-    // A directory's slot holds a count of its own (its `Dir` is state), as
-    // does a file of /proc's (its record, its `off` taken, isn't the image's).
+    // A directory's slot holds a count of its own (its `Dir` is state).
     let at = if kept { Rc::into_raw(inode.clone()) } else { Rc::as_ptr(&inode) };
     INODES.get()[ino as usize] = core::ptr::NonNull::new(at.cast_mut());
     inode

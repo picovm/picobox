@@ -17,7 +17,7 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 | `frame.rs` | physical frames and the kernel heap | `memory.md` |
 | `mm.rs` | a process's address space: VMAs, `mmap`, page faults, `brk`; the program's memory as syscalls read and write it, in place, a fault at a bad address absorbed | `memory.md`, here |
 | `fs.rs` | the file tree over the image, and path lookup | `files.md` |
-| `pseudo.rs` | the files with no storage behind them (Linux's pseudo file systems): devices, `/dev`'s; then `/proc`'s (both named by our layer over the image's), made by the kernel (`/proc/self`'s, `cpuinfo`, `version`, each process's `/proc/<pid>`) | `files.md` |
+| `pseudo.rs` | the files with no storage behind them (Linux's pseudo file systems): devices, `/dev`'s (named by our layer over the image's); then `/proc`'s, every name made by the kernel at its lookup (our layer has only /proc, /proc/self, and /proc's constant cpuinfo and version) | `files.md` |
 | `file.rs` | files' syscalls: open files (open, read, write, seek, `getdents64`, `splice`), and a file itself, its names (`mkdir`, `link`, `rename`, ...) and metadata (`stat`, `chmod`, `statfs`, ...) | `files.md` |
 | `fd.rs` | a process's fd table and working directory, `ioctl`, `fcntl` | `files.md` |
 | `pipe.rs` | pipes, and the streams of sockets connected in the guest | `files.md` |

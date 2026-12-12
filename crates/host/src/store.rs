@@ -487,7 +487,7 @@ const LAYER: u32 = 10;
 
 /// What `write_meta` writes: bump it when that changes, since metadata
 /// files are kept under it (and `LAYER`, as they are made of the layers).
-const META: u32 = 18;
+const META: u32 = 20;
 
 /// Our layer of the layer blob `hex` (or `ours.<i>`).
 fn converted(data: &Path, hex: &str) -> PathBuf {
@@ -795,7 +795,7 @@ mod tests {
             include_str!("../../image/src/merge.rs"),
             include_str!("import.rs"),
         ];
-        assert_eq!((LAYER, digest(&layer).as_str()), (10, "e272e2a8a9664e93"));
-        assert_eq!((META, digest(&meta).as_str()), (18, "d5ef8ed3a24d10b5"));
+        assert_eq!((LAYER, digest(&layer).as_str()), (10, "c24b9085b7ddbe4f"));
+        assert_eq!((META, digest(&meta).as_str()), (20, "55cab06da0cd4b73"));
     }
 }

@@ -325,7 +325,9 @@ true today and relied on: one file system and no mounts (every path's
 `st_dev` is 1, `statfs` the same tmpfs answer everywhere, `rename` and
 `link` never `EXDEV`, `mount` `ENOSYS`); /dev and /proc the kernel's
 alone, as docker's mounts make them (an image's names there are hidden,
-and /proc's fixed names are in our layer, so boot makes nothing);
+and only /proc, /proc/self, and /proc's constant cpuinfo and version are
+in our layer, each other name there the kernel's at its lookup, so boot
+makes nothing);
 no `/sys` (a path under it is `ENOENT`, logged); pseudo-terminals as
 tmux needs them, two pipes and a line discipline on write (no
 canonical mode, sessions, or /dev/tty); one user (ids kept, a new file the creator's, its group a

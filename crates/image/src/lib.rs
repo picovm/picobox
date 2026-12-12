@@ -74,26 +74,6 @@ pub const DEV_RANDOM: u32 = 0x108;
 pub const DEV_URANDOM: u32 = 0x109;
 pub const DEV_PTMX: u32 = 0x502;
 
-/// /proc's files the kernel answers, which that layer names too: each
-/// one's path, type, and mode. Its record's `off` is `PROC_FILES` and its
-/// place here, past any offset an image's metadata holds (a page, a
-/// dentry, a name), so `off` tells them from the rest.
-pub const PROC: [(&str, u32, u32); 6] = [
-    ("proc/cpuinfo", S_IFREG, 0o444),
-    ("proc/self/exe", S_IFLNK, 0o777),
-    ("proc/self/fd", S_IFDIR, 0o500),
-    ("proc/self/maps", S_IFREG, 0o444),
-    ("proc/self/task", S_IFDIR, 0o555),
-    ("proc/version", S_IFREG, 0o444),
-];
-pub const PROC_FILES: u32 = 0xffff_ff00;
-
-/// Whether `dinode` is a file the kernel answers, its number in `off`: a
-/// device, or one of /proc's.
-pub fn is_kernel_file(dinode: &meta::Dinode) -> bool {
-    dinode.mode & S_IFMT == S_IFCHR || dinode.off >= PROC_FILES
-}
-
 /// A layer's directory's mode bits above a mode's: it hides lower layers'
 /// entries under it, and the layer has it only as the parent of its
 /// entries.
