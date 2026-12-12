@@ -104,7 +104,7 @@ pub(super) fn free_address() -> io::Result<(Ipv4Addr, UdpSocket)> {
 }
 
 /// Random hex, for ids.
-pub(super) fn random_hex(bytes: usize) -> io::Result<String> {
+pub fn random_hex(bytes: usize) -> io::Result<String> {
     let mut buf = vec![0; bytes];
     File::open("/dev/urandom")?.read_exact(&mut buf)?;
     Ok(buf.iter().map(|b| format!("{b:02x}")).collect())

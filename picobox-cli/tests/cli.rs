@@ -2634,7 +2634,7 @@ fn pbox_is_linked_statically() {
     assert!(!types.collect::<Vec<_>>().contains(&PT_INTERP), "pbox has a dynamic loader");
 }
 
-/// Held by the tests whose `pbox ps` sweeps run/ and by the one whose
+/// Held by the tests whose `pbox ps` (or `pbox ui`'s list) sweeps run/ and by the one whose
 /// killed server's files must stay until it sweeps them itself.
 fn sweeps_alone() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -2648,6 +2648,7 @@ fn sweeps_alone() -> std::sync::MutexGuard<'static, ()> {
 /// its original's, its journal its own. The file goes with the server.
 #[test]
 fn ps_shows_what_an_environment_runs() {
+    let _alone = sweeps_alone();
     use serde_json::{Value, json};
     let image = pinned("busybox");
     let journal = fresh(concat!(env!("CARGO_TARGET_TMPDIR"), "/doing.pbox"));
@@ -2696,4 +2697,230 @@ fn ps_shows_what_an_environment_runs() {
     assert!(file.exists());
     pbox(&["stop", &env]);
     assert!(!file.exists(), "left after its stop");
+}
+
+/// `pbox ui --listen 127.0.0.1:0` (with `data` its data directory if
+/// any), ending with the test: its process, its address, and its token,
+/// from the line it prints first.
+fn ui(data: Option<&std::path::Path>) -> (Owned, String, String) {
+    let mut command = pbox_command();
+    command.args(["ui", "--listen", "127.0.0.1:0"]).stdout(Stdio::piped());
+    if let Some(data) = data {
+        command.env("PBOX_DATA", data);
+    }
+    let mut child = command.spawn().map(Owned::new).unwrap();
+    let mut line = String::new();
+    io::BufRead::read_line(&mut io::BufReader::new(child.stdout.take().unwrap()), &mut line)
+        .unwrap();
+    let url = line.trim().strip_prefix("pbox ui: http://").expect(&line);
+    let (addr, token) = url.split_once("/?token=").unwrap();
+    (child, addr.to_owned(), token.to_owned())
+}
+
+/// A request to `pbox ui` at `addr`, `body` POSTed if any (sent apart
+/// from the head, so the server reads it on its own), with `token` if
+/// any: its status code and body.
+fn http(addr: &str, path: &str, token: Option<&str>, body: Option<&str>) -> (u32, Vec<u8>) {
+    let mut stream = std::net::TcpStream::connect(addr).unwrap();
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(60))).unwrap();
+    let method = if body.is_some() { "POST" } else { "GET" };
+    let token = token.map_or(String::new(), |token| format!("X-Token: {token}\r\n"));
+    let body = body.unwrap_or("");
+    let length = body.len();
+    let head = format!("{method} {path} HTTP/1.1\r\n{token}Content-Length: {length}\r\n\r\n");
+    stream.write_all(head.as_bytes()).unwrap();
+    stream.flush().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(10));
+    stream.write_all(body.as_bytes()).unwrap();
+    let mut answer = Vec::new();
+    io::Read::read_to_end(&mut stream, &mut answer).unwrap();
+    let split = answer.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    let head = String::from_utf8_lossy(&answer[..split]);
+    let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+    (status, answer[split + 4..].to_vec())
+}
+
+/// `pbox ui`'s routes: the page; with the token alone, the list (an
+/// environment's record with its memory, CPU, journal, and commands) and
+/// the actions: an exec through the page's POST (its output, its exit
+/// code, then in the list), a branch (listed under its source), a
+/// snapshot (marked so) branched and stopped, a checkpoint beside the
+/// journal, a stop, and a failed exec's 500.
+#[test]
+fn the_ui_lists_and_acts() {
+    let _alone = sweeps_alone();
+    use serde_json::{Value, json};
+    let image = pinned("busybox");
+    let journal = fresh(concat!(env!("CARGO_TARGET_TMPDIR"), "/ui.pbox"));
+    let env = Stopping::run(&["--journal", journal, &image]);
+    let (_ui, addr, token) = ui(None);
+    let (status, page) = http(&addr, "/", None, None);
+    let page = String::from_utf8(page).unwrap();
+    assert!(status == 200 && page.contains("<title>pbox ui</title>"), "{status}");
+    assert_eq!(http(&addr, "/api/envs", None, None).0, 403);
+    assert_eq!(http(&addr, "/api/envs", Some("wrong"), None).0, 403);
+    assert_eq!(http(&addr, &format!("/api/envs?token={token}"), None, None).0, 200);
+    let body = json!({"name": *env, "command": "true"}).to_string();
+    assert_eq!(http(&addr, "/api/exec", None, Some(&body)).0, 403);
+    let post = |action: &str, body: Value| -> (u32, Value) {
+        let path = format!("/api/{action}");
+        let (status, answer) = http(&addr, &path, Some(&token), Some(&body.to_string()));
+        (status, serde_json::from_slice(&answer).unwrap())
+    };
+    let ran = post("exec", json!({"name": *env, "command": "echo hi; echo oops >&2; exit 4"}));
+    assert_eq!(ran.0, 200);
+    let answered = (&ran.1["stdout"], &ran.1["stderr"], &ran.1["code"]);
+    assert_eq!(answered, (&json!("hi\n"), &json!("oops\n"), &json!(4)));
+    let listed = || -> Vec<Value> {
+        let (status, envs) = http(&addr, "/api/envs", Some(&token), None);
+        assert_eq!(status, 200);
+        serde_json::from_slice(&envs).unwrap()
+    };
+    let find = |all: &[Value], name: &str| all.iter().find(|r| r["name"] == *name).cloned();
+    let ours = find(&listed(), &env).unwrap();
+    assert!(ours["rss_anon"].as_u64().unwrap() > 0, "{ours}");
+    assert!(ours["rss_file"].as_u64().unwrap() > 0, "{ours}");
+    assert!(ours["cpu"].as_f64().is_some(), "{ours}"); // a tick or none, so far
+    assert!(ours["journal_bytes"].as_u64().unwrap() > 0, "{ours}");
+    assert_eq!(ours["snapshot"], false);
+    assert_eq!(ours["doing"]["done"][0]["argv"][2], "echo hi; echo oops >&2; exit 4", "{ours}");
+    let (status, branch) = post("branch", json!({"name": *env}));
+    assert_eq!(status, 200, "{branch}");
+    let branch = Stopping(branch["name"].as_str().unwrap().to_owned());
+    let theirs = find(&listed(), &branch).unwrap();
+    assert_eq!(theirs["parent"]["name"], *env);
+    let (status, snapshot) = post("snapshot", json!({"name": *env}));
+    assert_eq!(status, 200, "{snapshot}");
+    let snapshot = Stopping(snapshot["name"].as_str().unwrap().to_owned());
+    assert_eq!(find(&listed(), &snapshot).unwrap()["snapshot"], true);
+    let (status, started) = post("branch", json!({"name": *snapshot}));
+    assert_eq!(status, 200, "{started}");
+    let started = Stopping(started["name"].as_str().unwrap().to_owned());
+    assert_eq!(find(&listed(), &started).unwrap()["parent"]["name"], *snapshot);
+    let (status, written) = post("checkpoint", json!({"name": *env}));
+    let file = written["file"].as_str().unwrap();
+    assert!(status == 200 && file.starts_with(journal), "{written}");
+    assert!(std::path::Path::new(file).exists(), "{written}");
+    std::fs::remove_file(file).unwrap();
+    for name in [&branch, &snapshot, &started] {
+        assert_eq!(post("stop", json!({"name": **name})).0, 200);
+        assert!(find(&listed(), name).is_none(), "{} stopped", &**name);
+    }
+    let (status, why) = post("exec", json!({"name": "no-such-env", "command": "true"}));
+    assert!(status == 500 && why["error"].is_string(), "{why}");
+}
+
+/// noVNC's files come from the data directory's release, the page's
+/// alone: a path out of it (`..`, or one from the root, which a join
+/// would take whole) is no file.
+#[test]
+fn the_ui_serves_novncs_files_alone() {
+    let data = std::path::PathBuf::from(concat!(env!("CARGO_TARGET_TMPDIR"), "/ui-data"));
+    let _ = std::fs::remove_dir_all(&data);
+    let release = data.join("novnc/noVNC-1.6.0");
+    std::fs::create_dir_all(&release).unwrap();
+    std::fs::write(release.join("x.js"), "ours").unwrap();
+    std::fs::write(data.join("secret"), "not noVNC's").unwrap();
+    let (_ui, addr, _) = ui(Some(&data));
+    assert_eq!(http(&addr, "/novnc/x.js", None, None), (200, b"ours".to_vec()));
+    assert_eq!(http(&addr, "/novnc//etc/passwd", None, None).0, 404);
+    assert_eq!(http(&addr, "/novnc/../../secret", None, None).0, 404);
+    assert_eq!(http(&addr, "/novnc/missing.js", None, None).0, 404);
+}
+
+/// A screen's WebSocket: the handshake answers RFC 6455's example key
+/// with its accept, a masked frame from the client reaches the
+/// environment's port 5900 (here busybox's nc), what that sends comes
+/// back as binary frames, 70,000 bytes as two of 65,536 and 4,464 (heads
+/// of 64 and 16 bits), and a close is answered with one, the connection
+/// then ended. Without the token, or at an environment with nothing on
+/// 5900, there is no WebSocket; the list's `screen` says whether 5900
+/// is listened on.
+#[test]
+fn the_ui_bridges_a_screen() {
+    let _alone = sweeps_alone();
+    use io::Read;
+    let image = pinned("busybox");
+    let env = Stopping::run(&[&image]);
+    let (_ui, addr, token) = ui(None);
+    let key = "dGhlIHNhbXBsZSBub25jZQ==";
+    let open = |token: &str| -> (std::net::TcpStream, String) {
+        let mut ws = std::net::TcpStream::connect(&addr).unwrap();
+        ws.set_read_timeout(Some(std::time::Duration::from_secs(60))).unwrap();
+        let request = format!(
+            "GET /vnc/{}?token={token} HTTP/1.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Protocol: binary\r\n\r\n",
+            &*env
+        );
+        ws.write_all(request.as_bytes()).unwrap();
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            let mut byte = [0u8];
+            ws.read_exact(&mut byte).unwrap();
+            head.push(byte[0]);
+        }
+        (ws, String::from_utf8(head).unwrap())
+    };
+    let screen = || -> serde_json::Value {
+        let (_, envs) = http(&addr, "/api/envs", Some(&token), None);
+        let envs: Vec<serde_json::Value> = serde_json::from_slice(&envs).unwrap();
+        envs.into_iter().find(|r| r["name"] == *env).unwrap()["screen"].clone()
+    };
+    assert_eq!(screen(), false);
+    assert!(open("wrong").1.starts_with("HTTP/1.1 403"));
+    assert!(open(&token).1.starts_with("HTTP/1.1 502"), "nothing on 5900 yet");
+    // nc's input stays open past its 70,000 bytes, so the close is ours.
+    let send = "(head -c 70000 /dev/zero; sleep 30)";
+    let listen = format!("({send} | nc -l -p 5900 > /tmp/got) > /dev/null 2>&1 &");
+    pbox(&["exec", &env, "sh", "-c", &listen]);
+    // nc may not listen yet: once it does, the host has its listener.
+    let started = std::time::Instant::now();
+    while screen() != true && started.elapsed().as_secs() < 30 {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(screen(), true, "nc on 5900, as the host's listener");
+    let (mut ws, head) = open(&token);
+    assert!(head.starts_with("HTTP/1.1 101"), "{head}");
+    assert!(head.contains("Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n"), "{head}");
+    assert!(head.contains("Sec-WebSocket-Protocol: binary\r\n"), "{head}");
+    let mask = [1u8, 2, 3, 4];
+    let masked = b"hello\n".iter().enumerate().map(|(i, b)| b ^ mask[i % 4]);
+    let frame: Vec<u8> = [0x82, 0x80 | 6].into_iter().chain(mask).chain(masked).collect();
+    ws.write_all(&frame).unwrap();
+    // The frames' payloads, until 70,000 bytes have come.
+    let mut got = Vec::new();
+    while got.len() < 70_000 {
+        let mut head = [0u8; 2];
+        ws.read_exact(&mut head).unwrap();
+        assert_eq!(head[0], 0x82);
+        let len = match head[1] {
+            126 => {
+                let mut n = [0u8; 2];
+                ws.read_exact(&mut n).unwrap();
+                u16::from_be_bytes(n) as usize
+            }
+            127 => {
+                let mut n = [0u8; 8];
+                ws.read_exact(&mut n).unwrap();
+                u64::from_be_bytes(n) as usize
+            }
+            n => n as usize,
+        };
+        let mut payload = vec![0; len];
+        ws.read_exact(&mut payload).unwrap();
+        got.extend(payload);
+    }
+    assert_eq!(got, vec![0; 70_000]);
+    ws.write_all(&[0x88, 0x80, 0, 0, 0, 0]).unwrap(); // close, masked, empty
+    let mut rest = Vec::new();
+    ws.read_to_end(&mut rest).unwrap();
+    assert!(rest.ends_with(&[0x88, 0]), "{rest:?}");
+    let started = std::time::Instant::now();
+    let reached = loop {
+        let reached = pbox(&["exec", &env, "cat", "/tmp/got"]);
+        if !reached.is_empty() || started.elapsed().as_secs() > 30 {
+            break reached;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    assert_eq!(reached, "hello\n");
 }

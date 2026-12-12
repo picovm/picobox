@@ -462,6 +462,59 @@ guest into its journal, and one sent while a command runs would wait for
 it to end (the server accepts no other client meanwhile). A snapshot
 has none: it runs nothing.
 
+## pbox ui (`picobox-cli/src/ui.rs`)
+
+`pbox ui [--listen <address>:<port>]` serves a page at 127.0.0.1:8216
+(or `--listen`'s address; port 0 takes a free one) and prints where,
+with a token: `pbox ui: http://127.0.0.1:8216/?token=<hex>`. It is a
+client of what is above, with nothing of its own in the host library:
+an HTTP server of std's (`TcpListener`, a connection a thread, one
+request a connection but for a screen's WebSocket; a request must come
+within ten seconds), the page (`ui.html`, plain HTML and JavaScript
+embedded by `include_str!`) polling `GET /api/envs` once a second, each
+poll once the one before has answered. Every route but the page and
+noVNC's files takes the token, as a query's `token=` or an `X-Token`
+header (403 without, an unknown path too): any local user reaches the
+loopback, and the actions run commands in the environments.
+
+| Route | Answer |
+|---|---|
+| `GET /` | the page |
+| `GET /api/envs` | `pbox ps --json`'s records as an array, by start, each with `cpu` (its process's user and system time, seconds), `rss_anon` and `rss_file` (bytes, `/proc/<pid>/status`), `journal_bytes` (its `doing`'s journal's size, or null), `snapshot` (its socket is `<name>.snap`), and `screen` (the host listens at its address's port 5900, read from `/proc/net/tcp`: a connect would wake the guest into its journal) |
+| `POST /api/exec` | `{"name", "command"}`: the command in `sh -c`, by `Env::exec` with no input; `{"code", "at", "stdout", "stderr"}` once it ends, its output held whole |
+| `POST /api/branch`, `/api/snapshot` | `{"name"}`: the request `pbox branch` (of an environment or a snapshot) or `pbox snapshot` makes; `{"name"}` of the copy |
+| `POST /api/stop` | `{"name"}`: `pbox stop`'s request, of an environment or a snapshot; `{}` |
+| `POST /api/checkpoint` | `{"name"}`, a recorded environment's: its checkpoint written beside its journal, `<journal>.<seconds>.checkpoint`, where `pbox replay --at` finds it; `{"file"}` |
+| `POST /api/screen` | `{"name"}`: a desktop's screen, `xwd -root -display :0` run in it (an exec, so in its journal), the XWD file as it is, which the page draws |
+| `GET /novnc/<file>` | noVNC 1.6.0's files, a path out of its directory none (404): GitHub's archive of the tag, fetched into `<data>/novnc/` by the first such request (one at a time) and checked against its sha256 (`ui.rs`'s `NOVNC_SHA256`); 502 if it can't be, and the next request tries again |
+| `GET /vnc/<name>` | a WebSocket (RFC 6455) bridged to the environment's port 5900 at its address (a desktop's VNC server: Xvnc in the desktop images): the client's frames' bytes to it, its bytes back as binary frames, the client's first offered subprotocol answered; other control frames than a close (answered with one, the bridge then ended) dropped. 404 for an environment with no address or a request with no key, 502 with nothing on 5900 |
+
+A failed action answers 500 with `{"error"}` (an unknown action too).
+The page draws the list as `pbox ps` does, a tree by parent, each with
+its CPU (the rate between two polls), its own memory (RssAnon: what
+the image's shared pages aren't), its age, the command it runs or ran
+last, and a copy's source in words, "branch at 9" or "snapshot at 12"
+(a snapshot runs nothing), with the command it came after (its own
+`doing`'s, inherited, or for a snapshot its source's). Picking one shows
+its RssAnon, RssFile, journal and its growth, the actions (a snapshot's
+branch and stop; checkpoint for a recorded environment), a box for a
+command to exec (one at a time) and its output, its commands, and for a
+desktop (`screen`) a link to noVNC's `vnc_lite.html` at `/vnc/<name>`
+and its screen, taken every five seconds while it is picked; a VNC
+password the desktop asks for is typed in noVNC. The card is built when
+it is picked or an action answers, its figures redrawn each poll, so
+typing, a selection, and the output stay. The handshake's SHA-1 is
+ring's and its base64 the base64 crate's, each already in the build
+(ring the host's, base64 ureq's). Tests: `the_ui_lists_and_acts` (the
+page without the token, the list refused without it or with a wrong
+one, an exec through the page's POST and its record in the list, a
+branch under its source, a snapshot branched, a checkpoint beside the
+journal, the stops, a failed exec's 500), `the_ui_serves_novncs_files_alone`
+(a data directory of the test's, no fetch), and `the_ui_bridges_a_screen`
+(`screen` once busybox's `nc` listens on 5900, RFC 6455's example key's
+accept, 70,000 bytes back in frames of both longer heads, a close
+answered).
+
 ## Branch (`Env::branch`, `pbox branch`)
 
 A new environment comes from an image (`pbox run -d`) or from a

@@ -29,7 +29,7 @@ pub(super) fn exec(
 
 /// The arguments of the EXEC whose payload is `payload` (`exec`'s),
 /// for people to read (`Doing`).
-pub(super) fn argv(payload: &[u8]) -> Vec<String> {
+pub fn argv(payload: &[u8]) -> Vec<String> {
     let Some(argc) = payload.get(FLAGS..FLAGS + 4) else { return Vec::new() };
     let argc = u32::from_le_bytes(argc.try_into().unwrap()) as usize;
     let strings = payload.get(FLAGS + COUNTS..).unwrap_or_default().split(|&b| b == 0);
