@@ -3,7 +3,8 @@
 //! an executable nor a shared object, and an interpreter larger than the
 //! address space; another machine's, a big-endian one (which Linux runs:
 //! it checks the machine, not the byte order), and a shared object at the
-//! top of the address space, its program headers' address past 2^64. Each
+//! top of the address space, its program headers' address past 2^64; and
+//! an interpreter's path 1 TiB long (Linux's limit is PATH_MAX). Each
 //! ends as on Linux, ENOEXEC or killed by SIGSEGV past the point of no return,
 //! not a kernel panic (each was one once).
 
@@ -114,6 +115,13 @@ fn main() -> u64 {
     far[32..40].copy_from_slice(&(PHOFF_FAR as u64).to_le_bytes()); // e_phoff
     far[PHOFF_FAR..].copy_from_slice(&top[64..HEADERS]);
     write_bytes(c"data/phdrs-past-top", &far);
+    // A PT_INTERP 1 TiB long, in a sparse file that long.
+    let (mut long, len) = elf(2, Load(BASE, full, full, rx), b"data/huge-ld\0");
+    long[HEADERS - 56 + 32..HEADERS - 56 + 40].copy_from_slice(&(1u64 << 40).to_le_bytes());
+    write(c"data/long-interp", (long, len));
+    let size = (1u64 << 40) + 0x1000;
+    let sized = syscall3(__NR_truncate, c"data/long-interp".as_ptr() as u64, size, 0);
+    println!("data/long-interp made 1 TiB: {sized}");
     let paths = [
         c"data/kernel-half",
         c"data/overflow",
@@ -123,6 +131,7 @@ fn main() -> u64 {
         c"data/aarch64",
         c"data/big-endian",
         c"data/phdrs-past-top",
+        c"data/long-interp",
     ];
     for path in paths {
         // A signal's number, or an exit code shifted by 8 (here an errno).

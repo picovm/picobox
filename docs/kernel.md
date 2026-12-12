@@ -395,7 +395,8 @@ left as the caller's bytes, as Linux's.
 follows a `#!`
 line to its interpreter (4 deep at most, then `ELOOP`), checks the ELF
 file and its interpreter can be loaded (`ENOEXEC` if not, before the old
-program is gone; another machine's too), places them (`exec::place`: each
+program is gone; another machine's too, and an interpreter's path past
+PATH_MAX, as Linux's), places them (`exec::place`: each
 segment's end in user space, as the file gives it, a shared object's too,
 as Linux checks it, and as loaded, its file part no longer than it, its offset
 its address's in a page; the interpreter in the room under the stack),

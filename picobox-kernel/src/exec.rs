@@ -171,8 +171,11 @@ fn parse(inode: InodeRef) -> Option<Elf> {
     let segment_in_file = |ph: &elf64_phdr| in_file(ph.p_offset.checked_add(ph.p_filesz));
     let headers_mapped =
         |ph: &elf64_phdr| ph.p_type == PT_PHDR || (ph.p_type == PT_LOAD && ph.p_offset == 0);
+    // An interpreter's path read whole, so at most PATH_MAX, as Linux's: a
+    // sparse file's size bounds nothing.
+    let interp_read = |ph: &elf64_phdr| segment_in_file(ph) && ph.p_filesz <= PATH_MAX as u64;
     let ok = phdrs.iter().any(|ph| ph.p_type == PT_LOAD)
-        && phdrs.iter().all(|ph| ph.p_type != PT_INTERP || segment_in_file(ph))
+        && phdrs.iter().all(|ph| ph.p_type != PT_INTERP || interp_read(ph))
         && phdrs.iter().any(headers_mapped);
     if !ok {
         return None;
