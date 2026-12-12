@@ -23,7 +23,7 @@ token (Microsoft's, `mcr.microsoft.com`, which has Playwright's). It
 reads a reference as docker does (`busybox` is
 `docker.io/library/busybox:latest`; a first part with a `.` or `:`, or
 `localhost`, is a registry; a tag follows the last `:` after the last
-`/`), takes an anonymous pull token from Docker Hub, and fetches the linux/amd64 manifest (from a multi-platform index), stored as
+`/`), takes a pull token from Docker Hub, and fetches the linux/amd64 manifest (from a multi-platform index), stored as
 served so that its digest is the registry's. Then it fetches the config
 and the layers it names that aren't there yet, at once, each checked
 against its digest as it streams in. Every file is written aside and
@@ -33,7 +33,18 @@ under a lock held for that alone, and for `remove` (readers need none). The test
 the benchmarks give podman its images from the layout (`worldline_tests::podman_pull`),
 so it downloads nothing `wl` has, but for images whose manifest is
 Docker's (Terminal-Bench's): podman reads those only from a registry, and
-converting one would change its digest. Other registries, and logins, wait until a benchmark needs them.
+converting one would change its digest. Other registries, and logins to them, wait until a benchmark needs them.
+
+Docker Hub limits anonymous pulls (429s in a SWE-bench run); a login
+lifts that. The token is asked for with the login `docker login` saves
+in `~/.docker/config.json` (`store::docker_hub_login`), if it is there:
+its `auths` entry for `https://index.docker.io/v1/`, whose `auth` is
+base64 `user:token` (with a Docker Hub access token), sent as is as basic
+auth. Without docker, write that file by hand:
+`{"auths": {"https://index.docker.io/v1/": {"auth": "<base64 of user:token>"}}}`
+(`printf user:token | base64 -w0`). A login a credential helper keeps
+(`credsStore`, `credHelpers`) isn't read: the pull is anonymous. The
+login is never logged or stored.
 
 Flattening (`import.rs`) applies the layers in order, streaming, honoring
 whiteouts (which delete from lower layers only), into a `Builder`

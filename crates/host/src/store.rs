@@ -177,8 +177,8 @@ impl Reference {
 
 const DOCKER_HUB: &str = "docker.io";
 
-/// A registry's API for one repository: Docker Hub's with an anonymous pull
-/// token, another's (Microsoft's, which has Playwright's images) as it lets
+/// A registry's API for one repository: Docker Hub's with a pull token (for
+/// the login `docker_hub_login` finds, if any, else anonymous), another's (Microsoft's, which has Playwright's images) as it lets
 /// anyone pull.
 struct Registry {
     agent: Agent,
@@ -195,10 +195,15 @@ impl Registry {
             return Ok(Registry { agent, base, token: None });
         }
         let scope = format!("repository:{repository}:pull");
-        let mut response = (agent.get("https://auth.docker.io/token"))
+        let mut request = (agent.get("https://auth.docker.io/token"))
             .query("service", "registry.docker.io")
-            .query("scope", &scope)
-            .call()?;
+            .query("scope", &scope);
+        // A login lifts the limit on anonymous pulls (429s in SWE-bench runs).
+        let home = PathBuf::from(std::env::var_os("HOME").expect("HOME"));
+        if let Some(login) = docker_hub_login(&home.join(".docker/config.json")) {
+            request = request.header("Authorization", format!("Basic {login}"));
+        }
+        let mut response = request.call()?;
         let answer: Value = serde_json::from_slice(&response.body_mut().read_to_vec()?)?;
         let token = answer["token"].as_str().ok_or("Docker Hub gave no token")?.to_owned();
         let base = format!("https://registry-1.docker.io/v2/{repository}");
@@ -214,6 +219,15 @@ impl Registry {
         }
         Ok(request.call().map_err(|e| format!("{url}: {e}"))?)
     }
+}
+
+/// The Docker Hub login `docker login` saved in `config`
+/// (`~/.docker/config.json`): base64 `user:token`, as basic auth sends it.
+/// None if there is none, or only a credential helper has it.
+fn docker_hub_login(config: &Path) -> Option<String> {
+    let config: Value = serde_json::from_slice(&fs::read(config).ok()?).ok()?;
+    let auth = config["auths"]["https://index.docker.io/v1/"]["auth"].as_str()?;
+    Some(auth.to_owned())
 }
 
 /// The manifest of `reference` for linux/amd64 and what it names (its
@@ -633,6 +647,24 @@ mod tests {
         fs::remove_file(blob(&data, &shared)).unwrap();
         assert!(!complete(&data, &kept).unwrap());
         fs::remove_dir_all(&data).unwrap();
+    }
+
+    #[test]
+    fn docker_hub_logins() {
+        let dir = std::env::temp_dir().join(format!("wl-login-{}", process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let config = dir.join("config.json");
+        assert_eq!(docker_hub_login(&config), None, "no file");
+        let login = |json: &str| {
+            fs::write(&config, json).unwrap();
+            docker_hub_login(&config)
+        };
+        let hub = r#"{"auths":{"https://index.docker.io/v1/":{"auth":"dTp0"}}}"#;
+        assert_eq!(login(hub).as_deref(), Some("dTp0"));
+        let helper = r#"{"auths":{"https://index.docker.io/v1/":{}},"credsStore":"desktop"}"#;
+        assert_eq!(login(helper), None, "a credential helper's");
+        assert_eq!(login(r#"{"auths":{"ghcr.io":{"auth":"dTp0"}}}"#), None, "another registry's");
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

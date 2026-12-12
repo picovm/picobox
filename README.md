@@ -231,7 +231,7 @@ host faulting pages in.
 | `wl stop <id>`, `wl rm -f <id>` | End an environment, or free a snapshot. |
 | `wl replay <file>` | Rerun a recorded run from its journal, offline, checking its output. |
 | `wl replay --trace <file>` | The same, printing everything that crossed the boundary (stdin, output, network requests decoded) as JSON lines. |
-| `wl pull <image>` | Fetch an image (or refresh a tag) and print its digest. |
+| `wl pull <image>` | Fetch an image (or refresh a tag) and print its digest; from Docker Hub with the login in `~/.docker/config.json`, if any (`docs/images.md`). |
 
 Options of `wl run`: `-i` (our stdin), `-d`, `--name <id>`, `-w <dir>`,
 `-m <size>` (RAM: `512m`, `8g`; 2 GiB without; files are not in it; out
