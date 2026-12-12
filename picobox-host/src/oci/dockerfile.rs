@@ -8,13 +8,13 @@
 //! `docs/running.md` has what is supported: the instructions and forms
 //! agent benchmarks' Dockerfiles use, the rest refused with a message.
 
-mod dockerfile;
+mod parse;
 
 use crate::env;
 use crate::journal;
 use crate::oci::{self, Manifest, join};
 use crate::store;
-use dockerfile::{Instruction, command, instructions, words};
+use parse::{Instruction, command, instructions, words};
 use picobox_image::meta::{MAX_SYMLINKS, Meta, ROOT};
 use picobox_image::{S_IFDIR, S_IFLNK, S_IFMT};
 use serde_json::{Value, json};

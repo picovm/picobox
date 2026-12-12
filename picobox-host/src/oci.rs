@@ -2,11 +2,11 @@
 //! serve them, under the data directory's oci/ (`store` has the layout),
 //! written by a pull (`registry`) or a `docker save` (`load`); the
 //! conversion of a layer to our format (`import`); an image built from a
-//! Dockerfile (`build`); and an image's config,
+//! Dockerfile (`dockerfile`); and an image's config,
 //! how it says to start (`config`).
 
-pub mod build;
 mod config;
+pub mod dockerfile;
 pub(crate) mod import;
 mod layer;
 mod registry;

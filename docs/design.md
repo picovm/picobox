@@ -448,7 +448,7 @@ How to use it ([environments.md](environments.md) has the costs):
 | [images.md](images.md) | pulling, converting layers, the image format | `picobox-image`, `picobox-host/src/store.rs`, `picobox-host/src/oci/import.rs` |
 | [journals.md](journals.md) | record and replay | `picobox-host/src/{journal,record,replay}.rs` |
 | [running.md](running.md) | using it: `pbox run` and its counts, tracing a run's syscalls, `pbox` and `pbox-images`, the Python binding, files in and out, `pbox build`, seeing a GUI program | `picobox-host`, `picobox-py` |
-| [environments.md](environments.md) | how a live environment works: its server and init, the API socket, and by verb branch, snapshot, checkpoint, restore, and replay to an index | `picobox-host/src/env/`, `picobox-init` |
+| [environments.md](environments.md) | how a live environment works: its server and init, the API socket, and by verb branch, snapshot, checkpoint, restore, and replay to an index | `picobox-host/src/env.rs` and `env/`, `picobox-init` |
 
 ## Limits
 

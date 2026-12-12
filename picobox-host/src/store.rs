@@ -29,7 +29,7 @@
 //!                          `entry`, a RUN's journal index, layer and size
 //!                          and its `journal`, or a COPY's layer and size
 //! builds/failed/<build>/   a failed build's record, its RUNs' journals
-//!                          (`oci/build.rs`); `gc` keeps them as they are
+//!                          (`oci/dockerfile.rs`); `gc` keeps them as they are
 //! ```
 //!
 //! oci/ is the OCI image format's, kept by `oci`; the rest is ours, here.

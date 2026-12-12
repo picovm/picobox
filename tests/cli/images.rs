@@ -14,7 +14,7 @@ fn remove_an_image() {
     assert!(load(&store, "localhost/built", &save).status.success());
     assert_eq!(pbox(&["run", "localhost/built", "/prog"]).stdout, ran);
     // A load of what isn't a docker save fails with its message, exit 1,
-    // not a panic (oci/mod.rs's tests check what a load refuses).
+    // not a panic (oci.rs's tests check what a load refuses).
     let refused = load(&store, "localhost/none", b"");
     let why = String::from_utf8_lossy(&refused.stderr);
     assert_eq!(refused.status.code(), Some(1), "{why}");
