@@ -234,5 +234,6 @@ One vCPU per environment; signals as far as programs have needed
 `setitimer` in virtual time, process groups); no preemption between syscalls, so a thread spinning without them is stopped only
 from outside; CPU time not counted; no permission checks inside (it's
 one user's sandbox); x86-64 with KVM only. The syscalls are the ones
-real images have needed: `wl` logs each missing one once, and the
+real images have needed: `wl` logs each missing one once (and each
+missing `/proc` or `/sys` path), and the
 parity runs against podman (the benchmarks) say which come next.

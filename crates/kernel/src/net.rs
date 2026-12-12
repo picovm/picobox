@@ -477,6 +477,9 @@ fn iovecs(m: &[u8]) -> impl Iterator<Item = &'static mut [u8]> {
 /// A send from a struct msghdr `m`: its iovecs, to its address; control
 /// messages are ignored.
 fn send_msg(peer: &Peer, m: &[u8], flags: u64) -> Result<u64> {
+    if word(m, 40) != 0 {
+        crate::missing("control messages, sent (dropped)".into());
+    }
     let to = user_bytes(word(m, 0), word(m, 8) as u32 as usize);
     let bytes = iovecs(m).collect::<Vec<_>>().concat();
     send_to(peer, &bytes, to, flags)
@@ -520,6 +523,9 @@ pub fn recvmsg(fd: u64, msg: u64, flags: u64) -> Result<u64> {
     }
     if word(m, 0) != 0 {
         write_addr(&from, word(m, 0), msg + 8);
+    }
+    if word(m, 40) != 0 {
+        crate::missing("control messages, asked for (none come)".into());
     }
     m[40..56].fill(0);
     Ok(n)

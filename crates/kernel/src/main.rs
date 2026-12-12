@@ -449,6 +449,18 @@ fn unreachable_vm_stopped() -> ! {
     }
 }
 
+/// Something a program asked for that isn't there (a path under /proc or
+/// /sys, control messages), logged the first time only, as unimplemented
+/// syscalls are: a run's log says what to add next.
+pub fn missing(what: alloc::string::String) {
+    static SEEN: Global<alloc::collections::BTreeSet<alloc::string::String>> =
+        Global::new(alloc::collections::BTreeSet::new());
+    if !SEEN.get().contains(&what) {
+        log!("missing {what}");
+        SEEN.get().insert(what);
+    }
+}
+
 pub struct Log;
 
 impl Write for Log {

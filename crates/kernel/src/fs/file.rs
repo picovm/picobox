@@ -34,7 +34,11 @@ pub fn lookup(dirfd: u64, path: &[u8], follow: bool) -> Result<NodeRef> {
     if path.is_empty() {
         return Err(ENOENT);
     }
-    fs::resolve(&start(dirfd)?, path, follow)
+    let found = fs::resolve(&start(dirfd)?, path, follow);
+    if matches!(found, Err(ENOENT)) && (path.starts_with(b"/proc/") || path.starts_with(b"/sys/")) {
+        crate::missing(alloc::string::String::from_utf8_lossy(path).into_owned());
+    }
+    found
 }
 
 fn start(dirfd: u64) -> Result<NodeRef> {

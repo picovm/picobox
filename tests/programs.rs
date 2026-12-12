@@ -88,6 +88,7 @@ fn enosys() {
     // Called twice, logged once.
     let (_, log) = vm_log(&image_of(program!("enosys")), &["/prog"], &[], "/", None);
     assert_eq!(log.matches("unimplemented syscall 999").count(), 1, "{log}");
+    assert_eq!(log.matches("missing /proc/no-such-file").count(), 1, "{log}");
 }
 
 #[test]
