@@ -12,7 +12,8 @@
 #                    kernel (docker)                               2 min
 #   stress [s]       stress-ng in rounds in an environment         1 min
 # Slow, internet and native-output cases are #[ignore]d: run them with
-# `cargo test --test NAME -- --ignored` (PBOX_BLESS=1 rewrites native outputs).
+# `tests/data.sh cargo test --test NAME -- --ignored` (PBOX_BLESS=1 rewrites
+# native outputs).
 set -e
 cd "$(dirname "$0")"
 # A hung test fails after 5 minutes; tests/data.sh sets its data directory.

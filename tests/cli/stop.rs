@@ -26,7 +26,7 @@ fn stop_a_busy_environment() {
     pbox_command().args(["stop", &id]).status().unwrap();
     // At stop's answer the socket is gone; the process exits after, in
     // KVM's teardown (environments.md), given five seconds on a loaded host.
-    let socket = picobox_host::store::data_dir().join(format!("run/{}.sock", id.0));
+    let socket = picobox_tests::data_dir().join(format!("run/{}.sock", id.0));
     assert!(!socket.exists(), "{} is left", socket.display());
     let mut exited = libc::pollfd { fd: pidfd, events: libc::POLLIN, revents: 0 };
     // SAFETY: one pollfd, ours.
@@ -56,7 +56,7 @@ fn a_stop_waits_for_no_entrypoint() {
         std::thread::sleep(std::time::Duration::from_millis(10));
     };
     assert!(stopped.success(), "pbox stop: {stopped}");
-    let socket = picobox_host::store::data_dir().join(format!("run/{}.sock", name.0));
+    let socket = picobox_tests::data_dir().join(format!("run/{}.sock", name.0));
     assert!(!socket.exists(), "{} is left", socket.display());
 }
 
@@ -197,7 +197,7 @@ fn a_killed_stop_fails_its_socket_swept() {
     while !holds_a_pidfd() {
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
-    let socket = picobox_host::store::data_dir().join(format!("run/{}.sock", &*name));
+    let socket = picobox_tests::data_dir().join(format!("run/{}.sock", &*name));
     std::fs::remove_file(socket.with_extension("json")).unwrap();
     std::fs::remove_file(&socket).unwrap();
     let stop = stop.wait_with_output().unwrap();
@@ -242,7 +242,7 @@ fn stop_answers_before_the_teardown() {
 /// record would be outside run/ (`../x`), or nowhere one can make (`/x`).
 #[test]
 fn a_name_with_a_slash_is_refused() {
-    let data = picobox_host::store::data_dir();
+    let data = picobox_tests::data_dir();
     let outside = format!("../slashed-{}", std::process::id());
     for name in [&*outside, "/slashed"] {
         let run =

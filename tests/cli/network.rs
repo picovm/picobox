@@ -48,7 +48,7 @@ fn a_killed_servers_socket_is_removed() {
     while stat().rsplit_once(") ").is_some_and(|(_, rest)| !rest.starts_with('Z')) {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    let run = picobox_host::store::data_dir().join("run");
+    let run = picobox_tests::data_dir().join("run");
     let socket = run.join(format!("{name}.sock"));
     assert!(socket.exists(), "the killed server removed its socket after all");
     let record = run.join(format!("{name}.json"));

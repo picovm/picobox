@@ -8,7 +8,7 @@ use super::*;
 #[test]
 fn snapshot_and_branch() {
     use picobox_host::env::Env;
-    let data = picobox_host::store::data_dir();
+    let data = picobox_tests::data_dir();
     let env = start(&[&reference("busybox")]);
     let _env = Stopping(env.name().to_owned());
     let run = |env: &Env, cmd: &str| {
@@ -81,7 +81,7 @@ fn a_snapshot_stops_by_name() {
 /// branch is answered once fds are there again.
 #[test]
 fn a_snapshot_out_of_fds_waits_idle() {
-    let data = picobox_host::store::data_dir();
+    let data = picobox_tests::data_dir();
     let env = start(&[&reference("busybox")]);
     let _env = Stopping(env.name().to_owned());
     let snapshot = env.snapshot().unwrap();

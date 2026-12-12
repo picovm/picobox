@@ -6,7 +6,7 @@
 //! output, exit, and what the kernel lacked; and .want beside it, what it
 //! expected, if it failed), and the table to target/tmp/images.md.
 //! `PBOX_CASE=<part of image/name>` runs only the cases it names, slow ones
-//! too: `PBOX_CASE=golang cargo test --release --test images`.
+//! too: `PBOX_CASE=golang tests/data.sh cargo test --release --test images`.
 
 use crate::{Outcome, image, root, vm_header};
 use picobox_host::Exit;
@@ -106,7 +106,7 @@ fn run(cases: Vec<Case>, chosen: impl Fn(&Case) -> bool) {
 fn run_one(case: &Case, dir: &Path) -> (bool, String) {
     let args: Vec<&str> = case.cmd.iter().map(String::as_str).collect();
     image(&case.reference); // pulls it, once for all its cases
-    let data = picobox_host::store::data_dir();
+    let data = crate::data_dir();
     let stored = picobox_host::store::local(&data, &case.reference).unwrap().unwrap();
     // `pbox run [--entrypoint E] IMAGE CMD...`'s run.
     let opts = Options { entrypoint: case.entrypoint.as_deref(), ..Options::default() };

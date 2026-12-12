@@ -250,7 +250,7 @@ fn pbox_alone_names_the_kernels_functions() {
     let alone = |args: &[&str]| {
         let mut command = Command::new(&copy);
         command.env_clear().env("HOME", std::env::var_os("HOME").unwrap()).env("PATH", &dir);
-        command.env("PBOX_DATA", picobox_host::store::data_dir());
+        command.env("PBOX_DATA", picobox_tests::data_dir());
         command.current_dir(&dir).args(args);
         // Another test's fork can hold the copy's write fd until its exec:
         // ETXTBSY for a moment, retried.

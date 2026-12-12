@@ -223,7 +223,7 @@ time.sleep(600)
             assert!(Instant::now() < deadline, "{left} left running");
             std::thread::sleep(Duration::from_millis(20));
         }
-        let run = picobox_host::store::data_dir().join("run");
+        let run = picobox_tests::data_dir().join("run");
         for name in names {
             let mut exec = Command::new(picobox_tests::pbox());
             let said = exec.args(["exec", name, "true"]).output().unwrap();
@@ -524,7 +524,7 @@ fn scratch(name: &str) -> PathBuf {
 /// short path for the sockets), its metadata made as it starts.
 fn store_of(name: &str, reference: &str) -> PathBuf {
     picobox_tests::image(reference); // pulled, if the tests' store lacks it
-    let shared = picobox_host::store::data_dir();
+    let shared = picobox_tests::data_dir();
     let hex = picobox_host::oci::resolve(&shared, reference).unwrap().unwrap();
     // The test binary's data directory links the store's directories.
     let shared = fs::canonicalize(shared.join("oci")).unwrap().parent().unwrap().to_owned();

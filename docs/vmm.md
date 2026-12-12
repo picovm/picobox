@@ -409,7 +409,7 @@ guest instructions.
 For a one-off look up the call chains, on a branch: add a walk to
 `trace::report`, build with
 `CARGO_TARGET_X86_64_UNKNOWN_NONE_RUSTFLAGS="-Cforce-frame-pointers=yes
--Crelocation-model=static -Zthreads=8"` (a plain `RUSTFLAGS` would
+-Crelocation-model=static"` (a plain `RUSTFLAGS` would
 replace .cargo/config.toml's flags), replay a journal of the failing run
 with that build's pbox, and name the walked frames with
 `llvm-addr2line` against that build's kernel ELF, under its target

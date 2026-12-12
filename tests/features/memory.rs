@@ -676,7 +676,7 @@ fn a_hard_linked_image_file_is_freed() {
     use picobox_tests::{Content::*, layer_of, vm_console, with_meta};
     const MIB: i64 = 4;
     let (_, mut layers) =
-        picobox_host::store::image(&picobox_host::store::data_dir(), &reference("python")).unwrap();
+        picobox_host::store::image(&picobox_tests::data_dir(), &reference("python")).unwrap();
     let big = vec![b'x'; (MIB as usize) << 20];
     let files = [
         ("a", File(&big, 0o644)),

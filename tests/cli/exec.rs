@@ -22,7 +22,7 @@ fn commands_bring_the_time() {
 fn a_request_cut_short_is_dropped() {
     let id = format!("cut-{}", std::process::id());
     let _env = Stopping::run(&["--name", &id, &reference("busybox")]);
-    let socket = picobox_host::store::data_dir().join(format!("run/{id}.sock"));
+    let socket = picobox_tests::data_dir().join(format!("run/{id}.sock"));
     let request = b"\n2\necho\ncut\n0\n";
     let mut cut = std::os::unix::net::UnixStream::connect(&socket).unwrap();
     let len = (request.len() as u64).to_le_bytes();
@@ -90,8 +90,7 @@ if os.fork() == 0:
     if !stop.status().unwrap().success() {
         let pattern = format!("--name {id} ");
         Command::new("pkill").args(["-KILL", "-f", "--", &pattern]).status().unwrap();
-        let _ =
-            std::fs::remove_file(picobox_host::store::data_dir().join(format!("run/{id}.sock")));
+        let _ = std::fs::remove_file(picobox_tests::data_dir().join(format!("run/{id}.sock")));
     }
     assert_eq!(String::from_utf8_lossy(&opened.stdout), "600\n");
     assert_eq!(after.status.code(), Some(0), "{}", String::from_utf8_lossy(&after.stderr));

@@ -20,6 +20,21 @@ use std::process::{self, Command};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
+/// Panics unless tests/data.sh runs this binary, so a bare `cargo test`
+/// can't use the user's data directory: `data_dir`, `image` and `pbox`,
+/// through which the tests reach the store, call it. Bench's helpers here
+/// (`reference`, `config`, ...) are for the user's own store, and don't.
+fn assert_run_by_data_sh() {
+    let why = "run the tests with ./test.sh, or tests/data.sh cargo test ...";
+    assert!(std::env::var_os("PBOX_TEST").is_some(), "{why}");
+}
+
+/// The test binary's data directory (tests/data.sh's).
+pub fn data_dir() -> PathBuf {
+    assert_run_by_data_sh();
+    picobox_host::store::data_dir()
+}
+
 /// An image's pinned reference, by its name in images.json.
 pub fn reference(name: &str) -> String {
     let images: Value = serde_json::from_str(include_str!("../images/images.json")).unwrap();
@@ -37,6 +52,7 @@ pub fn root() -> PathBuf {
 /// both are hard-linked into one (a symlink's exe would be its target),
 /// each link made aside and renamed over the last; once per process.
 pub fn pbox() -> &'static Path {
+    assert_run_by_data_sh();
     static PBOX: OnceLock<PathBuf> = OnceLock::new();
     PBOX.get_or_init(|| {
         let dir = Path::new(env!("OUT_DIR")).join("pbox");
@@ -59,7 +75,7 @@ pub fn pbox() -> &'static Path {
 
 /// The config of `reference`, pulled first if it isn't (as `image`).
 pub fn config(reference: &str) -> picobox_host::oci::Config {
-    image(reference);
+    mapped(reference);
     let hex =
         picobox_host::oci::resolve(&picobox_host::store::data_dir(), reference).unwrap().unwrap();
     picobox_host::oci::config(&picobox_host::store::data_dir(), &hex).unwrap()
@@ -70,6 +86,13 @@ pub fn config(reference: &str) -> picobox_host::oci::Config {
 /// converted and merged into its metadata, and mapped, as `pbox run`
 /// does (its layers, then its metadata); once per process.
 pub fn image(reference: &str) -> &'static [ImageFile] {
+    assert_run_by_data_sh();
+    mapped(reference)
+}
+
+/// `image` without the check: `config`'s, which the benchmarks call on the
+/// user's own store.
+fn mapped(reference: &str) -> &'static [ImageFile] {
     static CACHE: Mutex<BTreeMap<String, &'static [ImageFile]>> = Mutex::new(BTreeMap::new());
     let mut cache = CACHE.lock().unwrap();
     cache.entry(reference.into()).or_insert_with(|| {
@@ -431,7 +454,7 @@ pub fn changesets(layers: &[ImageFile]) -> Vec<Changeset> {
 /// An image of one layer of `files` (`layer_of`) under ours
 /// (`import::ours`: /dev, /proc, and /etc's two files), with its metadata.
 pub fn image_of(name: &str, files: &[(&str, Content)]) -> Vec<ImageFile> {
-    let ours = picobox_host::store::ours(&picobox_host::store::data_dir()).unwrap();
+    let ours = picobox_host::store::ours(&data_dir()).unwrap();
     with_meta(name, vec![layer_of(name, files), ours])
 }
 

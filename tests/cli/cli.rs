@@ -141,7 +141,7 @@ impl Drop for Stopping {
 
 /// The data directory's `run/`, where the records and API sockets are.
 fn run_dir() -> std::path::PathBuf {
-    picobox_host::store::data_dir().join("run")
+    picobox_tests::data_dir().join("run")
 }
 
 /// The record of environment or snapshot `name` (read, not listed: a
@@ -198,7 +198,7 @@ fn events_of(events: &[u8]) -> Vec<(i64, Vec<u8>)> {
 /// `pbox run -d args` (`detached`): a new environment.
 fn start(args: &[&str]) -> picobox_host::env::Env {
     let name = served(&mut detached(args));
-    picobox_host::env::Env::open(&picobox_host::store::data_dir(), &name).unwrap()
+    picobox_host::env::Env::open(&picobox_tests::data_dir(), &name).unwrap()
 }
 
 /// Held by the tests whose `pbox ps` sweeps run/ and by the one whose

@@ -3,22 +3,13 @@
 # binaries built for bare metal, so cargo tracks them as any other unit.
 bindeps = true
 
-# The parallel front end, for faster clean builds (its threads take the
-# jobserver's tokens). One set of flags for host code, build scripts and
-# proc-macros alike, as static linking is set per package (Cargo.toml's
-# profiles; the Python binding, a shared library, can't be).
-[target.x86_64-unknown-linux-gnu]
-rustflags = ["-Zthreads=8"]
-# A test binary runs with a data directory of its own (tests/data.sh).
-runner = "tests/data.sh"
-
 # The kernel and the test programs run where they are linked, with nothing
 # to apply relocations, so their code needn't be position-independent (the
 # target's default), which costs size and GOT loads; rustc then links them
 # non-PIE too. Fat LTO (the test programs' too, as `lto` can't be a
 # package's profile setting), for fewer guest instructions.
 [target.x86_64-unknown-none]
-rustflags = ["-Crelocation-model=static", "-Clto=fat", "-Cembed-bitcode=yes", "-Zthreads=8"]
+rustflags = ["-Crelocation-model=static", "-Clto=fat", "-Cembed-bitcode=yes"]
 
 # The Python binding (picobox-py) as an extension module: Python's own
 # symbols come from the interpreter that loads it, not libpython linked

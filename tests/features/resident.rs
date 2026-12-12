@@ -25,8 +25,7 @@ fn an_idle_shell_is_small() {
     let names: Vec<String> = (0..300_000).map(|i| format!("many/{i}")).collect();
     let files: Vec<_> = names.iter().map(|n| (&n[..], Content::File(b"", 0o644))).collect();
     let (_, mut layers) =
-        picobox_host::store::image(&picobox_host::store::data_dir(), &reference("busybox"))
-            .unwrap();
+        picobox_host::store::image(&picobox_tests::data_dir(), &reference("busybox")).unwrap();
     layers.pop(); // its metadata, for one with the files too
     layers.push(layer_of("many", &files));
     let mut vm = boot(&with_meta("many", layers), &["sh"], &["PATH=/bin"], "/");
@@ -322,8 +321,7 @@ fn held_after_waiting(ms: u64) -> usize {
 fn a_second_layer_is_mapped_in_2_mib_pages() {
     use picobox_tests::{BUILD, Content, layer_of, root, with_meta};
     let (_, mut layers) =
-        picobox_host::store::image(&picobox_host::store::data_dir(), &reference("busybox"))
-            .unwrap();
+        picobox_host::store::image(&picobox_tests::data_dir(), &reference("busybox")).unwrap();
     layers.pop(); // its metadata, for one with the file too
     let big = vec![b'x'; 8 << 20];
     layers.push(layer_of("aligned", &[("big", Content::File(&big, 0o644))]));
