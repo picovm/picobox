@@ -2,12 +2,11 @@ cargo-features = ["profile-rustflags"]
 
 [workspace]
 # picobox-*/: the system. tests/: testing it (tests/syscalls/programs: its test programs).
-# The other members measure it and are not part of it.
-members = ["picobox-*", "tests", "tests/syscalls/programs", "bench", "study"]
+members = ["picobox-*", "tests", "tests/syscalls/programs"]
 # The kernel and guest test programs build for bare-metal targets, so plain
 # `cargo build`/`cargo test` skip them; pbox embeds the kernel and the
 # tests run the guest programs, each built for its own target.
-default-members = ["picobox-abi", "picobox-image", "picobox-vmm", "picobox-host", "picobox-cli", "tests", "bench", "study"]
+default-members = ["picobox-abi", "picobox-image", "picobox-vmm", "picobox-host", "picobox-cli", "tests"]
 resolver = "3"
 
 [workspace.package]
