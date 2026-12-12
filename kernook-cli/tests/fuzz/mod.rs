@@ -7,10 +7,10 @@
 
 use crate::respond::{Live, Source};
 use kernook_abi::*;
-use kernook_vmm::{GATEWAY, Mmap, Ran, hypercall};
+use kernook_vmm::{Mmap, Ran, hypercall};
 use std::io::{self, Write};
 use std::mem::offset_of;
-use std::net::{Ipv4Addr, Ipv6Addr, TcpListener, UdpSocket};
+use std::net::{Ipv4Addr, TcpListener, UdpSocket};
 use std::sync::OnceLock;
 
 /// Stdin: a few bytes a read, every third read none, stopping the VM.
@@ -83,26 +83,14 @@ pub fn steps(mut bytes: &[u8]) {
         // SAFETY: a Request is integers alone.
         let Request { op, .. } = unsafe { read_head(buf) };
         let data = &mut buf[REQUEST_HEAD..];
-        // A sockaddr is the peers' port at the gateway (v4-mapped for
-        // IPv6), so the host's loopback, of the guest's family (an internet
-        // one's bytes as `sockaddr` writes them: decode takes no other);
-        // about one in eight (by its port's first byte) at an address
-        // `outside` refuses instead, so the refusal is fuzzed too. A WAIT
-        // waits a millisecond at most: one with no deadline (FOREVER) would
-        // block the fuzzer for good.
+        // A sockaddr is the peers' (v4-mapped for IPv6), of the guest's
+        // family (an internet one's bytes as `sockaddr` writes them: decode
+        // takes no other). A WAIT waits a millisecond at most: one with no
+        // deadline (FOREVER) would block the fuzzer for good.
         if matches!(op, CONNECT | CONNECT_STATUS | SEND_TO) {
-            let refused = data[2] % 8 == 0;
-            let metadata = Ipv4Addr::new(169, 254, 169, 254);
-            let v4 = if !refused {
-                GATEWAY
-            } else if data[3] % 2 == 0 {
-                Ipv4Addr::LOCALHOST
-            } else {
-                metadata
-            };
-            let v6 = if refused { Ipv6Addr::LOCALHOST } else { GATEWAY.to_ipv6_mapped() };
+            let v4 = Ipv4Addr::LOCALHOST;
             let at = match u16::from_le_bytes([data[0], data[1]]) as i32 {
-                libc::AF_INET6 => (v6, *peer).into(),
+                libc::AF_INET6 => (v4.to_ipv6_mapped(), *peer).into(),
                 _ => (v4, *peer).into(),
             };
             let at = sockaddr(at);

@@ -1513,8 +1513,8 @@ fn journals_and_checkpoints_are_private() {
 /// host only at the address `nook run -d --addr` gave it, none without one
 /// (benchmark runs isolated); two on one port at different addresses each
 /// reach only their own, and a connect to localhost with no listener inside
-/// is refused there, never another's, nor is another's reached through the
-/// gateway (the host's 127.0.0.1 alone). An address outside 127/8,
+/// is refused there, never another's, nor is another's reached at Docker's
+/// bridge, 172.17.0.1. An address outside 127/8,
 /// in 127.0.0.0/24, or another live environment's is refused.
 #[test]
 fn inbound_only_at_an_environments_own_addr() {

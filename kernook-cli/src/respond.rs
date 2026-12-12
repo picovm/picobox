@@ -8,12 +8,12 @@
 //! The host's TCP/IP does the protocol, and the host socket's buffers hold
 //! what is sent and what came; the guest keeps the sockets' state as
 //! programs see it. Every address a call names is an internet one (abi's
-//! `decode` made it), passed to the host's calls as a sockaddr again,
-//! where `outside` says (the host's own addresses only at the gateway);
-//! where else they go is the host network's to say, as for a container.
+//! `decode` made it), passed to the host's calls as a sockaddr again, as
+//! it is: where it goes is the host network's to say (design.md's
+//! "Limits").
 
 use kernook_abi::*;
-use kernook_vmm::{Host, Then, outside};
+use kernook_vmm::{Host, Then};
 use std::collections::BTreeMap;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -163,7 +163,7 @@ impl<S: Source> Host for Live<S> {
 }
 
 /// A guest's host sockets, by the channel the guest dialed. They reach
-/// wherever the host's do, but the host's own addresses (`outside`).
+/// wherever the host's do.
 #[derive(Default)]
 pub struct Net {
     channels: BTreeMap<u32, Dialed>,
@@ -428,11 +428,9 @@ fn result(ret: isize) -> i64 {
     if ret < 0 { -io::Error::last_os_error().raw_os_error().unwrap() as i64 } else { ret as i64 }
 }
 
-/// Connect `fd` to `at` (where `outside` says), or ask again how its
-/// connect goes: Linux's answer, as the program's own repeated connect
-/// would get it.
+/// Connect `fd` to `at`, or ask again how its connect goes: Linux's
+/// answer, as the program's own repeated connect would get it.
 fn connect(fd: i32, at: SocketAddr) -> i64 {
-    let Some(at) = outside(at) else { return -libc::EPERM as i64 };
     let at = sockaddr(at);
     // SAFETY: the kernel reads the sockaddr `at` is, its length.
     result(unsafe { libc::connect(fd, at.as_ptr().cast(), at.len() as libc::socklen_t) } as _)
@@ -458,14 +456,10 @@ fn connect_again(fd: i32, at: SocketAddr) -> i64 {
     if reset { 0 } else { connect(fd, at) }
 }
 
-/// Bytes to a stream's peer, or a datagram to `to` (where `outside` says;
-/// a stream's none): what the socket takes now.
+/// Bytes to a stream's peer, or a datagram to `to` (a stream's none):
+/// what the socket takes now.
 fn send(fd: i32, to: Option<SocketAddr>, bytes: &[u8]) -> i64 {
-    let to = match to.map(outside) {
-        None => Vec::new(),
-        Some(None) => return -libc::EPERM as i64,
-        Some(Some(to)) => sockaddr(to),
-    };
+    let to = to.map_or_else(Vec::new, sockaddr);
     let to_len = to.len();
     let (bytes, len, flags) = (bytes.as_ptr().cast(), bytes.len(), libc::MSG_NOSIGNAL);
     // SAFETY: the kernel reads `bytes` and the sockaddr `to` (or none), by

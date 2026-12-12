@@ -15,7 +15,7 @@
 //! - Waiting: what blocked threads await, and the WAIT that asks for it.
 
 use crate::sched::{self, Key};
-use crate::socket::{FAMILY_LEN, Received};
+use crate::socket::{FAMILY_LEN, Received, is_own_addr};
 use crate::{Global, Result, frame, hypercall, process, would_block};
 use alloc::vec::Vec;
 use core::net::SocketAddr;
@@ -357,6 +357,12 @@ impl Outbound {
             },
             _ => None,
         };
+        // The guest's own address is its own: a datagram to it never goes
+        // to the host, whose sockets would take it to the host's loopback.
+        // Nothing inside takes one: EPERM, as a cgroup hook refusing it.
+        if to.is_some_and(is_own_addr) {
+            return Err(EPERM);
+        }
         let room = MAX_SEND - if to.is_some() { SOCKADDR_IN6_SIZE } else { 0 };
         let bytes = &bytes[..bytes.len().min(room)];
         loop {

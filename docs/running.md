@@ -395,8 +395,8 @@ on the host at that address (`network.md`), so from a laptop `ssh -L
 6080:127.0.6.80:6080 <dev machine>` and http://localhost:6080/vnc.html
 show it. Without `--addr` an environment's servers are its own: no
 host listeners, so benchmark runs stay apart. The address is in 127/8
-but not 127.0.0.0/24 (127.0.0.1 is where the host's services are, which
-a guest reaches at the gateway, 172.17.0.1),
+but not 127.0.0.0/24 (127.0.0.1 is where the host's services are, out
+of a guest's reach),
 and no other live environment's (`env::hold_address` holds it, by a UDP
 socket bound at its port 65535); a branch doesn't keep it.
 the Wine image is such an image, Notepad++ under Wine (the README's

@@ -3,9 +3,10 @@
 The guest has no network stack: an internet socket's connection is a
 byte channel the VMM dials on a host socket, so the host's TCP/IP does
 the protocol.
-Loopback stays inside the guest. The guest reaches wherever the host
-does, as a container does, but the host itself only at the gateway,
-172.17.0.1 (below), and in an environment started with `--addr
+Loopback stays inside the guest, so the host's 127.0.0.1 is out of its
+reach. The guest reaches wherever the host's sockets do, unfiltered
+(below), the host itself at its other addresses (Docker's bridge,
+172.17.0.1, as a container reaches it), and in an environment started with `--addr
 127.x.y.z` a guest's TCP listener is one on the host at that address
 too, as `docker run -p 127.x.y.z:P:P` would make it for each
 port; without `--addr`, none.
@@ -210,8 +211,8 @@ takes its port out only if the entry there is its own, now dead: an
 accepted one's names a port its listener holds. With nothing listening there, a stream's connect is
 `ECONNREFUSED` at once, as in a container: the guest's loopback is its
 own, so one trial's `curl localhost:8000` reaches neither the host's
-services nor another environment's server. The host is reached at the
-gateway, 172.17.0.1 (below).
+services nor another environment's server. The host is reached at its
+other addresses (below).
 
 In an environment started with `nook run -d --addr 127.x.y.z`, a listen
 of an internet stream is also the host's, so a server in the guest is
@@ -261,8 +262,10 @@ goes to the VMM always, having no listener to reach. Its bind stays in
 the guest (`getsockname` reads it back), but its sends and receives go
 through its host socket, on a port the host picks: nothing sent to the
 bound address arrives, so UDP between the guest's processes doesn't work
-(LMbench's lat_udp; logged as missing), and a datagram to loopback is
-the VMM's `EPERM`. Our layer on top
+(LMbench's lat_udp; logged as missing), and a datagram to the guest's
+own address (loopback, any address, eth0's) is `EPERM` in the guest
+(`Outbound::send`), never sent: the host's sockets would take it to the
+host's loopback. Our layer on top
 of every image (`import::ours`) puts an `/etc/hosts` naming localhost,
 and the hostname (`kernook`) at the guest's address, in place of the
 image's, as Docker does in every container, so both resolve (sudo warns
@@ -308,30 +311,22 @@ asks the connected peer's queue: a known difference from Linux). A datagram's se
 not kept: a receive reports it unnamed, logged as missing when the
 sender was bound.
 
-The VMM's sockets are the host's, and the host's own addresses are
-reached only at the gateway, 172.17.0.1 (Docker's, where a container
-finds its host), which the VMM maps to the host's 127.0.0.1 (IPv4 or
-v4-mapped). Every way out, a CONNECT, a CONNECT_STATUS, and a datagram's SEND_TO,
-goes through one check (`outside`, the VMM's Policy section): any other
-loopback address (127/8, ::1), any address (0.0.0.0, ::), link-local
-ones (169.254/16, cloud metadata at 169.254.169.254, and fe80::/10),
-AWS's IPv6 metadata (fd00:ec2::254), and
-the rest of 172.17/16 (other containers') are `EPERM` at once, as a
-cgroup connect hook answers, so a kernel taken over reaches no other
-environment's `--addr` listener and no metadata service either (AWS's
-IPv6 one, fd00:ec2::254, unique-local, is refused by name).
-Every address it sees is a decoded `SocketAddr` (an IPv4 UDP socket's
-sendto to AF_UNSPEC is read as AF_INET's by the kernel first, as
-Linux's). A datagram's reply from the gateway comes
-from 127.0.0.1, its sender as the host's socket saw it (not written
-back: no benchmark resolves names through the host). What stays
-reachable: services the host binds on 0.0.0.0 are reached at its other
-addresses (its LAN address), and private and public networks as the
-host's sockets reach them; the
-gateway stops loopback-only services and metadata, nothing more, and a
-host that must hide more firewalls it, as for containers. Refusing
-private networks would fail requests' timeout tests (they connect to
-10.255.255.1, which drops it, and expect the timeout).
+The VMM's sockets are the host's, and a guest's address goes to them as
+it is (no filter at all): every way out,
+a CONNECT, a CONNECT_STATUS, and a datagram's SEND_TO, names a decoded
+`SocketAddr` (an IPv4 UDP socket's sendto to AF_UNSPEC is read as
+AF_INET's by the kernel first, as Linux's), which the host's sockets
+route. What a guest reaches is then what a container on Docker's
+network reaches: the internet, private networks (requests' timeout
+tests connect to 10.255.255.1, which drops it, and expect the timeout),
+the host's services on its addresses other than loopback (the bridge,
+172.17.0.1, the LAN), cloud metadata (169.254.169.254), and other
+containers on 172.17/16; `design.md`'s Limits says why. Not the host's
+loopback: the guest's own addresses are answered inside (above), so a
+program's connect or datagram there never crosses; only a kernel taken
+over could ask for one, which the VMM would dial (another environment's
+`--addr` listener too). A host that must hide more firewalls it, as for
+containers.
 
 Netlink is route sockets alone (`socket.rs`'s `route`), enough for
 `getifaddrs`, `if_nameindex`, and iproute2's and busybox's `ip`: an `AF_NETLINK` socket of
@@ -383,8 +378,9 @@ run, wherever recorded, has the same file.
 
 Lookups, upstream with glibc and musl, and pip's from PyPI, are the
 tests' ignored `the_internet` (network.rs; test.sh's header says when
-to run it): the host's systemd-resolved stub, at 127.0.0.53, is beyond
-the gateway, so the default tier makes none.
+to run it): the host's systemd-resolved stub, at 127.0.0.53, is the
+host's loopback, out of the guest's reach, so the default tier makes
+none.
 
 Open connections are host state, outside the VM: they won't survive a
 branch of the VM (in the copy, a call on each channel is `ECONNRESET`,

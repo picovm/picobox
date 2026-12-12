@@ -7,7 +7,7 @@
 use cli::{Host, Live, Source, Then};
 use kernook_abi::*;
 use std::io::{self, Read, Write};
-use std::net::{SocketAddr, TcpListener, UdpSocket};
+use std::net::{SocketAddr, TcpListener};
 use std::os::fd::AsRawFd;
 
 use cli::respond;
@@ -50,11 +50,6 @@ fn ch(n: u32) -> Channel {
 /// A WAIT's pair: `events` on `channel`.
 fn pair(channel: u32, events: i16) -> [[u8; 8]; 1] {
     [(u64::from(events as u16) << 32 | u64::from(channel)).to_le_bytes()]
-}
-
-/// A host listener's address as the guest reaches it: at the gateway.
-fn at_gateway(listener: &TcpListener) -> SocketAddr {
-    addr(&format!("172.17.0.1:{}", listener.local_addr().unwrap().port()))
 }
 
 /// A WAIT for `events` on `channel`, for good (its pair kept for good too,
@@ -219,7 +214,7 @@ fn a_channel_unknown_is_reset() {
 #[test]
 fn a_stream() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let to = at_gateway(&listener);
+    let to = listener.local_addr().unwrap();
     let mut host = Live::new(Input(vec![], 0));
     let mut call = |c| call(&mut host, c);
     let recv = |peek| Hypercall::Recv { channel: ch(4), most: 16, peek };
@@ -283,7 +278,7 @@ fn only_internet_addresses() {
 }
 
 /// A ping socket (DATAGRAM, ICMP) is the host's ICMP datagram socket of
-/// the family, never a raw one: its echo to the gateway brings a reply,
+/// the family, never a raw one: its echo to the host brings a reply,
 /// after the sender's sockaddr.
 #[test]
 fn a_ping_socket_is_icmp_only() {
@@ -292,7 +287,7 @@ fn a_ping_socket_is_icmp_only() {
     let dial = Hypercall::Datagram { channel: ch(4), v6: false, protocol: Protocol::Icmp };
     assert_eq!(call(dial).0, 0);
     let echo = [8, 0, 0, 0, 0, 0, 0, 1];
-    let to = addr("172.17.0.1:0");
+    let to = addr("127.0.0.1:0");
     assert_eq!(call(Hypercall::SendTo { channel: ch(4), to, bytes: &echo }).0, 8);
     call(wait(4, libc::POLLIN));
     let (n, _, reply) = call(Hypercall::Recv { channel: ch(4), most: 16, peek: false });
@@ -352,7 +347,7 @@ fn at_most_64_listeners() {
 #[test]
 fn a_reset_before_the_connect_is_asked_again_keeps_the_bytes() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let to = at_gateway(&listener);
+    let to = listener.local_addr().unwrap();
     let mut host = Live::new(Input(vec![], 0));
     let mut call = |c| call(&mut host, c);
     let first = call(Hypercall::Connect { channel: ch(4), to }).0;
@@ -375,69 +370,6 @@ fn a_reset_before_the_connect_is_asked_again_keeps_the_bytes() {
     let (n, _, bytes) = call(recv);
     assert_eq!((n, bytes), (5, b"bytes".to_vec()));
     assert_eq!(call(recv).0, -libc::ECONNRESET as i64);
-}
-
-/// The host is reached only at the gateway, 172.17.0.1 (IPv4 or
-/// v4-mapped), its 127.0.0.1: a CONNECT, a CONNECT_STATUS, or a SEND_TO
-/// to its other loopback addresses, any address, link-local ones (cloud
-/// metadata) or the rest of 172.17/16 is EPERM at once, as a cgroup
-/// connect hook answers, whatever a taken-over kernel asks (ours refuses
-/// a program's connect to loopback itself).
-#[test]
-fn the_host_only_at_the_gateway() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
-    let (tcp_port, udp_port) =
-        (listener.local_addr().unwrap().port(), udp.local_addr().unwrap().port());
-    let mut host = Live::new(Input(vec![], 0));
-    let mut call = |c| call(&mut host, c);
-    let datagram = |n, v6| Hypercall::Datagram { channel: ch(n), v6, protocol: Protocol::Udp };
-    assert_eq!(call(datagram(4, false)).0, 0);
-    assert_eq!(call(datagram(5, true)).0, 0);
-    let eperm = -libc::EPERM as i64;
-    let refused = [
-        "127.0.0.1",
-        "127.0.9.9",
-        "169.254.169.254",
-        "0.0.0.0",
-        "172.17.0.2",
-        "[::1]",
-        "[::]",
-        "[fe80::1]",
-        "[::ffff:127.0.0.1]",
-        "[::ffff:169.254.169.254]",
-        "[fd00:ec2::254]",
-    ];
-    for ip in refused {
-        let to = addr(&format!("{ip}:{tcp_port}"));
-        assert_eq!(call(Hypercall::Connect { channel: ch(6), to }).0, eperm, "CONNECT {ip}");
-        let to = addr(&format!("{ip}:{udp_port}"));
-        let channel = ch(if to.is_ipv4() { 4 } else { 5 });
-        let send = Hypercall::SendTo { channel, to, bytes: b"x" };
-        assert_eq!(call(send).0, eperm, "SEND_TO {ip}");
-    }
-    // An address beyond the host goes as it is (TEST-NET-1, going on).
-    let beyond = Hypercall::Connect { channel: ch(6), to: addr("192.0.2.1:9") };
-    let going_on = [0, -libc::EINPROGRESS as i64];
-    assert!(going_on.contains(&call(beyond).0), "CONNECT beyond");
-    assert_eq!(call(Hypercall::Close { channel: ch(6) }).0, 0);
-    // The gateway, IPv4 and v4-mapped, reaches the host's 127.0.0.1.
-    for (n, ip) in [(6, "172.17.0.1"), (7, "[::ffff:172.17.0.1]")] {
-        let to = addr(&format!("{ip}:{tcp_port}"));
-        assert_eq!(call(Hypercall::Connect { channel: ch(n), to }).0, 0, "CONNECT {ip}");
-        call(wait(n, libc::POLLOUT));
-        for refused in ["127.0.9.9", "169.254.169.254", "[::1]"] {
-            let again = addr(&format!("{refused}:{tcp_port}"));
-            let status = Hypercall::ConnectStatus { channel: ch(n), to: again };
-            assert_eq!(call(status).0, eperm, "again {refused}");
-        }
-        assert_eq!(call(Hypercall::ConnectStatus { channel: ch(n), to }).0, 0, "again {ip}");
-        drop(listener.accept().unwrap());
-        let to = addr(&format!("{ip}:{udp_port}"));
-        let channel = ch(if to.is_ipv4() { 4 } else { 5 });
-        assert_eq!(call(Hypercall::SendTo { channel, to, bytes: b"x" }).0, 1, "SEND_TO {ip}");
-        assert_eq!(udp.recv(&mut [0; 2]).unwrap(), 1);
-    }
 }
 
 /// What fuzzing found (kernook-vmm/fuzz's `calls` target), kept in

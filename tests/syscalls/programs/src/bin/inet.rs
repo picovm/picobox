@@ -12,7 +12,8 @@
 //! hangup or an error unasked (but a one-shot entry once), select as
 //! readable. A host stream dissolved (connect to AF_UNSPEC) is hung up
 //! (the first argument is a host server's port, the third where the host
-//! is: the gateway in the VM, loopback natively); one given a bad
+//! is: an address of its own not loopback, in the VM 127.0.0.1 being
+//! the guest's own); one given a bad
 //! sockaddr is EFAULT and kept. A connection has no IP options to read.
 //! A UDP socket's sendto to a Unix socket's path is EAFNOSUPPORT on IPv4
 //! and EINVAL on IPv6, to AF_UNSPEC sends to the address on IPv4 (to the

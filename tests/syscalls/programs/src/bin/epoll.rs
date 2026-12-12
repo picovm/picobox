@@ -232,7 +232,8 @@ fn main() -> u64 {
         Todo { ctl: Some((ep, r)), write: Some(w) }
     });
     let port: u16 = guest::args().nth(1).unwrap().to_str().unwrap().parse().unwrap();
-    // Where the host is: the gateway in the VM, loopback natively.
+    // Where the host is: an address of its own not loopback (in the VM,
+    // 127.0.0.1 is the guest's own).
     let host: core::net::Ipv4Addr =
         guest::args().nth(2).unwrap().to_str().unwrap().parse().unwrap();
     let mut to = [0u8; 16]; // host:port

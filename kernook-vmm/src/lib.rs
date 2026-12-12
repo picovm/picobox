@@ -21,7 +21,6 @@ use kvm_ioctls::{Kvm, MsrFilterDefaultAction, MsrFilterRange, MsrFilterRangeFlag
 use kvm_ioctls::{VcpuExit, VcpuFd, VmFd};
 use std::error::Error;
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::os::fd::{AsRawFd, RawFd};
 use std::{ptr, slice};
 
@@ -31,42 +30,12 @@ use std::{ptr, slice};
 // `Hypercall::decode` makes; this section checks what needs the VM's
 // facts, and never acts: the port write's length (`request_len`), each
 // response against its call before the guest sees it (`check`), RELEASE's
-// pages within RAM (`runs`), where a guest's address goes on the host
-// (`outside`: the host's own addresses only at the gateway); the MSRs the
-// guest may touch are abi's `GUEST_MSRS`, which the x86 section's
-// `msr_filter` installs. A security review
+// pages within RAM (`runs`); the MSRs the guest may touch are abi's
+// `GUEST_MSRS`, which the x86 section's `msr_filter` installs. (A guest's
+// addresses are not checked: they go to the host's sockets as they are,
+// docs/design.md's "Limits" says why.) A security review
 // reads abi's `decode` and this section; the fuzzer's `decode` and `vmm`
 // targets drive them.
-
-/// The host's address on the guest's network (Docker's gateway): the one
-/// address of the host's the guest reaches, at its loopback.
-pub const GATEWAY: Ipv4Addr = Ipv4Addr::new(172, 17, 0, 1);
-
-/// AWS's IPv6 instance metadata, unique-local where IPv4's is link-local.
-const AWS_METADATA_V6: Ipv6Addr = Ipv6Addr::new(0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x254);
-
-/// Where the guest's address `at` (a CONNECT's, a CONNECT_STATUS's, a
-/// SEND_TO's) goes on the host: the gateway, IPv4 or v4-mapped, is the
-/// host's 127.0.0.1; the host's other own addresses are refused, None
-/// (EPERM, as a cgroup connect hook answers): loopback, any address,
-/// link-local (cloud metadata at 169.254.169.254; AWS's IPv6 one at
-/// fd00:ec2::254 too), and the rest of 172.17/16 (other containers').
-/// Any other goes as it is.
-pub fn outside(mut at: SocketAddr) -> Option<SocketAddr> {
-    match at.ip().to_canonical() {
-        IpAddr::V4(GATEWAY) => {
-            let loopback = Ipv4Addr::LOCALHOST;
-            let host =
-                if at.is_ipv4() { loopback.into() } else { loopback.to_ipv6_mapped().into() };
-            at.set_ip(host);
-        }
-        IpAddr::V4(v4) if v4.is_link_local() || v4.octets()[..2] == [172, 17] => return None,
-        IpAddr::V6(v6) if v6.is_unicast_link_local() || v6 == AWS_METADATA_V6 => return None,
-        ip if ip.is_loopback() || ip.is_unspecified() => return None,
-        _ => {}
-    }
-    Some(at)
-}
 
 /// The request's length, from the hypercall's port write `port`: as the
 /// kernel writes it, 4 bytes, a head and at most the request area. Any

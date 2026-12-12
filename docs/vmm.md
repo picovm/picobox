@@ -12,7 +12,7 @@ counted with the VMM. Its code:
 
 | File | Its job |
 |---|---|
-| `kernook-vmm/src/lib.rs` | in this order: the Policy section (the port write's length, `request_len`; each response against its call, `check`; RELEASE's range check, `runs`; where an address goes on the host, `outside`: the host's own addresses only at the gateway; the MSRs the guest may touch are abi's `GUEST_MSRS`, which the x86 section's `msr_filter` installs), which checks what needs the VM's facts and never acts: with abi's `decode`, what a security review reads; the `Host` and `Vm`'s run loop, which hands the guest's calls to it (output to its `output`, the rest to its `respond`), with `hypercall` and `release`; the lifecycle (`save`, `snapshot`, the `State` a branch or snapshot copies, `State::resume`); memory (guest RAM and the image, `Mmap` and `Image`, and the KVM VM's slots, `kvm_vm`); x86 and KVM (the CPUID, `PINNED`; the boot page tables, `boot_page_tables`; the vCPU in 64-bit mode, `create_vcpu`, and its state for a branch; `msr_filter`); last, the host's debug hooks, which return on a probe or a signal for the host to look (`signal_mask`, `probe`, `regs`) |
+| `kernook-vmm/src/lib.rs` | in this order: the Policy section (the port write's length, `request_len`; each response against its call, `check`; RELEASE's range check, `runs`; the MSRs the guest may touch are abi's `GUEST_MSRS`, which the x86 section's `msr_filter` installs), which checks what needs the VM's facts and never acts: with abi's `decode`, what a security review reads; the `Host` and `Vm`'s run loop, which hands the guest's calls to it (output to its `output`, the rest to its `respond`), with `hypercall` and `release`; the lifecycle (`save`, `snapshot`, the `State` a branch or snapshot copies, `State::resume`); memory (guest RAM and the image, `Mmap` and `Image`, and the KVM VM's slots, `kvm_vm`); x86 and KVM (the CPUID, `PINNED`; the boot page tables, `boot_page_tables`; the vCPU in 64-bit mode, `create_vcpu`, and its state for a branch; `msr_filter`); last, the host's debug hooks, which return on a probe or a signal for the host to look (`signal_mask`, `probe`, `regs`) |
 | `kernook-cli/src/respond.rs` | `Live`, a live host: a `Source`'s output and stdin (`output`, `stdin`, `stdin_fd`, `now`), the VM's sockets, and the give-back policy, responding to a read of stdin itself and the rest by `Net` (a WAIT cut short by the policy); and `Net`: the guest's dialed channels as host sockets, each call on one passed to its socket, and WAIT's poll of them, of their edges, and of stdin's fd, polled again for the time left after a signal (a branch's copy starts with none) |
 | `kernook-abi` | what both sides share, in five sections, in this order: the calls (the port; the op numbers and `OP_NAMES`, made together from one list by `operations!`; WAIT's constants, `MAX_SEND` and `MAX_RECV`, the fixed channels and `WAIT_ROOM`; the call area, `Shared`; `Channel`, `Protocol`, `Stream`, `How`; and `Hypercall`, with `encode`, `decode`, and `brings_input`, the time rule), the request and response heads (`Request`, `Response` and the live host's constructor `Response::to`, `read_head`, `write_head`), internet addresses as sockaddrs (`inet_addr`, `sockaddr`), the memory layout (the first 2 MiB's table, `FRAME_LISTS` and its parts, the page tables' entry bits), and the boot block with the state the kernel starts in (the CPU state both set up: segment selectors, XCR0, the syscall MSRs and `GUEST_MSRS`, all the guest may touch; the release programs see) |
 
@@ -311,7 +311,7 @@ memory of 2 MiB of RAM, a page no one may touch past it, and steps,
 each a hypercall (the port write's bytes, then bytes written at
 the request area, then `hypercall`, a stop gone on from as
 `Vm::run` does). Every sockaddr points
-at its own loopback peers, through the gateway, so nothing dials out (a network namespace
+at its own loopback peers, so nothing dials out (a network namespace
 needs privileges here), and a WAIT waits a millisecond at most. Each
 step is responded to or Refused, an `Err` from the host there a bug, and the VM's sockets are all closed after. What `calls`
 found is kept in `kernook-cli/tests/fuzz/found` (the inputs that panicked the
@@ -333,12 +333,11 @@ sockaddr not an internet one fails with `EAFNOSUPPORT` in the kernel, as
 an IPv6 one), so no request carries one, and the host makes only internet sockets:
 TCP, UDP, or, for an ICMP DATAGRAM, the family's ICMP datagram socket, never a
 raw one. Each address a socket goes to, a CONNECT's, a CONNECT_STATUS's,
-and a SEND_TO's, passes `outside` first (the Policy section, called by
-the live host's `connect` and `send`): the gateway, 172.17.0.1 (IPv4 or
-v4-mapped), becomes the host's 127.0.0.1, and the host's other own
-addresses (loopback, any address, link-local, the rest of 172.17/16) are
-`EPERM` at once (`network.md`), whatever the kernel asks; the rest is the
-host network's to say, as for a container.
+and a SEND_TO's, goes to the host's socket as it is, unchecked,
+the host network's to route, as for a container: a kernel taken over
+could reach the host's loopback services this way, which the kernel
+never asks for (`network.md`; `design.md`'s Limits says what a guest
+reaches).
 
 The VMM's state is one struct, `Vm` (`kernook-vmm/src/lib.rs`): the vCPU,
 the KVM VM, and guest memory (RAM and the image) with RAM's size; a

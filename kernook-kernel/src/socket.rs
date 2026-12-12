@@ -274,7 +274,7 @@ pub fn accept4(fd: u64, addr: u64, addr_len: u64, flags: u64) -> Result<u64> {
 /// Connecting inside the guest is done at once, to a listener's queue;
 /// outside, the VMM connects (`Outbound::connect`). A stream to our own
 /// address with no listener on the port is refused: the guest's loopback
-/// is its own, as a container's (the host is at the gateway).
+/// is its own, as a container's, never the host's.
 pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
     let (socket, nonblock) = socket_of(fd, 0)?;
     let s = &mut *socket.borrow_mut();
@@ -310,8 +310,8 @@ pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
         return Ok(0);
     }
     let at = inet_addr(addr).ok_or(EAFNOSUPPORT)?;
-    // Only a stream has a listener to reach (a datagram goes to the host,
-    // whose VMM refuses its loopback).
+    // Only a stream has a listener to reach (a datagram's send refuses it:
+    // `Outbound::send`).
     if is_own_addr(at) && s.ty == SOCK_STREAM {
         let listener = port_listener(&socket, at).ok_or(ECONNREFUSED)?;
         connect_inside(&socket, s, &listener, Addr::Inet(at))?;
@@ -999,9 +999,9 @@ fn is_family(addr: &[u8], family: u32) -> bool {
     addr.get(..FAMILY_LEN) == Some(&(family as u16).to_le_bytes())
 }
 
-/// Whether `at` is the guest's own address: a loopback address, or any
-/// address.
-fn is_own_addr(at: SocketAddr) -> bool {
+/// Whether `at` is the guest's own address: a loopback address, any
+/// address, or its address on Docker's network (`GUEST_IP`).
+pub fn is_own_addr(at: SocketAddr) -> bool {
     let ip = at.ip().to_canonical();
     ip.is_loopback() || ip.is_unspecified() || ip == GUEST_IP
 }

@@ -387,9 +387,26 @@ pub fn smaps(vm: &Vm) -> String {
     out
 }
 
-/// A port of the host's 127.0.0.1 that refuses connections while the
-/// socket returned is held: bound, never listening. (One whose listener
-/// was dropped is anyone's to take next.)
+/// Where the tests' and the benchmarks' servers on the host listen, and a guest
+/// dials them: not the host's 127.0.0.1, which in the guest is the
+/// guest's own loopback (docs/network.md). Docker's bridge, 172.17.0.1,
+/// where the host has it, as a container reaches its host; else the
+/// host's address toward the internet (a UDP socket's connect picks it
+/// and sends nothing). TEST-NET-1's 192.0.2.1 only names a route.
+pub fn host_address() -> std::net::Ipv4Addr {
+    let bridge = std::net::Ipv4Addr::new(172, 17, 0, 1);
+    if std::net::UdpSocket::bind((bridge, 0)).is_ok() {
+        return bridge;
+    }
+    let udp = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+    udp.connect("192.0.2.1:9").unwrap();
+    let std::net::IpAddr::V4(ip) = udp.local_addr().unwrap().ip() else { unreachable!() };
+    ip
+}
+
+/// A port of the host's `host_address` that refuses connections while
+/// the socket returned is held: bound, never listening. (One whose
+/// listener was dropped is anyone's to take next.)
 pub fn refusing_port() -> (std::os::fd::OwnedFd, u16) {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
@@ -397,7 +414,7 @@ pub fn refusing_port() -> (std::os::fd::OwnedFd, u16) {
     let socket = unsafe { OwnedFd::from_raw_fd(fd) };
     let mut at: libc::sockaddr_in = unsafe { std::mem::zeroed() };
     at.sin_family = libc::AF_INET as u16;
-    at.sin_addr.s_addr = u32::from(std::net::Ipv4Addr::LOCALHOST).to_be();
+    at.sin_addr.s_addr = u32::from(host_address()).to_be();
     let mut len = size_of::<libc::sockaddr_in>() as libc::socklen_t;
     let addr = (&raw mut at).cast();
     assert_eq!(unsafe { libc::bind(socket.as_raw_fd(), addr, len) }, 0);

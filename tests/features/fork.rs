@@ -92,14 +92,15 @@ fn fork() {
 #[test]
 fn fork_resets_connections() {
     let _one = one_at_a_time();
-    let echo = TcpListener::bind("127.0.0.1:0").unwrap();
-    let udp = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let host = kernook_tests::host_address();
+    let echo = TcpListener::bind((host, 0)).unwrap();
+    let udp = std::net::UdpSocket::bind((host, 0)).unwrap();
     // A listener whose backlog a held connection fills: a connect to it
     // goes on for good (the host drops its SYNs).
-    let full = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let full = std::net::TcpListener::bind((host, 0)).unwrap();
     assert_eq!(unsafe { libc::listen(std::os::fd::AsRawFd::as_raw_fd(&full), 0) }, 0);
     let _held = std::net::TcpStream::connect(full.local_addr().unwrap()).unwrap();
-    let talker = TcpListener::bind("127.0.0.1:0").unwrap();
+    let talker = TcpListener::bind((host, 0)).unwrap();
     let talker_port = talker.local_addr().unwrap().port();
     let talking = std::thread::spawn(move || {
         let (mut conn, _) = talker.accept().unwrap();
@@ -108,12 +109,12 @@ fn fork_resets_connections() {
     });
     let script = format!(
         "import select, socket
-s = socket.create_connection(('172.17.0.1', {}))
+s = socket.create_connection(('{host}', {}))
 u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); u.settimeout(1)
-to = ('172.17.0.1', {})
+to = ('{host}', {})
 u.sendto(b'a', to); u.recv(10)
-c = socket.socket(); c.setblocking(False); c.connect_ex(('172.17.0.1', {}))
-e = socket.create_connection(('172.17.0.1', {}))
+c = socket.socket(); c.setblocking(False); c.connect_ex(('{host}', {}))
+e = socket.create_connection(('{host}', {}))
 ep = select.epoll(); ep.register(e, select.EPOLLIN | select.EPOLLET)
 ep.poll(5); e.recv(1)
 input()

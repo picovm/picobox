@@ -660,13 +660,15 @@ macro_rules! same_as_host {
 
 same_as_host!(bounds busy regs faultctx bigwrite files locks paths tls writes mmap sharedmap fork exec threads clone3 avx select signals unix badptr ignored bitset spin procpid waitmask maskretry pipehup pty netlink msgtrunc reused fpe int3 deepdirs sigthread reparented);
 
-/// epoll.rs, given a host server's port and where the host is (the
-/// gateway in the VM, its loopback natively): each connection answered once
+/// epoll.rs, given a host server's port and where the host is
+/// (`host_address`, the same in the VM and natively: in the VM, 127.0.0.1
+/// is the guest's own): each connection answered once
 /// the program has written 8 bytes to it, after the epoll_ctl that adds
 /// it to a set another thread waits on.
 #[test]
 fn epoll() {
-    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = kernook_tests::host_address();
+    let server = TcpListener::bind((host, 0)).unwrap();
     let port = server.local_addr().unwrap().port().to_string();
     thread::spawn(move || {
         for conn in server.incoming() {
@@ -676,24 +678,27 @@ fn epoll() {
         }
     });
     let program = program("epoll");
-    let vm = run_in_vm_with(&program, &[&port, "172.17.0.1"]);
-    let host = run_natively_with(&program, &[&port, "127.0.0.1"]);
-    assert_eq!(vm, host, "{program}: VM vs. host");
+    let host = host.to_string();
+    let vm = run_in_vm_with(&program, &[&port, &host]);
+    let native = run_natively_with(&program, &[&port, &host]);
+    assert_eq!(vm, native, "{program}: VM vs. host");
 }
 
 /// inet.rs, given a host server's port, a listener that never accepts
 /// (its backlog takes the connections), a port that refuses, and where the
-/// host is (the gateway in the VM, its loopback natively).
+/// host is (`host_address`, as for epoll.rs).
 #[test]
 fn inet() {
-    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = kernook_tests::host_address();
+    let server = TcpListener::bind((host, 0)).unwrap();
     let port = server.local_addr().unwrap().port().to_string();
     let (_held, closed) = kernook_tests::refusing_port();
     let (port, closed) = (&*port, &*closed.to_string());
     let program = program("inet");
-    let vm = run_in_vm_with(&program, &[port, closed, "172.17.0.1"]);
-    let host = run_natively_with(&program, &[port, closed, "127.0.0.1"]);
-    assert_eq!(vm, host, "{program}: VM vs. host");
+    let host = &*host.to_string();
+    let vm = run_in_vm_with(&program, &[port, closed, host]);
+    let native = run_natively_with(&program, &[port, closed, host]);
+    assert_eq!(vm, native, "{program}: VM vs. host");
 }
 
 /// A host whose stdin never has anything yet (`Host::input`, a pipe never

@@ -108,9 +108,9 @@ nook replay j.nook                                               # 42 again, wit
 ### The network
 
 A program has the network: its sockets are host sockets, reaching
-wherever the host's do, but its localhost is its own, as a container's:
-the host's 127.0.0.1 is at the gateway, 172.17.0.1, and its other
-loopback and metadata addresses are refused. Its servers are its
+wherever the host's do, unfiltered (cloud metadata and the host's
+bridge, 172.17.0.1, too), but its localhost is its own, as a
+container's: the host's 127.0.0.1 is out of reach. Its servers are its
 own, unless `nook run -d --addr 127.x.y.z` puts them on the host at
 that address. A recorded run replays offline.
 

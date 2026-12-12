@@ -62,9 +62,10 @@ structures. So:
   makes it a `Hypercall` (refusing any the kernel never makes), bounds
   every number the guest gives before it addresses host memory, and
   makes only internet sockets (every address a request names is an
-  internet one, the host's own only at the gateway; a listen names only
-  its port, which the host binds at the environment's `--addr`): a guest
-  can reach nothing else.
+  internet one, which the host's sockets route as they are; a listen
+  names only its port, which the host binds at the environment's
+  `--addr`): a guest can reach nothing else (what it reaches through
+  them: "Limits").
 
 And because the kernel is ours, virtual time makes runs faster, not
 only repeatable: a `sleep` or a test's timeout returns at once when
@@ -321,11 +322,9 @@ while the model thinks.
 The guest has no network stack and no network card: an internet
 socket's connection is a byte channel the VMM dials on a host socket, so
 the host's TCP/IP does the protocol (as gVisor's host network and libkrun's TSI do). Loopback
-stays in the guest, as a container's localhost does; the host is reached
-only at the gateway, 172.17.0.1, its loopback (its other loopback,
-link-local, and metadata addresses refused at the VMM); the rest goes
-wherever the host's sockets go (a host that runs untrusted code
-firewalls what it must, its LAN-facing services too); in an environment
+stays in the guest, as a container's localhost does, so the host's
+127.0.0.1 is out of reach; every other address goes where the host's
+sockets go, unfiltered ("Limits" says what that reaches); in an environment
 started with `--addr`, a guest's TCP listener is one on the host at
 that address too.
 
@@ -427,6 +426,23 @@ Decided (moved from the known gaps, 2026-11-14):
   (2026-11-12); SpreadsheetBench-Verified after its 40 of 40
   under nook: Python and spreadsheet
   libraries, with no system surface the other suites lack.
+- **A guest's network is the host's, unfiltered**:
+  the VMM dials every address a guest
+  names as it is, on the host's own sockets, as nook's user. What the
+  host does for a guest is those socket calls (`respond.rs`, trusted
+  host code behind the VMM's checks), its stdin and output, and its
+  clock; never a file or a command of the host's. So a guest reaches the
+  internet; the host's services on its addresses other than loopback
+  (Docker's bridge, 172.17.0.1, where a container reaches its host; the
+  LAN), as a container does; and, by choice (no refusal
+  kept), cloud metadata (169.254.169.254, with the host's cloud
+  credentials where it has them) and other containers on 172.17/16, as
+  from a Docker container with no firewall. Not the host's 127.0.0.1: a
+  guest's loopback is its own, which its kernel answers and never sends
+  out; a kernel taken over could still ask the VMM for the host's
+  loopback, which nothing refuses now. A host that runs untrusted code
+  firewalls what it must (a network namespace, egress rules for nook's
+  user).
 - **A command's exit code and output can be forged** by a process an
   earlier command left behind: the command server's nonce is readable
   in /proc/1/cmdline (as two quoted halves, so only a process that joins
