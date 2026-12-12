@@ -140,14 +140,14 @@ pub struct Response {
     pub time: u64,
 }
 
+pub const REQUEST_HEAD: usize = size_of::<Request>();
+pub const RESPONSE_HEAD: usize = size_of::<Response>();
+
 /// Respond to the request in `buf` with `result` and `time`: its op and
 /// channel, where the response's are, stay.
 pub fn write_response(buf: &mut [u8], result: i64, time: u64) {
     write_head(buf, Response { result, time, ..read_head(buf) });
 }
-
-pub const REQUEST_HEAD: usize = size_of::<Request>();
-pub const RESPONSE_HEAD: usize = size_of::<Response>();
 
 /// The head at the start of `buf`. Every head is integers alone, so any
 /// bytes are one; a `bool` or a reference in a head would make this UB.

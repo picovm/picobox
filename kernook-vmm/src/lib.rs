@@ -3,6 +3,13 @@
 //! and the command into guest RAM, and starts the kernel, which does everything else. The memory map and
 //! the hypercall's calls are defined in `kernook-abi`; arch.rs
 //! sets up the vCPU.
+//!
+//! Sections, in order:
+//! - Policy: a guest's request checked, and nothing else.
+//! - The host and the run loop: `Host`, `Vm`, and each call answered.
+//! - Lifecycle: save, snapshot, resume.
+//! - Memory: guest RAM and the image, mapped.
+//! - Debug hooks, the host's alone.
 
 use kernook_abi::*;
 use kvm_bindings::*;
@@ -298,6 +305,17 @@ fn release(pages: &[u8], memory: &Mmap, ram: u64) {
 
 // ## Lifecycle: save, snapshot, resume
 
+/// A stopped VM without a KVM VM: its memory (RAM, then the image), the
+/// vCPU's state; not its host sockets: in
+/// the VM `resume` makes, a call on a channel dialed before is ECONNRESET. A
+/// process holding one forks to `resume` it, so that it stays for the
+/// next; the host writes one out and reads it back as a checkpoint.
+pub struct State {
+    pub memory: Mmap,
+    pub ram: u64,
+    pub cpu: Cpu,
+}
+
 impl Vm {
     /// The state of this stopped VM's vCPU, read here, where its KVM VM
     /// was made.
@@ -313,17 +331,6 @@ impl Vm {
     pub fn snapshot(self, cpu: Cpu) -> State {
         State { memory: self.memory, ram: self.ram, cpu }
     }
-}
-
-/// A stopped VM without a KVM VM: its memory (RAM, then the image), the
-/// vCPU's state; not its host sockets: in
-/// the VM `resume` makes, a call on a channel dialed before is ECONNRESET. A
-/// process holding one forks to `resume` it, so that it stays for the
-/// next; the host writes one out and reads it back as a checkpoint.
-pub struct State {
-    pub memory: Mmap,
-    pub ram: u64,
-    pub cpu: Cpu,
 }
 
 impl State {
