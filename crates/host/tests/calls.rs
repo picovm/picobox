@@ -213,6 +213,35 @@ fn only_internet_addresses() {
     assert!(parse(&request).is_err_and(|e| e.contains("never makes")));
 }
 
+/// A listener: DIAL_LISTEN binds the port on the host's 127.0.0.1,
+/// a RECV on it accepts onto the channel its arg names, responding with
+/// that channel and the peer (-EAGAIN with none waiting, and the host's
+/// time only with one), the connection then a stream's channel; its
+/// HANGUP_CLOSE frees the port. A listen beyond 127.0.0.1, which the
+/// kernel never sends, ends the VM, with an error.
+#[test]
+fn a_listener_accepts_onto_a_new_channel() {
+    let mut host = Live::new(Input(vec![], 0));
+    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let at = sockaddr_of(&format!("127.0.0.1:{port}"));
+    assert_eq!(call(&mut host, DIAL, 4, 0, DIAL_LISTEN, &at), (0, 0, vec![]));
+    assert_eq!(call(&mut host, RECV, 4, 5, 0, &[]), (-libc::EAGAIN as i64, 0, vec![]));
+    let mut client = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let (result, time, peer) = call(&mut host, RECV, 4, 5, 0, &[]);
+    let local = client.local_addr().unwrap().to_string();
+    assert_eq!((result, &peer[..16]), (5, &sockaddr_of(&local)[..]));
+    assert!(time > 0);
+    assert_eq!(call(&mut host, SEND, 5, 0, 0, b"hi").0, 2);
+    let mut hi = [0; 2];
+    client.read_exact(&mut hi).unwrap();
+    assert_eq!(&hi, b"hi");
+    assert_eq!(call(&mut host, HANGUP, 4, 0, HANGUP_CLOSE, &[]).0, 0);
+    TcpListener::bind(("127.0.0.1", port)).expect("the port freed");
+    let mut request = [&[0; REQUEST_HEAD][..], &sockaddr_of(&format!("0.0.0.0:{port}"))].concat();
+    write_head(&mut request, Request { op: DIAL, channel: 6, arg: 0, flags: DIAL_LISTEN });
+    assert!(parse(&request).is_err_and(|e| e.contains("never makes")));
+}
+
 /// A connection the peer accepted, wrote to, and reset before the guest
 /// asked again how its connect went is connected: its bytes are read,
 /// then the reset. A connect() again had answered ECONNRESET and

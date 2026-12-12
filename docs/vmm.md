@@ -132,7 +132,8 @@ variant per thing the VMM does, each field in range, which is all a
 `Host` is handed: a live host hands `Net` the `Call`, whose functions
 take its fields and read the bytes no more): an
 op it knows, a SEND's sockaddr within its data, a RECV's most within the
-response, a WAIT's timeout, and a DIAL's family an internet one (a listen's too). Any other
+response, a WAIT's timeout, a DIAL's family an internet one, and a listen's
+address 127.0.0.1. Any other
 request ends the VM, with an error saying what it was.
 So a guest's request ends its VM, with an error, and never panics the
 VMM; the fuzzer holds it to that (below). A RELEASE's frames outside

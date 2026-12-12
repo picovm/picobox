@@ -92,13 +92,13 @@ impl Net {
         self.watch(channel, socket, if datagram { Kind::Datagram } else { Kind::Stream })
     }
 
-    /// On `channel`, a TCP listener at the sockaddr `at` (the guest's, on
-    /// the host's loopback), non-blocking: a RECV accepts. SO_REUSEADDR,
+    /// On `channel`, a TCP listener at the sockaddr_in `at` (the guest's
+    /// port, on the host's 127.0.0.1), non-blocking: a RECV accepts. SO_REUSEADDR,
     /// as servers set it, so a guest's server listening again binds past
     /// its old connections' TIME_WAIT.
-    fn listen(&mut self, channel: u32, family: i32, at: &[u8]) -> Result<(), i64> {
+    fn listen(&mut self, channel: u32, at: &[u8]) -> Result<(), i64> {
         let ty = libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC;
-        let socket = unsafe { OwnedFd::from_raw_fd(os(libc::socket(family, ty, 0))?) };
+        let socket = unsafe { OwnedFd::from_raw_fd(os(libc::socket(libc::AF_INET, ty, 0))?) };
         let fd = socket.as_raw_fd();
         let on: i32 = 1;
         let (level, name, len) = (libc::SOL_SOCKET, libc::SO_REUSEADDR, size_of::<i32>() as _);
@@ -150,9 +150,7 @@ impl Net {
             Call::Dial { channel, datagram, family, at } => {
                 (self.dial(channel, datagram, family, at).err().unwrap_or(0), 0)
             }
-            Call::Listen { channel, family, at } => {
-                (self.listen(channel, family, at).err().unwrap_or(0), 0)
-            }
+            Call::Listen { channel, at } => (self.listen(channel, at).err().unwrap_or(0), 0),
             Call::Wait { timeout, listed } => self.wait(timeout, listed, out, stdin),
             Call::Hangup { channel, how: HANGUP_CLOSE } => {
                 self.channels.remove(&channel);

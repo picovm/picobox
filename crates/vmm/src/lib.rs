@@ -341,8 +341,8 @@ fn kernel_slice(memory: &[u8], addr: u64, len: usize) -> Option<&[u8]> {
 /// `Dial` a connect, or a datagram socket, to the sockaddr `at` of
 /// `family`; a `DialAgain` a dialed stream's connect asked again (`at`
 /// only to connect(2), on a socket `Dial` made, an internet one, which the
-/// host checks); a `Listen` a TCP listener at the sockaddr `at` of
-/// `family`, whose RECVs accept; a `Send` `bytes`, a datagram's to the
+/// host checks); a `Listen` a TCP listener at the sockaddr_in `at`, on
+/// the host's 127.0.0.1, whose RECVs accept; a `Send` `bytes`, a datagram's to the
 /// sockaddr `to` (a stream's empty); a `Recv` at most `most` (a
 /// listener's: the channel its accepted connection takes), `peek`
 /// MSG_PEEK or 0; a `Wait` the channels `listed`, each a channel and its events (u32s); a
@@ -354,7 +354,7 @@ pub enum Call<'a> {
     Stdin(usize),
     Dial { channel: u32, datagram: bool, family: i32, at: &'a [u8] },
     DialAgain { channel: u32, at: &'a [u8] },
-    Listen { channel: u32, family: i32, at: &'a [u8] },
+    Listen { channel: u32, at: &'a [u8] },
     Send { channel: u32, to: &'a [u8], bytes: &'a [u8] },
     Recv { channel: u32, most: usize, peek: i32 },
     Wait { timeout: u64, listed: &'a [[u8; 8]] },
@@ -365,7 +365,8 @@ pub enum Call<'a> {
 /// it over: a request the kernel never makes (an op it doesn't know, a
 /// SEND's sockaddr past its data, a RECV past the response, a WAIT with no
 /// timeout, a DIAL of no internet family: the VMM makes only internet
-/// sockets, and the kernel checks a program's address first) ends the
+/// sockets, and the kernel checks a program's address first; a listen
+/// beyond 127.0.0.1) ends the
 /// VM, with an error, before any of it is used; fuzz/ holds it to that.
 pub fn parse(request: &[u8]) -> Result<Call<'_>, String> {
     let Request { op, channel, arg, flags } = read_head(request);
@@ -374,6 +375,8 @@ pub fn parse(request: &[u8]) -> Result<Call<'_>, String> {
     let family = data.first_chunk().map(|f| u16::from_le_bytes(*f) as i32);
     let internet = family.filter(|&f| f == libc::AF_INET || f == libc::AF_INET6);
     let datagram = flags == DIAL_DATAGRAM;
+    // A listen is on the host's loopback only: nothing beyond it reaches in.
+    let loopback = family == Some(libc::AF_INET) && data.get(4..8) == Some(&[127, 0, 0, 1]);
     let call = match (op, channel) {
         (SEND, STDOUT | STDERR | LOG) => Some(Call::Output { channel, bytes: data }),
         (RELEASE, _) => Some(Call::Release(data)),
@@ -381,9 +384,7 @@ pub fn parse(request: &[u8]) -> Result<Call<'_>, String> {
         (EXIT, _) => Some(Call::Exit(Exit::Code(flags as u8))),
         (RECV, STDIN) if most <= MAX_RECV => Some(Call::Stdin(most)),
         (DIAL, _) if flags == DIAL_AGAIN => Some(Call::DialAgain { channel, at: data }),
-        (DIAL, _) if flags == DIAL_LISTEN => {
-            internet.map(|family| Call::Listen { channel, family, at: data })
-        }
+        (DIAL, _) if flags == DIAL_LISTEN => loopback.then_some(Call::Listen { channel, at: data }),
         (DIAL, _) => internet.map(|family| Call::Dial { channel, datagram, family, at: data }),
         (SEND, _) => {
             data.split_at_checked(most).map(|(to, bytes)| Call::Send { channel, to, bytes })
