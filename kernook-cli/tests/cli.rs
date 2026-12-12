@@ -368,12 +368,25 @@ fn stop_a_busy_environment() {
     std::thread::sleep(std::time::Duration::from_millis(500));
     drop(endless); // killed, as by the harness's timeout
     // A stop that hangs ends in test.sh's timeout.
+    let pattern = format!("--name {name} ");
+    let found = Command::new("pgrep").args(["-f", "--", &pattern]).output().unwrap();
+    let pid: i32 = String::from_utf8_lossy(&found.stdout).trim().parse().expect("its VM's pid");
+    // SAFETY: pidfd_open takes no pointers.
+    let pidfd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) } as i32;
+    assert!(pidfd >= 0, "pidfd_open: {}", io::Error::last_os_error());
     nook_command().args(["stop", &id]).status().unwrap();
+    // At stop's answer the name is free and the socket gone; the process
+    // exits after, in KVM's teardown (15-20 ms; running.md), so within a
+    // second. Under B a busy step is cancelled once its client goes, so
+    // its stop is an idle one.
     let socket = kernook::store::data_dir().join(format!("run/{id}.sock"));
     assert!(!socket.exists(), "{} is left", socket.display());
-    let pattern = format!("--name {name} ");
-    let left = Command::new("pgrep").args(["-f", "--", &pattern]).status();
-    assert!(!left.unwrap().success(), "its VM is left running");
+    let mut exited = libc::pollfd { fd: pidfd, events: libc::POLLIN, revents: 0 };
+    // SAFETY: one pollfd, ours.
+    let ready = unsafe { libc::poll(&mut exited, 1, 1000) };
+    // SAFETY: our fd, not used after.
+    unsafe { libc::close(pidfd) };
+    assert_eq!(ready, 1, "its VM is left running");
 }
 
 /// A command whose client hung up (a harness's timeout) is cancelled
