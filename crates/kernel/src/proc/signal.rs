@@ -4,31 +4,42 @@
 
 use super::*;
 
-/// stack_t with ss_flags = SS_DISABLE.
-pub(super) const SS_NONE: [u8; 24] = {
-    let mut ss = [0; 24];
-    ss[8] = linux_raw_sys::general::SS_DISABLE as u8;
-    ss
-};
+/// A thread's stack for handlers (sigaltstack's stack_t): none at first
+/// (SS_DISABLE).
+#[derive(Clone)]
+pub(super) struct AltStack([u8; 24]);
+
+impl Default for AltStack {
+    fn default() -> Self {
+        let mut ss = [0; 24];
+        ss[8] = SS_DISABLE as u8;
+        AltStack(ss)
+    }
+}
 
 /// A signal's action, as rt_sigaction takes it: the handler (or SIG_DFL,
 /// SIG_IGN), flags, the restorer it returns to, and the mask it runs with.
 #[derive(Clone, Copy, Default)]
 pub(super) struct Action([u64; 4]);
-pub(super) type Actions = Rc<RefCell<[Action; 64]>>;
 
-/// A new process's handlers: every signal's default.
-pub(super) fn defaults() -> Actions {
-    Rc::new(RefCell::new([Action::default(); 64]))
+/// Every signal's action (Default goes only to arrays of 32).
+#[derive(Clone, Copy)]
+pub(super) struct Table([Action; 64]);
+pub(super) type Actions = Rc<RefCell<Table>>;
+
+impl Default for Table {
+    fn default() -> Self {
+        Table([Action::default(); 64])
+    }
 }
 
 /// A process's handlers after exec: the default, but for ignored signals.
 pub(super) fn after_exec(actions: &Actions) -> Actions {
-    let actions = *actions.borrow();
-    Rc::new(RefCell::new(actions.map(|a| match a.0[0] {
+    let actions = actions.borrow().0;
+    Rc::new(RefCell::new(Table(actions.map(|a| match a.0[0] {
         1 => a, // SIG_IGN
         _ => Action::default(),
-    })))
+    }))))
 }
 
 /// Little-endian words.
@@ -50,7 +61,7 @@ pub fn rt_sigaction(sig: u64, new: u64, old: u64) -> Result<u64> {
     }
     let words = |addr| u64s(user_bytes(addr, 32));
     let new = (new != 0).then(|| Action(words(new).try_into().unwrap()));
-    let actions = &mut cur().actions.borrow_mut()[sig as usize - 1];
+    let actions = &mut cur().actions.borrow_mut().0[sig as usize - 1];
     crate::write_u64s(old, &actions.0);
     if let Some(new) = new {
         *actions = new;
@@ -110,7 +121,7 @@ pub fn deliver(frame: &mut TrapFrame) {
 /// process if that is the default.
 fn run(frame: &mut TrapFrame, sig: u32) {
     let t = cur();
-    let Action([handler, flags, restorer, mask]) = t.actions.borrow()[sig as usize - 1];
+    let Action([handler, flags, restorer, mask]) = t.actions.borrow().0[sig as usize - 1];
     if handler == 0 && fatal(sig) {
         // Killed: the process ends, and the next thread runs (and maybe
         // gets a signal of its own).
@@ -133,7 +144,7 @@ fn run(frame: &mut TrapFrame, sig: u32) {
     let regs = frame.sigcontext();
     // On the alternate stack if the handler asks (SA_ONSTACK) and there is
     // one (Go's handlers insist), unless already on it.
-    let alt = u64s(&t.sigaltstack);
+    let alt = u64s(&t.sigaltstack.0);
     let (alt_sp, alt_size) = (alt[0], alt[2]);
     let on_alt = (alt_sp..alt_sp + alt_size).contains(&regs[15]);
     let top = match flags & SA_ONSTACK as u64 != 0 && alt[1] & SS_DISABLE as u64 == 0 {
@@ -167,7 +178,7 @@ fn run(frame: &mut TrapFrame, sig: u32) {
     }
     t.sigmask |= mask & !UNBLOCKABLE;
     if flags & SA_RESETHAND as u64 != 0 {
-        t.actions.borrow_mut()[sig as usize - 1] = Action::default();
+        t.actions.borrow_mut().0[sig as usize - 1] = Action::default();
     }
 }
 
@@ -189,10 +200,10 @@ pub fn rt_sigreturn(frame: &mut TrapFrame) -> Result<u64> {
 pub fn sigaltstack(new: u64, old: u64) -> Result<u64> {
     let t = cur();
     if old != 0 {
-        user_bytes_mut(old, 24).copy_from_slice(&t.sigaltstack);
+        user_bytes_mut(old, 24).copy_from_slice(&t.sigaltstack.0);
     }
     if new != 0 {
-        t.sigaltstack.copy_from_slice(user_bytes(new, 24));
+        t.sigaltstack.0.copy_from_slice(user_bytes(new, 24));
     }
     Ok(0)
 }
@@ -203,7 +214,7 @@ pub fn sigaltstack(new: u64, old: u64) -> Result<u64> {
 pub fn fault(sig: u32, code: u32, addr: u64, frame: &mut TrapFrame) {
     let t = cur();
     let mut actions = t.actions.borrow_mut();
-    let action = &mut actions[sig as usize - 1];
+    let action = &mut actions.0[sig as usize - 1];
     if action.0[0] <= 1 || t.sigmask & bit(sig) != 0 {
         *action = Action::default();
     }
@@ -228,7 +239,7 @@ fn send(pid: u32, sig: u32, tid: Option<u32>) -> Option<usize> {
     let live = |t: &Thread| t.pid == pid && !t.exited && tid.is_none_or(|tid| t.tid == tid);
     let first = list.iter().position(live)?;
     // rt_sigaction leaves SIGKILL's action the default.
-    let handler = list[first].actions.borrow()[sig as usize - 1].0[0];
+    let handler = list[first].actions.borrow().0[sig as usize - 1].0[0];
     if handler == 1 || handler == 0 && (!fatal(sig) || pid == 1) {
         return None;
     }

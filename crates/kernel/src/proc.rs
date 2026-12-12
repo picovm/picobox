@@ -20,7 +20,7 @@ use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
 mod signal;
-use signal::{Actions, SS_NONE, sigchld};
+use signal::{Actions, AltStack, sigchld};
 pub use signal::{
     deliver, fault, kill, rt_sigaction, rt_sigprocmask, rt_sigreturn, rt_sigsuspend, sigaltstack,
     tkill,
@@ -43,6 +43,7 @@ struct Ids {
     groups: Vec<u32>,
 }
 
+#[derive(Default)]
 struct Thread {
     ids: Ids,
     tid: u32,
@@ -70,7 +71,7 @@ struct Thread {
     /// it runs in its own memory, a fork's copy or not.
     set_tid: u64,
     /// Its alternate signal stack (stack_t), kept for when signals come.
-    sigaltstack: [u8; 24],
+    sigaltstack: AltStack,
     /// Signals it blocks, and those waiting for it, a bit per signal.
     sigmask: u64,
     pending: u64,
@@ -95,35 +96,8 @@ struct Thread {
 
 impl Thread {
     fn new(tid: u32, pid: u32, ppid: u32, files: fd::FilesRef, frame: TrapFrame, cpu: Cpu) -> Self {
-        Thread {
-            ids: Ids::default(),
-            tid,
-            pid,
-            ppid,
-            zombie: None,
-            exited: false,
-            blocked: None,
-            wait: None,
-            timeout: None,
-            woken: None,
-            timed_out: false,
-            yielded: false,
-            clear_tid: 0,
-            set_tid: 0,
-            sigaltstack: SS_NONE,
-            sigmask: 0,
-            pending: 0,
-            child: (0, 0),
-            fault: (0, 0),
-            actions: signal::defaults(),
-            handler_cpus: Vec::new(),
-            suspend_mask: None,
-            vfork_child: None,
-            mm: None,
-            files: Some(files),
-            frame,
-            cpu,
-        }
+        let files = Some(files);
+        Thread { tid, pid, ppid, files, frame, cpu, ..Default::default() }
     }
 
     fn runnable(&self, events: u64) -> bool {
@@ -503,7 +477,7 @@ pub fn execve(frame: &mut TrapFrame, path: u64, argv: u64, envp: u64) -> Result<
     t.actions = signal::after_exec(&t.actions);
     (t.handler_cpus, t.suspend_mask) = (Vec::new(), None);
     // The old program's alternate stack and tid word are gone with it.
-    (t.sigaltstack, t.clear_tid) = (SS_NONE, 0);
+    (t.sigaltstack, t.clear_tid) = (AltStack::default(), 0);
     Cpu::default().restore();
     *frame = TrapFrame::new(entry, sp);
     release_vfork_parent();
