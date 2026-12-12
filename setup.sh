@@ -8,13 +8,20 @@ cd "$(dirname "$0")"
 
 # /dev/kvm this user's, with no group to join and no new login. A rule,
 # not a chown: udev sets the node's owner again on each change event, and
-# KVM sends one per VM. Its group and mode stay.
+# KVM sends one per VM. Its group and mode stay. Without udev, a chown
+# for now and the kvm group from the next login.
 kvm() {
 	if ! [ -e /dev/kvm ]; then
 		echo "setup: no /dev/kvm: virtualization is off in the firmware, or kvm_intel/kvm_amd isn't loaded" >&2
 		exit 1
 	fi
 	[ -w /dev/kvm ] && return # already: the kvm group, or a seat's uaccess
+	if ! command -v udevadm >/dev/null; then # no udev (a container, WSL): nothing resets the owner
+		sudo usermod -aG kvm "$(id -un)"
+		sudo chown "$(id -un)" /dev/kvm
+		echo "setup: /dev/kvm yours until reboot; the kvm group's after your next login" >&2
+		return
+	fi
 	echo "KERNEL==\"kvm\", OWNER=\"$(id -un)\"" | sudo tee /etc/udev/rules.d/60-picobox-kvm.rules >/dev/null
 	sudo udevadm control --reload
 	sudo udevadm trigger --settle --name-match=kvm
