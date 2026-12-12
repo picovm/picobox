@@ -119,6 +119,9 @@ impl Mmap {
         let low = kernook_abi::small_pages_end(len as u64, image.inodes) as usize;
         let high = ram - SMALL_TOP;
         unsafe { libc::madvise(m.ptr.add(low).cast(), high - low, libc::MADV_HUGEPAGE) };
+        // Flags of its own, too: the next VM's memory, placed just below
+        // and one writable mapping until its image goes in, merged with it.
+        unsafe { libc::madvise(m.ptr.cast(), low, libc::MADV_NOHUGEPAGE) };
         let mut at = ram;
         for &(fd, len) in &image.files {
             let flags = libc::MAP_PRIVATE | libc::MAP_FIXED;

@@ -23,7 +23,10 @@ the VMM (KVM maps a host page whole only where guest and host addresses
 agree within it), so guest memory is mapped whole 2 MiB pages long,
 which Linux places so, and the tail past the image unmapped after
 (`Mmap::memory`): left, it merged with writable memory mapped next (another
-VM's RAM, in a test process), and smaps counted that as this VM's.
+VM's RAM, in a test process), and smaps counted that as this VM's. The
+head below `small_pages_end` is marked `MADV_NOHUGEPAGE` for the same
+reason: the next VM's memory, placed just below and one writable mapping
+until its image goes in, merged with it otherwise.
 
 The first 2 MiB hold the boot page tables, the kernel and its stack, the
 boot block, and `HYPERCALL_BUF_ADDR`. The kernel gets 512 KiB, which the host checks

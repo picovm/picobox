@@ -670,19 +670,36 @@ fn ram_is_aligned_for_2_mib_pages() {
 fn a_vms_mappings_are_its_own() {
     let image = image(&reference("busybox"));
     let vms: Vec<_> = (0..2).map(|_| boot(image, &["true"], &[], "/")).collect();
-    for vm in &vms {
-        let memory = vm.memory();
-        for line in smaps(vm).lines() {
-            let Some((from, to)) = line.split_whitespace().next().unwrap().split_once('-') else {
-                continue;
-            };
-            let range =
-                usize::from_str_radix(from, 16).unwrap()..usize::from_str_radix(to, 16).unwrap();
-            assert!(
-                memory.start <= range.start && range.end <= memory.end,
-                "{line} in {memory:x?}"
-            );
-        }
+    vms.iter().for_each(mappings_are_its_own);
+}
+
+/// Nor does RAM's head merge with the next VM's memory, which Linux
+/// places just below it, while that is still one writable mapping (before
+/// its image goes in): a VM was seen with its low 12 MiB merged with the
+/// next VM's 2 GiB of RAM and its image. Here a page mapped as that is.
+#[test]
+fn the_next_vms_memory_is_not_its_own() {
+    let vm = boot(image(&reference("busybox")), &["true"], &[], "/");
+    let below = vm.memory().start - 4096;
+    let prot = libc::PROT_READ | libc::PROT_WRITE;
+    let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
+    let fixed = flags | libc::MAP_FIXED_NOREPLACE;
+    let at = unsafe { libc::mmap(below as _, 4096, prot, fixed, -1, 0) };
+    assert_eq!(at as usize, below, "{}", std::io::Error::last_os_error());
+    mappings_are_its_own(&vm);
+    unsafe { libc::munmap(at, 4096) };
+}
+
+/// Every mapping smaps gives for `vm` lies in its memory.
+fn mappings_are_its_own(vm: &Vm) {
+    let memory = vm.memory();
+    for line in smaps(vm).lines() {
+        let Some((from, to)) = line.split_whitespace().next().unwrap().split_once('-') else {
+            continue;
+        };
+        let range =
+            usize::from_str_radix(from, 16).unwrap()..usize::from_str_radix(to, 16).unwrap();
+        assert!(memory.start <= range.start && range.end <= memory.end, "{line} in {memory:x?}");
     }
 }
 
