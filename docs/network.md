@@ -4,9 +4,10 @@ The guest has no network stack: an internet socket's connection is a
 byte channel the VMM dials on a host socket, so the host's TCP/IP does
 the protocol.
 Loopback stays inside the guest. The guest reaches wherever the host
-does, as a container does, and a guest's TCP listener is one on the
-host's 127.0.0.1 too, as `docker run -p 127.0.0.1:P:P` would
-make it for each port.
+does, as a container does, and in an environment started with `--addr
+127.x.y.z` a guest's TCP listener is one on the host at that address
+too, as `docker run -p 127.x.y.z:P:P` would make it for each
+port; without `--addr`, none.
 
 ## How it works (`socket.rs`, `net.rs`; the host's `crates/host/src/respond/net.rs`)
 
@@ -193,16 +194,27 @@ is then from the address it reached, as Linux picks it (Redis lets only
 loopback peers in). A socket's own address (`Local`) is unbound, bound
 with its key in the table, or, an accepted one's, its listener's, not in
 the table. With nothing listening there, a stream's connect goes to
-the host's same port (`ECONNREFUSED` if nothing listens there either).
+the host's same port at its loopback, 127.0.0.1 (or ::1, for IPv6),
+whatever own address it named (`ECONNREFUSED` if nothing listens there
+either): never an environment's `--addr` (below), where no other
+environment's listeners are either, so one trial's `curl
+localhost:8000` can't reach another's server.
 
-A listen of an internet stream is also the host's, so a server in the
-guest is reached from the host (a GUI through noVNC, a dev server,
-Jupyter): `listen` DIALs a channel with `DIAL_LISTEN`, and the host
-binds 127.0.0.1 at the guest's port, whatever address the guest bound
-(loopback only: nothing beyond the host reaches in), with SO_REUSEADDR,
-and listens, non-blocking. A port the host can't take (another
-environment's, a host service's: `EADDRINUSE`) leaves the listener the
-guest's alone, logged as missing. A VM holds at most 64 host listeners
+In an environment started with `nook run -d --addr 127.x.y.z`, a listen
+of an internet stream is also the host's, so a server in the guest is
+reached from the host (a GUI through noVNC, a dev server, Jupyter):
+`listen` DIALs a channel with `DIAL_LISTEN` and 127.0.0.1 at the
+guest's port, whatever address the guest bound, and the host binds that
+port at the environment's address instead (`Net`'s `listen_at`; loopback
+only: nothing beyond the host reaches in), with SO_REUSEADDR, and
+listens, non-blocking. Without `--addr` (`listen_at` none) the host
+answers `EACCES` and the listener is the guest's alone, unlogged:
+benchmark runs stay apart. The address is in 127/8 outside
+127.0.0.0/24 and no other live environment's (`running.md`); a branch
+doesn't keep it, its servers its own. The tests' VMs listen at
+`LISTEN_AT`, 127.0.9.9. A port the host can't take there
+(`EADDRINUSE`) leaves the listener the guest's alone, logged as
+missing. A VM holds at most 64 host listeners
 (`MAX_LISTENERS`): a listen past them is `EMFILE`, as when out of fds,
 so a guest can't take the host's ports without end. `accept` takes the
 in-guest queue

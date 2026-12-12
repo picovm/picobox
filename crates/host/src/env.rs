@@ -36,6 +36,7 @@ use kernook_vmm::{Ran, Vm};
 use std::error::Error;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
+use std::net::{Ipv4Addr, UdpSocket};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::FileExt;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -131,6 +132,9 @@ pub struct Server {
     paused_by: Option<(u8, UnixStream)>,
     /// The kernel's log, with `--log`: `<id>.log` beside the socket.
     log: Option<File>,
+    /// With `--addr`, what holds the address for this environment alone
+    /// (`hold_address`); a copy doesn't keep it.
+    pub address: Option<UdpSocket>,
 }
 
 impl Server {
@@ -145,6 +149,7 @@ impl Server {
             stopper: None,
             paused_by: None,
             log,
+            address: None,
         }
     }
 
@@ -343,7 +348,8 @@ fn respond(
 fn disown(host: &mut Served) {
     let live = host.host();
     live.source.path = PathBuf::new();
-    live.net = Net::default();
+    live.source.address = None;
+    live.net = Net::default(); // a copy's servers are its own (no address)
 }
 
 /// The journal `record` (if any), open, and its length now: a copy's
@@ -477,6 +483,22 @@ fn keep(
 pub fn private_file(path: impl AsRef<Path>) -> io::Result<File> {
     use std::os::unix::fs::OpenOptionsExt;
     File::options().write(true).create(true).truncate(true).mode(0o600).open(path)
+}
+
+/// `nook run -d --addr`'s address held for one environment: in 127/8,
+/// not in 127.0.0.0/24 (127.0.0.1, where connects to a guest's own
+/// loopback go and the host's services are, and systemd-resolved's
+/// 127.0.0.53), and no other live environment's. A UDP socket bound at
+/// its port 65535 holds it (a guest's listeners are TCP), freed when the
+/// environment's process ends.
+pub fn hold_address(address: Ipv4Addr) -> io::Result<UdpSocket> {
+    let [a, b, c, _] = address.octets();
+    if a != 127 || (b, c) == (0, 0) {
+        let why = format!("--addr {address}: not in 127/8 outside 127.0.0.0/24");
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
+    }
+    let taken = |_| io::Error::other(format!("--addr {address}: another environment's"));
+    UdpSocket::bind((address, 65535)).map_err(taken)
 }
 
 /// Random hex, for ids and nonces.

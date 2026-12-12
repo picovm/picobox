@@ -4,7 +4,7 @@
 
 use host::Exit;
 use host::journal::Header;
-use kernook_tests::{Captured, Outcome, image, record, reference, replay, run_on, vm};
+use kernook_tests::{Captured, LISTEN_AT, Outcome, image, record, reference, replay, run_on, vm};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::fd::AsRawFd;
@@ -808,17 +808,17 @@ fn close_with_reset(conn: TcpStream) {
     assert_eq!(unsafe { libc::setsockopt(conn.as_raw_fd(), level, name, value, len) }, 0);
 }
 
-/// A free port on the host's 127.0.0.1, for a guest to listen on.
+/// A free port on the host's `LISTEN_AT`, for a guest to listen on.
 fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    TcpListener::bind((LISTEN_AT, 0)).unwrap().local_addr().unwrap().port()
 }
 
 /// A connection to the guest's listener on `port`, once it listens on
-/// the host's 127.0.0.1 (refused till then), within 20 s.
+/// the host's `LISTEN_AT` (refused till then), within 20 s.
 fn connect_to_guest(port: u16) -> TcpStream {
     let deadline = std::time::Instant::now() + Duration::from_secs(20);
     loop {
-        match TcpStream::connect(("127.0.0.1", port)) {
+        match TcpStream::connect((LISTEN_AT, port)) {
             Ok(conn) => return conn,
             Err(_) if std::time::Instant::now() < deadline => {
                 thread::sleep(Duration::from_millis(50))
@@ -835,8 +835,8 @@ fn status(mut conn: TcpStream) -> String {
     response.lines().next().unwrap_or_default().to_string()
 }
 
-/// A guest's TCP listener is one on the host's 127.0.0.1 too:
-/// Python's http.server in the guest answers curl on the host, and two
+/// A guest's TCP listener is one on the host too, at its `--addr`
+/// (the tests' `LISTEN_AT`): Python's http.server in the guest answers curl on the host, and two
 /// clients at once (the second answered while the first's request is yet
 /// to come). Recorded with its incoming connections, and replayed the
 /// same (`vm`).
@@ -885,8 +885,19 @@ print('served')"
     );
     let curl = thread::spawn(move || {
         drop(connect_to_guest(port));
-        let url = format!("http://127.0.0.1:{port}/etc/passwd");
-        let args = ["-s", "-o", "/dev/null", "-w", "%{http_code}", &url];
+        let url = format!("http://{LISTEN_AT}:{port}/etc/passwd");
+        let args = [
+            "--noproxy",
+            "*",
+            "--max-time",
+            "20",
+            "-s",
+            "-o",
+            "/dev/null",
+            "-w",
+            "%{http_code}",
+            &url,
+        ];
         let out = std::process::Command::new("curl").args(args).output().unwrap();
         String::from_utf8(out.stdout).unwrap()
     });
@@ -917,7 +928,7 @@ print(a.recv(6).decode())"
     let free = inside(free_port());
     let (got, log) = kernook_tests::vm_log(python, &["python3", "-c", &free], &env, "/", None);
     assert_eq!(got, want, "{log}");
-    let taken = TcpListener::bind("127.0.0.1:0").unwrap();
+    let taken = TcpListener::bind((LISTEN_AT, 0)).unwrap();
     let script = inside(taken.local_addr().unwrap().port());
     let (got, log) = kernook_tests::vm_log(python, &["python3", "-c", &script], &env, "/", None);
     assert_eq!(got, want, "{log}");
@@ -945,7 +956,7 @@ print(a.recv(10).decode())"
         let mut conn = connect_to_guest(port);
         let mut closed = [0; 7];
         conn.read_exact(&mut closed).unwrap();
-        let bound = TcpListener::bind(("127.0.0.1", port)).map(drop);
+        let bound = TcpListener::bind((LISTEN_AT, port)).map(drop);
         conn.write_all(if bound.is_ok() { b"bound" } else { b"in use" }).unwrap();
     });
     let got = vm(image(&reference("python")), &["python3", "-c", &server]);

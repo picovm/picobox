@@ -314,10 +314,13 @@ In scope (2026-11-12): daemons run for clients inside the
 environment, on loopback or Unix sockets (a mail system, sshd for git
 pushes, a web server the tests fetch from); and reaching them from the
 host
-as well: a guest's TCP listener
-is one on the host's 127.0.0.1 too, at the same port (a GUI through
-noVNC in the guest, a dev server, Jupyter; a port the host already uses
-stays the guest's alone), its connections inputs a journal records. A
+(opt-in
+per environment): inbound only for an environment started with
+`--addr`, on its own loopback address, where a guest's TCP listener is
+one on the host too, at the same port (a GUI through noVNC in the
+guest, a dev server, Jupyter; a port the host already uses there stays
+the guest's alone), its connections inputs a journal records; without
+it, an environment's servers are its own, so benchmark runs stay apart. A
 daemon runs between commands too: while the server waits for the
 next command, its timers take real time, as beside any wait for a host
 socket; with nothing in the background, the VM sleeps in one WAIT.

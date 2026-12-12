@@ -120,7 +120,8 @@ waits at the RECV, as before. A live environment stops after a RECV of
 stdin it responds to with -EAGAIN; poll says stdin is always readable (a known gap).
 Frames go back by RELEASE, a call of its own (a list of frame
 addresses, wherever they are), not with an input. A listen is a DIAL
-(`DIAL_LISTEN`: the host listens on its 127.0.0.1) and an accept a RECV
+(`DIAL_LISTEN`: the host listens at the environment's `--addr`, or
+answers `EACCES` without one) and an accept a RECV
 on it, whose response is the new channel and the peer, an input as any
 RECV's (`network.md`); a connection from the guest to its own listener
 stays in the guest.
@@ -137,7 +138,8 @@ variant per thing the VMM does, each field in range, which is all a
 take its fields and read the bytes no more): an
 op it knows, a SEND's sockaddr within its data, a RECV's most within the
 response, a WAIT's timeout and whole pairs (one at least), a DIAL's family an internet one, and a listen's
-address 127.0.0.1. Any other
+address 127.0.0.1 (the host binds the port at the environment's
+`--addr` in its place, so a guest names no other). Any other
 request ends the VM, with an error saying what it was.
 So a guest's request ends its VM, with an error, and never panics the
 VMM; the fuzzer holds it to that (below). A RELEASE's frames outside

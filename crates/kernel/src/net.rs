@@ -172,11 +172,13 @@ fn new_channel<T>(open: impl FnOnce(u32) -> Result<T>) -> Result<(Channel, T)> {
 
 /// A guest's TCP listener on the host's loopback too, at `at`: its
 /// channel, or none if the host can't listen there (a port the host has
-/// taken), the listener then the guest's alone; EMFILE past the VMM's
-/// most listeners.
+/// taken, logged), the listener then the guest's alone; none, unlogged,
+/// for a VM whose listeners are its own (EACCES: no `--addr`); EMFILE
+/// past the VMM's most listeners.
 pub fn listen(at: SocketAddr) -> Result<Option<Channel>> {
     match dial(DIAL_LISTEN, &socket::sockaddr(at)) {
         Err(EMFILE) => Err(EMFILE),
+        Err(EACCES) => Ok(None),
         listened => Ok(listened
             .inspect_err(|e| crate::missing!("a listen on the host's {at} (errno {e})"))
             .ok()),

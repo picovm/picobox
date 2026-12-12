@@ -312,8 +312,9 @@ fn a_ping_socket_is_icmp_only() {
     }
 }
 
-/// A listener: DIAL_LISTEN binds the port on the host's 127.0.0.1,
-/// a RECV on it accepts onto the channel its arg names, responding with
+/// A listener: with no address (no `--addr`) DIAL_LISTEN is
+/// EACCES; with one, it binds the port there, the kernel's 127.0.0.1
+/// replaced; a RECV on it accepts onto the channel its arg names, responding with
 /// that channel and the peer (-EAGAIN with none waiting, and the host's
 /// time only with one), the connection then a stream's channel; its
 /// HANGUP_CLOSE frees the port. A listen beyond 127.0.0.1, which the
@@ -323,9 +324,13 @@ fn a_listener_accepts_onto_a_new_channel() {
     let mut host = Live::new(Input(vec![], 0));
     let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let at = sockaddr_of(&format!("127.0.0.1:{port}"));
+    // No address (no `--addr`): the guest's listeners are its own.
+    assert_eq!(call(&mut host, DIAL, 4, 0, DIAL_LISTEN, &at).0, -libc::EACCES as i64);
+    let address = std::net::Ipv4Addr::new(127, 0, 9, 10);
+    host.net.listen_at = Some(address);
     assert_eq!(call(&mut host, DIAL, 4, 0, DIAL_LISTEN, &at), (0, 0, vec![]));
     assert_eq!(call(&mut host, RECV, 4, 5, 0, &[]), (-libc::EAGAIN as i64, 0, vec![]));
-    let mut client = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let mut client = std::net::TcpStream::connect((address, port)).unwrap();
     let (result, time, peer) = call(&mut host, RECV, 4, 5, 0, &[]);
     let local = client.local_addr().unwrap().to_string();
     assert_eq!((result, &peer[..16]), (5, &sockaddr_of(&local)[..]));
@@ -335,7 +340,7 @@ fn a_listener_accepts_onto_a_new_channel() {
     client.read_exact(&mut hi).unwrap();
     assert_eq!(&hi, b"hi");
     assert_eq!(call(&mut host, HANGUP, 4, 0, HANGUP_CLOSE, &[]).0, 0);
-    TcpListener::bind(("127.0.0.1", port)).expect("the port freed");
+    TcpListener::bind((address, port)).expect("the port freed");
     let mut request = [&[0; REQUEST_HEAD][..], &sockaddr_of(&format!("0.0.0.0:{port}"))].concat();
     write_head(&mut request, Request { op: DIAL, channel: 6, arg: 0, flags: DIAL_LISTEN });
     assert!(parse(&request).is_err_and(|e| e.contains("never makes")));
@@ -346,6 +351,7 @@ fn a_listener_accepts_onto_a_new_channel() {
 #[test]
 fn at_most_64_listeners() {
     let mut host = Live::new(Input(vec![], 0));
+    host.net.listen_at = Some(std::net::Ipv4Addr::new(127, 0, 9, 11));
     let mut listen =
         |channel| call(&mut host, DIAL, channel, 0, DIAL_LISTEN, &sockaddr_of("127.0.0.1:0")).0;
     assert!((4..68).all(|channel| listen(channel) == 0));

@@ -21,7 +21,7 @@ use alloc::rc::{Rc, Weak};
 use alloc::vec::Vec;
 use core::cell::RefCell;
 use core::mem::offset_of;
-use core::net::{IpAddr, Ipv4Addr, SocketAddr};
+use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use core::ops::Range;
 use kernook_abi::*;
 use linux_raw_sys::errno::*;
@@ -319,6 +319,10 @@ pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
         return Ok(0);
     }
     let State::Host(host) = &mut s.state else { unreachable!("an internet socket not the host's") };
+    // A stream to one of our own addresses with no listener here goes to
+    // the host's loopback, never to an environment's address in 127/8
+    // (`nook run -d --addr`), where its listeners are.
+    let at = if s.ty == SOCK_STREAM && is_own_addr(at) { host_loopback(at) } else { at };
     host.connect(s.family, at, nonblock)
 }
 
@@ -1020,6 +1024,19 @@ fn is_family(addr: &[u8], family: u32) -> bool {
 fn is_own_addr(at: SocketAddr) -> bool {
     let ip = at.ip().to_canonical();
     ip.is_loopback() || ip.is_unspecified() || ip == GUEST_IP
+}
+
+/// The host's loopback in `at`'s form, at its port: 127.0.0.1 (IPv4, or
+/// IPv4-mapped), or ::1.
+fn host_loopback(at: SocketAddr) -> SocketAddr {
+    let ip: IpAddr = match at {
+        SocketAddr::V4(_) => Ipv4Addr::LOCALHOST.into(),
+        SocketAddr::V6(v6) if v6.ip().to_ipv4_mapped().is_some() => {
+            Ipv4Addr::LOCALHOST.to_ipv6_mapped().into()
+        }
+        SocketAddr::V6(_) => Ipv6Addr::LOCALHOST.into(),
+    };
+    SocketAddr::new(ip, at.port())
 }
 
 /// Any internet address of `family`, port 0.

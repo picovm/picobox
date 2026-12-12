@@ -66,13 +66,13 @@ and start it
 docker build -t localhost/kernook/wine-gui wine-gui
 mkdir ~/wine-gui && docker save --platform linux/amd64 localhost/kernook/wine-gui | tar -x -C ~/wine-gui
 nook load ~/wine-gui localhost/kernook/wine-gui && rm -r ~/wine-gui
-id=$(nook run -d localhost/kernook/wine-gui)     # nook stop $id ends it
+id=$(nook run -d --addr 127.0.6.80 localhost/kernook/wine-gui)   # nook stop $id ends it
 password=$(tr -dc A-Za-z0-9 < /dev/urandom | head -c 8)   # the host's randomness
 echo -n $password | nook exec -i $id sh -c 'cat > /root/vnc-password'
 echo $password                                   # noVNC asks for it
 ```
 
-then on your laptop `ssh -L 6080:127.0.0.1:6080 <dev machine>`, open
+then on your laptop `ssh -L 6080:127.0.6.80:6080 <dev machine>`, open
 http://localhost:6080/vnc.html, and give it the password. It comes from
 the host: a guest's randomness is its run's seed, so a secret made
 inside it is predictable ([`docs/running.md`](docs/running.md), "Seeing a
@@ -112,7 +112,9 @@ nook replay j.nook                                               # 42 again, wit
 
 A program has the network: its sockets are host sockets, reaching
 wherever the host's do (its localhost is its own, until no listener of
-its own takes a port). A recorded run replays offline.
+its own takes a port: then the host's 127.0.0.1). Its servers are its
+own, unless `nook run -d --addr 127.x.y.z` puts them on the host at
+that address. A recorded run replays offline.
 
 ```sh
 url='https://www.random.org/integers/?num=1&min=1&max=1000000&col=1&base=10&format=plain'

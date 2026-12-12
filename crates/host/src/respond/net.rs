@@ -13,6 +13,7 @@ use kernook_abi::*;
 use kernook_vmm::Call;
 use std::collections::BTreeMap;
 use std::io;
+use std::net::Ipv4Addr;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::time::Instant;
 
@@ -21,6 +22,10 @@ use std::time::Instant;
 #[derive(Default)]
 pub struct Net {
     channels: BTreeMap<u32, Dialed>,
+    /// Where the guest's listeners are on the host, if anywhere: the
+    /// address `nook run -d --addr` gave, in 127/8 (none: its servers are
+    /// its own, a listen's DIAL EACCES).
+    pub listen_at: Option<Ipv4Addr>,
 }
 
 /// A dialed channel: its socket; an epoll of it alone, edge-triggered,
@@ -104,11 +109,14 @@ impl Net {
         self.watch(channel, socket, if datagram { Kind::Datagram } else { Kind::Stream })
     }
 
-    /// On `channel`, a TCP listener at the sockaddr_in `at` (the guest's
-    /// port, on the host's 127.0.0.1), non-blocking: a RECV accepts. SO_REUSEADDR,
-    /// as servers set it, so a guest's server listening again binds past
-    /// its old connections' TIME_WAIT.
+    /// On `channel`, a TCP listener at the sockaddr_in `at`'s port, on
+    /// `listen_at` (the kernel's 127.0.0.1 replaced), non-blocking: a RECV
+    /// accepts. SO_REUSEADDR, as servers set it, so a guest's server
+    /// listening again binds past its old connections' TIME_WAIT.
     fn listen(&mut self, channel: u32, at: &[u8]) -> Result<(), i64> {
+        let address = self.listen_at.ok_or(-libc::EACCES as i64)?;
+        let mut at = at.to_vec();
+        at[4..8].copy_from_slice(&address.octets());
         let listeners = self.channels.values().filter(|d| d.kind == Kind::Listener).count();
         if listeners == MAX_LISTENERS {
             return Err(-libc::EMFILE as i64);

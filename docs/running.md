@@ -313,18 +313,25 @@ a large journal); what comes out is output, not kept.
 
 A GUI program's display lives in the guest: an X server (Xvfb), a VNC
 server on it, and noVNC serving that to a browser, all inside the
-environment. noVNC listens in the guest, and a guest's TCP listener is
-also one on the host's 127.0.0.1 (`network.md`), so from a laptop
-`ssh -L 6080:127.0.0.1:6080 <dev machine>` and
-http://localhost:6080/vnc.html show it. The benchmarks' wine-gui is such an
-image, Notepad++ under Wine (the README's commands build, load, and run
-it with `nook run -d`). Its command starts Xvfb, waits until it takes
+environment. noVNC listens in the guest, and in an environment started
+with `nook run -d --addr 127.0.6.80` a guest's TCP listener is also one
+on the host at that address (`network.md`), so from a laptop `ssh -L
+6080:127.0.6.80:6080 <dev machine>` and http://localhost:6080/vnc.html
+show it. Without `--addr` an environment's servers are its own: no
+host listeners, so benchmark runs stay apart. The address is in 127/8
+but not 127.0.0.0/24 (127.0.0.1 is where a guest's connects to its own
+loopback go when nothing inside listens, and the host's services are),
+and no other live environment's (`env::hold_address` holds it, by a UDP
+socket bound at its port 65535); a branch doesn't keep it.
+the Wine image is such an image, Notepad++ under Wine (the README's
+commands build, load, and run it with `nook run -d --addr`). Its command starts Xvfb, waits until it takes
 connections (Notepad++ started before that exits, "nodrv_CreateWindow"),
 then openbox, `x11vnc -noshm -localhost -rfbauth`, websockify on
 0.0.0.0:6080, and Notepad++. Every guest listener is on the host's
-loopback, where any local user can reach it: x11vnc's `-localhost`
-keeps it to the guest's loopback, but that listen is the host's too, so
-its 5900 is on the host's loopback beside noVNC's 6080. So the VNC server takes a password, which the host writes into the guest's `/root/vnc-password`
+loopback at the environment's address, where any local user can reach
+it: x11vnc's `-localhost` keeps it to the guest's loopback, but that
+listen is the host's too, so its 5900 is reached there beside noVNC's
+6080. So the VNC server takes a password, which the host writes into the guest's `/root/vnc-password`
 (`nook exec -i`); x11vnc starts once it is there. A guest's randomness
 comes from its run's seed (`time.md`), so a secret made inside a guest
 (a key, a token, a password) is predictable to whoever knows or guesses
@@ -338,7 +345,8 @@ seconds; with openbox a key reaches the window in about 25 ms
 a benchmark image is a Linux desktop the same way: Xfce 4.18 (its
 session, xfwm4, the panel, xfdesktop, on a D-Bus session bus) and
 Firefox ESR opening a local page, then a site, run with `-m 4g` and
-otherwise started as `wine-gui` is. The desktop, the pages, and typing
+otherwise started as `wine-gui` is (its own `--addr`, another than
+wine-gui's if both run). The desktop, the pages, and typing
 and clicks through VNC are as under docker, the captures the same pixels
 but a scrollbar's (2026-11-14), with no kernel change. xfwm4 runs
 without its compositor: one coming up after Firefox's window has Firefox

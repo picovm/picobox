@@ -217,10 +217,16 @@ pub fn record(
     log: bool,
 ) -> ((Outcome, String), Vec<u8>) {
     let mut journal = Vec::new();
-    let record = Record::new(Live::new(host), &mut journal, header).unwrap();
+    let mut live = Live::new(host);
+    live.net.listen_at = Some(LISTEN_AT);
+    let record = Record::new(live, &mut journal, header).unwrap();
     let finish = |record: Record<Live<Captured>, _>, _: &Exit| record.finish().map(|l| l.source);
     (run_on(image, &header.run, log, record, finish), journal)
 }
+
+/// Where the tests' VMs' servers are on the host (as `nook run -d --addr`
+/// gives an environment one).
+pub const LISTEN_AT: std::net::Ipv4Addr = std::net::Ipv4Addr::new(127, 0, 9, 9);
 
 /// Replay `journal` on `image`: the outcome, and the kernel's log.
 pub fn replay(image: &[Layer], journal: &[u8], log: bool) -> (Outcome, String) {

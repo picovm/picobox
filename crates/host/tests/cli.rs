@@ -1098,3 +1098,95 @@ fn journals_and_checkpoints_are_private() {
     std::fs::remove_dir_all(&dir).unwrap();
     assert_eq!(modes, [0o600; 3]);
 }
+
+/// Inbound is opt-in: an environment's servers are reached from the
+/// host only at the address `nook run -d --addr` gave it, none without one
+/// (benchmark runs isolated); two on one port at different addresses each
+/// reach only their own, and a connect to localhost with no listener inside
+/// goes to the host's 127.0.0.1, never another's. An address outside 127/8,
+/// in 127.0.0.0/24, or another live environment's is refused.
+#[test]
+fn inbound_only_at_an_environments_own_addr() {
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let pid = std::process::id();
+    let (a_at, b_at) =
+        (format!("127.0.{}.1", pid % 200 + 20), format!("127.0.{}.2", pid % 200 + 20));
+    let start = |name: &str, addr: Option<&str>| {
+        let id = format!("{name}-{pid}");
+        let addr = addr.map_or(vec![], |a| vec!["--addr", a]);
+        let image = pinned("python");
+        let args = [&["run", "-d", "--name", &id][..], &addr, &[&image]].concat();
+        let out = nook_command().args(args).output().unwrap();
+        (id, out.status.success(), String::from_utf8(out.stderr).unwrap())
+    };
+    let exec = |id: &str, args: &[&str]| {
+        let mut timeout = Command::new("timeout");
+        timeout.args(["30", env!("CARGO_BIN_EXE_nook"), "exec", id]).args(args);
+        String::from_utf8(timeout.output().unwrap().stdout).unwrap()
+    };
+    let serve = |id: &str| {
+        let server = format!(
+            "import socket
+l = socket.create_server(('', {port}))
+while True:
+    c, _ = l.accept(); c.sendall(b'{id}'); c.close()"
+        );
+        exec(id, &["sh", "-c", "python3 -c \"$1\" >/dev/null 2>&1 &", "sh", &server]);
+    };
+    let fetch = |at: &str, wait: bool| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            match std::net::TcpStream::connect((at, port)) {
+                Ok(mut conn) => {
+                    let mut name = String::new();
+                    io::Read::read_to_string(&mut conn, &mut name).unwrap();
+                    return name;
+                }
+                Err(_) if wait && std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(50))
+                }
+                Err(e) => return e.kind().to_string(),
+            }
+        }
+    };
+    let (none, ..) = start("inbound-none", None);
+    let (a, a_ok, _) = start("inbound-a", Some(&a_at));
+    let (b, b_ok, _) = start("inbound-b", Some(&b_at));
+    let refused = [&a_at, "127.0.0.9", "10.0.0.1", "nonsense"].map(|addr| {
+        let (id, ok, why) = start("inbound-refused", Some(addr));
+        nook(&["rm", "-f", &id]);
+        (ok, why.contains(addr))
+    });
+    serve(&none);
+    serve(&b);
+    // The guest's own server answers inside; nothing of it on the host.
+    let inside = exec(
+        &none,
+        &[
+            "python3",
+            "-c",
+            &format!(
+                "import socket; print(socket.create_connection(('127.0.0.1', {port})).recv(99).decode())"
+            ),
+        ],
+    );
+    let reach = format!(
+        "import socket
+for at in ('127.0.0.1', '{b_at}'):
+    try: print(socket.create_connection((at, {port}), timeout=5).recv(100))
+    except OSError as e: print(type(e).__name__)"
+    );
+    let from_a = exec(&a, &["python3", "-c", &reach]);
+    serve(&a);
+    let (at_a, at_b) = (fetch(&a_at, true), fetch(&b_at, true));
+    let at_localhost = fetch("127.0.0.1", false);
+    for id in [&none, &a, &b] {
+        nook(&["rm", "-f", id]);
+    }
+    assert!(a_ok && b_ok);
+    assert_eq!(refused, [(false, true); 4]);
+    assert_eq!(inside.trim(), none);
+    assert_eq!(at_localhost, "connection refused");
+    assert_eq!(from_a, "ConnectionRefusedError\nConnectionRefusedError\n");
+    assert_eq!((at_a, at_b), (a, b));
+}
