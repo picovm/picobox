@@ -193,11 +193,17 @@ impl Env {
         py.detach(|| self.env.checkpoint(&path)).map_err(ended)
     }
 
-    /// End the environment, its command with it.
+    /// End the environment, its command with it. A stop that fails still
+    /// ends and reaps the server this process started: gone already, killed
+    /// as it didn't take the stop, or failed as it stopped, it has ended or
+    /// is ending; one the request never reached is killed.
     fn stop(&self, py: Python<'_>) -> PyResult<()> {
-        py.detach(|| self.env.stop()).map_err(ended)?;
+        let stopped = py.detach(|| self.env.stop());
+        if stopped.is_err() {
+            py.detach(|| self.kill());
+        }
         py.detach(|| self.reap());
-        Ok(())
+        stopped.map_err(ended)
     }
 
     fn __enter__(slf: Py<Self>) -> Py<Self> {
@@ -231,6 +237,14 @@ impl Env {
     fn server_pid(&self) -> Option<u32> {
         let server = self.server.lock().unwrap_or_else(PoisonError::into_inner);
         server.as_ref().map(Child::id)
+    }
+
+    /// Kill the `pbox` this process started, if any and not yet reaped.
+    fn kill(&self) {
+        let mut server = self.server.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(server) = server.as_mut() {
+            let _ = server.kill();
+        }
     }
 
     /// Wait for the `pbox` this process started, if any, once it has ended.

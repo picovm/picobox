@@ -242,6 +242,40 @@ time.sleep(600)
     }
 }
 
+/// An environment stopped through another handle (`Env.open`), then by
+/// the Env that started it: that stop raises, as the environment is gone,
+/// and its server, this process's child, is reaped all the same, not left
+/// a zombie (it was, to the process's end: a benchmark's pbox.py met one,
+/// 2026-11-18).
+#[test]
+fn a_failed_stop_reaps_its_server() {
+    let script = r#"
+import sys, time, picobox
+env = picobox.run(sys.argv[1])
+pid = next(s["pid"] for s in picobox.list() if s["name"] == env.name)
+picobox.Env.open(env.name).stop()
+try:
+    env.stop()
+    raise AssertionError("a stopped environment's stop succeeded")
+except picobox.Error:
+    pass
+def state():
+    try:
+        with open(f"/proc/{pid}/stat") as stat:
+            return stat.read().rsplit(") ", 1)[1][0]
+    except FileNotFoundError:
+        return "gone"
+# Its exit may come after the stop's answer: a zombie then, unless reaped.
+deadline = time.monotonic() + 10
+while state() not in ["Z", "gone"] and time.monotonic() < deadline:
+    time.sleep(0.01)
+print(state())
+"#;
+    let ran = python().args(["-c", script, &reference("busybox")]).output().unwrap();
+    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+    assert_eq!(String::from_utf8_lossy(&ran.stdout).trim(), "gone", "the server's state");
+}
+
 /// Servers the test started, killed if still running when it ends (by a
 /// failure: a server that outlived its starter).
 struct Killing(Vec<String>);
