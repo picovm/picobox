@@ -139,9 +139,9 @@ same name. There is no restore in place (Snapshot's branch, below).
 `nook branch <id>` copies a live environment between commands: the copy is a
 new environment, with a new id and socket, in the state the original was
 in, and the two go on apart. The environment stops at the server's read
-of its next command: its `Server` answers it -EAGAIN, nothing yet, and
+of its next command: its `Server` responds to it with -EAGAIN, nothing yet, and
 stops the VM (`read`'s `None`), so each side goes on waiting for a
-command, the journal holding that answer as any.
+command, the journal holding that response as any.
 Asked for while a busy job runs, the request wakes the server's read at
 the next look, as a command does (above), and the read runs once the
 threads ahead of it have had their turns: up to a slice of 1,000
@@ -152,11 +152,11 @@ to the process that made it, so the copy makes its own KVM VM over that
 RAM and a vCPU in the original's state (`State::resume`): registers,
 segment and control registers, the `xsave` area, XCR0, and the syscall
 MSRs. They are read after one more `KVM_RUN` with
-`immediate_exit`, which completes the answered RECV's `out` first.
+`immediate_exit`, which first completes the `out` of the RECV just responded to.
 
 What lives outside the VM is the copy's to sort out. Host sockets stay
 the original's, since a connection can't be in two places: the copy's
-`Net` answers `ECONNRESET` for them, and a wait finds them ready at once.
+`Net` responds with `ECONNRESET` for them, and a wait finds them ready at once.
 This is decided (2026-10-20), and it is what every
 other branching or snapshot system does (Firecracker, E2B, and Modal drop
 connections; DMTCP checkpoints both ends; related work): a program
@@ -169,10 +169,10 @@ record at a time, so the copy has all of it. The original takes its
 length at the stop (`so_far`), and the copy copies that much once its
 socket is bound (`own`), so a copy that fails before it serves leaves no
 journal. A recorded environment can also be branched
-after it is gone, from its journal at any answer (`nook branch
-<journal> --at <n>`, `journals.md`): n counts answers, and a harness
+after it is gone, from its journal at any response (`nook branch
+<journal> --at <n>`, `journals.md`): n counts responses, and a harness
 reads its position after a command from the journal's file
-(`journal::answers`); `nook journal <journal>` lists each command and
+(`journal::responses`); `nook journal <journal>` lists each command and
 download with its position, to pick one.
 
 Costs (the benchmarks; the numbers are in the measurements, A
@@ -269,7 +269,7 @@ call: no versions between our own components, so one from another build
 may misbehave), and nothing calls `fsync`.
 
 Writing: an environment stops as for a snapshot, and its child writes
-the checkpoint to the client and exits (`answer`, which a branch's and a
+the checkpoint to the client and exits (`respond`, which a branch's and a
 snapshot's child go through too), so the environment
 goes on after the ~1 ms a snapshot takes; a snapshot forks such a child
 for each (`keep`). The child finds the pages with `PAGEMAP_SCAN` (Linux

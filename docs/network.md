@@ -6,7 +6,7 @@ the protocol.
 Loopback stays inside the guest. The guest reaches wherever the host
 does, as a container does.
 
-## How it works (`socket.rs`, `net.rs`; the host's `crates/host/src/answer/net.rs`)
+## How it works (`socket.rs`, `net.rs`; the host's `crates/host/src/respond/net.rs`)
 
 A socket is in one of six states (`socket.rs`'s `State`), and each socket
 call matches on it:
@@ -24,7 +24,7 @@ call matches on it:
   starts, in a phase of its own, each holding only what it has: a stream
   `Unconnected`, then `Connecting` (a channel and the peer, the outcome
   not yet told to the program), then `Connected`, or `Failed` (the
-  channel kept, the host's socket answering the reads, writes, and polls,
+  channel kept, the host's socket responding to the reads, writes, and polls,
   no peer, until a connect again dials anew); a datagram socket one
   `Datagram` phase, a channel once it sends or connects (let go when a
   branch's copy loses it) and a peer once connected, each without the
@@ -61,7 +61,7 @@ it away (an RL episode that must repeat exactly replays its journal, or
 uses no network). The calls are `vmm.md`'s: a connection is a channel
 the kernel numbers and DIALs, its bytes go out by SEND and come in by
 RECV, a WAIT says which are ready, and HANGUP ends it. Each socket call
-is a call on its channel, answered at once from the host's socket (only
+is a call on its channel, responded to at once from the host's socket (only
 a WAIT waits), whose
 buffers hold the bytes both ways and do the flow control: the kernel
 keeps no bytes, and a send takes what the host's socket takes now, at
@@ -95,14 +95,14 @@ while each part came full. Each arrival is
 a new edge for EPOLLET, as on Linux, read dry or not (mio registers
 every socket `EPOLLIN|EPOLLOUT|EPOLLET`): a poll can't see more bytes
 come to a socket readable already, so the VMM watches each host socket
-in an epoll of its own, edge-triggered, and a WAIT answers `EDGE` for a
+in an epoll of its own, edge-triggered, and a WAIT responds with `EDGE` for a
 channel that had one (bytes, a datagram, room to send, an error) since
-a WAIT last answered it so. The kernel keeps the wake count at a
+a WAIT last responded so for it. The kernel keeps the wake count at a
 channel's last edge, moving it then (a thread may wait for that edge),
 and an EPOLLET entry on a host socket reports it again once that moved
 (`poll.rs`; other files share the wake count); an entry ready but
 reported waits for the next `EDGE` alone, a hangup not ending its wait.
-It is an answer like any other, journaled, so a replay has the same
+It is a response like any other, journaled, so a replay has the same
 edges. A connection's error comes after the bytes before it, once, as
 the host's socket gives it (one the stream's loop met after bytes is
 kept for the next receive): then reads find the end and sends `EPIPE`.
@@ -126,7 +126,7 @@ kernel heap at every call.
 The kernel keeps what programs see: the fd, the addresses, and, for
 readiness, a WAIT that doesn't wait, one for all the host channels a
 poll, select, or epoll_wait looks at (`ask`), each socket's `ready`
-taking its answer: a WAIT each was a VM exit per socket per retried
+taking its response: a WAIT each was a VM exit per socket per retried
 poll (the measurements, "An idle Chrome"). What a syscall found not ready (a
 poll, or a receive, send, or connect that would block) is what its
 thread waits on while it blocks, and the VMM waits for what the blocked
@@ -266,7 +266,7 @@ when to run it).
 
 Open connections are host state, outside the VM: they won't survive a
 branch of the VM (in the copy, a call on each channel is `ECONNRESET`,
-and WAIT answers at once that it is ready for what it awaits, an `EDGE`
+and WAIT responds at once that it is ready for what it awaits, an `EDGE`
 too, and `POLLNVAL` (gone, for the kernel), so the program's next call
 finds the error: a
 connect still going on fails with it, an EPOLLET reader that had left

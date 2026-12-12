@@ -423,22 +423,26 @@ impl host::Host for Idle {
     fn output(&mut self, channel: u32, bytes: &[u8]) -> std::io::Result<()> {
         self.0.output(channel, bytes)
     }
-    fn answer(&mut self, call: host::Call, answer: &mut [u8]) -> std::io::Result<host::Reply> {
+    fn respond(
+        &mut self,
+        call: host::Call,
+        response: &mut [u8],
+    ) -> std::io::Result<(usize, host::Then)> {
         use kernook_abi::*;
         let pausing = self.0.source.input.front() == Some(&None);
         match call {
             host::Call::Stdin(_) if pausing && !std::mem::replace(&mut self.1, true) => {
-                write_answer(answer, -(libc::EAGAIN as i64), 0);
-                Ok(host::Reply::Bytes(ANSWER_HEAD))
+                write_response(response, -(libc::EAGAIN as i64), 0);
+                Ok((RESPONSE_HEAD, host::Then::Run))
             }
             host::Call::Wait { timeout, listed } if timeout != FOREVER => {
                 // Each channel listed ready for nothing.
                 let ready = listed.len() * 4;
-                answer[ANSWER_HEAD..][..ready].fill(0);
-                write_answer(answer, timeout as i64, 0);
-                Ok(host::Reply::Bytes(ANSWER_HEAD + ready))
+                response[RESPONSE_HEAD..][..ready].fill(0);
+                write_response(response, timeout as i64, 0);
+                Ok((RESPONSE_HEAD + ready, host::Then::Run))
             }
-            call => self.0.answer(call, answer),
+            call => self.0.respond(call, response),
         }
     }
 }

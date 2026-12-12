@@ -35,7 +35,7 @@ impl Profile {
     }
 
     /// Sample `vm`, which a SIGPROF stopped (`Ran::Signal`; one that came
-    /// while the host answered a call ends the next KVM_RUN at once: the
+    /// while the host responded to a call ends the next KVM_RUN at once: the
     /// call's site has the host's time), and take the signal, pending
     /// again under the thread's mask: where the guest is (`walk`).
     pub fn sample(&mut self, vm: &Vm) -> io::Result<()> {

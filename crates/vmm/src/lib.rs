@@ -19,28 +19,29 @@ pub use kvm_bindings::kvm_regs;
 
 /// What the guest asks of the host while it runs: all of the boundary
 /// after boot. (A journal records a run by wrapping one, and a replay
-/// answers in its place.)
+/// responds in its place.)
 pub trait Host {
     /// What the guest sends out on `channel`: the program's output
     /// (STDOUT, fd 1), its errors (STDERR, fd 2), or kernel messages (LOG).
     fn output(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()>;
-    /// A call whose answer comes from outside the VM (all but output,
+    /// A call whose response comes from outside the VM (all but output,
     /// RELEASE, and EXIT), as `parse` made it: a live host's (the host
-    /// crate's `answer`), or a replay's from its journal. The answer goes
-    /// in `answer`, which holds the request as it came, so the answer's
+    /// crate's `respond`), or a replay's from its journal. The response goes
+    /// in `response`, which holds the request as it came, so the response's
     /// head keeps the request's op and channel where they are (and a
     /// host reads them there); returns its length, and whether the VM
     /// stops after it.
-    fn answer(&mut self, call: Call, answer: &mut [u8]) -> io::Result<Reply>;
+    fn respond(&mut self, call: Call, response: &mut [u8]) -> io::Result<(usize, Then)>;
 }
 
-/// What a `Host` gives a call: its answer's length, and whether the VM
-/// goes on or stops after it (for a branch or a snapshot). A VM stops only
-/// after an answer, so no call is ever in flight in a stopped one.
+/// Whether the VM goes on or stops after a `Host`'s response (for a branch
+/// or a snapshot), which `Host::respond` gives with the response's length.
+/// A VM stops only after a response, so no call is ever in flight in a
+/// stopped one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Reply {
-    Bytes(usize),
-    Stop(usize),
+pub enum Then {
+    Run,
+    Stop,
 }
 
 /// RFLAGS' resume flag: the instruction at rip runs without its breakpoint.
@@ -48,8 +49,8 @@ const RFLAGS_RF: u64 = 1 << 16;
 /// The debug exception's vector.
 const DEBUG_VECTOR: u8 = 1;
 
-/// How a run stopped: the guest ended, or the host stopped it after an
-/// answer (`run` goes on from there, and `save` reads it for a branch or
+/// How a run stopped: the guest ended, or the host stopped it after a
+/// response (`run` goes on from there, and `save` reads it for a branch or
 /// snapshot).
 #[derive(Debug, PartialEq, Eq)]
 pub enum Ran {
@@ -294,7 +295,7 @@ impl Vm {
 }
 
 /// The guest's hypercall, `port` its port write (the request's length),
-/// on its `memory` (`ram` of it RAM): answered (None), or the VM's end. A
+/// on its `memory` (`ram` of it RAM): responded to (None), or the VM's end. A
 /// function of the memory alone, so fuzz/ drives one with no KVM.
 pub fn hypercall(
     memory: &mut Mmap,
@@ -316,12 +317,12 @@ pub fn hypercall(
         Call::Exit(exit) => return Ok(Some(Ran::Exited(exit))),
         _ => {
             let request = request.to_vec();
-            let reply = host.answer(parse(&request)?, buf)?;
-            return Ok(matches!(reply, Reply::Stop(_)).then_some(Ran::Paused));
+            let (_, then) = host.respond(parse(&request)?, buf)?;
+            return Ok((then == Then::Stop).then_some(Ran::Paused));
         }
     };
     let buf = &mut memory.as_mut_slice()[HYPERCALL_BUF_ADDR as usize..];
-    write_answer(buf, taken as i64, 0);
+    write_response(buf, taken as i64, 0);
     Ok(None)
 }
 
@@ -332,7 +333,7 @@ fn kernel_slice(memory: &[u8], addr: u64, len: usize) -> Option<&[u8]> {
 }
 
 /// A guest's request, parsed, its fields in range: each a thing the VMM
-/// does. The calls a `Host` answers (`Host::answer`) are those but output,
+/// does. The calls a `Host` responds to (`Host::respond`) are those but output,
 /// RELEASE, and EXIT. `Stdin` is a RECV of stdin, at most its most; a
 /// `Dial` a connect, or a datagram socket, to the sockaddr `at` of
 /// `family`; a `DialAgain` a dialed stream's connect asked again (`at`
@@ -356,7 +357,7 @@ pub enum Call<'a> {
 
 /// `request` as a `Call`. The kernel is ours, but a program may have taken
 /// it over: a request the kernel never makes (an op it doesn't know, a
-/// SEND's sockaddr past its data, a RECV past the answer, a WAIT with no
+/// SEND's sockaddr past its data, a RECV past the response, a WAIT with no
 /// timeout, a DIAL of no internet family: the VMM makes only internet
 /// sockets, and the kernel checks a program's address first) ends the
 /// VM, with an error, before any of it is used; fuzz/ holds it to that.

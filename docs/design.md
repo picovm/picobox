@@ -32,7 +32,7 @@ Linux-compatible kernel written for this (its size held by
 hypercall: bytes on numbered channels, by seven synchronous calls. Inside, a run is deterministic: one vCPU, threads switching
 only at syscalls, virtual time, seeded randomness. Everything the run
 takes in from outside (stdin, the network, the host's time) comes in
-those calls' answers, so a journal of the answers replays the run
+those calls' responses, so a journal of the responses replays the run
 exactly. A live environment can be
 branched: the whole VM, copy-on-write, in milliseconds.
 
@@ -51,13 +51,13 @@ structures. So:
   randomness, hash seeds, addresses, temporary names, directory order,
   threads' interleaving, children's exit order); every test's run is
   also replayed from its journal and compared.
-- **A journal** is what came in (the calls' answers: stdin, the network,
+- **A journal** is what came in (the calls' responses: stdin, the network,
   the host's time) and the exit: a run's complete record, small, written
   at no cost per syscall.
 - **Fork** is a copy of guest RAM (the host's copy-on-write `fork(2)`)
   and of the registers: processes, open files, and the clock come along
   without being named.
-- **The security boundary** is that hypercall: the VMM answers its seven
+- **The security boundary** is that hypercall: the VMM responds to its seven
   calls and no other exit, bounds every number the guest gives before
   it addresses host memory, and makes only internet sockets (it reads a
   dial's family; the host's Linux reads the rest of each address, as the
@@ -146,19 +146,19 @@ interception.
   no address randomization; inode numbers, directory order, and page
   frames are allocated in a fixed order.
 - **Inputs are explicit.** Everything nondeterministic enters through
-  the VMM, in the calls' answers: stdin, the network's bytes and
+  the VMM, in the calls' responses: stdin, the network's bytes and
   readiness, and the host's time. Only one call waits (WAIT), for time
   to pass or for a host channel. A read of stdin with nothing read ahead
   asks the host for the next input (a RECV of stdin; `nook run -i`'s
-  host answers when input comes, the VM waiting); with none yet in a
+  host responds when input comes, the VM waiting); with none yet in a
   live environment (-EAGAIN), the thread waits as a host socket's reader does, other
   threads running, and the idle wait's WAIT awaits STDIN among the
   sockets. The guest has no preemption, so it takes an input only
-  at a kernel entry: where input arrives is a journaled answer at a
-  call, exact on replay with no count of work. A VM stops only after an
-  answer, so a stopped one has no call in flight and is its memory and
+  at a kernel entry: where input arrives is a journaled response at a
+  call, exact on replay with no count of work. A VM stops only after a
+  response, so a stopped one has no call in flight and is its memory and
   vCPU alone: a branch or a snapshot is taken after a read of stdin that
-  found nothing yet (-EAGAIN), and a replay can stop after any answer.
+  found nothing yet (-EAGAIN), and a replay can stop after any response.
   The guest is a function of the image, the command, and those inputs.
 
 What this costs: one core per environment, and preemption only at
@@ -172,11 +172,11 @@ of nondeterminism; but some things need real dates: a TLS certificate is
 valid from a date, apt rejects package lists signed "in the future", and
 cloud APIs reject requests whose clock is off. The resolution: everything
 that needs real time arrives over the network (or with stdin), so real
-time enters there and only there, in the calls' answers, journaled with
+time enters there and only there, in the calls' responses, journaled with
 what they bring. Inside, time is virtual: it advances as programs read it and jumps
 to the next deadline when every thread waits, so a `sleep` or a test's
 timeout costs nothing and durations repeat; the wall clock starts at the
-image's creation and only steps forward to the host's time an answer
+image's creation and only steps forward to the host's time a response
 carries (`time.md` has how).
 
 What this costs: CPU time is not counted, so a computation that doesn't
@@ -187,10 +187,10 @@ read the clock appears to take no time.
 A journal is the abi's messages to the guest, in order: the header (the
 image digest, then the boot block, abi's bytes: command, environment,
 directory, start time, seed), then each
-answer from outside (stdin and the network: all that comes in), as the
+response from outside (stdin and the network: all that comes in), as the
 guest got it; nothing from the guest, not even its exit. Output is not
 stored: replay produces it again. A replay checks that the run asks for
-exactly the answers recorded and then exits by itself, not what it asks
+exactly the responses recorded and then exits by itself, not what it asks
 or sends out (a later change removed the hashes that did), so a
 replay that diverged but asks as often passes; its exit code is its own
 result (`journals.md`).
@@ -213,8 +213,8 @@ but branches new environments in its state; to take back a step that
 failed or never ends, the snapshot taken before it is branched and the
 environment stopped (a new id: there is no restore in place). And because a
 run is a function of its image and its journal, a recorded environment
-branches at any answer after the fact, even once it is gone: `nook
-branch <journal> --at <n>` replays its first n answers and goes on live,
+branches at any response after the fact, even once it is gone: `nook
+branch <journal> --at <n>` replays its first n responses and goes on live,
 mid-command or between commands (`journals.md`). So a state is held in four forms: **live**, an
 environment running in its VM; a **snapshot**, its guest memory and vCPU
 kept in a process with no VM (fast, gone with that process); a
@@ -222,7 +222,7 @@ kept in a process with no VM (fast, gone with that process); a
 pages and the vCPU but not the image (a file, or anything holding a
 stream: it outlives the host and moves to another machine, which maps
 the image from its own store, `running.md`); and a **recording**, a
-journal and a position in it (any answer, at the cost of replaying to it). One command,
+journal and a position in it (any response, at the cost of replaying to it). One command,
 `nook branch`, makes a live environment from any of the four; `nook
 snapshot` makes a snapshot, `nook checkpoint` a checkpoint, and
 `--record` a recording. Snapshots
@@ -289,13 +289,13 @@ that runs untrusted code firewalls what it must).
 
 | Document | What | Code |
 |---|---|---|
-| `vmm.md` | the boundary: one hypercall and its seven calls, memory map, boot, what the profiler and the trace read | `crates/vmm`, `crates/abi`, `crates/host/src/answer` |
+| `vmm.md` | the boundary: one hypercall and its seven calls, memory map, boot, what the profiler and the trace read | `crates/vmm`, `crates/abi`, `crates/host/src/respond` |
 | `kernel.md` | how syscalls are answered; starting programs | `crates/kernel/src/main.rs`, `vmm.rs`, `exec.rs`, `arch.rs` |
 | `memory.md` | frames, address spaces, page faults, copy-on-write | `frame.rs`, `mm.rs`, `paging.rs` |
 | `processes.md` | threads, scheduling at syscalls, blocking, signals, ids | `proc.rs`, `sched.rs`, `signal.rs`, `arch.rs` |
 | `files.md` | the file tree over the image, fds, pipes, polling | `fs.rs`, `pseudo.rs`, `file.rs`, `fd.rs`, `pipe.rs`, `pty.rs`, `poll.rs` |
 | `time.md` | virtual time; real time from the network | `time.rs` |
-| `network.md` | sockets at the VMM, loopback, the host's addresses, DNS | `socket.rs`, `net.rs`, `crates/host/src/answer/net.rs` |
+| `network.md` | sockets at the VMM, loopback, the host's addresses, DNS | `socket.rs`, `net.rs`, `crates/host/src/respond/net.rs` |
 | `images.md` | pulling, converting layers, the image format | `crates/image`, `crates/host/src/{store,import}.rs` |
 | `journals.md` | record and replay | `crates/host/src/journal.rs` |
 | `running.md` | `nook run`, live environments, branches, snapshots, checkpoints | `crates/host` |

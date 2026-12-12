@@ -1,6 +1,6 @@
 # Journals: record and replay
 
-A journal holds what a run took in (the calls' answers that come from
+A journal holds what a run took in (the calls' responses that come from
 outside: stdin, the network, the host's time) and how it exited; since
 the guest is deterministic, that is enough to run it again, offline.
 
@@ -15,9 +15,9 @@ resolved from its config, the directory, the wall clock at boot, the
 random seed, `time.md`, and RAM's size; the metadata's place and the log
 level, which aren't the run's, as 0), read back by abi's decoder, so the
 journal has no encoding of its own (a checkpoint starts with the same
-record); then each answer from outside, as written into the
+record); then each response from outside, as written into the
 hypercall buffer, a length and the bytes (one kind for every call's,
-`Host::answer`'s, `vmm.md`: stdin's receive's, a connect's, send's,
+`Host::respond`'s, `vmm.md`: stdin's receive's, a connect's, send's,
 receive's, wait's, or hangup's result and bytes, and the host's time, 0
 where nothing came, `time.md`). Output, frames given back, the calls'
 requests, and the exit aren't recorded. It wraps the `Host`, so it sees
@@ -28,20 +28,20 @@ Without `--record`, `nook` records the run to nowhere, so both run the
 same code.
 
 `nook replay FILE` boots the same image and command at the same time,
-answers each such call from the journal in order, whatever it asks,
+responds to each such call from the journal in order, whatever it asks,
 dialing and sending nothing (so it runs offline), and checks what the
-journal can (`Replay`): that the guest asks for exactly the answers
+journal can (`Replay`): that the guest asks for exactly the responses
 recorded, then exits by itself:
 
-- a call when the journal has no answer left fails at once, "the
+- a call when the journal has no response left fails at once, "the
   program asked for input past its end";
-- a call other than the one the next answer names (each answer's head
+- a call other than the one the next response names (each response's head
   holds its call's op and channel) fails there, "position 2008: the run
-  asked RECV on 5, the recording answered WAIT on 0";
-- an exit while answers are left fails there, "the program exited
+  asked RECV on 5, the recording's response was WAIT on 0";
+- an exit while responses are left fails there, "the program exited
   early";
-- an answer longer than the call's buffer fails, "a smaller buffer";
-- a journal cut short inside an answer (a run killed as it wrote) fails
+- a response longer than the call's buffer fails, "a smaller buffer";
+- a journal cut short inside a response (a run killed as it wrote) fails
   where it ends.
 
 The exit code is the replay's own result (`nook replay` exits with it,
@@ -49,10 +49,10 @@ as `nook run` does); nothing in the journal is compared with it. Who
 needs the original's outcome compares it outside: the tests' `vm`
 compares the replay's output, exit, and log with the run's, and the benchmark harness
 replay` the trial's. A journal the harness ended (the run killed) looks
-like any other: its replay goes on past its last answer until the guest
+like any other: its replay goes on past its last response until the guest
 asks for one more, or, if it never does, until the benchmark harness's replay bound.
 
-Nothing else is compared. An answer goes to the next call only if that
+Nothing else is compared. A response goes to the next call only if that
 call is the one it names (its op and channel), and neither the request's
 arguments nor output is compared, so a replay that diverged (another
 kernel, a changed image, a bug) but makes the same calls on the same
@@ -86,16 +86,16 @@ start at the checkpoint, and nothing needed that.
 
 ## Positions, and branching a recording
 
-A position in a journal is a count of its answers: a VM stops only
-after an answer (`vmm.md`), so a replay can stop after any of them, at
+A position in a journal is a count of its responses: a VM stops only
+after a response (`vmm.md`), so a replay can stop after any of them, at
 whatever call that was, mid-command too. `nook branch <journal> --at
 <n>` (`branch_recording` in `main.rs`) starts a new environment as the
-recorded one was after its n-th answer: its VM replays the journal
-(`Replay::until`), stops after that answer, and from there serves as any
+recorded one was after its n-th response: its VM replays the journal
+(`Replay::until`), stops after that response, and from there serves as any
 environment does, journaling to `<journal>.<id>`: the recording up to
-there, then its own answers (`Record::continued`), so it replays from
+there, then its own responses (`Record::continued`), so it replays from
 the start and branches in turn. At 0 it boots and replays nothing.
-`journal::answers` counts a journal's whole answers, so a harness that
+`journal::responses` counts a journal's whole responses, so a harness that
 takes it after each command returns has the position after that
 command (the benchmark harness, the `cli` test). Replay waits for nothing
 recorded (a model's thinking, the network), so reaching a position
@@ -105,7 +105,7 @@ branch a call on one is `ECONNRESET`, as a branch's copy's are
 (`running.md`), and new ones take numbers the guest isn't using. The
 replay to the position is checked as any replay is (above): one that
 asks past the journal's end fails, and one that exits first is "no
-answer n"; one that diverged but asks as often reaches the position in
+response n"; one that diverged but asks as often reaches the position in
 another state, and the branch starts there unnoticed (a known gap; no
 state ids either).
 
@@ -113,17 +113,17 @@ state ids either).
 
 `nook journal FILE` (`journal::show`) reads a journal without a VM:
 the header (image, command, directory, RAM, boot time, seed), the
-totals (answers, the bytes they brought, the span of their host times),
+totals (responses, the bytes they brought, the span of their host times),
 then a line per thing a person recognizes, each at its position (the
-answers before it, what `--at` takes, so `nook branch FILE --at` that
+responses before it, what `--at` takes, so `nook branch FILE --at` that
 number starts just before it): stdin's inputs with their text (a live
 environment's commands), a stdin with none yet (where a stop or a wait
 came), stdin's end ("stdin closed"), a DIAL's result, and each run of
 reads on one dialed channel as one line (count, bytes, time). WAITs and
-other empty answers are left out. The bytes are the answers' data as
+other empty responses are left out. The bytes are the responses' data as
 the guest got it: a peek (`MSG_PEEK`) and the read after it both count,
 and a datagram's 28-byte sender before its bytes does too. `-v` shows
-them apart: every answer on its own line (a peek is one, the read after
+them apart: every response on its own line (a peek is one, the read after
 it another), with its position, seconds since the first host time (`-`
 for none), its call, its result (a datagram's bytes alone) and its
 length (with the sender), and its first 32 bytes escaped; `--from N --to

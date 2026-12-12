@@ -4,18 +4,18 @@
 //! (main.rs) runs them. The VMM (`kernook_vmm`) is ours alone: what its
 //! users need of it, we re-export.
 
-pub mod answer;
 pub mod checkpoint;
 pub mod env;
 mod import;
 pub mod journal;
 pub mod profile;
+pub mod respond;
 pub mod store;
 pub mod trace;
 
-pub use answer::{Live, Net, Source};
 use kernook_abi::*;
-pub use kernook_vmm::{Call, Exit, Host, Image, Mmap, Ran, Reply, State, Vm, parse};
+pub use kernook_vmm::{Call, Exit, Host, Image, Mmap, Ran, State, Then, Vm, parse};
+pub use respond::{Live, Net, Source};
 use std::error::Error;
 use std::fs::File;
 use std::io;

@@ -103,9 +103,13 @@ print(select.select(xs + fds[1:], [], [], 0)[0] == [xs[8], fds[1]])",
         fn output(&mut self, channel: u32, bytes: &[u8]) -> std::io::Result<()> {
             self.0.output(channel, bytes)
         }
-        fn answer(&mut self, call: host::Call, answer: &mut [u8]) -> std::io::Result<host::Reply> {
+        fn respond(
+            &mut self,
+            call: host::Call,
+            response: &mut [u8],
+        ) -> std::io::Result<(usize, host::Then)> {
             *self.1 += matches!(call, host::Call::Wait { .. }) as usize;
-            self.0.answer(call, answer)
+            self.0.respond(call, response)
         }
     }
     let reference = reference("python");

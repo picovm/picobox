@@ -29,9 +29,9 @@
 //! checkpoint, and `s` ends it. A checkpoint's child writes the snapshot
 //! it holds to the client and exits.
 
-use crate::answer::{Live, Net, Source};
 use crate::checkpoint;
 use crate::journal::Record;
+use crate::respond::{Live, Net, Source};
 use kernook_vmm::{Ran, Vm};
 use std::error::Error;
 use std::fs::{self, File};
@@ -296,8 +296,8 @@ pub fn serve(mut vm: Vm, mut host: Served, record: Option<String>) -> Result<(),
         let state = vm.save()?;
         match unsafe { libc::fork() } {
             -1 => return Err(io::Error::last_os_error().into()),
-            0 => answer(ask, vm.snapshot(state), host, from, path, client),
-            _ => drop(client), // theirs: the child answers
+            0 => respond(ask, vm.snapshot(state), host, from, path, client),
+            _ => drop(client), // theirs: the child responses
         }
     }
     let mut env = host.finish()?;
@@ -315,7 +315,7 @@ pub fn serve(mut vm: Vm, mut host: Served, record: Option<String>) -> Result<(),
 /// A paused VM's forked child: answers `ask` (`b` a copy, `k` a snapshot,
 /// `c` a checkpoint) and exits, never returning into the parent's code
 /// with its socket to remove.
-fn answer(
+fn respond(
     ask: u8,
     snapshot: kernook_vmm::State,
     host: Served,
@@ -440,7 +440,7 @@ fn keep(
                 let path = host.host().source.path.with_file_name(format!("{id}.sock"));
                 // The child answers (or fails to fork: nothing).
                 if unsafe { libc::fork() } == 0 {
-                    answer(ask, snapshot, host, from, path, client)
+                    respond(ask, snapshot, host, from, path, client)
                 }
             }
             b"s" => {

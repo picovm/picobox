@@ -102,7 +102,7 @@ as the run goes:
 | The file tree | `fs.rs` | the image's metadata, the root, its inodes looked up (`INODES`, off the heap, after the frame lists), the last image directories made (`RECENT`) and the hints of those none holds (`HINTS`) | boot; an inode goes with its last holder unless it changed (a directory's names or time too), a changed one's with its last name and holder |
 | `/proc` | `pseudo.rs` | its inode numbers and its own names | boot |
 | Sockets inside the guest | `socket.rs` | the bound sockets (`BOUND`: by family and port, a Unix one by inode), the next ephemeral port | boot; an entry goes with its socket (`Drop`) |
-| Host channels | `net.rs` | each dialed channel's last edge; the last WAIT's channels and answers | a channel at its hangup; the WAIT's lists at each WAIT |
+| Host channels | `net.rs` | each dialed channel's last edge; the last WAIT's channels and responses | a channel at its hangup; the WAIT's lists at each WAIT |
 | Clocks and randomness | `time.rs` | time since boot, the boot time, the two generators' states | boot; they only move on |
 | The VMM's side | `vmm.rs` | stdin read ahead, the log level, the hashes of what `missing` has logged | boot |
 | The CPU's tables | `arch.rs` | GDT, TSS, IDT | boot |
@@ -237,7 +237,7 @@ of `set_tid_address` (at exit), `CLONE_CHILD_SETTID`, and
 where nothing is absorbed, or ending the process or skipped rather than
 failing the syscall, so that no syscall that absorbed a fault ends its
 process. It reaches the
-VMM through `vmm.rs`: one call per VM exit, a request and its answer
+VMM through `vmm.rs`: one call per VM exit, a request and its response
 (`vmm::call`), and over them output, the run's end, the kernel's log,
 frames given back, waits (`vmm::wait`), and stdin, which
 `vmm::stdin_read` keeps ahead of the reads (a live environment's RECV finds none yet (-EAGAIN) and the reader waits in a WAIT, other threads running; only `nook run -i` has the

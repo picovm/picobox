@@ -351,7 +351,7 @@ fn recording_to_a_fifo(fifo: &str) -> (String, std::fs::File, Vec<u8>) {
     (id, pipe, journal)
 }
 
-/// Fill the empty FIFO `pipe` but for room for the WAIT's answer a stop
+/// Fill the empty FIFO `pipe` but for room for the WAIT's response a stop
 /// wakes (32 bytes), journaled before the stop is taken: the bytes put
 /// in. Whole pages, then all but 38 bytes of the last, which a write
 /// small enough fills up first.
@@ -370,7 +370,7 @@ fn mkfifo(path: &str) {
 }
 
 /// The journal `read` gives (into what it has read so far), once it is at
-/// the environment's first wait for a command (its last answer a RECV's
+/// the environment's first wait for a command (its last response a RECV's
 /// none yet, -EAGAIN, a 10 ms read bringing nothing more): then nothing
 /// more is written until a client asks.
 fn until_waiting(mut read: impl FnMut(&mut Vec<u8>)) -> Vec<u8> {
@@ -380,8 +380,8 @@ fn until_waiting(mut read: impl FnMut(&mut Vec<u8>)) -> Vec<u8> {
     let none_yet = -libc::EAGAIN as i64;
     let waiting = |journal: &[u8]| {
         host::journal::parse(journal).is_ok_and(|(_, records)| {
-            let answers = records_of(records);
-            answers.last().is_some_and(|(result, _)| *result == none_yet)
+            let responses = records_of(records);
+            responses.last().is_some_and(|(result, _)| *result == none_yet)
         })
     };
     while !(waiting(&journal) && before == Some(journal.len())) {
@@ -762,18 +762,18 @@ fn checkpoint_to_stdout_pipes_into_branch() {
     }
 }
 
-/// The answers `journal` holds so far: a position after the commands
+/// The responses `journal` holds so far: a position after the commands
 /// that have returned.
 fn position(journal: &str) -> usize {
     let bytes = std::fs::read(journal).unwrap();
-    host::journal::answers(host::journal::parse(&bytes).unwrap().1)
+    host::journal::responses(host::journal::parse(&bytes).unwrap().1)
 }
 
 /// A recorded environment branched at a position (`nook branch <journal>
 /// --at <n>`): after the first of two commands, the branch has what that
 /// one left and goes on apart, and its journal replays the recording's
 /// first command and its own, and branches in turn; at 0, it is as it
-/// started; past the last answer, or past any, there is no such answer;
+/// started; past the last response, or past any, there is no such response;
 /// and a run's journal, not an environment's, can't be branched.
 #[test]
 fn branch_a_recording() {
@@ -796,7 +796,7 @@ fn branch_a_recording() {
     let replayed = String::from_utf8(replay.stdout).unwrap();
     assert!(replayed.contains("one\n") && replayed.contains("one\nthree\n"), "{replayed}");
     assert!(!replayed.contains("two"), "{replayed}");
-    // The branch's journal counts its answers on from the recording's.
+    // The branch's journal counts its responses on from the recording's.
     let again = nook(&["branch", &branched, "--at", &three]);
     let again = again.trim();
     assert_eq!(nook(&["exec", again, "cat", "/f"]), "one\nthree\n");
@@ -810,9 +810,9 @@ fn branch_a_recording() {
     let past = nook_command().args(["branch", &journal, "--at", &past]).output().unwrap();
     assert!(!past.status.success());
     let why = String::from_utf8_lossy(&past.stderr);
-    assert!(why.contains("no answer"), "{why}");
+    assert!(why.contains("no response"), "{why}");
     let huge = nook_command().args(["branch", &journal, "--at", &usize::MAX.to_string()]).output();
-    assert!(String::from_utf8_lossy(&huge.unwrap().stderr).contains("no answer"));
+    assert!(String::from_utf8_lossy(&huge.unwrap().stderr).contains("no response"));
     // A run's journal, not an environment's, can't be branched.
     let run = format!("{journal}.run");
     nook(&["run", "--record", &run, &pinned("busybox"), "echo", "hi"]);
@@ -850,22 +850,22 @@ fn stdin_read_ahead() {
     assert!(reads < 10, "{reads} reads of the host");
 }
 
-/// The answers after a journal's header, each from outside (here a read
-/// of the host's stdin): its result and its data, past the answer's head.
+/// The responses after a journal's header, each from outside (here a read
+/// of the host's stdin): its result and its data, past the response's head.
 fn records(journal: &[u8]) -> Vec<(i64, Vec<u8>)> {
     records_of(host::journal::parse(journal).unwrap().1)
 }
 
-/// `records`' answers in a journal's answers, the whole ones.
+/// `records`' responses in a journal's responses, the whole ones.
 fn records_of(mut records: &[u8]) -> Vec<(i64, Vec<u8>)> {
-    let mut answers = Vec::new();
+    let mut responses = Vec::new();
     while let Some((len, rest)) = records.split_first_chunk() {
-        let Some(answer) = rest.get(..u32::from_le_bytes(*len) as usize) else { break };
-        let kernook_abi::Answer { result, .. } = kernook_abi::read_head(answer);
-        answers.push((result, answer[kernook_abi::ANSWER_HEAD..].to_vec()));
-        records = &rest[answer.len()..];
+        let Some(response) = rest.get(..u32::from_le_bytes(*len) as usize) else { break };
+        let kernook_abi::Response { result, .. } = kernook_abi::read_head(response);
+        responses.push((result, response[kernook_abi::RESPONSE_HEAD..].to_vec()));
+        records = &rest[response.len()..];
     }
-    answers
+    responses
 }
 
 /// An input is one call, so one record, its bytes: `cat` of one line

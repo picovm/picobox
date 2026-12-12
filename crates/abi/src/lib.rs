@@ -28,7 +28,7 @@
 //! The guest and the host exchange bytes on numbered channels, by seven
 //! calls (docs/vmm.md), each synchronous: the request in HYPERCALL_BUF_ADDR, a
 //! `Request` head (op, channel, arg, flags: four u32s) then the op's
-//! data; the answer in the same place, an `Answer` head (the request's op
+//! data; the response in the same place, a `Response` head (the request's op
 //! and channel, kept where they were; the result, an i64 count or -errno;
 //! the host's time, a u64) then the op's data. WAIT waits, for time to
 //! pass or for a channel (STDIN's input too), and so does a RECV of STDIN
@@ -41,7 +41,7 @@
 //!                   choice; flags: DIAL_STREAM (TCP) or DIAL_DATAGRAM
 //!                   (UDP); data: a sockaddr, the peer (a datagram
 //!                   channel's: its family alone, a u16)
-//!          answer   result: 0 (a stream's connect goes on in the
+//!          response result: 0 (a stream's connect goes on in the
 //!                   background), or -errno (no channel then); data: -
 //!          again    flags DIAL_AGAIN, on a stream dialed; data: the
 //!                   peer again; result: how its connect goes, as
@@ -51,17 +51,17 @@
 //!                   the destination sockaddr's length (a datagram
 //!                   channel's; 0 for none); data: that sockaddr, then
 //!                   the bytes
-//!          answer   result: how many the host took, or -errno (-EAGAIN:
+//!          response result: how many the host took, or -errno (-EAGAIN:
 //!                   none fit); data: -
 //! RECV     request  channel: a dialed one, or STDIN; arg: the most to
 //!                   take; flags: Linux's MSG_PEEK or 0; data: -
-//!          answer   result: how many came (0: the end), or -errno
+//!          response result: how many came (0: the end), or -errno
 //!                   (-EAGAIN: none yet); data: the bytes, and on a
 //!                   datagram channel, before them, the sender: a
 //!                   sockaddr_in or sockaddr_in6 in SOCKADDR_IN6_SIZE
 //!                   bytes (past a sockaddr_in's 16, left unwritten)
 //!                   A dialed channel's never waits; STDIN's is the guest
-//!                   asking for its next input, answered at once by a
+//!                   asking for its next input, responded to at once by a
 //!                   live environment (-EAGAIN: none yet, for a WAIT to
 //!                   await) and read blocking by `nook run -i`; a host
 //!                   may stop the VM after it (a branch, a snapshot)
@@ -69,7 +69,7 @@
 //!                   FOREVER for none), then a (channel, events) pair of
 //!                   u32s for each dialed channel or STDIN awaited, each
 //!                   once (events: POLL*, and EDGE)
-//!          answer   result: the ns that passed; data: the ready list, a
+//!          response result: the ns that passed; data: the ready list, a
 //!                   u32 of events for each pair asked, in its order (0:
 //!                   none yet); one with an error or hung up, or that the
 //!                   host doesn't know (a branch's copy's, a replay's),
@@ -79,18 +79,18 @@
 //! HANGUP   request  channel; flags: Linux's SHUT_RD, SHUT_WR, or
 //!                   SHUT_RDWR, or HANGUP_CLOSE, after which the channel
 //!                   is gone; data: -
-//!          answer   result: 0 or -errno; data: -
+//!          response result: 0 or -errno; data: -
 //! RELEASE  request  data: free frames' addresses (u64s), which the host
 //!                   may take back (they read as their old data or zero
 //!                   after)
-//!          answer   result: the bytes taken; data: -
+//!          response result: the bytes taken; data: -
 //! EXIT     request  flags: the program's exit code, or EXIT_PANIC if
 //!                   the kernel panicked (after logging why); data: -
-//!          answer   none: the VM is done
+//!          response none: the VM is done
 //! ```
 //!
 //! A call on a channel the host doesn't know is -ECONNRESET (but a
-//! HANGUP_CLOSE, 0). Output and RELEASE answer how many bytes they took. Only answers
+//! HANGUP_CLOSE, 0). Output's and RELEASE's responses are how many bytes they took. Only responses
 //! that bring something from outside carry the host's time: a WAIT's, and
 //! a RECV's that isn't -errno; the rest, 0. errnos are
 //! Linux's, and so are sockaddrs (sockaddr_in and sockaddr_in6, which go
@@ -203,7 +203,7 @@ pub const HYPERCALL_BUF_ADDR: u64 = 0x1c_0000;
 pub const HYPERCALL_BUF_SIZE: usize = 64 << 10;
 
 /// The hypercall: an I/O port. Writing the length (u32, `out`) of a
-/// request in HYPERCALL_BUF_ADDR makes the call; when the write completes, any answer
+/// request in HYPERCALL_BUF_ADDR makes the call; when the write completes, any response
 /// is in HYPERCALL_BUF_ADDR. A port, not MMIO: KVM hands a port write over
 /// without decoding the instruction, a fifth of a call less (the measurements).
 pub const HYPERCALL_PORT: u16 = 0x10;
@@ -241,7 +241,7 @@ pub const HANGUP_CLOSE: u32 = 3;
 /// WAIT's timeout for none: until a channel has an event.
 pub const FOREVER: u64 = u64::MAX;
 /// WAIT's event past the POLL* ones: something came on the channel (bytes,
-/// a datagram, room to send, an error) since a WAIT last answered EDGE for
+/// a datagram, room to send, an error) since a WAIT's response last had EDGE for
 /// it, even on a channel ready already: an edge for EPOLLET
 /// (docs/network.md).
 pub const EDGE: u32 = 1 << 16;
@@ -259,29 +259,29 @@ pub struct Request {
     pub flags: u32,
 }
 
-/// An answer's head: the call it answers (its request's op and channel,
-/// where they were, so a journal of answers reads alone), the result (a
+/// A response's head: the call it responds to (its request's op and channel,
+/// where they were, so a journal of responses reads alone), the result (a
 /// count, or -errno), and the host's time (ns since 1970, or 0: the
 /// guest's wall clock catches up to it; the one place real time comes in;
 /// see the calls above); the op's data follows.
 #[repr(C)]
-pub struct Answer {
+pub struct Response {
     pub op: u32,
     pub channel: u32,
     pub result: i64,
     pub time: u64,
 }
 
-/// Answer the request in `buf` with `result` and `time`: its op and
-/// channel, where the answer's are, stay.
-pub fn write_answer(buf: &mut [u8], result: i64, time: u64) {
-    write_head(buf, Answer { result, time, ..read_head(buf) });
+/// Respond to the request in `buf` with `result` and `time`: its op and
+/// channel, where the response's are, stay.
+pub fn write_response(buf: &mut [u8], result: i64, time: u64) {
+    write_head(buf, Response { result, time, ..read_head(buf) });
 }
 
 pub const REQUEST_HEAD: usize = size_of::<Request>();
-pub const ANSWER_HEAD: usize = size_of::<Answer>();
+pub const RESPONSE_HEAD: usize = size_of::<Response>();
 /// The most one RECV brings, past a datagram's sender.
-pub const MAX_RECV: usize = HYPERCALL_BUF_SIZE - ANSWER_HEAD - SOCKADDR_IN6_SIZE;
+pub const MAX_RECV: usize = HYPERCALL_BUF_SIZE - RESPONSE_HEAD - SOCKADDR_IN6_SIZE;
 /// A RECV's room for a datagram's sender: a sockaddr_in6's size.
 pub const SOCKADDR_IN6_SIZE: usize = 28;
 

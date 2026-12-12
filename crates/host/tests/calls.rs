@@ -1,16 +1,16 @@
-//! The calls as a live host answers them (`Live`'s `Host::answer`): stdin,
+//! The calls as a live host responds to them (`Live`'s `Host::respond`): stdin,
 //! and the dialed channels as host sockets (`Net`). A WAIT waits, for time
-//! or a channel (STDIN too); a RECV of stdin is answered by `Source::stdin` (here
-//! at once, -EAGAIN for none yet); only answers that bring something from
+//! or a channel (STDIN too); a RECV of stdin is responded to by `Source::stdin` (here
+//! at once, -EAGAIN for none yet); only responses that bring something from
 //! outside carry the host's time.
 
-use host::{Host, Live, Reply, Source, parse};
+use host::{Host, Live, Source, Then, parse};
 use kernook_abi::*;
 use std::io::{self, Read, Write};
 use std::net::{SocketAddrV4, TcpListener};
 use std::os::fd::AsRawFd;
 
-use host::answer;
+use host::respond;
 mod fuzz;
 
 /// Stdin a chunk at a time (as much of it as a read has room for), its
@@ -33,10 +33,10 @@ impl Source for Input {
     }
 }
 
-type Answered = (i64, u64, Vec<u8>);
+type Responded = (i64, u64, Vec<u8>);
 
 /// A call, `arg` a RECV's most or a datagram SEND's sockaddr's length: its
-/// answer's result, time, and data.
+/// response's result, time, and data.
 fn call(
     host: &mut Live<Input>,
     op: u32,
@@ -44,15 +44,15 @@ fn call(
     arg: u32,
     flags: u32,
     data: &[u8],
-) -> Answered {
+) -> Responded {
     let mut request = [&[0; REQUEST_HEAD][..], data].concat();
     write_head(&mut request, Request { op, channel, arg, flags });
-    let mut answer = vec![0u8; HYPERCALL_BUF_SIZE];
-    let Reply::Bytes(n) = host.answer(parse(&request).unwrap(), &mut answer).unwrap() else {
+    let mut response = vec![0u8; HYPERCALL_BUF_SIZE];
+    let (n, Then::Run) = host.respond(parse(&request).unwrap(), &mut response).unwrap() else {
         panic!()
     };
-    let Answer { result, time, .. } = read_head(&answer);
-    (result, time, answer[ANSWER_HEAD..n].to_vec())
+    let Response { result, time, .. } = read_head(&response);
+    (result, time, response[RESPONSE_HEAD..n].to_vec())
 }
 
 /// A WAIT's data: for `events` on `channel`, for good.
@@ -109,11 +109,11 @@ fn stdin_is_waited_for() {
     let mut request = |op, data: &[u8]| {
         let mut request = [&[0; REQUEST_HEAD][..], data].concat();
         write_head(&mut request, Request { op, channel: STDIN, arg: MOST, flags: 0 });
-        let mut answer = vec![0u8; HYPERCALL_BUF_SIZE];
+        let mut response = vec![0u8; HYPERCALL_BUF_SIZE];
         let call = parse(&request).unwrap();
-        let Reply::Bytes(n) = host.answer(call, &mut answer).unwrap() else { panic!() };
-        let Answer { result, time, .. } = read_head(&answer);
-        (result, time, answer[ANSWER_HEAD..n].to_vec())
+        let (n, Then::Run) = host.respond(call, &mut response).unwrap() else { panic!() };
+        let Response { result, time, .. } = read_head(&response);
+        (result, time, response[RESPONSE_HEAD..n].to_vec())
     };
     assert_eq!(request(RECV, &[]), (-libc::EAGAIN as i64, 0, vec![]));
     let writer = std::thread::spawn(move || {
@@ -143,7 +143,7 @@ fn a_channel_unknown_is_reset() {
 /// A stream: connected (a DIAL again says so), its bytes both ways, a
 /// peek, its writing shut, then the peer's end, and closed, gone; a
 /// refused one says so at that DIAL. The host's time comes on a WAIT's
-/// answer and a RECV's of bytes or the end; a DIAL's, a SEND's, a
+/// response and a RECV's of bytes or the end; a DIAL's, a SEND's, a
 /// HANGUP's, and a RECV's of none yet carry 0.
 #[test]
 fn a_stream() {
@@ -249,7 +249,7 @@ fn a_reset_before_the_connect_is_asked_again_keeps_the_bytes() {
 /// What fuzzing found (crates/vmm/fuzz's cargo-fuzz target), kept in
 /// tests/found: the inputs that panicked the VMM before `parse`, and
 /// a corpus that covers what the target reached, as a guest's steps
-/// (tests/fuzz), each answered or the VM's end with an error, never a
+/// (tests/fuzz), each responded to or the VM's end with an error, never a
 /// panic.
 #[test]
 fn found_by_fuzzing() {

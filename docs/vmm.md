@@ -5,18 +5,18 @@ vCPU, guest RAM, the image mapped read-only after it, and one hypercall
 through which the guest asks the host for anything. It is the security
 boundary: whatever the guest does, it reaches the host only through that
 hypercall. Only `crates/host` uses it, re-exporting what `nook`, the tests,
-and the benchmarks need (`Vm`, `Host`, `Exit`, `Ran`, `Reply`, `Mmap`, `Image`, `State`), so the
-boundary's interface is the one `host` sees. Answering the guest's calls
-live, stdin and the network, is the host's (`crates/host/src/answer`),
+and the benchmarks need (`Vm`, `Host`, `Exit`, `Ran`, `Then`, `Mmap`, `Image`, `State`), so the
+boundary's interface is the one `host` sees. Responding to the guest's calls
+live, stdin and the network, is the host's (`crates/host/src/respond`),
 counted with the VMM. Its code:
 
 | File | Its job |
 |---|---|
-| `crates/vmm/src/lib.rs` | `Vm`: guest RAM, the image, the boot block, the run loop that hands the guest's calls to a `Host` (output to its `output`, the rest to its `answer`) and returns on a probe or a signal for the host to look (`regs`, `kernel_memory`), and the `State` a branch or snapshot copies |
+| `crates/vmm/src/lib.rs` | `Vm`: guest RAM, the image, the boot block, the run loop that hands the guest's calls to a `Host` (output to its `output`, the rest to its `respond`) and returns on a probe or a signal for the host to look (`regs`, `kernel_memory`), and the `State` a branch or snapshot copies |
 | `crates/vmm/src/arch.rs` | the vCPU: boot page tables, 64-bit mode, CPUID, and its state for a branch |
-| `crates/host/src/answer/mod.rs` | `Live`, a live host: a `Source`'s output and stdin (`output`, `stdin`, `stdin_fd`, `now`) and the VM's sockets, answering a RECV of stdin itself and the rest by `Net` |
-| `crates/host/src/answer/net.rs` | `Net`: the guest's dialed channels as host sockets, each call on one passed to its socket, and WAIT's poll of them, of their edges, and of stdin's fd (a branch's copy starts with none) |
-| `crates/abi` | what both sides share, in this order: the memory map (with the boot page tables' entries), the boot block, the calls (their numbers and heads, `Request` and `Answer`), and the CPU state both set up (segment selectors, XCR0, the MSRs the kernel sets) |
+| `crates/host/src/respond/mod.rs` | `Live`, a live host: a `Source`'s output and stdin (`output`, `stdin`, `stdin_fd`, `now`) and the VM's sockets, responding to a RECV of stdin itself and the rest by `Net` |
+| `crates/host/src/respond/net.rs` | `Net`: the guest's dialed channels as host sockets, each call on one passed to its socket, and WAIT's poll of them, of their edges, and of stdin's fd (a branch's copy starts with none) |
+| `crates/abi` | what both sides share, in this order: the memory map (with the boot page tables' entries), the boot block, the calls (their numbers and heads, `Request` and `Response`), and the CPU state both set up (segment selectors, XCR0, the MSRs the kernel sets) |
 
 ## The boundary
 
@@ -44,12 +44,12 @@ in the VM's own RAM (the image's files mapped private and read-only after it, on
 a branch of the VM copies its files.
 At run time the guest writes output, kernel messages, and its exit, reads
 stdin (with `nook run -i`, and in a live environment, where stdin carries
-the commands; the host answers the end at once for a run with none), uses the network, and gives freed memory back.
+the commands; the host responds with the end at once for a run with none), uses the network, and gives freed memory back.
 
 That is the VMM's whole interface: one hypercall, an `out` to the I/O
 port `HYPERCALL_PORT` (`crates/abi`). The guest puts a request in
 `HYPERCALL_BUF_ADDR` (64 KiB of guest RAM) and writes its length to the port:
-one VM exit, and when the write completes, any answer is in
+one VM exit, and when the write completes, any response is in
 `HYPERCALL_BUF_ADDR`. A port, not an MMIO address: KVM hands a port write to
 the VMM from the exit's own information, where an MMIO write is a fault
 whose instruction it decodes and emulates first, so a call costs about a
@@ -61,16 +61,16 @@ reaches the userspace VMM with no decoding at all.
 
 The guest and the host exchange bytes on numbered channels, by seven
 calls, each synchronous: the guest stops while the host acts, and a VM
-stops (for a branch, a snapshot, or a replay's end) only after an
-answer, so a stopped one has no call in flight; every call is one
+stops (for a branch, a snapshot, or a replay's end) only after a
+response, so a stopped one has no call in flight; every call is one
 request and
-one answer, each a fixed head and bytes (`Request`: the op, a channel, an
-argument, flags, the last two each op's own; `Answer`: the call it
-answers, the request's op and channel, which it keeps in place (they are
-the request's first eight bytes, and abi's `write_answer` writes only the
+one response, each a fixed head and bytes (`Request`: the op, a channel, an
+argument, flags, the last two each op's own; `Response`: the call it
+responds to, the request's op and channel, which it keeps in place (they are
+the request's first eight bytes, and abi's `write_response` writes only the
 rest), so a
-journal of answers reads without a replay; a result, a count or -errno;
-and the host's time, on answers that bring something from outside: a WAIT's, a RECV's
+journal of responses reads without a replay; a result, a count or -errno;
+and the host's time, on responses that bring something from outside: a WAIT's, a RECV's
 that isn't -errno; 0 on the rest). Only WAIT waits, for time to pass or
 a channel (STDIN too). There are no messages and no queues: a channel's bytes wait in
 the host socket's own buffers, which also do the flow control, until a
@@ -85,10 +85,10 @@ instruction run once, so a probe's exit adds no guest instruction). With a
 probe armed KVM sends every debug exception to the VMM, a program's own trap
 flag's too, which it injects back into the guest. `host/src/trace.rs`'s
 syscall trace is two or three of them (`running.md`). The guest numbers the connections it dials, the lowest number
-from 4 (`FIRST_DIALED`) it isn't using, so a DIAL's answer carries no
+from 4 (`FIRST_DIALED`) it isn't using, so a DIAL's response carries no
 number, and a replay, which dials nothing, numbers them the same.
 
-What each call's request and answer hold is stated once, in `crates/abi`'s
+What each call's request and response hold is stated once, in `crates/abi`'s
 module doc, beside the heads and constants both sides compile against:
 a table here was a second copy, which drifted. Why these calls: the
 network is at the socket level (`design.md`), so DIAL, SEND, RECV, WAIT,
@@ -104,7 +104,7 @@ EPOLLET's edges, from an epoll per host socket (`network.md`).
 
 A call on a channel the host doesn't know (a branch's copy's, or one a
 replay dialed, once the run goes on live) is `-ECONNRESET` (a `HANGUP_CLOSE`,
-0), and WAIT says it is ready, at once. The answers of all but output, RELEASE,
+0), and WAIT says it is ready, at once. The responses of all but output, RELEASE,
 and EXIT come from outside the VM: those are the inputs a journal
 records, one record each, whatever the call. A RECV of stdin is made
 when a read of stdin finds nothing the kernel read ahead; with nothing
@@ -113,7 +113,7 @@ listing STDIN polls `Source::stdin_fd` (a live environment's listening
 socket), so between commands the guest runs on. `nook run -i`'s
 terminal is read blocking still (`Source::stdin_fd` none): its whole VM
 waits at the RECV, as before. A live environment stops after a RECV of
-stdin it answers -EAGAIN; poll says stdin is always readable (a known gap).
+stdin it responds to with -EAGAIN; poll says stdin is always readable (a known gap).
 Frames go back by RELEASE, a call of its own (a list of frame
 addresses, wherever they are), not with an input. There is no listen
 or accept: no inbound connections, by decision (`design.md`); loopback
@@ -130,7 +130,7 @@ variant per thing the VMM does, each field in range, which is all a
 `Host` is handed: a live host hands `Net` the `Call`, whose functions
 take its fields and read the bytes no more): an
 op it knows, a SEND's sockaddr within its data, a RECV's most within the
-answer, a WAIT's timeout, and a DIAL's family an internet one. Any other
+response, a WAIT's timeout, and a DIAL's family an internet one. Any other
 request ends the VM, with an error saying what it was.
 So a guest's request ends its VM, with an error, and never panics the
 VMM; the fuzzer holds it to that (below). A RELEASE's frames outside
@@ -143,9 +143,9 @@ end, summed, could wrap past 2^64 to 0 and pass the bound). The sites:
 | Site | The guest's number | Checked by |
 |---|---|---|
 | `hypercall` | the port's length, the request's | `request_len`: 4 bytes, a head to HYPERCALL_BUF's 64 KiB |
-| `Host::answer`, a RECV of stdin | `arg`, the most to read | `parse`: at most MAX_RECV |
+| `Host::respond`, a RECV of stdin | `arg`, the most to read | `parse`: at most MAX_RECV |
 | `net.rs`'s `send` | `arg`, a datagram's sockaddr's length | `parse`: within the request's data |
-| `net.rs`'s `recv` | `arg`, the most to take | `parse`: at most MAX_RECV, the answer's room past a datagram's sender's |
+| `net.rs`'s `recv` | `arg`, the most to take | `parse`: at most MAX_RECV, the response's room past a datagram's sender's |
 | `release` (RELEASE) | each frame's address | aligned and below RAM's end, each before runs are made |
 | `kernel_memory` (the profiler's `walk`, the trace) | an address in the kernel's half, a length | `kernel_slice`: within guest memory, or None |
 
@@ -153,7 +153,7 @@ end, summed, could wrap past 2^64 to 0 and pass the bound). The sites:
 AddressSanitizer, outside the workspace, on the tree's pinned nightly:
 `cargo fuzz run calls` in crates/vmm) that makes bytes all a guest hands the
 VMM and a live host but the exit's kind, with no KVM (`crates/host/tests/fuzz`,
-and the host's `src/answer` included by path, since the fuzz cannot
+and the host's `src/respond` included by path, since the fuzz cannot
 depend on the host crate, whose build.rs refuses the sanitizer's
 RUSTFLAGS): a
 memory of 2 MiB of RAM, a page no one may touch past it, and steps,
@@ -163,7 +163,7 @@ HYPERCALL_BUF, then `hypercall`, a stop gone on from as
 walk is the host's now, through `kernel_memory`). Every sockaddr points
 at its own loopback peers, so nothing dials out (a network namespace
 needs privileges here), and a WAIT waits a millisecond at most. Each
-answer is checked, and the VM's sockets are all closed after. What it
+response is checked, and the VM's sockets are all closed after. What it
 found is kept in `crates/host/tests/found` (the inputs that panicked the
 VMM before the check that is now `parse`, and a corpus covering what the target reaches),
 which the host's `calls.rs`'s `found_by_fuzzing` replays on stable in the unit
@@ -193,24 +193,24 @@ in guest RAM. `Vm::run` hands a hypercall's exit to `hypercall`,
 which turns it into calls on a `Host`: SEND on
 `STDOUT`, `STDERR`, or `LOG` goes to its `output`, with the channel
 (the terminal for `nook run`, a live environment's server, a buffer in
-tests, a journal wrapping any of them), and the VMM answers it; every
-other call but RELEASE and EXIT goes to `Host::answer` as its `Call`
-(parsed again from a copy of the request, which the answer overwrites),
-with the hypercall buffer the answer goes in, the request's op and
+tests, a journal wrapping any of them), and the VMM responds to it; every
+other call but RELEASE and EXIT goes to `Host::respond` as its `Call`
+(parsed again from a copy of the request, which the response overwrites),
+with the hypercall buffer the response goes in, the request's op and
 channel still at its head (a replay reads them there). A live host
-(`Live`, the host crate's) answers it: a RECV of stdin by its
-`Source::stdin` (at once, `WouldBlock` answered -EAGAIN for a source with
+(`Live`, the host crate's) responds to it: a RECV of stdin by its
+`Source::stdin` (at once, a response of -EAGAIN for `WouldBlock` from a source with
 a `stdin_fd`), with the time from `Source::now` (the host's clock unless
 the source says otherwise: tests say none); the rest from its `Net`,
 the VM's sockets, with the host's clock. A journal wrapping a live host
-records each answer, and a replay gives the recorded one in its place,
+records each response, and a replay gives the recorded one in its place,
 with no sockets; so only the journals know of journals, and only a live
 host holds sockets (a branch's copy drops the original's: `env.rs`'s
 `disown`). A `Host` can
-stop the VM after any answer it gives (`Reply::Stop`, and `run` returns
-`Ran::Paused`, not an `Exit`; a `stdin` read's `None`, answered
+stop the VM after any response it gives (`Then::Stop`, and `run` returns
+`Ran::Paused`, not an `Exit`; a `stdin` read's `None`, a response of
 -EAGAIN, as nothing yet); the next `run` goes on from there, the guest
-finding that answer as any, so a stopped VM is its memory and vCPU and
+finding that response as any, so a stopped VM is its memory and vCPU and
 nothing else. A branch or snapshot copies a stopped VM:
 `Vm::save` reads the vCPU's state where its KVM VM was made (KVM keeps a
 VM to the process that made it), and in a forked process `Vm::snapshot`
@@ -281,7 +281,7 @@ other signal), so it never interrupts a syscall of the host's own (a
 poll, a read of stdin) and is never delivered: KVM blocks it again as
 KVM_RUN returns, and `Profile::sample` takes it with a zero-timeout
 `sigtimedwait`, records where the guest was (`walk`), and the run goes
-on. One that comes while the host answers a call waits for the next
+on. One that comes while the host responds to a call waits for the next
 KVM_RUN, which returns at once: the host's time is sampled at the
 guest's call. A sample reads the guest's registers (KVM_GET_REGS):
 the rip, and in the kernel (a rip in its half) the word at the top of

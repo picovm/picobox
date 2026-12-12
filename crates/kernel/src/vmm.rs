@@ -8,8 +8,8 @@ use core::fmt::{self, Write};
 use core::panic::PanicInfo;
 use core::slice;
 use kernook_abi::{
-    ANSWER_HEAD, Answer, EXIT, HYPERCALL_BUF_SIZE, LOG, MAX_RECV, RECV, RELEASE, REQUEST_HEAD,
-    Request, SEND, STDIN, WAIT,
+    EXIT, HYPERCALL_BUF_SIZE, LOG, MAX_RECV, RECV, RELEASE, REQUEST_HEAD, RESPONSE_HEAD, Request,
+    Response, SEND, STDIN, WAIT,
 };
 use linux_raw_sys::errno::EAGAIN;
 use linux_raw_sys::general::POLLIN;
@@ -92,7 +92,7 @@ fn call_with(
         core::arch::asm!("out dx, eax", in("dx") kernook_abi::HYPERCALL_PORT, in("eax") at as u32,
             options(nostack, preserves_flags));
     }
-    let Answer { op: answered, channel: on, result, time: now } = kernook_abi::read_head(buf);
+    let Response { op: answered, channel: on, result, time: now } = kernook_abi::read_head(buf);
     debug_assert_eq!((answered, on), (op, channel), "an answer to another call");
     if op == WAIT {
         // Its result is how long the host waited: that time passes first,
@@ -101,7 +101,7 @@ fn call_with(
     }
     time::catch_up_boot_time(now);
     let result = if result < 0 { Err(-result as u32) } else { Ok(result as usize) };
-    (result, &buf[ANSWER_HEAD..])
+    (result, &buf[RESPONSE_HEAD..])
 }
 
 /// The most one SEND carries.
@@ -119,7 +119,7 @@ pub const WAIT_ROOM: usize = (MAX_SEND - size_of::<u64>()) / 8;
 /// slice, so the caller may write to what `channels` borrowed).
 pub fn wait(timeout: u64, channels: impl Iterator<Item = (u32, u32)>) -> &'static [[u8; 4]] {
     let mut n = 0;
-    let (_, answer) = call_with(WAIT, 0, 0, 0, |buf| {
+    let (_, response) = call_with(WAIT, 0, 0, 0, |buf| {
         let (head, entries) = buf.split_at_mut(size_of::<u64>());
         head.copy_from_slice(&timeout.to_le_bytes());
         // Each entry a channel, then its events.
@@ -130,7 +130,7 @@ pub fn wait(timeout: u64, channels: impl Iterator<Item = (u32, u32)>) -> &'stati
         }
         size_of::<u64>() + n * 8
     });
-    &answer.as_chunks::<4>().0[..n]
+    &response.as_chunks::<4>().0[..n]
 }
 
 /// Bytes out on STDOUT, STDERR, or LOG, all taken (their count returned),

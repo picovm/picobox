@@ -1,10 +1,10 @@
 //! Bytes as all a guest hands the VMM, with no KVM, for fuzzing (the
 //! fuzz target, crates/vmm/fuzz) and replaying what it found (calls.rs's
 //! `found_by_fuzzing`): whatever the guest does, the VMM and a live host
-//! (`crate::answer`, the host's, which the fuzz target includes by path)
-//! answer or end the VM with an error, never a panic.
+//! (`crate::respond`, the host's, which the fuzz target includes by path)
+//! respond or end the VM with an error, never a panic.
 
-use crate::answer::{Live, Source};
+use crate::respond::{Live, Source};
 use kernook_abi::*;
 use kernook_vmm::{Mmap, Ran, hypercall};
 use std::io::{self, Write};
@@ -90,12 +90,12 @@ pub fn steps(mut bytes: &[u8]) {
             let timeout = u64::from_le_bytes(data[..8].try_into().unwrap());
             data[..8].copy_from_slice(&(timeout % 1_000_000).to_le_bytes());
         }
-        // A stop comes after an answer: the VM goes on as from any.
+        // A stop comes after a response: the VM goes on as from any.
         match hypercall(&mut memory, RAM as u64, &mut host, &port) {
             Ok(None | Some(Ran::Paused | Ran::Probe(_) | Ran::Signal)) => {}
             Ok(Some(Ran::Exited(_))) | Err(_) => return,
         }
-        let Answer { result, .. } = read_head(&memory[HYPERCALL_BUF_ADDR as usize..]);
+        let Response { result, .. } = read_head(&memory[HYPERCALL_BUF_ADDR as usize..]);
         assert!(result >= -4095, "{result}");
     }
 }

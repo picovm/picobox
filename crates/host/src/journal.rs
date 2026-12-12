@@ -2,20 +2,20 @@
 //! messages to the guest in order, and nothing from it: first a header, a
 //! length (u32) and the bytes: the image's name, NUL-ended, then the boot
 //! block the guest is handed first (abi's bytes: what ran, when, with
-//! which seed; `header_record`); then each answer from outside
-//! (`Host::answer`'s, all that comes in, stdin and the network, with the
+//! which seed; `header_record`); then each response from outside
+//! (`Host::respond`'s, all that comes in, stdin and the network, with the
 //! host's time where something came, `time.md`), as written into the
 //! hypercall buffer, a length (u32) and those bytes. The guest is
 //! deterministic, so the same image, command, seed, and inputs give the
-//! same output and calls: replay answers from the journal, and checks only that
-//! the run asks for exactly the answers recorded, then exits by itself.
+//! same output and calls: replay responds from the journal, and checks only that
+//! the run asks for exactly the responses recorded, then exits by itself.
 //! Neither output, requests, nor the exit are kept: a replay's exit is
 //! its own result.
 
 use crate::Run;
-use crate::answer::Source;
+use crate::respond::Source;
 use kernook_abi::*;
-use kernook_vmm::{Call, Host, Reply};
+use kernook_vmm::{Call, Host, Then};
 use std::error::Error;
 use std::io::{self, Write};
 
@@ -58,7 +58,7 @@ impl<H: Host, W: Write> Record<H, W> {
     }
 
     /// A journal's recording continued in `out`, which already holds its
-    /// header (`header`) and any answers so far (after a replay of them,
+    /// header (`header`) and any responses so far (after a replay of them,
     /// `Replay::until`).
     pub fn continued(host: H, out: W, header: &Header) -> Self {
         Record { host, out, header: header.clone() }
@@ -89,20 +89,19 @@ impl<H: Host, W: Write> Host for Record<H, W> {
         self.host.output(channel, bytes)
     }
 
-    /// Every answer, a stop's too.
-    fn answer(&mut self, call: Call, answer: &mut [u8]) -> io::Result<Reply> {
-        let reply = self.host.answer(call, answer)?;
-        let (Reply::Bytes(n) | Reply::Stop(n)) = reply;
-        // One write: an answer is in the file whole or not at all.
-        self.out.write_all(&framed(&answer[..n]))?;
-        Ok(reply)
+    /// Every response, a stop's too.
+    fn respond(&mut self, call: Call, response: &mut [u8]) -> io::Result<(usize, Then)> {
+        let (n, then) = self.host.respond(call, response)?;
+        // One write: a response is in the file whole or not at all.
+        self.out.write_all(&framed(&response[..n]))?;
+        Ok((n, then))
     }
 }
 
-/// Split a journal into its header and the answers after.
+/// Split a journal into its header and the responses after.
 pub fn parse(journal: &[u8]) -> Result<(Header, &[u8]), Box<dyn Error>> {
-    let mut answers = journal;
-    Ok((header(field(&mut answers)?)?, answers))
+    let mut responses = journal;
+    Ok((header(field(&mut responses)?)?, responses))
 }
 
 /// A header record's bytes (past its length) back into its `Header`, its
@@ -123,10 +122,10 @@ pub fn header(bytes: &[u8]) -> Result<Header, Box<dyn Error>> {
     Ok(Header { image: String::from_utf8(bytes[..nul].to_vec())?, run })
 }
 
-/// How many whole answers a journal's answers (after its header) hold: a
+/// How many whole responses a journal's responses (after its header) hold: a
 /// position (`Replay::until`), such as after the commands so far of a
 /// journal still being written.
-pub fn answers(mut records: &[u8]) -> usize {
+pub fn responses(mut records: &[u8]) -> usize {
     let mut n = 0;
     while field(&mut records).is_ok() {
         n += 1;
@@ -136,11 +135,11 @@ pub fn answers(mut records: &[u8]) -> usize {
 
 /// A journal as a person reads it (`nook journal`), with no VM: its
 /// header, its totals, then a line per thing to recognize, each at its
-/// position (the answers before it, as `--at` counts): stdin's inputs, a
+/// position (the responses before it, as `--at` counts): stdin's inputs, a
 /// stdin with none yet (where a stop or a wait was), stdin's end, a DIAL's
 /// result, and each run of reads on one dialed channel as one line (its
 /// bytes counting peeks and a datagram's sender too); WAITs and other
-/// empty answers left out. `verbose`: every answer instead. Only positions in
+/// empty responses left out. `verbose`: every response instead. Only positions in
 /// `from..to`.
 pub fn show(
     journal: &[u8],
@@ -149,11 +148,11 @@ pub fn show(
     to: usize,
 ) -> Result<String, Box<dyn Error>> {
     let (header, mut records) = parse(journal)?;
-    let mut answers = Vec::new();
+    let mut responses = Vec::new();
     while let Ok(bytes) = field(&mut records) {
-        answers.push((read_head::<Answer>(bytes), &bytes[ANSWER_HEAD..]));
+        responses.push((read_head::<Response>(bytes), &bytes[RESPONSE_HEAD..]));
     }
-    let times: Vec<u64> = answers.iter().map(|(a, _)| a.time).filter(|&t| t > 0).collect();
+    let times: Vec<u64> = responses.iter().map(|(a, _)| a.time).filter(|&t| t > 0).collect();
     let first = times.first().copied().unwrap_or(0);
     let secs = |t: u64| (t.saturating_sub(first)) as f64 / 1e9;
     let run = &header.run;
@@ -166,9 +165,9 @@ pub fn show(
         run.boot_time_ns / 1_000_000_000,
         run.seed
     );
-    let bytes: usize = answers.iter().map(|(_, data)| data.len()).sum();
+    let bytes: usize = responses.iter().map(|(_, data)| data.len()).sum();
     let span = secs(times.last().copied().unwrap_or(0));
-    out += &format!("answers {}, {bytes} bytes in, over {span:.3} s\n", answers.len());
+    out += &format!("responses {}, {bytes} bytes in, over {span:.3} s\n", responses.len());
     // A run of reads: its position, channel, count, bytes, and first and last time.
     let mut reads: Option<(usize, u32, usize, usize, u64, u64)> = None;
     let flush = |reads: &mut Option<_>, out: &mut String| {
@@ -177,9 +176,10 @@ pub fn show(
             *out += &format!("{at:>8}  RECV on {channel}: {n} reads, {bytes} bytes, {span:.3} s\n");
         }
     };
-    for (at, (answer, data)) in answers.iter().enumerate().filter(|(at, _)| (from..to).contains(at))
+    for (at, (response, data)) in
+        responses.iter().enumerate().filter(|(at, _)| (from..to).contains(at))
     {
-        let Answer { op, channel, result, time } = *answer;
+        let Response { op, channel, result, time } = *response;
         if verbose {
             let t = if time > 0 { format!("{:.3}", secs(time)) } else { "-".into() };
             let call = call_name(op, channel);
@@ -240,7 +240,7 @@ fn field<'a>(records: &mut &'a [u8]) -> io::Result<&'a [u8]> {
 pub struct Replay<'a, H> {
     host: H,
     records: &'a [u8],
-    /// The answers given so far: the position.
+    /// The responses given so far: the position.
     at: usize,
     /// The position the VM stops at (`until`).
     until: Option<usize>,
@@ -260,9 +260,9 @@ impl<'a, H: Source> Replay<'a, H> {
         Replay { host, records, at: 0, until: None }
     }
 
-    /// Stop the run after its `position`-th answer (`Ran::Paused`), at
+    /// Stop the run after its `position`-th response (`Ran::Paused`), at
     /// whatever call that was, the journal read up to it: then `rest` is
-    /// what is left of it. A position is a count of answers (`answers`).
+    /// what is left of it. A position is a count of responses (`responses`).
     pub fn until(self, position: usize) -> Self {
         Replay { until: Some(position), ..self }
     }
@@ -271,7 +271,7 @@ impl<'a, H: Source> Replay<'a, H> {
         self.records
     }
 
-    /// The run exited, which it must only once every answer is taken;
+    /// The run exited, which it must only once every response is taken;
     /// returns the host.
     pub fn finish(self) -> io::Result<H> {
         if !self.records.is_empty() {
@@ -286,34 +286,34 @@ impl<H: Source> Host for Replay<'_, H> {
         self.host.output(channel, bytes)
     }
 
-    /// From the journal, if it answers this call (its op and channel, in
-    /// the answer's head as the request left them): the VM's sockets are
+    /// From the journal, if it responds to this call (its op and channel, in
+    /// the response's head as the request left them): the VM's sockets are
     /// never used (the outside world isn't there).
-    fn answer(&mut self, _: Call, answer: &mut [u8]) -> io::Result<Reply> {
+    fn respond(&mut self, _: Call, response: &mut [u8]) -> io::Result<(usize, Then)> {
         if self.records.is_empty() {
             return Err(diverged("the program asked for input past its end"));
         }
         let bytes = field(&mut self.records)?;
-        let (asked, got): (Answer, Answer) = (read_head(answer), read_head(bytes));
+        let (asked, got): (Response, Response) = (read_head(response), read_head(bytes));
         if (asked.op, asked.channel) != (got.op, got.channel) {
             let (at, asked, got) =
                 (self.at, call_name(asked.op, asked.channel), call_name(got.op, got.channel));
             return Err(diverged(&format!(
-                "position {at}: the run asked {asked}, the recording answered {got}"
+                "position {at}: the run asked {asked}, the recording's response was {got}"
             )));
         }
         self.at += 1;
-        let to = answer.get_mut(..bytes.len()).ok_or_else(|| diverged("a smaller buffer"))?;
+        let to = response.get_mut(..bytes.len()).ok_or_else(|| diverged("a smaller buffer"))?;
         to.copy_from_slice(bytes);
-        let stop = self.until == Some(self.at);
-        Ok(if stop { Reply::Stop(bytes.len()) } else { Reply::Bytes(bytes.len()) })
+        let then = if self.until == Some(self.at) { Then::Stop } else { Then::Run };
+        Ok((bytes.len(), then))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::answer::Live;
+    use crate::respond::Live;
     use kernook_vmm::{Exit, Ran};
 
     /// Stands in for a VM's host: stdin from a list, output kept.
@@ -344,21 +344,21 @@ mod tests {
         head
     }
 
-    /// A guest that echoes, prefixed, each answer it gets (a RECV of
+    /// A guest that echoes, prefixed, each response it gets (a RECV of
     /// stdin's), until an empty one, or a pause.
     fn guest(host: &mut dyn Host) -> io::Result<Ran> {
         let mut buf = [0u8; 64];
         loop {
-            // The request in the buffer the answer goes to, as the VMM has it.
+            // The request in the buffer the response goes to, as the VMM has it.
             buf[..REQUEST_HEAD].copy_from_slice(&request(RECV, STDIN));
-            let Reply::Bytes(n) = host.answer(Call::Stdin(16), &mut buf)? else {
+            let (n, Then::Run) = host.respond(Call::Stdin(16), &mut buf)? else {
                 return Ok(Ran::Paused);
             };
-            if n == ANSWER_HEAD {
+            if n == RESPONSE_HEAD {
                 return Ok(Ran::Exited(Exit::Code(3)));
             }
             host.output(STDOUT, b"> ")?;
-            host.output(STDOUT, &buf[ANSWER_HEAD..n])?;
+            host.output(STDOUT, &buf[RESPONSE_HEAD..n])?;
         }
     }
 
@@ -393,10 +393,10 @@ mod tests {
     }
 
     /// One call of a replay of `records`, with a buffer of `size`.
-    fn ask(replay: &mut Replay<Fake>, size: usize) -> io::Result<Reply> {
+    fn ask(replay: &mut Replay<Fake>, size: usize) -> io::Result<(usize, Then)> {
         let mut buf = vec![0; size];
         buf[..REQUEST_HEAD].copy_from_slice(&request(RECV, STDIN));
-        replay.answer(Call::Stdin(16), &mut buf)
+        replay.respond(Call::Stdin(16), &mut buf)
     }
 
     /// No arguments, one empty one, and several read back as written.
@@ -421,13 +421,13 @@ mod tests {
     fn a_call_past_the_end_is_caught() {
         let journal = record();
         let mut replay = Replay::new(Fake::default(), parse(&journal).unwrap().1);
-        let answered = [2, 3, 0].map(|n| Reply::Bytes(ANSWER_HEAD + n));
-        assert_eq!([0, 1, 2].map(|_| ask(&mut replay, 64).unwrap()), answered);
+        let responded = [2, 3, 0].map(|n| (RESPONSE_HEAD + n, Then::Run));
+        assert_eq!([0, 1, 2].map(|_| ask(&mut replay, 64).unwrap()), responded);
         let err = ask(&mut replay, 64).unwrap_err();
         assert!(err.to_string().ends_with("the program asked for input past its end"), "{err}");
     }
 
-    /// A replay that exits with answers left fails at its exit.
+    /// A replay that exits with responses left fails at its exit.
     #[test]
     fn an_early_exit_is_caught() {
         let journal = record();
@@ -437,17 +437,17 @@ mod tests {
         assert!(err.to_string().ends_with("the program exited early"), "{err}");
     }
 
-    /// A recorded answer that doesn't fit the call's buffer fails.
+    /// A recorded response that doesn't fit the call's buffer fails.
     #[test]
     fn a_smaller_buffer_is_caught() {
         let journal = record();
         let mut replay = Replay::new(Fake::default(), parse(&journal).unwrap().1);
-        let err = ask(&mut replay, ANSWER_HEAD).unwrap_err();
+        let err = ask(&mut replay, RESPONSE_HEAD).unwrap_err();
         assert!(err.to_string().ends_with("a smaller buffer"), "{err}");
     }
 
-    /// A replay stops after its n-th answer when asked (a branch there),
-    /// the rest of the journal after it; the journal's answers are
+    /// A replay stops after its n-th response when asked (a branch there),
+    /// the rest of the journal after it; the journal's responses are
     /// positions, as many as are whole.
     #[test]
     fn a_replay_stops_at_a_position() {
@@ -456,13 +456,13 @@ mod tests {
         let mut stopped = Replay::new(Fake::default(), records).until(2);
         assert_eq!(guest(&mut stopped).unwrap(), Ran::Paused);
         assert_eq!(stopped.host.output, b"> x\n");
-        assert_eq!(answers(stopped.rest()), 1);
-        assert_eq!(answers(records), 3);
-        // The last answer's length, cut short.
-        assert_eq!(answers(&records[..records.len() - 1]), 2);
+        assert_eq!(responses(stopped.rest()), 1);
+        assert_eq!(responses(records), 3);
+        // The last response's length, cut short.
+        assert_eq!(responses(&records[..records.len() - 1]), 2);
     }
 
-    /// A replay whose run makes another call than the recording answered
+    /// A replay whose run makes another call than the recording's response is for
     /// fails there, naming both.
     #[test]
     fn another_call_is_caught() {
@@ -471,32 +471,32 @@ mod tests {
         ask(&mut replay, 64).unwrap();
         let mut buf = [0; 64];
         buf[..REQUEST_HEAD].copy_from_slice(&request(WAIT, 5));
-        let err = replay.answer(Call::Wait { timeout: 0, listed: &[] }, &mut buf).unwrap_err();
-        let want = "position 1: the run asked WAIT on 5, the recording answered RECV on 0";
+        let err = replay.respond(Call::Wait { timeout: 0, listed: &[] }, &mut buf).unwrap_err();
+        let want = "position 1: the run asked WAIT on 5, the recording's response was RECV on 0";
         assert!(err.to_string().ends_with(want), "{err}");
     }
 
     /// What `nook journal` shows of a journal: the header, the totals,
     /// and its lines (WAITs left out, two reads on one channel one line);
-    /// with -v, each answer, here from position 2 to 4.
+    /// with -v, each response, here from position 2 to 4.
     #[test]
     fn a_journal_shows() {
-        let answer = |op, channel, result: i64, time, data: &[u8]| {
-            let mut answer = vec![0; ANSWER_HEAD];
-            write_head(&mut answer, Answer { op, channel, result, time });
-            answer.extend(data);
-            framed(&answer)
+        let response = |op, channel, result: i64, time, data: &[u8]| {
+            let mut response = vec![0; RESPONSE_HEAD];
+            write_head(&mut response, Response { op, channel, result, time });
+            response.extend(data);
+            framed(&response)
         };
         let s = 1_000_000_000;
         let journal = [
             header_record(&header()),
-            answer(RECV, STDIN, 3, s, b"ls\n"),
-            answer(DIAL, 4, 0, 0, b""),
-            answer(WAIT, 0, 0, 2 * s, &[1, 0, 0, 0]),
-            answer(RECV, 4, 5, 2 * s, b"hello"),
-            answer(RECV, 4, 2, 3 * s, b"!!"),
-            answer(RECV, STDIN, -libc::EAGAIN as i64, 0, b""),
-            answer(RECV, STDIN, 0, 0, b""),
+            response(RECV, STDIN, 3, s, b"ls\n"),
+            response(DIAL, 4, 0, 0, b""),
+            response(WAIT, 0, 0, 2 * s, &[1, 0, 0, 0]),
+            response(RECV, 4, 5, 2 * s, b"hello"),
+            response(RECV, 4, 2, 3 * s, b"!!"),
+            response(RECV, STDIN, -libc::EAGAIN as i64, 0, b""),
+            response(RECV, STDIN, 0, 0, b""),
         ]
         .concat();
         let shown = "image   ab
@@ -505,7 +505,7 @@ dir     /
 memory  1024 MiB
 boot    0 s since 1970
 seed    3
-answers 7, 14 bytes in, over 2.000 s
+responses 7, 14 bytes in, over 2.000 s
        0  stdin \"ls\\n\"
        1  DIAL on 4: 0
        3  RECV on 4: 2 reads, 7 bytes, 1.000 s

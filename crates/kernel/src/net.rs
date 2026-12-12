@@ -46,7 +46,7 @@ struct Known {
     /// The events the next WAIT awaits of it (0: it isn't listed).
     asked: u32,
     /// What it was ready for at the last WAIT that listed it.
-    answer: u32,
+    response: u32,
     /// An error a stream's receive took after bytes, for the next.
     error: Option<u32>,
 }
@@ -318,7 +318,7 @@ impl Outbound {
     pub fn ready(&mut self) -> ((bool, bool), u32) {
         // A datagram socket's before it sends (a stream's is `socket::ready`'s).
         let Some(id) = self.channel().map(|c| c.id) else { return ((false, true), 0) };
-        let events = CHANNELS.get()[id as usize].as_ref().unwrap().answer;
+        let events = CHANNELS.get()[id as usize].as_ref().unwrap().response;
         awaits(id, (POLLIN | POLLOUT) & !events);
         ((events & POLLIN != 0, events & POLLOUT != 0), events & (POLLERR | POLLHUP))
     }
@@ -354,11 +354,11 @@ fn wait_for(timeout: u64) -> Option<u64> {
     let all = || CHANNELS.get().iter_mut().zip(0..).filter_map(|(c, id)| Some((id, c.as_mut()?)));
     let asked = || all().filter(|(_, c)| c.asked != 0);
     asked().next()?;
-    let answers = vmm::wait(timeout, asked().map(|(id, c)| (id, c.asked)));
+    let responses = vmm::wait(timeout, asked().map(|(id, c)| (id, c.asked)));
     let mut ready = 0;
-    for ((id, channel), answer) in asked().zip(answers) {
-        let events = u32::from_le_bytes(*answer);
-        (channel.asked, channel.answer) = (0, events);
+    for ((id, channel), response) in asked().zip(responses) {
+        let events = u32::from_le_bytes(*response);
+        (channel.asked, channel.response) = (0, events);
         let key = sched::wake_bit(id as usize);
         if events & EDGE != 0 {
             // A thread may wait for it (an EPOLLET entry, poll.rs), which

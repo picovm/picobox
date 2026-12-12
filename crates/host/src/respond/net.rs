@@ -24,7 +24,7 @@ pub struct Net {
 }
 
 /// A dialed channel: its socket; an epoll of it alone, edge-triggered,
-/// readable once something came since a WAIT last answered EDGE for it
+/// readable once something came since a WAIT's response last had EDGE for it
 /// (a poll, level-triggered, can't see more bytes come to a socket
 /// readable already); and whether it is a datagram socket, whose RECVs
 /// bring the sender.
@@ -34,12 +34,12 @@ struct Dialed {
     datagram: bool,
 }
 
-/// A syscall's return value, or its error as an answer's result.
+/// A syscall's return value, or its error as a response's result.
 fn os(ret: i32) -> Result<i32, i64> {
     if ret < 0 { Err(check(ret as isize)) } else { Ok(ret) }
 }
 
-/// A syscall's return value as an answer's result: a count, or -errno.
+/// A syscall's return value as a response's result: a count, or -errno.
 fn check(ret: isize) -> i64 {
     if ret < 0 { -io::Error::last_os_error().raw_os_error().unwrap() as i64 } else { ret as i64 }
 }
@@ -91,12 +91,12 @@ impl Net {
     }
 
     /// Serve a DIAL, a SEND or RECV on a dialed channel, a WAIT, or a
-    /// HANGUP, the answer in `answer`; returns its length. Answers that
+    /// HANGUP, the response in `response`; returns its length. Responses that
     /// bring something from outside (a WAIT, a RECV that isn't -errno)
     /// carry the host's time, the rest 0.
     /// A WAIT polls `stdin` (`Source::stdin_fd`) for STDIN.
-    pub(crate) fn answer(&mut self, call: Call, answer: &mut [u8], stdin: i32) -> usize {
-        let out = &mut answer[ANSWER_HEAD..];
+    pub(crate) fn respond(&mut self, call: Call, response: &mut [u8], stdin: i32) -> usize {
+        let out = &mut response[RESPONSE_HEAD..];
         let (wait, recv_) = (matches!(call, Call::Wait { .. }), matches!(call, Call::Recv { .. }));
         let reset = (-libc::ECONNRESET as i64, 0);
         let (result, extra) = match call {
@@ -120,11 +120,11 @@ impl Net {
             Call::Hangup { channel, how } => self.dialed(channel).map_or(reset, |(fd, _)| {
                 (check(unsafe { libc::shutdown(fd, how as i32) } as _), 0)
             }),
-            _ => unreachable!("a call `Vm::run` answers itself"),
+            _ => unreachable!("a call `Vm::run` responds to itself"),
         };
         let outside = wait || recv_ && result >= 0;
-        write_answer(answer, result, if outside { super::host_time() } else { 0 });
-        ANSWER_HEAD + extra
+        write_response(response, result, if outside { super::host_time() } else { 0 });
+        RESPONSE_HEAD + extra
     }
 
     /// `channel`'s socket and whether it is a datagram one, if dialed.
@@ -141,7 +141,7 @@ impl Net {
         let mut fds: Vec<[libc::pollfd; 2]> = (listed.iter())
             .map(|entry| {
                 let [channel, events] = read_head::<[u32; 2]>(entry);
-                // A channel gone is -1, which poll skips: answered below.
+                // A channel gone is -1, which poll skips: its response below.
                 let (socket, edges) = if channel == STDIN {
                     (stdin, -1) // no edges
                 } else {
@@ -149,7 +149,7 @@ impl Net {
                         |dialed: &Dialed| (dialed.socket.as_raw_fd(), dialed.edges.as_raw_fd());
                     self.channels.get(&channel).map_or((-1, -1), fds)
                 };
-                // Awaiting only an edge, its socket's hangup is no answer.
+                // Awaiting only an edge, its socket's hangup is no response.
                 let socket = if events as i16 == 0 { -1 } else { socket };
                 let edge = if events & EDGE != 0 { libc::POLLIN } else { 0 };
                 [pollfd(socket, events as i16), pollfd(edges, edge)]
@@ -207,7 +207,7 @@ fn send(fd: i32, to: &[u8], bytes: &[u8]) -> i64 {
 
 /// Up to `max` of what came (with MSG_PEEK in `flags`, left for the
 /// next), and a datagram's sender before it, its sockaddr in
-/// SOCKADDR_IN6_SIZE bytes: the result, and the answer's data length.
+/// SOCKADDR_IN6_SIZE bytes: the result, and the response's data length.
 fn recv(fd: i32, datagram: bool, max: usize, flags: i32, out: &mut [u8]) -> (i64, usize) {
     let sender = if datagram { SOCKADDR_IN6_SIZE } else { 0 };
     let (from, buf) = out.split_at_mut(sender);
