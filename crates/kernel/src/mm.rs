@@ -18,7 +18,7 @@ use linux_raw_sys::general::*;
 /// Where Linux puts it without address randomization.
 pub const PIE_BASE: u64 = 0x5555_5555_4000;
 pub const STACK_TOP: u64 = 0x7fff_ffff_f000;
-const STACK_SIZE: u64 = 8 << 20;
+pub const STACK_SIZE: u64 = 8 << 20;
 const MMAP_TOP: u64 = STACK_TOP - STACK_SIZE;
 const USER_END: u64 = 1 << 47;
 const RW: u32 = PROT_READ | PROT_WRITE;

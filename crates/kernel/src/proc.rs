@@ -541,8 +541,12 @@ fn release_vfork_parent() {
 }
 
 pub fn execve(frame: &mut TrapFrame, path: u64, argv: u64, envp: u64) -> Result<u64> {
-    let argv = user_strings(argv)?;
-    let envp = user_strings(envp)?;
+    // Linux's limit on the arguments and environment together, a quarter
+    // of the stack rlimit: glibc's ARG_MAX, by which xargs sizes its
+    // batches. Past it, the new program's stack would outgrow its VMA.
+    let mut room = mm::STACK_SIZE as usize / 4;
+    let argv = user_strings(argv, &mut room)?;
+    let envp = user_strings(envp, &mut room)?;
     let (entry, sp) = exec::exec(user::path(path)?, argv, envp, false)?;
     let t = cur();
     let p = process();
@@ -564,8 +568,9 @@ pub fn execve(frame: &mut TrapFrame, path: u64, argv: u64, envp: u64) -> Result<
 }
 
 /// A NULL-terminated array of strings from the program (argv, envp), or
-/// none if NULL.
-fn user_strings(mut ptr: u64) -> Result<Vec<Vec<u8>>> {
+/// none if NULL, taking each string and its pointer from `room` (E2BIG
+/// past it).
+fn user_strings(mut ptr: u64, room: &mut usize) -> Result<Vec<Vec<u8>>> {
     let mut strings = Vec::new();
     while ptr != 0 {
         let s = user::read_struct::<u64>(ptr)?;
@@ -573,7 +578,9 @@ fn user_strings(mut ptr: u64) -> Result<Vec<Vec<u8>>> {
             break;
         }
         // Linux's MAX_ARG_STRLEN: an agent's command can be a whole file.
-        strings.push(user::cstr(s, 32 * 4096, E2BIG)?.to_vec());
+        let s = user::cstr(s, 32 * 4096, E2BIG)?;
+        *room = room.checked_sub(s.len() + 1 + size_of::<u64>()).ok_or(E2BIG)?;
+        strings.push(s.to_vec());
         ptr += 8;
     }
     Ok(strings)

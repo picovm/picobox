@@ -109,4 +109,7 @@ supported. If it names an interpreter (`PT_INTERP`, the image's own
 ordinary syscalls. The initial stack has argv, envp, and an
 auxv (`AT_PHDR`, `AT_BASE`, `AT_ENTRY`, `AT_RANDOM`, ...). An argument or
 variable may be 128 KiB, as in Linux (paths stop at 4 KiB): an agent's
-command can be a whole file written with a heredoc.
+command can be a whole file written with a heredoc. All of them
+together, with a pointer each, may be 2 MiB, a quarter of the 8 MiB stack
+rlimit (`E2BIG` past it, as in Linux, before the old program is gone):
+glibc's `ARG_MAX`, by which xargs sizes its batches.

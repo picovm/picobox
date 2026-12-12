@@ -5,12 +5,13 @@
 //! a shared file mapping: the new program reads what it wrote, and has no
 //! alternate signal stack, and AT_RANDOM bytes of its own. It execs
 //! /proc/self/exe, and that names the file still (Chrome starts its
-//! helpers so).
+//! helpers so). Arguments past a quarter of the stack rlimit together are
+//! E2BIG, and the caller goes on (xargs sizes its batches by that limit).
 
 #![no_std]
 #![no_main]
 
-use guest::errno::{ELOOP, ENOEXEC};
+use guest::errno::{E2BIG, ELOOP, ENOEXEC};
 use guest::linux::*;
 use guest::{println, syscall3};
 use linux_raw_sys::auxvec::AT_RANDOM;
@@ -19,6 +20,12 @@ guest::entry!(main);
 
 static mut STACK: [u64; 2048] = [0; 2048];
 static mut MAP: u64 = 0;
+/// One argument, NUL-terminated, under the 128 KiB each may be.
+static ARG: [u8; 64 * 1024] = {
+    let mut arg = [b'a'; 64 * 1024];
+    arg[64 * 1024 - 1] = 0;
+    arg
+};
 
 /// The 16 bytes AT_RANDOM points at, in hex, NUL-terminated.
 fn at_random() -> [u8; 33] {
@@ -96,6 +103,10 @@ fn main() -> u64 {
         -run(c"data/loop", &null) == ELOOP as i64,
         -run(c"data/bad", &null) == ENOEXEC as i64
     );
+    // 3 MiB of arguments, past the 2 MiB an 8 MiB stack rlimit allows.
+    let mut big = [ARG.as_ptr(); 49];
+    big[48] = core::ptr::null();
+    println!("E2BIG {}", -run(c"/proc/self/exe", &big) == E2BIG as i64);
     script(c"data/s", &[b"#!", guest::args().next().unwrap().to_bytes(), b"\n"]);
     if guest::fork() == 0 {
         run(c"data/s", &null);
