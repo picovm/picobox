@@ -459,6 +459,10 @@ page of every slot, so a start pays for the slots' size (more history
 in an earlier measurement). On Linux 7.0 a slot takes about 45 µs whatever its size, most of it
 an SRCU grace period KVM waits out, asleep, with the callback on CPU 0
 (the measurements, on a branch's slot).
+The MSR filter goes in before the slots: `KVM_X86_SET_MSR_FILTER` waits out
+a grace period too, which SRCU expedites on a VM that has had none (about
+40 µs); set after the slots, it waited a normal one, 4.0 ms of every
+start (median of 30, 2026-11-14).
 
 The VMM (`create_vcpu`) writes boot page tables at `BOOT_PAGE_TABLES` that map
 the kernel's 1 GiB at `KERNEL_VIRT` (the top 2 GiB of the address space)

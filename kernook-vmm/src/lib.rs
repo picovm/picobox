@@ -533,6 +533,10 @@ impl Drop for Mmap {
 /// `docs/vmm.md`).
 fn kvm_vm(memory: &Mmap, ram: u64) -> Result<VmFd, Box<dyn Error>> {
     let vm = Kvm::new()?.create_vm()?;
+    // First: setting the filter waits out an SRCU grace period, which on
+    // a VM with none yet is expedited (40 us); after the slots' it was a
+    // normal one, 4 ms of every start (`vmm.md`).
+    msr_filter(&vm)?;
     let slots = [(0, 0, 0..ram), (1, KVM_MEM_READONLY, ram..memory.len as u64)];
     for (slot, flags, range) in slots {
         let region = kvm_userspace_memory_region {
@@ -546,7 +550,6 @@ fn kvm_vm(memory: &Mmap, ram: u64) -> Result<VmFd, Box<dyn Error>> {
         // fds dropped first, and a teardown child's forgotten together.
         unsafe { vm.set_user_memory_region(region) }?;
     }
-    msr_filter(&vm)?;
     Ok(vm)
 }
 
