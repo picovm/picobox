@@ -33,10 +33,10 @@ use std::{ptr, slice};
 // response against its call before the guest sees it (`check_response`); the
 // MSRs the guest may touch are abi's `GUEST_MSRS`, which the x86 section's
 // `msr_filter` installs; and the pages the guest's free counts say it
-// gives back (`free_runs`). (A guest's addresses are not checked: they go
+// gives back (`free_ranges`). (A guest's addresses are not checked: they go
 // to the host's sockets as they are, docs/design.md's "Limits" says why.)
 // A security review reads abi's `decode` and this section; the fuzzer's
-// `decode` and `vmm` targets drive them, and `free_runs`'s test tries
+// `decode` and `vmm` targets drive them, and `free_ranges`'s test tries
 // every way its counts can be.
 
 /// The request's length, from the hypercall's port write `port`: as the
@@ -73,15 +73,15 @@ pub fn check_response(call: &Hypercall, response: &Response, len: usize) -> Resu
 }
 
 /// The guest's 2 MiB pages its free `counts` (one a page of RAM, the
-/// guest's words) say are all free, in runs of adjacent ones, by byte
-/// range from RAM's start: whole pages of RAM, whatever the counts
-/// (`free_runs_are_whole_pages_of_ram`).
-fn free_runs(counts: &[[u8; 2]]) -> Vec<std::ops::Range<usize>> {
+/// guest's words) say are all free, as byte ranges of adjacent free
+/// 2 MiB pages from RAM's start: whole pages of RAM, whatever the counts
+/// (`free_ranges_are_whole_pages_of_ram`).
+fn free_ranges(counts: &[[u8; 2]]) -> Vec<std::ops::Range<usize>> {
     let free = |&page: &usize| u16::from_le_bytes(counts[page]) == HUGE_PAGE_FRAMES;
     let free_pages: Vec<usize> = (0..counts.len()).filter(free).collect();
     let huge = HUGE_PAGE_SIZE as usize;
-    let runs = free_pages.chunk_by(|a, b| b - a == 1);
-    runs.map(|run| run[0] * huge..(run[run.len() - 1] + 1) * huge).collect()
+    let adjacent = free_pages.chunk_by(|a, b| b - a == 1);
+    adjacent.map(|pages| pages[0] * huge..(pages[pages.len() - 1] + 1) * huge).collect()
 }
 
 // ## The responder and the run loop
@@ -498,11 +498,11 @@ impl Memory {
             let at = self.map.ptr.add(HUGE_FREE.0 as usize);
             slice::from_raw_parts(at.cast::<[u8; 2]>(), pages)
         };
-        for run in free_runs(counts) {
-            let at = RAM_START as usize + run.start;
-            // SAFETY: the run is RAM's (`free_runs`), the guest's to give
+        for range in free_ranges(counts) {
+            let at = RAM_START as usize + range.start;
+            // SAFETY: the range is RAM's (`free_ranges`), the guest's to give
             // up; no reference of ours reads it after.
-            unsafe { libc::madvise(self.map.ptr.add(at).cast(), run.len(), advice) };
+            unsafe { libc::madvise(self.map.ptr.add(at).cast(), range.len(), advice) };
         }
     }
 
@@ -876,12 +876,12 @@ mod tests {
     }
 
     /// For every way of 12 pages' counts being all free or not (all
-    /// `free_runs` looks at: a count is 512 or it isn't; the others here
-    /// 0, 511, 513 and u16::MAX in turn), the runs are each page counted
+    /// `free_ranges` looks at: a count is 512 or it isn't; the others here
+    /// 0, 511, 513 and u16::MAX in turn), the ranges are each page counted
     /// free, exactly, as whole 2 MiB pages within RAM, and as few as can
     /// be (no two adjacent).
     #[test]
-    fn free_runs_are_whole_pages_of_ram() {
+    fn free_ranges_are_whole_pages_of_ram() {
         const PAGES: usize = 12;
         let huge = HUGE_PAGE_SIZE as usize;
         let others = [0, HUGE_PAGE_FRAMES - 1, HUGE_PAGE_FRAMES + 1, u16::MAX];
@@ -890,16 +890,16 @@ mod tests {
             let count =
                 |page: usize| if is_free(page) { HUGE_PAGE_FRAMES } else { others[page % 4] };
             let counts: Vec<[u8; 2]> = (0..PAGES).map(|page| count(page).to_le_bytes()).collect();
-            let runs = free_runs(&counts);
-            for run in &runs {
-                let whole = run.start.is_multiple_of(huge) && run.end.is_multiple_of(huge);
-                assert!(whole && run.start < run.end && run.end <= PAGES * huge);
+            let ranges = free_ranges(&counts);
+            for range in &ranges {
+                let whole = range.start.is_multiple_of(huge) && range.end.is_multiple_of(huge);
+                assert!(whole && range.start < range.end && range.end <= PAGES * huge);
             }
             let given: Vec<usize> =
-                runs.iter().flat_map(|run| run.start / huge..run.end / huge).collect();
+                ranges.iter().flat_map(|range| range.start / huge..range.end / huge).collect();
             let expected: Vec<usize> = (0..PAGES).filter(|&page| is_free(page)).collect();
             assert_eq!(given, expected, "{free:#b}");
-            assert!(runs.windows(2).all(|pair| pair[0].end < pair[1].start), "{free:#b}");
+            assert!(ranges.windows(2).all(|pair| pair[0].end < pair[1].start), "{free:#b}");
         }
     }
 
