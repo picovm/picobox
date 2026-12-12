@@ -37,8 +37,9 @@ struct Action {
     mask: u64 = 0,
 }
 
-/// Every signal's action, the signals 1 to _NSIG, a bit each in a mask
-/// (Default isn't derived for arrays over 32: ProcessSignals' field says it).
+/// Every signal's action, for signals 1 to _NSIG, each a bit in a mask.
+/// Default isn't derived for arrays over 32, so ProcessSignals' field
+/// gives the default.
 #[derive(Clone, Copy)]
 pub(crate) struct SigActions([Action; _NSIG as usize]);
 
@@ -48,34 +49,36 @@ impl SigActions {
     }
 }
 
-/// A process's: its handlers, those pending on it, and for a SIGCHLD
-/// waiting, the child that exited last.
+/// A process's signal state: its handlers, the signals pending on it, and,
+/// for a waiting SIGCHLD, the child that exited last.
 #[derive(Default)]
 pub(crate) struct ProcessSignals {
     pub(crate) actions: SigActions = SigActions([Action { .. }; _NSIG as usize]),
-    /// Those sent to it (kill, a child's SIGCHLD, an alarm), a bit per
-    /// signal, which any of its threads that doesn't block one takes.
+    /// The signals sent to the process (kill, a child's SIGCHLD, an alarm),
+    /// a bit per signal; any of its threads that doesn't block a signal
+    /// takes it.
     pub(crate) pending: u64,
     /// Who sent each (`Sender`).
     pub(crate) from: [Sender; 64] = [0; 64],
-    /// Who sent each of those pending on one of its threads alone: kept
-    /// here, not in `Thread`, which must stay small (task.rs), so two
-    /// threads with one signal pending from two senders show the last.
+    /// Who sent each signal pending on just one of its threads. It is kept
+    /// here, not in `Thread`, which must stay small (task.rs), so when two
+    /// threads have one signal pending from two senders, both show the last.
     pub(crate) thread_from: [Sender; 64] = [0; 64],
     pub(crate) child_exit: ChildExit,
 }
 
-/// A pending signal's sender, as its siginfo's si_pid and si_uid: a pid
-/// and a real uid, or 0 if the kernel sent it (SIGCHLD's siginfo is the
-/// child's; an alarm's and SIGPIPE's are SI_USER from none).
+/// A pending signal's sender, as the si_pid and si_uid of its siginfo: a
+/// pid and a real uid, or 0 if the kernel sent it (SIGCHLD's siginfo
+/// describes the child; an alarm's and SIGPIPE's are SI_USER from no one).
 type Sender = u64;
 
 pub(crate) fn sender(pid: u32, uid: u32) -> Sender {
     pid as u64 | (uid as u64) << 32
 }
 
-/// A thread's: those it blocks (`mask`), and those sent to it alone
-/// (tkill, tgkill, SIGPIPE), a bit per signal, which go with it.
+/// A thread's signal state: the signals it blocks (`mask`), and those sent
+/// to it alone (tkill, tgkill, SIGPIPE), a bit per signal, which stay with
+/// the thread.
 pub(crate) struct ThreadSignals {
     pub(crate) mask: u64 = 0,
     pub(crate) pending: u64 = 0,
@@ -124,18 +127,18 @@ pub fn rt_sigprocmask(how: u64, set: u64, old: u64) -> Result<u64> {
     Ok(0)
 }
 
-/// Wait with `mask` (or none: the thread's own, as pause) until a signal
-/// comes; its handler runs, and then the old mask is back (busybox sh's
-/// `wait` waits for SIGCHLD so). The mask is the thread's while it waits,
-/// so a signal it blocks doesn't end the wait; a poll's wait that ends
-/// otherwise puts the old one back (`unmask`).
+/// Wait with `mask` (or, with none, the thread's own, as pause does) until
+/// a signal comes; its handler runs, and then the old mask is back (busybox
+/// sh's `wait` waits for SIGCHLD this way). The mask is the thread's while
+/// it waits, so a signal it blocks doesn't end the wait; a poll's wait
+/// that ends some other way puts the old mask back (`unmask`).
 pub fn rt_sigsuspend(mask: Option<u64>) -> Result<u64> {
     let t = current();
     let mask = mask.unwrap_or(t.signals.mask) & !UNBLOCKABLE;
     t.signals.saved_mask.get_or_insert(t.signals.mask); // a wait run again keeps the first
     t.signals.mask = mask;
     if t.pending() & !mask == 0 {
-        wait_until(None)?; // no deadline (a poll's has not passed): it waits
+        wait_until(None)?; // no deadline (a poll's has not passed), so it waits
     }
     Err(EINTR)
 }
@@ -144,8 +147,8 @@ pub fn rt_sigsuspend(mask: Option<u64>) -> Result<u64> {
 /// or wait for one until the timeout (EAGAIN).
 pub fn rt_sigtimedwait(set: u64, info: u64, timeout: u64) -> Result<u64> {
     let set = user::read_struct::<u64>(set)? & !UNBLOCKABLE;
-    // Its own and its process's, as Linux's: OCaml's signal thread waits
-    // so while every thread blocks them.
+    // It takes its own signals and its process's, as on Linux, because
+    // OCaml's signal thread waits this way while every thread blocks them.
     let t = current();
     let ready = t.pending() & set;
     if ready != 0 {
@@ -154,7 +157,7 @@ pub fn rt_sigtimedwait(set: u64, info: u64, timeout: u64) -> Result<u64> {
         user::write_unless_null(info, &siginfo(sig, code, from))?;
         return Ok(sig as u64);
     }
-    wait_on(Key::Process(process().pid)); // a signal sent it wakes it
+    wait_on(Key::Process(process().pid)); // a signal sent to it wakes it
     wait_until(time::deadline(time::timeout(timeout)?, false, CLOCK_MONOTONIC))?;
     Err(EAGAIN)
 }
@@ -165,29 +168,32 @@ pub fn unmask() {
     t.signals.mask = t.sigmask_to_save();
 }
 
-/// A process's handlers after exec: the default, but for ignored signals.
+/// A process's handlers after exec: the default, except for ignored signals.
 fn after_exec(actions: &SigActions) -> SigActions {
     let reset = |a: Action| if a.handler == SIG_IGN { a } else { Action { .. } };
     SigActions(actions.0.map(reset))
 }
 
-/// A new process's: its parent's handlers, or those exec would leave
-/// (`clear`: clone3's CLONE_CLEAR_SIGHAND, glibc's posix_spawn); none pending.
+/// A new process's signal state: its parent's handlers, or those exec
+/// would leave (`clear`: clone3's CLONE_CLEAR_SIGHAND, glibc's
+/// posix_spawn); nothing pending.
 pub(crate) fn for_new_process(parent: &ProcessSignals, clear: bool) -> ProcessSignals {
     let actions = if clear { after_exec(&parent.actions) } else { parent.actions };
     ProcessSignals { actions, ..Default::default() }
 }
 
-/// A new thread's: its maker's mask, and its alternate stack but for a
-/// thread in the same memory (`own_stack`), whose stack is a new one
-/// there: it starts with none, its own to set.
+/// A new thread's signal state: its maker's mask, and its maker's
+/// alternate stack, except for a thread in the same memory (`own_stack`),
+/// whose stack is a new one there. That thread starts with no alternate
+/// stack and sets its own.
 pub(crate) fn for_new_thread(maker: &ThreadSignals, own_stack: bool) -> ThreadSignals {
     let altstack = if own_stack { AltStack::default() } else { maker.altstack.clone() };
     ThreadSignals { mask: maker.mask, altstack, .. }
 }
 
-/// Exec's: the process's handlers reset but the ignored; the thread's
-/// mask before a wait and its alternate stack go with the old program.
+/// Exec's reset: the process's handlers are reset, except the ignored ones;
+/// the thread's mask from before a wait, and its alternate stack, go with
+/// the old program.
 pub(crate) fn reset_for_exec(p: &mut ProcessSignals, t: &mut ThreadSignals) {
     p.actions = after_exec(&p.actions);
     t.saved_mask = None;
@@ -204,10 +210,11 @@ impl Thread {
         self.signals.pending | self.process.get().signals.pending
     }
 
-    /// Take `sig`: its own if it is pending there, else its process's
-    /// (Linux's dequeue_signal: the thread's queue first). Its siginfo's
-    /// si_code and sender: one a program sent to the thread alone is
-    /// tkill's or tgkill's, SI_TKILL (glibc's pthread_cancel checks it).
+    /// Take `sig`: the thread's own if it is pending there, else its
+    /// process's (Linux's dequeue_signal also takes the thread's queue
+    /// first). Returns the si_code and sender for its siginfo: a signal a
+    /// program sent to the thread alone came from tkill or tgkill, so it is
+    /// SI_TKILL (glibc's pthread_cancel checks it).
     fn take(&mut self, sig: u32) -> (u32, Sender) {
         let i = sig as usize - 1;
         if self.signals.pending & bit(sig) != 0 {
@@ -221,9 +228,9 @@ impl Thread {
         }
     }
 
-    /// The mask a handler's return brings back (Linux's sigmask_to_save):
-    /// the one before a wait's (rt_sigsuspend's), which goes, or the
-    /// thread's own.
+    /// The mask that a handler's return brings back (Linux's
+    /// sigmask_to_save): the one from before a wait's mask
+    /// (rt_sigsuspend's), which is cleared, or else the thread's own.
     fn sigmask_to_save(&mut self) -> u64 {
         self.signals.saved_mask.take().unwrap_or(self.signals.mask)
     }
@@ -232,8 +239,8 @@ impl Thread {
 // ## Sending
 
 /// kill: a signal for a process (pid > 0), the caller's group (0), or group
-/// -pid; every process (-1) is logged as missing. Signal 0 only
-/// checks the target is there (a zombie still is, as a process); one past
+/// -pid; every process (-1) is logged as missing. Signal 0 only checks that
+/// the target exists (a zombie still counts, as a process); a signal past
 /// 64 is EINVAL once a target is found (a known difference from Linux).
 pub fn kill(pid: u64, sig: u64) -> Result<u64> {
     match pid as i32 {
@@ -247,8 +254,9 @@ pub fn kill(pid: u64, sig: u64) -> Result<u64> {
     }
 }
 
-/// A signal for each live process in `group`: kill's, and a terminal's ^C
-/// (group 1 too, whose kill would be every process's).
+/// Send a signal to each live process in `group`, for kill and for a
+/// terminal's ^C (group 1 too, which kill would name as -1, meaning every
+/// process).
 pub fn kill_group(group: u32, sig: u64) -> Result<u64> {
     let live = processes().filter(|p| matches!(p.state, State::Live { .. }) && p.pgid == group);
     let pids: Vec<u32> = live.map(|p| p.pid).collect();
@@ -267,17 +275,18 @@ pub fn tkill(tid: u64, sig: u64) -> Result<u64> {
     signal_to(t.ok_or(ESRCH)?.pid(), sig, Some(tid as u32))
 }
 
-/// Send `sig` to process `pid`, or only to its thread `tid`, from
-/// `from`; dropped if unblocked and ignored (explicitly or by default)
-/// or, for pid 1, fatal by default (`kills`).
+/// Send `sig` to process `pid`, or only to its thread `tid`, from `from`.
+/// It is dropped if unblocked and ignored (explicitly or by default), or,
+/// for pid 1, if unblocked, left at its default, and fatal by default
+/// (`kills`).
 pub(crate) fn send(pid: u32, sig: u32, tid: Option<u32>, from: Sender) {
     let tasks = TASKS.get();
     let list = &mut tasks.threads;
     let live = |t: &Thread| t.is_live() && t.pid() == pid && tid.is_none_or(|tid| t.tid == tid);
     let Some(first) = list.iter().position(live) else { return };
     // rt_sigaction leaves SIGKILL's action the default. An ignored signal
-    // is dropped, but a blocked one waits: its handler may change before it
-    // is unblocked (sigtimedwait takes it so).
+    // is dropped, but a blocked one waits, because its handler may change
+    // before it is unblocked (sigtimedwait takes blocked signals this way).
     let handler = list[first].process.get().signals.actions.get(sig).handler;
     let blocked = list[first].signals.mask & bit(sig) != 0;
     if !blocked && (handler == SIG_IGN || (handler == SIG_DFL && !kills(pid, sig))) {
@@ -299,9 +308,10 @@ pub(crate) fn send(pid: u32, sig: u32, tid: Option<u32>, from: Sender) {
     wake(Key::Process(pid), Wake::Sync);
 }
 
-/// SIGCHLD for `parent`, if it handles it: by default it is ignored.
-/// Whether the child is to be reaped now, as Linux does when the parent
-/// ignores SIGCHLD (SIG_IGN) or set SA_NOCLDWAIT: no wait4 will.
+/// Send SIGCHLD to `parent`, if it handles it (by default it is ignored).
+/// Returns whether the child is to be reaped now, as Linux does when the
+/// parent ignores SIGCHLD (SIG_IGN) or set SA_NOCLDWAIT, because no wait4
+/// will reap it.
 pub(crate) fn sigchld(parent: u32, child: ChildExit) -> bool {
     let p = find(parent).unwrap();
     p.signals.child_exit = child;
@@ -332,10 +342,10 @@ fn signal_to(pid: u32, sig: u64, tid: Option<u32>) -> Result<u64> {
     Ok(0)
 }
 
-/// Whether a signal's default action ends process `pid`: not for the
-/// signals whose default ignores them, nor those whose default stops it
-/// (nothing here stops a process: logged), nor for pid 1, which Linux
-/// spares as a namespace's init.
+/// Whether a signal's default action ends process `pid`. It doesn't for
+/// the signals whose default ignores them, nor for those whose default
+/// stops the process (nothing here stops a process, so that is logged),
+/// nor for pid 1, which Linux spares as a namespace's init.
 fn kills(pid: u32, sig: u32) -> bool {
     if pid == 1 || matches!(sig, SIGCHLD | SIGCONT | SIGURG | SIGWINCH) {
         return false;
@@ -349,8 +359,8 @@ fn kills(pid: u32, sig: u32) -> bool {
 
 // ## Running a handler
 
-/// A thread's stack for handlers (sigaltstack's stack_t, a word per
-/// field, as the program wrote them): none at first (SS_DISABLE).
+/// A thread's stack for handlers (sigaltstack's stack_t, a word per field,
+/// as the program wrote them). There is none at first (SS_DISABLE).
 #[derive(Clone, Default)]
 #[repr(C)]
 pub(crate) struct AltStack {
@@ -383,14 +393,14 @@ const RETURN_ADDRESS: u64 = 8;
 const SIGINFO_SIZE: u64 = 128;
 /// The signal frame: the return address, the ucontext, a siginfo.
 const SIGFRAME_SIZE: u64 = RETURN_ADDRESS + UCONTEXT_SIZE + SIGINFO_SIZE;
-/// Above it, 64-byte aligned, the FPU state (the fpstate the sigcontext
-/// points to): xsave's area, Linux's software bytes in its legacy part
-/// saying it is one (struct _fpx_sw_bytes: magic1, the size with magic2,
-/// the register sets, the area's size), and magic2 after it.
+/// Above the frame, 64-byte aligned, goes the FPU state (the fpstate the
+/// sigcontext points to): xsave's area, with Linux's software bytes in its
+/// legacy part saying it is one (struct _fpx_sw_bytes: magic1, the size
+/// with magic2, the register sets, the area's size), and magic2 after it.
 const FPSTATE_SIZE: usize = XSAVE_SIZE + 4;
-/// The most of a stack a signal's delivery takes (`deliver`; on the
-/// alternate stack it skips no red zone): the FPU state, aligned down to
-/// 64, then the frame, aligned down to 16 and 8 below that. exec's
+/// The most stack a signal's delivery takes (`deliver`; on the alternate
+/// stack it skips no red zone): the FPU state, aligned down to 64, then the
+/// frame, aligned down to 16, and 8 bytes below that. It is exec's
 /// AT_MINSIGSTKSZ, which glibc's sysconf(_SC_MINSIGSTKSZ) reports.
 pub const MAX_FRAME_SIZE: u64 =
     FPSTATE_SIZE as u64 + (FPSTATE_ALIGN - 1) + SIGFRAME_SIZE + (STACK_ALIGN - 1) + RETURN_ADDRESS;
@@ -407,13 +417,14 @@ const XSAVE_HEADER: usize = 512;
 const FP_XSTATE_MAGIC1: u32 = 0x4650_5853;
 const FP_XSTATE_MAGIC2: u32 = 0x4650_5845;
 
-/// Back from a handler: the program's registers and mask as the frame
-/// holds them (a handler may change them), the FPU state too: xsave's area
-/// at the sigcontext's fpstate (none: the initial state), whatever its
-/// software bytes say; one xrstor would fault on ends the process,
-/// SIGSEGV, as on Linux (which takes a misaligned one too).
+/// Back from a handler: restore the program's registers and mask as the
+/// frame holds them (a handler may change them), and the FPU state too,
+/// from xsave's area at the sigcontext's fpstate (none means the initial
+/// state), whatever its software bytes say. An area that xrstor would
+/// fault on ends the process with SIGSEGV, as on Linux (which takes a
+/// misaligned one too).
 pub fn rt_sigreturn(regs: &mut Regs) -> Result<u64> {
-    let uc = regs.rsp; // the handler returned: sp is at uc
+    let uc = regs.rsp; // the handler returned, so sp is at uc
     let Some(ucontext) = user::read_if_mapped::<[u64; UCONTEXT_SIZE as usize / 8]>(uc) else {
         return end_process(SIGSEGV); // as for a frame that can't be written
     };
@@ -428,7 +439,7 @@ pub fn rt_sigreturn(regs: &mut Regs) -> Result<u64> {
         return end_process(SIGSEGV);
     }
     t.context.restore_fpu_and_bases();
-    Ok(regs.rax) // the syscall's result becomes rax: keep the restored one
+    Ok(regs.rax) // the syscall's result becomes rax, so return the restored one
 }
 
 pub fn sigaltstack(new: u64, old: u64) -> Result<u64> {
@@ -444,18 +455,20 @@ pub fn sigaltstack(new: u64, old: u64) -> Result<u64> {
 /// block, run its handler. The frame, with the FPU state, goes on the
 /// program's stack, below its red zone, as Linux lays it out.
 pub fn deliver(regs: &mut Regs) {
-    // A loop: a thread killed (`act_on`'s true), the next one runs and its
-    // own signal is looked at here, not in a call inside `killed` (a
-    // thousand killed so ran the debug kernel's stack out: killmany.rs);
-    // a signal that does nothing, the same thread's next (sigscan.rs).
+    // A loop, because when a thread is killed (`act_on` returns true) the
+    // next one runs, and its own signal is looked at here, not in a call
+    // inside `killed` (a thousand kills in nested calls ran the debug
+    // kernel's stack out: killmany.rs). After a signal that does nothing,
+    // the same thread's next signal is looked at (sigscan.rs).
     loop {
         let t = current();
         t.reset_waits(); // `syscall_done` did, but for a thread that ran again
         let ready = t.pending() & !t.signals.mask;
-        // Just switched to, at a syscall that waits: it runs again first, as
-        // Linux checks again before it gives EINTR (a child's exit both ends
-        // wait4 and sends SIGCHLD); blocking again, it gets the signal then
-        // (one whose deadline passed, a sleep, returns 0 first).
+        // A thread just switched to, at a syscall that waits, runs the
+        // syscall again first, as Linux checks again before it gives EINTR
+        // (a child's exit both ends wait4 and sends SIGCHLD). If it blocks
+        // again, it gets the signal then (a syscall whose deadline passed,
+        // such as a sleep, returns 0 first).
         if ready == 0 || t.retries() {
             return;
         }
@@ -467,13 +480,14 @@ pub fn deliver(regs: &mut Regs) {
     }
 }
 
-/// A fault in the program: its handler runs if it has one and doesn't
-/// block the signal; otherwise the process ends, killed by it (Linux
-/// forces the default action so).
+/// A fault in the program: its handler runs if it has one and the thread
+/// doesn't block the signal; otherwise the process ends, killed by the
+/// signal (Linux forces the default action this way).
 pub fn fault(sig: u32, code: u32, addr: u64, regs: &mut Regs) {
     let handler = process().signals.actions.get(sig).handler;
     let dies = handler == SIG_DFL || handler == SIG_IGN || current().signals.mask & bit(sig) != 0;
-    // pid 1 too; a handler whose frame can't be written kills too.
+    // This kills pid 1 too; a handler whose frame can't be written also
+    // kills.
     let ended = if dies { killed(regs, sig) } else { act_on(regs, sig, code, addr) };
     if ended {
         deliver(regs); // the next thread's signal
@@ -481,11 +495,12 @@ pub fn fault(sig: u32, code: u32, addr: u64, regs: &mut Regs) {
 }
 
 /// Act on `sig` for the current thread: run its handler, or end the
-/// process if that is the default. `code` and `addr` are its siginfo's
-/// si_code and third word: a fault's si_addr, or a sent signal's sender
-/// (si_pid and si_uid, `Sender`) with `take`'s SI_USER or SI_TKILL. True
-/// if the caller looks again: it killed the thread (the next one runs,
-/// its signal the caller's), or the signal is one that does nothing.
+/// process if that is the default. `code` and `addr` are the si_code and
+/// third word of its siginfo: a fault's si_addr, or a sent signal's sender
+/// (si_pid and si_uid, `Sender`) with `take`'s SI_USER or SI_TKILL. Returns
+/// true if the caller should look again, because it killed the thread (the
+/// next one runs, and the caller delivers its signal) or the signal is one
+/// that does nothing.
 fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) -> bool {
     let t = current();
     let Action { handler, flags, restorer, mask } = *process().signals.actions.get(sig);
@@ -493,30 +508,32 @@ fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) -> bool {
         return killed(regs, sig);
     }
     if handler == SIG_DFL || handler == SIG_IGN {
-        // SIG_DFL (one that does nothing) or SIG_IGN: the next one is
-        // looked at, in the same mask, as Linux's get_signal goes on; with
-        // none, a wait's mask goes, and a futex wait runs again (`futex`).
+        // SIG_DFL (for a signal that does nothing) or SIG_IGN: the next
+        // signal is looked at, under the same mask, as Linux's get_signal
+        // goes on. With none left, a wait's mask is dropped, and a futex wait
+        // runs again (`futex`).
         if t.pending() & !t.signals.mask == 0 {
             unmask();
         }
         return true;
     }
-    // Waiting in a syscall that would run again: it ends, EINTR, unless
-    // the handler asks it restarted (SA_RESTART) and it restarts. Ended
-    // here, not in `syscall_done`, it takes its time here.
+    // A syscall waiting to run again ends with EINTR, unless the handler
+    // asks for restarts (SA_RESTART) and the syscall restarts. Because it
+    // ends here, not in `syscall_done`, its time is charged here.
     if end_for_signal(t, flags & SA_RESTART as u64 != 0) {
         regs.finish_syscall(Err(EINTR));
         time::charge();
     }
     let old_mask = t.sigmask_to_save();
     t.context.save_fpu();
-    // On the alternate stack if the handler asks (SA_ONSTACK) and there is
-    // one (Go's handlers insist), unless already on it.
+    // The frame goes on the alternate stack if the handler asks
+    // (SA_ONSTACK) and there is one (Go's handlers insist), unless the
+    // thread is already on it.
     let alt = &t.signals.altstack;
     let use_alt = flags & SA_ONSTACK as u64 != 0 && alt.flags & SS_DISABLE as u64 == 0;
     let top = if use_alt && !alt.holds(regs.rsp) {
-        // Its end may be past the address space's (sigaltstack takes it):
-        // then the frame can't be written below.
+        // Its end may be past the address space's end (sigaltstack takes
+        // it), and then the frame can't be written below it.
         alt.sp.wrapping_add(alt.size)
     } else {
         regs.rsp.wrapping_sub(RED_ZONE)
@@ -534,23 +551,23 @@ fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) -> bool {
     // cs, gs, fs, ss, 16 bits each from the low end (gs and fs 0).
     ucontext[MC_SEGMENTS] = (crate::arch::USER_DS << 48) | crate::arch::USER_CS;
     // A fault's error code, trap number (its vector), and a page fault's
-    // address, as Linux's (zeros for a signal sent: a syscall's).
+    // address, as on Linux (zeros for a sent signal, as a syscall's are).
     let cr2 = if regs.vector == crate::PAGE_FAULT { addr } else { 0 };
     ucontext[MC_ERR..][..4].copy_from_slice(&[regs.error, regs.vector, old_mask, cr2]);
     ucontext[MC_FPSTATE] = fp;
     ucontext[UC_SIGMASK] = old_mask;
     let info_words = &mut words[1 + UCONTEXT_SIZE as usize / 8..];
     info_words[..4].copy_from_slice(&siginfo(sig, code, addr));
-    // A stack the frame can't go on (overflowed, or never set up): the
-    // process is killed by SIGSEGV, as Linux's force_sigsegv does.
+    // If the frame can't go on the stack (overflowed, or never set up),
+    // the process is killed by SIGSEGV, as Linux's force_sigsegv does.
     let written =
         user::write_if_mapped(sp, &words) && user::write_if_mapped(fp, &fpstate(&t.context));
     if !written {
         return killed(regs, SIGSEGV);
     }
-    // The handler starts with a fresh FPU, every exception masked, as
-    // Linux's (the program's is in the frame): else an exception the
-    // program unmasked would trap again in the handler's own float code.
+    // The handler starts with a fresh FPU, every exception masked, as on
+    // Linux (the program's state is in the frame). Otherwise an exception
+    // the program unmasked would trap again in the handler's own float code.
     t.context.set_area(None);
     t.context.restore_fpu_and_bases();
     regs.enter_handler(handler, sp, [sig as u64, info, uc]);
@@ -558,9 +575,10 @@ fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) -> bool {
     false
 }
 
-/// `sig`'s siginfo, its first four words, for a handler's frame and for
-/// rt_sigtimedwait: SIGCHLD's the child's end (`child_info`); another's
-/// si_signo and si_errno, si_code, then a fault's si_addr or the sender.
+/// The first four words of `sig`'s siginfo, for a handler's frame and for
+/// rt_sigtimedwait. SIGCHLD's describes the child's end (`child_info`);
+/// any other's holds si_signo and si_errno, si_code, then a fault's
+/// si_addr or the sender.
 fn siginfo(sig: u32, code: u32, addr: u64) -> [u64; 4] {
     match sig {
         SIGCHLD => child_info(process().signals.child_exit),
@@ -568,8 +586,8 @@ fn siginfo(sig: u32, code: u32, addr: u64) -> [u64; 4] {
     }
 }
 
-/// Killed by `sig`: the process ends, and the next thread runs (its own
-/// signal, if any, its caller's to deliver: `deliver`'s loop).
+/// Killed by `sig`: the process ends, and the next thread runs. Its own
+/// signal, if any, is for the caller to deliver (`deliver`'s loop).
 fn killed(regs: &mut Regs, sig: u32) -> bool {
     let _ = end_process(sig);
     reschedule(regs);

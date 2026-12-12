@@ -1,13 +1,14 @@
 //! Virtual time: the clocks programs read, and the deadlines of waits,
-//! the same every run (randomness is pseudo.rs's, on `xorshift` and
-//! `GOLDEN` here: the lowest layer that uses them, for rdtsc's noise). The scheduler advances
-//! it when every thread waits (sched.rs). Two numbers make every clock,
-//! and both are virtual: time since boot (CLOCK_MONOTONIC), and when the
-//! guest booted on the wall clock; CLOCK_REALTIME is their sum. Real time
-//! comes in only through responses the journal records.
+//! the same every run. (Randomness lives in pseudo.rs, built on `xorshift`
+//! and `GOLDEN`, which are here because this is the lowest layer that uses
+//! them, for rdtsc's noise.) The scheduler advances time when every thread
+//! waits (sched.rs). Two numbers make every clock, and both are virtual:
+//! time since boot (CLOCK_MONOTONIC), and when the guest booted on the wall
+//! clock; CLOCK_REALTIME is their sum. Real time comes in only through
+//! responses the journal records.
 //!
 //! Sections, in order: clocks; timeouts and deadlines; interval timers
-//! (each process's alarm, by pid: the scheduler sends its SIGALRM).
+//! (each process's alarm, by pid, for which the scheduler sends SIGALRM).
 
 use crate::{OneCpu, Result, Unchecked, user};
 use alloc::vec::Vec;
@@ -32,22 +33,22 @@ pub const GOLDEN: u64 = 0x9e37_79b9_7f4a_7c15;
 pub const SEC: u64 = 1_000_000_000;
 
 /// The two numbers every clock is made of, in ns, and rdtsc's noise.
-#[repr(C)] // `monotonic` first: the host's trace reads it (picobox-host/src/profile.rs)
+#[repr(C)] // `monotonic` first, because the host's trace reads it (picobox-host/src/profile.rs)
 struct Clock {
-    /// Time since boot: it advances `CHARGE` per syscall and rdtsc, so
-    /// work takes time and loops waiting for time to pass still finish,
-    /// and jumps to the end of a sleep or timeout when every thread waits
-    /// (sched.rs): waits take no real time.
+    /// Time since boot. It advances `CHARGE` per syscall and rdtsc, so work
+    /// takes time and loops waiting for time to pass still finish, and it
+    /// jumps to the end of a sleep or timeout when every thread waits
+    /// (sched.rs), so waits take no real time.
     monotonic: Cell<u64> = Cell::new(0),
-    /// When the guest booted, since 1970: at first the boot block's (the
-    /// image's creation), then moved on, never back, by the host's time in
-    /// each response that brings something from outside (a POLL's that
-    /// found something ready, a RECV's of stdin or a connection; less
-    /// time since boot), so that what comes from outside (certificates,
-    /// signed package lists) is not from the future. Only those responses
-    /// bring real time in, and they are journaled: runs stay reproducible.
+    /// When the guest booted, since 1970. At first it is the boot block's
+    /// (the image's creation); then the host's time in each response that
+    /// brings something from outside (a POLL's that found something ready,
+    /// a RECV's of stdin or a connection), less the time since boot, moves
+    /// it on, never back. So what comes from outside (certificates, signed
+    /// package lists) is not from the future. Only those responses bring
+    /// real time in, and they are journaled, so runs stay reproducible.
     boot_time: Cell<u64> = Cell::new(0),
-    /// rdtsc's noise's state (`xorshift`'s), apart from the
+    /// The state of rdtsc's noise (for `xorshift`), kept apart from the
     /// random generator's, so that how often a program reads rdtsc doesn't
     /// change what getrandom gives.
     noise: Cell<u64> = Cell::new(GOLDEN),
@@ -80,14 +81,16 @@ pub fn time(t: u64) -> Result<u64> {
 }
 
 /// Every clock reads to the nanosecond. (asyncio fires every timer due
-/// within the resolution: a wrong one fires every timeout at once.)
+/// within the resolution, so a wrong resolution fires every timeout at
+/// once.)
 pub fn clock_getres(res: u64) -> Result<u64> {
     user::write_unless_null(res, &timespec { tv_sec: 0, tv_nsec: 1 })?;
     Ok(0)
 }
 
-/// A response from outside came at `host_ns` (ns since 1970): the boot
-/// time moves on so that the wall clock reads it now, if behind.
+/// A response from outside came at `host_ns` (ns since 1970). If the wall
+/// clock is behind it, the boot time moves on so the wall clock reads
+/// `host_ns` now.
 pub fn catch_up_boot_time(host_ns: u64) {
     CLOCK.boot_time.update(|boot_time| boot_time.max(host_ns.saturating_sub(monotonic())));
 }
@@ -103,18 +106,19 @@ pub fn jump_to(when: u64) {
 }
 
 /// What every syscall and every emulated rdtsc or rdtscp costs in time
-/// since boot: a program's work takes some virtual time, counted by its own
-/// calls, so it is the same on every replay. Without it, work raced against
-/// a timer always won: Firefox's headless screenshot asked the page's size
-/// before the parent's size update arrived on a timer tick, and failed (10
-/// µs lets it arrive; 1 µs did not). Work between syscalls (pure compute)
-/// is still free; a clock of retired branches is the later option
-/// for it. At least rdtsc's noise (under 1 µs), so rdtsc still only rises.
+/// since boot. A program's work takes some virtual time, counted by its
+/// own calls, so it is the same on every replay. Without it, work raced
+/// against a timer always won: Firefox's headless screenshot asked for the
+/// page's size before the parent's size update arrived on a timer tick,
+/// and failed (10 µs lets it arrive; 1 µs did not). Work between syscalls
+/// (pure compute) is still free; a clock of retired branches is the later
+/// option for it. The charge is at least rdtsc's noise (under 1 µs), so
+/// rdtsc still only rises.
 pub const CHARGE: u64 = 10_000;
 
-/// A syscall done (once, however many times it was run again while it
-/// waited: `sched::syscall_done`), an rdtsc or an rdtscp: time since boot
-/// advances by `CHARGE`.
+/// A syscall is done (counted once, however many times it was run again
+/// while it waited: `sched::syscall_done`), or an rdtsc or rdtscp ran, so
+/// time since boot advances by `CHARGE`.
 pub fn charge() {
     CLOCK.monotonic.update(|now| now + CHARGE);
 }
@@ -151,8 +155,9 @@ pub fn timespec(addr: u64) -> Result<u64> {
     nanos(t.tv_sec, t.tv_nsec)
 }
 
-/// `secs` and `ns` in nanoseconds, at most u64's (`sleep infinity` asks
-/// for i64::MAX seconds); EINVAL if either is negative, as on Linux.
+/// `secs` and `ns` together in nanoseconds, capped at u64's maximum
+/// (`sleep infinity` asks for i64::MAX seconds); EINVAL if either is
+/// negative, as on Linux.
 fn nanos(secs: i64, ns: i64) -> Result<u64> {
     if secs < 0 || ns < 0 {
         return Err(EINVAL);
@@ -160,32 +165,35 @@ fn nanos(secs: i64, ns: i64) -> Result<u64> {
     Ok((secs as u64).saturating_mul(SEC).saturating_add(ns as u64))
 }
 
-/// A timeout in ms, negative for none (poll's, epoll_wait's), in ns.
+/// A timeout given in ms, negative for none (poll's, epoll_wait's),
+/// converted to ns.
 pub fn timeout_ms(ms: u64) -> Option<u64> {
     let ms = ms as i32;
     (ms >= 0).then(|| ms as u64 * 1_000_000)
 }
 
-/// A timeout's timespec at `addr`, or none (NULL: wait for good).
+/// The timeout in the timespec at `addr`, or none (NULL means wait for
+/// good).
 pub fn timeout(addr: u64) -> Result<Option<u64>> {
     (addr != 0).then(|| timespec(addr)).transpose()
 }
 
 /// select's timeval (seconds, microseconds) at `addr`, in nanoseconds, or
-/// none (NULL: wait for good).
+/// none (NULL means wait for good).
 pub fn timeval(addr: u64) -> Result<Option<u64>> {
     // Microseconds past a second are seconds, as on Linux.
     let ns = |t: timeval| nanos(t.tv_sec, t.tv_usec.saturating_mul(1000));
     (addr != 0).then(|| user::read_struct(addr).and_then(ns)).transpose()
 }
 
-/// A deadline from here on never comes (292 years of virtual time): a
-/// wait for it has none, so time never jumps there.
+/// A deadline from here on never comes (292 years of virtual time), so a
+/// wait for it has no deadline, and time never jumps there.
 const NEVER: u64 = u64::MAX / 2;
 
-/// When a wait for `ns` ends, in time since boot: `ns` from now, or with
-/// `absolute` the time `ns` on `clock` (the wall clock, or else time since
-/// boot); none if there is no `ns` (no limit) or it is `NEVER`.
+/// When a wait for `ns` ends, in time since boot: `ns` from now, or, with
+/// `absolute`, the time `ns` on `clock` (the wall clock, or else time since
+/// boot). None if there is no `ns` (no limit) or the end is at or past
+/// `NEVER`.
 pub fn deadline(ns: Option<u64>, absolute: bool, clock: u32) -> Option<u64> {
     let when =
         if absolute { ns?.saturating_sub(offset(clock)) } else { monotonic().saturating_add(ns?) };
@@ -195,8 +203,8 @@ pub fn deadline(ns: Option<u64>, absolute: bool, clock: u32) -> Option<u64> {
 // ## Interval timers: a process's alarm
 
 /// setitimer(ITIMER_REAL): SIGALRM in virtual time, once (a repeating timer
-/// is logged as missing). The timers of CPU time are EINVAL: it isn't
-/// counted.
+/// is logged as missing). The CPU-time timers are EINVAL, because CPU time
+/// isn't counted.
 pub fn setitimer(pid: u32, which: u64, new: u64, old: u64) -> Result<u64> {
     if which != ITIMER_REAL as u64 {
         return Err(EINVAL);
@@ -213,18 +221,19 @@ pub fn setitimer(pid: u32, which: u64, new: u64, old: u64) -> Result<u64> {
     Ok(0)
 }
 
-/// alarm: the seconds left of the timer before, rounded up.
+/// alarm: returns the seconds left on the previous timer, rounded up.
 pub fn alarm(pid: u32, secs: u64) -> Result<u64> {
     let left = alarm_left(pid);
     set_alarm(pid, secs as u32 as u64 * SEC);
     Ok(left.div_ceil(SEC))
 }
 
-/// Process `pid`'s alarm, `value` from now (0: none), the earliest found
-/// again. A fork's child has none, exec keeps it, an exit clears it.
+/// Set process `pid`'s alarm to `value` from now (0 means none), and find
+/// the earliest alarm again. A fork's child has none, exec keeps it, and an
+/// exit clears it.
 pub fn set_alarm(pid: u32, value: u64) {
-    // One past `deadline`'s NEVER is none: a wait that jumped the clock
-    // to it would run time off its end.
+    // An alarm past `deadline`'s NEVER is none, because a wait that jumped
+    // the clock to it would run time off its end.
     let when = deadline((value != 0).then_some(value), false, CLOCK_MONOTONIC);
     let alarms = CLOCK.alarms.get();
     alarms.retain(|&(of, _)| of != pid);
@@ -232,8 +241,8 @@ pub fn set_alarm(pid: u32, value: u64) {
     CLOCK.next_alarm.set(alarms.iter().map(|&(_, when)| when).min());
 }
 
-/// A process whose alarm is due, its alarm taken, in the order the
-/// alarms were set; none once none is due.
+/// Take the alarm of a process whose alarm is due and return its pid, in
+/// the order the alarms were set; none once no alarm is due.
 pub fn take_due() -> Option<u32> {
     let alarms = CLOCK.alarms.get();
     let due = alarms.iter().position(|&(_, when)| when <= monotonic())?;
@@ -242,7 +251,7 @@ pub fn take_due() -> Option<u32> {
     Some(pid)
 }
 
-/// The earliest process's alarm: the exit path's one load.
+/// The earliest alarm of any process, which is the exit path's one load.
 #[inline(always)]
 pub fn next_alarm() -> Option<u64> {
     CLOCK.next_alarm.get()

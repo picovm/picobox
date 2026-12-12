@@ -1,12 +1,13 @@
-//! Waiting for files to be ready: poll, select, epoll, eventfd, and inotify (what
-//! each file is ready for is `OpenFile::ready`, in file.rs). Readiness is
-//! level-triggered except for epoll's EPOLLET entries, which report what
-//! became ready since their last look, or all that is ready if an event
-//! (a write, data arriving) came since: as Linux, where each new event is
-//! an edge, even on a file already ready (mio's waker, an eventfd it never
-//! reads, counts on it). Each file counts its own events
-//! (`OpenFile::events`): a host socket the edges the VMM saw
-//! (`net::edges`), the rest where they wake their readers.
+//! Waiting for files to be ready: poll, select, epoll, eventfd, and inotify
+//! (what each file is ready for is `OpenFile::ready`, in file.rs).
+//! Readiness is level-triggered except for epoll's EPOLLET entries, which
+//! report what became ready since their last look, or all that is ready if
+//! an event (a write, data arriving) came since. This is as on Linux, where
+//! each new event is an edge, even on a file that is already ready (mio's
+//! waker, an eventfd it never reads, counts on it). Each file counts its
+//! own events (`OpenFile::events`): a host socket counts the edges the VMM
+//! saw (`net::edges`), and the other files count them where they wake
+//! their readers.
 
 use crate::fd;
 use crate::file::{Backing, OpenFile, OpenFileRef};
@@ -25,17 +26,18 @@ use picobox_abi::*;
 
 // ## poll and select
 
-/// The fds a select's set holds: glibc's fd_set.
+/// How many fds a select's set holds, as glibc's fd_set does.
 const FD_SETSIZE: usize = __FD_SETSIZE as usize;
 
-/// poll and ppoll: wait for any of `count` struct pollfds, at most
-/// RLIMIT_NOFILE's soft limit, as Linux's.
+/// poll and ppoll: wait for any of `count` struct pollfds, where `count`
+/// is at most RLIMIT_NOFILE's soft limit, as on Linux.
 pub fn poll(fds: u64, count: u64, timeout: Option<u64>, sigmask: u64) -> Result<u64> {
     if count > crate::task::files().nofile as u64 {
         return Err(EINVAL);
     }
-    // Read and written in place, not a struct at a time (a look at the
-    // mappings for each field was once most of a poll's cost).
+    // The pollfds are read and written in place, not a struct at a time,
+    // because looking up the mappings for each field was once most of a
+    // poll's cost.
     let len = count as usize * size_of::<pollfd>();
     let fds = user::bytes_mut(fds, len)?.as_chunks_mut::<{ size_of::<pollfd>() }>().0;
     let channel = |p: &[u8; _]| {
@@ -52,7 +54,8 @@ pub fn poll(fds: u64, count: u64, timeout: Option<u64>, sigmask: u64) -> Result<
         let events = events as u16 as u32;
         let revents = match fd {
             ..0 => 0,
-            // An error or hangup whether asked for or not, as Linux's.
+            // An error or hangup is reported whether asked for or not, as
+            // on Linux.
             fd => match fd::get(fd as u64) {
                 Ok(f) => (events | POLLERR | POLLHUP) & f.borrow().ready(),
                 Err(_) => POLLNVAL,
@@ -66,10 +69,10 @@ pub fn poll(fds: u64, count: u64, timeout: Option<u64>, sigmask: u64) -> Result<
     found_or_wait(found, timeout, sigmask)
 }
 
-/// select and pselect6: three fd sets (bitmaps of `n` bits: to read, to
-/// write, exceptional conditions, which never come) are what to wait for,
-/// and come back holding what is ready. Bits past the fd table's end are
-/// neither read nor written, as on Linux.
+/// select and pselect6: three fd sets, bitmaps of `n` bits (to read, to
+/// write, and exceptional conditions, which never come), say what to wait
+/// for, and come back holding what is ready. Bits past the fd table's end
+/// are neither read nor written, as on Linux.
 pub fn select(n: u64, sets: [u64; 3], timeout: Option<u64>, sigmask: u64) -> Result<u64> {
     // Linux reads the sets up to its table's end, past FD_SETSIZE too.
     let past = |(fd, _): (usize, _)| fd >= FD_SETSIZE;
@@ -77,7 +80,7 @@ pub fn select(n: u64, sets: [u64; 3], timeout: Option<u64>, sigmask: u64) -> Res
         return Err(missing!(EINVAL, "select past fd {FD_SETSIZE}"));
     }
     let n = (n as usize).min(FD_SETSIZE);
-    // Read in whole longs, as Linux's.
+    // The sets are read in whole longs, as on Linux.
     let len = n.div_ceil(u64::BITS as usize) * size_of::<u64>();
     let mut want = [[0u8; FD_SETSIZE / 8]; 3];
     for (set, addr) in want.iter_mut().zip(sets) {
@@ -94,8 +97,8 @@ pub fn select(n: u64, sets: [u64; 3], timeout: Option<u64>, sigmask: u64) -> Res
     };
     let below = |&(fd, _): &(usize, _)| fd < n;
     let wanted = |&(fd, _): &(usize, _)| want.iter().any(|s| has(s, fd));
-    // Each wanted fd looked at once; the first host socket among them asks
-    // the host about all of them (`poll_ready`) before its own look.
+    // Each wanted fd is looked at once; the first host socket among them
+    // asks the host about all of them (`poll_ready`) before its own look.
     let mut asked = false;
     let mut got = [[0u8; FD_SETSIZE / 8]; 3];
     let mut found = 0;
@@ -107,15 +110,16 @@ pub fn select(n: u64, sets: [u64; 3], timeout: Option<u64>, sigmask: u64) -> Res
         let mut f = file.borrow();
         if !asked && f.channel().is_some() {
             drop(f);
-            // Its channels from a walk of the open fds, not a lookup of each.
+            // The channels come from a walk of the open fds, not a lookup
+            // of each.
             let open = fd::open_fds().take_while(below);
             net::poll_ready(open.filter(wanted).filter_map(channel));
             asked = true;
             f = file.borrow();
         }
         let ready = f.ready();
-        // A hangup or an error is ready to read, as Linux's (a pipe's
-        // error is writable already).
+        // A hangup or an error counts as ready to read, as on Linux (a
+        // pipe's error is writable already).
         for (i, event) in [POLLIN | POLLHUP | POLLERR, POLLOUT].into_iter().enumerate() {
             if has(&want[i], fd) && ready & event != 0 {
                 got[i][fd / 8] |= 1 << (fd % 8);
@@ -132,11 +136,11 @@ pub fn select(n: u64, sets: [u64; 3], timeout: Option<u64>, sigmask: u64) -> Res
     Ok(found)
 }
 
-/// What ppoll, pselect6, and epoll_pwait return, their reads of their arguments
-/// included: one with a mask that fails when run again, before its wait
-/// (its fd closed or its timeout unmapped meanwhile), puts the thread's own
-/// mask back, as one that ends does (`found_or_wait`); EINTR keeps it for
-/// the handler's return (`rt_sigsuspend`).
+/// What ppoll, pselect6, and epoll_pwait return, including the reads of
+/// their arguments. A call with a mask that fails when run again, before
+/// its wait (its fd was closed or its timeout unmapped meanwhile), puts
+/// the thread's own mask back, as a call that ends does (`found_or_wait`).
+/// EINTR keeps the mask for the handler's return (`rt_sigsuspend`).
 pub fn unmasked(ret: Result<u64>) -> Result<u64> {
     if ret.is_err_and(|e| e != BLOCK && e != EINTR) {
         signal::unmask();
@@ -144,11 +148,12 @@ pub fn unmasked(ret: Result<u64>) -> Result<u64> {
     ret
 }
 
-/// `found` things ready, or with none, block until something happens or
-/// `timeout` ns pass (none: no limit; 0: not at all), then look again,
-/// with the sigset at `sigmask` (ppoll's, pselect6's, epoll_pwait's; 0
-/// for none) as rt_sigsuspend's, so a signal it lets in ends the wait
-/// with EINTR and the old mask is back after the handler.
+/// Return `found` things ready, or with none, block until something
+/// happens or `timeout` ns pass (none means no limit; 0, not at all), then
+/// look again. The wait uses the sigset at `sigmask` (ppoll's, pselect6's,
+/// or epoll_pwait's; 0 for none) as rt_sigsuspend does, so a signal it
+/// lets in ends the wait with EINTR, and the old mask is back after the
+/// handler.
 fn found_or_wait(found: u64, timeout: Option<u64>, sigmask: u64) -> Result<u64> {
     if found == 0 {
         // A poller spinning for another's write lets it run (LMbench's benchmp child).
@@ -170,19 +175,19 @@ fn found_or_wait(found: u64, timeout: Option<u64>, sigmask: u64) -> Result<u64> 
 /// struct epoll_event, packed on x86-64: events (u32), data (u64).
 const EVENT_SIZE: usize = size_of::<epoll_event>();
 
-/// The most events an epoll_wait asks for, Linux's.
+/// The most events an epoll_wait may ask for, as on Linux.
 const EP_MAX_EVENTS: i32 = i32::MAX / EVENT_SIZE as i32;
 
-/// How deep an epoll's look goes into epolls it watches, Linux's
-/// EP_MAX_NESTS; past it they are never ready (Linux's epoll_ctl refuses
-/// what would go deeper, ELOOP: a known difference from Linux).
+/// How deep an epoll's look goes into the epolls it watches (Linux's
+/// EP_MAX_NESTS). Epolls past it are never ready, whereas Linux's
+/// epoll_ctl refuses what would go deeper with ELOOP (a known difference from Linux).
 const MAX_NESTS: usize = 4;
 
 /// An epoll instance.
 pub struct Epoll {
     /// What it watches, by fd.
     interests: Interests,
-    /// Its number (`fs::new_ino`), its waiters' `Key::Object`'s.
+    /// Its number (`fs::new_ino`), which is also its waiters' `Key::Object`.
     ino: u64,
 }
 
@@ -192,8 +197,8 @@ type Interests = Rc<RefCell<Set>>;
 struct Set {
     by_fd: BTreeMap<i32, Interest>,
     /// The fd an epoll_pwait looks at first: the one past the last it
-    /// reported, so with more ready than it takes, every fd has its turn,
-    /// as on Linux (Go's netpoller takes 128 at a time).
+    /// reported. So when more are ready than it takes, every fd gets its
+    /// turn, as on Linux (Go's netpoller takes 128 at a time).
     next: i32,
 }
 
@@ -201,8 +206,8 @@ struct Interest {
     file: Weak<RefCell<OpenFile>>,
     events: u32,
     data: u64,
-    /// Ready at the last epoll_wait, and the file's count of events then,
-    /// for EPOLLET.
+    /// What was ready at the last epoll_wait, and the file's count of
+    /// events then, for EPOLLET.
     reported: u32,
     seen: u64,
 }
@@ -215,22 +220,23 @@ impl Interest {
 }
 
 impl Epoll {
-    /// Whether any of its live entries is ready for what it asks, `depth`
-    /// epolls below the poll or wait that asked (an EPOLLET entry as a
-    /// level one): an epoll in an epoll, or in a poll, is
-    /// readable so (Electron's embed thread waits on libuv's). A change of
-    /// its set wakes the look's waiters too.
+    /// Whether any of its live entries is ready for what it asks, when this
+    /// epoll is `depth` epolls below the poll or wait that asked (an EPOLLET
+    /// entry counts as a level one). This is how an epoll in
+    /// an epoll, or in a poll, is readable (Electron's embed thread waits on
+    /// libuv's). A change to its set also wakes the waiters of this look.
     pub fn ready(&self, depth: usize) -> bool {
         wait::wait_on(Key::Object(self.ino));
-        // Its set held by its own wait: this look came back to it, a loop.
+        // If its own wait already holds its set, this look has looped back
+        // to it.
         let Ok(set) = self.interests.try_borrow() else { return false };
         if depth > MAX_NESTS {
             missing!("an epoll in epolls past {MAX_NESTS} deep (Linux's ELOOP)");
             return false;
         }
-        // Both asked: a look inside another poll or wait answers its
-        // channels again, and a narrower answer there would lose what the
-        // outer one asked of a socket in both (its POLLOUT, say).
+        // Both events are asked, because a look inside another poll or wait
+        // answers its channels again, and a narrower answer there would lose
+        // what the outer one asked of a socket in both (its POLLOUT, say).
         let both = |(id, _)| (id, POLLIN | POLLOUT);
         net::poll_ready(set.by_fd.values().filter_map(Interest::channel).map(both));
         let mut any = false;
@@ -262,11 +268,11 @@ pub fn epoll_ctl(epfd: u64, op: u64, fd: u64, event: u64) -> Result<u64> {
     let map = &mut set.borrow_mut().by_fd;
     let file = Rc::downgrade(&file);
     let fd = fd as i32;
-    // A file closed for good left the set, as on Linux. Its entry goes at
-    // an epoll_pwait that comes to it (with every such entry), or here
-    // once its fd, now another file's, is named: then every such entry
-    // goes, so a set never waited on doesn't keep them, and registering
-    // fresh fds sweeps nothing.
+    // A file closed for good has left the set, as on Linux. Its entry is
+    // removed at an epoll_pwait that comes to it (with every such entry),
+    // or here once its fd, now another file's, is named; either way every
+    // such entry goes, so a set never waited on doesn't keep them, and
+    // registering fresh fds sweeps nothing.
     if map.get(&fd).is_some_and(|i| i.file.strong_count() == 0) {
         map.retain(|_, i| i.file.strong_count() > 0);
     }
@@ -276,8 +282,8 @@ pub fn epoll_ctl(epfd: u64, op: u64, fd: u64, event: u64) -> Result<u64> {
         EPOLL_CTL_MOD | EPOLL_CTL_DEL if !exists => return Err(ENOENT),
         EPOLL_CTL_ADD | EPOLL_CTL_MOD => {
             let epoll_event { events, data } = user::read_struct(event)?;
-            // An error or hangup whether asked for or not, until a
-            // one-shot entry's report disarms it, as Linux's.
+            // An error or hangup is reported whether asked for or not,
+            // until a one-shot entry's report disarms it, as on Linux.
             let events = events | EPOLLERR | EPOLLHUP;
             map.insert(fd, Interest { file, events, data, reported: 0, seen: 0 });
         }
@@ -303,8 +309,9 @@ pub fn epoll_pwait(
     let (set, ino) = interests(epfd)?;
     wait::wait_on(Key::Object(ino));
     let mut set = set.borrow_mut();
-    // EFAULT before any interest is marked reported, for NULL or past the
-    // program's half (at a bad address in it, as it returns).
+    // EFAULT comes before any interest is marked reported, for NULL or an
+    // address past the program's half (at a bad address inside it, EFAULT
+    // comes as it returns).
     user::bytes_mut(events, max * EVENT_SIZE)?;
     net::poll_ready(set.by_fd.values().filter_map(Interest::channel));
     let mut n = 0;
@@ -337,7 +344,7 @@ pub fn epoll_pwait(
                 n += 1;
                 next = fd + 1;
             } else if edge && let Some(id) = f.borrow().channel() {
-                wait::await_channel(id, EDGE); // nothing new: until the next edge
+                wait::await_channel(id, EDGE); // nothing new, so await the next edge
             }
         }
     }
@@ -364,7 +371,7 @@ pub struct EventFd {
     count: Cell<u64>,
     /// How many writes ever came.
     pub writes: Cell<u64>,
-    /// Its number (`fs::new_ino`), its waiters' `Key::Object`'s.
+    /// Its number (`fs::new_ino`), which is also its waiters' `Key::Object`.
     ino: u64,
 }
 
@@ -379,7 +386,7 @@ pub fn eventfd2(initval: u64, flags: u64) -> Result<u64> {
 }
 
 impl EventFd {
-    /// Take the count: none yet waits, or fails if `nonblock`.
+    /// Take the count. With none yet, the read waits, or fails if `nonblock`.
     pub fn read(&self, out: &mut [u8], nonblock: bool) -> Result<usize> {
         let out: &mut [u8; 8] = out.first_chunk_mut().ok_or(EINVAL)?;
         if self.count.get() == 0 {
@@ -399,9 +406,9 @@ impl EventFd {
         Ok(bytes.len())
     }
 
-    /// Whether a read, and a write, would go ahead now; waited on even when
-    /// readable, as an EPOLLET entry that reported it waits for its next
-    /// write (mio's waker, which is never read).
+    /// Whether a read, and a write, would go ahead now. The eventfd is
+    /// waited on even when readable, because an EPOLLET entry that reported
+    /// it waits for its next write (mio's waker, which is never read).
     pub fn ready(&self) -> (bool, bool) {
         wait::wait_on(Key::Object(self.ino));
         (self.count.get() > 0, true)
@@ -411,7 +418,8 @@ impl EventFd {
 // ## inotify
 
 /// inotify_init1, and inotify_init with no flags: an fd that is never
-/// readable, its every watch refused (main.rs), so no event ever comes.
+/// readable, because every watch on it is refused (main.rs), so no event
+/// ever comes.
 pub fn inotify_init1(flags: u64) -> Result<u64> {
     fd::install_backing(Backing::Inotify, O_RDONLY, flags as u32)
 }
