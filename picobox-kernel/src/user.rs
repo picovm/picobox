@@ -235,9 +235,13 @@ pub fn put_back(from: usize) -> bool {
     if saved.len() == from {
         return false;
     }
+    let (mut lowest, mut highest) = (u64::MAX, 0);
     for (page, e) in saved.drain(from..) {
         paging::replace_entry(mm().pml4, page, e);
+        (lowest, highest) = (lowest.min(page), highest.max(page));
     }
+    // The tables absorb made, if the pages left them empty.
+    paging::free_empty_tables(mm().pml4, lowest, highest + frame::PAGE);
     frame::bytes(ABSORBED.scratch.get().unwrap()).fill(0);
     true
 }

@@ -470,7 +470,11 @@ new range's a leaf table at a time (one walk of its tables each 2 MiB,
 as fork's). Walks of
 the page tables (fork's, unmapping, `mprotect`, `mremap`) visit only the entries in their range, skip missing
 tables, and in a leaf table pass over each cache line of eight empty
-entries with one OR of them; the space's pages and page tables go, in one walk, when the last
+entries with one OR of them. A table is made when a page under it is
+first mapped, or a syscall's fault is absorbed there (`user::absorb`);
+munmap and mremap free each table they leave empty, as does putting back
+the absorbed page, so between syscalls every table lies under a VMA
+(madvise's tables stay: its range is still mapped). The space's pages and page tables go, in one walk, when the last
 process holding it exits or execs. That walk does the same at every
 level, not only in leaf tables, and leaves the entries
 as they are (every table is freed, and a freed frame is zeroed, or
