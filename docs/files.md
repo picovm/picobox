@@ -115,6 +115,9 @@ same end: bash's `<(...)` hands a pipe on as `/dev/fd/N`), and `/dev/fd`,
 or, for a nameless one, its kind and inode (`pipe:[ino]`, `socket:[ino]`,
 `anon_inode:[ino]`; an opened FIFO is a pipe), as Linux's link does
 (systemd finds an fd's path so), though `lstat` sees the file; `/proc/self/fd` can't be opened (ENOTDIR).
+`/proc/self/task` is a directory with only a link count, 2 and one per
+thread of the process (`proc::threads`), as Linux's: Chrome's sandbox
+checks a process is single-threaded so; it lists no entries.
 `/proc/self/maps`, opened, is a file made then from the address space
 (`mm::maps`: each mapping, its permissions, offset, and file, by
 `fs::path_of`, which names a file whose first name is gone `(deleted)`;

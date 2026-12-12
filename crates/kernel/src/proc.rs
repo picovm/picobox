@@ -165,6 +165,12 @@ pub fn events() -> u64 {
     PROCS.get().events
 }
 
+/// How many threads the current process has.
+pub fn threads() -> usize {
+    let pid = cur().pid;
+    PROCS.get().list.iter().filter(|t| t.pid == pid && !t.exited).count()
+}
+
 pub fn getpid() -> Result<u64> {
     Ok(cur().pid as u64)
 }

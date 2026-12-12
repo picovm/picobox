@@ -63,6 +63,9 @@ pub enum Kind {
     /// /proc/self/fd: each name N is fd N's file (bash's <(...) hands a
     /// pipe on as /dev/fd/N, a link here).
     SelfFd,
+    /// /proc/self/task: only its link count, 2 and one per thread, which
+    /// Chrome's sandbox reads to check a process is single-threaded.
+    SelfTask,
     /// eventfd: a counter (and EFD_SEMAPHORE).
     EventFd(u64, bool),
     Epoll(crate::poll::Epoll),
@@ -298,6 +301,7 @@ pub fn init() {
     insert(&me, b"exe", S_IFLNK | 0o777, Kind::SelfExe).unwrap();
     insert(&me, b"maps", S_IFREG | 0o444, Kind::SelfMaps).unwrap();
     insert(&me, b"fd", S_IFDIR | 0o500, Kind::SelfFd).unwrap();
+    insert(&me, b"task", S_IFDIR | 0o555, Kind::SelfTask).unwrap();
     for (name, to) in [
         (&b"fd"[..], &b"/proc/self/fd"[..]),
         (b"stdin", b"/proc/self/fd/0"),
@@ -366,7 +370,7 @@ pub fn new_node(mode: u32, kind: Kind) -> NodeRef {
 }
 
 pub fn is_dir(node: &NodeRef) -> bool {
-    matches!(node.borrow().kind, Kind::Dir { .. } | Kind::SelfFd)
+    matches!(node.borrow().kind, Kind::Dir { .. } | Kind::SelfFd | Kind::SelfTask)
 }
 
 /// A directory's entries, read from the image on first use.
@@ -626,6 +630,7 @@ pub fn stat(node: &NodeRef) -> stat {
             // Not `n.nlink`: its name, its ".", and each subdirectory's "..".
             st.st_nlink = 2 + subdirs(node) as u64;
         }
+        Kind::SelfTask => st.st_nlink = 2 + crate::proc::threads() as u64,
         _ => {}
     }
     // Blocks of 512 bytes, as allocated in 4 KiB ones (a short symlink's

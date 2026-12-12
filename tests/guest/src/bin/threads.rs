@@ -2,7 +2,8 @@
 //! thread waits for it the way pthread_join does (a futex on the tid that
 //! CLONE_CHILD_CLEARTID zeroes at exit). A futex wait nobody ends times out.
 //! A thread woken by FUTEX_WAKE runs while its waker computes on (V8 hands
-//! its optimizing compiler's work to a thread so).
+//! its optimizing compiler's work to a thread so). /proc/self/task's link
+//! count is 2 and one per thread (Chrome's sandbox counts threads so).
 
 #![no_std]
 #![no_main]
@@ -36,7 +37,13 @@ fn futex(addr: *const u32, op: u32, val: u32, timeout: u64) -> i64 {
     guest::syscall6(__NR_futex, addr as u64, op as u64, val as u64, timeout, 0, 0)
 }
 
+/// /proc/self/task's link count: 2, and one per thread.
+fn task_links() -> u64 {
+    guest::stat(c"/proc/self/task/", 0).map_or(0, |st| st.st_nlink)
+}
+
 fn main() -> u64 {
+    println!("/proc/self/task links, one thread: {}", task_links());
     let flags = CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD | CLONE_SYSVSEM;
     let flags = flags | CLONE_PARENT_SETTID | CLONE_CHILD_CLEARTID;
     let top = unsafe { (&raw mut STACK).cast::<u64>().add(2048) } as u64;
@@ -63,6 +70,7 @@ fn main() -> u64 {
     unsafe { guest::spawn(flags as u64, top, null_mut(), null_mut(), waiter) };
     let ten_ms = [0u64, 10_000_000];
     guest::syscall6(__NR_nanosleep, ten_ms.as_ptr() as u64, 0, 0, 0, 0, 0); // it waits
+    println!("with the waiter too: {}", task_links());
     unsafe { (&raw mut GATE).write_volatile(1) };
     futex(&raw const GATE, FUTEX_WAKE, 1, 0);
     let ran = (0..100_000_000).any(|_| unsafe { (&raw const DONE).read_volatile() } == 1);
