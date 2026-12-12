@@ -85,13 +85,21 @@ pub fn layer(blob: &Path, media_type: &str, out: &mut File) -> Result<Changeset,
     // OCI's and Docker's names for each (docker's own builds' layers, as
     // `docker save` writes them, are tars: `rootfs.diff.tar`).
     let gzip = media_type.ends_with("tar+gzip") || media_type.ends_with("tar.gzip");
-    let layer: Box<dyn Read> = if gzip {
-        Box::new(flate2::read::GzDecoder::new(file))
-    } else if media_type.ends_with(".tar") {
-        Box::new(BufReader::new(file))
-    } else {
+    if !gzip && !media_type.ends_with(".tar") {
         return Err(format!("unsupported layer type {media_type}").into());
-    };
+    }
+    layer_from(BufReader::new(file), gzip, out)
+}
+
+/// `layer` from `stream`, gzip or a plain tar (a pull or load converts
+/// a layer as it reads it: `oci::store_blob`).
+pub fn layer_from(
+    stream: impl Read,
+    gzip: bool,
+    out: &mut File,
+) -> Result<Changeset, Box<dyn Error>> {
+    let layer: Box<dyn Read + '_> =
+        if gzip { Box::new(flate2::read::GzDecoder::new(stream)) } else { Box::new(stream) };
     let mut builder = Builder::new(BufWriter::new(out))?;
     for entry in tar::Archive::new(layer).entries()? {
         let mut entry = entry?;
@@ -490,10 +498,11 @@ mod tests {
         }
     }
 
-    /// A layer's blob stays once converted,
-    /// so a conversion version's bump converts again
-    /// from it; with both gone (a store that once removed blobs), it says
-    /// to pull the image again.
+    /// A layer's blob in the store (one a load or pull kept, or from a
+    /// store before a later change) stays once converted at a first run, so a
+    /// conversion version's bump converts again from it; with both gone
+    /// (any layer a load or pull converted, at a bump), it says to pull the
+    /// image again.
     #[test]
     fn a_converted_layers_blob_is_kept() {
         let dir = scratch("blob-kept");
@@ -993,49 +1002,115 @@ mod tests {
         assert_eq!(own.inode(own.lookup(&["dev", "null"]).at).off, 0x103);
     }
 
+    /// What `docker save` writes of an image of one layer (`wrote` in
+    /// place of its bytes, to cut it short) of `media_type`: an OCI layout
+    /// as a tar, its manifest's hex beside it.
+    fn docker_save(layer: &[u8], wrote: &[u8], media_type: &str) -> (String, Vec<u8>) {
+        let mut save = tar::Builder::new(Vec::new());
+        save.append_dir("blobs/sha256", ".").unwrap();
+        let mut blob = |bytes: &[u8], wrote: &[u8]| {
+            let hex = crate::oci::sha256(bytes);
+            let mut h = header(tar::EntryType::Regular, wrote.len(), 0o644);
+            save.append_data(&mut h, format!("blobs/sha256/{hex}"), wrote).unwrap();
+            hex
+        };
+        let layer = descriptor(media_type, &blob(layer, wrote));
+        let config = "application/vnd.oci.image.config.v1+json";
+        let config = descriptor(config, &blob(b"{}", b"{}"));
+        let manifest = format!(r#"{{"schemaVersion":2,"config":{config},"layers":[{layer}]}}"#);
+        let hex = blob(manifest.as_bytes(), manifest.as_bytes());
+        let manifest = descriptor("application/vnd.oci.image.manifest.v1+json", &hex);
+        let index = format!(r#"{{"schemaVersion":2,"manifests":[{manifest}]}}"#);
+        let mut h = header(tar::EntryType::Regular, index.len(), 0o644);
+        save.append_data(&mut h, "index.json", index.as_bytes()).unwrap();
+        (hex, save.into_inner().unwrap())
+    }
+
+    const DIFF_TAR: &str = "application/vnd.docker.image.rootfs.diff.tar";
+
     /// What `docker save` writes of an image docker built (an OCI layout
     /// as a tar, its layers tars: `rootfs.diff.tar`), loaded from the
-    /// stream as `pbox load` reads it: named, and converted on first use;
-    /// and a stream with a blob not its digest's (one cut short) loads
-    /// nothing.
+    /// stream as `pbox load` reads it: named, its layer converted as it
+    /// was read and its blob not kept; and a stream with a blob not
+    /// its digest's (one cut short) loads nothing.
     #[test]
     fn a_docker_save_stream_loads() {
         let dir = scratch("load");
         let _ = fs::remove_dir_all(&dir);
-        let save = |layer: &[u8], wrote: &[u8]| -> (String, Vec<u8>) {
-            let mut save = tar::Builder::new(Vec::new());
-            save.append_dir("blobs/sha256", ".").unwrap();
-            let mut blob = |bytes: &[u8], wrote: &[u8]| {
-                let hex = crate::oci::sha256(bytes);
-                let mut h = header(tar::EntryType::Regular, wrote.len(), 0o644);
-                save.append_data(&mut h, format!("blobs/sha256/{hex}"), wrote).unwrap();
-                hex
-            };
-            let diff_tar = "application/vnd.docker.image.rootfs.diff.tar";
-            let layer = descriptor(diff_tar, &blob(layer, wrote));
-            let config = "application/vnd.oci.image.config.v1+json";
-            let config = descriptor(config, &blob(b"{}", b"{}"));
-            let manifest = format!(r#"{{"schemaVersion":2,"config":{config},"layers":[{layer}]}}"#);
-            let hex = blob(manifest.as_bytes(), manifest.as_bytes());
-            let manifest = descriptor("application/vnd.oci.image.manifest.v1+json", &hex);
-            let index = format!(r#"{{"schemaVersion":2,"manifests":[{manifest}]}}"#);
-            let mut h = header(tar::EntryType::Regular, index.len(), 0o644);
-            save.append_data(&mut h, "index.json", index.as_bytes()).unwrap();
-            (hex, save.into_inner().unwrap())
-        };
         let layer = plain_layer(|t| file(t, "a", b"x"));
-        let (_, cut) = save(&layer, &layer[..layer.len() / 2]);
+        let (_, cut) = docker_save(&layer, &layer[..layer.len() / 2], DIFF_TAR);
         let error = crate::oci::load(&dir, &cut[..], "localhost/cut").unwrap_err().to_string();
         assert!(error.contains("docker save wrote other bytes"), "{error}");
         assert_eq!(crate::oci::resolve(&dir, "localhost/cut").unwrap(), None);
-        let (hex, whole) = save(&layer, &layer);
-        crate::oci::load(&dir, &whole[..], "localhost/built/one").unwrap();
-        let named = crate::oci::resolve(&dir, "localhost/built/one").unwrap();
-        assert_eq!(named, Some(hex.clone()));
-        let mut files = crate::store::layers(&dir, &hex).unwrap();
-        let meta = files.pop().unwrap();
-        let tables = tables_of(&files);
-        assert_eq!(View(files, meta, tables).data(&["a"]), b"x");
+        let left: Vec<_> = [crate::oci::blob(&dir, ""), crate::store::converted(&dir, "")]
+            .iter()
+            .flat_map(|d| fs::read_dir(d).unwrap().map(|e| e.unwrap().file_name()))
+            .collect();
+        assert!(left.is_empty(), "a cut stream left {left:?}");
+        let gzip = tar_layer(|t| file(t, "a", b"x"));
+        for (layer, media_type) in [(&layer, DIFF_TAR), (&gzip, GZIP)] {
+            let (hex, whole) = docker_save(layer, layer, media_type);
+            crate::oci::load(&dir, &whole[..], "localhost/built/one").unwrap();
+            let named = crate::oci::resolve(&dir, "localhost/built/one").unwrap();
+            assert_eq!(named, Some(hex.clone()));
+            let layer_hex = crate::oci::sha256(layer);
+            let converted = crate::store::converted(&dir, &layer_hex);
+            assert!(converted.exists(), "{media_type}: not converted as it was read");
+            let blob = crate::oci::blob(&dir, &layer_hex);
+            assert!(!blob.exists(), "{media_type}: a converted layer's blob kept");
+            let mut files = crate::store::layers(&dir, &hex).unwrap();
+            let meta = files.pop().unwrap();
+            let tables = tables_of(&files);
+            assert_eq!(View(files, meta, tables).data(&["a"]), b"x");
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A layer that can't be converted as it is read keeps its blob, and
+    /// the load succeeds: one the stream's look doesn't take for a tar (a
+    /// pre-POSIX tar, without ustar's magic) converts from its blob at the
+    /// first run, as its media type says; one the converter refuses (a
+    /// sparse file) fails there, as it did before a later change.
+    #[test]
+    fn a_layer_not_converted_on_load_keeps_its_blob() {
+        let dir = scratch("load-kept");
+        let _ = fs::remove_dir_all(&dir);
+        let old = plain_layer(|t| {
+            let mut h = tar::Header::new_old();
+            h.set_entry_type(tar::EntryType::Regular);
+            h.set_size(1);
+            h.set_mode(0o644);
+            h.set_uid(0);
+            h.set_gid(0);
+            h.set_mtime(1000);
+            h.set_cksum();
+            t.append_data(&mut h, "a", &b"x"[..]).unwrap();
+        });
+        let sparse = plain_layer(|t| {
+            let mut h = header(tar::EntryType::GNUSparse, 512, 0o644);
+            let gnu = h.as_gnu_mut().unwrap();
+            gnu.sparse[0].set_offset(0);
+            gnu.sparse[0].set_length(512);
+            gnu.set_real_size(512);
+            h.set_cksum();
+            t.append_data(&mut h, "s", &[b'x'; 512][..]).unwrap();
+        });
+        for (name, layer) in [("old", &old), ("sparse", &sparse)] {
+            let (hex, save) = docker_save(layer, layer, DIFF_TAR);
+            crate::oci::load(&dir, &save[..], &format!("localhost/{name}")).unwrap();
+            let layer_hex = crate::oci::sha256(layer);
+            assert!(crate::oci::blob(&dir, &layer_hex).exists(), "{name}: its blob is gone");
+            let files = crate::store::layers(&dir, &hex);
+            if name == "old" {
+                let mut files = files.unwrap();
+                let meta = files.pop().unwrap();
+                let tables = tables_of(&files);
+                assert_eq!(View(files, meta, tables).data(&["a"]), b"x");
+            } else {
+                let error = files.err().unwrap().to_string();
+                assert!(error.contains("sparse file at s"), "{error}");
+            }
+        }
         fs::remove_dir_all(&dir).unwrap();
     }
 

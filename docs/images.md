@@ -21,17 +21,29 @@ by their digest) are kept in `oci/`: `blobs/sha256/`
 as an OCI image layout has them, and `names`, a line per reference: the
 reference in full, a space, and its manifest's digest (our own format, not
 an OCI layout's index.json, which a run's lookup had to search as text);
-our layers (blocks and changeset) are one per layer blob, and a layer's
-blob is kept once it is converted (so that a bump
-converts from them; from 2026-11-13 until
-then they had been removed, which took the host's free disk from 102 to
-172 GB, and a layer converted in that time has no blob: it is pulled,
-or for an image built here loaded, again). A layer counts as here, for
-a pull, if either is (`oci::here`): a pull fetches only what neither
+our layers (blocks and changeset) are one per layer blob. A pull and a
+load convert each layer as they read it (`oci::store_blob`), its bytes
+through the digest check and the converter together, and keep its blob
+only if the converter refuses it (one write an image, not two; a
+SWE-bench image's store 2.60 GiB, not 3.56). A stream's media type is
+in a manifest that may come after it (`docker save` writes the blobs
+first), so a blob is taken for a layer by its look, gzip or a tar's
+`ustar`; one of another look (a pre-POSIX tar; a zstd layer, which
+fails at its first run as before) is kept as a blob and converted at
+its first run, as its media type says. The blob
+is written aside as it is read and removed once the layer is converted,
+so it seldom reaches the disk (writeback is cancelled). So a `CHANGESET`
+bump means pulling, or for an image built here loading, every image
+again (2026-11-17: keep the blob only when a layer can't be
+converted, and a format change means re-pulling); a layer whose blob a
+store still holds from before (25.4 GB of the user's on 2026-11-17)
+converts again from it until `pbox gc --blobs` takes it. A layer counts as here,
+for a pull, if either is (`oci::here`): a pull fetches only what neither
 has. A run of an image a layer of which has neither fails, saying to
 pull it again. Each cached format has a version (`store.rs`):
 `CHANGESET`, what conversion writes (blocks and changeset), a bump of
-which converts every layer again from its blob; and `META`, what the
+which converts again every layer whose blob is here and needs every
+other pulled or loaded again; and `META`, what the
 merge writes, a bump of which only merges the changesets again, reading
 no blob: the kernel's format (`meta.rs`) is the metadata's alone, so a change
 to its records costs a merge, under half a second an image, not a
@@ -77,8 +89,9 @@ linux/amd64 <image>` writes it as a layout of its own (a tar, its one
 manifest the image's; its layers gzip, or tars, `rootfs.diff.tar`, for
 an image docker built, which conversion reads as they are), which
 `oci::load` (`pbox load <image>`, on its stdin, as `docker load`)
-reads as a stream, its blobs not here written into the store's as they
-come, each checked against its digest as a pull's are (a stream cut
+reads as a stream, its blobs not here stored as they come, a layer
+converted as it is read (above), each checked against its digest as a
+pull's are (a stream cut
 short ends in a short entry, not an error), and its manifest named as a
 pull names it (a name with a digest must be that manifest's, or the
 load fails and names nothing), once all it names is here (the

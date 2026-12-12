@@ -15,7 +15,7 @@ pub(crate) use layer::{Hashing, Manifest, host_files, join, name_stored, store_t
 pub use layer::{changes, layered};
 pub use picobox_init::DEFAULT_PATH;
 
-use crate::store::{converted, if_there, write_aside};
+use crate::store::{aside, convert, converted, if_there, write_aside};
 use registry::{Reference, Version, fetch, write_blob};
 use ring::digest::SHA256;
 use serde_json::Value;
@@ -92,9 +92,10 @@ pub(crate) fn write_names(data: &Path, names: &[(String, String)]) -> Result<(),
 
 /// `pbox load`: the image `docker save --platform linux/amd64` writes to
 /// `save` (an OCI layout as a tar, its one manifest the image's), its
-/// blobs that aren't here written into the store's as they come, each
-/// checked against its digest (a stream cut short ends in a short entry,
-/// not an error), and its manifest named `reference`, as a pull names it
+/// blobs that aren't here stored as they come (`store_blob`: a layer
+/// converted as it is read), each checked against its digest (a stream
+/// cut short ends in a short entry, not an error), and its manifest named
+/// `reference`, as a pull names it
 /// (a reference with a digest must be the manifest's), once all it names
 /// is here (a `gc` at once may have taken a blob before it was named: then
 /// it fails, to be loaded again).
@@ -114,7 +115,7 @@ pub fn load(data: &Path, save: impl Read, reference: &str) -> Result<(), Box<dyn
             let digest = format!("sha256:{name}");
             let hex = sha256_hex(&digest)?;
             if !here(data, hex) {
-                write_blob(data, hex, &mut entry, "docker save wrote")?;
+                store_blob(data, hex, &mut entry, "docker save wrote")?;
             }
         }
     }
@@ -131,6 +132,76 @@ pub fn load(data: &Path, save: impl Read, reference: &str) -> Result<(), Box<dyn
         return Err(format!("{reference}: a blob it names is gone: load it again").into());
     }
     edit_names(data, |manifests| name(manifests, &reference, hex))
+}
+
+/// Blob `hex` into the store from `body`, if it is what its digest says
+/// (else an error: `from` other bytes). One that looks like a layer (gzip,
+/// or a tar: a stream's media type is in a manifest it may come before) is
+/// converted as it is read, and its blob is kept only if the converter
+/// refuses it; anything else (a manifest, a config, a layer of
+/// another kind) is kept as a blob, a layer to convert at its first run
+/// (or, a zstd one, to fail there).
+pub(crate) fn store_blob(
+    data: &Path,
+    hex: &str,
+    mut body: impl Read,
+    from: &str,
+) -> Result<(), Box<dyn Error>> {
+    let mut head = Vec::new();
+    (&mut body).take(512).read_to_end(&mut head)?;
+    let gzip = head.starts_with(&[0x1f, 0x8b]);
+    let tar = head.get(257..262) == Some(b"ustar");
+    let whole = io::Cursor::new(head).chain(body);
+    if !gzip && !tar {
+        return write_blob(data, hex, whole, from);
+    }
+    let blocks = converted(data, hex);
+    fs::create_dir_all(blocks.parent().unwrap())?;
+    // The blob is written aside as it is read, for a layer the converter
+    // refuses, and removed once the layer is converted.
+    let raw = aside(&blob(data, hex));
+    let mut read = Tee { body: whole, hash: layer::Hashing::new(), raw: File::create(&raw)? };
+    // Set once the whole blob is read and is its digest's: an error after
+    // it (the converter's, or a write of our layer) keeps the blob.
+    let mut digest_checked = false;
+    let stored = convert(&blocks, |f| {
+        let changeset = import::layer_from(&mut read, gzip, f);
+        // What the converter left unread (tar's end blocks, gzip's
+        // trailer), or all after where it stopped.
+        io::copy(&mut read, &mut io::sink())?;
+        if read.hash.hex() != hex {
+            return Err(format!("sha256:{hex}: {from} other bytes").into());
+        }
+        digest_checked = true;
+        changeset
+    });
+    match stored {
+        Err(refused) if digest_checked => {
+            eprintln!("pbox: a layer kept as it came, to convert at its first run: {refused}");
+            Ok(fs::rename(&raw, blob(data, hex))?)
+        }
+        stored => {
+            let removed = fs::remove_file(&raw);
+            stored?;
+            Ok(removed?)
+        }
+    }
+}
+
+/// What a blob's reader reads, hashed and written to `raw` as it passes.
+struct Tee<R> {
+    body: R,
+    hash: layer::Hashing,
+    raw: File,
+}
+
+impl<R: Read> Read for Tee<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.body.read(buf)?;
+        self.hash.write_all(&buf[..n])?;
+        self.raw.write_all(&buf[..n])?;
+        Ok(n)
+    }
 }
 
 /// The blobs (hex) manifest `hex` names, its config and layers; None if

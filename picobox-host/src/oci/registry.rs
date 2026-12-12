@@ -208,7 +208,7 @@ pub(crate) fn fetch(data: &Path, reference: &Reference) -> Result<String, Box<dy
 /// digest says.
 fn fetch_blob(registry: &Registry, data: &Path, wanted: &str) -> Result<(), Box<dyn Error>> {
     let body = registry.get(&format!("blobs/sha256:{wanted}"), "*/*")?.into_body().into_reader();
-    write_blob(data, wanted, body, "the registry served")
+    super::store_blob(data, wanted, body, "the registry served")
 }
 
 /// The blob of sha256 `wanted` (hex) into the store from `body`, if it is

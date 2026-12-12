@@ -2,11 +2,11 @@
 //! each file as the registry serves it and named by its digest, and our
 //! layers converted from them (each layer once, whatever images share it),
 //! with each image's metadata, which merges its layers' changesets, made from
-//! them alone (no blob read). A layer's blob is kept once it is converted
-//! (2026-11-13), so a `CHANGESET` bump
-//! converts again from it (until `pbox gc --blobs`); a layer whose blob
-//! an earlier store removed is pulled (or loaded) again. A `META` bump
-//! needs no blob.
+//! them alone (no blob read). A pull or load converts a layer as it reads
+//! it and keeps its blob only if the converter refuses it, so a
+//! `CHANGESET` bump means pulling (or loading) each image again; a blob
+//! still here (one stored before the converter, until `pbox gc --blobs`) converts
+//! again from it. A `META` bump needs no blob.
 //!
 //! ```text
 //! oci/
@@ -115,8 +115,8 @@ pub fn image(data: &Path, reference: &str) -> Result<(String, Vec<Layer>), Box<d
 }
 
 /// What conversion writes, a layer's blocks and its changeset: bump it
-/// when that changes, since layers are kept under it; it converts every
-/// layer again, from its blob.
+/// when that changes, since layers are kept under it; every image is then
+/// pulled or loaded again, but for a layer whose blob is still here.
 const CHANGESET: u32 = 15;
 
 /// What `write_meta` writes: bump it when that changes (the kernel's
@@ -194,7 +194,7 @@ pub fn write_meta(path: &Path, layers: &[Layer]) -> Result<(), Box<dyn Error>> {
 /// Write the layer `write` writes, its blocks to `blocks` and its
 /// changeset beside them, the changeset first: blocks there are a layer
 /// converted.
-fn convert(
+pub(crate) fn convert(
     blocks: &Path,
     write: impl FnOnce(&mut File) -> Result<Changeset, Box<dyn Error>>,
 ) -> Result<(), Box<dyn Error>> {
@@ -674,7 +674,7 @@ mod tests {
             include_str!("../../picobox-image/src/merge.rs"),
             include_str!("oci/import.rs"),
         ];
-        assert_eq!((CHANGESET, digest(&layer).as_str()), (15, "cdfce730a846f6a1"));
-        assert_eq!((META, digest(&meta).as_str()), (37, "880ed424f5185849"));
+        assert_eq!((CHANGESET, digest(&layer).as_str()), (15, "dfec9684812589a9"));
+        assert_eq!((META, digest(&meta).as_str()), (37, "5bacd4935f44c7a0"));
     }
 }
