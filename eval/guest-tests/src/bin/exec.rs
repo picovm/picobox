@@ -1,7 +1,7 @@
 //! execve replaces the program and closes the fds marked close-on-exec,
 //! keeping the others. Runs itself again with an argument, by a relative
-//! path to a hard link: /proc/self/exe is still absolute (glibc's ld.so
-//! asserts it). A thread other than the first execs, after writing through
+//! path to a symlink to a hard link: /proc/self/exe is still absolute
+//! (glibc's ld.so asserts it), and names the file. A thread other than the first execs, after writing through
 //! a shared file mapping: the new program reads what it wrote.
 
 #![no_std]
@@ -28,7 +28,12 @@ fn main() -> u64 {
         let exe = c"/proc/self/exe".as_ptr() as u64;
         let at = AT_FDCWD as u64;
         let n = guest::syscall4(__NR_readlinkat, at, exe, link.as_mut_ptr() as u64, 256);
-        println!("exe absolute: {}", n > 0 && link[0] == b'/');
+        let link = &link[..n.max(0) as usize];
+        println!(
+            "exe absolute: {}, the file, not the symlink run: {}",
+            link.first() == Some(&b'/'),
+            link.ends_with(b"/b")
+        );
         let mut buf = [0u8; 4];
         let fd = guest::open(c"../shared", O_RDONLY) as u64;
         guest::read(fd, &mut buf);
@@ -101,6 +106,14 @@ fn main() -> u64 {
     guest::syscall6(__NR_linkat, at, a, at, b, 0, 0);
     syscall3(__NR_unlinkat, at, a, 0);
     syscall3(__NR_chdir, c"data/sub".as_ptr() as u64, 0, 0);
+    // Run through a symlink: /proc/self/exe names the file ($ORIGIN in a
+    // venv's python's RPATH is the real python's directory).
+    syscall3(
+        __NR_symlinkat,
+        c"b".as_ptr() as u64,
+        AT_FDCWD as u64,
+        c"l".as_ptr() as u64,
+    );
     let (at, path) = (AT_FDCWD as u64, c"../shared".as_ptr() as u64);
     let shared = guest::syscall4(__NR_openat, at, path, (O_RDWR | O_CREAT) as u64, 0o644) as u64;
     guest::write(shared, b"old\n");
@@ -117,7 +130,7 @@ fn main() -> u64 {
 
 extern "C" fn thread() {
     unsafe { core::ptr::copy_nonoverlapping(b"new\n".as_ptr(), MAP as *mut u8, 4) };
-    let me = c"./b";
+    let me = c"./l";
     let argv = [me.as_ptr(), c"again".as_ptr(), core::ptr::null()];
     let envp = [core::ptr::null::<u8>()];
     let ret = syscall3(

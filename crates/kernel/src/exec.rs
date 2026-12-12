@@ -70,14 +70,33 @@ pub fn exec(
     };
     let argv: Vec<&[u8]> = argv.iter().map(Vec::as_slice).collect();
     let sp = build_stack(&argv, &envp, &program, interp_base);
-    // /proc/self/exe: the path absolute, as Linux gives it (glibc's ld.so
-    // asserts it starts with '/'); Linux would resolve a symlink in it too.
-    let exe = match found.starts_with(b"/") {
+    crate::mm::set_exe(exe_path(found));
+    Ok((entry, sp))
+}
+
+/// /proc/self/exe: the path absolute, as Linux gives it (glibc's ld.so
+/// asserts it starts with '/'), and the file's, not a symlink's ($ORIGIN in
+/// a venv's python's RPATH is the real python's directory). A symlink in a
+/// directory on the way stays.
+fn exe_path(found: Vec<u8>) -> Vec<u8> {
+    let mut path = match found.starts_with(b"/") {
         true => found,
         false => [crate::fs::path_of(&crate::fd::cwd()), b"/".to_vec(), found].concat(),
     };
-    crate::mm::set_exe(exe);
-    Ok((entry, sp))
+    for _ in 0..40 {
+        let node = file::lookup(AT_FDCWD as u64, &path, false);
+        let Some(to) = node.ok().and_then(|n| crate::fs::link_target(&n)) else {
+            break;
+        };
+        path = match to.starts_with(b"/") {
+            true => to,
+            false => {
+                let dir = path.iter().rposition(|&b| b == b'/').unwrap();
+                [&path[..=dir], &to].concat()
+            }
+        };
+    }
+    path
 }
 
 fn bytes(node: &NodeRef) -> &'static [u8] {

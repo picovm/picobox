@@ -68,7 +68,9 @@ effective, and saved, and supplementary groups (root at first, copied by
 `clone`); the set*id calls follow Linux's rules, so a process that drops
 root can switch back only while an id it kept is 0 (apt drops to `_apt`
 and checks that it can't). Files are still created as root. `/proc/self/exe` is a symlink to the running
-program's file, by the path exec found it at, made absolute.
+program's file, by the path exec found it at, made absolute, with a
+symlink at its end followed to the file ($ORIGIN in a venv's python's
+RPATH is the real python's directory).
 `/proc/self/maps`, opened, is a file made then from the address space
 (`mm::maps`: each mapping, its permissions, offset, and file, by
 `fs::path_of`, which names a file whose first name is gone `(deleted)`;
