@@ -225,7 +225,12 @@ pub fn ioctl(end: &End, req: u32, arg: u64) -> Result<u64> {
         // not logged, as nothing is missing.
         TIOCGPGRP if p.pgrp == 0 => return Err(ENOTTY),
         TIOCGPGRP => mm::write_struct(arg, &p.pgrp)?,
-        TIOCSPGRP => p.pgrp = mm::read_struct(arg)?,
+        // A negative group is EINVAL, as Linux's (-1 once had ^C signal
+        // pid 1).
+        TIOCSPGRP => {
+            let group: i32 = mm::read_struct(arg)?;
+            p.pgrp = u32::try_from(group).map_err(|_| EINVAL)?;
+        }
         _ => return Err(crate::unsupported!(ENOTTY, "terminal ioctl {req:#x}")),
     }
     Ok(0)

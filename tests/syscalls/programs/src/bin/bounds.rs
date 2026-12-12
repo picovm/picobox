@@ -4,12 +4,14 @@
 //! ran the kernel out of memory), and a sendmmsg of more messages than
 //! that sends that many; epoll_wait's maxevents outside 1 to
 //! INT_MAX / 12 (glibc widens -1 with its sign, which once overflowed);
-//! poll's nfds past RLIMIT_NOFILE; and an eventfd write of 2^64 - 1.
+//! poll's nfds past RLIMIT_NOFILE; TIOCSPGRP's negative group (whose ^C
+//! once signalled pid 1); and an eventfd write of 2^64 - 1.
 
 #![no_std]
 #![no_main]
 
 use guest::errno::{EINVAL, EMSGSIZE};
+use guest::ioctl::TIOCSPGRP;
 use guest::linux::*;
 use guest::net::{AF_UNIX, MSG_DONTWAIT, SOCK_STREAM};
 use guest::{println, syscall3, syscall6};
@@ -72,6 +74,11 @@ fn main() -> u64 {
     // Zeroed pollfds, writable, each fd 0 asking for nothing.
     let ret = syscall3(__NR_poll, messages, 1025, 0);
     println!("poll of 1025: {}", errno(ret));
+
+    let master = guest::open(c"/dev/ptmx", O_RDWR | O_NOCTTY) as u64;
+    let group = -1i32;
+    let ret = syscall3(__NR_ioctl, master, TIOCSPGRP as u64, &raw const group as u64);
+    println!("TIOCSPGRP of -1: {}", errno(ret));
 
     let efd = syscall3(__NR_eventfd2, 0, EFD_NONBLOCK as u64, 0) as u64;
     guest::write(efd, &1u64.to_le_bytes());

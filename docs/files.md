@@ -260,7 +260,8 @@ fstat a character device's (the master /dev/ptmx's number, the terminal
 terminal's path, and the terminal's /proc/self/fd/N opening a terminal
 end again (a master's is `ENXIO`, logged: Linux's opens a new one); a write goes through the line
 discipline first: typed `\r` read as `\n`, echo, ^C as SIGINT to the
-foreground group (TIOCSPGRP; TIOCSCTTY sets it to the caller's), and
+foreground group (TIOCSPGRP, a negative one `EINVAL`; TIOCSCTTY sets
+it to the caller's), and
 shown `\n` as `\r\n`. Termios and the window size are kept for programs
 to read back. The terminal closed, the master reads `EIO`; the master
 closed, the terminal reads the end and writes `EIO`. What is faked is
