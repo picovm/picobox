@@ -327,6 +327,15 @@ fn a_terminal_removes_only_its_own_name() {
     assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(0)));
 }
 
+/// At most 40 symlinks in a path: against fixed text, not the host's
+/// (see symlinks.rs).
+#[test]
+fn forty_symlinks_open_and_forty_one_are_eloop() {
+    let out = run_in_vm(&program("symlinks"));
+    let expected = "40 symlinks: opens\n41 symlinks: ELOOP\n";
+    assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(0)));
+}
+
 /// rdtsc rises, with steps that vary, unlike back-to-back reads of a real
 /// TSC (so not compared with the host), and rdtscp reads the same clock, on
 /// CPU 0: see timer.rs.
