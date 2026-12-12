@@ -90,7 +90,7 @@ pub enum Held {
     /// No address yet: a snapshot's, or a copy's until it has one of its
     /// own, where it listens again on each of these channels at its port,
     /// as its original did (`listen_again`).
-    Copied(Vec<(u32, u16)>),
+    Pending(Vec<(u32, u16)>),
 }
 
 impl Server {
@@ -569,7 +569,7 @@ fn disown(host: &mut Served, kind: &str) -> io::Result<(PathBuf, (String, u64))>
     // Its listeners if at an address (a snapshot's, at none, kept as
     // they are), to listen on again at one of its own.
     if live.net.listen_at.is_some() {
-        live.source.held = Held::Copied(live.net.listeners());
+        live.source.held = Held::Pending(live.net.listeners());
     }
     live.net = Net::default();
     Ok((theirs.with_file_name(format!("{}.{kind}", random_hex(6)?)), parent))
@@ -598,14 +598,14 @@ fn copy(
     serve(vm, host)
 }
 
-/// A copy's listeners (`Held::Copied`), if any, the host's again at
+/// A copy's listeners (`Held::Pending`), if any, the host's again at
 /// an address of its own: each of its original's, on its channel at its
 /// port, so the guest sees no change. One the host can't take there (or
 /// each, with no address free) is the guest's alone, as a lost listener
 /// is (`network.md`), so a branch never fails for a port: returned, why
 /// each is (`Status::unreachable`).
 fn listen_again(net: &mut Net, held: &mut Held) -> Vec<String> {
-    let Held::Copied(listeners) = mem::take(held) else { return Vec::new() };
+    let Held::Pending(listeners) = mem::take(held) else { return Vec::new() };
     let unreachable =
         |port: u16, why: String| format!("port {port} isn't reachable in the copy: {why}");
     let (address, socket) = match free_address() {
@@ -765,7 +765,7 @@ mod tests {
         let port = free.local_addr().unwrap().port();
         drop(free);
         let mut net = Net::default();
-        let mut held = Held::Copied(vec![(5, port)]);
+        let mut held = Held::Pending(vec![(5, port)]);
         assert!(listen_again(&mut net, &mut held).is_empty());
         assert_eq!(net.listeners(), [(5, port)]);
         let at = net.listen_at.expect("an address");
@@ -773,7 +773,7 @@ mod tests {
         let taken = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
         let port = taken.local_addr().unwrap().port();
         let mut net = Net::default();
-        let mut held = Held::Copied(vec![(5, port)]);
+        let mut held = Held::Pending(vec![(5, port)]);
         let why = listen_again(&mut net, &mut held);
         let said = format!("port {port} isn't reachable in the copy: 127.");
         assert!(why.len() == 1 && why[0].starts_with(&said), "{why:?}");

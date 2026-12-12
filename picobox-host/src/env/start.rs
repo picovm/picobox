@@ -343,7 +343,7 @@ fn resume(
         let mut kept = Live::new(Server::new(listener, path.clone(), None, owner, image_named)?);
         // Its branches listen at addresses of their own; the guest's
         // listeners so far, never the host's here, are lost.
-        kept.source.held = Held::Copied(Vec::new());
+        kept.source.held = Held::Pending(Vec::new());
         kept.source.at = n; // its responses so far
         let (frozen, end) = match &recorded {
             None => state.expect("a checkpoint at `n`"),

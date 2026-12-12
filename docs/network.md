@@ -287,7 +287,7 @@ in the guest without authentication of its own is open to all of them,
 so on a shared machine an environment is started with `--no-publish`; a harness reaching its guest
 through exec needs no listener published. A branch's copy has an address of its own: the original's
 listeners (`Net::listeners`, a channel and port each) are kept
-(`Held::Copied`, a snapshot's too), and the copy, before its VM
+(`Held::Pending`, a snapshot's too), and the copy, before its VM
 resumes, takes a free address and listens on each again, on its
 channel at its port (`env/server.rs`'s `listen_again`), so the guest
 sees no change and no POLLNVAL, and its server answers there as the
