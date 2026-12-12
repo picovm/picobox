@@ -85,8 +85,9 @@ a dirfd's, or the root's for an absolute path (its dirfd ignored, open or
 not, as Linux's), following the symlinks on
 the way (40 in all, as Linux; the only place one is followed), and one
 at its end if the call follows it (a lookup's trailing slash does, and
-wants a directory), and hands where it ended to the call: the directory,
-the last name, that name's place there (the metadata's child it is, there
+wants a directory; at a name unlink, rmdir, or rename changes it is
+`ENOTDIR` for anything else, a symlink too, as Linux's), and hands
+where it ended to the call: the directory, the last name, that name's place there (the metadata's child it is, there
 or removed, or the added names, where a new one goes), and what it names,
 if anything (`fs::Found`): an inode, or an image file none holds, by its
 dinode, its inode made only for a call that wants one. The walk passes

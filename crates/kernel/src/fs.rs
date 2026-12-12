@@ -968,7 +968,8 @@ pub fn walk<T>(
             dir = walk(from, &target, true, links, found_of)?;
         } else if end {
             // A lookup's trailing slash wants a directory (`path_at` follows
-            // then); a name to change ignores it (a known gap).
+            // then); a name to change leaves it to its call (unlink's and
+            // rename's `file::no_dir`; the others ignore it, a known gap).
             if follow && path.ends_with(b"/") && found.as_ref().is_some_and(|f| !f.is_dir()) {
                 return Err(ENOTDIR);
             }

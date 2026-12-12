@@ -104,6 +104,23 @@ fn main() -> u64 {
     named("renamed above, made here", made as i64);
     named("renamed above, the image's", image);
 
+    // A trailing slash names a directory: a file's name, or a link's to
+    // a directory, with one is ENOTDIR to unlink, rmdir, and rename (to
+    // or from), and stays.
+    guest::close(create(c"data/slashed", 0o644));
+    let to = c"d2".as_ptr() as u64;
+    guest::syscall3(__NR_symlinkat, to, AT_FDCWD as u64, c"data/dlink".as_ptr() as u64);
+    let unlinked = at(__NR_unlinkat, c"data/slashed/", 0);
+    let link_unlinked = at(__NR_unlinkat, c"data/dlink/", 0);
+    let link_removed = at(__NR_unlinkat, c"data/dlink/", AT_REMOVEDIR as u64);
+    let renamed_to = two(__NR_renameat, c"data/slashed", c"data/moved/");
+    let renamed_from = two(__NR_renameat, c"data/slashed/", c"data/moved");
+    let stays = [c"data/slashed", c"data/dlink"].map(|p| at(__NR_faccessat, p, 0));
+    println!(
+        "a trailing slash: unlink {unlinked}, of the link {link_unlinked} \
+        (rmdir {link_removed}), rename to {renamed_to}, from {renamed_from}; stay {stays:?}"
+    );
+
     // 20,000 directories deep: getcwd's path, past PATH_MAX, is
     // ENAMETOOLONG, as Linux's (the kernel's walk up them had recursed once
     // a level, on its one stack).

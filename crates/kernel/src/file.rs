@@ -879,10 +879,22 @@ pub fn linkat(olddirfd: u64, old: u64, newdirfd: u64, new: u64, flags: u64) -> R
 }
 
 pub fn unlinkat(dirfd: u64, path: u64, flags: u64) -> Result<u64> {
+    let path = mm::path(path)?;
     // Its own copy of the walk (`fs::walk_to`): rm conda's 21,806 unlinks.
-    let remove = |w: Walk| fs::remove(&w, flags as u32 & AT_REMOVEDIR != 0);
-    fs::walk_at(dirfd, mm::path(path)?, false, remove)?;
+    let remove = |w: Walk| {
+        no_dir(&w, path.ends_with(b"/"))?;
+        fs::remove(&w, flags as u32 & AT_REMOVEDIR != 0)
+    };
+    fs::walk_at(dirfd, path, false, remove)?;
     Ok(0)
+}
+
+/// ENOTDIR if a trailing slash asks a directory of a name to change that
+/// names something else (a link to one too, not followed), as Linux's:
+/// `unlink("file/")` would remove the file.
+fn no_dir(w: &Walk, slashed: bool) -> Result<()> {
+    let other = w.found.as_ref().is_some_and(|f| !f.is_dir());
+    if slashed && other { Err(ENOTDIR) } else { Ok(()) }
 }
 
 /// renameat with flags: RENAME_NOREPLACE fails on an existing target.
@@ -891,7 +903,10 @@ pub fn renameat2(olddirfd: u64, old: u64, newdirfd: u64, new: u64, flags: u64) -
         return Err(crate::unsupported!(EINVAL, "renameat2's flags {flags:#x}"));
     }
     let noreplace = flags as u32 != 0;
-    walk(olddirfd, old, |from| walk(newdirfd, new, |to| fs::rename(from, to, noreplace)))?;
+    // A trailing slash on either name asks a directory of what moves.
+    let slashed = mm::path(old)?.ends_with(b"/") || mm::path(new)?.ends_with(b"/");
+    let rename = |from: &Walk| walk(newdirfd, new, |to| fs::rename(from, to, noreplace));
+    walk(olddirfd, old, |from| no_dir(from, slashed).and_then(|()| rename(from)))?;
     Ok(0)
 }
 
