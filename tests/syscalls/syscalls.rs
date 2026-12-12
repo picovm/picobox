@@ -108,24 +108,32 @@ fn enosys() {
     }
 }
 
+/// `name`'s traced syscalls from its first getppid (the marker) to its
+/// second, both included, as its debug build traces them, the program
+/// first checked against the host; none in release, which counts nothing.
+fn marked(name: &str) -> Option<Vec<String>> {
+    assert_same_as_host(&program(name));
+    if !cfg!(debug_assertions) {
+        return None;
+    }
+    let (out, log) = vm_trace(&image(&program(name)), &["/prog"]);
+    assert_eq!(out.exit, Exit::Code(0), "{log}");
+    let marker = |l: &str| l.split(' ').nth(2) == Some("110"); // getppid
+    let lines: Vec<&str> = log.lines().filter(|l| l.contains(" = ")).collect();
+    let marks: Vec<usize> = (0..lines.len()).filter(|&i| marker(lines[i])).collect();
+    Some(lines[marks[0]..=marks[1]].iter().map(|l| l.to_string()).collect())
+}
+
 /// The hot syscalls and page faults allocate nothing in the kernel, once
 /// warm: hot.rs's, between its two getppid calls, each syscall's line in
 /// the trace with its debug build's count, the page faults before it
 /// included (none counted in release).
 #[test]
 fn hot_paths_allocate_nothing() {
-    assert_same_as_host(&program("hot"));
-    if !cfg!(debug_assertions) {
-        return;
-    }
-    let (out, log) = vm_trace(&image(&program("hot")), &["/prog"]);
-    assert_eq!(out.exit, Exit::Code(0), "{log}");
-    let marker = |l: &&str| l.split(' ').nth(2) == Some("110"); // getppid
-    let syscalls = log.lines().filter(|l| l.contains(" = "));
-    let between: Vec<&str> =
-        syscalls.skip_while(|l| !marker(l)).skip(1).take_while(|l| !marker(l)).collect();
-    assert!(between.len() > 19 * 10, "{log}");
-    let allocating: Vec<&&str> = between.iter().filter(|l| !l.ends_with(" allocs 0")).collect();
+    let Some(lines) = marked("hot") else { return };
+    let between = &lines[1..lines.len() - 1];
+    assert!(between.len() > 19 * 10, "{lines:#?}");
+    let allocating: Vec<&String> = between.iter().filter(|l| !l.ends_with(" allocs 0")).collect();
     assert!(allocating.is_empty(), "{allocating:#?}");
 }
 
@@ -135,19 +143,12 @@ fn hot_paths_allocate_nothing() {
 /// threads looked at counted in its debug build's trace.
 #[test]
 fn a_timed_out_wait_is_looked_at_once() {
-    assert_same_as_host(&program("timedout"));
-    if !cfg!(debug_assertions) {
-        return;
-    }
-    let (out, log) = vm_trace(&image(&program("timedout")), &["/prog"]);
-    assert_eq!(out.exit, Exit::Code(0), "{log}");
-    let marked = log.lines().filter(|l| l.split(' ').nth(2) == Some("110")); // getppid
-    let scanned = marked.map(|l| {
-        let count = l.split(" scanned ").nth(1).unwrap().split(' ').next().unwrap();
-        count.parse::<u64>().unwrap()
-    });
-    let [before, after] = scanned.collect::<Vec<_>>()[..] else { panic!("{log}") };
-    assert!(after - before <= 2 * 2, "{} looked at: {log}", after - before);
+    let Some(lines) = marked("timedout") else { return };
+    let scanned = |l: &str| -> u64 {
+        l.split(" scanned ").nth(1).unwrap().split(' ').next().unwrap().parse().unwrap()
+    };
+    let looked = scanned(lines.last().unwrap()) - scanned(&lines[0]);
+    assert!(looked <= 2 * 2, "{looked} looked at: {lines:#?}");
 }
 
 /// A futex wait an ignored signal made look again, ending in EAGAIN, is

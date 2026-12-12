@@ -230,8 +230,8 @@ fn next_runnable(events: u64) -> Option<usize> {
 
 /// No thread can run: wait for the host sockets programs wait on, up to the
 /// earliest timeout or timer (time passes as long as that took), or else
-/// jump to it and `expire`; then None, to look again. A yielding thread only looks at the sockets (it may be
-/// waiting on none) and goes on. With no timeout, every thread is blocked
+/// jump to it and `expire`; then None, to look again. A yielding thread
+/// only looks at the sockets (it may be waiting on none) and goes on. With no timeout, every thread is blocked
 /// for good (nothing will wake them): the run ends, as killed, as a
 /// harness's timeout would end it (decided, as running out of memory is:
 /// the repository's rules).
@@ -399,7 +399,7 @@ pub fn setitimer(which: u64, new: u64, old: u64) -> Result<u64> {
     if new != 0 {
         let [is, ius, vs, vus]: [u64; 4] = user::read_struct(new)?;
         if is != 0 || ius != 0 {
-            vmm::missing(format_args!("setitimer's interval (fires once)"));
+            crate::missing!("setitimer's interval (fires once)");
         }
         arm(vs.saturating_mul(SEC).saturating_add(vus.saturating_mul(1000)));
     }

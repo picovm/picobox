@@ -258,7 +258,7 @@ pub fn clone(
     let me = cur();
     let process = if has(CLONE_THREAD) {
         if !has(CLONE_VM) || !has(CLONE_FILES) {
-            vmm::missing(format_args!("a thread without CLONE_VM or CLONE_FILES (shares them)"));
+            crate::missing!("a thread without CLONE_VM or CLONE_FILES (shares them)");
         }
         me.process.clone()
     } else {

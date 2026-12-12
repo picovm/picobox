@@ -90,7 +90,7 @@ pub fn rt_sigaction(sig: u64, new: u64, old: u64) -> Result<u64> {
     if let Some(new) = &new
         && new.flags & (SA_NODEFER | SA_RESETHAND) as u64 != 0
     {
-        crate::vmm::missing(format_args!("SA_NODEFER and SA_RESETHAND (ignored)"));
+        crate::missing!("SA_NODEFER and SA_RESETHAND (ignored)");
     }
     let action = process().actions.get(sig);
     user::write_unless_null(old, action)?;
@@ -412,7 +412,7 @@ pub fn kill(pid: u64, sig: u64) -> Result<u64> {
     let pids: Vec<u32> = match pid {
         1.. => processes().filter(|p| p.pid as i32 == pid).map(|p| p.pid).collect(),
         -1 => {
-            crate::vmm::missing(format_args!("kill(-1)"));
+            crate::missing!("kill(-1)");
             Vec::new()
         }
         _ => {
