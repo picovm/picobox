@@ -127,16 +127,14 @@ pub fn close(fd: u64) -> Result<u64> {
 }
 
 pub fn chdir(path: u64) -> Result<u64> {
-    let node = lookup(AT_FDCWD as u64, user_cstr(path)?, true)?;
-    if !fs::is_dir(&node) {
-        return Err(ENOTDIR);
-    }
-    files().cwd = node;
-    Ok(0)
+    cd(lookup(AT_FDCWD as u64, user_cstr(path)?, true)?)
 }
 
 pub fn fchdir(fd: u64) -> Result<u64> {
-    let node = file(fd)?.borrow().node.clone();
+    cd(file(fd)?.borrow().node.clone())
+}
+
+fn cd(node: NodeRef) -> Result<u64> {
     if !fs::is_dir(&node) {
         return Err(ENOTDIR);
     }

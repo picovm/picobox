@@ -251,7 +251,8 @@ pub fn ftruncate(fd: u64, len: u64) -> Result<u64> {
 }
 
 pub fn fstat(fd: u64, buf: u64) -> Result<u64> {
-    write_stat(buf, &file(fd)?.borrow().node)
+    write_struct(buf, &fs::stat(&file(fd)?.borrow().node));
+    Ok(0)
 }
 
 /// What stat and statx describe: the file at `path` from `dirfd`, or
@@ -286,11 +287,7 @@ pub fn statx(dirfd: u64, path: u64, flags: u64, buf: u64) -> Result<u64> {
 }
 
 pub fn newfstatat(dirfd: u64, path: u64, buf: u64, flags: u64) -> Result<u64> {
-    write_stat(buf, &stat_node(dirfd, path, flags)?)
-}
-
-fn write_stat(buf: u64, node: &NodeRef) -> Result<u64> {
-    write_struct(buf, &fs::stat(node));
+    write_struct(buf, &fs::stat(&stat_node(dirfd, path, flags)?));
     Ok(0)
 }
 
@@ -464,15 +461,7 @@ pub fn utimensat(dirfd: u64, path: u64, times: u64, flags: u64) -> Result<u64> {
 }
 
 pub fn fchownat(dirfd: u64, path: u64, uid: u64, gid: u64, flags: u64) -> Result<u64> {
-    let (flags, path) = (flags as u32, user_cstr(path)?);
-    if path.is_empty() && flags & AT_EMPTY_PATH != 0 {
-        return fchown(dirfd, uid, gid);
-    }
-    chown(
-        &lookup(dirfd, path, flags & AT_SYMLINK_NOFOLLOW == 0)?,
-        uid,
-        gid,
-    )
+    chown(&stat_node(dirfd, path, flags)?, uid, gid)
 }
 
 pub fn fchown(fd: u64, uid: u64, gid: u64) -> Result<u64> {
