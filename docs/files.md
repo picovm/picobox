@@ -183,7 +183,7 @@ the one thing every kind has) and a `Target`: a file of the tree (its
 inode and position, `Target::File`), a directory (its inode, position,
 and listing's last name, `Target::Dir`; the kind fixed at the open), or
 an object no path names, which has no inode,
-no record, and no inode number (a VMM channel's end, fd 0 to 2's; a pipe's end; a socket; a pseudo-terminal's end; an eventfd; an epoll; a later change moved the
+no record, and no inode number (a VMM channel's end, fd 0 to 2's; a pipe's end; a socket; a pseudo-terminal's end; an eventfd; an epoll
 others a kind at a time). An object's fstat is made from its kind, as
 Linux's anonymous inode answers (`OpenFile::object_record`): a channel a
 pipe of its own (`S_IFIFO` 0600, its link `pipe:[N]`), a pipe's end its
@@ -339,8 +339,8 @@ opens the link with `O_PATH | O_NOFOLLOW` to ask, which opens it, where
 without `O_PATH` a final symlink with `O_NOFOLLOW` is `ELOOP`) change the inode as
 for root, with no permission checks (none are made anywhere, but on
 changing ids, and `access(X_OK)`, which fails on a file with no execute
-bit). Files are created as root, whatever ids a process took
-(`processes.md`).
+bit). A new file is its creator's (effective uid and gid), its group the directory's if that is set-group-ID, and a directory made there set-group-ID too (`fs::create`).
+See `processes.md`.
 
 `/proc`'s files are made by the kernel (`pseudo.rs`), not read from the
 image: but for `cpuinfo` and `version`, files of our layer, each name in
@@ -560,8 +560,8 @@ walk landed (above), and the objects as a trait was
 rejected on lines, the `Kind` matches staying.
 
 **(5), not built: the guest's changes as a layer** in the layer format (`nook
-commit`): a walk of the tree's inodes (resolving a path makes an inode
-for each component, so a directory with no inode has nothing changed
+commit`): a walk of the tree's inodes (since then a walk makes no inode for a directory
+nothing holds, so a directory with no inode has nothing changed
 beneath it) fed to the existing builder, only when a
 workload (RL templates) asks. Then, with counts
 in hand, inodes without `Rc` (links and opens counted by hand).

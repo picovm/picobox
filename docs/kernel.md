@@ -23,7 +23,7 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 | `pipe.rs` | pipes, and the streams of sockets connected in the guest | `files.md` |
 | `pty.rs` | pseudo-terminals: two pipes and a line discipline (tmux) | `files.md` |
 | `poll.rs` | `poll`, `select`, `epoll`, `eventfd` | `files.md` |
-| `socket.rs` | sockets: the socket syscalls, and sockets as files (send, receive, readiness), each by the socket's `State`; connections inside the guest (loopback, Unix sockets, socketpairs); `sendmsg` and `recvmsg` with control messages; socket addresses read and written back | `network.md` |
+| `socket.rs` | sockets: the socket syscalls, and sockets as files (send, receive, readiness), each by the socket's `State`; connections inside the guest (loopback, Unix stream and datagram sockets, socketpairs), and the canned route-netlink socket; `sendmsg` and `recvmsg` with control messages; socket addresses read and written back | `network.md` |
 | `net.rs` | sockets whose peer is outside, reached by connecting out through the VMM (`Outbound`), and waiting for them | `network.md` |
 | `time.rs` | virtual clocks, and the random source | `time.md` |
 | `arch.rs` | the x86-64 CPU: its setup (GDT, TSS, IDT with Linux's selectors, `syscall`, FPU and AVX state), and entering and leaving the kernel (syscalls, faults, the saved registers) | here, `processes.md` |
@@ -227,8 +227,8 @@ process. It reaches the
 VMM through `vmm.rs`: one call per VM exit, a request and its answer
 (`vmm::call`), and over them output, the run's end, the kernel's log,
 frames given back, waits (`vmm::wait`), and stdin, which
-`vmm::stdin_read` keeps ahead of the reads (a RECV of it, which the
-VM waits on); the network's calls are `net.rs`'s (`network.md`).
+`vmm::stdin_read` keeps ahead of the reads (a live environment's RECV finds none yet (-EAGAIN) and the reader waits in a WAIT, other threads running; only `nook run -i` has the
+VM wait in the RECV); the network's calls are `net.rs`'s (`network.md`).
 
 ## Programs (`exec.rs`)
 

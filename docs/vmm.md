@@ -5,14 +5,14 @@ vCPU, guest RAM, the image mapped read-only after it, and one hypercall
 through which the guest asks the host for anything. It is the security
 boundary: whatever the guest does, it reaches the host only through that
 hypercall. Only `crates/host` uses it, re-exporting what `nook`, the tests,
-and the benchmarks need (`Vm`, `Host`, `Run`, `Exit`, `Mmap`), so the
+and the benchmarks need (`Vm`, `Host`, `Run`, `Exit`, `Ran`, `Reply`, `Mmap`, `Net`, `Log`, `Snapshot`), so the
 boundary's interface is the one `host` sees. Its code:
 
 | File | Its job |
 |---|---|
 | `crates/vmm/src/lib.rs` | `Vm`: guest RAM, the image, the boot block, the run loop that answers the guest's calls (output to the `Host`, the rest by `Host::call`, whose default reads stdin for a RECV of it or asks `Net`) and samples it for the profiler, and the `Snapshot` a branch or snapshot copies |
 | `crates/vmm/src/arch.rs` | the vCPU: boot page tables, 64-bit mode, CPUID, and its state for a branch |
-| `crates/vmm/src/net.rs` | `Net`: the guest's dialed channels as host sockets, each call on one passed to its socket, and WAIT's poll of them and of their edges (a branch's copy starts with none) |
+| `crates/vmm/src/net.rs` | `Net`: the guest's dialed channels as host sockets, each call on one passed to its socket, and WAIT's poll of them, of their edges, and of stdin's fd (a branch's copy starts with none) |
 | `crates/abi` | what both sides share, in this order: the memory map (with the boot page tables' entries), the boot block, the calls (their numbers and heads, `Request` and `Answer`), and the CPU state both set up (segment selectors, XCR0, the MSRs the kernel sets) |
 
 ## The boundary
@@ -172,7 +172,7 @@ tests, a journal wrapping any of them), and the VMM answers it; every
 other call but RELEASE and EXIT goes whole to `Host::call`, whose
 default answers it unless the `Host` answers it itself (a replay: the
 world outside isn't there): a RECV of stdin by `Host::read` (at once,
-`WouldBlock` answered -EAGAIN), with
+`WouldBlock` answered -EAGAIN for a `Host` with an `input`), with
 the time from `Host::now` (the host's clock unless the `Host` says
 otherwise: tests say none); the rest from the VM's `Net`,
 with the host's clock. A journal wrapping the `Host` records each answer, and a
