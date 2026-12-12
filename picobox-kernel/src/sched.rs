@@ -50,7 +50,7 @@ struct Sched {
     wakes: Cell<u64> = Cell::new(0),
     /// The running thread gave the CPU away (sched_yield): others go first.
     yielded: Cell<bool> = Cell::new(false),
-    /// Syscalls since the host channels were last looked at (`look`),
+    /// Syscalls since the host channels were last looked at (`poll_blocked`),
     /// whichever threads made them (see `SLICE`).
     syscalls: Cell<u32> = Cell::new(0),
     /// The earliest process's alarm (`alarms_changed`).
@@ -405,7 +405,7 @@ pub fn reschedule(regs: &mut Regs) {
     // looked at, whichever threads made its syscalls (a pipeline's ends
     // hand the CPU to each other), and the next thread runs.
     if slice_up {
-        look(Some(0));
+        poll_blocked(Some(0));
     }
     if current().runnable() && !yielded {
         if slice_up && let Some(i) = next_runnable() {
@@ -479,7 +479,7 @@ fn idle(yielded: bool) -> bool {
     let left = soonest.map(|when| when.saturating_sub(time::monotonic()));
     if yielded {
         let wait = left.map_or(YIELD_WAIT, |left| left.min(YIELD_WAIT));
-        match look(Some(wait)) {
+        match poll_blocked(Some(wait)) {
             net::Waited::Ready => return false,
             net::Waited::TimedOut => {}
             // Nothing awaited: the time passes here.
@@ -487,7 +487,7 @@ fn idle(yielded: bool) -> bool {
         }
         return true;
     }
-    if let net::Waited::Ready = look(left) {
+    if let net::Waited::Ready = poll_blocked(left) {
         return false;
     }
     let Some(when) = soonest else {
@@ -501,7 +501,7 @@ fn idle(yielded: bool) -> bool {
 
 /// Wait up to `wait` (none: no limit) for the host channels blocked
 /// threads await, waking those ready (`net::poll_host`).
-fn look(wait: Option<u64>) -> net::Waited {
+fn poll_blocked(wait: Option<u64>) -> net::Waited {
     SCHED.syscalls.set(0);
     let blocked = TASKS.get().threads.iter().filter(|t| matches!(t.run, Run::Blocked { .. }));
     net::poll_host(wait, blocked.flat_map(|t| t.waits.awaits.iter().copied()))

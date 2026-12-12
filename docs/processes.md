@@ -163,7 +163,7 @@ thread never getting to run. And a thread that doesn't block lets the
 others run after 1,000 syscalls (`SLICE`; an emulated rdtsc or rdtscp,
 which moves time as one does, counts as one: `rdtsc_done`), as Linux would preempt it,
 and there the scheduler looks, without waiting, at the host channels
-blocked threads await (`sched::look`):
+blocked threads await (`sched::poll_blocked`):
 tox's output readers loop on `select` of a pipe at its end, which returns
 at once, and its main thread waited forever to see the command exit
 (SWE-bench's sphinx tasks run their tests through tox). The look is

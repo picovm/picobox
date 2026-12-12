@@ -135,7 +135,7 @@ field: boot makes its vnode and holds it for good, so its slot in
 | State | File | Holds | Reset |
 |---|---|---|---|
 | Threads and processes (`TASKS`) | `process.rs` | each thread's registers, FPU, signals (`signal::ThreadSignals`), and what its syscall waits on (`sched::Waits`: `awaits`, `keys`); each process's ids, handlers, pending signals and last child's exit (`signal::ProcessSignals`), alarm (`Process.alarm`), space, and fds (`fd::Files`, with the fd limit); the running thread | pid 1 at boot; a thread's waits at each try of its syscall; at exec, the handlers, the other threads, the FPU, the alternate stack; at exit, the threads, a zombie until waited for |
-| The scheduler (`SCHED`) | `sched.rs` | the run queue (`Sched.queue`) and the waiters' lists, each an `Unchecked` of its own (a walk of the waiters queues those it wakes), and as `Cell`s the soonest deadline, the earliest alarm, and its counts (wakes, the last wait's number, a yield, the syscalls since the last look) | boot; the syscalls' count at each look (`look`, at a reschedule once 1,000 syscalls passed since the last, asks the VMM, timeout 0, for the host channels blocked threads await, and makes no POLL when nothing is awaited) |
+| The scheduler (`SCHED`) | `sched.rs` | the run queue (`Sched.queue`) and the waiters' lists, each an `Unchecked` of its own (a walk of the waiters queues those it wakes), and as `Cell`s the soonest deadline, the earliest alarm, and its counts (wakes, the last wait's number, a yield, the syscalls since the last POLL) | boot; the syscalls' count at each POLL (`poll_blocked`, at a reschedule once 1,000 syscalls passed since the last, asks the VMM, timeout 0, for the host channels blocked threads await, and makes no POLL when nothing is awaited) |
 | Address spaces (`Mm`, a process's `MmRef`) | `mm.rs` | VMAs and page tables | replaced at exec; freed by the last process or thread holding it |
 | Fd tables (`Files`, the process's) | `fd.rs` | each fd's open file and close-on-exec, the working and root directories, the umask | close-on-exec fds at exec; dropped at exit |
 | Record locks (`LOCKS`) | `fd.rs` | each lock's file (by inode number, the list sorted by it), process, byte range, and kind | boot; a lock goes at its unlock, or as its process closes any fd of the file (an exit closes them all) |
@@ -245,7 +245,7 @@ compiler update or an inlining change could end, not a guarantee.
 - Two live `&mut` to the task table, `SCHED`, or a process at once:
   clone held the table while `current()` took it again; switch held its
   thread across `enqueue`; reschedule held the table and `SCHED` across
-  `fire_alarms`, `look`, `next_runnable`, `switch`, and `idle`;
+  `fire_alarms`, `poll_blocked`, `next_runnable`, `switch`, and `idle`;
   `fire_alarms` held the process list across `signal::send`; and
   `end_process` held its process across `set_alarm` and across
   `processes()`, which yields it too. Fixed: clone takes its thread from the table it
