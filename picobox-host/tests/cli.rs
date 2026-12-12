@@ -2657,9 +2657,9 @@ fn environments_get_addresses_of_their_own() {
 /// A branch whose original's listener port the host can't take at the
 /// copy's address still branches: the copy serves that port in the guest
 /// alone, and says why, on `pbox branch`'s stderr and in its record.
-/// (Here the next addresses a copy can be given, the first from 127.0.81.1
-/// up that no environment holds, hold the port, however many environments
-/// run on the host.)
+/// (Here the 1,024 addresses from 127.0.81.1, where a copy's is the first
+/// no environment holds, hold the port, so up to a thousand environments
+/// may run on the host.)
 #[test]
 fn a_copy_whose_port_is_taken_serves_it_guest_only_and_says_why() {
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
@@ -2672,15 +2672,11 @@ for _ in range(200):
     except ConnectionRefusedError: time.sleep(0.05)"
     );
     assert_eq!(pbox(&["exec", &env, "python3", "-c", &ask]), "guest\n");
-    // An address no environment holds is one whose UDP port 65535 is free,
-    // as `pbox` looks; 64 of them, for environments started meanwhile.
+    // Every address from it on, held by another environment or not: one
+    // held now may be let go before the branch, and the copy take it.
     let first = u32::from(std::net::Ipv4Addr::new(127, 0, 81, 1));
-    let free = (first..)
-        .map(std::net::Ipv4Addr::from)
-        .filter(|address| std::net::UdpSocket::bind((*address, 65535)).is_ok());
-    let taken: Vec<_> = free
-        .take(64)
-        .filter_map(|address| std::net::TcpListener::bind((address, port)).ok())
+    let taken: Vec<_> = (first..first + 1024)
+        .filter_map(|n| std::net::TcpListener::bind((std::net::Ipv4Addr::from(n), port)).ok())
         .collect();
     let out = pbox_command().args(["branch", &env]).output().unwrap();
     let copy = Stopping(String::from_utf8(out.stdout).unwrap().trim().to_owned());
