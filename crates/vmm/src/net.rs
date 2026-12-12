@@ -148,18 +148,16 @@ impl Net {
             .iter()
             .map(|p| {
                 let [sock, events] = read_head::<[u32; 2]>(p);
-                let (fd, revents) = match &self.sockets[sock as usize] {
-                    Socket::Open(fd) => (fd.as_raw_fd(), 0),
-                    // A gone socket is ready for its reader or writer to find.
-                    Socket::Gone => (-1, libc::POLLERR | libc::POLLHUP),
+                // A gone socket is -1, which poll skips: answered below.
+                let fd = match &self.sockets[sock as usize] {
+                    Socket::Open(fd) => fd.as_raw_fd(),
+                    Socket::Gone => -1,
                 };
-                libc::pollfd { fd, events: events as i16, revents }
+                libc::pollfd { fd, events: events as i16, revents: 0 }
             })
             .collect();
-        // Kept apart: poll overwrites revents.
-        let resets: Vec<i16> = fds.iter().map(|fd| fd.revents).collect();
-        let any_reset = resets.iter().any(|&r| r != 0);
-        let ms = if any_reset {
+        let any_gone = fds.iter().any(|p| p.fd < 0);
+        let ms = if any_gone {
             0
         } else if timeout == u64::MAX {
             -1
@@ -172,13 +170,15 @@ impl Net {
             return (errno(), 0);
         }
         // Timed out: exactly the timeout passed, as far as the guest knows.
-        let passed = if n == 0 && !any_reset {
+        let passed = if n == 0 && !any_gone {
             timeout
         } else {
             (start.elapsed().as_nanos() as u64).min(timeout)
         };
-        for ((o, fd), r) in out.as_chunks_mut::<4>().0.iter_mut().zip(&fds).zip(resets) {
-            o.copy_from_slice(&((fd.revents | r) as u16 as u32).to_le_bytes());
+        for (o, p) in out.as_chunks_mut::<4>().0.iter_mut().zip(&fds) {
+            // A gone socket is ready for its reader or writer to find.
+            let revents = if p.fd < 0 { libc::POLLERR | libc::POLLHUP } else { p.revents };
+            o.copy_from_slice(&(revents as u16 as u32).to_le_bytes());
         }
         (passed.min(i64::MAX as u64) as i64, fds.len() * 4)
     }
