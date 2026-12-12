@@ -85,9 +85,10 @@ a dirfd's, or the root's for an absolute path (its dirfd ignored, open or
 not, as Linux's), following the symlinks on
 the way (40 in all, as Linux; the only place one is followed), and one
 at its end if the call follows it (a lookup's trailing slash does, and
-wants a directory; at a name unlink, rmdir, or rename changes it is
-`ENOTDIR` for anything else, a symlink too, as Linux's), and hands
-where it ended to the call: the directory, the last name, that name's place there (the metadata's child it is, there
+wants a directory; one on a name unlink, rmdir, or rename changes is
+`ENOTDIR` unless it names a directory, a symlink not followed, as
+Linux's), and hands where it ended to the call: the directory, the
+last name, that name's place there (the metadata's child it is, there
 or removed, or the added names, where a new one goes), and what it names,
 if anything (`fs::Found`): an inode, or an image file none holds, by its
 dinode, its inode made only for a call that wants one. The walk passes
@@ -326,9 +327,9 @@ writer running ahead of its reader filled memory, and
 blocks). Writing with no readers left is `EPIPE` and SIGPIPE to the
 writer (`signal::sigpipe`; a `send` with `MSG_NOSIGNAL` gets none); a
 read blocks while the
-pipe is empty and has writers (a read of 0 bytes is 0 at once, as of
-stdin) (or fails with `EAGAIN` with `O_NONBLOCK`,
-set at open, by `fcntl`, or by `ioctl(FIONBIO)`); `ioctl(FIONREAD)` says
+pipe is empty and has writers (or fails with `EAGAIN` with `O_NONBLOCK`,
+set at open, by `fcntl`, or by `ioctl(FIONBIO)`), but one of 0 bytes is
+0 at once; `ioctl(FIONREAD)` says
 how much a read would get from a pipe or a socket connected in the guest
 (the JDK's `available()` asks a pipe), and is `ENOTTY` for anything else
 (glibc's resolver asks a UDP socket, and copes; an answer of 0 broke

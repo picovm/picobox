@@ -53,7 +53,6 @@ event wake all (the audit, 2026-11-13):
 | `pause`, `rt_sigsuspend`, a wait's mask (ppoll's, pselect6's, epoll_pwait's) | a signal: `signal::send`'s queue and `wake_all` |
 | `sigtimedwait` | a signal, as above; its deadline |
 | a sleep (`clock_nanosleep`), a poll of nothing or of always-ready files' other events | its deadline |
-| a splice or sendfile to an in-guest socket after its own `SHUT_WR` | a `wake_all` or its deadline (a known gap: Linux's is `EPIPE`) |
 
 A futex wait and a vfork parent name their key in their `Run`
 (`Parked`); every other wait names its keys as it looks: a pipe's or

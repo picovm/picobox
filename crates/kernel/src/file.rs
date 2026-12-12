@@ -411,10 +411,9 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
 
 /// The file at `path`, or with O_CREAT, if missing, a new empty one
 /// (EEXIST if it was there with O_EXCL; EISDIR for a directory, as
-/// Linux's), where it is a dangling symlink at
-/// its target (Django's FileSystemStorage saves through one, retrying for
-/// as long as it gets EEXIST: django-16493), but with O_EXCL, whose name
-/// is the link's.
+/// Linux's), where it is a dangling symlink at its target (Django's
+/// FileSystemStorage saves through one, retrying for as long as it gets
+/// EEXIST: django-16493), but with O_EXCL, whose name is the link's.
 fn find_or_create(dirfd: u64, path: &[u8], flags: u32, mode: u32) -> Result<InodeRef> {
     if flags & O_CREAT == 0 {
         return path_at(dirfd, path, flags & O_NOFOLLOW == 0);
@@ -907,8 +906,11 @@ pub fn renameat2(olddirfd: u64, old: u64, newdirfd: u64, new: u64, flags: u64) -
     let noreplace = flags as u32 != 0;
     // A trailing slash on either name asks a directory of what moves.
     let slashed = mm::path(old)?.ends_with(b"/") || mm::path(new)?.ends_with(b"/");
-    let rename = |from: &Walk| walk(newdirfd, new, |to| fs::rename(from, to, noreplace));
-    walk(olddirfd, old, |from| no_dir(from, slashed).and_then(|()| rename(from)))?;
+    let rename = |from: &Walk| {
+        no_dir(from, slashed)?;
+        walk(newdirfd, new, |to| fs::rename(from, to, noreplace))
+    };
+    walk(olddirfd, old, rename)?;
     Ok(0)
 }
 
