@@ -27,10 +27,10 @@ use kernook_abi::HYPERCALL_BUF_SIZE;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::net::{
-    AF_INET, AF_INET6, AF_NETLINK, AF_UNIX, AF_UNSPEC, MSG_CMSG_CLOEXEC, MSG_CTRUNC, MSG_DONTWAIT,
-    MSG_NOSIGNAL, MSG_PEEK, SCM_CREDENTIALS, SCM_RIGHTS, SHUT_RD, SHUT_RDWR, SHUT_WR, SO_ERROR,
-    SO_PASSCRED, SO_PEERCRED, SO_SNDBUF, SO_TYPE, SOCK_DGRAM, SOCK_SEQPACKET, SOCK_STREAM,
-    SOL_SOCKET, cmsghdr, mmsghdr, msghdr, sockaddr_in, sockaddr_in6, sockaddr_un,
+    AF_INET, AF_INET6, AF_NETLINK, AF_UNIX, AF_UNSPEC, IP_OPTIONS, MSG_CMSG_CLOEXEC, MSG_CTRUNC,
+    MSG_DONTWAIT, MSG_NOSIGNAL, MSG_PEEK, SCM_CREDENTIALS, SCM_RIGHTS, SHUT_RD, SHUT_RDWR, SHUT_WR,
+    SO_ERROR, SO_PASSCRED, SO_PEERCRED, SO_SNDBUF, SO_TYPE, SOCK_DGRAM, SOCK_SEQPACKET,
+    SOCK_STREAM, SOL_SOCKET, cmsghdr, mmsghdr, msghdr, sockaddr_in, sockaddr_in6, sockaddr_un,
 };
 
 pub struct Socket {
@@ -64,6 +64,8 @@ pub type SocketRef = Rc<RefCell<Socket>>;
 /// The type's bits in `socket`'s and `socketpair`'s type argument; the
 /// rest are SOCK_NONBLOCK and SOCK_CLOEXEC.
 const TYPE_MASK: u32 = 0xf;
+/// getsockopt's level for IP's own options (linux-raw-sys has it as an enum).
+const IPPROTO_IP_LEVEL: u32 = linux_raw_sys::net::IPPROTO_IP as u32;
 
 impl Socket {
     fn new(ty: u32, family: u32, state: State) -> Socket {
@@ -315,6 +317,12 @@ pub fn getsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<
         }
         (SOL_SOCKET, SO_TYPE) => s.ty,
         (SOL_SOCKET, SO_SNDBUF) => s.options.get(&key).copied().unwrap_or(pipe::CAPACITY as u32),
+        // None: sshd reads the connection's IP options and refuses any it
+        // finds (a source route), 8 zero bytes too.
+        (IPPROTO_IP_LEVEL, IP_OPTIONS) => {
+            mm::write_with_len(&[], val, len)?;
+            return Ok(0);
+        }
         _ => s.options.get(&key).copied().unwrap_or(0),
     };
     mm::write_with_len(&value.to_le_bytes(), val, len)?;

@@ -9,7 +9,8 @@
 //! hangup or an error unasked (but a one-shot entry once), select as
 //! readable. A host stream dissolved (connect to AF_UNSPEC) is hung up
 //! (the first argument is a host server's port); one given a bad
-//! sockaddr is EFAULT and kept. A non-blocking connect
+//! sockaddr is EFAULT and kept. A connection has no IP options to read.
+//! A non-blocking connect
 //! the host refuses (the second, a port closed) polls writable, with an
 //! error and a hangup (Rust std's connect_timeout looks for either), and
 //! SO_ERROR says so once (then hung up and writable alone).
@@ -19,7 +20,10 @@
 
 use guest::errno::{ECONNREFUSED, EFAULT, EINPROGRESS, EINVAL, ENOTCONN, EPIPE};
 use guest::linux::*;
-use guest::net::{AF_INET, AF_UNIX, MSG_DONTWAIT, MSG_NOSIGNAL, SO_ERROR, SOCK_STREAM, SOL_SOCKET};
+use guest::net::{
+    AF_INET, AF_UNIX, IP_OPTIONS, IPPROTO_IP, MSG_DONTWAIT, MSG_NOSIGNAL, SO_ERROR, SOCK_STREAM,
+    SOL_SOCKET,
+};
 use guest::{println, syscall3, syscall4, syscall6};
 
 guest::entry!(main);
@@ -55,6 +59,13 @@ fn main() -> u64 {
     let long = syscall4(__NR_connect, client, addr, STORAGE + 1, 0);
     let fits = syscall4(__NR_connect, client, addr, 16, 0);
     println!("connect: {} bytes EINVAL {}; 16 bytes {fits}", STORAGE + 1, einval(long));
+    // A connection carries no IP options: none to read (sshd refuses any).
+    let mut opts = [0u8; 40];
+    let mut len = opts.len() as u32;
+    let level = IPPROTO_IP as u64;
+    let (val, lenp) = (opts.as_mut_ptr() as u64, &raw mut len as u64);
+    let got = syscall6(__NR_getsockopt, client, level, IP_OPTIONS as u64, val, lenp, 0);
+    println!("IP_OPTIONS: {got}, {len} bytes");
 
     // Connected, a stream ignores a send's address, but not its length;
     // sendmsg's is cut to 128 instead.

@@ -134,6 +134,8 @@ Options are accepted, changing nothing, but kept: `getsockopt`
 reads one back as set (gRPC checks `TCP_NODELAY` so), `SO_TYPE` as the
 type, `SO_ERROR` how a non-blocking connect went, `SO_SNDBUF` never set
 as a connection's room (64 KiB, a pipe's: Thunderbird's IPC aborts on 0),
+`IP_OPTIONS` as none (no bytes: sshd refuses a connection whose options
+it reads, zeros too),
 and 0 for anything else;
 `SO_PASSCRED` on a Unix socket also gives its reads the sender's
 credentials, set before connecting or after (a receive reads it from the
