@@ -59,8 +59,8 @@ auth. Without docker, write that file by hand:
 (`printf user:token | base64 -w0`). A login kept by a credential helper
 (`credsStore`, `credHelpers`), or saved by `podman login` (in its own
 `auth.json`), isn't read: the pull is anonymous. One Docker Hub rejects (revoked, expired)
-is said once on stderr, and the pull goes on anonymously. `nook` never
-logs or stores the login.
+fails the pull with Docker Hub's 401: log in again, or remove it.
+`nook` never logs or stores the login.
 
 Conversion (`import.rs`) reads a layer's tar, streaming, into a
 `Builder` (`builder.rs`), which writes the format, keeping its whiteouts
