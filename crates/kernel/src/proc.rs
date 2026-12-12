@@ -9,7 +9,7 @@
 use crate::arch::{Context, Regs};
 use crate::fs::Inode;
 use crate::pty::Pty;
-use crate::sched::{self, Key, Run, alarms_changed, futex_key, futex_wake, unpark};
+use crate::sched::{self, Key, Run, futex_key, futex_wake, unpark};
 use crate::signal::{self, AltStack, SigActions};
 use crate::{BLOCK, Global, Result, fd, mm, paging, vmm};
 use alloc::rc::{Rc, Weak};
@@ -369,7 +369,8 @@ pub fn clone3(regs: &Regs, args: u64, size: u64) -> Result<u64> {
 pub fn begin_new_exec() {
     let t = current();
     let p = process();
-    threads_of(p.pid).filter(|other| other.tid != t.tid).for_each(sched::end);
+    // Its other threads end, their waits stale.
+    threads_of(p.pid).filter(|other| other.tid != t.tid).for_each(|o| o.run = Run::Exited);
     fd::close_on_exec();
     p.actions = signal::after_exec(&p.actions);
     t.saved_sigmask = None;
@@ -422,9 +423,8 @@ pub(crate) fn end_process(status: u32) -> Result<u64> {
         };
         vmm::exit(code as u64);
     }
-    p.alarm = None;
-    alarms_changed();
-    threads_of(p.pid).for_each(sched::end);
+    sched::set_alarm(0);
+    threads_of(p.pid).for_each(|t| t.run = Run::Exited); // their waits stale
     // Off its page tables first: the last to let go of its space frees them.
     paging::activate(kernook_abi::BOOT_PAGE_TABLES);
     p.state = State::Zombie(status);

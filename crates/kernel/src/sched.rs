@@ -574,11 +574,6 @@ pub(crate) fn unpark(what: Key, n: u64, ret: Result<u64>) -> u64 {
     })
 }
 
-/// A thread ends (its process exec'd or ended): its waits are stale.
-pub(crate) fn end(t: &mut Thread) {
-    t.run = Run::Exited;
-}
-
 /// Sleeping waits until its time comes; other threads run meanwhile, and
 /// if none can, time jumps there.
 pub fn clock_nanosleep(clock: u64, flags: u64, req: u64) -> Result<u64> {
@@ -594,13 +589,13 @@ fn alarm_left() -> u64 {
     process().alarm.map_or(0, |when| when.saturating_sub(time::monotonic()))
 }
 
-fn set_alarm(value: u64) {
+pub(crate) fn set_alarm(value: u64) {
     process().alarm = if value == 0 { None } else { Some(time::monotonic().saturating_add(value)) };
     alarms_changed();
 }
 
 /// A process's alarm was set or cleared: find the earliest again.
-pub(crate) fn alarms_changed() {
+fn alarms_changed() {
     SCHED.get().next_alarm = processes().filter_map(|p| p.alarm).min();
 }
 
