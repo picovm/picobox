@@ -882,7 +882,7 @@ fn pair(ty: u32) -> [Socket; 2] {
 // pipe: a container's, canned in data/.
 
 /// A route netlink socket's dumps, as a container on Docker's network has
-/// them (Docker 29, Linux 7.0, on 2026-11-12): lo (127.0.0.1/8, index 1) and
+/// them (Docker 29, Linux 7.0,): lo (127.0.0.1/8, index 1) and
 /// eth0 (172.17.0.2/16, index 2), each dump's messages then NLMSG_DONE:
 /// RTM_GETLINK's, and RTM_GETADDR's and RTM_GETROUTE's of IPv4 alone (the
 /// guest has no IPv6). Made by data/make.sh.

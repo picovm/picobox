@@ -15,7 +15,7 @@
 # The lints and (for unit and syscalls) the debug build run as jobs beside
 # the release build; then the tests, as jobs (a binary each, unit's
 # together), all at once in two waves: the rest, then those whose cases
-# race real time (measured, "test.sh"); then resident, alone. A
+# race real time; then resident, alone. A
 # job's output goes to target/tmp/test/<job>.log; a line per job says
 # whether it passed and in how long, and a failed one's log follows at
 # the end.

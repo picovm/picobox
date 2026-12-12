@@ -784,7 +784,7 @@ print(ep.poll(5) == [(s.fileno(), select.EPOLLOUT)])",
     // have `s` again: Linux re-arms an EPOLLET entry at the TCP state
     // change after both FINs (the ACK of `s`'s own), a wakeup with no new
     // readiness bit, so natively `s` came again in 795 of 1,000 runs
-    // (2026-11-13; the host socket's edge reaches the guest so too). That
+    // (the host socket's edge reaches the guest so too). That
     // re-arm may come before `r`'s byte, and a poll returns with what is
     // ready, so it polls until `r` comes, within 2 s.
     let hup = TcpListener::bind((host, 0)).unwrap();

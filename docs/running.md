@@ -318,7 +318,7 @@ no tty. Keystrokes are
 STDIN messages, journaled as any input, so a terminal's session
 replays. A request on the API socket is a step of 0.53 ms (`true`), where a
 `pbox exec` process is 1.8, most of the difference pbox's own exec to
-main (see the measurements): a harness that keeps one connection, as the
+main: a harness that keeps one connection, as the
 Python binding (below) does, saves about 1.3 ms a step over one that
 runs `pbox exec` per step. So a command is the VM's stdin
 and its output the VM's output: `--journal` journals an environment like
@@ -512,7 +512,7 @@ environments.
 | Route | Answer |
 |---|---|
 | `GET /` | the page |
-| `GET /preact.js` | Preact and htm, htm 3.1.1's `preact/standalone.module.js` (npm's, by jsDelivr), vendored as one file by its sha256 (`picobox-ui`'s `PREACT`); no build step. The page in it is 301 lines, against 340 for the same page in plain JavaScript (2026-11-18), so it stays |
+| `GET /preact.js` | Preact and htm, htm 3.1.1's `preact/standalone.module.js` (npm's, by jsDelivr), vendored as one file by its sha256 (`picobox-ui`'s `PREACT`); no build step. The page in it is 301 lines, against 340 for the same page in plain JavaScript, so it stays |
 | `GET /fonts/<file>` | its two faces, IBM Plex Sans and JetBrains Mono, vendored in `picobox-ui/src/fonts/` (OFL) and embedded, so the page works offline |
 | `GET /api/envs` | `pbox ps --json`'s records as an array, by start, each with `cpu` (its process's user and system time, seconds), `rss_anon` and `rss_file` (bytes, `/proc/<pid>/status`), `journal_bytes` (its `doing`'s journal's size, or null), `snapshot` (its socket is `<name>.snap`), and `screen` (the host listens at its address's port 5900, read from `/proc/net/tcp`: a connect would wake the guest into its journal) |
 | `GET /api/history` | `{"host", "data", "now", "envs", "lanes"}`: the host's name, the data directory, the time (seconds since 1970), `/api/envs`'s records, and a lane for each environment (not a snapshot) and each recording with no live environment (a `recordings/*.doing` whose journal, a regular file, is still there: a FIFO's bytes are its reader's). A lane is `{"name", "live", "running", "journal", "parent", "image", "start", "end", "steps", "copies"}`, and if its journal is read, `"events"` and `"branched"` (the index a copy's own file begins at, its parent's part's end). Its steps are its own commands, from its journal (`journal::commands`, from `branched` on), each `{"argv", "at", "after", "time", "code", "ended"}`: the EXEC's index; the next one's, or for the last its end as `doing` noted it (none while it runs: a live journal's count grows), or a recording's events' count; its host time; and its exit code and end from `doing` (matched by its arguments and the server's index, one on: it counts the read that brings the command). Not recorded (or its journal unreadable), its steps are `doing`'s alone, the server's indexes, and its `journal` null: nothing to replay. Its copies are the live branches and snapshots taken from it, each `{"name", "at"}`, the index it was taken at; a live lane's `end` is null. The journals read are kept in memory by length and time, read again once they change |
@@ -532,7 +532,7 @@ environments.
 A failed action answers 500 with `{"error"}` (an unknown action too).
 The page's design, its fonts, type scale, colours, radius and spacing,
 is `picobox-ui/DESIGN.md` (impeccable.style's rules, the user's
-choice, 2026-11-18).
+choice).
 The page is the history: every environment and recording a lane of
 its steps on one time axis (left to right, each mark at its time, at
 least 2% after the one before), a branch a lane leaving its source's at
@@ -658,8 +658,7 @@ about 0.15 ms; the pause and the resume are once a batch: 64 copies of a warm Py
 environment are ready in 14 ms on 15 cores (73 ms on one), and 1,000 in
 0.33 s (2.3 s on one).
 
-Costs (the numbers are in the measurements, A
-start, a step, and a branch on Linux 7.0): the original's `fork` copies
+Costs (on Linux 7.0): the original's `fork` copies
 page tables (guest RAM is in 2 MiB pages, so they are few), and the copy
 is a new KVM VM and vCPU, ready in 1-3 ms. The price comes
 after: the first write to a shared page copies it, 4 KiB at a time, in
@@ -719,12 +718,12 @@ remove the parent's on its way out. With `--console`, each copy (of an
 environment or a snapshot) writes its kernel's console to its own
 `run/<name>.console`; a snapshot runs nothing, so it logs nothing.
 
-Costs: a branch of a snapshot was measured on the first host (until 2026-11-09) only, to
+Costs: a branch of a snapshot was measured on an earlier host only, to
 measure again here. A snapshot (`pbox snapshot`, from the command line)
-of a Terminal-Bench image's environment, 4 GiB, takes 5 to 9 ms
-(2026-11-12), 120 kB of its own when taken, then what the environment
+of a Terminal-Bench image's environment, 4 GiB, takes 5 to 9 ms,
+120 kB of its own when taken, then what the environment
 rewrites after it. Of a recorded busybox environment with a 200 MB
-journal on the old host's ext4 disk, 5.6 to 6.7 ms (2026-11-13), as with a
+journal on the old host's ext4 disk, 5.6 to 6.7 ms, as with a
 1 MB one (4.8 to 6.2), where copying the 200 MB journal, as a snapshot
 did before, took 83 to 166 ms. The first request to a new environment,
 whatever it is, takes longer when the image's files are cold in the host's page
@@ -782,7 +781,10 @@ failed, or was killed) fails `pbox checkpoint`, which removes the file.
 `checkpoint::pages` reads one's pages back without a VM, each with its
 guest address (so successive checkpoints can be diffed by them).
 
-Costs: the measurements ("Checkpoints").
+Costs: busybox after `echo hi > /tmp/f` checkpoints to 0.85 MB in 7-12
+ms, a branch from it 7.5-11.5 ms, most of it the processes, as a
+start's; python:3-slim holding 256 MiB, 277 MB in 212-262 ms to a file,
+a branch from it 104-170 ms, most of it reading the memory back.
 
 ## Restore (`picobox_host::env::restore`, `pbox restore <file>`)
 
@@ -1140,8 +1142,7 @@ is input, kept in the journal, so `pbox` creates journals and
 checkpoints for their owner alone (0600, whatever the umask).
 The window manager is for Wine: without one, winex11 waits up to 2 s
 for a WM_STATE change only a window manager sends, so typing lagged by
-seconds; with openbox a key reaches the window in about 25 ms
-(2026-11-14).
+seconds; with openbox a key reaches the window in about 25 ms.
 A Linux desktop image runs the same way: Xfce 4.18 (its
 session, xfwm4, the panel, xfdesktop, on a D-Bus session bus) and
 Firefox ESR opening a local page, then a site, run with `-m 4g` and
@@ -1152,12 +1153,12 @@ sees it through noVNC and websockify run on the host, Xvnc
 having been measured against Xvfb and x11vnc); the password goes in before it starts, as Xvnc takes it
 then. The desktop, the pages, and typing
 and clicks through VNC are as under docker, the captures the same pixels
-but a scrollbar's (2026-11-14), with no kernel change. xfwm4 runs
+but a scrollbar's, with no kernel change. xfwm4 runs
 without its compositor: one coming up after Firefox's window has Firefox
 reset its renderer, after which the window stays black or empty, under
 docker 1 start in 3, here every start (the schedule is the same each
 time). An Ubuntu 24.04 desktop image runs the same start script,
-its `$BROWSER` Mozilla's Firefox and no `$SITE` (2026-11-16).
+its `$BROWSER` Mozilla's Firefox and no `$SITE`.
 Both desktops take `-e SCREEN=WxH` (1280x800 without), `-e DPI=N` (96
 without: Xvnc's and Xfce's Xft/DPI, so text and widgets grow on a small
 screen), and `-e VNC_PASSWORD=none`, which starts Xvnc with no
@@ -1167,8 +1168,7 @@ users, so a desktop without a password is open to every one of them.
 The desktops' Firefox reaches the internet as it starts, unless told
 not to: its background services (telemetry, updates, safe browsing)
 resolve names at the image's resolver (8.8.8.8) and fetch over TLS,
-24 MB in a two-minute session (the desktop sessions, 2026-11-17, a recording discarded
-for it). A measured session first points the guest's DNS at its own
+24 MB in a two-minute session (a recording discarded for it). A measured session first points the guest's DNS at its own
 loopback, where nothing answers (`echo nameserver 127.0.0.1 >
 /etc/resolv.conf` before start.sh), and gives Firefox a profile
 with its background services off.

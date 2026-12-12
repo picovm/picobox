@@ -107,7 +107,7 @@ at most the `i32` it is given), its pidfd taken as owned, and
 fds it adds, the listener and the pidfd, live as long as the epoll: the `Server` holds
 all three, and a copy rebuilds its epoll in `own`), and
 `readable`'s `poll` (one `pollfd`, on the stack for the call). respond.rs stays on libc
-where std::net has a wrapper too (2026-11-15): a non-blocking connect,
+where std::net has a wrapper too: a non-blocking connect,
 the ICMP datagram socket, TCP_INFO, and the edges' epoll have none, and
 what it could replace (listen, accept, recvfrom, sendto, shutdown) would
 save about 10 lines and 8 unsafe blocks less the 8 a typed `Dialed`
@@ -124,7 +124,7 @@ reference into it lives across a run (the call area's
 `Shared` is taken after the exit, its use ends before the next run); a
 layer's file is never written once a VM can map it (the store writes
 each aside and renames it into place), so its read-only slice doesn't change
-under us. No place known to break either (the final sweep, 2026-11-14);
+under us. No place known to break either;
 the guest's side has its own list (`kernel.md`, "unsafe").
 
 ## The calls: byte channels
@@ -403,7 +403,7 @@ listed in leaf 4 and by descriptor in leaf 2 too, L3 24 MiB and 24
 ways in both (descriptor 0xec, the nearest to a Haswell's 25 MiB and
 20; glibc's twelve cache queries then find every cache in leaf 2 and walk leaf 4
 for none: with the highest leaf below 0x14 and `AT_MINSIGSTKSZ`, 22
-CPUID exits a glibc exec, not 57, the measurements); 48
+CPUID exits a glibc exec, not 57); 48
 virtual and 39 physical address bits (the fewest such a CPU has, and
 enough for `MEMORY_MAX`, 512 GiB, the most RAM and the image take together). Hosts are assumed at least that recent, Intel's Core since Haswell
 or AMD's since Zen 3, which have all of it; nothing checks: on an older
@@ -506,12 +506,11 @@ grace period, below).
 A slot's cost grows with its size on Ubuntu 24.04's stock 6.8, built
 with KVMGT (Intel GPU virtualization), which keeps two bytes for each
 page of every slot, so a start pays for the slots' size. On Linux 7.0 a slot takes about 45 µs whatever its size, most of it
-an SRCU grace period KVM waits out, asleep, with the callback on CPU 0
-(the measurements, on a branch's slot).
+an SRCU grace period KVM waits out, asleep, with the callback on CPU 0.
 The MSR filter goes in before the slots: `KVM_X86_SET_MSR_FILTER` waits out
 a grace period too, which SRCU expedites on a VM that has had none (about
 40 µs); set after the slots, it waited a normal one, 4.0 ms of every
-start (median of 30, 2026-11-14).
+start (median of 30).
 
 The VMM (`boot_page_tables`) writes boot page tables at `BOOT_PAGE_TABLES` that map
 the kernel's 1 GiB at `KERNEL_VIRT` (the top 2 GiB of the address space)

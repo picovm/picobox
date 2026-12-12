@@ -143,8 +143,8 @@ they need the host's swap or zswap. To measure: a Python pass over an
 image file twice `-m`, and writing more than the host's free memory
 under zswap.
 
-RAM's size costs nothing measurable until it is used (2026-11-12, Linux
-7.0, origin/main c8e1202c; busybox, pinned on node 1, core 31, nine
+RAM's size costs nothing measurable until it is used (Linux
+7.0; busybox, pinned on node 1, core 31, nine
 alternated pairs of each size against 2 GiB after nine of 2 GiB against
 itself, host load 18-25):
 
@@ -214,8 +214,7 @@ page; `frame::in_image` tells which. A file's copy, its pages
 past it, or a new file's, are RAM's (`fs::Inode::page_for_write`), so `-m` bounds
 programs and files together, as Docker's memory cgroup counts tmpfs and
 the page cache: what a run wrote counts, a file from the image whole
-once written, and a deleted one gives nothing back (see the measurements,
-Image files changed in place). When RAM is all used, a write is
+once written, and a deleted one gives nothing back. When RAM is all used, a write is
 `ENOSPC` (also a write's or truncate's copy that doesn't fit), where a
 program's page ends the run (and a shared mapping's write fault that
 can't copy). No RAM is kept back for the steps after an `ENOSPC` (a pipe

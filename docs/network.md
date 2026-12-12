@@ -130,7 +130,7 @@ full, as Linux's does (tokio takes a short read as the socket drained
 and waits for an edge; uv's downloads timed out so). A recvmsg
 of a stream takes all there is too, through its bounce buffer of at
 most `MAX_RECV` for the iovecs a part at a time while each part came
-full (cut for one RECV on 2026-11-14, it left bytes an edge-triggered
+full (cut for one RECV, it left bytes an edge-triggered
 reader never came back for: network.rs's
 `an_edge_triggered_reader_drains_a_stream`); a datagram's is one RECV,
 one datagram. Each arrival is
@@ -173,7 +173,7 @@ The kernel keeps what programs see: the fd, the addresses, and, for
 readiness, a POLL that doesn't wait, one for all the host channels a
 poll, select, or epoll_wait looks at (`ask`), each socket's `ready`
 taking its response: a POLL each was a VM exit per socket per retried
-poll (the measurements, "An idle Chrome"). It asks each channel only what
+poll (an idle Chrome's). It asks each channel only what
 its fds ask (POLLIN, POLLOUT, or both; both for one that asks neither,
 which still hears of an error or hangup; an EPOLLET entry's edge too),
 and a poller that blocks awaits only what its fd asked and the

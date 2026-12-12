@@ -153,8 +153,7 @@ nothing is due, and the exit path (`sched::syscall_done`, the thread
 found once) sees that in a few tests (the thread ready, no signal it
 doesn't block pending, no alarm due, no yield, the slice not up);
 otherwise it calls `reschedule`, kept out of line so the common case
-needs none of its frame, and then `signal::deliver`. The fixed cost of
-a syscall's fixed cost is in the measurements. A thread that
+needs none of its frame, and then `signal::deliver`. A thread that
 wakes others (`FUTEX_WAKE`) yields to them, as Linux's wakeup preemption
 does: without it, a waker that computes on without syscalls kept them
 waiting, and node ran twice the instructions, its optimizing compiler's

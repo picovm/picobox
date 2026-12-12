@@ -34,7 +34,7 @@ impl Source for Stdin {
 /// A TCP listener and a UDP socket on one loopback port: where every
 /// sockaddr the guest gives goes, so nothing dials out. Another port if
 /// another process's UDP socket has the listener's (2 of 5,377 runs beside
-/// a loop of tests, 2026-11-14).
+/// a loop of tests).
 fn peers() -> &'static (TcpListener, UdpSocket, u16) {
     static PEERS: OnceLock<(TcpListener, UdpSocket, u16)> = OnceLock::new();
     PEERS.get_or_init(|| {

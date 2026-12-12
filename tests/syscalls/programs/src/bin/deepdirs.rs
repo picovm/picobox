@@ -1,7 +1,7 @@
 //! 20,000 nested directories, removed from the bottom while the deepest
 //! is the cwd, then the cwd let go: each removed directory was held only
 //! by its child's, and letting go of the chain overflowed the kernel's
-//! stack, one drop inside another (the review of 2026-11-14).
+//! stack, one drop inside another.
 
 #![no_std]
 #![no_main]

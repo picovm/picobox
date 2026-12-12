@@ -76,7 +76,7 @@ pub fn config(data: &Path, hex: &str) -> Result<Config, Box<dyn Error>> {
     })
 }
 
-/// An RFC 3339 time in UTC (`2026-08-15T06:00:59.266462882Z`, as image
+/// An RFC 3339 time in UTC (`YYYY-MM-DDThh:mm:ss.nnnnnnnnnZ`, as image
 /// configs have), in ns since 1970; None past what a u64 holds (2554).
 fn unix_ns(time: &str) -> Option<u64> {
     let (date, clock) = time.strip_suffix('Z')?.split_once('T')?;

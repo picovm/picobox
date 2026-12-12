@@ -103,8 +103,8 @@ pub struct Dinode {
 #[derive(Clone, Copy, Default, PartialEq)]
 pub struct Stat {
     /// Its mode and owner, by their place in the perms: an image has
-    /// few distinct ones (12 to 40 in the 64 stored on the test host,
-    /// 2026-11-14), so each is stored once.
+    /// few distinct ones (12 to 40 in the 64 stored on the test host),
+    /// so each is stored once.
     pub perm: u32,
     /// A file's or symlink's names; a directory's 2 and one per
     /// subdirectory.

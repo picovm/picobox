@@ -14,8 +14,8 @@ of a layer's blocks in the host's page cache, whatever image they run.
 
 `pbox pull` fetches an image from its registry into the data directory,
 `~/.local/share/picobox` (`store::data_dir`, the same whatever
-directory `pbox` runs in; `PBOX_DATA` moves it, which the tests use:
-"test.sh"), and converts its layers to our format there.
+directory `pbox` runs in; `PBOX_DATA` moves it, which the tests use),
+and converts its layers to our format there.
 The registry's files (manifests, configs, and layers, as served and named
 by their digest) are kept in `oci/`: `blobs/sha256/`
 as an OCI image layout has them, and `names`, a line per reference: the
@@ -167,7 +167,7 @@ place and length in the blocks and its id, which hard links share; a
 directory's opaque and implied markers; a symlink's target; a device's
 number; a whiteout), mode, uid, gid, and mtime; so a path, a symlink's
 target, or a hard link's that isn't UTF-8 fails the conversion, saying
-so (none does yet: on 2026-11-14 every path and link target of the
+so (none does yet: every path and link target of the
 112 benchmark images then converted or convertible, 418 layers
 and 1,308,524 entries, was UTF-8). It is written before the blocks are
 renamed into place, so blocks there are a layer converted. The
@@ -217,7 +217,7 @@ and an
 inode (32 bytes) its `Stat` (24 bytes, the one the kernel's inodes keep):
 its mode, uid, and gid as a place in the
 metadata's table of each distinct (mode, uid, gid) (12 bytes each,
-after the inodes; an image has 12 to 40, the 64 stored on the test host, 2026-11-14), link count, mtime (in ns, as the kernel keeps it: tar's
+after the inodes; an image has 12 to 40, the 64 stored on the test host), link count, mtime (in ns, as the kernel keeps it: tar's
 seconds multiplied at import), and size; then where the data is (a device's
 number, `st_rdev`), and a directory's one parent (`parent`, since the
 kernel keeps no node of a directory's own to hold it; 0, no inode, for anything else, whose parent is the name it was found by:
@@ -302,8 +302,7 @@ listens on any more, and the records (`<name>.json`) whose servers have gone
 (a server killed by SIGKILL, as `--end-with`'s are, can't remove its
 own; `running.md`), and every kernel in `kernel/` but its own build's.
 Each pbox build that runs writes its kernel there once, about 360 KB
-(`picobox_host::kernel`; 381 of them, 143 MiB, on one store on
-2026-11-16). Removing another build's is safe: a VM keeps its mapping
+(`picobox_host::kernel`; 381 of them, 143 MiB, on one store). Removing another build's is safe: a VM keeps its mapping
 and its process the open file, a checkpoint maps the kernel of the
 build that restores it, and that build's next run writes its file
 again (within `GRACE` of that write, gc leaves it, below). A
@@ -343,7 +342,7 @@ would go, and its size on disk, forgetting and removing nothing (with
 images, as that gc would, older versions' files left out): on
 the user's store (204 names, 889 blobs, 116 paths and 21.3 GiB to go:
 older versions' files, most of it) it took 13-14 ms, five runs
-(2026-11-14, load ~19). A pull names its manifest under the same lock, and only once
+(load ~19). A pull names its manifest under the same lock, and only once
 all it names is here, else it fetches again: a layer it found here may
 have been removed since. A journal of a run on an image whose layers
 are gone (removed, or of an older `CHANGESET`) replays only once the image is
