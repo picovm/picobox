@@ -166,13 +166,15 @@ What this costs: one core per environment, and preemption only at
 syscalls (a thread switches out after 1,000 in a row while another can
 run; one that spins without syscalls runs until it stops).
 
-### Nothing in flight
+### Nothing in flight: every response is a quiescent point
 
 Every exchange between guest and host is a call the guest makes on the
 one port and waits on, stopped, until the host answers; the host never
 writes into a running guest, and there are no devices, queues, or
-interrupts. A VM stops only after a response. So a stopped VM has
-nothing in flight: its whole state is guest RAM and the vCPU's
+interrupts. A VM stops only after a response: those are its quiescent
+points, as a context switch is RCU's quiescent state, a cancellation
+point POSIX's place to act on a cancel, and a safepoint the JVM's place
+to stop a thread. So a stopped VM has nothing in flight: its whole state is guest RAM and the vCPU's
 registers. Three things follow. A branch is a `fork(2)` of the VMM
 process and a checkpoint a copy of RAM and registers, with nothing to
 quiesce or serialize first (Firecracker, Kata, and gVisor must drain
