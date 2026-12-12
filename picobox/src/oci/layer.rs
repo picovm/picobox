@@ -15,7 +15,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::error::Error;
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Write};
-use std::path::Path;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 
 /// A layer's media type, as `import::layer` reads it: a plain tar.
 const TAR: &str = "application/vnd.oci.image.layer.v1.tar";
@@ -220,6 +221,51 @@ fn header(perm: &Perm, mtime: i64) -> tar::Header {
 /// `path`'s child `name`, as a layer's path.
 fn join(path: &str, name: &str) -> String {
     if path.is_empty() { name.to_owned() } else { format!("{path}/{name}") }
+}
+
+/// Write to `out` a layer of the host's files (`pbox build`'s COPY): each
+/// of `files`, a host path (followed, if a symlink) and its path in the
+/// layer, a directory as what is in it, not itself (its place keeps the
+/// image's directory, or is made 0755). Entries are root's, of their file's
+/// mode and mtime, by name, so the same files make the same layer;
+/// symlinks under a directory stay symlinks; sockets, fifos and devices are
+/// left out.
+pub(crate) fn host_files(
+    files: &[(PathBuf, String)],
+    out: impl Write,
+) -> Result<(), Box<dyn Error>> {
+    let mut tar = tar::Builder::new(out);
+    // A worklist, as `layer`'s: each host path, its metadata, its name.
+    let mut todo = Vec::new();
+    for (path, name) in files.iter().rev() {
+        todo.push((path.clone(), fs::metadata(path)?, name.clone(), true));
+    }
+    while let Some((path, meta, name, top)) = todo.pop() {
+        let perm = Perm { mode: meta.mode(), uid: 0, gid: 0 };
+        let mut header = header(&perm, meta.mtime() * 1_000_000_000);
+        if meta.is_dir() {
+            if !top {
+                header.set_entry_type(tar::EntryType::Directory);
+                tar.append_data(&mut header, format!("{name}/"), io::empty())?;
+            }
+            let children = fs::read_dir(&path)?.map(|e| Ok(e?.file_name()));
+            let mut children = children.collect::<io::Result<Vec<_>>>()?;
+            children.sort();
+            for child in children.into_iter().rev() {
+                let at = path.join(&child);
+                let meta = fs::symlink_metadata(&at)?;
+                todo.push((at, meta, join(&name, &child.to_string_lossy()), false));
+            }
+        } else if meta.is_symlink() {
+            header.set_entry_type(tar::EntryType::Symlink);
+            tar.append_link(&mut header, &name, fs::read_link(&path)?)?;
+        } else if meta.is_file() {
+            header.set_size(meta.len());
+            tar.append_data(&mut header, &name, File::open(&path)?)?;
+        }
+    }
+    tar.into_inner()?.flush()?;
+    Ok(())
 }
 
 /// Write to `out` the layer of a run's changes over `image` (its files, as

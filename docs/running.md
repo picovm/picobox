@@ -737,55 +737,56 @@ fails the copy).
 
 ## Building an image (`pbox build`, `picobox/src/build.rs`)
 
-`pbox build [-t <image>] [-f <Dockerfile>] [--build-arg K[=V]]...
+`pbox build [-t <image>] [-f <Dockerfile>] [--build-arg K=V]...
 <context>` makes an image from a Dockerfile as `docker build` does, in
 pbox, with no docker and no build cache. It prints the image's
 digest (its RUNs' output goes to stderr) and names it `<image>` if `-t`
-gives one; the Dockerfile is the context's unless `-f` names one.
-`build/dockerfile.rs` reads it as the Dockerfile reference says
-(continuations, comments, quotes, `$NAME`, `${NAME}`, `${NAME:-word}`,
-`${NAME:+word}`; a RUN's heredocs, a heredoc alone being the script).
-Each instruction, in order:
+gives one; the Dockerfile is the context's unless `-f` names one. It
+takes the instructions and forms the benchmarks' Dockerfiles use (all
+345 of Aider Polyglot's and TUA-Bench's parse, the 4 multi-stage ones
+refused) and refuses the rest with a message. `build/dockerfile.rs`
+reads a logical line an instruction (continuations joined, comments
+dropped), its words split at whitespace outside quotes (`'...'` as it
+is; `"..."` and a bare word with `$NAME` and `${NAME}` substituted from
+the ARGs, the config's ENV over them); a RUN's heredocs after its
+command (`cat > f <<'EOF'`) go to the shell with it. In order:
 
 - `FROM <image>`: from the store, pulled if missing (as `pbox run` finds
   one); the reference and the digest it resolved to go in the record
   (`from`).
-- `RUN`: the image so far is stored and converted (as a pull's) and
-  started as an environment, the command run in it by an exec (the
-  shell form by `/bin/sh -c`) with the config's environment, the ARGs no
-  ENV sets added, in WORKDIR (init makes it if missing). Under a USER
-  other than root it runs by the image's `runuser -u <user> --`, HOME the
+- `RUN <command>` (the shell form by `/bin/sh -c`, or the exec form):
+  the image so far is stored and converted (as a pull's) and started as
+  an environment, the command run in it by an exec with the config's
+  environment, the ARGs no ENV sets, and `SOURCE_DATE_EPOCH` (the base's
+  `created`), in WORKDIR (init makes it if missing). Under a USER other
+  than root it runs by the image's `runuser -u <user> --`, HOME the
   user's from /etc/passwd unless an ENV sets it. A command that fails
   ends the build, its exit code in the message. Its changes are then the
-  next layer, as `pbox image`'s (`Env::changed`, `oci::changes`), with no
-  file newer than the image's `created` (a known difference from Linux): an exec brings the
-  host's time into the guest's clock (`time.md`), so otherwise no two
-  builds made the same layer. The environment stops; its journal,
-  `<line>.journal`, is kept as the build's record. (`env::start` forks,
-  so the build first waits for the last exec's stdin thread to end.)
-- `COPY [--chown=<uid>[:<gid>]] [--chmod=<octal>] <src>... <dest>`, and
-  `ADD` of what COPY copies: a layer the host makes from the context
-  (`oci::store_tar`), no guest. A directory's contents go into `<dest>`;
-  a file goes to `<dest>`, or into it if it ends in `/` or `.`, there
-  are several sources, or `<dest>` is a WORKDIR or a directory of the
-  image. A relative `<dest>` is from WORKDIR; directories made for it
-  are 0755, root's. Entries keep their file's mode and mtime, are
-  root's (or `--chown`'s), in name order; symlinks stay symlinks, a
-  source that is one is followed (and must stay in the context);
-  sockets, fifos, devices and what `.dockerignore` names (plain paths)
-  are left out.
-- `ENV`, `ARG` (`--build-arg`'s value, else its default; `K` alone takes
-  the host's `K` if set; one scope, before FROM and after), `WORKDIR`,
-  `USER`, `ENTRYPOINT`, `CMD`: the config. An ENTRYPOINT drops the base
-  image's CMD, not one given before it, as docker's does.
-- `LABEL`, `EXPOSE`, `MAINTAINER`, `VOLUME`, `STOPSIGNAL`: ignored, with a
-  line on stderr (pbox's runs read none).
-- Refused with a message naming it: multi-stage (a second FROM, `AS`,
-  `COPY --from`), `FROM scratch`, any other COPY flag, ADD of a URL or of
-  an archive it would unpack (tar, gzip, bzip2, xz, by their bytes),
-  wildcards, a source outside the context, `--chown` by name, RUN's
-  flags (`--mount`), `ONBUILD`, `HEALTHCHECK`, `SHELL`, a heredoc outside
-  RUN, other `${...}` forms, and `.dockerignore` patterns.
+  next layer, as `pbox image`'s (`Env::changed`, `oci::changes`), no
+  file newer than the base's `created`: an exec brings the host's time
+  into the guest's clock (`time.md`), so otherwise no two builds made
+  the same layer; `SOURCE_DATE_EPOCH` has Python's compileall (pip's)
+  write .pycs checked by hash, which the clamp leaves valid
+  (a known difference from Linux). The environment stops; its journal, `<line>.journal`,
+  is the build's record. (`env::start` forks, so the build first waits
+  for the last exec's stdin thread to end.)
+- `COPY <src> <dest>`: a layer the host makes from the context
+  (`oci::host_files`), no guest. A directory's contents go into `<dest>`;
+  a file goes to `<dest>`, or into it if it ends in `/` or `.`, or is a
+  WORKDIR or a directory of the image. A relative `<dest>` is from
+  WORKDIR; directories made for it are 0755, root's. Entries are root's,
+  keep their file's mode and mtime, and go in name order; symlinks under
+  a directory stay symlinks, and a source must resolve inside the
+  context.
+- `ENV K=V...`, `ARG K[=V]...` (`--build-arg`'s value, else its default,
+  else empty; one scope, before FROM and after), `WORKDIR`, `USER`,
+  `ENTRYPOINT` (which drops the base image's CMD, as docker's does): the
+  config.
+- Refused with a message: multi-stage (a second FROM, `AS`, `COPY
+  --from`), any COPY flag, more than one COPY source, RUN's flags
+  (`--mount`), a heredoc alone or outside RUN, `${NAME:-word}` and other
+  `${...}` forms, a `.dockerignore`, and every other instruction (`ADD`,
+  `CMD`, `LABEL`, `HEALTHCHECK`, ...).
 
 The config's `created` stays the base's, so the same Dockerfile and
 context give the same digest (`a_dockerfile_builds_the_same_image_twice`);

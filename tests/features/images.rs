@@ -619,8 +619,8 @@ fn an_environment_round_trips_through_an_image() {
 
 /// `pbox build` of a Dockerfile that fetches nothing, FROM busybox:
 /// an ARG, ENV, WORKDIR, a COPY of a file (one into WORKDIR as `.`, before
-/// any RUN made it) and of a directory, RUNs (one a
-/// heredoc alone, one a heredoc after its command), and CMD. The image runs
+/// any RUN made it) and of a directory, RUNs (one with a
+/// heredoc), and ENTRYPOINT. The image runs
 /// as the Dockerfile says, and a second build of it is the same image, its
 /// RUNs' files' times though made later (`oci::changes`' `newest`).
 #[test]
@@ -634,9 +634,9 @@ fn a_dockerfile_builds_the_same_image_twice() {
     fs::write(dir.join("tree/sub/f"), "deep\n").unwrap();
     let dockerfile = format!(
         "FROM {}\nARG GREETING=hello\nENV A=1 B=\"two words\"\nWORKDIR /w\nCOPY hello .\nWORKDIR /app\nCOPY hello ./\n\
-        COPY tree/ /opt/tree/\nRUN echo \"$GREETING $A $B\" > out && rm /etc/group\n\
-        RUN <<EOF\ncat hello >> out\npwd >> out\nEOF\nRUN cat >> out <<'EOS'\n$HOME\nEOS\n\
-        CMD [\"sh\", \"-c\", \"cat out /opt/tree/sub/f /w/hello; ls /etc/group\"]\n",
+        COPY tree/ /opt/tree/\nRUN echo \"$GREETING $A $B\" > out && rm /etc/group && test -n \"$SOURCE_DATE_EPOCH\"\n\
+        RUN cat hello >> out && pwd >> out\nRUN cat >> out <<'EOS'\n$HOME\nEOS\n\
+        ENTRYPOINT [\"sh\", \"-c\", \"cat out /opt/tree/sub/f /w/hello; ls /etc/group\"]\n",
         reference("busybox")
     );
     fs::write(dir.join("Dockerfile"), dockerfile).unwrap();

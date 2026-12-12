@@ -1,12 +1,12 @@
 //! A Dockerfile as `pbox build` reads it: its instructions, each a logical
 //! line (continuations joined, comments dropped, a RUN's heredocs taken
-//! in), and the words of one, quotes removed and variables substituted, as
-//! the Dockerfile reference says.
+//! in), and an instruction's words, quotes removed and variables
+//! substituted, as the Dockerfile reference says, in the forms the
+//! benchmarks' Dockerfiles use.
 
 use std::collections::HashMap;
 
-/// An instruction: its line's number, its keyword (upper case), and the
-/// rest of it.
+/// An instruction: its line's number, its keyword, and the rest of it.
 #[derive(Debug, PartialEq)]
 pub struct Instruction {
     pub line: usize,
@@ -14,10 +14,9 @@ pub struct Instruction {
     pub args: String,
 }
 
-/// The instructions of `text`. A RUN's heredocs (`<<EOF`, `<<-EOF`,
-/// `<<'EOF'`) are taken into its command, which is then a shell script:
-/// its own line and then the heredocs' lines, which the shell reads; or,
-/// when the command is a heredoc alone, its lines (BuildKit's two forms).
+/// The instructions of `text`. A RUN's heredocs (`cat > f <<'EOF'`) are
+/// taken into its command: its line, then the heredocs' lines, which the
+/// shell reads.
 pub fn instructions(text: &str) -> Result<Vec<Instruction>, String> {
     let mut all = Vec::new();
     let mut lines = text.lines().enumerate();
@@ -41,47 +40,33 @@ pub fn instructions(text: &str) -> Result<Vec<Instruction>, String> {
         logical.push_str(part);
         let logical = logical.trim();
         let (keyword, args) = logical.split_once(char::is_whitespace).unwrap_or((logical, ""));
-        let keyword = keyword.to_ascii_uppercase();
         let mut args = args.trim().to_owned();
         let ends = heredocs(&args);
         if !ends.is_empty() && keyword != "RUN" {
             return Err(format!("line {}: {keyword} <<: a heredoc is RUN's only", i + 1));
         }
-        let alone = ends.len() == 1 && !args.contains(char::is_whitespace);
-        let mut script = String::new();
-        for (end, tabs) in &ends {
-            let mut ended = false;
-            for (_, l) in lines.by_ref() {
-                let bare = if *tabs { l.trim_start_matches('\t') } else { l };
-                ended = bare == end;
-                // The shell strips `<<-`'s tabs itself; a script's are ours to.
-                if !alone {
-                    script.extend([l, "\n"]);
-                } else if !ended {
-                    script.extend([bare, "\n"]);
-                }
-                if ended {
+        if !ends.is_empty() && args.starts_with("<<") {
+            return Err(format!("line {}: RUN <<: a heredoc alone is not supported", i + 1));
+        }
+        for end in ends {
+            loop {
+                let Some((_, l)) = lines.next() else {
+                    return Err(format!("line {}: heredoc {end} never ends", i + 1));
+                };
+                args.extend(["\n", l]);
+                if l == end {
                     break;
                 }
             }
-            if !ended {
-                return Err(format!("line {}: heredoc {end} never ends", i + 1));
-            }
         }
-        if alone {
-            args = script;
-        } else if !ends.is_empty() {
-            args = format!("{args}\n{script}");
-        }
-        all.push(Instruction { line: i + 1, keyword, args });
+        all.push(Instruction { line: i + 1, keyword: keyword.to_owned(), args });
     }
     Ok(all)
 }
 
-/// The heredocs a command opens, in order: each one's terminating word, and
-/// whether its lines' leading tabs go (`<<-`). A here-string (`<<<`) is
-/// none.
-fn heredocs(command: &str) -> Vec<(String, bool)> {
+/// The words that end the heredocs a command opens (`<<EOF`, `<<'EOF'`,
+/// `<<"EOF"`), in order. A here-string (`<<<`) is none.
+fn heredocs(command: &str) -> Vec<String> {
     let mut found = Vec::new();
     let mut rest = command;
     while let Some(at) = rest.find("<<") {
@@ -90,13 +75,10 @@ fn heredocs(command: &str) -> Vec<(String, bool)> {
             rest = rest.trim_start_matches('<');
             continue;
         }
-        let tabs = rest.starts_with('-');
-        let marker = rest.trim_start_matches('-');
-        let quote = marker.starts_with(['\'', '"']);
-        let word = if quote { &marker[1..] } else { marker };
+        let word = rest.trim_start_matches(['\'', '"']);
         let len = word.find(|c: char| !c.is_ascii_alphanumeric() && c != '_').unwrap_or(word.len());
         if len > 0 {
-            found.push((word[..len].to_owned(), tabs));
+            found.push(word[..len].to_owned());
         }
     }
     found
@@ -106,70 +88,40 @@ fn heredocs(command: &str) -> Vec<(String, bool)> {
 /// it is; the shell form run by `/bin/sh -c`, unsubstituted (the shell
 /// substitutes).
 pub fn command(args: &str) -> Vec<String> {
-    match json_array(args) {
-        Some(argv) => argv,
-        None => vec!["/bin/sh".into(), "-c".into(), args.into()],
-    }
+    let exec = args.starts_with('[').then(|| serde_json::from_str(args).ok()).flatten();
+    exec.unwrap_or_else(|| vec!["/bin/sh".into(), "-c".into(), args.into()])
 }
 
-/// `args` as a JSON array of strings, if it is one.
-pub fn json_array(args: &str) -> Option<Vec<String>> {
-    if !args.starts_with('[') {
-        return None;
-    }
-    serde_json::from_str(args).ok()
-}
-
-/// The words of `args`, split at whitespace outside quotes: `'...'` taken
-/// as it is, `"..."` with `$` substituted and `\` escaping `"`, `$` and
-/// `\`; outside quotes `\` escaping any character and `$` substituted.
-/// `$NAME`, `${NAME}`, `${NAME:-word}` (word if NAME is unset or empty)
-/// and `${NAME:+word}` (word if it is set and not empty), from `vars`; an
-/// unset name is empty.
+/// The words of `args`, split at whitespace outside quotes: `'...'` as it
+/// is, `"..."` and a bare word with `$NAME` and `${NAME}` substituted from
+/// `vars` (an unset name is empty), `\` escaping the next character.
 pub fn words(args: &str, vars: &HashMap<String, String>) -> Result<Vec<String>, String> {
     let mut words = Vec::new();
     let mut word = String::new();
-    // A word begun: `""` is one, empty.
+    // Whether a word has begun: `""` is one, empty.
     let mut begun = false;
+    let mut quote = None;
     let mut chars = args.chars().peekable();
     while let Some(c) = chars.next() {
-        match c {
-            c if c.is_whitespace() => {
+        match (quote, c) {
+            (None, c) if c.is_whitespace() => {
                 if begun {
                     words.push(std::mem::take(&mut word));
-                    begun = false;
                 }
+                begun = false;
                 continue;
             }
-            '\'' => loop {
-                match chars.next() {
-                    Some('\'') => break,
-                    Some(c) => word.push(c),
-                    None => return Err(format!("{args}: a quote never ends")),
-                }
-            },
-            '"' => loop {
-                match chars.next() {
-                    Some('"') => break,
-                    Some('\\') if matches!(chars.peek(), Some('"' | '$' | '\\')) => {
-                        word.push(chars.next().unwrap())
-                    }
-                    Some('$') => word.push_str(&variable(&mut chars, vars)?),
-                    Some(c) => word.push(c),
-                    None => return Err(format!("{args}: a quote never ends")),
-                }
-            },
-            '\\' => word.extend(chars.next()),
-            '$' => {
-                // An empty value outside quotes begins no word, as in the shell.
-                let value = variable(&mut chars, vars)?;
-                begun |= !value.is_empty();
-                word.push_str(&value);
-                continue;
-            }
-            c => word.push(c),
+            (None, '\'' | '"') => quote = Some(c),
+            (Some(q), c) if c == q => quote = None,
+            (Some('\''), c) => word.push(c),
+            (_, '\\') => word.extend(chars.next()),
+            (_, '$') => word.push_str(&variable(&mut chars, vars)?),
+            (_, c) => word.push(c),
         }
         begun = true;
+    }
+    if quote.is_some() {
+        return Err(format!("{args}: a quote never ends"));
     }
     if begun {
         words.push(word);
@@ -177,61 +129,27 @@ pub fn words(args: &str, vars: &HashMap<String, String>) -> Result<Vec<String>, 
     Ok(words)
 }
 
-/// The value of the variable after a `$` (`words`'), `$` itself if no name
-/// follows.
+/// The value of the variable after a `$` (`words`'), or `$` itself if no
+/// name follows.
 fn variable(
     chars: &mut std::iter::Peekable<std::str::Chars>,
     vars: &HashMap<String, String>,
 ) -> Result<String, String> {
+    let braced = chars.next_if_eq(&'{').is_some();
     let is_name = |c: &char| c.is_ascii_alphanumeric() || *c == '_';
-    let value = |name: &str| vars.get(name).cloned().unwrap_or_default();
-    if chars.next_if_eq(&'{').is_none() {
-        let name: String = std::iter::from_fn(|| chars.next_if(is_name)).collect();
-        return Ok(if name.is_empty() { "$".into() } else { value(&name) });
+    let name: String = std::iter::from_fn(|| chars.next_if(is_name)).collect();
+    if braced && chars.next() != Some('}') {
+        return Err(format!("${{{name}...: only ${{NAME}} is supported"));
     }
-    let mut inside = String::new();
-    loop {
-        match chars.next() {
-            Some('}') => break,
-            Some(c) => inside.push(c),
-            None => return Err(format!("${{{inside}: a brace never ends")),
-        }
+    if name.is_empty() && !braced {
+        return Ok("$".into());
     }
-    // `NAME`, or `NAME:-word` or `NAME:+word`: any other form has no name.
-    let default = inside.split_once(":-").map(|(name, word)| (name, Some(('-', word))));
-    let alternate = || inside.split_once(":+").map(|(name, word)| (name, Some(('+', word))));
-    let (name, word) = default.or_else(alternate).unwrap_or((&inside, None));
-    if name.is_empty() || !name.chars().all(|c| is_name(&c)) {
-        return Err(format!("${{{inside}}}: only :- and :+ are supported"));
-    }
-    let set = !value(name).is_empty();
-    match word {
-        None => Ok(value(name)),
-        Some(('-', word)) => Ok(if set { value(name) } else { substituted(word, vars)? }),
-        Some((_, word)) => Ok(if set { substituted(word, vars)? } else { String::new() }),
-    }
-}
-
-/// `word` with its variables substituted (a `${NAME:-word}`'s word).
-fn substituted(word: &str, vars: &HashMap<String, String>) -> Result<String, String> {
-    let mut chars = word.chars().peekable();
-    let mut out = String::new();
-    while let Some(c) = chars.next() {
-        match c {
-            '$' => out.push_str(&variable(&mut chars, vars)?),
-            c => out.push(c),
-        }
-    }
-    Ok(out)
+    Ok(vars.get(&name).cloned().unwrap_or_default())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn vars(pairs: &[(&str, &str)]) -> HashMap<String, String> {
-        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
-    }
 
     fn parsed(text: &str) -> Vec<(String, String)> {
         instructions(text).unwrap().into_iter().map(|i| (i.keyword, i.args)).collect()
@@ -242,53 +160,52 @@ mod tests {
     }
 
     /// Comments and empty lines go; a `\` joins lines, comments between
-    /// them dropped; keywords in any case.
+    /// them dropped.
     #[test]
     fn lines_comments_and_continuations() {
-        let text = "# syntax=docker/dockerfile:1\nFROM busybox\n\nrun echo a \\\n  # inside\n    b\\\n\n  c\nENV A=1\n";
+        let text = "# syntax=docker/dockerfile:1\nFROM busybox\n\nRUN echo a \\\n  # inside\n    b\\\n\n  c\nENV A=1\n";
         let all = instructions(text).unwrap();
         assert_eq!(all[0], Instruction { line: 2, keyword: "FROM".into(), args: "busybox".into() });
-        assert_eq!(all[1].keyword, "RUN");
         assert_eq!(all[1].args, "echo a     b  c");
         assert_eq!(all[2].line, 9);
     }
 
-    /// A heredoc after a command goes to the shell with it; one alone is
-    /// the script; `<<-` strips a script's tabs; quotes on the word.
+    /// A heredoc goes to the shell with its command, as many as it opens;
+    /// a heredoc alone, or outside RUN, is refused.
     #[test]
     fn heredocs_in_run() {
-        let text = "RUN cat > /f <<'EOF'\na $HOME\nEOF\nRUN <<-EOS\n\techo hi\n\tEOS\nRUN python3 - <<\"PY\" && true\nprint(1)\nPY\n";
+        let text = "RUN cat > /f <<'EOF'\na $HOME\nEOF\nRUN python3 - <<\"PY\" && cat <<A\nprint(1)\nPY\nx\nA\nENV B=1\n";
         assert_eq!(
             parsed(text),
             [
-                pair("RUN", "cat > /f <<'EOF'\na $HOME\nEOF\n"),
-                pair("RUN", "echo hi\n"),
-                pair("RUN", "python3 - <<\"PY\" && true\nprint(1)\nPY\n"),
+                pair("RUN", "cat > /f <<'EOF'\na $HOME\nEOF"),
+                pair("RUN", "python3 - <<\"PY\" && cat <<A\nprint(1)\nPY\nx\nA"),
+                pair("ENV", "B=1"),
             ]
         );
         assert_eq!(parsed("RUN cat <<<word\n"), [pair("RUN", "cat <<<word")]);
-        assert!(instructions("RUN cat <<EOF\nnever\n").is_err());
-        assert!(instructions("COPY <<EOF /f\nx\nEOF\n").is_err());
+        assert!(instructions("RUN cat <<EOF\nnever\n").unwrap_err().contains("never ends"));
+        assert!(instructions("RUN <<EOF\necho\nEOF\n").unwrap_err().contains("alone"));
+        assert!(instructions("COPY <<EOF /f\nx\nEOF\n").unwrap_err().contains("RUN's only"));
     }
 
     #[test]
     fn exec_and_shell_forms() {
         assert_eq!(command(r#"["a", "b c"]"#), ["a", "b c"]);
+        assert_eq!(command("[]"), Vec::<String>::new());
         assert_eq!(command("echo $A"), ["/bin/sh", "-c", "echo $A"]);
         assert_eq!(command("[ -f x ] && y"), ["/bin/sh", "-c", "[ -f x ] && y"]);
     }
 
-    /// Quotes, escapes, and each form of substitution.
+    /// Quotes, escapes, and both forms of substitution.
     #[test]
     fn words_quotes_and_variables() {
-        let v = vars(&[("A", "x y"), ("PATH", "/bin"), ("E", "")]);
+        let v = HashMap::from([("A".to_string(), "x y".to_string()), ("P".into(), "/bin".into())]);
         let w = |s| words(s, &v).unwrap();
         assert_eq!(w(r#"K="v w" L='$A' M=$A"#), ["K=v w", "L=$A", "M=x y"]);
-        assert_eq!(w(r#"PATH="/opt/bin:${PATH}""#), ["PATH=/opt/bin:/bin"]);
-        assert_eq!(w(r#"a\ b "\$A\"\x" $ ''"#), ["a b", "$A\"\\x", "$", ""]);
-        assert_eq!(w("${E:-$PATH/d} ${A:+set} ${E:+no}${NONE}"), ["/bin/d", "set"]);
+        assert_eq!(w(r#"PATH="/opt/bin:${P}" Q=$P/x"#), ["PATH=/opt/bin:/bin", "Q=/bin/x"]);
+        assert_eq!(w(r#"a\ b "\"" $ '' $NONE"#), ["a b", "\"", "$", "", ""]);
         assert!(words("'open", &v).is_err());
-        assert!(words("${A", &v).is_err());
-        assert!(words("${A/x/y}", &v).is_err());
+        assert!(words("${A:-x}", &v).is_err());
     }
 }
