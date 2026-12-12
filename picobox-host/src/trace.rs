@@ -55,7 +55,7 @@ const RIP: u64 = 17;
 
 /// x86-64's syscall names, a line each at its number (linux-raw-sys's
 /// `__NR_*`), empty where a number has none.
-const NAMES: &str = include_str!("syscall-names.txt");
+const NAMES: &str = include_str!("../data/syscall-names.txt");
 
 /// A syscall's name, or its number where it has none.
 pub(crate) fn name(nr: u64) -> String {
