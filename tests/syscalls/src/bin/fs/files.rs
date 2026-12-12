@@ -2,14 +2,9 @@
 //! Uses relative paths into the test fixture (see tests/syscalls/tests/main.rs), so
 //! that it runs natively too.
 
-#![no_std]
-#![no_main]
-
 use guest::errno::*;
 use guest::linux::*;
 use guest::println;
-
-guest::entry!(main);
 
 fn kind(mode: u32) -> &'static str {
     match mode & S_IFMT {
@@ -89,7 +84,7 @@ fn object_numbers(opens: &str) -> u64 {
     0
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     if guest::args().nth(1) == Some(c"inodes") {
         return inode_numbers();
     }

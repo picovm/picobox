@@ -23,18 +23,8 @@ doctest = false
 programs = []
 
 [[bin]]
-name = "copyup"
-path = "src/bin/copyup.rs"
-required-features = ["programs"]
-
-[[bin]]
 name = "cpu"
 path = "src/bin/cpu/main.rs"
-required-features = ["programs"]
-
-[[bin]]
-name = "deepdirs"
-path = "src/bin/deepdirs.rs"
 required-features = ["programs"]
 
 [[bin]]
@@ -43,33 +33,18 @@ path = "src/bin/exec.rs"
 required-features = ["programs"]
 
 [[bin]]
-name = "fdloop"
-path = "src/bin/fdloop.rs"
-required-features = ["programs"]
-
-[[bin]]
-name = "files"
-path = "src/bin/files.rs"
-required-features = ["programs"]
-
-[[bin]]
 name = "freedfault"
 path = "src/bin/freedfault.rs"
 required-features = ["programs"]
 
 [[bin]]
+name = "fs"
+path = "src/bin/fs/main.rs"
+required-features = ["programs"]
+
+[[bin]]
 name = "futex"
 path = "src/bin/futex/main.rs"
-required-features = ["programs"]
-
-[[bin]]
-name = "layerdirs"
-path = "src/bin/layerdirs.rs"
-required-features = ["programs"]
-
-[[bin]]
-name = "locks"
-path = "src/bin/locks.rs"
 required-features = ["programs"]
 
 [[bin]]
@@ -80,16 +55,6 @@ required-features = ["programs"]
 [[bin]]
 name = "mmap"
 path = "src/bin/mmap.rs"
-required-features = ["programs"]
-
-[[bin]]
-name = "nodump"
-path = "src/bin/nodump.rs"
-required-features = ["programs"]
-
-[[bin]]
-name = "openat2"
-path = "src/bin/openat2.rs"
 required-features = ["programs"]
 
 [[bin]]
@@ -153,11 +118,6 @@ path = "src/bin/sockets/main.rs"
 required-features = ["programs"]
 
 [[bin]]
-name = "symlinkmax"
-path = "src/bin/symlinkmax.rs"
-required-features = ["programs"]
-
-[[bin]]
 name = "syscallregs"
 path = "src/bin/syscallregs.rs"
 required-features = ["programs"]
@@ -165,11 +125,6 @@ required-features = ["programs"]
 [[bin]]
 name = "sysvshm"
 path = "src/bin/sysvshm.rs"
-required-features = ["programs"]
-
-[[bin]]
-name = "writes"
-path = "src/bin/writes.rs"
 required-features = ["programs"]
 
 [[test]]

@@ -1,17 +1,12 @@
 //! 20,000 nested directories removed from the bottom while the deepest is
 //! the cwd, then the cwd let go, without overflowing the kernel's stack.
 
-#![no_std]
-#![no_main]
-
 use guest::linux::*;
 use guest::{println, syscall3, syscall4};
 
-guest::entry!(main);
-
 const DEPTH: u32 = 20_000;
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     let d = c"d".as_ptr() as u64;
     for _ in 0..DEPTH {
         assert_eq!(syscall3(__NR_mkdir, d, 0o755, 0), 0);

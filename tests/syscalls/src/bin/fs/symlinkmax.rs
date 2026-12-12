@@ -1,16 +1,11 @@
 //! At most 40 symlinks in a path: 40 open, 41 are ELOOP. In the VM only:
 //! Linux's 40 are now and then ELOOP on a busy host.
 
-#![no_std]
-#![no_main]
-
 use guest::errno::ELOOP;
 use guest::linux::*;
 use guest::{println, syscall3};
 
-guest::entry!(main);
-
-fn main() -> u64 {
+pub fn run() -> u64 {
     let (target, link) = (c".", c"data/s");
     syscall3(__NR_symlinkat, target.as_ptr() as u64, AT_FDCWD as u64, link.as_ptr() as u64);
     let mut path = [0u8; 128];

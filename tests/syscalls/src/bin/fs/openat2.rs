@@ -2,13 +2,8 @@
 //! beneath its dirfd, refusing with EXDEV one that leaves by "..", by an
 //! absolute path, or by a symlink, and open_how's own errors.
 
-#![no_std]
-#![no_main]
-
 use guest::linux::*;
 use guest::{println, syscall3, syscall4};
-
-guest::entry!(main);
 
 /// openat2 with an open_how of `flags`, `mode`, and `resolve`; the fd or
 /// -errno.
@@ -33,7 +28,7 @@ fn shown(fd: i64) -> i64 {
     buf[0] as i64
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     let cwd = AT_FDCWD as u64;
     println!("plain: {}", shown(open2(cwd, c"data/hello.txt", O_RDONLY, 0, 0)));
     let data = guest::open(c"data", O_RDONLY | O_DIRECTORY) as u64;

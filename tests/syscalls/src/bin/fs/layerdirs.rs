@@ -2,14 +2,9 @@
 //! and listed while removed, in the image's `lower` and in a copy made here.
 //! Listings print names in getdents order (syscalls.rs sorts the host's).
 
-#![no_std]
-#![no_main]
-
 use guest::linux::*;
 use guest::net::{AF_UNIX, SOCK_STREAM};
 use guest::{Path, path, println, syscall3, syscall4};
-
-guest::entry!(main);
 
 /// The kernel's half: a buffer there fails (EFAULT) before a record is
 /// given, as on Linux.
@@ -161,7 +156,7 @@ fn seek(dir: &Path) {
     guest::close(fd);
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     // The fixture's lower/, made here: abcdefgh1, b, d, f, link (to b), and
     // sub/inner.
     at(__NR_mkdirat, &path!("made"), 0o755);

@@ -2,14 +2,9 @@
 //! lock file, F_GETLK) and SQLite (byte ranges) use them, and flock's
 //! whole-file locks held by the open file, as Django's file storage takes.
 
-#![no_std]
-#![no_main]
-
 use guest::errno::*;
 use guest::linux::*;
 use guest::{println, syscall3};
-
-guest::entry!(main);
 
 /// struct flock: l_type and l_whence (i16), l_start and l_len (i64), l_pid
 /// (i32), padded to 32 bytes.
@@ -63,7 +58,7 @@ fn open() -> u64 {
     guest::open(c"data/hello.txt", O_RDWR) as u64
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     let me = syscall3(__NR_getpid, 0, 0, 0) as i32;
     let fd = open();
     // The server's lock, and its own F_GETLK finds nothing in its way.

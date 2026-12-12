@@ -3,14 +3,9 @@
 //! directory's time, and shared mappings, in a fresh directory so it runs
 //! natively too.
 
-#![no_std]
-#![no_main]
-
 use guest::errno::*;
 use guest::linux::*;
 use guest::{println, syscall3, syscall4};
-
-guest::entry!(main);
 
 fn at(nr: u32, path: &core::ffi::CStr, arg: u64) -> i64 {
     syscall3(nr, AT_FDCWD as u64, path.as_ptr() as u64, arg)
@@ -29,7 +24,7 @@ fn show(path: &core::ffi::CStr) {
     println!("{path:?}: {:?}", core::str::from_utf8(&buf[..n]).unwrap());
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     println!("mkdir: {}", at(__NR_mkdirat, c"data/w", 0o755));
     println!("mkdir again: {}", at(__NR_mkdirat, c"data/w", 0o755));
     // A path with no last name to make: ".", "..", and "/" are there

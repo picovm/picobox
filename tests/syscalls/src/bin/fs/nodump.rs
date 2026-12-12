@@ -2,14 +2,9 @@
 //! reads it); anything written, chmodded, made, or removed in the run
 //! lacks it. VM only: a host's files lack it.
 
-#![no_std]
-#![no_main]
-
 use core::ffi::CStr;
 use guest::linux::*;
 use guest::{println, syscall3, syscall6};
-
-guest::entry!(main);
 
 /// `path`'s statx attributes, from `dirfd` (AT_FDCWD for a path), as
 /// "nodump" or "-", or the error; "?" if the mask leaves NODUMP out.
@@ -26,7 +21,7 @@ fn nodump(dirfd: i32, path: &CStr, flags: u32) -> &'static str {
     if x.stx_attributes & bit != 0 { "nodump" } else { "-" }
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     // An image file and directory held open, not changed, their inodes made
     // for the fds.
     let held = guest::open(c"data/one", O_RDONLY) as i32;

@@ -2,16 +2,11 @@
 //! a Unix socket naming its own fd's path, or a terminal master's last
 //! close inside a call on its fd. In the VM only: Linux's errors differ.
 
-#![no_std]
-#![no_main]
-
 use core::ffi::CStr;
 use guest::ioctl::TIOCGPTN;
 use guest::linux::*;
 use guest::net::{AF_UNIX, SCM_RIGHTS, SHUT_RD, SHUT_WR, SOCK_DGRAM, SOCK_STREAM, SOL_SOCKET};
 use guest::{path, println, syscall3, syscall6};
-
-guest::entry!(main);
 
 /// A struct sockaddr_un of `path`, and its length.
 fn sockaddr(path: &CStr) -> ([u8; 110], u64) {
@@ -78,7 +73,7 @@ fn pts_back() {
     path_call(__NR_rename, c"/dev/pts.0", c"/dev/pts");
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     // Terminals numbered past the fds in use, so that each case's fd can
     // take its master's number.
     for _ in 0..20 {

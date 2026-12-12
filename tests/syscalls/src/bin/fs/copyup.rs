@@ -3,13 +3,8 @@
 //! mappings, and changes a later lookup sees. With `full` (VM only), RAM
 //! too full to copy.
 
-#![no_std]
-#![no_main]
-
 use guest::linux::*;
 use guest::{println, syscall3, syscall4, syscall6};
-
-guest::entry!(main);
 
 /// data/big's length (and data/big2's): syscalls.rs's fixture's.
 const BIG: u64 = 64 * 4096 + 100;
@@ -28,7 +23,7 @@ fn map(fd: u64, prot: u32) -> *mut u8 {
     syscall6(__NR_mmap, 0, 4096, prot as u64, MAP_SHARED as u64, fd, 0) as *mut u8
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     if guest::args().nth(1).is_some_and(|a| a == c"full") {
         return full();
     }
