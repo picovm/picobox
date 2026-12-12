@@ -44,6 +44,12 @@ clippy=${CARGO_TARGET_DIR:-target}/clippy
 rm -rf $logs
 mkdir -p $logs
 cargo fmt --all --check
+# Shell scripts at shellcheck's warnings. SC2046: $(...) split into words
+# is how they build commands. Those without #! are a guest's `sh -c`
+# text, whose failed cd fails its run anyway (SC2164).
+sc="uvx --from shellcheck-py shellcheck -S warning -e SC2046"
+$sc $(git grep -l '^#!' -- '*.sh')
+$sc -s sh -e SC2164 $(git grep -L '^#!' -- '*.sh')
 # `job <name> <command>`: run in the background, its output in its log and
 # its seconds in its .time.
 jobs=
