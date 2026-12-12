@@ -42,6 +42,18 @@ wl run rust:1 sh -c 'echo "fn main() { println!(\"hello from rust\"); }" > /tmp/
 wl run redis:7 sh -c 'redis-server --daemonize yes; sleep 1; redis-cli set k hello; redis-cli get k'   # OK, hello
 ```
 
+A browser, from Playwright's own image (on Microsoft's registry): Chromium
+loads a page and runs its script.
+
+```sh
+wl run mcr.microsoft.com/playwright/python:v1.64.0-noble sh -c 'pip install -q --root-user-action=ignore playwright==1.64.0 && python3 -c "
+from playwright.sync_api import sync_playwright
+browser = sync_playwright().start().chromium.launch()
+page = browser.new_page()
+page.set_content(\"<p id=x></p><script>x.textContent = 6 * 7</script>\")
+print(page.inner_text(\"#x\"), browser.version)"'   # 42 156.0.8078.4
+```
+
 Each change is checked against podman on the images and commands in
 [`tests/containers.json`](tests/containers.json).
 

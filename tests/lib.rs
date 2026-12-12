@@ -98,12 +98,10 @@ pub fn qualified(reference: &str) -> String {
 /// registry if its manifest is Docker's (Terminal-Bench's images), which
 /// podman reads only from a registry, and converting it would change its
 /// digest. Before `podman_run`, and not inside anything timed (half a
-/// second, even when podman has it). One at a time: podman's storage
-/// refuses pulls at once ("database is locked"), as the benchmarks' workers
-/// and the tests' threads make them.
+/// second, even when podman has it). Podman's storage refuses a pull while
+/// it is busy ("database is locked": other runs and pulls, the benchmarks'
+/// workers' and other users' of this host), so a pull tries again.
 pub fn podman_pull(reference: &str) {
-    static ONE: Mutex<()> = Mutex::new(());
-    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let data = host::store::data_dir();
     let hex = match host::store::resolve(&data, reference).unwrap() {
         Some(hex) => hex,
@@ -116,8 +114,16 @@ pub fn podman_pull(reference: &str) {
     } else {
         format!("oci:{}:{}", data.join("oci").display(), qualified(reference))
     };
-    let out = Command::new("podman").args(["pull", "-q", &source]).output().unwrap();
-    assert!(out.status.success(), "{source}: {}", String::from_utf8_lossy(&out.stderr));
+    for _ in 0..20 {
+        let out = Command::new("podman").args(["pull", "-q", &source]).output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        if out.status.success() {
+            return;
+        }
+        assert!(err.contains("database is locked"), "{source}: {err}");
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+    panic!("{source}: podman's storage stayed locked");
 }
 
 const DOCKER_MANIFEST: &str = "application/vnd.docker.distribution.manifest.v2+json";

@@ -16,11 +16,14 @@ cache, versioned by `FLATTENED` in their file names. The layout is in
 `store.rs`'s module comment; live environments' sockets and logs go in
 `run/` beside it (`running.md`).
 
-`store.rs` pulls and resolves references with its own client for Docker
-Hub, where every image the benchmarks use is (HTTPS with `ureq`, sha256
-with `ring`). It reads a reference as docker does (`busybox` is
-`docker.io/library/busybox:latest`), takes an anonymous pull token, and
-fetches the linux/amd64 manifest (from a multi-platform index), stored as
+`store.rs` pulls and resolves references with its own client (HTTPS
+with `ureq`, sha256 with `ring`), for Docker Hub, where every image the
+benchmarks use is, and for registries that let anyone pull without a
+token (Microsoft's, `mcr.microsoft.com`, which has Playwright's). It
+reads a reference as docker does (`busybox` is
+`docker.io/library/busybox:latest`; a first part with a `.` or `:`, or
+`localhost`, is a registry; a tag follows the last `:` after the last
+`/`), takes an anonymous pull token from Docker Hub, and fetches the linux/amd64 manifest (from a multi-platform index), stored as
 served so that its digest is the registry's. Then it fetches the config
 and the layers it names that aren't there yet, at once, each checked
 against its digest as it streams in. Every file is written aside and

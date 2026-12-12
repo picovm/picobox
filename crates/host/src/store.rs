@@ -87,9 +87,12 @@ fn index<T: DeserializeOwned>(data: &Path) -> Result<Option<T>, Box<dyn Error>> 
     }
 }
 
-/// An image on Docker Hub, named as docker names it: `library/` before a
-/// bare name, and a tag (`latest` if none) or a digest.
+/// An image, named as docker names it: its registry if the name's first
+/// part looks like a host (a `.` or `:` in it, or `localhost`), else Docker
+/// Hub, with `library/` before a bare name there; and a tag (`latest` if
+/// none) or a digest.
 struct Reference {
+    registry: String,
     repository: String,
     /// A tag, or a digest (`sha256:...`).
     version: String,
@@ -97,12 +100,20 @@ struct Reference {
 
 impl Reference {
     fn parse(reference: &str) -> Result<Reference, Box<dyn Error>> {
+        // A tag follows the last `:` after the last `/` (`localhost:5000/x`'s is a port).
+        let tagged = reference.rsplit_once(':').filter(|(_, tag)| !tag.contains('/'));
         let (name, version) = match reference.split_once('@') {
             Some(pinned) => pinned,
-            None => reference.split_once(':').unwrap_or((reference, "latest")),
+            None => tagged.unwrap_or((reference, "latest")),
         };
-        let repository =
-            if name.contains('/') { name.to_owned() } else { format!("library/{name}") };
+        let (registry, name) = match name.split_once('/') {
+            Some((host, rest)) if host.contains(['.', ':']) || host == "localhost" => (host, rest),
+            _ => (DOCKER_HUB, name),
+        };
+        let repository = match registry {
+            DOCKER_HUB if !name.contains('/') => format!("library/{name}"),
+            _ => name.to_owned(),
+        };
         // It goes into registry URLs and index.json: plain names only.
         let plain = |s: &str| {
             !s.is_empty()
@@ -114,45 +125,57 @@ impl Reference {
         } else {
             plain(version)
         };
-        if !repository.split('/').all(plain) || !version_ok {
+        let host_ok = registry.split(':').all(plain);
+        if !host_ok || !repository.split('/').all(plain) || !version_ok {
             return Err(format!("bad image reference {reference}").into());
         }
-        Ok(Reference { repository, version: version.into() })
+        Ok(Reference { registry: registry.into(), repository, version: version.into() })
     }
 
     /// The reference in full: `docker.io/library/busybox:musl`.
     fn qualified(&self) -> String {
         let at = if self.version.starts_with("sha256:") { '@' } else { ':' };
-        format!("docker.io/{}{at}{}", self.repository, self.version)
+        format!("{}/{}{at}{}", self.registry, self.repository, self.version)
     }
 }
 
-/// Docker Hub's API for one repository, with an anonymous pull token.
+const DOCKER_HUB: &str = "docker.io";
+
+/// A registry's API for one repository: Docker Hub's with an anonymous pull
+/// token, another's (Microsoft's, which has Playwright's images) as it lets
+/// anyone pull.
 struct Registry {
     agent: Agent,
     base: String,
-    token: String,
+    token: Option<String>,
 }
 
 impl Registry {
     fn new(reference: &Reference) -> Result<Registry, Box<dyn Error>> {
         let agent = Agent::new_with_defaults();
-        let scope = format!("repository:{}:pull", reference.repository);
+        let (repository, registry) = (&reference.repository, &reference.registry);
+        if registry != DOCKER_HUB {
+            let base = format!("https://{registry}/v2/{repository}");
+            return Ok(Registry { agent, base, token: None });
+        }
+        let scope = format!("repository:{repository}:pull");
         let mut response = (agent.get("https://auth.docker.io/token"))
             .query("service", "registry.docker.io")
             .query("scope", &scope)
             .call()?;
         let answer: Value = serde_json::from_slice(&response.body_mut().read_to_vec()?)?;
         let token = answer["token"].as_str().ok_or("Docker Hub gave no token")?.to_owned();
-        let base = format!("https://registry-1.docker.io/v2/{}", reference.repository);
-        Ok(Registry { agent, base, token })
+        let base = format!("https://registry-1.docker.io/v2/{repository}");
+        Ok(Registry { agent, base, token: Some(token) })
     }
 
     /// GET `path` (`manifests/<version>`, `blobs/<digest>`) as `accept`.
     fn get(&self, path: &str, accept: &str) -> Result<Response<Body>, Box<dyn Error>> {
         let url = format!("{}/{path}", self.base);
-        let request = self.agent.get(&url).header("Accept", accept);
-        let request = request.header("Authorization", format!("Bearer {}", self.token));
+        let mut request = self.agent.get(&url).header("Accept", accept);
+        if let Some(token) = &self.token {
+            request = request.header("Authorization", format!("Bearer {token}"));
+        }
         Ok(request.call().map_err(|e| format!("{url}: {e}"))?)
     }
 }
@@ -454,6 +477,9 @@ mod tests {
         assert_eq!(full("busybox"), "docker.io/library/busybox:latest");
         assert_eq!(full("busybox:musl"), "docker.io/library/busybox:musl");
         assert_eq!(full("alpine/git:v2"), "docker.io/alpine/git:v2");
+        let playwright = "mcr.microsoft.com/playwright/python:latest";
+        assert_eq!(full("mcr.microsoft.com/playwright/python"), playwright);
+        assert_eq!(full("localhost:5000/x"), "localhost:5000/x:latest");
         assert_eq!(
             full(&format!("busybox@{digest}")),
             format!("docker.io/library/busybox@{digest}")
