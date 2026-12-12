@@ -11,7 +11,7 @@ use picobox_host::journal::{self, Header};
 use picobox_host::oci::EARLIEST;
 use picobox_host::record::Record;
 use picobox_host::replay::Replay;
-use picobox_host::{Exit, Host, Input, Layer, Live, Ran, Run, Source, Vm};
+use picobox_host::{Exit, Input, Layer, Live, Ran, Responder, Run, Source, Vm};
 use picobox_image::{Builder, Changeset, Kind, Node};
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
@@ -228,7 +228,7 @@ pub fn vm_instructions(image: &[Layer], cmd: &[&str]) -> (Outcome, u64) {
 /// Run `run` on `image`, served by `host`, a live `Captured` or a journal
 /// wrapping one, which `finish` unwraps: the outcome, and the kernel's console
 /// (if `console`).
-pub fn run_on<H: Host>(
+pub fn run_on<H: Responder>(
     image: &[Layer],
     run: &Run,
     console: bool,

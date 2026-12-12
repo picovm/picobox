@@ -1,16 +1,16 @@
 //! The VMM alone, with no host code: any bytes as a guest's steps on fake
 //! guest memory (each a port write, then a request written in the call
-//! area), each responded to by a fake `Host` with a response of the
+//! area), each responded to by a fake `Responder` with a response of the
 //! bytes' choosing, of any size and content, and now and then a stop.
 //! Whatever comes, the VMM never panics and writes nothing of guest memory
 //! but the response area; a request `decode` refuses (the guest breaking
 //! the contract) ends the VM `Exit::Refused`; and a response that doesn't
 //! fit its call (`check_response`: a corrupted journal, a bug of ours) is the
-//! host's error, never handed to the guest.
+//! responder's error, never handed to the guest.
 #![no_main]
 
 use picobox_abi::*;
-use picobox_vmm::{Exit, Host, Memory, Mmap, Ran, Then, check_response, hypercall};
+use picobox_vmm::{Exit, Memory, Mmap, Ran, Responder, Then, check_response, hypercall};
 use std::io;
 use std::mem::offset_of;
 
@@ -20,14 +20,14 @@ const RAM_LEN: usize = 2 << 20;
 /// VMM writes neither the rest of the kernel's part nor RAM.
 const WATCHED: usize = HUGE_PAGE_SIZE as usize;
 
-/// The response a fake host gives: its result, time, data (length and
+/// The response a fake responder gives: its result, time, data (length and
 /// bytes), and whether it stops.
 struct Fake<'a> {
     bytes: &'a [u8],
     given: Option<(Response, usize)>,
 }
 
-impl Host for Fake<'_> {
+impl Responder for Fake<'_> {
     fn output(&mut self, _: Channel, _: &[u8]) -> io::Result<()> {
         Ok(())
     }
@@ -89,13 +89,13 @@ libfuzzer_sys::fuzz_target!(|bytes: &[u8]| {
             (Hypercall::Panic, Ok(Some(Ran::Exited(Exit::KernelPanic)))) => {}
             (Hypercall::Send { channel, .. }, Ok(None)) if !channel.dialed() => {}
             (call, ran) => {
-                let (head, len) = host.given.expect("the host was asked");
+                let (head, len) = host.given.expect("the responder was asked");
                 let fits = check_response(&call, &head, len).is_ok();
                 assert_eq!(ran.is_ok(), fits, "a response the guest got, or one refused, wrongly");
                 let Ok(ran) = ran else { return };
                 assert!(matches!(ran, None | Some(Ran::Stopped)), "{ran:?}");
                 let written = Response::read(&memory.writable()[response.clone()]);
-                assert_eq!(written, head, "the response's head as the host gave it");
+                assert_eq!(written, head, "the response's head as the responder gave it");
                 // What the guest was handed, judged apart from `check_response`: a
                 // RECV's count within what it asked, an accept's the channel
                 // it named, a POLL's words one a pair, time only on input.

@@ -283,7 +283,7 @@ frames on its free lists as it frees and takes them (abi's
 `HUGE_FREE`, a u16 a page at 2 MiB, `FreeLists::count`), and
 a page whose count is all its frames is free whole. When no thread can
 run, the scheduler POLLs for the host channels its threads await, stdin
-among them, until its soonest timer (`net::wait`); a live host's wait
+among them, until its soonest timer (`net::wait`); a live responder's wait
 (`Net::wait`) that passes 10 s of the host's time (`GIVE_BACK_AFTER_MS`; the guest's time plays no part) with nothing
 ready gives back every page counted free, once, and waits on for the
 time left. So a timer sooner, or a yielding thread's 1 ms, never gives
@@ -291,7 +291,7 @@ back. The host reads the counts only with the vCPU stopped at that
 POLL, on its own thread, before it answers: the guest is never inside
 an allocation, so the counts are a finished state (the VMM's
 `Memory::give_back` takes `&mut`, which only the run loop, through
-`Host::respond`'s `give_back`, and a host holding a stopped VM have). The counts are the guest's words: the
+`Responder::respond`'s `give_back`, and a host holding a stopped VM have). The counts are the guest's words: the
 host makes each address from a count's index, within RAM, never the
 kernel's part (the call area's among it). Ten seconds outlasts an agent's
 wait between commands: a model's turn is seconds (Crab's median 3.34 s), so the

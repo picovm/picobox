@@ -4,7 +4,7 @@
 //! block the guest is handed first (abi's bytes: what ran, when, in how
 //! much RAM), then the parent's name, NUL-ended, and its end (a u64):
 //! empty and 0 but for a branch's (`header_frame`); then the events, each
-//! a response from outside (`Host::respond`'s, all that comes in, stdin
+//! a response from outside (`Responder::respond`'s, all that comes in, stdin
 //! and the network, with the host's time where something came,
 //! `time.md`), as written into the hypercall buffer, a length (u32) and
 //! those bytes, but a POLL's own timeout, which brings nothing and is held
@@ -341,7 +341,7 @@ mod tests {
     use crate::record::Record;
     use crate::replay::Replay;
     use picobox_vmm::live::{Input, Live, Source};
-    use picobox_vmm::{Exit, Host, Ran, Then};
+    use picobox_vmm::{Exit, Ran, Responder, Then};
     use std::fs::File;
     use std::io::Write;
     use std::os::fd::{AsRawFd, RawFd};
@@ -382,7 +382,7 @@ mod tests {
 
     /// A guest that echoes, prefixed, each response it gets (a read of
     /// stdin's), until an empty one, or a pause.
-    fn guest(host: &mut dyn Host) -> io::Result<Ran> {
+    fn guest(host: &mut dyn Responder) -> io::Result<Ran> {
         let mut buf = [0u8; 64];
         loop {
             let (_, n, Then::Run) = host.respond(STDIN_READ, &mut buf, &mut || {})? else {
@@ -650,7 +650,7 @@ mod tests {
     }
 
     /// One read of stdin, served by `host`.
-    fn take_input(host: &mut dyn Host) {
+    fn take_input(host: &mut dyn Responder) {
         host.respond(STDIN_READ, &mut [0u8; 64], &mut || {}).unwrap();
     }
 
@@ -774,7 +774,7 @@ mod tests {
 
     /// A POLL of stdin (CONTROL) for a second, asked of `host`: its
     /// response's head and words.
-    fn poll_once(host: &mut dyn Host) -> (Response, Vec<u8>) {
+    fn poll_once(host: &mut dyn Responder) -> (Response, Vec<u8>) {
         let channels = [pair((CONTROL, 1))]; // POLLIN
         let wait = Hypercall::Poll { channels: &channels, timeout: 1_000_000 };
         let mut words = [9; 4];

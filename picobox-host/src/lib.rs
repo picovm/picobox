@@ -22,7 +22,7 @@ mod symbols;
 
 use picobox_abi::*;
 pub use picobox_vmm::live::{Input, Live, Net, Source};
-pub use picobox_vmm::{Exit, Frozen, Host, Ran, Then, Vm};
+pub use picobox_vmm::{Exit, Frozen, Ran, Responder, Then, Vm};
 use picobox_vmm::{Image, Mmap};
 pub use profile::Tracing;
 use profile::{Profile, Trace};
@@ -237,7 +237,7 @@ pub fn image(layers: &[Layer]) -> io::Result<Image> {
 /// `vm.run` until it ends or `host` stops it: a signal that interrupted
 /// it (`Ran::Signal`: one of no concern here, a terminal's Ctrl-Z and
 /// `fg`, SIGSTOP and SIGCONT) is run on from.
-pub fn run(vm: &mut Vm, host: &mut dyn Host) -> Result<Ran, Box<dyn Error>> {
+pub fn run(vm: &mut Vm, host: &mut dyn Responder) -> Result<Ran, Box<dyn Error>> {
     Ok(run_with(vm, host, None, None)?.0)
 }
 
@@ -250,7 +250,7 @@ pub fn run(vm: &mut Vm, host: &mut dyn Host) -> Result<Ran, Box<dyn Error>> {
 /// ran, what `host` saw of its calls (`stat::Calls`, a stat's).
 pub fn run_with(
     vm: &mut Vm,
-    host: &mut dyn Host,
+    host: &mut dyn Responder,
     trace: Option<(Tracing, &mut dyn Write)>,
     mut profile: Option<&mut Profile>,
 ) -> Result<(Ran, Calls), Box<dyn Error>> {

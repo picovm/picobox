@@ -7,7 +7,7 @@ use picobox_abi::{Channel, Hypercall, Response};
 use picobox_host::journal::{self, Header};
 use picobox_host::record::Record;
 use picobox_host::replay::Replay;
-use picobox_host::{Exit, Host, Input, Live, Ran, Run, Source, Then, Vm};
+use picobox_host::{Exit, Input, Live, Ran, Responder, Run, Source, Then, Vm};
 use picobox_tests::{Captured, boot, image, kb, reference, smaps, test_run};
 use std::collections::VecDeque;
 use std::fs::File;
@@ -64,7 +64,7 @@ impl Idle {
     }
 }
 
-impl Host for Idle {
+impl Responder for Idle {
     fn output(&mut self, channel: Channel, bytes: &[u8]) -> io::Result<()> {
         self.live.output(channel, bytes)
     }

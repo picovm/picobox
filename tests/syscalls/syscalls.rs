@@ -989,7 +989,7 @@ fn inet() {
     assert_eq!(vm, native, "{program}: VM vs. host");
 }
 
-/// A host whose stdin never has anything yet (`Host::input`, a pipe never
+/// A source whose stdin never has anything yet (`Source::stdin`, a pipe never
 /// written, its writer kept so it never reads as ended): a reader of it
 /// awaits CONTROL in the idle wait's POLL.
 struct NothingYet {

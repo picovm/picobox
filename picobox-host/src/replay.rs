@@ -12,7 +12,7 @@ use crate::journal::{
 use crate::record::Record;
 use picobox_abi::*;
 use picobox_vmm::live::Source;
-use picobox_vmm::{Host, Then, check_response};
+use picobox_vmm::{Responder, Then, check_response};
 use std::borrow::Cow;
 use std::error::Error;
 use std::io::{self, Write};
@@ -51,7 +51,7 @@ impl<'a, H: Source> Replay<'a, H> {
     /// it as far as the VM was given it, its header pointing there, then
     /// `host`'s responses. Only a replay makes one, so a recording can't
     /// go on from responses its VM wasn't given.
-    pub fn record<L: Host, W: Write>(
+    pub fn record<L: Responder, W: Write>(
         self,
         host: L,
         mut out: W,
@@ -83,7 +83,7 @@ impl<'a, H: Source> Replay<'a, H> {
     }
 }
 
-impl<H: Source> Host for Replay<'_, H> {
+impl<H: Source> Responder for Replay<'_, H> {
     fn output(&mut self, channel: Channel, bytes: &[u8]) -> io::Result<()> {
         self.host.output(channel, bytes)
     }

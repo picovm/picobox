@@ -157,7 +157,7 @@ print(select.select(xs + fds[1:], [], [], 0)[0] == [xs[8], fds[1]])",
     /// Counts the POLLs a run makes, and its DIALs.
     struct Waits<'a>(picobox_host::Live<Captured>, &'a mut [usize; 2]);
 
-    impl picobox_host::Host for Waits<'_> {
+    impl picobox_host::Responder for Waits<'_> {
         fn output(&mut self, channel: Channel, bytes: &[u8]) -> std::io::Result<()> {
             self.0.output(channel, bytes)
         }
@@ -238,13 +238,13 @@ print(select.select([s], [], [], 1)[0] == [s], s.recv(1))",
 /// A connect whose channel the host doesn't know (a branch's copy's, its
 /// socket gone) fails, ECONNRESET: its POLL's POLLOUT comes with POLLNVAL,
 /// gone, not established, and asks no DIAL again (one would dial anew).
-/// Here a host that answers every DIAL without dialing it.
+/// Here a responder that answers every DIAL without dialing it.
 #[test]
 fn a_connect_whose_channel_is_gone_fails() {
     use picobox_abi::{Channel, Hypercall, Response};
     struct Undialed(picobox_host::Live<Captured>);
 
-    impl picobox_host::Host for Undialed {
+    impl picobox_host::Responder for Undialed {
         fn output(&mut self, channel: Channel, bytes: &[u8]) -> std::io::Result<()> {
             self.0.output(channel, bytes)
         }

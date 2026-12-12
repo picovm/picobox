@@ -2,7 +2,7 @@
 //! --stat`, and a command's instructions alone, `pbox exec --stat`'s, its
 //! server's; docs/running.md, "A run's counts"): the guest's instructions
 //! and branches (`profile::timed_counter` on the vCPU's thread), wall and
-//! CPU time and peak memory (the process's), the calls the host saw
+//! CPU time and peak memory (the process's), the calls the responder saw
 //! (`Counting`), and KVM's own counters of the vCPU (its binary stats
 //! fd). Nothing is read from guest memory and the guest runs the same:
 //! the counters and the stats fd are opened only under `--stat` (the
@@ -10,7 +10,7 @@
 
 use crate::profile;
 use picobox_abi::*;
-use picobox_vmm::{Host, Then, Vm};
+use picobox_vmm::{Responder, Then, Vm};
 use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
@@ -30,7 +30,7 @@ pub enum Form {
 const KVM: [&str; 7] =
     ["exits", "io_exits", "mmio_exits", "halt_exits", "irq_exits", "signal_exits", "pf_taken"];
 
-/// What a host saw of the guest's calls (`Counting`): each kind's count
+/// What a responder saw of the guest's calls (`Counting`): each kind's count
 /// by its op (DIAL to POLL: the EXIT and a PANIC are the VMM's alone), the responses (a journal's events), and the bytes of
 /// stdin, stdout, stderr, and the network's each way.
 #[derive(Default)]
@@ -48,11 +48,11 @@ pub struct Calls {
 
 /// `host`, its calls counted in `calls` (`run_with`'s).
 pub(crate) struct Counting<'a> {
-    pub(crate) host: &'a mut dyn Host,
+    pub(crate) host: &'a mut dyn Responder,
     pub(crate) calls: Calls,
 }
 
-impl Host for Counting<'_> {
+impl Responder for Counting<'_> {
     fn output(&mut self, channel: Channel, bytes: &[u8]) -> io::Result<()> {
         self.calls.kinds[SEND as usize] += 1;
         match channel {

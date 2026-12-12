@@ -1,4 +1,4 @@
-//! The calls as a live host responds to them (`Live`'s `Host::respond`): stdin,
+//! The calls as a live responder responds to them (`Live`'s `Responder::respond`): stdin,
 //! and the dialed channels as host sockets (`Net`). A POLL waits, for time
 //! or a channel (CONTROL too); a read of stdin is responded to by `Source::stdin` (here
 //! at once, -EAGAIN for none yet); only responses that bring something from
@@ -6,7 +6,7 @@
 
 use picobox_abi::*;
 use picobox_vmm::live::{self, Live, Source};
-use picobox_vmm::{Exit, Host, Memory, Mmap, Ran, Then, hypercall};
+use picobox_vmm::{Exit, Memory, Mmap, Ran, Responder, Then, hypercall};
 use std::io::{self, Read, Write};
 use std::mem::offset_of;
 use std::net::{SocketAddr, TcpListener, UdpSocket};

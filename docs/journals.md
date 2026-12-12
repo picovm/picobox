@@ -20,7 +20,7 @@ abi's decoder, so the journal has no encoding of its own, then its parent (a bra
 empty and 0 for a run's; a checkpoint starts with the same record);
 then the events: each response from outside, as written into the
 hypercall buffer, a length and the bytes (one kind for every call's,
-`Host::respond`'s, `vmm.md`: a RECV's (on CONTROL or a dialed channel), a
+`Responder::respond`'s, `vmm.md`: a RECV's (on CONTROL or a dialed channel), a
 DIAL's, LISTEN's, ACCEPT's, SEND's, POLL's, or HANGUP's result and bytes, and the host's time, 0
 where nothing came, `time.md`). A POLL's own timeout (it waited out
 its timeout, or a zero one looked, and nothing was ready) brings nothing
@@ -40,7 +40,7 @@ exact either way.
 Output, the calls' requests, and the exit aren't recorded, nor the
 host's give-backs, which the guest never sees (`memory.md`). A journal
 replays under the build that recorded it: nothing marks a journal's
-build, and none is kept working across a change to the calls. It wraps the `Host`, so it sees
+build, and none is kept working across a change to the calls. It wraps the `Responder`, so it sees
 exactly what crosses the boundary. Each response is one writev (its
 length, head, and data, the data not copied; a timeout's, its
 length and channel count), made before the guest is

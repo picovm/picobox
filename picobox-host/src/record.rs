@@ -4,7 +4,7 @@
 use crate::journal::{Header, branch_header, header_frame};
 use picobox_abi::*;
 use picobox_vmm::live::timed_out;
-use picobox_vmm::{Host, Then};
+use picobox_vmm::{Responder, Then};
 use std::io::{self, IoSlice, Write};
 
 /// Records a run to `out` while `host` serves it, an event per write, so
@@ -18,7 +18,7 @@ pub struct Record<H, W: Write> {
     pub(crate) end: u64,
 }
 
-impl<H: Host, W: Write> Record<H, W> {
+impl<H: Responder, W: Write> Record<H, W> {
     pub fn new(host: H, mut out: W, header: &Header) -> io::Result<Self> {
         let frame = header_frame(header, None);
         out.write_all(&frame)?;
@@ -47,14 +47,14 @@ impl<H: Host, W: Write> Record<H, W> {
         self.end
     }
 
-    /// The run ended; returns the host.
+    /// The run ended; returns the responder it wrapped.
     pub fn finish(mut self) -> io::Result<H> {
         self.out.flush()?;
         Ok(self.host)
     }
 }
 
-impl<H: Host, W: Write> Host for Record<H, W> {
+impl<H: Responder, W: Write> Responder for Record<H, W> {
     fn output(&mut self, channel: Channel, bytes: &[u8]) -> io::Result<()> {
         self.host.output(channel, bytes)
     }

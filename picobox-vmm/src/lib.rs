@@ -5,7 +5,7 @@
 //!
 //! Sections, in order:
 //! - Policy: what the guest may do, checked, and nothing else.
-//! - The host and the run loop: `Host`, `Vm`, and each call answered.
+//! - The responder and the run loop: `Responder`, `Vm`, and each call answered.
 //! - Lifecycle: save, freeze, resume.
 //! - Memory: guest RAM and the image, mapped.
 //! - x86 and KVM: the CPUID, a new vCPU in 64-bit mode, the MSR filter.
@@ -49,7 +49,7 @@ fn request_len(port: &[u8]) -> Result<usize, String> {
 }
 
 /// Whether `response` (its head, and `len` bytes of data) answers `call`
-/// as the guest may be handed it, a live host's or a journal's: a read's
+/// as the guest may be handed it, a live responder's or a journal's: a read's
 /// count at most what it asked, an accept's channel the one it named, a
 /// POLL's data a word for each pair, and the host's time only where input
 /// comes (`brings_input`, `Response::to`'s rule, which a journal's bytes
@@ -84,23 +84,23 @@ fn free_runs(counts: &[[u8; 2]]) -> Vec<std::ops::Range<usize>> {
     runs.map(|run| run[0] * huge..(run[run.len() - 1] + 1) * huge).collect()
 }
 
-// ## The host and the run loop
+// ## The responder and the run loop
 
-/// What the guest asks of the host while it runs: all of the boundary
+/// What answers the guest's calls while it runs: all of the boundary
 /// after boot. (A journal records a run by wrapping one, and a replay
 /// responds in its place.)
-pub trait Host {
+pub trait Responder {
     /// What the guest sends out on `channel`, one from boot: the program's
     /// output (STDOUT, fd 1), its errors (STDERR, fd 2), kernel messages
     /// (CONSOLE), or init's messages (CONTROL).
     fn output(&mut self, channel: Channel, bytes: &[u8]) -> io::Result<()>;
     /// A call whose response comes from outside the VM (all but output
-    /// and the end): a live host's (`live::Live`),
+    /// and the end): a live one's (`live::Live`),
     /// or a replay's from its journal. The response's data goes in
     /// `data`; returns its head (`Response::to`'s), the data's length, and
     /// whether the VM stops after it. The VMM checks it (`check_response`) and
     /// writes it. `give_back` gives the host the guest's free memory
-    /// lazily (`Memory::give_back`): a live host's wait calls it once the
+    /// lazily (`Memory::give_back`): a live one's wait calls it once the
     /// guest has waited idle a while; a wrapper passes it on.
     fn respond(
         &mut self,
@@ -110,8 +110,8 @@ pub trait Host {
     ) -> io::Result<(Response, usize, Then)>;
 }
 
-/// Whether the VM goes on or stops after a `Host`'s response (for a branch
-/// or a snapshot), which `Host::respond` gives with the response's length.
+/// Whether the VM goes on or stops after a `Responder`'s response (for a branch
+/// or a snapshot), which `Responder::respond` gives with the response's length.
 /// A VM stops only after a response, so no call is ever in flight in a
 /// stopped one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -203,10 +203,10 @@ impl Vm {
         &self.vcpu
     }
 
-    /// Run until the program exits, the kernel panics, `host` stops the VM,
-    /// a probe is hit, or a signal comes, asking `host` for what the guest
+    /// Run until the program exits, the kernel panics, `responder` stops the VM,
+    /// a probe is hit, or a signal comes, asking `responder` for what the guest
     /// needs.
-    pub fn run(&mut self, host: &mut dyn Host) -> Result<Ran, Box<dyn Error>> {
+    pub fn run(&mut self, responder: &mut dyn Responder) -> Result<Ran, Box<dyn Error>> {
         loop {
             let exit = match self.vcpu.run() {
                 Err(e) if e.errno() == libc::EINTR => return Ok(Ran::Signal),
@@ -223,7 +223,7 @@ impl Vm {
             };
             match exit {
                 VcpuExit::IoOut(HYPERCALL_PORT, port) => {
-                    if let Some(exit) = hypercall(&mut self.memory, host, port)? {
+                    if let Some(exit) = hypercall(&mut self.memory, responder, port)? {
                         return Ok(exit);
                     }
                 }
@@ -241,11 +241,11 @@ impl Vm {
 
 /// The guest's hypercall, `port` its port write (the request's length),
 /// on its `memory`: responded to (None), or the VM's end (a refused
-/// request among them; a response `check_response` refuses is the host's
+/// request among them; a response `check_response` refuses is the responder's
 /// `Err`). A function of the memory alone, so fuzz/ drives one with no KVM.
 pub fn hypercall(
     memory: &mut Memory,
-    host: &mut dyn Host,
+    responder: &mut dyn Responder,
     port: &[u8],
 ) -> Result<Option<Ran>, Box<dyn Error>> {
     // SAFETY: the call area is within `memory`'s kernel part (`Memory::over`),
@@ -262,7 +262,7 @@ pub fn hypercall(
     // address): all taken, nothing from outside.
     let (response, then) = match call {
         Hypercall::Send { channel, bytes, .. } if !channel.dialed() => {
-            host.output(channel, bytes)?;
+            responder.output(channel, bytes)?;
             (Response::to(&call, bytes.len() as i64, 0), Then::Run)
         }
         Hypercall::Exit { code } => return Ok(Some(Ran::Exited(Exit::Code(code)))),
@@ -270,8 +270,8 @@ pub fn hypercall(
         _ => {
             let data = &mut shared.response[RESPONSE_HEAD..];
             let (response, len, then) =
-                host.respond(call, data, &mut || memory.give_back(libc::MADV_FREE))?;
-            check_response(&call, &response, len)?; // the host's fault, not the guest's
+                responder.respond(call, data, &mut || memory.give_back(libc::MADV_FREE))?;
+            check_response(&call, &response, len)?; // the responder's fault, not the guest's
             (response, then)
         }
     };
@@ -474,8 +474,8 @@ impl Memory {
     /// Give the host back each 2 MiB page of RAM whose frames are all
     /// free, by the kernel's free counts (abi's `HUGE_FREE`). Only ever
     /// with the vCPU stopped at a call, never inside an allocation, so the
-    /// counts are a finished state: `&mut`, which only the run loop (a
-    /// host's wait, through `Host::respond`'s `give_back`) and the host
+    /// counts are a finished state: `&mut`, which only the run loop (a live
+    /// responder's wait, through `Responder::respond`'s `give_back`) and the host
     /// holding a stopped VM have. Whole pages only: giving back part of
     /// one splits it into 4 KiB pages, which the next use pays for in EPT
     /// faults. The counts are the guest's words: an address is the host's,

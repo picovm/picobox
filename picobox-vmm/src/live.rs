@@ -1,7 +1,7 @@
 //! Responding to a guest's calls live: what comes in
 //! from outside, stdin (a `Source`'s) and the network (`Net`, the VM's
 //! host sockets), with the host's time. A journal records these responses
-//! by wrapping a `Live` host, and a replay gives them in its place.
+//! by wrapping a `Live`, and a replay gives them in its place.
 //!
 //! The network, at the socket level: the guest's dialed channels are host
 //! sockets here, which we use on its behalf (the calls: docs/vmm.md's table).
@@ -12,7 +12,7 @@
 //! it is: where it goes is the host network's to say (design.md's
 //! "Limits").
 
-use crate::{Host, Then};
+use crate::{Responder, Then};
 use picobox_abi::*;
 use std::collections::BTreeMap;
 use std::io;
@@ -56,9 +56,9 @@ pub enum Input {
     Pause,
 }
 
-/// Where a live host's output goes and its stdin comes from, and when.
+/// Where a live responder's output goes and its stdin comes from, and when.
 pub trait Source {
-    /// What the guest sends out on `stream` (`Host::output`).
+    /// What the guest sends out on `stream` (`Responder::output`).
     fn output(&mut self, channel: Channel, bytes: &[u8]) -> io::Result<()>;
     /// Read stdin, at most `buf`'s length (the RECV's `most`), for a RECV
     /// on CONTROL: its end at once for a run with none. A source with an
@@ -83,7 +83,7 @@ pub trait Source {
     fn responded(&mut self) {}
 }
 
-/// A live host: `source`'s output and stdin, `net`, the VM's sockets
+/// A live responder: `source`'s output and stdin, `net`, the VM's sockets
 /// (none in a new one: in a branch's or a restored VM, a call on a channel
 /// dialed before is ECONNRESET).
 pub struct Live<S> {
@@ -101,7 +101,7 @@ impl<S> Live<S> {
     }
 }
 
-impl<S: Source> Host for Live<S> {
+impl<S: Source> Responder for Live<S> {
     fn output(&mut self, channel: Channel, bytes: &[u8]) -> io::Result<()> {
         self.source.output(channel, bytes)
     }
