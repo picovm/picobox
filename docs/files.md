@@ -231,3 +231,85 @@ timeouts); this reports more edges than Linux, never fewer.
 `EPOLLONESHOT` entries report once (Chromium fails without them). An
 entry holds its file weakly: once the file is closed for good it is
 gone, so its fd, reused, can be added again.
+
+## Design notes: the file system's next steps
+
+Decided, not yet built: the order the user approved (2026-11-11), each
+step an experiment kept only if lines and the instruction count agree. The task list
+says which is next; the measurements are kept elsewhere.
+
+- **Done as experiments, not adopted:** step 2, directories naming
+  inode numbers (a parent an inode number, every named node in a table
+  sized at boot, ENOSPC when full, as tmpfs), and the node embedding the
+  index's `Inode` with one meta table (measured, not
+  adopted; branches on origin). An
+  added name holding its node's `Rc` already is the lookup.
+- **One `Inode`, the index's and the node's:** the format's `Inode`
+  with mode, uid, and gid inline (the meta table gone), mtime in ns, the
+  type in the directory entry; then the node holding it whole, its
+  `size` a file's length. The mtime's multiply moves from the node's
+  making (`fs::new_node`'s callers) to the importer (`import.rs`, whose
+  test then expects 1000 s in ns), with a format bump; tar gives whole
+  seconds (the `tar` crate ignores PAX's fraction), so nothing is gained
+  in precision.
+- **(3), stat without a node:** stat, lstat, statx, access, and
+  readlink of an unchanged image name make no node: a lookup yields an
+  `&Inode` from the index or a node, and only calls that change or hold
+  a file make one. A node existing is the changed bit (the design
+  review, 2026-11-11, over the user's proposal of a node's metadata
+  copied only on its first change, an `Option`): every change already
+  makes one, and the whole `Inode` is copied when it is made. `resolve`'s
+  result is designed once for (3) and (4), e.g. `Found { Image(u32),
+  Node, Proc }`, only the last component node-less. A walk with `lstat`
+  over django's image holds 8.8 MiB of nodes today.
+- **(3b), dropped** (through the design review, 2026-11-11):
+  no node for an open unchanged file either. As proposed, an open file
+  is (ino, its name as parent and entry position, position, flags), only
+  changed or new inodes in memory, by inode number (the `Inode`, the
+  guest's pages, a directory's changes, an open count by hand), checked
+  before the index, and a directory's parent and entry position kept in
+  its index inode for `..`, getcwd, and /proc/self/fd. After (3) only
+  opened files make nodes, about 1 MB per 10,000 opens (a node is about
+  175 guest instructions to make), against a table by inode number that
+  lost twice (step 2: startup +4.9% to +23.8%), lifetimes by hand, and an
+  OpenFile by entry position. If density shows node memory matters: once
+  image pages are immutable (the guest copying an image page on its
+  first write), an unchanged node is a cache to drop and remake, with no
+  table.
+- **(4), objects out of the tree** (step 3, widened by the user): the
+  tree holds stored files only, and an open file points to a stored
+  file's node or to an object. Objects are anonymous files (pipe ends,
+  sockets, eventfd, epoll: no name; `fstat` makes up ino and mode as
+  Linux's anon_inode does), special files (a name that opens an object:
+  a FIFO, a bound Unix socket, a device; the tree's entry holds it, and
+  the Unix sockets' table by inode goes; an open of a socket's name is
+  ENXIO, as on Linux), and pseudo files (/proc, answered by a router at
+  path resolution from the process's state, no nodes made per lookup).
+  The design review's shape (2026-11-11): the tree's `Kind` is File,
+  Symlink, Dir, Dev, Fifo, and the bound Socket; an OpenFile holds a node
+  or an `Rc<Object>` (Pipe, Socket, EventFd, Epoll, Stdin, Out: an `Rc`,
+  as /proc/self/fd/N reopens the same object), which keeps an inode
+  number (programs compare st_ino); no node, inode, or clock read per
+  pipe (`fs::new_node` today: two allocations and a 1 us time step per
+  `a | b`); /proc's router with `self` an alias of the pid, so
+  /proc/<pid> is rows, not a mechanism (branch `proc-pid` on origin has
+  exe, cmdline, stat, and status in 114 kernel lines, then 63 over the
+  budget, for TUA-Bench's 034, 107, and 109), each file a snapshot made
+  at open as maps is; procfs and dev not one file (no shared mechanism;
+  Dev sits with the objects). It removes what the reviews (2026-11-06)
+  found unnatural: a file's type kept twice, in the node's mode and its
+  `Kind`, read in different places and disagreeing (fd 1 and 2 are FIFOs
+  of kind Dev; a Unix socket's name reads as an empty regular file;
+  eventfd and epoll are S_IFREG), so the mode is asked everywhere, with
+  Linux's modes; /proc/self/fd/N two ways (a magic link instead: ProcFile
+  and `in_proc_fd` go); a pipe's end a node rather than the open file's
+  access mode, so FIFOs need a kind of their own; a bound Unix socket
+  found by a global table.
+- **(5), the guest's changes as a layer** in the layer format (`nook
+  commit`), only when a workload (RL templates) asks. Then, with counts
+  in hand, nodes without `Rc` (links and opens counted by hand).
+- **Inodes split as kernels split them** (xv6's dinode and inode;
+  Linux's ext4_inode, struct inode, dentry, and file): runtime fields
+  (open counts, a pipe's or socket's object) stay in memory and lasting
+  ones in place, since writing an open count into the image's inode page
+  costs a page copy (measured, not adopted).

@@ -51,6 +51,25 @@ frees GBs at once.
 When RAM is all used, by a program's page or the kernel's, the run ends,
 killed (137, as Docker's OOM killer: `frame::out_of_memory`), not a
 panic. The limit is the VM's: a harness that needs more raises `-m`.
+Guest RAM is `MAP_NORESERVE`, so `-m` can exceed what the host backs,
+and if the host runs out first, its OOM killer ends a process chosen by
+the whole host's load (not the same every run, and maybe another
+environment), where the guest running out ends this VM at the same
+instruction every run. Nothing yet makes `-m` the limit hit first (the
+question, 2026-11-06; left for later): a conservative default (to
+decide now that files count against `-m`: ruff's build); a warning when
+`-m` exceeds physical memory and the host has no swap or zswap
+(`/proc/meminfo`); each environment in its own cgroup, `memory.max` at
+`-m` plus the kernel's and VMM's own and `memory.high` lower so the host
+reclaims and swaps this VM's cold pages first (e.g. `systemd-run --user
+--scope -p MemoryMax=...` where the user's cgroups are delegated, else
+left to the harness, as Docker's `--memory` is). Data larger than
+memory: an image's files are clean file pages the host can drop and
+reread (no swap needed, and a read takes no guest frames); files a run
+writes are anonymous host memory, like tmpfs, so past the host's RAM
+they need the host's swap or zswap. To measure: a Python pass over an
+image file twice `-m`, and writing more than the host's free memory
+under zswap.
 
 Never used frames need no zeroing, and freed ones are reused first, so
 the same run gets the same addresses. They carry a reference count,
