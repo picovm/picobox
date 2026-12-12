@@ -76,7 +76,7 @@ pub struct Mm {
     pml4: u64,
     /// Its program's file and where exec found it (/proc/self/exe), and
     /// its arguments (/proc/<pid>/cmdline), shared by a fork's copy.
-    pub(crate) exe: crate::fs::Program,
+    pub(crate) exe: Rc<crate::fs::Program>,
     pub(crate) argv: Rc<Vec<Vec<u8>>>,
     /// Sorted, non-overlapping.
     vmas: Vec<Vma>,
@@ -126,7 +126,7 @@ pub fn fork() -> MmRef {
 
 /// A fresh space for exec, of the program file `exe`. The old one is
 /// freed, unless another process still uses it (a vfork parent).
-pub fn new_space(exe: crate::fs::Program, argv: Rc<Vec<Vec<u8>>>) {
+pub fn new_space(exe: Rc<crate::fs::Program>, argv: Rc<Vec<Vec<u8>>>) {
     let (start, end) = (STACK_TOP - STACK_SIZE, STACK_TOP);
     let stack = Vma { start, end, prot: RW, shared: false, may_write: true, file: None };
     let pml4 = paging::new_page_table();
@@ -135,7 +135,7 @@ pub fn new_space(exe: crate::fs::Program, argv: Rc<Vec<Vec<u8>>>) {
     *crate::proc::mm_slot() = Some(Rc::new(Global::new(new)));
 }
 
-pub fn exe() -> crate::fs::Program {
+pub fn exe() -> Rc<crate::fs::Program> {
     mm().exe.clone()
 }
 

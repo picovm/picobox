@@ -53,7 +53,7 @@ pub fn exec(
     let ld = elf.interp.as_deref().map(interp).transpose()?;
 
     let argv = Rc::new(argv);
-    mm::new_space(program, argv.clone());
+    mm::new_space(Rc::new(program), argv.clone());
     proc::exec_ids(&elf.inode.borrow());
     let program = load_elf(&elf, |_| mm::PIE_BASE);
     mm::set_brk(program.end);
