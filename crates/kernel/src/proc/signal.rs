@@ -222,6 +222,7 @@ fn act_on(frame: &mut TrapFrame, sig: u32) {
             nr,
             __NR_pause
                 | __NR_rt_sigsuspend
+                | __NR_rt_sigtimedwait
                 | __NR_poll
                 | __NR_ppoll
                 | __NR_select
@@ -337,7 +338,7 @@ fn send(pid: u32, sig: u32, tid: Option<u32>) -> Option<usize> {
     let first = list.iter().position(live)?;
     // rt_sigaction leaves SIGKILL's action the default. An ignored signal
     // is dropped, but a blocked one waits: its handler may change before it
-    // is unblocked.
+    // is unblocked (sigtimedwait takes it so).
     let handler = handler_of(&list[first].actions, sig);
     let blocked = list[first].sigmask & bit(sig) != 0;
     if !blocked && (handler == SIG_IGN || handler == SIG_DFL && (!fatal(sig) || pid == 1)) {
@@ -422,6 +423,28 @@ pub fn alarm(secs: u64) -> Result<u64> {
     let left = timer();
     arm(secs as u32 as u64 * SEC);
     Ok(left.div_ceil(SEC))
+}
+
+/// rt_sigtimedwait: take a pending signal in `set` and return its number,
+/// or wait for one until the timeout (EAGAIN).
+pub fn sigtimedwait(set: u64, info: u64, timeout: u64) -> Result<u64> {
+    let set = user::read_struct::<u64>(set) & !UNBLOCKABLE;
+    // On any thread of the process: one blocking it may have it (OCaml's
+    // waits on a thread of its own, the others blocking it too).
+    let pid = cur().pid;
+    let mine = |t: &&mut Thread| t.pid == pid && !t.exited && t.pending & set != 0;
+    if let Some(t) = THREADS.get().all.iter_mut().find(mine) {
+        let sig = (t.pending & set).trailing_zeros() + 1;
+        t.pending &= !bit(sig);
+        crate::user::write_u64s(info, &[sig as u64, 0, 0, 0]); // si_signo; si_code SI_USER
+        return Ok(sig as u64);
+    }
+    let wait = time::timeout(timeout);
+    if wait == Some(0) || timed_out() {
+        return Err(EAGAIN);
+    }
+    set_timeout(wait.map(|ns| time::deadline(ns, false, CLOCK_MONOTONIC)));
+    Err(BLOCK)
 }
 
 /// SIGALRM for each timer due.
