@@ -23,7 +23,7 @@ use core::slice;
 pub const ROOT: u32 = 1;
 
 /// Symlinks one path may pass through, as Linux: the kernel's walks
-/// (`fs::walk`) and the host's search for the boot command (`picobox_host::program`).
+/// (`fs::walk`) and the host's (`walk`, for `pbox build`'s COPY).
 pub const MAX_SYMLINKS: u32 = 40;
 
 /// At the metadata's start (a page boundary, so every part is aligned).
@@ -94,7 +94,10 @@ pub struct Inode {
     /// device's number (`st_rdev`).
     pub off: u32,
     /// A directory's one parent (the root's is itself), by its place in
-    /// the inodes; 0, no inode, for anything else, and in a layer.
+    /// the inodes; 0, no inode, for anything else, and in a layer. Unused
+    /// but by `walk`'s `..`, which could keep the directories it passed
+    /// instead, as the kernel's walk does: to go at the format's next
+    /// change (the Inode stays 32 bytes, its alignment's).
     pub parent: u32,
 }
 
@@ -234,7 +237,7 @@ impl<'a> Meta<'a> {
     /// is followed, its target from the root if absolute, else from its
     /// directory, `MAX_SYMLINKS` in all at most; a name in what is no
     /// directory, or a trailing slash on what is none, names nothing.
-    /// For the host (`picobox_host::program`), which finds the boot command.
+    /// For the host: `pbox build`'s COPY, which finds its paths in an image.
     pub fn walk(&self, dir: u32, path: &[u8]) -> Option<u32> {
         self.walk_from(dir, path, &mut 0)
     }

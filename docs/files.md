@@ -56,7 +56,7 @@ The rest of an image inode is the body's where it needs it: a file's
 first page in the image while its pages are there (`Pages::Image`), a directory's children
 in the metadata, as a slice made with the vnode, and the first one's place among
 the dirents (`Dir`), a device's number (`Body::Dev`; a terminal's comes
-from its pty, `pty::rdev`). An image inode's `parent` stays in the metadata, unread by the kernel: a
+from its pty, `pty::rdev`). An image inode's `parent` stays in the metadata, unread by the kernel (only the host's `Meta::walk` reads it, for `..`; it is to go at the format's next change): a
 vnode's parent is its `Name` (below), the directory the walk found it
 in, which a walk always has in hand. The `meta::Inode` is 32 bytes (its `Stat`, `off`, `parent`), 128 a page: its mode, uid, and gid
 are one `u32`, a place in a table of each distinct (mode, uid, gid), as
