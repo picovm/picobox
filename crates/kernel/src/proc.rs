@@ -233,7 +233,7 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
     }
     // Before any borrow of the task table: forking the space reaches it
     // (`mm::mm`).
-    let forked = (!has(CLONE_THREAD) && !has(CLONE_VM)).then(mm::fork);
+    let forked = if !has(CLONE_THREAD) && !has(CLONE_VM) { Some(mm::fork()) } else { None };
     let tasks = TASKS.get();
     let tid = tasks.next_tid;
     tasks.next_tid += 1;
@@ -366,10 +366,11 @@ pub(crate) fn end_process(status: u32) -> Result<u64> {
     mm::put_all_back(); // what a syscall absorbed, before its space goes
     let p = process();
     if p.pid == 1 {
-        vmm::exit(match status & TERMSIG {
+        let code = match status & TERMSIG {
             0 => status >> EXIT_SHIFT,
             sig => 128 + sig,
-        } as u64);
+        };
+        vmm::exit(code as u64);
     }
     p.alarm = None;
     alarms_changed();
@@ -612,7 +613,7 @@ pub fn setresid(kind: IdKind, new: [u64; 3]) -> Result<u64> {
 /// (sudo checks it is root), and the saved uid is the effective one, as
 /// POSIX's exec has it. A set-group-ID program's group isn't taken.
 pub fn exec_ids(inode: &Inode) {
-    if inode.dinode.mode & (S_ISGID | S_IXGRP) == S_ISGID | S_IXGRP {
+    if inode.dinode.mode & (S_ISGID | S_IXGRP) == (S_ISGID | S_IXGRP) {
         crate::missing!("set-group-ID exec (not taken)");
     }
     let cred = &mut process().cred;
