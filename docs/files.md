@@ -335,8 +335,8 @@ The upper layer is nodes, and five invariants are its design:
   costs what the run touched, with no list of changed nodes and no table
   by inode.
 - **I4. Clean file and symlink nodes are a cache,** droppable when only
-  `NODES` holds them (the sweep below); directory nodes stay (a child
-  holds its parent weakly, and I3 walks them).
+  `NODES` holds them (the sweep below: measured, not adopted); directory
+  nodes stay (a child holds its parent weakly, and I3 walks them).
 - **I5. An inode's identity is its node, names are only entries:** a
   hard link is two entries naming one node, a rename moves an entry.
 
@@ -479,14 +479,16 @@ Considered and not taken (so not proposed again without a new reason):
   was that walk's -7.8%, but alone too it costs startup, find, and git
   about 1% (its fixed cost on every lookup, and each new prefix a miss).
   Node-less directories go with it.
-- **The memory goal is eviction instead:** between commands, where the
-  kernel already gives frames back (`vmm::stdin_read` calls
-  `frame::give_back`), a sweep of `NODES` drops each clean file or
-  symlink node it alone holds (I2's first user, I4), about 15 lines,
-  measured as memory after django's walk and after its `git status`,
-  the instruction count unchanged. It needed file-level copy-up (I1), now built:
-  before it a lower file's node freed its image pages when it dropped,
-  which an eviction must not do.
+- **The memory goal was eviction instead: measured, not adopted**
+  (2026-11-12; a branch, the measurements): between
+  commands, where the kernel gives frames back (`vmm::stdin_read`), a
+  sweep of `NODES` dropping each clean file or symlink node it alone
+  holds (I2's first user, I4), 14 lines. On a SWE-bench django image's
+  real steps it cost instructions (a walk again +0.32%, `git status`
+  again +1.0%, the nodes made again) for heap the next steps reuse,
+  never memory given back to the host (the kernel keeps its heap), and
+  no task runs short of memory from clean nodes (the coordinator). Wakes
+  if one does, or once the heap returns pages to the host.
 - **(3b), dropped** (through the design review, 2026-11-11):
   no node for an open unchanged file either. As proposed, an open file
   is (ino, its name as parent and dentry position, position, flags), only
