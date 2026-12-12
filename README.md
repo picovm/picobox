@@ -24,13 +24,12 @@ real programs have needed so far.
 ## Numbers
 
 Seconds, and below them (in parentheses) how much slower than `wl` (− is
-faster): median
-of 5 runs of the benchmark harness (x86-64 with KVM, October
-2026); `exec` is the median of 20 (`wl exec`, `podman exec`); SWE-bench
-is one run of `eval/swebench`, whose tasks report the same test results
-in all three. Native and gVisor go through `sudo`, which adds about 10 ms
-each: most of native's start. `wl` has one vCPU; these runs were not yet
-held to one core each (the next ones are).
+faster): median of 5 runs of the benchmark harness (x86-64
+with KVM, October 2026); `exec` is the median of 20 (`wl exec`, `podman
+exec`); SWE-bench is one run of `eval/swebench`, whose tasks report the
+same test results in all three. Native and gVisor go through `sudo`,
+which adds about 10 ms each: most of native's start. `wl` has one vCPU;
+these runs were not yet held to one core each (the next ones are).
 
 | | `wl` | native (chroot) | crun | gVisor | gVisor (KVM) | podman |
 |---|---|---|---|---|---|---|
