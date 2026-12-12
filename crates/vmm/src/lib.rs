@@ -372,6 +372,8 @@ impl Guest {
             (EXIT, _) if flags == EXIT_PANIC => return Ok(Some(Exit::KernelPanic)),
             (EXIT, _) => return Ok(Some(Exit::Code(flags as u8))),
             _ => {
+                // Before any `Host` sees it, so none can skip the check.
+                net::well_made(&buf[..len])?;
                 let request = buf[..len].to_vec();
                 return Ok((!self.call(host, request)?).then_some(Exit::Paused));
             }

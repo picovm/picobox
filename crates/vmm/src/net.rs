@@ -67,8 +67,10 @@ fn connect_again(fd: i32, at: &[u8]) -> i64 {
 /// kernel checks a program's address first). The kernel is ours, but a
 /// program may have taken it over: any other request ends the VM, with
 /// an error, before any of it is used (fuzz/ holds the calls to that).
-/// `request` has its head: `Guest::hypercall`, the one caller, takes only a
-/// length a head long or more (`request_len`). A DIAL_AGAIN's sockaddr
+/// `Guest::hypercall` checks each request before any `Host` sees it (a
+/// journal's replay answers without `Host::call`'s default, which checks
+/// again for its other callers), and takes only a length a head long or
+/// more (`request_len`), so `request` has its head. A DIAL_AGAIN's sockaddr
 /// goes unchecked: only to connect(2), on a socket `dial` made, an
 /// internet one, which the host's Linux checks it for.
 pub(crate) fn well_made(request: &[u8]) -> io::Result<()> {

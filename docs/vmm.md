@@ -101,8 +101,9 @@ stays in the guest.
 
 Any other exit (another port, MMIO, a read) ends the VM with an error.
 The kernel is ours, built with the VMM, but a program may have taken it
-over (above), so a request is checked once, as `Host::call` takes it
-(`net.rs`'s `well_made`), for all the VMM reads of it: an op it knows, a
+over (above), so a request is checked by `Guest::hypercall` before any
+`Host` sees it, so that none (a replay's) can skip it, and again by
+`Host::call`'s default for its other callers (`net.rs`'s `well_made`), for all the VMM reads of it: an op it knows, a
 SEND's sockaddr within its data, a RECV's most within the answer, a
 WAIT's timeout, and a DIAL's family an internet one. Any other request
 ends the VM, with an error saying what it was; the fuzzer holds
