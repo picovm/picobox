@@ -49,7 +49,12 @@ leaves garbage there).
 fd 0 is `/dev/null`, or with `wl run -i` and in a live environment a
 pipe whose reads ask the VMM (`READ`; `FIONREAD` on it is `ENOTTY`); the
 whole VM waits for the answer, so nothing runs meanwhile and the run
-doesn't depend on when input comes (poll says it is always readable). 1
+doesn't depend on when input comes (poll says it is always readable).
+The kernel asks for as much as an answer holds and keeps what the read
+didn't take for the next (`vmm::stdin_read`): a shell's `read` takes a
+byte at a time, and a call each cost a live environment's command 17 us
+a byte. What was asked and answered is all a journal needs, the guest
+asking the same in replay. 1
 and 2 write to the VMM's `STDOUT` and `STDERR`, kept apart as `docker
 run` keeps them, each like a pipe, as without `-t`.
 

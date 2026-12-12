@@ -319,3 +319,33 @@ fn restore_journals() {
         assert!(!replayed.contains("dropped") && !replayed.contains(not), "{replayed}");
     }
 }
+
+/// Stdin arrives whole and in order, and ends, whether a program takes
+/// it a byte at a time (a shell's `read`, which must not take past the
+/// line) or in big reads (`cat`), across the kernel's reads of the
+/// host (64 KiB each); and a byte at a time is not a read of the host each
+/// (the kernel reads ahead: 17 µs a byte of a live environment's command,
+/// before), as the journal's replay shows.
+#[test]
+fn stdin_read_ahead() {
+    let journal = concat!(env!("CARGO_TARGET_TMPDIR"), "/stdin.wl");
+    let input: String = (0..30000).map(|i| format!("{i}\n")).collect();
+    // Lines to 20000 (109 KB) by `read`, the rest by `cat`, to the end.
+    let script = r#"while read -r l && [ "$l" != 20000 ]; do echo "$l"; done; echo $l; cat"#;
+    let mut child = wl_command()
+        .args(["run", "-i", "--record", journal, &pinned("busybox"), "sh", "-c", script])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Written meanwhile: the output, as long, fills its pipe first.
+    let mut stdin = child.stdin.take().unwrap();
+    let bytes = input.clone().into_bytes();
+    let writer = std::thread::spawn(move || stdin.write_all(&bytes).unwrap());
+    let out = child.wait_with_output().unwrap();
+    writer.join().unwrap();
+    assert_eq!((out.status.code(), out.stdout == input.as_bytes()), (Some(0), true));
+    let trace = wl(&["replay", "--trace", journal]);
+    let reads = trace.lines().filter(|l| l.contains(r#""event":"stdin""#)).count();
+    assert!(reads < 10, "{reads} reads of the host");
+}

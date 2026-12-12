@@ -4,7 +4,7 @@
 
 use crate::frame;
 use crate::{Global, Result, log, phys, time};
-use alloc::collections::BTreeSet;
+use alloc::collections::{BTreeSet, VecDeque};
 use alloc::string::String;
 use core::fmt::{self, Write};
 use core::panic::PanicInfo;
@@ -56,16 +56,25 @@ pub fn out(op: u32, handle: u32, bytes: &[u8]) {
     }
 }
 
+/// Stdin read from the host and not yet taken: a shell's `read` takes a
+/// byte at a time (it must not take past the line), and a read of the host
+/// each cost 17 µs a byte of a live environment's command.
+static AHEAD: Global<VecDeque<u8>> = Global::new(VecDeque::new());
+
 /// Read stdin into `buf`, waiting for it: 0 at its end. The whole VM waits,
 /// so nothing else runs meanwhile, and the run doesn't depend on timing.
 pub fn stdin_read(buf: &mut [u8]) -> usize {
-    // The program waits for input (a live environment, for its next
-    // command): a time to give memory back, at no cost to running.
-    frame::give_back();
-    let max = buf.len().min(IO_BUF_SIZE - ANSWER_HEAD);
-    let (n, data) = call(READ, 0, &[&(max as u32).to_le_bytes()]);
-    let n = n.unwrap();
-    buf[..n].copy_from_slice(&data[..n]);
+    let ahead = AHEAD.get();
+    if ahead.is_empty() {
+        // The program waits for input (a live environment, for its next
+        // command): a time to give memory back, at no cost to running.
+        frame::give_back();
+        let max = IO_BUF_SIZE - ANSWER_HEAD;
+        let (n, data) = call(READ, 0, &[&(max as u32).to_le_bytes()]);
+        ahead.extend(&data[..n.unwrap()]);
+    }
+    let n = buf.len().min(ahead.len());
+    buf.iter_mut().zip(ahead.drain(..n)).for_each(|(to, from)| *to = from);
     n
 }
 
