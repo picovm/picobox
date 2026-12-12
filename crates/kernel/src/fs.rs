@@ -528,8 +528,9 @@ pub fn lookup(dirfd: u64, path: &[u8], follow: bool) -> Result<NodeRef> {
         return Err(ENOENT);
     }
     let found = resolve(&start(dirfd)?, path, follow);
-    let logged = [&b"/proc/"[..], b"/sys/", b"/dev/"].iter().any(|dir| path.starts_with(dir));
-    if matches!(found, Err(ENOENT)) && logged {
+    // The log asked first: ENOENT is the commonest answer (PATH, imports).
+    let logged = || [&b"/proc/"[..], b"/sys/", b"/dev/"].iter().any(|dir| path.starts_with(dir));
+    if *crate::vmm::LOGGING.get() && matches!(found, Err(ENOENT)) && logged() {
         crate::missing!("{}", alloc::string::String::from_utf8_lossy(path));
     }
     found
