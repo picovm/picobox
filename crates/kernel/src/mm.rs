@@ -282,9 +282,14 @@ pub fn read_if_mapped<T>(addr: u64) -> Option<T> {
     if mapped(addr, size_of::<T>() as u64, false) { read_struct(addr).ok() } else { None }
 }
 
-/// Each of `count` struct iovecs (a buffer's address and length) at `addr`.
-pub fn iovecs(addr: u64, count: usize) -> Result<impl Iterator<Item = iovec>> {
-    check(addr, count.saturating_mul(size_of::<iovec>()))?;
+/// Each of `count` struct iovecs (a buffer's address and length) at `addr`;
+/// `too_many` past UIO_MAXIOV, before any is read, as Linux's (EINVAL for
+/// readv and writev, EMSGSIZE for a msghdr's).
+pub fn iovecs(addr: u64, count: usize, too_many: u32) -> Result<impl Iterator<Item = iovec>> {
+    if count > UIO_MAXIOV as usize {
+        return Err(too_many);
+    }
+    check(addr, count * size_of::<iovec>())?;
     let at = move |i| unsafe { (addr as *const iovec).add(i).read_unaligned() };
     Ok((0..count).map(at))
 }

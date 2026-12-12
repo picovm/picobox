@@ -104,7 +104,8 @@ would take and leaves it (`pipe::Ends::recv`; Chromium and
 chromedriver peek so).
 
 A send can name an address and a receive reports the sender, so UDP
-works connected or not; `sendmmsg` and `recvmsg` (the resolvers' calls)
+works connected or not; `sendmmsg` (at most 1,024 messages a call, as
+Linux's) and `recvmsg` (the resolvers' calls)
 are `sendto` and `recvfrom` over iovecs (`socket.rs`'s `sendmsg` and `recvmsg`,
 which also read
 and writes the control messages a Unix socket passes). A sendmsg gathers

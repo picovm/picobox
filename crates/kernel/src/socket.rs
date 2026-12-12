@@ -686,7 +686,7 @@ fn send_msghdr(socket: &SocketRef, nonblock: bool, m: &msghdr, flags: u64) -> Re
     let len = (m.msg_namelen as u32 as usize).min(SOCKADDR_STORAGE);
     let to = mm::read_bytes(m.msg_name as u64, len)?;
     let mut bytes = Vec::new();
-    for v in mm::iovecs(m.msg_iov as u64, m.msg_iovlen)? {
+    for v in mm::iovecs(m.msg_iov as u64, m.msg_iovlen, EMSGSIZE)? {
         let room = MOST_SENT - bytes.len();
         if room == 0 {
             break;
@@ -716,11 +716,12 @@ pub fn sendmsg(fd: u64, msg: u64, flags: u64) -> Result<u64> {
 }
 
 /// Several sends, each a struct mmsghdr: a struct msghdr, and how much was
-/// sent. glibc's resolver sends its two queries so.
+/// sent; at most UIO_MAXIOV of them, as Linux cuts the count. glibc's
+/// resolver sends its two queries so.
 pub fn sendmmsg(fd: u64, msgs: u64, count: u64, flags: u64) -> Result<u64> {
     let (socket, nonblock) = socket_of(fd, flags)?;
     let mut sent = 0;
-    for i in 0..count {
+    for i in 0..count.min(UIO_MAXIOV as u64) {
         let at = msgs + i * size_of::<mmsghdr>() as u64;
         match send_msghdr(&socket, nonblock, &mm::read_struct::<mmsghdr>(at)?.msg_hdr, flags) {
             Ok(n) => mm::write_struct(at + offset_of!(mmsghdr, msg_len) as u64, &(n as u32))?,
@@ -741,7 +742,7 @@ pub fn sendmmsg(fd: u64, msgs: u64, count: u64, flags: u64) -> Result<u64> {
 pub fn recvmsg(fd: u64, msg: u64, flags: u64) -> Result<u64> {
     let (socket, nonblock) = socket_of(fd, flags)?;
     let m: msghdr = mm::read_struct(msg)?;
-    let iovs = mm::iovecs(m.msg_iov as u64, m.msg_iovlen)?;
+    let iovs = mm::iovecs(m.msg_iov as u64, m.msg_iovlen, EMSGSIZE)?;
     let bufs: Vec<_> = iovs
         .map(|v| mm::bytes_mut(v.iov_base as u64, v.iov_len as usize))
         .collect::<Result<_>>()?;

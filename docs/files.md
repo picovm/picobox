@@ -237,6 +237,8 @@ and a read takes no more than a pipe or socket out has room for (with
 none, it waits as a write would, for its reader). `readv`
 and `writev` take the buffers in turn and stop at a short transfer, as
 Linux does: a socket takes what it can, and the program writes the rest.
+More buffers than UIO_MAXIOV (1,024) are `EINVAL` before any is read (a
+msghdr's, `EMSGSIZE`), as Linux's.
 
 A named pipe (`mknod`, `mkfifo`: valgrind's vgdb) is an inode holding a
 pipe, whose opening gives one of its ends (`pipe::open_fifo`), an object

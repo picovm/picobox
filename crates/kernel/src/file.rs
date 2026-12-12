@@ -595,7 +595,7 @@ pub fn writev(fd: u64, iov: u64, count: u64) -> Result<u64> {
 /// reads.
 fn vectored(iov: u64, count: u64, mut io: impl FnMut(u64, u64) -> Result<u64>) -> Result<u64> {
     let mut total = 0;
-    for v in mm::iovecs(iov, count as usize)? {
+    for v in mm::iovecs(iov, count as usize, EINVAL)? {
         let n = match io(v.iov_base as u64, v.iov_len) {
             Err(_) if total > 0 => break,
             r => r?,
