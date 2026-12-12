@@ -16,9 +16,12 @@ micro-VM with our own small kernel instead of Linux. Unlike a container:
 ## Numbers
 
 Each workload cold, under `wl` and other runtimes, each on one core
-(the benchmarks print these tables; the
+(the benchmarks measure them and write these
+tables; the
 commands are in the benchmarks; native can't run images whose
 working directory isn't `/`).
+
+<!-- benchmark macro -->
 
 Time (ms, median; the least in bold):
 
@@ -58,10 +61,14 @@ Peak memory (MB, all a run starts, in a cgroup of its own; the least in bold):
 | git | 7 | — | **2** | 18 | 37 | 22 |
 | go run | 597 | — | **253** | 262 | 285 | 272 |
 
+<!-- /benchmark macro -->
+
 `wl`'s memory includes its own kernel and the VM (about 5 MB) and the
 files a run writes (in memory, as in a tmpfs).
 
-Live environments (the benchmarks), milliseconds:
+A live environment's operations (the benchmarks):
+
+<!-- benchmark micro -->
 
 | | `wl` | podman |
 |---|---|---|
@@ -71,6 +78,8 @@ Live environments (the benchmarks), milliseconds:
 | Stop one | **20** | 812 |
 | A SWE-bench task's tests (astropy-12907) | 94,600 | **92,200** (gVisor: 116,500) |
 | Memory each holds, idle after a Python step (MB) | 23 | **0.8** |
+
+<!-- /benchmark micro -->
 
 An idle podman container holds its `sleep` alone; an idle `wl`
 environment, its own kernel, the files programs wrote (in memory), and
