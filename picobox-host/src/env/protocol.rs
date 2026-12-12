@@ -126,8 +126,8 @@ pub(super) fn copies(payload: &[u8]) -> Option<u32> {
 }
 
 /// What a client asks of the API socket, its first message's type
-/// (the variant's value: `ask as u8`), its payload empty but an exec's
-/// and a branch's.
+/// (the variant's value: `ask as u8`), its payload empty but an exec's,
+/// a branch's, and a checkpoint's.
 #[derive(Clone, Copy, PartialEq)]
 #[repr(u8)]
 pub(super) enum Ask {
@@ -137,7 +137,8 @@ pub(super) enum Ask {
     /// u32 says (`copies`).
     Branch = b'b',
     Snapshot = b'k',
-    /// Write a checkpoint (a recorded environment's).
+    /// Write a checkpoint (a recorded environment's) to the file its
+    /// payload names in full, which the client has made.
     Checkpoint = b'c',
     Stop = b's',
 }
@@ -155,9 +156,9 @@ impl Ask {
 /// or `Stderr`, the bytes, then `Exited`, an i32 code and a u64 index
 /// (and a counted command's count: `exited`);
 /// a stop's, `Taken` once the server has taken it, `Stopped` once it has
-/// ended, its journal whole, both empty. (A branch's or a snapshot's reply
-/// is each copy's name, a line each, and a checkpoint's its stream, as
-/// they are.)
+/// ended, its journal whole; a checkpoint's, `Written` once its file is
+/// whole; all three empty. (A branch's or a snapshot's reply is each
+/// copy's name, a line each, as it is.)
 #[derive(Clone, Copy, PartialEq)]
 #[repr(u8)]
 pub(super) enum Reply {
@@ -166,11 +167,12 @@ pub(super) enum Reply {
     Exited = b'x',
     Taken = b't',
     Stopped = b's',
+    Written = b'w',
 }
 
 impl Reply {
-    const ALL: [Reply; 5] =
-        [Reply::Stdout, Reply::Stderr, Reply::Exited, Reply::Taken, Reply::Stopped];
+    const ALL: [Reply; 6] =
+        [Reply::Stdout, Reply::Stderr, Reply::Exited, Reply::Taken, Reply::Stopped, Reply::Written];
 
     pub(super) fn from(byte: u8) -> Option<Reply> {
         Self::ALL.into_iter().find(|&reply| reply as u8 == byte)

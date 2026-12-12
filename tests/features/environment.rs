@@ -11,9 +11,11 @@ use picobox_host::oci::DEFAULT_PATH;
 use picobox_host::record::Record;
 use picobox_tests::{LISTEN_AT, free_port, image, reference, test_run};
 use std::cell::RefCell;
+use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::ops::Deref;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
@@ -766,23 +768,34 @@ fn a_failed_branch_leaves_no_journal() {
 }
 
 /// A checkpoint cut short (its writer failed, or was killed) fails, though
-/// bytes came: it lacks the stream's end; its file is removed.
+/// bytes reached its file, named in full: no `Written` answered it; its
+/// file is removed, as it is when no snapshot answers at all.
 #[test]
 fn a_checkpoint_cut_short_fails() {
     let dir = PathBuf::from(format!("/tmp/pbox-env-{}-cut", process::id()));
     fs::create_dir_all(&dir).unwrap();
     let socket = dir.join("cut.snap");
     let listener = UnixListener::bind(&socket).unwrap();
+    let file = dir.join("checkpoint");
+    let named = file.clone();
     let writer = thread::spawn(move || {
         let (mut client, _) = listener.accept().unwrap();
-        client.read_to_end(&mut Vec::new()).unwrap();
-        client.write_all(&checkpoint::END[..8]).unwrap(); // all but the end's last half
+        let mut ask = Vec::new();
+        client.read_to_end(&mut ask).unwrap();
+        // The file the ask's payload names, after its type (a byte) and
+        // length (a u32).
+        let file = Path::new(OsStr::from_bytes(&ask[1 + 4..]));
+        assert_eq!(file, named, "the file, named in full");
+        fs::write(file, b"the start of a checkpoint").unwrap();
     });
-    let file = dir.join("checkpoint");
-    let err = Snapshot { socket }.checkpoint(&file).unwrap_err();
+    let snapshot = Snapshot { socket };
+    let err = snapshot.checkpoint(&file).unwrap_err();
     assert!(err.to_string().contains("the checkpoint failed"), "{err}");
     assert!(!file.exists(), "a failed checkpoint left its file");
     writer.join().unwrap();
+    // Its listener gone (the socket left, as a killed snapshot leaves it).
+    assert!(snapshot.checkpoint(&file).is_err());
+    assert!(!file.exists(), "an unanswered checkpoint left its file");
     fs::remove_dir_all(&dir).unwrap();
 }
 

@@ -5,11 +5,11 @@ use super::list::{Status, listed, remove_with_record};
 use super::protocol::{self, Ask, Exited, MOST_STDIN, Reply, message, read_message};
 use super::server::readable;
 use super::start::private_file;
-use crate::checkpoint;
 use picobox_init::{HEAD, STDIN, head};
 use std::fs;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 
@@ -154,44 +154,30 @@ impl Snapshot {
     }
 
     /// The snapshot as a checkpoint (`checkpoint`) in `file`, a new one as
-    /// a journal is (it may be one): `pbox checkpoint`'s. A file left by a
-    /// failure is removed. One there already is an error of kind Other
-    /// (not AlreadyExists, which the binding would raise as
-    /// FileExistsError, not picobox.Error).
+    /// a journal is (it may be one): `pbox checkpoint`'s. The client makes
+    /// the file and the snapshot's child writes it, saying `Written` once
+    /// it is whole; without that (refused, an unrecorded environment's, or
+    /// the writer failed or was killed) the file is removed. One there
+    /// already is an error of kind Other (not AlreadyExists, which the
+    /// binding would raise as FileExistsError, not picobox.Error).
     pub fn checkpoint(&self, file: &Path) -> io::Result<()> {
         if file.exists() {
             let exists =
                 format!("{} exists: a checkpoint is written to a new name", file.display());
             return Err(io::Error::other(exists));
         }
-        let written = self.write_checkpoint(&mut private_file(file)?);
-        if written.is_err() {
+        let path = std::path::absolute(file)?;
+        private_file(file)?;
+        let mut reply = Vec::new();
+        let asked = ask(&self.socket, Ask::Checkpoint, path.as_os_str().as_bytes());
+        let answered = asked.and_then(|mut s| s.read_to_end(&mut reply));
+        if answered.is_err() || reply != message(Reply::Written as u8, &[]) {
             let _ = fs::remove_file(file);
-        }
-        written
-    }
-
-    /// The checkpoint, to `out`; one that doesn't end in `checkpoint::END`
-    /// was cut short (the writer failed, or was killed) or refused (an
-    /// unrecorded environment's).
-    fn write_checkpoint(&self, out: &mut dyn Write) -> io::Result<()> {
-        let mut s = ask(&self.socket, Ask::Checkpoint, &[])?;
-        let mut buf = vec![0; 1 << 16];
-        let mut tail: Vec<u8> = Vec::new(); // the stream's last bytes
-        loop {
-            let n = s.read(&mut buf)?;
-            if n == 0 {
-                break;
-            }
-            out.write_all(&buf[..n])?;
-            tail.extend(&buf[..n]);
-            tail.drain(..tail.len().saturating_sub(checkpoint::END.len()));
-        }
-        if tail != checkpoint::END {
+            answered?;
             let why = "the checkpoint failed (only a recorded environment has one)";
             return Err(io::Error::other(why));
         }
-        out.flush()
+        Ok(())
     }
 
     /// End the snapshot, freeing its memory (`stop`).

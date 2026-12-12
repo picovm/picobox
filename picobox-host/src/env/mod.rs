@@ -9,8 +9,8 @@
 //! Clients (`Env`) reach the environment's `Server` over its API
 //! socket, `run/<name>.sock`: a request is a message (an `Ask`; for a
 //! command, init's EXEC and STDIN messages), and the answer `Reply`
-//! messages, or a copy's name, or a checkpoint's stream (`checkpoint`):
-//! `docs/running.md`, "The API socket", has the table. Beside the
+//! messages (a checkpoint's, `Written` once its file is whole), or a
+//! copy's name: `docs/running.md`, "The API socket", has the table. Beside the
 //! socket is its server's record, `run/<name>.json` (`write_record`), which
 //! `list` (`pbox ps`) reads.
 //!
@@ -20,9 +20,9 @@
 //! on (`serve`). A snapshot's child instead keeps it as a
 //! `picobox_vmm::Frozen`, answering with its name and serving `<name>.snap`
 //! (`keep`, `hold`): `b` branches a new environment from it, `c` has a
-//! child write its checkpoint, pointing at the journal so far, to the
-//! client, and `s` ends it (any other ask is dropped: a snapshot runs
-//! nothing). A restore's or a replay's snapshot is the same server,
+//! child write its checkpoint, pointing at the journal so far, into the
+//! file the client made, and `s` ends it (any other ask is dropped: a
+//! snapshot runs nothing). A restore's or a replay's snapshot is the same server,
 //! started on its own (`start.rs`). A live environment's checkpoint is
 //! its snapshot's.
 

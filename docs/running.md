@@ -397,7 +397,7 @@ message, then reads the reply until the server closes:
 | exec | init's `EXEC` (`x`), then `STDIN` messages (`i`), at most `MOST_STDIN` (64 KiB) each, an empty one last, and any `SIGNAL` (`k`) | messages `o` (output) or `e` (errors), the bytes, in the order the command wrote them; then `x`, the exit code (i32) and the journal index (u64), and with `--stat` (the EXEC's flag `COUNTED`) the count: a tag byte, 0 then the instructions (u64), 1 unavailable, 2 multiplexed |
 | branch | `b`, how many copies (u32) | each copy's name, a line each, once all have answered (a copy's socket `<name>.sock`); fewer if a fork or a copy failed |
 | snapshot | `k` | the snapshot's name, a line (its socket `<name>.snap`); nothing if it failed |
-| checkpoint | `c` | the checkpoint's stream (`checkpoint.rs`), ending in `checkpoint::END`; cut short if refused (unrecorded) or failed |
+| checkpoint | `c`, the full path of the file, which the client has made (empty, its owner's alone) | `w` once the snapshot's child has written the checkpoint (`checkpoint.rs`) into the file; nothing if refused (unrecorded) or failed |
 | stop | `s` | `t` once the server takes it (a server that doesn't within ten seconds is killed, and the stop fails: below), then `s` once the journal is whole and the socket gone |
 
 A snapshot's socket takes `b` and `s` alone. An exec's messages go to
@@ -591,7 +591,7 @@ stays for the next:
   and a branch of the snapshot before the step goes on in its place,
   with a new name. Not a restore in place, keeping the name.
 - **checkpoint** (`Snapshot::checkpoint`, `pbox checkpoint <snapshot>
-  <file>`): its state as bytes (Checkpoint, below), a recorded
+  <file>`): its state in a file (Checkpoint, below), a recorded
   environment's snapshot's alone.
 - **stop** (`Snapshot::stop`, `pbox stop <snapshot>`; never busy, so never
   killed): it ends, its memory freed.
@@ -637,7 +637,7 @@ the start, where it belongs, but doesn't remove it.
 
 ## Checkpoint (`Env::checkpoint`, `pbox checkpoint`)
 
-A checkpoint is a snapshot as a byte stream, to move an environment to
+A checkpoint is a snapshot as a file, to move an environment to
 another machine or keep it past the host's life: `pbox checkpoint <name> <file>` writes a snapshot's (of a
 recorded environment) to a file, a new one as a journal is (one there,
 the environment's own journal too, is refused), and `pbox restore
@@ -654,7 +654,7 @@ the image's digest, the command, and the rest, RAM's size among them),
 pointing, as a branch's journal's does, at the environment's journal so
 far (its full path, the checkpoint being written anywhere, and its
 end), the vCPU's state (`picobox_vmm::Cpu`, KVM's structs as they
-are), then extents of guest memory
+are), then the count of extents of guest memory and the extents
 (address, page count, bytes). The journal isn't in it: a checkpoint of
 a recorded environment needs its journal at the same path, there or on
 another machine, or its restore fails naming it; `pbox journal --flatten
@@ -665,8 +665,10 @@ own copy by digest, which must be in its store (`pbox pull
 from). Nothing checks it came from the same build of `pbox` (no versions
 between our own components, so one from another build may misbehave), and nothing calls `fsync`.
 
-Writing: the snapshot's child writes the checkpoint to the client and
-exits (`write_checkpoint`), so an
+Writing: the client makes the file (its owner's alone, as a journal),
+and the snapshot's child opens it by the path the client sent, writes
+the checkpoint into it, answers `w`, and exits (`write_checkpoint`), so
+the bytes go once, from the snapshot's memory to the file; and an
 environment checkpointed goes on after the ~1 ms its snapshot takes,
 having dropped its free memory before the fork, as for any snapshot
 (`memory.md`).
@@ -677,16 +679,20 @@ present or swapped out, not the shared zero page nor a file's (the
 kernel's slot's pages never written, still its file's, mapped again on a
 restore), and not all zeros (RAM
 is in 2 MiB host pages, mostly zeros at first); not the image's, which
-the guest never writes (`files.md`'s I1). The stream ends in a mark
-(`checkpoint::END`), which the client checks: one cut short (the writer
-failed, or was killed) fails `pbox checkpoint`, which removes the file.
+the guest never writes (`files.md`'s I1). The extents' count goes
+before them, so a file cut short fails its read (`checkpoint::read`). A
+checkpoint without its `w` (the writer failed, was killed, or refused),
+or with no snapshot to answer, fails `pbox checkpoint`, which removes
+the file.
 `checkpoint::pages` reads one's pages back without a VM, each with its
 guest address (so successive checkpoints can be diffed by them).
 
 Costs: busybox after `echo hi > /tmp/f` checkpoints to 0.85 MB in 7-12
 ms, a branch from it 7.5-11.5 ms, most of it the processes, as a
-start's; python:3-slim holding 256 MiB, 277 MB in 212-262 ms to a file,
-a branch from it 104-170 ms, most of it reading the memory back.
+start's (measured when the client copied the checkpoint into the
+file); python:3-slim holding 256 MiB, 274 MB in 79-98 ms (median 83,
+15 runs), a branch from it 104-170 ms, most of it reading the memory
+back.
 
 ## Restore (`picobox_host::env::restore`, `pbox restore <file>`)
 

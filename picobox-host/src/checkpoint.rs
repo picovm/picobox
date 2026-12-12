@@ -4,10 +4,10 @@
 //! first frame, a u32 length and its bytes, `Header`: the image's digest and
 //! the run's boot block, RAM's size among it, and as its parent, as a
 //! branch's journal's header has, the journal so far: `Parent`, its full
-//! path and its end), the vCPU's state (`Cpu`'s bytes), then extents of
-//! guest memory, each its guest physical address and page count (u64s)
-//! and those pages' bytes, ended by `END`, an extent of no pages at an
-//! address no extent has, so that a client sees a stream cut short. The
+//! path and its end), the vCPU's state (`Cpu`'s bytes), then how many
+//! extents of guest memory follow (a u64), each its guest physical address
+//! and page count (u64s) and those pages' bytes, so that a file cut short
+//! fails its read. The
 //! extents are the present pages of the kernel's first GiB and RAM but
 //! those all zeros (a restored VM's memory starts zeroed) outside the
 //! kernel's slot (which starts as the
@@ -33,9 +33,6 @@ use std::os::fd::AsRawFd;
 
 const PAGE: usize = PAGE_SIZE as usize;
 
-/// A checkpoint's last 16 bytes: address `u64::MAX`, no pages.
-pub const END: [u8; 16] = [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0, 0, 0, 0, 0];
-
 /// Write `snapshot`, of a run of `header` and its `journal` so far, to
 /// `out`. The pages are found before anything is written.
 pub(crate) fn write(
@@ -49,12 +46,12 @@ pub(crate) fn write(
     let mut out = io::BufWriter::new(out);
     out.write_all(&journal::header_frame(header, Some(journal)))?;
     out.write_all(bytes(&snapshot.cpu))?;
+    out.write_all(&(extents.len() as u64).to_le_bytes())?;
     for extent in extents {
         out.write_all(&(extent.start as u64).to_le_bytes())?;
         out.write_all(&((extent.len() / PAGE) as u64).to_le_bytes())?;
         out.write_all(&memory[extent])?;
     }
-    out.write_all(&END)?;
     out.flush()
 }
 
@@ -75,7 +72,8 @@ pub fn read(input: &mut dyn Read, header: &Header, image: &[crate::Layer]) -> io
     input.read_exact(&mut cpu)?;
     let cpu = from_bytes(&cpu);
     let mut memory = Memory::new(ram, &crate::image(image)?)?;
-    while let Some((at, pages)) = extent(input)? {
+    for _ in 0..u64_of(input)? {
+        let (at, pages) = extent(input)?;
         let guest = memory.writable_mut();
         input.read_exact(&mut guest[at..][..pages * PAGE])?;
     }
@@ -88,7 +86,8 @@ pub fn read(input: &mut dyn Read, header: &Header, image: &[crate::Layer]) -> io
 pub fn pages(input: &mut dyn Read, mut page: impl FnMut(usize, &[u8])) -> io::Result<()> {
     input.read_exact(&mut [0; size_of::<Cpu>()])?;
     let mut bytes = [0; PAGE];
-    while let Some((at, pages)) = extent(input)? {
+    for _ in 0..u64_of(input)? {
+        let (at, pages) = extent(input)?;
         for i in 0..pages {
             input.read_exact(&mut bytes)?;
             page(at + i * PAGE, &bytes);
@@ -97,11 +96,11 @@ pub fn pages(input: &mut dyn Read, mut page: impl FnMut(usize, &[u8])) -> io::Re
     Ok(())
 }
 
-/// The next extent's guest address and page count, or none at `END`.
-fn extent(input: &mut dyn Read) -> io::Result<Option<(usize, usize)>> {
+/// The next extent's guest address and page count.
+fn extent(input: &mut dyn Read) -> io::Result<(usize, usize)> {
     let at = u64_of(input)? as usize;
     let pages = u64_of(input)? as usize;
-    Ok((pages != 0).then_some((at, pages)))
+    Ok((at, pages))
 }
 
 /// The vCPU's state as bytes: plain ones, its fields KVM's structs with

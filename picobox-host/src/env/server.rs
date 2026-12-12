@@ -21,13 +21,14 @@ use std::io::{self, Read, Write};
 use std::mem;
 use std::net::UdpSocket;
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// A forked child's answer to a client's ask of a paused VM (`copy`,
-/// `keep`) or of a snapshot (`copy`, `write_checkpoint`).
+/// `keep`) or of a snapshot (`copy`).
 type Answer =
     fn(picobox_vmm::Frozen, Served, Option<String>, UnixStream) -> Result<(), Box<dyn Error>>;
 
@@ -514,19 +515,22 @@ pub(super) fn exit(done: Result<(), Box<dyn Error>>) -> ! {
 
 /// A snapshot's forked child's answer to a checkpoint ask: the snapshot,
 /// pointing at `from`, the journal `host` recorded up to it, written to
-/// `client`; only a recorded environment's has one (unanswered, the
-/// client fails).
+/// `file`, the client's (made by it, empty), then `Written` to `client`;
+/// only a recorded environment's has one (unanswered, the client fails).
 fn write_checkpoint(
     snapshot: picobox_vmm::Frozen,
     host: Served,
     from: Option<String>,
     mut client: UnixStream,
+    file: &[u8],
 ) -> Result<(), Box<dyn Error>> {
     // Never dropped: its socket and journal are the snapshot's.
     let host = mem::ManuallyDrop::new(host);
     let from = from.ok_or("not recorded")?;
     let journal = Parent { name: from, end: host.end() };
-    Ok(checkpoint::write(&mut client, host.header(), &journal, &snapshot)?)
+    let mut out = File::options().write(true).open(std::ffi::OsStr::from_bytes(file))?;
+    checkpoint::write(&mut out, host.header(), &journal, &snapshot)?;
+    Ok(client.write_all(&message(Reply::Written as u8, &[]))?)
 }
 
 /// In a forked child, first: the parent's socket is not ours to remove
@@ -661,8 +665,9 @@ fn keep(
 /// A snapshot's process: it holds `snapshot` (guest RAM and the disk,
 /// shared copy-on-write with the environment if it is one's, and no KVM
 /// VM) and serves its API socket, `host`'s: `b` makes a new environment
-/// from it, `c` writes its checkpoint, and `s` ends it, each but the last
-/// in a child, so the snapshot stays for the next. It has no journal:
+/// from it, `c` writes its checkpoint into the file the client made, and
+/// `s` ends it, each but the last in a child, so the snapshot stays for
+/// the next. It has no journal:
 /// `from` is the environment's, `host` its recording as far as the
 /// snapshot, and each copy's is a branch of it there (`own`), so a
 /// snapshot costs the same whatever the journal's size.
@@ -696,7 +701,12 @@ pub(super) fn hold(
                 let Some(copies) = protocol::copies(&payload) else { continue };
                 (copy, copies)
             }
-            Some(Ask::Checkpoint) => (write_checkpoint, 1),
+            Some(Ask::Checkpoint) => {
+                if forked(1) {
+                    exit(write_checkpoint(snapshot, host, from, client, &payload))
+                }
+                continue;
+            }
             Some(Ask::Stop) => {
                 let _ = client.write_all(&message(Reply::Taken as u8, &[]));
                 // Our memory freed and socket removed before `client` is
