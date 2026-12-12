@@ -8,6 +8,11 @@
 //! thread can run, `wait` asks the VMM to wait for what the blocked
 //! threads wait on, so only such channels make time pass for real; with
 //! none, time jumps as usual.
+//!
+//! Sections, in order:
+//! - Channels: those dialed, as the kernel knows them, and dialing one.
+//! - Connections: an internet socket's (`Outbound`), in its phases.
+//! - Waiting: what blocked threads await, and the WAIT that asks for it.
 
 use crate::sched::{self, Key};
 use crate::socket::{self, Received};
@@ -21,6 +26,8 @@ use kernook_abi::{
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::net::*;
+
+// ## Channels
 
 /// The channels dialed, and STDIN, by number (dense: `dial` takes the
 /// lowest free; None a free one): a WAIT lists those asked
@@ -58,56 +65,14 @@ struct Known {
     error: Option<u32>,
 }
 
-/// A blocked thread's host channel and the POLL* events it waits for.
-#[derive(Clone, Copy)]
-pub struct Await {
-    pub channel: u32,
-    events: u32,
+/// A channel dialed, hung up and let go when dropped.
+pub struct Channel {
+    pub(crate) number: u32,
 }
 
 /// STDIN's channel, which a reader of stdin awaits as a socket's.
 pub fn init() {
     CHANNELS.get().push(Some(Known::default())); // STDIN is 0
-}
-
-/// The current syscall found `channel` not ready for `events` (or awaits
-/// its next EDGE): what its thread waits on if it blocks (`wait`), and
-/// so its key (`sched::listen`).
-pub fn awaits(channel: u32, events: u32) {
-    process::current().awaits.push(Await { channel, events });
-}
-
-/// An internet socket's connection, which the VMM holds, in its phases: a
-/// channel once a stream connects (or a datagram socket sends or
-/// connects), hung up as the phase holding it goes.
-pub enum Outbound {
-    /// A stream before its connect.
-    Unconnected,
-    /// A stream's connect whose outcome the program hasn't had yet (connect
-    /// again, or SO_ERROR, tells it): not connected, though the host's may
-    /// be, its bytes coming already.
-    Connecting(Channel, SocketAddr),
-    Connected(Channel, SocketAddr),
-    /// A stream whose connect failed, and the program told: no peer, its
-    /// channel the host's socket still (a receive, send, or poll asks it)
-    /// until a connect again dials anew.
-    Failed(Channel),
-    /// A datagram socket: a channel once it sends or connects, and the
-    /// peer a connect named, for sends without an address. Until it has a
-    /// channel its receivers and pollers wait on its socket's number (`ino`),
-    /// and the send (another thread's) that dials the channel wakes them.
-    /// `ping`: an ICMP datagram socket (Linux's ping socket), not UDP.
-    Datagram {
-        channel: Option<Channel>,
-        peer: Option<SocketAddr>,
-        ino: u64,
-        ping: bool,
-    },
-}
-
-/// A channel dialed, hung up and let go when dropped.
-pub struct Channel {
-    pub(crate) number: u32,
 }
 
 impl Channel {
@@ -186,6 +151,36 @@ fn new_channel<T>(open: impl FnOnce(u32) -> Result<T>) -> Result<(Channel, T)> {
     Ok((Channel { number: id }, opened))
 }
 
+// ## Connections
+
+/// An internet socket's connection, which the VMM holds, in its phases: a
+/// channel once a stream connects (or a datagram socket sends or
+/// connects), hung up as the phase holding it goes.
+pub enum Outbound {
+    /// A stream before its connect.
+    Unconnected,
+    /// A stream's connect whose outcome the program hasn't had yet (connect
+    /// again, or SO_ERROR, tells it): not connected, though the host's may
+    /// be, its bytes coming already.
+    Connecting(Channel, SocketAddr),
+    Connected(Channel, SocketAddr),
+    /// A stream whose connect failed, and the program told: no peer, its
+    /// channel the host's socket still (a receive, send, or poll asks it)
+    /// until a connect again dials anew.
+    Failed(Channel),
+    /// A datagram socket: a channel once it sends or connects, and the
+    /// peer a connect named, for sends without an address. Until it has a
+    /// channel its receivers and pollers wait on its socket's number (`ino`),
+    /// and the send (another thread's) that dials the channel wakes them.
+    /// `ping`: an ICMP datagram socket (Linux's ping socket), not UDP.
+    Datagram {
+        channel: Option<Channel>,
+        peer: Option<SocketAddr>,
+        ino: u64,
+        ping: bool,
+    },
+}
+
 /// A guest's TCP listener on the host's loopback too, at `at`: its
 /// channel, or none if the host can't listen there (a port the host has
 /// taken, logged), the listener then the guest's alone; none, unlogged,
@@ -199,22 +194,6 @@ pub fn listen(at: SocketAddr) -> Result<Option<Channel>> {
             .inspect_err(|e| crate::missing!("a listen on the host's {at} (errno {e})"))
             .ok()),
     }
-}
-
-/// A datagram socket's channel, dialed at its first send or connect, for
-/// its family only (a sockaddr's first field): its sends name where to.
-fn datagram_channel(
-    family: u32,
-    ping: bool,
-    channel: &mut Option<Channel>,
-    ino: u64,
-) -> Result<u32> {
-    if channel.is_none() {
-        let kind = if ping { DIAL_PING } else { DIAL_DATAGRAM };
-        *channel = Some(dial(kind, &(family as u16).to_le_bytes())?);
-        sched::wake(Key::Object(ino));
-    }
-    Ok(channel.as_ref().unwrap().number)
 }
 
 impl Outbound {
@@ -413,6 +392,38 @@ impl Outbound {
         awaits(channel.number, (POLLIN | POLLOUT) & !events);
         ((events & POLLIN != 0, events & POLLOUT != 0), events & (POLLERR | POLLHUP))
     }
+}
+
+/// A datagram socket's channel, dialed at its first send or connect, for
+/// its family only (a sockaddr's first field): its sends name where to.
+fn datagram_channel(
+    family: u32,
+    ping: bool,
+    channel: &mut Option<Channel>,
+    ino: u64,
+) -> Result<u32> {
+    if channel.is_none() {
+        let kind = if ping { DIAL_PING } else { DIAL_DATAGRAM };
+        *channel = Some(dial(kind, &(family as u16).to_le_bytes())?);
+        sched::wake(Key::Object(ino));
+    }
+    Ok(channel.as_ref().unwrap().number)
+}
+
+// ## Waiting
+
+/// A blocked thread's host channel and the POLL* events it waits for.
+#[derive(Clone, Copy)]
+pub struct Await {
+    pub channel: u32,
+    events: u32,
+}
+
+/// The current syscall found `channel` not ready for `events` (or awaits
+/// its next EDGE): what its thread waits on if it blocks (`wait`), and
+/// so its key (`sched::listen`).
+pub fn awaits(channel: u32, events: u32) {
+    process::current().awaits.push(Await { channel, events });
 }
 
 /// Ask the VMM once what `channels` (a poll's, a channel maybe more than
