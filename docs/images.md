@@ -116,8 +116,8 @@ inode (40 bytes) mode, uid, gid,
 link count, mtime (in ns, as the kernel keeps it: tar's
 seconds multiplied at import), size, where the data is (a device's
 number, `st_rdev`), and its directory (`parent`: a directory's one
-parent, anything else's first name's; for the slot-upper variant,
-which keeps no node to hold it); so a hard
+parent, anything else's first name's; for one variant, which kept
+no node to hold it); so a hard
 link is two dentries of one inode, its link count the names that show of
 it (one an upper layer whites out is gone from it); an image past the
 metadata's `u32` counts and offsets fails its import (none has come near);

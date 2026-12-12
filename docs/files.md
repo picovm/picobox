@@ -42,8 +42,8 @@ inode's set then: its mode, ids, link count, and time, a
 file's first page in the image (`off`) and its length (`size`), a
 symlink's target's length, a directory's children in the metadata,
 which stay as the metadata has them (none for a directory the program
-made), and the image's directory of it (`parent`, unread until
-an earlier design), so stat reads one `Dinode` whatever
+made), and the image's directory of it (`parent`, unread: a later variant
+C read it), so stat reads one `Dinode` whatever
 made it. The `Dinode` is 40 bytes, the parent in what was its pad. A
 64-byte one, with the runtime fields it needs (holders, a delta's
 handle) in the metadata too, was not taken: 31% more metadata for zeros no
@@ -478,7 +478,8 @@ it is memory, and after I1 RAM's frames alone.
 
 **The next steps are plans**, in the order the user approved
 (2026-11-11), each an experiment kept only if lines and the instruction count
-agree: `SLOT` and `UPPER`; one path
+agree: `SLOT` and `UPPER` (its variants A and B landed, C
+rejected as built); one path
 walk landed (above), and the objects as a trait was
 rejected on lines, the `Kind` matches staying.
 
