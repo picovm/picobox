@@ -10,7 +10,7 @@
 //! address no extent has, so that a client sees a stream cut short. The
 //! extents are RAM's present pages but those all zeros (a restored VM's
 //! RAM starts zeroed) outside the kernel's slot (which starts as the
-//! kernel's file, `cli::kernel`: its pages never touched aren't in it).
+//! kernel's file, `kernook::kernel`: its pages never touched aren't in it).
 //! The image isn't in it (the guest never writes it, `files.md`'s I1):
 //! the target maps its own copy, by digest; nor its journal, which must be at its path there
 //! (`nook journal --flatten` to move one alone). A branch of it records

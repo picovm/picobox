@@ -22,7 +22,7 @@ use core::slice;
 pub const ROOT: u32 = 1;
 
 /// Symlinks one path may pass through, as Linux: the kernel's walks
-/// (`fs::walk`) and the host's search for the boot command (`cli::program`).
+/// (`fs::walk`) and the host's search for the boot command (`kernook::program`).
 pub const MAX_SYMLINKS: u32 = 40;
 
 /// At the metadata's start (a page boundary, so every part is aligned).
@@ -236,7 +236,7 @@ impl<'a> Tree<'a> {
     /// is followed, its target from the root if absolute, else from its
     /// directory, `MAX_SYMLINKS` in all at most; a name in what is no
     /// directory, or a trailing slash on what is none, names nothing.
-    /// For the host (`cli::program`), which finds the boot command.
+    /// For the host (`kernook::program`), which finds the boot command.
     pub fn walk(&self, dir: u32, path: &[u8]) -> Option<u32> {
         self.walk_from(dir, path, &mut 0)
     }

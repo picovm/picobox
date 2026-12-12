@@ -694,7 +694,7 @@ pub fn getcpu(cpu: u64, node: u64) -> Result<u64> {
 pub const SEC: u64 = 1_000_000_000;
 
 /// The two numbers every clock is made of, in ns, and rdtsc's noise.
-#[repr(C)] // `monotonic` first: the host's trace reads it (kernook-cli/src/profile.rs)
+#[repr(C)] // `monotonic` first: the host's trace reads it (kernook/src/profile.rs)
 struct Clock {
     /// Time since boot: it advances 1 µs per read, so loops waiting for
     /// time to pass still finish, and jumps to the end of a sleep or

@@ -26,7 +26,7 @@
 //! converted again.
 //!
 //! The formats have no magic or version: the host's cache names them
-//! (kernook-cli/src/store.rs), and only this build writes and reads them.
+//! (kernook/src/store.rs), and only this build writes and reads them.
 //!
 //! A layer's tree (`layer`, made from its changeset, in memory, for `merge`)
 //! is an image's (tree.rs), but for what only layers have: a file's `off`

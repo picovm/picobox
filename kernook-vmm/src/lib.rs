@@ -95,7 +95,7 @@ pub trait Host {
     /// errors (STDERR, fd 2), or kernel messages (LOG).
     fn output(&mut self, stream: Stream, bytes: &[u8]) -> io::Result<()>;
     /// A call whose response comes from outside the VM (all but output,
-    /// RELEASE, and the end): a live host's (the cli crate's `respond`),
+    /// RELEASE, and the end): a live host's (the kernook crate's `respond`),
     /// or a replay's from its journal. The response's data goes in
     /// `data`; returns its head (`Response::to`'s), the data's length, and
     /// whether the VM stops after it. The VMM checks it (`check_response`) and
@@ -163,7 +163,7 @@ impl Vm {
     /// system (kernook-image format, which the VMM doesn't
     /// read), handing it `boot`, the boot block as abi encodes it (what to
     /// run, and RAM's size, which the VM takes from it). Neither is checked
-    /// here: the host checks both fit (`cli::boot`).
+    /// here: the host checks both fit (`kernook::boot`).
     pub fn new(image: &Image, boot: &[u8]) -> Result<Self, Box<dyn Error>> {
         // SAFETY: a Boot is integers alone (packed: no padding; `log` a byte).
         let ram = unsafe { read_head::<Boot>(boot) }.ram;
@@ -327,7 +327,7 @@ impl Vm {
     /// process, whose guest memory is the host's copy-on-write copy of
     /// ours, a VM to `resume` there (KVM keeps a VM to the process that
     /// made it) or keep as a snapshot. The VM holds no host sockets: the
-    /// CLI's copy lets go of its own (`kernook-cli/src/env.rs`'s `disown`).
+    /// CLI's copy lets go of its own (`kernook/src/env.rs`'s `disown`).
     pub fn freeze(self, cpu: Cpu) -> Frozen {
         Frozen { memory: self.memory, ram: self.ram, cpu }
     }

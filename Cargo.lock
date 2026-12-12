@@ -248,6 +248,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
 
 [[package]]
+name = "kernook"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "kernook-abi",
+ "kernook-image",
+ "kernook-kernel",
+ "kernook-vmm",
+ "libc",
+ "linux-raw-sys",
+ "ring",
+ "rustc-demangle",
+ "serde_json",
+ "tar",
+ "ureq",
+]
+
+[[package]]
 name = "kernook-abi"
 version = "0.1.0"
 
@@ -256,8 +274,8 @@ name = "kernook-bench"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "kernook",
  "kernook-abi",
- "kernook-cli",
  "kernook-image",
  "kernook-py",
  "kernook-tests",
@@ -273,18 +291,11 @@ dependencies = [
 name = "kernook-cli"
 version = "0.1.0"
 dependencies = [
- "flate2",
+ "kernook",
  "kernook-abi",
- "kernook-image",
- "kernook-kernel",
- "kernook-vmm",
  "libc",
- "linux-raw-sys",
- "ring",
- "rustc-demangle",
  "serde_json",
  "tar",
- "ureq",
 ]
 
 [[package]]
@@ -308,7 +319,7 @@ dependencies = [
 name = "kernook-py"
 version = "0.1.0"
 dependencies = [
- "kernook-cli",
+ "kernook",
  "pyo3",
 ]
 
@@ -323,6 +334,7 @@ dependencies = [
 name = "kernook-tests"
 version = "0.1.0"
 dependencies = [
+ "kernook",
  "kernook-abi",
  "kernook-cli",
  "kernook-image",

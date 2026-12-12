@@ -86,7 +86,7 @@ pub enum Tracing {
     Summary,
 }
 
-/// A trace under way (`cli::run_with`'s): a line to `out` for each syscall:
+/// A trace under way (`kernook::run_with`'s): a line to `out` for each syscall:
 /// the journal's position at its entry (the responses before it: its
 /// first response, if it has one, is the journal's at that index, and
 /// `nook branch --at` it stops just before it), virtual time (ns), the
@@ -279,7 +279,7 @@ impl<'a> Profile<'a> {
     }
 
     /// Write the samples to the file: the line `nook <commit> kernel
-    /// <digest>`, this build's (`cli::KERNEL_DIGEST`: its kernel's names
+    /// <digest>`, this build's (`kernook::KERNEL_DIGEST`: its kernel's names
     /// alone are the samples'), then each sample's rip, a little-endian
     /// u64. By instructions, warn if they are fewer than the instructions
     /// counted give: perf stops a counter that interrupts more often than
@@ -347,7 +347,7 @@ pub fn flat(file: &str) -> Result<String, Box<dyn Error>> {
     Ok(flat)
 }
 
-/// The kernel's symbols, from those nook embeds (`cli::KERNEL_SYMTAB`),
+/// The kernel's symbols, from those nook embeds (`kernook::KERNEL_SYMTAB`),
 /// in its half: not the linker's constants (absolute, at small values).
 fn kernel_symbols() -> Vec<Symbol> {
     let symbols = symbols::symbols(crate::KERNEL_SYMTAB, crate::KERNEL_STRTAB);

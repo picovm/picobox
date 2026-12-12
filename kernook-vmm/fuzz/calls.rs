@@ -1,12 +1,12 @@
-//! All a guest hands the VMM, from any bytes (kernook-cli/tests/fuzz), and
-//! the CLI's responses to it (kernook-cli/src/respond.rs, by path: the fuzz can't
-//! depend on the cli crate, whose build.rs refuses a RUSTFLAGS such as
+//! All a guest hands the VMM, from any bytes (kernook/tests/fuzz), and
+//! kernook's responses to it (kernook/src/respond.rs, by path: the fuzz can't
+//! depend on the kernook crate, whose build.rs refuses a RUSTFLAGS such as
 //! the sanitizer's), its sockets all closed once the VM is gone.
 #![no_main]
 
-#[path = "../../kernook-cli/src/respond.rs"]
+#[path = "../../kernook/src/respond.rs"]
 mod respond;
-#[path = "../../kernook-cli/tests/fuzz/mod.rs"]
+#[path = "../../kernook/tests/fuzz/mod.rs"]
 mod fuzz;
 
 fn fds() -> usize {

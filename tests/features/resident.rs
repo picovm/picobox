@@ -3,9 +3,9 @@
 //! machine changes, so test.sh runs them alone, a case at a time, after
 //! the other tests.
 
-use cli::journal::{self, Header, Record, Replay};
-use cli::respond::AfterBranch;
-use cli::{Exit, Live, Ran, Run, Source, Vm};
+use kernook::journal::{self, Header, Record, Replay};
+use kernook::respond::AfterBranch;
+use kernook::{Exit, Live, Ran, Run, Source, Vm};
 use kernook_abi::Stream;
 use kernook_tests::{Captured, boot, image, kb, reference, smaps, test_run};
 use std::fs::File;
@@ -25,11 +25,11 @@ fn an_idle_shell_is_small() {
     let names: Vec<String> = (0..300_000).map(|i| format!("many/{i}")).collect();
     let files: Vec<_> = names.iter().map(|n| (&n[..], Content::File(b"", 0o644))).collect();
     let (_, mut layers) =
-        cli::store::image(&cli::store::data_dir(), &reference("busybox")).unwrap();
+        kernook::store::image(&kernook::store::data_dir(), &reference("busybox")).unwrap();
     layers.pop(); // its metadata, for one with the files too
     layers.push(layer_of("many", &files));
     let mut vm = boot(&with_meta("many", layers), &["sh"], &["PATH=/bin"], "/");
-    assert_eq!(cli::run(&mut vm, &mut Captured::lines(&[])).unwrap(), Ran::Stopped);
+    assert_eq!(kernook::run(&mut vm, &mut Captured::lines(&[])).unwrap(), Ran::Stopped);
     let held = resident(&vm) >> 10;
     // Flaky under heavy load (a known gap): when it fails, say where.
     assert!(held < 2 << 10, "the host holds {held} KiB:\n{}", smaps(&vm));
@@ -99,19 +99,19 @@ impl Source for Idle {
 fn files_are_in_ram() {
     let busybox = image(&reference("busybox"));
     let run = Run { ram: 256 << 20, ..test_run(&["sh"], &["PATH=/bin"], "/") };
-    let mut vm = cli::boot(busybox, &run, true).unwrap();
+    let mut vm = kernook::boot(busybox, &run, true).unwrap();
     let file = "dd if=/dev/zero of=/f bs=1M count=150 2>/dev/null && echo file
 ";
     let program = "dd if=/dev/zero of=/dev/null bs=200M count=1 2>/dev/null; echo $?\n";
     let mut host = Captured::lines(&[file, "echo $?\n"]);
     while !host.source.input.is_empty() {
-        assert_eq!(cli::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
+        assert_eq!(kernook::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
     }
     assert_eq!(String::from_utf8_lossy(&host.source.output), "file\n0\n");
     assert!(resident(&vm) >> 20 > 150, "the file isn't in memory");
     let mut host = Idle::lines(&["rm /f\n", program], POLICY);
     while !host.source.lines.input.is_empty() {
-        assert_eq!(cli::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
+        assert_eq!(kernook::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
     }
     assert_eq!(String::from_utf8_lossy(&host.source.lines.output), "0\n");
     let held = resident(&vm) >> 20;
@@ -177,14 +177,14 @@ fn a_recorded_give_back_replays() {
     live.source.lines.input.pop_back(); // the end, not a pause: sh exits
     let mut journal = Vec::new();
     let mut record = Record::new(live, &mut journal, &header).unwrap();
-    let mut vm = cli::boot(busybox, &run, true).unwrap();
-    assert_eq!(cli::run(&mut vm, &mut record).unwrap(), Ran::Exited(Exit::Code(0)));
+    let mut vm = kernook::boot(busybox, &run, true).unwrap();
+    assert_eq!(kernook::run(&mut vm, &mut record).unwrap(), Ran::Exited(Exit::Code(0)));
     let first = record.finish().unwrap().source.lines.output;
     assert_eq!(String::from_utf8_lossy(&first), "0\n");
     let (header, _) = journal::parse(&journal).unwrap();
     let mut replay = Replay::new(Captured::default(), &journal).unwrap();
-    let mut vm = cli::boot(busybox, &header.run, true).unwrap();
-    assert_eq!(cli::run(&mut vm, &mut replay).unwrap(), Ran::Exited(Exit::Code(0)));
+    let mut vm = kernook::boot(busybox, &header.run, true).unwrap();
+    assert_eq!(kernook::run(&mut vm, &mut replay).unwrap(), Ran::Exited(Exit::Code(0)));
     assert_eq!(replay.finish().unwrap().output, first);
     let held = resident(&vm) >> 20;
     assert!(held < 64, "the replay's host holds {held} MiB");
@@ -199,7 +199,7 @@ fn a_recorded_give_back_replays() {
 /// view alone: it measures no memory.
 #[test]
 fn the_freed_count_takes_off_frames_taken_again() {
-    use cli::{Host, Then};
+    use kernook::{Host, Then};
     use kernook_abi::{Hypercall, Response};
     /// The most frames any POLL said were freed.
     struct MostFreed(Live<Idle>, u32);
@@ -223,12 +223,12 @@ fn the_freed_count_takes_off_frames_taken_again() {
     }
     let busybox = image(&reference("busybox"));
     let run = Run { ram: 256 << 20, ..test_run(&["sh"], &["PATH=/bin"], "/") };
-    let mut vm = cli::boot(busybox, &run, true).unwrap();
+    let mut vm = kernook::boot(busybox, &run, true).unwrap();
     let dd = |mib| format!("dd if=/dev/zero of=/dev/null bs={mib}M count=1 2>/dev/null");
     let programs = format!("{}; {}; echo $?\n", dd(150), dd(100));
     let mut host = MostFreed(Idle::lines(&[&programs, "echo $?\n"], Duration::MAX), 0);
     while !host.0.source.lines.input.is_empty() {
-        assert_eq!(cli::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
+        assert_eq!(kernook::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
     }
     assert_eq!(String::from_utf8_lossy(&host.0.source.lines.output), "0\n0\n");
     let freed = (host.1 as u64 * 4096) >> 20;
@@ -240,7 +240,7 @@ fn the_freed_count_takes_off_frames_taken_again() {
 fn give_back_in(ram: u64, give_back: Duration) -> Vm {
     let busybox = image(&reference("busybox"));
     let run = Run { ram, ..test_run(&["sh"], &["PATH=/bin"], "/") };
-    let mut vm = cli::boot(busybox, &run, true).unwrap();
+    let mut vm = kernook::boot(busybox, &run, true).unwrap();
     run_and_idle(&mut vm, give_back);
     vm
 }
@@ -251,7 +251,7 @@ fn run_and_idle(vm: &mut Vm, give_back: Duration) {
     let program = "dd if=/dev/zero of=/dev/null bs=150M count=1 2>/dev/null; echo $?\n";
     let mut host = Idle::lines(&[program, "echo $?\n"], give_back);
     while !host.source.lines.input.is_empty() {
-        assert_eq!(cli::run(vm, &mut host).unwrap(), Ran::Stopped);
+        assert_eq!(kernook::run(vm, &mut host).unwrap(), Ran::Stopped);
     }
     assert_eq!(String::from_utf8_lossy(&host.source.lines.output), "0\n0\n");
 }
@@ -266,7 +266,7 @@ fn run_and_idle(vm: &mut Vm, give_back: Duration) {
 fn a_second_layer_is_mapped_in_2_mib_pages() {
     use kernook_tests::{BUILD, Content, layer_of, root, with_meta};
     let (_, mut layers) =
-        cli::store::image(&cli::store::data_dir(), &reference("busybox")).unwrap();
+        kernook::store::image(&kernook::store::data_dir(), &reference("busybox")).unwrap();
     layers.pop(); // its metadata, for one with the file too
     let big = vec![b'x'; 8 << 20];
     layers.push(layer_of("aligned", &[("big", Content::File(&big, 0o644))]));
@@ -277,7 +277,7 @@ fn a_second_layer_is_mapped_in_2_mib_pages() {
     unsafe { libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
     let mut vm = boot(&image, &["sh"], &["PATH=/bin"], "/");
     let mut host = Captured::lines(&["cat /big >/dev/null\n"]);
-    assert_eq!(cli::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
+    assert_eq!(kernook::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
     let huge = kb(&smaps(&vm), "FilePmdMapped") >> 10;
     assert!(huge >= 4, "the host maps {huge} MiB of the image in 2 MiB pages");
 }
@@ -302,12 +302,12 @@ fn resident(vm: &Vm) -> usize {
 fn a_file_written_beside_a_program_keeps_none_of_its_memory() {
     let busybox = image(&reference("busybox"));
     let run = Run { ram: 512 << 20, ..test_run(&["sh"], &["PATH=/bin"], "/") };
-    let mut vm = cli::boot(busybox, &run, true).unwrap();
+    let mut vm = kernook::boot(busybox, &run, true).unwrap();
     let program = "awk 'BEGIN { for (i = 0; i < 20000; i++) \
         { kept[i] = sprintf(\"%4000s\", i); printf \"%4096s\", i > \"/f\" } }'; echo $?\n";
     let mut host = Idle::lines(&[program, "echo $?\n"], POLICY);
     while !host.source.lines.input.is_empty() {
-        assert_eq!(cli::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
+        assert_eq!(kernook::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
     }
     assert_eq!(String::from_utf8_lossy(&host.source.lines.output), "0\n0\n");
     // The file's 78 MiB, and what the program and the shell left.
@@ -325,10 +325,10 @@ fn a_file_written_beside_a_program_keeps_none_of_its_memory() {
 #[test]
 fn a_branchs_copy_drops_its_free_memory() {
     let busybox = image(&reference("busybox"));
-    let mut vm = cli::boot(busybox, &test_run(&["sh"], &["PATH=/bin"], "/"), true).unwrap();
+    let mut vm = kernook::boot(busybox, &test_run(&["sh"], &["PATH=/bin"], "/"), true).unwrap();
     let program = "dd if=/dev/zero of=/dev/null bs=64M count=1 2>/dev/null; echo $?\n";
     let mut host = Captured::lines(&[program]);
-    assert_eq!(cli::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
+    assert_eq!(kernook::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
     assert_eq!(String::from_utf8_lossy(&host.source.output), "0\n");
     let before = resident(&vm) >> 20;
     let mut fds = [0; 2];
@@ -342,7 +342,7 @@ fn a_branchs_copy_drops_its_free_memory() {
         let header = Header { image: String::new(), run: test_run(&["sh"], &[], "/") };
         let held = vm.freeze(cpu).resume().ok().and_then(|mut copy| {
             let mut host = Record::new(live, Vec::new(), &header).ok()?;
-            let stopped = cli::run(&mut copy, &mut host).ok()? == Ran::Stopped;
+            let stopped = kernook::run(&mut copy, &mut host).ok()? == Ran::Stopped;
             stopped.then(|| resident(&copy) >> 20)
         });
         let held = held.unwrap_or(usize::MAX);

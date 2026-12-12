@@ -1,11 +1,11 @@
 //! kernook's Python binding: `kernook.Env` and `kernook.Snapshot`
-//! over `cli::env`, the client `nook` itself is (docs/running.md,
+//! over `kernook::env`, the client `nook` itself is (docs/running.md,
 //! "Python"). A start spawns `nook` (a fork inside a Python process of
 //! many threads could deadlock its child on a lock another thread held)
 //! and attaches to the new environment's control socket; everything else
 //! is a request on that socket, in this process.
 
-use cli::env;
+use kernook::env;
 use pyo3::create_exception;
 use pyo3::exceptions::{PyOSError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
@@ -71,7 +71,7 @@ impl Env {
     /// The live environment `id`, started elsewhere (`nook run -d`).
     #[staticmethod]
     fn open(id: &str) -> PyResult<Env> {
-        Ok(Env::of(env::Env::open(&cli::store::data_dir(), id).map_err(ended)?))
+        Ok(Env::of(env::Env::open(&kernook::store::data_dir(), id).map_err(ended)?))
     }
 
     #[getter]
@@ -338,7 +338,7 @@ fn started(
             server.wait()?;
             return Err(Error::new_err(why.trim().to_owned()));
         }
-        let env = env::Env::open(&cli::store::data_dir(), id.trim()).map_err(ended)?;
+        let env = env::Env::open(&kernook::store::data_dir(), id.trim()).map_err(ended)?;
         if detach {
             server.wait()?; // `nook run -d` exits once the environment is up
             return Ok(Env::of(env));
@@ -473,8 +473,8 @@ fn ended(e: io::Error) -> PyErr {
     }
 }
 
-#[pymodule]
-mod kernook {
+#[pymodule(name = "kernook")]
+mod python {
     #[pymodule_export]
     use super::{Env, Error, Ran, Snapshot, Timeout, replay, restore, run};
 }

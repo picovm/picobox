@@ -108,7 +108,7 @@ fn docs_name_what_exists() {
     for f in all.iter().filter(|p| p.extension().is_some_and(|e| e == "rs")) {
         let rel = f.strip_prefix(&root).unwrap();
         let in_src = rel.components().any(|c| c.as_os_str() == "src");
-        if !rel.to_string_lossy().starts_with("kernook-")
+        if !rel.to_string_lossy().starts_with("kernook")
             || !in_src
             || ["lib.rs", "main.rs", "build.rs"]
                 .contains(&&*f.file_name().unwrap().to_string_lossy())

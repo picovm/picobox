@@ -33,15 +33,15 @@ gc <image>` forgets the name, then sweeps the files no name reaches,
 older format versions' among them (`nook gc --dry-run` to list them
 first; `images.md`).
 
-## Live environments (`kernook-cli/src/env.rs`)
+## Live environments (`kernook/src/env.rs`)
 
 Agent harnesses start a container and run many commands in it, as
 `docker run -d` and `docker exec` do, so `nook` takes the same arguments
 (`run -d --name -w --rm`, `exec -w -e`, `stop`, `rm -f`). `nook run -d`
-(`cli::env::start`, of the run `cli::env::plan` makes, as `nook run`'s)
+(`kernook::env::start`, of the run `kernook::env::plan` makes, as `nook run`'s)
 forks a process that boots the VM, listens on its control socket,
 `run/<id>.sock` in the data directory (below, "The control socket"),
-and serves the environment (`cli::env::serve`); `nook` prints the id
+and serves the environment (`kernook::env::serve`); `nook` prints the id
 once the VM is up. With `--end-with <pid>` (`Options::end_with`: the
 Python binding's start, below) it doesn't fork: the `nook` its starter
 `<pid>` spawned serves the environment itself, its parent's child to
@@ -84,7 +84,7 @@ which the script gives the command with `head -c` (none: stdin empty,
 and no `head` run); after its output
 the script prints a random per-environment nonce (split in two in the
 script, so its argv, which `ps` prints, never holds it whole) and the exit code,
-which the host strips. The client side is `cli::env`'s: an `Env`
+which the host strips. The client side is `kernook::env`'s: an `Env`
 (`Env::open`, `<id>.sock`) runs commands (`exec`), copies (`branch`, an
 `Env`; `snapshot`, a `Snapshot`, below), checkpoints, and stops, a
 request on the control socket each, and a `Snapshot` (`Snapshot::open`,
@@ -174,7 +174,7 @@ only the guest makes requests.
 Every client reaches a live environment's server over its control
 socket (crosvm's term), `run/<id>.sock` in the data directory, a Unix
 stream socket the serving process binds; a snapshot's is `<id>.snap`.
-The clients are `cli::env`'s (`Env`, `Snapshot`: `nook exec`, `nook
+The clients are `kernook::env`'s (`Env`, `Snapshot`: `nook exec`, `nook
 branch`, and the others; the benchmarks'; the Python binding's, below, Harbor's
 `nook.py` among its users). A connection carries one request: the client
 writes it and shuts its write half (the server reads to the end), then
@@ -337,7 +337,7 @@ cold, 6 ms warm). So the fork is not it, and Harbor's first snapshot
 once the server waits for its first command, which moves the cost into
 the start, where it belongs, but doesn't remove it.
 
-## Checkpoint (`Env::checkpoint`, `nook checkpoint`; `cli::env::restore`, `nook branch <file>`)
+## Checkpoint (`Env::checkpoint`, `nook checkpoint`; `kernook::env::restore`, `nook branch <file>`)
 
 A checkpoint is a snapshot as a byte stream, to move an environment to
 another machine or keep it past the host's life:
@@ -391,7 +391,7 @@ Costs: the measurements ("Checkpoints").
 
 ## Python (`kernook-py`)
 
-`kernook` is a Python module over `cli::env` (PyO3, the stable
+`kernook` is a Python module over `kernook::env` (PyO3, the stable
 ABI, one build for every Python from 3.9), so a Python harness drives
 environments with the client `nook` is, no protocol of its own:
 
@@ -442,7 +442,9 @@ calling thread, with the GIL released: a warm `exec` of `true` is
 the measurements'.
 
 Built for Python with `uv tool run maturin build --release -m
-kernook-py/Cargo.toml` (a wheel in target/wheels; `uv pip install` it
+kernook-py/Cargo.toml` (its pyproject.toml names the module `kernook`, the
+Rust lib being kernook_py beside the crate `kernook`; a wheel in
+target/wheels; `uv pip install` it
 into the harness's environment: Harbor's is the benchmarks'); the benchmark harness
 builds it as an artifact of its own build instead and puts it on
 Harbor's PYTHONPATH (`harbor.rs`'s `python_path`), as nook.py's NOOK is

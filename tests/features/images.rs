@@ -2,7 +2,7 @@
 //! layers merged as the kernel sees them, two runs the same, the streams
 //! apart, and Ubuntu 26.04's uutils coreutils.
 
-use cli::{Exit, Layer};
+use kernook::{Exit, Layer};
 use kernook_image::tree::{ROOT, Tables, Tree};
 use kernook_image::{layer, merge, root};
 use kernook_tests::{Outcome, changesets, image, reference, vm, vm_log, with_meta};
@@ -23,7 +23,8 @@ fn busybox() -> &'static [Layer] {
 #[test]
 fn layers_in_the_kernel() {
     use kernook_tests::{Content::*, layer_of};
-    let (_, image) = cli::store::image(&cli::store::data_dir(), &reference("busybox")).unwrap();
+    let (_, image) =
+        kernook::store::image(&kernook::store::data_dir(), &reference("busybox")).unwrap();
     // Its one layer and ours (not its metadata): the test's go between.
     let mut files = image.into_iter();
     let [busybox, ours] = [(); 2].map(|_| files.next().unwrap());
@@ -252,7 +253,8 @@ fn directories_list_by_name() {
 #[test]
 fn boot_files() {
     use kernook_tests::{Content::*, layer_of};
-    let (_, image) = cli::store::image(&cli::store::data_dir(), &reference("busybox")).unwrap();
+    let (_, image) =
+        kernook::store::image(&kernook::store::data_dir(), &reference("busybox")).unwrap();
     let mut files = image.into_iter();
     let [busybox, ours] = [(); 2].map(|_| files.next().unwrap());
     let dev = layer_of("boot-dev", &[("dev/zero", File(b"the image's\n", 0o644))]);
@@ -302,7 +304,8 @@ fn an_ancestor_s_name_is_not_searched_for() {
 /// lines, at a cost within 1%.
 fn maps_cost_alike(path: &str) {
     use kernook_tests::{Content::File, layer_of, vm_instructions};
-    let (_, mut layers) = cli::store::image(&cli::store::data_dir(), &reference("python")).unwrap();
+    let (_, mut layers) =
+        kernook::store::image(&kernook::store::data_dir(), &reference("python")).unwrap();
     layers.pop(); // its metadata: ours is made below
     let names: Vec<String> = (0..4000).map(|i| format!("big/f{i:04}")).collect();
     let page = File(&[1; 4096], 0o644);
@@ -336,7 +339,8 @@ print(lines)";
 #[test]
 fn an_ancestor_s_kept_name_follows_its_renames() {
     use kernook_tests::{Content::File, layer_of};
-    let (_, mut layers) = cli::store::image(&cli::store::data_dir(), &reference("python")).unwrap();
+    let (_, mut layers) =
+        kernook::store::image(&kernook::store::data_dir(), &reference("python")).unwrap();
     layers.pop(); // its metadata: ours is made below
     layers.push(layer_of("ancestor-renames", &[("top/zz/sub/f", File(b"", 0o644))]));
     let layers = with_meta("ancestor-renames", layers);
@@ -403,7 +407,7 @@ fn command_found_on_path() {
 fn path_search_rules() {
     use kernook_tests::{Content::*, layer_of};
     let (_, mut layers) =
-        cli::store::image(&cli::store::data_dir(), &reference("busybox")).unwrap();
+        kernook::store::image(&kernook::store::data_dir(), &reference("busybox")).unwrap();
     layers.pop(); // its metadata, for one with the files too
     let files = [
         ("first/hello", File(b"#!/bin/sh\necho first $0\n", 0o755)),
@@ -447,7 +451,7 @@ fn uutils_coreutils() {
     let script = "cat /etc/hostname; head -c 4 /etc/os-release; echo";
     let out = vm(ubuntu, &["sh", "-c", script]);
     assert_eq!((&out.output[..], out.exit), ("localhost.localdomain\nPRET\n", Exit::Code(0)));
-    // The first command, found on PATH by the host (`cli::program`), not a shell.
+    // The first command, found on PATH by the host (`kernook::program`), not a shell.
     let date = vm(ubuntu, &["date", "-u", "-d", "@0", "+%F"]);
     assert_eq!((&date.output[..], date.exit), ("1970-01-01\n", Exit::Code(0)));
 }
@@ -455,7 +459,7 @@ fn uutils_coreutils() {
 /// `script` run by the python image's python3 from its stdin (`vm_log`'s
 /// run and replay).
 fn python_stdin(script: &str) -> Outcome {
-    let env = [&format!("PATH={}", cli::store::DEFAULT_PATH)[..]];
+    let env = [&format!("PATH={}", kernook::store::DEFAULT_PATH)[..]];
     let python = image(&reference("python"));
     vm_log(python, &["python3", "-"], &env, "/", Some(script.as_bytes())).0
 }
@@ -468,9 +472,9 @@ fn python_stdin(script: &str) -> Outcome {
 fn a_seed_per_run() {
     let urandom = |seed| {
         let cmd = ["sh", "-c", "head -c 8 /dev/urandom | od -An -tx1"];
-        let path = format!("PATH={}", cli::store::DEFAULT_PATH);
-        let run = cli::Run { seed, ..kernook_tests::test_run(&cmd, &[&path], "/") };
-        let header = cli::journal::Header { image: String::new(), run };
+        let path = format!("PATH={}", kernook::store::DEFAULT_PATH);
+        let run = kernook::Run { seed, ..kernook_tests::test_run(&cmd, &[&path], "/") };
+        let header = kernook::journal::Header { image: String::new(), run };
         let (first, journal) = kernook_tests::record(busybox(), &header, Default::default(), true);
         assert_eq!(kernook_tests::replay(busybox(), &journal, true), first, "a replay differs");
         first.0.output

@@ -176,7 +176,7 @@ time.sleep(600)
             assert!(Instant::now() < deadline, "{left} left running");
             std::thread::sleep(Duration::from_millis(20));
         }
-        let run = cli::store::data_dir().join("run");
+        let run = kernook::store::data_dir().join("run");
         for id in ids {
             let mut exec = Command::new(env!("CARGO_BIN_FILE_KERNOOK_CLI_nook"));
             let said = exec.args(["exec", id, "true"]).output().unwrap();
@@ -230,12 +230,13 @@ fn python() -> Command {
     let found = Command::new("uv").args(["python", "find", "3.12"]).output().unwrap();
     assert!(found.status.success(), "no Python 3.12 (uv python install 3.12)");
     let interpreter = String::from_utf8(found.stdout).unwrap().trim().to_owned();
-    // Built as libkernook.so; Python imports it as kernook.so (copied
+    // Built as libkernook_py.so; Python imports it as kernook.so (copied
     // once: the tests run at once).
     static MODULE: OnceLock<PathBuf> = OnceLock::new();
     let module = MODULE.get_or_init(|| {
         let module = scratch("module");
-        fs::copy(env!("CARGO_CDYLIB_FILE_KERNOOK_PY_kernook"), module.join("kernook.so")).unwrap();
+        fs::copy(env!("CARGO_CDYLIB_FILE_KERNOOK_PY_kernook_py"), module.join("kernook.so"))
+            .unwrap();
         module
     });
     let mut python = Command::new(interpreter);

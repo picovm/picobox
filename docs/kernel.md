@@ -134,7 +134,7 @@ once boot makes it (`FRAMES`, `FS`, the root, /proc's numbers) is a
 | The random generator (`RANDOM`) | `pseudo.rs` | its state | boot; it only moves on |
 | The VMM's side (`PORT`) | `hypercall.rs` | `Port`: a POLL's pairs (kept for their room), stdin read ahead, whether it logs, the hashes of what `missing` has logged | boot |
 | The CPU's tables | `arch.rs` | GDT, TSS, IDT | boot |
-| Debug counters | `frame.rs` | for the trace line and the tests: allocations, frames taken (read by `kernook-cli/src/profile.rs`) | boot |
+| Debug counters | `frame.rs` | for the trace line and the tests: allocations, frames taken (read by `kernook/src/profile.rs`) | boot |
 
 **unsafe.** Each unsafe operation is its own block with a `// SAFETY:`
 comment naming what it relies on; `main.rs` denies `unsafe_op_in_unsafe_fn`
@@ -287,7 +287,7 @@ it is no part of a run: a journal recorded without it replays the same
 with it (`memory.rs`'s `the_log_is_no_part_of_a_run`). A line per syscall
 is not the kernel's: `nook run --trace` (and `nook replay --trace`) has
 the VMM stop the guest at `handle_syscall` and where it returns and
-reads the line from guest memory (`kernook-cli/src/profile.rs`, `vmm.md`), so the
+reads the line from guest memory (`kernook/src/profile.rs`, `vmm.md`), so the
 kernel runs and allocates the same traced or not (`debugging.md`).
 
 
@@ -360,7 +360,7 @@ left as the caller's bytes, as Linux's.
 ## Programs (`exec.rs`)
 
 `exec` runs the program at the path it is given (for the boot command,
-the path the host found on `PATH` in the image's tree, `cli::program`),
+the path the host found on `PATH` in the image's tree, `kernook::program`),
 follows a `#!`
 line to its interpreter (4 deep at most, then `ELOOP`), checks the ELF
 file and its interpreter can be loaded (`ENOEXEC` if not, before the old

@@ -172,7 +172,7 @@ extern "C" fn kmain() -> ! {
     let meta = unsafe { kernook_image::tree::Tree::at(phys(boot.ram + boot.meta)) };
     let inodes = frame::init(boot.ram, boot.meta + meta.span() as u64, meta.dinodes.len());
     // The boot strings: argc arguments, envc environment entries, the cwd,
-    // and the program's path, which the host found on PATH (`cli::program`;
+    // and the program's path, which the host found on PATH (`kernook::program`;
     // empty if none: ENOENT).
     let (argc, envc) = (boot.argc as usize, boot.envc as usize);
     let mut argv: Vec<Vec<u8>> = strings.take(argc + envc + 2).map(<[u8]>::to_vec).collect();

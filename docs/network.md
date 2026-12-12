@@ -11,7 +11,7 @@ reach. The guest reaches wherever the host's sockets do, unfiltered
 too, as `docker run -p 127.x.y.z:P:P` would make it for each
 port; without `--addr`, none.
 
-## How it works (`socket.rs`, `net.rs`; the host's `kernook-cli/src/respond.rs`)
+## How it works (`socket.rs`, `net.rs`; the host's `kernook/src/respond.rs`)
 
 A socket is in one of six states (`socket.rs`'s `State`), and each socket
 call matches on it:

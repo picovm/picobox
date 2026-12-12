@@ -71,7 +71,7 @@ pub struct Run {
 impl Run {
     /// The boot block that starts this run, on an image whose metadata is
     /// at `meta` (past its layers), its command the program at `program`
-    /// (`cli::program`), the kernel logging as `log` says.
+    /// (`kernook::program`), the kernel logging as `log` says.
     pub fn boot_block(&self, meta: u64, log: bool, program: &str) -> Vec<u8> {
         let head = Boot {
             meta,

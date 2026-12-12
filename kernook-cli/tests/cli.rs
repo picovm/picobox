@@ -182,7 +182,7 @@ fn profile_leaves_the_run_unchanged() {
     let mut counts = Vec::new();
     for every in ["100000", "200000"] {
         assert!(run(&["--profile", &file], every) == plain, "every {every} instructions");
-        let samples = cli::profile::read(&file).unwrap();
+        let samples = kernook::profile::read(&file).unwrap();
         assert!(kernel(&samples) > 0, "no kernel samples in {}", samples.len());
         counts.push(samples.len());
     }
@@ -246,17 +246,17 @@ fn nook_alone_names_the_kernels_functions() {
     // Samples are keyed on the kernel's digest, not the commit: another
     // commit's, of this kernel, are read; this commit's, of another
     // kernel, are refused.
-    let ours = format!("nook {} kernel {}\n", cli::COMMIT, cli::KERNEL_DIGEST);
+    let ours = format!("nook {} kernel {}\n", kernook::COMMIT, kernook::KERNEL_DIGEST);
     let rips = std::fs::read(&samples).unwrap().split_off(ours.len());
     let with_header = |header: &str| [header.as_bytes(), &rips].concat();
-    let other_commit = format!("nook 0123-dirty kernel {}\n", cli::KERNEL_DIGEST);
+    let other_commit = format!("nook 0123-dirty kernel {}\n", kernook::KERNEL_DIGEST);
     std::fs::write(&samples, with_header(&other_commit)).unwrap();
     assert_eq!(String::from_utf8(alone(&["profile", &samples]).stdout).unwrap(), flat);
-    let other_kernel = format!("nook {} kernel 0123456789abcdef\n", cli::COMMIT);
+    let other_kernel = format!("nook {} kernel 0123456789abcdef\n", kernook::COMMIT);
     std::fs::write(&samples, with_header(&other_kernel)).unwrap();
     let refused = alone(&["profile", &samples]);
     let why = String::from_utf8(refused.stderr).unwrap();
-    let (commit, digest) = (cli::COMMIT, cli::KERNEL_DIGEST);
+    let (commit, digest) = (kernook::COMMIT, kernook::KERNEL_DIGEST);
     let expected = format!(
         "nook: profiled on kernel 0123456789abcdef (nook {commit}); this is {digest} (nook {commit})\n"
     );
@@ -369,7 +369,7 @@ fn stop_a_busy_environment() {
     drop(endless); // killed, as by the harness's timeout
     // A stop that hangs ends in test.sh's timeout.
     nook_command().args(["stop", &id]).status().unwrap();
-    let socket = cli::store::data_dir().join(format!("run/{id}.sock"));
+    let socket = kernook::store::data_dir().join(format!("run/{id}.sock"));
     assert!(!socket.exists(), "{} is left", socket.display());
     let pattern = format!("--name {name} ");
     let left = Command::new("pgrep").args(["-f", "--", &pattern]).status();
@@ -557,7 +557,7 @@ fn until_waiting(mut read: impl FnMut(&mut Vec<u8>)) -> Vec<u8> {
     let mut before = None;
     let none_yet = -libc::EAGAIN as i64;
     let waiting = |journal: &[u8]| {
-        cli::journal::parse(journal).is_ok_and(|(_, records)| {
+        kernook::journal::parse(journal).is_ok_and(|(_, records)| {
             let responses = records_of(records);
             responses.last().is_some_and(|(result, _)| *result == none_yet)
         })
@@ -600,7 +600,7 @@ fn commands_bring_the_time() {
 fn a_request_cut_short_is_dropped() {
     let id = format!("cut-{}", std::process::id());
     nook(&["run", "-d", "--name", &id, &pinned("busybox")]);
-    let socket = cli::store::data_dir().join(format!("run/{id}.sock"));
+    let socket = kernook::store::data_dir().join(format!("run/{id}.sock"));
     let request = b"\n2\necho\ncut\n0\n";
     let mut cut = std::os::unix::net::UnixStream::connect(&socket).unwrap();
     let len = (request.len() as u64).to_le_bytes();
@@ -670,7 +670,7 @@ if os.fork() == 0:
     if !stop.status().unwrap().success() {
         let pattern = format!("--name {id} ");
         Command::new("pkill").args(["-KILL", "-f", "--", &pattern]).status().unwrap();
-        let _ = std::fs::remove_file(cli::store::data_dir().join(format!("run/{id}.sock")));
+        let _ = std::fs::remove_file(kernook::store::data_dir().join(format!("run/{id}.sock")));
     }
     assert_eq!(String::from_utf8_lossy(&opened.stdout), "600\n");
     assert_eq!(after.status.code(), Some(0), "{}", String::from_utf8_lossy(&after.stderr));
@@ -770,7 +770,7 @@ fn a_stuck_command_ends_the_environment() {
 
 /// A VM's RAM below 64 MiB, or a command past the boot block's 512 KiB
 /// (the call area, HYPERCALL_AREA), fails before the VM is made, saying
-/// why (`cli::boot`).
+/// why (`kernook::boot`).
 #[test]
 fn ram_and_command_must_fit() {
     let fails = |args: &[&str]| {
@@ -869,8 +869,8 @@ fn out_of_memory() {
 /// command; a stopped snapshot is gone, and so is a stopped environment.
 #[test]
 fn snapshot_and_branch() {
-    use cli::env::Env;
-    let data = cli::store::data_dir();
+    use kernook::env::Env;
+    let data = kernook::store::data_dir();
     let bin = std::path::Path::new(env!("CARGO_BIN_EXE_nook"));
     let env = start(bin, &[&pinned("busybox")]).unwrap();
     let mut stopping = Stopping(vec![env.id().to_owned()]);
@@ -906,7 +906,7 @@ fn snapshot_and_branch() {
     cli.stop().unwrap();
 
     snapshot.stop().unwrap();
-    assert!(cli::env::Snapshot::open(&data, snapshot.id()).is_err(), "the snapshot is left");
+    assert!(kernook::env::Snapshot::open(&data, snapshot.id()).is_err(), "the snapshot is left");
     assert!(snapshot.branch().is_err(), "a stopped snapshot branched");
     assert_eq!(run(&copy, "cat /f"), "copy\n");
     copy.stop().unwrap();
@@ -1043,8 +1043,8 @@ fn fresh(path: &str) -> &str {
 /// The responses `journal` holds so far: a position after the commands
 /// that have returned.
 fn position(journal: &str) -> usize {
-    let bytes = cli::journal::read(journal.as_ref()).unwrap();
-    cli::journal::responses(cli::journal::parse(&bytes).unwrap().1)
+    let bytes = kernook::journal::read(journal.as_ref()).unwrap();
+    kernook::journal::responses(kernook::journal::parse(&bytes).unwrap().1)
 }
 
 /// `cmd` run in environment `id`, by `nook exec --position`: the position
@@ -1268,7 +1268,7 @@ fn stdin_read_ahead() {
 /// The responses after a journal's header, each from outside (here a read
 /// of the host's stdin): its result and its data, past the response's head.
 fn records(journal: &[u8]) -> Vec<(i64, Vec<u8>)> {
-    records_of(cli::journal::parse(journal).unwrap().1)
+    records_of(kernook::journal::parse(journal).unwrap().1)
 }
 
 /// `records`' responses in a journal's responses, the whole ones.
@@ -1342,7 +1342,7 @@ fn remove_an_image() {
     // The blobs as pulled, unconverted, in a store of the test's own: the
     // shared store's converted layers' blobs go with `nook gc --blobs`.
     let pulled = home.join("pulled");
-    cli::store::pull(&pulled, &pinned).unwrap();
+    kernook::store::pull(&pulled, &pinned).unwrap();
     let blobs = pulled.join("oci/blobs/sha256");
     let manifest = std::fs::read(blobs.join(hex)).unwrap();
     let parsed: serde_json::Value = serde_json::from_slice(&manifest).unwrap();
@@ -1385,10 +1385,18 @@ fn remove_an_image() {
         left.sort();
         left
     };
-    assert_eq!(left(cli::store::converted(&store, "")), Vec::<String>::new(), "a layer is left");
+    assert_eq!(
+        left(kernook::store::converted(&store, "")),
+        Vec::<String>::new(),
+        "a layer is left"
+    );
     // Our layer, which every image gets, stays: no image names it.
-    assert_eq!(left(cli::store::tree_path(&store, "")), ["ours", "ours.json"], "a tree is left");
-    assert_eq!(left(cli::store::blob(&store, "")), Vec::<String>::new(), "a blob is left");
+    assert_eq!(
+        left(kernook::store::tree_path(&store, "")),
+        ["ours", "ours.json"],
+        "a tree is left"
+    );
+    assert_eq!(left(kernook::store::blob(&store, "")), Vec::<String>::new(), "a blob is left");
     assert!(!nook(&["run", "localhost/built", "true"]).status.success(), "a removed image ran");
     assert!(!nook(&["gc", "localhost/built"]).status.success(), "no such image, removed");
     assert!(nook(&["gc"]).status.success());
@@ -1434,7 +1442,7 @@ fn load(home: &std::path::Path, reference: &str, save: &[u8]) -> std::process::O
 fn a_bad_manifest_fails_the_load() {
     let home = std::env::temp_dir().join(format!("nook-bad-manifest-{}", std::process::id()));
     let manifest = b"{}";
-    let hex = cli::store::sha256(manifest);
+    let hex = kernook::store::sha256(manifest);
     let files = vec![(format!("blobs/sha256/{hex}"), manifest.to_vec())];
     let media_type = serde_json::json!("application/vnd.oci.image.manifest.v1+json");
     let loaded = load(&home, "localhost/bad", &docker_save(&media_type, &hex, 2, files));
@@ -1442,7 +1450,7 @@ fn a_bad_manifest_fails_the_load() {
     assert_eq!(loaded.status.code(), Some(1), "{why}");
     assert!(why.contains("manifest without"), "{why}");
     let store = home.join(".local/share/kernook");
-    assert_eq!(cli::store::resolve(&store, "localhost/bad").unwrap(), None, "named");
+    assert_eq!(kernook::store::resolve(&store, "localhost/bad").unwrap(), None, "named");
     std::fs::remove_dir_all(&home).unwrap();
 }
 
@@ -1451,7 +1459,7 @@ fn a_bad_manifest_fails_the_load() {
 #[test]
 fn a_pinned_load_is_of_its_digest() {
     let home = std::env::temp_dir().join(format!("nook-pinned-load-{}", std::process::id()));
-    let sha256 = cli::store::sha256;
+    let sha256 = kernook::store::sha256;
     let config = br#"{"config":{}}"#;
     let manifest = format!(r#"{{"layers":[],"config":{{"digest":"sha256:{}"}}}}"#, sha256(config));
     let hex = sha256(manifest.as_bytes());
@@ -1467,11 +1475,11 @@ fn a_pinned_load_is_of_its_digest() {
     assert_eq!(loaded.status.code(), Some(1), "{why}");
     assert!(why.contains(&format!("what was loaded is sha256:{hex}")), "{why}");
     let store = home.join(".local/share/kernook");
-    assert_eq!(cli::store::resolve(&store, &other).unwrap(), None, "named");
+    assert_eq!(kernook::store::resolve(&store, &other).unwrap(), None, "named");
     let own = format!("localhost/pinned@sha256:{hex}");
     let loaded = load(&home, &own, &save);
     assert!(loaded.status.success(), "{}", String::from_utf8_lossy(&loaded.stderr));
-    assert_eq!(cli::store::resolve(&store, &own).unwrap(), Some(hex));
+    assert_eq!(kernook::store::resolve(&store, &own).unwrap(), Some(hex));
     std::fs::remove_dir_all(&home).unwrap();
 }
 
@@ -1519,7 +1527,7 @@ fn a_killed_servers_socket_is_removed() {
     while stat().rsplit_once(") ").is_some_and(|(_, rest)| !rest.starts_with('Z')) {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    let run = cli::store::data_dir().join("run");
+    let run = kernook::store::data_dir().join("run");
     let socket = run.join(format!("{name}.sock"));
     assert!(socket.exists(), "the killed server removed its socket after all");
     let listed = nook(&["gc", "--dry-run"]);
@@ -1547,12 +1555,15 @@ impl Drop for Stopping {
 }
 
 /// `nook run -d args`, with the `nook` at `nook`: a new environment.
-fn start(nook: &std::path::Path, args: &[&str]) -> io::Result<cli::env::Env> {
+fn start(nook: &std::path::Path, args: &[&str]) -> io::Result<kernook::env::Env> {
     let run = Command::new(nook).args(["run", "-d"]).args(args).output()?;
     if !run.status.success() {
         return Err(io::Error::other(String::from_utf8_lossy(&run.stderr).trim().to_owned()));
     }
-    cli::env::Env::open(&cli::store::data_dir(), String::from_utf8_lossy(&run.stdout).trim())
+    kernook::env::Env::open(
+        &kernook::store::data_dir(),
+        String::from_utf8_lossy(&run.stdout).trim(),
+    )
 }
 
 /// Journals and checkpoints are the owner's alone (0600), whatever the

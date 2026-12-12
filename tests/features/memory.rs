@@ -2,7 +2,7 @@
 //! what it uses, not what it once used, so many fit on a machine. What a
 //! program gets again reads as zero, whatever the host did with it.
 
-use cli::{Exit, Ran, Run, Vm};
+use kernook::{Exit, Ran, Run, Vm};
 use kernook_tests::{Captured, boot, image, place, record, reference, replay, smaps, test_run, vm};
 
 /// The kernel heap reuses what it frees: making and removing a thousand
@@ -354,7 +354,7 @@ fn reused_memory_reads_zero() {
     let check = "python3 -c \"import mmap; print(mmap.mmap(-1, 256 << 20).find(b'x'))\"\n";
     let mut host = Captured::lines(&[fill, check]);
     while !host.source.input.is_empty() {
-        assert_eq!(cli::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
+        assert_eq!(kernook::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
     }
     assert_eq!(String::from_utf8_lossy(&host.source.output), "-1\n");
 }
@@ -408,7 +408,7 @@ fn image_files_are_copied_not_written() {
         print(open('/etc/passwd', 'rb').read(4))\"\n";
     let mut host = Captured::lines(&[&write, map]);
     while !host.source.input.is_empty() {
-        assert_eq!(cli::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
+        assert_eq!(kernook::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
     }
     assert_eq!(String::from_utf8_lossy(&host.source.output), "b'ROOT'\n");
     let copied = image_copies(&vm) >> 10;
@@ -428,7 +428,7 @@ fn image_files_are_copied_not_written() {
         print(m[:].count(0) == len(m))\"\n"
     );
     let mut host = Captured::lines(&[&check]);
-    assert_eq!(cli::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
+    assert_eq!(kernook::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
     assert_eq!(String::from_utf8_lossy(&host.source.output), "True\n");
 }
 
@@ -466,7 +466,8 @@ print(before[at:at + 1] == old, tail[:1] == old, after[at:at + 1] != old)";
 fn a_hard_linked_image_file_is_freed() {
     use kernook_tests::{Content::*, layer_of, vm_log, with_meta};
     const MIB: i64 = 4;
-    let (_, mut layers) = cli::store::image(&cli::store::data_dir(), &reference("python")).unwrap();
+    let (_, mut layers) =
+        kernook::store::image(&kernook::store::data_dir(), &reference("python")).unwrap();
     let big = vec![b'x'; (MIB as usize) << 20];
     let files = [
         ("a", File(&big, 0o644)),
@@ -505,7 +506,7 @@ print(mapped, same, free() - before)";
     // Python's copies of the file (its slices) are mapped, and unmapped
     // when freed: under 32 MiB, glibc's moving threshold puts them in its
     // heap, kept, once one was unmapped.
-    let env = [&format!("PATH={}", cli::store::DEFAULT_PATH), "MALLOC_MMAP_THRESHOLD_=65536"];
+    let env = [&format!("PATH={}", kernook::store::DEFAULT_PATH), "MALLOC_MMAP_THRESHOLD_=65536"];
     let image = with_meta("linked", layers);
     let out = vm_log(&image, &["python3", "-c", script], &env, "/", None).0;
     let words: Vec<&str> = out.output.split_whitespace().collect();
@@ -540,10 +541,10 @@ fn refused(code: &[u8]) -> String {
     std::fs::remove_file(&path).unwrap();
     let len = code.len().next_multiple_of(4096);
     std::io::Write::write_all(&mut file, &[code, &vec![0; len - code.len()]].concat()).unwrap();
-    let mut image = cli::image(image(&reference("busybox")), memory).unwrap();
+    let mut image = kernook::image(image(&reference("busybox")), memory).unwrap();
     image.kernel = (std::os::fd::AsRawFd::as_raw_fd(&file), len);
     let mut vm = Vm::new(&image, &boot).unwrap();
-    match cli::run(&mut vm, &mut cli::Live::new(Captured::default())).unwrap() {
+    match kernook::run(&mut vm, &mut kernook::Live::new(Captured::default())).unwrap() {
         Ran::Exited(Exit::Refused(why)) => why,
         ran => panic!("{ran:?}"),
     }
@@ -687,7 +688,7 @@ fn mappings_are_its_own(vm: &Vm) {
 fn the_kernel_is_mapped_not_copied() {
     let mut vm = boot(image(&reference("busybox")), &["/bin/true"], &[], "/");
     let mut host = Captured::lines(&[]);
-    assert_eq!(cli::run(&mut vm, &mut host).unwrap(), Ran::Exited(Exit::Code(0)));
+    assert_eq!(kernook::run(&mut vm, &mut host).unwrap(), Ran::Exited(Exit::Code(0)));
     let smaps = smaps(&vm);
     let mut lines = smaps.lines().skip_while(|l| !kernel_file(l));
     assert!(lines.next().is_some(), "no mapping of the kernel's file:\n{smaps}");
@@ -704,7 +705,7 @@ fn the_kernel_is_mapped_not_copied() {
 
 /// The host's copies of the image's pages `vm` wrote, in bytes: anonymous
 /// memory in its mappings of the image's files (smaps' header lines with
-/// a path), not the kernel's (`cli::kernel`), whose writes are RAM's.
+/// a path), not the kernel's (`kernook::kernel`), whose writes are RAM's.
 fn image_copies(vm: &Vm) -> usize {
     let smaps = smaps(vm);
     let mut file = false;
@@ -733,7 +734,7 @@ fn the_log_is_no_part_of_a_run() {
 dd if=/dev/zero of=/f bs=4k count=100000 2>&1";
     let busybox = image(&reference("busybox"));
     let run = Run { ram: 64 << 20, ..test_run(&["sh", "-c", script], &["PATH=/bin"], "/") };
-    let header = cli::journal::Header { image: String::new(), run };
+    let header = kernook::journal::Header { image: String::new(), run };
     let (first, journal) = record(busybox, &header, Captured::default(), false);
     assert!(first.0.output.contains("records out"), "{}", first.0.output);
     for log in [false, true] {
@@ -743,7 +744,7 @@ dd if=/dev/zero of=/f bs=4k count=100000 2>&1";
 }
 
 /// Whether `line` (an smaps header's, or its path) ends in the kernel's
-/// file (`cli::kernel`), mapped into its slot.
+/// file (`kernook::kernel`), mapped into its slot.
 fn kernel_file(line: &str) -> bool {
-    line.ends_with(&format!("/kernel/{}", cli::KERNEL_DIGEST))
+    line.ends_with(&format!("/kernel/{}", kernook::KERNEL_DIGEST))
 }

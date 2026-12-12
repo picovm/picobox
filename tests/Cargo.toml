@@ -69,7 +69,8 @@ path = "repo/size.rs"
 [dependencies]
 serde_json = "1.0.154"
 # The library, and `nook` (the Python binding's test spawns it).
-kernook-cli = { path = "../kernook-cli", artifact = "bin:nook", lib = true }
+kernook = { path = "../kernook" }
+kernook-cli = { path = "../kernook-cli", artifact = "bin:nook" }
 kernook-abi.workspace = true
 kernook-image = { workspace = true, features = ["std"] }
 libc = "0.2"

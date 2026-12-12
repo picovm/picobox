@@ -93,7 +93,8 @@ fn main() {
     let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
     let top = text(git(&["rev-parse", "--show-toplevel"]));
     let top = Path::new(top.trim());
-    let sources = ["kernook-*", "Cargo.toml", "Cargo.lock", ".cargo", "rust-toolchain.toml"];
+    let sources =
+        ["kernook", "kernook-*", "Cargo.toml", "Cargo.lock", ".cargo", "rust-toolchain.toml"];
     let of_sources = |args: &[&str]| {
         let mut git = Command::new("git");
         git.current_dir(top).args(args).arg("--").args(sources);

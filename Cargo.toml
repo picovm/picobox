@@ -1,13 +1,13 @@
 cargo-features = ["profile-rustflags"]
 
 [workspace]
-# kernook-*/: the system. tests/: testing it (tests/syscalls/programs: its test programs).
+# kernook/ and kernook-*/: the system. tests/: testing it (tests/syscalls/programs: its test programs).
 # the benchmarks: measuring it. The studies: what agent tasks need, measured on Linux.
-members = ["kernook-*", "tests", "tests/syscalls/programs", "bench", "study"]
+members = ["kernook", "kernook-*", "tests", "tests/syscalls/programs", "bench", "study"]
 # The kernel and guest test programs build for bare-metal targets, so plain
 # `cargo build`/`cargo test` skip them; nook embeds the kernel and the
 # tests run the guest programs, each built for its own target.
-default-members = ["kernook-abi", "kernook-image", "kernook-vmm", "kernook-cli", "tests", "bench", "study"]
+default-members = ["kernook-abi", "kernook-image", "kernook-vmm", "kernook", "kernook-cli", "tests", "bench", "study"]
 resolver = "3"
 
 [workspace.package]
@@ -41,15 +41,15 @@ codegen-units = 1
 
 # nook linked statically (static-pie): a start loads no libc or libgcc_s,
 # 0.27 ms of a 7 ms cold start (measured; what it means for
-# name lookup: running.md). Its package's units alone (`nook` and the
-# cli's tests): the Python binding (kernook-py), a shared library loaded
+# name lookup: running.md). Its package's units alone (`nook` and its
+# tests): the Python binding (kernook-py), a shared library loaded
 # by Python, links dynamically, which a +crt-static unit can't.
 [profile.release.package.kernook-cli]
 rustflags = ["-Ctarget-feature=+crt-static"]
 [profile.dev.package.kernook-cli]
 rustflags = ["-Ctarget-feature=+crt-static"]
 
-# The kernel and the test programs build as build dependencies (kernook-cli's,
+# The kernel and the test programs build as build dependencies (kernook's,
 # tests'), whose settings are these and not the profile's: here, release's.
 [profile.release.build-override]
 opt-level = 3
