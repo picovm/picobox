@@ -354,7 +354,7 @@ impl Vm {
             };
             match exit {
                 VcpuExit::IoOut(HYPERCALL, data) => {
-                    let len = u32::from_le_bytes(data.try_into().unwrap()) as usize;
+                    let len = request_len(data)?;
                     let buf = &mut self.memory.as_mut_slice()[HYPERCALL_BUF as usize..]
                         [..HYPERCALL_BUF_SIZE];
                     let Request { op, channel, flags, .. } = read_head(buf);
@@ -399,6 +399,15 @@ impl Vm {
             Err(e) => Err(e.into()),
         }
     }
+}
+
+/// The request's length, from the hypercall's port write `port`: as the
+/// kernel writes it, 4 bytes, a head and at most the buffer. Any other
+/// write (a taken-over kernel's) ends the VM, with an error.
+fn request_len(port: &[u8]) -> Result<usize, String> {
+    let len = port.try_into().map(|bytes| u32::from_le_bytes(bytes) as usize);
+    let len = len.ok().filter(|len| (REQUEST_HEAD..=HYPERCALL_BUF_SIZE).contains(len));
+    len.ok_or_else(|| format!("a hypercall write the kernel never makes: {port:?}"))
 }
 
 /// A set of SIGPROF alone.
@@ -478,6 +487,21 @@ fn kvm_vm(memory: &Mmap, ram: u64) -> Result<VmFd, Box<dyn Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A port write of 4 bytes, a head to the whole buffer, is a request's
+    /// length; any other, of other sizes or lengths around those bounds,
+    /// is an error (the VM's end), never a panic.
+    #[test]
+    fn a_port_write_the_kernel_never_makes() {
+        let (head, most) = (REQUEST_HEAD as u32, HYPERCALL_BUF_SIZE as u32);
+        for len in [0, head - 1, head, most, most + 1, u32::MAX] {
+            let ok = (head..=most).contains(&len);
+            assert_eq!(request_len(&len.to_le_bytes()).ok(), ok.then_some(len as usize));
+        }
+        for port in [&[][..], &[16], &[16, 0], &[16, 0, 0, 0, 0, 0, 0, 0]] {
+            assert!(request_len(port).is_err(), "{port:?}");
+        }
+    }
 
     /// Every run of 1 to 4 frames, from 4 pages below 2^64 to past the end
     /// of 4 pages of guest RAM: its frames in RAM, and nothing else, even

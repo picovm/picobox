@@ -106,10 +106,12 @@ over (above), so a request is checked once, as `Host::call` takes it
 SEND's sockaddr within its data, a RECV's most within the answer, a
 WAIT's timeout, and a DIAL's family an internet one. Any other request
 ends the VM, with an error saying what it was; the fuzzer holds
-`Host::call` to that (below). Before it, `Vm::run` still takes the port
-write as the kernel makes it: one of other than 4 bytes, or a length
-outside the buffer, panics the VMM, which ends the VM and its `nook`
-process (a known gap). A RELEASE's frames outside guest memory are
+`Host::call` to that (below). Before it, `Vm::run` decodes the port
+write once (`request_len`): one of other than 4 bytes, or a length
+short of a head or past the buffer, ends the VM with an error too. So a
+guest's request ends its VM, with an error, and never panics the VMM;
+the fuzzer holds `Host::call` to that, and a unit test the port write
+(any other exit, KVM's, is not fuzzed: a known gap). A RELEASE's frames outside guest memory are
 skipped. Every number the guest gives that addresses host memory is
 checked without overflow first: by `well_made` or by slicing, or, where
 `release` makes a raw pointer, each frame against memory's end before
@@ -118,7 +120,7 @@ and pass the bound). The sites:
 
 | Site | The guest's number | Checked by |
 |---|---|---|
-| `Vm::run` | the port's length, the request's | `&buf[REQUEST_HEAD..len]`, `buf` HYPERCALL_BUF's 64 KiB (a panic) |
+| `Vm::run` | the port's length, the request's | `request_len`: 4 bytes, a head to HYPERCALL_BUF's 64 KiB |
 | `Host::call`, a RECV of stdin | `arg`, the most to read | `well_made`: at most MAX_RECV |
 | `net.rs`'s `send` | `arg`, a datagram's sockaddr's length | `well_made`: within the request's data |
 | `net.rs`'s `recv` | `arg`, the most to take | `well_made`: at most MAX_RECV, the answer's room past a datagram's sender's |
