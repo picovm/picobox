@@ -416,7 +416,7 @@ pub fn setitimer(which: u64, new: u64, old: u64) -> Result<u64> {
         if is != 0 || ius != 0 {
             crate::host::missing(format_args!("setitimer's interval (fires once)"));
         }
-        arm(vs.saturating_mul(SEC).saturating_add(vus * 1000));
+        arm(vs.saturating_mul(SEC).saturating_add(vus.saturating_mul(1000)));
     }
     Ok(0)
 }

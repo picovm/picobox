@@ -357,6 +357,12 @@ fn main() -> u64 {
         -paused == EINTR as i64,
         unsafe { CAUGHT }
     );
+    // A tv_usec far out of range (Linux: EINVAL) mustn't overflow; then
+    // the timer is disarmed.
+    let huge = [0u64, 0, 0, u64::MAX];
+    syscall6(__NR_setitimer, ITIMER_REAL as u64, huge.as_ptr() as u64, 0, 0, 0, 0);
+    let off = [0u64; 4];
+    syscall6(__NR_setitimer, ITIMER_REAL as u64, off.as_ptr() as u64, 0, 0, 0, 0);
 
     // A blocked syscall a handler interrupts: EINTR without SA_RESTART;
     // but a read the child's write made ready returns it, then the handler
