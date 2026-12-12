@@ -213,7 +213,7 @@ fn mapped(addr: u64, len: u64, write: bool) -> bool {
 /// (an empty range may come with a NULL pointer).
 fn check(addr: u64, len: usize) -> Result<()> {
     let end = addr.checked_add(len as u64).filter(|&end| end <= USER_END);
-    if len == 0 || addr != 0 && end.is_some() { Ok(()) } else { Err(EFAULT) }
+    if len == 0 || (addr != 0 && end.is_some()) { Ok(()) } else { Err(EFAULT) }
 }
 
 /// [addr, addr + len), already checked.
@@ -279,7 +279,7 @@ pub fn write_if_mapped<T: ?Sized>(addr: u64, value: &T) -> bool {
 
 /// A `T` from `addr` if it is mapped, as `write_if_mapped` writes one.
 pub fn read_if_mapped<T>(addr: u64) -> Option<T> {
-    mapped(addr, size_of::<T>() as u64, false).then(|| read_struct(addr).ok())?
+    if mapped(addr, size_of::<T>() as u64, false) { read_struct(addr).ok() } else { None }
 }
 
 /// Each of `count` struct iovecs (a buffer's address and length) at `addr`.
@@ -447,8 +447,9 @@ pub fn put_all_back() {
     }
 }
 
-/// Syscall `nr`, its faults absorbed: as it returns (or must wait), if one
-/// was, its pages are as they were, and it fails, EFAULT.
+/// Run syscall `nr` with its faults absorbed. If any was absorbed, then
+/// as it returns (or stops to wait) its pages are put back as they were,
+/// and it fails with EFAULT.
 pub fn absorbing(nr: u64, syscall: impl FnOnce() -> Result<u64>) -> Result<u64> {
     ABSORBED.get().syscall = Some(nr);
     let ret = syscall();
@@ -641,7 +642,7 @@ pub fn mprotect(addr: u64, len: u64, prot: u64) -> Result<u64> {
 /// read-only, so a write copies it first, unless the mapping is shared;
 /// one of the image's always (a shared mapping's write copies its file up).
 fn page_prot(v: &Vma, frame: u64) -> u32 {
-    let read_only = frame::in_image(frame) || !v.shared() && frame::held_elsewhere(frame);
+    let read_only = frame::in_image(frame) || (!v.shared() && frame::held_elsewhere(frame));
     if read_only { v.prot & !PROT_WRITE } else { v.prot }
 }
 
