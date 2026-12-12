@@ -20,6 +20,7 @@
 //! - Metadata: `stat` and its kin, `statfs`, `faccessat`.
 
 use crate::fd::{self, install};
+use crate::frame::PAGE;
 use crate::fs::{self, Body, Found, InodeRef, inode_at};
 use crate::pipe::PipeEnd;
 use crate::poll::{Epoll, EventFd};
@@ -96,6 +97,12 @@ pub fn open_file(target: Target, flags: u32) -> OpenFileRef {
 /// file's (`fs::Fs.next_ino` counts from the image's inodes).
 static OBJECT_INO: Global<u64> = Global::new(1 << 32);
 
+/// An eventfd's and an epoll's number: Linux's anonymous inode's, one for
+/// them all.
+const ANON_INO: u64 = u64::MAX;
+/// Stdio's channel 0's number, channel N's N less.
+const STDIO_INO: u64 = u64::MAX - 1;
+
 /// A new pipe's or socket's number, its own for its life.
 pub fn object_ino() -> u64 {
     *OBJECT_INO.get() += 1;
@@ -135,19 +142,20 @@ impl OpenFile {
     /// docker; a pipe's end its pipe's; a socket its own; a terminal's end a
     /// character device's; an eventfd or an epoll Linux's anonymous inode,
     /// one number for them all. One name, no size, time 0. The numbers are
-    /// `object_ino`'s, or near `u64::MAX`, so none meets a tree file's.
+    /// `object_ino`'s, or near `u64::MAX` (ANON_INO, STDIO_INO), so none
+    /// meets a tree file's.
     fn object_stat(&self) -> (u64, Stat, u32) {
         // A device's number is a terminal's alone.
         let (ino, mode, rdev) = match &self.target {
-            Target::Stdin(_) => (u64::MAX - 1 - STDIN as u64, S_IFIFO | 0o600, 0),
-            Target::Stdio(channel) => (u64::MAX - 1 - *channel as u64, S_IFIFO | 0o600, 0),
+            Target::Stdin(_) => (STDIO_INO - STDIN as u64, S_IFIFO | 0o600, 0),
+            Target::Stdio(channel) => (STDIO_INO - *channel as u64, S_IFIFO | 0o600, 0),
             // Its pipe's, which both its ends have, as Linux's.
             Target::Pipe(ends) => (ends.pipe().borrow().ino, S_IFIFO | 0o600, 0),
             // Its own, as Linux's sockfs gives each socket an inode.
             Target::Socket(socket) => (socket.borrow().ino, S_IFSOCK | 0o777, 0),
             // A terminal's its /dev/pts/N's, a master's its pipe's (pty.rs).
             Target::Pty(end) => (end.ino(), S_IFCHR | 0o620, end.rdev),
-            Target::EventFd(_) | Target::Epoll(_) => (u64::MAX, S_IFREG | 0o600, 0),
+            Target::EventFd(_) | Target::Epoll(_) => (ANON_INO, S_IFREG | 0o600, 0),
             Target::File { .. } | Target::Dir { .. } => unreachable!("a file of the tree"),
         };
         // Root's, as its index in the perms.
@@ -536,7 +544,7 @@ pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Re
     if room == 0 {
         return Err(would_block(out.borrow().nonblock()));
     }
-    let mut buf = [0u8; 4096];
+    let mut buf = [0u8; PAGE as usize];
     let len = (count as usize).min(buf.len()).min(room);
     let at = |file: &OpenFileRef| file.borrow_mut().pos().map_or(0, |pos| *pos);
     let pos = if in_off == 0 { at(&input) } else { offset(user::read_struct(in_off)?)? };
@@ -737,6 +745,10 @@ fn stat_found(found: &Found) -> stat {
     }
 }
 
+/// The block stat reports, ext4's: st_blksize, a directory's size, and
+/// what st_blocks counts in.
+const BLOCK: u64 = 4096;
+
 /// What stat says of inode `ino`, a device's number `rdev`.
 fn stat(ino: u64, of: &Stat, rdev: u32) -> stat {
     // SAFETY: a C struct of integers: all zeros is a value.
@@ -749,7 +761,7 @@ fn stat(ino: u64, of: &Stat, rdev: u32) -> stat {
     st.st_mode = perm.mode as _;
     st.st_uid = perm.uid as _;
     st.st_gid = perm.gid as _;
-    st.st_blksize = 4096;
+    st.st_blksize = BLOCK as _;
     if ty == S_IFCHR {
         st.st_rdev = rdev as _;
     }
@@ -759,11 +771,11 @@ fn stat(ino: u64, of: &Stat, rdev: u32) -> stat {
     (st.st_atime_nsec, st.st_mtime_nsec, st.st_ctime_nsec) = (nsec as _, nsec as _, nsec as _);
     // A directory's size is a block's, as ext4's (its inode's `size` is
     // its children in the metadata).
-    st.st_size = if ty == S_IFDIR { 4096 } else { of.size as _ };
+    st.st_size = if ty == S_IFDIR { BLOCK as _ } else { of.size as _ };
     // Blocks of 512 bytes, as allocated in 4 KiB ones (a short symlink's
     // target is kept in its inode): ls -l's total counts them.
     if ty != S_IFLNK {
-        st.st_blocks = ((st.st_size as u64).div_ceil(4096) * 8) as _;
+        st.st_blocks = ((st.st_size as u64).div_ceil(BLOCK) * 8) as _;
     }
     st
 }
