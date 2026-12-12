@@ -77,8 +77,8 @@ fn a_trace_line_joins_its_journal() {
     assert!(spent.iter().all(|&n| (1..100_000).contains(&n)), "{trace}");
     let shown = nook(&["journal", "-v", journal]);
     let responses: Vec<Vec<&str>> = shown.lines().map(|l| l.split_whitespace().collect()).collect();
-    let recvs: Vec<(&str, &str)> = responses.iter().map(|w| (w[0], w[5])).collect();
-    assert_eq!((responses[0][2], recvs), ("RECV", vec![("0", "3"), ("1", "0")]), "{shown}");
+    let reads: Vec<(&str, &str)> = responses.iter().map(|w| (w[0], w[5])).collect();
+    assert_eq!((responses[0][2], reads), ("READ_STDIN", vec![("0", "3"), ("1", "0")]), "{shown}");
     let cut = fresh(concat!(env!("CARGO_TARGET_TMPDIR"), "/joined-cut.nook"));
     // The journal less its last record: each a length (u32), then its bytes.
     let mut bytes = std::fs::read(journal).unwrap();
