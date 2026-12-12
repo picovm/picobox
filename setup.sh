@@ -6,11 +6,7 @@
 set -e
 cd "$(dirname "$0")"
 
-apt_install() {
-	[ -z "$*" ] && return
-	sudo apt-get update
-	sudo apt-get install -y "$@"
-}
+. bench/scripts/common.sh # apt_install
 
 missing=
 command -v cc >/dev/null || missing="$missing gcc" # drives Rust's linker
