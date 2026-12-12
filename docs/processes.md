@@ -65,8 +65,10 @@ its pid (its first thread's tid), parent, group, handlers, `alarm` timer,
 address space, and file table (fds, cwd, umask), which give way to its
 wait status once it has exited, a zombie's until `wait4` (`State`:
 `Live` or `Zombie`). Its threads hold it by a
-reference-counted handle, and a table (`Tasks`) keeps every thread and
-every process, live or a zombie, in the order they were made, for
+reference-counted handle, and a table (`Tasks`) keeps every thread, in
+a slot it keeps for life (an exited thread's is free for a new one),
+so the running thread is a slot that a switch never has to find again,
+and every process, live or a zombie, in the order they were made, for
 `wait4`, `kill`, and groups. A new process's space is a
 reference-counted handle too: `CLONE_VM` (vfork) shares the parent's,
 otherwise it gets a copy, and the last handle to go frees it (exit lets
@@ -83,8 +85,8 @@ retries keep (a sleep is such a wait, with only a deadline); parked,
 woken by name, with its syscall's result (`sched::unpark`): a futex
 wait by a wake of its futex, a vfork parent by its child's exec or
 exit, with the child's pid (a futex wait also runs again past its
-deadline, to return ETIMEDOUT, or for a signal); or exited, gone from
-the table at the next switch. The syscall entry saves all
+deadline, to return ETIMEDOUT, or for a signal); or exited, its slot
+free. The syscall entry saves all
 of a thread's registers (`Regs`), in the layout an exception's
 entry saves them in (as Linux's `pt_regs`), so a fault's signal works on
 the frame it came with, and a syscall that must leave by `iretq` does so
@@ -93,7 +95,7 @@ from its own frame; with the FPU, SSE, and AVX state
 it there as it sets it, so a switch only writes it back), that is
 all of its CPU state. After each syscall, if
 the current thread can't go on (blocked, parked, exited, or it
-yielded), the next one that can runs, in round-robin order; switching to
+yielded), the next one that can runs, in round-robin order by slot; switching to
 a thread in another address space loads its page tables. Nearly always
 nothing is due, and the exit path (`sched::syscall_done`, the thread
 found once) sees that in a few tests (the thread ready, no signal it

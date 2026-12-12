@@ -118,10 +118,12 @@ impl Thread {
 
 /// Every thread and process, and the scheduler's state.
 pub(crate) struct Tasks {
+    /// Every thread in a slot it keeps for life, so `current` stays valid;
+    /// an exited thread's slot is free for a new one.
     pub(crate) threads: Vec<Thread>,
     /// Every process, live or a zombie, in the order they were made.
     processes: Vec<ProcessRef>,
-    /// The running thread's index in `threads`.
+    /// The running thread's slot in `threads`.
     pub(crate) current: usize,
     next_tid: u32,
     /// Bumped by anything that may unblock a thread (`wake_all`).
@@ -289,7 +291,11 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
     if has(CLONE_VFORK) {
         me.run = Run::Parked { on: ParkedOn::Vfork { child: tid }, deadline: None };
     }
-    tasks.threads.push(t);
+    // An exited thread's slot, the first, or a new one.
+    match tasks.threads.iter().position(|t| !t.live()) {
+        Some(free) => tasks.threads[free] = t,
+        None => tasks.threads.push(t),
+    }
     // After the table's last borrow: a fault writing the program enters it.
     // At a bad address, not written, the child made anyway, as on Linux.
     if has(CLONE_PARENT_SETTID) {

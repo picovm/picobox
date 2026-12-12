@@ -33,7 +33,7 @@ pub(crate) enum Run {
     /// or exit. A futex wait also runs again past its deadline (its retry
     /// returns ETIMEDOUT) or for a signal.
     Parked { on: ParkedOn, deadline: Option<u64> },
-    /// Gone from the table at the next switch.
+    /// Its slot is free for a new thread (`Tasks.threads`).
     Exited,
 }
 
@@ -288,8 +288,7 @@ fn jump(yielded: bool, soonest: Option<u64>) -> Option<usize> {
 }
 
 /// Run thread `next`: save the current one's registers, load `next`'s, and
-/// its page tables if its space is another; then drop exited threads from
-/// the table (the current one may have been one).
+/// its page tables if its space is another.
 fn switch(regs: &mut Regs, next: usize) {
     let tasks = TASKS.get();
     let mut set_child_tid = 0;
@@ -318,8 +317,6 @@ fn switch(regs: &mut Regs, next: usize) {
         *woken = true;
     }
     let tid = tasks.threads[next].tid;
-    tasks.threads.retain(Thread::live);
-    tasks.current = tasks.threads.iter().position(|t| t.tid == tid).unwrap();
     // After the table's last borrow: a fault writing the program enters it.
     // At a bad address, not written, as on Linux.
     if set_child_tid != 0 {
