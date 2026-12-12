@@ -47,7 +47,10 @@ first: a child inherits the VM and tears it down once every thread of
 `pbox` is gone (a pidfd of it; on Linux 6.x a pidfd of a process is
 readable once its whole thread group has exited, and KVM's huge-page
 recovery thread is in that group: were the child gone before it,
-`pbox`'s exit would wait out the teardown).
+`pbox`'s exit would wait out the teardown). The child runs at
+`SCHED_IDLE` on any core its cgroup allows, not only `pbox`'s, whatever
+`taskset` or `numactl` pinned `pbox` to: a timed run is pinned to one
+core, and under a loop of runs the children piled up there.
 The child shares `pbox`'s memory (`CLONE_VM`; a fork copied guest
 RAM's page tables, 2 ms), and `pbox` closes its stdio before making
 it, so a harness reading the output until it closes doesn't wait out
