@@ -40,18 +40,21 @@ pub const USER_CS: u64 = USER32_CS + 16; // 0x33
 /// present, DPL 0, code, readable; 0x92 is data, writable; 0xfa and 0xf2
 /// are these at DPL 3. The flags nibble at bit 52: 0xa is G and L (64-bit
 /// code), 0xc is G and DB (32-bit data).
-static mut GDT: [u64; 10] = [
-    0,
-    0,
-    0x00af_9a00_0000_ffff, // kernel code
-    0x00cf_9200_0000_ffff, // kernel data
-    0,
-    0x00cf_f200_0000_ffff, // user data
-    0x00af_fa00_0000_ffff, // user code
-    0,
-    0,
-    0,
-];
+static mut GDT: [u64; 10] = {
+    let mut gdt = [0; 10];
+    gdt[entry(KERNEL_CS)] = 0x00af_9a00_0000_ffff;
+    gdt[entry(KERNEL_DS)] = 0x00cf_9200_0000_ffff;
+    gdt[entry(USER_DS)] = 0x00cf_f200_0000_ffff;
+    gdt[entry(USER_CS)] = 0x00af_fa00_0000_ffff;
+    gdt
+};
+
+/// The GDT entry a selector names: its index, above the RPL's two bits and
+/// the table bit (0, the GDT).
+const fn entry(selector: u64) -> usize {
+    (selector >> 3) as usize
+}
+
 /// The TSS's GDT entry, and its selector.
 const TSS_ENTRY: usize = 8;
 const TSS_SELECTOR: u64 = TSS_ENTRY as u64 * 8;
