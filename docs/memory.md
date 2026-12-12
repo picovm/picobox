@@ -19,8 +19,8 @@ would take a whole 2 MiB page). The 2 MiB pages make memory-heavy
 programs 10-20% faster, for about 15 MiB more host memory per VM.
 
 The first 2 MiB hold the boot page tables, the kernel and its stack, the
-boot block, and `HYPERCALL_BUF`. The kernel gets 512 KiB, which `Vm::new` checks
-before it copies one in (an unoptimized kernel would outgrow it,
+boot block, and `HYPERCALL_BUF`. The kernel gets 512 KiB, which the host checks
+as it builds (an assert on `KERNEL`; an unoptimized kernel would outgrow it,
 so debug builds compile it with `opt-level = 1`). The rest is one pool.
 First come each frame's count and the list of free frames, each with
 room for all of RAM, then the kernel heap's frames, growing up; page frames for programs and page tables are

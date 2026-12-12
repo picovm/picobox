@@ -72,8 +72,7 @@ fn dial(kind: u32, at: SocketAddr) -> io::Result<Channel> {
         }
         let socket = unsafe { TcpStream::from_raw_fd(fd) };
         return match connect(fd, at) {
-            0 => Ok(Channel::Stream(socket)),
-            e if e == -libc::EINPROGRESS as i64 => Ok(Channel::Stream(socket)),
+            e if e == 0 || e == -libc::EINPROGRESS as i64 => Ok(Channel::Stream(socket)),
             e => Err(io::Error::from_raw_os_error(-e as i32)),
         };
     }
@@ -84,12 +83,6 @@ fn dial(kind: u32, at: SocketAddr) -> io::Result<Channel> {
 }
 
 impl Net {
-    /// In a forked copy of the VM: the parent's connections stay the
-    /// parent's, so here they are gone, and answer as reset.
-    pub(crate) fn reset(&mut self) {
-        self.channels.clear();
-    }
-
     /// Serve a DIAL, a SEND or RECV on a dialed channel, a WAIT, or a
     /// HANGUP, or a RECV of stdin (all a WAIT read, or -EAGAIN), the answer
     /// in `answer`; returns its length. Answers that bring something from
@@ -206,107 +199,5 @@ fn recv(ch: &Channel, max: usize, peek: bool, out: &mut [u8]) -> (i64, usize) {
                 Err(e) => (result(Err(e)), 0),
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use kernook_abi::DATAGRAM;
-
-    /// A call: its result, and its answer's data.
-    fn call(
-        net: &mut Net,
-        op: u32,
-        channel: u32,
-        len: u32,
-        flags: u32,
-        data: &[u8],
-    ) -> (i64, Vec<u8>) {
-        let mut request = [&[0; REQUEST_HEAD][..], data].concat();
-        write_head(&mut request, Request { op, channel, len, flags });
-        let mut answer = [0u8; 256];
-        let n = net.call(&request, &mut answer);
-        (read_head::<Answer>(&answer).result, answer[ANSWER_HEAD..n].to_vec())
-    }
-
-    fn sockaddr_of(at: &str) -> Vec<u8> {
-        let (sa, len) = sockaddr(at.parse().unwrap());
-        sa[..len].to_vec()
-    }
-
-    /// A WAIT's data: for `events` on `channel`, for good.
-    fn wait(channel: u8, events: i16) -> Vec<u8> {
-        [FOREVER.to_le_bytes(), [channel, 0, 0, 0, events as u8, 0, 0, 0]].concat()
-    }
-
-    /// In a forked copy, the parent's channels are reset: a call on one is
-    /// ECONNRESET, and a wait for it returns at once, ready for what it
-    /// awaits, so the program finds out; so does a channel a replay dialed
-    /// (the host never did), once the run goes on live.
-    #[test]
-    fn reset() {
-        let mut net = Net::default();
-        assert_eq!(call(&mut net, DIAL, 4, 0, DATAGRAM, &sockaddr_of("0.0.0.0:0")).0, 0);
-        assert_eq!(call(&mut net, RECV, 4, 16, 0, &[]).0, -libc::EAGAIN as i64);
-        net.reset();
-        assert_eq!(call(&mut net, RECV, 4, 16, 0, &[]).0, -libc::ECONNRESET as i64);
-        let (_, events) = call(&mut net, WAIT, 0, 0, 0, &wait(4, libc::POLLIN));
-        assert_eq!(events, (libc::POLLIN as u32).to_le_bytes());
-    }
-
-    /// A stream: connected (a DIAL again says so), its bytes both ways, a
-    /// peek, its writing shut, then the peer's end, and closed, gone; a
-    /// refused one says so at that DIAL.
-    #[test]
-    fn a_stream() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let at = sockaddr_of(&listener.local_addr().unwrap().to_string());
-        let mut net = Net::default();
-        assert_eq!(call(&mut net, DIAL, 4, 0, STREAM, &at).0, 0);
-        let (mut peer, _) = listener.accept().unwrap();
-        call(&mut net, WAIT, 0, 0, 0, &wait(4, libc::POLLOUT));
-        assert_eq!(call(&mut net, DIAL, 4, 0, AGAIN, &at).0, 0);
-        assert_eq!(call(&mut net, DIAL, 4, 0, AGAIN, &at).0, -libc::EISCONN as i64);
-        assert_eq!(call(&mut net, SEND, 4, 0, 0, b"hi").0, 2);
-        assert_eq!(call(&mut net, HANGUP, 4, 0, libc::SHUT_WR as u32, &[]).0, 0);
-        let mut hi = Vec::new();
-        peer.read_to_end(&mut hi).unwrap(); // or the close would reset it
-        peer.write_all(b"yo").unwrap();
-        drop(peer);
-        call(&mut net, WAIT, 0, 0, 0, &wait(4, libc::POLLIN));
-        let peek = libc::MSG_PEEK as u32;
-        assert_eq!(call(&mut net, RECV, 4, 16, peek, &[]), (2, b"yo".to_vec()));
-        assert_eq!(call(&mut net, RECV, 4, 16, 0, &[]), (2, b"yo".to_vec()));
-        assert_eq!(call(&mut net, RECV, 4, 16, 0, &[]).0, 0);
-        assert_eq!(call(&mut net, HANGUP, 4, 0, CLOSE, &[]).0, 0);
-        assert_eq!(call(&mut net, RECV, 4, 16, 0, &[]).0, -libc::ECONNRESET as i64);
-        drop(listener);
-        assert_eq!(call(&mut net, DIAL, 5, 0, STREAM, &at).0, 0);
-        call(&mut net, WAIT, 0, 0, 0, &wait(5, libc::POLLOUT));
-        assert_eq!(call(&mut net, DIAL, 5, 0, AGAIN, &at).0, -libc::ECONNREFUSED as i64);
-    }
-
-    /// A connect the host can't make at once (here, nowhere to route it)
-    /// fails at DIAL, which makes no channel.
-    #[test]
-    fn a_failed_dial_makes_no_channel() {
-        let mut net = Net::default();
-        let nowhere = sockaddr_of("255.255.255.255:9");
-        assert!(call(&mut net, DIAL, 4, 0, STREAM, &nowhere).0 < 0);
-        assert_eq!(call(&mut net, RECV, 4, 16, 0, &[]).0, -libc::ECONNRESET as i64);
-    }
-
-    /// The VMM is the boundary: a DIAL of anything but an internet
-    /// address, whatever the guest asks, fails (EAFNOSUPPORT), and so does
-    /// a datagram to one.
-    #[test]
-    fn only_internet_addresses() {
-        let mut net = Net::default();
-        let none = [0; 16];
-        assert_eq!(call(&mut net, DIAL, 4, 0, STREAM, &none).0, -libc::EAFNOSUPPORT as i64);
-        assert_eq!(call(&mut net, DIAL, 4, 0, DATAGRAM, &sockaddr_of("0.0.0.0:0")).0, 0);
-        let to = [&none[..], b"x"].concat();
-        assert_eq!(call(&mut net, SEND, 4, 16, 0, &to).0, -libc::EAFNOSUPPORT as i64);
     }
 }

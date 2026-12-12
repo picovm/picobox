@@ -18,7 +18,7 @@
 
 use crate::journal::{self, Header};
 use kernook_abi::PAGE_SIZE;
-use kernook_vmm::{Mmap, Net, Snapshot, State};
+use kernook_vmm::{Mmap, Snapshot, State};
 use std::error::Error;
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -39,7 +39,7 @@ pub fn write(out: &mut dyn Write, header: &Header, snapshot: &Snapshot) -> io::R
     field(&mut out, &journal::header_record(header))?;
     out.write_all(&snapshot.ram.to_le_bytes())?;
     field(&mut out, bytes(&snapshot.state))?;
-    field(&mut out, snapshot.paused.as_deref().expect("a snapshot is paused"))?;
+    field(&mut out, &snapshot.paused)?;
     for extent in extents {
         out.write_all(&(extent.start as u64).to_le_bytes())?;
         out.write_all(&((extent.len() / PAGE) as u64).to_le_bytes())?;
@@ -66,7 +66,7 @@ pub fn header(input: &mut dyn Read) -> Result<Header, Box<dyn Error>> {
 pub fn read(input: &mut dyn Read, image: &[Mmap]) -> io::Result<Snapshot> {
     let ram = u64_of(input)?;
     let state = from_bytes(&read_field(input)?);
-    let paused = Some(read_field(input)?);
+    let paused = read_field(input)?;
     let mut memory = Mmap::memory(ram as usize, image)?;
     loop {
         let at = u64_of(input)? as usize;
@@ -76,7 +76,7 @@ pub fn read(input: &mut dyn Read, image: &[Mmap]) -> io::Result<Snapshot> {
         }
         input.read_exact(&mut memory.as_mut_slice()[at..][..pages * PAGE])?;
     }
-    Ok(Snapshot { memory, ram, net: Net::default(), state, paused })
+    Ok(Snapshot { memory, ram, state, paused })
 }
 
 /// The vCPU's state as bytes: plain ones, its fields KVM's structs with

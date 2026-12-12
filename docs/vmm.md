@@ -12,7 +12,7 @@ boundary's interface is the one `host` sees. About 650 lines of code:
 |---|---|
 | `crates/vmm/src/lib.rs` | `Vm`: guest RAM, the disk, the boot block, the run loop that answers the guest's calls (output to the `Host`, the rest by `Host::call`, whose default reads stdin for a WAIT on it or asks `Net`), and the `Snapshot` a branch or snapshot copies |
 | `crates/vmm/src/arch.rs` | the vCPU: boot page tables, 64-bit mode, CPUID, and its state for a branch |
-| `crates/vmm/src/net.rs` | `Net`: the guest's dialed channels as host sockets, each call on one passed to its socket, and WAIT's poll of them (reset in a branch's copy); and stdin read for a RECV to take |
+| `crates/vmm/src/net.rs` | `Net`: the guest's dialed channels as host sockets, each call on one passed to its socket, and WAIT's poll of them (a branch's copy starts with none); and stdin read for a RECV to take |
 | `crates/abi` | what both sides share: the memory map, the boot block, the calls' heads (`Request`, `Answer`), the MSRs the kernel sets, the boot page tables' entries, and how an internet address reads (`socket_addr`, for the kernel's loopback and the VMM's sockets) |
 
 ## The boundary
@@ -119,7 +119,8 @@ that WAIT. A branch or snapshot copies a paused VM:
 `Vm::save` reads the vCPU's state where its KVM VM was made (KVM keeps a
 VM to the process that made it), and in a forked process `Vm::snapshot`
 lets that KVM VM go, leaving a `Snapshot` (guest RAM, the disk, the
-state, and the channels, reset: their connections stay the original's),
+state, and the WAIT it is paused at; not the channels, whose connections
+stay the original's: the copy finds them reset),
 which `Snapshot::resume` makes a VM again in the process that calls it:
 a branch's child at once, a snapshot's for each copy. Its parts are
 public, and the state is plain bytes (`State` is `repr(C)`), so the host

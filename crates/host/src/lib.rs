@@ -10,6 +10,7 @@ mod import;
 pub mod journal;
 pub mod store;
 
+use kernook_abi::{BOOT, KERNEL_ADDR};
 pub use kernook_vmm::{Exit, Host, Log, Mmap, Run, Snapshot, Vm};
 use std::error::Error;
 use std::fs::File;
@@ -18,6 +19,8 @@ use std::io::BufReader;
 /// The guest kernel, built for its own target by build.rs: a `nook` always
 /// runs the kernel it was built with.
 pub const KERNEL: &[u8] = include_bytes!(env!("KERNOOK_KERNEL"));
+// The boot block follows the kernel.
+const _: () = assert!(KERNEL.len() <= (BOOT - KERNEL_ADDR) as usize);
 
 /// RAM unless a run asks for another size (`nook run -m`). The host
 /// allocates only what the guest touches. Files aren't in it: SWE-bench

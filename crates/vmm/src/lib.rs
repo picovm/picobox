@@ -225,9 +225,6 @@ impl Vm {
     /// layers, oldest first, then its index), and send its log
     /// (`Host::log`) as `log` says.
     pub fn new(kernel: &[u8], image: &[Mmap], run: &Run, log: Log) -> Result<Self, Box<dyn Error>> {
-        if kernel.len() > (BOOT - KERNEL_ADDR) as usize {
-            return Err("the kernel overruns the boot block, which follows it".into());
-        }
         let ram = run.memory.next_multiple_of(PAGE_SIZE);
         let image_len: u64 = image.iter().map(|f| f.len as u64).sum();
         if ram < 64 << 20 || ram + image_len > MEMORY_MAX {
@@ -246,8 +243,8 @@ impl Vm {
             trace: log == Log::Trace,
             memory: ram,
         };
-        let head = unsafe { slice::from_raw_parts((&raw const head).cast(), size_of::<Boot>()) };
-        let mut boot = head.to_vec();
+        let mut boot = vec![0; size_of::<Boot>()];
+        write_head(&mut boot, head);
         for s in run.cmd.iter().chain(&run.env).chain([&run.cwd]) {
             boot.extend(s.as_bytes());
             boot.push(0);
@@ -271,18 +268,17 @@ impl Vm {
     /// The state of this paused VM's vCPU, read here, where its KVM VM was
     /// made.
     pub fn save(&mut self) -> Result<State, Box<dyn Error>> {
-        assert!(self.paused.is_some(), "the VM isn't paused");
         arch::save(&mut self.vcpu)
     }
 
     /// This VM in `state` (`save`'s), its KVM VM let go: in a forked
     /// process, whose guest memory is the host's copy-on-write copy of
     /// ours, a VM to `resume` there (KVM keeps a VM to the process that
-    /// made it) or keep as a snapshot. Its host sockets are reset: their
+    /// made it) or keep as a snapshot. Its host sockets close here: their
     /// connections stay the original's.
-    pub fn snapshot(mut self, state: State) -> Snapshot {
-        self.net.reset();
-        Snapshot { memory: self.memory, ram: self.ram, net: self.net, state, paused: self.paused }
+    pub fn snapshot(self, state: State) -> Snapshot {
+        let paused = self.paused.expect("the VM isn't paused");
+        Snapshot { memory: self.memory, ram: self.ram, state, paused }
     }
 
     /// Run until the program exits, the kernel panics, or `host` pauses
@@ -346,15 +342,15 @@ impl Vm {
 }
 
 /// A paused VM without a KVM VM: its memory (RAM, then the image), the
-/// vCPU's state, its host sockets, reset, and the RECV it is paused at. A
+/// vCPU's state, and the WAIT it is paused at; not its host sockets: in
+/// the VM `resume` makes, a call on a channel dialed before is ECONNRESET. A
 /// process holding one forks to `resume` it, so that it stays for the
 /// next; the host writes one out and reads it back as a checkpoint.
 pub struct Snapshot {
     pub memory: Mmap,
     pub ram: u64,
-    pub net: Net,
     pub state: State,
-    pub paused: Option<Vec<u8>>,
+    pub paused: Vec<u8>,
 }
 
 impl Snapshot {
@@ -362,8 +358,8 @@ impl Snapshot {
     pub fn resume(self) -> Result<Vm, Box<dyn Error>> {
         let vm = kvm_vm(&self.memory)?;
         let vcpu = arch::restore(&vm, &self.state)?;
-        let Snapshot { memory, ram, net, paused, .. } = self;
-        Ok(Vm { vcpu, _vm: vm, memory, ram, net, paused })
+        let Snapshot { memory, ram, paused, .. } = self;
+        Ok(Vm { vcpu, _vm: vm, memory, ram, net: Net::default(), paused: Some(paused) })
     }
 }
 
@@ -400,26 +396,4 @@ fn kvm_vm(memory: &Mmap) -> Result<VmFd, Box<dyn Error>> {
     };
     unsafe { vm.set_user_memory_region(region) }?;
     Ok(vm)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A kernel too large would lose its end to the boot block.
-    #[test]
-    fn the_kernel_fits_below_the_boot_block() {
-        let image = Mmap::layer(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml").as_path());
-        let run = Run {
-            cmd: vec![],
-            env: vec![],
-            cwd: "/".into(),
-            time: 0,
-            stdin: false,
-            memory: 64 << 20,
-        };
-        let kernel = vec![0; (BOOT - KERNEL_ADDR) as usize + 1];
-        let err = Vm::new(&kernel, &[image.unwrap()], &run, Log::Off).err().unwrap();
-        assert!(err.to_string().contains("boot block"), "{err}");
-    }
 }

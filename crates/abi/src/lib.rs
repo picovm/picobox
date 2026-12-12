@@ -76,7 +76,7 @@ use core::net::{IpAddr, SocketAddr};
 
 pub const PAGE_SIZE: u64 = 4096;
 /// The host's large pages, which back RAM above `small_pages`.
-pub const HUGE_PAGE_SIZE: u64 = 2 << 20;
+const HUGE_PAGE_SIZE: u64 = 2 << 20;
 /// Where the kernel's frame counts start, then its free list and its
 /// heap's frames, after the kernel and the boot block.
 pub const HEAP_START: u64 = 2 << 20;
@@ -200,11 +200,11 @@ pub fn write_head<T>(buf: &mut [u8], head: T) {
     unsafe { buf[..size_of::<T>()].as_mut_ptr().cast::<T>().write_unaligned(head) }
 }
 
-/// Linux's internet sockaddrs, as programs give them: the family (u16),
-/// the port (big-endian) at the same place in both, and the address at its
-/// place in each.
-pub const AF_INET: u16 = 2;
-pub const AF_INET6: u16 = 10;
+// Linux's internet sockaddrs, as programs give them: the family (u16),
+// the port (big-endian) at the same place in both, and the address at its
+// place in each.
+const AF_INET: u16 = 2;
+const AF_INET6: u16 = 10;
 pub const SIN_PORT: usize = 2;
 pub const SIN_ADDR: usize = 4;
 pub const SIN6_ADDR: usize = 8;
