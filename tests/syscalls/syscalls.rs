@@ -202,6 +202,35 @@ fn a_trace_changes_nothing() {
     assert!(lines.iter().all(|l| l.contains(" = ")), "{}", traced.3);
 }
 
+/// A trace's line shows the result of its own thread's syscall, when the
+/// kernel switches threads in it: pingpong.rs's two threads block on their
+/// pipes in turn (fds 3 to 6: the main thread writes 3 bytes to 4 and reads
+/// 5 from 5, the other reads 3 from 3 and writes 5 to 6), so each read
+/// and write shows its own count, or "wait". Without the probe where the
+/// kernel switches (`sched::reschedule`, kept out of line for it), a
+/// blocked read's line took the next thread's result.
+#[test]
+fn a_trace_follows_thread_switches() {
+    let (out, trace) = vm_trace(&image(&program("pingpong")), &["/prog"]);
+    assert_eq!(out.exit, Exit::Code(0), "{trace}");
+    // Lines: time, thread, number, three arguments, "=", the result.
+    let lines = trace.lines().map(|l| l.split(' ').collect::<Vec<_>>());
+    let pipes = lines.filter(|w| w.len() > 7 && w[6] == "=" && ["0", "1"].contains(&w[2]));
+    let pipes: Vec<Vec<&str>> =
+        pipes.filter(|w| ["0x3", "0x4", "0x5", "0x6"].contains(&w[3])).collect();
+    let count = |fd: &str| if ["0x3", "0x4"].contains(&fd) { "0x3" } else { "0x5" };
+    let wrong: Vec<&Vec<&str>> =
+        pipes.iter().filter(|w| w[7] != count(w[3]) && !(w[2] == "0" && w[7] == "wait")).collect();
+    assert!(wrong.is_empty(), "results not their thread's: {wrong:?}\n{trace}");
+    let main_thread = |w: &&Vec<&str>| ["0x4", "0x5"].contains(&w[3]);
+    let (main, other): (Vec<_>, Vec<_>) = pipes.iter().partition(main_thread);
+    assert!(main.iter().all(|w| w[1] == main[0][1]) && other.iter().all(|w| w[1] == other[0][1]));
+    assert_ne!(main[0][1], other[0][1]);
+    let switches = pipes.windows(2).filter(|p| p[0][1] != p[1][1]).count();
+    let waits = pipes.iter().filter(|w| w[7] == "wait").count();
+    assert!(switches >= 20 && waits >= 20, "{switches} switches, {waits} waits:\n{trace}");
+}
+
 /// The hot syscalls and page faults allocate nothing in the kernel, once
 /// warm: hot.rs's, between its two getppid calls, each syscall's line in
 /// the trace with its debug build's count, the page faults before it
