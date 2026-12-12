@@ -15,9 +15,11 @@ use kernook_abi::{BOOT, KERNEL_ADDR};
 pub use kernook_vmm::{Exit, Host, Log, Mmap, Net, Ran, Reply, Run, Snapshot, Vm};
 use std::error::Error;
 
-/// The guest kernel, built for its own target by build.rs: a `nook` always
-/// runs the kernel it was built with.
-pub const KERNEL: &[u8] = include_bytes!(env!("KERNOOK_KERNEL"));
+/// The guest kernel, built for its own target and copied flat by build.rs:
+/// a `nook` always runs the kernel it was built with.
+pub const KERNEL: &[u8] = include_bytes!(concat!(env!("KERNOOK_KERNEL_ELF"), ".bin"));
+/// The ELF it was copied from, with its symbols (the profiler).
+pub const KERNEL_ELF: &str = env!("KERNOOK_KERNEL_ELF");
 // The boot block follows the kernel.
 const _: () = assert!(KERNEL.len() <= (BOOT - KERNEL_ADDR) as usize);
 
@@ -39,18 +41,4 @@ pub fn boot(layers: &[Mmap], run: &Run, log: Log) -> Result<Vm, Box<dyn Error>> 
 /// a run that ran out of memory ends elsewhere).
 pub fn start(layers: &[Mmap], header: &journal::Header, log: Log) -> Result<Vm, Box<dyn Error>> {
     boot(layers, &header.run, header.log.max(log))
-}
-
-#[cfg(test)]
-mod kernel {
-    include!("../sources.rs");
-
-    /// Cargo may keep a kernel built from other sources (another tree's,
-    /// in a shared target dir): the tree is the test's directory's, not
-    /// the one env! built in.
-    #[test]
-    fn built_from_this_tree() {
-        let now = sources_hash(std::path::Path::new("../..")).to_string();
-        assert_eq!(env!("KERNOOK_SOURCES"), now, "the kernel embedded is stale");
-    }
 }

@@ -10,7 +10,8 @@ edition.workspace = true
 # features/, nook's own (images' files and layers, live environments,
 # forks, memory, the network); repo/, the repository's checks (docs,
 # size). src/ is what they share, and what the benchmark harness takes its images and the
-# repo's root from; build.rs builds the test programs.
+# repo's root from; build.rs finds the test programs (cargo builds them,
+# an artifact dependency).
 [lib]
 path = "src/lib.rs"
 test = false
@@ -61,6 +62,9 @@ serde_json = "1.0.154"
 kernook-host = { path = "../crates/host" }
 kernook-abi.workspace = true
 kernook-image = { workspace = true, features = ["std"] }
+
+[build-dependencies]
+kernook-syscall-programs = { path = "syscalls/programs", artifact = "bin", target = "x86_64-unknown-none" }
 
 [dev-dependencies]
 libc = "0.2"

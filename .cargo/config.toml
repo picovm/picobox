@@ -1,0 +1,16 @@
+[unstable]
+# crates/host and tests depend on the kernel and the guest programs as
+# binaries built for bare metal, so cargo tracks them as any other unit.
+bindeps = true
+
+# The parallel front end: a clean build 18% faster, a kernel edit 1 s
+# (measured). Its threads take the jobserver's tokens.
+[build]
+rustflags = ["-Zthreads=8"]
+
+# The kernel and the test programs run where they are linked, with nothing
+# to apply relocations, so their code needn't be position-independent (the
+# target's default), which costs size and GOT loads; rustc then links them
+# non-PIE too. (A target's flags replace [build]'s.)
+[target.x86_64-unknown-none]
+rustflags = ["-Crelocation-model=static", "-Zthreads=8"]

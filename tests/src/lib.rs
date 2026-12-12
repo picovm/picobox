@@ -251,7 +251,7 @@ pub const PINNED_CPUID: &str = "\
     xcr0: 0x7\n";
 
 /// A test program of tests/syscalls/programs/src/bin (files, threads, ...): its path.
-/// build.rs builds them, for the bare-metal target.
+/// Cargo builds them for the bare-metal target; build.rs links them by name.
 pub fn guest(name: &str) -> PathBuf {
     PathBuf::from(env!("KERNOOK_GUEST")).join(name)
 }

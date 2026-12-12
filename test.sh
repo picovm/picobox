@@ -85,7 +85,9 @@ trap 'exit 143' TERM
 # wait on each other's lock (cargo's is per profile: release's and
 # debug's builds go at once). The host's crates, then the guest's: the
 # kernel and the test programs build for bare metal (x86_64-unknown-none),
-# which one cargo can't give some crates and not others.
+# which one cargo can't give some crates and not others. (The first builds
+# them too, as artifact dependencies, through clippy's driver: a kernel
+# and test programs of its own, in target/clippy.)
 lints() {
 	cargo clippy --target-dir target/clippy --release --all-targets -- -D warnings &&
 		cargo clippy --target-dir target/clippy -p kernook-kernel -p kernook-syscall-programs \

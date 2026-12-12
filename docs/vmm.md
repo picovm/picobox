@@ -130,8 +130,8 @@ end, summed, could wrap past 2^64 to 0 and pass the bound). The sites:
 | `walk` (profiling) | rip, rsp, rbp, and the frames they chain | each word within the kernel's image and stack, below BOOT |
 
 `crates/vmm/fuzz` is a cargo-fuzz target (libFuzzer, under
-AddressSanitizer, on nightly, outside the workspace: `cargo +nightly
-fuzz run calls` in crates/vmm) that makes bytes all a guest hands the
+AddressSanitizer, outside the workspace, on the tree's pinned nightly:
+`cargo fuzz run calls` in crates/vmm) that makes bytes all a guest hands the
 VMM but the exit's kind, with no KVM (`crates/vmm/tests/fuzz`): a
 `Guest` of 2 MiB of RAM, a page no one may touch past it, and steps,
 each a hypercall (the port write's bytes, then bytes written at
