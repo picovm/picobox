@@ -25,12 +25,13 @@ fn docs() -> Vec<(PathBuf, String)> {
         .collect()
 }
 
-/// Files under `dir`, recursively, but for build output and data.
+/// Files under `dir`, recursively, but for build output, data, and the
+/// related-work notes, which name no source files.
 fn files(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
         let name = path.file_name().unwrap().to_string_lossy();
-        if name.starts_with('.') || ["target", "data", "related"].contains(&&*name) {
+        if name.starts_with('.') || ["target", "data", "related", "paper"].contains(&&*name) {
             continue;
         }
         if path.is_dir() {
