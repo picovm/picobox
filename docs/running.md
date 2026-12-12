@@ -786,6 +786,15 @@ screen), and `-e VNC_PASSWORD=none`, which starts x11vnc with no
 password (`-nopw`) instead of waiting for one; but every guest listener
 at `--addr` is on the host's loopback, and this host has several local
 users, so a desktop without a password is open to every one of them.
+The desktops' Firefox reaches the internet as it starts, unless told
+not to: its background services (telemetry, updates, safe browsing)
+resolve names at the image's resolver (8.8.8.8) and fetch over TLS,
+24 MB in a two-minute session (E2, 2026-11-17, a recording discarded
+for it). A measured session first points the guest's DNS at its own
+loopback, where nothing answers (`echo nameserver 127.0.0.1 >
+/etc/resolv.conf` before start.sh), and sets Firefox's proxy to
+127.0.0.1 with DNS prefetch off, as
+/mnt/pmem/kernook-build/e2-desktop-2026-11-17/guest.sh does.
 A screenshot is taken in the guest and copied out:
 `pbox exec <name> sh -c 'xwd -root -display :1 | xwdtopnm | pnmtopng > /tmp/shot.png'`
 (desktop-ubuntu's netpbm), then `pbox exec <name> cat /tmp/shot.png > shot.png`;
