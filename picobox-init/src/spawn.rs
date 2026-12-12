@@ -6,7 +6,7 @@ use crate::sys::*;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::ioctl::TIOCSCTTY;
-use picobox_guest::*;
+use picobox_init::*;
 
 /// How a command's process is made: vfork's, which copies nothing and
 /// runs until its exec, or fork's (measured both).

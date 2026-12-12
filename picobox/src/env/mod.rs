@@ -1,5 +1,5 @@
 //! Live environments, as `docker run -d` / `docker exec` make them: our
-//! init serves them (picobox-guest, `Run::serve`), running the image's
+//! init serves them (picobox-init, `Run::serve`), running the image's
 //! command in the background, then each command
 //! that comes on CONTROL, one at a time, its output and errors going out
 //! on stdout and stderr and its exit code back on CONTROL, out of band.

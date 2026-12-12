@@ -86,8 +86,8 @@ pub type Result<T> = core::result::Result<T, u32>;
 
 // ## Boot and the syscalls
 
-/// Our init (picobox-guest), a file of our layer over every image.
-const INIT: &[u8] = b"/pbox-guest";
+/// Our init (picobox-init), a file of our layer over every image.
+const INIT: &[u8] = b"/pbox-init";
 
 extern "C" fn kmain() -> ! {
     arch::init();

@@ -1,4 +1,4 @@
-//! Our init, /pbox-guest (docs/running.md, "init"): pid 1, which the
+//! Our init, /pbox-init (docs/running.md, "init"): pid 1, which the
 //! kernel boots with no arguments. Its fds: 0 CONTROL, the host's messages
 //! in and its own out (lib.rs), close-on-exec, which no other process can
 //! open (the kernel's /proc refuses it); 1 and 2 the stdout and stderr
@@ -13,7 +13,7 @@
 //! Orphans are reaped. Its parts: here the start (the directory, then the
 //! foreground's exec or the background's serving), serve.rs the
 //! background's loop, spawn.rs a command's process, sys.rs the syscalls,
-//! dump.rs the tool a command runs it as (`/pbox-guest dump ...`).
+//! dump.rs the tool a command runs it as (`/pbox-init dump ...`).
 
 #![no_std]
 #![no_main]
@@ -27,7 +27,7 @@ use core::arch::naked_asm;
 use core::mem::MaybeUninit;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
-use picobox_guest::*;
+use picobox_init::*;
 use serve::serve;
 use spawn::{DEFAULTS, DEFAULTS_ROOM, defaults, exec_down_path, parse};
 use sys::*;

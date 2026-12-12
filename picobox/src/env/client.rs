@@ -6,7 +6,7 @@ use super::protocol::{self, Ask, MOST_STDIN, Reply, message, read_message};
 use super::server::readable;
 use super::start::private_file;
 use crate::checkpoint;
-use picobox_guest::{HEAD, STDIN, head};
+use picobox_init::{HEAD, STDIN, head};
 use std::fs;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};

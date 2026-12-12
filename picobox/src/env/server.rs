@@ -9,7 +9,7 @@ use crate::checkpoint;
 use crate::journal::Record;
 use crate::respond::{AfterBranch, Input, Live, Net, Source, epoll_of};
 use picobox_abi::Channel;
-use picobox_guest::{HEAD, SIGNAL, STDIN};
+use picobox_init::{HEAD, SIGNAL, STDIN};
 use picobox_vmm::{Ran, Vm};
 use std::error::Error;
 use std::fs::File;

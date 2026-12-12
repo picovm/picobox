@@ -145,12 +145,12 @@ at about 500 sockets. A client the server can't accept (out of fds at
 the hard limit) waits while the guest runs on, not ending the
 environment.
 
-Our init serves the commands (`picobox-guest`: `main.rs` its
+Our init serves the commands (`picobox-init`: `main.rs` its
 start, `serve.rs` the background's loop, `spawn.rs` a command's
 process and the default variables, `sys.rs` its syscalls, `dump.rs`
 its tool mode, below in "An image of an environment"): a small static
 program of ours (`picobox::INIT`, built for the bare-metal target as
-the kernel is), a file of our layer over every image, `/pbox-guest`
+the kernel is), a file of our layer over every image, `/pbox-init`
 (`images.md`; an image's own is hidden), which the kernel boots as pid
 1 with no arguments (as `ps` and /proc/1/cmdline show it; an orphan's
 new parent, which it reaps). Every boot pays for init, about 30k guest
@@ -165,7 +165,7 @@ CONTROL (channel 0), close-on-exec, and 1 and 2 stdout and stderr;
 CONTROL. CONTROL carries **the exec protocol** (the third of
 `design.md`'s three interfaces) both ways, the host's messages in and
 init's out (a type byte, a u32 length, the payload;
-`picobox-guest/src/lib.rs`). The host's first, the boot block's, is the
+`picobox-init/src/lib.rs`). The host's first, the boot block's, is the
 entrypoint's `EXEC`: its flags (`BACKGROUND` for `pbox run -d`,
 `Run::serve`; none for `pbox run`), then the run's own command, its
 environment (the image's Config Env with `-e`'s) and its directory.
@@ -685,10 +685,10 @@ a large journal); what comes out is output, not kept.
 
 ## An image of an environment, and copies out (`Env::image`, `pbox image`; `Env::cp`, `pbox cp`: `picobox/src/env/dump.rs`)
 
-Both run our init's tool mode, `/pbox-guest dump [--changed] <path>`,
+Both run our init's tool mode, `/pbox-init dump [--changed] <path>`,
 as an ordinary command (an EXEC), which writes a tar of the path on its
 stdout (its format: "The dump's
-format"; `picobox-guest/src/dump.rs`: init sees its arguments, where as
+format"; `picobox-init/src/dump.rs`: init sees its arguments, where as
 pid 1 it has its name alone). Without `--changed`, everything; with it,
 only what lacks statx's NODUMP, what the run made or changed
 (`files.md`). Its entries are named by their paths without the leading

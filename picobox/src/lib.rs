@@ -40,10 +40,10 @@ const KERNEL_SYMTAB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/picobox-k
 const KERNEL_STRTAB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/picobox-kernel.strtab"));
 /// KERNEL's digest (build.rs): what a samples file is checked by.
 pub const KERNEL_DIGEST: &str = env!("PICOBOX_KERNEL_DIGEST");
-/// Our init (picobox-guest), built for its own target, as the kernel is: a
-/// file of our layer (`import::ours`, /pbox-guest), which the kernel
+/// Our init (picobox-init), built for its own target, as the kernel is: a
+/// file of our layer (`import::ours`, /pbox-init), which the kernel
 /// boots as pid 1.
-pub const INIT: &[u8] = include_bytes!(env!("CARGO_BIN_FILE_PICOBOX_GUEST"));
+pub const INIT: &[u8] = include_bytes!(env!("CARGO_BIN_FILE_PICOBOX_INIT"));
 /// INIT's file in our layer, zeros after it: one length whatever its bytes,
 /// so our layer's changeset, and so every image's metadata, stay the same as
 /// init changes, and only our layer's blocks are kept per init
@@ -98,7 +98,7 @@ impl Run {
     /// The boot block that starts this run, on an image whose metadata is
     /// at `meta` (past its layers), the kernel logging as `log` says.
     pub fn boot_block(&self, meta: u64, console: bool) -> Vec<u8> {
-        let flags = if self.serve { picobox_guest::BACKGROUND } else { 0 };
+        let flags = if self.serve { picobox_init::BACKGROUND } else { 0 };
         let entry = exec_message(flags, &self.cwd, &self.cmd, &self.env);
         let head = Boot {
             meta,
@@ -112,7 +112,7 @@ impl Run {
     }
 }
 
-/// An EXEC for our init (picobox-guest's): its `flags`, then a command's
+/// An EXEC for our init (picobox-init's): its `flags`, then a command's
 /// payload, its directory `cwd`, `argv`, and its variables `env`.
 pub fn exec_message(flags: u8, cwd: &str, argv: &[String], env: &[String]) -> Vec<u8> {
     let mut strings = Vec::new();
@@ -121,8 +121,8 @@ pub fn exec_message(flags: u8, cwd: &str, argv: &[String], env: &[String]) -> Ve
         strings.push(0);
     }
     let counts = [argv.len(), env.len()].map(|n| (n as u32).to_le_bytes());
-    let len = picobox_guest::FLAGS + picobox_guest::COUNTS + strings.len();
-    let head = picobox_guest::head(picobox_guest::EXEC, len);
+    let len = picobox_init::FLAGS + picobox_init::COUNTS + strings.len();
+    let head = picobox_init::head(picobox_init::EXEC, len);
     [&head[..], &[flags], counts.as_flattened(), &strings].concat()
 }
 

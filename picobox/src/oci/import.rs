@@ -179,7 +179,7 @@ const FD_LINKS: [(&str, &str); 4] = [
 /// and names go to docker's fallback resolvers, Google's, which are
 /// public, so the VMM's policy needs no exception for them. And sysfs's
 /// lists of CPUs (`ETC`), beside what an image has under /sys. And our init,
-/// /pbox-guest (`INIT`, padded to `INIT_ROOM`), which the kernel boots:
+/// /pbox-init (`INIT`, padded to `INIT_ROOM`), which the kernel boots:
 /// an image's own is hidden by it.
 pub fn ours(out: &mut File) -> io::Result<Changeset> {
     let mut builder = Builder::new(BufWriter::new(out))?;
@@ -203,7 +203,7 @@ pub fn ours(out: &mut File) -> io::Result<Changeset> {
     }
     let zeros = io::repeat(0).take((crate::INIT_ROOM - crate::INIT.len()) as u64);
     let kind = builder.file(crate::INIT.chain(zeros))?;
-    builder.insert("pbox-guest", Node::new(kind, 0o555));
+    builder.insert("pbox-init", Node::new(kind, 0o555));
     builder.finish()
 }
 
@@ -603,7 +603,7 @@ mod tests {
         let bytes = |v: &View| v.0.iter().map(|l| l.to_vec()).collect::<Vec<_>>();
         assert!(bytes(&img) == bytes(&again), "converting twice gives different layers");
         assert!(*img.1 == *again.1, "writing the metadata twice gives different metadata");
-        let root = ["bin", "dev", "etc", "opaque", "pbox-guest", "proc", "sys"]; // and ours
+        let root = ["bin", "dev", "etc", "opaque", "pbox-init", "proc", "sys"]; // and ours
         assert_eq!(img.names(&[]), root);
         assert_eq!(img.names(&["bin"]), ["big", "busybox", "ls", "sh"]);
         assert_eq!(img.names(&["etc"]), ["hosts", "passwd", "resolv.conf"]); // and docker's
@@ -674,7 +674,7 @@ mod tests {
             file(t, "r/new", b"new");
         });
         let img = build("types", GZIP, &[lower, upper]).unwrap();
-        let root = ["dev", "etc", "p", "pbox-guest", "proc", "q", "r", "sys"]; // ours: all but p, q, r
+        let root = ["dev", "etc", "p", "pbox-init", "proc", "q", "r", "sys"]; // ours: all but p, q, r
         assert_eq!(img.names(&[]), root);
         assert_eq!(img.data(&["p"]), b"a file");
         assert_eq!(img.names(&["q"]), ["z"]);
@@ -934,17 +934,17 @@ mod tests {
         assert_eq!(own.data(&["etc", "resolv.conf"]), b"nameserver 8.8.8.8\nnameserver 8.8.4.4\n");
     }
 
-    /// Our init is /pbox-guest in every image, in place of the image's
+    /// Our init is /pbox-init in every image, in place of the image's
     /// own, a file or a directory: INIT, then zeros to INIT_ROOM.
     #[test]
     fn our_init_over_the_image() {
         let mut ours = crate::INIT.to_vec();
         ours.resize(crate::INIT_ROOM, 0);
-        let a_file = tar_layer(|t| file(t, "pbox-guest", b"own"));
-        let a_dir = tar_layer(|t| file(t, "pbox-guest/own", b"own"));
+        let a_file = tar_layer(|t| file(t, "pbox-init", b"own"));
+        let a_dir = tar_layer(|t| file(t, "pbox-init/own", b"own"));
         for (name, layer) in [("init-file", a_file), ("init-dir", a_dir)] {
             let img = build(name, GZIP, &[layer]).unwrap();
-            assert_eq!(img.data(&["pbox-guest"]), ours, "{name}");
+            assert_eq!(img.data(&["pbox-init"]), ours, "{name}");
         }
     }
 

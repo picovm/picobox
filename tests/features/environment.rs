@@ -223,7 +223,7 @@ fn stdin(bytes: &[u8]) -> Vec<u8> {
     [head(b'i', bytes.len()), bytes.to_vec()].concat()
 }
 
-/// A message's head (picobox-guest's): its type (b'i', STDIN), its
+/// A message's head (picobox-init's): its type (b'i', STDIN), its
 /// length.
 fn head(kind: u8, len: usize) -> Vec<u8> {
     [&[kind][..], &(len as u32).to_le_bytes()].concat()
@@ -671,7 +671,7 @@ fn output(env: &Env, argv: &[&str]) -> Vec<u8> {
     out
 }
 
-/// `/pbox-guest dump <path>`, run as a command, writes a tar of
+/// `/pbox-init dump <path>`, run as a command, writes a tar of
 /// the tree whole, which GNU tar and Python's tarfile read alike: modes,
 /// owners and times, a hard link, symlinks, a fifo, an empty directory,
 /// a file past the dump's 64 KiB buffer, a name and a link past ustar's
@@ -800,9 +800,9 @@ const TARFILE: &str = "import sys, tarfile
 for m in sorted(tarfile.open(sys.argv[1]), key=lambda m: m.name):
     print(m.name, m.type.decode(), oct(m.mode), m.uid, m.gid, m.size, m.linkname)";
 
-/// `/pbox-guest dump` of `args`: its output, its errors, and its code.
+/// `/pbox-init dump` of `args`: its output, its errors, and its code.
 fn dumped(env: &Env, args: &[&str]) -> (Vec<u8>, Vec<u8>, i32) {
-    let mut argv = vec!["/pbox-guest".to_owned(), "dump".to_owned()];
+    let mut argv = vec!["/pbox-init".to_owned(), "dump".to_owned()];
     argv.extend(args.iter().map(|a| a.to_string()));
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let (code, _) =

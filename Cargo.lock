@@ -329,8 +329,8 @@ dependencies = [
  "libc",
  "linux-raw-sys",
  "picobox-abi",
- "picobox-guest",
  "picobox-image",
+ "picobox-init",
  "picobox-kernel",
  "picobox-vmm",
  "ring",
@@ -375,18 +375,18 @@ dependencies = [
 ]
 
 [[package]]
-name = "picobox-guest"
-version = "0.1.0"
-dependencies = [
- "linux-raw-sys",
-]
-
-[[package]]
 name = "picobox-image"
 version = "0.1.0"
 dependencies = [
  "picobox-abi",
  "serde",
+]
+
+[[package]]
+name = "picobox-init"
+version = "0.1.0"
+dependencies = [
+ "linux-raw-sys",
 ]
 
 [[package]]

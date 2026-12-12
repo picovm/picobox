@@ -43,7 +43,7 @@ environment and directory, the wall clock at boot, the random seed, and
 RAM's size, and whether the kernel writes its console, written by `Run::boot_block`:
 abi's `Boot` head, where the image's metadata is among it, then
 CONTROL's first message, the entrypoint's EXEC (its flags, then the
-command, its environment and directory, `picobox-guest`), by abi's `boot_block`; init searches `PATH`, in the
+command, its environment and directory, `picobox-init`), by abi's `boot_block`; init searches `PATH`, in the
 guest; the kernel reads it back with abi's `read_boot` before its first call, which writes over it), and the image's files: its
 layers, then its metadata, as `Image` (each file's fd and length, and
 where guest memory's 4 KiB pages end, which the host works out from

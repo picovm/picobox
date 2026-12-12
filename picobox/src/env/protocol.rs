@@ -1,8 +1,8 @@
 //! The VM API's wire format, the API socket's: messages as our init's
-//! are (picobox-guest: a type byte, a u32 length, then the payload,
+//! are (picobox-init: a type byte, a u32 length, then the payload,
 //! little-endian), an ask's type an `Ask`, a reply's a `Reply`.
 
-use picobox_guest::{EXEC, HEAD, TERMINAL, head};
+use picobox_init::{EXEC, HEAD, TERMINAL, head};
 use std::io::{self, Read};
 
 /// A command's ask: init's EXEC message (the directory, empty for the

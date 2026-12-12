@@ -49,7 +49,7 @@ Three interfaces cross the boundaries, each named for what it is:
   socket, for branch, snapshot, checkpoint, stop, and exec
   (`picobox::env`, `running.md`);
 - **the exec protocol**: the server to our init, on CONTROL, for what
-  runs (`picobox-guest`, `running.md`).
+  runs (`picobox-init`, `running.md`).
 
 The VM API and the exec protocol share one message format (a type
 byte, a u32 length, the payload), and an exec's messages go through the

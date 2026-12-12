@@ -38,11 +38,11 @@ codegen-units = 1
 # its debug information, it outgrew the 512 KiB boot block that once
 # carried it. Its release is built for speed (22,872 bytes with a later change's
 # dump; at size 14,840, but startup +0.70%).
-[profile.dev.package.picobox-guest]
+[profile.dev.package.picobox-init]
 opt-level = "s"
 debug = false
 strip = true
-[profile.release.package.picobox-guest]
+[profile.release.package.picobox-init]
 strip = true
 
 [profile.release]

@@ -236,8 +236,8 @@ pub(crate) fn header(bytes: &[u8]) -> Result<(Header, Option<Parent>), Box<dyn E
         return Err("not a journal".into());
     }
     let (boot, control) = read_boot(block);
-    let (&flags, payload) = control[picobox_guest::HEAD..].split_first().ok_or("not a journal")?;
-    let (argc, envc, strings) = picobox_guest::command(payload);
+    let (&flags, payload) = control[picobox_init::HEAD..].split_first().ok_or("not a journal")?;
+    let (argc, envc, strings) = picobox_init::command(payload);
     let mut strings = strings.split(|&b| b == 0).map(|s| String::from_utf8(s.to_vec()));
     let mut take = |n| strings.by_ref().take(n).collect::<Result<Vec<_>, _>>();
     let cwd = take(1)?.concat();
@@ -248,7 +248,7 @@ pub(crate) fn header(bytes: &[u8]) -> Result<(Header, Option<Parent>), Box<dyn E
         boot_time_ns: boot.boot_time_ns,
         seed: boot.seed,
         ram: boot.ram,
-        serve: flags & picobox_guest::BACKGROUND != 0,
+        serve: flags & picobox_init::BACKGROUND != 0,
     };
     let after = &block[size_of::<Boot>() + control.len()..];
     let name = String::from_utf8(after.strip_suffix(&[0]).ok_or("not a journal")?.to_vec())?;

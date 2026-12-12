@@ -1,9 +1,9 @@
 [package]
-name = "picobox-guest"
+name = "picobox-init"
 version.workspace = true
 edition.workspace = true
 
-# The guest's init, /pbox-guest (docs/running.md, "init"): a static
+# The guest's init, /pbox-init (docs/running.md, "init"): a static
 # program built for the bare-metal target, as the test programs are, which
 # picobox embeds (its Cargo.toml's artifact dependency) as a file of our
 # layer, and the kernel boots as pid 1. Its library is the control

@@ -1,4 +1,4 @@
-//! What init's tool mode, `/pbox-guest dump [--changed] <path>` (a tar
+//! What init's tool mode, `/pbox-init dump [--changed] <path>` (a tar
 //! of the path on stdout), gives the host: an image of an
 //! environment's changes (`Env::image`, `pbox image`; a RUN's layer, `pbox
 //! build`'s, by `Env::changes_then_stop`), and a copy of its files
@@ -16,7 +16,7 @@ use std::path::{Component, Path, PathBuf};
 
 /// Init's tool, as a command: `dump`'s argv with `args`.
 fn dump(args: &[&str]) -> Vec<String> {
-    ["/pbox-guest", "dump"].iter().chain(args).map(|s| s.to_string()).collect()
+    ["/pbox-init", "dump"].iter().chain(args).map(|s| s.to_string()).collect()
 }
 
 impl Env {

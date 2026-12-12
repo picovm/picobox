@@ -49,7 +49,7 @@ impl Config {
 }
 
 /// The config of manifest `hex`, `/` its directory if it names none (init
-/// fills in the variables Docker's defaults give: picobox-guest's `defaults`).
+/// fills in the variables Docker's defaults give: picobox-init's `defaults`).
 pub fn config(data: &Path, hex: &str) -> Result<Config, Box<dyn Error>> {
     let json = |hex: &str| -> Result<Value, Box<dyn Error>> {
         Ok(serde_json::from_slice(&fs::read(blob(data, hex))?)?)

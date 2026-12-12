@@ -7,7 +7,7 @@ use crate::sys::*;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::ioctl::TIOCGPTN;
-use picobox_guest::*;
+use picobox_init::*;
 
 /// The command running: its pid, its stdin's pipe while it is open (a
 /// TERMINAL's: its terminal's master, a dup of it), the STDIN message on
