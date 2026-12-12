@@ -181,7 +181,7 @@ impl<W: Write + Seek> Builder<W> {
         // on a page boundary.
         let end = pad(&mut out, end)?;
 
-        // Lay out entries breadth-first, so that each directory's children
+        // Lay out dentries breadth-first, so that each directory's children
         // are contiguous; within a directory they are sorted by name, since
         // the map is sorted by path and they share the prefix.
         let mut children: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
@@ -208,7 +208,7 @@ impl<W: Write + Seek> Builder<W> {
                 && let Some(&ino) = inodes.get(&b.id)
             {
                 t.inodes[ino as usize].nlink += 1;
-                t.entry(name, ino);
+                t.dentry(name, ino);
                 continue;
             }
             let (ty, size, off) = match &node.kind {
@@ -226,7 +226,7 @@ impl<W: Write + Seek> Builder<W> {
             if let Kind::File(b) = node.kind {
                 inodes.insert(b.id, ino);
             }
-            t.entry(name, ino);
+            t.dentry(name, ino);
         }
         t.write(&mut out)?;
         out.seek(SeekFrom::Start(0))?;

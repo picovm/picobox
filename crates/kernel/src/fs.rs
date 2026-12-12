@@ -110,7 +110,7 @@ impl Dir {
 
     /// Its names in order, after `after` (`inode` is its node's): each
     /// one's name, inode, and type, mode's `S_IFMT` bits (an image name's
-    /// from its entry, making no node).
+    /// from its dentry, making no node).
     pub fn list<'a>(
         &'a self,
         inode: &Inode,
@@ -305,7 +305,7 @@ pub fn init(index: Index<'static>) {
     // The index's inodes are inodes 1 on (`from_image`); then the kernel's.
     *NEXT_INO.get() = index.inodes.len() as u64;
     *NODES.get() = alloc::vec![None; index.inodes.len()];
-    *ROOT.get() = Some(from_image(index.entries[0].ino, Weak::new()));
+    *ROOT.get() = Some(from_image(index.dentries[0].ino, Weak::new()));
 }
 
 /// Where a symlink points.

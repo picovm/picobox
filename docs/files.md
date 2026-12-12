@@ -45,13 +45,13 @@ goes (a directory, its one name): a name not looked up yet holds no
 node, so a node made twice would free its pages twice, and a hard link's
 names, one inode, find one node. A lookup tries the added names, then
 binary-searches the index's children (the last position found first,
-`hint`), comparing each entry's first eight name bytes (`index::key`,
-kept in the entry, bbtree's inline keys) before the name, and goes from
-the entry's inode to its node in the table, made there if it isn't (an
+`hint`), comparing each dentry's first eight name bytes (`index::key`,
+kept in the dentry, bbtree's inline keys) before the name, and goes from
+the dentry's inode to its node in the table, made there if it isn't (an
 image symlink's target borrowed from the index, not copied). A directory
 lists in order of name, the same everywhere: `getdents64` merges the
 index's children with the map, giving inode and type from the index's
-entry for an image name (reading no inode, making no node), and goes on
+dentry for an image name (reading no inode, making no node), and goes on
 after the last name it gave (`DirCursor`; from the start, counting, at a
 position sought to), so entries removed meanwhile (`rm -r` deleting as
 it reads) don't make it skip others, and a name added meanwhile is
@@ -251,7 +251,7 @@ says which is next; the measurements are kept elsewhere.
 user and the design review, 2026-11-11). Every inode is its lower part
 plus an upper delta, whatever its kind. The lower part is what the
 index's `Inode` names by `off` and `size` (a file's extent, a
-directory's range of entries, a symlink's target), empty for an inode
+directory's range of dentries, a symlink's target), empty for an inode
 the run made; the delta is a file's own copy (a lower file is copied
 whole on its first write: it is then all upper), a directory's changed
 names, a symlink's new target. The lower layer keeps two invariants the kernel's speed rests on:
@@ -334,9 +334,9 @@ Considered and not taken (so not proposed again without a new reason):
   needs a copy) for about 6% of an image's bytes. Reopened only if most
   of a start's page faults are first touches of small files; then files
   ordered by directory within a layer, which keeps L1 and L2.
-- **A directory's parent and an inode's entry position in the index**
+- **A directory's parent and an inode's dentry position in the index**
   (`Inode._pad` is free): with directory nodes kept (I4), `..` is the
-  node's parent and the entry position is the node's; the index would
+  node's parent and the dentry position is the node's; the index would
   need it only for (3b).
 
 - **Done as experiments, not adopted:** step 2, directories naming
@@ -348,7 +348,7 @@ Considered and not taken (so not proposed again without a new reason):
 - **One `Inode`, the index's and the node's:** the format's `Inode`
   holds mode, uid, and gid inline, mtime in ns (the importer multiplies
   tar's whole seconds: the `tar` crate ignores PAX's fraction), and each
-  entry its inode's type (4b5e470); and the node holds it whole, no
+  dentry its inode's type (4b5e470); and the node holds it whole, no
   field dead (`Files` above), a file's `size` its length.
 - **(3), stat without a node:** stat, lstat, statx, access, and
   readlink of an unchanged image name make no node: a lookup yields an
@@ -364,15 +364,15 @@ Considered and not taken (so not proposed again without a new reason):
   over django's image holds 8.8 MiB of nodes today.
 - **(3b), dropped** (through the design review, 2026-11-11):
   no node for an open unchanged file either. As proposed, an open file
-  is (ino, its name as parent and entry position, position, flags), only
+  is (ino, its name as parent and dentry position, position, flags), only
   changed or new inodes in memory, by inode number (the `Inode`, the
   guest's pages, a directory's changes, an open count by hand), checked
-  before the index, and a directory's parent and entry position kept in
+  before the index, and a directory's parent and dentry position kept in
   its index inode for `..`, getcwd, and /proc/self/fd. After (3) only
   opened files make nodes, about 1 MB per 10,000 opens (a node is about
   175 guest instructions to make), against a table by inode number that
   lost twice (step 2: startup +4.9% to +23.8%), lifetimes by hand, and an
-  OpenFile by entry position. If density shows node memory matters: once
+  OpenFile by dentry position. If density shows node memory matters: once
   image pages are immutable (the guest copying an image page on its
   first write), an unchanged node is a cache to drop and remake, with no
   table.

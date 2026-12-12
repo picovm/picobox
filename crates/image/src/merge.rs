@@ -96,26 +96,26 @@ pub fn root(layers: &[Index]) -> Merged {
 /// layer down to one that hides what is below it. `each` gets them in
 /// order of name.
 pub fn merge<'a>(layers: &[Index<'a>], sources: &[At], mut each: impl FnMut(&'a [u8], Merged)) {
-    let entries = |(layer, dir): At| {
+    let dentries = |(layer, dir): At| {
         let index = layers[layer];
-        let entries = index.children(&index.inodes[dir as usize]).iter();
-        entries.map(move |e| {
+        let dentries = index.children(&index.inodes[dir as usize]).iter();
+        dentries.map(move |e| {
             let at = (layer, e.ino);
             (index.name(e), Merged::new(at, inode(layers, at).mode))
         })
     };
     if let &[dir] = sources {
-        // Most directories are in one layer: its entries, as they are.
-        for (name, m) in entries(dir).filter(|(_, m)| !m.is_whiteout()) {
+        // Most directories are in one layer: its dentries, as they are.
+        for (name, m) in dentries(dir).filter(|(_, m)| !m.is_whiteout()) {
             each(name, m);
         }
         return;
     }
-    // Each layer's entries are sorted: merged in one pass a layer, newest
+    // Each layer's dentries are sorted: merged in one pass a layer, newest
     // first, whiteouts kept until the end to hide names below them.
     let mut merged: Vec<(&[u8], Merged)> = Vec::new();
     for &dir in sources {
-        let mut lower = entries(dir).peekable();
+        let mut lower = dentries(dir).peekable();
         let mut upper = core::mem::take(&mut merged).into_iter().peekable();
         merged.reserve(upper.len() + lower.len());
         loop {
@@ -172,7 +172,7 @@ pub fn write_index(layers: &[impl Deref<Target = [u8]>], mut out: impl Write) ->
     for (i, &(name, ref m)) in tree.iter().enumerate() {
         if let Some(&ino) = inodes.get(&m.at) {
             t.inodes[ino as usize].nlink += 1;
-            t.entry(name, ino);
+            t.dentry(name, ino);
             continue;
         }
         let (own, shown) = (inode(&layers, m.at), inode(&layers, m.shown));
@@ -188,7 +188,7 @@ pub fn write_index(layers: &[impl Deref<Target = [u8]>], mut out: impl Write) ->
         let mode = shown.mode & !(OPAQUE | IMPLIED);
         let ino = t.inode(Inode { mode, nlink, off, size, ..*shown });
         inodes.insert(m.at, ino);
-        t.entry(name, ino);
+        t.dentry(name, ino);
     }
     t.write(&mut out)?;
     out.flush()

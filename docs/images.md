@@ -101,16 +101,17 @@ links are within the layer). The index is the merged tree, breadth
 first, with no whiteouts or flags, in the format
 `crates/image/src/index.rs` describes, which the kernel reads where it
 is mapped, each part a slice of `repr(C)` structs cast from the bytes,
-no field decoded: directory entries apart from inodes, an entry (24
-bytes, a page holds 170) a name, its inode's place in the inodes, and
-its type (so a listing reads no inode), and an inode (40 bytes) mode,
-uid, gid, link count, mtime (in ns, as the kernel keeps it: tar's
+no field decoded: directory entries (dentries, `index::Dentry`) apart
+from inodes, a dentry (24 bytes, a page holds 170) a name, its inode's
+place in the inodes, and its type (so a listing reads no inode), and an
+inode (40 bytes) mode, uid, gid,
+link count, mtime (in ns, as the kernel keeps it: tar's
 seconds multiplied at import), size, and where the data is; so a hard
-link is two entries of one inode, its link count the names that show of
+link is two dentries of one inode, its link count the names that show of
 it (one an upper layer whites out is gone from it); an image past the
 index's `u32` counts and offsets fails its import (none has come near);
 and the names (and symlinks' targets) each stored once. A directory's
-children are contiguous and in order of name (each entry holds its
+children are contiguous and in order of name (each dentry holds its
 name's first eight bytes, `key`), so the kernel finds one name by binary
 search, comparing those before the name, and lists a directory in the
 same order everywhere (`files.md`); a directory's link count is counted

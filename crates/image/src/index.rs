@@ -5,8 +5,8 @@
 //!
 //! ```text
 //! Header
-//! entries   24 bytes each, names; entry 0 is the root directory
-//! inodes    40 bytes each, what the entries name
+//! dentries  24 bytes each, names; dentry 0 is the root directory
+//! inodes    40 bytes each, what the dentries name
 //! names     names and symlinks' targets, each once
 //! ```
 
@@ -17,17 +17,17 @@ use core::slice;
 /// At the index's start (a page boundary, so every part is aligned).
 #[repr(C)]
 pub struct Header {
-    pub entries: u32,
+    pub dentries: u32,
     pub inodes: u32,
     pub names: u32,
-    /// Padding, so that the entries' `u64`s are aligned.
+    /// Padding, so that the dentries' `u64`s are aligned.
     pub _pad: u32,
 }
 
 /// A name in a directory: 24 bytes, so a page holds 170.
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct Entry {
+pub struct Dentry {
     /// The name's first eight bytes, big-endian, zeros past its end
     /// (`key`): a search compares them before the name, which it reads
     /// only on a tie (bbtree's inline keys).
@@ -35,10 +35,10 @@ pub struct Entry {
     /// The name, in the names.
     pub name: u32,
     pub name_len: u32,
-    /// What it names, in the inodes: two entries of one inode are hard links.
+    /// What it names, in the inodes: two dentries of one inode are hard links.
     pub ino: u32,
     /// Its inode's type, the mode's `S_IFMT` bits, so that a listing
-    /// (getdents' `d_type`) reads entries and names alone.
+    /// (getdents' `d_type`) reads dentries and names alone.
     pub ty: u32,
 }
 
@@ -54,7 +54,7 @@ pub struct Inode {
     /// subdirectory.
     pub nlink: u32,
     /// A file's first page in the image's layers (a layer's: in the layer), a
-    /// symlink's target in the names, a directory's first child entry.
+    /// symlink's target in the names, a directory's first child dentry.
     pub off: u32,
     /// Padding made a field, so that writing the struct's bytes writes no
     /// uninitialized ones.
@@ -65,11 +65,11 @@ pub struct Inode {
     pub size: u64,
 }
 
-const _: () = assert!(size_of::<Entry>() == 24 && size_of::<Inode>() == 40);
+const _: () = assert!(size_of::<Dentry>() == 24 && size_of::<Inode>() == 40);
 
 #[derive(Clone, Copy)]
 pub struct Index<'a> {
-    pub entries: &'a [Entry],
+    pub dentries: &'a [Dentry],
     pub inodes: &'a [Inode],
     names: &'a [u8],
     /// Its length in bytes.
@@ -80,7 +80,7 @@ impl Header {
     /// The length of the index it heads.
     fn len(&self) -> usize {
         size_of::<Header>()
-            + self.entries as usize * size_of::<Entry>()
+            + self.dentries as usize * size_of::<Dentry>()
             + self.inodes as usize * size_of::<Inode>()
             + self.names as usize
     }
@@ -93,7 +93,7 @@ impl Inode {
 }
 
 impl Index<'static> {
-    pub const EMPTY: Index<'static> = Index { entries: &[], inodes: &[], names: &[], len: 0 };
+    pub const EMPTY: Index<'static> = Index { dentries: &[], inodes: &[], names: &[], len: 0 };
 
     /// The index at `at`.
     ///
@@ -110,10 +110,10 @@ impl<'a> Index<'a> {
     pub fn new(bytes: &'a [u8]) -> Index<'a> {
         let mut rest = bytes;
         let h = &table::<Header>(&mut rest, 1)[0];
-        let entries = table(&mut rest, h.entries);
+        let dentries = table(&mut rest, h.dentries);
         let inodes = table(&mut rest, h.inodes);
         let names = table(&mut rest, h.names);
-        Index { entries, inodes, names, len: h.len() }
+        Index { dentries, inodes, names, len: h.len() }
     }
 
     /// Its length to its last page's end.
@@ -121,11 +121,11 @@ impl<'a> Index<'a> {
         self.len.next_multiple_of(crate::PAGE as usize)
     }
 
-    pub fn inode(&self, e: &Entry) -> &'a Inode {
+    pub fn inode(&self, e: &Dentry) -> &'a Inode {
         &self.inodes[e.ino as usize]
     }
 
-    pub fn name(&self, e: &Entry) -> &'a [u8] {
+    pub fn name(&self, e: &Dentry) -> &'a [u8] {
         &self.names[e.name as usize..][..e.name_len as usize]
     }
 
@@ -134,12 +134,12 @@ impl<'a> Index<'a> {
         &self.names[i.off as usize..][..i.size as usize]
     }
 
-    pub fn children(&self, dir: &Inode) -> &'a [Entry] {
-        &self.entries[dir.off as usize..][..dir.children()]
+    pub fn children(&self, dir: &Inode) -> &'a [Dentry] {
+        &self.dentries[dir.off as usize..][..dir.children()]
     }
 
     /// `dir`'s child `name`, by binary search.
-    pub fn find(&self, dir: &Inode, name: &[u8]) -> Option<&'a Entry> {
+    pub fn find(&self, dir: &Inode, name: &[u8]) -> Option<&'a Dentry> {
         Some(&self.children(dir)[self.search(dir, name).ok()?])
     }
 
@@ -157,7 +157,7 @@ impl<'a> Index<'a> {
 
     /// How `e` orders against `name`, whose `key` is `key`: two names of at
     /// most eight bytes with one key are the same, unread.
-    pub fn order(&self, e: &Entry, key: u64, name: &[u8]) -> Ordering {
+    pub fn order(&self, e: &Dentry, key: u64, name: &[u8]) -> Ordering {
         e.key.cmp(&key).then_with(|| match name.len() <= 8 && e.name_len <= 8 {
             true => Ordering::Equal,
             false => self.name(e).cmp(name),
@@ -187,7 +187,7 @@ pub fn key(name: &[u8]) -> u64 {
 #[cfg(feature = "std")]
 #[derive(Default)]
 pub(crate) struct Tables<'a> {
-    pub entries: std::vec::Vec<Entry>,
+    pub dentries: std::vec::Vec<Dentry>,
     pub inodes: std::vec::Vec<Inode>,
     names: std::vec::Vec<u8>,
     name_of: std::collections::HashMap<&'a [u8], u32>,
@@ -203,13 +203,13 @@ impl<'a> Tables<'a> {
         })
     }
 
-    /// An entry `name` for inode `ino`, which is added first: its type
+    /// A dentry `name` for inode `ino`, which is added first: its type
     /// comes from it.
-    pub fn entry(&mut self, name: &'a [u8], ino: u32) {
+    pub fn dentry(&mut self, name: &'a [u8], ino: u32) {
         let at = self.name(name);
         let ty = self.inodes[ino as usize].mode & crate::S_IFMT;
-        let entry = Entry { key: key(name), name: at, name_len: fits(name.len()), ino, ty };
-        self.entries.push(entry);
+        let dentry = Dentry { key: key(name), name: at, name_len: fits(name.len()), ino, ty };
+        self.dentries.push(dentry);
     }
 
     /// Add `inode`: where it is.
@@ -220,13 +220,13 @@ impl<'a> Tables<'a> {
 
     pub fn write(&self, out: &mut impl std::io::Write) -> std::io::Result<()> {
         let header = Header {
-            entries: fits(self.entries.len()),
+            dentries: fits(self.dentries.len()),
             inodes: fits(self.inodes.len()),
             names: fits(self.names.len()),
             _pad: 0,
         };
         out.write_all(as_bytes(slice::from_ref(&header)))?;
-        out.write_all(as_bytes(&self.entries))?;
+        out.write_all(as_bytes(&self.dentries))?;
         out.write_all(as_bytes(&self.inodes))?;
         out.write_all(&self.names)
     }
