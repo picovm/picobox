@@ -52,8 +52,8 @@ pub const COUNTS: usize = 8;
 pub const LEADING_STRINGS: usize = 2;
 
 /// A command's payload: its argv's and environment's counts, and its
-/// strings (the directory, the user, the arguments, the variables, each
-/// NUL-ended), the rest of the payload.
+/// strings (the directory, the user spec, the arguments, the variables,
+/// each NUL-ended), the rest of the payload.
 pub fn command(payload: &[u8]) -> (usize, usize, &[u8]) {
     let count = |i: usize| u32::from_le_bytes(payload[4 * i..][..4].try_into().unwrap()) as usize;
     (count(0), count(1), &payload[COUNTS..])

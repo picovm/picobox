@@ -6,7 +6,7 @@ use crate::stat::Count;
 use picobox_init::{EXEC, HEAD, head};
 use std::io::{self, Read};
 
-/// A command's ask: init's EXEC message (the directory and its user, each
+/// A command's ask: init's EXEC message (the directory and the user spec, each
 /// empty for the environment's; the arguments; the variables to add), which the server
 /// puts through to init as it is, as it does the STDIN messages after it
 /// on the connection (its stdin, at most `MOST_STDIN` bytes each, an empty

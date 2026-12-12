@@ -464,10 +464,9 @@ as a syscall's copy, the kernel's own memory, as the heap and page
 tables made outside a fault; a harness gives more with
 `-m`; a program's own page fault that finds RAM all used ends that
 process, as SIGKILL would, and logs why: pid 1's too, whose end is the
-run's, with no case of its own: such special cases can all go;
-and a shared mapping's page
-the file can't be given is the process's SIGBUS, as Linux's past a
-file's end), and so is every thread blocked for good. The speed of preparing an image
+run's, with no case of its own; and a shared mapping's page the file
+can't be given is the process's SIGBUS, as Linux's past a file's end),
+and so is every thread blocked for good. The speed of preparing an image
 (pull, convert) is not a goal.
 
 What the kernel assumes of the machine and the system it presents,
