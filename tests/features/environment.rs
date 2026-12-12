@@ -207,8 +207,8 @@ fn checkpoints() {
     assert_eq!(go_on(&from_file.env), original);
     let (mut input, mut output) = UnixStream::pair().unwrap();
     let writer = thread::spawn(move || {
-        snapshot.client.checkpoint(&mut output).unwrap();
-        snapshot.client.stop().unwrap();
+        snapshot.checkpoint(&mut output).unwrap();
+        snapshot.stop().unwrap();
     });
     let from_pipe = Served::restore(&served.dir, "pipe", &mut input);
     writer.join().unwrap();

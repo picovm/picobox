@@ -64,10 +64,10 @@ and no `head` run); after its output
 the script prints a random per-environment nonce and the exit code,
 which the host strips. The client side is `host::env`'s: an `Env`, a
 live environment's (`Env::open` finds only `<id>.sock`), runs commands
-(`exec`) and keeps snapshots of itself (`snapshot`, which gives a
-`Snapshot`, `<id>.snap`, below); either one's `client`, a `Client`
-(`Client::open` finds either by id), branches, checkpoints, and stops
-it: a request on its socket each. `nook exec`, `nook branch`,
+(`exec`) and keeps snapshots of itself (`snapshot`, which gives the
+snapshot's `Client`, `<id>.snap`, below); a `Client` (an `Env`'s
+`client`, or `Client::open`, which finds either by id) branches,
+checkpoints, and stops either: a request on its socket each. `nook exec`, `nook branch`,
 and the others are they, from the command line, so `nook exec` of a
 snapshot's id finds no environment. `exec` sends a command and its stdin, after their length (a client
 killed while writing leaves a request short of it, which the server
@@ -214,7 +214,7 @@ child, the snapshot, instead of resuming, keeps guest RAM and the image (shared 
 with the environment, which goes on) and the vCPU's state, and lets the
 KVM VM go (`Vm::snapshot`), so it holds no VM and runs nothing. It
 serves `<id>.snap` beside the environment's socket (`keep`), not a
-`.sock`, and its client is a `Snapshot`, which has no `exec` (it runs
+`.sock`, and its client is a `Client` alone, with no `exec` (it runs
 nothing; above). It
 answers three requests, each but the last in a child it forks, so the
 snapshot stays for the next:

@@ -490,7 +490,8 @@ pub fn random_hex(bytes: usize) -> io::Result<String> {
 
 /// A client of a live environment's server or a snapshot's, what `nook
 /// branch`, `nook checkpoint`, and `nook stop` take: a request on its
-/// socket, `<id>.sock` or `<id>.snap`.
+/// socket, `<id>.sock` or `<id>.snap`. A snapshot's is only this: it runs
+/// nothing.
 pub struct Client {
     pub socket: PathBuf,
 }
@@ -498,12 +499,6 @@ pub struct Client {
 /// A live environment (`<id>.sock`): it runs commands, and keeps
 /// snapshots of itself.
 pub struct Env {
-    pub client: Client,
-}
-
-/// A snapshot (`<id>.snap`): it runs nothing, but branches, checkpoints,
-/// and stops.
-pub struct Snapshot {
     pub client: Client,
 }
 
@@ -554,10 +549,9 @@ impl Env {
 
     /// A snapshot of the environment, between commands: it makes
     /// environments in this state (`Client::branch`).
-    pub fn snapshot(&self) -> io::Result<Snapshot> {
+    pub fn snapshot(&self) -> io::Result<Client> {
         let id = answered(ask(&self.client.socket, b"k")?, "the snapshot failed")?;
-        let socket = self.client.socket.with_file_name(format!("{id}.snap"));
-        Ok(Snapshot { client: Client { socket } })
+        Ok(Client { socket: self.client.socket.with_file_name(format!("{id}.snap")) })
     }
 }
 
