@@ -1,5 +1,5 @@
-//! Pseudo-terminals, as little as tmux needs (Terminal-Bench's
-//! headless-terminal; its harness's Terminus drives agents through tmux).
+//! Pseudo-terminals, as little as tmux needs (agent harnesses drive a
+//! shell through tmux).
 //! Opening /dev/ptmx makes one and gives its master end; opening
 //! /dev/pts/N gives its terminal end. A pseudo-terminal is two pipes, what
 //! is typed and what is shown, with the line discipline applied as a write

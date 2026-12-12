@@ -931,7 +931,7 @@ mod tests {
     }
 
     /// Docker's name for a gzip tar layer, as images built with docker
-    /// (SWE-bench's) have, is read as OCI's.
+    /// have, is read as OCI's.
     #[test]
     fn docker_layers() {
         let docker = "application/vnd.docker.image.rootfs.diff.tar.gzip";

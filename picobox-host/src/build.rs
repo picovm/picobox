@@ -517,7 +517,7 @@ impl Building<'_> {
     /// Layer path `path` with each symlink on it in the image so far
     /// followed (an absolute target from the root, a relative one from its
     /// directory), as docker copies through one (`/bin/` where `/bin` links
-    /// to `usr/bin`: Terminal-Bench 2's uv); past the image's names, as
+    /// to `usr/bin`, where a Dockerfile copies uv); past the image's names, as
     /// it is. Not `Meta::walk`, which gives an inode and none past a name
     /// the image lacks, where a COPY makes the rest.
     fn real(&mut self, path: &str) -> Result<String, Box<dyn Error>> {

@@ -90,8 +90,8 @@ fn pages(out: &mut [u8]) -> impl Iterator<Item = &mut [u8]> {
 // files (`import::ours`'s), and each other name in /proc is made as it is
 // looked up: `self`, a link to the running process's number, and each
 // process's directory. So a fork or exit pays nothing and nothing goes
-// stale (procps's ps, pgrep, and pkill read /proc/<pid>: TUA-Bench's 034,
-// 107, 109). Only what programs read is here.
+// stale (procps's ps, pgrep, and pkill read /proc/<pid>). Only what
+// programs read is here.
 
 /// A node of /proc (a file or a directory) the kernel answers when used.
 #[derive(Clone, Copy)]

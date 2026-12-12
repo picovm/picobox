@@ -676,8 +676,7 @@ fn journals_with(
 }
 
 /// `pbox build -m`: each RUN's RAM, as `pbox run -m` (a RUN's files live
-/// in it: TUA-Bench's apt-get installs of 2.3 and 5.7 GB ran out of 2
-/// GiB).
+/// in it: an apt-get install of several GB runs out of 2 GiB).
 #[test]
 fn a_build_takes_its_runs_memory() {
     let dir = std::env::temp_dir().join(format!("pbox-build-memory-{}", std::process::id()));
@@ -1020,7 +1019,7 @@ fn a_copy_from_stays_in_its_source() {
 }
 
 /// A COPY through the image's symlinks writes where they lead, as
-/// docker's (Terminal-Bench 2's uv copied to `/bin/`, a link to `usr/bin`
+/// docker's (uv copied to `/bin/`, a link to `usr/bin`
 /// in ubuntu:24.04): into a directory link, relative or absolute, and to
 /// a file under one, `..` after one, a directory's contents into one, a
 /// file onto a link to a file (written through it);

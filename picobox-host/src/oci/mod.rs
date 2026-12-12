@@ -361,7 +361,7 @@ mod tests {
         fs::remove_dir_all(&data).unwrap();
     }
 
-    /// Among SWE-bench's many images, each name finds its own digest: not
+    /// Among many images of one repository, each name finds its own digest: not
     /// one whose name begins with it, nor one it was named before.
     #[test]
     fn a_name_among_many_finds_its_own() {

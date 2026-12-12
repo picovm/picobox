@@ -93,7 +93,7 @@ const GITHUB: &str = "ghcr.io";
 
 /// A registry's API for one repository: Docker Hub's with a pull token (for
 /// the login `docker_hub_login` finds, if any, else anonymous), GitHub's
-/// (AppWorld's image) with an anonymous one, another's (Microsoft's, which
+/// (ghcr.io's) with an anonymous one, another's (Microsoft's, which
 /// has Playwright's images) as it lets anyone pull.
 struct Registry {
     agent: Agent,
@@ -119,7 +119,7 @@ impl Registry {
         let mut request = (agent.get("https://auth.docker.io/token"))
             .query("service", "registry.docker.io")
             .query("scope", &scope);
-        // A login lifts the limit on anonymous pulls (429s in SWE-bench runs).
+        // A login lifts the limit on anonymous pulls (429s when pulling many images).
         let home = PathBuf::from(std::env::var_os("HOME").expect("HOME"));
         if let Some(login) = docker_hub_login(&home.join(".docker/config.json")) {
             request = request.header("Authorization", format!("Basic {login}"));
@@ -243,7 +243,7 @@ mod tests {
             full(&format!("busybox@{digest}")),
             format!("docker.io/library/busybox@{digest}")
         );
-        // A tag beside a digest, as Polyglot's pinned FROMs have it: the digest
+        // A tag beside a digest, as pinned FROMs have it: the digest
         // names it, as docker's.
         let pinned = format!("docker.io/library/buildpack-deps@{digest}");
         assert_eq!(full(&format!("buildpack-deps:jammy@{digest}")), pinned);

@@ -72,8 +72,8 @@ pub const INIT_DIGEST: u64 = {
 const _: () = assert!(KERNEL.len() <= (KERNEL_SLOT.1 - KERNEL_SLOT.0) as usize);
 
 /// RAM unless a run asks for another size (`pbox run -m`). The host
-/// allocates only what the guest touches. Files aren't in it: SWE-bench
-/// Multilingual's tokio builds and tests in 1 GiB, ruff in 2.
+/// allocates only what the guest touches. Files aren't in it: tokio
+/// builds and tests in 1 GiB, ruff in 2.
 pub const RAM_SIZE: u64 = 2 << 30;
 // RAM is whole 2 MiB pages, the host's unit of it (`-m` is rounded up to one too).
 const _: () = assert!(RAM_SIZE.is_multiple_of(HUGE_PAGE_SIZE));

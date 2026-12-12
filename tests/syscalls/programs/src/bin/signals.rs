@@ -559,7 +559,7 @@ fn main() -> u64 {
         mine != pid,
         -none == ESRCH as i64
     );
-    // An anti-debugging check (Terminal-Bench's vulnerable-secret) asks to
+    // An anti-debugging check (a program that refuses a debugger) asks to
     // be traced, which succeeds with no tracer. In a child, which exits at
     // once: natively, its parent (this) traces it then.
     let pid = guest::fork();

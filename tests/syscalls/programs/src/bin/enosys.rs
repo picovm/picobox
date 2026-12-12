@@ -42,7 +42,7 @@ fn main() -> u64 {
     ifreq[..2].copy_from_slice(b"lo");
     let _ = guest::syscall3(__NR_ioctl, udp, SIOCGIFHWADDR, ifreq.as_mut_ptr() as u64);
     // A request of none of the kernel's on a file not a terminal
-    // (FS_IOC_FIEMAP, Terminal-Bench's cp), ENOTTY.
+    // (FS_IOC_FIEMAP, which cp asks), ENOTTY.
     const FS_IOC_FIEMAP: u64 = 0xc020660b;
     let file = guest::open(c"/dev/null", O_RDONLY) as u64;
     let _ = guest::syscall3(__NR_ioctl, file, FS_IOC_FIEMAP, 0);
