@@ -796,7 +796,7 @@ pub fn faccessat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
 
 pub fn mkdirat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
     let mode = S_IFDIR | mode as u32 & 0o7777 & !files().umask;
-    walk(dirfd, path, |w| fs::create(&w, mode, Kind::Dir(fs::Dir::default())))?;
+    walk(dirfd, path, |w| fs::create(w, mode, Kind::Dir(fs::Dir::default())))?;
     Ok(0)
 }
 
@@ -807,19 +807,19 @@ pub fn symlinkat(target: u64, dirfd: u64, path: u64) -> Result<u64> {
         return Err(ENOENT);
     }
     let link = Kind::Symlink(target.to_vec().into());
-    walk(dirfd, path, |w| fs::create(&w, S_IFLNK | 0o777, link))?;
+    walk(dirfd, path, |w| fs::create(w, S_IFLNK | 0o777, link))?;
     Ok(0)
 }
 
 pub fn linkat(olddirfd: u64, old: u64, newdirfd: u64, new: u64, flags: u64) -> Result<u64> {
     let follow = flags as u32 & AT_SYMLINK_FOLLOW != 0;
     let inode = path_at(olddirfd, mm::path(old)?, follow)?;
-    walk(newdirfd, new, |w| fs::link(&inode, &w))?;
+    walk(newdirfd, new, |w| fs::link(&inode, w))?;
     Ok(0)
 }
 
 pub fn unlinkat(dirfd: u64, path: u64, flags: u64) -> Result<u64> {
-    walk(dirfd, path, |w| fs::remove(&w, flags as u32 & AT_REMOVEDIR != 0))?;
+    walk(dirfd, path, |w| fs::remove(w, flags as u32 & AT_REMOVEDIR != 0))?;
     Ok(0)
 }
 
@@ -829,7 +829,7 @@ pub fn renameat2(olddirfd: u64, old: u64, newdirfd: u64, new: u64, flags: u64) -
         return Err(crate::unsupported!(EINVAL, "renameat2's flags {flags:#x}"));
     }
     let noreplace = flags as u32 != 0;
-    walk(olddirfd, old, |from| walk(newdirfd, new, |to| fs::rename(&from, &to, noreplace)))?;
+    walk(olddirfd, old, |from| walk(newdirfd, new, |to| fs::rename(from, to, noreplace)))?;
     Ok(0)
 }
 
@@ -922,6 +922,6 @@ pub fn mknodat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
     }
     let fifo = Kind::Fifo(crate::pipe::Pipe::fifo());
     let mode = S_IFIFO | mode & 0o7777 & !files().umask;
-    walk(dirfd, path, |w| fs::create(&w, mode, fifo))?;
+    walk(dirfd, path, |w| fs::create(w, mode, fifo))?;
     Ok(0)
 }
