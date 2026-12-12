@@ -76,7 +76,7 @@ impl Stopping {
 /// busy environment's stop (by the socket peer's pid), the journal FIFOs
 /// (`a_failed_stop_fails`, `recording_to_a_fifo`), a plain one and its
 /// stop (`pid_1_is_our_init`); and two that need it: a killed server's
-/// leftovers (its starter gone), and `--addr`'s, whose refusals are checked.
+/// leftovers (its starter gone), and `--publish`'s, whose refusals are checked.
 fn detached(args: &[&str]) -> Command {
     let owner = std::process::id().to_string();
     let mut run = pbox_command();
@@ -1338,16 +1338,36 @@ fn a_stuck_command_is_cancelled() {
 /// know, refused (exit 2) before any pull: `pbox run --bogus` once asked
 /// docker.io for `library/--bogus`. Its registry requests go to a proxy
 /// that refuses them (the discard port), so even a pbox that pulled would
-/// reach no network.
+/// reach no network. `--addr`, `--publish`'s old name, is one too (no alias).
 #[test]
 fn an_unknown_option_is_no_image() {
-    for args in [&["run", "--bogus"][..], &["run", "-d", "--bogus", "true"], &["pull", "-x"]] {
+    let old_addr = ["run", "-d", "--addr", "127.1.0.1", "true"];
+    for args in
+        [&["run", "--bogus"][..], &["run", "-d", "--bogus", "true"], &["pull", "-x"], &old_addr]
+    {
         let mut pbox = pbox_command();
         pbox.args(args).env("ALL_PROXY", "http://127.0.0.1:9");
         let ran = pbox.output().unwrap();
         let err = String::from_utf8_lossy(&ran.stderr);
         assert_eq!(ran.status.code(), Some(2), "{args:?}: {err}");
         assert!(err.contains("unknown option") && !err.contains("pulling"), "{args:?}: {err}");
+    }
+}
+
+/// `--publish` and `--no-publish` say one fact, so both at once (either
+/// order), or either twice, are refused as a misuse, exit 2, before any pull.
+#[test]
+fn publish_and_no_publish_are_one_or_the_other() {
+    let both = &["--publish", "127.1.0.1", "--no-publish"][..];
+    let reversed = &["--no-publish", "--publish", "127.1.0.1"];
+    let twice = &["--no-publish", "--no-publish"];
+    for flags in [both, reversed, twice] {
+        let args = [&["run", "-d"][..], flags, &["true"]].concat();
+        let ran = pbox_command().args(&args).env("ALL_PROXY", "http://127.0.0.1:9").output();
+        let ran = ran.unwrap();
+        let err = String::from_utf8_lossy(&ran.stderr);
+        assert_eq!(ran.status.code(), Some(2), "{args:?}: {err}");
+        assert!(err.contains("one, once") && !err.contains("pulling"), "{args:?}: {err}");
     }
 }
 
@@ -2420,7 +2440,7 @@ fn journals_and_checkpoints_are_private() {
 }
 
 /// An environment's servers are reached from the host only at the address
-/// `pbox run -d --addr` gave it, none with `--no-publish` (benchmark
+/// `pbox run -d --publish` gave it, none with `--no-publish` (benchmark
 /// runs isolated); two on one port at different addresses each
 /// reach only their own, and a connect to localhost with no listener inside
 /// is refused there, never another's, nor is another's reached at Docker's
@@ -2431,12 +2451,12 @@ fn journals_and_checkpoints_are_private() {
 fn inbound_only_at_an_environments_own_addr() {
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let pid = std::process::id();
-    // In 127.1/16: 127.0.81.1 and up are environments' without `--addr`.
+    // In 127.1/16: 127.0.81.1 and up are environments' without `--publish`.
     let (a_at, b_at) =
         (format!("127.1.{}.1", pid % 200 + 20), format!("127.1.{}.2", pid % 200 + 20));
     let start = |name: &str, addr: Option<&str>| {
         let id = format!("{name}-{pid}");
-        let addr = addr.map_or(vec!["--no-publish"], |a| vec!["--addr", a]);
+        let addr = addr.map_or(vec!["--no-publish"], |a| vec!["--publish", a]);
         let image = pinned("python");
         let args = [&["run", "-d", "--name", &id][..], &addr, &[&image]].concat();
         let out = pbox_command().args(args).output().unwrap();
@@ -2524,7 +2544,7 @@ while True:
     assert!(exec.arg(&server).status().unwrap().success(), "the server in {env} didn't start");
 }
 
-/// Without `--addr`, each environment gets an address of its own
+/// Without `--publish`, each environment gets an address of its own
 /// (127.0.81.1 and up), in its record: a server in each, on one port,
 /// answers at its own.
 #[test]

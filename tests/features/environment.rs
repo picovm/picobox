@@ -757,7 +757,7 @@ impl Served {
     }
 
     /// Of python, its listeners the host's too at `LISTEN_AT`, as `pbox
-    /// run -d --addr`'s are at its address.
+    /// run -d --publish`'s are at its address.
     fn listening(name: &str) -> Served {
         Served::start_on(name, "python", true)
     }

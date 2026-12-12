@@ -261,7 +261,7 @@ connect is `EAGAIN` then; a non-blocking TCP one joins the queue anyway
 (a known gap).
 
 Each environment has a loopback address of its own on the host
-(`running.md`: 127.0.81.1 and up, free ones, or `pbox run -d --addr
+(`running.md`: 127.0.81.1 and up, free ones, or `pbox run -d --publish
 127.x.y.z`'s), and a listen of an internet stream is also the host's
 there, so a server in the guest is reached from the host (a GUI through
 noVNC, a dev server, Jupyter):

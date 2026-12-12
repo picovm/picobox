@@ -664,7 +664,7 @@ environments with the client `pbox` is, no protocol of its own:
 - `picobox.run(image, args=[], *, memory=, publish=, seed=, journal=, cwd=,
   name=, entrypoint=, console=, detach=False, timeout=None) -> Env`, `pbox
   run -d`'s flags (`memory` in bytes, or a size as `-m` takes it: `8g`;
-  `publish` a free address by default, an address as `--addr` takes
+  `publish` a free address by default, an address as `--publish` takes
   it, `False` for `--no-publish`);
   not up within `timeout` seconds, its `pbox` is killed and
   `picobox.Timeout` raised (not with `detach`, whose `pbox` forks); `picobox.restore(path)` (`pbox restore <file>`) and
@@ -896,19 +896,21 @@ also one on the host at its environment's address (`network.md`), which
 6080:127.0.81.1:6080 <dev machine>` and http://localhost:6080/vnc.html
 show it. Each `pbox run -d` and each branch takes the first address
 from 127.0.81.1 to 127.0.255.255 that no live environment holds
-(`env/start.rs`'s `free_address`); `pbox run -d --addr 127.x.y.z` names one, in 127/8
+(`env/start.rs`'s `free_address`); `pbox run -d --publish 127.x.y.z` names one, in 127/8
 but not 127.0.0.0/24 (127.0.0.1 is where the host's services are, out
 of a guest's reach), and no other live environment's (`hold_address`).
 A UDP socket bound at its port 65535 holds an address, freed as the
 environment's process ends, so a stopped environment's is free again.
 With `--no-publish` an environment's servers are its own: no host
-listeners, so benchmark runs on a shared host stay apart.
+listeners, so benchmark runs on a shared host stay apart (with
+`--publish` too, or either twice, `pbox run` exits 2, as for an unknown
+option).
 Otherwise an environment's servers are on the host's loopback, where every
 local user of the host reaches them (below): on a shared machine, start
 environments with `--no-publish`, as Harbor's and
 the soak's are, a harness reaching its guest through exec.
 the Wine image is such an image, Notepad++ under Wine (the README's
-commands build, load, and run it with `pbox run -d --addr`). Its command starts Xvfb, waits until it takes
+commands build, load, and run it with `pbox run -d --publish`). Its command starts Xvfb, waits until it takes
 connections (Notepad++ started before that exits, "nodrv_CreateWindow"),
 then openbox, `x11vnc -noshm -localhost -rfbauth`, websockify on
 0.0.0.0:6080, and Notepad++. Every guest listener is on the host's

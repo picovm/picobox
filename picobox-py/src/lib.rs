@@ -258,7 +258,7 @@ impl Snapshot {
 
 /// A new environment of `image` (its command, or `args`), as `pbox run -d`
 /// with those flags makes one (`memory` in bytes, or a size as `-m` takes
-/// it: `8g`; `publish` an address as `--addr` takes it, False for none, as
+/// it: `8g`; `publish` an address as `--publish` takes it, False for none, as
 /// `--no-publish`, and by default a free one); it ends with this process unless `detach`. Not up within
 /// `timeout` seconds, its `pbox` is killed and `Timeout` raised, saying
 /// what each of its threads was doing (not with `detach`: that `pbox`
@@ -290,7 +290,7 @@ fn run(
     let memory = memory.map(|size| size.str()).transpose()?;
     let memory = memory.map(|size| size.to_string());
     let mut flags: Vec<String> = Vec::new();
-    // `publish=False`: `--no-publish`; an address: `--addr`; none: a free one.
+    // `publish=False`: `--no-publish`; an address: `--publish`; none: a free one.
     let addr = match publish {
         Some(addr) if addr.is_instance_of::<PyBool>() && !addr.is_truthy()? => {
             flags.push("--no-publish".into());
@@ -300,7 +300,7 @@ fn run(
     };
     let options = [
         ("-m", memory),
-        ("--addr", addr),
+        ("--publish", addr),
         ("--seed", seed.map(|seed| seed.to_string())),
         ("--journal", journal.map(|path| path.to_string_lossy().into_owned())),
         ("-w", cwd),

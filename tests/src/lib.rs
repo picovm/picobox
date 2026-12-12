@@ -243,7 +243,7 @@ pub fn record(
     (run_on(image, &header.run, console, record, finish), journal)
 }
 
-/// Where the tests' VMs' servers are on the host (as `pbox run -d --addr`
+/// Where the tests' VMs' servers are on the host (as `pbox run -d --publish`
 /// gives an environment one).
 pub const LISTEN_AT: std::net::Ipv4Addr = std::net::Ipv4Addr::new(127, 0, 9, 9);
 

@@ -65,7 +65,7 @@ To use it yourself: on the dev machine, build the image
 ```sh
 docker build -t localhost/picobox/wine-gui wine-gui
 docker save --platform linux/amd64 localhost/picobox/wine-gui | pbox load localhost/picobox/wine-gui
-name=$(pbox run -d --addr 127.0.6.80 localhost/picobox/wine-gui)   # pbox stop $name ends it
+name=$(pbox run -d --publish 127.0.6.80 localhost/picobox/wine-gui)   # pbox stop $name ends it
 password=$(tr -dc A-Za-z0-9 < /dev/urandom | head -c 8)   # the host's randomness
 echo -n $password | pbox exec -i $name sh -c 'cat > /root/vnc-password'
 echo $password                                   # noVNC asks for it
@@ -119,7 +119,7 @@ wherever the host's do, unfiltered (cloud metadata and the host's
 bridge, 172.17.0.1, too), but its localhost is its own, as a
 container's: the host's 127.0.0.1 is out of reach. An environment's
 servers are on the host too, at a loopback address of its own (`pbox
-ls` shows it; `--addr 127.x.y.z` picks one), where every local user of
+ls` shows it; `--publish 127.x.y.z` picks one), where every local user of
 the host reaches them: on a shared machine, `pbox run -d --no-publish`
 keeps them its own. A recorded run replays offline.
 

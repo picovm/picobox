@@ -415,7 +415,7 @@ host
 (first opt-in
 per environment, then on by default):
 each environment and each branch on a
-loopback address of its own, a free one or `--addr`'s, where a guest's
+loopback address of its own, a free one or `--publish`'s, where a guest's
 TCP listener is one on the host too, at the same port (a GUI through
 noVNC in the guest, a dev server, Jupyter; a port the host already uses
 there stays the guest's alone; at most 64 a VM, a listen past them

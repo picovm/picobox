@@ -37,7 +37,7 @@ pub enum Addr {
     /// (`free_address`), as a branch's is.
     #[default]
     Free,
-    /// `--addr`'s (`hold_address`).
+    /// `--publish`'s (`hold_address`).
     At(Ipv4Addr),
     /// `--no-publish`: nowhere, its servers its own.
     Nowhere,
@@ -68,7 +68,7 @@ pub(super) fn address(listen_at: &ListenAt) -> Option<Ipv4Addr> {
     }
 }
 
-/// `pbox run -d --addr`'s address held for one environment: in 127/8,
+/// `pbox run -d --publish`'s address held for one environment: in 127/8,
 /// not in 127.0.0.0/24 (127.0.0.1, where the host's services are, a
 /// guest's gateway, and systemd-resolved's 127.0.0.53), and no other live
 /// environment's. A UDP socket bound at
@@ -77,14 +77,14 @@ pub(super) fn address(listen_at: &ListenAt) -> Option<Ipv4Addr> {
 fn hold_address(address: Ipv4Addr) -> io::Result<(Ipv4Addr, UdpSocket)> {
     let [a, b, c, _] = address.octets();
     if a != 127 || (b, c) == (0, 0) {
-        let why = format!("--addr {address}: not in 127/8 outside 127.0.0.0/24");
+        let why = format!("--publish {address}: not in 127/8 outside 127.0.0.0/24");
         return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
     }
-    let taken = |_| io::Error::other(format!("--addr {address}: another environment's"));
+    let taken = |_| io::Error::other(format!("--publish {address}: another environment's"));
     Ok((address, UdpSocket::bind((address, HOLDING_PORT)).map_err(taken)?))
 }
 
-/// Past the addresses environments are given (beyond it, only `--addr`'s):
+/// Past the addresses environments are given (beyond it, only `--publish`'s):
 /// a socket on the host holding port 65535 at every address fails a
 /// start after 44,800 tries, not 16 million.
 const PAST_FREE: Ipv4Addr = Ipv4Addr::new(127, 1, 0, 0);
@@ -117,7 +117,7 @@ pub struct Options<'a> {
     /// `--journal`: its journal.
     pub journal: Option<&'a str>,
     pub entrypoint: Option<&'a str>,
-    /// `--addr`, `--no-publish`: where the guest's servers are on the host.
+    /// `--publish`, `--no-publish`: where the guest's servers are on the host.
     pub addr: Addr,
     /// `--name`: its name (none: a random one).
     pub name: Option<&'a str>,
