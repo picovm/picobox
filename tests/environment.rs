@@ -7,17 +7,19 @@ use host::env::{Env, Server};
 use host::journal::{self, Header, Record, Replay};
 use host::store::{DEFAULT_PATH, EARLIEST};
 use kernook_tests::{Captured, image, reference};
+use std::cell::RefCell;
 use std::fs::{self, File};
-use std::io::Write;
+use std::io::{self, Write};
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::{process, thread};
 
 /// Commands run one at a time in one VM, each seeing what the last left,
-/// with stderr merged into the output, the exit code, a directory, and
-/// arguments holding backslashes and newlines. A fork makes a copy that
-/// goes on apart, with its own journal, the original's up to the fork
-/// (forking the copy, the copy's), and its own kernel log; stopping ends
+/// with their output and errors apart (in the order written), the exit
+/// code, a directory, stdin, and arguments holding backslashes and
+/// newlines. A branch makes a copy that goes on apart, with its own
+/// journal, the original's up to the branch (branching the copy, the
+/// copy's), and its own kernel log; stopping ends
 /// each. A restore takes an environment back to a snapshot, processes
 /// included, even from a command that never ends; files go in and out,
 /// binary and all.
@@ -59,16 +61,37 @@ fn environment() {
             }
         }
     });
-    let run = |env: &Env, cwd: &str, argv: &[&str]| {
+    // A command's output and errors, apart, its stdin `stdin`.
+    let streams = |env: &Env, cwd: &str, argv: &[&str], stdin: &[u8]| {
         let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
         let mut out = Vec::new();
-        let code = env.exec(cwd, &argv, &mut out).unwrap();
-        (String::from_utf8(out).unwrap(), code)
+        let mut err = Vec::new();
+        let code = env.exec(cwd, &argv, stdin, &mut out, &mut err).unwrap();
+        (String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap(), code)
+    };
+    let run = |env: &Env, cwd: &str, argv: &[&str]| {
+        let (out, _, code) = streams(env, cwd, argv, b"");
+        (out, code)
     };
     let out = |s: &str, code| (s.to_string(), code);
     let echo = ["sh", "-c", "echo out; echo err >&2; exit 3"];
     let env = Env { socket: socket.clone() };
-    assert_eq!(run(&env, "", &echo), out("out\nerr\n", 3));
+    assert_eq!(streams(&env, "", &echo, b""), ("out\n".into(), "err\n".into(), 3));
+    // The two in one writer come in the order the command wrote them.
+    let both = RefCell::new(Vec::new());
+    let mut out_half = Both(&both);
+    let mut err_half = Both(&both);
+    let interleaved = ["sh", "-c", "echo 1; echo 2 >&2; echo 3; echo 4 >&2"].map(String::from);
+    env.exec("", &interleaved, b"", &mut out_half, &mut err_half).unwrap();
+    assert_eq!(both.into_inner(), b"1\n2\n3\n4\n");
+    // Stdin, read or not (the next command still starts where it should),
+    // and in a directory that isn't there.
+    let upper = ["sh", "-c", "tr a-z A-Z"];
+    assert_eq!(streams(&env, "", &upper, b"hi\n"), ("HI\n".into(), String::new(), 0));
+    assert_eq!(run_with(&env, "", &["true"], &vec![b'x'; 200_000]), 0);
+    assert_eq!(run(&env, "", &["echo", "next"]), out("next\n", 0));
+    assert_ne!(run_with(&env, "/nosuch", &["cat"], &vec![b'x'; 200_000]), 0);
+    assert_eq!(run(&env, "", &["echo", "next"]), out("next\n", 0));
     assert_eq!(run(&env, "", &["sh", "-c", "echo kept > /tmp/f"]), out("", 0));
     assert_eq!(run(&env, "/tmp", &["sh", "-c", "pwd; cat f"]), out("/tmp\nkept\n", 0));
     let printf = ["printf", "%s|", "a\\b", "two\nlines"];
@@ -113,7 +136,7 @@ fn environment() {
     let busy = thread::spawn({
         let socket = restored.socket.clone();
         let forever = ["sh", "-c", "while :; do :; done"].map(String::from);
-        move || Env { socket }.exec("", &forever, &mut Vec::new())
+        move || Env { socket }.exec("", &forever, b"", &mut io::sink(), &mut io::sink())
     });
     thread::sleep(std::time::Duration::from_millis(300));
     restored.restore(&one).unwrap();
@@ -132,7 +155,8 @@ fn environment() {
     assert_eq!(restored.get("/tmp/empty").unwrap(), b"");
     let missing = restored.get("/tmp/nosuch").unwrap_err().to_string();
     assert!(missing.contains("No such file"), "{missing}");
-    assert!(restored.put("/nosuch/f", b"x").is_err());
+    let unwritable = restored.put("/nosuch/f", b"x").unwrap_err().to_string();
+    assert!(unwritable.contains("can't create") || unwritable.contains("No such"), "{unwritable}");
     restored.stop().unwrap();
     env.stop().unwrap();
     serving.join().unwrap();
@@ -160,7 +184,7 @@ fn environment() {
     let original = replay(&record);
     let copied = replay(&format!("{record}.{id}"));
     assert_eq!(replay(&format!("{record}.{id}.{id2}")), copied);
-    let first = format!("out\nerr\n{nonce} 3\n");
+    let first = format!("out\n{nonce} 3\n"); // stdout: the errors went apart
     assert!(original.starts_with(&first), "{original}");
     assert!(original.ends_with(&format!("kept\n{nonce} 0\n")), "{original}");
     assert!(copied.starts_with(&first), "{copied}");
@@ -214,4 +238,23 @@ fn replay(file: &str) -> String {
     let mut replay = Replay::new(Captured::default(), records);
     let exit = vm.run(&mut replay).unwrap();
     String::from_utf8(replay.finish(&exit).unwrap().output).unwrap()
+}
+
+/// A writer for both of a command's streams, into one buffer.
+struct Both<'a>(&'a RefCell<Vec<u8>>);
+
+impl Write for Both<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.borrow_mut().extend(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A command's exit code, its stdin `stdin`, its output dropped.
+fn run_with(env: &Env, cwd: &str, argv: &[&str], stdin: &[u8]) -> i32 {
+    let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
+    env.exec(cwd, &argv, stdin, &mut io::sink(), &mut io::sink()).unwrap()
 }

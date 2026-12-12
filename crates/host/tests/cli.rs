@@ -1,6 +1,6 @@
 //! `nook` as a command.
 
-use std::io::Write;
+use std::io::{self, Write};
 use std::process::{Command, Stdio};
 
 /// `nook`, run from the repository.
@@ -181,9 +181,9 @@ fn out_of_memory() {
     assert_eq!(run_in("128m", &["sh"], &then), (Some(0), "0\n".into()));
 }
 
-/// The Python client (python/kernook.py): commands with their exit code
-/// and output, stderr merged, a directory, a branch that goes on apart, and
-/// a snapshot restored and branched, as the Rust client gives them over
+/// The Python client (python/kernook.py): commands with their exit code,
+/// output, and errors, a directory, stdin, files in and out, a branch that
+/// goes on apart, and a snapshot restored and branched, as the Rust client gives them over
 /// the same socket.
 #[test]
 fn python_client() {
@@ -199,6 +199,8 @@ env.exec(["rm", "/f"])
 env.restore(snap)
 fresh = snap.branch()
 print(env.exec(["cat", "/f"]), fresh.exec(["cat", "/f"]))
+print(env.exec(["tr", "a-z", "A-Z"], stdin=b"hi\n"))
+env.put("/g", bytes(range(256))); print(env.get("/g") == bytes(range(256)))
 snap.stop(); fresh.stop(); copy.stop(); env.stop()
 "#;
     let python = concat!(env!("CARGO_MANIFEST_DIR"), "/../../python");
@@ -208,8 +210,8 @@ snap.stop(); fresh.stop(); copy.stop(); env.stop()
         .output();
     let out = out.unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    let expected =
-        "(3, b'out\\nerr\\n')\n(0, b'a\\nb\\n')\n(0, b'a\\n')\n(0, b'a\\n') (0, b'a\\n')\n";
+    let expected = "(3, b'out\\n', b'err\\n')\n(0, b'a\\nb\\n', b'')\n(0, b'a\\n', b'')\n\
+        (0, b'a\\n', b'') (0, b'a\\n', b'')\n(0, b'HI\\n', b'')\nTrue\n";
     assert_eq!(String::from_utf8(out.stdout).unwrap(), expected);
 }
 
@@ -223,7 +225,8 @@ fn rust_client() {
     let env = Env::start(bin, &[&pinned("busybox")]).unwrap();
     let run = |env: &Env, cmd: &str| {
         let mut out = Vec::new();
-        let code = env.exec("", &["sh".into(), "-c".into(), cmd.into()], &mut out).unwrap();
+        let argv = ["sh".into(), "-c".into(), cmd.into()];
+        let code = env.exec("", &argv, b"", &mut out, &mut io::sink()).unwrap();
         (code, String::from_utf8(out).unwrap())
     };
     assert_eq!(run(&env, "echo a > /f; echo out; exit 3"), (3, "out\n".into()));
@@ -254,7 +257,8 @@ fn snapshot_and_restore() {
     let env = Env::start(bin, &[&pinned("busybox")]).unwrap();
     let run = |env: &Env, cmd: &str| {
         let mut out = Vec::new();
-        let code = env.exec("", &["sh".into(), "-c".into(), cmd.into()], &mut out).unwrap();
+        let argv = ["sh".into(), "-c".into(), cmd.into()];
+        let code = env.exec("", &argv, b"", &mut out, &mut io::sink()).unwrap();
         assert_eq!(code, 0, "{cmd}");
         String::from_utf8(out).unwrap()
     };
@@ -285,7 +289,8 @@ fn snapshot_and_restore() {
     let endless = std::thread::spawn({
         let env = Env { socket: env.socket.clone() };
         move || {
-            env.exec("", &["sh".into(), "-c".into(), "while :; do :; done".into()], &mut Vec::new())
+            let argv = ["sh".into(), "-c".into(), "while :; do :; done".into()];
+            env.exec("", &argv, b"", &mut io::sink(), &mut io::sink())
         }
     });
     std::thread::sleep(std::time::Duration::from_millis(300));

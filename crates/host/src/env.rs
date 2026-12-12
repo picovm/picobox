@@ -6,15 +6,16 @@
 //! nothing of them.
 //!
 //! A command goes to the guest as lines: the directory (empty for the
-//! server's), the argument count, and the arguments, each with `\` and
-//! newline escaped as `\\` and `\n`; or, to write a file (`Env::put`),
-//! its path, `<` and the byte count, and the bytes. After its output comes
-//! `<nonce> <exit code>\n`; the nonce is random per environment, so output
-//! doesn't fake it. Clients (`Env`) reach the environment's `Server` over a
-//! Unix socket: `x` and a command, `b` to branch, `k` to keep a snapshot,
-//! or `s` to stop; for a command the answer is chunks of output (a
-//! u32 length, then the bytes) and then a zero length and the exit code
-//! (i32), and for a branch or snapshot the new copy's or snapshot's id.
+//! server's), the argument count, the arguments, each with `\` and
+//! newline escaped as `\\` and `\n`, and its stdin's byte count; then
+//! those bytes. After its output comes `<nonce> <exit code>\n`; the nonce
+//! is random per environment, so output doesn't fake it. Clients (`Env`)
+//! reach the environment's `Server` over a Unix socket: `x` and a command,
+//! `b` to branch, `k` to keep a snapshot, or `s` to stop; for a command
+//! the answer is chunks, each a tag (`STDOUT`, `STDERR`), a u32 length,
+//! and the bytes, in the order the command wrote them, then `EXITED` and
+//! the exit code (i32); for a branch or snapshot, the new copy's or
+//! snapshot's id.
 //!
 //! A branch pauses the VM between commands (`Exit::Paused`), reads its vCPU
 //! (`Vm::save`), and forks the process; the child resumes the VM in a KVM
@@ -38,22 +39,22 @@ use std::process::{self, Command};
 
 /// The server: the environment's own command (as `docker run -d`'s) runs in
 /// the background with its output dropped, then each command in a
-/// subshell, its stdin empty. POSIX sh (and `head -c`, which busybox and
+/// subshell, its stdin the bytes that came with it (none: empty, with no
+/// process to feed it). POSIX sh (and `head -c`, which busybox and
 /// coreutils have), so it runs on any image.
 const SERVER: &str = r#""$@" </dev/null >/dev/null 2>&1 &
 unescape() { case $1 in *\\*) v=$(printf '%bx' "$1"); v=${v%x} ;; *) v=$1 ;; esac; }
 while read -r cwd && read -r n; do
-  case $n in "<"*) # a file: n's count of bytes follow, for the path in cwd
-    unescape "$cwd"
-    # All read, whatever the write does: the next command follows.
-    head -c "${n#<}" | (cat > "$v"; s=$?; cat > /dev/null; exit $s) 2>&1
-    echo "NONCE $?"
-    continue ;;
-  esac
   set --
   while [ "$n" -gt 0 ]; do read -r a; unescape "$a"; set -- "$@" "$v"; n=$((n - 1)); done
+  read -r len
   unescape "$cwd"
-  (if [ -n "$v" ]; then cd "$v" || exit; fi; exec "$@") </dev/null 2>&1
+  if [ "$len" -gt 0 ]; then
+    # All of stdin read, whatever the command takes: the next command follows.
+    head -c "$len" | (cd "${v:-.}" && "$@"; s=$?; cat > /dev/null; exit $s)
+  else
+    (if [ -n "$v" ]; then cd "$v" || exit; fi; exec "$@") </dev/null
+  fi
   echo "NONCE $?"
 done
 "#;
@@ -88,12 +89,19 @@ fn escape(s: &str) -> String {
     s.replace('\\', "\\\\").replace('\n', "\\n")
 }
 
-/// A command's lines for the server.
-fn request(cwd: &str, argv: &[String]) -> Vec<u8> {
+/// A command's request: its lines for the server, then its stdin.
+fn request(cwd: &str, argv: &[String], stdin: &[u8]) -> Vec<u8> {
     let mut lines = vec![escape(cwd), argv.len().to_string()];
     lines.extend(argv.iter().map(|a| escape(a)));
-    (lines.join("\n") + "\n").into_bytes()
+    lines.push(stdin.len().to_string());
+    [b"x", (lines.join("\n") + "\n").as_bytes(), stdin].concat()
 }
+
+/// A command's answer, chunk by chunk: each a tag, then (but for
+/// `EXITED`'s code, an i32) a u32 length and the bytes.
+const STDOUT: u8 = b'o';
+const STDERR: u8 = b'e';
+const EXITED: u8 = b'x';
 
 /// The host side of a live environment: commands from clients become the
 /// VM's stdin, and its output goes back to the client that asked.
@@ -147,10 +155,13 @@ impl Server {
         self
     }
 
-    fn send(&mut self, bytes: &[u8]) {
+    fn send(&mut self, tag: u8, bytes: &[u8]) {
         let ok = self.client.as_mut().is_some_and(|c| {
             let len = (bytes.len() as u32).to_le_bytes();
-            c.write_all(&len).and_then(|_| c.write_all(bytes)).is_ok()
+            c.write_all(&[tag])
+                .and_then(|_| c.write_all(&len))
+                .and_then(|_| c.write_all(bytes))
+                .is_ok()
         });
         if !ok {
             self.client = None; // gone (timed out): the command runs on
@@ -167,7 +178,7 @@ impl Host for Server {
             let keep = self.out.len().min(self.marker.len() - 1);
             let sent: Vec<u8> = self.out.drain(..self.out.len() - keep).collect();
             if !sent.is_empty() {
-                self.send(&sent);
+                self.send(STDOUT, &sent);
             }
             return Ok(());
         };
@@ -179,12 +190,24 @@ impl Host for Server {
         let output: Vec<u8> = self.out[..at].to_vec();
         self.out.clear();
         if !output.is_empty() {
-            self.send(&output);
+            self.send(STDOUT, &output);
         }
         if let Some(mut c) = self.client.take() {
-            let _ = c.write_all(&0u32.to_le_bytes());
+            let _ = c.write_all(&[EXITED]);
             let _ = c.write_all(&code.to_le_bytes());
         }
+        Ok(())
+    }
+
+    /// The command's errors, after what it wrote before them: the output
+    /// kept back in case it began the marker can't (the marker comes only
+    /// once the command is done).
+    fn stderr(&mut self, bytes: &[u8]) -> io::Result<()> {
+        let kept = std::mem::take(&mut self.out);
+        if !kept.is_empty() {
+            self.send(STDOUT, &kept);
+        }
+        self.send(STDERR, bytes);
         Ok(())
     }
 
@@ -475,53 +498,53 @@ impl Env {
         self.socket.file_stem().unwrap().to_str().unwrap()
     }
 
-    /// Run `argv` in directory `cwd` (empty: the environment's), writing
-    /// its output to `out`; returns its exit code.
-    pub fn exec(&self, cwd: &str, argv: &[String], out: &mut dyn Write) -> io::Result<i32> {
-        self.command(&[b"x", &request(cwd, argv)[..]].concat(), out)
-    }
-
-    /// Send the request for a command, writing its output to `out`;
-    /// returns its exit code.
-    fn command(&self, request: &[u8], out: &mut dyn Write) -> io::Result<i32> {
-        let mut s = ask(&self.socket, request)?;
+    /// Run `argv` in directory `cwd` (empty: the environment's), `stdin`
+    /// its input, writing its output to `out` and its errors to `err` as
+    /// they come; returns its exit code.
+    pub fn exec(
+        &self,
+        cwd: &str,
+        argv: &[String],
+        stdin: &[u8],
+        out: &mut dyn Write,
+        err: &mut dyn Write,
+    ) -> io::Result<i32> {
+        let mut s = ask(&self.socket, &request(cwd, argv, stdin))?;
+        let mut tag = [0u8];
         let mut word = [0u8; 4];
         loop {
+            s.read_exact(&mut tag)?;
             s.read_exact(&mut word)?;
-            match u32::from_le_bytes(word) {
-                0 => {
-                    s.read_exact(&mut word)?;
-                    return Ok(i32::from_le_bytes(word));
-                }
-                len => {
-                    let mut chunk = vec![0; len as usize];
-                    s.read_exact(&mut chunk)?;
-                    out.write_all(&chunk)?;
-                    out.flush()?;
-                }
+            if tag[0] == EXITED {
+                return Ok(i32::from_le_bytes(word));
             }
+            let mut chunk = vec![0; u32::from_le_bytes(word) as usize];
+            s.read_exact(&mut chunk)?;
+            let to: &mut dyn Write = if tag[0] == STDERR { err } else { out };
+            to.write_all(&chunk)?;
+            to.flush()?;
         }
     }
 
-    /// Write `data` to the file `path` in the environment: a command to
-    /// the server, as `exec`'s, whose bytes follow its lines.
+    /// Write `data` to the file `path` in the environment: a command
+    /// with the bytes as its stdin.
     pub fn put(&self, path: &str, data: &[u8]) -> io::Result<()> {
-        let lines = format!("{}\n<{}\n", escape(path), data.len());
-        self.output(&[b"x", lines.as_bytes(), data].concat()).map(|_| ())
+        self.output(&["sh", "-c", "cat > \"$1\"", "sh", path], data).map(|_| ())
     }
 
     /// The file `path` in the environment, by its `cat`.
     pub fn get(&self, path: &str) -> io::Result<Vec<u8>> {
-        let cat = ["cat", "--", path].map(String::from);
-        self.output(&[b"x", &request("", &cat)[..]].concat())
+        self.output(&["cat", "--", path], b"")
     }
 
-    /// A command's output; failing, an error saying it.
-    fn output(&self, request: &[u8]) -> io::Result<Vec<u8>> {
+    /// A command's output; failing, an error saying what it said.
+    fn output(&self, argv: &[&str], stdin: &[u8]) -> io::Result<Vec<u8>> {
+        let argv: Vec<String> = argv.iter().map(|a| a.to_string()).collect();
         let mut out = Vec::new();
-        match self.command(request, &mut out)? {
+        let mut err = Vec::new();
+        match self.exec("", &argv, stdin, &mut out, &mut err)? {
             0 => Ok(out),
-            _ => Err(io::Error::other(String::from_utf8_lossy(&out).trim().to_owned())),
+            _ => Err(io::Error::other(String::from_utf8_lossy(&err).trim().to_owned())),
         }
     }
 

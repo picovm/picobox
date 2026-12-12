@@ -34,20 +34,28 @@ once, since harnesses read `docker run -d`'s output until it closes
 The kernel knows nothing of this: the VM's program is a small POSIX `sh`
 script, the command server, which starts the environment's own command
 in the background (its output dropped, as `docker run -d` keeps it out of
-`exec`'s) and then reads commands on its stdin and runs each in a subshell
-with stdin empty and stderr merged into stdout (what mini-swe-agent and
-SWE-bench's evaluator read). A command comes as lines (the directory, the
-argument count, the arguments, with `\` and newline escaped, which the
-script undoes only in those that have a `\`: undoing takes a command
-substitution, a fork, and it was a third of a step); after its output
+`exec`'s) and then reads commands on its stdin and runs each in a
+subshell, its output and errors apart, as `docker exec` keeps them (a
+harness that wants them merged merges them: mini-swe-agent on its side,
+our SWE-bench runner in the command, as SWE-bench's evaluator needs). A
+command comes as lines (the directory, the argument count, the
+arguments, with `\` and newline escaped, which the script undoes only in
+those that have a `\`: undoing takes a command substitution, a fork, and
+it was a third of a step, and its stdin's byte count), then those bytes,
+which the script gives the command with `head -c` (none: stdin empty,
+and no `head` run); after its output
 the script prints a random per-environment nonce and the exit code,
 which the host strips. The client side is one, `host::env::Env`
 (`start`, `open`, `exec`, `put`, `get`, `branch`, `snapshot`, `restore`,
 `stop`: a request on its socket or a snapshot's each, but
 `start`, which runs `nook run -d`): `nook exec`, `nook branch`, and the others are it,
-from the command line. `exec` sends a command and gets its output
-in chunks, then its exit code (`nook exec`'s own); `nook exec -e` runs the
-command under `env`. `python/kernook.py` mirrors it for trainers and
+from the command line. `exec` sends a command and its stdin and gets
+its output and errors in chunks, each tagged with its stream, in the
+order the command wrote them (deterministic, as all the guest does: so
+a client merging the two gets their true interleaving), then its exit
+code (`nook exec`'s own); `nook exec -i` sends its own stdin, all of it
+before the command runs, and `nook exec -e` runs the command under
+`env`. `python/kernook.py` mirrors it for trainers and
 harnesses in Python (the same names, `open` being `Env(id)`; stopping
 runs `nook stop`, for its fallback below), and a step costs 0.5 ms (`true`;
 the benchmarks, load ~20) where a `nook exec` process costs 1.5. So a command is the VM's stdin
@@ -182,14 +190,13 @@ the same environment 0.63 MB (its KVM VM too).
 
 An assistant's uploads and results go over the command channel, with no
 host mount: `nook put <id> <path>` writes its stdin to the file, and `nook
-get <id> <path>` prints the file, any bytes. A put is a command of its
-own kind: the path, `<` and the byte count as the argument-count line,
-then the bytes, which the server copies to the file with `head -c` (read
-in large pieces: an argument goes through the shell's `read`, a byte at
-a time, 17 us a byte, so 300 KB as `printf` arguments took 19 s, and
-takes 12 ms this way), into a reader that drains the rest if the write
-fails, so the next command is read where it starts (an image with a
-shell but no `head`, which we haven't met, would lose that). A get is `cat`
-(a command). Either fails with the shell's message (a missing path:
+get <id> <path>` prints the file, any bytes. Both are commands: a put
+is `cat > path` with the bytes as its stdin (copied with `head -c` in
+large pieces: an argument goes through the shell's `read`, a byte at a
+time, 17 us a byte, so 300 KB as `printf` arguments took 19 s, and takes
+12 ms as stdin), and a get is `cat`. The script drains what a command
+left of its stdin, so the next command is read where it starts (an
+image with a shell but no `head`, which we haven't met, would lose
+that). Either fails with the shell's message on stderr (a missing path:
 `No such file or directory`; a put into a missing directory, `can't
 create`).
