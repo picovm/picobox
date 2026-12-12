@@ -27,8 +27,8 @@ images, mini-swe-agent's `docker run -d` and `docker exec`.
 ## What Kernook is
 
 `nook run` runs an OCI image in a micro-VM whose kernel is ours: a small
-Linux-compatible kernel written for this (about 5,400 lines of Rust code),
-behind a VMM (about 650) whose whole interface to the guest is one
+Linux-compatible kernel written for this (about 5,700 lines of Rust code),
+behind a VMM (about 600) whose whole interface to the guest is one
 hypercall: bytes on numbered channels, by seven synchronous calls. Inside, a run is deterministic: one vCPU, threads switching
 only at syscalls, virtual time, seeded randomness. Everything the run
 takes in from outside (stdin, the network, the host's time) comes in

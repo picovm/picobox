@@ -1,16 +1,16 @@
 # The VMM: the boundary
 
 `crates/vmm` turns KVM into the smallest machine our kernel needs: one
-vCPU, guest RAM, a disk that starts as the image, and one hypercall
+vCPU, guest RAM, the image mapped read-only after it, and one hypercall
 through which the guest asks the host for anything. It is the security
 boundary: whatever the guest does, it reaches the host only through that
 hypercall. Only `crates/host` uses it, re-exporting what `nook`, the tests,
 and the benchmarks need (`Vm`, `Host`, `Run`, `Exit`, `Mmap`), so the
-boundary's interface is the one `host` sees. About 650 lines of code:
+boundary's interface is the one `host` sees. About 600 lines of code:
 
 | File | Its job |
 |---|---|
-| `crates/vmm/src/lib.rs` | `Vm`: guest RAM, the disk, the boot block, the run loop that answers the guest's calls (output to the `Host`, the rest by `Host::call`, whose default reads stdin for a RECV of it or asks `Net`) and samples it for the profiler, and the `Snapshot` a branch or snapshot copies |
+| `crates/vmm/src/lib.rs` | `Vm`: guest RAM, the image, the boot block, the run loop that answers the guest's calls (output to the `Host`, the rest by `Host::call`, whose default reads stdin for a RECV of it or asks `Net`) and samples it for the profiler, and the `Snapshot` a branch or snapshot copies |
 | `crates/vmm/src/arch.rs` | the vCPU: boot page tables, 64-bit mode, CPUID, and its state for a branch |
 | `crates/vmm/src/net.rs` | `Net`: the guest's dialed channels as host sockets, each call on one passed to its socket, and WAIT's poll of them and of their edges (a branch's copy starts with none) |
 | `crates/abi` | what both sides share, in this order: the memory map (with the boot page tables' entries), the boot block, the calls (their numbers and heads, `Request` and `Answer`), how an internet address reads (`socket_addr`, for the kernel's loopback and the VMM's sockets: shared code, not interface), and the CPU state both set up (segment selectors, XCR0, the MSRs the kernel sets) |
@@ -30,7 +30,7 @@ clock at boot, flags, argv, envp, and cwd), and the image's files: its
 layers, then its index, which the VMM maps without reading. The
 image is the only host data the guest reads, by design: no host mounts or
 shared directories. A program's files are the image plus what it writes,
-on the VM's own disk (the image's files mapped private, one after another), so nothing on the host changes under it and
+in the VM's own RAM (the image's files mapped private and read-only after it, one after another), so nothing on the host changes under it and
 a branch of the VM copies its files.
 At run time the guest writes output, kernel messages, and its exit, reads
 stdin (with `nook run -i`, and in a live environment, where stdin carries
@@ -122,7 +122,7 @@ sockaddr not an internet one fails with `EAFNOSUPPORT`, as `network.md`
 says.
 
 The VMM's state is one struct, `Vm` (`crates/vmm/src/lib.rs`): the vCPU,
-the KVM VM, guest RAM, the disk, and the guest's dialed channels
+the KVM VM, guest RAM, the image, and the guest's dialed channels
 (`Net`). Everything else (the file tree, processes, time, even
 `HYPERCALL_BUF`) is
 in guest RAM. `Vm::run` turns the exits into calls on a `Host`: SEND on
@@ -141,7 +141,7 @@ pause the VM at a RECV of stdin (`Exit::Paused`); `run` resumes it with
 that RECV. A branch or snapshot copies a paused VM:
 `Vm::save` reads the vCPU's state where its KVM VM was made (KVM keeps a
 VM to the process that made it), and in a forked process `Vm::snapshot`
-lets that KVM VM go, leaving a `Snapshot` (guest RAM, the disk, the
+lets that KVM VM go, leaving a `Snapshot` (guest RAM, the image, the
 state, and the RECV it is paused at; not the channels, whose connections
 stay the original's: the copy finds them reset),
 which `Snapshot::resume` makes a VM again in the process that calls it:
@@ -158,7 +158,7 @@ The table is a Haswell's (GenuineIntel, family 6, model 0x3f) with its
 user features: x86-64-v3 (AVX2, FMA, BMI1/2, MOVBE, F16C, LZCNT), AES,
 PCLMULQDQ, ERMS, and XSAVEOPT; its caches are Haswell's, unshared; 48
 virtual and 39 physical address bits (the fewest such a CPU has, and
-enough for the disk's end at 512 GiB). Hosts are assumed at least that recent, Intel's Core since Haswell
+enough for `MEMORY_MAX`, 512 GiB, the most RAM and the image take together). Hosts are assumed at least that recent, Intel's Core since Haswell
 or AMD's since Zen 3, which have all of it; nothing checks: on an older
 host a program would fault on an instruction the guest was told exists.
 Left out: AVX-512, ADX, and the like, which current hosts vary in having

@@ -137,8 +137,9 @@ leaves each side with about 33 MB of its own; reading costs nothing
 extra. So a copy costs what it writes, and an original that only serves
 as a template, never run again, costs nothing.
 Those are the old 6.8 host's; on this 7.0 host (2026-11-09, loaded) the
-fork takes 0.7 to 2.7 ms with 256 MB in use, the copy is ready 2.1 to
-4.5 ms after the pause (its memory slot alone 1.0-1.4 ms), and a first
+fork takes 0.70 to 2.75 ms with 256 MB in use, the copy is ready 0.84 to
+2.87 ms after the pause (2.1 to 4.5 while the benchmark's original held the
+copy's core through the slot's grace period, before 1ddf693), and a first
 write about 10 us a page (the measurements, A start, a step, and a
 branch on Linux 7.0).
 
@@ -147,7 +148,7 @@ branch on Linux 7.0).
 `snapshot` keeps an environment's state, between commands, to come back
 to: what assistants (taking back a step), RL, and tree search want. The environment pauses as for a
 branch, `Vm::save` reads its vCPU there, and `serve` forks the process; the
-child, the snapshot, instead of resuming, keeps guest RAM and the disk (shared copy-on-write
+child, the snapshot, instead of resuming, keeps guest RAM and the image (shared copy-on-write
 with the environment, which goes on) and the vCPU's state, and lets the
 KVM VM go (`Vm::snapshot`), so it holds no VM and runs nothing. It
 serves `<id>.snap` beside the environment's socket (`keep`), not a
