@@ -512,6 +512,29 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// An image's layers, the same and in order whether `store::layers`
+    /// converts them (in threads), finds them converted (opened in its
+    /// own), or both, one of each.
+    #[test]
+    fn layers_the_same_converted_or_not() {
+        let dir = scratch("converted-or-not");
+        let small = |name: &str| tar_layer(|t| file(t, name, name.as_bytes()));
+        let manifest = layout(&dir, GZIP, &[small("a"), small("b")]);
+        let opened = || {
+            let layers = crate::store::layers(&dir, &manifest).unwrap();
+            layers.iter().map(|l| (l.path.clone(), fs::read(&l.path).unwrap())).collect::<Vec<_>>()
+        };
+        let converting = opened();
+        let hexes = layer_hexes(&dir, &manifest);
+        let paths: Vec<_> = hexes.iter().map(|hex| crate::store::converted(&dir, hex)).collect();
+        let layers: Vec<_> = converting[..2].iter().map(|(path, _)| path.clone()).collect();
+        assert_eq!(layers, paths, "the layers out of order");
+        assert_eq!(opened(), converting);
+        fs::remove_file(&paths[1]).unwrap();
+        assert_eq!(opened(), converting);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// Runs at once of an image not yet converted (two trials of a new
     /// image) convert each layer once: each one maps the file the others
     /// do, none written again after it.

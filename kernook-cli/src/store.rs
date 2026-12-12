@@ -570,20 +570,31 @@ pub fn tree_path(data: &Path, hex: &str) -> PathBuf {
 /// Our files of the image of manifest `hex`, mapped, as a VM boots from
 /// them: its layers' blocks, oldest first, then ours (`import::ours`), then
 /// its tree (last, as the VMM lays them out in the guest); each made unless
-/// already there, the layers at once.
+/// already there, the layers to convert at once.
 pub fn layers(data: &Path, hex: &str) -> Result<Vec<Layer>, Box<dyn Error>> {
     let manifest: Value = serde_json::from_slice(&fs::read(blob(data, hex))?)?;
     // First: it makes the versions' directories.
     let ours = ours(data)?;
     let descriptors = manifest["layers"].as_array().ok_or("manifest without layers")?;
-    let mut files = thread::scope(|s| {
-        // An error as a String: a Box<dyn Error> can't cross threads.
-        let conversions: Vec<_> = descriptors
-            .iter()
-            .map(|descriptor| s.spawn(move || layer(data, descriptor).map_err(|e| e.to_string())))
-            .collect();
-        conversions.into_iter().map(|c| c.join().unwrap()).collect::<Result<Vec<_>, _>>()
-    })?;
+    // An error as a String: a Box<dyn Error> can't cross threads.
+    let open = |descriptor: &Value| layer(data, descriptor).map_err(|e| e.to_string());
+    let there = |descriptor: &Value| {
+        let hex = digest(descriptor).and_then(sha256_hex);
+        hex.is_ok_and(|hex| converted(data, hex).exists())
+    };
+    // The converted first, here (every run but an image's first: a thread's
+    // start and join were 0.12 ms of a start); then the rest, a thread each.
+    let mut opened: Vec<_> = descriptors.iter().map(|d| there(d).then(|| open(d))).collect();
+    if opened.iter().any(Option::is_none) {
+        thread::scope(|s| {
+            let slots = opened.iter_mut().zip(descriptors).filter(|(slot, _)| slot.is_none());
+            let threads: Vec<_> = slots.map(|(slot, d)| (slot, s.spawn(move || open(d)))).collect();
+            for (slot, thread) in threads {
+                *slot = Some(thread.join().unwrap());
+            }
+        });
+    }
+    let mut files = opened.into_iter().map(Option::unwrap).collect::<Result<Vec<_>, _>>()?;
     files.push(ours);
     let tree = tree_path(data, hex);
     if !tree.exists() {
@@ -1143,7 +1154,7 @@ mod tests {
             include_str!("../../kernook-image/src/merge.rs"),
             include_str!("import.rs"),
         ];
-        assert_eq!((CHANGESET, digest(&layer).as_str()), (15, "1df1e68460b74756"));
-        assert_eq!((TREE, digest(&tree).as_str()), (31, "305d5c9fd75f36f4"));
+        assert_eq!((CHANGESET, digest(&layer).as_str()), (15, "9ad9dd0779efe35f"));
+        assert_eq!((TREE, digest(&tree).as_str()), (31, "31e2202a749d1212"));
     }
 }

@@ -125,9 +125,11 @@ renamed into place, so blocks there are a layer converted. The
 largest, the SWE-bench conda layer's (167,534 paths), is 35 MB
 (the measurements).
 
-`store::layers` converts an image's layers at once, a thread each, each
-under an flock on its layer's blob, checking again once it holds it
-whether another converted it meanwhile: runs at once of an image not
+`store::layers` opens the layers already converted in turn, then converts
+the rest at once, a thread each (no thread when none is left: a
+thread's start and join were 0.1 ms of a start), each under an flock on
+its layer's blob, checking again once it holds it whether another
+converted it meanwhile: runs at once of an image not
 yet converted (trials of a new image) convert each layer once.
 Once an image's layers are converted, `store::layers` merges their
 changesets into its tree (`kernook_image::write_tree`, `merge.rs`): each
