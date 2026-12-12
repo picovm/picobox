@@ -18,6 +18,10 @@ const LEVEL_BITS: u32 = ENTRIES.ilog2();
 const TOP: u32 = 3;
 /// The top level's lower half: the program's.
 const USER_ENTRIES: usize = ENTRIES / 2;
+/// Past this many pages, an unmap flushes the TLB once (all but the
+/// kernel's global entries) rather than page by page, as Linux does past
+/// 33 (`tlb_single_page_flush_ceiling`).
+const FLUSH_ALL_PAST: usize = 32;
 
 /// The bytes an entry at `level` maps.
 fn span(level: u32) -> u64 {
@@ -154,13 +158,21 @@ pub fn pages(pml4: u64, start: u64, end: u64) -> Vec<(u64, u64)> {
     pages
 }
 
-/// Unmap the pages in [start, end), handing each frame to `free`.
+/// Unmap the pages in [start, end) of the active space, handing each frame
+/// to `free`.
 pub fn unmap(pml4: u64, start: u64, end: u64, free: &mut dyn FnMut(u64)) {
+    let mut unmapped = 0;
     walk(pml4, TOP, 0, start, end, &mut |addr, e| {
         free(*e & ADDR_MASK);
         *e = 0;
-        unsafe { asm!("invlpg [{}]", in(reg) addr) };
+        unmapped += 1;
+        if unmapped <= FLUSH_ALL_PAST {
+            unsafe { asm!("invlpg [{}]", in(reg) addr) };
+        }
     });
+    if unmapped > FLUSH_ALL_PAST {
+        activate(pml4);
+    }
 }
 
 /// Free the program's half of an inactive space: its pages and tables,

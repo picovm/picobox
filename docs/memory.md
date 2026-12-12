@@ -148,7 +148,9 @@ table entries to a new range. Walks of the page tables (unmapping,
 `mprotect`) visit only the entries in their range and skip missing
 tables; the space's pages and page tables go, in one walk, when the last
 process holding it exits or execs. A page table entry is flushed from the
-TLB only if it was present. `madvise(MADV_DONTNEED)` (and `MADV_FREE`)
+TLB only if it was present, and an unmap of more than 32 pages flushes
+the whole TLB once (`FLUSH_ALL_PAST`; the kernel's entries are global
+and stay) rather than page by page. `madvise(MADV_DONTNEED)` (and `MADV_FREE`)
 drops a private mapping's pages, so they read as zeros, or the file,
 again, as allocators expect (jemalloc checks); `mincore` says which
 pages are present, and `ENOMEM` past a mapping (GNU grep finds the
