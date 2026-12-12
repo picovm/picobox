@@ -145,9 +145,6 @@ impl Dinode {
 }
 
 impl Meta<'static> {
-    pub const EMPTY: Meta<'static> =
-        Meta { dentries: &[], dinodes: &[], perms: &[], names: &[], len: 0 };
-
     /// The metadata at `at`.
     ///
     /// # Safety

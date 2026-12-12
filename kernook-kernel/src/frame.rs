@@ -16,7 +16,7 @@
 //! they go back to the host while the program waits for input
 //! (`give_back`). docs/memory.md says why each is so.
 
-use crate::{Global, paging, phys};
+use crate::{Global, Late, paging, phys};
 use core::alloc::{GlobalAlloc, Layout};
 use core::ops::Range;
 use core::ptr;
@@ -61,8 +61,7 @@ struct Frames {
     shares: &'static mut [u32],
 }
 
-static FRAMES: Global<Frames> =
-    Global::new(Frames { unused: 0..0, ram: 0, end: 0, free: FreeLists::new(), shares: &mut [] });
+static FRAMES: Late<Frames> = Late::new();
 const _: () = assert!(size_of::<u64>() + size_of::<u32>() == FRAME_LIST_BYTES as usize);
 
 /// The frames handed out but the heap's so far, counted in debug builds only (0 in
@@ -83,10 +82,6 @@ struct FreeLists {
 }
 
 impl FreeLists {
-    const fn new() -> FreeLists {
-        FreeLists { slots: &mut [], len: [0; 2], released: 0 }
-    }
-
     /// The slot of `end`'s list `i` from its bottom.
     fn slot(&mut self, end: usize, i: usize) -> &mut u64 {
         let at = if end == BOTTOM { i } else { self.slots.len() - 1 - i };
@@ -124,19 +119,19 @@ impl FreeLists {
 /// `inodes` dinodes; returns their table (`fs::Fs.inodes`), zeroed as the host
 /// left it.
 pub fn init(ram: u64, image_len: u64, inodes: usize) -> &'static mut [crate::fs::Slot] {
-    let f = FRAMES.get();
-    f.ram = ram;
-    f.end = ram + image_len.next_multiple_of(PAGE);
-    let frames = (f.end / PAGE) as usize;
-    f.shares = unsafe { slice::from_raw_parts_mut(phys(FRAME_LISTS).cast(), frames) };
+    let end = ram + image_len.next_multiple_of(PAGE);
+    let frames = (end / PAGE) as usize;
+    let shares = unsafe { slice::from_raw_parts_mut(phys(FRAME_LISTS).cast(), frames) };
     // The free lists after the counts (FRAME_LIST_BYTES a frame in all,
     // which the VMM's small_pages_end counts on), off the heap too: it takes
     // freed frames. A slot for every frame, in memory the allocator never
     // gave. The host backs only the pages that fill.
     let list = FRAME_LISTS + (frames * size_of::<u32>()).next_multiple_of(size_of::<u64>()) as u64;
-    f.free.slots = unsafe { slice::from_raw_parts_mut(phys(list).cast(), frames) };
+    let slots = unsafe { slice::from_raw_parts_mut(phys(list).cast(), frames) };
     let table = list + (frames * size_of::<u64>()) as u64;
-    f.unused = (table + inodes as u64 * INODE_SLOT_BYTES).next_multiple_of(PAGE)..ram;
+    let start = (table + inodes as u64 * INODE_SLOT_BYTES).next_multiple_of(PAGE);
+    let free = FreeLists { slots, len: [0; 2], released: 0 };
+    FRAMES.set(Frames { unused: start..ram, ram, end, free, shares });
     // The large blocks' tables made before any address space copies the
     // top level: mapped later, they would be the boot tables' alone.
     paging::leaf_table(kernook_abi::BOOT_PAGE_TABLES.0, HEAP_VIRT);

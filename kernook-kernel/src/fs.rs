@@ -19,7 +19,7 @@
 //! - Paths from inodes: `path_of`, and a program's path.
 use crate::frame::{self, PAGE};
 use crate::pseudo::{self, ProcFile};
-use crate::{Global, Result, fd};
+use crate::{Global, Late, Result, fd};
 use alloc::borrow::Cow;
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -269,7 +269,8 @@ pub enum Pages {
 struct Fs {
     /// The image's metadata, where the boot block says.
     lower: Meta<'static>,
-    root: Option<InodeRef>,
+    /// Made of the rest, so set after it.
+    root: Late<InodeRef>,
     next_ino: u64,
     /// Each distinct (mode, uid, gid) an inode has, by index: the image's
     /// (its metadata's perms, copied at boot), then those a program made.
@@ -287,28 +288,19 @@ struct Fs {
     inodes: &'static mut [Slot],
 }
 
-static FS: Global<Fs> = Global::new(Fs {
-    lower: Meta::EMPTY,
-    root: None,
-    next_ino: 0,
-    perms: Vec::new(),
-    inodes: &mut [],
-});
+static FS: Late<Fs> = Late::new();
 const _: () = assert!(size_of::<Slot>() == kernook_abi::INODE_SLOT_BYTES as usize);
 
 /// The tree of the image's `meta`, `inodes` its inodes' table, all `None`.
-pub fn init(meta: Meta<'static>, inodes: &'static mut [Slot]) {
-    let fs = FS.get();
-    fs.lower = meta;
-    fs.perms = meta.perms.to_vec();
+pub fn init(lower: Meta<'static>, inodes: &'static mut [Slot]) {
     // The next number: the metadata's inodes' are their places (`from_lower`).
-    fs.next_ino = meta.dinodes.len() as u64;
-    fs.inodes = inodes;
-    fs.root = Some(from_lower(kernook_image::meta::ROOT, Name::Root));
+    let next_ino = lower.dinodes.len() as u64;
+    FS.set(Fs { lower, root: Late::new(), next_ino, perms: lower.perms.to_vec(), inodes });
+    FS.get().root.set(from_lower(kernook_image::meta::ROOT, Name::Root));
 }
 
 pub fn tree_root() -> InodeRef {
-    FS.get().root.clone().unwrap()
+    FS.get().root.get().clone()
 }
 
 /// An inode not (yet) in the tree, root's.

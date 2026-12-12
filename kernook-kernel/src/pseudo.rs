@@ -3,7 +3,7 @@
 
 use crate::file::{OpenFileRef, Target, as_inode};
 use crate::fs::{self, Body, Dir, InodeRef, Pages, new_inode};
-use crate::{Global, Result, fd, mm, process};
+use crate::{Late, Result, fd, mm, process};
 use kernook_image::meta::Meta;
 use kernook_image::{DEV_NULL, DEV_RANDOM, DEV_URANDOM, DEV_ZERO};
 use linux_raw_sys::errno::*;
@@ -66,7 +66,7 @@ const SELF_NAMES: [&[u8]; 8] =
 
 /// The inode numbers of /proc and /proc/self, our layer's
 /// (compared, as a getdents or a missed name asks).
-static PROC: Global<[u64; 2]> = Global::new([0; 2]);
+static PROC: Late<[u64; 2]> = Late::new();
 
 /// /proc's and /proc/self's numbers, found in the image's `meta` (an
 /// inode's is its place there): boot makes nothing for /proc.
@@ -76,7 +76,7 @@ pub fn init_proc(meta: &Meta) {
         children[meta.search(children, name).unwrap()].ino()
     };
     let proc = child(kernook_image::meta::ROOT, b"proc");
-    *PROC.get() = [proc as u64, child(proc, b"self") as u64];
+    PROC.set([proc as u64, child(proc, b"self") as u64]);
 }
 
 /// Whether inode `ino` is /proc (0) or /proc/self (1).

@@ -8,7 +8,7 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 
 | File | Job | Document |
 |---|---|---|
-| `main.rs` | `kmain`, and the syscall dispatch: a table of contents by subsystem (the machine and time, memory, processes, files, the network, as below), each group naming its files; the system's answers (`uname`, `sysinfo`, the release strings); what the files share (`Global`, `Result`, `BLOCK`, `log!`, `copy_front`) | here |
+| `main.rs` | `kmain`, and the syscall dispatch: a table of contents by subsystem (the machine and time, memory, processes, files, the network, as below), each group naming its files; the system's answers (`uname`, `sysinfo`, the release strings); what the files share (`Global`, `Late`, `Result`, `BLOCK`, `log!`, `copy_front`) | here |
 | **The machine and time** | depends on nothing above it but `main.rs`'s shared items, but where the CPU enters the kernel and where it reads the program's memory (below) | |
 | `arch.rs` | the x86-64 CPU: its setup (GDT, TSS, IDT with Linux's selectors, `syscall`, FPU and AVX state), and entering and leaving the kernel (syscalls, faults, the saved registers) | here, `processes.md` |
 | `paging.rs` | page tables | `memory.md` |
@@ -66,7 +66,7 @@ frame and ucontext (the layout is the interface, Go reads it); and a
 program's memory borrowed in place by a syscall rather than copied in and
 out (why hot paths don't allocate; its rule follows).
 
-`Global::get` hands out `&'static mut`, and `mm::bytes` `&'static`
+`Global::get` (and `Late::get`) hands out `&'static mut`, and `mm::bytes` `&'static`
 slices of the program's memory, on one rule the compiler doesn't check:
 no such reference is held across a call that can reach the same state,
 or across a copy to or from the program's memory (a fault there enters
@@ -96,7 +96,9 @@ unconnected socket names none, and is always ready (`POLLHUP`).
 The kernel's state is its statics (`Global`s, each file's in one place, a
 struct a part where a file has several: `Frames`, `Fs`, `Clock`),
 and what they hold; "boot" is set at boot and never reset, only changed
-as the run goes:
+as the run goes. What exists only once boot makes it (`FRAMES`, `FS`, the
+root, /proc's numbers) is a `Late`, set once, with no placeholder or
+`Option` before; a debug build checks that it was set when read:
 
 | State | File | Holds | Reset |
 |---|---|---|---|
