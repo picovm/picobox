@@ -90,7 +90,8 @@ fn lock_index(data: &Path) -> io::Result<File> {
 
 /// Change the manifests index.json names with `edit` (its lock held).
 fn edit_index(data: &Path, edit: impl FnOnce(&mut Vec<Value>)) -> Result<(), Box<dyn Error>> {
-    let mut index = match index(data)? {
+    // None before the first pull.
+    let mut index = match if_there(fs::read_to_string(data.join("oci/index.json")))? {
         Some(index) => serde_json::from_str(&index)?,
         None => json!({"schemaVersion": 2, "manifests": []}),
     };
@@ -120,11 +121,8 @@ pub fn adopt(data: &Path, layout: &Path, reference: &str) -> Result<(), Box<dyn 
 /// The blobs (hex) manifest `hex` names, its config and layers; None if
 /// the manifest isn't here.
 fn named(data: &Path, hex: &str) -> Result<Option<Vec<String>>, Box<dyn Error>> {
-    let manifest: Value = match fs::read(blob(data, hex)) {
-        Ok(bytes) => serde_json::from_slice(&bytes)?,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e.into()),
-    };
+    let Some(bytes) = if_there(fs::read(blob(data, hex)))? else { return Ok(None) };
+    let manifest: Value = serde_json::from_slice(&bytes)?;
     let descriptors = manifest["layers"].as_array().unwrap().iter().chain([&manifest["config"]]);
     let digests = descriptors.map(|d| Ok(sha256_hex(d["digest"].as_str().unwrap())?.to_owned()));
     Ok(Some(digests.collect::<Result<_, Box<dyn Error>>>()?))
@@ -134,16 +132,6 @@ fn named(data: &Path, hex: &str) -> Result<Option<Vec<String>>, Box<dyn Error>> 
 fn complete(data: &Path, hex: &str) -> Result<bool, Box<dyn Error>> {
     let named = named(data, hex)?;
     Ok(named.is_some_and(|hexes| hexes.iter().all(|h| blob(data, h).exists())))
-}
-
-/// The OCI layout's index.json (only nook writes it); None if no image was
-/// pulled yet.
-fn index(data: &Path) -> io::Result<Option<String>> {
-    match fs::read_to_string(data.join("oci/index.json")) {
-        Ok(index) => Ok(Some(index)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
-    }
 }
 
 /// An image, named as docker names it: its registry if the name's first
@@ -415,7 +403,9 @@ fn write_aside(
 /// sorted), its digest after them.
 pub fn resolve(data: &Path, reference: &str) -> Result<Option<String>, Box<dyn Error>> {
     let annotations = json!({ REF_NAME: Reference::parse(reference)?.qualified() }).to_string();
-    let Some(index) = index(data)? else { return Ok(None) };
+    let Some(index) = if_there(fs::read_to_string(data.join("oci/index.json")))? else {
+        return Ok(None);
+    };
     let Some(at) = index.find(&annotations) else { return Ok(None) };
     let (_, digest) = index[at..].split_once(r#""digest":""#).unwrap();
     Ok(Some(sha256_hex(digest.split('"').next().unwrap())?.to_owned()))
@@ -597,25 +587,27 @@ pub fn untag(data: &Path, reference: &str) -> Result<(), Box<dyn Error>> {
         return Ok(()); // another name has it
     }
     let ours = named(data, &hex)?.unwrap_or_default();
-    remove_if_there(&indexed(data, &hex))?;
-    remove_if_there(&blob(data, &hex))?;
+    // A file may not be there: a layer never converted, an index never made.
+    let remove = |path: PathBuf| if_there(fs::remove_file(path));
+    remove(indexed(data, &hex))?;
+    remove(blob(data, &hex))?;
     let mut kept = HashSet::new();
     for other in &others {
         kept.extend(named(data, sha256_hex(other)?)?.unwrap_or_default());
     }
     for hex in ours.iter().filter(|h| !kept.contains(*h)) {
-        remove_if_there(&converted(data, hex))?;
-        remove_if_there(&blob(data, hex))?;
+        remove(converted(data, hex))?;
+        remove(blob(data, hex))?;
     }
     Ok(())
 }
 
-/// Delete `path`, if it is there (it may never have been converted, and
-/// two `nook rmi`s at once may remove the same layer).
-fn remove_if_there(path: &Path) -> io::Result<()> {
-    match fs::remove_file(path) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-        _ => Ok(()),
+/// `result`, with None for a file that isn't there.
+fn if_there<T>(result: io::Result<T>) -> io::Result<Option<T>> {
+    match result {
+        Ok(t) => Ok(Some(t)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
     }
 }
 
