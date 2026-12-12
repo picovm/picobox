@@ -416,28 +416,29 @@ and kept), the `SLOT` load on every access, resident memory and host
 faults (the idle shell, `import django`, git status, the walk), and
 removals and creates.
 
-Holders counted, or found by a sweep (2026-11-12:
-is counting unavoidable?; tried first). What must be known is only when
-a nameless file's frames can go. Uncounted: `SLOT` back to two states
-(0, or an index into `UPPER`), open and close write nothing, and unlink
-of a last name sets `nlink` 0 and frees nothing. A sweep frees the
-nameless entries no root reaches, the roots every process's open files,
-mappings' files, cwd, and root (about 25 lines). It runs at the wait for
-the next command, and when a frame can't be had: the syscall returns to
-its boundary, the sweep runs, and it is retried once before ENOSPC (a
-user-mode fault likewise retries the fault); at a boundary no inode is
-half-made, so the roots are complete. It costs a deleted file's frames
-freed late (memory within one command higher; `sysinfo` and `statfs`,
-rare and at a boundary, sweep before they answer, so what they report
-is true) and one rule: a frame that can't be had (today `frame::alloc`
-ends the run, but for a file write's ENOSPC) returns an error up to the
-boundary, where the sweep runs once and the syscall or the faulting
-instruction is retried; only a second failure ends the run. Its test
-first: a program fills memory with a file it unlinks while holding it
-open, closes it, and allocates again. It buys no counts kept by hand, nothing
-written per open and close, and `SLOT`'s pages clean (a branch copies
-fewer). Pipes and sockets keep their counts in the object table: there
-the count is meaning (EOF at the last writer's close), not memory.
+Holders counted, or found by a sweep (the user's questions, 2026-11-12:
+is counting unavoidable; can it be sloppy?; tried first). Other holders
+are real (the Chrome task's 132 MiB deleted but open; Python's
+TemporaryFile, sort's scratch files), but when a nameless file's frames
+go can be as late as possible. Built first: `SLOT` back to two states
+(0, or an index into `UPPER`); no counts and no handle type; unlink of a
+last name sets `nlink` 0 and close does nothing. One trigger, memory run
+out: a frame that can't be had (today `frame::alloc` ends the run, but
+for a file write's ENOSPC) returns an error up to the syscall's or the
+fault's boundary, where no inode is half-made; the sweep marks what the
+roots reach (every process's open files, mappings' files, cwd, root),
+frees the nameless entries not marked, and the operation is retried
+once; a second failure ends as today. One loop over the roots, one pass
+over `UPPER`, one retry path. Its test first: a program fills memory
+with a file it unlinks while holding it open, closes it, and allocates
+again. Added only when a measurement or a failing program asks: a sweep
+at the wait for the next command (idle sandboxes a host holds, and a
+snapshot's or branch's dead pages), and one before `sysinfo` and
+`statfs` (a program checking free space after deleting: pip's and apt's
+checks run on the branch). It buys no counts kept by hand, nothing
+written per open and close, and `SLOT`'s pages clean. Pipes and sockets
+keep their counts in the object table: there the count is meaning (EOF
+at the last writer's close), not memory.
 Judged against the counted form on the harness above plus two real
 commands that delete what they write (a C extension build in a
 SWE-bench image; pip installing, then its cache removed), peak memory
