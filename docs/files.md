@@ -125,11 +125,10 @@ image's dinodes are one table for the whole tree, by the dinode's place in
 the metadata (`INODES`, 8 bytes for each of the metadata's dinodes, off the
 heap: `memory.md`), each there while it lives, so a hard link's names,
 one dinode, find one inode, and an inode made twice can't free its
-pages twice; the files the run made in the tree, past the image's
-numbers, are a map by number on the heap (`MADE`, an entry set when the
-file is created and removed by its `Drop`: only the live ones, not 8
-bytes for every number the run's files and /proc's inodes ever took), so every
-live file of the tree is found from its number (nothing asks yet). A slot holds no count of its own: a file merely looked up
+pages twice. Only the image's inodes are found by number: a file the run
+made, past the image's numbers, is found by its path or through its
+holders (a directory's added names, an open file, a mapping), never by
+its number: nothing in the kernel asks for one. A slot holds no count of its own: a file merely looked up
 (a call that took its inode and let go: `path_at`) is freed when its last holder (an open
 file, a mapping, a cwd, a directory's added names) lets go, its `Drop`
 clearing the slot, and the next lookup makes it again from its dinode.

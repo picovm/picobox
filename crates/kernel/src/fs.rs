@@ -424,8 +424,6 @@ impl Drop for Inode {
             };
             debug_assert!(self.kept || (self.dinode == image() && !copied), "{} lost", self.ino);
             *slot = None;
-        } else {
-            MADE.get().remove(&self.ino);
         }
     }
 }
@@ -459,12 +457,6 @@ static NEXT_INO: Global<u64> = Global::new(0);
 /// written is never backed.
 static INODES: Global<&mut [Slot]> = Global::new(&mut []);
 const _: () = assert!(size_of::<Slot>() == kernook_abi::INODE_SLOT_BYTES as usize);
-/// The files the run made in the tree, by number, each there from its
-/// creation while it lives, as `INODES` holds the image's. A map, not a
-/// table by number: /proc's inodes take numbers too (`new_inode`), and a
-/// table grown to each new file's number grew 8 bytes for every one (an
-/// htop-like reader of /proc, 100 MB a day).
-static MADE: Global<BTreeMap<u64, *const RefCell<Inode>>> = Global::new(BTreeMap::new());
 
 /// The inode number of the metadata's dinode at `at`: its place there,
 /// from 1, since 0 is no inode (glibc's readdir skips an entry with 0).
@@ -1030,8 +1022,6 @@ pub fn create(w: &Walk, mode: u32, kind: Kind) -> Result<InodeRef> {
     if inherit && mode & S_IFMT == S_IFDIR {
         n.dinode.mode |= S_ISGID;
     }
-    // Reachable by its number from now on (`MADE`).
-    MADE.get().insert(n.ino, Rc::as_ptr(&inode));
     drop(n);
     name_it(&dir, w.name, place, inode.clone());
     Ok(inode)

@@ -99,7 +99,7 @@ as the run goes:
 | Address spaces (`Mm`, a process's `MmRef`) | `mm.rs` | VMAs and page tables | replaced at exec; freed by the last process or thread holding it |
 | Fd tables (`Files`, the process's) | `fd.rs` | each fd's open file and close-on-exec, the working and root directories, the umask | close-on-exec fds at exec; dropped at exit |
 | Frames and the kernel heap | `frame.rs` | the frames never handed out (`UNUSED_START`, `UNUSED_END`), RAM's and the image's end, the free frames, each frame's count, the heap | boot |
-| The file tree | `fs.rs` | the image's metadata, the root, its inodes looked up (`INODES`, off the heap, after the frame lists), the files the run made, by number (`MADE`), the last image directories made (`RECENT`) and the hints of those none holds (`HINTS`) | boot; an inode goes with its last holder unless it changed (a directory's names or time too), a changed one's with its last name and holder |
+| The file tree | `fs.rs` | the image's metadata, the root, its inodes looked up (`INODES`, off the heap, after the frame lists), the last image directories made (`RECENT`) and the hints of those none holds (`HINTS`) | boot; an inode goes with its last holder unless it changed (a directory's names or time too), a changed one's with its last name and holder |
 | `/proc` | `pseudo.rs` | its inode numbers and its own names | boot |
 | Sockets inside the guest | `socket.rs` | the bound sockets (`BOUND`: by family and port, a Unix one by inode), the next ephemeral port | boot; an entry goes with its socket (`Drop`) |
 | Host channels | `net.rs` | each dialed channel's last edge; the last WAIT's channels and answers | a channel at its hangup; the WAIT's lists at each WAIT |
