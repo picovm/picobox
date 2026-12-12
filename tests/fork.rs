@@ -9,7 +9,9 @@ use std::net::TcpListener;
 use std::os::unix::net::UnixStream;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
-use worldline_tests::{Captured, boot, config, image, reference};
+use worldline_tests::{
+    Captured, Content, PINNED_CPUID, boot, config, guest, image, image_of, reference,
+};
 
 /// Held by each test: a fork copies only its own thread.
 static FORKING: Mutex<()> = Mutex::new(());
@@ -114,4 +116,29 @@ except OSError as e: print(e.errno)",
     assert_eq!(vm.run(&mut host).unwrap(), Exit::Code(0));
     echoing.join().unwrap();
     assert_eq!(String::from_utf8_lossy(&host.output), "b'x'\n");
+}
+
+/// A copy's vCPU is a new one, given the pinned CPUID too: the cpuid
+/// program, forked at its read of stdin, prints the same table in the copy.
+#[test]
+fn fork_keeps_the_pinned_cpuid() {
+    let _one = one_at_a_time();
+    let program = std::fs::read(guest("cpuid")).unwrap();
+    let image = image_of("cpuid-fork", &[("prog", Content::File(&program, 0o755))]);
+    let mut vm = boot(&image, &["/prog"], &[], "/", true);
+    let mut host = Captured::lines(&[]);
+    assert_eq!(vm.run(&mut host).unwrap(), Exit::Paused);
+
+    let (mut from_child, mut to_parent) = UnixStream::pair().unwrap();
+    let state = vm.save().unwrap();
+    if unsafe { libc::fork() } == 0 {
+        let mut vm = vm.snapshot(state).resume().unwrap();
+        let _ = vm.run(&mut host);
+        let _ = to_parent.write_all(&host.output);
+        unsafe { libc::_exit(0) };
+    }
+    drop(to_parent);
+    let mut theirs = Vec::new();
+    from_child.read_to_end(&mut theirs).unwrap();
+    assert_eq!(String::from_utf8_lossy(&theirs), PINNED_CPUID);
 }

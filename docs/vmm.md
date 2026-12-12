@@ -104,8 +104,15 @@ is, so a journal doesn't carry it. The kernel enables the extended state
 the table has (`CR4.OSXSAVE`; worldline-abi's `XCR0`: x87, SSE, AVX,
 an 832-byte xsave area per thread), so programs can use AVX and read
 XCR0 with `xgetbv`, which numpy does at start-up. `tests/programs.rs`
-checks every leaf a program sees, and `tests/containers.rs` what glibc
-makes of them.
+checks every leaf a program sees, `tests/fork.rs` that a fork's copy (a
+new vCPU) sees them too, and `tests/containers.rs` what glibc makes of
+them.
+
+On an AMD host the Intel vendor string has a cost, not a difference: KVM
+then intercepts the guest's invalid-opcode faults (#UD), to emulate what
+Intel's CPUs have and AMD's lack in 64-bit mode (SYSENTER and SYSEXIT),
+so each #UD a program takes is a VM exit and an emulation attempt before
+the guest gets it, as it would have: slower, and the same every run.
 
 ## Memory map and boot
 

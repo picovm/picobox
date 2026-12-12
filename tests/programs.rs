@@ -122,29 +122,8 @@ fn rdrand_panics_kernel() {
 #[test]
 fn cpuid_is_pinned() {
     let out = run_in_vm(program!("cpuid"));
-    assert_eq!((out.output.as_str(), out.exit), (PINNED_CPUID, Exit::Code(0)));
+    assert_eq!((out.output.as_str(), out.exit), (worldline_tests::PINNED_CPUID, Exit::Code(0)));
 }
-
-/// GenuineIntel, family 6, model 0x3f (Haswell), x86-64-v3, ERMS, and
-/// XSAVEOPT, with OSXSAVE
-/// and the APIC bit as KVM sets them; XCR0 x87, SSE, and AVX.
-const PINNED_CPUID: &str = "\
-    0x0.0: d 756e6547 6c65746e 49656e69\n\
-    0x1.0: 306f2 800 3ed83203 78bab7d\n\
-    0x2.0: ff01 0 0 0\n\
-    0x4.0: 121 1c0003f 3f 0\n\
-    0x4.1: 122 1c0003f 3f 0\n\
-    0x4.2: 143 1c0003f 1ff 0\n\
-    0x4.3: 163 4c0003f 4fff 0\n\
-    0x7.0: 0 328 0 0\n\
-    0xd.0: 7 340 340 0\n\
-    0xd.1: 1 0 0 0\n\
-    0xd.2: 100 240 0 0\n\
-    0x80000000.0: 80000008 0 0 0\n\
-    0x80000001.0: 0 0 21 2c100800\n\
-    0x80000006.0: 0 0 1006040 0\n\
-    0x80000008.0: 3027 0 0 0\n\
-    xcr0: 0x7\n";
 
 /// Programs whose output and exit must be the same in the VM as natively.
 macro_rules! same_as_host {

@@ -1,5 +1,6 @@
 //! The CPU a program sees: every CPUID leaf that isn't zero, and XCR0. The
-//! VMM pins them, so that a run takes the same paths on every host.
+//! VMM pins them, so that a run takes the same paths on every host. It
+//! reads stdin first, where a test may fork the VM.
 
 #![no_std]
 #![no_main]
@@ -14,6 +15,7 @@ const SUBLEAVES: u32 = 4;
 const EXT: u32 = 0x8000_0000;
 
 fn main() -> u64 {
+    guest::read(0, &mut [0]);
     let max = __cpuid_count(0, 0).eax;
     let max_ext = __cpuid_count(EXT, 0).eax;
     for leaf in (0..=max).chain(EXT..=max_ext) {

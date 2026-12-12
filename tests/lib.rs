@@ -276,6 +276,28 @@ pub fn missing(log: &str) -> Vec<String> {
     missing
 }
 
+/// What the cpuid guest program prints: the VMM's pinned CPU (its
+/// arch.rs). GenuineIntel, family 6, model 0x3f (Haswell), x86-64-v3,
+/// ERMS, and XSAVEOPT, with OSXSAVE and the APIC bit as KVM sets them;
+/// XCR0 x87, SSE, and AVX.
+pub const PINNED_CPUID: &str = "\
+    0x0.0: d 756e6547 6c65746e 49656e69\n\
+    0x1.0: 306f2 800 3ed83203 78bab7d\n\
+    0x2.0: ff01 0 0 0\n\
+    0x4.0: 121 1c0003f 3f 0\n\
+    0x4.1: 122 1c0003f 3f 0\n\
+    0x4.2: 143 1c0003f 1ff 0\n\
+    0x4.3: 163 4c0003f 4fff 0\n\
+    0x7.0: 0 328 0 0\n\
+    0xd.0: 7 340 340 0\n\
+    0xd.1: 1 0 0 0\n\
+    0xd.2: 100 240 0 0\n\
+    0x80000000.0: 80000008 0 0 0\n\
+    0x80000001.0: 0 0 21 2c100800\n\
+    0x80000006.0: 0 0 1006040 0\n\
+    0x80000008.0: 3027 0 0 0\n\
+    xcr0: 0x7\n";
+
 /// A guest program of tests/guest/src/bin (ops, files, ...): its path.
 /// They are built the first time one is asked for, for the bare-metal
 /// target, into target/guest/ (a directory of their own: the `cargo test`
