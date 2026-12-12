@@ -81,6 +81,8 @@ little memory, fast startup.
 - `crates/abi`: the memory map and MMIO registers, shared by both sides.
 - `crates/guest-tests`: static `no_std` Linux programs. Each runs twice in
   the VM (the runs must match) and natively (must match the VM).
+- measurements that steer the work, each with its scripts
+  (`syscalls/`: which syscalls agent workloads make).
 
 Development is on x86-64; the arm64 code is kept as a second backend. On
 the earlier arm64 host (KVM nested in an Apple Silicon VM), a syscall
