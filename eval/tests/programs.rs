@@ -162,3 +162,8 @@ fn threads() {
 fn epoll() {
     assert_same_as_host(program!("epoll"));
 }
+
+#[test]
+fn avx() {
+    assert_same_as_host(program!("avx"));
+}

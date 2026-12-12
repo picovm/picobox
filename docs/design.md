@@ -37,7 +37,10 @@ vCPU, the KVM VM, guest RAM, and the image it maps; everything else (the
 file tree, processes, time, even `IO_BUF`) is in guest RAM. `Vm::run`
 turns the exits into calls on a `Host` (console, log, read, net): the
 terminal for `wl run`, a buffer in tests, a journal wrapping either. CPUID is the host's, minus RDRAND, RDSEED, and KVM's paravirtual
-leaves (on AMD, RDRAND still works; see the README's risks).
+leaves (on AMD, RDRAND still works; see the README's risks). As on Linux,
+the kernel enables the extended state the CPU has (`CR4.OSXSAVE`; XCR0:
+x87, SSE, AVX, AVX-512), so programs can use AVX and read XCR0 with
+`xgetbv`, which numpy does at start-up.
 
 ## Memory map and boot
 
@@ -133,8 +136,9 @@ i.e. vfork); a thread names its space by id, and the last process to exit
 or exec frees it. The running thread's space and fd table live in `mm` and
 `file`; `mm` parks the other spaces, and `proc` the other processes' fd
 tables. The syscall entry saves all
-of a thread's registers (`TrapFrame`); with the FPU and SSE state and the
-TLS pointer (`Cpu`), that is all of its CPU state. After each syscall, if
+of a thread's registers (`TrapFrame`); with the FPU, SSE, and AVX state
+(saved by `xsave`) and the TLS pointer (`Cpu`), that is all of its CPU
+state. After each syscall, if
 the current thread can't go on (blocked, exited, a vfork parent, or it
 yielded), the next one that can runs, in round-robin order; switching to
 another process swaps the address space and fd table too.

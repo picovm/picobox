@@ -202,35 +202,41 @@ impl TrapFrame {
     }
 }
 
-/// The rest of a process's CPU state: FPU and SSE registers, and the TLS
-/// pointer. Kernel code uses neither.
+/// The rest of a process's CPU state: the FPU, SSE, and AVX registers (as
+/// xsave saves them; see `init`), and the TLS pointer. Kernel code uses
+/// neither.
 #[derive(Clone)]
-#[repr(C, align(16))]
+#[repr(C, align(64))]
 pub struct Cpu {
-    fxsave: [u8; 512],
+    xsave: [u8; XSAVE_SIZE],
     fs_base: u64,
 }
+
+/// Enough for x87, SSE, AVX, and AVX-512 (2.7 KiB).
+pub const XSAVE_SIZE: usize = 4096;
 
 const FS_BASE: u32 = 0xc000_0100;
 
 impl Default for Cpu {
-    /// As after exec: the FPU's and SSE's reset control words.
+    /// As after exec: every component in its initial state (the header's
+    /// bitmap is zero), and SSE's reset control word.
     fn default() -> Self {
-        let mut fxsave = [0; 512];
-        fxsave[0..2].copy_from_slice(&0x37fu16.to_le_bytes()); // FCW
-        fxsave[24..28].copy_from_slice(&0x1f80u32.to_le_bytes()); // MXCSR
-        Cpu { fxsave, fs_base: 0 }
+        let mut xsave = [0; XSAVE_SIZE];
+        xsave[24..28].copy_from_slice(&0x1f80u32.to_le_bytes()); // MXCSR
+        Cpu { xsave, fs_base: 0 }
     }
 }
 
 impl Cpu {
     pub fn save(&mut self) {
-        unsafe { asm!("fxsave64 [{}]", in(reg) self.fxsave.as_mut_ptr()) };
+        let p = self.xsave.as_mut_ptr();
+        unsafe { asm!("xsave64 [{}]", in(reg) p, in("eax") -1, in("edx") -1) };
         self.fs_base = unsafe { rdmsr(FS_BASE) };
     }
 
     pub fn restore(&self) {
-        unsafe { asm!("fxrstor64 [{}]", in(reg) self.fxsave.as_ptr()) };
+        let p = self.xsave.as_ptr();
+        unsafe { asm!("xrstor64 [{}]", in(reg) p, in("eax") -1, in("edx") -1) };
         unsafe { wrmsr(FS_BASE, self.fs_base) };
     }
 

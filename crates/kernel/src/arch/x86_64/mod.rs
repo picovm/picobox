@@ -103,15 +103,23 @@ pub fn init() {
         wrmsr(0xc000_0082, syscall_entry as *const () as u64); // LSTAR
         wrmsr(0xc000_0084, 0x4_7700); // SFMASK: clear TF, IF, DF, NT, AC like Linux
 
-        // Let the program use SSE (OSFXSR, OSXMMEXCPT); rdtsc in user mode
-        // faults (TSD), so that it reads virtual time.
+        // Let the program use SSE (OSFXSR, OSXMMEXCPT) and, as Linux does,
+        // the extended state the CPU has (OSXSAVE; programs read XCR0 with
+        // xgetbv); rdtsc in user mode faults (TSD), so that it reads virtual
+        // time.
         asm!(
             "mov {t}, cr4",
             "or {t}, {bits}",
             "mov cr4, {t}",
             t = out(reg) _,
-            bits = in(reg) 1u64 << 9 | 1 << 10 | 1 << 2,
+            bits = in(reg) 1u64 << 9 | 1 << 10 | 1 << 18 | 1 << 2,
         );
+        // x87, SSE, AVX, and AVX-512 (opmask, upper ZMM halves, ZMM16-31),
+        // those the CPU has; not features a program must ask Linux for.
+        let xcr0 = core::arch::x86_64::__cpuid_count(0xd, 0).eax as u64 & 0b1110_0111;
+        asm!("xsetbv", in("ecx") 0, in("eax") xcr0 as u32, in("edx") 0);
+        let size = core::arch::x86_64::__cpuid_count(0xd, 0).ebx as usize;
+        assert!(size <= XSAVE_SIZE, "xsave area of {size} bytes");
     }
 }
 
