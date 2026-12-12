@@ -121,7 +121,7 @@ if on unit; then
 	job unit-debug cargo test --lib
 fi
 if on features; then
-	for t in network cli output; do
+	for t in network cli output teardown; do
 		job $t cargo test --release --test $t
 	done
 fi
