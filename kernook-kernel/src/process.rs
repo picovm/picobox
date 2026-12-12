@@ -16,8 +16,8 @@
 use crate::arch::{Context, Regs};
 use crate::fs::Inode;
 use crate::pty::Pty;
-use crate::sched::{self, Key, Run, futex_key, futex_wake, unpark};
-use crate::signal::{self, AltStack, SigActions};
+use crate::sched::{self, Key, Run, ThreadSched, futex_key, futex_wake, unpark};
+use crate::signal::{self, AltStack, ProcessSignals, ThreadSignals};
 use crate::{BLOCK, Global, Result, fd, hypercall, mm, paging};
 use alloc::rc::{Rc, Weak};
 use alloc::vec::Vec;
@@ -36,18 +36,14 @@ pub(crate) struct Process {
     pub(crate) ppid: u32,
     /// Its group (kill(-pgid)).
     pub(crate) pgid: u32,
-    pub(crate) actions: SigActions,
+    pub(crate) signals: ProcessSignals,
     /// Its real-time timer (sched.rs's): a fork's child has none; exec
     /// keeps it.
     pub(crate) alarm: sched::Alarm,
-    /// For a SIGCHLD waiting: the child that exited last.
-    pub(crate) child_exit: ChildExit,
     pub(crate) state: State,
     /// Whom it acts as: its threads' (glibc and musl change every thread's
     /// at once, which Linux keeps per thread).
     pub(crate) cred: Cred,
-    /// Its soft RLIMIT_NOFILE: an fd at or past it is EMFILE.
-    pub(crate) nofile: usize,
     /// Its controlling terminal (pty.rs); none if it doesn't upgrade.
     pub(crate) tty: Weak<RefCell<Pty>>,
 }
@@ -70,26 +66,9 @@ pub(crate) struct Thread {
     /// Where to write its tid when it first runs (CLONE_CHILD_SETTID): then
     /// it runs in its own memory, a fork's copy or not.
     pub(crate) set_child_tid: u64,
-    /// Its alternate signal stack (stack_t), kept for when signals come.
-    pub(crate) sigaltstack: AltStack,
-    /// Signals it blocks, and those waiting for it, a bit per signal.
-    pub(crate) sigmask: u64,
-    pub(crate) pending: u64,
-    /// Of those, the ones sent to its process, not to it (`signal::send`):
-    /// at its exit they go on to another thread (`exit`); the rest (tkill,
-    /// tgkill, a fault) go with it, as Linux's.
-    pub(crate) shared: u64,
-    /// The mask before rt_sigsuspend, for the handler it ends in to restore.
-    pub(crate) saved_sigmask: Option<u64>,
-    /// What its syscall found not ready, host channels and POLL* events:
-    /// while it is blocked, what it waits on (`net::wait`). Cleared
-    /// (`reset_waits`) as it goes back to the program, so it keeps its
-    /// room.
-    pub(crate) awaits: Vec<crate::net::Await>,
-    /// What its syscall's try looked at (`sched::wait_on`) but host
-    /// channels, whose keys `awaits` gives; cleared with it: while it is
-    /// blocked, what else it waits on.
-    pub(crate) keys: Vec<sched::Key>,
+    pub(crate) signals: ThreadSignals,
+    /// What its syscall waits on (sched.rs's).
+    pub(crate) sched: ThreadSched,
     /// Its last wait's number (`sched::enlist`; 0: none yet): its entries
     /// in the waiters' lists with another, or once it waits no more, are
     /// stale. 32 bits, so the thread fits 1,216 bytes: a wrap makes an
@@ -109,22 +88,17 @@ pub(crate) struct Thread {
 /// which its readers (/proc, PR_GET_NAME) add as they copy it out.
 pub(crate) const COMM_LEN: usize = 15;
 
+// A thread's slot in `Tasks.threads`, copied as the table grows.
+const _: () = assert!(size_of::<Thread>() <= 1216);
+
 impl Thread {
     /// Take `sig` from what is pending: the only way a pending bit is
     /// cleared, so `shared` (which of them were sent to the process) stays
     /// within `pending`.
     pub(crate) fn take(&mut self, sig: u32) {
         let bit = 1 << (sig - 1);
-        self.pending &= !bit;
-        self.shared &= !bit;
-    }
-
-    /// What its syscall's try found not ready, forgotten as it goes back to
-    /// the program (its syscall ended, or it runs again: the next try finds
-    /// anew), not while it waits.
-    pub(crate) fn reset_waits(&mut self) {
-        self.awaits.clear();
-        self.keys.clear();
+        self.signals.pending &= !bit;
+        self.signals.shared &= !bit;
     }
 
     fn new(tid: u32, process: ProcessRef, comm: [u8; COMM_LEN]) -> Thread {
@@ -134,13 +108,8 @@ impl Thread {
             run: Run::Ready,
             clear_child_tid: 0,
             set_child_tid: 0,
-            sigaltstack: AltStack::default(),
-            sigmask: 0,
-            pending: 0,
-            shared: 0,
-            saved_sigmask: None,
-            awaits: Vec::new(),
-            keys: Vec::new(),
+            signals: ThreadSignals::default(),
+            sched: ThreadSched::default(),
             wait_id: 0,
             queued: false,
             comm,
@@ -178,17 +147,15 @@ pub(crate) static TASKS: Global<Tasks> =
 /// Its space comes with the program it execs.
 pub fn init(files: fd::Files) {
     let state = State::Live { mm: None, files };
-    let (actions, cred) = (SigActions::default(), Cred::default());
+    let (signals, cred) = (ProcessSignals::default(), Cred::default());
     let first = Process {
         pid: 1,
         ppid: 0,
         pgid: 1,
-        actions,
+        signals,
         alarm: sched::Alarm::default(),
-        child_exit: ChildExit::default(),
         state,
         cred,
-        nofile: fd::SOFT_FDS,
         tty: Weak::new(),
     };
     let first = Rc::new(Global::new(first));
@@ -303,16 +270,16 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
     } else {
         let p = me.process.get();
         let State::Live { mm, files } = &p.state else { unreachable!() };
+        let actions =
+            if clear { signal::after_exec(&p.signals.actions) } else { p.signals.actions };
         let child = Process {
             pid: tid,
             ppid: p.pid,
             pgid: p.pgid,
-            actions: if clear { signal::after_exec(&p.actions) } else { p.actions },
+            signals: ProcessSignals { actions, child_exit: ChildExit::default() },
             alarm: sched::Alarm::default(),
-            child_exit: ChildExit::default(),
             state: State::Live { mm: forked.or_else(|| mm.clone()), files: files.clone() },
             cred: p.cred,
-            nofile: p.nofile,
             tty: p.tty.clone(),
         };
         let child = Rc::new(Global::new(child));
@@ -332,11 +299,11 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
     }
     t.clear_child_tid = if has(CLONE_CHILD_CLEARTID) { ctid } else { 0 };
     t.set_child_tid = if has(CLONE_CHILD_SETTID) { ctid } else { 0 };
-    t.sigmask = me.sigmask;
+    t.signals.mask = me.signals.mask;
     // The alternate stack is the parent's, but a thread's (a new stack in
     // the same memory) is its own to set, as Linux's.
     if !has(CLONE_VM) || has(CLONE_VFORK) {
-        t.sigaltstack = me.sigaltstack.clone();
+        t.signals.altstack = me.signals.altstack.clone();
     }
     if has(CLONE_VFORK) {
         me.run = Run::Parked { on: Key::Vfork { child: tid }, deadline: None };
@@ -393,7 +360,7 @@ pub fn exit(code: u64) -> Result<u64> {
         // Its joiner waits on that futex; nothing else waits for it.
     }
     me.run = Run::Exited;
-    let (pid, shared) = (me.pid(), core::mem::take(&mut me.shared));
+    let (pid, shared) = (me.pid(), core::mem::take(&mut me.signals.shared));
     if threads_of(pid).next().is_some() {
         // Its process's signals go on, each to a thread as `send` picks
         // one: one that doesn't block it if there is, queued to see it (a
@@ -441,15 +408,15 @@ pub fn begin_new_exec() {
     // Its other threads end, their waits stale, their process's signals
     // pending on this one.
     for other in threads_of(p.pid).filter(|other| other.tid != t.tid) {
-        t.pending |= other.shared;
-        t.shared |= core::mem::take(&mut other.shared);
+        t.signals.pending |= other.signals.shared;
+        t.signals.shared |= core::mem::take(&mut other.signals.shared);
         other.run = Run::Exited;
     }
     fd::close_on_exec();
-    p.actions = signal::after_exec(&p.actions);
-    t.saved_sigmask = None;
+    p.signals.actions = signal::after_exec(&p.signals.actions);
+    t.signals.saved_mask = None;
     // The old program's alternate stack and tid word are gone with it.
-    t.sigaltstack = AltStack::default();
+    t.signals.altstack = AltStack::default();
     t.clear_child_tid = 0;
     t.arch = Context::default();
     t.arch.restore();
@@ -587,7 +554,7 @@ pub fn setsid() -> Result<u64> {
 pub fn prlimit64(resource: u64, new: u64, old: u64) -> Result<u64> {
     let (cur, max) = match resource as u32 {
         RLIMIT_STACK => (mm::STACK_SIZE, u64::MAX),
-        RLIMIT_NOFILE => (process().nofile as u64, fd::MAX_FDS as u64),
+        RLIMIT_NOFILE => (files().nofile as u64, fd::MAX_FDS as u64),
         _ => (u64::MAX, u64::MAX),
     };
     if resource as u32 == RLIMIT_NOFILE && new != 0 {
@@ -596,7 +563,7 @@ pub fn prlimit64(resource: u64, new: u64, old: u64) -> Result<u64> {
         if soft > hard || hard > fd::MAX_FDS as u64 {
             return Err(refused);
         }
-        process().nofile = soft as usize;
+        files().nofile = soft as usize;
     }
     mm::write_unless_null(old, &[cur, max])?;
     Ok(0)

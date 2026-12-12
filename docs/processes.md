@@ -19,9 +19,9 @@ returns ETIMEDOUT before it reads its word, a poll reports what is ready
 by then, and select empties its sets). So there are no kernel threads and one kernel stack
 serves all. Which blocked threads are worth retrying comes from Linux's
 wait queues: a syscall's try names the keys (`sched::Key`) of what it
-looks at (`sched::wait_on`, onto `Thread.keys`), a pipe's side, an
+looks at (`sched::wait_on`, onto `Thread.sched.keys`), a pipe's side, an
 eventfd, the epoll an `epoll_wait` waits in, and a host channel (its
-key from the channel awaited, `Thread.awaits`, one record of it) (a
+key from the channel awaited, `Thread.sched.awaits`, one record of it) (a
 file's readiness names its keys whatever it finds: `kernel.md`,
 `files.md`). An object's key is its number (`file::object_ino`), not
 its address: a waiter on an object another thread closed (its wait still

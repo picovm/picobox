@@ -53,6 +53,31 @@ impl SigActions {
     }
 }
 
+/// A process's: its handlers, and for a SIGCHLD waiting, the child that
+/// exited last.
+#[derive(Default)]
+pub(crate) struct ProcessSignals {
+    pub(crate) actions: SigActions,
+    pub(crate) child_exit: crate::process::ChildExit,
+}
+
+/// A thread's: those it blocks (`mask`), and those waiting for it, a bit
+/// per signal.
+#[derive(Default)]
+pub(crate) struct ThreadSignals {
+    pub(crate) mask: u64,
+    pub(crate) pending: u64,
+    /// Of those, the ones sent to its process, not to it (`send`): at its
+    /// exit they go on to another thread (`process::exit`), at another
+    /// thread's exec to that one; the rest (tkill, tgkill, a fault) go
+    /// with it, as Linux's.
+    pub(crate) shared: u64,
+    /// The mask before rt_sigsuspend, for the handler it ends in to restore.
+    pub(crate) saved_mask: Option<u64>,
+    /// Its alternate signal stack (stack_t), kept for when signals come.
+    pub(crate) altstack: AltStack,
+}
+
 /// Signals no mask may block.
 const UNBLOCKABLE: u64 = 1 << (SIGKILL - 1) | 1 << (SIGSTOP - 1);
 
@@ -67,7 +92,7 @@ pub fn rt_sigaction(sig: u64, new: u64, old: u64) -> Result<u64> {
     {
         crate::missing!("SA_NODEFER and SA_RESETHAND (ignored)");
     }
-    let action = process().actions.get(sig);
+    let action = process().signals.actions.get(sig);
     mm::write_unless_null(old, action)?;
     if let Some(new) = new {
         *action = new;
@@ -77,7 +102,7 @@ pub fn rt_sigaction(sig: u64, new: u64, old: u64) -> Result<u64> {
 
 pub fn rt_sigprocmask(how: u64, set: u64, old: u64) -> Result<u64> {
     let t = current();
-    let mask = t.sigmask;
+    let mask = t.signals.mask;
     if set != 0 {
         let set = mm::read_struct::<u64>(set)?;
         let new = match how as u32 {
@@ -86,7 +111,7 @@ pub fn rt_sigprocmask(how: u64, set: u64, old: u64) -> Result<u64> {
             SIG_SETMASK => set,
             _ => return Err(EINVAL),
         };
-        t.sigmask = new & !UNBLOCKABLE;
+        t.signals.mask = new & !UNBLOCKABLE;
     }
     mm::write_unless_null(old, &mask)?;
     Ok(0)
@@ -99,10 +124,10 @@ pub fn rt_sigprocmask(how: u64, set: u64, old: u64) -> Result<u64> {
 /// otherwise puts the old one back (`unmask`).
 pub fn rt_sigsuspend(mask: Option<u64>) -> Result<u64> {
     let t = current();
-    let mask = mask.unwrap_or(t.sigmask) & !UNBLOCKABLE;
-    t.saved_sigmask.get_or_insert(t.sigmask); // a wait run again keeps the first
-    t.sigmask = mask;
-    if t.pending & !mask == 0 {
+    let mask = mask.unwrap_or(t.signals.mask) & !UNBLOCKABLE;
+    t.signals.saved_mask.get_or_insert(t.signals.mask); // a wait run again keeps the first
+    t.signals.mask = mask;
+    if t.signals.pending & !mask == 0 {
         wait_until(None)?; // no deadline (a poll's has not passed): it waits
     }
     Err(EINTR)
@@ -114,8 +139,8 @@ pub fn rt_sigtimedwait(set: u64, info: u64, timeout: u64) -> Result<u64> {
     let set = mm::read_struct::<u64>(set)? & !UNBLOCKABLE;
     // On any thread of the process: one blocking it may have it (OCaml's
     // waits on a thread of its own, the others blocking it too).
-    if let Some(t) = threads_of(process().pid).find(|t| t.pending & set != 0) {
-        let sig = (t.pending & set).trailing_zeros() + 1;
+    if let Some(t) = threads_of(process().pid).find(|t| t.signals.pending & set != 0) {
+        let sig = (t.signals.pending & set).trailing_zeros() + 1;
         t.take(sig);
         mm::write_unless_null(info, &[sig as u64, 0, 0, 0])?; // si_signo; si_code SI_USER
         return Ok(sig as u64);
@@ -128,7 +153,7 @@ pub fn rt_sigtimedwait(set: u64, info: u64, timeout: u64) -> Result<u64> {
 /// The thread's own mask back after a wait with a mask (`rt_sigsuspend`).
 pub fn unmask() {
     let t = current();
-    t.sigmask = t.sigmask_to_save();
+    t.signals.mask = t.sigmask_to_save();
 }
 
 /// A process's handlers after exec: the default, but for ignored signals.
@@ -151,7 +176,7 @@ impl Thread {
     /// the one before a wait's (rt_sigsuspend's), which goes, or the
     /// thread's own.
     fn sigmask_to_save(&mut self) -> u64 {
-        self.saved_sigmask.take().unwrap_or(self.sigmask)
+        self.signals.saved_mask.take().unwrap_or(self.signals.mask)
     }
 }
 
@@ -203,12 +228,12 @@ pub(crate) fn send(pid: u32, sig: u32, tid: Option<u32>) {
     // rt_sigaction leaves SIGKILL's action the default. An ignored signal
     // is dropped, but a blocked one waits: its handler may change before it
     // is unblocked (sigtimedwait takes it so).
-    let handler = list[first].process.get().actions.get(sig).handler;
-    let blocked = list[first].sigmask & bit(sig) != 0;
+    let handler = list[first].process.get().signals.actions.get(sig).handler;
+    let blocked = list[first].signals.mask & bit(sig) != 0;
     if !blocked && (handler == SIG_IGN || (handler == SIG_DFL && !kills(pid, sig))) {
         return;
     }
-    let open = |t: &Thread| live(t) && t.sigmask & bit(sig) == 0;
+    let open = |t: &Thread| live(t) && t.signals.mask & bit(sig) == 0;
     let i = if open(&list[tasks.current]) {
         tasks.current
     } else {
@@ -216,9 +241,9 @@ pub(crate) fn send(pid: u32, sig: u32, tid: Option<u32>) {
     };
     // A wait it doesn't block ends (`Thread::runnable`): the syscall gives
     // EINTR or restarts (`act_on`).
-    list[i].pending |= bit(sig);
+    list[i].signals.pending |= bit(sig);
     if tid.is_none() {
-        list[i].shared |= bit(sig);
+        list[i].signals.shared |= bit(sig);
     }
     enqueue(i);
     wake(Key::Process(pid));
@@ -229,8 +254,8 @@ pub(crate) fn send(pid: u32, sig: u32, tid: Option<u32>) {
 /// ignores SIGCHLD (SIG_IGN) or set SA_NOCLDWAIT: no wait4 will.
 pub(crate) fn sigchld(parent: u32, child: u32, status: u32) -> bool {
     let p = crate::process::find(parent).unwrap();
-    p.child_exit = crate::process::ChildExit { pid: child, status };
-    let action = *p.actions.get(SIGCHLD);
+    p.signals.child_exit = crate::process::ChildExit { pid: child, status };
+    let action = *p.signals.actions.get(SIGCHLD);
     send(parent, SIGCHLD, None);
     action.handler == SIG_IGN || action.flags & SA_NOCLDWAIT as u64 != 0
 }
@@ -329,7 +354,7 @@ pub fn rt_sigreturn(regs: &mut Regs) -> Result<u64> {
     };
     regs.set_sigcontext(ucontext[UC_MCONTEXT..][..18].try_into().unwrap());
     let t = current();
-    t.sigmask = ucontext[UC_SIGMASK] & !UNBLOCKABLE;
+    t.signals.mask = ucontext[UC_SIGMASK] & !UNBLOCKABLE;
     let restored = match ucontext[MC_FPSTATE] {
         0 => t.arch.set_area(None),
         fp => mm::read_if_mapped(fp).is_some_and(|area| t.arch.set_area(Some(area))),
@@ -343,9 +368,9 @@ pub fn rt_sigreturn(regs: &mut Regs) -> Result<u64> {
 
 pub fn sigaltstack(new: u64, old: u64) -> Result<u64> {
     let t = current();
-    mm::write_unless_null(old, &t.sigaltstack)?;
+    mm::write_unless_null(old, &t.signals.altstack)?;
     if new != 0 {
-        t.sigaltstack = mm::read_struct(new)?;
+        t.signals.altstack = mm::read_struct(new)?;
     }
     Ok(0)
 }
@@ -356,7 +381,7 @@ pub fn sigaltstack(new: u64, old: u64) -> Result<u64> {
 pub fn deliver(regs: &mut Regs) {
     let t = current();
     t.reset_waits(); // `syscall_done` did, but for a thread that ran again
-    let ready = t.pending & !t.sigmask;
+    let ready = t.signals.pending & !t.signals.mask;
     // Just switched to, at a syscall that blocked: it runs again first, as
     // Linux checks again before it gives EINTR (a child's exit both ends
     // wait4 and sends SIGCHLD); blocking again, it gets the signal then
@@ -373,8 +398,8 @@ pub fn deliver(regs: &mut Regs) {
 /// block the signal; otherwise the process ends, killed by it (Linux
 /// forces the default action so).
 pub fn fault(sig: u32, code: u32, addr: u64, regs: &mut Regs) {
-    let handler = process().actions.get(sig).handler;
-    if handler == SIG_DFL || handler == SIG_IGN || current().sigmask & bit(sig) != 0 {
+    let handler = process().signals.actions.get(sig).handler;
+    if handler == SIG_DFL || handler == SIG_IGN || current().signals.mask & bit(sig) != 0 {
         return killed(regs, sig); // pid 1 too
     }
     act_on(regs, sig, code, addr);
@@ -385,14 +410,14 @@ pub fn fault(sig: u32, code: u32, addr: u64, regs: &mut Regs) {
 /// si_code and si_addr (a fault's; a sent signal's are SI_USER and 0).
 fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) {
     let t = current();
-    let Action { handler, flags, restorer, mask } = *process().actions.get(sig);
+    let Action { handler, flags, restorer, mask } = *process().signals.actions.get(sig);
     if handler == SIG_DFL && kills(process().pid, sig) {
         return killed(regs, sig);
     }
     if handler == SIG_DFL || handler == SIG_IGN {
         // SIG_DFL (one that does nothing) or SIG_IGN; a wait's mask goes,
         // and a futex wait runs again (`futex`).
-        t.sigmask = t.sigmask_to_save();
+        t.signals.mask = t.sigmask_to_save();
         return;
     }
     // Blocked in a syscall that would run again: Linux ends it, EINTR,
@@ -415,7 +440,7 @@ fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) {
     t.arch.save();
     // On the alternate stack if the handler asks (SA_ONSTACK) and there is
     // one (Go's handlers insist), unless already on it.
-    let alt = &t.sigaltstack;
+    let alt = &t.signals.altstack;
     let use_alt = flags & SA_ONSTACK as u64 != 0 && alt.flags & SS_DISABLE as u64 == 0;
     let top = if use_alt && !alt.holds(regs.rsp) {
         // Its end may be past the address space's (sigaltstack takes it):
@@ -444,7 +469,7 @@ fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) {
     let siginfo = &mut words[1 + UCONTEXT_SIZE as usize / 8..];
     siginfo[0] = sig as u64; // si_signo, si_errno
     siginfo[1..4].copy_from_slice(&match sig {
-        SIGCHLD => child_info(t.process.get().child_exit),
+        SIGCHLD => child_info(t.process.get().signals.child_exit),
         _ => [code as u64, addr, 0], // si_code, si_addr
     });
     // A stack the frame can't go on (overflowed, or never set up): the
@@ -459,7 +484,7 @@ fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) {
     t.arch.set_area(None);
     t.arch.restore();
     regs.enter_handler(handler, sp, [sig as u64, info, uc]);
-    t.sigmask |= bit(sig) | (mask & !UNBLOCKABLE);
+    t.signals.mask |= bit(sig) | (mask & !UNBLOCKABLE);
 }
 
 /// Killed by `sig`: the process ends, and the next thread runs (and maybe

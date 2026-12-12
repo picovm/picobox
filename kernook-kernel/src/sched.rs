@@ -118,6 +118,22 @@ pub(crate) enum Key {
     Process(u32),
 }
 
+/// A thread's part in the scheduler (`Thread.sched`), but its wait's number
+/// and whether it is queued, which are `Thread`'s: their 5 bytes in here
+/// would pad it past 1,216 bytes.
+#[derive(Default)]
+pub(crate) struct ThreadSched {
+    /// What its syscall found not ready, host channels and POLL* events:
+    /// while it is blocked, what it waits on (`net::wait`). Cleared
+    /// (`reset_waits`) as it goes back to the program, so it keeps its
+    /// room.
+    pub(crate) awaits: alloc::vec::Vec<net::Await>,
+    /// What its syscall's try looked at (`wait_on`) but host channels,
+    /// whose keys `awaits` gives; cleared with it: while it is blocked,
+    /// what else it waits on.
+    keys: alloc::vec::Vec<Key>,
+}
+
 /// A thread in a list of `Sched.waiters`, while it waits (blocked or
 /// parked) the wait it began then (`Thread.wait_id`); else it is stale, and
 /// goes at the list's next walk (`live`).
@@ -137,13 +153,21 @@ pub(crate) enum FutexKey {
 }
 
 impl Thread {
+    /// What its syscall's try found not ready, forgotten as it goes back to
+    /// the program (its syscall ended, or it runs again: the next try finds
+    /// anew), not while it waits.
+    pub(crate) fn reset_waits(&mut self) {
+        self.sched.awaits.clear();
+        self.sched.keys.clear();
+    }
+
     /// Whether it can run.
     fn runnable(&self) -> bool {
         // A signal it doesn't block ends any wait but a vfork parent's;
         // signal::act_on then ends the syscall, EINTR, or restarts it. A
         // wait past its deadline runs again to see it (a futex's ETIMEDOUT,
         // a poll's report of what is ready by now).
-        let signal = self.pending & !self.sigmask != 0;
+        let signal = self.signals.pending & !self.signals.mask != 0;
         let past = |deadline: Option<u64>| deadline.is_some_and(|w| w <= time::monotonic());
         match self.run {
             Run::Ready => true,
@@ -174,7 +198,7 @@ impl Thread {
 /// (as Linux's `->poll` calls `poll_wait` before it tests): its thread, if
 /// it blocks, waits for a `wake` of it.
 pub fn wait_on(key: Key) {
-    current().keys.push(key);
+    current().sched.keys.push(key);
 }
 
 /// A wait (poll's, sigtimedwait's, a sleep's) until `deadline` (none: no
@@ -275,8 +299,8 @@ fn enlist(slot: usize, t: &mut Thread) {
     sched.last_wait = sched.last_wait.wrapping_add(1);
     t.wait_id = sched.last_wait;
     let parked = if let Run::Parked { on, .. } = t.run { Some(on) } else { None };
-    let channels = t.awaits.iter().map(|a| Key::Channel(a.channel));
-    for on in t.keys.iter().copied().chain(channels).chain(parked) {
+    let channels = t.sched.awaits.iter().map(|a| Key::Channel(a.channel));
+    for on in t.sched.keys.iter().copied().chain(channels).chain(parked) {
         let list = &mut sched.waiters[bucket(on)];
         if list.len() == list.capacity() {
             list.retain(live);
@@ -328,7 +352,7 @@ pub fn syscall_done(regs: &mut Regs, ret: Result<u64>) {
         }
     }
     let alarm = sched.next_alarm.is_some_and(|w| w <= time::monotonic());
-    let signal = t.pending & !t.sigmask != 0;
+    let signal = t.signals.pending & !t.signals.mask != 0;
     if !matches!(t.run, Run::Ready) || alarm || signal || sched.yielded || sched.syscalls >= SLICE {
         reschedule(regs);
         signal::deliver(regs);
@@ -450,7 +474,7 @@ fn idle(yielded: bool) -> Option<usize> {
 fn look(wait: Option<u64>) -> Option<bool> {
     SCHED.get().syscalls = 0;
     let blocked = TASKS.get().threads.iter().filter(|t| matches!(t.run, Run::Blocked { .. }));
-    net::wait(wait, blocked.flat_map(|t| t.awaits.iter().copied()))
+    net::wait(wait, blocked.flat_map(|t| t.sched.awaits.iter().copied()))
 }
 
 /// Run thread `next`: save the current one's registers, load `next`'s, and

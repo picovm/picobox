@@ -25,7 +25,7 @@ use linux_raw_sys::ioctl::*;
 /// (wineserver holds one for every file its clients have open, 1,592 for
 /// Firefox). The table grows as fds are opened.
 pub const MAX_FDS: usize = 524_288;
-/// Docker's soft RLIMIT_NOFILE, a process's at boot (`Process::nofile`).
+/// Docker's soft RLIMIT_NOFILE, a process's at boot (`Files.nofile`).
 pub const SOFT_FDS: usize = 1024;
 
 #[derive(Clone)]
@@ -42,6 +42,8 @@ pub struct Files {
     cwd: InodeRef,
     root: InodeRef,
     pub umask: u32,
+    /// Its soft RLIMIT_NOFILE: an fd at or past it is EMFILE.
+    pub nofile: usize,
 }
 
 /// stdin, stdout, and stderr are the VMM's channels (pipes, as under
@@ -54,6 +56,7 @@ pub fn init() -> Files {
         cwd: fs::tree_root(),
         root: fs::tree_root(),
         umask: 0o022,
+        nofile: SOFT_FDS,
     }
 }
 
@@ -84,7 +87,7 @@ pub fn dup(fd: u64) -> Result<u64> {
 pub fn dup3(fd: u64, new: u64, flags: u64) -> Result<u64> {
     let (fd, new) = (fd as u32 as u64, new as u32 as u64);
     let file = get(fd)?;
-    if new >= process::process().nofile as u64 {
+    if new >= files().nofile as u64 {
         return Err(EBADF);
     }
     if fd == new {
@@ -117,9 +120,9 @@ pub fn file(fd: u64) -> Result<&'static OpenFileRef> {
 
 /// Put `file` at the lowest free fd >= `min`.
 pub fn install(file: OpenFileRef, min: usize, cloexec: bool) -> Result<u64> {
-    let fds = fds();
+    let Files { fds, nofile, .. } = files();
     let fd = (min..).find(|&i| fds.get(i).is_none_or(|f| f.is_none())).unwrap();
-    if fd >= process::process().nofile {
+    if fd >= *nofile {
         return Err(EMFILE);
     }
     install_at(fd, file, cloexec);
