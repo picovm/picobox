@@ -380,19 +380,11 @@ KVM_RUN (`KVM_SET_SIGNAL_MASK`, an empty mask there: nook blocks no
 other signal), so it never interrupts a syscall of the host's own (a
 poll, a read of stdin) and is never delivered: KVM blocks it again as
 KVM_RUN returns, and `Profile::sample` takes it with a zero-timeout
-`sigtimedwait`, records where the guest was (`walk`), and the run goes
+`sigtimedwait`, records the guest's rip, and the run goes
 on. One that comes while the host responds to a call waits for the next
 KVM_RUN, which returns at once: the host's time is sampled at the
-guest's call. A sample reads the guest's registers (KVM_GET_REGS):
-the rip, and in the kernel (a rip in its half) the word at the top of
-its stack and up to 16 return addresses up its frame-pointer chain, read
-from guest memory where `KERNEL_VIRT` maps physical 0, each frame within
-the kernel's image and its one stack (`KERNEL_STACK`, below `KERNEL_SLOT`'s start; the walk's bound is `KERNEL_SLOT`'s end), the chain going up
-the stack, and stopping at the first address outside. The word at the
-stack's top is the return address only when the rip is in a function
-without a frame (compiler_builtins' memcpy, built without frame
-pointers); profiling decides. A sample of a program is its rip
-alone.
+guest's call. A sample reads the guest's registers (KVM_GET_REGS): its rip alone (`nook
+profile` names the kernel's; the measurements).
 
 The guest can't see a sample: the exit and the register read change
 nothing in it, and no host time reaches it, so a profiled run's output,

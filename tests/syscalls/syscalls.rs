@@ -261,8 +261,9 @@ fn a_trace_changes_nothing() {
 }
 
 /// A panic's report says where the guest is: stopped at `handle_syscall`
-/// (a probe there), its registers (the rip that address), and the rip
-/// symbolized as that function.
+/// (a probe there), its registers (the rip that address), the rip named
+/// as that function by nook's own symbols, and the stack's top word (the
+/// return address into `syscall_entry`).
 #[test]
 fn a_report_names_where_the_kernel_is() {
     let image = image(&program("hot"));
@@ -274,7 +275,8 @@ fn a_report_names_where_the_kernel_is() {
     let report = cli::profile::report(&vm).unwrap();
     assert!(report.contains(&format!("rip: {at:#x},")), "{report}");
     let named = format!("rip {at:#x} is in kernook_kernel::handle_syscall\n");
-    assert!(report.ends_with(&named), "{report} (llvm-addr2line, LLVM's, names it)");
+    assert!(report.contains(&named), "{report}");
+    assert!(report.ends_with(" is in kernook_kernel::arch::syscall_entry\n"), "{report}");
 }
 
 /// A trace's line shows the result of its own thread's syscall, when the

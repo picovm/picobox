@@ -1,5 +1,3 @@
-cargo-features = ["profile-rustflags"]
-
 [workspace]
 # kernook-*/: the system. tests/: testing it (tests/syscalls/programs: its test programs).
 # the benchmarks: measuring it. The studies: what agent tasks need, measured on Linux.
@@ -44,13 +42,3 @@ codegen-units = 1
 [profile.release.build-override]
 opt-level = 3
 codegen-units = 16
-
-# A kernel for `nook run --profile`'s call chains and lines
-# (measured): frame pointers, and debug info for the benchmark
-# profile`'s lines and inlined functions.
-[profile.profiling]
-inherits = "release"
-
-[profile.profiling.build-override]
-debug = true
-rustflags = ["-Cforce-frame-pointers=yes"]

@@ -1,20 +1,21 @@
 //! nook embeds the kernel: cargo builds it for its own bare-metal target
-//! (Cargo.toml's artifact dependency), as an ELF, kept for its symbols
-//! (the benchmark harness's profiler); here it is copied flat beside it, into OUT_DIR, so
-//! that the two match by construction.
+//! (Cargo.toml's artifact dependency), as an ELF; here it is copied flat
+//! into OUT_DIR, and its .symtab and .strtab beside it, so that the
+//! three match by construction and nook needs no file but itself.
 
-use linux_raw_sys::elf_uapi::{
-    ET_EXEC, SHF_ALLOC, SHT_NOBITS, SHT_SYMTAB, elf64_hdr, elf64_shdr, elf64_sym,
-};
-use rustc_demangle::demangle;
+use linux_raw_sys::elf_uapi::{ET_EXEC, SHF_ALLOC, SHT_NOBITS, SHT_SYMTAB, elf64_hdr, elf64_shdr};
 use std::env;
-use std::ffi::CStr;
 use std::path::Path;
 use std::process::Command;
 
+// The profiler's and the panic report's reader, `function` theirs alone.
+#[allow(dead_code)]
+#[path = "src/symbols.rs"]
+mod symbols;
+
 fn main() {
-    let elf = Path::new(&env::var("OUT_DIR").unwrap()).join("kernook-kernel");
-    std::fs::copy(env::var("CARGO_BIN_FILE_KERNOOK_KERNEL").unwrap(), &elf).unwrap();
+    let out = Path::new(&env::var("OUT_DIR").unwrap()).join("kernook-kernel");
+    let elf = env::var("CARGO_BIN_FILE_KERNOOK_KERNEL").unwrap();
     // The flat binary, as `objcopy -O binary` writes it: each section loaded
     // with bytes in the file at its address less the first's, gaps zeroed;
     // and the .bss after it as zeros, so that its length is all the kernel
@@ -44,21 +45,15 @@ fn main() {
             flat[to..to + len].copy_from_slice(&image[from..from + len]);
         }
     }
-    std::fs::write(elf.with_extension("bin"), flat).unwrap();
-    // Where the kernel's trace probes (src/profile.rs): the addresses of
-    // symbols, by their demangled paths without the crate's hash. A
-    // static LLVM split into parts (a release kernel's TASKS) is its
-    // first, `.0`.
+    std::fs::write(out.with_extension("bin"), flat).unwrap();
+    let section = |s: &elf64_shdr| &image[s.sh_offset as usize..][..s.sh_size as usize];
     let symtab = headers.iter().find(|s| s.sh_type == SHT_SYMTAB).unwrap();
-    let names = &image[headers[symtab.sh_link as usize].sh_offset as usize..];
-    let symbols: Vec<(String, u64)> = (0..symtab.sh_size / size_of::<elf64_sym>() as u64)
-        .map(|i| read(symtab.sh_offset + i * size_of::<elf64_sym>() as u64))
-        .map(|at| unsafe { at.cast::<elf64_sym>().read_unaligned() })
-        .map(|s| (CStr::from_bytes_until_nul(&names[s.st_name as usize..]).unwrap(), s.st_value))
-        .map(|(name, addr)| (name.to_str().unwrap(), addr))
-        .map(|(name, addr)| (name.strip_suffix(".0").unwrap_or(name), addr))
-        .map(|(name, addr)| (format!("{:#}", demangle(name)), addr))
-        .collect();
+    let strtab = &headers[symtab.sh_link as usize];
+    std::fs::write(out.with_extension("symtab"), section(symtab)).unwrap();
+    std::fs::write(out.with_extension("strtab"), section(strtab)).unwrap();
+    // Where the kernel's trace probes (src/profile.rs): the addresses of
+    // symbols, by their demangled paths.
+    let symbols = symbols::symbols(section(symtab), section(strtab));
     // The debug counters only where a debug kernel has them; the others
     // always (profile.rs's `env!` stops the build without one).
     for (env, path) in [
@@ -69,11 +64,10 @@ fn main() {
         ("FRAMES_TAKEN", "kernook_kernel::frame::FRAMES_TAKEN"),
         ("HEAP_ALLOCS", "kernook_kernel::frame::HEAP_ALLOCS"),
     ] {
-        if let Some((_, addr)) = symbols.iter().find(|(name, _)| name == path) {
-            println!("cargo:rustc-env=KERNOOK_{env}={addr}");
+        if let Some(symbol) = symbols.iter().find(|s| s.name == path) {
+            println!("cargo:rustc-env=KERNOOK_{env}={}", symbol.addr);
         }
     }
-    println!("cargo:rustc-env=KERNOOK_KERNEL_ELF={}", elf.display());
     // The commit nook is built from (`nook --version`), which the benchmarks check
     // against the tree's HEAD before it measures, "-dirty" after it if
     // nook's sources (the core's crates, this one, and the build's files)

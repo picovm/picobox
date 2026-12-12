@@ -190,7 +190,8 @@ numbers, in the measurements.
 | `nook snapshot <id>` | Keep an environment's state as a snapshot (no VM, nothing running) and print its id. |
 | `nook checkpoint <id> <file>` | Write a recorded environment's state to a file, to branch on another machine (it points at the environment's journal, which must be there too); the environment goes on. |
 | `nook stop <id>`, `nook rm -f <id>` | End an environment, or free a snapshot. |
-| `nook replay <file>` | Rerun a recorded run from its journal, offline, checking that it makes the calls recorded, each responded to from the journal (not its output). |
+| `nook replay <file>` | Rerun a recorded run from its journal, offline, checking that it makes the calls recorded, each responded to from the journal (not its output); `--profile <samples>` samples it as `nook run --profile` does. |
+| `nook profile <samples>` | Print a run's or replay's samples (`--profile`) by kernel function, the names nook's own (only the nook that wrote them reads them). |
 | `nook journal [-v] <file>` | Read a journal without running it: its inputs (commands, downloads) at their positions; `-v`, every response. |
 | `nook journal --flatten <file>` | Write a journal to stdout whole, its parents' responses in it (a branch's file points at its parent's), to move it alone. |
 | `nook pull <image>` | Fetch an image (or refresh a tag) and print its digest; from Docker Hub with the login in `~/.docker/config.json`, if any (`docs/images.md`). |
@@ -203,8 +204,8 @@ Options of `nook run`: `-i` (our stdin), `-d`, `--name <id>`, `-w <dir>`,
 2 GiB without; out of it, a write is `ENOSPC` and a program's page ends
 the run, 137: `docs/memory.md`), `--seed <n>` (the random stream's, 0
 without: `docs/time.md`), `--entrypoint <cmd>`, `--record <file>`,
-`--profile <file>` (where the kernel's instructions go:
-the measurements), `--rm`
+`--profile <samples>` (where the guest's instructions go, for `nook
+profile`: the measurements, "How it's measured"), `--rm`
 (accepted; an environment leaves nothing behind).
 
 `nook run --log` (and `nook replay --log`) shows the kernel's log, among it

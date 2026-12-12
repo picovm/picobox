@@ -104,8 +104,7 @@ fn a_trace_line_joins_its_journal() {
 /// that samples were lost would show in the trace's stderr too), by guest
 /// instructions; samples come in proportion to instructions
 /// (half as many at twice the period), and a kernel one is a rip in its
-/// image, the word at its stack's top, and at most 16 return addresses
-/// (the measurements, "How it's measured").
+/// image (the measurements, "How it's measured").
 #[test]
 fn profile_leaves_the_run_unchanged() {
     use kernook_abi::*;
@@ -129,23 +128,69 @@ fn profile_leaves_the_run_unchanged() {
         assert_eq!(counts.len(), 2, "perf's counts: {perf}");
         (out.stdout, out.stderr, counts)
     };
-    let kernel = |samples: &[Vec<u64>]| {
+    let kernel = |rips: &[u64]| {
         let image = KERNEL_VIRT + KERNEL_SLOT.0..KERNEL_VIRT + KERNEL_SLOT.1;
-        let kernel: Vec<_> = samples.iter().filter(|s| s[0] >= KERNEL_VIRT).collect();
-        assert!(kernel.iter().all(|s| image.contains(&s[0]) && (2..=18).contains(&s.len())));
+        let kernel: Vec<_> = rips.iter().filter(|&&rip| rip >= KERNEL_VIRT).collect();
+        assert!(kernel.iter().all(|rip| image.contains(rip)));
         kernel.len()
     };
     let plain = run(&[], "");
     let mut counts = Vec::new();
     for every in ["100000", "200000"] {
         assert!(run(&["--profile", &file], every) == plain, "every {every} instructions");
-        let (hash, samples) = cli::profile::read(&file).unwrap();
-        assert_eq!(hash, cli::profile::hash(cli::KERNEL), "the samples' kernel");
+        let samples = cli::profile::read(&file).unwrap();
         assert!(kernel(&samples) > 0, "no kernel samples in {}", samples.len());
         counts.push(samples.len());
     }
     let ratio = counts[0] as f64 / counts[1] as f64;
     assert!((1.8..2.2).contains(&ratio), "{counts:?} samples at 100,000 and 200,000");
+}
+
+/// nook needs nothing but itself to name the kernel's functions: a copy
+/// elsewhere, run where no tool is on the PATH (llvm-addr2line, a build's
+/// ELF read by path, as before), names them in `nook profile` of a
+/// replay's samples and in the report of a replay that fails; and samples
+/// from another build are refused, naming both.
+#[test]
+fn nook_alone_names_the_kernels_functions() {
+    let dir = format!("{}/alone-{}", env!("CARGO_TARGET_TMPDIR"), std::process::id());
+    std::fs::create_dir_all(&dir).unwrap();
+    let copy = format!("{dir}/nook");
+    std::fs::copy(env!("CARGO_BIN_EXE_nook"), &copy).unwrap();
+    let alone = |args: &[&str]| {
+        let mut command = Command::new(&copy);
+        command.env_clear().env("HOME", std::env::var_os("HOME").unwrap()).env("PATH", &dir);
+        command.current_dir(&dir).args(args).output().unwrap()
+    };
+    let (journal, samples) = (format!("{dir}/journal"), format!("{dir}/samples"));
+    // Its last response the end of its stdin, which the replay asks past
+    // once the journal is cut short.
+    let forks = "for i in $(seq 20); do echo $i | cat >/dev/null; done; cat";
+    let run = ["run", "-i", "--record", &journal, &pinned("busybox"), "sh", "-c", forks];
+    assert!(alone(&run).status.success());
+    assert!(alone(&["replay", "--profile", &samples, &journal]).status.success());
+    let flat = String::from_utf8(alone(&["profile", &samples]).stdout).unwrap();
+    assert!(flat.contains("kernook_kernel::"), "{flat}");
+    // The journal less its last record (each a u32 length, then its
+    // bytes).
+    let mut bytes = std::fs::read(&journal).unwrap();
+    let (mut at, mut last) = (0, 0);
+    while at < bytes.len() {
+        last = at;
+        at += 4 + u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+    }
+    bytes.truncate(last);
+    std::fs::write(&journal, bytes).unwrap();
+    let failed = String::from_utf8(alone(&["replay", &journal]).stderr).unwrap();
+    assert!(failed.contains(" is in kernook_kernel::"), "{failed}");
+    let mut other = std::fs::read(&samples).unwrap();
+    other[5] ^= 1; // the commit's first digit
+    std::fs::write(&samples, other).unwrap();
+    let refused = alone(&["profile", &samples]);
+    let why = String::from_utf8(refused.stderr).unwrap();
+    assert!(!refused.status.success() && why.contains("profiled by nook "), "{why}");
+    assert!(why.ends_with(&format!("; this is {}\n", cli::COMMIT)), "{why}");
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// A run's directory is the image's (golang's WORKDIR), or `-w`'s.

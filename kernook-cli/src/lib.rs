@@ -11,6 +11,7 @@ pub mod journal;
 pub mod profile;
 pub mod respond;
 pub mod store;
+mod symbols;
 
 use kernook_abi::*;
 pub use kernook_vmm::{Exit, Host, Ran, State, Then, Vm};
@@ -26,9 +27,12 @@ use std::path::{Path, PathBuf};
 
 /// The guest kernel, built for its own target and copied flat by build.rs:
 /// a `nook` always runs the kernel it was built with.
-pub const KERNEL: &[u8] = include_bytes!(concat!(env!("KERNOOK_KERNEL_ELF"), ".bin"));
-/// The ELF it was copied from, with its symbols (the profiler).
-pub const KERNEL_ELF: &str = env!("KERNOOK_KERNEL_ELF");
+pub const KERNEL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/kernook-kernel.bin"));
+/// Its ELF's .symtab and .strtab, for its functions' names (`symbols`).
+const KERNEL_SYMBOLS: [&[u8]; 2] = [
+    include_bytes!(concat!(env!("OUT_DIR"), "/kernook-kernel.symtab")),
+    include_bytes!(concat!(env!("OUT_DIR"), "/kernook-kernel.strtab")),
+];
 /// The commit this build is of (build.rs; `nook --version`).
 pub const COMMIT: &str = env!("KERNOOK_COMMIT");
 // The kernel, its bss too (the flat binary holds it as zeros), fits its slot.
