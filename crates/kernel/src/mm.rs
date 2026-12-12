@@ -325,8 +325,7 @@ pub fn find_gap(len: u64) -> Result<u64> {
 /// as on Linux (allocators count on it), and the frames are free. A shared
 /// mapping's pages are the file's, and stay. Other advice is just that.
 pub fn madvise(addr: u64, len: u64, advice: u64) -> Result<u64> {
-    let end = len.checked_next_multiple_of(PAGE).and_then(|l| addr.checked_add(l));
-    let end = end.filter(|_| addr.is_multiple_of(PAGE)).ok_or(EINVAL)?;
+    let end = page_end(addr, len)?;
     if !matches!(advice as u32, MADV_DONTNEED | MADV_FREE) {
         return Ok(0);
     }
@@ -383,23 +382,22 @@ pub fn munmap(addr: u64, len: u64) -> Result<u64> {
     Ok(0)
 }
 
-/// The end of [addr, addr + len) in whole pages; `addr` must start one.
+/// The end of [addr, addr + len) in whole pages; `addr` must start one,
+/// and the end be in the program's half.
 fn page_end(addr: u64, len: u64) -> Result<u64> {
-    if !addr.is_multiple_of(PAGE) {
-        return Err(EINVAL);
-    }
-    Ok(addr.saturating_add(len.next_multiple_of(PAGE)))
+    let end = len.checked_next_multiple_of(PAGE).and_then(|l| addr.checked_add(l));
+    end.filter(|&e| addr.is_multiple_of(PAGE) && e <= USER_END).ok_or(EINVAL)
 }
 
 /// Shrink a mapping, grow it in place, or move it elsewhere if allowed;
 /// its pages move with it (glibc's realloc of large blocks).
 pub fn mremap(old: u64, old_len: u64, new_len: u64, flags: u64) -> Result<u64> {
-    let (old_len, new_len) = (old_len.next_multiple_of(PAGE), new_len.next_multiple_of(PAGE));
+    let (old_end, new_len) = (page_end(old, old_len)?, page_end(0, new_len)?);
     // A length of 0 copies a shared mapping on Linux; nothing needs it.
-    if !old.is_multiple_of(PAGE) || old_len == 0 || new_len == 0 {
+    if old_end == old || new_len == 0 {
         return Err(EINVAL);
     }
-    let old_end = old + old_len;
+    let old_len = old_end - old;
     let space = space();
     let i = space.vmas.partition_point(|v| v.end <= old);
     let v = space.vmas.get(i).filter(|v| v.start <= old && old_end <= v.end).ok_or(EFAULT)?;
@@ -471,8 +469,11 @@ pub fn set_brk(end: u64) {
 
 pub fn brk(addr: u64) -> Result<u64> {
     let mm = space();
-    let (old, new) = (mm.brk.next_multiple_of(PAGE), addr.next_multiple_of(PAGE));
-    if addr >= mm.brk_start && (new <= old || is_free(old, new)) {
+    let old = mm.brk.next_multiple_of(PAGE);
+    if let Ok(new) = page_end(0, addr)
+        && addr >= mm.brk_start
+        && (new <= old || is_free(old, new))
+    {
         if new > old {
             insert(old, new, RW, None);
         } else {

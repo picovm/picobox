@@ -139,6 +139,27 @@ fn main() -> u64 {
         einval(unaligned),
         unsafe { grown.read() }
     );
+    // A length past the end of memory is EINVAL, rounded up or not, and
+    // so is a break there (it stays where it was).
+    let huge = u64::MAX;
+    let may = MREMAP_MAYMOVE as u64;
+    let munmap = guest::syscall3(__NR_munmap, grown as u64, huge, 0);
+    let past = guest::syscall3(__NR_munmap, grown as u64, 1 << 62, 0);
+    let madvise = guest::syscall3(__NR_madvise, grown as u64, huge, MADV_DONTNEED as u64);
+    let to_huge = guest::syscall6(__NR_mremap, grown as u64, 4096, huge, may, 0, 0);
+    let from_huge = guest::syscall6(__NR_mremap, grown as u64, huge, 4096, may, 0, 0);
+    let brk = guest::syscall3(__NR_brk, 0, 0, 0);
+    let brk_huge = guest::syscall3(__NR_brk, huge - 1, 0, 0);
+    guest::println!(
+        "huge lengths: munmap {} {}, madvise {}, mremap {} {}: EINVAL; brk stays {}; still {}",
+        einval(munmap),
+        einval(past),
+        einval(madvise),
+        einval(to_huge),
+        einval(from_huge),
+        brk_huge == brk,
+        unsafe { grown.read() }
+    );
 
     // A mapped file whose name is gone is listed too.
     let fd = guest::open(c"data/m", O_RDWR | O_CREAT) as u64;
