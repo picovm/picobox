@@ -52,8 +52,7 @@ structures. So:
   threads' interleaving, children's exit order); every test's run is
   also replayed from its journal and compared.
 - **A journal** is what came in (the calls' answers: stdin, the network,
-  the host's time),
-  and a hash of what went out: a run's complete record, small, written
+  the host's time) and the exit: a run's complete record, small, written
   at no cost per syscall.
 - **Fork** is a copy of guest RAM (the host's copy-on-write `fork(2)`)
   and of the registers: processes, open files, and the clock come along
@@ -177,15 +176,16 @@ carries (`time.md` has how).
 What this costs: CPU time is not counted, so a computation that doesn't
 read the clock appears to take no time.
 
-### Journals hold inputs, and a hash
+### Journals hold inputs
 
 A journal is the header (image digest, command, environment, directory,
 start time), each answer from outside (stdin and the network: all that
-comes in), a mark at each wait for a command in a recorded environment
-with the hash so far (checked there by a replay), the
-exit, and one hash of everything the run sent out (output and the requests
-of its calls answered from outside). Output is
-not stored: replay produces it again, and the hash proves it is the same.
+comes in), a mark at each wait for a command in a recorded environment,
+and the exit. Output is not stored: replay produces it again. A replay
+checks that the run asks for as many answers as were recorded and exits
+as it did, not what it asks or sends out (an earlier change removed the hashes that
+did), so a replay that diverged but asks as often and
+exits the same passes (`journals.md`).
 A run with no input journals in a few hundred bytes, however much it prints;
 a run that fetched from the internet replays offline, years later. The
 journal is written at the boundary, so it covers what the guest does in
@@ -206,8 +206,7 @@ failed or never ends, the snapshot taken before it is branched and the
 environment stopped (a new id: there is no restore in place). And because a
 run is a function of its image and its journal, a recorded environment
 branches at any step after the fact, even once it is gone: `nook branch
-<journal> --at <k>` replays its first k commands, checked against the
-recording's hash at k, and goes on live
+<journal> --at <k>` replays its first k commands and goes on live
 (`journals.md`). So a state is held in four forms: **live**, an
 environment running in its VM; a **snapshot**, its guest memory and vCPU
 kept in a process with no VM (fast, gone with that process); a

@@ -3,17 +3,14 @@
 //! what ran and when, and from where (see `Header`), then a record per
 //! answer from outside (`R`: `Host::call`'s, all that comes in, stdin and
 //! the network, with the host's time where something came, `time.md`),
-//! and in a live environment's a `C` where each wait for a command begins
-//! (a step: `Record::mark`, where a replay can stop), with the hash (u64,
-//! below) of all sent out so far, which a replay checks there; at the end
-//! `E`: the exit (u32: the code, or
-//! the abi's `EXIT_PANIC` for a kernel panic) and a hash (u64) of all the
-//! run sent out: its output, errors, and those calls' requests. The guest is
-//! deterministic, so the same image, command, and inputs give the same
-//! output and calls: replay answers from the journal and checks the hash.
-//! Output isn't kept: the replay makes it again.
+//! and in a live environment's a `C`, with no fields, where each wait for
+//! a command begins (a step: `Record::mark`, where a replay can stop); at
+//! the end `E`: the exit (u32: the code, or the abi's `EXIT_PANIC` for a
+//! kernel panic). The guest is deterministic, so the same image, command,
+//! and inputs give the same output and calls: replay answers from the
+//! journal, and checks only that the run asks for as many answers as were
+//! recorded and exits as it did. Neither output nor requests are kept.
 
-use kernook_abi::{STDERR, STDOUT};
 use kernook_vmm::{Exit, Host, Log, Net, Run};
 use std::error::Error;
 use std::io::{self, Write};
@@ -65,32 +62,6 @@ fn record(tag: u8, parts: &[&[u8]]) -> Vec<u8> {
     record
 }
 
-/// FNV-1a over what a run sends out, each piece tagged and with its length.
-struct Sent(u64);
-
-impl Sent {
-    fn new() -> Self {
-        Sent(0xcbf2_9ce4_8422_2325)
-    }
-
-    fn add(&mut self, tag: u8, bytes: &[u8]) {
-        let len = (bytes.len() as u32).to_le_bytes();
-        for &b in [tag].iter().chain(&len).chain(bytes) {
-            self.0 = (self.0 ^ b as u64).wrapping_mul(0x100_0000_01b3);
-        }
-    }
-
-    /// What the guest sent out on `channel`: the program's output and
-    /// errors, each by its tag; the kernel's log isn't hashed.
-    fn out(&mut self, channel: u32, bytes: &[u8]) {
-        match channel {
-            STDOUT => self.add(b'O', bytes),
-            STDERR => self.add(b'R', bytes),
-            _ => {}
-        }
-    }
-}
-
 /// The exit as the guest gave it: its code, or `EXIT_PANIC`.
 fn exit_code(exit: &Exit) -> u32 {
     match exit {
@@ -105,14 +76,13 @@ fn exit_code(exit: &Exit) -> u32 {
 pub struct Record<H, W: Write> {
     host: H,
     out: W,
-    sent: Sent,
     header: Header,
 }
 
 impl<H: Host, W: Write> Record<H, W> {
     pub fn new(host: H, mut out: W, header: &Header) -> io::Result<Self> {
         out.write_all(&header_record(header))?;
-        Ok(Record { host, out, sent: Sent::new(), header: header.clone() })
+        Ok(Self::continued(host, out, header))
     }
 
     fn record(&mut self, tag: u8, parts: &[&[u8]]) -> io::Result<()> {
@@ -120,10 +90,10 @@ impl<H: Host, W: Write> Record<H, W> {
     }
 
     /// A journal's recording continued in `out`, after a replay of its
-    /// first records (`Replay::until`) that sent out `sent`: the header is
-    /// already there (`header`), and the hash goes on from where it was.
-    pub fn continued(host: H, out: W, header: &Header, sent: u64) -> Self {
-        Record { host, out, sent: Sent(sent), header: header.clone() }
+    /// first records (`Replay::until`): the header is already there
+    /// (`header`).
+    pub fn continued(host: H, out: W, header: &Header) -> Self {
+        Record { host, out, header: header.clone() }
     }
 
     pub fn host(&mut self) -> &mut H {
@@ -135,9 +105,9 @@ impl<H: Host, W: Write> Record<H, W> {
     }
 
     /// A step: an environment begins to wait for its next command (before
-    /// the RECV's request is hashed: the call comes again, `Server::read`).
+    /// the RECV is answered: the call comes again, `Server::read`).
     pub fn mark(&mut self) -> io::Result<()> {
-        self.record(b'C', &[&self.sent.0.to_le_bytes()])
+        self.record(b'C', &[])
     }
 
     /// Record to `out` from now on (a forked copy's own journal).
@@ -147,7 +117,7 @@ impl<H: Host, W: Write> Record<H, W> {
 
     /// The run ended with `exit`; returns the host.
     pub fn finish(mut self, exit: &Exit) -> io::Result<H> {
-        self.record(b'E', &[&exit_code(exit).to_le_bytes(), &self.sent.0.to_le_bytes()])?;
+        self.record(b'E', &[&exit_code(exit).to_le_bytes()])?;
         self.out.flush()?;
         Ok(self.host)
     }
@@ -155,14 +125,12 @@ impl<H: Host, W: Write> Record<H, W> {
 
 impl<H: Host, W: Write> Host for Record<H, W> {
     fn out(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()> {
-        self.sent.out(channel, bytes);
         self.host.out(channel, bytes)
     }
 
     /// Once answered (a call that pauses the VM comes again on resuming).
     fn call(&mut self, net: &mut Net, request: &[u8], answer: &mut [u8]) -> io::Result<usize> {
         let n = self.host.call(net, request, answer)?;
-        self.sent.add(b'N', request);
         self.record(b'R', &[&answer[..n]])?;
         Ok(n)
     }
@@ -211,14 +179,11 @@ fn field<'a>(records: &mut &'a [u8]) -> io::Result<&'a [u8]> {
 }
 
 /// Replays a journal's records: input comes from them; output goes to
-/// `host`, and all that is sent out must hash as recorded.
+/// `host`, unchecked.
 pub struct Replay<'a, H> {
     host: H,
     records: &'a [u8],
-    sent: Sent,
-    /// The steps (`C` records) passed.
-    steps: usize,
-    /// Pause at this step, instead of going past it (`until`).
+    /// The steps (`C` records) to pass before pausing (`until`).
     until: Option<usize>,
 }
 
@@ -228,22 +193,17 @@ fn diverged(what: &str) -> io::Error {
 
 impl<'a, H: Host> Replay<'a, H> {
     pub fn new(host: H, records: &'a [u8]) -> Self {
-        Replay { host, records, sent: Sent::new(), steps: 0, until: None }
+        Replay { host, records, until: None }
     }
 
     /// Pause the run at its `step`-th step (`Exit::Paused`), the journal
-    /// read up to and including it, its hash checked: then `rest` is what
-    /// is left of it, and `sent` the hash so far.
+    /// read up to and including it: then `rest` is what is left of it.
     pub fn until(self, step: usize) -> Self {
         Replay { until: Some(step), ..self }
     }
 
     pub fn rest(&self) -> &'a [u8] {
         self.records
-    }
-
-    pub fn sent(&self) -> u64 {
-        self.sent.0
     }
 
     /// The next record, which must be a `tag` record (`what` the run did
@@ -262,36 +222,29 @@ impl<'a, H: Host> Replay<'a, H> {
         if code != exit_code(exit).to_le_bytes() {
             return Err(diverged("another exit code"));
         }
-        if field(&mut self.records)? != self.sent.0.to_le_bytes() {
-            return Err(diverged("other output or network requests"));
-        }
         Ok(self.host)
     }
 }
 
 impl<H: Host> Host for Replay<'_, H> {
     fn out(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()> {
-        self.sent.out(channel, bytes);
         self.host.out(channel, bytes)
     }
 
-    /// From the journal: the VM's sockets are never used (the outside
-    /// world isn't there). A step's mark comes before the RECV of its
-    /// command, and so does its check, before the request is hashed, as
-    /// `Record::mark` hashed it.
-    fn call(&mut self, _: &mut Net, request: &[u8], answer: &mut [u8]) -> io::Result<usize> {
+    /// From the journal, whatever the request: the VM's sockets are never
+    /// used (the outside world isn't there). A step's mark comes before
+    /// the RECV of its command.
+    fn call(&mut self, _: &mut Net, _: &[u8], answer: &mut [u8]) -> io::Result<usize> {
         while self.records.first() == Some(&b'C') {
-            take(&mut self.records, 1)?;
-            if field(&mut self.records)? != self.sent.0.to_le_bytes() {
-                return Err(diverged(&format!("step {}'s output differs", self.steps)));
-            }
-            self.steps += 1;
-            if self.until == Some(self.steps) {
-                return Err(io::ErrorKind::Interrupted.into()); // pause here
+            self.records = &self.records[1..];
+            if let Some(left) = &mut self.until {
+                *left -= 1;
+                if *left == 0 {
+                    return Err(io::ErrorKind::Interrupted.into()); // pause here
+                }
             }
         }
         let bytes = self.next(b'R', "the program asked for input past its end")?;
-        self.sent.add(b'N', request);
         let to = answer.get_mut(..bytes.len()).ok_or_else(|| diverged("a smaller buffer"))?;
         to.copy_from_slice(bytes);
         Ok(bytes.len())
@@ -301,7 +254,7 @@ impl<H: Host> Host for Replay<'_, H> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kernook_abi::LOG;
+    use kernook_abi::{LOG, STDOUT};
 
     /// Stands in for a VM's host: what comes in from a list, output kept.
     #[derive(Default)]
@@ -338,20 +291,17 @@ mod tests {
         }
     }
 
-    /// A guest that echoes, prefixed, each answer it gets, and asks with
-    /// it, reversed, until an empty one; `say` changes what it prints, as
-    /// a guest that diverged would.
-    fn guest(host: &mut dyn Host, say: &[u8]) -> io::Result<Exit> {
+    /// A guest that echoes, prefixed, each answer it gets, until an empty
+    /// one.
+    fn guest(host: &mut dyn Host) -> io::Result<Exit> {
         let mut buf = [0u8; 16];
-        let mut request = Vec::new();
         loop {
-            let n = host.call(&mut Net::default(), &request, &mut buf)?;
+            let n = host.call(&mut Net::default(), &[], &mut buf)?;
             if n == 0 {
                 return Ok(Exit::Code(3));
             }
-            host.out(STDOUT, say)?;
+            host.out(STDOUT, b"> ")?;
             host.out(STDOUT, &buf[..n])?;
-            request = buf[..n].iter().rev().copied().collect();
         }
     }
 
@@ -366,21 +316,27 @@ mod tests {
         Header { image: "ab".into(), run, log: Log::Trace, base: String::new() }
     }
 
-    fn record() -> Vec<u8> {
+    /// A run of `guest`, a step marked before each call if `stepped`.
+    fn record(stepped: bool) -> Vec<u8> {
         let host = Fake { inputs: vec![b"x\n", b"yz\n", b""], ..Fake::default() };
         let mut journal = Vec::new();
         let mut rec = Record::new(host, &mut journal, &header()).unwrap();
-        let exit = guest(&mut rec, b"> ").unwrap();
-        rec.finish(&exit).unwrap();
+        let exit = if stepped { guest(&mut Stepped(&mut rec)) } else { guest(&mut rec) };
+        rec.finish(&exit.unwrap()).unwrap();
         journal
     }
 
-    fn replay(journal: &[u8], say: &[u8]) -> io::Result<Vec<u8>> {
+    fn replay(journal: &[u8]) -> io::Result<Vec<u8>> {
         let (h, records) = parse(journal).unwrap();
         assert_eq!(h, header());
         let mut replay = Replay::new(Fake::default(), records);
-        let exit = guest(&mut replay, say)?;
+        let exit = guest(&mut replay)?;
         Ok(replay.finish(&exit)?.output)
+    }
+
+    /// One call of a replay of `records`, with a buffer of `size`.
+    fn ask(replay: &mut Replay<Fake>, size: usize) -> io::Result<usize> {
+        replay.call(&mut Net::default(), &[], &mut vec![0; size])
     }
 
     /// No arguments, one empty one, and several read back as written, as
@@ -399,13 +355,36 @@ mod tests {
 
     #[test]
     fn replays_the_input() {
-        assert_eq!(replay(&record(), b"> ").unwrap(), b"> x\n> yz\n");
+        assert_eq!(replay(&record(false)).unwrap(), b"> x\n> yz\n");
     }
 
+    /// A replay that asks for more than was recorded fails at once.
     #[test]
-    fn other_output_is_caught() {
-        let err = replay(&record(), b"< ").unwrap_err();
-        assert!(err.to_string().ends_with("other output or network requests"), "{err}");
+    fn a_call_past_the_end_is_caught() {
+        let journal = record(false);
+        let mut replay = Replay::new(Fake::default(), parse(&journal).unwrap().1);
+        assert_eq!([0, 1, 2].map(|_| ask(&mut replay, 16).unwrap()), [2, 3, 0]);
+        let err = ask(&mut replay, 16).unwrap_err();
+        assert!(err.to_string().ends_with("the program asked for input past its end"), "{err}");
+    }
+
+    /// A replay that exits with answers left fails at its exit.
+    #[test]
+    fn an_early_exit_is_caught() {
+        let journal = record(false);
+        let mut replay = Replay::new(Fake::default(), parse(&journal).unwrap().1);
+        ask(&mut replay, 16).unwrap();
+        let Err(err) = replay.finish(&Exit::Code(3)) else { panic!("an early exit replayed") };
+        assert!(err.to_string().ends_with("the program exited early"), "{err}");
+    }
+
+    /// A recorded answer that doesn't fit the call's buffer fails.
+    #[test]
+    fn a_smaller_buffer_is_caught() {
+        let journal = record(false);
+        let mut replay = Replay::new(Fake::default(), parse(&journal).unwrap().1);
+        let err = ask(&mut replay, 1).unwrap_err();
+        assert!(err.to_string().ends_with("a smaller buffer"), "{err}");
     }
 
     /// A kernel panic replays as one, not as an exit code.
@@ -422,32 +401,25 @@ mod tests {
         assert!(err.to_string().ends_with("another exit code"), "{err}");
     }
 
-    /// Each step's mark holds the hash so far, which a replay checks as it
-    /// passes it: an answer changed in the journal before step 2 fails the
-    /// replay there, and a pause at it too (a branch at 2), where the
-    /// journal as recorded replays through every step.
+    /// A journal with steps replays through them, and pauses at one when
+    /// asked (a branch there): its second mark read, the second command's
+    /// answer next.
     #[test]
-    fn a_step_that_differs_is_caught_there() {
-        let host = Fake { inputs: vec![b"x\n", b"yz\n", b""], ..Fake::default() };
-        let mut journal = Vec::new();
-        let mut rec = Record::new(host, &mut journal, &header()).unwrap();
-        let exit = guest(&mut Stepped(&mut rec), b"> ").unwrap();
-        rec.finish(&exit).unwrap();
-        assert_eq!(replay(&journal, b"> ").unwrap(), b"> x\n> yz\n");
-        let at = journal.windows(3).position(|w| w == b"yz\n").unwrap();
-        journal[at + 1] = b'y';
-        let err = replay(&journal, b"> ").unwrap_err();
-        assert!(err.to_string().ends_with("step 2's output differs"), "{err}");
+    fn a_replay_pauses_at_a_step() {
+        let journal = record(true);
+        assert_eq!(replay(&journal).unwrap(), b"> x\n> yz\n");
         let records = parse(&journal).unwrap().1;
-        let mut paused = Replay::new(Fake::default(), records).until(3);
-        let err = guest(&mut paused, b"> ").unwrap_err();
-        assert!(err.to_string().ends_with("step 2's output differs"), "{err}");
+        let mut paused = Replay::new(Fake::default(), records).until(2);
+        let err = guest(&mut paused).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+        assert_eq!(paused.host.output, b"> x\n");
+        assert_eq!(paused.rest()[..5], [b'R', 3, 0, 0, 0]);
     }
 
     #[test]
     fn a_cut_journal_is_caught() {
-        let journal = record();
-        let err = replay(&journal[..journal.len() - 6], b"> ").unwrap_err();
+        let journal = record(false);
+        let err = replay(&journal[..journal.len() - 6]).unwrap_err();
         assert!(err.to_string().ends_with("cut short"), "{err}");
     }
 }

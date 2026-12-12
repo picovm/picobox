@@ -239,4 +239,4 @@ drains what a command left of its stdin, so the next command is read
 where it starts (an image with a shell but no `head`, which we haven't
 met, would lose that). A missing path fails with the shell's message on
 stderr. What goes in is input, so the journal keeps it (a large upload,
-a large journal); what comes out is output, only hashed.
+a large journal); what comes out is output, not kept.

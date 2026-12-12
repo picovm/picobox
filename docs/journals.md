@@ -1,9 +1,8 @@
 # Journals: record and replay
 
 A journal holds what a run took in (the calls' answers that come from
-outside: stdin, the network, the host's time) and a hash of what it sent
-out; since the guest is deterministic, that is enough to run it again,
-offline, and check it.
+outside: stdin, the network, the host's time) and how it exited; since
+the guest is deterministic, that is enough to run it again, offline.
 
 ## How journals work
 
@@ -15,38 +14,48 @@ base, below); then a record per answer from outside (`R`, one kind for every cal
 `Host::call`'s, `vmm.md`: stdin's receive's, a connect's,
 send's, receive's, wait's, or hangup's result and bytes, and the host's
 time, 0 where nothing came (`time.md`); output, frames given
-back, and the exit aren't recorded), and in a recorded
-live environment a mark where each wait for a command begins, with the
-hash so far (below);
-and at the end, a record like the others (`E`) of the exit (the code,
-or the abi's `EXIT_PANIC` for a kernel panic) and a hash (FNV-1a) of all
-the run sent out:
-its output, errors, and the requests of the calls answered from
-outside. It wraps the
-`Host`, so it sees exactly what crosses the boundary, but for kernel
-messages (`LOG`), which it neither keeps nor hashes. Output is not kept:
-the guest is deterministic, so the replay makes it again. A run with no
-input records only its header and end, a few hundred bytes however much
-it prints. Without `--record`, `nook` records the run to nowhere, so both
+back, and the calls' requests aren't recorded), and in a recorded
+live environment a mark (`C`, with no fields) where each wait for a
+command begins (below); and at the end, a record like the others (`E`)
+of the exit (the code, or the abi's `EXIT_PANIC` for a kernel panic). It
+wraps the `Host`, so it sees exactly what crosses the boundary. Output
+is not kept: the guest is deterministic, so the replay makes it again.
+A run with no input records only its header and end, a few hundred
+bytes however much it prints. Without `--record`, `nook` records the run to nowhere, so both
 run the same code.
 
 `nook replay FILE` boots the same image and command at the same time,
-answers each such call from the journal in order, dialing and sending
-nothing (so it runs offline), and checks the exit and the hash: any
-difference (another kernel, a changed image, a bug) fails the replay, at
-the end, or at a live environment's next step (below), or at once if the
-run asks for more than the journal has (what the guest asks isn't
-compared as it goes, only hashed: a difference there fails at the next
-check of the hash). A replay on another machine should run
-the same: the guest's CPUID is a fixed table, not the host's (`vmm.md`),
+answers each such call from the journal in order, whatever it asks,
+dialing and sending nothing (so it runs offline), and checks what the
+journal can (`Replay`):
+
+- a call when the journal has no answer left (its next record is the
+  end) fails at once, "the program asked for input past its end";
+- an exit while answers are left fails there, "the program exited
+  early";
+- an answer longer than the call's buffer fails, "a smaller buffer";
+- the exit must be the recorded one (a kernel panic as one), "another
+  exit code";
+- a journal cut short (a run killed as it wrote) fails where it ends.
+
+Nothing else is compared. An answer goes to whichever call comes next,
+whatever its kind or request (an `R` holds the answer alone), and
+output is not compared, so a replay that diverged (another kernel, a
+changed image, a bug) but asks as often and exits as the run did passes,
+and one that fails says when it ran out, not where it went wrong
+(a known gap; an earlier change removed the hashes that
+compared it).
+
+A replay on another machine should run the same: the guest's CPUID is a fixed table, not the host's (`vmm.md`),
 so programs pick the same code there (no second kind of CPU has
 replayed a journal yet).
 The table is fixed per `nook` build, so the journal doesn't name it.
 
-The tests hold every run in the VM to this: each is recorded and
-replayed, and the two must match, kernel log and all (`vm` in
-`tests/src/lib.rs`). Two live runs needn't: the network brings in the host's
-time and which socket is ready first. Headless Chromium's `--dump-dom`
+The tests hold every run in the VM to more: each is recorded and
+replayed, and the two must match, output, exit, and kernel log (`vm` in
+`tests/src/lib.rs`, which keeps both outputs to compare). Two live runs
+needn't: the network brings in the host's time and which socket is
+ready first. Headless Chromium's `--dump-dom`
 asks Google's servers for updates on its own, and when its DNS answers
 came in another order, its threads read /proc in another.
 
@@ -74,32 +83,29 @@ against the journal (no digest, as no versions:
 ## Steps, and branching a recording
 
 A recorded live environment marks each step in its journal: a `C`
-record, with the hash of all the run sent out so far, where each wait
-for a command begins (the server pauses there, `Server::read`, and
-`serve` writes it, `Record::mark`), so the first is the wait for the
-first command and the k+1-th the wait after the k-th. A replay checks
-each as it passes it (`Replay::call`): both sides take the hash before
-the request of stdin's RECV is added to it (the recorded call comes again after
-the pause), so a run that sent out otherwise fails at the first step
-after, "step k's output differs", k the commands before the mark.
+record where each wait for a command begins (the server pauses there,
+`Server::read`, and `serve` writes it, `Record::mark`), before stdin's
+RECV is answered (the call comes again after the pause), so the first
+is the wait for the first command and the k+1-th the wait after the
+k-th. A replay counts them as it passes them (`Replay::call`).
 `nook branch <journal> --at <k>` (`branch_recording` in `main.rs`)
 starts a new environment as the recorded one was after its k-th
 command: its VM replays the journal (`Replay::until`), pauses at the
 k+1-th mark, and from there serves as any environment does, journaling
-to `<journal>.<id>`: the recording up to the mark, then its own records,
-its hash going on from the replay's (`Record::continued`), so it
-replays from the start and branches in turn. Replay waits for nothing
+to `<journal>.<id>`: the recording up to the mark, then its own records
+(`Record::continued`), so it replays from the start and branches in
+turn. Replay waits for nothing
 recorded (a model's thinking, the network), so reaching step k costs
 only the compute of the first k commands. Connections the run made before
 the mark are channels the guest numbered, which the VMM never dialed: in
 the branch a call on one is `ECONNRESET`, as a branch's
 copy's are (`running.md`), and new ones take numbers the guest isn't
 using. The replay
-is checked to the mark: a branch at k starts only if all the run sent
-out through its k-th command hashes as recorded, and a replay that asked
-for input past the journal's end fails at once. It is a check of what
-went out, not of the state: a change that printed nothing passes until
-something it changed is printed (no state ids).
+to the mark is checked as any replay is (above): one that asks past the
+journal's end fails, and one that ends first is "no step k"; one that
+diverged but asks as often reaches the mark in another state, and the
+branch starts there unnoticed (a known gap; no state ids either: the
+user, 2026-11-11).
 
 ## Design notes
 

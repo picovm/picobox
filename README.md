@@ -70,9 +70,10 @@ nook run busybox:musl date                     # Wed May 13 02:21:49 UTC 2026: w
 ### Record and replay
 
 `--record` keeps a journal of the run: its inputs (all that came in: stdin, the network)
-and a hash of what it sent out, a few hundred bytes for a run that takes
-nothing in. `nook replay` runs it again from the journal alone and checks
-that it sends out the same.
+and its exit, a few hundred bytes for a run that takes nothing in. `nook
+replay` runs it again from the journal alone and checks that it asks for
+as many inputs as the run did and exits the same (not its output:
+`docs/journals.md`).
 
 ```sh
 nook run -i --record j.nook python:3-slim python3 <<< 'print(6 * 7)'   # 42
@@ -161,7 +162,7 @@ numbers, in the measurements.
 | `nook snapshot <id>` | Keep an environment's state as a snapshot (no VM, nothing running) and print its id. |
 | `nook checkpoint <id> <file\|->` | Write an environment's or a snapshot's state to a file (`-`: stdout) as a stream, to branch on another machine; the environment goes on. |
 | `nook stop <id>`, `nook rm -f <id>` | End an environment, or free a snapshot. |
-| `nook replay <file>` | Rerun a recorded run from its journal, offline, checking its output. |
+| `nook replay <file>` | Rerun a recorded run from its journal, offline, checking that it asks for as many inputs and exits as recorded (not its output). |
 | `nook pull <image>` | Fetch an image (or refresh a tag) and print its digest; from Docker Hub with the login in `~/.docker/config.json`, if any (`docs/images.md`). |
 | `nook load <layout> <image>` | Take an OCI layout (`docker save`'s, unpacked) into the store as `<image>`: its blobs move in. |
 | `nook rmi <image>` | Remove an image's name, as `docker rmi` does; once no name is left, the image: the blobs and our layers of them that no other image there has. |
