@@ -201,10 +201,7 @@ fn stop_a_busy_environment() {
 fn stop_waits_for_the_journal() {
     let fifo = format!("{}/stop-{}.nook", env!("CARGO_TARGET_TMPDIR"), std::process::id());
     let (id, pipe, mut journal) = recording_to_a_fifo(&fifo);
-    let mut filled = 0;
-    while let Ok(n) = (&pipe).write(&[0; 4096]) {
-        filled += n;
-    }
+    let filled = fill_but_a_wait(&pipe);
     let stop = std::thread::spawn(move || nook_command().args(["stop", &id]).status().unwrap());
     std::thread::sleep(std::time::Duration::from_secs(2));
     let mut rest = Vec::new();
@@ -233,11 +230,21 @@ fn a_failed_stop_fails() {
     let mut reader = Command::new("cat").arg(&fifo).stdout(out).spawn().unwrap();
     let id = nook(&["run", "-d", "--record", &fifo, &pinned("busybox")]).trim().to_owned();
     until_waiting(|journal| *journal = std::fs::read(&read).unwrap());
+    // The reader stopped (before the filling, or its read would take some)
+    // and the FIFO full, the stop is taken, and its next record waits
+    // until the reader is gone.
+    let pid = reader.id() as i32;
+    unsafe { libc::kill(pid, libc::SIGSTOP) };
+    unsafe { libc::waitpid(pid, &mut 0, libc::WUNTRACED) };
+    let filler = std::fs::File::options().write(true).open(&fifo).unwrap();
+    fill_but_a_wait(&filler);
+    let stop = std::thread::spawn(move || nook_command().args(["stop", &id]).output().unwrap());
+    std::thread::sleep(std::time::Duration::from_millis(500));
     reader.kill().unwrap();
     reader.wait().unwrap();
-    let stop = nook_command().args(["stop", &id]).output().unwrap();
+    let stop = stop.join().unwrap();
     let why = String::from_utf8_lossy(&stop.stderr);
-    assert!(!stop.status.success() && why.contains("cut short"), "{why}");
+    assert!(!stop.status.success() && why.contains("cut short"), "{}: {why}", stop.status);
     std::fs::remove_file(&fifo).unwrap();
     std::fs::remove_file(&read).unwrap();
 }
@@ -286,6 +293,18 @@ fn recording_to_a_fifo(fifo: &str) -> (String, std::fs::File, Vec<u8>) {
     (id, pipe, journal)
 }
 
+/// Fill the empty FIFO `pipe` but for room for the WAIT's answer a stop
+/// wakes (25 bytes), journaled before the stop is taken: the bytes put
+/// in. Whole pages, then all but 30 bytes of the last, which a write
+/// small enough fills up first.
+fn fill_but_a_wait(pipe: &std::fs::File) -> usize {
+    use std::os::fd::AsRawFd;
+    let size = unsafe { libc::fcntl(pipe.as_raw_fd(), libc::F_GETPIPE_SZ) } as usize;
+    let mut writer = pipe;
+    writer.write_all(&vec![0; size - 30]).unwrap();
+    size - 30
+}
+
 fn mkfifo(path: &str) {
     let _ = std::fs::remove_file(path);
     let path = std::ffi::CString::new(path).unwrap();
@@ -293,14 +312,18 @@ fn mkfifo(path: &str) {
 }
 
 /// The journal `read` gives (into what it has read so far), once it is at
-/// the environment's first wait for a command: then nothing more is
-/// written until a client asks.
+/// the environment's first wait for a command (its step marked, then the
+/// RECVs that found none yet, a 10 ms read bringing nothing more): then
+/// nothing more is written until a client asks.
 fn until_waiting(mut read: impl FnMut(&mut Vec<u8>)) -> Vec<u8> {
     let mut journal = Vec::new();
+    let mut before = None;
     let start = std::time::Instant::now();
-    while !tags(&journal).is_some_and(|tags| tags.ends_with(b"C")) {
+    let marked = |journal: &[u8]| tags(journal).is_some_and(|tags| tags.contains(&b'C'));
+    while !(marked(&journal) && before == Some(journal.len())) {
         assert!(start.elapsed().as_secs() < 30, "no wait for a command: {journal:?}");
         std::thread::sleep(std::time::Duration::from_millis(10));
+        before = Some(journal.len());
         read(&mut journal);
     }
     journal
