@@ -129,10 +129,15 @@ impl Drop for Pty {
 }
 
 impl End {
+    /// The master's end: /dev/ptmx's open.
+    fn is_master(&self) -> bool {
+        self.rdev == DEV_PTMX
+    }
+
     /// The terminal's end again, through /proc/self/fd/N, as Linux opens
     /// its /dev/pts/N; a master's is /dev/ptmx's, a new terminal (not here).
     pub fn reopen(&self) -> Result<End> {
-        if self.rdev == DEV_PTMX {
+        if self.is_master() {
             return Err(crate::unsupported!(ENXIO, "a terminal master's /proc/self/fd reopened"));
         }
         Ok(open(&self.pty, self.rdev))
@@ -140,19 +145,19 @@ impl End {
 
     /// The terminal's inode number, which its fstat gives (`Pty::ino`).
     pub fn ino(&self) -> Option<u64> {
-        (self.rdev != DEV_PTMX).then(|| self.pty.borrow().ino)
+        (!self.is_master()).then(|| self.pty.borrow().ino)
     }
 
     /// The terminal's path, /dev/pts/N (readlink of its fd: ttyname).
     pub fn path(&self) -> Option<Vec<u8>> {
-        (self.rdev != DEV_PTMX).then(|| path(self.pty.borrow().n))
+        (!self.is_master()).then(|| path(self.pty.borrow().n))
     }
 
     /// A read, as a pipe's; but the terminal closed, the master's is EIO,
     /// as Linux's (Python's pty and pexpect take it for the end).
     pub fn read(&self, out: &mut [u8], nonblock: bool) -> Result<usize> {
         let n = self.ends.recv(out, nonblock, false, false)?.0;
-        if n == 0 && self.rdev == DEV_PTMX && !out.is_empty() { Err(EIO) } else { Ok(n) }
+        if n == 0 && self.is_master() && !out.is_empty() { Err(EIO) } else { Ok(n) }
     }
 
     /// Write `bytes` through the line discipline: typed at the master, or
@@ -175,7 +180,7 @@ impl End {
         let t = &p.termios;
         let (mut sent, mut echo, mut interrupt) = (Vec::new(), Vec::new(), false);
         for &b in bytes {
-            if self.rdev != DEV_PTMX {
+            if !self.is_master() {
                 p.show(&mut sent, b);
             } else if t.c_lflag & ISIG != 0 && b == t.c_cc[VINTR as usize] {
                 interrupt = true;
@@ -218,8 +223,8 @@ pub fn ioctl(end: &End, req: u32, arg: u64) -> Result<u64> {
         TCSETS | TCSETSW | TCSETSF => p.termios = mm::read_struct(arg)?,
         TIOCGWINSZ => mm::write_struct(arg, &p.winsize)?,
         TIOCSWINSZ => p.winsize = mm::read_struct(arg)?,
-        TIOCGPTN if end.rdev == DEV_PTMX => mm::write_struct(arg, &p.n)?,
-        TIOCSPTLCK if end.rdev == DEV_PTMX => {} // never locked
+        TIOCGPTN if end.is_master() => mm::write_struct(arg, &p.n)?,
+        TIOCSPTLCK if end.is_master() => {} // never locked
         // The caller's controlling terminal, and its group the foreground
         // one, or bash runs without job control and ^C reaches no one.
         TIOCSCTTY => {

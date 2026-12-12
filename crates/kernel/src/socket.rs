@@ -101,7 +101,7 @@ impl Socket {
             State::Host(Outbound::Connecting(_, peer) | Outbound::Connected(_, peer)) => {
                 Some(Addr::Inet(*peer))
             }
-            State::Host(Outbound::Datagram(_, peer)) => peer.map(Addr::Inet),
+            State::Host(Outbound::Datagram { peer, .. }) => peer.map(Addr::Inet),
             _ => None,
         }
     }

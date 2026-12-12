@@ -70,7 +70,7 @@ pub(crate) struct Thread {
     /// while it is blocked, what it waits on (`net::wait`). Cleared
     /// (`reset_waits`) as it goes back to the program, so it keeps its
     /// room.
-    pub(crate) awaits: Vec<(u32, u32)>,
+    pub(crate) awaits: Vec<crate::net::Await>,
     /// The bits of the objects its syscall found not ready (`sched::wake_bit`),
     /// cleared with `awaits`: while it is blocked, what it waits on (0:
     /// unknown, anything).

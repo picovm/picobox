@@ -50,11 +50,23 @@ pub struct Inode {
     /// parent's names and not gone, it is the inode's name, so its path
     /// (`path_of`) needs no walk of the parent's names.
     dentry: u32,
-    /// Whether its slot in `INODES` holds a count of it too, so that it
-    /// lives on: an image inode once changed (`keep`), a directory's names
-    /// or time too.
-    kept: bool,
+    held: Held,
     pub kind: Kind,
+}
+
+/// Whether its slot in `INODES` holds a count of it too, so that it lives
+/// on.
+#[derive(Clone, Copy, PartialEq)]
+enum Held {
+    /// Not held: an image inode not changed, freed with its last holder.
+    Unheld,
+    /// An image inode once changed (`keep`), a directory's names or time
+    /// too.
+    BySlot,
+    /// Its last name gone (`unlinkat`): it lives while held, and a change
+    /// through an fd takes no count again; a run-made inode, which has no
+    /// slot, so too.
+    Released,
 }
 
 // An inode's `Rc` block (its two counts, then the inode) stays in the
@@ -422,7 +434,8 @@ impl Drop for Inode {
                 Kind::Dir(dir) => dir.changes.is_some(),
                 _ => false,
             };
-            debug_assert!(self.kept || (self.dinode == image() && !copied), "{} lost", self.ino);
+            let kept = self.held != Held::Unheld;
+            debug_assert!(kept || (self.dinode == image() && !copied), "{} lost", self.ino);
             *slot = None;
         }
     }
@@ -503,7 +516,7 @@ fn from_image(ino: u32, dentry: u32, parent: Option<InodeRef>) -> InodeRef {
         S_IFCHR => Kind::Dev,
         _ => Kind::File(Pages::Image),
     };
-    let n = Inode { ino: ino_of(ino), dinode, parent, dentry, kept: false, kind };
+    let n = Inode { ino: ino_of(ino), dinode, parent, dentry, held: Held::Unheld, kind };
     let inode = Rc::new(RefCell::new(n));
     INODES.get()[ino as usize] = core::ptr::NonNull::new(Rc::as_ptr(&inode).cast_mut());
     if is_dir(&inode) {
@@ -527,14 +540,14 @@ pub fn new_inode(mode: u32, kind: Kind) -> InodeRef {
     let dinode =
         Dinode { mode, nlink, mtime: crate::time::realtime_ns(), size, ..Dinode::default() };
     let ino = *NEXT_INO.get();
-    Rc::new(RefCell::new(Inode { ino, dinode, parent: None, dentry: 0, kept: false, kind }))
+    Rc::new(RefCell::new(Inode { ino, dinode, parent: None, dentry: 0, held: Held::Unheld, kind }))
 }
 
 /// An object's inode for a walk (`Kind::Object`): its number and record
 /// its fstat's, so that its stat is.
 pub fn object_inode(ino: u64, dinode: Dinode, file: crate::file::FileRef) -> InodeRef {
     let kind = Kind::Object(file);
-    Rc::new(RefCell::new(Inode { ino, dinode, parent: None, dentry: 0, kept: false, kind }))
+    Rc::new(RefCell::new(Inode { ino, dinode, parent: None, dentry: 0, held: Held::Unheld, kind }))
 }
 
 /// A directory, of the tree or of /proc: its mode says (every directory
@@ -556,10 +569,10 @@ impl Inode {
     /// kept from now on by a count its slot holds, as it can't be made
     /// again. (The kernel's own, past the image's, are their directory's.)
     pub fn keep(&mut self) {
-        if !self.kept
+        if self.held == Held::Unheld
             && let Some(Some(slot)) = INODES.get().get(slot_of(self.ino))
         {
-            self.kept = true;
+            self.held = Held::BySlot;
             unsafe { Rc::increment_strong_count(slot.as_ptr()) };
         }
     }
@@ -1077,11 +1090,11 @@ pub fn remove(w: &Walk, want_dir: bool) -> Result<()> {
     // A directory has one name, whatever its count says: none now.
     n.dinode.nlink = if matches!(n.kind, Kind::Dir(_)) { 0 } else { n.dinode.nlink - 1 };
     // A directory has one name, whatever its count says. Its last gone, a
-    // kept image inode's slot lets go of it: it lives while held, marked
-    // kept so that a change through an fd then counts it no more.
+    // kept image inode's slot lets go of it: it lives while held, released
+    // so that a change through an fd then counts it no more.
     if n.dinode.nlink > 0 && !matches!(n.kind, Kind::Dir(_)) {
         n.keep();
-    } else if core::mem::replace(&mut n.kept, true) {
+    } else if core::mem::replace(&mut n.held, Held::Released) == Held::BySlot {
         unsafe { Rc::decrement_strong_count(Rc::as_ptr(inode)) };
     }
     Ok(())

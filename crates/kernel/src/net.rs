@@ -47,6 +47,15 @@ struct Known {
     asked: u32,
     /// What it was ready for at the last WAIT that listed it.
     answer: u32,
+    /// An error a stream's receive took after bytes, for the next.
+    error: Option<u32>,
+}
+
+/// A blocked thread's host channel and the POLL* events it waits for.
+#[derive(Clone, Copy)]
+pub struct Await {
+    channel: u32,
+    events: u32,
 }
 
 /// STDIN's channel, which a reader of stdin awaits as a socket's.
@@ -57,7 +66,7 @@ pub fn init() {
 /// The current syscall found `channel` not ready for `events` (or awaits
 /// its next EDGE): what its thread waits on if it blocks (`wait`).
 pub fn awaits(channel: u32, events: u32) {
-    proc::current().awaits.push((channel, events));
+    proc::current().awaits.push(Await { channel, events });
     sched::waits_on(sched::wake_bit(channel as usize));
 }
 
@@ -78,14 +87,21 @@ pub enum Outbound {
     Failed(Channel),
     /// A datagram socket: a channel once it sends or connects, and the
     /// peer a connect named, for sends without an address.
-    Datagram(Option<Channel>, Option<SocketAddr>),
+    Datagram {
+        channel: Option<Channel>,
+        peer: Option<SocketAddr>,
+    },
 }
 
 /// A channel dialed, hung up and let go when dropped.
 pub struct Channel {
     pub(crate) id: u32,
-    /// An error a stream's receive took after bytes, for the next.
-    error: Option<u32>,
+}
+
+impl Channel {
+    fn known(&self) -> &'static mut Known {
+        CHANNELS.get()[self.id as usize].as_mut().unwrap()
+    }
 }
 
 impl Drop for Channel {
@@ -111,7 +127,7 @@ fn dial(kind: u32, to: &[u8]) -> Result<Channel> {
     vmm::call(DIAL, id, 0, kind, &[to]).0?;
     channels.resize_with(channels.len().max(id as usize + 1), || None);
     channels[id as usize] = Some(Known::default());
-    Ok(Channel { id, error: None })
+    Ok(Channel { id })
 }
 
 /// A datagram socket's channel, dialed at its first send or connect, for
@@ -127,14 +143,14 @@ impl Outbound {
     pub fn new(ty: u32) -> Outbound {
         match ty {
             SOCK_STREAM => Outbound::Unconnected,
-            _ => Outbound::Datagram(None, None),
+            _ => Outbound::Datagram { channel: None, peer: None },
         }
     }
 
     pub fn channel(&mut self) -> Option<&mut Channel> {
         match self {
             Outbound::Connecting(c, _) | Outbound::Connected(c, _) | Outbound::Failed(c) => Some(c),
-            Outbound::Datagram(channel, _) => channel.as_mut(),
+            Outbound::Datagram { channel, .. } => channel.as_mut(),
             Outbound::Unconnected => None,
         }
     }
@@ -142,7 +158,7 @@ impl Outbound {
     /// A branch's copy lost a datagram channel: let go, the next send
     /// dials again.
     fn lost(&mut self) {
-        if let Outbound::Datagram(channel, _) = self {
+        if let Outbound::Datagram { channel, .. } = self {
             *channel = None;
         }
     }
@@ -154,7 +170,7 @@ impl Outbound {
     /// for `family`.
     pub fn connect(&mut self, family: u32, addr: SocketAddr, nonblock: bool) -> Result<u64> {
         match self {
-            Outbound::Datagram(channel, peer) => {
+            Outbound::Datagram { channel, peer } => {
                 datagram_channel(family, channel)?;
                 *peer = Some(addr);
                 Ok(0)
@@ -209,12 +225,12 @@ impl Outbound {
         peek: bool,
         more: bool,
     ) -> Result<Received> {
-        let stream = !matches!(self, Outbound::Datagram(..));
+        let stream = !matches!(self, Outbound::Datagram { .. });
         let Some(channel) = self.channel() else {
             // A stream never connected; a datagram socket waits for one sent to it.
             return Err(if stream { ENOTCONN } else { would_block(nonblock) });
         };
-        if let Some(e) = channel.error.take() {
+        if let Some(e) = channel.known().error.take() {
             return Err(e);
         }
         let flags = if peek { MSG_PEEK } else { 0 };
@@ -246,7 +262,7 @@ impl Outbound {
                 // An error after bytes: the bytes now and the error on the
                 // next receive or send, as Linux gives them.
                 (Err(e), _) => {
-                    channel.error = Some(e);
+                    channel.known().error = Some(e);
                     break;
                 }
             };
@@ -263,25 +279,25 @@ impl Outbound {
     /// what the host's socket takes now, of what fits in one SEND. A
     /// datagram socket's channel is for `family`.
     pub fn send(&mut self, family: u32, bytes: &[u8], to: &[u8], nonblock: bool) -> Result<u64> {
-        if let Some(e) = self.channel().and_then(|c| c.error.take()) {
+        if let Some(e) = self.channel().and_then(|c| c.known().error.take()) {
             return Err(e);
         }
         let to = match self {
-            Outbound::Datagram(_, Some(peer)) if to.is_empty() => socket::sockaddr(*peer),
-            Outbound::Datagram(_, None) if to.is_empty() => return Err(EDESTADDRREQ),
-            Outbound::Datagram(..) => to.to_vec(),
+            Outbound::Datagram { peer: Some(peer), .. } if to.is_empty() => socket::sockaddr(*peer),
+            Outbound::Datagram { peer: None, .. } if to.is_empty() => return Err(EDESTADDRREQ),
+            Outbound::Datagram { .. } => to.to_vec(),
             _ => Vec::new(),
         };
         let bytes = &bytes[..bytes.len().min(vmm::MAX_SEND - to.len())];
         loop {
             let id = match self {
-                Outbound::Datagram(channel, _) => datagram_channel(family, channel)?,
+                Outbound::Datagram { channel, .. } => datagram_channel(family, channel)?,
                 _ => self.channel().ok_or(EPIPE)?.id,
             };
             match vmm::call(SEND, id, to.len() as u32, 0, &[&to, bytes]).0 {
                 // Dialed again, datagrams having no connection to lose, so
                 // a resolver's retry gets through.
-                Err(ECONNRESET) if matches!(self, Outbound::Datagram(..)) => self.lost(),
+                Err(ECONNRESET) if matches!(self, Outbound::Datagram { .. }) => self.lost(),
                 Err(EAGAIN) => {
                     awaits(id, POLLOUT);
                     return Err(would_block(nonblock));
@@ -320,8 +336,8 @@ pub fn ask(channels: impl Iterator<Item = u32>) {
 /// on (`awaited`, theirs together) is ready, or `timeout` ns (if any)
 /// pass. The ready ones' keys (`sched::wake_bit`; 0: none), whose waiters the
 /// scheduler wakes; None if no channel was awaited (no WAIT made).
-pub fn wait(timeout: Option<u64>, awaited: impl Iterator<Item = (u32, u32)>) -> Option<u64> {
-    for (id, events) in awaited {
+pub fn wait(timeout: Option<u64>, awaited: impl Iterator<Item = Await>) -> Option<u64> {
+    for Await { channel: id, events } in awaited {
         // Hung up since; or gone, its reset, taken, all it had (an EPOLLET
         // entry awaits more).
         if let Some(channel) = CHANNELS.get()[id as usize].as_mut().filter(|c| !c.gone) {
