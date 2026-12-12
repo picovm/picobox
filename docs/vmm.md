@@ -406,8 +406,9 @@ PCLMULQDQ, ERMS, and XSAVEOPT; its caches are Haswell's but L3, unshared,
 listed in leaf 4 and by descriptor in leaf 2 too, L3 24 MiB and 24
 ways in both (descriptor 0xec, the nearest to a Haswell's 25 MiB and
 20; glibc's twelve cache queries then find every cache in leaf 2 and walk leaf 4
-for none: with the highest leaf below 0x14 and `AT_MINSIGSTKSZ`, 22
-CPUID exits a glibc exec, not 57); 48
+for none: 22 CPUID exits a glibc exec, against 55 with leaf 2 as 0xff
+alone (measured 2026-11-25, Ubuntu 24.04's `/bin/true`),
+and the highest leaf below 0x14 and `AT_MINSIGSTKSZ` one fewer each); 48
 virtual and 39 physical address bits (the fewest such a CPU has, and
 enough for `MEMORY_MAX`, 512 GiB, the most RAM and the image take together). Hosts are assumed at least that recent, Intel's Core since Haswell
 or AMD's since Zen 3, which have all of it; nothing checks: on an older
