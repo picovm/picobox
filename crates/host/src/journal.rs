@@ -12,9 +12,10 @@
 //! Neither output, requests, nor the exit are kept: a replay's exit is
 //! its own result.
 
+use crate::Run;
 use crate::answer::Source;
 use kernook_abi::*;
-use kernook_vmm::{Call, Host, Reply, Run};
+use kernook_vmm::{Call, Host, Reply};
 use std::error::Error;
 use std::io::{self, Write};
 

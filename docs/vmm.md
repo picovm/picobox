@@ -5,7 +5,7 @@ vCPU, guest RAM, the image mapped read-only after it, and one hypercall
 through which the guest asks the host for anything. It is the security
 boundary: whatever the guest does, it reaches the host only through that
 hypercall. Only `crates/host` uses it, re-exporting what `nook`, the tests,
-and the benchmarks need (`Vm`, `Host`, `Run`, `Exit`, `Ran`, `Reply`, `Mmap`, `Log`, `Snapshot`), so the
+and the benchmarks need (`Vm`, `Host`, `Exit`, `Ran`, `Reply`, `Mmap`, `Snapshot`), so the
 boundary's interface is the one `host` sees. Answering the guest's calls
 live, stdin and the network, is the host's (`crates/host/src/answer`),
 counted with the VMM. Its code:
@@ -28,12 +28,13 @@ determinism, e.g. by reading the real time stamp counter.
 
 Before the guest starts, the host gives `Vm::new` the kernel binary
 (`nook` embeds it, `host::KERNEL`; the VMM doesn't build or choose it),
-the run (`Run`: the command, its environment and directory, the wall
-clock at boot, the random seed, RAM's size) and the kernel's log level,
-which it writes as the boot block (`Run::boot_block`: abi's `Boot` head,
-where the image's metadata is among it, then argv, envp, and cwd as NUL-ended
-strings, by abi's `boot_block`; the kernel reads it back with abi's
-`read_boot`), and the image's files: its
+the boot block as abi encodes it, which the VMM copies in without
+reading but for RAM's size (the host's `Run`, the command, its
+environment and directory, the wall clock at boot, the random seed, and
+RAM's size, with the kernel's log level, written by `Run::boot_block`:
+abi's `Boot` head, where the image's metadata is among it, then argv,
+envp, and cwd as NUL-ended strings, by abi's `boot_block`; the kernel
+reads it back with abi's `read_boot`), and the image's files: its
 layers, then its metadata, which the VMM maps without reading. The
 image is the only host data the guest reads, by design: no host mounts or
 shared directories. A program's files are the image plus what it writes,

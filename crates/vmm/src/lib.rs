@@ -19,44 +19,6 @@ mod arch;
 pub use arch::State;
 pub use kvm_bindings::kvm_regs;
 
-/// What a VM runs: a command, as `docker run` gives it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Run {
-    /// The command (argv), its environment, and its directory (created if
-    /// missing).
-    pub cmd: Vec<String>,
-    pub env: Vec<String>,
-    pub cwd: String,
-    /// The wall clock at boot, in ns since 1970.
-    pub time: u64,
-    /// The random stream's seed (the boot block's).
-    pub seed: u32,
-    /// RAM, in bytes: 64 MiB at least.
-    pub memory: u64,
-}
-
-impl Run {
-    /// The VM's RAM, `memory` rounded up to a page.
-    pub fn ram(&self) -> u64 {
-        self.memory.next_multiple_of(PAGE_SIZE)
-    }
-
-    /// The boot block that starts this run, on an image whose metadata is
-    /// at `meta` (past its layers), the kernel logging as `log` says.
-    pub fn boot_block(&self, meta: u64, log: bool) -> Vec<u8> {
-        let head = Boot {
-            meta,
-            boot_time_ns: self.time,
-            seed: self.seed,
-            argc: self.cmd.len() as u32,
-            envc: self.env.len() as u32,
-            log,
-            ram: self.ram(),
-        };
-        boot_block(head, self.cmd.iter().chain(&self.env).chain([&self.cwd]))
-    }
-}
-
 /// What the guest asks of the host while it runs: all of the boundary
 /// after boot. (A journal records a run by wrapping one, and a replay
 /// answers in its place.)
@@ -218,17 +180,12 @@ pub struct Vm {
 }
 
 impl Vm {
-    /// A fresh VM about to start `kernel` (a flat binary), which will do
-    /// `run` on the file system of `image` (kernook-image format: its
-    /// layers, oldest first, then its metadata), and send its log
-    /// (`Host::out` on LOG) as `log` says.
-    pub fn new(
-        kernel: &[u8],
-        image: &[Mmap],
-        run: &Run,
-        log: bool,
-    ) -> Result<Self, Box<dyn Error>> {
-        let ram = run.ram();
+    /// A fresh VM about to start `kernel` (a flat binary) on the file
+    /// system of `image` (kernook-image format: its layers, oldest first,
+    /// then its metadata), handing it `boot`, the boot block as abi encodes
+    /// it (what to run, and RAM's size, which the VM takes from it).
+    pub fn new(kernel: &[u8], image: &[Mmap], boot: &[u8]) -> Result<Self, Box<dyn Error>> {
+        let ram = read_head::<Boot>(boot).ram;
         let image_len: u64 = image.iter().map(|f| f.len as u64).sum();
         if ram < 64 << 20 || ram + image_len > MEMORY_MAX {
             return Err("a VM's RAM is 64 MiB or more, and 512 GiB at most with the image".into());
@@ -236,11 +193,10 @@ impl Vm {
         let mut memory = Mmap::memory(ram as usize, image)?;
         let mem = memory.as_mut_slice();
         mem[KERNEL_ADDR as usize..][..kernel.len()].copy_from_slice(kernel);
-        let boot = run.boot_block(image[..image.len() - 1].iter().map(|f| f.len as u64).sum(), log);
         if boot.len() > (HYPERCALL_BUF - BOOT) as usize {
             return Err("the command and its environment are too long".into());
         }
-        mem[BOOT as usize..][..boot.len()].copy_from_slice(&boot);
+        mem[BOOT as usize..][..boot.len()].copy_from_slice(boot);
 
         let vm = kvm_vm(&memory, ram)?;
         let vcpu = arch::create_vcpu(&vm, memory.as_mut_slice())?;
