@@ -62,10 +62,13 @@ RAM's are. The image's pages are never counted or freed: a deleted
 file's stay, and so does the host's copy of any written. A full disk is
 `ENOSPC` to the write.
 
-The VMM maps only as much of the disk as files have needed: KVM keeps
-two bytes for each page of a memory slot, used or not (0.16 ms and 0.5
-MiB of host memory for each GiB, here), so a 128 GiB disk mapped at boot
-cost 20 ms a start and 70 MB a VM. At boot it maps the image; when the
+The VMM maps only as much of the disk as files have needed: a kernel
+built with KVMGT (Intel GPU virtualization, as Ubuntu's are), before KVM
+allocated its write tracking only for a user that asks (2024: Ubuntu
+24.04's stock 6.8 still does, 7.0 doesn't), keeps two bytes for each page
+of every memory slot, used or not (0.16 ms and 0.5 MiB of host memory a
+GiB), so on 6.8 a 128 GiB disk mapped at boot cost 20 ms a start and 70
+MB a VM. On 7.0 a slot takes 45 µs whatever its size. At boot it maps the image; when the
 kernel runs out of frames, it asks for more (`GROW`), doubling the disk
 (at least 64 MiB), and the VMM maps the new part as a slot of its own.
 

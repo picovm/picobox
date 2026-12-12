@@ -23,9 +23,9 @@ mod arch;
 mod net;
 
 /// RAM unless a run asks for another size (`wl run -m`; `Vm::new` takes
-/// any). The host allocates only what the guest touches, but registering
-/// memory with KVM costs in proportion to its size (about 0.16 ms and 0.5
-/// MiB of host memory a GiB). Files aren't in it (they are on the disk):
+/// any). The host allocates only what the guest touches, but on kernels
+/// that track writes for every slot (Ubuntu 24.04's 6.8) registering it
+/// costs 0.16 ms and 0.5 MiB of host memory a GiB. Files aren't in it:
 /// SWE-bench Multilingual's tokio builds and tests in 1 GiB, ruff in 2.
 pub const RAM_SIZE: u64 = 2 << 30;
 
@@ -190,9 +190,9 @@ pub struct Vm {
     ram: Mmap,
     disk: Mmap,
     /// Where the disk's memory slots start and end: 0, the image's end,
-    /// then one more for each time the guest grew it (GROW). KVM keeps 2
-    /// bytes for each page of a slot, used or not (0.16 ms and 0.5 MiB a
-    /// GiB, here), so the disk is as large as files have needed.
+    /// then one more for each time the guest grew it (GROW): where KVM
+    /// keeps 2 bytes for each page of a slot, used or not (6.8: 0.16 ms and
+    /// 0.5 MiB a GiB), the disk is as large as files have needed.
     disk_ends: Vec<u64>,
     /// Paused at a read of stdin of at most this many bytes.
     paused: Option<usize>,

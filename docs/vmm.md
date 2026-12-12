@@ -81,10 +81,10 @@ and read XCR0 with `xgetbv`, which numpy does at start-up.
 
 Guest physical memory (`crates/abi`) is RAM at 0, MMIO at 256 GiB, and
 the disk at 384 GiB, out of RAM's way. RAM is 2 GiB, of which the host
-allocates only what is touched, but KVM's bookkeeping for a memory slot
-grows with its size, used or not: 0.16 ms and 0.5 MiB of host memory a
-GiB (write tracking, which Ubuntu's kernels build in). Files aren't in
-RAM, so ruff's build, which outgrew 4 GiB, fits in 2 (not 1). The kernel's frame lists
+allocates only what is touched; on kernels that track writes for every
+slot (Ubuntu 24.04's stock 6.8: `memory.md`), KVM's bookkeeping grows
+with it, 0.16 ms and 0.5 MiB of host memory a GiB, used or not. Files
+aren't in RAM, so ruff's build, which outgrew 4 GiB, fits in 2 (not 1). The kernel's frame lists
 take room for all of RAM, but the host backs only what they fill. Most
 of RAM is in 2 MiB host pages (`memory.md` says where, and why). The
 disk (`Mmap::disk`) is 128 GiB of host address space reserved for
