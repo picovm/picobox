@@ -3,14 +3,47 @@
 //! selectors so that programs see the same cs and ss.
 
 use core::arch::asm;
+use worldline_abi::{KERNEL_CS, KERNEL_DS};
 
-const KERNEL_CS: u64 = 0x10;
-const KERNEL_DS: u64 = 0x18;
 /// sysret loads cs = this + 16 and ss = this + 8, with RPL 3.
 const USER32_CS: u64 = 0x23;
 pub const USER_DS: u64 = USER32_CS + 8; // 0x2b
 pub const USER_CS: u64 = USER32_CS + 16; // 0x33
 const TSS_SEL: u64 = 0x40;
+
+const MSR_EFER: u32 = 0xc000_0080;
+const MSR_STAR: u32 = 0xc000_0081;
+const MSR_LSTAR: u32 = 0xc000_0082;
+const MSR_SFMASK: u32 = 0xc000_0084;
+const MSR_FS_BASE: u32 = 0xc000_0100;
+const EFER_SCE: u64 = 1 << 0;
+
+/// rflags' bit 1, always set.
+const RFLAGS_RESERVED: u64 = 1 << 1;
+const RFLAGS_TF: u64 = 1 << 8;
+const RFLAGS_IF: u64 = 1 << 9;
+const RFLAGS_DF: u64 = 1 << 10;
+const RFLAGS_IOPL: u64 = 3 << 12;
+const RFLAGS_NT: u64 = 1 << 14;
+const RFLAGS_AC: u64 = 1 << 18;
+
+const CR4_TSD: u64 = 1 << 2;
+const CR4_OSFXSR: u64 = 1 << 9;
+const CR4_OSXMMEXCPT: u64 = 1 << 10;
+const CR4_OSXSAVE: u64 = 1 << 18;
+
+/// CPUID's leaf of the xsave state components.
+const CPUID_XSAVE: u32 = 0xd;
+const XCR0_X87: u64 = 1 << 0;
+const XCR0_SSE: u64 = 1 << 1;
+const XCR0_AVX: u64 = 1 << 2;
+const XCR0_OPMASK: u64 = 1 << 5;
+const XCR0_ZMM_HI256: u64 = 1 << 6;
+const XCR0_HI16_ZMM: u64 = 1 << 7;
+
+/// Descriptor types: present, DPL 0.
+const TSS_AVAILABLE: u64 = 0x89;
+const INTERRUPT_GATE: u64 = 0x8e;
 
 mod paging;
 mod trap;
@@ -32,8 +65,25 @@ static mut GDT: [u64; 10] = [
     0,
     0,
 ];
-/// 64-bit TSS (104 bytes); only rsp0 and the I/O map base are used.
-static mut TSS: [u32; 26] = [0; 26];
+/// The 64-bit TSS; only rsp0 and the I/O map base are used.
+#[repr(C, packed)]
+struct Tss {
+    _reserved: u32,
+    /// Where faults in user mode switch to.
+    rsp0: u64,
+    /// rsp1, rsp2, ist1-7, and reserved words.
+    _unused: [u64; 11],
+    _reserved_2: u16,
+    /// Past the end: no I/O ports.
+    iomap_base: u16,
+}
+static mut TSS: Tss = Tss {
+    _reserved: 0,
+    rsp0: 0,
+    _unused: [0; 11],
+    _reserved_2: 0,
+    iomap_base: size_of::<Tss>() as u16,
+};
 static mut IDT: [u64; 64] = [0; 64];
 
 /// The operand of lgdt and lidt.
@@ -51,18 +101,18 @@ pub fn init() {
     let stack = _start as *const () as u64;
     let tss = &raw mut TSS as u64;
     unsafe {
-        TSS[1] = stack as u32; // rsp0: where faults in user mode switch to
-        TSS[2] = (stack >> 32) as u32;
-        TSS[25] = 104 << 16; // I/O map base past the end: no I/O ports
-        // The TSS descriptor: limit, base bits 0-23, type (0x89: present,
-        // available 64-bit TSS), base bits 24-31; then base bits 32-63.
-        GDT[8] = 103 | (tss & 0xff_ffff) << 16 | 0x89 << 40 | (tss >> 24 & 0xff) << 56;
+        TSS.rsp0 = stack;
+        // The TSS descriptor: limit, base bits 0-23, type, base bits 24-31;
+        // then base bits 32-63.
+        let limit = size_of::<Tss>() as u64 - 1;
+        GDT[8] = limit | (tss & 0xff_ffff) << 16 | TSS_AVAILABLE << 40 | (tss >> 24 & 0xff) << 56;
         GDT[9] = tss >> 32;
         for v in 0..32 {
             let h = exception_stubs as *const () as u64 + 16 * v as u64;
-            // A gate: handler bits 0-15, its cs, type (0x8e: present,
-            // interrupt gate, DPL 0), handler bits 16-31; then bits 32-63.
-            IDT[2 * v] = h & 0xffff | KERNEL_CS << 16 | 0x8e << 40 | (h >> 16 & 0xffff) << 48;
+            // A gate: handler bits 0-15, its cs, type, handler bits 16-31;
+            // then bits 32-63.
+            IDT[2 * v] =
+                h & 0xffff | KERNEL_CS << 16 | INTERRUPT_GATE << 40 | (h >> 16 & 0xffff) << 48;
             IDT[2 * v + 1] = h >> 32;
         }
         let (gdt, idt) = (table_pointer(&raw const GDT), table_pointer(&raw const IDT));
@@ -89,10 +139,12 @@ pub fn init() {
             t = out(reg) _,
         );
 
-        wrmsr(0xc000_0080, rdmsr(0xc000_0080) | 1); // EFER.SCE: enable syscall
-        wrmsr(0xc000_0081, USER32_CS << 48 | KERNEL_CS << 32); // STAR
-        wrmsr(0xc000_0082, syscall_entry as *const () as u64); // LSTAR
-        wrmsr(0xc000_0084, 0x4_7700); // SFMASK: clear TF, IF, DF, NT, AC like Linux
+        wrmsr(MSR_EFER, rdmsr(MSR_EFER) | EFER_SCE);
+        wrmsr(MSR_STAR, USER32_CS << 48 | KERNEL_CS << 32);
+        wrmsr(MSR_LSTAR, syscall_entry as *const () as u64);
+        // What syscall clears in rflags, as in Linux.
+        let cleared = RFLAGS_TF | RFLAGS_IF | RFLAGS_DF | RFLAGS_IOPL | RFLAGS_NT | RFLAGS_AC;
+        wrmsr(MSR_SFMASK, cleared);
 
         // Let the program use SSE (OSFXSR, OSXMMEXCPT) and, as Linux does,
         // the extended state the CPU has (OSXSAVE; programs read XCR0 with
@@ -103,13 +155,14 @@ pub fn init() {
             "or {t}, {bits}",
             "mov cr4, {t}",
             t = out(reg) _,
-            bits = in(reg) 1u64 << 9 | 1 << 10 | 1 << 18 | 1 << 2,
+            bits = in(reg) CR4_OSFXSR | CR4_OSXMMEXCPT | CR4_OSXSAVE | CR4_TSD,
         );
         // x87, SSE, AVX, and AVX-512 (opmask, upper ZMM halves, ZMM16-31),
         // those the CPU has; not features a program must ask Linux for.
-        let xcr0 = core::arch::x86_64::__cpuid_count(0xd, 0).eax as u64 & 0b1110_0111;
+        let wanted = XCR0_X87 | XCR0_SSE | XCR0_AVX | XCR0_OPMASK | XCR0_ZMM_HI256 | XCR0_HI16_ZMM;
+        let xcr0 = core::arch::x86_64::__cpuid_count(CPUID_XSAVE, 0).eax as u64 & wanted;
         asm!("xsetbv", in("ecx") 0, in("eax") xcr0 as u32, in("edx") 0);
-        let size = core::arch::x86_64::__cpuid_count(0xd, 0).ebx as usize;
+        let size = core::arch::x86_64::__cpuid_count(CPUID_XSAVE, 0).ebx as usize;
         assert!(size <= XSAVE_SIZE, "xsave area of {size} bytes");
     }
 }

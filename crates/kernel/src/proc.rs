@@ -11,7 +11,7 @@
 pub mod cred;
 pub mod exec;
 
-use crate::arch::{Cpu, TrapFrame};
+use crate::arch::{FpuState, TrapFrame};
 use crate::{BLOCK, Global, Result, fd, host, mm, net, time, user};
 
 use alloc::rc::Rc;
@@ -90,7 +90,7 @@ struct Thread {
     /// The process's handlers, shared by its threads (Linux's sighand).
     actions: Actions,
     /// The FPU state of each handler it is in, to restore at its return.
-    handler_cpus: Vec<Cpu>,
+    handler_fpus: Vec<FpuState>,
     /// The mask before rt_sigsuspend, for the handler it ends in to restore.
     suspend_mask: Option<u64>,
     /// A vfork parent waits until this child execs or exits.
@@ -99,13 +99,20 @@ struct Thread {
     mm: Option<mm::SpaceRef>,
     files: Option<fd::FilesRef>,
     frame: TrapFrame,
-    cpu: Cpu,
+    fpu: FpuState,
 }
 
 impl Thread {
-    fn new(tid: u32, pid: u32, ppid: u32, files: fd::FilesRef, frame: TrapFrame, cpu: Cpu) -> Self {
+    fn new(
+        tid: u32,
+        pid: u32,
+        ppid: u32,
+        files: fd::FilesRef,
+        frame: TrapFrame,
+        fpu: FpuState,
+    ) -> Self {
         let files = Some(files);
-        Thread { tid, pid, ppid, files, frame, cpu, ..Default::default() }
+        Thread { tid, pid, ppid, files, frame, fpu, ..Default::default() }
     }
 
     fn runnable(&self, events: u64) -> bool {
@@ -130,7 +137,7 @@ static PROCS: Global<Procs> =
 /// The first process, pid 1, is the one running at boot.
 /// Its space comes with the program it execs.
 pub fn init(files: fd::FilesRef) {
-    let mut first = Thread::new(1, 1, 0, files, TrapFrame::default(), Cpu::default());
+    let mut first = Thread::new(1, 1, 0, files, TrapFrame::default(), FpuState::default());
     first.pgid = 1;
     PROCS.get().list.push(first);
 }
@@ -375,7 +382,7 @@ fn switch(frame: &mut TrapFrame, next: usize) {
         let me = &mut procs.list[procs.current];
         if !me.exited {
             me.frame = frame.clone();
-            me.cpu.save();
+            me.fpu.save();
         }
         let old = me.mm.clone();
         let t = &mut procs.list[next];
@@ -390,7 +397,7 @@ fn switch(frame: &mut TrapFrame, next: usize) {
             user::bytes_mut(core::mem::take(&mut t.set_tid), 4)
                 .copy_from_slice(&t.tid.to_le_bytes());
         }
-        t.cpu.restore();
+        t.fpu.restore();
         *frame = t.frame.clone();
     }
     procs.list[next].blocked = None;
@@ -420,15 +427,15 @@ pub fn clone(
     if stack != 0 {
         child.rsp = stack;
     }
-    let mut cpu = Cpu::default();
-    cpu.save();
+    let mut fpu = FpuState::default();
+    fpu.save();
     if has(CLONE_SETTLS) {
-        cpu.fs_base = tls;
+        fpu.fs_base = tls;
     }
     let me = cur();
     let files = if has(CLONE_FILES) { me.files.clone().unwrap() } else { fd::fork() };
     let (pid, ppid) = if has(CLONE_THREAD) { (me.pid, me.ppid) } else { (tid, me.pid) };
-    let mut t = Thread::new(tid, pid, ppid, files, child, cpu);
+    let mut t = Thread::new(tid, pid, ppid, files, child, fpu);
     t.pgid = me.pgid;
     t.mm = Some(if has(CLONE_VM) { me.mm.clone().unwrap() } else { mm::fork() });
     t.clear_tid = if has(CLONE_CHILD_CLEARTID) { ctid } else { 0 };
@@ -471,12 +478,12 @@ pub fn execve(frame: &mut TrapFrame, path: u64, argv: u64, envp: u64) -> Result<
     fd::close_on_exec();
     let t = cur();
     t.actions = signal::after_exec(&t.actions);
-    t.handler_cpus = Vec::new();
+    t.handler_fpus = Vec::new();
     t.suspend_mask = None;
     // The old program's alternate stack and tid word are gone with it.
     t.sigaltstack = AltStack::default();
     t.clear_tid = 0;
-    Cpu::default().restore();
+    FpuState::default().restore();
     *frame = TrapFrame::new(entry, sp);
     release_vfork_parent();
     Ok(0)

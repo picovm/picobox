@@ -98,7 +98,7 @@ pub fn fork() -> SpaceRef {
         brk: cur.brk,
     };
     for v in &cur.vmas {
-        arch::fork(cur.pml4, new.pml4, v.start, v.end, v.shared);
+        arch::share_pages(cur.pml4, new.pml4, v.start, v.end, v.shared);
     }
     cur.activate(); // flush the TLB of the pages made read-only
     Rc::new(Global::new(new))
@@ -223,7 +223,7 @@ pub fn shared(addr: u64) -> Option<u64> {
     let space = space();
     let i = space.vmas.partition_point(|v| v.end <= addr);
     space.vmas.get(i).filter(|v| v.start <= addr && v.shared)?;
-    arch::frame(space.pml4, addr & !(PAGE - 1)).map(|frame| frame + addr % PAGE)
+    arch::translate(space.pml4, addr & !(PAGE - 1)).map(|frame| frame + addr % PAGE)
 }
 
 pub fn page_fault(addr: u64, write: bool) -> bool {
@@ -235,7 +235,7 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
     if v.prot & allowed == 0 {
         return false;
     }
-    if let Some(frame) = arch::frame(space.pml4, page) {
+    if let Some(frame) = arch::translate(space.pml4, page) {
         // Already mapped, so a write to a read-only page: copy-on-write
         // (after fork, or from the image), or a shared mapping's page to
         // make writable.
@@ -408,7 +408,7 @@ pub fn mincore(addr: u64, len: u64, vec: u64) -> Result<u64> {
     }
     let out = user::bytes_mut(vec, ((end - addr) / PAGE) as usize);
     for (b, page) in out.iter_mut().zip(pages()) {
-        *b = arch::frame(space.pml4, page).is_some() as u8;
+        *b = arch::translate(space.pml4, page).is_some() as u8;
     }
     Ok(0)
 }

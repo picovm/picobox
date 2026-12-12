@@ -8,14 +8,33 @@ use linux_raw_sys::general::*;
 const PRESENT: u64 = 1;
 const WRITABLE: u64 = 1 << 1;
 const USER: u64 = 1 << 2;
-const FRAME: u64 = 0x000f_ffff_ffff_f000;
+/// The frame or table an entry points to.
+const ADDR_MASK: u64 = 0x000f_ffff_ffff_f000;
+
+const PAGE_SHIFT: u32 = 12;
+/// Each level's index is 9 bits of the address.
+const LEVEL_BITS: u32 = 9;
+const ENTRIES: usize = 1 << LEVEL_BITS;
+/// The top level, the PML4's; level 0 maps pages.
+const TOP: u32 = 3;
+/// The top level's lower half: the program's.
+const USER_ENTRIES: usize = ENTRIES / 2;
+
+/// The bytes an entry at `level` maps.
+fn span(level: u32) -> u64 {
+    1 << (PAGE_SHIFT + LEVEL_BITS * level)
+}
+
+fn index(addr: u64, level: u32) -> usize {
+    (addr >> (PAGE_SHIFT + LEVEL_BITS * level)) as usize % ENTRIES
+}
 
 /// A new top-level page table: the kernel's half from the boot page
 /// tables, the lower half empty.
 pub fn new_page_table() -> u64 {
     let pml4 = crate::frame::alloc();
     let boot = table(worldline_abi::PAGE_TABLES);
-    table(pml4)[256..].copy_from_slice(&boot[256..]);
+    table(pml4)[USER_ENTRIES..].copy_from_slice(&boot[USER_ENTRIES..]);
     pml4
 }
 
@@ -23,7 +42,7 @@ pub fn activate(pml4: u64) {
     unsafe { asm!("mov cr3, {}", in(reg) pml4) };
 }
 
-fn table(phys: u64) -> &'static mut [u64; 512] {
+fn table(phys: u64) -> &'static mut [u64; ENTRIES] {
     unsafe { &mut *crate::phys(phys).cast() }
 }
 
@@ -31,17 +50,17 @@ fn table(phys: u64) -> &'static mut [u64; 512] {
 /// else only a present one.
 fn entry(pml4: u64, addr: u64, create: bool) -> Option<&'static mut u64> {
     let mut t = pml4;
-    for shift in [39, 30, 21] {
-        let e = &mut table(t)[(addr >> shift & 511) as usize];
+    for level in (1..=TOP).rev() {
+        let e = &mut table(t)[index(addr, level)];
         if *e & PRESENT == 0 {
             if !create {
                 return None;
             }
             *e = crate::frame::alloc() | PRESENT | WRITABLE | USER;
         }
-        t = *e & FRAME;
+        t = *e & ADDR_MASK;
     }
-    let e = &mut table(t)[(addr >> 12 & 511) as usize];
+    let e = &mut table(t)[index(addr, 0)];
     (create || *e & PRESENT != 0).then_some(e)
 }
 
@@ -63,15 +82,15 @@ pub fn map(pml4: u64, addr: u64, frame: u64, prot: u32) {
 }
 
 /// The frame mapped at `addr`, if any.
-pub fn frame(pml4: u64, addr: u64) -> Option<u64> {
-    entry(pml4, addr, false).map(|e| *e & FRAME)
+pub fn translate(pml4: u64, addr: u64) -> Option<u64> {
+    entry(pml4, addr, false).map(|e| *e & ADDR_MASK)
 }
 
 /// Call `f` with the address and entry of each page mapped in [start,
 /// end) of the program's half, visiting only the entries in range.
 fn walk(t: u64, level: u32, base: u64, start: u64, end: u64, f: &mut dyn FnMut(u64, &mut u64)) {
-    let size = 1u64 << (12 + 9 * level);
-    let entries = if level == 3 { 256 } else { 512 }; // the top level: the program's half
+    let size = span(level);
+    let entries = if level == TOP { USER_ENTRIES } else { ENTRIES };
     let first = (start.saturating_sub(base) / size) as usize;
     let last = (end.saturating_sub(base).div_ceil(size) as usize).min(entries);
     for i in first..last {
@@ -82,7 +101,7 @@ fn walk(t: u64, level: u32, base: u64, start: u64, end: u64, f: &mut dyn FnMut(u
         }
         match level {
             0 => f(lo, e),
-            _ => walk(*e & FRAME, level - 1, lo, start, end, f),
+            _ => walk(*e & ADDR_MASK, level - 1, lo, start, end, f),
         }
     }
 }
@@ -90,12 +109,12 @@ fn walk(t: u64, level: u32, base: u64, start: u64, end: u64, f: &mut dyn FnMut(u
 /// Map the pages of [start, end) in `from` in `to` too, sharing each
 /// frame; read-only in both unless `writable` (a shared mapping), for fork,
 /// whose writes then copy. The caller flushes the TLB.
-pub fn fork(from: u64, to: u64, start: u64, end: u64, writable: bool) {
-    walk(from, 3, 0, start, end, &mut |addr, e| {
+pub fn share_pages(from: u64, to: u64, start: u64, end: u64, writable: bool) {
+    walk(from, TOP, 0, start, end, &mut |addr, e| {
         if !writable {
             *e &= !WRITABLE;
         }
-        crate::frame::share(*e & FRAME);
+        crate::frame::share(*e & ADDR_MASK);
         *entry(to, addr, true).unwrap() = *e;
     });
 }
@@ -103,14 +122,14 @@ pub fn fork(from: u64, to: u64, start: u64, end: u64, writable: bool) {
 /// The address and frame of each page mapped in [start, end).
 pub fn pages(pml4: u64, start: u64, end: u64) -> Vec<(u64, u64)> {
     let mut pages = Vec::new();
-    walk(pml4, 3, 0, start, end, &mut |addr, e| pages.push((addr, *e & FRAME)));
+    walk(pml4, TOP, 0, start, end, &mut |addr, e| pages.push((addr, *e & ADDR_MASK)));
     pages
 }
 
 /// Unmap the pages in [start, end), handing each frame to `free`.
 pub fn unmap(pml4: u64, start: u64, end: u64, free: &mut dyn FnMut(u64)) {
-    walk(pml4, 3, 0, start, end, &mut |addr, e| {
-        free(*e & FRAME);
+    walk(pml4, TOP, 0, start, end, &mut |addr, e| {
+        free(*e & ADDR_MASK);
         *e = 0;
         unsafe { asm!("invlpg [{}]", in(reg) addr) };
     });
@@ -120,21 +139,21 @@ pub fn unmap(pml4: u64, start: u64, end: u64, free: &mut dyn FnMut(u64)) {
 /// in one walk.
 pub fn free_tables(pml4: u64) {
     fn free_level(t: u64, level: u32) {
-        let entries = if level == 3 { 256 } else { 512 };
+        let entries = if level == TOP { USER_ENTRIES } else { ENTRIES };
         for e in table(t)[..entries].iter_mut().filter(|e| **e & PRESENT != 0) {
             if level > 0 {
-                free_level(*e & FRAME, level - 1);
+                free_level(*e & ADDR_MASK, level - 1);
             }
-            crate::frame::release(*e & FRAME);
+            crate::frame::release(*e & ADDR_MASK);
             *e = 0;
         }
     }
-    free_level(pml4, 3);
+    free_level(pml4, TOP);
 }
 
 pub fn protect(pml4: u64, addr: u64, prot: u32) {
     if let Some(e) = entry(pml4, addr, false) {
-        *e = *e & FRAME | flags(prot);
+        *e = *e & ADDR_MASK | flags(prot);
         unsafe { asm!("invlpg [{}]", in(reg) addr) };
     }
 }

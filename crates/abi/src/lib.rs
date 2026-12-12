@@ -116,5 +116,10 @@ pub const NET_ADDR_SIZE: usize = 28;
 
 pub const IMAGE: u64 = 0x60_0000_0000;
 
+/// The kernel's code and data segment selectors, Linux's: the VMM starts
+/// the vCPU in them, and the kernel's GDT has them.
+pub const KERNEL_CS: u64 = 0x10;
+pub const KERNEL_DS: u64 = 0x18;
+
 pub const KERNEL_VIRT: u64 = 0xffff_ffff_8000_0000;
 pub const DIRECT_MAP: u64 = 0xffff_8000_0000_0000;

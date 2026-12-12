@@ -1,10 +1,10 @@
 //! Entering and leaving the kernel: the entry points, the program's saved
-//! state, syscall numbers, and exceptions.
+//! state, and exceptions.
 
-use super::{rdmsr, wrmsr};
+use super::{MSR_FS_BASE, RFLAGS_DF, RFLAGS_IF, RFLAGS_RESERVED, rdmsr, wrmsr};
 use core::arch::{asm, global_asm};
 use linux_raw_sys::general::{
-    FPE_INTDIV, SEGV_ACCERR, SEGV_MAPERR, SI_KERNEL, SIGFPE, SIGKILL, SIGSEGV,
+    ARCH_SET_FS, FPE_INTDIV, SEGV_ACCERR, SEGV_MAPERR, SI_KERNEL, SIGFPE, SIGKILL, SIGSEGV,
 };
 
 global_asm!(
@@ -113,10 +113,10 @@ unsafe extern "C" {
 
 /// Only setting the TLS pointer (fs base).
 pub fn arch_prctl(code: u64, addr: u64) -> crate::Result<u64> {
-    match code {
-        0x1002 => unsafe { wrmsr(FS_BASE, addr) }, // ARCH_SET_FS
-        _ => return Err(linux_raw_sys::errno::EINVAL),
+    if code != u64::from(ARCH_SET_FS) {
+        return Err(linux_raw_sys::errno::EINVAL);
     }
+    unsafe { wrmsr(MSR_FS_BASE, addr) };
     Ok(0)
 }
 
@@ -125,7 +125,7 @@ pub fn enter_user(frame: &TrapFrame) -> ! {
     unsafe { asm!("mov rsp, {}", "jmp syscall_return", in(reg) frame, options(noreturn)) }
 }
 
-/// The program's registers, saved by `syscall_entry`: with the Cpu state,
+/// The program's registers, saved by `syscall_entry`: with the FpuState,
 /// all of a process's state. Linux syscall ABI: number in rax, arguments
 /// in rdi, rsi, rdx, r10, r8, r9, result in rax.
 #[derive(Clone, Default)]
@@ -154,7 +154,8 @@ pub struct TrapFrame {
 impl TrapFrame {
     /// A new program: zeroed registers, as Linux does, and IF.
     pub fn new(entry: u64, sp: u64) -> Self {
-        TrapFrame { rip: canonical(entry), rsp: sp, rflags: 0x202, ..Default::default() }
+        let rflags = RFLAGS_IF | RFLAGS_RESERVED;
+        TrapFrame { rip: canonical(entry), rsp: sp, rflags, ..Default::default() }
     }
 
     pub fn args(&self) -> [u64; 6] {
@@ -181,11 +182,9 @@ impl TrapFrame {
     }
 
     /// Back from a signal handler. Of rflags, only what a program may
-    /// change comes back (Linux's FIX_EFLAGS: AC, OF, DF, TF, SF, ZF, AF, PF,
-    /// CF, RF).
+    /// change comes back.
     pub fn set_sigcontext(&mut self, r: [u64; 18]) {
-        let user = 0x50dd5;
-        let rflags = self.rflags & !user | r[17] & user;
+        let rflags = self.rflags & !FIX_EFLAGS | r[17] & FIX_EFLAGS;
         let s = self;
         [
             s.r8, s.r9, s.r10, s.r11, s.r12, s.r13, s.r14, s.r15, s.rdi, s.rsi, s.rbp, s.rbx,
@@ -202,7 +201,7 @@ impl TrapFrame {
         self.rsp = sp;
         self.rax = 0;
         [self.rdi, self.rsi, self.rdx] = args;
-        self.rflags &= !(1 << 10);
+        self.rflags &= !RFLAGS_DF;
     }
 }
 
@@ -211,7 +210,7 @@ impl TrapFrame {
 /// neither.
 #[derive(Clone)]
 #[repr(C, align(64))]
-pub struct Cpu {
+pub struct FpuState {
     xsave: [u8; XSAVE_SIZE],
     pub fs_base: u64,
 }
@@ -219,29 +218,35 @@ pub struct Cpu {
 /// Enough for x87, SSE, AVX, and AVX-512 (2.7 KiB).
 pub const XSAVE_SIZE: usize = 4096;
 
-const FS_BASE: u32 = 0xc000_0100;
+/// Linux's FIX_EFLAGS, the rflags a program may change: AC, OF, DF, TF, SF,
+/// ZF, AF, PF, CF, RF.
+const FIX_EFLAGS: u64 = 0x50dd5;
 
-impl Default for Cpu {
+/// MXCSR's offset in the xsave area, and its value at reset.
+const MXCSR: usize = 24;
+const MXCSR_DEFAULT: u32 = 0x1f80;
+
+impl Default for FpuState {
     /// As after exec: every component in its initial state (the header's
     /// bitmap is zero), and SSE's reset control word.
     fn default() -> Self {
         let mut xsave = [0; XSAVE_SIZE];
-        xsave[24..28].copy_from_slice(&0x1f80u32.to_le_bytes()); // MXCSR
-        Cpu { xsave, fs_base: 0 }
+        xsave[MXCSR..][..4].copy_from_slice(&MXCSR_DEFAULT.to_le_bytes());
+        FpuState { xsave, fs_base: 0 }
     }
 }
 
-impl Cpu {
+impl FpuState {
     pub fn save(&mut self) {
         let p = self.xsave.as_mut_ptr();
         unsafe { asm!("xsave64 [{}]", in(reg) p, in("eax") -1, in("edx") -1) };
-        self.fs_base = unsafe { rdmsr(FS_BASE) };
+        self.fs_base = unsafe { rdmsr(MSR_FS_BASE) };
     }
 
     pub fn restore(&self) {
         let p = self.xsave.as_ptr();
         unsafe { asm!("xrstor64 [{}]", in(reg) p, in("eax") -1, in("edx") -1) };
-        unsafe { wrmsr(FS_BASE, self.fs_base) };
+        unsafe { wrmsr(MSR_FS_BASE, self.fs_base) };
     }
 }
 
@@ -267,7 +272,22 @@ struct ExceptionFrame {
     rsp: u64,
 }
 
+const DIVIDE_ERROR: u64 = 0;
+const GENERAL_PROTECTION: u64 = 13;
+const PAGE_FAULT: u64 = 14;
+/// A page fault's error code: the page was present (a protection fault),
+/// and the access was a write.
+const PF_PRESENT: u64 = 1 << 0;
+const PF_WRITE: u64 = 1 << 1;
+/// A selector's privilege level, in its low two bits: 3 is user mode.
+const RPL: u64 = 0b11;
+const USER_RPL: u64 = 3;
+
 impl ExceptionFrame {
+    fn in_user_mode(&self) -> bool {
+        self.cs & RPL == USER_RPL
+    }
+
     /// As a TrapFrame, changed by `f`, and back.
     fn as_trap(&mut self, f: impl FnOnce(&mut TrapFrame)) {
         let mut t = TrapFrame::default();
@@ -285,11 +305,10 @@ impl ExceptionFrame {
 extern "C" fn handle_exception(frame: &mut ExceptionFrame) {
     let cr2: u64;
     unsafe { asm!("mov {}, cr2", out(reg) cr2) };
-    // Bit 1 of a page fault's error code: a write.
-    if frame.vector == 14 && crate::mm::page_fault(cr2, frame.error & 2 != 0) {
+    if frame.vector == PAGE_FAULT && crate::mm::page_fault(cr2, frame.error & PF_WRITE != 0) {
         // Out of memory (see frame::alloc_user): a program ends now; the
         // kernel's copy into its memory goes on, and it ends after.
-        if crate::frame::out_of_memory() && frame.cs & 3 == 3 {
+        if crate::frame::out_of_memory() && frame.in_user_mode() {
             crate::log!("out of memory: a process killed");
             return frame.as_trap(|t| crate::signal::fault(SIGKILL, SI_KERNEL, cr2, t));
         }
@@ -297,7 +316,7 @@ extern "C" fn handle_exception(frame: &mut ExceptionFrame) {
     }
     // rdtsc and rdtscp in user mode fault (CR4.TSD); they read virtual
     // time instead. glibc's ld.so uses rdtsc at startup.
-    if frame.vector == 13 && frame.cs & 3 == 3 {
+    if frame.vector == GENERAL_PROTECTION && frame.in_user_mode() {
         let code = unsafe { core::slice::from_raw_parts(frame.rip as *const u8, 3) };
         let len = match code {
             [0x0f, 0x31, _] => 2,
@@ -318,19 +337,19 @@ extern "C" fn handle_exception(frame: &mut ExceptionFrame) {
     // reads address 0 for its null checks), or the process ends. An
     // undefined instruction still panics: RDRAND, which Intel's KVM traps,
     // must not pass unnoticed.
-    if frame.cs & 3 == 3 {
+    if frame.in_user_mode() {
         let fault = match frame.vector {
-            0 => Some((SIGFPE, FPE_INTDIV, frame.rip)),
-            13 => Some((SIGSEGV, SI_KERNEL, 0)),
-            14 if frame.error & 1 == 0 => Some((SIGSEGV, SEGV_MAPERR, cr2)),
-            14 => Some((SIGSEGV, SEGV_ACCERR, cr2)),
+            DIVIDE_ERROR => Some((SIGFPE, FPE_INTDIV, frame.rip)),
+            GENERAL_PROTECTION => Some((SIGSEGV, SI_KERNEL, 0)),
+            PAGE_FAULT if frame.error & PF_PRESENT == 0 => Some((SIGSEGV, SEGV_MAPERR, cr2)),
+            PAGE_FAULT => Some((SIGSEGV, SEGV_ACCERR, cr2)),
             _ => None,
         };
         if let Some((sig, code, addr)) = fault {
             return frame.as_trap(|t| crate::signal::fault(sig, code, addr, t));
         }
     }
-    let mode = if frame.cs & 3 == 3 { "user" } else { "kernel" };
+    let mode = if frame.in_user_mode() { "user" } else { "kernel" };
     panic!(
         "exception {} in {mode} mode at rip={:#x}, error code {:#x}, cr2={cr2:#x}",
         frame.vector, frame.rip, frame.error
