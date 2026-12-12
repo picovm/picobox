@@ -97,7 +97,6 @@ extern "C" fn kmain() -> ! {
 
     // The boot strings: argc arguments, envc environment entries, the cwd.
     let (argc, envc) = (boot.argc as usize, boot.envc as usize);
-    assert!(argc >= 1, "no boot command");
     let mut next = BOOT.wrapping_add(size_of::<kernook_abi::Boot>());
     let mut argv: Vec<Vec<u8>> = (0..=argc + envc)
         .map(|_| {

@@ -195,7 +195,7 @@ impl TrapFrame {
     }
 
     fn in_user_mode(&self) -> bool {
-        self.cs & RPL == USER_RPL
+        self.cs & 0b11 == 3 // the selector's privilege level (RPL): 3, a program's
     }
 
     /// Run the syscall again when the program resumes (rax still holds its
@@ -260,17 +260,15 @@ pub struct FpuState {
 /// ZF, AF, PF, CF, RF.
 const FIX_EFLAGS: u64 = 0x50dd5;
 
-/// MXCSR, SSE's control and status register: its offset in the xsave area,
-/// and its value at reset (every float exception masked, round to nearest).
-const MXCSR: usize = 24;
-const MXCSR_DEFAULT: u32 = 0x1f80;
-
 impl Default for FpuState {
     /// As after exec: every component in its initial state (the header's
     /// bitmap is zero), and SSE's reset control word.
     fn default() -> Self {
         let mut xsave = [0; XSAVE_SIZE];
-        xsave[MXCSR..][..4].copy_from_slice(&MXCSR_DEFAULT.to_le_bytes());
+        // MXCSR, SSE's control and status register, at offset 24 in the
+        // area: its reset value, every float exception masked, round to
+        // nearest.
+        xsave[24..][..4].copy_from_slice(&0x1f80u32.to_le_bytes());
         FpuState { xsave, fs_base: 0 }
     }
 }
@@ -298,22 +296,16 @@ fn canonical(rip: u64) -> u64 {
     if (rip as i64) << 16 >> 16 == rip as i64 { rip } else { 0 }
 }
 
-const DIVIDE_ERROR: u64 = 0;
 const GENERAL_PROTECTION: u64 = 13;
 const PAGE_FAULT: u64 = 14;
-/// A page fault's error code: the page was present (a protection fault),
-/// and the access was a write.
-const PF_PRESENT: u64 = 1 << 0;
-const PF_WRITE: u64 = 1 << 1;
-/// A selector's privilege level, in its low two bits: 3 is user mode.
-const RPL: u64 = 0b11;
-const USER_RPL: u64 = 3;
 
 #[unsafe(no_mangle)]
 extern "C" fn handle_exception(frame: &mut TrapFrame) {
     let cr2: u64;
     unsafe { asm!("mov {}, cr2", out(reg) cr2) };
-    if frame.vector == PAGE_FAULT && crate::mm::page_fault(cr2, frame.error & PF_WRITE != 0) {
+    // A page fault's error code: bit 0, the page was present (a protection
+    // fault); bit 1, the access was a write.
+    if frame.vector == PAGE_FAULT && crate::mm::page_fault(cr2, frame.error & 1 << 1 != 0) {
         return;
     }
     // rdtsc and rdtscp in user mode fault (CR4.TSD); they read virtual
@@ -344,9 +336,9 @@ extern "C" fn handle_exception(frame: &mut TrapFrame) {
     // must not pass unnoticed.
     if frame.in_user_mode() {
         let fault = match frame.vector {
-            DIVIDE_ERROR => Some((SIGFPE, FPE_INTDIV, frame.rip)),
+            0 => Some((SIGFPE, FPE_INTDIV, frame.rip)), // divide error
             GENERAL_PROTECTION => Some((SIGSEGV, SI_KERNEL, 0)),
-            PAGE_FAULT if frame.error & PF_PRESENT == 0 => Some((SIGSEGV, SEGV_MAPERR, cr2)),
+            PAGE_FAULT if frame.error & 1 == 0 => Some((SIGSEGV, SEGV_MAPERR, cr2)),
             PAGE_FAULT => Some((SIGSEGV, SEGV_ACCERR, cr2)),
             _ => None,
         };
