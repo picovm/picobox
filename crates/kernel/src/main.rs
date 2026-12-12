@@ -418,7 +418,7 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_gettimeofday => time::gettimeofday(a0),
         __NR_time => time::time(a0),
         __NR_clock_getres => time::clock_getres(a1),
-        __NR_getrandom => time::getrandom(a0, a1),
+        __NR_getrandom => time::getrandom(a0, a1, a2),
 
         // The system: below
         __NR_uname => uname(a0),

@@ -189,6 +189,13 @@ fn main() -> u64 {
     println!("its mapped page read {first}");
     let from = syscall3(__NR_write, file, two + 4096, 1);
     println!("then a write from the gap: EFAULT {}", efault(from));
+    // getrandom of 64 GiB into a range no mapping covers (at 1 << 43): it
+    // stops at the first page, EFAULT, not after making them all. Its
+    // flags past the three it knows: EINVAL.
+    let random = syscall3(__NR_getrandom, 1 << 43, 1 << 36, 0);
+    println!("getrandom of 64 GiB into a gap: EFAULT {}", efault(random));
+    let flags = syscall3(__NR_getrandom, two, 16, 8);
+    println!("getrandom with flags 8: EINVAL {}", flags == -(EINVAL as i64));
     // A path running into the gap, its NUL missing: not cut short there.
     let name = b"data/badptr";
     let at = two + 4096 - name.len() as u64;

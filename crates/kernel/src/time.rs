@@ -153,16 +153,23 @@ pub fn clock_getres(res: u64) -> Result<u64> {
     Ok(0)
 }
 
-pub fn getrandom(buf: u64, len: u64) -> Result<u64> {
+pub fn getrandom(buf: u64, len: u64, flags: u64) -> Result<u64> {
+    if flags & !(GRND_NONBLOCK | GRND_RANDOM | GRND_INSECURE) as u64 != 0 {
+        return Err(EINVAL);
+    }
     random(mm::bytes_mut(buf, len as usize)?);
     Ok(len)
 }
 
 /// The same bytes every run (from a fixed seed, until there is a seed per
-/// environment), for getrandom, /dev/urandom, and AT_RANDOM.
+/// environment), for getrandom, /dev/urandom, and AT_RANDOM. A page at a
+/// time: a program's buffer that runs into a gap stops there, its fault
+/// absorbed, not after a length the program may make huge.
 pub fn random(out: &mut [u8]) {
-    for b in out {
-        *b = xorshift(RANDOM.get()) as u8;
+    for page in out.chunks_mut(4096).take_while(|_| !mm::absorbed()) {
+        for b in page {
+            *b = xorshift(RANDOM.get()) as u8;
+        }
     }
 }
 
