@@ -201,7 +201,7 @@ mounts hide them: boot names nothing. A device is a vnode of type
 `S_IFCHR`, its number in its image inode's `off` (stat's `st_rdev`), which
 `from_image` makes a device vnode (`Body::Dev`) whose reads that number chooses
 (`pseudo::dev_read`). Boot only reads /proc's inode
-number from the metadata (`pseudo::PROC_INO`). Our init is there too,
+number from the metadata (`pseudo::PROC_INO`). Picobox's init is there too,
 `/pbox-init` ([environments.md](environments.md)): `ls -l` shows it 32,768 bytes, its ELF
 then zeros to `INIT_ROOM`, so that no image's metadata changes with init's
 bytes ([images.md](images.md)); the loader reads only the ELF's segments. The devices
@@ -268,7 +268,7 @@ dropping.
 
 ### Stdin and fds
 
-pid 1's (our init's) fds are the VMM's channels from boot, each a Unix
+pid 1's (init's) fds are the VMM's channels from boot, each a Unix
 stream socket (`socket::boot_channel`, `S_IFSOCK`; a known difference from Linux): 0 is
 CONTROL, read as a host socket's stream is (`inet::read_control`), its
 first message the boot block's, then what a RECV on CONTROL brings (up
@@ -492,7 +492,7 @@ See [processes.md](processes.md).
 ### /proc
 
 `/proc`'s files are made by the kernel (`pseudo.rs`), not read from the
-image: but for our layer's files, which are constant (`cpuinfo`, `version`, `stat`, `filesystems`,
+image: but for the init layer's files, which are constant (`cpuinfo`, `version`, `stat`, `filesystems`,
 `net`'s two, `mounts` and `mountinfo`: below), each name in
 /proc and /proc/<pid> is made as it is looked up, by a
 match on the name (`pseudo::lookup_proc` for /proc's self, meminfo, uptime, and processes,
@@ -573,7 +573,7 @@ fixed values: CPU 0's and the total's times all 0, intr and ctxt 0, btime
 procs_running 1, procs_blocked 0 (xfce4-about's libgtop aborts without
 it; a known difference from Linux); and sysfs's lists of CPUs,
 `/sys/devices/system/cpu/possible`, `present`, and `online`, are each
-`0` (lscpu fails without possible): all are constant, so our layer
+`0` (lscpu fails without possible): all are constant, so the init layer
 holds them as files (`import::ETC`; version's text uname's,
 `data/uname.bin`'s release and version, as a test checks), their
 sizes their texts'. So is the mount table,
@@ -610,7 +610,7 @@ file, by `fs::path_of`, which names a file whose name in its directory is gone
 GraalVM's native images their heap). A file's path is found once for its
 mappings in a row (a library's segments, anonymous ones between them passed
 over). Those are the only files in
-`/proc`; its listing is our layer's names there and each process's
+`/proc`; its listing is the init layer's names there and each process's
 directory (`pseudo::proc_entries`). `renameat2` takes `RENAME_NOREPLACE` (uv installs so); neither
 it nor `rename` moves a directory under itself (EINVAL).
 

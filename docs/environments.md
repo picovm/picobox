@@ -10,7 +10,7 @@ images and environments is [running.md](running.md)'s.
 In seven files: `env/mod.rs` (the module comment, what the others
 export, and the helpers they share: `name_of`, `doing_of`, `readable`,
 `private_file`), `protocol.rs` (the API socket's bytes, below), `server.rs`
-(the server and its forked copies, snapshots, and checkpoints),
+(the server, and the branches, snapshots, and checkpoints it forks),
 `start.rs` (starting one: booted, replayed, or restored), `client.rs`
 (`Env` and `Snapshot`), `list.rs` (the records, and `pbox ps`), and
 `dump.rs` (an environment's files out and in by init's tools: a RUN's layer,
@@ -63,12 +63,12 @@ at about 500 sockets. A client the server can't accept (out of fds at
 the hard limit) waits while the guest runs on, not ending the
 environment.
 
-Our init serves the commands (`picobox-init`: `main.rs` its
+Picobox's init serves the commands (`picobox-init`: `main.rs` its
 start, `serve.rs` the background's loop, `spawn.rs` a command's
 process and the default variables, `sys.rs` its syscalls, `dump.rs` and
 `load.rs` its tool modes, [running.md](running.md)'s "Files in and out"): a small static
 program of ours (`picobox_host::INIT`, built for the bare-metal target as
-the kernel is), a file of our layer over every image, `/pbox-init`
+the kernel is), a file of the init layer over every image, `/pbox-init`
 ([images.md](images.md); an image's own is hidden), which the kernel boots as pid
 1 with no arguments (as `ps` and /proc/1/cmdline show it; an orphan's
 new parent, which it reaps). Every boot pays for init, about 30k guest
@@ -281,7 +281,7 @@ message, then reads the reply until the server closes:
 | Request | Messages | Reply |
 |---|---|---|
 | exec | init's `EXEC` (`x`), then `STDIN` messages (`i`), at most `MOST_STDIN` (64 KiB) each, an empty one last, and any `SIGNAL` (`k`) | messages `o` (output) or `e` (errors), the bytes, in the order the command wrote them; then `x`, the exit code (i32) and the journal index (u64), and with `--stat` (the EXEC's flag `COUNTED`) the count: a tag byte, 0 then the instructions (u64), 1 unavailable, 2 multiplexed |
-| branch | `b`, how many copies (u32) | each copy's name, a line each, once all have answered (a copy's socket `<name>.sock`); fewer if a fork or a copy failed |
+| branch | `b`, how many branches (u32) | each branch's name, a line each, once all have answered (a branch's socket `<name>.sock`); fewer if a fork or a branch failed |
 | snapshot | `k` | the snapshot's name, a line (its socket `<name>.snap`); nothing if it failed |
 | checkpoint | `c`, the checkpoint's name (a file name) | `t` and the path of the file once the snapshot's child has made it, `<journal>.<name>.checkpoint` beside the journal (its owner's alone); then `w` once it has written the checkpoint (`checkpoint.rs`) into it; else `e` and why: refused (unrecorded, the name taken, or no file name) or failed (the client removes the file `t` named whenever no `w` comes) |
 | stop | `s` | `t` once the server takes it (a server that doesn't within ten seconds is killed, and the stop fails: below), then `s` once the journal is whole and the socket gone |
@@ -395,11 +395,11 @@ once it is branched; with `--end-with <pid>`, as `pbox restore`'s and
 random hex, or `pbox run -d --name`'s, refused if it holds a '/' (its
 socket and record would be outside `run/`).
 There is no restore in place (Snapshot's branch, below).
-Copies of one point draw the same random stream (time.md, Randomness);
-a write to each copy's `/dev/urandom` gives each its own:
-`pbox exec <copy> sh -c 'echo N >/dev/urandom'`.
+Branches of one point draw the same random stream ([time.md](time.md), Randomness);
+a write to each branch's `/dev/urandom` gives each its own:
+`pbox exec <branch> sh -c 'echo N >/dev/urandom'`.
 
-`pbox branch <name>` copies a live environment between commands: the copy is a
+`pbox branch <name>` copies a live environment between commands: the branch is a
 new environment, with a new name and socket, in the state the original was
 in, and the two go on apart. The environment stops at init's read
 of its next request: its `Server` responds to it with -EAGAIN, nothing yet, and

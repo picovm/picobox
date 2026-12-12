@@ -21,7 +21,7 @@ by their digest) are kept in `oci/`: `blobs/sha256/`
 as an OCI image layout has them, and `names`, a line per reference: the
 reference in full, a space, and its manifest's digest (our own format, not
 an OCI layout's index.json, which a run's lookup would search as text);
-our layers (blocks and changeset) are one per layer blob. A pull and a
+converted layers (blocks and changeset) are one per layer blob. A pull and a
 load convert each layer as they read it (`oci::store_blob`), its bytes
 through the digest check and the converter together, and keep its blob
 only if the converter refuses it (one write an image, not two, and a
@@ -61,9 +61,9 @@ other pulled, loaded, or built again; and `META`, what the
 merge writes, a bump of which only merges the changesets again, reading
 no blob: the kernel's format (`meta.rs`) is the metadata's alone, so a change
 to its records costs a merge, under half a second an image, not a
-conversion. Our layers are kept in a directory per `CHANGESET`,
+conversion. Converted layers are kept in a directory per `CHANGESET`,
 `layers/<c>/` (blocks `<hex>`, changeset `<hex>.json`), and the metadata,
-one per image (per manifest), with our layer over every image, in one
+one per image (per manifest), with the init layer over every image, in one
 per `CHANGESET` and `META`, `meta/<c>.<t>/`, so a bump's files are made
 on first use and the old ones are left until `pbox gc` (below) removes
 their directories. The layout is in
@@ -75,7 +75,7 @@ The code is in two halves. The OCI image format's is `oci`
 (`oci/registry.rs`) and a load, the conversion of a layer's blob to our
 format (`oci/import.rs`), the image config (`oci/config.rs`), and an
 environment's changes as a layer of a new image (`oci/layer.rs`). Our own
-store's is `store` (store.rs): our layers, the metadata, our layer over
+store's is `store` (store.rs): converted layers, the metadata, the init layer over
 every image, and `gc`.
 
 `oci` (picobox-host/src/oci/) pulls and resolves references with its own client
@@ -137,7 +137,7 @@ fails the pull with Docker Hub's 401: log in again, or remove it.
 Conversion (`oci/import.rs`) reads a layer's tar, streaming, into a
 `LayerBuilder` (`builder.rs`), which writes the blocks as the files come and
 keeps the changeset, whiteouts and opaque directories in it; every image
-gets one more layer, ours, written once for each init (by its digest),
+gets one more layer, the init layer, written once for each init (by its digest),
 over the image's: the
 kernel's /dev (null, zero, random, urandom, ptmx, and tty as character
 devices, an empty `pts`, `shm`, and the links into /proc/self/fd) and
@@ -148,10 +148,10 @@ an image's names there are hidden, as docker's mounts hide them; sysfs's
 three lists of CPUs, `/sys/devices/system/cpu/possible`, `present`,
 and `online`, beside what an image has under /sys; and
 docker's `/etc/hosts` and `/etc/resolv.conf` ([network.md](network.md)), in place of
-the image's; and our init, `/pbox-init` ([environments.md](environments.md)), in place of
+the image's; and Picobox's init, `/pbox-init` ([environments.md](environments.md)), in place of
 any of the image's, zeros after it to 32 KiB (`INIT_ROOM`), so that
-its bytes change neither our layer's changeset nor any image's metadata:
-our layer's blocks alone are kept per init, by its digest (`store.rs`)
+its bytes change neither the init layer's changeset nor any image's metadata:
+the init layer's blocks alone are kept per init, by its digest (`store.rs`)
 (`import::ours`, kept under `META`'s version, so a change to
 it converts no image's layer). An image's own devices (and FIFOs) aren't
 converted. The VMM never parses a layer, nor the metadata. The formats
@@ -289,7 +289,7 @@ deleted (the Nix way). With images (`pbox gc <image>...`) it first forgets those
 (any not there fails it, before anything changes), as `docker rmi`
 does; a harness that builds images per task removes them so. Then it marks what the names left
 reach at the current versions (each named manifest, its config and
-layers as pulled, our layers of them, its metadata, and our layer for this
+layers as pulled, converted layers of them, its metadata, and the init layer for this
 pbox's init: another init's is swept, and made again at its next run) and
 sweeps the rest of the current versions' `oci/`, `layers/`, and `meta/`:
 what no name reaches (an image forgotten, whose files no other image

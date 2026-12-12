@@ -29,7 +29,7 @@ call matches on it:
 - `Datagram`: a Unix datagram socket, its `PipeEnds` (below) and the peer it
   connected to, if any (none: its getpeername is `ENOTCONN`).
 - `Fixed`: one of the VMM's fixed channels (`boot_channel`): `CONTROL`,
-  our init's fd 0, or `STDOUT` or `STDERR`.
+  init's fd 0, or `STDOUT` or `STDERR`.
 - `Host`: the VMM's (`inet.rs`'s `Inet`), where an internet socket
   starts, in a phase of its own, each holding only what it has: a stream
   `Unconnected`, then `Connecting` (a channel and the peer, the outcome
@@ -351,7 +351,7 @@ bound address arrives, so UDP between the guest's processes doesn't work
 (LMbench's lat_udp; logged as missing), and a datagram to the guest's
 own address (loopback, any address, eth0's) is `EPERM` in the guest
 (`Inet::send`), never sent: the host's sockets would take it to the
-host's loopback. Our layer on top
+host's loopback. The init layer
 of every image (`import::ours`) puts an `/etc/hosts` naming localhost,
 and the hostname (`picobox`) at the guest's address, in place of the
 image's, as Docker does in every container, so both resolve (sudo warns
@@ -455,7 +455,7 @@ request is `EPIPE` (SIGPIPE without `MSG_NOSIGNAL`). Another netlink protocol (a
 sock_diag), or type, is `EPROTONOSUPPORT`, as a kernel without it
 (libaudit takes it for no audit), logged as missing.
 
-Our layer on top also puts fixed text in /proc/net, as Linux writes
+The init layer also puts fixed text in /proc/net, as Linux writes
 it: `dev`, the two devices with netlink's counters, and `route`,
 Docker's routes (its gateway 172.17.0.1; each line's padding to 127
 characters left out), which `route -n` and `netstat` read.
@@ -477,7 +477,7 @@ address with `ENOTTY`; the rest (a MAC, an MTU: Wine's `ipconfig`) are
 `ENOTTY`, logged.
 
 DNS is the program's own (libc reads `/etc/resolv.conf` and asks over
-UDP), so it needs only that file: our layer on top puts one in place of
+UDP), so it needs only that file: the init layer on top puts one in place of
 the image's, naming Docker's fallback resolvers, Google's 8.8.8.8 and
 8.8.4.4. Docker copies the host's instead, but those are often private
 addresses (a cloud network's resolver), which a replay's or another

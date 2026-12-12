@@ -150,7 +150,7 @@ kernel writes one only by `encode`, and the VMM reads one only by
 `decode`. Only POLL waits, for time to pass or
 a channel (CONTROL too). There are no messages and no queues: a channel's bytes wait in
 the host socket's own buffers, which also do the flow control, until a
-call takes them. Channels 0 to 3 exist from boot, our init's fds 0 to 2 and the console, as sockets: `CONTROL`
+call takes them. Channels 0 to 3 exist from boot, init's fds 0 to 2 and the console, as sockets: `CONTROL`
 (the exec protocol, init's messages both ways, the host's in and init's
 out: a run's stdin and a live environment's commands, and their exit
 codes, [environments.md](environments.md)), `STDOUT`,
@@ -450,7 +450,7 @@ an 832-byte xsave area per thread), so programs can use AVX and read
 XCR0 with `xgetbv`, which numpy does at start-up. `tests/syscalls/syscalls.rs`
 checks every leaf a program sees (all glibc chooses by) and those past
 the highest, and
-`tests/features/branch.rs` that a fork's copy (a new vCPU) sees them too.
+`tests/features/branch.rs` that a branch (a new vCPU) sees them too.
 
 On an AMD host the Intel vendor string has a cost, not a difference: KVM
 then intercepts the guest's invalid-opcode faults (#UD), to emulate what

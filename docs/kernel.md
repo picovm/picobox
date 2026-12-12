@@ -27,7 +27,7 @@ the boundary: see [vmm.md](vmm.md)), which keeps it simple. Its files, in
 | `signal.rs` | signals | [processes.md](processes.md) |
 | **Files** | depends on processes (whose fds and cwd), memory (the program's buffers), and the machine | |
 | `fs.rs` | the file tree over the image, and path lookup; the syscalls that change a file's names (`mkdir`, `link`, `rename`, ...) or metadata (`chmod`, `chown`, `utimensat`), and `readlink` | [files.md](files.md) |
-| `pseudo.rs` | the kernel's own answers, with no storage behind them: the devices (`/dev`'s, named by our layer over the image's) and the random generator behind /dev/urandom, getrandom, and AT_RANDOM (Linux's random.c, on time.rs's `xorshift` and `GOLDEN`); `/proc`'s, every name made by the kernel at its lookup, /proc/self/maps' text from the address space (our layer has only /proc, /proc/self, and their constant files: cpuinfo, version, stat, net/dev and net/route, filesystems, and the mount table); and the system's, `uname` (canned bytes, `data/uname.bin`: its release and version are /proc/version's too, as a test checks) and `sysinfo` | [files.md](files.md), [network.md](network.md) |
+| `pseudo.rs` | the kernel's own answers, with no storage behind them: the devices (`/dev`'s, named by the init layer over the image's) and the random generator behind /dev/urandom, getrandom, and AT_RANDOM (Linux's random.c, on time.rs's `xorshift` and `GOLDEN`); `/proc`'s, every name made by the kernel at its lookup, /proc/self/maps' text from the address space (the init layer has only /proc, /proc/self, and their constant files: cpuinfo, version, stat, net/dev and net/route, filesystems, and the mount table); and the system's, `uname` (canned bytes, `data/uname.bin`: its release and version are /proc/version's too, as a test checks) and `sysinfo` | [files.md](files.md), [network.md](network.md) |
 | `file.rs` | files' syscalls: open files (open, read, write, seek, `getdents64`, `splice`), and a file's metadata read (`stat`, `access`, `statfs`) | [files.md](files.md) |
 | `fd.rs` | a process's fd table and working directory, `ioctl`, `fcntl` | [files.md](files.md) |
 | `pipe.rs` | pipes, and the streams of sockets connected in the guest; `copy_front`, a read's copy out of a pipe's or stdin's bytes | [files.md](files.md) |
@@ -388,7 +388,7 @@ left as the caller's bytes, as Linux's.
 
 ## Programs (`exec.rs`)
 
-`exec` runs the program at the path it is given (at boot, our init's, `/pbox-init`),
+`exec` runs the program at the path it is given (at boot, init's, `/pbox-init`),
 follows a `#!`
 line to its interpreter (4 deep at most, then `ELOOP`), checks the ELF
 file and its interpreter can be loaded (`ENOEXEC` if not, before the old

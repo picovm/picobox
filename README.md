@@ -2,8 +2,8 @@
 
 A sandbox for AI agents. Picobox runs any container image, unmodified,
 in a picoVM: a tiny deviceless VM, its kernel and VMM made for each
-other, that cold-starts in 1.58 ms, idles in about 1 MB, and copies
-itself while running in 2.3-3.4 ms.
+other, that cold-starts in 1.58 ms, idles in about 1 MB, and branches
+while running in 2.3-3.4 ms.
 
 ![An Xfce desktop running in one Picobox environment: Chrome, GIMP, a file manager and LibreOffice Writer, and a terminal showing that the kernel is Picobox's](docs/desktop.png)
 
@@ -55,11 +55,11 @@ Docker Hub or any registry.
 ```sh
 env=$(pbox run -d python:3-slim sleep infinity)   # a live environment
 pbox exec $env sh -c 'echo original > /tmp/f'
-copy=$(pbox branch $env)                          # a running copy
-pbox exec $copy sh -c 'echo changed > /tmp/f'
+b=$(pbox branch $env)                             # a running branch
+pbox exec $b sh -c 'echo changed > /tmp/f'
 pbox exec $env cat /tmp/f                         # original
-pbox exec $copy cat /tmp/f                        # changed
-pbox stop $copy; pbox stop $env
+pbox exec $b cat /tmp/f                           # changed
+pbox stop $b; pbox stop $env
 
 pbox run python:3-slim python3 -c 'import random; print(random.random())'   # the same number every run
 
@@ -75,11 +75,11 @@ import picobox
 
 env = picobox.run("python:3-slim", ["sleep", "infinity"])
 env.exec(["pip", "install", "requests"])     # set up once
-copies = env.branches(64)                    # 64 running copies of that state
-results = [c.exec(["python3", "-c", "import requests; print(requests.__version__)"])
-           for c in copies]
-for c in copies:
-    c.stop()
+branches = env.branches(64)                  # 64 running branches of that state
+results = [b.exec(["python3", "-c", "import requests; print(requests.__version__)"])
+           for b in branches]
+for b in branches:
+    b.stop()
 env.stop()
 ```
 
@@ -111,7 +111,7 @@ docker gives ([tests/commands](tests/commands/commands.json), [tests/apps](tests
 - Picobox implements the Linux interface that programs were found to
   need (189 of Linux's 385 system calls), not all of it. A missing call
   fails as an older Linux would, and is logged.
-- Files an environment writes live in its memory. One user's sandbox:
+- Files an environment writes live in its memory. One user per environment:
   file permissions are kept and reported but not enforced. No inotify.
 - The VMM is the isolation boundary. Its decoding of the guest's
   requests is fuzzed and model-checked with Kani ([docs/vmm.md](docs/vmm.md)),
@@ -125,6 +125,28 @@ docker gives ([tests/commands](tests/commands/commands.json), [tests/apps](tests
   with `-e`, every network response): keep journals private.
 - Replay is checked on one kind of CPU; a journal replayed on another
   (Intel against AMD) is untested.
+
+## Words
+
+- **Environment**: what `pbox run` starts, an image's programs running
+  in a picoVM. A live one (`pbox run -d`) takes commands (`pbox exec`)
+  until it is stopped.
+- **picoVM**: a KVM virtual machine with one vCPU and no virtual
+  devices, running Picobox's own kernel. It reaches the host only
+  through seven hypercalls to a small VMM made for that kernel.
+- **Branch**: a running copy of a live environment, its processes and
+  files included, made between two commands (`pbox branch`). The two
+  then go on separately.
+- **Snapshot**: an environment's state held in memory, not running, to
+  branch from later (`pbox snapshot`).
+- **Checkpoint**: a snapshot written to a file, which outlives the host
+  process and can be restored elsewhere (`pbox checkpoint`, `pbox restore`).
+- **Journal**: the record of everything a run took in from outside:
+  stdin, network responses, the host's time. Replaying it (`pbox replay`)
+  repeats the run exactly, offline.
+- **Init layer**: a small layer Picobox adds over every image. It holds
+  `/pbox-init`, the init that runs a live environment's commands, and
+  the fixed files of `/dev`, `/proc` and `/sys`.
 
 ## How it works
 

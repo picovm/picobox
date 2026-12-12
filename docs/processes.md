@@ -259,7 +259,7 @@ then if pid 1 ignores SIGCHLD), as on Linux:
 dumb-init reaps only on the SIGCHLD it waits for. When
 pid 1 exits, the VM does, as a container does with its main process:
 with its exit code, or 128 + the signal that killed it, as a shell
-reports it (`end_process`). pid 1 is our init first (`picobox-init`,
+reports it (`end_process`). pid 1 is Picobox's init first (`picobox-init`,
 [environments.md](environments.md)), booted from `/pbox-init`: under `pbox run` it execs
 the program in its place; in a live environment it stays, ending only
 at CONTROL's end (the environment's stop, the VM exiting 0; no signal

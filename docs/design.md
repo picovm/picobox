@@ -48,7 +48,7 @@ Three interfaces cross the boundaries, each named for what it is:
 - **the VM API**: a client to an environment's server, on its API
   socket, for branch, snapshot, checkpoint, stop, and exec
   (`picobox_host::env`, [environments.md](environments.md));
-- **the exec protocol**: the server to our init, on CONTROL, for what
+- **the exec protocol**: the server to Picobox's init, on CONTROL, for what
   runs (`picobox-init`, [environments.md](environments.md)).
 
 The VM API and the exec protocol share one message format (a type
@@ -73,7 +73,7 @@ structures. So:
 - **A journal** is what came in (the calls' responses: stdin, the network,
   the host's time) and the exit: a run's complete record, small, written
   at no cost per syscall.
-- **Fork** is a copy of guest RAM (the host's copy-on-write `fork(2)`)
+- **A branch** is a copy of guest RAM (the host's copy-on-write `fork(2)`)
   and of the registers: processes, open files, and the clock come along
   without being named.
 - **The security boundary** is those hypercalls: the VMM responds to the seven
@@ -86,7 +86,7 @@ structures. So:
   address): a guest can reach nothing else (what it reaches through
   them: "Limits").
 
-And because the kernel is ours, virtual time makes runs faster, not
+And because the kernel is Picobox's own, virtual time makes runs faster, not
 only repeatable: a `sleep` or a test's timeout returns at once when
 nothing else is runnable, where a container waits it out.
 
@@ -94,7 +94,7 @@ nothing else is runnable, where a container waits it out.
 
 | | Containers (runc, crun) | gVisor | Firecracker, Kata | rr, Hermit, DetTrace | Picobox |
 |---|---|---|---|---|---|
-| Kernel the program sees | the host's Linux | the Sentry (Go), in user space | a full Linux guest | the host's Linux, intercepted | ours, in a VM |
+| Kernel the program sees | the host's Linux | the Sentry (Go), in user space | a full Linux guest | the host's Linux, intercepted | Picobox's own, in a VM |
 | Boundary | the host kernel's syscalls | Sentry + seccomp | a VMM with virtio devices | none (a debugger, a test tool) | seven hypercalls (I/O port writes), synchronous requests, and a halt to end |
 | Deterministic | no | no | no | yes (by intercepting, at a cost) | yes, by construction |
 | Record and replay | no | no | no | rr: yes, for debugging | yes: inputs only, offline |
@@ -230,7 +230,7 @@ way decides whether a journal holds it:
 
 So the guest owns its state and keeps it where the host reads it, and the host owns policy:
 when to release memory (after 1 s with the guest waiting, and at once
-in a branch's pause), when to keep a snapshot. A release and a fork
+in a branch's pause), when to keep a snapshot. A release and a branch
 leave nothing the guest can see (a frame is zeroed before reuse), so
 they leave nothing in the journal. The host reads the guest's tables as it
 reads any request: as the guest wrote it, bounded before it names
@@ -326,7 +326,7 @@ one. `pbox snapshot` takes a live environment to a snapshot, `pbox
 branch` a snapshot to a live environment, `pbox checkpoint` a snapshot to
 bytes, `pbox restore` bytes to a snapshot, and `pbox replay --at` a
 journal's first events to a snapshot; given a live environment, `branch`
-copies it (a fork of it) and `checkpoint` writes its snapshot's, the
+branches it directly and `checkpoint` writes its snapshot's, the
 snapshot then stopped; and given a
 checkpoint or `<journal> --at <index>`, `branch` restores or replays to
 a snapshot, branches it, and stops it, the two steps as one. So a
@@ -336,7 +336,7 @@ are a cache over replay, and so is a checkpoint while the journal that
 reached it is kept; a journal starts at boot and replays from there. A
 branch's journal copies nothing: it points at its parent's and where it
 branched, then holds its own responses, and so does a checkpoint, so an environment branched from it records on, and `pbox replay <journal> --at
-<index>` starts from the nearest checkpoint at or before the index beside the journal. Determinism makes branching meaningful: two copies
+<index>` starts from the nearest checkpoint at or before the index beside the journal. Determinism makes branching meaningful: two branches
 given the same command produce the same result, so differences come
 from the actions, not from noise.
 
@@ -384,7 +384,7 @@ so `link` must be cheap.
 ### Docker's interface, kept outside the kernel
 
 Harnesses call `docker run -d` and `docker exec`; `pbox` takes the same
-arguments. A live environment's program is our init (`/pbox-init`), which
+arguments. A live environment's program is Picobox's init (`/pbox-init`), which
 runs each command the environment's server sends it on CONTROL (the
 exec protocol); `pbox exec` asks the server on its API socket.
 So the kernel knows nothing of environments, and a whole agent session is
@@ -473,13 +473,13 @@ file of the tree, `mount` `ENOSYS`); /dev and /proc the kernel's
 alone, as docker's mounts make them (an image's names there are hidden,
 and only /proc, /proc/net, /proc/sys, /proc/sys/kernel, and their constant files
 (cpuinfo, version, stat, filesystems, net's two, pid_max, and the mount table:
-[files.md](files.md)) are in our layer, each other name there the kernel's at its lookup, so boot
+[files.md](files.md)) are in the init layer, each other name there the kernel's at its lookup, so boot
 makes nothing);
-no `/sys` but our layer's three lists of CPUs (another path under it is `ENOENT`, logged); pseudo-terminals as
+no `/sys` but the init layer's three lists of CPUs (another path under it is `ENOENT`, logged); pseudo-terminals as
 tmux and ssh need them, two pipes and a line discipline on write (no
 canonical mode or sessions); one user (ids kept, a new file the creator's, its group a
 set-group-ID directory's, and permission bits reported, but
-none enforced, it being one user's sandbox, but for an execute bit at
+none enforced, an environment having one user, but for an execute bit at
 exec and `access(X_OK)`, and only root taking ids it lacks); and one CPU
 (one vCPU per environment: CPU 0 in `sched_getaffinity` and `getcpu`,
 one processor in /proc/cpuinfo and sysfs's CPU lists).
@@ -500,7 +500,7 @@ The host runs Linux
 run --console` shows each missing one once (and each missing `/proc` or
 `/sys` path).
 
-Choices that bound what picobox protects:
+Choices that bound what Picobox protects:
 
 - **Secrets are journaled**: a journal records every command, `exec -e`
   values (an API key) included, and every network response.
@@ -525,7 +525,7 @@ Choices that bound what picobox protects:
   has. A host that runs untrusted code confines pbox's user itself.
 - **A command's output can be forged** by a process an earlier command
   left behind: a leftover job holding stdout writes into later commands'
-  output. Its exit code can't be: our init sends it out of band, on
+  output. Its exit code can't be: Picobox's init sends it out of band, on
   CONTROL, which no other process can open ([environments.md](environments.md)), where the sh command server's marker in the
   output could be printed by any process that read its nonce. Guest
   userspace is trusted, so nothing more is built for the output.

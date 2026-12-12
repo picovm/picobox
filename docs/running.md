@@ -1,9 +1,9 @@
 # Running: `pbox run`, the Python binding, files, images, and GUIs
 
 `pbox` runs images as `docker run` does, keeps environments alive for
-harnesses as `docker run -d` and `docker exec` do, and copies a live
+harnesses as `docker run -d` and `docker exec` do, and branches a live
 environment, copy-on-write, between two commands. This page is how to
-use it; how a live environment and its copies work (its server and
+use it; how a live environment and its branches work (its server and
 init, the API socket, branch, snapshot, checkpoint, restore, replay to
 an index) is [environments.md](environments.md)'s.
 
@@ -134,10 +134,10 @@ environments with the client `pbox` is, no protocol of its own:
   `exit_code`, the low byte as `pbox exec` exits with it; `index`,
   `--at`'s; `instructions`, with `stat`, `pbox exec --stat`'s count, an
   int, or None without `stat`, or where the count is unavailable or
-  multiplexed); `.branch() -> Env` (a port its copy couldn't take on the host is
+  multiplexed); `.branch() -> Env` (a port its branch couldn't take on the host is
   served guest-only; the reason is not printed, only in its record's
   `unreachable`, as `picobox.list()` shows), `.branches(n) -> list[Env]`
-  (n copies at one pause), `.snapshot() -> Snapshot`,
+  (n branches at one pause), `.snapshot() -> Snapshot`,
   `.checkpoint(name) -> path`, `.upload(local, path)` and
   `.download(path, local)` (below, "Files in and out"), `.stop()`, and
   `with ... as env:`, which stops it; `Snapshot.branch() -> Env`, `.branches(n) -> list[Env]`, `.checkpoint(name) -> path`, `.stop()`, `.name`; `picobox.list()`,
@@ -201,7 +201,7 @@ end of its environments.
 ## Files in and out (`Env::upload`, `Env::download`, `pbox cp`: `picobox-host/src/env/dump.rs`)
 
 An assistant's uploads and results go over the command channel, with no
-host mount, as commands of our init's own binary, its tool modes
+host mount, as commands of init's own binary, its tool modes
 (`picobox-init/src/dump.rs` and `load.rs`: init sees its arguments,
 where as pid 1 it has its name alone), so an image without sh, cat or
 tar takes them (`files_in_and_out_without_the_image_s_tools`): `dump
@@ -390,7 +390,7 @@ refused). In order:
   is a tar the host writes from the image's blocks and metadata
   (`oci::image_files`), each entry keeping its owner, mode and time
   there, hard links within it links, symlinks under a directory
-  symlinks. A source through our layer's files (`/dev`, `/proc`, `/sys`,
+  symlinks. A source through the init layer's files (`/dev`, `/proc`, `/sys`,
   `/etc/hosts`, `/etc/resolv.conf`, `/pbox-init`, or a directory holding
   one, `/etc` or `/`) is refused, and so is one with a `..`:
   a stage's metadata has ours over the image's, where docker's has the

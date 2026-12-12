@@ -186,7 +186,7 @@ Guest RAM is `MAP_NORESERVE`, so `-m` can exceed what the host backs,
 and if the host runs out first, its OOM killer ends a process chosen by
 the whole host's load (not the same every run, and maybe another
 environment), where the guest running out ends this VM at the same
-instruction every run. Nothing in picobox makes `-m` the limit hit
+instruction every run. Nothing in Picobox makes `-m` the limit hit
 first: that is the harness's, as Docker's `--memory` is (each
 environment in its own cgroup, `memory.max` at `-m` plus the kernel's
 and VMM's own, e.g. `systemd-run --user --scope -p MemoryMax=...`).
