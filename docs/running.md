@@ -296,8 +296,7 @@ refused). In order:
   earlier stage's name (`AS` in any case, a name compared lowercased, as
   docker's), whose image is the base; `scratch`, no layers and an empty
   config; or else an image from the store, pulled if missing (as `pbox
-  run` finds one), whose line, reference and resolved digest go in the
-  record (`from`), refused if its config has ONBUILD triggers (docker
+  run` finds one), refused if its config has ONBUILD triggers (docker
   runs them). At the next FROM a stage's image is stored and converted;
   each stage's image so far is named `localhost/pbox-build/<build>-<n>`
   (below) until the build ends, so only `-t` names an image the build
@@ -326,7 +325,8 @@ refused). In order:
   move put at a new path (a renamed inode keeps NODUMP, so the dump has
   none of it): a file's data, or a directory and all the image has in
   it. Its files' times are the build's own, as docker's. The environment stops; its
-  journal, `<line>.journal`, is the build's record. (`env::start` forks,
+  journal, `<line>.journal`, is in the build's record, a directory of
+  its own under `builds/` until the build ends. (`env::start` forks,
   so no thread of the build's is left running: its execs have no
   input, and `Env::exec` makes a thread only for input.)
   A RUN is cached by BuildKit's rule: its key is the image so far (its
@@ -353,8 +353,13 @@ refused). In order:
   and renamed once the layer is stored (one there stays). A hit runs
   nothing (no guest starts): the layer is reused and the journal linked
   into the record; if the layer has left the store (a gc, a `CHANGESET`
-  bump), it is made again from the journal (`replay_run`, below), the
-  same digest, so the later steps' keys still match; a replay that
+  bump), it is made again from the journal: the image it ran on put back
+  in the store (`Building::cached`: a gc may have taken it, and a config
+  changed since the last layer, by ENV or WORKDIR, was never stored),
+  then its environment started from the journal replayed to the end of
+  the command (`replay_run`, by `env::replay` as `pbox replay --at`) and
+  its changes dumped again, the same digest, so the later steps' keys
+  still match; a replay that
   fails fails the build (the cache lied): the journal is the cache, the
   layer a cache of it, so a gc that takes a layer costs only a replay. A COPY is cached
   by the image so far and its files' names, modes and contents (their
@@ -415,33 +420,12 @@ manifest, its layers not yet converted) is named
 `pbox gc` at once takes what the build has made; every such name is
 forgotten as the build ends (the stages' manifests stay in the store,
 unnamed, until a gc). The config's `created` stays the base's; no
-history is written. The
-record ends in `builds/<manifest hex>/` in the data directory (a build of
-the same image replaces it; one that fails, `builds/failed/<build>/`):
-`from`, a line for each image a FROM or COPY --from pulled or found
-(`<line> <reference> sha256:<hex>`); and `runs`, every stage's steps
-that `--replay` makes again, in the file's order, a line each: for a
-RUN the journal index after its command, its layer's digest, and its
-journal, `<line>.journal`, beside the image it ran on
-(`<line>.manifest`, `<line>.config`: unnamed in the store, so `pbox gc`
-may take them); for a COPY --from `copy`, its layer's digest, and its
-line, beside its source image the same way and `<line>.copy`, a JSON
-list of each source's path in that image and its target (layer paths,
-without the root's `/`). Line numbers are unique across stages, so the
-names don't collide. A build is reproduced exactly by replaying them,
-whatever its commands fetched and whenever they ran: `pbox build
---replay sha256:<hex>` (`build::replay`) puts each step's image back in
-the store; for a RUN (`replay_run`) starts its environment from its
-journal replayed to the end of the command (`env::replay`, as `pbox
-replay --at`) and dumps its changes again; for a COPY --from
-(`replay_copy`) copies its files again from the source image, whose
-own RUNs' layers the lines before made again; and checks each layer's
-digest is the build's (`a_dockerfile_builds_and_replays`,
-`builds_share_their_steps`, `a_multi_stage_build`). A layer from the
-context or a base image must still be in the store. Two builds of one
-Dockerfile differ in their RUNs' file times, as docker's do. `pbox gc`
-keeps the records and this build's step cache; it removes other builds'
-step caches (above).
+history is written. Once the image is built its record goes (each RUN's
+journal is the step cache's); a failed build's stays as
+`builds/failed/<build>/`. Two builds of one Dockerfile differ in their
+RUNs' file times, as docker's do. `pbox gc` keeps the failed records
+and this build's step cache; it removes other builds' step caches
+(above).
 
 ## Seeing a GUI program
 

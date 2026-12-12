@@ -40,11 +40,6 @@ fn images() -> Result<(), Box<dyn Error>> {
             Ok(())
         }
         ["load", image] => oci::load(data, io::stdin().lock(), reference(image)),
-        ["build", "--replay", digest] => {
-            let hex =
-                digest.strip_prefix("sha256:").ok_or(format!("{digest}: not sha256:<hex>"))?;
-            picobox_host::build::replay(data, hex)
-        }
         ["build", rest @ ..] => {
             let (mut tag, mut file, mut build_args) = (None, None, Vec::new());
             let mut no_cache = false;

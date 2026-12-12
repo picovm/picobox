@@ -31,14 +31,11 @@
 //!                          bytes alone change no metadata (`INIT_ROOM`)
 //! kernel/<k>               the kernel of digest <k> (`KERNEL_DIGEST`),
 //!                          which VMs map (`picobox_host::kernel`)
-//! builds/<hex>/            `pbox build`'s record of the image of manifest
-//!                          <hex>: its RUNs' journals and the images they
-//!                          ran on (`build.rs`)
 //! builds/cache/<b>/<key>/  a step cached by the build <b> (`step_cache`):
 //!                          `entry`, a RUN's journal index, layer and size
 //!                          and its `journal`, or a COPY's layer and size
-//! builds/failed/<build>/   a failed build's record; `gc` keeps the
-//!                          records as they are
+//! builds/failed/<build>/   a failed build's record, its RUNs' journals
+//!                          (`build.rs`); `gc` keeps them as they are
 //! ```
 //!
 //! oci/ is the OCI image format's, kept by `oci`; the rest is ours, here.
