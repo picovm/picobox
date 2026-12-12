@@ -35,9 +35,9 @@ static RANDOM: Global<u64> = Global::new(0x2545_f491_4f6c_dd1d);
 
 /// The boot block's seed, `random`'s start.
 pub fn seed(seed: u32) {
-    // A multiply by the golden ratio spreads nearby seeds over every bit;
-    // no u32 makes the state 0, where xorshift would stay.
-    *RANDOM.get() ^= (seed as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    // Nearby seeds spread over every bit; no u32 makes the state 0, where
+    // xorshift would stay.
+    *RANDOM.get() ^= (seed as u64).wrapping_mul(GOLDEN);
 }
 
 pub fn getrandom(buf: u64, len: u64, flags: u64) -> Result<u64> {
@@ -72,6 +72,10 @@ pub fn xorshift(state: &mut u64) -> u64 {
     *state ^= *state << 17;
     *state
 }
+
+/// 2^64 / φ: a multiply by it spreads nearby numbers over every bit
+/// (Fibonacci hashing).
+pub const GOLDEN: u64 = 0x9e37_79b9_7f4a_7c15;
 
 // ## /proc
 //

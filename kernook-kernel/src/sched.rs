@@ -280,7 +280,7 @@ fn bucket(key: Key) -> usize {
         Key::Object(n) | Key::PipeRoom(n) | Key::Epoll(n) | Key::Locks(n) => n,
     };
     // Its hash: a multiplicative hash's top bits, as many as BUCKETS needs.
-    (n.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> (64 - BUCKETS.ilog2())) as usize
+    (n.wrapping_mul(crate::pseudo::GOLDEN) >> (64 - BUCKETS.ilog2())) as usize
 }
 
 /// How many lists the waiters are in (`Sched.waiters`), a power of two:
@@ -711,7 +711,7 @@ struct Clock {
     /// rdtsc's noise's state (`pseudo::xorshift`'s), apart from the
     /// random generator's, so that how often a program reads rdtsc doesn't
     /// change what getrandom gives.
-    noise: u64 = 0x9e37_79b9_7f4a_7c15,
+    noise: u64 = crate::pseudo::GOLDEN,
 }
 
 static CLOCK: Global<Clock> = Global::new(Clock { .. });
