@@ -11,33 +11,76 @@ recorded and replayed exactly. An environment cold-starts in 1.58 ms,
 idles in about 1 MB of memory, and branches while running in
 2.3-3.4 ms.
 
-![An Xfce desktop running in one Picobox environment: Chrome, GIMP, a file manager and LibreOffice Writer, and a terminal showing that the kernel is Picobox's](docs/desktop.png)
+![An environment as a state machine: inputs move it from state to state, a journal of them rebuilds any state, and a branch forks one](docs/state-machine.svg)
 
-*Unmodified desktop programs on Picobox's own kernel: `uname` names
-Picobox, process 1 is its init, and `/dev` is empty because the VM has
-no devices.*
+## Sixty seconds of it
 
-## Why
+Run the same program twice and get the same world twice: the random
+number, the UUID, the clock.
 
-- **Lightweight.** An environment cold-starts in 1.58 ms, and agent
-  benchmark tasks run 1.34 times as fast as under Kata Containers with
-  Firecracker (the median). An idle environment holds 0.99 MB of host
-  memory: 32,100 fit in 32 GB, 178 times as many as Kata Containers
-  with Firecracker.
-- **Branchable.** `pbox branch` copies a running environment, its
-  processes and files, in 2.3-3.4 ms (64 MB to 2 GB of RAM), for
-  rollouts or search from a shared setup.
-- **Reproducible.** Time, randomness and scheduling belong to the
-  kernel, so a run gives the same result every time. A run can be
-  recorded and replayed offline, exactly.
-- **Compatible.** 98.7% of 1,067 tasks of six agent benchmarks
-  (SWE-bench Verified, Aider Polyglot, AppWorld, TUA-Bench,
-  Terminal-Bench 2, and OSWorld Apps' ten desktop sessions) pass with
-  their reference solutions, leaving out the 24 that fail under docker
-  too.
+```console
+$ pbox run python:3-slim python3 -c 'import random, uuid, time; print(random.random(), uuid.uuid4(), time.time())'
+0.6221266793467393 c36273a8-4fb4-4c1e-8654-2fee8504f39e 1796768123.2962532
+$ pbox run python:3-slim python3 -c 'import random, uuid, time; print(random.random(), uuid.uuid4(), time.time())'
+0.6221266793467393 c36273a8-4fb4-4c1e-8654-2fee8504f39e 1796768123.2962532
+```
 
-These numbers are from a paper describing Picobox, measured on a
-two-socket Xeon Silver 4314.
+What comes from outside is recorded, so the internet replays too.
+random.org gives a new number to every request; the journal keeps the
+one this run saw, in 9.8 KB, and replays it with the network unplugged.
+
+```console
+$ url='https://www.random.org/integers/?num=1&min=1&max=1000000&col=1&base=10&format=plain'
+$ pbox run --journal r.pbox curlimages/curl -s "$url"
+88460
+$ pbox run curlimages/curl -s "$url"        # live again: a new number
+815362
+$ pbox replay r.pbox                        # offline: the recorded one
+88460
+```
+
+Fork a running environment, processes and files and all, in about 3 ms,
+and let the two go separate ways.
+
+```console
+$ env=$(pbox run -d python:3-slim)
+$ pbox exec $env sh -c 'echo original > /tmp/f'
+$ b=$(pbox branch $env)                     # 3.5 ms
+$ pbox exec $b sh -c 'echo changed > /tmp/f'
+$ pbox exec $env cat /tmp/f; pbox exec $b cat /tmp/f
+original
+changed
+```
+
+Go back to any point of a recorded session, live. Three commands
+overwrote a file; branch the journal before each and look:
+
+```console
+$ pbox branch session.pbox --at 4           # after `echo "draft 1" > /tmp/notes`
+$ pbox exec <branch> cat /tmp/notes
+draft 1
+```
+
+## Numbers
+
+Measured on a two-socket Xeon Silver 4314, against Kata
+Containers on Firecracker, the hardware-isolated way most agent
+platforms run today:
+
+| | Picobox | |
+|---|---|---|
+| Cold start of `true` in a Python image | 1.58 ms | 1,126x faster |
+| Idle environment's host memory | 0.99 MB | 178x as many in 32 GB |
+| Branch a running 2 GB environment | 3.4 ms | 314x faster |
+| Agent benchmark tasks | median 1.34x faster | |
+| Tasks passing (six benchmarks, reference solutions) | 98.7% of 1,067 | |
+
+Against the fairest rival for starting many sandboxes, Firecracker
+restoring a booted snapshot, the gap is smaller and still wide: 10.6 ms
+to run `true` against Picobox's 2.55 ms, and 1,889 Kata-FC environments
+restored into 32 GB against 40,855 Picobox branches. Part of the task
+speedup is virtual time: a program sleeping on a timer, with nothing
+else to run, doesn't wait for the wall clock.
 
 Citation: to appear.
 
@@ -71,27 +114,6 @@ pbox run python:3-slim python3 -c 'print("hello")'
 `pbox` takes `docker run`'s common arguments, and images come from
 Docker Hub or any registry.
 
-## Example
-
-A live environment, a branch of it, a deterministic run, and a run
-recorded and replayed:
-
-```sh
-env=$(pbox run -d python:3-slim)                  # a live environment
-pbox exec $env sh -c 'echo original > /tmp/f'
-b=$(pbox branch $env)                             # a running branch
-pbox exec $b sh -c 'echo changed > /tmp/f'
-pbox exec $env cat /tmp/f                         # original
-pbox exec $b cat /tmp/f                           # changed
-pbox stop $b; pbox stop $env
-
-pbox run python:3-slim python3 -c 'import random; print(random.random())'   # the same number every run
-
-url='https://www.random.org/integers/?num=1&min=1&max=1000000&col=1&base=10&format=plain'
-pbox run --journal r.pbox curlimages/curl -s "$url"   # a random number from the internet
-pbox replay r.pbox                                    # the same number, offline
-```
-
 ## From Python
 
 ```python
@@ -116,6 +138,12 @@ From Rust, the entry points are `picobox_host::env`'s `Env` and `Snapshot`.
 
 ## What runs
 
+![An Xfce desktop running in one Picobox environment: Chrome, GIMP, a file manager and LibreOffice Writer, and a terminal showing that the kernel is Picobox's](docs/desktop.png)
+
+*Unmodified desktop programs on Picobox's own kernel: `uname` names
+Picobox, process 1 is its init, and `/dev` is empty because the VM has
+no devices.*
+
 Language runtimes and their package managers (Python, Node, Go, Rust,
 Java, C), databases, headless Chrome, desktop programs (Xfce, Firefox,
 GIMP, LibreOffice), and Windows programs under Wine. A desktop's
@@ -128,6 +156,9 @@ the output docker gives ([tests/images](tests/images/images.json)).
 
 ## Limits
 
+- Randomness is deterministic: a key or token made inside an environment
+  is the same every run, unless something from outside is written to
+  `/dev/urandom` first. Don't mint long-lived secrets in one.
 - x86-64 Linux hosts with KVM only.
 - Linux 6.8 or later on the host: it places a large anonymous mapping on
   a 2 MiB boundary, so guest RAM gets whole 2 MiB pages, and a checkpoint
