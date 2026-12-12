@@ -5,7 +5,7 @@
 
 use crate::file::{OpenFileRef, Target, as_inode};
 use crate::fs::{self, Body, Dir, Inode, InodeRef, new_inode};
-use crate::{GOLDEN, Global, Result, fd, frame, mm, process, time, user, xorshift};
+use crate::{Global, Result, fd, frame, mm, process, time, user};
 use core::mem::offset_of;
 use kernook_image::tree::Tree;
 use kernook_image::{DEV_NULL, DEV_RANDOM, DEV_URANDOM, DEV_ZERO};
@@ -29,6 +29,18 @@ pub fn dev_read(number: u32, out: &mut [u8]) -> usize {
 }
 
 // ## The random generator
+
+/// xorshift64's next state: cheap, and looks random.
+pub fn xorshift(state: &mut u64) -> u64 {
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    *state
+}
+
+/// 2^64 / φ: a multiply by it spreads nearby numbers over every bit
+/// (Fibonacci hashing).
+pub const GOLDEN: u64 = 0x9e37_79b9_7f4a_7c15;
 
 /// The generator's state (rdtsc's noise has its own: `time::Clock`).
 static RANDOM: Global<u64> = Global::new(0x2545_f491_4f6c_dd1d);

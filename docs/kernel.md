@@ -8,27 +8,27 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 
 | File | Job | Document |
 |---|---|---|
-| `main.rs` | `kmain`, and the syscall dispatch: a table of contents by subsystem (the machine and time, memory, processes, files, the network, as below), each group naming its files; what the files share (`phys`, `Global`, `copy_front`, `xorshift` and `GOLDEN`, `Result`, `BLOCK`, `would_block`; above the modules, so that every file has them, the macros `log!` and `missing!`) | here |
-| **The machine** | depends on nothing above it but `main.rs`'s shared items, but where the CPU enters the kernel and where it reads the program's memory (below) | |
+| `main.rs` | `kmain`, and the syscall dispatch: a table of contents by subsystem (the machine and time, memory, processes, files, the network, as below), each group naming its files; what every file shares (`Global`, `Result`); `hypercall.rs` first among its modules, so that every file has that file's macros, `log!` and `missing!` | here |
+| **The machine** | depends on nothing above it but `main.rs`'s `Global` and `Result`, but where the CPU enters the kernel and where it reads the program's memory (below) | |
 | `arch.rs` | the x86-64 CPU: its setup (GDT, TSS, IDT with Linux's selectors, `syscall`, FPU and AVX state), and entering and leaving the kernel (syscalls, faults, the saved registers) | here, `processes.md` |
-| `paging.rs` | page tables | `memory.md` |
+| `paging.rs` | page tables, and the kernel's direct map (`phys`) | `memory.md` |
 | `frame.rs` | physical frames and the kernel heap | `memory.md` |
-| `hypercall.rs` | the VMM as the kernel reaches it: the calls, output, the end, the log (the VMM's channels from boot are sockets: `socket::boot_channel`, CONTROL's reads `net::read_control`) | here, `vmm.md` |
+| `hypercall.rs` | the VMM as the kernel reaches it: the calls, output, the end, the log (`log!`, `missing!`; the VMM's channels from boot are sockets: `socket::boot_channel`, CONTROL's reads `net::read_control`) | here, `vmm.md` |
 | **Memory** | depends on the machine: frames, page tables, and the image's files (`fs.rs`) it maps; and reaches up for the current process's space (`process::mm_slot`) and an fd's file to map (`file::mappable`) | |
 | `mm.rs` | a process's address space: VMAs, `mmap`, page faults, `brk` | `memory.md` |
 | `user.rs` | the kernel's access to the program's memory (Linux's uaccess): what syscalls read and write at the addresses it passes, in place, a copy's fault at a bad address absorbed into the syscall's EFAULT | here |
-| **Processes** | depends on memory and the machine, and on files for exec and a process's fds | |
+| **Processes** | depends on memory and the machine, and on files for exec, a process's fds, and `pseudo.rs`'s `xorshift` and `GOLDEN` | |
 | `process.rs` | threads and processes: clone, exec's part, exit, wait, ids of process and group, limits, usage, `prctl`; whom a process acts as, its user and group ids | `processes.md` |
-| `sched.rs` | where a thread is (`Run`), blocking and waking, the scheduler and switching, futexes, sleeps, interval timers; the one CPU (`sched_getaffinity`, `sched_getparam`, `getcpu`); virtual time advanced when every thread waits | `processes.md`, `time.md` |
+| `sched.rs` | where a thread is (`Run`), blocking and waking (`BLOCK`, `would_block`), the scheduler and switching, futexes, sleeps, interval timers; the one CPU (`sched_getaffinity`, `sched_getparam`, `getcpu`); virtual time advanced when every thread waits | `processes.md`, `time.md` |
 | `time.rs` | the clocks (virtual time since boot and the boot time; `clock_gettime`, `gettimeofday`, `time`; rdtsc's reading, `tsc`), and timeouts and deadlines read from the program | `time.md` |
 | `exec.rs` | starting a program: its ELF file and first stack; `execve` | here |
 | `signal.rs` | signals | `processes.md` |
 | **Files** | depends on processes (whose fds and cwd), memory (the program's buffers), and the machine | |
 | `fs.rs` | the file tree over the image, and path lookup; the syscalls that change a file's names (`mkdir`, `link`, `rename`, ...) or metadata (`chmod`, `chown`, `utimensat`), and `readlink` | `files.md` |
-| `pseudo.rs` | the kernel's own answers, with no storage behind them: the devices (`/dev`'s, named by our layer over the image's) and the random generator behind /dev/urandom, getrandom, and AT_RANDOM (Linux's random.c); `/proc`'s, every name made by the kernel at its lookup (our layer has only /proc, /proc/self, and their constant files: cpuinfo, version, stat, net/dev and net/route, filesystems, and the mount table); and the system's, `uname` (canned bytes, `data/uname.bin`: its release and version are /proc/version's too, as a test checks) and `sysinfo` | `files.md`, `network.md` |
+| `pseudo.rs` | the kernel's own answers, with no storage behind them: the devices (`/dev`'s, named by our layer over the image's) and the random generator behind /dev/urandom, getrandom, and AT_RANDOM (Linux's random.c; its `xorshift` is rdtsc's noise too, and `GOLDEN` the scheduler's hash); `/proc`'s, every name made by the kernel at its lookup (our layer has only /proc, /proc/self, and their constant files: cpuinfo, version, stat, net/dev and net/route, filesystems, and the mount table); and the system's, `uname` (canned bytes, `data/uname.bin`: its release and version are /proc/version's too, as a test checks) and `sysinfo` | `files.md`, `network.md` |
 | `file.rs` | files' syscalls: open files (open, read, write, seek, `getdents64`, `splice`), and a file's metadata read (`stat`, `access`, `statfs`) | `files.md` |
 | `fd.rs` | a process's fd table and working directory, `ioctl`, `fcntl` | `files.md` |
-| `pipe.rs` | pipes, and the streams of sockets connected in the guest | `files.md` |
+| `pipe.rs` | pipes, and the streams of sockets connected in the guest; `copy_front`, a read's copy out of a pipe's or stdin's bytes | `files.md` |
 | `pty.rs` | pseudo-terminals: two pipes and a line discipline (tmux) | `files.md` |
 | `poll.rs` | `poll`, `select`, `epoll`, `eventfd` | `files.md` |
 | **The network** | depends on files (a socket is one, its streams pipes) and the hypercalls | |
@@ -38,8 +38,9 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 The files are flat; a call into another file names it (`sched::wake`).
 Imports, across the kernel, the VMM, the abi, the image, the CLI, and
 Style: a type is imported by name (`use crate::fs::Inode`); a function
-is called through its module (`fs::lookup`), except a crate root's own
-functions (`would_block`, `copy_front`, abi's `read_head`) and the state
+is called through its module (`fs::lookup`), except a few small helpers
+(`would_block`, `copy_front`, `xorshift`), a crate root's own
+functions (abi's `read_head`), and the state
 accessors (`process()`, `current()`, `files()`, `mm()`), which come in
 by name; a glob brings a crate's constants, and its types with them
 (`use kernook_abi::*`); and an inline path (`crate::fs::Inode` written
@@ -47,7 +48,7 @@ in the code) only breaks a clash of two names. The code doesn't follow
 it everywhere yet (a known gap: imports not yet by the rule).
 
 The lowest files (`arch.rs`, `paging.rs`, `frame.rs`, `hypercall.rs`)
-call nothing above them but `main.rs`'s shared items, except the clocks
+call nothing above them but `main.rs`'s `Global` and `Result`, except the clocks
 (`time.rs`'s: a response's time moves them on, `hypercall::call`, and
 rdtsc reads them, `arch.rs`), where the
 CPU enters the kernel (`arch.rs` hands a page fault to `mm::page_fault`

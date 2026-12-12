@@ -5,12 +5,13 @@
 //! Sections, in order:
 //! - A pipe: its bytes, its ends' counts, and its shape.
 //! - Opening and closing: `pipe2`, named pipes, an end's drop.
-//! - Reading and writing: an end's receive and send, and its readiness.
+//! - Reading and writing: an end's receive and send (`copy_front`), and its
+//!   readiness.
 
 use crate::fd::{self, install_target};
 use crate::file::{OpenFileRef, Target};
-use crate::sched::{self, Key};
-use crate::{Result, copy_front, process, would_block};
+use crate::sched::{self, Key, would_block};
+use crate::{Result, process};
 use alloc::collections::VecDeque;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
@@ -201,6 +202,17 @@ impl Drop for PipeEnd {
 pub struct Passed {
     pub files: Vec<OpenFileRef>,
     pub cred: Option<ucred>,
+}
+
+/// Copy the first bytes of `buf` into all of `out` (a pipe's read,
+/// stdin's), a slice at a time: byte by byte, the cost hung on what the
+/// compiler inlined (tar | gzip took 6% more instructions).
+pub fn copy_front(buf: &VecDeque<u8>, out: &mut [u8]) {
+    let (front, back) = buf.as_slices();
+    let k = front.len().min(out.len());
+    out[..k].copy_from_slice(&front[..k]);
+    let rest = out.len() - k;
+    out[k..].copy_from_slice(&back[..rest]);
 }
 
 impl PipeEnd {

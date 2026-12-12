@@ -6,9 +6,7 @@
 //! the VMM's boot information (see kernook-abi) gives what init runs.
 //!
 //! Sections, in order:
-//! - The log macros, `log!` and `missing!`.
-//! - What the files share: `phys`, `Global`, `copy_front`,
-//!   `xorshift`, `GOLDEN`, `Result`, `BLOCK`, `would_block`.
+//! - What every file shares: `Global`, `Result`.
 //! - Boot and the syscalls: `kmain`, and the syscall table by subsystem.
 
 #![no_std]
@@ -26,29 +24,9 @@ use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::ptrace::PTRACE_TRACEME;
 
-// ## The log macros (above the modules: a macro is in scope only below it)
-
-/// Kernel messages, which are not program output.
-macro_rules! log {
-    ($($arg:tt)*) => {{
-        use core::fmt::Write as _;
-        if $crate::hypercall::logging() {
-            let _ = writeln!($crate::hypercall::LogWriter, $($arg)*);
-        }
-    }};
-}
-
-/// `hypercall::missing`, formatting its line; given an errno first, what a
-/// call that isn't supported fails with, once the line is logged.
-macro_rules! missing {
-    ($what:literal $($rest:tt)*) => {
-        $crate::hypercall::missing(format_args!($what $($rest)*))
-    };
-    ($errno:expr, $($what:tt)*) => {{
-        $crate::hypercall::missing(format_args!($($what)*));
-        $errno
-    }};
-}
+// First: its macros, `log!` and `missing!`, are in scope only below it.
+#[macro_use]
+mod hypercall;
 
 mod arch;
 mod exec;
@@ -56,7 +34,6 @@ mod fd;
 mod file;
 mod frame;
 mod fs;
-mod hypercall;
 mod mm;
 mod net;
 mod paging;
@@ -71,17 +48,11 @@ mod socket;
 mod time;
 mod user;
 
-use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use arch::Regs;
 use kernook_abi::*;
 
-// ## What the files share
-
-/// The kernel's address for physical address `p`.
-const fn phys(p: u64) -> *mut u8 {
-    (kernook_abi::DIRECT_MAP + p) as *mut u8
-}
+// ## What every file shares
 
 /// Kernel state: the statics, and what is shared behind an `Rc`: a process
 /// (by its threads), its space (by vfork children). Safe to hand out as
@@ -91,6 +62,7 @@ const fn phys(p: u64) -> *mut u8 {
 /// again. Every `Global::get` relies on this. Not a `RefCell`:
 /// a page fault while a syscall writes to the program takes the space the
 /// syscall may hold (`mincore`), which a `RefCell` would refuse.
+/// In Rust's terms, `core::cell::SyncUnsafeCell` with an unchecked `&mut` getter.
 pub struct Global<T>(core::cell::UnsafeCell<T>);
 
 // SAFETY: one CPU, no preemption, no interrupts: no two threads ever
@@ -109,39 +81,8 @@ impl<T> Global<T> {
     }
 }
 
-/// Copy the first bytes of `buf` into all of `out` (a pipe's read,
-/// stdin's), a slice at a time: byte by byte, the cost hung on what the
-/// compiler inlined (tar | gzip took 6% more instructions).
-pub fn copy_front(buf: &VecDeque<u8>, out: &mut [u8]) {
-    let (front, back) = buf.as_slices();
-    let k = front.len().min(out.len());
-    out[..k].copy_from_slice(&front[..k]);
-    let rest = out.len() - k;
-    out[k..].copy_from_slice(&back[..rest]);
-}
-
-/// xorshift64's next state: cheap, and looks random.
-pub fn xorshift(state: &mut u64) -> u64 {
-    *state ^= *state << 13;
-    *state ^= *state >> 7;
-    *state ^= *state << 17;
-    *state
-}
-
-/// 2^64 / φ: a multiply by it spreads nearby numbers over every bit
-/// (Fibonacci hashing).
-pub const GOLDEN: u64 = 0x9e37_79b9_7f4a_7c15;
-
 /// A syscall's result: a value or an errno.
 pub type Result<T> = core::result::Result<T, u32>;
-
-/// Not an errno: the syscall must wait (see sched.rs).
-pub const BLOCK: u32 = u32::MAX;
-
-/// What a call that would block does: fail, or wait.
-pub fn would_block(nonblock: bool) -> u32 {
-    if nonblock { EAGAIN } else { BLOCK }
-}
 
 // ## Boot and the syscalls
 
@@ -155,7 +96,7 @@ extern "C" fn kmain() -> ! {
     pseudo::seed(boot.seed);
     // SAFETY: the image's metadata is where the boot block says, whole,
     // and never written while the run lasts.
-    let meta = unsafe { kernook_image::tree::Tree::at(phys(boot.ram + boot.meta)) };
+    let meta = unsafe { kernook_image::tree::Tree::at(paging::phys(boot.ram + boot.meta)) };
     let inodes = frame::init(boot.ram, boot.meta + meta.span() as u64, meta.dinodes.len());
     // Copied before the first call, which writes over the boot block.
     let control = control.to_vec();

@@ -16,9 +16,9 @@
 use crate::arch::{Context, Regs};
 use crate::fs::Inode;
 use crate::pty::Pty;
-use crate::sched::{self, Key, Run, ThreadSched, futex_key, futex_wake, unpark};
+use crate::sched::{self, BLOCK, Key, Run, ThreadSched, futex_key, futex_wake, unpark};
 use crate::signal::{self, AltStack, ProcessSignals, ThreadSignals};
-use crate::{BLOCK, Global, Result, fd, hypercall, mm, paging, user};
+use crate::{Global, Result, fd, hypercall, mm, paging, user};
 use alloc::rc::{Rc, Weak};
 use alloc::vec::Vec;
 use core::cell::RefCell;

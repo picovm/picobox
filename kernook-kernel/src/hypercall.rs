@@ -2,12 +2,36 @@
 //! and HYPERCALL_PORT (see kernook-abi), output, the end of the run, and the
 //! kernel's own log and panics. The network's calls are net.rs's.
 
-use crate::{Global, Result, frame, phys, time};
+use crate::{Global, Result, frame, paging, time};
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
 use core::panic::PanicInfo;
 use kernook_abi::{Channel, Shared};
 use kernook_abi::{HYPERCALL_AREA, Hypercall, MAX_WRITE, RESPONSE_HEAD, Response};
+
+// ## The log macros (main.rs declares this module first, so every file has them)
+
+/// Kernel messages, which are not program output.
+macro_rules! log {
+    ($($arg:tt)*) => {{
+        use core::fmt::Write as _;
+        if $crate::hypercall::logging() {
+            let _ = writeln!($crate::hypercall::LogWriter, $($arg)*);
+        }
+    }};
+}
+
+/// `hypercall::missing`, formatting its line; given an errno first, what a
+/// call that isn't supported fails with, once the line is logged.
+macro_rules! missing {
+    ($what:literal $($rest:tt)*) => {
+        $crate::hypercall::missing(format_args!($what $($rest)*))
+    };
+    ($errno:expr, $($what:tt)*) => {{
+        $crate::hypercall::missing(format_args!($($what)*));
+        $errno
+    }};
+}
 
 // ## The calls
 
@@ -40,7 +64,7 @@ pub fn call(call: &Hypercall) -> (Result<usize>, &'static [u8]) {
     // SAFETY: the call area holds a `Shared` (kernook-abi asserts it fits),
     // in the direct map, used only here; the response returned is read
     // before the next call (`absorbing` logs its fault late for that).
-    let shared = unsafe { &mut *phys(HYPERCALL_AREA.0).cast::<Shared>() };
+    let shared = unsafe { &mut *paging::phys(HYPERCALL_AREA.0).cast::<Shared>() };
     let len = call.encode(&mut shared.request);
     // SAFETY: the VMM handles the port's exit before the guest goes on,
     // touching only the call area. Not `nomem`: it reads the request and
@@ -67,7 +91,7 @@ pub fn boot_block() -> &'static [u8] {
     let (start, end) = HYPERCALL_AREA;
     // SAFETY: the call area is RAM in the direct map, which the VMM wrote
     // and nothing else writes before the first call.
-    unsafe { core::slice::from_raw_parts(phys(start), (end - start) as usize) }
+    unsafe { core::slice::from_raw_parts(paging::phys(start), (end - start) as usize) }
 }
 
 /// Ask the VMM to wait, up to `timeout` ns (time passing as long as that

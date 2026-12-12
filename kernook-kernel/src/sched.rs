@@ -7,8 +7,8 @@
 //!
 //! Sections, in order:
 //! - Where threads are: `Run`, `Key`, and the scheduler's state.
-//! - Blocking and waking: `wait_on`, `wait_until`, `wake`, and the waiters'
-//!   lists.
+//! - Blocking and waking: `BLOCK`, `would_block`, `wait_on`, `wait_until`,
+//!   `wake`, and the waiters' lists.
 //! - Scheduling: `syscall_done`, `reschedule`, idling, and switching.
 //! - Futexes and sleeps.
 //! - Interval timers: a process's deadline.
@@ -16,8 +16,9 @@
 
 use crate::arch::Regs;
 use crate::process::{State, TASKS, Thread, current, process, processes};
+use crate::pseudo::GOLDEN;
 use crate::time::{self, SEC};
-use crate::{BLOCK, GOLDEN, Global, Result, hypercall, mm, net, paging, signal, user};
+use crate::{Global, Result, hypercall, mm, net, paging, signal, user};
 use alloc::collections::VecDeque;
 use alloc::rc::Rc;
 use linux_raw_sys::errno::*;
@@ -187,6 +188,14 @@ impl Thread {
 //
 // Blocking. A syscall that must wait returns BLOCK; `syscall_done` rewinds it
 // and marks the thread, and the scheduler runs it again when it may get further.
+
+/// Not an errno: the syscall must wait.
+pub const BLOCK: u32 = u32::MAX;
+
+/// What a call that would block does: fail, or wait.
+pub fn would_block(nonblock: bool) -> u32 {
+    if nonblock { EAGAIN } else { BLOCK }
+}
 
 /// The current syscall's try looks at what `key` names, whatever it finds
 /// (as Linux's `->poll` calls `poll_wait` before it tests): its thread, if

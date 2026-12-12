@@ -319,7 +319,7 @@ pub fn init(lower: Tree<'static>, (table, len): (u64, usize)) {
     // SAFETY: the table is `frame::init`'s (its SAFETY), made only here;
     // zeros are values: a `Slot` is a word, aligned as one (asserted
     // above), and zero is `None`.
-    let inodes = unsafe { core::slice::from_raw_parts_mut(crate::phys(table).cast(), len) };
+    let inodes = unsafe { core::slice::from_raw_parts_mut(crate::paging::phys(table).cast(), len) };
     // The next number: the metadata's inodes' are their places (`from_lower`).
     let next_ino = lower.dinodes.len() as u64;
     *FS.get() = Fs { lower, next_ino, perms: lower.perms.to_vec(), inodes };

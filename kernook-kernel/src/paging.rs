@@ -49,12 +49,18 @@ fn index(addr: u64, level: u32) -> usize {
     (addr >> (PAGE_SHIFT + LEVEL_BITS * level)) as usize % ENTRIES
 }
 
-fn table(phys: u64) -> &'static mut [u64; ENTRIES] {
-    // SAFETY: `phys` is a page table's frame (the boot tables', an Mm's
+/// The kernel's address for physical address `p`: the direct map, the
+/// kernel's half, which the boot page tables map.
+pub const fn phys(p: u64) -> *mut u8 {
+    (DIRECT_MAP + p) as *mut u8
+}
+
+fn table(addr: u64) -> &'static mut [u64; ENTRIES] {
+    // SAFETY: `addr` is a page table's frame (the boot tables', an Mm's
     // top one, or one an entry above holds, which owns it): a page in the
     // direct map, aligned, any bits a value. Tables a walk holds at once
     // are different frames: no frame is two entries' table.
-    unsafe { &mut *crate::phys(phys).cast() }
+    unsafe { &mut *phys(addr).cast() }
 }
 
 /// PROT_NONE keeps the page in an entry not present, as Linux's

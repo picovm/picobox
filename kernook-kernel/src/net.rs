@@ -14,9 +14,10 @@
 //! - Connections: an internet socket's (`Outbound`), in its phases.
 //! - Waiting: what blocked threads await, and the POLL that asks for it.
 
-use crate::sched::{self, Key};
+use crate::pipe::copy_front;
+use crate::sched::{self, BLOCK, Key, would_block};
 use crate::socket::Received;
-use crate::{Global, Result, frame, hypercall, process, would_block};
+use crate::{Global, Result, frame, hypercall, process};
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use core::net::SocketAddr;
@@ -101,7 +102,7 @@ pub fn read_control(out: &mut [u8], nonblock: bool) -> Result<usize> {
         ahead.extend(&data[..n?]);
     }
     let n = out.len().min(ahead.len());
-    crate::copy_front(ahead, &mut out[..n]);
+    copy_front(ahead, &mut out[..n]);
     ahead.drain(..n);
     Ok(n)
 }
@@ -292,7 +293,7 @@ impl Outbound {
             }
             // Asked again; a blocking connect's retry finds it done.
             Outbound::Connecting(..) => match self.connected() {
-                Ok(false) => Err(if nonblock { EALREADY } else { crate::BLOCK }),
+                Ok(false) => Err(if nonblock { EALREADY } else { BLOCK }),
                 Ok(true) if nonblock => Err(EISCONN),
                 r => r.map(|_| 0),
             },
@@ -304,7 +305,7 @@ impl Outbound {
                 let channel = dial(|channel| Hypercall::Dial { channel, kind })?;
                 awaits(channel.id.number(), POLLOUT);
                 *self = Outbound::Connecting(channel, addr);
-                Err(if nonblock { EINPROGRESS } else { crate::BLOCK })
+                Err(if nonblock { EINPROGRESS } else { BLOCK })
             }
         }
     }

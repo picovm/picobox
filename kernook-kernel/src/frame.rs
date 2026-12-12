@@ -16,7 +16,8 @@
 //! they go back to the host while the program waits for input
 //! (`give_back`). docs/memory.md says why each is so.
 
-use crate::{Global, paging, phys};
+use crate::Global;
+use crate::paging::{self, phys};
 use core::alloc::{GlobalAlloc, Layout};
 use core::ops::Range;
 use core::ptr;

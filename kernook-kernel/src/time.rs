@@ -7,7 +7,8 @@
 //!
 //! Sections, in order: clocks; timeouts and deadlines.
 
-use crate::{GOLDEN, Global, Result, user, xorshift};
+use crate::pseudo::{GOLDEN, xorshift};
+use crate::{Global, Result, user};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 

@@ -11,8 +11,8 @@
 use crate::file::{OpenFile, OpenFileRef, Target, open_file};
 use crate::fs::{self, InodeRef};
 use crate::process::{self, files};
-use crate::sched::{self, Key};
-use crate::{BLOCK, Global, Result, user};
+use crate::sched::{self, BLOCK, Key};
+use crate::{Global, Result, user};
 use alloc::vec::Vec;
 use core::mem::offset_of;
 use core::ops::Range;

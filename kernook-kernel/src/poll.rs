@@ -10,8 +10,8 @@
 
 use crate::fd;
 use crate::file::{self, OpenFile, Target};
-use crate::sched::{self, Key};
-use crate::{BLOCK, Result, net, signal, time, user, would_block};
+use crate::sched::{self, BLOCK, Key, would_block};
+use crate::{Result, net, signal, time, user};
 use alloc::collections::BTreeMap;
 use alloc::rc::{Rc, Weak};
 
