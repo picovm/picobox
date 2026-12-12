@@ -546,18 +546,10 @@ fn manychannels() {
 
 /// dirs.rs runs in the VM as natively, but for the order of its listings
 /// (each run of "listed" lines): the host's is its file system's, the
-/// VM's by name; and for an open file renamed, whose path stays the name
-/// it was opened by, where Linux's follows it (a known difference from Linux:
-/// 2026-11-13, an open file isn't moved; an editor's atomic save, a temp
-/// file written and renamed over, is the known case where it reads stale).
+/// VM's by name.
 #[test]
 fn dirs() {
     let (vm, host) = (run_in_vm(&program("dirs")), run_natively(&program("dirs")));
-    let host = ["lower", "made"].iter().fold(host.output.clone(), |out, dir| {
-        let opened = format!("named Some(\"{dir}/f\")");
-        let out = out.replace(&format!("named Some(\"{dir}/h\")"), &opened);
-        out.replace(&format!("named Some(\"{dir}/sub/h\")"), &opened)
-    });
     let by_name = |output: &str| {
         let mut lines: Vec<String> = output.lines().map(String::from).collect();
         let listed = |l: &String| l.starts_with("listed ");
@@ -567,7 +559,7 @@ fn dirs() {
         lines
     };
     assert_eq!(vm.output.lines().collect::<Vec<_>>(), by_name(&vm.output), "in name order");
-    assert_eq!((by_name(&vm.output), vm.exit), (by_name(&host), Exit::Code(0)), "VM vs. host");
+    assert_eq!((by_name(&vm.output), vm.exit), (by_name(&host.output), host.exit), "VM vs. host");
 }
 
 /// Files from the image changed in place (copyup.rs), as on the host; and

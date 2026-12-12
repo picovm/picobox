@@ -12,7 +12,7 @@
 //! device's `dev_read` in pseudo.rs.
 
 use crate::fd::{self, install};
-use crate::fs::{self, At, Found, InodeRef, Kind, Pages, Walk, path_at};
+use crate::fs::{self, Found, InodeRef, Kind, Pages, Walk, path_at};
 use crate::pipe::Ends;
 use crate::poll::{Epoll, EventFd};
 use crate::proc::files;
@@ -38,21 +38,17 @@ pub struct OpenFile {
     pub flags: u32,
 }
 
-// An open file is made per open: its `Rc` block (its two counts, the
-// RefCell's flag, then the file) stays in the heap's 128-byte class, so
-// each open file costs 128 bytes of heap.
-const _: () = assert!(3 * size_of::<usize>() + size_of::<OpenFile>() <= 128);
+// An open file is made per open, and fits in 48 bytes (`last_name` boxed).
+const _: () = assert!(size_of::<OpenFile>() <= 48);
 
 /// What an open file is of: a file of the tree, or an object no path
 /// names, which has no inode, no record, and no inode number. Which, a
 /// file or a directory, is fixed at the open.
 pub enum Target {
-    /// A file of the tree that isn't a directory, at its position `pos`,
-    /// and where it was opened, for its path (none for /proc's).
+    /// A file of the tree that isn't a directory, at its position `pos`.
     File {
         inode: InodeRef,
         pos: u64,
-        at: Option<At>,
     },
     /// A directory: its listing's position (".", "..", then its entries),
     /// and the last name getdents64 gave, in order of name, so it goes on
@@ -81,25 +77,6 @@ impl OpenFile {
         match &self.target {
             Target::File { inode, .. } | Target::Dir { inode, .. } => Some(inode),
             _ => None,
-        }
-    }
-
-    /// Its path: a file's where it was opened; a directory's from its
-    /// parents, if it has a name; none for an object.
-    pub fn path(&self) -> Option<Vec<u8>> {
-        match &self.target {
-            Target::File { inode, at: Some(at), .. } => Some(at.path(inode)),
-            Target::Dir { inode, .. } if fs::has_name(inode) => Some(fs::path_of(inode)),
-            _ => None,
-        }
-    }
-
-    /// A file's name where it was opened (a program's, for its process's
-    /// name); none for /proc's.
-    pub fn name(&self) -> Vec<u8> {
-        match &self.target {
-            Target::File { at: Some(at), .. } => at.name().into_owned(),
-            _ => Vec::new(),
         }
     }
 
@@ -175,7 +152,7 @@ impl OpenFile {
         }
         let nonblock = self.nonblock();
         let (file, pos) = match &mut self.target {
-            Target::File { inode, pos, .. } => (&*inode, pos),
+            Target::File { inode, pos } => (&*inode, pos),
             Target::Dir { .. } => return Err(EISDIR),
             Target::Channel(STDIN) => return Ok(vmm::stdin_read(out)? as u64),
             Target::Channel(_) => return Ok(0), // stdout's or stderr's, reopened to read
@@ -219,7 +196,7 @@ impl OpenFile {
         }
         let (nonblock, append) = (self.nonblock(), self.flags & O_APPEND != 0);
         let (file, pos) = match &mut self.target {
-            Target::File { inode, pos, .. } => (&*inode, pos),
+            Target::File { inode, pos } => (&*inode, pos),
             Target::Dir { .. } => return Err(EINVAL), // not opened to write
             // Dropped: stdin's reopened to write (/proc/self/fd/0).
             Target::Channel(STDIN) => return Ok((bytes.len() as u64, 0)),
@@ -359,10 +336,15 @@ pub fn open_file(target: Target, flags: u32) -> FileRef {
     Rc::new(RefCell::new(OpenFile { target, flags }))
 }
 
+/// A file of the tree opened, at its start.
+pub fn file(inode: InodeRef) -> Target {
+    Target::File { inode, pos: 0 }
+}
+
 /// open: the file at `path`, made if missing with O_CREAT, as `flags` ask.
 pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
     let flags = flags as u32;
-    let (inode, at) = find_or_create(dirfd, mm::path(path)?, flags, mode as u32)?;
+    let inode = find_or_create(dirfd, mm::path(path)?, flags, mode as u32)?;
     // Kept as F_GETFL gives them: without open's own, with O_LARGEFILE, as
     // Linux's.
     let kept = flags & !(O_CREAT | O_EXCL | O_NOCTTY | O_TRUNC | O_CLOEXEC) | O_LARGEFILE;
@@ -410,11 +392,7 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
         _ => {}
     }
     drop(n);
-    let target = if dir {
-        Target::Dir { inode, pos: 0, last_name: None }
-    } else {
-        Target::File { inode, pos: 0, at }
-    };
+    let target = if dir { Target::Dir { inode, pos: 0, last_name: None } } else { file(inode) };
     install(open_file(target, kept), 0, cloexec)
 }
 
@@ -422,31 +400,19 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
 /// (EEXIST if it was there with O_EXCL), where it is a dangling symlink at
 /// its target (Django's FileSystemStorage saves through one, retrying for
 /// as long as it gets EEXIST: django-16493), but with O_EXCL, whose name
-/// is the link's. And where it is, for its path, unless it is a directory.
-fn find_or_create(
-    dirfd: u64,
-    path: &[u8],
-    flags: u32,
-    mode: u32,
-) -> Result<(InodeRef, Option<At>)> {
-    let create = flags & O_CREAT != 0;
+/// is the link's.
+fn find_or_create(dirfd: u64, path: &[u8], flags: u32, mode: u32) -> Result<InodeRef> {
+    if flags & O_CREAT == 0 {
+        return path_at(dirfd, path, flags & O_NOFOLLOW == 0);
+    }
     // A file is no directory, there or not, as Linux has it.
-    if create && path.ends_with(b"/") {
+    if path.ends_with(b"/") {
         return Err(EISDIR);
     }
     let mode = S_IFREG | mode & 0o7777 & !files().umask;
-    let follow = match create {
-        true => flags & (O_EXCL | O_NOFOLLOW) == 0,
-        false => flags & O_NOFOLLOW == 0 || path.ends_with(b"/"),
-    };
-    fs::walk_at(dirfd, path, follow, |w| {
-        let inode = match w.found {
-            Some(_) if !create || flags & O_EXCL == 0 => w.inode().ok_or(ENOENT)?,
-            None if !create => return Err(ENOENT),
-            _ => fs::create(&w, mode, Kind::File(Pages::Frames(Vec::new())))?,
-        };
-        let at = if fs::is_dir(&inode) { None } else { w.at() };
-        Ok((inode, at))
+    fs::walk_at(dirfd, path, flags & (O_EXCL | O_NOFOLLOW) == 0, |w| match w.found {
+        Some(_) if flags & O_EXCL == 0 => w.inode().ok_or(ENOENT),
+        _ => fs::create(&w, mode, Kind::File(Pages::Frames(Vec::new()))),
     })
 }
 
@@ -471,7 +437,7 @@ pub fn lseek(fd: u64, off: u64, whence: u64) -> Result<u64> {
     let f = fd::get(fd)?;
     let mut f = f.borrow_mut();
     let (inode, pos, last_name) = match &mut f.target {
-        Target::File { inode, pos, .. } => (&*inode, pos, None),
+        Target::File { inode, pos } => (&*inode, pos, None),
         Target::Dir { inode, pos, last_name } => (&*inode, pos, Some(last_name)),
         _ => return Err(ESPIPE),
     };
@@ -638,14 +604,12 @@ pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Re
 }
 
 /// The file behind `fd`, for mmap, and whether `fd` may write it.
-pub fn mappable(fd: u64) -> Result<(InodeRef, FileRef, bool)> {
-    let file = fd::get(fd)?;
-    let f = file.borrow();
+pub fn mappable(fd: u64) -> Result<(InodeRef, bool)> {
+    let f = fd::get(fd)?;
+    let f = f.borrow();
     let inode = f.inode().ok_or(ENODEV)?;
     match (&inode.borrow().kind, f.flags & O_ACCMODE) {
-        (Kind::File(_), O_RDONLY | O_RDWR) => {
-            Ok((inode.clone(), file.clone(), f.flags & O_ACCMODE == O_RDWR))
-        }
+        (Kind::File(_), O_RDONLY | O_RDWR) => Ok((inode.clone(), f.flags & O_ACCMODE == O_RDWR)),
         (Kind::File(_), _) => Err(EACCES),
         _ => Err(ENODEV),
     }

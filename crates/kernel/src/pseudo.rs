@@ -2,7 +2,7 @@
 //! systems: the devices, then /proc.
 
 use crate::file::{FileRef, Target};
-use crate::fs::{self, At, Dir, Found, InodeRef, Kind, Pages, new_inode};
+use crate::fs::{self, Dir, InodeRef, Kind, Pages, new_inode};
 use crate::{Global, Result, fd, mm, proc};
 use kernook_image::meta::Meta;
 use kernook_image::{DEV_NULL, DEV_RANDOM, DEV_URANDOM, DEV_ZERO};
@@ -125,7 +125,7 @@ fn pid_file(pid: u32, name: &[u8]) -> Result<InodeRef> {
     let mine = pid == proc::getpid()? as u32;
     let (mode, kind) = match name {
         b"exe" => {
-            let exe = space.and_then(|s| s.exe.borrow().path()).unwrap_or_default();
+            let exe = space.map(|s| fs::program_path(&s.exe)).unwrap_or_default();
             (S_IFLNK | 0o777, Kind::Symlink(exe.into()))
         }
         b"maps" if mine => (S_IFREG | 0o444, Kind::Proc(ProcFile::Maps)),
@@ -141,7 +141,7 @@ fn pid_file(pid: u32, name: &[u8]) -> Result<InodeRef> {
 fn pid_text(p: &proc::Process, space: Option<&mm::Mm>, name: &[u8]) -> Result<InodeRef> {
     let pid = p.pid;
     // Its program's file's name, at most 15 bytes (none once it exits).
-    let comm = space.map(|s| s.exe.borrow().name()).unwrap_or_default();
+    let comm = space.map(|s| fs::program_name(&s.exe)).unwrap_or_default();
     let comm = core::str::from_utf8(&comm[..comm.len().min(TASK_COMM_LEN - 1)]).unwrap_or("?");
     // A zombie, or else sleeping (ps's own too: no task asks).
     let state = if matches!(p.state, proc::State::Zombie(_)) { 'Z' } else { 'S' };
@@ -215,10 +215,10 @@ pub fn fd_entries() -> Dir {
 /// path walked.
 fn fd_link(file: &FileRef) -> InodeRef {
     let f = file.borrow();
-    if let Some(path) = f.path() {
-        return new_inode(S_IFLNK | 0o777, Kind::Symlink(path.into()));
-    }
     let kind = match &f.target {
+        Target::File { inode, .. } | Target::Dir { inode, .. } if fs::has_name(inode) => {
+            return new_inode(S_IFLNK | 0o777, Kind::Symlink(fs::path_of(inode).into()));
+        }
         // A terminal's is its /dev/pts/N (ttyname reads it).
         Target::Pty(end) if let Some(path) = end.path() => {
             return new_inode(S_IFLNK | 0o777, Kind::Symlink(path.into()));
@@ -229,16 +229,4 @@ fn fd_link(file: &FileRef) -> InodeRef {
     };
     let target = alloc::format!("{kind}:[{}]", f.stat().st_ino).into_bytes();
     new_inode(S_IFLNK | 0o777, Kind::Symlink(target.into()))
-}
-
-/// Where fd N's file was opened, for a walk that ends at /proc/self/fd/N
-/// (`dir`, `name`): opened again through it, it keeps that path.
-pub fn fd_at(dir: &Found, name: &[u8]) -> Option<At> {
-    let Found::Inode(dir) = dir else { return None };
-    let Kind::Proc(ProcFile::Fd) = dir.borrow().kind else { return None };
-    let fd = core::str::from_utf8(name).ok()?.parse().ok()?;
-    match &fd::get(fd).ok()?.borrow().target {
-        Target::File { at, .. } => at.clone(),
-        _ => None,
-    }
 }

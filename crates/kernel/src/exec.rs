@@ -2,8 +2,7 @@
 //! stack.
 
 use crate::arch::Regs;
-use crate::file::{FileRef, Target, open_file};
-use crate::fs::{self, At, InodeRef, Kind};
+use crate::fs::{self, InodeRef, Kind, Program};
 use crate::{Result, frame, mm, proc};
 use alloc::rc::Rc;
 use alloc::vec;
@@ -49,12 +48,12 @@ pub fn exec(
         argv = new;
         (program, found) = find_program(interp, &envp, false)?;
     }
-    let elf = parse(program).ok_or(ENOEXEC)?;
-    let interp = |path| parse(fs::program_at(path)?).ok_or(ENOEXEC);
+    let elf = parse(program.0.clone()).ok_or(ENOEXEC)?;
+    let interp = |path| parse(fs::path_at(AT_FDCWD as u64, path, true)?).ok_or(ENOEXEC);
     let ld = elf.interp.as_deref().map(interp).transpose()?;
 
     let argv = Rc::new(argv);
-    mm::new_space(elf.file.clone(), argv.clone());
+    mm::new_space(program, argv.clone());
     proc::exec_ids(&elf.inode.borrow());
     let program = load_elf(&elf, |_| mm::PIE_BASE);
     mm::set_brk(program.end);
@@ -205,7 +204,7 @@ fn load_elf(elf: &Elf, dyn_base: impl FnOnce(u64) -> u64) -> Loaded {
         if ph.p_filesz > 0 {
             file_end = (addr + ph.p_filesz).next_multiple_of(frame::PAGE);
             let offset = ph.p_offset - (addr - start);
-            let file = mm::FileMap::new(elf.inode.clone(), Some(elf.file.clone()), offset, false);
+            let file = mm::FileMap::new(elf.inode.clone(), offset, false);
             mm::map_fixed(start, file_end, prot, Some(file));
         }
         let end = (addr + ph.p_memsz).next_multiple_of(frame::PAGE);
@@ -235,13 +234,9 @@ fn load_elf(elf: &Elf, dyn_base: impl FnOnce(u64) -> u64) -> Loaded {
     }
 }
 
-/// A program's file, and where exec found it (/proc/self/exe's path).
-type Program = (InodeRef, Option<At>);
-
-/// An ELF file, opened, its headers, and the path in its PT_INTERP, if any.
+/// An ELF file, its headers, and the path in its PT_INTERP, if any.
 struct Elf {
     inode: InodeRef,
-    file: FileRef,
     header: elf64_hdr,
     phdrs: Vec<elf64_phdr>,
     interp: Option<Vec<u8>>,
@@ -250,7 +245,7 @@ struct Elf {
 /// The headers of `inode`, if it is a 64-bit executable that loading can't
 /// trip on: its headers in the file, a segment to load, and its program
 /// headers found in memory (a broken file is ENOEXEC, not a kernel panic).
-fn parse((inode, at): Program) -> Option<Elf> {
+fn parse(inode: InodeRef) -> Option<Elf> {
     let file = inode.borrow();
     let Kind::File(_) = file.kind else { return None };
     let h: elf64_hdr = read(&file, 0);
@@ -281,8 +276,7 @@ fn parse((inode, at): Program) -> Option<Elf> {
         path.pop_if(|b| *b == 0);
         path
     });
-    let opened = open_file(Target::File { inode: inode.clone(), pos: 0, at }, O_RDONLY);
-    Some(Elf { inode: inode.clone(), file: opened, header: h, phdrs, interp })
+    Some(Elf { inode: inode.clone(), header: h, phdrs, interp })
 }
 
 /// The struct at `offset` in an ELF file: a header, all integers.

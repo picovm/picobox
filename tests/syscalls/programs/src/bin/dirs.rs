@@ -264,9 +264,8 @@ fn names(dir: &str) {
     at(__NR_unlinkat, &p("b"), 0);
     show(&p("b"));
 
-    // Renamed and back: the same file, one name each time; an open one's
-    // path stays the name it was opened by (Linux's follows it;
-    // 2026-11-13, an open file isn't moved; syscalls.rs's `dirs`).
+    // Renamed and back: the same file, one name each time, and an open
+    // one's path follows it.
     let f = ino(&p("f"));
     let fd = guest::open(p("f").cstr(), O_RDONLY);
     println!("rename: {}", two(__NR_renameat, &p("f"), &p("h")));

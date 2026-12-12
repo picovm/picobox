@@ -558,7 +558,7 @@ pub fn prctl(option: u64, arg: u64) -> Result<u64> {
         PR_GET_DUMPABLE => Ok(1),
         PR_GET_NAME => {
             // A thread's name isn't kept: the program file's.
-            let name = mm::exe().borrow().name();
+            let name = crate::fs::program_name(&mm::exe());
             let n = name.len().min(TASK_COMM_LEN - 1); // and a NUL
             let out = mm::bytes_mut(arg, TASK_COMM_LEN)?;
             out.fill(0);

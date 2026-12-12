@@ -6,7 +6,6 @@
 //! grows down from below the stack. Syscalls reach the program's memory
 //! here too, in place, a fault at a bad address absorbed.
 
-use crate::file::FileRef;
 use crate::frame::{self, PAGE};
 use crate::fs::{InodeRef, Kind, Pages, new_inode};
 use crate::{Global, Result, paging};
@@ -49,10 +48,6 @@ struct Vma {
 #[derive(Clone)]
 pub struct FileMap {
     pub inode: InodeRef,
-    /// The open file it maps, for its path (/proc/self/maps), as Linux's
-    /// `vm_file`; none for shared anonymous memory. Never borrowed at a
-    /// fault: a read() into the mapping holds it.
-    file: Option<FileRef>,
     /// Where the mapping's start is in the file.
     pub offset: u64,
     /// A private mapping of a file unchanged when it was made: the file's
@@ -64,24 +59,24 @@ pub struct FileMap {
 }
 
 impl FileMap {
-    pub fn new(inode: InodeRef, file: Option<FileRef>, offset: u64, shared: bool) -> FileMap {
+    pub fn new(inode: InodeRef, offset: u64, shared: bool) -> FileMap {
         // A shared mapping sees the file's copy once it is changed.
         let (first_page, image_pages) = if shared { (0, 0) } else { inode.borrow().image_extent() };
-        FileMap { inode, file, offset, first_page, image_pages }
+        FileMap { inode, offset, first_page, image_pages }
     }
 }
 
-// A fork, a split, and an insert copy VMAs.
-const _: () = assert!(size_of::<Vma>() == 56);
+// As small as before the extent: a fork, a split, and an insert copy VMAs.
+const _: () = assert!(size_of::<Vma>() == 48);
 
 /// An address space, shared by a process's threads and by processes made
 /// with CLONE_VM (vfork, posix_spawn): each process holds a `MmRef`,
 /// and the last to let go frees it.
 pub struct Mm {
     pml4: u64,
-    /// Its program's file (/proc/self/exe), opened where exec found it,
-    /// and its arguments (/proc/<pid>/cmdline), shared by a fork's copy.
-    pub(crate) exe: FileRef,
+    /// Its program's file and where exec found it (/proc/self/exe), and
+    /// its arguments (/proc/<pid>/cmdline), shared by a fork's copy.
+    pub(crate) exe: crate::fs::Program,
     pub(crate) argv: Rc<Vec<Vec<u8>>>,
     /// Sorted, non-overlapping.
     vmas: Vec<Vma>,
@@ -131,7 +126,7 @@ pub fn fork() -> MmRef {
 
 /// A fresh space for exec, of the program file `exe`. The old one is
 /// freed, unless another process still uses it (a vfork parent).
-pub fn new_space(exe: FileRef, argv: Rc<Vec<Vec<u8>>>) {
+pub fn new_space(exe: crate::fs::Program, argv: Rc<Vec<Vec<u8>>>) {
     let (start, end) = (STACK_TOP - STACK_SIZE, STACK_TOP);
     let stack = Vma { start, end, prot: RW, shared: false, may_write: true, file: None };
     let pml4 = paging::new_page_table();
@@ -140,7 +135,7 @@ pub fn new_space(exe: FileRef, argv: Rc<Vec<Vec<u8>>>) {
     *crate::proc::mm_slot() = Some(Rc::new(Global::new(new)));
 }
 
-pub fn exe() -> FileRef {
+pub fn exe() -> crate::fs::Program {
     mm().exe.clone()
 }
 
@@ -544,23 +539,18 @@ pub fn mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -> Re
     }
     let len = page_end(0, len).map_err(|_| ENOMEM)?; // longer than there is room
     let shared = flags & MAP_SHARED != 0;
-    let (file, may_write) = match flags & MAP_ANONYMOUS {
-        0 => {
-            let (inode, file, write) = crate::file::mappable(fd)?;
-            (Some((inode, Some(file))), write || !shared)
-        }
+    let (inode, may_write) = match flags & MAP_ANONYMOUS {
+        0 => crate::file::mappable(fd).map(|(inode, write)| (Some(inode), write || !shared))?,
         // Shared anonymous memory is a file of its own that no directory
         // holds, as Linux's shmem, so fork shares its pages as any shared
         // file mapping's (Python's mmap.mmap(-1, n), then os.fork).
-        _ if shared => {
-            (Some((new_inode(S_IFREG | 0o600, Kind::File(Pages::Frames(vec![]))), None)), true)
-        }
+        _ if shared => (Some(new_inode(S_IFREG | 0o600, Kind::File(Pages::Frames(vec![])))), true),
         _ => (None, true),
     };
     if !may_write && prot as u32 & PROT_WRITE != 0 {
         return Err(EACCES);
     }
-    let file = file.map(|(inode, file)| FileMap::new(inode, file, off, shared));
+    let file = inode.map(|inode| FileMap::new(inode, off, shared));
     let start = if flags & MAP_FIXED == 0 {
         find_gap(len)? // `addr` is only a hint, and not taken
     } else {
@@ -612,12 +602,12 @@ pub fn maps() -> Vec<u8> {
         let bit = |b: u32, c: char| if v.prot & b != 0 { c } else { '-' };
         let (r, w, x) = (bit(PROT_READ, 'r'), bit(PROT_WRITE, 'w'), bit(PROT_EXEC, 'x'));
         let (off, ino, path) = match &v.file {
-            // Shared anonymous memory's file was never opened, and Linux
-            // names it so.
-            Some(f) => {
-                let path = f.file.as_ref().and_then(|file| file.borrow().path());
-                (f.offset, f.inode.borrow().ino, path.unwrap_or(b"/dev/zero (deleted)".to_vec()))
+            // Shared anonymous memory's file has no parent (it was never
+            // named), and Linux names it so.
+            Some(f) if Rc::ptr_eq(&crate::fs::parent(&f.inode), &f.inode) => {
+                (f.offset, f.inode.borrow().ino, b"/dev/zero (deleted)".to_vec())
             }
+            Some(f) => (f.offset, f.inode.borrow().ino, crate::fs::path_of(&f.inode)),
             None if v.end == STACK_TOP => (0, 0, b"[stack]".to_vec()),
             None => (0, 0, Vec::new()),
         };
