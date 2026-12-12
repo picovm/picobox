@@ -3,6 +3,7 @@
 # but kani and trinity). Cost on 6 cores, images pulled; a cold build adds about 3 minutes:
 #   unit         the tests beside the code (release and debug), the repository's checks  1 min
 #   syscalls     tests/syscalls/programs in the VM against their native output           1 min
+#                (arguments after it go to the test binary, e.g. --skip NAME)
 #   commands     base images' commands (tests/images/commands.json)                      10 s
 #   apps         applications (tests/images/apps.json)                                   10 s
 #   features     pbox's own: images, environments, forks, memory, network, CLI           2 min
@@ -17,15 +18,16 @@ cd "$(dirname "$0")"
 # A hung test binary fails in 5 minutes (exit 124); tests/data.sh gives it its data directory.
 export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="timeout 300 $PWD/tests/data.sh"
 tier=${1:-unit}
+[ $# -eq 0 ] || shift
 case $tier in
 all | unit | syscalls | commands | apps | features) ;;
 kani)
 	cargo kani --version >/dev/null 2>&1 || { echo "run ./setup.sh --dev" >&2 && exit 2; }
 	exec cargo kani -p picobox-abi -Z stubbing
 	;;
-trinity) exec tests/trinity.sh "${2:-60}" ;;
+trinity) exec tests/trinity.sh "${1:-60}" ;;
 *)
-	echo "usage: ./test.sh [unit | syscalls | commands | apps | features | kani | trinity [seconds]]" >&2
+	echo "usage: ./test.sh [unit | syscalls [test args] | commands | apps | features | kani | trinity [seconds]]" >&2
 	exit 2
 	;;
 esac
@@ -39,8 +41,8 @@ if on unit; then
 	cargo check --manifest-path picobox-vmm/fuzz/Cargo.toml
 fi
 if on syscalls; then
-	cargo test --release --test syscalls
-	cargo test --test syscalls
+	cargo test --release --test syscalls -- "$@"
+	cargo test --test syscalls -- "$@"
 fi
 if on commands; then
 	cargo test --release --test commands
