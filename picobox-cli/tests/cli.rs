@@ -2387,15 +2387,6 @@ fn inbound_only_at_an_environments_own_addr() {
         timeout.args(["30", env!("CARGO_BIN_EXE_pbox"), "exec", id]).args(args);
         String::from_utf8(timeout.output().unwrap().stdout).unwrap()
     };
-    let serve = |id: &str| {
-        let server = format!(
-            "import socket
-l = socket.create_server(('', {port}))
-while True:
-    c, _ = l.accept(); c.sendall(b'{id}'); c.close()"
-        );
-        exec(id, &["sh", "-c", "python3 -c \"$1\" >/dev/null 2>&1 &", "sh", &server]);
-    };
     let fetch = |at: &str, wait: bool| {
         loop {
             match std::net::TcpStream::connect((at, port)) {
@@ -2418,8 +2409,8 @@ while True:
         pbox(&["rm", "-f", &id]);
         (ok, why.contains(addr))
     });
-    serve(&none);
-    serve(&b);
+    serve_in(&none, port, &none);
+    serve_in(&b, port, &b);
     // The guest's own server answers inside; nothing of it on the host.
     let inside = exec(
         &none,
@@ -2438,7 +2429,7 @@ for at in ('127.0.0.1', '{b_at}', '172.17.0.1'):
     except OSError as e: print(type(e).__name__)"
     );
     let from_a = exec(&a, &["python3", "-c", &reach]);
-    serve(&a);
+    serve_in(&a, port, &a);
     let (at_a, at_b) = (fetch(&a_at, true), fetch(&b_at, true));
     let at_localhost = fetch("127.0.0.1", false);
     let held = |at: &str| std::net::UdpSocket::bind((at, 65535)).is_err();
@@ -2457,6 +2448,19 @@ for at in ('127.0.0.1', '{b_at}', '172.17.0.1'):
     assert_eq!((held_live, held_stopped), (true, false), "{a_at} held, then free");
 }
 
+/// A Python server in environment `env`, in the background, on `port`:
+/// it sends each connection `reply` and closes it.
+fn serve_in(env: &str, port: u16, reply: &str) {
+    let server = format!(
+        "import socket
+l = socket.create_server(('', {port}))
+while True:
+    c, _ = l.accept(); c.sendall(b'{reply}'); c.close()"
+    );
+    let background = "python3 -c \"$1\" >/dev/null 2>&1 &";
+    pbox(&["exec", env, "sh", "-c", background, "sh", &server]);
+}
+
 /// Without `--addr`, each environment gets an address of its own
 /// (127.0.81.1 and up), in its record: a server in each, on one port,
 /// answers at its own.
@@ -2472,14 +2476,7 @@ fn environments_get_addresses_of_their_own() {
     let at = envs.each_ref().map(|env| addr(env));
     assert_ne!(at[0], at[1]);
     for env in &envs {
-        let server = format!(
-            "import socket
-l = socket.create_server(('', {port}))
-while True:
-    c, _ = l.accept(); c.sendall(b'{}'); c.close()",
-            &**env
-        );
-        pbox(&["exec", env, "sh", "-c", "python3 -c \"$1\" >/dev/null 2>&1 &", "sh", &server]);
+        serve_in(env, port, env);
     }
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     let answered = at.each_ref().map(|at| {
@@ -2506,13 +2503,7 @@ while True:
 fn a_copy_whose_port_is_taken_serves_it_guest_only_and_says_why() {
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let env = Stopping::start(&["run", "-d", &pinned("python")]);
-    let server = format!(
-        "import socket
-l = socket.create_server(('', {port}))
-while True:
-    c, _ = l.accept(); c.sendall(b'guest'); c.close()"
-    );
-    pbox(&["exec", &env, "sh", "-c", "python3 -c \"$1\" >/dev/null 2>&1 &", "sh", &server]);
+    serve_in(&env, port, "guest");
     let ask = format!(
         "import socket, time
 for _ in range(200):

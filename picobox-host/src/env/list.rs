@@ -173,8 +173,7 @@ pub(crate) fn listed(path: &Path) -> Option<Status> {
         started: json["started"].as_u64()?,
         parent,
         addr: json["addr"].as_str().and_then(|addr| addr.parse().ok()),
-        // None in a record an earlier build wrote, its server still live.
-        unreachable: serde_json::from_value(json["unreachable"].clone()).unwrap_or_default(),
+        unreachable: serde_json::from_value(json["unreachable"].clone()).ok()?,
         memory,
     })
 }
