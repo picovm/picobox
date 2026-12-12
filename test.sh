@@ -1,13 +1,14 @@
 #!/bin/sh
 # Everything that must pass before a push: formatting, lints, and the
-# tests by tier (`./test.sh <tier>` for one; all by default):
+# tests by tier (`./test.sh <tier>` for one; all but host by default):
 #   unit      beside the code (in release and in debug), and the repo's checks
 #   syscalls  our test programs (tests/syscalls/programs) in the VM against what
 #             they give natively, kept in tests/syscalls/expected (in release
 #             and in debug, for overflow and UB checks)
 #   host      checks those files are still the host's, the programs run
-#             natively: before a push that touches them (PBOX_BLESS=1 rewrites
-#             the files; a new program's, an empty one, first)
+#             natively: only when asked for, before a push that touches them
+#             (PBOX_BLESS=1 rewrites the files; a new program's, an empty
+#             one, first)
 #   commands  base images' commands (tests/commands/commands.json)
 #   apps      applications (tests/apps/apps.json)
 #   features  pbox's own: images' files and layers, live environments, forks,
@@ -39,6 +40,7 @@ export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="timeout 300 $PWD/tests/data
 tier=${1:-all}
 on() { [ "$tier" = all ] || [ "$tier" = "$1" ]; }
 logs=target/tmp/test
+clippy=${CARGO_TARGET_DIR:-target}/clippy
 rm -rf $logs
 mkdir -p $logs
 cargo fmt --all --check
@@ -95,10 +97,10 @@ trap 'exit 143' TERM
 # kernel and the test programs build for bare metal (x86_64-unknown-none),
 # which one cargo can't give some crates and not others. (The first builds
 # them too, as artifact dependencies, through clippy's driver: a kernel
-# and test programs of its own, in target/clippy.)
+# and test programs of its own, in the target directory's clippy/.)
 lints() {
-	cargo clippy --target-dir target/clippy --release --all-targets -- -D warnings &&
-		cargo clippy --target-dir target/clippy -p picobox-kernel -p picobox-syscall-programs \
+	cargo clippy --target-dir "$clippy" --release --all-targets -- -D warnings &&
+		cargo clippy --target-dir "$clippy" -p picobox-kernel -p picobox-syscall-programs \
 			--target x86_64-unknown-none -- -D warnings
 }
 job clippy lints
@@ -112,7 +114,7 @@ if on syscalls; then
 	job syscalls cargo test --release --test syscalls
 	job syscalls-debug cargo test --test syscalls
 fi
-if on host; then
+if [ "$tier" = host ]; then
 	job host cargo test --release --test syscalls -- --ignored expected_is_the_hosts
 fi
 for t in commands apps; do
