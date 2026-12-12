@@ -247,7 +247,7 @@ as RAM's are, holders less one, the image one holder of each of its
 pages for good (its file's, until copied): so no count is written, at
 boot or when its inode is made (the host gave every count zero). A write
 to one that is mapped copies the page (a private mapping's) or, in a
-shared mapping, copies its file up if it isn't yet and maps the copy's
+shared mapping, copies its file to RAM if it isn't yet and maps the copy's
 page; `frame::in_image` tells which. A file's copy, its pages
 past it, or a new file's, are RAM's (`fs::Inode::page_for_write`), so `-m` bounds
 programs and files together, as Docker's memory cgroup counts tmpfs and

@@ -8,7 +8,7 @@
 //! when nothing holds it, and makes it again). With `frames` (in
 //! the VM only), the frames that reading one opened to write, a truncate,
 //! and a write after `mprotect` take; with `full` (in the VM only), a write
-//! through a shared mapping that can't copy the file up, RAM full.
+//! through a shared mapping that can't copy the file to RAM, RAM full.
 
 #![no_std]
 #![no_main]

@@ -352,8 +352,8 @@ print(z - free(), held)";
 }
 
 /// A file from the image deleted while open, then written through its fd
-/// (copied up) and closed, is freed with its frames: the change after its
-/// last name went once made it upper, held by its slot in the table of inodes,
+/// (copied to RAM) and closed, is freed with its frames: the change after its
+/// last name went once pinned it, held by its slot in the table of inodes,
 /// with nothing left to let it go. Prints the KiB lost, then what the
 /// write took while open (which shows the measure sees it).
 #[test]

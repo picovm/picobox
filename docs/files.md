@@ -41,7 +41,7 @@ page of a mapping of the same file not touched yet, whose fault borrows
 the inode. An `Inode` is Linux's in-memory inode; its `Dinode` is the
 image's on-disk record. Its body (`fs::Body`) holds what its type needs
 (a file's pages, a symlink's target, a directory's names, a FIFO's pipe,
-a terminal); the mode holds the type (`from_lower` takes the kind from
+a terminal); the mode holds the type (`from_image` takes the kind from
 it). A Unix socket's name (bind's) is `Body::Socket`, holding its
 socket weakly: a connect follows the name wherever it goes (renamed,
 linked), a closed socket's name is a dead link (ECONNREFUSED, as
@@ -52,8 +52,8 @@ table of distinct (mode, uid, gid), below), link count, time, and size (a
 file's or a symlink's length, a directory's count of children in the
 metadata, which stay as the metadata has them: none for a directory the
 program made), so stat reads one `Stat` whatever made it (`file::stat`).
-The rest of a dinode is the body's where it needs it: a lower file's
-first page in the image (`Pages::Lower`), a directory's first child
+The rest of a dinode is the body's where it needs it: a file's
+first page in the image while its pages are there (`Pages::Image`), a directory's first child
 dirent (`Dir`), a device's number (`Body::Dev`; a terminal's comes
 from its pty, `pty::rdev`). A dinode's `parent` stays in the metadata: an
 inode's parent is its `Name` (below), and a directory nobody holds is as
@@ -63,12 +63,12 @@ names), so its `..`, and the inode made for it, read its dinode's
 metadata, its parent the directory its name was found in. The `Dinode` is 32 bytes (its `Stat`, `off`, `parent`), 128 a page: its mode, uid, and gid
 are one `u32`, a place in a table of each distinct (mode, uid, gid), as
 an image has few (12 to 40 in the 64 on the test host: `images.md`; metadata -10 to
--11%). One table for the lower and the upper (`fs::Fs.perms`): the
+-11%). One table for the image's and the run's (`fs::Fs.perms`): the
 metadata's triples first, copied at boot, then each one a chmod, chown,
 or new inode makes that isn't there, appended (`fs::perm_index`, a scan;
-`Inode::perm`, `set_perm`), so a lower dinode and an upper one are one
-type. A walk takes an unheld lower name's type from its dirent
-(`Found::Lower`'s `ty`; a parent's is a directory), not through its
+`Inode::perm`, `set_perm`), so an image dinode and a changed one are one
+type. A walk takes an unheld image name's type from its dirent
+(`Found::Image`'s `ty`; a parent's is a directory), not through its
 record and the table: that read cost startup +0.86% and rm conda
 +1.80%. A
 64-byte one, with the runtime fields an inode needs (holders, a delta's
@@ -167,11 +167,11 @@ clearing the slot, and the next lookup makes it again from its dinode.
 A directory none holds is freed so too, unless it has changed. A
 file at its first change from the image, and a directory at its (a name
 added or removed, its time: `name_it` and `unname` go through
-`change`), is held by its slot too (`Inode::make_upper`), until its last name goes (a directory, its
-one name): a change goes through one of two places, `copy_up` for its
+`change`), is held by its slot too (`Inode::pin`), until its last name goes (a directory, its
+one name): a change goes through one of two places, `copy_to_ram` for its
 data and `fs::change` for its stat (mode, ids, time, count of names),
 and in a debug build an inode freed unkept that differs from the image's
-(its stat, pages copied up, or a directory's changed names) panics, so
+(its stat, pages copied to RAM, or a directory's changed names) panics, so
 a path that forgot is caught. The last 16 image directories made are held
 a while (`fs::Lookup.recent`): fts (rm -rf, find) opens each directory it reads
 twice, closing the first fd before the second, and each was made twice
@@ -216,7 +216,7 @@ layer over every image's (`import::ours`, `images.md`), its /dev and
 /proc opaque, so an image's own names there are hidden, as docker's
 mounts hide them: boot names nothing. A device is an inode of type
 `S_IFCHR`, its number in its dinode's `off` (stat's `st_rdev`), which
-`from_lower` makes a device inode (`Body::Dev`) whose reads that number chooses
+`from_image` makes a device inode (`Body::Dev`) whose reads that number chooses
 (`pseudo::dev_read`). Boot only reads /proc's and /proc/self's inode
 numbers from the metadata (`pseudo::init_proc`). Our init is there too,
 `/pbox-init` (`running.md`): `ls -l` shows it 32,768 bytes, its ELF
@@ -479,7 +479,7 @@ rebuilt nothing; nanoseconds because virtual time moves slowly (a
 session can sit within one second), and build tools compare to the
 nanosecond. A file's blocks are counted from its size, in 4 KiB as a disk
 allocates them, holes too (a symlink, none), so `ls -l`'s total is as docker's. `statx` is
-`stat` in its form, and marks an image inode never made upper (`Found::unchanged`)
+`stat` in its form, and marks an image inode not changed (`Found::unchanged`)
 with `STATX_ATTR_NODUMP`, the mark init's `dump --changed` reads
 for `pbox image` (`running.md`). `fchdir` is as Linux's, and `close_range` closes
 (its flags aren't there). `chown` and `chmod` (and `fchmodat2`, which
@@ -702,35 +702,41 @@ dead entry out, so a set never waited on doesn't keep them; any other
 quadratic (Python's 500 pipes and their 1,000 registrations took 21.0M
 guest instructions, 9.3M after).
 
-## Lower and upper
+## In the image and in RAM
 
-The shape the layers keep: an upper layer over the lower one.
+Where each part of a file lives: in the image, read in place, until a
+change copies it to RAM.
 
 ### Inodes
 
-Every inode is its lower part
-plus an upper delta, whatever its kind. The lower part is what the
-metadata's `Dinode` names by `off` and `size` (a file's extent, a
-directory's range of dirents, a symlink's target), empty for an inode
-the run made; the delta is a file's own copy (a lower file is copied
-whole on its first change: it is then all upper), a directory's changed
-names, a symlink's new target. An inode is one `Inode`, and names are only
-entries: a hard link is two entries naming one inode, a rename moves an
-entry. The lower layer keeps two invariants the kernel's speed rests
-on, and one that copy-up and checkpoints rest on:
+Every inode is what the image has of it plus what the run changed,
+whatever its kind:
 
-- **L1. A lower file is one extent** (`off` and a length): page i is
+| Kind | In the image | What copies it | In RAM |
+|---|---|---|---|
+| a file's data | its extent, by the `Dinode`'s `off` and `size` (`Pages::Image`) | its first change, a write, a truncate, or a write to a shared mapping (`Inode::copy_to_ram`) | its pages, copied at once (a truncate's, those it keeps: `Pages::Ram`) |
+| a directory's names | its range of dirents | a name added or removed | a flag byte per image name removed, and a map of the names added |
+| a symlink's target | its target in the names | never: a new target is a new symlink | a new symlink's target |
+| its `Stat` | the dinode's, copied whole into the `Inode` as it is made | its first change: a chmod, chown, time, or count of names (`fs::change`), a write's or truncate's size and time (`copy_to_ram`); both pin it | the `Inode`'s, kept from then on |
+
+An inode the run made has nothing in the image. An inode is one
+`Inode`, and names are only entries: a hard link is two entries naming
+one inode, a rename moves an entry. The image keeps two invariants the
+kernel's speed rests on, and one that the copy to RAM and checkpoints
+rest on:
+
+- **L1. A file in the image is one extent** (`off` and a length): page i is
   arithmetic, no lookup.
-- **L2. A lower page is a mapping page** (each file from a page
+- **L2. An image page is a mapping page** (each file from a page
   boundary): mmap maps it in place, and reading it copies nothing.
-- **I1. The lower layer is never written** (built): the guest copies a
-  lower file whole on its first change (copy-up, as overlayfs does, but
+- **I1. The image is never written** (built): the guest copies a
+  file whole to RAM on its first change (as overlayfs's copy-up does, but
   at the change, not the open: an `O_RDWR` open that never writes
   copies nothing), and the host maps the image
-  read-only, so all a run changed is in the deltas, none of it hidden in
+  read-only, so all a run changed is in RAM, none of it hidden in
   the host's copies, and a stray write ends the run (`vmm.md`). A file's
-  data is its lower extent or its upper pages, never a mix: no
-  truncation floor (a truncate to 0 is an empty upper file), and a
+  data is its extent in the image or its pages in RAM, never a mix: no
+  truncation floor (a truncate to 0 is an empty file in RAM), and a
   mapping made before the copy keeps the old pages (a `MAP_SHARED`
   one those it mapped, a private one all of them), as overlayfs's does
   (a known difference from Linux).
@@ -741,17 +747,17 @@ Three kinds of state, by where they live:
 
 | | What | In a commit | In a checkpoint |
 |---|---|---|---|
-| **Lower** | in the image and never changed: an inode's number and type (chmod can't change `S_IFMT`, so a lower dirent's `ty` holds while it is visible), a file's extent, a symlink's target (a new target is a new symlink, so symlinks are never copied), a lower directory's first parent | no | no |
-| **Upper** | the run's file-system content, copied up from the lower or created: the 32-byte record's `Stat` copied once, whole (its perm, nlink, mtime, size), a file's contents copied up whole, a directory's names as a delta (a flag byte per lower name removed, and a map of the names added), new inodes and their data | yes | yes |
+| **In the image** | never changed: an inode's number and type (chmod can't change `S_IFMT`, so an image dirent's `ty` holds while it is visible), a file's extent, a symlink's target (a new target is a new symlink, so symlinks are never copied), an image directory's first parent | no | no |
+| **In RAM** | the run's file-system content, copied from the image or created: the 32-byte record's `Stat` copied once, whole (its perm, nlink, mtime, size), a file's contents copied whole, a directory's names as a delta (a flag byte per image name removed, and a map of the names added), new inodes and their data | yes | yes |
 | **Runtime** | running processes' state: an in-memory inode's count of holders (which decides its life), opens, mappings, cwd and root, deleted-but-open; open files (position, flags, cursor); fd tables; pipes, sockets, eventfd, epoll, special files' objects; frames and mappings; caches (`/proc`, `fs::Lookup`, `fs::Fs.inodes`) | no | yes |
 
 ### An inode's place and name
 
-An in-memory inode must exist when its file has upper state or is
+An in-memory inode must exist when its file has state in RAM or is
 held, and may exist as a cache (one of the last 16 directories made). Its place's parent is exact for a directory (its one parent: `..`,
 getcwd, rename's loop check); for a file it is the directory it was made
 in, first looked up in (an image file's), or last linked or renamed
-into (`fs::name_it`, which gives every name, its dirent then 0, and `from_lower`),
+into (`fs::name_it`, which gives every name, its dirent then 0, and `from_image`),
 and unlink leaves it, used only to print an open or mapped file's path (a known difference from Linux:
 a hard-linked file may print by another of its names, or as deleted
 once that directory's name for it is gone though another names it). A
@@ -781,18 +787,18 @@ the program's name alone; a string made at each open instead cost grep
 
 ### Directories
 
-A directory is its lower range plus a delta in two parts: a flag byte
-per lower name removed, and an ordered map of the names added, asked
-before the lower range (an image name there is one removed and named
+A directory is its range in the image plus a delta in two parts: a flag byte
+per image name removed, and an ordered map of the names added, asked
+before the image's range (an image name there is one removed and named
 again). The measurement chose it over one ordered map from a name to a
 inode or a whiteout, a layer's directory exactly, which costs more on
 real commands for fewer lines. An opaque directory stores nothing: rmdir then mkdir names
-a new inode whose lower range is empty. What is shared between the
-layers is the `Stat` (the record's perm, nlink, mtime, and size) and the meaning of a
-directory and of a file's data, not the containers: the lower one is
-packed and sorted, read in place; the upper takes inserts, removals, and renames. A layer written
-from the upper (not built: `pbox image` dumps the guest's files instead) would derive what it needs at the walk:
+a new inode whose range in the image is empty. What is shared between the
+image and RAM is the `Stat` (the record's perm, nlink, mtime, and size) and the meaning of a
+directory and of a file's data, not the containers: the image's is
+packed and sorted, read in place; the one in RAM takes inserts, removals, and renames. A layer written
+from what is in RAM (not built: `pbox image` dumps the guest's files instead) would derive what it needs at the walk:
 two entries to one inode are a hard link (the builder already keeps
-node to inode), and an entry naming a lower-backed inode elsewhere (a
-lower file renamed or linked) is copied up. A checkpoint needs none of
+node to inode), and an entry naming an inode still the image's elsewhere (an
+image file renamed or linked) is copied to RAM. A checkpoint needs none of
 it: it is memory, and after I1 RAM's frames alone.

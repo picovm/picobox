@@ -172,7 +172,7 @@ pub fn in_image(frame: u64) -> bool {
     frame >= LAYERS
 }
 
-/// Page `index` in the image of a lower file whose pages start at `first`.
+/// Page `index` of a file still the image's, whose pages start at `first`.
 pub fn image_page(first: u32, index: u64) -> u64 {
     LAYERS + (first as u64 + index) * PAGE
 }

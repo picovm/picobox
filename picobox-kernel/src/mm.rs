@@ -62,7 +62,7 @@ pub enum Map {
 
 impl Map {
     pub fn private(inode: InodeRef, offset: u64) -> Map {
-        let extent = inode.borrow().lower_extent();
+        let extent = inode.borrow().image_extent();
         Map::Private { inode, offset, extent }
     }
 
@@ -473,7 +473,7 @@ fn page_end(addr: u64, len: u64) -> Result<u64> {
 
 /// The protection for a mapped frame: one mapped more than once stays
 /// read-only, so a write copies it first, unless the mapping is shared;
-/// one of the image's always (a shared mapping's write copies its file up).
+/// one of the image's always (a shared mapping's write copies its file to RAM).
 fn page_prot(v: &Vma, frame: u64) -> u32 {
     let read_only = frame::in_image(frame) || (!v.map.is_shared() && frame::held_elsewhere(frame));
     if read_only { v.prot & !PROT_WRITE } else { v.prot }
@@ -500,7 +500,7 @@ pub fn page_fault(addr: u64, write: bool) -> Result<()> {
         // Already mapped, so a write to a read-only page: copy-on-write
         // (after fork, or from the image), or a page to make writable (a
         // shared mapping's, or one no longer shared), but a shared
-        // mapping's page of the image, whose file is copied up below.
+        // mapping's page of the image, whose file is copied to RAM below.
         if !write {
             return Err(SIGSEGV);
         }
@@ -515,7 +515,7 @@ pub fn page_fault(addr: u64, write: bool) -> Result<()> {
             paging::set_entry(e, page, frame, v.prot);
             return Ok(());
         }
-        // Unmapped as it is let go, so that a copy-up that fails (SIGBUS)
+        // Unmapped as it is let go, so that a copy to RAM that fails (SIGBUS)
         // leaves no entry to the page.
         paging::clear_entry(e, page);
         frame::release(frame);
@@ -542,9 +542,9 @@ pub fn page_fault(addr: u64, write: bool) -> Result<()> {
         let held = inode.page(index);
         let in_image = held.is_some_and(frame::in_image);
         // A shared mapping maps the file's own pages, but a read of one in
-        // the image (a lower file's, never written) maps it read-only, as a
-        // private one does: a write then copies the file up (I1), as a read
-        // past a lower file's end does (SIGBUS on Linux).
+        // the image (never written) maps it read-only, as a private one
+        // does: a write then copies the file to RAM (I1), as a read past
+        // such a file's end does (SIGBUS on Linux).
         if v.map.is_shared() && (write || !in_image) {
             // None where RAM can't hold it (a page far past the file's end,
             // or RAM full): the process's SIGBUS, as Linux's past the end,
@@ -556,7 +556,7 @@ pub fn page_fault(addr: u64, write: bool) -> Result<()> {
             // A private read of a hole: the file's page, made now and
             // mapped in place, so a later write through a shared mapping
             // shows here, as on Linux (Wine's session memory). A file in
-            // the image has every page, so this copies nothing up.
+            // the image has every page, so this copies nothing to RAM.
             inode.page_for_write(index).ok_or(SIGBUS)?;
         } else if write || held.is_none() {
             let frame = page_frame(true)?;
@@ -567,8 +567,8 @@ pub fn page_fault(addr: u64, write: bool) -> Result<()> {
         // A read maps the file's page in place, with those around it the
         // file has, not mapped yet, read-only: a write faults, and copies
         // the page or, in a shared mapping, makes it writable, or copies a
-        // lower file up (above). LMbench's lat_pagefault reads a shared
-        // mapping.
+        // file still the image's to RAM (above). LMbench's lat_pagefault
+        // reads a shared mapping.
         if !write {
             map_around(leaf, page, v, *offset, inode.pages());
         }

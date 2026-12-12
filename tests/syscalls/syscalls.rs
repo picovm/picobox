@@ -1107,11 +1107,11 @@ fn copyup() {
 }
 
 /// copyup.rs's `full`: a write through a shared mapping to a page of the
-/// image, RAM too full to copy its file up, is the writer's SIGBUS, and
+/// image, RAM too full to copy its file there, is the writer's SIGBUS, and
 /// the image's page isn't freed with it (once it was, and then written
 /// over by the next to use RAM).
 #[test]
-fn a_copy_up_that_fails_keeps_the_image() {
+fn a_copy_to_ram_that_fails_keeps_the_image() {
     let out = vm(image_named(&program("copyup"), "copyup-full"), &["/prog", "full"]);
     assert_eq!(out.exit, Exit::Code(0), "{out:?}");
     assert_eq!(out.output, "written with RAM full: status 0x7\nthen read: Ok(\"xxxx\")\n");

@@ -657,7 +657,7 @@ pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
     // Going on where it was; else from the start, to the position sought.
     let mut last = last_name.take();
     let skip = if last.is_some() { 0 } else { pos.saturating_sub(DOTS) as usize };
-    let mut rest = names.list(n.lower_dirents(), last.as_deref()).skip(skip);
+    let mut rest = names.list(n.image_dirents(), last.as_deref()).skip(skip);
     let mut used = 0;
     let mut given = None;
     let full = loop {
@@ -779,7 +779,7 @@ fn found_at_flags(dirfd: u64, path: u64, flags: u64) -> Result<Found> {
 fn stat_found(found: &Found) -> stat {
     match *found {
         Found::Inode(ref inode) => stat_of(inode),
-        Found::Lower { ino, .. } => {
+        Found::Image { ino, .. } => {
             let dinode = fs::dinode(ino);
             stat(found.ino(), &dinode.stat, dinode.off)
         }
