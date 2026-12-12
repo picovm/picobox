@@ -98,8 +98,7 @@ pub fn map_new(pml4: u64, addr: u64, frame: u64, prot: u32) -> bool {
 /// Map the `count` pages from `addr` in the kernel's half, for the kernel
 /// alone, each to the frame `frame` gives: in the boot page tables, whose
 /// top level every new address space copies. A table's entries are filled
-/// in a run (the heap's first 1,024 pages, one walk each, were 10% of a
-/// boot's instructions).
+/// in a run, not one walk per page: a big allocation maps many pages.
 pub fn map_kernel(addr: u64, count: u64, frame: &mut dyn FnMut() -> u64) {
     let mut leaf = 0;
     for page in (addr..).step_by(1 << PAGE_SHIFT).take(count as usize) {

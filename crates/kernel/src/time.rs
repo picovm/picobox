@@ -7,7 +7,6 @@
 use crate::{Global, Result, user};
 use linux_raw_sys::general::*;
 
-/// Nanoseconds in a second.
 pub const SEC: u64 = 1_000_000_000;
 
 /// Time since boot: it advances 1 µs per read, so loops waiting
@@ -107,27 +106,27 @@ fn offset(clock: u32) -> u64 {
 
 pub fn clock_gettime(clock: u64, ts: u64) -> Result<u64> {
     let ns = read_clock() + offset(clock as u32);
-    user::write_u64s(ts, &[ns / SEC, ns % SEC])?;
+    user::write_unless_null(ts, &[ns / SEC, ns % SEC])?;
     Ok(0)
 }
 
 /// No vDSO, so glibc asks the kernel.
 pub fn gettimeofday(tv: u64) -> Result<u64> {
     let us = realtime_ns() as u64 / 1000;
-    user::write_u64s(tv, &[us / 1_000_000, us % 1_000_000])?;
+    user::write_unless_null(tv, &[us / 1_000_000, us % 1_000_000])?;
     Ok(0)
 }
 
 /// No vDSO, so glibc's time() asks the kernel too.
 pub fn time(t: u64) -> Result<u64> {
     let secs = realtime_ns() as u64 / SEC;
-    user::write_u64s(t, &[secs])?;
+    user::write_unless_null(t, &secs)?;
     Ok(secs)
 }
 
 /// Every clock reads to the nanosecond.
 pub fn clock_getres(res: u64) -> Result<u64> {
-    user::write_u64s(res, &[0, 1])?;
+    user::write_unless_null(res, &[0, 1])?;
     Ok(0)
 }
 

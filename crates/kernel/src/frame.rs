@@ -83,8 +83,8 @@ impl Pool {
         if to == self.released {
             return;
         }
-        // The addresses as they are in memory (little-endian u64s): a copy
-        // could run out, after a process of GBs ended.
+        // The addresses as they are in memory (little-endian u64s), not a
+        // copy: after a process of GBs ends, that would be MBs of heap.
         let frames = &self.free[self.released..to];
         let bytes =
             unsafe { core::slice::from_raw_parts(frames.as_ptr().cast::<u8>(), frames.len() * 8) };
@@ -172,7 +172,6 @@ pub fn out_of_memory() -> ! {
     crate::vmm::exit(128 + linux_raw_sys::general::SIGKILL as u64)
 }
 
-/// A frame's bytes.
 pub fn bytes(frame: u64) -> &'static mut [u8] {
     unsafe { core::slice::from_raw_parts_mut(phys(frame), PAGE as usize) }
 }

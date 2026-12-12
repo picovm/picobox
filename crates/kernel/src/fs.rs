@@ -435,7 +435,6 @@ pub fn mkdir_p(path: &[u8], mode: u32) -> NodeRef {
     dir
 }
 
-/// Add a new node named `name` to `dir`.
 pub fn insert(dir: &NodeRef, name: &[u8], mode: u32, kind: Kind) -> Result<NodeRef> {
     let mut entries = entries(dir)?;
     if entries.contains_key(name) {

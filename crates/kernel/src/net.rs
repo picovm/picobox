@@ -1,6 +1,6 @@
 //! Sockets. The guest has no network stack: an internet socket is a host
 //! socket the VMM holds, and the host's TCP/IP does the protocol
-//! (`host.rs`). A stream's connection to a listener at the guest's own
+//! (`net/host.rs`). A stream's connection to a listener at the guest's own
 //! address stays inside it, as a container's localhost does, and so do
 //! Unix sockets and socketpairs (`local.rs`): each such connection is a
 //! pair of pipes.

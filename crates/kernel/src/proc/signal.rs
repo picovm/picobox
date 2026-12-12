@@ -105,7 +105,7 @@ pub fn rt_sigprocmask(how: u64, set: u64, old: u64) -> Result<u64> {
             _ => return Err(EINVAL),
         } & !UNBLOCKABLE;
     }
-    user::write_u64s(old, &[mask])?;
+    user::write_unless_null(old, &mask)?;
     Ok(0)
 }
 
@@ -384,7 +384,7 @@ pub fn setitimer(which: u64, new: u64, old: u64) -> Result<u64> {
     }
     // struct itimerval: the interval, then the value, as timevals.
     let left = timer();
-    user::write_u64s(old, &[0, 0, left / SEC, left % SEC / 1000])?;
+    user::write_unless_null(old, &[0, 0, left / SEC, left % SEC / 1000])?;
     if new != 0 {
         let [is, ius, vs, vus]: [u64; 4] = user::read_struct(new)?;
         if is != 0 || ius != 0 {
@@ -411,7 +411,7 @@ pub fn sigtimedwait(set: u64, info: u64, timeout: u64) -> Result<u64> {
     if let Some(t) = threads_of(process().pid).find(|t| t.pending & set != 0) {
         let sig = (t.pending & set).trailing_zeros() + 1;
         t.pending &= !bit(sig);
-        user::write_u64s(info, &[sig as u64, 0, 0, 0])?; // si_signo; si_code SI_USER
+        user::write_unless_null(info, &[sig as u64, 0, 0, 0])?; // si_signo; si_code SI_USER
         return Ok(sig as u64);
     }
     wait_until(time::timeout(timeout)?)?;
