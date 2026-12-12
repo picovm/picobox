@@ -459,20 +459,25 @@ fn an_environment_drops_inherited_fds() {
     use std::os::fd::AsRawFd;
     use std::os::unix::process::CommandExt;
     let lock = concat!(env!("CARGO_TARGET_TMPDIR"), "/inherited.lock");
-    let flock = |file: &std::fs::File| unsafe {
-        libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) == 0
-    };
-    let held = std::fs::File::create(lock).unwrap();
-    assert!(flock(&held));
+    std::fs::File::create(lock).unwrap();
     let id = format!("inherited-{}", std::process::id());
     let mut run = nook_command();
     run.args(["run", "-d", "--name", &id, &pinned("busybox")]);
-    let fd = held.as_raw_fd();
-    // dup2 clears close-on-exec, so nook inherits fd 10.
-    unsafe { run.pre_exec(move || Ok(_ = libc::dup2(fd, 10))) };
+    // Opened and locked in nook's process alone: a copy of it in a test
+    // running beside this one (forked, not yet exec'd) would hold it too.
+    let path = std::ffi::CString::new(lock).unwrap();
+    let take = move || unsafe {
+        let fd = libc::open(path.as_ptr(), libc::O_RDONLY);
+        let locked = libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) == 0;
+        match locked && libc::dup2(fd, 10) == 10 {
+            true => Ok(()),
+            false => Err(io::Error::last_os_error()),
+        }
+    };
+    unsafe { run.pre_exec(take) };
     assert!(run.output().unwrap().status.success());
-    drop(held);
-    let free = flock(&std::fs::File::open(lock).unwrap());
+    let file = std::fs::File::open(lock).unwrap();
+    let free = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
     nook(&["stop", &id]);
     assert!(free, "the environment holds the caller's lock");
 }
