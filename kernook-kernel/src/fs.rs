@@ -503,7 +503,7 @@ impl Inode {
                 return None;
             }
             let copy = |index| {
-                let frame = frame::alloc_to_overwrite();
+                let frame = frame::alloc_to_overwrite(frame::Pool::Files);
                 frame::bytes(frame).copy_from_slice(frame::bytes(image_page(first, index)));
                 frame
             };
@@ -558,7 +558,7 @@ impl Inode {
             if frame::free_bytes() == 0 {
                 return None;
             }
-            frames[index] = frame::alloc();
+            frames[index] = frame::alloc(frame::Pool::Files);
         }
         Some(frames[index])
     }

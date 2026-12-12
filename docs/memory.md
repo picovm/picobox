@@ -33,11 +33,21 @@ The first 2 MiB hold the boot page tables, the kernel and its stack, the
 boot block, and `HYPERCALL_BUF_ADDR`. The kernel gets 512 KiB, which the host checks
 as it builds (an assert on `KERNEL`; an unoptimized kernel would outgrow it,
 so debug builds compile it with `opt-level = 1`). The rest is one pool.
-First come each frame's count and the list of free frames, each with
-room for all of RAM, and the table of the image's inodes (`fs::INODES`),
-then the kernel heap's frames, growing up; page frames for programs and page tables are
-handed out from the top of RAM down (RAM's size comes in the boot block:
-2 GiB, or `nook run -m`). The kernel heap holds the file tree (but not
+First come each frame's count and the free lists, each with room for
+all of RAM, and the table of the image's inodes (`fs::INODES`), then
+files' pages and the kernel heap's frames (and the kernel's own page
+tables), growing up; programs' pages and their page tables are handed
+out from the top of RAM down (RAM's size comes in the boot block: 2 GiB,
+or `nook run -m`). The caller says which (`frame::Pool`). Files' pages,
+not the heap, are what kept 2 MiB pages from going back: the files a
+step writes outlive the programs that wrote them, and from the same end
+they sat among the programs' freed pages (a trace; held after
+SWE-bench django-16493's patch and tests, 94 MB, now 23). Each end has
+its free list, reused last freed first (two stacks in one buffer, the
+bottom's from its start, the top's from its end, so neither runs out of
+room); a freed frame goes to its end's (one compare, with the lowest
+frame handed out from the top), and an end takes the other's freed
+frames only once the two ends meet. The kernel heap holds the file tree (but not
 files' data, which is in frames). Every allocation comes from a free list
 for its size class (powers of two from 16 bytes), so its cost doesn't
 move with the order of earlier ones, as first fit's did
@@ -49,7 +59,7 @@ pages mapped at the heap's own place in the kernel's half, as many as
 its class, and they stay mapped when it is freed, so a block reused needs
 no mapping (unmapping them at each free cost rm conda 0.8%: a
 directory's listing copies its names past 4 KiB). Either way a page of
-it can be any frame: freed ones first, as programs' are, else the next
+it is a frame of the bottom's: freed ones first, else the next
 from the bottom (grown straight from physical memory, the heap could take
 only frames never handed out, and after a program of 110 MiB ended in 128
 MiB the kernel ran out with most of RAM free). It keeps what it was
@@ -85,7 +95,7 @@ release speed. the benchmark harness replays a trace through candidate frame
 allocators and heaps, today's handing out the very frames the trace shows
 (the measurements have the tables).
 
-The counts and the free list are outside the heap, since the heap counts
+The counts and the free lists are outside the heap, since the heap counts
 the frames it takes and takes freed ones; they are reached through the
 direct map, so boot maps nothing for them (on the heap, mapping the
 list's pages cost startup 4% in guest instructions). They have room for
@@ -159,8 +169,8 @@ What a larger `-m` does cost is the limit: past the host's memory over
 the environments running at once (62 GB here, four 16 GiB ones), the
 host's OOM killer, not the guest's, ends a run that grows.
 
-Never used frames need no zeroing, and freed ones are reused first, so
-the same run gets the same addresses. They carry a reference count,
+Never used frames need no zeroing, and each end's freed ones are reused
+first, so the same run gets the same addresses. They carry a reference count,
 since fork shares them (its holders less one: "The image's frames"
 says why): 32 bits, as one page mapped 65,536 times wrapped a
 16-bit one, which then freed it while mapped.
@@ -186,7 +196,7 @@ conversion gives every file pages of its own, which a file from the
 image is until its first change copies it whole into RAM's frames
 (`fs::Pages`: a write, a write to a shared mapping, or a truncate, which
 copies only what it keeps, so `> file` copies nothing), and they are
-never freed, so the free list holds RAM's frames alone. They are counted
+never freed, so the free lists hold RAM's frames alone. They are counted
 as RAM's are, holders less one, the image one holder of each of its
 pages for good (its file's, until copied): so no count is written, at
 boot or when its inode is made (the host gave every count zero). A write
@@ -243,8 +253,8 @@ left it. A run whose stdin is a terminal or a file
 in a WAIT, so it never gives back: left idle it keeps its memory
 (`nook run -d` for a long-lived one; a known gap). The kernel sends the pages (RELEASE, a
 call of its own, `hypercall::give_back`: a list of 2 MiB pages' addresses,
-found by counting each page's free frames in the free list's unused
-room; the free list itself, and what is allocated from it, stay as they
+found by counting each page's free frames in the room between the two
+free lists; the lists themselves, and what is allocated from them, stay as they
 were, and nothing comes from the heap, since which frames the heap gets
 moves its blocks' addresses, on which a journal must not depend (the
 kernel showed them, in wait keys and pipes' numbers, until both were
@@ -257,9 +267,10 @@ reuses (but copy-on-write's copy, which overwrites it whole:
 `frame::alloc_to_overwrite`), which keeps runs the same either way. So
 an environment holds what it uses and the rest of the 2 MiB pages that
 holds, not the most it ever used (the tests' `resident` counts what the
-host can't take back: resident less `LazyFree`). Page tables and files'
-pages are taken from the same end as programs' pages, so a long-lived
-file's pages keep partial the 2 MiB pages they are in (pip's). Asking for memory needs no request: the host gives a
+host can't take back: resident less `LazyFree`). Files' pages are at the
+other end from programs', so a long-lived file keeps no program's 2 MiB
+page partial (`resident.rs`'s `a_file_written_beside_a_program_keeps_none_of_its_memory`;
+pip's did). Asking for memory needs no request: the host gives a
 page the first time the guest touches it.
 
 ## Virtual memory (`mm.rs`, `paging.rs`)

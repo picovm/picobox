@@ -1,22 +1,22 @@
-//! Physical memory: RAM, then the image, one pool of frames for the kernel
-//! heap, programs, and files:
+//! Physical memory: RAM, then the image, frames for the kernel heap,
+//! programs, and files from RAM's two ends:
 //!
 //! ```text
 //! 0 .. FRAME_LISTS  boot page tables, the kernel and its stack, the boot block
-//! FRAME_LISTS ..    each frame's count, the free list, the image's inodes
-//!                   (`fs::INODES`), then the kernel heap's frames, growing up
-//!          .. RAM   page frames for programs, page tables, and files' copies
-//!                   and new pages, growing down
+//! FRAME_LISTS ..    each frame's count, the free lists, the image's inodes
+//!                   (`fs::INODES`), then files' and the heap's frames, growing up
+//!          .. RAM   programs' pages and page tables, growing down
 //! RAM .. END        the image: its files' pages, never written
 //! ```
 //!
-//! The heap's pages are any free frames, its large blocks mapped at HEAP_VIRT.
-//! Frames are counted (fork shares them), freed ones are reused first, and
+//! Files' pages outlive the programs that wrote them, so they are kept
+//! apart, and what a step frees leaves whole 2 MiB pages to give back
+//! The heap's large blocks are mapped at HEAP_VIRT. Frames are
+//! counted (fork shares them), each end's freed ones reused first, and
 //! they go back to the host while the program waits for input
 //! (`give_back`). docs/memory.md says why each is so.
 
 use crate::{Global, paging, phys};
-use alloc::vec::Vec;
 use core::alloc::{GlobalAlloc, Layout};
 use core::ptr;
 use core::slice;
@@ -26,16 +26,31 @@ pub const PAGE: u64 = kernook_abi::PAGE_SIZE;
 
 // ## Frames
 
-/// The lowest frame handed out from the top so far.
+/// What a frame is for, which says its end of RAM.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Pool {
+    /// A program's pages and its page tables, which go with them: the top.
+    Programs,
+    /// Files' pages, and the heap's (which it never frees): the bottom.
+    Files,
+    Heap,
+}
+
+/// The two ends, each frame's list.
+const BOTTOM: usize = 0;
+const TOP: usize = 1;
+
+/// The lowest frame handed out from the top so far: those past it are
+/// the top's.
 static UNUSED_END: Global<u64> = Global::new(0);
-/// The heap's next frame from the bottom: from it up to UNUSED_END, frames
+/// The next frame from the bottom: from it up to UNUSED_END, frames
 /// never were handed out.
 static UNUSED_START: Global<u64> = Global::new(0);
 /// RAM's size, from the boot block: where the image starts.
 static RAM: Global<u64> = Global::new(0);
 /// The image's end, page-aligned.
 static END: Global<u64> = Global::new(0);
-static FREE: Global<FreeList> = Global::new(FreeList::new());
+static FREE: Global<FreeLists> = Global::new(FreeLists::new());
 /// How many hold each frame, less one, from END down (the image's, then
 /// programs' from RAM's top): a file's frame counts the file (`fs::Pages`)
 /// and each mapping. Less one, so that an image page, held by its file
@@ -45,35 +60,57 @@ static FREE: Global<FreeList> = Global::new(FreeList::new());
 static EXTRA_REFS: Global<&mut [u32]> = Global::new(&mut []);
 const _: () = assert!(size_of::<u64>() + size_of::<u32>() == FRAME_LIST_BYTES as usize);
 
-/// The frames handed out so far, counted in debug builds only (0 in
+/// The frames handed out but the heap's so far, counted in debug builds only (0 in
 /// release), for the trace: a truncate of a file from the image copies only
 /// what it keeps (files.md).
 pub static FRAMES_TAKEN: Global<u64> = Global::new(0);
 
-/// Freed frames, reused last freed first.
-struct FreeList {
-    free: Vec<u64>,
+/// Freed frames, each end's reused last freed first: two stacks in one
+/// buffer with a slot for every frame, the bottom's from its start, the
+/// top's from its end, so neither ever runs out of room.
+struct FreeLists {
+    slots: &'static mut [u64],
+    /// Each list's length, by end.
+    len: [usize; 2],
     /// How many frames were free at the last give-back, or fewer since
     /// (taken again): those past it are `freed`.
     released: usize,
 }
 
-impl FreeList {
-    const fn new() -> FreeList {
-        FreeList { free: Vec::new(), released: 0 }
+impl FreeLists {
+    const fn new() -> FreeLists {
+        FreeLists { slots: &mut [], len: [0; 2], released: 0 }
     }
 
-    /// A freed frame, zeroed if `zero`: given back or not, it may hold
-    /// old data.
-    fn pop(&mut self, zero: bool) -> Option<u64> {
-        let frame = self.free.pop()?;
-        #[cfg(debug_assertions)]
-        crate::alloc_trace::took(frame);
-        self.released = self.released.min(self.free.len());
+    /// The slot of `end`'s list `i` from its bottom.
+    fn slot(&mut self, end: usize, i: usize) -> &mut u64 {
+        let at = if end == BOTTOM { i } else { self.slots.len() - 1 - i };
+        &mut self.slots[at]
+    }
+
+    fn total(&self) -> usize {
+        self.len[BOTTOM] + self.len[TOP]
+    }
+
+    /// A frame freed at `end`, zeroed if `zero`: given back or not, it may
+    /// hold old data.
+    fn pop(&mut self, end: usize, zero: bool) -> Option<u64> {
+        let len = self.len[end].checked_sub(1)?;
+        self.len[end] = len;
+        let frame = *self.slot(end, len);
+        self.released = self.released.min(self.total());
         if zero {
             bytes(frame).fill(0);
         }
         Some(frame)
+    }
+
+    /// `frame` freed: to the list of the end it came from.
+    fn push(&mut self, frame: u64) {
+        let end = (frame >= *UNUSED_END.get()) as usize;
+        let len = self.len[end];
+        *self.slot(end, len) = frame;
+        self.len[end] = len + 1;
     }
 }
 
@@ -86,13 +123,12 @@ pub fn init(ram: u64, image_len: u64, inodes: usize) -> &'static mut [crate::fs:
     *END.get() = ram + image_len.next_multiple_of(PAGE);
     let frames = (*END.get() / PAGE) as usize;
     *EXTRA_REFS.get() = unsafe { slice::from_raw_parts_mut(phys(FRAME_LISTS).cast(), frames) };
-    // The free list after the counts (FRAME_LIST_BYTES a frame in all,
+    // The free lists after the counts (FRAME_LIST_BYTES a frame in all,
     // which the VMM's small_pages_end counts on), off the heap too: it takes
-    // freed frames. A Vec over memory the allocator never gave, with room
-    // for every frame, so it never grows (which would free it to the
-    // heap). The host backs only the pages that fill.
+    // freed frames. A slot for every frame, in memory the allocator never
+    // gave. The host backs only the pages that fill.
     let list = FRAME_LISTS + (frames * size_of::<u32>()).next_multiple_of(size_of::<u64>()) as u64;
-    FREE.get().free = unsafe { Vec::from_raw_parts(phys(list).cast(), 0, frames) };
+    FREE.get().slots = unsafe { slice::from_raw_parts_mut(phys(list).cast(), frames) };
     let table = list + (frames * size_of::<u64>()) as u64;
     *UNUSED_START.get() = (table + inodes as u64 * INODE_SLOT_BYTES).next_multiple_of(PAGE);
     // The large blocks' tables made before any address space copies the
@@ -119,51 +155,60 @@ pub fn bytes(frame: u64) -> &'static mut [u8] {
 
 /// RAM not in use: never handed out, and freed.
 pub fn free_bytes() -> u64 {
-    *UNUSED_END.get() - *UNUSED_START.get() + FREE.get().free.len() as u64 * PAGE
+    *UNUSED_END.get() - *UNUSED_START.get() + FREE.get().total() as u64 * PAGE
 }
 
-/// A zeroed frame, for the kernel or a program.
+/// A zeroed frame for `pool`.
 #[cfg_attr(debug_assertions, track_caller)]
-pub fn alloc() -> u64 {
-    take(true)
+pub fn alloc(pool: Pool) -> u64 {
+    take(pool, true)
 }
 
 /// A frame its caller writes whole (copy-on-write's copy), so one reused
 /// isn't zeroed first.
 #[cfg_attr(debug_assertions, track_caller)]
-pub fn alloc_to_overwrite() -> u64 {
-    take(false)
+pub fn alloc_to_overwrite(pool: Pool) -> u64 {
+    take(pool, false)
 }
 
+/// A frame from `pool`'s end: one freed there, else one never handed
+/// out, else (the ends met) one freed at the other end.
 #[cfg_attr(debug_assertions, track_caller)]
-fn take(zero: bool) -> u64 {
-    if cfg!(debug_assertions) {
+fn take(pool: Pool, zero: bool) -> u64 {
+    if cfg!(debug_assertions) && pool != Pool::Heap {
         *FRAMES_TAKEN.get() += 1;
     }
+    let end = if pool == Pool::Programs { TOP } else { BOTTOM };
     // Its count is 0 (one holder) either way: never written, or set back
     // when freed.
+    let frame = FREE.get().pop(end, zero).unwrap_or_else(|| fresh(end, zero));
     #[cfg(debug_assertions)]
-    crate::alloc_trace::taking(zero, core::panic::Location::caller());
-    FREE.get().pop(zero).unwrap_or_else(|| unused(true))
+    crate::alloc_trace::taken(frame, zero, pool == Pool::Heap, core::panic::Location::caller());
+    frame
 }
 
-/// A frame never handed out, so still zero, as the host gave it: the next
-/// from the top (programs' and files'), or from the bottom (the heap's).
-fn unused(from_top: bool) -> u64 {
-    let (start, end) = (UNUSED_START.get(), UNUSED_END.get());
-    if *start == *end {
-        out_of_memory();
+/// None freed at `end`: one never handed out, else (the ends met) one
+/// freed at the other end. Apart from `take`, so that the common case
+/// stays small where it is inlined.
+#[inline(never)]
+fn fresh(end: usize, zero: bool) -> u64 {
+    let other = || FREE.get().pop(1 - end, zero);
+    unused(end).or_else(other).unwrap_or_else(|| out_of_memory())
+}
+
+/// A frame never handed out, so still zero, as the host gave it, from
+/// `end`; none once the ends meet.
+fn unused(end: usize) -> Option<u64> {
+    let (start, top) = (UNUSED_START.get(), UNUSED_END.get());
+    if *start == *top {
+        return None;
     }
-    if from_top {
-        *end -= PAGE;
-        #[cfg(debug_assertions)]
-        crate::alloc_trace::took(*end);
-        return *end;
+    if end == TOP {
+        *top -= PAGE;
+        return Some(*top);
     }
     *start += PAGE;
-    #[cfg(debug_assertions)]
-    crate::alloc_trace::took(*start - PAGE);
-    *start - PAGE
+    Some(*start - PAGE)
 }
 
 /// One more mapping of `frame`.
@@ -186,7 +231,7 @@ pub fn put(frame: u64) {
     *refs = refs.wrapping_sub(1);
     if *refs == u32::MAX {
         *refs = 0;
-        FREE.get().free.push(frame);
+        FREE.get().push(frame);
         #[cfg(debug_assertions)]
         crate::alloc_trace::put(frame);
     }
@@ -302,11 +347,9 @@ impl KernelHeap {
     }
 }
 
-/// A frame for the heap: a freed one, else the next from the bottom.
+/// A frame for the heap, which needn't be zeroed.
 fn heap_frame() -> u64 {
-    #[cfg(debug_assertions)]
-    crate::alloc_trace::taking_for_heap();
-    FREE.get().pop(false).unwrap_or_else(|| unused(false))
+    take(Pool::Heap, false)
 }
 
 /// Map [addr, addr + len) of the heap, each page to a heap frame.
@@ -321,8 +364,8 @@ fn map_heap(addr: u64, len: u64) {
 /// each WAIT tells the host (its policy decides when: docs/memory.md).
 /// Only the kernel sees a frame reused between two WAITs.
 pub fn freed() -> usize {
-    let pool = FREE.get();
-    pool.free.len() - pool.released
+    let free = FREE.get();
+    free.total() - free.released
 }
 
 /// The host's 2 MiB pages, what give-back gives back whole.
@@ -334,22 +377,23 @@ const HUGE_FRAMES: u16 = (HUGE / PAGE) as u16;
 /// fault for each 4 KiB of it (a 300 MiB toucher's 70,000); a page
 /// given back whole costs it one. Again each time, those given back before
 /// too: the host may hold them again since (a frame reused, then freed).
-/// The free list stays as it was, and nothing comes from the heap: which
+/// The free lists stay as they were, and nothing comes from the heap: which
 /// frames the heap gets moves its blocks' addresses, and a run's journal
 /// must not depend on them (the kernel showed them, in wait keys and
 /// pipes' numbers, until both were counted: `file::object_ino`).
 pub fn give_back() {
     #[cfg(debug_assertions)]
     crate::alloc_trace::give_back();
-    let pool = FREE.get();
+    let lists = FREE.get();
     let pages = ram().div_ceil(HUGE) as usize;
-    // Each page's free frames, counted in the list's room past its end
+    // Each page's free frames, counted in the room between the two lists
     // (`ROOM_SUFFICES`).
     let () = ROOM_SUFFICES;
-    let room = pool.free.spare_capacity_mut();
+    let (bottom, rest) = lists.slots.split_at_mut(lists.len[BOTTOM]);
+    let (room, top) = rest.split_at_mut(rest.len() - lists.len[TOP]);
     let free = unsafe { slice::from_raw_parts_mut(room.as_mut_ptr().cast::<u16>(), pages) };
     free.fill(0);
-    for &frame in &pool.free {
+    for &frame in bottom.iter().chain(top.iter()) {
         free[(frame / HUGE) as usize] += 1;
     }
     // Sent a batch at a time, from the stack.
@@ -364,11 +408,11 @@ pub fn give_back() {
         }
     }
     send(&batch[..n]);
-    pool.released = pool.free.len();
+    lists.released = lists.total();
 }
 
-/// The free list has a slot for every frame, and the frames the lists
-/// themselves take (`FRAME_LIST_BYTES` a frame) are never on it: their
+/// The free lists have a slot for every frame, and the frames the lists
+/// themselves take (`FRAME_LIST_BYTES` a frame) are never on them: their
 /// slots alone hold a count for every 2 MiB page, whatever RAM's size and
 /// however much of it is free.
 const ROOM_SUFFICES: () = {

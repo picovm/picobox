@@ -244,3 +244,26 @@ fn resident(vm: &Vm) -> usize {
     let smaps = smaps(vm);
     (kb(&smaps, "Anonymous") - kb(&smaps, "LazyFree")) << 10
 }
+
+/// A program grows beside a file it writes, a page of each in turn (an
+/// install or a build writing its output as it goes), and ends, leaving
+/// the file: its memory goes back to the host whole, since files' pages
+/// are taken from the other end of RAM (earlier: from the same end, each
+/// 2 MiB page of the program's kept a page of the file, and none went
+/// back).
+#[test]
+fn a_file_written_beside_a_program_keeps_none_of_its_memory() {
+    let busybox = image(&reference("busybox"));
+    let run = Run { ram: 512 << 20, ..test_run(&["sh"], &["PATH=/bin"], "/") };
+    let mut vm = host::boot(busybox, &run, true).unwrap();
+    let program = "awk 'BEGIN { for (i = 0; i < 20000; i++) \
+        { kept[i] = sprintf(\"%4000s\", i); printf \"%4096s\", i > \"/f\" } }'; echo $?\n";
+    let mut host = Idle::lines(&[program, "echo $?\n"], POLICY);
+    while !host.source.lines.input.is_empty() {
+        assert_eq!(host::run(&mut vm, &mut host).unwrap(), Ran::Paused);
+    }
+    assert_eq!(String::from_utf8_lossy(&host.source.lines.output), "0\n0\n");
+    // The file's 78 MiB, and what the program and the shell left.
+    let held = resident(&vm) >> 20;
+    assert!(held < 78 + 32, "the host holds {held} MiB:\n{}", smaps(&vm));
+}

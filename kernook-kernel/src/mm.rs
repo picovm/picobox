@@ -469,7 +469,7 @@ pub fn page_fault(addr: u64, write: bool) -> core::result::Result<(), u32> {
             return Err(SIGSEGV);
         }
         if !v.map.is_shared() && frame::held_elsewhere(frame) {
-            let copy = frame::alloc_to_overwrite();
+            let copy = frame::alloc_to_overwrite(frame::Pool::Programs);
             frame::bytes(copy).copy_from_slice(frame::bytes(frame));
             paging::set_entry(e, page, copy, v.prot);
             frame::put(frame);
@@ -490,7 +490,7 @@ pub fn page_fault(addr: u64, write: bool) -> core::result::Result<(), u32> {
         match image((offset + page - v.start) / PAGE) {
             Some(_) if !write => map_around(leaf, page, v, offset, image),
             src => {
-                let frame = frame::alloc();
+                let frame = frame::alloc(frame::Pool::Programs);
                 if let Some(src) = src {
                     frame::bytes(frame).copy_from_slice(frame::bytes(src));
                 }
@@ -520,7 +520,7 @@ pub fn page_fault(addr: u64, write: bool) -> core::result::Result<(), u32> {
             // the image has every page, so this copies nothing up.
             inode.page_for_write(at / PAGE).ok_or(SIGBUS)?;
         } else if write || inode.page(at / PAGE).is_none() {
-            let frame = frame::alloc();
+            let frame = frame::alloc(frame::Pool::Programs);
             inode.read(at, frame::bytes(frame));
             paging::set_entry(e, page, frame, v.prot);
             return Ok(());
@@ -535,7 +535,7 @@ pub fn page_fault(addr: u64, write: bool) -> core::result::Result<(), u32> {
         }
         return Ok(());
     }
-    paging::set_entry(e, page, frame::alloc(), v.prot);
+    paging::set_entry(e, page, frame::alloc(frame::Pool::Programs), v.prot);
     Ok(())
 }
 
@@ -733,7 +733,7 @@ pub fn absorb(addr: u64) -> bool {
     if a.syscall.is_none() || addr >= TASK_SIZE_MAX {
         return false;
     }
-    let scratch = *a.scratch.get_or_insert_with(frame::alloc);
+    let scratch = *a.scratch.get_or_insert_with(|| frame::alloc(frame::Pool::Programs));
     let page = addr & !(PAGE - 1);
     a.kept.push((page, paging::put_entry(mm().pml4, page, scratch | paging::HIDDEN)));
     true

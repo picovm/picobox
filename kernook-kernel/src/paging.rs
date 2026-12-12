@@ -65,7 +65,7 @@ fn pte_flags(prot: u32) -> u64 {
 /// A new top-level page table: the kernel's half from the boot page
 /// tables, the lower half empty.
 pub fn new_page_table() -> u64 {
-    let pml4 = crate::frame::alloc();
+    let pml4 = crate::frame::alloc(crate::frame::Pool::Programs);
     let boot = table(BOOT_PAGE_TABLES);
     table(pml4)[USER_ENTRIES..].copy_from_slice(&boot[USER_ENTRIES..]);
     pml4
@@ -141,6 +141,9 @@ pub fn translate(pml4: u64, addr: u64) -> Option<u64> {
 
 /// The last-level table for `addr`, creating missing tables if `create`.
 fn walk_to_leaf(pml4: u64, addr: u64, create: bool) -> Option<u64> {
+    use crate::frame::Pool;
+    // The kernel's tables (the heap's large blocks') live as long as the heap.
+    let pool = if pml4 == BOOT_PAGE_TABLES { Pool::Heap } else { Pool::Programs };
     let mut t = pml4;
     for level in (1..=TOP).rev() {
         let e = &mut table(t)[index(addr, level)];
@@ -148,7 +151,7 @@ fn walk_to_leaf(pml4: u64, addr: u64, create: bool) -> Option<u64> {
             if !create {
                 return None;
             }
-            *e = crate::frame::alloc() | PRESENT | WRITABLE | USER | ACCESSED;
+            *e = crate::frame::alloc(pool) | PRESENT | WRITABLE | USER | ACCESSED;
         }
         t = *e & ADDR_MASK;
     }
