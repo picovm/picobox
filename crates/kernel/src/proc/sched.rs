@@ -313,24 +313,18 @@ pub fn futex(addr: u64, op: u64, val: u64, timeout: u64) -> Result<u64> {
             Err(BLOCK)
         }
         FUTEX_WAKE | FUTEX_WAKE_BITSET => Ok(futex_wake(futex_at(addr, op), val)),
-        _ => {
-            vmm::missing(format_args!("futex op {cmd}"));
-            Err(ENOSYS)
-        }
+        _ => Err(crate::unsupported!(ENOSYS, "futex op {cmd}")),
     }
 }
 
 /// Wake up to `n` threads waiting on `futex`.
 pub(super) fn futex_wake(futex: Futex, n: u64) -> u64 {
+    let threads = TASKS.get().threads.iter_mut();
+    let waiters = threads.filter(|t| matches!(t.run, Run::Futex { futex: f, .. } if f == futex));
     let mut woken = 0;
-    for t in TASKS.get().threads.iter_mut() {
-        if woken == n {
-            break;
-        }
-        if matches!(t.run, Run::Futex { futex: f, .. } if f == futex) {
-            t.run = Run::Woken(Ok(0));
-            woken += 1;
-        }
+    for t in waiters.take(n as usize) {
+        t.run = Run::Woken(Ok(0));
+        woken += 1;
     }
     // The woken go first, as with Linux's wakeup preemption: a waker that
     // computes without syscalls would otherwise starve them (V8's compiler

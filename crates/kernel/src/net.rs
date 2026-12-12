@@ -101,8 +101,7 @@ pub fn socket(domain: u64, type_and_flags: u64, protocol: u64) -> Result<u64> {
                 AF_NETLINK => EINVAL,
                 _ => EAFNOSUPPORT,
             };
-            crate::vmm::missing(format_args!("socket({family}, {ty}, {protocol})"));
-            return Err(e);
+            return Err(crate::unsupported!(e, "socket({family}, {ty}, {protocol})"));
         }
     };
     install(Rc::new(RefCell::new(Socket::new(ty, family, state))), flags)
@@ -267,11 +266,9 @@ pub fn getpeername(fd: u64, addr: u64, addr_len: u64) -> Result<u64> {
     let (socket, _) = socket_of(fd, 0)?;
     let s = socket.borrow();
     let name = match &s.state {
-        State::Connected { peer, .. } => Some(&peer[..]),
         // Connecting isn't connected, as Linux's SYN_SENT.
         State::Host(host) if host.connecting => None,
-        State::Host(host) => host.peer.as_deref(),
-        _ => None,
+        _ => s.peer(),
     };
     user::write_with_len(name.ok_or(ENOTCONN)?, addr, addr_len)?;
     Ok(0)
@@ -497,11 +494,8 @@ pub fn recvmsg(fd: u64, msg: u64, flags: u64) -> Result<u64> {
         rest = &rest[k..];
     }
     if !m.msg_name.is_null() {
-        user::write_with_len(
-            &from,
-            m.msg_name as u64,
-            msg + offset_of!(msghdr, msg_namelen) as u64,
-        )?;
+        let name_len = msg + offset_of!(msghdr, msg_namelen) as u64;
+        user::write_with_len(&from, m.msg_name as u64, name_len)?;
     }
     let control = user::bytes_mut(m.msg_control as u64, m.msg_controllen)?;
     let mut used = 0;

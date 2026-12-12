@@ -78,6 +78,16 @@ macro_rules! log {
     }};
 }
 
+/// What a call that isn't supported fails with, `errno`, once its
+/// `vmm::missing` line is logged.
+#[macro_export]
+macro_rules! unsupported {
+    ($errno:expr, $($what:tt)*) => {{
+        $crate::vmm::missing(format_args!($($what)*));
+        $errno
+    }};
+}
+
 /// The boot information's fixed part, as the VMM wrote it.
 fn boot() -> kernook_abi::Boot {
     unsafe { BOOT.cast::<kernook_abi::Boot>().read_unaligned() }
@@ -374,11 +384,8 @@ fn syscall(frame: &mut TrapFrame) -> Result<u64> {
         __NR_ptrace if a0 == PTRACE_TRACEME as u64 => Ok(0),
         __NR_ptrace => Err(EPERM),
         __NR_rseq | __NR_set_robust_list => Err(ENOSYS), // glibc copes
-        nr => {
-            // Programs often try one and fall back.
-            vmm::missing(format_args!("syscall {nr}"));
-            Err(ENOSYS)
-        }
+        // Programs often try one and fall back.
+        nr => Err(unsupported!(ENOSYS, "syscall {nr}")),
     }
 }
 

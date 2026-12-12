@@ -222,8 +222,7 @@ pub fn clone(
 ) -> Result<u64> {
     let has = |flag: u32| flags as u32 & flag != 0;
     if has(CLONE_FILES) && !has(CLONE_THREAD) {
-        vmm::missing(format_args!("CLONE_FILES for a new process"));
-        return Err(EINVAL);
+        return Err(crate::unsupported!(EINVAL, "CLONE_FILES for a new process"));
     }
     let tasks = TASKS.get();
     let tid = tasks.next_tid;
@@ -291,8 +290,7 @@ pub fn exit(code: u64) -> Result<u64> {
         futex_wake(futex_at(me.clear_tid, 0), 1);
     }
     me.run = Run::Exited;
-    let others_live = threads() > 0;
-    if others_live {
+    if threads() > 0 {
         notify();
         return Ok(0);
     }
@@ -352,10 +350,7 @@ pub fn waitid(idtype: u64, id: u64, info: u64, options: u64) -> Result<u64> {
     let pid = match idtype as u32 {
         P_ALL => -1,
         P_PID => id as i32,
-        _ => {
-            vmm::missing(format_args!("waitid's idtype {idtype}"));
-            return Err(EINVAL);
-        }
+        _ => return Err(crate::unsupported!(EINVAL, "waitid's idtype {idtype}")),
     };
     let mut siginfo = [0u64; 4];
     if let Some((child, status)) = wait_child(pid, options as u32)? {
@@ -488,9 +483,6 @@ pub fn prctl(option: u64, arg: u64) -> Result<u64> {
             out[..n].copy_from_slice(&name[..n]);
             Ok(0)
         }
-        _ => {
-            vmm::missing(format_args!("prctl {option}"));
-            Err(EINVAL)
-        }
+        _ => Err(crate::unsupported!(EINVAL, "prctl {option}")),
     }
 }

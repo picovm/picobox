@@ -57,8 +57,7 @@ pub fn exec(
 
     // Before the old program is gone: /proc/self/exe may be the path
     // (Chrome starts its helpers so).
-    let exe = exe_path(found);
-    mm::new_space();
+    mm::new_space(exe_path(found));
     let program = load_elf(&elf, |_| mm::PIE_BASE);
     mm::set_brk(program.end);
     // A dynamically linked program starts in its interpreter (ld.so),
@@ -67,7 +66,6 @@ pub fn exec(
     let (entry, interp_base) = ld.map_or((program.entry, 0), |ld| (ld.entry, ld.base));
     let argv: Vec<&[u8]> = argv.iter().map(Vec::as_slice).collect();
     let sp = build_stack(&argv, &envp, &program, interp_base);
-    crate::mm::set_exe(exe);
     Ok((entry, sp))
 }
 

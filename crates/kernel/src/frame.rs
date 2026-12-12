@@ -154,14 +154,12 @@ unsafe impl GlobalAlloc for KernelHeap {
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        match class(layout) {
-            Some(class) => {
-                let free = &mut self.free.get()[class];
-                unsafe { ptr.cast::<*mut u8>().write(*free) };
-                *free = ptr;
-            }
-            None => unsafe { self.heap.get().deallocate(NonNull::new_unchecked(ptr), layout) },
-        }
+        let Some(class) = class(layout) else {
+            return unsafe { self.heap.get().deallocate(NonNull::new_unchecked(ptr), layout) };
+        };
+        let free = &mut self.free.get()[class];
+        unsafe { ptr.cast::<*mut u8>().write(*free) };
+        *free = ptr;
     }
 }
 
@@ -222,18 +220,15 @@ pub fn free_bytes() -> u64 {
 
 /// A zeroed frame, for the kernel or a program.
 pub fn alloc() -> u64 {
-    let frame = match FREE.get().pop() {
-        Some(frame) => frame,
-        // Never used, so still zero, as the host gave it.
-        None => {
-            let next = NEXT.get();
-            if *next == *BOTTOM.get() {
-                out_of_memory();
-            }
-            *next -= PAGE;
-            *next
+    // Or one never used, so still zero, as the host gave it.
+    let frame = FREE.get().pop().unwrap_or_else(|| {
+        let next = NEXT.get();
+        if *next == *BOTTOM.get() {
+            out_of_memory();
         }
-    };
+        *next -= PAGE;
+        *next
+    });
     *refs(frame) = 1;
     frame
 }

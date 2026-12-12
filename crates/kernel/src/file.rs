@@ -249,10 +249,7 @@ pub fn lseek(fd: u64, off: u64, whence: u64) -> Result<u64> {
         SEEK_SET => 0,
         SEEK_CUR => f.pos as i64,
         SEEK_END => size,
-        _ => {
-            crate::vmm::missing(format_args!("lseek's whence {whence}"));
-            return Err(EINVAL);
-        }
+        _ => return Err(crate::unsupported!(EINVAL, "lseek's whence {whence}")),
     };
     let pos = base.checked_add(off as i64).filter(|&p| p >= 0).ok_or(EINVAL)?;
     f.pos = pos as u64;
@@ -560,13 +557,9 @@ pub fn renameat2(olddirfd: u64, old: u64, newdirfd: u64, new: u64, flags: u64) -
     let (from, old) = parent_of(olddirfd, old)?;
     let (to, new) = parent_of(newdirfd, new)?;
     match flags as u32 {
-        0 => fs::rename(&from, old, &to, new)?,
         RENAME_NOREPLACE if fs::child(&to, new).is_ok() => return Err(EEXIST),
-        RENAME_NOREPLACE => fs::rename(&from, old, &to, new)?,
-        _ => {
-            crate::vmm::missing(format_args!("renameat2's flags {flags:#x}"));
-            return Err(EINVAL);
-        }
+        0 | RENAME_NOREPLACE => fs::rename(&from, old, &to, new)?,
+        _ => return Err(crate::unsupported!(EINVAL, "renameat2's flags {flags:#x}")),
     }
     Ok(0)
 }
@@ -637,10 +630,7 @@ pub fn mknodat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
     let (ty, kind) = match mode & S_IFMT {
         S_IFIFO => (S_IFIFO, Kind::Fifo(crate::pipe::Pipe::fifo())),
         0 | S_IFREG => (S_IFREG, Kind::File(Data::default())),
-        _ => {
-            crate::vmm::missing(format_args!("mknod of a device"));
-            return Err(EPERM);
-        }
+        _ => return Err(crate::unsupported!(EPERM, "mknod of a device")),
     };
     let (dir, name) = parent_of(dirfd, path)?;
     fs::insert(&dir, name, ty | mode & 0o7777 & !files().umask, kind)?;

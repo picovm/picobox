@@ -440,12 +440,11 @@ pub fn tkill(tid: u64, sig: u64) -> Result<u64> {
 
 /// Signal 0 only checks the target is there; one past 64 is EINVAL.
 fn signal_to(pid: u32, sig: u64, tid: Option<u32>) -> Result<u64> {
-    match sig {
-        65.. => Err(EINVAL),
-        0 => Ok(0),
-        _ => {
-            send(pid, sig as u32, tid);
-            Ok(0)
-        }
+    if sig > 64 {
+        return Err(EINVAL);
     }
+    if sig != 0 {
+        send(pid, sig as u32, tid);
+    }
+    Ok(0)
 }

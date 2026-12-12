@@ -152,8 +152,7 @@ fn dir(node: NodeRef) -> Result<NodeRef> {
 /// the child's so). Its flags (CLOSE_RANGE_CLOEXEC, ...) aren't there.
 pub fn close_range(first: u64, last: u64, flags: u64) -> Result<u64> {
     if flags != 0 {
-        crate::vmm::missing(format_args!("close_range's flags"));
-        return Err(EINVAL);
+        return Err(crate::unsupported!(EINVAL, "close_range's flags"));
     }
     if first > last {
         return Err(EINVAL);
@@ -205,8 +204,7 @@ fn set_cloexec(fd: u64, cloexec: bool) -> Result<u64> {
 pub fn fcntl(fd: u64, cmd: u64, arg: u64) -> Result<u64> {
     let f = get(fd)?;
     match cmd as u32 {
-        F_DUPFD => install(f, arg as usize, false),
-        F_DUPFD_CLOEXEC => install(f, arg as usize, true),
+        F_DUPFD | F_DUPFD_CLOEXEC => install(f, arg as usize, cmd as u32 == F_DUPFD_CLOEXEC),
         F_GETFD => Ok(if slot(fd)?.cloexec { FD_CLOEXEC as u64 } else { 0 }),
         F_SETFD => set_cloexec(fd, arg as u32 & FD_CLOEXEC != 0),
         F_SETFL => {
@@ -235,10 +233,7 @@ pub fn fcntl(fd: u64, cmd: u64, arg: u64) -> Result<u64> {
             user::write_struct(arg, &(F_UNLCK as i16))?;
             Ok(0)
         }
-        _ => {
-            crate::vmm::missing(format_args!("fcntl {cmd}"));
-            Err(EINVAL)
-        }
+        _ => Err(crate::unsupported!(EINVAL, "fcntl {cmd}")),
     }
 }
 
