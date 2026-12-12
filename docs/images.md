@@ -56,8 +56,8 @@ served so that its digest is the registry's. Then it fetches the config
 and the layers it names that aren't there yet, at once, each checked
 against its digest as it streams in. Every file is written aside and
 renamed into place, so pulls at once (every `nook` shares the store) see
-whole files; `names`, which every pull (and `nook rmi`) changes, is changed
-under a lock held for that alone, and for `nook rmi` (readers need none). Docker, the
+whole files; `names`, which every pull (and `nook gc <image>`) changes, is changed
+under a lock held for that alone, and for `nook gc` (readers need none). Docker, the
 tests' and the benchmarks' reference, reads no layout: it pulls each image from
 its registry by digest (`runtimes::pull`). An image built locally goes
 into the store with no import of ours: `docker save --platform
@@ -193,34 +193,39 @@ The image's config (entrypoint, command, environment, working directory,
 and creation time) is read on the host by `store::config` and passed in
 the boot block; the kernel never sees it.
 
-`nook gc` (`store::gc`) marks what the names reach at the current
-versions (each named manifest, its config and layers as pulled, our
-layers of them, its tree, and our layer) and sweeps the rest of
-`oci/`, `layers/`, and `tree/`: older versions' directories, what no
-name reaches, and the files a killed write left beside their place
-(`.tmp<pid>-<n>`, of a process gone; a live writer's stays), and a store's
-files from before the version directories (`layers/<hex>.<v>`), and
-`meta/`, whole, the trees from an earlier format. It holds
-the names' lock, so nothing it takes is named meanwhile (a pull at once
-fetches again, a load fails, to be run again); an older version's
-directory goes whole, so a run of an older build (another worktree's)
-converting into it then fails, and its later runs convert again. `nook gc --dry-run` prints what would go, and its
-size on disk, removing nothing. Nothing is deleted on its own. `nook rmi` (`store::untag`), by which
-the Harbor environment removes an image it built for a
-trial, removes the name, as `docker rmi`, and the image only once no
-other name has it (a trial's build of a task had taken the same image's
-other name with it, by its digest): its manifest and its tree,
-and its config and layers, as pulled and as converted, that no other
-manifest there names (images share layers; a VM running one keeps its
-mapping: the file is gone, not its pages; a run opening it at that very
-moment fails). Each file it removes is named on stderr, as gc names
-its, since every agent's test tiers and Harbor runs share the store; a
-count of a version directory while a conversion runs includes its
-`.tmp`. All of it is under the names' lock, the name and the
-files at once: a pull naming the same manifest in between once lost its
-name and blobs. A pull names its manifest under the same lock, and only
-once all it names is here, else it fetches again: a layer it found here
-may have been removed since. A journal of a run on an image whose layers
+`nook gc` (`store::gc`) is the one way anything in the store is
+deleted (the Nix
+way). With images (`nook gc <image>...`) it first forgets those names
+(any not there fails it, before anything changes), as `docker rmi`
+does; Harbor's environment and the benchmark harness
+remove the images they built so. Then it marks what the names left
+reach at the current versions (each named manifest, its config and
+layers as pulled, our layers of them, its tree, and our layer) and
+sweeps the rest of `oci/`, `layers/`, and `tree/`: older versions'
+directories, what no name reaches (an image forgotten, whose files no
+other image names; images share layers), and the files a killed write
+left beside their place (`.tmp<pid>-<n>`, of a process gone; a live
+writer's stays), and `meta/`, whole, the trees from before a later change. A
+blob whose lock is held, a layer being converted (`layer` holds its
+blob's lock), stays, though no name reaches it (a conversion of an
+image forgotten meanwhile). `--blobs` sweeps too the blobs of named
+layers already converted: a changeset holds all a tree needs, so
+only a `CHANGESET` bump needs them again, and pulls them; a config's
+blob and an unconverted layer's stay. It holds the names' lock, so
+nothing it takes is named meanwhile (a pull at once fetches again, a
+load fails, to be run again), and writes the names before it removes a
+file; an older version's directory goes whole, so a run of an older
+build (another worktree's) converting into it then fails, and its later
+runs convert again. A VM running an image keeps its mapping (the file
+is gone, not its pages); a run opening it at that very moment fails.
+Each file it removes is printed with its size, since every agent's test
+tiers and Harbor runs share the store. `nook gc --dry-run` prints what
+would go, and its size on disk, forgetting and removing nothing: on
+the user's store (204 names, 889 blobs, 116 paths and 21.3 GiB to go:
+older versions' files, most of it) it took 13-14 ms, five runs
+(2026-11-14, load ~19). A pull names its manifest under the same lock, and only once
+all it names is here, else it fetches again: a layer it found here may
+have been removed since. A journal of a run on an image whose layers
 are gone (removed, or of an older `CHANGESET`) replays only once the image is
 pulled (or loaded) again.
 

@@ -21,10 +21,10 @@ fork copied guest RAM's page tables, 2 ms), and `nook` closes its stdio
 before making it, so a harness reading the output until it closes
 doesn't wait out the teardown (`busybox echo` takes 5 ms end to end).
 
-The data directory's images go as docker's do: `nook rmi` removes one
-(its name, and its files no other image needs), and `nook gc` (`nook gc
---dry-run` to list them first) the files of older format versions and
-what no name reaches (`images.md`).
+The data directory's images go by `nook gc` alone, the Nix way: `nook
+gc <image>` forgets the name, then sweeps the files no name reaches,
+older format versions' among them (`nook gc --dry-run` to list them
+first; `images.md`).
 
 ## Live environments (`kernook-cli/src/env.rs`)
 

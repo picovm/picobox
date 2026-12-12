@@ -1160,16 +1160,16 @@ fn no_stdin_ends_at_once() {
     assert_eq!(records(&std::fs::read(journal).unwrap()), [(0, vec![])]);
 }
 
-/// `nook rmi` removes an image's name, and once no name is left, the image
-/// as loaded: our layers of it and its blobs, leaving nothing in a store
-/// of its own (HOME) but the layer every image gets on top, so a harness
-/// that built an image for one trial keeps no copy (and one that built the
-/// same image under another name keeps it).
+/// `nook gc <image>` removes an image's name, and once no name is left,
+/// the image as loaded: our layers of it and its blobs, leaving nothing in
+/// a store of its own (HOME) but the layer every image gets on top, so a
+/// harness that built an image for one trial keeps no copy (and one that
+/// built the same image under another name keeps it).
 #[test]
 fn remove_an_image() {
     let pinned = pinned("busybox");
     let hex = pinned.rsplit(':').next().unwrap();
-    let home = std::env::temp_dir().join(format!("nook-rmi-{}", std::process::id()));
+    let home = std::env::temp_dir().join(format!("nook-gc-{}", std::process::id()));
     // The blobs as pulled, unconverted, in a store of the test's own: the
     // shared store keeps a layer's blob only until it is converted.
     let pulled = home.join("pulled");
@@ -1185,15 +1185,15 @@ fn remove_an_image() {
         .collect();
     let save = docker_save(&parsed["mediaType"], hex, manifest.len(), files);
     let nook = |args: &[&str]| nook_command().env("HOME", &home).args(args).output().unwrap();
-    assert!(load(&home, "localhost/rmi", &save).status.success());
-    assert_eq!(nook(&["run", "localhost/rmi", "echo", "hi"]).stdout, b"hi\n");
+    assert!(load(&home, "localhost/built", &save).status.success());
+    assert_eq!(nook(&["run", "localhost/built", "echo", "hi"]).stdout, b"hi\n");
     // The same image by another name stays while that name does, as docker
     // rmi leaves an image another tag names.
     assert!(load(&home, "localhost/other", &save).status.success());
-    assert!(nook(&["rmi", "localhost/other"]).status.success());
-    assert_eq!(nook(&["run", "localhost/rmi", "echo", "hi"]).stdout, b"hi\n");
+    assert!(nook(&["gc", "localhost/other"]).status.success());
+    assert_eq!(nook(&["run", "localhost/built", "echo", "hi"]).stdout, b"hi\n");
     assert!(!nook(&["run", "localhost/other", "true"]).status.success(), "a removed name ran");
-    assert!(nook(&["rmi", "localhost/rmi"]).status.success());
+    assert!(nook(&["gc", "localhost/built"]).status.success());
     let store = home.join(".local/share/kernook");
     let left = |dir: std::path::PathBuf| -> Vec<String> {
         let files = std::fs::read_dir(dir).unwrap();
@@ -1206,8 +1206,8 @@ fn remove_an_image() {
     // Our layer, which every image gets, stays: no image names it.
     assert_eq!(left(cli::store::tree_path(&store, "")), ["ours", "ours.json"], "a tree is left");
     assert_eq!(left(cli::store::blob(&store, "")), Vec::<String>::new(), "a blob is left");
-    assert!(!nook(&["run", "localhost/rmi", "true"]).status.success(), "a removed image ran");
-    assert!(!nook(&["rmi", "localhost/rmi"]).status.success(), "no such image, removed");
+    assert!(!nook(&["run", "localhost/built", "true"]).status.success(), "a removed image ran");
+    assert!(!nook(&["gc", "localhost/built"]).status.success(), "no such image, removed");
     std::fs::remove_dir_all(&home).unwrap();
 }
 

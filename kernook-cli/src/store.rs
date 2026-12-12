@@ -4,7 +4,7 @@
 //! with each image's tree, which merges its layers' changesets, made from
 //! them alone (no blob read). A layer's blob is kept once it is converted
 //! (2026-11-13), so a `CHANGESET` bump
-//! converts again from it; a layer whose blob an earlier store removed is
+//! converts again from it (until `nook gc --blobs`); a layer whose blob an earlier store removed is
 //! pulled (or loaded) again. A `TREE` bump needs no blob.
 //!
 //! ```text
@@ -29,7 +29,7 @@
 //! Every `nook` shares the store, so each file is written aside and renamed
 //! into place: no reader, or pull at once, sees one partly written; and
 //! the names, which every pull changes, are changed under a lock
-//! (names.lock), held only for that, for `untag`, and for `gc`. A version
+//! (names.lock), held only for that and for `gc`. A version
 //! is a directory, so `gc` removes an older one's files at once.
 
 use crate::{Layer, RAM_SIZE, Run, import};
@@ -65,7 +65,7 @@ pub fn pull(data: &Path, reference: &str) -> Result<String, Box<dyn Error>> {
     fs::create_dir_all(data.join("oci/blobs/sha256"))?;
     loop {
         let hex = fetch(data, &reference)?;
-        // An eviction at once (`untag`) may have taken a layer the fetch
+        // A gc at once may have taken a layer the fetch
         // found here: then it fetches again.
         let _lock = lock_names(data)?;
         if complete(data, &hex)? {
@@ -82,7 +82,7 @@ fn name(names: &mut Vec<(String, String)>, name: &str, hex: &str) {
 }
 
 /// The names' lock, held until dropped: for each change to them, and for
-/// `untag` and `gc`.
+/// `gc`.
 fn lock_names(data: &Path) -> io::Result<File> {
     let lock = File::create(data.join("oci/names.lock"))?;
     lock.lock()?;
@@ -91,8 +91,10 @@ fn lock_names(data: &Path) -> io::Result<File> {
 
 /// The names, each a reference and its manifest's hex (none before the
 /// first pull).
-fn names(data: &Path) -> io::Result<String> {
-    Ok(if_there(fs::read_to_string(data.join("oci/names")))?.unwrap_or_default())
+fn names(data: &Path) -> io::Result<Vec<(String, String)>> {
+    let text = if_there(fs::read_to_string(data.join("oci/names")))?.unwrap_or_default();
+    let split = |line: &str| line.split_once(' ').map(|(n, h)| (n.into(), h.into())).unwrap();
+    Ok(text.lines().map(split).collect())
 }
 
 /// Change the names with `edit` (their lock held).
@@ -100,10 +102,13 @@ fn edit_names(
     data: &Path,
     edit: impl FnOnce(&mut Vec<(String, String)>),
 ) -> Result<(), Box<dyn Error>> {
-    let names = names(data)?;
-    let split = |line: &str| line.split_once(' ').map(|(n, h)| (n.into(), h.into())).unwrap();
-    let mut names: Vec<(String, String)> = names.lines().map(split).collect();
+    let mut names = names(data)?;
     edit(&mut names);
+    write_names(data, &names)
+}
+
+/// Write `names` in place of the names (their lock held).
+fn write_names(data: &Path, names: &[(String, String)]) -> Result<(), Box<dyn Error>> {
     let text: String = names.iter().map(|(name, hex)| format!("{name} {hex}\n")).collect();
     write_aside(&data.join("oci/names"), |f| Ok(f.write_all(text.as_bytes())?))
 }
@@ -113,8 +118,7 @@ fn edit_names(
 /// blobs that aren't here written into the store's as they come, each
 /// checked against its digest (a stream cut short ends in a short entry,
 /// not an error), and its manifest named `reference`, as a pull names it,
-/// once all it names is here (an eviction at once, `untag`'s or `gc`'s,
-/// may have taken a blob before it was named: then it fails, to be loaded
+/// once all it names is here (a `gc` at once may have taken a blob before it was named: then it fails, to be loaded
 /// again).
 pub fn load(data: &Path, save: impl Read, reference: &str) -> Result<(), Box<dyn Error>> {
     let reference = qualified(reference)?;
@@ -423,8 +427,8 @@ fn write_aside(
 
 /// The manifest digest of `reference`, if pulled.
 pub fn resolve(data: &Path, reference: &str) -> Result<Option<String>, Box<dyn Error>> {
-    let name = Reference::parse(reference)?.qualified() + " ";
-    Ok(names(data)?.lines().find_map(|line| Some(line.strip_prefix(&name)?.to_owned())))
+    let name = Reference::parse(reference)?.qualified();
+    Ok(names(data)?.into_iter().find(|(n, _)| *n == name).map(|(_, hex)| hex))
 }
 
 /// How an image says to start it (the OCI image config).
@@ -637,61 +641,35 @@ pub fn ours(data: &Path) -> Result<Layer, Box<dyn Error>> {
     Ok(Layer::open(&path)?)
 }
 
-/// `nook rmi`, as `docker rmi`: name `reference` goes, and once no name is
-/// left, the image: the manifest, then its config and layers (as pulled,
-/// and as we converted them) that no other manifest named there needs
-/// (`images.md` says why that is safe). All under the names' lock, so a
-/// pull naming the same manifest at once keeps its name and blobs.
-pub fn untag(data: &Path, reference: &str) -> Result<(), Box<dyn Error>> {
-    let reference = qualified(reference)?;
-    let _lock = lock_names(data)?;
-    let hex = resolve(data, &reference)?.ok_or(format!("no image {reference}"))?;
-    let mut others = Vec::new();
-    edit_names(data, |names| {
-        names.retain(|(name, _)| *name != reference);
-        others = names.iter().map(|(_, hex)| hex.clone()).collect();
-    })?;
-    if others.contains(&hex) {
-        return Ok(()); // another name has it
-    }
-    let ours = named(data, &hex)?.unwrap_or_default();
-    // A file may not be there: a layer never converted, metadata never made.
-    // Each one removed is named, as gc names its, since every run and test
-    // shares the store.
-    let remove = |path: PathBuf| {
-        let gone = if_there(fs::remove_file(&path))?;
-        if gone.is_some() {
-            eprintln!("nook rmi: removed {}", path.display());
-        }
-        io::Result::Ok(gone)
-    };
-    remove(tree_path(data, &hex))?;
-    remove(blob(data, &hex))?;
-    let mut kept = HashSet::new();
-    for other in &others {
-        kept.extend(named(data, other)?.unwrap_or_default());
-    }
-    for hex in ours.iter().filter(|h| !kept.contains(*h)) {
-        remove(converted(data, hex))?;
-        remove(changeset(&converted(data, hex)))?;
-        remove(blob(data, hex))?;
-    }
-    Ok(())
-}
-
-/// `nook gc`: what the names reach at the current versions stays (their
+/// `nook gc`, the one way anything in the store is deleted: first the
+/// names `images` go (none goes, nor anything else, if one isn't there);
+/// then what the names left reach at the current versions stays (their
 /// manifests, configs, and layers as pulled, our layers of them, their
-/// trees, and our layer); all else in oci/, layers/, and tree/ goes (and
-/// meta/, a store's from before a later change, whole):
-/// older versions' directories, what no name reaches (a pull or `nook rmi`
-/// killed part way), and the files a killed write left (`write_aside`'s,
-/// of a process gone). Under the names' lock, as `untag`, so nothing gc
-/// takes is named meanwhile (a pull at once fetches again: `pull`).
-/// Returns each path that goes and its size on disk, removed unless
-/// `dry_run`.
-pub fn gc(data: &Path, dry_run: bool) -> Result<Vec<(PathBuf, u64)>, Box<dyn Error>> {
+/// trees, and our layer), but with `blobs` a layer's blob once it is
+/// converted (its changeset holds all a tree needs); all else in
+/// oci/, layers/, and tree/ goes (and meta/, a store's from before a later change,
+/// whole): older versions' directories, what no name reaches (an image
+/// forgotten, a pull killed part way), and the files a killed write left
+/// (`write_aside`'s, of a process gone). Under the names' lock, so nothing
+/// gc takes is named meanwhile (a pull at once fetches again: `pull`); a
+/// blob a conversion holds the lock of (`layer`) stays. Returns each path
+/// that goes and its size on disk, removed (and the names forgotten)
+/// unless `dry_run`.
+pub fn gc(
+    data: &Path,
+    images: &[&str],
+    dry_run: bool,
+    blobs: bool,
+) -> Result<Vec<(PathBuf, u64)>, Box<dyn Error>> {
     let _lock = lock_names(data)?;
-    let names = names(data)?;
+    let mut names = names(data)?;
+    for image in images {
+        let image = qualified(image)?;
+        if !names.iter().any(|(name, _)| *name == image) {
+            return Err(format!("no image {image}").into());
+        }
+        names.retain(|(name, _)| *name != image);
+    }
     let dirs = [
         data.join("oci"),
         data.join("oci/blobs"),
@@ -702,12 +680,15 @@ pub fn gc(data: &Path, dry_run: bool) -> Result<Vec<(PathBuf, u64)>, Box<dyn Err
     let ours = tree_path(data, "ours");
     let mut keep: HashSet<PathBuf> =
         [data.join("oci/names"), data.join("oci/names.lock"), changeset(&ours), ours].into();
-    for line in names.lines() {
-        let (_, hex) = line.split_once(' ').unwrap();
+    for (_, hex) in &names {
         keep.extend([blob(data, hex), tree_path(data, hex)]);
         for named in named(data, hex)?.unwrap_or_default() {
             let blocks = converted(data, &named);
-            keep.extend([blob(data, &named), changeset(&blocks), blocks]);
+            // A config has no blocks: its blob always stays.
+            if !(blobs && blocks.exists()) {
+                keep.insert(blob(data, &named));
+            }
+            keep.extend([changeset(&blocks), blocks]);
         }
     }
     let mut gone = Vec::new();
@@ -718,6 +699,10 @@ pub fn gc(data: &Path, dry_run: bool) -> Result<Vec<(PathBuf, u64)>, Box<dyn Err
     }
     if dry_run {
         return Ok(gone);
+    }
+    // The names first: a gc stopped part way leaves no name whose files went.
+    if !images.is_empty() {
+        write_names(data, &names)?;
     }
     for (path, _) in &gone {
         if path.is_dir() {
@@ -730,7 +715,8 @@ pub fn gc(data: &Path, dry_run: bool) -> Result<Vec<(PathBuf, u64)>, Box<dyn Err
 }
 
 /// Into `gone`, with its size on disk, each of `entries` that isn't one of
-/// `dirs` (which it sweeps in turn), in `keep`, or a live writer's file.
+/// `dirs` (which it sweeps in turn), in `keep`, a live writer's file, or a
+/// file whose lock another holds.
 fn sweep(
     entries: fs::ReadDir,
     dirs: &[PathBuf],
@@ -741,7 +727,7 @@ fn sweep(
         let path = entry?.path();
         if dirs.contains(&path) {
             sweep(fs::read_dir(&path)?, dirs, keep, gone)?;
-        } else if !keep.contains(&path) && !writing(&path) {
+        } else if !keep.contains(&path) && !writing(&path) && !held(&path) {
             gone.push((path.clone(), disk_size(&path)?));
         }
     }
@@ -755,6 +741,13 @@ fn writing(path: &Path) -> bool {
     let Some((_, tmp)) = name.rsplit_once(".tmp") else { return false };
     let pid = tmp.split_once('-').and_then(|(pid, _)| pid.parse::<u32>().ok());
     pid.is_some_and(|pid| Path::new(&format!("/proc/{pid}")).exists())
+}
+
+/// Whether another holds `path`'s lock: a layer's blob, while it is
+/// converted (`layer`).
+fn held(path: &Path) -> bool {
+    let file = File::open(path);
+    file.is_ok_and(|f| matches!(f.try_lock(), Err(fs::TryLockError::WouldBlock)))
 }
 
 /// The bytes `path` takes on disk, a directory's all its files'.
@@ -889,44 +882,92 @@ mod tests {
         fs::remove_dir_all(&data).unwrap();
     }
 
-    /// Removing an image keeps what another image needs: its name, its
-    /// manifest, and the layer they share, as pulled and ours.
+    /// `gc` of an image frees exactly what no other image needs: its name,
+    /// manifest, tree, and the layer it alone has, as pulled and ours, not
+    /// the layer and config they share; a dry run first forgets nothing and
+    /// removes nothing. A name not there fails it, doing nothing.
     #[test]
-    fn remove_keeps_what_others_need() {
+    fn gc_of_an_image_frees_its_own() {
         let data = std::env::temp_dir().join(format!("nook-remove-{}", process::id()));
         fs::create_dir_all(data.join("oci/blobs/sha256")).unwrap();
         ours(&data).unwrap(); // makes the versions' directories
         let store = |bytes: &[u8]| {
             let hex = sha256(bytes);
             fs::write(blob(&data, &hex), bytes).unwrap();
-            fs::write(converted(&data, &hex), b"").unwrap();
-            fs::write(tree_path(&data, &hex), b"").unwrap();
             hex
         };
-        let (shared, own, config) = (store(b"shared"), store(b"own"), store(b"config"));
+        let layer = |bytes: &[u8]| {
+            let hex = store(bytes);
+            fs::write(converted(&data, &hex), b"").unwrap();
+            fs::write(changeset(&converted(&data, &hex)), b"").unwrap();
+            hex
+        };
+        let (shared, own, config) = (layer(b"shared"), layer(b"own"), store(b"config"));
         let manifest = |layers: &[&str]| {
             let hex = store(&serde_json::to_vec(&manifest(layers, &config)).unwrap());
             pull(&data, &format!("busybox@sha256:{hex}")).unwrap(); // here: names it
+            fs::write(tree_path(&data, &hex), b"").unwrap();
             hex
         };
         let (gone, kept) = (manifest(&[&shared, &own]), manifest(&[&shared]));
         let pinned = |hex: &str| format!("busybox@sha256:{hex}");
-        untag(&data, &pinned(&gone)).unwrap();
-        for hex in [&gone, &own] {
-            assert!(!blob(&data, hex).exists());
-        }
-        assert!(!converted(&data, &own).exists());
-        assert!(!tree_path(&data, &gone).exists());
-        assert!(tree_path(&data, &kept).exists());
-        assert!(converted(&data, &shared).exists());
+        let own_blocks = converted(&data, &own);
+        let mut goes = [blob(&data, &gone), tree_path(&data, &gone), blob(&data, &own)].to_vec();
+        goes.extend([changeset(&own_blocks), own_blocks]);
+        goes.sort();
+        let swept = |dry_run| {
+            let gone = gc(&data, &[&pinned(&gone)], dry_run, false).unwrap();
+            let mut gone: Vec<PathBuf> = gone.into_iter().map(|g| g.0).collect();
+            gone.sort();
+            gone
+        };
+        assert_eq!(swept(true), goes);
+        assert!(goes.iter().all(|path| path.exists()), "a dry run removed a file");
+        assert_eq!(resolve(&data, &pinned(&gone)).unwrap(), Some(gone.clone()));
+        assert_eq!(swept(false), goes);
+        assert!(goes.iter().all(|path| !path.exists()));
+        assert!(tree_path(&data, &kept).exists() && converted(&data, &shared).exists());
         assert!(complete(&data, &kept).unwrap());
         assert_eq!(resolve(&data, &pinned(&gone)).unwrap(), None);
         assert_eq!(resolve(&data, &pinned(&kept)).unwrap(), Some(kept.clone()));
+        assert!(gc(&data, &[&pinned(&gone), &pinned(&kept)], false, false).is_err());
+        assert_eq!(resolve(&data, &pinned(&kept)).unwrap(), Some(kept.clone()));
         // A pull that found a layer here which is then evicted (as pulled
-        // and ours, as `untag` removes it) fetches again.
+        // and ours) fetches again.
         fs::remove_file(blob(&data, &shared)).unwrap();
         fs::remove_file(converted(&data, &shared)).unwrap();
         assert!(!complete(&data, &kept).unwrap());
+        fs::remove_dir_all(&data).unwrap();
+    }
+
+    /// With `blobs`, a named layer's blob goes once the layer is converted;
+    /// an unconverted one's, and a config's, stay. A blob whose lock a
+    /// conversion holds (`layer`) stays though no name reaches it, until
+    /// the conversion lets go.
+    #[test]
+    fn gc_blobs_leaves_conversions_alone() {
+        let data = std::env::temp_dir().join(format!("nook-gc-blobs-{}", process::id()));
+        fs::create_dir_all(data.join("oci/blobs/sha256")).unwrap();
+        ours(&data).unwrap();
+        let store = |bytes: &[u8]| {
+            let hex = sha256(bytes);
+            fs::write(blob(&data, &hex), bytes).unwrap();
+            hex
+        };
+        let (done, pending, config) = (store(b"done"), store(b"pending"), store(b"config"));
+        let converting = store(b"converting");
+        fs::write(converted(&data, &done), b"").unwrap();
+        fs::write(changeset(&converted(&data, &done)), b"").unwrap();
+        let named = store(&serde_json::to_vec(&manifest(&[&done, &pending], &config)).unwrap());
+        pull(&data, &format!("busybox@sha256:{named}")).unwrap(); // here: names it
+        let conversion = File::open(blob(&data, &converting)).unwrap();
+        conversion.lock().unwrap();
+        let paths = |gone: Vec<(PathBuf, u64)>| gone.into_iter().map(|g| g.0).collect::<Vec<_>>();
+        assert_eq!(paths(gc(&data, &[], false, true).unwrap()), [blob(&data, &done)]);
+        assert!(complete(&data, &named).unwrap());
+        drop(conversion);
+        assert_eq!(paths(gc(&data, &[], false, true).unwrap()), [blob(&data, &converting)]);
+        assert!([&named, &pending, &config].iter().all(|hex| blob(&data, hex).exists()));
         fs::remove_dir_all(&data).unwrap();
     }
 
@@ -965,11 +1006,12 @@ mod tests {
         let unnamed_blocks = converted(&data, &unnamed);
         goes.extend([blob(&data, &unnamed), changeset(&unnamed_blocks), unnamed_blocks, killed]);
         goes.sort();
-        let mut gone: Vec<PathBuf> = gc(&data, true).unwrap().into_iter().map(|g| g.0).collect();
+        let mut gone: Vec<PathBuf> =
+            gc(&data, &[], true, false).unwrap().into_iter().map(|g| g.0).collect();
         gone.sort();
         assert_eq!(gone, goes);
         assert!(goes.iter().all(|path| path.exists()), "a dry run removes nothing");
-        gc(&data, false).unwrap();
+        gc(&data, &[], false, false).unwrap();
         assert!(goes.iter().all(|path| !path.exists()));
         let kept = [blob(&data, &named), blob(&data, &config), blob(&data, &layer)];
         assert!(kept.iter().all(|path| path.exists()));
