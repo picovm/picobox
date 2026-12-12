@@ -16,6 +16,7 @@ sched_getaffinity into NULL: EFAULT true
 statx of a NULL path: EFAULT true
 getrlimit into a read-only page: EFAULT true, its bytes kept true
 then again: EFAULT true
+getrusage into it and NULL: EFAULT true true
 sched_getaffinity into a bad pointer: EFAULT true
 statx of a bad path, as Rust's: EFAULT true
 statx of a bad path: EFAULT true

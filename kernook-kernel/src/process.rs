@@ -363,7 +363,8 @@ pub fn exit(code: u64) -> Result<u64> {
     end_process(exited_with(code))
 }
 
-/// A struct rusage, as wait4 and waitid write one: no times or counts kept.
+/// A struct rusage, as wait4, waitid, and getrusage write one: no times or
+/// counts kept.
 const NO_USAGE: [u8; size_of::<rusage>()] = [0; size_of::<rusage>()];
 
 pub fn wait4(pid: u64, status: u64, options: u64, usage: u64) -> Result<u64> {
@@ -568,7 +569,7 @@ pub fn prlimit64(resource: u64, new: u64, old: u64) -> Result<u64> {
 
 /// struct rusage: no usage counted (the benchmarks count instructions).
 pub fn getrusage(usage: u64) -> Result<u64> {
-    user::bytes_mut(usage, size_of::<rusage>())?.fill(0);
+    user::write_struct(usage, &NO_USAGE)?;
     Ok(0)
 }
 

@@ -118,6 +118,11 @@ fn main() -> u64 {
     println!("getrlimit into a read-only page: EFAULT {}, its bytes kept {kept}", efault(limit));
     let again = syscall3(__NR_getrlimit, RLIMIT_NPROC as u64, page, 0);
     println!("then again: EFAULT {}", efault(again));
+    // No program passes getrusage a bad pointer: this checks its zeros go
+    // through the same check (into the read-only page, and NULL).
+    let usage = syscall3(__NR_getrusage, RUSAGE_SELF as u64, page, 0);
+    let null = syscall3(__NR_getrusage, RUSAGE_SELF as u64, 0, 0);
+    println!("getrusage into it and NULL: EFAULT {} {}", efault(usage), efault(null));
     // The same at an address no mapping covers, but not NULL: the kernel's
     // access faults there. A path syscall fails before it acts.
     let mask = syscall3(__NR_sched_getaffinity, 0, 128, BAD);
