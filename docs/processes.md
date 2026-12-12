@@ -128,9 +128,12 @@ three can't come back: apt drops to `_apt` and checks that. `execve` of
 a set-user-ID file makes its owner the effective uid (sudo, run by a
 user, checks it is root: TUA-Bench's 106), and every exec makes the
 saved uid the effective one, as POSIX's exec does; a set-group-ID file's
-group isn't taken (logged as missing), no program having needed it. Nothing else
-reads them but `getuid` and the like, a socketpair's credentials
-(`cred::current`), and no permission is checked against them: files'
+group isn't taken (logged as missing), no program having needed it. The
+new program's aux vector has the ids as exec left them, and `AT_SECURE`
+when the effective ones aren't the real ones, as Linux sets it: glibc's
+ld.so then ignores `LD_PRELOAD` and the like, in a set-user-ID program
+only. Nothing else reads them but `getuid` and the like, a socketpair's
+credentials (`cred::current`), and no permission is checked against them: files'
 modes count only for execute (`faccessat`, `execve`).
 
 Signals (`signal.rs`, which sees the threads, as `proc.rs` and `sched.rs` do) go
