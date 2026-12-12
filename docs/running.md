@@ -1035,7 +1035,11 @@ refused: none of them uses it). In order:
   kernel's and init's digests (`store::step_cache`), as they replay its
   journals: another build's entry is never read (an older journal format
   panicked a replay), so a new kernel or init runs each step again, and a
-  bare `pbox gc` removes other builds' caches. `<b>/<key>/` holds
+  bare `pbox gc` removes other builds' caches. The key covers the kernel
+  and init, not the host's journal format: a change to that format makes
+  the step cache's journals unreadable ("not a journal" when a cached
+  RUN's layer is remade), so delete `builds/cache` with it.
+  `<b>/<key>/` holds
   `entry`, the journal index after the command and the layer's digest
   and size, and `journal`, written aside
   and renamed once the layer is stored (one there stays). A hit runs
