@@ -412,7 +412,30 @@ before believing it: a slot's word written per open and close (against
 today's node made once and kept), the `SLOT` load on every access,
 resident memory and host
 faults (the idle shell, `import django`, git status, the walk), and
-removals and creates. Order: a branch after step (4) takes pipes and
+removals and creates.
+
+Holders counted, or found by a sweep (2026-11-12:
+is counting unavoidable?; tried first). What must be known is only when
+a nameless file's frames can go. Uncounted: `SLOT` back to two states
+(0, or an index into `UPPER`), open and close write nothing, and unlink
+of a last name sets `nlink` 0 and frees nothing. A sweep frees the
+nameless entries no root reaches, the roots every process's open files,
+mappings' files, cwd, and root (about 25 lines). It runs at the wait for
+the next command, and when a frame can't be had: the syscall returns to
+its boundary, the sweep runs, and it is retried once before ENOSPC (a
+user-mode fault likewise retries the fault); at a boundary no inode is
+half-made, so the roots are complete. It costs a deleted file's frames
+freed late (memory within one command higher, `free` lower until the
+sweep) and one retry path; it buys no counts kept by hand, nothing
+written per open and close, and `SLOT`'s pages clean (a branch copies
+fewer). Pipes and sockets keep their counts in the object table: there
+the count is meaning (EOF at the last writer's close), not memory.
+Judged against the counted form on the harness above plus two real
+commands that delete what they write (a C extension build in a
+SWE-bench image; pip installing, then its cache removed), peak memory
+with instructions: the sweep if its peak is within a few percent.
+
+Order: a branch after step (4) takes pipes and
 sockets out of the tree, with the format bump the 64-byte record, the
 stored parent, and the kernel's layer need together; if it loses, only
 the kernel's layer and (4) stay.
