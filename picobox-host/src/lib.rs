@@ -33,7 +33,6 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::{AsRawFd, RawFd};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 /// The guest kernel, built for its own target and copied flat by build.rs:
@@ -266,7 +265,7 @@ pub fn run_with(
     // A VM counting its branches is one run with --preempt.
     let counted = vm.branches.counter.is_some();
     let clock = vm.guest_memory().as_ptr() as usize + profile::CLOCK_AT;
-    let serving = Arc::new(AtomicBool::new(false));
+    let serving = Arc::new(preempt::Serving::default());
     let mut host =
         Counted { host, responses: 0, serving: serving.clone(), clock: counted.then_some(clock) };
     if counted && trace.is_some() {
@@ -320,7 +319,7 @@ pub fn run_with(
 struct Counted<'a> {
     host: &'a mut dyn Preempts,
     responses: usize,
-    serving: Arc<AtomicBool>,
+    serving: Arc<preempt::Serving>,
     clock: Option<usize>,
 }
 
@@ -341,9 +340,9 @@ impl Host for Counted<'_> {
     fn respond(&mut self, call: Hypercall, data: &mut [u8]) -> io::Result<(Response, usize, Then)> {
         self.settle()?;
         self.responses += 1;
-        self.serving.store(true, Ordering::Relaxed);
+        self.serving.begin();
         let responded = self.host.respond(call, data);
-        self.serving.store(false, Ordering::Relaxed);
+        self.serving.end();
         responded
     }
 

@@ -182,7 +182,11 @@ conditional branches for the VM's life (the CPU model's PMU event,
 count carried by a snapshot, branch or checkpoint in the vCPU's state),
 and a watchdog thread reads the kernel's clock where it publishes it
 (abi's `CLOCK`, which every syscall and emulated rdtsc
-moves) every 50 ms of wall time, without stopping the guest. A clock
+moves) twice a second of wall time (`preempt::TICKS`), without
+stopping the guest, and sleeping while the host serves a call, so an
+idle VM's, waiting in its POLL, never runs (each look costs the host
+about 15 µs: 1,000 idle VMs looking every 50 ms took 14% of a core,
+twice a second 2.9%, sleeping through the POLL none). A clock
 that hasn't moved for a second of wall time (`preempt::STILL`), while
 the host isn't serving a call, is a program running on: the watchdog signals the vCPU's thread
 out of KVM_RUN, and there, in user mode with no exception of its own

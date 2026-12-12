@@ -92,7 +92,7 @@ and `write_head`, and the boot block's read and write), `picobox-image` 4 (the m
 `Tree::at` and `table`, and written out, `as_bytes`), `picobox-host` 80: libc calls with no std
 wrapper (sockets and epoll in respond.rs, fork and stdio in pbox.rs and
 env/, perf, signals, and KVM_SET_SIGNAL_MASK on the vCPU's fd in profile.rs,
-the watchdog's timer and signal in preempt.rs,
+the watchdog's clock read and signal in preempt.rs,
 `getrusage` and KVM_GET_STATS_FD on the vCPU's fd in stat.rs), a new fd taken as owned, the
 checkpoint's `Cpu` as bytes, the metadata's `Tree::at`, build.rs's ELF
 headers. env/'s 15 (start.rs 8, server.rs 4, client.rs 3): three forks
