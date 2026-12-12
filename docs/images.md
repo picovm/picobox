@@ -116,9 +116,12 @@ place and length in the blocks and its id, which hard links share; a
 directory's opaque and implied markers; a symlink's target; a device's
 number; a whiteout), mode, uid, gid, and mtime; so a path, a symlink's
 target, or a hard link's that isn't UTF-8 fails the conversion, saying
-so. It is written before the blocks are renamed into place, so blocks
-there are a layer converted. The largest, the SWE-bench conda layer's
-(167,534 paths), is 35 MB.
+so (none does yet: on 2026-11-14 every path and link target of the
+112 images the benchmark harness lists as converted or convertible, 418 layers
+and 1,308,524 entries, was UTF-8). It is written before the blocks are
+renamed into place, so blocks there are a layer converted. The
+largest, the SWE-bench conda layer's (167,534 paths), is 35 MB
+(the measurements).
 
 `store::layers` converts an image's layers at once, a thread each, each
 under an flock on its layer's blob, checking again once it holds it
