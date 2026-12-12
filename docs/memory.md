@@ -127,7 +127,7 @@ bottom it touches (whole 2 MiB pages there made it 6).
 
 Memory goes back to the host when the program waits for input (a live
 environment, between commands, where the VM waits anyway): before the
-WAIT for stdin, the kernel sends the frames freed since then (RELEASE, a
+RECV of stdin, the kernel sends the frames freed since then (RELEASE, a
 call of its own, `vmm::give_back`: a list of frames' addresses,
 straight from its free list, since a copy of GBs' worth could run out),
 and the VMM frees

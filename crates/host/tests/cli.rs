@@ -460,17 +460,43 @@ fn stdin_read_ahead() {
     let out = child.wait_with_output().unwrap();
     writer.join().unwrap();
     assert_eq!((out.status.code(), out.stdout == input.as_bytes()), (Some(0), true));
-    // Each answer from outside is a record (R) after the header: here,
-    // two a read of the host's stdin (its WAIT, then its RECV).
-    let journal = std::fs::read(journal).unwrap();
-    let mut records = host::journal::parse(&journal).unwrap().1;
-    let mut reads = 0;
+    let reads = records(&std::fs::read(journal).unwrap()).len();
+    assert!(reads < 10, "{reads} reads of the host");
+}
+
+/// The records (R) after a journal's header, each an answer from outside
+/// (here a read of the host's stdin): its result and its data, past the
+/// answer's head.
+fn records(journal: &[u8]) -> Vec<(i64, Vec<u8>)> {
+    let mut records = host::journal::parse(journal).unwrap().1;
+    let mut answers = Vec::new();
     while let [b'R', len @ ..] = records {
-        let n = u32::from_le_bytes(*len.first_chunk().unwrap()) as usize;
-        records = &records[1 + 4 + n..];
-        reads += 1;
+        let len = u32::from_le_bytes(*len.first_chunk().unwrap()) as usize;
+        let answer = &records[1 + 4..][..len];
+        let result = i64::from_le_bytes(*answer.first_chunk().unwrap());
+        answers.push((result, answer[kernook_abi::ANSWER_HEAD..].to_vec()));
+        records = &records[1 + 4 + len..];
     }
-    assert!(reads / 2 < 10, "{} reads of the host", reads / 2);
+    answers
+}
+
+/// An input is one call, so one record, its bytes: `cat` of one line
+/// makes two, the line and the end (a WAIT's record before each, the old
+/// two-call shape, would show).
+#[test]
+fn one_record_per_input() {
+    let journal = concat!(env!("CARGO_TARGET_TMPDIR"), "/input.nook");
+    let mut child = nook_command()
+        .args(["run", "-i", "--record", journal, &pinned("busybox"), "cat"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(b"x\n").unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!((out.status.code(), &out.stdout[..]), (Some(0), &b"x\n"[..]));
+    let inputs = [(2, b"x\n".to_vec()), (0, vec![])];
+    assert_eq!(records(&std::fs::read(journal).unwrap()), inputs);
 }
 
 /// `nook rmi` removes an image's name, and once no name is left, the image

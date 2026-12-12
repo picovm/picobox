@@ -27,7 +27,8 @@
 //! calls (docs/vmm.md), each synchronous: a request in HYPERCALL_BUF, a
 //! `Request` head (the op, a channel, an argument, flags) and the op's data;
 //! the answer in HYPERCALL_BUF, an `Answer` head (a result: a count, or
-//! -errno; the host's time) and the op's data; only WAIT waits. All
+//! -errno; the host's time) and the op's data; only WAIT waits for time
+//! to pass, and only a RECV of STDIN waits, for input. All
 //! little-endian (`read_head` and `write_head` read and write the heads):
 //!
 //! ```text
@@ -43,21 +44,22 @@
 //!          destination sockaddr's length (a datagram channel's; 0 for
 //!          none); data: that sockaddr, then the bytes. Result: how many
 //!          the host took, or -errno (-EAGAIN: none fit)
-//! RECV     channel: STDIN or a dialed one; arg: the most to take
-//!          (STDIN's: all the WAIT before read, at most MAX_RECV); flags:
-//!          Linux's MSG_PEEK or 0. Never waits. Result: how many came (0: the end), or
-//!          -errno (-EAGAIN: none yet). Data: a datagram channel's
-//!          sender, a sockaddr in SOCKADDR_IN6_SIZE bytes, then the bytes
-//! WAIT     data: a timeout (u64 ns, FOREVER for none), then channels and
-//!          the events awaited (POLL*, and EDGE; u32 pairs, each channel
+//! RECV     channel: a dialed one, or STDIN; arg: the most to take;
+//!          flags: Linux's MSG_PEEK or 0. A dialed channel's never waits;
+//!          STDIN's is the guest asking for its next input: the host
+//!          reads it then, the VM waiting as long as that takes (its
+//!          monotonic clock doesn't move), and a host pauses the VM there
+//!          (for a branch or a snapshot). Result: how many came (0: the
+//!          end), or -errno (a dialed channel's -EAGAIN: none yet).
+//!          Data: a datagram channel's sender, a sockaddr in
+//!          SOCKADDR_IN6_SIZE bytes, then the bytes
+//! WAIT     data: a timeout (u64 ns, FOREVER for none), then dialed
+//!          channels and the events awaited (POLL*, and EDGE; u32 pairs, each channel
 //!          once); waits until one has one. Result: the ns that passed;
 //!          data: each one's events (u32s; one with an error or hung up,
 //!          or that the host doesn't know, a branch's copy's or a
 //!          replay's, all it awaits, at once, EDGE included for one the
-//!          host doesn't know: for its reader or writer to find). STDIN
-//!          alone, for good:
-//!          once input (or its end) is read for the RECV after, 0 ns
-//!          passed and POLLIN (a live environment pauses there)
+//!          host doesn't know: for its reader or writer to find)
 //! HANGUP   channel; flags: Linux's SHUT_RD, SHUT_WR, or SHUT_RDWR, or
 //!          HANGUP_CLOSE, after which the channel is gone. Result: 0 or
 //!          -errno
@@ -70,7 +72,7 @@
 //! A call on a channel the host doesn't know is -ECONNRESET (but a
 //! HANGUP_CLOSE, 0). Output and RELEASE answer how many bytes they took. Only answers
 //! that bring something from outside carry the host's time: a WAIT's, and
-//! a RECV's of a dialed channel that isn't -errno; the rest, 0. errnos are
+//! a RECV's that isn't -errno; the rest, 0. errnos are
 //! Linux's, and so are sockaddrs (sockaddr_in and sockaddr_in6, which
 //! `socket_addr` reads for both sides).
 //!
@@ -227,8 +229,7 @@ pub struct Answer {
 
 pub const REQUEST_HEAD: usize = size_of::<Request>();
 pub const ANSWER_HEAD: usize = size_of::<Answer>();
-/// The most one RECV brings, past a datagram's sender: also as much stdin
-/// as the VMM reads at a time, so that a RECV takes all of it.
+/// The most one RECV brings, past a datagram's sender.
 pub const MAX_RECV: usize = HYPERCALL_BUF_SIZE - ANSWER_HEAD - SOCKADDR_IN6_SIZE;
 
 /// The head at the start of `buf`.

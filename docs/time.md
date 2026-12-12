@@ -30,10 +30,9 @@ virtual. The boot time starts at the image's creation (its config's `created`, b
 2026-01-01; the boot block carries it), so no file in the image is from
 the future and a run with no network repeats exactly. Every answer
 that brings something from outside carries the host's time
-(`Answer::time`): a WAIT's (stdin's, below, and the network's, a look
-that doesn't wait too) and a RECV's of a connection's bytes or its end;
-the rest carry 0 (a DIAL's, SEND's, HANGUP's, a RECV's -errno, and
-stdin's RECV, whose time came with its WAIT). So the wall clock catches up to real time whenever the
+(`Answer::time`): a WAIT's (the network's, a look that doesn't wait
+too) and a RECV's of stdin (below) or of a connection's bytes or its
+end; the rest carry 0 (a DIAL's, SEND's, HANGUP's, a RECV's -errno). So the wall clock catches up to real time whenever the
 network is waited on or read (journaled with the answer, so a replay
 sees the same), and the boot time moves forward (never
 back) so that the wall clock reads it (`catch_up_boot_time`). A blocking
@@ -41,7 +40,7 @@ connect waits in the VMM, whose DIAL answer carries no time, so no
 virtual time passes over it: a test timing one reads near zero. What comes from outside has real dates (TLS certificates'
 validity, signed package lists, tokens, servers checking our clock), and
 by the time any of it is checked, the first DNS answer has set the clock.
-Input brings it too: a wait for stdin on a host that keeps real time
+Input brings it too: a RECV of stdin on a host that keeps real time
 (`nook run -i`, a live environment's commands) carries the host's time,
 so between an agent's commands the clock moves on as real time did
 (seconds of the model's thinking), and file times, `date`, and Python's

@@ -148,10 +148,12 @@ interception.
   frames are allocated in a fixed order.
 - **Inputs are explicit.** Everything nondeterministic enters through
   the VMM, in the calls' answers: stdin, the network's bytes and
-  readiness, and the host's time. Only one call waits (WAIT); a
-  read of stdin with nothing read ahead waits on stdin alone, which
-  blocks the whole VM until input comes (poll says stdin is always readable), so where input
-  arrives doesn't depend on timing. The guest is a function of the
+  readiness, and the host's time. Only one call waits for time to pass
+  (WAIT); waiting for input is where the VM pauses. A read of stdin with
+  nothing read ahead asks the host for the next input (a RECV of stdin),
+  which blocks the whole VM until it comes (poll says stdin is always
+  readable), so where input arrives doesn't depend on timing; a branch
+  or a snapshot is taken there. The guest is a function of the
   image, the command, and those inputs.
 
 What this costs: one core per environment, and preemption only at

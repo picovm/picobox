@@ -147,8 +147,8 @@ tid writes of `set_tid_address`, `CLONE_CHILD_SETTID`, and
 VMM through `vmm.rs`: one call per VM exit, a request and its answer
 (`vmm::call`), and over them output, the run's end, the kernel's log,
 frames given back, waits (`vmm::wait`), and stdin, which
-`vmm::stdin_read` keeps ahead of the reads (a WAIT on it alone, then a
-RECV); the network's calls are `outbound.rs`'s (`network.md`).
+`vmm::stdin_read` keeps ahead of the reads (a RECV of it, which the
+VM waits on); the network's calls are `outbound.rs`'s (`network.md`).
 
 ## Programs (`exec.rs`)
 

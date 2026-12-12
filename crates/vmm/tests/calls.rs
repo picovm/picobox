@@ -1,13 +1,15 @@
 //! The calls as the host answers them (`Host::call`): stdin, and the
-//! dialed channels as host sockets (`Net`). Only a WAIT waits, and only
-//! answers that bring something from outside carry its time.
+//! dialed channels as host sockets (`Net`). Only a WAIT waits for time,
+//! only a RECV of stdin for input, and only answers that bring something
+//! from outside carry the host's time.
 
 use kernook_abi::*;
 use kernook_vmm::{Host, Net};
 use std::io::{self, Read, Write};
 use std::net::{TcpListener, UdpSocket};
 
-/// Stdin a chunk at a time, its reads counted, at time 7.
+/// Stdin a chunk at a time (as much of it as a read has room for), its
+/// reads counted, at time 7.
 struct Input(Vec<&'static [u8]>, usize);
 
 impl Host for Input {
@@ -19,9 +21,10 @@ impl Host for Input {
     }
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let chunk = self.0.remove(0);
-        buf[..chunk.len()].copy_from_slice(chunk);
+        let n = chunk.len().min(buf.len());
+        buf[..n].copy_from_slice(&chunk[..n]);
         self.1 += 1;
-        Ok(chunk.len())
+        Ok(n)
     }
     fn now(&mut self) -> io::Result<u64> {
         Ok(7)
@@ -62,23 +65,15 @@ fn sockaddr_of(at: &str) -> Vec<u8> {
 
 const MOST: u32 = MAX_RECV as u32;
 
-/// A RECV of stdin never waits (-EAGAIN with nothing read, the host not
-/// asked); a WAIT on it reads, with the host's time, and the RECV after
-/// brings all it read; the end, 0, once, and then the next WAIT reads
-/// again.
+/// A RECV of stdin reads it, at most `arg`, with the host's time: each
+/// RECV a read of the host's, the end 0, and the next RECV reads again.
 #[test]
-fn only_a_wait_reads_stdin() {
-    let (mut host, mut net) = (Input(vec![b"abc", b"", b"d"], 0), Net::default());
-    let mut stdin = |op, data: &[u8]| call(&mut host, &mut net, op, STDIN, MOST, 0, data);
-    let ready = (0, 7, (libc::POLLIN as u32).to_le_bytes().to_vec());
-    assert_eq!(stdin(RECV, &[]), (-libc::EAGAIN as i64, 0, vec![]));
-    assert_eq!(stdin(WAIT, &wait(STDIN, libc::POLLIN)), ready);
-    assert_eq!(stdin(RECV, &[]), (3, 0, b"abc".to_vec()));
-    assert_eq!(stdin(RECV, &[]), (-libc::EAGAIN as i64, 0, vec![]));
-    assert_eq!(stdin(WAIT, &wait(STDIN, libc::POLLIN)), ready);
-    assert_eq!(stdin(RECV, &[]), (0, 0, vec![]));
-    assert_eq!(stdin(WAIT, &wait(STDIN, libc::POLLIN)), ready);
-    assert_eq!(stdin(RECV, &[]), (1, 0, b"d".to_vec()));
+fn a_recv_reads_stdin() {
+    let (mut host, mut net) = (Input(vec![b"abc", b"", b"de"], 0), Net::default());
+    let mut recv = |most| call(&mut host, &mut net, RECV, STDIN, most, 0, &[]);
+    assert_eq!(recv(MOST), (3, 7, b"abc".to_vec()));
+    assert_eq!(recv(MOST), (0, 7, vec![]));
+    assert_eq!(recv(1), (1, 7, b"d".to_vec()));
     assert_eq!(host.1, 3);
 }
 
@@ -232,7 +227,7 @@ fn random_requests() {
         if op == RECV && result >= 0 {
             let sender = if channel == 5 { SOCKADDR_IN6_SIZE } else { 0 };
             assert_eq!(n, ANSWER_HEAD + sender + result as usize);
-            assert!(channel == STDIN || result <= arg as i64);
+            assert!(result <= arg as i64);
         }
         answered += 1;
     }

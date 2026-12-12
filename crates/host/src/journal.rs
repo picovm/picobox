@@ -119,7 +119,7 @@ impl<H: Host, W: Write> Record<H, W> {
     }
 
     /// A step: an environment begins to wait for its next command (before
-    /// the WAIT's request is hashed: the call comes again, `Server::read`).
+    /// the RECV's request is hashed: the call comes again, `Server::read`).
     pub fn mark(&mut self) -> io::Result<()> {
         self.record(b'C', &[&self.sent.0.to_le_bytes()])
     }
@@ -278,7 +278,7 @@ impl<H: Host> Host for Replay<'_, H> {
     }
 
     /// From the journal: the VM's sockets are never used (the outside
-    /// world isn't there). A step's mark comes before the WAIT for its
+    /// world isn't there). A step's mark comes before the RECV of its
     /// command, and so does its check, before the request is hashed, as
     /// `Record::mark` hashed it.
     fn call(&mut self, _: &mut Net, request: &[u8], answer: &mut [u8]) -> io::Result<usize> {

@@ -16,8 +16,8 @@ pub const SEC: u64 = 1_000_000_000;
 static MONOTONIC_NS: Global<u64> = Global::new(0);
 /// When the guest booted, in ns since 1970: at first the boot block's
 /// (the image's creation), then moved on, never back, by the host's time
-/// in each answer that brings something from outside (a WAIT's, a connection's RECV's;
-/// less time since boot), so that what comes from outside (certificates,
+/// in each answer that brings something from outside (a WAIT's, a RECV's
+/// of stdin or a connection; less time since boot), so that what comes from outside (certificates,
 /// signed package lists) is not from the future. Only those
 /// answers bring real time in, and they are journaled: runs stay
 /// reproducible.

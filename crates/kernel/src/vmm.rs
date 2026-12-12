@@ -9,10 +9,9 @@ use core::fmt::{self, Write};
 use core::panic::PanicInfo;
 use core::slice;
 use kernook_abi::{
-    ANSWER_HEAD, Answer, EXIT, FOREVER, HYPERCALL_BUF_SIZE, LOG, MAX_RECV, RECV, RELEASE,
-    REQUEST_HEAD, Request, SEND, STDIN, WAIT,
+    ANSWER_HEAD, Answer, EXIT, HYPERCALL_BUF_SIZE, LOG, MAX_RECV, RECV, RELEASE, REQUEST_HEAD,
+    Request, SEND, STDIN, WAIT,
 };
-use linux_raw_sys::general::POLLIN;
 
 /// The program's end, `code` its exit status: like Linux, only the low 8
 /// bits count.
@@ -120,16 +119,15 @@ pub fn give_back(frames: &[u8]) {
 static AHEAD: Global<VecDeque<u8>> = Global::new(VecDeque::new());
 
 /// Read stdin into `buf`, waiting for it: 0 at its end. The whole VM waits
-/// (a WAIT on STDIN alone, then its RECV), so nothing else runs meanwhile,
-/// a background job or a timer neither, and the run doesn't depend on
-/// timing.
+/// (a RECV of STDIN, which the host answers when input comes), so nothing
+/// else runs meanwhile, a background job or a timer neither, and the run
+/// doesn't depend on timing.
 pub fn stdin_read(buf: &mut [u8]) -> usize {
     let ahead = AHEAD.get();
     if ahead.is_empty() {
         // The program waits for input (a live environment, for its next
         // command): a time to give memory back, at no cost to running.
         frame::give_back();
-        let _ = wait(FOREVER, &[(STDIN, POLLIN)]);
         let (n, data) = call(RECV, STDIN, MAX_RECV as u32, 0, &[]);
         ahead.extend(&data[..n.unwrap()]);
     }

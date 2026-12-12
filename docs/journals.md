@@ -12,7 +12,7 @@ comment has the bytes): a header of what ran (the image's manifest digest,
 the command and environment as resolved from its config, the directory,
 whether it had stdin, the wall clock at boot, RAM's size, and its base,
 below); then a record per answer from outside (`R`, one kind for every call's,
-`Host::call`'s, `vmm.md`: stdin's wait's and receive's, a connect's,
+`Host::call`'s, `vmm.md`: stdin's receive's, a connect's,
 send's, receive's, wait's, or hangup's result and bytes, and the host's
 time, 0 where nothing came (`time.md`); output, frames given
 back, and the exit aren't recorded), and in a recorded
@@ -70,7 +70,7 @@ for a command begins (the server pauses there, `Server::read`, and
 `serve` writes it, `Record::mark`), so the first is the wait for the
 first command and the k+1-th the wait after the k-th. A replay checks
 each as it passes it (`Replay::call`): both sides take the hash before
-the WAIT's request is added to it (the recorded call comes again after
+the request of stdin's RECV is added to it (the recorded call comes again after
 the pause), so a run that sent out otherwise fails at the first step
 after, "step k's output differs", k the commands before the mark.
 `nook branch <journal> --at <k>` (`branch_recording` in `main.rs`)
