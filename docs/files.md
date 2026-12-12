@@ -350,63 +350,48 @@ down and not solved: a lower directory renamed is O(1) in memory, and
 a commit then writes its whole subtree. A checkpoint needs none of it:
 it is memory, and after I1 RAM's frames alone.
 
-**The end state for the upper layer's inodes, if measurement allows**
-(the design review, 2026-11-11; an experiment after step
-(4) and the lookup's cuts): one 64-byte `Dinode`, the same struct in the
-index and in memory, and a table of them at a fixed address,
-`INODES + ino * 64`, host-zeroed and backed only where touched (as
-`frame::REFS` is; `small_pages` covering it), lower inodes at their
-numbers and the run's above them. The inode number is the slot's
-position. Its fields: mode, uid, gid, nlink, off, mtime, size as now;
-`parent` (a directory's parent, which the image stores and a rename
-updates; for a file, one directory that names it, for printing a path);
-and, zero in the image, `holders` (opens, mappings, cwd, root), `delta`
-(a u32 handle into a table of deltas held inline: a file's pages, a
-directory's names, a symlink's new target; 0 for none), and a
-directory's `hint`; 16 bytes spare, zero (no job for them in the image
-until something measured asks). The inode array starts on a multiple of
-64 bytes in the index, a record one cache line. First use copies the
-index's 64 bytes into the slot. No flags: present is `mode != 0` (a
-slot never used is zero); dead is present with `nlink` and `holders`
-both 0, which only a transition reaches (the last close of an unlinked
-file, the last name of an unheld one), and a count of names that reaches 0 never rises
-again (link refuses such a file with ENOENT, as Linux does without
-O_TMPFILE), and the delta and frames are
-released at that transition, never found by a scan. Eviction of a clean,
-unheld, named inode zeroes its slot (present again on next use), the one
-way back to mode 0, checking clean and unheld together. So a reference is
-a `Copy` inode number, with no `Rc`, `RefCell`, `Weak`, `NODES`, or
-allocation for a lower inode, and a stale one can only find a slot not
-present or dead, never another file, given that a number the run made is
-never reused. Long-lived holders hold a small handle whose clone and drop
-move `holders`, so early returns are right by construction; a walk copies
-the number. Nameless inodes (shared anonymous memory's file, a /proc
-file per open) are born holding: their constructor returns the handle. Without `RefCell`, a double borrow is no longer a
-panic but two live `&mut` to one slot, silently, so the accesses are
-short reads and writes of a slot by number, and one rule holds: no
-mutable reference to an inode is held across a call that can reach
-another inode, or across a copy to or from the program's memory (that
-copy can fault into the file system: a read of a file into an untouched
-page of its own mapping did, 2026-11-11).
-rmdir sets a directory's `nlink` to 0, as Linux does (it reports 1
-today). With references inode numbers, a name the run adds is
-then the index's own `Dentry`: the same record
-(key, name, length, inode number, type), its name in an upper names
-area appended to, held in the directory's ordered map in place of a
-name and a node, and compared by the same key-then-name function as the
-lower range, so one search serves both layers, getdents emits one record
-either way, a listing reads a type without looking at a node, and a
-commit writes upper dentries as they are. Removal stays a flag byte per
-lower name (the one map with whiteouts lost: see the measurements). Its cost
-is in pages, which guest instructions don't count: a path's components
-land one per level, not packed as today's nodes are, so it is judged by
-start time, resident memory (the idle shell, `import
-django`), and host page faults and table pages touched (startup, the
-import, git status, the walk). If pages cost more than nodes saved:
-slots packed in allocation order, found through `NODES` holding a slot
-number. The run's inodes are then bounded (ENOSPC; half of RAM's pages,
-as tmpfs, by default). It costs +24 bytes an inode in the index (python's
-+135 KB on 442 KB), a format bump with the store split's.
+**The end state, if measurement allows** (2026-11-12, in
+place of a table of 64-byte slots; a proposal, not built):
+
+1. **The image** has a 64-byte `Dinode`, the struct the kernel uses too,
+   holding a directory's parent (+24 bytes an inode: python's index +135
+   KB on 442 KB). The kernel's own /dev and an empty /proc are a layer
+   beneath the image's (the importer's, as `import::etc` is).
+2. **`SLOT`**: one u32 per inode number at a fixed address, host-zeroed
+   (as `frame::REFS` is): 0 is "the image's record" (or, for a number
+   the run made, dead); anything else an index into `UPPER`. Numbers the
+   run makes follow the image's and are never reused.
+3. **`UPPER`**: a dense array of the same `Dinode`, one per inode changed
+   or held (open, mapped, cwd): the live record, its holders, its delta's
+   handle, a directory's current parent. A slot is copied from the image
+   at the first change or hold and given back once unheld and equal to
+   the image's again, or dead: no cache, no sweep, no flag.
+4. **Deltas** by kind: a file's frames; a directory's removed bits and
+   its added map (by prefix key) of numbers and types, a name the run
+   adds the index's own `Dentry`; a symlink's target; a special file's
+   object.
+
+`inode(ino)` loads `SLOT` and returns a reference to the image's record
+or `UPPER`'s, one type, no enum, so a walk through unchanged directories
+writes nothing. Three copy-ups (metadata, data, a directory's names); a
+directory renamed takes a slot for its new parent; deleted-but-open is a
+slot with no names; a count of names at 0 never rises (link is ENOENT,
+as Linux's without O_TMPFILE), and rmdir sets it to 0. No mutable
+reference to a record is held across a call that can reach another, or
+across a copy to or from the program's memory (that copy can fault into
+the file system, 2026-11-11). What goes: `Rc`, `RefCell`, and `Weak` for
+inodes, `NODES`, `from_image`, Node's `Drop`, `has_name`, the eviction
+sweep and its notes, `name_all`, dev's and procfs's naming,
+`proc::started`, `fs::read` and `write`'s twins, and `in_fd_dir`. `SLOT`
+over 64-byte slots: 16 times denser, and an unchanged inode touches
+neither. To measure before believing it: the directory's hint lost (one
+global last-lookup hint instead), slots taken and given back per open
+and close, the `SLOT` load on every access, resident memory and host
+faults (the idle shell, `import django`, git status, the walk), and
+removals and creates. Order: a branch after step (4) takes pipes and
+sockets out of the tree, with the format bump the 64-byte record, the
+stored parent, and the kernel's layer need together; if it loses, only
+the kernel's layer and (4) stay.
 
 Considered and not taken (so not proposed again without a new reason):
 
