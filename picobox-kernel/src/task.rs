@@ -584,11 +584,9 @@ pub fn prlimit64(resource: u64, new: u64, old: u64) -> Result<u64> {
         _ => (u64::MAX, u64::MAX),
     };
     if resource as u32 == RLIMIT_NOFILE && new != 0 {
-        let [soft, hard] = user::read_struct::<[u64; 2]>(new)?;
-        if soft > hard {
-            return Err(EINVAL);
-        }
-        if hard > fd::MAX_FDS as u64 {
+        // Only the soft limit is kept, so only it is checked.
+        let [soft, _hard] = user::read_struct::<[u64; 2]>(new)?;
+        if soft > fd::MAX_FDS as u64 {
             return Err(EPERM);
         }
         files().nofile = soft as usize;

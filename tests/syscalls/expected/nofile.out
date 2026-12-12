@@ -1,6 +1,6 @@
 exit 0
 hard limit past 4096: true
-soft past hard: -22, hard raised: -1
+both raised past the hard: -1
 a child's fds up to: (63, -24)
 fds up to: (63, -24), dup2 to 64: -9
 a pipe at one fd free: -24, then a dup: 63

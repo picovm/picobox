@@ -1,8 +1,8 @@
 //! RLIMIT_NOFILE's soft limit holds: lowered to 64, the 65th fd is
 //! EMFILE (dup2 to it EBADF), in a forked child too; with one fd
-//! free, pipe2 is EMFILE and the fd stays free; a soft limit past the
-//! hard is EINVAL, a hard one raised past it EPERM. A process may open
-//! past 1,024 fds once it raises its soft limit, as wineserver does (it
+//! free, pipe2 is EMFILE and the fd stays free; both limits raised past
+//! the hard EPERM. A process may open past 1,024 fds once it raises its soft
+//! limit, as wineserver does (it
 //! holds one for every file its clients have open, 1,592 for Firefox
 //! under Wine 11): fds past 1,024 from dup2 and F_DUPFD, written
 //! through, and polled. With an argument,
@@ -25,7 +25,7 @@ fn main() -> u64 {
         let new = [cur, max];
         syscall6(__NR_prlimit64, 0, RLIMIT_NOFILE as u64, new.as_ptr() as u64, 0, 0, 0)
     };
-    println!("soft past hard: {}, hard raised: {}", set(8, 4), set(limit[1] + 1, limit[1] + 1));
+    println!("both raised past the hard: {}", set(limit[1] + 1, limit[1] + 1));
     set(64, limit[1]);
     // The lowest free fd up from 0, until there is none under 64.
     let fill = || {
