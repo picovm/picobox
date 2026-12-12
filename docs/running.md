@@ -74,9 +74,11 @@ part in it. The fields, in order:
   epoch, where other processes' logs are: the benchmark harness's breakdown); `vm_us`,
   from the start to the run's own start: the image read, the VM made (its
   kernel copied in, KVM's VM, slots and vCPU), the journal opened, and
-  `--sample`'s profile started, before the counters are opened; `user_us`, `system_us`, and
-  `max_rss_kib`, the process's `getrusage` (the vCPU runs on its main thread; guest RAM
-  touched is in its resident peak).
+  `--sample`'s profile started, before the counters are opened;
+  `first_output_us`, from the start to the guest's first write to stdout,
+  left out if it wrote none; `user_us`, `system_us`, and
+  `max_rss_kib`, the process's `getrusage` (the vCPU runs on its main
+  thread; guest RAM touched is in its resident peak).
 - `hypercalls`, and `hypercalls_<kind>` for dial, listen, accept,
   recv, send, hangup, and poll: the calls the host answers or takes
   output from (`stat::Counting`, around the host; a SEND the kernel's

@@ -277,6 +277,12 @@ fn stat_counts_a_run_from_the_host() {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
     let ago = now.as_micros() as u64 - calls("started_unix_us");
     assert!(ago < 60_000_000, "{json}");
+    // Its first write to stdout (cat's) after the VM made; `true` writes none.
+    let first = calls("first_output_us");
+    assert!(calls("vm_us") < first && first < calls("wall_us"), "{json}");
+    let silent = pbox_command().args(["run", "--stat=json", &image, "true"]).output().unwrap();
+    let silent = parsed(&String::from_utf8(silent.stderr).unwrap());
+    assert!(silent.get("first_output_us").is_none(), "{silent}");
     let replay = pbox_command().args(["replay", "--stat=json", journal]).output().unwrap();
     assert_eq!(replay.status.code(), Some(3));
     let replayed = parsed(&String::from_utf8(replay.stderr).unwrap());

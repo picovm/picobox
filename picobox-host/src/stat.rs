@@ -36,6 +36,8 @@ const KVM: [&str; 7] =
 /// stdin, stdout, stderr, and the network's each way.
 #[derive(Default)]
 pub struct Calls {
+    /// When the guest first wrote to stdout.
+    first_output: Option<Instant>,
     kinds: [u64; OP_NAMES.len()],
     responses: u64,
     stdin: u64,
@@ -61,7 +63,10 @@ impl<H: Host> Host for Counting<H> {
     fn output(&mut self, channel: Channel, bytes: &[u8]) -> io::Result<()> {
         self.calls.kinds[SEND as usize] += 1;
         match channel {
-            Channel::STDOUT => self.calls.stdout += bytes.len() as u64,
+            Channel::STDOUT => {
+                self.calls.first_output.get_or_insert_with(Instant::now);
+                self.calls.stdout += bytes.len() as u64
+            }
             Channel::STDERR => self.calls.stderr += bytes.len() as u64,
             _ => {}
         }
@@ -210,6 +215,11 @@ impl Stat {
             ("net_received_bytes", calls.received),
         ];
         fields.extend(bytes.map(|(name, n)| (name.to_string(), Count::Counted(n))));
+        // Left out if the guest wrote none.
+        if let Some(first) = calls.first_output {
+            let us = (first - self.started).as_micros() as u64;
+            fields.push(("first_output_us".into(), Count::Counted(us)));
+        }
         let kvm = self.kvm.as_ref().and_then(|stats| kvm_counters(stats).ok());
         for (name, n) in kvm.unwrap_or_default() {
             fields.push((format!("kvm_{name}"), Count::Counted(n)));
