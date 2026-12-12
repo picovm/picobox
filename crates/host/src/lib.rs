@@ -1,6 +1,6 @@
 //! The host's side, but for the VMM: images (pulling them into the data
-//! directory and converting their layers to our format), journals and their
-//! traces, live environments, and the kernel a VM boots. The `nook` command
+//! directory and converting their layers to our format), journals, live
+//! environments, and the kernel a VM boots. The `nook` command
 //! (main.rs) runs them. The VMM (`kernook_vmm`) is ours alone: what its
 //! users need of it, we re-export.
 
@@ -8,7 +8,6 @@ pub mod env;
 mod import;
 pub mod journal;
 pub mod store;
-pub mod trace;
 
 pub use kernook_vmm::{Exit, Host, Mmap, Run, Vm};
 use std::error::Error;

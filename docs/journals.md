@@ -66,17 +66,3 @@ using. Nothing
 checks the replay against the recording before the mark: the hash is
 checked only at a journal's end, which a branch never reaches; a replay
 that asked for input past the journal's end fails at once.
-
-## Reading one (`trace.rs`)
-
-A journal is inputs and a hash, not readable on its own; `nook replay
---trace FILE` replays it and prints, as JSON lines, everything that
-crosses the boundary: the header, each write to stdout or stderr, each
-network call decoded (DIAL's channel and address, SEND's bytes, cut at
-400, HANGUP), each RECV's messages (stdin's bytes, a live environment's
-commands; a channel's bytes, connect, refusal, end, reset, and room to
-send), and the exit (with `--log`, the kernel's log goes to stderr, as without
-`--trace`).
-The replay makes all of it again from the inputs, and the hash at the end
-proves it is the run that was recorded: a complete, checked account of an
-episode, for people or for an agent auditing another's.

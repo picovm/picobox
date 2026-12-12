@@ -159,7 +159,6 @@ numbers, in the measurements.
 | `nook restore <id> <snapshot>` | Put an environment back in a snapshot's state, in place: the same id. |
 | `nook stop <id>`, `nook rm -f <id>` | End an environment, or free a snapshot. |
 | `nook replay <file>` | Rerun a recorded run from its journal, offline, checking its output. |
-| `nook replay --trace <file>` | The same, printing everything that crossed the boundary (stdin, output, the network's calls and what came back, decoded) as JSON lines. |
 | `nook pull <image>` | Fetch an image (or refresh a tag) and print its digest; from Docker Hub with the login in `~/.docker/config.json`, if any (`docs/images.md`). |
 | `nook load <layout> <image>` | Take an OCI layout (`docker save`'s, unpacked) into the store as `<image>`: its blobs move in. |
 | `nook rmi <image>` | Remove an image's name, as `docker rmi` does; once no name is left, the image: the blobs and our layers of them that no other image there has. |

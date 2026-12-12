@@ -47,13 +47,12 @@ fn hostname() {
     assert_eq!(nook(&["run", &pinned("busybox"), "uname", "-n"]), "kernook\n");
 }
 
-/// `nook replay --trace --log` shows the kernel's log, as `--log` does
-/// without `--trace`.
+/// `nook replay --log` shows the kernel's log, as `nook run --log` does.
 #[test]
-fn replay_trace_log() {
+fn replay_log() {
     let journal = concat!(env!("CARGO_TARGET_TMPDIR"), "/missing.nook");
     nook(&["run", "--record", journal, &pinned("busybox"), "cat", "/proc/no-such-file"]);
-    let replay = nook_command().args(["replay", "--trace", "--log", journal]).output().unwrap();
+    let replay = nook_command().args(["replay", "--log", journal]).output().unwrap();
     let stderr = String::from_utf8(replay.stderr).unwrap();
     assert!(stderr.contains("missing /proc/no-such-file"), "{stderr}");
 }
@@ -356,8 +355,15 @@ fn stdin_read_ahead() {
     let out = child.wait_with_output().unwrap();
     writer.join().unwrap();
     assert_eq!((out.status.code(), out.stdout == input.as_bytes()), (Some(0), true));
-    let trace = nook(&["replay", "--trace", journal]);
-    let reads = trace.lines().filter(|l| l.contains(r#""event":"stdin""#)).count();
+    // Each RECV the host answered is a record (R) after the header.
+    let journal = std::fs::read(journal).unwrap();
+    let mut records = host::journal::parse(&journal).unwrap().1;
+    let mut reads = 0;
+    while let [b'R', len @ ..] = records {
+        let n = u32::from_le_bytes(*len.first_chunk().unwrap()) as usize;
+        records = &records[1 + 4 + n..];
+        reads += 1;
+    }
     assert!(reads < 10, "{reads} reads of the host");
 }
 
