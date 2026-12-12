@@ -14,8 +14,9 @@ if [ "$1" = --all ] && ! command -v podman >/dev/null; then
 fi
 cargo fmt --all --check
 cargo clippy --release --all-targets -- -D warnings
-cargo clippy -p worldline-kernel --target x86_64-unknown-none -- -D warnings
-cargo clippy -p worldline-guest-tests --target x86_64-unknown-none -- -D warnings
+# One cargo per step: each waits for the lock on ~/.cargo, shared by every
+# checkout on the host.
+cargo clippy -p worldline-kernel -p worldline-guest-tests --target x86_64-unknown-none -- -D warnings
 cargo test --lib --test programs
 cargo test --release -- $([ "$1" = --all ] && echo --include-ignored)
 cat target/tmp/containers.md # what each container case did

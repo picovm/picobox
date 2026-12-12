@@ -8,7 +8,8 @@ edition.workspace = true
 # programs in scripts/), live environments, forks,
 # memory, the image store, and the repository's own checks (docs.rs,
 # size.rs). The library is what they share, and what the benchmark harness takes its
-# images, podman's commands, and the repo's root from.
+# images, podman's commands, and the repo's root from; build.rs builds
+# the guest programs.
 [lib]
 path = "lib.rs"
 test = false

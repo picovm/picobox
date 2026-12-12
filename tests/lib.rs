@@ -12,7 +12,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 use worldline_image::{Builder, Node};
 
 /// How much of `vm`'s guest RAM and disk the host holds now and can't take
@@ -299,25 +299,9 @@ pub const PINNED_CPUID: &str = "\
     xcr0: 0x7\n";
 
 /// A guest program of tests/guest/src/bin (ops, files, ...): its path.
-/// They are built the first time one is asked for, for the bare-metal
-/// target, into target/guest/ (a directory of their own: the `cargo test`
-/// running this holds target/'s lock), static and not position-independent:
-/// they run where they are linked, with no loader to apply relocations.
+/// build.rs builds them, for the bare-metal target.
 pub fn guest(name: &str) -> PathBuf {
-    static BUILT: OnceLock<PathBuf> = OnceLock::new();
-    let dir = BUILT.get_or_init(|| {
-        let dir = root().join("target/guest");
-        let mut cargo = Command::new(env!("CARGO"));
-        cargo.args(["build", "--release", "-p", "worldline-guest-tests"]);
-        cargo.args(["--target", "x86_64-unknown-none", "--target-dir"]).arg(&dir);
-        cargo.env("CARGO_ENCODED_RUSTFLAGS", "-Crelocation-model=static").env_remove("RUSTFLAGS");
-        assert!(
-            cargo.current_dir(root()).status().unwrap().success(),
-            "building the guest programs"
-        );
-        dir.join("x86_64-unknown-none/release")
-    });
-    dir.join(name)
+    PathBuf::from(env!("WORLDLINE_GUEST")).join(name)
 }
 
 /// What a file of an image made by `image_of` is.
