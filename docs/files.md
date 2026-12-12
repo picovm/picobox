@@ -366,7 +366,7 @@ terminal's path, and the terminal's /proc/self/fd/N opening a terminal
 end again (a master's is `ENXIO`, logged: Linux's opens a new one); a write goes through the line
 discipline first: typed `\r` read as `\n`, echo (a non-blocking write to the master's pipe: none with ECHO off, so no
 event, and dropped with no room in its 64 KiB, as Linux drops echo), ^C (`VINTR`; 0 is
-none, a NUL typed as itself) as SIGINT to the foreground group (TIOCSPGRP, a negative one `EINVAL`; TIOCSCTTY sets
+none, a NUL typed as itself) as SIGINT to the foreground group, group 1 too (`signal::kill_group`, not kill(-1): `ptyintr.rs`) (TIOCSPGRP, a negative one `EINVAL`; TIOCSCTTY sets
 it to the caller's), and
 shown `\n` as `\r\n`. Termios and the window size (24x80 at first) are kept for programs
 to read back; a resize signals no one (a known difference from Linux). In packet mode (TIOCPKT,

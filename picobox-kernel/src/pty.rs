@@ -226,11 +226,9 @@ impl PtyEnd {
         // write, so the master gets no edge from its own typing.
         let _ = crate::pipe::write(&p.output, &echo, Vec::new(), true);
         self.pipes.send(&sent, Vec::new(), nonblock).map_err(eio)?;
-        // A ^C typed interrupts the foreground group, if one is set; kill's
-        // negative pid names a process group.
+        // A ^C typed interrupts the foreground group, if one is set.
         if interrupt && let Some(pgrp) = p.pgrp {
-            let group = -(pgrp as i64) as u64;
-            let _ = crate::signal::kill(group, SIGINT as u64);
+            let _ = crate::signal::kill_group(pgrp, SIGINT as u64);
         }
         Ok(bytes.len())
     }

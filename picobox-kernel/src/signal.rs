@@ -213,17 +213,22 @@ impl Thread {
 /// checks the target is there (a zombie still is, as a process); one past
 /// 64 is EINVAL once a target is found (a known difference from Linux).
 pub fn kill(pid: u64, sig: u64) -> Result<u64> {
-    let pid = pid as i32;
-    let pids: Vec<u32> = match pid {
-        1.. => find(pid as u32).map(|p| p.pid).into_iter().collect(),
-        -1 => return Err(missing!(ESRCH, "kill(-1)")),
-        _ => {
-            let group = if pid == 0 { process().pgid } else { pid.unsigned_abs() };
-            let live =
-                processes().filter(|p| matches!(p.state, State::Live { .. }) && p.pgid == group);
-            live.map(|p| p.pid).collect()
+    match pid as i32 {
+        pid @ 1.. => {
+            find(pid as u32).ok_or(ESRCH)?;
+            signal_to(pid as u32, sig, None)
         }
-    };
+        -1 => Err(missing!(ESRCH, "kill(-1)")),
+        0 => kill_group(process().pgid, sig),
+        pid => kill_group(pid.unsigned_abs(), sig),
+    }
+}
+
+/// A signal for each live process in `group`: kill's, and a terminal's ^C
+/// (group 1 too, whose kill would be every process's).
+pub fn kill_group(group: u32, sig: u64) -> Result<u64> {
+    let live = processes().filter(|p| matches!(p.state, State::Live { .. }) && p.pgid == group);
+    let pids: Vec<u32> = live.map(|p| p.pid).collect();
     if pids.is_empty() {
         return Err(ESRCH);
     }
