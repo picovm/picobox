@@ -67,6 +67,12 @@ fn wake_bit(pipe: &PipeRef) -> u64 {
     sched::wake_bit(Rc::as_ptr(pipe) as usize)
 }
 
+/// A pipe's bit for a reader's close, which a writable write side
+/// waits on (so a read, which wakes `wake_bit`, doesn't wake it).
+fn no_reader_bit(pipe: &PipeRef) -> u64 {
+    sched::wake_bit(Rc::as_ptr(pipe) as usize + 1)
+}
+
 impl Pipe {
     fn no_reader(&self) -> bool {
         self.readers == 0 && self.had_reader
@@ -271,9 +277,12 @@ impl Ends {
 
     /// Whether what this writes to has no reader left: poll's POLLERR, by
     /// which asyncio learns a child's stdin closed (python-chess waits for
-    /// that after its engine quits).
+    /// that after its engine quits), watching it for EPOLLIN alone, so
+    /// waited on even while writable.
     pub fn broken(&self) -> bool {
-        self.tx.as_ref().is_some_and(|p| p.borrow().no_reader())
+        let Some(tx) = &self.tx else { return false };
+        sched::waits_on(no_reader_bit(tx));
+        tx.borrow().no_reader()
     }
 
     /// Whether a read, and a write, would go ahead now; the read side waited
@@ -294,7 +303,7 @@ impl Drop for Ends {
     fn drop(&mut self) {
         if let Some(rx) = &self.rx {
             rx.borrow_mut().readers -= 1;
-            sched::wake(wake_bit(rx));
+            sched::wake(wake_bit(rx) | no_reader_bit(rx));
         }
         if let Some(tx) = &self.tx {
             tx.borrow_mut().writers -= 1;
