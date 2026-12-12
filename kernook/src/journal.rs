@@ -38,7 +38,6 @@ pub struct Header {
 /// up to `end`, a byte offset in it as `read` gives it. The parent only
 /// grows, so that much of it never changes; and it is never rewritten or
 /// removed while a branch points at it (`journals.md`).
-#[derive(Clone, Debug, PartialEq)]
 pub struct Parent {
     pub name: String,
     pub end: u64,
