@@ -78,12 +78,20 @@ macro_rules! log {
     }};
 }
 
+/// `vmm::missing`, formatting its line.
+#[macro_export]
+macro_rules! missing {
+    ($($what:tt)*) => {
+        $crate::vmm::missing(format_args!($($what)*))
+    };
+}
+
 /// What a call that isn't supported fails with, `errno`, once its
 /// `vmm::missing` line is logged.
 #[macro_export]
 macro_rules! unsupported {
     ($errno:expr, $($what:tt)*) => {{
-        $crate::vmm::missing(format_args!($($what)*));
+        $crate::missing!($($what)*);
         $errno
     }};
 }

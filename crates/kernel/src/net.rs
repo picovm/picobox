@@ -291,7 +291,7 @@ pub fn setsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<
             if let State::Connected { stream: Stream { rx: Some(rx), .. }, .. } = &s.state {
                 rx.borrow_mut().passcred = value != 0;
             } else {
-                crate::vmm::missing(format_args!("SO_PASSCRED before connecting (no effect)"));
+                crate::missing!("SO_PASSCRED before connecting (no effect)");
             }
         }
         s.options.insert(key, value);

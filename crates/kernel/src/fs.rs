@@ -11,13 +11,13 @@ use crate::file::FileRef;
 use crate::frame::{self, PAGE};
 use crate::time::SEC;
 use crate::{Global, Result, fd};
+use alloc::borrow::Cow;
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::rc::{Rc, Weak};
 use alloc::vec::Vec;
 use core::cell::{RefCell, RefMut};
 use core::ops::{Bound, Range};
-use kernook_abi::{STDERR, STDOUT};
 use kernook_image::index::{Index, Inode};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
@@ -46,7 +46,8 @@ pub struct Node {
 
 pub enum Kind {
     File(Data),
-    Symlink(Vec<u8>),
+    /// Its target: an image symlink's borrowed from the index, not copied.
+    Symlink(Cow<'static, [u8]>),
     Dir(Dir),
     Dev(Dev),
     /// A pipe's end.
@@ -88,14 +89,6 @@ impl Dir {
         Dir { image, hint: 0, changes: None }
     }
 
-    fn changes(&mut self) -> &mut Changes {
-        self.changes.get_or_insert_default()
-    }
-
-    fn added(&self, name: &[u8]) -> Option<&NodeRef> {
-        self.changes.as_ref()?.added.get(name)
-    }
-
     /// Its inode in the index, if it has one.
     fn inode(&self) -> Option<&'static Inode> {
         let index: &'static Index = INDEX.get();
@@ -114,7 +107,7 @@ impl Dir {
     /// Mark the image's name `at` removed, or there again.
     fn set_gone(&mut self, at: usize, gone: bool) {
         let children = self.inode().unwrap().children();
-        let changes = self.changes();
+        let changes = self.changes.get_or_insert_default();
         if changes.gone.is_empty() {
             changes.gone = alloc::vec![false; children];
         }
@@ -282,10 +275,9 @@ pub enum Dev {
     Random,
     /// fd 0 with `nook run -i`: the VMM's stdin.
     Stdin,
-    /// fd 1 and 2: the VMM's STDOUT and STDERR; pipes, as under `docker
-    /// run` without `-t`.
-    Stdout,
-    Stderr,
+    /// fd 1 and 2: the VMM's channel, STDOUT or STDERR; pipes, as under
+    /// `docker run` without `-t`.
+    Out(u32),
 }
 
 impl Dev {
@@ -301,7 +293,7 @@ impl Dev {
                 out.len()
             }
             Dev::Stdin => crate::vmm::stdin_read(out),
-            Dev::Null | Dev::Stdout | Dev::Stderr => 0,
+            Dev::Null | Dev::Out(_) => 0,
         }
     }
 
@@ -309,8 +301,7 @@ impl Dev {
     /// dropped; all of it is taken.
     pub fn write(self, bytes: &[u8]) -> usize {
         match self {
-            Dev::Stdout => crate::vmm::out(STDOUT, bytes),
-            Dev::Stderr => crate::vmm::out(STDERR, bytes),
+            Dev::Out(channel) => crate::vmm::out(channel, bytes),
             Dev::Null | Dev::Zero | Dev::Random | Dev::Stdin => {}
         }
         bytes.len()
@@ -341,7 +332,7 @@ pub fn init(index: Index<'static>) {
     let dev_dir = mkdir_p(b"/dev", 0o755);
     mkdir_p(b"/dev/shm", 0o1777); // POSIX shared memory and semaphores (multiprocessing)
     let chr = |dev| (S_IFCHR | 0o666, Kind::Dev(dev));
-    let symlink = |to: &[u8]| (S_IFLNK | 0o777, Kind::Symlink(to.to_vec()));
+    let symlink = |to: &'static [u8]| (S_IFLNK | 0o777, Kind::Symlink(to.into()));
     for (name, (mode, kind)) in [
         (&b"null"[..], chr(Dev::Null)),
         (b"zero", chr(Dev::Zero)),
@@ -352,6 +343,7 @@ pub fn init(index: Index<'static>) {
         (b"stdout", symlink(b"/proc/self/fd/1")),
         (b"stderr", symlink(b"/proc/self/fd/2")),
     ] {
+        // An image may ship /dev links or files of its own: they stay.
         let _ = insert(&dev_dir, name, mode, kind);
     }
     make_proc();
@@ -360,7 +352,7 @@ pub fn init(index: Index<'static>) {
 /// Where a symlink points.
 pub fn link_target(node: &NodeRef) -> Option<Vec<u8>> {
     match &node.borrow().kind {
-        Kind::Symlink(t) => Some(t.clone()),
+        Kind::Symlink(t) => Some(t.to_vec()),
         Kind::Proc(ProcFile::Exe) => Some(crate::mm::exe()),
         _ => None,
     }
@@ -373,7 +365,7 @@ fn from_image(ino: u32, parent: Weak<RefCell<Node>>) -> NodeRef {
     let meta = index.meta(inode);
     let kind = match meta.mode & S_IFMT {
         S_IFDIR => Kind::Dir(Dir::new(Some(ino))),
-        S_IFLNK => Kind::Symlink(index.target(inode).to_vec()),
+        S_IFLNK => Kind::Symlink(index.target(inode).into()),
         // Its data is in its layer, from page `off`.
         _ => {
             let image = frame::ram() + inode.off as u64 * PAGE;
@@ -433,7 +425,7 @@ pub fn dir_of(node: &NodeRef) -> Result<RefMut<'_, Dir>> {
 /// it).
 pub fn child(dir: &NodeRef, name: &[u8]) -> Result<NodeRef> {
     let mut d = dir_of(dir)?;
-    if let Some(node) = d.added(name) {
+    if let Some(node) = d.changes.as_ref().and_then(|c| c.added.get(name)) {
         return Ok(node.clone());
     }
     let index: &'static Index = INDEX.get();
@@ -468,14 +460,14 @@ fn name_it(dir: &NodeRef, name: &[u8], node: NodeRef) {
             d.set_gone(at, false);
             NODES.get()[ino as usize - 1] = Some(node);
         }
-        _ => drop(d.changes().added.insert(name.into(), node)),
+        _ => drop(d.changes.get_or_insert_default().added.insert(name.into(), node)),
     }
 }
 
 /// Take away `dir`'s name `name`, which names `node`.
 fn unname(dir: &NodeRef, name: &[u8], node: &NodeRef) {
     let mut d = dir_of(dir).unwrap();
-    if d.changes().added.remove(name).is_none() {
+    if d.changes.get_or_insert_default().added.remove(name).is_none() {
         let at = d.search(name).unwrap();
         d.set_gone(at, true);
     }
@@ -498,7 +490,7 @@ pub fn lookup(dirfd: u64, path: &[u8], follow: bool) -> Result<NodeRef> {
     let found = resolve(&start(dirfd)?, path, follow);
     let logged = [&b"/proc/"[..], b"/sys/", b"/dev/"].iter().any(|dir| path.starts_with(dir));
     if matches!(found, Err(ENOENT)) && logged {
-        crate::vmm::missing(format_args!("{}", alloc::string::String::from_utf8_lossy(path)));
+        crate::missing!("{}", alloc::string::String::from_utf8_lossy(path));
     }
     found
 }
@@ -614,7 +606,7 @@ pub fn remove(dir: &NodeRef, name: &[u8], want_dir: bool) -> Result<()> {
     unname(dir, name, &node);
     touch(dir);
     let mut n = node.borrow_mut();
-    n.nlink = n.nlink.saturating_sub(1);
+    n.nlink -= 1;
     // A directory has one name, whatever its count says.
     if n.nlink == 0 || matches!(n.kind, Kind::Dir(_)) {
         // The kernel's own nodes, past the image's, aren't there.
@@ -668,10 +660,10 @@ pub fn rename(from: &NodeRef, old: &[u8], to: &NodeRef, new: &[u8]) -> Result<()
     Ok(())
 }
 
-/// The absolute path of a directory, from its parents.
-pub fn path_of(dir: &NodeRef) -> Vec<u8> {
-    let parent = parent(dir);
-    if Rc::ptr_eq(&parent, dir) || Rc::ptr_eq(dir, &crate::fd::root_dir()) {
+/// The absolute path of a node, from its parents.
+pub fn path_of(node: &NodeRef) -> Vec<u8> {
+    let parent = parent(node);
+    if Rc::ptr_eq(&parent, node) || Rc::ptr_eq(node, &crate::fd::root_dir()) {
         return b"/".to_vec();
     }
     let mut path = path_of(&parent);
@@ -681,7 +673,7 @@ pub fn path_of(dir: &NodeRef) -> Vec<u8> {
     // Its parent is where it was made or last moved to; its name there may
     // be gone (removed, though open or still linked elsewhere).
     let d = dir_of(&parent).unwrap();
-    let name = d.list(None).find(|&(_, ino, _)| ino == dir.borrow().ino);
+    let name = d.list(None).find(|&(_, ino, _)| ino == node.borrow().ino);
     path.extend_from_slice(name.map_or(&b"(deleted)"[..], |(name, _, _)| name));
     path
 }
@@ -741,8 +733,6 @@ fn proc_lookup(dir: &NodeRef, name: &[u8]) -> Result<NodeRef> {
             let file = fd.and_then(|fd| fd::get(fd).ok()).ok_or(ENOENT)?;
             Ok(file.borrow().node.clone())
         }
-        // A live thread's directory, empty: Chrome's sandbox waits for a
-        // stopped thread's to go.
         _ => {
             let tid = name.and_then(|n| n.parse().ok());
             tid.filter(|&tid| crate::proc::is_thread(tid)).ok_or(ENOENT)?;
@@ -759,7 +749,8 @@ pub fn proc_maps() -> Result<NodeRef> {
 /// /proc/self/fd's entries: each open fd, as it is read, a link to its
 /// file (Chromium's crash reporter lists them).
 pub fn proc_fd_entries() -> Dir {
-    let link = |f: &FileRef| new_node(S_IFLNK | 0o777, Kind::Symlink(fd_link(&f.borrow().node)));
+    let link =
+        |f: &FileRef| new_node(S_IFLNK | 0o777, Kind::Symlink(fd_link(&f.borrow().node).into()));
     let fds = fd::open_fds().map(|(n, f)| (alloc::format!("{n}").into_bytes().into(), link(f)));
     let added = fds.collect();
     Dir { changes: Some(Box::new(Changes { added, ..Changes::default() })), ..Dir::new(None) }

@@ -77,7 +77,11 @@ impl OpenFile {
                 n
             }
             Kind::Dev(dev) => dev.write(bytes) as u64,
-            Kind::Pipe(stream) => stream.write(bytes, nonblock)?,
+            // SIGPIPE if no reader is left (a socket's is `net::send_to`'s,
+            // which may not want it).
+            Kind::Pipe(stream) => {
+                crate::signal::sigpipe(stream.send(bytes, Vec::new(), nonblock).map(|n| n as u64))?
+            }
             Kind::Socket(socket) => net::send_to(socket, nonblock, bytes, &[], Vec::new(), 0)?,
             Kind::EventFd(eventfd) => eventfd.write(bytes)? as u64,
             _ => bytes.len() as u64,
@@ -392,8 +396,6 @@ pub fn mappable(fd: u64) -> Result<NodeRef> {
     }
 }
 
-/// Reads into each buffer in turn, as far as the data goes; once some is
-/// read, a read that would block ends it (musl's stdio reads so).
 pub fn readv(fd: u64, iov: u64, count: u64) -> Result<u64> {
     vectored(iov, count, |base, len| read(fd, base, len))
 }
@@ -403,8 +405,10 @@ pub fn writev(fd: u64, iov: u64, count: u64) -> Result<u64> {
 }
 
 /// Each buffer in turn, as Linux does: a short transfer ends the call (a
-/// socket takes what it can), and an error once some bytes moved is the
-/// next call's (they must not move twice when a blocked call restarts).
+/// socket takes what it can). An error once some bytes moved is the next
+/// call's, so that they don't move twice when a blocked call restarts; so
+/// a read that would block ends a readv that read some, as musl's stdio
+/// reads.
 fn vectored(iov: u64, count: u64, mut io: impl FnMut(u64, u64) -> Result<u64>) -> Result<u64> {
     let mut total = 0;
     for v in user::iovecs(iov, count as usize)? {
@@ -532,7 +536,7 @@ pub fn mkdirat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
 }
 
 pub fn symlinkat(target: u64, dirfd: u64, path: u64) -> Result<u64> {
-    let link = Kind::Symlink(user::path(target)?.to_vec());
+    let link = Kind::Symlink(user::path(target)?.to_vec().into());
     let (dir, name) = parent_of(dirfd, path)?;
     fs::insert(&dir, name, S_IFLNK | 0o777, link)?;
     Ok(0)

@@ -6,6 +6,7 @@ use crate::file::{FileRef, open_file};
 use crate::fs::{self, Dev, Kind, NodeRef, lookup};
 use crate::{Result, user};
 use alloc::vec::Vec;
+use kernook_abi::{STDERR, STDOUT};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::ioctl::{FIOASYNC, FIOCLEX, FIONBIO, FIONCLEX, FIONREAD};
@@ -52,7 +53,7 @@ pub fn root_dir() -> NodeRef {
 /// stdin is the VMM's (a pipe, as under `docker run -i`) or /dev/null;
 /// stdout and stderr are the VMM's, kept separate.
 pub fn init(stdin: bool) -> Files {
-    let out = |dev| open_file(fs::new_node(S_IFIFO | 0o600, Kind::Dev(dev)), O_WRONLY);
+    let out = |to| open_file(fs::new_node(S_IFIFO | 0o600, Kind::Dev(Dev::Out(to))), O_WRONLY);
     let stdin = if stdin {
         fs::new_node(S_IFIFO | 0o600, Kind::Dev(Dev::Stdin))
     } else {
@@ -61,7 +62,7 @@ pub fn init(stdin: bool) -> Files {
     let stdin = open_file(stdin, O_RDONLY);
     let fd = |file| Some(Fd { file, cloexec: false });
     Files {
-        fds: alloc::vec![fd(stdin), fd(out(Dev::Stdout)), fd(out(Dev::Stderr))],
+        fds: alloc::vec![fd(stdin), fd(out(STDOUT)), fd(out(STDERR))],
         cwd: fs::tree_root(),
         root: fs::tree_root(),
         umask: 0o022,

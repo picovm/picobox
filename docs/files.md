@@ -40,7 +40,8 @@ one node. A lookup tries the added names, then binary-searches the
 index's children (the last position found first, `hint`), comparing
 each entry's first eight name bytes (`index::key`, kept in the entry,
 bbtree's inline keys) before the name, and goes from the entry's inode
-to its node in the table, made there if it isn't. A directory lists in
+to its node in the table, made there if it isn't (an image symlink's
+target borrowed from the index, not copied). A directory lists in
 order of name, the same everywhere: `getdents64` merges the index's
 children with the map, giving inode and type from the index for an
 image name (making no node), and goes on after the last

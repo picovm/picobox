@@ -27,9 +27,9 @@ const PIPE_BUF: usize = 4096;
 /// failing (Linux's open waits for the other end instead).
 #[derive(Default)]
 pub struct Pipe {
-    pub buf: VecDeque<u8>,
-    pub readers: usize,
-    pub writers: usize,
+    buf: VecDeque<u8>,
+    readers: usize,
+    writers: usize,
     had_reader: bool,
     had_writer: bool,
     /// A Unix socket's: each write's message, in order (a pipe keeps none).
@@ -71,15 +71,6 @@ impl Pipe {
     /// No writer left: once empty, a read is the end.
     fn no_writer(&self) -> bool {
         self.writers == 0 && self.had_writer
-    }
-
-    /// How much a peek could take now: all there is, or a seqpacket's
-    /// next message.
-    fn next(&self) -> usize {
-        match &self.messages {
-            Some(messages) if self.packets => messages.front().map_or(0, |m| m.len),
-            _ => self.buf.len(),
-        }
     }
 
     pub fn new() -> PipeRef {
@@ -177,7 +168,12 @@ impl Stream {
             return if pipe.no_writer() { end } else { Err(would_block(nonblock)) };
         }
         if peek {
-            let n = pipe.next().min(out.len());
+            // All there is, or a seqpacket's next message.
+            let next = match &pipe.messages {
+                Some(messages) if pipe.packets => messages.front().map_or(0, |m| m.len),
+                _ => pipe.buf.len(),
+            };
+            let n = next.min(out.len());
             copy_front(&pipe.buf, &mut out[..n]);
             return Ok((n, Default::default()));
         }
@@ -249,12 +245,6 @@ impl Stream {
         }
         crate::proc::notify();
         Ok(n)
-    }
-
-    /// A pipe's write: `send`, with SIGPIPE if no reader is left (a
-    /// socket's is `net::send_to`'s, which may not want it).
-    pub fn write(&self, bytes: &[u8], nonblock: bool) -> Result<u64> {
-        crate::signal::sigpipe(self.send(bytes, Vec::new(), nonblock).map(|n| n as u64))
     }
 
     /// How much waits to be read (all of it, a seqpacket's too, as Linux's

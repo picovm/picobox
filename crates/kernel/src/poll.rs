@@ -163,7 +163,7 @@ pub fn epoll_pwait(epfd: u64, events: u64, max: u64, timeout: u64) -> Result<u64
 pub fn eventfd2(initval: u64, flags: u64) -> Result<u64> {
     let flags = flags as u32;
     if flags & EFD_SEMAPHORE != 0 {
-        crate::vmm::missing(format_args!("EFD_SEMAPHORE (a plain counter)"));
+        crate::missing!("EFD_SEMAPHORE (a plain counter)");
     }
     let node = fs::new_node(S_IFREG | 0o600, Kind::EventFd(EventFd(initval)));
     fd::install_node(node, O_RDWR, flags)
