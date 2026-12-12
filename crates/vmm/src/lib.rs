@@ -65,12 +65,13 @@ pub trait Host {
     /// (STDOUT, fd 1), its errors (STDERR, fd 2), or kernel messages (LOG).
     fn out(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()>;
     /// A call whose answer comes from outside the VM (all but output,
-    /// RELEASE, and EXIT): a live host's (the host crate's `answer`), or
-    /// a replay's from its journal. The answer goes in `answer`, which
-    /// holds `request` as it comes, so the answer's head keeps the
-    /// request's op and channel where they are; returns its length, and
-    /// whether the VM stops after it.
-    fn call(&mut self, request: &[u8], answer: &mut [u8]) -> io::Result<Reply>;
+    /// RELEASE, and EXIT), as `parse` made it: a live host's (the host
+    /// crate's `answer`), or a replay's from its journal. The answer goes
+    /// in `answer`, which holds the request as it came, so the answer's
+    /// head keeps the request's op and channel where they are (and a
+    /// host reads them there); returns its length, and whether the VM
+    /// stops after it.
+    fn call(&mut self, call: Call, answer: &mut [u8]) -> io::Result<Reply>;
 }
 
 /// What a `Host` gives a call: its answer's length, and whether the VM
@@ -393,7 +394,7 @@ impl Guest {
             Call::Exit(exit) => return Ok(Some(Ran::Exited(exit))),
             _ => {
                 let request = request.to_vec();
-                let reply = host.call(&request, buf)?;
+                let reply = host.call(parse(&request)?, buf)?;
                 return Ok(matches!(reply, Reply::Stop(_)).then_some(Ran::Paused));
             }
         };

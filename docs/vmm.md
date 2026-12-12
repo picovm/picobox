@@ -123,9 +123,9 @@ the port write once (`request_len`): one of other than 4 bytes, or a
 length short of a head or past the buffer, ends the VM with an error.
 Then it parses the request once, before any `Host` sees it, so that
 none, a replay's, can skip it (`parse`, into a `Call`: a plain enum, a
-variant per thing the VMM does, each field in range; a live host's
-`call` parses again, for its other callers, and hands `Net` the
-`Call`, whose functions take its fields and read the bytes no more): an
+variant per thing the VMM does, each field in range, which is all a
+`Host` is handed: a live host hands `Net` the `Call`, whose functions
+take its fields and read the bytes no more): an
 op it knows, a SEND's sockaddr within its data, a RECV's most within the
 answer, a WAIT's timeout, and a DIAL's family an internet one. Any other
 request ends the VM, with an error saying what it was.
@@ -189,7 +189,10 @@ which turns it into calls on a `Host`: SEND on
 `STDOUT`, `STDERR`, or `LOG` goes to its `out`, with the channel
 (the terminal for `nook run`, a live environment's server, a buffer in
 tests, a journal wrapping any of them), and the VMM answers it; every
-other call but RELEASE and EXIT goes whole to `Host::call`. A live host
+other call but RELEASE and EXIT goes to `Host::call` as its `Call`
+(parsed again from a copy of the request, which the answer overwrites),
+with the hypercall buffer the answer goes in, the request's op and
+channel still at its head (a replay reads them there). A live host
 (`Live`, the host crate's) answers it: a RECV of stdin by its
 `Source::read` (at once, `WouldBlock` answered -EAGAIN for a source with
 an `input`), with the time from `Source::now` (the host's clock unless

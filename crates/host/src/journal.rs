@@ -14,7 +14,7 @@
 
 use crate::answer::Source;
 use kernook_abi::*;
-use kernook_vmm::{Host, Reply, Run};
+use kernook_vmm::{Call, Host, Reply, Run};
 use std::error::Error;
 use std::io::{self, Write};
 
@@ -89,8 +89,8 @@ impl<H: Host, W: Write> Host for Record<H, W> {
     }
 
     /// Every answer, a stop's too.
-    fn call(&mut self, request: &[u8], answer: &mut [u8]) -> io::Result<Reply> {
-        let reply = self.host.call(request, answer)?;
+    fn call(&mut self, call: Call, answer: &mut [u8]) -> io::Result<Reply> {
+        let reply = self.host.call(call, answer)?;
         let (Reply::Bytes(n) | Reply::Stop(n)) = reply;
         // One write: an answer is in the file whole or not at all.
         self.out.write_all(&framed(&answer[..n]))?;
@@ -285,14 +285,15 @@ impl<H: Source> Host for Replay<'_, H> {
         self.host.out(channel, bytes)
     }
 
-    /// From the journal, if it answers this call (its op and channel): the
-    /// VM's sockets are never used (the outside world isn't there).
-    fn call(&mut self, request: &[u8], answer: &mut [u8]) -> io::Result<Reply> {
+    /// From the journal, if it answers this call (its op and channel, in
+    /// the answer's head as the request left them): the VM's sockets are
+    /// never used (the outside world isn't there).
+    fn call(&mut self, _: Call, answer: &mut [u8]) -> io::Result<Reply> {
         if self.records.is_empty() {
             return Err(diverged("the program asked for input past its end"));
         }
         let bytes = field(&mut self.records)?;
-        let (asked, got): (Request, Answer) = (read_head(request), read_head(bytes));
+        let (asked, got): (Answer, Answer) = (read_head(answer), read_head(bytes));
         if (asked.op, asked.channel) != (got.op, got.channel) {
             let (at, asked, got) =
                 (self.at, call(asked.op, asked.channel), call(got.op, got.channel));
@@ -352,7 +353,7 @@ mod tests {
         loop {
             // The request in the buffer the answer goes to, as the VMM has it.
             buf[..REQUEST_HEAD].copy_from_slice(&request(RECV, STDIN));
-            let Reply::Bytes(n) = host.call(&request(RECV, STDIN), &mut buf)? else {
+            let Reply::Bytes(n) = host.call(Call::Stdin(16), &mut buf)? else {
                 return Ok(Ran::Paused);
             };
             if n == ANSWER_HEAD {
@@ -395,7 +396,9 @@ mod tests {
 
     /// One call of a replay of `records`, with a buffer of `size`.
     fn ask(replay: &mut Replay<Fake>, size: usize) -> io::Result<Reply> {
-        replay.call(&request(RECV, STDIN), &mut vec![0; size])
+        let mut buf = vec![0; size];
+        buf[..REQUEST_HEAD].copy_from_slice(&request(RECV, STDIN));
+        replay.call(Call::Stdin(16), &mut buf)
     }
 
     /// No arguments, one empty one, and several read back as written.
@@ -441,7 +444,7 @@ mod tests {
     fn a_smaller_buffer_is_caught() {
         let journal = record();
         let mut replay = Replay::new(Fake::default(), parse(&journal).unwrap().1);
-        let err = ask(&mut replay, 1).unwrap_err();
+        let err = ask(&mut replay, ANSWER_HEAD).unwrap_err();
         assert!(err.to_string().ends_with("a smaller buffer"), "{err}");
     }
 
@@ -468,7 +471,9 @@ mod tests {
         let journal = record();
         let mut replay = Replay::new(Fake::default(), parse(&journal).unwrap().1);
         ask(&mut replay, 64).unwrap();
-        let err = replay.call(&request(WAIT, 5), &mut [0; 64]).unwrap_err();
+        let mut buf = [0; 64];
+        buf[..REQUEST_HEAD].copy_from_slice(&request(WAIT, 5));
+        let err = replay.call(Call::Wait { timeout: 0, listed: &[] }, &mut buf).unwrap_err();
         let want = "position 1: the run asked WAIT on 5, the recording answered RECV on 0";
         assert!(err.to_string().ends_with(want), "{err}");
     }

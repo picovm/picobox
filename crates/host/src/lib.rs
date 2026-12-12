@@ -15,7 +15,7 @@ pub mod trace;
 
 pub use answer::{Live, Net, Source};
 use kernook_abi::*;
-pub use kernook_vmm::{Exit, Host, Mmap, Ran, Reply, Run, Snapshot, Vm};
+pub use kernook_vmm::{Call, Exit, Host, Mmap, Ran, Reply, Run, Snapshot, Vm, parse};
 use std::error::Error;
 
 /// The guest kernel, built for its own target and copied flat by build.rs:

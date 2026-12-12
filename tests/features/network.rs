@@ -4,7 +4,6 @@
 
 use host::Exit;
 use host::journal::Header;
-use kernook_abi::*;
 use kernook_tests::{Captured, Outcome, image, record, reference, replay, run_on, vm};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -104,9 +103,9 @@ print(select.select(xs + fds[1:], [], [], 0)[0] == [xs[8], fds[1]])",
         fn out(&mut self, channel: u32, bytes: &[u8]) -> std::io::Result<()> {
             self.0.out(channel, bytes)
         }
-        fn call(&mut self, request: &[u8], answer: &mut [u8]) -> std::io::Result<host::Reply> {
-            *self.1 += (read_head::<Request>(request).op == WAIT) as usize;
-            self.0.call(request, answer)
+        fn call(&mut self, call: host::Call, answer: &mut [u8]) -> std::io::Result<host::Reply> {
+            *self.1 += matches!(call, host::Call::Wait { .. }) as usize;
+            self.0.call(call, answer)
         }
     }
     let reference = reference("python");

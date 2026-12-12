@@ -4,7 +4,7 @@
 //! at once, -EAGAIN for none yet); only answers that bring something from
 //! outside carry the host's time.
 
-use host::{Host, Live, Reply, Source};
+use host::{Host, Live, Reply, Source, parse};
 use kernook_abi::*;
 use std::io::{self, Read, Write};
 use std::net::{SocketAddrV4, TcpListener};
@@ -48,7 +48,9 @@ fn call(
     let mut request = [&[0; REQUEST_HEAD][..], data].concat();
     write_head(&mut request, Request { op, channel, arg, flags });
     let mut answer = vec![0u8; HYPERCALL_BUF_SIZE];
-    let Reply::Bytes(n) = host.call(&request, &mut answer).unwrap() else { panic!() };
+    let Reply::Bytes(n) = host.call(parse(&request).unwrap(), &mut answer).unwrap() else {
+        panic!()
+    };
     let Answer { result, time, .. } = read_head(&answer);
     (result, time, answer[ANSWER_HEAD..n].to_vec())
 }
@@ -108,7 +110,8 @@ fn stdin_is_waited_for() {
         let mut request = [&[0; REQUEST_HEAD][..], data].concat();
         write_head(&mut request, Request { op, channel: STDIN, arg: MOST, flags: 0 });
         let mut answer = vec![0u8; HYPERCALL_BUF_SIZE];
-        let Reply::Bytes(n) = host.call(&request, &mut answer).unwrap() else { panic!() };
+        let call = parse(&request).unwrap();
+        let Reply::Bytes(n) = host.call(call, &mut answer).unwrap() else { panic!() };
         let Answer { result, time, .. } = read_head(&answer);
         (result, time, answer[ANSWER_HEAD..n].to_vec())
     };
@@ -207,8 +210,7 @@ fn only_internet_addresses() {
     assert_eq!(call(SEND, 0, &[&unix[..], b"x"].concat()).0, -libc::EAFNOSUPPORT as i64);
     let mut request = [&[0; REQUEST_HEAD][..], &unix].concat();
     write_head(&mut request, Request { op: DIAL, channel: 4, arg: 0, flags: DIAL_STREAM });
-    let dial = host.call(&request, &mut vec![0; HYPERCALL_BUF_SIZE]);
-    assert!(dial.unwrap_err().to_string().contains("never makes"));
+    assert!(parse(&request).is_err_and(|e| e.contains("never makes")));
 }
 
 /// A connection the peer accepted, wrote to, and reset before the guest
