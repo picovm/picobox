@@ -403,7 +403,7 @@ impl Net {
                 // SAFETY: the kernel writes at most one event, `event`.
                 unsafe { libc::epoll_wait(edges.fd, &mut event, 1, 0) };
             }
-            let edge = edge || gone && edges.events != 0;
+            let edge = edge || (gone && edges.events != 0);
             *o = (revents as u16 as u32 | if edge { EDGE } else { 0 }).to_le_bytes();
         }
         (waited.min(i64::MAX as u64) as i64, fds.len() * 4)

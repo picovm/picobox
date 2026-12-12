@@ -497,12 +497,14 @@ pub fn config(data: &Path, hex: &str) -> Result<Config, Box<dyn Error>> {
         }
     }
     let cwd = config["WorkingDir"].as_str().filter(|d| !d.is_empty()).unwrap_or("/");
+    // None if missing, not RFC 3339, or past 2554.
+    let created = blob["created"].as_str().and_then(unix_ns);
     Ok(Config {
         entrypoint: strings(&config["Entrypoint"]),
         cmd: strings(&config["Cmd"]),
         env,
         cwd: cwd.into(),
-        created: blob["created"].as_str().and_then(unix_ns).unwrap_or(0).max(EARLIEST),
+        created: created.unwrap_or(0).max(EARLIEST),
     })
 }
 
