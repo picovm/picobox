@@ -30,9 +30,10 @@
 //! kernel/<k>               the kernel of digest <k> (`KERNEL_DIGEST`),
 //!                          which VMs map (`picobox::kernel`)
 //! builds/<hex>/            `pbox build`'s record of the image of manifest
-//!                          <hex>: its RUNs' journals (`build.rs`)
-//! builds/cache/<key>       a RUN step cached: its journal index, layer and
-//!   and <key>.journal      size, and its journal (`build.rs`); `gc` keeps
+//!                          <hex>: its RUNs' journals and the images they
+//!                          ran on (`build.rs`)
+//! builds/cache/<key>/      a RUN step cached: `entry`, its journal index,
+//!                          layer and size, and `journal`; `gc` keeps
 //!                          builds/ as it is
 //! ```
 //!

@@ -738,8 +738,8 @@ fails the copy).
 ## Building an image (`pbox build`, `picobox/src/build.rs`)
 
 `pbox build [-t <image>] [-f <Dockerfile>] [--build-arg K=V]...
-<context>` makes an image from a Dockerfile as `docker build` does, in
-pbox, with no docker and no build cache. It prints the image's
+[--no-cache] <context>` makes an image from a Dockerfile as `docker
+build` does, in pbox, with no docker. It prints the image's
 digest (its RUNs' output goes to stderr) and names it `<image>` if `-t`
 gives one; the Dockerfile is the context's unless `-f` names one. It
 takes the instructions and forms the benchmarks' Dockerfiles use (all
@@ -765,17 +765,22 @@ command (`cat > f <<'EOF'`, `<<-EOF`) go to the shell with it. In order:
   files' times the build's own, as docker's. The environment stops; its
   journal, `<line>.journal`, is the build's record. (`env::start` forks,
   so the build first waits for the last exec's stdin thread to end.)
-  A RUN is cached as docker's layer cache does: its key is the image so
-  far (its manifest's digest, so every layer and the config before it),
-  the command and its variables; `builds/cache/<key>` holds the journal
-  index after the command, the layer's digest and size, and
-  `<key>.journal` the journal, written once the layer is stored. A hit
-  runs nothing (no guest starts): the layer is reused and the journal
-  linked into the record; if the layer has left the store, it is made
-  again from the journal (`replay_run`, below), the same digest, so the
-  later steps' keys still match. COPY needs no entry: its layer, made
-  again on the host, is the same. So Dockerfiles that share a prefix
-  build it once.
+  A RUN is cached by BuildKit's rule: its key is the image so far (its
+  manifest's digest: every layer before it, a COPY's files among them,
+  and the config, so ENV, USER and WORKDIR), the command and its
+  variables (the ARGs and ENV), not what the command fetches; so, as
+  docker's, a cached step isn't run again when what it downloads has
+  changed upstream (`--no-cache` runs every RUN, its entries kept).
+  `builds/cache/<key>/` holds `entry`, the journal index after the
+  command and the layer's digest and size, and `journal`, written aside
+  and renamed once the layer is stored (one there stays). A hit runs
+  nothing (no guest starts): the layer is reused and the journal linked
+  into the record; if the layer has left the store, it is made again
+  from the journal (`replay_run`, below), the same digest, so the later
+  steps' keys still match, and if that replay fails (a kernel since that
+  runs it otherwise) the entry goes and the RUN runs. COPY needs no
+  entry: its layer, made again on the host, is the same. So Dockerfiles
+  that share a prefix build it once.
 - `COPY <src> <dest>`: a layer the host makes from the context
   (`oci::host_files`), no guest. A directory's contents go into `<dest>`;
   a file goes to `<dest>`, or into it if it ends in `/` or `.`, or is a
@@ -783,8 +788,8 @@ command (`cat > f <<'EOF'`, `<<-EOF`) go to the shell with it. In order:
   WORKDIR; directories made for it are 0755, root's. Entries are root's,
   keep their file's mode, and go in name order, their time the image's
   `created`, not the host copy's (a checkout's is new each time), so the
-  same names, modes and contents make the same layer, which the cache
-  below needs; symlinks under
+  same names, modes and contents make the same layer, as the cache above
+  needs; symlinks under
   a directory stay symlinks, and a source must resolve inside the
   context (a symlink is copied by its own name).
 - `ENV K=V...`, `ARG K[=V]...` (`--build-arg`'s value, else its default,
@@ -801,12 +806,15 @@ The config's `created` stays the base's; no history is written. The
 record ends in `builds/<manifest hex>/` in the data directory (a build of
 the same image replaces it; one that fails keeps none), with `runs`, a
 line a RUN: the journal index after its command, its layer's digest, and
-its journal. A build is reproduced exactly by replaying them, whatever
-its commands fetched and whenever they ran: `pbox build --replay
-sha256:<hex>` (`build::replay`, each RUN by `replay_run`) starts each
-RUN's environment from its journal, replayed to the end of the command (`env::replay`, as `pbox
+its journal, `<line>.journal`, beside the image it ran on
+(`<line>.manifest`, `<line>.config`: unnamed in the store, so `pbox gc`
+may take them). A build is reproduced exactly by replaying them,
+whatever its commands fetched and whenever they ran: `pbox build
+--replay sha256:<hex>` (`build::replay`, each RUN by `replay_run`) puts
+each RUN's image back in the store, starts its environment from its
+journal replayed to the end of the command (`env::replay`, as `pbox
 replay --at`), dumps its changes again, and checks each layer's digest
-is the build's (`a_dockerfile_builds_and_replays`). Two builds of one
+is the build's (`a_dockerfile_builds_and_replays`, `builds_share_their_steps`). Two builds of one
 Dockerfile differ in their RUNs' file times, as docker's do. `pbox gc`
 neither reads nor removes `builds/` (a known gap).
 

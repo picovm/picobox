@@ -13,7 +13,7 @@ mod registry;
 pub(crate) use config::created;
 pub use config::{Config, EARLIEST, config};
 pub use layer::manifest;
-pub(crate) use layer::{Manifest, changes, host_files, layered, name_stored, store_tar};
+pub(crate) use layer::{Manifest, changes, host_files, join, layered, name_stored, store_tar};
 pub use picobox_guest::DEFAULT_PATH;
 
 use crate::store::{converted, if_there, write_aside};

@@ -219,7 +219,7 @@ fn header(perm: &Perm, mtime: i64) -> tar::Header {
 }
 
 /// `path`'s child `name`, as a layer's path.
-fn join(path: &str, name: &str) -> String {
+pub(crate) fn join(path: &str, name: &str) -> String {
     if path.is_empty() { name.to_owned() } else { format!("{path}/{name}") }
 }
 

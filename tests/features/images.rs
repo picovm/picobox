@@ -660,7 +660,8 @@ fn a_dockerfile_builds_and_replays() {
 /// first RUN build the shared RUN once, to the same layers; a changed ARG,
 /// or a changed file a COPY before it copies, runs it again; and with its
 /// layer gone from the store, a cached RUN's layer is made again from its
-/// journal, the image the same.
+/// journal, the image the same, its RUNs then replayed from the journals
+/// the cache kept; `--no-cache` runs every RUN.
 #[test]
 fn builds_share_their_steps() {
     let dir = std::env::temp_dir().join(format!("pbox-build-cache-{}", std::process::id()));
@@ -713,6 +714,8 @@ fn builds_share_their_steps() {
     assert_eq!(cached, 1, "the shared RUN");
     let shared = a.len() - 1;
     assert_eq!(a[..shared], b[..shared], "the shared steps' layers");
+    let (_, cached, _) = build(&["--no-cache", b_args[0], b_args[1]]);
+    assert_eq!(cached, 0, "--no-cache");
     let (_, cached, _) = build(&["--build-arg", "X=2", b_args[0], b_args[1]]);
     assert_eq!(cached, 0, "a changed ARG");
     fs::write(dir.join("hello"), "changed\n").unwrap();
@@ -730,6 +733,18 @@ fn builds_share_their_steps() {
     assert_eq!(cached, 2, "{err}");
     assert!(err.contains("made again from its journal"), "{err}");
     assert_eq!(again, b, "the image made again");
+    // Its RUNs, both cached, replayed from the journals the cache kept, the
+    // images they ran on (this test's alone) gone from the store, as a
+    // `pbox gc` takes them: the record has them.
+    let record = data.join("builds").join(built.last().unwrap());
+    for line in ["4", "5"] {
+        let manifest = fs::read(record.join(format!("{line}.manifest"))).unwrap();
+        fs::remove_file(picobox::oci::blob(&data, &picobox::oci::sha256(&manifest))).unwrap();
+    }
+    let replayed = Command::new(env!("CARGO_BIN_FILE_PICOBOX_CLI_pbox"))
+        .args(["build", "--replay", &format!("sha256:{}", built.last().unwrap())])
+        .status();
+    assert!(replayed.unwrap().success(), "pbox build --replay");
     drop(owned);
     for hex in built {
         let _ = fs::remove_dir_all(data.join("builds").join(hex));

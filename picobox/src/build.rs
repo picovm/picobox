@@ -3,15 +3,16 @@
 //! FROM's image from the store (pulled if missing); a RUN in a new
 //! environment of the image so far, its changes then a layer (`Env::changed`,
 //! an earlier change's), its journal kept as the build's record, from which `replay`
-//! makes the layer again; a COPY's layer made on the host from the
-//! context. `docs/running.md` has what is supported: the instructions and
-//! forms the benchmarks' Dockerfiles use, the rest refused with a message.
+//! makes the layer again, and cached as docker's are; a COPY's layer made
+//! on the host from the context. `docs/running.md` has what is supported:
+//! the instructions and forms the benchmarks' Dockerfiles use, the rest
+//! refused with a message.
 
 mod dockerfile;
 
-use crate::env;
+use crate::env::{self, Env};
 use crate::journal::{self, Header};
-use crate::oci::{self, Manifest};
+use crate::oci::{self, Manifest, join};
 use crate::store;
 use dockerfile::{Instruction, command, instructions, words};
 use picobox_image::meta::{Meta, ROOT};
@@ -24,96 +25,86 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// Build the image `dockerfile` describes, its COPYs from `context`, the
-/// ARGs `build_args` (`K=V`) give; named `tag` if one is given. Its record,
-/// kept in `builds/<manifest hex>/` of the data directory (a build that
-/// fails keeps none): `from`, the FROM's reference and the digest it
-/// resolved to; each RUN's journal, `<line>.journal`; and `runs`, a line a
-/// RUN, for `replay`. Returns the image's manifest digest (hex).
-pub fn build(
-    data: &Path,
-    dockerfile: &Path,
-    context: &Path,
-    tag: Option<&str>,
-    build_args: &[&str],
-) -> Result<String, Box<dyn Error>> {
-    let tag = tag.map(oci::qualified).transpose()?;
+/// What `pbox build` is asked: the Dockerfile, the context its COPYs read,
+/// the ARGs its `--build-arg`s give (`K=V`), the name `-t` gives it, and
+/// whether `--no-cache` runs every RUN.
+pub struct Ask<'a> {
+    pub dockerfile: &'a Path,
+    pub context: &'a Path,
+    pub build_args: &'a [&'a str],
+    pub tag: Option<&'a str>,
+    pub no_cache: bool,
+}
+
+/// Build the image `ask` describes. Its record, kept in `builds/<manifest
+/// hex>/` of the data directory (a build that fails keeps none): `from`,
+/// the FROM's reference and the digest it resolved to; for each RUN its
+/// journal, `<line>.journal`, and the image it ran on, `<line>.manifest`
+/// and `<line>.config` (unnamed, so `pbox gc` may sweep it from the
+/// store); and `runs`, a line a RUN, for `replay`. Returns the image's
+/// manifest digest (hex).
+pub fn build(data: &Path, ask: &Ask) -> Result<String, Box<dyn Error>> {
+    let tag = ask.tag.map(oci::qualified).transpose()?;
+    let dockerfile = ask.dockerfile;
     let text =
         fs::read_to_string(dockerfile).map_err(|e| format!("{}: {e}", dockerfile.display()))?;
     let all = instructions(&text)?;
-    if context.join(".dockerignore").exists() {
+    if ask.context.join(".dockerignore").exists() {
         return Err(".dockerignore is not supported".into());
     }
     let mut given = HashMap::new();
-    for arg in build_args {
+    for arg in ask.build_args {
         let (k, v) = arg.split_once('=').ok_or(format!("--build-arg {arg}: not K=V"))?;
         given.insert(k.to_owned(), v.to_owned());
     }
     let record = store::aside(&data.join("builds/build"));
     fs::create_dir_all(&record)?;
-    let built = build_in(data, &all, context, given, &record).and_then(|mut b| {
+    let built = (|| -> Result<String, Box<dyn Error>> {
+        let mut all = all.iter().inspect(|i| {
+            let first = i.args.lines().next().unwrap_or_default();
+            eprintln!("pbox build: line {}: {} {first}", i.line, i.keyword);
+        });
+        let at =
+            |i: &Instruction, e: Box<dyn Error>| format!("line {}: {}: {e}", i.line, i.keyword);
+        let mut args = HashMap::new();
+        let from = loop {
+            let i = all.next().ok_or("no FROM")?;
+            match i.keyword.as_str() {
+                "ARG" => {
+                    let words = words(&i.args, &args)?;
+                    declare(&mut args, &given, &words)
+                }
+                "FROM" => break i,
+                _ => return Err(at(i, "before FROM".into()).into()),
+            }
+        };
+        let image = self::from(data, &words(&from.args, &args)?, &record);
+        let image = image.map_err(|e| at(from, e))?;
+        let context = fs::canonicalize(ask.context)?;
+        let workdirs = Vec::new();
+        let (record, runs, no_cache) = (&record, Vec::new(), ask.no_cache);
+        let mut b =
+            Building { data, context, image, given, args, workdirs, record, runs, no_cache };
+        for i in all {
+            b.step(i).map_err(|e| at(i, e))?;
+        }
         let hex = b.image.store(data)?;
         if let Some(tag) = &tag {
             oci::name_stored(data, tag, &hex)?;
         }
         fs::write(record.join("runs"), b.runs.concat())?;
         Ok(hex)
-    });
-    let hex = match built {
-        Ok(hex) => hex,
-        Err(e) => {
-            let _ = fs::remove_dir_all(&record);
-            return Err(e);
-        }
-    };
+    })();
+    let hex = built.inspect_err(|_| {
+        let _ = fs::remove_dir_all(&record);
+    })?;
     let kept = data.join("builds").join(&hex);
     let _ = fs::remove_dir_all(&kept); // an earlier build's of the same image
-    fs::rename(&record, &kept)?;
-    Ok(hex)
-}
-
-/// The build of `all` up to its image's storing: the ARGs before FROM,
-/// FROM, then each instruction a step, logged on stderr as it starts.
-fn build_in<'a>(
-    data: &'a Path,
-    all: &[Instruction],
-    context: &Path,
-    given: HashMap<String, String>,
-    record: &'a Path,
-) -> Result<Building<'a>, Box<dyn Error>> {
-    let mut args = HashMap::new();
-    let mut all = all.iter().inspect(|i| {
-        let first = i.args.lines().next().unwrap_or_default();
-        eprintln!("pbox build: line {}: {} {first}", i.line, i.keyword);
-    });
-    let at = |i: &Instruction, e: Box<dyn Error>| format!("line {}: {}: {e}", i.line, i.keyword);
-    let from = loop {
-        let i = all.next().ok_or("no FROM")?;
-        match i.keyword.as_str() {
-            "ARG" => {
-                let words = words(&i.args, &args)?;
-                declare(&mut args, &given, &words)
-            }
-            "FROM" => break i,
-            _ => return Err(at(i, "before FROM".into()).into()),
-        }
-    };
-    let image = self::from(data, &words(&from.args, &args)?, record).map_err(|e| at(from, e))?;
-    let context = fs::canonicalize(context)?;
-    let mut b = Building {
-        data,
-        context,
-        image,
-        given,
-        args,
-        workdirs: Vec::new(),
-        record,
-        runs: Vec::new(),
-    };
-    for i in all {
-        b.step(i).map_err(|e| at(i, e))?;
+    if fs::rename(&record, &kept).is_err() {
+        // A build of the same image at once kept its record first.
+        let _ = fs::remove_dir_all(&record);
     }
-    Ok(b)
+    Ok(hex)
 }
 
 /// FROM `words`: the image, from the store (pulled if missing), its
@@ -139,6 +130,10 @@ fn declare(args: &mut HashMap<String, String>, given: &HashMap<String, String>, 
     }
 }
 
+/// What a RUN made: the journal index after its command, and its layer
+/// (`oci::store_tar`'s hex and size).
+type RunMade = (u64, (String, u64));
+
 /// A build after its FROM.
 struct Building<'a> {
     data: &'a Path,
@@ -158,6 +153,8 @@ struct Building<'a> {
     /// The record's `runs`, a line a RUN: the journal index after its
     /// command, its layer's hex, and its journal's name.
     runs: Vec<String>,
+    /// `--no-cache`: every RUN runs (and is cached for the next build).
+    no_cache: bool,
 }
 
 impl Building<'_> {
@@ -215,10 +212,9 @@ impl Building<'_> {
     /// `vars` (the ARGs and the config's ENV), as the config's USER by the
     /// image's `runuser` (which sets HOME and the rest from /etc/passwd);
     /// what it changed the next layer. Its journal is `<line>.journal` in
-    /// the record. A step cached (the same image so far, command and
-    /// variables: `builds/cache/<key>`, as docker's layer cache) runs
-    /// nothing: its layer and journal are the earlier build's, the layer
-    /// made again from the journal (`replay_run`) if it has left the store.
+    /// the record. Cached as BuildKit caches it: the key is the image so far
+    /// (its every layer and its config), the command and its variables, not
+    /// what the command fetches; a hit runs nothing (`cached`).
     fn run(
         &mut self,
         line: usize,
@@ -237,36 +233,58 @@ impl Building<'_> {
         let mut vars: Vec<String> = vars.iter().map(|(k, v)| format!("{k}={v}")).collect();
         vars.sort(); // the same environment, in the same order, every build
         let key = oci::sha256(format!("{}\n{argv:?}\n{vars:?}", self.image.hex()?).as_bytes());
+        // The image it runs on, which `replay_run` puts back in the store.
+        let beside = |extension: &str| self.record.join(format!("{line}.{extension}"));
+        fs::write(beside("manifest"), serde_json::to_vec(&self.image.manifest)?)?;
+        fs::write(beside("config"), serde_json::to_vec(&self.image.config)?)?;
+        let journal = beside("journal");
         let cached = self.data.join("builds/cache").join(&key);
-        let name = format!("{line}.journal");
-        let journal = self.record.join(&name);
-        let (at, layer) = match fs::read_to_string(&cached) {
-            Ok(entry) => {
-                fs::hard_link(cached.with_extension("journal"), &journal)?;
-                let fields: Vec<&str> = entry.split(' ').collect();
-                let [at, hex, size] = fields[..] else { return Err("a cache entry".into()) };
-                let layer = if oci::here(self.data, hex) {
-                    eprintln!("pbox build: cached, sha256:{hex}");
-                    (hex.to_owned(), size.parse()?)
-                } else {
-                    eprintln!("pbox build: cached, its layer made again from its journal");
-                    self.stored()?; // the image the journal ran on
-                    replay_run(self.data, &journal, at.parse()?, hex)?
-                };
-                (at.parse()?, layer)
-            }
-            Err(_) => {
+        let hit = if self.no_cache { None } else { self.cached(&cached, &journal)? };
+        let (at, layer) = match hit {
+            Some(hit) => hit,
+            None => {
                 let (at, layer) = self.live(&argv, &vars, &journal)?;
-                fs::create_dir_all(cached.parent().unwrap())?;
-                // Another build's at once may have made it: the same journal's.
-                let _ = fs::hard_link(&journal, cached.with_extension("journal"));
-                let entry = format!("{at} {} {}", layer.0, layer.1);
-                store::write_aside(&cached, |f| Ok(f.write_all(entry.as_bytes())?))?;
+                // Written aside and renamed, so an entry is whole; one there
+                // (another build's at once, or --no-cache's) stays.
+                let aside = store::aside(&cached);
+                fs::create_dir_all(&aside)?;
+                fs::hard_link(&journal, aside.join("journal"))?;
+                fs::write(aside.join("entry"), format!("{at} {} {}", layer.0, layer.1))?;
+                if fs::rename(&aside, &cached).is_err() {
+                    let _ = fs::remove_dir_all(&aside);
+                }
                 (at, layer)
             }
         };
-        self.runs.push(format!("{at} {} {name}\n", layer.0));
+        self.runs.push(format!("{at} {} {line}.journal\n", layer.0));
         self.image.push(layer)
+    }
+
+    /// The RUN cached at `cached` (`entry`, its journal index, layer hex and
+    /// size, and `journal`): the index and layer, its journal linked at
+    /// `journal`, its layer made again from it (`replay_run`) if the store
+    /// lost it. None if none is cached, or its replay failed (a kernel since
+    /// that runs it otherwise): then it runs again.
+    fn cached(&mut self, cached: &Path, journal: &Path) -> Result<Option<RunMade>, Box<dyn Error>> {
+        let Ok(entry) = fs::read_to_string(cached.join("entry")) else { return Ok(None) };
+        let fields: Vec<&str> = entry.split(' ').collect();
+        let [at, hex, size] = fields[..] else { return Err("a cache entry".into()) };
+        let at: u64 = at.parse()?;
+        fs::hard_link(cached.join("journal"), journal)?;
+        if oci::here(self.data, hex) {
+            eprintln!("pbox build: cached, sha256:{hex}");
+            return Ok(Some((at, (hex.to_owned(), size.parse()?))));
+        }
+        eprintln!("pbox build: cached, its layer made again from its journal");
+        match replay_run(self.data, journal, at as usize, hex) {
+            Ok(layer) => Ok(Some((at, layer))),
+            Err(e) => {
+                eprintln!("pbox build: its replay failed ({e}): run again");
+                fs::remove_file(journal)?;
+                let _ = fs::remove_dir_all(cached);
+                Ok(None)
+            }
+        }
     }
 
     /// `argv` run live in a new environment of the image so far, with
@@ -277,7 +295,7 @@ impl Building<'_> {
         argv: &[String],
         vars: &[String],
         journal: &Path,
-    ) -> Result<(u64, (String, u64)), Box<dyn Error>> {
+    ) -> Result<RunMade, Box<dyn Error>> {
         let (hex, layers) = self.stored()?;
         // Its own command: none needed, the RUN is an exec.
         let run = oci::config(self.data, &hex)?.run(vec!["true".into()]);
@@ -286,21 +304,19 @@ impl Building<'_> {
         one_thread()?;
         let header = Header { image: hex.clone(), run };
         let env = env::start(self.data, &format!("sha256:{hex}"), &layers, header, &opts)?;
-        let data = self.data;
-        let made = (|| -> Result<_, Box<dyn Error>> {
-            let out = &mut io::stderr(); // stdout is the image's digest
-            let err = &mut io::stderr();
-            let (code, at) = env.exec("", argv, vars, false, Box::new(io::empty()), out, err)?;
-            if code != 0 {
-                return Err(format!("exit code {code}").into());
+        let out = &mut io::stderr(); // stdout is the image's digest
+        let err = &mut io::stderr();
+        let ran = env.exec("", argv, vars, false, Box::new(io::empty()), out, err);
+        let at = match ran {
+            Ok((0, at)) => at,
+            ran => {
+                let _ = env.stop();
+                return Err(
+                    ran.map_or_else(Box::from, |(code, _)| format!("exit code {code}").into())
+                );
             }
-            let layer = env.changed(|dump, listing| oci::changes(data, &hex, dump, listing))?;
-            Ok((at, layer))
-        })();
-        let stopped = env.stop();
-        let made = made?;
-        stopped?;
-        Ok(made)
+        };
+        Ok((at, changed_then_stop(&env, self.data, &hex)?))
     }
 
     /// COPY `<src> <dest>`, from the context into a layer the host makes
@@ -342,10 +358,9 @@ impl Building<'_> {
 }
 
 /// `pbox build --replay`: each RUN of the build of manifest `hex` made again
-/// from its journal (an environment replayed to the end of its command,
-/// `env::replay`, and its changes dumped), and checked to give the layer the
-/// build made. So a build is reproduced exactly, its file times too,
-/// whatever its commands fetched.
+/// from its journal (`replay_run`) and checked to give the layer the build
+/// made. So a build is reproduced exactly, its file times too, whatever its
+/// commands fetched.
 pub fn replay(data: &Path, hex: &str) -> Result<(), Box<dyn Error>> {
     let record = data.join("builds").join(hex);
     let runs = fs::read_to_string(record.join("runs"))?;
@@ -358,26 +373,30 @@ pub fn replay(data: &Path, hex: &str) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// The layer of the RUN `journal` recorded, made again: an environment
-/// replayed to journal index `at`, the end of its command (`env::replay`),
-/// its changes dumped; an error unless it is `layer`, the build's. Its
-/// image (the journal's) must be in the store.
+/// The layer of the RUN `journal` recorded, made again: the image it ran
+/// on put back in the store (`<line>.manifest` and `<line>.config` beside
+/// it), an environment replayed to journal index `at`, the end of its
+/// command (`env::replay`), its changes dumped; an error unless it is
+/// `layer`, the build's.
 fn replay_run(
     data: &Path,
     journal: &Path,
     at: usize,
     layer: &str,
 ) -> Result<(String, u64), Box<dyn Error>> {
+    for extension in ["config", "manifest"] {
+        let bytes = fs::read(journal.with_extension(extension))?;
+        let blob = oci::blob(data, &oci::sha256(&bytes));
+        store::write_aside(&blob, |f| Ok(f.write_all(&bytes)?))?;
+    }
     let (header, _) = journal::parse(&journal::read(journal)?)?;
     let journal = journal.to_str().ok_or("a data directory not UTF-8")?;
     one_thread()?;
     let env = env::replay(data, journal, at, None)?;
-    let made = env.changed(|dump, listing| oci::changes(data, &header.image, dump, listing));
-    let stopped = env.stop();
+    let again = changed_then_stop(&env, data, &header.image);
     // The replay's own journal, a branch of the build's.
     let _ = fs::remove_file(format!("{journal}.{}", env.name()));
-    let again = made?;
-    stopped?;
+    let again = again?;
     if again.0 != layer {
         return Err(
             format!("{journal}: replayed, its layer is {}, the build's {layer}", again.0).into()
@@ -386,17 +405,22 @@ fn replay_run(
     Ok(again)
 }
 
+/// What `env`'s run changed, as a layer over manifest `base` (`oci::changes`),
+/// then `env` stopped.
+fn changed_then_stop(env: &Env, data: &Path, base: &str) -> Result<(String, u64), Box<dyn Error>> {
+    let made = env.changed(|dump, listing| oci::changes(data, base, dump, listing));
+    let stopped = env.stop();
+    let made = made?;
+    stopped?;
+    Ok(made)
+}
+
 /// `dest` as a layer's path: from a config's WORKDIR if relative, `.` and
 /// `..` resolved, without the root's slash.
 fn layer_path(config: &Value, dest: &str) -> String {
     let workdir = config["WorkingDir"].as_str().filter(|d| !d.is_empty()).unwrap_or("/");
     let path: PathBuf = Path::new(workdir).join(dest).components().collect();
     path.to_string_lossy().trim_start_matches('/').to_owned()
-}
-
-/// `path`'s child `name`, as a layer's path.
-fn join(path: &str, name: &str) -> String {
-    if path.is_empty() { name.to_owned() } else { format!("{path}/{name}") }
 }
 
 /// Set variable `key` in a config's Env, in its place if it has one.
@@ -441,6 +465,7 @@ mod tests {
             workdirs: Vec::new(),
             record: Path::new("/nowhere"),
             runs: Vec::new(),
+            no_cache: false,
         }
     }
 
@@ -508,11 +533,25 @@ mod tests {
         ];
         for (text, why) in before {
             fs::write(&dockerfile, text).unwrap();
-            let e = build(&base, &dockerfile, &context, None, &[]).unwrap_err().to_string();
+            let ask = Ask {
+                dockerfile: &dockerfile,
+                context: &context,
+                build_args: &[],
+                tag: None,
+                no_cache: false,
+            };
+            let e = build(&base, &ask).unwrap_err().to_string();
             assert!(e.contains(why), "{text}: {e}");
         }
         fs::write(context.join(".dockerignore"), "x\n").unwrap();
-        let e = build(&base, &dockerfile, &context, None, &[]).unwrap_err().to_string();
+        let ask = Ask {
+            dockerfile: &dockerfile,
+            context: &context,
+            build_args: &[],
+            tag: None,
+            no_cache: false,
+        };
+        let e = build(&base, &ask).unwrap_err().to_string();
         assert!(e.contains(".dockerignore is not supported"), "{e}");
         fs::remove_dir_all(&base).unwrap();
     }
