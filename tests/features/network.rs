@@ -395,8 +395,12 @@ print(ep.poll(5) == [(s.fileno(), select.EPOLLOUT)])",
         std::io::copy(&mut conn, &mut std::io::sink()).unwrap();
     });
     // An EPOLLET entry on a socket hung up both ways, reported, waits for
-    // its next edge, which never comes: the hangup doesn't end the wait,
-    // which the other socket's bytes end, 100 ms later.
+    // its next edge: the hangup doesn't end the wait, which the other
+    // socket's bytes end, 100 ms later. That next poll has `r`, and may
+    // have `s` again: Linux re-arms an EPOLLET entry at the TCP state
+    // change after both FINs (the ACK of `s`'s own), a wakeup with no new
+    // readiness bit, so natively `s` came again in 795 of 1,000 runs
+    // (2026-11-13; the host socket's edge reaches the guest so too).
     let hup = TcpListener::bind("127.0.0.1:0").unwrap();
     let hung_up = format!(
         "import select, socket, time
@@ -409,7 +413,7 @@ ep.register(s, select.EPOLLIN | select.EPOLLET)
 ep.register(r, select.EPOLLIN)
 print([fd for fd, _ in ep.poll(5)] == [s.fileno()])
 r.send(b'x'); t = time.monotonic()
-print([fd for fd, _ in ep.poll(5)] == [r.fileno()], time.monotonic() - t < 2)",
+print(r.fileno() in [fd for fd, _ in ep.poll(5)], time.monotonic() - t < 2)",
         hup.local_addr().unwrap().port()
     );
     let hanging_up = thread::spawn(move || {
