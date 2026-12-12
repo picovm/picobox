@@ -186,7 +186,7 @@ fn pid_file(pid: u32, name: &[u8]) -> Result<InodeRef> {
         b"status" => alloc::format!(
             "Name:\t{comm}\nState:\t{state}\nTgid:\t{pid}\nPid:\t{pid}\nPPid:\t{ppid}\n\
              Uid:\t{0}\t{0}\t{0}\t{0}\nGid:\t{1}\t{1}\t{1}\t{1}\nThreads:\t{threads}\n",
-            p.ids.euid, p.ids.egid
+            p.cred.euid, p.cred.egid
         )
         .into_bytes(),
         _ => return Err(ENOENT),

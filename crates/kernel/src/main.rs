@@ -369,21 +369,21 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_capset => Ok(0),
 
         // User and group ids: proc.rs
-        __NR_getuid => Ok(proc::process().ids.ruid as u64),
-        __NR_geteuid => Ok(proc::process().ids.euid as u64),
-        __NR_getgid => Ok(proc::process().ids.rgid as u64),
-        __NR_getegid => Ok(proc::process().ids.egid as u64),
-        __NR_getresuid => proc::getresid(proc::Kind::User, [a0, a1, a2]),
-        __NR_getresgid => proc::getresid(proc::Kind::Group, [a0, a1, a2]),
-        __NR_setuid => proc::setid(proc::Kind::User, a0),
-        __NR_setgid => proc::setid(proc::Kind::Group, a0),
-        __NR_setresuid => proc::setresid(proc::Kind::User, [a0, a1, a2]),
-        __NR_setresgid => proc::setresid(proc::Kind::Group, [a0, a1, a2]),
+        __NR_getuid => Ok(proc::process().cred.ruid as u64),
+        __NR_geteuid => Ok(proc::process().cred.euid as u64),
+        __NR_getgid => Ok(proc::process().cred.rgid as u64),
+        __NR_getegid => Ok(proc::process().cred.egid as u64),
+        __NR_getresuid => proc::getresid(proc::IdKind::User, [a0, a1, a2]),
+        __NR_getresgid => proc::getresid(proc::IdKind::Group, [a0, a1, a2]),
+        __NR_setuid => proc::setid(proc::IdKind::User, a0),
+        __NR_setgid => proc::setid(proc::IdKind::Group, a0),
+        __NR_setresuid => proc::setresid(proc::IdKind::User, [a0, a1, a2]),
+        __NR_setresgid => proc::setresid(proc::IdKind::Group, [a0, a1, a2]),
         // No supplementary groups: getgroups gives none, and root's
         // setgroups keeps none (apt checks only that it is in no group but
         // its own).
         __NR_getgroups => Ok(0),
-        __NR_setgroups if proc::process().ids.euid == 0 => {
+        __NR_setgroups if proc::process().cred.euid == 0 => {
             missing!("supplementary groups (not kept)");
             Ok(0)
         }

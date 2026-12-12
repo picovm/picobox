@@ -34,7 +34,7 @@ pub(crate) struct Process {
     pub(crate) state: State,
     /// Whom it acts as: its threads' (glibc and musl change every thread's
     /// at once, which Linux keeps per thread).
-    pub(crate) ids: Ids,
+    pub(crate) cred: Cred,
 }
 
 pub(crate) enum State {
@@ -140,9 +140,9 @@ pub(crate) static TASKS: Global<Tasks> = Global::new(Tasks {
 /// Its space comes with the program it execs.
 pub fn init(files: fd::Files) {
     let state = State::Live { mm: None, files };
-    let (actions, ids) = (SigActions::default(), Ids::default());
+    let (actions, cred) = (SigActions::default(), Cred::default());
     let first =
-        Process { pid: 1, ppid: 0, pgid: 1, actions, alarm: None, child_exit: (0, 0), state, ids };
+        Process { pid: 1, ppid: 0, pgid: 1, actions, alarm: None, child_exit: (0, 0), state, cred };
     let first = Rc::new(Global::new(first));
     let tasks = TASKS.get();
     tasks.processes.push(first.clone());
@@ -265,7 +265,7 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
             alarm: None,
             child_exit: (0, 0),
             state: State::Live { mm: forked.or_else(|| mm.clone()), files: files.clone() },
-            ids: p.ids,
+            cred: p.cred,
         };
         let child = Rc::new(Global::new(child));
         tasks.processes.push(child.clone());
@@ -551,7 +551,7 @@ pub fn prctl(option: u64, arg: u64) -> Result<u64> {
 
 /// Root at first.
 #[derive(Clone, Copy, Default)]
-pub struct Ids {
+pub struct Cred {
     pub ruid: u32,
     pub euid: u32,
     pub suid: u32,
@@ -561,31 +561,31 @@ pub struct Ids {
 }
 
 /// Which ids a syscall takes: the user's or the group's.
-pub enum Kind {
+pub enum IdKind {
     User,
     Group,
 }
 
-impl Ids {
+impl Cred {
     /// The user's three ids (real, effective, saved); `Group`, the group's.
-    fn triple(&mut self, kind: Kind) -> [&mut u32; 3] {
+    fn triple(&mut self, kind: IdKind) -> [&mut u32; 3] {
         match kind {
-            Kind::User => [&mut self.ruid, &mut self.euid, &mut self.suid],
-            Kind::Group => [&mut self.rgid, &mut self.egid, &mut self.sgid],
+            IdKind::User => [&mut self.ruid, &mut self.euid, &mut self.suid],
+            IdKind::Group => [&mut self.rgid, &mut self.egid, &mut self.sgid],
         }
     }
 }
 
 /// The current process's credentials, as SCM_CREDENTIALS gives them: its
 /// pid and effective uid and gid.
-pub fn credentials() -> ucred {
+pub fn ucred() -> ucred {
     let p = process();
-    ucred { pid: p.pid, uid: p.ids.euid, gid: p.ids.egid }
+    ucred { pid: p.pid, uid: p.cred.euid, gid: p.cred.egid }
 }
 
 /// getresuid and getresgid.
-pub fn getresid(kind: Kind, ptrs: [u64; 3]) -> Result<u64> {
-    let ids = process().ids.triple(kind).map(|id| *id);
+pub fn getresid(kind: IdKind, ptrs: [u64; 3]) -> Result<u64> {
+    let ids = process().cred.triple(kind).map(|id| *id);
     for (p, value) in ptrs.into_iter().zip(ids) {
         mm::write_struct(p, &value)?;
     }
@@ -595,10 +595,10 @@ pub fn getresid(kind: Kind, ptrs: [u64; 3]) -> Result<u64> {
 /// setresuid and setresgid (-1: unchanged). Only root (effective uid 0)
 /// may pick ids it doesn't already have, so a process that dropped all
 /// three can't come back (apt checks that).
-pub fn setresid(kind: Kind, new: [u64; 3]) -> Result<u64> {
-    let ids = &mut process().ids;
-    let root = ids.euid == 0;
-    let ids = ids.triple(kind);
+pub fn setresid(kind: IdKind, new: [u64; 3]) -> Result<u64> {
+    let cred = &mut process().cred;
+    let root = cred.euid == 0;
+    let ids = cred.triple(kind);
     let new = new.map(|n| n as u32);
     let had = |n: u32| ids.iter().any(|id| **id == n);
     if !root && new.iter().any(|&n| n != u32::MAX && !had(n)) {
@@ -617,15 +617,15 @@ pub fn exec_ids(inode: &Inode) {
     if inode.dinode.mode & (S_ISGID | S_IXGRP) == S_ISGID | S_IXGRP {
         crate::missing!("set-group-ID exec (not taken)");
     }
-    let ids = &mut process().ids;
+    let cred = &mut process().cred;
     if inode.dinode.mode & S_ISUID != 0 {
-        ids.euid = inode.dinode.uid;
+        cred.euid = inode.dinode.uid;
     }
-    ids.suid = ids.euid;
+    cred.suid = cred.euid;
 }
 
 /// setuid and setgid: root sets all three ids, others the effective one.
-pub fn setid(kind: Kind, value: u64) -> Result<u64> {
-    let new = if process().ids.euid == 0 { [value; 3] } else { [u64::MAX, value, u64::MAX] };
+pub fn setid(kind: IdKind, value: u64) -> Result<u64> {
+    let new = if process().cred.euid == 0 { [value; 3] } else { [u64::MAX, value, u64::MAX] };
     setresid(kind, new)
 }

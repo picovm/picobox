@@ -150,7 +150,7 @@ session (`pam_limits`) fails without the three. Every thread is
 succeeds, there being no tracer (an anti-debugging check asks so);
 tracing another process is `EPERM`.
 
-Whom a process acts as (`proc.rs`'s `Ids`): its user and group ids, each
+Whom a process acts as (`proc.rs`'s `Cred`): its user and group ids, each
 real, effective, and saved, held by the process (Linux keeps them per
 thread, but glibc and musl change every thread's at once) and copied by
 `fork`; root at first. There are no supplementary groups: `getgroups`
@@ -167,7 +167,7 @@ new program's aux vector has the ids as exec left them, and `AT_SECURE`
 when the effective ones aren't the real ones, as Linux sets it: glibc's
 ld.so then ignores `LD_PRELOAD` and the like, in a set-user-ID program
 only. Nothing else reads them but `getuid` and the like, a socketpair's
-credentials (`proc::credentials`), and no permission is checked against them: files'
+credentials (`proc::ucred`), and no permission is checked against them: files'
 modes count only for execute (`faccessat`, `execve`).
 
 Signals (`signal.rs`, which sees the threads, as `proc.rs` and `sched.rs` do) go

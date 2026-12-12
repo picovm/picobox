@@ -150,7 +150,7 @@ fn build_stack(
     let strings: usize = argv.iter().chain(envp).map(|s| s.len() + 1).sum();
     let mut str_at = execfn_at - strings as u64;
     // The ids as exec's set-user-ID step left them.
-    let ids = proc::process().ids;
+    let cred = proc::process().cred;
     let auxv = [
         (AT_PHDR, elf.phdr),
         (AT_PHENT, size_of::<elf64_phdr>() as u64),
@@ -158,13 +158,13 @@ fn build_stack(
         (AT_PAGESZ, frame::PAGE),
         (AT_BASE, interp),
         (AT_ENTRY, elf.entry),
-        (AT_UID, ids.ruid as u64),
-        (AT_EUID, ids.euid as u64),
-        (AT_GID, ids.rgid as u64),
-        (AT_EGID, ids.egid as u64),
+        (AT_UID, cred.ruid as u64),
+        (AT_EUID, cred.euid as u64),
+        (AT_GID, cred.rgid as u64),
+        (AT_EGID, cred.egid as u64),
         // glibc's secure mode, for a set-user-ID program (sudo): ld.so
         // ignores LD_PRELOAD and the like.
-        (AT_SECURE, (ids.ruid != ids.euid || ids.rgid != ids.egid) as u64),
+        (AT_SECURE, (cred.ruid != cred.euid || cred.rgid != cred.egid) as u64),
         (AT_CLKTCK, 100),
         (AT_RANDOM, random),
         // uutils' coreutils, one program, picks the utility by its name.

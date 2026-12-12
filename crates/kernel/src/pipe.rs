@@ -244,7 +244,7 @@ impl Ends {
         if let Some(messages) = &mut pipe.messages
             && n > 0
         {
-            messages.push_back(Message { len: n, files, cred: proc::credentials() });
+            messages.push_back(Message { len: n, files, cred: proc::ucred() });
         }
         sched::wake(wake_bit(tx));
         Ok(n)
