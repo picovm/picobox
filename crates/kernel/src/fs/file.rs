@@ -545,7 +545,8 @@ pub fn socketpair(domain: u64, ty: u64, sv: u64) -> Result<u64> {
     if domain as u32 != AF_UNIX || !matches!(ty & 0xf, SOCK_STREAM | SOCK_SEQPACKET) {
         return Err(EOPNOTSUPP);
     }
-    let (a, b) = (fs::Pipe::new(), fs::Pipe::new());
+    let packets = ty & 0xf == SOCK_SEQPACKET;
+    let (a, b) = (fs::Pipe::socket(packets), fs::Pipe::socket(packets));
     let ends = [(Some(a.clone()), Some(b.clone()), O_RDWR), (Some(b), Some(a), O_RDWR)];
     // SOCK_CLOEXEC and SOCK_NONBLOCK are O_CLOEXEC and O_NONBLOCK.
     install_pair(S_IFSOCK | 0o777, ends, ty, sv)

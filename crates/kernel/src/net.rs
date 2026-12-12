@@ -25,8 +25,9 @@ use core::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::net::{
-    AF_INET, AF_INET6, AF_UNIX, AF_UNSPEC, MSG_DONTWAIT, MSG_NOSIGNAL, SHUT_RD, SHUT_WR, SO_TYPE,
-    SOCK_DGRAM, SOCK_STREAM, SOL_SOCKET,
+    AF_INET, AF_INET6, AF_UNIX, AF_UNSPEC, MSG_CMSG_CLOEXEC, MSG_CTRUNC, MSG_DONTWAIT,
+    MSG_NOSIGNAL, SCM_CREDENTIALS, SCM_RIGHTS, SHUT_RD, SHUT_WR, SO_PASSCRED, SO_TYPE, SOCK_DGRAM,
+    SOCK_STREAM, SOL_SOCKET,
 };
 use worldline_abi::{
     ANSWER_HEAD, IO_BUF_SIZE, NET_ADDR_SIZE, NET_CLOSE, NET_CONNECT, NET_RECV, NET_SEND,
@@ -427,36 +428,50 @@ fn peer(fd: u64, flags: u64) -> Result<Peer> {
     }
 }
 
-fn send_to(peer: &Peer, bytes: &[u8], to: &[u8], flags: u64) -> Result<u64> {
+/// A socketpair's end's stream (`peer` found it one).
+fn stream<T>(file: &FileRef, op: impl FnOnce(&Stream) -> T) -> T {
+    let open = file.borrow();
+    let Kind::Pipe(stream) = &open.node.borrow().kind else { unreachable!() };
+    op(stream)
+}
+
+fn send_to(peer: &Peer, bytes: &[u8], to: &[u8], files: Vec<FileRef>, flags: u64) -> Result<u64> {
     match peer {
         Peer::Inet(s, nonblock) if flags as u32 & MSG_NOSIGNAL != 0 => {
             send(s, bytes, to, *nonblock)
         }
         Peer::Inet(s, nonblock) => crate::signal::sigpipe(send(s, bytes, to, *nonblock)),
-        Peer::Pair(f, nonblock) => match crate::file::write_bytes(f, bytes) {
-            Err(BLOCK) if *nonblock => Err(EAGAIN),
-            r => r,
-        },
+        Peer::Pair(file, nonblock) => {
+            let sent = match stream(file, |s| s.send(bytes, files)) {
+                Err(BLOCK) if *nonblock => Err(EAGAIN),
+                r => r.map(|n| n as u64),
+            };
+            if flags as u32 & MSG_NOSIGNAL != 0 { sent } else { crate::signal::sigpipe(sent) }
+        }
     }
 }
 
-fn recv_from(peer: &Peer, out: &mut [u8]) -> Result<(u64, Vec<u8>)> {
+/// A receive: how many bytes, the sender's address, and what was passed.
+fn recv_from(peer: &Peer, out: &mut [u8]) -> Result<(u64, Vec<u8>, fs::Passed)> {
     match peer {
-        Peer::Inet(s, nonblock) => recv(s, out, *nonblock),
-        Peer::Pair(f, nonblock) => match crate::file::read_into(f, out) {
-            Err(BLOCK) if *nonblock => Err(EAGAIN),
-            r => Ok((r?, Vec::new())),
+        Peer::Inet(s, nonblock) => {
+            let (n, from) = recv(s, out, *nonblock)?;
+            Ok((n, from, Default::default()))
+        }
+        Peer::Pair(file, nonblock) => match stream(file, |s| s.recv(out)) {
+            Some((n, passed)) => Ok((n as u64, Vec::new(), passed)),
+            None => Err(would_block(*nonblock)),
         },
     }
 }
 
 pub fn sendto(fd: u64, buf: u64, len: u64, flags: u64, addr: u64, addr_len: u64) -> Result<u64> {
     let to = user_bytes(addr, addr_len as usize);
-    send_to(&peer(fd, flags)?, user_bytes(buf, len as usize), to, flags)
+    send_to(&peer(fd, flags)?, user_bytes(buf, len as usize), to, Vec::new(), flags)
 }
 
 pub fn recvfrom(fd: u64, buf: u64, len: u64, flags: u64, addr: u64, addr_len: u64) -> Result<u64> {
-    let (n, from) = recv_from(&peer(fd, flags)?, user_bytes_mut(buf, len as usize))?;
+    let (n, from, _) = recv_from(&peer(fd, flags)?, user_bytes_mut(buf, len as usize))?;
     if addr != 0 {
         write_addr(&from, addr, addr_len);
     }
@@ -474,15 +489,40 @@ fn iovecs(m: &[u8]) -> impl Iterator<Item = &'static mut [u8]> {
     iovs.chunks(16).map(|v| user_bytes_mut(word(v, 0), word(v, 8) as usize))
 }
 
-/// A send from a struct msghdr `m`: its iovecs, to its address; control
-/// messages are ignored.
+/// A send from a struct msghdr `m`: its iovecs, to its address, passing
+/// the files its control messages name (SCM_RIGHTS: on a socketpair; a
+/// sender's own credentials go without being sent).
 fn send_msg(peer: &Peer, m: &[u8], flags: u64) -> Result<u64> {
-    if word(m, 40) != 0 {
-        crate::missing("control messages, sent (dropped)".into());
+    let control = user_bytes(word(m, 32), word(m, 40) as usize);
+    let mut files = Vec::new();
+    let mut at = 0;
+    // Each a struct cmsghdr: its length (u64), level, type, then data.
+    while at + CMSG_HEAD <= control.len() {
+        let len = word(control, at) as usize;
+        let what = (u32_at(control, at + 8), u32_at(control, at + 12));
+        if len < CMSG_HEAD || len > control.len() - at {
+            return Err(EINVAL);
+        }
+        if what == (SOL_SOCKET, SCM_RIGHTS) {
+            for fd in control[at + CMSG_HEAD..at + len].as_chunks::<4>().0 {
+                files.push(fd::file(u32::from_le_bytes(*fd) as u64)?);
+            }
+        }
+        at += len.next_multiple_of(8);
+    }
+    if !files.is_empty() && matches!(peer, Peer::Inet(..)) {
+        crate::missing("files passed on a socket not a socketpair (dropped)".into());
     }
     let to = user_bytes(word(m, 0), word(m, 8) as u32 as usize);
     let bytes = iovecs(m).collect::<Vec<_>>().concat();
-    send_to(peer, &bytes, to, flags)
+    send_to(peer, &bytes, to, files, flags)
+}
+
+/// A struct cmsghdr's length (u64), level, and type (u32s).
+const CMSG_HEAD: usize = 16;
+
+fn u32_at(b: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes(b[at..at + 4].try_into().unwrap())
 }
 
 pub fn sendmsg(fd: u64, msg: u64, flags: u64) -> Result<u64> {
@@ -506,15 +546,17 @@ pub fn sendmmsg(fd: u64, msgs: u64, count: u64, flags: u64) -> Result<u64> {
 }
 
 /// A receive into a struct msghdr, spread over its iovecs, with the
-/// sender's address and no control messages (its length, at 40, and the
-/// flags, at 48, become 0). musl's resolver receives so, and Rust's
-/// spawning from a socketpair.
+/// sender's address and, as control messages, what came with the bytes:
+/// the sender's credentials (SCM_CREDENTIALS, with SO_PASSCRED) and the
+/// files passed (SCM_RIGHTS), each given an fd; what doesn't fit in the
+/// control buffer is dropped, MSG_CTRUNC. musl's resolver receives so,
+/// Rust's spawning, and Chrome's processes from each other.
 pub fn recvmsg(fd: u64, msg: u64, flags: u64) -> Result<u64> {
     let peer = peer(fd, flags)?;
     let m = user_bytes_mut(msg, 56);
     let room = iovecs(m).map(|b| b.len()).sum::<usize>();
     let mut buf = alloc::vec![0; room.min(IO_BUF_SIZE)];
-    let (n, from) = recv_from(&peer, &mut buf)?;
+    let (n, from, (files, cred)) = recv_from(&peer, &mut buf)?;
     let mut rest = &buf[..n as usize];
     for b in iovecs(m) {
         let k = rest.len().min(b.len());
@@ -524,11 +566,44 @@ pub fn recvmsg(fd: u64, msg: u64, flags: u64) -> Result<u64> {
     if word(m, 0) != 0 {
         write_addr(&from, word(m, 0), msg + 8);
     }
-    if word(m, 40) != 0 {
-        crate::missing("control messages, asked for (none come)".into());
+    let control = user_bytes_mut(word(m, 32), word(m, 40) as usize);
+    if !control.is_empty() && matches!(peer, Peer::Inet(..)) {
+        crate::missing("control messages on a socket not a socketpair (none come)".into());
     }
-    m[40..56].fill(0);
+    let mut used = 0;
+    let mut truncated = false;
+    if let Some(cred) = cred {
+        truncated |=
+            !put_cmsg(control, &mut used, SCM_CREDENTIALS, &cred.map(u32::to_le_bytes).concat());
+    }
+    let sent = files.len();
+    let fit = (control.len().saturating_sub(used + CMSG_HEAD) / 4).min(sent);
+    let cloexec = flags as u32 & MSG_CMSG_CLOEXEC != 0;
+    let mut fds = Vec::new();
+    for file in files.into_iter().take(fit) {
+        // No fd left for one (EMFILE): it and the rest are dropped.
+        let Ok(fd) = fd::install(file, 0, cloexec) else { break };
+        fds.extend((fd as u32).to_le_bytes());
+    }
+    if !fds.is_empty() {
+        put_cmsg(control, &mut used, SCM_RIGHTS, &fds);
+    }
+    let msg_flags = if truncated || fds.len() / 4 < sent { MSG_CTRUNC } else { 0 };
+    m[40..48].copy_from_slice(&(used as u64).to_le_bytes());
+    m[48..52].copy_from_slice(&msg_flags.to_le_bytes());
     Ok(n)
+}
+
+/// A control message, at `used` in `control` if it fits (false if not).
+fn put_cmsg(control: &mut [u8], used: &mut usize, ty: u32, data: &[u8]) -> bool {
+    let len = CMSG_HEAD + data.len();
+    let Some(c) = control.get_mut(*used..*used + len) else { return false };
+    c[..8].copy_from_slice(&(len as u64).to_le_bytes());
+    c[8..12].copy_from_slice(&SOL_SOCKET.to_le_bytes());
+    c[12..16].copy_from_slice(&ty.to_le_bytes());
+    c[CMSG_HEAD..].copy_from_slice(data);
+    *used = (*used + len.next_multiple_of(8)).min(control.len());
+    true
 }
 
 /// Write a sockaddr (or an option's value) for a caller with room for
@@ -605,10 +680,20 @@ pub fn shutdown(fd: u64, how: u64) -> Result<u64> {
 }
 
 /// Options are kept, for getsockopt to read back, and change nothing: the
-/// host socket keeps its defaults. A socketpair's end keeps none (Chrome
-/// sets SO_PASSCRED on one, and stops if it can't).
+/// host socket keeps its defaults. A socketpair's end keeps only
+/// SO_PASSCRED: its reads then come with the sender's credentials (Chrome
+/// sets it, and finds a zygote child's pid so).
 pub fn setsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<u64> {
-    let Peer::Inet(socket, _) = peer(fd, 0)? else { return Ok(0) };
+    let socket = match peer(fd, 0)? {
+        Peer::Inet(socket, _) => socket,
+        Peer::Pair(file, _) => {
+            if (level as u32, name as u32) == (SOL_SOCKET, SO_PASSCRED) && len >= 4 {
+                let on = u32::from_le_bytes(user_bytes(val, 4).try_into().unwrap()) != 0;
+                stream(&file, |s| s.rx.as_ref().map(|rx| rx.borrow_mut().passcred = on));
+            }
+            return Ok(0);
+        }
+    };
     if len >= 4 {
         let value = u32::from_le_bytes(user_bytes(val, 4).try_into().unwrap());
         socket.borrow_mut().options.insert((level as u32, name as u32), value);

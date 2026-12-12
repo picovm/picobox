@@ -87,7 +87,26 @@ pub struct Pipe {
     pub writers: usize,
     had_reader: bool,
     had_writer: bool,
+    /// A socketpair's: each write's message, in order (a pipe keeps none).
+    messages: Option<VecDeque<Message>>,
+    /// SOCK_SEQPACKET's: a read takes one message, dropping what doesn't fit.
+    packets: bool,
+    /// SO_PASSCRED, set on the reading end: reads come with credentials.
+    pub passcred: bool,
 }
+
+/// What a socketpair's write sent besides its bytes: the files it passed
+/// (SCM_RIGHTS) and its sender's credentials (pid, uid, gid).
+struct Message {
+    /// Its bytes not yet read.
+    len: usize,
+    files: Vec<crate::file::FileRef>,
+    cred: [u32; 3],
+}
+
+/// What a receive gives besides the bytes: the files passed with them, and
+/// the sender's credentials if the reader asked for them (SO_PASSCRED).
+pub type Passed = (Vec<crate::file::FileRef>, Option<[u32; 3]>);
 
 pub type PipeRef = Rc<RefCell<Pipe>>;
 
@@ -95,6 +114,14 @@ impl Pipe {
     pub fn new() -> PipeRef {
         let pipe = Pipe::fifo();
         pipe.borrow_mut().open(true, true);
+        pipe
+    }
+
+    /// One direction of a socketpair: its writes are messages.
+    pub fn socket(packets: bool) -> PipeRef {
+        let pipe = Pipe::new();
+        pipe.borrow_mut().messages = Some(VecDeque::new());
+        pipe.borrow_mut().packets = packets;
         pipe
     }
 
@@ -141,17 +168,54 @@ pub struct Stream {
 }
 
 impl Stream {
-    /// Read into `out`; None if nothing is there yet but may come.
+    /// Read into `out`; None if nothing is there yet but may come. Files
+    /// passed with the bytes are dropped, as Linux closes them.
     pub fn read(&self, out: &mut [u8]) -> Option<usize> {
-        let Some(pipe) = &self.rx else { return Some(0) };
+        self.recv(out).map(|(n, _)| n)
+    }
+
+    /// Read into `out`, with what was passed with the bytes: a message's
+    /// files come with its first byte. A read stops before a message with
+    /// files (unless it is the first) or from another sender, if
+    /// credentials are asked for; a seqpacket read takes one message.
+    pub fn recv(&self, out: &mut [u8]) -> Option<(usize, Passed)> {
+        let Some(pipe) = &self.rx else { return Some((0, Default::default())) };
         let mut pipe = pipe.borrow_mut();
         if pipe.buf.is_empty() {
-            return if pipe.writers > 0 || !pipe.had_writer { None } else { Some(0) };
+            let more = pipe.writers > 0 || !pipe.had_writer;
+            return if more { None } else { Some((0, Default::default())) };
         }
-        let n = pipe.buf.len().min(out.len());
-        out.iter_mut().zip(pipe.buf.drain(..n)).for_each(|(o, b)| *o = b);
+        let Pipe { buf, messages, packets, passcred, .. } = &mut *pipe;
+        let mut n = buf.len().min(out.len());
+        let mut dropped = 0;
+        let mut passed = Passed::default();
+        if let Some(messages) = messages {
+            let first = messages.front_mut().unwrap();
+            passed = (core::mem::take(&mut first.files), passcred.then_some(first.cred));
+            let cred = first.cred;
+            let along = messages.iter().enumerate().take_while(|(i, m)| {
+                *i == 0 || !*packets && m.files.is_empty() && (!*passcred || m.cred == cred)
+            });
+            let end: usize = along.map(|(_, m)| m.len).sum();
+            n = n.min(end);
+            if *packets {
+                dropped = end - n;
+            }
+            let mut left = n + dropped;
+            while left > 0 {
+                let m = messages.front_mut().unwrap();
+                let k = left.min(m.len);
+                m.len -= k;
+                left -= k;
+                if m.len == 0 {
+                    messages.pop_front();
+                }
+            }
+        }
+        out.iter_mut().zip(buf.drain(..n)).for_each(|(o, b)| *o = b);
+        buf.drain(..dropped);
         crate::proc::event(); // room for a writer
-        Some(n)
+        Some((n, passed))
     }
 
     /// A writer ahead of its reader blocks once the pipe holds `CAPACITY`.
@@ -159,16 +223,30 @@ impl Stream {
     /// what fits, so poll's writable (4 KiB free) means any write makes
     /// progress.
     pub fn write(&self, bytes: &[u8]) -> Result<usize> {
+        self.send(bytes, Vec::new())
+    }
+
+    /// A write passing `files` too; a seqpacket one goes in whole or not.
+    pub fn send(&self, bytes: &[u8], files: Vec<crate::file::FileRef>) -> Result<usize> {
         let mut pipe = self.tx.as_ref().ok_or(EBADF)?.borrow_mut();
         if pipe.readers == 0 && pipe.had_reader {
             return Err(EPIPE); // and SIGPIPE: see signal::sigpipe
         }
+        if pipe.packets && bytes.len() > CAPACITY {
+            return Err(EMSGSIZE);
+        }
         let room = CAPACITY - pipe.buf.len();
-        if room == 0 || bytes.len() <= 4096 && bytes.len() > room {
+        let whole = pipe.packets || bytes.len() <= 4096;
+        if room == 0 || whole && bytes.len() > room {
             return Err(BLOCK);
         }
         let n = bytes.len().min(room);
         pipe.buf.extend(&bytes[..n]);
+        if let Some(messages) = &mut pipe.messages
+            && n > 0
+        {
+            messages.push_back(Message { len: n, files, cred: crate::proc::cred() });
+        }
         crate::proc::event();
         Ok(n)
     }

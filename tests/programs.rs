@@ -138,4 +138,4 @@ macro_rules! same_as_host {
     )*};
 }
 
-same_as_host!(hello regs bigwrite files tls writes mmap fork exec threads epoll avx select signals);
+same_as_host!(hello regs bigwrite files tls writes mmap fork exec threads epoll avx select signals unix);

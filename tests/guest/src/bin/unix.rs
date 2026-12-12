@@ -1,0 +1,115 @@
+//! Control messages on a socketpair: an fd passed (SCM_RIGHTS) is a new fd
+//! for the same file; with SO_PASSCRED, a receive comes with the sender's
+//! credentials (SCM_CREDENTIALS); a control buffer too small for the fds
+//! is MSG_CTRUNC. A seqpacket read takes one message, and drops what
+//! doesn't fit. A control message longer than its buffer is EINVAL, and
+//! MSG_NOSIGNAL spares a sender to a closed peer. Python's
+//! multiprocessing, PyTorch's DataLoader, and Chrome's processes pass fds
+//! so.
+
+#![no_std]
+#![no_main]
+
+use guest::errno::{EINVAL, EPIPE};
+use guest::linux::*;
+use guest::net::{
+    AF_UNIX, MSG_CTRUNC, MSG_DONTWAIT, MSG_NOSIGNAL, SCM_CREDENTIALS, SCM_RIGHTS, SO_PASSCRED,
+    SOCK_SEQPACKET, SOCK_STREAM, SOL_SOCKET,
+};
+use guest::{println, syscall6};
+
+guest::entry!(main);
+
+fn pair(ty: u32) -> (u64, u64) {
+    let mut fds = [0u32; 2];
+    syscall6(__NR_socketpair, AF_UNIX as u64, ty as u64, 0, fds.as_mut_ptr() as u64, 0, 0);
+    (fds[0] as u64, fds[1] as u64)
+}
+
+/// sendmsg of `bytes`, with `control` (whole cmsghdrs) if any.
+fn send(fd: u64, bytes: &[u8], control: &[u64]) -> i64 {
+    let iov = [bytes.as_ptr() as u64, bytes.len() as u64];
+    let msg = [0, 0, iov.as_ptr() as u64, 1, control.as_ptr() as u64, control.len() as u64 * 8, 0];
+    syscall6(__NR_sendmsg, fd, msg.as_ptr() as u64, 0, 0, 0, 0)
+}
+
+/// recvmsg into `buf`, with `control` for control messages: how many
+/// bytes, the control messages' length, and the flags.
+fn recv(fd: u64, buf: &mut [u8], control: &mut [u64], flags: u32) -> (i64, u64, u64) {
+    let iov = [buf.as_mut_ptr() as u64, buf.len() as u64];
+    let control_len = control.len() as u64 * 8;
+    let mut msg = [0, 0, iov.as_ptr() as u64, 1, control.as_mut_ptr() as u64, control_len, 0];
+    let n = syscall6(__NR_recvmsg, fd, msg.as_mut_ptr() as u64, flags as u64, 0, 0, 0);
+    (n, msg[5], msg[6] & 0xffff_ffff)
+}
+
+/// A cmsghdr passing `fd`: its length (16 + 4), level, type, the fd.
+fn rights(fd: u64) -> [u64; 3] {
+    [20, SOL_SOCKET as u64 | (SCM_RIGHTS as u64) << 32, fd]
+}
+
+fn main() -> u64 {
+    // A pipe's read end, passed: the fd received reads what was written.
+    let (a, b) = pair(SOCK_STREAM);
+    let mut p = [0u32; 2];
+    guest::syscall3(__NR_pipe2, p.as_mut_ptr() as u64, 0, 0);
+    guest::write(p[1] as u64, b"through the fd");
+    let sent = send(a, b"x", &rights(p[0] as u64));
+    guest::close(p[0] as u64);
+    let mut buf = [0u8; 32];
+    let mut control = [0u64; 8];
+    let (n, len, flags) = recv(b, &mut buf, &mut control, 0);
+    let ty = (control[1] & 0xffff_ffff, control[1] >> 32);
+    let got = guest::read(control[2] & 0xffff_ffff, &mut buf);
+    println!(
+        "sent {sent}, received {n} with {len} bytes of control, flags {flags}: {}; it reads {:?}",
+        ty == (SOL_SOCKET as u64, SCM_RIGHTS as u64),
+        core::str::from_utf8(&buf[..got.max(0) as usize])
+    );
+
+    // With SO_PASSCRED, the sender's credentials: its pid, uid, and gid.
+    let one = 1u32;
+    let (level, name) = (SOL_SOCKET as u64, SO_PASSCRED as u64);
+    syscall6(__NR_setsockopt, b, level, name, &raw const one as u64, 4, 0);
+    send(a, b"y", &[]);
+    let (n, len, _) = recv(b, &mut buf, &mut control, 0);
+    let me = guest::syscall3(__NR_getpid, 0, 0, 0) as u64;
+    println!(
+        "with SO_PASSCRED: {n} byte, {len} bytes of control, SCM_CREDENTIALS {}, pid mine {}",
+        control[1] >> 32 == SCM_CREDENTIALS as u64,
+        control[2] & 0xffff_ffff == me
+    );
+
+    // No room for the fd: dropped, MSG_CTRUNC.
+    let (c, d) = pair(SOCK_STREAM);
+    send(c, b"z", &rights(1));
+    let (n, len, flags) = recv(d, &mut buf, &mut [], 0);
+    println!("no room: {n} byte, {len} of control, MSG_CTRUNC {}", flags == MSG_CTRUNC as u64);
+
+    // A seqpacket read takes one message; one longer than the buffer loses
+    // the rest.
+    let (e, f) = pair(SOCK_SEQPACKET);
+    send(e, b"ab", &[]);
+    send(e, b"cd", &[]);
+    send(e, b"efgh", &[]);
+    let mut small = [0u8; 2];
+    let mut reads = [0i64; 4];
+    for r in &mut reads {
+        *r = recv(f, &mut small, &mut [], MSG_DONTWAIT).0;
+    }
+    println!("seqpacket reads: {reads:?}");
+
+    // A control message longer than its buffer is EINVAL; with
+    // MSG_NOSIGNAL, a peer gone is EPIPE, and no SIGPIPE ends this.
+    let huge = [u64::MAX, SOL_SOCKET as u64 | (SCM_RIGHTS as u64) << 32];
+    let bad = send(e, b"x", &huge);
+    guest::close(f);
+    let (x, nosig) = (b"x".as_ptr() as u64, MSG_NOSIGNAL as u64);
+    let gone = syscall6(__NR_sendto, e, x, 1, nosig, 0, 0);
+    println!(
+        "huge cmsg_len: EINVAL {}; peer gone: EPIPE {}",
+        -bad == EINVAL as i64,
+        -gone == EPIPE as i64
+    );
+    0
+}

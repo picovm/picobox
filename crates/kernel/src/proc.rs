@@ -160,6 +160,13 @@ pub fn events() -> u64 {
     PROCS.get().events
 }
 
+/// The current process's credentials, as SCM_CREDENTIALS gives them: its
+/// pid and effective uid and gid.
+pub fn cred() -> [u32; 3] {
+    let t = cur();
+    [t.pid, t.ids.uid[1], t.ids.gid[1]]
+}
+
 /// How many threads the current process has.
 pub fn threads() -> usize {
     let pid = cur().pid;

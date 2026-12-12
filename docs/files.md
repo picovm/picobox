@@ -69,16 +69,25 @@ is `ENOTTY` for anything else (glibc's resolver asks a UDP socket, and
 copes; an answer of 0 broke it). `ioctl(FIOASYNC)` and `fcntl(F_SETOWN)`
 succeed, though no SIGIO ever comes (nginx's master spawns no worker
 without them). `ioctl` says nothing is a terminal. A
-`socketpair` (Unix, stream, or seqpacket as a stream: Rust's
-spawning sends its few bytes so) is two pipes, one each way: an end (a
-`Stream`) reads one buffer and writes the other, where a pipe's read end
-has only the first and its write end only the second; the send and
-receive calls (`sendmsg`, `recvmsg`, ...) read and write it as the file
-it is, and `getsockname`, `getpeername`, and `getsockopt(SO_TYPE)` answer
-for an unnamed Unix stream socket (Python's asyncio wraps its self-pipe's
-ends as sockets, and asks); `setsockopt` succeeds and keeps nothing, and
-`shutdown` drops the end's halves it names, as a loopback stream's (Chrome
-does both on its sandbox host's socket). Some answers are fixed: `flock` and `fcntl`'s record
+`socketpair` (Unix, stream or seqpacket) is two pipes, one each way: an
+end (a `Stream`) reads one buffer and writes the other, where a pipe's
+read end has only the first and its write end only the second. A
+socketpair's pipe also keeps each write as a message (`fs::Pipe::socket`):
+its length, the files it passed (`SCM_RIGHTS`, from `sendmsg`'s control
+messages), and the sender's pid, uid, and gid. `recvmsg` gives a
+message's files with its first byte, each a new fd, as control messages,
+and the sender's credentials (`SCM_CREDENTIALS`) if the reading end set
+`SO_PASSCRED`; what doesn't fit in the control buffer is dropped,
+`MSG_CTRUNC`. A stream read goes on through messages but stops before
+one with files, or another sender's if credentials are asked for; a
+seqpacket read takes one message and drops the rest of it, and a
+seqpacket write goes in whole. Python's multiprocessing, PyTorch's
+DataLoader, and headless Chrome's processes pass fds so (Chrome finds a
+zygote child's pid in its credentials). `getsockname`, `getpeername`,
+and `getsockopt(SO_TYPE)` answer for an unnamed Unix stream socket
+(Python's asyncio wraps its self-pipe's ends as sockets, and asks);
+`setsockopt` keeps only `SO_PASSCRED`, and `shutdown` drops the end's
+halves it names, as a loopback stream's. Some answers are fixed: `flock` and `fcntl`'s record
 locks always succeed (one environment, few contenders; `F_GETLK` finds
 nothing in the way), but a write lock on a file open only to read, or a
 read lock on one open only to write, is `EBADF`, as on Linux (SQLite,
