@@ -2,7 +2,7 @@
 //! all closed once the VM is gone.
 #![no_main]
 
-#[path = "../../tests/fuzz/mod.rs"]
+#[path = "../tests/fuzz/mod.rs"]
 mod fuzz;
 
 fn fds() -> usize {

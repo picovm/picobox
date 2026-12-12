@@ -20,7 +20,7 @@ kernook-vmm = { path = ".." }
 
 [[bin]]
 name = "calls"
-path = "fuzz_targets/calls.rs"
+path = "calls.rs"
 test = false
 doc = false
 bench = false
