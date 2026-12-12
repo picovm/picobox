@@ -8,6 +8,7 @@
 //! parent's address space too, until it execs or exits. Each thread holds
 //! its address space and files; the running thread's are the ones in use.
 
+pub mod cred;
 pub mod exec;
 
 use crate::arch::{Cpu, TrapFrame};
@@ -45,18 +46,9 @@ fn futex_at(addr: u64, op: u32) -> Futex {
     shared.map_or(Futex::Private(cur().pid, addr), Futex::Shared)
 }
 
-/// Whom a thread acts as: its user and group ids (each real, effective,
-/// and saved), and supplementary groups. Root at first.
-#[derive(Clone, Default)]
-struct Ids {
-    uid: [u32; 3],
-    gid: [u32; 3],
-    groups: Vec<u32>,
-}
-
 #[derive(Default)]
 struct Thread {
-    ids: Ids,
+    ids: cred::Ids,
     tid: u32,
     pid: u32,
     ppid: u32,
@@ -175,13 +167,6 @@ pub fn events() -> u64 {
     PROCS.get().events
 }
 
-/// The current process's credentials, as SCM_CREDENTIALS gives them: its
-/// pid and effective uid and gid.
-pub fn cred() -> [u32; 3] {
-    let t = cur();
-    [t.pid, t.ids.uid[1], t.ids.gid[1]]
-}
-
 /// How many threads the current process has.
 pub fn threads() -> usize {
     let pid = cur().pid;
@@ -194,83 +179,6 @@ pub fn getpid() -> Result<u64> {
 
 pub fn gettid() -> Result<u64> {
     Ok(cur().tid as u64)
-}
-
-/// getuid and geteuid, getgid and getegid: `which` is 0 for the real id,
-/// 1 for the effective one.
-pub fn getid(gid: bool, which: usize) -> Result<u64> {
-    let ids = &cur().ids;
-    Ok(if gid { ids.gid } else { ids.uid }[which] as u64)
-}
-
-/// getresuid and getresgid.
-pub fn getresid(ptrs: [u64; 3], gid: bool) -> Result<u64> {
-    let ids = &cur().ids;
-    let ids = if gid { ids.gid } else { ids.uid };
-    for (p, id) in ptrs.into_iter().zip(ids) {
-        user::bytes_mut(p, 4).copy_from_slice(&id.to_le_bytes());
-    }
-    Ok(0)
-}
-
-/// setresuid and setresgid (-1: unchanged). Only root (effective uid 0)
-/// may pick ids it doesn't already have, so a process that dropped all
-/// three can't come back (apt checks that).
-pub fn setresid(new: [u64; 3], gid: bool) -> Result<u64> {
-    let ids = &mut cur().ids;
-    let root = ids.uid[1] == 0;
-    let ids = if gid { &mut ids.gid } else { &mut ids.uid };
-    let new = new.map(|n| n as u32);
-    if !root && new.iter().any(|&n| n != u32::MAX && !ids.contains(&n)) {
-        return Err(EPERM);
-    }
-    for (id, n) in ids.iter_mut().zip(new) {
-        if n != u32::MAX {
-            *id = n;
-        }
-    }
-    Ok(0)
-}
-
-/// setreuid and setregid: the saved id follows the effective one when the
-/// real one changes or the effective one leaves it.
-pub fn setreid(real: u64, effective: u64, gid: bool) -> Result<u64> {
-    let ids = &cur().ids;
-    let old = if gid { ids.gid } else { ids.uid };
-    let (r, e) = (real as u32, effective as u32);
-    let follows = r != u32::MAX || e != u32::MAX && e != old[0];
-    let new_effective = if e == u32::MAX { old[1] as u64 } else { effective };
-    let saved = if follows { new_effective } else { u64::MAX };
-    setresid([real, effective, saved], gid)
-}
-
-/// setuid and setgid: root sets all three ids, others the effective one.
-pub fn setid(id: u64, gid: bool) -> Result<u64> {
-    let root = cur().ids.uid[1] == 0;
-    setresid(if root { [id; 3] } else { [u64::MAX, id, u64::MAX] }, gid)
-}
-
-pub fn getgroups(size: u64, list: u64) -> Result<u64> {
-    let groups = &cur().ids.groups;
-    match size as usize {
-        0 => {}
-        n if n < groups.len() => return Err(EINVAL),
-        _ => {
-            let bytes: Vec<u8> = groups.iter().flat_map(|g| g.to_le_bytes()).collect();
-            user::bytes_mut(list, bytes.len()).copy_from_slice(&bytes);
-        }
-    }
-    Ok(groups.len() as u64)
-}
-
-pub fn setgroups(size: u64, list: u64) -> Result<u64> {
-    let ids = &mut cur().ids;
-    if ids.uid[1] != 0 {
-        return Err(EPERM);
-    }
-    let bytes = user::bytes(list, size as usize * 4);
-    ids.groups = bytes.chunks(4).map(|b| u32::from_le_bytes(b.try_into().unwrap())).collect();
-    Ok(0)
 }
 
 /// setpgid: `pid` (0 for this process), itself or a child, into group

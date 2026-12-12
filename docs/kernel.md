@@ -10,7 +10,7 @@ file or directory and a document each: `memory.md` (`mm.rs` and `mm/`),
 answered (`main.rs`, `sys.rs`), how they reach the program's memory
 (`user.rs`) and the VMM (`host.rs`), and how a program is started
 (`proc/exec.rs`). `main.rs` names the parts inside the directories
-crate-wide by their short names (`fd`, `file`, `poll`, `frame`, `exec`).
+crate-wide by their short names (`fd`, `file`, `poll`, `frame`, `cred`, `exec`, `signal`).
 `arch/` holds the CPU's own code: `arch/mod.rs` sets up the GDT, TSS,
 and IDT with Linux's selectors, `syscall`, and the FPU and AVX state
 programs may use; `arch/trap.rs` the entry points (`processes.md`);

@@ -183,7 +183,7 @@ impl Stream {
         if let Some(messages) = &mut pipe.messages
             && n > 0
         {
-            messages.push_back(Message { len: n, files, cred: crate::proc::cred() });
+            messages.push_back(Message { len: n, files, cred: crate::proc::cred::current() });
         }
         crate::proc::event();
         Ok(n)

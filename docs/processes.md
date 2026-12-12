@@ -88,6 +88,15 @@ changes nothing: sudo's PAM session (`pam_limits`) fails without the
 three. `ptrace(PTRACE_TRACEME)` succeeds, there being no tracer (an
 anti-debugging check asks so); tracing another process is `EPERM`.
 
+Whom a process acts as (`proc/cred.rs`): its user and group ids, each
+real, effective, and saved, and its supplementary groups; root at first.
+`setresuid` and the like change them, and only root (effective uid 0)
+may take an id it doesn't already have, so a process that dropped all
+three can't come back: apt drops to `_apt` and checks that. Nothing else
+reads them but `getuid` and the like, a socketpair's credentials
+(`cred::current`), and no permission is checked against them: files'
+modes count only for execute (`faccessat`, `execve`).
+
 Signals (`proc/signal.rs`, a part of `proc.rs` that sees its threads)
 go as far as programs have needed. `rt_sigaction` records a process's
 handlers (shared by its threads, copied by `fork`, reset by `exec` but

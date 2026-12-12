@@ -33,7 +33,7 @@ mod time;
 mod user;
 use fs::{fd, file, poll};
 use mm::frame;
-use proc::{exec, signal};
+use proc::{cred, exec, signal};
 
 use alloc::vec::Vec;
 use arch::TrapFrame;
@@ -219,21 +219,21 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_exit => proc::exit(a0),
             __NR_exit_group => proc::exit_group(a0),
 
-            // User and group ids: proc.rs
-            __NR_getuid => proc::getid(false, 0),
-            __NR_geteuid => proc::getid(false, 1),
-            __NR_getgid => proc::getid(true, 0),
-            __NR_getegid => proc::getid(true, 1),
-            __NR_getresuid => proc::getresid([a0, a1, a2], false),
-            __NR_getresgid => proc::getresid([a0, a1, a2], true),
-            __NR_setuid => proc::setid(a0, false),
-            __NR_setgid => proc::setid(a0, true),
-            __NR_setreuid => proc::setreid(a0, a1, false),
-            __NR_setregid => proc::setreid(a0, a1, true),
-            __NR_setresuid => proc::setresid([a0, a1, a2], false),
-            __NR_setresgid => proc::setresid([a0, a1, a2], true),
-            __NR_getgroups => proc::getgroups(a0, a1),
-            __NR_setgroups => proc::setgroups(a0, a1),
+            // User and group ids: proc/cred.rs
+            __NR_getuid => cred::getid(false, 0),
+            __NR_geteuid => cred::getid(false, 1),
+            __NR_getgid => cred::getid(true, 0),
+            __NR_getegid => cred::getid(true, 1),
+            __NR_getresuid => cred::getresid([a0, a1, a2], false),
+            __NR_getresgid => cred::getresid([a0, a1, a2], true),
+            __NR_setuid => cred::setid(a0, false),
+            __NR_setgid => cred::setid(a0, true),
+            __NR_setreuid => cred::setreid(a0, a1, false),
+            __NR_setregid => cred::setreid(a0, a1, true),
+            __NR_setresuid => cred::setresid([a0, a1, a2], false),
+            __NR_setresgid => cred::setresid([a0, a1, a2], true),
+            __NR_getgroups => cred::getgroups(a0, a1),
+            __NR_setgroups => cred::setgroups(a0, a1),
 
             // Signals and timers: proc/signal.rs
             __NR_setitimer => signal::setitimer(a0, a1, a2),
