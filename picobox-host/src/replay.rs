@@ -1,3 +1,4 @@
+//! Replaying a journal: its run again, offline, given the responses it recorded.
 //! The guest is deterministic, so the same image, command, and
 //! inputs give the same output and calls: replay responds from the
 //! journal, and checks only that the run asks for exactly the responses

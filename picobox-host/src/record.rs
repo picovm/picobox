@@ -1,3 +1,6 @@
+//! Recording a run: each response it is given, written to its journal
+//! as it comes (the format is journal.rs's).
+
 use crate::journal::{Header, branch_header, header_frame};
 use picobox_abi::*;
 use picobox_vmm::live::timed_out;
