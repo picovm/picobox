@@ -355,6 +355,7 @@ dependencies = [
  "picobox-image",
  "picobox-py",
  "picobox-tests",
+ "picobox-vmm",
  "serde",
  "serde_json",
  "study",
