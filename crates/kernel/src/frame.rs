@@ -238,11 +238,16 @@ pub fn alloc() -> u64 {
     frame
 }
 
-/// A zeroed frame for a file's page; None if RAM is all used, so that a
-/// write is ENOSPC and the run goes on (the writer's exit frees enough for
-/// the next step to delete files).
+/// RAM a file's write leaves to the kernel and programs: with none left,
+/// the next pipe buffer or heap page after an ENOSPC ended the run (a
+/// shell's `dd | grep` under `-m 128m`, as the kernel's heap grew).
+const FILE_RESERVE: u64 = 4 << 20;
+
+/// A zeroed frame for a file's page; None if RAM is all but used, so that
+/// a write is ENOSPC and the run goes on (the writer's exit frees enough
+/// for the next step to delete files).
 pub fn alloc_file() -> Option<u64> {
-    (free_bytes() > 0).then(alloc)
+    (free_bytes() > FILE_RESERVE).then(alloc)
 }
 
 /// The image's `pages` from `first`, a file's from now: counted one each,

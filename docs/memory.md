@@ -69,8 +69,9 @@ its pages (`fs::Data`), counted one each, the file's own, from when its
 node is made (`frame::claim`), and freed when the file is deleted or cut
 short. A file's pages past those, or a new file's, are RAM's
 (`frame::alloc_file`), so `-m` bounds programs and files together, as
-Docker's memory cgroup counts tmpfs and the page cache; when RAM is all
-used, a write is `ENOSPC` and the run goes on (the writer's exit frees
+Docker's memory cgroup counts tmpfs and the page cache; when all but
+4 MiB of RAM is used (`FILE_RESERVE`, left for the pipes and heap pages
+the next steps need), a write is `ENOSPC` and the run goes on (the writer's exit frees
 enough for the next step to delete files), where a program's page ends
 the run. A freed image frame is reused as any freed frame, zeroed (the
 host copies it then); given back, the host drops its copy
