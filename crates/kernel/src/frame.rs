@@ -311,8 +311,9 @@ const HUGE_FRAMES: u16 = (HUGE / PAGE) as u16;
 /// given back whole costs it one. Again each time, those given back before
 /// too: the host may hold them again since (a frame reused, then freed).
 /// The free list stays as it was, and nothing comes from the heap: which
-/// frames the heap gets moves its blocks' addresses, which the kernel
-/// shows (a pipe's inode number), so a run's journal would differ.
+/// frames the heap gets moves its blocks' addresses, and a run's journal
+/// must not depend on them (the kernel showed them, in wait keys and
+/// pipes' numbers, until both were counted: `file::object_ino`).
 pub fn give_back() {
     let pool = FREE.get();
     let pages = ram().div_ceil(HUGE) as usize;

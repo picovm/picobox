@@ -202,8 +202,9 @@ call of its own, `vmm::give_back`: a list of 2 MiB pages' addresses,
 found by counting each page's free frames in the free list's unused
 room; the free list itself, and what is allocated from it, stay as they
 were, and nothing comes from the heap, since which frames the heap gets
-moves its blocks' addresses, which the kernel shows (a pipe's inode
-number) and a journal would see), and the VMM frees
+moves its blocks' addresses, on which a journal must not depend (the
+kernel showed them, in wait keys and pipes' numbers, until both were
+counted)), and the VMM frees
 them lazily (`madvise(MADV_FREE)`): the host takes them when it is short
 of memory, and until then a step reusing them costs no fault-in (a
 repeated 256 MiB step: 270 ms, against 350 with `MADV_DONTNEED`). They
