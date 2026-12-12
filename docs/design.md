@@ -292,7 +292,11 @@ writes, in its memory, which branches with it. Files' new pages and
 copies are RAM's, so `-m` bounds programs and files together, as
 Docker's memory cgroup counts tmpfs and the page cache (decided,
 2026-11-06, over a disk of its own, whose large KVM slot cost most of a
-start on Linux 6.8).
+start on Linux 6.8). Hard links are common: a SWE-bench task makes
+about 6,766 at the median, as the uv Harbor's adapter adds links
+packages from its cache, so `link` must be cheap; how often a task
+renames a directory of the image, the costly case for a later commit,
+is unmeasured.
 
 ### Docker's interface, kept outside the kernel
 
@@ -378,10 +382,7 @@ What the kernel assumes of the machine and the system it presents,
 true today and relied on: one file system and no mounts (every path's
 `st_dev` is 1, `statfs` the same tmpfs answer everywhere, `rename` and
 `link` never `EXDEV` but of /proc's files and of objects, which are no
-file of the tree, `mount` `ENOSYS`; hard links are common, about 6,766
-a SWE-bench task as uv links from its cache, so `link` is on a hot
-path, and how often a lower directory is renamed is unmeasured:
-the measurements); /dev and /proc the kernel's
+file of the tree, `mount` `ENOSYS`); /dev and /proc the kernel's
 alone, as docker's mounts make them (an image's names there are hidden,
 and only /proc, /proc/self, /proc/net, and their constant files
 (cpuinfo, version, filesystems, net's two, and the mount table:

@@ -76,16 +76,16 @@ handle) in the metadata too, was not taken: 31% more metadata for zeros no
 image has (python:3-slim's 441 to 580 KB), and an in-memory `Inode` past
 its 128-byte heap class (136 bytes). Deleting removes the
 name (an image name is marked removed), so the guest writes no
-whiteouts; a hard link is a second name for the same inode (common,
-not rare: about 6,766 a SWE-bench task, uv linking packages from its
-cache into the environment, so `link` is on SWE-bench's hot path;
-the measurements; the instruction count's uv venv rm makes 763),
-which counts its names (a file whose names are all gone, though open, isn't linked
+whiteouts; a hard link is a second name for the same inode, which counts
+its names (a file whose names are all gone, though open, isn't linked
 again: ENOENT, as Linux's `linkat` without O_TMPFILE; nor is a file of
 /proc or an object, a pipe's end through /proc/self/fd/N: EXDEV, as
 Linux's other file systems, where a pipe's write end named in a
 directory would stay open for good), and the tree,
-being guest memory, will branch with the VM.
+being guest memory, will branch with the VM. Hard links are common: a
+SWE-bench task makes about 6,766 at the median, as the uv Harbor's
+adapter adds links packages from its cache, so `link` must be cheap
+(the measurements, "The file system"); the instruction count's "uv venv rm" makes 763.
 Every call that takes a path walks it with `fs::walk`, from the cwd or
 a dirfd's, or the root's for an absolute path (its dirfd ignored, open or
 not, as Linux's), following the symlinks on
