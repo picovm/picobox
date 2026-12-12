@@ -233,7 +233,7 @@ carry on without them. Without `--console` the kernel doesn't send it at all.
 arguments, result, guest instructions), for a run that hangs or spins,
 and `--trace=summary` a row per syscall at the end: the VMM reads them
 from outside, so the kernel and the run are the same traced or not, and
-any journal replays with it (`docs/debugging.md`, with the benchmark harness).
+any journal replays with it (`docs/debugging.md`).
 
 ## How it works
 

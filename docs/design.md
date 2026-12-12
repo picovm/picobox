@@ -383,7 +383,7 @@ that address too.
 | `network.md` | sockets at the VMM, loopback, the host's addresses, DNS | `socket.rs`, `net.rs`, `picobox/src/respond.rs` |
 | `images.md` | pulling, converting layers, the image format | `picobox-image`, `picobox/src/{store,import}.rs` |
 | `journals.md` | record and replay | `picobox/src/journal.rs` |
-| `debugging.md` | tracing a run's syscalls, two traces compared, a panic's report, call chains once | `picobox/src/profile.rs`, `picobox/src/symbols.rs` |
+| `debugging.md` | tracing a run's syscalls, a panic's report, call chains once | `picobox/src/profile.rs`, `picobox/src/symbols.rs` |
 | `running.md` | `pbox run`, live environments, and by verb branch, snapshot, checkpoint, restore, and replay to an index; the Python binding, seeing a GUI program | `picobox`, `picobox-cli`, `picobox-py` |
 | `plans/` | open proposals, numbered, a page each | |
 | `rl.md` | Picobox as an RL environment: reset, step, branch, snapshot, what is missing | |
