@@ -37,9 +37,9 @@ first; `images.md`).
 Agent harnesses start a container and run many commands in it, as
 `docker run -d` and `docker exec` do, so `nook` takes the same arguments
 (`run -d --name -w --rm`, `exec -w -e`, `stop`, `rm -f`). `nook run -d`
-forks a process that boots the VM, listens on `run/<id>.sock` in the
-data directory, and serves the environment (`cli::env::serve`); `nook`
-prints the id once the VM is up. The child lets go of the terminal at
+forks a process that boots the VM, listens on its control socket,
+`run/<id>.sock` in the data directory (below, "The control socket"),
+and serves the environment (`cli::env::serve`); `nook` prints the id once the VM is up. The child lets go of the terminal at
 once, since harnesses read `docker run -d`'s output until it closes,
 and before booting closes every other fd it inherited (those without
 close-on-exec: a caller's flock'd lock stayed held as long as the
@@ -73,13 +73,13 @@ which the host strips. The client side is `cli::env`'s: a `Client`
 (`Client::open`, which finds `<id>.sock` or `<id>.snap` by id) copies
 (`branch`, an `Env`; `snapshot`, a `Client` of `<id>.snap`, below),
 checkpoints, and stops either, and an `Env` (`Env::open`, `<id>.sock` alone; its `client`)
-runs commands (`exec`): a request on the socket each. `nook exec`,
+runs commands (`exec`): a request on the control socket each. `nook exec`,
 `nook branch`, and the others are they, from the command line; a
-snapshot is no `Env` (`Client::snapshot` returns a `Client`), so `nook exec` of its id says no such environment. `exec` sends a command and its stdin, after their length (a client
-killed while writing leaves a request short of it, which the server
-drops, not taking the next client's bytes as its rest; a client whose
-read fails is dropped too), and gets
-its output and errors in chunks, each tagged with its stream, in the
+snapshot is no `Env` (`Client::snapshot` returns a `Client`), so `nook exec` of its id says no such environment. `exec` sends a
+command and its stdin (below, "The control socket"; the length tells a
+request whole from one its client was killed while writing, which the
+server drops, not taking the next client's bytes as its rest; a client
+whose read fails is dropped too), and gets its output and errors in chunks, each tagged with its stream, in the
 order the command wrote them (deterministic, as all the guest does: so
 a client merging the two gets their true interleaving), then its exit
 code (`nook exec`'s own) and the journal position after the command:
@@ -91,11 +91,11 @@ the environment (`journals.md`). `nook exec --position <file>` writes
 it to the file (a decimal and a newline; nothing if nook fails), not to
 the command's output or errors, which stay docker's; `nook exec -i` sends its own stdin, all of it
 before the command runs, and `nook exec -e` runs the command under
-`env`. A request on the socket is a step of 0.53 ms (`true`), where a
+`env`. A request on the control socket is a step of 0.53 ms (`true`), where a
 `nook exec` process is 1.8, most of the difference nook's own exec to
 main (see the measurements): a harness that keeps one connection saves about
 1.3 ms a step over one that runs `nook exec` per step (Harbor's
-`nook.py` speaks the socket itself: the benchmarks). So a command is the VM's stdin
+`nook.py` speaks the control socket itself: the benchmarks). So a command is the VM's stdin
 and its output the VM's output: `--record` journals an environment like
 any run, and `nook replay` replays it with no server at all.
 
@@ -135,9 +135,9 @@ serving it, and start another, or branch a snapshot taken before the
 step (below) to go on in its place. Under Harbor a command that times
 out ends its trial (the Harbor adapter, the benchmarks, "A step
 past its timeout"); docker's harness would let the agent go on. One that takes the request answers
-at once (`TAKEN`), and `nook stop` then waits, however long (a journal's
-end slow to write), for `STOPPED`, sent once its journal is whole and
-its socket gone, so a harness can replay the journal, or start another
+at once (`StopReply::Taken`), and `nook stop` then waits, however long (a journal's
+end slow to write), for `StopReply::Stopped`, sent once its journal is whole and
+its control socket gone, so a harness can replay the journal, or start another
 environment of the same name, as soon as stop returns; one that ends
 without it (its journal unwritable) fails the stop. The VM's teardown
 (KVM's, 15-20 ms) comes after the answer, as `nook run` exits before
@@ -145,6 +145,47 @@ it: for those milliseconds the stopped VM's memory is still the host's
 (no other VM's: each is its own process's). Ending just the command would need the host to
 signal the guest while it runs, which the boundary has no way to do:
 only the guest makes requests.
+
+## The control socket (`run/<id>.sock`)
+
+Every client reaches a live environment's server over its control
+socket (crosvm's term), `run/<id>.sock` in the data directory, a Unix
+stream socket the serving process binds; a snapshot's is `<id>.snap`.
+The clients are `cli::env`'s (`Client`, `Env`: `nook exec`, `nook
+branch`, and the others; the benchmarks'), and Harbor's `nook.py`, whose `_exec`
+mirrors `Env::exec`. A connection carries one request: the client
+writes it and shuts its write half (the server reads to the end), then
+reads the reply until the server closes. A request's first byte is its
+`Ask`, a command's reply tags are `ExecReply`'s, and a stop's answers
+are `StopReply`'s (all in `env.rs`, each with its byte), and the
+numbers are little-endian:
+
+| Request | Bytes | Reply |
+|---|---|---|
+| exec | `x`, the body's length (u64), the body | chunks, each `o` (output) or `e` (errors), a u32 length, and the bytes, in the order the command wrote them; then `x`, the exit code (i32), and the journal position (u64) |
+| branch | `b` | the copy's id (its socket `<id>.sock`); nothing if the branch failed |
+| snapshot | `k` | the snapshot's id (its socket `<id>.snap`); nothing if it failed |
+| checkpoint | `c` | the checkpoint's stream (`checkpoint.rs`), ending in `checkpoint::END`; cut short if refused (unrecorded) or failed |
+| stop | `s` | `t` once the server takes it, then `s` once the journal is whole and the socket gone |
+
+A snapshot's socket takes `b` and `s` alone. An exec's body is lines,
+each ending in a newline: the directory (empty: the environment's),
+the argument count, the arguments, and its stdin's byte count; then
+those bytes. The directory and the arguments have `\` written `\\` and
+a newline `\n` (`escape`), which the command server undoes. A body
+shorter than its length (its client killed while writing) is dropped,
+and a request the server doesn't know closes with no reply. The exit
+code is the command's, -1 if the server can't parse it (a command that
+printed the marker itself), and `nook exec` exits with its low byte
+(-1 is 255), as `nook.py` returns it. The position counts the
+responses the VM had been given when the server printed the exit
+(`Server::at`), what `nook branch <journal> --at` takes (above): a count
+of that run's responses, not the same for one command sent by two
+clients (how the request's bytes reach the guest, in how many WAITs and
+reads, can differ), but in each client's journal where its command left
+the environment. An exec reply that
+ends before its `x` is a server gone mid-command (`nook exec`: "the
+command ended unfinished").
 
 ## Branch (`Client::branch`, `nook branch`)
 
@@ -220,7 +261,7 @@ branch, `Vm::save` reads its vCPU there, and `serve` forks the process; the
 child, the snapshot, instead of resuming, keeps guest RAM and the image (shared copy-on-write
 with the environment, which goes on) and the vCPU's state, and lets the
 KVM VM go (`Vm::snapshot`), so it holds no VM and runs nothing. It
-serves `<id>.snap` beside the environment's socket (`keep`), not a
+serves `<id>.snap` beside the environment's control socket (`keep`), not a
 `.sock`, and drops a command (it runs nothing; above). It answers two
 requests, a branch in a child it forks, so the snapshot stays for the
 next:

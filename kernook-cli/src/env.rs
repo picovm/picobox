@@ -12,20 +12,15 @@
 //! is random per environment, so output doesn't fake it, and split in the
 //! script (`command`), so the server's own argv, which `ps auxww` prints,
 //! doesn't hold it whole. Clients (`Env`) reach the environment's
-//! `Server` over a Unix socket: `x`, a length
-//! (one cut short is dropped), and a command, `b` to branch, `k` to keep
-//! a snapshot, `c` for a checkpoint (of a recorded environment), or `s`
-//! to stop; for a command the answer is chunks, each a tag (`STDOUT`,
-//! `STDERR`), a u32 length, and the bytes, in the order the command wrote
-//! them, then `EXITED`, the exit code (i32), and the journal position
-//! after the command (u64, `Server::at`); for a branch or snapshot,
-//! the new copy's or snapshot's id; for a checkpoint, its stream
-//! (`checkpoint`); for a stop, `TAKEN` at once, then `STOPPED` once the
-//! journal is whole (the VM torn down after).
+//! `Server` over its control socket, `run/<id>.sock`: a request is an
+//! `Ask`'s byte (and for a command, a length and the command; one cut
+//! short is dropped), and the answer `ExecReply`'s chunks, or a copy's id, or
+//! a checkpoint's stream (`checkpoint`): `docs/running.md`, "The control
+//! socket", has the table.
 //!
 //! A branch stops the VM between commands (`Ran::Stopped`), reads its vCPU
 //! (`Vm::save`), and forks the process; the child resumes the VM in a KVM
-//! VM of its own (`State::resume`) and serves its own socket from then
+//! VM of its own (`State::resume`) and serves its own control socket from then
 //! on (`serve`). A snapshot's child instead keeps it as a
 //! `kernook_vmm::State`, answering with its id and serving `<id>.snap`
 //! (`keep`): `b` branches a new environment from it, and `s` ends it
@@ -105,25 +100,105 @@ fn request(cwd: &str, argv: &[String], stdin: &[u8]) -> Vec<u8> {
     lines.extend(argv.iter().map(|a| escape(a)));
     lines.push(stdin.len().to_string());
     let body = [(lines.join("\n") + "\n").as_bytes(), stdin].concat();
-    [b"x", &(body.len() as u64).to_le_bytes()[..], &body].concat()
+    [&[Ask::Exec.byte()][..], &(body.len() as u64).to_le_bytes(), &body].concat()
 }
 
-/// A command's answer, chunk by chunk: each a tag, then (but for
-/// `EXITED`'s code, an i32) a u32 length and the bytes.
-const STDOUT: u8 = b'o';
-const STDERR: u8 = b'e';
-const EXITED: u8 = b'x';
+/// What a client asks of the control socket, its request's first byte.
+#[derive(Clone, Copy, PartialEq)]
+enum Ask {
+    /// Run a command (`request`).
+    Exec,
+    Branch,
+    Snapshot,
+    /// Write a checkpoint (a recorded environment's).
+    Checkpoint,
+    Stop,
+}
 
-/// A stop's answers (`Client::stop`): as the server takes it, and once it
-/// has ended, its journal whole.
-const TAKEN: u8 = b't';
-const STOPPED: u8 = b's';
+impl Ask {
+    fn byte(self) -> u8 {
+        match self {
+            Ask::Exec => b'x',
+            Ask::Branch => b'b',
+            Ask::Snapshot => b'k',
+            Ask::Checkpoint => b'c',
+            Ask::Stop => b's',
+        }
+    }
+
+    fn from(byte: u8) -> Option<Ask> {
+        match byte {
+            b'x' => Some(Ask::Exec),
+            b'b' => Some(Ask::Branch),
+            b'k' => Some(Ask::Snapshot),
+            b'c' => Some(Ask::Checkpoint),
+            b's' => Some(Ask::Stop),
+            _ => None,
+        }
+    }
+}
+
+/// The tags of a command's answer: its chunks, `Stdout` or `Stderr`, a
+/// u32 length, and the bytes, then `Exited`, an i32 code and a u64
+/// position.
+#[derive(Clone, Copy, PartialEq)]
+enum ExecReply {
+    Stdout,
+    Stderr,
+    Exited,
+}
+
+impl ExecReply {
+    fn byte(self) -> u8 {
+        match self {
+            ExecReply::Stdout => b'o',
+            ExecReply::Stderr => b'e',
+            ExecReply::Exited => b'x',
+        }
+    }
+
+    fn from(byte: u8) -> Option<ExecReply> {
+        match byte {
+            b'o' => Some(ExecReply::Stdout),
+            b'e' => Some(ExecReply::Stderr),
+            b'x' => Some(ExecReply::Exited),
+            _ => None,
+        }
+    }
+}
+
+/// A stop's two answers (`Client::stop`), an environment's or a
+/// snapshot's.
+#[derive(Clone, Copy, PartialEq)]
+enum StopReply {
+    /// The server has taken the stop.
+    Taken,
+    /// The server has ended, its journal whole.
+    Stopped,
+}
+
+impl StopReply {
+    fn byte(self) -> u8 {
+        match self {
+            StopReply::Taken => b't',
+            StopReply::Stopped => b's',
+        }
+    }
+
+    fn from(byte: u8) -> Option<StopReply> {
+        match byte {
+            b't' => Some(StopReply::Taken),
+            b's' => Some(StopReply::Stopped),
+            _ => None,
+        }
+    }
+}
 
 /// The host side of a live environment: commands from clients become the
 /// VM's stdin, and its output goes back to the client that asked.
 pub struct Server {
     listener: UnixListener,
-    /// The listener's socket, removed when the environment is gone.
+    /// The control socket's path, removed when the environment is gone.
     path: PathBuf,
     marker: Vec<u8>,
     /// What the guest hasn't read yet of the current command.
@@ -132,13 +207,13 @@ pub struct Server {
     client: Option<UnixStream>,
     /// Output not yet sent: it may end in part of the marker.
     out: Vec<u8>,
-    /// The client that asked to stop, told `STOPPED` once the journal is
+    /// The client that asked to stop, told `Stopped` once the journal is
     /// whole.
     stopper: Option<UnixStream>,
-    /// What paused the VM, `b` (branch), `k` (snapshot), or `c`
-    /// (checkpoint), and the client that asked, answered by the copy.
-    paused_by: Option<(u8, UnixStream)>,
-    /// The kernel's log, with `--log`: `<id>.log` beside the socket.
+    /// What paused the VM, a branch, snapshot, or checkpoint, and the
+    /// client that asked, answered by the copy.
+    paused_by: Option<(Ask, UnixStream)>,
+    /// The kernel's log, with `--log`: `<id>.log` beside the control socket.
     log: Option<File>,
     /// With `--addr`, what holds the address for this environment alone
     /// (`hold_address`); a copy doesn't keep it.
@@ -165,10 +240,10 @@ impl Server {
         }
     }
 
-    fn send(&mut self, tag: u8, bytes: &[u8]) {
+    fn send(&mut self, tag: ExecReply, bytes: &[u8]) {
         let ok = self.client.as_mut().is_some_and(|c| {
             let len = (bytes.len() as u32).to_le_bytes();
-            c.write_all(&[tag])
+            c.write_all(&[tag.byte()])
                 .and_then(|_| c.write_all(&len))
                 .and_then(|_| c.write_all(bytes))
                 .is_ok()
@@ -188,7 +263,7 @@ impl Server {
             let keep = self.out.len().min(self.marker.len() - 1);
             let sent: Vec<u8> = self.out.drain(..self.out.len() - keep).collect();
             if !sent.is_empty() {
-                self.send(STDOUT, &sent);
+                self.send(ExecReply::Stdout, &sent);
             }
             return;
         };
@@ -200,10 +275,10 @@ impl Server {
         let output: Vec<u8> = self.out[..at].to_vec();
         self.out.clear();
         if !output.is_empty() {
-            self.send(STDOUT, &output);
+            self.send(ExecReply::Stdout, &output);
         }
         if let Some(mut c) = self.client.take() {
-            let _ = c.write_all(&[EXITED]);
+            let _ = c.write_all(&[ExecReply::Exited.byte()]);
             let _ = c.write_all(&code.to_le_bytes());
             let _ = c.write_all(&self.at.to_le_bytes());
         }
@@ -215,9 +290,9 @@ impl Server {
     fn errors(&mut self, bytes: &[u8]) {
         let kept = std::mem::take(&mut self.out);
         if !kept.is_empty() {
-            self.send(STDOUT, &kept);
+            self.send(ExecReply::Stdout, &kept);
         }
-        self.send(STDERR, bytes);
+        self.send(ExecReply::Stderr, bytes);
     }
 }
 
@@ -251,8 +326,9 @@ impl Source for Server {
             if client.read_to_end(&mut ask).is_err() {
                 continue; // a client gone: the next one's
             }
-            match ask.split_first() {
-                Some((b'x', request)) => {
+            let Some((&first, request)) = ask.split_first() else { continue };
+            match Ask::from(first) {
+                Some(Ask::Exec) => {
                     let Some((len, request)) = request.split_first_chunk() else { continue };
                     if u64::from_le_bytes(*len) != request.len() as u64 {
                         continue; // cut short
@@ -260,17 +336,17 @@ impl Source for Server {
                     self.request = request.to_vec();
                     self.client = Some(client);
                 }
-                Some((b's', _)) => {
-                    let _ = client.write_all(&[TAKEN]);
+                Some(Ask::Stop) => {
+                    let _ = client.write_all(&[StopReply::Taken.byte()]);
                     self.stopper = Some(client);
                     return Ok(Some(0)); // end of input: the server exits, and the VM
                 }
-                Some((&ask @ (b'b' | b'k' | b'c'), _)) => {
+                Some(ask @ (Ask::Branch | Ask::Snapshot | Ask::Checkpoint)) => {
                     // Nothing yet, and the VM stops: it goes on waiting.
                     self.paused_by = Some((ask, client));
                     return Ok(None);
                 }
-                _ => {}
+                None => {}
             }
         }
         let n = buf.len().min(self.request.len());
@@ -312,7 +388,7 @@ pub fn serve(mut vm: Vm, mut host: Served, record: Option<String>) -> Result<(),
             break;
         }
         let (ask, client) = host.host().source.paused_by.take().expect("paused by a client");
-        let kind = if ask == b'b' { "sock" } else { "snap" };
+        let kind = if ask == Ask::Branch { "sock" } else { "snap" };
         let ready = (|| -> Result<_, Box<dyn Error>> {
             let path = host.host().source.path.with_file_name(format!("{}.{kind}", random_hex(6)?));
             Ok((path, vm.save()?))
@@ -322,7 +398,7 @@ pub fn serve(mut vm: Vm, mut host: Served, record: Option<String>) -> Result<(),
         let Ok((path, state)) = ready else { continue };
         // Both copies give back their free memory at once, dropping it
         // (`AfterBranch`); a checkpoint's child writes it out and exits.
-        if ask != b'c' {
+        if ask != Ask::Checkpoint {
             host.host().after_branch = AfterBranch::Cut;
         }
         // SAFETY: the server is one thread, so the child has every lock and
@@ -335,7 +411,7 @@ pub fn serve(mut vm: Vm, mut host: Served, record: Option<String>) -> Result<(),
     let stopper = env.source.stopper.take();
     drop(env); // its socket removed: the name is free once the stop returns
     if let Some(mut stopper) = stopper {
-        let _ = stopper.write_all(&[STOPPED]);
+        let _ = stopper.write_all(&[StopReply::Stopped.byte()]);
     } // the stop's connection ended: it returns
     // KVM's teardown (closing the VM's fd waits for RCU, 15-20 ms) after
     // the answer, as `nook run` exits before it.
@@ -343,13 +419,13 @@ pub fn serve(mut vm: Vm, mut host: Served, record: Option<String>) -> Result<(),
     Ok(())
 }
 
-/// A paused VM's forked child: answers `ask` (`b` a copy, `k` a snapshot,
-/// `c` a checkpoint, which only a recorded environment has: unanswered,
-/// the client fails) and exits, never returning into the parent's code
+/// A paused VM's forked child: answers `ask` (a copy, a snapshot, or a
+/// checkpoint, which only a recorded environment has: unanswered, the
+/// client fails) and exits, never returning into the parent's code
 /// with its socket to remove. `from`: the journal (if any), which `host`
 /// has recorded up to the pause.
 fn respond(
-    ask: u8,
+    ask: Ask,
     snapshot: kernook_vmm::State,
     host: Served,
     from: Option<String>,
@@ -357,8 +433,8 @@ fn respond(
     mut client: UnixStream,
 ) -> ! {
     let done = match (ask, from) {
-        (b'b', from) => copy(snapshot, host, from, path, client),
-        (b'k', from) => keep(snapshot, host, from, path, client),
+        (Ask::Branch, from) => copy(snapshot, host, from, path, client),
+        (Ask::Snapshot, from) => keep(snapshot, host, from, path, client),
         (_, Some(name)) => {
             let journal = host.so_far(&name);
             let written = checkpoint::write(&mut client, host.header(), &journal, &snapshot);
@@ -431,7 +507,7 @@ fn own(
 
 /// A snapshot's process: it holds `snapshot` (guest RAM and the disk,
 /// shared copy-on-write with the environment, and no KVM VM) and serves
-/// `path`, `<id>.snap` beside the environment's socket: `b` makes a new
+/// `path`, `<id>.snap` beside the environment's control socket: `b` makes a new
 /// environment from it, and `s` ends it. Each copy resumes in a child, so
 /// the snapshot stays for the next. It has no journal: `from`
 /// is the environment's, `host` its recording as far as the snapshot,
@@ -452,23 +528,27 @@ fn keep(
         if client.read_to_end(&mut ask).is_err() {
             continue; // a client gone: the snapshot stays for the next
         }
-        match ask.as_slice() {
-            b"b" => {
+        let one = match ask[..] {
+            [byte] => Ask::from(byte),
+            _ => None,
+        };
+        match one {
+            Some(Ask::Branch) => {
                 let Ok(id) = random_hex(6) else { continue };
                 let path = host.host().source.path.with_file_name(format!("{id}.sock"));
                 // The child answers (or fails to fork: nothing).
                 // SAFETY: as `serve`'s fork.
                 if unsafe { libc::fork() } == 0 {
-                    respond(b'b', snapshot, host, from, path, client)
+                    respond(Ask::Branch, snapshot, host, from, path, client)
                 }
             }
-            b"s" => {
-                let _ = client.write_all(&[TAKEN]);
+            Some(Ask::Stop) => {
+                let _ = client.write_all(&[StopReply::Taken.byte()]);
                 // Our memory freed and socket removed before `client` is
                 // told.
                 drop(snapshot);
                 drop(host);
-                let _ = client.write_all(&[STOPPED]);
+                let _ = client.write_all(&[StopReply::Stopped.byte()]);
                 return Ok(());
             }
             _ => {}
@@ -509,7 +589,7 @@ pub fn random_hex(bytes: usize) -> io::Result<String> {
 
 /// A client of a live environment's server or a snapshot's, what `nook
 /// branch`, `nook checkpoint`, and `nook stop` take: a request on its
-/// socket, `<id>.sock` or `<id>.snap`.
+/// control socket, `<id>.sock` or `<id>.snap`.
 pub struct Client {
     pub socket: PathBuf,
 }
@@ -545,14 +625,15 @@ impl Env {
             let ended = "the command ended unfinished";
             s.read_exact(&mut tag).map_err(|_| io::Error::other(ended))?;
             s.read_exact(&mut word)?;
-            if tag[0] == EXITED {
+            let reply = ExecReply::from(tag[0]);
+            if reply == Some(ExecReply::Exited) {
                 let mut position = [0u8; 8];
                 s.read_exact(&mut position)?;
                 return Ok((i32::from_le_bytes(word), u64::from_le_bytes(position)));
             }
             let mut chunk = vec![0; u32::from_le_bytes(word) as usize];
             s.read_exact(&mut chunk)?;
-            let to: &mut dyn Write = if tag[0] == STDERR { err } else { out };
+            let to: &mut dyn Write = if reply == Some(ExecReply::Stderr) { err } else { out };
             to.write_all(&chunk)?;
             to.flush()?;
         }
@@ -572,21 +653,21 @@ impl Client {
     /// A new environment beside this one, in its state between commands,
     /// or in the snapshot's.
     pub fn branch(&self) -> io::Result<Env> {
-        Ok(Env { client: self.copy(b'b', "sock", "branch")? })
+        Ok(Env { client: self.copy(Ask::Branch, "sock", "branch")? })
     }
 
     /// A snapshot of the environment, which makes environments in this
     /// state: it can be branched, checkpointed, or stopped, and runs no
     /// command.
     pub fn snapshot(&self) -> io::Result<Client> {
-        self.copy(b'k', "snap", "snapshot")
+        self.copy(Ask::Snapshot, "snap", "snapshot")
     }
 
     /// `ask`'s answer, the id of a copy whose socket is `<id>.<kind>`
     /// (none: the copy failed).
-    fn copy(&self, ask: u8, kind: &str, what: &str) -> io::Result<Client> {
+    fn copy(&self, ask: Ask, kind: &str, what: &str) -> io::Result<Client> {
         let mut id = String::new();
-        self::ask(&self.socket, &[ask])?.read_to_string(&mut id)?;
+        self::ask(&self.socket, &[ask.byte()])?.read_to_string(&mut id)?;
         if id.is_empty() {
             return Err(io::Error::other(format!("the {what} failed")));
         }
@@ -599,7 +680,7 @@ impl Client {
     /// failed, or was killed) or refused (a snapshot's, or an unrecorded
     /// environment's).
     pub fn checkpoint(&self, out: &mut dyn Write) -> io::Result<()> {
-        let mut s = ask(&self.socket, b"c")?;
+        let mut s = ask(&self.socket, &[Ask::Checkpoint.byte()])?;
         let mut buf = vec![0; 1 << 16];
         let mut tail: Vec<u8> = Vec::new(); // the stream's last bytes
         loop {
@@ -622,11 +703,11 @@ impl Client {
     /// socket gone (its VM torn down after), or the snapshot, freeing its
     /// memory. An environment busy with a command that never ends (a
     /// harness gave up on it) never takes the request: after a second
-    /// without `TAKEN`, its process is killed. One that took it is waited
+    /// without `Taken`, its process is killed. One that took it is waited
     /// for however long it takes (its journal's end slow to write), and
-    /// fails if it ends without `STOPPED` (that end not written).
+    /// fails if it ends without `Stopped` (that end not written).
     pub fn stop(&self) -> io::Result<()> {
-        let mut s = ask(&self.socket, b"s")?;
+        let mut s = ask(&self.socket, &[Ask::Stop.byte()])?;
         let server = peer(&s)?;
         s.set_read_timeout(Some(std::time::Duration::from_secs(1)))?;
         match s.read(&mut [0]) {
@@ -634,7 +715,11 @@ impl Client {
                 s.set_read_timeout(None)?;
                 let mut end = Vec::new();
                 s.read_to_end(&mut end)?;
-                if end != [STOPPED] {
+                let stopped = match end[..] {
+                    [byte] => StopReply::from(byte),
+                    _ => None,
+                };
+                if stopped != Some(StopReply::Stopped) {
                     let why = format!(
                         "{} failed as it stopped: its journal, if any, is cut short",
                         self.id()
@@ -657,7 +742,7 @@ impl Client {
     }
 }
 
-/// The socket of `id` in the data directory `data`, `<id>.<kind>`, the
+/// The control socket of `id` in the data directory `data`, `<id>.<kind>`, the
 /// first of `kinds` there.
 fn socket(data: &Path, id: &str, kinds: &[&str]) -> io::Result<PathBuf> {
     let run = data.join("run");
