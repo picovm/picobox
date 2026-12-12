@@ -44,7 +44,7 @@ kernel's 512 KiB slot (`KERNEL_SLOT`, the boot page tables, `BOOT_PAGE_TABLES`, 
 host checks the kernel fits its slot as it builds (an assert on
 `KERNEL`; an unoptimized kernel would outgrow it, so debug builds
 compile it with `opt-level = 1`). From 2 MiB, the kernel's tables of RAM's
-frames, each at a fixed base with room for the limits (RAM 64 GiB, the
+frames, each at a fixed base with room for the limits (RAM 63 GiB, the
 image's layers 128 GiB and its metadata 1 GiB, which the host checks
 before a boot, `picobox_host::boot`, and 4 million inodes, which an
 image is refused past as it is imported, picobox-image's `write_meta`): the free
@@ -220,8 +220,8 @@ says why): 32 bits, as one page mapped 65,536 times wrapped a
 ## The image's frames
 
 The image sits in physical memory at fixed bases, whatever RAM's size
-(`vmm.md`): its metadata at `META` (65 GiB, past RAM's most), its layers
-at `LAYERS` (66 GiB, past the metadata's most), so a file's first page is `LAYERS` plus its page number;
+(`vmm.md`): its metadata at `META` (64 GiB, past RAM's most), its layers
+at `LAYERS` (65 GiB, past the metadata's most), so a file's first page is `LAYERS` plus its page number;
 each layer from a 2 MiB boundary (the VMM maps each file
 private and read-only, so its pages stay shared with other VMs in the
 host's page cache, and a write to one ends the run: `vmm.md`). The

@@ -1403,7 +1403,7 @@ fn publish_and_no_publish_are_one_or_the_other() {
     }
 }
 
-/// A VM's RAM below 64 MiB or above 64 GiB, or a command past the boot block's 512 KiB
+/// A VM's RAM below 64 MiB or above 63 GiB, or a command past the boot block's 512 KiB
 /// (the call area, HYPERCALL_AREA), fails before the VM is made, saying
 /// why (`picobox_host::boot`).
 #[test]
@@ -1415,9 +1415,9 @@ fn ram_and_command_must_fit() {
     let (code, why) = fails(&["-m", "32m", &pinned("busybox"), "true"]);
     assert_eq!(code, Some(1));
     assert!(why.contains("a VM's RAM is 64 MiB or more"), "{why}");
-    let (code, why) = fails(&["-m", "65g", &pinned("busybox"), "true"]);
+    let (code, why) = fails(&["-m", "64g", &pinned("busybox"), "true"]);
     assert_eq!(code, Some(1));
-    assert!(why.contains("and 64 GiB at most"), "{why}");
+    assert!(why.contains("and 63 GiB at most"), "{why}");
     let long = "x".repeat(120 << 10); // under the host's MAX_ARG_STRLEN
     let (code, why) = fails(&[&[&pinned("busybox")[..], "true"][..], &[&long[..]; 5]].concat());
     assert_eq!(code, Some(1));

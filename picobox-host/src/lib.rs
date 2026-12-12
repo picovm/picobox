@@ -150,7 +150,7 @@ pub fn boot(layers: &[Layer], run: &Run, console: bool) -> Result<Vm, Box<dyn Er
 /// metadata's length can't bound them, as 1 GiB holds 32 million.
 fn within_limits(ram: u64, layers: u64, meta: u64) -> Result<(), &'static str> {
     if !(64 << 20..=RAM_MAX).contains(&ram) {
-        return Err("a VM's RAM is 64 MiB or more, and 64 GiB at most");
+        return Err("a VM's RAM is 64 MiB or more, and 63 GiB at most");
     }
     if layers > LAYERS_MAX || meta > META_MAX {
         return Err("an image's layers are 128 GiB at most, and its metadata 1 GiB");

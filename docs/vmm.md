@@ -47,7 +47,7 @@ command, its environment and directory, `picobox-init`), by abi's `boot_block`; 
 guest; the kernel reads it back with abi's `read_boot` before its first call, which writes over it), and the image's files: its
 layers and its metadata, as `Image` (each file's fd and length: the
 host's `Layer` holds each open and mapped), which the VMM maps without reading. The
-host checks RAM's size (64 MiB to 64 GiB), the image's within the
+host checks RAM's size (64 MiB to 63 GiB), the image's within the
 kernel's tables' room (its layers 128 GiB, its metadata 1 GiB: abi's
 limits, `picobox_host::within_limits`; its inodes, 4 million at most,
 counted as it was made, by picobox-image's `write_meta`)
@@ -475,8 +475,8 @@ sample costs a return to the VMM, about a call's cost.
 ## Memory map and boot
 
 Guest physical memory (`picobox-abi`) is the kernel's first GiB, RAM at
-1 GiB (`RAM_START`), the image's metadata at `META` (65 GiB, past RAM's most)
-and its layers at `LAYERS` (66 GiB, past the metadata's most), whatever
+1 GiB (`RAM_START`), the image's metadata at `META` (64 GiB, past RAM's most)
+and its layers at `LAYERS` (65 GiB, past the metadata's most), whatever
 RAM's size and the image's: two host mappings (`Memory::new`), the
 first anonymous, read-write and `MAP_NORESERVE`, the second the image's,
 reserved `PROT_NONE` from `META` to the layers' end with its files

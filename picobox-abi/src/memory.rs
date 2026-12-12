@@ -91,7 +91,7 @@ pub const LAYERS: u64 = META + META_MAX;
 /// and its metadata (each as it lies in guest memory), which the host
 /// checks before a boot, and the metadata's inodes, which picobox-image
 /// counts as it makes the metadata.
-pub const RAM_MAX: u64 = 64 << 30;
+pub const RAM_MAX: u64 = 63 << 30;
 pub const LAYERS_MAX: u64 = 128 << 30;
 pub const META_MAX: u64 = 1 << 30;
 pub const INODES_MAX: u64 = 4 << 20;
