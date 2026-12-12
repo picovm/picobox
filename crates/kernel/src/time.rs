@@ -44,19 +44,22 @@ pub fn timespec(addr: u64) -> u64 {
 /// When a wait for `ns` ends: `ns` from now, or with `absolute` the time
 /// `ns` on `clock` (the wall clock, or else time since boot).
 pub fn deadline(ns: u64, absolute: bool, clock: u32) -> u64 {
-    match (absolute, clock) {
-        (false, _) => *NOW_NS.get() + ns,
-        (true, CLOCK_REALTIME | CLOCK_REALTIME_COARSE) => ns,
-        (true, _) => EPOCH_NS + ns,
+    match absolute {
+        true => base(clock) + ns,
+        false => now() + ns,
     }
 }
 
-/// Every clock but the wall clock counts from boot.
+/// Where `clock` counts from: every clock but the wall clock from boot.
+fn base(clock: u32) -> u64 {
+    match clock {
+        CLOCK_REALTIME | CLOCK_REALTIME_COARSE => 0,
+        _ => EPOCH_NS,
+    }
+}
+
 pub fn clock_gettime(clock: u64, ts: u64) -> Result<u64> {
-    let ns = match clock as u32 {
-        CLOCK_REALTIME | CLOCK_REALTIME_COARSE => now_ns(),
-        _ => now_ns() - EPOCH_NS,
-    };
+    let ns = now_ns() - base(clock as u32);
     write_u64s(ts, &[ns / 1_000_000_000, ns % 1_000_000_000]);
     Ok(0)
 }

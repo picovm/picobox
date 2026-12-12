@@ -111,11 +111,17 @@ pub fn install(file: FileRef, min: usize, cloexec: bool) -> Result<u64> {
     if fd >= 1024 {
         return Err(EMFILE);
     }
+    put(fd, file, cloexec);
+    Ok(fd as u64)
+}
+
+/// Put `file` at `fd`, growing the table.
+fn put(fd: usize, file: FileRef, cloexec: bool) {
+    let fds = fds();
     if fd >= fds.len() {
         fds.resize(fd + 1, None);
     }
     fds[fd] = Some(Fd { file, cloexec });
-    Ok(fd as u64)
 }
 
 pub fn close(fd: u64) -> Result<u64> {
@@ -150,11 +156,7 @@ pub fn ioctl(fd: u64, req: u64, arg: u64) -> Result<u64> {
             let on = u32::from_le_bytes(user_bytes(arg, 4).try_into().unwrap()) != 0;
             let f = file(fd)?;
             let mut f = f.borrow_mut();
-            f.flags = if on {
-                f.flags | O_NONBLOCK
-            } else {
-                f.flags & !O_NONBLOCK
-            };
+            f.flags = f.flags & !O_NONBLOCK | if on { O_NONBLOCK } else { 0 };
             Ok(0)
         }
         _ => file(fd).and(Err(ENOTTY)), // nothing is a terminal
@@ -194,11 +196,6 @@ pub fn dup3(fd: u64, new: u64, flags: u64) -> Result<u64> {
     if new >= 1024 {
         return Err(EBADF);
     }
-    let fds = fds();
-    if new as usize >= fds.len() {
-        fds.resize(new as usize + 1, None);
-    }
-    let cloexec = flags as u32 & O_CLOEXEC != 0;
-    fds[new as usize] = Some(Fd { file, cloexec });
+    put(new as usize, file, flags as u32 & O_CLOEXEC != 0);
     Ok(new)
 }

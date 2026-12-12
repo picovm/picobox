@@ -7,15 +7,16 @@
 //! deterministic, so the same image, command, and inputs give the same
 //! output and requests; replay answers from the journal and checks that.
 
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
 use std::error::Error;
 use std::io::{self, Write};
 use worldline_vmm::{Exit, Host};
 
 /// What a journal ran: enough, with the image, to run it again.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub struct Header {
-    /// The image's manifest digest (hex).
+    /// The image: its manifest digest (hex), as `wl run` records it, or a
+    /// reference.
     pub image: String,
     pub cmd: Vec<String>,
     pub env: Vec<String>,
@@ -24,34 +25,6 @@ pub struct Header {
     pub net: bool,
     /// /etc/resolv.conf, if the program has the network (else empty).
     pub resolv_conf: String,
-}
-
-impl Header {
-    fn to_json(&self) -> Value {
-        json!({
-            "image": self.image, "cmd": self.cmd, "env": self.env,
-            "cwd": self.cwd, "stdin": self.stdin, "net": self.net,
-            "resolv_conf": self.resolv_conf,
-        })
-    }
-
-    fn from_json(v: &Value) -> Option<Header> {
-        let strings = |v: &Value| -> Option<Vec<String>> {
-            v.as_array()?
-                .iter()
-                .map(|s| Some(s.as_str()?.to_owned()))
-                .collect()
-        };
-        Some(Header {
-            image: v["image"].as_str()?.into(),
-            cmd: strings(&v["cmd"])?,
-            env: strings(&v["env"])?,
-            cwd: v["cwd"].as_str()?.into(),
-            stdin: v["stdin"].as_bool()?,
-            net: v["net"].as_bool()?,
-            resolv_conf: v["resolv_conf"].as_str()?.into(),
-        })
-    }
 }
 
 fn exit_code(exit: &Exit) -> u16 {
@@ -69,7 +42,7 @@ pub struct Record<H, W: Write> {
 
 impl<H: Host, W: Write> Record<H, W> {
     pub fn new(host: H, mut out: W, header: &Header) -> io::Result<Self> {
-        writeln!(out, "{}", header.to_json())?;
+        writeln!(out, "{}", serde_json::to_string(header)?)?;
         Ok(Record { host, out })
     }
 
@@ -123,7 +96,6 @@ pub fn parse(journal: &[u8]) -> Result<(Header, &[u8]), Box<dyn Error>> {
         .position(|&b| b == b'\n')
         .ok_or("no header")?;
     let header = serde_json::from_slice(&journal[..end])?;
-    let header = Header::from_json(&header).ok_or("bad header")?;
     Ok((header, &journal[end + 1..]))
 }
 

@@ -246,11 +246,17 @@ pub fn reschedule(frame: &mut TrapFrame) {
 }
 
 fn time_out(t: &mut Thread) {
-    t.woken = Some(match t.wait {
+    let result = match t.wait {
         Some(Wait::Futex(_)) => Err(ETIMEDOUT),
         _ => Ok(0),
-    });
+    };
+    wake(t, result);
+}
+
+/// End `t`'s wait: its syscall returns `result` when retried.
+fn wake(t: &mut Thread, result: Result<u64>) {
     (t.wait, t.timeout, t.blocked) = (None, None, None);
+    t.woken = Some(result);
 }
 
 fn switch(frame: &mut TrapFrame, next: usize) {
@@ -488,8 +494,7 @@ fn futex_wake(addr: u64, n: u64) -> u64 {
     let mut woken = 0;
     for t in PROCS.get().list.iter_mut() {
         if woken < n && t.pid == pid && t.wait == Some(Wait::Futex(addr)) {
-            (t.wait, t.timeout, t.blocked) = (None, None, None);
-            t.woken = Some(Ok(0));
+            wake(t, Ok(0));
             woken += 1;
         }
     }

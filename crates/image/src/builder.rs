@@ -173,7 +173,6 @@ impl<W: Write + Seek> Builder<W> {
     /// this layer added stays, with the directories leading to it.
     pub fn opaque(&mut self, path: &str) {
         let path = normalize(path);
-        let prefix = if path.is_empty() { path } else { path + "/" };
         let layer = &self.layer;
         let kept = |k: &String| {
             let under = format!("{k}/");
@@ -183,14 +182,8 @@ impl<W: Write + Seek> Builder<W> {
                     .next()
                     .is_some_and(|l| l.starts_with(&under))
         };
-        let lower: Vec<String> = (self.nodes.range(prefix.clone()..))
-            .map(|(k, _)| k)
-            .take_while(|k| k.starts_with(&prefix))
-            .filter(|k| !k.is_empty() && !kept(k))
-            .cloned()
-            .collect();
-        for k in lower {
-            self.nodes.remove(&k);
+        for k in self.under(&path).iter().filter(|k| !kept(k)) {
+            self.nodes.remove(k);
         }
     }
 
@@ -203,21 +196,26 @@ impl<W: Write + Seek> Builder<W> {
         }
     }
 
-    /// Remove everything under `path`, keeping `path` itself.
+    /// Remove everything under `path` (normalized), keeping `path` itself.
     fn clear_dir(&mut self, path: &str) {
-        let path = normalize(path);
-        let prefix = if path.is_empty() { path } else { path + "/" };
-        let under: Vec<String> = self
-            .nodes
-            .range(prefix.clone()..)
+        for k in self.under(path) {
+            self.nodes.remove(&k);
+        }
+    }
+
+    /// The paths under `path` (normalized), not `path` itself.
+    fn under(&self, path: &str) -> Vec<String> {
+        let prefix = if path.is_empty() {
+            String::new()
+        } else {
+            format!("{path}/")
+        };
+        (self.nodes.range(prefix.clone()..))
             .map(|(k, _)| k)
             .take_while(|k| k.starts_with(&prefix))
             .filter(|k| !k.is_empty())
             .cloned()
-            .collect();
-        for k in under {
-            self.nodes.remove(&k);
-        }
+            .collect()
     }
 
     /// Write names and the entries, fill in the header, and return `out`.

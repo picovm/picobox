@@ -200,16 +200,14 @@ fn unshare(pml4: u64, page: u64, frame: u64, prot: u32) -> u64 {
 fn insert(start: u64, end: u64, prot: u32, file: Option<(NodeRef, u64)>, shared: bool) {
     let vmas = &mut SPACE.get().vmas;
     let i = vmas.partition_point(|v| v.start < start);
-    vmas.insert(
-        i,
-        Vma {
-            start,
-            end,
-            prot,
-            file,
-            shared,
-        },
-    );
+    let v = Vma {
+        start,
+        end,
+        prot,
+        file,
+        shared,
+    };
+    vmas.insert(i, v);
 }
 
 /// Make `addr` a VMA boundary.
@@ -223,10 +221,8 @@ fn split(addr: u64) {
             .map(|(node, off)| (node, off + addr - v.start));
         let tail = Vma {
             start: addr,
-            end: v.end,
-            prot: v.prot,
             file,
-            shared: v.shared,
+            ..v.clone()
         };
         vmas[i].end = addr;
         vmas.insert(i + 1, tail);

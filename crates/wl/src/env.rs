@@ -41,7 +41,7 @@ pub fn server(nonce: &str, cmd: &[String]) -> Vec<String> {
 }
 
 /// A command's lines for the server.
-pub fn request(cwd: &str, argv: &[String]) -> Vec<u8> {
+fn request(cwd: &str, argv: &[String]) -> Vec<u8> {
     let escape = |s: &str| s.replace('\\', "\\\\").replace('\n', "\\n");
     let mut lines = vec![escape(cwd), argv.len().to_string()];
     lines.extend(argv.iter().map(|a| escape(a)));

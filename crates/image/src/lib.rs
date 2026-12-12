@@ -20,7 +20,7 @@
 //! parent index, name offset and length, link count, mtime, size, `off`,
 //! and inode. For a file or symlink, `size` bytes of data (the contents or
 //! the target) start at offset `off`; for a directory, its `size` children
-//! are entries `off..`, sorted by name, so lookup is a binary search. Hard
+//! are entries `off..`, sorted by name (the kernel lists them in order). Hard
 //! links are entries with the same inode: the index of the first of them.
 
 #![no_std]
@@ -31,7 +31,7 @@ extern crate std;
 #[cfg(feature = "std")]
 mod builder;
 #[cfg(feature = "std")]
-pub use builder::{Blob, Builder, Kind, Node};
+pub use builder::{Builder, Kind, Node};
 
 const MAGIC: [u8; 8] = *b"WLIMG\0\0\x03";
 const ENTRY: usize = 64;
@@ -123,17 +123,8 @@ impl<'a> Image<'a> {
         (dir.off as u32..(dir.off + dir.size) as u32).map(|i| self.entry(i))
     }
 
+    /// For tests: the kernel reads a directory's children all at once.
     pub fn child(&self, dir: &Entry, name: &[u8]) -> Option<Entry> {
-        let (mut lo, mut hi) = (dir.off as u32, (dir.off + dir.size) as u32);
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2;
-            let e = self.entry(mid);
-            match self.name(&e).cmp(name) {
-                core::cmp::Ordering::Less => lo = mid + 1,
-                core::cmp::Ordering::Greater => hi = mid,
-                core::cmp::Ordering::Equal => return Some(e),
-            }
-        }
-        None
+        self.children(dir).find(|e| self.name(e) == name)
     }
 }

@@ -61,7 +61,7 @@ pub fn exec(
         None => (program.entry, 0),
     };
     let argv: Vec<&[u8]> = argv.iter().map(Vec::as_slice).collect();
-    let sp = build_stack(mm::STACK_TOP, &argv, &envp, &program, interp_base);
+    let sp = build_stack(&argv, &envp, &program, interp_base);
     Ok((entry, sp, found))
 }
 
@@ -98,8 +98,9 @@ fn find_program(cmd: &[u8], envp: &[&[u8]], search: bool) -> Result<(NodeRef, Ve
 
 /// Linux starts a program with sp at argc, then argv, envp, and auxv, each
 /// NULL-terminated, with the strings and the 16 AT_RANDOM bytes above them.
-/// Build that below `top`.
-fn build_stack(top: u64, argv: &[&[u8]], envp: &[&[u8]], elf: &Loaded, interp: u64) -> u64 {
+/// Build that below the stack's top.
+fn build_stack(argv: &[&[u8]], envp: &[&[u8]], elf: &Loaded, interp: u64) -> u64 {
+    let top = mm::STACK_TOP;
     // Not random: the same bytes every run (from a seed, once there is one).
     let random = top - 16;
     user_bytes_mut(random, 16).copy_from_slice(b"worldline random");
@@ -160,15 +161,8 @@ struct Loaded {
 /// `dyn_base(span)`.
 fn load_elf(node: &NodeRef, dyn_base: impl FnOnce(u64) -> u64) -> Loaded {
     let elf = bytes(node);
-    let u16_at = |o: usize| u16::from_le_bytes(elf[o..o + 2].try_into().unwrap());
-    let u32_at = |o: usize| u32::from_le_bytes(elf[o..o + 4].try_into().unwrap());
-    let u64_at = |o: usize| u64::from_le_bytes(elf[o..o + 8].try_into().unwrap());
-
-    let phoff = u64_at(32) as usize;
-    let phentsize = u16_at(54) as usize;
-    let phnum = u16_at(56) as usize;
-    let headers = || (0..phnum).map(|i| phoff + i * phentsize);
-    let loads = || headers().filter(|&ph| u32_at(ph) == 1); // PT_LOAD
+    let u64_at = |o: usize| at(elf, o, 8);
+    let loads = || headers(elf).filter(|&ph| at(elf, ph, 4) == 1); // PT_LOAD
     let page_range = |ph: usize| {
         let start = u64_at(ph + 16);
         (
@@ -178,7 +172,7 @@ fn load_elf(node: &NodeRef, dyn_base: impl FnOnce(u64) -> u64) -> Loaded {
     };
     let lo = loads().map(|ph| page_range(ph).0).min().unwrap();
     let hi = loads().map(|ph| page_range(ph).1).max().unwrap();
-    let base = match u16_at(16) {
+    let base = match at(elf, 16, 2) {
         2 => 0,                      // ET_EXEC
         3 => dyn_base(hi - lo) - lo, // ET_DYN
         _ => panic!("not an executable"),
@@ -187,7 +181,7 @@ fn load_elf(node: &NodeRef, dyn_base: impl FnOnce(u64) -> u64) -> Loaded {
     // first touch, in place if they are whole image pages. Two segments
     // sharing a page are not supported.
     for ph in loads() {
-        let flags = u32_at(ph + 4); // PF_X 1, PF_W 2, PF_R 4
+        let flags = at(elf, ph + 4, 4) as u32; // PF_X 1, PF_W 2, PF_R 4
         let prot = (flags & 1) << 2 | flags & 2 | (flags & 4) >> 2;
         let addr = base + u64_at(ph + 16);
         let (offset, filesz, memsz) = (u64_at(ph + 8), u64_at(ph + 32), u64_at(ph + 40));
@@ -214,32 +208,40 @@ fn load_elf(node: &NodeRef, dyn_base: impl FnOnce(u64) -> u64) -> Loaded {
     }
     // Where the program headers are in memory: PT_PHDR says, or else the
     // segment that maps the file from offset 0 has them at e_phoff.
-    let phdr = match headers().find(|&ph| u32_at(ph) == 6) {
+    let phdr = match headers(elf).find(|&ph| at(elf, ph, 4) == 6) {
         Some(ph) => u64_at(ph + 16),
         None => {
             let first = loads()
                 .find(|&ph| u64_at(ph + 8) == 0)
                 .expect("headers not loaded");
-            u64_at(first + 16) + phoff as u64
+            u64_at(first + 16) + u64_at(32)
         }
     };
     Loaded {
         base,
         entry: base + u64_at(24),
         phdr: base + phdr,
-        phnum: phnum as u64,
+        phnum: at(elf, 56, 2),
         end: base + hi,
     }
 }
 
 /// The path in PT_INTERP, if any.
 fn elf_interp(elf: &[u8]) -> Option<&[u8]> {
-    let u16_at = |o: usize| u16::from_le_bytes(elf[o..o + 2].try_into().unwrap());
-    let u64_at = |o: usize| u64::from_le_bytes(elf[o..o + 8].try_into().unwrap());
-    let (phoff, phentsize) = (u64_at(32) as usize, u16_at(54) as usize);
-    let ph = (0..u16_at(56) as usize)
-        .map(|i| phoff + i * phentsize)
-        .find(|&ph| u32::from_le_bytes(elf[ph..ph + 4].try_into().unwrap()) == 3)?; // PT_INTERP
-    let path = &elf[u64_at(ph + 8) as usize..][..u64_at(ph + 32) as usize];
+    let ph = headers(elf).find(|&ph| at(elf, ph, 4) == 3)?; // PT_INTERP
+    let path = &elf[at(elf, ph + 8, 8) as usize..][..at(elf, ph + 32, 8) as usize];
     Some(path.strip_suffix(b"\0").unwrap_or(path))
+}
+
+/// The little-endian number of `n` bytes at `o` in an ELF file.
+fn at(elf: &[u8], o: usize, n: usize) -> u64 {
+    let mut le = [0; 8];
+    le[..n].copy_from_slice(&elf[o..o + n]);
+    u64::from_le_bytes(le)
+}
+
+/// Where each program header is in an ELF file.
+fn headers(elf: &[u8]) -> impl Iterator<Item = usize> + '_ {
+    let (phoff, size) = (at(elf, 32, 8) as usize, at(elf, 54, 2) as usize);
+    (0..at(elf, 56, 2) as usize).map(move |i| phoff + i * size)
 }

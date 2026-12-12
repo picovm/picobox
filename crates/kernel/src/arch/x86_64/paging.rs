@@ -27,7 +27,8 @@ fn table(phys: u64) -> &'static mut [u64; 512] {
     unsafe { &mut *crate::phys(phys).cast() }
 }
 
-/// The page table entry for `addr`, creating missing tables if `create`.
+/// The page table entry for `addr`, creating missing tables if `create`;
+/// else only a present one.
 fn entry(pml4: u64, addr: u64, create: bool) -> Option<&'static mut u64> {
     let mut t = pml4;
     for shift in [39, 30, 21] {
@@ -40,7 +41,8 @@ fn entry(pml4: u64, addr: u64, create: bool) -> Option<&'static mut u64> {
         }
         t = *e & FRAME;
     }
-    Some(&mut table(t)[(addr >> 12 & 511) as usize])
+    let e = &mut table(t)[(addr >> 12 & 511) as usize];
+    (create || *e & PRESENT != 0).then_some(e)
 }
 
 /// PROT_NONE keeps the page but makes it the kernel's, so the program
@@ -63,8 +65,7 @@ pub fn map(pml4: u64, addr: u64, frame: u64, prot: u32) {
 
 /// The frame mapped at `addr`, if any.
 pub fn frame(pml4: u64, addr: u64) -> Option<u64> {
-    let e = entry(pml4, addr, false).filter(|e| **e & PRESENT != 0)?;
-    Some(*e & FRAME)
+    entry(pml4, addr, false).map(|e| *e & FRAME)
 }
 
 /// Call `f` with the address and entry of each page mapped in [start,
@@ -121,7 +122,7 @@ pub fn free_tables(pml4: u64) {
 }
 
 pub fn protect(pml4: u64, addr: u64, prot: u32) {
-    if let Some(e) = entry(pml4, addr, false).filter(|e| **e & PRESENT != 0) {
+    if let Some(e) = entry(pml4, addr, false) {
         *e = *e & FRAME | flags(prot);
         unsafe { asm!("invlpg [{}]", in(reg) addr) };
     }
