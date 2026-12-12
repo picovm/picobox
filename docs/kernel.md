@@ -12,7 +12,8 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 | **The machine** | depends on nothing above it but `main.rs`'s `Global` and `Result`, but where the CPU enters the kernel and where it reads the program's memory (below) | |
 | `arch.rs` | the x86-64 CPU: its setup (GDT, TSS, IDT with Linux's selectors, `syscall`, FPU and AVX state), and entering and leaving the kernel (syscalls, faults, the saved registers) | here, `processes.md` |
 | `paging.rs` | page tables, and the kernel's direct map (`phys`) | `memory.md` |
-| `frame.rs` | physical frames and the kernel heap | `memory.md` |
+| `frame.rs` | physical frames | `memory.md` |
+| `heap.rs` | the kernel heap, a user of `frame.rs`'s frames | `memory.md` |
 | `hypercall.rs` | the VMM as the kernel reaches it: the calls, output, the end, the log (`log!`, `missing!`; the VMM's channels from boot are sockets: `socket::boot_channel`, CONTROL's reads `net::read_control`) | here, `vmm.md` |
 | **Memory** | depends on the machine: frames, page tables, and the image's files (`fs.rs`) it maps; and reaches up for the current process's space (`process::mm_slot`) and an fd's file to map (`file::mappable`) | |
 | `mm.rs` | a process's address space: VMAs, `mmap`, page faults, `brk` | `memory.md` |
@@ -47,7 +48,7 @@ by name; a glob brings a crate's constants, and its types with them
 in the code) only breaks a clash of two names. The code doesn't follow
 it everywhere yet.
 
-The lowest files (`arch.rs`, `paging.rs`, `frame.rs`, `hypercall.rs`)
+The lowest files (`arch.rs`, `paging.rs`, `frame.rs`, `heap.rs`, `hypercall.rs`)
 call nothing above them but `main.rs`'s `Global` and `Result`, except the clocks
 (`time.rs`'s: a response's time moves them on, `hypercall::call`, and
 rdtsc reads them, `arch.rs`), where the
@@ -128,7 +129,7 @@ field: boot makes its inode and holds it for good, so its slot in
 | Record locks (`LOCKS`) | `fd.rs` | each lock's file (by inode number, the list sorted by it), process, byte range, and kind | boot; a lock goes at its unlock, or as its process closes any fd of the file (an exit closes them all) |
 | Absorbed faults (`ABSORBED`) | `user.rs` | whether a syscall runs, the pages it absorbed with the entries they replaced, the scratch frame | as each syscall returns, and as a process ends |
 | Object numbers (`OBJECT_INO`) | `file.rs` | the last number given a pipe or a socket | boot; it only moves on |
-| Frames and the kernel heap (`FRAMES`, `HEAP`) | `frame.rs` | `Frames`: the frames never handed out (`unused`), RAM's size, the free frames, each frame's holders less one (`extra_refs`); the heap's free lists and pages | boot |
+| Frames and the kernel heap (`FRAMES`, `HEAP`) | `frame.rs`, `heap.rs` | `Frames`: the frames never handed out (`unused`), RAM's size, the free frames, each frame's holders less one (`extra_refs`); the heap's free lists and pages | boot |
 | The file tree (`FS`, `LOOKUP`) | `fs.rs` | `Fs`: the image's metadata (`lower`), the next inode number, the distinct modes and owners (`perms`), its inodes looked up (`inodes`, off the heap, at abi's `INODE_SLOTS`); `Lookup`, a cache: the last image directories made (`recent`) and the hints of those none holds (`hints`) | boot; an inode goes with its last holder unless it changed (a directory's names or time too), a changed one's with its last name and holder |
 | `/proc` | `pseudo.rs` | its inode numbers and its own names | boot |
 | Pseudo-terminals | `pty.rs` | the next one's number | boot |
@@ -138,7 +139,7 @@ field: boot makes its inode and holds it for good, so its slot in
 | The random generator (`RANDOM`) | `pseudo.rs` | its state | boot; it only moves on |
 | The hypercall's side (`CALLS`) | `hypercall.rs` | `Calls`: a POLL's pairs (kept for their room), whether it logs, the hashes of what `missing` has logged | boot |
 | The CPU's tables | `arch.rs` | GDT, TSS, IDT | boot |
-| Debug counters | `frame.rs` | for the trace line and the tests: allocations, frames taken (read by `picobox-host/src/profile.rs`) | boot |
+| Debug counters | `heap.rs`, `frame.rs` | for the trace line and the tests: allocations, frames taken (read by `picobox-host/src/profile.rs`) | boot |
 
 **unsafe.** Each unsafe operation is its own block with a `// SAFETY:`
 comment naming what it relies on; `main.rs` denies `unsafe_op_in_unsafe_fn`
@@ -164,7 +165,7 @@ blocks, by what they touch:
   page table; `hypercall.rs`'s boot block and `main.rs`'s image
   metadata); a free count's index, unchecked, 1 (`frame.rs`'s
   `FreeLists::count`, on the paths that take and free every frame); the
-  heap's free lists, 2 (`frame.rs`); the inode slots' raw `Rc` counts, 3 (`fs.rs`); C
+  heap's free lists, 2 (`heap.rs`); the inode slots' raw `Rc` counts, 3 (`fs.rs`); C
   structs zeroed or read as bytes, 4 (`file.rs` 2, `exec.rs` 1, `user.rs`'s `write_struct`).
 
 Besides: `unsafe impl Sync for Global` and `GlobalAlloc for KernelHeap`

@@ -533,7 +533,8 @@ and the first 512 GiB of physical memory (the kernel's first GiB, RAM, and the i
 `DIRECT_MAP`, in 1 GiB pages, global (`CR4.PGE`), so the TLB keeps them
 when the kernel switches between processes' page tables, and
 starts the vCPU in 64-bit mode at the kernel's entry. The kernel adds
-its heap's pages to these tables, global too (`frame.rs`), before any
+its heap's pages to these tables, global too (`heap.rs`; their tables
+made in `frame::init`), before any
 process's page tables copy their upper half. The lower half of every
 address space belongs to the program.
 

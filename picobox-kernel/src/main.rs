@@ -34,6 +34,7 @@ mod fd;
 mod file;
 mod frame;
 mod fs;
+mod heap;
 mod mm;
 mod net;
 mod paging;

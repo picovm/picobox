@@ -79,7 +79,7 @@ fn main() {
         ("RESCHEDULE", "picobox_kernel::sched::reschedule"),
         ("HANDLE_EXCEPTION", "picobox_kernel::arch::handle_exception"),
         ("FRAMES_TAKEN", "picobox_kernel::frame::FRAMES_TAKEN"),
-        ("HEAP_ALLOCS", "picobox_kernel::frame::HEAP_ALLOCS"),
+        ("HEAP_ALLOCS", "picobox_kernel::heap::HEAP_ALLOCS"),
     ] {
         if let Some(symbol) = symbols.iter().find(|s| s.name == path) {
             println!("cargo:rustc-env=PICOBOX_{env}={}", symbol.addr);

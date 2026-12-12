@@ -421,7 +421,7 @@ loopback address (none with `--no-publish`).
 |---|---|---|
 | `vmm.md` | the boundary: the eight hypercalls, memory map, boot, what the profiler and the trace read | `picobox-vmm`, `picobox-abi` |
 | `kernel.md` | how syscalls are answered; starting programs | `picobox-kernel/src/main.rs`, `hypercall.rs`, `exec.rs`, `arch.rs` |
-| `memory.md` | frames, address spaces, page faults, copy-on-write | `frame.rs`, `mm.rs`, `paging.rs` |
+| `memory.md` | frames, the kernel heap, address spaces, page faults, copy-on-write | `frame.rs`, `heap.rs`, `mm.rs`, `paging.rs` |
 | `processes.md` | threads, scheduling at syscalls, blocking, signals, ids | `process.rs`, `sched.rs`, `signal.rs`, `arch.rs` |
 | `files.md` | the file tree over the image, fds, pipes, polling | `fs.rs`, `pseudo.rs`, `file.rs`, `fd.rs`, `pipe.rs`, `pty.rs`, `poll.rs` |
 | `time.md` | virtual time; real time from the network | `time.rs` |

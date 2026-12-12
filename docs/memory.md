@@ -10,7 +10,7 @@ place. `fork` shares
 everything copy-on-write. Allocation is in a fixed order, so the same
 run gets the same addresses.
 
-## Physical memory (`frame.rs`)
+## Physical memory (`frame.rs`, `heap.rs`)
 
 The host backs guest RAM with 2 MiB pages and zeroes each the first time
 it is touched, so the layout keeps a run's memory together. The kernel's
@@ -92,7 +92,7 @@ and a page fault (but a shared file mapping's, or a private one's read
 of a hole, which may add the file's page to its map), take their memory from what
 is already there: tables sized at start, fixed buffers or the stack, or
 what they borrow in place. A debug build counts the heap's allocations
-(`frame::HEAP_ALLOCS`), and the trace's line for each syscall says how many
+(`heap::HEAP_ALLOCS`), and the trace's line for each syscall says how many
 were made since the previous line: the syscall's, and the page faults'
 before it. The syscalls tier's `hot_paths_allocate_nothing` runs a
 program doing each of them many times (`hot.rs`, which touches a fresh
