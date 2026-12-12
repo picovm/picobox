@@ -1,19 +1,17 @@
 // KERNOOK_COMMIT, the commit nook is built from (`nook --version`; the benchmark harness's
-// build.rs is this file too, for its in-process replays). Only nook and
-// the benchmarks rebuild when HEAD moves: the kernook library, the binding, and
-// the tests don't carry it.
+// build.rs is this file too, for its in-process replays), which the benchmark harness
+// checks against the tree's HEAD before it measures, "-dirty" after it if
+// nook's sources (the core's crates, this one, and the build's files) have
+// uncommitted changes, which the benchmarks refuse to measure. Run again when HEAD
+// moves (its file, for a checkout or a detached HEAD; its reflog, for a
+// commit or a reset: a worktree's own two) and when one of those sources
+// changes. Only nook and the benchmarks rebuild when HEAD moves: the kernook
+// library, the binding, and the tests don't carry it.
 
 use std::path::Path;
 use std::process::Command;
 
 fn main() {
-    // The commit nook is built from (`nook --version`), which the benchmarks check
-    // against the tree's HEAD before it measures, "-dirty" after it if
-    // nook's sources (the core's crates, this one, and the build's files)
-    // have uncommitted changes, which the benchmarks refuse to measure. Run again
-    // when HEAD moves: its file (a checkout, a detached HEAD) and its
-    // reflog (a commit, a reset), a worktree's own two; and when one of
-    // those sources changes.
     let git = |args: &[&str]| Command::new("git").args(args).output().unwrap().stdout;
     let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
     let top = text(git(&["rev-parse", "--show-toplevel"]));

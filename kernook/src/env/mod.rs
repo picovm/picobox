@@ -6,16 +6,12 @@
 //! commands and their output are the VM's stdin and output, journaled
 //! like any.
 //!
-//! A command goes to the guest as `request` makes it: a head (its stdin's
-//! length, the argument count, the strings' length), the directory (empty
-//! for the environment's) and the arguments, each NUL-ended, then its
-//! stdin. Clients (`Env`) reach the environment's
-//! `Server` over its control socket, `run/<id>.sock`: a request is an
-//! `Ask`'s byte (and for a command, a length and the command; one cut
-//! short is dropped), and the answer `ExecReply`'s chunks, or a copy's id, or
-//! a checkpoint's stream (`checkpoint`): `docs/running.md`, "The control
-//! socket", has the table. Beside the socket is its server's record,
-//! `run/<id>.json` (`publish`), which `list` (`nook ps`) reads.
+//! Clients (`Env`) reach the environment's `Server` over its control
+//! socket, `run/<id>.sock`: a request is an `Ask`'s byte (and for a
+//! command, `request`'s bytes), and the answer `ExecReply`'s chunks, or a
+//! copy's id, or a checkpoint's stream (`checkpoint`): `docs/running.md`,
+//! "The control socket", has the table. Beside the socket is its server's
+//! record, `run/<id>.json` (`publish`), which `list` (`nook ps`) reads.
 //!
 //! A branch stops the VM between commands (`Ran::Stopped`), reads its vCPU
 //! (`Vm::save`), and forks the process; the child resumes the VM in a KVM
@@ -33,8 +29,9 @@ mod protocol;
 mod server;
 mod start;
 
-pub use client::{Env, Snapshot, stale};
+pub(crate) use client::stale;
+pub use client::{Env, Snapshot};
 pub(crate) use list::listed;
 pub use list::{Status, list};
 pub use server::{Server, serve};
-pub use start::{Options, Planned, journal, plan, private_file, replay_at, restore, start};
+pub use start::{Options, journal, plan, replay_at, restore, start};

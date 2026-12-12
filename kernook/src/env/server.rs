@@ -20,7 +20,7 @@ use std::process;
 
 /// What paused the VM (`Server::paused_by`): the asks a forked child
 /// answers (`respond`).
-#[derive(Clone, Copy, PartialEq)]
+#[derive(PartialEq)]
 enum Pause {
     Branch,
     Snapshot,
@@ -45,7 +45,7 @@ pub struct Server {
     /// client that asked, answered by the copy.
     paused_by: Option<(Pause, UnixStream)>,
     /// The kernel's log, with `--log`: `<id>.log` beside the control socket.
-    pub(super) log: Option<File>,
+    log: Option<File>,
     /// The responses the VM has been given, its journal's (`--at`'s)
     /// position: a copy's goes on from its original's, as its journal does.
     pub at: u64,
@@ -396,8 +396,8 @@ fn keep(
 /// An epoll of `listener` and, if any, the owner's pidfd: what a server's
 /// idle wait polls, readable once a client or the owner's end is there.
 /// One pollable fd for the two, so the VMM's wait, which polls a single
-/// `stdin_fd`, takes it as it is (respond.rs unchanged). Each copy makes
-/// its own (a fork shares the epoll with its original).
+/// `stdin_fd`, takes it as it is. Each copy makes its own (a fork shares
+/// the epoll with its original).
 fn waits(listener: &UnixListener, owner: Option<&OwnedFd>) -> io::Result<OwnedFd> {
     let owner = owner.map(|owner| owner.as_raw_fd());
     let fds: Vec<i32> = [Some(listener.as_raw_fd()), owner].into_iter().flatten().collect();

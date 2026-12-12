@@ -10,9 +10,7 @@ use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::thread;
-use ureq::Agent;
-use ureq::Body;
-use ureq::http::Response;
+use ureq::{Agent, Body, http::Response};
 
 /// An image, named as docker names it: its registry if the name's first
 /// part looks like a host (a `.` or `:` in it, or `localhost`), else Docker

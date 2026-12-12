@@ -23,7 +23,7 @@ use std::process;
 /// A new file at `path` (emptied if there) that only its owner reads,
 /// whatever the umask: a journal or checkpoint, which holds all that came
 /// in (a password written through `nook exec -i` too).
-pub fn private_file(path: impl AsRef<Path>) -> io::Result<File> {
+pub(super) fn private_file(path: impl AsRef<Path>) -> io::Result<File> {
     use std::os::unix::fs::OpenOptionsExt;
     File::options().write(true).create(true).truncate(true).mode(0o600).open(path)
 }
@@ -80,7 +80,7 @@ pub struct Options<'a> {
 }
 
 /// A run planned: its image's layers, and its header.
-pub type Planned = (Vec<Layer>, Header);
+pub(super) type Planned = (Vec<Layer>, Header);
 
 /// As `docker run`: the image's layers and a run of it, whose config
 /// decides the command (with `args` and `--entrypoint` overriding it), the
@@ -265,10 +265,8 @@ fn detach(
         // if the start fails (by `Server`'s drop once there is one), never
         // by the starter, which may find a name another start took.
         let listener = published(&path, &image_named, None)?;
-        let mut server = Server::new(listener, path.clone(), None, owner, image_named)?;
-        if opts.log {
-            server.log = Some(File::create(path.with_extension("log"))?);
-        }
+        let log = opts.log.then(|| File::create(path.with_extension("log"))).transpose()?;
+        let server = Server::new(listener, path.clone(), log, owner, image_named)?;
         let boot = || crate::boot(image, &header.run, opts.log);
         let mut env = Live::new(server);
         env.net.listen_at = address;
