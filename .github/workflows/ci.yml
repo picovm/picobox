@@ -11,7 +11,7 @@ jobs:
       # Images the tests pull, compressed; flattening them again is quick.
       - uses: actions/cache@v6
         with:
-          path: data/oci
+          path: ~/.local/share/worldline/oci
           key: oci-${{ hashFiles('eval/containers.json') }}
           restore-keys: oci-
       # The tests in release, a step per suite, each run even if one before

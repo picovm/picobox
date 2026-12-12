@@ -1,12 +1,12 @@
-//! The data directory, `data/`: images pulled with skopeo into one OCI
+//! The data directory (`data_dir`): images pulled with skopeo into one OCI
 //! layout shared by all of them (the source of truth: compressed, layers
 //! stored once), and our images flattened from them (a cache).
 //!
 //! ```text
-//! data/oci/index.json          reference (as given, e.g. busybox:musl) -> manifest digest
-//! data/oci/blobs/sha256/<hex>  manifests, configs, layers
-//! data/images/<hex>            our image of manifest <hex>; delete to rebuild
-//!                              (e.g. after the format changes)
+//! oci/index.json          reference (as given, e.g. busybox:musl) -> manifest digest
+//! oci/blobs/sha256/<hex>  manifests, configs, layers
+//! images/<hex>            our image of manifest <hex>; delete to rebuild
+//!                         (e.g. after the format changes)
 //! ```
 
 use crate::import;
@@ -16,6 +16,14 @@ use std::fs::{self, File};
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command};
+
+/// Where images live: `~/.local/share/worldline` (under `$XDG_DATA_HOME`
+/// if set), one place whatever directory `wl` runs in, as docker's.
+pub fn data_dir() -> PathBuf {
+    let home = || PathBuf::from(std::env::var_os("HOME").expect("HOME")).join(".local/share");
+    let share = std::env::var_os("XDG_DATA_HOME").map_or_else(home, PathBuf::from);
+    share.join("worldline")
+}
 
 /// What Docker sets when an image doesn't.
 pub const DEFAULT_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
@@ -156,7 +164,7 @@ pub fn image(data: &Path, reference: &str) -> Result<PathBuf, Box<dyn Error>> {
     flatten(data, &hex)
 }
 
-/// Flatten manifest `hex` into data/images/, unless already there.
+/// Flatten manifest `hex` into images/, unless already there.
 pub fn flatten(data: &Path, hex: &str) -> Result<PathBuf, Box<dyn Error>> {
     let path = data.join("images").join(hex);
     if !path.exists() {

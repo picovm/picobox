@@ -6,20 +6,23 @@ run, no overlay, and VMs share one copy in the host's page cache.
 
 ## How images work
 
-`wl pull` fetches an image with skopeo into one shared OCI layout in
-`data/oci`, and flattens it into our read-only format in `data/images`:
-a file tree whose directories' children are sorted (lookup is a binary
-search) and whose larger files' data is page-aligned (so it can be mapped
+`wl pull` fetches an image with skopeo into one shared OCI layout,
+`oci/` in the data directory, and flattens it into our read-only format
+in `images/` there: a file tree whose directories' children are sorted
+(so a directory lists in the same order everywhere) and whose larger
+files' data is page-aligned (so it can be mapped
 in place). The format is described in `crates/image/src/lib.rs`.
 
-The data directory: images pulled with skopeo into one OCI layout shared
+The data directory, `~/.local/share/worldline` (`store::data_dir`), the
+same whatever directory `wl` runs in: images pulled with skopeo into one OCI layout shared
 by all of them (the source of truth: compressed, each layer stored once),
 and our images flattened from them (a cache):
 
 ```text
-data/oci/index.json          reference (as given, e.g. busybox:musl) -> manifest digest
-data/oci/blobs/sha256/<hex>  manifests, configs, layers
-data/images/<hex>            our image of manifest <hex>; delete to rebuild
+oci/index.json          reference (as given, e.g. busybox:musl) -> manifest digest
+oci/blobs/sha256/<hex>  manifests, configs, layers
+images/<hex>            our image of manifest <hex>; delete to rebuild
+run/<id>.sock           a live environment's (wl run -d)
 ```
 
 `store.rs` pulls and resolves references; flattening (`import.rs`)

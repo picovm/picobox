@@ -37,28 +37,29 @@ the benchmark harness on one x86-64 host.
 ## Quick start
 
 ```sh
-./setup.sh                                   # gcc, skopeo, podman, rustup and the pinned toolchain; opens /dev/kvm
-./wl.sh run busybox:musl echo hello          # builds wl, pulls the image, runs it: hello
+./setup.sh                      # what's missing (gcc, skopeo, podman, rustup), then builds wl
+wl run busybox:musl echo hello  # pulls the image, runs it: hello
 ```
 
-`./wl.sh` builds and runs `wl` from the repository root. Images are pulled
-into `data/` on first use.
+`setup.sh` puts `wl` in `~/.local/bin` (a link to the build, so a rebuild
+is what runs). Images go in `~/.local/share/worldline`, pulled on first
+use.
 
 ## Examples
 
 ### Any image, unmodified
 
 ```sh
-./wl.sh run busybox:musl sh -c 'echo hello | tr a-z A-Z'          # HELLO
-./wl.sh run ubuntu:24.04 bash -c 'for i in 1 2 3; do echo $((i * i)); done'
-./wl.sh run python:3-slim python3 -c 'import sqlite3; print(sqlite3.sqlite_version)'
-./wl.sh run node:22-slim node -e 'console.log("node", process.version)'
-./wl.sh run ruby:3-slim ruby -e 'puts "ruby #{RUBY_VERSION}"'
-./wl.sh run golang:1.23 sh -c 'cd /tmp && echo "package main; import \"fmt\"; func main() { fmt.Println(\"hello from go\") }" > m.go && go run m.go'
-./wl.sh run gcc:14 sh -c 'echo "int main(){puts(\"hello from C\");}" | gcc -x c -include stdio.h - -o /tmp/a && /tmp/a'
-./wl.sh run rust:1 sh -c 'echo "fn main() { println!(\"hello from rust\"); }" > /tmp/m.rs && rustc -o /tmp/m /tmp/m.rs && /tmp/m'
-./wl.sh run php:8-cli php -r 'echo "php ", PHP_VERSION, "\n";'
-./wl.sh run redis:7 sh -c 'redis-server --daemonize yes; sleep 1; redis-cli set k hello; redis-cli get k'   # OK, hello
+wl run busybox:musl sh -c 'echo hello | tr a-z A-Z'          # HELLO
+wl run ubuntu:24.04 bash -c 'for i in 1 2 3; do echo $((i * i)); done'
+wl run python:3-slim python3 -c 'import sqlite3; print(sqlite3.sqlite_version)'
+wl run node:22-slim node -e 'console.log("node", process.version)'
+wl run ruby:3-slim ruby -e 'puts "ruby #{RUBY_VERSION}"'
+wl run golang:1.23 sh -c 'cd /tmp && echo "package main; import \"fmt\"; func main() { fmt.Println(\"hello from go\") }" > m.go && go run m.go'
+wl run gcc:14 sh -c 'echo "int main(){puts(\"hello from C\");}" | gcc -x c -include stdio.h - -o /tmp/a && /tmp/a'
+wl run rust:1 sh -c 'echo "fn main() { println!(\"hello from rust\"); }" > /tmp/m.rs && rustc -o /tmp/m /tmp/m.rs && /tmp/m'
+wl run php:8-cli php -r 'echo "php ", PHP_VERSION, "\n";'
+wl run redis:7 sh -c 'redis-server --daemonize yes; sleep 1; redis-cli set k hello; redis-cli get k'   # OK, hello
 ```
 
 ### The same every time
@@ -68,11 +69,11 @@ it never does. Randomness, time, and scheduling are the kernel's, so even
 what programs mean to be random repeats.
 
 ```sh
-./wl.sh run python:3-slim python3 -c 'import random; print(random.random())'
-./wl.sh run python:3-slim python3 -c 'import uuid; print(uuid.uuid4())'
-./wl.sh run busybox:musl sh -c 'for i in 1 2 3 4 5; do (seq 20000 >/dev/null; echo -n "$i ") & done; wait'   # racing jobs: one order
-./wl.sh run busybox:musl date                     # Wed May 13 02:21:49 UTC 2026: when the image was made
-./wl.sh run python:3-slim python3 -c 'import time; time.sleep(3600); print("an hour later, at once")'
+wl run python:3-slim python3 -c 'import random; print(random.random())'
+wl run python:3-slim python3 -c 'import uuid; print(uuid.uuid4())'
+wl run busybox:musl sh -c 'for i in 1 2 3 4 5; do (seq 20000 >/dev/null; echo -n "$i ") & done; wait'   # racing jobs: one order
+wl run busybox:musl date                     # Wed May 13 02:21:49 UTC 2026: when the image was made
+wl run python:3-slim python3 -c 'import time; time.sleep(3600); print("an hour later, at once")'
 ```
 
 ### Record and replay
@@ -83,8 +84,8 @@ nothing in. `wl replay` runs it again from the journal alone and checks
 that it sends out the same.
 
 ```sh
-./wl.sh run -i --record j.wl python:3-slim python3 <<< 'print(6 * 7)'   # 42
-./wl.sh replay j.wl                                               # 42 again, without our stdin
+wl run -i --record j.wl python:3-slim python3 <<< 'print(6 * 7)'   # 42
+wl replay j.wl                                               # 42 again, without our stdin
 ```
 
 ### The network
@@ -94,8 +95,8 @@ sockets that reach the internet, but not the host's own or private
 addresses, and its localhost is its own. A recorded run replays offline.
 
 ```sh
-./wl.sh run --record pip.wl python:3-slim pip install six
-./wl.sh replay pip.wl                                             # the same, offline
+wl run --record pip.wl python:3-slim pip install six
+wl replay pip.wl                                             # the same, offline
 ```
 
 ### Live environments and fork
@@ -105,11 +106,11 @@ commands in it, each seeing what the last left. Fork it, and the copy
 starts with everything the original had.
 
 ```sh
-id=$(./wl.sh run -d python:3-slim)            # start one; prints its id
-./wl.sh exec $id sh -c 'echo hi > /tmp/note'  # each command sees what the last left
-copy=$(./wl.sh fork $id)                      # copy it, in under a millisecond
-./wl.sh exec $copy cat /tmp/note              # hi
-./wl.sh stop $id; ./wl.sh stop $copy
+id=$(wl run -d python:3-slim)            # start one; prints its id
+wl exec $id sh -c 'echo hi > /tmp/note'  # each command sees what the last left
+copy=$(wl fork $id)                      # copy it, in under a millisecond
+wl exec $copy cat /tmp/note              # hi
+wl stop $id; wl stop $copy
 ```
 
 ### From agent harnesses
@@ -125,13 +126,13 @@ between them):
 
 ```sh
 img=swebench/sweb.eval.x86_64.astropy_1776_astropy-12907:latest
-./wl.sh run -w /testbed $img bash -c \
+wl run -w /testbed $img bash -c \
   'source /root/.bashrc && pytest -q -p no:cacheprovider astropy/modeling/tests/test_separable.py | tail -1'   # 11 passed
 
-id=$(./wl.sh run -d -w /testbed $img)
-./wl.sh exec -e BASH_ENV=/root/.bashrc $id bash -c \
+id=$(wl run -d -w /testbed $img)
+wl exec -e BASH_ENV=/root/.bashrc $id bash -c \
   'pytest -q -p no:cacheprovider astropy/modeling/tests/test_separable.py | tail -1'   # 11 passed
-./wl.sh stop $id
+wl stop $id
 ```
 
 ## Commands

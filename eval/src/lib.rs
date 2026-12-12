@@ -9,7 +9,7 @@ pub mod backends;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use wl::store::EARLIEST;
@@ -27,7 +27,7 @@ pub fn reference(name: &str) -> String {
 
 /// The repository's data/, where images are pulled.
 pub fn data() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../data")
+    wl::store::data_dir()
 }
 
 /// An image pinned by the digest of its linux/amd64 manifest

@@ -7,7 +7,7 @@ environment, copy-on-write, between two commands.
 ## Running an image
 
 `wl run` starts an image as `docker run` would: its config (read from
-`data/oci` by `store::config`; the kernel never sees it) gives the
+the data directory by `store::config`; the kernel never sees it) gives the
 entrypoint and command, which `--entrypoint` and the command line
 override, the environment (with Docker's default `PATH` and `HOME` when
 missing), and the working directory, which the boot block passes to the
@@ -21,10 +21,10 @@ end).
 Agent harnesses start a container and run many commands in it, as
 `docker run -d` and `docker exec` do, so `wl` takes the same arguments
 (`run -d --name -w --rm`, `exec -w -e`, `stop`, `rm -f`). `wl run -d`
-forks a process that boots the VM and listens on `data/run/<id>.sock`,
+forks a process that boots the VM and listens on `run/<id>.sock` in the data directory,
 and prints the id once the VM is up; the child lets go of the terminal at
 once, since harnesses read `docker run -d`'s output until it closes (with
-`WL_LOG=1`, the kernel's messages go to `data/run/<id>.log`).
+`WL_LOG=1`, the kernel's messages go to `run/<id>.log` beside it).
 
 The kernel knows nothing of this: the VM's program is a small POSIX `sh`
 script, the command server, which starts the environment's own command
