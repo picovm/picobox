@@ -22,6 +22,7 @@ use kernook_vmm::{Host, Then, check};
 use std::error::Error;
 use std::fs;
 use std::io::{self, Write};
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 /// What a journal ran: enough, with the image, to run it again.
@@ -47,7 +48,16 @@ impl Parent {
     /// The parent's journal up to the end, read in `dir` (the branch's) if
     /// its name isn't a full path.
     pub fn journal(&self, dir: &Path) -> Result<Vec<u8>, Box<dyn Error>> {
-        let mut journal = read(&dir.join(&self.name))?;
+        self.journal_below(dir, &mut Vec::new())
+    }
+
+    /// `journal`, below the branches `below` (`read_below`).
+    fn journal_below(
+        &self,
+        dir: &Path,
+        below: &mut Vec<FileId>,
+    ) -> Result<Vec<u8>, Box<dyn Error>> {
+        let mut journal = read_below(&dir.join(&self.name), below)?;
         if journal.len() < self.end as usize {
             return Err(format!("{}: cut short", self.name).into());
         }
@@ -160,10 +170,27 @@ impl<H: Host, W: Write> Host for Record<H, W> {
 /// responses in its file. The one reader of a journal's file: replay,
 /// `--at`, a checkpoint's branch, and `nook journal` take its bytes.
 pub fn read(path: &Path) -> Result<Vec<u8>, Box<dyn Error>> {
-    let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    read_below(path, &mut Vec::new())
+}
+
+/// A file as its device and inode, whatever name reaches it.
+type FileId = (u64, u64);
+
+/// `read`, for the parent of the branches `below` (their files): one of
+/// them again is a cycle, a branch moved over its parent's name (`mv
+/// j.abc j`), refused rather than followed until the stack overflows.
+fn read_below(path: &Path, below: &mut Vec<FileId>) -> Result<Vec<u8>, Box<dyn Error>> {
+    let named = |e| format!("{}: {e}", path.display());
+    let file = fs::metadata(path).map_err(named)?;
+    let id = (file.dev(), file.ino());
+    if below.contains(&id) {
+        return Err(format!("{}: a branch of itself", path.display()).into());
+    }
+    below.push(id);
+    let bytes = fs::read(path).map_err(named)?;
     let mut responses = &bytes[..];
     let Some(parent) = header(field(&mut responses)?)?.1 else { return Ok(bytes) };
-    let mut journal = parent.journal(path.parent().unwrap())?;
+    let mut journal = parent.journal_below(path.parent().unwrap(), below)?;
     journal.extend_from_slice(responses);
     Ok(journal)
 }
@@ -502,6 +529,26 @@ mod tests {
     fn ask(replay: &mut Replay<Fake>, size: usize) -> io::Result<(usize, Then)> {
         let (_, n, then) = replay.respond(READ, &mut vec![0; size])?;
         Ok((n, then))
+    }
+
+    /// A branch whose parent is itself (`mv j.abc j`), or a branch of a
+    /// branch of it, fails to read, saying so.
+    #[test]
+    fn a_branch_of_itself_is_refused() {
+        let dir = std::env::temp_dir().join(format!("journal-cycle-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let branch = |file: &str, parent: &str| {
+            let parent = Parent { name: parent.into(), end: 0 };
+            fs::write(dir.join(file), header_record(&header(), Some(&parent))).unwrap();
+        };
+        branch("j", "j");
+        branch("a", "b");
+        branch("b", "a");
+        let why = |file: &str| read(&dir.join(file)).unwrap_err().to_string();
+        let (own, cycle) = (why("j"), why("a"));
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(own.ends_with("j: a branch of itself"), "{own}");
+        assert!(cycle.ends_with("a: a branch of itself"), "{cycle}");
     }
 
     /// No arguments, one empty one, and several read back as written.
