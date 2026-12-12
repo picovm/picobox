@@ -147,7 +147,8 @@ directory, or one made again after a whiteout). A directory a layer only
 implies, holding entries of its own under it, keeps an older layer's
 metadata, so a layer adding to /tmp leaves it 1777. A hard link to
 an older layer's file fails the conversion (docker writes none: its layers'
-links are within the layer). The metadata is the merged tree, breadth
+links are within the layer), as does a GNU sparse file (docker writes
+none either; GNU tar's `-S` does). The metadata is the merged tree, breadth
 first, with no whiteouts or flags, in the format
 `kernook-image/src/tree.rs` describes, which the kernel reads where it
 is mapped, each part a slice of `repr(C)` structs cast from the bytes,

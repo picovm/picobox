@@ -107,6 +107,9 @@ pub fn layer(blob: &Path, media_type: &str, out: &mut File) -> Result<Changeset,
         let link = String::from_utf8(link).map_err(|_| format!("non-UTF-8 link at {path}"))?;
         let kind = match ty {
             tar::EntryType::Regular | tar::EntryType::Continuous => tree.file(&mut entry)?,
+            // Not supported, and refused rather than left out (docker writes
+            // none: GNU tar's -S does).
+            tar::EntryType::GNUSparse => return Err(format!("sparse file at {path}").into()),
             tar::EntryType::Directory => Kind::Dir { opaque: false, implied: false },
             tar::EntryType::Symlink => Kind::Symlink(link),
             tar::EntryType::Link => {
@@ -292,8 +295,9 @@ mod tests {
     }
 
     /// Our layers of an image of `layers` (gzip tar layers, bottom first),
-    /// as the store converts them (`store::layers`), then the /etc one, and
-    /// its tree, checked against them (`View::check`); or the error.
+    /// as the store converts them (`store::layers`), then ours (`ours`:
+    /// /dev, /proc, and docker's /etc files), and its tree, checked against
+    /// them (`View::check`); or the error.
     fn build(name: &str, media_type: &str, layers: &[Vec<u8>]) -> Result<View, String> {
         let dir = scratch(name);
         let manifest = layout(&dir, media_type, layers);
@@ -814,6 +818,23 @@ mod tests {
             let err = build("mtime", GZIP, &[layer]).err().unwrap();
             assert!(err.contains("past 2262"), "{secs}: {err}");
         }
+    }
+
+    /// A GNU sparse file (GNU tar's `-S`) isn't supported: its conversion
+    /// fails, saying so, rather than leaving it out.
+    #[test]
+    fn sparse_files_fail() {
+        let layer = tar_layer(|t| {
+            let mut h = header(tar::EntryType::GNUSparse, 512, 0o644);
+            let gnu = h.as_gnu_mut().unwrap();
+            gnu.sparse[0].set_offset(0);
+            gnu.sparse[0].set_length(512);
+            gnu.set_real_size(512);
+            h.set_cksum();
+            t.append_data(&mut h, "s", &[b'x'; 512][..]).unwrap();
+        });
+        let err = build("sparse", GZIP, &[layer]).err().unwrap();
+        assert!(err.contains("sparse file at s"), "{err}");
     }
 
     #[test]
