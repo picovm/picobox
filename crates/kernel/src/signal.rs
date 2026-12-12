@@ -22,6 +22,13 @@ pub(crate) struct AltStack {
     size: u64,
 }
 
+impl AltStack {
+    /// Whether `sp` is on it, as Linux's on_sig_stack.
+    fn holds(&self, sp: u64) -> bool {
+        sp.wrapping_sub(self.sp) < self.size
+    }
+}
+
 impl Default for AltStack {
     fn default() -> Self {
         AltStack { sp: 0, flags: SS_DISABLE as u64, size: 0 }
@@ -231,10 +238,11 @@ fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) {
     // On the alternate stack if the handler asks (SA_ONSTACK) and there is
     // one (Go's handlers insist), unless already on it.
     let alt = &t.sigaltstack;
-    let on_alt = (alt.sp..alt.sp + alt.size).contains(&regs.rsp);
     let use_alt = flags & SA_ONSTACK as u64 != 0 && alt.flags & SS_DISABLE as u64 == 0;
-    let top = if use_alt && !on_alt {
-        alt.sp + alt.size
+    let top = if use_alt && !alt.holds(regs.rsp) {
+        // Its end may be past the address space's (sigaltstack takes it):
+        // then the frame can't be written below.
+        alt.sp.wrapping_add(alt.size)
     } else {
         regs.rsp.wrapping_sub(128) // below the red zone
     };
@@ -300,12 +308,31 @@ pub fn rt_sigreturn(regs: &mut Regs) -> Result<u64> {
     Ok(regs.rax) // the syscall's result becomes rax: keep the restored one
 }
 
-pub fn sigaltstack(new: u64, old: u64) -> Result<u64> {
+/// sigaltstack, as Linux's, `sp` the caller's stack: no change while on
+/// it (EPERM), a flag but SS_DISABLE and SS_ONSTACK EINVAL, a stack under
+/// MINSIGSTKSZ ENOMEM; the old one's flags SS_DISABLE, SS_ONSTACK while
+/// on it, or 0.
+pub fn sigaltstack(new: u64, old: u64, sp: u64) -> Result<u64> {
     let t = current();
-    mm::write_unless_null(old, &t.sigaltstack)?;
+    let on = t.sigaltstack.holds(sp);
+    let flags = if t.sigaltstack.size == 0 { SS_DISABLE } else { (on as u32) * SS_ONSTACK };
+    let previous = AltStack { flags: flags as u64, ..t.sigaltstack.clone() };
     if new != 0 {
-        t.sigaltstack = mm::read_struct(new)?;
+        let new: AltStack = mm::read_struct(new)?;
+        // stack_t's flags are an int: the word's upper half is padding.
+        let flags = new.flags as u32;
+        if flags & SS_AUTODISARM != 0 {
+            crate::missing!("sigaltstack's SS_AUTODISARM (the stack kept)");
+        }
+        t.sigaltstack = match flags & !SS_AUTODISARM {
+            _ if on => return Err(EPERM),
+            SS_DISABLE => AltStack::default(),
+            0 | SS_ONSTACK if new.size < MINSIGSTKSZ as u64 => return Err(ENOMEM),
+            0 | SS_ONSTACK => AltStack { flags: 0, ..new },
+            _ => return Err(EINVAL),
+        };
     }
+    mm::write_unless_null(old, &previous)?;
     Ok(0)
 }
 

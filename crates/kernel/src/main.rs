@@ -376,7 +376,7 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_rt_sigsuspend => signal::rt_sigsuspend(Some(mm::read_struct::<u64>(a0)?)),
         __NR_pause => signal::rt_sigsuspend(None),
         __NR_rt_sigtimedwait => signal::rt_sigtimedwait(a0, a1, a2),
-        __NR_sigaltstack => signal::sigaltstack(a0, a1),
+        __NR_sigaltstack => signal::sigaltstack(a0, a1, regs.rsp),
         __NR_kill => signal::kill(a0, a1),
         __NR_tgkill => signal::tkill(a1, a2),
         __NR_tkill => signal::tkill(a0, a1),

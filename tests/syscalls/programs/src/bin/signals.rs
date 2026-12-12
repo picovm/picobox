@@ -26,6 +26,17 @@ static mut GOT: [i64; 4] = [0; 4];
 static mut CODE: i32 = 0;
 static mut ALT: [u8; 16384] = [0; 16384];
 
+static mut ON_STACK: [i64; 2] = [0; 2];
+
+/// sigaltstack asked from a handler on the alternate stack: its result
+/// and the old stack's flags.
+extern "C" fn on_stack(_: i32) {
+    let mut old = [0u64; 3];
+    let ss = [&raw const ALT as u64, 0, 16384];
+    let r = syscall6(__NR_sigaltstack, ss.as_ptr() as u64, old.as_mut_ptr() as u64, 0, 0, 0, 0);
+    unsafe { ON_STACK = [-r, old[1] as u32 as i64] };
+}
+
 extern "C" fn handler(sig: i32, info: *const i32, _uc: *const u8) {
     let here = &raw const sig as usize;
     let alt = &raw const ALT as usize;
@@ -647,5 +658,42 @@ fn main() -> u64 {
         guest::exit(0);
     }
     println!("ud2 with no handler: killed by {}", guest::wait(pid) & 0x7f);
+
+    // sigaltstack: a flag Linux doesn't take is EINVAL, a stack under
+    // MINSIGSTKSZ ENOMEM, and a change asked on the stack EPERM, its flags
+    // SS_ONSTACK. One whose end is past the address space's is taken; a
+    // handler on it ends its process or not (this host's Linux has done
+    // both), but not the run (a debug kernel's add overflowed).
+    let set = |sp: u64, flags: u64, size: u64| {
+        let ss = [sp, flags, size];
+        -syscall6(__NR_sigaltstack, ss.as_ptr() as u64, 0, 0, 0, 0, 0)
+    };
+    let alt = &raw const ALT as u64;
+    println!("sigaltstack: flags 5 {}, size 100 {}", set(alt, 5, 16384), set(alt, 0, 100));
+    set(alt, 0, 16384);
+    guest::sigaction(SIGUSR2, on_stack as *const () as u64, SA_ONSTACK);
+    mask(SIG_UNBLOCK, 1 << (SIGUSR2 - 1));
+    let raise = || {
+        syscall6(
+            __NR_kill,
+            syscall6(__NR_getpid, 0, 0, 0, 0, 0, 0) as u64,
+            SIGUSR2 as u64,
+            0,
+            0,
+            0,
+            0,
+        )
+    };
+    raise();
+    let [r, flags] = unsafe { ON_STACK };
+    println!("sigaltstack on it: {r}, its flags {flags}");
+    let pid = guest::fork();
+    if pid == 0 {
+        set(u64::MAX - 4095, 0, 16384);
+        raise();
+        guest::exit(0);
+    }
+    guest::wait(pid);
+    println!("a stack past the end: the parent goes on");
     0
 }
