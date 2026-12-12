@@ -3,7 +3,8 @@
 //! path to a chain of symlinks to a hard link: /proc/self/exe is still
 //! absolute (glibc's ld.so asserts it), and names the file. A thread other
 //! than the first execs, after writing through a shared file mapping: the
-//! new program reads what it wrote, and has no alternate signal stack, and
+//! new program reads what it wrote, its tid is its pid (tgkill finds it so),
+//! and it has no alternate signal stack, and
 //! AT_RANDOM bytes of its own, and AT_EXECFN naming the path it was run by,
 //! a script's for its interpreter (uutils' coreutils, one program for all,
 //! reads it to pick the utility, taking its length unchecked). It execs /proc/self/exe, and that names the
@@ -117,6 +118,9 @@ fn main() -> u64 {
         let execfn = execfn.map(|p| unsafe { core::ffi::CStr::from_ptr(p as *const _) });
         println!("AT_EXECFN: {execfn:?}");
         println!("its name: {:?}", core::str::from_utf8(comm(&mut [0; 32])));
+        let (pid, tid) = (syscall3(__NR_getpid, 0, 0, 0), syscall3(__NR_gettid, 0, 0, 0));
+        let found = syscall3(__NR_tgkill, pid as u64, pid as u64, 0) == 0;
+        println!("its tid its pid: {}, tgkill(pid, pid) finds it: {found}", tid == pid);
         // stack_t: sp, flags (then padding), size.
         let mut old = [0u64; 3];
         syscall3(__NR_sigaltstack, 0, old.as_mut_ptr() as u64, 0);

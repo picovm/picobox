@@ -232,8 +232,9 @@ thread's exit zeroes and wakes its `CLONE_CHILD_CLEARTID` word
 (pthread_join), and the last thread's exit ends the process;
 `exit_group` ends them all. `execve` replaces the program after checking
 it can (errors leave the old one; `exec.rs`), then ends the other
-threads, closes fds marked close-on-exec, and starts with the initial
-FPU state and no TLS pointer (the process's part, `process::begin_new_exec`). An
+threads (a thread other than the first that execs takes the pid as its
+tid), closes fds marked close-on-exec, and starts with the initial FPU
+state and no TLS pointer (the process's part, `task::begin_new_exec`). An
 exited process stays a zombie for `wait4` (a pid, any child for -1, a
 child in the caller's group for 0 or in group g for -g, and `WNOHANG`) or `waitid` (`P_PID` or `P_ALL`, and
 `WNOWAIT`, which leaves it there: asyncio's child watcher waits so before

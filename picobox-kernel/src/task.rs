@@ -392,9 +392,9 @@ pub fn waitid(idtype: u64, id: u64, info: u64, options: u64, usage: u64) -> Resu
 }
 
 /// The process's part of execve, once the new program is loaded: its
-/// other threads end (it keeps its pid), its close-on-exec fds close, its
-/// handlers are reset, and the old program's thread state goes with it;
-/// its vfork parent may go on.
+/// other threads end (it keeps its pid, its thread taking it as its tid),
+/// its close-on-exec fds close, its handlers are reset, and the old
+/// program's thread state goes with it; its vfork parent may go on.
 pub fn begin_new_exec() {
     // First: an fd's `Drop` takes the process, so before `t` and `p` are.
     fd::close_on_exec();
@@ -405,6 +405,9 @@ pub fn begin_new_exec() {
     for other in threads_of(p.pid).filter(|other| other.tid != t.tid) {
         wait::exit(other);
     }
+    // It goes on as the first thread, its tid the pid, as Linux's de_thread
+    // gives it (a thread other than the first may exec).
+    t.tid = p.pid;
     p.signals.actions = signal::after_exec(&p.signals.actions);
     t.signals.saved_mask = None;
     // The old program's alternate stack and tid word are gone with it.
