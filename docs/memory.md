@@ -49,8 +49,8 @@ image's layers 128 GiB and its metadata 1 GiB, which the host checks
 before a boot, `picobox_host::boot`, and 4 million inodes, which an
 image is refused past as it is imported, picobox-image's `write_meta`): the free
 counts of RAM's 2 MiB pages at 2 MiB (`HUGE_FREE`), each frame's reference count less one at
-4 MiB (`FRAME_REFS`), the free lists' slots at 256 MiB
-(`FREE_SLOTS`), and the image's inodes' at 512 MiB (`INODE_SLOTS`).
+4 MiB (`FRAME_REFS`, through which the free lists are linked), and the
+image's inodes' at 512 MiB (`INODE_SLOTS`).
 RAM starts at 1 GiB (`RAM_START`), past all the boot page tables map at
 `KERNEL_VIRT`: files' pages and the kernel's own page tables, and in
 runs of their own the kernel heap's frames (and the scratch frame an
@@ -67,9 +67,11 @@ before and now: SWE-bench django-16493's patch and tests 94 MB to 23
 192 (peak 250 to 268, +7%); the soak, whose steps never idle long
 enough to give back, peaks 75 to 79 (+6%): two ends touch more 2 MiB
 pages before either's freed frames are reused. Each end has
-its free list, reused last freed first (two stacks in one buffer, the
-bottom's from its start, the top's from its end, so neither runs out of
-room); a freed frame goes to its end's (one compare, with the lowest
+its free list, reused last freed first (linked through the reference
+counts, which a free frame doesn't use: each free frame's holds the next's
+index, and each end keeps its first and its length, so the lists take no room of their
+own and never run out of it; not through the free frames themselves,
+which give-back zeroes); a freed frame goes to its end's (one compare, with the lowest
 frame handed out from the top), and an end takes the other's freed
 frames only once the two ends meet. The kernel heap holds the file tree (but not
 files' data, which is in frames). Every allocation comes from a free list
@@ -119,20 +121,20 @@ before it. The syscalls tier's `hot_paths_allocate_nothing` runs a
 program doing each of them many times (`hot.rs`, which touches a fresh
 page before a round's syscalls), failing on any allocation once warm.
 
-The counts and the free lists are outside the heap, since the heap counts
-the frames it takes and takes freed ones; they are reached through the
-direct map, so boot maps nothing for them (on the heap, mapping the
-list's pages cost startup 4% in guest instructions). Each has room for
+The counts (and so the free lists) are outside the heap, since the heap
+counts the frames it takes and takes freed ones; they are reached through
+the direct map, so boot maps nothing for them (on the heap, mapping the
+lists' pages, when they had a table of their own, cost startup 4% in
+guest instructions). Each has room for
 its limit at a fixed base (2 bytes for each 2 MiB page of RAM; 4, a
 reference count less one, for each frame from RAM's first to the layers' last, by
 its place past RAM's start, as the bases follow one another: one
 subtraction, no compare, on the paths that take and free every frame
 (a compare cost fork 4% in guest instructions), the metadata's never
-written, `frame::refs`; 8, a frame's
-address, for each frame of RAM in the free lists), and the host backs only what
-they fill, so the list never grows:
-a doubling would need a new buffer while the old is held, when a process
-frees GBs at once. The inode table (`fs::Fs.inodes`) is outside too: 8
+written, `frame::refs`, a free frame's the next free one's index), and the
+host backs only what they fill; the lists take no room of their own, so
+nothing grows when a process frees GBs at once (a doubling would need a
+new buffer while the old is held). The inode table (`fs::Fs.inodes`) is outside too: 8
 bytes (`INODE_SLOT_BYTES`) for each of the metadata's dinodes. Left as the
 host zeroed it, every slot reads empty, and only pages of slots an inode
 was made in are backed; on the heap, written at boot, it had been all of
@@ -280,7 +282,7 @@ environment between commands), and before a branch or a snapshot, both the host'
 doing, which the guest never sees: nothing of it is journaled, and a
 replay has nothing to do for it. The kernel counts each 2 MiB page's
 frames on its free lists as it frees and takes them (abi's
-`HUGE_FREE`, a u16 a page at 2 MiB, `FreeLists::count`), and
+`HUGE_FREE`, a u16 a page at 2 MiB, `Frames::count`), and
 a page whose count is all its frames is free whole. When no thread can
 run, the scheduler POLLs for the host channels its threads await, stdin
 among them, until its soonest timer (`net::wait`); a live responder's wait

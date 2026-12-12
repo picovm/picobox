@@ -4,8 +4,9 @@
 //! ```text
 //! 0 .. RAM_START    the kernel, its boot page tables and its stack, the boot
 //!                   block, then each 2 MiB page's free frames, each
-//!                   frame's count, the free lists, the image's inodes
-//!                   (`fs::Fs.inodes`), each at abi's fixed base
+//!                   frame's count (a free one's link in its free list),
+//!                   the image's inodes (`fs::Fs.inodes`), each at abi's
+//!                   fixed base
 //! RAM_START ..      files' pages and the kernel's page tables, and the
 //!                   heap's frames in runs of their own, growing up
 //!   .. RAM_START + ram  programs' pages and page tables, growing down
@@ -25,7 +26,7 @@
 use crate::paging::phys;
 use crate::{OneCpu, Unchecked};
 use core::ops::Range;
-use core::{cell::Cell, slice};
+use core::{cell::Cell, mem, slice};
 use picobox_abi::*;
 
 pub const PAGE: u64 = picobox_abi::PAGE_SIZE;
@@ -70,18 +71,14 @@ struct Frames {
     /// the image, once its file is copied: never freed) until a mapping
     /// shares it, needs no count written: the host gave them all zero. At
     /// abi's FRAME_REFS, not on the heap, which counts the frames it
-    /// takes.
+    /// takes. A free frame's is its link in its free list (`FreeLists`).
     refs: &'static mut [u32],
 }
 
 // No RAM until boot's: every allocation fails as out of memory.
-static FRAMES: Unchecked<Frames> = Unchecked::new(Frames {
-    free: FreeLists { slots: &mut [], counts: &mut [], .. },
-    refs: &mut [],
-    ..
-});
+static FRAMES: Unchecked<Frames> =
+    Unchecked::new(Frames { free: FreeLists { counts: &mut [], .. }, refs: &mut [], .. });
 const _: () = assert!(size_of::<u32>() == FRAME_REF_BYTES as usize);
-const _: () = assert!(size_of::<u64>() == FREE_SLOT_BYTES as usize);
 const _: () = assert!(size_of::<u16>() == HUGE_FREE_BYTES as usize);
 
 /// The frames `take` handed out so far (not the kernel's runs'), counted
@@ -90,32 +87,29 @@ const _: () = assert!(size_of::<u16>() == HUGE_FREE_BYTES as usize);
 /// image copies only what it keeps (files.md).
 pub static FRAMES_TAKEN: OneCpu<Cell<u64>> = OneCpu(Cell::new(0));
 
-/// Freed frames, each end's reused last freed first: two stacks in one
-/// buffer with a slot for every frame of RAM, the bottom's from its start,
-/// the top's from its end, so neither ever runs out of room.
+/// Freed frames, each end's reused last freed first: a list linked
+/// through the frames' counts (`refs`), which a free frame doesn't use,
+/// each entry the next frame's index; not through the frames themselves,
+/// which give-back zeroes.
 struct FreeLists {
-    /// Each a frame's address: a frame number would cost a shift at each
-    /// push and pop.
-    slots: &'static mut [u64],
     /// Each 2 MiB page of RAM's frames on the lists (abi's `HUGE_FREE`).
     counts: &'static mut [u16],
+    /// Each list's first frame's index, by end, if its length isn't 0.
+    head: [u32; 2] = [0; 2],
     /// Each list's length, by end.
     len: [usize; 2] = [0; 2],
 }
 
-impl FreeLists {
-    /// The slot of `end`'s list `i` from its bottom.
-    fn slot(&mut self, end: usize, i: usize) -> &mut u64 {
-        let at = if end == BOTTOM { i } else { self.slots.len() - 1 - i };
-        &mut self.slots[at]
-    }
-
+impl Frames {
     /// A frame freed at `end`, zeroed if `zero`: given back or not, it may
     /// hold old data.
     fn pop(&mut self, end: usize, zero: bool) -> Option<u64> {
-        let len = self.len[end].checked_sub(1)?;
-        self.len[end] = len;
-        let frame = *self.slot(end, len);
+        let len = self.free.len[end].checked_sub(1)?;
+        self.free.len[end] = len;
+        let index = self.free.head[end];
+        // The link out, and the count back to 0 (one holder) for its taker.
+        self.free.head[end] = mem::take(&mut self.refs[index as usize]);
+        let frame = RAM_START + index as u64 * PAGE;
         *self.count(frame) -= 1;
         if zero {
             bytes(frame).fill(0);
@@ -124,12 +118,13 @@ impl FreeLists {
     }
 
     /// `frame` freed: to the list of the end it came from, the top's
-    /// from `top` up.
-    fn push(&mut self, frame: u64, top: u64) {
-        let end = (frame >= top) as usize;
-        let len = self.len[end];
-        *self.slot(end, len) = frame;
-        self.len[end] = len + 1;
+    /// from the lowest frame the top handed out up.
+    fn push(&mut self, frame: u64) {
+        let end = (frame >= self.unused.end) as usize;
+        let index = ref_index(frame);
+        self.refs[index] = self.free.head[end];
+        self.free.head[end] = index as u32;
+        self.free.len[end] += 1;
         *self.count(frame) += 1;
     }
 
@@ -139,18 +134,17 @@ impl FreeLists {
     /// whose pages `counts` covers.
     fn count(&mut self, frame: u64) -> &mut u16 {
         let page = ((frame - RAM_START) / HUGE_PAGE_SIZE) as usize;
-        debug_assert!(page < self.counts.len(), "{frame:#x} past RAM");
+        debug_assert!(page < self.free.counts.len(), "{frame:#x} past RAM");
         // SAFETY: a frame on the lists is RAM's (above), and `counts` has
         // a u16 for each of RAM's 2 MiB pages (RAM is a whole number of
         // them: the host's).
-        unsafe { self.counts.get_unchecked_mut(page) }
+        unsafe { self.free.counts.get_unchecked_mut(page) }
     }
 }
 
 /// RAM of `ram` bytes (within abi's limits, which the host checks), and
 /// its tables, zeroed as the host left them.
 pub fn init(ram: u64) {
-    let frames = (ram / PAGE) as usize;
     let pages = (ram / HUGE_PAGE_SIZE) as usize;
     let all_counted = ((FRAME_REFS.1 - FRAME_REFS.0) / FRAME_REF_BYTES) as usize;
     // Off the heap, which takes freed frames; the host backs only the
@@ -161,9 +155,7 @@ pub fn init(ram: u64) {
     let counts = unsafe { slice::from_raw_parts_mut(phys(HUGE_FREE.0).cast(), pages) };
     // SAFETY: as above.
     let refs = unsafe { slice::from_raw_parts_mut(phys(FRAME_REFS.0).cast(), all_counted) };
-    // SAFETY: as above.
-    let slots = unsafe { slice::from_raw_parts_mut(phys(FREE_SLOTS.0).cast(), frames) };
-    let free = FreeLists { slots, counts, .. };
+    let free = FreeLists { counts, .. };
     let kernel = RAM_START..RAM_START + FIRST_KERNEL_RUN;
     let unused = kernel.end..RAM_START + ram;
     *FRAMES.get() = Frames { unused, kernel, ram, free, refs };
@@ -215,16 +207,16 @@ pub fn take(pool: Pool, zero: bool) -> Option<u64> {
         FRAMES_TAKEN.update(|n| n + 1);
     }
     let end = if pool == Pool::Programs { TOP } else { BOTTOM };
-    // Its count is 0 (one holder) either way: never written, or set back
-    // when freed.
-    FRAMES.get().free.pop(end, zero).or_else(|| fresh(end, zero))
+    // Its count is 0 (one holder) either way: never written, or its link
+    // set back as it is taken.
+    FRAMES.get().pop(end, zero).or_else(|| fresh(end, zero))
 }
 
 /// None freed at `end`: apart from `take`, so that the common case stays
 /// small where it is inlined.
 #[inline(never)]
 fn fresh(end: usize, zero: bool) -> Option<u64> {
-    let other = || FRAMES.get().free.pop(1 - end, zero);
+    let other = || FRAMES.get().pop(1 - end, zero);
     unused(end).or_else(other)
 }
 
@@ -279,15 +271,14 @@ pub fn held_elsewhere(frame: u64) -> bool {
 /// One holder of `frame` fewer; the last frees it.
 pub fn put(frame: u64) {
     let count = refs(frame);
-    // Subtract in place, then branch on the wrap, and set the count back
-    // to 0 for the frame's next user: testing for 0 first, or
-    // `overflowing_sub`, compiles to a load, test, branch, and store where
-    // this is one subtract and branch (fork +0.56% guest instructions).
+    // Subtract in place, then branch on the wrap (the free list's link
+    // takes the count's place, set back to 0 as it is taken): testing for
+    // 0 first, or `overflowing_sub`, compiles to a load, test, branch, and
+    // store where this is one subtract and branch (fork +0.56% guest
+    // instructions).
     *count = count.wrapping_sub(1);
     if *count == u32::MAX {
-        *count = 0;
-        let Frames { free, unused, .. } = FRAMES.get();
-        free.push(frame, unused.end);
+        FRAMES.get().push(frame);
     }
 }
 
@@ -295,8 +286,12 @@ pub fn put(frame: u64) {
 /// start (abi's FRAME_REFS), no compare on the paths that take and free
 /// every frame (a compare cost fork 4% in guest instructions).
 fn refs(frame: u64) -> &'static mut u32 {
-    let index = (frame - RAM_START) / PAGE;
-    &mut FRAMES.get().refs[index as usize]
+    &mut FRAMES.get().refs[ref_index(frame)]
+}
+
+/// `frame`'s place in `refs`.
+fn ref_index(frame: u64) -> usize {
+    ((frame - RAM_START) / PAGE) as usize
 }
 
 /// RAM is all used, by the kernel (its heap, page tables made outside a

@@ -48,11 +48,10 @@ pub const HUGE_FREE: (u64, u64) = table(2 << 20, RAM_MAX / HUGE_PAGE_SIZE, HUGE_
 /// How many hold each frame from RAM's first to the layers' last, less
 /// one (picobox-kernel's frame.rs), by its place past RAM's start: the
 /// bases follow one another, so one subtraction finds any frame's (the
-/// metadata's are never counted, as no program maps them).
+/// metadata's are never counted, as no program maps them). A free
+/// frame's holds the next on its free list.
 pub const FRAME_REFS: (u64, u64) =
     table(4 << 20, (LAYERS + LAYERS_MAX - RAM_START) / PAGE_SIZE, FRAME_REF_BYTES);
-/// The free lists' slots, a frame's address each, one for each frame of RAM.
-pub const FREE_SLOTS: (u64, u64) = table(256 << 20, RAM_MAX_FRAMES, FREE_SLOT_BYTES);
 /// The image's inodes' slots, one for each of the metadata's: a pointer
 /// to the kernel's inode made of it, if one is (picobox-kernel's
 /// `fs::Fs.inodes`).
@@ -61,8 +60,8 @@ pub const INODE_SLOTS: (u64, u64) = table(512 << 20, INODES_MAX, INODE_SLOT_BYTE
 /// let go, a path's walk), and 20,000 nested directories once overflowed
 /// a smaller one (tests/syscalls' deepdirs.rs).
 const KERNEL_STACK_SIZE: u64 = KERNEL_SLOT.0 - PAGE_SIZE;
-const LAYOUT: [(u64, u64); 7] =
-    [KERNEL_STACK, KERNEL_SLOT, HYPERCALL_AREA, HUGE_FREE, FRAME_REFS, FREE_SLOTS, INODE_SLOTS];
+const LAYOUT: [(u64, u64); 6] =
+    [KERNEL_STACK, KERNEL_SLOT, HYPERCALL_AREA, HUGE_FREE, FRAME_REFS, INODE_SLOTS];
 const _: () = {
     let mut i = 1;
     while i < LAYOUT.len() {
@@ -95,7 +94,6 @@ pub const RAM_MAX: u64 = 63 << 30;
 pub const LAYERS_MAX: u64 = 128 << 30;
 pub const META_MAX: u64 = 1 << 30;
 pub const INODES_MAX: u64 = 4 << 20;
-const RAM_MAX_FRAMES: u64 = RAM_MAX / PAGE_SIZE;
 
 pub const PAGE_SIZE: u64 = 4096;
 /// The host's large pages, which back RAM but its first and last, and
@@ -106,7 +104,6 @@ pub const HUGE_PAGE_SIZE: u64 = 2 << 20;
 pub const HUGE_FREE_BYTES: u64 = 2;
 pub const HUGE_PAGE_FRAMES: u16 = (HUGE_PAGE_SIZE / PAGE_SIZE) as u16;
 pub const FRAME_REF_BYTES: u64 = 4;
-pub const FREE_SLOT_BYTES: u64 = 8;
 pub const INODE_SLOT_BYTES: u64 = 8;
 
 /// A page-table entry's bits, and the entries in a table.

@@ -176,7 +176,7 @@ blocks, by what they touch:
   each at its fixed base in the kernel's first GiB, and a frame's bytes; `paging.rs`'s
   page table; `hypercall.rs`'s boot block and `main.rs`'s image
   metadata); a free count's index, unchecked, 1 (`frame.rs`'s
-  `FreeLists::count`, on the paths that take and free every frame); the
+  `Frames::count`, on the paths that take and free every frame); the
   heap's free lists, 2 (`heap.rs`); the inode slots' raw `Rc` counts, 3 (`fs.rs`); C
   structs zeroed or read as bytes, 4 (`file.rs` 2, `exec.rs` 1, `user.rs`'s `write_struct`).
 
