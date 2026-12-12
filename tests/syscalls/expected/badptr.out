@@ -43,6 +43,7 @@ then a write from the gap: EFAULT true
 getrandom of 64 GiB into a gap: EFAULT true
 unlink of a path into a gap: EFAULT true
 the file it would name: still there true
+access of a path ending at a gap: 0
 utimensat of times at 2^64 - 16: EFAULT true
 execve of a bad argv: EFAULT true
 clone3 of bad args: EFAULT true, no child true

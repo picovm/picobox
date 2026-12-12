@@ -151,7 +151,7 @@ blocks, by what they touch:
   GS, xsave, xrstor, cr2, `enter_user`'s jump), `paging.rs` 2 (cr3,
   invlpg in `flush`), and `user.rs`'s compiler barrier `seen`.
 - The program's memory, 7: `user.rs` 5 (slices, a struct's or an
-  iovec's read, a C string's bytes, the touch that faults a page in, all
+  iovec's read, a C string's words, the touch that faults a page in, all
   in a range `check` passed: in the program's half, where a bad access is
   absorbed) and `poll.rs` 2 (a program's pollfds by `read_head`).
 - The hypercall port, 2 (`hypercall.rs`: the call area as `Shared`, and the

@@ -216,6 +216,12 @@ fn main() -> u64 {
     println!("unlink of a path into a gap: EFAULT {}", efault(syscall3(__NR_unlink, at, 0, 0)));
     let size = guest::stat(c"data/badptr", 0).map(|st| st.st_size);
     println!("the file it would name: still there {}", size.is_ok());
+    // Its NUL the page's last byte, the next page the gap, and zeros
+    // before it in its first word: the whole path.
+    let at = two + 4096 - name.len() as u64 - 1;
+    unsafe { core::ptr::copy_nonoverlapping(name.as_ptr(), at as *mut u8, name.len()) };
+    unsafe { (two as *mut u8).add(4095).write(0) };
+    println!("access of a path ending at a gap: {}", syscall3(__NR_access, at, F_OK as u64, 0));
     // utimensat's times 16 bytes below the address space's top: its
     // second timespec's address wraps (a debug kernel's add overflowed).
     let path = c"data/badptr".as_ptr() as u64;

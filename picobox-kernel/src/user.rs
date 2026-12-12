@@ -132,17 +132,33 @@ pub fn path(addr: u64) -> Result<&'static [u8]> {
 }
 
 /// A NUL-terminated string from the program, `too_long` past `max` bytes.
-/// Read a byte at a time up to the NUL: the bytes after it may not be
-/// mapped, and a fault there would fail the syscall. A byte no mapping
-/// allows reads as zero (`absorb`), ending the string short: EFAULT then,
-/// before the syscall acts on it.
+/// Read a word at a time up to the NUL, each word aligned, so in a page
+/// the string reaches (its NUL's, or its first `max` bytes'): the page
+/// after may not be mapped, and a fault there would fail the syscall. A
+/// byte no mapping allows reads as zero (`absorb`), ending the string
+/// short: EFAULT then, before the syscall acts on it.
 pub fn cstr(addr: u64, max: usize, too_long: u32) -> Result<&'static [u8]> {
+    const ONES: u64 = u64::from_ne_bytes([0x01; 8]);
+    const HIGHS: u64 = u64::from_ne_bytes([0x80; 8]);
     check(addr, 1)?;
     let room = (TASK_SIZE_MAX - addr).min(max as u64) as usize;
-    let at = addr as *const u8;
-    // SAFETY: each byte read is below `room`, so in the program's half: a
-    // checked range, a byte at a time.
-    match (0..room).position(|i| unsafe { at.add(i).read() } == 0) {
+    let skip = (addr % 8) as usize;
+    let words = (addr - skip as u64) as *const u64;
+    // The first word's bytes below `addr`, made nonzero.
+    let below_addr = (1u64 << (8 * skip)) - 1;
+    let nul = (0..(skip + room).div_ceil(8)).find_map(|i| {
+        // SAFETY: an aligned word in the page of `addr` or of a byte below
+        // `room`, which stops by TASK_SIZE_MAX, a page boundary: in the
+        // program's half.
+        let word = unsafe { words.add(i).read() };
+        let word = if i == 0 { word | below_addr } else { word };
+        // A zero byte's high bit, and maybe those of bytes above it: the
+        // lowest bit is the first NUL (little-endian, the first in memory).
+        let zeros = word.wrapping_sub(ONES) & !word & HIGHS;
+        let byte = zeros.trailing_zeros() as usize / 8;
+        (zeros != 0).then(|| i * 8 + byte - skip)
+    });
+    match nul.filter(|&len| len < room) {
         Some(_) if absorbed() => Err(EFAULT),
         Some(len) => Ok(memory(addr, len)),
         None if room < max => Err(EFAULT),
