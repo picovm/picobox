@@ -62,14 +62,16 @@ fn same_sender(a: &ucred, b: &ucred) -> bool {
 
 pub type PipeRef = Rc<RefCell<Pipe>>;
 
-/// A pipe's bit in the wake mask (`sched::wake_bit`), by its address.
-fn wake_bit(pipe: &PipeRef) -> u64 {
+/// A pipe's read side's bit in the wake mask (`sched::wake_bit`), by its
+/// address: a write, and its last writer's close, wake it.
+fn read_bit(pipe: &PipeRef) -> u64 {
     sched::wake_bit(Rc::as_ptr(pipe) as usize)
 }
 
-/// A pipe's bit for a reader's close, which a writable write side
-/// waits on (so a read, which wakes `wake_bit`, doesn't wake it).
-fn no_reader_bit(pipe: &PipeRef) -> u64 {
+/// Its write side's: a read that leaves room for a write it lacked room
+/// for, and its last reader's close, wake it, as Linux's two wait queues
+/// (so a writable writer gets no wake, and no EPOLLET edge, from a read).
+fn write_bit(pipe: &PipeRef) -> u64 {
     sched::wake_bit(Rc::as_ptr(pipe) as usize + 1)
 }
 
@@ -175,10 +177,13 @@ impl Ends {
             if pipe.no_writer() {
                 return Ok((0, Default::default()));
             }
-            sched::waits_on(wake_bit(rx));
+            sched::waits_on(read_bit(rx));
             return Err(would_block(nonblock));
         }
         let Pipe { buf, messages, seqpacket, .. } = &mut *pipe;
+        // A writer may wait for room: one under `PIPE_BUF` (`send`, `room`),
+        // or a seqpacket's message.
+        let short = *seqpacket || CAPACITY - buf.len() < PIPE_BUF;
         let end = match messages {
             Some(messages) => {
                 let cred = messages.front().unwrap().cred;
@@ -219,7 +224,9 @@ impl Ends {
             }
         }
         buf.drain(..taken);
-        sched::wake(wake_bit(rx)); // room for a writer
+        if short {
+            sched::wake(write_bit(rx));
+        }
         Ok((n, passed))
     }
 
@@ -242,7 +249,7 @@ impl Ends {
         let room = CAPACITY - pipe.buf.len();
         let whole = pipe.seqpacket || bytes.len() <= PIPE_BUF;
         if room == 0 || whole && bytes.len() > room {
-            sched::waits_on(wake_bit(tx));
+            sched::waits_on(write_bit(tx));
             return Err(would_block(nonblock));
         }
         let n = bytes.len().min(room);
@@ -252,7 +259,7 @@ impl Ends {
         {
             messages.push_back(Message { len: n, files, cred: proc::ucred() });
         }
-        sched::wake(wake_bit(tx));
+        sched::wake(read_bit(tx));
         Ok(n)
     }
 
@@ -263,16 +270,13 @@ impl Ends {
     }
 
     /// How much a write may put in now (no limit with no reader left: it
-    /// fails, EPIPE); less than `PIPE_BUF` is waited on (a poll's writable,
-    /// a splice's room).
+    /// fails, EPIPE), the write side waited on whatever it finds (a poll's
+    /// writable, a splice's room).
     pub fn room(&self) -> usize {
         let room = |p: &Pipe| if p.no_reader() { usize::MAX } else { CAPACITY - p.buf.len() };
         let Some(tx) = &self.tx else { return 0 };
-        let room = room(&tx.borrow());
-        if room < PIPE_BUF {
-            sched::waits_on(wake_bit(tx));
-        }
-        room
+        sched::waits_on(write_bit(tx));
+        room(&tx.borrow())
     }
 
     /// Whether what this writes to has no reader left: poll's POLLERR, by
@@ -281,17 +285,16 @@ impl Ends {
     /// waited on even while writable.
     pub fn broken(&self) -> bool {
         let Some(tx) = &self.tx else { return false };
-        sched::waits_on(no_reader_bit(tx));
+        sched::waits_on(write_bit(tx));
         tx.borrow().no_reader()
     }
 
-    /// Whether a read, and a write, would go ahead now; the read side waited
-    /// on even when readable, as an EPOLLET entry that reported it waits
-    /// for its next write (the write side only while it isn't writable,
-    /// `room`: Linux's pipe gives a writable writer no edge for a read).
+    /// Whether a read, and a write, would go ahead now; each side waited on
+    /// whatever it finds, as an EPOLLET entry that reported it waits for
+    /// its next write (or for room).
     pub fn ready(&self) -> (bool, bool) {
         let read = self.rx.as_ref().is_some_and(|p| {
-            sched::waits_on(wake_bit(p));
+            sched::waits_on(read_bit(p));
             !p.borrow().buf.is_empty() || p.borrow().no_writer()
         });
         (read, self.room() >= PIPE_BUF) // or no reader left: EPIPE
@@ -303,11 +306,11 @@ impl Drop for Ends {
     fn drop(&mut self) {
         if let Some(rx) = &self.rx {
             rx.borrow_mut().readers -= 1;
-            sched::wake(wake_bit(rx) | no_reader_bit(rx));
+            sched::wake(write_bit(rx));
         }
         if let Some(tx) = &self.tx {
             tx.borrow_mut().writers -= 1;
-            sched::wake(wake_bit(tx));
+            sched::wake(read_bit(tx));
         }
     }
 }

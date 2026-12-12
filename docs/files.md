@@ -360,13 +360,14 @@ Linux each new event is an edge, even on a file already ready (mio's
 waker writes an eventfd it never reads, and tokio programs slept
 through it to their timeouts), so an eventfd, and a pipe's or an
 in-guest socket's read side, is waited on even while readable; this
-reports more edges than Linux, never fewer. (A write side is waited on
-for room only while it isn't writable, less than `PIPE_BUF` free: on
-Linux a read gives a writable pipe no edge; a Unix stream's, a known gap.
-It is always waited on for a reader's close, by a bit of its own that
-reads and writes don't wake (`pipe::no_reader_bit`): asyncio watches a
-child's stdin for `EPOLLIN` alone, beside its self-pipe, to see the
-`POLLERR` of the child closing it.) An
+reports more edges than Linux, never fewer. (A pipe's write side has a
+bit of its own, `pipe::write_bit`, as Linux's pipe has two wait queues:
+always waited on, it is woken by its last reader's close (asyncio
+watches a child's stdin for `EPOLLIN` alone, beside its self-pipe, to
+see the `POLLERR` of the child closing it) and by a read only where a
+writer may lack room, under `PIPE_BUF` free or a seqpacket's message, so
+a read gives a writable pipe no edge, as on Linux; a Unix stream's,
+a known gap.) An
 epoll is itself waited on: its waiters name its bit (`poll::wake_bit`,
 by its set's address), and every `epoll_ctl` that changes the set
 wakes them (`sched::rouse`, the wake count left alone, so no `EPOLLET`

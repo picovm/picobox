@@ -8,7 +8,8 @@
 //! so; Python's forkserver passes them on a socket bound to a path,
 //! connected; its file opens as nothing, and its peer's name is the path
 //! and its NUL, however long the sockaddr connect was given. Last,
-//! getresuid and getgroups write only their ids.
+//! getresuid and getgroups write only their ids, and a seqpacket writer
+//! waiting for room goes on as its reader reads.
 
 #![no_std]
 #![no_main]
@@ -197,5 +198,19 @@ fn main() -> u64 {
     let (read, with, _) = recv(h, &mut eight, &mut control, 0);
     let (rest, ..) = recv(h, &mut eight, &mut control, 0);
     println!("files between: peek {peeked}, read {read} with {with} bytes of control, then {rest}");
+
+    // A writer of seqpacket messages larger than the room left (more than
+    // PIPE_BUF of it free) waits, and goes on as each read makes room.
+    static BIG: [u8; 10000] = [7; 10000];
+    let (s, t) = pair(SOCK_SEQPACKET);
+    let child = guest::fork();
+    if child == 0 {
+        (0..30).for_each(|_| _ = send(s, &BIG, &[]));
+        guest::exit(0);
+    }
+    let mut got = [0u8; 10000];
+    let total: i64 = (0..30).map(|_| recv(t, &mut got, &mut [], 0).0).sum();
+    guest::wait(child);
+    println!("seqpacket messages past the room: {total} bytes read");
     0
 }

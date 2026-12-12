@@ -77,6 +77,14 @@ it), so the record of it is read behind a compiler barrier (`mm::seen`):
 without one, clone3 read it before its arguments, and made a child from
 zeros.
 
+A second rule, for waiting: a file's readiness (`ready`, a pipe's
+`room`, a host socket's `awaits`) names its wake bits whatever it finds
+(`processes.md`'s wake mask; as Linux's `->poll` calls `poll_wait`
+first), and which changes wake a bit is the object's choice: a bit named
+only while the thing was not ready lost a wake-up each time (a later change's
+four). A listening or unconnected socket names none: what changes it
+(a connection, a connect) wakes every thread (`sched::wake_all`).
+
 ## Where state lives
 
 The kernel's state is its statics (`Global`s, each file's in one place),

@@ -124,8 +124,8 @@ pub fn wake_all() {
     wake(u64::MAX);
 }
 
-/// The objects of `bits` changed (a pipe written or read, an eventfd
-/// written, a host channel ready): the blocked threads waiting on one of
+/// The objects of `bits` changed (a pipe written, or read making room, an
+/// eventfd written, a host channel ready): the blocked threads waiting on one of
 /// them look again (those that said nothing of what they wait on wait on
 /// every key: `syscall_done`).
 pub fn wake(bits: u64) {
