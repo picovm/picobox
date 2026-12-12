@@ -130,7 +130,8 @@ API socket (an epoll of the two is its `stdin_fd`), ending as a stop
 does once the owner has ended; so a copy outlives what it was copied
 from, and ends with the owner, a copy busy with a command once that
 command ends (a known gap). `pbox replay <journal> --at` and `pbox restore
-<file>` take the flag too. The child lets go of the terminal at
+<file>` make a snapshot (Restore and Replay to an index, below), which
+takes no flag and has no owner: it lives until it is stopped. The child lets go of the terminal at
 once, since harnesses read `docker run -d`'s output until it closes,
 and before booting closes every other fd it inherited (those without
 close-on-exec: a caller's flock'd lock stayed held as long as the
@@ -238,13 +239,13 @@ reaching the deadline, kept the stop waiting for good). What would
 bring the grace back is keeping a stopped environment's files, such as
 an image made at the stop. The client side is `picobox::env`'s: an `Env`
 (`Env::open`, `<name>.sock`) runs commands (`exec`), copies (`branch`, an
-`Env`; `snapshot`, a `Snapshot`, below), checkpoints, and stops, a
-request on the API socket each, and a `Snapshot` (`Snapshot::open`,
-`<name>.snap`) branches and stops. `pbox exec`, `pbox branch`, and the
-others are they, from the command line (`pbox branch <name>` and `pbox
+`Env`; `snapshot`, a `Snapshot`, below), and stops, a request on the API
+socket each, and checkpoints (through a snapshot of it); a `Snapshot`
+(`Snapshot::open`, `<name>.snap`) branches, checkpoints, and stops.
+`pbox exec`, `pbox branch`, and the others are they, from the command
+line (`pbox branch <name>`, `pbox checkpoint <name> <file>`, and `pbox
 stop <name>` take either kind's name); a snapshot is no `Env`, so `pbox
-exec` of its name says no such environment, and `pbox checkpoint` of it
-that it has none. `exec` sends a
+exec` of its name says no such environment. `exec` sends a
 command and its stdin (below, "The API socket"; the length tells a
 request whole from one its client was killed while writing, which the
 server drops, not taking the next client's bytes as its rest; a client
@@ -255,8 +256,8 @@ code (`pbox exec`'s own) and the journal index after the command:
 the responses the VM had been given when init sent the exit
 (`Server::at`, counted by `Source::responded` at each; a copy's goes on
 from its original's, and a replayed start's from the replay's), so
-`pbox replay <journal> --at` that index starts as the command left
-the environment (`journals.md`). `pbox exec --index <file>` writes
+`pbox replay <journal> --at` that index is a snapshot of the
+environment as the command left it (`journals.md`). `pbox exec --index <file>` writes
 it to the file (a decimal and a newline; nothing if pbox fails), not to
 the command's output or errors, which stay docker's; `pbox exec -i` sends its own stdin as it reads it, and `pbox exec -e` runs the command under
 `env`. `pbox exec -t` runs it on a terminal (above) of 24x80, whatever the
@@ -415,13 +416,15 @@ with its `memory` in bytes.
 
 ## Branch (`Env::branch`, `pbox branch`)
 
-Each source of a new environment has its verb, and each prints the new
-environment's name, as `pbox run -d` does from an image: `pbox branch`
-of a live environment or a snapshot (here and below), `pbox restore` of
-a checkpoint's file (Restore, below), and `pbox replay <journal> --at
-<index>` of a recording (Replay to an index, below). A name is random
-hex, or `pbox run -d --name`'s. There is no restore in place
-(Snapshot's branch, below).
+A new environment comes from an image (`pbox run -d`) or from a
+snapshot, by `pbox branch`, which prints its name as `pbox run -d`
+does: of a snapshot (Snapshot, below), or of a live environment, the
+copy made between commands (here). A checkpoint (Restore, below) and a
+recording at an index (Replay to an index, below) each give a snapshot,
+branched as often as wanted; `pbox branch <file>` and `pbox branch
+<journal> --at <index>` are the two steps as one, the snapshot stopped
+once it is branched. A name is random hex, or `pbox run -d --name`'s.
+There is no restore in place (Snapshot's branch, below).
 
 `pbox branch <name>` copies a live environment between commands: the copy is a
 new environment, with a new name and socket, in the state the original was
@@ -474,31 +477,39 @@ never run again, costs nothing.
 ## Snapshot (`Env::snapshot`, `pbox snapshot`)
 
 `snapshot` keeps an environment's state, between commands, to come back
-to: what assistants (taking back a step), RL, and tree search want. It
-has no checkpoint (the user's "Cut both", 2026-11-14: a checkpoint is
-a recorded environment's, of the environment itself). The environment stops as for a
+to: what assistants (taking back a step), RL, and tree search want. A
+snapshot is the hub of a state's forms (`design.md`): a
+checkpoint is written from one and restored to one, and a recording
+replayed to one. The environment stops as for a
 branch, `Vm::save` reads its vCPU there, and `serve` forks the process; the
 child, the snapshot, instead of resuming, keeps guest RAM and the image (shared copy-on-write
 with the environment, which goes on) and the vCPU's state, and lets the
 KVM VM go (`Vm::freeze`), so it holds no VM and runs nothing. It
 serves `<name>.snap` beside the environment's API socket (`keep`), not a
-`.sock`, and drops a command (it runs nothing; above). It answers two
-requests, a branch in a child it forks, so the snapshot stays for the
-next:
+`.sock`, and drops a command (it runs nothing; above). A restore's or a
+replay's is the same server (`hold`), started on its own (`start.rs`'s
+`snapshot_at`) with no environment it came from. It answers three requests,
+a branch and a checkpoint each in a child it forks, so the snapshot
+stays for the next:
 
 - **branch** (`Snapshot::branch`, `pbox branch <snapshot>`): a new environment in
-  its state, as `pbox branch` of the environment would have made then.
+  its state, as `pbox branch` of the environment would have made then
+  (of a restore's or a replay's, as the checkpoint or the index left it).
   Taking a step back is this and a stop: the environment the step broke
   (or that runs a command that never ends) is stopped (a busy one killed
   after `stop`'s second),
   and a branch of the snapshot before the step goes on in its place,
   with a new name. Not a restore in place, keeping the name.
+- **checkpoint** (`Snapshot::checkpoint`, `pbox checkpoint <snapshot>
+  <file>`): its state as bytes (Checkpoint, below), a recorded
+  environment's snapshot's alone.
 - **stop** (`Snapshot::stop`, `pbox stop <snapshot>`; never busy, so never
   killed): it ends, its memory freed.
 
 A copy made from a snapshot is the environment of a branch in all else:
 host connections reset (`ECONNRESET`), and a journal of its own (with
 `--journal`). A snapshot has none: it keeps the environment's journal's
+(a restore's, the checkpoint's journal's; a replay's, the one replayed)
 name and its length at the snapshot (in its forked `Record`), and each
 copy's journal is a branch of it there (as a branch's is, `own`), in
 `<file>.<name>`; so a branch of a snapshot replays from the start, without
@@ -538,14 +549,16 @@ the start, where it belongs, but doesn't remove it.
 
 A checkpoint is a snapshot as a byte stream, to move an environment to
 another machine or keep it past the host's life:
-2026-11-09): `pbox checkpoint <name> <file>` writes a recorded
-environment's to a file, a new one as a journal is (one there, the
-environment's own journal too, is refused), and `pbox restore <file>`
-starts a new environment from one (Restore, below). Only
+`pbox checkpoint <name> <file>` writes a snapshot's (of a
+recorded environment) to a file, a new one as a journal is (one there,
+the environment's own journal too, is refused), and `pbox restore
+<file>` makes a snapshot of one again (Restore, below). Of a live
+environment, it is its snapshot's, the snapshot then stopped
+(`Env::checkpoint`): one writer. Only
 these explicit commands make one. Files only, and always pointing at a
 journal (cut both: the pipe through stdin and
 stdout, and an unrecorded environment's checkpoint, were removed); an
-unrecorded environment's or a snapshot's is refused, leaving no file.
+unrecorded environment's, or its snapshot's, is refused, leaving no file.
 Written in one pass and read in one. The format is
 `checkpoint.rs`'s module comment: the run's journal header (`Header`:
 the image's digest, the command, and the rest, RAM's size among them),
@@ -564,10 +577,11 @@ from). Nothing checks it came from the same build of `pbox` (the user's
 call: no versions between our own components, so one from another build
 may misbehave), and nothing calls `fsync`.
 
-Writing: an environment stops as for a snapshot, and its child writes
-the checkpoint to the client and exits (`respond`, which a branch's and a
-snapshot's child go through too), so the environment
-goes on after the ~1 ms a snapshot takes. The child finds the pages with `PAGEMAP_SCAN` (Linux
+Writing: the snapshot's child writes the checkpoint to the client and
+exits (`respond`, which a branch's child goes through too), so an
+environment checkpointed goes on after the ~1 ms its snapshot takes,
+then gives back its free memory as after any snapshot (`AfterBranch`,
+Branch above; a checkpoint left it alone before a later change). The child finds the pages with `PAGEMAP_SCAN` (Linux
 6.7) over its own copy of guest RAM, before it writes anything: pages
 present or swapped out, not the shared zero page, and not all zeros (RAM
 is in 2 MiB host pages, mostly zeros at first); not the image's, which
@@ -579,29 +593,30 @@ Costs: the measurements ("Checkpoints").
 
 ## Restore (`picobox::env::restore`, `pbox restore <file>`)
 
-`pbox restore <file>` starts a new environment from a checkpoint, its
-image already pulled, and prints its name. It reads the stream eagerly
-into a fresh VM's memory (`checkpoint::read`; mapping the file instead
-would split RAM's 2 MiB pages into 4 KiB ones on the guest's writes), a
-`picobox_vmm::Frozen`, which resumes as a branch's copy does: host
-connections reset, the kernel's console as it was (`pbox restore` takes
-no `--console`: the kernel read its flag at boot). The new environment
-records on from the checkpoint's journal, a branch of it in
-`<journal>.<name>` beside it, so it replays from boot (`journals.md`).
-`--end-with <pid>` ends it with that process, as `pbox run -d`'s does.
+`pbox restore <file>` makes a snapshot of a checkpoint, its image
+already pulled, and prints its name. It reads the stream eagerly into a
+fresh VM's memory (`checkpoint::read`; mapping the file instead would
+split RAM's 2 MiB pages into 4 KiB ones on the guest's writes), a
+`picobox_vmm::Frozen`, which a forked process holds as `pbox snapshot`'s
+does (`snapshot_at`), opening no journal. Each branch of it resumes as a
+branch's copy does: host connections reset, the kernel's console as it
+was (no `--console`: the kernel read its flag at boot); and records on
+from the checkpoint's journal, a branch of it in `<journal>.<name>`
+beside it, so it replays from boot (`journals.md`). The snapshot has no
+owner (no `--end-with`): it lives until it is stopped.
 
 ## Replay to an index (`picobox::env::replay`, `pbox replay <journal> --at <index>`)
 
-A recorded environment goes on from its journal at any event, even once
-it is gone: `pbox replay <journal> --at <index>` replays the events up
-to the index, from the nearest checkpoint beside the journal at or
-before it, then serves as a live environment, recording on in
-`<journal>.<name>`, and prints its name (`journals.md`, "Indexes, and
-replaying to one"). The index counts events; a harness takes the one
+A recorded environment is had again at any event of its journal, even
+once it is gone: `pbox replay <journal> --at <index>` replays the events
+up to the index, from the nearest checkpoint beside the journal at or
+before it, and keeps the VM there as a snapshot (`snapshot_at`, as Restore's),
+printing its name; each branch of it records on in `<journal>.<name>`
+(`journals.md`, "Indexes, and replaying to one"). The index counts events; a harness takes the one
 after a command from `pbox exec --index` (above), and `pbox journal
 <journal>` lists each command and download with its index, to pick one.
 Without `--at`, `pbox replay` runs the journal offline instead
-(`journals.md`). `--end-with <pid>` as for Restore.
+(`journals.md`). No `--end-with`, as for Restore.
 
 ## Python (`picobox-py`)
 
@@ -615,13 +630,13 @@ environments with the client `pbox` is, no protocol of its own:
   not up within `timeout` seconds, its `pbox` is killed and
   `picobox.Timeout` raised (not with `detach`, whose `pbox` forks); `picobox.restore(path)` (`pbox restore <file>`) and
   `picobox.replay(journal, at=index)` (`pbox replay <journal>
-  --at`), each with `detach=` too;
+  --at`), each a `Snapshot`, which lives until dropped;
 - `Env.open(name)`, `.name`; `.exec(argv, cwd=None, env=None, stdin=b"",
   timeout=None)` returns a `Result` (`stdout`, `stderr`, bytes;
   `exit_code`, the low byte as `pbox exec` exits with it; `index`,
   `--at`'s); `.branch() -> Env`, `.snapshot() -> Snapshot`,
   `.checkpoint(path)`, `.stop()`, and `with ... as env:`, which stops
-  it; `Snapshot.start() -> Env`, `.drop()`, `.name`; `picobox.list()`,
+  it; `Snapshot.start() -> Env`, `.checkpoint(path)`, `.drop()`, `.name`; `picobox.list()`,
   every environment and snapshot there is, this process's or not, a
   dict each: its record as `pbox ps --json` prints it (above). `exec` with `env`
   runs the command under `env K=V...`, as `pbox exec -e`; an argument
@@ -645,7 +660,8 @@ on a lock another thread held. The `pbox` is `PICOBOX_PBOX`'s, else
 one beside the module, else the PATH's. Unless `detach=True`, the start
 passes `--end-with` this process (above), so a Python process's
 environments, and their branches and snapshots, end when it does, a
-crash inside `with picobox.run(...)` too; a detached one lives on, as
+crash inside `with picobox.run(...)` too (not `restore`'s or `replay`'s
+snapshots and their branches, which have no owner: a known gap); a detached one lives on, as
 `pbox run -d`'s does, until it is stopped. Copies outlive what they
 were copied from (a step back: branch the snapshot, then stop the old
 environment) and end with the Python process too. The kernel signals a

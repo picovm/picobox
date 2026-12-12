@@ -173,18 +173,18 @@ A live environment's journal is named in full (from `pbox run -d
 An index in a journal is a count of its events: a VM stops only
 after a response (`vmm.md`), so a replay can stop after any of them, at
 whatever call that was, mid-command too. `pbox replay <journal> --at
-<index>` (`picobox::env::replay`) starts a new environment as the
-recorded one was after that many events: its VM starts from the nearest
+<index>` (`picobox::env::replay`) makes a snapshot of the recorded
+environment as it was after that many events: its VM starts from the nearest
 checkpoint at or before there (a file beside the journal named
 `<journal>.<anything>.checkpoint` pointing at this journal: one of
 another, a branch's named so, is passed over), or boots, replays the
 journal on (`Replay::from`, `Replay::until`),
-stops after that event, and from there serves as any environment
-does, journaling to `<journal>.<name>`: a branch of the recording there,
-then its own events (`Replay::record`, which points as far as the
-VM was given it: a recording can't go on from events its VM wasn't
-given), so it replays from the start and can be replayed `--at` in
-turn. At 0 it boots and replays nothing.
+stops after that event, and is kept there; each branch of it journals to
+`<journal>.<name>`: a branch of the recording there, then its own events
+(`Replay::record`, which points as far as the VM was given it: a
+recording can't go on from events its VM wasn't given), so it replays
+from the start and can be replayed `--at` in turn. At 0 it boots and
+replays nothing.
 `pbox exec --index <file>` reports the index after its command
 (the events the VM had been given when the kernel sent the command's
 exit code on CONTROL: `running.md`),
@@ -209,7 +209,7 @@ state ids either).
 `pbox journal FILE` (`journal::show` of `journal::read`) reads a journal without a VM: a
 line per thing a person recognizes, each at its index (the
 events before it, what `--at` takes, so `pbox replay FILE --at` that
-index starts just before it): stdin's inputs with their text (a live
+index is just before it): stdin's inputs with their text (a live
 environment's commands), a stdin with none yet (where a stop or a wait
 came), stdin's end ("stdin closed"), a DIAL's or LISTEN's result, and each run of
 reads on one dialed channel as one line (count, bytes, time). POLLs and

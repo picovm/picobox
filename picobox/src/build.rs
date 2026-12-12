@@ -424,8 +424,8 @@ pub fn replay(data: &Path, hex: &str) -> Result<(), Box<dyn Error>> {
 
 /// The layer of the RUN `journal` recorded, made again: the image it ran
 /// on put back in the store (`<line>.manifest` and `<line>.config` beside
-/// it), an environment replayed to journal index `at`, the end of its
-/// command (`env::replay`), its changes dumped; an error unless it is
+/// it), a snapshot replayed to journal index `at`, the end of its
+/// command (`env::replay`), branched, its changes dumped; an error unless it is
 /// `layer`, the build's.
 fn replay_run(
     data: &Path,
@@ -441,9 +441,13 @@ fn replay_run(
     let (header, _) = journal::parse(&journal::read(journal)?)?;
     let journal = journal.to_str().ok_or("a data directory not UTF-8")?;
     one_thread()?;
-    let env = env::replay(data, journal, at, None)?;
+    let snapshot = env::replay(data, journal, at)?;
+    let env = snapshot.branch();
+    let stopped = snapshot.stop();
+    let env = env?;
     let again = env.changes_then_stop(&header.image);
-    // The replay's own journal, a branch of the build's.
+    stopped?;
+    // The branch's own journal, a branch of the build's.
     let _ = fs::remove_file(format!("{journal}.{}", env.name()));
     let again = again?;
     if again.0 != layer {

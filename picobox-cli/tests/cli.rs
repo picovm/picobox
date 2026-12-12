@@ -1545,11 +1545,13 @@ fn branches_point_at_their_parents() {
     std::fs::remove_file(&journal).unwrap();
 }
 
-/// A checkpoint restored from its file (`pbox restore <file>`): the new
-/// environment has what the original had at the checkpoint, not what it
-/// did after; a file that isn't there is an error; and an
-/// unrecorded environment, or a snapshot, has no checkpoint, leaving no
-/// file.
+/// A checkpoint restored from its file (`pbox restore <file>`) is a
+/// snapshot, and a branch of it has what the original had at the
+/// checkpoint, not what it did after; branched twice, two environments in
+/// the same state (its next pid too), going on apart; `pbox branch
+/// <file>` is the two steps as one; a file that isn't there is an error;
+/// and an unrecorded environment, or its snapshot, has no checkpoint,
+/// leaving no file.
 #[test]
 fn restore_a_checkpoint() {
     let (tmp, pid) = (env!("CARGO_TARGET_TMPDIR"), std::process::id());
@@ -1560,20 +1562,33 @@ fn restore_a_checkpoint() {
     pbox(&["exec", name, "sh", "-c", "echo kept > /f"]);
     pbox(&["checkpoint", name, &file]);
     pbox(&["exec", name, "sh", "-c", "echo changed > /f"]);
-    let from_file = Stopping::start(&["restore", &file]);
-    let from_file: &str = &from_file;
+    let restored = Stopping::start(&["restore", &file]);
+    let ran = pbox_command().args(["exec", &restored, "true"]).output().unwrap();
+    assert!(String::from_utf8_lossy(&ran.stderr).contains("no such environment"));
+    let (from_file, again) =
+        (Stopping::start(&["branch", &restored]), Stopping::start(&["branch", &restored]));
+    let (from_file, again): (&str, &str) = (&from_file, &again);
+    let state = "cat /f; echo $$";
+    let kept = pbox(&["exec", from_file, "sh", "-c", state]);
+    assert!(kept.starts_with("kept\n"), "{kept}");
+    assert_eq!(pbox(&["exec", again, "sh", "-c", state]), kept);
+    pbox(&["exec", again, "sh", "-c", "echo again > /f"]);
     assert_eq!(pbox(&["exec", from_file, "cat", "/f"]), "kept\n");
     assert_eq!(pbox(&["exec", name, "cat", "/f"]), "changed\n");
+    let one_step = Stopping::start(&["branch", &file]);
+    assert_eq!(pbox(&["exec", &one_step, "sh", "-c", state]), kept);
+    let dropped = record(&one_step)["parent"]["name"].as_str().unwrap().to_owned();
+    assert!(!run_dir().join(format!("{dropped}.snap")).exists(), "the one step's snapshot left");
     std::fs::remove_file(&file).unwrap();
-    let snapshot = Stopping::start(&["snapshot", name]);
     let unrecorded = Stopping::start(&["run", "-d", &pinned("busybox")]);
+    let snapshot = Stopping::start(&["snapshot", &unrecorded]);
     for env in [&*snapshot, &*unrecorded] {
         let none = pbox_command().args(["checkpoint", env, &file]).output().unwrap();
         let why = String::from_utf8_lossy(&none.stderr);
         assert!(!none.status.success() && why.contains("recorded"), "{why}");
         assert!(!std::path::Path::new(&file).exists(), "a refused checkpoint left its file");
     }
-    for env in [name, from_file, &snapshot, &unrecorded] {
+    for env in [name, from_file, again, &one_step, &restored, &snapshot, &unrecorded] {
         pbox(&["stop", env]);
     }
     let gone = pbox_command().args(["restore", &file]).output().unwrap();
@@ -1588,6 +1603,64 @@ fn restore_a_checkpoint() {
         std::fs::remove_file(std::path::Path::new(&journal).with_file_name(file)).unwrap();
     }
     std::fs::remove_file(&journal).unwrap();
+}
+
+/// A snapshot's checkpoint (`pbox checkpoint <snapshot> <file>`) restores
+/// to the state the live environment's checkpoint taken at that point
+/// does: its files and its next pid, whatever the environment did after;
+/// and a branch of each records on from the environment's journal there.
+#[test]
+fn a_snapshots_checkpoint_is_its_environments() {
+    let (tmp, pid) = (env!("CARGO_TARGET_TMPDIR"), std::process::id());
+    let journal = format!("{tmp}/snapshotted-{pid}.pbox");
+    let (live, kept) = (format!("{tmp}/of-live-{pid}"), format!("{tmp}/of-snapshot-{pid}"));
+    let name = Stopping::start(&["run", "-d", "--journal", fresh(&journal), &pinned("busybox")]);
+    let name: &str = &name;
+    pbox(&["exec", name, "sh", "-c", "echo kept > /f"]);
+    let snapshot = Stopping::start(&["snapshot", name]);
+    pbox(&["checkpoint", name, fresh(&live)]);
+    // The checkpoint's own snapshot, stopped: ours is the one left of it.
+    let records = std::fs::read_dir(run_dir()).unwrap().map(|e| e.unwrap().path());
+    let records = records.filter(|path| path.extension() == Some("json".as_ref()));
+    let copies = records.filter_map(|path| {
+        let record: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+        (record["parent"]["name"] == name).then(|| record["name"].as_str().unwrap().to_owned())
+    });
+    assert_eq!(copies.collect::<Vec<_>>(), std::slice::from_ref(&snapshot.0));
+    pbox(&["exec", name, "sh", "-c", "echo changed > /f"]);
+    pbox(&["checkpoint", &snapshot, fresh(&kept)]);
+    let state = |file: &str| {
+        let branch = Stopping::start(&["branch", file]);
+        let state = pbox(&["exec", &branch, "sh", "-c", "cat /f; echo $$"]);
+        pbox(&["stop", &branch]);
+        let replayed = pbox(&["replay", &format!("{journal}.{}", &*branch)]);
+        assert!(replayed.contains("kept") && !replayed.contains("changed"), "{replayed}");
+        state
+    };
+    let from_live = state(&live);
+    assert!(from_live.starts_with("kept\n"), "{from_live}");
+    assert_eq!(state(&kept), from_live);
+    for env in [name, &snapshot] {
+        pbox(&["stop", env]);
+    }
+    for file in branches_of(&journal) {
+        std::fs::remove_file(std::path::Path::new(&journal).with_file_name(file)).unwrap();
+    }
+    for file in [journal, live, kept] {
+        std::fs::remove_file(file).unwrap();
+    }
+}
+
+/// The data directory's `run/`, where the records and API sockets are.
+fn run_dir() -> std::path::PathBuf {
+    picobox::store::data_dir().join("run")
+}
+
+/// The record of environment or snapshot `name` (read, not listed: a
+/// list sweeps).
+fn record(name: &str) -> serde_json::Value {
+    let file = run_dir().join(format!("{name}.json"));
+    serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap()
 }
 
 /// `path`, a journal to record, with what an earlier run of the tests
@@ -1624,9 +1697,9 @@ fn branches_of(journal: &str) -> Vec<std::ffi::OsString> {
     branches
 }
 
-/// A recorded environment replayed to an index and gone on live (`pbox
-/// replay <journal> --at <index>`): after the first of two commands, the
-/// copy has what that one left and goes on apart, and its journal replays
+/// A recorded environment replayed to an index (`pbox replay <journal>
+/// --at <index>`), a snapshot, and branched: after the first of two
+/// commands, the copy has what that one left and goes on apart, and its journal replays
 /// the recording's first command and its own, and goes on live in turn; the
 /// index `pbox exec --index` reports is the events before the server's
 /// next read of its stdin, the copy's counted on from the recording's; at
@@ -1653,7 +1726,8 @@ fn replay_a_recording_at() {
     let next = shown.lines().find(|l| l.split_whitespace().next() == Some(&one[..]));
     let next: Vec<&str> = next.unwrap().split_whitespace().collect();
     assert_eq!(next[2..6], ["RECV", "on", "0", "-11"], "{one}: {shown}");
-    let branch = Stopping::start(&["replay", &journal, "--at", &one]);
+    let at_one = Stopping::start(&["replay", &journal, "--at", &one]);
+    let branch = Stopping::start(&["branch", &at_one]);
     let branch: &str = &branch;
     let branched = format!("{journal}.{branch}");
     assert_eq!(pbox(&["exec", branch, "cat", "/f"]), "one\n");
@@ -1667,12 +1741,12 @@ fn replay_a_recording_at() {
     assert!(replayed.contains("one\n") && replayed.contains("one\nthree\n"), "{replayed}");
     assert!(!replayed.contains("two"), "{replayed}");
     // The copy's journal counts its events on from the recording's.
-    let again = Stopping::start(&["replay", &branched, "--at", &three]);
+    let again = Stopping::start(&["branch", &branched, "--at", &three]);
     let again: &str = &again;
     assert_eq!(pbox(&["exec", again, "cat", "/f"]), "one\nthree\n");
     pbox(&["stop", again]);
 
-    let start = Stopping::start(&["replay", &journal, "--at", "0"]);
+    let start = Stopping::start(&["branch", &journal, "--at", "0"]);
     let start: &str = &start;
     assert_eq!(pbox(&["exec", start, "sh", "-c", "test -e /f || echo none"]), "none\n");
     pbox(&["stop", start]);
@@ -1723,7 +1797,7 @@ fn a_journal_is_never_recorded_over() {
     let why = String::from_utf8_lossy(&over.stderr);
     assert!(!over.status.success() && why.contains("exists"), "{why}");
     pbox(&["run", "--journal", &again, &pinned("busybox"), "echo", "two"]);
-    let branch = Stopping::start(&["restore", &checkpoint]);
+    let branch = Stopping::start(&["branch", &checkpoint]);
     let branch: &str = &branch;
     assert_eq!(pbox(&["exec", branch, "cat", "/f"]), "one\n");
     pbox(&["stop", branch]);
@@ -1753,7 +1827,7 @@ fn replay_at_a_checkpoint() {
     pbox(&["exec", id, "sh", "-c", "echo two >> /f"]);
     let two = index(&journal).to_string();
     pbox(&["stop", id]);
-    let branch = Stopping::start(&["restore", &checkpoint]);
+    let branch = Stopping::start(&["branch", &checkpoint]);
     let branch: &str = &branch;
     let three = pbox(&["exec", branch, "sh", "-c", "echo three >> /f; cat /f"]);
     pbox(&["stop", branch]);
@@ -1765,7 +1839,8 @@ fn replay_at_a_checkpoint() {
     let outputs: String =
         replayed.lines().filter(|l| !l.ends_with(" 0")).map(|l| l.to_owned() + "\n").collect();
     assert_eq!(outputs, one + &three, "{replayed}");
-    let at = Stopping::start(&["replay", &journal, "--at", &two]);
+    let at_two = Stopping::start(&["replay", &journal, "--at", &two]);
+    let at = Stopping::start(&["branch", &at_two]);
     let at: &str = &at;
     assert_eq!(pbox(&["exec", at, "cat", "/f"]), "one\ntwo\n");
     pbox(&["stop", at]);
@@ -1784,7 +1859,7 @@ fn replay_at_a_checkpoint() {
     let mut other = bytes[..bytes.len() - 16].to_vec();
     other[header - 8 - 2] ^= 1;
     std::fs::write(&checkpoint, other).unwrap();
-    let booted = Stopping::start(&["replay", &journal, "--at", &two]);
+    let booted = Stopping::start(&["branch", &journal, "--at", &two]);
     assert_eq!(pbox(&["exec", &booted, "cat", "/f"]), "one\ntwo\n");
     pbox(&["stop", &booted]);
     let start = Stopping::start(&["replay", &journal, "--at", "0"]);

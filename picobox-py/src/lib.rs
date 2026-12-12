@@ -50,7 +50,8 @@ struct Env {
     server: Mutex<Option<Child>>,
 }
 
-/// A stopped copy of an environment: it starts environments in its state.
+/// A state held read-only in memory (an environment's, a checkpoint's, or
+/// a recording's): it starts environments in its state.
 #[pyclass(frozen, module = "picobox")]
 struct Snapshot {
     snapshot: env::Snapshot,
@@ -159,7 +160,7 @@ impl Env {
     /// The environment's checkpoint, to the new file `path`, which
     /// `restore` starts from (a recorded environment's).
     fn checkpoint(&self, py: Python<'_>, path: PathBuf) -> PyResult<()> {
-        py.detach(|| self.env.checkpoint_to(&path)).map_err(ended)
+        py.detach(|| self.env.checkpoint(&path)).map_err(ended)
     }
 
     /// End the environment, its command with it.
@@ -223,6 +224,12 @@ impl Snapshot {
         Ok(Env::of(py.detach(|| self.snapshot.branch()).map_err(ended)?))
     }
 
+    /// The snapshot's checkpoint, to the new file `path` (a recorded
+    /// environment's), which `restore` makes a snapshot of again.
+    fn checkpoint(&self, py: Python<'_>, path: PathBuf) -> PyResult<()> {
+        py.detach(|| self.snapshot.checkpoint(&path)).map_err(ended)
+    }
+
     /// End the snapshot, freeing its memory.
     fn drop(&self, py: Python<'_>) -> PyResult<()> {
         py.detach(|| self.snapshot.stop()).map_err(ended)
@@ -283,22 +290,33 @@ fn run(
     started(py, &["run", "-d"], rest, detach, limit(timeout)?)
 }
 
-/// A new environment from the checkpoint at `path` (`Env.checkpoint`), as
-/// `pbox restore <file>`; it ends with this process unless `detach`.
+/// A snapshot of the checkpoint at `path` (`Env.checkpoint`), as `pbox
+/// restore <file>`; it stays until dropped.
 #[pyfunction]
-#[pyo3(signature = (path, *, detach=false))]
-fn restore(py: Python<'_>, path: PathBuf, detach: bool) -> PyResult<Env> {
-    started(py, &["restore"], vec![path.to_string_lossy().into_owned()], detach, None)
+fn restore(py: Python<'_>, path: PathBuf) -> PyResult<Snapshot> {
+    kept(py, &["restore".into(), path.into_os_string()])
 }
 
-/// The recorded environment of `journal` as it was at index `at` (a
-/// command's `index`), as `pbox replay <journal> --at`; it ends with
-/// this process unless `detach`.
+/// A snapshot of the recorded environment of `journal` as it was at index
+/// `at` (a command's `index`), as `pbox replay <journal> --at`; it stays
+/// until dropped.
 #[pyfunction]
-#[pyo3(signature = (journal, at, *, detach=false))]
-fn replay(py: Python<'_>, journal: PathBuf, at: u64, detach: bool) -> PyResult<Env> {
-    let journal = journal.to_string_lossy().into_owned();
-    started(py, &["replay"], vec![journal, "--at".into(), at.to_string()], detach, None)
+fn replay(py: Python<'_>, journal: PathBuf, at: u64) -> PyResult<Snapshot> {
+    kept(py, &["replay".into(), journal.into_os_string(), "--at".into(), at.to_string().into()])
+}
+
+/// The snapshot `pbox <args>` makes, its name printed once it is up.
+fn kept(py: Python<'_>, args: &[std::ffi::OsString]) -> PyResult<Snapshot> {
+    let pbox = pbox(py)?;
+    py.detach(|| {
+        let made = Command::new(&pbox).args(args).stdin(Stdio::null()).output()?;
+        if !made.status.success() {
+            return Err(Error::new_err(String::from_utf8_lossy(&made.stderr).trim().to_owned()));
+        }
+        let name = String::from_utf8_lossy(&made.stdout);
+        let snapshot = env::Snapshot::open(&picobox::store::data_dir(), name.trim());
+        Ok(Snapshot { snapshot: snapshot.map_err(ended)? })
+    })
 }
 
 /// The environment `pbox <subcommand> <rest>` starts (`run -d` or

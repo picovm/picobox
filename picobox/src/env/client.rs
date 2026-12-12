@@ -21,9 +21,11 @@ pub struct Env {
     pub socket: PathBuf,
 }
 
-/// A snapshot of a live environment (`Env::snapshot`): it runs nothing,
-/// and makes environments in its state (`branch`) until it is stopped.
-/// Its API socket is `<name>.snap`.
+/// A state held read-only, at a point in time, copy-on-write, in memory:
+/// a live environment's (`Env::snapshot`), a checkpoint's (`restore`), or
+/// a recording's (`replay`). It runs nothing, and makes environments in
+/// its state (`branch`) and checkpoints of it until it is stopped. Its
+/// API socket is `<name>.snap`.
 pub struct Snapshot {
     pub socket: PathBuf,
 }
@@ -90,50 +92,20 @@ impl Env {
     }
 
     /// A snapshot of the environment, which makes environments in this
-    /// state: it can be branched or stopped, and runs no command.
+    /// state: it can be branched, checkpointed, or stopped, and runs no
+    /// command.
     pub fn snapshot(&self) -> io::Result<Snapshot> {
         Ok(Snapshot { socket: copy_of(&self.socket, Ask::Snapshot)? })
     }
 
-    /// Write the environment's state, between commands (it goes on once
-    /// the state is read), to `out` as a checkpoint (`checkpoint`); one
-    /// that doesn't end in `checkpoint::END` was cut short (the writer
-    /// failed, or was killed) or refused (an unrecorded environment's).
-    pub fn checkpoint(&self, out: &mut dyn Write) -> io::Result<()> {
-        let mut s = ask(&self.socket, Ask::Checkpoint)?;
-        let mut buf = vec![0; 1 << 16];
-        let mut tail: Vec<u8> = Vec::new(); // the stream's last bytes
-        loop {
-            let n = s.read(&mut buf)?;
-            if n == 0 {
-                break;
-            }
-            out.write_all(&buf[..n])?;
-            tail.extend(&buf[..n]);
-            tail.drain(..tail.len().saturating_sub(checkpoint::END.len()));
-        }
-        if tail != checkpoint::END {
-            let why = "the checkpoint failed (only a recorded environment has one)";
-            return Err(io::Error::other(why));
-        }
-        out.flush()
-    }
-
-    /// `checkpoint` to `file`, a new one as a journal is (it may be one):
-    /// `pbox checkpoint`'s. A file left by a failure is removed. One there
-    /// already is an error of kind Other (not AlreadyExists, which the
-    /// binding would raise as FileExistsError, not picobox.Error).
-    pub fn checkpoint_to(&self, file: &Path) -> io::Result<()> {
-        if file.exists() {
-            let exists =
-                format!("{} exists: a checkpoint is written to a new name", file.display());
-            return Err(io::Error::other(exists));
-        }
-        let written = self.checkpoint(&mut private_file(file)?);
-        if written.is_err() {
-            let _ = fs::remove_file(file);
-        }
-        written
+    /// The environment's state, between commands, as a checkpoint in
+    /// `file`: its snapshot's (`Snapshot::checkpoint`), the snapshot then
+    /// stopped.
+    pub fn checkpoint(&self, file: &Path) -> io::Result<()> {
+        let snapshot = self.snapshot()?;
+        let written = snapshot.checkpoint(file);
+        let stopped = snapshot.stop();
+        written.and(stopped)
     }
 
     /// End the environment (`stop`).
@@ -155,6 +127,47 @@ impl Snapshot {
     /// A new environment in the snapshot's state.
     pub fn branch(&self) -> io::Result<Env> {
         branch(&self.socket)
+    }
+
+    /// The snapshot as a checkpoint (`checkpoint`) in `file`, a new one as
+    /// a journal is (it may be one): `pbox checkpoint`'s. A file left by a
+    /// failure is removed. One there already is an error of kind Other
+    /// (not AlreadyExists, which the binding would raise as
+    /// FileExistsError, not picobox.Error).
+    pub fn checkpoint(&self, file: &Path) -> io::Result<()> {
+        if file.exists() {
+            let exists =
+                format!("{} exists: a checkpoint is written to a new name", file.display());
+            return Err(io::Error::other(exists));
+        }
+        let written = self.write_checkpoint(&mut private_file(file)?);
+        if written.is_err() {
+            let _ = fs::remove_file(file);
+        }
+        written
+    }
+
+    /// The checkpoint, to `out`; one that doesn't end in `checkpoint::END`
+    /// was cut short (the writer failed, or was killed) or refused (an
+    /// unrecorded environment's).
+    fn write_checkpoint(&self, out: &mut dyn Write) -> io::Result<()> {
+        let mut s = ask(&self.socket, Ask::Checkpoint)?;
+        let mut buf = vec![0; 1 << 16];
+        let mut tail: Vec<u8> = Vec::new(); // the stream's last bytes
+        loop {
+            let n = s.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            out.write_all(&buf[..n])?;
+            tail.extend(&buf[..n]);
+            tail.drain(..tail.len().saturating_sub(checkpoint::END.len()));
+        }
+        if tail != checkpoint::END {
+            let why = "the checkpoint failed (only a recorded environment has one)";
+            return Err(io::Error::other(why));
+        }
+        out.flush()
     }
 
     /// End the snapshot, freeing its memory (`stop`).

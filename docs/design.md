@@ -271,23 +271,32 @@ but branches new environments in its state; to take back a step that
 failed or never ends, the snapshot taken before it is branched and the
 environment stopped (a new name: there is no restore in place). (A
 snapshot in a file system's sense: read-only, point in time,
-copy-on-write; not Firecracker's, which is written to files, our
-checkpoint.) And because a
+copy-on-write, in memory; not Firecracker's, which is written to files,
+our checkpoint.) And because a
 run is a function of its image and its journal, a recorded environment
-goes on from any event after the fact, even once it is gone: `pbox
-replay <journal> --at <index>` replays its events up to the index and goes on live,
-mid-command or between commands (`journals.md`). So a state is held in four forms: **live**, an
+is had again at any event after the fact, even once it is gone: `pbox
+replay <journal> --at <index>` replays its events up to the index,
+mid-command or between commands (`journals.md`), to a snapshot there. So a state is held in four forms: **live**, an
 environment running in its VM; a **snapshot**, its guest memory and vCPU
 kept in a process with no VM (fast, gone with that process); a
 **checkpoint**, a recorded environment's snapshot written out to a file,
 its memory's own pages and the vCPU but not the image or the journal
 (it outlives the host and moves to another machine, which maps the
 image from its own store, `running.md`); and a **recording**, a
-journal and an index in it (any event, at the cost of replaying to it). A verb
-names each source a live environment is made from: `pbox branch` of a
-live one or a snapshot, `pbox restore` of a checkpoint, `pbox replay
---at` of a recording; `pbox snapshot` makes a snapshot, `pbox
-checkpoint` a checkpoint, and `--journal` a recording. Snapshots
+journal and an index in it (any event, at the cost of replaying to it).
+The snapshot is the hub (2026-11-16: snapshot
+means something read only and point in time and copy on write and
+such"): every other form converts to or from it, and only a branch runs
+one. `pbox snapshot` takes a live environment to a snapshot, `pbox
+branch` a snapshot to a live environment, `pbox checkpoint` a snapshot to
+bytes, `pbox restore` bytes to a snapshot, and `pbox replay --at` a
+journal's first events to a snapshot; given a live environment, `branch`
+copies it (a fork of it) and `checkpoint` writes its snapshot's, the
+snapshot then stopped; and given a
+checkpoint or `<journal> --at <index>`, `branch` restores or replays to
+a snapshot, branches it, and stops it, the two steps as one. So a
+restored or replayed state is branched as often as wanted, restored or
+replayed once. Snapshots
 are a cache over replay, and so is a checkpoint while the journal that
 reached it is kept; a journal starts at boot and replays from there. A
 branch's journal copies nothing: it points at its parent's and where it
@@ -299,13 +308,15 @@ given the same command produce the same result, so differences come
 from the actions, not from noise.
 
 The concepts in pairs, a form kept and its use, and where each is in
-the code (a later change proposes that every form convert through the snapshot):
+the code; restore and replay each give back a snapshot: the one a
+checkpoint was written from, or the state a recording passed at the
+index:
 
 | Pair | Keep | Use | Host (`picobox/src/env/`) | VMM |
 |---|---|---|---|---|
-| snapshot & branch | `pbox snapshot` | `pbox branch` | `Env::snapshot` → `Snapshot`; `Snapshot::branch`, `Env::branch` → `Env` | `Vm::save`, `Vm::freeze` → `Frozen`; a branch forks, then `Frozen::resume` |
-| checkpoint & restore | `pbox checkpoint` (a live environment's only) | `pbox restore` → a live `Env` | `Env::checkpoint`; `start::restore` | the same `Frozen`, written and read |
-| record & replay | every run (`--journal` keeps it) | `pbox replay <journal> --at <index>` → a live `Env` | `journal::Record`; `journal::Replay`, `start::replay` | none |
+| snapshot & branch | `pbox snapshot`: a live environment → a snapshot | `pbox branch`: a snapshot (or a live environment, a checkpoint, a journal `--at`) → a live environment | `Env::snapshot` → `Snapshot`; `Snapshot::branch`, `Env::branch` → `Env` | `Vm::save`, `Vm::freeze` → `Frozen`; a branch forks, then `Frozen::resume` |
+| checkpoint & restore | `pbox checkpoint`: a snapshot (or a live environment) → bytes | `pbox restore`: bytes → a snapshot | `Snapshot::checkpoint`, `Env::checkpoint`; `start::restore` → `Snapshot` | the same `Frozen`, written and read |
+| record & replay | every run (`--journal` keeps it) | `pbox replay <journal> --at <index>`: a journal's first events → a snapshot | `journal::Record`; `journal::Replay`, `start::replay` → `Snapshot` | none |
 
 A branch is a fork of the VMM's process and then a resume, so the VMM's
 word is resume and the host's is branch (one word a layer).

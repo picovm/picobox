@@ -19,9 +19,9 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::process;
 
-/// What paused the VM (`Server::paused_by`): the asks a forked child
-/// answers (`respond`).
-#[derive(PartialEq)]
+/// The asks a forked child answers (`respond`): an environment's, which
+/// paused its VM (`Server::paused_by`), a branch or a snapshot; a
+/// snapshot's, a branch or a checkpoint.
 enum Pause {
     Branch,
     Snapshot,
@@ -47,8 +47,8 @@ pub struct Server {
     /// The client that asked to stop, told `Stopped` once the journal is
     /// whole.
     stopper: Option<UnixStream>,
-    /// What paused the VM, a branch, snapshot, or checkpoint, and the
-    /// client that asked, answered by the copy.
+    /// What paused the VM, a branch or a snapshot, and the client that
+    /// asked, answered by the copy.
     paused_by: Option<(Pause, UnixStream)>,
     /// The kernel's console, with `--console`: `<name>.console` beside the API socket.
     console: Option<File>,
@@ -182,8 +182,8 @@ impl Server {
                 }
                 Some(Ask::Branch) => Pause::Branch,
                 Some(Ask::Snapshot) => Pause::Snapshot,
-                Some(Ask::Checkpoint) => Pause::Checkpoint,
-                None => continue,
+                // A snapshot's alone (`Env::checkpoint` snapshots first).
+                Some(Ask::Checkpoint) | None => continue,
             };
             return Ok(Some(self.pause(pause, client)));
         }
@@ -372,10 +372,8 @@ pub fn serve(mut vm: Vm, mut host: Served, journal: Option<String>) -> Result<()
         // unanswered, hears so, and the environment goes on.
         let Ok(state) = vm.save() else { continue };
         // Both copies give back their free memory at once, dropping it
-        // (`AfterBranch`); a checkpoint's child writes it out and exits.
-        if pause != Pause::Checkpoint {
-            host.host().after_branch = AfterBranch::Cut;
-        }
+        // (`AfterBranch`).
+        host.host().after_branch = AfterBranch::Cut;
         // SAFETY: the server is one thread, so the child has every lock and
         // allocator state as it was.
         if unsafe { libc::fork() } == 0 {
@@ -394,10 +392,10 @@ pub fn serve(mut vm: Vm, mut host: Served, journal: Option<String>) -> Result<()
     Ok(())
 }
 
-/// A paused VM's forked child: answers `pause` (a copy, a snapshot, or
-/// a checkpoint, which only a recorded environment has: unanswered, the
-/// client fails) and exits, never returning into the parent's code
-/// with its socket to remove. `from`: the journal (if any), which `host`
+/// A paused VM's or a snapshot's forked child: answers `pause` (a copy, a
+/// snapshot, or a checkpoint, which only a recorded environment's
+/// snapshot has: unanswered, the client fails) and exits, never
+/// returning into the parent's code with its socket to remove. `from`: the journal (if any), which `host`
 /// has recorded up to the pause.
 fn respond(
     pause: Pause,
@@ -486,14 +484,8 @@ fn own(
     Ok(journal)
 }
 
-/// A snapshot's process: it holds `snapshot` (guest RAM and the disk,
-/// shared copy-on-write with the environment, and no KVM VM) and serves
-/// `<name>.snap` beside the environment's API socket: `b` makes a new
-/// environment from it, and `s` ends it. Each copy resumes in a child, so
-/// the snapshot stays for the next. It has no journal: `from`
-/// is the environment's, `host` its recording as far as the snapshot,
-/// and each copy's is a branch of it there (`own`), so a snapshot costs
-/// the same whatever the journal's size.
+/// A snapshot of an environment (`pbox snapshot`), in its forked child:
+/// it serves `<name>.snap` beside the environment's API socket (`hold`).
 fn keep(
     snapshot: picobox_vmm::Frozen,
     mut host: Served,
@@ -502,6 +494,26 @@ fn keep(
 ) -> Result<(), Box<dyn Error>> {
     let (path, parent) = disown(&mut host, "snap")?;
     own(&mut host, None, path, client, parent)?;
+    hold(snapshot, host, from)
+}
+
+/// A snapshot's process: it holds `snapshot` (guest RAM and the disk,
+/// shared copy-on-write with the environment if it is one's, and no KVM
+/// VM) and serves its API socket, `host`'s: `b` makes a new environment
+/// from it, `c` writes its checkpoint, and `s` ends it, each but the last
+/// in a child, so the snapshot stays for the next. It has no journal:
+/// `from` is the environment's, `host` its recording as far as the
+/// snapshot, and each copy's is a branch of it there (`own`), so a
+/// snapshot costs the same whatever the journal's size.
+pub(super) fn hold(
+    snapshot: picobox_vmm::Frozen,
+    mut host: Served,
+    from: Option<String>,
+) -> Result<(), Box<dyn Error>> {
+    // As `serve`'s (a restore's or a replay's snapshot never ran it).
+    // SAFETY: SIG_IGN, no handler to run.
+    unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
+    host.host().after_branch = AfterBranch::Cut;
     loop {
         let server = &host.host().source;
         if !readable(server.wait.as_raw_fd(), -1) {
@@ -519,14 +531,9 @@ fn keep(
         let Ok((kind, _)) = read_message(&mut client) else {
             continue; // a client gone: the snapshot stays for the next
         };
-        match Ask::from(kind) {
-            Some(Ask::Branch) => {
-                // The child answers (or fails to fork: nothing).
-                // SAFETY: as `serve`'s fork.
-                if unsafe { libc::fork() } == 0 {
-                    respond(Pause::Branch, snapshot, host, from, client)
-                }
-            }
+        let pause = match Ask::from(kind) {
+            Some(Ask::Branch) => Pause::Branch,
+            Some(Ask::Checkpoint) => Pause::Checkpoint,
             Some(Ask::Stop) => {
                 let _ = client.write_all(&message(Reply::Taken as u8, &[]));
                 // Our memory freed and socket removed before `client` is
@@ -536,7 +543,12 @@ fn keep(
                 let _ = client.write_all(&message(Reply::Stopped as u8, &[]));
                 return Ok(());
             }
-            _ => {}
+            _ => continue,
+        };
+        // The child answers (or fails to fork: nothing).
+        // SAFETY: as `serve`'s fork.
+        if unsafe { libc::fork() } == 0 {
+            respond(pause, snapshot, host, from, client)
         }
     }
 }

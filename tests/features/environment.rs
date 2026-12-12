@@ -5,7 +5,7 @@
 
 use picobox::Run;
 use picobox::checkpoint;
-use picobox::env::{Env, Server};
+use picobox::env::{Env, Server, Snapshot};
 use picobox::journal::{Header, Record};
 use picobox::oci::DEFAULT_PATH;
 use picobox_tests::{image, reference, test_run};
@@ -481,7 +481,7 @@ fn checkpoints() {
         </dev/null >/tmp/out 2>&1 &";
     assert_eq!(run(env, "", &["sh", "-c", setup]), out("", 0));
     let file = served.dir.join("checkpoint");
-    env.checkpoint(&mut File::create(&file).unwrap()).unwrap();
+    env.checkpoint(&file).unwrap();
     let steps = [
         "cat /tmp/f; tail -1 /etc/passwd",
         "echo a > /tmp/p; sleep 1; echo b > /tmp/p; sleep 1; cat /tmp/out",
@@ -523,7 +523,7 @@ fn a_failed_branch_leaves_no_journal() {
 }
 
 /// A checkpoint cut short (its writer failed, or was killed) fails, though
-/// bytes came: it lacks the stream's end.
+/// bytes came: it lacks the stream's end; its file is removed.
 #[test]
 fn a_checkpoint_cut_short_fails() {
     let dir = PathBuf::from(format!("/tmp/pbox-env-{}-cut", process::id()));
@@ -535,8 +535,10 @@ fn a_checkpoint_cut_short_fails() {
         client.read_to_end(&mut Vec::new()).unwrap();
         client.write_all(&checkpoint::END[..8]).unwrap(); // all but the end's last half
     });
-    let err = Env { socket }.checkpoint(&mut Vec::new()).unwrap_err();
+    let file = dir.join("checkpoint");
+    let err = Snapshot { socket }.checkpoint(&file).unwrap_err();
     assert!(err.to_string().contains("the checkpoint failed"), "{err}");
+    assert!(!file.exists(), "a failed checkpoint left its file");
     writer.join().unwrap();
     fs::remove_dir_all(&dir).unwrap();
 }

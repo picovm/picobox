@@ -62,16 +62,26 @@ try:
     raise AssertionError("a checkpoint written over")
 except picobox.Error as e:
     assert "exists" in str(e), e
-with picobox.restore(checkpoint) as restored:
-    assert restored.exec(["test", "-f", "/made"]).exit_code == 1
+restored = picobox.restore(checkpoint)
+with restored.start() as branched:
+    assert branched.exec(["test", "-f", "/made"]).exit_code == 1
+again = os.path.join(dir, "again")
+restored.checkpoint(again)
+restored.drop()
+restored = picobox.restore(again)
+with restored.start() as branched:
+    assert branched.exec(["test", "-f", "/made"]).exit_code == 1
+restored.drop()
 r = env.exec(["sh", "-c", forged])
 assert (r.stdout, r.exit_code) == (b"/pbox-init 0\n", 4), r
 env.stop()
 
 # Back to the end of `cat` (before /made) and of `touch`.
 for index, made in [(at[0], 1), (at[1], 0)]:
-    with picobox.replay(journal, at=index) as back:
+    snapshot = picobox.replay(journal, at=index)
+    with snapshot.start() as back:
         assert back.exec(["test", "-f", "/made"]).exit_code == made, index
+    snapshot.drop()
 
 with picobox.run(image) as env:
     try:

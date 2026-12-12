@@ -1,9 +1,10 @@
-//! Starting an environment: booted, replayed to a point of its journal,
-//! or restored from a checkpoint, in a process of its own.
+//! Starting an environment, booted, in a process of its own; and a
+//! snapshot of one, replayed to a point of its journal or restored from
+//! a checkpoint.
 
-use super::client::Env;
+use super::client::{Env, Snapshot};
 use super::list::{listed, published, unpublish};
-use super::server::{Served, Server, serve};
+use super::server::{Served, Server, hold, serve};
 use crate::checkpoint;
 use crate::journal::{self, Header, Record, Replay};
 use crate::oci;
@@ -132,23 +133,16 @@ pub fn start(
     opts: &Options,
 ) -> Result<Env, Box<dyn Error>> {
     header.run.serve = true;
-    detach(data, image, &header, opts, Start::Boot { reference })
+    detach(data, reference, image, &header, opts)
 }
 
-/// `pbox replay <journal> --at <index>`: the recorded environment as it was
-/// after its first n events (an index: `journal::events`), whatever the
-/// guest was doing, live: a new environment's VM starts from the nearest
-/// checkpoint of the journal at or before there (a file beside it named
-/// `<journal>.<anything>.checkpoint` pointing at this journal), or
-/// boots, replays the journal on to there, then serves as `start`'s do,
-/// journaling to `<journal>.<name>`, a branch of the recording there (a
-/// fork, as `start`'s).
-pub fn replay(
-    data: &Path,
-    file: &str,
-    n: usize,
-    end_with: Option<u32>,
-) -> Result<Env, Box<dyn Error>> {
+/// `pbox replay <journal> --at <index>`: a snapshot of the recorded
+/// environment as it was after its first n events (an index:
+/// `journal::events`), whatever the guest was doing (`snapshot_at`): from the
+/// nearest checkpoint of the journal at or before there (a file beside it
+/// named `<journal>.<anything>.checkpoint` pointing at this journal),
+/// or a boot, the journal replayed on to there.
+pub fn replay(data: &Path, file: &str, n: usize) -> Result<Snapshot, Box<dyn Error>> {
     let journal = journal::read(file.as_ref())?;
     let (header, _) = journal::parse(&journal)?;
     let image = store::layers(data, &header.image)?;
@@ -176,13 +170,10 @@ pub fn replay(
         }
     }
     let state = match nearest {
-        Some((mut input, at)) => {
-            Some((Box::new(checkpoint::read(&mut input, &header, &image)?), at))
-        }
+        Some((mut input, at)) => Some((checkpoint::read(&mut input, &header, &image)?, at)),
         None => None,
     };
-    let start = Start::Replay { file, journal: &journal, n, state };
-    detach(data, &image, &header, &Options { end_with, ..Options::default() }, start)
+    snapshot_at(data, &image, &header, &full(file)?, &journal, n, state)
 }
 
 /// `path` in full: an environment's journal is named so, as a checkpoint
@@ -191,46 +182,79 @@ fn full(path: &str) -> io::Result<String> {
     Ok(std::path::absolute(path)?.to_string_lossy().into_owned())
 }
 
-/// `pbox restore <file>`: a new environment from the checkpoint `file`, in
-/// the image it names (which must be in the store: it names only the
-/// digest), recorded on from the checkpoint's journal, a branch of it
-/// there in `<journal>.<name>`; a fork, as `start`'s.
-pub fn restore(data: &Path, file: &str, end_with: Option<u32>) -> Result<Env, Box<dyn Error>> {
+/// `pbox restore <file>`: a snapshot of the checkpoint `file`'s state
+/// (`snapshot_at`), in the image it names (which must be in the store: it names
+/// only the digest), at the end of the journal the checkpoint points at
+pub fn restore(data: &Path, file: &str) -> Result<Snapshot, Box<dyn Error>> {
     let mut input = BufReader::new(File::open(file).map_err(|e| format!("{file}: {e}"))?);
     let (header, parent) = checkpoint::header(&mut input)?;
     let image = store::layers(data, &header.image)
         .map_err(|e| format!("image sha256:{} (pbox pull it): {e}", header.image))?;
-    let state = Box::new(checkpoint::read(&mut input, &header, &image)?);
+    let state = checkpoint::read(&mut input, &header, &image)?;
     let journal = parent.journal(Path::new("/"), &mut Vec::new())?; // named in full
     let n = journal::events(journal::parse(&journal)?.1);
-    let start = Start::Replay { file: &parent.name, journal: &journal, n, state: Some((state, n)) };
-    detach(data, &image, &header, &Options { end_with, ..Options::default() }, start)
+    snapshot_at(data, &image, &header, &parent.name, &journal, n, Some((state, n)))
 }
 
-/// How `detach`'s VM begins: booted (`start`, of the image `reference`);
-/// or a journal (its file and bytes, as `journal::read` gives them)
-/// replayed to index `n`, from a boot or from a checkpoint's
-/// `state` at its index, and recorded on in `<file>.<name>`, a branch of
-/// it there (`replay`, and `restore` with nothing to replay).
-enum Start<'a> {
-    Boot { reference: &'a str },
-    Replay { file: &'a str, journal: &'a [u8], n: usize, state: Option<(Box<Frozen>, usize)> },
-}
-
-/// A child process boots the VM (or replays to `start`'s point) and serves
-/// the environment (`serve`); the environment once it is up. The child
-/// lets go of our stdout and stderr at once: a harness reads them until
-/// they close.
-fn detach(
+/// A snapshot of the recorded environment whose journal is `journal` (its
+/// bytes, as `journal::read` gives them; `file`, its full path) after its
+/// first `n` events: `state` at its index (or a boot), the journal
+/// replayed on to `n`. A forked process keeps it (`hold`), as `pbox
+/// snapshot`'s does, and each branch of it journals to `<file>.<name>`, a
+/// branch of the journal there; it opens none itself.
+fn snapshot_at(
     data: &Path,
     image: &[Layer],
     header: &Header,
-    opts: &Options,
-    start: Start,
-) -> Result<Env, Box<dyn Error>> {
+    file: &str,
+    journal: &[u8],
+    n: usize,
+    state: Option<(Frozen, usize)>,
+) -> Result<Snapshot, Box<dyn Error>> {
     if !header.run.serve {
         return Err("not a live environment's journal".into());
     }
+    let dir = data.join("run");
+    fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("{}.snap", random_hex(6)?));
+    let ready = || -> Result<(Frozen, Served), Box<dyn Error>> {
+        close_inherited()?;
+        // Its image by its digest, all a journal or checkpoint names, and
+        // no parent: neither names an environment.
+        let image_named = format!("sha256:{}", header.image);
+        let listener = published(&path, &image_named, None)?;
+        let mut kept = Live::new(Server::new(listener, path.clone(), None, None, image_named)?);
+        kept.source.at = n as u64; // its responses so far, replayed
+        let (mut vm, at) = match state {
+            Some((state, at)) => (state.resume()?, at),
+            None => (crate::boot(image, &header.run, false)?, 0),
+        };
+        let mut replay = Replay::new(Quiet, journal)?.from(at)?.until(n);
+        if n > at {
+            match crate::run(&mut vm, &mut replay) {
+                Ok(Ran::Stopped) => {}
+                Ok(_) => return Err(format!("the journal has no event {n}").into()),
+                Err(e) => return Err(format!("replaying to event {n}: {e}").into()),
+            }
+        }
+        let cpu = vm.save()?;
+        let frozen = vm.freeze(cpu);
+        // Its branches' recordings go on from what its VM was given.
+        Ok((frozen, replay.record(kept, self::journal(None)?, file)?))
+    };
+    forked(ready, |(frozen, host)| -> ! { exit(hold(frozen, host, Some(file.into()))) })?;
+    Ok(Snapshot { socket: path })
+}
+
+/// A child process boots the VM and serves the environment (`serve`); the
+/// environment once it is up.
+fn detach(
+    data: &Path,
+    reference: &str,
+    image: &[Layer],
+    header: &Header,
+    opts: &Options,
+) -> Result<Env, Box<dyn Error>> {
     let name = opts.name.map_or_else(|| random_hex(6), |n| Ok(n.into()))?;
     let dir = data.join("run");
     fs::create_dir_all(&dir)?;
@@ -242,73 +266,52 @@ fn detach(
     if path.exists() || json.exists() {
         return Err(format!("{name} exists (pbox rm -f {name})").into());
     }
-    let journal = match start {
-        Start::Replay { file, .. } => Some(full(&format!("{file}.{name}"))?),
-        Start::Boot { .. } => opts.journal.map(full).transpose()?,
-    };
-    // A replay's or a restore's image by its digest, all its journal or
-    // checkpoint names, and no parent: neither names an environment.
-    let image_named = match start {
-        Start::Boot { reference } => reference.to_owned(),
-        Start::Replay { .. } => format!("sha256:{}", header.image),
-    };
+    let journal = opts.journal.map(full).transpose()?;
     // Held here, so a taken address fails before the fork; the child keeps it.
     let address = opts.addr.map(hold_address).transpose()?;
-    // The environment ready to serve: its VM booted (or replayed to its
-    // point), its socket bound (so the socket names this process as its
-    // peer: `pbox stop` kills it by that pid if it is too busy to answer),
-    // and its recording begun.
-    let ready = || -> Result<(Vm, Served), Box<dyn Error>> {
+    // The environment ready to serve: its VM booted, its socket bound (so
+    // the socket names this process as its peer: `pbox stop` kills it by
+    // that pid if it is too busy to answer), and its recording begun.
+    let booted = || -> Result<(Vm, Served), Box<dyn Error>> {
         close_inherited()?;
         let out = self::journal(journal.as_deref())?;
         let owner = opts.end_with.map(pidfd).transpose()?;
         // From its record on, what is made here is removed by this process
         // if the start fails (by `Server`'s drop once there is one), never
         // by the starter, which may find a name another start took.
-        let listener = published(&path, &image_named, None)?;
+        let listener = published(&path, reference, None)?;
         let console =
             opts.console.then(|| File::create(path.with_extension("console"))).transpose()?;
-        let server = Server::new(listener, path.clone(), console, owner, image_named)?;
-        let boot = || crate::boot(image, &header.run, opts.console);
+        let server = Server::new(listener, path.clone(), console, owner, reference.to_owned())?;
         let mut env = Live::new(server);
         env.net.listen_at = address;
-        let (file, bytes, n, state) = match start {
-            Start::Boot { .. } => return Ok((boot()?, Record::new(env, out, header)?)),
-            Start::Replay { file, journal: bytes, n, state } => (file, bytes, n, state),
-        };
-        let (mut vm, at) = match state {
-            Some((state, at)) => (state.resume()?, at),
-            None => (boot()?, 0),
-        };
-        let mut replay = Replay::new(Quiet, bytes)?.from(at)?.until(n);
-        if n > at {
-            match crate::run(&mut vm, &mut replay) {
-                Ok(Ran::Stopped) => {}
-                Ok(_) => return Err(format!("the journal has no event {n}").into()),
-                Err(e) => return Err(format!("replaying to event {n}: {e}").into()),
-            }
-        }
-        // A replay's recording goes on from what its VM was given.
-        env.source.at = n as u64; // its responses so far, replayed
-        Ok((vm, replay.record(env, out, file)?))
+        Ok((crate::boot(image, &header.run, opts.console)?, Record::new(env, out, header)?))
     };
+    // A journal begun for a start that failed goes with it.
+    let ready = || booted().inspect_err(|_| _ = journal.as_deref().map(fs::remove_file));
+    let served = |(vm, host)| -> ! { exit(serve(vm, host, journal.clone())) };
     if let Some(starter) = opts.end_with {
         end_with(starter)?;
-        let (vm, host) = match ready() {
-            Ok(ready) => ready,
-            Err(e) => {
-                // A journal begun for a start that failed (a replay's).
-                let _ = journal.as_deref().map(fs::remove_file);
-                return Err(format!("the environment didn't start: {e}").into());
-            }
-        };
+        let ready = ready().map_err(|e| format!("the environment didn't start: {e}"))?;
         println!("{name}");
         io::stdout().flush()?;
         if let_go().is_err() {
             process::exit(1);
         }
-        serve_alone(vm, host, journal)
+        served(ready)
     }
+    forked(ready, served)?;
+    Ok(Env { socket: path })
+}
+
+/// In a child process, `ready`, then once it is, `serve` what it made,
+/// never returning, after letting go of our stdout and stderr (a harness
+/// reads them until they close); Ok once it is up, else why not. The
+/// caller must have one thread.
+fn forked<T>(
+    ready: impl FnOnce() -> Result<T, Box<dyn Error>>,
+    serve: impl FnOnce(T) -> !,
+) -> Result<(), Box<dyn Error>> {
     let (mut from_child, mut to_parent) = UnixStream::pair()?;
     // SAFETY: one thread runs here (any scoped ones joined), so the child
     // has every lock and allocator state as it was.
@@ -321,17 +324,16 @@ fn detach(
                 let_go()?;
                 Ok(ready)
             });
-            let (vm, host) = match ready {
+            let ready = match ready {
                 Ok(ready) => ready,
                 Err(e) => {
                     let _ = write!(to_parent, "{e}");
-                    let _ = journal.as_deref().map(fs::remove_file);
                     process::exit(1);
                 }
             };
             let _ = to_parent.write_all(b"up");
             drop(to_parent);
-            serve_alone(vm, host, journal)
+            serve(ready)
         }
         _ => {}
     }
@@ -339,7 +341,7 @@ fn detach(
     let mut status = String::new();
     from_child.read_to_string(&mut status)?;
     match status.as_str() {
-        "up" => Ok(Env { socket: path }),
+        "up" => Ok(()),
         why => Err(format!("the environment didn't start: {why}").into()),
     }
 }
@@ -359,10 +361,10 @@ fn let_go() -> io::Result<()> {
     Ok(())
 }
 
-/// Serve the environment `host` is, in this process, until it is stopped,
-/// then exit: never returning into the caller's code.
-fn serve_alone(vm: Vm, host: Served, journal: Option<String>) -> ! {
-    process::exit(if serve(vm, host, journal).is_err() { 1 } else { 0 })
+/// Exit once a server has `served` (`serve`, `hold`): never returning
+/// into the caller's code.
+fn exit(served: Result<(), Box<dyn Error>>) -> ! {
+    process::exit(if served.is_err() { 1 } else { 0 })
 }
 
 /// End this process when `starter`, its parent, ends (`Options::end_with`):
