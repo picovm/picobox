@@ -84,8 +84,9 @@ pub fn hash(kernel: &[u8]) -> u64 {
 }
 
 /// A counter of this thread's guest instructions (perf's `instructions:G`),
-/// overflowing at every `period` of them (0: never).
-fn counter(period: u64) -> io::Result<File> {
+/// overflowing at every `period` of them (0: never; a read gives the count:
+/// tests bound a run's cost so).
+pub fn counter(period: u64) -> io::Result<File> {
     const PERF_TYPE_HARDWARE: u64 = 0;
     const PERF_COUNT_HW_INSTRUCTIONS: u64 = 1;
     const ATTR_SIZE: u64 = 64; // the first version of perf_event_attr: its words below

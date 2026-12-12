@@ -281,7 +281,7 @@ without it); `/proc/version` is uname's (LibreOffice's launcher takes
 its text (`ProcFile::Text`, as `/proc/self/maps`, below; a boot makes no
 frames for them), and stat gives it no size, as Linux's. `/proc/self/maps`, opened, is a file made then from the
 address space (`mm::maps`: each mapping, its permissions, offset, and
-file, by `fs::path_of`, which names a file whose first name is gone
+file, by `fs::path_of`, which names a file whose name in its directory is gone
 `(deleted)`, and shared anonymous memory's, which has none, `/dev/zero
 (deleted)`, as Linux does; glibc finds the main thread's stack there,
 GraalVM's native images their heap). Those are the only files in
@@ -373,7 +373,16 @@ in, first looked up in (an image file's), or last linked or renamed
 into (`fs::name_it`, which gives every name, `name_all`, `from_image`),
 and unlink leaves it, used only to print an open or mapped file's path (a known difference from Linux:
 a hard-linked file may print by another of its names, or as deleted
-once that directory's name for it is gone though another names it). Keeping a name in each open file instead (Linux's
+once that directory's name for it is gone though another names it). A
+path is printed (`fs::path_of`) parent by parent, each inode's name in
+its parent being the index's dentry it was first found by
+(`Inode::dentry`, set once, as the inode is made) while that dentry is
+the parent's and not removed, else whichever of the parent's names has
+its inode number, found by walking them (a file named by the program, or
+renamed): so an image file's path, /proc/self/maps' commonest, costs no
+walk (Chrome's libraries' 593-name directory had made it half the kernel's
+instructions at Chrome's start: see the measurements), and `mm::maps` makes
+it once for consecutive mappings of one file (a library's three to five). Keeping a name in each open file instead (Linux's
 `f_path`) was considered and not taken: copied at open, it goes stale on
 a rename, so a file moved while open (log rotation) would read as
 deleted.

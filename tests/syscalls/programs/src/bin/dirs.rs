@@ -51,6 +51,18 @@ fn show(path: &Path) {
     println!("{:?}: {:o} links {} {text:?}", path.cstr(), st.st_mode & S_IFMT, st.st_nlink);
 }
 
+/// Where fd's /proc/self/fd link (`fs::path_of`) says its file is, from
+/// `dir` on (natively, the fixture's directory comes before it).
+fn named(fd: i64, dir: &str) {
+    let (link, mut buf) = (path!("/proc/self/fd/{fd}"), [0u8; 256]);
+    let (link, to) = (link.cstr().as_ptr() as u64, buf.as_mut_ptr() as u64);
+    let n = syscall4(__NR_readlinkat, AT_FDCWD as u64, link, to, buf.len() as u64);
+    let path = core::str::from_utf8(&buf[..n.max(0) as usize]).unwrap();
+    let from = path!("/{dir}/");
+    let at = path.rfind(from.cstr().to_str().unwrap());
+    println!("named {:?}", at.map(|at| &path[at + 1..]));
+}
+
 fn ino(path: &Path) -> u64 {
     guest::stat(path.cstr(), AT_SYMLINK_NOFOLLOW).map_or(0, |st| st.st_ino)
 }
@@ -211,14 +223,21 @@ fn names(dir: &str) {
     at(__NR_unlinkat, &p("b"), 0);
     show(&p("b"));
 
-    // Renamed and back: the same file, one name each time.
+    // Renamed and back: the same file, one name each time, and an open
+    // one's path follows it.
     let f = ino(&p("f"));
+    let fd = guest::open(p("f").cstr(), O_RDONLY);
     println!("rename: {}", two(__NR_renameat, &p("f"), &p("h")));
     show(&p("f"));
     show(&p("h"));
-    println!("back: {}", two(__NR_renameat, &p("h"), &p("f")));
+    named(fd, dir);
+    println!("away: {}", two(__NR_renameat, &p("h"), &p("sub/h")));
+    named(fd, dir);
+    println!("back: {}", two(__NR_renameat, &p("sub/h"), &p("f")));
     show(&p("h"));
     show(&p("f"));
+    named(fd, dir);
+    guest::close(fd as u64);
     println!("the same inode: {}", ino(&p("f")) == f);
 
     // A new file renamed over the image's link, then removed: the link
@@ -235,6 +254,9 @@ fn names(dir: &str) {
     println!("link: {}", two(__NR_linkat, &p("sub/inner"), &p("inner2")));
     at(__NR_unlinkat, &p("sub/inner"), 0);
     show(&p("inner2"));
+    let fd = guest::open(p("inner2").cstr(), O_RDONLY);
+    named(fd, dir);
+    guest::close(fd as u64);
     println!("link back: {}", two(__NR_linkat, &p("inner2"), &p("sub/inner")));
     show(&p("sub/inner"));
     println!("one file: {}", ino(&p("sub/inner")) == inner && ino(&p("inner2")) == inner);

@@ -162,6 +162,20 @@ pub fn vm_trace(image: &[Mmap], cmd: &[&str]) -> (Outcome, String) {
     outcome(host, exit)
 }
 
+/// Run `cmd` on `image` once, as `vm_trace` does: the outcome, and its guest
+/// instructions (perf's `instructions:G`, as the benchmarks count them),
+/// the same every run.
+pub fn vm_instructions(image: &[Mmap], cmd: &[&str]) -> (Outcome, u64) {
+    let env = [&format!("PATH={}", host::store::DEFAULT_PATH)[..]];
+    let mut host = Captured::default();
+    let mut vm = host::boot(image, &test_run(cmd, &env, "/"), host::Log::On).unwrap();
+    let mut counter = host::profile::counter(0).expect("perf's counter (./setup.sh allows it)");
+    let exit = vm.run(&mut host).unwrap();
+    let mut count = [0; 8];
+    io::Read::read_exact(&mut counter, &mut count).unwrap();
+    (outcome(host, exit).0, u64::from_le_bytes(count))
+}
+
 /// Run `run` on `image`, served by `host`, a `Captured` or a journal
 /// wrapping one, which `finish` unwraps: the outcome, and the kernel's log.
 pub fn run_on<H: Host>(

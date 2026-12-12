@@ -247,6 +247,41 @@ fn boot_files() {
     assert_eq!((&out.output[..], out.exit), (expected, Exit::Code(0)));
 }
 
+/// A mapped file's line in /proc/self/maps costs the same whatever its
+/// directory holds: a file mapped 250 times between 250 mappings of
+/// another (so each of its lines names it anew, as a program's libraries
+/// do), the listing read four times, in a directory of 4,000 names (its
+/// own last) and in one of a single name. Chrome's processes list their
+/// libraries so at their start (in /usr/lib/x86_64-linux-gnu's 593
+/// names), and finding each mapping's name by walking its directory had
+/// been half the kernel's instructions there (the measurements).
+#[test]
+fn a_mapped_file_s_path_is_not_searched_for() {
+    use kernook_tests::{Content::File, layer_of, vm_instructions};
+    let (_, mut layers) =
+        host::store::image(&host::store::data_dir(), &reference("python")).unwrap();
+    layers.pop(); // its index: ours is made below
+    let names: Vec<String> = (0..4000).map(|i| format!("big/f{i:04}")).collect();
+    let page = File(&[1; 4096], 0o644);
+    let files = names.iter().map(|n| (&n[..], File(b"", 0o644)));
+    let files: Vec<_> = files.chain([("big/mapped", page), ("small/mapped", page)]).collect();
+    layers.push(layer_of("maps-dirs", &files));
+    let layers = with_index("maps-dirs", layers);
+    let script = "import mmap, os, sys
+fds = [os.open(path, os.O_RDONLY) for path in (sys.argv[1], '/etc/passwd')]
+maps = [mmap.mmap(fds[i % 2], 4096 * (1 - i % 2), prot=mmap.PROT_READ) for i in range(500)]
+for _ in range(4):
+    lines = open('/proc/self/maps').read().count(sys.argv[1])
+print(lines)";
+    let run = |path| vm_instructions(&layers, &["python3", "-c", script, path]);
+    let ((big, big_n), (small, small_n)) = (run("/big/mapped"), run("/small/mapped"));
+    assert_eq!((&big.output[..], &big.exit), ("250\n", &Exit::Code(0)));
+    assert_eq!((&small.output, &small.exit), (&big.output, &big.exit));
+    let more = big_n as f64 / small_n as f64 - 1.0;
+    println!("guest instructions: {big_n} in the large directory, {small_n} in the small");
+    assert!(more < 0.01, "in the large directory {:.1}% more instructions", more * 100.0);
+}
+
 /// The command is searched on PATH in order: past a directory that isn't
 /// there and one without it, to the first that has it, which is the path
 /// /proc/self/exe gives (an applet is a hard link, its own file); and

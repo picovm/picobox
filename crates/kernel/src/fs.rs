@@ -41,8 +41,14 @@ pub struct Inode {
     /// names it, for printing its path. Dangling for the
     /// root, whose parent is itself.
     parent: Weak<RefCell<Inode>>,
+    /// The index's dentry it was first found by (`NO_DENTRY`: none), its
+    /// name while that is one of its parent's and not gone: its path
+    /// (`path_of`) needs no walk of the parent's names then.
+    dentry: u32,
     pub kind: Kind,
 }
+
+const NO_DENTRY: u32 = u32::MAX;
 
 // An inode's `Rc` block (its two counts, then the inode) stays in the
 // heap's 128-byte class: an inode is made per file looked up.
@@ -405,7 +411,7 @@ pub fn init(index: Index<'static>) {
     // The index's dinodes are inodes 1 on (`from_image`); then the kernel's.
     *NEXT_INO.get() = index.inodes.len() as u64;
     *INODES.get() = alloc::vec![None; index.inodes.len()];
-    *ROOT.get() = Some(from_image(index.dentries[0].ino, Weak::new()));
+    *ROOT.get() = Some(from_image(index.dentries[0].ino, 0, Weak::new()));
 }
 
 /// Where a symlink points.
@@ -418,8 +424,8 @@ pub fn link_target(inode: &InodeRef) -> Option<Vec<u8>> {
     }
 }
 
-/// An inode made of the index's dinode `ino`, kept in `INODES`.
-fn from_image(ino: u32, parent: Weak<RefCell<Inode>>) -> InodeRef {
+/// An inode made of the index's dinode `ino`, found by `dentry`, kept in `INODES`.
+fn from_image(ino: u32, dentry: u32, parent: Weak<RefCell<Inode>>) -> InodeRef {
     let index = *INDEX.get();
     let dinode = index.inodes[ino as usize];
     let kind = match dinode.mode & S_IFMT {
@@ -428,7 +434,7 @@ fn from_image(ino: u32, parent: Weak<RefCell<Inode>>) -> InodeRef {
         S_IFCHR => Kind::Dev(Dev::numbered(dinode.off)),
         _ => Kind::File(Pages { image_pages: dinode.size.div_ceil(PAGE), frames: Vec::new() }),
     };
-    let inode = Rc::new(RefCell::new(Inode { ino: ino as u64 + 1, dinode, parent, kind }));
+    let inode = Rc::new(RefCell::new(Inode { ino: ino as u64 + 1, dinode, parent, dentry, kind }));
     INODES.get()[ino as usize] = Some(inode.clone());
     inode
 }
@@ -440,7 +446,8 @@ pub fn new_inode(mode: u32, kind: Kind) -> InodeRef {
     let size = if let Kind::Symlink(target) = &kind { target.len() as u64 } else { 0 };
     let dinode =
         Dinode { mode, nlink, mtime: crate::time::realtime_ns(), size, ..Dinode::default() };
-    Rc::new(RefCell::new(Inode { ino: *NEXT_INO.get(), dinode, parent: Weak::new(), kind }))
+    let ino = *NEXT_INO.get();
+    Rc::new(RefCell::new(Inode { ino, dinode, parent: Weak::new(), dentry: NO_DENTRY, kind }))
 }
 
 pub fn is_dir(inode: &InodeRef) -> bool {
@@ -493,7 +500,7 @@ pub fn child(dir: &InodeRef, name: &[u8]) -> Result<InodeRef> {
     let ino = children[at].ino;
     match &INODES.get()[ino as usize] {
         Some(inode) => Ok(inode.clone()),
-        None => Ok(from_image(ino, Rc::downgrade(dir))),
+        None => Ok(from_image(ino, dinode.off + at as u32, Rc::downgrade(dir))),
     }
 }
 
@@ -753,8 +760,14 @@ pub fn path_of(inode: &InodeRef) -> Vec<u8> {
     }
     // Its parent is where it was made or last moved to; its name there may
     // be gone (removed, though open or still linked elsewhere).
-    let p = parent.borrow();
-    let name = p.names(None).unwrap().find(|&(_, ino, _)| ino == inode.borrow().ino);
-    path.extend_from_slice(name.map_or(&b"(deleted)"[..], |(name, _, _)| name));
+    let (p, n) = (parent.borrow(), inode.borrow());
+    let Kind::Dir(d) = &p.kind else { unreachable!() };
+    let (index, at) = (INDEX.get(), n.dentry.wrapping_sub(p.dinode.off) as usize);
+    let name = match index.children(&p.dinode).get(at) {
+        Some(e) if !d.is_gone(at) => Some(index.name(e)),
+        // Named here since, or that name gone: another name here for it.
+        _ => p.names(None).unwrap().find(|&(_, ino, _)| ino == n.ino).map(|(name, _, _)| name),
+    };
+    path.extend_from_slice(name.unwrap_or(b"(deleted)"));
     path
 }

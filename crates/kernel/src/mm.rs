@@ -435,6 +435,8 @@ pub fn madvise(addr: u64, len: u64, advice: u64) -> Result<u64> {
 /// /proc/self/maps's lines: each mapping, its permissions, and its file.
 pub fn maps() -> Vec<u8> {
     let mut out = Vec::new();
+    // A library's mappings come one after another: its path made once.
+    let mut last: Option<(crate::fs::InodeRef, Vec<u8>)> = None;
     for v in &mm().vmas {
         let bit = |b: u32, c: char| if v.prot & b != 0 { c } else { '-' };
         let (r, w, x) = (bit(PROT_READ, 'r'), bit(PROT_WRITE, 'w'), bit(PROT_EXEC, 'x'));
@@ -442,16 +444,21 @@ pub fn maps() -> Vec<u8> {
             // Shared anonymous memory's file has no parent, and Linux names
             // it so (as is, here, a file whose directory is gone).
             Some(f) if Rc::ptr_eq(&crate::fs::parent(&f.inode), &f.inode) => {
-                (f.offset, f.inode.borrow().ino, b"/dev/zero (deleted)".to_vec())
+                (f.offset, f.inode.borrow().ino, &b"/dev/zero (deleted)"[..])
             }
-            Some(f) => (f.offset, f.inode.borrow().ino, crate::fs::path_of(&f.inode)),
-            None if v.end == STACK_TOP => (0, 0, b"[stack]".to_vec()),
-            None => (0, 0, Vec::new()),
+            Some(f) => {
+                if !last.as_ref().is_some_and(|(i, _)| Rc::ptr_eq(i, &f.inode)) {
+                    last = Some((f.inode.clone(), crate::fs::path_of(&f.inode)));
+                }
+                (f.offset, f.inode.borrow().ino, &last.as_ref().unwrap().1[..])
+            }
+            None if v.end == STACK_TOP => (0, 0, &b"[stack]"[..]),
+            None => (0, 0, &b""[..]),
         };
         let s = if v.shared() { 's' } else { 'p' };
         let (start, end) = (v.start, v.end);
         let line = alloc::format!("{start:x}-{end:x} {r}{w}{x}{s} {off:08x} 00:00 {ino} ");
-        out.extend(line.bytes().chain(path).chain(*b"\n"));
+        out.extend(line.bytes().chain(path.iter().copied()).chain(*b"\n"));
     }
     out
 }
