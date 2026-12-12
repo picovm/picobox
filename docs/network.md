@@ -56,8 +56,9 @@ its socket so); a connected stream socket is `EISCONN`.
 
 Loopback stays in the guest, as a container's own localhost does:
 binding is to a loopback address or any address (others
-`EADDRNOTAVAIL`), ports kept per family (port 0 picks one in
-32768-60999), `listen` makes a queue, and a connect to that port at
+`EADDRNOTAVAIL`), ports kept per family (port 0 picks the next free one
+in 32768-60999 after the last it picked, so a port bound and closed isn't
+picked again at once: Jupyter finds free ports so), `listen` makes a queue, and a connect to that port at
 127.0.0.1, ::1, or any address puts a connection in it (an IPv4 connect
 reaches an IPv6 listener when no IPv4 one is there): two pipes, one each
 way (`Stream`), the same as a socketpair. A client bound to any address

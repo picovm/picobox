@@ -25,6 +25,7 @@ use alloc::rc::{Rc, Weak};
 use alloc::vec::Vec;
 use core::cell::RefCell;
 use core::net::SocketAddr;
+use core::ops::Range;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::net::{
@@ -96,6 +97,10 @@ static SOCKETS: Global<Vec<Weak<RefCell<Socket>>>> = Global::new(Vec::new());
 /// frees its port).
 type Ports = BTreeMap<(u32, u16), Weak<RefCell<Socket>>>;
 static PORTS: Global<Ports> = Global::new(BTreeMap::new());
+/// Linux's ephemeral ports, which a bind to port 0 picks from.
+const EPHEMERAL: Range<u16> = 32768..61000;
+/// Where `free_port`'s next search starts.
+static NEXT_PORT: Global<u16> = Global::new(EPHEMERAL.start);
 /// Unix sockets bound to a path, by the socket file's inode.
 static UNIX: Global<BTreeMap<u64, Weak<RefCell<Socket>>>> = Global::new(BTreeMap::new());
 
@@ -149,7 +154,7 @@ fn parse(addr: &[u8]) -> Result<(SocketAddr, bool)> {
 }
 
 /// Bind `socket` (whose fields are `s`) to `addr`, one of the guest's own;
-/// port 0 picks a free one, from Linux's ephemeral range.
+/// port 0 picks a free one.
 fn bind_to(socket: &SocketRef, s: &mut Socket, addr: &[u8]) -> Result<()> {
     if s.family == AF_UNIX {
         if abstract_name(addr) {
@@ -173,7 +178,7 @@ fn bind_to(socket: &SocketRef, s: &mut Socket, addr: &[u8]) -> Result<()> {
     let ports = PORTS.get();
     let taken = |p: u16| ports.get(&(s.family, p)).is_some_and(|s| s.strong_count() > 0);
     let port = match at.port() {
-        0 => (32768..61000).find(|&p| !taken(p)).ok_or(EADDRINUSE)?,
+        0 => free_port(taken)?,
         p if taken(p) => return Err(EADDRINUSE),
         p => p,
     };
@@ -182,6 +187,17 @@ fn bind_to(socket: &SocketRef, s: &mut Socket, addr: &[u8]) -> Result<()> {
     local[SIN_PORT..SIN_PORT + 2].copy_from_slice(&port.to_be_bytes());
     s.local = Some(local);
     Ok(())
+}
+
+/// An ephemeral port not `taken`, for a bind to port 0: the next after the
+/// last one picked, not the lowest, so a port bound and closed isn't picked
+/// again at once (Jupyter finds free ports so, and wants each different).
+fn free_port(taken: impl Fn(u16) -> bool) -> Result<u16> {
+    let next = NEXT_PORT.get();
+    let mut search = (*next..EPHEMERAL.end).chain(EPHEMERAL.start..*next);
+    let port = search.find(|&p| !taken(p)).ok_or(EADDRINUSE)?;
+    *next = if port + 1 == EPHEMERAL.end { EPHEMERAL.start } else { port + 1 };
+    Ok(port)
 }
 
 /// Whether a sockaddr_un names an abstract socket (a leading NUL), which
