@@ -270,9 +270,9 @@ pub(crate) fn send(pid: u32, sig: u32, tid: Option<u32>) {
 /// SIGCHLD for `parent`, if it handles it: by default it is ignored.
 /// Whether the child is to be reaped now, as Linux does when the parent
 /// ignores SIGCHLD (SIG_IGN) or set SA_NOCLDWAIT: no wait4 will.
-pub(crate) fn sigchld(parent: u32, child: u32, status: u32) -> bool {
+pub(crate) fn sigchld(parent: u32, child: ChildExit) -> bool {
     let p = find(parent).unwrap();
-    p.signals.child_exit = ChildExit { pid: child, status };
+    p.signals.child_exit = child;
     let action = *p.signals.actions.get(SIGCHLD);
     send(parent, SIGCHLD, None);
     action.handler == SIG_IGN || action.flags & SA_NOCLDWAIT as u64 != 0

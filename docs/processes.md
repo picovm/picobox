@@ -259,8 +259,10 @@ for ignored ones, as is the alternate signal stack), with their
 `SA_NODEFER` and `SA_RESETHAND` aren't there), and `rt_sigprocmask` each
 thread's mask; SIGKILL and SIGSTOP can't be caught or blocked. A child's
 exit makes SIGCHLD pending on its parent if it has a handler (its
-siginfo: `CLD_EXITED` and the exit code, or `CLD_KILLED` and the
-signal, of the child that exited last, kept on the parent process); any other sent signal's siginfo has `SI_USER` and no sender
+siginfo: its pid and real uid, `CLD_EXITED` and the exit code, or
+`CLD_KILLED` and the signal, of the child that exited last, kept on the
+parent process; waitid's the same); any other sent signal's siginfo has
+`SI_USER` and no sender
 (`raise`'s too, where Linux has `SI_TKILL`). A signal sent to the
 process (kill, a child's SIGCHLD, an alarm) is pending on the process
 (`ProcessSignals.pending`, Linux's shared queue), for any of its threads

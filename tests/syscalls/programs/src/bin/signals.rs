@@ -11,7 +11,8 @@
 //! its group, and a signal for it goes to the thread that doesn't block
 //! it, also once its first thread has gone; a fault in one thread ends
 //! them all. An undefined instruction (ud2, a compiler's trap) is a
-//! SIGILL at it, its handler able to skip it.
+//! SIGILL at it, its handler able to skip it. A child's uid after a
+//! setuid is in waitid's siginfo and its SIGCHLD's.
 
 #![no_std]
 #![no_main]
@@ -24,6 +25,7 @@ guest::entry!(main);
 
 static mut GOT: [i64; 4] = [0; 4];
 static mut CODE: i32 = 0;
+static mut UID: i32 = 0;
 static mut ALT: [u8; 16384] = [0; 16384];
 
 static mut ON_STACK: bool = false;
@@ -39,9 +41,11 @@ extern "C" fn handler(sig: i32, info: *const i32, _uc: *const u8) {
     let here = &raw const sig as usize;
     let alt = &raw const ALT as usize;
     let on_alt = (alt..alt + 16384).contains(&here) as i64;
-    // siginfo: si_signo at 0, si_code at 8, si_pid at 16, si_status at 24.
+    // siginfo: si_signo at 0, si_code at 8, si_pid at 16, si_uid at 20,
+    // si_status at 24.
     unsafe { GOT = [sig as i64, *info.add(4) as i64, *info.add(6) as i64, on_alt] };
     unsafe { CODE = *info.add(2) };
+    unsafe { UID = *info.add(5) };
 }
 
 static mut PIPE: (u64, u64) = (0, 0);
@@ -715,5 +719,29 @@ fn main() -> u64 {
         guest::exit(unsafe { ON_STACK } as u64);
     }
     println!("a forked child's handler on the stack: {}", guest::wait(pid) >> 8 == 1);
+
+    // A child's uid, its own after a setuid, is in waitid's siginfo and
+    // its SIGCHLD's (apt's methods drop to _apt so): 42 as root, else the
+    // uid it has.
+    let uid = match syscall6(__NR_getuid, 0, 0, 0, 0, 0, 0) {
+        0 => 42,
+        own => own as u32,
+    };
+    guest::sigaction(SIGCHLD, handler as *const () as u64, SA_SIGINFO);
+    let old = mask(SIG_BLOCK, chld);
+    let pid = guest::fork();
+    if pid == 0 {
+        syscall6(__NR_setuid, uid as u64, 0, 0, 0, 0, 0);
+        guest::exit(0);
+    }
+    let mut info = [0u32; 32]; // siginfo_t: si_uid at 20
+    let flags = (WEXITED | WNOWAIT) as u64;
+    syscall6(__NR_waitid, P_PID as u64, pid as u64, info.as_mut_ptr() as u64, flags, 0, 0);
+    let none = 0u64;
+    syscall6(__NR_rt_sigsuspend, &raw const none as u64, 8, 0, 0, 0, 0);
+    guest::wait(pid);
+    mask(SIG_SETMASK, old);
+    let sigchld = unsafe { UID } as u32;
+    println!("a setuid child's uid: waitid's {}, SIGCHLD's {}", info[5] == uid, sigchld == uid);
     0
 }

@@ -197,10 +197,12 @@ pub const CLONE_LEGACY_FLAGS: u64 = u32::MAX as u64;
 const TERMSIG: u32 = 0x7f;
 const EXIT_SHIFT: u32 = 8;
 
-/// A child that ended, and its wait status.
+/// A child that ended, its real uid (its siginfo's `si_uid`, as Linux's),
+/// and its wait status.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct ChildExit {
     pub(crate) pid: u32,
+    pub(crate) uid: u32,
     pub(crate) status: u32,
 }
 
@@ -441,13 +443,13 @@ pub(crate) fn end_process(status: u32) -> Result<u64> {
     for c in processes().filter(|c| c.ppid == p.pid) {
         c.ppid = 1;
         if let State::Zombie(status) = c.state {
-            ended.push((1, c.pid, status));
+            ended.push((1, ChildExit { pid: c.pid, uid: c.cred.ruid, status }));
         }
     }
-    let own = (p.ppid, p.pid, status);
-    for (parent, child, status) in ended.into_iter().chain([own]) {
-        if signal::sigchld(parent, child, status) {
-            TASKS.get().processes.retain(|c| c.get().pid != child);
+    let own = (p.ppid, ChildExit { pid: p.pid, uid: p.cred.ruid, status });
+    for (parent, child) in ended.into_iter().chain([own]) {
+        if signal::sigchld(parent, child) {
+            TASKS.get().processes.retain(|c| c.get().pid != child.pid);
         }
         sched::wake(Key::Process(parent));
     }
@@ -464,7 +466,10 @@ fn wait_child(pid: i32, options: u32) -> Result<Option<ChildExit>> {
         p.ppid == me && (pid <= 0 || p.pid == pid as u32)
     };
     let zombie = table.iter().enumerate().find_map(|(i, p)| match p.get().state {
-        State::Zombie(status) if wanted(p) => Some((i, ChildExit { pid: p.get().pid, status })),
+        State::Zombie(status) if wanted(p) => {
+            let c = p.get();
+            Some((i, ChildExit { pid: c.pid, uid: c.cred.ruid, status }))
+        }
         _ => None,
     });
     let Some((i, found)) = zombie else {
@@ -486,11 +491,12 @@ fn wait_child(pid: i32, options: u32) -> Result<Option<ChildExit>> {
 /// A child's end as SIGCHLD's siginfo, its first four words (waitid's
 /// too): si_signo and si_errno, si_code, then si_pid and si_uid,
 /// si_status: the exit code, or the signal that killed it.
-pub(crate) fn child_info(ChildExit { pid, status }: ChildExit) -> [u64; 4] {
+pub(crate) fn child_info(ChildExit { pid, uid, status }: ChildExit) -> [u64; 4] {
     let signo = SIGCHLD as u64; // si_errno 0
+    let pid_and_uid = pid as u64 | (uid as u64) << 32;
     match status & TERMSIG {
-        0 => [signo, CLD_EXITED as u64, pid as u64, status as u64 >> EXIT_SHIFT],
-        sig => [signo, CLD_KILLED as u64, pid as u64, sig as u64],
+        0 => [signo, CLD_EXITED as u64, pid_and_uid, status as u64 >> EXIT_SHIFT],
+        sig => [signo, CLD_KILLED as u64, pid_and_uid, sig as u64],
     }
 }
 
