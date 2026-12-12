@@ -212,6 +212,11 @@ fn main() -> u64 {
     println!("unlink of a path into a gap: EFAULT {}", efault(syscall3(__NR_unlink, at, 0, 0)));
     let size = guest::stat(c"data/badptr", 0).map(|st| st.st_size);
     println!("the file it would name: still there {}", size.is_ok());
+    // utimensat's times 16 bytes below the address space's top: its
+    // second timespec's address wraps (a debug kernel's add overflowed).
+    let path = c"data/badptr".as_ptr() as u64;
+    let top = syscall4(__NR_utimensat, AT_FDCWD as u64, path, u64::MAX - 15, 0);
+    println!("utimensat of times at 2^64 - 16: EFAULT {}", efault(top));
     // A bad argv for exec, or bad args for clone3, read as zeros would
     // still run a program, or make a child: EFAULT first.
     let me = guest::args().next().unwrap().as_ptr() as u64;
