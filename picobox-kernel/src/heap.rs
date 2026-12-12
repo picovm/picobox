@@ -98,7 +98,8 @@ impl KernelHeap {
     /// `size` bytes (a power of two) of the room never handed out, aligned
     /// to `size`; the run ends once the room is used up. Apart from
     /// `alloc`, which is inlined at every allocation (inlined too, it made
-    /// rm conda +0.4%).
+    /// rm conda +0.4%; `alloc` itself out of line, rm conda +1.63% and
+    /// startup +1.16%, measured 2026-11-27).
     #[inline(never)]
     fn fresh(&self, size: u64) -> *mut u8 {
         let block = self.top.get().next_multiple_of(size);

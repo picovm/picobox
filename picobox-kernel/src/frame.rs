@@ -299,7 +299,8 @@ pub fn has_other_holders(frame: u64) -> bool {
 
 /// One holder of `frame` fewer; the last frees it (never the image's).
 /// Inlined where it is called, unmapping a page at a time: as a call,
-/// fork +0.04% guest instructions.
+/// fork +0.10% guest instructions (and with `try_alloc` out of line too,
+/// fork +2.04%; measured 2026-11-27).
 #[inline(always)]
 pub fn release(frame: u64) {
     if in_image(frame) {
