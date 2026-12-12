@@ -10,9 +10,9 @@ use std::mem::offset_of;
 use std::slice;
 use worldline_abi::{CONSOLE, EXIT, KERNEL_ADDR, PANIC, PROGRAM_ADDR, RAM_SIZE};
 
-/// The guest kernel, built and embedded by build.rs. It is part of the VMM:
-/// a VMM version always runs the same kernel.
-pub const KERNEL: &[u8] = include_bytes!(env!("WORLDLINE_KERNEL"));
+/// The guest kernel, built by cargo as an artifact dependency for its own
+/// target. It is part of the VMM: a VMM version always runs the same kernel.
+pub const KERNEL: &[u8] = include_bytes!(env!("CARGO_BIN_FILE_WORLDLINE_KERNEL"));
 
 /// How the guest ended.
 #[derive(Debug, PartialEq, Eq)]

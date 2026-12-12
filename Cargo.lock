@@ -80,4 +80,6 @@ dependencies = [
  "kvm-bindings",
  "kvm-ioctls",
  "worldline-abi",
+ "worldline-guest-tests",
+ "worldline-kernel",
 ]

@@ -12,3 +12,9 @@ doctest = false
 kvm-bindings = "0.14.2"
 kvm-ioctls = "0.25.1"
 worldline-abi.workspace = true
+# Embedded in the VMM (see KERNEL in lib.rs).
+worldline-kernel = { path = "../kernel", artifact = "bin", target = "aarch64-unknown-none-softfloat" }
+
+[dev-dependencies]
+# The programs tests/programs.rs runs in the VM.
+worldline-guest-tests = { path = "../guest-tests", artifact = "bin", target = "aarch64-unknown-none" }

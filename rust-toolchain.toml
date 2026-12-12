@@ -1,8 +1,9 @@
 # rustup installs this toolchain and these targets automatically on the
-# first cargo command in this repo. Pinned: the kernel binary is part of an
-# environment's identity, so the compiler version should not drift.
+# first cargo command in this repo. Nightly for artifact dependencies
+# (`bindeps`, see .cargo/config.toml). Pinned to a date: the kernel binary is
+# part of an environment's identity, so the compiler should not drift.
 [toolchain]
-channel = "1.99.1"
+channel = "nightly-2026-10-16"
 targets = [
     "aarch64-unknown-none-softfloat", # the kernel: no FP/SIMD in kernel code
     "aarch64-unknown-none",           # guest test programs

@@ -13,3 +13,8 @@ rustflags = [
     "-C", "link-arg=-zmax-page-size=4096", # no 64 KiB gaps between sections
     "-C", "link-arg=--oformat=binary",     # a flat binary is what the VMM loads
 ]
+
+# Artifact dependencies (nightly): the VMM depends on the kernel and the
+# guest test programs as binaries built for their own targets.
+[unstable]
+bindeps = true

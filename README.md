@@ -74,7 +74,7 @@ little memory, fast startup.
 
 - `crates/vmm`: copies the kernel and one program into guest RAM and runs
   one vCPU. Its only devices are three MMIO registers: console, exit, panic.
-  The kernel is embedded in it (built by `build.rs`).
+  The kernel is embedded in it.
 - `crates/kernel`: `no_std` Rust. Loads a static Linux ELF, runs it at EL0
   with the MMU off, and implements `write` and `exit`; other syscalls return
   `-ENOSYS`.
@@ -94,9 +94,9 @@ cargo test                 # builds the kernel and guest programs, runs them in 
 ./wl.sh run <program>      # build wl if needed and run a static Linux program
 ```
 
-The kernel and guest programs need bare-metal targets, which cargo can't
-express as dependencies yet, so `crates/vmm/build.rs` and
-`crates/vmm/tests/programs.rs` build them with a nested cargo.
+The kernel and guest programs build for bare-metal targets. The VMM
+depends on them as artifact dependencies (nightly `bindeps`), so cargo
+builds each for its own target and the VMM embeds the kernel.
 
 ## Risks
 
