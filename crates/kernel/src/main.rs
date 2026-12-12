@@ -151,15 +151,7 @@ extern "C" fn handle_syscall(regs: &mut Regs) {
     if *vmm::LOG_LEVEL.get() == kernook_abi::Log::Trace {
         trace(regs, ret);
     }
-    match ret {
-        Err(BLOCK) => sched::block(regs),
-        _ => {
-            sched::syscall_done();
-            regs.set_result(ret);
-        }
-    }
-    sched::reschedule(regs);
-    signal::deliver(regs); // a handler first, if a signal waits
+    sched::syscall_done(regs, ret);
 }
 
 /// A syscall's line in the log, with `--log=trace`: virtual time (ns), the

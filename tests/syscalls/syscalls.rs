@@ -159,6 +159,20 @@ fn a_timed_out_wait_ends_once() {
     assert_eq!(tries, expected, "{lines:#?}");
 }
 
+/// An alarm due fires at the first syscall past it, even in a run of
+/// syscalls that never block, where the exit path tests what is due
+/// itself (`sched::syscall_done`): alarmdue.rs's 100 us alarm, then
+/// clock reads of 1 us each until its handler's getpid.
+#[test]
+fn an_alarm_fires_when_due() {
+    let Some(lines) = marked("alarmdue") else { return };
+    let nr = |l: &String| l.split(' ').nth(2).unwrap().to_owned();
+    let from = lines.iter().position(|l| nr(l) == "38").unwrap(); // setitimer
+    let to = lines.iter().position(|l| nr(l) == "39").unwrap(); // getpid, in the handler
+    let reads = lines[from..to].iter().filter(|l| nr(l) == "228").count();
+    assert_eq!(reads, 100, "{lines:#?}");
+}
+
 /// A change wakes the threads waiting on what changed, not every blocked
 /// one (the wake mask): wakes.rs's one pipe write, and one pipe's write
 /// end closed, each make one of its four blocked readers read again, and

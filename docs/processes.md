@@ -92,7 +92,13 @@ it there as it sets it, so a switch only writes it back), that is
 all of its CPU state. After each syscall, if
 the current thread can't go on (blocked, parked, exited, or it
 yielded), the next one that can runs, in round-robin order; switching to
-a thread in another address space loads its page tables. A thread that
+a thread in another address space loads its page tables. Nearly always
+nothing is due, and the exit path (`sched::syscall_done`, the thread
+found once) sees that in a few tests (the thread ready, no signal it
+doesn't block pending, no alarm due, no yield, the slice not up);
+otherwise it calls `reschedule`, kept out of line so the common case
+needs none of its frame, and then `signal::deliver`. The fixed cost of
+a syscall's fixed cost is in the measurements. A thread that
 wakes others (`FUTEX_WAKE`) yields to them, as Linux's wakeup preemption
 does: without it, a waker that computes on without syscalls kept them
 waiting, and node ran twice the instructions, its optimizing compiler's
@@ -236,7 +242,7 @@ syscall, EINTR, as Linux does, after the
 syscall has looked once more (a child's exit both ends `wait4` and sends
 SIGCHLD: `wait4` returns the child), unless the handler asks it
 restarted (`SA_RESTART`) and the wait restarts. The blocked thread says
-which: a wait `block` marked (a read, `wait4`) and a futex wait without
+which: a wait that returned `BLOCK` (a read, `wait4`) and a futex wait without
 a timeout restart; a futex wait with one and a wait through
 `sched::wait_until` (a sleep, a poll, `select`, `epoll_wait`,
 `rt_sigtimedwait`, `pause` and `rt_sigsuspend`) don't, as Linux's -ERESTARTNOHAND and

@@ -80,8 +80,8 @@ impl Thread {
     }
 }
 
-// Blocking. A syscall that must wait returns BLOCK; `block` rewinds it and
-// marks the thread, and the scheduler runs it again when it may get further.
+// Blocking. A syscall that must wait returns BLOCK; `syscall_done` rewinds it
+// and marks the thread, and the scheduler runs it again when it may get further.
 
 /// Something happened that may unblock a thread: a process exited, a
 /// connection came; every blocked thread looks again.
@@ -92,7 +92,7 @@ pub fn wake_all() {
 /// The objects of `bits` changed (a pipe written or read, an eventfd
 /// written, a host channel ready): the blocked threads waiting on one of
 /// them look again (those that said nothing of what they wait on wait on
-/// every key: `block`).
+/// every key: `syscall_done`).
 pub fn wake(bits: u64) {
     let tasks = TASKS.get();
     tasks.wakes += 1;
@@ -126,28 +126,6 @@ pub fn wake_count() -> u64 {
     TASKS.get().wakes
 }
 
-/// The current thread's syscall must wait; it runs again later.
-pub fn block(regs: &mut Regs) {
-    regs.rewind_syscall();
-    let t = current();
-    // It found nothing it names not ready (a wait4, an accept, a pause):
-    // any change may be its.
-    t.wake_mask = if t.wake_mask == 0 { u64::MAX } else { t.wake_mask };
-    match &mut t.run {
-        Run::Blocked { woken, .. } => *woken = false,
-        Run::Parked { .. } => {} // until unparked
-        run => *run = Run::Blocked { woken: false, deadline: None, restarts: true },
-    }
-}
-
-/// The current thread's syscall ended (not to run again).
-pub fn syscall_done() {
-    let t = current();
-    if let Run::Blocked { .. } = t.run {
-        t.run = Run::Ready;
-    }
-}
-
 /// A wait (poll's, sigtimedwait's, a sleep's) until `deadline` (none: no
 /// limit): `Err(BLOCK)` to wait, `Ok` once it has passed (the thread is
 /// runnable then). A retry keeps the first deadline: the callers' come
@@ -177,10 +155,47 @@ pub fn sched_yield() -> Result<u64> {
 /// `select` that returns at once).
 const SLICE: u32 = 1000;
 
-/// After a syscall: if the current thread can't go on (or yielded), switch
-/// to the next one that can, round robin; if none can, wait (`idle`) until
-/// one can. A thread that yielded with nothing else runnable waits like
-/// this too, so spinning on sched_yield lets a sleeper wake.
+/// After a syscall: its result, or it waits (`Err(BLOCK)`) and runs again
+/// later. The thread then goes on, as nearly always, unless an alarm is
+/// due, a signal waits that it doesn't block, it can't go on, it yielded,
+/// or its slice is up: then `reschedule`, and `signal::deliver` for the
+/// thread that runs next.
+pub fn syscall_done(regs: &mut Regs, ret: Result<u64>) {
+    let (tasks, t) = (TASKS.get(), current());
+    match ret {
+        Err(BLOCK) => {
+            regs.rewind_syscall();
+            // It found nothing it names not ready (a wait4, an accept, a
+            // pause): any change may be its.
+            t.wake_mask = if t.wake_mask == 0 { u64::MAX } else { t.wake_mask };
+            match &mut t.run {
+                Run::Blocked { woken, .. } => *woken = false,
+                Run::Parked { .. } => {} // until unparked
+                run => *run = Run::Blocked { woken: false, deadline: None, restarts: true },
+            }
+        }
+        _ => {
+            if let Run::Blocked { .. } = t.run {
+                t.run = Run::Ready; // a retry that ended
+            }
+            regs.set_result(ret);
+        }
+    }
+    let alarm = tasks.next_alarm.is_some_and(|w| w <= time::monotonic());
+    let signal = t.pending & !t.sigmask != 0;
+    if t.run != Run::Ready || alarm || signal || tasks.yielded || tasks.syscalls + 1 == SLICE {
+        reschedule(regs);
+        return signal::deliver(regs);
+    }
+    tasks.syscalls += 1;
+}
+
+/// If the current thread can't go on (or yielded), switch to the next one
+/// that can, round robin; if none can, wait (`idle`) until one can. A
+/// thread that yielded with nothing else runnable waits like this too, so
+/// spinning on sched_yield lets a sleeper wake. Out of line (it has two
+/// callers), so the exit path's common case needs none of its frame:
+/// inlined there, the frame cost every syscall 16 instructions.
 pub fn reschedule(regs: &mut Regs) {
     let tasks = TASKS.get();
     fire_alarms();
@@ -432,17 +447,15 @@ pub fn alarm(secs: u64) -> Result<u64> {
     Ok(left.div_ceil(SEC))
 }
 
-/// SIGALRM for each alarm due.
+/// SIGALRM for each alarm due. Only off the exit path's common case,
+/// which tests `next_alarm` itself.
 fn fire_alarms() {
     let now = time::monotonic();
-    if TASKS.get().next_alarm.is_none_or(|when| when > now) {
-        return; // on every syscall: mostly no alarm at all
-    }
     for p in processes().filter(|p| p.alarm.is_some_and(|when| when <= now)) {
         p.alarm = None;
         signal::send(p.pid, SIGALRM, None);
+        alarms_changed();
     }
-    alarms_changed();
 }
 
 // The one CPU.
