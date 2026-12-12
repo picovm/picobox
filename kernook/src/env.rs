@@ -62,41 +62,29 @@ fn request(cwd: &str, argv: &[String], stdin: &[u8]) -> io::Result<Vec<u8>> {
     }
     let head = [&(stdin.len() as u64).to_le_bytes()[..], &(strings.len() as u32).to_le_bytes()];
     let body = [&head.concat()[..], &strings, stdin].concat();
-    Ok([&[Ask::Exec.byte()][..], &(body.len() as u64).to_le_bytes(), &body].concat())
+    Ok([&[Ask::Exec as u8][..], &(body.len() as u64).to_le_bytes(), &body].concat())
 }
 
-/// What a client asks of the control socket, its request's first byte.
+/// What a client asks of the control socket, its request's first byte
+/// (the variant's value: `ask as u8`).
 #[derive(Clone, Copy, PartialEq)]
+#[repr(u8)]
 enum Ask {
     /// Run a command (`request`).
-    Exec,
-    Branch,
-    Snapshot,
+    Exec = b'x',
+    Branch = b'b',
+    Snapshot = b'k',
     /// Write a checkpoint (a recorded environment's).
-    Checkpoint,
-    Stop,
+    Checkpoint = b'c',
+    Stop = b's',
 }
 
 impl Ask {
-    fn byte(self) -> u8 {
-        match self {
-            Ask::Exec => b'x',
-            Ask::Branch => b'b',
-            Ask::Snapshot => b'k',
-            Ask::Checkpoint => b'c',
-            Ask::Stop => b's',
-        }
-    }
+    /// Every variant: one left out reads as no ask, its request dropped.
+    const ALL: [Ask; 5] = [Ask::Exec, Ask::Branch, Ask::Snapshot, Ask::Checkpoint, Ask::Stop];
 
     fn from(byte: u8) -> Option<Ask> {
-        match byte {
-            b'x' => Some(Ask::Exec),
-            b'b' => Some(Ask::Branch),
-            b'k' => Some(Ask::Snapshot),
-            b'c' => Some(Ask::Checkpoint),
-            b's' => Some(Ask::Stop),
-            _ => None,
-        }
+        Self::ALL.into_iter().find(|&ask| ask as u8 == byte)
     }
 }
 
@@ -104,54 +92,36 @@ impl Ask {
 /// u32 length, and the bytes, then `Exited`, an i32 code and a u64
 /// position.
 #[derive(Clone, Copy, PartialEq)]
+#[repr(u8)]
 enum ExecReply {
-    Stdout,
-    Stderr,
-    Exited,
+    Stdout = b'o',
+    Stderr = b'e',
+    Exited = b'x',
 }
 
 impl ExecReply {
-    fn byte(self) -> u8 {
-        match self {
-            ExecReply::Stdout => b'o',
-            ExecReply::Stderr => b'e',
-            ExecReply::Exited => b'x',
-        }
-    }
+    const ALL: [ExecReply; 3] = [ExecReply::Stdout, ExecReply::Stderr, ExecReply::Exited];
 
     fn from(byte: u8) -> Option<ExecReply> {
-        match byte {
-            b'o' => Some(ExecReply::Stdout),
-            b'e' => Some(ExecReply::Stderr),
-            b'x' => Some(ExecReply::Exited),
-            _ => None,
-        }
+        Self::ALL.into_iter().find(|&reply| reply as u8 == byte)
     }
 }
 
 /// A stop's two answers (`stop`), an environment's or a snapshot's.
 #[derive(Clone, Copy, PartialEq)]
+#[repr(u8)]
 enum StopReply {
     /// The server has taken the stop.
-    Taken,
+    Taken = b't',
     /// The server has ended, its journal whole.
-    Stopped,
+    Stopped = b's',
 }
 
 impl StopReply {
-    fn byte(self) -> u8 {
-        match self {
-            StopReply::Taken => b't',
-            StopReply::Stopped => b's',
-        }
-    }
+    const ALL: [StopReply; 2] = [StopReply::Taken, StopReply::Stopped];
 
     fn from(byte: u8) -> Option<StopReply> {
-        match byte {
-            b't' => Some(StopReply::Taken),
-            b's' => Some(StopReply::Stopped),
-            _ => None,
-        }
+        Self::ALL.into_iter().find(|&reply| reply as u8 == byte)
     }
 }
 
@@ -223,7 +193,7 @@ impl Server {
     fn send(&mut self, tag: ExecReply, bytes: &[u8]) {
         let ok = self.client.as_mut().is_some_and(|c| {
             let len = (bytes.len() as u32).to_le_bytes();
-            c.write_all(&[tag.byte()])
+            c.write_all(&[tag as u8])
                 .and_then(|_| c.write_all(&len))
                 .and_then(|_| c.write_all(bytes))
                 .is_ok()
@@ -239,7 +209,7 @@ impl Server {
     fn exited(&mut self, code: &[u8]) {
         self.request.clear();
         if let Some(mut c) = self.client.take() {
-            let _ = c.write_all(&[ExecReply::Exited.byte()]);
+            let _ = c.write_all(&[ExecReply::Exited as u8]);
             let _ = c.write_all(code);
             let _ = c.write_all(&self.at.to_le_bytes());
         }
@@ -288,7 +258,7 @@ impl Source for Server {
                     self.client = Some(client);
                 }
                 Some(Ask::Stop) => {
-                    let _ = client.write_all(&[StopReply::Taken.byte()]);
+                    let _ = client.write_all(&[StopReply::Taken as u8]);
                     self.stopper = Some(client);
                     return Ok(Some(0)); // end of input: the server exits, and the VM
                 }
@@ -362,7 +332,7 @@ pub fn serve(mut vm: Vm, mut host: Served, record: Option<String>) -> Result<(),
     let stopper = env.source.stopper.take();
     drop(env); // its socket removed: the name is free once the stop returns
     if let Some(mut stopper) = stopper {
-        let _ = stopper.write_all(&[StopReply::Stopped.byte()]);
+        let _ = stopper.write_all(&[StopReply::Stopped as u8]);
     } // the stop's connection ended: it returns
     // KVM's teardown (closing the VM's fd waits for RCU, 15-20 ms) after
     // the answer, as `nook run` exits before it.
@@ -512,12 +482,12 @@ fn keep(
                 }
             }
             Some(Ask::Stop) => {
-                let _ = client.write_all(&[StopReply::Taken.byte()]);
+                let _ = client.write_all(&[StopReply::Taken as u8]);
                 // Our memory freed and socket removed before `client` is
                 // told.
                 drop(snapshot);
                 drop(host);
-                let _ = client.write_all(&[StopReply::Stopped.byte()]);
+                let _ = client.write_all(&[StopReply::Stopped as u8]);
                 return Ok(());
             }
             _ => {}
@@ -1050,7 +1020,7 @@ impl Env {
     /// that doesn't end in `checkpoint::END` was cut short (the writer
     /// failed, or was killed) or refused (an unrecorded environment's).
     pub fn checkpoint(&self, out: &mut dyn Write) -> io::Result<()> {
-        let mut s = ask(&self.socket, &[Ask::Checkpoint.byte()])?;
+        let mut s = ask(&self.socket, &[Ask::Checkpoint as u8])?;
         let mut buf = vec![0; 1 << 16];
         let mut tail: Vec<u8> = Vec::new(); // the stream's last bytes
         loop {
@@ -1127,7 +1097,7 @@ fn branch(socket: &Path) -> io::Result<Env> {
 fn copy_of(socket: &Path, ask: Ask) -> io::Result<PathBuf> {
     let (kind, what) = if ask == Ask::Branch { ("sock", "branch") } else { ("snap", "snapshot") };
     let mut id = String::new();
-    self::ask(socket, &[ask.byte()])?.read_to_string(&mut id)?;
+    self::ask(socket, &[ask as u8])?.read_to_string(&mut id)?;
     if id.is_empty() {
         return Err(io::Error::other(format!("the {what} failed")));
     }
@@ -1143,7 +1113,7 @@ fn copy_of(socket: &Path, ask: Ask) -> io::Result<PathBuf> {
 /// takes (its journal's end slow to write), and fails if it ends without
 /// `Stopped` (that end not written).
 fn stop(socket: &Path) -> io::Result<()> {
-    let mut s = ask(socket, &[Ask::Stop.byte()])?;
+    let mut s = ask(socket, &[Ask::Stop as u8])?;
     let server = peer(&s)?;
     s.set_read_timeout(Some(std::time::Duration::from_secs(1)))?;
     match s.read(&mut [0]) {
@@ -1400,6 +1370,14 @@ fn kill(pidfd: &OwnedFd) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each tag reads back as itself (two variants of one byte would not).
+    #[test]
+    fn tags_read_back() {
+        assert!(Ask::ALL.into_iter().all(|ask| Ask::from(ask as u8) == Some(ask)));
+        assert!(ExecReply::ALL.into_iter().all(|tag| ExecReply::from(tag as u8) == Some(tag)));
+        assert!(StopReply::ALL.into_iter().all(|tag| StopReply::from(tag as u8) == Some(tag)));
+    }
 
     /// A record is listed while its pid is the process that wrote it, and
     /// not once that pid is another's (its start differs) or no process's;
