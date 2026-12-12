@@ -50,8 +50,9 @@ pub const HYPERCALL_AREA: (u64, u64) = (KERNEL_SLOT.1, HUGE_PAGES.0);
 pub const HUGE_PAGES: (u64, u64) = table(2 << 20, RAM_MAX / HUGE_PAGE_SIZE, HUGE_PAGE_BYTES);
 /// A 2 MiB page of RAM's record (`HUGE_PAGES`): its count and its free
 /// frames' list (picobox-kernel's frame.rs), one record, as taking and
-/// freeing a frame use both. The host reads `used` alone; the rest is the
-/// kernel's. Each link is a place plus one: 0, as the host gave it, is
+/// freeing a frame use both. The host reads `used`, and of RAM's top page
+/// `head` too, to give its free frames back (picobox-vmm's
+/// `give_back_top`); the rest is the kernel's. Each link is a place plus one: 0, as the host gave it, is
 /// none.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]

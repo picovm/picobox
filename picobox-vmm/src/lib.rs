@@ -24,7 +24,7 @@ use std::error::Error;
 use std::io;
 use std::ops::Range;
 use std::os::fd::RawFd;
-use std::{ptr, slice};
+use std::{mem, ptr, slice};
 
 // ## Policy
 //
@@ -275,8 +275,10 @@ pub fn hypercall(
         Hypercall::Panic => return Ok(Some(Ran::Exited(Exit::KernelPanic))),
         _ => {
             let data = &mut shared.response[RESPONSE_HEAD..];
-            let (response, len, then) =
-                responder.respond(call, data, &mut || memory.give_back(libc::MADV_FREE))?;
+            let (response, len, then) = responder.respond(call, data, &mut || {
+                memory.give_back(libc::MADV_FREE);
+                memory.give_back_top();
+            })?;
             check_response(&call, &response, len)?; // the responder's fault, not the guest's
             (response, then)
         }
@@ -522,6 +524,41 @@ impl Memory {
                 // SAFETY: as above.
                 unsafe { libc::madvise(to, range.len(), libc::MADV_DONTNEED) };
             }
+        }
+    }
+
+    /// Give the host back the free frames of RAM's top 2 MiB, which 4 KiB
+    /// host pages back (`new`), one by one, with MADV_DONTNEED (MADV_FREE's
+    /// would stay charged to the host's count of the VM until it reclaims
+    /// them): the idle wait's alone, after `give_back` (before a branch's
+    /// fork a free frame costs nothing until a copy writes it). They are
+    /// the page's own free list, from its record's `head` through `FRAMES`,
+    /// the guest's words: so the walk takes at most a page's frames and
+    /// ends at a place past the page, and a bad list gives back only frames
+    /// of the guest's own top page.
+    ///
+    /// A frame at a time: about 450 madvise calls an idle wait, 600-760 us,
+    /// once, 10 s after the last command, while nothing waits on the VMM
+    /// (one a run of adjacent frames took 125-179 us, for 5 lines more).
+    fn give_back_top(&mut self) {
+        const PAGE_FRAMES: usize = (HUGE_PAGE_SIZE / PAGE_SIZE) as usize;
+        let top = (self.ram / HUGE_PAGE_SIZE) as usize - 1;
+        // A u16 of the guest's, or a link's low half: a link is below 513.
+        let words = self.writable();
+        let read = |at: usize| u16::from_le_bytes([words[at], words[at + 1]]) as usize;
+        let record = HUGE_PAGES.0 as usize + top * HUGE_PAGE_BYTES as usize;
+        let mut place = read(record + mem::offset_of!(HugePage, head));
+        for _ in 0..PAGE_FRAMES {
+            let Some(offset) = place.checked_sub(1).filter(|&offset| offset < PAGE_FRAMES) else {
+                break;
+            };
+            let index = top * PAGE_FRAMES + offset;
+            let at = RAM_START as usize + index * PAGE_SIZE as usize;
+            let frame = self.map.ptr.wrapping_add(at).cast();
+            // SAFETY: a frame of RAM's top page (`offset` is within it), the
+            // guest's to give up.
+            unsafe { libc::madvise(frame, PAGE_SIZE as usize, libc::MADV_DONTNEED) };
+            place = read(FRAMES.0 as usize + index * FRAME_BYTES as usize);
         }
     }
 
@@ -980,7 +1017,7 @@ mod tests {
         memory.writable_mut()[RAM_START as usize..].fill(1);
         for (page, count) in [0, 1, 0, u16::MAX, 0, 0].into_iter().enumerate() {
             let at = HUGE_PAGES.0 as usize + page * HUGE_PAGE_BYTES as usize;
-            // The list's fields all ones, which the host never reads.
+            // The list's fields all ones, which give_back never reads.
             let record = &mut memory.writable_mut()[at..][..HUGE_PAGE_BYTES as usize];
             record.fill(u8::MAX);
             record[..2].copy_from_slice(&count.to_le_bytes());
@@ -1015,5 +1052,44 @@ mod tests {
         memory.give_back(libc::MADV_FREE);
         let page = &memory.writable()[RAM_START as usize..];
         assert!(page.iter().all(|&b| b == 2), "the guest's copy kept");
+    }
+
+    /// `give_back_top` gives back the frames on RAM's top 2 MiB page's own
+    /// free list, the guest's words, and only those: from the record's
+    /// `head` through `FRAMES`, a frame of the page on no list kept, the
+    /// other pages untouched; around a cycle no further than a page's
+    /// frames; and no further than a place past the page, the largest a
+    /// link holds.
+    #[test]
+    fn give_back_top_walks_its_page_s_list_within_bounds() {
+        const PAGES: usize = 3;
+        let page_frames = (HUGE_PAGE_SIZE / PAGE_SIZE) as usize;
+        let top = (PAGES - 1) * page_frames;
+        let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
+        let map = Mmap::new(RAM_START as usize + PAGES * HUGE_PAGE_SIZE as usize, RW, flags, -1);
+        let mut memory = Memory::over(map.unwrap(), (PAGES * HUGE_PAGE_SIZE as usize) as u64);
+        let head = HUGE_PAGES.0 as usize + (PAGES - 1) * HUGE_PAGE_BYTES as usize + 2;
+        // The top page's places given back by a list of `links` (place to
+        // place, each plus one), its head the first's.
+        let walk = |memory: &mut Memory, links: &[(u32, u32)]| {
+            memory.writable_mut()[RAM_START as usize..].fill(1);
+            memory.writable_mut()[head..][..2].copy_from_slice(&(links[0].0 as u16).to_le_bytes());
+            for &(from, to) in links {
+                let at = FRAMES.0 as usize + (top + from as usize - 1) * FRAME_BYTES as usize;
+                memory.writable_mut()[at..][..4].copy_from_slice(&to.to_le_bytes());
+            }
+            memory.give_back_top();
+            let frame = |index: usize| {
+                let at = RAM_START as usize + index * PAGE_SIZE as usize;
+                memory.writable()[at..][..PAGE_SIZE as usize].iter().all(|&b| b == 0)
+            };
+            assert!(!frame(top - 1) && !frame(0), "another page's frame given back");
+            (0..page_frames).filter(|&place| frame(top + place)).collect::<Vec<_>>()
+        };
+        assert_eq!(walk(&mut memory, &[(1, 3), (3, 512), (512, 0)]), [0, 2, 511]);
+        // A cycle, then a link past the page.
+        assert_eq!(walk(&mut memory, &[(5, 6), (6, 5)]), [4, 5]);
+        assert_eq!(walk(&mut memory, &[(7, 8), (8, u32::MAX)]), [6, 7]);
+        assert_eq!(walk(&mut memory, &[(513, 1)]), []);
     }
 }

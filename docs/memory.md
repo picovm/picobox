@@ -362,7 +362,18 @@ next command finds its pages whole (a 300 MiB toucher after 3 s idle
 took 275 ms, 147 with none), and memory still goes back soonest.
 Whole pages only: a 4 KiB frame given back splits the host's 2 MiB page
 it is in, and the next step pays an EPT fault for each 4 KiB of it (a
-300 MiB toucher's second run 70,000 of them, 352 ms against 167); a page given back whole costs one. A run that reads its
+300 MiB toucher's second run 70,000 of them, 352 ms against 167); a page given back whole costs one.
+But RAM's top 2 MiB, which 4 KiB host pages back (`Memory::new`), at
+the idle wait's give-back goes back a frame at a time too
+(`Memory::give_back_top`): its free frames are its own free list, from
+its record's `head` through `FRAMES`, walked at most 512 links, each
+checked within the page (the guest's words: a bad list gives back only
+its own top page's frames), and given back with MADV_DONTNEED a frame
+at a time (600-760 us an idle wait with about 450 frames free, once;
+an idle python environment 572 to 448 KiB held, 1.9 MiB less after a
+python step). RAM's first 2 MiB, files' frames, is not walked: after a
+pip install and uninstall and at four tasks' ends it gave back nothing
+more. A run that reads its
 stdin (`pbox run -i`) waits for its input in a POLL
 too, so it gives back as an environment does. The VMM frees
 the pages lazily (`madvise(MADV_FREE)`): the host takes them when it is short
