@@ -120,7 +120,7 @@ pub fn output(channel: Channel, bytes: &[u8]) {
 
 /// Give the host back free 2 MiB pages (their addresses).
 pub fn give_back(pages: &[[u8; 8]]) {
-    for pages in pages.chunks(MAX_WRITE / 8) {
+    for pages in pages.chunks(MAX_WRITE / size_of::<[u8; 8]>()) {
         let _ = call(&Hypercall::Release { pages });
     }
 }
