@@ -57,15 +57,6 @@ fn main() -> u64 {
     // too on our host, so a missing flush passes here (a known gap).
     read_only(4);
     read_only(64);
-    // More than 1 GiB touched (cargo building tokio needs it).
-    let big = mmap(5 << 28) as *mut u8;
-    let mut i = 0;
-    while i < 5 << 28 {
-        unsafe { big.add(i).write_volatile(1) };
-        i += 4096;
-    }
-    guest::syscall3(__NR_munmap, big as u64, 5 << 28, 0);
-    guest::println!("touched 1.25 GiB");
     let base = mmap(SIZE) as *mut u64;
     let mut sum = 0;
     for i in 0..16 {

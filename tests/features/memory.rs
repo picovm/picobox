@@ -160,6 +160,16 @@ print(os.pwrite(fd, b'x', 4096))";
     assert_eq!((out.output.as_str(), out.exit), ("28\n28\n1\n", Exit::Code(0)));
 }
 
+/// More than 1 GiB is there to use (cargo building tokio needed it): a
+/// program touches 1.25 GiB. Here, not in mmap.rs, so that it runs once
+/// (not in debug too: its arithmetic is any size's), and the host's memory
+/// isn't asked for 2.5 GiB at once.
+#[test]
+fn more_than_a_gib_is_there() {
+    let out = vm(image(&reference("python")), &["python3", "-c", "b'x' * (5 << 28)"]);
+    assert_eq!(out.exit, Exit::Code(0), "{}", out.output);
+}
+
 /// Files' new pages are RAM's, as a program's are: with 256 MiB of RAM a
 /// 150 MiB file fits, mostly in 2 MiB host pages, and a program of 200 MiB
 /// fits once it is deleted. Once the program has exited, their pages go
