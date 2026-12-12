@@ -7,7 +7,7 @@
 //! journaled like any.
 //!
 //! Clients (`Env`) reach the environment's `Server` over its API
-//! socket, `run/<name>.sock`: a request is a message (an `Ask`; for a
+//! socket, `run/<name>.sock`: a request is a message (an `Request`; for a
 //! command, init's EXEC and STDIN messages), and the answer `Reply`
 //! messages (a checkpoint's, `Written` once its file is whole), or a
 //! copy's name: `docs/running.md`, "The API socket", has the table. Beside the

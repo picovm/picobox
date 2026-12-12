@@ -2,7 +2,7 @@
 //! children's: a copy's, a snapshot's, and a checkpoint's.
 
 use super::list::{listen_with_record, remove_with_record};
-use super::protocol::{self, Ask, MOST_STDIN, Reply, message, read_message};
+use super::protocol::{self, MOST_STDIN, Reply, Request, message, read_message};
 use super::start::{free_address, random_hex};
 use super::{doing_of, name_of, private_file, readable};
 use crate::checkpoint;
@@ -230,8 +230,8 @@ impl Server {
             let Ok((kind, mut payload)) = read_message(&mut client) else {
                 continue; // a client gone, or its ask cut short: the next one's
             };
-            let (answer, copies): (Answer, u32) = match Ask::from_byte(kind) {
-                Some(Ask::Exec) => {
+            let (answer, copies): (Answer, u32) = match Request::from_byte(kind) {
+                Some(Request::Exec) => {
                     let wait = epoll(&[client.as_raw_fd()], libc::EPOLLIN as u32)?;
                     // Init ignores the flag; it goes so that a counted EXEC's
                     // journal is byte for byte an uncounted one's.
@@ -247,18 +247,18 @@ impl Server {
                         Command::For { client, wait, writing: true, feeding: false, counter };
                     return Ok(None);
                 }
-                Some(Ask::Stop) => {
+                Some(Request::Stop) => {
                     let _ = client.write_all(&message(Reply::Taken as u8, &[]));
                     self.stopper = Some(client);
                     return Ok(Some(Input::Read(0))); // end of input: the server exits, and the VM
                 }
-                Some(Ask::Branch) => {
+                Some(Request::Branch) => {
                     let Some(copies) = protocol::copies(&payload) else { continue };
                     (copy, copies)
                 }
-                Some(Ask::Snapshot) => (keep, 1),
+                Some(Request::Snapshot) => (keep, 1),
                 // A snapshot's alone (`Env::checkpoint` snapshots first).
-                Some(Ask::Checkpoint) | None => continue,
+                Some(Request::Checkpoint) | None => continue,
             };
             // The VM stops for `answer`; it goes on waiting after.
             self.paused_by = Some((answer, client, copies));
@@ -706,18 +706,18 @@ pub(super) fn hold(snapshot: picobox_vmm::Frozen, mut host: Served) -> Result<()
         let Ok((kind, payload)) = read_message(&mut client) else {
             continue; // a client gone: the snapshot stays for the next
         };
-        let (answer, copies): (Answer, u32) = match Ask::from_byte(kind) {
-            Some(Ask::Branch) => {
+        let (answer, copies): (Answer, u32) = match Request::from_byte(kind) {
+            Some(Request::Branch) => {
                 let Some(copies) = protocol::copies(&payload) else { continue };
                 (copy, copies)
             }
-            Some(Ask::Checkpoint) => {
+            Some(Request::Checkpoint) => {
                 if forked(1) {
                     exit(write_checkpoint(snapshot, host, client, &payload))
                 }
                 continue;
             }
-            Some(Ask::Stop) => {
+            Some(Request::Stop) => {
                 let _ = client.write_all(&message(Reply::Taken as u8, &[]));
                 // Our memory freed and socket removed before `client` is
                 // told.

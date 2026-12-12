@@ -395,7 +395,7 @@ first, the hypercalls, `vmm.md`'s.
 The clients are `picobox_host::env`'s (`Env`, `Snapshot`: `pbox exec`, `pbox
 branch`, and the others; the Python binding's, below). The VM API on it takes init's message
 format (above: a type byte, a u32 length, the payload, little-endian),
-an ask's type its `Ask`, a reply's its `Reply` (both in
+a request's type its `Request`, a reply's its `Reply` (both in
 `env/protocol.rs`). A connection carries one request, its first
 message, then reads the reply until the server closes:
 

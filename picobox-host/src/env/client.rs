@@ -2,7 +2,7 @@
 //! socket.
 
 use super::list::{Listing, listed, remove_with_record};
-use super::protocol::{self, Ask, Exited, MOST_STDIN, Reply, message, read_message};
+use super::protocol::{self, Exited, MOST_STDIN, Reply, Request, message, read_message};
 use super::{name_of, readable};
 use picobox_init::{HEAD, STDIN, head};
 use std::ffi::OsStr;
@@ -121,7 +121,7 @@ impl Env {
     /// state: it can be branched, checkpointed, or stopped, and runs no
     /// command.
     pub fn snapshot(&self) -> io::Result<Snapshot> {
-        let mut s = ask(&self.socket, Ask::Snapshot, &[])?;
+        let mut s = ask(&self.socket, Request::Snapshot, &[])?;
         let mut name = String::new();
         s.read_to_string(&mut name)?;
         match name.trim_end() {
@@ -180,7 +180,7 @@ impl Snapshot {
     /// not picobox.Error).
     pub fn checkpoint(&self, name: &str) -> io::Result<PathBuf> {
         let mut reply = Vec::new();
-        let asked = ask(&self.socket, Ask::Checkpoint, name.as_bytes());
+        let asked = ask(&self.socket, Request::Checkpoint, name.as_bytes());
         let answered = asked.and_then(|mut s| s.read_to_end(&mut reply));
         let (mut path, mut why) = (None, "the checkpoint failed".to_owned());
         let mut replies = &reply[..];
@@ -214,7 +214,7 @@ pub fn branches(socket: &Path, copies: u32) -> io::Result<Vec<Env>> {
     if copies == 0 {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "a branch of no copies"));
     }
-    let mut s = ask(socket, Ask::Branch, &copies.to_le_bytes())?;
+    let mut s = ask(socket, Request::Branch, &copies.to_le_bytes())?;
     let mut names = String::new();
     s.read_to_string(&mut names)?;
     let copy = |name: &str| Env { socket: socket.with_file_name(format!("{name}.sock")) };
@@ -278,7 +278,7 @@ const TAKEN_WITHIN: std::time::Duration = std::time::Duration::from_secs(10);
 /// takes (its journal's end slow to write), and fails if it ends without
 /// `Stopped` (that end not written).
 pub fn stop(socket: &Path) -> io::Result<()> {
-    let mut s = ask(socket, Ask::Stop, &[])?;
+    let mut s = ask(socket, Request::Stop, &[])?;
     let server = peer(&s)?;
     s.set_read_timeout(Some(TAKEN_WITHIN))?;
     match read_message(&mut s) {
@@ -330,7 +330,7 @@ fn socket(data: &Path, name: &str, kind: &str) -> io::Result<PathBuf> {
 
 /// Send `ask` with `payload` to the server at `socket`; the connection,
 /// for the answer.
-fn ask(socket: &Path, ask: Ask, payload: &[u8]) -> io::Result<UnixStream> {
+fn ask(socket: &Path, ask: Request, payload: &[u8]) -> io::Result<UnixStream> {
     let mut s = connect(socket)?;
     s.write_all(&message(ask as u8, payload))?;
     s.shutdown(std::net::Shutdown::Write)?;

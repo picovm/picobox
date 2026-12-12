@@ -1,6 +1,6 @@
 //! The VM API's wire format, the API socket's: messages as our init's
 //! are (picobox-init: a type byte, a u32 length, then the payload,
-//! little-endian), an ask's type an `Ask`, a reply's a `Reply`.
+//! little-endian), an ask's type an `Request`, a reply's a `Reply`.
 
 use crate::stat::Count;
 use picobox_init::{EXEC, HEAD, head};
@@ -120,7 +120,7 @@ pub(super) fn copies(payload: &[u8]) -> Option<u32> {
 /// a branch's, and a checkpoint's.
 #[derive(Clone, Copy, PartialEq)]
 #[repr(u8)]
-pub(super) enum Ask {
+pub(super) enum Request {
     /// Run a command (`exec`).
     Exec = EXEC,
     /// Copies of the environment or snapshot, how many its payload's
@@ -133,11 +133,12 @@ pub(super) enum Ask {
     Stop = b's',
 }
 
-impl Ask {
+impl Request {
     /// Every variant: one left out reads as no ask, its request dropped.
-    const ALL: [Ask; 5] = [Ask::Exec, Ask::Branch, Ask::Snapshot, Ask::Checkpoint, Ask::Stop];
+    const ALL: [Request; 5] =
+        [Request::Exec, Request::Branch, Request::Snapshot, Request::Checkpoint, Request::Stop];
 
-    pub(super) fn from_byte(byte: u8) -> Option<Ask> {
+    pub(super) fn from_byte(byte: u8) -> Option<Request> {
         Self::ALL.into_iter().find(|&ask| ask as u8 == byte)
     }
 }
