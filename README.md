@@ -14,13 +14,13 @@ designed together, around three principles: a **deviceless interface**
 environment is then a deterministic state machine, which can be forked,
 rewound and replayed.
 
-**The kernel and VMM together are 8.6k lines of Rust**: a 7.8k-line
-guest kernel and a 0.8k-line VMM, with no virtual devices. The kernel
-is the size of a teaching one (xv6's is 5.2k lines, Linux 0.01's 7.1k),
-yet runs Chrome, VS Code and JupyterLab from unmodified images. For
-scale, gVisor's Sentry, its kernel, is 149k lines of Go; Firecracker's
-VMM is 90k lines of Rust, and it boots Linux, which has over 30 million
-(lines of code, counted with tokei).
+**The kernel and VMM together are 8.6k lines of Rust**, with no virtual
+devices. The 7.8k-line kernel is the size of a teaching one (xv6's is
+5.2k lines, Linux 0.01's 7.1k), yet runs Chrome, VS Code and JupyterLab
+from unmodified images; gVisor's kernel, the Sentry, is 19x larger
+(148k lines of Go). The 0.8k-line VMM is 63x smaller than Firecracker's
+(50k), 130x smaller than Cloud Hypervisor (105k) and 2,000x smaller than
+QEMU (1.6M lines of C). Lines of code, tests left out.
 
 **8.6k lines** of kernel and VMM · **1.58 ms** cold start · **~1 MB**
 idle · a running 2 GB environment branched in **3.4 ms** · **98.7%** of
