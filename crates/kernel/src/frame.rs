@@ -43,7 +43,7 @@ static FREE: Global<Pool> = Global::new(Pool::new());
 /// (or the image, once its file is copied: never freed) until a mapping
 /// shares it, needs no count written: the host gave them all zero. At HEAP_START, not on the
 /// heap, which counts the frames it takes.
-static REFS: Global<&mut [u32]> = Global::new(&mut []);
+static EXTRA_REFS: Global<&mut [u32]> = Global::new(&mut []);
 const _: () = assert!(size_of::<u64>() + size_of::<u32>() == FRAME_LIST_BYTES as usize);
 
 /// Freed frames, reused last freed first.
@@ -71,8 +71,8 @@ impl Pool {
     }
 }
 
-fn refs(frame: u64) -> &'static mut u32 {
-    &mut REFS.get()[((*END.get() - frame) / PAGE - 1) as usize]
+fn extra_refs(frame: u64) -> &'static mut u32 {
+    &mut EXTRA_REFS.get()[((*END.get() - frame) / PAGE - 1) as usize]
 }
 
 /// Small allocations come from a free list for their size class
@@ -178,7 +178,7 @@ pub fn init(ram: u64, image_len: u64) {
     *NEXT.get() = ram;
     *END.get() = ram + image_len.next_multiple_of(PAGE);
     let frames = (*END.get() / PAGE) as usize;
-    *REFS.get() = unsafe { core::slice::from_raw_parts_mut(phys(HEAP_START).cast(), frames) };
+    *EXTRA_REFS.get() = unsafe { core::slice::from_raw_parts_mut(phys(HEAP_START).cast(), frames) };
     // The free list after the counts (FRAME_LIST_BYTES a frame in all,
     // which the VMM's small_pages counts on), off the heap too: it takes
     // freed frames. A Vec over memory the allocator never gave, with room
@@ -251,18 +251,18 @@ fn take(zero: bool) -> u64 {
 }
 
 /// One more mapping of `frame`.
-pub fn share(frame: u64) {
-    *refs(frame) += 1;
+pub fn get(frame: u64) {
+    *extra_refs(frame) += 1;
 }
 
 /// Whether a write must copy `frame` first (a shared mapping's never is).
 pub fn needs_copy(frame: u64) -> bool {
-    *refs(frame) > 0
+    *extra_refs(frame) > 0
 }
 
 /// One holder of `frame` fewer; the last frees it.
-pub fn release(frame: u64) {
-    let refs = refs(frame);
+pub fn put(frame: u64) {
+    let refs = extra_refs(frame);
     // Subtract in place, then branch on the wrap, and set the count back
     // to 0 for the frame's next user: testing for 0 first, or
     // `overflowing_sub`, compiles to a load, test, branch, and store where

@@ -162,7 +162,7 @@ pub fn share_pages(from: u64, to: u64, start: u64, end: u64, writable: bool) {
         if !writable {
             *e &= !WRITABLE;
         }
-        crate::frame::share(*e & ADDR_MASK);
+        crate::frame::get(*e & ADDR_MASK);
         *entry(addr) = *e;
     });
 }
@@ -222,7 +222,7 @@ pub fn free_tables(pml4: u64) {
                 if level > 0 {
                     free_level(table(e & ADDR_MASK), level - 1);
                 }
-                crate::frame::release(e & ADDR_MASK);
+                crate::frame::put(e & ADDR_MASK);
             }
         }
     }

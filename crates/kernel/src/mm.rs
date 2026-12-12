@@ -87,7 +87,7 @@ impl Drop for Mm {
     /// Free its pages and page tables. It must not be the active one.
     fn drop(&mut self) {
         paging::free_tables(self.pml4);
-        frame::release(self.pml4);
+        frame::put(self.pml4);
     }
 }
 
@@ -164,7 +164,7 @@ fn unmap(start: u64, end: u64) {
     let mm = mm();
     let gone = overlapping(&mm.vmas, start, end);
     for v in mm.vmas.drain(gone) {
-        paging::unmap(mm.pml4, v.start, v.end, &mut |_, frame| frame::release(frame));
+        paging::unmap(mm.pml4, v.start, v.end, &mut |_, frame| frame::put(frame));
     }
 }
 
@@ -318,14 +318,14 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
             let copy = frame::alloc_to_overwrite();
             frame::bytes(copy).copy_from_slice(frame::bytes(frame));
             paging::set(e, page, copy, v.prot);
-            frame::release(frame);
+            frame::put(frame);
             return true;
         }
         if !frame::in_image(frame) {
             paging::set(e, page, frame, v.prot);
             return true;
         }
-        frame::release(frame);
+        frame::put(frame);
     }
     if let Some(f) = &v.file {
         let mut inode = f.inode.borrow_mut();
@@ -336,7 +336,7 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
         // past a lower file's end does (SIGBUS on Linux).
         if f.shared && (write || !inode.page(at / PAGE).is_some_and(frame::in_image)) {
             let frame = inode.frame(at / PAGE).unwrap_or_else(|| frame::out_of_memory());
-            frame::share(frame);
+            frame::get(frame);
             paging::set(e, page, frame, v.prot);
         } else if write || inode.page(at / PAGE).is_none() {
             let frame = frame::alloc();
@@ -359,7 +359,7 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
                     && let Some(frame) = page_of((f.offset + p - v.start) / PAGE)
                 {
                     paging::set(e, p, frame, v.prot & !PROT_WRITE);
-                    frame::share(frame);
+                    frame::get(frame);
                 }
             }
         }
@@ -427,7 +427,7 @@ pub fn madvise(addr: u64, len: u64, advice: u64) -> Result<u64> {
     let mm = mm();
     for v in mm.vmas[overlapping(&mm.vmas, addr, end)].iter().filter(|v| !v.shared()) {
         let (start, end) = (v.start.max(addr), v.end.min(end));
-        paging::unmap(mm.pml4, start, end, &mut |_, frame| frame::release(frame));
+        paging::unmap(mm.pml4, start, end, &mut |_, frame| frame::put(frame));
     }
     Ok(0)
 }

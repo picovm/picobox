@@ -271,7 +271,7 @@ impl Inode {
             if frame::needs_copy(*frame) {
                 frame::bytes(*frame).fill(0);
             } else {
-                frame::release(core::mem::take(frame));
+                frame::put(core::mem::take(frame));
             }
         }
         self.dinode.size = len;
@@ -366,7 +366,7 @@ impl Drop for Inode {
     fn drop(&mut self) {
         // A lower file's pages stay the image's.
         if let Kind::File(data) = &self.kind {
-            data.frames.iter().copied().filter(|&f| f != 0).for_each(frame::release);
+            data.frames.iter().copied().filter(|&f| f != 0).for_each(frame::put);
         }
     }
 }
