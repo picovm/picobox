@@ -13,7 +13,7 @@ as `docker run -p 127.x.y.z:P:P` would make it for each port; with
 
 ## How it works (`socket.rs`, `net.rs`; the VMM's `picobox-vmm/src/live.rs`)
 
-A socket is in one of six states (`socket.rs`'s `Link`), and each socket
+A socket is in one of six states (`socket.rs`'s `State`), and each socket
 call matches on it:
 
 - `Unconnected`: inside the guest, neither listening nor connected,

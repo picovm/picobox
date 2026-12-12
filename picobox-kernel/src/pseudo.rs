@@ -4,7 +4,7 @@
 //! and a write to it or to /dev/random mixes into that.
 //! /dev and /proc are Linux's pseudo file systems.
 
-use crate::file::{OpenFileRef, Target, as_inode, unheld};
+use crate::file::{Backing, OpenFileRef, as_inode, unheld};
 use crate::fs::{self, Body, Dir, Inode, InodeRef, new_inode};
 use crate::time::{GOLDEN, xorshift};
 use crate::{OneCpu, Result, fd, frame, mm, process, time, user};
@@ -337,14 +337,14 @@ fn text_file(text: &[u8]) -> Result<InodeRef> {
 fn fd_link(file: &OpenFileRef) -> InodeRef {
     let f = file.borrow();
     let nameless = |kind| alloc::format!("{kind}:[{}]", f.stat().st_ino).into_bytes();
-    let target = match &f.target {
-        Target::File { inode, .. } | Target::Dir { inode, .. } if fs::has_name(inode) => {
+    let target = match &f.backing {
+        Backing::File { inode, .. } | Backing::Dir { inode, .. } if fs::has_name(inode) => {
             fs::path_of(inode)
         }
         // A terminal's is its /dev/pts/N (ttyname reads it).
-        Target::Pty(end) if let Some(path) = end.path() => path,
-        Target::Pipe(_) => nameless("pipe"),
-        Target::Socket(_) => nameless("socket"),
+        Backing::Pty(end) if let Some(path) = end.path() => path,
+        Backing::Pipe(_) => nameless("pipe"),
+        Backing::Socket(_) => nameless("socket"),
         _ => nameless("anon_inode"),
     };
     new_inode(S_IFLNK | 0o777, Body::Symlink(target.into()))

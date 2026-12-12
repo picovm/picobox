@@ -4,7 +4,7 @@
 //! are in fs.rs, beside the tree; the fd table is in fd.rs.
 //!
 //! An open file's operations (`OpenFile`'s read_at, write_at, ready,
-//! unread, room) each match once on its `Target`, and what each does is
+//! unread, room) each match once on its `Backing`, and what each does is
 //! with its type: a pipe's `PipeEnd` in pipe.rs, a socket's (the VMM's
 //! channels' too) in socket.rs, a terminal's in pty.rs, an eventfd's, an
 //! epoll's, and an inotify fd's in poll.rs; a tree file's then on its inode's `Body`: a
@@ -12,7 +12,7 @@
 //! `dev_read` and `dev_write` in pseudo.rs.
 //!
 //! Sections, in order:
-//! - Open files: `OpenFile`, its `Target`, and what each kind does.
+//! - Open files: `OpenFile`, its `Backing`, and what each kind does.
 //! - Opening: `openat`.
 //! - Reading and writing: read, write, their vectored and positioned
 //!   forms, `lseek`, the truncates, `splice`.
@@ -44,7 +44,7 @@ use picobox_image::{DEV_PTMX, DEV_TTY};
 /// An open file: what it is of, with that kind's own state, and the flags
 /// every kind has.
 pub struct OpenFile {
-    pub target: Target,
+    pub backing: Backing,
     pub flags: u32,
 }
 
@@ -54,7 +54,7 @@ const _: () = assert!(size_of::<OpenFile>() <= 48);
 /// What an open file is of: a file of the tree, or an object no path
 /// names, which has no inode, no dinode, and no inode number. Which, a
 /// file or a directory, is fixed at the open.
-pub enum Target {
+pub enum Backing {
     /// A file of the tree that isn't a directory, at its position `pos`.
     File {
         inode: InodeRef,
@@ -84,8 +84,8 @@ pub enum Target {
 
 pub type OpenFileRef = Rc<RefCell<OpenFile>>;
 
-pub fn open_file(target: Target, flags: u32) -> OpenFileRef {
-    Rc::new(RefCell::new(OpenFile { target, flags }))
+pub fn open_file(backing: Backing, flags: u32) -> OpenFileRef {
+    Rc::new(RefCell::new(OpenFile { backing, flags }))
 }
 
 /// The last number given a pipe or a socket (`object_ino`). Counted, not
@@ -103,24 +103,24 @@ pub fn object_ino() -> u64 {
 impl OpenFile {
     /// The file of the tree it is of; none for an object.
     pub fn inode(&self) -> Option<&InodeRef> {
-        match &self.target {
-            Target::File { inode, .. } | Target::Dir { inode, .. } => Some(inode),
+        match &self.backing {
+            Backing::File { inode, .. } | Backing::Dir { inode, .. } => Some(inode),
             _ => None,
         }
     }
 
     /// Its position, a file's or a directory's; none for a stream.
     fn pos(&mut self) -> Option<&mut u64> {
-        match &mut self.target {
-            Target::File { pos, .. } | Target::Dir { pos, .. } => Some(pos),
+        match &mut self.backing {
+            Backing::File { pos, .. } | Backing::Dir { pos, .. } => Some(pos),
             _ => None,
         }
     }
 
     /// What fstat says: a tree file's stat, or an object's.
     pub fn stat(&self) -> stat {
-        match &self.target {
-            Target::File { inode, .. } | Target::Dir { inode, .. } => stat_of(inode),
+        match &self.backing {
+            Backing::File { inode, .. } | Backing::Dir { inode, .. } => stat_of(inode),
             _ => {
                 let (ino, st, rdev) = self.object_stat();
                 stat(ino, &st, rdev)
@@ -129,7 +129,7 @@ impl OpenFile {
     }
 
     /// An object's number, stat, and device number, as its fstat says them, made from its
-    /// target: a pipe's end its pipe's; a socket its own (the VMM's
+    /// backing: a pipe's end its pipe's; a socket its own (the VMM's
     /// channels' too: stdio is sockets); a terminal's end a character
     /// device's; an eventfd, an epoll, or an inotify fd Linux's anonymous
     /// inode, one number for them all. One name, no size, time 0. The numbers are
@@ -137,14 +137,14 @@ impl OpenFile {
     /// tree file's.
     fn object_stat(&self) -> (u64, Stat, u32) {
         // A device's number is a terminal's alone.
-        let (ino, mode, rdev) = match &self.target {
+        let (ino, mode, rdev) = match &self.backing {
             // Its pipe's, which both its ends have, as Linux's.
-            Target::Pipe(ends) => (ends.pipe().borrow().ino, S_IFIFO | 0o600, 0),
+            Backing::Pipe(ends) => (ends.pipe().borrow().ino, S_IFIFO | 0o600, 0),
             // Its own, as Linux's sockfs gives each socket an inode.
-            Target::Socket(socket) => (socket.borrow().ino, S_IFSOCK | 0o777, 0),
+            Backing::Socket(socket) => (socket.borrow().ino, S_IFSOCK | 0o777, 0),
             // A terminal's its /dev/pts/N's, a master's its pipe's (pty.rs).
-            Target::Pty(end) => (end.ino(), S_IFCHR | 0o620, end.rdev),
-            Target::File { .. } | Target::Dir { .. } => unreachable!("a file of the tree"),
+            Backing::Pty(end) => (end.ino(), S_IFCHR | 0o620, end.rdev),
+            Backing::File { .. } | Backing::Dir { .. } => unreachable!("a file of the tree"),
             // An eventfd, an epoll, or an inotify fd: the anonymous inode.
             _ => (u64::MAX, S_IFREG | 0o600, 0),
         };
@@ -172,19 +172,19 @@ impl OpenFile {
             return Err(EBADF);
         }
         let nonblock = self.nonblock();
-        let (file, pos) = match &mut self.target {
-            Target::File { inode, pos } => (&*inode, pos),
-            Target::Dir { .. } => return Err(EISDIR),
+        let (file, pos) = match &mut self.backing {
+            Backing::File { inode, pos } => (&*inode, pos),
+            Backing::Dir { .. } => return Err(EISDIR),
             // No bytes asked: 0 at once, as Linux's pipe_read, not a wait
             // for input.
-            Target::Pipe(_) if out.is_empty() => return Ok(0),
-            Target::Pipe(ends) => return Ok(ends.recv(out, nonblock, 0, false)?.0 as u64),
-            Target::Socket(socket) => return Ok(socket::recv(socket, out, nonblock, 0)?.len),
-            Target::Pty(end) => return Ok(end.read(out, nonblock)? as u64),
-            Target::EventFd(eventfd) => return Ok(eventfd.read(out, nonblock)? as u64),
+            Backing::Pipe(_) if out.is_empty() => return Ok(0),
+            Backing::Pipe(ends) => return Ok(ends.recv(out, nonblock, 0, false)?.0 as u64),
+            Backing::Socket(socket) => return Ok(socket::recv(socket, out, nonblock, 0)?.len),
+            Backing::Pty(end) => return Ok(end.read(out, nonblock)? as u64),
+            Backing::EventFd(eventfd) => return Ok(eventfd.read(out, nonblock)? as u64),
             // No event ever comes: a blocking read waits for a signal.
-            Target::Inotify => return Err(would_block(nonblock)),
-            Target::Epoll(_) => return Err(EINVAL),
+            Backing::Inotify => return Err(would_block(nonblock)),
+            Backing::Epoll(_) => return Err(EINVAL),
         };
         pseudo::make_maps(file)?;
         let start = at.unwrap_or(*pos);
@@ -213,21 +213,21 @@ impl OpenFile {
             return Err(EBADF);
         }
         let (nonblock, append) = (self.nonblock(), self.flags & O_APPEND != 0);
-        let (file, pos) = match &mut self.target {
-            Target::File { inode, pos } => (&*inode, pos),
+        let (file, pos) = match &mut self.backing {
+            Backing::File { inode, pos } => (&*inode, pos),
             // SIGPIPE if no reader is left (a socket's is `socket::send`'s,
             // which may not want it).
-            Target::Pipe(ends) => {
+            Backing::Pipe(ends) => {
                 let sent = ends.send(bytes, Vec::new(), nonblock).map(|n| n as u64);
                 return Ok((crate::signal::sigpipe(sent)?, 0));
             }
-            Target::Socket(socket) => {
+            Backing::Socket(socket) => {
                 return Ok((socket::send(socket, nonblock, bytes, &[], Vec::new(), 0)?, 0));
             }
-            Target::Pty(end) => return Ok((end.write(bytes, nonblock)? as u64, 0)),
-            Target::EventFd(eventfd) => return Ok((eventfd.write(bytes)? as u64, 0)),
+            Backing::Pty(end) => return Ok((end.write(bytes, nonblock)? as u64, 0)),
+            Backing::EventFd(eventfd) => return Ok((eventfd.write(bytes)? as u64, 0)),
             // A directory isn't open to write (`openat`'s EISDIR).
-            Target::Dir { .. } | Target::Epoll(_) | Target::Inotify => return Err(EINVAL),
+            Backing::Dir { .. } | Backing::Epoll(_) | Backing::Inotify => return Err(EINVAL),
         };
         let start = at.unwrap_or(*pos);
         let inode = file.borrow();
@@ -251,12 +251,12 @@ impl OpenFile {
     /// EPOLL*); anything but a pipe, a socket, a terminal, an eventfd, an
     /// epoll (`Epoll::ready`), or an inotify fd (never) is always ready. A host socket's comes from its poll's `net::ask`.
     pub fn ready(&self) -> u32 {
-        let ((read, write), extra) = match &self.target {
-            Target::Pipe(ends) | Target::Pty(PtyEnd { pipes: ends, .. }) => self.ends_ready(ends),
-            Target::Socket(socket) => socket::ready(socket),
-            Target::EventFd(eventfd) => (eventfd.ready(), 0),
-            Target::Epoll(epoll) => ((epoll.ready(0), false), 0),
-            Target::Inotify => ((false, false), 0),
+        let ((read, write), extra) = match &self.backing {
+            Backing::Pipe(ends) | Backing::Pty(PtyEnd { pipes: ends, .. }) => self.ends_ready(ends),
+            Backing::Socket(socket) => socket::ready(socket),
+            Backing::EventFd(eventfd) => (eventfd.ready(), 0),
+            Backing::Epoll(epoll) => ((epoll.ready(0), false), 0),
+            Backing::Inotify => ((false, false), 0),
             _ => ((true, true), 0),
         };
         let readable = if read && self.readable() { POLLIN } else { 0 };
@@ -283,10 +283,10 @@ impl OpenFile {
     /// writer's or reader's close, a host socket's edge), which an EPOLLET
     /// entry reports when moved; none for a file always ready.
     pub fn events(&self) -> u64 {
-        match &self.target {
-            Target::Pipe(ends) | Target::Pty(PtyEnd { pipes: ends, .. }) => ends.events(),
-            Target::Socket(socket) => socket::events(socket),
-            Target::EventFd(eventfd) => eventfd.writes.get(),
+        match &self.backing {
+            Backing::Pipe(ends) | Backing::Pty(PtyEnd { pipes: ends, .. }) => ends.events(),
+            Backing::Socket(socket) => socket::events(socket),
+            Backing::EventFd(eventfd) => eventfd.writes.get(),
             _ => 0,
         }
     }
@@ -294,8 +294,8 @@ impl OpenFile {
     /// The host channel a poll of the file asks about (`net::ask`),
     /// if any.
     pub fn channel(&self) -> Option<picobox_abi::Channel> {
-        match &self.target {
-            Target::Socket(socket) => socket::channel(socket),
+        match &self.backing {
+            Backing::Socket(socket) => socket::channel(socket),
             _ => None,
         }
     }
@@ -304,9 +304,9 @@ impl OpenFile {
     /// connected in the guest; ENOTTY from anything else (glibc's resolver
     /// asks a UDP socket, and copes).
     pub fn unread(&self) -> Result<usize> {
-        match &self.target {
-            Target::Pipe(ends) | Target::Pty(PtyEnd { pipes: ends, .. }) => Ok(ends.unread()),
-            Target::Socket(socket) => socket::unread(socket).ok_or(ENOTTY),
+        match &self.backing {
+            Backing::Pipe(ends) | Backing::Pty(PtyEnd { pipes: ends, .. }) => Ok(ends.unread()),
+            Backing::Socket(socket) => socket::unread(socket).ok_or(ENOTTY),
             _ => Err(ENOTTY),
         }
     }
@@ -314,11 +314,11 @@ impl OpenFile {
     /// How much a write may put in now: a pipe's or a socket's room, and
     /// no limit for anything else; EPIPE if the write must fail so.
     fn room(&self) -> Result<usize> {
-        match &self.target {
-            Target::Pipe(ends) => ends.room(),
+        match &self.backing {
+            Backing::Pipe(ends) => ends.room(),
             // No reader left, no limit: the write fails, EIO.
-            Target::Pty(PtyEnd { pipes, .. }) => Ok(pipes.room().unwrap_or(usize::MAX)),
-            Target::Socket(socket) => socket::room(socket),
+            Backing::Pty(PtyEnd { pipes, .. }) => Ok(pipes.room().unwrap_or(usize::MAX)),
+            Backing::Socket(socket) => socket::room(socket),
             _ => Ok(usize::MAX),
         }
     }
@@ -326,7 +326,7 @@ impl OpenFile {
     /// Whether the file is a stream, which splice's offsets can't name: a
     /// pipe, a socket, or a terminal.
     fn is_stream(&self) -> bool {
-        matches!(self.target, Target::Pipe(_) | Target::Socket(_) | Target::Pty(_))
+        matches!(self.backing, Backing::Pipe(_) | Backing::Socket(_) | Backing::Pty(_))
     }
 }
 
@@ -349,8 +349,8 @@ pub fn as_inode(file: &OpenFileRef) -> InodeRef {
 /// terminal.
 pub fn unheld(file: &OpenFileRef) -> bool {
     let Ok(f) = file.try_borrow() else { return false };
-    match &f.target {
-        Target::Socket(socket) => socket.try_borrow().is_ok(),
+    match &f.backing {
+        Backing::Socket(socket) => socket.try_borrow().is_ok(),
         _ => true,
     }
 }
@@ -367,34 +367,34 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
     install(open_file(opened(inode, flags)?, kept), 0, flags & O_CLOEXEC != 0)
 }
 
-/// The target an open of `inode` with `flags` makes.
-fn opened(inode: InodeRef, flags: u32) -> Result<Target> {
+/// The backing an open of `inode` with `flags` makes.
+fn opened(inode: InodeRef, flags: u32) -> Result<Backing> {
     // Some files open as another: a named pipe as an end of its pipe;
     // /dev/ptmx as a new pseudo-terminal's master, /dev/pts/N as its
     // terminal, /dev/tty as the caller's controlling one (pty.rs).
     // /dev/ptmx opens with no borrow of it held: its walk to the new
     // /dev/pts/N may lead back to it (a link a program made there).
     if matches!(inode.borrow().body, Body::Dev(DEV_PTMX)) {
-        return Ok(Target::Pty(crate::pty::open_master()?));
+        return Ok(Backing::Pty(crate::pty::open_master()?));
     }
     let writable = flags & O_ACCMODE != O_RDONLY;
     let dir = fs::is_dir(&inode);
     let mut n = inode.borrow_mut();
     Ok(match &mut n.body {
         Body::Fifo(_) if flags & O_DIRECTORY != 0 => return Err(ENOTDIR),
-        Body::Fifo(pipe) => Target::Pipe(crate::pipe::open_fifo(pipe, flags)),
-        Body::Dev(DEV_TTY) => Target::Pty(crate::pty::open_tty()?),
-        Body::Terminal(pty) => Target::Pty(crate::pty::open_terminal(pty)?),
+        Body::Fifo(pipe) => Backing::Pipe(crate::pipe::open_fifo(pipe, flags)),
+        Body::Dev(DEV_TTY) => Backing::Pty(crate::pty::open_tty()?),
+        Body::Terminal(pty) => Backing::Pty(crate::pty::open_terminal(pty)?),
         // /proc/self/fd/N of an object: stdout's socket (/dev/stdout) opens
         // it again (`socket::reopens`), a pipe's end a new end of its pipe as the open asks (a
         // write end's to read too, as Linux's), a terminal's its terminal;
         // another socket's, an eventfd's, an epoll's, or an inotify fd's
         // doesn't, as Linux's.
-        Body::Object(file) => match &file.borrow().target {
-            Target::Pipe(ends) => Target::Pipe(crate::pipe::open_end(ends.pipe(), flags)),
-            Target::Pty(end) => Target::Pty(end.reopen()?),
-            Target::Socket(socket) if socket::reopens(socket) => Target::Socket(socket.clone()),
-            Target::Socket(_) => return Err(ENXIO), // as Linux's
+        Body::Object(file) => match &file.borrow().backing {
+            Backing::Pipe(ends) => Backing::Pipe(crate::pipe::open_end(ends.pipe(), flags)),
+            Backing::Pty(end) => Backing::Pty(end.reopen()?),
+            Backing::Socket(socket) if socket::reopens(socket) => Backing::Socket(socket.clone()),
+            Backing::Socket(_) => return Err(ENXIO), // as Linux's
             _ => return Err(EACCES),
         },
         // Found itself only with O_NOFOLLOW, and opened so only with
@@ -404,12 +404,12 @@ fn opened(inode: InodeRef, flags: u32) -> Result<Target> {
         _ if flags & O_DIRECTORY != 0 && !dir => return Err(ENOTDIR),
         // A Unix socket's file (bind's) opens as nothing, as Linux's.
         Body::Socket(_) => return Err(ENXIO),
-        _ if dir => Target::Dir { inode: inode.clone(), pos: 0, last_name: None },
+        _ if dir => Backing::Dir { inode: inode.clone(), pos: 0, last_name: None },
         Body::File(_) if writable && flags & O_TRUNC != 0 => {
             n.truncate(0)?;
-            Target::File { inode: inode.clone(), pos: 0 }
+            Backing::File { inode: inode.clone(), pos: 0 }
         }
-        _ => Target::File { inode: inode.clone(), pos: 0 },
+        _ => Backing::File { inode: inode.clone(), pos: 0 },
     })
 }
 
@@ -468,9 +468,9 @@ pub fn offset(off: u64) -> Result<u64> {
 pub fn lseek(fd: u64, off: u64, whence: u64) -> Result<u64> {
     let f = fd::get(fd)?;
     let mut f = f.borrow_mut();
-    let (inode, pos, last_name) = match &mut f.target {
-        Target::File { inode, pos } => (&*inode, pos, None),
-        Target::Dir { inode, pos, last_name } => (&*inode, pos, Some(last_name)),
+    let (inode, pos, last_name) = match &mut f.backing {
+        Backing::File { inode, pos } => (&*inode, pos, None),
+        Backing::Dir { inode, pos, last_name } => (&*inode, pos, Some(last_name)),
         _ => return Err(ESPIPE),
     };
     let n = inode.borrow();
@@ -651,7 +651,7 @@ pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
         _ => return Err(ENOTDIR),
     };
     let f = &mut *file.borrow_mut();
-    let Target::Dir { pos, last_name, .. } = &mut f.target else { unreachable!("a directory") };
+    let Backing::Dir { pos, last_name, .. } = &mut f.backing else { unreachable!("a directory") };
     // The buffer checked first: an EFAULT returns with the name in place.
     let out = user::bytes_mut(buf, len as usize)?;
     // Going on where it was; else from the start, to the position sought.

@@ -185,7 +185,7 @@ struct Absorbed {
     in_syscall: Cell<bool> = Cell::new(false),
     /// The pages absorbed, each with the entry it had: 16 bytes a page, so
     /// 4 MiB for a 1 GiB bad buffer, back to the heap as they are put back.
-    kept: Unchecked<Vec<(u64, u64)>> = Unchecked::new(Vec::new()),
+    saved: Unchecked<Vec<(u64, u64)>> = Unchecked::new(Vec::new()),
     /// The frame mapped there for the kernel alone (made at the first
     /// absorb), zeroed whenever its pages are put back (`put_back`).
     scratch: Cell<Option<u64>> = Cell::new(None),
@@ -207,7 +207,7 @@ pub fn absorb(addr: u64) -> bool {
     let scratch = ABSORBED.scratch.get().unwrap_or_else(frame::kernel);
     ABSORBED.scratch.set(Some(scratch));
     let page = frame::page_start(addr);
-    ABSORBED.kept.get().push((page, paging::put_entry(mm().pml4, page, scratch | paging::HIDDEN)));
+    ABSORBED.saved.get().push((page, paging::put_entry(mm().pml4, page, scratch | paging::HIDDEN)));
     true
 }
 
@@ -217,11 +217,11 @@ pub fn absorb(addr: u64) -> bool {
 /// (`process::end_process`), before its space is let go or handed back (a
 /// vfork parent's); `on_its_own`'s at once. Returns whether there were any.
 pub fn put_back(from: usize) -> bool {
-    let kept = seen().kept.get();
-    if kept.len() == from {
+    let saved = seen().saved.get();
+    if saved.len() == from {
         return false;
     }
-    for (page, e) in kept.drain(from..) {
+    for (page, e) in saved.drain(from..) {
         paging::put_entry(mm().pml4, page, e);
     }
     frame::bytes(ABSORBED.scratch.get().unwrap()).fill(0);
@@ -240,7 +240,7 @@ pub fn absorbing(nr: u64, syscall: impl FnOnce() -> Result<u64>) -> Result<u64> 
     }
     // Its first page, so that a kernel bug's wild access shows; logged
     // here, as the fault may have come in the middle of a hypercall's copy.
-    log!("absorbed: syscall {nr}'s fault at {:#x}", seen().kept.get()[0].0);
+    log!("absorbed: syscall {nr}'s fault at {:#x}", seen().saved.get()[0].0);
     put_back(0);
     Err(EFAULT)
 }
@@ -249,7 +249,7 @@ pub fn absorbing(nr: u64, syscall: impl FnOnce() -> Result<u64>) -> Result<u64> 
 /// absorbed put back at once: None if it absorbed any (a page no mapping
 /// allows, or one a shared mapping can't give, whose fault is SIGBUS).
 fn on_its_own<R>(access: impl FnOnce() -> R) -> Option<R> {
-    let (in_syscall, before) = (ABSORBED.in_syscall.get(), ABSORBED.kept.get().len());
+    let (in_syscall, before) = (ABSORBED.in_syscall.get(), ABSORBED.saved.get().len());
     ABSORBED.in_syscall.set(true);
     let result = access();
     seen().in_syscall.set(in_syscall);
@@ -262,7 +262,7 @@ fn on_its_own<R>(access: impl FnOnce() -> R) -> Option<R> {
 /// Whether the syscall so far had a fault absorbed: one about to act for
 /// good on what it read (a path, a struct, a file's write) fails first.
 pub fn absorbed() -> bool {
-    !seen().kept.get().is_empty()
+    !seen().saved.get().is_empty()
 }
 
 /// The record, read after every access before this to the program's

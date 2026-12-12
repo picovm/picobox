@@ -8,7 +8,7 @@
 //! - fcntl and ioctl.
 //! - Record locks (fcntl's), let go at a close.
 
-use crate::file::{OpenFile, OpenFileRef, Target, open_file};
+use crate::file::{Backing, OpenFile, OpenFileRef, open_file};
 use crate::fs::{self, InodeRef};
 use crate::process::{self, files};
 use crate::sched::{self, BLOCK, Key};
@@ -142,12 +142,12 @@ pub fn install_pair<T>(at: u64, ends: [T; 2], install: impl Fn(T) -> Result<u64>
     Ok(0)
 }
 
-/// An fd for a new open file of `target`, opened for `access`; `flags` may
+/// An fd for a new open file of `backing`, opened for `access`; `flags` may
 /// have O_NONBLOCK and O_CLOEXEC, which are also socket's SOCK_NONBLOCK and
 /// SOCK_CLOEXEC, eventfd2's EFD_NONBLOCK and EFD_CLOEXEC, inotify_init1's
 /// IN_NONBLOCK and IN_CLOEXEC, and epoll_create1's EPOLL_CLOEXEC.
-pub fn install_target(target: Target, access: u32, flags: u32) -> Result<u64> {
-    install(open_file(target, access | flags & O_NONBLOCK), 0, flags & O_CLOEXEC != 0)
+pub fn install_backing(backing: Backing, access: u32, flags: u32) -> Result<u64> {
+    install(open_file(backing, access | flags & O_NONBLOCK), 0, flags & O_CLOEXEC != 0)
 }
 
 /// Each open fd and its file, in order (/proc/self/fd's entries).
@@ -279,10 +279,10 @@ pub fn ioctl(fd: u64, req: u64, arg: u64) -> Result<u64> {
         // Succeeds (as F_SETOWN does) though SIGIO is never sent: nginx
         // spawns no workers if it fails.
         FIOASYNC => Ok(0),
-        _ => match &f.borrow().target {
-            Target::Pty(end) => crate::pty::ioctl(end, req as u32, arg),
+        _ => match &f.borrow().backing {
+            Backing::Pty(end) => crate::pty::ioctl(end, req as u32, arg),
             // A socket's own requests, of network devices (socket.rs).
-            Target::Socket(_) if req as u32 >> 8 == SOCK_IOC_TYPE => {
+            Backing::Socket(_) if req as u32 >> 8 == SOCK_IOC_TYPE => {
                 crate::socket::device_ioctl(req as u32, arg)
             }
             // Only pseudo-terminals are terminals.
@@ -368,9 +368,9 @@ fn record_lock(f: &OpenFile, cmd: u32, arg: u64) -> Result<u64> {
         return Err(EBADF);
     }
     let (pid, ino) = (process::process().pid, f.inode().map(|inode| inode.borrow().ino));
-    let base = match (asked.l_whence as u32, &f.target) {
+    let base = match (asked.l_whence as u32, &f.backing) {
         (SEEK_SET, _) => 0,
-        (SEEK_CUR, Target::File { pos, .. } | Target::Dir { pos, .. }) => *pos,
+        (SEEK_CUR, Backing::File { pos, .. } | Backing::Dir { pos, .. }) => *pos,
         (SEEK_CUR, _) => 0, // a stream's, never locked
         (SEEK_END, _) => f.inode().map_or(0, |inode| inode.borrow().stat.size),
         _ => return Err(EINVAL),

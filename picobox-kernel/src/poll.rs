@@ -9,7 +9,7 @@
 //! (`net::edges`), the rest where they wake their readers.
 
 use crate::fd;
-use crate::file::{self, OpenFile, Target};
+use crate::file::{self, Backing, OpenFile};
 use crate::sched::{self, BLOCK, Key, would_block};
 use crate::{Result, net, signal, time, user};
 use alloc::collections::BTreeMap;
@@ -217,9 +217,9 @@ impl Epoll {
         for interest in set.by_fd.values() {
             let Some(f) = interest.file.upgrade() else { continue };
             let f = f.borrow();
-            let ready = match &f.target {
-                Target::Epoll(inner) if inner.ready(depth + 1) => POLLIN,
-                Target::Epoll(_) => 0,
+            let ready = match &f.backing {
+                Backing::Epoll(inner) if inner.ready(depth + 1) => POLLIN,
+                Backing::Epoll(_) => 0,
                 _ => f.ready(),
             };
             any |= ready & interest.events != 0;
@@ -229,8 +229,8 @@ impl Epoll {
 }
 
 pub fn epoll_create1(flags: u64) -> Result<u64> {
-    let epoll = Target::Epoll(Epoll { interests: Default::default(), ino: file::object_ino() });
-    fd::install_target(epoll, O_RDWR, flags as u32 & EPOLL_CLOEXEC)
+    let epoll = Backing::Epoll(Epoll { interests: Default::default(), ino: file::object_ino() });
+    fd::install_backing(epoll, O_RDWR, flags as u32 & EPOLL_CLOEXEC)
 }
 
 pub fn epoll_ctl(epfd: u64, op: u64, fd: u64, event: u64) -> Result<u64> {
@@ -331,8 +331,8 @@ pub fn epoll_pwait(
 
 /// An epoll's set and ino.
 fn interests(epfd: u64) -> Result<(Interests, u64)> {
-    match &fd::get(epfd)?.borrow().target {
-        Target::Epoll(Epoll { interests, ino }) => Ok((interests.clone(), *ino)),
+    match &fd::get(epfd)?.borrow().backing {
+        Backing::Epoll(Epoll { interests, ino }) => Ok((interests.clone(), *ino)),
         _ => Err(EINVAL),
     }
 }
@@ -355,8 +355,8 @@ pub fn eventfd2(initval: u64, flags: u64) -> Result<u64> {
         missing!("EFD_SEMAPHORE (a plain counter)");
     }
     let ino = file::object_ino();
-    fd::install_target(
-        Target::EventFd(EventFd { count: Cell::new(initval), writes: Cell::new(0), ino }),
+    fd::install_backing(
+        Backing::EventFd(EventFd { count: Cell::new(initval), writes: Cell::new(0), ino }),
         O_RDWR,
         flags,
     )
@@ -397,5 +397,5 @@ impl EventFd {
 /// inotify_init1, and inotify_init with no flags: an fd that is never
 /// readable, its every watch refused (main.rs), so no event ever comes.
 pub fn inotify_init1(flags: u64) -> Result<u64> {
-    fd::install_target(Target::Inotify, O_RDONLY, flags as u32)
+    fd::install_backing(Backing::Inotify, O_RDONLY, flags as u32)
 }

@@ -83,7 +83,7 @@ pub enum Body {
     /// A Unix socket's name (bind's): connects find the socket through it,
     /// wherever the name goes (renamed, linked); a closed one's is dead.
     Socket(alloc::rc::Weak<RefCell<crate::socket::Socket>>),
-    /// /proc/self/fd/N followed, N's file an object (`file::Target`), which
+    /// /proc/self/fd/N followed, N's file an object (`file::Backing`), which
     /// has no inode: one made for the walk, which ends at an inode
     /// (`object_inode`).
     Object(crate::file::OpenFileRef),
@@ -1147,7 +1147,7 @@ fn nameless(w: Walk) -> Result<Walk<'static>> {
 /// The last name in `path`, as `walk` takes it: the slashes at the end
 /// aside ("" for "/"). A dot name (".", "..", "") is never made or
 /// moved: the walk ends there with `found` set and `spot` EINVAL, so
-/// `free` gives EEXIST (create, link) and `rename`/`remove` stop at
+/// `vacant_spot` gives EEXIST (create, link) and `rename`/`remove` stop at
 /// `spot` before the name is used (dirs.rs's `dots`).
 fn last_name(path: &[u8]) -> &[u8] {
     path.rsplit(|&b| b == b'/').find(|name| !name.is_empty()).unwrap_or_default()
@@ -1159,7 +1159,7 @@ fn last_name(path: &[u8]) -> &[u8] {
 /// ".", "..", and "/" are).
 pub fn create(w: &Walk, mode: u32, body: Body) -> Result<InodeRef> {
     // Free first: a new inode takes an inode number and reads the clock.
-    let spot = free(w)?;
+    let spot = vacant_spot(w)?;
     // The creator's, its group the directory's if that is set-group-ID
     // (and so is a directory made in it), as Linux's: Postfix's delivery
     // creates a mailbox as its recipient, then checks it is theirs.
@@ -1214,7 +1214,7 @@ pub fn remove(w: &Walk, want_dir: bool) -> Result<()> {
 
 /// A new name for `inode`, the walk's last.
 pub fn link(inode: &InodeRef, w: &Walk) -> Result<()> {
-    let spot = free(w)?;
+    let spot = vacant_spot(w)?;
     if is_dir(inode) {
         return Err(EPERM);
     }
@@ -1256,7 +1256,7 @@ pub fn rename(from: &Walk, to: &Walk, noreplace: bool) -> Result<()> {
 /// The spot of the walk's last name, if it names nothing, in a directory
 /// that has a name itself (ENOENT, as Linux's, in one removed: a name made
 /// there, holding it as its parent, would never be freed).
-fn free(w: &Walk) -> Result<Spot> {
+fn vacant_spot(w: &Walk) -> Result<Spot> {
     if w.found.is_some() {
         return Err(EEXIST);
     }

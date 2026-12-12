@@ -8,8 +8,8 @@
 //! - Reading and writing: an end's receive and send (`copy_front`), and its
 //!   readiness.
 
-use crate::fd::{self, install_target};
-use crate::file::{OpenFileRef, Target};
+use crate::fd::{self, install_backing};
+use crate::file::{Backing, OpenFileRef};
 use crate::sched::{self, Key, would_block};
 use crate::{Result, Unchecked, process};
 use alloc::collections::VecDeque;
@@ -176,7 +176,7 @@ pub fn pipe2(fds: u64, flags: u64) -> Result<u64> {
     // the end, not a wait for a writer never opened.
     let reader = (open_end(&pipe, O_RDONLY), O_RDONLY);
     let writer = (open_end(&pipe, O_WRONLY), O_WRONLY);
-    let install = |(end, access)| install_target(Target::Pipe(end), access, flags);
+    let install = |(end, access)| install_backing(Backing::Pipe(end), access, flags);
     fd::install_pair(fds, [reader, writer], install)
 }
 

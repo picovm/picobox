@@ -195,7 +195,7 @@ lists in order of name, the same everywhere: `getdents64` merges the
 metadata's children with the map (one with no changes lists the
 metadata's alone, no merge: `Dir::list`), giving inode and type from the metadata's
 dirent for an image name (reading no dinode, making no inode), and goes on
-after the last name it gave (`Target::Dir`'s `last_name`; from the start, counting, once
+after the last name it gave (`Backing::Dir`'s `last_name`; from the start, counting, once
 lseek moves it, not a read that failed), so entries removed meanwhile (`rm -r` deleting as
 it reads) don't make it skip others, and a name added meanwhile is
 listed if it sorts after that one. A directory's link count is kept on
@@ -240,9 +240,9 @@ working directory; root, `/` until `chroot`, where
 absolute paths start and `..` stops, as Terminal-Bench's path-tracing
 tasks jail their program; umask; a process's, shared by its threads,
 copied by `fork`) `fd.rs`. An open file is its status flags (`F_GETFL`'s,
-the one thing every kind has) and a `Target`: a file of the tree (its
-inode and position, `Target::File`), a directory
-(its inode, position, and listing's last name, `Target::Dir`; the kind
+the one thing every kind has) and a `Backing`: a file of the tree (its
+inode and position, `Backing::File`), a directory
+(its inode, position, and listing's last name, `Backing::Dir`; the kind
 fixed at the open), or an object no path names, which has no inode, no
 dinode, and no inode number of the tree's: a pipe's end, a socket, a pseudo-terminal's end, an eventfd, an
 epoll, or an inotify fd, each kind's state its own. An object's fstat is made from its kind, as
@@ -262,7 +262,7 @@ change theirs and its anonymous inode, an eventfd's or an epoll's, is
 `EOPNOTSUPP`.
 An open file's operations (`OpenFile`'s
 reading, writing, readiness, `FIONREAD`'s count, room for a write) each
-match once on its target, then a tree file's on its inode's kind, and call that kind's own code, beside its
+match once on its backing, then a tree file's on its inode's kind, and call that kind's own code, beside its
 type: a regular file's `Inode` methods over its `Pages` in `fs.rs`, a
 device's `dev_read` in `pseudo.rs`, a pipe's `PipeEnd` in `pipe.rs`, a
 socket's (a VMM channel's too) in `socket.rs`, an eventfd's `EventFd` in `poll.rs`; what a kind can't do
@@ -351,7 +351,7 @@ there, or moved /dev away; with /dev/pts gone, opening /dev/ptmx is
 `ENOENT`, with /dev/pts a file or a link to one (/dev/ptmx) `ENOTDIR`,
 and one that finds a file at its name is `EEXIST`). A
 pseudo-terminal is two pipes, what is typed and what is shown, each end
-an object (`Target::Pty`) holding a pipe's ends to read and poll, its
+an object (`Backing::Pty`) holding a pipe's ends to read and poll, its
 fstat a character device's (the master /dev/ptmx's number, the terminal
 /dev/pts/N's number and inode, as ttyname compares them), its link the
 terminal's path, and the terminal's /proc/self/fd/N opening a terminal
