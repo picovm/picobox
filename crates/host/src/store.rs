@@ -21,7 +21,7 @@
 //! Every `nook` shares the store, so each file is written aside and renamed
 //! into place: no reader, or pull at once, sees one partly written; and
 //! index.json, which every pull changes, is changed under a lock
-//! (index.lock), held only for that and for `remove`.
+//! (index.lock), held only for that and for `untag`.
 
 use crate::{Mmap, RAM_SIZE, Run, import};
 use ring::digest::{Context, SHA256};
@@ -59,7 +59,7 @@ pub fn pull(data: &Path, reference: &str) -> Result<String, Box<dyn Error>> {
     }
     loop {
         let (hex, descriptor) = fetch(data, &reference)?;
-        // An eviction at once (`remove`) may have taken a layer the fetch
+        // An eviction at once (`untag`) may have taken a layer the fetch
         // found here: then it fetches again.
         let _lock = lock_index(data)?;
         if complete(data, &hex)? {
@@ -81,7 +81,7 @@ fn name(manifests: &mut Vec<Value>, name: &str, mut descriptor: Value) {
 }
 
 /// index.json's lock, held until dropped: for each change to it, and for
-/// `remove`.
+/// `untag`.
 fn lock_index(data: &Path) -> io::Result<File> {
     let lock = File::create(data.join("oci/index.lock"))?;
     lock.lock()?;
@@ -577,22 +577,27 @@ pub fn layers(data: &Path, hex: &str) -> Result<Vec<PathBuf>, Box<dyn Error>> {
     Ok(paths)
 }
 
-/// Delete image `hex`, under index.json's lock: its names in index.json,
-/// then the manifest, then its config and layers (as pulled, and as we
-/// converted them) that no other manifest named there needs (`images.md`
-/// says why that is safe; a pull names a manifest under the lock, once it
-/// has all it names).
-pub fn remove(data: &Path, hex: &str) -> Result<(), Box<dyn Error>> {
+/// `nook rmi`, as `docker rmi`: name `reference` goes, and once no name is
+/// left, the image: the manifest, then its config and layers (as pulled,
+/// and as we converted them) that no other manifest named there needs
+/// (`images.md` says why that is safe). All under index.json's lock, so a
+/// pull naming the same manifest at once keeps its name and blobs.
+pub fn untag(data: &Path, reference: &str) -> Result<(), Box<dyn Error>> {
+    let reference = qualified(reference)?;
     let _lock = lock_index(data)?;
+    let hex = resolve(data, &reference)?.ok_or(format!("no image {reference}"))?;
     let digest = format!("sha256:{hex}");
     let mut others = Vec::new();
     edit_index(data, |manifests| {
-        manifests.retain(|m| m["digest"] != digest.as_str());
+        manifests.retain(|m| m["annotations"][REF_NAME] != reference.as_str());
         others = manifests.iter().map(|m| m["digest"].as_str().unwrap().to_owned()).collect();
     })?;
-    let ours = named(data, hex)?.unwrap_or_default();
-    remove_if_there(&indexed(data, hex))?;
-    remove_if_there(&blob(data, hex))?;
+    if others.contains(&digest) {
+        return Ok(()); // another name has it
+    }
+    let ours = named(data, &hex)?.unwrap_or_default();
+    remove_if_there(&indexed(data, &hex))?;
+    remove_if_there(&blob(data, &hex))?;
     let mut kept = HashSet::new();
     for other in &others {
         kept.extend(named(data, sha256_hex(other)?)?.unwrap_or_default());
@@ -602,23 +607,6 @@ pub fn remove(data: &Path, hex: &str) -> Result<(), Box<dyn Error>> {
         remove_if_there(&blob(data, hex))?;
     }
     Ok(())
-}
-
-/// `nook rmi`, as `docker rmi`: name `reference` goes, and once no name is
-/// left, the image, with its blobs (`remove`).
-pub fn untag(data: &Path, reference: &str) -> Result<(), Box<dyn Error>> {
-    let reference = qualified(reference)?;
-    let hex = resolve(data, &reference)?.ok_or(format!("no image {reference}"))?;
-    let digest = format!("sha256:{hex}");
-    let mut named = false;
-    {
-        let _lock = lock_index(data)?;
-        edit_index(data, |manifests| {
-            manifests.retain(|m| m["annotations"][REF_NAME] != reference.as_str());
-            named = manifests.iter().any(|m| m["digest"] == digest.as_str());
-        })?;
-    }
-    if named { Ok(()) } else { remove(data, &hex) }
 }
 
 /// Delete `path`, if it is there (it may never have been converted, and
@@ -754,7 +742,7 @@ mod tests {
         };
         let (gone, kept) = (manifest(&[&shared, &own]), manifest(&[&shared]));
         let pinned = |hex: &str| format!("busybox@sha256:{hex}");
-        remove(&data, &gone).unwrap();
+        untag(&data, &pinned(&gone)).unwrap();
         for hex in [&gone, &own] {
             assert!(!blob(&data, hex).exists());
         }

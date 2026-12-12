@@ -33,8 +33,8 @@ served so that its digest is the registry's. Then it fetches the config
 and the layers it names that aren't there yet, at once, each checked
 against its digest as it streams in. Every file is written aside and
 renamed into place, so pulls at once (every `nook` shares the store) see
-whole files; the layout's index.json, which every pull (and `remove`) changes, is changed
-under a lock held for that alone, and for `remove` (readers need none). Docker, the
+whole files; the layout's index.json, which every pull (and `nook rmi`) changes, is changed
+under a lock held for that alone, and for `nook rmi` (readers need none). Docker, the
 tests' and the benchmarks' reference, reads no layout: it pulls each image from
 its registry by digest (`runtimes::pull`). An image built locally goes
 into the store with no import of ours: `docker save --platform
@@ -126,16 +126,17 @@ The image's config (entrypoint, command, environment, working directory,
 and creation time) is read on the host by `store::config` and passed in
 the boot block; the kernel never sees it.
 
-Nothing is deleted on its own. `store::remove` deletes an image, under
-index.json's lock: its names in index.json, its manifest and our index
-of it, and its config and layers, as pulled and as converted, that no
-other manifest there names (images share layers; a VM running one keeps its mapping: the file
-is gone, not its pages; a run opening it at that very moment fails). A
-pull names its manifest under the same lock, and only once all it names
-is here, else it fetches again: a layer it found here may have been
-removed since. A journal of a run on an image whose blobs are gone
-replays only once the image is pulled again. `nook rmi` uses it (`store::untag`), by which
+Nothing is deleted on its own. `nook rmi` (`store::untag`), by which
 the Harbor environment removes an image it built for a
-trial: as `docker rmi`, it removes the name, and the image only once no
+trial, removes the name, as `docker rmi`, and the image only once no
 other name has it (a trial's build of a task had taken the same image's
-other name with it, by its digest).
+other name with it, by its digest): its manifest and our index of it,
+and its config and layers, as pulled and as converted, that no other
+manifest there names (images share layers; a VM running one keeps its
+mapping: the file is gone, not its pages; a run opening it at that very
+moment fails). All of it is under index.json's lock, the name and the
+files at once: a pull naming the same manifest in between once lost its
+name and blobs. A pull names its manifest under the same lock, and only
+once all it names is here, else it fetches again: a layer it found here
+may have been removed since. A journal of a run on an image whose blobs
+are gone replays only once the image is pulled again.
