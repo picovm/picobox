@@ -47,7 +47,7 @@ it everywhere yet (a known gap: imports not yet by the rule). The lowest (`arch.
 call nothing above them but `main.rs`'s shared items, except the clocks
 (`sched.rs`'s: a response's time moves them on, `hypercall::call`, and
 rdtsc reads them, `arch.rs`), stdin's read (`hypercall::stdin_read`
-asks `net::awaits` what the host channel waits on), where the CPU enters the kernel (`arch.rs` hands a page
+records the channel its thread waits on with `net::awaits`), where the CPU enters the kernel (`arch.rs` hands a page
 fault to `mm::page_fault` and a program's fault to `signal::fault`, and
 a syscall to `main.rs`'s `handle_syscall`) and where they read or write
 the program's memory (`arch.rs`'s look at a faulting instruction), through `user.rs`.
