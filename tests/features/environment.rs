@@ -396,6 +396,31 @@ fn the_background_runs_between_commands() {
     assert_eq!(replay(&record), want);
 }
 
+/// A command is answered beside a main process that never blocks but
+/// makes syscalls: the guest looks at CONTROL at each slice's end
+/// (sched.rs's `SLICE`), so the wait is a slice's worth, not forever. One
+/// making none still holds it (a known gap: EXEC beside a CPU-bound
+/// process). The second command is timed, the first having waited out
+/// the boot; each runs on a thread of its own, so one never answered
+/// fails the test, not hangs it.
+#[test]
+fn a_command_runs_beside_a_busy_main_process() {
+    let busy = ["sh", "-c", "while :; do echo; done >/dev/null"];
+    let served = Served::start_on("busy-main", "busybox", &busy, false);
+    let (answered, answer) = std::sync::mpsc::channel();
+    let env = served.env.clone();
+    thread::spawn(move || {
+        for _ in 0..2 {
+            answered.send(run(&env, "", &["true"])).unwrap();
+        }
+    });
+    let boot = std::time::Duration::from_secs(5);
+    assert_eq!(answer.recv_timeout(boot), Ok(out("", 0)), "the first true");
+    let within = std::time::Duration::from_millis(100);
+    assert_eq!(answer.recv_timeout(within), Ok(out("", 0)), "true not answered within {within:?}");
+    served.stop();
+}
+
 /// Files in and out as commands, `cat` with stdin and stdout: every byte
 /// value, and a missing path either way, said on stderr.
 #[test]
@@ -753,16 +778,18 @@ struct Served {
 
 impl Served {
     fn start(name: &str) -> Served {
-        Served::start_on(name, "busybox", false)
+        Served::start_on(name, "busybox", &["true"], false)
     }
 
     /// Of python, its listeners the host's too at `LISTEN_AT`, as `pbox
     /// run -d --publish`'s are at its address.
     fn listening(name: &str) -> Served {
-        Served::start_on(name, "python", true)
+        Served::start_on(name, "python", &["true"], true)
     }
 
-    fn start_on(name: &str, image: &str, listening: bool) -> Served {
+    /// Of `image`, its own command `cmd` (`true` ends at once; the
+    /// environment lives on).
+    fn start_on(name: &str, image: &str, cmd: &[&str], listening: bool) -> Served {
         let one = FORKING.lock().unwrap_or_else(PoisonError::into_inner);
         // Short: a socket's path has at most 107 bytes.
         let dir = PathBuf::from(format!("/tmp/pbox-env-{}-{name}", process::id()));
@@ -771,8 +798,7 @@ impl Served {
         let header = Header {
             image: reference(image),
             run: Run {
-                // Its own command ends at once; the environment lives on.
-                cmd: vec!["true".into()],
+                cmd: cmd.iter().map(|a| a.to_string()).collect(),
                 serve: true,
                 ..test_run(&[], &[&format!("PATH={DEFAULT_PATH}")], "/")
             },
