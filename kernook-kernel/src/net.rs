@@ -280,9 +280,16 @@ impl Outbound {
     /// A receive (see `socket::recv`): a datagram and its sender, or a
     /// stream's bytes, all there are, up to `out`, as Linux's:
     /// edge-triggered readers (tokio) take a short read as drained, so the
-    /// VMM's per-call limit mustn't cut it short. After some bytes, what
-    /// there is now, and an error kept for the next.
-    pub fn recv(&mut self, out: &mut [u8], nonblock: bool, peek: bool) -> Result<Received> {
+    /// VMM's per-call limit mustn't cut it short. `got` bytes are in `out`
+    /// already (`socket::recvmsg`'s next part): with some, what there is
+    /// now, and an error kept for the next.
+    pub fn recv(
+        &mut self,
+        out: &mut [u8],
+        nonblock: bool,
+        peek: bool,
+        mut got: usize,
+    ) -> Result<Received> {
         let stream = !matches!(self, Outbound::Datagram { .. });
         let Some(channel) = self.channel() else {
             // A stream never connected; a datagram socket waits for one sent to it.
@@ -293,7 +300,6 @@ impl Outbound {
             return Err(e);
         }
         let from_len = if stream { 0 } else { SOCKADDR_IN6_SIZE };
-        let mut got = 0;
         loop {
             let most = (out.len() - got).min(MAX_RECV);
             let n = match hypercall::call(&Hypercall::Recv { channel: channel.id, most, peek }) {

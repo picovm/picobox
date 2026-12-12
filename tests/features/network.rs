@@ -154,31 +154,49 @@ print(select.select(xs + fds[1:], [], [], 0)[0] == [xs[8], fds[1]])",
     assert!(waits < 400, "{waits} WAITs");
 }
 
-/// A recvmsg on a host stream takes what one RECV brings, some and at
-/// most `MAX_RECV` (65,484), however much waits and however large its
-/// iovecs: a short read, as POSIX allows (`read` takes all there is).
+/// A host stream with more than one RECV waiting (1 MiB sent, then the
+/// sender pausing, not closing), read under EPOLLET as tokio does: until
+/// a short read, taken as drained, then a wait for the next edge. read
+/// and recvmsg each take all there is, so a short read means drained; a
+/// recvmsg of one RECV left bytes that no edge would announce, and the
+/// reader waited for ever (here, its 2 s poll ran out).
 #[test]
-fn a_recvmsg_takes_one_receive() {
+fn an_edge_triggered_reader_drains_a_stream() {
     let server = TcpListener::bind("127.0.0.1:0").unwrap();
-    // 100,000 bytes on one connection, then a byte on another once they
-    // are sent (the host's first window may hold back the last of them).
     let script = format!(
-        "import socket
+        "import os, select, socket, time
+def drain(s, take):
+    s.setblocking(False)
+    ep = select.epoll()
+    ep.register(s, select.EPOLLIN | select.EPOLLET)
+    got = 0
+    while got < 1 << 20 and ep.poll(2):
+        while True:
+            try: n = take(s)
+            except BlockingIOError: break
+            got += n
+            if n < 1 << 20: break
+    return got
 a = socket.create_connection(('172.17.0.1', {port}))
 b = socket.create_connection(('172.17.0.1', {port}))
-b.recv(1)
-print(0 < a.recvmsg_into([bytearray(100), bytearray(200000)])[0] <= 65484)",
+time.sleep(0.5)
+read = drain(a, lambda s: len(os.read(s.fileno(), 1 << 20)))
+print(read, drain(b, lambda s: len(s.recvmsg(1 << 20)[0])))",
         port = server.local_addr().unwrap().port()
     );
     let serving = thread::spawn(move || {
-        let (mut a, _) = server.accept().unwrap();
-        a.write_all(&[b'x'; 100_000]).unwrap();
-        let (mut b, _) = server.accept().unwrap();
-        b.write_all(b"x").unwrap();
-        (a, b)
+        let sending = |(mut s, _): (TcpStream, _)| {
+            thread::spawn(move || {
+                s.write_all(&[b'x'; 1 << 20]).unwrap();
+                s
+            })
+        };
+        let a = sending(server.accept().unwrap());
+        let b = sending(server.accept().unwrap());
+        (a.join().unwrap(), b.join().unwrap())
     });
     let got = vm(image(&reference("python")), &["python3", "-c", &script]);
-    assert_eq!(got, Outcome { output: "True\n".into(), exit: Exit::Code(0) });
+    assert_eq!(got, Outcome { output: "1048576 1048576\n".into(), exit: Exit::Code(0) });
     drop(serving.join().unwrap());
 }
 

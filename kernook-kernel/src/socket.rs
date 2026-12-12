@@ -542,7 +542,7 @@ pub fn recv(socket: &SocketRef, out: &mut [u8], nonblock: bool, flags: u32) -> R
         // A datagram's sender is not kept: unnamed too.
         State::Datagram { ends, .. } => (ends, Vec::new()),
         State::Netlink(ends) => (ends, Addr::Netlink.bytes()),
-        State::Host(host) => return host.recv(out, nonblock, flags & MSG_PEEK != 0),
+        State::Host(host) => return host.recv(out, nonblock, flags & MSG_PEEK != 0, 0),
         _ => return Err(ENOTCONN),
     };
     let (n, passed) = ends.recv(out, nonblock, flags, passcred)?;
@@ -846,15 +846,28 @@ pub fn recvmsg(fd: u64, msg: u64, flags: u64) -> Result<u64> {
         .map(|v| user::bytes_mut(v.iov_base as u64, v.iov_len as usize))
         .collect::<Result<_>>()?;
     let room = bufs.iter().map(|b| b.len()).sum::<usize>();
-    // One bounce, one receive: a host stream's recvmsg takes at most
-    // MAX_RECV however much waits (a short read, as POSIX allows; `read`
-    // takes all there is), a datagram one datagram.
     let mut buf = alloc::vec![0; room.min(MAX_RECV)];
+    let peek = flags as u32 & MSG_PEEK != 0;
     // Asked with MSG_TRUNC, a datagram's whole length, for msg_flags.
     let whole = flags as u32 | MSG_TRUNC;
     let Received { len, from, passed } = recv(&socket, &mut buf, nonblock, whole)?;
     let cut = len as usize > buf.len();
+    let mut full = len as usize == buf.len();
     buf.truncate(len as usize);
+    // A host stream may hold more than the buffer took: more while each
+    // part comes full, all a read would take: an edge-triggered reader
+    // (tokio) takes a short one as the socket drained, and with bytes left
+    // and no edge to come would wait for ever. A datagram is one RECV's: one of
+    // MAX_RECV or more fills the part, and more would take the next.
+    let stream = socket.borrow().ty == SOCK_STREAM;
+    while full && buf.len() < room && !peek && stream {
+        let State::Host(host) = &mut socket.borrow_mut().state else { break };
+        let at = buf.len();
+        buf.resize(room.min(at + MAX_RECV), 0);
+        let len = host.recv(&mut buf, true, false, at)?.len as usize;
+        full = len == buf.len();
+        buf.truncate(len);
+    }
     // What was copied, or a datagram's whole length, past it (MSG_TRUNC).
     let n =
         if flags as u32 & MSG_TRUNC != 0 { (buf.len() as u64).max(len) } else { buf.len() as u64 };
