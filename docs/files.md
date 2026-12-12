@@ -171,7 +171,10 @@ twice, closing the first fd before the second, and each was made twice
 (rm conda about +4%). An inode holds where its name is (`fs::Place`: the
 root's; a name's, its parent, strong, and the dentry it was found by;
 or none, an object's, /proc's, shared anonymous memory's, which nothing
-can link or name), so a directory freed is never a parent gone. A lookup tries the added names, then
+can link or name), so a directory freed is never a parent gone; the
+parents an inode alone held go as it does, in a loop, not each inside its
+child's drop (20,000 nested directories removed from the bottom overflowed
+the kernel's stack: `deepdirs`). A lookup tries the added names, then
 binary-searches the metadata's children (the last position found first:
 a held directory's `hint`, and one none holds the slot of its dinode's
 place modulo 256 in `fs::HINTS`, its dinode and the position; with no

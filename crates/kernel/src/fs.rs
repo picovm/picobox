@@ -422,6 +422,15 @@ impl Drop for Inode {
             debug_assert!(!found || (self.dinode == image() && !copied), "{} lost", self.ino);
             *slot = None;
         }
+        // Parents held only by their child (a deep tree removed from the
+        // bottom) go in a loop, not each inside its child's drop: 20,000
+        // levels overflowed the kernel's stack (deepdirs.rs).
+        let mut place = core::mem::replace(&mut self.place, Place::Unnamed);
+        while let Place::Named { parent, .. } = place {
+            let Ok(parent) = Rc::try_unwrap(parent) else { break };
+            let mut parent = parent.into_inner();
+            place = core::mem::replace(&mut parent.place, Place::Unnamed);
+        }
     }
 }
 
