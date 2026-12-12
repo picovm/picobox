@@ -23,7 +23,7 @@ use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// A forked child's answer to a client's ask of a paused VM: a copy's
 /// (`branch_child`) or a snapshot's (`snapshot_child`).
@@ -372,11 +372,18 @@ enum Ask {
     Stop,
 }
 
+/// How long a server waits on each read of a client's ask: the VM waits
+/// with it, so a client stopped between its connect and its message (a
+/// harness paused, a process killed by SIGSTOP) is let go after it.
+const ASK_WITHIN: Duration = Duration::from_secs(10);
+
 /// The next client on `listener`, and its ask, read whole: an error for
-/// none taken (out of fds: EMFILE), none for one gone, its ask cut short,
-/// or no ask a server takes (a branch's of no copies among them).
+/// none taken (out of fds: EMFILE), none for one gone, its ask cut short
+/// or not come within `ASK_WITHIN`, or no ask a server takes (a branch's
+/// of no copies among them).
 fn next_ask(listener: &UnixListener) -> io::Result<Option<(UnixStream, Ask)>> {
     let (mut client, _) = listener.accept()?;
+    client.set_read_timeout(Some(ASK_WITHIN))?;
     let Ok((kind, payload)) = read_message(&mut client) else { return Ok(None) };
     let ask = match Request::from_byte(kind) {
         Some(Request::Exec) => Ask::Exec(payload),
@@ -856,6 +863,28 @@ mod tests {
         taken.pop(); // one fd left
         assert!(matches!(server.ask(), Ok(None)), "the exec not given to the guest");
         drop(taken);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A client that connects and sends no ask (stopped between the two)
+    /// holds the server, and the VM waiting on it, at most `ASK_WITHIN`:
+    /// then it is let go, and the guest runs on.
+    #[test]
+    fn a_client_that_never_asks_is_let_go() {
+        let dir = std::env::temp_dir().join(format!("pbox-never-asks-{}", process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("env.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let mut server = Server::new(listener, path.clone(), None, None, String::new()).unwrap();
+        let stalled = UnixStream::connect(&path).unwrap();
+        let (done, asked) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let none_yet = matches!(server.ask(), Ok(Some(Input::NoneYet)));
+            done.send(none_yet).unwrap();
+        });
+        let within = ASK_WITHIN + Duration::from_secs(5);
+        assert_eq!(asked.recv_timeout(within), Ok(true), "the server held by a silent client");
+        drop(stalled);
         fs::remove_dir_all(&dir).unwrap();
     }
 }

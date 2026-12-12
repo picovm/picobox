@@ -287,6 +287,11 @@ message, then reads the reply until the server closes:
 | checkpoint | `c`, the checkpoint's name (a file name) | `t` and the path of the file once the snapshot's child has made it, `<journal>.<name>.checkpoint` beside the journal (its owner's alone); then `w` once it has written the checkpoint (`checkpoint.rs`) into it; else `e` and why: refused (unrecorded, the name taken, or no file name) or failed (the client removes the file `t` named whenever no `w` comes) |
 | stop | `s` | `t` once the server takes it (a server that doesn't within ten seconds is killed, and the stop fails: below), then `s` once the journal is whole and the socket gone |
 
+A request whose next bytes take past 10 s to come (`ASK_WITHIN`, each
+read's wait: a client stopped between its connect and its message) is
+let go with no reply, on a live environment's socket, whose VM waits
+with its server meanwhile, and on a snapshot's alike.
+
 A snapshot's socket takes `b` and `s` alone. An exec's messages go to
 init as they are (`Server::take_from_client`): the `EXEC` first, then each
 of the rest once it has come whole (a STDIN once init has taken the one
