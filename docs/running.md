@@ -36,11 +36,17 @@ in the background (its output dropped, as `docker run -d` keeps it out of
 `exec`'s) and then reads commands on its stdin and runs each in a subshell
 with stdin empty and stderr merged into stdout (what mini-swe-agent and
 SWE-bench's evaluator read). A command comes as lines (the directory, the
-argument count, the arguments, with `\` and newline escaped); after its
-output the script prints a random per-environment nonce and the exit
-code, which the host strips. `wl exec` sends a command over the socket
-and gets its output in chunks, then its exit code, which becomes its
-own; `-e` runs the command under `env`. So a command is the VM's stdin
+argument count, the arguments, with `\` and newline escaped, which the
+script undoes only in those that have a `\`: undoing takes a command
+substitution, a fork, and it was a third of a step); after its output
+the script prints a random per-environment nonce and the exit code,
+which the host strips. `wl exec` sends a command over the socket and
+gets its output in chunks, then its exit code, which becomes its own;
+`-e` runs the command under `env`. A program can speak the socket itself:
+`python/worldline.py` is that, for trainers and harnesses in Python
+(`Env.start`, `exec`, `fork`, `stop`; starting and stopping run `wl`), and
+a step costs 0.31 ms (`true` in busybox) where a `wl exec` process costs
+1.65. So a command is the VM's stdin
 and its output the VM's output: `--record` journals an environment like
 any run, and `wl replay` replays it with no server at all.
 

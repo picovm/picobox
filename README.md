@@ -269,6 +269,7 @@ the related work.
 | `crates/abi` | the memory map and the register's requests, shared by VMM and kernel | ~70 |
 | `crates/image` | our image format, written on the host, mapped privately as each VM's disk | ~300 |
 | `crates/host` | the host's side but for the VMM: images, journals, live environments, and the `wl` command over them | ~1,800 |
+| `python/worldline.py` | live environments from Python, over their sockets (`docs/running.md`) | ~50 |
 | `tests/` | testing it: test programs (`tests/guest`) run in the VM and natively, real images (`containers.json`) against what docker prints, live environments, forks, memory, the store's concurrent pulls, the docs' and the core's size checks | ~3,100 |
 
 Lines of code are neither blank nor comments, as `tests/size.rs` counts

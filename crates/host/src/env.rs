@@ -29,7 +29,7 @@ use worldline_vmm::{Exit, Host, Net, Vm};
 /// the background with its output dropped, then each command in a
 /// subshell, its stdin empty. POSIX sh, so it runs on any image.
 const SERVER: &str = r#""$@" </dev/null >/dev/null 2>&1 &
-unescape() { v=$(printf '%bx' "$1"); v=${v%x}; }
+unescape() { case $1 in *\\*) v=$(printf '%bx' "$1"); v=${v%x} ;; *) v=$1 ;; esac; }
 while read -r cwd && read -r n; do
   set --
   while [ "$n" -gt 0 ]; do read -r a; unescape "$a"; set -- "$@" "$v"; n=$((n - 1)); done

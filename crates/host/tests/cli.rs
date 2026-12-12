@@ -169,3 +169,26 @@ fn out_of_memory() {
     let child = format!("python3 -c \"{}\"\necho $?\n", read.replace("200", "600"));
     assert_eq!(run_in("128m", &["sh"], &child), (Some(0), "137\n".into()));
 }
+
+/// The Python client (python/worldline.py): commands with their exit code
+/// and output, stderr merged, a directory, and a fork that goes on apart,
+/// as `wl exec` and `wl fork` give them over the same socket.
+#[test]
+fn python_client() {
+    let script = r#"
+import sys; sys.path.insert(0, sys.argv[1]); from worldline import Env
+env = Env.start(sys.argv[3], wl=sys.argv[2])
+print(env.exec(["sh", "-c", "echo a > /f; echo out; echo err >&2; exit 3"]))
+copy = env.fork()
+print(copy.exec(["sh", "-c", "echo b >> f; cat f"], cwd="/"))
+print(env.exec(["cat", "/f"]))
+copy.stop(); env.stop()
+"#;
+    let python = concat!(env!("CARGO_MANIFEST_DIR"), "/../../python");
+    let wl = env!("CARGO_BIN_EXE_wl");
+    let out = Command::new("python3").args(["-c", script, python, wl, &pinned("busybox")]).output();
+    let out = out.unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let expected = "(3, b'out\\nerr\\n')\n(0, b'a\\nb\\n')\n(0, b'a\\n')\n";
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), expected);
+}
