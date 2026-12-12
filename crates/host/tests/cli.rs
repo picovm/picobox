@@ -413,10 +413,11 @@ fn stdin_read_ahead() {
     assert!(reads < 10, "{reads} reads of the host");
 }
 
-/// `nook rmi` removes an image as loaded: our layers of it and its blobs,
-/// leaving nothing in a store of its own (HOME) but the layer every image
-/// gets on top, so a harness that built an image for one trial keeps no
-/// copy.
+/// `nook rmi` removes an image's name, and once no name is left, the image
+/// as loaded: our layers of it and its blobs, leaving nothing in a store
+/// of its own (HOME) but the layer every image gets on top, so a harness
+/// that built an image for one trial keeps no copy (and one that built the
+/// same image under another name keeps it).
 #[test]
 fn remove_an_image() {
     let pinned = pinned("busybox");
@@ -429,9 +430,14 @@ fn remove_an_image() {
     let parsed: serde_json::Value = serde_json::from_slice(&manifest).unwrap();
     let named = parsed["layers"].as_array().unwrap().iter().chain([&parsed["config"]]);
     let named = named.map(|d| d["digest"].as_str().unwrap().strip_prefix("sha256:").unwrap());
-    for blob in named.chain([hex]) {
-        std::fs::copy(blobs.join(blob), layout.join("blobs/sha256").join(blob)).unwrap();
-    }
+    let named: Vec<&str> = named.chain([hex]).collect();
+    // `load` moves the blobs in: a second load needs them again.
+    let copy_layout = || {
+        for blob in &named {
+            std::fs::copy(blobs.join(blob), layout.join("blobs/sha256").join(blob)).unwrap();
+        }
+    };
+    copy_layout();
     let descriptor = serde_json::json!({"mediaType": parsed["mediaType"], "digest": format!("sha256:{hex}"), "size": manifest.len()});
     std::fs::write(
         layout.join("index.json"),
@@ -441,6 +447,13 @@ fn remove_an_image() {
     let nook = |args: &[&str]| nook_command().env("HOME", &home).args(args).output().unwrap();
     assert!(nook(&["load", layout.to_str().unwrap(), "localhost/rmi"]).status.success());
     assert_eq!(nook(&["run", "localhost/rmi", "echo", "hi"]).stdout, b"hi\n");
+    // The same image by another name stays while that name does, as docker
+    // rmi leaves an image another tag names.
+    copy_layout();
+    assert!(nook(&["load", layout.to_str().unwrap(), "localhost/other"]).status.success());
+    assert!(nook(&["rmi", "localhost/other"]).status.success());
+    assert_eq!(nook(&["run", "localhost/rmi", "echo", "hi"]).stdout, b"hi\n");
+    assert!(!nook(&["run", "localhost/other", "true"]).status.success(), "a removed name ran");
     assert!(nook(&["rmi", "localhost/rmi"]).status.success());
     let store = home.join(".local/share/kernook");
     let left = |dir: &str| -> Vec<String> {

@@ -606,6 +606,23 @@ pub fn remove(data: &Path, hex: &str, blobs: bool) -> Result<(), Box<dyn Error>>
     Ok(())
 }
 
+/// `nook rmi`, as `docker rmi`: name `reference` goes, and once no name is
+/// left, the image, with its blobs (`remove`).
+pub fn untag(data: &Path, reference: &str) -> Result<(), Box<dyn Error>> {
+    let reference = qualified(reference)?;
+    let hex = resolve(data, &reference)?.ok_or(format!("no image {reference}"))?;
+    let digest = format!("sha256:{hex}");
+    let mut named = false;
+    {
+        let _lock = lock_index(data)?;
+        edit_index(data, |manifests| {
+            manifests.retain(|m| m["annotations"][REF_NAME] != reference.as_str());
+            named = manifests.iter().any(|m| m["digest"] == digest.as_str());
+        })?;
+    }
+    if named { Ok(()) } else { remove(data, &hex, true) }
+}
+
 /// Delete `path`, if it is there (it may never have been converted, and
 /// runs at once may evict the same layer).
 fn remove_if_there(path: &Path) -> io::Result<()> {
