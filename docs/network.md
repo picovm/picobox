@@ -179,8 +179,14 @@ Every stream the host dials or accepts has Nagle off (`TCP_NODELAY`,
 the second of a request's two writes waited 40 ms for the first's
 delayed ACK (the measurements), and a program's own options never reach
 the host's socket.
-Options are accepted, changing nothing, but kept (`SO_RCVTIMEO` and
-`SO_SNDTIMEO` logged as missing: a wait has no timeout): `getsockopt`
+Options are accepted, changing nothing, but kept, each logged as
+missing once (`setsockopt(level, name)`; `SO_RCVTIMEO` and `SO_SNDTIMEO`
+as a socket's timeouts: a wait has no timeout) but those harmless to
+leave (`TCP_NODELAY`, on always; `SO_REUSEADDR` and `IPV6_V6ONLY`, a
+binding being the guest's own, where `SO_REUSEPORT`'s shared port isn't
+there: logged; `SO_RCVBUF` and `SO_SNDBUF`, the host's buffers sizing
+themselves; `IP_TOS`; and `SO_PASSCRED`, taken on a Unix socket):
+`getsockopt`
 reads one back as set (gRPC checks `TCP_NODELAY` so), `SO_TYPE` as the
 type, `SO_ERROR` how a non-blocking connect went, `SO_SNDBUF` never set
 as a connection's room (64 KiB, a pipe's: Thunderbird's IPC aborts on 0),

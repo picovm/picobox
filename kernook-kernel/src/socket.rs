@@ -85,8 +85,6 @@ pub type SocketRef = Rc<RefCell<Socket>>;
 /// The type's bits in `socket`'s and `socketpair`'s type argument; the
 /// rest are SOCK_NONBLOCK and SOCK_CLOEXEC.
 const TYPE_MASK: u32 = 0xf;
-/// getsockopt's level for IP's own options (linux-raw-sys has it as an enum).
-const IPPROTO_IP_LEVEL: u32 = linux_raw_sys::net::IPPROTO_IP as u32;
 
 impl Socket {
     fn new(ty: u32, family: u32, state: State) -> Socket {
@@ -381,15 +379,26 @@ pub fn getpeername(fd: u64, addr: u64, addr_len: u64) -> Result<u64> {
 /// Options are kept, for getsockopt to read back, and change nothing (the
 /// host socket keeps its defaults) but SO_PASSCRED on a Unix socket: its
 /// reads then come with the sender's credentials (`recv`; Chrome sets it on
-/// a socketpair, and finds a zygote child's pid so).
+/// a socketpair, and finds a zygote child's pid so). Each is logged as
+/// missing, once, but those harmless to leave.
 pub fn setsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<u64> {
     let (socket, _) = socket_of(fd, 0)?;
-    if level as u32 == SOL_SOCKET && matches!(name as u32, SO_RCVTIMEO | SO_SNDTIMEO) {
-        missing!("a socket's timeouts (SO_RCVTIMEO, SO_SNDTIMEO: none taken)");
+    let key = (level as u32, name as u32);
+    match key {
+        (SOL_SOCKET, SO_RCVTIMEO | SO_SNDTIMEO) => {
+            missing!("a socket's timeouts (SO_RCVTIMEO, SO_SNDTIMEO: none taken)");
+        }
+        // Harmless: Nagle is off on the host's streams always (respond.rs),
+        // a binding is the guest's own whatever SO_REUSEADDR and V6ONLY
+        // say (SO_REUSEPORT's shared port isn't there: logged), the host's
+        // buffers size themselves, IP_TOS only marks, and SO_PASSCRED is
+        // taken (on a Unix socket, its meaning).
+        (SOL_SOCKET, SO_REUSEADDR | SO_RCVBUF | SO_SNDBUF | SO_PASSCRED) => {}
+        (SOL_TCP, TCP_NODELAY) | (SOL_IPV6, IPV6_V6ONLY) | (SOL_IP, IP_TOS) => {}
+        _ => missing!("setsockopt({level}, {name})"),
     }
     let mut s = socket.borrow_mut();
     if len >= 4 {
-        let key = (level as u32, name as u32);
         s.options.insert(key, user::read_struct::<u32>(val)?);
     }
     Ok(0)
@@ -418,7 +427,7 @@ pub fn getsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<
         (SOL_SOCKET, SO_SNDBUF) => int(set.unwrap_or(pipe::CAPACITY as u32)),
         // None: sshd reads the connection's IP options and refuses any it
         // finds (a source route), 8 zero bytes too.
-        (IPPROTO_IP_LEVEL, IP_OPTIONS) => Vec::new(),
+        (SOL_IP, IP_OPTIONS) => Vec::new(),
         _ => int(set.unwrap_or(0)),
     };
     user::write_with_len(&value, val, len)?;

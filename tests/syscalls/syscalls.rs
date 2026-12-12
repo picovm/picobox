@@ -158,6 +158,10 @@ fn enosys() {
     let (_, log) = vm_log(&image(&program("enosys")), &["/prog"], &[], "/", None);
     assert_eq!(log.matches("missing syscall 999").count(), 1, "{log}");
     assert_eq!(log.matches("missing /proc/no-such-file").count(), 1, "{log}");
+    // An option not taken, set twice: logged once; one programs work
+    // without (SO_REUSEADDR, 2), not at all.
+    assert_eq!(log.matches("missing setsockopt(1, 13)\n").count(), 1, "{log}");
+    assert!(!log.contains("missing setsockopt(1, 2)\n"), "{log}");
     // Past the 256 the kernel remembers, each is logged still.
     for nr in 1000..1257 {
         assert!(log.contains(&format!("missing syscall {nr}\n")), "syscall {nr}: {log}");

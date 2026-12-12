@@ -5,7 +5,8 @@
 //! arch_prctl code not there, and the options, flags, and commands of
 //! other calls that aren't there (clone's and clone3's among them); a
 //! clone whose parent's tid is at a bad address makes the child anyway;
-//! mremap's MREMAP_DONTUNMAP, and a socket's timeouts.
+//! mremap's MREMAP_DONTUNMAP, a socket's timeouts, and its SO_LINGER
+//! (twice) and SO_REUSEADDR.
 //! Then 257 syscalls not there, each once.
 
 #![no_std]
@@ -14,7 +15,7 @@
 use guest::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::net::{AF_INET, AF_PACKET, SO_RCVTIMEO, SO_SNDTIMEO, SOCK_DGRAM, SOCK_RAW};
-use linux_raw_sys::net::{SOCK_STREAM, SOL_SOCKET};
+use linux_raw_sys::net::{SO_LINGER, SO_REUSEADDR, SOCK_STREAM, SOL_SOCKET};
 
 guest::entry!(main);
 
@@ -165,6 +166,13 @@ fn main() -> u64 {
     for option in [SO_RCVTIMEO, SO_SNDTIMEO] {
         let (level, at) = (SOL_SOCKET as u64, timeout.as_ptr() as u64);
         guest::syscall6(__NR_setsockopt, udp, level, option as u64, at, 16, 0);
+    }
+    // Other options not taken, each logged once (SO_LINGER, set twice),
+    // but one programs work without (SO_REUSEADDR).
+    let linger = [1u32, 0]; // struct linger: on, 0 s
+    for option in [SO_LINGER, SO_LINGER, SO_REUSEADDR] {
+        let (level, at) = (SOL_SOCKET as u64, linger.as_ptr() as u64);
+        guest::syscall6(__NR_setsockopt, udp, level, option as u64, at, 8, 0);
     }
     guest::syscall3(999, 0, 0, 0);
     let enosys = -guest::syscall3(999, 0, 0, 0) as u64;

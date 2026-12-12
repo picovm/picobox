@@ -270,7 +270,8 @@ size but glibc's 88 bytes (`EINVAL`); root's supplementary groups (not kept); `S
 (ignored); a repeating `setitimer` (fires once); `EFD_SEMAPHORE` (a plain
 counter); `close_range`'s flags (`EINVAL`); `waitid` but for `P_PID` and `P_ALL`
 (`EINVAL`); `mremap`'s flags but `MREMAP_MAYMOVE` (`EINVAL`); a socket's
-`SO_RCVTIMEO` and `SO_SNDTIMEO` (kept, no timeout taken); a socket of a
+`SO_RCVTIMEO` and `SO_SNDTIMEO` (kept, no timeout taken), and its other options
+but those harmless to leave (kept, not taken: `network.md`); a socket of a
 family, type, or
 protocol not there (`EAFNOSUPPORT`, or `EOPNOTSUPP`, `EINVAL`; netlink's
 protocols but route's `EPROTONOSUPPORT`: `network.md`). What is approximated on
