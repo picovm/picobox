@@ -450,7 +450,7 @@ an 832-byte xsave area per thread), so programs can use AVX and read
 XCR0 with `xgetbv`, which numpy does at start-up. `tests/syscalls/syscalls.rs`
 checks every leaf a program sees (all glibc chooses by) and those past
 the highest, and
-`tests/features/fork.rs` that a fork's copy (a new vCPU) sees them too.
+`tests/features/branch.rs` that a fork's copy (a new vCPU) sees them too.
 
 On an AMD host the Intel vendor string has a cost, not a difference: KVM
 then intercepts the guest's invalid-opcode faults (#UD), to emulate what

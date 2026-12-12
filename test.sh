@@ -131,7 +131,7 @@ for t in commands apps; do
 	fi
 done
 if on features; then
-	for t in images environment fork memory python; do
+	for t in images environment branch memory python; do
 		job $t cargo test --release --test $t
 	done
 fi

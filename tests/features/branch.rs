@@ -1,5 +1,6 @@
-//! Forking a VM (`Vm::save_cpu`, then `VmState::resume` in the child): a
-//! copy in a new process, its guest memory the host's copy-on-write copy.
+//! Branching a VM (`Vm::save_cpu`, then `VmState::resume` in a forked
+//! child): a copy in a new process, its guest memory the host's
+//! copy-on-write copy.
 //! Its own binary, and its tests one at a time (`FORKING`), so that no
 //! other test's threads are running when the process forks.
 
@@ -21,12 +22,12 @@ fn one_at_a_time() -> MutexGuard<'static, ()> {
     FORKING.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// `vm` saved and forked: the copy resumes it (a KVM VM of its own), runs
-/// it with `input` added to `host`'s until it stops, sends what it wrote
-/// to the socket returned, and exits with the guest's exit code (255 if
-/// it didn't exit); the original gets back `vm`, the copy's pid, and that
-/// socket.
-fn fork_copy(
+/// `vm` saved and branched: the copy, a forked process, resumes it (a KVM
+/// VM of its own), runs it with `input` added to `host`'s until it stops,
+/// sends what it wrote to the socket returned, and exits with the guest's
+/// exit code (255 if it didn't exit); the original gets back `vm`, the
+/// copy's pid, and that socket.
+fn branch(
     mut vm: Vm,
     host: &mut picobox_host::Live<Captured>,
     input: &str,
@@ -49,13 +50,13 @@ fn fork_copy(
 }
 
 /// A shell writes a line to a file, and 200 MiB (on the disk, past the
-/// image), and the VM forks while it waits for the next line: each copy
+/// image), and the VM branches while it waits for the next line: each copy
 /// then appends its own to that file and to one from the image (written
 /// in place), writes 300 MiB more (on its own disk), and sees only its
 /// own, so guest memory, the disk, and the vCPU went over, and the copies
 /// are apart.
 #[test]
-fn fork() {
+fn branches_are_apart() {
     let _one = one_at_a_time();
     let busybox = image(&reference("busybox"));
     let script = "read a; echo $a > /tmp/f; dd if=/dev/zero of=/tmp/big bs=1M count=200; \
@@ -69,13 +70,13 @@ fn fork() {
 
     host.source.output.clear();
     let start = Instant::now();
-    let (mut vm, _, mut from_copy) = fork_copy(vm, &mut host, "child\n");
-    let forked = start.elapsed();
+    let (mut vm, _, mut from_copy) = branch(vm, &mut host, "child\n");
+    let branched = start.elapsed();
     host.source.input.push_back(Some(b"parent\n".to_vec()));
     let exit = picobox_host::run(&mut vm, &mut host).unwrap();
     let mut theirs = Vec::new();
     from_copy.read_to_end(&mut theirs).unwrap();
-    println!("fork: {forked:?}");
+    println!("branch: {branched:?}");
     assert_eq!(exit, Ran::Exited(Exit::Code(0)));
     let out = |b: &str| format!("before\n{b}\n{b}\n209715200\n");
     assert_eq!(String::from_utf8_lossy(&host.source.output), out("parent"));
@@ -90,7 +91,7 @@ fn fork() {
 /// that left bytes unread hears of the reset at once, and once, in the
 /// copy, where the original's next wait has nothing new.
 #[test]
-fn fork_resets_connections() {
+fn branch_resets_connections() {
     let _one = one_at_a_time();
     let host = picobox_tests::host_address();
     let echo = TcpListener::bind((host, 0)).unwrap();
@@ -146,7 +147,7 @@ for _ in range(3):
     assert_eq!(picobox_host::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
     let (mut conn, _) = echo.accept().unwrap();
 
-    let (mut vm, pid, mut from_copy) = fork_copy(vm, &mut host, "go\n");
+    let (mut vm, pid, mut from_copy) = branch(vm, &mut host, "go\n");
     host.source.input.push_back(Some(b"go\n".to_vec()));
     // A copy still on the original's connection would wait for its echo.
     from_copy.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
@@ -171,17 +172,17 @@ for _ in range(3):
 }
 
 /// A copy's vCPU is a new one, given the pinned CPUID too: the cpuid
-/// program, forked at its read of stdin, prints the same table in the copy.
+/// program, branched at its read of stdin, prints the same table in the copy.
 #[test]
-fn fork_keeps_the_pinned_cpuid() {
+fn branch_keeps_the_pinned_cpuid() {
     let _one = one_at_a_time();
     let program = std::fs::read(guest("cpuid")).unwrap();
-    let image = image_of("cpuid-fork", &[("prog", Content::File(&program, 0o755))]);
+    let image = image_of("cpuid-branch", &[("prog", Content::File(&program, 0o755))]);
     let mut vm = boot(&image, &["/prog"], &[], "/");
     let mut host = Captured::lines(&[]);
     assert_eq!(picobox_host::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
 
-    let (_, _, mut from_copy) = fork_copy(vm, &mut host, "");
+    let (_, _, mut from_copy) = branch(vm, &mut host, "");
     let mut theirs = Vec::new();
     from_copy.read_to_end(&mut theirs).unwrap();
     assert_eq!(String::from_utf8_lossy(&theirs), PINNED_CPUID);

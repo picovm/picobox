@@ -40,8 +40,8 @@ name = "environment"
 path = "features/environment.rs"
 
 [[test]]
-name = "fork"
-path = "features/fork.rs"
+name = "branch"
+path = "features/branch.rs"
 
 [[test]]
 name = "memory"
