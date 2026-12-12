@@ -164,7 +164,7 @@ are `sendto` and `recvfrom` over iovecs (`socket.rs`'s `sendmsg` and `recvmsg`,
 which also read
 and writes the control messages a Unix socket passes). A sendmsg gathers
 its iovecs only up to what one send takes, a SEND's 256 KiB
-(`MOST_SENT`; past a pipe's 64 KiB, so a seqpacket message too large
+(`MAX_SEND`; past a pipe's 64 KiB, so a seqpacket message too large
 for one is still `EMSGSIZE`): gathered whole, a 64 MiB buffer was copied onto the
 kernel heap at every call.
 

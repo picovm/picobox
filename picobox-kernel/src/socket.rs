@@ -524,10 +524,10 @@ pub fn send(
         // A request's answer, into the socket's own pipe; files passed go
         // nowhere.
         Link::Netlink(ends) => {
-            // Past what a send gathers (sendmsg's stops at `MOST_SENT`); Linux's
+            // Past what a send gathers (sendmsg's stops at `MAX_SEND`); Linux's
             // limit is its send buffer's, 208 KiB, and no request is near.
             // A bound: an error's answer echoes the request.
-            if bytes.len() >= MOST_SENT {
+            if bytes.len() >= MAX_SEND {
                 return Err(EMSGSIZE);
             }
             // An answer with no room is the pipe's EAGAIN (Linux's ENOBUFS).
@@ -1051,12 +1051,11 @@ const fn ifreq(name: &[u8], addr: [u8; 4]) -> [u8; IFREQ_SIZE] {
 // files passed (SCM_RIGHTS) and the sender's credentials
 // (SCM_CREDENTIALS).
 
-/// The most of its buffers a send gathers: what one SEND to the host
-/// carries, past what a pipe holds, so that a seqpacket message too large
-/// for a pipe is still EMSGSIZE. Gathered whole, a program's 64 MiB
-/// buffer was copied onto the heap at each call.
-const MOST_SENT: usize = MAX_SEND;
-const _: () = assert!(MOST_SENT > crate::pipe::CAPACITY);
+// The most of its buffers a send gathers is what one SEND to the host
+// carries, `MAX_SEND`: past what a pipe holds, so that a seqpacket message
+// too large for a pipe is still EMSGSIZE. Gathered whole, a program's
+// 64 MiB buffer was copied onto the heap at each call.
+const _: () = assert!(MAX_SEND > crate::pipe::CAPACITY);
 
 /// A struct cmsghdr's length, level, and type, before its data.
 const CMSG_HEAD: usize = size_of::<cmsghdr>();
@@ -1200,7 +1199,7 @@ fn send_msghdr(socket: &SocketRef, nonblock: bool, m: &msghdr, flags: u64) -> Re
     let to = user::read_bytes(m.msg_name as u64, len)?;
     let mut bytes = Vec::new();
     for v in user::iovecs(m.msg_iov as u64, m.msg_iovlen, EMSGSIZE)? {
-        let room = MOST_SENT - bytes.len();
+        let room = MAX_SEND - bytes.len();
         if room == 0 {
             break;
         }
