@@ -967,6 +967,30 @@ fn exec_t_without_a_tty() {
     assert_eq!(t.status.code(), Some(0));
 }
 
+/// `nook exec -t`'s command has a TERM, as tmux needs: the client's, or
+/// `xterm` when it has none; an `-e TERM=` wins; without `-t`, none.
+#[test]
+fn exec_t_passes_term() {
+    let id = nook(&["run", "-d", &pinned("busybox")]);
+    let id = id.trim();
+    let term = |client: Option<&str>, options: &[&str]| {
+        let mut exec = nook_command();
+        match client {
+            Some(term) => exec.env("TERM", term),
+            None => exec.env_remove("TERM"),
+        };
+        let args = [&["exec"], options, &[id, "sh", "-c", "echo \"[$TERM]\""]].concat();
+        String::from_utf8(exec.args(args).output().unwrap().stdout).unwrap()
+    };
+    let client = term(Some("screen"), &["-t"]);
+    let unset = term(None, &["-t"]);
+    let explicit = term(Some("screen"), &["-t", "-e", "TERM=foo"]);
+    let no_tty = term(Some("screen"), &[]);
+    nook(&["stop", id]);
+    assert_eq!((client.as_str(), unset.as_str()), ("[screen]\r\n", "[xterm]\r\n"));
+    assert_eq!((explicit.as_str(), no_tty.as_str()), ("[foo]\r\n", "[]\n"));
+}
+
 /// All a terminal shows arrives, what is still in it at its command's end
 /// too: 1 MiB of zeros in one write of dd's, dd the command itself, so
 /// its end follows its last bytes with no shell between.

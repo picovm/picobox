@@ -237,7 +237,9 @@ the environment (`journals.md`). `nook exec --position <file>` writes
 it to the file (a decimal and a newline; nothing if nook fails), not to
 the command's output or errors, which stay docker's; `nook exec -i` sends its own stdin as it reads it, and `nook exec -e` runs the command under
 `env`. `nook exec -t` runs it on a terminal (above) of the local
-terminal's size (stdout's, else 24x80); `-it` types on it from the
+terminal's size (stdout's, else 24x80), with TERM the client's, or
+`xterm` when it has none (docker's daemon sets `xterm` alone, when
+the image sets no TERM), an `-e TERM=` winning; `-it` types on it from the
 local tty, put in raw mode (each key sent as it is typed, the guest's
 terminal echoing and making ^C a SIGINT) and restored on the way out,
 an error's, a panic's, and a SIGTERM's or SIGHUP's too (a handler
