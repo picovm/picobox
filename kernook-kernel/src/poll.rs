@@ -82,7 +82,7 @@ pub fn select(n: u64, sets: [u64; 3], timeout: Option<u64>, sigmask: u64) -> Res
         }
     }
     let mut got = [[0u8; FD_SETSIZE / 8]; 3];
-    let wanted = |&fd: &usize| want.iter().any(|s| s[fd / 8] & 1 << (fd % 8) != 0);
+    let wanted = |&fd: &usize| want.iter().any(|s| s[fd / 8] & (1 << (fd % 8)) != 0);
     let channel = |fd: usize| fd::get(fd as u64).ok()?.borrow().channel();
     net::ask((0..n).filter(wanted).filter_map(channel));
     let mut found = 0;

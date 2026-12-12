@@ -101,45 +101,33 @@ impl Pipe {
         self.writers == Some(0)
     }
 
-    /// A pipe of `shape` with its ends open (None: none yet).
-    fn with(shape: Shape, readers: Option<usize>, writers: Option<usize>) -> PipeRef {
+    /// A pipe of `shape` with no end counted yet: `PipeEnd::open` counts
+    /// each (a named pipe stays so until opened).
+    fn with(shape: Shape) -> PipeRef {
         let ino = crate::file::object_ino();
         let buf = VecDeque::new();
-        let pipe = Pipe { buf, readers, writers, shape, writes: 0, reads: 0, ino };
+        let pipe = Pipe { buf, readers: None, writers: None, shape, writes: 0, reads: 0, ino };
         Rc::new(RefCell::new(pipe))
     }
 
     pub fn new() -> PipeRef {
-        Pipe::with(Shape::Bytes, Some(1), Some(1))
+        Pipe::with(Shape::Bytes)
     }
 
     /// One direction of a Unix socket's connection: its writes are messages.
     pub fn socket(seqpacket: bool) -> PipeRef {
         let messages = VecDeque::new();
         let shape = if seqpacket { Shape::Packets(messages) } else { Shape::Stream(messages) };
-        Pipe::with(shape, Some(1), Some(1))
+        Pipe::with(shape)
     }
 
     /// A Unix datagram socket's queue, which any socket may send to: one
     /// writer more than its ends, never closed, so a read of none waits
     /// however the socket shuts its own write half.
     pub fn datagram() -> PipeRef {
-        Pipe::with(Shape::Packets(VecDeque::new()), Some(1), Some(2))
-    }
-
-    /// For a named pipe: no end open yet.
-    pub fn fifo() -> PipeRef {
-        Pipe::with(Shape::Bytes, None, None)
-    }
-
-    /// One more end, to read or to write.
-    fn open(&mut self, read: bool, write: bool) {
-        if read {
-            *self.readers.get_or_insert(0) += 1;
-        }
-        if write {
-            *self.writers.get_or_insert(0) += 1;
-        }
+        let pipe = Pipe::with(Shape::Packets(VecDeque::new()));
+        pipe.borrow_mut().writers = Some(1);
+        pipe
     }
 }
 
@@ -156,26 +144,31 @@ pub struct PipeEnd {
 pub fn pipe2(fds: u64, flags: u64) -> Result<u64> {
     let flags = flags as u32;
     let pipe = Pipe::new();
-    let ends = [(Some(pipe.clone()), None, O_RDONLY), (None, Some(pipe), O_WRONLY)];
-    for (i, (rx, tx, access)) in ends.into_iter().enumerate() {
-        let fd = install_target(Target::Pipe(PipeEnd { rx, tx }), access, flags)?;
+    // Both ends opened before either is installed: should what follows the
+    // first install fail (writing `fds`, the second install), that fd reads
+    // the end, not a wait for a writer never opened.
+    let reader = (open_end(&pipe, O_RDONLY), O_RDONLY);
+    let writer = (open_end(&pipe, O_WRONLY), O_WRONLY);
+    let ends = [reader, writer];
+    for (i, (end, access)) in ends.into_iter().enumerate() {
+        let fd = install_target(Target::Pipe(end), access, flags)?;
         user::write_struct(fds + 4 * i as u64, &(fd as u32))?;
     }
     Ok(0)
 }
 
-/// Opening a named pipe: an end of its pipe, as `access` asks. A new pipe
-/// once both ends have opened and all have closed, as on Linux; not
-/// before, since our open doesn't wait for the other end: a writer done
-/// before the reader opens (`echo hi > p & cat p`) leaves what it wrote,
-/// and the end, for the reader, as Linux's waiting open would. Opening
-/// unblocks no one: a read waits for bytes or the last writer gone, a
-/// write for room, and a pipe made anew has no one in it.
-pub fn open_fifo(pipe: &mut PipeRef, access: u32) -> PipeEnd {
+/// Opening a named pipe: an end of its pipe, as an open's `flags` ask. A
+/// new pipe once both ends have opened and all have closed, as on Linux;
+/// not before, since our open doesn't wait for the other end: a writer
+/// done before the reader opens (`echo hi > p & cat p`) leaves what it
+/// wrote, and the end, for the reader, as Linux's waiting open would.
+/// Opening unblocks no one: a read waits for bytes or the last writer
+/// gone, a write for room, and a pipe made anew has no one in it.
+pub fn open_fifo(pipe: &mut PipeRef, flags: u32) -> PipeEnd {
     if pipe.borrow().no_reader() && pipe.borrow().no_writer() {
-        *pipe = Pipe::fifo();
+        *pipe = Pipe::new();
     }
-    open_end(pipe, access)
+    open_end(pipe, flags)
 }
 
 /// A new end of `pipe`, as `access` (an open's flags) asks: a named pipe's
@@ -183,8 +176,7 @@ pub fn open_fifo(pipe: &mut PipeRef, access: u32) -> PipeEnd {
 pub fn open_end(pipe: &PipeRef, access: u32) -> PipeEnd {
     let access = access & O_ACCMODE;
     let (read, write) = (access != O_WRONLY, access != O_RDONLY);
-    pipe.borrow_mut().open(read, write);
-    PipeEnd { rx: read.then(|| pipe.clone()), tx: write.then(|| pipe.clone()) }
+    PipeEnd::open(read.then_some(pipe), write.then_some(pipe))
 }
 
 /// Closing an end may unblock a reader or writer on the other, and one
@@ -221,24 +213,28 @@ impl PipeEnd {
         self.rx.as_ref().or(self.tx.as_ref()).unwrap()
     }
 
-    /// PipeEnd reading `rx` and writing `tx` (a pseudo-terminal's).
-    pub fn open(rx: &PipeRef, tx: &PipeRef) -> PipeEnd {
-        rx.borrow_mut().open(true, false);
-        tx.borrow_mut().open(false, true);
-        PipeEnd { rx: Some(rx.clone()), tx: Some(tx.clone()) }
+    /// An end reading `rx` and writing `tx`, each counted open (`Drop`
+    /// counts it closed).
+    pub fn open(rx: Option<&PipeRef>, tx: Option<&PipeRef>) -> PipeEnd {
+        if let Some(rx) = rx {
+            *rx.borrow_mut().readers.get_or_insert(0) += 1;
+        }
+        if let Some(tx) = tx {
+            *tx.borrow_mut().writers.get_or_insert(0) += 1;
+        }
+        PipeEnd { rx: rx.cloned(), tx: tx.cloned() }
     }
 
     /// Read into `out`, with what was passed with the bytes (a plain read
     /// drops the files, as Linux closes them): a message's files come with
     /// its first byte. A read goes up to a message with files and through
     /// it, and stops before another sender's if `passcred` asks for
-    /// credentials,
-    /// as Linux's; a packet's read takes one message. A peek (MSG_PEEK in
-    /// `flags`) copies what the read would take and leaves it there,
-    /// passing nothing. With MSG_TRUNC a packet's read says its whole
-    /// length, however much was copied, as Linux's datagram sockets do
-    /// (iproute2 sizes its buffer so). With nothing there yet but more to
-    /// come, it waits, or fails if `nonblock`.
+    /// credentials, as Linux's; a packet's read takes one message. A peek
+    /// (MSG_PEEK in `flags`) copies what the read would take and leaves it
+    /// there, passing nothing. With MSG_TRUNC a packet's read says its
+    /// whole length, however much was copied, as Linux's datagram sockets
+    /// do (iproute2 sizes its buffer so). With nothing there yet but more
+    /// to come, it waits, or fails if `nonblock`.
     pub fn recv(
         &self,
         out: &mut [u8],
@@ -382,7 +378,7 @@ pub fn write(tx: &PipeRef, bytes: &[u8], files: Vec<OpenFileRef>, nonblock: bool
     let packets = matches!(pipe.shape, Shape::Packets(_));
     // Nothing to write is no event, and no reader is missed: Linux's
     // pipe_write, and a stream socket's send, return 0 before they look
-    // (a datagram's empty message is one).
+    // (a datagram's empty one goes on, to fail or count as an event).
     if bytes.is_empty() && !packets {
         return Ok(0);
     }
@@ -405,6 +401,7 @@ pub fn write(tx: &PipeRef, bytes: &[u8], files: Vec<OpenFileRef>, nonblock: bool
     let all_of_it = !nonblock && bytes.len() <= WHOLE_WRITE;
     let n = if all_of_it { bytes.len() } else { bytes.len().min(room) };
     pipe.buf.extend(&bytes[..n]);
+    // An empty datagram is dropped: a read finds nothing (a known gap).
     if let Shape::Stream(messages) | Shape::Packets(messages) = &mut pipe.shape
         && n > 0
     {
@@ -418,7 +415,8 @@ pub fn write(tx: &PipeRef, bytes: &[u8], files: Vec<OpenFileRef>, nonblock: bool
 /// Bytes put in by the kernel, past `CAPACITY` if need be (no room then
 /// until it is read below): a terminal's echo.
 pub fn put(pipe: &PipeRef, bytes: &[u8]) {
-    pipe.borrow_mut().buf.extend(bytes);
-    pipe.borrow_mut().writes += 1;
-    sched::wake(pipe.borrow().read_side());
+    let mut p = pipe.borrow_mut();
+    p.buf.extend(bytes);
+    p.writes += 1;
+    sched::wake(p.read_side());
 }

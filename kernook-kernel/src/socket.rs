@@ -146,7 +146,7 @@ pub fn socket(domain: u64, type_and_flags: u64, protocol: u64) -> Result<u64> {
         (AF_UNIX, SOCK_STREAM) => State::Unconnected,
         (AF_UNIX, SOCK_DGRAM) => {
             let pipe = Pipe::datagram();
-            State::Datagram { ends: PipeEnd { rx: Some(pipe.clone()), tx: Some(pipe) }, peer: None }
+            State::Datagram { ends: PipeEnd::open(Some(&pipe), Some(&pipe)), peer: None }
         }
         (AF_INET | AF_INET6, SOCK_STREAM | SOCK_DGRAM)
             if protocol == 0 || protocol == own || ping =>
@@ -155,7 +155,7 @@ pub fn socket(domain: u64, type_and_flags: u64, protocol: u64) -> Result<u64> {
         }
         (AF_NETLINK, SOCK_RAW | SOCK_DGRAM) if protocol as u32 == NETLINK_ROUTE => {
             let pipe = Pipe::socket(true);
-            State::Netlink(PipeEnd { rx: Some(pipe.clone()), tx: Some(pipe) })
+            State::Netlink(PipeEnd::open(Some(&pipe), Some(&pipe)))
         }
         // Raw sockets, other internet protocols, netlink, other families.
         _ => {
@@ -585,8 +585,9 @@ pub fn ready(socket: &SocketRef) -> ((bool, bool), u32) {
         // Its peer's writing shut, it reads to the end: POLLIN and
         // POLLRDHUP; shut both ways, POLLHUP too (Linux's unix_poll).
         State::Connected { ends, .. } => {
-            let rdhup = if ends.ended() { POLLIN | POLLRDHUP } else { 0 };
-            let hup = if ends.ended() && ends.broken() { POLLHUP } else { 0 };
+            let ended = ends.ended();
+            let rdhup = if ended { POLLIN | POLLRDHUP } else { 0 };
+            let hup = if ended && ends.broken() { POLLHUP } else { 0 };
             (ends.ready(), rdhup | hup)
         }
         State::Netlink(ends) => (ends.ready(), 0),
@@ -764,7 +765,7 @@ fn connect_inside(
     let pipe = || if s.family == AF_UNIX { Pipe::socket(false) } else { Pipe::new() };
     let (to_server, to_client) = (pipe(), pipe());
     let mut l = listener.borrow_mut();
-    let server_ends = PipeEnd { rx: Some(to_server.clone()), tx: Some(to_client.clone()) };
+    let server_ends = PipeEnd::open(Some(&to_server), Some(&to_client));
     let client_address = s.local.addr().unwrap_or(Addr::Unix(Vec::new()));
     let server_state = State::Connected { ends: server_ends, peer: client_address };
     let mut server = Socket::new(s.ty, s.family, server_state);
@@ -772,7 +773,7 @@ fn connect_inside(
     let State::Listening { queue, connections, .. } = &mut l.state else { unreachable!() };
     queue.push_back(Rc::new(RefCell::new(server)));
     *connections += 1;
-    let client_ends = PipeEnd { rx: Some(to_client), tx: Some(to_server) };
+    let client_ends = PipeEnd::open(Some(&to_client), Some(&to_server));
     s.state = State::Connected { ends: client_ends, peer };
     sched::wake(sched::Key::Object(l.ino));
     Ok(())
@@ -783,8 +784,8 @@ fn connect_inside(
 fn pair(ty: u32) -> [Socket; 2] {
     let seqpacket = ty == SOCK_SEQPACKET;
     let (a, b) = (Pipe::socket(seqpacket), Pipe::socket(seqpacket));
-    [(a.clone(), b.clone()), (b, a)].map(|(rx, tx)| {
-        let ends = PipeEnd { rx: Some(rx), tx: Some(tx) };
+    [(&a, &b), (&b, &a)].map(|(rx, tx)| {
+        let ends = PipeEnd::open(Some(rx), Some(tx));
         Socket::new(ty, AF_UNIX, State::Connected { ends, peer: Addr::Unix(Vec::new()) })
     })
 }

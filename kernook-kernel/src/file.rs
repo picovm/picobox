@@ -144,12 +144,8 @@ impl OpenFile {
             Target::Pipe(ends) => (ends.pipe().borrow().ino, S_IFIFO | 0o600, 0),
             // Its own, as Linux's sockfs gives each socket an inode.
             Target::Socket(socket) => (socket.borrow().ino, S_IFSOCK | 0o777, 0),
-            // A terminal's its /dev/pts/N's (ttyname compares them); a
-            // master's the pipe it reads.
-            Target::Pty(end) => {
-                let ino = end.ino().unwrap_or_else(|| end.pipes.pipe().borrow().ino);
-                (ino, S_IFCHR | 0o620, end.rdev)
-            }
+            // A terminal's its /dev/pts/N's, a master's its pipe's (pty.rs).
+            Target::Pty(end) => (end.ino(), S_IFCHR | 0o620, end.rdev),
             Target::EventFd(_) | Target::Epoll(_) => (u64::MAX, S_IFREG | 0o600, 0),
             Target::File { .. } | Target::Dir { .. } => unreachable!("a file of the tree"),
         };
@@ -367,7 +363,7 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
     // terminal, /dev/tty as the caller's controlling one (pty.rs).
     let object = match &mut inode.borrow_mut().body {
         Body::Fifo(_) if flags & O_DIRECTORY != 0 => return Err(ENOTDIR),
-        Body::Fifo(pipe) => Some(Target::Pipe(crate::pipe::open_fifo(pipe, flags & O_ACCMODE))),
+        Body::Fifo(pipe) => Some(Target::Pipe(crate::pipe::open_fifo(pipe, flags))),
         Body::Dev(DEV_PTMX) => Some(Target::Pty(crate::pty::open_master()?)),
         Body::Dev(DEV_TTY) => Some(Target::Pty(crate::pty::open_tty()?)),
         Body::Terminal(pty, _) => Some(Target::Pty(crate::pty::open_terminal(pty)?)),
@@ -837,7 +833,7 @@ pub fn mknodat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
     // A FIFO, or an empty regular file (of type 0 too: Python's
     // os.mknod(path) asks so).
     let (ty, body) = match mode & S_IFMT {
-        S_IFIFO => (S_IFIFO, Body::Fifo(crate::pipe::Pipe::fifo())),
+        S_IFIFO => (S_IFIFO, Body::Fifo(crate::pipe::Pipe::new())),
         0 | S_IFREG => (S_IFREG, Body::File(fs::Pages::Upper(Vec::new()))),
         _ => return Err(crate::unsupported!(EPERM, "mknod of a device or a socket")),
     };

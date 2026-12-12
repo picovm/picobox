@@ -81,8 +81,8 @@ pub fn open_master() -> Result<End> {
         termios: NEW_TERMIOS,
         winsize: winsize { ws_row: 24, ws_col: 80, ws_xpixel: 0, ws_ypixel: 0 },
         pgrp: None,
-        input: Pipe::fifo(),
-        output: Pipe::fifo(),
+        input: Pipe::new(),
+        output: Pipe::new(),
     }));
     node.borrow_mut().body = Body::Terminal(Rc::downgrade(&pty), TERMINAL_RDEV | n);
     Ok(open(&pty, DEV_PTMX))
@@ -105,7 +105,7 @@ pub fn open_tty() -> Result<End> {
 fn open(pty: &Rc<RefCell<Pty>>, rdev: u32) -> End {
     let p = pty.borrow();
     let (rx, tx) = if rdev == DEV_PTMX { (&p.output, &p.input) } else { (&p.input, &p.output) };
-    End { pipes: PipeEnd::open(rx, tx), pty: pty.clone(), rdev }
+    End { pipes: PipeEnd::open(Some(rx), Some(tx)), pty: pty.clone(), rdev }
 }
 
 /// Both ends closed: /dev/pts/N goes, if it is still ours (a program may
@@ -148,9 +148,10 @@ impl End {
         Ok(open(&self.pty, self.rdev))
     }
 
-    /// The terminal's inode number, which its fstat gives (`Pty::ino`).
-    pub fn ino(&self) -> Option<u64> {
-        (!self.is_master()).then(|| self.pty.borrow().ino)
+    /// Its fstat's number: the terminal's /dev/pts/N's (`Pty::ino`, as
+    /// ttyname compares them); the master's, the pipe it reads.
+    pub fn ino(&self) -> u64 {
+        if self.is_master() { self.pipes.pipe().borrow().ino } else { self.pty.borrow().ino }
     }
 
     /// The terminal's path, /dev/pts/N (readlink of its fd: ttyname).
@@ -171,9 +172,9 @@ impl End {
     pub fn write(&self, bytes: &[u8], nonblock: bool) -> Result<usize> {
         let eio = |e| if e == EPIPE { EIO } else { e };
         let room = self.pipes.room();
-        // No room, it waits as a pipe's write; no reader (room's
-        // usize::MAX), the send fails, EPIPE, given as EIO.
-        if room == 0 || room == usize::MAX {
+        // No room, it waits as a pipe's write; no reader, the send fails,
+        // EPIPE, given as EIO.
+        if room == 0 || self.pipes.broken() {
             return self.pipes.send(bytes, Vec::new(), nonblock).map_err(eio);
         }
         // A byte goes in as at most two (ONLCR's), so what is taken fits
