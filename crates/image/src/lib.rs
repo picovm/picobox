@@ -12,7 +12,9 @@
 //! ```
 //!
 //! The entries come last so that a writer can stream file data out as
-//! layers are read and add the entries once the tree is final.
+//! layers are read and add the entries once the tree is final. The data of
+//! a file of 4096 bytes or more starts at a multiple of 4096, so that its
+//! pages can be mapped in place.
 //!
 //! Entry fields (little-endian): mode (type and permissions), uid, gid,
 //! parent index, name offset and length, mtime, size, and `off`. For a file

@@ -1,7 +1,8 @@
 //! Build an image from a file tree, writing as it goes: file contents as
 //! they arrive, then, once the tree is final, names and the entries. Only
 //! metadata stays in memory. Contents later replaced or removed stay in the
-//! image, unreferenced (3% of python:3-slim).
+//! image, unreferenced (3% of python:3-slim), and so does the padding that
+//! page-aligns large files (another 3%).
 
 use crate::{ENTRY, MAGIC, S_IFDIR, S_IFLNK, S_IFREG};
 use std::collections::{BTreeMap, HashMap};
@@ -11,6 +12,7 @@ use std::vec;
 use std::vec::Vec;
 
 const HEADER: u64 = 24;
+const PAGE: u64 = 4096;
 
 /// File contents, already written: hard links share them.
 #[derive(Clone, Copy)]
@@ -91,8 +93,18 @@ impl<W: Write + Seek> Builder<W> {
 
     /// Write `data` out, for a file node.
     pub fn file(&mut self, mut data: impl Read) -> io::Result<Kind> {
+        // A file of a page or more starts on a page boundary, so that the
+        // kernel can map its pages in place; smaller ones stay packed.
+        let mut head = Vec::with_capacity(PAGE as usize);
+        (&mut data).take(PAGE).read_to_end(&mut head)?;
+        if head.len() as u64 == PAGE {
+            let pad = self.end.next_multiple_of(PAGE) - self.end;
+            io::copy(&mut io::repeat(0).take(pad), &mut self.out)?;
+            self.end += pad;
+        }
         let off = self.end;
-        let len = io::copy(&mut data, &mut self.out)?;
+        self.out.write_all(&head)?;
+        let len = head.len() as u64 + io::copy(&mut data, &mut self.out)?;
         self.end += len;
         Ok(Kind::File(Blob { off, len }))
     }
