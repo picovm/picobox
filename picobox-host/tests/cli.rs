@@ -1764,7 +1764,7 @@ fn snapshot_journals() {
 
 /// A branch's journal points at its parent's: a branch of a
 /// branch of a recorded environment holds only its own responses, and
-/// replays as the copy `pbox journal --flatten` writes of it does; with
+/// replays as a copy of it read whole (`journal::read`) does; with
 /// its parent gone it fails, naming it.
 #[test]
 fn branches_point_at_their_parents() {
@@ -1783,7 +1783,7 @@ fn branches_point_at_their_parents() {
         pbox(&["stop", env]);
     }
     let (parent, chained) = (format!("{journal}.{a}"), format!("{journal}.{a}.{b}"));
-    let flat = pbox_command().args(["journal", "--flatten", &chained]).output().unwrap().stdout;
+    let flat = picobox_host::journal::read(chained.as_ref()).unwrap();
     let own = events(&std::fs::read(&chained).unwrap()).len();
     assert!(own < events(&flat).len(), "{own} responses of its own");
     let copy = format!("{journal}.copy");

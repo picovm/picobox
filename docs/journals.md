@@ -150,9 +150,8 @@ header, so what needs a branch's image or run reads it so
 (`a_branch_holds_its_parent_alone`). `pbox replay`, `--at`, and `pbox
 journal` read through it (a restore reads no journal, nor `--at` a
 checkpoint's own index: the checkpoint holds its index and the
-journal's end there). `pbox journal --flatten FILE` writes it out, a journal
-needing no other (to move a branch alone, or a checkpoint's journal to
-another machine). A parent missing fails at the read, naming its path;
+journal's end there). A branch moves with its parents: their directory
+moves whole. A parent missing fails at the read, naming its path;
 nothing compares the files (no validation between files pbox itself
 wrote), so a parent found shorter than the end is "cut short".
 

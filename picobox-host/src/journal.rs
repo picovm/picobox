@@ -736,7 +736,7 @@ mod tests {
     /// A branch's file starts with its parent alone, the run not in it:
     /// read, its journal starts with the parent's boot header, the run
     /// and image a replay or `pbox journal` finds; that read written out
-    /// (`pbox journal --flatten`) is a journal from boot of its own, the
+    /// is a journal from boot of its own, the
     /// same events, needing no other file.
     #[test]
     fn a_branch_holds_its_parent_alone() {

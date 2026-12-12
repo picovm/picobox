@@ -19,7 +19,7 @@ pub const USAGE: &str = "usage: pbox pull <image> | pbox load <image> (docker sa
        pbox stop <name> | pbox rm -f <name> | pbox ps [--json] (or ls)
        pbox replay [--console] [--trace[=syscalls|summary]] [--stat[=json]] [--sample <samples>] <journal>
        pbox report <samples> (its kernel functions, of a run's or replay's --sample)
-       pbox journal [-v] <file> | pbox journal --flatten <file>
+       pbox journal [-v] <file>
        pbox --version (the commit it was built from, -dirty if with uncommitted changes)";
 
 /// The value of an option that takes one: the next argument.

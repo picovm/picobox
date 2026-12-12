@@ -550,9 +550,7 @@ The journal isn't in it: a checkpoint of
 a recorded environment needs its journal beside it, there or on
 another machine, since its branches' journals point at it (their
 directory moves whole, `a_checkpoint_moves_with_its_journal`); the restore
-doesn't read it, but fails naming it if it isn't there; `pbox journal --flatten
-<journal>` writes the journal whole (its parents' events in it), the
-way to move one alone. The image isn't in it: the target maps its
+doesn't read it, but fails naming it if it isn't there. The image isn't in it: the target maps its
 own copy by digest, which must be in its store (`pbox pull
 <name>@sha256:<digest>`: the checkpoint has no repository name to pull
 from). Nothing checks it came from the same build of `pbox` (no versions

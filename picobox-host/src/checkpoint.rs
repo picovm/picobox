@@ -20,7 +20,7 @@
 //! kernel's file, `picobox_host::kernel`: its pages never written aren't in it).
 //! The image isn't in it (the guest never writes it, `files.md`'s I1):
 //! the target maps its own copy, by digest; nor its journal, which must
-//! be beside it there (`pbox journal --flatten` to move one alone). A branch of it records
+//! be beside it there (its directory moved whole). A branch of it records
 //! on from that journal, and
 //! `pbox replay <journal> --at` starts from the nearest one at or before
 //! its index.
