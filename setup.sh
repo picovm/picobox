@@ -27,6 +27,12 @@ fi
 # rust-toolchain.toml's toolchain (a rustup before 1.28 needs updating first).
 rustup toolchain install || { rustup self update && rustup toolchain install; }
 
+# uv, and the Python the binding's tests run (3.12, the oldest they take).
+if ! command -v uv >/dev/null && ! [ -x ~/.local/bin/uv ]; then
+	curl -LsSf https://astral.sh/uv/install.sh | sh
+fi
+"$(command -v uv || echo ~/.local/bin/uv)" python install -q 3.12
+
 # Until /dev/kvm is next made (a reboot): run this again then.
 if ! [ -e /dev/kvm ]; then
 	echo "setup: no /dev/kvm: virtualization is off in the firmware, or kvm_intel/kvm_amd isn't loaded" >&2
