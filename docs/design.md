@@ -153,7 +153,7 @@ real time: the counter jumps ahead by the duration. There is no vDSO, so libc as
 clock is the counter; every other clock counts from boot. `getrandom` and
 `AT_RANDOM` give the same bytes every run.
 
-## Images (`crates/image`, `crates/vmm/src/{store,import}.rs`)
+## Images (`crates/image`, `crates/wl/src/{store,import}.rs`)
 
 `wl pull` fetches an image with skopeo into one shared OCI layout in
 `data/oci`, and flattens it into our read-only format in `data/images`:

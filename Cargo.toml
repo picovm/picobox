@@ -1,9 +1,9 @@
 [workspace]
 members = ["crates/*"]
 # The kernel and guest test programs build for bare-metal targets, so plain
-# `cargo build`/`cargo test` skip them; the VMM's build script and tests
-# build them for their own targets.
-default-members = ["crates/abi", "crates/image", "crates/vmm"]
+# `cargo build`/`cargo test` skip them; the VMM embeds the kernel and wl's
+# tests run the guest programs, each built for its own target.
+default-members = ["crates/abi", "crates/image", "crates/vmm", "crates/wl"]
 resolver = "3"
 
 [workspace.package]

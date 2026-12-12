@@ -84,8 +84,9 @@ How it works in detail: `docs/design.md`.
 - `crates/vmm`: maps a file system image read-only into the guest,
   copies the kernel and the command into guest RAM, and runs one vCPU.
   Its only devices are four MMIO registers: console, exit, panic, log.
-  The kernel is embedded in it. Also the `wl` command and the OCI
-  importer.
+  The kernel is embedded in it.
+- `crates/wl`: the `wl` command, pulling images (skopeo) and flattening
+  them into our format; the tests.
 - `crates/image`: our read-only image format, written by the importer on
   the host and read in place by the kernel.
 - `crates/kernel`: `no_std` Rust. Runs Linux programs from the image in
@@ -110,16 +111,13 @@ handled in the guest cost about 33 ns and a VM exit about 31 µs.
 
 ```sh
 ./setup.sh                 # gcc, skopeo, rustup, the pinned toolchain and targets
-cargo test                 # builds the kernel and guest programs, runs them in VMs
-./wl.sh run <program>      # build wl if needed and run a static Linux program
+./check.sh                 # everything that must pass before a push
+./wl.sh run <image> <cmd>  # build wl if needed and run a command in a fresh VM
 ```
 
-For example, with a test program, and with an image:
+For example:
 
 ```sh
-cargo build --release -p worldline-guest-tests --target x86_64-unknown-none
-./wl.sh run target/x86_64-unknown-none/release/hello   # prints Hello, world!
-
 ./wl.sh run busybox:musl ls -l /etc                     # pulls into data/ on first use
 ./wl.sh run python:3-slim python3 -c 'print(1)'
 ./wl.sh run --profile python:3-slim pip --version          # also log where the kernel's time went

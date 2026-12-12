@@ -297,16 +297,23 @@ dependencies = [
 name = "worldline-vmm"
 version = "0.1.0"
 dependencies = [
- "flate2",
  "kvm-bindings",
  "kvm-ioctls",
  "libc",
+ "worldline-abi",
+ "worldline-kernel",
+]
+
+[[package]]
+name = "worldline-wl"
+version = "0.1.0"
+dependencies = [
+ "flate2",
  "serde_json",
  "tar",
- "worldline-abi",
  "worldline-guest-tests",
  "worldline-image",
- "worldline-kernel",
+ "worldline-vmm",
 ]
 
 [[package]]
