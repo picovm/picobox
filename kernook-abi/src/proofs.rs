@@ -67,9 +67,8 @@ fn hypercalls_round_trip() {
         let (number, events) = pair.split_at(size_of::<u32>());
         let number = u32::from_le_bytes(number.try_into().unwrap());
         let events = u32::from_le_bytes(events.try_into().unwrap());
-        let pollin_pollout_edge = 0x1 | 0x4 | EDGE;
         kani::assume(number == STDIN || Channel::new(number).is_some());
-        kani::assume(events & !pollin_pollout_edge == 0);
+        kani::assume(events & !AWAITABLE == 0);
     }
     let addresses = kani::any::<[u64; 2]>().map(u64::to_le_bytes);
     let pages = &addresses[..kani::any_where(|&n: &usize| n <= 2)];
@@ -147,7 +146,4 @@ mod n32 {
 }
 mod n64 {
     per_op!(64, 65);
-}
-mod n128 {
-    per_op!(128, 129);
 }

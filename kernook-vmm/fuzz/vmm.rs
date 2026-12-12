@@ -47,16 +47,18 @@ impl Host for Fake<'_> {
 
 libfuzzer_sys::fuzz_target!(|bytes: &[u8]| {
     let mut bytes = bytes;
-    let (rw, private) =
-        (libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS);
+    let rw = libc::PROT_READ | libc::PROT_WRITE;
+    let private = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS;
     let mut memory = Mmap::new(RAM, rw, private, -1).unwrap();
     let area = HYPERCALL_AREA.0 as usize;
-    let response = area + offset_of!(Shared, response)..area + size_of::<Shared>();
+    let response_start = area + offset_of!(Shared, response);
+    let response = response_start..area + size_of::<Shared>();
     while let [_] = take(&mut bytes, 1) {
-        let port_len = take(&mut bytes, 1).first().map_or(0, |n| *n as usize % 9);
-        let port = take(&mut bytes, port_len).to_vec();
-        let written = u16::from_le_bytes(word(&mut bytes)) as usize;
-        let written = take(&mut bytes, written);
+        // A port write of 0 to 8 bytes (the VMM takes only 4).
+        let port_len = take(&mut bytes, 1).first().map_or(0, |&n| n as usize);
+        let port = take(&mut bytes, port_len % 9).to_vec();
+        let written_len = u16::from_le_bytes(word(&mut bytes));
+        let written = take(&mut bytes, written_len as usize);
         memory.ram_mut(RAM)[area..][..written.len()].copy_from_slice(written);
         let len = <[u8; 4]>::try_from(&port[..]).map(u32::from_le_bytes);
         let request = len.ok().map(|len| len as usize).filter(|len| {

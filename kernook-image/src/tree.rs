@@ -50,13 +50,17 @@ pub struct Dentry {
 /// The dentry's bits that hold its inode, and its name's place.
 const INO_BITS: u32 = 28;
 const NAME_BITS: u32 = 24;
+/// Where a mode's type (`S_IFMT`) starts, shifted down to fit `ino_ty`'s top.
+const TYPE_SHIFT: u32 = crate::S_IFMT.trailing_zeros();
 
 impl Dentry {
     pub fn new(key: u64, name: u32, name_len: usize, ino: u32, ty: u32) -> Dentry {
         assert!(ino < 1 << INO_BITS, "an image of 2^28 inodes or more");
         assert!(name < 1 << NAME_BITS, "an image's names past 16 MiB");
-        let name_len: u32 = name_len.try_into().ok().filter(|&n| n < 256).expect("a 255-byte name");
-        Dentry { key, name: name | name_len << NAME_BITS, ino_ty: ino | (ty >> 12) << INO_BITS }
+        assert!(name_len < 256, "a name past 255 bytes");
+        let name = name | ((name_len as u32) << NAME_BITS);
+        let ino_ty = ino | ((ty >> TYPE_SHIFT) << INO_BITS);
+        Dentry { key, name, ino_ty }
     }
 
     pub fn name_len(&self) -> usize {
@@ -68,7 +72,7 @@ impl Dentry {
     }
 
     pub fn ty(&self) -> u32 {
-        (self.ino_ty >> INO_BITS) << 12
+        (self.ino_ty >> INO_BITS) << TYPE_SHIFT
     }
 }
 
@@ -94,7 +98,8 @@ pub struct Dinode {
 #[derive(Clone, Copy, Default, PartialEq)]
 pub struct Stat {
     /// Its mode and owner, by their place in the perms: an image has
-    /// few distinct ones (10 to 32), so each is stored once.
+    /// few distinct ones (12 to 40 in the 64 stored on the test host,
+    /// 2026-11-14), so each is stored once.
     pub perm: u32,
     /// A file's or symlink's names; a directory's 2 and one per
     /// subdirectory.
@@ -150,7 +155,10 @@ impl Tree<'static> {
     /// # Safety
     /// Metadata is at `at`, from a page boundary, and stays there.
     pub unsafe fn at(at: *const u8) -> Tree<'static> {
+        // SAFETY: the metadata starts with its Header (integers alone), at a
+        // page boundary, so aligned.
         let len = unsafe { &*at.cast::<Header>() }.len();
+        // SAFETY: the metadata is the `len` bytes its Header says, and stays.
         Tree::new(unsafe { slice::from_raw_parts(at, len) })
     }
 }
@@ -212,9 +220,9 @@ impl<'a> Tree<'a> {
     /// most eight bytes with one key are the same, unread.
     #[inline]
     pub fn order(&self, e: &Dentry, key: u64, name: &[u8]) -> Ordering {
-        e.key.cmp(&key).then_with(|| match name.len() <= 8 && e.name_len() <= 8 {
-            true => Ordering::Equal,
-            false => self.name(e).cmp(name),
+        e.key.cmp(&key).then_with(|| {
+            let both_in_key = name.len() <= 8 && e.name_len() <= 8;
+            if both_in_key { Ordering::Equal } else { self.name(e).cmp(name) }
         })
     }
 }
@@ -224,6 +232,9 @@ fn table<'a, T>(bytes: &mut &'a [u8], n: u32) -> &'a [T] {
     let (part, rest) = bytes.split_at(n as usize * size_of::<T>());
     *bytes = rest;
     assert!(part.as_ptr().cast::<T>().is_aligned());
+    // SAFETY: `part` is `n` `T`s' bytes, aligned, and borrowed as long; `T`
+    // is a header, dentry, dinode, perm, or byte, integers alone, so any bytes
+    // are one.
     unsafe { slice::from_raw_parts(part.as_ptr().cast(), n as usize) }
 }
 
@@ -330,5 +341,7 @@ pub(crate) fn fits(n: impl TryInto<u32>) -> u32 {
 /// structs, which have no implicit padding (uninitialized bytes otherwise).
 #[cfg(feature = "std")]
 fn as_bytes<T>(values: &[T]) -> &[u8] {
+    // SAFETY: `values`' own bytes, borrowed as long, each initialized: `T` is
+    // one of the metadata's structs, with no padding.
     unsafe { slice::from_raw_parts(values.as_ptr().cast(), size_of_val(values)) }
 }

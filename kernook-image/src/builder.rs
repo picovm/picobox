@@ -174,7 +174,8 @@ impl<W: Write> Builder<W> {
     /// The paths under `path` (normalized), not `path` itself.
     fn under(&self, path: &str) -> Vec<String> {
         let prefix = if path.is_empty() { String::new() } else { format!("{path}/") };
-        (self.nodes.range(prefix.clone()..))
+        self.nodes
+            .range(prefix.clone()..)
             .map(|(k, _)| k)
             .take_while(|k| k.starts_with(&prefix))
             .filter(|k| !k.is_empty())

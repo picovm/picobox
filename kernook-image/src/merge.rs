@@ -1,5 +1,5 @@
 //! An image's layers merged, as the OCI image spec merges them, into its
-//! tree (`meta`): once, on the host, when the image is imported, from each
+//! tree (`write_tree`): once, on the host, when the image is imported, from each
 //! layer's changeset made a layer's tree (`layer`).
 
 use crate::builder::{Changeset, Kind, parent};
@@ -78,7 +78,7 @@ impl Merged {
 
     /// Whether older layers can add nothing: no entries, nor metadata.
     fn done(&self) -> bool {
-        self.closed || self.opaque && !self.implied()
+        self.closed || (self.opaque && !self.implied())
     }
 }
 
@@ -172,7 +172,8 @@ pub fn layer(changeset: &Changeset) -> Tables<'_> {
     let mut inodes = HashMap::new();
     for (i, path) in order.iter().enumerate() {
         let node = &changeset[*path];
-        let name = &path.as_bytes()[path.rfind('/').map_or(0, |j| j + 1)..];
+        let start = path.rfind('/').map_or(0, |slash| slash + 1);
+        let name = &path.as_bytes()[start..];
         if let Kind::File(b) = node.kind
             && let Some(&ino) = inodes.get(&b.id)
         {

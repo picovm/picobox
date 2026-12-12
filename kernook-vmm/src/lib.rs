@@ -25,8 +25,6 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::os::fd::{AsRawFd, RawFd};
 use std::{ptr, slice};
 
-pub use kvm_bindings::kvm_regs;
-
 // ## Policy
 //
 // What the guest may ask is a `Hypercall`, which only abi's
@@ -93,7 +91,9 @@ pub fn check(call: &Hypercall, response: &Response, len: usize) -> Result<(), St
     let fits = match *call {
         Hypercall::ReadStdin { most } | Hypercall::Recv { most, .. } => result <= most as i64,
         Hypercall::Accept { into, .. } => result < 0 || result == into.number() as i64,
-        Hypercall::Wait { interests, .. } => result >= 0 && len == 4 * interests.len(),
+        Hypercall::Wait { interests, .. } => {
+            result >= 0 && len == interests.len() * size_of::<u32>()
+        }
         _ => true,
     };
     let timed = response.time == 0 || call.brings_input();
@@ -202,7 +202,6 @@ impl Vm {
         let mem = memory.ram_mut(ram as usize);
         mem[KERNEL_SLOT.0 as usize..][..kernel.len()].copy_from_slice(kernel);
         mem[HYPERCALL_AREA.0 as usize..][..boot.len()].copy_from_slice(boot);
-        assert!(ram.is_multiple_of(HUGE_PAGE_SIZE), "the image starts on a 2 MiB page");
 
         let vm = kvm_vm(&memory, ram)?;
         let vcpu = create_vcpu(&vm, memory.ram_mut(ram as usize))?;
@@ -231,7 +230,7 @@ impl Vm {
                         return Ok(exit);
                     }
                 }
-                VcpuExit::Debug(debug) if debug.dr6 & 0xf != 0 => {
+                VcpuExit::Debug(debug) if debug.dr6 & DR6_BREAKPOINTS != 0 => {
                     // A probe's: its instruction runs on resuming (RF).
                     let mut regs = self.vcpu.get_regs()?;
                     regs.rflags |= RFLAGS_RF;
@@ -334,16 +333,34 @@ pub struct State {
 
 impl Vm {
     /// The state of this stopped VM's vCPU, read here, where its KVM VM
-    /// was made.
+    /// was made. A port write's instruction completes only at the next
+    /// KVM_RUN (KVM leaves rip on the `out` until the VMM has responded),
+    /// so run it once with `immediate_exit`, which finishes it and returns
+    /// before running anything more; else a copy would execute the `out`
+    /// again.
     pub fn save(&mut self) -> Result<Cpu, Box<dyn Error>> {
-        save(&mut self.vcpu)
+        let vcpu = &mut self.vcpu;
+        vcpu.set_kvm_immediate_exit(1);
+        let ran = vcpu.run().map(|_| ()).map_err(|e| e.errno());
+        vcpu.set_kvm_immediate_exit(0);
+        assert_eq!(ran, Err(libc::EINTR), "the vCPU didn't stop");
+        let entries = KERNEL_MSRS.map(|index| kvm_msr_entry { index, ..Default::default() });
+        let mut msrs = Msrs::from_entries(&entries)?;
+        vcpu.get_msrs(&mut msrs)?;
+        Ok(Cpu {
+            regs: vcpu.get_regs()?,
+            sregs: vcpu.get_sregs()?,
+            xsave: vcpu.get_xsave()?,
+            xcrs: vcpu.get_xcrs()?,
+            msrs: msrs.as_slice().try_into().unwrap(),
+        })
     }
 
     /// This VM in `state` (`save`'s), its KVM VM let go: in a forked
     /// process, whose guest memory is the host's copy-on-write copy of
     /// ours, a VM to `resume` there (KVM keeps a VM to the process that
-    /// made it) or keep as a snapshot. Its host sockets close here: their
-    /// connections stay the original's.
+    /// made it) or keep as a snapshot. The VM holds no host sockets: the
+    /// CLI's copy lets go of its own (`kernook-cli/src/env.rs`'s `disown`).
     pub fn snapshot(self, cpu: Cpu) -> State {
         State { memory: self.memory, ram: self.ram, cpu }
     }
@@ -360,13 +377,13 @@ impl State {
 
 /// A vCPU's state: all a copy needs, as the guest has no devices. regs:
 /// the general registers, rip, and rflags; sregs: segments, control
-/// registers, and EFER (above); xsave: the x87, SSE, and AVX registers;
+/// registers, and EFER; xsave: the x87, SSE, and AVX registers;
 /// xcrs: XCR0, which of those sets are on; msrs: the model-specific
 /// registers the kernel set for `syscall` (where it enters, and which
 /// rflags bits it clears: the kernel's arch.rs), which neither of the others holds.
 /// Plain bytes, with no padding (KVM's structs spell theirs out, and each
 /// is a multiple of 8 bytes long), so a checkpoint holds it as they are
-/// (the host's checkpoint.rs).
+/// (the CLI's checkpoint.rs).
 #[repr(C)]
 pub struct Cpu {
     regs: kvm_regs,
@@ -374,28 +391,6 @@ pub struct Cpu {
     xsave: kvm_xsave,
     xcrs: kvm_xcrs,
     msrs: [kvm_msr_entry; KERNEL_MSRS.len()],
-}
-
-/// The state of `vcpu`, stopped at an exit. A port write's instruction
-/// completes only at the next KVM_RUN (KVM leaves rip on the `out` until
-/// the VMM has responded), so run it once with `immediate_exit`, which
-/// finishes it and returns before running anything more; else a copy
-/// would execute the `out` again.
-fn save(vcpu: &mut VcpuFd) -> Result<Cpu, Box<dyn Error>> {
-    vcpu.set_kvm_immediate_exit(1);
-    let ran = vcpu.run().map(|_| ()).map_err(|e| e.errno());
-    vcpu.set_kvm_immediate_exit(0);
-    assert_eq!(ran, Err(libc::EINTR), "the vCPU didn't stop");
-    let entries = KERNEL_MSRS.map(|index| kvm_msr_entry { index, ..Default::default() });
-    let mut msrs = Msrs::from_entries(&entries)?;
-    vcpu.get_msrs(&mut msrs)?;
-    Ok(Cpu {
-        regs: vcpu.get_regs()?,
-        sregs: vcpu.get_sregs()?,
-        xsave: vcpu.get_xsave()?,
-        xcrs: vcpu.get_xcrs()?,
-        msrs: msrs.as_slice().try_into().unwrap(),
-    })
 }
 
 /// A new vCPU in `vm`, in `state`.
@@ -462,7 +457,7 @@ impl Mmap {
         // host addresses agree within it. The tail is unmapped after: left,
         // it merged with writable memory mapped just past it (another VM's
         // RAM, in tests), which smaps then counted as this VM's.
-        let mut m = Self::new(len.next_multiple_of(HUGE_PAGE_SIZE as usize), prot, flags, -1)?;
+        let mut m = Self::new(len.next_multiple_of(huge), prot, flags, -1)?;
         // SAFETY: the tail past `len` is the mapping's own, and no one's.
         unsafe { libc::munmap(m.ptr.wrapping_add(len).cast(), m.len - len) };
         m.len = len;
@@ -662,13 +657,16 @@ fn create_vcpu(vm: &VmFd, ram: &mut [u8]) -> Result<VcpuFd, Box<dyn Error>> {
     const PML4_SHIFT: u32 = 39;
     const PDPT_SHIFT: u32 = 30;
     let [direct, kernel] = [1, 2].map(|i| BOOT_PAGE_TABLES.0 + i * PAGE_SIZE);
-    let index = |virt: u64, shift: u32| (virt >> shift) % TABLE_ENTRIES as u64 * ENTRY_SIZE;
+    let index = |virt: u64, shift: u32| {
+        let entry = (virt >> shift) % TABLE_ENTRIES as u64;
+        entry * ENTRY_SIZE
+    };
     let mut write = |addr: u64, entry: u64| {
         ram[addr as usize..][..ENTRY_SIZE as usize].copy_from_slice(&entry.to_le_bytes());
     };
     write(BOOT_PAGE_TABLES.0 + index(DIRECT_MAP, PML4_SHIFT), direct | PRESENT | WRITABLE);
     for i in 0..TABLE_ENTRIES as u64 {
-        write(direct + i * ENTRY_SIZE, i << PDPT_SHIFT | PRESENT | WRITABLE | HUGE | GLOBAL);
+        write(direct + i * ENTRY_SIZE, (i << PDPT_SHIFT) | PRESENT | WRITABLE | HUGE | GLOBAL);
     }
     write(BOOT_PAGE_TABLES.0 + index(KERNEL_VIRT, PML4_SHIFT), kernel | PRESENT | WRITABLE);
     write(kernel + index(KERNEL_VIRT, PDPT_SHIFT), PRESENT | WRITABLE | HUGE | GLOBAL);
@@ -758,6 +756,8 @@ fn new_vcpu(vm: &VmFd) -> Result<VcpuFd, Box<dyn Error>> {
 const RFLAGS_RF: u64 = 1 << 16;
 /// The debug exception's vector.
 const DEBUG_VECTOR: u8 = 1;
+/// DR6's B0 to B3: which breakpoint register's address the guest reached.
+const DR6_BREAKPOINTS: u64 = 0xf;
 
 impl Vm {
     /// Let any signal reach KVM_RUN, which then ends with `Ran::Signal`

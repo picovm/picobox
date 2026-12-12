@@ -99,7 +99,9 @@ pub const FOREVER: u64 = u64::MAX;
 /// (docs/network.md).
 pub const EDGE: u32 = 1 << 16;
 /// What a WAIT may await of a channel: Linux's POLLIN and POLLOUT, and EDGE.
-const AWAITABLE: u32 = 0x1 | 0x4 | EDGE;
+const AWAITABLE: u32 = POLLIN | POLLOUT | EDGE;
+const POLLIN: u32 = 0x1;
+const POLLOUT: u32 = 0x4;
 
 /// The most one SEND carries, and one RECV brings (past a datagram's
 /// sender: a sockaddr_in6's size).
@@ -116,7 +118,9 @@ pub const STDOUT: u32 = 1;
 pub const STDERR: u32 = 2;
 pub const LOG: u32 = 3;
 pub const FIRST_DIALED: u32 = 4;
-pub const WAIT_ROOM: usize = (MAX_SEND - size_of::<u64>()) / 8;
+pub const WAIT_ROOM: usize = (MAX_SEND - size_of::<u64>()) / PAIR_SIZE;
+/// A WAIT's pair: a channel and its events, u32s.
+const PAIR_SIZE: usize = 2 * size_of::<u32>();
 
 /// The call area at HYPERCALL_AREA: the guest writes `request`, the VMM
 /// `response`. A request's data is 64 KiB, so a program's power-of-two
@@ -178,8 +182,9 @@ enum Fixed {
 /// `Connect` dials a stream to `to` (going on in the background), and
 /// `ConnectStatus` asks how that goes (`to` again, for the repeated
 /// connect(2)); `Datagram` makes a datagram socket; `Listen` a listener at
-/// `port` on the host's loopback, whose `Accept`s take each connection on
-/// a channel of the guest's choice; a `Wait` lists (channel, events) pairs,
+/// `port` on the host, at the environment's own loopback address (`--addr`;
+/// EACCES without one: the CLI's `respond.rs`), whose `Accept`s take each
+/// connection on a channel of the guest's choice; a `Wait` lists (channel, events) pairs,
 /// u32s, each channel once, and the frames `freed` since the last give-back
 /// (the host's policy's); `Release` gives back 2 MiB pages, by address.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -196,7 +201,7 @@ pub enum Hypercall<'a> {
     WriteOutput { stream: Stream, bytes: &'a [u8] },
     Shutdown { channel: Channel, how: How },
     Close { channel: Channel },
-    Wait { timeout: u64, freed: u32, interests: &'a [[u8; 8]] },
+    Wait { timeout: u64, freed: u32, interests: &'a [[u8; PAIR_SIZE]] },
     Release { pages: &'a [[u8; 8]] },
     Exit { code: u8 },
     Panic,
@@ -318,7 +323,7 @@ impl Hypercall<'_> {
                 WAIT => {
                     let (timeout, pairs) = data.split_first_chunk()?;
                     let (interests, []) = pairs.as_chunks() else { return None };
-                    let awaitable = |pair: &[u8; 8]| {
+                    let awaitable = |pair: &[u8; PAIR_SIZE]| {
                         // SAFETY: [u32; 2] is integers alone.
                         let [number, events] = unsafe { read_head::<[u32; 2]>(pair) };
                         let known = number == STDIN || Channel::new(number).is_some();
@@ -525,12 +530,13 @@ pub const DIRECT_MAP: u64 = 0xffff_8000_0000_0000;
 
 // ## The boot block, and the state the kernel starts in
 
-/// The boot information's fixed part, at HYPERCALL_AREA's start, written
-/// by the VMM: below 2 MiB with the kernel, so that a run touches few of
-/// the host's 2 MiB pages, each of which the host zeroes on first touch.
+/// The boot information's fixed part, at HYPERCALL_AREA's start, made by
+/// the CLI (`Run::boot_block`) and copied in by the VMM: below 2 MiB with
+/// the kernel, so that a run touches few of the host's 2 MiB pages, each of
+/// which the host zeroes on first touch.
 #[repr(C, packed)]
 pub struct Boot {
-    /// Where in the image its metadata is: after its layers, oldest first,
+    /// Where in the image its metadata is: after its layers, which lie
     /// oldest first from the end of RAM, each from a 2 MiB boundary.
     pub meta: u64,
     /// The wall clock at boot, in ns since 1970.
@@ -598,7 +604,7 @@ pub const GUEST_MSRS: [u32; 6] =
     [MSR_EFER, MSR_STAR, MSR_LSTAR, MSR_SFMASK, MSR_FS_BASE, MSR_GS_BASE];
 
 /// The kernel's release and version as programs see them (uname, and
-/// /proc/version, our layer's file: the host's `import::ETC`, checked
+/// /proc/version, our layer's file: the CLI's `import::ETC`, checked
 /// against these): a Linux new enough for what they check.
 pub const UTS_RELEASE: &str = "6.8.0";
 pub const UTS_VERSION: &str = "#1 SMP";

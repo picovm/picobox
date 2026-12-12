@@ -163,7 +163,7 @@ and an
 inode (32 bytes) its `Stat` (24 bytes, the one the kernel's inodes keep):
 its mode, uid, and gid as a place in the
 metadata's table of each distinct (mode, uid, gid) (12 bytes each,
-after the inodes; an image has 13 to 27), link count, mtime (in ns, as the kernel keeps it: tar's
+after the inodes; an image has 12 to 40, the 64 stored on the test host, 2026-11-14), link count, mtime (in ns, as the kernel keeps it: tar's
 seconds multiplied at import), and size; then where the data is (a device's
 number, `st_rdev`), and a directory's one parent (`parent`, for a later change's
 variant C, which kept no node to hold it: rejected; 0,

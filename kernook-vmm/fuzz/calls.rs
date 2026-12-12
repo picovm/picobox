@@ -1,5 +1,5 @@
-//! All a guest hands the VMM, from any bytes (the host's tests/fuzz), and
-//! the host's responses to it (its src/respond.rs, by path: the fuzz can't
+//! All a guest hands the VMM, from any bytes (kernook-cli/tests/fuzz), and
+//! the CLI's responses to it (kernook-cli/src/respond.rs, by path: the fuzz can't
 //! depend on the cli crate, whose build.rs refuses a RUSTFLAGS such as
 //! the sanitizer's), its sockets all closed once the VM is gone.
 #![no_main]
