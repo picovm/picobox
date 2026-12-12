@@ -245,13 +245,10 @@ says which is next; the measurements are kept elsewhere.
   adopted; branches on origin). An
   added name holding its node's `Rc` already is the lookup.
 - **One `Inode`, the index's and the node's:** the format's `Inode`
-  with mode, uid, and gid inline (the meta table gone), mtime in ns, the
-  type in the directory entry; then the node holding it whole, its
-  `size` a file's length. The mtime's multiply moves from the node's
-  making (`fs::new_node`'s callers) to the importer (`import.rs`, whose
-  test then expects 1000 s in ns), with a format bump; tar gives whole
-  seconds (the `tar` crate ignores PAX's fraction), so nothing is gained
-  in precision.
+  holds mode, uid, and gid inline, mtime in ns (the importer multiplies
+  tar's whole seconds: the `tar` crate ignores PAX's fraction), and each
+  entry its inode's type (4b5e470); next, the node holding it whole, its
+  `size` a file's length.
 - **(3), stat without a node:** stat, lstat, statx, access, and
   readlink of an unchanged image name make no node: a lookup yields an
   `&Inode` from the index or a node, and only calls that change or hold
