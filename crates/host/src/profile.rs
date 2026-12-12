@@ -1,36 +1,29 @@
 //! Profiling a run (`nook run --profile`): something
 //! sends SIGPROF to the vCPU's thread, and the VMM samples the guest at
-//! each (`Vm::profile`): an instruction counter, or a timer. Either lasts
+//! each (`Vm::profile`): an instruction counter, which lasts
 //! as long as the process: a run's ends with it.
 
 use crate::Vm;
 use std::fs::File;
 use std::io::{self, Read};
 use std::os::fd::{AsRawFd, FromRawFd};
-use std::time::Duration;
 
 /// A run being profiled.
 pub struct Profile {
-    /// By instructions: the counter that signals, one that only counts
-    /// (which perf never stops), and the period.
-    counters: Option<([File; 2], u64)>,
+    /// The counter that signals, one that only counts (which perf never
+    /// stops), and the period.
+    counters: ([File; 2], u64),
 }
 
 impl Profile {
     /// Sample `vm` from now on, every `every` guest instructions: where
     /// they go (the instruction count), the same every run but for the
-    /// counter's skid; or, `time`, every `every` µs of host time: where
-    /// the guest's time goes, the host's work for it included (EPT faults,
-    /// first touches of its pages, the VMM's answers at their calls).
-    pub fn start(vm: &mut Vm, time: bool, every: u64) -> io::Result<Self> {
+    /// counter's skid.
+    pub fn start(vm: &mut Vm, every: u64) -> io::Result<Self> {
         vm.profile()?;
         let tid = unsafe { libc::gettid() };
-        if time {
-            timer(tid, Duration::from_micros(every))?;
-            return Ok(Profile { counters: None });
-        }
         let counters = [signal(counter(every)?, tid)?, counter(0)?];
-        Ok(Profile { counters: Some((counters, every)) })
+        Ok(Profile { counters: (counters, every) })
     }
 
     /// Write `vm`'s samples to `file`: little-endian 64-bit words, the
@@ -45,17 +38,16 @@ impl Profile {
         let words = samples.iter().flat_map(|s| std::iter::once(s.len() as u64).chain(s.clone()));
         let words = std::iter::once(hash(crate::KERNEL)).chain(words);
         std::fs::write(file, words.flat_map(u64::to_le_bytes).collect::<Vec<_>>())?;
-        if let Some(([_, total], period)) = &self.counters {
-            let mut instructions = [0; 8];
-            (&*total).read_exact(&mut instructions)?;
-            let due = u64::from_le_bytes(instructions) / period;
-            if samples.len() as u64 * 10 < due * 9 {
-                eprintln!(
-                    "nook: {} samples where {due} were due: perf throttled the counter \
-                     (kernel.perf_event_max_sample_rate); a larger NOOK_PROFILE_EVERY keeps them",
-                    samples.len()
-                );
-            }
+        let ([_, total], period) = &self.counters;
+        let mut instructions = [0; 8];
+        (&*total).read_exact(&mut instructions)?;
+        let due = u64::from_le_bytes(instructions) / period;
+        if samples.len() as u64 * 10 < due * 9 {
+            eprintln!(
+                "nook: {} samples where {due} were due: perf throttled the counter \
+                 (kernel.perf_event_max_sample_rate); a larger NOOK_PROFILE_EVERY keeps them",
+                samples.len()
+            );
         }
         Ok(())
     }
@@ -127,23 +119,4 @@ fn signal(counter: File, tid: i32) -> io::Result<File> {
         return Err(io::Error::last_os_error());
     }
     Ok(counter)
-}
-
-/// A timer that sends SIGPROF to thread `tid` every `period` of host time.
-fn timer(tid: i32, period: Duration) -> io::Result<()> {
-    let mut event: libc::sigevent = unsafe { std::mem::zeroed() };
-    event.sigev_notify = libc::SIGEV_THREAD_ID;
-    event.sigev_signo = libc::SIGPROF;
-    event.sigev_notify_thread_id = tid;
-    let mut timer = std::ptr::null_mut();
-    if unsafe { libc::timer_create(libc::CLOCK_MONOTONIC, &mut event, &mut timer) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let (tv_sec, tv_nsec) = (period.as_secs() as i64, period.subsec_nanos().into());
-    let every = libc::timespec { tv_sec, tv_nsec };
-    let spec = libc::itimerspec { it_interval: every, it_value: every };
-    if unsafe { libc::timer_settime(timer, 0, &spec, std::ptr::null_mut()) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
 }

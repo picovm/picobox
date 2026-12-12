@@ -247,7 +247,7 @@ loop records where the guest was in `Vm::samples` (`walk`, a function
 of guest memory and the registers) and runs it on. What
 sends the signal is the host's (`crates/host/src/profile.rs`): a perf
 counter of the thread's guest instructions that overflows every N of
-them, or a timer every N µs. SIGPROF is blocked in the thread but inside
+them. SIGPROF is blocked in the thread but inside
 KVM_RUN (`KVM_SET_SIGNAL_MASK`, an empty mask there: nook blocks no
 other signal), so it never interrupts a syscall of the VMM's own (a
 poll, a read of stdin) and is never delivered: KVM blocks it again as

@@ -53,7 +53,7 @@ fn trace_only_when_asked() {
 /// A profiled run is the run unprofiled: its output, trace, and guest
 /// instruction and branch counts (perf's) are the same (nook's warning
 /// that samples were lost would show in the trace's stderr too), by guest
-/// instructions and by time; samples come in proportion to instructions
+/// instructions; samples come in proportion to instructions
 /// (half as many at twice the period), and a kernel one is a rip in its
 /// image, the word at its stack's top, and at most 16 return addresses
 /// (the measurements, "How it's measured").
@@ -97,8 +97,6 @@ fn profile_leaves_the_run_unchanged() {
     }
     let ratio = counts[0] as f64 / counts[1] as f64;
     assert!((1.8..2.2).contains(&ratio), "{counts:?} samples at 100,000 and 200,000");
-    assert!(run(&["--profile=time", &file], "100") == plain, "by time");
-    assert!(kernel(&host::profile::read(&file).unwrap().1) > 0);
 }
 
 /// A run's directory is the image's (golang's WORKDIR), or `-w`'s.

@@ -171,7 +171,7 @@ Options of `nook run`: `-i` (our stdin), `-d`, `--name <id>`, `-w <dir>`,
 `-m <size>` (RAM, programs' and the files a run writes: `512m`, `8g`;
 2 GiB without; out of it, a write is `ENOSPC` and a program's page ends
 the run, 137: `docs/memory.md`), `--entrypoint <cmd>`, `--record <file>`,
-`--profile[=time] <file>` (where the kernel's instructions or time go:
+`--profile <file>` (where the kernel's instructions go:
 the measurements), `--rm`
 (accepted; an environment leaves nothing behind).
 
