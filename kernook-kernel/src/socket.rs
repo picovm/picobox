@@ -211,11 +211,9 @@ pub fn listen(fd: u64, backlog: u64) -> Result<u64> {
     }
     // At most somaxconn, as Linux's: a negative one, unsigned, too.
     let most = (backlog as u32).min(SOMAXCONN) as usize;
-    let ino = s.ino;
     match &mut s.state {
         State::Listening { backlog, .. } => {
             *backlog = most;
-            sched::wake(sched::Key::PipeRoom(ino)); // more room, maybe
             return Ok(0);
         }
         State::Unconnected | State::Host(_) => {}
