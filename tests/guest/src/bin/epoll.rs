@@ -8,8 +8,8 @@
 use guest::errno::*;
 use guest::linux::*;
 use guest::net::{
-    AF_INET, AF_UNIX, IPPROTO_TCP, MSG_DONTWAIT, SHUT_WR, SO_PASSCRED, SO_REUSEADDR, SO_TYPE,
-    SOCK_SEQPACKET, SOCK_STREAM, SOL_SOCKET, TCP_NODELAY,
+    AF_INET, AF_UNIX, IPPROTO_TCP, MSG_DONTWAIT, MSG_PEEK, SHUT_WR, SO_PASSCRED, SO_REUSEADDR,
+    SO_TYPE, SOCK_SEQPACKET, SOCK_STREAM, SOL_SOCKET, TCP_NODELAY,
 };
 use guest::{println, syscall3};
 
@@ -268,6 +268,16 @@ fn main() -> u64 {
     let nodelay = opt(IPPROTO_TCP as u32, TCP_NODELAY, &mut got, &mut len);
     let reuse = opt(SOL_SOCKET, SO_REUSEADDR, &mut got, &mut len);
     println!("options read back: TCP_NODELAY {nodelay}, SO_REUSEADDR {reuse}");
+    // A peek leaves the bytes for the next receive (Chromium and chromedriver
+    // talk so over loopback).
+    guest::write(client, b"peek");
+    let (mut peeked, mut got) = ([0u8; 4], [0u8; 4]);
+    let recv = |buf: &mut [u8; 4], flags: u32| {
+        guest::syscall6(__NR_recvfrom, conn as u64, buf.as_mut_ptr() as u64, 4, flags as u64, 0, 0)
+    };
+    let n = recv(&mut peeked, MSG_PEEK);
+    let m = recv(&mut got, 0);
+    println!("peeked {n} {:?}, then received {m} {:?}", peeked, got);
 
     // A pipe whose reader has gone reports EPOLLERR on its write end, even
     // to EPOLLIN alone: how asyncio learns a child closed its stdin.

@@ -112,6 +112,17 @@ pub fn open_fifo(pipe: &mut PipeRef, access: u32) -> Kind {
     Kind::Pipe(Stream { rx: read.then(|| pipe.clone()), tx: write.then(|| pipe.clone()) })
 }
 
+/// Copy the first bytes of `buf` into all of `out`, a slice at a time:
+/// byte by byte, the cost hung on what the compiler inlined (tar | gzip
+/// took 6% more instructions).
+fn copy_front(buf: &VecDeque<u8>, out: &mut [u8]) {
+    let (front, back) = buf.as_slices();
+    let k = front.len().min(out.len());
+    out[..k].copy_from_slice(&front[..k]);
+    let rest = out.len() - k;
+    out[k..].copy_from_slice(&back[..rest]);
+}
+
 /// One end of a byte stream inside the guest: a pipe's end reads or writes
 /// its buffer; a socketpair's end, or a loopback connection's, reads one
 /// and writes the other's.
@@ -125,6 +136,19 @@ impl Stream {
     /// passed with the bytes are dropped, as Linux closes them.
     pub fn read(&self, out: &mut [u8]) -> Option<usize> {
         self.recv(out).map(|(n, _)| n)
+    }
+
+    /// Copy what waits into `out`, leaving it there (MSG_PEEK); None if
+    /// nothing is there yet but may come.
+    pub fn peek(&self, out: &mut [u8]) -> Option<usize> {
+        let Some(pipe) = &self.rx else { return Some(0) };
+        let pipe = pipe.borrow();
+        if pipe.buf.is_empty() {
+            return if pipe.writers > 0 || !pipe.had_writer { None } else { Some(0) };
+        }
+        let n = pipe.buf.len().min(out.len());
+        copy_front(&pipe.buf, &mut out[..n]);
+        Some(n)
     }
 
     /// Read into `out`, with what was passed with the bytes: a message's
@@ -171,8 +195,8 @@ impl Stream {
                 }
             }
         }
-        out.iter_mut().zip(buf.drain(..n)).for_each(|(o, b)| *o = b);
-        buf.drain(..dropped);
+        copy_front(buf, &mut out[..n]);
+        buf.drain(..n + dropped);
         crate::proc::notify(); // room for a writer
         Some((n, passed))
     }

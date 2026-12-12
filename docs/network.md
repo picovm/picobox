@@ -26,7 +26,9 @@ to block makes none: two would wake each other for good). An error the
 host gives after data waits in the socket for the next receive.
 A peek (`MSG_PEEK`, how wget reads a response's head) is one VMM call
 that leaves the bytes in the host socket; on loopback or a Unix socket
-it is `EINVAL`, logged as missing.
+it copies what waits in the stream and leaves it (`pipe::Stream::peek`;
+Chromium and chromedriver peek so), and on a socketpair it is `EINVAL`,
+logged as missing.
 
 A send can name an address and a receive reports the sender, so UDP
 works connected or not; `sendmmsg` and `recvmsg` (the resolvers' calls)

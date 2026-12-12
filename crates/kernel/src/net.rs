@@ -234,9 +234,9 @@ fn socket_of(fd: u64) -> Result<(SocketRef, bool)> {
 /// sockets, an unnamed Unix stream socket.
 const UNNAMED: [u8; 2] = (AF_UNIX as u16).to_le_bytes();
 
-/// A peek at an in-guest stream, which no program has needed.
+/// A peek at a socketpair, which no program has needed.
 fn unpeekable() -> u32 {
-    host::missing(format_args!("MSG_PEEK on an in-guest stream"));
+    host::missing(format_args!("MSG_PEEK on a socketpair"));
     EINVAL
 }
 
@@ -367,13 +367,15 @@ pub fn accept4(fd: u64, addr: u64, addr_len: u64, flags: u64) -> Result<u64> {
 }
 
 /// A receive: the bytes, who sent them, and what came with them; a peek
-/// (MSG_PEEK) leaves the bytes for the next, on the host's sockets only:
-/// wget reads a response's head so.
+/// (MSG_PEEK) leaves the bytes for the next: wget reads a response's head
+/// so, and Chromium and chromedriver peek over loopback.
 pub fn recv(socket: &SocketRef, out: &mut [u8], nonblock: bool, peek: bool) -> Result<Received> {
     let mut s = socket.borrow_mut();
     if let Some(stream) = &s.stream {
         if peek {
-            return Err(unpeekable());
+            let from = s.peer.clone().unwrap_or_default();
+            let n = stream.peek(out).ok_or(would_block(nonblock))?;
+            return Ok(Received { len: n as u64, from, passed: Default::default() });
         }
         let (n, passed) = stream.recv(out).ok_or(would_block(nonblock))?;
         let from = s.peer.clone().unwrap_or_default();
