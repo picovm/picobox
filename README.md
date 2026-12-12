@@ -40,9 +40,9 @@ Citation: to appear.
 Picobox needs an x86-64 host running Linux 6.8 or newer, with KVM.
 `./setup.sh` prepares the host. It is written for Ubuntu and uses sudo:
 
-- It installs gcc, rustup and the pinned Rust toolchain; `./setup.sh
-  --dev` also installs Kani and cargo-fuzz, for the proofs and the fuzzer,
-  and python3-venv, for installing the binding.
+- It installs gcc, python3-venv (for the binding's install below), rustup
+  and the pinned Rust toolchain; `./setup.sh --dev` also installs Kani and
+  cargo-fuzz, for the proofs and the fuzzer.
 - On the host, unless they already allow it, it makes `/dev/kvm` yours
   (a udev rule, `/etc/udev/rules.d/60-picobox-kvm.rules`) and sets two
   sysctls (`/etc/sysctl.d/60-picobox-<name>.conf`): `perf_event_paranoid`
@@ -95,8 +95,7 @@ env.stop()
 
 Install the module into a virtual environment with
 `python3 -m venv .venv && .venv/bin/pip install ./picobox-py` (pip builds
-it with maturin; Ubuntu's python3 needs its `python3-venv` package for
-`venv`). The module uses
+it with maturin). The module uses
 CPython's stable ABI (abi3), so one wheel works with Python 3.9 or newer.
 [docs/running.md](docs/running.md#python-picobox-py)
 lists every call.
