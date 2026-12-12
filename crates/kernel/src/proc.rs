@@ -227,10 +227,8 @@ pub fn setreid(real: u64, effective: u64, gid: bool) -> Result<u64> {
 
 /// setuid and setgid: root sets all three ids, others the effective one.
 pub fn setid(id: u64, gid: bool) -> Result<u64> {
-    match cur().ids.uid[1] {
-        0 => setresid([id; 3], gid),
-        _ => setresid([u64::MAX, id, u64::MAX], gid),
-    }
+    let root = cur().ids.uid[1] == 0;
+    setresid(if root { [id; 3] } else { [u64::MAX, id, u64::MAX] }, gid)
 }
 
 pub fn getgroups(size: u64, list: u64) -> Result<u64> {
@@ -676,12 +674,10 @@ pub fn futex(addr: u64, op: u64, val: u64, timeout: u64) -> Result<u64> {
             // FUTEX_WAIT's timeout is relative; FUTEX_WAIT_BITSET's is a
             // time on the monotonic clock, or with FUTEX_CLOCK_REALTIME on
             // the wall clock.
-            let clock = match op & FUTEX_CLOCK_REALTIME {
-                0 => CLOCK_MONOTONIC,
-                _ => CLOCK_REALTIME,
-            };
-            t.timeout = (timeout != 0)
-                .then(|| time::deadline(time::timespec(timeout), cmd != FUTEX_WAIT, clock));
+            let realtime = op & FUTEX_CLOCK_REALTIME != 0;
+            let clock = if realtime { CLOCK_REALTIME } else { CLOCK_MONOTONIC };
+            t.timeout =
+                time::timeout(timeout).map(|ns| time::deadline(ns, cmd != FUTEX_WAIT, clock));
             Err(BLOCK)
         }
         FUTEX_WAKE | FUTEX_WAKE_BITSET => Ok(futex_wake(addr, val)),

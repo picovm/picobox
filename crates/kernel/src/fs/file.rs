@@ -336,8 +336,26 @@ pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
 }
 
 pub fn readlinkat(dirfd: u64, path: u64, buf: u64, len: u64) -> Result<u64> {
-    let node = lookup(dirfd, user_cstr(path)?, false)?;
-    let target = fs::link_target(&node).ok_or(EINVAL)?;
+    let name = user_cstr(path)?;
+    let node = lookup(dirfd, name, false)?;
+    // /proc/self/fd/N links to fd N's file, by its path (systemd finds an
+    // fd's so), or a nameless one's kind and inode, as Linux names them.
+    // (Only a path through an fd directory takes the second lookup.)
+    let through_fd = || name.windows(3).any(|w| w == b"fd/");
+    let target = match fs::link_target(&node) {
+        Some(target) => target,
+        None if through_fd() && matches!(parent_of(dirfd, path)?.0.borrow().kind, Kind::SelfFd) => {
+            let named = node.borrow().parent.upgrade().is_some() || Rc::ptr_eq(&node, &fs::root());
+            let n = node.borrow();
+            match n.kind {
+                _ if named => fs::path_of(&node),
+                Kind::Pipe(_) => alloc::format!("pipe:[{}]", n.ino).into_bytes(),
+                Kind::Inet(_) => alloc::format!("socket:[{}]", n.ino).into_bytes(),
+                _ => alloc::format!("anon_inode:[{}]", n.ino).into_bytes(),
+            }
+        }
+        None => return Err(EINVAL),
+    };
     let n = target.len().min(len as usize);
     user_bytes_mut(buf, n).copy_from_slice(&target[..n]);
     Ok(n as u64)
@@ -397,8 +415,9 @@ pub fn renameat2(olddirfd: u64, old: u64, newdirfd: u64, new: u64, flags: u64) -
     Ok(0)
 }
 
-pub fn fchmodat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
-    chmod(&lookup(dirfd, user_cstr(path)?, true)?, mode)
+/// A symlink's target changes, AT_SYMLINK_NOFOLLOW or not.
+pub fn fchmodat(dirfd: u64, path: u64, mode: u64, flags: u64) -> Result<u64> {
+    chmod(&stat_node(dirfd, path, flags & AT_EMPTY_PATH as u64)?, mode)
 }
 
 pub fn fchmod(fd: u64, mode: u64) -> Result<u64> {

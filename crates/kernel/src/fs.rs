@@ -78,6 +78,7 @@ pub const CAPACITY: usize = 64 << 10;
 /// named pipe's ends open one at a time: until a writer has, a read waits
 /// rather than ending; until a reader has, a write goes in rather than
 /// failing (Linux's open waits for the other end instead).
+#[derive(Default)]
 pub struct Pipe {
     pub buf: VecDeque<u8>,
     pub readers: usize,
@@ -90,26 +91,26 @@ pub type PipeRef = Rc<RefCell<Pipe>>;
 
 impl Pipe {
     pub fn new() -> PipeRef {
-        let pipe = Pipe {
-            buf: VecDeque::new(),
-            readers: 1,
-            writers: 1,
-            had_reader: true,
-            had_writer: true,
-        };
-        Rc::new(RefCell::new(pipe))
+        let pipe = Pipe::fifo();
+        pipe.borrow_mut().open(true, true);
+        pipe
     }
 
     /// A named pipe's, with no end open yet.
     pub fn fifo() -> PipeRef {
-        let pipe = Pipe {
-            buf: VecDeque::new(),
-            readers: 0,
-            writers: 0,
-            had_reader: false,
-            had_writer: false,
-        };
-        Rc::new(RefCell::new(pipe))
+        Rc::new(RefCell::new(Pipe::default()))
+    }
+
+    /// One more end, to read or to write.
+    fn open(&mut self, read: bool, write: bool) {
+        if read {
+            self.readers += 1;
+            self.had_reader = true;
+        }
+        if write {
+            self.writers += 1;
+            self.had_writer = true;
+        }
     }
 }
 
@@ -120,17 +121,8 @@ pub fn open_fifo(pipe: &mut PipeRef, access: u32) -> Kind {
     if idle(&pipe.borrow()) {
         *pipe = Pipe::fifo();
     }
-    let mut p = pipe.borrow_mut();
     let (read, write) = (access != O_WRONLY, access != O_RDONLY);
-    if read {
-        p.readers += 1;
-        p.had_reader = true;
-    }
-    if write {
-        p.writers += 1;
-        p.had_writer = true;
-    }
-    drop(p);
+    pipe.borrow_mut().open(read, write);
     crate::proc::event(); // a reader waiting for a writer
     Kind::Pipe(Stream { rx: read.then(|| pipe.clone()), tx: write.then(|| pipe.clone()) })
 }

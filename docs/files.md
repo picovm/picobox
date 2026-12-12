@@ -91,7 +91,9 @@ nanoseconds because virtual time moves slowly (a session can sit within
 one second), and build tools compare to the nanosecond. A file's blocks are
 counted as a disk allocates them, in 4 KiB (a symlink, none), so
 `ls -l`'s total is as docker's. `statx` is `stat` in
-its form. `fchdir` and `close_range` are as Linux's. `chown` and `chmod` (and `fchmodat2`, which glibc tries first) change the
+its form. `fchdir` and `close_range` are as Linux's. `chown` and `chmod` (and `fchmodat2`, which glibc tries first, and which takes
+`AT_EMPTY_PATH` for an fd itself; a symlink's target changes even with
+`AT_SYMLINK_NOFOLLOW`) change the
 node as for root, with no permission checks (none are made anywhere,
 but on changing ids, and `access(X_OK)`, which fails on a file with no
 execute bit). A thread has a user and a group id, each real,
@@ -105,8 +107,10 @@ RPATH is the real python's directory).
 `/proc/self/fd/N` is fd N's file, opened again (a pipe's end is the
 same end: bash's `<(...)` hands a pipe on as `/dev/fd/N`), and `/dev/fd`,
 `/dev/stdin`, `/dev/stdout`, and `/dev/stderr` are links into it.
-Unlike Linux's, `/proc/self/fd/N` is no link (`readlink` is EINVAL) and
-`/proc/self/fd` can't be opened (ENOTDIR).
+`readlink` of `/proc/self/fd/N` gives the file's path (by `fs::path_of`)
+or, for a nameless one, its kind and inode (`pipe:[ino]`, `socket:[ino]`,
+`anon_inode:[ino]`; an opened FIFO is a pipe), as Linux's link does
+(systemd finds an fd's path so), though `lstat` sees the file; `/proc/self/fd` can't be opened (ENOTDIR).
 `/proc/self/maps`, opened, is a file made then from the address space
 (`mm::maps`: each mapping, its permissions, offset, and file, by
 `fs::path_of`, which names a file whose first name is gone `(deleted)`;

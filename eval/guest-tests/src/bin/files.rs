@@ -20,6 +20,18 @@ fn kind(mode: u32) -> &'static str {
     }
 }
 
+/// "/proc/self/fd/N" for `fd`, NUL-terminated (Linux takes no leading zero).
+fn self_fd(fd: u32) -> [u8; 20] {
+    let mut path = [0u8; 20];
+    path[..14].copy_from_slice(b"/proc/self/fd/");
+    let digits = [fd / 100, fd / 10 % 10, fd % 10];
+    let first = digits.iter().position(|&d| d != 0).unwrap_or(2);
+    for (i, d) in digits[first..].iter().enumerate() {
+        path[14 + i] = b'0' + *d as u8;
+    }
+    path
+}
+
 fn show_stat(path: &core::ffi::CStr, flags: u32) {
     match guest::stat(path, flags) {
         Ok(st) if st.st_mode & S_IFMT == S_IFDIR => println!("{path:?}: dir"),
@@ -192,6 +204,11 @@ fn main() -> u64 {
     let at = AT_FDCWD as u64;
     let chmod = guest::syscall6(__NR_fchmodat2, at, c"data/copied".as_ptr() as u64, 0o600, 0, 0, 0);
     let mode = guest::stat(c"data/copied", 0).map(|st| st.st_mode & 0o777);
+    // And on an fd itself (systemd-sysusers copies /etc/group's mode so).
+    let empty = AT_EMPTY_PATH as u64;
+    let on_fd = guest::syscall6(__NR_fchmodat2, to, c"".as_ptr() as u64, 0o640, empty, 0, 0);
+    let fd_mode = guest::stat(c"data/copied", 0).map(|st| st.st_mode & 0o777);
+    println!("fchmodat2 of an fd {on_fd}: {:o}", fd_mode.unwrap_or(0));
     const PR_SET_PDEATHSIG: u64 = 1;
     const PR_SET_NAME: u64 = 15;
     let named = guest::syscall3(__NR_prctl, PR_SET_NAME, c"worker".as_ptr() as u64, 0);
@@ -265,6 +282,28 @@ fn main() -> u64 {
         core::str::from_utf8(&buf[..n.max(0) as usize]),
         stdout >= 0
     );
+    // Its link names the fd's file (systemd finds an fd's path so).
+    let hello = guest::open(c"data/hello.txt", O_RDONLY);
+    let mut target = [0u8; 256];
+    let path = self_fd(hello as u32);
+    let n = guest::syscall4(
+        __NR_readlinkat,
+        AT_FDCWD as u64,
+        path.as_ptr() as u64,
+        target.as_mut_ptr() as u64,
+        target.len() as u64,
+    );
+    let named = target[..n.max(0) as usize].ends_with(b"/data/hello.txt");
+    let path = self_fd(fds[0]);
+    let n = guest::syscall4(
+        __NR_readlinkat,
+        AT_FDCWD as u64,
+        path.as_ptr() as u64,
+        target.as_mut_ptr() as u64,
+        target.len() as u64,
+    );
+    let pipe = target[..n.max(0) as usize].starts_with(b"pipe:[");
+    println!("/proc/self/fd/N links to its file: {named}, a pipe's: {pipe}");
     // nginx's master asks for SIGIO on its channel to a worker, and gives
     // up on the worker if it can't have it.
     let mut pair = [0u32; 2];
