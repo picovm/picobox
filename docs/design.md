@@ -460,9 +460,10 @@ qemu-alpine-ssh), and architectures and hosts other than x86-64 no
 older than Intel's Haswell or AMD's Zen 3 (no checks for older hosts). A
 failure ends the process that caused it, but for two: RAM's limit is the
 VM's (out of memory in the kernel ends the run: a fault in kernel mode,
-as a syscall's copy, the kernel's own memory, as the heap and page
-tables made outside a fault; a harness gives more with
-`-m`; a program's own page fault that finds RAM all used ends that
+as a syscall's copy, the kernel's own memory, as page tables made
+outside a fault or the kernel heap's fixed room used up; a harness gives
+programs and files more with `-m`, which doesn't bound the heap; a
+program's own page fault that finds RAM all used ends that
 process, as SIGKILL would, and logs why: pid 1's too, whose end is the
 run's, with no case of its own; and a shared mapping's page the file
 can't be given is the process's SIGBUS, as Linux's past a file's end),

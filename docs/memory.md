@@ -8,7 +8,7 @@
 Guest physical memory is the kernel's first GiB, then one pool of
 frames, RAM and the image, each from a fixed base (`RAM_START` at 1 GiB, the
 image's metadata at `META` and its layers at `LAYERS`), which the kernel
-splits between its heap, programs, and files: the
+splits between programs and files (its heap is in the first GiB): the
 image's files start as its frames, never written, and files' copies and
 new pages are RAM's. Each process gets an address space whose pages
 arrive on first touch: zeroed, copied, or, for a file's pages, mapped in
@@ -21,8 +21,8 @@ run gets the same addresses.
 The host backs guest RAM with 2 MiB pages and zeroes each the first time
 it is touched, so the layout keeps a run's memory together. The kernel's
 first GiB and RAM's two ends use 4 KiB pages instead: the first GiB,
-whose tables the kernel writes sparsely, RAM's first 2 MiB, where the
-heap starts, and its top 2 MiB, where programs' frames start (an idle
+whose tables the kernel writes sparsely, RAM's first 2 MiB, where files'
+frames start, and its top 2 MiB, where programs' frames start (an idle
 shell's few hundred KB would take a whole 2 MiB page). The 2 MiB pages make memory-heavy
 programs 10-20% faster, for about 15 MiB more host memory per VM. The
 guest sees them as 2 MiB pages only if RAM starts on a 2 MiB boundary in
@@ -50,21 +50,24 @@ kernel's 512 KiB slot (`KERNEL_SLOT`, the boot page tables, `BOOT_PAGE_TABLES`, 
 host checks the kernel fits its slot as it builds (an assert on
 `KERNEL`; an unoptimized kernel would outgrow it, so debug builds
 compile it with `opt-level = 1`). From 2 MiB, the kernel's tables of RAM's
-frames, each at a fixed base with room for the limits (RAM 63 GiB, the
+frames, one after another, each from a page of its own (so none shares
+one) with room for the limits (RAM 63 GiB, the
 image's layers 128 GiB and its metadata 1 GiB, which the host checks
 before a boot, `picobox_host::boot`, and 4 million inodes, which an
 image is refused past as it is imported, picobox-image's `write_meta`): the free
-counts of RAM's 2 MiB pages at 2 MiB (`HUGE_FREE`), each frame's reference count less one at
-4 MiB (`FRAME_REFS`, through which the free lists are linked), and the
-vnode of each image inode, if made, at 512 MiB (`VNODE_OF`).
+counts of RAM's 2 MiB pages at 2 MiB (`HUGE_FREE`), each frame's reference count less one
+(`FRAME_REFS`, through which the free lists are linked), and the
+vnode of each image inode, if made (`VNODE_OF`, ending at 226 MiB). Then
+the kernel heap, from the next 2 MiB boundary to RAM's start (`HEAP`):
+the two pieces that grow are at the ends, the stack down toward page 0
+and the heap up toward RAM.
 RAM starts at 1 GiB (`RAM_START`), past all the boot page tables map at
-`KERNEL_VIRT`: files' pages and the kernel's own page tables, and,
-apart, the kernel heap's frames (and the scratch frame an
-absorbed fault maps), grow up from its bottom; programs' pages and their page tables are
+`KERNEL_VIRT`: files' pages grow up from its bottom; programs' pages
+and their page tables (every page table: the kernel's half is the boot
+tables' alone) are
 handed out from its top down (RAM's size comes in the boot block: 2 GiB,
 or `pbox run -m`). The caller says which (`frame::Pool`). Files' pages
-are what kept 2 MiB pages from going back (and then the heap's frames
-among them, below): the files a
+are what kept 2 MiB pages from going back: the files a
 step writes outlive the programs that wrote them, and from the same end
 they sat among the programs' freed pages (an allocation trace, since
 removed, showed it). Held after give-back, then the peak,
@@ -80,39 +83,30 @@ own and never run out of it; not through the free frames themselves,
 which give-back zeroes); a freed frame goes to its end's (one compare, with the lowest
 frame handed out from the top), and an end takes the other's freed
 frames only once the two ends meet. The kernel heap holds the file tree (but not
-files' data, which is in frames). Every allocation comes from a free list
-for its size class (powers of two from 16 bytes), so its cost doesn't
-move with the order of earlier ones, as first fit's did
-(`linked_list_allocator`, gone). With none free, one of up to 4 KiB is
-cut from a page of its class's own, a frame reached through the direct
-map, one block at a time (threading a whole page into the list at once
-cost startup 3.3% of its guest instructions). A larger one is whole
-pages mapped at the heap's own place in the kernel's half, as many as
-its class, and they stay mapped when it is freed, so a block reused needs
-no mapping (unmapping them at each free cost rm conda 0.8%: a
-directory's listing copies its names past 4 KiB). Either way a page of
-it is one of the heap's own frames at the bottom (`frame::kernel`),
-apart from files' pages: the heap never frees its frames, so taken
-among files' (freed ones first, as before), a few of them kept each
-2 MiB page a step's files had once the step deleted them. The heap's
-first frames are 64 at RAM's start (an idle shell's, beside files' first, in
-the 2 MiB page the host backs by 4 KiB pages). Each time they are used
-up, the next are the rest of the 2 MiB page files have reached and the
-whole page after it, taken from its end down, so that the page it
-shares with files is the last taken; files take theirs past it. Once
-the two ends meet, the heap takes a frame as files do. (Grown straight
-from physical memory, the heap could take only frames never handed
-out, and after a program of 110 MiB ended in 128 MiB the kernel ran out
-with most of RAM free.) Held after give-back, before and now: `pip
-install` of numpy and requests then `pip uninstall` 95.4 MB to 53.4;
-django-16493's `pip install sympy` then its `rm -rf` 110.2 to 32.6; a
-venv made, `pip install requests` in it, and removed 32.2 to 21.7; the
-pip install alone 124.5 to 126.6 (+2%, the 2 MiB page the heap holds back). Files' freed
-frames now go back to files, which zero them, where the heap had taken
-them unzeroed and files had fresh ones: reading /proc/self/maps 300
-times (a file made at each read) costs 0.17% more guest instructions.
-It keeps what it was given: a class's pages, and a large block's,
-never go back (not fixed).
+files' data, which is in frames). It is the first GiB's last piece
+(`HEAP`, from the 2 MiB boundary past the tables to RAM's start, 796
+MiB), reached through the direct map, so nothing is mapped for it, and
+outside RAM, so `-m` doesn't bound it: RAM is programs' and files'.
+Every allocation comes from a free list for its size class (powers of
+two from 16 bytes), so its cost doesn't move with the order of earlier
+ones, as first fit's did (`linked_list_allocator`, gone). With none
+free, one of up to 4 KiB is cut from a page of its class's own, one
+block at a time (threading a whole page into the list at once cost
+startup 3.3% of its guest instructions); a larger one is whole pages,
+aligned to its size. Both come from one bump pointer up the room
+(`KernelHeap.top`): a freed block stays on its class's list, never
+given back (not fixed), and the room used up ends the run, as RAM used
+up does (`frame::out_of_memory`). The host backs the first GiB a 4 KiB
+page at a time, as it is touched, so the heap holds the pages it
+touched, and an alignment's gap costs nothing. And no 2 MiB page of
+RAM holds a heap page, so files deleted leave theirs whole to give
+back: in RAM, the heap's frames, never freed, had kept the 2 MiB pages
+they were in, whether taken among files' (a few of them kept each
+2 MiB page a step's files had) or from runs of their own (the run's
+page, never all free). /proc/meminfo's `Slab` is the room handed out,
+which the tests that catch the heap keeping what it frees subtract
+from `MemFree` (sysinfo's free RAM no longer sees the heap). The
+scratch frame an absorbed fault maps is a page of the heap's.
 
 Hot paths don't allocate: a syscall a program makes over and over (a
 read or write of a file, a pipe, or `/dev/null`, `newfstatat` and
@@ -127,8 +121,8 @@ before it. The syscalls tier's `hot_paths_allocate_nothing` runs a
 program doing each of them many times (`hot.rs`, which touches a fresh
 page before a round's syscalls), failing on any allocation once warm.
 
-The counts (and so the free lists) are outside the heap, since the heap
-counts the frames it takes and takes freed ones; they are reached through
+The counts (and so the free lists) are outside the heap, at fixed
+places with room for their limits; they are reached through
 the direct map, so boot maps nothing for them (on the heap, mapping the
 lists' pages, when they had a table of their own, cost startup 4% in
 guest instructions). Each has room for
@@ -157,11 +151,11 @@ Where the kernel needs the frame, the run ends, killed (137, as Docker's
 OOM killer: `frame::out_of_memory`), not a panic: a fault in kernel
 mode (a syscall's copy, a `read` into fresh memory, which can't be
 abandoned half done; a signal's frame), the kernel's own memory (the
-heap, pipe buffers too; page tables made outside a fault: fork's and
+heap's room, pipe buffers too, used up; page tables made outside a fault: fork's and
 exec's top tables, and `entry_cursor`'s for fork's shared pages and
 mremap). Every kill at a page fault is logged on the console (`--console`:
 "out of memory: pid N killed"), so pid 1's, ended as any process is, says why the run ended
-with 137. The limit is the VM's: a
+with 137. RAM's limit is the VM's: a
 harness that needs more raises `-m`.
 A shared mapping's page the file can't be given (RAM full, or a page
 too far past the file's end for its page map) is the process's SIGBUS,
@@ -261,8 +255,8 @@ the page cache: what a run wrote counts, a file from the image whole
 once written, and a deleted one gives nothing back. When RAM is all used, a write is
 `ENOSPC` (also a write's or truncate's copy that doesn't fit), where a
 program's page ends the run (and a shared mapping's write fault that
-can't copy). No RAM is kept back for the steps after an `ENOSPC` (a pipe
-buffer, the kernel's heap), so one may end the run: no task has needed
+can't copy). No RAM is kept back for the steps after an `ENOSPC` (a page
+table), so one may end the run: no task has needed
 such a step. An image file's vnode (`fs::Fs.vnode_of`, by inode number, above)
 lives while something holds it or it differs from the image's, a
 directory's until its name goes (`files.md`): a walk that stats every
@@ -316,8 +310,7 @@ repeated 256 MiB step: 270 ms, against 350 with `MADV_DONTNEED`). They
 may read as the old data or as zero, so the kernel zeroes every frame it
 reuses, which keeps runs the same either way, but one about to be
 overwritten whole (`zero` false): copy-on-write's copy, a private
-mapping's copy of an image page, and a file's copy of its image pages;
-and the heap's, whose blocks the kernel writes before it reads them.
+mapping's copy of an image page, and a file's copy of its image pages.
 A restore's pages mapped from its checkpoint (`running.md`) go back at
 once whatever the advice (MADV_FREE takes anonymous memory alone, so
 `give_back` drops them with MADV_DONTNEED), and read as the file's

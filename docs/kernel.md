@@ -13,7 +13,7 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 | `arch.rs` | the x86-64 CPU: its setup (GDT, TSS, IDT with Linux's selectors, `syscall`, FPU and AVX state), entering and leaving the kernel (syscalls, faults, the saved registers), and the kernel's direct map (`phys`); a leaf, calling nothing of the kernel's but `main.rs`'s entry points | here, `processes.md` |
 | `paging.rs` | page tables | `memory.md` |
 | `frame.rs` | physical frames | `memory.md` |
-| `heap.rs` | the kernel heap, a user of `frame.rs`'s frames | `memory.md` |
+| `heap.rs` | the kernel heap, in the kernel's first GiB | `memory.md` |
 | `hypercall.rs` | the VMM as the kernel reaches it: the calls, output, the end, the log (`log!`, `missing!`; the VMM's channels from boot are sockets: `socket::boot_channel`, CONTROL's reads `net::read_control`) | here, `vmm.md` |
 | **Memory** | depends on the machine: frames, page tables, and the image's files (`fs.rs`) it maps; and reaches up for the current process's space (`process::mm_slot`) and an fd's file to map (`file::mappable`) | |
 | `mm.rs` | a process's address space: VMAs, `mmap`, page faults, `brk` | `memory.md` |
@@ -140,7 +140,7 @@ field: boot makes its vnode and holds it for good, so its slot in
 | Fd tables (`Files`, the process's) | `fd.rs` | each fd's open file and close-on-exec, the working and root directories, the umask | close-on-exec fds at exec; dropped at exit |
 | Record locks (`LOCKS`) | `fd.rs` | each lock's file (by inode number, the list sorted by it), process, byte range, and kind | boot; a lock goes at its unlock, or as its process closes any fd of the file (an exit closes them all) |
 | Absorbed faults (`ABSORBED`) | `user.rs` | whether a syscall runs, the pages it absorbed with the entries they replaced, the scratch frame | as each syscall returns, and as a process ends |
-| Frames and the kernel heap (`FRAMES`, `HEAP`) | `frame.rs`, `heap.rs` | `Frames`: the frames never handed out (`unused`), the heap's own frames not yet taken (`heap_frames`), RAM's size, the free frames, each frame's holders less one (`refs`); the heap's free lists and pages | boot |
+| Frames and the kernel heap (`FRAMES`, `HEAP`) | `frame.rs`, `heap.rs` | `Frames`: the frames never handed out (`unused`), RAM's size, the free frames, each frame's holders less one (`refs`); the heap's free lists, pages being cut, and its room's first byte never handed out (`top`) | boot |
 | The file tree (`FS`, `LOOKUP`) | `fs.rs` | `Fs`: the image's metadata (`image`), the next inode number (a new file's or an object's: `new_ino`), the distinct modes and owners (`perms`), the vnode of each image inode, if made (`vnode_of`, off the heap, at abi's `VNODE_OF`); `Lookup`, a cache: the last image directories made (`recent`) and the hints of those none holds (`hints`) | boot; a vnode goes with its last holder unless it changed (a directory's names or time too), a changed one's with its last name and holder |
 | `/proc` | `pseudo.rs` | its inode numbers and its own names | boot |
 | Pseudo-terminals | `pty.rs` | the next one's number | boot |

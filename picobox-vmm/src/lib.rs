@@ -433,7 +433,7 @@ impl Memory {
     /// the host would have copied it. RAM is in 2 MiB host pages where
     /// possible: shorter EPT walks make memory-heavy programs up to 20%
     /// faster. Not the kernel's part, whose tables are written sparsely,
-    /// nor RAM's first 2 MiB, where the heap starts, nor its top 2 MiB,
+    /// nor RAM's first 2 MiB, where files' frames start, nor its top 2 MiB,
     /// where program pages start (frames go from the top down) and an idle
     /// shell holds a few hundred KB: whole 2 MiB pages there would cost
     /// each VM MBs for nothing.
