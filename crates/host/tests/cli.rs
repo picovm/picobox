@@ -181,40 +181,6 @@ fn out_of_memory() {
     assert_eq!(run_in("128m", &["sh"], &then), (Some(0), "0\n".into()));
 }
 
-/// The Python client (python/kernook.py): commands with their exit code,
-/// output, and errors, a directory, stdin, files in and out, a branch that
-/// goes on apart, and a snapshot restored and branched, as the Rust client gives them over
-/// the same socket.
-#[test]
-fn python_client() {
-    let script = r#"
-import sys; sys.path.insert(0, sys.argv[1]); from kernook import Env
-env = Env.start(sys.argv[3], nook=sys.argv[2])
-print(env.exec(["sh", "-c", "echo a > /f; echo out; echo err >&2; exit 3"]))
-copy = env.branch()
-print(copy.exec(["sh", "-c", "echo b >> f; cat f"], cwd="/"))
-print(env.exec(["cat", "/f"]))
-snap = env.snapshot()
-env.exec(["rm", "/f"])
-env.restore(snap)
-fresh = snap.branch()
-print(env.exec(["cat", "/f"]), fresh.exec(["cat", "/f"]))
-print(env.exec(["tr", "a-z", "A-Z"], stdin=b"hi\n"))
-env.exec(["sh", "-c", 'cat > "$1"', "sh", "/g"], stdin=bytes(range(256))); print(env.exec(["cat", "/g"])[1] == bytes(range(256)))
-snap.stop(); fresh.stop(); copy.stop(); env.stop()
-"#;
-    let python = concat!(env!("CARGO_MANIFEST_DIR"), "/../../python");
-    let nook = env!("CARGO_BIN_EXE_nook");
-    let out = Command::new("python3")
-        .args(["-B", "-c", script, python, nook, &pinned("busybox")])
-        .output();
-    let out = out.unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    let expected = "(3, b'out\\n', b'err\\n')\n(0, b'a\\nb\\n', b'')\n(0, b'a\\n', b'')\n\
-        (0, b'a\\n', b'') (0, b'a\\n', b'')\n(0, b'HI\\n', b'')\nTrue\n";
-    assert_eq!(String::from_utf8(out.stdout).unwrap(), expected);
-}
-
 /// The Rust client (`host::env::Env`), as `nook`'s commands use it: an
 /// environment started, a command's exit code and output, and a branch
 /// that goes on apart.

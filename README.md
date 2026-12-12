@@ -22,9 +22,8 @@ nook run busybox:musl echo hello           # pulls the image, runs it: hello
 ```
 
 Images go in `~/.local/share/kernook`, pulled on first use; `data` in
-the checkout links there. `./setup.sh --all` adds docker, which
-`./test.sh --all` compares against (the reference);
-the benchmark setup what the benchmarks compare against too: podman, gVisor,
+the checkout links there. the benchmark setup adds what the benchmarks
+compare against: docker (the reference), podman, gVisor,
 and Kata on QEMU, Cloud Hypervisor, and Firecracker (on a containerd of
 its own, as its users run it), and Harbor.
 
@@ -51,8 +50,8 @@ A browser: Chromium, from Selenium's image, loads a page and runs its script.
 nook run --entrypoint /usr/lib/chromium/chromium selenium/standalone-chromium --headless --no-sandbox --use-gl=disabled --log-level=3 --dump-dom 'data:text/html,<script>document.write(6*7)</script>'   # ...<body>42</body>...
 ```
 
-Each change is checked against docker on the images and commands in
-[`tests/containers.json`](tests/containers.json).
+Each change is checked on the images and commands in
+[`tests/containers.json`](tests/containers.json), each with the output docker gives.
 
 ### The same every time
 
@@ -194,8 +193,7 @@ the related work.
 | `crates/abi` | the memory map, the register's requests, and how an internet address reads, shared by VMM and kernel | ~90 |
 | `crates/image` | our layer format and the merge of layers, written on the host, mapped privately one after another into each VM's disk | ~450 |
 | `crates/host` | the host's side but for the VMM: images, journals, live environments, and the `nook` command over them | ~1,800 |
-| `python/kernook.py` | live environments from Python, over their sockets (`docs/running.md`) | ~80 |
-| `tests/` | testing it: test programs (`tests/guest`) run in the VM and natively, real images (`containers.json`) against what docker prints, live environments, branches, memory, the store's concurrent pulls, the docs' and the core's size checks | ~3,700 |
+| `tests/` | testing it: test programs (`tests/guest`) run in the VM and natively, real images (`containers.json`) against the output docker gives, live environments, branches, memory, the store's concurrent pulls, the docs' and the core's size checks | ~3,700 |
 
 Lines of code are neither blank nor comments, as `tests/size.rs` counts
 them. `./test.sh` runs everything that must pass before a push, and

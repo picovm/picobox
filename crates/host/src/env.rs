@@ -472,7 +472,7 @@ pub fn random_hex(bytes: usize) -> io::Result<String> {
 }
 
 /// A client of a live environment, what `nook exec`, `nook branch`, `nook stop`,
-/// and the others are (and `python/kernook.py` mirrors): each call a
+/// and the others are (and a benchmark client's `_exec` speaks): each call a
 /// request on its socket or a snapshot's.
 pub struct Env {
     pub socket: PathBuf,

@@ -55,9 +55,7 @@ order the command wrote them (deterministic, as all the guest does: so
 a client merging the two gets their true interleaving), then its exit
 code (`nook exec`'s own); `nook exec -i` sends its own stdin, all of it
 before the command runs, and `nook exec -e` runs the command under
-`env`. `python/kernook.py` mirrors it for trainers and
-harnesses in Python (the same names, `open` being `Env(id)`; stopping
-runs `nook stop`, for its fallback below), and a step costs 0.5 ms (`true`;
+`env`. Over the socket a step costs 0.5 ms (`true`;
 the benchmarks, warm, load ~20) where a `nook exec` process costs 1.5. So a command is the VM's stdin
 and its output the VM's output: `--record` journals an environment like
 any run, and `nook replay` replays it with no server at all.
@@ -178,7 +176,7 @@ environment or a snapshot) writes its kernel's log to its own
 `run/<id>.log` (a restored environment appends to its id's); a snapshot
 runs nothing, so it logs nothing.
 
-Costs (`python/kernook.py`, a `python:3-slim` environment after a
+Costs (measured with the Python client since removed, a `python:3-slim` environment after a
 Python step, unpinned; medians of 50, over runs): a snapshot takes
 0.7-0.9 ms, a restore 1.4-1.5 ms (a new KVM VM and vCPU, as a branch's
 copy; the old process's exit isn't waited for), and a branch of a snapshot
