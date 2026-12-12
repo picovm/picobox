@@ -6,7 +6,6 @@
 //! is a request on that socket, in this process, on the caller's thread
 //! (a command's timeout is the socket's: `Env::exec`'s deadline).
 
-use picobox_host::counts::Count;
 use picobox_host::env;
 use pyo3::create_exception;
 use pyo3::exceptions::{PyOSError, PyRuntimeError, PyValueError};
@@ -191,10 +190,7 @@ impl Env {
                     // Its low byte, as `pbox exec`'s exit leaves it.
                     exit_code: code & 0xFF,
                     index,
-                    instructions: match counts.map(|c| c.instructions) {
-                        Some(Count::Counted(n)) => Some(n),
-                        _ => None,
-                    },
+                    instructions: counts.and_then(|c| c.instructions.value()),
                 });
             }
             Err(failed) => failed,

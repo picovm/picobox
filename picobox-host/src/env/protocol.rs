@@ -2,7 +2,7 @@
 //! are (picobox-init: a type byte, a u32 length, then the payload,
 //! little-endian), a request's type one of `request`'s, a reply's one of `reply`'s.
 
-use crate::counts::{Count, Counts};
+use crate::counts::Counts;
 use picobox_init::{HEAD, head, payload_len};
 use std::io::{self, Read};
 
@@ -44,24 +44,11 @@ pub(super) fn uncounted(payload: &mut [u8]) -> bool {
 /// after it, and its counts, if it was counted.
 pub type Exited = (i32, u64, Option<Counts>);
 
-/// An `EXITED`'s counts' tags, after its index (none: not counted).
-const COUNTED_TAG: u8 = 0;
-const UNAVAILABLE_TAG: u8 = 1;
-const MULTIPLEXED_TAG: u8 = 2;
-
 /// `EXITED`'s payload: `code`, init's (an i32, the guest's bytes), the
-/// index, and the counts, if the command was counted: its instructions'
-/// then its branches', each its tag, then a counted one's u64.
+/// index, then the counts as JSON if the command was counted (nothing if
+/// not).
 pub(super) fn exited(code: &[u8], index: u64, counts: Option<Counts>) -> Vec<u8> {
-    let tagged = |count| match count {
-        Count::Counted(n) => [&[COUNTED_TAG][..], &n.to_le_bytes()].concat(),
-        Count::Unavailable => vec![UNAVAILABLE_TAG],
-        Count::Multiplexed => vec![MULTIPLEXED_TAG],
-    };
-    let counts = match counts {
-        None => vec![],
-        Some(c) => [tagged(c.instructions), tagged(c.branches)].concat(),
-    };
+    let counts = counts.map_or_default(|c| serde_json::to_vec(&c).unwrap());
     [code, &index.to_le_bytes(), &counts].concat()
 }
 
@@ -70,30 +57,11 @@ pub(super) fn exited(code: &[u8], index: u64, counts: Option<Counts>) -> Vec<u8>
 pub(super) fn read_exited(payload: &[u8]) -> Option<Exited> {
     let (code, rest) = payload.split_first_chunk()?;
     let (index, rest) = rest.split_first_chunk()?;
-    let counts = if rest.is_empty() {
-        None
-    } else {
-        let (instructions, rest) = read_count(rest)?;
-        let (branches, rest) = read_count(rest)?;
-        if !rest.is_empty() {
-            return None;
-        }
-        Some(Counts { instructions, branches })
+    let counts = match rest {
+        [] => None,
+        json => Some(serde_json::from_slice(json).ok()?),
     };
     Some((i32::from_le_bytes(*code), u64::from_le_bytes(*index), counts))
-}
-
-/// The count at the front of `bytes` (`exited`'s), and what follows it.
-fn read_count(bytes: &[u8]) -> Option<(Count, &[u8])> {
-    match bytes.split_first()? {
-        (&COUNTED_TAG, rest) => {
-            let (n, rest) = rest.split_first_chunk()?;
-            Some((Count::Counted(u64::from_le_bytes(*n)), rest))
-        }
-        (&UNAVAILABLE_TAG, rest) => Some((Count::Unavailable, rest)),
-        (&MULTIPLEXED_TAG, rest) => Some((Count::Multiplexed, rest)),
-        _ => None,
-    }
 }
 
 /// The most bytes a client's STDIN message carries: the server reads each
@@ -181,9 +149,10 @@ pub(super) mod reply {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::counts::Count;
 
     /// An `EXITED` reads back as written, each count or none; one cut
-    /// short, or with a tag no count has, is none.
+    /// short, or with bytes after its counts, is none.
     #[test]
     fn exited_reads_back() {
         let code = 3i32.to_le_bytes();

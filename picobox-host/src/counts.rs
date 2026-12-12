@@ -10,6 +10,7 @@
 use crate::trace::{PERF_COUNT_HW_BRANCH_INSTRUCTIONS, PERF_COUNT_HW_INSTRUCTIONS, open};
 use picobox_abi::*;
 use picobox_vmm::{Responder, Then};
+use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::time::Instant;
@@ -65,15 +66,35 @@ fn started_unix_us(started: Instant) -> u64 {
 
 /// A field's value, or why a guest counter's has none (text's word for
 /// JSON's null): this host lacks the counter, or it shared the PMU.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Count {
     Counted(u64),
     Unavailable,
     Multiplexed,
 }
 
+impl Count {
+    /// Its value, if it has one.
+    pub fn value(self) -> Option<u64> {
+        match self {
+            Count::Counted(value) => Some(value),
+            _ => None,
+        }
+    }
+}
+
+/// A JSON object of `--stat`'s fields, in their order, null where a
+/// field has no value.
+struct InOrder<'a>(&'a [(&'static str, Count)]);
+
+impl Serialize for InOrder<'_> {
+    fn serialize<S: serde::Serializer>(&self, out: S) -> Result<S::Ok, S::Error> {
+        out.collect_map(self.0.iter().map(|(name, count)| (name, count.value())))
+    }
+}
+
 /// A counted run's or command's guest counts (`TimedCounter`'s).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Counts {
     pub instructions: Count,
     pub branches: Count,
@@ -142,13 +163,7 @@ pub fn print(form: Form, fields: &[(&'static str, Count)]) -> io::Result<()> {
             };
             format!("pbox stat:\n{}", fields.iter().map(line).collect::<String>())
         }
-        Form::Json => {
-            let pair = |(name, count): &(&'static str, Count)| match count {
-                Count::Counted(value) => format!("\"{name}\":{value}"),
-                _ => format!("\"{name}\":null"),
-            };
-            format!("{{{}}}\n", fields.iter().map(pair).collect::<Vec<_>>().join(","))
-        }
+        Form::Json => format!("{}\n", serde_json::to_string(&InOrder(fields)).unwrap()),
     };
     io::stderr().write_all(text.as_bytes())
 }
