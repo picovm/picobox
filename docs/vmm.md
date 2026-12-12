@@ -113,7 +113,7 @@ and `readable`'s `poll` (one `pollfd`, on the stack for the call). live.rs stays
 where std::net has a wrapper too: a non-blocking connect,
 the ICMP datagram socket, TCP_INFO, and the edges' epoll have none, and
 what it could replace (listen, accept, recvfrom, sendto, shutdown) would
-save about 10 lines and 8 unsafe blocks less the 8 a typed `Dialed`
+save about 10 lines and 8 unsafe blocks less the 8 a typed `HostSocket`
 adds back, for two changes: `TcpListener` listens with a backlog of 128,
 not SOMAXCONN's 4,096, and accept's and recv_from's `SocketAddr`,
 encoded again by `sockaddr`, would drop an IPv6 peer's flowinfo and

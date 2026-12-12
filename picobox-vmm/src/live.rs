@@ -145,7 +145,7 @@ impl<S: Source> Responder for Live<S> {
 /// wherever the host's do.
 #[derive(Default)]
 pub struct Net {
-    channels: BTreeMap<u32, Dialed>,
+    channels: BTreeMap<u32, HostSocket>,
     /// Where a guest's listeners are on the host: an address in 127/8, the
     /// VM's alone (the host holds it: picobox-host's `Held`); or none
     /// (`--no-publish`, a snapshot, a copy before it has its own), and a
@@ -157,10 +157,10 @@ pub struct Net {
 /// readable once something came since a POLL's response last had EDGE for it
 /// (a poll, level-triggered, can't see more bytes come to a socket
 /// readable already); and what it is.
-struct Dialed {
+struct HostSocket {
     socket: OwnedFd,
     edges: OwnedFd,
-    kind: Socket,
+    kind: SocketKind,
 }
 
 /// The most host listeners a VM holds: a guest's listen past them is
@@ -171,7 +171,7 @@ pub const MAX_LISTENERS: usize = 64;
 /// bring the sender; or a listener's at the guest's `port`, which ACCEPTs
 /// take connections from.
 #[derive(Clone, Copy, PartialEq)]
-enum Socket {
+enum SocketKind {
     Stream,
     Datagram,
     Listener { port: u16 },
@@ -202,7 +202,7 @@ impl Net {
                 return Err(e);
             }
         }
-        self.watch(channel, socket, if stream { Socket::Stream } else { Socket::Datagram })
+        self.watch(channel, socket, if stream { SocketKind::Stream } else { SocketKind::Datagram })
     }
 
     /// On `channel`, a TCP listener at `port` on `listen_at`, non-blocking:
@@ -222,13 +222,13 @@ impl Net {
         os(unsafe { libc::bind(fd, at.as_ptr().cast(), len as libc::socklen_t) })?;
         // SAFETY: no memory involved.
         os(unsafe { libc::listen(fd, libc::SOMAXCONN) })?;
-        self.watch(channel, socket, Socket::Listener { port })
+        self.watch(channel, socket, SocketKind::Listener { port })
     }
 
     /// The host's listeners: each one's channel and port.
     pub fn listeners(&self) -> Vec<(u32, u16)> {
-        let port = |(&channel, dialed): (&u32, &Dialed)| match dialed.kind {
-            Socket::Listener { port } => Some((channel, port)),
+        let port = |(&channel, dialed): (&u32, &HostSocket)| match dialed.kind {
+            SocketKind::Listener { port } => Some((channel, port)),
             _ => None,
         };
         self.channels.iter().filter_map(port).collect()
@@ -249,7 +249,7 @@ impl Net {
             // SAFETY: a new fd, owned by nothing else.
             let socket = unsafe { OwnedFd::from_raw_fd(conn) };
             set_int(conn, NODELAY, 1)?;
-            self.watch(channel, socket, Socket::Stream)
+            self.watch(channel, socket, SocketKind::Stream)
         });
         match watched {
             Ok(()) => (channel as i64, SOCKADDR_IN6_SIZE),
@@ -258,10 +258,10 @@ impl Net {
     }
 
     /// `socket` on `channel`, with its edges' epoll.
-    fn watch(&mut self, channel: u32, socket: OwnedFd, kind: Socket) -> Result<(), i64> {
+    fn watch(&mut self, channel: u32, socket: OwnedFd, kind: SocketKind) -> Result<(), i64> {
         let both = (libc::EPOLLIN | libc::EPOLLOUT | libc::EPOLLET) as u32;
         let edges = epoll_of(&[socket.as_raw_fd()], both)?;
-        self.channels.insert(channel, Dialed { socket, edges, kind });
+        self.channels.insert(channel, HostSocket { socket, edges, kind });
         Ok(())
     }
 
@@ -299,14 +299,14 @@ impl Net {
                 self.dialed(channel).map_or(reset, |(fd, _)| (send(fd, to, bytes), 0))
             }
             Hypercall::Accept { listener, into } => match self.dialed(listener) {
-                Some((fd, Socket::Listener { .. })) => self.accept(fd, into.number(), out),
+                Some((fd, SocketKind::Listener { .. })) => self.accept(fd, into.number(), out),
                 Some(_) => (-libc::EINVAL as i64, 0),
                 None => reset,
             },
             Hypercall::Recv { channel, most, peek } => match self.dialed(channel) {
                 Some((fd, kind)) => {
                     let flags = if peek { libc::MSG_PEEK } else { 0 };
-                    recv(fd, kind == Socket::Datagram, most, flags, out)
+                    recv(fd, kind == SocketKind::Datagram, most, flags, out)
                 }
                 None => reset,
             },
@@ -322,7 +322,7 @@ impl Net {
     }
 
     /// `channel`'s socket and what it is, if dialed.
-    fn dialed(&self, channel: Channel) -> Option<(i32, Socket)> {
+    fn dialed(&self, channel: Channel) -> Option<(i32, SocketKind)> {
         let dialed = self.channels.get(&channel.number());
         dialed.map(|dialed| (dialed.socket.as_raw_fd(), dialed.kind))
     }
@@ -351,7 +351,7 @@ impl Net {
                     (stdin, -1) // no edges
                 } else {
                     let fds =
-                        |dialed: &Dialed| (dialed.socket.as_raw_fd(), dialed.edges.as_raw_fd());
+                        |dialed: &HostSocket| (dialed.socket.as_raw_fd(), dialed.edges.as_raw_fd());
                     self.channels.get(&channel).map_or((-1, -1), fds)
                 };
                 let polled = (events & !EDGE) as i16; // the POLL* events awaited
