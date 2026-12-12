@@ -1,4 +1,4 @@
-on: push
+on: workflow_dispatch # off on push; run it from the Actions tab
 env:
   CARGO_TERM_COLOR: always
 jobs:
