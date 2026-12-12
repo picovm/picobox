@@ -1,11 +1,11 @@
-//! Build an image from a file tree, writing as it goes: file contents as
+//! Build a layer from its file tree, writing as it goes: file contents as
 //! they arrive, then, once the tree is final, names and the entries. Only
-//! metadata stays in memory. Contents later replaced or removed stay in the
-//! image, unreferenced (3% of python:3-slim), and so does the padding that
-//! page-aligns every file (another 6%).
+//! metadata stays in memory. Contents the layer later replaces stay in it,
+//! unreferenced, and so does the padding that page-aligns every file (6%
+//! of python:3-slim).
 
-use crate::{ENTRY, S_IFDIR, S_IFLNK, S_IFREG};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use crate::{ENTRY, IMPLIED, OPAQUE, S_IFDIR, S_IFLNK, S_IFREG};
+use std::collections::{BTreeMap, HashMap};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::string::String;
 use std::vec::Vec;
@@ -28,6 +28,8 @@ pub enum Kind {
     File(Blob),
     Dir,
     Symlink(Vec<u8>),
+    /// The name is gone from lower layers.
+    Whiteout,
 }
 
 #[derive(Clone)]
@@ -38,11 +40,13 @@ pub struct Node {
     pub uid: u32,
     pub gid: u32,
     pub mtime: i64,
+    /// `OPAQUE` and `IMPLIED`, for a directory.
+    pub flags: u32,
 }
 
 impl Node {
     pub fn new(kind: Kind, mode: u32) -> Self {
-        Node { kind, mode, uid: 0, gid: 0, mtime: 0 }
+        Node { kind, mode, uid: 0, gid: 0, mtime: 0, flags: 0 }
     }
 
     pub fn dir(mode: u32) -> Self {
@@ -51,6 +55,10 @@ impl Node {
 
     pub fn symlink(target: &str) -> Self {
         Self::new(Kind::Symlink(target.into()), 0o777)
+    }
+
+    fn is_dir(&self) -> bool {
+        matches!(self.kind, Kind::Dir)
     }
 }
 
@@ -61,8 +69,6 @@ pub struct Builder<W: Write + Seek> {
     out: W,
     end: u64,
     files: u32,
-    /// Paths the current layer added: its whiteouts don't hide them.
-    layer: BTreeSet<String>,
 }
 
 /// "./usr//bin/" -> "usr/bin"
@@ -79,8 +85,8 @@ impl<W: Write + Seek> Builder<W> {
     pub fn new(mut out: W) -> io::Result<Self> {
         out.write_all(&[0; HEADER as usize])?; // filled in by `finish`
         let mut nodes = BTreeMap::new();
-        nodes.insert(String::new(), Node::dir(0o755));
-        Ok(Builder { nodes, out, end: HEADER, files: 0, layer: BTreeSet::new() })
+        nodes.insert(String::new(), Node { flags: IMPLIED, ..Node::dir(0o755) });
+        Ok(Builder { nodes, out, end: HEADER, files: 0 })
     }
 
     /// Write `data` out, for a file node.
@@ -97,58 +103,52 @@ impl<W: Write + Seek> Builder<W> {
         self.nodes.get(&normalize(path))
     }
 
-    /// Add or replace `path`, creating missing parent directories. A
-    /// directory replacing a directory keeps its children.
-    pub fn insert(&mut self, path: &str, node: Node) {
+    /// Add or replace `path`, implying missing parent directories. A
+    /// directory replacing a directory keeps its children, and one
+    /// replacing a whiteout hides what lower layers have under it.
+    pub fn insert(&mut self, path: &str, mut node: Node) {
         let path = normalize(path);
-        if path.is_empty() {
-            self.nodes.insert(path, node);
-            return;
-        }
         // From the top down: making a directory clears what is under its
         // path, so bottom up it would take the directories made below it.
         let ancestors = path.match_indices('/').map(|(i, _)| &path[..i]);
         for p in ancestors {
-            if !matches!(self.nodes.get(p), Some(Node { kind: Kind::Dir, .. })) {
+            if !self.nodes.get(p).is_some_and(Node::is_dir) {
+                // In place of a whiteout, lower layers' entries stay hidden.
+                let whiteout = matches!(self.nodes.get(p), Some(Node { kind: Kind::Whiteout, .. }));
+                let flags = if whiteout { IMPLIED | OPAQUE } else { IMPLIED };
                 self.remove(p);
-                self.nodes.insert(p.into(), Node::dir(0o755));
-                self.layer.insert(p.into());
+                self.nodes.insert(p.into(), Node { flags, ..Node::dir(0o755) });
             }
         }
-        if !matches!(node.kind, Kind::Dir) {
+        match self.nodes.get(&path) {
+            Some(old) if old.is_dir() && node.is_dir() => node.flags |= old.flags & OPAQUE,
+            Some(Node { kind: Kind::Whiteout, .. }) if node.is_dir() => node.flags |= OPAQUE,
+            _ => {}
+        }
+        if !node.is_dir() {
             self.clear_dir(&path);
         }
-        self.layer.insert(path.clone());
         self.nodes.insert(path, node);
     }
 
-    /// Start applying another layer. Whiteouts hide only what lower layers
-    /// have, as the OCI image spec says, wherever they come in the layer.
-    pub fn new_layer(&mut self) {
-        self.layer.clear();
-    }
-
-    /// A whiteout: `path` and everything under it go, unless this layer
-    /// added it.
+    /// A whiteout: `path` goes from lower layers. What this layer has there
+    /// stays (OCI image spec), and a directory's entries from lower layers
+    /// stay hidden.
     pub fn whiteout(&mut self, path: &str) {
-        if !self.layer.contains(&normalize(path)) {
-            self.remove(path);
+        match self.nodes.get_mut(&normalize(path)) {
+            Some(node) if node.is_dir() => node.flags |= OPAQUE,
+            Some(_) => {}
+            None => self.insert(path, Node::new(Kind::Whiteout, 0)),
         }
     }
 
-    /// An opaque directory: what lower layers put under `path` goes; what
-    /// this layer added stays, with the directories leading to it.
+    /// An opaque directory: what lower layers have under `path` is hidden.
     pub fn opaque(&mut self, path: &str) {
         let path = normalize(path);
-        let layer = &self.layer;
-        let kept = |k: &String| {
-            let under = format!("{k}/");
-            layer.contains(k)
-                || layer.range(under.clone()..).next().is_some_and(|l| l.starts_with(&under))
-        };
-        for k in self.under(&path).iter().filter(|k| !kept(k)) {
-            self.nodes.remove(k);
+        if !self.nodes.get(&path).is_some_and(Node::is_dir) {
+            self.insert(&path, Node { flags: IMPLIED, ..Node::dir(0o755) });
         }
+        self.nodes.get_mut(&path).unwrap().flags |= OPAQUE;
     }
 
     /// Remove `path` and everything under it.
@@ -226,6 +226,7 @@ impl<W: Write + Seek> Builder<W> {
                 _ => (i as u32, 1),
             };
             let (ty, size, off) = match &node.kind {
+                Kind::Whiteout => (0, 0, 0),
                 Kind::File(b) => (S_IFREG, b.len, b.off),
                 Kind::Symlink(t) => (S_IFLNK, t.len() as u64, push(t)?),
                 Kind::Dir => {
@@ -244,7 +245,7 @@ impl<W: Write + Seek> Builder<W> {
             entries.extend(size.to_le_bytes());
             entries.extend(off.to_le_bytes());
             entries.extend(ino.to_le_bytes());
-            entries.extend(0u32.to_le_bytes());
+            entries.extend(node.flags.to_le_bytes());
         }
         drop(push);
         let table = end;

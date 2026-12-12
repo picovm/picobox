@@ -31,7 +31,7 @@ fn run_in_vm(program: &str) -> Outcome {
 }
 
 /// An image with `program` as /prog and FIXTURE.
-fn image(program: &str) -> Mmap {
+fn image(program: &str) -> Vec<Mmap> {
     let name = program.rsplit('/').next().unwrap();
     let bytes = fs::read(program).unwrap();
     let mut files = vec![("prog", Content::File(&bytes, 0o755))];

@@ -1,5 +1,5 @@
 //! The host's side, but for the VMM: images (pulling them into the data
-//! directory and flattening them into our format), journals and their
+//! directory and converting their layers to our format), journals and their
 //! traces, live environments, and the kernel a VM boots. The `nook` command
 //! (main.rs) runs them. The VMM (`kernook_vmm`) is ours alone: what its
 //! users need of it, we re-export.
@@ -10,7 +10,6 @@ pub mod journal;
 pub mod store;
 pub mod trace;
 
-use import::import;
 pub use kernook_vmm::{Exit, Host, Mmap, Run, Vm};
 use std::error::Error;
 
@@ -23,8 +22,8 @@ pub const KERNEL: &[u8] = include_bytes!(env!("KERNOOK_KERNEL"));
 /// Multilingual's tokio builds and tests in 1 GiB, ruff in 2.
 pub const RAM_SIZE: u64 = 2 << 30;
 
-/// A fresh VM, with our kernel, to do `run` on `image`; the kernel sends its
-/// log if `log`.
-pub fn boot(image: &Mmap, run: &Run, log: bool) -> Result<Vm, Box<dyn Error>> {
-    Vm::new(KERNEL, image, run, log)
+/// A fresh VM, with our kernel, to do `run` on an image's `layers` (oldest
+/// first); the kernel sends its log if `log`.
+pub fn boot(layers: &[Mmap], run: &Run, log: bool) -> Result<Vm, Box<dyn Error>> {
+    Vm::new(KERNEL, layers, run, log)
 }

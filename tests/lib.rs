@@ -76,14 +76,14 @@ pub fn config(reference: &str) -> host::store::Config {
 }
 
 /// An image pinned by the digest of its linux/amd64 manifest
-/// (`name@sha256:...`): pulled into data/ on first use, flattened, and
-/// mapped, as `nook run` does; once per process.
-pub fn image(reference: &str) -> &'static Mmap {
-    static CACHE: Mutex<BTreeMap<String, &'static Mmap>> = Mutex::new(BTreeMap::new());
+/// (`name@sha256:...`): pulled into data/ on first use, its layers
+/// converted and mapped, as `nook run` does; once per process.
+pub fn image(reference: &str) -> &'static [Mmap] {
+    static CACHE: Mutex<BTreeMap<String, &'static [Mmap]>> = Mutex::new(BTreeMap::new());
     let mut cache = CACHE.lock().unwrap();
     cache.entry(reference.into()).or_insert_with(|| {
-        let (_, path) = host::store::image(&host::store::data_dir(), reference).unwrap();
-        Box::leak(Box::new(Mmap::image(&path).unwrap()))
+        let (_, paths) = host::store::image(&host::store::data_dir(), reference).unwrap();
+        paths.iter().map(|p| Mmap::image(p).unwrap()).collect::<Vec<_>>().leak()
     })
 }
 
@@ -240,7 +240,7 @@ impl Host for Captured {
 
 /// A fresh VM to run `cmd` on `image`, as a test does: the earliest wall
 /// clock, the usual RAM, stdin if `stdin`, and the kernel's log (tests read it).
-pub fn boot(image: &Mmap, cmd: &[&str], env: &[&str], cwd: &str, stdin: bool) -> Vm {
+pub fn boot(image: &[Mmap], cmd: &[&str], env: &[&str], cwd: &str, stdin: bool) -> Vm {
     host::boot(image, &test_run(cmd, env, cwd, stdin), true).unwrap()
 }
 
@@ -259,7 +259,7 @@ fn test_run(cmd: &[&str], env: &[&str], cwd: &str, stdin: bool) -> Run {
 /// Run `cmd` on `image` in the VM, recorded, and replay it; both must
 /// match exactly. Two live runs needn't: the network brings in the host's
 /// time and which socket is ready first.
-pub fn vm(image: &Mmap, cmd: &[&str]) -> Outcome {
+pub fn vm(image: &[Mmap], cmd: &[&str]) -> Outcome {
     let env = [&format!("PATH={}", host::store::DEFAULT_PATH)[..]];
     vm_log(image, cmd, &env, "/", None).0
 }
@@ -267,7 +267,7 @@ pub fn vm(image: &Mmap, cmd: &[&str]) -> Outcome {
 /// The same, with an environment, a directory, and stdin (or none), and
 /// returning the kernel's messages too.
 pub fn vm_log(
-    image: &Mmap,
+    image: &[Mmap],
     cmd: &[&str],
     env: &[&str],
     cwd: &str,
@@ -290,7 +290,7 @@ pub fn vm_log(
 /// Run `cmd` on `image` in the VM once: what it printed and how it ended,
 /// and the kernel's messages.
 pub fn run(
-    image: &Mmap,
+    image: &[Mmap],
     cmd: &[&str],
     env: &[&str],
     cwd: &str,
@@ -303,7 +303,7 @@ pub fn run(
 /// Run `run` on `image`, served by `host`, a `Captured` or a journal
 /// wrapping one, which `finish` unwraps.
 fn run_on<H: Host>(
-    image: &Mmap,
+    image: &[Mmap],
     run: &Run,
     mut host: H,
     finish: impl FnOnce(H, &Exit) -> io::Result<Captured>,
@@ -364,7 +364,7 @@ pub enum Content<'a> {
 
 /// An image of `files` (each its path in the image, and what it is), at
 /// target/images/<name>.image, mapped as `nook run` maps an image.
-pub fn image_of(name: &str, files: &[(&str, Content)]) -> Mmap {
+pub fn image_of(name: &str, files: &[(&str, Content)]) -> Vec<Mmap> {
     let dir = root().join("target/images");
     fs::create_dir_all(&dir).unwrap();
     let path = dir.join(format!("{name}.image"));
@@ -377,7 +377,7 @@ pub fn image_of(name: &str, files: &[(&str, Content)]) -> Mmap {
         tree.insert(at, node);
     }
     tree.finish().unwrap();
-    Mmap::image(&path).unwrap()
+    vec![Mmap::image(&path).unwrap()]
 }
 
 /// Run `cmd` on the host with `stdin` as its input.

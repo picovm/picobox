@@ -102,7 +102,11 @@ pub const BOOT: u64 = 0x18_0000;
 /// The boot information's fixed part, at BOOT, written by the VMM.
 #[repr(C, packed)]
 pub struct Boot {
+    /// The image's layers' lengths together: they lie one after another
+    /// from DISK, oldest first, each from a page boundary, and the disk's
+    /// free frames start after them.
     pub image_len: u64,
+    pub layers: u32,
     /// The wall clock at boot, in ns since 1970.
     pub boot_time_ns: u64,
     pub argc: u32,

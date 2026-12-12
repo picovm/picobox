@@ -11,7 +11,7 @@
 //! poll.rs.
 
 use crate::fd::{self, files, install};
-use crate::fs::{self, Data, Dev, Kind, NodeRef, ProcFile, image, is_dir, lookup, start};
+use crate::fs::{self, Data, Dev, Kind, NodeRef, ProcFile, is_dir, layers, lookup, start};
 use crate::time::SEC;
 use crate::{Result, net, user, would_block};
 use alloc::rc::Rc;
@@ -19,7 +19,6 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 use core::mem::offset_of;
 use core::ops::Bound::{Excluded, Included, Unbounded};
-use kernook_image::Entry;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
@@ -418,13 +417,13 @@ fn stat_node(dirfd: u64, path: u64, flags: u64) -> Result<NodeRef> {
     }
 }
 
-/// Counted from the image while the directory is unread, so that stat
+/// Counted from the layers while the directory is unread, so that stat
 /// doesn't create nodes for its entries.
 fn subdirs(dir: &NodeRef) -> usize {
     match &dir.borrow().kind {
-        Kind::Dir { unread: Some(i), .. } => {
-            let img = image();
-            img.children(&img.entry(*i)).filter(Entry::is_dir).count()
+        Kind::Dir { unread, .. } if !unread.is_empty() => {
+            let merged = kernook_image::merge(layers(), unread);
+            merged.values().filter(|m| m.entry.is_dir()).count()
         }
         Kind::Dir { entries, .. } => entries.values().filter(|c| is_dir(c)).count(),
         _ => 0,

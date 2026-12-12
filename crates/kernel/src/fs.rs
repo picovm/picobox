@@ -1,9 +1,10 @@
-//! The file system: one in-memory tree that starts as the image (at the
-//! start of the disk, DISK) and is filled in lazily. A directory's entries
-//! are read from the image on first use; a file's data is its pages on the
-//! disk, the image's written in place (`Data`). Deleting just removes the node, so
-//! there are no whiteouts, and since the tree lives in guest memory, a
-//! fork of the VM copies it too.
+//! The file system: one in-memory tree that starts as the image (its
+//! layers, one after another from the start of the disk, DISK) and is
+//! filled in lazily. A directory's entries are read on first use, merged
+//! across the layers that have it (`kernook_image::merge`); a file's data is
+//! its pages on the disk, a layer's written in place (`Data`). Deleting just
+//! removes the node, so the guest writes no whiteouts, and since the tree
+//! lives in guest memory, a fork of the VM copies it too.
 
 use crate::file::FileRef;
 use crate::frame::{self, PAGE};
@@ -15,7 +16,7 @@ use alloc::vec::Vec;
 use core::cell::{RefCell, RefMut};
 use core::ops::Range;
 use kernook_abi::{STDERR, STDOUT, WRITE};
-use kernook_image::{Entry, Image};
+use kernook_image::{At, Image, Merged};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
@@ -43,10 +44,11 @@ pub struct Node {
 pub enum Kind {
     File(Data),
     Symlink(Vec<u8>),
-    /// `unread`: the image entry whose children are not in `entries` yet.
+    /// `unread`: the directory's entry in each layer whose entries under
+    /// it aren't in `entries` yet (`Merged::sources`), none once read.
     Dir {
         entries: BTreeMap<Vec<u8>, NodeRef>,
-        unread: Option<u32>,
+        unread: Vec<At>,
     },
     Dev(Dev),
     /// A pipe's end.
@@ -228,25 +230,34 @@ impl Dev {
     }
 }
 
-pub fn image() -> Image<'static> {
-    let len = crate::boot().image_len as usize;
-    let bytes = unsafe { core::slice::from_raw_parts(crate::phys(kernook_abi::DISK), len) };
-    Image::new(bytes)
+/// The image's layers, oldest first, as the boot block gives them.
+pub fn layers() -> &'static [Image<'static>] {
+    LAYERS.get()
 }
 
+static LAYERS: Global<Vec<Image<'static>>> = Global::new(Vec::new());
 static ROOT: Global<Option<NodeRef>> = Global::new(None);
 static NEXT_INO: Global<u64> = Global::new(0);
-/// Image files with hard links, by inode: their names share one node.
-static LINKED: Global<BTreeMap<u32, Weak<RefCell<Node>>>> = Global::new(BTreeMap::new());
+/// Layers' files with hard links, by layer and inode (its first entry):
+/// their names share one node.
+static LINKED: Global<BTreeMap<At, Weak<RefCell<Node>>>> = Global::new(BTreeMap::new());
 
 pub fn tree_root() -> NodeRef {
     ROOT.get().clone().unwrap()
 }
 
 pub fn init() {
-    let img = image();
-    *NEXT_INO.get() = img.entries() as u64; // image entries use 1..=entries
-    *ROOT.get() = Some(from_image(&img, img.root(), Weak::new()));
+    let count = crate::boot().layers;
+    let mut at = kernook_abi::DISK;
+    for _ in 0..count {
+        let img = unsafe { Image::at(crate::phys(at)) };
+        at += img.span() as u64;
+        LAYERS.get().push(img);
+    }
+    // A layer's entries are inodes layer << 32 + 1 on (`from_image`); then
+    // the kernel's own.
+    *NEXT_INO.get() = (count as u64) << 32;
+    *ROOT.get() = Some(from_image(kernook_image::root(layers()), Weak::new()));
     let dev_dir = mkdir_p(b"/dev", 0o755);
     mkdir_p(b"/dev/shm", 0o1777); // POSIX shared memory and semaphores (multiprocessing)
     for (name, dev) in [
@@ -269,13 +280,16 @@ pub fn link_target(node: &NodeRef) -> Option<Vec<u8>> {
     }
 }
 
-fn from_image(img: &Image<'static>, e: Entry, parent: Weak<RefCell<Node>>) -> NodeRef {
+/// The node of a name in the layers, `merged` (`kernook_image::merge`'s).
+fn from_image(merged: Merged, parent: Weak<RefCell<Node>>) -> NodeRef {
+    let Merged { layer, entry: e, sources } = merged;
+    let img = layers()[layer];
     let linked = e.nlink > 1 && !e.is_dir();
-    if linked && let Some(node) = LINKED.get().get(&e.ino).and_then(Weak::upgrade) {
+    if linked && let Some(node) = LINKED.get().get(&(layer, e.ino)).and_then(Weak::upgrade) {
         return node;
     }
     let kind = match e.mode & S_IFMT {
-        S_IFDIR => Kind::Dir { entries: BTreeMap::new(), unread: Some(e.index) },
+        S_IFDIR => Kind::Dir { entries: BTreeMap::new(), unread: sources },
         S_IFLNK => Kind::Symlink(img.data(&e).to_vec()),
         _ => {
             let data = img.data(&e);
@@ -290,7 +304,7 @@ fn from_image(img: &Image<'static>, e: Entry, parent: Weak<RefCell<Node>>) -> No
         }
     };
     let node = Rc::new(RefCell::new(Node {
-        ino: e.ino as u64 + 1,
+        ino: ((layer as u64) << 32) + e.ino as u64 + 1,
         nlink: e.nlink,
         mode: e.mode,
         uid: e.uid,
@@ -300,13 +314,13 @@ fn from_image(img: &Image<'static>, e: Entry, parent: Weak<RefCell<Node>>) -> No
         kind,
     }));
     if linked {
-        LINKED.get().insert(e.ino, Rc::downgrade(&node));
+        LINKED.get().insert((layer, e.ino), Rc::downgrade(&node));
     }
     node
 }
 
 pub fn empty_dir() -> Kind {
-    Kind::Dir { entries: BTreeMap::new(), unread: None }
+    Kind::Dir { entries: BTreeMap::new(), unread: Vec::new() }
 }
 
 /// A node not (yet) in the tree.
@@ -333,11 +347,9 @@ pub fn is_dir(node: &NodeRef) -> bool {
 pub fn entries(dir: &NodeRef) -> Result<RefMut<'_, BTreeMap<Vec<u8>, NodeRef>>> {
     let mut node = dir.borrow_mut();
     let Kind::Dir { entries, unread } = &mut node.kind else { return Err(ENOTDIR) };
-    if let Some(index) = unread.take() {
-        let img = image();
-        for e in img.children(&img.entry(index)) {
-            let child = from_image(&img, e, Rc::downgrade(dir));
-            entries.insert(img.name(&e).to_vec(), child);
+    if !unread.is_empty() {
+        for (name, merged) in kernook_image::merge(layers(), &core::mem::take(unread)) {
+            entries.insert(name.to_vec(), from_image(merged, Rc::downgrade(dir)));
         }
     }
     Ok(RefMut::map(node, |n| match &mut n.kind {

@@ -1,7 +1,7 @@
 //! The data directory (`data_dir`): images pulled from their registries,
 //! each file as the registry serves it and named by its digest (the source
-//! of truth: compressed, layers stored once), and our images flattened from
-//! them (a cache).
+//! of truth: compressed, layers stored once), and our layers converted from
+//! them (a cache, each layer once, whatever images share it).
 //!
 //! ```text
 //! oci/                   an OCI image layout, which other tools read too
@@ -9,9 +9,10 @@
 //!   index.json           each reference in full (docker.io/library/
 //!                        busybox:musl) and its manifest's descriptor
 //!   blobs/sha256/<hex>   manifests, configs, layers, by their digest
-//! images/<hex>.<v>       our image of manifest <hex>, as flattening
-//!                        version <v> (`FLATTENED`) writes it: a cache,
+//! layers/<hex>.<v>       our layer of the layer blob <hex>, as conversion
+//!                        version <v> (`LAYER`) writes it: a cache,
 //!                        rebuilt when it changes
+//! layers/etc.<v>         the layer every image gets on top (`import::etc`)
 //! ```
 //!
 //! Every `nook` shares the store, so each file is written aside and renamed
@@ -523,65 +524,89 @@ fn unix_ns(time: &str) -> Option<u64> {
     Some(u64::try_from(secs).ok()? * 1_000_000_000 + ns)
 }
 
-/// The manifest digest of `reference` and our image of it: pulled and
-/// flattened on first use.
-pub fn image(data: &Path, reference: &str) -> Result<(String, PathBuf), Box<dyn Error>> {
+/// The manifest digest of `reference` and our layers of it: pulled and
+/// converted on first use.
+pub fn image(data: &Path, reference: &str) -> Result<(String, Vec<PathBuf>), Box<dyn Error>> {
     let hex = match resolve(data, reference)? {
         Some(hex) => hex,
         None => pull(data, reference)?,
     };
-    let path = flatten(data, &hex)?;
-    Ok((hex, path))
+    let layers = layers(data, &hex)?;
+    Ok((hex, layers))
 }
 
-/// What flattening writes: bump it when that changes (the format, or what
-/// `import` adds), since images are kept under it.
-const FLATTENED: u32 = 4;
+/// What conversion writes: bump it when that changes (the format, or what
+/// `import` adds), since layers are kept under it.
+const LAYER: u32 = 5;
 
-/// Flatten manifest `hex` into images/, unless already there.
-pub fn flatten(data: &Path, hex: &str) -> Result<PathBuf, Box<dyn Error>> {
-    let path = data.join("images").join(format!("{hex}.{FLATTENED}"));
-    if !path.exists() {
-        eprintln!("nook: converting it to our image format (once per image)");
-        fs::create_dir_all(data.join("images"))?;
-        write_aside(&path, |f| {
-            import(data, hex, BufWriter::new(f))?;
+/// Our layer of the layer blob `hex` (or `etc`).
+fn converted(data: &Path, hex: &str) -> PathBuf {
+    data.join("layers").join(format!("{hex}.{LAYER}"))
+}
+
+/// Our layers of manifest `hex`, oldest first, then the one every image
+/// gets on top (`import::etc`): each converted unless already there.
+pub fn layers(data: &Path, hex: &str) -> Result<Vec<PathBuf>, Box<dyn Error>> {
+    let manifest: Value = serde_json::from_reader(File::open(blob(data, hex))?)?;
+    fs::create_dir_all(data.join("layers"))?;
+    let mut paths = Vec::new();
+    for descriptor in manifest["layers"].as_array().unwrap() {
+        let path = converted(data, sha256_hex(descriptor["digest"].as_str().unwrap())?);
+        if !path.exists() {
+            eprintln!("nook: converting a layer to our format (once per layer)");
+            write_aside(&path, |f| {
+                import::layer(data, descriptor, BufWriter::new(f))?;
+                Ok(())
+            })?;
+        }
+        paths.push(path);
+    }
+    let etc = converted(data, "etc");
+    if !etc.exists() {
+        write_aside(&etc, |f| {
+            import::etc(BufWriter::new(f))?;
             Ok(())
         })?;
     }
-    Ok(path)
+    paths.push(etc);
+    Ok(paths)
 }
 
-/// Delete our image of manifest `hex` (`images.md` says why that is safe).
-/// With `blobs`, the image as pulled too, under index.json's lock: its
-/// names in index.json, then the manifest, then its config and layers that
-/// no other manifest named there needs (a pull names a manifest under the
-/// lock, once it has all it names).
+/// Delete our layers of manifest `hex` that no other manifest here names
+/// (`images.md` says why that is safe). With `blobs`, the image as pulled
+/// too, under index.json's lock: its names in index.json, then the
+/// manifest, then its config and layers that no other manifest named there
+/// needs (a pull names a manifest under the lock, once it has all it
+/// names).
 pub fn remove(data: &Path, hex: &str, blobs: bool) -> Result<(), Box<dyn Error>> {
-    remove_if_there(&data.join("images").join(format!("{hex}.{FLATTENED}")))?;
-    if !blobs {
-        return Ok(());
-    }
     let _lock = lock_index(data)?;
     let digest = format!("sha256:{hex}");
     let mut others = Vec::new();
     edit_index(data, |manifests| {
-        manifests.retain(|m| m["digest"] != digest.as_str());
-        others = manifests.iter().map(|m| m["digest"].as_str().unwrap().to_owned()).collect();
+        if blobs {
+            manifests.retain(|m| m["digest"] != digest.as_str());
+        }
+        let other = manifests.iter().filter(|m| m["digest"] != digest.as_str());
+        others = other.map(|m| m["digest"].as_str().unwrap().to_owned()).collect();
     })?;
     let ours = named(data, hex)?.unwrap_or_default(); // None: another run's eviction of it
-    remove_if_there(&blob(data, hex))?;
+    if blobs {
+        remove_if_there(&blob(data, hex))?;
+    }
     let mut kept = HashSet::new();
     for other in &others {
         kept.extend(named(data, sha256_hex(other)?)?.unwrap_or_default());
     }
     for hex in ours.iter().filter(|h| !kept.contains(*h)) {
-        remove_if_there(&blob(data, hex))?;
+        remove_if_there(&converted(data, hex))?;
+        if blobs {
+            remove_if_there(&blob(data, hex))?;
+        }
     }
     Ok(())
 }
 
-/// Delete `path`, if it is there (it may never have been flattened, and
+/// Delete `path`, if it is there (it may never have been converted, and
 /// runs at once may evict the same layer).
 fn remove_if_there(path: &Path) -> io::Result<()> {
     match fs::remove_file(path) {
@@ -661,15 +686,17 @@ mod tests {
     }
 
     /// Removing an image with its blobs keeps what another image needs: its
-    /// name, its manifest, and the layer they share.
+    /// name, its manifest, and the layer they share, as pulled and ours;
+    /// without, only our layers no other image has go.
     #[test]
     fn remove_keeps_what_others_need() {
         let data = std::env::temp_dir().join(format!("nook-remove-{}", process::id()));
         fs::create_dir_all(data.join("oci/blobs/sha256")).unwrap();
-        fs::create_dir_all(data.join("images")).unwrap();
+        fs::create_dir_all(data.join("layers")).unwrap();
         let store = |bytes: &[u8]| {
             let hex = sha256(bytes);
             fs::write(blob(&data, &hex), bytes).unwrap();
+            fs::write(converted(&data, &hex), b"").unwrap();
             hex
         };
         let (shared, own, config) = (store(b"shared"), store(b"own"), store(b"config"));
@@ -680,7 +707,6 @@ mod tests {
             let hex =
                 store(&serde_json::to_vec(&json!({"layers": layers, "config": config})).unwrap());
             pull(&data, &format!("busybox@sha256:{hex}")).unwrap(); // here: names it
-            fs::write(data.join("images").join(format!("{hex}.{FLATTENED}")), b"").unwrap();
             hex
         };
         let (gone, kept) = (manifest(&[&shared, &own]), manifest(&[&shared]));
@@ -689,13 +715,15 @@ mod tests {
         for hex in [&gone, &own] {
             assert!(!blob(&data, hex).exists());
         }
+        assert!(!converted(&data, &own).exists());
+        assert!(converted(&data, &shared).exists());
         assert!(complete(&data, &kept).unwrap());
         assert_eq!(resolve(&data, &pinned(&gone)).unwrap(), None);
         assert_eq!(resolve(&data, &pinned(&kept)).unwrap(), Some(kept.clone()));
-        assert!(!data.join("images").join(format!("{gone}.{FLATTENED}")).exists());
         remove(&data, &kept, false).unwrap();
-        assert!(!data.join("images").join(format!("{kept}.{FLATTENED}")).exists());
-        assert!(blob(&data, &kept).exists());
+        assert!(!converted(&data, &shared).exists());
+        assert!(blob(&data, &shared).exists());
+        assert_eq!(resolve(&data, &pinned(&kept)).unwrap(), Some(kept.clone()));
         // A pull that found a layer here which is then evicted fetches again.
         fs::remove_file(blob(&data, &shared)).unwrap();
         assert!(!complete(&data, &kept).unwrap());

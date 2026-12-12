@@ -1,6 +1,6 @@
-//! Flatten an image pulled into the store (see `store`):
-//! apply its layers in order, honoring whiteouts. Runs on the host, once per
-//! image; the VMM itself never parses images.
+//! Convert an image's layers, pulled into the store (see `store`), to our
+//! format, one at a time, whiteouts kept for the kernel to merge them by.
+//! Runs on the host, once per layer; the VMM itself never parses images.
 
 use crate::store;
 use kernook_image::{Builder, Kind, Node};
@@ -16,31 +16,34 @@ const ETC: [(&str, &[u8]); 2] = [
     ("etc/resolv.conf", b"nameserver 8.8.8.8\nnameserver 8.8.4.4\n"),
 ];
 
-/// Write `out` the image whose manifest has digest sha256:`manifest`, in the
-/// store `data` (see `store`).
-pub fn import<W: Write + Seek>(data: &Path, manifest: &str, out: W) -> Result<W, Box<dyn Error>> {
-    // The pull checked every blob's digest.
-    let blob = |hex: &str| File::open(store::blob(data, hex));
-    let manifest: Value = serde_json::from_reader(blob(manifest)?)?;
-
-    // Layers stream through: decompressed as read, file contents straight
-    // to `out`.
-    let mut tree = Builder::new(out)?;
-    for layer in manifest["layers"].as_array().unwrap() {
-        let media_type = layer["mediaType"].as_str().unwrap_or("");
-        // OCI's and Docker's names for the same thing.
-        if !media_type.ends_with("tar+gzip") && !media_type.ends_with("tar.gzip") {
-            return Err(format!("unsupported layer type {media_type}").into());
-        }
-        let hex = store::sha256_hex(layer["digest"].as_str().unwrap()).unwrap();
-        tree.new_layer();
-        apply_layer(&mut tree, flate2::read::GzDecoder::new(blob(hex)?))?;
+/// Write `out` the layer `descriptor` (a manifest's) names, in the store
+/// `data` (see `store`): decompressed as read, file contents straight to
+/// `out`.
+pub fn layer<W: Write + Seek>(
+    data: &Path,
+    descriptor: &Value,
+    out: W,
+) -> Result<W, Box<dyn Error>> {
+    let media_type = descriptor["mediaType"].as_str().unwrap_or("");
+    // OCI's and Docker's names for the same thing.
+    if !media_type.ends_with("tar+gzip") && !media_type.ends_with("tar.gzip") {
+        return Err(format!("unsupported layer type {media_type}").into());
     }
-    // As docker writes them into every container, whatever the image has
-    // (ubuntu's are empty, busybox has neither): localhost resolves
-    // (loopback is the guest's), and names go to docker's fallback
-    // resolvers, Google's, which are public, so the VMM's policy needs no
-    // exception for them.
+    // The pull checked every blob's digest.
+    let hex = store::sha256_hex(descriptor["digest"].as_str().unwrap()).unwrap();
+    let mut tree = Builder::new(out)?;
+    apply_layer(&mut tree, flate2::read::GzDecoder::new(File::open(store::blob(data, hex))?))?;
+    Ok(tree.finish()?)
+}
+
+/// Write `out` the layer every image gets on top: docker's /etc/hosts and
+/// /etc/resolv.conf, as docker writes them into every container, whatever
+/// the image has (ubuntu's are empty, busybox has neither): localhost
+/// resolves (loopback is the guest's), and names go to docker's fallback
+/// resolvers, Google's, which are public, so the VMM's policy needs no
+/// exception for them.
+pub fn etc<W: Write + Seek>(out: W) -> Result<W, Box<dyn Error>> {
+    let mut tree = Builder::new(out)?;
     for (path, data) in ETC {
         let kind = tree.file(data)?;
         tree.insert(path, Node::new(kind, 0o644));
@@ -78,11 +81,14 @@ fn apply_layer<W: Write + Seek>(
             tar::EntryType::Directory => Kind::Dir,
             tar::EntryType::Symlink => Kind::Symlink(link),
             tar::EntryType::Link => {
-                // A hard link: a copy of the target, which an earlier entry
-                // (possibly in this layer) created.
+                // A hard link: the same file as its target, which an earlier
+                // entry of this layer created. One to a lower layer's file
+                // isn't supported (docker writes none: its layers' links are
+                // within the layer).
                 let target = String::from_utf8(link)?;
-                let node = tree.get(&target).ok_or(format!("hard link to missing {target}"))?;
-                tree.insert(&path, node.clone());
+                let missing = || format!("hard link to {target}, not in its layer");
+                let node = tree.get(&target).filter(|n| !matches!(n.kind, Kind::Whiteout));
+                tree.insert(&path, node.ok_or_else(missing)?.clone());
                 continue;
             }
             _ => continue, // devices and FIFOs: the kernel provides /dev
@@ -93,17 +99,20 @@ fn apply_layer<W: Write + Seek>(
             uid: uid as u32,
             gid: gid as u32,
             mtime: mtime as i64,
+            flags: 0,
         };
         tree.insert(&path, node);
     }
     Ok(())
 }
 
-/// Import two-layer images built here, and read the result back.
+/// Convert images built here, and read them back merged, as the kernel
+/// merges them (`kernook_image::merge`).
 #[cfg(test)]
 mod tests {
-    use super::import;
-    use kernook_image::{Image, S_IFLNK, S_IFMT};
+    use super::{etc, layer};
+    use kernook_image::{Image, Merged, S_IFLNK, S_IFMT, merge, root};
+    use serde_json::Value;
     use std::fs;
     use std::io::{Cursor, Write};
     use std::path::{Path, PathBuf};
@@ -177,26 +186,53 @@ mod tests {
         blob(dir, manifest.as_bytes())
     }
 
-    /// The image of `layers` (gzip tar layers, bottom first), or the error.
-    fn build(name: &str, media_type: &str, layers: &[Vec<u8>]) -> Result<Vec<u8>, String> {
+    /// Our layers of an image of `layers` (gzip tar layers, bottom first),
+    /// then the /etc one, or the error.
+    fn build(name: &str, media_type: &str, layers: &[Vec<u8>]) -> Result<View, String> {
         let dir = scratch(name);
         let manifest = layout(&dir, media_type, layers);
-        let image = import(&dir, &manifest, Cursor::new(Vec::new()));
+        let manifest: Value =
+            serde_json::from_slice(&fs::read(crate::store::blob(&dir, &manifest)).unwrap())
+                .unwrap();
+        let converted: Result<Vec<Vec<u8>>, _> = (manifest["layers"].as_array().unwrap().iter())
+            .map(|d| layer(&dir, d, Cursor::new(Vec::new())).map(Cursor::into_inner))
+            .chain([etc(Cursor::new(Vec::new())).map(Cursor::into_inner)])
+            .collect();
         fs::remove_dir_all(&dir).unwrap();
-        image.map(Cursor::into_inner).map_err(|e| e.to_string())
+        converted.map(View).map_err(|e| e.to_string())
     }
 
-    fn names(img: &Image, path: &[&str]) -> Vec<String> {
-        let mut dir = img.root();
-        for c in path {
-            dir = img.child(&dir, c.as_bytes()).unwrap();
+    /// An image's layers, as the kernel sees them.
+    struct View(Vec<Vec<u8>>);
+
+    impl View {
+        fn layers(&self) -> Vec<Image<'_>> {
+            self.0.iter().map(|l| Image::new(l)).collect()
         }
-        img.children(&dir).map(|e| String::from_utf8(img.name(&e).to_vec()).unwrap()).collect()
+
+        fn lookup(&self, path: &[&str]) -> Merged {
+            let layers = self.layers();
+            let mut node = root(&layers);
+            for c in path {
+                node = merge(&layers, &node.sources).remove(c.as_bytes()).unwrap();
+            }
+            node
+        }
+
+        fn names(&self, path: &[&str]) -> Vec<String> {
+            let layers = self.layers();
+            let names = merge(&layers, &self.lookup(path).sources).into_keys();
+            names.map(|n| String::from_utf8(n.to_vec()).unwrap()).collect()
+        }
+
+        fn data(&self, path: &[&str]) -> &[u8] {
+            let m = self.lookup(path);
+            Image::new(&self.0[m.layer]).data(&m.entry)
+        }
     }
 
     #[test]
     fn layers_and_whiteouts() {
-        let dir = scratch("layers");
         let lower = tar_layer(|t| {
             file(t, "etc/passwd", b"root\n");
             file(t, "etc/gone", b"x");
@@ -212,41 +248,36 @@ mod tests {
             file(t, "opaque/new", b"y");
             file(t, "etc/passwd", b"root\nuser\n");
         });
-        let manifest = layout(&dir, GZIP, &[lower, upper]);
+        let layers = [lower, upper];
+        let img = build("layers", GZIP, &layers).unwrap();
+        let again = build("layers-again", GZIP, &layers).unwrap();
+        assert!(img.0 == again.0, "converting twice gives different layers");
+        assert_eq!(img.names(&[]), ["bin", "etc", "opaque"]);
+        assert_eq!(img.names(&["bin"]), ["big", "busybox", "ls", "sh"]);
+        assert_eq!(img.names(&["etc"]), ["hosts", "passwd", "resolv.conf"]); // and docker's
+        assert_eq!(img.names(&["opaque"]), ["new"]);
 
-        let bytes = import(&dir, &manifest, Cursor::new(Vec::new())).unwrap().into_inner();
-        let again = import(&dir, &manifest, Cursor::new(Vec::new())).unwrap().into_inner();
-        assert!(bytes == again, "importing twice gives different images");
-        let img = Image::new(&bytes);
-        assert_eq!(names(&img, &[]), ["bin", "etc", "opaque"]);
-        assert_eq!(names(&img, &["bin"]), ["big", "busybox", "ls", "sh"]);
-        assert_eq!(names(&img, &["etc"]), ["hosts", "passwd", "resolv.conf"]); // and docker's
-        assert_eq!(names(&img, &["opaque"]), ["new"]);
-
-        let etc = img.child(&img.root(), b"etc").unwrap();
-        let passwd = img.child(&etc, b"passwd").unwrap();
-        assert_eq!(img.data(&passwd), b"root\nuser\n");
-        assert_eq!((passwd.mode, passwd.mtime), (0o100644, 1000));
-        assert_eq!(passwd.parent, etc.index);
-        let bin = img.child(&img.root(), b"bin").unwrap();
-        assert_eq!(img.data(&img.child(&bin, b"sh").unwrap()), b"bb");
+        let passwd = img.lookup(&["etc", "passwd"]);
+        assert_eq!(img.data(&["etc", "passwd"]), b"root\nuser\n");
+        assert_eq!((passwd.entry.mode, passwd.entry.mtime), (0o100644, 1000));
+        assert_eq!(img.data(&["bin", "sh"]), b"bb");
         // A hard link is the same inode, with two names.
-        let (bb, sh) = (img.child(&bin, b"busybox").unwrap(), img.child(&bin, b"sh").unwrap());
+        let (bb, sh) = (img.lookup(&["bin", "busybox"]).entry, img.lookup(&["bin", "sh"]).entry);
         assert_eq!((bb.ino, bb.nlink), (sh.ino, 2));
         // Every file has pages of its own: it starts on a page boundary,
         // and zeros follow it to the next one (the guest writes it there).
-        for (dir, name) in [(&bin, &b"big"[..]), (&bin, b"sh"), (&etc, b"passwd")] {
-            let data = img.data(&img.child(dir, name).unwrap());
+        for path in [&["bin", "big"][..], &["bin", "sh"], &["etc", "passwd"]] {
+            let m = img.lookup(path);
+            let bytes = &img.0[m.layer];
+            let data = Image::new(bytes).data(&m.entry);
             let off = data.as_ptr() as usize - bytes.as_ptr() as usize;
             let end = (off + data.len()).next_multiple_of(4096);
-            assert_eq!(off % 4096, 0, "{name:?} isn't page-aligned");
-            assert!(bytes[off + data.len()..end].iter().all(|&b| b == 0), "{name:?} shares a page");
+            assert_eq!(off % 4096, 0, "{path:?} isn't page-aligned");
+            assert!(bytes[off + data.len()..end].iter().all(|&b| b == 0), "{path:?} shares a page");
         }
-        let ls = img.child(&bin, b"ls").unwrap();
+        let ls = img.lookup(&["bin", "ls"]).entry;
         assert_eq!(ls.mode & S_IFMT, S_IFLNK);
-        assert_eq!(img.data(&ls), b"busybox");
-
-        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(img.data(&["bin", "ls"]), b"busybox");
     }
 
     /// Whiteouts hide only what lower layers have (OCI image spec): an opaque
@@ -263,15 +294,14 @@ mod tests {
             file(t, "e/x", b"new");
             file(t, "e/.wh.x", b"");
         });
-        let bytes = build("lower-only", GZIP, &[lower, upper]).unwrap();
-        let img = Image::new(&bytes);
-        assert_eq!(names(&img, &["d"]), ["new"]);
-        let e = img.child(&img.root(), b"e").unwrap();
-        assert_eq!(img.data(&img.child(&e, b"x").unwrap()), b"new");
+        let img = build("lower-only", GZIP, &[lower, upper]).unwrap();
+        assert_eq!(img.names(&["d"]), ["new"]);
+        assert_eq!(img.data(&["e", "x"]), b"new");
     }
 
-    /// A whiteout of a directory removes all of it; a file can replace a
-    /// directory, and a directory a file.
+    /// A whiteout of a directory removes all of it, and a directory made
+    /// again in its place after the whiteout has none of the lower one's
+    /// entries; a file can replace a directory, and a directory a file.
     #[test]
     fn whiteout_and_type_changes() {
         let lower = tar_layer(|t| {
@@ -279,35 +309,58 @@ mod tests {
             file(t, "w/sub/b", b"b");
             file(t, "p/c", b"c");
             file(t, "q", b"q");
+            file(t, "r/old", b"old");
         });
         let upper = tar_layer(|t| {
             file(t, ".wh.w", b"");
             file(t, "p", b"a file");
             dir(t, "q");
             file(t, "q/z", b"z");
+            file(t, ".wh.r", b"");
+            file(t, "r/new", b"new");
         });
-        let bytes = build("types", GZIP, &[lower, upper]).unwrap();
-        let img = Image::new(&bytes);
-        assert_eq!(names(&img, &[]), ["etc", "p", "q"]); // etc: docker's files
-        let p = img.child(&img.root(), b"p").unwrap();
-        assert_eq!(img.data(&p), b"a file");
-        assert_eq!(names(&img, &["q"]), ["z"]);
+        let img = build("types", GZIP, &[lower, upper]).unwrap();
+        assert_eq!(img.names(&[]), ["etc", "p", "q", "r"]); // etc: docker's files
+        assert_eq!(img.data(&["p"]), b"a file");
+        assert_eq!(img.names(&["q"]), ["z"]);
+        assert_eq!(img.names(&["r"]), ["new"]);
     }
 
     /// A layer may leave out its directories' entries: they are implied, at
-    /// any depth.
+    /// any depth, and an implied directory keeps a lower layer's metadata
+    /// (a layer adding a file to /tmp leaves it 1777).
     #[test]
     fn implied_directories() {
-        let layer = tar_layer(|t| file(t, "a/b/c", b"c"));
-        let bytes = build("implied", GZIP, &[layer]).unwrap();
-        assert_eq!(names(&Image::new(&bytes), &["a", "b"]), ["c"]);
+        let lower = tar_layer(|t| {
+            let mut h = header(tar::EntryType::Directory, 0, 0o1777);
+            t.append_data(&mut h, "tmp", &[][..]).unwrap();
+            file(t, "tmp/old", b"old");
+        });
+        let upper = tar_layer(|t| {
+            file(t, "a/b/c", b"c");
+            file(t, "tmp/new", b"new");
+        });
+        let img = build("implied", GZIP, &[lower, upper]).unwrap();
+        assert_eq!(img.names(&["a", "b"]), ["c"]);
+        assert_eq!(img.names(&["tmp"]), ["new", "old"]);
+        assert_eq!(img.lookup(&["tmp"]).entry.mode, 0o41777);
     }
 
     #[test]
     fn hard_link_to_missing_target_fails() {
         let layer = tar_layer(|t| link(t, tar::EntryType::Link, "a", "nowhere"));
-        let err = build("link", GZIP, &[layer]).unwrap_err();
-        assert!(err.contains("missing nowhere"), "{err}");
+        let err = build("link", GZIP, &[layer]).err().unwrap();
+        assert!(err.contains("hard link to nowhere"), "{err}");
+    }
+
+    /// A hard link to a lower layer's file isn't supported: its conversion
+    /// fails, saying so (docker's layers have none).
+    #[test]
+    fn hard_link_across_layers_fails() {
+        let lower = tar_layer(|t| file(t, "a", b"a"));
+        let upper = tar_layer(|t| link(t, tar::EntryType::Link, "b", "a"));
+        let err = build("cross-link", GZIP, &[lower, upper]).err().unwrap();
+        assert!(err.contains("not in its layer"), "{err}");
     }
 
     /// Docker's name for a gzip tar layer, as images built with docker
@@ -317,40 +370,27 @@ mod tests {
         let docker = "application/vnd.docker.image.rootfs.diff.tar.gzip";
         let layer = tar_layer(|t| file(t, "f", b"x"));
         let img = build("docker", docker, &[layer]).unwrap();
-        let img = Image::new(&img);
-        assert!(img.child(&img.root(), b"f").is_some());
+        assert_eq!(img.data(&["f"]), b"x");
     }
 
     /// /etc/hosts and /etc/resolv.conf are docker's in every image: added
     /// where missing, and in place of the image's own.
     #[test]
     fn docker_etc_files() {
-        let read = |img: &Image, path: &[&[u8]]| {
-            let mut node = img.root();
-            for name in path {
-                node = img.child(&node, name).unwrap();
-            }
-            img.data(&node).to_vec()
-        };
         let bare = build("bare", GZIP, &[tar_layer(|t| file(t, "f", b"x"))]).unwrap();
-        let bare = Image::new(&bare);
-        assert!(read(&bare, &[b"etc", b"hosts"]).starts_with(b"127.0.0.1\tlocalhost"));
+        assert!(bare.data(&["etc", "hosts"]).starts_with(b"127.0.0.1\tlocalhost"));
         let own = tar_layer(|t| {
             dir(t, "etc");
             file(t, "etc/resolv.conf", b"nameserver 1.1.1.1\n");
         });
         let own = build("own", GZIP, &[own]).unwrap();
-        let own = Image::new(&own);
-        assert_eq!(
-            read(&own, &[b"etc", b"resolv.conf"]),
-            b"nameserver 8.8.8.8\nnameserver 8.8.4.4\n"
-        );
+        assert_eq!(own.data(&["etc", "resolv.conf"]), b"nameserver 8.8.8.8\nnameserver 8.8.4.4\n");
     }
 
     #[test]
     fn zstd_layers_unsupported() {
         let zstd = "application/vnd.oci.image.layer.v1.tar+zstd";
-        let err = build("zstd", zstd, &[tar_layer(|_| {})]).unwrap_err();
+        let err = build("zstd", zstd, &[tar_layer(|_| {})]).err().unwrap();
         assert!(err.contains("unsupported layer type"), "{err}");
     }
 
@@ -364,7 +404,7 @@ mod tests {
             h.set_cksum();
             t.append(&h, &b"x"[..]).unwrap();
         });
-        let err = build("dotdot", GZIP, &[layer]).unwrap_err();
+        let err = build("dotdot", GZIP, &[layer]).err().unwrap();
         assert!(err.contains(".."), "{err}");
     }
 }

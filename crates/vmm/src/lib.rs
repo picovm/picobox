@@ -93,11 +93,11 @@ pub enum Exit {
 pub struct Mmap {
     ptr: *mut u8,
     len: usize,
-    /// An image's file, which each VM maps again as its disk.
+    /// A layer's file, which each VM maps again into its disk.
     file: Option<File>,
 }
 
-// An image is mapped read-only, so VMs on several threads can share it.
+// A layer is mapped read-only, so VMs on several threads can share it.
 unsafe impl Send for Mmap {}
 unsafe impl Sync for Mmap {}
 
@@ -118,7 +118,7 @@ impl Mmap {
         Ok(m)
     }
 
-    /// An image file, read-only, rounded up to whole pages.
+    /// A layer's file, read-only, rounded up to whole pages.
     pub fn image(path: &Path) -> io::Result<Self> {
         let file = File::open(path)?;
         let len = file.metadata()?.len() as usize;
@@ -127,27 +127,33 @@ impl Mmap {
         Ok(m)
     }
 
-    /// A VM's disk: its own copy of `image`, then zeros, DISK_SIZE in all.
-    /// The image is mapped private, so its pages load on first touch, VMs
-    /// running it share those they only read in the host's page cache, and
-    /// the host copies one when the guest first writes it; fork copies the
-    /// disk as it does RAM. The host backs none of the rest until touched.
-    fn disk(image: &Mmap) -> io::Result<Self> {
-        if image.len > DISK_SIZE as usize {
+    /// A VM's disk: its own copy of each of `layers`, one after another,
+    /// then zeros, DISK_SIZE in all. Each layer is mapped private, so its
+    /// pages load on first touch, VMs share those they only read in the
+    /// host's page cache (any image with the layer), and the host copies
+    /// one when the guest first writes it; fork copies the disk as it does
+    /// RAM. The host backs none of the rest until touched.
+    fn disk(layers: &[Mmap]) -> io::Result<Self> {
+        let len: usize = layers.iter().map(|l| l.len).sum();
+        if len > DISK_SIZE as usize {
             return Err(io::Error::other("the image is larger than the disk"));
         }
         let prot = libc::PROT_READ | libc::PROT_WRITE;
         let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
         let disk = Self::new(DISK_SIZE as usize, prot, flags, -1)?;
-        let fd = image.file.as_ref().unwrap().as_raw_fd();
-        let at = disk.ptr.cast();
-        let flags = libc::MAP_PRIVATE | libc::MAP_FIXED;
-        if unsafe { libc::mmap(at, image.len, prot, flags, fd, 0) } == libc::MAP_FAILED {
-            return Err(io::Error::last_os_error());
+        let mut at = 0;
+        for layer in layers {
+            let fd = layer.file.as_ref().unwrap().as_raw_fd();
+            let flags = libc::MAP_PRIVATE | libc::MAP_FIXED;
+            let to = unsafe { disk.ptr.add(at) }.cast();
+            if unsafe { libc::mmap(to, layer.len, prot, flags, fd, 0) } == libc::MAP_FAILED {
+                return Err(io::Error::last_os_error());
+            }
+            at += layer.len;
         }
         // Files' new pages in 2 MiB host pages: a write of many faults once
         // for each 512.
-        let new = image.len.next_multiple_of(HUGE_PAGE_SIZE as usize);
+        let new = len.next_multiple_of(HUGE_PAGE_SIZE as usize);
         unsafe { libc::madvise(disk.ptr.add(new).cast(), disk.len - new, libc::MADV_HUGEPAGE) };
         Ok(disk)
     }
@@ -195,9 +201,14 @@ pub struct Vm {
 
 impl Vm {
     /// A fresh VM about to start `kernel` (a flat binary), which will do
-    /// `run` on the file system `image` (kernook-image format), and send
-    /// its log (`Host::log`) if `log`.
-    pub fn new(kernel: &[u8], image: &Mmap, run: &Run, log: bool) -> Result<Self, Box<dyn Error>> {
+    /// `run` on the file system of `layers` (kernook-image format, oldest
+    /// first), and send its log (`Host::log`) if `log`.
+    pub fn new(
+        kernel: &[u8],
+        layers: &[Mmap],
+        run: &Run,
+        log: bool,
+    ) -> Result<Self, Box<dyn Error>> {
         if kernel.len() > (BOOT - KERNEL_ADDR) as usize {
             return Err("the kernel overruns the boot block, which follows it".into());
         }
@@ -209,7 +220,8 @@ impl Vm {
         let mem = ram.as_mut_slice();
         mem[KERNEL_ADDR as usize..][..kernel.len()].copy_from_slice(kernel);
         let head = Boot {
-            image_len: image.len() as u64,
+            image_len: layers.iter().map(|l| l.len as u64).sum(),
+            layers: layers.len() as u32,
             boot_time_ns: run.time,
             argc: run.cmd.len() as u32,
             envc: run.env.len() as u32,
@@ -228,7 +240,7 @@ impl Vm {
         }
         mem[BOOT as usize..][..boot.len()].copy_from_slice(&boot);
 
-        let disk = Mmap::disk(image)?;
+        let disk = Mmap::disk(layers)?;
         let vm = kvm_vm(&ram, &disk)?;
         let vcpu = arch::create_vcpu(&vm, ram.as_mut_slice())?;
         Ok(Vm { vcpu, _vm: vm, ram, disk, net: Net::default(), paused: None })
@@ -403,7 +415,7 @@ mod tests {
             memory: 64 << 20,
         };
         let kernel = vec![0; (BOOT - KERNEL_ADDR) as usize + 1];
-        let err = Vm::new(&kernel, &image.unwrap(), &run, false).err().unwrap();
+        let err = Vm::new(&kernel, &[image.unwrap()], &run, false).err().unwrap();
         assert!(err.to_string().contains("boot block"), "{err}");
     }
 }
