@@ -142,7 +142,7 @@ field: boot makes its vnode and holds it for good, so its slot in
 |---|---|---|---|
 | Threads and processes (`TASKS`) | `task.rs` | each thread's registers, FPU, signals, and waits; each process's ids, handlers, space, and fds; the running thread | pid 1 at boot; a thread's waits at each try of its syscall; at exec, what exec resets; at exit, a zombie until waited for |
 | The scheduler (`SCHED`) | `sched.rs` | the run queue, the soonest deadline, the slice's start | boot; the slice's start at each look at the host channels and after each idle |
-| The waits (`WAIT`) | `wait.rs` | the waiters' lists, the wakes' count | boot |
+| The waits (`WAIT`) | `wait.rs` | the waiters' lists | boot |
 | Address spaces (`Mm`, a process's `Rc` of one) | `mm.rs` | VMAs and page tables | replaced at exec; freed by its last holder |
 | System V segments (`SEGMENTS`) | `mm.rs` | each segment's file and whether it was removed | boot; a removed one at the next shm call once unattached |
 | Fd tables (`Files`) | `fd.rs` | each fd's open file and close-on-exec, the working and root directories, the umask | close-on-exec fds at exec; dropped at exit |

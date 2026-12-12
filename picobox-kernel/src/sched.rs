@@ -133,15 +133,17 @@ fn is_switch_due(t: &Thread) -> bool {
 #[inline(never)]
 pub fn reschedule(regs: &mut Regs) {
     fire_alarms();
-    let wakes_before = wait::wakes();
     let yielded = SCHED.yielded.take();
     let slice_up = time::now() - SCHED.slice_start.get() >= SLICE;
+    // Whether a channel came ready since the yield: a thread that yielded
+    // goes on only then, or once its wait is up.
+    let mut woke = false;
     // Busy threads never let the CPU idle, so at a slice's end the awaited
     // channels (a live environment's next command, a socket's bytes) are
     // looked at, whichever threads made the slice's syscalls (a pipeline's
     // ends hand the CPU to each other), and the next thread runs.
     if slice_up {
-        poll_blocked(Some(0));
+        woke = matches!(poll_blocked(Some(0)), inet::Waited::Ready);
     }
     if current().can_run() && !yielded {
         if slice_up && let Some(i) = next_runnable() {
@@ -154,8 +156,8 @@ pub fn reschedule(regs: &mut Regs) {
             break i;
         }
         // This thread goes on if it can (woken by a ready socket, say), but
-        // a thread that yielded goes on only if something has happened since.
-        if current().can_run() && !(yielded && wait::wakes() == wakes_before) {
+        // a thread that yielded goes on only if a channel came ready since.
+        if current().can_run() && (!yielded || woke) {
             break TASKS.get().current.get();
         }
         let yielder_goes_on = idle_until_event(yielded);
@@ -164,6 +166,7 @@ pub fn reschedule(regs: &mut Regs) {
         if yielder_goes_on {
             break TASKS.get().current.get();
         }
+        woke = true; // a channel came ready (a yielder's look), or time passed
     };
     switch(regs, next);
 }

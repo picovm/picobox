@@ -21,19 +21,9 @@ struct Waiters {
         Unchecked::new([const { VecDeque::new() }; BUCKETS]),
     /// The last wait's number (`Thread.wait_id`).
     last_wait: Cell<u32> = Cell::new(0),
-    /// Bumped by anything that may unblock a thread (`wake`, but not the
-    /// `wake_some` of a futex or a vfork). `reschedule` uses it to tell
-    /// whether a yielding thread's look found something new.
-    wakes: Cell<u64> = Cell::new(0),
 }
 
 static WAIT: OneCpu<Waiters> = OneCpu(Waiters { .. });
-
-/// How many wakes there have been (`wake`). `reschedule` uses it to tell
-/// whether something happened while it looked.
-pub(crate) fn wakes() -> u64 {
-    WAIT.wakes.get()
-}
 
 /// Where a thread is in its wait. The scheduler, and whatever wakes a
 /// thread, match on it.
@@ -250,7 +240,6 @@ pub fn wait_until(deadline: Option<u64>) -> Result<()> {
 /// the threads waiting on it look again. The woken join the end of the run
 /// queue, and the waker goes on.
 pub fn wake(key: Key) {
-    WAIT.wakes.update(|n| n + 1);
     wake_some(key, u64::MAX);
 }
 
