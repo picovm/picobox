@@ -284,8 +284,9 @@ returns to it.
 A fault in a program is a signal (`signal::fault`): a page fault the memory
 map doesn't resolve is SIGSEGV with its address, `SEGV_MAPERR` for a page
 not present (a `PROT_NONE` one too: a known gap) and `SEGV_ACCERR` for one
-whose protection forbids the access; a general protection fault (`int3` too, as Chrome crashes)
-SIGSEGV with `SI_KERNEL`; a stack fault (a stack pointer not
+whose protection forbids the access; a general protection fault
+SIGSEGV with `SI_KERNEL`; `int3` (a breakpoint, as Chrome crashes)
+SIGTRAP with `SI_KERNEL`, after the instruction; a stack fault (a stack pointer not
 canonical, as a sigreturn may set it) SIGBUS with `SI_KERNEL`; a division by zero SIGFPE;
 an x87 or SSE exception the program unmasked (`feenableexcept`, or an
 MXCSR a sigreturn restores) SIGFPE with `FPE_FLTUNK` ("unknown", where

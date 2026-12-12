@@ -107,6 +107,8 @@ static mut IDT: [u64; 2 * EXCEPTIONS] = [0; 2 * EXCEPTIONS];
 /// clears IF on entry, though nothing interrupts the guest: no timer, no
 /// devices).
 const INTERRUPT_GATE: u64 = 0x8e;
+/// The same at DPL 3, for `int3` (a breakpoint), which a program may raise.
+const USER_INTERRUPT_GATE: u64 = 0xee;
 
 /// The operand of lgdt and lidt: the table's size less one, and where.
 #[repr(C, packed)]
@@ -138,11 +140,11 @@ pub fn init() {
             // Each exception's stub (exception_stubs, below).
             let h = exception_stubs as *const () as u64 + (STUB_SIZE * v) as u64;
             // A gate: handler bits 0-15, its cs, its type, handler bits
-            // 16-31; then bits 32-63. DPL 0: a program's `int n` faults.
-            IDT[2 * v] = (h & 0xffff)
-                | (KERNEL_CS << 16)
-                | (INTERRUPT_GATE << 40)
-                | (((h >> 16) & 0xffff) << 48);
+            // 16-31; then bits 32-63. DPL 0 but for int3: a program's `int n`
+            // faults.
+            let gate = if v as u64 == BREAKPOINT { USER_INTERRUPT_GATE } else { INTERRUPT_GATE };
+            IDT[2 * v] =
+                (h & 0xffff) | (KERNEL_CS << 16) | (gate << 40) | (((h >> 16) & 0xffff) << 48);
             IDT[2 * v + 1] = h >> 32;
         }
         let (gdt, idt) = (table_pointer(&raw const GDT), table_pointer(&raw const IDT));
@@ -574,6 +576,7 @@ fn canonical(rip: u64) -> u64 {
 
 const DIVIDE_ERROR: u64 = 0;
 const DEBUG: u64 = 1;
+const BREAKPOINT: u64 = 3;
 const INVALID_OPCODE: u64 = 6;
 const STACK_SEGMENT: u64 = 12;
 const GENERAL_PROTECTION: u64 = 13;
@@ -628,6 +631,7 @@ extern "C" fn handle_exception(regs: &mut Regs) {
             // for a program that unmasked one.
             X87_FPU | SIMD_FP => Some((SIGFPE, FPE_FLTUNK, regs.rip)),
             DEBUG => Some((SIGTRAP, TRAP_TRACE, regs.rip)), // the trap flag (popf, sigreturn)
+            BREAKPOINT => Some((SIGTRAP, SI_KERNEL, 0)),    // int3: Linux's code and address
             INVALID_OPCODE => {
                 // Logged: RDRAND, which Intel's KVM traps, must not pass unnoticed.
                 crate::missing!("an undefined instruction (SIGILL)");
