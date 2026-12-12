@@ -25,8 +25,8 @@ use core::slice;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::net::{
-    AF_INET, AF_INET6, AF_UNIX, AF_UNSPEC, MSG_DONTWAIT, SHUT_RD, SHUT_WR, SO_TYPE, SOCK_DGRAM,
-    SOCK_STREAM, SOL_SOCKET,
+    AF_INET, AF_INET6, AF_UNIX, AF_UNSPEC, MSG_DONTWAIT, MSG_NOSIGNAL, SHUT_RD, SHUT_WR, SO_TYPE,
+    SOCK_DGRAM, SOCK_STREAM, SOL_SOCKET,
 };
 use worldline_abi::{
     IO_BUF, IO_BUF_SIZE, NET, NET_ADDR_SIZE, NET_CLOSE, NET_CONNECT, NET_RECV, NET_SEND,
@@ -346,9 +346,12 @@ fn peer(fd: u64, flags: u64) -> Result<Peer> {
     }
 }
 
-fn send_to(peer: &Peer, bytes: &[u8], to: &[u8]) -> Result<u64> {
+fn send_to(peer: &Peer, bytes: &[u8], to: &[u8], flags: u64) -> Result<u64> {
     match peer {
-        Peer::Inet(s, nonblock) => send(s, bytes, to, *nonblock),
+        Peer::Inet(s, nonblock) if flags as u32 & MSG_NOSIGNAL != 0 => {
+            send(s, bytes, to, *nonblock)
+        }
+        Peer::Inet(s, nonblock) => crate::proc::sigpipe(send(s, bytes, to, *nonblock)),
         Peer::Pair(fd, _) => crate::file::write_from(*fd, bytes), // never waits
     }
 }
@@ -365,7 +368,7 @@ fn recv_from(peer: &Peer, out: &mut [u8]) -> Result<(u64, Vec<u8>)> {
 
 pub fn sendto(fd: u64, buf: u64, len: u64, flags: u64, addr: u64, addr_len: u64) -> Result<u64> {
     let to = user_bytes(addr, addr_len as usize);
-    send_to(&peer(fd, flags)?, user_bytes(buf, len as usize), to)
+    send_to(&peer(fd, flags)?, user_bytes(buf, len as usize), to, flags)
 }
 
 pub fn recvfrom(fd: u64, buf: u64, len: u64, flags: u64, addr: u64, addr_len: u64) -> Result<u64> {
@@ -389,14 +392,14 @@ fn iovecs(m: &[u8]) -> impl Iterator<Item = &'static mut [u8]> {
 
 /// A send from a struct msghdr `m`: its iovecs, to its address; control
 /// messages are ignored.
-fn send_msg(peer: &Peer, m: &[u8]) -> Result<u64> {
+fn send_msg(peer: &Peer, m: &[u8], flags: u64) -> Result<u64> {
     let to = user_bytes(word(m, 0), word(m, 8) as u32 as usize);
-    let bytes: Vec<u8> = iovecs(m).flat_map(|b| b.iter().copied()).collect();
-    send_to(peer, &bytes, to)
+    let bytes = iovecs(m).collect::<Vec<_>>().concat();
+    send_to(peer, &bytes, to, flags)
 }
 
 pub fn sendmsg(fd: u64, msg: u64, flags: u64) -> Result<u64> {
-    send_msg(&peer(fd, flags)?, user_bytes(msg, 56))
+    send_msg(&peer(fd, flags)?, user_bytes(msg, 56), flags)
 }
 
 /// Several sends, each a struct mmsghdr: a struct msghdr, and how much was
@@ -405,7 +408,7 @@ pub fn sendmmsg(fd: u64, msgs: u64, count: u64, flags: u64) -> Result<u64> {
     let peer = peer(fd, flags)?;
     let mut sent = 0;
     for m in user_bytes_mut(msgs, count as usize * 64).chunks_mut(64) {
-        match send_msg(&peer, m) {
+        match send_msg(&peer, m, flags) {
             Ok(n) => m[56..60].copy_from_slice(&(n as u32).to_le_bytes()),
             Err(e) if sent == 0 => return Err(e),
             Err(_) => break,

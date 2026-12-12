@@ -119,4 +119,5 @@ stops a futex wait or a sleep as for SIGCHLD; with no handler, a signal
 whose default is to end the process ends it when one of its threads next
 runs, with that signal as its wait status (SIGKILL always does), but pid
 1, which Linux spares as a namespace's init. There are no timers
-(`alarm`, `setitimer`, `timer_create`) and no SIGPIPE yet.
+(`alarm`, `setitimer`, `timer_create`) yet. A write with no reader left
+sends SIGPIPE to the writer (`files.md`).

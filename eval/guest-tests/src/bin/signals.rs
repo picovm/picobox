@@ -11,7 +11,7 @@
 #![no_std]
 #![no_main]
 
-use guest::errno::{EINTR, ESRCH};
+use guest::errno::{EINTR, EPIPE, ESRCH};
 use guest::linux::*;
 use guest::{println, syscall6};
 
@@ -278,7 +278,27 @@ fn main() -> u64 {
     let pid = child(false);
     syscall6(__NR_kill, pid, SIGTERM as u64, 0, 0, 0, 0);
     while syscall6(__NR_wait4, pid, 0, 0, 0, 0, 0) < 0 {}
-    let [_, _, status, _] = unsafe { GOT };
-    println!("SIGCHLD of a killed child: code {}, status {status}", unsafe { CODE });
+    let [_, _, killed, _] = unsafe { GOT };
+    println!("SIGCHLD of a killed child: code {}, status {killed}", unsafe { CODE });
+
+    // A write to a pipe no one reads: SIGPIPE, which ends the writer by
+    // default (`... | head`); ignored, the write is EPIPE.
+    let act = [0u64, 0, 0, 0];
+    syscall6(__NR_rt_sigaction, SIGCHLD as u64, act.as_ptr() as u64, 0, 8, 0, 0);
+    let broken = |ignore: bool| {
+        let mut fds = [0u32; 2];
+        syscall6(__NR_pipe2, fds.as_mut_ptr() as u64, 0, 0, 0, 0, 0);
+        guest::close(fds[0] as u64);
+        let pid = syscall6(__NR_clone, SIGCHLD as u64, 0, 0, 0, 0, 0);
+        if pid == 0 {
+            let act = [ignore as u64, 0, 0, 0]; // SIG_IGN or SIG_DFL
+            syscall6(__NR_rt_sigaction, SIGPIPE as u64, act.as_ptr() as u64, 0, 8, 0, 0);
+            let r = guest::write(fds[1] as u64, b"x");
+            guest::exit((-r == EPIPE as i64) as u64);
+        }
+        guest::close(fds[1] as u64);
+        status(pid as u64)
+    };
+    println!("SIGPIPE: status {:#x}, ignored {:#x}", broken(false) & 0x7f, broken(true));
     0
 }

@@ -105,7 +105,7 @@ impl Stream {
     pub fn write(&self, bytes: &[u8]) -> Result<usize> {
         let mut pipe = self.tx.as_ref().ok_or(EBADF)?.borrow_mut();
         if pipe.readers == 0 {
-            return Err(EPIPE); // no SIGPIPE yet
+            return Err(EPIPE); // and SIGPIPE: see proc::sigpipe
         }
         pipe.buf.extend(bytes);
         crate::proc::event();

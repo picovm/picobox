@@ -180,7 +180,7 @@ fn write_bytes(f: &FileRef, bytes: &[u8]) -> Result<u64> {
             drop(node);
             f.pos = (pos + bytes.len()) as u64;
         }
-        Kind::Pipe(stream) => return stream.write(bytes).map(|n| n as u64),
+        Kind::Pipe(stream) => return crate::proc::sigpipe(stream.write(bytes).map(|n| n as u64)),
         Kind::EventFd(count, _) => {
             let add = u64::from_le_bytes(bytes.get(..8).ok_or(EINVAL)?.try_into().unwrap());
             *count = count.checked_add(add).ok_or(EAGAIN)?;
@@ -188,7 +188,14 @@ fn write_bytes(f: &FileRef, bytes: &[u8]) -> Result<u64> {
         }
         Kind::Dev(Dev::Stdout) => out(STDOUT, bytes),
         Kind::Dev(Dev::Stderr) => out(STDERR, bytes),
-        Kind::Inet(s) => return crate::net::send(s, bytes, &[], f.flags & O_NONBLOCK != 0),
+        Kind::Inet(s) => {
+            return crate::proc::sigpipe(crate::net::send(
+                s,
+                bytes,
+                &[],
+                f.flags & O_NONBLOCK != 0,
+            ));
+        }
         _ => {}
     }
     Ok(bytes.len() as u64)

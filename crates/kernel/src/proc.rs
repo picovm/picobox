@@ -23,7 +23,7 @@ mod signal;
 use signal::{Actions, AltStack, sigchld};
 pub use signal::{
     deliver, fault, kill, rt_sigaction, rt_sigprocmask, rt_sigreturn, rt_sigsuspend, sigaltstack,
-    tkill,
+    sigpipe, tkill,
 };
 
 #[derive(Clone, Copy, PartialEq)]

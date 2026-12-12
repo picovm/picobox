@@ -267,6 +267,16 @@ pub(super) fn sigchld(parent: u32, child: u32, status: u32) {
     }
 }
 
+/// A write's result: EPIPE (no reader left) also sends SIGPIPE to the
+/// writing thread, as Linux does, which by default ends it (`... | head`).
+pub fn sigpipe(ret: Result<u64>) -> Result<u64> {
+    if ret == Err(EPIPE) {
+        let t = cur();
+        send(t.pid, SIGPIPE, Some(t.tid));
+    }
+    ret
+}
+
 /// kill: a signal for a process (pid > 0: process groups aren't kept, and
 /// one holding every process would take in pid 1 and the harness's shell,
 /// so a group is ESRCH). Signal 0 only checks it is there (a zombie still

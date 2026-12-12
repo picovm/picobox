@@ -40,7 +40,9 @@ pipe, as without `-t`.
 `readv` and `writev` take the buffers in turn and stop at a short
 transfer, as Linux does: a socket takes what it can, and the program
 writes the rest. Pipes have unbounded buffers, so writers never block, and writing with no
-readers left is `EPIPE` (no `SIGPIPE` yet); a read blocks while the pipe
+readers left is `EPIPE` and SIGPIPE to the writer (`proc::sigpipe`; a
+`send` with `MSG_NOSIGNAL` on an internet socket gets none, on a
+socketpair one still); a read blocks while the pipe
 is empty and has writers (or fails with `EAGAIN` with `O_NONBLOCK`, set at
 open, by `fcntl`, or by `ioctl(FIONBIO)`); `ioctl(FIONREAD)` says how
 much a read would get from a pipe (the JDK's `available()` asks), and
