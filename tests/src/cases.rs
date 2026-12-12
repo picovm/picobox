@@ -105,12 +105,13 @@ fn run(tier: &str, cases: Vec<Case>, chosen: impl Fn(&Case) -> bool) {
 /// its row of the table.
 fn run_one(case: &Case, dir: &Path) -> (bool, String) {
     let args: Vec<&str> = case.cmd.iter().map(String::as_str).collect();
+    let mapped = image(&case.reference); // pulls it, before its config is read
     let config = crate::config(&case.reference);
     let cmd = config.argv(&args, case.entrypoint.as_deref());
     let cmd: Vec<&str> = cmd.iter().map(String::as_str).collect();
     let env: Vec<&str> = config.env.iter().map(String::as_str).collect();
     let stdin = case.stdin.as_ref().map(String::as_bytes);
-    let (got, log) = vm_log(image(&case.reference), &cmd, &env, &config.cwd, stdin);
+    let (got, log) = vm_log(mapped, &cmd, &env, &config.cwd, stdin);
     let missing = crate::missing(&log);
     let passed = got == case.want;
     let file = |ext: &str| -> PathBuf { dir.join(format!("{}-{}.{ext}", case.image, case.name)) };
