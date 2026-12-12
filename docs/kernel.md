@@ -23,9 +23,9 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 | `exec.rs` | starting a program: its ELF file and first stack; `execve` | here |
 | `signal.rs` | signals | `processes.md` |
 | **Files** | depends on processes (whose fds and cwd), memory (the program's buffers), and the machine | |
-| `fs.rs` | the file tree over the image, and path lookup | `files.md` |
+| `fs.rs` | the file tree over the image, and path lookup; the syscalls that change a file's names (`mkdir`, `link`, `rename`, ...) or metadata (`chmod`, `chown`, `utimensat`), and `readlink` | `files.md` |
 | `pseudo.rs` | the kernel's own answers, with no storage behind them: the devices (`/dev`'s, named by our layer over the image's) and the random generator behind /dev/urandom, getrandom, and AT_RANDOM (Linux's random.c); `/proc`'s, every name made by the kernel at its lookup (our layer has only /proc, /proc/self, and their constant files: cpuinfo, version, net/dev and net/route, filesystems, and the mount table); and the system's, `uname` (canned bytes, `data/uname.bin`: the release strings are the abi's, `UTS_RELEASE` and `UTS_VERSION`) and `sysinfo` | `files.md` |
-| `file.rs` | files' syscalls: open files (open, read, write, seek, `getdents64`, `splice`), and a file itself, its names (`mkdir`, `link`, `rename`, ...) and metadata (`stat`, `chmod`, `statfs`, ...) | `files.md` |
+| `file.rs` | files' syscalls: open files (open, read, write, seek, `getdents64`, `splice`), and a file's metadata read (`stat`, `access`, `statfs`) | `files.md` |
 | `fd.rs` | a process's fd table and working directory, `ioctl`, `fcntl` | `files.md` |
 | `pipe.rs` | pipes, and the streams of sockets connected in the guest | `files.md` |
 | `pty.rs` | pseudo-terminals: two pipes and a line discipline (tmux) | `files.md` |

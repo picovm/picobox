@@ -1,7 +1,7 @@
 //! Files' syscalls. Open files: opening, reading and writing, seeking,
-//! a directory's entries. Then a file itself, by path or fd: its names
-//! (mkdir, mknod, symlink, link, unlink, rename, readlink), its metadata
-//! (stat, access, chmod, chown, utimensat, statfs). The fd table is in fd.rs.
+//! a directory's entries. Then a file's metadata, by path or fd (stat,
+//! access, statfs). The syscalls that change a file's names or metadata
+//! are in fs.rs, beside the tree; the fd table is in fd.rs.
 //!
 //! An open file's operations (`OpenFile`'s read_at, write_at, ready,
 //! unread, room) each match once on its `Target`, and what each does is
@@ -18,12 +18,9 @@
 //!   forms, `lseek`, the truncates, `splice`.
 //! - Directory entries: `getdents64`.
 //! - Metadata: `stat` and its kin, `statfs`, `faccessat`.
-//! - Names: `readlinkat`, `mkdirat`, `mknodat`, `symlinkat`, `linkat`,
-//!   `unlinkat`, `renameat2`.
-//! - Changing metadata: `chmod`, `chown`, and the times.
 
 use crate::fd::{self, install};
-use crate::fs::{self, Body, Found, InodeRef, Pages, Walk, path_at};
+use crate::fs::{self, Body, Found, InodeRef, Pages, path_at};
 use crate::pipe::PipeEnd;
 use crate::poll::{Epoll, EventFd};
 use crate::process::{self, files};
@@ -791,204 +788,4 @@ fn stat_of(inode: &InodeRef) -> stat {
         }
     }
     st
-}
-
-// ## Names
-
-pub fn readlinkat(dirfd: u64, path: u64, buf: u64, len: u64) -> Result<u64> {
-    let name = user::path(path)?;
-    // A trailing slash follows the link, as for any lookup (`fs::found_at`),
-    // an fd's too: to its file, no link.
-    let target = fs::found_at(dirfd, name, false)?.target().ok_or(EINVAL)?;
-    let n = target.len().min(len as usize);
-    user::bytes_mut(buf, n)?.copy_from_slice(&target[..n]);
-    Ok(n as u64)
-}
-
-pub fn mkdirat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
-    let mode = S_IFDIR | mode as u32 & 0o7777 & !files().umask;
-    walk(dirfd, path, |w| fs::create(w, mode, Body::Dir(fs::Dir::default())))?;
-    Ok(0)
-}
-
-/// A named pipe (valgrind's vgdb), or an empty regular file (Python's
-/// os.mknod).
-pub fn mknodat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
-    let mode = mode as u32;
-    // A FIFO, or an empty regular file (of type 0 too: Python's
-    // os.mknod(path) asks so).
-    let (ty, body) = match mode & S_IFMT {
-        S_IFIFO => (S_IFIFO, Body::Fifo(crate::pipe::Pipe::new())),
-        0 | S_IFREG => (S_IFREG, Body::File(fs::Pages::Upper(Vec::new()))),
-        _ => return Err(missing!(EPERM, "mknod of a device or a socket")),
-    };
-    let mode = ty | mode & 0o7777 & !files().umask;
-    walk(dirfd, path, |w| fs::create(w, mode, body))?;
-    Ok(0)
-}
-
-pub fn symlinkat(target: u64, dirfd: u64, path: u64) -> Result<u64> {
-    // An empty target is none, as on Linux.
-    let target = user::path(target)?;
-    if target.is_empty() {
-        return Err(ENOENT);
-    }
-    let link = Body::Symlink(target.to_vec().into());
-    walk(dirfd, path, |w| fs::create(w, S_IFLNK | 0o777, link))?;
-    Ok(0)
-}
-
-pub fn linkat(olddirfd: u64, old: u64, newdirfd: u64, new: u64, flags: u64) -> Result<u64> {
-    let follow = flags as u32 & AT_SYMLINK_FOLLOW != 0;
-    let inode = path_at(olddirfd, user::path(old)?, follow)?;
-    // /proc's files and objects (a pipe's end, through /proc/self/fd/N)
-    // are no file of the tree: as on Linux, another file system. Named
-    // in a directory, a pipe's write end would stay open for good.
-    if !fs::has_name(&inode) {
-        return Err(EXDEV);
-    }
-    walk(newdirfd, new, |w| fs::link(&inode, w))?;
-    Ok(0)
-}
-
-pub fn unlinkat(dirfd: u64, path: u64, flags: u64) -> Result<u64> {
-    let path = user::path(path)?;
-    let slashed = path.ends_with(b"/");
-    // Its own copy of the walk, rather than `fs::walk_to`: rm conda's
-    // 21,806 unlinks.
-    let remove = |w: Walk| {
-        if slashed {
-            no_dir(&w)?;
-        }
-        fs::remove(&w, flags as u32 & AT_REMOVEDIR != 0)
-    };
-    fs::walk_at(dirfd, path, false, remove)?;
-    Ok(0)
-}
-
-/// renameat with flags: RENAME_NOREPLACE fails on an existing target.
-pub fn renameat2(olddirfd: u64, old: u64, newdirfd: u64, new: u64, flags: u64) -> Result<u64> {
-    if flags as u32 & !RENAME_NOREPLACE != 0 {
-        return Err(missing!(EINVAL, "renameat2's flags {flags:#x}"));
-    }
-    let noreplace = flags as u32 & RENAME_NOREPLACE != 0;
-    // A trailing slash on either name asks a directory of what moves.
-    let slashed = user::path(old)?.ends_with(b"/") || user::path(new)?.ends_with(b"/");
-    let rename = |from: &Walk| {
-        if slashed {
-            no_dir(from)?;
-        }
-        walk(newdirfd, new, |to| fs::rename(from, to, noreplace))
-    };
-    walk(olddirfd, old, rename)?;
-    Ok(0)
-}
-
-/// Walk a path argument to its last name, a symlink there not followed:
-/// what a call that changes the name takes (`fs::walk_to`). Lent, not
-/// moved out of the `Result`: moved, the walk's end is copied whole.
-fn walk<T>(dirfd: u64, path: u64, last: impl FnOnce(&Walk) -> Result<T>) -> Result<T> {
-    fs::walk_to(dirfd, user::path(path)?).as_ref().map_err(|&e| e).and_then(last)
-}
-
-/// ENOTDIR for a name to change that a trailing slash asks a directory of
-/// but names something else (a link to one too, not followed), as
-/// Linux's: `unlink("file/")` would remove the file. Asked only with a
-/// slash: is_dir reads an image file's dinode.
-fn no_dir(w: &Walk) -> Result<()> {
-    let other = w.found.as_ref().is_some_and(|f| !f.is_dir());
-    if other { Err(ENOTDIR) } else { Ok(()) }
-}
-
-// ## Changing metadata
-
-/// Sets a file's modification time (the only time kept; make and tar -x
-/// count on it): `times` is two timespecs, access then modification, or
-/// NULL for now. The file must exist (busybox's touch creates it on
-/// ENOENT). A NULL path is `dirfd` itself (futimens), as an empty one
-/// with AT_EMPTY_PATH is.
-pub fn utimensat(dirfd: u64, path: u64, times: u64, flags: u64) -> Result<u64> {
-    let inode = match path {
-        0 => target_of(dirfd)?,
-        _ => target_at(dirfd, path, flags)?,
-    };
-    let (secs, nsec) = match times {
-        0 => (0, UTIME_NOW as i64),
-        _ => {
-            // The second timespec: modification.
-            let t: timespec = user::read_struct(times + size_of::<timespec>() as u64)?;
-            (t.tv_sec, t.tv_nsec)
-        }
-    };
-    let special = [UTIME_NOW, UTIME_OMIT].map(|u| u as i64).contains(&nsec);
-    if !special && !(0..SEC as i64).contains(&nsec) {
-        return Err(EINVAL);
-    }
-    let mut n = fs::change(&inode);
-    match nsec as u32 {
-        UTIME_OMIT => {}
-        UTIME_NOW => n.stat.mtime = crate::sched::realtime_ns(),
-        _ => n.stat.mtime = secs.saturating_mul(SEC as i64).saturating_add(nsec), // clamped, as Linux's
-    }
-    Ok(0)
-}
-
-/// utimes: utimensat's with timevals, at the working directory, no
-/// UTIME_* (bullseye's apt sets the time of what it fetched so).
-pub fn utimes(path: u64, times: u64) -> Result<u64> {
-    let inode = path_at(AT_FDCWD as u64, user::path(path)?, true)?;
-    let mtime = match times {
-        0 => crate::sched::realtime_ns(),
-        // The second timeval: modification. Past the address space's top
-        // it wraps, to 0 too, which is no address here, not "no times".
-        _ => {
-            let second = times.wrapping_add(size_of::<timeval>() as u64);
-            crate::sched::timeval(second)?.ok_or(EFAULT)? as i64
-        }
-    };
-    fs::change(&inode).stat.mtime = mtime;
-    Ok(0)
-}
-
-/// A symlink's mode can't change: EOPNOTSUPP, as Linux's (GNU tar -x
-/// ignores it).
-pub fn chmod(inode: &InodeRef, mode: u64) -> Result<u64> {
-    let mut n = fs::change(inode);
-    let perm = n.perm();
-    if perm.mode & S_IFMT == S_IFLNK {
-        return Err(EOPNOTSUPP);
-    }
-    n.set_perm(Perm { mode: (perm.mode & S_IFMT) | (mode as u32 & 0o7777), ..perm });
-    Ok(0)
-}
-
-/// No permission checks, as for root; -1 leaves an id as it is.
-pub fn chown(inode: &InodeRef, uid: u64, gid: u64) -> Result<u64> {
-    let mut n = fs::change(inode);
-    let mut perm = n.perm();
-    for (id, new) in [(&mut perm.uid, uid as u32), (&mut perm.gid, gid as u32)] {
-        if new != u32::MAX {
-            *id = new;
-        }
-    }
-    n.set_perm(perm);
-    Ok(0)
-}
-
-/// The file at `path` from `dirfd` under the *at flags: a symlink there
-/// followed but with AT_SYMLINK_NOFOLLOW, and with AT_EMPTY_PATH and no
-/// path, `dirfd`'s own (`target_of`).
-pub fn target_at(dirfd: u64, path: u64, flags: u64) -> Result<InodeRef> {
-    let flags = flags as u32;
-    let path = user::path(path)?;
-    if path.is_empty() && flags & AT_EMPTY_PATH != 0 {
-        return target_of(dirfd);
-    }
-    path_at(dirfd, path, flags & AT_SYMLINK_NOFOLLOW == 0)
-}
-
-/// The file `fd` is open to: its inode, or for an object one made for the
-/// call (`as_inode`).
-pub fn target_of(fd: u64) -> Result<InodeRef> {
-    Ok(as_inode(fd::file(fd)?))
 }

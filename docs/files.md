@@ -126,7 +126,7 @@ two, mkdir, mknod, symlink, link, a Unix socket's bind, a pty's
 /dev/pts/N made and removed, and `mkdir_p`) share one: `fs::walk_to`
 (from a dirfd) and `walk_from` (from a directory) return the end. None
 of them follows a symlink at the end, so its name is the path's own
-last (`fs::last_name`), and the end borrows the path; file.rs's `walk`
+last (`fs::last_name`), and the end borrows the path; fs.rs's `walk_arg`
 lends it to the call rather than moving it out of the `Result`, which
 copied it whole. A
 path with no last name to make is one Linux has there: ".", "..", and
@@ -221,12 +221,13 @@ it can).
 
 ### Pseudo files
 
-The tree is `fs.rs`; the files with no storage behind them, devices and
-`/proc`'s (Linux's pseudo file systems), `pseudo.rs`;
+The tree is `fs.rs`, with the syscalls that change a file's names
+and metadata (and `readlink`); the files with no storage behind them,
+devices and `/proc`'s (Linux's pseudo file systems), `pseudo.rs`;
 pipes, and in-guest sockets' streams, `pipe.rs`;
-open files and their syscalls, and syscalls on a file itself (its names
-and metadata), `file.rs`; and each process's file table (fds, growing
-as they open, up to its soft RLIMIT_NOFILE, else `EMFILE` (`dup2` to
+open files and their syscalls, and stat, access, and statfs, `file.rs`;
+and each process's file table (fds, growing as they open, up to its
+soft RLIMIT_NOFILE, else `EMFILE` (`dup2` to
 one past it `EBADF`): Docker's 1,024 at first, raised by `setrlimit` up
 to the hard 524,288, the process's own and inherited at fork;
 working directory; root, `/` until `chroot`, where
