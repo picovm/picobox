@@ -97,7 +97,7 @@ to the process that made it, so the copy makes its own KVM VM over that
 RAM and a vCPU in the original's state (`Snapshot::resume`): registers,
 segment and control registers, the `xsave` area, XCR0, and the syscall
 MSRs. They are read after one more `KVM_RUN` with
-`immediate_exit`, which completes the read's MMIO write first.
+`immediate_exit`, which completes the read's port write first.
 
 What lives outside the VM is the copy's to sort out. Host sockets stay
 the original's, since a connection can't be in two places: the copy's

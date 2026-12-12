@@ -38,7 +38,11 @@ pub fn call(op: u32, handle: u32, data: &[&[u8]]) -> (Result<usize>, &'static [u
         buf[len..len + d.len()].copy_from_slice(d);
         len += d.len();
     }
-    unsafe { phys(kernook_abi::CALL).cast::<u64>().write_volatile(len as u64) };
+    // Not `nomem`: the VMM reads the request and writes the answer.
+    unsafe {
+        core::arch::asm!("out dx, eax", in("dx") kernook_abi::CALL, in("eax") len as u32,
+            options(nostack, preserves_flags));
+    }
     let answer: Answer = kernook_abi::read_head(buf);
     time::catch_up_boot_time(answer.time);
     let result = match answer.result {

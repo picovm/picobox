@@ -68,7 +68,7 @@ nothing else is runnable, where a container waits it out.
 | | Containers (runc, crun) | gVisor | Firecracker, Kata | rr, Hermit, DetTrace | Kernook |
 |---|---|---|---|---|---|
 | Kernel the program sees | the host's Linux | the Sentry (Go), in user space | a full Linux guest | the host's Linux, intercepted | ours, in a VM |
-| Boundary | the host kernel's syscalls | Sentry + seccomp | a VMM with virtio devices | none (a debugger, a test tool) | 1 MMIO register, synchronous requests |
+| Boundary | the host kernel's syscalls | Sentry + seccomp | a VMM with virtio devices | none (a debugger, a test tool) | 1 I/O port, synchronous requests |
 | Deterministic | no | no | no | yes (by intercepting, at a cost) | yes, by construction |
 | Record and replay | no | no | no | rr: yes, for debugging | yes: inputs only, offline |
 | Branch a live environment | no (CRIU checkpoints) | checkpoint/restore | restore from a snapshot | no | yes, in milliseconds |

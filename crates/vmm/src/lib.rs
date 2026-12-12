@@ -213,8 +213,8 @@ impl Vm {
             return Err("the kernel overruns the boot block, which follows it".into());
         }
         let memory = run.memory;
-        if !(64 << 20..=CALL).contains(&memory) {
-            return Err("a VM's memory is 64 MiB to 256 GiB (MMIO is above)".into());
+        if !(64 << 20..=DISK).contains(&memory) {
+            return Err("a VM's memory is 64 MiB to 384 GiB (the disk is above)".into());
         }
         let mut ram = Mmap::anon(memory as usize)?;
         let mem = ram.as_mut_slice();
@@ -278,8 +278,8 @@ impl Vm {
         }
         loop {
             match self.vcpu.run()? {
-                VcpuExit::MmioWrite(CALL, data) => {
-                    let len = u64::from_le_bytes(data.try_into().unwrap()) as usize;
+                VcpuExit::IoOut(CALL, data) => {
+                    let len = u32::from_le_bytes(data.try_into().unwrap()) as usize;
                     let buf = &mut self.ram.as_mut_slice()[IO_BUF as usize..][..IO_BUF_SIZE];
                     let Request { op, handle } = read_head(buf);
                     let data = &buf[REQUEST_HEAD..len];

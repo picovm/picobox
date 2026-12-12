@@ -178,7 +178,7 @@ carry on without them. Without `--log` the kernel doesn't send it at all.
 
 Our own small kernel, not Linux, runs in a KVM VM behind a VMM that is the
 security boundary; everything that crosses to the host (output, stdin,
-the network at the socket level) crosses one MMIO register, and that is
+the network at the socket level) crosses one register (an I/O port), and that is
 what a journal records. An image is mapped in place as each VM's disk,
 so all state is guest RAM and a branch is the host's copy-on-write `fork`.
 Threads switch only at syscalls and time is virtual. `docs/design.md`

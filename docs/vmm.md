@@ -35,10 +35,14 @@ At run time the guest writes output, kernel messages, and its exit, reads
 stdin (with `nook run -i`, and in a live environment, where stdin carries
 the commands), uses the network, and gives freed memory back.
 
-That is the VMM's whole interface: one MMIO register, `CALL`
+That is the VMM's whole interface: one register, the I/O port `CALL`
 (`crates/abi`). The guest puts a request in `IO_BUF` (64 KiB of guest
-RAM) and writes its length to `CALL`: one VM exit, and when the write
-completes, the answer is in `IO_BUF`. Every call is synchronous, so
+RAM) and writes its length to `CALL` (`out`): one VM exit, and when the
+write completes, the answer is in `IO_BUF`. A port, not an MMIO address:
+KVM hands a port write to the VMM from the exit's own information, where
+an MMIO write is a fault whose instruction it decodes and emulates first,
+so a call costs about 2.3 µs (a fifth) less on a Haswell host
+(the measurements). Every call is synchronous, so
 what comes from outside arrives only when the guest asked for it, at a
 point a replay repeats. A request is an op, a handle, and the op's data;
 an answer is a result (or -errno), the host's time (only input carries
@@ -53,7 +57,7 @@ doc, their one home):
 | `RELEASE` | free frames the host may take back: their addresses (see `memory.md`) |
 | `EXIT` | the VM is done: the handle is the program's exit code, or `EXIT_PANIC` if the kernel panicked (after logging why; `nook` then exits 255) |
 
-Any other exit (another address, port I/O, a read) ends the VM with an
+Any other exit (another port, MMIO, a read) ends the VM with an
 error. The kernel is ours, built with the VMM, so its requests aren't
 checked: it sends no other op, and a malformed request would panic the
 VMM (bounds checks keep it safe); what its programs choose (a socket's
@@ -117,7 +121,7 @@ the guest gets it, as it would have: slower, and the same every run.
 
 ## Memory map and boot
 
-Guest physical memory (`crates/abi`) is RAM at 0, MMIO at 256 GiB, and
+Guest physical memory (`crates/abi`) is RAM at 0 and
 the disk at 384 GiB, out of RAM's way. RAM is 2 GiB, of which the host
 allocates only what is touched. Files
 aren't in RAM, so ruff's build, which outgrew 4 GiB, fits in 2 (not 1). The kernel's frame lists
@@ -142,7 +146,7 @@ disk alone would cost 20 ms a start and 70 MB a VM.
 
 The VMM (`arch.rs`) writes boot page tables at `PAGE_TABLES` that map
 the kernel's 1 GiB at `KERNEL_VIRT` (the top 2 GiB of the address space)
-and the first 512 GiB of physical memory (RAM, MMIO, the disk) at
+and the first 512 GiB of physical memory (RAM and the disk) at
 `DIRECT_MAP`, in 1 GiB pages, global (`CR4.PGE`), so the TLB keeps them
 when the kernel switches between processes' page tables (what that saves:
 the measurements), and

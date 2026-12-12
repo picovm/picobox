@@ -11,9 +11,6 @@
 //!   0x001c_0000    IO_BUF: what crosses the boundary, IO_BUF_SIZE bytes
 //!   0x0020_0000    HEAP_START: the rest, the kernel's to lay out
 //!                  (docs/memory.md)
-//! 0x40_0000_0000  CALL: the one register. Writing the length (u64) of a
-//!                 request in IO_BUF asks the VMM for it; when the write
-//!                 completes, the answer is in IO_BUF
 //! 0x60_0000_0000  DISK: the image's layers (kernook-image), one after
 //!                 another, then
 //!                 room for files' new pages, DISK_SIZE bytes in all; the
@@ -122,9 +119,11 @@ pub struct Boot {
 pub const IO_BUF: u64 = 0x1c_0000;
 pub const IO_BUF_SIZE: usize = 64 << 10;
 
-/// The register and the disk sit far above RAM (256 and 384 GiB),
-/// within the kernel's 512 GiB direct map, so RAM can grow.
-pub const CALL: u64 = 0x40_0000_0000;
+/// The one register, an I/O port. Writing the length (u32, `out`) of a
+/// request in IO_BUF asks the VMM for it; when the write completes, the
+/// answer is in IO_BUF. A port, not MMIO: KVM hands a port write over
+/// without decoding the instruction, a fifth of a call less (the measurements).
+pub const CALL: u16 = 0x10;
 
 pub const NET_SOCKET: u32 = 1;
 pub const NET_CONNECT: u32 = 2;
@@ -205,6 +204,8 @@ pub fn socket_addr(sa: &[u8]) -> Option<SocketAddr> {
     Some(SocketAddr::new(ip, port))
 }
 
+/// Far above RAM (384 GiB), within the kernel's 512 GiB direct map, so
+/// RAM can grow.
 pub const DISK: u64 = 0x60_0000_0000;
 /// To the end of the 512 GiB the kernel's direct map covers.
 pub const DISK_SIZE: u64 = 128 << 30;
