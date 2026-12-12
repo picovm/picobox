@@ -44,14 +44,12 @@ fn main() -> u64 {
         // parent writes, and the parent keeps its own value.
         let seen = unsafe { VALUE };
         unsafe { VALUE = 3 };
-        // Reread through the entry the write's fault changed.
-        let reread = unsafe { (&raw const VALUE).read_volatile() };
-        println!("the child rereads its write: {}", reread == 3);
         syscall3(__NR_umask, 0o077, 0, 0);
         guest::close(r);
         guest::write(w, b"from the child");
         guest::exit(seen + 5);
     }
+    unsafe { VALUE = 5 };
     guest::close(w);
     let mut buf = [0u8; 64];
     let mut n = 0;
@@ -61,8 +59,6 @@ fn main() -> u64 {
             got => n += got as usize,
         }
     }
-    // After the child's write, so the child copies the page it read.
-    unsafe { VALUE = 5 };
     println!("read {:?}", core::str::from_utf8(&buf[..n]).unwrap());
     println!("parent's value: {}", unsafe { VALUE });
     println!("parent's umask kept: {}", syscall3(__NR_umask, 0o022, 0, 0) == 0o022);

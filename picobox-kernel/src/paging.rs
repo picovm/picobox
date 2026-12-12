@@ -131,13 +131,19 @@ pub fn mapped(e: u64) -> Option<u64> {
     (e != 0).then_some(e & ADDR_MASK)
 }
 
-/// Map `frame` with `prot` in `e`, the entry of a page fault's page, with
-/// no flush: the fault dropped the TLB's entry for it (Intel's and AMD's
-/// manuals), and the entry it replaces was read-only, the fault a write,
-/// so a translation cached again meanwhile only faults the retried write
-/// once more. `map_around`'s other entries were empty.
-pub fn set_entry(e: &mut u64, frame: u64, prot: u32) {
-    *e = frame | pte_flags(prot);
+/// Map `frame` with `prot` in `e`, the entry of `addr`.
+pub fn set_entry(e: &mut u64, addr: u64, frame: u64, prot: u32) {
+    let old = core::mem::replace(e, frame | pte_flags(prot));
+    // The TLB holds only what was mapped.
+    if old & PRESENT != 0 {
+        flush(addr);
+    }
+}
+
+/// Unmap `e`, the entry of `addr`.
+pub fn clear_entry(e: &mut u64, addr: u64) {
+    *e = 0;
+    flush(addr);
 }
 
 /// Set `addr`'s entry in `pml4` to `value`, and drop the TLB's old one

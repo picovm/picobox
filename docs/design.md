@@ -172,6 +172,10 @@ interception.
   frames are allocated in a fixed order. So a secret made inside a guest
   (a key, a token, a password) is predictable to whoever knows the
   image and the run's inputs; secrets a guest needs come in from the host.
+  A page fault that replaces a present entry flushes it from the TLB,
+  though the fault dropped it already: the CPU may cache the old
+  translation again meanwhile, and the retried access would fault once
+  more on some runs and not others.
 - **Inputs are explicit.** Everything nondeterministic enters through
   the VMM, in the calls' responses: stdin, the network's bytes and
   readiness, and the host's time. Only one call waits (POLL), for time
