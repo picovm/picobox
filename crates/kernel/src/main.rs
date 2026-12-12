@@ -283,7 +283,8 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             // flock is always granted (one environment, few contenders),
             // there is nothing to persist, advice is only advice, and root
             // has every capability already.
-            __NR_flock | __NR_fsync | __NR_fdatasync | __NR_fadvise64 | __NR_capset => Ok(0),
+            __NR_flock | __NR_fsync | __NR_fdatasync | __NR_msync | __NR_fadvise64
+            | __NR_capset => Ok(0),
             // PTRACE_TRACEME succeeds, as there is no tracer: anti-debugging
             // checks read its failure as a debugger. Tracing another process
             // isn't supported.

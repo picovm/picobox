@@ -46,7 +46,7 @@ or else:
   capabilities, `prctl`'s settings accepted (EINVAL for an option not
   there), `getcpu` CPU 0, node 0 (without it the JVM calls the vsyscall
   page, which isn't mapped);
-- a no-op: `fsync`, `fadvise64`;
+- a no-op: `fsync`, `msync`, `fadvise64`;
 - the error Linux would give in our situation, when programs cope with
   it: `rseq`; `socket` without the network; the `*xattr` calls, as on a
   file system without extended attributes.

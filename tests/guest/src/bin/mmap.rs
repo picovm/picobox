@@ -196,6 +196,10 @@ fn main() -> u64 {
     let mut back = [0u64; 3];
     guest::syscall4(__NR_pread64, fd, back.as_mut_ptr() as u64, 24, 0);
     guest::println!("read while mapped: {back:?}");
+    // Python's mmap.flush: astropy's FITS tests fail on its warning if it
+    // can't.
+    let msync = guest::syscall3(__NR_msync, mine as u64, 4096, MS_SYNC as u64);
+    guest::println!("msync: {msync}");
     guest::syscall3(__NR_munmap, mine as u64, 4096, 0);
     let mut back = [0u64; 3];
     guest::syscall4(__NR_pread64, fd, back.as_mut_ptr() as u64, 24, 0);
