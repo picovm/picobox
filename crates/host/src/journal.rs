@@ -173,6 +173,19 @@ pub fn parse(journal: &[u8]) -> Result<(Header, &[u8]), Box<dyn Error>> {
     Ok((header, records))
 }
 
+/// Whether a journal's records (after its header) end with its end, `E`:
+/// a run killed has none, and may have its last record cut short.
+pub fn complete(mut records: &[u8]) -> bool {
+    while let Ok(tag) = take(&mut records, 1) {
+        match tag {
+            b"E" => return true,
+            b"R" if field(&mut records).is_err() => return false,
+            _ => {} // a `C`, or an `R` read
+        }
+    }
+    false
+}
+
 /// The next `n` bytes of `records`.
 fn take<'a>(records: &mut &'a [u8], n: usize) -> io::Result<&'a [u8]> {
     if records.len() < n {
@@ -447,6 +460,18 @@ mod tests {
         let mut paused = Replay::new(Fake::default(), records).until(1);
         let err = paused.call(&mut Net::default(), &request(WAIT, 0), &mut [0; 16]).unwrap_err();
         assert!(err.to_string().ends_with("another call at a step"), "{err}");
+    }
+
+    /// A journal killed before its end, or while it wrote its last
+    /// record, is not complete.
+    #[test]
+    fn a_journal_is_complete_at_its_end() {
+        let journal = record(true);
+        assert!(complete(parse(&journal).unwrap().1));
+        // The end's 9 bytes, then 3 of the last record's 5.
+        for cut in [9, 12] {
+            assert!(!complete(parse(&journal[..journal.len() - cut]).unwrap().1));
+        }
     }
 
     #[test]
