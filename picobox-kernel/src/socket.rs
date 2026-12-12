@@ -66,16 +66,21 @@ enum Link {
     /// loopback, whose connections `accept` takes once the queue is empty
     /// (none: an environment started with `--no-publish`, the host's port
     /// taken, or a branch of a restored or replayed snapshot lost it).
+    /// `cred`, the listening process's, is what a connection's client
+    /// reads by SO_PEERCRED.
     Listening {
         queue: VecDeque<SocketRef>,
         connections: u64,
         backlog: usize,
         host: Option<HostChannel>,
+        cred: ucred,
     },
-    /// A stream connected inside the guest (below), to `peer`; or a route
-    /// netlink socket (`peer` `Addr::Netlink`), whose answers (`route`) wait
-    /// in a pipe of its own, each request's one message.
-    Connected { ends: PipeEnd, peer: Addr },
+    /// A stream connected inside the guest (below), to `peer`, whose
+    /// process's credentials as it connected or listened are `cred`
+    /// (SO_PEERCRED); or a route netlink socket (`peer` `Addr::Netlink`),
+    /// whose answers (`route`) wait in a pipe of its own, each request's
+    /// one message.
+    Connected { ends: PipeEnd, peer: Addr, cred: ucred },
     /// A Unix datagram socket: its pipe its own queue of datagrams, which a
     /// send puts in the one bound at its address (`unix_datagram`), or at
     /// the `peer` it connected to; its write half only says whether it may
@@ -147,7 +152,8 @@ pub fn socket(domain: u64, type_and_flags: u64, protocol: u64) -> Result<u64> {
         }
         (AF_NETLINK, SOCK_RAW | SOCK_DGRAM) if protocol as u32 == NETLINK_ROUTE => {
             let pipe = Pipe::packets();
-            Link::Connected { ends: PipeEnd::open(Some(&pipe), Some(&pipe)), peer: Addr::Netlink }
+            let ends = PipeEnd::open(Some(&pipe), Some(&pipe));
+            Link::Connected { ends, peer: Addr::Netlink, cred: crate::process::ucred() }
         }
         // Raw sockets, other internet protocols, netlink, other families.
         _ => {
@@ -236,7 +242,8 @@ pub fn listen(fd: u64, backlog: u64) -> Result<u64> {
         Some(Addr::Inet(at)) => net::listen(at.port())?,
         _ => None,
     };
-    s.link = Link::Listening { queue: VecDeque::new(), connections: 0, backlog: most, host };
+    let cred = crate::process::ucred();
+    s.link = Link::Listening { queue: VecDeque::new(), connections: 0, backlog: most, host, cred };
     Ok(0)
 }
 
@@ -441,9 +448,13 @@ pub fn getsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<
             Link::Host(host @ Dialed::Connecting(..)) => host.connected().err().unwrap_or(0),
             _ => 0,
         }),
-        // The peer's credentials: the caller's own, one user's sandbox's
-        // (dbus-daemon reads the client's pid and uid by it).
-        (SOL_SOCKET, SO_PEERCRED) => ucred_bytes(crate::process::ucred()),
+        // The peer's credentials (dbus-daemon reads its client's pid and
+        // uid by them); a socket not connected inside the guest, the
+        // caller's own.
+        (SOL_SOCKET, SO_PEERCRED) => ucred_bytes(match &s.link {
+            Link::Connected { cred, .. } => *cred,
+            _ => crate::process::ucred(),
+        }),
         (SOL_SOCKET, SO_TYPE) => int(s.ty),
         (SOL_SOCKET, SO_SNDBUF) => int(set.unwrap_or(pipe::CAPACITY as u32)),
         // None: sshd reads the connection's IP options and refuses any it
@@ -532,7 +543,7 @@ pub fn send(
         }
         // A request's answer, into the socket's own pipe; files passed go
         // nowhere.
-        Link::Connected { ends, peer: Addr::Netlink } => {
+        Link::Connected { ends, peer: Addr::Netlink, .. } => {
             // A bound on the heap: an error's answer echoes the request.
             // Linux's limit is its send buffer's, 208 KiB, and no request
             // is near.
@@ -571,8 +582,8 @@ pub fn recv(socket: &SocketRef, out: &mut [u8], nonblock: bool, flags: u32) -> R
     let passcred = s.options.get(&(SOL_SOCKET, SO_PASSCRED)).is_some_and(|&on| on != 0);
     let (ends, from) = match &mut s.link {
         // An unnamed sender's address is empty, as Linux gives it.
-        Link::Connected { ends, peer } if *peer == Addr::Unnamed => (ends, Vec::new()),
-        Link::Connected { ends, peer } => (ends, peer.bytes()),
+        Link::Connected { ends, peer, .. } if *peer == Addr::Unnamed => (ends, Vec::new()),
+        Link::Connected { ends, peer, .. } => (ends, peer.bytes()),
         // A datagram's sender is not kept: unnamed too.
         Link::Datagram { ends, .. } => (ends, Vec::new()),
         Link::Host(host) => return host.recv(out, nonblock, flags & MSG_PEEK != 0, 0),
@@ -832,7 +843,9 @@ fn connect_inside(
 ) -> Result<()> {
     let mut guard = listener.borrow_mut();
     let l = &mut *guard;
-    let Link::Listening { queue, connections, backlog, .. } = &mut l.link else { unreachable!() };
+    let Link::Listening { queue, connections, backlog, cred, .. } = &mut l.link else {
+        unreachable!()
+    };
     let bounded = s.family == AF_UNIX || !nonblock;
     if bounded && queue.len() > *backlog {
         sched::wait_on(sched::Key::PipeRoom(l.ino));
@@ -853,13 +866,14 @@ fn connect_inside(
     let (to_server, to_client) = (pipe(), pipe());
     let server_ends = PipeEnd::open(Some(&to_server), Some(&to_client));
     let client_address = s.local.clone().unwrap_or(Addr::Unnamed);
-    let server_state = Link::Connected { ends: server_ends, peer: client_address };
+    let client = crate::process::ucred();
+    let server_state = Link::Connected { ends: server_ends, peer: client_address, cred: client };
     let mut server = Socket::new(s.ty, s.family, server_state, crate::file::object_ino());
     server.local = l.local.clone();
     queue.push_back(Rc::new(RefCell::new(server)));
     *connections += 1;
     let client_ends = PipeEnd::open(Some(&to_client), Some(&to_server));
-    s.link = Link::Connected { ends: client_ends, peer };
+    s.link = Link::Connected { ends: client_ends, peer, cred: *cred };
     sched::wake(sched::Key::Object(l.ino));
     Ok(())
 }
@@ -871,7 +885,7 @@ fn pair(ty: u32) -> [Socket; 2] {
     let (a, b) = (pipe(), pipe());
     [(&a, &b), (&b, &a)].map(|(rx, tx)| {
         let ends = PipeEnd::open(Some(rx), Some(tx));
-        let link = Link::Connected { ends, peer: Addr::Unnamed };
+        let link = Link::Connected { ends, peer: Addr::Unnamed, cred: crate::process::ucred() };
         Socket::new(ty, AF_UNIX, link, crate::file::object_ino())
     })
 }

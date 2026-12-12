@@ -213,6 +213,9 @@ type, `SO_ERROR` how a non-blocking connect went, `SO_SNDBUF` never set
 as a connection's room (64 KiB, a pipe's: Thunderbird's IPC aborts on 0),
 `IP_OPTIONS` as none (no bytes: sshd refuses a connection whose options
 it reads, zeros too),
+`SO_PEERCRED` as the peer's pid, uid, and gid as it connected (or, a
+client's, as its server listened; a socketpair's, its maker's; a socket
+not connected inside the guest, the caller's own),
 and 0 for anything else, logged as missing (even where Linux's is 0
 too, as `SO_KEEPALIVE`'s);
 `SO_PASSCRED` on a Unix socket also gives its reads the sender's
