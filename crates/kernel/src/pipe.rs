@@ -21,6 +21,11 @@ pub const CAPACITY: usize = 64 << 10;
 /// writable.
 const PIPE_BUF: usize = 4096;
 
+/// The largest blocking write that goes in whole, past CAPACITY if need
+/// be (`write`); a larger one takes what fits, so a pipe holds at most
+/// this past CAPACITY.
+const WHOLE_WRITE: usize = 1 << 20;
+
 /// The counts are of open files (shared by dup and fork) on each end,
 /// None until one has opened. A named pipe's ends open one at a time:
 /// until a writer has, a read waits rather than ending; until a reader
@@ -281,8 +286,9 @@ impl Ends {
     /// A write, passing `files` too. A writer ahead of its reader waits (or
     /// fails, if `nonblock`) once the pipe holds `CAPACITY`. Writes up to
     /// `PIPE_BUF` go in whole, a seqpacket one whatever its size; larger
-    /// ones take what fits, so poll's writable (`PIPE_BUF` free) means any
-    /// write makes progress.
+    /// ones take what fits if `nonblock` or past `WHOLE_WRITE`, so poll's
+    /// writable (`PIPE_BUF` free) means any write makes progress, and all
+    /// of it if not.
     pub fn send(&self, bytes: &[u8], files: Vec<FileRef>, nonblock: bool) -> Result<usize> {
         // No write half: a socket shut for writing (a pipe's read end
         // fails EBADF before here, by its mode).
@@ -357,7 +363,12 @@ pub fn write(tx: &PipeRef, bytes: &[u8], files: Vec<FileRef>, nonblock: bool) ->
         sched::wait_on(pipe.write_side());
         return Err(would_block(nonblock));
     }
-    let n = bytes.len().min(room);
+    // A blocking write up to WHOLE_WRITE goes in whole once there is room,
+    // past CAPACITY if need be, where Linux's puts what fits and waits for
+    // the rest: a syscall here can't wait halfway, and Wine fails on a
+    // short write to its server's pipe ("partial write").
+    let all_of_it = !nonblock && bytes.len() <= WHOLE_WRITE;
+    let n = if all_of_it { bytes.len() } else { bytes.len().min(room) };
     pipe.buf.extend(&bytes[..n]);
     if let Shape::Stream(messages) | Shape::Packets(messages) = &mut pipe.shape
         && n > 0

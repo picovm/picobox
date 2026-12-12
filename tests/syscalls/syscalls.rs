@@ -440,6 +440,15 @@ fn forty_symlinks_open_and_forty_one_are_eloop() {
     assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(0)));
 }
 
+/// A blocking pipe write past 1 MiB is short, against fixed text, not the
+/// host's (see pipecap.rs).
+#[test]
+fn a_pipe_write_past_a_mib_is_short() {
+    let out = run_in_vm(&program("pipecap"));
+    let expected = "one blocking write of 1 MiB and a byte to a pipe: 65536\n";
+    assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(0)));
+}
+
 /// rdtsc rises, with steps that vary, unlike back-to-back reads of a real
 /// TSC (so not compared with the host), and rdtscp reads the same clock, on
 /// CPU 0: see timer.rs.

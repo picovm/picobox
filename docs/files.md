@@ -315,8 +315,11 @@ one, inherited at fork and cleared by setsid; /dev/tty (5:0) opens it,
 
 A pipe (`pipe.rs`) holds 64 KiB, as Linux's (`pipe::CAPACITY`): a
 write of up to 4 KiB goes in whole or waits for room (`EAGAIN` with
-`O_NONBLOCK` or `MSG_DONTWAIT`), a larger one takes what fits;
-unbounded, a writer running ahead of its reader filled memory, and
+`O_NONBLOCK` or `MSG_DONTWAIT`), a larger one takes what fits if it may
+not block or is over 1 MiB (`pipe::WHOLE_WRITE`), and all of it, past
+the 64 KiB, if it may and there is room (a known difference from Linux: a syscall can't
+wait halfway, and Wine's client fails on a short write to its server); with no bound on what waits for room, a
+writer running ahead of its reader filled memory, and
 `yes | head` never let `head` run (the scheduler switches only when a thread
 blocks). Writing with no readers left is `EPIPE` and SIGPIPE to the
 writer (`signal::sigpipe`; a `send` with `MSG_NOSIGNAL` gets none); a
