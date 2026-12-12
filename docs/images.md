@@ -99,10 +99,12 @@ gets one more layer, ours, written once for each init (by its digest),
 over the image's: the
 kernel's /dev (null, zero, random, urandom, ptmx, and tty as character
 devices, an empty `pts`, `shm`, and the links into /proc/self/fd) and
-/proc (`cpuinfo`, `version`, `filesystems`, `net`'s `dev` and `route`, `self`'s
+/proc (`cpuinfo`, `version`, `stat`, `filesystems`, `net`'s `dev` and `route`, `self`'s
 `mounts` and `mountinfo`, and `mounts` a link to `self/mounts`; the kernel answers
 every other name there as it is looked up: `files.md`), both opaque, so
-an image's names there are hidden, as docker's mounts hide them; and
+an image's names there are hidden, as docker's mounts hide them; sysfs's
+three lists of CPUs, `/sys/devices/system/cpu/possible`, `present`,
+and `online`, beside what an image has under /sys; and
 docker's `/etc/hosts` and `/etc/resolv.conf` (`network.md`), in place of
 the image's; and our init, `/kernook-init` (`running.md`), in place of
 any of the image's, zeros after it to 16 KiB (`INIT_ROOM`), so that

@@ -206,8 +206,8 @@ or not); `.` carries its directory's inode (glibc's readdir skips inode
 `/dev/tty`, and an empty `/dev/pts` (pseudo-terminals, below), `/dev/shm`,
 where glibc keeps POSIX semaphores (Python's `multiprocessing`; joblib
 falls back to serial without it), /dev's links into /proc/self/fd, and
-/proc's constant files, `cpuinfo`, `version`, `filesystems`, and the
-mount table (below), and `net/dev` and `net/route` (`network.md`), and the
+/proc's constant files, `cpuinfo`, `version`, `stat`, `filesystems`, and the
+mount table (below), sysfs's three lists of CPUs (below), and `net/dev` and `net/route` (`network.md`), and the
 directories /proc, /proc/self, and /proc/net (the kernel answers each other name
 in them as it is looked up, below) are in the metadata, from our
 layer over every image's (`import::ours`, `images.md`), its /dev and
@@ -470,10 +470,10 @@ See `processes.md`.
 ### /proc
 
 `/proc`'s files are made by the kernel (`pseudo.rs`), not read from the
-image: but for our layer's files (`cpuinfo`, `version`, `filesystems`,
+image: but for our layer's files (`cpuinfo`, `version`, `stat`, `filesystems`,
 `net`'s two, /proc/self's `mounts` and `mountinfo`: below), each name in
 /proc, /proc/self, and /proc/<pid> is made as it is looked up, by a
-match on the name (`pseudo::lookup_proc` for /proc's processes,
+match on the name (`pseudo::lookup_proc` for /proc's meminfo and processes,
 `pseudo::pid_file` for /proc/<pid>'s), /proc/self's as /proc/<pid>'s
 for the running process, and /proc/self's listing adds to our layer's
 names there the kernel's list of its own (`pseudo::SELF_NAMES`). `/proc/self/exe` is a symlink to the running program's file, by
@@ -538,8 +538,14 @@ before it lists); `maps`, `fd`, and `task` are only the running
 process's (in /proc/self or its own /proc/<pid>). A process's arguments are kept with
 its space (`mm::Mm`'s `argv`, shared by a fork's copy). `/proc/cpuinfo` is CPU 0 and, of its flags, only
 SSE3's, `pni` (Debian's chromium launcher won't start
-without it); `/proc/version` is uname's (LibreOffice's launcher takes
-/proc for not mounted without it); both are constant, so our layer
+without it), named `Kernook virtual CPU` (xfce4-about's System tab shows it); `/proc/version` is uname's (LibreOffice's launcher takes
+/proc for not mounted without it); `/proc/stat` is Linux's lines with
+fixed values: CPU 0's and the total's times all 0, intr and ctxt 0, btime
+1767225600 (2026-01-01, the earliest boot time: `time.md`), processes 1,
+procs_running 1, procs_blocked 0 (xfce4-about's libgtop aborts without
+it; a known difference from Linux); and sysfs's lists of CPUs,
+`/sys/devices/system/cpu/possible`, `present`, and `online`, are each
+`0` (lscpu fails without possible): all are constant, so our layer
 holds them as files (`import::ETC`; version's text uname's,
 `data/uname.bin`'s release and version, as a test checks), their
 sizes their texts'. So is the mount table,
@@ -553,7 +559,13 @@ overlay and ext4 (a container's is the host's). Without
 them coreutils' df fails ("cannot read table of mounted file systems",
 mountinfo), as do util-linux's mount and findmnt (mountinfo, then
 mounts) and psutil's `disk_partitions` (filesystems, then mounts); a
-/proc/<pid> has none of them, being the kernel's alone. `/proc/self/maps`, looked
+/proc/<pid> has none of them, being the kernel's alone. `/proc/meminfo`
+is the kernel's, its text made at each lookup (`pseudo::meminfo`; /proc's
+listing names it without making it, as ps lists /proc often): Linux's lines (each name and colon padded to 16
+columns, the kB to 8) with MemTotal, MemFree, and MemAvailable sysinfo's
+total and free RAM (one function gives both, `pseudo::ram`), all of
+the free available, and Buffers, Cached, SwapCached, Shmem, Slab,
+SwapTotal, and SwapFree 0 (libgtop warns without Shmem and Slab). `/proc/self/maps`, looked
 up, is a file of its own (`ProcNode::Maps`), its text made at an open's
 first read (`pseudo::make_maps`), so an open never read makes nothing
 (chromedriver's thread that forks Chrome opens it and closes it

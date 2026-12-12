@@ -15,18 +15,29 @@ use std::path::Path;
 const SEC: i64 = 1_000_000_000;
 
 /// The files every image gets, in place of its own, and their modes.
-const ETC: [(&str, &[u8], u32); 9] = [
+const ETC: [(&str, &[u8], u32); 13] = [
     // The guest's hostname (uname's) at its own address, as docker names a
     // container's: sudo warns "unable to resolve host" without it.
     ("etc/hosts", b"127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n172.17.0.2\tkernook\n", 0o644),
     ("etc/resolv.conf", b"nameserver 8.8.8.8\nnameserver 8.8.4.4\n", 0o644),
-    // CPU 0, and of its flags only SSE3's ("pni"), without which Debian's
-    // chromium launcher won't start.
-    ("proc/cpuinfo", b"processor\t: 0\nflags\t\t: pni\n\n", 0o444),
+    // CPU 0, its name (xfce4-about's System tab shows "(null)" without),
+    // and of its flags only SSE3's ("pni"), without which Debian's chromium
+    // launcher won't start.
+    ("proc/cpuinfo", b"processor\t: 0\nmodel name\t: Kernook virtual CPU\nflags\t\t: pni\n\n", 0o444),
     // uname's release and version (the kernel's data/uname.bin: a test
     // checks they agree); LibreOffice's launcher takes /proc for not
     // mounted without it.
     ("proc/version", b"Linux version 6.8.0 #1 SMP\n", 0o444),
+    // The system's counters as Linux writes them (fs/proc/stat.c), fixed:
+    // CPU 0 and no time used, booted at the earliest boot time (2026-01-01,
+    // docs/time.md), one process so far. xfce4-about's libgtop aborts
+    // without it (the known differences say what reads wrong).
+    ("proc/stat", b"cpu  0 0 0 0 0 0 0 0 0 0\ncpu0 0 0 0 0 0 0 0 0 0 0\nintr 0\nctxt 0\n\
+        btime 1767225600\nprocesses 1\nprocs_running 1\nprocs_blocked 0\n", 0o444),
+    // The one CPU, as sysfs lists it: lscpu fails without possible.
+    ("sys/devices/system/cpu/possible", b"0\n", 0o444),
+    ("sys/devices/system/cpu/present", b"0\n", 0o444),
+    ("sys/devices/system/cpu/online", b"0\n", 0o444),
     // The kernel's two network devices (pseudo.rs's netlink dumps,
     // `LINKS`), their counters netlink's, as Linux writes them; ifconfig
     // and netstat -i list devices from it.
@@ -166,7 +177,8 @@ const FD_LINKS: [(&str, &str); 4] = [
 /// every container, whatever the image has (ubuntu's are empty, busybox
 /// has neither): localhost and the hostname resolve (both the guest's),
 /// and names go to docker's fallback resolvers, Google's, which are
-/// public, so the VMM's policy needs no exception for them. And our init,
+/// public, so the VMM's policy needs no exception for them. And sysfs's
+/// lists of CPUs (`ETC`), beside what an image has under /sys. And our init,
 /// /kernook-init (`INIT`, padded to `INIT_ROOM`), which the kernel boots:
 /// an image's own is hidden by it.
 pub fn ours(out: &mut File) -> io::Result<Changeset> {
@@ -591,7 +603,7 @@ mod tests {
         let bytes = |v: &View| v.0.iter().map(|l| l.to_vec()).collect::<Vec<_>>();
         assert!(bytes(&img) == bytes(&again), "converting twice gives different layers");
         assert!(*img.1 == *again.1, "writing the metadata twice gives different metadata");
-        let root = ["bin", "dev", "etc", "kernook-init", "opaque", "proc"]; // and ours
+        let root = ["bin", "dev", "etc", "kernook-init", "opaque", "proc", "sys"]; // and ours
         assert_eq!(img.names(&[]), root);
         assert_eq!(img.names(&["bin"]), ["big", "busybox", "ls", "sh"]);
         assert_eq!(img.names(&["etc"]), ["hosts", "passwd", "resolv.conf"]); // and docker's
@@ -662,7 +674,7 @@ mod tests {
             file(t, "r/new", b"new");
         });
         let img = build("types", GZIP, &[lower, upper]).unwrap();
-        let root = ["dev", "etc", "kernook-init", "p", "proc", "q", "r"]; // dev, proc, init: ours
+        let root = ["dev", "etc", "kernook-init", "p", "proc", "q", "r", "sys"]; // ours: all but p, q, r
         assert_eq!(img.names(&[]), root);
         assert_eq!(img.data(&["p"]), b"a file");
         assert_eq!(img.names(&["q"]), ["z"]);
@@ -949,7 +961,7 @@ mod tests {
         assert_eq!(bare.names(&["dev"]), dev);
         assert_eq!(
             bare.names(&["proc"]),
-            ["cpuinfo", "filesystems", "mounts", "net", "self", "version"]
+            ["cpuinfo", "filesystems", "mounts", "net", "self", "stat", "version"]
         );
         // /proc/version says what uname's canned answer does (the kernel's
         // `pseudo::UNAME`: six fields of 65 bytes, each its text and NULs).

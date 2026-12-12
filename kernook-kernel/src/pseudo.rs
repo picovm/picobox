@@ -132,17 +132,24 @@ pub fn proc_which(ino: u64) -> Option<usize> {
 fn proc_entries(which: usize) -> Dir {
     if which == 0 {
         let pid_name = |pid| alloc::format!("{pid}").into_bytes().into();
-        return Dir::of(process::processes().map(|p| (pid_name(p.pid), pid_dir(p.pid))));
+        let pids = process::processes().map(|p| (pid_name(p.pid), pid_dir(p.pid)));
+        // Its text made only when looked up: ps lists /proc often.
+        let meminfo = (b"meminfo"[..].into(), new_inode(S_IFREG | 0o444, Body::EMPTY_FILE));
+        return Dir::of(pids.chain([meminfo]));
     }
     let file = |&name: &&[u8]| Some((name.into(), lookup_proc(which, name).ok()?));
     Dir::of(SELF_NAMES.iter().filter_map(file))
 }
 
-/// A name not in the metadata: in /proc (`which` 0), the directory of the
-/// process it numbers; in /proc/self (1), the running process's file.
+/// A name not in the metadata: in /proc (`which` 0), meminfo or the
+/// directory of the process it numbers; in /proc/self (1), the running
+/// process's file.
 pub fn lookup_proc(which: usize, name: &[u8]) -> Result<InodeRef> {
     if which == 1 {
         return pid_file(process::process().pid, name);
+    }
+    if name == b"meminfo" {
+        return meminfo();
     }
     let pid = core::str::from_utf8(name).ok().and_then(|n| n.parse().ok());
     // A process's number as Linux writes it: "+1" and "01" aren't.
@@ -272,8 +279,27 @@ fn pid_text(p: &process::Process, space: Option<&mm::Mm>, name: &[u8]) -> Result
         .into_bytes(),
         _ => return Err(ENOENT),
     };
+    text_file(&text)
+}
+
+/// /proc/meminfo, as Linux writes it (fs/proc/meminfo.c: each name and
+/// its colon padded to 16 columns, kB to 8): RAM as sysinfo gives it, all
+/// of the free available, and 0 for what programs only show (libgtop
+/// warns without Shmem and Slab).
+fn meminfo() -> Result<InodeRef> {
+    let [total, free] = ram().map(|bytes| bytes / 1024);
+    let shown = [("MemTotal:", total), ("MemFree:", free), ("MemAvailable:", free)];
+    let zeros =
+        ["Buffers:", "Cached:", "SwapCached:", "SwapTotal:", "SwapFree:", "Shmem:", "Slab:"];
+    let lines = shown.into_iter().chain(zeros.map(|name| (name, 0)));
+    let line = |(name, kb)| alloc::format!("{name:<16}{kb:>8} kB\n");
+    text_file(lines.map(line).collect::<alloc::string::String>().as_bytes())
+}
+
+/// A /proc file of `text`, made now.
+fn text_file(text: &[u8]) -> Result<InodeRef> {
     let inode = new_inode(S_IFREG | 0o444, Body::EMPTY_FILE);
-    fs::write(&inode, 0, &text)?;
+    fs::write(&inode, 0, text)?;
     Ok(inode)
 }
 
@@ -318,11 +344,17 @@ pub fn sysinfo(info: u64) -> Result<u64> {
     user::bytes_mut(info, size_of::<sysinfo>())?.fill(0);
     let at = |offset: usize| info + offset as u64;
     user::write_struct(at(offset_of!(sysinfo, uptime)), &(time::read_clock() / time::SEC))?;
-    user::write_struct(at(offset_of!(sysinfo, totalram)), &frame::ram())?;
-    user::write_struct(at(offset_of!(sysinfo, freeram)), &frame::free_bytes())?;
+    let [total, free] = ram();
+    user::write_struct(at(offset_of!(sysinfo, totalram)), &total)?;
+    user::write_struct(at(offset_of!(sysinfo, freeram)), &free)?;
     user::write_struct(at(offset_of!(sysinfo, procs)), &1u16)?;
     user::write_struct(at(offset_of!(sysinfo, mem_unit)), &1u32)?;
     Ok(0)
+}
+
+/// Total and free RAM, in bytes: sysinfo's and /proc/meminfo's.
+fn ram() -> [u64; 2] {
+    [frame::ram(), frame::free_bytes()]
 }
 
 // ## Route netlink

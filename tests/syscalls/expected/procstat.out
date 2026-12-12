@@ -1,0 +1,10 @@
+exit 0
+cpu's line begins "cpu  ": true
+cpu: numbers true, 10
+cpu0: numbers true, 10
+intr: numbers true, 1
+ctxt: numbers true, 1
+btime: numbers true, 1
+processes: numbers true, 1
+procs_running: numbers true, 1
+procs_blocked: numbers true, 1

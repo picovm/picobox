@@ -386,17 +386,17 @@ true today and relied on: one file system and no mounts (every path's
 file of the tree, `mount` `ENOSYS`); /dev and /proc the kernel's
 alone, as docker's mounts make them (an image's names there are hidden,
 and only /proc, /proc/self, /proc/net, and their constant files
-(cpuinfo, version, filesystems, net's two, and the mount table:
+(cpuinfo, version, stat, filesystems, net's two, and the mount table:
 `files.md`) are in our layer, each other name there the kernel's at its lookup, so boot
 makes nothing);
-no `/sys` (a path under it is `ENOENT`, logged); pseudo-terminals as
+no `/sys` but our layer's three lists of CPUs (another path under it is `ENOENT`, logged); pseudo-terminals as
 tmux and ssh need them, two pipes and a line discipline on write (no
 canonical mode or sessions); one user (ids kept, a new file the creator's, its group a
 set-group-ID directory's, and permission bits reported, but
 none enforced, it being one user's sandbox, but for an execute bit at
 exec and `access(X_OK)`, and only root taking ids it lacks); and one CPU
 (one vCPU per environment: CPU 0 in `sched_getaffinity` and `getcpu`,
-one processor in /proc/cpuinfo).
+one processor in /proc/cpuinfo and sysfs's CPU lists).
 
 Signals as far as programs have needed
 (handlers, `kill`, faults as SIGSEGV, SIGBUS, SIGFPE, SIGILL, and SIGTRAP, `alarm` and `setitimer`

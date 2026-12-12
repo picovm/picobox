@@ -357,7 +357,7 @@ const CHANGESET: u32 = 15;
 /// What `write_tree` writes: bump it when that changes (the kernel's
 /// format), since trees are kept under it (and `CHANGESET`, as they are
 /// made of the changesets); it converts no layer.
-const TREE: u32 = 32;
+const TREE: u32 = 33;
 
 /// The blocks of the layer blob `hex`.
 pub fn converted(data: &Path, hex: &str) -> PathBuf {
@@ -966,7 +966,7 @@ mod tests {
             include_str!("../../kernook-image/src/merge.rs"),
             include_str!("import.rs"),
         ];
-        assert_eq!((CHANGESET, digest(&layer).as_str()), (15, "bbc503b725b9ea9f"));
-        assert_eq!((TREE, digest(&tree).as_str()), (32, "05cffe8821d02a27"));
+        assert_eq!((CHANGESET, digest(&layer).as_str()), (15, "a1e392c8d777831e"));
+        assert_eq!((TREE, digest(&tree).as_str()), (33, "cf1154e69475572d"));
     }
 }

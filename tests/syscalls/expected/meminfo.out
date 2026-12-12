@@ -1,0 +1,12 @@
+exit 0
+MemTotal: true
+MemFree: true
+MemAvailable: true
+Buffers: true
+Cached: true
+Shmem: true
+Slab: true
+SwapTotal: true
+SwapFree: true
+MemTotal is totalram: true
+MemFree near freeram: true

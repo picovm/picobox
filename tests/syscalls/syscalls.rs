@@ -551,6 +551,20 @@ fn sync_answers_zero() {
     assert_eq!(out.output, "sync 0\n", "{out:?}");
 }
 
+/// Our layer's /proc/stat and sysfs's CPU lists (xfce4-about's libgtop
+/// and lscpu): btime fixed at 2026-01-01, and one CPU. procstat's own
+/// run checks the lines' form against the host.
+#[test]
+fn proc_stat_and_cpus_are_fixed() {
+    let out = run_in_vm_with(&program("procstat"), &["fixed"]);
+    let want = "btime 1767225600
+/sys/devices/system/cpu/possible: \"0\\n\"
+/sys/devices/system/cpu/present: \"0\\n\"
+/sys/devices/system/cpu/online: \"0\\n\"
+";
+    assert_eq!(out.output, want, "{out:?}");
+}
+
 /// pid 1 ends too, killed by SIGILL (exit 132): signals.rs has the rest.
 #[test]
 fn undefined_instruction_ends_the_program() {
@@ -693,7 +707,7 @@ macro_rules! same_as_host {
     )*};
 }
 
-same_as_host!(bounds busy regs faultctx bigwrite files locks paths tls writes mmap sharedmap fork exec threads clone3 avx select signals unix badptr ignored bitset spin procpid waitmask maskretry pipehup pty netlink msgtrunc reused fpe int3 deepdirs sigthread reparented sigshared backlog);
+same_as_host!(bounds busy regs faultctx bigwrite files locks paths tls writes mmap sharedmap fork exec threads clone3 avx select signals unix badptr ignored bitset spin procpid waitmask maskretry pipehup pty netlink msgtrunc reused fpe int3 deepdirs sigthread reparented sigshared backlog procstat meminfo);
 
 /// epoll.rs, given a host server's port and where the host is
 /// (`host_address`, the same in the VM and natively: in the VM, 127.0.0.1
