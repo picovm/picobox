@@ -131,7 +131,7 @@ fn unshare(pml4: u64, page: u64, frame: u64, prot: u32) -> u64 {
         arch::protect(pml4, page, prot);
         return frame;
     }
-    let copy = frame::alloc();
+    let copy = frame::alloc_user();
     unsafe { phys(copy).copy_from_nonoverlapping(phys(frame), PAGE as usize) };
     arch::map(pml4, page, copy, prot);
     frame::release(frame);
@@ -283,8 +283,12 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
             arch::map(space.pml4, page, frame, v.prot & !PROT_WRITE);
             return true;
         }
-        Some((Kind::File(data), from)) => filled(data.bytes(), from),
-        _ => frame::alloc(),
+        Some((Kind::File(data), from)) => {
+            let frame = frame::alloc_user();
+            fill(frame, data.bytes(), from);
+            frame
+        }
+        _ => frame::alloc_user(),
     };
     arch::map(space.pml4, page, frame, v.prot);
     true

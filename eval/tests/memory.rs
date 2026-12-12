@@ -12,7 +12,16 @@ use worldline_vmm::{BOOT_STDIN, Exit, Vm};
 #[test]
 fn freed_memory_goes_back() {
     let busybox = image(&reference("busybox"));
-    let mut vm = Vm::new(busybox, &["sh"], &["PATH=/bin"], "/", EARLIEST, BOOT_STDIN).unwrap();
+    let mut vm = Vm::new(
+        busybox,
+        &["sh"],
+        &["PATH=/bin"],
+        "/",
+        EARLIEST,
+        BOOT_STDIN,
+        worldline_vmm::RAM_SIZE,
+    )
+    .unwrap();
     let dd = "dd if=/dev/zero of=/dev/null bs=128M count=1 2>/dev/null\n";
     assert_eq!(vm.run(&mut Script::lines(&[dd])).unwrap(), Exit::Paused);
     let held = vm.resident() >> 20;
@@ -26,7 +35,8 @@ fn freed_memory_goes_back() {
 fn reused_memory_reads_zero() {
     let python = image(&reference("python"));
     let env = ["PATH=/usr/local/bin:/usr/bin:/bin"];
-    let mut vm = Vm::new(python, &["sh"], &env, "/", EARLIEST, BOOT_STDIN).unwrap();
+    let mut vm =
+        Vm::new(python, &["sh"], &env, "/", EARLIEST, BOOT_STDIN, worldline_vmm::RAM_SIZE).unwrap();
     let fill = "python3 -c \"bytearray(b'x' * (256 << 20))\"\n";
     let check = "python3 -c \"import mmap; print(mmap.mmap(-1, 256 << 20).find(b'x'))\"\n";
     let mut host = Script::lines(&[fill, check]);
@@ -41,7 +51,16 @@ fn reused_memory_reads_zero() {
 #[test]
 fn an_idle_shell_is_small() {
     let busybox = image(&reference("busybox"));
-    let mut vm = Vm::new(busybox, &["sh"], &["PATH=/bin"], "/", EARLIEST, BOOT_STDIN).unwrap();
+    let mut vm = Vm::new(
+        busybox,
+        &["sh"],
+        &["PATH=/bin"],
+        "/",
+        EARLIEST,
+        BOOT_STDIN,
+        worldline_vmm::RAM_SIZE,
+    )
+    .unwrap();
     assert_eq!(vm.run(&mut Script::lines(&[])).unwrap(), Exit::Paused);
     let held = vm.resident() >> 10;
     assert!(held < 4 << 10, "the host holds {held} KiB");

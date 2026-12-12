@@ -85,6 +85,8 @@ struct Boot {
     argc: u32,
     envc: u32,
     flags: u32,
+    /// RAM, in bytes.
+    memory: u64,
 }
 
 #[unsafe(no_mangle)]
@@ -92,7 +94,7 @@ extern "C" fn kmain() -> ! {
     arch::init();
     let boot = unsafe { BOOT.cast::<Boot>().read_unaligned() };
     time::init(boot.wall_ns);
-    frame::init();
+    frame::init(boot.memory);
     fs::init();
     proc::init(fd::init(boot.flags & worldline_abi::BOOT_STDIN != 0));
 

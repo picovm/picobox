@@ -174,6 +174,29 @@ impl Data {
         }
     }
 
+    /// Its bytes, owned (an image file's copied), with room for `len`:
+    /// ENOSPC if the kernel heap can't take them and keep the kernel's
+    /// reserve, as a full tmpfs answers. It doubles while RAM allows, then
+    /// grows by what is asked.
+    pub fn grow(&mut self, len: usize) -> Result<&mut Vec<u8>> {
+        crate::frame::for_files(|| -> Result<()> {
+            if let Data::Image(b) = *self {
+                let mut v = Vec::new();
+                v.try_reserve_exact(len.max(b.len())).map_err(|_| ENOSPC)?;
+                v.extend_from_slice(b);
+                *self = Data::Owned(v);
+            }
+            let Data::Owned(v) = self else { unreachable!() };
+            if len > v.capacity() {
+                let ok =
+                    v.try_reserve(len - v.len()).or_else(|_| v.try_reserve_exact(len - v.len()));
+                ok.map_err(|_| ENOSPC)?;
+            }
+            Ok(())
+        })?;
+        Ok(self.owned())
+    }
+
     /// For writing: copies image data on first use.
     pub fn owned(&mut self) -> &mut Vec<u8> {
         if let Data::Image(b) = self {

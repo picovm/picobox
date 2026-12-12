@@ -117,3 +117,28 @@ fn a_stuck_command_is_killed() {
     wl(&["stop", &id]);
     assert_eq!((status.code(), after.as_str()), (Some(137), "alive\n"));
 }
+
+/// Out of memory (`-m 128m`), a program that wants more is killed (137),
+/// whether it or the kernel (a read into its memory) touches the page,
+/// as Docker's OOM killer does, and a file that can't grow gets ENOSPC, as
+/// a full tmpfs answers: not a kernel panic.
+#[test]
+fn out_of_memory() {
+    let run = |code: &str| {
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+        let out = Command::new(env!("CARGO_BIN_EXE_wl"))
+            .args(["run", "-m", "128m", &pinned("python"), "python3", "-c", code])
+            .current_dir(root)
+            .output()
+            .unwrap();
+        (out.status.code(), String::from_utf8(out.stdout).unwrap())
+    };
+    let grab = "x = bytearray(300 << 20); x[::4096] = b'x' * len(x[::4096])";
+    assert_eq!(run(grab), (Some(137), String::new()));
+    // The kernel's copy into fresh memory (a read) runs out instead.
+    let read =
+        "import mmap; open('/dev/zero', 'rb', buffering=0).readinto(mmap.mmap(-1, 200 << 20))";
+    assert_eq!(run(read), (Some(137), String::new()));
+    let fill = "import errno\nf = open('/tmp/f', 'wb')\ntry:\n    for i in range(300): f.write(b'x' * (1 << 20)); f.flush()\nexcept OSError as e: print(errno.errorcode[e.errno])";
+    assert_eq!(run(fill), (Some(0), "ENOSPC\n".into()));
+}

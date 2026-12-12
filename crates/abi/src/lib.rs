@@ -57,15 +57,16 @@
 //!
 //! Boot information, little-endian: the image's length (u64), the wall
 //! clock at boot (u64 ns since 1970), argc (u32), envc (u32), flags (u32,
-//! `BOOT_*`), then argc + envc + 1 NUL-terminated strings: the command, its
-//! environment, and its working directory.
+//! `BOOT_*`), RAM's size (u64 bytes), then argc + envc + 1 NUL-terminated
+//! strings: the command, its environment, and its working directory.
 
 #![no_std]
 
-/// The host allocates only what the guest touches, but registering the
-/// memory with KVM takes time in proportion to its size (0.16 ms a GiB: a
-/// run starts in 6.0 ms with 8 GiB, 4.9 ms with 1 GiB). cargo building
-/// tokio or ruff needs more than 1 GiB; Docker sets no limit.
+/// RAM unless a run asks for another size (`wl run -m`). The host
+/// allocates only what the guest touches, but registering the memory with
+/// KVM takes time in proportion to its size (0.16 ms a GiB: a run starts
+/// in 6.0 ms with 8 GiB, 4.9 ms with 1 GiB). cargo building tokio or ruff
+/// needs more than 1 GiB; Docker sets no limit.
 pub const RAM_SIZE: u64 = 8 << 30;
 
 pub const PAGE_TABLES: u64 = 0x1000;

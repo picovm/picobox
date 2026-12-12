@@ -3,7 +3,9 @@
 
 use super::{rdmsr, wrmsr};
 use core::arch::{asm, global_asm};
-use linux_raw_sys::general::{FPE_INTDIV, SEGV_ACCERR, SEGV_MAPERR, SI_KERNEL, SIGFPE, SIGSEGV};
+use linux_raw_sys::general::{
+    FPE_INTDIV, SEGV_ACCERR, SEGV_MAPERR, SI_KERNEL, SIGFPE, SIGKILL, SIGSEGV,
+};
 
 global_asm!(
     r#"
@@ -285,6 +287,12 @@ extern "C" fn handle_exception(frame: &mut ExceptionFrame) {
     unsafe { asm!("mov {}, cr2", out(reg) cr2) };
     // Bit 1 of a page fault's error code: a write.
     if frame.vector == 14 && crate::mm::page_fault(cr2, frame.error & 2 != 0) {
+        // Out of memory (see frame::alloc_user): a program ends now; the
+        // kernel's copy into its memory goes on, and it ends after.
+        if crate::frame::out_of_memory() && frame.cs & 3 == 3 {
+            crate::log!("out of memory: a process killed");
+            return frame.as_trap(|t| crate::proc::fault(SIGKILL, SI_KERNEL, cr2, t));
+        }
         return;
     }
     // rdtsc and rdtscp in user mode fault (CR4.TSD); they read virtual

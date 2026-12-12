@@ -121,7 +121,8 @@ pub fn vm_log(
 ) -> (Outcome, String) {
     let run = || {
         let flags = if stdin.is_some() { BOOT_STDIN } else { 0 };
-        let mut vm = Vm::new(image, cmd, env, cwd, EARLIEST, flags).unwrap();
+        let mut vm =
+            Vm::new(image, cmd, env, cwd, EARLIEST, flags, worldline_vmm::RAM_SIZE).unwrap();
         let mut host = Captured { stdin: stdin.unwrap_or_default(), ..Captured::default() };
         let exit = vm.run(&mut host).unwrap();
         let output = String::from_utf8_lossy(&host.output).into();

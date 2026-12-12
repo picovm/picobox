@@ -18,8 +18,18 @@ with `opt-level = 1`). The rest is one pool: the kernel heap
 (`linked_list_allocator`, which carves allocations from the bottom; a
 buddy allocator writes into every half it splits), holding the file tree
 and written file data, grows up from 2 MiB, 2 MiB at a time, and page
-frames are handed out from the top of RAM down; RAM runs out (a panic)
-when they meet, whatever the mix. Never used frames need no zeroing, and
+frames are handed out from the top of RAM down (RAM's size comes in the
+boot block: 8 GiB, or `wl run -m`). When they would meet, 8 MiB is kept
+for the kernel (page tables, its heap). A program's page that would take
+it (`frame::alloc_user`) kills the process (SIGKILL; 137, as Docker's OOM
+killer; the run ends if it was pid 1): it gets a scratch frame meanwhile,
+so that a fault, or the kernel's copy into its memory, completes. A file
+that can't grow gets `ENOSPC`, as a full tmpfs answers (`frame::for_files`:
+its data's allocations may not take the reserve). A file's data is one
+buffer, doubled while RAM allows, so with little RAM a file reaches only
+part of what is free (132 MiB of 256); and frames programs freed don't
+return to the heap, so after a process peaked near the limit, files get
+less (a file's data in pages would lift both). Never used frames need no zeroing, and
 freed ones are reused first, so the same run gets the same addresses;
 they carry a reference count, since fork shares them (and a file's frames
 for shared mappings count the file's own reference). The image's pages

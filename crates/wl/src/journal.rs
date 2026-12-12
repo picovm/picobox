@@ -26,6 +26,13 @@ pub struct Header {
     /// The wall clock at boot, in ns since 1970 (see the kernel's time.rs).
     #[serde(default)]
     pub time: u64,
+    /// RAM's size, in bytes (a journal from before had `RAM_SIZE`).
+    #[serde(default = "ram_size")]
+    pub memory: u64,
+}
+
+fn ram_size() -> u64 {
+    worldline_vmm::RAM_SIZE
 }
 
 /// FNV-1a over what a run sends out, each piece tagged and with its length.
@@ -292,6 +299,7 @@ mod tests {
             cwd: "/".into(),
             stdin: true,
             time: 7,
+            memory: 1 << 30,
         }
     }
 

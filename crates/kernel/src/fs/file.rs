@@ -175,8 +175,8 @@ fn write_bytes(f: &FileRef, bytes: &[u8]) -> Result<u64> {
     let mut node = f.node.borrow_mut();
     match &mut node.kind {
         Kind::File(d) => {
-            let data = d.owned();
-            let pos = if f.flags & O_APPEND != 0 { data.len() } else { f.pos as usize };
+            let pos = if f.flags & O_APPEND != 0 { d.bytes().len() } else { f.pos as usize };
+            let data = d.grow(pos + bytes.len())?;
             data.resize(data.len().max(pos + bytes.len()), 0);
             data[pos..pos + bytes.len()].copy_from_slice(bytes);
             crate::mm::refresh(&mut node, pos as u64, (pos + bytes.len()) as u64);
@@ -234,7 +234,9 @@ pub fn ftruncate(fd: u64, len: u64) -> Result<u64> {
     let f = f.borrow();
     let mut node = f.node.borrow_mut();
     match &mut node.kind {
-        Kind::File(d) if f.flags & O_ACCMODE != O_RDONLY => d.owned().resize(len as usize, 0),
+        Kind::File(d) if f.flags & O_ACCMODE != O_RDONLY => {
+            d.grow(len as usize)?.resize(len as usize, 0)
+        }
         _ => return Err(EINVAL),
     }
     crate::mm::refresh(&mut node, len, u64::MAX);

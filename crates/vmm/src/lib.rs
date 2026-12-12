@@ -11,11 +11,11 @@ use std::io;
 use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::{ptr, slice};
-pub use worldline_abi::BOOT_STDIN;
 use worldline_abi::{
-    BOOT, EXIT, EXIT_PANIC, IMAGE, IO_BUF, IO_BUF_SIZE, KERNEL_ADDR, LOG, NET, RAM_SIZE, RELEASE,
-    STDERR, STDIN, STDOUT,
+    BOOT, EXIT, EXIT_PANIC, IMAGE, IO_BUF, IO_BUF_SIZE, KERNEL_ADDR, LOG, NET, RELEASE, STDERR,
+    STDIN, STDOUT,
 };
+pub use worldline_abi::{BOOT_STDIN, RAM_SIZE};
 
 mod arch;
 mod net;
@@ -145,8 +145,9 @@ impl<'a> Vm<'a> {
     /// A fresh VM about to start the kernel, which will run `cmd` (argv)
     /// with environment `env` in directory `cwd` (created if missing), on
     /// the file system `image` (worldline-image format), with the wall clock
-    /// at `time` (ns since 1970). `flags` are `BOOT_*`: whether the program
-    /// has stdin.
+    /// at `time` (ns since 1970), and `memory` bytes of RAM (64 MiB at
+    /// least; `RAM_SIZE` is the usual). `flags` are `BOOT_*`: whether the
+    /// program has stdin.
     pub fn new(
         image: &'a Mmap,
         cmd: &[&str],
@@ -154,8 +155,12 @@ impl<'a> Vm<'a> {
         cwd: &str,
         time: u64,
         flags: u32,
+        memory: u64,
     ) -> Result<Self, Box<dyn Error>> {
-        let mut ram = Mmap::anon(RAM_SIZE as usize)?;
+        if !(64 << 20..=STDOUT).contains(&memory) {
+            return Err("a VM's memory is 64 MiB to 256 GiB (MMIO is above)".into());
+        }
+        let mut ram = Mmap::anon(memory as usize)?;
         let mem = ram.as_mut_slice();
         mem[KERNEL_ADDR as usize..][..KERNEL.len()].copy_from_slice(KERNEL);
         let mut boot = (image.len() as u64).to_le_bytes().to_vec();
@@ -163,6 +168,7 @@ impl<'a> Vm<'a> {
         boot.extend((cmd.len() as u32).to_le_bytes());
         boot.extend((env.len() as u32).to_le_bytes());
         boot.extend(flags.to_le_bytes());
+        boot.extend((mem.len() as u64).to_le_bytes());
         for s in cmd.iter().chain(env).chain([&cwd]) {
             boot.extend(s.as_bytes());
             boot.push(0);
@@ -309,7 +315,7 @@ fn kvm_vm(ram: &Mmap, image: &Mmap) -> Result<(Kvm, VmFd), Box<dyn Error>> {
         };
         unsafe { vm.set_user_memory_region(r) }
     };
-    region(0, 0, RAM_SIZE, ram.ptr as u64, 0)?;
+    region(0, 0, ram.len as u64, ram.ptr as u64, 0)?;
     region(1, IMAGE, image.len() as u64, image.as_ptr() as u64, KVM_MEM_READONLY)?;
     Ok((kvm, vm))
 }

@@ -189,7 +189,8 @@ wl stop $id
 | `wl pull <image>` | Fetch an image (or refresh a tag) and print its digest. |
 
 Options of `wl run`: `-i` (our stdin), `-d`, `--name <id>`, `-w <dir>`,
-`--network none`, `--entrypoint <cmd>`, `--record <file>`, `--rm`
+`-m <size>` (RAM: `512m`, `2g`; 8 GiB without; out of it, a process is
+killed, 137), `--network none`, `--entrypoint <cmd>`, `--record <file>`, `--rm`
 (accepted; an environment leaves nothing behind).
 
 `WL_LOG=1` shows the kernel's messages, among them each syscall it doesn't
