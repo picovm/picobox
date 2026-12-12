@@ -342,7 +342,9 @@ until something measured asks). The inode array starts on a multiple of
 index's 64 bytes into the slot. No flags: present is `mode != 0` (a
 slot never used is zero); dead is present with `nlink` and `holders`
 both 0, which only a transition reaches (the last close of an unlinked
-file, the last name of an unheld one), and the delta and frames are
+file, the last name of an unheld one), and a count of names that reaches 0 never rises
+again (link refuses such a file with ENOENT, as Linux does without
+O_TMPFILE), and the delta and frames are
 released at that transition, never found by a scan. Eviction of a clean,
 unheld, named inode zeroes its slot (present again on next use), the one
 way back to mode 0, checking clean and unheld together. So a reference is
