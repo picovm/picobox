@@ -911,9 +911,10 @@ pub fn lookup_at(dirfd: u64, path: &[u8], follow: bool) -> Result<VnodeRef> {
 }
 
 /// Where `path` ends, relative to `dirfd`, with a symlink there not
-/// followed: for a call that changes the name. All of them but unlinkat go
-/// through one copy of the walk (`without_name`), as a closure for each
-/// would copy the walk's text. The lookups keep their own copies.
+/// followed: for a call that changes the name. All of them but unlinkat and
+/// openat's create (file.rs) go through one copy of the walk
+/// (`without_name`), as a closure for each would copy the walk's text. The
+/// lookups keep their own copies.
 pub fn walk_to(dirfd: u64, path: &[u8]) -> Result<WalkEnd<'_>> {
     Ok(WalkEnd { name: last_name(path), ..walk_at(dirfd, path, false, without_name)? })
 }

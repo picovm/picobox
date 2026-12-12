@@ -1,17 +1,9 @@
-//! Physical memory: the kernel's first GiB, RAM, then the image; frames
-//! for programs and files from RAM's two ends:
+//! RAM's frames (abi's memory.rs lays out the rest of physical memory),
+//! for programs and files from its two ends:
 //!
 //! ```text
-//! 0 .. RAM_START    the kernel, its boot page tables and its stack, the boot
-//!                   block, then each 2 MiB page's frames allocated, its
-//!                   freed frames' list, each frame's ref count (a freed
-//!                   one's link in its page's list),
-//!                   the slots of image files' vnodes (`fs::Fs.image_vnodes`),
-//!                   then the kernel heap (`heap.rs`), as abi's layout
-//! RAM_START ..      files' pages, growing up
-//!   .. RAM_START + ram  programs' pages and page tables, growing down
-//! META ..           the image's metadata
-//! LAYERS ..         its layers: its files' pages, never written
+//! RAM_START ..           files' pages, growing up
+//!   .. RAM_START + ram   programs' pages and page tables, growing down
 //! ```
 //!
 //! Files' pages outlive the programs that wrote them, so they are kept
