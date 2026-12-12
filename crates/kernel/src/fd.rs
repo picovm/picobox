@@ -13,8 +13,13 @@ use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::ioctl::*;
 
-/// The most fds a process can have open, as Linux's default RLIMIT_NOFILE.
-pub const MAX_FDS: usize = 1024;
+/// The most fds a process can have open: Docker's hard RLIMIT_NOFILE
+/// (wineserver holds one for every file its clients have open, 1,592 for
+/// Firefox). The table grows as fds are opened.
+pub const MAX_FDS: usize = 524_288;
+/// Docker's soft RLIMIT_NOFILE, as getrlimit and poll read it; an open
+/// past it goes ahead (a known difference from Linux), as programs raise it to the hard one.
+pub const SOFT_FDS: usize = 1024;
 /// The type byte of a socket's own ioctls (<linux/sockios.h>).
 const SOCK_IOC_TYPE: u32 = 0x89;
 

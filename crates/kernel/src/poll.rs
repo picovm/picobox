@@ -21,6 +21,9 @@ use kernook_abi::*;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
+/// The fds a select's set holds: glibc's fd_set.
+const FD_SETSIZE: usize = __FD_SETSIZE as usize;
+
 /// How a poll, select, or epoll_wait that finds nothing ready waits:
 /// `Wait(timeout, sigmask)`, at most `timeout` ns (none: no limit; 0: not
 /// at all), and with the sigset at `sigmask` (ppoll's, pselect6's,
@@ -58,9 +61,9 @@ pub fn unmasked(ret: Result<u64>) -> Result<u64> {
 }
 
 /// poll and ppoll: wait for any of `count` struct pollfds, at most
-/// RLIMIT_NOFILE's (`fd::MAX_FDS`), as Linux's.
+/// RLIMIT_NOFILE's (`fd::SOFT_FDS`), as Linux's.
 pub fn poll(fds: u64, count: u64, wait: Wait) -> Result<u64> {
-    if count > fd::MAX_FDS as u64 {
+    if count > fd::SOFT_FDS as u64 {
         return Err(EINVAL);
     }
     // Read and written in place, not a struct at a time (a look at the
@@ -97,15 +100,20 @@ pub fn poll(fds: u64, count: u64, wait: Wait) -> Result<u64> {
 /// and come back holding what is ready. Bits past the fd table's end are
 /// neither read nor written, as on Linux.
 pub fn select(n: u64, sets: [u64; 3], wait: Wait) -> Result<u64> {
-    let n = (n as usize).min(fd::MAX_FDS);
+    // Linux reads the sets up to its table's end, past FD_SETSIZE too.
+    let past = |(fd, _): (usize, _)| fd >= FD_SETSIZE;
+    if n as usize > FD_SETSIZE && fd::open_fds().any(past) {
+        return Err(crate::unsupported!(EINVAL, "select past fd {FD_SETSIZE}"));
+    }
+    let n = (n as usize).min(FD_SETSIZE);
     let len = n.div_ceil(64) * 8;
-    let mut want = [[0u8; fd::MAX_FDS / 8]; 3];
+    let mut want = [[0u8; FD_SETSIZE / 8]; 3];
     for (set, addr) in want.iter_mut().zip(sets) {
         if addr != 0 {
             set[..len].copy_from_slice(mm::bytes(addr, len)?);
         }
     }
-    let mut got = [[0u8; fd::MAX_FDS / 8]; 3];
+    let mut got = [[0u8; FD_SETSIZE / 8]; 3];
     let wanted = |&fd: &usize| want.iter().any(|s| s[fd / 8] & 1 << (fd % 8) != 0);
     let channel = |fd: usize| fd::get(fd as u64).ok()?.borrow().channel();
     net::ask((0..n).filter(wanted).filter_map(channel));

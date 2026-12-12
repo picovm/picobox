@@ -213,8 +213,9 @@ The tree is `fs.rs`; the files with no storage behind them, devices and
 `/proc`'s (Linux's pseudo file systems), `pseudo.rs`;
 pipes, and in-guest sockets' streams, `pipe.rs`;
 open files and their syscalls, and syscalls on a file itself (its names
-and metadata), `file.rs`; and each process's file table (fds, at most
-1024, else `EMFILE`; working directory; root, `/` until `chroot`, where
+and metadata), `file.rs`; and each process's file table (fds, growing
+as they open, at most Docker's hard limit of 524,288, else `EMFILE`;
+working directory; root, `/` until `chroot`, where
 absolute paths start and `..` stops, as Terminal-Bench's path-tracing
 tasks jail their program; umask; a process's, shared by its threads,
 copied by `fork`) `fd.rs`. An open file is its status flags (`F_GETFL`'s,
@@ -514,13 +515,15 @@ epoll entry only until it reports), and select counts either as
 readable.
 `ppoll`, `poll` (x86-64's, with a timeout in ms), `pselect6`, `select`
 (x86-64's, with a timeval; neither writes back the time left; their
-sets on the stack, with `n` cut to the fd table's 1,024, as Linux cuts
-it to its table's size, so no bit past it is read), and
+sets on the stack, FD_SETSIZE's 1,024 bits each, with `n` cut to
+1,024, as Linux cuts it to its table's size, so no bit past it is read;
+past 1,024 with an fd past it open, `EINVAL`, logged, where Linux reads
+on), and
 `epoll_pwait` report it, and wait (blocking, with a timeout in virtual
 time) when nothing is ready: the dispatch turns each one's timeout (ms,
 timespec, or timeval) and its mask's address into a `poll::Wait`, and
 all wait in `poll::found_or_wait`, with a mask as `rt_sigsuspend`
-(`processes.md`). poll's nfds past RLIMIT_NOFILE (the fd table's
+(`processes.md`). poll's nfds past RLIMIT_NOFILE (its soft limit,
 1,024) and epoll_wait's maxevents outside 1 to INT_MAX / 12 (an int;
 glibc widens -1 with its sign) are `EINVAL`, as Linux's. Epoll's
 `EPOLLET` entries report what

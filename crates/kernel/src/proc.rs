@@ -561,12 +561,12 @@ pub fn setsid() -> Result<u64> {
 
 // A process's limits and usage, and its settings.
 
-/// Limits are fixed: an 8 MiB stack (its VMA's size), 1024 files, the
-/// rest unlimited. They can't be changed.
+/// Limits are fixed: an 8 MiB stack (its VMA's size), Docker's 1,024
+/// files soft and 524,288 hard, the rest unlimited. They can't be changed.
 pub fn prlimit64(resource: u64, old: u64) -> Result<u64> {
     let (cur, max) = match resource as u32 {
         RLIMIT_STACK => (mm::STACK_SIZE, u64::MAX),
-        RLIMIT_NOFILE => (fd::MAX_FDS as u64, fd::MAX_FDS as u64),
+        RLIMIT_NOFILE => (fd::SOFT_FDS as u64, fd::MAX_FDS as u64),
         _ => (u64::MAX, u64::MAX),
     };
     mm::write_unless_null(old, &[cur, max])?;
