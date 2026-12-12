@@ -20,17 +20,16 @@ pub const CAPACITY: usize = 64 << 10;
 /// writable.
 const PIPE_BUF: usize = 4096;
 
-/// The counts are of open files (shared by dup and fork) on each end. A
-/// named pipe's ends open one at a time: until a writer has, a read waits
-/// rather than ending; until a reader has, a write goes in rather than
-/// failing (Linux's open waits for the other end instead).
+/// The counts are of open files (shared by dup and fork) on each end,
+/// None until one has opened. A named pipe's ends open one at a time:
+/// until a writer has, a read waits rather than ending; until a reader
+/// has, a write goes in rather than failing (Linux's open waits for the
+/// other end instead).
 #[derive(Default)]
 pub struct Pipe {
     buf: VecDeque<u8>,
-    readers: usize,
-    writers: usize,
-    had_reader: bool,
-    had_writer: bool,
+    readers: Option<usize>,
+    writers: Option<usize>,
     /// A Unix socket's: each write's message, in order (a pipe keeps none).
     messages: Option<VecDeque<Message>>,
     /// SOCK_SEQPACKET's: a read takes one message, dropping what doesn't fit.
@@ -76,12 +75,12 @@ fn write_bit(pipe: &PipeRef) -> u64 {
 
 impl Pipe {
     fn no_reader(&self) -> bool {
-        self.readers == 0 && self.had_reader
+        self.readers == Some(0)
     }
 
     /// No writer left: once empty, a read is the end.
     fn no_writer(&self) -> bool {
-        self.writers == 0 && self.had_writer
+        self.writers == Some(0)
     }
 
     pub fn new() -> PipeRef {
@@ -106,12 +105,10 @@ impl Pipe {
     /// One more end, to read or to write.
     fn open(&mut self, read: bool, write: bool) {
         if read {
-            self.readers += 1;
-            self.had_reader = true;
+            *self.readers.get_or_insert(0) += 1;
         }
         if write {
-            self.writers += 1;
-            self.had_writer = true;
+            *self.writers.get_or_insert(0) += 1;
         }
     }
 }
@@ -331,11 +328,11 @@ pub fn put(pipe: &PipeRef, bytes: &[u8]) {
 impl Drop for Ends {
     fn drop(&mut self) {
         if let Some(rx) = &self.rx {
-            rx.borrow_mut().readers -= 1;
+            *rx.borrow_mut().readers.as_mut().unwrap() -= 1;
             sched::wake(write_bit(rx));
         }
         if let Some(tx) = &self.tx {
-            tx.borrow_mut().writers -= 1;
+            *tx.borrow_mut().writers.as_mut().unwrap() -= 1;
             sched::wake(read_bit(tx));
         }
     }
