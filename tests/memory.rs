@@ -52,7 +52,8 @@ fn an_idle_shell_is_small() {
 
 /// Files are on the disk, not in RAM: with 256 MiB of RAM a 1 GiB file
 /// fits, and a program beside it can still have 200 MiB (`-m` limits
-/// programs, as docker's does). Deleted, its pages go back to the host.
+/// programs, as docker's does), mostly in 2 MiB host pages. Deleted, its
+/// pages go back to the host.
 #[test]
 fn files_are_on_the_disk() {
     let busybox = image(&reference("busybox"));
@@ -73,6 +74,12 @@ fn files_are_on_the_disk() {
     }
     assert_eq!(String::from_utf8_lossy(&host.output), "file\n0\n");
     assert!(resident(&vm) >> 20 > 1024, "the file isn't on the disk");
+    // In 2 MiB host pages: more than RAM's 256 MiB of them are the disk's.
+    let huge: usize = (ram_smaps(&vm).lines())
+        .filter_map(|l| l.strip_prefix("AnonHugePages:"))
+        .map(|v| v.trim().trim_end_matches(" kB").parse::<usize>().unwrap())
+        .sum();
+    assert!(huge >> 10 > 512, "the disk's new pages are in {} MiB of huge pages", huge >> 10);
     assert_eq!(vm.run(&mut Captured::lines(&["rm /f\n"])).unwrap(), Exit::Paused);
     let held = resident(&vm) >> 20;
     assert!(held < 64, "the host holds {held} MiB");

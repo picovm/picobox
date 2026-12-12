@@ -14,9 +14,9 @@ use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::{ptr, slice};
 use worldline_abi::{
-    ANSWER_HEAD, Answer, BOOT, Boot, CALL, DISK, DISK_SIZE, EXIT, EXIT_PANIC, GROW, IO_BUF,
-    IO_BUF_SIZE, KERNEL_ADDR, LOG, NET_SOCKET, NET_WAIT, PAGE_SIZE, READ, RELEASE, REQUEST_HEAD,
-    Request, STDERR, STDOUT, WRITE, read_head, write_head,
+    ANSWER_HEAD, Answer, BOOT, Boot, CALL, DISK, DISK_SIZE, EXIT, EXIT_PANIC, GROW, HUGE_PAGE_SIZE,
+    IO_BUF, IO_BUF_SIZE, KERNEL_ADDR, LOG, NET_SOCKET, NET_WAIT, PAGE_SIZE, READ, RELEASE,
+    REQUEST_HEAD, Request, STDERR, STDOUT, WRITE, read_head, write_head,
 };
 
 mod arch;
@@ -149,6 +149,10 @@ impl Mmap {
         if unsafe { libc::mmap(at, image.len, prot, flags, fd, 0) } == libc::MAP_FAILED {
             return Err(io::Error::last_os_error());
         }
+        // Files' new pages in 2 MiB host pages: a write of many faults once
+        // for each 512.
+        let new = image.len.next_multiple_of(HUGE_PAGE_SIZE as usize);
+        unsafe { libc::madvise(disk.ptr.add(new).cast(), disk.len - new, libc::MADV_HUGEPAGE) };
         Ok(disk)
     }
 

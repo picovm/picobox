@@ -91,7 +91,8 @@ disk (`Mmap::disk`) is 128 GiB of host address space reserved for
 nothing, the image file mapped private over its start: its pages load on
 first touch, VMs share those they only read in the host's page cache,
 and the host copies one a VM writes, for it alone; a fork copies the
-disk as it does RAM. KVM has only what the kernel grew it to (`GROW`),
+disk as it does RAM; files' new pages are in 2 MiB host pages
+(`memory.md`). KVM has only what the kernel grew it to (`GROW`),
 a memory slot each time, which `Vm::fork`'s copy registers again
 (`memory.md`).
 

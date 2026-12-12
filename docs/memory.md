@@ -59,7 +59,12 @@ or a new file's, are frames the kernel hands out from the image's end up
 (`frame::alloc_disk`), counted (a file's frame counts one more, the
 file's own), freed when the file goes, and given back to the host as
 RAM's are. The image's pages are never counted or freed: a deleted
-file's stay, and so does the host's copy of any written. A full disk is
+file's stay, and so does the host's copy of any written. Past the image,
+from the next 2 MiB boundary, the host backs the disk with 2 MiB pages
+(`MADV_HUGEPAGE`), so a write of many pages faults once for each 512 (a
+512 MB file 602 to 241 ms, a copy of Python's standard library 77 to 54
+ms); a small file a step writes lands below that boundary, in 4 KiB pages
+(an idle Python environment holds the same 14.5 MB). A full disk is
 `ENOSPC` to the write.
 
 The VMM maps only as much of the disk as files have needed: a kernel
