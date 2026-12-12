@@ -377,14 +377,15 @@ grows, a process's own locks never conflict (a new one replaces what it
 held of its range; touching ones aren't joined), and an
 unlock lets go of its range alone; a type other than the three is
 `EINVAL`, as an unlock is to `F_GETLK`. A
-process's lock on a file of the tree holds while it has the file open
-(checked as a lock is asked for, so a close or an exit needs no
-bookkeeping), `F_GETLK` names the first lock in the way, its range, type,
+process's lock on a file of the tree holds until it unlocks it or
+closes any fd of the file (`Fd`'s `Drop`; an exit closes them all), as
+Linux's: SQLite's unix VFS defers its closes while it holds a lock, and
+a fork's child holds none of its parent's. `F_GETLK` names the first lock in the way, its range, type,
 and pid (`wineserver -k`
 signals it; a second wineserver's `F_SETLK` is `EAGAIN` and it doesn't
 start), and `F_SETLKW` waits on the file's locks (`sched::Key::Locks`)
 until one is let go: an unlock wakes its waiters, and so does a close
-or an exit's (`Fd`'s `Drop`) (a known difference from Linux).
+or an exit's that lets one go.
 Some answers are fixed: `flock` and open file descriptions' locks
 (`F_OFD_*`) always succeed (one environment, few contenders;
 `F_OFD_GETLK`, which no traced program asks, is unsupported), but a

@@ -4,7 +4,7 @@
 
 use crate::file::{FileRef, OpenFile, Target, open_file};
 use crate::fs::{self, InodeRef};
-use crate::proc::{self, State, files};
+use crate::proc::{self, files};
 use crate::sched::{self, Key};
 use crate::{BLOCK, Global, Result, mm};
 use alloc::vec::Vec;
@@ -28,14 +28,24 @@ struct Fd {
     cloexec: bool,
 }
 
-/// A close, or an exit's, may let a record lock go (`held`): the file's
-/// F_SETLKW waiters look again.
+/// A close, or an exit's, lets go of its process's record locks on the
+/// file, and the file's F_SETLKW waiters look again. Every fd is dropped
+/// in its own process (a close, exec, or the process's end), as a fork's
+/// copy is the child's.
 impl Drop for Fd {
     fn drop(&mut self) {
-        if !LOCKS.get().is_empty()
-            && let Some(inode) = self.file.borrow().inode()
-        {
-            sched::wake(Key::Locks(inode.borrow().ino));
+        let locks = LOCKS.get();
+        if locks.is_empty() {
+            return;
+        }
+        let Some(ino) = self.file.borrow().inode().map(|inode| inode.borrow().ino) else {
+            return;
+        };
+        let pid = proc::process().pid;
+        let before = locks.len();
+        locks.retain(|l| l.ino != ino || l.pid != pid);
+        if locks.len() < before {
+            sched::wake(Key::Locks(ino));
         }
     }
 }
@@ -272,8 +282,9 @@ fn access_for(f: &OpenFile, l_type: u32) -> Result<()> {
 }
 
 /// A process's record lock (fcntl's) on bytes [start, end) of a file of
-/// the tree, by its inode number, held while the process has the file
-/// open (`held`), where Linux's goes at the first close of it.
+/// the tree, by its inode number, held until the process unlocks it or
+/// closes any fd of the file (`Fd`'s Drop; an exit closes them all), as
+/// Linux's: SQLite's unix VFS is written around that first close.
 #[derive(Clone, Copy)]
 struct Lock {
     ino: u64,
@@ -284,15 +295,6 @@ struct Lock {
 }
 
 static LOCKS: Global<Vec<Lock>> = Global::new(Vec::new());
-
-/// Whether `lock`'s process still has its file open.
-fn held(lock: &Lock) -> bool {
-    let Some(State::Live { files, .. }) = proc::find(lock.pid).map(|p| &p.state) else {
-        return false;
-    };
-    let of_file = |fd: &Fd| fd.file.borrow().inode().is_some_and(|i| i.borrow().ino == lock.ino);
-    files.fds.iter().flatten().any(of_file)
-}
 
 /// F_GETLK, F_SETLK, and F_SETLKW, of byte ranges as Linux's: SQLite
 /// locks a byte or a range for each of its states, and `wineserver -k`
@@ -332,7 +334,6 @@ fn record_lock(f: &OpenFile, cmd: u32, arg: u64) -> Result<u64> {
     let end = if len == 0 { u64::MAX } else { start.saturating_add(len) };
     let write = l_type == F_WRLCK;
     let locks = LOCKS.get();
-    locks.retain(held);
     let overlaps = |l: &Lock| Some(l.ino) == ino && l.start < end && start < l.end;
     let theirs = |l: &&Lock| l.pid != pid && overlaps(l) && (l.write || write);
     match (cmd, locks.iter().find(theirs)) {

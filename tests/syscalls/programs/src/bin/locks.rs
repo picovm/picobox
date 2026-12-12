@@ -87,6 +87,8 @@ fn main() -> u64 {
     // Closed, the server's locks are gone: another process takes one, and
     // the server's F_SETLKW waits until it lets go.
     guest::close(fd);
+    first_close();
+    not_inherited(me);
     for release in ["unlock", "close", "exit"] {
         waits_for(release);
     }
@@ -184,4 +186,41 @@ fn ranges(fd: u64) {
         guest::exit(0);
     }
     guest::wait(-1);
+}
+
+/// Whether another process's F_GETLK finds a write lock on byte 0.
+fn locked_for_others() -> bool {
+    if guest::fork() == 0 {
+        let fd = open();
+        guest::exit((holder(fd, 0, 1).0 != F_UNLCK) as u64);
+    }
+    guest::wait(-1) >> 8 == 1
+}
+
+/// A lock goes at the process's first close of any fd of the file, as
+/// POSIX says and SQLite's unix VFS counts on: locked through one fd, it
+/// is gone once another fd of the same file closes.
+fn first_close() {
+    let (fd, other) = (open(), open());
+    lock(fd, F_SETLK, F_WRLCK, 0, 1);
+    println!("first close: locked through one fd {}", locked_for_others());
+    guest::close(other);
+    println!("first close: after the other fd's close {}", locked_for_others());
+    guest::close(fd);
+}
+
+/// A lock taken before a fork is the parent's alone: the child doesn't
+/// hold it (its F_GETLK finds the parent), and its close of the fd it
+/// inherited, or its exit, leaves the parent's lock in place.
+fn not_inherited(me: i32) {
+    let fd = open();
+    lock(fd, F_SETLK, F_WRLCK, 0, 1);
+    if guest::fork() == 0 {
+        println!("fork: the child finds the parent's lock {}", holder(fd, 0, 1).1 == me);
+        guest::close(fd);
+        guest::exit(0);
+    }
+    guest::wait(-1);
+    println!("fork: still the parent's after the child's close {}", locked_for_others());
+    guest::close(fd);
 }
