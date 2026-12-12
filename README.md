@@ -13,6 +13,11 @@ micro-VM with our own small kernel instead of Linux. Unlike a container:
 - **Fast and small.** Starts in milliseconds. The kernel is ~7,600 lines, the VMM
   ~700, and their whole interface is nine hypercalls.
 
+![One Picobox environment: an Xfce desktop with Chrome, GIMP, a file manager and LibreOffice Writer; the terminal shows uname -v "#1 SMP Picobox", pid 1 pbox-init, and a /dev with no devices](docs/figures/desktop.png)
+
+*Unmodified desktop programs on our kernel: `uname` names Picobox, process
+1 is our init, and `/dev` holds no device, since the VM has none.*
+
 ## Quick start
 
 ```sh
