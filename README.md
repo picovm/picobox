@@ -1,11 +1,11 @@
 # Picobox
 
-Picobox runs AI agents' environments as deterministic state machines:
-an environment's state depends only on where it started and what it
-took in from outside (commands, network data, the host's time).
-Picobox is a picoVM for unmodified container images: a tiny VM with no
-virtual devices, whose guest kernel and VMM are designed together. All
-of an environment's state is guest memory, so it can be snapshotted
+Picobox gives AI agents deterministic, branchable environments, built
+by designing the guest kernel and the VMM together. An environment is a
+deterministic state machine: its state depends only on where it started
+and what it took in from outside (commands, network data, the host's
+time). Picobox is a picoVM for unmodified container images: a tiny VM
+with no virtual devices. All of an environment's state is guest memory, so it can be snapshotted
 and branched while it runs, checkpointed to a file and restored, and
 recorded and replayed exactly. An environment cold-starts in 1.58 ms,
 idles in about 1 MB of memory, and branches while running in
