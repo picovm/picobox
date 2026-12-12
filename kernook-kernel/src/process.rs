@@ -400,6 +400,8 @@ pub fn waitid(idtype: u64, id: u64, info: u64, options: u64, usage: u64) -> Resu
 /// handlers are reset, and the old program's thread state goes with it;
 /// its vfork parent may go on.
 pub fn begin_new_exec() {
+    // First: an fd's `Drop` takes the process, so before `t` and `p` are.
+    fd::close_on_exec();
     let t = current();
     let p = process();
     // Its other threads end, their waits stale, their process's signals
@@ -409,7 +411,6 @@ pub fn begin_new_exec() {
         t.signals.shared |= core::mem::take(&mut other.signals.shared);
         other.run = Run::Exited;
     }
-    fd::close_on_exec();
     p.signals.actions = signal::after_exec(&p.signals.actions);
     t.signals.saved_mask = None;
     // The old program's alternate stack and tid word are gone with it.
@@ -442,6 +443,10 @@ pub(crate) fn end_process(status: u32) -> Result<u64> {
     threads_of(p.pid).for_each(|t| t.run = Run::Exited); // their waits stale
     // Off its page tables first: the last to let go of its space frees them.
     paging::activate(kernook_abi::BOOT_PAGE_TABLES.0);
+    // Its fds close first, while it is still live: an fd's `Drop` takes
+    // the process (`process()`), so `p` is taken again after.
+    fd::close_range(0, u64::MAX, 0)?;
+    let p = process();
     p.state = State::Zombie(status);
     unpark(Key::Vfork(p.pid), 1, Ok(p.pid as u64));
     // Its children go to pid 1, which hears of those ended already, as
