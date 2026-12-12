@@ -513,9 +513,9 @@ fn unix_ns(time: &str) -> Option<u64> {
     Some(u64::try_from(secs).ok()? * 1_000_000_000 + ns)
 }
 
-/// The manifest digest of `reference` and our files of it (`layers`):
-/// pulled and converted on first use.
-pub fn image(data: &Path, reference: &str) -> Result<(String, Vec<PathBuf>), Box<dyn Error>> {
+/// The manifest digest of `reference` and our files of it, mapped
+/// (`layers`): pulled and converted on first use.
+pub fn image(data: &Path, reference: &str) -> Result<(String, Vec<Mmap>), Box<dyn Error>> {
     let hex = match resolve(data, reference)? {
         Some(hex) => hex,
         None => pull(data, reference)?,
@@ -542,10 +542,11 @@ fn indexed(data: &Path, hex: &str) -> PathBuf {
     data.join("layers").join(format!("{hex}.index.{LAYER}.{INDEX}"))
 }
 
-/// Our files of the image of manifest `hex`, as a VM's disk has them: its
-/// layers, oldest first, then the one every image gets on top
-/// (`import::etc`), then its index; each made unless already there.
-pub fn layers(data: &Path, hex: &str) -> Result<Vec<PathBuf>, Box<dyn Error>> {
+/// Our files of the image of manifest `hex`, mapped, as a VM boots from
+/// them: its layers, oldest first, then the one every image gets on top
+/// (`import::etc`), then its index (last, as the VMM lays them out in the
+/// guest); each made unless already there.
+pub fn layers(data: &Path, hex: &str) -> Result<Vec<Mmap>, Box<dyn Error>> {
     let manifest: Value = serde_json::from_slice(&fs::read(blob(data, hex))?)?;
     fs::create_dir_all(data.join("layers"))?;
     let mut paths = Vec::new();
@@ -568,13 +569,13 @@ pub fn layers(data: &Path, hex: &str) -> Result<Vec<PathBuf>, Box<dyn Error>> {
         })?;
     }
     paths.push(etc);
+    let mut files = paths.iter().map(|p| Mmap::layer(p)).collect::<io::Result<Vec<_>>>()?;
     let index = indexed(data, hex);
     if !index.exists() {
-        let layers = paths.iter().map(|p| Mmap::layer(p)).collect::<io::Result<Vec<_>>>()?;
-        write_aside(&index, |f| Ok(kernook_image::write_index(&layers, BufWriter::new(f))?))?;
+        write_aside(&index, |f| Ok(kernook_image::write_index(&files, BufWriter::new(f))?))?;
     }
-    paths.push(index);
-    Ok(paths)
+    files.push(Mmap::layer(&index)?);
+    Ok(files)
 }
 
 /// `nook rmi`, as `docker rmi`: name `reference` goes, and once no name is

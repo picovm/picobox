@@ -23,7 +23,10 @@ fn busybox() -> &'static [Mmap] {
 #[test]
 fn layers_in_the_kernel() {
     use kernook_tests::{Content::*, layer_of};
-    let (_, paths) = host::store::image(&host::store::data_dir(), &reference("busybox")).unwrap();
+    let (_, image) = host::store::image(&host::store::data_dir(), &reference("busybox")).unwrap();
+    // Its one layer and /etc's (not its index): ours go between them.
+    let mut files = image.into_iter();
+    let (busybox, etc) = (files.next().unwrap(), files.next().unwrap());
     let l1 = layer_of(
         "kernel-1",
         &[
@@ -68,7 +71,7 @@ fn layers_in_the_kernel() {
             ("m/d/c", File(b"c", 0o644)),
         ],
     );
-    let layers = [Mmap::layer(&paths[0]).unwrap(), l1, l2, l3, Mmap::layer(&paths[1]).unwrap()];
+    let layers = [busybox, l1, l2, l3, etc];
     let layers = with_index("kernel", layers.into());
     // Queries that look names up in /m before it is listed, and again after.
     let queries = "stat -c '%h %a %n' /m /m/t /m/d; \

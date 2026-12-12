@@ -44,8 +44,7 @@ pub fn image(reference: &str) -> &'static [Mmap] {
     static CACHE: Mutex<BTreeMap<String, &'static [Mmap]>> = Mutex::new(BTreeMap::new());
     let mut cache = CACHE.lock().unwrap();
     cache.entry(reference.into()).or_insert_with(|| {
-        let (_, paths) = host::store::image(&host::store::data_dir(), reference).unwrap();
-        paths.iter().map(|p| Mmap::layer(p).unwrap()).collect::<Vec<_>>().leak()
+        host::store::image(&host::store::data_dir(), reference).unwrap().1.leak()
     })
 }
 

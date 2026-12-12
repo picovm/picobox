@@ -195,9 +195,7 @@ mod tests {
     fn build(name: &str, media_type: &str, layers: &[Vec<u8>]) -> Result<View, String> {
         let dir = scratch(name);
         let manifest = layout(&dir, media_type, layers);
-        // Mapped, as the kernel reads them: from a page boundary.
-        let converted = crate::store::layers(&dir, &manifest)
-            .map(|paths| paths.iter().map(|p| crate::Mmap::layer(p).unwrap()).collect::<Vec<_>>());
+        let converted = crate::store::layers(&dir, &manifest);
         fs::remove_dir_all(&dir).unwrap();
         let mut files = converted.map_err(|e| e.to_string())?;
         let index = files.pop().unwrap();

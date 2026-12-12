@@ -3,7 +3,7 @@
 //! program gets again reads as zero, whatever the host did with it.
 
 use host::store::EARLIEST;
-use host::{Exit, Mmap, Run, Vm};
+use host::{Exit, Run, Vm};
 use kernook_tests::{Captured, boot, image, reference, vm};
 
 /// The kernel heap reuses what it frees: making and removing a thousand
@@ -163,13 +163,12 @@ fn image_frames_are_freed() {
 #[test]
 fn a_hard_linked_image_file_is_freed() {
     use kernook_tests::{Content::*, layer_of, with_index};
-    let (_, paths) = host::store::image(&host::store::data_dir(), &reference("python")).unwrap();
+    let (_, mut layers) =
+        host::store::image(&host::store::data_dir(), &reference("python")).unwrap();
     let big = vec![b'x'; 32 << 20];
     let files =
         [("a", File(&big, 0o644)), ("a2", Link("a")), ("m", File(&big, 0o644)), ("m2", Link("m"))];
-    // Its layers, but its index (the last).
-    let mut layers: Vec<Mmap> =
-        paths[..paths.len() - 1].iter().map(|p| Mmap::layer(p).unwrap()).collect();
+    layers.pop(); // its index (the last): with_index makes one with ours
     layers.push(layer_of("linked", &files));
     let script = "import mmap, os
 def free():
