@@ -5,7 +5,7 @@
 //! [seed]]`). Its image is built from trinity.Dockerfile by `pbox build`,
 //! once: later builds are its cache's.
 
-use picobox_tests::{command, pbox, root};
+use picobox_tests::{command, pbox, root, target};
 use std::fs;
 
 /// Fails if the kernel panics, keeping the journal to replay it with, or
@@ -15,7 +15,7 @@ use std::fs;
 fn trinity() {
     let var = |name, default| std::env::var(name).unwrap_or_else(|_| String::from(default));
     let (seconds, seed) = (var("PBOX_TRINITY_SECONDS", "60"), var("PBOX_TRINITY_SEED", "1"));
-    let dir = root().join("target/tmp/trinity");
+    let dir = target().join("tmp/trinity");
     fs::create_dir_all(&dir).unwrap();
     let image = "localhost/trinity";
     let dockerfile = root().join("tests/fuzz/trinity.Dockerfile");
