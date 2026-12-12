@@ -520,8 +520,8 @@ fn switch(regs: &mut Regs, next: usize) {
     }
     let me = &mut tasks.threads[tasks.current.get()];
     if me.live() {
-        me.arch.regs = regs.clone();
-        me.arch.save_fpu();
+        me.context.regs = regs.clone();
+        me.context.save_fpu();
     }
     let old = if let State::Live { mm, .. } = &me.process.get().state { mm.clone() } else { None };
     let t = &mut tasks.threads[next];
@@ -533,8 +533,8 @@ fn switch(regs: &mut Regs, next: usize) {
     let left = tasks.current.replace(next);
     let set_child_tid = core::mem::take(&mut t.set_child_tid);
     let tid = t.tid;
-    t.arch.restore_fpu_and_bases();
-    *regs = t.arch.regs.clone();
+    t.context.restore_fpu_and_bases();
+    *regs = t.context.regs.clone();
     // Off the CPU, it waits in the run queue if it can run, else for what
     // will queue it; its deadline counts either way, as one that could run
     // when queued may not by its turn (another thread took its signal:
@@ -670,7 +670,7 @@ pub(crate) fn unpark(what: Key, n: u64, ret: Result<u64>) -> u64 {
             return false;
         }
         t.run = Run::Ready;
-        t.arch.regs.finish_syscall(ret);
+        t.context.regs.finish_syscall(ret);
         enqueue(i);
         true
     })

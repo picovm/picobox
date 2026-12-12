@@ -137,7 +137,7 @@ from its own frame; with the FPU, SSE, and AVX state
 `arch_prctl` keeps them there as it sets them, so a switch only writes
 them back), that is all of its CPU state, kept with a copy of its
 registers while it is off the CPU (`arch::Context`, the thread's
-`arch`). After each syscall, if
+`context`). After each syscall, if
 the current thread can't go on (blocked, parked, exited, or it
 yielded), the next one that can runs, round robin: the threads that
 can run, but the running one, wait in a run queue (`Sched.queue`, as Linux's

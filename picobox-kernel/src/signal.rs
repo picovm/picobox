@@ -397,13 +397,13 @@ pub fn rt_sigreturn(regs: &mut Regs) -> Result<u64> {
     let t = current();
     t.signals.mask = ucontext[UC_SIGMASK] & !UNBLOCKABLE;
     let restored = match ucontext[MC_FPSTATE] {
-        0 => t.arch.set_area(None),
-        fp => user::read_if_mapped(fp).is_some_and(|area| t.arch.set_area(Some(area))),
+        0 => t.context.set_area(None),
+        fp => user::read_if_mapped(fp).is_some_and(|area| t.context.set_area(Some(area))),
     };
     if !restored {
         return end_process(SIGSEGV);
     }
-    t.arch.restore_fpu_and_bases();
+    t.context.restore_fpu_and_bases();
     Ok(regs.rax) // the syscall's result becomes rax: keep the restored one
 }
 
@@ -489,7 +489,7 @@ fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) -> bool {
         }
     }
     let old_mask = t.sigmask_to_save();
-    t.arch.save_fpu();
+    t.context.save_fpu();
     // On the alternate stack if the handler asks (SA_ONSTACK) and there is
     // one (Go's handlers insist), unless already on it.
     let alt = &t.signals.altstack;
@@ -522,15 +522,16 @@ fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) -> bool {
     info_words[..4].copy_from_slice(&siginfo(sig, code, addr));
     // A stack the frame can't go on (overflowed, or never set up): the
     // process is killed by SIGSEGV, as Linux's force_sigsegv does.
-    let written = user::write_if_mapped(sp, &words) && user::write_if_mapped(fp, &fpstate(&t.arch));
+    let written =
+        user::write_if_mapped(sp, &words) && user::write_if_mapped(fp, &fpstate(&t.context));
     if !written {
         return killed(regs, SIGSEGV);
     }
     // The handler starts with a fresh FPU, every exception masked, as
     // Linux's (the program's is in the frame): else an exception the
     // program unmasked would trap again in the handler's own float code.
-    t.arch.set_area(None);
-    t.arch.restore_fpu_and_bases();
+    t.context.set_area(None);
+    t.context.restore_fpu_and_bases();
     regs.enter_handler(handler, sp, [sig as u64, info, uc]);
     t.signals.mask |= bit(sig) | (mask & !UNBLOCKABLE);
     false

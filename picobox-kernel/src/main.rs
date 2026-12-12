@@ -189,7 +189,7 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_getsid => process::getpgid(a0),
         __NR_setpgid => process::setpgid(a0, a1),
         __NR_setsid => process::setsid(),
-        __NR_arch_prctl => process::arch_prctl(&mut process::current().arch, a0, a1),
+        __NR_arch_prctl => process::arch_prctl(&mut process::current().context, a0, a1),
         // PTRACE_TRACEME succeeds, as there is no tracer: anti-debugging
         // checks read its failure as a debugger. Tracing another process
         // isn't supported.

@@ -81,7 +81,7 @@ pub(crate) struct Thread {
     /// path exec was given (a script's, not its interpreter's: pgrep finds
     /// it so), or what PR_SET_NAME set (Python's thread names).
     pub(crate) comm: [u8; COMM_LEN],
-    pub(crate) arch: Context,
+    pub(crate) context: Context,
 }
 
 /// A thread's name's room: Linux's TASK_COMM_LEN, 16, less its NUL,
@@ -93,7 +93,7 @@ const _: () = assert!(size_of::<Thread>() <= 1216);
 
 impl Thread {
     fn new(tid: u32, process: ProcessRef, comm: [u8; COMM_LEN]) -> Thread {
-        Thread { tid, process, comm, arch: Context::default(), .. }
+        Thread { tid, process, comm, context: Context::default(), .. }
     }
 
     pub(crate) fn pid(&self) -> u32 {
@@ -284,15 +284,15 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
         child
     };
     let mut t = Thread::new(tid, process, me.comm);
-    me.arch.save_fpu();
-    t.arch = me.arch.clone();
-    t.arch.regs = regs.clone();
-    t.arch.regs.rax = 0;
+    me.context.save_fpu();
+    t.context = me.context.clone();
+    t.context.regs = regs.clone();
+    t.context.regs.rax = 0;
     if stack != 0 {
-        t.arch.regs.rsp = stack;
+        t.context.regs.rsp = stack;
     }
     if has(CLONE_SETTLS) {
-        t.arch.fs_base = tls;
+        t.context.fs_base = tls;
     }
     t.clear_child_tid = if has(CLONE_CHILD_CLEARTID) { ctid } else { 0 };
     t.set_child_tid = if has(CLONE_CHILD_SETTID) { ctid } else { 0 };
@@ -411,8 +411,8 @@ pub fn begin_new_exec() {
     // The old program's alternate stack and tid word are gone with it.
     t.signals.altstack = AltStack::default();
     t.clear_child_tid = 0;
-    t.arch = Context::default();
-    t.arch.restore_fpu_and_bases();
+    t.context = Context::default();
+    t.context.restore_fpu_and_bases();
     unpark(Key::Vfork(p.pid), 1, Ok(p.pid as u64));
 }
 
@@ -626,7 +626,7 @@ const ARCH_SET_GS: u32 = 0x1001;
 const ARCH_GET_GS: u32 = 0x1004;
 
 /// Setting the TLS pointer (fs's base), or gs's base (Thunderbird's
-/// wasm2c sandboxes point it at their memory). Kept in the thread's `arch`
+/// wasm2c sandboxes point it at their memory). Kept in the thread's `context`
 /// too: with CR4.FSGSBASE off, only this and clone set them, so a switch
 /// needn't read them back.
 pub fn arch_prctl(arch: &mut Context, code: u64, addr: u64) -> Result<u64> {
