@@ -141,7 +141,8 @@ core, at three levels: the
 kernel's operations (`syscall`: LMbench, from one image), commands
 (`commands`: each cold, in a fresh environment, and warm, in a live one;
 the commands are in the benchmark harness), and benchmarks' tasks
-(`tasks`), each run kept in the data directory; the benchmark harness serves
+(`tasks`), each run kept in the data directory; `replay` replays
+recorded tasks offline; the benchmark harness
 shows them, at http://127.0.0.1:8000/.
 How each is measured is in the benchmark documents; what changed the
 numbers, in the measurements.
