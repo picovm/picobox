@@ -25,13 +25,37 @@ images, mini-swe-agent's `docker run -d` and `docker exec`.
 ## What Worldline is
 
 `wl run` runs an OCI image in a micro-VM whose kernel is ours: a small
-Linux-compatible kernel written for this (about 5,000 lines of Rust),
-behind a VMM (about 750 lines) whose whole interface to the guest is seven
+Linux-compatible kernel written for this (about 4,000 lines of Rust code),
+behind a VMM (under 600) whose whole interface to the guest is seven
 registers. Inside, a run is deterministic: one vCPU, threads switching
 only at syscalls, virtual time, seeded randomness. Everything the run
 takes in from outside (stdin, network answers) crosses those registers,
 so a journal of it replays the run exactly. A live environment can be
 forked: the whole VM, copy-on-write, in about 2 ms.
+
+## The one cut
+
+Most of what Worldline does follows from one decision: **all of an
+environment's state is guest RAM and one vCPU's registers, and
+everything else crosses seven registers.** Processes, files, sockets'
+guest side, the clock: all live in guest memory, in our kernel's data
+structures. So:
+
+- **Determinism** needs only that the kernel be deterministic and that
+  what crosses the registers be recorded: there is nothing else.
+- **A journal** is what crossed the registers (stdin, network answers),
+  and a hash of what went out: a run's complete record, small, written
+  at no cost per syscall.
+- **Fork** is a copy of guest RAM (the host's copy-on-write `fork(2)`)
+  and of the registers: processes, open files, and the clock come along
+  without being named.
+- **The security boundary and the egress policy** are the same seven
+  registers: the VMM checks every request that crosses them, and a
+  guest can reach nothing else.
+
+And because the kernel is ours, virtual time makes runs faster, not
+only repeatable: a `sleep` or a test's timeout returns at once when
+nothing else is runnable, where a container waits it out.
 
 ## How it differs
 
