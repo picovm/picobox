@@ -259,7 +259,9 @@ pub fn init() {
     insert(&me, b"fd", S_IFDIR | 0o500, Kind::SelfFd).unwrap();
     insert(&me, b"task", S_IFDIR | 0o555, Kind::SelfTask).unwrap();
     let mut cpuinfo = Data::default();
-    cpuinfo.write(0, crate::arch::cpuinfo().as_bytes()).unwrap();
+    // CPU 0, and of its flags only SSE3's ("pni"), without which Debian's
+    // chromium launcher won't start.
+    cpuinfo.write(0, b"processor\t: 0\nflags\t\t: pni\n\n").unwrap();
     insert(&proc, b"cpuinfo", S_IFREG | 0o444, Kind::File(cpuinfo)).unwrap();
     for (name, to) in [
         (&b"fd"[..], &b"/proc/self/fd"[..]),

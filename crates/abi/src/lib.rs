@@ -173,6 +173,12 @@ pub const KERNEL_DS: u64 = 0x18;
 /// a program.
 pub const RFLAGS_RESERVED: u64 = 1 << 1;
 
+/// The extended state the kernel enables (XCR0: x87, SSE, and AVX), all
+/// the guest's CPU has (the VMM's CPUID), and the size of its xsave area:
+/// the legacy area and header, 576 bytes, and AVX's 256.
+pub const XCR0: u64 = 0b111;
+pub const XSAVE_SIZE: usize = 832;
+
 /// The MSRs that syscall uses, which the kernel sets.
 pub const MSR_STAR: u32 = 0xc000_0081;
 pub const MSR_LSTAR: u32 = 0xc000_0082;

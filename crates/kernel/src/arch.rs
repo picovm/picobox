@@ -3,7 +3,7 @@
 //! selectors so that programs see the same cs and ss.
 
 use core::arch::asm;
-use worldline_abi::{KERNEL_CS, KERNEL_DS, MSR_LSTAR, MSR_SFMASK, MSR_STAR};
+use worldline_abi::{KERNEL_CS, KERNEL_DS, MSR_LSTAR, MSR_SFMASK, MSR_STAR, XCR0};
 
 /// sysret loads cs = this + 16 and ss = this + 8, with RPL 3.
 const USER32_CS: u64 = 0x23;
@@ -26,15 +26,6 @@ const CR4_TSD: u64 = 1 << 2;
 const CR4_OSFXSR: u64 = 1 << 9;
 const CR4_OSXMMEXCPT: u64 = 1 << 10;
 const CR4_OSXSAVE: u64 = 1 << 18;
-
-/// CPUID's leaf of the xsave state components.
-const CPUID_XSAVE: u32 = 0xd;
-const XCR0_X87: u64 = 1 << 0;
-const XCR0_SSE: u64 = 1 << 1;
-const XCR0_AVX: u64 = 1 << 2;
-const XCR0_OPMASK: u64 = 1 << 5;
-const XCR0_ZMM_HI256: u64 = 1 << 6;
-const XCR0_HI16_ZMM: u64 = 1 << 7;
 
 /// Descriptor types: present, DPL 0.
 const TSS_AVAILABLE: u64 = 0x89;
@@ -142,9 +133,9 @@ pub fn init() {
         wrmsr(MSR_SFMASK, cleared);
 
         // Let the program use SSE (OSFXSR, OSXMMEXCPT) and, as Linux does,
-        // the extended state the CPU has (OSXSAVE; programs read XCR0 with
-        // xgetbv); rdtsc in user mode faults (TSD), so that it reads virtual
-        // time.
+        // the extended state the guest's CPU has (OSXSAVE, XCR0; programs
+        // read XCR0 with xgetbv); rdtsc in user mode faults (TSD), so that
+        // it reads virtual time.
         asm!(
             "mov {t}, cr4",
             "or {t}, {bits}",
@@ -152,26 +143,7 @@ pub fn init() {
             t = out(reg) _,
             bits = in(reg) CR4_OSFXSR | CR4_OSXMMEXCPT | CR4_OSXSAVE | CR4_TSD,
         );
-        // x87, SSE, AVX, and AVX-512 (opmask, upper ZMM halves, ZMM16-31),
-        // those the CPU has; not features a program must ask Linux for.
-        let wanted = XCR0_X87 | XCR0_SSE | XCR0_AVX | XCR0_OPMASK | XCR0_ZMM_HI256 | XCR0_HI16_ZMM;
-        let xcr0 = core::arch::x86_64::__cpuid_count(CPUID_XSAVE, 0).eax as u64 & wanted;
-        asm!("xsetbv", in("ecx") 0, in("eax") xcr0 as u32, in("edx") 0);
-        let size = core::arch::x86_64::__cpuid_count(CPUID_XSAVE, 0).ebx as usize;
-        assert!(size <= XSAVE_SIZE, "xsave area of {size} bytes");
-    }
-}
-
-/// SSE3, in CPUID leaf 1's ecx.
-const CPUID_SSE3: u32 = 1 << 0;
-
-/// /proc/cpuinfo: CPU 0, and of its flags only SSE3's ("pni"), without
-/// which Debian's chromium launcher won't start.
-pub fn cpuinfo() -> &'static str {
-    if core::arch::x86_64::__cpuid(1).ecx & CPUID_SSE3 != 0 {
-        "processor\t: 0\nflags\t\t: pni\n\n"
-    } else {
-        "processor\t: 0\nflags\t\t:\n\n"
+        asm!("xsetbv", in("ecx") 0, in("eax") XCR0 as u32, in("edx") 0);
     }
 }
 

@@ -51,7 +51,7 @@ Every source a program can draw on gives the same values every run:
 - `rdtsc` and `rdtscp`: virtual time plus noise from a second state
   (`time::tsc`), kept apart so that how often a program reads the clock
   doesn't change what `getrandom` gives.
-- `RDRAND` and `RDSEED` are masked from CPUID (`vmm/src/arch.rs`), and
+- `RDRAND` and `RDSEED` are absent from the pinned CPUID (`vmm.md`), and
   there is no address randomization.
 
 The noise on `rdtsc` is a case where a steady clock is not enough. With

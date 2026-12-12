@@ -69,11 +69,31 @@ into calls on a `Host` (stdout, stderr, log, read, net): the terminal for
 `Host` can pause the VM at a read of stdin (`Exit::Paused`); `run`
 resumes it with the read, and `Vm::fork` copies it.
 
-CPUID is the host's, minus RDRAND, RDSEED, the hypervisor bit, and KVM's
-paravirtual leaves (AMD's KVM can't trap RDRAND, so there it still
-works). As on Linux, the kernel enables the extended state the CPU has
-(`CR4.OSXSAVE`; XCR0: x87, SSE, AVX, AVX-512), so programs can use AVX
-and read XCR0 with `xgetbv`, which numpy does at start-up.
+CPUID is not the host's but a fixed table, `PINNED` in `arch.rs`, the
+same on every host: glibc picks its string functions and copy
+thresholds by CPUID, and OpenSSL, numpy, and OpenBLAS their kernels, so
+on another CPU a run could take other paths, and its journal diverge.
+The table is a Haswell's (GenuineIntel, family 6, model 0x3f) with its
+features cut to x86-64-v3 (AVX2, FMA, BMI1/2, MOVBE, F16C, LZCNT) plus
+AES and PCLMULQDQ, which every such CPU has, Intel's Core since Haswell
+and AMD's since Zen; its caches are Haswell's, unshared; 48 virtual and
+39 physical address bits (the fewest such a CPU has, and enough for the
+disk's end at 512 GiB). Left out: AVX-512, ERMS, ADX, and the like,
+which hosts vary in having; RDRAND and RDSEED (KVM then makes them
+invalid instructions, but AMD's KVM can't trap RDRAND, so there it still
+works), which are inputs a journal couldn't record; the hypervisor bit
+and KVM's paravirtual leaves (kvmclock reads host time); a brand string,
+which nothing has needed. Hiding a feature doesn't disable it, but for
+AVX-512, whose registers XCR0 leaves off: a program that uses ADX or SHA
+without asking CPUID still runs where the host has them, and faults
+where it doesn't. The VM refuses to start on a host that lacks one of
+the table's features (`wl` names the leaf and bits), rather than run
+where a program would fault. The table is fixed per build, as the kernel
+is, so a journal doesn't carry it. The kernel enables the extended state
+the table has (`CR4.OSXSAVE`; worldline-abi's `XCR0`: x87, SSE, AVX,
+an 832-byte xsave area per thread), so programs can use AVX and read
+XCR0 with `xgetbv`, which numpy does at start-up. `tests/programs.rs` checks every leaf a program sees, and
+`tests/containers.rs` what glibc makes of them.
 
 ## Memory map and boot
 

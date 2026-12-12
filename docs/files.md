@@ -168,7 +168,7 @@ Linux's: Chrome's sandbox checks a process is single-threaded so. It
 lists no entries, but a live thread's `TID` is there, an empty directory
 (`proc::is_thread`; Chrome's sandbox waits for a stopped thread's to
 go). `/proc/cpuinfo`, made at boot, is CPU 0 and, of its flags, only
-SSE3's, `pni` (`arch::cpuinfo`; Debian's chromium launcher won't start
+SSE3's, `pni` (`fs.rs`; Debian's chromium launcher won't start
 without it). `/proc/self/maps`, opened, is a file made then from the
 address space (`mm::maps`: each mapping, its permissions, offset, and
 file, by `fs::path_of`, which names a file whose first name is gone

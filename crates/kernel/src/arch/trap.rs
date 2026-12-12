@@ -7,7 +7,7 @@ use core::mem::offset_of;
 use linux_raw_sys::general::{
     ARCH_SET_FS, FPE_INTDIV, SEGV_ACCERR, SEGV_MAPERR, SI_KERNEL, SIGFPE, SIGKILL, SIGSEGV,
 };
-use worldline_abi::RFLAGS_RESERVED;
+use worldline_abi::{RFLAGS_RESERVED, XSAVE_SIZE};
 
 global_asm!(
     r#"
@@ -227,17 +227,14 @@ impl TrapFrame {
 }
 
 /// The rest of a process's CPU state: the FPU, SSE, and AVX registers (as
-/// xsave saves them; see `init`), and the TLS pointer (fs's base, which
-/// `arch_prctl` keeps). Kernel code uses neither.
+/// xsave saves them; worldline-abi's XCR0), and the TLS pointer (fs's base,
+/// which `arch_prctl` keeps). Kernel code uses neither.
 #[derive(Clone)]
 #[repr(C, align(64))]
 pub struct FpuState {
     xsave: [u8; XSAVE_SIZE],
     pub fs_base: u64,
 }
-
-/// Enough for x87, SSE, AVX, and AVX-512 (2.7 KiB).
-pub const XSAVE_SIZE: usize = 4096;
 
 /// Linux's FIX_EFLAGS, the rflags a program may change: AC, OF, DF, TF, SF,
 /// ZF, AF, PF, CF, RF.
