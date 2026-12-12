@@ -87,14 +87,13 @@ extern "C" fn kmain() -> ! {
     fd::init(flags & worldline_abi::BOOT_STDIN != 0);
     proc::init();
 
-    // The boot strings: argc arguments, envc environment entries, the cwd,
-    // and /etc/resolv.conf.
+    // The boot strings: argc arguments, envc environment entries, the cwd.
     let argc = unsafe { BOOT.add(8).cast::<u32>().read() } as usize;
     let envc = unsafe { BOOT.add(12).cast::<u32>().read() } as usize;
     assert!(argc >= 1 && argc + envc <= 256, "bad boot command");
     let mut next = BOOT.wrapping_add(20);
-    let strings: [&[u8]; 258] = core::array::from_fn(|i| {
-        if i > argc + envc + 1 {
+    let strings: [&[u8]; 257] = core::array::from_fn(|i| {
+        if i > argc + envc {
             return &[][..];
         }
         let s = unsafe { core::ffi::CStr::from_ptr(next.cast()) }.to_bytes();
@@ -107,12 +106,13 @@ extern "C" fn kmain() -> ! {
         .map(|s| s.to_vec())
         .collect();
     fd::set_cwd(strings[argc + envc]);
-    if let resolv @ [_, ..] = strings[argc + envc + 1] {
-        fs::replace_file(b"/etc", b"resolv.conf", resolv);
-    }
-    // As docker writes it, so that localhost resolves (loopback is ours).
+    // As docker writes them: localhost resolves (loopback is ours), and
+    // names go to docker's fallback resolvers, Google's, which are public,
+    // so the VMM's policy needs no exception for them.
     let hosts = b"127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n";
     fs::replace_file(b"/etc", b"hosts", hosts);
+    let resolv = b"nameserver 8.8.8.8\nnameserver 8.8.4.4\n";
+    fs::replace_file(b"/etc", b"resolv.conf", resolv);
     let cmd = argv[0].clone();
     match exec::exec(&cmd, argv, envp, true) {
         Ok((entry, sp, exe)) => {

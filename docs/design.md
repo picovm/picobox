@@ -13,8 +13,7 @@ for the host, but a program that took over the kernel could break
 determinism, e.g. by reading the real time stamp counter.
 
 Before the guest starts, the host gives it the kernel binary, the boot
-block (the image's length, flags, argv, envp, cwd, and an
-`/etc/resolv.conf`), and the image. The image is the only host
+block (the image's length, flags, argv, envp, and cwd), and the image. The image is the only host
 data the guest reads, by design: no host mounts or shared directories. A
 program's files are the image plus what it writes, all in guest memory, so
 nothing on the host changes under it and a fork of the VM forks its files.
@@ -131,8 +130,10 @@ run and a program waits for a socket, the VMM waits for the network, up
 to the earliest timeout, and time moves as far as that took; otherwise
 time jumps to the earliest timeout, and with none it is a deadlock and the
 kernel panics. A thread that yields (`sched_yield`) while no other can run
-counts as waiting too: time jumps to the earliest timeout, so a thread
-spinning on `sched_yield` until a sleeper wakes doesn't spin forever.
+counts as waiting too, until something happens: time jumps to the
+earliest timeout, so a thread spinning on `sched_yield` until a sleeper
+wakes doesn't spin forever. (A thread woken by a ready socket runs: it is
+not yielding, though no other thread can run.)
 
 A process is a group of threads (its pid is its first thread's tid)
 sharing an address space and fd table. An address space has an id and a
@@ -294,18 +295,18 @@ The VMM is the boundary, so it decides where the guest may go: the
 internet only. Loopback and unspecified addresses answer
 `ECONNREFUSED`, as a container's own localhost does with nothing
 listening, and link-local (cloud metadata at 169.254.169.254), private,
-and shared (CGNAT) addresses `ENETUNREACH`, but for the nameservers in
-the guest's `/etc/resolv.conf` on port 53, which are often private or
-link-local. Every connect and every send naming an address is checked.
+and shared (CGNAT) addresses `ENETUNREACH`. Every connect and every send
+naming an address is checked.
 (`Net::new`'s `host` lets a test's guest reach a server on the host's
 loopback.)
 
 DNS is the program's own (libc reads `/etc/resolv.conf` and asks over
-UDP), so it needs only that file: `wl` puts one in place of
-the image's, as Docker does, from the host's (without loopback
-nameservers; on systemd hosts the upstream ones), or Google's when the
-host has none. It is in the boot block and the journal's header, so a
-replay has the same.
+UDP), so it needs only that file: the kernel puts one in place of the
+image's at boot, naming Docker's fallback resolvers, Google's 8.8.8.8 and
+8.8.4.4. Docker copies the host's instead, but those are often private
+addresses (a cloud network's resolver), which the policy would have to
+let through; public ones need no exception, and every run, wherever
+recorded, has the same file.
 
 Open connections are host state, outside the VM: they won't survive a
 fork of the VM, and a replay never opens them (the journal answers).
@@ -314,8 +315,7 @@ fork of the VM, and a replay never opens them (the journal answers).
 
 `wl run --record FILE` writes a run's transcript: a JSON header line with
 what ran (the image's manifest digest, the command, environment, and
-directory as resolved from its config, whether it had stdin and the
-network, and its `/etc/resolv.conf`), then a record per read of stdin (`I`), per write of output
+directory as resolved from its config, and whether it had stdin), then a record per read of stdin (`I`), per write of output
 (`O`), and per network request (`N`: the request, then its answer), each
 a tag and then a u32 length and bytes, and at the end `E` and the exit
 (u16; 256 for a kernel panic). It wraps the `Host`, so it sees exactly

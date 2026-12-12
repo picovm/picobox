@@ -204,8 +204,9 @@ pub fn block(frame: &mut TrapFrame) {
 /// sockets programs wait on, if any, up to the earliest timeout, and time
 /// passes as long as that took; otherwise time jumps to the earliest
 /// timeout; with no timeout either, it is a deadlock. A thread that yielded
-/// with no other able to run is as if it waited: time jumps to the earliest
-/// timeout, so that spinning on sched_yield lets a sleeper wake.
+/// with no other able to run is as if it waited, until something happens
+/// (time jumps to the earliest timeout, so that spinning on sched_yield
+/// lets a sleeper wake).
 pub fn reschedule(frame: &mut TrapFrame) {
     let procs = PROCS.get();
     for t in procs
@@ -217,22 +218,24 @@ pub fn reschedule(frame: &mut TrapFrame) {
     }
     let (n, cur, events) = (procs.list.len(), procs.current, procs.events);
     let me = &mut procs.list[cur];
-    let stay = me.runnable(events) && !me.yielded;
-    me.yielded = false;
-    if stay {
+    let yielded = core::mem::take(&mut me.yielded);
+    if me.runnable(events) && !yielded {
         return;
     }
     let next = loop {
-        let events = procs.events;
         let mut others = (1..n).map(|i| (cur + i) % n);
-        if let Some(i) = others.find(|&i| procs.list[i].runnable(events)) {
+        if let Some(i) = others.find(|&i| procs.list[i].runnable(procs.events)) {
             break i;
+        }
+        // Woken (by a ready socket, say), or yielding with nothing new.
+        let me = &procs.list[cur];
+        if me.runnable(procs.events) && !(yielded && procs.events == events) {
+            break cur;
         }
         let waiting = procs.list.iter().enumerate();
         let earliest = waiting.filter_map(|(i, t)| Some((t.timeout?, i))).min();
-        let yielded = procs.list[cur].runnable(events);
         let left = earliest.map(|(when, _)| when.saturating_sub(time::now()));
-        if !yielded && let Some(passed) = net::wait(left) {
+        if let Some(passed) = net::wait(left) {
             time::jump_to(time::now() + passed);
             if earliest.is_none_or(|(when, _)| time::now() < when) {
                 continue; // a socket is ready

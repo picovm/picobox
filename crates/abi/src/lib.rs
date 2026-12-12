@@ -49,9 +49,8 @@
 //! Sockets are the VMM's host sockets; only connecting waits.
 //!
 //! Boot information, little-endian: the image's length (u64), argc (u32),
-//! envc (u32), flags (u32, `BOOT_*`), then argc + envc + 2 NUL-terminated
-//! strings: the command, its environment, its working directory, and an
-//! /etc/resolv.conf to put in place of the image's (empty for none).
+//! envc (u32), flags (u32, `BOOT_*`), then argc + envc + 1 NUL-terminated
+//! strings: the command, its environment, and its working directory.
 
 #![no_std]
 

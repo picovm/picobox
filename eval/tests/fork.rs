@@ -50,7 +50,7 @@ fn fork() {
     let busybox = image(spec()["busybox"]["image"].as_str().unwrap());
     let script = "read a; echo $a > /tmp/f; read b; echo $b >> /tmp/f; cat /tmp/f";
     let cmd = ["sh", "-c", script];
-    let mut vm = Vm::new(busybox, &cmd, &["PATH=/bin"], "/", "", BOOT_STDIN).unwrap();
+    let mut vm = Vm::new(busybox, &cmd, &["PATH=/bin"], "/", BOOT_STDIN).unwrap();
     let mut host = Script::default();
     host.input.extend([Some(b"before\n".to_vec()), None]);
     assert_eq!(vm.run(&mut host).unwrap(), Exit::Paused);
@@ -90,7 +90,7 @@ fn fork_costs() {
         "MB used | huge | fork (orig) | copy ready | write before | after (orig) | (copy) | copy owns"
     );
     for mb in [0, 64, 256] {
-        let mut vm = Vm::new(busybox, &shell, &["PATH=/bin"], "/", "", BOOT_STDIN).unwrap();
+        let mut vm = Vm::new(busybox, &shell, &["PATH=/bin"], "/", BOOT_STDIN).unwrap();
         let mut host = Script::default();
         let command = |vm: &mut Vm, host: &mut Script, c: &str| {
             host.input

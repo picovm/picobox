@@ -20,8 +20,6 @@ use worldline_abi::{
 pub struct Net {
     on: bool,
     sockets: Vec<Option<Socket>>,
-    /// The nameservers its /etc/resolv.conf names: reachable on port 53.
-    nameservers: Vec<IpAddr>,
     /// Everything is reachable, the host's own addresses too (tests' servers).
     host: bool,
 }
@@ -60,15 +58,11 @@ fn sockaddr(addr: &[u8]) -> Option<&[u8]> {
 const EINVAL: i64 = -libc::EINVAL as i64;
 
 impl Net {
-    /// The network for a guest given `resolv_conf`; with `host`, the
-    /// host's own and private addresses are reachable too.
-    pub fn new(resolv_conf: &str, host: bool) -> Self {
-        let nameservers = (resolv_conf.lines())
-            .filter_map(|l| l.strip_prefix("nameserver")?.trim().parse().ok())
-            .collect();
+    /// The network; with `host`, the host's own and private addresses are
+    /// reachable too.
+    pub fn new(host: bool) -> Self {
         Net {
             on: true,
-            nameservers,
             host,
             ..Net::default()
         }
@@ -77,11 +71,9 @@ impl Net {
     /// Why the guest may not reach `addr` (a sockaddr), if it may not. The
     /// host's own addresses answer as if nothing listened there (as a
     /// container's own localhost would), and link-local (cloud metadata),
-    /// private, and shared (CGNAT) networks are unreachable, but for the
-    /// nameservers on port 53: the VMM is the boundary, and these are
-    /// behind it.
+    /// private, and shared (CGNAT) networks are unreachable: the VMM is
+    /// the boundary, and these are behind it.
     fn refuse(&self, addr: &[u8]) -> Option<i64> {
-        let port = u16::from_be_bytes([addr[2], addr[3]]);
         let ip = match addr.len() {
             16 => IpAddr::V4(Ipv4Addr::from(<[u8; 4]>::try_from(&addr[4..8]).unwrap())),
             _ => {
@@ -89,7 +81,7 @@ impl Net {
                 v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4)
             }
         };
-        if self.host || port == 53 && self.nameservers.contains(&ip) {
+        if self.host {
             return None;
         }
         let (own, local) = match ip {
@@ -293,7 +285,7 @@ mod tests {
             i64::from_le_bytes(buf[..8].try_into().unwrap())
         };
         assert_eq!(answer(Net::default()), -libc::EAFNOSUPPORT as i64);
-        assert!(answer(Net::new("", false)) >= 0);
+        assert!(answer(Net::new(false)) >= 0);
     }
 
     /// In a forked copy, the parent's sockets answer as reset, and a wait
@@ -306,7 +298,7 @@ mod tests {
             net.call(&request, &mut answer);
             (i64::from_le_bytes(answer[..8].try_into().unwrap()), answer)
         }
-        let mut net = Net::new("", false);
+        let mut net = Net::new(false);
         let ty = [libc::SOCK_DGRAM as u32, libc::AF_INET as u32];
         let sock = call(&mut net, &[NET_SOCKET, ty[0], ty[1]]).0 as u32;
         net.reset();

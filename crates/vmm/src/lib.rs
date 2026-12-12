@@ -136,15 +136,14 @@ pub struct Vm<'a> {
 impl<'a> Vm<'a> {
     /// A fresh VM about to start the kernel, which will run `cmd` (argv)
     /// with environment `env` in directory `cwd` (created if missing), on
-    /// the file system `image` (worldline-image format), with `resolv_conf`
-    /// as /etc/resolv.conf unless empty. `flags` are `BOOT_*`: whether the
+    /// the file system `image` (worldline-image format). `flags` are
+    /// `BOOT_*`: whether the
     /// program has stdin and the network.
     pub fn new(
         image: &'a Mmap,
         cmd: &[&str],
         env: &[&str],
         cwd: &str,
-        resolv_conf: &str,
         flags: u32,
     ) -> Result<Self, Box<dyn Error>> {
         let mut ram = Mmap::anon(RAM_SIZE as usize)?;
@@ -154,7 +153,7 @@ impl<'a> Vm<'a> {
         boot.extend((cmd.len() as u32).to_le_bytes());
         boot.extend((env.len() as u32).to_le_bytes());
         boot.extend(flags.to_le_bytes());
-        for s in cmd.iter().chain(env).chain([&cwd, &resolv_conf]) {
+        for s in cmd.iter().chain(env).chain([&cwd]) {
             boot.extend(s.as_bytes());
             boot.push(0);
         }

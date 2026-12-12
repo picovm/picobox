@@ -22,8 +22,6 @@ pub struct Header {
     pub env: Vec<String>,
     pub cwd: String,
     pub stdin: bool,
-    /// /etc/resolv.conf (the host's nameservers).
-    pub resolv_conf: String,
 }
 
 fn exit_code(exit: &Exit) -> u16 {
@@ -254,7 +252,6 @@ mod tests {
             env: vec!["A=b".into()],
             cwd: "/".into(),
             stdin: true,
-            resolv_conf: "nameserver 1.1.1.1\n".into(),
         }
     }
 
