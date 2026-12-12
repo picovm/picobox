@@ -174,7 +174,7 @@ pub fn clear_entry(e: &mut u64, addr: u64) {
 
 /// Set `addr`'s entry in `pml4` to `value`, and drop the TLB's old one
 /// for it; returns the entry it replaced.
-pub fn put_entry(pml4: u64, addr: u64, value: u64) -> u64 {
+pub fn replace_entry(pml4: u64, addr: u64, value: u64) -> u64 {
     let leaf = leaf_table(pml4, addr).unwrap_or_else(|| crate::frame::out_of_memory());
     let old = core::mem::replace(entry_in(leaf, addr), value);
     flush(addr);

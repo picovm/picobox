@@ -206,7 +206,8 @@ pub fn absorb(addr: u64) -> bool {
     let scratch = ABSORBED.scratch.get().unwrap_or_else(scratch_frame);
     ABSORBED.scratch.set(Some(scratch));
     let page = frame::page_start(addr);
-    ABSORBED.saved.get().push((page, paging::put_entry(mm().pml4, page, scratch | paging::HIDDEN)));
+    let old = paging::replace_entry(mm().pml4, page, scratch | paging::HIDDEN);
+    ABSORBED.saved.get().push((page, old));
     true
 }
 
@@ -230,7 +231,7 @@ pub fn put_back(from: usize) -> bool {
         return false;
     }
     for (page, e) in saved.drain(from..) {
-        paging::put_entry(mm().pml4, page, e);
+        paging::replace_entry(mm().pml4, page, e);
     }
     frame::bytes(ABSORBED.scratch.get().unwrap()).fill(0);
     true
