@@ -10,7 +10,8 @@
 //! newline escaped as `\\` and `\n`, and its stdin's byte count; then
 //! those bytes. After its output comes `<nonce> <exit code>\n`; the nonce
 //! is random per environment, so output doesn't fake it. Clients (`Env`)
-//! reach the environment's `Server` over a Unix socket: `x` and a command,
+//! reach the environment's `Server` over a Unix socket: `x`, a length
+//! (one cut short is dropped), and a command,
 //! `b` to branch, `k` to keep a snapshot, `c` for a checkpoint, or `s` to
 //! stop; for a command the answer is chunks, each a tag (`STDOUT`,
 //! `STDERR`), a u32 length, and the bytes, in the order the command wrote
@@ -87,12 +88,15 @@ fn escape(s: &str) -> String {
     s.replace('\\', "\\\\").replace('\n', "\\n")
 }
 
-/// A command's request: its lines for the server, then its stdin.
+/// A command's request: its length (a u64), its lines for the server,
+/// then its stdin. The length tells a request whole from one cut short
+/// (its client killed while writing it), which the server drops.
 fn request(cwd: &str, argv: &[String], stdin: &[u8]) -> Vec<u8> {
     let mut lines = vec![escape(cwd), argv.len().to_string()];
     lines.extend(argv.iter().map(|a| escape(a)));
     lines.push(stdin.len().to_string());
-    [b"x", (lines.join("\n") + "\n").as_bytes(), stdin].concat()
+    let body = [(lines.join("\n") + "\n").as_bytes(), stdin].concat();
+    [b"x", &(body.len() as u64).to_le_bytes()[..], &body].concat()
 }
 
 /// A command's answer, chunk by chunk: each a tag, then (but for
@@ -221,9 +225,15 @@ impl Host for Server {
             }
             let (mut client, _) = self.listener.accept()?;
             let mut ask = Vec::new();
-            client.read_to_end(&mut ask)?;
+            if client.read_to_end(&mut ask).is_err() {
+                continue; // a client gone: the next one's
+            }
             match ask.split_first() {
                 Some((b'x', request)) => {
+                    let Some((len, request)) = request.split_first_chunk() else { continue };
+                    if u64::from_le_bytes(*len) != request.len() as u64 {
+                        continue; // cut short
+                    }
                     self.request = request.to_vec();
                     self.client = Some(client);
                 }

@@ -366,6 +366,41 @@ fn commands_bring_the_time() {
     assert!(date + 5 >= now && date <= now, "date {date}, host {now}");
 }
 
+/// A client killed while writing its request (a `nook exec -i` with a
+/// large stdin) leaves it cut short: the environment drops it, not taking
+/// the next client's bytes as its rest, and the next command runs.
+/// Here the request is `x`, the length
+/// of the whole, and half of it.
+#[test]
+fn a_request_cut_short_is_dropped() {
+    let id = format!("cut-{}", std::process::id());
+    nook(&["run", "-d", "--name", &id, &pinned("busybox")]);
+    let socket = host::store::data_dir().join(format!("run/{id}.sock"));
+    let request = b"\n2\necho\ncut\n0\n";
+    let mut cut = std::os::unix::net::UnixStream::connect(&socket).unwrap();
+    let len = (request.len() as u64).to_le_bytes();
+    cut.write_all(&[&b"x"[..], &len, &request[..7]].concat()).unwrap();
+    drop(cut);
+    let exec = |args: &[&str]| {
+        let mut timeout = Command::new("timeout");
+        timeout.args(["10", env!("CARGO_BIN_EXE_nook"), "exec", &id]).args(args);
+        timeout.output().unwrap()
+    };
+    let after = exec(&["echo", "ok"]);
+    // Taken as the rest, the cut request's garbage may never read its
+    // stdin again, and a stop taken then would wait for good.
+    let mut stop = Command::new("timeout");
+    stop.args(["10", env!("CARGO_BIN_EXE_nook"), "stop", &id]);
+    if !stop.status().unwrap().success() {
+        Command::new("pkill")
+            .args(["-KILL", "-f", "--", &format!("--name {id} ")])
+            .status()
+            .unwrap();
+        let _ = std::fs::remove_file(&socket);
+    }
+    assert_eq!((after.status.code(), &after.stdout[..]), (Some(0), &b"ok\n"[..]));
+}
+
 /// `nook exec`'s options, as mini-swe-agent passes them: `-w` the
 /// command's directory, each `-e K=V` a variable of its environment, and
 /// `-i` its stdin.

@@ -50,7 +50,10 @@ which the host strips. The client side is `host::env::Env` (`open`,
 `exec`, `branch`, `snapshot`, `checkpoint`, `stop`: a request
 on its socket each, `<id>.sock`, or a snapshot's, `<id>.snap`, below,
 which takes all but `exec` and `snapshot`): `nook exec`, `nook branch`,
-and the others are they, from the command line. `exec` sends a command and its stdin and gets
+and the others are they, from the command line. `exec` sends a command and its stdin, after their length (a client
+killed while writing leaves a request short of it, which the server
+drops, not taking the next client's bytes as its rest; a client whose
+read fails is dropped too), and gets
 its output and errors in chunks, each tagged with its stream, in the
 order the command wrote them (deterministic, as all the guest does: so
 a client merging the two gets their true interleaving), then its exit
