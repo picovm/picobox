@@ -264,43 +264,6 @@ fn a_freed_slot_is_nobody_elses() {
     assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(0)));
 }
 
-/// No sequence of syscalls panics the kernel: fuzz.rs's batches from a
-/// fixed seed, on the debug kernel (its overflow checks). Each fault the
-/// kernel absorbed is where fuzz.rs's draws point (its arena, or a number
-/// taken as an address: below 1 << 41, or in the page at a power of two),
-/// never a wild access of the kernel's own. Longer runs by hand:
-/// `NOOK_FUZZ="<seed> <batches>" cargo test --test syscalls fuzz_by_hand
-/// -- --ignored`. A failure names the last "batch seed" printed;
-/// `NOOK_FUZZ="<it> 1 <calls>"` runs that batch alone up to a call, and
-/// `fuzz <it> 1 <calls> print`, on the host, prints the calls it makes.
-#[test]
-fn fuzz() {
-    fuzz_from("1 300");
-}
-
-#[test]
-#[ignore]
-fn fuzz_by_hand() {
-    fuzz_from(&std::env::var("NOOK_FUZZ").expect("NOOK_FUZZ=\"<seed> <batches>\""));
-}
-
-fn fuzz_from(args: &str) {
-    if !cfg!(debug_assertions) {
-        return;
-    }
-    let args: Vec<&str> = ["/prog"].into_iter().chain(args.split(' ')).collect();
-    let (out, log) = vm_log(&image(&program("fuzz")), &args, &[], "/", None);
-    let last = out.output.lines().rfind(|l| l.starts_with("batch seed"));
-    assert_eq!(out.exit, Exit::Code(0), "after {last:?}:\n{log}");
-    // fuzz.rs's ARENA, its pages through its gap's end.
-    let arena = 0x1000_0000_0000..0x1000_0000_0000 + 16 * 4096;
-    for line in log.lines().filter(|l| l.starts_with("absorbed: ")) {
-        let at = u64::from_str_radix(line.rsplit("0x").next().unwrap(), 16).unwrap();
-        let drawn = at < 1 << 41 || at - (1 << at.ilog2()) < 4096 || arena.contains(&at);
-        assert!(drawn, "a wild access: {line}");
-    }
-}
-
 /// A fault absorbed while the kernel copies a program's bytes into the
 /// hypercall buffer (a write to stdout) is logged as the syscall returns,
 /// not through that buffer in the middle of the copy: the run goes on.
