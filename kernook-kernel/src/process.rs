@@ -37,9 +37,10 @@ pub(crate) struct Process {
     /// Its group (kill(-pgid)).
     pub(crate) pgid: u32,
     pub(crate) signals: ProcessSignals,
-    /// Its real-time timer (sched.rs's): a fork's child has none; exec
-    /// keeps it.
-    pub(crate) alarm: sched::Alarm,
+    /// When its real-time timer fires, in virtual time, once (set by
+    /// setitimer(ITIMER_REAL) and alarm: sched.rs); a fork's child has none;
+    /// exec keeps it.
+    pub(crate) alarm: Option<u64>,
     pub(crate) state: State,
     /// Whom it acts as: its threads' (glibc and musl change every thread's
     /// at once, which Linux keeps per thread).
@@ -147,16 +148,8 @@ pub(crate) static TASKS: Global<Tasks> = Global::new(Tasks { .. });
 pub fn init(files: fd::Files) {
     let state = State::Live { mm: None, files };
     let (signals, cred) = (ProcessSignals::default(), Cred::default());
-    let first = Process {
-        pid: 1,
-        ppid: 0,
-        pgid: 1,
-        signals,
-        alarm: sched::Alarm::default(),
-        state,
-        cred,
-        tty: Weak::new(),
-    };
+    let first =
+        Process { pid: 1, ppid: 0, pgid: 1, signals, alarm: None, state, cred, tty: Weak::new() };
     let first = Rc::new(Global::new(first));
     let tasks = TASKS.get();
     tasks.processes.push(first.clone());
@@ -276,7 +269,7 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
             ppid: p.pid,
             pgid: p.pgid,
             signals: ProcessSignals { actions, child_exit: ChildExit::default() },
-            alarm: sched::Alarm::default(),
+            alarm: None,
             state: State::Live { mm: forked.or_else(|| mm.clone()), files: files.clone() },
             cred: p.cred,
             tty: p.tty.clone(),
@@ -305,7 +298,7 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
         t.signals.altstack = me.signals.altstack.clone();
     }
     if has(CLONE_VFORK) {
-        me.run = Run::Parked { on: Key::Vfork { child: tid }, deadline: None };
+        me.run = Run::Parked { on: Key::Vfork(tid), deadline: None };
     }
     // The first exited thread's slot not in the run queue (one there would
     // be queued twice), or a new one.
@@ -424,7 +417,7 @@ pub fn begin_new_exec() {
     t.clear_child_tid = 0;
     t.arch = Context::default();
     t.arch.restore();
-    unpark(Key::Vfork { child: p.pid }, 1, Ok(p.pid as u64));
+    unpark(Key::Vfork(p.pid), 1, Ok(p.pid as u64));
 }
 
 /// The wait status of a process that exited with `code`.
@@ -450,7 +443,7 @@ pub(crate) fn end_process(status: u32) -> Result<u64> {
     // Off its page tables first: the last to let go of its space frees them.
     paging::activate(kernook_abi::BOOT_PAGE_TABLES.0);
     p.state = State::Zombie(status);
-    unpark(Key::Vfork { child: p.pid }, 1, Ok(p.pid as u64));
+    unpark(Key::Vfork(p.pid), 1, Ok(p.pid as u64));
     // Its children go to pid 1, which hears of those ended already, as
     // Linux's reparent_leader tells it (dumb-init reaps only on the SIGCHLD
     // it waits for); then its parent hears of it. Each child is reaped now

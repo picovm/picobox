@@ -88,9 +88,8 @@ pub(crate) enum Run {
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Key {
     Futex(FutexKey),
-    Vfork {
-        child: u32,
-    },
+    /// A vfork parent's wait, by its child's pid.
+    Vfork(u32),
     /// An object, by its number (`file::object_ino`), not its address,
     /// which a new object may take while a wait on the freed one is live
     /// (another thread closed it), its wake then rousing that wait: a
@@ -132,9 +131,9 @@ pub(crate) struct ThreadSched {
     keys: alloc::vec::Vec<Key>,
 }
 
-/// A thread in a list of `Sched.waiters`, while it waits (blocked or
-/// parked) the wait it began then (`Thread.wait_id`); else it is stale, and
-/// goes at the list's next walk (`live`).
+/// A thread's entry in a list of `Sched.waiters`: live while the thread is
+/// still in the wait it was in when listed (blocked or parked, `wait_id`),
+/// else stale, and dropped at the list's next walk (`live`).
 struct Waiter {
     slot: usize,
     wait_id: u32,
@@ -171,7 +170,7 @@ impl Thread {
             Run::Ready => true,
             Run::Blocked { woken, deadline, .. } => signal || woken || past(deadline),
             Run::Parked { on, deadline } => {
-                let interruptible = !matches!(on, Key::Vfork { .. });
+                let interruptible = !matches!(on, Key::Vfork(_));
                 (signal && interruptible) || past(deadline)
             }
             Run::Exited => false,
@@ -224,8 +223,8 @@ pub fn wake(key: Key) {
 /// Thread `i` may run now: it joins the run queue's end, unless it is
 /// there or running (a switch from it queues it if it can run). Whatever
 /// makes another thread runnable calls this: a thread made, a wake, an
-/// unpark, a signal sent; the one exception is a deadline passing
-/// (`next_runnable`).
+/// unpark, a signal sent, and a deadline passed, once `next_runnable` sees
+/// it.
 pub(crate) fn enqueue(i: usize) {
     let tasks = TASKS.get();
     let t = &mut tasks.threads[i];
@@ -277,7 +276,7 @@ fn bucket(key: Key) -> usize {
     let n = match key {
         Key::Futex(FutexKey::Shared(physical)) => physical,
         Key::Futex(FutexKey::Private { pid, addr }) => addr ^ pid as u64,
-        Key::Vfork { child: id } | Key::Channel(id) | Key::Process(id) => id as u64,
+        Key::Vfork(id) | Key::Channel(id) | Key::Process(id) => id as u64,
         Key::Object(n) | Key::PipeRoom(n) | Key::Epoll(n) | Key::Locks(n) => n,
     };
     // Its hash: a multiplicative hash's top bits, as many as BUCKETS needs.
@@ -395,8 +394,8 @@ pub fn reschedule(regs: &mut Regs) {
         if current().runnable() && !(yielded && sched.wakes == wakes_before) {
             break tasks.current;
         }
-        if let Some(i) = idle(yielded) {
-            break i;
+        if idle(yielded) {
+            break tasks.current;
         }
     };
     switch(regs, next);
@@ -432,31 +431,30 @@ fn next_runnable() -> Option<usize> {
 
 /// No thread can run: wait for the host channels programs wait on (sockets,
 /// stdin), up to the earliest timeout or timer (time passes as long as that
-/// took), or else jump to it; then None, to look again (the host may respond
-/// early for memory back, `net::wait`). A yielding thread lets `YIELD_WAIT`
-/// pass at most (or less, to the soonest deadline), waiting on the channels
-/// if any are awaited, and goes on: a jump to the deadline would time out
-/// a read whose bytes are real milliseconds away, and a wait to it stall a
-/// yielder that has work (processes.md). With no timeout, every thread is
-/// blocked for good (nothing will wake them): the run ends, as killed, as a
-/// harness's timeout would end it (decided, as running out of memory is:
-/// the repository's rules).
-fn idle(yielded: bool) -> Option<usize> {
-    let tasks = TASKS.get();
-    let earliest = tasks.threads.iter().filter_map(Thread::deadline).min();
-    let soonest = [earliest, SCHED.get().next_alarm].into_iter().flatten().min();
+/// took), or else jump to it. True when the yielder goes on, false to look
+/// again (the host may respond early for memory back, `net::wait`). A
+/// yielding thread lets `YIELD_WAIT` pass at most (or less, to the soonest
+/// deadline), waiting on the channels if any are awaited, and goes on unless
+/// one is ready: a jump to the deadline would time out a read whose bytes
+/// are real milliseconds away, and a wait to it stall a yielder that has
+/// work (processes.md). With no timeout, every thread is blocked for good
+/// (nothing will wake them): the run ends, as killed, as a harness's timeout
+/// would end it (decided, as running out of memory is).
+fn idle(yielded: bool) -> bool {
+    let deadlines = TASKS.get().threads.iter().filter_map(Thread::deadline);
+    let soonest = deadlines.chain(SCHED.get().next_alarm).min();
     let left = soonest.map(|when| when.saturating_sub(monotonic()));
-    let wait = if yielded { Some(left.unwrap_or(YIELD_WAIT).min(YIELD_WAIT)) } else { left };
-    let ready = look(wait);
-    if ready == Some(true) {
-        return None; // a channel is ready, or memory went back
-    }
     if yielded {
-        // A look waited it out already; else the same time passes here.
-        if ready.is_none() {
-            jump_to(monotonic() + wait.unwrap());
+        let wait = left.map_or(YIELD_WAIT, |left| left.min(YIELD_WAIT));
+        match look(Some(wait)) {
+            Some(true) => return false, // a channel is ready, or memory went back
+            Some(false) => {}           // the look waited it out
+            None => jump_to(monotonic() + wait), // nothing awaited: the time passes here
         }
-        return Some(tasks.current);
+        return true;
+    }
+    if look(left) == Some(true) {
+        return false; // a channel is ready, or memory went back
     }
     let Some(when) = soonest else {
         crate::log!("every thread is blocked for good: the run ends, killed");
@@ -464,7 +462,7 @@ fn idle(yielded: bool) -> Option<usize> {
     };
     jump_to(when);
     fire_alarms();
-    None
+    false
 }
 
 /// Wait up to `wait` (none: no limit) for the host channels blocked
@@ -480,42 +478,41 @@ fn look(wait: Option<u64>) -> Option<bool> {
 /// its page tables if its space is another.
 fn switch(regs: &mut Regs, next: usize) {
     let (tasks, sched) = (TASKS.get(), SCHED.get());
-    let mut set_child_tid = 0;
-    if next != tasks.current {
-        let me = &mut tasks.threads[tasks.current];
-        if me.live() {
-            me.arch.regs = regs.clone();
-            me.arch.save();
-        }
-        let old =
-            if let State::Live { mm, .. } = &me.process.get().state { mm.clone() } else { None };
-        let t = &mut tasks.threads[next];
-        let State::Live { mm: Some(new), .. } = &t.process.get().state else { unreachable!() };
-        if !old.is_some_and(|old| Rc::ptr_eq(&old, new)) {
-            paging::activate(new.get().pml4);
-        }
-        // Current from here: a fault writing its memory is in its space.
-        let left = core::mem::replace(&mut tasks.current, next);
-        set_child_tid = core::mem::take(&mut t.set_child_tid);
-        t.arch.restore();
-        *regs = t.arch.regs.clone();
-        // Off the CPU, it waits in the run queue if it can run, else for
-        // what will queue it; its deadline counts either way, as one that
-        // could run when queued may not by its turn (another thread took
-        // its signal: `next_runnable` passes it over).
-        let me = &tasks.threads[left];
-        if me.runnable() {
-            enqueue(left);
-        }
-        if let Some(when) = me.deadline() {
-            sched.soonest = Some(sched.soonest.unwrap_or(when).min(when));
-        }
-    }
     // Switched to at a syscall that blocked: it runs it again.
     if let Run::Blocked { woken, .. } = &mut tasks.threads[next].run {
         *woken = true;
     }
-    let tid = tasks.threads[next].tid;
+    if next == tasks.current {
+        return;
+    }
+    let me = &mut tasks.threads[tasks.current];
+    if me.live() {
+        me.arch.regs = regs.clone();
+        me.arch.save();
+    }
+    let old = if let State::Live { mm, .. } = &me.process.get().state { mm.clone() } else { None };
+    let t = &mut tasks.threads[next];
+    let State::Live { mm: Some(new), .. } = &t.process.get().state else { unreachable!() };
+    if !old.is_some_and(|old| Rc::ptr_eq(&old, new)) {
+        paging::activate(new.get().pml4);
+    }
+    // Current from here: a fault writing its memory is in its space.
+    let left = core::mem::replace(&mut tasks.current, next);
+    let set_child_tid = core::mem::take(&mut t.set_child_tid);
+    let tid = t.tid;
+    t.arch.restore();
+    *regs = t.arch.regs.clone();
+    // Off the CPU, it waits in the run queue if it can run, else for what
+    // will queue it; its deadline counts either way, as one that could run
+    // when queued may not by its turn (another thread took its signal:
+    // `next_runnable` passes it over).
+    let me = &tasks.threads[left];
+    if me.runnable() {
+        enqueue(left);
+    }
+    if let Some(when) = me.deadline() {
+        sched.soonest = Some(sched.soonest.unwrap_or(when).min(when));
+    }
     // After the table's last borrow: a fault writing the program enters it.
     // At a bad address, not written, as on Linux.
     if set_child_tid != 0 {
@@ -556,7 +553,7 @@ pub fn futex(addr: u64, op: u64, val: u64, utime: u64, bitset: u64) -> Result<u6
             let realtime = op & FUTEX_CLOCK_REALTIME != 0;
             let clock = if realtime { CLOCK_REALTIME } else { CLOCK_MONOTONIC };
             let deadline = first.or(deadline(timeout(utime)?, cmd != FUTEX_WAIT, clock));
-            current().run = Run::Parked { on: Key::Futex(futex_key(addr, op)), deadline };
+            t.run = Run::Parked { on: Key::Futex(futex_key(addr, op)), deadline };
             Err(BLOCK)
         }
         FUTEX_WAKE | FUTEX_WAKE_BITSET => Ok(futex_wake(futex_key(addr, op), val)),
@@ -614,11 +611,6 @@ pub(crate) fn unpark(what: Key, n: u64, ret: Result<u64>) -> u64 {
 /// setitimer(ITIMER_REAL): SIGALRM in virtual time, once (a repeating timer
 /// is logged as missing). The timers of CPU time are EINVAL: it isn't
 /// counted.
-/// A process's real-time timer (setitimer's ITIMER_REAL, alarm): when it
-/// fires, in virtual time, once.
-#[derive(Default)]
-pub(crate) struct Alarm(Option<u64>);
-
 pub fn setitimer(which: u64, new: u64, old: u64) -> Result<u64> {
     if which != ITIMER_REAL as u64 {
         return Err(EINVAL);
@@ -643,26 +635,26 @@ pub fn alarm(secs: u64) -> Result<u64> {
 }
 
 pub(crate) fn set_alarm(value: u64) {
-    process().alarm.0 = if value == 0 { None } else { Some(monotonic().saturating_add(value)) };
+    process().alarm = if value == 0 { None } else { Some(monotonic().saturating_add(value)) };
     alarms_changed();
 }
 
 /// What is left of the current process's alarm.
 fn alarm_left() -> u64 {
-    process().alarm.0.map_or(0, |when| when.saturating_sub(monotonic()))
+    process().alarm.map_or(0, |when| when.saturating_sub(monotonic()))
 }
 
 /// A process's alarm was set or cleared: find the earliest again.
 fn alarms_changed() {
-    SCHED.get().next_alarm = processes().filter_map(|p| p.alarm.0).min();
+    SCHED.get().next_alarm = processes().filter_map(|p| p.alarm).min();
 }
 
 /// SIGALRM for each alarm due. Only off the exit path's common case,
 /// which tests `next_alarm` itself.
 fn fire_alarms() {
     let now = monotonic();
-    for p in processes().filter(|p| p.alarm.0.is_some_and(|when| when <= now)) {
-        p.alarm.0 = None;
+    for p in processes().filter(|p| p.alarm.is_some_and(|when| when <= now)) {
+        p.alarm = None;
         signal::send(p.pid, SIGALRM, None);
         alarms_changed();
     }
