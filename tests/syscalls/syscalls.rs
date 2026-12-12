@@ -112,6 +112,10 @@ fn enosys() {
     let (_, log) = vm_log(&image(&program("enosys")), &["/prog"], &[], "/", None);
     assert_eq!(log.matches("missing syscall 999").count(), 1, "{log}");
     assert_eq!(log.matches("missing /proc/no-such-file").count(), 1, "{log}");
+    // Past the 256 the kernel remembers, each is logged still.
+    for nr in 1000..1257 {
+        assert!(log.contains(&format!("missing syscall {nr}\n")), "syscall {nr}: {log}");
+    }
     // Each line says only what isn't there: the error is the code's.
     for line in [
         "missing /dev/no-such-device",

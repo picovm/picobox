@@ -184,7 +184,8 @@ purpose, without a log, is a known difference from Linux. The kernel sends its l
 when the boot block's `log` (a bool, kept in `hypercall::LOGGING`) says so: true
 for `nook run --log`, the benchmark runners, and the tests; otherwise
 `log!` and `missing` do nothing, not even format their message. The log
-takes nothing from the heap (`missing` keeps 256 hashes, not strings), so
+takes nothing from the heap (`missing` keeps 256 hashes, not strings,
+and past them logs each line every time it comes), so
 it is no part of a run: a journal recorded without it replays the same
 with it (`memory.rs`'s `the_log_is_no_part_of_a_run`). A line per syscall
 is not the kernel's: `nook run --trace` (and `nook replay --trace`) has

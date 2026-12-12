@@ -5,6 +5,7 @@
 //! arch_prctl code not there, and the options, flags, and commands of
 //! other calls that aren't there (clone's and clone3's among them); a
 //! clone whose parent's tid is at a bad address makes the child anyway.
+//! Then 257 syscalls not there, each once.
 
 #![no_std]
 #![no_main]
@@ -138,5 +139,11 @@ fn main() -> u64 {
         return 5;
     }
     guest::syscall3(999, 0, 0, 0);
-    -guest::syscall3(999, 0, 0, 0) as u64
+    let enosys = -guest::syscall3(999, 0, 0, 0) as u64;
+    // More distinct missing things than the kernel's table of those
+    // logged holds (256): each is logged all the same.
+    for nr in 1000..1257 {
+        let _ = guest::syscall3(nr, 0, 0, 0);
+    }
+    enosys
 }

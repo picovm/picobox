@@ -169,8 +169,9 @@ fn panic(info: &PanicInfo) -> ! {
 pub static LOGGING: Global<bool> = Global::new(false);
 /// The hashes of what `missing` has logged: a table, not a set of strings,
 /// so the log takes nothing from the heap and a run is the same at any log
-/// level. Two lines with one hash, or a full table, mean a line that is not
-/// logged; nothing else depends on it.
+/// level. Two lines with one hash mean a line that is not logged; one not in
+/// the table once it is full is logged each time it comes (repeats, not
+/// silence); nothing else depends on it.
 static SEEN: Global<[u64; 256]> = Global::new([0; 256]);
 
 /// FNV-1a of what is written.
@@ -195,8 +196,9 @@ pub fn missing(what: fmt::Arguments) {
     let mut hash = Hash(0xcbf2_9ce4_8422_2325);
     let _ = hash.write_fmt(what);
     let hash = hash.0 | 1; // an empty slot is 0
-    let Some(slot) = SEEN.get().iter_mut().find(|s| **s == 0 || **s == hash) else { return };
-    if core::mem::replace(slot, hash) != hash {
+    let slot = SEEN.get().iter_mut().find(|s| **s == 0 || **s == hash);
+    // Not in a full table: logged, a repeat or not.
+    if slot.is_none_or(|slot| core::mem::replace(slot, hash) != hash) {
         log!("missing {what}");
     }
 }
