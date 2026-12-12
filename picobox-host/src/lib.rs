@@ -26,6 +26,7 @@ pub use picobox_vmm::{Exit, Frozen, Host, Ran, Then, Vm};
 use picobox_vmm::{Image, Mmap};
 pub use profile::Tracing;
 use profile::{Profile, Trace};
+use stat::{Calls, Counting};
 use std::error::Error;
 use std::fs::File;
 use std::io::{self, Write};
@@ -237,7 +238,7 @@ pub fn image(layers: &[Layer]) -> io::Result<Image> {
 /// it (`Ran::Signal`: one of no concern here, a terminal's Ctrl-Z and
 /// `fg`, SIGSTOP and SIGCONT) is run on from.
 pub fn run(vm: &mut Vm, host: &mut dyn Host) -> Result<Ran, Box<dyn Error>> {
-    run_with(vm, host, None, None)
+    Ok(run_with(vm, host, None, None)?.0)
 }
 
 /// `run`, traced as `trace` says if it is given (profile.rs's `Trace`),
@@ -245,15 +246,16 @@ pub fn run(vm: &mut Vm, host: &mut dyn Host) -> Result<Ran, Box<dyn Error>> {
 /// from too). If the kernel panics, the guest is refused (an exit the VM
 /// never makes, a bad request), or the run ends in an error (a replay's
 /// divergence),
-/// where the guest was goes to stderr first (`profile::report`).
+/// where the guest was goes to stderr first (`profile::report`). With how it
+/// ran, what `host` saw of its calls (`stat::Calls`, a stat's).
 pub fn run_with(
     vm: &mut Vm,
     host: &mut dyn Host,
     trace: Option<(Tracing, &mut dyn Write)>,
     mut profile: Option<&mut Profile>,
-) -> Result<Ran, Box<dyn Error>> {
+) -> Result<(Ran, Calls), Box<dyn Error>> {
     let mut trace = trace.map(|(tracing, out)| Trace::start(vm, tracing, out)).transpose()?;
-    let mut host = Counted { host, responses: 0 };
+    let mut host = Counting { host, calls: Calls::default() };
     loop {
         let ran = vm.run(&mut host);
         let failed = matches!(ran, Err(_) | Ok(Ran::Exited(Exit::KernelPanic | Exit::Refused(_))));
@@ -263,7 +265,7 @@ pub fn run_with(
         match ran {
             Ok(Ran::Debug { pc, dr6 }) if let Some(trace) = &mut trace => {
                 if let Some(at) = profile::debugged(vm, pc, dr6)? {
-                    trace.hit(vm, at, host.responses)?
+                    trace.hit(vm, at, host.calls.responses as usize)?
                 }
             }
             Ok(Ran::Signal) if let Some(profile) = &mut profile => profile.sample(vm)?,
@@ -271,31 +273,9 @@ pub fn run_with(
             ran => {
                 // A failed run's summary too: it is the one to look at.
                 trace.map(Trace::finish).transpose()?;
-                return ran;
+                return Ok((ran?, host.calls));
             }
         }
-    }
-}
-
-/// A host counting its responses: the journal's index, for a trace's lines.
-struct Counted<'a> {
-    host: &'a mut dyn Host,
-    responses: usize,
-}
-
-impl Host for Counted<'_> {
-    fn output(&mut self, channel: Channel, bytes: &[u8]) -> io::Result<()> {
-        self.host.output(channel, bytes)
-    }
-
-    fn respond(
-        &mut self,
-        call: Hypercall,
-        data: &mut [u8],
-        give_back: &mut dyn FnMut(),
-    ) -> io::Result<(Response, usize, Then)> {
-        self.responses += 1;
-        self.host.respond(call, data, give_back)
     }
 }
 

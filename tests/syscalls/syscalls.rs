@@ -296,6 +296,7 @@ fn a_trace_changes_nothing() {
         let mut trace = Vec::new();
         let ran = if traced {
             picobox_host::run_with(&mut vm, &mut record, Some((Tracing::Lines, &mut trace)), None)
+                .map(|(ran, _)| ran)
         } else {
             picobox_host::run(&mut vm, &mut record)
         };

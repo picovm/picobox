@@ -38,7 +38,7 @@ pub struct Calls {
     /// When the guest first wrote to stdout.
     first_output: Option<Instant>,
     kinds: [u64; OP_NAMES.len()],
-    responses: u64,
+    pub(crate) responses: u64,
     stdin: u64,
     stdout: u64,
     stderr: u64,
@@ -46,19 +46,13 @@ pub struct Calls {
     received: u64,
 }
 
-/// `host`, its calls counted in `calls`.
-pub struct Counting<H> {
-    pub host: H,
-    pub calls: Calls,
+/// `host`, its calls counted in `calls` (`run_with`'s).
+pub(crate) struct Counting<'a> {
+    pub(crate) host: &'a mut dyn Host,
+    pub(crate) calls: Calls,
 }
 
-impl<H> Counting<H> {
-    pub fn new(host: H) -> Self {
-        Counting { host, calls: Calls::default() }
-    }
-}
-
-impl<H: Host> Host for Counting<H> {
+impl Host for Counting<'_> {
     fn output(&mut self, channel: Channel, bytes: &[u8]) -> io::Result<()> {
         self.calls.kinds[SEND as usize] += 1;
         match channel {

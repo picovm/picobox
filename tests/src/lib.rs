@@ -208,7 +208,7 @@ pub fn vm_trace(image: &[Layer], cmd: &[&str]) -> (Outcome, String) {
     let mut vm = picobox_host::boot(image, &test_run(cmd, &[], "/"), true).unwrap();
     let mut trace = Vec::new();
     let trace_to = Some((picobox_host::Tracing::Lines, &mut trace as &mut dyn io::Write));
-    let exit = exited(picobox_host::run_with(&mut vm, &mut host, trace_to, None).unwrap());
+    let exit = exited(picobox_host::run_with(&mut vm, &mut host, trace_to, None).unwrap().0);
     let (outcome, log) = outcome(host.source, exit);
     (outcome, log + &String::from_utf8_lossy(&trace))
 }
