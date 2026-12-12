@@ -135,8 +135,6 @@ struct Changes {
     /// The names it added, by their key (`meta::key`), each key's names in
     /// byte order, so all are ordered as the metadata's dirents are: an
     /// image name here is gone from the image's, and names another vnode.
-    /// Names hold no zero byte, so a name of up to eight bytes is its key's
-    /// only one.
     added: BTreeMap<u64, Bucket>,
 }
 
@@ -148,8 +146,8 @@ impl Changes {
         self.gone.get(at).copied().unwrap_or(false)
     }
 
-    fn added(&self, name: &[u8]) -> Option<&VnodeRef> {
-        let names = self.added.get(&key(name))?;
+    fn added(&self, key: u64, name: &[u8]) -> Option<&VnodeRef> {
+        let names = self.added.get(&key)?;
         names.iter().find(|(n, _)| **n == *name).map(|(_, vnode)| vnode)
     }
 
@@ -160,10 +158,11 @@ impl Changes {
     }
 
     fn remove(&mut self, name: &[u8]) {
-        let names = self.added.get_mut(&key(name)).unwrap();
+        let key = key(name);
+        let names = self.added.get_mut(&key).unwrap();
         names.retain(|(n, _)| **n != *name);
         if names.is_empty() {
-            self.added.remove(&key(name));
+            self.added.remove(&key);
         }
     }
 }
@@ -173,7 +172,6 @@ impl Dir {
     /// (/proc/self/fd's and /proc/<pid>'s as they are read; /proc's self
     /// and processes, beside its names in the metadata).
     pub fn of(image: &'static [Dirent], names: impl Iterator<Item = (Box<[u8]>, VnodeRef)>) -> Dir {
-        // Inserted one by one: `collect` sorts first, and its sort was 19 KB of text.
         let mut changes = Box::<Changes>::default();
         names.for_each(|(name, vnode)| changes.add(name, vnode));
         Dir { image, changes: Some(changes), ..Dir::default() }
@@ -313,11 +311,12 @@ pub fn init(image: Meta<'static>) {
     let next_ino = image.inodes.len() as u64;
     *FS.get() = Fs { image, next_ino, perms: image.perms.to_vec(), image_vnodes, .. };
     // Held for good, so that its slot always has it (`tree_root`).
-    core::mem::forget(from_image(picobox_image::meta::ROOT, Name::Root));
+    core::mem::forget(from_image(meta::ROOT, Name::Root));
+    pseudo::PROC_INO.set(image.walk(meta::ROOT, b"proc").unwrap().into());
 }
 
 pub fn tree_root() -> VnodeRef {
-    let slot = FS.get().image_vnodes[picobox_image::meta::ROOT as usize];
+    let slot = FS.get().image_vnodes[meta::ROOT as usize];
     slot_vnode(slot.expect("the root lives (`init`)"))
 }
 
@@ -713,7 +712,7 @@ fn lookup_one(dir: &VnodeRef, name: &[u8]) -> Option<(Option<u32>, Option<VnodeR
     let key = key(name);
     let mut n = dir.borrow_mut();
     let Vnode { body: Body::Dir(d), .. } = &mut *n else { return None };
-    let added = d.changes.as_ref().and_then(|c| c.added(name));
+    let added = d.changes.as_ref().and_then(|c| c.added(key, name));
     if let Some(vnode) = added {
         return Some((None, Some(vnode.clone())));
     }
@@ -740,7 +739,7 @@ fn lookup_one(dir: &VnodeRef, name: &[u8]) -> Option<(Option<u32>, Option<VnodeR
     drop(n);
     let vnode = match FS.get().image_vnodes[ino as usize] {
         Some(p) => slot_vnode(p),
-        None => from_image(ino, Name::In { dir: dir.clone(), dirent: Some(at as u32) }),
+        None => from_image(ino, Name::In { dir: dir.clone(), dirent: spot }),
     };
     Some((spot, Some(vnode)))
 }
@@ -749,16 +748,6 @@ fn lookup_one(dir: &VnodeRef, name: &[u8]) -> Option<(Option<u32>, Option<VnodeR
 /// parent (for a file, the directory that last named it); if `vnode` is a
 /// directory, `dir` counts one more name (its ".."); and `dir`'s time is now.
 fn name_it(dir: &VnodeRef, bytes: &[u8], spot: Option<u32>, vnode: VnodeRef) {
-    let ino = vnode.borrow().ino;
-    // Its own image name (renamed away and back) is there again; its vnode
-    // is still in `Fs.image_vnodes`, because a vnode with no names left
-    // isn't linked.
-    let image_ino = |at: u32| match &dir.borrow().body {
-        Body::Dir(d) => d.image[at as usize].ino() as u64,
-        _ => unreachable!("a directory"),
-    };
-    let dirent = spot.filter(|&at| image_ino(at) == ino);
-    vnode.borrow_mut().name = Name::In { dir: dir.clone(), dirent };
     // A change, so an image directory's kept (`pin_mut`).
     let mut n = pin_mut(dir);
     n.stat.mtime = crate::time::realtime_ns();
@@ -766,6 +755,12 @@ fn name_it(dir: &VnodeRef, bytes: &[u8], spot: Option<u32>, vnode: VnodeRef) {
         n.stat.nlink += 1;
     }
     let Vnode { body: Body::Dir(d), .. } = &mut *n else { unreachable!("a directory") };
+    // Its own image name (renamed away and back) is there again; its vnode
+    // is still in `Fs.image_vnodes`, because a vnode with no names left
+    // isn't linked.
+    let ino = vnode.borrow().ino;
+    let dirent = spot.filter(|&at| d.image[at as usize].ino() as u64 == ino);
+    vnode.borrow_mut().name = Name::In { dir: dir.clone(), dirent };
     if let Some(at) = dirent {
         d.set_gone(at as usize, false);
     } else {
@@ -809,13 +804,10 @@ pub struct WalkEnd<'a> {
     /// directory walked to).
     pub dir: VnodeRef,
     pub name: &'a [u8],
-    /// Where the name is in `dir`, or would go: the place of its image
-    /// dirent, there or removed, or none (among the names the program added,
-    /// or to be). The metadata never changes, so it stays good while other
-    /// names come and go, and naming or unnaming it needs no search again.
-    /// For a name no call may change, the error instead: EINVAL for ".",
-    /// "..", and "/", and EPERM for a process's name in /proc (Linux's
-    /// unlink there).
+    /// Where the name is in `dir`, or would go: its image dirent's place,
+    /// there or removed, or none (an added or new name); good while other
+    /// names change, as the metadata never does. For a name no call may
+    /// change, the error: EINVAL for ".", "..", and "/", EPERM in /proc.
     spot: Result<Option<u32>>,
     /// What it names, if anything.
     pub found: Option<VnodeRef>,

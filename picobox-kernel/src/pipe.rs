@@ -396,13 +396,14 @@ impl PipeEnds {
     /// reported it waits for its next write (or for room). The end of a
     /// read is told apart, by `ended` (poll's hangup).
     pub fn ready(&self) -> u32 {
-        let read = self.rx.as_ref().is_some_and(|p| {
+        let has_bytes = self.rx.as_ref().is_some_and(|p| {
             wait::wait_on(p.borrow().read_side());
             !p.borrow().buf.is_empty()
         });
+        let read = if has_bytes { POLLIN } else { 0 };
         // With no reader left (EPIPE), a write goes ahead, to fail.
         let write = if self.room().map_or(true, |room| room >= PIPE_BUF) { POLLOUT } else { 0 };
-        (if read { POLLIN } else { 0 }) | write
+        read | write
     }
 
     /// Whether what this reads has no writer left, or it reads nothing
