@@ -28,5 +28,6 @@ receiver shut for writing: read -11, sent 1, read 1
 sender shut for writing: sends -32
 to one shut for reading: fails true
 sendfile to one shut for writing: EPIPE true
+shut for writing polls 0x4, both ways 0x2015
 a name renamed 0, linked 0; closed -111, the name there true
 shut while waiting: a reader reads 0, a writer EPIPE true

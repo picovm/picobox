@@ -594,6 +594,7 @@ pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Re
         // A read or a write error, once some bytes moved, is the next
         // call's, as a writev's.
         let step = match read {
+            Ok(0) => break, // the end: no write (to a datagram socket, an empty datagram)
             Ok(n) => out.borrow_mut().write_at(&buf[..n as usize], Some(end)),
             Err(error) => Err(error),
         };

@@ -322,6 +322,15 @@ pub fn run() -> u64 {
     let file = guest::open(c"data/hello.txt", O_RDONLY) as u64;
     let sent = syscall6(__NR_sendfile, s, file, 0, 4, 0, 0);
     println!("sendfile to one shut for writing: EPIPE {}", -sent == EPIPE as i64);
+    // Shut for writing, then both ways: POLLHUP once both are shut.
+    let revents = |fd: u64| {
+        let mut p = [fd as u32 as u64 | ((POLLIN | POLLOUT | POLLRDHUP) as u64) << 32];
+        syscall6(__NR_poll, p.as_mut_ptr() as u64, 1, 0, 0, 0, 0);
+        p[0] >> 48
+    };
+    let wr = revents(s);
+    syscall6(__NR_shutdown, s, SHUT_RD as u64, 0, 0, 0, 0);
+    println!("shut for writing polls {wr:#x}, both ways {:#x}", revents(s));
     names();
     shut_wakes();
     0

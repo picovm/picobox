@@ -196,8 +196,9 @@ pub fn bind(fd: u64, addr: u64, len: u64) -> Result<u64> {
 }
 
 /// Listening is inside the guest, and for an internet socket also on the
-/// host's 127.0.0.1, at the same port; a host socket is closed. Listening
-/// again keeps the queue, with the new backlog.
+/// host's 127.0.0.1, at the same port; a host stream connected or
+/// connecting is EINVAL, as on Linux, and a failed one's channel is closed.
+/// Listening again keeps the queue, with the new backlog.
 pub fn listen(fd: u64, backlog: u64) -> Result<u64> {
     let (socket, _) = socket_of(fd, 0)?;
     let mut s = socket.borrow_mut();
@@ -212,7 +213,7 @@ pub fn listen(fd: u64, backlog: u64) -> Result<u64> {
             *old = backlog;
             return Ok(0);
         }
-        State::Unconnected | State::Host(_) => {}
+        State::Unconnected | State::Host(Inet::Unconnected | Inet::Failed(_)) => {}
         _ => return Err(EINVAL),
     }
     // A free port, which connects find the listener by.
@@ -220,7 +221,7 @@ pub fn listen(fd: u64, backlog: u64) -> Result<u64> {
         let any = any_ip(s.family);
         bind_port(&socket, &mut s, any)?;
     }
-    // Replacing a host socket closes it.
+    // Replacing a failed connect's host socket closes it.
     let host = match &s.local {
         Some(Addr::Ip(at)) => inet::listen(at.port())?,
         _ => None,
@@ -579,7 +580,6 @@ pub fn unread(socket: &SocketRef) -> Option<usize> {
 /// not its own).
 pub fn room(socket: &SocketRef) -> Result<usize> {
     match &socket.borrow().state {
-        State::Connected { ends, .. } if ends.tx.is_none() => Err(EPIPE),
         State::Connected { ends, .. } => ends.room(),
         _ => Ok(usize::MAX),
     }

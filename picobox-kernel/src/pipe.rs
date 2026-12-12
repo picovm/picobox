@@ -367,11 +367,11 @@ impl PipeEnds {
         self.rx.as_ref().map_or(0, |p| p.borrow().buf.len())
     }
 
-    /// How much a write may put in now (none with no write half), or EPIPE
-    /// with no reader left, as the write would fail. The write side is
-    /// waited on whatever it finds (a poll's writable, a splice's room).
+    /// How much a write may put in now, or EPIPE with no write half or no
+    /// reader left, as the write would fail. The write side is waited on
+    /// whatever it finds (a poll's writable, a splice's room).
     pub fn room(&self) -> Result<usize> {
-        let Some(tx) = &self.tx else { return Ok(0) };
+        let Some(tx) = &self.tx else { return Err(EPIPE) };
         wait::wait_on(tx.borrow().write_side());
         let p = tx.borrow();
         if p.has_no_reader() { Err(EPIPE) } else { Ok(CAPACITY.saturating_sub(p.buf.len())) }
@@ -393,7 +393,8 @@ impl PipeEnds {
             !p.borrow().buf.is_empty()
         });
         let read = if has_bytes { POLLIN } else { 0 };
-        // With no reader left (EPIPE), a write goes ahead, to fail.
+        // With no reader left or no write half (EPIPE), a write goes ahead,
+        // to fail.
         let write = if self.room().map_or(true, |room| room >= PIPE_BUF) { POLLOUT } else { 0 };
         read | write
     }

@@ -248,6 +248,10 @@ pub fn run() -> u64 {
     let got = syscall3(__NR_getpeername, s, name, len);
     let same = peer[..8] == at[..8];
     println!("connected: poll {n} revents {}, getpeername {got}, the server's {same}", p[0] >> 48);
+    // A listen on it is EINVAL, the connection kept.
+    let listened = einval(syscall4(__NR_listen, s, 1, 0, 0));
+    let kept = syscall6(__NR_sendto, s, x, 1, MSG_NOSIGNAL as u64, 0, 0);
+    println!("listen when connected: EINVAL {listened}; a send after {kept}");
 
     // select of a pipe and a host socket past the sets' first word: with
     // the pipe empty, it waits for the connecting socket to be writable;
@@ -269,5 +273,20 @@ pub fn run() -> u64 {
     println!("a pipe empty, then a host socket connecting: {:?}", select(connecting, 10));
     guest::write(w, b"x");
     println!("a byte in the pipe, then a host socket: {:?}", select(s, 0));
+
+    // A splice into UDP from a pipe at its end moves nothing and gives 0
+    // (it once sent an empty datagram, which loopback refused).
+    let (receiver, sender) = (udp(), udp());
+    let mut own = [0u8; 16];
+    own[..2].copy_from_slice(&(AF_INET as u16).to_le_bytes());
+    own[4..8].copy_from_slice(&[127, 0, 0, 1]);
+    let (own_addr, mut len) = (own.as_mut_ptr() as u64, 16u32);
+    syscall4(__NR_bind, receiver, own_addr, 16, 0);
+    syscall4(__NR_getsockname, receiver, own_addr, &raw mut len as u64, 0);
+    syscall4(__NR_connect, sender, own_addr, 16, 0);
+    let (r, w) = guest::pipe(0);
+    syscall3(__NR_close, w, 0, 0);
+    let moved = syscall6(__NR_splice, r, 0, sender, 0, 16, 0);
+    println!("a splice from a pipe at its end into UDP: {moved}");
     0
 }
