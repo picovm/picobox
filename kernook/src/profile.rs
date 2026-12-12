@@ -360,7 +360,7 @@ fn kernel_symbols() -> Vec<Symbol> {
 pub type Event = (u64, u64);
 const PERF_TYPE_HARDWARE: u64 = 0;
 const PERF_TYPE_RAW: u64 = 4;
-const INSTRUCTIONS: Event = (PERF_TYPE_HARDWARE, 1); // PERF_COUNT_HW_INSTRUCTIONS
+pub const INSTRUCTIONS: Event = (PERF_TYPE_HARDWARE, 1); // PERF_COUNT_HW_INSTRUCTIONS
 pub const BRANCHES: Event = (PERF_TYPE_HARDWARE, 4); // PERF_COUNT_HW_BRANCH_INSTRUCTIONS
 
 /// The event of conditional branches retired, where this host's PMU is
@@ -378,12 +378,41 @@ pub fn conditional_branches() -> Option<Event> {
 /// overflowing at every `period` of them (0: never; a read gives the count:
 /// tests bound a run's cost so).
 pub fn counter(period: u64) -> io::Result<File> {
-    guest_counter(INSTRUCTIONS, period)
+    let count_alone = 0;
+    open(INSTRUCTIONS, period, count_alone)
 }
 
-/// A counter of this thread's guest `event`s (perf's `:G`), overflowing
-/// as `counter`'s does.
-pub fn guest_counter((kind, config): Event, period: u64) -> io::Result<File> {
+/// A counter of this thread's guest `event`s, never overflowing, whose
+/// read gives beside the count how long it was enabled and how long it
+/// had one of the PMU's counters (`--stat`'s, read by `timed_count`).
+pub fn timed_counter(event: Event) -> io::Result<File> {
+    const PERF_FORMAT_TOTAL_TIME_ENABLED: u64 = 1 << 0;
+    const PERF_FORMAT_TOTAL_TIME_RUNNING: u64 = 1 << 1;
+    let times = PERF_FORMAT_TOTAL_TIME_ENABLED | PERF_FORMAT_TOTAL_TIME_RUNNING;
+    open(event, 0, times)
+}
+
+/// What a `timed_counter` counted, or None if it was without a PMU
+/// counter for a while, so its count is short: with more events on a CPU
+/// than it has counters (a host `perf stat` beside nook), the kernel
+/// takes turns among them. Not pinned: a pinned one, once it lost its
+/// counter, would read nothing for the rest of the run.
+pub fn timed_count(mut counter: &File) -> io::Result<Option<u64>> {
+    let mut words = [0; 24];
+    counter.read_exact(&mut words)?;
+    let word = |i: usize| u64::from_le_bytes(words[i * 8..][..8].try_into().unwrap());
+    let (count, enabled, running) = (word(0), word(1), word(2));
+    Ok(whole(count, enabled, running))
+}
+
+/// `count`, if its counter ran all the time it was enabled.
+fn whole(count: u64, enabled: u64, running: u64) -> Option<u64> {
+    (running == enabled).then_some(count)
+}
+
+/// perf_event_open of this thread's guest `event`s, overflowing at every
+/// `period`, a read giving `read_format`'s fields.
+fn open((kind, config): Event, period: u64, read_format: u64) -> io::Result<File> {
     const ATTR_SIZE: u64 = 64; // the first version of perf_event_attr: its words below
     const EXCLUDE_HOST: u64 = 1 << 19;
     const PERF_FLAG_FD_CLOEXEC: u64 = 1 << 3;
@@ -393,7 +422,7 @@ pub fn guest_counter((kind, config): Event, period: u64) -> io::Result<File> {
         config,
         period,
         0, // sample_type: nothing recorded, only the signal
-        0, // read_format: a read gives the count
+        read_format,
         EXCLUDE_HOST,
         wakeup_events,
         0,
@@ -491,6 +520,16 @@ fn signal_mask(vm: &Vm) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A `--stat` counter that shared the PMU (time running short of
+    /// time enabled) has no count, rather than a short one.
+    #[test]
+    fn a_counter_without_the_pmu_for_a_while_has_no_count() {
+        assert_eq!(whole(1_000, 50, 50), Some(1_000));
+        assert_eq!(whole(0, 0, 0), Some(0));
+        assert_eq!(whole(600, 50, 30), None);
+        assert_eq!(whole(0, 50, 0), None);
+    }
 
     /// A kernel address's word is in memory or None, whatever the
     /// address, however it wraps.

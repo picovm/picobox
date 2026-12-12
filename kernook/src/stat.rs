@@ -1,6 +1,6 @@
 //! A run's counts, from the host alone (`nook run --stat`, `nook replay
 //! --stat`; docs/running.md, "A run's counts"): the guest's instructions
-//! and branches (`profile::guest_counter` on the vCPU's thread), wall and
+//! and branches (`profile::timed_counter` on the vCPU's thread), wall and
 //! CPU time and peak memory (the process's), the calls the host saw
 //! (`Counting`), and KVM's own counters of the vCPU (its binary stats
 //! fd). Nothing is read from guest memory and the guest runs the same:
@@ -114,6 +114,9 @@ impl<H: Host> Host for Counting<H> {
     }
 }
 
+/// A field's value, or why it has none (text's word for JSON's null).
+type Value = Result<u64, &'static str>;
+
 /// A run being counted (`--stat`): since `started`, its guest
 /// instructions, branches, and conditional branches by the counters, if
 /// this host has them, and KVM's counters, if its stats fd is there.
@@ -131,32 +134,32 @@ impl Stat {
     /// from `started`. A host with no counter (`kernel.perf_event_paranoid`
     /// above 1, no PMU, a container without perf events) runs it the same.
     pub fn start(vm: &Vm, form: Form, started: Instant) -> Stat {
-        let instructions = profile::counter(0).ok();
-        let branches = profile::guest_counter(profile::BRANCHES, 0).ok();
+        let instructions = profile::timed_counter(profile::INSTRUCTIONS).ok();
+        let branches = profile::timed_counter(profile::BRANCHES).ok();
         let conditional = profile::conditional_branches();
-        let conditional_branches = conditional.and_then(|e| profile::guest_counter(e, 0).ok());
+        let conditional_branches = conditional.and_then(|e| profile::timed_counter(e).ok());
         let kvm = kvm_stats(vm);
         Stat { form, started, instructions, branches, conditional_branches, kvm }
     }
 
     /// The run is over: its fields to stderr, from `calls` (`Counting`'s)
     /// and, if one was written, the journal's length. A count that can't
-    /// be read is left out (KVM's) or unavailable (the guest counters'): the
-    /// run's exit stays the guest's.
+    /// be read is left out (KVM's) or unavailable (the guest counters',
+    /// as is one that shared the PMU): the run's exit stays the guest's.
     pub fn print(self, calls: &Calls, journal: Option<u64>) -> io::Result<()> {
         let fields = self.fields(calls, journal);
         let text = match self.form {
             Form::Lines => {
-                let line = |(name, value): &(String, Option<u64>)| match value {
-                    Some(value) => format!("{value:>16}  {name}\n"),
-                    None => format!("{:>16}  {name}\n", "unavailable"),
+                let line = |(name, value): &(String, Value)| match value {
+                    Ok(value) => format!("{value:>16}  {name}\n"),
+                    Err(why) => format!("{why:>16}  {name}\n"),
                 };
                 format!("nook stat:\n{}", fields.iter().map(line).collect::<String>())
             }
             Form::Json => {
-                let pair = |(name, value): &(String, Option<u64>)| match value {
-                    Some(value) => format!("\"{name}\":{value}"),
-                    None => format!("\"{name}\":null"),
+                let pair = |(name, value): &(String, Value)| match value {
+                    Ok(value) => format!("\"{name}\":{value}"),
+                    Err(_) => format!("\"{name}\":null"),
                 };
                 format!("{{{}}}\n", fields.iter().map(pair).collect::<Vec<_>>().join(","))
             }
@@ -164,24 +167,28 @@ impl Stat {
         io::stderr().write_all(text.as_bytes())
     }
 
-    /// The fields, in their order: None where there is no value (a
-    /// guest counter this host lacks).
-    fn fields(&self, calls: &Calls, journal: Option<u64>) -> Vec<(String, Option<u64>)> {
-        let read = |counter: &Option<File>| counter.as_ref().and_then(|c| profile::count(c).ok());
+    /// The fields, in their order: why there is no value where there is
+    /// none (a guest counter this host lacks, or one that shared the PMU).
+    fn fields(&self, calls: &Calls, journal: Option<u64>) -> Vec<(String, Value)> {
+        let read = |counter: &Option<File>| match counter.as_ref().map(profile::timed_count) {
+            Some(Ok(Some(count))) => Ok(count),
+            Some(Ok(None)) => Err("unavailable (multiplexed)"),
+            _ => Err("unavailable"),
+        };
         let usage = rusage();
         let us = |t: libc::timeval| t.tv_sec as u64 * 1_000_000 + t.tv_usec as u64;
         let mut fields = vec![
             ("instructions".to_string(), read(&self.instructions)),
             ("branches".into(), read(&self.branches)),
             ("conditional_branches".into(), read(&self.conditional_branches)),
-            ("wall_us".into(), Some(self.started.elapsed().as_micros() as u64)),
-            ("user_us".into(), Some(us(usage.ru_utime))),
-            ("system_us".into(), Some(us(usage.ru_stime))),
-            ("max_rss_kib".into(), Some(usage.ru_maxrss as u64)),
-            ("hypercalls".into(), Some(calls.kinds.iter().sum())),
+            ("wall_us".into(), Ok(self.started.elapsed().as_micros() as u64)),
+            ("user_us".into(), Ok(us(usage.ru_utime))),
+            ("system_us".into(), Ok(us(usage.ru_stime))),
+            ("max_rss_kib".into(), Ok(usage.ru_maxrss as u64)),
+            ("hypercalls".into(), Ok(calls.kinds.iter().sum())),
         ];
         for (kind, n) in KINDS.iter().zip(calls.kinds) {
-            fields.push((format!("hypercalls_{kind}"), Some(n)));
+            fields.push((format!("hypercalls_{kind}"), Ok(n)));
         }
         let bytes = [
             ("stdin_bytes", calls.stdin),
@@ -190,14 +197,14 @@ impl Stat {
             ("net_sent_bytes", calls.sent),
             ("net_received_bytes", calls.received),
         ];
-        fields.extend(bytes.map(|(name, n)| (name.to_string(), Some(n))));
+        fields.extend(bytes.map(|(name, n)| (name.to_string(), Ok(n))));
         let kvm = self.kvm.as_ref().and_then(|stats| kvm_counters(stats).ok());
         for (name, n) in kvm.unwrap_or_default() {
-            fields.push((format!("kvm_{name}"), Some(n)));
+            fields.push((format!("kvm_{name}"), Ok(n)));
         }
         if let Some(bytes) = journal {
-            fields.push(("journal_events".into(), Some(calls.responses)));
-            fields.push(("journal_bytes".into(), Some(bytes)));
+            fields.push(("journal_events".into(), Ok(calls.responses)));
+            fields.push(("journal_bytes".into(), Ok(bytes)));
         }
         fields
     }

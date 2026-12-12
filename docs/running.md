@@ -45,12 +45,19 @@ Nothing is read from guest memory and the kernel has no
 part in it. The fields, in order:
 
 - `instructions`: the guest's, by the counter nook opens on the vCPU's
-  thread (`profile::counter`, the count perf's `instructions:G` gives,
-  and the benchmark harness's measure). Where it can't be opened
+  thread (`profile::timed_counter`, the count perf's `instructions:G`
+  gives, and the benchmark harness's measure). Where it can't be opened
   (`kernel.perf_event_paranoid` above 1, no PMU, a container without
   perf events) the run is the same and it reads `unavailable` (JSON
-  `null`). It is opened only under `--stat`: opening and reading it
-  cost a cold `nook run true` about 28 us, 1.6% of its 1.7 ms.
+  `null`). It is neither pinned nor grouped, and its read gives the
+  time it was enabled and the time it had a PMU counter: with more
+  events on a CPU than it has counters (a host `perf stat` beside nook)
+  the kernel takes turns among them, and a count that lost its counter
+  for a while reads `unavailable (multiplexed)` (JSON `null`, so the benchmark harness
+  check fails rather than keep it), never a scaled or short number (a
+  pinned one would read nothing once it lost its counter). It is opened
+  only under `--stat`: opening and reading it cost a cold `nook run
+  true` about 28 us, 1.6% of its 1.7 ms.
 - `branches` and `conditional_branches`: the guest's branches retired
   (`profile::BRANCHES`, perf's `branches:G`) and its conditional ones
   (`profile::conditional_branches`, the raw event perf names
