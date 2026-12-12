@@ -45,14 +45,36 @@ echo 'print(6 * 7)' | ./wl.sh run -i python:3-slim python3       # 42 (-i: our s
 
 ### The same every time
 
-Time is virtual: every run starts at the same moment, and sleeping takes
-no real time.
+Run any of these twice: under docker the output changes every time, here
+it never does. Randomness, time, and scheduling are the kernel's, so even
+what programs mean to be random repeats.
 
 ```sh
+# Random numbers and UUIDs:
+./wl.sh run python:3-slim python3 -c 'import random, uuid; print(random.random(), uuid.uuid4())'
+
+# Things nobody chose to randomize: set order (hash seeds), memory
+# addresses (ASLR), bash's $RANDOM, /dev/urandom, temporary file names:
+./wl.sh run python:3-slim python3 -c 'print({"apple", "banana", "cherry"}, id(object()))'
+./wl.sh run python:3-slim bash -c 'echo $RANDOM $(head -c4 /dev/urandom | od -An -tx1)'
+./wl.sh run busybox:musl sh -c 'seq 5 | shuf | tr "\n" " "; mktemp'
+
+# How threads interleave (here the first runs to the end: threads switch
+# only at syscalls; under docker, a different order every run):
+./wl.sh run python:3-slim python3 -c 'import threading
+o = []
+f = lambda c: [o.append(c) for _ in range(10**6)]
+t = [threading.Thread(target=f, args=(c,)) for c in "ab"]
+[x.start() for x in t]; [x.join() for x in t]
+print("switches:", sum(a != b for a, b in zip(o, o[1:])))'
+
+# Time is virtual: every run starts at the same moment, and sleeping
+# takes no real time.
 ./wl.sh run busybox:musl date                                     # Thu Jan  1 00:00:00 UTC 2026
 ./wl.sh run python:3-slim python3 -c 'import time; time.sleep(3600); print("an hour later")'
 
-# The same commit hash every run (under docker it changes with the clock):
+# So whole programs repeat: the same git commit hash every run (under
+# docker it changes with the clock):
 ./wl.sh run --entrypoint sh alpine/git:latest -c 'cd /tmp && git init -q r && cd r &&
   echo hi > f && git add f && git -c user.name=me -c user.email=me@x commit -qm first &&
   git log --oneline'
@@ -82,18 +104,20 @@ addresses, and its localhost is its own. A recorded run replays offline.
 
 ### Live environments and fork
 
-As `docker run -d` and `docker exec`: start an environment, run commands in
-it one at a time, each seeing what the last left, then fork it.
+As `docker run -d` and `docker exec`: start an environment and run
+commands in it, each seeing what the last left. Fork it, and the copy goes
+its own way.
 
 ```sh
-id=$(./wl.sh run -d python:3-slim)                 # prints the environment's id
-./wl.sh exec -w /tmp $id sh -c 'echo hi > f'
-./wl.sh exec -w /tmp $id cat f                     # hi
-./wl.sh exec -e NAME=you $id sh -c 'echo hello $NAME; exit 3'; echo $?    # hello you, then 3
+id=$(./wl.sh run -d python:3-slim)            # start one; prints its id
+./wl.sh exec $id sh -c 'echo hi > /tmp/note'
+./wl.sh exec $id cat /tmp/note                # hi: still there
 
-copy=$(./wl.sh fork $id)                           # a copy-on-write copy
-./wl.sh exec -w /tmp $copy sh -c 'echo bye > f'
-./wl.sh exec -w /tmp $id cat f                     # hi: the two go on apart
+copy=$(./wl.sh fork $id)                      # copy it, in under a millisecond
+./wl.sh exec $copy sh -c 'echo bye > /tmp/note'
+./wl.sh exec $id cat /tmp/note                # hi: the original is unchanged
+./wl.sh exec $copy cat /tmp/note              # bye
+
 ./wl.sh stop $id; ./wl.sh stop $copy
 ```
 
