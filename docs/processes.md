@@ -235,7 +235,7 @@ new program's aux vector has the ids as exec left them, and `AT_SECURE`
 when the effective ones aren't the real ones, as Linux sets it: glibc's
 ld.so then ignores `LD_PRELOAD` and the like, in a set-user-ID program
 only. Nothing else reads them but `getuid` and the like, a socketpair's
-credentials (`process::ucred`), and no permission is checked against them: files'
+credentials (`task::ucred`), and no permission is checked against them: files'
 modes count only for execute (`faccessat`, `execve`).
 
 Signals (`signal.rs`, which sees the threads, as `task.rs`, `wait.rs` and `sched.rs` do) go

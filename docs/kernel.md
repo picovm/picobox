@@ -17,7 +17,7 @@ it.
 | `frame.rs` | physical frames | [memory.md](memory.md) |
 | `heap.rs` | the kernel heap, in the kernel's first GiB | [memory.md](memory.md) |
 | `hypercall.rs` | the VMM as the kernel reaches it: the calls, output, the end, the log (`log!`, `missing!`; the VMM's channels from boot are sockets: `socket::boot_channel`, CONTROL's reads `inet::read_control`) | here, [vmm.md](vmm.md) |
-| **Memory** | depends on the machine: frames, page tables, and the image's files (`fs.rs`) it maps; and reaches up for the current process's space (`process::mm_slot`) and an fd's file to map (`file::mappable`) | |
+| **Memory** | depends on the machine: frames, page tables, and the image's files (`fs.rs`) it maps; and reaches up for the current process's space (`task::mm_slot`) and an fd's file to map (`file::mappable`) | |
 | `mm.rs` | a process's address space: VMAs, `mmap`, page faults, `brk` | [memory.md](memory.md) |
 | `uaccess.rs` | the kernel's access to the program's memory (Linux's uaccess): what syscalls read and write at the addresses it passes, in place, a copy's fault at a bad address absorbed into the syscall's EFAULT | here |
 | **Processes** | depends on memory and the machine, and on files for exec, a process's fds | |
@@ -327,7 +327,7 @@ follows a `#!`
 line to its interpreter (4 deep at most, then `ELOOP`), checks the ELF
 file and its interpreter can be loaded (`ENOEXEC` if not, before the old
 program is gone; another machine's too, and an interpreter's path past
-PATH_MAX, as Linux's), places them (`exec::place`: each
+PATH_MAX, as Linux's), places them (`exec::load_range`: each
 segment's end in user space, as the file gives it, a shared object's too,
 as Linux checks it, and as loaded, its file part no longer than it nor
 ending past the largest file (i64::MAX), its offset

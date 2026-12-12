@@ -188,7 +188,7 @@ doing, which the guest never sees: nothing of it is journaled, and a
 replay has nothing to do for it. The kernel counts each 2 MiB page's
 frames allocated as it allocates and frees them (abi's
 `HUGE_PAGES`, a record a page at 2 MiB, its `allocated`, beside the page's
-freed frames' list, the kernel's alone: `Frames::record`), and a page whose
+freed frames' list, the kernel's alone: `HugePage::head`), and a page whose
 count is 0 is free whole. Counting what is allocated, not what is free, a
 page that the top end reached only in part (the frames below
 `untouched`'s end) is given back once its allocated frames are freed, and the boot writes no count: a page never touched

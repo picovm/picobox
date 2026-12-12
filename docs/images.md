@@ -176,7 +176,7 @@ yet converted (trials' runs of a new image, each pulling it) convert
 each layer once. Once an image's layers are converted,
 `store::converted_layers` merges their
 changesets into its metadata (`picobox_image::write_meta`, `merge.rs`): each
-changeset made a layer's metadata in memory (`picobox_image::layer`, in the
+changeset made a layer's metadata in memory (`picobox_image::layer_meta`, in the
 metadata's format, with what only layers have: whiteouts, an inode of mode
 0, and a directory's flags, opaque and implied, as bits above a mode's),
 then merged, cached by the manifest's digest (and the two versions, `CHANGESET` and

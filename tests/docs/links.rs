@@ -1,6 +1,6 @@
 //! The docs (the Markdown files at the root and in docs/) name only what
 //! exists: every path they put in backticks is a file or directory, every
-//! Rust item (`a::b`) is defined, and every relative link is a file. What
+//! Rust item (`a::b`) is defined in `a`, and every relative link is a file. What
 //! they say about it is for review to check.
 
 use picobox_tests::root;
@@ -72,22 +72,44 @@ fn docs_name_what_exists() {
     let root = root();
     let mut all = Vec::new();
     files(&root, &mut all);
-    let rust: Vec<String> = (all.iter())
+    let rust: Vec<(&PathBuf, String)> = (all.iter())
         .filter(|p| p.extension().is_some_and(|e| e == "rs"))
-        .map(|p| fs::read_to_string(p).unwrap())
+        .map(|p| (p, fs::read_to_string(p).unwrap()))
         .collect();
     let exists = |path: &str| {
         let path = path.trim_end_matches('/');
         root.join(path).exists() || all.iter().any(|f| f.ends_with(path))
     };
-    let defined = |name: &str| {
-        let kinds = ["fn", "struct", "enum", "const", "static", "mod", "type", "trait"];
-        rust.iter().any(|src| {
-            kinds.iter().any(|k| src.contains(&format!("{k} {name}")))
-                || src.contains(&format!("    {name}(")) // an enum variant
-                || src.contains(&format!("    {name},"))
-                || src.contains(&format!("    {name} {{")) // a variant with fields
-                || src.contains(&format!("    {name} = ")) // a variant with its value
+    // `name` as a whole word, after one of `before`.
+    let has = |src: &str, before: &[&str], name: &str| {
+        before.iter().any(|b| {
+            let pattern = format!("{b}{name}");
+            src.match_indices(&pattern).any(|(at, _)| {
+                let next = src[at + pattern.len()..].chars().next();
+                !next.is_some_and(|c| c.is_alphanumeric() || c == '_')
+            })
+        })
+    };
+    let items = ["fn ", "struct ", "enum ", "const ", "static ", "mod ", "type ", "trait "];
+    let containers = ["mod ", "struct ", "enum ", "trait ", "type ", "impl "];
+    let defines = |src: &str, name: &str| {
+        // An enum variant (alone, with fields, or with its value) or a field.
+        let member = ["(", ",", " {", " = ", ": "].map(|after| format!("    {name}{after}"));
+        let public_field = format!("pub {name}: ");
+        has(src, &items, name)
+            || member.iter().any(|m| src.contains(m.as_str()))
+            || src.contains(&public_field)
+    };
+    // `parent::name`: `name` is defined in the module `parent` (a crate, a
+    // file, or a directory of files), or in a file that defines `parent`
+    // (a module inline, or a type).
+    let defined = |parent: &str, name: &str| {
+        let crate_dir = parent.replace('_', "-");
+        rust.iter().any(|(path, src)| {
+            let path = path.strip_prefix(&root).unwrap();
+            let in_module =
+                (path.with_extension("").iter()).any(|c| c == parent || c == crate_dir.as_str());
+            (in_module || has(src, &containers, parent)) && defines(src, name)
         })
     };
     let mut wrong = Vec::new();
@@ -121,7 +143,9 @@ fn docs_name_what_exists() {
             let is_item = q.contains("::")
                 && q.split("::")
                     .all(|s| !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == '_'));
-            if is_item && !defined(q.rsplit("::").next().unwrap()) {
+            let mut segments = q.rsplit("::");
+            let name = segments.next().unwrap();
+            if is_item && !defined(segments.next().unwrap_or(name), name) {
                 wrong.push(format!("{doc}: nothing defines {q}"));
             }
         }
