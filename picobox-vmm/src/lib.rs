@@ -61,17 +61,16 @@ fn end(rax: u64) -> Exit {
 }
 
 /// The byte ranges, from RAM's start, of adjacent 2 MiB pages whose
-/// records (the guest's words; only `allocated` is read) count no frame allocated:
-/// whole pages of RAM, whatever the records
+/// counts of frames allocated (the guest's words, a page's record's
+/// `allocated`) are 0: whole pages of RAM, whatever the counts
 /// (`free_ranges_are_whole_pages_of_ram`). By runs, in one pass: RAM never
 /// touched counts 0, so most of a large VM is one run.
-fn free_ranges(pages: &[HugePage]) -> Vec<std::ops::Range<usize>> {
+fn free_ranges(allocated: &[u16]) -> Vec<std::ops::Range<usize>> {
     let huge = HUGE_PAGE_SIZE as usize;
-    let free = |page: &HugePage| page.allocated == 0;
     let mut ranges = Vec::new();
     let mut page = 0;
-    for run in pages.chunk_by(|a, b| free(a) == free(b)) {
-        if free(&run[0]) {
+    for run in allocated.chunk_by(|a, b| (*a == 0) == (*b == 0)) {
+        if run[0] == 0 {
             ranges.push(page * huge..(page + run.len()) * huge);
         }
         page += run.len();
@@ -486,6 +485,13 @@ impl Memory {
         &self.map[..(RAM_START + self.ram) as usize]
     }
 
+    /// The guest's u16 at `at` in its kernel's part: a 2 MiB page's
+    /// record's field, or a frame's link (`give_back`, `give_back_top`).
+    fn guest_u16(&self, at: usize) -> u16 {
+        let words = self.guest_bytes();
+        u16::from_le_bytes([words[at], words[at + 1]])
+    }
+
     /// Give the host back each 2 MiB page of RAM whose frames are all
     /// free, by the kernel's counts of frames allocated (abi's `HUGE_PAGES`). Only ever
     /// with the vCPU stopped at a call, never inside an allocation, so the
@@ -508,15 +514,11 @@ impl Memory {
     /// once.
     pub fn give_back(&mut self, advice: libc::c_int) {
         let pages = (self.ram / HUGE_PAGE_SIZE) as usize;
-        // SAFETY: the records, one for each of RAM's 2 MiB pages from
-        // HUGE_PAGES (any bytes are one), lie in the kernel's part (abi's
-        // layout: room for the most RAM), which the mapping holds (`from_map`),
-        // past the call area a caller may hold.
-        let records = unsafe {
-            let at = self.map.ptr.add(HUGE_PAGES.0 as usize);
-            slice::from_raw_parts(at.cast::<HugePage>(), pages)
-        };
-        for range in free_ranges(records) {
+        // The first page's count: each page's is a record further.
+        let first = HUGE_PAGES.0 as usize + mem::offset_of!(HugePage, allocated);
+        let count = |page: usize| self.guest_u16(first + page * HUGE_PAGE_BYTES as usize);
+        let allocated: Vec<u16> = (0..pages).map(count).collect();
+        for range in free_ranges(&allocated) {
             let to = self.map.ptr.wrapping_add(RAM_START as usize + range.start).cast();
             // SAFETY: the range is RAM's (`free_ranges`), the guest's to give
             // up; no reference of ours reads it after.
@@ -544,10 +546,8 @@ impl Memory {
     fn give_back_top(&mut self) {
         let top = (self.ram / HUGE_PAGE_SIZE) as usize - 1;
         // A u16 of the guest's, or a link's low half: a link is below 513.
-        let words = self.guest_bytes();
-        let read = |at: usize| u16::from_le_bytes([words[at], words[at + 1]]) as usize;
         let record = HUGE_PAGES.0 as usize + top * HUGE_PAGE_BYTES as usize;
-        let mut place = read(record + mem::offset_of!(HugePage, head));
+        let mut place = self.guest_u16(record + mem::offset_of!(HugePage, head)) as usize;
         for _ in 0..HUGE_PAGE_FRAMES {
             let Some(offset) = place.checked_sub(1) else { break };
             if offset >= HUGE_PAGE_FRAMES {
@@ -559,7 +559,7 @@ impl Memory {
             // SAFETY: a frame of RAM's top page (`offset` is within it), the
             // guest's to give up.
             unsafe { libc::madvise(frame, PAGE_SIZE as usize, libc::MADV_DONTNEED) };
-            place = read(FRAMES.0 as usize + index * FRAME_BYTES as usize);
+            place = self.guest_u16(FRAMES.0 as usize + index * FRAME_BYTES as usize) as usize;
         }
     }
 
@@ -975,9 +975,8 @@ mod tests {
         for free in 0..1u32 << PAGES {
             let is_free = |page: usize| free & (1 << page) != 0;
             let count = |page: usize| if is_free(page) { 0 } else { others[page % 4] };
-            let record = |page: usize| HugePage { allocated: count(page), ..HugePage::default() };
-            let records: Vec<HugePage> = (0..PAGES).map(record).collect();
-            let ranges = free_ranges(&records);
+            let counts: Vec<u16> = (0..PAGES).map(count).collect();
+            let ranges = free_ranges(&counts);
             for range in &ranges {
                 let whole = range.start.is_multiple_of(huge) && range.end.is_multiple_of(huge);
                 assert!(whole && range.start < range.end && range.end <= PAGES * huge);
@@ -997,11 +996,11 @@ mod tests {
     fn free_ranges_of_runs() {
         let huge = HUGE_PAGE_SIZE as usize;
         let of = |pages: usize, taken: &[usize]| {
-            let mut records = vec![HugePage::default(); pages];
+            let mut counts = vec![0; pages];
             for &page in taken {
-                records[page].allocated = 1;
+                counts[page] = 1;
             }
-            let ranges = free_ranges(&records);
+            let ranges = free_ranges(&counts);
             ranges.iter().map(|range| (range.start / huge, range.end / huge)).collect::<Vec<_>>()
         };
         assert_eq!(of(7, &[]), [(0, 7)]);

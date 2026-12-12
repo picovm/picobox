@@ -87,7 +87,7 @@ integers alone: no padding, bool, or references), so each call says so
 for its type. 92 blocks and 2 impls:
 `picobox-vmm` 36 and `Mmap`'s Send and Sync
 (guest memory through `Mmap`'s pointer: the call area, `give_back`'s
-counts and madvise, the madvise of RAM's 4 KiB and 2 MiB parts, the mapping itself and `Memory::guest_bytes_mut`, the kernel's first GiB and RAM alone, read-write;
+madvise, the madvise of RAM's 4 KiB and 2 MiB parts, the mapping itself and `Memory::guest_bytes_mut`, the kernel's first GiB and RAM alone, read-write;
 kvm-ioctls' `set_xsave` and `set_user_memory_region`; a vCPU's state as
 bytes and back, a checkpoint's (`Cpu::as_bytes`, `from_bytes`);
 and live.rs's 18, libc calls with no std wrapper,
