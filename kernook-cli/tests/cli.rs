@@ -921,6 +921,52 @@ fn snapshot_and_branch() {
     assert!(Env::open(&data, &id).is_err(), "a stopped environment is left");
 }
 
+/// A snapshot out of fds (its accept EMFILE) waits for one without
+/// spinning: a second of a branch waiting costs it little CPU, and the
+/// branch is answered once fds are there again.
+#[test]
+fn a_snapshot_out_of_fds_waits_idle() {
+    let data = kernook::store::data_dir();
+    let bin = std::path::Path::new(env!("CARGO_BIN_EXE_nook"));
+    let env = start(bin, &[&pinned("busybox")]).unwrap();
+    let mut stopping = Stopping(vec![env.id().to_owned()]);
+    let snapshot = env.snapshot().unwrap();
+    stopping.0.push(snapshot.id().to_owned());
+    // Its server's pid from its record (read, not listed: a list sweeps).
+    let record = data.join("run").join(format!("{}.json", snapshot.id()));
+    let record: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(record).unwrap()).unwrap();
+    let pid = record["pid"].as_i64().unwrap() as i32;
+    let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    unsafe { libc::prlimit(pid, libc::RLIMIT_NOFILE, std::ptr::null(), &mut limit) };
+    // Its limit at its lowest free fd, so no new one (not 0, which a poll
+    // of one fd is past, EINVAL).
+    let fd = |entry: io::Result<std::fs::DirEntry>| entry.unwrap().file_name().into_string();
+    let fds = std::fs::read_dir(format!("/proc/{pid}/fd")).unwrap();
+    let open: Vec<u64> = fds.map(|e| fd(e).unwrap().parse().unwrap()).collect();
+    let free = (0..).find(|fd| !open.contains(fd)).unwrap();
+    let no_fds = libc::rlimit { rlim_cur: free, rlim_max: limit.rlim_max };
+    unsafe { libc::prlimit(pid, libc::RLIMIT_NOFILE, &no_fds, std::ptr::null_mut()) };
+    // utime and stime, its stat's 14th and 15th fields, in clock ticks.
+    let cpu = || {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+        let (_, fields) = stat.rsplit_once(") ").unwrap();
+        let fields: Vec<&str> = fields.split(' ').collect();
+        let tick = |n: usize| fields[n - 3].parse::<u64>().unwrap();
+        tick(14) + tick(15)
+    };
+    let again = kernook::env::Snapshot::open(&data, snapshot.id()).unwrap();
+    let branching = std::thread::spawn(move || again.branch());
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let before = cpu();
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    let spent = cpu() - before;
+    unsafe { libc::prlimit(pid, libc::RLIMIT_NOFILE, &limit, std::ptr::null_mut()) };
+    let copy = branching.join().unwrap().unwrap();
+    stopping.0.push(copy.id().to_owned());
+    assert!(spent < 10, "{spent} ticks of a second spent waiting");
+}
+
 /// `nook ps` lists environments and snapshots as a tree by parent: a
 /// branch and a snapshot under the environment, a branch of the snapshot
 /// under that, each copy at the position it was copied at, and `nook ls`

@@ -489,7 +489,12 @@ fn keep(
         if server.orphaned() {
             return Ok(()); // its socket removed with `host`, as a stop's
         }
-        let Ok((mut client, _)) = server.listener.accept() else { continue };
+        let Ok((mut client, _)) = server.listener.accept() else {
+            // Out of fds (EMFILE): the client waits, and the listener is
+            // still readable, so a pause before the next try, not a spin.
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            continue;
+        };
         let mut ask = Vec::new();
         if client.read_to_end(&mut ask).is_err() {
             continue; // a client gone: the snapshot stays for the next
