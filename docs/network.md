@@ -187,18 +187,18 @@ journal has what their calls brought).
 
 ## Design notes (decided, not built)
 
-**A host socket's readiness as a count, not a bit** (7c;
-the design review, 2026-11-12). The VMM reports per channel `arrived`,
-the bytes ever arrived (what RECV gave plus the host's FIONREAD), in
-every RECV and WAIT answer; the kernel keeps it and `taken`. Readable is
-arrived > taken (or an end or error, both one-way); an edge is arrived
-past what an epoll interest last saw; WAIT waits for arrived past what
-the kernel knows (the VMM by SO_RCVLOWAT, which Linux's poll honors for
-TCP). A pipe already is this. It replaces the EDGE bit and its
-per-channel host epoll, the dry read's notifies, and asking about
-sockets the kernel knows have bytes. To settle: UDP (count datagrams),
-and FIONREAD's cost per RECV on a real download. First test: the
-undrained edge-triggered reader.
+**A host socket's readiness as a count, not a bit** (7c; the plan,
+built on a branch and held for a quiet-host wall time, is
+an earlier design). Each stream RECV's answer carries the
+bytes left in the host's socket, from TCP_INQ (set at dial, its count
+arriving with the recvmsg, no syscall more; a FIONREAD after each RECV
+cost curl +37% host syscalls), and each WAIT's for a readable channel
+its FIONREAD, the end one byte more as TCP_INQ counts the FIN. The
+kernel keeps the count per channel: a level poll of a socket known to
+have bytes asks the VMM nothing about reading, an EPOLLET entry reports
+when its channel had news, and one that left bytes waits for more than
+those by SO_RCVLOWAT (which Linux's poll honors for TCP). It replaces
+the EDGE bit and its per-channel host epoll.
 
 **Considered, waiting on a measurement:** a ring pair between guest and
 VMM, as io_uring's (2026-11-12). A ring written
