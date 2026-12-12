@@ -262,6 +262,7 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
+ "study",
  "tar",
  "toml",
 ]

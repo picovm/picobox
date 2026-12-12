@@ -32,6 +32,8 @@
 # run on the host's docker and its load: `cargo test --release -p
 # kernook-bench --lib -- --ignored attempts_at_one_task an_image_whose`,
 # before a push that touches the benchmark harness or how nook.py tags its images.
+# the benchmark harness's trace comparison against docker's strace (`--ignored a_program_differs`,
+# the same way) before a push that touches it or the trace's line.
 set -e
 cd "$(dirname "$0")"
 # Each test binary runs under timeout (cargo's runner: not the builds), so
