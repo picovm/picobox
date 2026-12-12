@@ -544,7 +544,9 @@ community solutions edit files with no GUI and a model's replayed clicks
 would be fragile; OSWorld stands in the evaluation as its 8 apps' checks,
 the desktop sessions, and Figure 1's task d681960f); the RL training
 sets. Multiple vCPUs; preemption; `timer_create`; budgets in guest instructions;
-Firecracker beyond the benchmark harness; lazy or shared image layers; an OCI runtime
+bare Firecracker beyond the benchmark environment (Kata on Firecracker runs tasks
+since 2026-11-18: wanting Firecracker in the task-level
+table); lazy or shared image layers; an OCI runtime
 shim; re-grading recorded episodes; a journal replayed on a second kind
 of CPU; sandboxing the importer; an outside compatibility suite (LTP,
 gVisor's syscall tests: the workload study ranks what to support
