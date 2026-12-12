@@ -22,16 +22,16 @@ pub fn exec(
     path: &[u8],
     mut argv: Vec<Vec<u8>>,
     envp: Vec<Vec<u8>>,
-    mut search: bool,
+    search: bool,
 ) -> Result<(u64, u64)> {
-    let mut path = path.to_vec();
+    let (mut node, mut found) = find_program(path, &envp, search)?;
+    let execfn = found.clone(); // AT_EXECFN's: a script's path, not its interpreter's
     // A script names its interpreter on a `#!` line: run that, with the
     // script's path as an argument.
     let mut depth = 0;
-    let (node, found) = loop {
-        let (node, found) = find_program(&path, &envp, search)?;
+    loop {
         let head = head(&node);
-        let Some(line) = head.strip_prefix(b"#!") else { break (node, found) };
+        let Some(line) = head.strip_prefix(b"#!") else { break };
         if depth == MAX_INTERPRETERS {
             return Err(ELOOP);
         }
@@ -46,9 +46,8 @@ pub fn exec(
         new.push(found.clone());
         new.extend(argv.into_iter().skip(1)); // argv may be empty
         argv = new;
-        path = interp.to_vec();
-        search = false;
-    };
+        (node, found) = find_program(interp, &envp, false)?;
+    }
     let elf = parse(node).ok_or(ENOEXEC)?;
     let interp = |path| parse(fs::lookup(AT_FDCWD as u64, path, true)?).ok_or(ENOEXEC);
     let ld = elf.interp.as_deref().map(interp).transpose()?;
@@ -63,7 +62,7 @@ pub fn exec(
     // which maps the libraries.
     let ld = ld.map(|ld| load_elf(&ld, |span| mm::find_gap(span).unwrap()));
     let (entry, interp_base) = ld.map_or((program.entry, 0), |ld| (ld.entry, ld.base));
-    let sp = build_stack(&argv, &envp, &program, interp_base);
+    let sp = build_stack(&argv, &envp, &execfn, &program, interp_base);
     Ok((entry, sp))
 }
 
@@ -126,14 +125,28 @@ fn find_program(cmd: &[u8], envp: &[Vec<u8>], search: bool) -> Result<(NodeRef, 
 }
 
 /// Linux starts a program with sp at argc, then argv, envp, and auxv, each
-/// NULL-terminated, with the strings and the 16 AT_RANDOM bytes above them.
-/// Build that below the stack's top.
-fn build_stack(argv: &[Vec<u8>], envp: &[Vec<u8>], elf: &Loaded, interp: u64) -> u64 {
+/// NULL-terminated, with the strings, `execfn` (AT_EXECFN's: the path run),
+/// and the 16 AT_RANDOM bytes above them. Build that below the stack's top.
+fn build_stack(
+    argv: &[Vec<u8>],
+    envp: &[Vec<u8>],
+    execfn: &[u8],
+    elf: &Loaded,
+    interp: u64,
+) -> u64 {
     let top = mm::STACK_TOP;
     let random = top - 16;
     crate::time::random(user::bytes_mut(random, 16).unwrap());
+    // A string, NUL-terminated, at `at` on the stack just mapped (writable).
+    let put = |at: u64, s: &[u8]| {
+        let mem = user::bytes_mut(at, s.len() + 1).unwrap();
+        mem[..s.len()].copy_from_slice(s);
+        mem[s.len()] = 0;
+    };
+    let execfn_at = random - execfn.len() as u64 - 1;
+    put(execfn_at, execfn);
     let strings: usize = argv.iter().chain(envp).map(|s| s.len() + 1).sum();
-    let mut str_at = random - strings as u64;
+    let mut str_at = execfn_at - strings as u64;
     // The ids as exec's set-user-ID step left them.
     let ids = proc::process().ids;
     let auxv = [
@@ -152,6 +165,8 @@ fn build_stack(argv: &[Vec<u8>], envp: &[Vec<u8>], elf: &Loaded, interp: u64) ->
         (AT_SECURE, (ids.ruid != ids.euid || ids.rgid != ids.egid) as u64),
         (AT_CLKTCK, 100),
         (AT_RANDOM, random),
+        // uutils' coreutils, one program, picks the utility by its name.
+        (AT_EXECFN, execfn_at),
         (AT_NULL, 0),
     ];
     let slots = 1 + argv.len() + 1 + envp.len() + 1 + 2 * auxv.len();
@@ -166,9 +181,7 @@ fn build_stack(argv: &[Vec<u8>], envp: &[Vec<u8>], elf: &Loaded, interp: u64) ->
     push(argv.len() as u64);
     for list in [argv, envp] {
         for s in list {
-            let mem = user::bytes_mut(str_at, s.len() + 1).unwrap();
-            mem[..s.len()].copy_from_slice(s);
-            mem[s.len()] = 0;
+            put(str_at, s);
             push(str_at);
             str_at += s.len() as u64 + 1;
         }

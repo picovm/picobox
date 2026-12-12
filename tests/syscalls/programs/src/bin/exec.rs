@@ -4,7 +4,9 @@
 //! absolute (glibc's ld.so asserts it), and names the file. A thread other
 //! than the first execs, after writing through a shared file mapping: the
 //! new program reads what it wrote, and has no alternate signal stack, and
-//! AT_RANDOM bytes of its own. It execs /proc/self/exe, and that names the
+//! AT_RANDOM bytes of its own, and AT_EXECFN naming the path it was run by,
+//! a script's for its interpreter (uutils' coreutils, one program for all,
+//! reads it to pick the utility, taking its length unchecked). It execs /proc/self/exe, and that names the
 //! file still (Chrome starts its helpers so). Arguments past a quarter of
 //! the stack rlimit together are E2BIG, and the caller goes on (xargs sizes
 //! its batches by that limit).
@@ -15,7 +17,7 @@
 use guest::errno::{E2BIG, ELOOP, ENOEXEC};
 use guest::linux::*;
 use guest::{println, syscall3};
-use linux_raw_sys::auxvec::AT_RANDOM;
+use linux_raw_sys::auxvec::{AT_EXECFN, AT_RANDOM};
 
 guest::entry!(main);
 
@@ -59,6 +61,9 @@ fn main() -> u64 {
         // The old program's AT_RANDOM came as the argument: each gets its own.
         let old = guest::args().nth(1).unwrap().to_bytes();
         println!("AT_RANDOM new: {}", &at_random()[..32] != old);
+        let execfn = guest::aux(AT_EXECFN as u64);
+        let execfn = execfn.map(|p| unsafe { core::ffi::CStr::from_ptr(p as *const _) });
+        println!("AT_EXECFN: {execfn:?}");
         // stack_t: sp, flags (then padding), size.
         let mut old = [0u64; 3];
         syscall3(__NR_sigaltstack, 0, old.as_mut_ptr() as u64, 0);

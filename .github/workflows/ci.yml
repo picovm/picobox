@@ -9,11 +9,12 @@ jobs:
       - run: uname -r # KVM's costs differ by host kernel (docs/memory.md)
       - run: ./setup.sh
       - uses: Swatinem/rust-cache@v2
-      # Images the tests pull, compressed; flattening them again is quick.
+      # Images the tests pull (images.rs pins one of its own), compressed;
+      # flattening them again is quick.
       - uses: actions/cache@v6
         with:
           path: ~/.local/share/kernook/oci
-          key: oci-${{ hashFiles('tests/commands/commands.json', 'tests/apps/apps.json') }}
+          key: oci-${{ hashFiles('tests/commands/commands.json', 'tests/apps/apps.json', 'tests/features/images.rs') }}
           restore-keys: oci-
       # test.sh's tiers, a step each, each run even if one before failed
       # (each also checks formatting and lints, quickly once built).

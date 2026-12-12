@@ -1,6 +1,6 @@
 //! Real images in the VM, beyond the tiers' cases: busybox's files,
-//! layers merged as the kernel sees them, two runs the same, and the
-//! streams apart.
+//! layers merged as the kernel sees them, two runs the same, the streams
+//! apart, and Ubuntu 26.04's uutils coreutils.
 
 use host::{Exit, Mmap};
 use kernook_image::index::Index;
@@ -267,6 +267,22 @@ fn command_found_on_path() {
     assert_eq!((&found.output[..], found.exit), ("/bin/readlink\n", Exit::Code(0)));
     let nowhere = vm_log(busybox(), &["nowhere"], &env, "/", None).0;
     assert_eq!(nowhere.exit, Exit::Code(127));
+}
+
+/// Ubuntu 26.04's coreutils, uutils': one Rust program for all, which
+/// picks the utility by the name it was run by (AT_EXECFN), each a hard
+/// link the shell finds through /usr/bin's symlinks. The tiers pin an
+/// older ubuntu, whose coreutils are GNU's.
+#[test]
+fn uutils_coreutils() {
+    let ubuntu =
+        image("ubuntu@sha256:0d5255be560e2d2ddcfbfda88549e9e815ef29e7cd7fc62183d5709e6e2963c6");
+    let script = "cat /etc/hostname; head -c 4 /etc/os-release; echo";
+    let out = vm(ubuntu, &["sh", "-c", script]);
+    assert_eq!((&out.output[..], out.exit), ("localhost.localdomain\nPRET\n", Exit::Code(0)));
+    // The first command, found on PATH by the kernel, not a shell.
+    let date = vm(ubuntu, &["date", "-u", "-d", "@0", "+%F"]);
+    assert_eq!((&date.output[..], date.exit), ("1970-01-01\n", Exit::Code(0)));
 }
 
 /// `script` run by the python image's python3 from its stdin (`vm_log`'s

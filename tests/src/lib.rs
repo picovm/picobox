@@ -1,6 +1,6 @@
 //! What the tests share, and the benchmarks take their images and the repo's root
-//! from: the images (commands.json's and apps.json's, pulled and mapped as
-//! `nook run` does), running a VM in-process with a host that feeds it
+//! from: the images (commands.json's, apps.json's, and the few a features
+//! test pins itself, pulled and mapped as `nook run` does), running a VM in-process with a host that feeds it
 //! input and keeps its output (`Captured`), and running a tier's cases
 //! (`cases`).
 
