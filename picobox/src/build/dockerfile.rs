@@ -181,12 +181,12 @@ mod tests {
     /// a heredoc alone, or outside RUN, is refused.
     #[test]
     fn heredocs_in_run() {
-        let text = "RUN cat > /f <<'EOF'\na $HOME\nEOF\nRUN python3 - <<\"PY\" && cat <<A\nprint(1)\nPY\nx\nA\nENV B=1\n";
+        let text = "RUN cat > /f <<'EOF'\na $HOME\nEOF\nRUN python3 - <<\"PY\" && cat <<A-B\nprint(1)\nPY\nx\nA-B\nENV B=1\n";
         assert_eq!(
             parsed(text),
             [
                 pair("RUN", "cat > /f <<'EOF'\na $HOME\nEOF"),
-                pair("RUN", "python3 - <<\"PY\" && cat <<A\nprint(1)\nPY\nx\nA"),
+                pair("RUN", "python3 - <<\"PY\" && cat <<A-B\nprint(1)\nPY\nx\nA-B"),
                 pair("ENV", "B=1"),
             ]
         );
