@@ -8,7 +8,7 @@
 
 use crate::arch::{FpuState, TrapFrame};
 use crate::fs::Node;
-use crate::sched::{Name, Run, alarms_changed, futex_at, futex_wake, notify, unpark};
+use crate::sched::{On, Run, alarms_changed, futex_at, futex_wake, notify, unpark};
 use crate::signal::{self, AltStack, ChildExit, SigActions};
 use crate::{BLOCK, Global, Result, fd, mm, vmm};
 use alloc::rc::Rc;
@@ -307,10 +307,8 @@ pub fn clone(
     t.clear_tid = if has(CLONE_CHILD_CLEARTID) { ctid } else { 0 };
     t.set_tid = if has(CLONE_CHILD_SETTID) { ctid } else { 0 };
     t.sigmask = me.sigmask;
-    // A vfork parent waits for its child's exec or exit, which unparks it
-    // with the child's pid.
     if has(CLONE_VFORK) {
-        me.run = Run::Parked { on: Name::Child(tid), deadline: None };
+        me.run = Run::Parked { on: On::Vfork { child: tid }, deadline: None };
     }
     tasks.threads.push(t);
     // After the table's last borrow: a fault writing the program enters it.
@@ -346,12 +344,6 @@ pub fn clone3(frame: &TrapFrame, args: u64, size: u64) -> Result<u64> {
     clone(frame, flags, a.stack.wrapping_add(a.stack_size), a.parent_tid, a.child_tid, a.tls)
 }
 
-/// The vfork parent of the current process may go on.
-fn release_vfork_parent() {
-    let pid = process().pid;
-    unpark(Name::Child(pid), 1, Ok(pid as u64));
-}
-
 /// The process's part of execve, once the new program is loaded: its
 /// other threads end (it keeps its pid), its close-on-exec fds close, its
 /// handlers are reset, and the old program's thread state goes with it;
@@ -368,7 +360,7 @@ pub fn exec() {
     t.clear_tid = 0;
     t.fpu = FpuState::default();
     t.fpu.restore();
-    release_vfork_parent();
+    unpark(On::Vfork { child: p.pid }, 1, Ok(p.pid as u64));
 }
 
 /// exit: the thread ends, and its process with its last thread.
@@ -413,7 +405,7 @@ pub(crate) fn end_process(status: u32) -> Result<u64> {
     threads_of(p.pid).for_each(|t| t.run = Run::Exited);
     mm::drop_space(&mut p.mm);
     p.files = None;
-    release_vfork_parent();
+    unpark(On::Vfork { child: p.pid }, 1, Ok(p.pid as u64));
     p.exit = Some(status);
     for child in processes().filter(|c| c.ppid == p.pid) {
         child.ppid = 1;

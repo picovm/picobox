@@ -28,25 +28,27 @@ pub(crate) enum Run {
     /// `restarts`: a handler with SA_RESTART runs it again, as a read; a
     /// wait for an event or a time (`wait_until`'s) ends, EINTR.
     Blocked { since: Option<u64>, deadline: Option<u64>, restarts: bool },
-    /// Its frame at a syscall woken only by name (`unpark`), which writes
-    /// its result: a FUTEX_WAIT's by a FUTEX_WAKE on the futex, its
-    /// deadline (ETIMEDOUT), or a signal; a vfork parent's by its child's
-    /// exec or exit.
-    Parked { on: Name, deadline: Option<u64> },
+    /// Its frame at a syscall woken only by `unpark`, which writes its
+    /// result: a futex wait's by a wake of it, its deadline (ETIMEDOUT), or
+    /// a signal; a vfork parent's by its child's exec or exit.
+    Parked { on: On, deadline: Option<u64> },
     /// Gone from the table at the next switch.
     Exited,
 }
 
-/// What a parked thread is woken by. A futex: one in a shared mapping is
-/// its physical address, the same in every process mapping it (glibc's
-/// process-shared semaphores, which Python's multiprocessing locks are);
-/// another is its process's address, as is one FUTEX_PRIVATE_FLAG says no
-/// other process sees. Or a vfork child, by its pid.
 #[derive(Clone, Copy, PartialEq)]
-pub(crate) enum Name {
+pub(crate) enum On {
+    Futex(Key),
+    Vfork { child: u32 },
+}
+
+/// A futex: in a shared mapping its physical address, the same in every
+/// process mapping it (glibc's process-shared semaphores: Python's
+/// multiprocessing locks); else, or with FUTEX_PRIVATE_FLAG, its process's.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Key {
     Shared(u64),
     Private { pid: u32, addr: u64 },
-    Child(u32),
 }
 
 impl Thread {
@@ -61,7 +63,7 @@ impl Thread {
             Run::Blocked { since, .. } => {
                 signal || since.is_none_or(|s| self.waits == 0 && s < events)
             }
-            Run::Parked { on, .. } => signal && !matches!(on, Name::Child(_)),
+            Run::Parked { on, .. } => signal && !matches!(on, On::Vfork { .. }),
             Run::Exited => false,
         }
     }
@@ -341,16 +343,16 @@ fn switch(frame: &mut TrapFrame, next: usize) {
 
 // Futexes and sleeps.
 
-pub(crate) fn futex_at(addr: u64, op: u32) -> Name {
+pub(crate) fn futex_at(addr: u64, op: u32) -> Key {
     if op & FUTEX_PRIVATE_FLAG == 0
         && let Some(physical) = mm::futex_key(addr)
     {
-        return Name::Shared(physical);
+        return Key::Shared(physical);
     }
-    Name::Private { pid: process().pid, addr }
+    Key::Private { pid: process().pid, addr }
 }
 
-/// FUTEX_WAIT sleeps until a FUTEX_WAKE on the same futex (`Name`), its
+/// FUTEX_WAIT sleeps until a FUTEX_WAKE on the same futex (`Key`), its
 /// timeout, or a signal; FUTEX_WAKE wakes up to `val` of its waiters.
 pub fn futex(addr: u64, op: u64, val: u64, timeout: u64) -> Result<u64> {
     let op = op as u32;
@@ -375,7 +377,7 @@ pub fn futex(addr: u64, op: u64, val: u64, timeout: u64) -> Result<u64> {
             let timeout = time::timeout(timeout)?;
             let deadline = first
                 .or_else(|| timeout.and_then(|ns| time::deadline(ns, cmd != FUTEX_WAIT, clock)));
-            wait_as(Run::Parked { on: futex_at(addr, op), deadline });
+            wait_as(Run::Parked { on: On::Futex(futex_at(addr, op)), deadline });
             Err(BLOCK)
         }
         FUTEX_WAKE | FUTEX_WAKE_BITSET => Ok(futex_wake(futex_at(addr, op), val)),
@@ -384,8 +386,8 @@ pub fn futex(addr: u64, op: u64, val: u64, timeout: u64) -> Result<u64> {
 }
 
 /// Wake up to `n` threads waiting on `futex`.
-pub(crate) fn futex_wake(futex: Name, n: u64) -> u64 {
-    let woken = unpark(futex, n, Ok(0));
+pub(crate) fn futex_wake(futex: Key, n: u64) -> u64 {
+    let woken = unpark(On::Futex(futex), n, Ok(0));
     // The woken go first, as with Linux's wakeup preemption: a waker that
     // computes without syscalls would otherwise starve them (V8's compiler
     // threads).
@@ -393,11 +395,11 @@ pub(crate) fn futex_wake(futex: Name, n: u64) -> u64 {
     woken
 }
 
-/// Wake up to `n` threads parked on `name`, their syscall returning `ret`
+/// Wake up to `n` threads parked on `what`, their syscall returning `ret`
 /// (a parked thread is never the running one): how many.
-pub(crate) fn unpark(name: Name, n: u64, ret: Result<u64>) -> u64 {
+pub(crate) fn unpark(what: On, n: u64, ret: Result<u64>) -> u64 {
     let threads = TASKS.get().threads.iter_mut();
-    let parked = threads.filter(|t| matches!(t.run, Run::Parked { on, .. } if on == name));
+    let parked = threads.filter(|t| matches!(t.run, Run::Parked { on, .. } if on == what));
     let mut woken = 0;
     for t in parked.take(n as usize) {
         t.run = Run::Ready;
