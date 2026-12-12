@@ -12,7 +12,7 @@ counted with the VMM. Its code:
 
 | File | Its job |
 |---|---|
-| `crates/vmm/src/lib.rs` | `Vm`: guest RAM, the image, the boot block, the run loop that hands the guest's calls to a `Host` (output to its `out`, the rest to its `call`) and samples it for the profiler, and the `Snapshot` a branch or snapshot copies |
+| `crates/vmm/src/lib.rs` | `Vm`: guest RAM, the image, the boot block, the run loop that hands the guest's calls to a `Host` (output to its `out`, the rest to its `call`) and returns on a probe or a signal for the host to look (`regs`, `kernel_memory`), and the `Snapshot` a branch or snapshot copies |
 | `crates/vmm/src/arch.rs` | the vCPU: boot page tables, 64-bit mode, CPUID, and its state for a branch |
 | `crates/host/src/answer/mod.rs` | `Live`, a live host: a `Source`'s output and stdin (`read`, `input`, `now`) and the VM's sockets, answering a RECV of stdin itself and the rest by `Net` |
 | `crates/host/src/answer/net.rs` | `Net`: the guest's dialed channels as host sockets, each call on one passed to its socket, and WAIT's poll of them, of their edges, and of stdin's fd (a branch's copy starts with none) |
@@ -144,7 +144,7 @@ end, summed, could wrap past 2^64 to 0 and pass the bound). The sites:
 | `net.rs`'s `send` | `arg`, a datagram's sockaddr's length | `parse`: within the request's data |
 | `net.rs`'s `recv` | `arg`, the most to take | `parse`: at most MAX_RECV, the answer's room past a datagram's sender's |
 | `release` (RELEASE) | each frame's address | aligned and below RAM's end, each before runs are made |
-| `walk` (profiling) | rip, rsp, rbp, and the frames they chain | each word within the kernel's image and stack, below BOOT |
+| `kernel_memory` (the profiler's `walk`, the trace) | an address in the kernel's half, a length | `kernel_slice`: within guest memory, or None |
 
 `crates/vmm/fuzz` is a cargo-fuzz target (libFuzzer, under
 AddressSanitizer, outside the workspace, on the tree's pinned nightly:
@@ -156,7 +156,8 @@ RUSTFLAGS): a
 memory of 2 MiB of RAM, a page no one may touch past it, and steps,
 each a hypercall (the port write's bytes, then bytes written at
 HYPERCALL_BUF, then `hypercall`, a stop gone on from as
-`Vm::run` does) or a profiler's walk of made-up registers. Every sockaddr points
+`Vm::run` does; a step that once walked made-up registers is skipped: the
+walk is the host's now, through `kernel_memory`). Every sockaddr points
 at its own loopback peers, so nothing dials out (a network namespace
 needs privileges here), and a WAIT waits a millisecond at most. Each
 answer is checked, and the VM's sockets are all closed after. What it
@@ -265,21 +266,21 @@ the guest gets it, as it would have: slower, and the same every run.
 
 ## Profiling
 
-`Vm::profile` turns on the sampling profiler (`nook run --profile`;
-the measurements say how to use it): from then on,
-a SIGPROF to the vCPU's thread makes KVM_RUN return `EINTR`, and the run
-loop records where the guest was in `Vm::samples` (`walk`, a function
-of guest memory and the registers) and runs it on. What
-sends the signal is the host's (`crates/host/src/profile.rs`): a perf
+The sampling profiler (`nook run --profile`; the measurements, "How it's
+measured", says how to use it) is the host's (`crates/host/src/profile.rs`),
+the VMM's part two calls: `Vm::signal_mask` lets a signal reach KVM_RUN,
+which then returns `EINTR` and `run` with `Ran::Signal`, and `regs` and
+`kernel_memory` let the host look. What sends the signal is a perf
 counter of the thread's guest instructions that overflows every N of
 them. SIGPROF is blocked in the thread but inside
 KVM_RUN (`KVM_SET_SIGNAL_MASK`, an empty mask there: nook blocks no
-other signal), so it never interrupts a syscall of the VMM's own (a
+other signal), so it never interrupts a syscall of the host's own (a
 poll, a read of stdin) and is never delivered: KVM blocks it again as
-KVM_RUN returns, and the loop takes it with a zero-timeout
-`sigtimedwait`. One that comes while the VMM answers a call waits for
-the next KVM_RUN, which returns at once: the VMM's time is sampled at
-the guest's call. A sample reads the guest's registers (KVM_GET_REGS):
+KVM_RUN returns, and `Profile::sample` takes it with a zero-timeout
+`sigtimedwait`, records where the guest was (`walk`), and the run goes
+on. One that comes while the host answers a call waits for the next
+KVM_RUN, which returns at once: the host's time is sampled at the
+guest's call. A sample reads the guest's registers (KVM_GET_REGS):
 the rip, and in the kernel (a rip in its half) the word at the top of
 its stack and up to 16 return addresses up its frame-pointer chain, read
 from guest memory where `KERNEL_VIRT` maps physical 0, each frame within

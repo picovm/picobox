@@ -6,7 +6,7 @@
 
 use crate::answer::{Live, Source};
 use kernook_abi::*;
-use kernook_vmm::{Mmap, Ran, hypercall, walk};
+use kernook_vmm::{Mmap, Ran, hypercall};
 use std::io::{self, Write};
 use std::net::{TcpListener, UdpSocket};
 use std::sync::OnceLock;
@@ -47,7 +47,9 @@ fn peers() -> &'static (TcpListener, UdpSocket, u16) {
 const RAM: usize = 2 << 20;
 
 /// `bytes` as one VM's steps, each what a guest chooses: a frame walk's
-/// registers (0, then rip, rsp, and rbp), or a hypercall (any other
+/// registers (0, then rip, rsp, and rbp: skipped since the profiler's
+/// walk is the host's, `profile::walk`, reading through the VMM's checked
+/// `Vm::kernel_memory`, out of the fuzz's reach), or a hypercall (any other
 /// byte): its port write (a length byte, below 9, and those bytes), then
 /// bytes written at HYPERCALL_BUF (a u16 length, and those bytes; the
 /// rest of the buffer as the last step left it). The VM ends at its
@@ -66,8 +68,7 @@ pub fn steps(mut bytes: &[u8]) {
     let mut host = Live::new(Stdin(0));
     while let [kind] = take(&mut bytes, 1) {
         if *kind == 0 {
-            let [rip, rsp, rbp] = [(); 3].map(|_| u64::from_le_bytes(word(&mut bytes)));
-            assert!(walk(&memory, rip, rsp, rbp).len() <= 18);
+            let _: [[u8; 8]; 3] = [(); 3].map(|_| word(&mut bytes));
             continue;
         }
         let port_len = take(&mut bytes, 1).first().map_or(0, |n| *n as usize % 9);
@@ -91,7 +92,7 @@ pub fn steps(mut bytes: &[u8]) {
         }
         // A stop comes after an answer: the VM goes on as from any.
         match hypercall(&mut memory, RAM as u64, &mut host, &port) {
-            Ok(None | Some(Ran::Paused | Ran::Probe(_))) => {}
+            Ok(None | Some(Ran::Paused | Ran::Probe(_) | Ran::Signal)) => {}
             Ok(Some(Ran::Exited(_))) | Err(_) => return,
         }
         let Answer { result, .. } = read_head(&memory[HYPERCALL_BUF as usize..]);

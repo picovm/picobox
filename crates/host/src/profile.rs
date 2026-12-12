@@ -1,40 +1,61 @@
-//! Profiling a run (`nook run --profile`): something
-//! sends SIGPROF to the vCPU's thread, and the VMM samples the guest at
-//! each (`Vm::profile`): an instruction counter, which lasts
-//! as long as the process: a run's ends with it.
+//! Profiling a run (`nook run --profile`): an
+//! instruction counter sends SIGPROF to the vCPU's thread, which ends
+//! `Vm::run` (`Ran::Signal`), and we sample the guest there (`sample`),
+//! then run on. The counter lasts as long as the process: a run's ends
+//! with it.
 
 use crate::Vm;
+use kernook_abi::*;
 use std::fs::File;
 use std::io::{self, Read};
 use std::os::fd::{AsRawFd, FromRawFd};
+use std::ptr;
 
 /// A run being profiled.
 pub struct Profile {
     /// The counter that signals, one that only counts (which perf never
     /// stops), and the period.
     counters: ([File; 2], u64),
+    /// Where the guest was at each SIGPROF (`walk`).
+    samples: Vec<Vec<u64>>,
 }
 
 impl Profile {
     /// Sample `vm` from now on, every `every` guest instructions: where
     /// they go (the instruction count), the same every run but for the
-    /// counter's skid.
+    /// counter's skid. SIGPROF is blocked on this thread but inside
+    /// KVM_RUN (`Vm::signal_mask`), so it never interrupts a call of the
+    /// host's own and is never delivered: `sample` takes it.
     pub fn start(vm: &mut Vm, every: u64) -> io::Result<Self> {
-        vm.profile()?;
+        unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &sigprof(), ptr::null_mut()) };
+        vm.signal_mask()?;
         let tid = unsafe { libc::gettid() };
         let counters = [signal(counter(every)?, tid)?, counter(0)?];
-        Ok(Profile { counters: (counters, every) })
+        Ok(Profile { counters: (counters, every), samples: Vec::new() })
+    }
+
+    /// Sample `vm`, which a SIGPROF stopped (`Ran::Signal`; one that came
+    /// while the host answered a call ends the next KVM_RUN at once: the
+    /// call's site has the host's time), and take the signal, pending
+    /// again under the thread's mask: where the guest is (`walk`).
+    pub fn sample(&mut self, vm: &Vm) -> io::Result<()> {
+        let now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        unsafe { libc::sigtimedwait(&sigprof(), ptr::null_mut(), &now) };
+        let regs = vm.regs()?;
+        let word = |at| vm.kernel_memory(at, 8).map(read_head::<u64>);
+        self.samples.push(walk(word, regs.rip, regs.rsp, regs.rbp));
+        Ok(())
     }
 
     /// Write `vm`'s samples to `file`: little-endian 64-bit words, the
     /// kernel's `hash` (what the profiler checks its ELF by), then each
-    /// sample its words' count, then they (`Vm::samples`). By instructions,
+    /// sample its words' count, then they. By instructions,
     /// warn if they are fewer than the instructions counted give: perf
     /// stops a counter that interrupts more often than
     /// kernel.perf_event_max_sample_rate allows, for the rest of the tick,
     /// so what ran then has none.
-    pub fn write(&self, vm: &Vm, file: &str) -> io::Result<()> {
-        let samples = vm.samples.as_deref().unwrap_or_default();
+    pub fn write(&self, file: &str) -> io::Result<()> {
+        let samples = &self.samples;
         let words = samples.iter().flat_map(|s| std::iter::once(s.len() as u64).chain(s.clone()));
         let words = std::iter::once(hash(crate::KERNEL)).chain(words);
         std::fs::write(file, words.flat_map(u64::to_le_bytes).collect::<Vec<_>>())?;
@@ -104,6 +125,38 @@ pub fn counter(period: u64) -> io::Result<File> {
         return Err(io::Error::last_os_error());
     }
     Ok(unsafe { File::from_raw_fd(fd) })
+}
+
+/// A sample of the guest at `rip`, its stack at `rsp` and its frame at
+/// `rbp`, `word` reading the kernel's memory: rip and, in the kernel, the
+/// word at the stack's top (where a function without a frame of its own,
+/// compiler_builtins' memcpy, returns to) and the return addresses its
+/// frame pointers chain, as far as they stay in its image and stack.
+pub fn walk(word: impl Fn(u64) -> Option<u64>, rip: u64, rsp: u64, rbp: u64) -> Vec<u64> {
+    const FRAMES: usize = 16;
+    let mut sample = vec![rip];
+    // The kernel's image and its stack below it, a frame's two words within.
+    let kernel = KERNEL_VIRT..KERNEL_VIRT + BOOT - 2 * size_of::<u64>() as u64;
+    if rip >= KERNEL_VIRT {
+        sample.push(if kernel.contains(&rsp) { word(rsp).unwrap_or(0) } else { 0 });
+        let mut frame = rbp;
+        while sample.len() < FRAMES + 2 && kernel.contains(&frame) {
+            let (Some(caller), Some(ret)) = (word(frame), word(frame + 8)) else { break };
+            if !kernel.contains(&ret) || caller <= frame {
+                break;
+            }
+            sample.push(ret);
+            frame = caller;
+        }
+    }
+    sample
+}
+
+/// A set of SIGPROF alone.
+fn sigprof() -> libc::sigset_t {
+    let mut set = unsafe { std::mem::zeroed() };
+    unsafe { libc::sigaddset(&mut set, libc::SIGPROF) };
+    set
 }
 
 /// `counter`, sending SIGPROF to thread `tid` at each overflow.

@@ -98,6 +98,9 @@ pub enum Ran {
     /// The guest is about to run the instruction at this address, one of
     /// `Vm::probe`'s; `run` goes on from there.
     Probe(u64),
+    /// A signal interrupted the guest (the profiler's, `Vm::signal_mask`;
+    /// a wall limit's); `run` goes on from there.
+    Signal,
 }
 
 /// How the guest ended.
@@ -212,8 +215,6 @@ pub struct Vm {
     memory: Mmap,
     /// RAM's size: where the image starts.
     ram: u64,
-    /// With profiling on (`profile`), where the guest was at each SIGPROF.
-    pub samples: Option<Vec<Vec<u64>>>,
 }
 
 impl Vm {
@@ -243,7 +244,7 @@ impl Vm {
 
         let vm = kvm_vm(&memory, ram)?;
         let vcpu = arch::create_vcpu(&vm, memory.as_mut_slice())?;
-        Ok(Vm { vcpu, _vm: vm, memory, ram, samples: None })
+        Ok(Vm { vcpu, _vm: vm, memory, ram })
     }
 
     /// Where the guest's memory (RAM, then the image) is in this process,
@@ -267,33 +268,16 @@ impl Vm {
         Snapshot { memory: self.memory, ram: self.ram, state }
     }
 
-    /// Profile the guest: from now on, a SIGPROF sent to this thread (by
-    /// the host's counter or timer) interrupts the guest unseen, and
-    /// `samples` gets where it was. SIGPROF is blocked here but inside
-    /// KVM_RUN, whose mask is empty (nook blocks nothing else), so it never
-    /// interrupts a call of the host's own and is never delivered:
-    /// `sample` takes it.
-    pub fn profile(&mut self) -> io::Result<()> {
+    /// Let any signal reach KVM_RUN, which then ends with `Ran::Signal`
+    /// (KVM_RUN's own mask empty, whatever the thread's): a thread that
+    /// blocks a signal (the profiler's SIGPROF) sees it only there, never
+    /// in a call of its own.
+    pub fn signal_mask(&mut self) -> io::Result<()> {
         const KVM_SET_SIGNAL_MASK: u64 = 0x4004_ae8b; // _IOW(KVMIO, 0x8b, 4 bytes)
         let none: [u32; 3] = [8, 0, 0]; // the kernel's sigset's length, then the set
-        unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &sigprof(), ptr::null_mut()) };
         if unsafe { libc::ioctl(self.vcpu.as_raw_fd(), KVM_SET_SIGNAL_MASK, &none) } < 0 {
             return Err(io::Error::last_os_error());
         }
-        self.samples = Some(Vec::new());
-        Ok(())
-    }
-
-    /// Sample the guest, as a SIGPROF interrupted KVM_RUN (one that came
-    /// while the VMM answered a call ends the next KVM_RUN at once: the
-    /// call's site has the VMM's time), and take the signal, pending again
-    /// under the thread's mask: where the guest is (`walk`).
-    fn sample(&mut self) -> Result<(), Box<dyn Error>> {
-        let now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-        unsafe { libc::sigtimedwait(&sigprof(), ptr::null_mut(), &now) };
-        let regs = self.vcpu.get_regs()?;
-        let sample = walk(&self.memory, regs.rip, regs.rsp, regs.rbp);
-        self.samples.as_mut().unwrap().push(sample);
         Ok(())
     }
 
@@ -312,7 +296,8 @@ impl Vm {
         Ok(self.vcpu.set_guest_debug(&debug)?)
     }
 
-    /// The guest's registers, at a `Ran::Probe`.
+    /// The guest's registers, where `run` returned (a `Ran::Probe`, a
+    /// `Ran::Signal`).
     pub fn regs(&self) -> io::Result<kvm_regs> {
         Ok(self.vcpu.get_regs()?)
     }
@@ -325,14 +310,12 @@ impl Vm {
     }
 
     /// Run until the program exits, the kernel panics, `host` stops the VM,
-    /// or a probe is hit, asking `host` for what the guest needs.
+    /// a probe is hit, or a signal comes, asking `host` for what the guest
+    /// needs.
     pub fn run(&mut self, host: &mut dyn Host) -> Result<Ran, Box<dyn Error>> {
         loop {
             let exit = match self.vcpu.run() {
-                Err(e) if e.errno() == libc::EINTR && self.samples.is_some() => {
-                    self.sample()?;
-                    continue;
-                }
+                Err(e) if e.errno() == libc::EINTR => return Ok(Ran::Signal),
                 exit => exit?,
             };
             match exit {
@@ -399,33 +382,6 @@ pub fn hypercall(
 /// physical 0), or None where they aren't all in it.
 fn kernel_slice(memory: &[u8], addr: u64, len: usize) -> Option<&[u8]> {
     memory.get(usize::try_from(addr.checked_sub(KERNEL_VIRT)?).ok()?..)?.get(..len)
-}
-
-/// A profiler's sample of the guest at `rip`, its stack at `rsp` and its
-/// frame at `rbp`: rip and, in the kernel, the word at the stack's top
-/// (where a function without a frame of its own, compiler_builtins'
-/// memcpy, returns to) and the return addresses its frame pointers chain,
-/// as far as they stay in its image and stack.
-pub fn walk(memory: &[u8], rip: u64, rsp: u64, rbp: u64) -> Vec<u64> {
-    const FRAMES: usize = 16;
-    let mut sample = vec![rip];
-    // The kernel's image and its stack below it, a frame's two words
-    // within: KERNEL_VIRT maps physical 0.
-    let kernel = KERNEL_VIRT..KERNEL_VIRT + BOOT - 2 * size_of::<u64>() as u64;
-    let word = |at: u64| read_head::<u64>(&memory[(at - KERNEL_VIRT) as usize..]);
-    if rip >= KERNEL_VIRT {
-        sample.push(if kernel.contains(&rsp) { word(rsp) } else { 0 });
-        let mut frame = rbp;
-        while sample.len() < FRAMES + 2 && kernel.contains(&frame) {
-            let (caller, ret) = (word(frame), word(frame + 8));
-            if !kernel.contains(&ret) || caller <= frame {
-                break;
-            }
-            sample.push(ret);
-            frame = caller;
-        }
-    }
-    sample
 }
 
 /// A guest's request, parsed, its fields in range: each a thing the VMM
@@ -500,13 +456,6 @@ fn request_len(port: &[u8]) -> Result<usize, String> {
     len.ok_or_else(|| format!("a hypercall write the kernel never makes: {port:?}"))
 }
 
-/// A set of SIGPROF alone.
-fn sigprof() -> libc::sigset_t {
-    let mut set = unsafe { std::mem::zeroed() };
-    unsafe { libc::sigaddset(&mut set, libc::SIGPROF) };
-    set
-}
-
 /// A stopped VM without a KVM VM: its memory (RAM, then the image), the
 /// vCPU's state; not its host sockets: in
 /// the VM `resume` makes, a call on a channel dialed before is ECONNRESET. A
@@ -523,7 +472,7 @@ impl Snapshot {
     pub fn resume(self) -> Result<Vm, Box<dyn Error>> {
         let vm = kvm_vm(&self.memory, self.ram)?;
         let vcpu = arch::restore(&vm, &self.state)?;
-        Ok(Vm { vcpu, _vm: vm, memory: self.memory, ram: self.ram, samples: None })
+        Ok(Vm { vcpu, _vm: vm, memory: self.memory, ram: self.ram })
     }
 }
 
