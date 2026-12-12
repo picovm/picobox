@@ -12,7 +12,7 @@ pub mod exec;
 
 use crate::arch::{Cpu, TrapFrame};
 use crate::{BLOCK, Global, Result, fd, mm, net, sys_exit, time};
-use crate::{user_bytes, user_bytes_mut, user_cstr};
+use crate::{user_bytes, user_bytes_mut, user_cstr, user_str};
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::cell::RefCell;
@@ -455,7 +455,8 @@ pub fn execve(frame: &mut TrapFrame, path: u64, argv: u64, envp: u64) -> Result<
     let strings = |ptr: u64| -> Result<Vec<Vec<u8>>> {
         let at = |i: u64| u64::from_le_bytes(user_bytes(ptr + 8 * i, 8).try_into().unwrap());
         let ptrs = (0..).map_while(|i| (ptr != 0).then(|| at(i)).filter(|&s| s != 0));
-        ptrs.map(|s| Ok(user_cstr(s)?.to_vec())).collect()
+        // Linux's MAX_ARG_STRLEN: an agent's command can be a whole file.
+        ptrs.map(|s| Ok(user_str(s, 32 * 4096, E2BIG)?.to_vec())).collect()
     };
     let (argv, envp) = (strings(argv)?, strings(envp)?);
     let (entry, sp) = exec::exec(user_cstr(path)?, argv, envp, false)?;

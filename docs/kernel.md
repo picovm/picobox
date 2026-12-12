@@ -43,4 +43,6 @@ page zeroed when `.bss` starts there; segments sharing a page are not
 supported. If it names an interpreter (`PT_INTERP`, the image's own
 `ld.so`), that is loaded too and runs first, doing the dynamic linking with
 ordinary syscalls. The initial stack has argv, envp, and an
-auxv (`AT_PHDR`, `AT_BASE`, `AT_ENTRY`, `AT_RANDOM`, ...).
+auxv (`AT_PHDR`, `AT_BASE`, `AT_ENTRY`, `AT_RANDOM`, ...). An argument or
+variable may be 128 KiB, as in Linux (paths stop at 4 KiB): an agent's
+command can be a whole file written with a heredoc.

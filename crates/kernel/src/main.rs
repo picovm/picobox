@@ -348,15 +348,18 @@ fn write_struct<T>(addr: u64, value: &T) -> Result<u64> {
     Ok(0)
 }
 
-/// A NUL-terminated path from the program. Reads only up to the NUL, since
-/// the bytes after it may not be mapped.
+/// A NUL-terminated path from the program.
 fn user_cstr(addr: u64) -> Result<&'static [u8]> {
+    user_str(addr, PATH_MAX as usize, ENAMETOOLONG)
+}
+
+/// A NUL-terminated string from the program, `too_long` past `max` bytes.
+/// Reads only up to the NUL, since the bytes after it may not be mapped.
+fn user_str(addr: u64, max: usize, too_long: u32) -> Result<&'static [u8]> {
     if addr == 0 {
         return Err(EFAULT); // probed for so (Rust's standard library does)
     }
-    let len = (0..PATH_MAX as usize)
-        .find(|&i| unsafe { *(addr as *const u8).add(i) } == 0)
-        .ok_or(ENAMETOOLONG)?;
+    let len = (0..max).find(|&i| unsafe { *(addr as *const u8).add(i) } == 0).ok_or(too_long)?;
     Ok(user_bytes(addr, len))
 }
 

@@ -21,7 +21,8 @@ entries removed meanwhile (`rm -r` deleting as it reads) don't make it
 skip others; `.` carries its directory's inode (glibc's readdir skips
 inode 0 as deleted). `/dev/null`, `/dev/zero`, `/dev/random`, and
 `/dev/urandom` (`getrandom`'s bytes, the same every run) are added at
-boot.
+boot, and `/dev/shm`, where glibc keeps POSIX semaphores (Python's
+`multiprocessing`; joblib falls back to serial without it).
 
 The tree is `fs.rs`; open files and their syscalls are `fs/file.rs`, and each
 process's file table (fds, at most 1024, else `EMFILE`; working

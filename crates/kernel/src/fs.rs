@@ -196,6 +196,7 @@ pub fn init() {
     *NEXT_INO.get() = img.entries() as u64; // image entries use 1..=entries
     *ROOT.get() = Some(from_image(&img, img.root(), Weak::new()));
     let dev_dir = mkdir_p(b"/dev", 0o755);
+    mkdir_p(b"/dev/shm", 0o1777); // POSIX shared memory and semaphores (multiprocessing)
     for (name, dev) in [
         (&b"null"[..], Dev::Null),
         (b"zero", Dev::Zero),
