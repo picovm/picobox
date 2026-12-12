@@ -207,7 +207,9 @@ the run, 137: `docs/memory.md`), `--seed <n>` (the random stream's, 0
 without: `docs/time.md`), `--entrypoint <cmd>`, `--journal <file>`,
 `--profile <samples>` (where the guest's instructions go, for `nook
 profile`: the measurements, "How it's measured"), `--rm`
-(accepted; an environment leaves nothing behind).
+(accepted; an environment leaves nothing behind). An image (here, and
+for `nook pull` and `load`) never starts with `-`: one that does is an
+option nook doesn't know, exit 2 before any pull.
 
 `nook run --log` (and `nook replay --log`) shows the kernel's log, among it
 each syscall it doesn't implement (`missing syscall N`) and each `/proc`

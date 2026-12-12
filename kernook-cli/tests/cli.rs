@@ -775,6 +775,23 @@ fn a_stuck_command_ends_the_environment() {
     assert_eq!((status.status.success(), after.status.success()), (false, false));
 }
 
+/// An image reference that starts with `-` is an option nook doesn't
+/// know, refused (exit 2) before any pull: `nook run --bogus` once asked
+/// docker.io for `library/--bogus`. Its registry requests go to a proxy
+/// that refuses them (the discard port), so even a nook that pulled would
+/// reach no network.
+#[test]
+fn an_unknown_option_is_no_image() {
+    for args in [&["run", "--bogus"][..], &["run", "-d", "--bogus", "true"], &["pull", "-x"]] {
+        let mut nook = nook_command();
+        nook.args(args).env("ALL_PROXY", "http://127.0.0.1:9");
+        let ran = nook.output().unwrap();
+        let err = String::from_utf8_lossy(&ran.stderr);
+        assert_eq!(ran.status.code(), Some(2), "{args:?}: {err}");
+        assert!(err.contains("unknown option") && !err.contains("pulling"), "{args:?}: {err}");
+    }
+}
+
 /// A VM's RAM below 64 MiB, or a command past the boot block's 512 KiB
 /// (the call area, HYPERCALL_AREA), fails before the VM is made, saying
 /// why (`kernook::boot`).
