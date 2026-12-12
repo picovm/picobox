@@ -287,7 +287,7 @@ pub enum Pages {
 struct Fs {
     /// The image's metadata, at abi's `META`.
     image: Meta<'static> = Meta::EMPTY,
-    next_ino: Cell<u64> = Cell::new(0),
+    next_ino: u64 = 0,
     /// Each distinct (mode, uid, gid) a vnode has, by index: the image's
     /// (its metadata's perms, copied at boot), then those a program made.
     perms: Vec<Perm> = Vec::new(),
@@ -322,7 +322,7 @@ pub fn init(image: Meta<'static>) {
     // `Slot` is a word, aligned as one (asserted above), and zero is `None`.
     let image_vnodes = unsafe { core::slice::from_raw_parts_mut(table, image.inodes.len()) };
     // The next number: the metadata's inodes' are their places (`from_image`).
-    let next_ino = Cell::new(image.inodes.len() as u64);
+    let next_ino = image.inodes.len() as u64;
     *FS.get() = Fs { image, next_ino, perms: image.perms.to_vec(), image_vnodes };
     // Held for good, so that its slot always has it (`tree_root`).
     core::mem::forget(from_image(picobox_image::meta::ROOT, Name::Root));
@@ -422,13 +422,10 @@ impl Vnode {
         dir.image
     }
 
-    /// A directory's names in order, after `after` (`Dir::list`).
-    pub fn names<'a>(
-        &'a self,
-        after: Option<&[u8]>,
-    ) -> Result<impl Iterator<Item = (&'a [u8], u64, u32)> + use<'a>> {
-        let Body::Dir(dir) = &self.body else { return Err(ENOTDIR) };
-        Ok(dir.list(self.image_dirents(), after))
+    /// A directory with no names (rmdir's ENOTEMPTY otherwise).
+    pub fn is_empty_dir(&self) -> bool {
+        let Body::Dir(dir) = &self.body else { return false };
+        dir.list(dir.image, None).next().is_none()
     }
 }
 
@@ -497,8 +494,9 @@ fn from_image(ino: u32, name: Name) -> VnodeRef {
 /// and so its journal, don't depend on the heap's layout, and no kernel
 /// address shows.
 pub fn new_ino() -> u64 {
-    let ino = FS.get().next_ino.get();
-    FS.get().next_ino.set(ino + 1);
+    let fs = FS.get();
+    let ino = fs.next_ino;
+    fs.next_ino += 1;
     ino
 }
 
@@ -563,9 +561,7 @@ impl Vnode {
     /// Cut or grow it to `len` (ENOSPC if what an image file keeps doesn't
     /// fit in RAM; EINVAL, as Linux's, for a length negative as a signed one).
     pub fn truncate(&mut self, len: u64) -> Result<()> {
-        if (len as i64) < 0 {
-            return Err(EINVAL);
-        }
+        let len = crate::file::offset(len)?;
         let frames = self.copy_to_ram(len).ok_or(ENOSPC)?;
         if let Some(Some(frame)) = frames.get((len / PAGE) as usize) {
             frame::bytes(frame.get())[(len % PAGE) as usize..].fill(0);
@@ -1106,7 +1102,7 @@ pub fn program_at(path: &[u8]) -> Result<Program> {
 /// The file a path argument names, relative to `dirfd`, its last symlink
 /// followed if `follow` or a trailing slash wants a directory.
 pub fn lookup_at(dirfd: u64, path: &[u8], follow: bool) -> Result<VnodeRef> {
-    walk_at(dirfd, path, follow || path.ends_with(b"/"), vnode_of_walk)
+    walk_at(dirfd, path, follow || path.ends_with(b"/"), |w| w.vnode().ok_or(ENOENT))
 }
 
 /// What a path argument names, as `lookup_at` finds it, its vnode not made:
@@ -1135,11 +1131,6 @@ pub fn as_dir(vnode: VnodeRef) -> Result<VnodeRef> {
 
 fn skip_slashes(path: &[u8]) -> &[u8] {
     &path[path.iter().position(|&b| b != b'/').unwrap_or(path.len())..]
-}
-
-/// A walk's vnode, which it must have.
-fn vnode_of_walk(w: Walk) -> Result<VnodeRef> {
-    w.vnode().ok_or(ENOENT)
 }
 
 /// What a walk ended at, which must be something. A function, not a
@@ -1204,7 +1195,7 @@ pub fn remove(w: &Walk, want_dir: bool) -> Result<()> {
     match (dir, want_dir) {
         (true, false) => return Err(EISDIR),
         (false, true) => return Err(ENOTDIR),
-        (true, true) if vnode.borrow().names(None)?.next().is_some() => return Err(ENOTEMPTY),
+        (true, true) if !vnode.borrow().is_empty_dir() => return Err(ENOTEMPTY),
         _ => {}
     }
     unname(&w.dir(), w.name, spot, dir);
@@ -1356,9 +1347,7 @@ pub fn unlinkat(dirfd: u64, path: u64, flags: u64) -> Result<u64> {
     // Its own copy of the walk, rather than `walk_to`: rm conda's
     // 21,806 unlinks.
     let remove = |w: Walk| {
-        if slashed {
-            no_dir(&w)?;
-        }
+        no_dir(&w, slashed)?;
         self::remove(&w, flags as u32 & AT_REMOVEDIR != 0)
     };
     walk_at(dirfd, path, false, remove)?;
@@ -1375,9 +1364,7 @@ pub fn renameat2(olddirfd: u64, old: u64, newdirfd: u64, new: u64, flags: u64) -
     // A trailing slash on either name asks a directory of what moves.
     let slashed = old.ends_with(b"/") || new.ends_with(b"/");
     let rename = |from: &Walk| {
-        if slashed {
-            no_dir(from)?;
-        }
+        no_dir(from, slashed)?;
         walk_arg(newdirfd, new, |to| self::rename(from, to, noreplace))
     };
     walk_arg(olddirfd, old, rename)?;
@@ -1391,12 +1378,12 @@ fn walk_arg<T>(dirfd: u64, path: &[u8], last: impl FnOnce(&Walk) -> Result<T>) -
     walk_to(dirfd, path).as_ref().map_err(|&e| e).and_then(last)
 }
 
-/// ENOTDIR for a name to change that a trailing slash asks a directory of
-/// but names something else (a link to one too, not followed), as
-/// Linux's: `unlink("file/")` would remove the file. Asked only with a
-/// slash: is_dir reads an image file's image inode.
-fn no_dir(w: &Walk) -> Result<()> {
-    let other = w.found.as_ref().is_some_and(|f| !f.is_dir());
+/// ENOTDIR for a name to change that a trailing slash (`slashed`) asks a
+/// directory of but names something else (a link to one too, not
+/// followed), as Linux's: `unlink("file/")` would remove the file.
+fn no_dir(w: &Walk, slashed: bool) -> Result<()> {
+    // Looked at only with a slash: an unlink from rm -r has none.
+    let other = slashed && w.found.as_ref().is_some_and(|f| !f.is_dir());
     if other { Err(ENOTDIR) } else { Ok(()) }
 }
 
@@ -1552,11 +1539,8 @@ fn push_name(path: &mut Vec<u8>, vnode: &VnodeRef) {
         dirent.set(scan().map_or(NO_DIRENT, |at| at as u32));
     }
     let at = (dirent.get() != NO_DIRENT).then(|| dirent.get() as usize);
-    let gone = match (at, &d.changes) {
-        (Some(at), Some(changes)) => changes.is_gone(at),
-        _ => false,
-    };
-    let name = at.and_then(|at| names.get(at)).filter(|_| !gone).map(|e| FS.get().image.name(e));
+    let kept = |&at: &usize| d.changes.as_ref().is_none_or(|c| !c.is_gone(at));
+    let name = at.filter(kept).and_then(|at| names.get(at)).map(|e| FS.get().image.name(e));
     // Named here since, or that name gone: another name here for it.
     let walk = || d.list(names, None).find(|&(_, ino, _)| ino == n.ino).map(|(name, ..)| name);
     path.extend_from_slice(name.or_else(walk).unwrap_or(b"(deleted)"));

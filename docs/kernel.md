@@ -117,8 +117,8 @@ whose `Unchecked` fields keep `Unchecked`'s rule. `Unchecked` holds the
 containers, whose `get` hands out `&mut` on the rule above: `TASKS`,
 `FS`, `LOOKUP`, `FRAMES`, `LOCKS`, `PASSED`, the network's and the
 sockets' tables. `Cell` fields in a container (`Tasks.current`,
-`Fs.next_ino`) are still reached through its `get`. The CPU's tables
-(arch.rs) and the boot page tables (paging.rs) are `static mut`s.
+`Tasks.next_tid`) are still reached through its `get`. The CPU's
+tables (arch.rs) and the boot page tables (paging.rs) are `static mut`s.
 
 A state struct's fields carry their starting values (the unstable
 `default_field_values`: rust-toolchain.toml), so its static is

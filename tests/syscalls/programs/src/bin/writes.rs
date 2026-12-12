@@ -310,6 +310,7 @@ fn main() -> u64 {
     println!("chdir: {}", syscall3(__NR_chdir, c"data/w".as_ptr() as u64, 0, 0));
     show(c"b.txt");
     println!("rmdir non-empty: {}", -at(__NR_unlinkat, c".", AT_REMOVEDIR as u64));
+    println!("rmdir ../w non-empty: {}", -at(__NR_unlinkat, c"../w", AT_REMOVEDIR as u64));
     println!("unlink: {}", at(__NR_unlinkat, c"b.txt", 0));
     syscall3(__NR_chdir, c"..".as_ptr() as u64, 0, 0);
     println!("rmdir: {}", at(__NR_unlinkat, c"w", AT_REMOVEDIR as u64));

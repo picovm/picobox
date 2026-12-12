@@ -175,9 +175,7 @@ fn slot(fd: u64) -> Result<&'static mut Fd> {
 /// Put `file` at `fd`, growing the table.
 pub(crate) fn install_at(fd: usize, file: OpenFileRef, cloexec: bool) {
     let fds = fds();
-    if fd >= fds.len() {
-        fds.resize(fd + 1, None);
-    }
+    fds.resize(fds.len().max(fd + 1), None);
     // The old file drops only once out of its slot: its drop may walk
     // /proc/self/fd/N (`Pty::drop`), which must find the new one.
     drop(fds[fd].replace(Fd { file, cloexec }));

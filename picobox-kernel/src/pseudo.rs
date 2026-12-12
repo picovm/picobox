@@ -156,20 +156,18 @@ fn proc_entries(which: usize) -> Dir {
 /// the directory of the process it numbers; in /proc/self (1), the running
 /// process's file.
 pub fn lookup_proc(which: usize, name: &[u8]) -> Result<VnodeRef> {
-    if which == 1 {
-        return pid_file(process::process().pid, name);
+    match (which, name) {
+        (1, _) => pid_file(process::process().pid, name),
+        (_, b"meminfo") => meminfo(),
+        (_, b"uptime") => uptime(),
+        _ => {
+            let pid = core::str::from_utf8(name).ok().and_then(|n| n.parse().ok());
+            // A process's number as Linux writes it: "+1" and "01" aren't.
+            let named = |&pid: &u32| name == alloc::format!("{pid}").as_bytes();
+            let pid = pid.filter(named).filter(|&pid| process::find(pid).is_some());
+            Ok(pid_dir(pid.ok_or(ENOENT)?))
+        }
     }
-    if name == b"meminfo" {
-        return meminfo();
-    }
-    if name == b"uptime" {
-        return uptime();
-    }
-    let pid = core::str::from_utf8(name).ok().and_then(|n| n.parse().ok());
-    // A process's number as Linux writes it: "+1" and "01" aren't.
-    let named = |&pid: &u32| name == alloc::format!("{pid}").as_bytes();
-    let pid = pid.filter(named).filter(|&pid| process::find(pid).is_some());
-    Ok(pid_dir(pid.ok_or(ENOENT)?))
 }
 
 /// `name` in /proc/<pid>, /proc/self/fd, or /proc/self/task (`dir`); in

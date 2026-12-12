@@ -50,6 +50,7 @@ mknod of type 0o0: 0, a regular file of Ok((true, 0))
 chdir: 0
 "b.txt": "M\0"
 rmdir non-empty: 22
+rmdir ../w non-empty: 39
 unlink: 0
 rmdir: 0
 gone: 2
