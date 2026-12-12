@@ -29,7 +29,7 @@ use kernook_init::*;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use serve::serve;
-use spawn::{exec_down_path, parse};
+use spawn::{DEFAULTS, DEFAULTS_ROOM, defaults, exec_down_path, parse};
 use sys::*;
 
 /// The most of a command's strings (each with its NUL and its pointer):
@@ -48,12 +48,12 @@ const MOST_STRINGS: usize = ROOM / 9;
 /// frees no other.
 #[repr(C)]
 struct Memory {
-    argv: [usize; MOST_STRINGS + 2],
+    argv: [usize; MOST_STRINGS + DEFAULTS + 2],
     entry: [u8; FLAGS + COUNTS + ROOM],
     exec: [u8; FLAGS + COUNTS + ROOM],
     chunk: [u8; 1 << 16],
-    base_env: [usize; MOST_STRINGS + 1],
-    envp: [usize; 2 * MOST_STRINGS + 1],
+    base_env: [usize; MOST_STRINGS + DEFAULTS + 1],
+    envp: [usize; 2 * MOST_STRINGS + DEFAULTS + 1],
     stack: [u8; 1 << 16],
 }
 
@@ -89,7 +89,10 @@ extern "C" fn main(sp: *const usize) -> ! {
             memory.argv.split_at_mut(argc + 1)
         }
     };
-    let (cwd, _) = parse(payload, argv, envp);
+    let (cwd, envc) = parse(payload, argv, envp);
+    // On main's stack: main never returns, so they outlive every exec.
+    let mut room = [0u8; DEFAULTS_ROOM];
+    defaults(envp, envc, &mut room);
     let envp = envp.as_ptr();
     // The environment's directory, made if missing, as Docker's WORKDIR
     // (most images' is there: one chdir).

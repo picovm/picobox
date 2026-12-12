@@ -19,14 +19,15 @@ the entrypoint and command, which `--entrypoint` and the command line
 override (`Config::argv`), and the rest of the run (`Config::run`, which
 the tests use too): RAM (2 GiB, or `-m` as `512m` or `8g`; files are
 not in it), the random seed (0, or `--seed N`: `time.md`), the
-environment (the image's, each `-e K=V` setting K, and Docker's default `PATH` and `HOME` when missing, and `HOSTNAME`, as docker sets it: `kernook`, the name `uname` and /etc/hosts give), and the working
-directory, which the boot block passes to the kernel (created if
-missing). Destroying a VM takes about 10 ms (KVM waits for RCU grace
-periods), so `nook run` exits first: a child inherits the VM and tears it
-down once `nook` is gone. The child shares `nook`'s memory (`CLONE_VM`; a
-fork copied guest RAM's page tables, 2 ms), and `nook` closes its stdio
-before making it, so a harness reading the output until it closes
-doesn't wait out the teardown (`busybox echo` takes 5 ms end to end).
+environment (the image's, each `-e K=V` setting K; init adds Docker's
+defaults: below), and the working directory, which the boot block
+passes to the kernel (created if missing). Destroying a VM takes
+about 10 ms (KVM waits for RCU grace periods), so `nook run` exits
+first: a child inherits the VM and tears it down once `nook` is gone.
+The child shares `nook`'s memory (`CLONE_VM`; a fork copied guest
+RAM's page tables, 2 ms), and `nook` closes its stdio before making
+it, so a harness reading the output until it closes doesn't wait out
+the teardown (`busybox echo` takes 5 ms end to end).
 
 The data directory's images go by `nook gc` alone, the Nix way: `nook
 gc <image>` forgets the name, then sweeps the files no name reaches,
@@ -128,14 +129,14 @@ environment.
 
 Our init serves the commands (`kernook-init`: `main.rs` its
 start, `serve.rs` the background's loop, `spawn.rs` a command's
-process, `sys.rs` its syscalls, `dump.rs` its tool mode, below in
-"An image of an environment"): a small static program of ours
-(`kernook::INIT`, built for the bare-metal target as the kernel is), a
-file of our layer over every image, `/kernook-init` (`images.md`; an
-image's own is hidden), which the kernel boots as pid 1 with no
-arguments (as
-`ps` and /proc/1/cmdline show it; an orphan's new parent, which it
-reaps). Every boot pays for init, about 25k guest instructions
+process and the default variables, `sys.rs` its syscalls, `dump.rs`
+its tool mode, below in "An image of an environment"): a small static
+program of ours (`kernook::INIT`, built for the bare-metal target as
+the kernel is), a file of our layer over every image, `/kernook-init`
+(`images.md`; an image's own is hidden), which the kernel boots as pid
+1 with no arguments (as `ps` and /proc/1/cmdline show it; an orphan's
+new parent, which it reaps). Every boot pays for init, about 30k guest
+instructions
 (the measurements, "Costs kept on purpose", have the parts); its memory
 is in its .bss, and what a foreground entrypoint touches starts in the
 page tables of its code, since that entrypoint's exec walks and frees
@@ -149,10 +150,15 @@ init's out (a type byte, a u32 length, the payload;
 `kernook-init/src/lib.rs`). The host's first, the boot block's, is the
 entrypoint's `EXEC`: its flags (`BACKGROUND` for `nook run -d`,
 `Run::serve`; none for `nook run`), then the run's own command, its
-environment (the image's Config Env with `-e`'s, PATH among it: every
-later command's) and its directory. Init makes the directory if
-missing; then, in the foreground, it execs the program in its own
-place, pid 1 as under docker, the rest of CONTROL its stdin (no
+environment (the image's Config Env with `-e`'s) and its directory.
+Init adds, after the environment's variables, Docker's defaults for
+any it lacks (one there, even empty, is set): `PATH` (`DEFAULT_PATH`),
+`HOME` (the home of uid 0's line in /etc/passwd, read to its first
+4 KiB, or `/` if none, as runc's) and `HOSTNAME` (uname's nodename,
+`kernook`, as /etc/hosts gives it; Docker's is the container's
+hostname), so every later command has them too. Init makes the
+directory if missing; then, in the foreground, it execs the program in
+its own place, pid 1 as under docker, the rest of CONTROL its stdin (no
 messages: the bytes as they come), opened again read-only through
 /proc/self/fd/0, so a write to fd 0 fails with EBADF, as to a pipe's
 read end; in the background, it starts the

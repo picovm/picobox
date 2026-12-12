@@ -1,6 +1,6 @@
 //! A command's process: what it starts from, the vfork, the child's
-//! setup, the PATH search and Docker's exit codes, and the parse of its
-//! payload.
+//! setup, the PATH search and Docker's exit codes, the parse of its
+//! payload, and Docker's default variables.
 
 use crate::sys::*;
 use kernook_init::*;
@@ -129,4 +129,78 @@ pub fn parse(payload: &[u8], argv: &mut [usize], envp: &mut [usize]) -> (*const 
         slots[count] = 0;
     }
     (cwd, envc)
+}
+
+/// How many variables `defaults` may add.
+pub const DEFAULTS: usize = 3;
+/// How much of /etc/passwd `defaults` reads: root's line is first in
+/// every distribution's.
+const PASSWD_READ: usize = 4096;
+/// Room for the strings `defaults` adds: HOME's, at most what is read of
+/// /etc/passwd, and PATH's and HOSTNAME's, under 256 bytes together.
+pub const DEFAULTS_ROOM: usize = PASSWD_READ + 256;
+
+/// Docker's defaults after the entrypoint's `envc` variables in `envp`,
+/// each only if they leave it out (one there, even empty, is set): PATH,
+/// HOME (uid 0's home in /etc/passwd, or `/`, as runc's) and HOSTNAME
+/// (uname's nodename, as Docker's hostname). Their strings go in `room`.
+pub fn defaults(envp: &mut [usize], mut envc: usize, room: &mut [u8; DEFAULTS_ROOM]) {
+    let mut passwd = [0u8; PASSWD_READ];
+    let mut uts = [0u8; 6 * UTS_FIELD];
+    let mut at = 0;
+    for name in [&b"PATH="[..], b"HOME=", b"HOSTNAME="] {
+        if envp[..envc].iter().any(|&p| cstr(p as *const u8).starts_with(name)) {
+            continue;
+        }
+        let value = match name {
+            b"PATH=" => DEFAULT_PATH.as_bytes(),
+            b"HOME=" => home(&mut passwd),
+            _ => nodename(&mut uts), // HOSTNAME='s
+        };
+        envp[envc] = room[at..].as_ptr() as usize;
+        envc += 1;
+        for part in [name, value, b"\0"] {
+            room[at..at + part.len()].copy_from_slice(part);
+            at += part.len();
+        }
+    }
+    envp[envc] = 0;
+}
+
+/// uid 0's home in /etc/passwd's whole lines in its first `buf.len()`
+/// bytes, or `/`.
+fn home(buf: &mut [u8]) -> &[u8] {
+    let path = c"/etc/passwd".as_ptr() as usize;
+    let fd = syscall(__NR_open, [path, (O_RDONLY | O_CLOEXEC) as usize, 0, 0, 0, 0]);
+    if fd < 0 {
+        return b"/";
+    }
+    // One read: a file's gives all it can hold of the head at once.
+    let n = syscall(__NR_read, [fd as usize, buf.as_mut_ptr() as usize, buf.len(), 0, 0, 0]);
+    close(fd as usize);
+    let mut got = n.max(0) as usize;
+    // A line the read cut is no line: its home may be cut too.
+    if got == buf.len() {
+        got = buf.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+    }
+    // name:password:uid:gid:gecos:home:shell
+    for line in buf[..got].split(|&b| b == b'\n') {
+        let mut fields = line.split(|&b| b == b':');
+        let uid = fields.nth(2);
+        let home = fields.nth(2);
+        if let (Some(b"0"), Some(home)) = (uid, home) {
+            return home;
+        }
+    }
+    b"/"
+}
+
+/// Each of uname's six strings: sysname, nodename, release, version,
+/// machine, domainname.
+const UTS_FIELD: usize = 65;
+
+/// uname's nodename, `uts` its answer.
+fn nodename(uts: &mut [u8]) -> &[u8] {
+    syscall(__NR_uname, [uts.as_mut_ptr() as usize, 0, 0, 0, 0, 0]);
+    cstr(uts[UTS_FIELD..].as_ptr())
 }

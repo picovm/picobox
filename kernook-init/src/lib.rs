@@ -56,3 +56,7 @@ pub fn command(payload: &[u8]) -> (usize, usize, &[u8]) {
     let count = |i: usize| u32::from_le_bytes(payload[4 * i..][..4].try_into().unwrap()) as usize;
     (count(0), count(1), &payload[COUNTS..])
 }
+
+/// The PATH init sets when the entrypoint's variables leave it out,
+/// Docker's.
+pub const DEFAULT_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";

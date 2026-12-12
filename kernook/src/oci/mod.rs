@@ -11,7 +11,8 @@ pub(crate) mod import;
 mod registry;
 
 pub use commit::commit;
-pub use config::{Config, DEFAULT_PATH, EARLIEST, config};
+pub use config::{Config, EARLIEST, config};
+pub use kernook_init::DEFAULT_PATH;
 
 use crate::store::{converted, if_there, write_aside};
 use registry::{Reference, Version, fetch, write_blob};

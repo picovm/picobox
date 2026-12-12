@@ -402,6 +402,33 @@ fn command_found_on_path() {
     assert_eq!(nowhere.exit, Exit::Code(127));
 }
 
+/// Init adds Docker's defaults the entrypoint's variables leave out, after
+/// them: PATH, HOME (uid 0's home in /etc/passwd, wherever its line is,
+/// or `/` if none is uid 0's, as runc's) and HOSTNAME (uname's); one set,
+/// even empty, is kept.
+#[test]
+fn init_adds_docker_s_defaults() {
+    use kernook_tests::{Content::*, layer_of};
+    let env_with = |name: &str, passwd: &[u8], env: &[&str]| {
+        let (_, mut layers) =
+            kernook::store::image(&kernook::store::data_dir(), &reference("busybox")).unwrap();
+        layers.pop(); // its metadata, for one with the file too
+        layers.push(layer_of(name, &[("etc/passwd", File(passwd, 0o644))]));
+        let layers = with_meta(name, layers);
+        vm_log(&layers, &["/bin/env"], env, "/", None).0.output
+    };
+    let path = format!("PATH={}\n", kernook::oci::DEFAULT_PATH);
+    let second =
+        b"nobody:x:65534:65534::/nonexistent:/bin/false\nadmin:x:0:0::/home/admin:/bin/sh\n";
+    let all = format!("A=1\n{path}HOME=/home/admin\nHOSTNAME=kernook\n");
+    assert_eq!(env_with("home-second", second, &["A=1"]), all);
+    let no_root = b"nobody:x:65534:65534::/nonexistent:/bin/false\n";
+    let all = format!("{path}HOME=/\nHOSTNAME=kernook\n");
+    assert_eq!(env_with("home-none", no_root, &[]), all);
+    let set = ["HOSTNAME=h", "HOME=", "PATH=/bin"];
+    assert_eq!(env_with("home-set", second, &set), "HOSTNAME=h\nHOME=\nPATH=/bin\n");
+}
+
 /// The search skips a name that is no program (a file without an exec bit,
 /// a directory, a dangling symlink, a symlink to a file with a trailing
 /// slash), follows a symlinked directory, takes the first of two, and runs

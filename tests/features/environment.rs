@@ -78,8 +78,9 @@ fn commands() {
 /// no program too, found down PATH or not: no sh retry, as runc's),
 /// 128+N killed by signal N; a missing directory is 2, unsaid, and a
 /// relative one from the environment's. Its environment is the image's
-/// alone (no PWD or OLDPWD, as Docker's; SHLVL, busybox sh's own, aside),
-/// and its stdin the bytes sent, then the end. No argument at all is 127.
+/// and init's defaults alone (no PWD or OLDPWD, as Docker's; SHLVL, busybox
+/// sh's own, aside), and its stdin the bytes sent, then the end. No
+/// argument at all is 127.
 #[test]
 fn exec_as_docker_does() {
     let served = Served::start("parity");
@@ -111,8 +112,10 @@ fn exec_as_docker_does() {
         vars
     };
     let path = format!("PATH={DEFAULT_PATH}");
-    assert_eq!(vars(""), [path.as_str()]);
-    assert_eq!(vars("/tmp"), [path.as_str()]);
+    // HOME and HOSTNAME init's defaults (busybox's root home, uname's name).
+    let all = ["HOME=/root", "HOSTNAME=kernook", path.as_str()];
+    assert_eq!(vars(""), all);
+    assert_eq!(vars("/tmp"), all);
     assert_eq!(streams(env, "", &["cat"], b"abc"), ("abc".into(), String::new(), 0));
     let twice = ["sh", "-c", "cat; echo end; cat"];
     assert_eq!(streams(env, "", &twice, b"ab"), ("abend\n".into(), String::new(), 0));
@@ -257,8 +260,10 @@ fn exec_variables_add_to_the_images() {
         got.sort();
         got
     };
-    assert_eq!(variables(&["A=1"]), ["A=1".to_owned(), format!("PATH={DEFAULT_PATH}")]);
-    assert_eq!(variables(&["PATH=/x"]), ["PATH=/x"]);
+    let path = format!("PATH={DEFAULT_PATH}");
+    let all = ["A=1", "HOME=/root", "HOSTNAME=kernook", path.as_str()];
+    assert_eq!(variables(&["A=1"]), all);
+    assert_eq!(variables(&["PATH=/x"]), ["HOME=/root", "HOSTNAME=kernook", "PATH=/x"]);
     served.stop();
 }
 

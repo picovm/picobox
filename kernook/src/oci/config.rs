@@ -7,9 +7,6 @@ use std::error::Error;
 use std::fs;
 use std::path::Path;
 
-/// What Docker sets when an image doesn't.
-pub const DEFAULT_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
-
 /// How an image says to start it (the OCI image config).
 pub struct Config {
     entrypoint: Vec<String>,
@@ -51,8 +48,8 @@ impl Config {
     }
 }
 
-/// The config of manifest `hex`. Docker's defaults fill in what it leaves
-/// out: PATH, HOME, HOSTNAME (the name `uname` and /etc/hosts give), and `/`.
+/// The config of manifest `hex`, `/` its directory if it names none (init
+/// fills in the variables Docker's defaults give: kernook-init's `defaults`).
 pub fn config(data: &Path, hex: &str) -> Result<Config, Box<dyn Error>> {
     let json = |hex: &str| -> Result<Value, Box<dyn Error>> {
         Ok(serde_json::from_slice(&fs::read(blob(data, hex))?)?)
@@ -63,12 +60,7 @@ pub fn config(data: &Path, hex: &str) -> Result<Config, Box<dyn Error>> {
     let strings = |v: &Value| -> Vec<String> {
         v.as_array().into_iter().flatten().filter_map(|s| Some(s.as_str()?.to_owned())).collect()
     };
-    let mut env = strings(&config["Env"]);
-    for (name, default) in [("PATH", DEFAULT_PATH), ("HOME", "/root"), ("HOSTNAME", "kernook")] {
-        if !env.iter().any(|e| e.starts_with(&format!("{name}="))) {
-            env.push(format!("{name}={default}"));
-        }
-    }
+    let env = strings(&config["Env"]);
     let cwd = config["WorkingDir"].as_str().filter(|d| !d.is_empty()).unwrap_or("/");
     // None if missing, not RFC 3339, or past 2554.
     let created = blob["created"].as_str().and_then(unix_ns);
