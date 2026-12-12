@@ -172,8 +172,7 @@ pub fn proc_child(dir: &InodeRef, name: &[u8], link: bool) -> Result<InodeRef> {
         ProcFile::Fd => {
             let fd = name.and_then(|n| n.parse().ok());
             let file = fd.and_then(|fd| fd::get(fd).ok()).ok_or(ENOENT)?;
-            let inode = file.borrow().inode.clone();
-            Ok(if link { fd_link(&inode) } else { inode })
+            Ok(if link { fd_link(&file) } else { as_inode(&file) })
         }
         _ => {
             let tid = name.and_then(|n| n.parse().ok());
@@ -183,19 +182,36 @@ pub fn proc_child(dir: &InodeRef, name: &[u8], link: bool) -> Result<InodeRef> {
     }
 }
 
+/// The inode a walk ends at for `file`: its file of the tree, or for an
+/// object one made for the walk (`fs::object_inode`), whose stat is its
+/// fstat.
+pub fn as_inode(file: &FileRef) -> InodeRef {
+    let f = file.borrow();
+    if let Some(inode) = f.inode() {
+        return inode.clone();
+    }
+    let (ino, record) = f.object_record();
+    fs::object_inode(ino, record)
+}
+
 /// /proc/self/fd's entries: each open fd, as it is read, a link to its
 /// file (Chromium's crash reporter lists them).
 pub fn fd_entries() -> Dir {
-    let link = |f: &FileRef| fd_link(&f.borrow().inode);
-    let fds = fd::open_fds().map(|(n, f)| (alloc::format!("{n}").into_bytes().into(), link(f)));
+    let fds = fd::open_fds().map(|(n, f)| (alloc::format!("{n}").into_bytes().into(), fd_link(f)));
     Dir::of(fds)
 }
 
 /// /proc/self/fd/N where a walk ends without following it (lstat,
 /// readlink, a listing), as Linux's: a link to its file's path, or to
-/// "kind:[inode]" for a nameless file. Followed, it is the file itself
-/// (a pipe's end the same end), not its path walked.
-fn fd_link(inode: &InodeRef) -> InodeRef {
+/// "kind:[inode]" for a nameless file (an object's number its fstat's).
+/// Followed, it is the file itself (a pipe's end the same end), not its
+/// path walked.
+fn fd_link(file: &FileRef) -> InodeRef {
+    let f = file.borrow();
+    let Some(inode) = f.inode() else {
+        let target = alloc::format!("anon_inode:[{}]", f.stat().st_ino).into_bytes();
+        return new_inode(S_IFLNK | 0o777, Kind::Symlink(target.into()));
+    };
     let named = fs::has_name(inode);
     let n = inode.borrow();
     let target = match n.kind {

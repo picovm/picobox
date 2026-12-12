@@ -79,8 +79,6 @@ pub enum Kind {
     /// A file of /proc the kernel answers when it is used (/proc/self's for
     /// the process using it).
     Proc(ProcFile),
-    /// eventfd: a counter (poll.rs).
-    EventFd(crate::poll::EventFd),
     Epoll(crate::poll::Epoll),
     /// A named pipe (mknod, mkfifo): opening it gives an end of its pipe.
     Fifo(crate::pipe::PipeRef),
@@ -88,6 +86,10 @@ pub enum Kind {
     Pty(crate::pty::End),
     /// /dev/pts/N: opening it gives its terminal end.
     Terminal(alloc::rc::Weak<RefCell<crate::pty::Pty>>),
+    /// /proc/self/fd/N followed, N's file an object (`file::Target`), which
+    /// has no inode: one made for the walk, which ends at an inode
+    /// (`object_inode`).
+    Object,
 }
 
 /// A directory: its children in the metadata (its inode's dinode's, sorted by
@@ -523,6 +525,13 @@ pub fn new_inode(mode: u32, kind: Kind) -> InodeRef {
     Rc::new(RefCell::new(Inode { ino, dinode, parent: Weak::new(), dentry: 0, kept: false, kind }))
 }
 
+/// An object's inode for a walk (`Kind::Object`): its number and record
+/// its fstat's, so that its stat is.
+pub fn object_inode(ino: u64, dinode: Dinode) -> InodeRef {
+    let kind = Kind::Object;
+    Rc::new(RefCell::new(Inode { ino, dinode, parent: Weak::new(), dentry: 0, kept: false, kind }))
+}
+
 pub fn is_dir(inode: &InodeRef) -> bool {
     matches!(
         inode.borrow().kind,
@@ -781,7 +790,7 @@ pub fn walk_at<T>(
         // An absolute path ignores dirfd, as Linux's.
         _ if path.starts_with(b"/") => fd::root_dir(),
         AT_FDCWD => fd::cwd(),
-        _ => fd::file(dirfd)?.borrow().inode.clone(),
+        _ => fd::file(dirfd)?.borrow().inode().ok_or(ENOTDIR)?.clone(),
     };
     let walked = walk(start, path, follow, &mut 0, last);
     // The log asked first: ENOENT is the commonest answer (PATH, imports).

@@ -4,7 +4,8 @@
 //! (stat, access, chmod, chown, utimensat, statfs). The fd table is in fd.rs.
 //!
 //! An open file's operations (`OpenFile`'s read_at, write, ready, waiting,
-//! room) each match once on its inode's `Kind`, and what each kind does is
+//! room) each match once on its `Target`, then a tree file's on its
+//! inode's `Kind`, and what each kind does is
 //! with its type: a regular file's `Inode` methods over its `Pages` in fs.rs,
 //! a device's `dev_read` in pseudo.rs, a VMM channel's (fd 0 to 2) in vmm.rs, a
 //! pipe's `Ends` in pipe.rs, a socket's in socket.rs, an eventfd's in
@@ -12,6 +13,7 @@
 
 use crate::fd::{self, install};
 use crate::fs::{self, InodeRef, Kind, Pages, Walk, path_at};
+use crate::poll::EventFd;
 use crate::proc::files;
 use crate::pseudo::{self, ProcFile};
 use crate::pty::End;
@@ -28,7 +30,7 @@ use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
 pub struct OpenFile {
-    pub inode: InodeRef,
+    pub target: Target,
     pos: u64,
     pub flags: u32,
     /// A directory's listing by getdents64, in order of name: the last
@@ -38,7 +40,42 @@ pub struct OpenFile {
     last_name: Option<Vec<u8>>,
 }
 
+/// What an open file is of: a file of the tree, or an object no path
+/// names, which has no inode, no record, and no inode number (an earlier line
+/// B moves the objects here a kind at a time).
+pub enum Target {
+    File(InodeRef),
+    EventFd(EventFd),
+}
+
 impl OpenFile {
+    /// The file of the tree it is of; none for an object.
+    pub fn inode(&self) -> Option<&InodeRef> {
+        match &self.target {
+            Target::File(inode) => Some(inode),
+            _ => None,
+        }
+    }
+
+    /// What fstat says: a tree file's stat, or an object's.
+    pub fn stat(&self) -> stat {
+        match &self.target {
+            Target::File(inode) => stat_of(inode),
+            _ => {
+                let (ino, record) = self.object_record();
+                stat(ino, &record)
+            }
+        }
+    }
+
+    /// An object's number and record, as its fstat says them, made from its
+    /// kind as Linux's anonymous inode answers: one number for every
+    /// eventfd (Linux's one inode for them all), past any tree file's; one
+    /// name, no size, time 0.
+    pub fn object_record(&self) -> (u64, Dinode) {
+        (u64::MAX, Dinode { mode: S_IFREG | 0o600, nlink: 1, ..Dinode::default() })
+    }
+
     pub fn readable(&self) -> bool {
         self.flags & O_ACCMODE != O_WRONLY
     }
@@ -57,13 +94,17 @@ impl OpenFile {
         if !self.readable() {
             return Err(EBADF);
         }
-        self.make_maps()?;
         let nonblock = self.nonblock();
-        let mut inode = self.inode.borrow_mut();
+        let file = match &self.target {
+            Target::File(file) => file,
+            Target::EventFd(eventfd) => return Ok(eventfd.read(out, nonblock)? as u64),
+        };
+        make_maps(file)?;
+        let mut inode = file.borrow_mut();
         let n = match &mut inode.kind {
             Kind::File(_) => {
                 drop(inode); // fs::read borrows it
-                fs::read(&self.inode, off, out)
+                fs::read(file, off, out)
             }
             Kind::Dev => pseudo::dev_read(inode.dinode.off, out),
             Kind::Channel(STDIN) => vmm::stdin_read(out)?,
@@ -71,7 +112,6 @@ impl OpenFile {
             Kind::Pipe(ends) => ends.recv(out, nonblock, false, false)?.0,
             Kind::Pty(end) => end.read(out, nonblock)?,
             Kind::Socket(socket) => socket::recv(socket, out, nonblock, false)?.len as usize,
-            Kind::EventFd(eventfd) => eventfd.read(out, nonblock)?,
             Kind::Epoll(_) => return Err(EINVAL),
             // A directory, /proc's too (the other kinds open as another).
             _ => return Err(EISDIR),
@@ -86,12 +126,16 @@ impl OpenFile {
             return Err(EBADF);
         }
         let nonblock = self.nonblock();
-        let mut inode = self.inode.borrow_mut();
+        let file = match &self.target {
+            Target::File(file) => file,
+            Target::EventFd(eventfd) => return Ok((eventfd.write(bytes)? as u64, off)),
+        };
+        let mut inode = file.borrow_mut();
         let n = match &mut inode.kind {
             Kind::File(_) => {
                 let at = if self.flags & O_APPEND != 0 { inode.dinode.size } else { off };
                 drop(inode); // fs::write borrows it
-                return Ok((fs::write(&self.inode, at, bytes)? as u64, at));
+                return Ok((fs::write(file, at, bytes)? as u64, at));
             }
             // Dropped: a device's write, and stdin's reopened to write (/proc/self/fd/0).
             Kind::Dev | Kind::Channel(STDIN) => bytes.len() as u64,
@@ -103,7 +147,6 @@ impl OpenFile {
             }
             Kind::Pty(end) => end.write(bytes, nonblock)? as u64,
             Kind::Socket(socket) => socket::send(socket, nonblock, bytes, &[], Vec::new(), 0)?,
-            Kind::EventFd(eventfd) => eventfd.write(bytes)? as u64,
             // An epoll fd's (a directory isn't opened to write).
             _ => return Err(EINVAL),
         };
@@ -114,14 +157,16 @@ impl OpenFile {
     /// EPOLL*); anything but a pipe, a socket, or an eventfd is always
     /// ready. A host socket's comes from its poll's `net::ask`.
     pub fn ready(&self) -> u32 {
-        let ((read, write), extra) = match &self.inode.borrow().kind {
-            Kind::Pipe(ends) | Kind::Pty(End { ends, .. }) => {
-                let broken = ends.broken() && self.writable();
-                (ends.ready(), if broken { POLLERR } else { 0 })
-            }
-            Kind::Socket(socket) => socket::ready(socket),
-            Kind::EventFd(eventfd) => (eventfd.ready(), 0),
-            _ => ((true, true), 0),
+        let ((read, write), extra) = match &self.target {
+            Target::File(file) => match &file.borrow().kind {
+                Kind::Pipe(ends) | Kind::Pty(End { ends, .. }) => {
+                    let broken = ends.broken() && self.writable();
+                    (ends.ready(), if broken { POLLERR } else { 0 })
+                }
+                Kind::Socket(socket) => socket::ready(socket),
+                _ => ((true, true), 0),
+            },
+            Target::EventFd(eventfd) => (eventfd.ready(), 0),
         };
         let readable = if read && self.readable() { POLLIN } else { 0 };
         let writable = if write && self.writable() { POLLOUT } else { 0 };
@@ -131,7 +176,7 @@ impl OpenFile {
     /// The host channel a poll of the file asks about (`net::ask`),
     /// if any.
     pub fn channel(&self) -> Option<u32> {
-        match &self.inode.borrow().kind {
+        match &self.inode()?.borrow().kind {
             Kind::Socket(socket) => socket::channel(socket),
             _ => None,
         }
@@ -141,7 +186,7 @@ impl OpenFile {
     /// connected in the guest; ENOTTY from anything else (glibc's resolver
     /// asks a UDP socket, and copes).
     pub fn unread(&self) -> Result<usize> {
-        match &self.inode.borrow().kind {
+        match &self.inode().ok_or(ENOTTY)?.borrow().kind {
             Kind::Pipe(ends) | Kind::Pty(End { ends, .. }) => Ok(ends.unread()),
             Kind::Socket(socket) => socket::unread(socket).ok_or(ENOTTY),
             _ => Err(ENOTTY),
@@ -151,35 +196,37 @@ impl OpenFile {
     /// How much a write may put in now: a pipe's or a socket's room, and
     /// no limit for anything else.
     fn room(&self) -> usize {
-        match &self.inode.borrow().kind {
+        let Some(file) = self.inode() else { return usize::MAX };
+        match &file.borrow().kind {
             Kind::Pipe(ends) | Kind::Pty(End { ends, .. }) => ends.room(),
             Kind::Socket(socket) => socket::room(socket),
             _ => usize::MAX,
         }
     }
 
-    /// /proc/self/maps' text, made at the first read of this open, the
-    /// inode then a file of it: as Linux makes it as it is read, so an open
-    /// never read costs nothing (chromedriver's thread that forks Chrome
-    /// opens it and closes it unread).
-    fn make_maps(&self) -> Result<()> {
-        let Kind::Proc(ProcFile::Maps) = self.inode.borrow().kind else { return Ok(()) };
-        self.inode.borrow_mut().kind = Kind::File(Pages::default());
-        // RAM full (no frame taken): the next read tries again, not an EOF.
-        let undo = |_: &_| self.inode.borrow_mut().kind = Kind::Proc(ProcFile::Maps);
-        fs::write(&self.inode, 0, &mm::maps()).map(drop).inspect_err(undo)
-    }
-
     /// Whether the file is a stream, with no position: a pipe or a socket.
     fn is_stream(&self) -> bool {
-        matches!(self.inode.borrow().kind, Kind::Pipe(_) | Kind::Socket(_) | Kind::Pty(_))
+        let Some(file) = self.inode() else { return false };
+        matches!(file.borrow().kind, Kind::Pipe(_) | Kind::Socket(_) | Kind::Pty(_))
     }
+}
+
+/// /proc/self/maps' text, made at the first read of its open, the inode
+/// then a file of it: as Linux makes it as it is read, so an open never
+/// read costs nothing (chromedriver's thread that forks Chrome opens it and
+/// closes it unread).
+fn make_maps(file: &InodeRef) -> Result<()> {
+    let Kind::Proc(ProcFile::Maps) = file.borrow().kind else { return Ok(()) };
+    file.borrow_mut().kind = Kind::File(Pages::default());
+    // RAM full (no frame taken): the next read tries again, not an EOF.
+    let undo = |_: &_| file.borrow_mut().kind = Kind::Proc(ProcFile::Maps);
+    fs::write(file, 0, &mm::maps()).map(drop).inspect_err(undo)
 }
 
 pub type FileRef = Rc<RefCell<OpenFile>>;
 
-pub fn open_file(inode: InodeRef, flags: u32) -> FileRef {
-    Rc::new(RefCell::new(OpenFile { inode, pos: 0, flags, last_name: None }))
+pub fn open_file(target: Target, flags: u32) -> FileRef {
+    Rc::new(RefCell::new(OpenFile { target, pos: 0, flags, last_name: None }))
 }
 
 /// open: the file at `path`, made if missing with O_CREAT, as `flags` ask.
@@ -196,6 +243,8 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
         }
         Kind::Dev if off == DEV_PTMX => crate::pty::open_master()?,
         Kind::Terminal(pty) => crate::pty::open_terminal(pty)?,
+        // An eventfd's /proc/self/fd/N, as Linux's anonymous inode.
+        Kind::Object => return Err(EACCES),
         _ => inode.clone(),
     };
     let writable = flags & O_ACCMODE != O_RDONLY;
@@ -218,7 +267,7 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
     // Kept as F_GETFL gives them: without open's own, with O_LARGEFILE, as
     // Linux's.
     let kept = flags & !(O_CREAT | O_EXCL | O_NOCTTY | O_TRUNC | O_CLOEXEC) | O_LARGEFILE;
-    install(open_file(inode, kept), 0, flags & O_CLOEXEC != 0)
+    install(open_file(Target::File(inode), kept), 0, flags & O_CLOEXEC != 0)
 }
 
 /// The file at `path`, or with O_CREAT, if missing, a new empty one
@@ -269,8 +318,9 @@ pub fn pwrite64(fd: u64, buf: u64, len: u64, off: u64) -> Result<u64> {
 pub fn lseek(fd: u64, off: u64, whence: u64) -> Result<u64> {
     let f = fd::get(fd)?;
     let mut f = f.borrow_mut();
-    let size = match &f.inode.borrow().kind {
-        Kind::File(_) => f.inode.borrow().dinode.size as i64,
+    let inode = f.inode().ok_or(ESPIPE)?;
+    let size = match &inode.borrow().kind {
+        Kind::File(_) => inode.borrow().dinode.size as i64,
         Kind::Dir(_) => 0,
         // A /proc text not made yet, which a seek doesn't make: as Linux's
         // seq_file, no end to seek from (Python's open asks where it is).
@@ -295,7 +345,7 @@ pub fn lseek(fd: u64, off: u64, whence: u64) -> Result<u64> {
 pub fn ftruncate(fd: u64, len: u64) -> Result<u64> {
     let f = fd::get(fd)?;
     let f = f.borrow();
-    let mut inode = f.inode.borrow_mut();
+    let mut inode = f.inode().ok_or(EINVAL)?.borrow_mut();
     match &mut inode.kind {
         Kind::File(_) if f.writable() => inode.truncate(len)?,
         _ => return Err(EINVAL),
@@ -310,7 +360,7 @@ const D_NAME: usize = offset_of!(linux_dirent64, d_name);
 
 pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
     let file = fd::get(fd)?;
-    let dir = file.borrow().inode.clone();
+    let dir = file.borrow().inode().ok_or(ENOTDIR)?.clone();
     // Not 0 for ".": glibc's readdir skips those, as deleted. Read before
     // the listing borrows the directory (the root is its own parent).
     let (dir_ino, parent_ino) = (dir.borrow().ino, fs::parent(&dir).borrow().ino);
@@ -420,8 +470,9 @@ pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Re
 pub fn mappable(fd: u64) -> Result<InodeRef> {
     let f = fd::get(fd)?;
     let f = f.borrow();
-    match (&f.inode.borrow().kind, f.flags & O_ACCMODE) {
-        (Kind::File(_), O_RDONLY | O_RDWR) => Ok(f.inode.clone()),
+    let inode = f.inode().ok_or(ENODEV)?;
+    match (&inode.borrow().kind, f.flags & O_ACCMODE) {
+        (Kind::File(_), O_RDONLY | O_RDWR) => Ok(inode.clone()),
         (Kind::File(_), _) => Err(EACCES),
         _ => Err(ENODEV),
     }
@@ -462,15 +513,31 @@ fn walk<T>(dirfd: u64, path: u64, last: impl FnOnce(Walk) -> Result<T>) -> Resul
 }
 
 /// What stat and statx describe: the file at `path` from `dirfd`, or
-/// `dirfd`'s with AT_EMPTY_PATH and no path.
+/// `dirfd`'s with AT_EMPTY_PATH and no path (an object's made for the call,
+/// `pseudo::as_inode`).
 fn lookup_at_flags(dirfd: u64, path: u64, flags: u64) -> Result<InodeRef> {
     let flags = flags as u32;
     let path = mm::path(path)?;
     if path.is_empty() && flags & AT_EMPTY_PATH != 0 {
-        Ok(fd::file(dirfd)?.borrow().inode.clone())
+        Ok(pseudo::as_inode(fd::file(dirfd)?))
     } else {
         path_at(dirfd, path, flags & AT_SYMLINK_NOFOLLOW == 0)
     }
+}
+
+/// The file whose mode, ids, or time a call changes (`lookup_at_flags`'s):
+/// an object has none to change, EOPNOTSUPP, as Linux's anonymous inode.
+fn record_at(dirfd: u64, path: u64, flags: u64) -> Result<InodeRef> {
+    let inode = lookup_at_flags(dirfd, path, flags)?;
+    if let Kind::Object = inode.borrow().kind {
+        return Err(EOPNOTSUPP);
+    }
+    Ok(inode)
+}
+
+/// `record_at`'s for an fd.
+fn record_of(fd: u64) -> Result<InodeRef> {
+    fd::file(fd)?.borrow().inode().cloned().ok_or(EOPNOTSUPP)
 }
 
 /// What stat says of inode `ino`.
@@ -521,7 +588,7 @@ fn stat_of(inode: &InodeRef) -> stat {
 }
 
 pub fn fstat(fd: u64, buf: u64) -> Result<u64> {
-    mm::write_struct(buf, &stat_of(&fd::get(fd)?.borrow().inode))?;
+    mm::write_struct(buf, &fd::get(fd)?.borrow().stat())?;
     Ok(0)
 }
 
@@ -632,11 +699,11 @@ pub fn renameat2(olddirfd: u64, old: u64, newdirfd: u64, new: u64, flags: u64) -
 }
 
 pub fn fchmodat(dirfd: u64, path: u64, mode: u64, flags: u64) -> Result<u64> {
-    chmod(&lookup_at_flags(dirfd, path, flags)?, mode)
+    chmod(&record_at(dirfd, path, flags)?, mode)
 }
 
 pub fn fchmod(fd: u64, mode: u64) -> Result<u64> {
-    chmod(&fd::get(fd)?.borrow().inode, mode)
+    chmod(&record_of(fd)?, mode)
 }
 
 /// A symlink's mode can't change: EOPNOTSUPP, as Linux's (GNU tar -x
@@ -656,7 +723,7 @@ fn chmod(inode: &InodeRef, mode: u64) -> Result<u64> {
 /// ENOENT). A NULL path is `dirfd` itself (futimens).
 pub fn utimensat(dirfd: u64, path: u64, times: u64, flags: u64) -> Result<u64> {
     let inode = match path {
-        0 => fd::file(dirfd)?.borrow().inode.clone(),
+        0 => record_of(dirfd)?,
         _ => path_at(dirfd, mm::path(path)?, flags as u32 & AT_SYMLINK_NOFOLLOW == 0)?,
     };
     let (secs, nsec) = match times {
@@ -690,11 +757,11 @@ pub fn utimes(path: u64, times: u64) -> Result<u64> {
 }
 
 pub fn fchownat(dirfd: u64, path: u64, uid: u64, gid: u64, flags: u64) -> Result<u64> {
-    chown(&lookup_at_flags(dirfd, path, flags)?, uid, gid)
+    chown(&record_at(dirfd, path, flags)?, uid, gid)
 }
 
 pub fn fchown(fd: u64, uid: u64, gid: u64) -> Result<u64> {
-    chown(&fd::get(fd)?.borrow().inode, uid, gid)
+    chown(&record_of(fd)?, uid, gid)
 }
 
 /// No permission checks, as for root; -1 leaves an id as it is.

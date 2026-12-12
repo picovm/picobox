@@ -10,13 +10,13 @@
 //! edge-triggered users allow.
 
 use crate::fd;
-use crate::file::OpenFile;
+use crate::file::{OpenFile, Target};
 use crate::fs::{self, Kind};
 use crate::{BLOCK, Result, mm, net, sched, signal, time, would_block};
 use alloc::collections::BTreeMap;
 use alloc::rc::{Rc, Weak};
 
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 use core::mem::offset_of;
 use kernook_abi::{EDGE, read_head};
 use linux_raw_sys::errno::*;
@@ -137,11 +137,11 @@ struct Interest {
 
 pub fn epoll_create1(flags: u64) -> Result<u64> {
     let inode = fs::new_inode(S_IFREG | 0o600, Kind::Epoll(Epoll(Default::default())));
-    fd::install_inode(inode, O_RDWR, flags as u32 & EPOLL_CLOEXEC)
+    fd::install_target(Target::File(inode), O_RDWR, flags as u32 & EPOLL_CLOEXEC)
 }
 
 fn interests(epfd: u64) -> Result<Interests> {
-    match &fd::get(epfd)?.borrow().inode.borrow().kind {
+    match &fd::get(epfd)?.borrow().inode().ok_or(EINVAL)?.borrow().kind {
         Kind::Epoll(Epoll(map)) => Ok(map.clone()),
         _ => Err(EINVAL),
     }
@@ -225,29 +225,28 @@ pub fn eventfd2(initval: u64, flags: u64) -> Result<u64> {
     if flags & EFD_SEMAPHORE != 0 {
         crate::missing!("EFD_SEMAPHORE (a plain counter)");
     }
-    let inode = fs::new_inode(S_IFREG | 0o600, Kind::EventFd(EventFd(initval)));
-    fd::install_inode(inode, O_RDWR, flags)
+    fd::install_target(Target::EventFd(EventFd(Cell::new(initval))), O_RDWR, flags)
 }
 
 /// An eventfd: a counter, which a write adds to and a read takes whole.
-pub struct EventFd(u64);
+pub struct EventFd(Cell<u64>);
 
 impl EventFd {
     /// Take the count: none yet waits, or fails if `nonblock`.
-    pub fn read(&mut self, out: &mut [u8], nonblock: bool) -> Result<usize> {
+    pub fn read(&self, out: &mut [u8], nonblock: bool) -> Result<usize> {
         let out: &mut [u8; 8] = out.first_chunk_mut().ok_or(EINVAL)?;
-        if self.0 == 0 {
+        if self.0.get() == 0 {
             sched::waits_on(self.wake_bit());
             return Err(would_block(nonblock));
         }
-        *out = core::mem::take(&mut self.0).to_le_bytes();
+        *out = self.0.take().to_le_bytes();
         Ok(8)
     }
 
     /// Add the 8-byte number written to the count.
-    pub fn write(&mut self, bytes: &[u8]) -> Result<usize> {
+    pub fn write(&self, bytes: &[u8]) -> Result<usize> {
         let add = u64::from_le_bytes(*bytes.first_chunk().ok_or(EINVAL)?);
-        self.0 = self.0.checked_add(add).ok_or(EAGAIN)?;
+        self.0.set(self.0.get().checked_add(add).ok_or(EAGAIN)?);
         sched::wake(self.wake_bit());
         Ok(bytes.len())
     }
@@ -257,7 +256,7 @@ impl EventFd {
     /// write (mio's waker, which is never read).
     pub fn ready(&self) -> (bool, bool) {
         sched::waits_on(self.wake_bit());
-        (self.0 > 0, true)
+        (self.0.get() > 0, true)
     }
 
     /// Its bit in the wake mask (`sched::wake_bit`), by its address.

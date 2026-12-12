@@ -2,7 +2,7 @@
 //! on an fd. As in Linux, a dup'd or inherited fd shares its open file
 //! (and offset) with the original.
 
-use crate::file::{FileRef, open_file};
+use crate::file::{FileRef, Target, open_file};
 use crate::fs::{self, InodeRef, Kind};
 use crate::proc::files;
 use crate::{Result, mm};
@@ -53,7 +53,8 @@ pub fn root_dir() -> InodeRef {
 /// `docker run -i` without `-t`), stdin at its end at once for a run with
 /// none.
 pub fn init() -> Files {
-    let end = |c, flags| open_file(fs::new_inode(S_IFIFO | 0o600, Kind::Channel(c)), flags);
+    let end =
+        |c, flags| open_file(Target::File(fs::new_inode(S_IFIFO | 0o600, Kind::Channel(c))), flags);
     let fd = |c, flags| Some(Fd { file: end(c, flags), cloexec: false });
     Files {
         fds: alloc::vec![fd(STDIN, O_RDONLY), fd(STDOUT, O_WRONLY), fd(STDERR, O_WRONLY)],
@@ -94,6 +95,12 @@ pub fn file(fd: u64) -> Result<&'static FileRef> {
     Ok(&slot(fd)?.file)
 }
 
+/// fd's file of the tree, for a call that wants a directory: an object is
+/// none (ENOTDIR).
+pub fn dir_inode(fd: u64) -> Result<InodeRef> {
+    file(fd)?.borrow().inode().cloned().ok_or(ENOTDIR)
+}
+
 /// Put `file` at the lowest free fd >= `min`.
 pub fn install(file: FileRef, min: usize, cloexec: bool) -> Result<u64> {
     let fds = fds();
@@ -105,12 +112,12 @@ pub fn install(file: FileRef, min: usize, cloexec: bool) -> Result<u64> {
     Ok(fd as u64)
 }
 
-/// An fd for a new file of `inode`, opened for `access`; `flags` may have
-/// O_NONBLOCK and O_CLOEXEC, which are also socket's SOCK_NONBLOCK and
+/// An fd for a new open file of `target`, opened for `access`; `flags` may
+/// have O_NONBLOCK and O_CLOEXEC, which are also socket's SOCK_NONBLOCK and
 /// SOCK_CLOEXEC, eventfd2's EFD_NONBLOCK and EFD_CLOEXEC, and
 /// epoll_create1's EPOLL_CLOEXEC.
-pub fn install_inode(inode: InodeRef, access: u32, flags: u32) -> Result<u64> {
-    install(open_file(inode, access | flags & O_NONBLOCK), 0, flags & O_CLOEXEC != 0)
+pub fn install_target(target: Target, access: u32, flags: u32) -> Result<u64> {
+    install(open_file(target, access | flags & O_NONBLOCK), 0, flags & O_CLOEXEC != 0)
 }
 
 /// Put `file` at `fd`, growing the table.
@@ -133,7 +140,7 @@ pub fn chdir(path: u64) -> Result<u64> {
 }
 
 pub fn fchdir(fd: u64) -> Result<u64> {
-    files().cwd = dir(get(fd)?.borrow().inode.clone())?;
+    files().cwd = dir(dir_inode(fd)?)?;
     Ok(0)
 }
 
@@ -192,7 +199,7 @@ pub fn ioctl(fd: u64, req: u64, arg: u64) -> Result<u64> {
         // Succeeds (as F_SETOWN does) though SIGIO is never sent: nginx
         // spawns no workers if it fails.
         FIOASYNC => Ok(0),
-        _ => match &f.borrow().inode.borrow().kind {
+        _ => match &f.borrow().inode().ok_or(ENOTTY)?.borrow().kind {
             Kind::Pty(end) => crate::pty::ioctl(end, req as u32, arg),
             _ => Err(ENOTTY), // only pseudo-terminals are terminals
         },

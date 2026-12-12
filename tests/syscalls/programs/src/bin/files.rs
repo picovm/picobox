@@ -437,6 +437,36 @@ fn main() -> u64 {
     let named = fd_link(hello, &mut target).ends_with(b"/data/hello.txt");
     let pipe = fd_link(r as i64, &mut target).starts_with(b"pipe:[");
     println!("/proc/self/fd/N links to its file: {named}, a pipe's: {pipe}");
+    // An eventfd's number (st_dev and st_ino) is its dup's, its stat's
+    // through /dev/fd, and another eventfd's (Linux's one anonymous inode),
+    // not a file's; its link is an anonymous inode's; its /dev/fd doesn't
+    // open (EACCES), and its mode, ids, and time don't change (EOPNOTSUPP).
+    let id = |fd: u64| {
+        let mut st: stat = unsafe { core::mem::zeroed() };
+        guest::syscall3(__NR_fstat, fd, &raw mut st as u64, 0);
+        (st.st_dev, st.st_ino)
+    };
+    let eventfd = guest::syscall3(__NR_eventfd2, 0, 0, 0) as u64;
+    let other = guest::syscall3(__NR_eventfd2, 0, 0, 0) as u64;
+    let dup = guest::syscall3(__NR_dup, eventfd, 0, 0) as u64;
+    let path = guest::path!("/dev/fd/{eventfd}");
+    let through = guest::stat(path.cstr(), 0).map(|st| (st.st_dev, st.st_ino)) == Ok(id(eventfd));
+    println!(
+        "an eventfd's number: its dup's {}, through /dev/fd {through}, another's {}, a file's {}",
+        id(dup) == id(eventfd),
+        id(other) == id(eventfd),
+        id(hello as u64) == id(eventfd)
+    );
+    let anon = fd_link(eventfd as i64, &mut target).starts_with(b"anon_inode:");
+    let opened = guest::open(path.cstr(), O_RDONLY);
+    let fchmod = guest::syscall3(__NR_fchmod, eventfd, 0o644, 0);
+    let fchown = guest::syscall3(__NR_fchown, eventfd, 0, 0);
+    // (futimens isn't asked: the host's, not root, fails EACCES first.)
+    println!("its link anon_inode: {anon}; its /dev/fd opens {opened}");
+    println!("its fchmod {fchmod}, fchown {fchown}");
+    for fd in [eventfd, other, dup] {
+        guest::close(fd);
+    }
     // From the fd directory itself; its "." is a directory, no link.
     let fds = guest::open(c"/proc/self/fd", O_RDONLY | O_DIRECTORY) as u64;
     let (ptr, len) = (target.as_mut_ptr() as u64, target.len() as u64);
