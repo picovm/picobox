@@ -88,6 +88,11 @@ and the syscall MSRs. They are read after one more `KVM_RUN` with
 What lives outside the VM is the copy's to sort out. Host sockets stay
 the original's, since a connection can't be in two places: the copy's
 `Net` answers `ECONNRESET` for them, and a wait finds them ready at once.
+This is decided (2026-10-20), and it is what every
+other fork or snapshot system does (Firecracker, E2B, and Modal drop
+connections; DMTCP checkpoints both ends; related work): a program
+that wants the network again reconnects, so a branch point should sit
+between commands, not inside a download.
 The journal (with `--record`) is copied as it stands to `<file>.<id>`,
 which the copy goes on writing (and a fork of the copy copies that), so
 each branch's journal replays it from the start; a journal is written a
