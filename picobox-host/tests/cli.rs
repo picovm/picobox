@@ -1679,13 +1679,13 @@ fn a_snapshot_out_of_fds_waits_idle() {
     assert!(spent < 10, "{spent} ticks of a second spent waiting");
 }
 
-/// `pbox ps` lists environments and snapshots as a tree by parent: a
-/// branch and a snapshot under the environment, a branch of the snapshot
-/// under that, each copy at the index it was copied at, and `pbox ls`
-/// is the same; `--json` gives each record. Once the environment is
-/// stopped, its copies are listed under its name, marked gone.
+/// `pbox ps` lists environments and snapshots a line each: a branch and
+/// a snapshot of the environment, and a branch of the snapshot, each
+/// with its source and the index it was copied at, and `pbox ls` is the
+/// same; `--json` gives each record. Once the environment is stopped, its
+/// copies still name it.
 #[test]
-fn ps_shows_the_tree_by_parent() {
+fn ps_lists_each_with_its_source() {
     let _alone = sweeps_alone();
     let image = pinned("busybox");
     let env = served(&mut detached(&[&image]));
@@ -1705,56 +1705,42 @@ fn ps_shows_the_tree_by_parent() {
     assert!(listed[&env]["parent"].is_null(), "{}", listed[&env]);
     assert_eq!(listed[&env]["image"], *image);
     assert!(listed[&env]["memory"].as_u64().unwrap() > 0, "{}", listed[&env]);
-    for (copy, source) in [(&branch, &env), (&snapshot, &env), (&started, &snapshot)] {
+    let copies = [(&branch, &env), (&snapshot, &env), (&started, &snapshot)];
+    for (copy, source) in copies {
         let parent = &listed[copy]["parent"];
         assert_eq!(parent["name"], **source, "{copy}: {parent}");
         assert!(parent["index"].as_u64().unwrap() > 0, "{copy}: {parent}");
     }
-    let tree = pbox(&["ps"]);
-    // Started seconds ago: in the record since 1970, in the tree as an age.
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
-    let ago = now.unwrap().as_secs() - listed[&env]["started"].as_u64().unwrap();
-    assert!(ago < 600, "{}", listed[&env]);
-    let line = tree.lines().nth(line_of(&tree, &env).0).unwrap();
-    let age = line.split("  ").nth(2).unwrap();
-    let seconds = age.strip_suffix('s').and_then(|n| n.parse::<u64>().ok());
-    assert!(seconds.is_some_and(|n| n < 60) || age.ends_with('m'), "{line}");
-    // Ours the same (others' start and stop meanwhile).
+    let lines = pbox(&["ps"]);
     let ls = pbox(&["ls"]);
+    // ls lists ours too (a line's memory may have moved since).
     for name in [&env, &branch, &snapshot, &started] {
-        assert_eq!(line_of(&tree, name).1, line_of(&ls, name).1, "{tree}{ls}");
+        line_of(&ls, name);
     }
-    let (root, branched) = (line_of(&tree, &env), line_of(&tree, &branch));
-    let (kept, from_kept) = (line_of(&tree, &snapshot), line_of(&tree, &started));
-    assert_eq!([root.1, branched.1, kept.1, from_kept.1], [0, 2, 2, 4], "{tree}");
-    assert!((root.0 + 1..=root.0 + 3).contains(&branched.0), "{tree}");
-    assert!(kept.0 > root.0 && from_kept.0 == kept.0 + 1, "{tree}");
+    assert!(line_of(&lines, &env).starts_with(&format!("{env}  {image}  ")), "{lines}");
+    for (copy, source) in copies {
+        let index = &listed[copy]["parent"]["index"];
+        let from = format!("  from {source} at {index}");
+        assert!(line_of(&lines, copy).ends_with(&from), "{lines}");
+    }
     // Each environment at an address of its own, the snapshot at none.
     let addrs = [&env, &branch, &started].map(|name| listed[name]["addr"].as_str().unwrap());
     let distinct: std::collections::HashSet<_> = addrs.iter().collect();
     assert_eq!(distinct.len(), 3, "{addrs:?}");
     assert!(listed[&snapshot]["addr"].is_null(), "{}", listed[&snapshot]);
-    let index = &listed[&branch]["parent"]["index"];
-    assert!(tree.lines().nth(branched.0).unwrap().ends_with(&format!("at {index}")), "{tree}");
 
     pbox(&["stop", &env]);
     let listed = records();
     assert!(!listed.contains_key(&env), "a stopped environment listed");
     assert_eq!(listed[&branch]["parent"]["name"], *env);
-    let tree = pbox(&["ps"]);
-    let gone = tree.lines().position(|line| line == format!("{env} (gone)"));
-    let gone = gone.unwrap_or_else(|| panic!("{env} not marked gone: {tree}"));
-    let (branched, kept) = (line_of(&tree, &branch), line_of(&tree, &snapshot));
-    assert_eq!([branched.1, kept.1, line_of(&tree, &started).1], [2, 2, 4], "{tree}");
-    assert!(branched.0 > gone && kept.0 > gone, "{tree}");
+    let lines = pbox(&["ps"]);
+    assert!(line_of(&lines, &branch).contains(&format!("  from {env} at ")), "{lines}");
 }
 
-/// The line `pbox ps` printed for `name`, and its indent.
-fn line_of(tree: &str, name: &str) -> (usize, usize) {
-    let line = tree.lines().position(|line| line.trim_start().starts_with(&format!("{name} ")));
-    let line = line.unwrap_or_else(|| panic!("{name} not listed: {tree}"));
-    let text = tree.lines().nth(line).unwrap();
-    (line, text.len() - text.trim_start().len())
+/// The line `pbox ps` printed for `name`.
+fn line_of<'a>(lines: &'a str, name: &str) -> &'a str {
+    let line = lines.lines().find(|line| line.starts_with(&format!("{name}  ")));
+    line.unwrap_or_else(|| panic!("{name} not listed: {lines}"))
 }
 
 /// A snapshot copies no journal: it keeps where in the environment's it

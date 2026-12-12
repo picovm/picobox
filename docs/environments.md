@@ -350,10 +350,9 @@ status request on the API socket, and the listing never connects
 to one: a connect wakes a waiting guest and writes to its journal
 (measured: two responses for each listing, which moved indexes and
 broke the tests that fill a journal's FIFO exactly). `pbox ps` (`ls`
-too) prints them as a tree by parent, oldest first: a line each, its
-name, image, age (`5s`, `3m`, `2h`, `4d`), memory, and address, a copy's indented
-under its source with `at <index>`, and one whose source has gone
-under a `<name> (gone)` line; `pbox ps --json` prints a record a line,
+too) prints them oldest first, a line each: its name, image, memory,
+and address, and a copy's `from <source> at <index>`, its source there
+or gone; `pbox ps --json` prints a record a line,
 with its `memory` in bytes and its `doing` (below).
 
 What an environment has run is `recordings/<name>.doing` in the data
