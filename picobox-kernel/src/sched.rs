@@ -8,11 +8,11 @@
 //! waits.
 //!
 //! Sections, in order:
-//! - The scheduler's state and the run queue (`make_runnable`). Where a
+//! - The scheduler's state and the run queue (`queue`). Where a
 //!   thread is in its wait (`Run`) is known only to wait.rs, so this file
-//!   asks it (`runnable`, `is_ready`, `begin`, `end`, `switched_to`,
+//!   asks it (`can_run`, `is_ready`, `begin`, `end`, `switched_to`,
 //!   `awaited`).
-//! - Scheduling: `syscall_done`, `reschedule`, idling, and switching.
+//! - Scheduling: `after_syscall`, `reschedule`, idling, and switching.
 //! - Sleeps, and due alarms.
 //! - The one CPU.
 
@@ -39,17 +39,17 @@ struct Sched {
     /// looked at only once the clock reaches it (`next_runnable`).
     soonest: Cell<Option<u64>> = Cell::new(None),
     /// The run queue: the slots of threads that may run, other than the
-    /// running one, in the order they were queued (`make_runnable` is the
+    /// running one, in the order they were queued (`queue` is the
     /// only way in). They are candidates, not surely runnable: one may have
     /// exited since, or lost its signal to another thread. `next_runnable`
     /// checks each again as it takes it, which costs less than taking them
     /// out at each exit or signal.
     candidates: Unchecked<VecDeque<usize>> = Unchecked::new(VecDeque::new()),
     /// The running thread gave the CPU away so that others go first. It is
-    /// set by sched_yield, by a zero-timeout poll's `yield_to_others`, and
+    /// set by sched_yield, by a zero-timeout poll's `yield_if_others`, and
     /// by a `wait::futex_wake` that woke someone (processes.md's table lists
     /// the reasons a thread switches).
-    gave_way: Cell<bool> = Cell::new(false),
+    yielded: Cell<bool> = Cell::new(false),
     /// Syscalls since the host channels were last looked at (`poll_blocked`),
     /// whichever threads made them (see `SLICE`).
     syscalls: Cell<u32> = Cell::new(0),
@@ -62,7 +62,7 @@ static SCHED: OneCpu<Sched> = OneCpu(Sched { .. });
 /// away from a thread queues it if it can run). Whatever makes another
 /// thread runnable calls this: a thread being made, a wake, a signal sent,
 /// and a deadline passed, once `next_runnable` sees it.
-pub(crate) fn make_runnable(i: usize) {
+pub(crate) fn queue(i: usize) {
     let tasks = TASKS.get();
     let t = &mut tasks.threads[i];
     if i != tasks.current.get() && !t.queued {
@@ -92,7 +92,7 @@ const YIELD_WAIT: u64 = 1_000_000;
 /// unless an alarm is due, a signal it doesn't block is waiting, it can't
 /// go on, it yielded, or its slice is up. In those cases this calls
 /// `reschedule`, and `signal::deliver` for the thread that runs next.
-pub fn syscall_done(regs: &mut Regs, ret: Result<u64>) {
+pub fn after_syscall(regs: &mut Regs, ret: Result<u64>) {
     let t = match ret {
         Err(BLOCK) => {
             regs.rewind_syscall();
@@ -110,7 +110,7 @@ pub fn syscall_done(regs: &mut Regs, ret: Result<u64>) {
             t
         }
     };
-    if !t.is_ready() || SCHED.gave_way.get() || switch_due(t) {
+    if !t.is_ready() || SCHED.yielded.get() || switch_due(t) {
         reschedule(regs);
         signal::deliver(regs);
     }
@@ -121,7 +121,7 @@ pub fn syscall_done(regs: &mut Regs, ret: Result<u64>) {
 /// switch due then is taken as it would be after a syscall. Whatever moves
 /// virtual time goes through the slice, so a thread spinning on rdtsc
 /// while it waits for another (a timing loop) lets that one run.
-pub fn rdtsc_done(regs: &mut Regs) {
+pub fn after_rdtsc(regs: &mut Regs) {
     SCHED.syscalls.update(|n| n + 1);
     if switch_due(current()) {
         reschedule(regs);
@@ -139,7 +139,7 @@ fn switch_due(t: &Thread) -> bool {
 }
 
 /// If the current thread can't go on (or yielded), switch to the next one
-/// that can, round robin; if none can, wait (`idle`) until one can. A
+/// that can, round robin; if none can, wait (`idle_until_event`) until one can. A
 /// thread that yielded with nothing else runnable waits like this too, so
 /// spinning on sched_yield lets a sleeper wake. It is out of line (it has
 /// two callers) so that the exit path's common case needs none of its
@@ -151,7 +151,7 @@ fn switch_due(t: &Thread) -> bool {
 pub fn reschedule(regs: &mut Regs) {
     fire_alarms();
     let wakes_before = wait::wakes();
-    let gave_way = SCHED.gave_way.take();
+    let yielded = SCHED.yielded.take();
     let slice_up = SCHED.syscalls.get() >= SLICE;
     // Busy threads never let the CPU idle, so at a slice's end the awaited
     // channels (a live environment's next command, a socket's bytes) are
@@ -160,7 +160,7 @@ pub fn reschedule(regs: &mut Regs) {
     if slice_up {
         poll_blocked(Some(0));
     }
-    if current().runnable() && !gave_way {
+    if current().can_run() && !yielded {
         if slice_up && let Some(i) = next_runnable() {
             switch(regs, i);
         }
@@ -172,31 +172,33 @@ pub fn reschedule(regs: &mut Regs) {
         }
         // This thread goes on if it can (woken by a ready socket, say), but
         // a thread that yielded goes on only if something has happened since.
-        if current().runnable() && !(gave_way && wait::wakes() == wakes_before) {
+        if current().can_run() && !(yielded && wait::wakes() == wakes_before) {
             break TASKS.get().current.get();
         }
-        if idle(gave_way) {
+        if idle_until_event(yielded) {
             break TASKS.get().current.get();
         }
     };
     switch(regs, next);
 }
 
-/// The running thread's wake gave the CPU to those it woke
-/// (`wait::futex_wake`).
-pub(crate) fn hand_off() {
-    SCHED.gave_way.set(true);
+/// Give way: at the syscall's end the running thread goes to the back of
+/// the run queue, the others first (sched_yield, `yield_if_others`, and
+/// `wait::futex_wake`, which gives the CPU to those it woke).
+pub(crate) fn yield_now() {
+    SCHED.yielded.set(true);
 }
 
 pub fn sched_yield() -> Result<u64> {
-    SCHED.gave_way.set(true);
+    yield_now();
     Ok(0)
 }
 
-/// Yield if another thread may run; a lone yielder would wait in `idle`.
-pub fn yield_to_others() {
+/// Yield if another thread may run; a lone yielder would wait in
+/// `idle_until_event`.
+pub fn yield_if_others() {
     if !SCHED.candidates.get().is_empty() {
-        SCHED.gave_way.set(true);
+        yield_now();
     }
 }
 
@@ -208,12 +210,12 @@ fn next_runnable() -> Option<usize> {
     let now = time::monotonic();
     // Once the clock reaches `Sched.soonest`, the waiting threads past their
     // deadlines join the queue, and the soonest deadline of the rest is
-    // found. Each thread is looked up afresh, because `make_runnable` takes
+    // found. Each thread is looked up afresh, because `queue` takes
     // the table.
     if SCHED.soonest.get().is_some_and(|when| when <= now) {
         for i in 0..TASKS.get().threads.len() {
             if TASKS.get().threads[i].deadline().is_some_and(|when| when <= now) {
-                make_runnable(i);
+                queue(i);
             }
         }
         let tasks = TASKS.get();
@@ -223,7 +225,7 @@ fn next_runnable() -> Option<usize> {
     let tasks = TASKS.get();
     while let Some(i) = SCHED.candidates.get().pop_front() {
         tasks.threads[i].queued = false;
-        if tasks.threads[i].runnable() {
+        if tasks.threads[i].can_run() {
             return Some(i);
         }
     }
@@ -243,11 +245,11 @@ fn next_runnable() -> Option<usize> {
 /// is blocked for good (nothing will wake them), so the run ends as
 /// killed, as a harness's timeout would end it (by design, as running out
 /// of memory ends it).
-fn idle(gave_way: bool) -> bool {
+fn idle_until_event(yielded: bool) -> bool {
     let deadlines = TASKS.get().threads.iter().filter_map(Thread::deadline);
     let soonest = deadlines.chain(time::next_alarm()).min();
     let left = soonest.map(|when| when.saturating_sub(time::monotonic()));
-    if gave_way {
+    if yielded {
         let wait = left.map_or(YIELD_WAIT, |left| left.min(YIELD_WAIT));
         match poll_blocked(Some(wait)) {
             net::Waited::Ready => return false,
@@ -312,8 +314,8 @@ fn switch(regs: &mut Regs, next: usize) {
         let soonest = SCHED.soonest.get().map_or(when, |soonest| soonest.min(when));
         SCHED.soonest.set(Some(soonest));
     }
-    if me.runnable() {
-        make_runnable(left); // last, because it takes the table
+    if me.can_run() {
+        queue(left); // last, because it takes the table
     }
     // This comes after the table's last borrow, because a fault while
     // writing the program's memory enters the table. At a bad address the

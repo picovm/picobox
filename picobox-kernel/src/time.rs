@@ -117,7 +117,7 @@ pub fn jump_to(when: u64) {
 pub const CHARGE: u64 = 10_000;
 
 /// A syscall is done (counted once, however many times it was run again
-/// while it waited: `sched::syscall_done`), or an rdtsc or rdtscp ran, so
+/// while it waited: `sched::after_syscall`), or an rdtsc or rdtscp ran, so
 /// time since boot advances by `CHARGE`.
 pub fn charge() {
     CLOCK.monotonic.update(|now| now + CHARGE);

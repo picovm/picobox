@@ -44,7 +44,7 @@ struct Action {
 pub(crate) struct SigActions([Action; _NSIG as usize]);
 
 impl SigActions {
-    fn get(&mut self, sig: u32) -> &mut Action {
+    fn get_mut(&mut self, sig: u32) -> &mut Action {
         &mut self.0[sig as usize - 1]
     }
 }
@@ -102,7 +102,7 @@ pub fn rt_sigaction(sig: u64, new: u64, old: u64) -> Result<u64> {
     {
         missing!("SA_NODEFER and SA_RESETHAND (ignored)");
     }
-    let action = process().signals.actions.get(sig);
+    let action = process().signals.actions.get_mut(sig);
     user::write_unless_null(old, action)?;
     if let Some(new) = new {
         *action = new;
@@ -278,7 +278,7 @@ pub fn tkill(tid: u64, sig: u64) -> Result<u64> {
 /// Send `sig` to process `pid`, or only to its thread `tid`, from `from`.
 /// It is dropped if unblocked and ignored (explicitly or by default), or,
 /// for pid 1, if unblocked, left at its default, and fatal by default
-/// (`kills`).
+/// (`default_kills`).
 pub(crate) fn send(pid: u32, sig: u32, tid: Option<u32>, from: Sender) {
     let tasks = TASKS.get();
     let list = &mut tasks.threads;
@@ -287,9 +287,9 @@ pub(crate) fn send(pid: u32, sig: u32, tid: Option<u32>, from: Sender) {
     // rt_sigaction leaves SIGKILL's action the default. An ignored signal
     // is dropped, but a blocked one waits, because its handler may change
     // before it is unblocked (sigtimedwait takes blocked signals this way).
-    let handler = list[first].process.get().signals.actions.get(sig).handler;
+    let handler = list[first].process.get().signals.actions.get_mut(sig).handler;
     let blocked = list[first].signals.mask & bit(sig) != 0;
-    if !blocked && (handler == SIG_IGN || (handler == SIG_DFL && !kills(pid, sig))) {
+    if !blocked && (handler == SIG_IGN || (handler == SIG_DFL && !default_kills(pid, sig))) {
         return;
     }
     let i = sig as usize - 1;
@@ -315,7 +315,7 @@ pub(crate) fn send(pid: u32, sig: u32, tid: Option<u32>, from: Sender) {
 pub(crate) fn sigchld(parent: u32, child: ChildExit) -> bool {
     let p = find(parent).unwrap();
     p.signals.child_exit = child;
-    let action = *p.signals.actions.get(SIGCHLD);
+    let action = *p.signals.actions.get_mut(SIGCHLD);
     send(parent, SIGCHLD, None, 0);
     action.handler == SIG_IGN || action.flags & SA_NOCLDWAIT as u64 != 0
 }
@@ -346,7 +346,7 @@ fn signal_to(pid: u32, sig: u64, tid: Option<u32>) -> Result<u64> {
 /// the signals whose default ignores them, nor for those whose default
 /// stops the process (nothing here stops a process, so that is logged),
 /// nor for pid 1, which Linux spares as a namespace's init.
-fn kills(pid: u32, sig: u32) -> bool {
+fn default_kills(pid: u32, sig: u32) -> bool {
     if pid == 1 || matches!(sig, SIGCHLD | SIGCONT | SIGURG | SIGWINCH) {
         return false;
     }
@@ -371,7 +371,7 @@ pub(crate) struct AltStack {
 
 impl AltStack {
     /// Whether `sp` is on it, as Linux's on_sig_stack.
-    fn holds(&self, sp: u64) -> bool {
+    fn contains(&self, sp: u64) -> bool {
         sp.wrapping_sub(self.sp) < self.size
     }
 }
@@ -457,12 +457,12 @@ pub fn sigaltstack(new: u64, old: u64) -> Result<u64> {
 pub fn deliver(regs: &mut Regs) {
     // A loop, because when a thread is killed (`act_on` returns true) the
     // next one runs, and its own signal is looked at here, not in a call
-    // inside `killed` (a thousand kills in nested calls ran the debug
+    // inside `kill_current` (a thousand kills in nested calls ran the debug
     // kernel's stack out: killmany.rs). After a signal that does nothing,
     // the same thread's next signal is looked at (sigscan.rs).
     loop {
         let t = current();
-        // `syscall_done` resets a finished syscall's waits; a thread just
+        // `after_syscall` resets a finished syscall's waits; a thread just
         // switched to, about to try its syscall again, needs them reset too.
         t.reset_waits();
         let ready = t.pending() & !t.signals.mask;
@@ -486,11 +486,11 @@ pub fn deliver(regs: &mut Regs) {
 /// doesn't block the signal; otherwise the process ends, killed by the
 /// signal (Linux forces the default action this way).
 pub fn fault(sig: u32, code: u32, addr: u64, regs: &mut Regs) {
-    let handler = process().signals.actions.get(sig).handler;
+    let handler = process().signals.actions.get_mut(sig).handler;
     let dies = handler == SIG_DFL || handler == SIG_IGN || current().signals.mask & bit(sig) != 0;
     // This kills pid 1 too; a handler whose frame can't be written also
     // kills.
-    let ended = if dies { killed(regs, sig) } else { act_on(regs, sig, code, addr) };
+    let ended = if dies { kill_current(regs, sig) } else { act_on(regs, sig, code, addr) };
     if ended {
         deliver(regs); // the next thread's signal
     }
@@ -505,9 +505,9 @@ pub fn fault(sig: u32, code: u32, addr: u64, regs: &mut Regs) {
 /// that does nothing.
 fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) -> bool {
     let t = current();
-    let Action { handler, flags, restorer, mask } = *process().signals.actions.get(sig);
-    if handler == SIG_DFL && kills(process().pid, sig) {
-        return killed(regs, sig);
+    let Action { handler, flags, restorer, mask } = *process().signals.actions.get_mut(sig);
+    if handler == SIG_DFL && default_kills(process().pid, sig) {
+        return kill_current(regs, sig);
     }
     if handler == SIG_DFL || handler == SIG_IGN {
         // SIG_DFL (for a signal that does nothing) or SIG_IGN: the next
@@ -521,7 +521,7 @@ fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) -> bool {
     }
     // A syscall waiting to run again ends with EINTR, unless the handler
     // asks for restarts (SA_RESTART) and the syscall restarts. Because it
-    // ends here, not in `syscall_done`, its time is charged here.
+    // ends here, not in `after_syscall`, its time is charged here.
     if end_for_signal(t, flags & SA_RESTART as u64 != 0) {
         regs.finish_syscall(Err(EINTR));
         time::charge();
@@ -533,7 +533,7 @@ fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) -> bool {
     // thread is already on it.
     let alt = &t.signals.altstack;
     let use_alt = flags & SA_ONSTACK as u64 != 0 && alt.flags & SS_DISABLE as u64 == 0;
-    let top = if use_alt && !alt.holds(regs.rsp) {
+    let top = if use_alt && !alt.contains(regs.rsp) {
         // Its end may be past the address space's end (sigaltstack takes
         // it), and then the frame can't be written below it.
         alt.sp.wrapping_add(alt.size)
@@ -565,7 +565,7 @@ fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) -> bool {
     let written =
         user::write_if_mapped(sp, &words) && user::write_if_mapped(fp, &fpstate(&t.context));
     if !written {
-        return killed(regs, SIGSEGV);
+        return kill_current(regs, SIGSEGV);
     }
     // The handler starts with a fresh FPU, every exception masked, as on
     // Linux (the program's state is in the frame). Otherwise an exception
@@ -590,7 +590,7 @@ fn siginfo(sig: u32, code: u32, addr: u64) -> [u64; 4] {
 
 /// Killed by `sig`: the process ends, and the next thread runs. Its own
 /// signal, if any, is for the caller to deliver (`deliver`'s loop).
-fn killed(regs: &mut Regs, sig: u32) -> bool {
+fn kill_current(regs: &mut Regs, sig: u32) -> bool {
     let _ = end_process(sig);
     reschedule(regs);
     true

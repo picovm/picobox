@@ -434,7 +434,7 @@ fn a_wait_wakes_for_its_own_event() {
 
 /// An alarm due fires at the first syscall past it, even in a run of
 /// syscalls that never block, where the exit path tests what is due
-/// itself (`sched::syscall_done`): alarmdue.rs's 100 us alarm, then
+/// itself (`sched::after_syscall`): alarmdue.rs's 100 us alarm, then
 /// clock reads, each a syscall of `time::CHARGE` (10 us), until its
 /// handler's getpid: 9, as setitimer arms it from the time before its own
 /// charge, which it takes as it is done.
@@ -491,7 +491,7 @@ fn a_change_wakes_its_waiters() {
 }
 
 /// What a try found not ready is forgotten once the try is over, run
-/// again (`signal::deliver` resets it) or ended (`sched::syscall_done`):
+/// again (`signal::deliver` resets it) or ended (`sched::after_syscall`):
 /// staleawait.rs's epoll_wait and two polls, each waking only for what
 /// it waits on.
 #[test]

@@ -309,7 +309,7 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
         Some(_) => tasks.threads[slot] = t,
         None => tasks.threads.push(t),
     }
-    sched::make_runnable(slot);
+    sched::queue(slot);
     // After the table's last borrow, because a fault while writing to the
     // program's memory enters the table. At a bad address the tid isn't written,
     // and the child is made anyway, as on Linux.
@@ -356,7 +356,7 @@ pub fn exit(code: u64) -> Result<u64> {
         futex_wake(futex_key(me.clear_child_tid, 0), 1);
         // Its joiner waits on that futex; nothing else waits for it.
     }
-    wait::exit(me);
+    wait::mark_exited(me);
     // Its vfork parent must not wait forever once the thread that clone
     // made is gone, even if its process lives on (a first thread leaving
     // before the others) or was never its own (a CLONE_THREAD one).
@@ -372,7 +372,7 @@ pub fn exit(code: u64) -> Result<u64> {
 const NO_USAGE: [u8; size_of::<rusage>()] = [0; size_of::<rusage>()];
 
 pub fn wait4(pid: u64, status: u64, options: u64, usage: u64) -> Result<u64> {
-    let Some(child) = wait_child(pid as i32, options as u32)? else {
+    let Some(child) = reap_child(pid as i32, options as u32)? else {
         return Ok(0);
     };
     user::write_unless_null(status, &child.status)?;
@@ -391,7 +391,7 @@ pub fn waitid(idtype: u64, id: u64, info: u64, options: u64, usage: u64) -> Resu
         _ => return Err(missing!(EINVAL, "waitid's idtype {idtype}")),
     };
     let mut siginfo = [0u64; 4];
-    if let Some(child) = wait_child(pid, options as u32)? {
+    if let Some(child) = reap_child(pid, options as u32)? {
         siginfo = child_info(child);
         user::write_unless_null(usage, &NO_USAGE)?;
     }
@@ -412,7 +412,7 @@ pub fn begin_new_exec() {
     // Its other threads end, their waits stale, their own signals with
     // them (the process's stay).
     for other in threads_of(p.pid).filter(|other| other.tid != t.tid) {
-        wait::exit(other);
+        wait::mark_exited(other);
     }
     // The new program's one thread has the pid as its tid (gettid,
     // tgkill(pid, pid)), whichever thread called exec.
@@ -449,7 +449,7 @@ pub(crate) fn end_process(status: u32) -> Result<u64> {
         hypercall::exit(code_of(status) as u64);
     }
     time::set_alarm(pid, 0);
-    threads_of(pid).for_each(wait::exit); // their waits stale
+    threads_of(pid).for_each(wait::mark_exited); // their waits stale
     // Leave its page tables first, because the last to let go of its space
     // frees them.
     paging::activate(picobox_abi::BOOT_PAGE_TABLES.0);
@@ -482,7 +482,7 @@ pub(crate) fn end_process(status: u32) -> Result<u64> {
 /// A child that has ended: child `pid`, any child if -1, any in this
 /// process's group if 0, or any in group -`pid` if less. It is reaped
 /// unless WNOWAIT; None if WNOHANG finds none.
-pub(crate) fn wait_child(pid: i32, options: u32) -> Result<Option<ChildExit>> {
+pub(crate) fn reap_child(pid: i32, options: u32) -> Result<Option<ChildExit>> {
     let (me, my_group) = (process().pid, process().pgid);
     let table = &mut TASKS.get().processes;
     let wanted = |p: &ProcessRef| {
@@ -714,7 +714,7 @@ pub enum IdKind {
 
 impl Cred {
     /// The user's three ids (real, effective, saved); `Group`, the group's.
-    fn triple(&mut self, kind: IdKind) -> [&mut u32; 3] {
+    fn ids_mut(&mut self, kind: IdKind) -> [&mut u32; 3] {
         match kind {
             IdKind::User => [&mut self.ruid, &mut self.euid, &mut self.suid],
             IdKind::Group => [&mut self.rgid, &mut self.egid, &mut self.sgid],
@@ -724,7 +724,7 @@ impl Cred {
 
 /// getresuid and getresgid.
 pub fn getresid(kind: IdKind, ptrs: [u64; 3]) -> Result<u64> {
-    let ids = process().cred.triple(kind).map(|id| *id);
+    let ids = process().cred.ids_mut(kind).map(|id| *id);
     for (p, value) in ptrs.into_iter().zip(ids) {
         user::write_struct(p, &value)?;
     }
@@ -755,7 +755,7 @@ fn id_arg(id: u64) -> Option<u32> {
 fn set_ids(kind: IdKind, new: [Option<u32>; 3]) -> Result<u64> {
     let cred = &mut process().cred;
     let root = cred.euid == 0;
-    let ids = cred.triple(kind);
+    let ids = cred.ids_mut(kind);
     let had = |n: u32| ids.iter().any(|id| **id == n);
     if !root && new.iter().flatten().any(|&n| !had(n)) {
         return Err(EPERM);

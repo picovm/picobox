@@ -28,7 +28,7 @@ file's readiness names its keys whatever it finds: `kernel.md`,
 its address: a waiter on an object another thread closed (its wait still
 live) would otherwise be woken by a new object the heap put in its place
 (`reused` in the syscalls tier), and which objects share a place depends
-on the heap's layout. If it blocks, `syscall_done` puts the thread in each key's
+on the heap's layout. If it blocks, `after_syscall` puts the thread in each key's
 list of 256, by a hash of the key (`Waiters.waiters`), under a number for
 this wait (`Thread.wait_id`). A change of the object wakes its key
 (`wait::wake`: a pipe or an eventfd written, a pipe read where a
@@ -148,22 +148,22 @@ them back), that is all of its CPU state, kept with a copy of its
 registers while it is off the CPU (`arch::Context`, the thread's
 `context`). After each syscall, a thread goes on unless it has a reason
 to switch. The six reasons are this document's grouping; the code keeps
-one flag for the first three, that the thread gave way (`Sched.gave_way`),
+one flag for the first three, that the thread yielded (`Sched.yielded`),
 beside its `Run`, the slice's count, and the signal and alarm check
-(`sched::syscall_done`):
+(`sched::after_syscall`):
 
 | Reason | When | Then |
 |---|---|---|
-| Yield | `sched_yield` | the others first; alone, it waits up to `YIELD_WAIT` (`sched::idle`) for the host channels others await, that time passing |
-| Idle | a `poll`, `select` or `epoll_wait` (and their `p` forms) with a zero timeout found nothing ready, another thread queued (`sched::yield_to_others`) | as Yield. A pipe write doesn't yield to the reader it wakes, so a poller spinning for another's write ran out its slice each handoff: LMbench's `benchmp` child, polling its pipe for its parent's bytes, reran its setup 263 times a process of `lat_mem_rd 64m` against 5 natively (`handoff.rs`: up to 995 polls a handoff before, one after). A lone poller goes on, as a yield with nothing else to run would wait `YIELD_WAIT` (`handoff.rs` times 100 such polls); a thread queued that can no longer run (it exited) makes the poller wait it once |
+| Yield | `sched_yield` | the others first; alone, it waits up to `YIELD_WAIT` (`sched::idle_until_event`) for the host channels others await, that time passing |
+| Idle | a `poll`, `select` or `epoll_wait` (and their `p` forms) with a zero timeout found nothing ready, another thread queued (`sched::yield_if_others`) | as Yield. A pipe write doesn't yield to the reader it wakes, so a poller spinning for another's write ran out its slice each handoff: LMbench's `benchmp` child, polling its pipe for its parent's bytes, reran its setup 263 times a process of `lat_mem_rd 64m` against 5 natively (`handoff.rs`: up to 995 polls a handoff before, one after). A lone poller goes on, as a yield with nothing else to run would wait `YIELD_WAIT` (`handoff.rs` times 100 such polls); a thread queued that can no longer run (it exited) makes the poller wait it once |
 | Handoff | it woke a futex waiter (`FUTEX_WAKE`: `wait::futex_wake`; every other wake leaves the waker running) | as Yield, the woken first: without it, a waker that computes on without syscalls kept them waiting, and node ran twice the instructions, its optimizing compiler's thread never getting to run |
-| Block | it can't go on: waiting, or exited | the next that can, or `idle` until one can |
-| Slice | 1,000 syscalls (`SLICE`; an emulated rdtsc or rdtscp, which moves time as one does, counts as one: `rdtsc_done`) since the host channels were last looked at | a look, without waiting, at the host channels blocked threads await (`sched::poll_blocked`), then the next thread, as Linux would preempt it |
+| Block | it can't go on: waiting, or exited | the next that can, or `idle_until_event` until one can |
+| Slice | 1,000 syscalls (`SLICE`; an emulated rdtsc or rdtscp, which moves time as one does, counts as one: `after_rdtsc`) since the host channels were last looked at | a look, without waiting, at the host channels blocked threads await (`sched::poll_blocked`), then the next thread, as Linux would preempt it |
 | Signal | a signal it doesn't block, or an alarm, is due | it goes on, and `signal::deliver` acts |
 
-Giving way (the first three) takes the gave-way path even if the thread
+Giving way (the first three) takes the yield path even if the thread
 also can't go on (an exit wakes its `clear_child_tid` waiter); and the
-slice's look is taken whenever the count is up, a thread that gave way
+slice's look is taken whenever the count is up, a thread that yielded
 at its slice's end looking too. The next thread is chosen round robin:
 the threads that
 can run, but the running one, wait in a run queue (`Sched.candidates`), joining its end as they come to (made, woken by a change,
@@ -174,7 +174,7 @@ one that can't any more by its turn (it exited, or another thread took
 its signal) is passed over, and an exited thread's slot is free only
 once out of the queue. Switching to
 a thread in another address space loads its page tables. Nearly always
-there is no reason, and the exit path (`sched::syscall_done`, the thread
+there is no reason, and the exit path (`sched::after_syscall`, the thread
 found once) sees that in a few tests; otherwise it calls `reschedule`,
 kept out of line so the common case
 needs none of its frame, and then `signal::deliver`, which goes on to
@@ -259,7 +259,7 @@ reports it (`code_of`). pid 1 is our init first (`picobox-init`,
 `environments.md`), booted from `/pbox-init`: under `pbox run` it execs
 the program in its place; in a live environment it stays, ending only
 at CONTROL's end (the environment's stop, the VM exiting 0; no signal
-ends it, `signal::kills`), the image's command and each command its
+ends it, `signal::default_kills`), the image's command and each command its
 children, and it reaps whatever ends (orphans too) on each SIGCHLD. `setsid` returns the pid (there is one session; a group's leader
 `EPERM`, as Linux's), and process
 groups are kept per process (`setpgid`, `getpgid`, `getpgrp`; `getpgid`
@@ -405,7 +405,7 @@ else to one that doesn't, and
 stops a futex wait or a sleep as for SIGCHLD; with no handler, a signal
 whose default is to end the process ends it when one of its threads next
 runs, with that signal as its wait status (SIGKILL always does), but pid
-1, which Linux spares as a namespace's init (`signal::kills`; a fault
+1, which Linux spares as a namespace's init (`signal::default_kills`; a fault
 ends it too, as any process with no handler for it). Nothing stops a
 process: SIGSTOP, SIGTSTP, SIGTTIN, and SIGTTOU with no handler are
 ignored, logged as missing. A signal the process ignores

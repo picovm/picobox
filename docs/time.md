@@ -10,7 +10,7 @@ too. Randomness is one stream from a fixed state. Why it is done this way, and w
 
 Time since boot (`CLOCK_MONOTONIC` and the other boot clocks) is a
 counter that advances 10 µs (`time::CHARGE`) as each syscall is done
-(`sched::syscall_done`, with the slice's count) and at every emulated
+(`sched::after_syscall`, with the slice's count) and at every emulated
 `rdtsc` and `rdtscp`; nothing inside a call moves it, so a clock read
 and a file time set read the time before the call's own charge. A call
 that waits is charged once, as it is done, however many times the

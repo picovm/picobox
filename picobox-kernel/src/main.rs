@@ -150,7 +150,7 @@ extern "C" fn kmain() -> ! {
 /// ended), before anything else runs, and the syscall fails with EFAULT.
 extern "C" fn handle_syscall(regs: &mut Regs) {
     let ret = user::absorbing(regs.rax, || syscall(regs));
-    sched::syscall_done(regs, ret);
+    sched::after_syscall(regs, ret);
 }
 
 /// The syscall `regs` asks for, by its number in rax.
@@ -476,7 +476,7 @@ extern "C" fn handle_exception(regs: &mut Regs) {
                 regs.rax = ns & 0xffff_ffff;
                 regs.rdx = ns >> 32;
                 regs.rip += len as u64;
-                return sched::rdtsc_done(regs);
+                return sched::after_rdtsc(regs);
             }
             if code.starts_with(&INT_80) {
                 missing!("int 0x80 from 64-bit code (SIGSEGV)");

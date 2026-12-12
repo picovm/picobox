@@ -160,7 +160,7 @@ impl Thread {
     }
 
     /// Whether it can run.
-    pub(crate) fn runnable(&self) -> bool {
+    pub(crate) fn can_run(&self) -> bool {
         // A signal it doesn't block ends any wait but a vfork parent's, and
         // signal::act_on then ends the syscall with EINTR or restarts it. A
         // wait past its deadline runs again to notice that (a futex's
@@ -208,7 +208,7 @@ impl Thread {
 
 // ## Blocking and waking
 //
-// Blocking. A syscall that must wait returns BLOCK; `syscall_done` rewinds it
+// Blocking. A syscall that must wait returns BLOCK; `after_syscall` rewinds it
 // and marks the thread, and the scheduler runs it again when it may get further.
 
 /// Not an errno: the syscall must wait.
@@ -287,7 +287,7 @@ pub(crate) fn wake_some(key: Key, n: u64) -> u64 {
         {
             *woke = Woke::Woken;
             count += 1;
-            sched::make_runnable(w.slot);
+            sched::queue(w.slot);
         }
         false
     });
@@ -327,7 +327,7 @@ const BUCKETS: usize = 256;
 /// current thread is running and open, it takes the signal before its mask
 /// can change, as on Linux, where an alarm while a thread runs goes to it
 /// (sigshared). Otherwise each open thread is queued and its wait ends
-/// (`Thread::runnable`). The first to run takes the signal and the rest are
+/// (`Thread::can_run`). The first to run takes the signal and the rest are
 /// passed over (`next_runnable`), so one that blocks it again first (its
 /// ppoll's mask put back) leaves it to another, without the retargeting at
 /// a mask change that Linux does.
@@ -337,11 +337,11 @@ pub(crate) fn interrupt(open: impl Fn(&Thread) -> bool) {
     if open(me) && matches!(me.run, Run::Ready) {
         return;
     }
-    // Each thread is looked up afresh, because `make_runnable` takes the
+    // Each thread is looked up afresh, because `queue` takes the
     // table.
     for i in 0..TASKS.get().threads.len() {
         if open(&TASKS.get().threads[i]) {
-            sched::make_runnable(i);
+            sched::queue(i);
         }
     }
 }
@@ -408,13 +408,13 @@ pub(crate) fn vfork_answered() -> Option<u64> {
 
 /// Thread `t` exited, so its waits are stale and its slot is free once it
 /// is out of the run queue.
-pub(crate) fn exit(t: &mut Thread) {
+pub(crate) fn mark_exited(t: &mut Thread) {
     t.run = Run::Exited;
 }
 
 /// Thread `slot`, about to wait, joins the list of each key it waits on,
 /// first dropping a list's stale waiters if the list would grow. It is out
-/// of line because, inlined in `syscall_done`, its registers cost the exit
+/// of line because, inlined in `after_syscall`, its registers cost the exit
 /// of every syscall.
 #[inline(never)]
 pub(crate) fn enlist(threads: &mut [Thread], slot: usize) {
@@ -535,13 +535,13 @@ pub(crate) fn futex_key(addr: u64, op: u32) -> FutexKey {
 }
 
 /// Wake up to `n` threads waiting on `futex`. The woken, if any, run first
-/// (`sched::hand_off`), because a waker that computes on without syscalls
+/// (`sched::yield_now`), because a waker that computes on without syscalls
 /// would otherwise keep them waiting (V8's compiler threads; node ran twice
 /// the instructions).
 pub(crate) fn futex_wake(futex: FutexKey, n: u64) -> u64 {
     let woken = wake_some(Key::Futex(futex), n);
     if woken > 0 {
-        sched::hand_off();
+        sched::yield_now();
     }
     woken
 }
