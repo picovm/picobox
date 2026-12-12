@@ -318,11 +318,11 @@ pub fn ours(data: &Path) -> Result<ImageFile, Box<dyn Error>> {
 /// `pbox gc`, the one way anything in the store is deleted: the names
 /// `images` go (nothing goes if one isn't there), then all in the current
 /// versions' oci/, layers/, and meta/ that the remaining names don't reach.
-/// With no `images`, older versions' directories, tree/, and other builds'
-/// kernels and step caches go too. Under the names' lock, so nothing gc
-/// takes is named meanwhile; a blob being converted (`layer`) stays, as
-/// does what no name reached before, written within `GRACE`. Returns each
-/// path removed and its size on disk.
+/// With no `images`, older versions' directories, other builds' kernels
+/// and step caches, and gone servers' files go too. Under the names' lock,
+/// so nothing gc takes is named meanwhile; a blob being converted
+/// (`convert_layer`) stays, as does what no name reached before, written
+/// within `GRACE`. Returns each path removed and its size on disk.
 pub fn gc(data: &Path, images: &[&str]) -> Result<Vec<(PathBuf, u64)>, Box<dyn Error>> {
     let _lock = lock_names(data)?;
     let mut names = names(data)?;
@@ -414,7 +414,7 @@ fn reached(data: &Path, names: &[(String, String)]) -> Result<HashSet<PathBuf>, 
 }
 
 /// Remove each of `entries` that isn't one of `dirs` (swept in turn), one
-/// `keeps` says stays, or a file whose lock another holds (`layer`), into
+/// `keeps` says stays, or a file whose lock another holds (`convert_layer`), into
 /// `gone` with its size. One lock is held at a time, so a gc of more files
 /// than its fd limit works.
 fn sweep(
@@ -672,7 +672,7 @@ mod tests {
         fs::remove_dir_all(&data).unwrap();
     }
 
-    /// A blob whose lock a conversion holds (`layer`) stays though no
+    /// A blob whose lock a conversion holds (`convert_layer`) stays though no
     /// name reaches it, until the conversion lets go; a named layer's blob
     /// stays, converted or not, and a config's.
     #[test]

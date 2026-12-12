@@ -97,7 +97,7 @@ pub struct Run {
 }
 
 impl Run {
-    /// The boot block that starts this run, the kernel logging as `log`
+    /// The boot block that starts this run, the kernel logging as `console`
     /// says.
     pub fn boot_block(&self, console: bool) -> Vec<u8> {
         let flags = if self.serve { picobox_init::BACKGROUND } else { 0 };
@@ -140,7 +140,7 @@ pub fn exec_message(flags: u8, cwd: &str, user: &str, argv: &[String], env: &[St
 
 /// A fresh VM, with our kernel, to do `run` on an image's files `layers`
 /// (its layers, oldest first, then its metadata); the kernel sends its log as
-/// `log` says. Its RAM and image must be within abi's limits
+/// `console` says. Its RAM and image must be within abi's limits
 /// (`within_limits`), and its command within the call area.
 pub fn boot(layers: &[ImageFile], run: &Run, console: bool) -> Result<Vm, Box<dyn Error>> {
     let (meta_file, layer_files) = layers.split_last().unwrap();
