@@ -7,11 +7,10 @@
 //! the VM is paused at (each a u32 length and its bytes), then extents of
 //! guest memory, each its guest physical address and page count (u64s)
 //! and those pages' bytes, ended by `END`, an extent of no pages at an
-//! address no extent has, so that a client sees a stream cut short. The extents are the pages the guest has made its
-//! own: RAM's present ones but those all zeros (a restored VM's RAM starts
-//! zeroed), and the image's no longer the file's (none: the guest copies a
-//! file before it changes it, `files.md`'s I1).
-//! The image itself isn't in it: the target maps its own copy, by digest.
+//! address no extent has, so that a client sees a stream cut short. The
+//! extents are RAM's present pages but those all zeros (a restored VM's
+//! RAM starts zeroed). The image isn't in it (the guest never writes it,
+//! `files.md`'s I1): the target maps its own copy, by digest.
 //! No journal either: a restored environment's starts afresh, its base
 //! the checkpoint (`Header::base`). Nothing checks a checkpoint came from
 //! this build: one from another may misbehave (by design,
@@ -35,7 +34,7 @@ pub const END: [u8; 16] = [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0, 0,
 /// before anything is written.
 pub fn write(out: &mut dyn Write, header: &Header, snapshot: &Snapshot) -> io::Result<()> {
     let memory = &snapshot.memory[..];
-    let extents = extents(memory, snapshot.ram as usize)?;
+    let extents = extents(&memory[..snapshot.ram as usize])?;
     let mut out = io::BufWriter::new(out);
     field(&mut out, &journal::header_record(header))?;
     out.write_all(&snapshot.ram.to_le_bytes())?;
@@ -106,14 +105,14 @@ fn read_field(input: &mut dyn Read) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// The pages of guest `memory` (in this process) a checkpoint holds, as
+/// The pages of guest `ram` (in this process) a checkpoint holds, as
 /// ranges of it: by `PAGEMAP_SCAN` (Linux 6.7), those present or swapped
-/// out, not the shared zero page, and not the image file's own; then, in
-/// RAM (below `ram`), not those all zeros, as RAM's 2 MiB pages are mostly.
-fn extents(memory: &[u8], ram: usize) -> io::Result<Vec<Range<usize>>> {
+/// out, not the shared zero page; then not those all zeros, as RAM's 2 MiB
+/// pages are mostly.
+fn extents(ram: &[u8]) -> io::Result<Vec<Range<usize>>> {
     let pagemap = File::open("/proc/self/pagemap")?;
-    let base = memory.as_ptr() as u64;
-    let end = base + memory.len() as u64;
+    let base = ram.as_ptr() as u64;
+    let end = base + ram.len() as u64;
     let mut regions = vec![PageRegion::default(); 1024];
     let mut scanned = Vec::new();
     let mut start = base;
@@ -124,8 +123,8 @@ fn extents(memory: &[u8], ram: usize) -> io::Result<Vec<Range<usize>>> {
             end,
             vec: regions.as_mut_ptr() as u64,
             vec_len: regions.len() as u64,
-            category_inverted: PAGE_IS_PFNZERO | PAGE_IS_FILE,
-            category_mask: PAGE_IS_PFNZERO | PAGE_IS_FILE,
+            category_inverted: PAGE_IS_PFNZERO,
+            category_mask: PAGE_IS_PFNZERO,
             category_anyof_mask: PAGE_IS_PRESENT | PAGE_IS_SWAPPED,
             ..PmScanArg::default()
         };
@@ -139,7 +138,7 @@ fn extents(memory: &[u8], ram: usize) -> io::Result<Vec<Range<usize>>> {
     }
     let mut extents: Vec<Range<usize>> = Vec::new();
     for page in scanned.into_iter().flat_map(|r| r.step_by(PAGE)) {
-        if page < ram && memory[page..][..PAGE] == [0; PAGE] {
+        if ram[page..][..PAGE] == [0; PAGE] {
             continue;
         }
         match extents.last_mut() {
@@ -154,7 +153,6 @@ fn extents(memory: &[u8], ram: usize) -> io::Result<Vec<Range<usize>>> {
 /// /proc/<pid>/pagemap filling `vec` with the ranges in `start..end`
 /// whose pages match the categories, `walk_end` where it stopped.
 const PAGEMAP_SCAN: libc::c_ulong = 0xc060_6610; // _IOWR('f', 16, struct pm_scan_arg)
-const PAGE_IS_FILE: u64 = 1 << 2;
 const PAGE_IS_PRESENT: u64 = 1 << 3;
 const PAGE_IS_SWAPPED: u64 = 1 << 4;
 const PAGE_IS_PFNZERO: u64 = 1 << 5;

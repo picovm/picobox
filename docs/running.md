@@ -233,12 +233,11 @@ the checkpoint to the client and exits (`answer`, which a branch's and a
 snapshot's child go through too), so the environment
 goes on after the ~1 ms a snapshot takes; a snapshot forks such a child
 for each (`keep`). The child finds the pages with `PAGEMAP_SCAN` (Linux
-6.7) over its own copy of guest memory, before it writes anything: pages
-present or swapped out, not the shared zero page, and not the image
-file's own (over the image, none: the guest never writes it, `files.md`'s
-I1); of RAM's, those not all zeros (RAM is in 2 MiB host pages,
-mostly zeros at first). Branching one reads the stream eagerly into a fresh
-VM's memory (`checkpoint::read`; mapping the file instead would split
+6.7) over its own copy of guest RAM, before it writes anything: pages
+present or swapped out, not the shared zero page, and not all zeros (RAM
+is in 2 MiB host pages, mostly zeros at first); not the image's, which
+the guest never writes (`files.md`'s I1). Branching one reads the
+stream eagerly into a fresh VM's memory (`checkpoint::read`; mapping the file instead would split
 RAM's 2 MiB pages into 4 KiB ones on the guest's writes), a
 `kernook_vmm::Snapshot`, which resumes as a branch's copy does: host
 connections reset, the kernel's log as it was (`nook branch` takes no
