@@ -430,7 +430,12 @@ socket; with nothing in the background, the VM sleeps in one POLL.
 Out of scope on purpose (a task that needs one
 stays unsupported, its note saying why): inbound
 connections from beyond the host's loopback and servers run for others,
-distributed training, and architectures and hosts other than x86-64 no
+distributed training (not a target, though some runs: Terminal-Bench 2's
+torch-pipeline-parallelism passes, its torch-tensor-parallelism hangs on
+the wake's yield, a known gap), emulators and VMs run inside the
+environment (qemu's TCG: Terminal-Bench 2's qemu-startup and
+qemu-alpine-ssh; torch-tensor-parallelism is not a
+target workload either), and architectures and hosts other than x86-64 no
 older than Intel's Haswell or AMD's Zen 3 (no checks for older hosts). A
 failure ends the process that caused it, but for two: RAM's limit is the
 VM's (out of memory in the kernel ends the run: a fault in kernel mode,
