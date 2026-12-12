@@ -558,11 +558,23 @@ pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Re
     let regular =
         input.borrow().inode().is_some_and(|inode| matches!(inode.borrow().body, Body::File(_)));
     let most = if regular { MAX_RW_COUNT } else { PAGE };
-    let limit = count.min(room as u64).min(most);
+    let mut limit = count.min(room as u64).min(most);
     let mut buf = [0u8; PAGE as usize];
     let at = |file: &OpenFileRef| file.borrow_mut().pos().map_or(0, |pos| *pos);
     let pos = if in_off == 0 { at(&input) } else { offset(user::read_struct(in_off)?)? };
     let mut end = if out_off == 0 { at(&out) } else { offset(user::read_struct(out_off)?)? };
+    // Within one file the copy ends at the input's end, and ranges that
+    // overlap so are EINVAL, as Linux's: else the copy would read what it
+    // wrote, on to the count.
+    if let (Some(from), Some(to)) = (input.borrow().inode(), out.borrow().inode())
+        && Rc::ptr_eq(from, to)
+    {
+        let len = count.min(from.borrow().stat.size.saturating_sub(pos));
+        if end < pos + len && pos < end + len {
+            return Err(EINVAL);
+        }
+        limit = limit.min(len);
+    }
     let mut written = 0;
     while written < limit {
         let len = (limit - written).min(PAGE) as usize;

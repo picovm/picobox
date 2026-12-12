@@ -312,7 +312,10 @@ file on to the count, a short read or write, or Linux's most a call
 (`MAX_RW_COUNT`, 2 GiB less a page, which ends a sparse file's huge
 count), so cp copies a file in one call; one page from anything else
 (GNU grep drains its input into `/dev/null` with `splice`). An error
-once some bytes moved is the next call's, as a `writev`'s. A file's
+once some bytes moved is the next call's, as a `writev`'s. Within one
+file a copy ends at the input's end, and ranges that overlap so are
+`EINVAL`, as Linux's `copy_file_range` (its `sendfile` has no such
+check; here it shares it): else the copy would read what it wrote. A file's
 position moves by what was written,
 and a read takes no more than a pipe or socket out has room for (with
 none, it waits as a write would, for its reader). One into a pipe with
