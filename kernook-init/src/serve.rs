@@ -7,7 +7,7 @@ use crate::sys::*;
 use kernook_init::*;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
-use linux_raw_sys::ioctl::{TIOCGPTN, TIOCSWINSZ};
+use linux_raw_sys::ioctl::TIOCGPTN;
 
 /// The command running: its pid, its stdin's pipe while it is open (a
 /// TERMINAL's: its terminal's master, a dup of it), the STDIN message on
@@ -152,14 +152,12 @@ fn start(memory: &mut Memory, len: usize, base_envc: usize, null: usize) -> Opti
         return None;
     }
     read_exact(&mut memory.exec[..len]);
-    let terminal = memory.exec[0] & TERMINAL != 0;
-    let at = if terminal { FLAGS + SIZE } else { FLAGS };
-    if len < at + COUNTS {
+    if len < FLAGS + COUNTS {
         exited(126);
         return None;
     }
-    let size = &memory.exec[FLAGS..at];
-    let payload = &memory.exec[at..len];
+    let terminal = memory.exec[0] & TERMINAL != 0;
+    let payload = &memory.exec[FLAGS..len];
     let (argc, envc, strings) = command(payload);
     // More pointers than its arrays hold, the environment's variables and
     // a terminal's TERM too.
@@ -198,7 +196,7 @@ fn start(memory: &mut Memory, len: usize, base_envc: usize, null: usize) -> Opti
     // the child's end, is closed once it has its own.
     let (stdio, theirs, stdin, master) = match terminal {
         true => {
-            let Some([master, pts]) = open_terminal(size) else {
+            let Some([master, pts]) = open_terminal() else {
                 exited(126);
                 return None;
             };
@@ -238,17 +236,15 @@ fn stdin_pipe() -> Option<[usize; 2]> {
     Some([read, write])
 }
 
-/// A pseudo-terminal of `size` (lib.rs's `SIZE`), its ends: the master,
-/// non-blocking, and the terminal end, /dev/pts/N; none if either can't
-/// be opened.
-fn open_terminal(size: &[u8]) -> Option<[usize; 2]> {
+/// A pseudo-terminal, its ends: the master, non-blocking, and the terminal
+/// end, /dev/pts/N; none if either can't be opened. Its size is the
+/// kernel's for a new one, 24x80 (pty.rs), never changed: no workload
+/// resizes it.
+fn open_terminal() -> Option<[usize; 2]> {
     let flags = (O_RDWR | O_NOCTTY | O_CLOEXEC) as usize;
     let ptmx = c"/dev/ptmx".as_ptr() as usize;
     let master = syscall(__NR_open, [ptmx, flags | O_NONBLOCK as usize, 0, 0, 0, 0]);
     let master = usize::try_from(master).ok()?;
-    let u16_at = |i: usize| u16::from_le_bytes([size[i], size[i + 1]]);
-    let winsize = [u16_at(0), u16_at(2), 0, 0]; // rows, columns, and no pixels
-    syscall(__NR_ioctl, [master, TIOCSWINSZ as usize, winsize.as_ptr() as usize, 0, 0, 0]);
     let mut n = 0u32;
     if syscall(__NR_ioctl, [master, TIOCGPTN as usize, &raw mut n as usize, 0, 0, 0]) < 0 {
         close(master);

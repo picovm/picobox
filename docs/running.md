@@ -204,9 +204,8 @@ then, so a command that reads slowly holds back its client while init
 still reads CONTROL: a hung-up client's SIGKILL never waits behind
 stdin the command doesn't take (without the ack the server queued it
 behind more stdin, the wedge `a_hung_up_client_kills_a_command_that_reads_nothing`
-catches). A command with `TERMINAL` (`nook exec -t`, its size, rows
-and columns as u16s, after the flags) runs on a pseudo-terminal init
-opens (/dev/ptmx, TIOCSWINSZ), /dev/pts/N its stdin, stdout and stderr
+catches). A command with `TERMINAL` (`nook exec -t`) runs on a pseudo-terminal init
+opens (/dev/ptmx, at the kernel's 24x80, never resized), /dev/pts/N its stdin, stdout and stderr
 and its controlling terminal (TIOCSCTTY, its group the foreground one: a
 typed ^C is its SIGINT); its STDIN messages are what is typed, written
 to the master (through a dup of it, which an empty STDIN closes, the
@@ -260,8 +259,8 @@ from its original's, and a replayed start's from the replay's), so
 the environment (`journals.md`). `nook exec --position <file>` writes
 it to the file (a decimal and a newline; nothing if nook fails), not to
 the command's output or errors, which stay docker's; `nook exec -i` sends its own stdin as it reads it, and `nook exec -e` runs the command under
-`env`. `nook exec -t` runs it on a terminal (above) of the local
-terminal's size (stdout's, else 24x80), with TERM `xterm` unless the
+`env`. `nook exec -t` runs it on a terminal (above) of 24x80, whatever the
+local terminal's size (no workload resizes one), with TERM `xterm` unless the
 environment or an `-e` sets one, as docker's (init adds it; the client's
 TERM is never passed, as an image's terminfo may lack it); `-it` types
 on it from the local tty, put in raw mode (each key sent as it is typed,
@@ -270,7 +269,7 @@ way out, an error's, a panic's, and a SIGTERM's or SIGHUP's too (a handler
 restores it, then raises the signal again, as ssh's; a SIGKILL's leaves
 it raw), and
 fails as docker's, "the input device is not a TTY", exit 1, with stdin
-no tty. The size is fixed at the start (no resize). Keystrokes are
+no tty. Keystrokes are
 STDIN messages, journaled as any input, so a terminal's session
 replays. A request on the control socket is a step of 0.53 ms (`true`), where a
 `nook exec` process is 1.8, most of the difference nook's own exec to

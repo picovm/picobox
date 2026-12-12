@@ -340,9 +340,8 @@ end again (a master's is `ENXIO`, logged: Linux's opens a new one); a write goes
 discipline first: typed `\r` read as `\n`, echo, ^C (`VINTR`; 0 is
 none, a NUL typed as itself) as SIGINT to the foreground group (TIOCSPGRP, a negative one `EINVAL`; TIOCSCTTY sets
 it to the caller's), and
-shown `\n` as `\r\n`. Termios and the window size are kept for programs
-to read back; a resize (TIOCSWINSZ) signals the foreground group
-SIGWINCH, so a tmux pane's program redraws. In packet mode (TIOCPKT,
+shown `\n` as `\r\n`. Termios and the window size (24x80 at first) are kept for programs
+to read back; a resize signals no one (a known difference from Linux). In packet mode (TIOCPKT,
 VTE's: xfce4-terminal) a master's read starts with a status byte, 0
 (TIOCPKT_DATA). The terminal closed, the master reads `EIO`; the
 master closed, the terminal reads the end and writes `EIO`. What is faked is in the known differences from Linux. TIOCSCTTY makes the

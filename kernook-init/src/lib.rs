@@ -10,23 +10,21 @@
 pub const HEAD: usize = 5;
 
 /// A command: its flags (a byte: BACKGROUND, the first's alone; TERMINAL,
-/// a later one's), then with TERMINAL its terminal's size (`SIZE`), then
-/// its payload (`command`). The first, the boot block's, is the entrypoint,
-/// its variables the environment every later command's; a later one runs
-/// in its directory, empty for the environment's, its variables added to
-/// the environment's, its stdin in STDIN.
+/// a later one's), then its payload (`command`). The first, the boot
+/// block's, is the entrypoint, its variables the environment every later
+/// command's; a later one runs in its directory, empty for the
+/// environment's, its variables added to the environment's, its stdin in
+/// STDIN.
 pub const EXEC: u8 = b'x';
 /// The entrypoint's flag: in the background (`nook run -d`), init's child,
 /// its stdio /dev/null, while init serves the EXECs after it; without it
 /// (`nook run`), init's own program, exec'd in its place, the rest of
 /// CONTROL its stdin.
 pub const BACKGROUND: u8 = 1;
-/// A later command's flag: on a pseudo-terminal of the size after the
-/// flags (`nook exec -t`), its stdio and controlling terminal, its STDIN
-/// typed there and what it shows the command's stdout.
+/// A later command's flag: on a pseudo-terminal of 24x80 (`nook exec
+/// -t`), its stdio and controlling terminal, its STDIN typed there and
+/// what it shows the command's stdout.
 pub const TERMINAL: u8 = 2;
-/// A terminal's size, after the flags: its rows and columns, each a u16.
-pub const SIZE: usize = 4;
 /// Bytes of stdin for the command running; empty, the end of its input.
 /// Init's, always empty: the host's last STDIN taken (written whole to the
 /// pipe, or dropped), so its next may come.

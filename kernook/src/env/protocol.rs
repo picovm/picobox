@@ -9,25 +9,20 @@ use std::io::{self, Read};
 /// environment's; the arguments; the variables to add), which the server
 /// puts through to init as it is, as it does the STDIN messages after it
 /// on the connection (its stdin, at most `MOST_STDIN` bytes each, an empty
-/// one last); on a terminal of `terminal`'s rows and columns if given. A
-/// NUL in a string is EINVAL, as execve has no way to pass one.
+/// one last); on a terminal if `terminal`. A NUL in a string is EINVAL,
+/// as execve has no way to pass one.
 pub(super) fn exec(
     cwd: &str,
     argv: &[String],
     env: &[String],
-    terminal: Option<[u16; 2]>,
+    terminal: bool,
 ) -> io::Result<Vec<u8>> {
     let mut strings = [cwd].into_iter().chain(argv.iter().chain(env).map(String::as_str));
     if strings.any(|s| s.contains('\0')) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    let options = match terminal {
-        Some([rows, columns]) => {
-            [&[TERMINAL][..], &rows.to_le_bytes(), &columns.to_le_bytes()].concat()
-        }
-        None => vec![0],
-    };
-    Ok(crate::exec_message(&options, cwd, argv, env))
+    let flags = if terminal { TERMINAL } else { 0 };
+    Ok(crate::exec_message(flags, cwd, argv, env))
 }
 
 /// The most bytes a client's STDIN message carries: the server reads each

@@ -950,10 +950,10 @@ fn exec_options() {
 }
 
 /// `nook exec -it` from a host pty of 30x100: the guest's command
-/// is on a terminal of that size, what is typed reaches it (the local
-/// tty raw: `\r` goes as itself, the guest's ICRNL making it `\n`), and
-/// its exit code comes back; the host tty is as it was after; and the
-/// recorded session replays.
+/// is on a terminal of 24x80 all the same, what is typed reaches it (the
+/// local tty raw: `\r` goes as itself, the guest's ICRNL making it
+/// `\n`), and its exit code comes back; the host tty is as it was after;
+/// and the recorded session replays.
 #[test]
 fn exec_on_a_terminal() {
     let journal = format!("{}/terminal-{}.nook", env!("CARGO_TARGET_TMPDIR"), std::process::id());
@@ -962,12 +962,12 @@ fn exec_on_a_terminal() {
     let id: &str = &id;
     let script = "tty; stty size; read line; echo \"got $line\"; exit 3";
     let terminal = Terminal::new(&["exec", "-it", id, "sh", "-c", script], [30, 100]);
-    terminal.wait_for("30 100\r\n");
+    terminal.wait_for("24 80\r\n");
     terminal.type_in(b"hello\r");
     let (ended, shown, restored) = terminal.end();
     nook(&["stop", id]);
     assert!(shown.starts_with("/dev/pts/"), "{shown:?}");
-    assert!(shown.contains("\r\n30 100\r\nhello\r\ngot hello\r\n"), "{shown:?}");
+    assert!(shown.contains("\r\n24 80\r\nhello\r\ngot hello\r\n"), "{shown:?}");
     assert_eq!((ended.code(), restored), (Some(3), true));
     assert!(nook(&["replay", &journal]).contains("got hello"));
 }
@@ -1008,7 +1008,7 @@ fn a_signalled_exec_restores_the_tty() {
 }
 
 /// Docker's cases: `-it` with stdin no tty fails, exit 1; `-t` alone runs
-/// on a terminal with nothing typed, 24x80 when stdout is no tty either.
+/// on a terminal with nothing typed, 24x80.
 #[test]
 fn exec_t_without_a_tty() {
     let id = Stopping::start(&["run", "-d", &pinned("busybox")]);
@@ -1303,7 +1303,7 @@ fn snapshot_and_branch() {
         let mut out = Vec::new();
         let argv = ["sh".into(), "-c".into(), cmd.into()];
         let (code, _) = env
-            .exec("", &argv, &[], None, Box::new(io::empty()), &mut out, &mut io::sink())
+            .exec("", &argv, &[], false, Box::new(io::empty()), &mut out, &mut io::sink())
             .unwrap();
         assert_eq!(code, 0, "{cmd}");
         String::from_utf8(out).unwrap()

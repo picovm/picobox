@@ -5,10 +5,9 @@
 //! child that starts a session with the terminal as its controlling one
 //! (TIOCSCTTY) is killed by ^C, and its child writes to it through
 //! /dev/tty (a 5:0 device; ENXIO before TIOCSCTTY and after the child's
-//! own setsid); a resize at the master signals its group SIGWINCH; the
-//! window size set on one end reads back on the other; readlink of the
-//! terminal's fd is its path (ttyname); with
-//! the terminal closed the master reads EIO, and with the master closed
+//! own setsid); the window size set on one end reads back on the other;
+//! readlink of the terminal's fd is its path (ttyname); with the
+//! terminal closed the master reads EIO, and with the master closed
 //! the terminal reads end-of-file and writes EIO; what isn't a terminal is
 //! ENOTTY; in packet mode (TIOCPKT) a master's read starts with a status
 //! byte. A master polls readable once there is something to read, and
@@ -139,25 +138,6 @@ fn main() -> u64 {
     guest::write(master, b"\x03");
     let status = guest::wait(-1);
     println!("^C kills it: {}", status & 0x7f == SIGINT);
-    // A resize at the master (tmux's of a pane) signals the foreground
-    // group SIGWINCH, so the program there redraws.
-    if guest::fork() == 0 {
-        let winch = 1u64 << (SIGWINCH - 1);
-        syscall6(__NR_rt_sigprocmask, SIG_BLOCK as u64, &raw const winch as u64, 0, 8, 0, 0);
-        syscall3(__NR_setsid, 0, 0, 0);
-        ioctl(term, TIOCSCTTY, 0);
-        guest::write(term, b"k");
-        let two_seconds = [2u64, 0];
-        let (set, timeout) = (&raw const winch as u64, two_seconds.as_ptr() as u64);
-        let got = syscall6(__NR_rt_sigtimedwait, set, 0, timeout, 8, 0, 0);
-        guest::write(term, if got == SIGWINCH as i64 { b"w" } else { b"x" });
-        guest::exit(0);
-    }
-    read_n(master, &mut buf, 1);
-    let resized = winsize { ws_row: 40, ws_col: 120, ws_xpixel: 0, ws_ypixel: 0 };
-    ioctl(master, TIOCSWINSZ, &raw const resized as u64);
-    println!("a resize signals SIGWINCH (w): {:?}", read_n(master, &mut buf, 1));
-    guest::wait(-1);
     let size = winsize { ws_row: 30, ws_col: 100, ws_xpixel: 0, ws_ypixel: 0 };
     let mut got = winsize { ws_row: 0, ws_col: 0, ws_xpixel: 0, ws_ypixel: 0 };
     ioctl(term, TIOCSWINSZ, &raw const size as u64);

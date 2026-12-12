@@ -5,8 +5,8 @@
 //! shown, the line discipline applied as a write goes in: `\r` typed is
 //! read as `\n` (ICRNL), typing is echoed (ECHO), ^C interrupts the
 //! foreground group (ISIG), and output's `\n` becomes `\r\n` (ONLCR);
-//! termios is otherwise only kept for programs to read back. A resize
-//! (TIOCSWINSZ) signals the foreground group SIGWINCH. In packet mode
+//! termios and the window size are otherwise only kept for programs to read
+//! back (no SIGWINCH at a resize). In packet mode
 //! (TIOCPKT, VTE's: xfce4-terminal) a master's read starts with a
 //! status byte. A process's controlling terminal is the one it last made
 //! so (TIOCSCTTY), inherited, cleared by setsid; /dev/tty opens it (ssh's
@@ -84,6 +84,7 @@ pub fn open_master() -> Result<PtyEnd> {
         n,
         ino: node.borrow().ino,
         termios: NEW_TERMIOS,
+        // 24x80, a console's, which `nook exec -t`'s terminal keeps.
         winsize: winsize { ws_row: 24, ws_col: 80, ws_xpixel: 0, ws_ypixel: 0 },
         pgrp: None,
         packet: false,
@@ -216,8 +217,11 @@ impl PtyEnd {
         }
         crate::pipe::put(&p.output, &echo);
         self.pipes.send(&sent, Vec::new(), nonblock).map_err(eio)?;
-        if interrupt {
-            p.signal_foreground(SIGINT);
+        // A ^C typed interrupts the foreground group, if one is set; kill's
+        // negative pid names a process group.
+        if interrupt && let Some(pgrp) = p.pgrp {
+            let group = -(pgrp as i64) as u64;
+            let _ = crate::signal::kill(group, SIGINT as u64);
         }
         Ok(bytes.len())
     }
@@ -231,15 +235,6 @@ impl Pty {
         }
         out.push(b);
     }
-
-    /// Send `sig` to the foreground group, if one is set.
-    fn signal_foreground(&self, sig: u32) {
-        if let Some(pgrp) = self.pgrp {
-            // kill's negative pid names a process group.
-            let group = -(pgrp as i64) as u64;
-            let _ = crate::signal::kill(group, sig as u64);
-        }
-    }
 }
 
 // ## The terminal ioctls
@@ -252,11 +247,8 @@ pub fn ioctl(end: &PtyEnd, req: u32, arg: u64) -> Result<u64> {
         TCGETS => user::write_struct(arg, &p.termios)?,
         TCSETS | TCSETSW | TCSETSF => p.termios = user::read_struct(arg)?,
         TIOCGWINSZ => user::write_struct(arg, &p.winsize)?,
-        // A resize (tmux's of a pane) has the program there redraw.
-        TIOCSWINSZ => {
-            p.winsize = user::read_struct(arg)?;
-            p.signal_foreground(SIGWINCH);
-        }
+        // No SIGWINCH: no workload resizes a terminal once it runs.
+        TIOCSWINSZ => p.winsize = user::read_struct(arg)?,
         TIOCGPTN if end.is_master() => user::write_struct(arg, &p.n)?,
         TIOCSPTLCK if end.is_master() => {} // never locked
         // VTE's (xfce4-terminal's) master reads with a status byte.
