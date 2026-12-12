@@ -169,14 +169,22 @@ unsafe impl GlobalAlloc for KernelHeap {
 
 /// A frame for the heap: a freed one, else the next from the bottom.
 fn heap_frame() -> u64 {
-    FREE.get().pop(false).unwrap_or_else(|| {
-        let bottom = UNUSED_START.get();
-        if *bottom == *UNUSED_END.get() {
-            out_of_memory();
-        }
-        *bottom += PAGE;
-        *bottom - PAGE
-    })
+    FREE.get().pop(false).unwrap_or_else(|| unused(false))
+}
+
+/// A frame never handed out, so still zero, as the host gave it: the next
+/// from the top (programs' and files'), or from the bottom (the heap's).
+fn unused(from_top: bool) -> u64 {
+    let (start, end) = (UNUSED_START.get(), UNUSED_END.get());
+    if *start == *end {
+        out_of_memory();
+    }
+    if from_top {
+        *end -= PAGE;
+        return *end;
+    }
+    *start += PAGE;
+    *start - PAGE
 }
 
 /// Map [addr, addr + len) of the heap, each page to a heap frame.
@@ -255,16 +263,9 @@ fn take(zero: bool) -> u64 {
     if cfg!(debug_assertions) {
         *FRAMES_TAKEN.get() += 1;
     }
-    // Or one never used, so still zero, as the host gave it. Its count is
-    // 0 (one holder) either way: never written, or set back when freed.
-    FREE.get().pop(zero).unwrap_or_else(|| {
-        let next = UNUSED_END.get();
-        if *next == *UNUSED_START.get() {
-            out_of_memory();
-        }
-        *next -= PAGE;
-        *next
-    })
+    // Its count is 0 (one holder) either way: never written, or set back
+    // when freed.
+    FREE.get().pop(zero).unwrap_or_else(|| unused(true))
 }
 
 /// One more mapping of `frame`.
