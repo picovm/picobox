@@ -228,9 +228,7 @@ impl Vm {
                         return Ok(exit);
                     }
                 }
-                VcpuExit::Debug(debug) => {
-                    return Ok(Ran::Debug { pc: debug.pc, dr6: debug.dr6 });
-                }
+                VcpuExit::Debug(debug) => return Ok(Ran::Debug { pc: debug.pc, dr6: debug.dr6 }),
                 exit => {
                     let why = format!("an exit no guest of ours makes: {exit:?}");
                     return Ok(Ran::Exited(Exit::Refused(why)));
@@ -388,7 +386,7 @@ pub struct Mmap {
 /// Guest memory and RAM's size: the writable mapping's first part is the
 /// kernel's (abi's, below `RAM_START`), then RAM, `ram` bytes; the image in a
 /// mapping of its own from META, read-only (`new`). Its
-/// fields are private, so every Memory passes `over`'s check: both
+/// map and ram are private, so every Memory passes `over`'s check: both
 /// writable parts are within the mapping, which `give_back`'s madvise,
 /// `writable_mut`, the KVM slots, and `hypercall`'s call area rely on.
 pub struct Memory {
@@ -397,8 +395,9 @@ pub struct Memory {
     /// From META: none in a fuzz target's (`over`).
     image: Option<Mmap>,
     /// The ranges `map_file` mapped (a restore's), whose pages untouched
-    /// are the file's: a checkpoint reads them in (`mapped`).
-    mapped: Vec<Range<usize>>,
+    /// are the file's: a checkpoint reads them in (picobox-host's
+    /// checkpoint.rs).
+    pub mapped: Vec<Range<usize>>,
 }
 
 /// An image as a VM maps it: its layers' files, oldest first, and its
@@ -439,8 +438,7 @@ impl Memory {
     pub fn new(ram: u64, image: &Image) -> io::Result<Self> {
         let huge = HUGE_PAGE_SIZE as usize;
         let ram_end = (RAM_START + ram) as usize;
-        let prot = libc::PROT_READ | libc::PROT_WRITE;
-        let m = reserve(ram_end, prot)?;
+        let m = reserve(ram_end, RW)?;
         let low = HEAP_HUGE_PAGES as usize;
         let high = ram_end - huge;
         // SAFETY: a hint on the mapping's own range; nothing in it changes.
@@ -456,12 +454,9 @@ impl Memory {
         // start copies none of it. In the kernel's part, one KVM slot with RAM.
         let (fd, kernel_len) = image.kernel;
         let slot = m.ptr.wrapping_add(KERNEL_SLOT.0 as usize).cast();
-        let flags = libc::MAP_PRIVATE | libc::MAP_FIXED;
         // SAFETY: MAP_FIXED over the kernel's slot, which nothing has
         // touched: the kernel's bytes go where zeros were.
-        if unsafe { libc::mmap(slot, kernel_len, prot, flags, fd, 0) } == libc::MAP_FAILED {
-            return Err(io::Error::last_os_error());
-        }
+        sys(unsafe { libc::mmap(slot, kernel_len, RW, FIXED, fd, 0) } == libc::MAP_FAILED)?;
         let image = Some(map_image(image)?);
         Ok(Memory { image, ..Memory::over(m, ram) })
     }
@@ -472,11 +467,6 @@ impl Memory {
     pub fn over(map: Mmap, ram: u64) -> Self {
         assert!((RAM_START + ram) as usize <= map.len, "RAM is in the mapping");
         Memory { map, ram, image: None, mapped: Vec::new() }
-    }
-
-    /// What `map_file` mapped.
-    pub fn mapped(&self) -> &[Range<usize>] {
-        &self.mapped
     }
 
     /// The kernel's part and RAM, all the guest writes, to read.
@@ -531,14 +521,10 @@ impl Memory {
     /// checkpoint.rs).
     pub fn map_file(&mut self, at: usize, len: usize, fd: RawFd, offset: u64) -> io::Result<()> {
         assert!(at + len <= self.writable().len(), "within the kernel's part and RAM");
-        let (prot, flags) =
-            (libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_FIXED);
         let to = self.map.ptr.wrapping_add(at).cast();
         // SAFETY: MAP_FIXED over the mapping's own range (the assert), which
         // `&mut` says nothing else borrows.
-        if unsafe { libc::mmap(to, len, prot, flags, fd, offset as i64) } == libc::MAP_FAILED {
-            return Err(io::Error::last_os_error());
-        }
+        sys(unsafe { libc::mmap(to, len, RW, FIXED, fd, offset as i64) } == libc::MAP_FAILED)?;
         self.mapped.push(at..at + len);
         Ok(())
     }
@@ -551,6 +537,11 @@ impl Memory {
         unsafe { slice::from_raw_parts_mut(self.map.ptr, (RAM_START + self.ram) as usize) }
     }
 }
+
+/// Guest memory's protection.
+const RW: i32 = libc::PROT_READ | libc::PROT_WRITE;
+/// A mapping over part of guest memory, copy-on-write.
+const FIXED: i32 = libc::MAP_PRIVATE | libc::MAP_FIXED;
 
 /// At least `len` bytes of fresh anonymous memory, `prot`, in whole 2 MiB
 /// pages, which Linux (6.7 on) places on a 2 MiB boundary: KVM maps a
@@ -577,13 +568,10 @@ fn map_image(image: &Image) -> io::Result<Mmap> {
     }
     let m = reserve(end, libc::PROT_NONE)?;
     for (at, (fd, len)) in files {
-        let flags = libc::MAP_PRIVATE | libc::MAP_FIXED;
         let to = m.ptr.wrapping_add(at).cast();
         // SAFETY: MAP_FIXED over the reservation's own range, which
         // nothing has touched.
-        if unsafe { libc::mmap(to, len, libc::PROT_READ, flags, fd, 0) } == libc::MAP_FAILED {
-            return Err(io::Error::last_os_error());
-        }
+        sys(unsafe { libc::mmap(to, len, libc::PROT_READ, FIXED, fd, 0) } == libc::MAP_FAILED)?;
         // SAFETY: a hint on the range just mapped.
         unsafe { libc::madvise(to, len, libc::MADV_HUGEPAGE) };
     }
@@ -596,11 +584,14 @@ impl Mmap {
         // SAFETY: a new mapping, where the kernel chooses (no MAP_FIXED from
         // our callers): it replaces nothing.
         let ptr = unsafe { libc::mmap(ptr::null_mut(), len, prot, flags, fd, 0) };
-        if ptr == libc::MAP_FAILED {
-            return Err(io::Error::last_os_error());
-        }
+        sys(ptr == libc::MAP_FAILED)?;
         Ok(Mmap { ptr: ptr as *mut u8, len })
     }
+}
+
+/// The error of the libc call just made, if it `failed`.
+fn sys(failed: bool) -> io::Result<()> {
+    if failed { Err(io::Error::last_os_error()) } else { Ok(()) }
 }
 
 impl std::ops::Deref for Mmap {
@@ -861,9 +852,8 @@ mod tests {
     #[test]
     #[should_panic(expected = "RAM is in the mapping")]
     fn ram_past_the_mapping_is_refused() {
-        let rw = libc::PROT_READ | libc::PROT_WRITE;
         let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
-        let map = Mmap::new(RAM_START as usize, rw, flags, -1);
+        let map = Mmap::new(RAM_START as usize, RW, flags, -1);
         Memory::over(map.unwrap(), PAGE_SIZE);
     }
 
@@ -949,9 +939,8 @@ mod tests {
     fn give_back_takes_only_pages_counted_all_free() {
         const PAGES: usize = 6;
         let huge = HUGE_PAGE_SIZE as usize;
-        let rw = libc::PROT_READ | libc::PROT_WRITE;
         let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
-        let map = Mmap::new(RAM_START as usize + PAGES * huge, rw, flags, -1);
+        let map = Mmap::new(RAM_START as usize + PAGES * huge, RW, flags, -1);
         let mut memory = Memory::over(map.unwrap(), (PAGES * huge) as u64);
         memory.writable_mut()[..huge].fill(1);
         memory.writable_mut()[RAM_START as usize..].fill(1);
@@ -978,9 +967,8 @@ mod tests {
         use std::io::Write;
         use std::os::fd::{AsRawFd, FromRawFd};
         let huge = HUGE_PAGE_SIZE as usize;
-        let rw = libc::PROT_READ | libc::PROT_WRITE;
         let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
-        let map = Mmap::new(RAM_START as usize + huge, rw, flags, -1);
+        let map = Mmap::new(RAM_START as usize + huge, RW, flags, -1);
         let mut memory = Memory::over(map.unwrap(), huge as u64);
         // SAFETY: a new fd, owned by the File alone.
         let mut file =

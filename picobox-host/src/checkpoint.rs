@@ -48,7 +48,7 @@ pub(crate) fn write(
     snapshot: &Frozen,
 ) -> io::Result<()> {
     let memory = snapshot.memory.writable();
-    let extents = extents(memory, snapshot.memory.mapped())?;
+    let extents = extents(memory, &snapshot.memory.mapped)?;
     let mut out = io::BufWriter::new(out);
     // Its journal by its file name, as a branch's journal names its
     // parent: beside it, a directory moved whole still restores.
