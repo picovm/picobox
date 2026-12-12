@@ -14,7 +14,8 @@ use core::{ptr, slice};
 
 /// Devices our VMM provides: MMIO addresses with no RAM behind them.
 const CONSOLE: *mut u8 = 0x1000_0000 as *mut u8; // write 1-8 bytes to print them
-const EXIT: *mut u32 = 0x1000_0008 as *mut u32; // write a code to end the VM
+const EXIT: *mut u8 = 0x1000_0008 as *mut u8; // write the exit code to end the VM
+const PANIC: *mut u8 = 0x1000_0010 as *mut u8; // write to end the VM: kernel bug
 
 global_asm!(
     r#"
@@ -154,7 +155,7 @@ extern "C" fn handle_trap(frame: &mut TrapFrame) {
     let x = &frame.x;
     frame.x[0] = match x[8] {
         64 => sys_write(x[1] as *const u8, x[2] as usize),
-        93 | 94 => sys_exit(x[0] as u32), // exit, exit_group
+        93 | 94 => sys_exit(x[0]), // exit, exit_group
         _ => -38i64 as u64,                // -ENOSYS
     };
 }
@@ -165,8 +166,9 @@ fn sys_write(buf: *const u8, len: usize) -> u64 {
     len as u64
 }
 
-fn sys_exit(code: u32) -> ! {
-    unsafe { EXIT.write_volatile(code) };
+/// exit(code): like Linux, only the low 8 bits of the code count.
+fn sys_exit(code: u64) -> ! {
+    unsafe { EXIT.write_volatile(code as u8) };
     loop {}
 }
 
@@ -195,5 +197,6 @@ impl Write for Console {
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
     let _ = writeln!(Console, "\nkernel {info}");
-    sys_exit(255)
+    unsafe { PANIC.write_volatile(0) };
+    loop {}
 }
