@@ -119,20 +119,15 @@ const ARCH_SET_GS: u32 = 0x1001;
 /// there). Kept in the thread's `fpu` too: with CR4.FSGSBASE off, only this
 /// and clone set a base, so a switch needn't read them back.
 pub fn arch_prctl(fpu: &mut FpuState, code: u64, addr: u64) -> crate::Result<u64> {
-    let msr = match code as u32 {
-        ARCH_SET_FS => {
-            fpu.fs_base = addr;
-            MSR_FS_BASE
-        }
-        ARCH_SET_GS => {
-            fpu.gs_base = addr;
-            MSR_GS_BASE
-        }
+    let (base, msr) = match code as u32 {
+        ARCH_SET_FS => (&mut fpu.fs_base, MSR_FS_BASE),
+        ARCH_SET_GS => (&mut fpu.gs_base, MSR_GS_BASE),
         _ => {
             crate::host::missing(format_args!("arch_prctl {code:#x} (EINVAL)"));
             return Err(linux_raw_sys::errno::EINVAL);
         }
     };
+    *base = addr;
     unsafe { wrmsr(msr, addr) };
     Ok(0)
 }
@@ -223,8 +218,8 @@ impl TrapFrame {
 }
 
 /// The rest of a process's CPU state: the FPU, SSE, and AVX registers (as
-/// xsave saves them; see `init`), and the TLS pointer. Kernel code uses
-/// neither.
+/// xsave saves them; see `init`), and the TLS pointers (fs's and gs's
+/// bases, which `arch_prctl` keeps). Kernel code uses neither.
 #[derive(Clone)]
 #[repr(C, align(64))]
 pub struct FpuState {

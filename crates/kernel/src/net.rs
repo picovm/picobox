@@ -224,7 +224,7 @@ fn any(family: u32) -> Vec<u8> {
 
 /// An fd's socket, and whether it is non-blocking.
 fn socket_of(fd: u64) -> Result<(SocketRef, bool)> {
-    let Peer { end: End::Socket(socket), nonblock, .. } = peer(fd, 0)? else {
+    let Peer { end: End::Socket(socket), nonblock } = peer(fd, 0)? else {
         return Err(ENOTSOCK);
     };
     Ok((socket, nonblock))
@@ -474,7 +474,6 @@ pub fn send(
 struct Peer {
     end: End,
     nonblock: bool,
-    peek: bool,
 }
 
 /// A socket, or a socketpair's end, which reads and writes as the file it
@@ -494,7 +493,7 @@ fn peer(fd: u64, flags: u64) -> Result<Peer> {
         Kind::Pipe(_) if node.mode & S_IFMT == S_IFSOCK => End::Pair(file.clone()),
         _ => return Err(ENOTSOCK),
     };
-    Ok(Peer { end, nonblock, peek: flags as u32 & MSG_PEEK != 0 })
+    Ok(Peer { end, nonblock })
 }
 
 /// A socketpair's end's stream (`peer` found it one).
@@ -523,10 +522,13 @@ pub struct Received {
     passed: fs::pipe::Passed,
 }
 
-fn recv_from(peer: &Peer, out: &mut [u8]) -> Result<Received> {
+/// A receive from `peer` into `out`; with `flags`' MSG_PEEK, a look that
+/// leaves the bytes there.
+fn recv_from(peer: &Peer, out: &mut [u8], flags: u64) -> Result<Received> {
+    let peek = flags as u32 & MSG_PEEK != 0;
     match &peer.end {
-        End::Socket(s) => recv(s, out, peer.nonblock, peer.peek),
-        End::Pair(_) if peer.peek => Err(unpeekable()),
+        End::Socket(s) => recv(s, out, peer.nonblock, peek),
+        End::Pair(_) if peek => Err(unpeekable()),
         End::Pair(file) => match stream(file, |s| s.recv(out)) {
             Some((n, passed)) => Ok(Received { len: n as u64, from: Vec::new(), passed }),
             None => Err(would_block(peer.nonblock)),
@@ -540,7 +542,7 @@ pub fn sendto(fd: u64, buf: u64, len: u64, flags: u64, addr: u64, addr_len: u64)
 }
 
 pub fn recvfrom(fd: u64, buf: u64, len: u64, flags: u64, addr: u64, addr_len: u64) -> Result<u64> {
-    let received = recv_from(&peer(fd, flags)?, user::bytes_mut(buf, len as usize))?;
+    let received = recv_from(&peer(fd, flags)?, user::bytes_mut(buf, len as usize), flags)?;
     if addr != 0 {
         write_addr(&received.from, addr, addr_len);
     }

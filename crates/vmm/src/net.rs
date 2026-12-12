@@ -193,6 +193,8 @@ impl Net {
             NET_RECV => {
                 let (from, bytes) = out.split_at_mut(4 + NET_ADDR_SIZE);
                 let [max, flags]: [u32; 2] = read_head(data);
+                // Only MSG_PEEK passes: other flags a program chose
+                // (MSG_WAITALL) would block the VMM.
                 let flags = libc::MSG_DONTWAIT | (flags as i32 & libc::MSG_PEEK);
                 let bytes = &mut bytes[..max as usize];
                 let mut addr = [0u8; NET_ADDR_SIZE];

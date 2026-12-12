@@ -296,8 +296,11 @@ pub fn resolve(data: &Path, reference: &str) -> Result<Option<String>, Box<dyn E
     }
     let name = Reference::parse(reference)?.qualified();
     let Some(index) = index::<Index>(data)? else { return Ok(None) };
-    let named = |m: &&Named| m.annotations.as_ref().and_then(|a| a.name.as_ref()) == Some(&name);
-    let Some(manifest) = index.manifests.iter().find(named) else { return Ok(None) };
+    let named = index
+        .manifests
+        .iter()
+        .find(|m| m.annotations.as_ref().and_then(|a| a.name.as_ref()) == Some(&name));
+    let Some(manifest) = named else { return Ok(None) };
     Ok(Some(sha256_hex(&manifest.digest)?.to_owned()))
 }
 
