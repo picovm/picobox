@@ -4,7 +4,7 @@ A sandbox for AI agents. Picobox runs any container image, unmodified,
 in a tiny VM that is ready in 3 ms, idles in about 1.3 MB, and copies
 itself while running in about 3 ms.
 
-![An Xfce desktop running in one Picobox environment: Chrome, GIMP, a file manager and LibreOffice Writer, and a terminal showing that the kernel is Picobox's](docs/figures/desktop.png)
+![An Xfce desktop running in one Picobox environment: Chrome, GIMP, a file manager and LibreOffice Writer, and a terminal showing that the kernel is Picobox's](docs/desktop.png)
 
 *Unmodified desktop programs on Picobox's own kernel: `uname` names
 Picobox, process 1 is its init, and `/dev` is empty because the VM has
@@ -33,7 +33,7 @@ says how.
 ## Quick start
 
 ```sh
-./setup.sh                                 # checks for gcc, curl, rustup, and access to /dev/kvm
+./setup.sh                                 # installs gcc, curl, and rustup; opens /dev/kvm
 cargo install --locked --path picobox-host # installs pbox
 pbox run python:3-slim python3 -c 'print("hello")'
 ```

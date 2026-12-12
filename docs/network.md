@@ -74,8 +74,8 @@ twin: dialed (a DIAL of the ICMP `DialKind`) at its first send, the host's own
 ping socket, its echoes and replies its datagrams, the host's kernel
 setting each echo's identifier and checksum. The host's
 `net.ipv4.ping_group_range` must take pbox's user, as for a `ping` run
-on the host (`setup.sh` widens it to every group until the next reboot
-where it doesn't: some hosts come with "1 0", no group); where it
+on the host (`setup.sh` widens it to every group, kept in /etc/sysctl.d:
+some hosts come with "1 0", no group); where it
 doesn't, that first send is `EACCES`, where Linux's `socket` would be. Another protocol is
 `EPROTONOSUPPORT`, logged as missing, and a raw socket `EINVAL` (so
 busybox's `ping`, which asks only for a raw one, fails).
