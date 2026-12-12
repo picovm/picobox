@@ -38,14 +38,11 @@ sysctls() {
 }
 
 toolchain() {
-	missing=
-	command -v cc >/dev/null || missing=gcc # Rust's linker
-	# README's install of the binding makes a venv, which Ubuntu's python3
-	# can't without python3-venv.
-	python3 -c 'import ensurepip' 2>/dev/null || missing="$missing python3-venv"
-	if [ -n "$missing" ]; then
+	# gcc, Rust's linker; python3-venv, for README's install of the binding.
+	packages="gcc python3-venv"
+	if ! dpkg -s $packages >/dev/null 2>&1; then
 		sudo apt-get update
-		sudo apt-get install -y $missing
+		sudo apt-get install -y $packages
 	fi
 	if ! command -v rustup >/dev/null; then
 		curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
