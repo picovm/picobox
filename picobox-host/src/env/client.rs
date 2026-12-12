@@ -352,14 +352,6 @@ fn connect(socket: &Path) -> io::Result<UnixStream> {
     })
 }
 
-/// Whether `socket`, an environment's or a snapshot's, is one no server
-/// listens on any more (`pbox gc` sweeps those; `ask` removes one it
-/// meets).
-pub fn stale(socket: &Path) -> bool {
-    let refused = UnixStream::connect(socket).err().map(|e| e.kind());
-    refused == Some(io::ErrorKind::ConnectionRefused)
-}
-
 /// Linux's since 6.5; not in libc yet.
 const SO_PEERPIDFD: i32 = 77;
 

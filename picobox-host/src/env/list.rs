@@ -2,7 +2,6 @@
 //! their API sockets, and what lists them (`pbox ps`) and finds a dead
 //! server's (`pbox gc`).
 
-use super::client::stale;
 use super::{doing_of, name_of};
 use serde_json::{Value, json};
 use std::fs;
@@ -17,7 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// An API socket listening at `path`, a new name: bound (and listening)
 /// under a name of its own first, then linked there, so it is never at
 /// `path` between its bind and its listen, when a connect is refused as at
-/// a dead server's (`stale`); a name taken fails the link.
+/// a dead server's (`client.rs`'s `connect`); a name taken fails the link.
 fn listen(path: &Path) -> io::Result<UnixListener> {
     let bound = path.with_extension(format!("{}.new", process::id()));
     let listener = UnixListener::bind(&bound)?;
@@ -154,9 +153,10 @@ pub fn list(data: &Path) -> io::Result<Vec<Listing>> {
     Ok(all)
 }
 
-/// The API sockets in the data directory `data` no server listens on, and
-/// the records whose servers have gone (`listed`): what `pbox gc` removes,
-/// as a server killed (`--end-with`'s) can't remove its own.
+/// The records in the data directory `data` whose servers have gone
+/// (`listed`), and the API sockets beside such a record or none: what `pbox
+/// gc` removes, as a server killed (`--end-with`'s) can't remove its own.
+/// By the records alone, as `listed` says why.
 pub(crate) fn gone(data: &Path) -> io::Result<Vec<PathBuf>> {
     let Some(entries) = crate::store::if_there(fs::read_dir(data.join("run")))? else {
         return Ok(Vec::new());
@@ -166,7 +166,7 @@ pub(crate) fn gone(data: &Path) -> io::Result<Vec<PathBuf>> {
         let path = entry?.path();
         let kind = path.extension().and_then(|kind| kind.to_str());
         let dead = match kind {
-            Some("sock" | "snap") => stale(&path),
+            Some("sock" | "snap") => listed(&path.with_extension("json")).is_none(),
             Some("json") => listed(&path).is_none(),
             _ => false,
         };
@@ -306,6 +306,25 @@ mod tests {
         assert!(list(&run).unwrap().is_empty());
         assert!(!record.exists() && !socket.exists(), "a gone record or its socket left");
         fs::remove_dir_all(&run).unwrap();
+    }
+
+    /// `gone` (`pbox gc`) finds a live server's socket by its record
+    /// alone, never connecting (which would wake its guest, responses in
+    /// its journal), and a socket whose record's server has gone as gone.
+    #[test]
+    fn gc_never_connects_to_a_live_socket() {
+        let data = std::env::temp_dir().join(format!("pbox-gone-{}", process::id()));
+        let _ = fs::remove_dir_all(&data);
+        fs::create_dir_all(data.join("run")).unwrap();
+        let live = data.join("run/live.sock");
+        let listener = listen_with_record(&live, "busybox", None, None, &[]).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let dead = data.join("run/dead.sock");
+        drop(listen(&dead).unwrap()); // a socket with no record: its server killed
+        assert_eq!(gone(&data).unwrap(), [dead]);
+        let accepted = listener.accept().map(|_| ()).map_err(|e| e.kind());
+        assert_eq!(accepted, Err(io::ErrorKind::WouldBlock), "gc connected to a live server");
+        fs::remove_dir_all(&data).unwrap();
     }
 
     /// What an environment ran, its lines folded: its journal, each

@@ -300,8 +300,10 @@ young). Older versions' directories, and `tree/` (the metadata's in an
 older layout), go whole only with a bare `pbox gc`: they are every image's (a
 harness's `gc <image>` once took a shared store's, 21.3 GiB), so a
 harness's per-image eviction never runs one;
-a bare `pbox gc` also removes the API sockets in `run/` no server
-listens on any more, and the records (`<name>.json`) whose servers have gone
+a bare `pbox gc` also removes the records (`<name>.json`) in `run/` whose
+servers have gone, and the API sockets beside them or beside none, by the
+records and /proc alone (a connect would wake a live guest, responses in
+its journal)
 (a server killed by SIGKILL, as `--end-with`'s are, can't remove its
 own; `running.md`), every step cache in `builds/cache/` but its own
 build's (`running.md`), and every kernel in `kernel/` but its own build's.
