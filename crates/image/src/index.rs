@@ -6,8 +6,7 @@
 //! ```text
 //! Header
 //! entries   24 bytes each, names; entry 0 is the root directory
-//! inodes    32 bytes each, what the entries name
-//! metas     each mode, uid, and gid an inode has, once
+//! inodes    40 bytes each, what the entries name
 //! names     names and symlinks' targets, each once
 //! ```
 
@@ -20,8 +19,9 @@ use core::slice;
 pub struct Header {
     pub entries: u32,
     pub inodes: u32,
-    pub metas: u32,
     pub names: u32,
+    /// Padding, so that the entries' `u64`s are aligned.
+    pub _pad: u32,
 }
 
 /// A name in a directory: 24 bytes, so a page holds 170.
@@ -37,43 +37,40 @@ pub struct Entry {
     pub name_len: u32,
     /// What it names, in the inodes: two entries of one inode are hard links.
     pub ino: u32,
-    /// Padding made a field, here and in `Inode`, so that writing the
-    /// struct's bytes writes no uninitialized ones.
-    pub _pad: u32,
+    /// Its inode's type, the mode's `S_IFMT` bits, so that a listing
+    /// (getdents' `d_type`) reads entries and names alone.
+    pub ty: u32,
 }
 
-/// A file, symlink, or directory: 32 bytes.
+/// A file, symlink, or directory: 40 bytes.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Inode {
-    /// Its mode, uid, and gid, in the metas.
-    pub meta: u32,
+    /// Type and permissions, as in `st_mode` (a layer's: with flags).
+    pub mode: u32,
+    pub uid: u32,
+    pub gid: u32,
     /// A file's or symlink's names; a directory's 2 and one per
     /// subdirectory.
     pub nlink: u32,
     /// A file's first page on the disk (a layer's: in the layer), a
     /// symlink's target in the names, a directory's first child entry.
     pub off: u32,
+    /// Padding made a field, so that writing the struct's bytes writes no
+    /// uninitialized ones.
     pub _pad: u32,
+    /// Its last change, in ns since 1970.
     pub mtime: i64,
     /// A file's or symlink's length; a directory's number of children.
     pub size: u64,
 }
 
-const _: () = assert!(size_of::<Entry>() == 24 && size_of::<Inode>() == 32);
-
-#[repr(C)]
-pub struct Meta {
-    pub mode: u32,
-    pub uid: u32,
-    pub gid: u32,
-}
+const _: () = assert!(size_of::<Entry>() == 24 && size_of::<Inode>() == 40);
 
 #[derive(Clone, Copy)]
 pub struct Index<'a> {
     pub entries: &'a [Entry],
     pub inodes: &'a [Inode],
-    metas: &'a [Meta],
     names: &'a [u8],
     /// Its length in bytes.
     len: usize,
@@ -85,7 +82,6 @@ impl Header {
         size_of::<Header>()
             + self.entries as usize * size_of::<Entry>()
             + self.inodes as usize * size_of::<Inode>()
-            + self.metas as usize * size_of::<Meta>()
             + self.names as usize
     }
 }
@@ -97,8 +93,7 @@ impl Inode {
 }
 
 impl Index<'static> {
-    pub const EMPTY: Index<'static> =
-        Index { entries: &[], inodes: &[], metas: &[], names: &[], len: 0 };
+    pub const EMPTY: Index<'static> = Index { entries: &[], inodes: &[], names: &[], len: 0 };
 
     /// The index at `at`.
     ///
@@ -117,9 +112,8 @@ impl<'a> Index<'a> {
         let h = &table::<Header>(&mut rest, 1)[0];
         let entries = table(&mut rest, h.entries);
         let inodes = table(&mut rest, h.inodes);
-        let metas = table(&mut rest, h.metas);
         let names = table(&mut rest, h.names);
-        Index { entries, inodes, metas, names, len: h.len() }
+        Index { entries, inodes, names, len: h.len() }
     }
 
     /// Its length to its last page's end.
@@ -129,10 +123,6 @@ impl<'a> Index<'a> {
 
     pub fn inode(&self, e: &Entry) -> &'a Inode {
         &self.inodes[e.ino as usize]
-    }
-
-    pub fn meta(&self, i: &Inode) -> &'a Meta {
-        &self.metas[i.meta as usize]
     }
 
     pub fn name(&self, e: &Entry) -> &'a [u8] {
@@ -187,15 +177,13 @@ pub fn key(name: &[u8]) -> u64 {
     u64::from_be_bytes(bytes)
 }
 
-/// An index being made: its tables in memory, names and metas each stored
-/// once, written out whole (`write`).
+/// An index being made: its tables in memory, names each stored once,
+/// written out whole (`write`).
 #[cfg(feature = "std")]
 #[derive(Default)]
 pub(crate) struct Tables<'a> {
     pub entries: std::vec::Vec<Entry>,
     pub inodes: std::vec::Vec<Inode>,
-    metas: std::vec::Vec<Meta>,
-    meta_of: std::collections::HashMap<(u32, u32, u32), u32>,
     names: std::vec::Vec<u8>,
     name_of: std::collections::HashMap<&'a [u8], u32>,
 }
@@ -210,27 +198,18 @@ impl<'a> Tables<'a> {
         })
     }
 
+    /// An entry `name` for inode `ino`, which is added first: its type
+    /// comes from it.
     pub fn entry(&mut self, name: &'a [u8], ino: u32) {
         let at = self.name(name);
-        let entry = Entry { key: key(name), name: at, name_len: fits(name.len()), ino, _pad: 0 };
+        let ty = self.inodes[ino as usize].mode & crate::S_IFMT;
+        let entry = Entry { key: key(name), name: at, name_len: fits(name.len()), ino, ty };
         self.entries.push(entry);
     }
 
-    /// A new inode, of `mode`, `uid`, and `gid`: where it is.
-    pub fn inode(
-        &mut self,
-        (mode, uid, gid): (u32, u32, u32),
-        nlink: u32,
-        off: u32,
-        mtime: i64,
-        size: u64,
-    ) -> u32 {
-        let metas = &mut self.metas;
-        let meta = *self.meta_of.entry((mode, uid, gid)).or_insert_with(|| {
-            metas.push(Meta { mode, uid, gid });
-            fits(metas.len() - 1)
-        });
-        self.inodes.push(Inode { meta, nlink, off, _pad: 0, mtime, size });
+    /// Add `inode`: where it is.
+    pub fn inode(&mut self, inode: Inode) -> u32 {
+        self.inodes.push(inode);
         fits(self.inodes.len() - 1)
     }
 
@@ -238,13 +217,12 @@ impl<'a> Tables<'a> {
         let header = Header {
             entries: fits(self.entries.len()),
             inodes: fits(self.inodes.len()),
-            metas: fits(self.metas.len()),
             names: fits(self.names.len()),
+            _pad: 0,
         };
         out.write_all(as_bytes(slice::from_ref(&header)))?;
         out.write_all(as_bytes(&self.entries))?;
         out.write_all(as_bytes(&self.inodes))?;
-        out.write_all(as_bytes(&self.metas))?;
         out.write_all(&self.names)
     }
 }

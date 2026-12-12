@@ -9,7 +9,6 @@
 
 use crate::file::FileRef;
 use crate::frame::{self, PAGE};
-use crate::time::SEC;
 use crate::{Global, Result, fd};
 use alloc::borrow::Cow;
 use alloc::boxed::Box;
@@ -115,7 +114,8 @@ impl Dir {
     }
 
     /// Its names in order, after `after`: each one's name, inode, and
-    /// mode (an image name's from the index, making no node).
+    /// type, mode's `S_IFMT` bits (an image name's from its entry, making
+    /// no node).
     pub fn list<'a>(
         &'a self,
         after: Option<&[u8]>,
@@ -139,10 +139,10 @@ impl Dir {
             };
             if !from_image {
                 let (name, node) = added.next().unwrap();
-                return Some((&name[..], node.borrow().ino, node.borrow().mode));
+                return Some((&name[..], node.borrow().ino, node.borrow().mode & S_IFMT));
             }
             let (_, e) = image.next().unwrap();
-            Some((index.name(e), e.ino as u64 + 1, index.meta(index.inode(e)).mode))
+            Some((index.name(e), e.ino as u64 + 1, e.ty))
         })
     }
 }
@@ -362,8 +362,7 @@ pub fn link_target(node: &NodeRef) -> Option<Vec<u8>> {
 fn from_image(ino: u32, parent: Weak<RefCell<Node>>) -> NodeRef {
     let index = *INDEX.get();
     let inode = &index.inodes[ino as usize];
-    let meta = index.meta(inode);
-    let kind = match meta.mode & S_IFMT {
+    let kind = match inode.mode & S_IFMT {
         S_IFDIR => Kind::Dir(Dir::new(Some(ino))),
         S_IFLNK => Kind::Symlink(index.target(inode).into()),
         // Its data is in its layer, from page `off`.
@@ -376,10 +375,10 @@ fn from_image(ino: u32, parent: Weak<RefCell<Node>>) -> NodeRef {
     let node = Rc::new(RefCell::new(Node {
         ino: ino as u64 + 1,
         nlink: inode.nlink,
-        mode: meta.mode,
-        uid: meta.uid,
-        gid: meta.gid,
-        mtime: inode.mtime * SEC as i64,
+        mode: inode.mode,
+        uid: inode.uid,
+        gid: inode.gid,
+        mtime: inode.mtime,
         parent,
         kind,
     }));

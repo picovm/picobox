@@ -4,7 +4,7 @@
 //! unreferenced, and so does the padding that page-aligns every file (6%
 //! of python:3-slim).
 
-use crate::index::{Tables, fits};
+use crate::index::{Inode, Tables, fits};
 use crate::{IMPLIED, OPAQUE, PAGE, S_IFDIR, S_IFLNK, S_IFREG};
 use std::collections::{BTreeMap, HashMap};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -40,6 +40,7 @@ pub struct Node {
     pub mode: u32,
     pub uid: u32,
     pub gid: u32,
+    /// In ns since 1970.
     pub mtime: i64,
     /// `OPAQUE` and `IMPLIED`, for a directory: or-ed into its mode in the
     /// layer.
@@ -220,7 +221,8 @@ impl<W: Write + Seek> Builder<W> {
                 }
             };
             let mode = ty | node.mode & 0o7777 | node.flags;
-            let ino = t.inode((mode, node.uid, node.gid), 1, off, node.mtime, size);
+            let (uid, gid, mtime) = (node.uid, node.gid, node.mtime);
+            let ino = t.inode(Inode { mode, uid, gid, nlink: 1, off, _pad: 0, mtime, size });
             if let Kind::File(b) = node.kind {
                 inodes.insert(b.id, ino);
             }

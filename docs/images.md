@@ -102,9 +102,10 @@ merged tree, breadth first, with no whiteouts or flags, in the format
 `crates/image/src/index.rs` describes, which the kernel reads where it
 is mapped, each part a slice of `repr(C)` structs cast from the bytes,
 no field decoded: directory entries apart from inodes, an entry (24
-bytes, a page holds 170) a name and its inode's place in the inodes
-(32 bytes: mode, uid, and gid by their place in a table holding each
-distinct one once, link count, mtime, size, and where the data is), so
+bytes, a page holds 170) a name, its inode's place in the inodes, and
+its type (so a listing reads no inode), and an inode (40 bytes) mode,
+uid, gid, link count, mtime (in ns, as the kernel keeps it: tar's
+seconds multiplied at import), size, and where the data is; so
 a hard link is two entries of one inode, its link count the names that
 show of it (one an upper layer whites out is gone from it); an image
 past the index's `u32` counts and offsets fails its import (none has

@@ -18,7 +18,7 @@ pub type At = (usize, u32);
 /// whose entries under it show, newest first (`merge` reads them).
 pub struct Merged {
     pub at: At,
-    pub meta: At,
+    pub shown: At,
     pub sources: Vec<At>,
     /// `at`'s mode, flags and all.
     mode: u32,
@@ -32,16 +32,11 @@ fn inode<'a>(layers: &[Index<'a>], (layer, ino): At) -> &'a Inode {
     &layers[layer].inodes[ino as usize]
 }
 
-/// The mode of inode `at`, flags and all.
-fn mode(layers: &[Index], at: At) -> u32 {
-    layers[at.0].meta(inode(layers, at)).mode
-}
-
 impl Merged {
     fn new(at: At, mode: u32) -> Self {
         let dir = mode & S_IFMT == S_IFDIR;
         let sources = if dir { vec![at] } else { Vec::new() };
-        Merged { at, meta: at, sources, mode, opaque: mode & OPAQUE != 0, closed: !dir }
+        Merged { at, shown: at, sources, mode, opaque: mode & OPAQUE != 0, closed: !dir }
     }
 
     pub fn is_dir(&self) -> bool {
@@ -54,7 +49,7 @@ impl Merged {
 
     /// Its metadata is still to come from a lower layer.
     fn implied(&self) -> bool {
-        self.meta == self.at && self.mode & IMPLIED != 0
+        self.shown == self.at && self.mode & IMPLIED != 0
     }
 
     /// The same name in a lower layer: under a directory, its entries show
@@ -66,7 +61,7 @@ impl Merged {
             return;
         }
         if self.implied() && mode & IMPLIED == 0 {
-            self.meta = at;
+            self.shown = at;
         }
         if !self.opaque {
             self.sources.push(at);
@@ -83,7 +78,8 @@ impl Merged {
 /// The root of `layers` (oldest first): what shows of it, its inode 0 in
 /// each layer, newest first.
 pub fn root(layers: &[Index]) -> Merged {
-    let mut found = (0..layers.len()).rev().map(|layer| ((layer, 0), mode(layers, (layer, 0))));
+    let mut found =
+        (0..layers.len()).rev().map(|layer| ((layer, 0), inode(layers, (layer, 0)).mode));
     let (at, mode) = found.next().unwrap();
     let mut m = Merged::new(at, mode);
     while !m.done()
@@ -105,7 +101,7 @@ pub fn merge<'a>(layers: &[Index<'a>], sources: &[At], mut each: impl FnMut(&'a 
         let entries = index.children(&index.inodes[dir as usize]).iter();
         entries.map(move |e| {
             let at = (layer, e.ino);
-            (index.name(e), Merged::new(at, mode(layers, at)))
+            (index.name(e), Merged::new(at, inode(layers, at).mode))
         })
     };
     if let &[dir] = sources {
@@ -179,9 +175,8 @@ pub fn write_index(layers: &[impl Deref<Target = [u8]>], mut out: impl Write) ->
             t.entry(name, ino);
             continue;
         }
-        let (own, shown) = (inode(&layers, m.at), inode(&layers, m.meta));
-        let meta = layers[m.meta.0].meta(shown);
-        let (nlink, off, size) = match meta.mode & S_IFMT {
+        let (own, shown) = (inode(&layers, m.at), inode(&layers, m.shown));
+        let (nlink, off, size) = match shown.mode & S_IFMT {
             S_IFDIR => {
                 let kids = &tree[children[i].clone()];
                 let dirs = kids.iter().filter(|(_, m)| m.is_dir()).count();
@@ -190,8 +185,8 @@ pub fn write_index(layers: &[impl Deref<Target = [u8]>], mut out: impl Write) ->
             S_IFLNK => (1, t.name(layers[m.at.0].target(own)), own.size),
             _ => (1, fits(bases[m.at.0] + own.off as u64), own.size),
         };
-        let mode = meta.mode & !(OPAQUE | IMPLIED);
-        let ino = t.inode((mode, meta.uid, meta.gid), nlink, off, shown.mtime, size);
+        let mode = shown.mode & !(OPAQUE | IMPLIED);
+        let ino = t.inode(Inode { mode, nlink, off, size, ..*shown });
         inodes.insert(m.at, ino);
         t.entry(name, ino);
     }

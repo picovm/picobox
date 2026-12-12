@@ -305,7 +305,7 @@ pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
     let mut used = 0;
     let mut given = None;
     let full = loop {
-        let (name, ino, mode) = match f.pos {
+        let (name, ino, ty) = match f.pos {
             0 => (&b"."[..], dir_ino, S_IFDIR),
             1 => (&b".."[..], parent_ino, S_IFDIR),
             _ => match rest.next() {
@@ -318,7 +318,7 @@ pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
         if used + reclen > out.len() {
             break true;
         }
-        dirent(&mut out[used..used + reclen], ino, f.pos + 1, mode, name);
+        dirent(&mut out[used..used + reclen], ino, f.pos + 1, ty, name);
         used += reclen;
         f.pos += 1;
         if f.pos > DOTS {
@@ -333,14 +333,14 @@ pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
 }
 
 /// One getdents64 record (struct linux_dirent64) filling `rec`: `next` is
-/// the position after it.
-fn dirent(rec: &mut [u8], ino: u64, next: u64, mode: u32, name: &[u8]) {
+/// the position after it, `ty` the file's mode's `S_IFMT` bits.
+fn dirent(rec: &mut [u8], ino: u64, next: u64, ty: u32, name: &[u8]) {
     let reclen = rec.len() as u16;
     rec.fill(0);
     rec[offset_of!(linux_dirent64, d_ino)..][..8].copy_from_slice(&ino.to_le_bytes());
     rec[offset_of!(linux_dirent64, d_off)..][..8].copy_from_slice(&next.to_le_bytes());
     rec[offset_of!(linux_dirent64, d_reclen)..][..2].copy_from_slice(&reclen.to_le_bytes());
-    rec[offset_of!(linux_dirent64, d_type)] = (mode >> 12) as u8; // DT_* is the S_IF* type, shifted
+    rec[offset_of!(linux_dirent64, d_type)] = (ty >> 12) as u8; // DT_* is the S_IF* type, shifted
     rec[NAME..][..name.len()].copy_from_slice(name);
 }
 

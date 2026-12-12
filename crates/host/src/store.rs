@@ -498,11 +498,11 @@ pub fn image(data: &Path, reference: &str) -> Result<(String, Vec<Mmap>), Box<dy
 
 /// What conversion writes: bump it when that changes (the format, or what
 /// `import` adds), since layers are kept under it.
-const LAYER: u32 = 9;
+const LAYER: u32 = 10;
 
 /// What `write_index` writes: bump it when that changes, since indexes
 /// are kept under it (and `LAYER`, as they are made of the layers).
-const INDEX: u32 = 12;
+const INDEX: u32 = 13;
 
 /// Our layer of the layer blob `hex` (or `etc`).
 fn converted(data: &Path, hex: &str) -> PathBuf {
@@ -803,7 +803,7 @@ mod tests {
         ];
         let index =
             [include_str!("../../image/src/index.rs"), include_str!("../../image/src/merge.rs")];
-        assert_eq!((LAYER, digest(&layer).as_str()), (9, "78350343d1af32b8"));
-        assert_eq!((INDEX, digest(&index).as_str()), (12, "e4f9803a1c2db986"));
+        assert_eq!((LAYER, digest(&layer).as_str()), (10, "1f073e099c415cdd"));
+        assert_eq!((INDEX, digest(&index).as_str()), (13, "6c704884168f1fb4"));
     }
 }

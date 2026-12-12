@@ -84,14 +84,15 @@ fn main() -> u64 {
     // Directory entries, sorted (the host's order is the file system's).
     let fd = guest::open(c"data", O_RDONLY | O_DIRECTORY) as u64;
     let mut dents = [0u8; 512];
-    let mut names: [&[u8]; 16] = [b""; 16];
+    let mut names: [(&[u8], u8); 16] = [(b"", 0); 16];
     let mut count = 0;
     let n = guest::syscall3(__NR_getdents64, fd, dents.as_mut_ptr() as u64, dents.len() as u64);
     let mut off = 0;
     while off < n as usize {
         let reclen = u16::from_le_bytes([dents[off + 16], dents[off + 17]]) as usize;
         let name = &dents[off + 19..off + reclen];
-        names[count] = &name[..name.iter().position(|&b| b == 0).unwrap()];
+        let d_type = dents[off + 18];
+        names[count] = (&name[..name.iter().position(|&b| b == 0).unwrap()], d_type);
         count += 1;
         off += reclen;
     }
@@ -99,8 +100,8 @@ fn main() -> u64 {
     println!("more entries: {more}");
     guest::close(fd);
     names[..count].sort_unstable();
-    for name in &names[..count] {
-        println!("entry {:?}", core::str::from_utf8(name).unwrap());
+    for (name, d_type) in &names[..count] {
+        println!("entry {:?} {d_type}", core::str::from_utf8(name).unwrap());
     }
 
     let mkdir = |p: &core::ffi::CStr| guest::syscall3(__NR_mkdir, p.as_ptr() as u64, 0o755, 0);

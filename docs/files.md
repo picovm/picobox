@@ -43,10 +43,10 @@ bbtree's inline keys) before the name, and goes from the entry's inode
 to its node in the table, made there if it isn't (an image symlink's
 target borrowed from the index, not copied). A directory lists in
 order of name, the same everywhere: `getdents64` merges the index's
-children with the map, giving inode and type from the index for an
-image name (making no node), and goes on after the last
-name it gave (`DirCursor`; from the start, counting, at a position sought
-to), so entries removed meanwhile (`rm -r` deleting as it reads) don't
+children with the map, giving inode and type from the index's entry
+for an image name (reading no inode, making no node), and goes on after
+the last name it gave (`DirCursor`; from the start, counting, at a
+position sought to), so entries removed meanwhile (`rm -r` deleting as it reads) don't
 make it skip others, and a name added meanwhile is listed if it sorts
 after that one. A directory's link count is kept on its node (the
 index's, then one more or fewer as a subdirectory is named or not);

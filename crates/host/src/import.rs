@@ -11,6 +11,9 @@ use std::fs::File;
 use std::io::{self, BufWriter};
 use std::path::Path;
 
+/// A second in ns, the format's times' unit (tar's are seconds).
+const SEC: i64 = 1_000_000_000;
+
 /// The files every image gets, in place of its own.
 const ETC: [(&str, &[u8]); 2] = [
     ("etc/hosts", b"127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n"),
@@ -47,8 +50,8 @@ pub fn layer(data: &Path, descriptor: &Value, out: &mut File) -> Result<(), Box<
         }
 
         let header = entry.header();
-        let (mode, uid, gid, mtime) =
-            (header.mode()?, header.uid()?, header.gid()?, header.mtime()?);
+        let (mode, uid, gid) = (header.mode()?, header.uid()?, header.gid()?);
+        let mtime = (header.mtime()? as i64).checked_mul(SEC).ok_or("an mtime past 2262")?;
         let ty = header.entry_type();
         let link = entry.link_name_bytes().map(|t| t.into_owned()).unwrap_or_default();
         let kind = match ty {
@@ -68,14 +71,8 @@ pub fn layer(data: &Path, descriptor: &Value, out: &mut File) -> Result<(), Box<
             }
             _ => continue, // devices and FIFOs: the kernel provides /dev
         };
-        let node = Node {
-            kind,
-            mode: mode & 0o7777,
-            uid: uid as u32,
-            gid: gid as u32,
-            mtime: mtime as i64,
-            flags: 0,
-        };
+        let node =
+            Node { kind, mode: mode & 0o7777, uid: uid as u32, gid: gid as u32, mtime, flags: 0 };
         tree.insert(&path, node);
     }
     tree.finish()?;
@@ -243,9 +240,8 @@ mod tests {
         /// What shows of `m`: its mode (no layer's flags), uid, gid, and
         /// mtime.
         fn shown(&self, m: &Merged) -> (u32, u32, u32, i64) {
-            let inode = self.inode(m.meta);
-            let meta = self.layer(m.meta.0).meta(&inode);
-            (meta.mode & !(OPAQUE | IMPLIED), meta.uid, meta.gid, inode.mtime)
+            let inode = self.inode(m.shown);
+            (inode.mode & !(OPAQUE | IMPLIED), inode.uid, inode.gid, inode.mtime)
         }
 
         /// The index has `dir` (merged) as `at`, and every directory under
@@ -259,16 +255,16 @@ mod tests {
             let names: Vec<&[u8]> = index.children(at).iter().map(|e| index.name(e)).collect();
             assert_eq!(names, entries.iter().map(|(n, _)| n.as_bytes()).collect::<Vec<_>>());
             assert!(index.children(at).iter().all(|e| e.key == key(index.name(e))));
+            assert!(index.children(at).iter().all(|e| e.ty == index.inode(e).mode & S_IFMT));
             let dirs = entries.iter().filter(|(_, m)| m.is_dir()).count();
             assert_eq!(at.nlink as usize, 2 + dirs);
             for ((name, m), e) in entries.iter().zip(index.children(at)) {
                 assert_eq!(*seen.inode_of.entry(m.at).or_insert(e.ino), e.ino, "{name}");
                 assert_eq!(*seen.at_of.entry(e.ino).or_insert(m.at), m.at, "{name}");
                 let inode = index.inode(e);
-                let meta = index.meta(inode);
-                let indexed = (meta.mode, meta.uid, meta.gid, inode.mtime);
+                let indexed = (inode.mode, inode.uid, inode.gid, inode.mtime);
                 assert_eq!(indexed, self.shown(m), "{name}");
-                match meta.mode & S_IFMT {
+                match inode.mode & S_IFMT {
                     S_IFDIR => self.check(m, inode, seen),
                     S_IFLNK => assert_eq!(index.target(inode), self.data_of(m), "{name}"),
                     _ => {
@@ -311,7 +307,7 @@ mod tests {
         /// A file's contents or a symlink's target, in its layer.
         fn data_of(&self, m: &Merged) -> &[u8] {
             let (layer, inode) = (self.layer(m.at.0), self.inode(m.at));
-            match layer.meta(&inode).mode & S_IFMT {
+            match inode.mode & S_IFMT {
                 S_IFLNK => layer.target(&inode),
                 _ => &self.0[m.at.0][inode.off as usize * PAGE..][..inode.size as usize],
             }
@@ -352,7 +348,7 @@ mod tests {
 
         let (mode, _, _, mtime) = img.shown(&img.lookup(&["etc", "passwd"]));
         assert_eq!(img.data(&["etc", "passwd"]), b"root\nuser\n");
-        assert_eq!((mode, mtime), (0o100644, 1000));
+        assert_eq!((mode, mtime), (0o100644, 1000 * super::SEC));
         assert_eq!(img.data(&["bin", "sh"]), b"bb");
         // A hard link is the same inode, with two names.
         let (bb, sh) = (img.lookup(&["bin", "busybox"]).at, img.lookup(&["bin", "sh"]).at);
@@ -521,7 +517,7 @@ mod tests {
         let img = build("implied", GZIP, &[lower.clone(), upper, top]).unwrap();
         assert_eq!(img.names(&["a", "b"]), ["c"]);
         assert_eq!(img.names(&["tmp"]), ["new", "old", "top"]);
-        assert_eq!(img.shown(&img.lookup(&["tmp"])), (0o41777, 1000, 1000, 2000));
+        assert_eq!(img.shown(&img.lookup(&["tmp"])), (0o41777, 1000, 1000, 2000 * super::SEC));
         // Implied and opaque: lower entries hidden, the metadata still theirs.
         let opaque = tar_layer(|t| {
             file(t, "tmp/.wh..wh..opq", b"");
@@ -529,7 +525,7 @@ mod tests {
         });
         let img = build("implied-opaque", GZIP, &[lower, opaque]).unwrap();
         assert_eq!(img.names(&["tmp"]), ["new"]);
-        assert_eq!(img.shown(&img.lookup(&["tmp"])), (0o41777, 1000, 1000, 2000));
+        assert_eq!(img.shown(&img.lookup(&["tmp"])), (0o41777, 1000, 1000, 2000 * super::SEC));
     }
 
     /// An opaque directory in a middle layer hides the layers below it,
