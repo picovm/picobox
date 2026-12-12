@@ -394,7 +394,9 @@ pub(crate) fn end_process(status: u32) -> Result<u64> {
     p.state = State::Zombie(status);
     unpark(ParkedOn::Vfork { child: p.pid }, 1, Ok(p.pid as u64));
     processes().filter(|c| c.ppid == p.pid).for_each(|c| c.ppid = 1);
-    signal::sigchld(p.ppid, p.pid, status);
+    if signal::sigchld(p.ppid, p.pid, status) {
+        TASKS.get().processes.retain(|c| c.get().pid != p.pid);
+    }
     wake_all();
     Ok(0)
 }

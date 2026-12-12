@@ -140,6 +140,18 @@ fn enosys() {
     }
 }
 
+/// reaped.rs's children of a parent ignoring SIGCHLD are reaped as on the
+/// host, and the stop signals it sends, ignored, are logged.
+#[test]
+fn reaped() {
+    assert_same_as_host(&program("reaped"));
+    let (_, log) = vm_log(&image(&program("reaped")), &["/prog"], &[], "/", None);
+    for sig in [19, 20, 21, 22] {
+        let line = format!("missing signal {sig}'s stop (ignored)");
+        assert!(log.lines().any(|l| l == line), "{line}: {log}");
+    }
+}
+
 /// `name`'s traced syscalls from its first getppid (the marker) to its
 /// second, both included, as its debug build traces them, the program
 /// first checked against the host; none in release, which counts nothing.

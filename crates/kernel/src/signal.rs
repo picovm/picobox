@@ -321,15 +321,18 @@ pub fn fault(sig: u32, code: u32, addr: u64, regs: &mut Regs) {
 }
 
 /// Whether a signal's default action ends process `pid`: not for the
-/// signals whose default ignores them (or would stop the process, which
-/// nothing here does), nor for pid 1, which Linux spares as a namespace's
-/// init.
+/// signals whose default ignores them, nor those whose default stops it
+/// (nothing here stops a process: logged), nor for pid 1, which Linux
+/// spares as a namespace's init.
 fn kills(pid: u32, sig: u32) -> bool {
-    let ignores = matches!(
-        sig,
-        SIGCHLD | SIGCONT | SIGSTOP | SIGTSTP | SIGTTIN | SIGTTOU | SIGURG | SIGWINCH
-    );
-    pid != 1 && !ignores
+    if pid == 1 || matches!(sig, SIGCHLD | SIGCONT | SIGURG | SIGWINCH) {
+        return false;
+    }
+    if matches!(sig, SIGSTOP | SIGTSTP | SIGTTIN | SIGTTOU) {
+        crate::missing!("signal {sig}'s stop (ignored)");
+        return false;
+    }
+    true
 }
 
 /// Send `sig` to process `pid`: to `tid` if given, else the current thread
@@ -363,9 +366,14 @@ pub(crate) fn send(pid: u32, sig: u32, tid: Option<u32>) {
 }
 
 /// SIGCHLD for `parent`, if it handles it: by default it is ignored.
-pub(crate) fn sigchld(parent: u32, child: u32, status: u32) {
-    processes().find(|p| p.pid == parent).unwrap().child_exit = (child, status);
+/// Whether the child is to be reaped now, as Linux does when the parent
+/// ignores SIGCHLD (SIG_IGN) or set SA_NOCLDWAIT: no wait4 will.
+pub(crate) fn sigchld(parent: u32, child: u32, status: u32) -> bool {
+    let p = processes().find(|p| p.pid == parent).unwrap();
+    p.child_exit = (child, status);
+    let action = *p.actions.get(SIGCHLD);
     send(parent, SIGCHLD, None);
+    action.handler == SIG_IGN || action.flags & SA_NOCLDWAIT as u64 != 0
 }
 
 /// A write's result: EPIPE (no reader left) also sends SIGPIPE to the

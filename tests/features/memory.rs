@@ -36,6 +36,35 @@ print(a - free(), z - a)";
     assert!(kib[0] < kib[1] / 4, "the heap grew {} KiB in three rounds", kib[0]);
 }
 
+/// Children of a parent ignoring SIGCHLD are reaped as they end (a
+/// daemon forking per request never waits): a thousand forks, again and
+/// again after a first round, leave the free memory (sysinfo's) where it
+/// was; a zombie kept each one's process. The parent knows its children
+/// have ended when a pipe they held reads EOF. Prints the KiB lost.
+#[test]
+fn children_of_a_parent_ignoring_sigchld_are_reaped() {
+    let script = "import os, signal
+signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+def free():
+    return os.sysconf('SC_AVPHYS_PAGES') * 4
+def forks(n):
+    r, w = os.pipe()
+    for _ in range(n):
+        if os.fork() == 0:
+            os._exit(0)
+    os.close(w)
+    os.read(r, 1)
+    os.close(r)
+forks(1000)
+a = free()
+for _ in range(3):
+    forks(1000)
+print(a - free())";
+    let out = vm(image(&reference("python")), &["python3", "-c", script]);
+    let kib: i64 = out.output.trim().parse().unwrap();
+    assert!(kib < 1024, "the kernel kept {kib} KiB for 3,000 ended children");
+}
+
 /// A process's pages and page tables are freed when it ends, wherever in
 /// the program's half they are: 200 children, each writing a page at the
 /// bottom of it (entry 0 of every upper table), on each side of a leaf

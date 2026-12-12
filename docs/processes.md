@@ -174,7 +174,11 @@ FPU state and no TLS pointer (the process's part, `proc::begin_new_exec`). An
 exited process stays a zombie for `wait4` (a pid, or any child for pid
 ≤ 0, and `WNOHANG`) or `waitid` (`P_PID` or `P_ALL`, and
 `WNOWAIT`, which leaves it there: asyncio's child watcher waits so before
-it reaps), and its children go to pid 1. When
+it reaps), but when its parent ignores SIGCHLD (`SIG_IGN`, or
+`SA_NOCLDWAIT`): then it is reaped at exit, as Linux does, so a daemon
+that forks per request and never waits keeps no zombies, and a `wait4`
+waits for the children left, then gives `ECHILD`. Its children go to
+pid 1. When
 pid 1 exits, the VM does, as a container does with its main process:
 with its exit code, or 128 + the signal that killed it, as a shell
 reports it. `setsid` returns the pid (there is one session), and process
@@ -268,7 +272,9 @@ stops a futex wait or a sleep as for SIGCHLD; with no handler, a signal
 whose default is to end the process ends it when one of its threads next
 runs, with that signal as its wait status (SIGKILL always does), but pid
 1, which Linux spares as a namespace's init (`signal::kills`; a fault
-ends it too, as any process with no handler for it). A signal the process ignores
+ends it too, as any process with no handler for it). Nothing stops a
+process: SIGSTOP, SIGTSTP, SIGTTIN, and SIGTTOU with no handler are
+ignored, logged as missing. A signal the process ignores
 is dropped when sent, but not one it blocks, whose handler may change
 before it is unblocked. `rt_sigtimedwait` takes a waiting signal of its
 set, or waits for one (EAGAIN at its timeout). A write with no reader left
