@@ -248,8 +248,8 @@ fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) {
     };
     let fp = top.wrapping_sub(FPSTATE_SIZE as u64) & !63;
     let sp = (fp.wrapping_sub(SIGFRAME_SIZE) & !15).wrapping_sub(8);
-    let uc = sp + 8;
-    let info = uc + UCONTEXT_SIZE;
+    let uc = sp.wrapping_add(8);
+    let info = uc.wrapping_add(UCONTEXT_SIZE);
     let mut words = [0u64; SIGFRAME_SIZE as usize / 8];
     words[0] = restorer;
     let ucontext = &mut words[1..];

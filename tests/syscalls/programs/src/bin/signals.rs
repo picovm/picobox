@@ -687,6 +687,23 @@ fn main() -> u64 {
     }
     guest::wait(pid);
     println!("a stack past the end: the parent goes on");
+    // One whose end wraps to 1,284: the frame's address arithmetic wraps
+    // too (the FPU state 836 bytes below, at 448, and the frame's 440
+    // below that put its sp at 2^64 - 8: a debug kernel's sp + 8
+    // overflowed; any top in 1,284..1,348 does, while XSAVE_SIZE is 832),
+    // the frame lands where nothing is mapped, and the process ends,
+    // SIGSEGV (Linux's would go to a SIGSEGV handler: none here). (Linux
+    // refuses a stack smaller than its frame, so not 1,284 bytes at 0.)
+    let pid = guest::fork();
+    if pid == 0 {
+        guest::sigaction(SIGSEGV, 0, 0);
+        if set(1284u64.wrapping_sub(65536), 0, 65536) != 0 {
+            guest::exit(1);
+        }
+        raise();
+        guest::exit(0);
+    }
+    println!("a stack that wraps to 1,284: killed by {}", guest::wait(pid) & 0x7f);
     // A forked child keeps it (Rust's and Go's stack-overflow handlers):
     // its handler runs on it.
     let pid = guest::fork();
