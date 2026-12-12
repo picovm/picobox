@@ -8,7 +8,8 @@
 
 use guest::errno::{EIO, ENOTTY, ENXIO};
 use guest::ioctl::{
-    TCGETS, TCSETS, TIOCGPTN, TIOCGWINSZ, TIOCPKT, TIOCSCTTY, TIOCSPTLCK, TIOCSWINSZ,
+    TCGETS, TCGETS2, TCSETS, TCSETS2, TIOCGPTN, TIOCGWINSZ, TIOCPKT, TIOCSCTTY, TIOCSPTLCK,
+    TIOCSWINSZ,
 };
 use guest::linux::*;
 use guest::{println, syscall3, syscall4, syscall6};
@@ -52,6 +53,7 @@ fn main() -> u64 {
     let mut tio =
         termios { c_iflag: 0, c_oflag: 0, c_cflag: 0, c_lflag: 0, c_line: 0, c_cc: [0; 19] };
     println!("a terminal: {}", ioctl(term, TCGETS, &raw mut tio as u64) == 0);
+    termios2s(term, &tio);
     let st = guest::stat(path, 0).unwrap();
     println!("a pts device: {}", st.st_rdev >> 8 == 136);
     let mut link = [0u8; 32];
@@ -174,4 +176,21 @@ fn main() -> u64 {
         -ioctl(null, TCGETS, &raw mut tio as u64) == ENOTTY as i64
     );
     0
+}
+
+/// termios2's calls (glibc's tcgetattr and tcsetattr, so isatty): its
+/// termios is TCGETS's, and what TCSETS2 sets TCGETS reads.
+fn termios2s(term: u64, tio: &termios) {
+    let mut tio2: termios2 = unsafe { core::mem::zeroed() };
+    println!("TCGETS2: {}", ioctl(term, TCGETS2, &raw mut tio2 as u64));
+    let same = (tio2.c_iflag, tio2.c_oflag, tio2.c_cflag, tio2.c_lflag, tio2.c_cc)
+        == (tio.c_iflag, tio.c_oflag, tio.c_cflag, tio.c_lflag, tio.c_cc);
+    println!("its termios TCGETS's: {same}, speeds {} {}", tio2.c_ispeed, tio2.c_ospeed);
+    let mut raw = tio2;
+    raw.c_lflag &= !ECHO;
+    println!("TCSETS2: {}", ioctl(term, TCSETS2, &raw const raw as u64));
+    let mut now: termios = unsafe { core::mem::zeroed() };
+    ioctl(term, TCGETS, &raw mut now as u64);
+    println!("echo off as TCGETS reads: {}", now.c_lflag & ECHO == 0);
+    ioctl(term, TCSETS2, &raw const tio2 as u64);
 }

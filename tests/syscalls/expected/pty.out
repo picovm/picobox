@@ -1,5 +1,9 @@
 exit 0
 a terminal: true
+TCGETS2: 0
+its termios TCGETS's: true, speeds 38400 38400
+TCSETS2: 0
+echo off as TCGETS reads: true
 a pts device: true
 its fd's link is its path: true
 its fd is that file: true

@@ -46,6 +46,10 @@ pub struct Pty {
     /// (ttyname compares them).
     ino: u64,
     termios: termios,
+    /// termios2's input and output speeds, which follow its termios
+    /// (TCGETS2, glibc's tcgetattr). TCSETS leaves them, where Linux's
+    /// sets them from c_cflag's baud bits.
+    speeds: [speed_t; 2],
     winsize: winsize,
     /// The foreground group, which ^C interrupts.
     pgrp: Option<u32>,
@@ -81,6 +85,7 @@ pub fn open_master() -> Result<PtyEnd> {
         n,
         ino: node.borrow().ino,
         termios: NEW_TERMIOS,
+        speeds: [38400; 2], // B38400's
         // 24x80, a console's, which `pbox exec -t`'s terminal keeps.
         winsize: winsize { ws_row: 24, ws_col: 80, ws_xpixel: 0, ws_ypixel: 0 },
         pgrp: None,
@@ -247,6 +252,9 @@ impl Pty {
 
 // ## The terminal ioctls
 
+/// Where termios2's speeds follow its termios.
+const SPEEDS_AT: u64 = core::mem::offset_of!(termios2, c_ispeed) as u64;
+
 /// The terminal ioctls, on either end (fd::ioctl has the others); others
 /// are logged and ENOTTY.
 pub fn ioctl(end: &PtyEnd, req: u32, arg: u64) -> Result<u64> {
@@ -254,6 +262,14 @@ pub fn ioctl(end: &PtyEnd, req: u32, arg: u64) -> Result<u64> {
     match req {
         TCGETS => uaccess::write_struct(arg, &p.termios)?,
         TCSETS | TCSETSW | TCSETSF => p.termios = uaccess::read_struct(arg)?,
+        TCGETS2 => {
+            uaccess::write_struct(arg, &p.termios)?;
+            uaccess::write_struct(arg + SPEEDS_AT, &p.speeds)?;
+        }
+        TCSETS2 | TCSETSW2 | TCSETSF2 => {
+            p.termios = uaccess::read_struct(arg)?;
+            p.speeds = uaccess::read_struct(arg + SPEEDS_AT)?;
+        }
         TIOCGWINSZ => uaccess::write_struct(arg, &p.winsize)?,
         // No SIGWINCH: no workload resizes a terminal once it runs.
         TIOCSWINSZ => p.winsize = uaccess::read_struct(arg)?,
