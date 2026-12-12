@@ -11,39 +11,17 @@ use kernook_image::{DEV_NULL, DEV_RANDOM, DEV_URANDOM, DEV_ZERO};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
-// The devices: /dev's files, which our layer over every image names
-// (`import::ours`).
-
-#[derive(Clone, Copy)]
-pub enum Dev {
-    Null,
-    /// Reads zeros.
-    Zero,
-    /// /dev/random and /dev/urandom: getrandom's bytes.
-    Random,
-}
-
-impl Dev {
-    /// A read: zeros, random bytes, or the end.
-    pub fn read(self, out: &mut [u8]) -> usize {
-        match self {
-            Dev::Zero => out.fill(0),
-            Dev::Random => crate::time::random(out),
-            Dev::Null => return 0,
-        }
-        out.len()
+/// A read of device `number` (its record's `off`), one of /dev's, which our
+/// layer over every image names (`import::ours`; an image's own devices
+/// aren't imported): zeros, random bytes, or the end.
+pub fn dev_read(number: u32, out: &mut [u8]) -> usize {
+    match number {
+        DEV_NULL => return 0,
+        DEV_ZERO => out.fill(0),
+        DEV_RANDOM | DEV_URANDOM => crate::time::random(out),
+        _ => unreachable!("device {number:#x}"),
     }
-
-    /// The device of number `number`, one of our layer's
-    /// (`import::ours`; an image's own devices aren't imported).
-    pub fn numbered(number: u32) -> Dev {
-        match number {
-            DEV_NULL => Dev::Null,
-            DEV_ZERO => Dev::Zero,
-            DEV_RANDOM | DEV_URANDOM => Dev::Random,
-            _ => unreachable!("device {number:#x}"),
-        }
-    }
+    out.len()
 }
 
 // /proc's files, which the kernel makes rather than the image holds,

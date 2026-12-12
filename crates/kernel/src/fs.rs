@@ -8,7 +8,7 @@
 //! memory, a fork of the VM copies it too.
 
 use crate::frame::{self, PAGE};
-use crate::pseudo::{self, Dev, ProcFile};
+use crate::pseudo::{self, ProcFile};
 use crate::{Global, Result, fd};
 use alloc::borrow::Cow;
 use alloc::boxed::Box;
@@ -67,7 +67,8 @@ pub enum Kind {
     /// Its target: an image symlink's borrowed from the metadata, not copied.
     Symlink(Cow<'static, [u8]>),
     Dir(Dir),
-    Dev(Dev),
+    /// A device: its number is its record's `off` (`pseudo::dev_read`).
+    Dev,
     /// A VMM channel's end (STDIN, STDOUT, or STDERR): fd 0's to 2's (`fd::init`).
     Channel(u32),
     /// A pipe's end.
@@ -465,7 +466,7 @@ fn from_image(ino: u32, dentry: u32, parent: Weak<RefCell<Inode>>) -> InodeRef {
         }
         S_IFDIR => Kind::Dir(Dir::default()),
         S_IFLNK => Kind::Symlink(meta.target(&dinode).into()),
-        S_IFCHR => Kind::Dev(Dev::numbered(dinode.off)),
+        S_IFCHR => Kind::Dev,
         _ => Kind::File(Pages { image_pages: dinode.size.div_ceil(PAGE), frames: Vec::new() }),
     };
     let kept = matches!(kind, Kind::Dir(_) | Kind::Proc(_));

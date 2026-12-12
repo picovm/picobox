@@ -6,7 +6,7 @@
 //! An open file's operations (`OpenFile`'s read_at, write, ready, waiting,
 //! room) each match once on its inode's `Kind`, and what each kind does is
 //! with its type: a regular file's `Inode` methods over its `Pages` in fs.rs,
-//! a device's `Dev` in pseudo.rs, a VMM channel's (fd 0 to 2) in vmm.rs, a
+//! a device's `dev_read` in pseudo.rs, a VMM channel's (fd 0 to 2) in vmm.rs, a
 //! pipe's `Ends` in pipe.rs, a socket's in socket.rs, an eventfd's in
 //! poll.rs.
 
@@ -63,7 +63,7 @@ impl OpenFile {
                 drop(inode); // fs::read borrows it
                 fs::read(&self.inode, off, out)
             }
-            Kind::Dev(dev) => dev.read(out),
+            Kind::Dev => pseudo::dev_read(inode.dinode.off, out),
             Kind::Channel(STDIN) => vmm::stdin_read(out),
             Kind::Channel(_) => 0, // stdout's or stderr's, reopened to read
             Kind::Pipe(ends) => ends.recv(out, nonblock, false, false)?.0,
@@ -91,7 +91,7 @@ impl OpenFile {
                 return Ok((fs::write(&self.inode, at, bytes)? as u64, at));
             }
             // Dropped: a device's write, and stdin's reopened to write (/proc/self/fd/0).
-            Kind::Dev(_) | Kind::Channel(STDIN) => bytes.len() as u64,
+            Kind::Dev | Kind::Channel(STDIN) => bytes.len() as u64,
             Kind::Channel(channel) => vmm::out(*channel, bytes) as u64,
             // SIGPIPE if no reader is left (a socket's is `socket::send_to`'s,
             // which may not want it).
@@ -271,7 +271,7 @@ pub fn lseek(fd: u64, off: u64, whence: u64) -> Result<u64> {
         Kind::Proc(ProcFile::Text(_)) if whence as u32 == SEEK_END => return Err(EINVAL),
         Kind::Proc(ProcFile::Text(_)) => 0,
         // As Linux's: at 0, whatever was asked (Python checks that it can).
-        Kind::Dev(_) => return Ok(0),
+        Kind::Dev => return Ok(0),
         _ => return Err(ESPIPE),
     };
     let base = match whence as u32 {

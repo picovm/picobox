@@ -130,8 +130,8 @@ falls back to serial without it), /dev's links into /proc/self/fd, and
 image's (`import::ours`, `images.md`), its /dev and /proc opaque, so an
 image's own names there are hidden, as docker's mounts hide them: boot
 names nothing. A device is an inode of type `S_IFCHR`, its number in
-`off` (stat's `st_rdev`), which `from_image` makes the kernel's device
-of that number; a file of /proc is an inode of the type Linux gives it
+`off` (stat's `st_rdev`), which `from_image` makes a device inode
+whose reads that number chooses (`pseudo::dev_read`); a file of /proc is an inode of the type Linux gives it
 whose `off` is a number from `PROC_FILES` up, past any offset metadata
 holds, which `from_image` makes the kernel's file of that number
 (`ProcFile::numbered`), its `off` then 0. Boot only reads /proc's and
@@ -151,7 +151,7 @@ copied by `fork`) `fd.rs`. An open file's operations (`OpenFile`'s
 reading, writing, readiness, `FIONREAD`'s count, room for a write) each
 match once on its inode's kind, and call that kind's own code, beside its
 type: a regular file's `Inode` methods over its `Pages` in `fs.rs`, a
-device's `Dev` in `pseudo.rs`, a VMM channel's (fd 0 to 2's,
+device's `dev_read` in `pseudo.rs`, a VMM channel's (fd 0 to 2's,
 `Kind::Channel`) in `vmm.rs`, a pipe's `Ends` in `pipe.rs`, a socket's in
 `socket.rs`, an eventfd's `EventFd` in `poll.rs`; what a kind can't do
 fails as Linux's (a directory's read, /proc's too, and an open to write
