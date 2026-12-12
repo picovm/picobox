@@ -2,7 +2,8 @@
 
 What Worldline is, how it differs from what exists, and the ideas that
 make it work. Each part has its own document, below; the README has how
-to use it; the rest is left for later.
+to use it; the rest is left for later; `use-cases.md` has what it is for
+beyond benchmarks, and the direction.
 
 ## The problem
 
