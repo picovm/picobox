@@ -230,6 +230,32 @@ fn main() -> u64 {
         "sendfile: {sent} {:?} to offset {off}",
         core::str::from_utf8(&buf[..n.max(0) as usize])
     );
+    // A splice into a full pipe waits until its reader makes room: a child
+    // fills it (without waiting, then waiting again) and splices 5 bytes
+    // more, while this reads it all after a sleep.
+    let (r, w) = guest::pipe(O_NONBLOCK);
+    if guest::fork() == 0 {
+        guest::close(r);
+        while guest::write(w, &[0u8; 4096]) > 0 {}
+        guest::syscall3(__NR_fcntl, w, F_SETFL as u64, 0);
+        let mut off = 0u64;
+        guest::exit(guest::syscall6(__NR_splice, file, &raw mut off as u64, w, 0, 5, 0) as u64);
+    }
+    guest::close(w);
+    guest::syscall3(__NR_fcntl, r, F_SETFL as u64, 0);
+    let ten_ms = [0u64, 10_000_000];
+    guest::syscall6(__NR_nanosleep, ten_ms.as_ptr() as u64, 0, 0, 0, 0, 0);
+    let (mut total, mut chunk) = (0, [0u8; 4096]);
+    loop {
+        let n = guest::read(r, &mut chunk);
+        if n <= 0 {
+            break;
+        }
+        total += n;
+    }
+    let status = guest::wait(-1);
+    println!("splice into a full pipe: read {total}, the splice {}", status >> 8);
+    guest::close(r);
     // copy_file_range (coreutils' cp tries it first), fchmodat2 (glibc's
     // fchmodat tries it first), and settings that answer as Linux's do:
     // prctl's.

@@ -17,17 +17,21 @@ result is written into its registers, past the `syscall`, and it goes on
 from there; a poll or a sleep that timed out retries once more without
 waiting, so a poll reports what is ready by then, and select empties its
 sets). So there are no kernel threads and one kernel stack
-serves all. Which blocked threads are worth retrying comes from an event
-count, bumped whenever a pipe or an eventfd is written, a pipe is closed,
-a thread or process exits, a socket becomes ready, a connection waits
-to be accepted, or a signal is sent; but a thread that said what it waits
-on retries only when one of those things changes (the wake mask,
-`Thread::waits`: a bit per object its syscall found not ready, a pipe,
-an eventfd, a host channel, hashed by `sched::key`, which a change of the
-object names too, `sched::notify_key`; a notify without a key, as an
-exit's, wakes every blocked thread). A wait with a deadline that found
-nothing not ready, a sleep, has the one bit no object has, so it wakes
-only at its deadline, for a signal, or for a notify without a key. Waits with a timeout end when virtual time
+serves all. Which blocked threads are worth retrying comes from the wake
+mask (`Thread::waits`): a bit per object its syscall found not ready, a
+pipe, an eventfd, a host channel, hashed by `sched::key`, which a change
+of the object names too (`sched::notify_key`: a pipe or an eventfd
+written or read, a socket ready); a change no object is named for
+(`sched::notify`: a pipe closed, a thread or process exiting, a
+connection waiting to be accepted, a signal sent) names every key. A
+thread whose syscall found nothing it names not ready (`wait4`,
+`accept`, `pause`) waits on every key, so any change wakes it; a wait
+with a deadline that found nothing not ready, a sleep, has the one bit
+no object has, so it wakes only at its deadline, for a signal, or for a
+notify without a key. Woken (a blocked `Run`'s `woken`: by a change it
+waits on, a switch to it, or its deadline), it retries. Every notify
+also moves an event count, which only says whether anything happened:
+a yield's (below), an epoll edge's (`files.md`). Waits with a timeout end when virtual time
 reaches it (a retried wait keeps its first deadline); the scheduler keeps
 the soonest deadline as each wait starts (`wait_as`), and looks at the
 threads only once it has passed, not after every syscall; then it keeps
@@ -62,8 +66,8 @@ asks for, is `EINVAL` and logged as missing. A new thread
 own, which no program has, is logged as missing). A thread (`Thread`) holds what is its own: its tid, registers, signal mask
 and pending signals, alternate stack, and where it
 is (`Run`), which the scheduler and everything that wakes a thread match
-on: ready; blocked at a syscall to retry once the event count moves (or
-at once, once switched to or past its deadline), with the deadline its
+on: ready; blocked at a syscall to retry once woken (by a change it
+waits on, once switched to, or past its deadline), with the deadline its
 retries keep (a sleep is such a wait, with only a deadline); parked,
 woken only by name, with its syscall's result (`sched::unpark`): a futex
 wait by a wake of its futex, its deadline, or a signal, a vfork parent

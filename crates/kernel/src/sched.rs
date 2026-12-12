@@ -14,20 +14,20 @@ use linux_raw_sys::general::*;
 
 /// Where a thread is: what the scheduler, and whatever wakes a thread,
 /// match on.
-// A tag of its own: without it the compiler hides the variant in
-// Blocked's `since` (40 bytes, not 48), and decoding that in each of the
-// scheduler's matches cost fork 0.3% of its guest instructions.
+// A tag of its own: without it the compiler hides the variant in a
+// field's spare values (32 bytes, not 40), and decoding that in each of
+// the scheduler's matches cost fork 0.3% of its guest instructions.
 #[derive(Clone, Copy, PartialEq)]
 #[repr(u8)]
 pub(crate) enum Run {
     /// Running, or ready to.
     Ready,
-    /// Its frame is at a syscall that blocked, to run again once the event
-    /// count has moved past `since` (none: at once, as when switched to or
-    /// its deadline passed). A retried wait keeps its first `deadline`.
+    /// Its frame is at a syscall that blocked, to run again once `woken`:
+    /// by a `notify_key` of what it waits on, a switch to it, or its
+    /// deadline passing. A retried wait keeps its first `deadline`.
     /// `restarts`: a handler with SA_RESTART runs it again, as a read; a
     /// wait for an event or a time (`wait_until`'s) ends, EINTR.
-    Blocked { since: Option<u64>, deadline: Option<u64>, restarts: bool },
+    Blocked { woken: bool, deadline: Option<u64>, restarts: bool },
     /// Its frame at a syscall woken only by `unpark`, which writes its
     /// result: a futex wait's by a wake of it, its deadline (ETIMEDOUT), or
     /// a signal; a vfork parent's by its child's exec or exit.
@@ -52,17 +52,14 @@ pub(crate) enum Key {
 }
 
 impl Thread {
-    /// Whether it can run, `events` being the event count now.
-    fn runnable(&self, events: u64) -> bool {
+    /// Whether it can run.
+    fn runnable(&self) -> bool {
         // A signal it doesn't block ends any wait but a vfork parent's;
         // signal::act_on then ends the syscall, EINTR, or restarts it.
         let signal = self.pending & !self.sigmask != 0;
         match self.run {
             Run::Ready => true,
-            // One that said what it waits on is woken by its keys alone.
-            Run::Blocked { since, .. } => {
-                signal || since.is_none_or(|s| self.waits == 0 && s < events)
-            }
+            Run::Blocked { woken, .. } => signal || woken,
             Run::Parked { on, .. } => signal && !matches!(on, On::Vfork { .. }),
             Run::Exited => false,
         }
@@ -88,13 +85,14 @@ pub fn notify() {
 
 /// The objects of `keys` changed (a pipe written or read, an eventfd
 /// written, a host channel ready): the blocked threads waiting on one of
-/// them look again, and those that said nothing of what they wait on.
+/// them look again (those that said nothing of what they wait on wait on
+/// every key: `block`).
 pub fn notify_key(keys: u64) {
     let tasks = TASKS.get();
     tasks.events += 1;
     for t in tasks.threads.iter_mut().filter(|t| t.waits & keys != 0) {
-        if let Run::Blocked { since, .. } = &mut t.run {
-            *since = None;
+        if let Run::Blocked { woken, .. } = &mut t.run {
+            *woken = true;
         }
     }
 }
@@ -116,7 +114,8 @@ pub fn waits_on(key: u64) {
     cur().waits |= key;
 }
 
-/// The event count: a blocked thread retries once it has moved.
+/// The event count, moved by every `notify_key`: whether anything
+/// happened (a yield's, an epoll edge's).
 pub fn event_count() -> u64 {
     TASKS.get().events
 }
@@ -124,11 +123,14 @@ pub fn event_count() -> u64 {
 /// The current thread's syscall must wait; it runs again later.
 pub fn block(frame: &mut TrapFrame) {
     frame.restart_syscall();
-    let since = Some(TASKS.get().events);
-    match &mut cur().run {
-        Run::Blocked { since: s, .. } => *s = since,
+    let t = cur();
+    // It found nothing it names not ready (a wait4, an accept, a pause):
+    // any change may be its.
+    t.waits = if t.waits == 0 { u64::MAX } else { t.waits };
+    match &mut t.run {
+        Run::Blocked { woken, .. } => *woken = false,
         Run::Parked { .. } => {} // until unparked
-        run => *run = Run::Blocked { since, deadline: None, restarts: true },
+        run => *run = Run::Blocked { woken: false, deadline: None, restarts: true },
     }
 }
 
@@ -153,7 +155,7 @@ pub fn wait_until(deadline: Option<u64>) -> Result<()> {
     if deadline.is_some() && t.waits == 0 {
         t.waits = TIME_ONLY;
     }
-    wait_as(Run::Blocked { since: None, deadline, restarts: false });
+    wait_as(Run::Blocked { woken: false, deadline, restarts: false });
     Err(BLOCK)
 }
 
@@ -179,7 +181,7 @@ fn time_out(i: usize, frame: &mut TrapFrame) {
         }
         // A `wait_until`'s: it runs again, its deadline past (a poll reports
         // what is ready by now, select also emptying its sets).
-        Run::Blocked { since, deadline: Some(when), .. } if *when <= now => *since = None,
+        Run::Blocked { woken, deadline: Some(when), .. } if *when <= now => *woken = true,
         _ => {}
     }
 }
@@ -205,24 +207,24 @@ pub fn reschedule(frame: &mut TrapFrame) {
     expire(frame);
     let events_before = tasks.events;
     let yielded = core::mem::take(&mut tasks.yielded);
-    if cur().runnable(events_before) && !yielded {
+    if cur().runnable() && !yielded {
         tasks.syscalls += 1;
         if tasks.syscalls < SLICE {
             return;
         }
         tasks.syscalls = 0;
-        if let Some(i) = next_runnable(events_before) {
+        if let Some(i) = next_runnable() {
             switch(frame, i);
         }
         return;
     }
     let next = loop {
-        if let Some(i) = next_runnable(tasks.events) {
+        if let Some(i) = next_runnable() {
             break i;
         }
         // This thread goes on if it can (woken by a ready socket, say), but
         // one that yielded only once something has happened since.
-        if cur().runnable(tasks.events) && !(yielded && tasks.events == events_before) {
+        if cur().runnable() && !(yielded && tasks.events == events_before) {
             break tasks.current;
         }
         if let Some(i) = idle(yielded, frame) {
@@ -262,11 +264,11 @@ fn expire(frame: &mut TrapFrame) {
 pub static SCANNED: Global<u64> = Global::new(0);
 
 /// The next thread after the current one, round robin, that can run.
-fn next_runnable(events: u64) -> Option<usize> {
+fn next_runnable() -> Option<usize> {
     let tasks = TASKS.get();
     let n = tasks.threads.len();
     let mut others = (1..n).map(|i| (tasks.current + i) % n);
-    others.find(|&i| tasks.threads[i].runnable(events))
+    others.find(|&i| tasks.threads[i].runnable())
 }
 
 /// No thread can run: wait for the host sockets programs wait on, up to the
@@ -328,8 +330,8 @@ fn switch(frame: &mut TrapFrame, next: usize) {
         *frame = t.frame.clone();
     }
     // Switched to at a syscall that blocked: it runs it again.
-    if let Run::Blocked { since, .. } = &mut tasks.threads[next].run {
-        *since = None;
+    if let Run::Blocked { woken, .. } = &mut tasks.threads[next].run {
+        *woken = true;
     }
     let tid = tasks.threads[next].tid;
     tasks.threads.retain(Thread::live);

@@ -195,7 +195,7 @@ pub fn deliver(frame: &mut TrapFrame) {
     // Linux checks again before it gives EINTR (a child's exit both ends
     // wait4 and sends SIGCHLD); blocking again, it gets the signal then
     // (one whose deadline passed, a sleep, returns 0 first).
-    if ready == 0 || matches!(t.run, Run::Blocked { since: None, .. }) {
+    if ready == 0 || matches!(t.run, Run::Blocked { woken: true, .. }) {
         return;
     }
     let sig = ready.trailing_zeros() + 1;

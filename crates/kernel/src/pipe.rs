@@ -253,10 +253,16 @@ impl Stream {
     }
 
     /// How much a write may put in now (no limit with no reader left: it
-    /// fails, EPIPE).
+    /// fails, EPIPE); less than `PIPE_BUF` is waited on (a poll's writable,
+    /// a splice's room).
     pub fn room(&self) -> usize {
         let room = |p: &Pipe| if p.no_reader() { usize::MAX } else { CAPACITY - p.buf.len() };
-        self.tx.as_ref().map_or(0, |p| room(&p.borrow()))
+        let Some(tx) = &self.tx else { return 0 };
+        let room = room(&tx.borrow());
+        if room < PIPE_BUF {
+            sched::waits_on(key(tx));
+        }
+        room
     }
 
     /// Whether what this writes to has no reader left: poll's POLLERR, by
@@ -276,11 +282,7 @@ impl Stream {
             }
             ready
         });
-        let write = self.room() >= PIPE_BUF; // or no reader left: EPIPE
-        if !write && let Some(tx) = &self.tx {
-            sched::waits_on(key(tx));
-        }
-        (read, write)
+        (read, self.room() >= PIPE_BUF) // or no reader left: EPIPE
     }
 }
 
