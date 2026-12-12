@@ -287,7 +287,10 @@ VMM before the checks that are now `decode`, rewritten in the new format, with a
 which the host's `calls.rs`'s `found_by_fuzzing` replays on stable in the unit
 tier; abi's unit tests round-trip every operation through `encode` and
 `decode` and refuse each field out of its range, and `lib.rs`'s release every short run of 2 MiB pages around
-RAM's ends, and no part of a page. A request only a taken-over kernel sends harms only its
+RAM's ends, and no part of a page. Kani proves what `decode` samples
+for every request up to 64 bytes, op by op, and the round trip within
+small bounds (`kernook-abi/src/proofs.rs`, `#[cfg(kani)]`; a one-time
+result, rerun on the cutoff). A request only a taken-over kernel sends harms only its
 own guest: a CONNECT_STATUS on a datagram channel `connect`s the host's
 UDP socket, which then takes datagrams from that peer alone (the kernel
 connects a datagram socket in the guest and never sends it). What its
