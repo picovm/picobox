@@ -221,17 +221,19 @@ page the first time the guest touches it.
 ## Virtual memory (`mm.rs`, `paging.rs`)
 
 A process's address space (`Mm`) is its page table plus a sorted
-`Vec` of VMAs: a range, its protection, and optionally a file and offset
-(for `mmap` of a file), shared by its threads and by a vfork child; the
-last process to let go of it frees it, off its page tables first
+`Vec` of VMAs: a range, its protection, and what it maps (`Map`):
+anonymous memory, or a file at an offset, privately or shared, one enum
+so that a mapping's flags can't disagree. The address space is shared
+by its threads and by a vfork child; the last process to let go of it
+frees it, off its page tables first
 (`proc::end_process`). A range's VMAs are found by binary search
 (`overlapping`), and an unmap drains them from the list in place. Mappings of a file map its pages, as
 Linux's page cache does: a `MAP_SHARED` mapping maps them writable, in
 any process and across `fork`, so the mappings, `read`, and `write` see
 each other at once (mvnd's client and its daemon meet in a shared file;
 Go's linker writes its output so); one of a file open only to read
-can't be made writable, at `mmap` or by `mprotect` (`EACCES`, the VMA's
-`may_write`). Shared anonymous memory is such a
+can't be made writable, at `mmap` or by `mprotect` (`EACCES`, a shared
+`Map`'s `may_write`). Shared anonymous memory is such a
 file too, one no directory holds (as Linux's shmem; `/dev/zero
 (deleted)` in `/proc/self/maps`), so a process and its forks share it
 (Python's `mmap.mmap(-1, n)` before `os.fork`); its pages are RAM's, as every file's new
@@ -255,8 +257,9 @@ fault-around's beside it):
   file).
 
 A private mapping of a file unchanged when it was mapped keeps the
-file's first page in the image and its count there (`FileMap`), so its
-faults find each page by arithmetic, without the file's inode, and
+file's first page in the image and its count there (a private `Map`'s
+`extent`), so its faults find each page by arithmetic, without the
+file's inode, and
 keep finding the image's pages if the file changes later (a known difference from Linux).
 
 A fault the handler refuses is the program's SIGSEGV (`processes.md`),

@@ -204,12 +204,11 @@ fn load_elf(elf: &Elf, dyn_base: impl FnOnce(u64) -> u64) -> Loaded {
         if ph.p_filesz > 0 {
             file_end = (addr + ph.p_filesz).next_multiple_of(frame::PAGE);
             let offset = ph.p_offset - (addr - start);
-            let file = mm::FileMap::new(elf.inode.clone(), offset, false);
-            mm::map_fixed(start, file_end, prot, Some(file));
+            mm::map_fixed(start, file_end, prot, mm::Map::private(elf.inode.clone(), offset));
         }
         let end = (addr + ph.p_memsz).next_multiple_of(frame::PAGE);
         if end > file_end {
-            mm::map_fixed(file_end, end, prot, None);
+            mm::map_fixed(file_end, end, prot, mm::Map::Anon);
         }
         // .bss starting mid-page: the rest of that page is zeros, not what
         // follows in the file; in a read-only segment, as on Linux (whose

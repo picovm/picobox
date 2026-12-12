@@ -34,40 +34,41 @@ struct Vma {
     start: u64,
     end: u64,
     prot: u32,
-    /// MAP_SHARED, of a file: it maps the file's own frames (`fs::Pages`),
-    /// writable, as every shared mapping of the file does, in any process,
-    /// so they and read() and write() see one another at once.
-    shared: bool,
-    /// False for a shared mapping of a file open only to read: it can't
-    /// be made writable, at mmap or by mprotect (Linux: EACCES).
-    may_write: bool,
-    file: Option<FileMap>,
+    map: Map,
 }
 
-/// A file mapping.
+/// What a VMA maps: a file through its inode, at `offset` in it.
 #[derive(Clone)]
-pub struct FileMap {
-    pub inode: InodeRef,
-    /// Where the mapping's start is in the file.
-    pub offset: u64,
-    /// A private mapping of a file unchanged when it was made: the file's
-    /// first page in the image and how many it has there, so that a fault
-    /// finds its page by arithmetic, borrowing no inode. It keeps them if
-    /// the file changes later. 0 pages: through the inode.
-    first_page: u32,
-    image_pages: u32,
+pub enum Map {
+    /// Zeroed pages of its own.
+    Anon,
+    /// MAP_PRIVATE of a file. `extent`: if the file was unchanged when it
+    /// was mapped, its first page in the image and how many it has there,
+    /// so that a fault finds its page by arithmetic, borrowing no inode.
+    /// It keeps them if the file changes later. 0 pages:
+    /// through the inode.
+    Private { inode: InodeRef, offset: u64, extent: (u32, u32) },
+    /// MAP_SHARED: it maps the file's own frames (`fs::Pages`), writable,
+    /// as every shared mapping of the file does, in any process, so they
+    /// and read() and write() see one another at once. `may_write` false
+    /// for a file open only to read: it can't be made writable, at mmap or
+    /// by mprotect (Linux: EACCES).
+    Shared { inode: InodeRef, offset: u64, may_write: bool },
 }
 
-impl FileMap {
-    pub fn new(inode: InodeRef, offset: u64, shared: bool) -> FileMap {
-        // A shared mapping sees the file's copy once it is changed.
-        let (first_page, image_pages) = if shared { (0, 0) } else { inode.borrow().image_extent() };
-        FileMap { inode, offset, first_page, image_pages }
+impl Map {
+    pub fn private(inode: InodeRef, offset: u64) -> Map {
+        let extent = inode.borrow().image_extent();
+        Map::Private { inode, offset, extent }
+    }
+
+    fn is_shared(&self) -> bool {
+        matches!(self, Map::Shared { .. })
     }
 }
 
-// As small as before the extent: a fork, a split, and an insert copy VMAs.
-const _: () = assert!(size_of::<Vma>() == 48);
+// A fork, a split, and an insert copy VMAs.
+const _: () = assert!(size_of::<Vma>() == 56);
 
 /// An address space, shared by a process's threads and by processes made
 /// with CLONE_VM (vfork, posix_spawn): each process holds a `MmRef`,
@@ -118,7 +119,7 @@ pub fn fork() -> MmRef {
         brk: cur.brk,
     };
     for v in &cur.vmas {
-        paging::share_pages(cur.pml4, new.pml4, v.start, v.end, v.shared);
+        paging::share_pages(cur.pml4, new.pml4, v.start, v.end, v.map.is_shared());
     }
     cur.activate(); // flush the TLB of the pages made read-only
     Rc::new(Global::new(new))
@@ -128,7 +129,7 @@ pub fn fork() -> MmRef {
 /// freed, unless another process still uses it (a vfork parent).
 pub fn new_space(exe: Rc<crate::fs::Program>, argv: Rc<Vec<Vec<u8>>>) {
     let (start, end) = (STACK_TOP - STACK_SIZE, STACK_TOP);
-    let stack = Vma { start, end, prot: RW, shared: false, may_write: true, file: None };
+    let stack = Vma { start, end, prot: RW, map: Map::Anon };
     let pml4 = paging::new_page_table();
     let new = Mm { pml4, exe, argv, vmas: vec![stack], start_brk: 0, brk: 0 };
     new.activate();
@@ -139,22 +140,22 @@ pub fn exe() -> Rc<crate::fs::Program> {
     mm().exe.clone()
 }
 
-fn insert(start: u64, end: u64, prot: u32, shared: bool, may_write: bool, file: Option<FileMap>) {
+fn insert(start: u64, end: u64, prot: u32, map: Map) {
     let vmas = &mut mm().vmas;
     let i = vmas.partition_point(|v| v.start < start);
     // Merge with an adjacent anonymous VMA of the same protection, as Linux
     // does, so the list (walked by find_gap on every mmap) doesn't grow with
     // each malloc'd block. Not the stack, just above the mmap area: glibc
     // looks for it in /proc/self/maps.
-    let anonymous = file.is_none();
-    let alike = |v: &Vma| anonymous && v.file.is_none() && v.prot == prot && v.end != STACK_TOP;
+    let anon = |map: &Map| matches!(map, Map::Anon);
+    let alike = |v: &Vma| anon(&map) && anon(&v.map) && v.prot == prot && v.end != STACK_TOP;
     let below = i > 0 && vmas[i - 1].end == start && alike(&vmas[i - 1]);
     let above = vmas.get(i).is_some_and(|v| v.start == end && alike(v));
     match (below, above) {
         (true, true) => vmas[i - 1].end = vmas.remove(i).end,
         (true, false) => vmas[i - 1].end = end,
         (false, true) => vmas[i].start = start,
-        (false, false) => vmas.insert(i, Vma { start, end, prot, shared, may_write, file }),
+        (false, false) => vmas.insert(i, Vma { start, end, prot, map }),
     }
 }
 
@@ -164,9 +165,10 @@ fn split(start: u64, end: u64) {
     for addr in [start, end] {
         let i = vmas.partition_point(|v| v.end <= addr);
         if vmas.get(i).is_some_and(|v| v.start < addr) {
-            let v = &vmas[i];
-            let file = v.file.clone().map(|f| FileMap { offset: f.offset + addr - v.start, ..f });
-            let tail = Vma { start: addr, file, ..v.clone() };
+            let mut tail = Vma { start: addr, ..vmas[i].clone() };
+            if let Map::Private { offset, .. } | Map::Shared { offset, .. } = &mut tail.map {
+                *offset += addr - vmas[i].start;
+            }
             vmas[i].end = addr;
             vmas.insert(i + 1, tail);
         }
@@ -345,7 +347,7 @@ pub fn write_with_len(bytes: &[u8], buf: u64, len: u64) -> Result<()> {
 /// mapped: its frame's physical address (a shared futex's key).
 pub fn shared_phys(addr: u64) -> Option<u64> {
     let mm = mm();
-    vma_at(&mm.vmas, addr).filter(|v| v.shared)?;
+    vma_at(&mm.vmas, addr).filter(|v| v.map.is_shared())?;
     paging::translate(mm.pml4, addr & !(PAGE - 1)).map(|frame| frame + addr % PAGE)
 }
 
@@ -368,7 +370,7 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
         if !write {
             return false;
         }
-        if !v.shared && frame::held_elsewhere(frame) {
+        if !v.map.is_shared() && frame::held_elsewhere(frame) {
             let copy = frame::alloc_to_overwrite();
             frame::bytes(copy).copy_from_slice(frame::bytes(frame));
             paging::set_entry(e, page, copy, v.prot);
@@ -381,15 +383,14 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
         }
         frame::put(frame);
     }
-    if let Some(f) = &v.file
-        && f.image_pages > 0
+    if let Map::Private { offset, extent: (first_page, image_pages), .. } = v.map
+        && image_pages > 0
     {
         let image = |index| {
-            (index < f.image_pages as u64)
-                .then(|| frame::ram() + (f.first_page as u64 + index) * PAGE)
+            (index < image_pages as u64).then(|| frame::ram() + (first_page as u64 + index) * PAGE)
         };
-        match image((f.offset + page - v.start) / PAGE) {
-            Some(_) if !write => map_around(leaf, page, v, f.offset, image),
+        match image((offset + page - v.start) / PAGE) {
+            Some(_) if !write => map_around(leaf, page, v, offset, image),
             src => {
                 let frame = frame::alloc();
                 if let Some(src) = src {
@@ -400,14 +401,14 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
         }
         return true;
     }
-    if let Some(f) = &v.file {
-        let mut inode = f.inode.borrow_mut();
-        let at = f.offset + page - v.start;
+    if let Map::Private { inode, offset, .. } | Map::Shared { inode, offset, .. } = &v.map {
+        let mut inode = inode.borrow_mut();
+        let at = offset + page - v.start;
         // A shared mapping maps the file's own pages, but a read of one in
         // the image (a lower file's, never written) maps it read-only, as a
         // private one does: a write then copies the file up (I1), as a read
         // past a lower file's end does (SIGBUS on Linux).
-        if v.shared && (write || !inode.page(at / PAGE).is_some_and(frame::in_image)) {
+        if v.map.is_shared() && (write || !inode.page(at / PAGE).is_some_and(frame::in_image)) {
             let frame = inode.page_for_write(at / PAGE).unwrap_or_else(|| frame::out_of_memory());
             frame::get(frame);
             paging::set_entry(e, page, frame, v.prot);
@@ -423,7 +424,7 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
         // lower file up (above). LMbench's lat_pagefault reads a shared
         // mapping.
         if !write {
-            map_around(leaf, page, v, f.offset, inode.pages());
+            map_around(leaf, page, v, *offset, inode.pages());
         }
         return true;
     }
@@ -539,18 +540,20 @@ pub fn mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -> Re
     }
     let len = page_end(0, len).map_err(|_| ENOMEM)?; // longer than there is room
     let shared = flags & MAP_SHARED != 0;
-    let (inode, may_write) = match flags & MAP_ANONYMOUS {
-        0 => crate::file::mappable(fd).map(|(inode, write)| (Some(inode), write || !shared))?,
+    let file = match flags & MAP_ANONYMOUS {
+        0 => Some(crate::file::mappable(fd)?),
         // Shared anonymous memory is a file of its own that no directory
         // holds, as Linux's shmem, so fork shares its pages as any shared
         // file mapping's (Python's mmap.mmap(-1, n), then os.fork).
-        _ if shared => (Some(new_inode(S_IFREG | 0o600, Kind::File(Pages::Frames(vec![])))), true),
-        _ => (None, true),
+        _ if shared => Some((new_inode(S_IFREG | 0o600, Kind::File(Pages::Frames(vec![]))), true)),
+        _ => None,
     };
-    if !may_write && prot as u32 & PROT_WRITE != 0 {
-        return Err(EACCES);
-    }
-    let file = inode.map(|inode| FileMap::new(inode, off, shared));
+    let map = match file {
+        Some((_, false)) if shared && prot as u32 & PROT_WRITE != 0 => return Err(EACCES),
+        Some((inode, may_write)) if shared => Map::Shared { inode, offset: off, may_write },
+        Some((inode, _)) => Map::private(inode, off),
+        None => Map::Anon,
+    };
     let start = if flags & MAP_FIXED == 0 {
         find_gap(len)? // `addr` is only a hint, and not taken
     } else {
@@ -558,7 +561,7 @@ pub fn mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -> Re
         unmap(addr, end);
         addr
     };
-    insert(start, start + len, prot as u32, shared, may_write, file);
+    insert(start, start + len, prot as u32, map);
     Ok(start)
 }
 
@@ -588,7 +591,7 @@ pub fn madvise(addr: u64, len: u64, advice: u64) -> Result<u64> {
         return Ok(0);
     }
     let mm = mm();
-    for v in mm.vmas[overlapping(&mm.vmas, addr, end)].iter().filter(|v| !v.shared) {
+    for v in mm.vmas[overlapping(&mm.vmas, addr, end)].iter().filter(|v| !v.map.is_shared()) {
         let (start, end) = (v.start.max(addr), v.end.min(end));
         paging::unmap(mm.pml4, start, end, &mut |_, frame| frame::put(frame));
     }
@@ -601,17 +604,19 @@ pub fn maps() -> Vec<u8> {
     for v in &mm().vmas {
         let bit = |b: u32, c: char| if v.prot & b != 0 { c } else { '-' };
         let (r, w, x) = (bit(PROT_READ, 'r'), bit(PROT_WRITE, 'w'), bit(PROT_EXEC, 'x'));
-        let (off, ino, path) = match &v.file {
-            // Shared anonymous memory's file has no name in the tree (it was never
-            // named), and Linux names it so.
-            Some(f) if !crate::fs::has_name(&f.inode) => {
-                (f.offset, f.inode.borrow().ino, b"/dev/zero (deleted)".to_vec())
+        let (off, ino, path) = match &v.map {
+            Map::Anon if v.end == STACK_TOP => (0, 0, b"[stack]".to_vec()),
+            Map::Anon => (0, 0, Vec::new()),
+            // A file with no name in the tree is shared anonymous memory's
+            // (never named), and Linux names it so.
+            Map::Private { inode, offset, .. } | Map::Shared { inode, offset, .. } => {
+                let named = crate::fs::has_name(inode);
+                let path =
+                    if named { crate::fs::path_of(inode) } else { b"/dev/zero (deleted)".to_vec() };
+                (*offset, inode.borrow().ino, path)
             }
-            Some(f) => (f.offset, f.inode.borrow().ino, crate::fs::path_of(&f.inode)),
-            None if v.end == STACK_TOP => (0, 0, b"[stack]".to_vec()),
-            None => (0, 0, Vec::new()),
         };
-        let s = if v.shared { 's' } else { 'p' };
+        let s = if v.map.is_shared() { 's' } else { 'p' };
         let (start, end) = (v.start, v.end);
         let line = alloc::format!("{start:x}-{end:x} {r}{w}{x}{s} {off:08x} 00:00 {ino} ");
         out.extend(line.bytes().chain(path).chain(*b"\n"));
@@ -677,7 +682,7 @@ pub fn mremap(old: u64, old_len: u64, new_len: u64, flags: u64) -> Result<u64> {
     let mut v = mm.vmas.remove(i);
     paging::move_pages(mm.pml4, old, old_end, new, &|frame| page_prot(&v, frame));
     (v.start, v.end) = (new, new + new_len);
-    insert(v.start, v.end, v.prot, v.shared, v.may_write, v.file);
+    insert(v.start, v.end, v.prot, v.map);
     Ok(new)
 }
 
@@ -685,7 +690,8 @@ pub fn mprotect(addr: u64, len: u64, prot: u64) -> Result<u64> {
     let end = page_end(addr, len)?;
     let mm = mm();
     let vmas = &mm.vmas[overlapping(&mm.vmas, addr, end)];
-    if prot as u32 & PROT_WRITE != 0 && vmas.iter().any(|v| !v.may_write) {
+    let read_only = |v: &Vma| matches!(v.map, Map::Shared { may_write: false, .. });
+    if prot as u32 & PROT_WRITE != 0 && vmas.iter().any(read_only) {
         return Err(EACCES);
     }
     split(addr, end);
@@ -701,7 +707,7 @@ pub fn mprotect(addr: u64, len: u64, prot: u64) -> Result<u64> {
 /// read-only, so a write copies it first, unless the mapping is shared;
 /// one of the image's always (a shared mapping's write copies its file up).
 fn page_prot(v: &Vma, frame: u64) -> u32 {
-    let read_only = frame::in_image(frame) || (!v.shared && frame::held_elsewhere(frame));
+    let read_only = frame::in_image(frame) || (!v.map.is_shared() && frame::held_elsewhere(frame));
     if read_only { v.prot & !PROT_WRITE } else { v.prot }
 }
 
@@ -712,9 +718,9 @@ fn is_free(start: u64, end: u64) -> bool {
 }
 
 /// Map [start, end) from a file, or zeroed (the ELF loader).
-pub fn map_fixed(start: u64, end: u64, prot: u32, file: Option<FileMap>) {
+pub fn map_fixed(start: u64, end: u64, prot: u32, map: Map) {
     unmap(start, end);
-    insert(start, end, prot, false, true, file);
+    insert(start, end, prot, map);
 }
 
 /// The brk heap starts at `end`, after the program.
@@ -732,7 +738,7 @@ pub fn brk(addr: u64) -> Result<u64> {
         && (new <= old || is_free(old, new))
     {
         if new > old {
-            insert(old, new, RW, false, true, None);
+            insert(old, new, RW, Map::Anon);
         } else {
             unmap(new, old);
         }
