@@ -100,6 +100,9 @@ pub(crate) enum Key {
     Epoll(u64),
     /// A host channel, by its number.
     Channel(u32),
+    /// A file's record locks, by its inode number (fd.rs's `Lock`): an
+    /// F_SETLKW waits on it until a lock is let go.
+    Locks(u64),
 }
 
 /// A thread in a list of `Sched.waiters`, while it waits (blocked or
@@ -237,6 +240,7 @@ fn bucket(key: Key) -> usize {
         Key::Futex(FutexKey::Private { pid, addr }) => addr ^ pid as u64,
         Key::Vfork { child: id } | Key::Channel(id) => id as u64,
         Key::Object(number) | Key::PipeRoom(number) | Key::Epoll(number) => number,
+        Key::Locks(ino) => ino,
     }) as usize
 }
 

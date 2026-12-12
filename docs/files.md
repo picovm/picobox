@@ -366,7 +366,9 @@ process's lock on a file of the tree holds while it has the file open
 (checked as a lock is asked for, so a close or an exit needs no
 bookkeeping), `F_GETLK` names the holder's type and pid (`wineserver -k`
 signals it; a second wineserver's `F_SETLK` is `EAGAIN` and it doesn't
-start), and `F_SETLKW` waits until an exit or a signal (a known difference from Linux).
+start), and `F_SETLKW` waits on the file's locks (`sched::Key::Locks`)
+until one is let go: an unlock wakes its waiters, and so does a close
+or an exit's (`Fd`'s `Drop`) (a known difference from Linux).
 Some answers are fixed: `flock` and open file descriptions' locks
 (`F_OFD_*`) always succeed (one environment, few contenders;
 `F_OFD_GETLK`, which no traced program asks, is unsupported), but a

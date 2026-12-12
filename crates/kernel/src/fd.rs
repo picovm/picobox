@@ -5,6 +5,7 @@
 use crate::file::{FileRef, OpenFile, Target, open_file};
 use crate::fs::{self, InodeRef};
 use crate::proc::{self, State, files};
+use crate::sched::{self, Key};
 use crate::{BLOCK, Global, Result, mm};
 use alloc::vec::Vec;
 use kernook_abi::*;
@@ -21,6 +22,18 @@ const SOCK_IOC_TYPE: u32 = 0x89;
 struct Fd {
     file: FileRef,
     cloexec: bool,
+}
+
+/// A close, or an exit's, may let a record lock go (`held`): the file's
+/// F_SETLKW waiters look again.
+impl Drop for Fd {
+    fn drop(&mut self) {
+        if !LOCKS.get().is_empty()
+            && let Some(inode) = self.file.borrow().inode()
+        {
+            sched::wake(Key::Locks(inode.borrow().ino));
+        }
+    }
 }
 
 /// A process's fd table, cwd, root, and umask (Linux's files and fs),
@@ -279,8 +292,8 @@ fn held(lock: &Lock) -> bool {
 /// F_GETLK, F_SETLK, and F_SETLKW: `wineserver -k` signals the pid that
 /// F_GETLK finds holding its server's lock, and a second server, whose
 /// F_SETLK fails, doesn't start. Another process's lock in the way makes
-/// F_SETLKW wait for any change (its exit wakes it). A file not of the
-/// tree is never locked.
+/// F_SETLKW wait until a lock on the file is let go, by an unlock, a
+/// close, or an exit. A file not of the tree is never locked.
 fn record_lock(f: &OpenFile, cmd: u32, arg: u64) -> Result<u64> {
     let mut asked: flock = mm::read_struct(arg)?;
     let l_type = asked.l_type as u32;
@@ -299,12 +312,18 @@ fn record_lock(f: &OpenFile, cmd: u32, arg: u64) -> Result<u64> {
             asked.l_pid = found.map_or(asked.l_pid, |l| l.pid as i32);
             mm::write_struct(arg, &asked).map(|_| 0)
         }
-        (F_SETLKW, Some(_)) if l_type != F_UNLCK => Err(BLOCK),
+        (F_SETLKW, Some(lock)) if l_type != F_UNLCK => {
+            sched::wait_on(Key::Locks(lock.ino));
+            Err(BLOCK)
+        }
         (_, Some(_)) if l_type != F_UNLCK => Err(EAGAIN),
         _ => {
             locks.retain(|l| Some(l.ino) != ino || l.pid != pid);
-            if let Some(ino) = ino.filter(|_| l_type != F_UNLCK) {
-                locks.push(Lock { ino, pid, write });
+            if let Some(ino) = ino {
+                if l_type != F_UNLCK {
+                    locks.push(Lock { ino, pid, write });
+                }
+                sched::wake(Key::Locks(ino)); // one let go, or made a read lock
             }
             Ok(0)
         }

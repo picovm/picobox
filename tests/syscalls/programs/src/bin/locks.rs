@@ -2,7 +2,8 @@
 //! server holds a write lock on its lock file; `wineserver -k` asks
 //! F_GETLK who holds it and signals that pid, and a second server's
 //! F_SETLK fails, so it doesn't start beside the first. A lock is the
-//! holder's until it closes the file and exits; F_SETLKW waits for that.
+//! holder's until it unlocks, closes the file, or exits; F_SETLKW waits
+//! for that.
 
 #![no_std]
 #![no_main]
@@ -58,24 +59,44 @@ fn main() -> u64 {
     }
     guest::wait(-1);
     // Closed, the server's locks are gone: another process takes one, and
-    // the server's F_SETLKW waits until that one closes its file.
+    // the server's F_SETLKW waits until it lets go.
     guest::close(fd);
-    let (r, w) = guest::pipe(0);
+    for release in ["unlock", "close", "exit"] {
+        waits_for(release);
+    }
+    0
+}
+
+/// Another process takes the lock and lets it go by `release`: unlocking
+/// or closing its file (and then living on until told), or exiting with
+/// it open. The server's F_SETLKW returns only then.
+fn waits_for(release: &str) {
+    let (taken, taken_w) = guest::pipe(0);
+    let (done, done_w) = guest::pipe(0);
     let child = guest::fork();
     if child == 0 {
         let fd = open();
-        println!("after the close: {}", lock(fd, F_SETLK, F_WRLCK, 0, 1));
-        guest::write(w, b"x");
+        lock(fd, F_SETLK, F_WRLCK, 0, 1);
+        guest::write(taken_w, b"x");
         let ten_ms = [0u64, 10_000_000];
         syscall3(__NR_nanosleep, ten_ms.as_ptr() as u64, 0, 0);
-        guest::close(fd);
+        match release {
+            "unlock" => drop(lock(fd, F_SETLK, F_UNLCK, 0, 1)),
+            "close" => drop(guest::close(fd)),
+            _ => guest::exit(0),
+        }
+        guest::read(done, &mut [0u8; 1]);
         guest::exit(0);
     }
-    guest::read(r, &mut [0u8; 1]);
+    guest::read(taken, &mut [0u8; 1]);
     let fd = open();
     let (_, pid) = holder(fd, 0, 1);
-    println!("held by the child: {}", pid as i64 == child);
-    println!("F_SETLKW once it closes: {}", lock(fd, F_SETLKW, F_WRLCK, 0, 1));
+    println!("{release}: held by the child {}", pid as i64 == child);
+    println!("{release}: F_SETLKW once it lets go: {}", lock(fd, F_SETLKW, F_WRLCK, 0, 1));
+    guest::close(fd);
+    guest::write(done_w, b"x");
     guest::wait(child);
-    0
+    for end in [taken, taken_w, done, done_w] {
+        guest::close(end);
+    }
 }
