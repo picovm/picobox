@@ -383,7 +383,11 @@ pub fn gc(
         }
         Ok(fs::symlink_metadata(path)?.modified()? > young_since)
     };
-    let (mut gone, mut locks) = (Vec::new(), Vec::new());
+    // The names first: a gc stopped part way leaves no name whose files went.
+    if !dry_run && !images.is_empty() {
+        write_names(data, &names)?;
+    }
+    let mut gone = Vec::new();
     // Another build's kernel goes: a VM keeps its mapping, a process its
     // open file, and a checkpoint maps the reader's own kernel. So does
     // its step cache (a build of it at once writes within `GRACE`).
@@ -396,29 +400,29 @@ pub fn gc(
     };
     for root in roots {
         if let Some(entries) = if_there(fs::read_dir(root))? {
-            sweep(entries, &dirs, &keeps, &mut gone, &mut locks)?;
+            sweep(entries, &dirs, &keeps, dry_run, &mut gone)?;
         }
     }
     // Environments' and snapshots' files whose servers have gone.
     if images.is_empty() {
-        gone.extend(crate::env::gone(data)?.into_iter().map(|path| (path, 0)));
-    }
-    if dry_run {
-        return Ok(gone);
-    }
-    // The names first: a gc stopped part way leaves no name whose files went.
-    if !images.is_empty() {
-        write_names(data, &names)?;
-    }
-    for (path, _) in &gone {
-        let removed = if path.is_dir() { fs::remove_dir_all(path) } else { fs::remove_file(path) };
-        match removed {
-            // A record or socket its server removed since, as it stopped.
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            removed => removed?,
+        for path in crate::env::gone(data)? {
+            if !dry_run {
+                remove(&path)?;
+            }
+            gone.push((path, 0));
         }
     }
     Ok(gone)
+}
+
+/// Remove the file or directory `path`, if it is still there (a record or
+/// socket its server removed since, as it stopped).
+fn remove(path: &Path) -> io::Result<()> {
+    let removed = if path.is_dir() { fs::remove_dir_all(path) } else { fs::remove_file(path) };
+    match removed {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        removed => removed,
+    }
 }
 
 /// The files `names` reach: each manifest, its metadata, its layers as
@@ -448,27 +452,31 @@ fn reached(
 
 /// Into `gone`, with its size on disk, each of `entries` that isn't one of
 /// `dirs` (which it sweeps in turn), one `keeps` says stays, or a file whose lock
-/// another holds (a layer's blob, while it is converted: `layer`); into
-/// `locks`, each one's lock, held until it is removed.
+/// another holds (a layer's blob, while it is converted: `layer`), each
+/// removed unless `dry_run`, its lock held until then, so a gc of more
+/// files than its fd limit never holds more than one.
 fn sweep(
     entries: fs::ReadDir,
     dirs: &[PathBuf],
     keeps: &dyn Fn(&Path) -> io::Result<bool>,
+    dry_run: bool,
     gone: &mut Vec<(PathBuf, u64)>,
-    locks: &mut Vec<File>,
 ) -> io::Result<()> {
     for entry in entries {
         let path = entry?.path();
         if dirs.contains(&path) {
-            sweep(fs::read_dir(&path)?, dirs, keeps, gone, locks)?;
+            sweep(fs::read_dir(&path)?, dirs, keeps, dry_run, gone)?;
         } else if !keeps(&path)? {
             let lock = File::open(&path)?;
             match lock.try_lock() {
-                Ok(()) => locks.push(lock),
+                Ok(()) => {}
                 Err(fs::TryLockError::WouldBlock) => continue,
                 Err(fs::TryLockError::Error(e)) => return Err(e),
             }
             gone.push((path.clone(), disk_size(&path)?));
+            if !dry_run {
+                remove(&path)?;
+            }
         }
     }
     Ok(())
@@ -578,6 +586,37 @@ mod tests {
         })
         .unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"stalled");
+        fs::remove_dir_all(&data).unwrap();
+    }
+
+    /// A gc of more files than this process may have open at once (old
+    /// writes left by killed pulls, say) removes them all: in a process of
+    /// its own, the test binary again, its fd limit 64.
+    #[test]
+    fn gc_of_more_files_than_fds() {
+        const ALONE: &str = "PBOX_TEST_FEW_FDS";
+        if std::env::var_os(ALONE).is_none() {
+            let test = "store::tests::gc_of_more_files_than_fds";
+            let mut alone = std::process::Command::new(std::env::current_exe().unwrap());
+            let ran = alone.args(["--exact", test]).env(ALONE, "1").output().unwrap();
+            let said = String::from_utf8_lossy(&ran.stdout);
+            assert!(ran.status.success() && said.contains("1 passed"), "{said}");
+            return;
+        }
+        let few = libc::rlimit { rlim_cur: 64, rlim_max: 64 };
+        // SAFETY: the kernel reads `few`.
+        assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &few) }, 0);
+        let data = std::env::temp_dir().join(format!("pbox-few-fds-{}", process::id()));
+        fs::create_dir_all(data.join("oci/blobs/sha256")).unwrap();
+        ours(&data).unwrap();
+        let left: Vec<PathBuf> = (0..200).map(|n| blob(&data, &format!("{n}.tmp1-{n}"))).collect();
+        for file in &left {
+            fs::write(file, b"").unwrap();
+            aged(file);
+        }
+        let gone = gc(&data, &[], false, false).unwrap();
+        assert_eq!(gone.len(), left.len());
+        assert!(left.iter().all(|file| !file.exists()));
         fs::remove_dir_all(&data).unwrap();
     }
 
