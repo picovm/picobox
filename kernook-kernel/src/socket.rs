@@ -92,8 +92,8 @@ pub type SocketRef = Rc<RefCell<Socket>>;
 const TYPE_MASK: u32 = 0xf;
 
 impl Socket {
-    fn new(ty: u32, family: u32, state: State) -> Socket {
-        let ino = crate::file::object_ino();
+    /// A socket numbered `ino` (`file::object_ino`'s).
+    fn new(ty: u32, family: u32, state: State, ino: u64) -> Socket {
         Socket { ty, family, local: None, state, options: BTreeMap::new(), ino }
     }
 
@@ -124,8 +124,9 @@ pub fn socket(domain: u64, type_and_flags: u64, protocol: u64) -> Result<u64> {
     let own = if ty == SOCK_STREAM { IPPROTO_TCP } else { IPPROTO_UDP } as u64;
     let icmp = if family == AF_INET6 { IPPROTO_ICMPV6 as u64 } else { IPPROTO_ICMP as u64 };
     let ping = ty == SOCK_DGRAM && protocol == icmp;
-    let mut s = Socket::new(ty, family, State::Unconnected);
-    s.state = match (family, ty) {
+    // Its number first, which a host socket's state takes.
+    let ino = crate::file::object_ino();
+    let state = match (family, ty) {
         // A Unix socket stays in the guest; a stream is all programs needed.
         (AF_UNIX, SOCK_STREAM) => State::Unconnected,
         (AF_UNIX, SOCK_DGRAM) => {
@@ -135,7 +136,7 @@ pub fn socket(domain: u64, type_and_flags: u64, protocol: u64) -> Result<u64> {
         (AF_INET | AF_INET6, SOCK_STREAM | SOCK_DGRAM)
             if protocol == 0 || protocol == own || ping =>
         {
-            State::Host(Outbound::new(ty, ping, s.ino))
+            State::Host(Outbound::new(ty, ping, ino))
         }
         (AF_NETLINK, SOCK_RAW | SOCK_DGRAM) if protocol as u32 == NETLINK_ROUTE => {
             let pipe = Pipe::socket(true);
@@ -156,7 +157,7 @@ pub fn socket(domain: u64, type_and_flags: u64, protocol: u64) -> Result<u64> {
             return Err(missing!(e, "socket({family}, {ty}, {protocol})"));
         }
     };
-    install(Rc::new(RefCell::new(s)), flags)
+    install(Rc::new(RefCell::new(Socket::new(ty, family, state, ino))), flags)
 }
 
 /// Two connected Unix sockets: SOCK_STREAM (node uses them for its
@@ -263,7 +264,7 @@ pub fn accept4(fd: u64, addr: u64, addr_len: u64, flags: u64) -> Result<u64> {
                 _ => peer,
             };
             let state = State::Host(Outbound::Connected(channel, peer));
-            let mut conn = Socket::new(s.ty, s.family, state);
+            let mut conn = Socket::new(s.ty, s.family, state, crate::file::object_ino());
             conn.local = s.local.clone();
             Rc::new(RefCell::new(conn))
         }
@@ -787,7 +788,7 @@ fn connect_inside(
     let server_ends = PipeEnd::open(Some(&to_server), Some(&to_client));
     let client_address = s.local.clone().unwrap_or(Addr::Unnamed);
     let server_state = State::Connected { ends: server_ends, peer: client_address };
-    let mut server = Socket::new(s.ty, s.family, server_state);
+    let mut server = Socket::new(s.ty, s.family, server_state, crate::file::object_ino());
     server.local = l.local.clone();
     queue.push_back(Rc::new(RefCell::new(server)));
     *connections += 1;
@@ -804,7 +805,8 @@ fn pair(ty: u32) -> [Socket; 2] {
     let (a, b) = (Pipe::socket(seqpacket), Pipe::socket(seqpacket));
     [(&a, &b), (&b, &a)].map(|(rx, tx)| {
         let ends = PipeEnd::open(Some(rx), Some(tx));
-        Socket::new(ty, AF_UNIX, State::Connected { ends, peer: Addr::Unnamed })
+        let state = State::Connected { ends, peer: Addr::Unnamed };
+        Socket::new(ty, AF_UNIX, state, crate::file::object_ino())
     })
 }
 
