@@ -1,7 +1,10 @@
 //! What the tests share, and the benchmarks take their images and the repo's root
-//! from: the images (containers.json, pulled and mapped as `nook run`
-//! does), and running a VM in-process with a host that feeds it input and
-//! keeps its output (`Captured`).
+//! from: the images (commands.json's and apps.json's, pulled and mapped as
+//! `nook run` does), running a VM in-process with a host that feeds it
+//! input and keeps its output (`Captured`), and running a tier's cases
+//! (`cases`).
+
+pub mod cases;
 
 use host::journal::{self, Header, Record, Replay};
 use host::store::EARLIEST;
@@ -14,14 +17,12 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-/// containers.json: for each image, its pinned reference and the cases.
-pub fn spec() -> Value {
-    serde_json::from_str(include_str!("../containers.json")).unwrap()
-}
-
-/// An image's pinned reference, by its name in containers.json.
+/// An image's pinned reference, by its name in commands.json or apps.json.
 pub fn reference(name: &str) -> String {
-    spec()[name]["image"].as_str().unwrap().into()
+    let tiers = [include_str!("../commands/commands.json"), include_str!("../apps/apps.json")];
+    let mut image =
+        tiers.iter().map(|t| serde_json::from_str::<Value>(t).unwrap()[name]["image"].clone());
+    image.find_map(|i| i.as_str().map(String::from)).unwrap_or_else(|| panic!("no image {name}"))
 }
 
 /// The repository.
@@ -207,7 +208,7 @@ pub const PINNED_CPUID: &str = "\
     0x80000008.0: 3027 0 0 0\n\
     xcr0: 0x7\n";
 
-/// A guest program of tests/guest/src/bin (files, threads, ...): its path.
+/// A test program of tests/syscalls/programs/src/bin (files, threads, ...): its path.
 /// build.rs builds them, for the bare-metal target.
 pub fn guest(name: &str) -> PathBuf {
     PathBuf::from(env!("KERNOOK_GUEST")).join(name)
@@ -262,9 +263,4 @@ pub fn layer_of(name: &str, files: &[(&str, Content)]) -> Mmap {
 /// An image of one layer of `files` (`layer_of`).
 pub fn image_of(name: &str, files: &[(&str, Content)]) -> Vec<Mmap> {
     vec![layer_of(name, files)]
-}
-
-/// A program in tests/e2e/scripts/ (one too long for a line: a case's stdin).
-pub fn script(name: &str) -> String {
-    std::fs::read_to_string(root().join("tests/e2e/scripts").join(name)).unwrap()
 }

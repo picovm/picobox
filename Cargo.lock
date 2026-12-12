@@ -268,13 +268,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "kernook-guest-tests"
-version = "0.1.0"
-dependencies = [
- "linux-raw-sys",
-]
-
-[[package]]
 name = "kernook-host"
 version = "0.1.0"
 dependencies = [
@@ -301,6 +294,13 @@ dependencies = [
  "kernook-abi",
  "kernook-image",
  "linked_list_allocator",
+ "linux-raw-sys",
+]
+
+[[package]]
+name = "kernook-syscall-programs"
+version = "0.1.0"
+dependencies = [
  "linux-raw-sys",
 ]
 

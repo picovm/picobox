@@ -3,45 +3,50 @@ name = "kernook-tests"
 version.workspace = true
 edition.workspace = true
 
-# The system's tests beyond the unit tests, by tier (test.sh runs each):
-# repo/, the repository's own checks (docs, size); vm/, in the VM: our test
-# programs (guest/) against the host, real images' files and runs, live
-# environments, forks, and memory; e2e/, the commands of containers.json's
-# cases (long programs in e2e/scripts/) and the network through real servers. src/ is what they share, and what
-# the benchmark harness takes its images and the repo's root from; build.rs builds the
-# guest programs.
+# The system's tests beyond the unit tests, in tiers (test.sh runs each):
+# syscalls/, our test programs (syscalls/programs) in the VM against the
+# host; commands/, base images' commands; apps/, applications (a case
+# each, with its expected output: commands.json, apps.json, their scripts/);
+# features/, nook's own (images' files and layers, live environments,
+# forks, memory, the network); repo/, the repository's checks (docs,
+# size). src/ is what they share, and what the benchmark harness takes its images and the
+# repo's root from; build.rs builds the test programs.
 [lib]
 path = "src/lib.rs"
 test = false
 doctest = false
 
 [[test]]
-name = "programs"
-path = "vm/programs.rs"
+name = "syscalls"
+path = "syscalls/syscalls.rs"
+
+[[test]]
+name = "commands"
+path = "commands/commands.rs"
+
+[[test]]
+name = "apps"
+path = "apps/apps.rs"
 
 [[test]]
 name = "images"
-path = "vm/images.rs"
-
-[[test]]
-name = "cases"
-path = "e2e/cases.rs"
-
-[[test]]
-name = "network"
-path = "e2e/network.rs"
+path = "features/images.rs"
 
 [[test]]
 name = "environment"
-path = "vm/environment.rs"
+path = "features/environment.rs"
 
 [[test]]
 name = "fork"
-path = "vm/fork.rs"
+path = "features/fork.rs"
 
 [[test]]
 name = "memory"
-path = "vm/memory.rs"
+path = "features/memory.rs"
+
+[[test]]
+name = "network"
+path = "features/network.rs"
 
 [[test]]
 name = "docs"

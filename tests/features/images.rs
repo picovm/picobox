@@ -1,4 +1,4 @@
-//! Real images in the VM, beyond containers.json's cases: busybox's files
+//! Real images in the VM, beyond the tiers' cases: busybox's files
 //! and links, layers merged in the kernel, two runs the same, the streams
 //! apart, the CPU glibc sees, and the store keeping a pinned digest.
 

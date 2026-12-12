@@ -17,7 +17,7 @@ fn nook(args: &[&str]) -> String {
 /// An image, pinned as the tests pin it.
 fn pinned(name: &str) -> String {
     let spec: serde_json::Value =
-        serde_json::from_str(include_str!("../../../tests/containers.json")).unwrap();
+        serde_json::from_str(include_str!("../../../tests/commands/commands.json")).unwrap();
     spec[name]["image"].as_str().unwrap().into()
 }
 

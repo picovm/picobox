@@ -51,7 +51,8 @@ nook run --entrypoint /usr/lib/chromium/chromium selenium/standalone-chromium --
 ```
 
 Each change is checked on the images and commands in
-[`tests/containers.json`](tests/containers.json), each with the output docker gives.
+[`tests/commands/commands.json`](tests/commands/commands.json) and
+[`tests/apps/apps.json`](tests/apps/apps.json), each with the output docker gives.
 
 ### The same every time
 
@@ -193,7 +194,7 @@ the related work.
 | `crates/abi` | the memory map, the register's requests, and how an internet address reads, shared by VMM and kernel | ~90 |
 | `crates/image` | our layer format and the merge of layers, written on the host, mapped privately one after another into each VM's disk | ~450 |
 | `crates/host` | the host's side but for the VMM: images, journals, live environments, and the `nook` command over them | ~1,800 |
-| `tests/` | testing it, by tier (`./test.sh unit\|vm\|e2e`): in the VM, test programs (`tests/guest`) against the host, real images' files and runs, live environments, branches, memory; end to end, real images' commands (`containers.json`) with their expected output, and the network; the docs' and the core's size checks | ~3,700 |
+| `tests/` | testing it, by tier (`./test.sh <tier>`): syscalls (test programs, `tests/syscalls/programs`, in the VM against the host), commands of base images and applications (`tests/commands`, `tests/apps`: each case with its expected output), nook's features (images' files and layers, live environments, branches, memory, the network), and the docs' and the core's size checks | ~3,700 |
 
 Lines of code are neither blank nor comments, as `tests/repo/size.rs` counts
 them. `./test.sh` runs everything that must pass before a push, and
