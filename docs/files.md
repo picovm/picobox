@@ -463,6 +463,17 @@ branch whose first commit is that trait, with the format bump the
 if it loses, only the kernel's layer and the trait (if it measures)
 stay.
 
+**One path walk** (the design reviewer, 2026-11-12; not built): a walk
+returning the directory, the last name, its place (or where it would
+go), and the node if any, used by every caller that resolves a path, the
+place handed on so no name is searched twice (O_CREAT of a new file
+walks twice and searches four times today; unlink and rename likewise),
+and a final symlink followed in one place, not three. A plain lookup
+must pay nothing for it. Judged on pip install, tar -x, rm -rf, and git
+checkout. With it: naming a file done in one place (the map, the
+directory's link count, its mtime), and the fd and path pairs of fstat,
+fchmod, and fchown one body each.
+
 Considered and not taken (so not proposed again without a new reason):
 
 - **Holders found by a sweep, not counted** (no counts or handle; unlink

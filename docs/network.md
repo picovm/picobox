@@ -184,3 +184,29 @@ on fails with it, an EPOLLET reader that had left bytes unread hears of
 it; a datagram socket's channel is dialed again at its next send, so a
 resolver's retry gets through), and a replay never opens them (the
 journal has what their calls brought).
+
+## Design notes (decided, not built)
+
+**A host socket's readiness as a count, not a bit** (7c;
+the design review, 2026-11-12). The VMM reports per channel `arrived`,
+the bytes ever arrived (what RECV gave plus the host's FIONREAD), in
+every RECV and WAIT answer; the kernel keeps it and `taken`. Readable is
+arrived > taken (or an end or error, both one-way); an edge is arrived
+past what an epoll interest last saw; WAIT waits for arrived past what
+the kernel knows (the VMM by SO_RCVLOWAT, which Linux's poll honors for
+TCP). A pipe already is this. It replaces the EDGE bit and its
+per-channel host epoll, the dry read's notifies, and asking about
+sockets the kernel knows have bytes. To settle: UDP (count datagrams),
+and FIONREAD's cost per RECV on a real download. First test: the
+undrained edge-triggered reader.
+
+**Considered, waiting on a measurement:** a ring pair between guest and
+VMM, as io_uring's (2026-11-12). A ring written
+while the guest runs is an input replay can't place, so completions
+would be read only at a synchronous call, and it reopens design.md's one
+port and synchronous calls. Its trigger: the profiler's time mode on
+real network tasks showing VM exits a large share of wall time; then
+first a batched call, and rings only if that isn't enough. Before both,
+the program's buffer written directly by the VMM (saving the copy from
+the call buffer, about 20 to 30 kernel lines), taken if the same profile
+shows that copy a real share of a real download.

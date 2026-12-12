@@ -144,3 +144,19 @@ name and blobs. A pull names its manifest under the same lock, and only
 once all it names is here, else it fetches again: a layer it found here
 may have been removed since. A journal of a run on an image whose blobs
 are gone replays only once the image is pulled again.
+
+## Design notes (decided, not built)
+
+**The store, leaner** (2026-11-06). First, a few lines:
+a new version's conversion deletes the older versions' files once no
+other worktree uses them (they are regenerable and have no reader; until
+then the user deletes them). Then, just before the next format bump,
+which today rewrites every layer: a layer's data apart from its index.
+The data is keyed by digest and a data version of its own, its layout a
+function of the tar alone (every regular file with bytes, in tar order,
+each from a page boundary); the index is keyed by digest and the
+format's version, rebuilt from the kept OCI blob's headers (gzip isn't
+seekable, so a rebuild reads the whole layer: it saves the write, not
+the read). An empty data file is skipped when mapping. Smaller, with it:
+`docker save | nook load` taking the stream; our name index as one line
+a name.
