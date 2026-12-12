@@ -1049,7 +1049,7 @@ macro_rules! same_as_host {
     )*};
 }
 
-same_as_host!(bounds busy sender scmmax killmany childinfo wakeop regs faultctx bigwrite files locks paths tls writes mmap sharedmap fork exec threads clone3 avx select signals unix badptr ignored bitset spin procpid waitmask maskretry pipehup pty netlink ifconf msgtrunc reused fpe int3 deepdirs sigthread reparented sigshared backlog procstat meminfo ptyecho anyaddr groups splicekeeps pidwrap);
+same_as_host!(bounds busy sender scmmax killmany childinfo wakeop regs faultctx bigwrite files locks paths tls writes mmap sharedmap fork exec threads clone3 avx select signals unix badptr ignored bitset spin procpid waitmask maskretry pipehup pty netlink ifconf msgtrunc reused fpe int3 deepdirs sigthread reparented sigshared backlog procstat meminfo ptyecho anyaddr groups splicekeeps pidwrap sigscan);
 
 /// inotify.rs, against fixed text, not the host's: an inotify fd, never
 /// ready, whose watches are refused as if out of them (ENOSPC, which the

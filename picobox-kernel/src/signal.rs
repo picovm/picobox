@@ -422,7 +422,8 @@ pub fn sigaltstack(new: u64, old: u64) -> Result<u64> {
 pub fn deliver(regs: &mut Regs) {
     // A loop: a thread killed (`act_on`'s true), the next one runs and its
     // own signal is looked at here, not in a call inside `killed` (a
-    // thousand killed so ran the debug kernel's stack out: killmany.rs).
+    // thousand killed so ran the debug kernel's stack out: killmany.rs);
+    // a signal that does nothing, the same thread's next (sigscan.rs).
     loop {
         let t = current();
         t.reset_waits(); // `syscall_done` did, but for a thread that ran again
@@ -459,7 +460,8 @@ pub fn fault(sig: u32, code: u32, addr: u64, regs: &mut Regs) {
 /// process if that is the default. `code` and `addr` are its siginfo's
 /// si_code and third word: a fault's si_addr, or a sent signal's sender
 /// (si_pid and si_uid, `Sender`) with `take`'s SI_USER or SI_TKILL. True
-/// if it killed the thread: the next one runs, its signal the caller's.
+/// if the caller looks again: it killed the thread (the next one runs,
+/// its signal the caller's), or the signal is one that does nothing.
 fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) -> bool {
     let t = current();
     let Action { handler, flags, restorer, mask } = *process().signals.actions.get(sig);
@@ -467,10 +469,13 @@ fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) -> bool {
         return killed(regs, sig);
     }
     if handler == SIG_DFL || handler == SIG_IGN {
-        // SIG_DFL (one that does nothing) or SIG_IGN; a wait's mask goes,
-        // and a futex wait runs again (`futex`).
-        unmask();
-        return false;
+        // SIG_DFL (one that does nothing) or SIG_IGN: the next one is
+        // looked at, in the same mask, as Linux's get_signal goes on; with
+        // none, a wait's mask goes, and a futex wait runs again (`futex`).
+        if t.pending() & !t.signals.mask == 0 {
+            unmask();
+        }
+        return true;
     }
     // Blocked in a syscall that would run again: Linux ends it, EINTR,
     // unless the handler asks it restarted (SA_RESTART) and it restarts: a

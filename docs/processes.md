@@ -387,7 +387,10 @@ ends it too, as any process with no handler for it). Nothing stops a
 process: SIGSTOP, SIGTSTP, SIGTTIN, and SIGTTOU with no handler are
 ignored, logged as missing. A signal the process ignores
 is dropped when sent, but not one it blocks, whose handler may change
-before it is unblocked. `rt_sigtimedwait` takes a waiting signal of its
+before it is unblocked; unblocked, it is dropped and the next one
+waiting is taken at once, in the same mask, as Linux's `get_signal`
+goes on (`sigscan.rs`); a wait's mask (`rt_sigsuspend`'s) goes back
+only once none is left. `rt_sigtimedwait` takes a waiting signal of its
 set, or waits for one (EAGAIN at its timeout). A write with no reader left
 sends SIGPIPE to the writer (`files.md`).
 
