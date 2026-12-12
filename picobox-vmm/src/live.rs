@@ -462,7 +462,7 @@ fn socket(family: i32, ty: i32, protocol: i32) -> Result<OwnedFd, i64> {
 
 /// TCP_NODELAY, set on every stream the host makes, as nearly every
 /// program sets it (curl, Go, Node, asyncio, gRPC), whose own setsockopt
-/// never reaches the host's socket (a known difference from Linux): with Nagle on, a request
+/// never reaches the host's socket: with Nagle on, a request
 /// written in two pieces waited 40 ms for the first's delayed ACK.
 const NODELAY: (i32, i32) = (libc::IPPROTO_TCP, libc::TCP_NODELAY);
 

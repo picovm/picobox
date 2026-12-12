@@ -48,7 +48,7 @@ pub(crate) struct ProcessSignals {
     /// takes it.
     pub(crate) pending: u64,
     /// Who sent each signal pending on just one of its threads (`Sender`);
-    /// a signal to the process names no sender. It is kept
+    /// a signal to the process names no sender, unlike Linux. It is kept
     /// here, not in `Thread`, which must stay small (task.rs), so when two
     /// threads have one signal pending from two senders, both show the last.
     pub(crate) thread_from: [Sender; 64] = [0; 64],
@@ -234,7 +234,7 @@ impl Thread {
 /// kill: a signal for a process (pid > 0), the caller's group (0), or group
 /// -pid; every process (-1) is logged as missing. Signal 0 only checks that
 /// the target exists (a zombie still counts, as a process); a signal past
-/// 64 is EINVAL once a target is found (a known difference from Linux).
+/// 64 is EINVAL once a target is found (Linux's checks the signal first).
 pub fn kill(pid: u64, sig: u64) -> Result<u64> {
     match pid as i32 {
         pid @ 1.. => {
@@ -269,7 +269,7 @@ pub fn tkill(tid: u64, sig: u64) -> Result<u64> {
 }
 
 /// Send `sig` to process `pid`, or only to its thread `tid`, from `from`
-/// (`thread`; a signal to the process keeps no sender: a known difference from Linux).
+/// (`thread`; a signal to the process keeps no sender).
 /// It is dropped if unblocked and ignored (explicitly or by default), or,
 /// for pid 1, if unblocked, left at its default, and fatal by default
 /// (`is_killed_by_default`).

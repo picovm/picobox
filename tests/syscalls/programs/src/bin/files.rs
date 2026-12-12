@@ -578,7 +578,7 @@ fn main() -> u64 {
     // stdout is a pipe (natively the test's own), its link pipe:[N].
     let mut st: stat = unsafe { core::mem::zeroed() };
     guest::syscall3(__NR_fstat, 1, &raw mut st as u64, 0);
-    // In the VM a socket, the VMM's channel.
+    // In the VM a socket, the VMM's channel (a pipe under Docker).
     let mut link = [0u8; 64];
     let link = fd_link(1, &mut link);
     let link = link.starts_with(b"pipe:[") || link.starts_with(b"socket:[");

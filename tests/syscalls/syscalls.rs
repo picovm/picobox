@@ -582,7 +582,7 @@ fn the_scratch_page_holds_no_programs_page() {
 /// hypercall buffer (a write to stdout) is logged as the syscall returns,
 /// not through that buffer in the middle of the copy: the run goes on.
 /// And a write from a buffer into a gap writes the chunk it copied, the
-/// gap as zeros, then is EFAULT, where Linux writes none (a known difference from Linux); a
+/// gap as zeros, then is EFAULT, where Linux writes none; a
 /// huge one stops there, not sending every page of the gap as zeros.
 #[test]
 fn a_fault_absorbed_mid_copy_out() {
@@ -871,8 +871,8 @@ fn cloneparent() {
 }
 
 /// epollnest.rs against the host; then, given an argument, what Linux's
-/// epoll_ctl refuses (ELOOP) and ours accepts, against fixed text
-/// (a known difference from Linux): a loop polled and waited on, never ready through itself
+/// epoll_ctl refuses (ELOOP) and ours accepts, against fixed text:
+/// a loop polled and waited on, never ready through itself
 /// and returning; a chain ready through 5 levels, not past, logged; an
 /// EPOLLET entry inside counted as a level one.
 #[test]

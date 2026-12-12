@@ -80,7 +80,7 @@ fn main() -> u64 {
     0
 }
 
-/// Where Linux's epoll_ctl is ELOOP and ours accepts (a known difference from Linux), and an
+/// Where Linux's epoll_ctl is ELOOP and ours accepts, and an
 /// EPOLLET entry inside, against fixed text: a loop polled and waited on
 /// is never ready and returns, and a chain from the bottom up is ready
 /// through 5 levels, not past.

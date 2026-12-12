@@ -51,8 +51,8 @@ pub enum Map {
     /// MAP_PRIVATE of a file. If the file was unchanged when it was mapped,
     /// `extent` holds its first page in the image and how many pages it has
     /// there, so that a fault finds its page by arithmetic, borrowing no
-    /// vnode. The mapping keeps these even if the file changes later
-    /// With no `extent`, a fault goes through the vnode.
+    /// vnode. The mapping keeps these even if the file changes later,
+    /// unlike Linux's. With no `extent`, a fault goes through the vnode.
     Private { vnode: VnodeRef, offset: u64, extent: Option<(u32, u32)> },
     /// MAP_SHARED: it maps the file's own frames (`fs::Pages`), writable, as
     /// every shared mapping of the file does in any process, so the

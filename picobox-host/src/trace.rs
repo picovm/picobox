@@ -6,7 +6,7 @@
 //! no instruction is added: a traced run is the run, its journal the same.
 //! The addresses are the kernel's symbols, found when it is built
 //! (build.rs). And where a failed run's guest was (`report`).
-//! docs/debugging.md has them both.
+//! docs/running.md has the line, docs/vmm.md the report.
 
 use crate::Vm;
 use crate::counts::{Count, Counts};
@@ -273,8 +273,7 @@ fn open(event: u64, read_format: u64, leader: Option<&File>) -> io::Result<File>
 /// stack's top and where that is (a return address, in a function that
 /// has no frame of its own: compiler_builtins' memcpy), named by the
 /// symbols pbox embeds ("?" outside them). No walk up the stack: the
-/// release kernel has no frame pointers (they cost guest instructions up
-/// to 1.48%: docs/debugging.md).
+/// release kernel has no frame pointers (they cost guest instructions).
 pub fn report(vm: &Vm) -> io::Result<String> {
     let regs = vm.vcpu.get_regs()?;
     let symbols = kernel_symbols();

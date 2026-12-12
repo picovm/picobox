@@ -106,7 +106,7 @@ impl Body {
 /// own image name given back); or none (never named: an anon file's,
 /// /proc's, shared anonymous memory's). A directory's parent is exact; a
 /// file's is one directory that names it, for printing its path
-/// (a known difference from Linux). The parent is held, so that a directory freed when
+/// (a hard-linked file prints by whichever name was found first). The parent is held, so that a directory freed when
 /// nothing holds it is never a parent that is gone. While that name is one
 /// of the parent's names and not gone, it is the vnode's name, so the
 /// vnode's path (`path_of`) needs no walk of the parent's names.
@@ -359,7 +359,7 @@ pub fn is_dir(vnode: &VnodeRef) -> bool {
 /// `vnode`'s stat, to change (its mode, ids, time, or count of names). An
 /// image file's vnode is pinned from now on. An anon file's vnode, by its fd
 /// or walked to through /proc/self/fd/N, is never pinned: the call changes
-/// a vnode made for it alone, and this is logged (a known difference from Linux: GNU `touch
+/// a vnode made for it alone, and this is logged (GNU `touch
 /// -` sets stdout's time).
 pub fn pin_mut(vnode: &VnodeRef) -> RefMut<'_, Vnode> {
     let mut n = vnode.borrow_mut();

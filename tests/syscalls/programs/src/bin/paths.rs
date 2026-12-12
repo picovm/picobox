@@ -2,7 +2,7 @@
 //! run by, though another name of the same file is held, and by `./` from
 //! its directory; and an open file's (/proc/self/fd/N) once a directory
 //! above it is renamed. An open file of a hard-linked file reads by the
-//! first name looked up (a known difference from Linux). Paths print from the fixture's data/
+//! first name looked up. Paths print from the fixture's data/
 //! on (natively, the fixture's directory comes before it).
 
 #![no_std]

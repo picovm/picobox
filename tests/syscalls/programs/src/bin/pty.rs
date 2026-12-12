@@ -13,7 +13,7 @@
 //! byte. A master polls readable once there is something to read, and a write of
 //! its own without echo is no EPOLLET edge for it; it reads what the
 //! terminal wrote before it closed, then EIO. (Only what ours and Linux's do alike: ours have no canonical
-//! mode, a known difference from Linux.)
+//! mode.)
 
 #![no_std]
 #![no_main]

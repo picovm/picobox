@@ -1114,7 +1114,7 @@ fn a_numeric_user_is_its_ids() {
 
 /// USER as a name: its uid, group and home from /etc/passwd, for a RUN
 /// after it, the entrypoint and every `pbox exec` (`id -G` the primary
-/// group alone: a known difference from Linux); an exec's `-u` names another (by name, or
+/// group alone, without supplementary groups); an exec's `-u` names another (by name, or
 /// by a uid /etc/passwd has), `name:group` a group from /etc/group, and
 /// its HOME is that user's.
 #[test]

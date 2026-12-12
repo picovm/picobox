@@ -32,7 +32,7 @@ const ETC: [(&str, &[u8], u32); 14] = [
     // The system's counters as Linux writes them (fs/proc/stat.c), fixed:
     // CPU 0 and no time used, booted at the earliest boot time (2026-01-01,
     // docs/time.md), one process so far. xfce4-about's libgtop aborts
-    // without it (the known differences say what reads wrong).
+    // without it.
     ("proc/stat", b"cpu  0 0 0 0 0 0 0 0 0 0\ncpu0 0 0 0 0 0 0 0 0 0 0\nintr 0\nctxt 0\n\
         btime 1767225600\nprocesses 1\nprocs_running 1\nprocs_blocked 0\n", 0o444),
     // The one CPU, as sysfs lists it: lscpu fails without possible.

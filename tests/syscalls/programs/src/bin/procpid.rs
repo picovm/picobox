@@ -103,7 +103,7 @@ fn show(pid: i64, when: &str) {
     let me = guest::args().next().unwrap().to_bytes();
     let name = me.rsplit(|&b| b == b'/').next().unwrap();
     // Its name only while it runs: pbox's is its threads', gone with them
-    // (a known difference from Linux).
+    // (Linux keeps it).
     let stat = read(pid, "stat", &mut buf).map(|s| {
         let named = path!("{pid} ({})", core::str::from_utf8(name).unwrap());
         let zombie = state(s) == 'Z';

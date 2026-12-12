@@ -181,7 +181,7 @@ const EP_MAX_EVENTS: i32 = i32::MAX / EVENT_SIZE as i32;
 
 /// How deep an epoll's look goes into the epolls it watches (Linux's
 /// EP_MAX_NESTS). Epolls past it are never ready, whereas Linux's
-/// epoll_ctl refuses what would go deeper with ELOOP (a known difference from Linux).
+/// epoll_ctl refuses what would go deeper with ELOOP.
 const MAX_NESTS: usize = 4;
 
 /// An epoll instance.
@@ -222,7 +222,7 @@ impl Interest {
 impl Epoll {
     /// POLLIN if any of its live entries is ready for what it asks, when this
     /// epoll is `depth` epolls below the poll or wait that asked (an EPOLLET
-    /// entry counts as a level one). This is how an epoll in
+    /// entry counts as a level one, unlike Linux's). This is how an epoll in
     /// an epoll, or in a poll, is readable (Electron's embed thread waits on
     /// libuv's). A change to its set also wakes the waiters of this look.
     pub fn ready(&self, depth: usize) -> u32 {
@@ -310,7 +310,7 @@ pub fn epoll_pwait(
     let mut set = set.borrow_mut();
     // EFAULT comes before any interest is marked reported, for NULL or an
     // address past the program's half (at a bad address inside it, EFAULT
-    // comes as it returns).
+    // comes as it returns, unlike Linux's).
     uaccess::bytes_mut(events, max * EVENT_SIZE)?;
     inet::poll_ready(set.by_fd.values().filter_map(Interest::channel));
     let mut n = 0;

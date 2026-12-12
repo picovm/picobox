@@ -4,7 +4,7 @@
 //! first's waiter only, and one whose test holds wakes the second's; a
 //! private wake in a shared mapping wakes a private waiter there; then
 //! its errors: an op or a test unknown (unmapped: badptr's; a misaligned
-//! word, Linux's EINVAL, is taken here: a known difference from Linux).
+//! word, Linux's EINVAL, is taken here).
 
 #![no_std]
 #![no_main]

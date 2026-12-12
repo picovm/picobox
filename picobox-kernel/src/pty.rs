@@ -10,7 +10,7 @@
 //! VTE's: xfce4-terminal) a master's read starts with a status byte. A
 //! process's controlling terminal is the one it last made so (TIOCSCTTY);
 //! it is inherited and cleared by setsid, and /dev/tty opens it (ssh's
-//! password prompt under expect). Faked (a known difference from Linux): there is no
+//! password prompt under expect). Faked: there is no
 //! canonical mode (what is typed is readable at once); there are no
 //! sessions, so TIOCSCTTY is refused to no one and sets the foreground
 //! group; numbers are not reused; and the packet status is always

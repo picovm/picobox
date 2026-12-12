@@ -1,5 +1,5 @@
 //! statx's NODUMP, which marks what is the image's unchanged (the
-//! mark a RUN's layer reads; a known difference from Linux): an image file, directory, and
+//! mark a RUN's layer reads, not chattr +d's): an image file, directory, and
 //! symlink have it, also one held open (not one removed while held); a
 //! file written, chmodded, or made in the run lacks it, as does a
 //! directory whose names changed. VM only: a host's files lack it.

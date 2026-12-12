@@ -79,8 +79,8 @@ pub enum Backing {
     Pty(PtyEnd),
     EventFd(EventFd),
     Epoll(Epoll),
-    /// An inotify fd, which has no watches (main.rs's table refuses them;
-    /// a known difference), so is never ready.
+    /// An inotify fd, which has no watches (main.rs's table refuses them),
+    /// so is never ready.
     Inotify,
 }
 

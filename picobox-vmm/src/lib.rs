@@ -664,7 +664,7 @@ fn kvm_vm(memory: &Memory) -> Result<VmFd, Box<dyn Error>> {
     let vm = Kvm::new()?.create_vm()?;
     // First: setting the filter waits out an SRCU grace period, which on
     // a VM with none yet is expedited (40 us); after the slots' it was a
-    // normal one, 4 ms of every start (`vmm.md`).
+    // normal one, 4 ms of every start.
     msr_filter(&vm)?;
     let image = &memory.image;
     for (slot, base, map, flags) in [(0, 0, &memory.map, 0), (1, META, image, KVM_MEM_READONLY)] {

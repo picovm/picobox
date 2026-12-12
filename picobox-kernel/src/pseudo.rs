@@ -164,7 +164,8 @@ pub fn proc_child(dir: &VnodeRef, name: &[u8], link: bool) -> Result<VnodeRef> {
         ProcNode::Fd => {
             let fd = text.and_then(|n| n.parse().ok());
             let file = fd.and_then(|fd| fd::hold(fd).ok()).ok_or(ENOENT)?;
-            // Held by the call that walked here: a loop (a known difference from Linux).
+            // Held by the call that walked here: a loop, where
+            // Linux's walk finds the file.
             if !is_borrowable(&file) {
                 return Err(ELOOP);
             }
@@ -342,7 +343,7 @@ fn meminfo() -> Result<VnodeRef> {
 
 /// /proc/uptime, as Linux writes it (seconds to the hundredth): the time
 /// since boot, the clock sysinfo's uptime reads; its idle time 0, as
-/// /proc/stat's (a known difference from Linux). procps' ps exits without it ("/proc must be
+/// /proc/stat's. procps' ps exits without it ("/proc must be
 /// mounted"), and takes processes' ages from it.
 fn uptime() -> Result<VnodeRef> {
     let hundredths = time::now() / (time::SEC / 100);

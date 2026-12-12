@@ -575,7 +575,7 @@ fn main() -> u64 {
     // A shared mapping of a file from the image: a write through it is in
     // the file; unlinked, it still takes writes. One of a file the run
     // made, cut to nothing and grown again, reads zeros (one of a file from
-    // the image keeps its pages).
+    // the image keeps its pages, unlike Linux's).
     let fd = guest::open(c"data/hello.txt", O_RDWR) as u64;
     let p = guest::syscall6(__NR_mmap, 0, 4096, shared, MAP_SHARED as u64, fd, 0) as *mut u8;
     unsafe { p.write_volatile(b'J') };

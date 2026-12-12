@@ -548,7 +548,7 @@ pub fn setpgid(pid: u64, pgid: u64) -> Result<u64> {
 /// setsid: a new session and group, led by this process, with no
 /// controlling terminal. (Only one session is kept, so only the group and
 /// the terminal change.) A group's leader may call it too, where Linux's
-/// is EPERM (a known difference from Linux): its group stays its own.
+/// is EPERM: its group stays its own.
 pub fn setsid() -> Result<u64> {
     setpgid(0, 0)?;
     process().tty = Weak::new();

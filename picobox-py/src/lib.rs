@@ -130,9 +130,8 @@ impl Env {
     /// `stdin` its input, as `pbox exec` does. Past `timeout` seconds the
     /// whole environment is stopped, not the command alone, and `Timeout`
     /// raised: a hang-up can't end a command spinning without syscalls,
-    /// which runs until the host stops the environment (a known difference,
-    /// "a busy loop under a guest timer"). A command that didn't finish
-    /// raises with its `stdout` and `stderr` as far as they came.
+    /// which runs until the host stops the environment. A command that
+    /// didn't finish raises with its `stdout` and `stderr` as far as they came.
     /// With `stat`, its guest instructions are counted (`instructions`).
     #[pyo3(signature = (argv, cwd=None, env=None, stdin=Vec::new(), timeout=None, user=None, stat=false))]
     #[allow(clippy::too_many_arguments)] // Python's keywords, each its own
