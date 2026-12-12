@@ -11,7 +11,7 @@
 #![no_std]
 #![no_main]
 
-use guest::errno::{EINTR, EPIPE, ESRCH};
+use guest::errno::{EAGAIN, EINTR, EPIPE, ESRCH};
 use guest::linux::*;
 use guest::{println, syscall6};
 
@@ -401,5 +401,48 @@ fn main() -> u64 {
         -slept == EINTR as i64,
         left > 0 && left <= 1_000_000_000 // in virtual time, maybe all of it
     );
+
+    // Process groups (dune puts each job in its own and kills it whole),
+    // and sigtimedwait (OCaml's Thread.wait_signal).
+    let pid = syscall6(__NR_clone, SIGCHLD as u64, 0, 0, 0, 0, 0);
+    if pid == 0 {
+        syscall6(__NR_setpgid, 0, 0, 0, 0, 0, 0);
+        let ten = [10u64, 0];
+        syscall6(__NR_nanosleep, ten.as_ptr() as u64, 0, 0, 0, 0, 0);
+        guest::exit(0);
+    }
+    syscall6(__NR_setpgid, pid as u64, pid as u64, 0, 0, 0, 0); // both, as shells do: no race
+    let group = syscall6(__NR_getpgid, pid as u64, 0, 0, 0, 0, 0);
+    let mine = syscall6(__NR_getpgid, 0, 0, 0, 0, 0, 0);
+    syscall6(__NR_kill, (-pid) as u64, SIGTERM as u64, 0, 0, 0, 0);
+    let killed = status(pid as u64) & 0x7f;
+    let none = syscall6(__NR_kill, (-999_999i64) as u64, 0, 0, 0, 0, 0);
+    println!(
+        "process group: its own {}, not ours {}, killed whole: {killed}, none: ESRCH {}",
+        group == pid,
+        mine != pid,
+        -none == ESRCH as i64
+    );
+    let usr2 = 1u64 << (SIGUSR2 - 1);
+    mask(SIG_BLOCK, usr2);
+    let me = syscall6(__NR_getpid, 0, 0, 0, 0, 0, 0) as u64;
+    syscall6(__NR_kill, me, SIGUSR2 as u64, 0, 0, 0, 0);
+    let mut info = [0u64; 16];
+    let zero = [0u64, 0];
+    let (set, inf, tmo) = (&raw const usr2 as u64, info.as_mut_ptr() as u64, zero.as_ptr() as u64);
+    let got = syscall6(__NR_rt_sigtimedwait, set, inf, tmo, 8, 0, 0);
+    let again = syscall6(__NR_rt_sigtimedwait, set, inf, tmo, 8, 0, 0);
+    println!(
+        "sigtimedwait: {got}, si_signo {}; again: EAGAIN {}",
+        info[0] as u32,
+        -again == EAGAIN as i64
+    );
+    // A signal ignored by default but blocked waits, not dropped.
+    let winch = 1u64 << (SIGWINCH - 1);
+    mask(SIG_BLOCK, winch);
+    syscall6(__NR_kill, me, SIGWINCH as u64, 0, 0, 0, 0);
+    let w = &raw const winch as u64;
+    let kept = syscall6(__NR_rt_sigtimedwait, w, inf, tmo, 8, 0, 0);
+    println!("blocked SIGWINCH kept: {}", kept == SIGWINCH as i64);
     0
 }

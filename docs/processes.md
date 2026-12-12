@@ -74,15 +74,17 @@ FPU state and no TLS pointer. An exited process stays a zombie for
 children go to pid 1. When pid 1 exits, the VM does, as a container does
 with its main process: with its exit code, or 128 + the signal that
 killed it, as a shell reports it. `setsid` returns the pid (there is one
-session), and `getpgrp` and `getpgid` 1 (one process group).
+session), and process groups are kept per process (`setpgid`, `getpgid`,
+`getpgrp`; a fork's child is in its parent's; `setsid` makes a process
+its own group), which `kill` sends to (0: the caller's; -1: every
+process but the caller and pid 1; -g: group g).
 
 Signals (`proc/signal.rs`, a part of `proc.rs` that sees its threads)
 go as far as programs have needed. `rt_sigaction` records a process's
 handlers (shared by its threads, copied by `fork`, reset by `exec` but
 for ignored ones, as is the alternate signal stack), with their `sa_mask`, `SA_NODEFER`, and
 `SA_RESETHAND` as Linux's, and `rt_sigprocmask` each thread's mask;
-SIGKILL and SIGSTOP can't be caught or blocked, and a signal the process
-ignores is dropped when sent. A child's exit makes SIGCHLD pending on its
+SIGKILL and SIGSTOP can't be caught or blocked. A child's exit makes SIGCHLD pending on its
 parent if it has a handler (its siginfo: `CLD_EXITED` and the exit code,
 or `CLD_KILLED` and the signal). On the way back from any syscall, a signal
 the thread doesn't block runs its handler: the kernel puts Linux's
@@ -115,15 +117,17 @@ syscall returns by `iretq` when rcx and r11 must keep their own values
 handler, into one, or a new program. A rip the program sets that isn't
 canonical becomes 0, where it faults.
 
-`kill` sends a signal to a process (pid > 0: process groups aren't kept,
-and one holding every process would take in pid 1, so a group is
-`ESRCH`; signal 0 checks it is there), `tgkill` and `tkill` to a thread
+`kill` sends a signal to a process or a group (`ESRCH` when none is
+there; signal 0 only checks), `tgkill` and `tkill` to a thread
 (glibc's `raise` and `abort`). It goes to the current thread if that is
 one of the process's and doesn't block it, else to one that doesn't, and
 stops a futex wait or a sleep as for SIGCHLD; with no handler, a signal
 whose default is to end the process ends it when one of its threads next
 runs, with that signal as its wait status (SIGKILL always does), but pid
-1, which Linux spares as a namespace's init. A write with no reader left
+1, which Linux spares as a namespace's init. A signal the process ignores
+is dropped when sent, but not one it blocks, whose handler may change
+before it is unblocked. `rt_sigtimedwait` takes a waiting signal of its
+set, or waits for one (EAGAIN at its timeout). A write with no reader left
 sends SIGPIPE to the writer (`files.md`).
 
 A handler that comes while its thread is blocked in a syscall ends the

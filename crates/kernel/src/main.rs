@@ -188,6 +188,7 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_getitimer => proc::setitimer(a0, 0, a1),
             __NR_alarm => proc::alarm(a0),
             __NR_pause => proc::pause(),
+            __NR_rt_sigtimedwait => proc::sigtimedwait(a0, a1, a2),
             __NR_capget => sys::capget(a1),
             __NR_ioctl => fd::ioctl(a0, a1, a2),
             __NR_ppoll => {
@@ -238,7 +239,9 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_tgkill => proc::tkill(a1, a2),
             __NR_tkill => proc::tkill(a0, a1),
             __NR_kill => proc::kill(a0, a1),
-            __NR_getpgrp | __NR_getpgid => Ok(1), // one process group
+            __NR_getpgrp => proc::getpgid(0),
+            __NR_getpgid => proc::getpgid(a0),
+            __NR_setpgid => proc::setpgid(a0, a1),
             __NR_rseq | __NR_set_robust_list => Err(ENOSYS), // glibc copes
             __NR_socket => net::socket(a0, a1),
             __NR_connect => net::connect(a0, a1, a2),
@@ -264,7 +267,7 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_getpid => proc::getpid(),
             __NR_gettid => proc::gettid(),
             __NR_getppid => proc::getppid(),
-            __NR_setsid => proc::getpid(), // one session, but each leader's id is its pid
+            __NR_setsid => proc::setsid(),
             __NR_getuid => proc::getid(false, 0),
             __NR_geteuid => proc::getid(false, 1),
             __NR_getgid => proc::getid(true, 0),

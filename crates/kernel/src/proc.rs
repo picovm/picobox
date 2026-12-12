@@ -23,7 +23,7 @@ mod signal;
 use signal::{Actions, AltStack, sigchld};
 pub use signal::{
     alarm, deliver, fault, kill, masked, pause, rt_sigaction, rt_sigprocmask, rt_sigreturn,
-    rt_sigsuspend, setitimer, sigaltstack, sigpipe, tkill,
+    rt_sigsuspend, setitimer, sigaltstack, sigpipe, sigtimedwait, tkill,
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -64,6 +64,8 @@ struct Thread {
     /// Its frame is at a syscall that blocked, to run again (a handler
     /// that comes first ends it, EINTR, or not: see signal::run).
     retry: bool,
+    /// Its process's group (kill(-g); dune kills a job's whole group).
+    pgid: u32,
     /// Gave the CPU away (sched_yield): others go first.
     yielded: bool,
     /// Syscalls since it was switched to (see `SLICE`).
@@ -125,7 +127,8 @@ static PROCS: Global<Procs> =
 /// The first process, pid 1, is the one running at boot.
 /// Its space comes with the program it execs.
 pub fn init(files: fd::FilesRef) {
-    let first = Thread::new(1, 1, 0, files, TrapFrame::default(), Cpu::default());
+    let mut first = Thread::new(1, 1, 0, files, TrapFrame::default(), Cpu::default());
+    first.pgid = 1;
     PROCS.get().list.push(first);
 }
 
@@ -246,6 +249,38 @@ pub fn setgroups(size: u64, list: u64) -> Result<u64> {
     let bytes = user_bytes(list, size as usize * 4);
     ids.groups = bytes.chunks(4).map(|b| u32::from_le_bytes(b.try_into().unwrap())).collect();
     Ok(0)
+}
+
+/// setpgid: `pid` (0 for this process), itself or a child, into group
+/// `pgid` (0 for its own); every thread of it.
+pub fn setpgid(pid: u64, pgid: u64) -> Result<u64> {
+    let me = cur().pid;
+    let pid = if pid == 0 { me } else { pid as u32 };
+    let list = &mut PROCS.get().list;
+    if (pgid as i64) < 0 {
+        return Err(EINVAL);
+    }
+    if !list.iter().any(|t| t.tid == pid && t.tid == t.pid && (pid == me || t.ppid == me)) {
+        return Err(ESRCH);
+    }
+    let pgid = if pgid == 0 { pid } else { pgid as u32 };
+    list.iter_mut().filter(|t| t.pid == pid).for_each(|t| t.pgid = pgid);
+    Ok(0)
+}
+
+/// getpgid: `pid`'s group (0 for this process's).
+pub fn getpgid(pid: u64) -> Result<u64> {
+    let pid = if pid == 0 { cur().pid } else { pid as u32 };
+    let t = PROCS.get().list.iter().find(|t| t.tid == pid);
+    Ok(t.ok_or(ESRCH)?.pgid as u64)
+}
+
+/// setsid: a new session, and group, led by this process (one session is
+/// kept, so only the group changes).
+pub fn setsid() -> Result<u64> {
+    let pid = cur().pid;
+    setpgid(0, 0)?;
+    Ok(pid as u64)
 }
 
 pub fn getppid() -> Result<u64> {
@@ -462,6 +497,7 @@ pub fn clone(
     let files = if has(CLONE_FILES) { me.files.clone().unwrap() } else { fd::fork() };
     let (pid, ppid) = if has(CLONE_THREAD) { (me.pid, me.ppid) } else { (tid, me.pid) };
     let mut t = Thread::new(tid, pid, ppid, files, child, cpu);
+    t.pgid = me.pgid;
     t.mm = Some(if has(CLONE_VM) { me.mm.clone().unwrap() } else { mm::fork() });
     t.clear_tid = if has(CLONE_CHILD_CLEARTID) { ctid } else { 0 };
     t.set_tid = if has(CLONE_CHILD_SETTID) { ctid } else { 0 };

@@ -136,6 +136,15 @@ pub fn deliver(frame: &mut TrapFrame) {
     }
     let sig = ready.trailing_zeros() + 1;
     t.pending &= !bit(sig);
+    // One that waited blocked, now unblocked: pid 1 is spared its default
+    // end, as when sent (`send`); the kernel's SIGKILL (out of memory) not.
+    let handler = t.actions.borrow().0[sig as usize - 1].0[0];
+    if t.pid == 1 && sig != SIGKILL && handler == 0 && fatal(sig) {
+        if let Some(old) = t.suspend_mask.take() {
+            t.sigmask = old; // a wait's mask goes, as in `run`
+        }
+        return;
+    }
     run(frame, sig);
 }
 
@@ -174,6 +183,7 @@ fn run(frame: &mut TrapFrame, sig: u32) {
             nr,
             __NR_pause
                 | __NR_rt_sigsuspend
+                | __NR_rt_sigtimedwait
                 | __NR_poll
                 | __NR_ppoll
                 | __NR_select
@@ -295,15 +305,19 @@ fn fatal(sig: u32) -> bool {
 /// `sig` for process `pid` (to thread `tid` if given, else to the current
 /// thread if it is one of its and doesn't block it, else to one that
 /// doesn't, else to any), unless the process ignores it, or it is pid 1
-/// and would end (as Linux spares a namespace's init); that thread's index.
+/// and would end (as Linux spares a namespace's init), and doesn't block
+/// it; that thread's index.
 fn send(pid: u32, sig: u32, tid: Option<u32>) -> Option<usize> {
     let procs = PROCS.get();
     let list = &mut procs.list;
     let live = |t: &Thread| t.pid == pid && !t.exited && tid.is_none_or(|tid| t.tid == tid);
     let first = list.iter().position(live)?;
-    // rt_sigaction leaves SIGKILL's action the default.
+    // rt_sigaction leaves SIGKILL's action the default. An ignored signal
+    // is dropped, but a blocked one waits: its handler may change before it
+    // is unblocked (sigtimedwait takes it so).
     let handler = list[first].actions.borrow().0[sig as usize - 1].0[0];
-    if handler == 1 || handler == 0 && (!fatal(sig) || pid == 1) {
+    let blocked = list[first].sigmask & bit(sig) != 0;
+    if !blocked && (handler == 1 || handler == 0 && (!fatal(sig) || pid == 1)) {
         return None;
     }
     let open = |t: &Thread| live(t) && t.sigmask & bit(sig) == 0;
@@ -312,13 +326,14 @@ fn send(pid: u32, sig: u32, tid: Option<u32>) -> Option<usize> {
     } else {
         list.iter().position(open).unwrap_or(first)
     };
+    let wakes = open(&list[i]);
     let t = &mut list[i];
     t.pending |= bit(sig);
     // A thread waiting in a futex (tokio's, for its self-pipe's reader) or
     // asleep stops waiting, for the handler (or its end): its syscall ends
     // EINTR or runs again (`run`), keeping its deadline; one blocked looks
     // again.
-    if t.wait.take().is_some() {
+    if wakes && t.wait.take().is_some() {
         t.blocked = None;
     }
     event();
@@ -391,6 +406,29 @@ pub fn alarm(secs: u64) -> Result<u64> {
     Ok(left.div_ceil(1_000_000_000))
 }
 
+/// rt_sigtimedwait (sigwait; OCaml's Thread.wait_signal): a signal of
+/// `set` that waits, taken, its number back; or a wait for one, until the
+/// timeout if any (EAGAIN).
+pub fn sigtimedwait(set: u64, info: u64, timeout: u64) -> Result<u64> {
+    let set = u64::from_le_bytes(user_bytes(set, 8).try_into().unwrap()) & !UNBLOCKABLE;
+    // On any thread of the process: one blocking it may have it (OCaml's
+    // waits on a thread of its own, the others blocking it too).
+    let pid = cur().pid;
+    let mine = |t: &&mut Thread| t.pid == pid && !t.exited && t.pending & set != 0;
+    if let Some(t) = PROCS.get().list.iter_mut().find(mine) {
+        let sig = (t.pending & set).trailing_zeros() + 1;
+        t.pending &= !bit(sig);
+        crate::write_u64s(info, &[sig as u64, 0, 0, 0]); // si_signo; si_code SI_USER
+        return Ok(sig as u64);
+    }
+    let wait = (timeout != 0).then(|| time::timespec(timeout));
+    if wait == Some(0) || timed_out() {
+        return Err(EAGAIN);
+    }
+    set_timeout(wait.map(|ns| time::deadline(ns, false, CLOCK_MONOTONIC)));
+    Err(BLOCK)
+}
+
 /// Wait until a signal comes (pause).
 pub fn pause() -> Result<u64> {
     let t = cur();
@@ -426,16 +464,35 @@ pub(super) fn next_timer() -> Option<u64> {
     TIMERS.get().values().map(|t| t.0).min()
 }
 
-/// kill: a signal for a process (pid > 0: process groups aren't kept, and
-/// one holding every process would take in pid 1 and the harness's shell,
-/// so a group is ESRCH). Signal 0 only checks it is there (a zombie still
-/// is).
+/// kill: a signal for a process (pid > 0), the caller's group (0), every
+/// process but the caller and pid 1 (-1), or group -pid. Signal 0 only
+/// checks the target is there (a zombie still is, as a process).
 pub fn kill(pid: u64, sig: u64) -> Result<u64> {
-    let there = PROCS.get().list.iter().any(|t| t.tid == t.pid && t.pid as i32 == pid as i32);
-    if pid as i32 <= 0 || !there {
+    let (pid, me) = (pid as i32, cur());
+    if sig > 64 {
+        return Err(EINVAL);
+    }
+    let leaders = PROCS.get().list.iter().filter(|t| t.tid == t.pid);
+    let pids: Vec<u32> = match pid {
+        1.. => leaders.filter(|t| t.pid as i32 == pid).map(|t| t.pid).collect(),
+        _ => {
+            let group = match pid {
+                0 => Some(me.pgid),
+                -1 => None,
+                g => Some(g.unsigned_abs()),
+            };
+            let take = |t: &&Thread| t.zombie.is_none() && group.is_none_or(|g| t.pgid == g);
+            let others = |t: &&Thread| group.is_some() || t.pid != me.pid && t.pid != 1;
+            leaders.filter(take).filter(others).map(|t| t.pid).collect()
+        }
+    };
+    if pids.is_empty() {
         return Err(ESRCH);
     }
-    signal_to(pid as u32, sig, None)
+    for pid in pids {
+        signal_to(pid, sig, None)?;
+    }
+    Ok(0)
 }
 
 /// tgkill and tkill: a signal for one thread (glibc's raise and abort).
