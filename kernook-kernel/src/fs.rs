@@ -3,10 +3,10 @@
 //! and is filled in lazily. A directory is its names in the metadata, read
 //! in place, under the program's changes to them (`Dir`); a lookup finds
 //! one name (`lookup_one`), and a call makes the inode only if it wants it
-//! (`Found`); a file's data is its pages, a
-//! layer's until its first change copies it into RAM's frames (`Pages`). Deleting just removes the name, so
-//! the guest writes no whiteouts, and since the tree lives in guest
-//! memory, a fork of the VM copies it too.
+//! (`Found`); a file's data is its pages, a layer's until its first
+//! change copies it into RAM's frames (`Pages`). Deleting just removes
+//! the name, so the guest writes no whiteouts, and since the tree lives
+//! in guest memory, a fork of the VM copies it too.
 //!
 //! Sections, in order:
 //! - The tree's types: `Inode`, `Body`, `Dir` and its changes, `Pages`.
@@ -84,17 +84,17 @@ pub enum Body {
 }
 
 /// Where an inode's name is: the root's; or in a directory, its parent
-/// (`dir`), and the metadata's dentry it was first found by (`entry`), 0
-/// for none (an upper name); or none (never named: an object's, /proc's,
-/// shared anonymous memory's). A directory's parent is exact; a file's is one directory
-/// that names it, for printing its path (a known difference from Linux). Held, so that a
-/// directory freed when nothing holds it is never a parent gone. While
-/// the dentry is one of the parent's names and not gone, it is the
-/// inode's name, so its path (`path_of`) needs no walk of the parent's
-/// names.
+/// (`dir`), and the metadata's dentry it was first found by, 0 for none
+/// (an upper name); or none (never named: an object's, /proc's, shared
+/// anonymous memory's). A directory's parent is exact; a file's is one
+/// directory that names it, for printing its path (a known difference from Linux). Held,
+/// so that a directory freed when nothing holds it is never a parent
+/// gone. While the dentry is one of the parent's names and not gone, it
+/// is the inode's name, so its path (`path_of`) needs no walk of the
+/// parent's names.
 enum Name {
     Root,
-    In { dir: InodeRef, entry: u32 },
+    In { dir: InodeRef, dentry: u32 },
     None,
 }
 
@@ -221,7 +221,7 @@ impl Dir {
         };
         let mut image = (skip..image.len())
             .filter(move |&i| !self.is_gone(i))
-            .map(move |i| (i, &image[i]))
+            .map(move |i| &image[i])
             .peekable();
         let after = after.map(|name| (key(name), name));
         let after = after.as_ref().map_or(Bound::Unbounded, |a| Bound::Excluded(a as &dyn Named));
@@ -233,14 +233,14 @@ impl Dir {
                 (None, None) => return None,
                 (Some(_), None) => true,
                 (None, Some(_)) => false,
-                (Some((_, e)), Some(((key, name), _))) => meta.order(e, *key, name).is_lt(),
+                (Some(e), Some(((key, name), _))) => meta.order(e, *key, name).is_lt(),
             };
             if !from_lower {
                 let ((_, name), inode) = added.next().unwrap();
                 let n = inode.borrow();
                 return Some((&name[..], n.ino, n.mode() & S_IFMT));
             }
-            let (_, e) = image.next().unwrap();
+            let e = image.next().unwrap();
             Some((meta.name(e), e.ino() as u64, e.ty()))
         })
     }
@@ -291,6 +291,9 @@ struct Fs {
 static FS: Late<Fs> = Late::new();
 const _: () = assert!(size_of::<Slot>() == kernook_abi::INODE_SLOT_BYTES as usize);
 
+/// A place in `Fs.inodes`: the inode made of its dinode, while one lives.
+pub type Slot = Option<core::ptr::NonNull<RefCell<Inode>>>;
+
 /// The tree of the image `lower`, `inodes` its inodes' table (`frame::init`'s),
 /// every slot `None`.
 pub fn init(lower: Tree<'static>, inodes: &'static mut [Slot]) {
@@ -329,8 +332,6 @@ pub fn perm_at(perm: Perm) -> u32 {
     });
     at as u32
 }
-/// An image inode's index in `Fs.inodes`: the inode made of it, if one lives.
-pub type Slot = Option<core::ptr::NonNull<RefCell<Inode>>>;
 
 /// A directory, of the tree or of /proc: its mode says (every directory
 /// kind is made with S_IFDIR, and nothing else is).
@@ -370,7 +371,7 @@ impl Inode {
     /// kept from now on by a count its slot holds, as it can't be made
     /// again (The kernel's own, past the image's, are their directory's).
     /// Not once its last name is gone: then it lives while held.
-    pub fn keep(&mut self) {
+    fn keep(&mut self) {
         if !self.kept
             && self.stat.nlink > 0
             && let Some(Some(slot)) = FS.get().inodes.get(self.ino as usize)
@@ -411,15 +412,15 @@ impl Drop for Inode {
             // One not kept is made again as the image has it: a change made
             // without keeping it (`change`, `copy_up`) would be lost.
             // (A closure, so that a release build reads nothing.)
-            let image = || FS.get().lower.dinodes[self.ino as usize].stat;
+            let image = || dinode(self.ino as u32).stat;
             let copied = match &self.body {
                 Body::File(Pages::Upper(frames)) => !frames.is_empty(),
                 Body::Dir(dir) => dir.changes.is_some(),
                 _ => false,
             };
             // One whose last name is gone is never found again.
-            let found = self.stat.nlink > 0 && !self.kept;
-            debug_assert!(!found || (self.stat == image() && !copied), "{} lost", self.ino);
+            let remade = self.stat.nlink > 0 && !self.kept;
+            debug_assert!(!remade || (self.stat == image() && !copied), "{} lost", self.ino);
             *slot = None;
         }
         // Parents held only by their child (a deep tree removed from the
@@ -434,13 +435,12 @@ impl Drop for Inode {
     }
 }
 
-/// An inode made of the metadata's dinode `ino`, found by `dentry`, in
-/// `Fs.inodes`: its number is its place there (from 1, as 0 is no inode, which
-/// glibc's readdir skips), and its slot's (a kernel-made inode's is past the
-/// table's end).
+/// An inode made of the metadata's dinode `ino`, named `name`, put in its
+/// slot in `Fs.inodes`: its number is its place there (from 1, as 0 is no
+/// inode, which glibc's readdir skips).
 fn from_lower(ino: u32, name: Name) -> InodeRef {
     let meta = FS.get().lower;
-    let dinode = &meta.dinodes[ino as usize];
+    let dinode = dinode(ino);
     let body = match perm(dinode.stat.perm).mode & S_IFMT {
         S_IFDIR => Body::Dir(Dir { first: dinode.off, ..Dir::default() }),
         S_IFLNK => Body::Symlink(meta.target(dinode).into()),
@@ -681,7 +681,7 @@ impl Found {
             Found::Inode(inode) => inode,
             Found::Lower { ino, dentry, .. } => match FS.get().inodes[ino as usize] {
                 Some(p) => alive(p),
-                None => from_lower(ino, Name::In { dir: parent(), entry: dentry }),
+                None => from_lower(ino, Name::In { dir: parent(), dentry }),
             },
         }
     }
@@ -843,7 +843,7 @@ fn lower(ino: u32, dentry: u32, ty: u32) -> Found {
 /// parent now (a file's: the directory that last named it), its count of
 /// names one more for a directory's "..", its time now.
 fn name_it(dir: &InodeRef, bytes: &[u8], spot: Spot, inode: InodeRef) {
-    inode.borrow_mut().name = Name::In { dir: dir.clone(), entry: 0 };
+    inode.borrow_mut().name = Name::In { dir: dir.clone(), dentry: 0 };
     // A change, so an image directory's kept (`change`).
     let mut n = change(dir);
     n.stat.mtime = crate::sched::realtime_ns();
@@ -915,13 +915,6 @@ impl Walk<'_> {
     /// The inode of what it names, if anything, made if none lives.
     pub fn inode(&self) -> Option<InodeRef> {
         Some(self.found.clone()?.into_inode(&self.dir))
-    }
-
-    /// Where what it names is, as exec keeps its program: none for a name
-    /// the kernel makes (/proc's).
-    pub fn exec_name(&self) -> Option<ExecName> {
-        let dir = self.spot.is_ok().then(|| self.dir().into_owned())?;
-        Some(ExecName { dir, name: self.name.into() })
     }
 
     /// The directory's inode, made if none lives (borrowed if one does: no
@@ -1046,10 +1039,14 @@ pub fn walk_at<T>(
 }
 
 /// The program at `path`, from the cwd, its symlinks followed, and where
-/// it is (`Walk::exec_name`): a program exec runs.
+/// it is (`ExecName`): a program exec runs.
 pub fn program_at(path: &[u8]) -> Result<Program> {
     walk_at(AT_FDCWD as u64, path, true, |w| {
-        Ok(Program { file: w.inode().ok_or(ENOENT)?, name: w.exec_name() })
+        let file = w.inode().ok_or(ENOENT)?;
+        // Where exec found it: none for a name the kernel makes (/proc's).
+        let dir = w.spot.is_ok().then(|| w.dir().into_owned());
+        let name = dir.map(|dir| ExecName { dir, name: w.name.into() });
+        Ok(Program { file, name })
     })
 }
 
@@ -1078,12 +1075,12 @@ pub fn walk_from(start: Found, path: &[u8]) -> Result<Walk<'_>> {
     Ok(Walk { name: last_name(path), ..walk(start, path, false, &mut 0, nameless)? })
 }
 
-/// The directory at `path`, made with `mode` where missing, as `mkdir -p`.
-pub fn mkdir_p(path: &[u8], mode: u32) -> Result<InodeRef> {
+/// The directory at `path`, made 0755 where missing, as `mkdir -p`.
+pub fn mkdir_p(path: &[u8]) -> Result<InodeRef> {
     let mut dir = tree_root();
     for name in path.split(|&b| b == b'/').filter(|n| !n.is_empty()) {
         let made = walk_from(Found::Inode(dir.clone()), name)
-            .and_then(|w| create(&w, S_IFDIR | mode, Body::Dir(Dir::default())));
+            .and_then(|w| create(&w, S_IFDIR | 0o755, Body::Dir(Dir::default())));
         dir = made.or_else(|_| walk(Found::Inode(dir), name, true, &mut 0, inode_of))?;
     }
     is_dir(&dir).then_some(dir).ok_or(ENOTDIR) // the last name a file
@@ -1155,18 +1152,20 @@ pub fn remove(w: &Walk, want_dir: bool) -> Result<()> {
     }
     let inode = &w.inode().ok_or(ENOENT)?;
     let spot = w.spot?;
-    match (is_dir(inode), want_dir) {
+    // Its mode says its body: a name a walk may change is the tree's.
+    let dir = is_dir(inode);
+    match (dir, want_dir) {
         (true, false) => return Err(EISDIR),
         (false, true) => return Err(ENOTDIR),
         (true, true) if inode.borrow().names(None)?.next().is_some() => return Err(ENOTEMPTY),
         _ => {}
     }
-    unname(&w.dir(), w.name, spot, is_dir(inode));
+    unname(&w.dir(), w.name, spot, dir);
     let mut n = inode.borrow_mut();
     // A directory has one name, whatever its count says: none now. Its
     // last name gone, a kept image inode's slot lets go of it: it lives
     // while held, and a change through an fd takes no count again (`keep`).
-    n.stat.nlink = if matches!(n.body, Body::Dir(_)) { 0 } else { n.stat.nlink - 1 };
+    n.stat.nlink = if dir { 0 } else { n.stat.nlink - 1 };
     if n.stat.nlink > 0 {
         n.keep();
     } else if core::mem::take(&mut n.kept) {
@@ -1203,16 +1202,17 @@ pub fn rename(from: &Walk, to: &Walk, noreplace: bool) -> Result<()> {
         return Err(ENOENT);
     }
     let (from_dir, to_dir) = (from.dir(), to.dir());
-    if is_dir(&inode) && under(&to_dir, &inode) {
+    let moves_dir = is_dir(&inode);
+    if moves_dir && under(&to_dir, &inode) {
         return Err(EINVAL);
     }
     match &to.found {
         Some(_) if noreplace => return Err(EEXIST),
         Some(existing) if existing.ino() == inode.borrow().ino => return Ok(()),
-        Some(_) => remove(to, is_dir(&inode))?,
+        Some(_) => remove(to, moves_dir)?,
         None => {}
     }
-    unname(&from_dir, from.name, old, is_dir(&inode));
+    unname(&from_dir, from.name, old, moves_dir);
     name_it(&to_dir, to.name, new, inode);
     Ok(())
 }
@@ -1274,9 +1274,10 @@ pub fn path_of(inode: &InodeRef) -> Vec<u8> {
     // once: maps prints one for every mapping of a file.
     let mut named = Vec::with_capacity(8);
     let mut inode = inode.clone();
+    let root = fd::root_dir();
     loop {
         let parent = parent(&inode);
-        if Rc::ptr_eq(&parent, &inode) || Rc::ptr_eq(&inode, &crate::fd::root_dir()) {
+        if Rc::ptr_eq(&parent, &inode) || Rc::ptr_eq(&inode, &root) {
             break;
         }
         named.push(inode);
@@ -1289,22 +1290,24 @@ pub fn path_of(inode: &InodeRef) -> Vec<u8> {
     let mut path = Vec::new();
     for inode in named.iter().rev() {
         path.push(b'/');
-        push_name(&mut path, &parent(inode), inode);
+        push_name(&mut path, inode);
     }
     path
 }
 
-/// Appends `inode`'s name in `parent`, where it was made or last moved to;
-/// its name there may be gone (removed, though open or still linked
+/// Appends `inode`'s name in its parent, where it was made or last moved
+/// to; its name there may be gone (removed, though open or still linked
 /// elsewhere).
-fn push_name(path: &mut Vec<u8>, parent: &InodeRef, inode: &InodeRef) {
-    let (p, n) = (parent.borrow(), inode.borrow());
-    let Body::Dir(d) = &p.body else { unreachable!() };
-    let Name::In { entry, .. } = n.name else { unreachable!("named: it has a parent") };
-    let at = entry.wrapping_sub(d.first) as usize;
-    let found = p.image().get(at).filter(|_| !d.is_gone(at));
+fn push_name(path: &mut Vec<u8>, inode: &InodeRef) {
+    let n = inode.borrow();
+    let Name::In { dir, dentry } = &n.name else { unreachable!("named: it has a parent") };
+    let p = dir.borrow();
+    let Body::Dir(d) = &p.body else { unreachable!("a parent is a directory") };
+    let image = d.image(&p.stat);
+    let at = dentry.wrapping_sub(d.first) as usize;
+    let found = image.get(at).filter(|_| !d.is_gone(at));
     // Named here since, or that name gone: another name here for it.
-    let walk = || p.names(None).unwrap().find(|&(_, ino, _)| ino == n.ino).map(|(name, ..)| name);
+    let walk = || d.list(image, None).find(|&(_, ino, _)| ino == n.ino).map(|(name, ..)| name);
     let name = found.map(|e| FS.get().lower.name(e));
     path.extend_from_slice(name.or_else(walk).unwrap_or(b"(deleted)"));
 }

@@ -213,7 +213,7 @@ pub fn getcwd(buf: u64, size: u64) -> Result<u64> {
 
 /// The working directory at boot, created if missing, as docker does.
 pub fn set_cwd(path: &[u8]) -> Result<()> {
-    files().cwd = fs::mkdir_p(path, 0o755)?;
+    files().cwd = fs::mkdir_p(path)?;
     Ok(())
 }
 

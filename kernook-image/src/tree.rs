@@ -143,12 +143,6 @@ impl Header {
     }
 }
 
-impl Dinode {
-    pub fn children(&self) -> usize {
-        self.stat.size as usize
-    }
-}
-
 impl Tree<'static> {
     /// The metadata at `at`.
     ///
@@ -201,7 +195,7 @@ impl<'a> Tree<'a> {
 
     #[inline]
     pub fn children(&self, dir: &Dinode) -> &'a [Dentry] {
-        &self.dentries[dir.off as usize..][..dir.children()]
+        &self.dentries[dir.off as usize..][..dir.stat.size as usize]
     }
 
     /// Where `name` is among a directory's `children` (sorted by name), or
