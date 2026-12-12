@@ -334,14 +334,15 @@ fn pid_text(p: &process::Process, space: Option<&mm::Mm>, name: &[u8]) -> Result
 
 /// /proc/meminfo, as Linux writes it (fs/proc/meminfo.c: each name and
 /// its colon padded to 16 columns, kB to 8): RAM as sysinfo gives it, all
-/// of the free available, and 0 for what programs only show (libgtop
-/// warns without Shmem and Slab).
+/// of the free available, the kernel heap as Slab, and 0 for what
+/// programs only show (libgtop warns without Shmem).
 fn meminfo() -> Result<VnodeRef> {
     let total = frame::ram() / 1024;
     let free = frame::free_bytes() / 1024;
-    let shown = [("MemTotal:", total), ("MemFree:", free), ("MemAvailable:", free)];
-    let zeros =
-        ["Buffers:", "Cached:", "SwapCached:", "SwapTotal:", "SwapFree:", "Shmem:", "Slab:"];
+    let slab = crate::heap::used() / 1024;
+    let shown =
+        [("MemTotal:", total), ("MemFree:", free), ("MemAvailable:", free), ("Slab:", slab)];
+    let zeros = ["Buffers:", "Cached:", "SwapCached:", "SwapTotal:", "SwapFree:", "Shmem:"];
     let lines = shown.into_iter().chain(zeros.map(|name| (name, 0)));
     let line = |(name, kb)| alloc::format!("{name:<16}{kb:>8} kB\n");
     text_file(lines.map(line).collect::<alloc::string::String>().as_bytes())

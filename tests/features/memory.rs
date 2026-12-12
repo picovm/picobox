@@ -9,7 +9,7 @@ use picobox_tests::{
 
 /// The kernel heap reuses what it frees: making and removing a thousand
 /// files and directories again and again, after a first round, leaves the
-/// free memory (sysinfo's) where it was; a size class's free list that
+/// free memory (MemFree less Slab, the heap's room used) where it was; a size class's free list that
 /// lost its blocks, or gave them to another class, grew the heap every
 /// round. Prints the KiB lost, then what the first round took (the
 /// heap's growth, which shows the measure sees it).
@@ -17,7 +17,8 @@ use picobox_tests::{
 fn the_heap_reuses_what_it_frees() {
     let script = "import os
 def free():
-    return os.sysconf('SC_AVPHYS_PAGES') * 4
+    m = dict(l.split()[:2] for l in open('/proc/meminfo'))
+    return int(m['MemFree:']) - int(m['Slab:'])
 def make(n):
     for i in range(n):
         os.mkdir(f'/tmp/d{i}')
@@ -40,7 +41,7 @@ print(a - free(), z - a)";
 
 /// Children of a parent ignoring SIGCHLD are reaped as they end (a
 /// daemon forking per request never waits): a thousand forks, again and
-/// again after a first round, leave the free memory (sysinfo's) where it
+/// again after a first round, leave the free memory (MemFree less Slab) where it
 /// was; a zombie kept each one's process. The parent knows its children
 /// have ended when a pipe they held reads EOF. Prints the KiB lost.
 #[test]
@@ -48,7 +49,8 @@ fn children_of_a_parent_ignoring_sigchld_are_reaped() {
     let script = "import os, signal
 signal.signal(signal.SIGCHLD, signal.SIG_IGN)
 def free():
-    return os.sysconf('SC_AVPHYS_PAGES') * 4
+    m = dict(l.split()[:2] for l in open('/proc/meminfo'))
+    return int(m['MemFree:']) - int(m['Slab:'])
 def forks(n):
     r, w = os.pipe()
     for _ in range(n):
@@ -70,14 +72,15 @@ print(a - free())";
 /// A socket bound and closed leaves nothing bound (a daemon binding a
 /// socket file or a port per request): 1,000 Unix sockets bound at new
 /// paths (removed after) and 1,000 at port 0, closed, again and again
-/// after a first round, leave the free memory (sysinfo's) where it was;
+/// after a first round, leave the free memory (MemFree less Slab) where it was;
 /// the bound sockets' table kept each one's entry and its socket's block.
 /// Prints the KiB lost.
 #[test]
 fn a_closed_socket_unbinds() {
     let script = "import os, socket
 def free():
-    return os.sysconf('SC_AVPHYS_PAGES') * 4
+    m = dict(l.split()[:2] for l in open('/proc/meminfo'))
+    return int(m['MemFree:']) - int(m['Slab:'])
 n = 0
 def binds(k):
     global n
@@ -100,13 +103,14 @@ print(a - free())";
 
 /// A pipe read empty again after a write past its 64 KiB (one up to 1 MiB
 /// goes in whole) gives back the room it took: 16 pipes so, kept open,
-/// leave the free memory (sysinfo's) where it was, but for their 64 KiB
+/// leave the free memory (MemFree less Slab) where it was, but for their 64 KiB
 /// each; a pipe kept its largest buffer, 1 MiB each. Prints the KiB lost.
 #[test]
 fn a_pipe_gives_back_a_large_write() {
     let script = "import os
 def free():
-    return os.sysconf('SC_AVPHYS_PAGES') * 4
+    m = dict(l.split()[:2] for l in open('/proc/meminfo'))
+    return int(m['MemFree:']) - int(m['Slab:'])
 data = b'x' * (1 << 20)
 def burst():
     r, w = os.pipe()
@@ -156,14 +160,15 @@ print(before, maps())";
 /// An epoll set never waited on doesn't keep the files closed in it (an
 /// event loop that adds and closes connections before its first wait):
 /// sets of 1,000 files each added, then all closed, then one more added,
-/// again and again after a first round, leave the free memory (sysinfo's)
+/// again and again after a first round, leave the free memory (MemFree less Slab)
 /// where it was; a set kept each closed file's entry until a wait. Prints
 /// the KiB lost.
 #[test]
 fn an_epoll_set_lets_closed_files_go() {
     let script = "import os, select
 def free():
-    return os.sysconf('SC_AVPHYS_PAGES') * 4
+    m = dict(l.split()[:2] for l in open('/proc/meminfo'))
+    return int(m['MemFree:']) - int(m['Slab:'])
 sets = []
 def adds(k):
     for _ in range(k):
@@ -190,13 +195,14 @@ print(a - free())";
 /// /proc's files take no slot in the table of files the run made (an
 /// htop-like reader of /proc for days): 20,000 reads of /proc/self/stat
 /// and then a file made, again after a first round, leave the free memory
-/// (sysinfo's) where it was; each read's inodes took numbers that the
+/// (MemFree less Slab) where it was; each read's inodes took numbers that the
 /// make then grew the table over, 8 bytes each. Prints the KiB lost.
 #[test]
 fn proc_reads_take_no_file_slots() {
     let script = "import os
 def free():
-    return os.sysconf('SC_AVPHYS_PAGES') * 4
+    m = dict(l.split()[:2] for l in open('/proc/meminfo'))
+    return int(m['MemFree:']) - int(m['Slab:'])
 def reads(k):
     for _ in range(k):
         with open('/proc/self/stat') as f:
@@ -218,14 +224,15 @@ print(a - free())";
 /// directories two deep with a file in each, made and removed; 1,000 files
 /// and directories renamed from one directory to another, then removed;
 /// and a walk of the image's /usr, whose directories nothing holds after.
-/// After a first round, three more leave the free memory (sysinfo's) where
+/// After a first round, three more leave the free memory (MemFree less Slab) where
 /// it was: a cycle of parent and child, or a directory kept unchanged,
 /// grew it every round. Prints the KiB lost, then what the first round took.
 #[test]
 fn a_tree_is_freed_with_its_parents() {
     let script = "import os, shutil
 def free():
-    return os.sysconf('SC_AVPHYS_PAGES') * 4
+    m = dict(l.split()[:2] for l in open('/proc/meminfo'))
+    return int(m['MemFree:']) - int(m['Slab:'])
 def tree():
     for i in range(750):
         os.makedirs(f'/tmp/t/a{i}/b')
@@ -258,13 +265,14 @@ print(a - free(), z - a)";
 /// file made in a removed cwd would hold the directory as its parent, and
 /// the directory it among its names, and neither would ever be freed.
 /// After 200 rounds of a directory made, entered, and removed, and a file
-/// asked for in it, 2,000 more leave the free memory (sysinfo's) where it
+/// asked for in it, 2,000 more leave the free memory (MemFree less Slab) where it
 /// was. Prints how many of the 2,000 files were refused, then the KiB lost.
 #[test]
 fn a_removed_directory_takes_no_names() {
     let script = "import os
 def free():
-    return os.sysconf('SC_AVPHYS_PAGES') * 4
+    m = dict(l.split()[:2] for l in open('/proc/meminfo'))
+    return int(m['MemFree:']) - int(m['Slab:'])
 def rounds(n):
     refused = 0
     for i in range(n):
@@ -618,7 +626,8 @@ fn a_hard_linked_image_file_is_freed() {
     layers.push(layer_of("linked", &files));
     let script = "import mmap, os
 def free():
-    return os.sysconf('SC_AVPHYS_PAGES') * 4 >> 10
+    m = dict(l.split()[:2] for l in open('/proc/meminfo'))
+    return int(m['MemFree:']) - int(m['Slab:']) >> 10
 before = free()
 os.remove('/u')
 print(free() - before)

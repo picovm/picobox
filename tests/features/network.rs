@@ -520,7 +520,7 @@ print(s.recvfrom(100)[0][7])"
 /// call to the VMM carries, what a pipe has room for), whatever their
 /// size: a 64 MiB buffer sent whole, a sendmsg at a time, to a server on
 /// the host and to a socketpair's reader, leaves the free memory
-/// (sysinfo's) where it was. Gathered whole, each call copied the rest of
+/// (MemFree less Slab) where it was. Gathered whole, each call copied the rest of
 /// the buffer onto the kernel heap, which kept its 64 MiB (and a buffer
 /// larger than the heap could grow ended the run). Prints the MiB lost.
 #[test]
@@ -533,7 +533,8 @@ fn a_sendmsg_copies_what_one_send_takes() {
 SIZE = {SIZE}
 data = memoryview(b'x' * SIZE)
 def free():
-    return os.sysconf('SC_AVPHYS_PAGES') * 4 >> 10
+    m = dict(l.split()[:2] for l in open('/proc/meminfo'))
+    return int(m['MemFree:']) - int(m['Slab:']) >> 10
 def send_all(s):
     at = 0
     while at < SIZE:
