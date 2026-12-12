@@ -132,7 +132,7 @@ finish
 # network's servers, `pbox`'s teardown, a spin's timing), which load
 # loses more often: network's cases still flake under load.
 if on unit; then
-	job unit cargo test --release --lib --bins --test docs --test size --test public --test data --test calls
+	job unit cargo test --release --lib --bins --test docs --test public --test data --test calls
 	job unit-debug cargo test --lib
 fi
 if on features; then

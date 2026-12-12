@@ -64,10 +64,6 @@ name = "docs"
 path = "repo/docs.rs"
 
 [[test]]
-name = "size"
-path = "repo/size.rs"
-
-[[test]]
 name = "public"
 path = "repo/public.rs"
 

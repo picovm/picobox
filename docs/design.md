@@ -28,8 +28,7 @@ images, mini-swe-agent's `docker run -d` and `docker exec`.
 
 `pbox run` runs an OCI image in a picoVM, a deviceless micro-VM whose
 kernel and VMM are made for each other: a small
-Linux-compatible kernel written for this (its size held by
-`tests/repo/size.rs`), behind a VMM whose whole interface to the guest is eight
+Linux-compatible kernel written for this, kept small, behind a VMM whose whole interface to the guest is eight
 hypercalls, each a write to one I/O port: bytes on numbered channels, each call synchronous. Inside, a run is deterministic: one vCPU, threads switching
 only at syscalls, virtual time, randomness from a fixed state. Everything the run
 takes in from outside (stdin, the network, the host's time) comes in
