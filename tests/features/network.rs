@@ -105,7 +105,8 @@ print('slept')",
 /// A poll, select, or epoll_wait over many host sockets asks the VMM once
 /// (one WAIT, a VM exit), not once per socket: idle Chromes' network
 /// threads retry epoll_waits over ten each, and those exits were nearly
-/// all the VM did (the measurements, "An idle Chrome").
+/// all the VM did (the measurements, "An idle Chrome"). And a blocking
+/// connect, woken writable, is done with no CONNECT_STATUS asked.
 #[test]
 fn one_wait_per_poll() {
     let host = host_address();
@@ -146,8 +147,8 @@ print(select.select(xs + fds[1:], [], [], 0)[0] == [xs[8], fds[1]])",
         talked
     });
     use kernook_abi::{Hypercall, Response, Stream};
-    /// Counts the WAITs a run makes.
-    struct Waits<'a>(cli::Live<Captured>, &'a mut usize);
+    /// Counts the WAITs a run makes, and its CONNECT_STATUSes.
+    struct Waits<'a>(cli::Live<Captured>, &'a mut [usize; 2]);
     impl cli::Host for Waits<'_> {
         fn output(&mut self, stream: Stream, bytes: &[u8]) -> std::io::Result<()> {
             self.0.output(stream, bytes)
@@ -157,7 +158,8 @@ print(select.select(xs + fds[1:], [], [], 0)[0] == [xs[8], fds[1]])",
             call: Hypercall,
             data: &mut [u8],
         ) -> std::io::Result<(Response, usize, cli::Then)> {
-            *self.1 += matches!(call, Hypercall::Wait { .. }) as usize;
+            self.1[0] += matches!(call, Hypercall::Wait { .. }) as usize;
+            self.1[1] += matches!(call, Hypercall::ConnectStatus { .. }) as usize;
             self.0.respond(call, data)
         }
         fn drop_released(&self) -> bool {
@@ -166,15 +168,58 @@ print(select.select(xs + fds[1:], [], [], 0)[0] == [xs[8], fds[1]])",
     }
     let reference = reference("python");
     let run = kernook_tests::config(&reference).run(vec!["python3".into(), "-c".into(), script]);
-    let mut waits = 0;
-    let counting = Waits(cli::Live::new(Captured::default()), &mut waits);
+    let mut counts = [0; 2];
+    let counting = Waits(cli::Live::new(Captured::default()), &mut counts);
     let (got, log) = run_on(image(&reference), &run, true, counting, |host, _| Ok(host.0.source));
     let want = "0 0 16\nTrue\nTrue\nTrue\n";
     assert_eq!(got, Outcome { output: want.into(), exit: Exit::Code(0) }, "{log}");
     drop(talking.join().unwrap());
     // 306 polls, and the connects' and peeks' waits: 16 a poll would be
     // 4,848.
+    let [waits, statuses] = counts;
     assert!(waits < 400, "{waits} WAITs");
+    // Its 19 connects' outcomes read from the WAITs that woke them.
+    assert_eq!(statuses, 0, "CONNECT_STATUSes");
+}
+
+/// A connect whose channel the host doesn't know (a branch's copy's, its
+/// socket gone) fails, ECONNRESET: its WAIT's POLLOUT comes with POLLNVAL,
+/// gone, not established. Here a host that answers a CONNECT without
+/// dialing it.
+#[test]
+fn a_connect_whose_channel_is_gone_fails() {
+    use kernook_abi::{Hypercall, Response, Stream};
+    struct Undialed(cli::Live<Captured>);
+    impl cli::Host for Undialed {
+        fn output(&mut self, stream: Stream, bytes: &[u8]) -> std::io::Result<()> {
+            self.0.output(stream, bytes)
+        }
+        fn respond(
+            &mut self,
+            call: Hypercall,
+            data: &mut [u8],
+        ) -> std::io::Result<(Response, usize, cli::Then)> {
+            match call {
+                Hypercall::Connect { .. } => Ok((Response::to(&call, 0, 0), 0, cli::Then::Run)),
+                _ => self.0.respond(call, data),
+            }
+        }
+        fn drop_released(&self) -> bool {
+            self.0.drop_released()
+        }
+    }
+    let script = format!(
+        "import socket
+try: socket.create_connection(('{}', 9)); print('connected')
+except OSError as e: print(type(e).__name__)",
+        host_address()
+    );
+    let reference = reference("python");
+    let run = kernook_tests::config(&reference).run(vec!["python3".into(), "-c".into(), script]);
+    let host = Undialed(cli::Live::new(Captured::default()));
+    let (got, log) = run_on(image(&reference), &run, true, host, |host, _| Ok(host.0.source));
+    let want = "ConnectionResetError\n";
+    assert_eq!(got, Outcome { output: want.into(), exit: Exit::Code(0) }, "{log}");
 }
 
 /// A host stream with more than one RECV waiting (1 MiB sent, then the

@@ -30,7 +30,8 @@ call matches on it:
 - `Host`: the VMM's (`net.rs`'s `Outbound`), where an internet socket
   starts, in a phase of its own, each holding only what it has: a stream
   `Unconnected`, then `Connecting` (a channel and the peer, the outcome
-  not yet told to the program), then `Connected`, or `Failed` (the
+  not yet told to the program: by a poll finding it done, `SO_ERROR`, or
+  a connect again), then `Connected`, or `Failed` (the
   channel kept, the host's socket responding to the reads, writes, and polls,
   no peer, until a connect again dials anew); a datagram socket one
   `Datagram` phase, a channel once it sends or connects (let go when a
@@ -94,9 +95,13 @@ read stops it, as on Linux; a close returns at once, the host's socket
 sending what it holds as Linux's does). A stream's connect goes on in
 the background: a non-blocking one is `EINPROGRESS` (`EALREADY`
 again), its poll says when it is done (writable, or an error), and
-`SO_ERROR` how, which the kernel asks by a CONNECT_STATUS (as
-Linux's repeated connect answers it, `EALREADY` still going on, done, or
-the error); a blocking one blocks until then. Done means the peer
+`SO_ERROR` how; a blocking one blocks until then. Writable with no error
+or hangup in a WAIT's response, it is done, connected from then on (its
+`getpeername` the peer: Rust's `connect_timeout`, then `peer_addr`, asks
+no `SO_ERROR`), as a stream is writable only once established; else the
+kernel asks by a CONNECT_STATUS (as Linux's repeated connect answers it,
+`EALREADY` still going on, done, or the error, the errno being the
+host's to say). Done means the peer
 acknowledged the SYN (`TCP_INFO`'s bytes acked, which the VMM reads
 first), even if the connection was reset since: its bytes and the reset
 are left for the reads, where a connect again disconnects a reset

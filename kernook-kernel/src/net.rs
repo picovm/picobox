@@ -160,9 +160,9 @@ fn new_channel<T>(open: impl FnOnce(Channel) -> Result<T>) -> Result<(Dialed, T)
 pub enum Outbound {
     /// A stream before its connect.
     Unconnected,
-    /// A stream's connect whose outcome the program hasn't had yet (connect
-    /// again, or SO_ERROR, tells it): not connected, though the host's may
-    /// be, its bytes coming already.
+    /// A stream's connect whose outcome the program hasn't had yet (a poll
+    /// finding it `established`, connect again, or SO_ERROR tells it): not
+    /// connected, though the host's may be, its bytes coming already.
     Connecting(Dialed, SocketAddr),
     Connected(Dialed, SocketAddr),
     /// A stream whose connect failed, and the program told: no peer, its
@@ -261,13 +261,15 @@ impl Outbound {
     }
 
     /// How a connect that went on is going: done, going on, or failed (and
-    /// then not connected): the host asks again, as Linux's repeated
-    /// connect answers it.
+    /// then not connected): done if a WAIT found it `established`, else the
+    /// host asks again, as Linux's repeated connect answers it.
     pub fn connected(&mut self) -> Result<bool> {
         let phase = core::mem::replace(self, Outbound::Unconnected);
         let Outbound::Connecting(channel, peer) = phase else { unreachable!("not connecting") };
-        let status = Hypercall::ConnectStatus { channel: channel.id, to: peer };
-        let (phase, result) = match hypercall::call(&status).0 {
+        let again = Hypercall::ConnectStatus { channel: channel.id, to: peer };
+        let done = established(known(channel.id.number()).response);
+        let status = if done { Ok(0) } else { hypercall::call(&again).0 };
+        let (phase, result) = match status {
             Err(EALREADY) => {
                 awaits(channel.id.number(), POLLOUT);
                 (Outbound::Connecting(channel, peer), Ok(false))
@@ -405,10 +407,27 @@ impl Outbound {
             self.awaits_channel();
             return ((false, true), 0);
         };
-        let events = known(channel.id.number()).response;
-        awaits(channel.id.number(), (POLLIN | POLLOUT) & !events);
+        let id = channel.id.number();
+        let events = known(id).response;
+        // The program told its connect is done (`connected` asks nothing
+        // then): connected from now on, whatever a later WAIT not asking
+        // POLLOUT responds.
+        if matches!(self, Outbound::Connecting(..)) && established(events) {
+            let _ = self.connected();
+        }
+        awaits(id, (POLLIN | POLLOUT) & !events);
         ((events & POLLIN != 0, events & POLLOUT != 0), events & (POLLERR | POLLHUP))
     }
+}
+
+/// Whether a stream's connect that went on is done, by a WAIT's `events`
+/// for its channel: writable, as a stream is only once established, with
+/// no error or hangup (a refusal's POLLOUT has both, its errno the host's
+/// to say), and not gone (POLLNVAL: a branch's copy's, which the host's
+/// ECONNRESET fails). Reset since, it was still done, as the host's
+/// connect again would answer.
+fn established(events: u32) -> bool {
+    events & (POLLOUT | POLLERR | POLLHUP | POLLNVAL) == POLLOUT
 }
 
 /// Where a datagram socket of `family` sends, given the program's sendto

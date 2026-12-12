@@ -22,7 +22,8 @@
 //! A non-blocking connect
 //! the host refuses (the second, a port closed) polls writable, with an
 //! error and a hangup (Rust std's connect_timeout looks for either), and
-//! SO_ERROR says so once (then hung up and writable alone).
+//! SO_ERROR says so once (then hung up and writable alone); one it takes
+//! has its peer once it polls writable, no SO_ERROR asked.
 
 #![no_std]
 #![no_main]
@@ -235,5 +236,19 @@ fn main() -> u64 {
     println!("refused: EINPROGRESS {started}, poll {n} revents {}", p[0] >> 48);
     let again = error();
     println!("SO_ERROR ECONNREFUSED {refused}, then {again}; polls {}", poll(s, POLLOUT));
+
+    // Connected without blocking to the host's server: once it polls
+    // writable, it has its peer, with no SO_ERROR asked (Rust's
+    // connect_timeout, then peer_addr).
+    at[2..4].copy_from_slice(&port.to_be_bytes());
+    let s = syscall4(__NR_socket, AF_INET as u64, ty, 0, 0) as u64;
+    syscall4(__NR_connect, s, addr, 16, 0);
+    let mut p = [s as u32 as u64 | (POLLOUT as u64) << 32];
+    let n = syscall4(__NR_poll, p.as_mut_ptr() as u64, 1, 10_000, 0);
+    let (mut peer, mut len) = ([0u8; 16], 16u32);
+    let (name, len) = (peer.as_mut_ptr() as u64, &raw mut len as u64);
+    let got = syscall3(__NR_getpeername, s, name, len);
+    let same = peer[..8] == at[..8];
+    println!("connected: poll {n} revents {}, getpeername {got}, the server's {same}", p[0] >> 48);
     0
 }
