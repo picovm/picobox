@@ -92,3 +92,171 @@ fn apply_layer<W: Write + Seek>(
     }
     Ok(())
 }
+
+/// Import two-layer OCI layouts built here, and read the result back.
+#[cfg(test)]
+mod tests {
+    use super::import;
+    use std::fs;
+    use std::io::{Cursor, Write};
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use worldline_image::{Image, S_IFLNK, S_IFMT};
+
+    /// Where one test builds its layout.
+    fn scratch(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("wl-import-{name}-{}", std::process::id()))
+    }
+
+    fn tar_layer(build: impl FnOnce(&mut tar::Builder<Vec<u8>>)) -> Vec<u8> {
+        let mut t = tar::Builder::new(Vec::new());
+        build(&mut t);
+        let tar = t.into_inner().unwrap();
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        gz.write_all(&tar).unwrap();
+        gz.finish().unwrap()
+    }
+
+    fn header(ty: tar::EntryType, size: usize, mode: u32) -> tar::Header {
+        let mut h = tar::Header::new_gnu();
+        h.set_entry_type(ty);
+        h.set_size(size as u64);
+        h.set_mode(mode);
+        h.set_mtime(1000);
+        h.set_uid(0);
+        h.set_gid(0);
+        h
+    }
+
+    fn file(t: &mut tar::Builder<Vec<u8>>, path: &str, data: &[u8]) {
+        let mut h = header(tar::EntryType::Regular, data.len(), 0o644);
+        t.append_data(&mut h, path, data).unwrap();
+    }
+
+    fn link(t: &mut tar::Builder<Vec<u8>>, ty: tar::EntryType, path: &str, target: &str) {
+        let mut h = header(ty, 0, 0o777);
+        t.append_link(&mut h, path, target).unwrap();
+    }
+
+    /// Store a blob and return its digest's hex. The importer doesn't check
+    /// digests (skopeo does), so any unique name will do.
+    fn blob(dir: &Path, data: &[u8]) -> String {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let hex = format!("{:064x}", NEXT.fetch_add(1, Ordering::Relaxed));
+        fs::write(dir.join("oci/blobs/sha256").join(&hex), data).unwrap();
+        hex
+    }
+
+    fn descriptor(media_type: &str, hex: &str) -> String {
+        format!(r#"{{"mediaType":"{media_type}","digest":"sha256:{hex}"}}"#)
+    }
+
+    /// A data directory whose OCI layout holds one image of `layers`; returns
+    /// its manifest digest.
+    fn layout(dir: &Path, layers: &[Vec<u8>]) -> String {
+        let _ = fs::remove_dir_all(dir);
+        fs::create_dir_all(dir.join("oci/blobs/sha256")).unwrap();
+        let layers: Vec<String> = layers
+            .iter()
+            .map(|l| descriptor("application/vnd.oci.image.layer.v1.tar+gzip", &blob(dir, l)))
+            .collect();
+        let config = descriptor(
+            "application/vnd.oci.image.config.v1+json",
+            &blob(dir, b"{}"),
+        );
+        let manifest = format!(
+            r#"{{"schemaVersion":2,"config":{config},"layers":[{}]}}"#,
+            layers.join(",")
+        );
+        blob(dir, manifest.as_bytes())
+    }
+
+    fn names(img: &Image, path: &[&str]) -> Vec<String> {
+        let mut dir = img.root();
+        for c in path {
+            dir = img.child(&dir, c.as_bytes()).unwrap();
+        }
+        img.children(&dir)
+            .map(|e| String::from_utf8(img.name(&e).to_vec()).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn layers_and_whiteouts() {
+        let dir = scratch("layers");
+        let lower = tar_layer(|t| {
+            file(t, "etc/passwd", b"root\n");
+            file(t, "etc/gone", b"x");
+            file(t, "opaque/old", b"x");
+            file(t, "bin/busybox", b"bb");
+            file(t, "bin/big", &[7; 5000]);
+            link(t, tar::EntryType::Link, "bin/sh", "bin/busybox");
+            link(t, tar::EntryType::Symlink, "bin/ls", "busybox");
+        });
+        let upper = tar_layer(|t| {
+            file(t, "etc/.wh.gone", b"");
+            file(t, "opaque/.wh..wh..opq", b"");
+            file(t, "opaque/new", b"y");
+            file(t, "etc/passwd", b"root\nuser\n");
+        });
+        let manifest = layout(&dir, &[lower, upper]);
+
+        let bytes = import(&dir, &manifest, Cursor::new(Vec::new()))
+            .unwrap()
+            .into_inner();
+        let again = import(&dir, &manifest, Cursor::new(Vec::new()))
+            .unwrap()
+            .into_inner();
+        assert!(bytes == again, "importing twice gives different images");
+        let img = Image::new(&bytes).unwrap();
+        assert_eq!(names(&img, &[]), ["bin", "etc", "opaque"]);
+        assert_eq!(names(&img, &["bin"]), ["big", "busybox", "ls", "sh"]);
+        assert_eq!(names(&img, &["etc"]), ["passwd"]);
+        assert_eq!(names(&img, &["opaque"]), ["new"]);
+
+        let etc = img.child(&img.root(), b"etc").unwrap();
+        let passwd = img.child(&etc, b"passwd").unwrap();
+        assert_eq!(img.data(&passwd), b"root\nuser\n");
+        assert_eq!((passwd.mode, passwd.mtime), (0o100644, 1000));
+        assert_eq!(passwd.parent, etc.index);
+        let bin = img.child(&img.root(), b"bin").unwrap();
+        assert_eq!(img.data(&img.child(&bin, b"sh").unwrap()), b"bb");
+        // A hard link is the same inode, with two names.
+        let (bb, sh) = (
+            img.child(&bin, b"busybox").unwrap(),
+            img.child(&bin, b"sh").unwrap(),
+        );
+        assert_eq!((bb.ino, bb.nlink), (sh.ino, 2));
+        // A file of a page or more starts on a page boundary.
+        let big = img.data(&img.child(&bin, b"big").unwrap());
+        assert_eq!(
+            (
+                big.len(),
+                (big.as_ptr() as usize - bytes.as_ptr() as usize) % 4096
+            ),
+            (5000, 0)
+        );
+        let ls = img.child(&bin, b"ls").unwrap();
+        assert_eq!(ls.mode & S_IFMT, S_IFLNK);
+        assert_eq!(img.data(&ls), b"busybox");
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A layer can't name a path with `..` (the tar crate won't write one, so
+    /// set the header's name bytes directly).
+    #[test]
+    fn dotdot_rejected() {
+        let dir = scratch("dotdot");
+        let layer = tar_layer(|t| {
+            let mut h = header(tar::EntryType::Regular, 1, 0o644);
+            h.as_old_mut().name[..9].copy_from_slice(b"a/../x\0\0\0");
+            h.set_cksum();
+            t.append(&h, &b"x"[..]).unwrap();
+        });
+        let manifest = layout(&dir, &[layer]);
+        let err = import(&dir, &manifest, Cursor::new(Vec::new())).expect_err("imported a .. path");
+        assert!(err.to_string().contains(".."), "{err}");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}

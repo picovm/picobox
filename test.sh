@@ -10,5 +10,5 @@ cargo fmt --all --check
 cargo clippy --release --all-targets -- -D warnings
 cargo clippy -p worldline-kernel --target x86_64-unknown-none -- -D warnings
 cargo clippy -p worldline-guest-tests --target x86_64-unknown-none -- -D warnings
-cargo test --test programs --test import
+cargo test --lib --test programs
 cargo test --release -- --include-ignored
