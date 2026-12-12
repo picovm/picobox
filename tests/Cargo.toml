@@ -71,6 +71,10 @@ path = "repo/size.rs"
 name = "public"
 path = "repo/public.rs"
 
+[[test]]
+name = "data"
+path = "repo/data.rs"
+
 [dependencies]
 serde_json = "1.0.154"
 # The library, and `pbox` (the Python binding's test spawns it).
