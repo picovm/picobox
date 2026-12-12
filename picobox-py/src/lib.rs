@@ -113,7 +113,6 @@ fn gc(py: Python<'_>, image: &str) -> PyResult<u64> {
 }
 
 #[pymethods]
-#[expect(clippy::needless_pass_by_value, reason = "pyo3 hands methods their arguments owned")]
 impl Env {
     /// The live environment `name`, started elsewhere (`pbox run -d`).
     #[staticmethod]

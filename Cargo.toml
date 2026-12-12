@@ -14,16 +14,11 @@ version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
 
-# Lints past clippy's defaults: a Result that is always Ok, a value taken
-# where a borrow serves, and small forms (the last two keep a form the
-# code already has).
 # abi's proofs (cfg(kani)) are checked by kani, not built here.
 [workspace.lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
 
 [workspace.lints.clippy]
-unnecessary_wraps = "warn"
-needless_pass_by_value = "warn"
 semicolon_if_nothing_returned = "warn"
 single_match_else = "warn"
 map_unwrap_or = "warn"

@@ -683,7 +683,6 @@ mod tests {
         Dump(Vec::new())
     }
 
-    #[expect(clippy::unnecessary_wraps, reason = "an expected read, as `read` returns it")]
     fn some(data: &[u8]) -> Option<Vec<u8>> {
         Some(data.to_vec())
     }

@@ -1020,7 +1020,6 @@ fn found_of(w: WalkEnd) -> Result<VnodeRef> {
 
 /// A walk's end but its name, which, no symlink at the end followed, is
 /// the path's own (`last_name`).
-#[expect(clippy::unnecessary_wraps, reason = "a walk's `last`, whose shape the walk sets")]
 fn without_name(w: WalkEnd) -> Result<WalkEnd<'static>> {
     Ok(WalkEnd { name: &[], dir: w.dir, spot: w.spot, found: w.found })
 }
@@ -1317,7 +1316,6 @@ pub fn chmod(vnode: &VnodeRef, mode: u64) -> Result<u64> {
 }
 
 /// No permission checks, as for root; -1 leaves an id as it is.
-#[expect(clippy::unnecessary_wraps, reason = "a syscall's handler, the dispatch's shape")]
 pub fn chown(vnode: &VnodeRef, uid: u64, gid: u64) -> Result<u64> {
     let mut n = pin_mut(vnode);
     let mut perm = n.perm();

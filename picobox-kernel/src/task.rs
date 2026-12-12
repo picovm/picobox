@@ -343,7 +343,6 @@ pub fn clone3(regs: &Regs, args: u64, size: u64) -> Result<u64> {
 }
 
 /// exit: the thread ends, and its process with its last thread.
-#[expect(clippy::unnecessary_wraps, reason = "a syscall's handler, the dispatch's shape")]
 pub fn exit(code: u64) -> Result<u64> {
     let me = current();
     if me.clear_child_tid != 0 {
