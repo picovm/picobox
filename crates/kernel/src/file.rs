@@ -390,16 +390,14 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
     let writable = flags & O_ACCMODE != O_RDONLY;
     let dir = fs::is_dir(&inode);
     let mut n = inode.borrow_mut();
-    let socket = n.mode() & S_IFMT == S_IFSOCK;
     match &mut n.kind {
         // Found itself only with O_NOFOLLOW, and opened so only with
         // O_PATH (glibc's fchmodat with AT_SYMLINK_NOFOLLOW: GNU tar -x).
         Kind::Symlink(_) if flags & O_PATH == 0 => return Err(ELOOP),
         _ if dir && writable => return Err(EISDIR),
         _ if flags & O_DIRECTORY != 0 && !dir => return Err(ENOTDIR),
-        // A Unix socket's file (bind's) opens as nothing, as Linux's, not
-        // as the empty file it is here.
-        _ if socket => return Err(ENXIO),
+        // A Unix socket's file (bind's) opens as nothing, as Linux's.
+        Kind::Socket => return Err(ENXIO),
         Kind::File(_) if writable && flags & O_TRUNC != 0 => n.truncate(0)?,
         _ => {}
     }

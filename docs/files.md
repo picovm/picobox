@@ -37,7 +37,11 @@ the inode borrowed to find (or make) each page but not
 while copying it (`fs::read`, `fs::write`): the program's buffer may be a
 page of a mapping of the same file not touched yet, whose fault borrows
 the inode. An `Inode` is Linux's in-memory inode; its `Dinode` is the
-image's on-disk record. An inode holds its number and its `Dinode`, an
+image's on-disk record. Its kind (`fs::Kind`) holds what its type needs
+(a file's pages, a symlink's target, a directory's names, a FIFO's pipe,
+a terminal); the mode holds the type (`from_image` takes the kind from
+it). A Unix socket's file (bind's) is `Kind::Socket`, which
+opens as nothing (ENXIO, as Linux's). An inode holds its number and its `Dinode`, an
 image inode's copied whole from the metadata when it is made, a new
 inode's set then: its mode and ids (`perm`, a place in the table of
 distinct (mode, uid, gid), below), link count, and time, a
