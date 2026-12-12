@@ -23,17 +23,18 @@ real programs have needed so far.
 
 ## Numbers
 
-Seconds, median of 5 runs (the benchmark harness, x86-64 with
-KVM, October 2026). Native and gVisor go through `sudo`, which adds about
-10 ms each.
+Seconds, median of 5 runs, and in parentheses how many times `wl`'s time
+(the benchmark harness, x86-64 with KVM, October 2026).
+Native and gVisor go through `sudo`, which adds about 10 ms each: most of
+native's start.
 
 | | `wl` | native (chroot) | crun | gVisor | gVisor (KVM) | podman |
 |---|---|---|---|---|---|---|
-| Start and exit (`busybox true`) | **0.004** | 0.011 | 0.010 | 0.068 | 0.091 | 0.54 |
-| `python3 -c 'print(1)'` | **0.032** | 0.035 | 0.036 | 0.106 | 0.132 | 0.64 |
-| `pip --version` | **1.17** | 1.20 | 1.22 | 1.39 | 1.43 | 2.0 |
-| A 2-million-string list in Python | **0.59** | 0.59 | 0.58 | 0.71 | 0.74 | 1.1 |
-| 200 × `echo \| cat` in `sh` (fork, exec, pipe) | **0.071** | 0.13 | 0.12 | 0.73 | 0.41 | 0.62 |
+| Start and exit (`busybox true`) | **0.004** | 0.011 (2.8×) | 0.010 (2.5×) | 0.068 (17×) | 0.091 (23×) | 0.54 (135×) |
+| `python3 -c 'print(1)'` | **0.032** | 0.035 (1.1×) | 0.036 (1.1×) | 0.106 (3.3×) | 0.132 (4.1×) | 0.64 (20×) |
+| `pip --version` | **1.17** | 1.20 (1.0×) | 1.22 (1.0×) | 1.39 (1.2×) | 1.43 (1.2×) | 2.0 (1.7×) |
+| A 2-million-string list in Python | **0.59** | 0.59 (1.0×) | 0.58 (1.0×) | 0.71 (1.2×) | 0.74 (1.3×) | 1.1 (1.9×) |
+| 200 × `echo \| cat` in `sh` (fork, exec, pipe) | **0.071** | 0.13 (1.8×) | 0.12 (1.7×) | 0.73 (10×) | 0.41 (5.8×) | 0.62 (8.7×) |
 
 - **Fork a live environment:** 0.3 ms, and the copy runs 0.8 ms later; each
   side then pays only for the pages it writes (`docs/running.md`).
