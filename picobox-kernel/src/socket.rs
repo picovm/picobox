@@ -532,7 +532,7 @@ pub fn send(
 /// over a gap would go out as zeros without end).
 fn output(channel: Channel, bytes: &[u8]) -> u64 {
     for chunk in bytes.chunks(MAX_SEND).take_while(|_| !uaccess::has_absorbed()) {
-        crate::hypercall::output(channel, chunk);
+        let _ = crate::hypercall::call(&Hypercall::Send { channel, to: None, bytes: chunk });
     }
     bytes.len() as u64
 }
