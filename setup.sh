@@ -2,7 +2,7 @@
 # ./setup.sh [--dev]: set up an Ubuntu 24.04 host with KVM (sudo): its
 # settings and the Rust toolchain, to build and run pbox; with --dev, also
 # Kani and cargo-fuzz, for the proofs and the fuzzer (slow: both build
-# from source).
+# from source), and python3-venv, for installing the binding.
 set -e
 cd "$(dirname "$0")"
 
@@ -46,6 +46,12 @@ toolchain() {
 dev() {
 	cargo kani --version >/dev/null 2>&1 || { cargo install --locked kani-verifier && cargo kani setup; }
 	cargo fuzz --version >/dev/null 2>&1 || cargo install --locked cargo-fuzz
+	# README's install of the binding makes a venv, which Ubuntu's python3
+	# can't without this package.
+	if ! python3 -c 'import ensurepip' 2>/dev/null; then
+		sudo apt-get update
+		sudo apt-get install -y python3-venv
+	fi
 }
 
 case ${1:-} in

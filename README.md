@@ -41,7 +41,8 @@ Picobox needs an x86-64 host running Linux 6.8 or newer, with KVM.
 `./setup.sh` prepares the host. It is written for Ubuntu and uses sudo:
 
 - It installs gcc, rustup and the pinned Rust toolchain; `./setup.sh
-  --dev` also installs Kani and cargo-fuzz, for the proofs and the fuzzer.
+  --dev` also installs Kani and cargo-fuzz, for the proofs and the fuzzer,
+  and python3-venv, for installing the binding.
 - On the host it makes `/dev/kvm` yours (a udev rule,
   `/etc/udev/rules.d/60-picobox-kvm.rules`), and adds two sysctls
   (`/etc/sysctl.d/60-picobox.conf`): `perf_event_paranoid` 1, for counting
