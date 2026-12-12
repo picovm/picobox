@@ -64,7 +64,7 @@ enum Link {
     /// ever came, and listen's backlog (past it a connect waits: see
     /// `connect_inside`); and an internet socket's listener on the host's
     /// loopback, whose connections `accept` takes once the queue is empty
-    /// (none: an environment started with `--no-addr`, the host's port
+    /// (none: an environment started with `--no-publish`, the host's port
     /// taken, or a branch of a restored or replayed snapshot lost it).
     Listening {
         queue: VecDeque<SocketRef>,

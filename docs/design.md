@@ -384,7 +384,7 @@ stays in the guest, as a container's localhost does, so the host's
 127.0.0.1 is out of reach; every other address goes where the host's
 sockets go, unfiltered ("Limits" says what that reaches); a
 guest's TCP listener is one on the host too, at its environment's own
-loopback address (none with `--no-addr`).
+loopback address (none with `--no-publish`).
 
 ## The parts
 
@@ -420,7 +420,7 @@ TCP listener is one on the host too, at the same port (a GUI through
 noVNC in the guest, a dev server, Jupyter; a port the host already uses
 there stays the guest's alone; at most 64 a VM, a listen past them
 `EMFILE`), a branch's listeners its own again at its address, its
-connections inputs a journal records; with `--no-addr`, an
+connections inputs a journal records; with `--no-publish`, an
 environment's servers are its own, so benchmark runs on a shared host
 stay apart. A
 daemon runs between commands too: while the server waits for the

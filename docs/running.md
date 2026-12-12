@@ -417,7 +417,7 @@ process started (`/proc/<pid>/stat`'s ticks since boot), its start in
 seconds since 1970, and a copy's (a branch's or a snapshot's)
 `parent`, `{"name", "index"}`, its source and the index it was
 copied at, or null, and `addr`, where its servers are on the host
-(Seeing a GUI program, below), or null (`--no-addr`, a snapshot), and
+(Seeing a GUI program, below), or null (`--no-publish`, a snapshot), and
 `unreachable`, a branch's listeners the host couldn't take at its
 address, a line each saying why (`network.md`; `pbox branch` prints
 them on stderr), empty for any other, and `memory` 0 (read as it is
@@ -480,7 +480,7 @@ What lives outside the VM is the copy's to sort out. Host sockets stay
 the original's, since a connection can't be in two places: the copy's
 `Net` responds with `ECONNRESET` for them, and a wait finds them ready at once.
 Its listeners are its own again, at an address of its own, before it
-resumes (`network.md`; with `--no-addr`, the original has none on the host).
+resumes (`network.md`; with `--no-publish`, the original has none on the host).
 This is decided (2026-10-20), and it is what every
 other branching or snapshot system does (Firecracker, E2B, and Modal drop
 connections; DMTCP checkpoints both ends; related work): a program
@@ -664,7 +664,7 @@ environments with the client `pbox` is, no protocol of its own:
 - `picobox.run(image, args=[], *, memory=, addr=, seed=, journal=, cwd=,
   name=, entrypoint=, console=, detach=False, timeout=None) -> Env`, `pbox
   run -d`'s flags (`memory` in bytes, or a size as `-m` takes it: `8g`;
-  `addr` a free address by default, `False` for `--no-addr`);
+  `addr` a free address by default, `False` for `--no-publish`);
   not up within `timeout` seconds, its `pbox` is killed and
   `picobox.Timeout` raised (not with `detach`, whose `pbox` forks); `picobox.restore(path)` (`pbox restore <file>`) and
   `picobox.replay(journal, at=index)` (`pbox replay <journal>
@@ -900,11 +900,11 @@ but not 127.0.0.0/24 (127.0.0.1 is where the host's services are, out
 of a guest's reach), and no other live environment's (`hold_address`).
 A UDP socket bound at its port 65535 holds an address, freed as the
 environment's process ends, so a stopped environment's is free again.
-With `--no-addr` an environment's servers are its own: no host
+With `--no-publish` an environment's servers are its own: no host
 listeners, so benchmark runs on a shared host stay apart.
 Otherwise an environment's servers are on the host's loopback, where every
 local user of the host reaches them (below): on a shared machine, start
-environments with `--no-addr`, as Harbor's and
+environments with `--no-publish`, as Harbor's and
 the soak's are, a harness reaching its guest through exec.
 the Wine image is such an image, Notepad++ under Wine (the README's
 commands build, load, and run it with `pbox run -d --addr`). Its command starts Xvfb, waits until it takes

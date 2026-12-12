@@ -105,7 +105,7 @@ with picobox.run(image) as env:
 for memory in [256 << 20, "256m"]:
     with picobox.run(image, memory=memory) as env:
         assert env.exec(["true"]).exit_code == 0
-# addr: a free address by default, in the record; False for none (`--no-addr`).
+# addr: a free address by default, in the record; False for none (`--no-publish`).
 with picobox.run(image) as free, picobox.run(image, addr=False) as none:
     listed = {r["name"]: r for r in picobox.list()}
     assert listed[free.name]["addr"].startswith("127."), listed[free.name]

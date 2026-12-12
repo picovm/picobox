@@ -2420,7 +2420,7 @@ fn journals_and_checkpoints_are_private() {
 }
 
 /// An environment's servers are reached from the host only at the address
-/// `pbox run -d --addr` gave it, none with `--no-addr` (benchmark
+/// `pbox run -d --addr` gave it, none with `--no-publish` (benchmark
 /// runs isolated); two on one port at different addresses each
 /// reach only their own, and a connect to localhost with no listener inside
 /// is refused there, never another's, nor is another's reached at Docker's
@@ -2436,7 +2436,7 @@ fn inbound_only_at_an_environments_own_addr() {
         (format!("127.1.{}.1", pid % 200 + 20), format!("127.1.{}.2", pid % 200 + 20));
     let start = |name: &str, addr: Option<&str>| {
         let id = format!("{name}-{pid}");
-        let addr = addr.map_or(vec!["--no-addr"], |a| vec!["--addr", a]);
+        let addr = addr.map_or(vec!["--no-publish"], |a| vec!["--addr", a]);
         let image = pinned("python");
         let args = [&["run", "-d", "--name", &id][..], &addr, &[&image]].concat();
         let out = pbox_command().args(args).output().unwrap();

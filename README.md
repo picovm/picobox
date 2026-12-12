@@ -120,7 +120,7 @@ bridge, 172.17.0.1, too), but its localhost is its own, as a
 container's: the host's 127.0.0.1 is out of reach. An environment's
 servers are on the host too, at a loopback address of its own (`pbox
 ls` shows it; `--addr 127.x.y.z` picks one), where every local user of
-the host reaches them: on a shared machine, `pbox run -d --no-addr`
+the host reaches them: on a shared machine, `pbox run -d --no-publish`
 keeps them its own. A recorded run replays offline.
 
 ```sh

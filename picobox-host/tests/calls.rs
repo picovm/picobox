@@ -340,7 +340,7 @@ fn a_connected_udp_socket_is_connected_on_the_host() {
     assert_eq!(call(recv).0, 1);
 }
 
-/// A listener: with no address (`--no-addr`) LISTEN is EACCES;
+/// A listener: with no address (`--no-publish`) LISTEN is EACCES;
 /// with one, it binds the port there; an ACCEPT on it takes a connection
 /// onto the channel it names, responding with that channel and the peer
 /// (-EAGAIN with none waiting, and the host's time only with one), the
@@ -350,7 +350,7 @@ fn a_listener_accepts_onto_a_new_channel() {
     let mut host = Live::new(Input(vec![], 0));
     let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let listen = Hypercall::Listen { channel: ch(5), port };
-    // No address (`--no-addr`): the guest's listeners are its own.
+    // No address (`--no-publish`): the guest's listeners are its own.
     assert_eq!(call(&mut host, listen).0, -libc::EACCES as i64);
     let address = std::net::Ipv4Addr::new(127, 0, 9, 10);
     host.net.listen_at =

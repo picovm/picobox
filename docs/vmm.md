@@ -194,7 +194,7 @@ itself, and EXIT has no response; a `Host` responds to the rest.
 | op | channel | arg | flags | data | Response |
 |---|---|---|---|---|---|
 | DIAL (1) | a free one, from `FIRST_DIALED`, the guest's choice; or a dialed one, to dial again | - | the kind (`Kind`): 0 TCP, 1 UDP, 2 ICMP; with 256 (IPV6) for a UDP or ICMP socket of IPv6 (a TCP one's family is its address's) | TCP: the peer, a sockaddr; UDP: the peer it connects to, a sockaddr, or none; ICMP: none | a free channel: 0, a TCP connect going on in the background, a UDP socket connected to its peer if it has one (else each send names where to), or the family's ICMP datagram socket (Linux's ping socket); or -errno, no channel then. A dialed one: the host's connect again (to the peer named; -EISCONN with none), which for a stream is Linux's repeated connect's answer, -EALREADY going on, 0 or -EISCONN done, or its error |
-| LISTEN (2) | a free one | the port | - | - | 0, the host listening at that port on the environment's address; -EACCES with `--no-addr`, -EMFILE past `MAX_LISTENERS`, or bind's error (-EADDRINUSE: taken) |
+| LISTEN (2) | a free one | the port | - | - | 0, the host listening at that port on the environment's address; -EACCES with `--no-publish`, -EMFILE past `MAX_LISTENERS`, or bind's error (-EADDRINUSE: taken) |
 | ACCEPT (3) | a listening one | a free channel for the connection | - | - | that channel, then the peer in `SOCKADDR_IN6_SIZE` bytes; or -errno (-EAGAIN: none yet; -EINVAL: not a listener) |
 | RECV (4) | a dialed one, a stream's or a datagram one's; or `CONTROL` | the most to take, at most `MAX_RECV` | 1 to peek (Linux's MSG_PEEK), or 0; on `CONTROL` 0 | - | how many came (0: the end), at most the most, then the bytes, on a datagram channel after the sender in `SOCKADDR_IN6_SIZE` bytes; or -errno (-EAGAIN: none yet); never waits. On `CONTROL`: with the time of `Source::now`, -EAGAIN for none yet (a live environment's, for a POLL on CONTROL; `pbox run -i` reads blocking), and the host may stop the VM after it |
 | SEND (5) | a dialed one; or one from boot, `CONTROL`, `STDOUT`, `STDERR`, or `CONSOLE` | - | 1 (TO) for an address first (a dialed one's alone: the kernel's, a datagram's), or 0 | the destination if TO, a sockaddr (its family says its length), then the bytes | how many the socket took, or -errno (-EAGAIN: none fit; a stream's with an address the host socket's own answer, Linux's -EISCONN); on `CONTROL`, `STDOUT`, `STDERR`, or `CONSOLE` their count, all taken (`Host::output`) |
@@ -235,7 +235,7 @@ waits at the RECV on CONTROL, as before. A live environment stops after a RECV o
 it responds to with -EAGAIN; poll says stdin is always readable (a known gap).
 Memory goes back by RELEASE, a call of its own (a list of free 2 MiB
 pages' addresses), not with an input. A LISTEN crosses only its port: the host listens at the environment's address, or
-answers `EACCES` with `--no-addr` (at most 64 a VM, `MAX_LISTENERS`, a
+answers `EACCES` with `--no-publish` (at most 64 a VM, `MAX_LISTENERS`, a
 listen past them `EMFILE`), and an ACCEPT on it
 takes a connection, whose response is the new channel and the peer, an input as any
 RECV's (`network.md`); a connection from the guest to its own listener

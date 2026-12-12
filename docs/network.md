@@ -9,7 +9,7 @@ reach. The guest reaches wherever the host's sockets do, unfiltered
 172.17.0.1, as a container reaches it), and a guest's TCP listener is
 one on the host too, at its environment's own loopback address,
 as `docker run -p 127.x.y.z:P:P` would make it for each port; with
-`--no-addr`, none.
+`--no-publish`, none.
 
 ## How it works (`socket.rs`, `net.rs`; the host's `picobox-host/src/respond.rs`)
 
@@ -270,12 +270,12 @@ crosses, whatever address the guest bound), and the host binds that
 port at the environment's address (`Net`'s `listen_at`,
 `ListenAt::At`; loopback
 only: nothing beyond the host reaches in), with SO_REUSEADDR, and
-listens, non-blocking. With `--no-addr` (`ListenAt::Nowhere`) the host
+listens, non-blocking. With `--no-publish` (`ListenAt::Nowhere`) the host
 answers `EACCES` and the listener is the guest's alone, unlogged:
 benchmark runs on a shared host stay apart. Otherwise an environment's
 servers are on the host's loopback, where any local user reaches them: a server
 in the guest without authentication of its own is open to all of them,
-so on a shared machine an environment is started with `--no-addr`
+so on a shared machine an environment is started with `--no-publish`
 (a known gap); Harbor's and the soak's are, a harness reaching its guest
 through exec. A branch's copy has an address of its own: the original's
 listeners (`Net::listeners`, a channel and port each) are kept
@@ -320,7 +320,7 @@ response is an input as a RECV's, recorded in the journal (the VMM checks it nam
 incoming connections replays. A branch of a restored or replayed
 snapshot (`pbox restore`, `pbox replay --at`) has lost the host's
 listeners the checkpoint's or journal's VM had, and each goes on in the
-guest alone, as it would with `--no-addr` (its new listens are the host's,
+guest alone, as it would with `--no-publish` (its new listens are the host's,
 at its own address): once a POLL finds the channel gone (POLLNVAL), the
 listener's readiness lets the channel go (HANGUP, which the copy's host,
 not knowing it, answers 0) and is its queue's alone, not readable for

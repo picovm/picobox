@@ -172,7 +172,7 @@ pub struct Net {
 /// Where a guest's listeners are on the host (`Net::listen_at`).
 #[derive(Default)]
 pub enum ListenAt {
-    /// Nowhere (`--no-addr`): its servers are its own, a LISTEN's EACCES.
+    /// Nowhere (`--no-publish`): its servers are its own, a LISTEN's EACCES.
     #[default]
     Nowhere,
     /// At an address in 127/8, held for this VM alone by the socket

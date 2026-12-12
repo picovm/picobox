@@ -39,7 +39,7 @@ pub enum Addr {
     Free,
     /// `--addr`'s (`hold_address`).
     At(Ipv4Addr),
-    /// `--no-addr`: nowhere, its servers its own.
+    /// `--no-publish`: nowhere, its servers its own.
     Nowhere,
 }
 
@@ -117,7 +117,7 @@ pub struct Options<'a> {
     /// `--journal`: its journal.
     pub journal: Option<&'a str>,
     pub entrypoint: Option<&'a str>,
-    /// `--addr`, `--no-addr`: where the guest's servers are on the host.
+    /// `--addr`, `--no-publish`: where the guest's servers are on the host.
     pub addr: Addr,
     /// `--name`: its name (none: a random one).
     pub name: Option<&'a str>,
