@@ -40,13 +40,15 @@ argument count, the arguments, with `\` and newline escaped, which the
 script undoes only in those that have a `\`: undoing takes a command
 substitution, a fork, and it was a third of a step); after its output
 the script prints a random per-environment nonce and the exit code,
-which the host strips. `wl exec` sends a command over the socket and
-gets its output in chunks, then its exit code, which becomes its own;
-`-e` runs the command under `env`. A program can speak the socket itself:
-`python/worldline.py` is that, for trainers and harnesses in Python
-(`Env.start`, `exec`, `fork`, `stop`; starting and stopping run `wl`), and
-a step costs 0.31 ms (`true` in busybox) where a `wl exec` process costs
-1.65. So a command is the VM's stdin
+which the host strips. The client side is one, `host::env::Env`
+(`start`, `open`, `exec`, `fork`, `stop`: a request on the socket each,
+but `start`, which runs `wl run -d`): `wl exec`, `wl fork`, and `wl stop`
+are it, from the command line. `exec` sends a command and gets its output
+in chunks, then its exit code (`wl exec`'s own); `wl exec -e` runs the
+command under `env`. `python/worldline.py` mirrors it for trainers and
+harnesses in Python (the same names, `open` being `Env(id)`; stopping
+runs `wl stop`, for its fallback below), and a step costs 0.31 ms (`true` in busybox) where a
+`wl exec` process costs 1.65. So a command is the VM's stdin
 and its output the VM's output: `--record` journals an environment like
 any run, and `wl replay` replays it with no server at all.
 
@@ -76,7 +78,7 @@ boundary has no way to do: only the guest makes requests.
 `wl fork <id>` copies a live environment between commands: the copy is a
 new environment, with a new id and socket, in the state the original was
 in, and the two go on apart. The environment pauses at the server's read
-of its next command (its `Env` answers the read with `Interrupted`), and
+of its next command (its `Server` answers the read with `Interrupted`), and
 `Vm::fork` (in `serve`) forks the host process: the copy's guest RAM is
 the host's copy-on-write copy, so forking copies nothing, and a page is
 copied when either side writes it. KVM keeps a VM to the process that made it, so the

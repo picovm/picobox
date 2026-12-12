@@ -2,13 +2,13 @@
 //! served in-process by `host::env::serve`. Its own binary: a fork forks
 //! the process, and no other test's threads may be running then.
 
-use host::env::Env;
+use host::env::{Env, Server};
 use host::journal::{self, Header, Record, Replay};
 use host::store::{DEFAULT_PATH, EARLIEST};
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::os::unix::net::UnixListener;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::{process, thread};
 use worldline_tests::{Captured, image, reference};
 use worldline_vmm::{Net, RAM_SIZE, Run};
@@ -31,7 +31,7 @@ fn environment() {
         image: reference("busybox"),
         run: Run {
             // Its own command ends at once; the environment lives on.
-            cmd: host::env::server(nonce, &["true".into()]),
+            cmd: host::env::command(nonce, &["true".into()]),
             env: vec![format!("PATH={DEFAULT_PATH}")],
             cwd: "/".into(),
             stdin: true,
@@ -45,7 +45,7 @@ fn environment() {
         let socket = socket.clone();
         let record = record.clone();
         move || {
-            let env = Env::new(listener, socket, nonce, Net::default(), Box::new(io::sink()));
+            let env = Server::new(listener, socket, nonce, Net::default(), Box::new(io::sink()));
             let journal: Box<dyn Write> = Box::new(File::create(&record).unwrap());
             let host = Record::new(env, journal, &header).unwrap();
             let vm = host::boot(image(&header.image), &header.run, false).unwrap();
@@ -55,30 +55,32 @@ fn environment() {
             }
         }
     });
-    let run = |socket: &Path, cwd: &str, argv: &[&str]| {
+    let run = |env: &Env, cwd: &str, argv: &[&str]| {
         let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
         let mut out = Vec::new();
-        let code = host::env::exec(socket, cwd, &argv, &mut out).unwrap();
+        let code = env.exec(cwd, &argv, &mut out).unwrap();
         (String::from_utf8(out).unwrap(), code)
     };
     let out = |s: &str, code| (s.to_string(), code);
     let echo = ["sh", "-c", "echo out; echo err >&2; exit 3"];
-    assert_eq!(run(&socket, "", &echo), out("out\nerr\n", 3));
-    assert_eq!(run(&socket, "", &["sh", "-c", "echo kept > /tmp/f"]), out("", 0));
-    assert_eq!(run(&socket, "/tmp", &["sh", "-c", "pwd; cat f"]), out("/tmp\nkept\n", 0));
+    let env = Env { socket: socket.clone() };
+    assert_eq!(run(&env, "", &echo), out("out\nerr\n", 3));
+    assert_eq!(run(&env, "", &["sh", "-c", "echo kept > /tmp/f"]), out("", 0));
+    assert_eq!(run(&env, "/tmp", &["sh", "-c", "pwd; cat f"]), out("/tmp\nkept\n", 0));
     let printf = ["printf", "%s|", "a\\b", "two\nlines"];
-    assert_eq!(run(&socket, "", &printf), out("a\\b|two\nlines|", 0));
-    assert_eq!(run(&socket, "", &["nosuch"]).1, 127);
+    assert_eq!(run(&env, "", &printf), out("a\\b|two\nlines|", 0));
+    assert_eq!(run(&env, "", &["nosuch"]).1, 127);
 
-    let id = host::env::fork(&socket).unwrap();
-    let copy = dir.join(format!("{id}.sock"));
+    let copy = env.fork().unwrap();
+    let id = copy.id().to_owned();
     assert_eq!(run(&copy, "", &["sh", "-c", "echo copy > /tmp/f"]), out("", 0));
-    assert_eq!(run(&socket, "", &["cat", "/tmp/f"]), out("kept\n", 0));
+    assert_eq!(run(&env, "", &["cat", "/tmp/f"]), out("kept\n", 0));
     assert_eq!(run(&copy, "", &["cat", "/tmp/f"]), out("copy\n", 0));
-    let id2 = host::env::fork(&copy).unwrap();
-    host::env::stop(&dir.join(format!("{id2}.sock"))).unwrap();
-    host::env::stop(&copy).unwrap();
-    host::env::stop(&socket).unwrap();
+    let copy2 = copy.fork().unwrap();
+    let id2 = copy2.id().to_owned();
+    copy2.stop().unwrap();
+    copy.stop().unwrap();
+    env.stop().unwrap();
     serving.join().unwrap();
 
     // Each journal replays its own branch, from the start (a copy of the

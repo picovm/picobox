@@ -9,10 +9,11 @@
 //! server's), the argument count, and the arguments, each with `\` and
 //! newline escaped as `\\` and `\n`. After its output comes `<nonce>
 //! <exit code>\n`; the nonce is random per environment, so output doesn't
-//! fake it. Clients reach the environment's `Env` over a Unix socket:
-//! `x` and a command's lines, `f` to fork, or `s` to stop; for a command
-//! the answer is chunks of output (a u32 length, then the bytes) and then
-//! a zero length and the exit code (i32), and for a fork the new copy's id.
+//! fake it. Clients (`Env`) reach the environment's `Server` over a Unix
+//! socket: `x` and a command's lines, `f` to fork, or `s` to stop; for a
+//! command the answer is chunks of output (a u32 length, then the bytes)
+//! and then a zero length and the exit code (i32), and for a fork the new
+//! copy's id.
 //!
 //! A fork pauses the VM between commands (`Exit::Paused`) and copies it
 //! (`Vm::fork`); the copy serves its own socket from then on (`serve`).
@@ -23,6 +24,7 @@ use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use worldline_vmm::{Exit, Host, Net, Vm};
 
 /// The server: the environment's own command (as `docker run -d`'s) runs in
@@ -40,7 +42,7 @@ done
 "#;
 
 /// The guest's command for an environment running `cmd`.
-pub fn server(nonce: &str, cmd: &[String]) -> Vec<String> {
+pub fn command(nonce: &str, cmd: &[String]) -> Vec<String> {
     let script = SERVER.replace("NONCE", nonce);
     let head = ["/bin/sh", "-c", &script, "sh"].map(String::from);
     head.into_iter().chain(cmd.iter().cloned()).collect()
@@ -56,7 +58,7 @@ fn request(cwd: &str, argv: &[String]) -> Vec<u8> {
 
 /// The host side of a live environment: commands from clients become the
 /// VM's stdin, and its output goes back to the client that asked.
-pub struct Env {
+pub struct Server {
     listener: UnixListener,
     /// The listener's socket, removed when the environment is gone.
     path: PathBuf,
@@ -75,7 +77,7 @@ pub struct Env {
     log: Box<dyn Write>,
 }
 
-impl Env {
+impl Server {
     pub fn new(
         listener: UnixListener,
         path: PathBuf,
@@ -83,7 +85,7 @@ impl Env {
         net: Net,
         log: Box<dyn Write>,
     ) -> Self {
-        Env {
+        Server {
             listener,
             path,
             marker: format!("{nonce} ").into_bytes(),
@@ -119,7 +121,7 @@ impl Env {
     }
 }
 
-impl Host for Env {
+impl Host for Server {
     fn stdout(&mut self, bytes: &[u8]) -> io::Result<()> {
         self.out.extend(bytes);
         let found = self.out.windows(self.marker.len()).position(|w| w == self.marker);
@@ -190,7 +192,7 @@ impl Host for Env {
     }
 }
 
-impl Drop for Env {
+impl Drop for Server {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.path);
     }
@@ -202,7 +204,7 @@ impl Drop for Env {
 /// once the VM is gone.
 pub fn serve(
     mut vm: Vm,
-    mut host: Record<Env, Box<dyn Write>>,
+    mut host: Record<Server, Box<dyn Write>>,
     mut record: Option<String>,
 ) -> Result<(), Box<dyn Error>> {
     let exit = loop {
@@ -235,51 +237,95 @@ pub fn random_hex(bytes: usize) -> io::Result<String> {
     Ok(buf.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// Run `argv` in directory `cwd` (empty: the environment's) in the
-/// environment at `socket`, writing its output to `out`; returns its exit
-/// code.
-pub fn exec(socket: &Path, cwd: &str, argv: &[String], out: &mut dyn Write) -> io::Result<i32> {
-    let mut s = UnixStream::connect(socket)?;
-    s.write_all(b"x")?;
-    s.write_all(&request(cwd, argv))?;
-    s.shutdown(std::net::Shutdown::Write)?;
-    let mut word = [0u8; 4];
-    loop {
-        s.read_exact(&mut word)?;
-        match u32::from_le_bytes(word) {
-            0 => {
-                s.read_exact(&mut word)?;
-                return Ok(i32::from_le_bytes(word));
+/// A client of a live environment, what `wl exec`, `wl fork`, and `wl stop`
+/// are (and `python/worldline.py` mirrors): each call a request on its
+/// socket.
+pub struct Env {
+    pub socket: PathBuf,
+}
+
+impl Env {
+    /// `wl run -d args`, with the `wl` at `wl`: a new environment.
+    pub fn start(wl: &Path, args: &[&str]) -> io::Result<Env> {
+        let run = Command::new(wl).args(["run", "-d"]).args(args).output()?;
+        if !run.status.success() {
+            return Err(io::Error::other(String::from_utf8_lossy(&run.stderr).trim().to_owned()));
+        }
+        Env::open(&crate::store::data_dir(), String::from_utf8_lossy(&run.stdout).trim())
+    }
+
+    /// The environment `id`, in the data directory `data`.
+    pub fn open(data: &Path, id: &str) -> io::Result<Env> {
+        let socket = data.join("run").join(format!("{id}.sock"));
+        if !socket.exists() {
+            let missing = format!("no such environment: {id}");
+            return Err(io::Error::new(io::ErrorKind::NotFound, missing));
+        }
+        Ok(Env { socket })
+    }
+
+    pub fn id(&self) -> &str {
+        self.socket.file_stem().unwrap().to_str().unwrap()
+    }
+
+    /// Run `argv` in directory `cwd` (empty: the environment's), writing
+    /// its output to `out`; returns its exit code.
+    pub fn exec(&self, cwd: &str, argv: &[String], out: &mut dyn Write) -> io::Result<i32> {
+        let mut s = ask(&self.socket, &[b"x", &request(cwd, argv)[..]].concat())?;
+        let mut word = [0u8; 4];
+        loop {
+            s.read_exact(&mut word)?;
+            match u32::from_le_bytes(word) {
+                0 => {
+                    s.read_exact(&mut word)?;
+                    return Ok(i32::from_le_bytes(word));
+                }
+                len => {
+                    let mut chunk = vec![0; len as usize];
+                    s.read_exact(&mut chunk)?;
+                    out.write_all(&chunk)?;
+                    out.flush()?;
+                }
             }
-            len => {
-                let mut chunk = vec![0; len as usize];
-                s.read_exact(&mut chunk)?;
-                out.write_all(&chunk)?;
-                out.flush()?;
+        }
+    }
+
+    /// A copy of the environment, between commands, beside it.
+    pub fn fork(&self) -> io::Result<Env> {
+        let mut id = String::new();
+        ask(&self.socket, b"f")?.read_to_string(&mut id)?;
+        if id.is_empty() {
+            return Err(io::Error::other("the fork failed"));
+        }
+        Ok(Env { socket: self.socket.with_file_name(format!("{id}.sock")) })
+    }
+
+    /// End the environment, returning once its VM is gone. One busy with
+    /// a command that never ends (a harness gave up on it) never reads
+    /// the request: after a second, its process is killed.
+    pub fn stop(&self) -> io::Result<()> {
+        let mut s = ask(&self.socket, b"s")?;
+        let pid = peer_pid(&s)?;
+        s.set_read_timeout(Some(std::time::Duration::from_secs(1)))?;
+        match s.read_to_end(&mut Vec::new()) {
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                unsafe { libc::kill(pid, libc::SIGKILL) };
+                while unsafe { libc::kill(pid, 0) } == 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                fs::remove_file(&self.socket)
             }
+            r => r.map(|_| ()),
         }
     }
 }
 
-/// End the environment at `socket`, returning once its VM is gone. One
-/// busy with a command that never ends (a harness gave up on it) never
-/// reads the request: after a second, its process is killed.
-pub fn stop(socket: &Path) -> io::Result<()> {
+/// Send `request` to the server at `socket`; the connection, for the answer.
+fn ask(socket: &Path, request: &[u8]) -> io::Result<UnixStream> {
     let mut s = UnixStream::connect(socket)?;
-    let pid = peer_pid(&s)?;
-    s.write_all(b"s")?;
+    s.write_all(request)?;
     s.shutdown(std::net::Shutdown::Write)?;
-    s.set_read_timeout(Some(std::time::Duration::from_secs(1)))?;
-    match s.read_to_end(&mut Vec::new()) {
-        Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-            unsafe { libc::kill(pid, libc::SIGKILL) };
-            while unsafe { libc::kill(pid, 0) } == 0 {
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-            fs::remove_file(socket)
-        }
-        r => r.map(|_| ()),
-    }
+    Ok(s)
 }
 
 /// The process listening on `s`'s other end.
@@ -292,14 +338,4 @@ fn peer_pid(s: &UnixStream) -> io::Result<i32> {
         0 => Ok(cred.pid),
         _ => Err(io::Error::last_os_error()),
     }
-}
-
-/// Fork the environment at `socket`; returns the copy's id.
-pub fn fork(socket: &Path) -> io::Result<String> {
-    let mut s = UnixStream::connect(socket)?;
-    s.write_all(b"f")?;
-    s.shutdown(std::net::Shutdown::Write)?;
-    let mut id = String::new();
-    s.read_to_string(&mut id)?;
-    if id.is_empty() { Err(io::Error::other("the fork failed")) } else { Ok(id) }
 }

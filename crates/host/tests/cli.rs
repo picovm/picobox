@@ -193,3 +193,29 @@ copy.stop(); env.stop()
     let expected = "(3, b'out\\nerr\\n')\n(0, b'a\\nb\\n')\n(0, b'a\\n')\n";
     assert_eq!(String::from_utf8(out.stdout).unwrap(), expected);
 }
+
+/// The Rust client (`host::env::Env`), as `wl`'s commands use it: an
+/// environment started, a command's exit code and output, and a fork
+/// that goes on apart.
+#[test]
+fn rust_client() {
+    use host::env::Env;
+    let bin = std::path::Path::new(env!("CARGO_BIN_EXE_wl"));
+    let env = Env::start(bin, &["--network", "none", &pinned("busybox")]).unwrap();
+    let run = |env: &Env, cmd: &str| {
+        let mut out = Vec::new();
+        let code = env.exec("", &["sh".into(), "-c".into(), cmd.into()], &mut out).unwrap();
+        (code, String::from_utf8(out).unwrap())
+    };
+    assert_eq!(run(&env, "echo a > /f; echo out; exit 3"), (3, "out\n".into()));
+    let copy = env.fork().unwrap();
+    assert_eq!(run(&copy, "echo b >> /f; cat /f"), (0, "a\nb\n".into()));
+    // `wl fork` prints the copy's id.
+    let cli = Env::open(&host::store::data_dir(), wl(&["fork", copy.id()]).trim()).unwrap();
+    assert_eq!(run(&cli, "cat /f"), (0, "a\nb\n".into()));
+    cli.stop().unwrap();
+    assert_eq!(run(&env, "cat /f"), (0, "a\n".into()));
+    copy.stop().unwrap();
+    env.stop().unwrap();
+    assert!(Env::open(&host::store::data_dir(), env.id()).is_err(), "still there");
+}
