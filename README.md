@@ -24,7 +24,7 @@ nook run busybox:musl echo hello           # pulls the image, runs it: hello
 Images go in `~/.local/share/kernook`, pulled on first use; `data` in
 the checkout links there. `./setup.sh --all` adds the runtimes
 `./test.sh --all` and the benchmark compare against: docker (the
-reference), podman, and gVisor.
+reference), podman, gVisor, and Kata.
 
 ## Examples
 
@@ -133,8 +133,8 @@ nook stop $id
 
 ## Numbers
 
-The benchmark harness measures `nook` against native Linux, containers (crun,
-docker, podman), and gVisor, each on one core: commands cold (`macro`;
+The benchmark harness measures `nook` against native Linux, containers (docker,
+podman), gVisor, and Kata, each on one core: commands cold (`macro`;
 the commands are in the benchmark harness), kernel operations
 (`kernel`: LMbench, from one image), and a live environment's operations
 (`micro`), each run kept in the data directory; the benchmark harness serves
