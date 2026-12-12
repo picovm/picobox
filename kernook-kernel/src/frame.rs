@@ -113,16 +113,16 @@ impl FreeLists {
 }
 
 /// RAM of `ram` bytes, then the image, `image_len` bytes, whose metadata has
-/// `inodes` dinodes; returns their table (`fs::Fs.inodes`), zeroed as the
-/// host left it: every slot `None`.
-pub fn init(ram: u64, image_len: u64, inodes: usize) -> &'static mut [crate::fs::Slot] {
+/// `inodes` dinodes; returns their table's address and slot count
+/// (`fs::Fs.inodes`, which `fs::init` makes), zeroed as the host left it.
+pub fn init(ram: u64, image_len: u64, inodes: usize) -> (u64, usize) {
     let image_end = ram + image_len.next_multiple_of(PAGE);
     let frames = (image_end / PAGE) as usize;
-    // SAFETY: of the three tables here: RAM from FRAME_LISTS on is the
-    // kernel's alone (kernook-abi's layout), below `start`, which the
-    // allocator never hands out; the three ranges are disjoint, aligned,
-    // each made once, at boot; zeros (as the host gave them) are values
-    // (a `Slot` is a word, aligned as one: fs.rs asserts it; zero, `None`).
+    // SAFETY: of the two tables here and the inodes' past them (which
+    // `fs::init` makes): RAM from FRAME_LISTS on is the kernel's alone
+    // (kernook-abi's layout), below `start`, which the allocator never
+    // hands out; the three ranges are disjoint, aligned, each made once,
+    // at boot; zeros (as the host gave them) are values.
     let extra_refs = unsafe { slice::from_raw_parts_mut(phys(FRAME_LISTS).cast(), frames) };
     // The free lists after the counts (FRAME_LIST_BYTES a frame in all,
     // which abi's small_pages_end counts on), off the heap too: it takes
@@ -138,8 +138,7 @@ pub fn init(ram: u64, image_len: u64, inodes: usize) -> &'static mut [crate::fs:
     // The large blocks' tables made before any address space copies the
     // top level: mapped later, they would be the boot tables' alone.
     paging::leaf_table(kernook_abi::BOOT_PAGE_TABLES.0, HEAP_VIRT);
-    // SAFETY: as above.
-    unsafe { slice::from_raw_parts_mut(phys(table).cast(), inodes) }
+    (table, inodes)
 }
 
 pub fn ram() -> u64 {

@@ -302,14 +302,18 @@ struct Fs {
 }
 
 static FS: Late<Fs> = Late::new();
-const _: () = assert!(size_of::<Slot>() == kernook_abi::INODE_SLOT_BYTES as usize);
 
 /// A place in `Fs.inodes`: the inode made of its dinode, while one lives.
 pub type Slot = Option<core::ptr::NonNull<RefCell<Inode>>>;
+const _: () = assert!(size_of::<Slot>() == kernook_abi::INODE_SLOT_BYTES as usize);
 
-/// The tree of the image `lower`, `inodes` its inodes' table (`frame::init`'s),
-/// every slot `None`.
-pub fn init(lower: Tree<'static>, inodes: &'static mut [Slot]) {
+/// The tree of the image `lower`, its inodes' table of `len` slots at
+/// `table` (`frame::init`'s), every slot `None`.
+pub fn init(lower: Tree<'static>, (table, len): (u64, usize)) {
+    // SAFETY: the table is `frame::init`'s (its SAFETY), made only here;
+    // zeros are values: a `Slot` is a word, aligned as one (asserted
+    // above), and zero is `None`.
+    let inodes = unsafe { core::slice::from_raw_parts_mut(crate::phys(table).cast(), len) };
     // The next number: the metadata's inodes' are their places (`from_lower`).
     let next_ino = lower.dinodes.len() as u64;
     FS.set(Fs { lower, root: Late::new(), next_ino, perms: lower.perms.to_vec(), inodes });

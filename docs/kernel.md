@@ -155,12 +155,12 @@ blocks, by what they touch:
   port's `out`; the response's head is read by abi's safe `Response::read`).
 - The statics, 2: `Global::get` and `Late::get` (`assume_init_mut`).
 - Raw pointers and plain data, 18: RAM through the direct map, 8
-  (`frame.rs`'s frame tables and the inode table carved past FRAME_LISTS
-  at boot, a frame's bytes, the give-back's counts in the free lists'
-  unused slots; `paging.rs`'s page table; `hypercall.rs`'s boot block and
-  `main.rs`'s image metadata); the heap's free lists, 2 (`frame.rs`); the inode
-  slots' raw `Rc` counts, 3 (`fs.rs`); C structs zeroed or read as bytes,
-  5 (`file.rs` 2, `exec.rs` 2, `user.rs`'s `write_struct`).
+  (`frame.rs`'s frame tables and `fs.rs`'s inode table, carved past
+  FRAME_LISTS at boot, a frame's bytes, the give-back's counts in the
+  free lists' unused slots; `paging.rs`'s page table; `hypercall.rs`'s
+  boot block and `main.rs`'s image metadata); the heap's free lists, 2
+  (`frame.rs`); the inode slots' raw `Rc` counts, 3 (`fs.rs`); C
+  structs zeroed or read as bytes, 5 (`file.rs` 2, `exec.rs` 2, `user.rs`'s `write_struct`).
 
 Besides: `unsafe impl Sync for Global` and `GlobalAlloc for KernelHeap`
 (its two `unsafe fn`s), `wrmsr` (unsafe: an MSR or value the CPU refuses
