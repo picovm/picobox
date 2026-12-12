@@ -299,7 +299,7 @@ all wait in `poll::found_or_wait`, with a mask as `rt_sigsuspend`
 became ready since their last look, or all that is ready if an event
 came since: for a host socket, an edge the VMM saw on it (`network.md`);
 for any other file, anything that may unblock a thread
-(`sched::notify`). On Linux each new event is an edge, even on a file
+(`sched::wake_all`). On Linux each new event is an edge, even on a file
 already ready (mio's waker writes an eventfd it never reads, and tokio
 programs slept through it to their timeouts); this reports more edges
 than Linux, never fewer.

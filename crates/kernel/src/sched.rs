@@ -23,7 +23,7 @@ pub(crate) enum Run {
     /// Running, or ready to.
     Ready,
     /// Its registers are at a syscall that blocked, to run again once `woken`
-    /// (by a `notify_key` of what it waits on, or a switch to it) or past
+    /// (by a `wake` of what it waits on, or a switch to it) or past
     /// its `deadline`, which a retried wait keeps (its first).
     /// `restarts`: a handler with SA_RESTART runs it again, as a read; a
     /// wait for an event or a time (`wait_until`'s) ends, EINTR.
@@ -85,45 +85,45 @@ impl Thread {
 
 /// Something happened that may unblock a thread: a process exited, a
 /// connection came; every blocked thread looks again.
-pub fn notify() {
-    notify_key(u64::MAX);
+pub fn wake_all() {
+    wake(u64::MAX);
 }
 
-/// The objects of `keys` changed (a pipe written or read, an eventfd
+/// The objects of `bits` changed (a pipe written or read, an eventfd
 /// written, a host channel ready): the blocked threads waiting on one of
 /// them look again (those that said nothing of what they wait on wait on
 /// every key: `block`).
-pub fn notify_key(keys: u64) {
+pub fn wake(bits: u64) {
     let tasks = TASKS.get();
-    tasks.events += 1;
-    for t in tasks.threads.iter_mut().filter(|t| t.waits & keys != 0) {
+    tasks.wakes += 1;
+    for t in tasks.threads.iter_mut().filter(|t| t.wake_mask & bits != 0) {
         if let Run::Blocked { woken, .. } = &mut t.run {
             *woken = true;
         }
     }
 }
 
-/// An object's bit in a thread's wake mask (`Thread::waits`), from its
+/// An object's bit in a thread's wake mask (`Thread.wake_mask`), from its
 /// identity (a pipe's or an eventfd's address, a host channel's number):
 /// one of 63, both sides calling this; the 64th is `TIME_ONLY`'s.
-pub fn key(identity: usize) -> u64 {
+pub fn wake_bit(identity: usize) -> u64 {
     1 << (((identity as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 58) % 63)
 }
 
-/// No object's key: a wait with a deadline that found nothing not ready (a
-/// sleep) wakes only at it, for a signal, or for a `notify`.
+/// No object's bit: a wait with a deadline that found nothing not ready (a
+/// sleep) wakes only at it, for a signal, or for a `wake_all`.
 const TIME_ONLY: u64 = 1 << 63;
 
-/// The current syscall found the object of `key` not ready: its thread, if
-/// it blocks, waits for a `notify_key` of it.
-pub fn waits_on(key: u64) {
-    current().waits |= key;
+/// The current syscall found the object of `bit` not ready: its thread, if
+/// it blocks, waits for a `wake` of it.
+pub fn waits_on(bit: u64) {
+    current().wake_mask |= bit;
 }
 
-/// The event count, moved by every `notify_key`: whether anything
+/// The wake count, moved by every `wake`: whether anything
 /// happened (a yield's, an epoll edge's).
-pub fn event_count() -> u64 {
-    TASKS.get().events
+pub fn wake_count() -> u64 {
+    TASKS.get().wakes
 }
 
 /// The current thread's syscall must wait; it runs again later.
@@ -132,7 +132,7 @@ pub fn block(regs: &mut Regs) {
     let t = current();
     // It found nothing it names not ready (a wait4, an accept, a pause):
     // any change may be its.
-    t.waits = if t.waits == 0 { u64::MAX } else { t.waits };
+    t.wake_mask = if t.wake_mask == 0 { u64::MAX } else { t.wake_mask };
     match &mut t.run {
         Run::Blocked { woken, .. } => *woken = false,
         Run::Parked { .. } => {} // until unparked
@@ -158,8 +158,8 @@ pub fn wait_until(deadline: Option<u64>) -> Result<()> {
     if deadline.is_some_and(|when| when <= time::monotonic()) {
         return Ok(());
     }
-    if deadline.is_some() && t.waits == 0 {
-        t.waits = TIME_ONLY;
+    if deadline.is_some() && t.wake_mask == 0 {
+        t.wake_mask = TIME_ONLY;
     }
     t.run = Run::Blocked { woken: false, deadline, restarts: false };
     Err(BLOCK)
@@ -184,7 +184,7 @@ const SLICE: u32 = 1000;
 pub fn reschedule(regs: &mut Regs) {
     let tasks = TASKS.get();
     fire_timers();
-    let events_before = tasks.events;
+    let wakes_before = tasks.wakes;
     let yielded = core::mem::take(&mut tasks.yielded);
     if current().runnable() && !yielded {
         tasks.syscalls += 1;
@@ -203,7 +203,7 @@ pub fn reschedule(regs: &mut Regs) {
         }
         // This thread goes on if it can (woken by a ready socket, say), but
         // one that yielded only once something has happened since.
-        if current().runnable() && !(yielded && tasks.events == events_before) {
+        if current().runnable() && !(yielded && tasks.wakes == wakes_before) {
             break tasks.current;
         }
         if let Some(i) = idle(yielded) {
@@ -247,7 +247,7 @@ fn idle(yielded: bool) -> Option<usize> {
     let awaited = blocked.flat_map(|t| t.awaits.iter().copied());
     let Some(ready) = outbound::wait(wait, awaited) else { return jump(yielded, soonest) };
     if ready != 0 {
-        notify_key(ready);
+        wake(ready);
         return None; // a socket is ready
     }
     if yielded {

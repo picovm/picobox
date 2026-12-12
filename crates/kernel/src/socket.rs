@@ -551,7 +551,7 @@ fn connect_inside(
     queue.push_back(Rc::new(RefCell::new(server)));
     let client_stream = Stream { rx: Some(to_client), tx: Some(to_server) };
     s.state = State::Connected { stream: client_stream, peer: addr.to_vec() };
-    sched::notify();
+    sched::wake_all();
     Ok(())
 }
 

@@ -5,7 +5,7 @@
 use crate::arch::{FpuState, Regs};
 use crate::proc::threads_of;
 use crate::proc::{State, TASKS, Thread, child_info, current, end_process, process, processes};
-use crate::sched::{Run, notify, reschedule, wait_until};
+use crate::sched::{Run, reschedule, wait_until, wake_all};
 use crate::{Result, mm, time};
 use alloc::vec::Vec;
 use kernook_abi::{XCR0, XSAVE_SIZE};
@@ -348,7 +348,7 @@ pub(crate) fn send(pid: u32, sig: u32, tid: Option<u32>) {
     // A wait it doesn't block ends (`Thread::runnable`): the syscall gives
     // EINTR or restarts (`act_on`).
     list[i].pending |= bit(sig);
-    notify();
+    wake_all();
 }
 
 /// SIGCHLD for `parent`, if it handles it: by default it is ignored.

@@ -178,7 +178,7 @@ pub fn epoll_pwait(epfd: u64, events: u64, max: u64, wait: Wait) -> Result<u64> 
         let f = interest.file.upgrade().unwrap();
         let now = f.borrow().ready() & interest.events;
         let channel = f.borrow().channel();
-        let count = channel.map_or_else(sched::event_count, outbound::edges);
+        let count = channel.map_or_else(sched::wake_count, outbound::edges);
         let edge = interest.events & EPOLLET != 0;
         let report = if edge && count == interest.seen { now & !interest.reported } else { now };
         interest.reported = now;
@@ -214,7 +214,7 @@ impl EventFd {
     pub fn read(&mut self, out: &mut [u8], nonblock: bool) -> Result<usize> {
         let out: &mut [u8; 8] = out.first_chunk_mut().ok_or(EINVAL)?;
         if self.0 == 0 {
-            sched::waits_on(self.key());
+            sched::waits_on(self.wake_bit());
             return Err(would_block(nonblock));
         }
         *out = core::mem::take(&mut self.0).to_le_bytes();
@@ -225,7 +225,7 @@ impl EventFd {
     pub fn write(&mut self, bytes: &[u8]) -> Result<usize> {
         let add = u64::from_le_bytes(*bytes.first_chunk().ok_or(EINVAL)?);
         self.0 = self.0.checked_add(add).ok_or(EAGAIN)?;
-        sched::notify_key(self.key());
+        sched::wake(self.wake_bit());
         Ok(bytes.len())
     }
 
@@ -233,13 +233,13 @@ impl EventFd {
     /// wouldn't is waited on).
     pub fn ready(&self) -> (bool, bool) {
         if self.0 == 0 {
-            sched::waits_on(self.key());
+            sched::waits_on(self.wake_bit());
         }
         (self.0 > 0, true)
     }
 
-    /// Its key in the wake mask (`sched::key`), by its address.
-    fn key(&self) -> u64 {
-        sched::key(self as *const EventFd as usize)
+    /// Its bit in the wake mask (`sched::wake_bit`), by its address.
+    fn wake_bit(&self) -> u64 {
+        sched::wake_bit(self as *const EventFd as usize)
     }
 }

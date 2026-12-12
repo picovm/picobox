@@ -39,7 +39,7 @@ static ANSWERS: Global<Vec<u32>> = Global::new(Vec::new());
 /// its next EDGE): what its thread waits on if it blocks (`wait`).
 pub fn awaits(channel: u32, events: u32) {
     proc::current().awaits.push((channel, events));
-    sched::waits_on(sched::key(channel as usize));
+    sched::waits_on(sched::wake_bit(channel as usize));
 }
 
 /// An internet socket's connection, which the VMM holds: a channel once
@@ -269,7 +269,7 @@ pub fn ask(channels: impl Iterator<Item = u32>) {
 
 /// When no thread can run: wait until a channel the blocked threads wait
 /// on (`awaited`, theirs together) is ready, or `timeout` ns (if any)
-/// pass. The ready ones' keys (`sched::key`; 0: none), whose waiters the
+/// pass. The ready ones' keys (`sched::wake_bit`; 0: none), whose waiters the
 /// scheduler wakes; None if no channel was awaited (no WAIT made).
 pub fn wait(timeout: Option<u64>, awaited: impl Iterator<Item = (u32, u32)>) -> Option<u64> {
     let awaited = awaited.filter(|(id, _)| CHANNELS.get().contains_key(id));
@@ -281,7 +281,7 @@ pub fn wait(timeout: Option<u64>, awaited: impl Iterator<Item = (u32, u32)>) -> 
 /// twice (two threads' waits, a poll's two fds of a socket) once, for
 /// both's events, so many threads waiting on the same channels don't
 /// outgrow HYPERCALL_BUF; the answers in ANSWERS. The ready ones' keys
-/// (`sched::key`; 0: none).
+/// (`sched::wake_bit`; 0: none).
 fn wait_for(timeout: u64, channels: impl Iterator<Item = (u32, u32)>) -> u64 {
     let (asked, answers) = (ASKED.get(), ANSWERS.get());
     asked.clear();
@@ -298,12 +298,12 @@ fn wait_for(timeout: u64, channels: impl Iterator<Item = (u32, u32)>) -> u64 {
     answers.extend(vmm::wait(timeout, asked));
     let mut ready = 0;
     for (&(id, _), &events) in asked.iter().zip(answers.iter()) {
-        let key = sched::key(id as usize);
+        let key = sched::wake_bit(id as usize);
         if events & EDGE != 0 {
             // A thread may wait for it (an EPOLLET entry, poll.rs), which
             // the VMM won't answer again: the edge is taken.
-            sched::notify_key(key);
-            *CHANNELS.get().get_mut(&id).unwrap() = sched::event_count();
+            sched::wake(key);
+            *CHANNELS.get().get_mut(&id).unwrap() = sched::wake_count();
         }
         if events != 0 {
             ready |= key;

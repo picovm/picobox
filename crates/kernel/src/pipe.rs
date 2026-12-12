@@ -62,9 +62,9 @@ fn same_sender(a: &ucred, b: &ucred) -> bool {
 
 pub type PipeRef = Rc<RefCell<Pipe>>;
 
-/// A pipe's key in the wake mask (`sched::key`), by its address.
-fn key(pipe: &PipeRef) -> u64 {
-    sched::key(Rc::as_ptr(pipe) as usize)
+/// A pipe's bit in the wake mask (`sched::wake_bit`), by its address.
+fn wake_bit(pipe: &PipeRef) -> u64 {
+    sched::wake_bit(Rc::as_ptr(pipe) as usize)
 }
 
 impl Pipe {
@@ -169,7 +169,7 @@ impl Stream {
             if pipe.no_writer() {
                 return Ok((0, Default::default()));
             }
-            sched::waits_on(key(rx));
+            sched::waits_on(wake_bit(rx));
             return Err(would_block(nonblock));
         }
         let Pipe { buf, messages, packets, .. } = &mut *pipe;
@@ -213,7 +213,7 @@ impl Stream {
             }
         }
         buf.drain(..taken);
-        sched::notify_key(key(rx)); // room for a writer
+        sched::wake(wake_bit(rx)); // room for a writer
         Ok((n, passed))
     }
 
@@ -236,7 +236,7 @@ impl Stream {
         let room = CAPACITY - pipe.buf.len();
         let whole = pipe.packets || bytes.len() <= PIPE_BUF;
         if room == 0 || whole && bytes.len() > room {
-            sched::waits_on(key(tx));
+            sched::waits_on(wake_bit(tx));
             return Err(would_block(nonblock));
         }
         let n = bytes.len().min(room);
@@ -246,7 +246,7 @@ impl Stream {
         {
             messages.push_back(Message { len: n, files, cred: proc::credentials() });
         }
-        sched::notify_key(key(tx));
+        sched::wake(wake_bit(tx));
         Ok(n)
     }
 
@@ -264,7 +264,7 @@ impl Stream {
         let Some(tx) = &self.tx else { return 0 };
         let room = room(&tx.borrow());
         if room < PIPE_BUF {
-            sched::waits_on(key(tx));
+            sched::waits_on(wake_bit(tx));
         }
         room
     }
@@ -282,7 +282,7 @@ impl Stream {
         let read = self.rx.as_ref().is_some_and(|p| {
             let ready = !p.borrow().buf.is_empty() || p.borrow().no_writer();
             if !ready {
-                sched::waits_on(key(p));
+                sched::waits_on(wake_bit(p));
             }
             ready
         });
@@ -295,11 +295,11 @@ impl Drop for Stream {
     fn drop(&mut self) {
         if let Some(rx) = &self.rx {
             rx.borrow_mut().readers -= 1;
-            sched::notify_key(key(rx));
+            sched::wake(wake_bit(rx));
         }
         if let Some(tx) = &self.tx {
             tx.borrow_mut().writers -= 1;
-            sched::notify_key(key(tx));
+            sched::wake(wake_bit(tx));
         }
     }
 }

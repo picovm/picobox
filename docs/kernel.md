@@ -29,7 +29,7 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 | `paging.rs` | page tables | `memory.md` |
 
 The files are flat; a call into another file mostly names it
-(`sched::notify`), though the process files import each other's few
+(`sched::wake_all`), though the process files import each other's few
 common names. The lowest (`arch.rs`, `paging.rs`, `frame.rs`, `vmm.rs`,
 `time.rs`) call nothing above them but `main.rs`'s shared
 items, except where the CPU enters the kernel (`arch.rs` hands a page
@@ -75,7 +75,7 @@ as the run goes:
 
 | State | File | Holds | Reset |
 |---|---|---|---|
-| Threads and processes (`TASKS`) | `proc.rs` | each thread's registers, FPU, signals, and what its syscall waits on (`awaits`, `waits`); each process's ids, handlers, alarm, space, and fds; the running thread and the scheduler's counts | pid 1 at boot; a thread's waits at each try of its syscall; at exec, the handlers, the other threads, the FPU, the alternate stack; at exit, the threads, a zombie until waited for |
+| Threads and processes (`TASKS`) | `proc.rs` | each thread's registers, FPU, signals, and what its syscall waits on (`awaits`, `wake_mask`); each process's ids, handlers, alarm, space, and fds; the running thread and the scheduler's counts | pid 1 at boot; a thread's waits at each try of its syscall; at exec, the handlers, the other threads, the FPU, the alternate stack; at exit, the threads, a zombie until waited for |
 | Address spaces (`Mm`, a process's `MmRef`) | `mm.rs` | VMAs and page tables | replaced at exec; freed by the last process or thread holding it |
 | Fd tables (`Files`, the process's) | `fd.rs` | each fd's open file and close-on-exec, the working and root directories, the umask | close-on-exec fds at exec; dropped at exit |
 | Frames and the kernel heap | `frame.rs` | the frames never handed out (`BOTTOM`, `NEXT`), RAM's and the image's end, the free frames, each frame's count, the heap | boot |

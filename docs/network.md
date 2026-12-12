@@ -75,10 +75,10 @@ every socket `EPOLLIN|EPOLLOUT|EPOLLET`): a poll can't see more bytes
 come to a socket readable already, so the VMM watches each host socket
 in an epoll of its own, edge-triggered, and a WAIT answers `EDGE` for a
 channel that had one (bytes, a datagram, room to send, an error) since
-a WAIT last answered it so. The kernel keeps the event count at a
+a WAIT last answered it so. The kernel keeps the wake count at a
 channel's last edge, moving it then (a thread may wait for that edge),
 and an EPOLLET entry on a host socket reports it again once that moved
-(`poll.rs`; other files share the event count); an entry ready but
+(`poll.rs`; other files share the wake count); an entry ready but
 reported waits for the next `EDGE` alone, a hangup not ending its wait.
 It is an answer like any other, journaled, so a replay has the same
 edges. A connection's error comes after the bytes before it, once, as

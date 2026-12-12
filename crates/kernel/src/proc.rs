@@ -8,7 +8,7 @@
 
 use crate::arch::{FpuState, Regs};
 use crate::fs::Inode;
-use crate::sched::{On, Run, alarms_changed, futex_at, futex_wake, notify, unpark};
+use crate::sched::{On, Run, alarms_changed, futex_at, futex_wake, unpark, wake_all};
 use crate::signal::{self, AltStack, SigActions};
 use crate::{BLOCK, Global, Result, fd, mm, paging, vmm};
 use alloc::rc::Rc;
@@ -66,10 +66,10 @@ pub(crate) struct Thread {
     /// while it is blocked, what it waits on (`outbound::wait`). Cleared
     /// as each try of a syscall starts, so it keeps its room.
     pub(crate) awaits: Vec<(u32, u32)>,
-    /// The keys of the objects its syscall found not ready (`sched::key`),
+    /// The bits of the objects its syscall found not ready (`sched::wake_bit`),
     /// cleared with `awaits`: while it is blocked, what it waits on (0:
     /// unknown, anything).
-    pub(crate) waits: u64,
+    pub(crate) wake_mask: u64,
     pub(crate) regs: Regs,
     pub(crate) fpu: FpuState,
 }
@@ -92,7 +92,7 @@ impl Thread {
             pending: 0,
             suspend_mask: None,
             awaits: Vec::new(),
-            waits: 0,
+            wake_mask: 0,
             regs: Regs::default(),
             fpu: FpuState::default(),
         }
@@ -115,8 +115,8 @@ pub(crate) struct Tasks {
     /// The running thread's index in `threads`.
     pub(crate) current: usize,
     next_tid: u32,
-    /// Bumped by anything that may unblock a thread (`notify`).
-    pub(crate) events: u64,
+    /// Bumped by anything that may unblock a thread (`wake_all`).
+    pub(crate) wakes: u64,
     /// The running thread gave the CPU away (sched_yield): others go first.
     pub(crate) yielded: bool,
     /// Syscalls since the running thread was switched to (see `SLICE`).
@@ -130,7 +130,7 @@ pub(crate) static TASKS: Global<Tasks> = Global::new(Tasks {
     processes: Vec::new(),
     current: 0,
     next_tid: 2,
-    events: 0,
+    wakes: 0,
     yielded: false,
     syscalls: 0,
     alarm: None,
@@ -154,7 +154,7 @@ pub fn init(files: fd::Files) {
 pub fn new_try() {
     let t = current();
     t.awaits.clear();
-    t.waits = 0;
+    t.wake_mask = 0;
 }
 
 /// The running thread.
@@ -351,7 +351,7 @@ pub fn exit(code: u64) -> Result<u64> {
     }
     me.run = Run::Exited;
     if threads() > 0 {
-        notify();
+        wake_all();
         return Ok(0);
     }
     end_process(exited_with(code))
@@ -382,7 +382,7 @@ pub(crate) fn end_process(status: u32) -> Result<u64> {
     unpark(On::Vfork { child: p.pid }, 1, Ok(p.pid as u64));
     processes().filter(|c| c.ppid == p.pid).for_each(|c| c.ppid = 1);
     signal::sigchld(p.ppid, p.pid, status);
-    notify();
+    wake_all();
     Ok(0)
 }
 

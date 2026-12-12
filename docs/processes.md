@@ -18,19 +18,19 @@ wait past its deadline retries once more without waiting: a futex wait
 returns ETIMEDOUT before it reads its word, a poll reports what is ready
 by then, and select empties its sets). So there are no kernel threads and one kernel stack
 serves all. Which blocked threads are worth retrying comes from the wake
-mask (`Thread::waits`): a bit per object its syscall found not ready, a
-pipe, an eventfd, a host channel, hashed by `sched::key`, which a change
-of the object names too (`sched::notify_key`: a pipe or an eventfd
+mask (`Thread.wake_mask`): a bit per object its syscall found not ready, a
+pipe, an eventfd, a host channel, hashed by `sched::wake_bit`, which a change
+of the object names too (`sched::wake`: a pipe or an eventfd
 written or read, a pipe's end closed, a socket ready); a change no
-object is named for (`sched::notify`: a thread or process exiting, a
-connection waiting to be accepted, a signal sent) names every key. A
+object is named for (`sched::wake_all`: a thread or process exiting, a
+connection waiting to be accepted, a signal sent) names every bit. A
 thread whose syscall found nothing it names not ready (`wait4`,
-`accept`, `pause`) waits on every key, so any change wakes it; a wait
+`accept`, `pause`) waits on every bit, so any change wakes it; a wait
 with a deadline that found nothing not ready, a sleep, has the one bit
 no object has, so it wakes only at its deadline, for a signal, or for a
-notify without a key. Woken (a blocked `Run`'s `woken`: by a change it
-waits on, or a switch to it), or past its deadline, it retries. Every notify
-also moves an event count, which only says whether anything happened:
+`wake_all`. Woken (a blocked `Run`'s `woken`: by a change it
+waits on, or a switch to it), or past its deadline, it retries. Every wake
+also moves the wake count (`wake_count`), which only says whether anything happened:
 a yield's (below), an epoll edge's (`files.md`). Waits with a timeout end when virtual time
 reaches it (a retried wait keeps its first deadline): a thread waiting
 past its deadline is runnable, as one woken is, so the scheduler looks
