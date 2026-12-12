@@ -48,7 +48,13 @@ the background: a non-blocking one is `EINPROGRESS` (`EALREADY`
 again), its poll says when it is done (writable, or an error), and
 `SO_ERROR` how, which the kernel asks by a DIAL again (`DIAL_AGAIN`: as
 Linux's repeated connect answers it, `EALREADY` still going on, done, or
-the error); a blocking one blocks until then. Requests' connect timeouts wait so,
+the error); a blocking one blocks until then. Done means the peer
+acknowledged the SYN (`TCP_INFO`'s bytes acked, which the VMM reads
+first), even if the connection was reset since: its bytes and the reset
+are left for the reads, where a connect again disconnects a reset
+socket, dropping what came (the guest asks later than a program on the
+host would, and a peer that accepted, wrote, and reset in that time made
+`create_connection` fail under load). Requests' connect timeouts wait so,
 where a connect that waited on the host's two minutes of retries failed
 instead. A datagram socket's channel is dialed at its first send or
 connect, only for its family; a datagram the host's socket can't send at

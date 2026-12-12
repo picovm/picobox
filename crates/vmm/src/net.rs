@@ -65,6 +65,24 @@ fn connect(fd: i32, at: SocketAddr) -> i64 {
     check(unsafe { libc::connect(fd, sa.as_ptr().cast(), len as libc::socklen_t) })
 }
 
+/// Linux's TCP state of a socket closed (include/net/tcp_states.h).
+const TCP_CLOSE: u8 = 7;
+
+/// How `fd`'s connect goes, asked again: the repeated connect's answer,
+/// but for a connection reset since the peer acknowledged its SYN
+/// (TCP_INFO: closed, and bytes acked; a refused one has none), which is
+/// done, its bytes and the reset left for the reads, as a program asking
+/// when it was done would have found it; a connect() again disconnects a
+/// reset socket, dropping what came.
+fn connect_again(fd: i32, at: SocketAddr) -> i64 {
+    let mut info: libc::tcp_info = unsafe { std::mem::zeroed() };
+    let mut len = size_of::<libc::tcp_info>() as libc::socklen_t;
+    let (level, name, out) = (libc::IPPROTO_TCP, libc::TCP_INFO, (&raw mut info).cast());
+    let got = unsafe { libc::getsockopt(fd, level, name, out, &mut len) };
+    let reset = got == 0 && info.tcpi_state == TCP_CLOSE && info.tcpi_bytes_acked > 0;
+    if reset { 0 } else { connect(fd, at) }
+}
+
 /// A TCP connection to `at`, going on in the background, or a UDP socket
 /// of `at`'s family on any port, whose sends name where to; and its
 /// edges' epoll.
@@ -127,7 +145,7 @@ impl Net {
                 (0, 0)
             }
             (_, None) => (-libc::ECONNRESET as i64, 0),
-            (DIAL, Some(ch)) => (connect(ch.fd(), to.unwrap()), 0),
+            (DIAL, Some(ch)) => (connect_again(ch.fd(), to.unwrap()), 0),
             (SEND, Some(ch)) => (send(ch, arg as usize, data), 0),
             (RECV, Some(ch)) => recv(ch, arg as usize, flags as i32 & libc::MSG_PEEK != 0, out),
             (HANGUP, Some(ch)) => (check(unsafe { libc::shutdown(ch.fd(), flags as i32) }), 0),
@@ -224,5 +242,54 @@ fn recv(ch: &Channel, max: usize, peek: bool, out: &mut [u8]) -> (i64, usize) {
                 Err(e) => (result(Err(e)), 0),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    /// `net`'s answer to a call: its result and its data.
+    fn call(net: &mut Net, head: Request, data: &[u8]) -> (i64, Vec<u8>) {
+        let mut request = vec![0; REQUEST_HEAD];
+        write_head(&mut request, head);
+        request.extend(data);
+        let mut answer = vec![0; HYPERCALL_BUF_SIZE];
+        let n = net.call(&request, &mut answer);
+        (read_head::<Answer>(&answer).result, answer[ANSWER_HEAD..n].to_vec())
+    }
+
+    /// A connection the peer accepted, wrote to, and reset before the guest
+    /// asked again how its connect went is connected: its bytes are read,
+    /// then the reset. A connect() again had answered ECONNRESET and
+    /// disconnected the socket, dropping them (network.rs's after_bytes,
+    /// exit 1 and no output under load: the reset came before the ask).
+    #[test]
+    fn a_reset_before_the_connect_is_asked_again_keeps_the_bytes() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let (at, len) = sockaddr(listener.local_addr().unwrap());
+        let ch = FIRST_DIALED;
+        let mut net = Net::default();
+        let dial = |flags| Request { op: DIAL, channel: ch, arg: 0, flags };
+        let first = call(&mut net, dial(DIAL_STREAM), &at[..len]).0;
+        assert!(first == 0 || first == -libc::EINPROGRESS as i64, "{first}");
+        let (mut conn, _) = listener.accept().unwrap();
+        conn.write_all(b"bytes").unwrap();
+        let linger = libc::linger { l_onoff: 1, l_linger: 0 };
+        let size = size_of::<libc::linger>() as libc::socklen_t;
+        let (level, name) = (libc::SOL_SOCKET, libc::SO_LINGER);
+        let set = unsafe {
+            libc::setsockopt(conn.as_raw_fd(), level, name, (&raw const linger).cast(), size)
+        };
+        assert_eq!(set, 0);
+        drop(conn);
+        // The reset in: the host socket hung up.
+        let mut hung = libc::pollfd { fd: net.channels[&ch].0.fd(), events: 0, revents: 0 };
+        assert_eq!(unsafe { libc::poll(&mut hung, 1, 10_000) }, 1);
+        assert_eq!(call(&mut net, dial(DIAL_AGAIN), &at[..len]).0, 0, "connected");
+        let recv = || Request { op: RECV, channel: ch, arg: 64, flags: 0 };
+        assert_eq!(call(&mut net, recv(), &[]), (5, b"bytes".to_vec()));
+        assert_eq!(call(&mut net, recv(), &[]).0, -libc::ECONNRESET as i64);
     }
 }
