@@ -212,8 +212,8 @@ the start, where it belongs, but doesn't remove it.
 A checkpoint is a snapshot as a byte stream, to move an environment to
 another machine or keep it past the host's life:
 2026-11-09): `nook checkpoint <id> <file|->` writes an environment's or
-a snapshot's to a file or stdout, and `nook branch [--record <journal>]
-<file|->` starts a new environment from one and prints its id, as `nook
+a snapshot's to a file or stdout, and `nook branch <file|->`
+starts a new environment from one and prints its id, as `nook
 run -d` does. Only these explicit commands make one. A stream, written
 in one pass and read in one, so anything that holds a stream holds it (a
 file, a pipe, `aws s3 cp - s3://...` in theory). The format is
@@ -245,11 +245,9 @@ connections reset, the kernel's log as it was (`nook branch` takes no
 `--log`: the kernel read its flag at boot). The stream ends in a mark
 (`checkpoint::END`), which the client checks: one cut short (the writer
 failed, or was killed) fails `nook checkpoint`, which removes the file.
-The new environment has a journal of its own, if `--record` names
-one (`journals.md`): it starts afresh, its base the checkpoint's file,
-so a checkpoint branched from stdin can't be recorded. The original's
-journal stays apart, a file to keep beside the checkpoint for the whole
-history.
+The new environment isn't recorded (`journals.md`); the original's
+journal, if it has one, is a file to keep beside the checkpoint for the
+whole history.
 
 Costs: the measurements ("Checkpoints").
 

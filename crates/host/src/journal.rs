@@ -28,9 +28,6 @@ pub struct Header {
     /// replay boots with it too, whether it shows the log or not
     /// (`host::start`).
     pub log: Log,
-    /// Where the run starts: empty, at boot; else the checkpoint (its
-    /// file's path) of a restored environment, which the run goes on from.
-    pub base: String,
 }
 
 /// `header` as a journal's first record.
@@ -48,7 +45,6 @@ pub fn header_record(header: &Header) -> Vec<u8> {
             &run.time.to_le_bytes(),
             &run.memory.to_le_bytes(),
             &[header.log as u8],
-            header.base.as_bytes(),
         ],
     )
 }
@@ -169,8 +165,7 @@ pub fn parse(journal: &[u8]) -> Result<(Header, &[u8]), Box<dyn Error>> {
         memory: u64::from_le_bytes(field()?.try_into()?),
     };
     let log = [Log::Off, Log::On, Log::Trace][field()?[0] as usize];
-    let header = Header { image, run, log, base: string(field()?)? };
-    Ok((header, records))
+    Ok((Header { image, run, log }, records))
 }
 
 /// Whether a journal's records (after its header) end with its end, `E`:
@@ -348,7 +343,7 @@ mod tests {
             time: 7,
             memory: 1 << 30,
         };
-        Header { image: "ab".into(), run, log: Log::Trace, base: String::new() }
+        Header { image: "ab".into(), run, log: Log::Trace }
     }
 
     /// A run of `guest`, a step marked before each call if `stepped`.
@@ -374,13 +369,11 @@ mod tests {
         replay.call(&mut Net::default(), &[], &mut vec![0; size])
     }
 
-    /// No arguments, one empty one, and several read back as written, as
-    /// does a base.
+    /// No arguments, one empty one, and several read back as written.
     #[test]
     fn header_round_trips() {
         for cmd in [vec![], vec![String::new()], vec!["a b".into(), String::new()]] {
             let mut h = header();
-            h.base = format!("/c/{}", cmd.len());
             h.run.cmd = cmd;
             let mut journal = Vec::new();
             Record::new(Fake::default(), &mut journal, &h).unwrap();

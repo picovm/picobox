@@ -674,12 +674,7 @@ fn record_all<const N: usize>(
                     image(&reference); // pulled first
                     let config = kernook_tests::config(&reference);
                     let run = config.run(cmd.iter().map(|s| s.to_string()).collect());
-                    let header = Header {
-                        image: reference,
-                        run,
-                        log: Default::default(),
-                        base: String::new(),
-                    };
+                    let header = Header { image: reference, run, log: Default::default() };
                     let ((got, log), journal) =
                         record(image(&header.image), &header, Captured::default());
                     assert_eq!(got, want, "{log}");

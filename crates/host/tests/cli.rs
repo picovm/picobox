@@ -502,13 +502,11 @@ fn snapshot_journals() {
 
 /// A checkpoint branched from its file (`nook branch <file>`) and from
 /// stdin (`nook branch -`): each new environment has what the original
-/// had at the checkpoint, not what it did after; recorded (`--record`),
-/// its journal replays from the checkpoint; and a file that isn't there
-/// is taken for an id.
+/// had at the checkpoint, not what it did after; and a file that isn't
+/// there is taken for an id.
 #[test]
 fn branch_a_checkpoint() {
     let file = format!("{}/checkpoint-{}", env!("CARGO_TARGET_TMPDIR"), std::process::id());
-    let journal = format!("{file}.nook");
     let id = nook(&["run", "-d", &pinned("busybox")]);
     let id = id.trim();
     nook(&["exec", id, "sh", "-c", "echo kept > /f"]);
@@ -517,9 +515,6 @@ fn branch_a_checkpoint() {
     let from_file = nook(&["branch", &file]);
     let from_file = from_file.trim();
     assert_eq!(nook(&["exec", from_file, "cat", "/f"]), "kept\n");
-    let recorded = nook(&["branch", "--record", &journal, &file]);
-    let recorded = recorded.trim();
-    assert_eq!(nook(&["exec", recorded, "cat", "/f"]), "kept\n");
     let mut piped = nook_command()
         .args(["branch", "-"])
         .stdin(Stdio::piped())
@@ -531,12 +526,9 @@ fn branch_a_checkpoint() {
     let from_stdin = from_stdin.trim();
     assert_eq!(nook(&["exec", from_stdin, "cat", "/f"]), "kept\n");
     assert_eq!(nook(&["exec", id, "cat", "/f"]), "changed\n");
-    for env in [id, from_file, recorded, from_stdin] {
+    for env in [id, from_file, from_stdin] {
         nook(&["stop", env]);
     }
-    let replay = nook_command().args(["replay", &journal]).output().unwrap();
-    assert!(replay.status.success(), "{}", String::from_utf8_lossy(&replay.stderr));
-    assert!(String::from_utf8_lossy(&replay.stdout).starts_with("kept\n"));
     std::fs::remove_file(&file).unwrap();
     let gone = nook_command().args(["branch", &file]).output().unwrap();
     let why = String::from_utf8_lossy(&gone.stderr);

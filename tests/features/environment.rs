@@ -143,8 +143,7 @@ fn branches() {
 /// A checkpoint, of an environment with files written (one of the image's
 /// in place) and a process running with memory, restored from a file and,
 /// a snapshot's, from a pipe: each restored environment goes on as the
-/// original does, given the same commands, and the one recorded replays
-/// from the checkpoint, its base.
+/// original does, given the same commands.
 #[test]
 fn checkpoints() {
     let served = Served::start("checkpoints");
@@ -167,23 +166,19 @@ fn checkpoints() {
     let original = go_on(env);
     assert_eq!(original[1], out("a 100000\nb 100000\n", 0));
 
-    let from_file =
-        Served::restore(&served.dir, "file", &mut File::open(&file).unwrap(), Some(&file));
+    let from_file = Served::restore(&served.dir, "file", &mut File::open(&file).unwrap());
     assert_eq!(go_on(&from_file.env), original);
     let (mut input, mut output) = UnixStream::pair().unwrap();
     let writer = thread::spawn(move || {
         snapshot.checkpoint(&mut output).unwrap();
         snapshot.stop().unwrap();
     });
-    let from_pipe = Served::restore(&served.dir, "pipe", &mut input, None);
+    let from_pipe = Served::restore(&served.dir, "pipe", &mut input);
     writer.join().unwrap();
     assert_eq!(go_on(&from_pipe.env), original);
 
-    let record = from_file.record.clone();
     from_file.stop();
     from_pipe.stop();
-    let marked: String = original.iter().map(|(o, code)| format!("{o}{NONCE} {code}\n")).collect();
-    assert_eq!(replay(&record), marked);
     let dir = served.dir.clone();
     served.stop();
     fs::remove_dir_all(&dir).unwrap();
@@ -255,17 +250,13 @@ impl Served {
                 ..test_run(&[], &[&format!("PATH={DEFAULT_PATH}")], "/")
             },
             log: Default::default(),
-            base: String::new(),
         };
         Served { _one: Some(one), ..Served::serve(&dir, "env", header, None) }
     }
 
-    /// An environment from the checkpoint `input`, `name` in `dir`;
-    /// its journal's base `base`, the checkpoint's file, if given (as
-    /// `nook branch --record` makes it).
-    fn restore(dir: &Path, name: &str, input: &mut dyn Read, base: Option<&Path>) -> Served {
-        let mut header = checkpoint::header(input).unwrap();
-        header.base = base.map_or(String::new(), |b| b.to_str().unwrap().to_owned());
+    /// An environment from the checkpoint `input`, `name` in `dir`.
+    fn restore(dir: &Path, name: &str, input: &mut dyn Read) -> Served {
+        let header = checkpoint::header(input).unwrap();
         let snapshot = checkpoint::read(input, image(&header.image)).unwrap();
         Served::serve(dir, name, header, Some(snapshot))
     }

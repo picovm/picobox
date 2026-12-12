@@ -11,10 +11,9 @@
 //! extents are RAM's present pages but those all zeros (a restored VM's
 //! RAM starts zeroed). The image isn't in it (the guest never writes it,
 //! `files.md`'s I1): the target maps its own copy, by digest.
-//! No journal either: a restored environment's starts afresh, its base
-//! the checkpoint (`Header::base`). Nothing checks a checkpoint came from
-//! this build: one from another may misbehave (by design,
-//! 2026-11-09).
+//! No journal either, and a restored environment isn't recorded (the
+//! user's call, 2026-11-12). Nothing checks a checkpoint came from this
+//! build: one from another may misbehave (by design).
 
 use crate::journal::{self, Header};
 use kernook_abi::PAGE_SIZE;

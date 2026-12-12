@@ -14,8 +14,6 @@ pub mod store;
 use kernook_abi::{BOOT, KERNEL_ADDR};
 pub use kernook_vmm::{Exit, Host, Log, Mmap, Net, Run, Snapshot, Vm};
 use std::error::Error;
-use std::fs::File;
-use std::io::BufReader;
 
 /// The guest kernel, built for its own target by build.rs: a `nook` always
 /// runs the kernel it was built with.
@@ -38,14 +36,7 @@ pub fn boot(layers: &[Mmap], run: &Run, log: Log) -> Result<Vm, Box<dyn Error>> 
 /// A VM where a run of `header` starts, on its image's files `layers`:
 /// booted, its kernel logging as the run did or as `log` asks, whichever
 /// logs more (without the run's level, a replay's kernel heap differs, and
-/// a run that ran out of memory ends elsewhere), or loaded from the
-/// checkpoint that is its base (`Header::base`), whose kernel logs as it
-/// did.
+/// a run that ran out of memory ends elsewhere).
 pub fn start(layers: &[Mmap], header: &journal::Header, log: Log) -> Result<Vm, Box<dyn Error>> {
-    if header.base.is_empty() {
-        return boot(layers, &header.run, header.log.max(log));
-    }
-    let mut input = BufReader::new(File::open(&header.base)?);
-    checkpoint::header(&mut input)?;
-    checkpoint::read(&mut input, layers)?.resume()
+    boot(layers, &header.run, header.log.max(log))
 }

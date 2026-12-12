@@ -9,8 +9,7 @@ the guest is deterministic, that is enough to run it again, offline.
 `nook run --record FILE` writes a journal (`journal.rs`, whose module
 comment has the bytes): a header of what ran (the image's manifest digest,
 the command and environment as resolved from its config, the directory,
-the wall clock at boot, RAM's size, what the kernel logged, and its
-base, below); then a record per answer from outside (`R`, one kind for every call's,
+the wall clock at boot, RAM's size, and what the kernel logged); then a record per answer from outside (`R`, one kind for every call's,
 `Host::call`'s, `vmm.md`: stdin's receive's, a connect's,
 send's, receive's, wait's, or hangup's result and bytes, and the host's
 time, 0 where nothing came (`time.md`); output, frames given
@@ -68,17 +67,9 @@ Harbor's runs are, replayed without it). A replay asking more than the
 run logged (`--log=trace` of an unlogged run) can still diverge so where
 the run ran out of memory.
 
-A journal starts where its run starts: at boot, or, for an environment
-branched from a checkpoint (`running.md`), at that checkpoint, which its
-header names by its file's path (`Header::base`; empty for a boot). Its
-replay loads the checkpoint (`host::start`) and goes on from there, so
-it replays the commands since the checkpoint, not those before (the
-original's journal, if kept, has those), and `nook branch <journal> --at
-<k>` branches it the same way. The kernel logs as it did when the
-checkpoint was taken: `--log` doesn't change it, as the kernel read its
-log flag at boot. A checkpoint is not checked
-against the journal (no digest, as no versions:
-2026-11-09): another file at that path replays to a divergence.
+A journal starts at boot. An environment branched from a checkpoint
+(`running.md`) isn't recorded (2026-11-12): its journal would
+start at the checkpoint, and nothing needed that.
 
 ## Steps, and branching a recording
 
