@@ -259,7 +259,8 @@ in one pass and read in one, so anything that holds a stream holds it (a
 file, a pipe, `aws s3 cp - s3://...` in theory). The format is
 `checkpoint.rs`'s module comment: the run's journal header (`Header`:
 the image's digest, the command, and the rest, RAM's size among them),
-the environment's journal so far (empty if it isn't recorded), the vCPU's state (`kernook_vmm::State`, KVM's structs as they
+the environment's journal so far (after a u64 length, as a journal may
+pass 4 GiB; empty if it isn't recorded), the vCPU's state (`kernook_vmm::State`, KVM's structs as they
 are), then extents of guest memory
 (address, page count, bytes). The image isn't in it: the target maps its
 own copy by digest, which must be in its store (`nook pull

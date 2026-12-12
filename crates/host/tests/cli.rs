@@ -769,6 +769,16 @@ fn position(journal: &str) -> usize {
     host::journal::responses(host::journal::parse(&bytes).unwrap().1)
 }
 
+/// The files beside `journal` named after it: its branches' journals.
+fn branches_of(journal: &str) -> Vec<std::ffi::OsString> {
+    let path = std::path::Path::new(journal);
+    let name = format!("{}.", path.file_name().unwrap().to_str().unwrap());
+    let files = std::fs::read_dir(path.parent().unwrap()).unwrap().map(|e| e.unwrap().file_name());
+    let mut branches: Vec<_> = files.filter(|f| f.to_str().unwrap().starts_with(&name)).collect();
+    branches.sort();
+    branches
+}
+
 /// A recorded environment branched at a position (`nook branch <journal>
 /// --at <n>`): after the first of two commands, the branch has what that
 /// one left and goes on apart, and its journal replays the recording's
@@ -807,10 +817,13 @@ fn branch_a_recording() {
     assert_eq!(nook(&["exec", start, "sh", "-c", "test -e /f || echo none"]), "none\n");
     nook(&["stop", start]);
     let past = (position(&journal) + 1).to_string();
+    let before = branches_of(&journal);
     let past = nook_command().args(["branch", &journal, "--at", &past]).output().unwrap();
     assert!(!past.status.success());
     let why = String::from_utf8_lossy(&past.stderr);
     assert!(why.contains("no response"), "{why}");
+    // A failed branch leaves no journal of its own.
+    assert_eq!(branches_of(&journal), before);
     let huge = nook_command().args(["branch", &journal, "--at", &usize::MAX.to_string()]).output();
     assert!(String::from_utf8_lossy(&huge.unwrap().stderr).contains("no response"));
     // A run's journal, not an environment's, can't be branched.

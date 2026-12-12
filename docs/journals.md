@@ -111,7 +111,8 @@ branch a call on one is `ECONNRESET`, as a branch's copy's are
 (`running.md`), and new ones take numbers the guest isn't using. The
 replay to the position is checked as any replay is (above): one that
 asks past the journal's end fails, and one that exits first is "no
-response n"; one that diverged but asks as often reaches the position in
+response n" (either fails the branch, its `<journal>.<id>` removed); one
+that diverged but asks as often reaches the position in
 another state, and the branch starts there unnoticed (a known gap; no
 state ids either).
 
