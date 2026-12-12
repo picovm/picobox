@@ -2507,7 +2507,7 @@ fn journals_and_checkpoints_are_private() {
 /// runs isolated); two on one port at different addresses each
 /// reach only their own, and a connect to localhost with no listener inside
 /// is refused there, never another's, nor is another's reached at Docker's
-/// bridge, 172.17.0.1. An address outside 127/8,
+/// bridge, docker0's address. An address outside 127/8,
 /// in 127.0.0.0/24, or another live environment's is refused; one is free
 /// again once its environment has stopped.
 #[test]
@@ -2565,9 +2565,15 @@ fn inbound_only_at_an_environments_own_addr() {
             ),
         ],
     );
+    // docker0's address (Docker's default 172.17.0.1, unless the host moved it).
+    let ip =
+        std::process::Command::new("ip").args(["-4", "-o", "addr", "show", "docker0"]).output();
+    let ip = String::from_utf8(ip.unwrap().stdout).unwrap();
+    let bridge = ip.split_whitespace().skip_while(|w| *w != "inet").nth(1).unwrap();
+    let bridge = bridge.split('/').next().unwrap();
     let reach = format!(
         "import socket
-for at in ('127.0.0.1', '{b_at}', '172.17.0.1'):
+for at in ('127.0.0.1', '{b_at}', '{bridge}'):
     try: print(socket.create_connection((at, {port}), timeout=5).recv(100))
     except OSError as e: print(type(e).__name__)"
     );

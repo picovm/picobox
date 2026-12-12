@@ -452,19 +452,30 @@ pub fn smaps(vm: &Vm) -> String {
 
 /// Where the tests' and the benchmarks' servers on the host listen, and a guest
 /// dials them: not the host's 127.0.0.1, which in the guest is the
-/// guest's own loopback (docs/network.md). Docker's bridge, 172.17.0.1,
+/// guest's own loopback (docs/network.md). Docker's bridge, docker0,
 /// where the host has it, as a container reaches its host; else the
 /// host's address toward the internet (a UDP socket's connect picks it
 /// and sends nothing). TEST-NET-1's 192.0.2.1 only names a route.
 pub fn host_address() -> std::net::Ipv4Addr {
-    let bridge = std::net::Ipv4Addr::new(172, 17, 0, 1);
-    if std::net::UdpSocket::bind((bridge, 0)).is_ok() {
+    if let Some(bridge) = docker_bridge() {
         return bridge;
     }
     let udp = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
     udp.connect("192.0.2.1:9").unwrap();
     let std::net::IpAddr::V4(ip) = udp.local_addr().unwrap().ip() else { unreachable!() };
     ip
+}
+
+/// docker0's address, if the host has one: Docker's default is
+/// 172.17.0.1, but a host may move it (`bip`).
+pub fn docker_bridge() -> Option<std::net::Ipv4Addr> {
+    let out = std::process::Command::new("ip")
+        .args(["-4", "-o", "addr", "show", "docker0"])
+        .output()
+        .ok()?;
+    let line = String::from_utf8(out.stdout).ok()?;
+    let cidr = line.split_whitespace().skip_while(|w| *w != "inet").nth(1)?;
+    cidr.split('/').next()?.parse().ok()
 }
 
 /// A port of the host's `host_address` that refuses connections while
