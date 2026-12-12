@@ -36,9 +36,9 @@ exec, copied by `fork`) `fs/fd.rs`. Open files are shared by
 close-on-exec flag (`dup2` onto the same fd keeps it; `dup3` so is
 `EINVAL`). fd 0 is `/dev/null`, or with
 `wl run -i` and in a live environment a pipe whose reads ask the VMM
-(`STDIN`; `FIONREAD` on it is `ENOTTY`); the whole VM waits for
+(`READ`; `FIONREAD` on it is `ENOTTY`); the whole VM waits for
 the answer, so nothing runs meanwhile and the run doesn't depend on when
-input comes (poll says it is always readable). 1 and 2 are the VMM's
+input comes (poll says it is always readable). 1 and 2 write to the VMM's
 `STDOUT` and `STDERR`, kept apart as `docker run` keeps them, each like a
 pipe, as without `-t`.
 `sendfile`, `splice`, and `copy_file_range` (cp tries it first) copy

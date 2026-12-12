@@ -1,7 +1,8 @@
 //! Minimal KVM VMM (x86-64). Maps a file system image read-only into the
 //! guest, copies our guest kernel and the command into guest RAM, and
 //! starts the kernel, which does everything else. The memory map and
-//! devices are defined in `worldline-abi`; arch.rs sets up the vCPU.
+//! the one register's requests are defined in `worldline-abi`; arch.rs
+//! sets up the vCPU.
 
 use kvm_bindings::*;
 use kvm_ioctls::{Kvm, VcpuExit, VcpuFd, VmFd};
@@ -12,8 +13,8 @@ use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::{ptr, slice};
 use worldline_abi::{
-    BOOT, EXIT, EXIT_PANIC, IMAGE, IO_BUF, IO_BUF_SIZE, KERNEL_ADDR, LOG, NET, RELEASE, STDERR,
-    STDIN, STDOUT,
+    ANSWER_HEAD, BOOT, CALL, EXIT, EXIT_PANIC, IMAGE, IO_BUF, IO_BUF_SIZE, KERNEL_ADDR, LOG,
+    NET_SOCKET, NET_WAIT, READ, RELEASE, REQUEST_HEAD, STDERR, STDOUT, WRITE,
 };
 pub use worldline_abi::{BOOT_STDIN, RAM_SIZE};
 
@@ -155,7 +156,7 @@ impl<'a> Vm<'a> {
         flags: u32,
         memory: u64,
     ) -> Result<Self, Box<dyn Error>> {
-        if !(64 << 20..=STDOUT).contains(&memory) {
+        if !(64 << 20..=CALL).contains(&memory) {
             return Err("a VM's memory is 64 MiB to 256 GiB (MMIO is above)".into());
         }
         let mut ram = Mmap::anon(memory as usize)?;
@@ -226,34 +227,43 @@ impl<'a> Vm<'a> {
         }
         loop {
             match self.vcpu.run()? {
-                VcpuExit::MmioWrite(
-                    reg @ (STDOUT | STDERR | LOG | STDIN | NET | RELEASE),
-                    data,
-                ) => {
+                VcpuExit::MmioWrite(CALL, data) => {
                     let len = (u64::from_le_bytes(data.try_into()?) as usize).min(IO_BUF_SIZE);
                     let buf = &mut self.ram.as_mut_slice()[IO_BUF as usize..][..IO_BUF_SIZE];
-                    match reg {
-                        STDOUT => host.stdout(&buf[..len])?,
-                        STDERR => host.stderr(&buf[..len])?,
-                        LOG => host.log(&buf[..len])?,
-                        NET => {
-                            let request = buf[..len].to_vec(); // the answer goes in buf
-                            host.net(&request, buf)?;
-                        }
-                        RELEASE => release(buf[..len].to_vec(), &self.ram),
-                        STDIN => {
-                            if !self.read(host, len)? {
+                    if len < REQUEST_HEAD {
+                        return Err("a request shorter than its head".into());
+                    }
+                    let op = u32::from_le_bytes(buf[..4].try_into()?);
+                    let handle = u32::from_le_bytes(buf[4..8].try_into()?);
+                    let data = REQUEST_HEAD..len;
+                    match (op, handle) {
+                        (WRITE, STDOUT) => host.stdout(&buf[data])?,
+                        (WRITE, STDERR) => host.stderr(&buf[data])?,
+                        (WRITE, LOG) => host.log(&buf[data])?,
+                        (READ, _) => {
+                            let size = buf[data].get(..4).ok_or("a READ without its size")?;
+                            let max = u32::from_le_bytes(size.try_into()?);
+                            if !self.read(host, max as usize)? {
                                 return Ok(Exit::Paused);
                             }
+                            continue;
                         }
-                        _ => unreachable!(),
+                        (RELEASE, _) => {
+                            let frames = buf[data].as_chunks::<8>().0.iter();
+                            release(frames.map(|f| u64::from_le_bytes(*f)).collect(), &self.ram);
+                        }
+                        (EXIT, EXIT_PANIC) => return Ok(Exit::KernelPanic),
+                        (EXIT, code) => return Ok(Exit::Code(code as u8)),
+                        (NET_SOCKET..=NET_WAIT, _) => {
+                            let request = buf[..len].to_vec(); // the answer goes in buf
+                            host.net(&request, buf)?;
+                            continue;
+                        }
+                        _ => return Err(format!("an unknown request: op {op}").into()),
                     }
-                }
-                VcpuExit::MmioWrite(EXIT, data) => {
-                    return Ok(match u64::from_le_bytes(data.try_into()?) {
-                        EXIT_PANIC => Exit::KernelPanic,
-                        code => Exit::Code(code as u8),
-                    });
+                    // Nothing to answer: a result of 0, and no time, or the
+                    // kernel would take the request's bytes for the host's.
+                    self.ram.as_mut_slice()[IO_BUF as usize..][..ANSWER_HEAD].fill(0);
                 }
                 exit => return Err(format!("unexpected VM exit: {exit:?}").into()),
             }
@@ -264,8 +274,8 @@ impl<'a> Vm<'a> {
     /// `host` paused the VM instead.
     fn read(&mut self, host: &mut dyn Host, len: usize) -> Result<bool, Box<dyn Error>> {
         let buf = &mut self.ram.as_mut_slice()[IO_BUF as usize..][..IO_BUF_SIZE];
-        let (head, bytes) = buf.split_at_mut(16);
-        match host.read(&mut bytes[..len.min(IO_BUF_SIZE - 16)]) {
+        let (head, bytes) = buf.split_at_mut(ANSWER_HEAD);
+        match host.read(&mut bytes[..len.min(IO_BUF_SIZE - ANSWER_HEAD)]) {
             Ok(n) => {
                 head[..8].copy_from_slice(&(n as u64).to_le_bytes());
                 head[8..].copy_from_slice(&host.now()?.to_le_bytes());
@@ -285,9 +295,8 @@ impl<'a> Vm<'a> {
 /// lazily: the host takes them when it is short of memory, and until then
 /// the guest's next use costs no fault-in. What they read after is the old
 /// data or zeros, so the guest zeroes a frame it reuses.
-fn release(frames: Vec<u8>, ram: &Mmap) {
-    let frames = frames.as_chunks::<8>().0.iter().map(|f| u64::from_le_bytes(*f));
-    let mut frames: Vec<u64> = frames.filter(|&f| f % 4096 == 0 && f < ram.len as u64).collect();
+fn release(mut frames: Vec<u64>, ram: &Mmap) {
+    frames.retain(|&f| f % 4096 == 0 && f < ram.len as u64);
     frames.sort_unstable();
     let mut runs = frames.chunk_by(|a, b| b - a == 4096);
     for run in &mut runs {

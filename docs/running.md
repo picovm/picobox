@@ -60,7 +60,7 @@ process (the socket's owner, from `SO_PEERCRED`; the serving process
 binds it, not the `wl run -d` that exits once it is up): a harness that times
 out a step can always stop the environment and start another. Ending
 just the command would need the host to signal the guest while it runs,
-which the boundary has no register for.
+which the boundary has no way to do: only the guest makes requests.
 
 ## Fork (`Vm::fork`, `wl fork`)
 

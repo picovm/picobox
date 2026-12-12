@@ -1,10 +1,10 @@
 # The VMM: the boundary
 
 `crates/vmm` turns KVM into the smallest machine our kernel needs: one
-vCPU, guest RAM, the image mapped read-only, and seven registers through
+vCPU, guest RAM, the image mapped read-only, and one register through
 which the guest asks the host for anything. It is the security boundary:
-whatever the guest does, it reaches the host only through those
-registers. About 750 lines; `crates/abi` holds the constants both sides
+whatever the guest does, it reaches the host only through that
+register. About 750 lines; `crates/abi` holds the constants both sides
 share.
 
 ## The boundary
@@ -24,22 +24,25 @@ nothing on the host changes under it and a fork of the VM forks its files.
 At run time the guest writes output, kernel messages, and its exit, reads
 stdin (with `wl run -i`, and in a live environment, where stdin carries
 the commands), uses the network, and gives freed memory back.
-That is the VMM's whole interface: seven MMIO registers (`crates/abi`),
-with data passed in `IO_BUF` (64 KiB of guest RAM), so each request is one
-VM exit:
+That is the VMM's whole interface: one MMIO register, `CALL`
+(`crates/abi`). The guest puts a request in `IO_BUF` (64 KiB of guest
+RAM) and writes its length to `CALL`: one VM exit, and when the write
+completes, the answer is in `IO_BUF`. Every call is synchronous, so
+what comes from outside arrives only when the guest asked for it, at a
+point a replay repeats. A request is an op, a handle, and the op's data;
+an answer is a result (or -errno), the host's time (only input carries
+it), and the op's data:
 
-| Register | Meaning |
+| Op | Meaning |
 |---|---|
-| `STDOUT` | the program's output (fd 1): the u64 written is how much of `IO_BUF` to print |
-| `STDERR` | its errors (fd 2), the same way: `wl run` keeps them apart, as `docker run` does |
-| `LOG` | kernel messages, the same way; `wl` shows them on stderr only with `WL_LOG=1`, so a program's output is its own, as under docker |
-| `STDIN` | read stdin: at most the u64 written; the VMM puts the count (u64, 0 at the end), the host's time when it came (or 0), and the bytes in `IO_BUF` |
-| `NET` | a network request (connect, send, receive, shut down, close, wait) of the u64 written bytes in `IO_BUF`; the VMM puts the answer there, with the host's time |
-| `RELEASE` | free frames the host may take back: the u64 written is how many bytes of their addresses are in `IO_BUF` (see `memory.md`) |
-| `EXIT` | the VM is done: the u64 written is the program's exit code, or 256 if the kernel panicked (after logging why; `wl` then exits 255) |
+| `WRITE` | bytes to a stream: `STDOUT` (fd 1), `STDERR` (fd 2: `wl run` keeps them apart, as `docker run` does), or `LOG`, kernel messages (`wl` shows them on stderr only with `WL_LOG=1`, so a program's output is its own, as under docker) |
+| `READ` | read stdin, at most the size given: the count (0 at the end), the host's time when it came (or 0), and the bytes |
+| `NET_*` | a network request (socket, connect, send, receive, shut down, close, wait), answered with the host's time (`network.md`) |
+| `RELEASE` | free frames the host may take back: their addresses (see `memory.md`) |
+| `EXIT` | the VM is done: the handle is the program's exit code, or 256 if the kernel panicked (after logging why; `wl` then exits 255) |
 
-Any other exit (another address, port I/O, a read) ends the VM with an
-error. The VMM's state is one struct, `Vm` (`crates/vmm/src/lib.rs`): the
+Any other exit (another address, port I/O, a read) or op ends the VM
+with an error. The VMM's state is one struct, `Vm` (`crates/vmm/src/lib.rs`): the
 vCPU, the KVM VM, guest RAM, and the image it maps; everything else (the
 file tree, processes, time, even `IO_BUF`) is in guest RAM, but for the
 host sockets of a run with the network (`Net`, which the `Host` holds).

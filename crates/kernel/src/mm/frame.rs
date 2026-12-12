@@ -200,8 +200,8 @@ pub fn give_back() {
     let frames = &free[released..to];
     let bytes =
         unsafe { core::slice::from_raw_parts(frames.as_ptr().cast::<u8>(), frames.len() * 8) };
-    if !bytes.is_empty() {
-        crate::out(crate::RELEASE, bytes);
+    for chunk in bytes.chunks(worldline_abi::IO_BUF_SIZE - worldline_abi::REQUEST_HEAD) {
+        let _ = crate::call(worldline_abi::RELEASE, 0, &[chunk]); // nothing to answer
     }
     *RELEASED.get() = to;
 }

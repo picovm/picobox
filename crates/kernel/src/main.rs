@@ -17,19 +17,13 @@ use core::slice;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::ptrace::PTRACE_TRACEME;
+use worldline_abi::{ANSWER_HEAD, EXIT, IO_BUF_SIZE, LOG, READ, REQUEST_HEAD, WRITE};
 
 /// The kernel's address for physical address `p`.
 const fn phys(p: u64) -> *mut u8 {
     (worldline_abi::DIRECT_MAP + p) as *mut u8
 }
 
-/// Devices our VMM provides: MMIO addresses with no RAM behind them.
-const STDOUT: *mut u8 = phys(worldline_abi::STDOUT);
-const STDERR: *mut u8 = phys(worldline_abi::STDERR);
-const EXIT: *mut u8 = phys(worldline_abi::EXIT);
-const LOG: *mut u8 = phys(worldline_abi::LOG);
-const STDIN: *mut u8 = phys(worldline_abi::STDIN);
-const RELEASE: *mut u8 = phys(worldline_abi::RELEASE);
 const BOOT: *mut u8 = phys(worldline_abi::BOOT);
 
 mod arch;
@@ -350,7 +344,7 @@ pub const BLOCK: u32 = u32::MAX;
 
 /// exit(code): like Linux, only the low 8 bits of the code count.
 fn sys_exit(code: u64) -> ! {
-    unsafe { EXIT.cast::<u64>().write_volatile(code & 0xff) };
+    let _ = call(EXIT, (code & 0xff) as u32, &[]);
     unreachable_vm_stopped()
 }
 
@@ -403,16 +397,31 @@ fn user_str(addr: u64, max: usize, too_long: u32) -> Result<&'static [u8]> {
     Ok(user_bytes(addr, len))
 }
 
-const IO_BUF: *mut u8 = phys(worldline_abi::IO_BUF);
+/// A request to the VMM (see worldline-abi): one VM exit. The result, and
+/// the answer's data, in IO_BUF until the next request.
+fn call(op: u32, handle: u32, data: &[&[u8]]) -> (Result<usize>, &'static [u8]) {
+    let buf = unsafe { slice::from_raw_parts_mut(phys(worldline_abi::IO_BUF), IO_BUF_SIZE) };
+    buf[..4].copy_from_slice(&op.to_le_bytes());
+    buf[4..8].copy_from_slice(&handle.to_le_bytes());
+    let mut len = REQUEST_HEAD;
+    for d in data {
+        buf[len..len + d.len()].copy_from_slice(d);
+        len += d.len();
+    }
+    unsafe { phys(worldline_abi::CALL).cast::<u64>().write_volatile(len as u64) };
+    let result = i64::from_le_bytes(buf[..8].try_into().unwrap());
+    time::sync(u64::from_le_bytes(buf[8..16].try_into().unwrap()));
+    let result = match result {
+        ..0 => Err(-result as u32),
+        n => Ok(n as usize),
+    };
+    (result, &buf[ANSWER_HEAD..])
+}
 
-/// Output to STDOUT, STDERR, or LOG goes through IO_BUF: each write of its length
-/// is one VM exit.
-fn out(reg: *mut u8, bytes: &[u8]) {
-    for chunk in bytes.chunks(worldline_abi::IO_BUF_SIZE) {
-        unsafe {
-            IO_BUF.copy_from_nonoverlapping(chunk.as_ptr(), chunk.len());
-            reg.cast::<u64>().write_volatile(chunk.len() as u64);
-        }
+/// Output to `stream` (STDOUT, STDERR, or LOG), a VM exit per IO_BUF full.
+fn out(stream: u32, bytes: &[u8]) {
+    for chunk in bytes.chunks(IO_BUF_SIZE - REQUEST_HEAD) {
+        let _ = call(WRITE, stream, &[chunk]); // nothing to answer
     }
 }
 
@@ -422,17 +431,14 @@ fn stdin_read(buf: &mut [u8]) -> usize {
     // The program waits for input (a live environment, for its next
     // command): a time to give memory back, at no cost to running.
     frame::give_back();
-    let max = buf.len().min(worldline_abi::IO_BUF_SIZE - 16);
-    unsafe {
-        STDIN.cast::<u64>().write_volatile(max as u64);
-        let n = (IO_BUF.cast::<u64>().read_volatile() as usize).min(max);
-        time::sync(IO_BUF.add(8).cast::<u64>().read_volatile());
-        buf[..n].copy_from_slice(slice::from_raw_parts(IO_BUF.add(16), n));
-        n
-    }
+    let max = buf.len().min(IO_BUF_SIZE - ANSWER_HEAD);
+    let (n, data) = call(READ, 0, &[&(max as u32).to_le_bytes()]);
+    let n = n.unwrap_or(0).min(max);
+    buf[..n].copy_from_slice(&data[..n]);
+    n
 }
 
-/// After a write to EXIT the VMM stops the VM; this never runs.
+/// After EXIT the VMM stops the VM; this never runs.
 fn unreachable_vm_stopped() -> ! {
     loop {
         core::hint::spin_loop();
@@ -451,6 +457,6 @@ impl Write for Log {
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
     log!("kernel {info}");
-    unsafe { EXIT.cast::<u64>().write_volatile(worldline_abi::EXIT_PANIC) };
+    let _ = call(EXIT, worldline_abi::EXIT_PANIC, &[]);
     unreachable_vm_stopped()
 }

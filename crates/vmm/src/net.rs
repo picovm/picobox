@@ -10,8 +10,8 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::time::Instant;
 use worldline_abi::{
-    NET_ADDR_SIZE, NET_ANSWER_HEAD, NET_CLOSE, NET_CONNECT, NET_RECV, NET_REQUEST_HEAD, NET_SEND,
-    NET_SHUTDOWN, NET_SOCKET, NET_WAIT,
+    ANSWER_HEAD, NET_ADDR_SIZE, NET_CLOSE, NET_CONNECT, NET_RECV, NET_SEND, NET_SHUTDOWN,
+    NET_SOCKET, NET_WAIT, REQUEST_HEAD,
 };
 
 /// A guest's host sockets, by the number the guest knows them by, and
@@ -106,10 +106,10 @@ impl Net {
 
     /// Serve `request`, putting the answer in `answer`; returns its length.
     pub fn call(&mut self, request: &[u8], answer: &mut [u8]) -> usize {
-        let (head, out) = answer.split_at_mut(NET_ANSWER_HEAD);
+        let (head, out) = answer.split_at_mut(ANSWER_HEAD);
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
         head[8..].copy_from_slice(&(now.unwrap().as_nanos() as u64).to_le_bytes());
-        let data = request.get(NET_REQUEST_HEAD..).unwrap_or_default();
+        let data = request.get(REQUEST_HEAD..).unwrap_or_default();
         let (result, extra) = match (u32_at(request, 0), u32_at(request, 4)) {
             (Some(NET_SOCKET), Some(ty)) => (self.socket(ty, u32_at(data, 0)), 0),
             (Some(NET_WAIT), Some(_)) => self.wait(data, out),
@@ -128,7 +128,7 @@ impl Net {
             _ => (EINVAL, 0),
         };
         head[..8].copy_from_slice(&result.to_le_bytes());
-        NET_ANSWER_HEAD + extra
+        ANSWER_HEAD + extra
     }
 
     /// A new socket: SOCK_STREAM or SOCK_DGRAM, AF_INET or AF_INET6.

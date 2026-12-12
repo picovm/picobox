@@ -11,7 +11,7 @@ micro-VM with our own small kernel instead of Linux. Unlike a container:
 - **Recordable.** A run's inputs go in a journal that replays offline.
 - **Forkable.** A live environment copies itself in 2 ms.
 - **Fast and small.** Starts in 6 ms. The kernel is ~5,000 lines, the VMM
-  ~800, and their whole interface is seven registers.
+  ~800, and their whole interface is one register.
 
 ## Numbers
 
@@ -212,8 +212,8 @@ implement (`unimplemented syscall N`); most programs carry on without one.
   fork knows which memory to copy.
 - **The VMM is the security boundary, not the guest kernel.** The kernel
   trusts the program; the VMM checks everything that crosses to the host.
-- **One narrow boundary.** Output, stdin, and the network cross seven MMIO
-  registers. The network crosses at the socket level: no TCP/IP stack in
+- **One narrow boundary.** Output, stdin, and the network cross one MMIO
+  register, as synchronous requests. The network crosses at the socket level: no TCP/IP stack in
   the guest and no emulated network card. That boundary is also what the
   journal records: the answers that came in, not the guest's syscalls.
 - **The file system is memory.** An image is flattened once into a
@@ -233,7 +233,7 @@ the related work.
 |---|---|---|
 | `crates/kernel` | the guest kernel (`no_std`): the Linux syscalls programs need | ~5,000 |
 | `crates/vmm` | the VMM, the whole boundary between guest and host; embeds the kernel | ~800 |
-| `crates/abi` | the memory map and registers, shared by VMM and kernel | ~100 |
+| `crates/abi` | the memory map and the register's requests, shared by VMM and kernel | ~100 |
 | `crates/image` | our read-only image format, written on the host, read in place by the kernel | ~450 |
 | `crates/wl` | the `wl` command: images, runs, live environments, journals | ~1,800 |
 

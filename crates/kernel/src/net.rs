@@ -16,13 +16,12 @@
 
 use crate::file::open_file;
 use crate::fs::{self, Kind, Pipe, Stream};
-use crate::{BLOCK, Global, Result, fd, phys, user_bytes, user_bytes_mut};
+use crate::{BLOCK, Global, Result, call, fd, user_bytes, user_bytes_mut};
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::rc::{Rc, Weak};
 use alloc::vec::Vec;
 use core::cell::RefCell;
 use core::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use core::slice;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::net::{
@@ -30,8 +29,8 @@ use linux_raw_sys::net::{
     SOCK_DGRAM, SOCK_STREAM, SOL_SOCKET,
 };
 use worldline_abi::{
-    IO_BUF, IO_BUF_SIZE, NET, NET_ADDR_SIZE, NET_CLOSE, NET_CONNECT, NET_RECV, NET_SEND,
-    NET_SHUTDOWN, NET_SOCKET, NET_WAIT,
+    ANSWER_HEAD, IO_BUF_SIZE, NET_ADDR_SIZE, NET_CLOSE, NET_CONNECT, NET_RECV, NET_SEND,
+    NET_SHUTDOWN, NET_SOCKET, NET_WAIT, REQUEST_HEAD,
 };
 
 pub struct Socket {
@@ -93,27 +92,6 @@ type Ports = BTreeMap<(u32, u16), Weak<RefCell<Socket>>>;
 static PORTS: Global<Ports> = Global::new(BTreeMap::new());
 /// Unix sockets bound to a path, by the socket file's inode.
 static UNIX: Global<BTreeMap<u64, Weak<RefCell<Socket>>>> = Global::new(BTreeMap::new());
-
-/// A request to the VMM: the result, and the answer's data, in IO_BUF
-/// until the next request.
-fn call(op: u32, sock: u32, data: &[&[u8]]) -> (Result<usize>, &'static [u8]) {
-    let buf = unsafe { slice::from_raw_parts_mut(phys(IO_BUF), IO_BUF_SIZE) };
-    buf[..4].copy_from_slice(&op.to_le_bytes());
-    buf[4..8].copy_from_slice(&sock.to_le_bytes());
-    let mut len = 8;
-    for d in data {
-        buf[len..len + d.len()].copy_from_slice(d);
-        len += d.len();
-    }
-    unsafe { phys(NET).cast::<u64>().write_volatile(len as u64) };
-    let result = i64::from_le_bytes(buf[..8].try_into().unwrap());
-    crate::time::sync(u64::from_le_bytes(buf[8..16].try_into().unwrap()));
-    let result = match result {
-        ..0 => Err(-result as u32),
-        n => Ok(n as usize),
-    };
-    (result, &buf[16..])
-}
 
 pub fn socket(domain: u64, ty: u64) -> Result<u64> {
     let (family, flags) = (domain as u32, ty as u32);
@@ -367,7 +345,7 @@ pub fn recv(socket: &SocketRef, out: &mut [u8], nonblock: bool) -> Result<(u64, 
     // edge-triggered readers (tokio) take a short read as drained, so the
     // VMM's per-call limit mustn't cut it short. A datagram is one call.
     loop {
-        let max = (out.len() - got).min(IO_BUF_SIZE - 16 - 4 - NET_ADDR_SIZE);
+        let max = (out.len() - got).min(IO_BUF_SIZE - ANSWER_HEAD - 4 - NET_ADDR_SIZE);
         let (n, data) = match call(NET_RECV, host, &[&(max as u32).to_le_bytes()]) {
             (Ok(n), data) => (n, data),
             (Err(EAGAIN), _) if got == 0 => {
@@ -418,7 +396,7 @@ pub fn send(socket: &SocketRef, bytes: &[u8], to: &[u8], nonblock: bool) -> Resu
         return n.map(|n| n as u64);
     }
     let host = s.host.ok_or(if to.is_empty() { ENOTCONN } else { ENETUNREACH })?;
-    let room = IO_BUF_SIZE - 8 - 4 - to.len();
+    let room = IO_BUF_SIZE - REQUEST_HEAD - 4 - to.len();
     let bytes = &bytes[..bytes.len().min(room)];
     let to_len = (to.len() as u32).to_le_bytes();
     match call(NET_SEND, host, &[&to_len, to, bytes]).0 {
