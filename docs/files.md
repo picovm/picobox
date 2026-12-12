@@ -349,9 +349,9 @@ An in-memory inode must exist when its file has upper state or is
 held, and may exist as a cache (made by a lookup and kept) or as a
 directory on a resolved path. Its parent field is exact for a directory (its one parent: `..`,
 getcwd, rename's loop check); for a file it is the directory it was made
-in, first looked up in (an image file's), or last renamed into
-(`fs::insert`, `name_all`, `from_image`, `rename`), and link and unlink
-leave it, used only to print an open or mapped file's path (a known difference from Linux:
+in, first looked up in (an image file's), or last linked or renamed
+into (`fs::name_it`, which gives every name, `name_all`, `from_image`),
+and unlink leaves it, used only to print an open or mapped file's path (a known difference from Linux:
 a hard-linked file may print by another of its names, or as deleted
 once that directory's name for it is gone though another names it). Keeping a name in each open file instead (Linux's
 `f_path`) was considered and not taken: copied at open, it goes stale on

@@ -486,11 +486,15 @@ pub fn child(dir: &NodeRef, name: &[u8]) -> Result<NodeRef> {
     }
 }
 
-/// Give `node` the name `name` in `dir`, where it is free.
+/// Give `node` the name `name` in `dir`, where it is free: `dir` its
+/// parent now (a file's: the directory that last named it), its count of
+/// names one more for a directory's "..", its time now.
 fn name_it(dir: &NodeRef, name: &[u8], node: NodeRef) {
+    node.borrow_mut().parent = Rc::downgrade(dir);
     if is_dir(&node) {
         dir.borrow_mut().inode.nlink += 1;
     }
+    touch(dir);
     let mut n = dir.borrow_mut();
     let (inode, d) = n.dir().unwrap();
     let ino = node.borrow().ino;
@@ -503,8 +507,9 @@ fn name_it(dir: &NodeRef, name: &[u8], node: NodeRef) {
     }
 }
 
-/// Take away `dir`'s name `name`, which names `node`.
+/// Take away `dir`'s name `name`, which names `node`: its time now.
 fn unname(dir: &NodeRef, name: &[u8], node: &NodeRef) {
+    touch(dir);
     let mut n = dir.borrow_mut();
     let (inode, d) = n.dir().unwrap();
     if d.changes.get_or_insert_default().added.remove(&(key(name), name) as &dyn Named).is_none() {
@@ -617,11 +622,11 @@ pub fn mkdir_p(path: &[u8], mode: u32) -> NodeRef {
 }
 
 pub fn insert(dir: &NodeRef, name: &[u8], mode: u32, kind: Kind) -> Result<NodeRef> {
-    add(dir, name, || {
-        let node = new_node(mode, kind);
-        node.borrow_mut().parent = Rc::downgrade(dir);
-        node
-    })
+    // Free first: a new node takes an inode number and reads the clock.
+    free(dir, name)?;
+    let node = new_node(mode, kind);
+    name_it(dir, name, node.clone());
+    Ok(node)
 }
 
 /// Name each of `nodes` in `dir`, a directory with no changes yet,
@@ -639,19 +644,13 @@ pub fn name_all(dir: &NodeRef, nodes: impl IntoIterator<Item = (&'static [u8], N
     d.inode.nlink += subdirs;
 }
 
-/// Name the node `node()` gives `name` in `dir`, unless the name is taken
-/// (then `node` isn't called: a new node would take an inode number and
-/// read the clock).
-fn add(dir: &NodeRef, name: &[u8], node: impl FnOnce() -> NodeRef) -> Result<NodeRef> {
+/// Whether `name` is free in `dir`.
+fn free(dir: &NodeRef, name: &[u8]) -> Result<()> {
     match child(dir, name) {
-        Ok(_) => return Err(EEXIST),
-        Err(ENOENT) => {}
-        Err(e) => return Err(e),
+        Ok(_) => Err(EEXIST),
+        Err(ENOENT) => Ok(()),
+        Err(e) => Err(e),
     }
-    let node = node();
-    name_it(dir, name, node.clone());
-    touch(dir);
-    Ok(node)
 }
 
 pub fn touch(node: &NodeRef) {
@@ -669,7 +668,6 @@ pub fn remove(dir: &NodeRef, name: &[u8], want_dir: bool) -> Result<()> {
         _ => {}
     }
     unname(dir, name, &node);
-    touch(dir);
     let mut n = node.borrow_mut();
     n.inode.nlink -= 1;
     // A directory has one name, whatever its count says.
@@ -692,7 +690,8 @@ pub fn link(node: &NodeRef, dir: &NodeRef, name: &[u8]) -> Result<()> {
     if node.borrow().inode.nlink == 0 {
         return Err(ENOENT);
     }
-    add(dir, name, || node.clone())?;
+    free(dir, name)?;
+    name_it(dir, name, node.clone());
     node.borrow_mut().inode.nlink += 1;
     Ok(())
 }
@@ -723,10 +722,7 @@ pub fn rename(from: &NodeRef, old: &[u8], to: &NodeRef, new: &[u8]) -> Result<()
         Err(e) => return Err(e),
     }
     unname(from, old, &node);
-    node.borrow_mut().parent = Rc::downgrade(to);
     name_it(to, new, node);
-    touch(from);
-    touch(to);
     Ok(())
 }
 
