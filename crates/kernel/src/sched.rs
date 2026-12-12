@@ -256,7 +256,8 @@ fn listen(slot: usize, t: &mut Thread) {
     sched.waits += 1;
     t.wait = sched.waits;
     let parked = if let Run::Parked { on, .. } = t.run { Some(on) } else { None };
-    for on in t.waits.iter().copied().chain(parked) {
+    let channels = t.awaits.iter().map(|a| Key::Channel(a.channel));
+    for on in t.waits.iter().copied().chain(channels).chain(parked) {
         let list = &mut sched.waiters[bucket(on)];
         if list.len() == list.capacity() {
             list.retain(live);

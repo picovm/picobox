@@ -71,8 +71,9 @@ pub(crate) struct Thread {
     /// (`reset_waits`) as it goes back to the program, so it keeps its
     /// room.
     pub(crate) awaits: Vec<crate::net::Await>,
-    /// What its syscall's try looked at (`sched::wait_on`), cleared with
-    /// `awaits`: while it is blocked, what it waits on.
+    /// What its syscall's try looked at (`sched::wait_on`) but host
+    /// channels, whose keys `awaits` gives; cleared with it: while it is
+    /// blocked, what else it waits on.
     pub(crate) waits: Vec<sched::Key>,
     /// Its last wait's number (`sched::listen`; 0: none yet): its entries
     /// in the waiters' lists with another, or once it waits no more, are

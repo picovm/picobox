@@ -61,7 +61,7 @@ struct Known {
 /// A blocked thread's host channel and the POLL* events it waits for.
 #[derive(Clone, Copy)]
 pub struct Await {
-    channel: u32,
+    pub channel: u32,
     events: u32,
 }
 
@@ -71,10 +71,10 @@ pub fn init() {
 }
 
 /// The current syscall found `channel` not ready for `events` (or awaits
-/// its next EDGE): what its thread waits on if it blocks (`wait`).
+/// its next EDGE): what its thread waits on if it blocks (`wait`), and
+/// so its key (`sched::listen`).
 pub fn awaits(channel: u32, events: u32) {
     proc::current().awaits.push(Await { channel, events });
-    sched::wait_on(Key::Channel(channel));
 }
 
 /// An internet socket's connection, which the VMM holds, in its phases: a
