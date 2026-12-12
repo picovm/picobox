@@ -557,7 +557,7 @@ fn indexed(data: &Path, hex: &str) -> PathBuf {
 /// layers, oldest first, then the one every image gets on top
 /// (`import::etc`), then its index; each made unless already there.
 pub fn layers(data: &Path, hex: &str) -> Result<Vec<PathBuf>, Box<dyn Error>> {
-    let manifest: Value = serde_json::from_reader(File::open(blob(data, hex))?)?;
+    let manifest: Value = serde_json::from_slice(&fs::read(blob(data, hex))?)?;
     fs::create_dir_all(data.join("layers"))?;
     let mut paths = Vec::new();
     for descriptor in manifest["layers"].as_array().unwrap() {
