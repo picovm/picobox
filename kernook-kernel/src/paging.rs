@@ -259,7 +259,9 @@ fn walk(t: u64, level: u32, base: u64, start: u64, end: u64, f: &mut impl FnMut(
     let first = (start.saturating_sub(base) / size) as usize;
     let last = (end.saturating_sub(base).div_ceil(size) as usize).min(entries);
     let (lines, _) = table(t).as_chunks_mut::<LINE>();
-    for (line, n) in lines[first / LINE..last.div_ceil(LINE)].iter_mut().zip(first / LINE..) {
+    let first_line = first / LINE;
+    let end_line = last.div_ceil(LINE);
+    for (line, n) in lines[first_line..end_line].iter_mut().zip(first_line..) {
         // A leaf table's entries are mostly empty (the stack's 8 MiB, a
         // heap's reserve): a line of eight is passed over with one OR of
         // them, as in `free_user_half` (fork 5% fewer instructions with `f`
