@@ -10,7 +10,8 @@ run, no overlay, and VMs share one copy in the host's page cache.
 `~/.local/share/worldline` (`store::data_dir`, the same whatever
 directory `wl` runs in), and flattens it into our read-only format there.
 The registry's files (manifests, configs, and layers, as served and named
-by their digest) are the source of truth; our flattened images are a
+by their digest) are the source of truth, kept as an OCI image layout
+(`oci/`) so other tools read them too (`podman pull oci:<dir>:<reference>`); our flattened images are a
 cache, versioned by `FLATTENED` in their file names. The layout is in
 `store.rs`'s module comment; live environments' sockets and logs go in
 `run/` beside it (`running.md`).
@@ -23,8 +24,13 @@ fetches the linux/amd64 manifest (from a multi-platform index), stored as
 served so that its digest is the registry's. Then it fetches the config
 and the layers it names that aren't there yet, at once, each checked
 against its digest as it streams in. Every file is written aside and
-renamed into place, so pulls at once (every `wl` shares the store) need
-no lock. Other registries, and logins, wait until a benchmark needs them.
+renamed into place, so pulls at once (every `wl` shares the store) see
+whole files; the layout's index.json, which every pull changes, is changed
+under a lock held for that alone (readers need none). The tests and the
+the benchmarks give podman its images from the layout (`worldline_tests::podman_pull`),
+so it downloads nothing `wl` has, but for images whose manifest is
+Docker's (Terminal-Bench's): podman reads those only from a registry, and
+converting one would change its digest. Other registries, and logins, wait until a benchmark needs them.
 
 Flattening (`import.rs`) applies the layers in order, streaming, honoring
 whiteouts (which delete from lower layers only), into a `Builder`

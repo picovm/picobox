@@ -75,8 +75,33 @@ pub fn qualified(reference: &str) -> String {
     host::store::qualified(reference).unwrap()
 }
 
-/// `podman run` with `flags`, offline unless `net`, of `reference`; the
-/// command to run in it goes after.
+/// `reference` into podman's storage from wl's store (an OCI layout, pulled
+/// into first if need be), so podman downloads nothing; but from its
+/// registry if its manifest is Docker's (Terminal-Bench's images), which
+/// podman reads only from a registry, and converting it would change its
+/// digest. Before `podman_run`, and not inside anything timed (half a
+/// second, even when podman has it).
+pub fn podman_pull(reference: &str) {
+    let data = host::store::data_dir();
+    let hex = match host::store::resolve(&data, reference).unwrap() {
+        Some(hex) => hex,
+        None => host::store::pull(&data, reference).unwrap(),
+    };
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(host::store::blob(&data, &hex)).unwrap()).unwrap();
+    let source = if manifest["mediaType"] == DOCKER_MANIFEST {
+        qualified(reference)
+    } else {
+        format!("oci:{}:{}", data.join("oci").display(), qualified(reference))
+    };
+    let out = Command::new("podman").args(["pull", "-q", &source]).output().unwrap();
+    assert!(out.status.success(), "{source}: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+const DOCKER_MANIFEST: &str = "application/vnd.docker.distribution.manifest.v2+json";
+
+/// `podman run` with `flags`, offline unless `net`, of `reference` (see
+/// `podman_pull`); the command to run in it goes after.
 pub fn podman_run(flags: &[&str], net: bool, reference: &str) -> Command {
     let mut c = Command::new("podman");
     c.arg("run").args(flags);
@@ -94,6 +119,7 @@ pub fn podman_export(reference: &str) -> Vec<u8> {
         assert!(out.status.success(), "podman {args:?}");
         out.stdout
     };
+    podman_pull(reference);
     let id = String::from_utf8(podman(&["create", &qualified(reference)])).unwrap();
     let tar = podman(&["export", id.trim()]);
     podman(&["rm", id.trim()]);

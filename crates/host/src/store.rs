@@ -4,20 +4,24 @@
 //! them (a cache).
 //!
 //! ```text
-//! refs/<reference>  a reference in full (docker.io/library/busybox:musl)
-//!                   -> the hex of its manifest's sha256 digest
-//! blobs/<hex>       manifests, configs, layers, by their sha256 digest
-//! images/<hex>.<v>  our image of manifest <hex>, as flattening version <v>
-//!                   (`FLATTENED`) writes it: a cache, rebuilt when it
-//!                   changes
+//! oci/                   an OCI image layout, which other tools read too
+//!                        (`podman pull oci:<dir>:<reference>`):
+//!   index.json           each reference in full (docker.io/library/
+//!                        busybox:musl) and its manifest's descriptor
+//!   blobs/sha256/<hex>   manifests, configs, layers, by their digest
+//! images/<hex>.<v>       our image of manifest <hex>, as flattening
+//!                        version <v> (`FLATTENED`) writes it: a cache,
+//!                        rebuilt when it changes
 //! ```
 //!
 //! Every `wl` shares the store, so each file is written aside and renamed
-//! into place: no reader, or pull at once, sees one partly written.
+//! into place: no reader, or pull at once, sees one partly written; and
+//! index.json, which every pull changes, is changed under a lock
+//! (index.lock), held only for that.
 
 use crate::import;
 use ring::digest::{Context, SHA256};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::error::Error;
 use std::ffi::OsString;
 use std::fs::{self, File};
@@ -43,12 +47,38 @@ pub const DEFAULT_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bi
 pub fn pull(data: &Path, reference: &str) -> Result<String, Box<dyn Error>> {
     let reference = Reference::parse(reference)?;
     eprintln!("wl: pulling {}", reference.qualified());
-    fs::create_dir_all(data.join("blobs"))?;
-    let hex = fetch(data, &reference)?;
-    let path = ref_path(data, &reference);
-    fs::create_dir_all(path.parent().unwrap())?;
-    write_aside(&path, |f| Ok(f.write_all(hex.as_bytes())?))?;
+    fs::create_dir_all(data.join("oci/blobs/sha256"))?;
+    let layout = data.join("oci/oci-layout");
+    if !layout.exists() {
+        write_aside(&layout, |f| Ok(f.write_all(br#"{"imageLayoutVersion":"1.0.0"}"#)?))?;
+    }
+    let (hex, descriptor) = fetch(data, &reference)?;
+    name(data, &reference.qualified(), descriptor)?;
     Ok(hex)
+}
+
+/// The annotation an OCI layout's index names a manifest by.
+const REF_NAME: &str = "org.opencontainers.image.ref.name";
+
+/// Name manifest `descriptor` `name` in index.json, in place of what had
+/// that name.
+fn name(data: &Path, name: &str, mut descriptor: Value) -> Result<(), Box<dyn Error>> {
+    let lock = File::create(data.join("oci/index.lock"))?;
+    lock.lock()?; // released when `lock` is dropped
+    let path = data.join("oci/index.json");
+    let mut index = match fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            json!({"schemaVersion": 2, "manifests": []})
+        }
+        Err(e) => return Err(e.into()),
+    };
+    let manifests = (index.get_mut("manifests").and_then(Value::as_array_mut))
+        .ok_or("index.json without manifests")?;
+    manifests.retain(|m| m["annotations"][REF_NAME] != name);
+    descriptor["annotations"] = json!({ REF_NAME: name });
+    manifests.push(descriptor);
+    write_aside(&path, |f| Ok(f.write_all(&serde_json::to_vec(&index)?)?))
 }
 
 /// An image on Docker Hub, named as docker names it: `library/` before a
@@ -67,7 +97,7 @@ impl Reference {
         };
         let repository =
             if name.contains('/') { name.to_owned() } else { format!("library/{name}") };
-        // It names a file under refs/: plain names only.
+        // It goes into registry URLs and index.json: plain names only.
         let plain = |s: &str| {
             !s.is_empty()
                 && !s.starts_with('.')
@@ -122,10 +152,10 @@ impl Registry {
 }
 
 /// The manifest of `reference` for linux/amd64 and what it names (its
-/// config and layers, those missing fetched at once) into blobs/, as the
+/// config and layers, those missing fetched at once) into oci/blobs/, as the
 /// registry serves them, so that a manifest's digest is the registry's,
-/// each digest checked. Returns the manifest's.
-fn fetch(data: &Path, reference: &Reference) -> Result<String, Box<dyn Error>> {
+/// each digest checked. Returns the manifest's digest (hex) and descriptor.
+fn fetch(data: &Path, reference: &Reference) -> Result<(String, Value), Box<dyn Error>> {
     const ACCEPT: &str = "application/vnd.oci.image.index.v1+json, \
         application/vnd.docker.distribution.manifest.list.v2+json, \
         application/vnd.oci.image.manifest.v1+json, \
@@ -170,8 +200,14 @@ fn fetch(data: &Path, reference: &Reference) -> Result<String, Box<dyn Error>> {
     })?;
     // The manifest last: one in blobs/ has all it names.
     write_aside(&blob(data, &hex), |f| Ok(f.write_all(&bytes)?))?;
-    Ok(hex)
+    let media_type = manifest["mediaType"].as_str().unwrap_or(OCI_MANIFEST);
+    let descriptor =
+        json!({"mediaType": media_type, "digest": format!("sha256:{hex}"), "size": bytes.len()});
+    Ok((hex, descriptor))
 }
+
+/// A manifest's media type, where it doesn't say (OCI's may not).
+const OCI_MANIFEST: &str = "application/vnd.oci.image.manifest.v1+json";
 
 /// Blob `digest` into `path`, if it is what the digest says.
 fn fetch_blob(registry: &Registry, digest: &str, path: &Path) -> Result<(), Box<dyn Error>> {
@@ -216,14 +252,9 @@ pub fn qualified(reference: &str) -> Result<String, Box<dyn Error>> {
     Ok(Reference::parse(reference)?.qualified())
 }
 
-/// Where `reference`'s manifest digest is kept.
-fn ref_path(data: &Path, reference: &Reference) -> PathBuf {
-    data.join("refs").join(reference.qualified())
-}
-
 /// Where the blob of sha256 digest `hex` is kept.
-pub(crate) fn blob(data: &Path, hex: &str) -> PathBuf {
-    data.join("blobs").join(hex)
+pub fn blob(data: &Path, hex: &str) -> PathBuf {
+    data.join("oci/blobs/sha256").join(hex)
 }
 
 /// Write `path` with `write`, into a file of this writer's alone beside it
@@ -241,11 +272,19 @@ fn write_aside(
 
 /// The manifest digest of `reference`, if pulled.
 pub fn resolve(data: &Path, reference: &str) -> Result<Option<String>, Box<dyn Error>> {
-    match fs::read_to_string(ref_path(data, &Reference::parse(reference)?)) {
-        Ok(hex) => Ok(Some(hex)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e.into()),
-    }
+    let name = Reference::parse(reference)?.qualified();
+    let index: Value = match fs::read(data.join("oci/index.json")) {
+        Ok(bytes) => serde_json::from_slice(&bytes)?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let manifests =
+        index.get("manifests").and_then(Value::as_array).ok_or("index.json without manifests")?;
+    let Some(manifest) = manifests.iter().find(|m| m["annotations"][REF_NAME] == name) else {
+        return Ok(None);
+    };
+    let digest = manifest["digest"].as_str().ok_or("a manifest without a digest")?;
+    Ok(Some(sha256_hex(digest)?.to_owned()))
 }
 
 /// How an image says to start it (the OCI image config).
@@ -364,6 +403,32 @@ pub fn flatten(data: &Path, hex: &str) -> Result<PathBuf, Box<dyn Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Pulls at once each name their image in index.json, and none is lost
+    /// (it is changed under a lock).
+    #[test]
+    fn names_at_once_all_land() {
+        let data = std::env::temp_dir().join(format!("wl-index-{}", process::id()));
+        fs::create_dir_all(data.join("oci")).unwrap();
+        let hex = |i: usize| format!("{i:064x}");
+        thread::scope(|s| {
+            for i in 0..32 {
+                let data = &data;
+                s.spawn(move || {
+                    let descriptor = json!({ "digest": format!("sha256:{}", hex(i)) });
+                    name(data, &qualified(&format!("busybox:{i}")).unwrap(), descriptor).unwrap()
+                });
+            }
+        });
+        for i in 0..32 {
+            assert_eq!(
+                resolve(&data, &format!("busybox:{i}")).unwrap(),
+                Some(hex(i)),
+                "busybox:{i}"
+            );
+        }
+        fs::remove_dir_all(&data).unwrap();
+    }
 
     #[test]
     fn references() {

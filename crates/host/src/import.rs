@@ -154,7 +154,7 @@ mod tests {
     fn blob(dir: &Path, data: &[u8]) -> String {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let hex = format!("{:064x}", NEXT.fetch_add(1, Ordering::Relaxed));
-        fs::write(dir.join("blobs").join(&hex), data).unwrap();
+        fs::write(crate::store::blob(dir, &hex), data).unwrap();
         hex
     }
 
@@ -168,7 +168,7 @@ mod tests {
     /// `media_type`); returns its manifest digest.
     fn layout(dir: &Path, media_type: &str, layers: &[Vec<u8>]) -> String {
         let _ = fs::remove_dir_all(dir);
-        fs::create_dir_all(dir.join("blobs")).unwrap();
+        fs::create_dir_all(crate::store::blob(dir, "")).unwrap();
         let layers: Vec<String> =
             layers.iter().map(|l| descriptor(media_type, &blob(dir, l))).collect();
         let config = descriptor("application/vnd.oci.image.config.v1+json", &blob(dir, b"{}"));
