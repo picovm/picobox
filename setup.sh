@@ -22,6 +22,9 @@ if [ "$1" = --all ]; then
 	missing=
 	command -v podman >/dev/null || missing="$missing podman"
 	command -v docker >/dev/null || missing="$missing docker.io"
+	# Compose, which Harbor's docker, podman, and kata environments run
+	# every task through (the benchmark harness: the references beside nook).
+	docker compose version >/dev/null 2>&1 || missing="$missing docker-compose-v2"
 	command -v setfacl >/dev/null || missing="$missing acl"
 	# gVisor (runsc) from its apt suite for one release, so an upgrade never
 	# changes what the numbers are measured against. Its key needs curl.
