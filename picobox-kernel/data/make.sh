@@ -5,7 +5,7 @@
 set -e
 cd "${1:-$(dirname "$0")}"
 
-# Route netlink's dumps (netlink.rs's LINKS, ADDRS, ROUTES), as a container
+# Route netlink's dumps (netdev.rs's LINKS, ADDRS, ROUTES), as a container
 # on Docker's network has them: lo (127.0.0.1/8, index 1) and eth0
 # (172.17.0.2/16, index 2), each dump's messages then NLMSG_DONE. Run with
 # no other container on docker0, so this one is given 172.17.0.2 (else add
@@ -29,7 +29,7 @@ dump 18 17 > rtm_getlink.bin
 dump 22 2 > rtm_getaddr.bin
 dump 26 2 > rtm_getroute.bin
 
-# The link dump's two links, each alone (netlink.rs's LINK_1, LINK_2):
+# The link dump's two links, each alone (netdev.rs's LINK_1, LINK_2):
 # lo's, the first message (its length its first 4 bytes), and eth0's, the
 # rest but NLMSG_DONE (20 bytes), with NLM_F_MULTI cleared (the flags at
 # byte 6), as an RTM_GETLINK of one interface answers.

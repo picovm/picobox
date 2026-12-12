@@ -12,7 +12,6 @@
 //! - The socket syscalls.
 //! - Sockets as files: send, receive, readiness.
 //! - Connections inside the guest: loopback, Unix sockets, socketpairs.
-//! - Devices' ioctls.
 //! - Messages: `sendmsg`, `sendmmsg`, `recvmsg`, and control messages.
 //! - Addresses: socket addresses read and written back.
 use crate::file::{Backing, OpenFileRef};
@@ -20,7 +19,7 @@ use crate::fs::{self, Body};
 use crate::inet::{self, HostChannel, Inet};
 use crate::pipe::{self, Pipe, PipeEnds, PipeRef, Received};
 use crate::wait::{self, would_block};
-use crate::{OneCpu, Result, Unchecked, fd, netlink, user};
+use crate::{OneCpu, Result, Unchecked, fd, netdev, user};
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::rc::{Rc, Weak};
 use alloc::vec::Vec;
@@ -30,7 +29,6 @@ use core::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use core::ops::Range;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
-use linux_raw_sys::ioctl::*;
 use linux_raw_sys::net::*;
 use linux_raw_sys::netlink::*;
 use picobox_abi::*;
@@ -533,7 +531,7 @@ pub fn send(
                 return Err(EMSGSIZE);
             }
             // An answer with no room is the pipe's EAGAIN (Linux's ENOBUFS).
-            let answer = netlink::route(bytes);
+            let answer = netdev::route(bytes);
             ends.send(&answer, Vec::new(), true).map(|_| bytes.len() as u64)
         }
         State::Connected { ends, .. } => ends.send(bytes, files, nonblock).map(|n| n as u64),
@@ -878,85 +876,6 @@ fn pair(ty: u32) -> [Socket; 2] {
     })
 }
 
-// ## Devices' ioctls
-//
-// A socket's ioctls of network devices (<linux/sockios.h>), those the
-// JDK's NetworkInterface asks (Gradle stops without them): canned, for
-// the netlink dumps' two interfaces, lo (127.0.0.1/8, index 1) and eth0
-// (172.17.0.2/16, index 2).
-
-/// struct ifreq: a name of IFNAMSIZ bytes (NUL-terminated), then a union
-/// of 24 (an address, the flags, the index; struct ifmap the largest), not
-/// linux-raw-sys's, whose struct sockaddr is a sockaddr_storage.
-const IFR_NAME_SIZE: usize = IFNAMSIZ as usize;
-const IFREQ_SIZE: usize = IFR_NAME_SIZE + 24;
-
-const DEVICE_NAMES: [&[u8]; 2] = [b"lo", b"eth0"];
-/// eth0's netmask and broadcast address, of GUEST_IP and GUEST_PREFIX.
-const GUEST_MASK: u32 = !0 << (32 - GUEST_PREFIX);
-const GUEST_BROADCAST: u32 = GUEST_IP.to_bits() | !GUEST_MASK;
-
-/// SIOCGIFCONF's list: lo's and eth0's struct ifreq, each its name and
-/// its IPv4 address.
-const IFREQS: [[u8; IFREQ_SIZE]; 2] =
-    [ifreq(DEVICE_NAMES[0], [127, 0, 0, 1]), ifreq(DEVICE_NAMES[1], GUEST_IP.octets())];
-
-/// A socket's device ioctl, `req` (with the socket type byte, 0x89): the
-/// list (SIOCGIFCONF), or the answer for the interface a struct ifreq
-/// names (ENODEV if none), written at the ifreq's union, with the ifreq
-/// written back, as Linux writes it.
-pub fn device_ioctl(req: u32, arg: u64) -> Result<u64> {
-    // lo's, then eth0's: netlink's flags (except IFF_LOWER_UP, which is past
-    // ifr_flags' short), the index, the netmask, and the broadcast address
-    // (lo's 0.0.0.0, as Linux answers).
-    let answers: [&[u8]; 2] = match req {
-        SIOCGIFCONF => return ifconf(arg),
-        // lo up, loopback, running; eth0 up, broadcast, running, multicast.
-        SIOCGIFFLAGS => [&0x49u16.to_le_bytes(), &0x1043u16.to_le_bytes()],
-        SIOCGIFINDEX => [&1i32.to_le_bytes(), &2i32.to_le_bytes()],
-        SIOCGIFNETMASK => [&sockaddr_in([255, 0, 0, 0]), &sockaddr_in(GUEST_MASK.to_be_bytes())],
-        SIOCGIFBRDADDR => [&sockaddr_in([0, 0, 0, 0]), &sockaddr_in(GUEST_BROADCAST.to_be_bytes())],
-        _ => return Err(missing!(ENOTTY, "ioctl {req:#x} on a socket")),
-    };
-    let mut ifreq = user::read_struct::<[u8; IFREQ_SIZE]>(arg)?;
-    ifreq[IFR_NAME_SIZE - 1] = 0; // as Linux ends the name
-    let name = ifreq.split(|&b| b == 0).next().unwrap();
-    let at = DEVICE_NAMES.iter().position(|&n| n == name).ok_or(ENODEV)?;
-    ifreq[IFR_NAME_SIZE..][..answers[at].len()].copy_from_slice(answers[at]);
-    user::write_struct(arg, &ifreq)?;
-    Ok(0)
-}
-
-/// SIOCGIFCONF: write as many of IFREQS as fit whole in the struct
-/// ifconf's buffer, and set its length to the bytes written; with no buffer
-/// (NULL), set it to the bytes all would take.
-fn ifconf(arg: u64) -> Result<u64> {
-    // struct ifconf: an int, the buffer's length, then (at 8) its address.
-    let [len, buf] = user::read_struct::<[u64; 2]>(arg)?;
-    let room = (len as u32 as i32).max(0) as usize; // negative: none
-    let listed = if buf == 0 { IFREQS.len() } else { IFREQS.len().min(room / IFREQ_SIZE) };
-    if buf != 0 {
-        user::write_struct(buf, IFREQS[..listed].as_flattened())?;
-    }
-    user::write_struct(arg, &((listed * IFREQ_SIZE) as i32))?;
-    Ok(0)
-}
-
-/// A struct sockaddr_in of `addr`, port 0.
-const fn sockaddr_in(addr: [u8; 4]) -> [u8; 16] {
-    let [a, b, c, d] = addr;
-    [AF_INET as u8, 0, 0, 0, a, b, c, d, 0, 0, 0, 0, 0, 0, 0, 0]
-}
-
-/// A struct ifreq of `name` and the sockaddr_in of `addr`.
-const fn ifreq(name: &[u8], addr: [u8; 4]) -> [u8; IFREQ_SIZE] {
-    let mut ifreq = [0; IFREQ_SIZE];
-    let (name_bytes, union) = ifreq.split_at_mut(IFR_NAME_SIZE);
-    name_bytes.split_at_mut(name.len()).0.copy_from_slice(name);
-    union.split_at_mut(16).0.copy_from_slice(&sockaddr_in(addr));
-    ifreq
-}
-
 // ## Messages
 //
 // Messages: sendmsg, sendmmsg, and recvmsg, whose struct msghdr gives the
@@ -1181,10 +1100,10 @@ pub fn is_own_addr(at: SocketAddr) -> bool {
 /// network, its eth0's. The same address is written in
 /// picobox-host/src/oci/import.rs (/etc/hosts, /proc/net/route) and in
 /// the netlink answers in data/*.bin, which change with it.
-const GUEST_IP: Ipv4Addr = Ipv4Addr::new(172, 17, 0, 2);
+pub(crate) const GUEST_IP: Ipv4Addr = Ipv4Addr::new(172, 17, 0, 2);
 /// Its network's prefix length, Docker's /16, from which eth0's netmask
 /// and broadcast address follow.
-const GUEST_PREFIX: u32 = 16;
+pub(crate) const GUEST_PREFIX: u32 = 16;
 
 /// A socket's own address, or its peer's, read once from the program's
 /// sockaddr: a Unix socket's path or none, or an internet address (a
