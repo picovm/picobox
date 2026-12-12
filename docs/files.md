@@ -416,33 +416,14 @@ and kept), the `SLOT` load on every access, resident memory and host
 faults (the idle shell, `import django`, git status, the walk), and
 removals and creates.
 
-Holders counted, or found by a sweep (the user's questions, 2026-11-12:
-is counting unavoidable; can it be sloppy?; tried first). Other holders
-are real (the Chrome task's 132 MiB deleted but open; Python's
-TemporaryFile, sort's scratch files), but when a nameless file's frames
-go can be as late as possible. Built first: `SLOT` back to two states
-(0, or an index into `UPPER`); no counts and no handle type; unlink of a
-last name sets `nlink` 0 and close does nothing. One trigger, memory run
-out: a frame that can't be had (today `frame::alloc` ends the run, but
-for a file write's ENOSPC) returns an error up to the syscall's or the
-fault's boundary, where no inode is half-made; the sweep marks what the
-roots reach (every process's open files, mappings' files, cwd, root),
-frees the nameless entries not marked, and the operation is retried
-once; a second failure ends as today. One loop over the roots, one pass
-over `UPPER`, one retry path. Its test first: a program fills memory
-with a file it unlinks while holding it open, closes it, and allocates
-again. Added only when a measurement or a failing program asks: a sweep
-at the wait for the next command (idle sandboxes a host holds, and a
-snapshot's or branch's dead pages), and one before `sysinfo` and
-`statfs` (a program checking free space after deleting: pip's and apt's
-checks run on the branch). It buys no counts kept by hand, nothing
-written per open and close, and `SLOT`'s pages clean. Pipes and sockets
-keep their counts in the object table: there the count is meaning (EOF
-at the last writer's close), not memory.
-Judged against the counted form on the harness above plus two real
-commands that delete what they write (a C extension build in a
-SWE-bench image; pip installing, then its cache removed), peak memory
-with instructions: the sweep if its peak is within a few percent.
+Holders are counted (2026-11-12): open file
+descriptions, mappings, cwds, and roots hold an inode through a small
+handle whose clone and drop move the count, in `SLOT` while the inode
+is unchanged and in its `UPPER` entry after. A nameless inode's frames
+go when its count reaches 0, or at the unlink if it is 0 already. Two
+real commands that delete what they write (a C extension build in a
+SWE-bench image; pip installing, then its cache removed) check that
+memory is given back.
 
 Order: a branch after step (4) takes pipes and
 sockets out of the tree, with the format bump the 64-byte record, the
@@ -450,6 +431,14 @@ stored parent, and the kernel's layer need together; if it loses, only
 the kernel's layer and (4) stay.
 
 Considered and not taken (so not proposed again without a new reason):
+
+- **Holders found by a sweep, not counted** (no counts or handle; unlink
+  only marks a file nameless; a sweep from the roots, open files,
+  mappings' files, cwds, and roots, frees what none reaches, at memory
+  run out with the failed frame's operation retried once, or at the
+  wait for a command, or before `sysinfo` and `statfs`): the user's
+  call, 2026-11-12 ("I don't like sweep"); counts free a deleted file
+  at its last close, and a frame that can't be had ends as today.
 
 - **An `Upper` struct mirroring the lower** (a slab of upper inodes, a
   table from lower inode to slot, entries keyed by directory and name):
