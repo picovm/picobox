@@ -417,7 +417,8 @@ Some answers are fixed: `flock` and open file descriptions' locks
 contenders; `F_OFD_GETLK`, which no traced program asks, is
 unsupported), but an `F_OFD_*` lock, as a record lock, the fd's mode
 can't take (a write lock on a file open only to read, or a read lock on
-one open only to write) is `EBADF`, as on Linux (SQLite, closing a
+one open only to write) is `EBADF`, and one of a type other than the
+three `EINVAL`, as on Linux (SQLite, closing a
 read-only connection, deletes the WAL when it gets the lock), `statfs`
 describes a tmpfs (of a path or fd that is there: `ENOENT` or `EBADF`
 otherwise, as Linux's), `fallocate` is unsupported (callers fall back), and
@@ -615,10 +616,23 @@ again at a file another thread added, changed, or removed, and waits on
 what the set holds now, a host socket's channel too (tokio registers a
 connection from a worker while its driver waits).
 
+An epoll is readable (`POLLIN`, never `POLLOUT`, as Linux's) while any
+of its live entries is ready for what it asks (`Epoll::ready`): an epoll
+in an epoll, or in a poll, looks at its entries so, waiting on what they
+wait on and on its set's key, so an idle outer wait stays idle and an
+inner file's event wakes it (Electron's embed thread waits so on
+libuv's epoll). An epoll can't watch itself (`EINVAL`). A loop or a deep
+chain is accepted, where Linux's `epoll_ctl` is `ELOOP`: the look goes 4
+epolls deep at most (`MAX_NESTS`), past that never ready (logged as
+missing), and one that comes back to the epoll whose wait is looking
+(its set held) finds it not ready, so a loop never recurses past the
+cap (a known difference from Linux).
+
 `EPOLLONESHOT` entries report once (Chromium fails without them). An
 entry holds its file weakly: once the file is closed for good it is
 gone, so its fd, reused, can be added again. The dead entry is removed
-at the next `epoll_pwait`, which looks at every entry anyway, or at an
+by an `epoll_pwait` that comes to it in its one pass (then with every
+other dead one; one that finds none sweeps nothing), or at an
 `epoll_ctl` naming its fd (another file's now), which then sweeps every
 dead entry out, so a set never waited on doesn't keep them; any other
 `epoll_ctl` sweeps nothing, as one sweeping the set on every call was

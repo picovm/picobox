@@ -6,6 +6,7 @@
 //! for that. Locks are of byte ranges, as SQLite's: one process's own
 //! merge, split, and convert, and an unlock lets go of its range alone.
 //! A type not one of the three is EINVAL, never taken as a read lock.
+//! Each file's locks are its own, however many files are locked.
 
 #![no_std]
 #![no_main]
@@ -89,6 +90,7 @@ fn main() -> u64 {
     guest::close(fd);
     first_close();
     not_inherited(me);
+    files();
     for release in ["unlock", "close", "exit"] {
         waits_for(release);
     }
@@ -223,4 +225,40 @@ fn not_inherited(me: i32) {
     guest::wait(-1);
     println!("fork: still the parent's after the child's close {}", locked_for_others());
     guest::close(fd);
+}
+
+/// Whether another process's F_GETLK finds a write lock on byte `at` of
+/// `path`.
+fn locked_at(path: &core::ffi::CStr, at: i64) -> bool {
+    if guest::fork() == 0 {
+        let fd = guest::open(path, O_RDWR) as u64;
+        guest::exit((holder(fd, at, 1).0 != F_UNLCK) as u64);
+    }
+    guest::wait(-1) >> 8 == 1
+}
+
+/// Locks on three files, taken in turn: each file's are its own, a
+/// lock on one in no other's way, and a close lets go of its file's
+/// alone.
+fn files() {
+    let paths = [c"data/hello.txt", c"data/big", c"data/one"];
+    let fds = paths.map(|path| guest::open(path, O_RDWR) as u64);
+    for (i, &fd) in fds.iter().enumerate() {
+        lock(fd, F_SETLK, F_WRLCK, i as i64, 1);
+    }
+    for (i, &fd) in fds.iter().enumerate().rev() {
+        lock(fd, F_SETLK, F_WRLCK, 10 + i as i64, 1);
+    }
+    for (i, path) in paths.iter().enumerate() {
+        let i = i as i64;
+        let own = locked_at(path, i) && locked_at(path, 10 + i);
+        let others =
+            (0..3).filter(|&j| j != i).any(|j| locked_at(path, j) || locked_at(path, 10 + j));
+        println!("files: {i}'s own locks {own}, others' {others}");
+    }
+    guest::close(fds[1]);
+    let held = [locked_at(paths[0], 0), locked_at(paths[1], 1), locked_at(paths[2], 12)];
+    println!("files: after 1's close {held:?}");
+    guest::close(fds[0]);
+    guest::close(fds[2]);
 }

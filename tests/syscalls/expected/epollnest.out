@@ -1,0 +1,8 @@
+exit 0
+outer watches inner: 0
+idle: (0, 0, 0), poll 0
+written: 1, events 0x1, the inner one's true, poll 1
+the inner wait: 1
+read: 0
+blocked, woken by a write: 1, the inner one's true
+itself EINVAL true

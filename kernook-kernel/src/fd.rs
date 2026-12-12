@@ -14,6 +14,7 @@ use crate::process::{self, files};
 use crate::sched::{self, Key};
 use crate::{BLOCK, Global, Result, user};
 use alloc::vec::Vec;
+use core::ops::Range;
 use kernook_abi::*;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
@@ -248,6 +249,9 @@ pub fn fcntl(fd: u64, cmd: u64, arg: u64) -> Result<u64> {
         // Open file descriptions' locks (systemd's) are always granted.
         F_OFD_SETLK | F_OFD_SETLKW => {
             let l_type = user::read_struct::<i16>(arg)? as u32; // flock's first field
+            if !matches!(l_type, F_RDLCK | F_WRLCK | F_UNLCK) {
+                return Err(EINVAL);
+            }
             access_for(&f.borrow(), l_type).map(|_| 0)
         }
         _ => Err(crate::unsupported!(EINVAL, "fcntl {cmd}")),
@@ -315,7 +319,14 @@ struct Lock {
     write: bool,
 }
 
+/// Sorted by inode number, so that a call looks at its file's run alone
+/// (`run_of`).
 static LOCKS: Global<Vec<Lock>> = Global::new(Vec::new());
+
+/// Where file `ino`'s locks are in LOCKS.
+fn run_of(locks: &[Lock], ino: u64) -> Range<usize> {
+    locks.partition_point(|l| l.ino < ino)..locks.partition_point(|l| l.ino <= ino)
+}
 
 /// A close, or an exit's, lets go of its process's record locks on the
 /// file, and the file's F_SETLKW waiters look again. Every fd is dropped
@@ -331,9 +342,8 @@ impl Drop for Fd {
             return;
         };
         let pid = process::process().pid;
-        let before = locks.len();
-        locks.retain(|l| l.ino != ino || l.pid != pid);
-        if locks.len() < before {
+        let run = run_of(locks, ino);
+        if locks.extract_if(run, |l| l.pid == pid).count() > 0 {
             sched::wake(Key::Locks(ino));
         }
     }
@@ -377,9 +387,10 @@ fn record_lock(f: &OpenFile, cmd: u32, arg: u64) -> Result<u64> {
     let end = if len == 0 { u64::MAX } else { start.saturating_add(len) };
     let write = l_type == F_WRLCK;
     let locks = LOCKS.get();
-    let overlaps = |l: &Lock| Some(l.ino) == ino && l.start < end && start < l.end;
+    let run = ino.map_or(0..0, |ino| run_of(locks, ino));
+    let overlaps = |l: &Lock| l.start < end && start < l.end;
     let theirs = |l: &&Lock| l.pid != pid && overlaps(l) && (l.write || write);
-    match (cmd, locks.iter().find(theirs)) {
+    match (cmd, locks[run.clone()].iter().find(theirs)) {
         (F_GETLK, found) => {
             asked.l_type = F_UNLCK as i16;
             if let Some(lock) = found {
@@ -400,18 +411,20 @@ fn record_lock(f: &OpenFile, cmd: u32, arg: u64) -> Result<u64> {
         (_, Some(_)) if l_type != F_UNLCK => Err(EAGAIN),
         _ => {
             let Some(ino) = ino else { return Ok(0) };
-            // What it held of the range goes, the parts outside it kept.
-            let cut: Vec<Lock> = locks.extract_if(.., |l| l.pid == pid && overlaps(l)).collect();
+            // What it held of the range goes, the parts outside it kept,
+            // all put back at the start of the file's run.
+            let cut: Vec<Lock> =
+                locks.extract_if(run.clone(), |l| l.pid == pid && overlaps(l)).collect();
             for lock in cut {
                 if lock.start < start {
-                    locks.push(Lock { end: start, ..lock });
+                    locks.insert(run.start, Lock { end: start, ..lock });
                 }
                 if end < lock.end {
-                    locks.push(Lock { start: end, ..lock });
+                    locks.insert(run.start, Lock { start: end, ..lock });
                 }
             }
             if l_type != F_UNLCK {
-                locks.push(Lock { ino, pid, start, end, write });
+                locks.insert(run.start, Lock { ino, pid, start, end, write });
             }
             sched::wake(Key::Locks(ino)); // one let go, or made a read lock
             Ok(0)

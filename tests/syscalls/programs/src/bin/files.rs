@@ -236,6 +236,10 @@ fn main() -> u64 {
     let ptr = lock.as_mut_ptr() as u64;
     let set = guest::syscall3(__NR_fcntl, fd, F_OFD_SETLKW as u64, ptr);
     println!("open file description lock: {set}");
+    // Of a type not one of the three: EINVAL, as a record lock's.
+    lock[..2].copy_from_slice(&7i16.to_le_bytes());
+    let bad = guest::syscall3(__NR_fcntl, fd, F_OFD_SETLK as u64, ptr);
+    println!("open file description lock of type 7: EINVAL {}", -bad == EINVAL as i64);
     // statfs (apt-get's room to download) and fstatfs (rm -rf's fts):
     // struct statfs's f_bsize, f_blocks, and f_bavail are its second to
     // fifth u64s.

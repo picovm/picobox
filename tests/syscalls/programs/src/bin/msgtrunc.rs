@@ -4,7 +4,8 @@
 //! netlink socket (its dump's first message, the same length as the read
 //! after it), a Unix seqpacket socketpair, and a Unix datagram socket bound
 //! to a path; a read without MSG_TRUNC says what it copied, and a read
-//! with it takes the datagram, the rest dropped.
+//! with it takes the datagram, the rest dropped; recvmsg's msg_flags say
+//! MSG_TRUNC for a datagram cut short.
 
 #![no_std]
 #![no_main]
@@ -24,14 +25,20 @@ const NLM_F_REQUEST_DUMP: u16 = 0x301;
 
 /// A recvmsg of one iovec, `buf` (empty: no buffer), with `flags`.
 fn recvmsg(fd: u64, buf: &mut [u8], flags: u32) -> i64 {
+    recvmsg_flags(fd, buf, flags).0
+}
+
+/// recvmsg's result, and its msghdr's msg_flags.
+fn recvmsg_flags(fd: u64, buf: &mut [u8], flags: u32) -> (i64, u64) {
     let mut iov = [buf.as_mut_ptr() as u64, buf.len() as u64];
     if buf.is_empty() {
         iov[0] = 0;
     }
     // struct msghdr: name and its length, the iovecs and their count,
     // control and its length, flags.
-    let msg = [0, 0, iov.as_ptr() as u64, 1, 0, 0, 0u64];
-    syscall3(__NR_recvmsg, fd, msg.as_ptr() as u64, flags as u64)
+    let mut msg = [0, 0, iov.as_ptr() as u64, 1, 0, 0, 0u64];
+    let n = syscall3(__NR_recvmsg, fd, msg.as_mut_ptr() as u64, flags as u64);
+    (n, msg[6])
 }
 
 fn recv(fd: u64, buf: &mut [u8], flags: u32) -> i64 {
@@ -55,6 +62,14 @@ fn datagram(what: &str, tx: u64, rx: u64, to: &[u8]) {
     send();
     let plain = recv(rx, &mut small, 0);
     println!("{what}: without MSG_TRUNC {plain}");
+    // recvmsg says a datagram was cut short in msg_flags, and not one
+    // that fit.
+    send();
+    let (cut, flags) = recvmsg_flags(rx, &mut small, 0);
+    send();
+    let (whole, fit) = recvmsg_flags(rx, &mut [0u8; 200], 0);
+    let truncated = |flags: u64| flags as u32 & MSG_TRUNC != 0;
+    println!("{what}: recvmsg {cut}, MSG_TRUNC {}; {whole}, {}", truncated(flags), truncated(fit));
 }
 
 fn main() -> u64 {

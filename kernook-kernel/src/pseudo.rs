@@ -76,8 +76,8 @@ pub fn xorshift(state: &mut u64) -> u64 {
 // ## /proc
 //
 // /proc's files, which the kernel makes rather than the image holds: our
-// layer names /proc and /proc/self, and /proc's two constant files
-// (cpuinfo, version), and each other name in them is made as it is looked
+// layer names /proc and /proc/self, and the constant files in them
+// (`import::ours`'s), and each other name in them is made as it is looked
 // up, /proc/self's as /proc/<pid>'s of the running process.
 // So a fork or exit pays nothing and none goes stale (procps's ps, pgrep,
 // and pkill read /proc/<pid>: TUA-Bench's 034, 107, 109). Only what

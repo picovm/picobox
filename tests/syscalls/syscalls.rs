@@ -574,6 +574,30 @@ fn nofile() {
     assert!(log.contains("missing select past fd 1024"), "{log}");
 }
 
+/// epollnest.rs against the host; then, given an argument, what Linux's
+/// epoll_ctl refuses (ELOOP) and ours accepts, against fixed text
+/// (a known difference from Linux): a loop polled and waited on, never ready through itself
+/// and returning; a chain ready through 5 levels, not past, logged; an
+/// EPOLLET entry inside counted as a level one.
+#[test]
+fn epollnest() {
+    assert_same_as_host(&program("epollnest"));
+    let (out, log) = vm_log(&image(&program("epollnest")), &["/prog", "past"], &[], "/", None);
+    let past = "edge: outer 1, inner 1, then outer 1\n\
+        a loop: [0, 0], poll 0, waits (0, 0, 0) (0, 0, 0)\n\
+        a loop, b's pipe written: poll 1, waits 1 1\n\
+        1 above the pipe's: added 0, ready 1\n\
+        2 above the pipe's: added 0, ready 1\n\
+        3 above the pipe's: added 0, ready 1\n\
+        4 above the pipe's: added 0, ready 1\n\
+        5 above the pipe's: added 0, ready 1\n\
+        6 above the pipe's: added 0, ready 0\n\
+        7 above the pipe's: added 0, ready 0\n";
+    assert!(out.output.ends_with(past), "{}", out.output);
+    assert_eq!(out.exit, Exit::Code(0));
+    assert_eq!(log.matches("missing an epoll in epolls past 4 deep").count(), 1, "{log}");
+}
+
 /// A blocking pipe write past 1 MiB is short, against fixed text, not the
 /// host's (see pipecap.rs).
 #[test]

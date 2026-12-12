@@ -109,7 +109,7 @@ once waits, as a stream's send does (`EAGAIN` if non-blocking).
 
 A receive is a RECV (`MSG_PEEK` passed on: how wget reads a response's
 head; `MSG_TRUNC` not, so a host datagram's receive says only what it
-copied), so a read of a busy connection is a VM exit, as each read of a
+copied, and its `recvmsg` no `MSG_TRUNC` in `msg_flags`), so a read of a busy connection is a VM exit, as each read of a
 host socket was before channels (the measurements). A stream's receive
 takes all there is up to its buffer, a RECV per `MAX_RECV` while each came
 full, as Linux's does (tokio takes a short read as the socket drained
@@ -238,8 +238,10 @@ readable again at once, so a server's poll loop doesn't spin
 `ENFILE` (Linux's for a system out of files), logged as missing: taken
 onto the channel past those dialed (`net::PAST_DIALED`, never waited
 on) and hung up at once. Out of the host's own fds, the accept fails
-before taking it: the connection stays queued on the host, the listener
-readable, as Linux's at ENFILE. The listener's readiness is its queue's or its
+(`EMFILE`): with no fd for the connection, before taking it, which stays
+queued on the host, the listener readable, as Linux's at ENFILE; with
+one for it but none for its edges' epoll (respond.rs's `watch`), after,
+the connection dropped (its peer reads the end). The listener's readiness is its queue's or its
 channel's POLLIN (the host's poll of a listening socket), its EPOLLET
 events the queue's count and the channel's edges, and its close the
 channel's CLOSE, which closes the host's socket. An accept's
@@ -282,7 +284,8 @@ whose two ends are the same pipe, `Pipe::datagram`): a read takes one
 datagram, dropping what doesn't fit (with `MSG_TRUNC` it says the
 datagram's whole length, a peek too, as Linux's: so does a seqpacket
 socket's and a netlink answer's, iproute2's `ip` sizing its buffer by a
-peek of it into none), and waits on the pipe's read side
+peek of it into none; `recvmsg`'s `msg_flags` says `MSG_TRUNC` for
+one cut short, with the flag or not), and waits on the pipe's read side
 (a read of none waits however the socket shuts its write half); `bind`
 names it by path as a stream's. A send goes into the queue of the
 datagram socket bound at its address, or at the path it connected to
@@ -329,8 +332,8 @@ Netlink is route sockets alone (`socket.rs`'s `route`), enough for
 pipe of its own, a message per send. The answers are canned: an
 RTM_GETLINK dump, and an RTM_GETADDR and an RTM_GETROUTE dump of IPv4,
 each ended by NLMSG_DONE, are bytes captured once from a container on
-Docker's network (kernook-kernel/src's `rtm_getlink.bin`,
-`rtm_getaddr.bin`, and `rtm_getroute.bin`; the comment above them gives
+Docker's network (kernook-kernel/data's `rtm_getlink.bin`,
+`rtm_getaddr.bin`, and `rtm_getroute.bin`; socket.rs's comment above `LINKS` gives
 the command that captures them again); only each message's sequence number
 is set, the request's, and its port id, the socket's own, 0 (as `bind`
 and `getsockname` name it, whatever port id the request put). So the interfaces are lo (127.0.0.1/8) and eth0

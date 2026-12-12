@@ -59,7 +59,8 @@ enum State {
     /// Connections from inside the guest waiting for `accept`, and how
     /// many ever came; and an internet socket's listener on the host's
     /// loopback, whose connections `accept` takes once the queue is empty
-    /// (none: the host's port taken, or a branch's copy lost it).
+    /// (none: an environment started without `--addr`, past its 64 host
+    /// listeners, the host's port taken, or a branch's copy lost it).
     Listening { queue: VecDeque<SocketRef>, connections: u64, host: Option<Channel> },
     /// A stream connected inside the guest (below), to `peer`.
     Connected { ends: PipeEnd, peer: Addr },
@@ -842,7 +843,10 @@ pub fn recvmsg(fd: u64, msg: u64, flags: u64) -> Result<u64> {
     let room = bufs.iter().map(|b| b.len()).sum::<usize>();
     let mut buf = alloc::vec![0; room.min(MAX_RECV)];
     let peek = flags as u32 & MSG_PEEK != 0;
-    let Received { len, from, passed } = recv(&socket, &mut buf, nonblock, flags as u32)?;
+    // Asked with MSG_TRUNC, a datagram's whole length, for msg_flags.
+    let whole = flags as u32 | MSG_TRUNC;
+    let Received { len, from, passed } = recv(&socket, &mut buf, nonblock, whole)?;
+    let cut = len as usize > buf.len();
     let mut full = len as usize == buf.len();
     buf.truncate(len as usize);
     // A host stream may hold more than the buffer took: more while each
@@ -858,7 +862,8 @@ pub fn recvmsg(fd: u64, msg: u64, flags: u64) -> Result<u64> {
         buf.truncate(len);
     }
     // What was copied, or a datagram's whole length, past it (MSG_TRUNC).
-    let n = (buf.len() as u64).max(len);
+    let n =
+        if flags as u32 & MSG_TRUNC != 0 { (buf.len() as u64).max(len) } else { buf.len() as u64 };
     let mut rest = &buf[..];
     for b in bufs {
         let k = rest.len().min(b.len());
@@ -888,7 +893,8 @@ pub fn recvmsg(fd: u64, msg: u64, flags: u64) -> Result<u64> {
     if !fds.is_empty() {
         put_cmsg(control, &mut used, SCM_RIGHTS, &fds);
     }
-    let msg_flags = if truncated || fds.len() / 4 < sent { MSG_CTRUNC } else { 0 };
+    let control_cut = if truncated || fds.len() / 4 < sent { MSG_CTRUNC } else { 0 };
+    let msg_flags = control_cut | if cut { MSG_TRUNC } else { 0 };
     user::write_struct(msg + offset_of!(msghdr, msg_controllen) as u64, &used)?;
     user::write_struct(msg + offset_of!(msghdr, msg_flags) as u64, &msg_flags)?;
     Ok(n)
@@ -1055,7 +1061,7 @@ const GUEST_IP: Ipv4Addr = Ipv4Addr::new(172, 17, 0, 2);
 /// A route netlink socket's dumps, as a container on Docker's network has
 /// them (Docker 29, Linux 7.0, on 2026-11-12): lo (127.0.0.1/8, index 1) and eth0
 /// (172.17.0.2/16, index 2), each dump's messages then NLMSG_DONE.
-/// Captured by running, in kernook-kernel/src, inside the first
+/// Captured by running, in kernook-kernel/data, inside the first
 /// container on docker0 (the one given 172.17.0.2):
 ///
 /// ```sh
@@ -1076,9 +1082,9 @@ const GUEST_IP: Ipv4Addr = Ipv4Addr::new(172, 17, 0, 2);
 /// also has ::1; it is left out because the guest has no IPv6. (If
 /// another container holds 172.17.0.2, add `--network container:<it>` to
 /// share its network.)
-const LINKS: &[u8] = include_bytes!("rtm_getlink.bin");
-const ADDRS: &[u8] = include_bytes!("rtm_getaddr.bin");
-const ROUTES: &[u8] = include_bytes!("rtm_getroute.bin");
+const LINKS: &[u8] = include_bytes!("../data/rtm_getlink.bin");
+const ADDRS: &[u8] = include_bytes!("../data/rtm_getaddr.bin");
+const ROUTES: &[u8] = include_bytes!("../data/rtm_getroute.bin");
 
 /// struct nlmsghdr's size.
 const NLMSG_HDRLEN: usize = 16;

@@ -1101,7 +1101,7 @@ mod tests {
             include_str!("../../kernook-image/src/merge.rs"),
             include_str!("import.rs"),
         ];
-        assert_eq!((CHANGESET, digest(&layer).as_str()), (15, "865c7f9efa1adaca"));
-        assert_eq!((TREE, digest(&tree).as_str()), (31, "389fda8d2abd456f"));
+        assert_eq!((CHANGESET, digest(&layer).as_str()), (15, "e23d49df5e6a1c1c"));
+        assert_eq!((TREE, digest(&tree).as_str()), (31, "f174ab93417c3fcd"));
     }
 }

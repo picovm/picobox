@@ -402,6 +402,21 @@ fn main() -> u64 {
     let (again, _) = guest::pipe(0);
     let r = add(ep, again, EPOLLIN, 0);
     println!("reused fd {}: added {r}", again == first);
+    // One closed between two others, with no epoll_ctl after: the waits
+    // report the two (the first taking the closed one's entry out).
+    let ep = syscall3(__NR_epoll_create1, 0, 0, 0) as u64;
+    let ends = [guest::pipe(0), guest::pipe(0), guest::pipe(0)];
+    for (i, &(_, w)) in ends.iter().enumerate() {
+        add(ep, w, EPOLLOUT, i as u64);
+    }
+    guest::close(ends[1].0);
+    guest::close(ends[1].1);
+    for _ in 0..2 {
+        let mut events = [0u8; 12 * 3];
+        let n = syscall4(__NR_epoll_pwait, ep, events.as_mut_ptr() as u64, 3, 0);
+        let last = u64::from_le_bytes(events[16..24].try_into().unwrap());
+        println!("one of three closed: {n} ready, the second's data {last}");
+    }
 
     // A Unix socket bound to a path (redis-server's unixsocket): a socket
     // file, listened on, connected to, and talked over both ways.

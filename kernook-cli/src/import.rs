@@ -27,8 +27,8 @@ const ETC: [(&str, &[u8], u32); 9] = [
     // `UTS_VERSION`: a test checks it); LibreOffice's launcher takes /proc
     // for not mounted without it.
     ("proc/version", b"Linux version 6.8.0 #1 SMP\n", 0o444),
-    // The kernel's two network devices (socket.rs's netlink dumps and
-    // `DEVICES`), their counters netlink's, as Linux writes them; ifconfig
+    // The kernel's two network devices (socket.rs's netlink dumps,
+    // `LINKS`), their counters netlink's, as Linux writes them; ifconfig
     // and netstat -i list devices from it.
     ("proc/net/dev", b"\
 Inter-|   Receive                                                |  Transmit

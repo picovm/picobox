@@ -269,13 +269,14 @@ impl OpenFile {
     }
 
     /// What the file is ready for, as POLL* bits (the same values as
-    /// EPOLL*); anything but a pipe, a socket, a terminal, or an eventfd is
-    /// always ready. A host socket's comes from its poll's `net::ask`.
+    /// EPOLL*); anything but a pipe, a socket, a terminal, an eventfd, or
+    /// an epoll (`Epoll::ready`) is always ready. A host socket's comes from its poll's `net::ask`.
     pub fn ready(&self) -> u32 {
         let ((read, write), extra) = match &self.target {
             Target::Pipe(ends) | Target::Pty(End { pipes: ends, .. }) => self.ends_ready(ends),
             Target::Socket(socket) => socket::ready(socket),
             Target::EventFd(eventfd) => (eventfd.ready(), 0),
+            Target::Epoll(epoll) => ((epoll.ready(0), false), 0),
             _ => ((true, true), 0),
         };
         let readable = if read && self.readable() { POLLIN } else { 0 };

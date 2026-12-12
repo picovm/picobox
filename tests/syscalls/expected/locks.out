@@ -30,6 +30,10 @@ first close: locked through one fd true
 first close: after the other fd's close false
 fork: the child finds the parent's lock true
 fork: still the parent's after the child's close true
+files: 0's own locks true, others' false
+files: 1's own locks true, others' false
+files: 2's own locks true, others' false
+files: after 1's close [true, false, true]
 unlock: held by the child true
 unlock: F_SETLKW once it lets go: 0
 close: held by the child true

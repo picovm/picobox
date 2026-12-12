@@ -145,12 +145,17 @@ const EVENT_SIZE: usize = size_of::<epoll_event>();
 /// The most events an epoll_wait asks for, Linux's.
 const EP_MAX_EVENTS: i32 = i32::MAX / EVENT_SIZE as i32;
 
+/// How deep an epoll's look goes into epolls it watches, Linux's
+/// EP_MAX_NESTS; past it they are never ready (Linux's epoll_ctl refuses
+/// what would go deeper, ELOOP: a known difference from Linux).
+const MAX_NESTS: usize = 4;
+
 /// An epoll instance.
 pub struct Epoll {
     /// What it watches, by fd.
     interests: Interests,
-    /// Its waiters' key, by its number (`Key::Epoll`).
-    key: Key,
+    /// Its number (`file::object_ino`), its waiters' `Key::Epoll`'s.
+    number: u64,
 }
 
 type Interests = Rc<RefCell<BTreeMap<i32, Interest>>>;
@@ -165,21 +170,55 @@ struct Interest {
     seen: u64,
 }
 
+impl Epoll {
+    /// Whether any of its live entries is ready for what it asks, `depth`
+    /// epolls below the poll or wait that asked (an EPOLLET entry as a
+    /// level one): an epoll in an epoll, or in a poll, is
+    /// readable so (Electron's embed thread waits on libuv's). A change of
+    /// its set wakes the look's waiters too.
+    pub fn ready(&self, depth: usize) -> bool {
+        sched::wait_on(Key::Epoll(self.number));
+        // Its set held by its own wait: this look came back to it, a loop.
+        let Ok(set) = self.interests.try_borrow() else { return false };
+        if depth > MAX_NESTS {
+            crate::missing!("an epoll in epolls past {MAX_NESTS} deep (Linux's ELOOP)");
+            return false;
+        }
+        net::ask(set.values().filter_map(|i| i.file.upgrade()?.borrow().channel()));
+        let mut any = false;
+        for interest in set.values() {
+            let Some(f) = interest.file.upgrade() else { continue };
+            let f = f.borrow();
+            let ready = match &f.target {
+                Target::Epoll(inner) if inner.ready(depth + 1) => POLLIN,
+                Target::Epoll(_) => 0,
+                _ => f.ready(),
+            };
+            any |= ready & interest.events != 0;
+        }
+        any
+    }
+}
+
 pub fn epoll_create1(flags: u64) -> Result<u64> {
-    let epoll =
-        Target::Epoll(Epoll { interests: Default::default(), key: Key::Epoll(file::object_ino()) });
+    let epoll = Target::Epoll(Epoll { interests: Default::default(), number: file::object_ino() });
     fd::install_target(epoll, O_RDWR, flags as u32 & EPOLL_CLOEXEC)
 }
 
 pub fn epoll_ctl(epfd: u64, op: u64, fd: u64, event: u64) -> Result<u64> {
-    let (set, key) = interests(epfd)?;
+    let (set, number) = interests(epfd)?;
+    let file = fd::get(fd)?;
+    if Rc::ptr_eq(&file, &fd::get(epfd)?) {
+        return Err(EINVAL); // itself
+    }
     let mut map = set.borrow_mut();
-    let file = Rc::downgrade(&fd::get(fd)?);
+    let file = Rc::downgrade(&file);
     let fd = fd as i32;
     // A file closed for good left the set, as on Linux. Its entry goes at
-    // the next epoll_pwait, or here once its fd, now another file's, is
-    // named: then every such entry goes, so a set never waited on doesn't
-    // keep them, and registering fresh fds sweeps nothing (the measurements).
+    // an epoll_pwait that comes to it (with every such entry), or here
+    // once its fd, now another file's, is named: then every such entry
+    // goes, so a set never waited on doesn't keep them, and registering
+    // fresh fds sweeps nothing (the measurements).
     if map.get(&fd).is_some_and(|i| i.file.strong_count() == 0) {
         map.retain(|_, i| i.file.strong_count() > 0);
     }
@@ -197,7 +236,7 @@ pub fn epoll_ctl(epfd: u64, op: u64, fd: u64, event: u64) -> Result<u64> {
         EPOLL_CTL_DEL => drop(map.remove(&fd)),
         _ => return Err(EINVAL),
     }
-    sched::wake(key);
+    sched::wake(Key::Epoll(number));
     Ok(0)
 }
 
@@ -213,20 +252,23 @@ pub fn epoll_pwait(
         return Err(EINVAL);
     }
     let max = max as usize;
-    let (set, key) = interests(epfd)?;
-    sched::wait_on(key);
+    let (set, number) = interests(epfd)?;
+    sched::wait_on(Key::Epoll(number));
     let mut map = set.borrow_mut();
     // EFAULT before any interest is marked reported, for NULL or past the
     // program's half (at a bad address in it, as it returns).
     user::bytes_mut(events, max * EVENT_SIZE)?;
-    map.retain(|_, i| i.file.strong_count() > 0); // closed for good
     net::ask(map.values().filter_map(|i| i.file.upgrade()?.borrow().channel()));
     let mut n = 0;
+    let mut dead = false;
     for interest in map.values_mut() {
         if n == max {
             break;
         }
-        let f = interest.file.upgrade().unwrap();
+        let Some(f) = interest.file.upgrade() else {
+            dead = true; // closed for good
+            continue;
+        };
         let now = f.borrow().ready() & interest.events;
         let channel = f.borrow().channel();
         let count = f.borrow().events();
@@ -246,13 +288,16 @@ pub fn epoll_pwait(
             net::awaits(id, EDGE); // nothing new: until the next edge
         }
     }
+    if dead {
+        map.retain(|_, i| i.file.strong_count() > 0);
+    }
     found_or_wait(n as u64, timeout, sigmask)
 }
 
-/// An epoll's set and key.
-fn interests(epfd: u64) -> Result<(Interests, Key)> {
+/// An epoll's set and number.
+fn interests(epfd: u64) -> Result<(Interests, u64)> {
     match &fd::get(epfd)?.borrow().target {
-        Target::Epoll(Epoll { interests, key }) => Ok((interests.clone(), *key)),
+        Target::Epoll(Epoll { interests, number }) => Ok((interests.clone(), *number)),
         _ => Err(EINVAL),
     }
 }
@@ -265,8 +310,8 @@ pub struct EventFd {
     count: Cell<u64>,
     /// How many writes ever came.
     pub writes: Cell<u64>,
-    /// Its waiters' key, by its number.
-    key: Key,
+    /// Its number (`file::object_ino`), its waiters' `Key::Object`'s.
+    number: u64,
 }
 
 pub fn eventfd2(initval: u64, flags: u64) -> Result<u64> {
@@ -274,9 +319,9 @@ pub fn eventfd2(initval: u64, flags: u64) -> Result<u64> {
     if flags & EFD_SEMAPHORE != 0 {
         crate::missing!("EFD_SEMAPHORE (a plain counter)");
     }
-    let key = Key::Object(file::object_ino());
+    let number = file::object_ino();
     fd::install_target(
-        Target::EventFd(EventFd { count: Cell::new(initval), writes: Cell::new(0), key }),
+        Target::EventFd(EventFd { count: Cell::new(initval), writes: Cell::new(0), number }),
         O_RDWR,
         flags,
     )
@@ -287,7 +332,7 @@ impl EventFd {
     pub fn read(&self, out: &mut [u8], nonblock: bool) -> Result<usize> {
         let out: &mut [u8; 8] = out.first_chunk_mut().ok_or(EINVAL)?;
         if self.count.get() == 0 {
-            sched::wait_on(self.key);
+            sched::wait_on(Key::Object(self.number));
             return Err(would_block(nonblock));
         }
         *out = self.count.take().to_le_bytes();
@@ -303,7 +348,7 @@ impl EventFd {
         }
         self.count.set(self.count.get().checked_add(add).ok_or(EAGAIN)?);
         self.writes.set(self.writes.get() + 1);
-        sched::wake(self.key);
+        sched::wake(Key::Object(self.number));
         Ok(bytes.len())
     }
 
@@ -311,7 +356,7 @@ impl EventFd {
     /// readable, as an EPOLLET entry that reported it waits for its next
     /// write (mio's waker, which is never read).
     pub fn ready(&self) -> (bool, bool) {
-        sched::wait_on(self.key);
+        sched::wait_on(Key::Object(self.number));
         (self.count.get() > 0, true)
     }
 }
