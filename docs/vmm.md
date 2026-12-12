@@ -512,8 +512,13 @@ grace period, below).
 
 A slot's cost grows with its size on Ubuntu 24.04's stock 6.8, built
 with KVMGT (Intel GPU virtualization), which keeps two bytes for each
-page of every slot, so a start pays for the slots' size. On Linux 7.0 a slot takes about 45 µs whatever its size, most of it
-an SRCU grace period KVM waits out, asleep, with the callback on CPU 0.
+page of every slot, so a start pays for the slots' size. On Linux 7.0 too a slot's cost grows with its size, less: about 20 µs
+a small one and 52-55 µs at 128 GiB (measured 2026-11-25 on a Xeon
+Silver 4314, cores 32-47, the performance governor: the slot ioctls'
+time a start by `strace -T`, medians of 30-40 rounds, 40-43 µs for two
+slots, 78 for four with the two extra 1 GiB each, 83 at 8 GiB, 144 at
+128 GiB; picobox cbe96afa on a branch), much of it an SRCU grace
+period KVM waits out, asleep, with the callback on CPU 0.
 The MSR filter goes in before the slots: `KVM_X86_SET_MSR_FILTER` waits out
 a grace period too, which SRCU expedites on a VM that has had none (about
 40 µs); set after the slots, it waited a normal one, 4.0 ms of every
