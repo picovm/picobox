@@ -1,12 +1,11 @@
 //! The interface between the VMM and the guest kernel. Both depend on this
 //! crate, so they can't disagree about it.
 //!
-//! Guest physical memory map (virtual == physical: x86-64 runs with an
-//! identity map, arm64 with the MMU off):
+//! Guest physical memory map:
 //!
 //! ```text
 //! 0x0000_0000    RAM, RAM_SIZE bytes
-//!   0x0000_1000  x86-64: identity-map page tables, written by the VMM
+//!   0x0000_1000  x86-64: the boot page tables, written by the VMM
 //!   0x0010_0000  kernel, a flat binary; its stack grows down from here
 //!   0x0080_0000  BOOT: boot information, written by the VMM
 //! 0x4000_0000    CONSOLE: bytes written here (1-8 per write) are output
@@ -15,6 +14,11 @@
 //! 0x4000_0018    LOG: kernel messages, like CONSOLE but not program output
 //! 0x1_0000_0000  IMAGE: the file system image (worldline-image), read-only
 //! ```
+//!
+//! On x86-64 the kernel runs in the higher half: it is linked at
+//! KERNEL_VIRT + KERNEL_ADDR, and reaches physical address p at
+//! DIRECT_MAP + p. The lower half belongs to the program. (arm64 runs with
+//! the MMU off: virtual == physical.)
 //!
 //! Boot information, little-endian: the image's length (u64), argc (u32),
 //! envc (u32), then argc + envc NUL-terminated strings: the command and its
@@ -36,3 +40,6 @@ pub const PANIC: u64 = 0x4000_0010;
 pub const LOG: u64 = 0x4000_0018;
 
 pub const IMAGE: u64 = 0x1_0000_0000;
+
+pub const KERNEL_VIRT: u64 = 0xffff_ffff_8000_0000;
+pub const DIRECT_MAP: u64 = 0xffff_8000_0000_0000;

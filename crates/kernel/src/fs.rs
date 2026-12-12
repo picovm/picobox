@@ -75,8 +75,8 @@ pub enum Dev {
 }
 
 pub fn image() -> Image<'static> {
-    let len = unsafe { (worldline_abi::BOOT as *const u64).read() } as usize;
-    let bytes = unsafe { core::slice::from_raw_parts(worldline_abi::IMAGE as *const u8, len) };
+    let len = unsafe { crate::phys(worldline_abi::BOOT).cast::<u64>().read() } as usize;
+    let bytes = unsafe { core::slice::from_raw_parts(crate::phys(worldline_abi::IMAGE), len) };
     Image::new(bytes).expect("bad image")
 }
 

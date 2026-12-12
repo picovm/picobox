@@ -15,13 +15,18 @@ use core::panic::PanicInfo;
 use core::slice;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
-use worldline_abi::BOOT;
+
+/// The kernel's address for physical address `p`.
+const fn phys(p: u64) -> *mut u8 {
+    (arch::DIRECT_MAP + p) as *mut u8
+}
 
 /// Devices our VMM provides: MMIO addresses with no RAM behind them.
-const CONSOLE: *mut u8 = worldline_abi::CONSOLE as *mut u8;
-const EXIT: *mut u8 = worldline_abi::EXIT as *mut u8;
-const PANIC: *mut u8 = worldline_abi::PANIC as *mut u8;
-const LOG: *mut u8 = worldline_abi::LOG as *mut u8;
+const CONSOLE: *mut u8 = phys(worldline_abi::CONSOLE);
+const EXIT: *mut u8 = phys(worldline_abi::EXIT);
+const PANIC: *mut u8 = phys(worldline_abi::PANIC);
+const LOG: *mut u8 = phys(worldline_abi::LOG);
+const BOOT: *mut u8 = phys(worldline_abi::BOOT);
 
 #[cfg_attr(target_arch = "x86_64", path = "arch/x86_64.rs")]
 #[cfg_attr(target_arch = "aarch64", path = "arch/aarch64.rs")]
@@ -73,16 +78,16 @@ extern "C" fn kmain() -> ! {
     arch::init();
     unsafe {
         HEAP.lock()
-            .init(mm::HEAP_START as usize, mm::HEAP_SIZE as usize)
+            .init(phys(mm::HEAP_START) as usize, mm::HEAP_SIZE as usize)
     };
     fs::init();
     file::init();
 
     // The boot strings: argc arguments, then envc environment entries.
-    let argc = unsafe { ((BOOT + 8) as *const u32).read() } as usize;
-    let envc = unsafe { ((BOOT + 12) as *const u32).read() } as usize;
+    let argc = unsafe { BOOT.add(8).cast::<u32>().read() } as usize;
+    let envc = unsafe { BOOT.add(12).cast::<u32>().read() } as usize;
     assert!(argc >= 1 && argc + envc <= 256, "bad boot command");
-    let mut next = (BOOT + 16) as *const u8;
+    let mut next = BOOT.wrapping_add(16);
     let strings: [&[u8]; 256] = core::array::from_fn(|i| {
         if i >= argc + envc {
             return &[][..];
