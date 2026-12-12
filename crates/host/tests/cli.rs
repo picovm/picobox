@@ -451,6 +451,32 @@ if os.fork() == 0:
     assert_eq!(after.status.code(), Some(0), "{}", String::from_utf8_lossy(&after.stderr));
 }
 
+/// `nook run -d` lets go of the fds its caller left open: a launcher's
+/// build lock (fd 10, flock'd, not close-on-exec) stayed held for as long
+/// as the environment lived.
+#[test]
+fn an_environment_drops_inherited_fds() {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::CommandExt;
+    let lock = concat!(env!("CARGO_TARGET_TMPDIR"), "/inherited.lock");
+    let flock = |file: &std::fs::File| unsafe {
+        libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) == 0
+    };
+    let held = std::fs::File::create(lock).unwrap();
+    assert!(flock(&held));
+    let id = format!("inherited-{}", std::process::id());
+    let mut run = nook_command();
+    run.args(["run", "-d", "--name", &id, &pinned("busybox")]);
+    let fd = held.as_raw_fd();
+    // dup2 clears close-on-exec, so nook inherits fd 10.
+    unsafe { run.pre_exec(move || Ok(_ = libc::dup2(fd, 10))) };
+    assert!(run.output().unwrap().status.success());
+    drop(held);
+    let free = flock(&std::fs::File::open(lock).unwrap());
+    nook(&["stop", &id]);
+    assert!(free, "the environment holds the caller's lock");
+}
+
 /// `nook exec`'s options, as mini-swe-agent passes them: `-w` the
 /// command's directory, each `-e K=V` a variable of its environment, and
 /// `-i` its stdin.

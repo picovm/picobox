@@ -28,8 +28,10 @@ Agent harnesses start a container and run many commands in it, as
 forks a process that boots the VM, listens on `run/<id>.sock` in the
 data directory, and serves the environment (`host::env::serve`); `nook`
 prints the id once the VM is up. The child lets go of the terminal at
-once, since harnesses read `docker run -d`'s output until it closes
-(with `--log`, the kernel's log goes to `run/<id>.log` beside it; with
+once, since harnesses read `docker run -d`'s output until it closes,
+and before booting closes every other fd it inherited (those without
+close-on-exec: a caller's flock'd lock stayed held as long as the
+environment lived) (with `--log`, the kernel's log goes to `run/<id>.log` beside it; with
 `--log=trace`, a line per syscall too: `kernel.md`). Each guest socket
 is two host fds (the socket and its epoll) in that process, so `nook`
 raises its soft `RLIMIT_NOFILE` to the hard limit at start, as docker
