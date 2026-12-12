@@ -31,21 +31,17 @@ Read the preprint: [PicoVMs: Deterministic, Branchable Agent Environments via Ke
 Hub or any OCI registry:
 
 ```console
+$ pbox run -d selenium/standalone-chrome    # GUI Chrome over noVNC (port 7900)
 $ pbox run python:3-slim python3 -V
 Python 3.15.3
 $ pbox run node:22-slim node -p process.version
 v22.24.0
 $ pbox run golang:1.23 go version
 go version go1.23.12 linux/amd64
-$ pbox run keinos/sqlite3 sqlite3 :memory: 'select sqlite_version(), 6*7'
-3.55.0|42
 $ pbox run jrottenberg/ffmpeg -version | head -1
 ffmpeg version 9.1 Copyright (c) 2000-2026 the FFmpeg developers
-$ pbox run curlimages/curl -sI https://example.com | head -1
-HTTP/2 200
 $ pbox run alpine/git clone --depth 1 https://github.com/octocat/Hello-World
 Cloning into 'Hello-World'...
-$ pbox run -d selenium/standalone-chrome    # GUI Chrome over noVNC (port 7900)
 ```
 
 ### Determinism
