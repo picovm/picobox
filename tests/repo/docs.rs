@@ -75,10 +75,6 @@ fn docs_name_what_exists() {
     let mut wrong = Vec::new();
     for (doc, text) in docs() {
         let doc = doc.strip_prefix(&root).unwrap().display().to_string();
-        // Being rewritten on its own: its links still name files outside.
-        if doc == "README.md" {
-            continue;
-        }
         for q in quoted(&text) {
             let q = q.trim_end_matches("()");
             let word = |c: char| c.is_alphanumeric() || "_/.-".contains(c);
