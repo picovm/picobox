@@ -37,7 +37,11 @@ fuzz-vmm)
 	exit
 	;;
 fuzz-kernel) exec tests/trinity.sh "${2:-60}" ;;
-stress) exec tests/stress.sh "${2:-60}" ;;
+stress)
+	# As long as it's asked to run, not the 5 minutes' timeout.
+	export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="$PWD/tests/data.sh" PBOX_STRESS_SECONDS="${2:-60}"
+	exec cargo test --release --test fuzz stress -- --ignored --nocapture
+	;;
 *)
 	echo "usage: ./test.sh [lint | unit | syscalls | images | features | kani | fuzz-vmm [seconds] | fuzz-kernel [seconds] | stress [seconds]]" >&2
 	exit 2

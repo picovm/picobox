@@ -71,6 +71,10 @@ path = "features/python.rs"
 name = "docs"
 path = "repo/docs.rs"
 
+[[test]]
+name = "fuzz"
+path = "fuzz/main.rs"
+
 [dependencies]
 serde_json = "1.0.154"
 # The library, and `pbox` (the Python binding's test spawns it).
