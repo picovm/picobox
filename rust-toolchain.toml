@@ -2,7 +2,7 @@
 # the guest test programs build for. Pinned: the kernel binary is part of an
 # environment's identity, so the compiler should not drift.
 [toolchain]
-channel = "1.99.1"
+channel = "1.100.0"
 profile = "minimal"
 components = ["rustfmt", "clippy", "rust-src"] # rust-src for editors
 targets = ["x86_64-unknown-none"]
