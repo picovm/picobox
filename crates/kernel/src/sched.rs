@@ -267,30 +267,21 @@ fn idle(yielded: bool) -> Option<usize> {
     let wait = if yielded { Some(left.unwrap_or(YIELD_WAIT).min(YIELD_WAIT)) } else { left };
     let blocked = tasks.threads.iter().filter(|t| matches!(t.run, Run::Blocked { .. }));
     let awaited = blocked.flat_map(|t| t.awaits.iter().copied());
-    let Some(ready) = net::wait(wait, awaited) else { return jump(yielded, soonest) };
-    if ready != 0 {
-        wake(ready);
+    let ready = net::wait(wait, awaited); // None: nothing was awaited
+    if let Some(bits) = ready.filter(|&bits| bits != 0) {
+        wake(bits);
         return None; // a socket is ready
     }
-    if yielded {
+    if yielded && (ready.is_some() || soonest.is_none()) {
         return Some(tasks.current);
     }
-    jump(yielded, soonest)
-}
-
-/// Nothing came (or nothing was awaited): time jumps to the soonest
-/// deadline, or a yielder goes on, or every thread is blocked for good.
-fn jump(yielded: bool, soonest: Option<u64>) -> Option<usize> {
-    if let Some(when) = soonest {
-        time::jump_to(when);
-        fire_alarms();
-        return None;
-    }
-    if yielded {
-        return Some(TASKS.get().current);
-    }
-    crate::log!("every thread is blocked for good: the run ends, killed");
-    vmm::exit(128 + SIGKILL as u64)
+    let Some(when) = soonest else {
+        crate::log!("every thread is blocked for good: the run ends, killed");
+        vmm::exit(128 + SIGKILL as u64)
+    };
+    time::jump_to(when);
+    fire_alarms();
+    None
 }
 
 /// Run thread `next`: save the current one's registers, load `next`'s, and
