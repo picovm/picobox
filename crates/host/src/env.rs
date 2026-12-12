@@ -83,16 +83,6 @@ pub fn nonce(cmd: &[String]) -> Option<&str> {
     script[at..].split(' ').next()
 }
 
-/// `cmd` under `env` setting `vars` (`K=V`), as `nook exec -e` runs it.
-pub fn argv(vars: &[&str], cmd: &[&str]) -> Vec<String> {
-    let env = (!vars.is_empty()).then_some("env");
-    env.into_iter()
-        .chain(vars.iter().copied())
-        .chain(cmd.iter().copied())
-        .map(String::from)
-        .collect()
-}
-
 fn escape(s: &str) -> String {
     s.replace('\\', "\\\\").replace('\n', "\\n")
 }
