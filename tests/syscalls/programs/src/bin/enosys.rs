@@ -137,18 +137,13 @@ fn main() -> u64 {
     }
     // clone's flags with no code here, asked so that Linux fails them too:
     // a namespace (CLONE_NEWNS with CLONE_FS), a pidfd (with
-    // CLONE_PARENT_SETTID, which takes its place in clone's arguments),
-    // and CLONE_CLEAR_SIGHAND for a thread, which Linux refuses as is.
+    // CLONE_PARENT_SETTID, which takes its place in clone's arguments).
     let clone = |flags: u32, ptid: u64| guest::syscall6(__NR_clone, flags as u64, 0, ptid, 0, 0, 0);
     let mut pidfd = 0u32;
     if -clone(CLONE_NEWNS | CLONE_FS, 0) != EINVAL as i64
         || -clone(CLONE_PIDFD | CLONE_PARENT_SETTID, &raw mut pidfd as u64) != EINVAL as i64
     {
         return 3;
-    }
-    let thread = (CLONE_THREAD | CLONE_SIGHAND | CLONE_VM) as u64 | CLONE_CLEAR_SIGHAND;
-    if !clone3(clone_args { flags: thread, ..none }) {
-        return 4;
     }
     // A child with no exit signal (SIGCHLD sent all the same); a parent's
     // tid at a bad address, not written, the child made anyway.

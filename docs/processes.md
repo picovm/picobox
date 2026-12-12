@@ -211,7 +211,7 @@ the handlers exec would leave (`signal::for_new_process`); its `set_tid`,
 `CLONE_INTO_CGROUP`, and a struct but of glibc's size (88 bytes: Linux
 takes an older one too) are `EINVAL`, logged as missing, and so are a
 namespace (`CLONE_NEW*`) and a pidfd (`CLONE_PIDFD`); `CLONE_CLEAR_SIGHAND`
-for a thread is `EINVAL`, as on Linux. A child's exit sends SIGCHLD
+for a thread is ignored, where Linux's is `EINVAL`. A child's exit sends SIGCHLD
 whatever exit signal it asked for (clone's low byte, clone3's
 `exit_signal`; another is logged as missing); clone's flags are 32 bits,
 as Linux's. A tid is the next of a count from 2 that wraps at 4,194,304

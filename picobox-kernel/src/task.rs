@@ -243,11 +243,8 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
     }
     // clone3's flag (glibc's posix_spawn uses it): the child's handlers are
     // reset as exec leaves them. A thread's handlers are its process's, so
-    // Linux refuses the flag for a thread.
+    // for a thread it is ignored, where Linux refuses it.
     let clear = flags & CLONE_CLEAR_SIGHAND != 0;
-    if clear && has(CLONE_THREAD) {
-        return Err(EINVAL);
-    }
     // As arch_prctl's: the switch's wrmsr would fault on a non-canonical base.
     if has(CLONE_SETTLS) && tls >= crate::mm::TASK_SIZE_MAX {
         return Err(EPERM);
