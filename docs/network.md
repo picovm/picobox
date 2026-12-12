@@ -198,7 +198,11 @@ the host's same port at its loopback, 127.0.0.1 (or ::1, for IPv6),
 whatever own address it named (`ECONNREFUSED` if nothing listens there
 either): never an environment's `--addr` (below), where no other
 environment's listeners are either, so one trial's `curl
-localhost:8000` can't reach another's server.
+localhost:8000` can't reach another's server. That rewrite is the
+kernel's courtesy, not the boundary: the VMM lets a DIAL reach any
+loopback address, so a kernel taken over could reach another
+environment's `--addr` listener, no more privileged than the
+host-loopback services every guest may already dial (the same trust).
 
 In an environment started with `nook run -d --addr 127.x.y.z`, a listen
 of an internet stream is also the host's, so a server in the guest is
