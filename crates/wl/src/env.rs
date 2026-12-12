@@ -116,7 +116,7 @@ impl Env {
 }
 
 impl Host for Env {
-    fn console(&mut self, bytes: &[u8]) -> io::Result<()> {
+    fn stdout(&mut self, bytes: &[u8]) -> io::Result<()> {
         self.out.extend(bytes);
         let found = (self.out.windows(self.marker.len())).position(|w| w == self.marker);
         let Some(at) = found else {

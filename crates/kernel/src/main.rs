@@ -23,10 +23,11 @@ const fn phys(p: u64) -> *mut u8 {
 }
 
 /// Devices our VMM provides: MMIO addresses with no RAM behind them.
-const CONSOLE: *mut u8 = phys(worldline_abi::CONSOLE);
+const STDOUT: *mut u8 = phys(worldline_abi::STDOUT);
+const STDERR: *mut u8 = phys(worldline_abi::STDERR);
 const EXIT: *mut u8 = phys(worldline_abi::EXIT);
 const LOG: *mut u8 = phys(worldline_abi::LOG);
-const READ: *mut u8 = phys(worldline_abi::READ);
+const STDIN: *mut u8 = phys(worldline_abi::STDIN);
 const RELEASE: *mut u8 = phys(worldline_abi::RELEASE);
 const BOOT: *mut u8 = phys(worldline_abi::BOOT);
 
@@ -359,7 +360,7 @@ fn user_cstr(addr: u64) -> Result<&'static [u8]> {
 
 const IO_BUF: *mut u8 = phys(worldline_abi::IO_BUF);
 
-/// Output to CONSOLE or LOG goes through IO_BUF: each write of its length
+/// Output to STDOUT, STDERR, or LOG goes through IO_BUF: each write of its length
 /// is one VM exit.
 fn out(reg: *mut u8, bytes: &[u8]) {
     for chunk in bytes.chunks(worldline_abi::IO_BUF_SIZE) {
@@ -378,7 +379,7 @@ fn stdin_read(buf: &mut [u8]) -> usize {
     frame::give_back();
     let max = buf.len().min(worldline_abi::IO_BUF_SIZE - 8);
     unsafe {
-        READ.cast::<u64>().write_volatile(max as u64);
+        STDIN.cast::<u64>().write_volatile(max as u64);
         let n = (IO_BUF.cast::<u64>().read_volatile() as usize).min(max);
         buf[..n].copy_from_slice(slice::from_raw_parts(IO_BUF.add(8), n));
         n

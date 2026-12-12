@@ -2,8 +2,8 @@
 //! line (what ran, and when: see `Header`), then a record per read of
 //! stdin (`I`) and per network answer (`N`), each the tag, a length (u32),
 //! and the bytes; at the end come `E`, the exit (u16: the code, or 256 for
-//! a kernel panic), and a hash (u64) of all the run sent out: its output
-//! and network requests. The guest is deterministic, so the same image,
+//! a kernel panic), and a hash (u64) of all the run sent out: its output,
+//! errors, and network requests. The guest is deterministic, so the same image,
 //! command, and inputs give the same output and requests: replay answers
 //! from the journal and checks the hash. Output isn't kept: the replay
 //! makes it again.
@@ -100,9 +100,14 @@ impl<H: Host, W: Write> Record<H, W> {
 }
 
 impl<H: Host, W: Write> Host for Record<H, W> {
-    fn console(&mut self, bytes: &[u8]) -> io::Result<()> {
+    fn stdout(&mut self, bytes: &[u8]) -> io::Result<()> {
         self.sent.add(b'O', bytes);
-        self.host.console(bytes)
+        self.host.stdout(bytes)
+    }
+
+    fn stderr(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.sent.add(b'R', bytes);
+        self.host.stderr(bytes)
     }
 
     fn log(&mut self, bytes: &[u8]) -> io::Result<()> {
@@ -204,9 +209,14 @@ impl<'a, H: Host> Replay<'a, H> {
 }
 
 impl<H: Host> Host for Replay<'_, H> {
-    fn console(&mut self, bytes: &[u8]) -> io::Result<()> {
+    fn stdout(&mut self, bytes: &[u8]) -> io::Result<()> {
         self.sent.add(b'O', bytes);
-        self.host.console(bytes)
+        self.host.stdout(bytes)
+    }
+
+    fn stderr(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.sent.add(b'R', bytes);
+        self.host.stderr(bytes)
     }
 
     fn log(&mut self, bytes: &[u8]) -> io::Result<()> {
@@ -237,7 +247,7 @@ mod tests {
     }
 
     impl Host for Fake {
-        fn console(&mut self, bytes: &[u8]) -> io::Result<()> {
+        fn stdout(&mut self, bytes: &[u8]) -> io::Result<()> {
             self.output.extend(bytes);
             Ok(())
         }
@@ -269,10 +279,10 @@ mod tests {
             if n == 0 {
                 return Ok(Exit::Code(3));
             }
-            host.console(say)?;
-            host.console(&buf[..n])?;
+            host.stdout(say)?;
+            host.stdout(&buf[..n])?;
             let m = host.net(&buf[..n], &mut answer)?;
-            host.console(&answer[..m])?;
+            host.stdout(&answer[..m])?;
         }
     }
 

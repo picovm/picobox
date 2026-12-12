@@ -42,12 +42,9 @@ pub fn cwd() -> NodeRef {
 }
 
 /// stdin is the VMM's (a pipe, as under `docker run -i`) or else empty
-/// (/dev/null); stdout and stderr share one console.
+/// (/dev/null); stdout and stderr are the VMM's, apart.
 pub fn init(stdin: bool) {
-    let console = open_file(
-        fs::new_node(S_IFIFO | 0o600, Kind::Dev(Dev::Console)),
-        O_WRONLY,
-    );
+    let out = |dev| open_file(fs::new_node(S_IFIFO | 0o600, Kind::Dev(dev)), O_WRONLY);
     let stdin = match stdin {
         true => fs::new_node(S_IFIFO | 0o600, Kind::Dev(Dev::Stdin)),
         false => fs::new_node(S_IFCHR | 0o666, Kind::Dev(Dev::Null)),
@@ -60,7 +57,7 @@ pub fn init(stdin: bool) {
         })
     };
     *FILES.get() = Files {
-        fds: alloc::vec![fd(stdin), fd(console.clone()), fd(console)],
+        fds: alloc::vec![fd(stdin), fd(out(Dev::Stdout)), fd(out(Dev::Stderr))],
         cwd: Some(fs::root()),
     };
 }

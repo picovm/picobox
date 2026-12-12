@@ -13,8 +13,8 @@ use std::path::Path;
 use std::{ptr, slice};
 pub use worldline_abi::BOOT_STDIN;
 use worldline_abi::{
-    BOOT, CONSOLE, EXIT, EXIT_PANIC, IMAGE, IO_BUF, IO_BUF_SIZE, KERNEL_ADDR, LOG, NET, RAM_SIZE,
-    READ, RELEASE,
+    BOOT, EXIT, EXIT_PANIC, IMAGE, IO_BUF, IO_BUF_SIZE, KERNEL_ADDR, LOG, NET, RAM_SIZE, RELEASE,
+    STDERR, STDIN, STDOUT,
 };
 
 mod arch;
@@ -31,8 +31,12 @@ const _: () = assert!(KERNEL.len() <= (BOOT - KERNEL_ADDR) as usize);
 /// What the guest asks of the host while it runs: all of the boundary
 /// after boot. (A journal records a run by wrapping one.)
 pub trait Host {
-    /// The program's output.
-    fn console(&mut self, bytes: &[u8]) -> io::Result<()>;
+    /// The program's output (fd 1).
+    fn stdout(&mut self, bytes: &[u8]) -> io::Result<()>;
+    /// The program's errors (fd 2): with its output, unless kept apart.
+    fn stderr(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.stdout(bytes)
+    }
     /// Kernel messages.
     fn log(&mut self, bytes: &[u8]) -> io::Result<()>;
     /// Read stdin (asked only if the VM has it): 0 at its end. An
@@ -216,11 +220,15 @@ impl<'a> Vm<'a> {
         }
         loop {
             match self.vcpu.run()? {
-                VcpuExit::MmioWrite(reg @ (CONSOLE | LOG | READ | NET | RELEASE), data) => {
+                VcpuExit::MmioWrite(
+                    reg @ (STDOUT | STDERR | LOG | STDIN | NET | RELEASE),
+                    data,
+                ) => {
                     let len = (u64::from_le_bytes(data.try_into()?) as usize).min(IO_BUF_SIZE);
                     let buf = &mut self.ram.as_mut_slice()[IO_BUF as usize..][..IO_BUF_SIZE];
                     match reg {
-                        CONSOLE => host.console(&buf[..len])?,
+                        STDOUT => host.stdout(&buf[..len])?,
+                        STDERR => host.stderr(&buf[..len])?,
                         LOG => host.log(&buf[..len])?,
                         NET => {
                             let request = buf[..len].to_vec();

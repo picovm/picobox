@@ -25,10 +25,11 @@ The tree is `fs.rs`; open files and their syscalls are `file.rs`, and each
 process's fd table and working directory `fd.rs`. Open files are shared by
 `dup` and `fork`, offset included, as in Linux; each fd also has a
 close-on-exec flag. fd 0 is `/dev/null`, or with
-`wl run -i` a pipe whose reads ask the VMM (`READ`); the whole VM waits for
+`wl run -i` a pipe whose reads ask the VMM (`STDIN`); the whole VM waits for
 the answer, so nothing runs meanwhile and the run doesn't depend on when
-input comes (poll says it is always readable). 1 and 2 share the console,
-which looks like a pipe, as under `docker run` without `-t`.
+input comes (poll says it is always readable). 1 and 2 are the VMM's
+`STDOUT` and `STDERR`, kept apart as `docker run` keeps them, each like a
+pipe, as without `-t`.
 `readv` and `writev` take the buffers in turn and stop at a short
 transfer, as Linux does: a socket takes what it can, and the program
 writes the rest. Pipes have unbounded buffers, so writers never block, and writing with no

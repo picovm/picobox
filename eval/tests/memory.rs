@@ -11,7 +11,7 @@ use worldline_vmm::{BOOT_STDIN, Exit, Host, Vm};
 struct Lines(VecDeque<&'static str>);
 
 impl Host for Lines {
-    fn console(&mut self, _: &[u8]) -> io::Result<()> {
+    fn stdout(&mut self, _: &[u8]) -> io::Result<()> {
         Ok(())
     }
     fn log(&mut self, _: &[u8]) -> io::Result<()> {

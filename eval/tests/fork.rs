@@ -18,7 +18,7 @@ struct Script {
 }
 
 impl Host for Script {
-    fn console(&mut self, bytes: &[u8]) -> io::Result<()> {
+    fn stdout(&mut self, bytes: &[u8]) -> io::Result<()> {
         self.output.extend(bytes);
         Ok(())
     }

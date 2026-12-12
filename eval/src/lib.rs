@@ -67,7 +67,7 @@ pub struct Captured<'a> {
 }
 
 impl Host for Captured<'_> {
-    fn console(&mut self, bytes: &[u8]) -> io::Result<()> {
+    fn stdout(&mut self, bytes: &[u8]) -> io::Result<()> {
         self.output.extend(bytes);
         Ok(())
     }

@@ -10,11 +10,12 @@
 //!   0x0018_0000    BOOT: boot information, written by the VMM (up to IO_BUF)
 //!   0x001c_0000    IO_BUF: what crosses the boundary, IO_BUF_SIZE bytes
 //!   0x0020_0000    the rest: the kernel's (its heap, page frames)
-//! 0x40_0000_0000  CONSOLE: the length written here (u64) of IO_BUF is output
+//! 0x40_0000_0000  STDOUT: the length written here (u64) of IO_BUF is the
+//!                 program's output (fd 1)
 //! 0x40_0000_0008  EXIT: the VM is done; the u64 written is the program's exit
 //!                 code, or EXIT_PANIC if the kernel panicked (after logging why)
-//! 0x40_0000_0010  LOG: kernel messages, like CONSOLE but not program output
-//! 0x40_0000_0018  READ: read stdin, at most the u64 written; the VMM puts
+//! 0x40_0000_0010  LOG: kernel messages, like STDOUT but not the program's
+//! 0x40_0000_0018  STDIN: read stdin, at most the u64 written; the VMM puts
 //!                 how much it read (u64, 0 at the end) and then the bytes
 //!                 in IO_BUF
 //! 0x40_0000_0020  NET: a network request (see below) of the u64 written
@@ -22,6 +23,7 @@
 //! 0x40_0000_0028  RELEASE: free frames the host may take back (they read as
 //!                 zero after): the u64 written is how many bytes of their
 //!                 addresses (u64s) are in IO_BUF
+//! 0x40_0000_0030  STDERR: like STDOUT, for fd 2
 //! 0x60_0000_0000  IMAGE: the file system image (worldline-image), read-only
 //! ```
 //!
@@ -69,7 +71,7 @@ pub const KERNEL_ADDR: u64 = 0x10_0000;
 /// Below 2 MiB with the kernel, so that a run touches few of the host's
 /// 2 MiB pages, each of which the host zeroes on first touch.
 pub const BOOT: u64 = 0x18_0000;
-/// Boot flag: fd 0 reads from READ; otherwise it is /dev/null.
+/// Boot flag: fd 0 reads from STDIN; otherwise it is /dev/null.
 pub const BOOT_STDIN: u32 = 1;
 /// Data goes through memory: a VM exit per write or read, not per 8 bytes.
 pub const IO_BUF: u64 = 0x1c_0000;
@@ -77,12 +79,13 @@ pub const IO_BUF_SIZE: usize = 64 << 10;
 
 /// MMIO and the image sit far above RAM (256 and 384 GiB), within the
 /// kernel's 512 GiB direct map, so RAM can grow.
-pub const CONSOLE: u64 = 0x40_0000_0000;
+pub const STDOUT: u64 = 0x40_0000_0000;
 pub const EXIT: u64 = 0x40_0000_0008;
 pub const LOG: u64 = 0x40_0000_0010;
-pub const READ: u64 = 0x40_0000_0018;
+pub const STDIN: u64 = 0x40_0000_0018;
 pub const NET: u64 = 0x40_0000_0020;
 pub const RELEASE: u64 = 0x40_0000_0028;
+pub const STDERR: u64 = 0x40_0000_0030;
 pub const EXIT_PANIC: u64 = 256;
 
 pub const NET_SOCKET: u32 = 1;

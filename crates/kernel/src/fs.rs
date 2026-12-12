@@ -163,8 +163,10 @@ pub enum Dev {
     Random,
     /// fd 0 with `wl run -i`: the VMM's stdin.
     Stdin,
-    /// stdout and stderr; a pipe, as under `docker run` without `-t`.
-    Console,
+    /// fd 1 and 2: the VMM's STDOUT and STDERR; pipes, as under `docker
+    /// run` without `-t`.
+    Stdout,
+    Stderr,
 }
 
 pub fn image() -> Image<'static> {

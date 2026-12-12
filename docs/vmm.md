@@ -1,7 +1,7 @@
 # The VMM: the boundary
 
 `crates/vmm` turns KVM into the smallest machine our kernel needs: one
-vCPU, guest RAM, the image mapped read-only, and six registers through
+vCPU, guest RAM, the image mapped read-only, and seven registers through
 which the guest asks the host for anything. It is the security boundary:
 whatever the guest does, it reaches the host only through those
 registers. About 600 lines; `crates/abi` holds the constants both sides
@@ -22,15 +22,16 @@ program's files are the image plus what it writes, all in guest memory, so
 nothing on the host changes under it and a fork of the VM forks its files.
 At run time the guest writes output, kernel messages, and its exit, reads
 stdin (only with `wl run -i`), and uses the network.
-That is the VMM's whole interface: six MMIO registers (`crates/abi`),
+That is the VMM's whole interface: seven MMIO registers (`crates/abi`),
 with data passed in `IO_BUF` (64 KiB of guest RAM), so each request is one
 VM exit:
 
 | Register | Meaning |
 |---|---|
-| `CONSOLE` | output: the u64 written is how much of `IO_BUF` to print |
+| `STDOUT` | the program's output (fd 1): the u64 written is how much of `IO_BUF` to print |
+| `STDERR` | its errors (fd 2), the same way: `wl run` keeps them apart, as `docker run` does |
 | `LOG` | kernel messages, the same way; `wl` shows them on stderr only with `WL_LOG=1`, so a program's output is its own, as under docker |
-| `READ` | read stdin: at most the u64 written; the VMM puts the count (u64, 0 at the end) and the bytes in `IO_BUF` |
+| `STDIN` | read stdin: at most the u64 written; the VMM puts the count (u64, 0 at the end) and the bytes in `IO_BUF` |
 | `NET` | a network request (connect, send, receive, shut down, close, wait) of the u64 written bytes in `IO_BUF`; the VMM puts the answer there, with the host's time |
 | `RELEASE` | free frames the host may take back: the u64 written is how many bytes of their addresses are in `IO_BUF` (see `memory.md`) |
 | `EXIT` | the VM is done: the u64 written is the program's exit code, or 256 if the kernel panicked (after logging why; `wl` then exits 255) |
@@ -40,7 +41,7 @@ error. The VMM's state is one struct, `Vm` (`crates/vmm/src/lib.rs`): the
 vCPU, the KVM VM, guest RAM, and the image it maps; everything else (the
 file tree, processes, time, even `IO_BUF`) is in guest RAM, but for the
 host sockets of a run with the network (`Net`, which the `Host` holds).
-`Vm::run` turns the exits into calls on a `Host` (console, log, read,
+`Vm::run` turns the exits into calls on a `Host` (stdout, stderr, log, read,
 net): the terminal for `wl run`, a buffer in tests, a journal wrapping
 either. A `Host` can pause the VM at a read of stdin (`Exit::Paused`);
 `run` resumes it with the read, and `Vm::fork` copies it. CPUID is the host's, minus RDRAND, RDSEED, the hypervisor bit,
