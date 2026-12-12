@@ -5,7 +5,8 @@
 //! child, and kept across the switch to it, though the child sets its own.
 //! An address outside the program's half is EPERM, for either base (the
 //! kernel's wrmsr of a non-canonical one would fault), and so is a clone's
-//! (CLONE_SETTLS).
+//! (CLONE_SETTLS). ARCH_GET_GS reads gs's base back (Wine's exception
+//! path asks it).
 
 #![no_std]
 #![no_main]
@@ -17,6 +18,7 @@ guest::entry!(main);
 
 const ARCH_SET_GS: u64 = 0x1001;
 const ARCH_SET_FS: u64 = 0x1002;
+const ARCH_GET_GS: u64 = 0x1004;
 
 static mut TLS: u64 = 0x1234_5678;
 static mut SEGUE: u64 = 0x9abc_def0;
@@ -36,6 +38,9 @@ fn main() -> u64 {
 
     let ret = syscall3(__NR_arch_prctl, ARCH_SET_GS, &raw mut SEGUE as u64, 0);
     println!("ARCH_SET_GS {ret}, gs:0 = {:#x}", gs0());
+    let mut base = 0u64;
+    let ret = syscall3(__NR_arch_prctl, ARCH_GET_GS, &raw mut base as u64, 0);
+    println!("ARCH_GET_GS {ret}, the base set: {}", base == &raw mut SEGUE as u64);
     let child = guest::fork();
     if child == 0 {
         println!("child: gs:0 = {:#x}", gs0());

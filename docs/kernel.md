@@ -161,7 +161,7 @@ fcntl 9999`): the error the program gets is said once, in the code beside
 it (`unsupported!(EINVAL, ...)` logs and gives the errno); where nothing fails, a note says how the behavior differs
 (`(ignored)`, `(shares them)`). Logged: a syscall not there (`ENOSYS`); a path
 under `/proc`, `/sys`, or `/dev` not there (`ENOENT`); `kill(-1)` (`ESRCH`);
-`arch_prctl` but setting fs's or gs's base (`EINVAL`); a `prctl` option, `fcntl`
+`arch_prctl` but setting fs's or gs's base or reading gs's (`EINVAL`); a `prctl` option, `fcntl`
 command, `lseek` whence, or `renameat2` flag not there (`EINVAL`); a
 `futex` op but for wait and wake (`ENOSYS`); `mknod` but of a FIFO
 (`EPERM`); a thread (`CLONE_THREAD`)

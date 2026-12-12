@@ -34,6 +34,7 @@ const MSR_GS_BASE: u32 = 0xc000_0101;
 /// arch_prctl's code for gs's base (Linux's asm/prctl.h; linux-raw-sys
 /// has only ARCH_SET_FS).
 const ARCH_SET_GS: u32 = 0x1001;
+const ARCH_GET_GS: u32 = 0x1004;
 /// Linux's highest user address plus one, less a guard page.
 pub const TASK_SIZE_MAX: u64 = (1 << 47) - 4096;
 
@@ -361,6 +362,11 @@ extern "C" fn exception_entry() -> ! {
 /// too: with CR4.FSGSBASE off, only this and clone set them, so a switch
 /// needn't read them back.
 pub fn arch_prctl(arch: &mut Context, code: u64, addr: u64) -> crate::Result<u64> {
+    // Wine's exception path reads gs's base back, into `addr`.
+    if code as u32 == ARCH_GET_GS {
+        crate::mm::write_struct(addr, &arch.gs_base)?;
+        return Ok(0);
+    }
     // Past the program's half, as Linux refuses it: a non-canonical base
     // would fault our wrmsr.
     if addr >= TASK_SIZE_MAX {
