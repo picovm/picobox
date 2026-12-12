@@ -7,9 +7,12 @@
 
 use host::{Exit, Mmap};
 use kernook_tests::{BUILD, Content, Outcome, image_of, vm, vm_log, vm_trace};
+use std::io::{Read, Write};
+use std::net::TcpListener;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::{PoisonError, RwLock};
+use std::thread;
 use std::{fs, os::unix};
 
 /// Path of a test program, e.g. `program("files")`.
@@ -36,7 +39,11 @@ const FIXTURE: &[(&str, Content)] = &[
 ];
 
 fn run_in_vm(program: &str) -> Outcome {
-    vm(&image(program), &["/prog"])
+    run_in_vm_with(program, &[])
+}
+
+fn run_in_vm_with(program: &str, args: &[&str]) -> Outcome {
+    vm(&image(program), &[&["/prog"], args].concat())
 }
 
 /// An image with `program` as /prog and FIXTURE.
@@ -49,6 +56,10 @@ fn image(program: &str) -> Vec<Mmap> {
 }
 
 fn run_natively(program: &str) -> Outcome {
+    run_natively_with(program, &[])
+}
+
+fn run_natively_with(program: &str, args: &[&str]) -> Outcome {
     let name = program.rsplit('/').next().unwrap();
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("fixture-{name}-{BUILD}"));
     let _ = fs::remove_dir_all(&dir); // left by a failed run
@@ -64,7 +75,7 @@ fn run_natively(program: &str) -> Outcome {
             _ => unreachable!("the fixture has files and symlinks"),
         }
     }
-    let outcome = native(Command::new(program).current_dir(&dir));
+    let outcome = native(Command::new(program).args(args).current_dir(&dir));
     fs::remove_dir_all(&dir).unwrap();
     outcome
 }
@@ -198,7 +209,7 @@ fn a_try_over_forgets_its_waits() {
     let Some(lines) = marked("staleawait") else { return };
     let others = lines.iter().filter(|l| l.split(' ').nth(1) != Some("1"));
     let waits = others.filter(|l| matches!(l.split(' ').nth(2), Some("232" | "7"))).count();
-    // A's write, C's; the first poll; the second, F's
+    // A's removal, C's write; the first poll; the second, F's
     assert_eq!(waits, 5, "{lines:#?}");
 }
 
@@ -275,7 +286,26 @@ macro_rules! same_as_host {
     )*};
 }
 
-same_as_host!(regs bigwrite files tls writes mmap fork exec threads clone3 epoll avx select signals unix inet badptr ignored spin procpid waitmask);
+same_as_host!(regs bigwrite files tls writes mmap fork exec threads clone3 avx select signals unix inet badptr ignored spin procpid waitmask);
+
+/// epoll.rs, given a host server's port: each connection answered once
+/// the program has written 8 bytes to it, after the epoll_ctl that adds
+/// it to a set another thread waits on.
+#[test]
+fn epoll() {
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = server.local_addr().unwrap().port().to_string();
+    thread::spawn(move || {
+        for conn in server.incoming() {
+            let mut conn = conn.unwrap();
+            conn.read_exact(&mut [0; 8]).unwrap();
+            conn.write_all(b"x").unwrap();
+        }
+    });
+    let program = program("epoll");
+    let (vm, host) = (run_in_vm_with(&program, &[&port]), run_natively_with(&program, &[&port]));
+    assert_eq!(vm, host, "{program}: VM vs. host");
+}
 
 /// manychannels.rs's run in the VM holds some 18,000 host fds in this
 /// process: a program started natively beside it would inherit an fd table

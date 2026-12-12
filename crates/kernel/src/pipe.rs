@@ -278,8 +278,8 @@ impl Ends {
 
     /// Whether a read, and a write, would go ahead now; the read side waited
     /// on even when readable, as an EPOLLET entry that reported it waits
-    /// for its next write (the write side only with less than `PIPE_BUF`
-    /// free: `room`).
+    /// for its next write (the write side only while it isn't writable,
+    /// `room`: Linux's pipe gives a writable writer no edge for a read).
     pub fn ready(&self) -> (bool, bool) {
         let read = self.rx.as_ref().is_some_and(|p| {
             sched::waits_on(wake_bit(p));

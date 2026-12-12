@@ -1,7 +1,8 @@
 //! Event loops: a non-blocking pipe, epoll (level- and edge-triggered;
-//! the legacy epoll_create too; a write waking a blocked edge-triggered
-//! epoll_wait), an eventfd, a socketpair, a poll timeout, a pipe whose reader
-//! has gone, and hundreds of fds watched, some closed.
+//! the legacy epoll_create too; a blocked epoll_wait woken by a write or
+//! another thread's epoll_ctl, a host socket's too: the argument
+//! is a host server's port), an eventfd, a socketpair, a poll timeout, a
+//! pipe whose reader has gone, and hundreds of fds watched, some closed.
 
 #![no_std]
 #![no_main]
@@ -18,14 +19,30 @@ use guest::{println, syscall3, syscall4};
 guest::entry!(main);
 
 static mut STACK: [u64; 2048] = [0; 2048];
-/// The writer's round (u32::MAX: done), and the fd it writes.
+/// The other thread's round (u32::MAX: done), and what it does in it.
 static mut ROUND: u32 = 0;
-static mut TARGET: u64 = 0;
+static mut TODO: Todo = NOTHING;
 
-/// At each round, once the main thread has blocked (a 1 ms sleep), a
-/// write to TARGET; between rounds a futex wait, not an exit, which would
-/// wake every blocked thread.
-extern "C" fn writer() {
+/// What the other thread does in a round, once the main thread has
+/// blocked (a 1 ms sleep): add `ctl.1` to the epoll `ctl.0` and wait 1 ms
+/// more (so the main thread has blocked again, if it can), then write 8
+/// bytes to `write`.
+#[derive(Clone, Copy)]
+struct Todo {
+    ctl: Option<(u64, u64)>,
+    write: Option<u64>,
+}
+
+const NOTHING: Todo = Todo { ctl: None, write: None };
+
+fn sleep_1ms() {
+    let one_ms = [0u64, 1_000_000];
+    syscall3(__NR_nanosleep, one_ms.as_ptr() as u64, 0, 0);
+}
+
+/// Each round's Todo; between rounds a futex wait, not an exit, which
+/// would wake every blocked thread.
+extern "C" fn other() {
     let round = || unsafe { (&raw const ROUND).read_volatile() };
     let mut seen = 0;
     loop {
@@ -36,30 +53,45 @@ extern "C" fn writer() {
         if seen == u32::MAX {
             return;
         }
-        let one_ms = [0u64, 1_000_000];
-        syscall3(__NR_nanosleep, one_ms.as_ptr() as u64, 0, 0);
-        guest::write(unsafe { TARGET }, &1u64.to_le_bytes());
+        let Todo { ctl, write } = unsafe { TODO };
+        sleep_1ms();
+        if let Some((ep, fd)) = ctl {
+            add(ep, fd, EPOLLIN, 3);
+            sleep_1ms();
+        }
+        if let Some(fd) = write {
+            guest::write(fd, &1u64.to_le_bytes());
+        }
     }
 }
 
-/// epoll_wait(-1) on `file`, readable, reported and not drained (EPOLLET),
-/// beside an empty pipe: the writer's write to `to` must wake it, an edge
-/// on Linux each write. Three rounds, each with an empty pipe of its own,
-/// as each pipe's bit in the wake mask may be `file`'s by chance, waking
-/// it without the bit `file` must give; the result of each wait.
-fn woken_by_write(file: u64, to: u64) -> [i64; 3] {
+/// Three rounds of epoll_wait(-1) on an epoll of its own, beside an empty
+/// pipe of its own, with what `setup` (given the epoll) adds, while the
+/// other thread does what it returns: each wait's result. Each round's
+/// epoll and pipe are new, so a bit in the wake mask that is another
+/// file's by chance, waking the wait without the bit that file must
+/// give, hardly is in all three.
+fn rounds(mut setup: impl FnMut(u64) -> Todo) -> [i64; 3] {
     [(); 3].map(|_| {
         let ep = syscall3(__NR_epoll_create1, 0, 0, 0) as u64;
-        add(ep, file, EPOLLIN | EPOLLET, 1);
         let (idle, _) = guest::pipe(O_NONBLOCK); // its write end kept open
         add(ep, idle, EPOLLIN, 2);
-        poll(ep); // reports `file`
-        unsafe { TARGET = to };
+        unsafe { TODO = setup(ep) };
         unsafe { (&raw mut ROUND).write_volatile(ROUND + 1) };
         guest::futex(&raw const ROUND, FUTEX_WAKE, 1, 0);
         let mut event = [0u8; 12];
         syscall4(__NR_epoll_pwait, ep, event.as_mut_ptr() as u64, 1, u64::MAX)
     })
+}
+
+/// A round's setup: `file` added, readable and reported (EPOLLET), and
+/// left so; the other thread's write to `to` is its next edge on Linux.
+fn reported(file: u64, to: u64) -> impl FnMut(u64) -> Todo {
+    move |ep| {
+        add(ep, file, EPOLLIN | EPOLLET, 1);
+        poll(ep);
+        Todo { write: Some(to), ..NOTHING }
+    }
 }
 
 /// epoll_wait with a zero timeout: how many events, and the first one's data.
@@ -142,23 +174,52 @@ fn main() -> u64 {
     guest::write(efd, &1u64.to_le_bytes());
     println!("waker, first: {:?}", poll(ep3));
     println!("waker, nothing new: {:?}", poll(ep3));
+    let (quiet, _) = guest::pipe(O_NONBLOCK);
+    add(ep3, quiet, EPOLLIN, 6);
+    println!("waker, after another file's epoll_ctl: {:?}", poll(ep3));
     guest::write(efd, &1u64.to_le_bytes());
     println!("waker, written again: {:?}", poll(ep3));
     // And a write wakes an epoll_wait blocked beside a file not ready: the
     // waker's (tokio's driver waits so, beside its signal pipe; uv sat out
     // 10 s pool timeouts for each wake, then hung), a pipe's, a socket's.
-    guest::thread(&raw mut STACK, writer);
-    let waker = woken_by_write(efd, efd);
+    guest::thread(&raw mut STACK, other);
+    let waker = rounds(reported(efd, efd));
     let (pr, pw) = guest::pipe(0);
     guest::write(pw, b"x");
-    let pipe = woken_by_write(pr, pw);
+    let pipe = rounds(reported(pr, pw));
     let mut fds = [0u32; 2];
     syscall4(__NR_socketpair, AF_UNIX as u64, SOCK_STREAM as u64, 0, fds.as_mut_ptr() as u64);
     guest::write(fds[1] as u64, b"x");
-    let socket = woken_by_write(fds[0] as u64, fds[1] as u64);
+    let socket = rounds(reported(fds[0] as u64, fds[1] as u64));
+    println!("a write wakes a blocked EPOLLET reader: {waker:?} {pipe:?} {socket:?}");
+    // Another thread's epoll_ctl wakes it to wait on what it added: a pipe
+    // readable already, one written to after, a host socket the host's
+    // server answers after (it answers the other thread's write: tokio
+    // registers a connection so, its driver already waiting).
+    let (r, w) = guest::pipe(0);
+    guest::write(w, b"x");
+    let ready = rounds(|ep| Todo { ctl: Some((ep, r)), ..NOTHING });
+    let later = rounds(|ep| {
+        let (r, w) = guest::pipe(0);
+        Todo { ctl: Some((ep, r)), write: Some(w) }
+    });
+    let port: u16 = guest::args().nth(1).unwrap().to_str().unwrap().parse().unwrap();
+    let mut to = [0u8; 16]; // 127.0.0.1:port
+    to[..2].copy_from_slice(&(AF_INET as u16).to_le_bytes());
+    to[2..4].copy_from_slice(&port.to_be_bytes());
+    to[4..8].copy_from_slice(&[127, 0, 0, 1]);
+    let mut round = 0..3;
+    let mut connected = [0i64; 3];
+    let host = rounds(|ep| {
+        let s = syscall4(__NR_socket, AF_INET as u64, SOCK_STREAM as u64, 0, 0) as u64;
+        connected[round.next().unwrap()] = syscall4(__NR_connect, s, to.as_ptr() as u64, 16, 0);
+        Todo { ctl: Some((ep, s)), write: Some(s) }
+    });
     unsafe { (&raw mut ROUND).write_volatile(u32::MAX) };
     guest::futex(&raw const ROUND, FUTEX_WAKE, 1, 0);
-    println!("a write wakes a blocked EPOLLET reader: {waker:?} {pipe:?} {socket:?}");
+    println!(
+        "another thread's epoll_ctl wakes it: {ready:?} {later:?} {host:?} (connected {connected:?})"
+    );
 
     // Each end of a socketpair reads what the other writes.
     let ty = (SOCK_STREAM | O_NONBLOCK) as u64;

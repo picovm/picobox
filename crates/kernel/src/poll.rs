@@ -116,7 +116,9 @@ pub fn select(n: u64, sets: [u64; 3], wait: Wait) -> Result<u64> {
 const EVENT_SIZE: usize = size_of::<epoll_event>();
 
 /// An epoll instance: what it watches, by fd.
-pub struct Epoll(Rc<RefCell<BTreeMap<i32, Interest>>>);
+pub struct Epoll(Interests);
+
+type Interests = Rc<RefCell<BTreeMap<i32, Interest>>>;
 
 struct Interest {
     file: Weak<RefCell<OpenFile>>,
@@ -133,16 +135,24 @@ pub fn epoll_create1(flags: u64) -> Result<u64> {
     fd::install_inode(inode, O_RDWR, flags as u32 & EPOLL_CLOEXEC)
 }
 
-fn interests(epfd: u64) -> Result<Rc<RefCell<BTreeMap<i32, Interest>>>> {
+fn interests(epfd: u64) -> Result<Interests> {
     match &fd::get(epfd)?.borrow().inode.borrow().kind {
         Kind::Epoll(Epoll(map)) => Ok(map.clone()),
         _ => Err(EINVAL),
     }
 }
 
+/// An epoll's bit in the wake mask (`sched::wake_bit`), by its set's
+/// address: its waiters wait on it, and a change of the set wakes them,
+/// to look at what they should wait on now (another thread's epoll_ctl:
+/// tokio registers a connection from a worker while its driver waits).
+fn wake_bit(map: &Interests) -> u64 {
+    sched::wake_bit(Rc::as_ptr(map) as usize)
+}
+
 pub fn epoll_ctl(epfd: u64, op: u64, fd: u64, event: u64) -> Result<u64> {
-    let map = interests(epfd)?;
-    let mut map = map.borrow_mut();
+    let set = interests(epfd)?;
+    let mut map = set.borrow_mut();
     let file = Rc::downgrade(&fd::get(fd)?);
     let fd = fd as i32;
     // A file closed for good left the set, as on Linux, though its entry
@@ -161,12 +171,14 @@ pub fn epoll_ctl(epfd: u64, op: u64, fd: u64, event: u64) -> Result<u64> {
         EPOLL_CTL_DEL => drop(map.remove(&fd)),
         _ => return Err(EINVAL),
     }
+    sched::rouse(wake_bit(&set));
     Ok(0)
 }
 
 pub fn epoll_pwait(epfd: u64, events: u64, max: u64, wait: Wait) -> Result<u64> {
-    let map = interests(epfd)?;
-    let mut map = map.borrow_mut();
+    let set = interests(epfd)?;
+    sched::waits_on(wake_bit(&set));
+    let mut map = set.borrow_mut();
     // EFAULT before any interest is marked reported.
     mm::bytes_mut(events, max as usize * EVENT_SIZE)?;
     map.retain(|_, i| i.file.strong_count() > 0); // closed for good

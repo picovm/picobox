@@ -339,11 +339,21 @@ all wait in `poll::found_or_wait`, with a mask as `rt_sigsuspend`
 (`processes.md`). Epoll's `EPOLLET` entries report what
 became ready since their last look, or all that is ready if an event
 came since: for a host socket, an edge the VMM saw on it (`network.md`);
-for any other file, any change a thread may wait on (`sched::wake`). On Linux each new event is an edge, even on a file
-already ready (mio's waker writes an eventfd it never reads, and tokio
-programs slept through it to their timeouts), so an eventfd, and a
-pipe's or an in-guest socket's read side, is waited on even while
-readable; this reports more edges than Linux, never fewer.
+for any other file, any change a thread may wait on (`sched::wake`). On
+Linux each new event is an edge, even on a file already ready (mio's
+waker writes an eventfd it never reads, and tokio programs slept
+through it to their timeouts), so an eventfd, and a pipe's or an
+in-guest socket's read side, is waited on even while readable; this
+reports more edges than Linux, never fewer. (A write side is waited on
+only while it isn't writable, less than `PIPE_BUF` free: on Linux a
+read gives a writable pipe no edge; a Unix stream's, a known gap.) An
+epoll is itself waited on: its waiters name its bit (`poll::wake_bit`,
+by its set's address), and every `epoll_ctl` that changes the set
+wakes them (`sched::rouse`, the wake count left alone, so no `EPOLLET`
+entry takes it for an edge), so a thread blocked in `epoll_wait` looks
+again at a file another thread added, changed, or removed, and waits on
+what the set holds now, a host socket's channel too (tokio registers a
+connection from a worker while its driver waits).
 
 `EPOLLONESHOT` entries report once (Chromium fails without them). An
 entry holds its file weakly: once the file is closed for good it is

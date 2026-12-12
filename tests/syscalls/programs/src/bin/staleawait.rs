@@ -2,9 +2,9 @@
 //! whether the syscall runs again or ends. Between two markers
 //! (getppid), a thread's three waits:
 //! - an epoll_wait on pipes A and C, blocked on before the first marker;
-//!   A is taken out of the set (EPOLL_CTL_DEL) and written, which in the
-//!   VM wakes the wait (its try found A not ready), so it runs again and
-//!   blocks on C; A written again must not wake it; C's write ends it;
+//!   A is taken out of the set (EPOLL_CTL_DEL), which wakes the wait, and
+//!   written, so it runs again and blocks on C; A written again must not
+//!   wake it (its first try found A not ready); C's write ends it;
 //! - a poll of E (empty) and C (which has a byte): it returns at once;
 //! - a poll of F: it blocks; E's write must not wake it; F's ends it.
 //!

@@ -94,9 +94,15 @@ pub fn wake_all() {
 /// them look again (those that said nothing of what they wait on wait on
 /// every key: `syscall_done`).
 pub fn wake(bits: u64) {
-    let tasks = TASKS.get();
-    tasks.wakes += 1;
-    for t in tasks.threads.iter_mut().filter(|t| t.wake_mask & bits != 0) {
+    TASKS.get().wakes += 1;
+    rouse(bits);
+}
+
+/// The blocked threads waiting on one of `bits` look again, the wake
+/// count left alone: nothing they may report changed (an epoll's set,
+/// whose new entries report anyway), so EPOLLET entries see no edge.
+pub fn rouse(bits: u64) {
+    for t in TASKS.get().threads.iter_mut().filter(|t| t.wake_mask & bits != 0) {
         if let Run::Blocked { woken, .. } = &mut t.run {
             *woken = true;
         }
