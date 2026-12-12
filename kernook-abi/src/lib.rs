@@ -361,7 +361,7 @@ impl Hypercall<'_> {
     /// The time rule, its one place: whether its response may bring input
     /// from outside (stdin, the network), the only responses that may
     /// carry the host's time, -errno or not (a live host gives an -errno
-    /// none: respond.rs). `Response::to` keeps a time by it, and `check`
+    /// none: respond.rs). `Response::to` keeps a time by it, and `check_response`
     /// tests one.
     pub fn brings_input(&self) -> bool {
         matches!(self, ReadStdin { .. } | Recv { .. } | Accept { .. } | Wait { .. })

@@ -269,7 +269,7 @@ the connection dropped (its peer reads the end). The listener's readiness is its
 channel's POLLIN (the host's poll of a listening socket), its EPOLLET
 events the queue's count and the channel's edges, and its close the
 channel's CLOSE, which closes the host's socket. An accept's
-response is an input as a RECV's, recorded in the journal (the VMM checks it names the channel asked for: `check`), so a session with
+response is an input as a RECV's, recorded in the journal (the VMM checks it names the channel asked for: `check_response`), so a session with
 incoming connections replays. A branch's copy has lost the host's
 listener (the host's `ECONNRESET` at its next accept, which then waits
 or is `EAGAIN`): the copy's listener goes on in the guest alone. A

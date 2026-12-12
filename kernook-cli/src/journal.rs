@@ -18,7 +18,7 @@
 use crate::Run;
 use crate::respond::Source;
 use kernook_abi::*;
-use kernook_vmm::{Host, Then, check};
+use kernook_vmm::{Host, Then, check_response};
 use std::error::Error;
 use std::fs;
 use std::io::{self, Write};
@@ -399,7 +399,7 @@ impl<H: Source> Host for Replay<'_, H> {
 
     /// From the journal, if it responds to this call (its op and channel, in
     /// the response's head): the VM's sockets are never used (the outside
-    /// world isn't there); one that doesn't fit the call (`check`) is a
+    /// world isn't there); one that doesn't fit the call (`check_response`) is a
     /// corrupted journal's, or a diverged run's.
     fn respond(&mut self, call: Hypercall, data: &mut [u8]) -> io::Result<(Response, usize, Then)> {
         if self.records.is_empty() {
@@ -418,7 +418,8 @@ impl<H: Source> Host for Replay<'_, H> {
         }
         let recorded = &bytes[RESPONSE_HEAD..];
         let at = self.at;
-        check(&call, &got, recorded.len()).map_err(|e| diverged(&format!("position {at}: {e}")))?;
+        check_response(&call, &got, recorded.len())
+            .map_err(|e| diverged(&format!("position {at}: {e}")))?;
         self.at += 1;
         let to = data.get_mut(..recorded.len()).ok_or_else(|| diverged("a smaller buffer"))?;
         to.copy_from_slice(recorded);

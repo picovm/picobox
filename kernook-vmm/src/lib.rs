@@ -29,7 +29,7 @@ use std::{ptr, slice};
 // What the guest may ask is a `Hypercall`, which only abi's
 // `Hypercall::decode` makes; this section checks what needs the VM's
 // facts, and never acts: the port write's length (`request_len`), each
-// response against its call before the guest sees it (`check`), RELEASE's
+// response against its call before the guest sees it (`check_response`), RELEASE's
 // pages within RAM (`runs`); the MSRs the guest may touch are abi's
 // `GUEST_MSRS`, which the x86 section's `msr_filter` installs. (A guest's
 // addresses are not checked: they go to the host's sockets as they are,
@@ -55,7 +55,7 @@ fn request_len(port: &[u8]) -> Result<usize, String> {
 /// The host and its journals are trusted: one that doesn't fit is our
 /// side's error (a corrupted journal, a bug), which ends the run loudly
 /// before the guest sees it.
-pub fn check(call: &Hypercall, response: &Response, len: usize) -> Result<(), String> {
+pub fn check_response(call: &Hypercall, response: &Response, len: usize) -> Result<(), String> {
     let result = response.result;
     let fits = match *call {
         Hypercall::ReadStdin { most } | Hypercall::Recv { most, .. } => result <= most as i64,
@@ -98,7 +98,7 @@ pub trait Host {
     /// RELEASE, and the end): a live host's (the cli crate's `respond`),
     /// or a replay's from its journal. The response's data goes in
     /// `data`; returns its head (`Response::to`'s), the data's length, and
-    /// whether the VM stops after it. The VMM checks it (`check`) and
+    /// whether the VM stops after it. The VMM checks it (`check_response`) and
     /// writes it.
     fn respond(&mut self, call: Hypercall, data: &mut [u8]) -> io::Result<(Response, usize, Then)>;
     /// Whether RELEASE's pages go at once (`release`), not lazily: after a
@@ -226,7 +226,7 @@ impl Vm {
 
 /// The guest's hypercall, `port` its port write (the request's length),
 /// on its `memory` (`ram` of it RAM): responded to (None), or the VM's end
-/// (a refused request among them; a response `check` refuses is the
+/// (a refused request among them; a response `check_response` refuses is the
 /// host's `Err`). A function of the memory alone, so fuzz/ drives one
 /// with no KVM.
 pub fn hypercall(
@@ -259,7 +259,7 @@ pub fn hypercall(
         _ => {
             let (response, len, then) =
                 host.respond(call, &mut shared.response[RESPONSE_HEAD..])?;
-            check(&call, &response, len)?; // the host's fault, not the guest's
+            check_response(&call, &response, len)?; // the host's fault, not the guest's
             (response, then)
         }
     };
@@ -818,14 +818,15 @@ mod tests {
     /// A response is handed to the guest only if it fits its call: a
     /// read's count at most what it asked, an accept's channel the one it
     /// named, a WAIT's data a word a pair, and the host's time only on a
-    /// call that brings input; any other is the host's error (`check`).
+    /// call that brings input; any other is the host's error (`check_response`).
     #[test]
     fn a_response_must_fit_its_call() {
         let [listener, into] = [4, 5].map(|n| Channel::new(n).unwrap());
         let pairs = [[0; 8]; 2];
         let fits = |call: Hypercall, result, time, len| {
-            check(&call, &Response::to(&call, result, 0), len).is_ok()
-                && check(&call, &Response { time, ..Response::to(&call, result, 0) }, len).is_ok()
+            check_response(&call, &Response::to(&call, result, 0), len).is_ok()
+                && check_response(&call, &Response { time, ..Response::to(&call, result, 0) }, len)
+                    .is_ok()
         };
         let recv = Hypercall::Recv { channel: listener, most: 10, peek: false };
         assert!(fits(recv, 10, 1, 10) && !fits(recv, 11, 1, 11));

@@ -5,12 +5,12 @@
 //! Whatever comes, the VMM never panics and writes nothing of guest memory
 //! but the response area; a request `decode` refuses (the guest breaking
 //! the contract) ends the VM `Exit::Refused`; and a response that doesn't
-//! fit its call (`check`: a corrupted journal, a bug of ours) is the
+//! fit its call (`check_response`: a corrupted journal, a bug of ours) is the
 //! host's error, never handed to the guest.
 #![no_main]
 
 use kernook_abi::*;
-use kernook_vmm::{Exit, Host, Mmap, Ran, Then, check, hypercall};
+use kernook_vmm::{Exit, Host, Mmap, Ran, Then, check_response, hypercall};
 use std::io;
 use std::mem::offset_of;
 
@@ -85,14 +85,14 @@ libfuzzer_sys::fuzz_target!(|bytes: &[u8]| {
             (Hypercall::WriteOutput { .. } | Hypercall::Release { .. }, Ok(None)) => {}
             (call, ran) => {
                 let (head, len) = host.given.expect("the host was asked");
-                let fits = check(&call, &head, len).is_ok();
+                let fits = check_response(&call, &head, len).is_ok();
                 assert_eq!(ran.is_ok(), fits, "a response the guest got, or one refused, wrongly");
                 let Ok(ran) = ran else { return };
                 assert!(matches!(ran, None | Some(Ran::Stopped)), "{ran:?}");
                 // SAFETY: a Response is integers alone.
                 let written: Response = unsafe { read_head(&memory[response.clone()]) };
                 assert_eq!(written, head, "the response's head as the host gave it");
-                // What the guest was handed, judged apart from `check`: a
+                // What the guest was handed, judged apart from `check_response`: a
                 // read's count within what it asked, an accept's the channel
                 // it named, a WAIT's words one a pair, time only on input.
                 let handed = match call {

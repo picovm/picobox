@@ -12,7 +12,7 @@ counted with the VMM. Its code:
 
 | File | Its job |
 |---|---|
-| `kernook-vmm/src/lib.rs` | in this order: the Policy section (the port write's length, `request_len`; each response against its call, `check`; RELEASE's range check, `runs`; the MSRs the guest may touch are abi's `GUEST_MSRS`, which the x86 section's `msr_filter` installs), which checks what needs the VM's facts and never acts: with abi's `decode`, what a security review reads; the `Host` and `Vm`'s run loop, which hands the guest's calls to it (output to its `output`, the rest to its `respond`), with `hypercall` and `release`; the lifecycle (`save`, `freeze`, the `Frozen` a branch or snapshot copies, `Frozen::resume`); memory (guest RAM and the image, `Mmap` and `Image`, and the KVM VM's slots, `kvm_vm`); x86 and KVM (the CPUID, `PINNED`; the boot page tables, `boot_page_tables`; the vCPU in 64-bit mode, `create_vcpu`, and its state for a branch; `msr_filter`); last, the host's debug hooks, which return on a probe or a signal for the host to look (`signal_mask`, `probe`, `regs`) |
+| `kernook-vmm/src/lib.rs` | in this order: the Policy section (the port write's length, `request_len`; each response against its call, `check_response`; RELEASE's range check, `runs`; the MSRs the guest may touch are abi's `GUEST_MSRS`, which the x86 section's `msr_filter` installs), which checks what needs the VM's facts and never acts: with abi's `decode`, what a security review reads; the `Host` and `Vm`'s run loop, which hands the guest's calls to it (output to its `output`, the rest to its `respond`), with `hypercall` and `release`; the lifecycle (`save`, `freeze`, the `Frozen` a branch or snapshot copies, `Frozen::resume`); memory (guest RAM and the image, `Mmap` and `Image`, and the KVM VM's slots, `kvm_vm`); x86 and KVM (the CPUID, `PINNED`; the boot page tables, `boot_page_tables`; the vCPU in 64-bit mode, `create_vcpu`, and its state for a branch; `msr_filter`); last, the host's debug hooks, which return on a probe or a signal for the host to look (`signal_mask`, `probe`, `regs`) |
 | `kernook-cli/src/respond.rs` | `Live`, a live host: a `Source`'s output and stdin (`output`, `stdin`, `stdin_fd`, `now`), the VM's sockets, and the give-back policy, responding to a read of stdin itself and the rest by `Net` (a WAIT cut short by the policy); and `Net`: the guest's dialed channels as host sockets, each call on one passed to its socket, and WAIT's poll of them, of their edges, and of stdin's fd, polled again for the time left after a signal (a branch's copy starts with none) |
 | `kernook-abi` | what both sides share, in five sections, in this order: the calls (the port; the op numbers and `OP_NAMES`, made together from one list by `operations!`; WAIT's constants, `MAX_SEND` and `MAX_RECV`, the fixed channels and `WAIT_ROOM`; the call area, `Shared`; `Channel`, `Protocol`, `Stream`, `How`; and `Hypercall`, with `encode`, `decode`, and `brings_input`, the time rule), the request and response heads (`Request`, `Response` and the live host's constructor `Response::to`, `read_head`, `write_head`), internet addresses as sockaddrs (`inet_addr`, `sockaddr`), the memory layout (the first 2 MiB's table, `FRAME_LISTS` and its parts, the page tables' entry bits), and the boot block with the state the kernel starts in (the CPU state both set up: segment selectors, XCR0, the syscall MSRs and `GUEST_MSRS`, all the guest may touch; the release programs see) |
 
@@ -268,10 +268,10 @@ Refused, `release`'s `madvise` of `runs`' pages, and the x86 section's
 `Exit::Refused` is the guest's breach of the contract; the host's own
 failures are `Err`, apart from it. A response the guest can't be handed
 is the host's: `hypercall` checks each `Host`'s response against its call
-(`check`: a read's count at most what it asked, an ACCEPT's channel the
+(`check_response`: a read's count at most what it asked, an ACCEPT's channel the
 one it named, a WAIT's data a word for each pair, the host's time only
 where `brings_input` says) before it writes the response head, and one
-that fails is an `Err`, never Refused; a replay calls `check` itself, so
+that fails is an `Err`, never Refused; a replay calls `check_response` itself, so
 its error names the journal's position. With nothing to copy, the
 request is read where it lies, decoded once, and the response written in
 its own area. The MSR filter (`msr_filter`: `KVM_X86_SET_MSR_FILTER`, default
@@ -313,7 +313,7 @@ MADV_FREE is lazy), with no host's cost a request.
 crate responds with a response of the bytes' choosing, of any size and
 content, and now and then a stop; whatever comes, `hypercall` never
 panics and writes nothing of guest memory but the response area, every
-request `decode` refuses is Refused, and every response `check` refuses
+request `decode` refuses is Refused, and every response `check_response` refuses
 is an `Err`, never handed to the guest.
 `calls` makes bytes all a guest hands the
 VMM and a live host but the exit's kind, with no KVM (`kernook-cli/tests/fuzz`,
@@ -372,7 +372,7 @@ a `stdin_fd`), with the time from `Source::now` (the host's clock unless
 the source says otherwise: tests say none); the rest from its `Net`,
 the VM's sockets, with the host's clock. A journal wrapping a live host
 records each response, its head and then its data (`Record`), and a replay gives the recorded one in its place
-(`Replay`: the recorded op and channel must be the call's, and the response pass `check`),
+(`Replay`: the recorded op and channel must be the call's, and the response pass `check_response`),
 with no sockets; so only the journals know of journals, and only a live
 host holds sockets (a branch's copy drops the original's: `env.rs`'s
 `disown`). A `Host` can
