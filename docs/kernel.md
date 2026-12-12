@@ -3,18 +3,35 @@
 `crates/kernel` is a small Linux-compatible kernel, `no_std` Rust, that
 runs unmodified Linux programs: it implements the syscalls real programs
 use, as they use them, and nothing else. It trusts the program (it is not
-the boundary: see `vmm.md`), which keeps it simple. Its parts, a source
-file or directory and a document each: `memory.md` (`mm.rs` and `mm/`),
-`processes.md` (`proc.rs` and `proc/`), `files.md` (`fs.rs` and `fs/`),
-`time.md` (`time.rs`), `network.md` (`net.rs`); here, how syscalls are
-answered (`main.rs`, `sys.rs`), how they reach the program's memory
-(`user.rs`) and the VMM (`host.rs`), and how a program is started
-(`proc/exec.rs`). `main.rs` names the parts inside the directories
-crate-wide by their short names (`fd`, `file`, `poll`, `frame`, `cred`, `exec`, `signal`).
-`arch/` holds the CPU's own code: `arch/mod.rs` sets up the GDT, TSS,
-and IDT with Linux's selectors, `syscall`, and the FPU and AVX state
-programs may use; `arch/trap.rs` the entry points (`processes.md`);
-`arch/paging.rs` the page tables (`memory.md`).
+the boundary: see `vmm.md`), which keeps it simple. Its files, in
+`crates/kernel/src`, each with its job and the document that explains it:
+
+| File | Job | Document |
+|---|---|---|
+| `main.rs` | `kmain`, and the syscall dispatch: a table of contents, each group naming its file | here |
+| `user.rs` | the program's memory as syscalls read and write it | here |
+| `host.rs` | the VMM as the kernel reaches it: requests, output, stdin, the end, the log | here, `vmm.md` |
+| `sys.rs` | syscalls with fixed answers (`uname`, `prlimit64`, `prctl`, ...) | here |
+| `proc.rs` | threads and processes, the scheduler, blocking, clone, exit, wait, futexes | `processes.md` |
+| `proc/exec.rs` | starting a program: its ELF file and first stack | here |
+| `proc/signal.rs` | signals and interval timers | `processes.md` |
+| `proc/cred.rs` | user and group ids | `processes.md` |
+| `mm.rs` | a process's address space: VMAs, `mmap`, page faults, `brk` | `memory.md` |
+| `mm/frame.rs` | physical frames and the kernel heap | `memory.md` |
+| `fs.rs` | the file tree over the image, and path lookup | `files.md` |
+| `fs/file.rs` | open files and the file syscalls | `files.md` |
+| `fs/fd.rs` | a process's fd table and working directory, `ioctl`, `fcntl` | `files.md` |
+| `fs/pipe.rs` | pipes and socketpairs | `files.md` |
+| `fs/poll.rs` | `poll`, `select`, `epoll`, `eventfd` | `files.md` |
+| `net.rs` | sockets: internet ones through the VMM, loopback and Unix ones inside | `network.md` |
+| `net/msg.rs` | `sendmsg`, `recvmsg`, and control messages | `network.md` |
+| `time.rs` | virtual clocks, and the random source | `time.md` |
+| `arch/mod.rs` | the CPU's setup: GDT, TSS, IDT with Linux's selectors, `syscall`, FPU and AVX state | here |
+| `arch/trap.rs` | entering and leaving the kernel: syscalls, faults, the saved registers | `processes.md` |
+| `arch/paging.rs` | page tables | `memory.md` |
+
+`main.rs` names the parts inside the directories crate-wide by their short
+names (`fd`, `file`, `poll`, `frame`, `cred`, `exec`, `signal`).
 
 ## Syscalls (`main.rs`, `sys.rs`, `user.rs`, `host.rs`)
 
