@@ -12,16 +12,16 @@ use std::vec;
 use std::vec::Vec;
 
 /// An inode of an image: its layer (the oldest is 0) and its index there.
-pub type At = (usize, u32);
+pub type LayerIno = (usize, u32);
 
 /// A name in a directory of several layers: its inode in the newest layer
 /// that has it, the inode whose metadata shows (an older layer's if that
 /// one is only implied), and, for a directory, its inode in each layer
 /// whose entries under it show, newest first (`merge` reads them).
 pub struct Merged {
-    pub at: At,
-    pub shown: At,
-    pub sources: Vec<At>,
+    pub at: LayerIno,
+    pub shown: LayerIno,
+    pub sources: Vec<LayerIno>,
     /// `at`'s mode, flags and all.
     mode: u32,
     /// Older layers' entries under it don't show (an opaque directory).
@@ -30,17 +30,17 @@ pub struct Merged {
     closed: bool,
 }
 
-fn inode<'a>(layers: &[Meta<'a>], (layer, ino): At) -> &'a Inode {
+fn inode<'a>(layers: &[Meta<'a>], (layer, ino): LayerIno) -> &'a Inode {
     &layers[layer].inodes[ino as usize]
 }
 
 /// The mode of inode `at`, flags and all.
-fn mode(layers: &[Meta], at: At) -> u32 {
+fn mode(layers: &[Meta], at: LayerIno) -> u32 {
     layers[at.0].perm(inode(layers, at)).mode
 }
 
 impl Merged {
-    fn new(at: At, mode: u32) -> Self {
+    fn new(at: LayerIno, mode: u32) -> Self {
         let dir = mode & S_IFMT == S_IFDIR;
         let sources = if dir { vec![at] } else { Vec::new() };
         Merged { at, shown: at, sources, mode, opaque: mode & OPAQUE != 0, closed: !dir }
@@ -62,7 +62,7 @@ impl Merged {
     /// The same name in an older layer: under a directory, its entries show
     /// too, unless one above hid them, and it gives an implied directory
     /// its metadata.
-    fn under(&mut self, at: At, mode: u32) {
+    fn under(&mut self, at: LayerIno, mode: u32) {
         if self.closed || mode & S_IFMT != S_IFDIR {
             self.closed = true;
             return;
@@ -102,8 +102,12 @@ pub fn root(layers: &[Meta]) -> Merged {
 /// it in the layers below, and a directory's entries are those of every
 /// layer down to one that hides what is below it. `each` gets them in
 /// order of name.
-pub fn merge<'a>(layers: &[Meta<'a>], sources: &[At], mut each: impl FnMut(&'a [u8], Merged)) {
-    let dirents = |(layer, dir): At| {
+pub fn merge<'a>(
+    layers: &[Meta<'a>],
+    sources: &[LayerIno],
+    mut each: impl FnMut(&'a [u8], Merged),
+) {
+    let dirents = |(layer, dir): LayerIno| {
         let meta = layers[layer];
         let dirents = meta.children(&meta.inodes[dir as usize]).iter();
         dirents.map(move |e| {

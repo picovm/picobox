@@ -228,7 +228,8 @@ mod tests {
     use picobox_abi::HUGE_PAGE_SIZE;
     use picobox_image::meta::{Dirent, Inode, Meta, MetaBuilder, ROOT, key};
     use picobox_image::{
-        At, IMPLIED, Merged, OPAQUE, S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, layer_meta, merge, root,
+        IMPLIED, LayerIno, Merged, OPAQUE, S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, layer_meta, merge,
+        root,
     };
     use std::collections::HashMap;
 
@@ -362,8 +363,8 @@ mod tests {
     /// back, and how many names each file has there.
     #[derive(Default)]
     struct Seen {
-        inode_of: HashMap<At, u32>,
-        at_of: HashMap<u32, At>,
+        inode_of: HashMap<LayerIno, u32>,
+        at_of: HashMap<u32, LayerIno>,
         names: HashMap<u32, u32>,
     }
 
@@ -390,7 +391,7 @@ mod tests {
         }
 
         /// The inode `at` in its layer.
-        fn inode(&self, (layer, ino): At) -> Inode {
+        fn inode(&self, (layer, ino): LayerIno) -> Inode {
             self.layer(layer).inodes[ino as usize]
         }
 
