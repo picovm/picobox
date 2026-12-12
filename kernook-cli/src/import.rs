@@ -932,6 +932,14 @@ mod tests {
         );
         let version = format!("Linux version {UTS_RELEASE} {UTS_VERSION}\n");
         assert_eq!(bare.data(&["proc", "version"]), version.as_bytes());
+        // uname's canned answer says the same: six fields of 65 bytes, each
+        // its text and NULs (the kernel's `pseudo::UNAME`).
+        let fields = ["Linux", "kernook", UTS_RELEASE, UTS_VERSION, "x86_64", "(none)"];
+        let mut uname = vec![0; 6 * 65];
+        for (slot, text) in uname.chunks_mut(65).zip(fields) {
+            slot[..text.len()].copy_from_slice(text.as_bytes());
+        }
+        assert_eq!(uname, include_bytes!("../../kernook-kernel/data/uname.bin"));
         assert_eq!(bare.names(&["proc", "self"]), ["mountinfo", "mounts"]);
         assert_eq!(bare.data(&["proc", "mounts"]), b"self/mounts");
         let at = bare.lookup(&["dev", "null"]).at;

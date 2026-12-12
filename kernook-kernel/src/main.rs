@@ -6,27 +6,25 @@
 //! command and its environment.
 //!
 //! Sections, in order:
-//! - What the files share: `Global`, `Late`, `Result`, `BLOCK`, `copy_front`, the
-//!   log macros.
+//! - What the files share: `phys`, `Global`, `Late`, `copy_front`, `Result`,
+//!   `BLOCK`, `would_block`, and the macros `log!`, `missing!`, and
+//!   `unsupported!`.
 //! - Boot and the syscalls: `kmain`, and the syscall table by subsystem.
-//! - The system: `uname` and `sysinfo`'s answers.
 
 #![no_std]
 #![feature(default_field_values)] // a state static's fields say their start
 #![no_main]
-#![allow(non_upper_case_globals)]
 // linux-raw-sys names, e.g. __NR_read
+#![allow(non_upper_case_globals)]
 // Each unsafe operation in its own block, each block with a `// SAFETY:`
 // comment saying what it relies on (docs/kernel.md, "unsafe").
 #![deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)]
 
 extern crate alloc;
 
-use core::mem::offset_of;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::ptrace::PTRACE_TRACEME;
-use linux_raw_sys::system::{__NEW_UTS_LEN, new_utsname, sysinfo};
 
 mod arch;
 mod exec;
@@ -228,14 +226,14 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
     const CWD: u64 = AT_FDCWD as u64;
     // x86-64's older calls sit beside the ones that replaced them.
     match nr {
-        // The machine and time: sched.rs's clocks, and the system's answers below
+        // The machine and time: sched.rs's clocks, and pseudo.rs's answers about the system
         __NR_clock_gettime => sched::clock_gettime(a0, a1),
         __NR_gettimeofday => sched::gettimeofday(a0),
         __NR_time => sched::time(a0),
         __NR_clock_getres => sched::clock_getres(a1),
         __NR_getrandom => pseudo::getrandom(a0, a1, a2),
-        __NR_uname => uname(a0),
-        __NR_sysinfo => sysinfo(a0),
+        __NR_uname => pseudo::uname(a0),
+        __NR_sysinfo => pseudo::sysinfo(a0),
 
         // Memory: mm.rs
         __NR_brk => mm::brk(a0),
@@ -457,32 +455,4 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         // Programs often try one and fall back.
         nr => Err(unsupported!(ENOSYS, "syscall {nr}")),
     }
-}
-
-// ## The system
-
-/// The system, as programs ask about it.
-fn uname(buf: u64) -> Result<u64> {
-    let fields = ["Linux", "kernook", UTS_RELEASE, UTS_VERSION, "x86_64", "(none)"];
-    let out = user::bytes_mut(buf, size_of::<new_utsname>())?;
-    out.fill(0);
-    for (field, f) in out.chunks_mut(__NEW_UTS_LEN as usize + 1).zip(fields) {
-        field[..f.len()].copy_from_slice(f.as_bytes());
-    }
-    Ok(0)
-}
-
-/// Uptime, total and free RAM (bytes), and one process: what programs size
-/// caches and worker pools by.
-fn sysinfo(info: u64) -> Result<u64> {
-    // Zeros, then the fields, as Linux's memset: a struct's own padding is
-    // unspecified, so none is copied out.
-    user::bytes_mut(info, size_of::<sysinfo>())?.fill(0);
-    let at = |offset: usize| info + offset as u64;
-    user::write_struct(at(offset_of!(sysinfo, uptime)), &(sched::read_clock() / sched::SEC))?;
-    user::write_struct(at(offset_of!(sysinfo, totalram)), &frame::ram())?;
-    user::write_struct(at(offset_of!(sysinfo, freeram)), &frame::free_bytes())?;
-    user::write_struct(at(offset_of!(sysinfo, procs)), &1u16)?;
-    user::write_struct(at(offset_of!(sysinfo, mem_unit)), &1u32)?;
-    Ok(0)
 }

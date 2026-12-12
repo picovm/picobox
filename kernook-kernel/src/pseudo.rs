@@ -1,14 +1,17 @@
-//! The kernel's files with no storage behind them, Linux's pseudo file
-//! systems: the devices, and the random generator, which /dev/urandom,
-//! getrandom and a new program's random bytes share; then /proc.
+//! The kernel's own answers, with no storage behind them: the devices;
+//! the random generator, which /dev/urandom, getrandom and a new program's
+//! random bytes share; /proc; and the system, as `uname` and `sysinfo`
+//! give it. The devices and /proc are Linux's pseudo file systems.
 
 use crate::file::{OpenFileRef, Target, as_inode};
 use crate::fs::{self, Body, Dir, InodeRef, Pages, new_inode};
-use crate::{Global, Late, Result, fd, mm, process, user};
+use crate::{Global, Late, Result, fd, frame, mm, process, sched, user};
+use core::mem::offset_of;
 use kernook_image::tree::Tree;
 use kernook_image::{DEV_NULL, DEV_RANDOM, DEV_URANDOM, DEV_ZERO};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
+use linux_raw_sys::system::{new_utsname, sysinfo};
 
 // ## Devices
 
@@ -278,4 +281,37 @@ fn fd_link(file: &OpenFileRef) -> InodeRef {
         _ => nameless("anon_inode"),
     };
     new_inode(S_IFLNK | 0o777, Body::Symlink(target.into()))
+}
+
+// ## The system
+
+/// The system, as uname gives it: x86-64's struct new_utsname, six fields
+/// of 65 bytes, each its text and NULs: sysname, nodename, release, and
+/// version (the abi's `UTS_RELEASE` and `UTS_VERSION`, which /proc/version
+/// repeats), machine, domainname. Made, in kernook-kernel/data, by
+///
+/// ```sh
+/// perl -e 'print pack "a65 a65 a65 a65 a65 a65",
+///     "Linux", "kernook", "6.8.0", "#1 SMP", "x86_64", "(none)"' > uname.bin
+/// ```
+const UNAME: &[u8; size_of::<new_utsname>()] = include_bytes!("../data/uname.bin");
+
+pub fn uname(buf: u64) -> Result<u64> {
+    user::write_struct(buf, UNAME)?;
+    Ok(0)
+}
+
+/// Uptime, total and free RAM (bytes), and one process: what programs size
+/// caches and worker pools by.
+pub fn sysinfo(info: u64) -> Result<u64> {
+    // Zeros, then the fields, as Linux's memset: a struct's own padding is
+    // unspecified, so none is copied out.
+    user::bytes_mut(info, size_of::<sysinfo>())?.fill(0);
+    let at = |offset: usize| info + offset as u64;
+    user::write_struct(at(offset_of!(sysinfo, uptime)), &(sched::read_clock() / sched::SEC))?;
+    user::write_struct(at(offset_of!(sysinfo, totalram)), &frame::ram())?;
+    user::write_struct(at(offset_of!(sysinfo, freeram)), &frame::free_bytes())?;
+    user::write_struct(at(offset_of!(sysinfo, procs)), &1u16)?;
+    user::write_struct(at(offset_of!(sysinfo, mem_unit)), &1u32)?;
+    Ok(0)
 }

@@ -8,7 +8,7 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 
 | File | Job | Document |
 |---|---|---|
-| `main.rs` | `kmain`, and the syscall dispatch: a table of contents by subsystem (the machine and time, memory, processes, files, the network, as below), each group naming its files; the system's answers (`uname`, `sysinfo`; the release strings are the abi's, `UTS_RELEASE` and `UTS_VERSION`); what the files share (`Global`, `Late`, `Result`, `BLOCK`, `log!`, `copy_front`) | here |
+| `main.rs` | `kmain`, and the syscall dispatch: a table of contents by subsystem (the machine and time, memory, processes, files, the network, as below), each group naming its files; what the files share (`phys`, `Global`, `Late`, `copy_front`, `Result`, `BLOCK`, `would_block`, `log!`, `missing!`, `unsupported!`) | here |
 | **The machine** | depends on nothing above it but `main.rs`'s shared items, but where the CPU enters the kernel and where it reads the program's memory (below) | |
 | `arch.rs` | the x86-64 CPU: its setup (GDT, TSS, IDT with Linux's selectors, `syscall`, FPU and AVX state), and entering and leaving the kernel (syscalls, faults, the saved registers) | here, `processes.md` |
 | `paging.rs` | page tables | `memory.md` |
@@ -24,7 +24,7 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 | `signal.rs` | signals | `processes.md` |
 | **Files** | depends on processes (whose fds and cwd), memory (the program's buffers), and the machine | |
 | `fs.rs` | the file tree over the image, and path lookup | `files.md` |
-| `pseudo.rs` | the files with no storage behind them (Linux's pseudo file systems): devices, and the random generator behind /dev/urandom, getrandom, and AT_RANDOM (Linux's random.c), `/dev`'s (named by our layer over the image's); then `/proc`'s, every name made by the kernel at its lookup (our layer has only /proc, /proc/self, and their constant files: cpuinfo, version, net/dev and net/route, filesystems, and the mount table) | `files.md` |
+| `pseudo.rs` | the kernel's own answers, with no storage behind them: the devices (`/dev`'s, named by our layer over the image's) and the random generator behind /dev/urandom, getrandom, and AT_RANDOM (Linux's random.c); `/proc`'s, every name made by the kernel at its lookup (our layer has only /proc, /proc/self, and their constant files: cpuinfo, version, net/dev and net/route, filesystems, and the mount table); and the system's, `uname` (canned bytes, `data/uname.bin`: the release strings are the abi's, `UTS_RELEASE` and `UTS_VERSION`) and `sysinfo` | `files.md` |
 | `file.rs` | files' syscalls: open files (open, read, write, seek, `getdents64`, `splice`), and a file itself, its names (`mkdir`, `link`, `rename`, ...) and metadata (`stat`, `chmod`, `statfs`, ...) | `files.md` |
 | `fd.rs` | a process's fd table and working directory, `ioctl`, `fcntl` | `files.md` |
 | `pipe.rs` | pipes, and the streams of sockets connected in the guest | `files.md` |
