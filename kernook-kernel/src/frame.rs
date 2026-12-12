@@ -49,9 +49,9 @@ struct Frames {
     /// RAM's size: where the image starts.
     ram: u64,
     /// The image's end, page-aligned.
-    end: u64,
+    image_end: u64,
     free: FreeLists,
-    /// How many hold each frame, less one, from `end` down (the image's,
+    /// How many hold each frame, less one, from `image_end` down (the image's,
     /// then programs' from RAM's top): a file's frame counts the file
     /// (`fs::Pages`) and each mapping. Less one, so that an image page,
     /// held by its file (or the image, once its file is copied: never
@@ -116,8 +116,8 @@ impl FreeLists {
 /// `inodes` dinodes; returns their table (`fs::Fs.inodes`), zeroed as the
 /// host left it: every slot `None`.
 pub fn init(ram: u64, image_len: u64, inodes: usize) -> &'static mut [crate::fs::Slot] {
-    let end = ram + image_len.next_multiple_of(PAGE);
-    let frames = (end / PAGE) as usize;
+    let image_end = ram + image_len.next_multiple_of(PAGE);
+    let frames = (image_end / PAGE) as usize;
     // SAFETY: of the three tables here: RAM from FRAME_LISTS on is the
     // kernel's alone (kernook-abi's layout), below `start`, which the
     // allocator never hands out; the three ranges are disjoint, aligned,
@@ -134,7 +134,7 @@ pub fn init(ram: u64, image_len: u64, inodes: usize) -> &'static mut [crate::fs:
     let table = list + (frames * size_of::<u64>()) as u64;
     let start = (table + inodes as u64 * INODE_SLOT_BYTES).next_multiple_of(PAGE);
     let free = FreeLists { slots, len: [0; 2], freed: 0 };
-    FRAMES.set(Frames { unused: start..ram, ram, end, free, extra_refs });
+    FRAMES.set(Frames { unused: start..ram, ram, image_end, free, extra_refs });
     // The large blocks' tables made before any address space copies the
     // top level: mapped later, they would be the boot tables' alone.
     paging::leaf_table(kernook_abi::BOOT_PAGE_TABLES.0, HEAP_VIRT);
@@ -239,8 +239,8 @@ pub fn put(frame: u64) {
 }
 
 fn extra_refs(frame: u64) -> &'static mut u32 {
-    let Frames { end, extra_refs, .. } = FRAMES.get();
-    &mut extra_refs[((*end - frame) / PAGE - 1) as usize]
+    let Frames { image_end, extra_refs, .. } = FRAMES.get();
+    &mut extra_refs[((*image_end - frame) / PAGE - 1) as usize]
 }
 
 /// RAM is all used, by programs or the kernel: the run ends, killed (137,
