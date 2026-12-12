@@ -18,7 +18,7 @@ use std::error::Error;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::mem;
-use std::net::UdpSocket;
+use std::net::{Ipv4Addr, UdpSocket};
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -92,6 +92,15 @@ pub enum Held {
     /// own, where it listens again on each of these channels at its port,
     /// as its original did (`listen_again`).
     Pending(Vec<(u32, u16)>),
+}
+
+impl Held {
+    /// `address`, held by `socket`, where `net`'s listeners are: the one
+    /// place an environment's address and what holds it are set.
+    pub(super) fn at(net: &mut Net, (address, socket): (Ipv4Addr, UdpSocket)) -> Held {
+        net.listen_at = Some(address);
+        Held::Address(socket)
+    }
 }
 
 impl Server {
@@ -664,8 +673,7 @@ fn listen_again(net: &mut Net, held: &mut Held) -> Vec<String> {
             return listeners.iter().map(|&(_, port)| unreachable(port, e.to_string())).collect();
         }
     };
-    *held = Held::Address(socket);
-    net.listen_at = Some(address);
+    *held = Held::at(net, (address, socket));
     let mut lost = Vec::new();
     for (channel, port) in listeners {
         if let Err(e) = net.listen(channel, port) {

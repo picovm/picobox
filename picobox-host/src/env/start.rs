@@ -45,14 +45,14 @@ const FIRST_FREE: Ipv4Addr = Ipv4Addr::new(127, 0, 81, 1);
 /// The port of an address's that holds it (a guest's listeners are TCP).
 const HOLDING_PORT: u16 = 65535;
 
-/// Where `addr` says the environment's listeners are, the address held.
-fn listen_at(addr: Addr) -> io::Result<(Option<Ipv4Addr>, Held)> {
-    let (address, socket) = match addr {
-        Addr::Free => free_address()?,
-        Addr::At(address) => hold_address(address)?,
-        Addr::Nowhere => return Ok((None, Held::Nothing)),
-    };
-    Ok((Some(address), Held::Address(socket)))
+/// Where `addr` says the environment's listeners are, if anywhere, and
+/// the socket holding that address (`Held::at`).
+fn listen_at(addr: Addr) -> io::Result<Option<(Ipv4Addr, UdpSocket)>> {
+    match addr {
+        Addr::Free => free_address().map(Some),
+        Addr::At(address) => hold_address(address).map(Some),
+        Addr::Nowhere => Ok(None),
+    }
 }
 
 /// `pbox run -d --publish`'s address held for one environment: in 127/8,
@@ -193,7 +193,8 @@ pub fn start(
     }
     let journal = opts.journal.map(absolute).transpose()?;
     // Held here, so a taken address fails before the fork; the child keeps it.
-    let (addr, held) = listen_at(opts.addr)?;
+    let place = listen_at(opts.addr)?;
+    let addr = place.as_ref().map(|&(address, _)| address);
     let us = opts.ends_with_us.then(process::id);
     // Opened here, so a starter gone before the fork's child looks is seen
     // (its pid then perhaps another's); the child inherits it.
@@ -212,8 +213,9 @@ pub fn start(
             opts.console.then(|| File::create(path.with_extension("console"))).transpose()?;
         let server = Server::new(listener, path.clone(), console, owner, reference.to_owned())?;
         let mut env = Live::new(server);
-        env.net.listen_at = addr;
-        env.source.held = held;
+        if let Some(place) = place {
+            env.source.held = Held::at(&mut env.net, place);
+        }
         let vm = crate::boot(image, &header.run, opts.console)?;
         Ok((vm, Recorder::new(env, out, &header, journal.clone())?))
     };
