@@ -28,7 +28,7 @@ its address: a waiter on an object another thread closed (its wait still
 live) would otherwise be woken by a new object the heap put in its place
 (`reused` in the syscalls tier), and which objects share a place depends
 on the heap's layout. If it blocks, `syscall_done` puts the thread in each key's
-list of 64, by a hash of the key (`Sched.waiters`), under a number for
+list of 256, by a hash of the key (`Sched.waiters`), under a number for
 this wait (`Thread.wait_id`). A change of the object wakes its key
 (`sched::wake`: a pipe or an eventfd written, a pipe read where a
 writer may lack room, a pipe's end closed, a socket ready, an epoll's
@@ -264,7 +264,7 @@ siginfo: `CLD_EXITED` and the exit code, or `CLD_KILLED` and the
 signal, of the child that exited last, kept on the parent process); any other sent signal's siginfo has `SI_USER` and no sender
 (`raise`'s too, where Linux has `SI_TKILL`). A signal sent to the
 process (kill, a child's SIGCHLD) is pending on one thread and marked
-as the process's (`Thread::shared`), and moves as Linux's shared queue
+as the process's (`ThreadSignals.shared`), and moves as Linux's shared queue
 would let another thread take it in two cases: at its thread's exit to
 one that doesn't block it (as `send` picks; else the first), and at an
 exec to the thread that goes on, so one outlives any thread (the dedicated-signal-thread pattern,
