@@ -200,18 +200,9 @@ calls brought).
 
 ## Design notes (decided, not built)
 
-**A host socket's readiness as a count, not a bit** (7c; the plan,
-built on a branch and held for a quiet-host wall time, is
-an earlier design). Each stream RECV's answer carries the
-bytes left in the host's socket, from TCP_INQ (set at dial, its count
-arriving with the recvmsg, no syscall more; a FIONREAD after each RECV
-cost curl +37% host syscalls), and each WAIT's for a readable channel
-its FIONREAD, the end one byte more as TCP_INQ counts the FIN. The
-kernel keeps the count per channel: a level poll of a socket known to
-have bytes asks the VMM nothing about reading, an EPOLLET entry reports
-when its channel had news, and one that left bytes waits for more than
-those by SO_RCVLOWAT (which Linux's poll honors for TCP). It replaces
-the EDGE bit and its per-channel host epoll.
+**Rejected: a host socket's readiness as a count** (7c): WAITs and
+host syscalls fell, wall time didn't; more history in
+an earlier design.
 
 **Considered, waiting on a measurement:** a ring pair between guest and
 VMM, as io_uring's (2026-11-12). A ring written
