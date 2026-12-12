@@ -2,9 +2,10 @@
 
 Guest physical memory is one pool of frames, RAM and then the image,
 which the kernel splits between its heap, programs, and files: the
-image's files start in their own frames, files' new pages are RAM's. Each
-process gets an address space whose pages arrive on first touch:
-zeroed, copied, or, for a file's pages, mapped in place. `fork` shares
+image's files start as its frames, never written, and files' copies and
+new pages are RAM's. Each process gets an address space whose pages
+arrive on first touch: zeroed, copied, or, for a file's pages, mapped in
+place. `fork` shares
 everything copy-on-write. Allocation is in a fixed order, so the same
 run gets the same addresses.
 
@@ -94,27 +95,31 @@ says why): 32 bits, as one page mapped 65,536 times wrapped a
 
 The image sits in physical memory right after RAM (`vmm.md`): its
 layers, then its index, one after another, the VM's own copy (the VMM
-maps each file private, so a page the guest only reads stays shared
-with other VMs in the host's page cache, and one it writes is copied by
-the host, for this VM and its branches alone). Its pages are frames
-like RAM's, in the same counts and free list: conversion gives every
-file pages of its own, so a file from the image is written in place, in
-its pages (`fs::Data`), and freed when the file is deleted or cut
-short. A frame's count is its holders less one (the file, each mapping),
-so an image page, its file's alone until a program maps it, needs no
-count written, at boot or when its node is made: the host gave every
-count zero. A file's pages past those, or a new file's, are RAM's
-(`fs::Node::frame`), so `-m` bounds programs and files together, as
-Docker's memory cgroup counts tmpfs and the page cache; when RAM is all
-used, a write is `ENOSPC`, where a program's page ends the run. No RAM
-is kept back for the steps after an `ENOSPC` (a pipe buffer, the
-kernel's heap), so one may end the run: no task has needed such a step.
-A freed image frame is reused as any freed frame, zeroed (the host
-copies it then); given back, the host drops its copy
-(`MADV_DONTNEED`: `MADV_FREE` takes only anonymous memory) and it reads
-as the image again. An image file keeps one node until its last name goes
+maps each file private, so its pages stay shared with other VMs in the
+host's page cache). The kernel never writes them (`files.md`'s I1):
+conversion gives every file pages of its own, which a file from the
+image is until its first change copies it whole into RAM's frames
+(`fs::Data`: a write, a write to a shared mapping, or a truncate, which
+copies only what it keeps, so `> file` copies nothing), and they are
+never freed, so the free list holds RAM's frames alone. They are counted
+as RAM's are, holders less one, the image one holder of each of its
+pages for good (its file's, until copied): so no count is written, at
+boot or when its node is made (the host gave every count zero). A write
+to one that is mapped copies the page (a private mapping's) or, in a
+shared mapping, copies its file up if it isn't yet and maps the copy's
+page; `frame::in_image` tells which. A file's copy, its pages
+past it, or a new file's, are RAM's (`fs::Node::frame`), so `-m` bounds
+programs and files together, as Docker's memory cgroup counts tmpfs and
+the page cache: what a run wrote counts, a file from the image whole
+once written, and a deleted one gives nothing back (see the measurements,
+Image files changed in place). When RAM is all used, a write is
+`ENOSPC` (also a write's or truncate's copy that doesn't fit), where a
+program's page ends the run (and a shared mapping's write fault that
+can't copy). No RAM is kept back for the steps after an `ENOSPC` (a pipe
+buffer, the kernel's heap), so one may end the run: no task has needed
+such a step. An image file keeps one node until its last name goes
 (`fs::NODES`, by inode): a name not looked up yet holds none, and a
-second node, a hard link's other name's, would free its pages twice.
+second node, a hard link's other name's, would be a second copy.
 
 A shell waiting for its first command holds about 2.5 MB of
 guest RAM: one 2 MiB page at the top, and the few 4 KiB pages of the
@@ -161,7 +166,9 @@ fault-around's beside it):
 
 - anonymous: a zeroed frame;
 - a shared file mapping's: the file's page, made then (zeroed) if the
-  file has none;
+  file has none, but a read's of a page in the image, which maps it
+  read-only, as a private mapping's read does (a write then copies the
+  file, and maps the copy's page);
 - a private file mapping's, read: the file's page, mapped read-only (a
   write copies it);
 - either, on a read: with it, those of the aligned 32 KiB around it that
@@ -172,8 +179,9 @@ fault-around's beside it):
   file).
 
 Truncating a file frees its frames past the end, but a mapped one stays,
-zeroed, so that its mappings see the file if it grows again; an image
-page past the end is just no longer the file's (a known difference from Linux).
+zeroed, so that its mappings see the file if it grows again; a file
+from the image, copied first, leaves the pages mapped before as they
+were (a known difference from Linux).
 
 `fork` shares every mapped page, read-only in both processes (but a
 shared mapping's, which stay writable), with one TLB flush, in one walk

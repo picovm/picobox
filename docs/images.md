@@ -71,7 +71,7 @@ index. The format (`crates/image/src/lib.rs`, which describes its bytes)
 is the contract between converter and kernel, which are one build, so it
 has no magic or version. Every file starts on a page boundary and has
 its pages to itself (zeros after it), so its pages map straight into
-programs and the guest writes the file in place (+3 to 6% of an image:
+programs (+3 to 6% of an image:
 python:3-slim 117 to 124 MiB, a SWE-bench image 2.79 to 2.86 GiB). A
 layer's tree is an index, in the image's index's format (below), with
 what only layers have: whiteouts (an inode of mode 0), and a

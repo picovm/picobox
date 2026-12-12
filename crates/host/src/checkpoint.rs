@@ -9,7 +9,8 @@
 //! and those pages' bytes, ended by `END`, an extent of no pages at an
 //! address no extent has, so that a client sees a stream cut short. The extents are the pages the guest has made its
 //! own: RAM's present ones but those all zeros (a restored VM's RAM starts
-//! zeroed), and the image's no longer the file's (written by the guest).
+//! zeroed), and the image's no longer the file's (none: the guest copies a
+//! file before it changes it, `files.md`'s I1).
 //! The image itself isn't in it: the target maps its own copy, by digest.
 //! No journal either: a restored environment's starts afresh, its base
 //! the checkpoint (`Header::base`). Nothing checks a checkpoint came from

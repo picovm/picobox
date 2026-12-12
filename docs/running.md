@@ -223,8 +223,8 @@ goes on after the ~1 ms a snapshot takes; a snapshot forks such a child
 for each (`keep`). The child finds the pages with `PAGEMAP_SCAN` (Linux
 6.7) over its own copy of guest memory, before it writes anything: pages
 present or swapped out, not the shared zero page, and not the image
-file's own (over the image, only those the guest wrote, which the host
-copied); of RAM's, those not all zeros (RAM is in 2 MiB host pages,
+file's own (over the image, none: the guest never writes it, `files.md`'s
+I1); of RAM's, those not all zeros (RAM is in 2 MiB host pages,
 mostly zeros at first). Restoring reads the stream eagerly into a fresh
 VM's memory (`checkpoint::read`; mapping the file instead would split
 RAM's 2 MiB pages into 4 KiB ones on the guest's writes), a

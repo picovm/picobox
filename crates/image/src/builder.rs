@@ -237,9 +237,8 @@ impl<W: Write + Seek> Builder<W> {
 }
 
 /// Zeros from `end` to the next page boundary, where a file starts: each
-/// file's pages are its own, so the kernel maps them in place and writes
-/// the file there (the rest of its last page is zeros, as a file's page
-/// past its end must be).
+/// file's pages are its own, so the kernel maps them in place (the rest of
+/// its last page is zeros, as a file's page past its end must be).
 fn pad(out: &mut impl Write, end: u64) -> io::Result<u64> {
     let to = end.next_multiple_of(PAGE);
     io::copy(&mut io::repeat(0).take(to - end), out)?;

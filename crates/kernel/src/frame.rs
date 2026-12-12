@@ -5,9 +5,9 @@
 //! 0 .. HEAP_START   boot page tables, the kernel and its stack, the boot block
 //! HEAP_START ..     each frame's count, the free list, then the kernel heap's
 //!                   frames, growing up
-//!          .. RAM   page frames for programs, page tables, and files' new
-//!                   pages, growing down
-//! RAM .. END        the image: its files' pages, theirs from the start
+//!          .. RAM   page frames for programs, page tables, and files' copies
+//!                   and new pages, growing down
+//! RAM .. END        the image: its files' pages, never written
 //! ```
 //!
 //! The heap is mapped at HEAP_VIRT a page at a time, from any free frame.
@@ -39,9 +39,9 @@ static END: Global<u64> = Global::new(0);
 static FREE: Global<Pool> = Global::new(Pool::new());
 /// How many hold each frame, less one, from END down (the image's, then
 /// programs' from RAM's top): a file's frame counts the file (`fs::Data`)
-/// and each mapping. Less one, so that an image page, its file's alone
-/// until a mapping shares it, needs no count written: the host gave them
-/// all zero. At HEAP_START, not on the
+/// and each mapping. Less one, so that an image page, held by its file
+/// (or the image, once its file is copied: never freed) until a mapping
+/// shares it, needs no count written: the host gave them all zero. At HEAP_START, not on the
 /// heap, which counts the frames it takes.
 static REFS: Global<&mut [u32]> = Global::new(&mut []);
 const _: () = assert!(size_of::<u64>() + size_of::<u32>() == FRAME_LIST_BYTES as usize);
@@ -195,6 +195,12 @@ pub fn ram() -> u64 {
     *RAM.get()
 }
 
+/// Whether `frame` is the image's, which is never written (I1:
+/// `docs/files.md`).
+pub fn in_image(frame: u64) -> bool {
+    frame >= ram()
+}
+
 /// RAM is all used, by programs or the kernel: the run ends, killed (137,
 /// as Docker's OOM killer), not a panic. The limit is the VM's: a harness
 /// that needs more raises `-m`.
@@ -223,7 +229,15 @@ pub fn alloc_to_overwrite() -> u64 {
     take(false)
 }
 
+/// The frames handed out so far, counted in debug builds only (0 in
+/// release), for the trace: a truncate of a file from the image copies only
+/// what it keeps (files.md).
+pub static TAKEN: Global<u64> = Global::new(0);
+
 fn take(zero: bool) -> u64 {
+    if cfg!(debug_assertions) {
+        *TAKEN.get() += 1;
+    }
     // Or one never used, so still zero, as the host gave it. Its count is
     // 0 (one holder) either way: never written, or set back when freed.
     FREE.get().pop(zero).unwrap_or_else(|| {

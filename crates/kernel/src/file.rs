@@ -80,7 +80,6 @@ impl OpenFile {
                 let pos = if self.flags & O_APPEND != 0 { node.inode.size } else { self.pos };
                 drop(node); // fs::write borrows it
                 let n = fs::write(&self.node, pos, bytes)? as u64;
-                self.node.borrow_mut().inode.mtime = crate::time::realtime_ns();
                 self.pos = pos + n;
                 n
             }
@@ -192,10 +191,7 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
         Kind::Symlink(_) | Kind::Proc(ProcFile::Exe) => return Err(ELOOP),
         Kind::Dir(_) if writable => return Err(EISDIR),
         _ if flags & O_DIRECTORY != 0 && !dir => return Err(ENOTDIR),
-        Kind::File(_) if writable && flags & O_TRUNC != 0 => {
-            n.truncate(0);
-            n.inode.mtime = crate::time::realtime_ns();
-        }
+        Kind::File(_) if writable && flags & O_TRUNC != 0 => n.truncate(0)?,
         _ => {}
     }
     drop(n);
@@ -282,10 +278,9 @@ pub fn ftruncate(fd: u64, len: u64) -> Result<u64> {
     let f = f.borrow();
     let mut node = f.node.borrow_mut();
     match &mut node.kind {
-        Kind::File(_) if f.writable() => node.truncate(len),
+        Kind::File(_) if f.writable() => node.truncate(len)?,
         _ => return Err(EINVAL),
     }
-    node.inode.mtime = crate::time::realtime_ns();
     Ok(0)
 }
 

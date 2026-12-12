@@ -1,0 +1,128 @@
+//! Files from the image changed in place, which the kernel copies whole on
+//! their first change (docs/files.md, I1): a write in the middle, read
+//! through another fd, the rest of the file as it was; an append; a
+//! truncate, then grown again, zeros past the cut; a write through a shared
+//! mapping, which a second process's later mapping sees. With `frames` (in
+//! the VM only), the frames that reading one opened to write, a truncate,
+//! and a write after `mprotect` take.
+
+#![no_std]
+#![no_main]
+
+use guest::linux::*;
+use guest::{println, syscall3, syscall4, syscall6};
+
+guest::entry!(main);
+
+/// data/big's length (and data/big2's): syscalls.rs's fixture's.
+const BIG: u64 = 64 * 4096 + 100;
+
+fn pread(fd: u64, buf: &mut [u8], off: u64) -> i64 {
+    syscall4(__NR_pread64, fd, buf.as_mut_ptr() as u64, buf.len() as u64, off)
+}
+
+fn size(fd: u64) -> i64 {
+    let mut st: stat = unsafe { core::mem::zeroed() };
+    syscall3(__NR_fstat, fd, &raw mut st as u64, 0);
+    st.st_size
+}
+
+fn map(fd: u64, prot: u32) -> *mut u8 {
+    syscall6(__NR_mmap, 0, 4096, prot as u64, MAP_SHARED as u64, fd, 0) as *mut u8
+}
+
+fn main() -> u64 {
+    if guest::args().nth(1).is_some_and(|a| a == c"frames") {
+        return frames();
+    }
+    // A write in the middle of the file, read through another fd.
+    let rw = guest::open(c"data/big", O_RDWR) as u64;
+    let ro = guest::open(c"data/big", O_RDONLY) as u64;
+    let n = syscall4(__NR_pwrite64, rw, b"middle".as_ptr() as u64, 6, 4096 + 100);
+    let mut got = [0u8; 10];
+    pread(ro, &mut got, 4096 + 98);
+    let text = core::str::from_utf8(&got);
+    println!("written in the middle: {n}, read through another fd: {text:?}, {}", size(ro));
+    let mut last = [0u8; 100];
+    let n = pread(ro, &mut last, 64 * 4096);
+    println!("its last page: {n}, as it was: {}", last.iter().all(|&b| b == b'x'));
+
+    // An append.
+    let fd = guest::open(c"data/hello.txt", O_WRONLY | O_APPEND) as u64;
+    let n = guest::write(fd, b"again\n");
+    let mut got = [0u8; 32];
+    let all = pread(guest::open(c"data/hello.txt", O_RDONLY) as u64, &mut got, 0);
+    let text = core::str::from_utf8(&got[..all as usize]);
+    println!("appended: {n}, the file: {text:?}");
+
+    // Another, not changed yet, cut into its second page and grown to three:
+    // what it kept, then zeros.
+    let fd = guest::open(c"data/big2", O_RDWR) as u64;
+    let cut = syscall3(__NR_ftruncate, fd, 5000, 0);
+    let grown = syscall3(__NR_ftruncate, fd, 3 * 4096, 0);
+    let mut file = [1u8; 3 * 4096];
+    let n = pread(fd, &mut file, 0);
+    let kept = file[..5000].iter().all(|&b| b == b'x');
+    let zeros = file[5000..].iter().all(|&b| b == 0);
+    println!("cut: {cut}, grown: {grown}, read {n}: kept {kept}, zeros past the cut {zeros}");
+
+    // A write through a shared mapping, the page read first (mapped from
+    // the image), then a second process's mapping, made after.
+    let fd = guest::open(c"data/sub/inner.txt", O_RDWR) as u64;
+    let p = map(fd, PROT_READ | PROT_WRITE);
+    let first = unsafe { p.read_volatile() };
+    unsafe { p.write_volatile(b'I') };
+    if guest::fork() == 0 {
+        let q = map(guest::open(c"data/sub/inner.txt", O_RDONLY) as u64, PROT_READ);
+        let got = unsafe { core::slice::from_raw_parts(q, 6) };
+        println!(
+            "a shared mapping written, mapped by another process: {:?}",
+            core::str::from_utf8(got)
+        );
+        guest::exit(0);
+    }
+    guest::wait(-1);
+    let mut got = [0u8; 6];
+    pread(fd, &mut got, 0);
+    let text = core::str::from_utf8(&got);
+    println!("read as {:?}, then written: the file {text:?}", first as char);
+    0
+}
+
+/// Opening a file from the image to write, reading it, and mapping it
+/// shared; then a truncate to nothing, one to 5000 bytes (another file),
+/// and a write to a shared mapping made writable by `mprotect` (a third):
+/// each between two getppid calls, where the trace counts the frames
+/// taken, as each copies what it keeps and the rest nothing. Each first on
+/// a file alike, for the calls' own frames (page tables).
+fn frames() -> u64 {
+    let read_and_map = |fd: u64| {
+        let mut buf = [0u8; 4096];
+        while guest::read(fd, &mut buf) > 0 {}
+        let (prot, flags) = ((PROT_READ | PROT_WRITE) as u64, MAP_SHARED as u64);
+        let p = syscall6(__NR_mmap, 0, BIG, prot, flags, fd, 0) as *const u8;
+        let pages = (0..BIG.div_ceil(4096)).map(|i| unsafe { p.add(i as usize * 4096) });
+        pages.for_each(|page| _ = unsafe { page.read_volatile() });
+        syscall3(__NR_munmap, p as u64, BIG, 0);
+    };
+    let protect_and_write = |path: &core::ffi::CStr| {
+        let p = map(guest::open(path, O_RDWR) as u64, PROT_READ);
+        let _ = unsafe { p.read_volatile() };
+        syscall3(__NR_mprotect, p as u64, 4096, (PROT_READ | PROT_WRITE) as u64);
+        unsafe { p.write_volatile(b'!') };
+    };
+    let mark = || syscall3(__NR_getppid, 0, 0, 0);
+    read_and_map(guest::open(c"data/big2", O_RDWR) as u64);
+    mark();
+    read_and_map(guest::open(c"data/big", O_RDWR) as u64);
+    mark();
+    guest::close(guest::open(c"data/big", O_WRONLY | O_TRUNC) as u64);
+    mark();
+    syscall3(__NR_ftruncate, guest::open(c"data/big2", O_RDWR) as u64, 5000, 0);
+    mark();
+    protect_and_write(c"data/hello.txt");
+    mark();
+    protect_and_write(c"data/sub/inner.txt");
+    mark();
+    0
+}

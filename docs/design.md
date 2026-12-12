@@ -227,16 +227,19 @@ merging each directory as it read it). Each VM maps the layers and the
 index privately, one after another, right after its RAM: the kernel
 reads the index alone for names and metadata, maps the files' pages,
 in their layers, straight into programs (shared libraries, Python's
-standard library), and writes files in place, and the host copies a page
-only when it is written, for that VM alone: copy-up per page, done by
-the host. So starting costs nothing per file, images share the layers
-they have in common, on disk and in the host's page cache, and the file
-system the guest sees is the image plus its own writes, in its memory,
-which branches with it. The image's pages are frames like RAM's, in one
-pool, and files' new pages are RAM's, so `-m` bounds programs and files
-together, as Docker's memory cgroup counts tmpfs and the page cache (the
-user's call, 2026-11-06, over a disk of its own: a slot sized to RAM and
-the image starts in 6.7 ms on 6.8, against 36 with the 128 GiB disk).
+standard library), and never writes them: a file from the image is
+copied whole into RAM's frames on its first change (a write, a truncate,
+which copies only what it keeps, or a write to a shared mapping), not at
+an open, as overlayfs copies up (2026-11-11, over the
+host copying a page as it was written, for that VM alone). So starting
+costs nothing per file, images share the layers they have in common, on
+disk and in the host's page cache, all a run changed is in its own
+frames, and the file system the guest sees is the image plus its own
+writes, in its memory, which branches with it. Files' new pages and
+copies are RAM's, so `-m` bounds programs and files together, as
+Docker's memory cgroup counts tmpfs and the page cache (decided,
+2026-11-06, over a disk of its own: a slot sized to RAM and the image
+starts in 6.7 ms on 6.8, against 36 with the 128 GiB disk).
 
 ### Docker's interface, kept outside the kernel
 

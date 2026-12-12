@@ -175,56 +175,73 @@ fn files_are_in_ram() {
     assert!(held < 64, "the host holds {held} MiB");
 }
 
-/// An image file's pages are frames like any other: written, the host
-/// copies them (anonymous memory in the image's mapping); deleted, they
-/// are freed and, once the 32 MiB kept for the next step are newer, given
-/// back (the host drops its copies, and they read as the image again), and
-/// they read as zeros when they serve again.
+/// A file from the image is never written where the image is (files.md's
+/// I1): written in its middle, or through a shared mapping (a page read
+/// first, so mapped from the image), it is copied whole into RAM's frames
+/// first, so the host copies none of the image's pages; deleted, its
+/// copy's frames are freed, and read as zeros when they serve again.
 #[test]
-fn image_frames_are_freed() {
+fn image_files_are_copied_not_written() {
     let python = image(&reference("python"));
     let env = ["PATH=/usr/local/bin:/usr/bin:/bin"];
     let mut vm = boot(python, &["sh"], &env, "/", true);
     let lib = "/usr/lib/x86_64-linux-gnu/libcrypto.so.3";
     let write = format!("dd if=/dev/urandom of={lib} bs=1M count=6 conv=notrunc 2>/dev/null\n");
-    assert_eq!(vm.run(&mut Captured::lines(&[&write])).unwrap(), Exit::Paused);
+    let map = "python3 -c \"import mmap; f = open('/etc/passwd', 'r+b'); \
+        m = mmap.mmap(f.fileno(), 0); m[:4]; m[:4] = b'ROOT'; \
+        print(open('/etc/passwd', 'rb').read(4))\"\n";
+    let mut host = Captured::lines(&[&write, map]);
+    while !host.input.is_empty() {
+        assert_eq!(vm.run(&mut host).unwrap(), Exit::Paused);
+    }
+    assert_eq!(String::from_utf8_lossy(&host.output), "b'ROOT'\n");
     let copied = image_copies(&vm) >> 10;
-    assert!(copied >= 6 << 10, "the host copied {copied} KiB of the image");
-    let free = format!("rm {lib}; dd if=/dev/zero of=/dev/null bs=40M count=1 2>/dev/null\n");
-    assert_eq!(vm.run(&mut Captured::lines(&[&free])).unwrap(), Exit::Paused);
-    let copied = image_copies(&vm) >> 10;
-    assert!(copied < 1 << 10, "the host still holds {copied} KiB of the image's copies");
-    let check =
-        "python3 -c \"import mmap; m = mmap.mmap(-1, 64 << 20); print(m[:].count(0) == len(m))\"\n";
-    let mut host = Captured::lines(&[check]);
+    assert_eq!(copied, 0, "the host copied {copied} KiB of the image");
+    let check = format!(
+        "rm {lib}; python3 -c \"import mmap; m = mmap.mmap(-1, 64 << 20); \
+        print(m[:].count(0) == len(m))\"\n"
+    );
+    let mut host = Captured::lines(&[&check]);
     assert_eq!(vm.run(&mut host).unwrap(), Exit::Paused);
     assert_eq!(String::from_utf8_lossy(&host.output), "True\n");
 }
 
-/// An image file with two names gives its pages back when both go, 32
-/// MiB more free RAM (sysinfo's): once, though the second name is first
-/// looked up after the first is gone (a node made again for it would free
-/// them twice); and while mapped, only when unmapped, reading as the file
-/// until then. Its node, which the names share, was kept for the run, so
-/// its pages never were.
+/// An image file with two names, written, gives its copy's frames back
+/// when both go, 32 MiB more free RAM (sysinfo's): once, though the second
+/// name is first looked up after the first is gone (a node made again for
+/// it would be the image's file, not the copy); and while mapped, only
+/// when unmapped, reading as the copy until then. Its node, which the
+/// names share, is kept for the run. The image's pages are never freed:
+/// removed unwritten, a file gives nothing back.
 #[test]
 fn a_hard_linked_image_file_is_freed() {
     use kernook_tests::{Content::*, layer_of, with_index};
     let (_, mut layers) =
         host::store::image(&host::store::data_dir(), &reference("python")).unwrap();
     let big = vec![b'x'; 32 << 20];
-    let files =
-        [("a", File(&big, 0o644)), ("a2", Link("a")), ("m", File(&big, 0o644)), ("m2", Link("m"))];
+    let files = [
+        ("a", File(&big, 0o644)),
+        ("a2", Link("a")),
+        ("m", File(&big, 0o644)),
+        ("m2", Link("m")),
+        ("u", File(&big, 0o644)),
+    ];
     layers.pop(); // its index (the last): with_index makes one with ours
     layers.push(layer_of("linked", &files));
     let script = "import mmap, os
 def free():
     return os.sysconf('SC_AVPHYS_PAGES') * 4 >> 10
 before = free()
+os.remove('/u')
+print(free() - before)
+open('/a', 'r+b').write(b'y')
+before = free()
 os.remove('/a')
 links = os.stat('/a2').st_nlink
+copy = open('/a2', 'rb').read(1) == b'y'
 os.remove('/a2')
-print(links, free() - before)
+print(links, copy, free() - before)
+open('/m', 'r+b').write(b'y')
 f = open('/m2', 'rb')
 m = mmap.mmap(f.fileno(), 0, prot=mmap.PROT_READ)
 m[:].count(b'x')
@@ -232,16 +249,18 @@ before = free()
 os.remove('/m')
 os.remove('/m2')
 mapped = free() - before
-same = m[:].count(b'x') == len(m)
+same = m[:1] == b'y' and m[1:].count(b'x') == len(m) - 1
 m.close()
 f.close()
 print(mapped, same, free() - before)";
     let out = vm(&with_index("linked", layers), &["python3", "-c", script]);
     let words: Vec<&str> = out.output.split_whitespace().collect();
-    assert_eq!(words.len(), 5, "{}", out.output);
-    let (links, freed, mapped, same, unmapped) = (words[0], words[1], words[2], words[3], words[4]);
-    assert_eq!((links, same), ("1", "True"), "{}", out.output);
+    assert_eq!(words.len(), 7, "{}", out.output);
+    let (unwritten, links, copy, freed) = (words[0], words[1], words[2], words[3]);
+    let (mapped, same, unmapped) = (words[4], words[5], words[6]);
+    assert_eq!((links, copy, same), ("1", "True", "True"), "{}", out.output);
     let mib = |n: &str| n.parse::<i64>().unwrap();
+    assert!(mib(unwritten).abs() <= 1, "freed {unwritten} MiB of an unwritten image file");
     assert!((31..=33).contains(&mib(freed)), "freed {freed} MiB of 32");
     assert!(mib(mapped).abs() <= 1, "freed {mapped} MiB while mapped");
     assert!((31..=33).contains(&mib(unmapped)), "freed {unmapped} MiB of 32 once unmapped");

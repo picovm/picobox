@@ -3,7 +3,7 @@
 //! and is filled in lazily. A directory is its names in the index, read
 //! in place, under the program's changes to them (`Dir`); a lookup makes
 //! only the node it finds (`child`); a file's data is its pages, a
-//! layer's written in place (`Data`). Deleting just removes the name, so
+//! layer's until its first change copies it into RAM's frames (`Data`). Deleting just removes the name, so
 //! the guest writes no whiteouts, and since the tree lives in guest
 //! memory, a fork of the VM copies it too.
 
@@ -193,19 +193,21 @@ impl Dir {
 }
 
 /// A regular file's contents, in frames, which mappings of the file map
-/// too: a file from the image starts as its pages there (its own, as
-/// conversion page-aligns every file), written in place, and pages past
-/// them are frames from RAM; all are freed when it is deleted (shared
-/// anonymous memory's when its last mapping goes). A page's bytes past
-/// the end are zeros; a page it has none of reads as zeros. Where its
-/// pages in the image start, and its length, are its node's inode's
-/// (`off`, `size`): the node's methods below read and write it.
+/// too: a file from the image is its pages there (its own, as conversion
+/// page-aligns every file), never written (I1: `docs/files.md`), until its
+/// first change copies it into frames from RAM, a new file's from the
+/// start: one or the other, never both. Its frames are freed when it is
+/// deleted (shared anonymous memory's when its last mapping goes), its
+/// image pages never. A page's bytes past the end are zeros; a page it has
+/// none of reads as zeros. Where its pages in the image start, and its
+/// length, are its node's inode's (`off`, `size`): the node's methods below
+/// read and write it.
 #[derive(Default)]
 pub struct Data {
-    /// How many of its pages in the image are its (none for a new file;
-    /// truncation cuts them).
+    /// How many of its pages in the image are its: all a lower file's
+    /// (then it has no frames), none once it is copied, or a new file's.
     image_pages: u64,
-    /// Page index to frame, for pages past the image's.
+    /// Page index to frame.
     frames: BTreeMap<u64, u64>,
 }
 
@@ -231,19 +233,37 @@ impl Node {
         read_pages(self.inode.size, off, out, |index| self.page(index))
     }
 
-    pub fn truncate(&mut self, len: u64) {
-        // The image's pages past the end are no longer the file's (a
-        // mapping of one keeps it as it was: a known difference from Linux).
+    /// Its frames, a lower file's first made: its first `len` bytes (all,
+    /// if it is shorter) copied from the image whole, on its first change
+    /// (a write, a truncate, a write to a shared mapping). None, still
+    /// lower, if RAM can't hold them.
+    fn copy_up(&mut self, len: u64) -> Option<&mut BTreeMap<u64, u64>> {
         let image_pages = self.data().image_pages;
-        let pages = image_pages.min(len.div_ceil(PAGE));
-        (pages..image_pages).for_each(|i| frame::release(self.image_page(i)));
-        self.data_mut().image_pages = pages;
-        if let Some(frame) = self.page(len / PAGE) {
+        if image_pages > 0 {
+            let pages = image_pages.min(len.div_ceil(PAGE));
+            if frame::free_bytes() < pages * PAGE {
+                return None;
+            }
+            let copy = |index| {
+                let frame = frame::alloc_to_overwrite();
+                frame::bytes(frame).copy_from_slice(frame::bytes(self.image_page(index)));
+                (index, frame)
+            };
+            *self.data_mut() = Data { image_pages: 0, frames: (0..pages).map(copy).collect() };
+        }
+        Some(&mut self.data_mut().frames)
+    }
+
+    /// Cut or grow it to `len` (ENOSPC if what a lower file keeps doesn't
+    /// fit in RAM).
+    pub fn truncate(&mut self, len: u64) -> Result<()> {
+        let frames = self.copy_up(len).ok_or(ENOSPC)?;
+        if let Some(&frame) = frames.get(&(len / PAGE)) {
             frame::bytes(frame)[(len % PAGE) as usize..].fill(0);
         }
         // A frame past the end that a mapping still maps stays, zeroed, so
         // that the mapping goes on seeing the file if it grows again.
-        self.data_mut().frames.retain(|&index, &mut frame| {
+        frames.retain(|&index, &mut frame| {
             let keep = index * PAGE < len || frame::needs_copy(frame);
             if !keep {
                 frame::release(frame);
@@ -253,16 +273,19 @@ impl Node {
             keep
         });
         self.inode.size = len;
+        self.inode.mtime = crate::time::realtime_ns();
+        Ok(())
     }
 
-    /// Page `index`, made (zeroed) if the file has none; None if RAM is
-    /// all used, so that a write is ENOSPC where a program's page ends the
-    /// run (no RAM is kept back for the steps after it: no task has needed
-    /// one).
+    /// Page `index`, made (zeroed) if the file has none, a lower file
+    /// copied up first; None if RAM is all used, so that a write is ENOSPC
+    /// where a program's page ends the run (no RAM is kept back for the
+    /// steps after it: no task has needed one).
     pub fn frame(&mut self, index: u64) -> Option<u64> {
-        self.page(index).or_else(|| {
+        let frames = self.copy_up(self.inode.size)?;
+        frames.get(&index).copied().or_else(|| {
             let frame = (frame::free_bytes() > 0).then(frame::alloc)?;
-            self.data_mut().frames.insert(index, frame);
+            frames.insert(index, frame);
             Some(frame)
         })
     }
@@ -324,14 +347,15 @@ pub fn write(file: &NodeRef, off: u64, bytes: &[u8]) -> Result<usize> {
     }
     let inode = &mut file.borrow_mut().inode;
     inode.size = inode.size.max(off + done as u64);
+    inode.mtime = crate::time::realtime_ns();
     Ok(done)
 }
 
 impl Drop for Node {
     fn drop(&mut self) {
+        // A lower file's pages stay the image's.
         if let Kind::File(data) = &self.kind {
-            let image = (0..data.image_pages).map(|i| self.image_page(i));
-            image.chain(data.frames.values().copied()).for_each(frame::release);
+            data.frames.values().copied().for_each(frame::release);
         }
     }
 }
@@ -356,8 +380,8 @@ static ROOT: Global<Option<NodeRef>> = Global::new(None);
 static NEXT_INO: Global<u64> = Global::new(0);
 /// The nodes made of the image's inodes, by their place in the index, each
 /// kept while it has a name: a name not looked up yet holds no node, and a
-/// node made again would have its pages, and free them, twice. A hard
-/// link's names are one inode, so they find one node.
+/// node made again would be a second copy of the file. A hard link's names
+/// are one inode, so they find one node.
 static NODES: Global<Vec<Option<NodeRef>>> = Global::new(Vec::new());
 
 pub fn tree_root() -> NodeRef {
@@ -390,7 +414,6 @@ fn from_image(ino: u32, parent: Weak<RefCell<Node>>) -> NodeRef {
     let kind = match inode.mode & S_IFMT {
         S_IFDIR => Kind::Dir(Dir::default()),
         S_IFLNK => Kind::Symlink(index.target(&inode).into()),
-        // Its data is in its layer, from page `off`.
         _ => Kind::File(Data { image_pages: inode.size.div_ceil(PAGE), frames: BTreeMap::new() }),
     };
     let node = Rc::new(RefCell::new(Node { ino: ino as u64 + 1, inode, parent, kind }));

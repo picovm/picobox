@@ -29,6 +29,9 @@ const FIXTURE: &[(&str, Content)] = &[
     ("lower/d", Content::File(b"d\n", 0o644)),
     ("lower/f", Content::File(b"f\n", 0o644)),
     ("lower/link", Content::Symlink("b")),
+    // copyup.rs's: 64 pages and some.
+    ("data/big", Content::File(&[b'x'; 64 * 4096 + 100], 0o644)),
+    ("data/big2", Content::File(&[b'x'; 64 * 4096 + 100], 0o644)),
 ];
 
 fn run_in_vm(program: &str) -> Outcome {
@@ -235,6 +238,33 @@ fn dirs() {
     };
     assert_eq!(vm.output.lines().collect::<Vec<_>>(), by_name(&vm.output), "in name order");
     assert_eq!((by_name(&vm.output), vm.exit), (by_name(&host.output), host.exit), "VM vs. host");
+}
+
+/// Files from the image changed in place (copyup.rs), as on the host; and
+/// one opened to write, read, and mapped shared, then truncated to nothing
+/// (a shell's `> file`), takes no frames, one cut to 5000 bytes two, and a
+/// page of one, mapped shared and made writable by `mprotect`, written,
+/// one: a file is copied at its first change, and then only what a
+/// truncate keeps. Counted by the trace's frames at getppid's lines, in its
+/// debug build.
+#[test]
+fn copyup() {
+    assert_same_as_host(&program("copyup"));
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    let (out, log) = vm_trace(&image(&program("copyup")), &["/prog", "frames"]);
+    assert_eq!(out.exit, Exit::Code(0), "{log}");
+    let marked = log.lines().filter(|l| l.split(' ').nth(2) == Some("110")); // getppid
+    let frames = marked.map(|l| {
+        let count = l.split(" frames ").nth(1).unwrap().split(' ').next().unwrap();
+        count.parse::<u64>().unwrap()
+    });
+    let [start, read, emptied, cut, warm, written] = frames.collect::<Vec<_>>()[..] else {
+        panic!("{log}")
+    };
+    let taken = (read - start, emptied - read, cut - emptied, written - warm);
+    assert_eq!(taken, (0, 0, 2, 1), "frames taken: read, emptied, cut, written");
 }
 
 /// The kernel makes /dev and /proc's entries at boot, before pid 1, through

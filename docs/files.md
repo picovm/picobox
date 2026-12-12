@@ -2,11 +2,12 @@
 
 The file system a program sees is the image plus its own writes: a tree
 that starts as the image and fills in on first use, over the image's
-pages, mapped into guest memory after RAM, where files are written in
-place. No overlay file system at run time (the host merged the layers
-into the image's index, once, at import, and copy-up is per page, by the
-host), no host files, and since it is the VM's memory, it branches with
-the VM. Pipes, sockets' readiness, and polling live here too.
+pages, mapped into guest memory after RAM, never written: a file from
+the image is copied whole into the guest's frames on its first change.
+No overlay file system at run time (the host merged the layers into the
+image's index, once, at import), no host files, and since it is the VM's
+memory, it branches with the VM. Pipes, sockets' readiness, and polling
+live here too.
 
 ## Files (`fs.rs`, `procfs.rs`, `dev.rs`, `file.rs`, `fd.rs`, `pipe.rs`)
 
@@ -16,11 +17,19 @@ directory's names are the image's index's (its layers merged:
 its one name there by binary search (`fs::child`; below) and makes that
 node alone, so running `/bin/sh` doesn't make busybox's 400 others
 (startup 0.9M to 0.1M guest instructions), and a listing makes none; and
-a file's data is its pages: a file from the image is written in its
-pages where the image is mapped, and its pages past them, or a new
-file's, are frames of its own (`fs::Data`, the node's methods over it;
-mappings of the file map them: see memory.md). `read` and `write` copy
-a page at a time, the node borrowed to find (or make) each page but not
+a file's data is its pages: a file from the image is its pages where
+the image is mapped, read in place and never written, until its first
+change copies it whole into frames of its own, as a new file's are
+(`fs::Data`, the node's methods over it; mappings of the file map them:
+see memory.md). The first change is a write (`write`, `pwrite`,
+`writev`, a `splice` or `sendfile` into it), a truncate, which copies
+only the pages it keeps (none for a shell's `> file`), or a write fault
+in a `MAP_SHARED` mapping; never an open, as SQLite opens AppWorld's
+129 MiB of databases `O_RDWR` and only reads them. A file's data is then
+the image's pages or its frames, never a mix, and pages mapped from the
+image before the copy stay as they were (a known difference from Linux, as overlayfs's
+do). `read` and `write` copy a page at a time,
+the node borrowed to find (or make) each page but not
 while copying it (`fs::read`, `fs::write`): the program's buffer may be a
 page of a mapping of the same file not touched yet, whose fault borrows
 the node. A node holds its inode
@@ -258,9 +267,10 @@ call (quadratic: Python's 500 pipes and their 1,000 registrations took
 
 ## Design notes: the file system's next steps
 
-Decided, not yet built: the order the user approved (2026-11-11), each
-step an experiment kept only if lines and the instruction count agree. The task list
-says which is next; the measurements are kept elsewhere.
+Decided, not yet built (but I1, file-level copy-up: `Files` above):
+the order the user approved (2026-11-11), each step an experiment kept
+only if lines and the instruction count agree. The list of next steps says which is next; the
+measurements are kept separately.
 
 **The shape they head toward: an upper layer over the lower one** (the
 user and the design review, 2026-11-11). Every inode is its lower part
@@ -268,7 +278,7 @@ plus an upper delta, whatever its kind. The lower part is what the
 index's `Inode` names by `off` and `size` (a file's extent, a
 directory's range of dentries, a symlink's target), empty for an inode
 the run made; the delta is a file's own copy (a lower file is copied
-whole on its first write: it is then all upper), a directory's changed
+whole on its first change: it is then all upper), a directory's changed
 names, a symlink's new target. The lower layer keeps two invariants the kernel's speed rests on:
 
 - **L1. A lower file is one extent** (`off` and a length): page i is
@@ -297,15 +307,15 @@ deleted.
 
 The upper layer is nodes, and five invariants are its design:
 
-- **I1. The lower layer is never written:** the guest copies a lower
-  file whole on its first write (copy-up, as overlayfs does, but at the
-  write, not the open: an `O_RDWR` open that never writes copies
-  nothing), then the image's slot is read-only, so
-  all a run changed is in the deltas, none of it hidden in the host's
-  copies. A file's data is then its lower extent or its upper pages,
-  never a mix: no truncation floor (a truncate to 0 is an empty upper
-  file), and a `MAP_SHARED` mapping made before the copy keeps the old
-  pages, as overlayfs's does (a known difference from Linux).
+- **I1. The lower layer is never written** (built): the guest copies a
+  lower file whole on its first change (copy-up, as overlayfs does, but
+  at the change, not the open: an `O_RDWR` open that never writes
+  copies nothing), and next the image's slot is
+  read-only (left for later), so all a run changed is in the deltas, none of
+  it hidden in the host's copies. A file's data is its lower extent or
+  its upper pages, never a mix: no truncation floor (a truncate to 0 is
+  an empty upper file), and a `MAP_SHARED` mapping made before the copy
+  keeps the old pages, as overlayfs's does (a known difference from Linux).
 - **I2. Changed is computed, never stored:** a lower-backed node is
   clean if its `Inode` equals the index's (40 bytes compared) and its
   delta is empty; no flag for a dozen mutators to set, and a chmod back
@@ -425,7 +435,7 @@ Considered and not taken (so not proposed again without a new reason):
   (the measurements, Image files changed in place).
 - **One extent map over lower blocks and upper frames:** nothing beats
   L1's one compare and add for an unchanged file, and `Data` already is
-  that map in two levels (an extent, then a sparse map of upper pages).
+  that map in two kinds (an extent, or a sparse map of upper pages).
 - **Content-addressed blocks shared across images:** not wanted (the
   user, 2026-11-11). A VM maps a few contiguous host files; layers are
   OCI's unit of sharing, shared already.
@@ -464,9 +474,9 @@ Considered and not taken (so not proposed again without a new reason):
   `frame::give_back`), a sweep of `NODES` drops each clean file or
   symlink node it alone holds (I2's first user, I4), about 15 lines,
   measured as memory after django's walk and after its `git status`,
-  the instruction count unchanged. It comes after file-level copy-up (I1): until
-  then a lower file's node frees its image pages when it drops, which
-  an eviction must not do.
+  the instruction count unchanged. It needed file-level copy-up (I1), now built:
+  before it a lower file's node freed its image pages when it dropped,
+  which an eviction must not do.
 - **(3b), dropped** (through the design review, 2026-11-11):
   no node for an open unchanged file either. As proposed, an open file
   is (ino, its name as parent and dentry position, position, flags), only

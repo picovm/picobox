@@ -225,24 +225,32 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
     if let Some(frame) = paging::mapped(*e) {
         // Already mapped, so a write to a read-only page: copy-on-write
         // (after fork, or from the image), or a page to make writable (a
-        // shared mapping's, or one no longer shared).
+        // shared mapping's, or one no longer shared), but a shared
+        // mapping's page of the image, whose file is copied up below.
         if !write {
             return false;
         }
-        if v.shared() || !frame::needs_copy(frame) {
-            paging::set(e, page, frame, v.prot);
-        } else {
+        if !v.shared() && frame::needs_copy(frame) {
             let copy = frame::alloc_to_overwrite();
             frame::bytes(copy).copy_from_slice(frame::bytes(frame));
             paging::set(e, page, copy, v.prot);
             frame::release(frame);
+            return true;
         }
-        return true;
+        if !frame::in_image(frame) {
+            paging::set(e, page, frame, v.prot);
+            return true;
+        }
+        frame::release(frame);
     }
     if let Some(f) = &v.file {
         let mut file = f.node.borrow_mut();
         let at = f.offset + page - v.start;
-        if f.shared {
+        // A shared mapping maps the file's own pages, but a read of one in
+        // the image (a lower file's, never written) maps it read-only, as a
+        // private one does: a write then copies the file up (I1), as a read
+        // past a lower file's end does (SIGBUS on Linux).
+        if f.shared && (write || !file.page(at / PAGE).is_some_and(frame::in_image)) {
             let frame = file.frame(at / PAGE).unwrap_or_else(|| frame::out_of_memory());
             frame::share(frame);
             paging::set(e, page, frame, v.prot);
@@ -254,8 +262,9 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
         }
         // A read maps the file's page in place, with those around it the
         // file has, not mapped yet, read-only: a write faults, and copies
-        // the page or, in a shared mapping, makes it writable (LMbench's
-        // lat_pagefault reads a shared mapping).
+        // the page or, in a shared mapping, makes it writable, or copies a
+        // lower file up (above). LMbench's lat_pagefault reads a shared
+        // mapping.
         if !write {
             let around = page & !(FAULT_AROUND - 1);
             let pages = around.max(v.start)..(around + FAULT_AROUND).min(v.end);
@@ -441,9 +450,11 @@ pub fn mprotect(addr: u64, len: u64, prot: u64) -> Result<u64> {
 }
 
 /// The protection for a mapped frame: one mapped more than once stays
-/// read-only, so a write copies it first, unless the mapping is shared.
+/// read-only, so a write copies it first, unless the mapping is shared;
+/// one of the image's always (a shared mapping's write copies its file up).
 fn page_prot(v: &Vma, frame: u64) -> u32 {
-    if !v.shared() && frame::needs_copy(frame) { v.prot & !PROT_WRITE } else { v.prot }
+    let read_only = frame::in_image(frame) || !v.shared() && frame::needs_copy(frame);
+    if read_only { v.prot & !PROT_WRITE } else { v.prot }
 }
 
 /// Nothing is mapped in [start, end), and it is below the mmap area's top.

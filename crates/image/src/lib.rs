@@ -24,7 +24,7 @@
 //! start, written last, as the end of a file being streamed isn't known.
 //! Each file's data starts at a multiple of 4096 and has its pages to
 //! itself (zeros after it to the next page), so that the kernel can map
-//! them in place and write the file there.
+//! them in place.
 //!
 //! A layer's index is an image's (index.rs), but for what only layers
 //! have: a file's `off` is its first page in the layer; a whiteout (an

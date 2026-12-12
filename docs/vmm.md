@@ -211,10 +211,10 @@ Guest physical memory (`crates/abi`) is RAM at 0, then the image, right
 after it: one host mapping (`Mmap::memory`), anonymous and
 `MAP_NORESERVE`, with the image's layers' files and its index mapped
 private over the range past RAM, one after another. The host allocates
-only what is touched: the image's pages load on first touch, VMs share
-those they only read in the host's page cache, and the host copies one a
-VM writes, for it alone; a branch copies all of it as it does RAM. RAM
-is 2 GiB (`-m`), and files' new pages are RAM's, so `-m` bounds programs
+only what is touched: the image's pages load on first touch, and VMs
+share them in the host's page cache, as the guest never writes them (it
+copies a file into RAM first: `files.md`'s I1). RAM is 2 GiB (`-m`), and
+files' copies and new pages are RAM's, so `-m` bounds programs
 and files together, as Docker's memory cgroup counts tmpfs and the page
 cache. The kernel's frame lists take room for RAM and the image, but the
 host backs only what they fill. Most of RAM is in 2 MiB host pages
