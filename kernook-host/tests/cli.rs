@@ -186,15 +186,8 @@ fn stop_a_busy_environment() {
     std::thread::sleep(std::time::Duration::from_millis(500));
     endless.kill().unwrap(); // the harness's timeout
     endless.wait().unwrap();
-    let start = std::time::Instant::now();
-    let mut stop = nook_command().args(["stop", &id]).spawn().unwrap();
-    while stop.try_wait().unwrap().is_none() {
-        if start.elapsed().as_secs() >= 5 {
-            stop.kill().unwrap();
-            panic!("nook stop hangs");
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
+    // A stop that hangs ends in test.sh's timeout.
+    nook_command().args(["stop", &id]).status().unwrap();
     let socket = host::store::data_dir().join(format!("run/{id}.sock"));
     assert!(!socket.exists(), "{} is left", socket.display());
     let pattern = format!("--name {name} ");
@@ -309,31 +302,32 @@ fn a_failed_stop_fails() {
 
 /// A stop answers once the journal is whole, before the VM's teardown
 /// (closing KVM's VM waits for RCU, 15-20 ms), as `nook run` exits before
-/// it: the serving process outlives the stop by that teardown (torn down
-/// first, it outlived the stop by microseconds, 3.6 ms at most in 20 runs
-/// at load 39; after, by 20-47 ms), and its name is free at once.
+/// it: when the stop returns, the serving process still maps the VM's
+/// memory (its RAM, over 1 GiB), which the teardown unmaps last
+/// (torn down first, it was gone already); and its name is free at once.
 #[test]
 fn stop_answers_before_the_teardown() {
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::fd::AsRawFd;
     let bin = std::path::Path::new(env!("CARGO_BIN_EXE_nook"));
     let name = format!("teardown-{}", std::process::id());
     let env = start(bin, &["--name", &name, &pinned("busybox")]).unwrap();
     // The server, as `Env::stop` finds it; the connection, empty, it ignores.
     let s = std::os::unix::net::UnixStream::connect(&env.socket).unwrap();
-    let (mut pidfd, mut len) = (-1, size_of::<i32>() as libc::socklen_t);
-    const SO_PEERPIDFD: i32 = 77;
-    let opt = (&raw mut pidfd).cast();
+    let mut server: libc::ucred = unsafe { std::mem::zeroed() };
+    let mut len = size_of::<libc::ucred>() as libc::socklen_t;
+    let opt = (&raw mut server).cast();
     let fd = s.as_raw_fd();
-    assert_eq!(unsafe { libc::getsockopt(fd, libc::SOL_SOCKET, SO_PEERPIDFD, opt, &mut len) }, 0);
-    let server = unsafe { OwnedFd::from_raw_fd(pidfd) };
+    let got = unsafe { libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_PEERCRED, opt, &mut len) };
+    assert_eq!(got, 0, "{}", std::io::Error::last_os_error());
     drop(s);
     env.stop().unwrap();
-    let stopped = std::time::Instant::now();
-    // A pidfd reads as ready once its process has exited.
-    let mut exited = libc::pollfd { fd: server.as_raw_fd(), events: libc::POLLIN, revents: 0 };
-    unsafe { libc::poll(&mut exited, 1, -1) };
-    let after = stopped.elapsed();
-    assert!(after >= std::time::Duration::from_millis(8), "the VM was gone {after:?} after");
+    let maps = std::fs::read_to_string(format!("/proc/{}/maps", server.pid)).unwrap();
+    let size = |line: &str| {
+        let (from, to) = line.split_whitespace().next().unwrap().split_once('-').unwrap();
+        u64::from_str_radix(to, 16).unwrap() - u64::from_str_radix(from, 16).unwrap()
+    };
+    let ram = maps.lines().any(|line| size(line) >= 1 << 30);
+    assert!(ram, "the VM was gone when the stop returned:\n{maps}");
     start(bin, &["--name", &name, &pinned("busybox")]).unwrap().stop().unwrap();
 }
 
@@ -376,7 +370,6 @@ fn mkfifo(path: &str) {
 fn until_waiting(mut read: impl FnMut(&mut Vec<u8>)) -> Vec<u8> {
     let mut journal = Vec::new();
     let mut before = None;
-    let start = std::time::Instant::now();
     let none_yet = -libc::EAGAIN as i64;
     let waiting = |journal: &[u8]| {
         host::journal::parse(journal).is_ok_and(|(_, records)| {
@@ -385,7 +378,6 @@ fn until_waiting(mut read: impl FnMut(&mut Vec<u8>)) -> Vec<u8> {
         })
     };
     while !(waiting(&journal) && before == Some(journal.len())) {
-        assert!(start.elapsed().as_secs() < 30, "no wait for a command: {journal:?}");
         std::thread::sleep(std::time::Duration::from_millis(10));
         before = Some(journal.len());
         read(&mut journal);
@@ -1079,14 +1071,7 @@ fn no_stdin_ends_at_once() {
     if let Err(e) = open.write_all(b"x\n") {
         assert_eq!(e.kind(), io::ErrorKind::BrokenPipe);
     }
-    let start = std::time::Instant::now();
-    while child.try_wait().unwrap().is_none() {
-        if start.elapsed().as_secs() >= 10 {
-            child.kill().unwrap();
-            panic!("cat waited for stdin");
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    // Had cat waited for stdin (still open), test.sh's timeout ends this.
     let out = child.wait_with_output().unwrap();
     drop(open);
     assert_eq!((out.status.code(), &out.stdout[..]), (Some(0), &b""[..]));
@@ -1248,7 +1233,6 @@ while True:
         exec(id, &["sh", "-c", "python3 -c \"$1\" >/dev/null 2>&1 &", "sh", &server]);
     };
     let fetch = |at: &str, wait: bool| {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         loop {
             match std::net::TcpStream::connect((at, port)) {
                 Ok(mut conn) => {
@@ -1256,9 +1240,7 @@ while True:
                     io::Read::read_to_string(&mut conn, &mut name).unwrap();
                     return name;
                 }
-                Err(_) if wait && std::time::Instant::now() < deadline => {
-                    std::thread::sleep(std::time::Duration::from_millis(50))
-                }
+                Err(_) if wait => std::thread::sleep(std::time::Duration::from_millis(50)),
                 Err(e) => return e.kind().to_string(),
             }
         }

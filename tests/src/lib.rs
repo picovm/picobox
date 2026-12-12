@@ -379,3 +379,21 @@ pub fn smaps(vm: &Vm) -> String {
     }
     out
 }
+
+/// A port of the host's 127.0.0.1 that refuses connections while the
+/// socket returned is held: bound, never listening. (One whose listener
+/// was dropped is anyone's to take next.)
+pub fn refusing_port() -> (std::os::fd::OwnedFd, u16) {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
+    assert!(fd >= 0, "{}", io::Error::last_os_error());
+    let socket = unsafe { OwnedFd::from_raw_fd(fd) };
+    let mut at: libc::sockaddr_in = unsafe { std::mem::zeroed() };
+    at.sin_family = libc::AF_INET as u16;
+    at.sin_addr.s_addr = u32::from(std::net::Ipv4Addr::LOCALHOST).to_be();
+    let mut len = size_of::<libc::sockaddr_in>() as libc::socklen_t;
+    let addr = (&raw mut at).cast();
+    assert_eq!(unsafe { libc::bind(socket.as_raw_fd(), addr, len) }, 0);
+    assert_eq!(unsafe { libc::getsockname(socket.as_raw_fd(), addr, &mut len) }, 0);
+    (socket, u16::from_be(at.sin_port))
+}

@@ -44,15 +44,16 @@ s = socket.create_connection(('127.0.0.1', {}))
 s.setblocking(False)
 try: s.recv(10)
 except BlockingIOError: pass
-time.sleep(30)
+time.sleep(120)
 print('slept')",
         quiet.local_addr().unwrap().port()
     );
     let start = std::time::Instant::now();
     let got = vm(image(&reference("python")), &["python3", "-c", &script]);
     assert_eq!(got, Outcome { output: "slept\n".into(), exit: Exit::Code(0) });
+    // Before a real sleep would end, however loaded the host.
     let took = start.elapsed();
-    assert!(took < Duration::from_secs(20), "{took:?}");
+    assert!(took < Duration::from_secs(120), "{took:?}");
 }
 
 /// A poll, select, or epoll_wait over many host sockets asks the VMM once
@@ -162,7 +163,7 @@ print(a.recvmsg_into([bytearray(100), bytearray(200000)])[0] > 65536)",
 fn an_edge_on_a_sockets_next_channel_is_news() {
     let server = TcpListener::bind("127.0.0.1:0").unwrap();
     let quiet = TcpListener::bind("127.0.0.1:0").unwrap();
-    let closed = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let (_held, closed) = kernook_tests::refusing_port();
     let script = format!(
         "import select, socket
 s = socket.socket(); s.setblocking(False)
@@ -592,7 +593,7 @@ done = True; t.join()",
     });
     // A refused non-blocking connect: poll says it is done, SO_ERROR says
     // how, once, and then it is not connected; a blocking one is refused.
-    let closed = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let (_held, closed) = kernook_tests::refusing_port();
     let refused = format!(
         "import socket, select, errno
 s = socket.socket(); s.setblocking(False)
@@ -814,16 +815,12 @@ fn free_port() -> u16 {
 }
 
 /// A connection to the guest's listener on `port`, once it listens on
-/// the host's `LISTEN_AT` (refused till then), within 20 s.
+/// the host's `LISTEN_AT` (refused till then; never, test.sh's timeout).
 fn connect_to_guest(port: u16) -> TcpStream {
-    let deadline = std::time::Instant::now() + Duration::from_secs(20);
     loop {
         match TcpStream::connect((LISTEN_AT, port)) {
             Ok(conn) => return conn,
-            Err(_) if std::time::Instant::now() < deadline => {
-                thread::sleep(Duration::from_millis(50))
-            }
-            Err(e) => panic!("the guest's listener on {port} never reached the host: {e}"),
+            Err(_) => thread::sleep(Duration::from_millis(50)),
         }
     }
 }

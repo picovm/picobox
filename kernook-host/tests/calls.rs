@@ -120,8 +120,9 @@ fn stdin_is_waited_for() {
         std::thread::sleep(std::time::Duration::from_millis(50));
         assert_eq!(unsafe { libc::write(fds[1], b"hi".as_ptr().cast(), 2) }, 2);
     });
+    // Answered once the bytes came (no events, had it answered before).
     let (waited, _, events) = request(WAIT, &wait(STDIN, libc::POLLIN));
-    assert!(waited >= 40_000_000, "{waited} ns");
+    assert!(waited > 0, "{waited} ns");
     assert_eq!(events, (libc::POLLIN as u32).to_le_bytes());
     assert_eq!(request(RECV, &[]).2, b"hi");
     writer.join().unwrap();
@@ -160,14 +161,15 @@ fn the_host_asks_for_memory_back() {
             std::thread::sleep(std::time::Duration::from_millis(100));
             assert_eq!(unsafe { libc::write(fds[1], b"x".as_ptr().cast(), 1) }, 1);
         });
-        let (waited, events) = wait_freed(host, FOREVER, freed);
+        let (_, events) = wait_freed(host, FOREVER, freed);
         writer.join().unwrap();
         assert_eq!(unsafe { libc::read(fds[0], [0u8; 1].as_mut_ptr().cast(), 1) }, 1);
-        (waited >= 90 * ms as i64, events)
+        events
     };
-    assert_eq!(came(&mut host, respond::KEEP - 1), (true, pollin.clone()));
+    // Answered once the byte came (cut short at 50 ms, it would have none).
+    assert_eq!(came(&mut host, respond::KEEP - 1), pollin);
     host.give_back = None;
-    assert_eq!(came(&mut host, respond::KEEP), (true, pollin));
+    assert_eq!(came(&mut host, respond::KEEP), pollin);
 }
 
 /// A signal to the host mid-WAIT (SIGWINCH, its handler a no-op, so the

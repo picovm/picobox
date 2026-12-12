@@ -15,7 +15,7 @@ use std::io::{self, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process;
-use std::sync::{Mutex, MutexGuard, PoisonError, mpsc};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 
 /// Held by each test: a fork copies only its own thread.
@@ -90,29 +90,20 @@ fn the_background_runs_between_commands() {
     let pipeline = ["sh", "-c", "(yes | cat) >/dev/null 2>&1 &"];
     assert_eq!(run(env, "", &pipeline), out("", 0));
     thread::sleep(std::time::Duration::from_millis(200));
-    let copy = branch_soon(env);
+    let copy = env.branch().unwrap();
     assert_eq!(run(&copy, "", &["echo", "copy"]), out("copy\n", 0));
     copy.stop().unwrap();
     assert_eq!(run(env, "", &["echo", "next"]), out("next\n", 0));
     let busy = ["sh", "-c", "(while :; do echo; done) >/dev/null 2>&1 &"];
     assert_eq!(run(env, "", &busy), out("", 0));
     thread::sleep(std::time::Duration::from_millis(200));
-    branch_soon(env).stop().unwrap();
+    env.branch().unwrap().stop().unwrap();
     assert_eq!(run(env, "", &["echo", "next"]), out("next\n", 0));
     let record = served.record.clone();
     served.stop();
     let next = format!("{NONCE} 0\nnext\n{NONCE} 0\n"); // a job started, then echo
     let want = format!("{NONCE} 0\n1\n2\n3\n{NONCE} 0\n{next}{next}");
     assert_eq!(replay(&record), want);
-}
-
-/// A branch of `env`, failing once kept out 10 s, not hanging the binary
-/// to test.sh's timeout.
-fn branch_soon(env: &Env) -> Env {
-    let env = Env { socket: env.socket.clone() };
-    let (branched, soon) = mpsc::channel();
-    thread::spawn(move || branched.send(env.branch().unwrap()));
-    soon.recv_timeout(std::time::Duration::from_secs(10)).expect("the branch was kept out")
 }
 
 /// Files in and out as commands, `cat` with stdin and stdout: every byte

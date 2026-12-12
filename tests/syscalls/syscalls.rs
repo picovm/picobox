@@ -8,7 +8,7 @@
 use host::journal::{Header, Record};
 use host::{Exit, Layer, Live, Source};
 use kernook_tests::{BUILD, Captured, Content, Outcome, image_of, replay, run_on, test_run};
-use kernook_tests::{vm, vm_log, vm_trace};
+use kernook_tests::{vm, vm_instructions, vm_log, vm_trace};
 use std::io::{self, Read, Write};
 use std::net::TcpListener;
 use std::os::fd::AsRawFd;
@@ -450,16 +450,16 @@ fn an_object_walk_takes_no_inode_number() {
 /// mincore over 96 TiB of mappings into a page is EFAULT at once (mmap's
 /// own run checks it against the host): it had looked up each page's
 /// mapping, then gone on writing past the vector, each page's fault
-/// absorbed, for minutes.
+/// absorbed, for minutes; now some 28,000 guest instructions (counted,
+/// not timed: the same however loaded the host).
 #[test]
 fn mincore_over_a_huge_range_is_quick() {
     // An image of its own: mmap's test makes one of that name at once.
     let bytes = fs::read(program("mmap")).unwrap();
     let image = image_of("mmap-mincore", &[("prog", Content::File(&bytes, 0o755))]);
-    let start = std::time::Instant::now();
-    let out = vm(&image, &["/prog", "mincore"]);
+    let (out, instructions) = vm_instructions(&image, &["/prog", "mincore"]);
     assert_eq!(out.output, "mincore over 96 TiB into a page: EFAULT true\n", "{out:?}");
-    assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
+    assert!(instructions < 10_000_000, "{instructions} guest instructions");
 }
 
 /// A pipe's, a socket's, and a master's numbers are their own, not where
@@ -624,12 +624,12 @@ fn epoll() {
 }
 
 /// inet.rs, given a host server's port, a listener that never accepts
-/// (its backlog takes the connections), and a port closed.
+/// (its backlog takes the connections), and a port that refuses.
 #[test]
 fn inet() {
     let server = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = server.local_addr().unwrap().port().to_string();
-    let closed = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let (_held, closed) = kernook_tests::refusing_port();
     let ports = [&*port, &closed.to_string()];
     let program = program("inet");
     let (vm, host) = (run_in_vm_with(&program, &ports), run_natively_with(&program, &ports));
