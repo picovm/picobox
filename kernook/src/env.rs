@@ -29,7 +29,7 @@
 
 use crate::checkpoint;
 use crate::journal::{self, Header, Record, Replay};
-use crate::respond::{AfterBranch, Live, Net, Source};
+use crate::respond::{AfterBranch, Input, Live, Net, Source};
 use crate::store;
 use crate::{Frozen, Layer};
 use kernook_abi::{HUGE_PAGE_SIZE, Stream};
@@ -39,7 +39,7 @@ use std::error::Error;
 use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Write};
 use std::net::{Ipv4Addr, UdpSocket};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process;
@@ -230,18 +230,18 @@ impl Source for Server {
 
     /// The server asks for its next command: a client's, if one is
     /// there; if not, the guest runs on and waits for one (`stdin_fd`).
-    fn stdin(&mut self, buf: &mut [u8]) -> io::Result<Option<usize>> {
+    fn stdin(&mut self, buf: &mut [u8]) -> io::Result<Input> {
         while self.request.is_empty() {
-            if !readable(self.stdin_fd(), 0) {
-                return Err(io::ErrorKind::WouldBlock.into());
+            if !readable(self.wait.as_raw_fd(), 0) {
+                return Ok(Input::NoneYet);
             }
             if self.orphaned() {
-                return Ok(Some(0)); // end of input, as a stop's
+                return Ok(Input::Read(0)); // end of input, as a stop's
             }
             let Ok((mut client, _)) = self.listener.accept() else {
                 // Out of fds (EMFILE, the guest's sockets at the hard
                 // limit): the client waits, and the guest runs on.
-                return Err(io::ErrorKind::WouldBlock.into());
+                return Ok(Input::NoneYet);
             };
             let mut ask = Vec::new();
             if client.read_to_end(&mut ask).is_err() {
@@ -260,12 +260,12 @@ impl Source for Server {
                 Some(Ask::Stop) => {
                     let _ = client.write_all(&[StopReply::Taken as u8]);
                     self.stopper = Some(client);
-                    return Ok(Some(0)); // end of input: the server exits, and the VM
+                    return Ok(Input::Read(0)); // end of input: the server exits, and the VM
                 }
                 Some(ask @ (Ask::Branch | Ask::Snapshot | Ask::Checkpoint)) => {
                     // Nothing yet, and the VM stops: it goes on waiting.
                     self.paused_by = Some((ask, client));
-                    return Ok(None);
+                    return Ok(Input::Pause);
                 }
                 None => {}
             }
@@ -273,11 +273,11 @@ impl Source for Server {
         let n = buf.len().min(self.request.len());
         buf[..n].copy_from_slice(&self.request[..n]);
         self.request.drain(..n);
-        Ok(Some(n))
+        Ok(Input::Read(n))
     }
 
-    fn stdin_fd(&self) -> i32 {
-        self.wait.as_raw_fd()
+    fn stdin_fd(&self) -> Option<RawFd> {
+        Some(self.wait.as_raw_fd())
     }
 
     fn responded(&mut self) {

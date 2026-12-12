@@ -21,12 +21,12 @@ impl Source for Input {
     fn output(&mut self, _: Stream, _: &[u8]) -> io::Result<()> {
         Ok(())
     }
-    fn stdin(&mut self, buf: &mut [u8]) -> io::Result<Option<usize>> {
+    fn stdin(&mut self, buf: &mut [u8]) -> io::Result<respond::Input> {
         let chunk = self.0.remove(0);
         let n = chunk.len().min(buf.len());
         buf[..n].copy_from_slice(&chunk[..n]);
         self.1 += 1;
-        Ok(Some(n))
+        Ok(respond::Input::Read(n))
     }
     fn now(&mut self) -> io::Result<u64> {
         Ok(7)
@@ -82,12 +82,16 @@ impl Source for Piped {
     fn output(&mut self, _: Stream, _: &[u8]) -> io::Result<()> {
         Ok(())
     }
-    fn stdin(&mut self, buf: &mut [u8]) -> io::Result<Option<usize>> {
+    fn stdin(&mut self, buf: &mut [u8]) -> io::Result<respond::Input> {
         let n = unsafe { libc::read(self.0, buf.as_mut_ptr().cast(), buf.len()) };
-        if n < 0 { Err(io::Error::last_os_error()) } else { Ok(Some(n as usize)) }
+        if n >= 0 {
+            return Ok(respond::Input::Read(n as usize));
+        }
+        let e = io::Error::last_os_error();
+        if e.kind() == io::ErrorKind::WouldBlock { Ok(respond::Input::NoneYet) } else { Err(e) }
     }
-    fn stdin_fd(&self) -> i32 {
-        self.0
+    fn stdin_fd(&self) -> Option<i32> {
+        Some(self.0)
     }
 }
 

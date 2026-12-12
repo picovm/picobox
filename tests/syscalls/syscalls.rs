@@ -6,7 +6,7 @@
 //! relative paths, so both see the same files.
 
 use kernook::journal::{Header, Record};
-use kernook::{Exit, Layer, Live, Source, Tracing};
+use kernook::{Exit, Input, Layer, Live, Source, Tracing};
 use kernook_abi::Stream;
 use kernook_tests::{BUILD, Captured, Content, Outcome, image_of, replay, run_on, test_run};
 use kernook_tests::{vm, vm_instructions, vm_log, vm_trace};
@@ -749,11 +749,11 @@ impl Source for NothingYet {
     fn output(&mut self, stream: Stream, bytes: &[u8]) -> io::Result<()> {
         self.captured.output(stream, bytes)
     }
-    fn stdin(&mut self, _: &mut [u8]) -> io::Result<Option<usize>> {
-        Err(io::ErrorKind::WouldBlock.into())
+    fn stdin(&mut self, _: &mut [u8]) -> io::Result<Input> {
+        Ok(Input::NoneYet)
     }
-    fn stdin_fd(&self) -> i32 {
-        self.input.as_raw_fd()
+    fn stdin_fd(&self) -> Option<i32> {
+        Some(self.input.as_raw_fd())
     }
     fn now(&mut self) -> io::Result<u64> {
         Ok(0)

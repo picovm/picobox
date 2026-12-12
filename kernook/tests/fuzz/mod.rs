@@ -5,7 +5,7 @@
 //! respond or refuse it (`Exit::Refused`), never a panic or the host's
 //! error.
 
-use crate::respond::{Live, Source};
+use crate::respond::{Input, Live, Source};
 use kernook_abi::*;
 use kernook_vmm::{Mmap, Ran, hypercall};
 use std::io::{self, Write};
@@ -20,14 +20,14 @@ impl Source for Stdin {
     fn output(&mut self, _: Stream, _: &[u8]) -> io::Result<()> {
         Ok(())
     }
-    fn stdin(&mut self, buf: &mut [u8]) -> io::Result<Option<usize>> {
+    fn stdin(&mut self, buf: &mut [u8]) -> io::Result<Input> {
         self.0 += 1;
         if self.0.is_multiple_of(3) {
-            return Ok(None);
+            return Ok(Input::Pause);
         }
         let n = buf.len().min(3);
         buf[..n].fill(7);
-        Ok(Some(n))
+        Ok(Input::Read(n))
     }
 }
 

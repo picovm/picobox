@@ -24,7 +24,7 @@ pub use kernook_vmm::{Exit, Frozen, Host, Ran, Then, Vm};
 use kernook_vmm::{Image, Mmap};
 pub use profile::Tracing;
 use profile::{Profile, Trace};
-pub use respond::{Live, Net, Source};
+pub use respond::{Input, Live, Net, Source};
 use std::error::Error;
 use std::fs::File;
 use std::io::{self, Write};

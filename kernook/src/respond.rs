@@ -17,7 +17,7 @@ use kernook_vmm::{Host, Then};
 use std::collections::BTreeMap;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::time::{Duration, Instant};
 
 /// The host's time, in ns since 1970: what responses that bring something
@@ -29,23 +29,32 @@ fn host_time() -> u64 {
     now.map_or(0, |d| d.as_nanos() as u64)
 }
 
+/// What a read of stdin found (`Source::stdin`).
+pub enum Input {
+    /// So many bytes: 0 at its end.
+    Read(usize),
+    /// Nothing yet, which the guest then awaits in a POLL (`stdin_fd`).
+    NoneYet,
+    /// Nothing yet, and the VM stops once that response is given
+    /// (`Ran::Stopped`).
+    Pause,
+}
+
 /// Where a live host's output goes and its stdin comes from, and when.
 pub trait Source {
     /// What the guest sends out on `stream` (`Host::output`).
     fn output(&mut self, stream: Stream, bytes: &[u8]) -> io::Result<()>;
-    /// Read stdin, at most `buf`'s length (the READ's `most`), for
-    /// a READ on STDIN: 0 at its end (at once for a run with none). A source with an
-    /// `stdin_fd` responds at once, `WouldBlock` for nothing yet, which the
-    /// guest then awaits in a POLL; one without blocks (the VM waits).
-    /// `None` is nothing yet too, and the VM stops once that response is given
-    /// (`Ran::Stopped`).
-    fn stdin(&mut self, _buf: &mut [u8]) -> io::Result<Option<usize>> {
-        Ok(Some(0))
+    /// Read stdin, at most `buf`'s length (the READ's `most`), for a READ
+    /// on STDIN: its end at once for a run with none. A source with an
+    /// `stdin_fd` responds at once, `NoneYet` for nothing yet; one without
+    /// blocks (the VM waits), and is never `NoneYet`.
+    fn stdin(&mut self, _buf: &mut [u8]) -> io::Result<Input> {
+        Ok(Input::Read(0))
     }
     /// What a POLL awaiting STDIN polls: an fd readable once `stdin` would
-    /// not be `WouldBlock` (-1 for a source whose `stdin` never is).
-    fn stdin_fd(&self) -> i32 {
-        -1
+    /// not be `NoneYet` (none for a source whose `stdin` never is).
+    fn stdin_fd(&self) -> Option<RawFd> {
+        None
     }
     /// When the input just read came, in ns since 1970, or 0 for no real
     /// time: the guest's wall clock catches up to it (a live environment's
@@ -135,7 +144,9 @@ impl<S: Source> Host for Live<S> {
             *timeout = self.give_back.as_nanos() as u64;
         }
         let Hypercall::ReadStdin { most } = call else {
-            let (result, len) = self.net.respond(call, data, self.source.stdin_fd());
+            // No stdin fd is -1, which a poll skips.
+            let stdin = self.source.stdin_fd().unwrap_or(-1);
+            let (result, len) = self.net.respond(call, data, stdin);
             // With the host's time where input came: a result not -errno (a POLL's never is).
             let time = if result >= 0 { host_time() } else { 0 };
             return Ok((Response::to(&call, result, time), len, Then::Run));
@@ -144,14 +155,10 @@ impl<S: Source> Host for Live<S> {
         // into guest memory took 9% longer than the copy (the measurements).
         let mut bytes = [0; MAX_READ];
         let none_yet = Response::to(&call, -libc::EAGAIN as i64, 0);
-        let n = match self.source.stdin(&mut bytes[..most]) {
-            Ok(Some(n)) => n,
-            Ok(None) => return Ok((none_yet, 0, Then::Stop)),
-            // A source with nothing to poll (`stdin_fd`) has no "none yet" else.
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock && self.source.stdin_fd() >= 0 => {
-                return Ok((none_yet, 0, Then::Run));
-            }
-            Err(e) => return Err(e),
+        let n = match self.source.stdin(&mut bytes[..most])? {
+            Input::Read(n) => n,
+            Input::NoneYet => return Ok((none_yet, 0, Then::Run)),
+            Input::Pause => return Ok((none_yet, 0, Then::Stop)),
         };
         data[..n].copy_from_slice(&bytes[..n]);
         Ok((Response::to(&call, n as i64, self.source.now()?), n, Then::Run))

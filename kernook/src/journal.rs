@@ -433,7 +433,7 @@ impl<H: Source> Host for Replay<'_, H> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::respond::Live;
+    use crate::respond::{Input, Live};
     use kernook_vmm::{Exit, Ran};
     use std::fs::File;
 
@@ -451,10 +451,10 @@ mod tests {
             }
             Ok(())
         }
-        fn stdin(&mut self, buf: &mut [u8]) -> io::Result<Option<usize>> {
+        fn stdin(&mut self, buf: &mut [u8]) -> io::Result<Input> {
             let input = self.inputs.remove(0);
             buf[..input.len()].copy_from_slice(input);
-            Ok(Some(input.len()))
+            Ok(Input::Read(input.len()))
         }
     }
 

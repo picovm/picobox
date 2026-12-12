@@ -5,7 +5,7 @@
 
 use kernook::journal::{self, Header, Record, Replay};
 use kernook::respond::AfterBranch;
-use kernook::{Exit, Live, Ran, Run, Source, Vm};
+use kernook::{Exit, Input, Live, Ran, Run, Source, Vm};
 use kernook_abi::Stream;
 use kernook_tests::{Captured, boot, image, kb, reference, smaps, test_run};
 use std::fs::File;
@@ -67,7 +67,7 @@ impl Source for Idle {
     fn output(&mut self, stream: Stream, bytes: &[u8]) -> io::Result<()> {
         self.lines.output(stream, bytes)
     }
-    fn stdin(&mut self, buf: &mut [u8]) -> io::Result<Option<usize>> {
+    fn stdin(&mut self, buf: &mut [u8]) -> io::Result<Input> {
         let pausing = self.lines.input.front().is_none_or(Option::is_none);
         if pausing && !std::mem::replace(&mut self.idled, true) {
             let mut writer = File::from(self.pipe[1].try_clone()?);
@@ -75,14 +75,14 @@ impl Source for Idle {
                 std::thread::sleep(IDLE);
                 let _ = writer.write_all(b"x");
             });
-            return Err(io::ErrorKind::WouldBlock.into());
+            return Ok(Input::NoneYet);
         }
         self.lines.stdin(buf)
     }
     /// Until it idles, always there, as `Captured`'s (a VM paused by
     /// another host goes on to wait for its stdin at once).
-    fn stdin_fd(&self) -> i32 {
-        if self.idled { self.pipe[0].as_raw_fd() } else { -1 }
+    fn stdin_fd(&self) -> Option<i32> {
+        self.idled.then(|| self.pipe[0].as_raw_fd())
     }
     /// No real time, as `Captured`'s.
     fn now(&mut self) -> io::Result<u64> {

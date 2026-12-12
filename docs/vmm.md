@@ -364,8 +364,8 @@ with the response area's data, where the response's data goes; the
 host returns the response's head (`Response::to`'s), its data's length,
 and whether to stop, and the VMM checks it and writes the head. A live host
 (`Live`, the kernook crate's) responds to it: a READ on STDIN by its
-`Source::stdin` (at once, a response of -EAGAIN for `WouldBlock` from a source with
-a `stdin_fd`), with the time from `Source::now` (the host's clock unless
+`Source::stdin` (its `Input`: so many bytes; -EAGAIN for `NoneYet`, which only
+a source with a `stdin_fd` says; or -EAGAIN and a stop for `Pause`), with the time from `Source::now` (the host's clock unless
 the source says otherwise: tests say none); the rest from its `Net`,
 the VM's sockets, with the host's clock. A journal wrapping a live host
 records each response, its head and then its data (`Record`), and a replay gives the recorded one in its place
