@@ -523,7 +523,7 @@ pub fn page_fault(addr: u64, write: bool) -> Result<()> {
         match image((offset + page - v.start) / PAGE) {
             Some(_) if !write => map_around(leaf, page, v, offset, image),
             src => {
-                let frame = page_frame(true)?;
+                let frame = page_frame(src.is_none())?;
                 if let Some(src) = src {
                     frame::bytes(frame).copy_from_slice(frame::bytes(src));
                 }
@@ -546,7 +546,7 @@ pub fn page_fault(addr: u64, write: bool) -> Result<()> {
             // None where RAM can't hold it (a page far past the file's end,
             // or RAM full): the process's SIGBUS, as Linux's past the end,
             // not the environment's end.
-            let frame = inode.page_for_write(index).ok_or(SIGBUS)?;
+            let frame = inode.page_for_write(index, true).ok_or(SIGBUS)?;
             frame::get(frame);
             paging::set_entry(e, page, frame, v.prot);
         } else if !write && held.is_none() && at < inode.stat.size {
@@ -554,7 +554,7 @@ pub fn page_fault(addr: u64, write: bool) -> Result<()> {
             // mapped in place, so a later write through a shared mapping
             // shows here, as on Linux (Wine's session memory). A file in
             // the image has every page, so this copies nothing up.
-            inode.page_for_write(index).ok_or(SIGBUS)?;
+            inode.page_for_write(index, true).ok_or(SIGBUS)?;
         } else if write || held.is_none() {
             let frame = page_frame(true)?;
             inode.read(at, frame::bytes(frame));

@@ -414,6 +414,28 @@ fn reused_memory_reads_zero() {
     assert_eq!(String::from_utf8_lossy(&host.source.output), "-1\n");
 }
 
+/// A private mapping of an image file past its end, the file grown after
+/// (its pages from the image, as when it was mapped: zeros past the end),
+/// written there into a frame 16 MiB of 'x' freed, finds no 'x'.
+#[test]
+fn a_private_page_past_an_image_files_end_reads_zero() {
+    let script = "import ctypes, os
+libc = ctypes.CDLL(None)
+libc.mmap.restype = ctypes.c_void_p
+libc.mmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_long]
+fd = os.open('/etc/os-release', os.O_RDWR)
+assert os.fstat(fd).st_size < 4096
+PROT_RW, MAP_PRIVATE = 3, 2
+p = libc.mmap(None, 8192, PROT_RW, MAP_PRIVATE, fd, 0)
+os.ftruncate(fd, 8192)
+b = bytearray(b'x' * (16 << 20))
+del b
+ctypes.memset(p + 4096, 1, 1)
+print(ctypes.string_at(p + 4096, 4096).count(b'x'))";
+    let out = vm(image(&reference("python")), &["python3", "-c", script]);
+    assert_eq!(out.output, "0\n");
+}
+
 /// A write far past a file's data (a byte at 1 TiB, whose page map's slots
 /// up to it are 2 GiB) is ENOSPC, as a full tmpfs gives, and the program
 /// goes on: the run doesn't end.

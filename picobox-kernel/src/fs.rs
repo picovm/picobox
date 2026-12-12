@@ -574,11 +574,12 @@ impl Inode {
         Ok(())
     }
 
-    /// Page `index`, made (zeroed) if the file has none, a lower file
-    /// copied up first; None if RAM is all used, so that a write is ENOSPC
+    /// Page `index`, made if the file has none (zeroed, unless `zero` is
+    /// false for a caller that overwrites it whole), a lower file copied up
+    /// first; None if RAM is all used, so that a write is ENOSPC
     /// where a program's page ends the run (no RAM is kept back for the
     /// steps after it: no task has needed one).
-    pub fn page_for_write(&mut self, index: u64) -> Option<u64> {
+    pub fn page_for_write(&mut self, index: u64, zero: bool) -> Option<u64> {
         let frames = self.copy_up(self.stat.size)?;
         let index = index as usize;
         // The map's slots up to the page are heap, whose growth past RAM
@@ -595,7 +596,7 @@ impl Inode {
             if frame::free_bytes() == 0 {
                 return None;
             }
-            frames[index] = NonZeroU64::new(frame::alloc(frame::Pool::Kept, true));
+            frames[index] = NonZeroU64::new(frame::alloc(frame::Pool::Kept, zero));
         }
         frames[index].map(NonZeroU64::get)
     }
@@ -659,8 +660,22 @@ pub fn write(inode: &InodeRef, off: u64, bytes: &[u8]) -> Result<usize> {
     }
     let mut done = 0;
     for (index, in_page, part) in pieces(off, bytes.len()) {
-        let Some(frame) = inode.borrow_mut().page_for_write(index) else { break };
-        frame::bytes(frame)[in_page..][..part.len()].copy_from_slice(&bytes[part.clone()]);
+        // A page the write covers needs no zeros first. Its source's ends
+        // are touched first: if they are a mapping of this very page, not
+        // made yet (a hole), their fault makes it zeroed; made unzeroed
+        // first, the fault would map it and the copy read a freed frame's.
+        let source = &bytes[part.clone()];
+        let whole = source.len() == PAGE as usize;
+        if whole {
+            for end in [&source[0], &source[source.len() - 1]] {
+                // SAFETY: a reference's byte; volatile, so the read isn't dropped.
+                unsafe { core::ptr::read_volatile(end) };
+            }
+            // Their fault, unseen by the compiler, before the page is made.
+            core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+        }
+        let Some(frame) = inode.borrow_mut().page_for_write(index, !whole) else { break };
+        frame::bytes(frame)[in_page..][..part.len()].copy_from_slice(source);
         if crate::user::absorbed() {
             break; // this page has zeros from a bad buffer: a huge one would fill RAM
         }

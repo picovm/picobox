@@ -274,8 +274,12 @@ the pages lazily (`madvise(MADV_FREE)`): the host takes them when it is short
 of memory, and until then a step reusing them costs no fault-in (a
 repeated 256 MiB step: 270 ms, against 350 with `MADV_DONTNEED`). They
 may read as the old data or as zero, so the kernel zeroes every frame it
-reuses (but copy-on-write's copy, which overwrites it whole:
-`frame::alloc`'s `zero` false), which keeps runs the same either way. So
+reuses, which keeps runs the same either way, but one about to be
+overwritten whole (`zero` false): copy-on-write's copy, a private
+mapping's copy of an image page, and a file's new page that a write
+covers. That write touches its source's ends first: if they are a
+mapping of that very page, a hole, their fault makes the page zeroed
+before the write would make it unzeroed. So
 an environment holds what it uses and the rest of the 2 MiB pages that
 holds, not the most it ever used (the tests' `resident` counts what the
 host can't take back: resident less `LazyFree`; their host gives back at

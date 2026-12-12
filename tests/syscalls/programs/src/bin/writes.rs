@@ -251,6 +251,21 @@ fn main() -> u64 {
     println!("reused page: read {n}, {} nonzero", nonzero(&buf[..n as usize]));
     guest::close(fd);
     at(__NR_unlinkat, c"data/w/new.bin", 0);
+    // A whole page written from a mapping of that same page, a hole of the
+    // file, writes its zeros, not a deleted file's bytes.
+    let fd = new(c"data/w/old.bin", O_CREAT | O_WRONLY);
+    guest::write(fd, &[b'a'; 4096]);
+    guest::close(fd);
+    at(__NR_unlinkat, c"data/w/old.bin", 0);
+    let fd = new(c"data/w/self.bin", O_CREAT | O_RDWR);
+    syscall3(__NR_ftruncate, fd, 4096, 0);
+    let p = guest::syscall6(__NR_mmap, 0, 4096, PROT_READ as u64, MAP_SHARED as u64, fd, 0) as u64;
+    let wrote = syscall4(__NR_pwrite64, fd, p, 4096, 0);
+    let n = syscall4(__NR_pread64, fd, buf.as_mut_ptr() as u64, 4096, 0);
+    println!("from its own hole: wrote {wrote}, read {n}, {} nonzero", nonzero(&buf[..4096]));
+    syscall3(__NR_munmap, p, 4096, 0);
+    guest::close(fd);
+    at(__NR_unlinkat, c"data/w/self.bin", 0);
 
     // preadv and pwritev: readv and writev at a position, the file's own
     // not moved; their -2 forms so with no flags (stress-ng's hdd).
