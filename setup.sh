@@ -30,6 +30,14 @@ if ! command -v uv >/dev/null && ! [ -x ~/.local/bin/uv ]; then
 fi
 "$(command -v uv || echo ~/.local/bin/uv)" python install -q 3.12
 
+# Kani, for picobox-abi's proofs (run by hand: picobox-abi/src/proofs.rs).
+# Here, in the tree, so its setup finds the toolchain where rustup has no
+# default.
+if ! cargo kani --version >/dev/null 2>&1; then
+	cargo install --locked kani-verifier
+	cargo kani setup
+fi
+
 # Until /dev/kvm is next made (a reboot): run this again then.
 if ! [ -e /dev/kvm ]; then
 	echo "setup: no /dev/kvm: virtualization is off in the firmware, or kvm_intel/kvm_amd isn't loaded" >&2
