@@ -3,7 +3,7 @@
 set -e
 
 sudo apt-get update
-sudo apt-get install -y gcc make curl
+sudo apt-get install -y gcc make curl  # gcc: Rust links the (host) VMM with it
 
 if ! command -v rustup >/dev/null; then
 	curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
