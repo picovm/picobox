@@ -257,8 +257,8 @@ class: it holds its `Stat` (24 bytes), not its whole image inode (32), and a
 body holds what of the rest it needs ([files.md](files.md)).
 
 A shell waiting for its first command holds about 470 KiB of guest RAM
-with busybox's image, 556 KiB with python's or a SWE-bench django
-image's: the few 4 KiB pages it touches in the kernel's part and at
+with busybox's image, 556 KiB with python's or a Django
+project's image's: the few 4 KiB pages it touches in the kernel's part and at
 RAM's top, however many files the image has
 (`an_idle_shell_is_small` boots one with 300,000).
 

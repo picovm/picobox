@@ -40,7 +40,7 @@ so it seldom reaches the disk (writeback is cancelled). A layer `pbox
 image` or `pbox build` makes (below) is kept the same way: its tar is
 written aside whole, hashed, converted (`oci::store_tar`), and removed
 (one form of a layer in the store; a built layer was kept as both,
-3.40 GiB of tars for Polyglot's 213 builds). A tar the converter
+3.40 GiB of tars for one benchmark's 213 builds). A tar the converter
 refuses fails its step at once (the build's error names the RUN or COPY
 line), kept for nothing: it is ours, from a dump or the context, not a
 registry's. So a `CHANGESET`
@@ -82,8 +82,7 @@ every image, and `gc`.
 
 `oci` (picobox-host/src/oci/) pulls and resolves references with its own client
 (`oci/registry.rs`: HTTPS with `ureq`, sha256 with `ring`), for Docker Hub,
-where most agent benchmarks' images are, GitHub's (`ghcr.io`, which
-has AppWorld's), and
+where most agent benchmarks' images are, GitHub's (`ghcr.io`), and
 registries that let anyone pull without a token (Microsoft's,
 `mcr.microsoft.com`, which has Playwright's). It
 reads a reference as docker does (`busybox` is

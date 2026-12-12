@@ -184,7 +184,7 @@ the next thread whenever a signal kills the current one, in a loop.
 The slice is what lets a stuck reader's writer run:
 tox's output readers loop on `select` of a pipe at its end, which returns
 at once, and without the slice its main thread would wait forever to
-see the command exit (SWE-bench's sphinx tasks run their tests through tox). The look is
+see the command exit (as tox runs a project's tests). The look is
 what lets a live environment's next command (and a branch's or a
 snapshot's request) in beside a busy job, so the slice is the virtual
 time since the last look, whichever threads spent it: threads

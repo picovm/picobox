@@ -30,8 +30,8 @@ written, so a one-page file's map is 8 bytes (a `BTreeMap` leaf was
 `writev`, `pwritev`, a `splice` or `sendfile` into it), a truncate (`ftruncate`, or
 `truncate` by path, a symlink followed: stress-ng's hdd), which copies
 only the pages it keeps (none for a shell's `> file`), or a write fault
-in a `MAP_SHARED` mapping; never an open, as SQLite opens AppWorld's
-129 MiB of databases `O_RDWR` and only reads them. A file's data is then
+in a `MAP_SHARED` mapping; never an open, as SQLite opens a
+database `O_RDWR` it then only reads. A file's data is then
 the image's pages or its frames, never a mix, and pages mapped from the
 image before the copy stay as they were, every page of a private
 mapping made before it (a known difference from Linux, as overlayfs's do). `read` and `write` copy a page at a time,
@@ -221,8 +221,7 @@ soft RLIMIT_NOFILE, else `EMFILE` (`dup2` to
 one past it `EBADF`): Docker's 1,024 at first, raised by `prlimit64` up
 to the hard 524,288, the process's own and inherited at fork;
 working directory; root, `/` until `chroot`, where
-absolute paths start and `..` stops, as Terminal-Bench's path-tracing
-tasks jail their program; umask; a process's, shared by its threads,
+absolute paths start and `..` stops; umask; a process's, shared by its threads,
 copied by `fork`) `fd.rs`. An open file is its status flags (`F_GETFL`'s,
 the one thing every kind has) and a `Backing` (BSD's `struct file` and its `f_type`, beside the vnode): a file of the tree (its
 vnode and position, `Backing::File`), a directory

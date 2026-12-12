@@ -376,8 +376,8 @@ refused). In order:
   a file goes to `<dest>`, or into it if it ends in `/` or `.`, or is a
   WORKDIR or a directory of the image. A relative `<dest>` is from
   WORKDIR, and is found through the image's symlinks, as docker's
-  (`/bin/` where `/bin` links to `usr/bin`, as Terminal-Bench 2's uv is
-  copied; a file onto a link to a file is written through it;
+  (`/bin/` where `/bin` links to `usr/bin`, as a tool copied into
+  `/bin/` is; a file onto a link to a file is written through it;
   `a_copy_through_a_symlink`);
   directories made for it are 0755, root's. Entries are root's,
   keep their file's mode and time, and go in name order; symlinks under

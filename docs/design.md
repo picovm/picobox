@@ -402,7 +402,7 @@ request with a clear end, where branches, snapshots, and a journal's
 steps fall. An interactive terminal (`pbox exec -t`) is a command too, one request ending with its
 command: what is typed comes as its stdin, what the terminal shows as
 its output, its size fixed at its start.
-Inside, programs make their own pseudo-terminals, which is how Terminal-Bench's Terminus drives tmux: each
+Inside, programs make their own pseudo-terminals, which is how an agent drives tmux: each
 `send-keys` and `capture-pane` is a command, a step with an end; the
 VM runs between commands, so what a step types into tmux runs
 while the model thinks.

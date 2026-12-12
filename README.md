@@ -43,7 +43,7 @@ Picobox needs an x86-64 host running Linux 6.8 or newer, with KVM.
 - It installs gcc, rustup and the pinned Rust toolchain, uv, and
   Python 3.12 (for the Python binding's tests). `./setup.sh --kani` also
   installs Kani, for the ABI's proofs, and `./setup.sh host` makes only
-  the host's settings below.
+  the `/dev/kvm` and sysctl settings below.
 - It gives `/dev/kvm` to the `kvm` group, with a udev rule, and adds you
   to that group.
 - It writes `/etc/sysctl.d/60-picobox.conf`, which sets
@@ -186,7 +186,8 @@ repository's own checks. `./test.sh all` runs every tier but host
 (which checks the expected outputs against this host's), and
 `./test.sh <tier>` runs one; the script's header lists them. Every tier
 runs guests, the unit tier too, so each needs KVM. Images are pulled on
-first use, into `data/`: several GB for the commands and apps tiers. The
+first use into the tests' own store, `picobox-test-store` beside
+`~/.local/share/picobox`: several GB for the commands and apps tiers. The
 Python binding's tests use uv's Python 3.12, which `./setup.sh`
 installs.
 

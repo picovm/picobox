@@ -68,7 +68,7 @@ pub fn config(reference: &str) -> picobox_host::oci::Config {
 }
 
 /// An image pinned by the digest of its linux/amd64 manifest
-/// (`name@sha256:...`): pulled into data/ on first use, its layers
+/// (`name@sha256:...`): pulled into the tests' store on first use, its layers
 /// converted and merged into its metadata, and mapped, as `pbox run`
 /// does (its layers, then its metadata); once per process.
 pub fn image(reference: &str) -> &'static [ImageFile] {
