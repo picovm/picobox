@@ -18,15 +18,14 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 | `frame.rs` | physical frames and the kernel heap | `memory.md` |
 | `mm.rs` | a process's address space: VMAs, `mmap`, page faults, `brk` | `memory.md` |
 | `user.rs` | the program's memory as syscalls read and write it, checked against the mappings | here |
-| `fs.rs` | the file tree over the image, and path lookup; its `proc` module, `/proc`'s files, made by the kernel (`/proc/self`'s, `cpuinfo`, `version`) | `files.md` |
+| `fs.rs` | the file tree over the image, and path lookup; `/proc`'s files, made by the kernel (`/proc/self`'s, `cpuinfo`, `version`) | `files.md` |
 | `file.rs` | files' syscalls: open files (open, read, write, seek, `getdents64`, `splice`), and a file itself, its names (`mkdir`, `link`, `rename`, ...) and metadata (`stat`, `chmod`, ...) | `files.md` |
 | `fd.rs` | a process's fd table and working directory, `ioctl`, `fcntl` | `files.md` |
 | `pipe.rs` | pipes, and the streams of sockets connected in the guest | `files.md` |
 | `poll.rs` | `poll`, `select`, `epoll`, `eventfd` | `files.md` |
-| `net.rs` | sockets: the socket syscalls, and sockets as files (send, receive, readiness), each by the socket's `State`; its `addr` module, socket addresses read and written back | `network.md` |
+| `net.rs` | sockets: the socket syscalls, and sockets as files (send, receive, readiness), each by the socket's `State`; `sendmsg` and `recvmsg` with control messages; socket addresses read and written back | `network.md` |
 | `net/local.rs` | connections inside the guest: loopback, Unix sockets, socketpairs | `network.md` |
 | `net/host.rs` | internet sockets through the VMM, and waiting for them | `network.md` |
-| `net/msg.rs` | `sendmsg`, `recvmsg`, and control messages | `network.md` |
 | `time.rs` | virtual clocks, and the random source | `time.md` |
 | `arch.rs` | the CPU's setup: GDT, TSS, IDT with Linux's selectors, `syscall`, FPU and AVX state | here |
 | `arch/trap.rs` | entering and leaving the kernel: syscalls, faults, the saved registers | `processes.md` |

@@ -11,8 +11,7 @@
 //! poll.rs.
 
 use crate::fd::{self, files, install};
-use crate::fs::proc::{self, SelfFile};
-use crate::fs::{self, Data, Dev, Kind, NodeRef, image, is_dir, lookup, start};
+use crate::fs::{self, Data, Dev, Kind, NodeRef, ProcFile, image, is_dir, lookup, start};
 use crate::time::SEC;
 use crate::{Result, net, user, would_block};
 use alloc::rc::Rc;
@@ -160,7 +159,7 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
     // Some files open as another: /proc/self/maps as a file of the address
     // space now, a named pipe as an end of its pipe.
     let node = match &mut node.borrow_mut().kind {
-        Kind::Proc(SelfFile::Maps) => proc::open_maps()?,
+        Kind::Proc(ProcFile::Maps) => fs::proc_maps()?,
         Kind::Fifo(pipe) => {
             fs::new_node(S_IFIFO | 0o600, crate::pipe::open_fifo(pipe, flags & O_ACCMODE))
         }
@@ -171,7 +170,7 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
     let mut n = node.borrow_mut();
     match &mut n.kind {
         // Found itself only with O_NOFOLLOW.
-        Kind::Symlink(_) | Kind::Proc(SelfFile::Exe) => return Err(ELOOP),
+        Kind::Symlink(_) | Kind::Proc(ProcFile::Exe) => return Err(ELOOP),
         Kind::Dir { .. } if writable => return Err(EISDIR),
         _ if flags & O_DIRECTORY != 0 && !dir => return Err(ENOTDIR),
         Kind::File(d) if writable && flags & O_TRUNC != 0 => {
@@ -268,8 +267,8 @@ pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
     // (this one among them, so before it is borrowed for writing).
     let links;
     let dir_entries;
-    let entries = if matches!(dir.borrow().kind, Kind::Proc(SelfFile::Fd)) {
-        links = proc::fd_entries();
+    let entries = if matches!(dir.borrow().kind, Kind::Proc(ProcFile::Fd)) {
+        links = fs::proc_fd_entries();
         &links
     } else {
         dir_entries = fs::entries(&dir)?;
@@ -455,7 +454,8 @@ fn stat(node: &NodeRef) -> stat {
             // Not `n.nlink`: its name, its ".", and each subdirectory's "..".
             st.st_nlink = 2 + subdirs(node) as u64;
         }
-        Kind::Proc(SelfFile::Task) => st.st_nlink = proc::task_nlink(),
+        // 2 and one per thread, as Linux's.
+        Kind::Proc(ProcFile::Task) => st.st_nlink = 2 + crate::proc::threads() as u64,
         _ => {}
     }
     // Blocks of 512 bytes, as allocated in 4 KiB ones (a short symlink's
@@ -504,7 +504,7 @@ pub fn readlinkat(dirfd: u64, path: u64, buf: u64, len: u64) -> Result<u64> {
     let node = lookup(dirfd, name, false)?;
     let target = match fs::link_target(&node) {
         Some(target) => target,
-        None if proc::in_fd_dir(dirfd, name)? => proc::fd_link(&node),
+        None if fs::in_proc_fd(dirfd, name)? => fs::fd_link(&node),
         None => return Err(EINVAL),
     };
     let n = target.len().min(len as usize);

@@ -153,12 +153,12 @@ or, for a nameless one, its kind and inode (`pipe:[ino]`,
 `socket:[ino]`, `anon_inode:[ino]`; an opened FIFO is a pipe), as
 Linux's link does (systemd finds an fd's path so), though `lstat` sees
 the file; `/proc/self/fd`, read as a directory, lists the fds open as it
-is read, each a link (`proc::fd_entries`; Chromium's crash reporter lists it,
+is read, each a link (`proc_fd_entries`; Chromium's crash reporter lists it,
 and logged an error). `/proc/self/task` is a directory with a link
-count, 2 and one per thread of the process (`proc::task_nlink`), as
+count, 2 and one per thread of the process (`file.rs`'s `stat`), as
 Linux's: Chrome's sandbox checks a process is single-threaded so. It
 lists no entries, but a live thread's `TID` is there, an empty directory
-(`proc::lookup`; Chrome's sandbox waits for a stopped thread's to
+(`proc_lookup`; Chrome's sandbox waits for a stopped thread's to
 go). `/proc/cpuinfo`, made at boot, is CPU 0 and, of its flags, only
 SSE3's, `pni` (Debian's chromium launcher won't start
 without it); `/proc/version` is uname's (LibreOffice's launcher takes

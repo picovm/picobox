@@ -5,7 +5,7 @@ makes them on host sockets, so the host's TCP/IP does the protocol.
 Loopback stays inside the guest. The guest reaches wherever the host
 does, as a container does.
 
-## How it works (`net.rs`, `net/local.rs`, `net/host.rs`, `net/msg.rs`; the VMM's `crates/vmm/src/net.rs`)
+## How it works (`net.rs`, `net/local.rs`, `net/host.rs`; the VMM's `crates/vmm/src/net.rs`)
 
 A socket is in one of four states (`net.rs`'s `State`), and each socket
 call matches on it:
@@ -58,7 +58,8 @@ or a socketpair it copies what waits in the stream and leaves it
 
 A send can name an address and a receive reports the sender, so UDP
 works connected or not; `sendmmsg` and `recvmsg` (the resolvers' calls)
-are `sendto` and `recvfrom` over iovecs (`net/msg.rs`, which also reads
+are `sendto` and `recvfrom` over iovecs (`net.rs`'s `sendmsg` and `recvmsg`,
+which also read
 and writes the control messages a Unix socket passes).
 
 The kernel keeps what programs see: the fd, the addresses, and
