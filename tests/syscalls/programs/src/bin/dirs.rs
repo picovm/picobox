@@ -14,6 +14,10 @@ use guest::{Path, path, println, syscall3, syscall4};
 
 guest::entry!(main);
 
+/// The kernel's half: a buffer there fails (EFAULT) before a record is
+/// given, as on Linux.
+const KERNEL: u64 = 0xffff_8000_0000_0000;
+
 fn at(nr: u32, path: &Path, arg: u64) -> i64 {
     syscall3(nr, AT_FDCWD as u64, path.cstr().as_ptr() as u64, arg)
 }
@@ -183,7 +187,37 @@ fn main() -> u64 {
     println!("gone {}", ino(&path!("made/moved")) != 0);
     dots();
     moved();
+    faulted();
     0
+}
+
+/// A directory removed as it is read, a record a read, with a read into
+/// the kernel's half (EFAULT) after each: the failed read loses no place,
+/// so every name is listed once.
+fn faulted() {
+    at(__NR_mkdirat, &path!("made/faulted"), 0o755);
+    for name in ["a", "b", "c", "d", "e", "f"] {
+        write_file(&path!("made/faulted/{name}"), b"");
+    }
+    let fd = guest::open(path!("made/faulted").cstr(), O_RDONLY | O_DIRECTORY) as u64;
+    let (mut dents, mut names) = ([0u8; 32], 0);
+    loop {
+        let n = syscall3(__NR_getdents64, fd, dents.as_mut_ptr() as u64, dents.len() as u64);
+        if n <= 0 {
+            break;
+        }
+        // (Not printed: past the last name Linux's is 0, as it checks the
+        // buffer only to write a record, ours EFAULT.)
+        syscall3(__NR_getdents64, fd, KERNEL, dents.len() as u64);
+        records(&dents, n as usize, |name, _| {
+            if name != "." && name != ".." {
+                names += 1;
+                at(__NR_unlinkat, &path!("made/faulted/{name}"), 0);
+            }
+        });
+    }
+    guest::close(fd);
+    println!("removed as read, a bad read after each: {names} names");
 }
 
 /// An image directory moved to another one: its "..", and its unheld

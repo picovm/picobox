@@ -195,7 +195,7 @@ lists in order of name, the same everywhere: `getdents64` merges the
 metadata's children with the map, giving inode and type from the metadata's
 dentry for an image name (reading no dinode, making no inode), and goes on
 after the last name it gave (`Target::Dir`'s `last_name`; from the start, counting, once
-lseek moves it), so entries removed meanwhile (`rm -r` deleting as
+lseek moves it, not a read that failed), so entries removed meanwhile (`rm -r` deleting as
 it reads) don't make it skip others, and a name added meanwhile is
 listed if it sorts after that one. A directory's link count is kept on
 its inode (the metadata's, then one more or fewer as a subdirectory is named

@@ -626,11 +626,12 @@ pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
     };
     let f = &mut *file.borrow_mut();
     let Target::Dir { pos, last_name, .. } = &mut f.target else { unreachable!("a directory") };
+    // The buffer checked first: an EFAULT returns with the name in place.
+    let out = user::bytes_mut(buf, len as usize)?;
     // Going on where it was; else from the start, to the position sought.
     let mut last = last_name.take();
     let skip = if last.is_some() { 0 } else { pos.saturating_sub(DOTS) as usize };
     let mut rest = names.list(n.image(), last.as_deref()).skip(skip);
-    let out = user::bytes_mut(buf, len as usize)?;
     let mut used = 0;
     let mut given = None;
     let full = loop {
