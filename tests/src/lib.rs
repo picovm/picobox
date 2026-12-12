@@ -305,11 +305,11 @@ pub fn layer_of(name: &str, files: &[(&str, Content)]) -> Mmap {
     Mmap::layer(&path).unwrap()
 }
 
-/// An image of one layer of `files` (`layer_of`) over the one every image
-/// gets beneath (`import::base`: /dev and /proc), with its metadata.
+/// An image of one layer of `files` (`layer_of`) under the kernel's layer
+/// (`import::base`: /dev and /proc), with its metadata.
 pub fn image_of(name: &str, files: &[(&str, Content)]) -> Vec<Mmap> {
     let base = host::store::base(&host::store::data_dir()).unwrap();
-    with_meta(name, vec![base, layer_of(name, files)])
+    with_meta(name, vec![layer_of(name, files), base])
 }
 
 /// An image of `layers` (oldest first): them, then their metadata, at

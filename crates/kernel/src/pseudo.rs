@@ -2,15 +2,17 @@
 //! systems: the devices, then /proc.
 
 use crate::file::FileRef;
-use crate::fs::{self, Dir, InodeRef, Kind, Pages, mkdir_p, new_inode};
+use crate::fs::{self, Dir, InodeRef, Kind, Pages, new_inode};
 use crate::{Global, Result, UTS_RELEASE, UTS_VERSION, fd, mm, proc};
 use alloc::vec::Vec;
+use kernook_image::meta::Meta;
 use kernook_image::{DEV_NULL, DEV_RANDOM, DEV_URANDOM, DEV_ZERO};
+use kernook_image::{PROC_CPUINFO, PROC_EXE, PROC_FD, PROC_MAPS, PROC_TASK, PROC_VERSION};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
-// The devices: /dev's files, which the layer beneath every image names
-// (`import::base`).
+// The devices: /dev's files, which the kernel's layer over every image
+// names (`import::base`).
 
 #[derive(Clone, Copy)]
 pub enum Dev {
@@ -32,7 +34,7 @@ impl Dev {
         out.len()
     }
 
-    /// The device of number `number`, one of the base layer's
+    /// The device of number `number`, one of the kernel's layer's
     /// (`import::base`; an image's own devices aren't imported).
     pub fn numbered(number: u32) -> Dev {
         match number {
@@ -45,12 +47,12 @@ impl Dev {
 }
 
 // /proc's files, which the kernel makes rather than the image holds,
-// named at boot, each answering when it is used: those of /proc/self for
-// the running process, and /proc's fixed ones; and each process's
-// directory, /proc/<pid>, made as it is looked up or listed, its files as
-// they are looked up, so a fork or exit pays nothing and none goes stale
-// (procps's ps, pgrep, and pkill read them: TUA-Bench's 034, 107, 109).
-// Only what programs read is here.
+// named by the kernel's layer, each answering when it is used: those of
+// /proc/self for the running process, and /proc's fixed ones; and each
+// process's directory, /proc/<pid>, made as it is looked up or listed, its
+// files as they are looked up, so a fork or exit pays nothing and none
+// goes stale (procps's ps, pgrep, and pkill read them: TUA-Bench's 034,
+// 107, 109). Only what programs read is here.
 
 /// A file of /proc that the kernel answers when it is used (/proc/self's
 /// for the running process).
@@ -60,8 +62,7 @@ pub enum ProcFile {
     Exe,
     /// Opened, a file of what this gives, made at its first read
     /// (`OpenFile::make_text`): /proc/self/maps the address space as it is
-    /// then, /proc/cpuinfo and /proc/version their text (so a boot makes no
-    /// frames for them).
+    /// then, /proc/cpuinfo and /proc/version their text.
     Text(fn() -> Vec<u8>),
     /// fd: each name N is fd N's file (bash's <(...) hands a pipe on as
     /// /dev/fd/N, a link here).
@@ -74,38 +75,44 @@ pub enum ProcFile {
     Pid(u32),
 }
 
+impl ProcFile {
+    /// The file of number `number`, one of the kernel's layer's
+    /// (`import::base`).
+    pub fn numbered(number: u32) -> ProcFile {
+        match number {
+            PROC_EXE => ProcFile::Exe,
+            PROC_MAPS => ProcFile::Text(mm::maps),
+            PROC_FD => ProcFile::Fd,
+            PROC_TASK => ProcFile::Task,
+            // CPU 0, and of its flags only SSE3's ("pni"), without which
+            // Debian's chromium launcher won't start.
+            PROC_CPUINFO => ProcFile::Text(|| b"processor\t: 0\nflags\t\t: pni\n\n".to_vec()),
+            // As uname says; LibreOffice's launcher takes /proc for not
+            // mounted without it.
+            PROC_VERSION => ProcFile::Text(|| {
+                alloc::format!("Linux version {UTS_RELEASE} {UTS_VERSION}\n").into_bytes()
+            }),
+            _ => unreachable!("/proc file {number:#x}"),
+        }
+    }
+}
+
 /// A task's name's room in Linux, its NUL included (comm).
 const TASK_COMM_LEN: usize = 16;
 
-/// The inode numbers of /proc and /proc/self (compared, as a getdents or a
-/// missed name asks), and /proc's own names (`init`'s): its listing adds
-/// each process's.
+/// The inode numbers of /proc and /proc/self, the kernel's layer's
+/// (compared, as a getdents or a missed name asks).
 static PROC: Global<[u64; 2]> = Global::new([0; 2]);
-static OWN: Global<Vec<(&'static [u8], InodeRef)>> = Global::new(Vec::new());
 
-/// /proc's files, in the tree.
-pub fn init_proc() {
-    let me = new_inode(S_IFDIR | 0o555, Kind::Dir(Dir::default()));
-    let file = |mode, file| new_inode(mode, Kind::Proc(file));
-    let text = |text: fn() -> Vec<u8>| file(S_IFREG | 0o444, ProcFile::Text(text));
-    // CPU 0, and of its flags only SSE3's ("pni"), without which Debian's
-    // chromium launcher won't start.
-    let cpuinfo = || b"processor\t: 0\nflags\t\t: pni\n\n".to_vec();
-    // As uname says; LibreOffice's launcher takes /proc for not mounted
-    // without it.
-    let version = || alloc::format!("Linux version {UTS_RELEASE} {UTS_VERSION}\n").into_bytes();
-    let in_self = [
-        (&b"exe"[..], file(S_IFLNK | 0o777, ProcFile::Exe)),
-        (b"maps", text(mm::maps)),
-        (b"fd", file(S_IFDIR | 0o500, ProcFile::Fd)),
-        (b"task", file(S_IFDIR | 0o555, ProcFile::Task)),
-    ];
-    fs::name_all(&me, in_self);
-    let proc = mkdir_p(b"/proc", 0o555);
-    *PROC.get() = [proc.borrow().ino, me.borrow().ino];
-    let in_proc = [(&b"cpuinfo"[..], text(cpuinfo)), (b"self", me), (b"version", text(version))];
-    *OWN.get() = in_proc.to_vec();
-    fs::name_all(&proc, in_proc);
+/// /proc's and /proc/self's numbers, found in the image's `meta` (an
+/// inode's is its place there, plus one): boot makes nothing for /proc.
+pub fn init_proc(meta: &Meta) {
+    let child = |dir: u32, name: &[u8]| {
+        let dir = &meta.inodes[dir as usize];
+        meta.children(dir)[meta.search(dir, name).unwrap()].ino
+    };
+    let proc = child(meta.dentries[0].ino, b"proc");
+    *PROC.get() = [proc as u64 + 1, child(proc, b"self") as u64 + 1];
 }
 
 /// Whether inode `ino` is /proc (0) or /proc/self (1), which also has the
@@ -114,12 +121,12 @@ pub fn proc_which(ino: u64) -> Option<usize> {
     PROC.get().iter().position(|&proc| proc == ino)
 }
 
-/// /proc's names as it is listed: its own, and each process's directory.
+/// What /proc's listing adds to its names in the metadata: each process's
+/// directory.
 pub fn proc_entries() -> Dir {
-    let own = OWN.get().iter().map(|(name, inode)| (name.to_vec(), inode.clone()));
-    let pids =
-        proc::processes().map(|p| (alloc::format!("{}", p.pid).into_bytes(), pid_dir(p.pid)));
-    Dir::of(own.chain(pids).map(|(name, inode)| (name.into(), inode)))
+    let pids = proc::processes()
+        .map(|p| (alloc::format!("{}", p.pid).into_bytes().into(), pid_dir(p.pid)));
+    Dir::of(pids)
 }
 
 /// A name not their own in /proc (`proc_which` 0), the directory of the

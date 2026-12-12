@@ -2,7 +2,7 @@
 //! metadata (`meta`): once, on the host, when the image is imported.
 
 use crate::meta::{Dinode, Meta, Tables, fits};
-use crate::{IMPLIED, OPAQUE, PAGE, S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, layer};
+use crate::{IMPLIED, OPAQUE, PAGE, S_IFDIR, S_IFLNK, S_IFMT, is_kernel_file, layer};
 use std::collections::HashMap;
 use std::io::{self, Write};
 use std::ops::Deref;
@@ -33,8 +33,11 @@ fn inode<'a>(layers: &[Meta<'a>], (layer, ino): At) -> &'a Dinode {
 }
 
 impl Merged {
-    fn new(at: At, mode: u32) -> Self {
-        let dir = mode & S_IFMT == S_IFDIR;
+    /// `dinode`, at `at`: a directory of /proc's the kernel answers
+    /// (/proc/self/fd) has no entries to merge.
+    fn new(at: At, dinode: &Dinode) -> Self {
+        let mode = dinode.mode;
+        let dir = mode & S_IFMT == S_IFDIR && !is_kernel_file(dinode);
         let sources = if dir { vec![at] } else { Vec::new() };
         Merged { at, shown: at, sources, mode, opaque: mode & OPAQUE != 0, closed: !dir }
     }
@@ -78,14 +81,13 @@ impl Merged {
 /// The root of `layers` (oldest first): what shows of it, its inode 0 in
 /// each layer, newest first.
 pub fn root(layers: &[Meta]) -> Merged {
-    let mut found =
-        (0..layers.len()).rev().map(|layer| ((layer, 0), inode(layers, (layer, 0)).mode));
-    let (at, mode) = found.next().unwrap();
-    let mut m = Merged::new(at, mode);
+    let mut found = (0..layers.len()).rev().map(|layer| ((layer, 0), inode(layers, (layer, 0))));
+    let (at, dinode) = found.next().unwrap();
+    let mut m = Merged::new(at, dinode);
     while !m.done()
-        && let Some((at, mode)) = found.next()
+        && let Some((at, dinode)) = found.next()
     {
-        m.lower(at, mode);
+        m.lower(at, dinode.mode);
     }
     m
 }
@@ -101,7 +103,7 @@ pub fn merge<'a>(layers: &[Meta<'a>], sources: &[At], mut each: impl FnMut(&'a [
         let dentries = meta.children(&meta.inodes[dir as usize]).iter();
         dentries.map(move |e| {
             let at = (layer, e.ino);
-            (meta.name(e), Merged::new(at, inode(layers, at).mode))
+            (meta.name(e), Merged::new(at, inode(layers, at)))
         })
     };
     if let &[dir] = sources {
@@ -181,6 +183,8 @@ pub fn write_meta(layers: &[impl Deref<Target = [u8]>], mut out: impl Write) -> 
         let (own, shown) = (inode(&layers, m.at), inode(&layers, m.shown));
         let ino = fits(t.inodes.len());
         let (nlink, off, size) = match shown.mode & S_IFMT {
+            // Its number, the kernel's: a directory's links Linux's 2.
+            ty if is_kernel_file(own) => (1 + (ty == S_IFDIR) as u32, own.off, 0),
             S_IFDIR => {
                 let kids = &tree[children[i].clone()];
                 let dirs = kids.iter().filter(|(_, m)| m.is_dir()).count();
@@ -188,7 +192,6 @@ pub fn write_meta(layers: &[impl Deref<Target = [u8]>], mut out: impl Write) -> 
                 (2 + fits(dirs), fits(children[i].start), kids.len() as u64)
             }
             S_IFLNK => (1, t.name(layers[m.at.0].target(own)), own.size),
-            S_IFCHR => (1, own.off, 0),
             _ => (1, fits(bases[m.at.0] + own.off as u64), own.size),
         };
         let mode = shown.mode & !(OPAQUE | IMPLIED);

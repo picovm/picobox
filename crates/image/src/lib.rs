@@ -1,6 +1,6 @@
 //! Our image format: an image's layers, each converted once on the host
-//! (`nook pull`) from a layer of a container image (and ours, beneath and
-//! on top of every image's: the host's `import::base` and `import::etc`),
+//! (`nook pull`) from a layer of a container image (and ours, on top of
+//! every image's: the host's `import::base` and `import::etc`),
 //! then the image's metadata, which merges them. The guest kernel reads the metadata alone, and
 //! the files' data in place in the layers, each VM in its own copy (the
 //! host's files are never written). The format is the contract between the
@@ -67,11 +67,30 @@ pub const S_IFLNK: u32 = 0o120000;
 pub const S_IFCHR: u32 = 0o020000;
 
 /// The devices the kernel answers, by their numbers (Linux's, `st_rdev`),
-/// which the layer beneath every image names (the host's `import::base`).
+/// which the kernel's layer over every image names (the host's
+/// `import::base`).
 pub const DEV_NULL: u32 = 0x103;
 pub const DEV_ZERO: u32 = 0x105;
 pub const DEV_RANDOM: u32 = 0x108;
 pub const DEV_URANDOM: u32 = 0x109;
+
+/// /proc's files the kernel answers, which that layer names too, by the
+/// numbers in their `off` naming what makes them: past any offset an
+/// image's metadata holds (a page, a dentry, a name), so `off` tells them from the
+/// rest.
+pub const PROC_FILES: u32 = 0xffff_ff00;
+pub const PROC_EXE: u32 = PROC_FILES;
+pub const PROC_MAPS: u32 = PROC_FILES + 1;
+pub const PROC_FD: u32 = PROC_FILES + 2;
+pub const PROC_TASK: u32 = PROC_FILES + 3;
+pub const PROC_CPUINFO: u32 = PROC_FILES + 4;
+pub const PROC_VERSION: u32 = PROC_FILES + 5;
+
+/// Whether `dinode` is a file the kernel answers, its number in `off`: a
+/// device, or one of /proc's.
+pub fn is_kernel_file(dinode: &meta::Dinode) -> bool {
+    dinode.mode & S_IFMT == S_IFCHR || dinode.off >= PROC_FILES
+}
 
 /// A layer's directory's mode bits above a mode's: it hides lower layers'
 /// entries under it, and the layer has it only as the parent of its

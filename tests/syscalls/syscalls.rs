@@ -379,10 +379,10 @@ fn copyup() {
     assert_eq!(taken, (0, 0, 2, 1), "frames taken: read, emptied, cut, written");
 }
 
-/// An image whose /dev/shm is its own absolute symlink boots and runs: its
-/// entry wins over the base layer's directory (`import::base`).
+/// An image with its own /dev/shm, an absolute symlink, boots and runs:
+/// the kernel's layer's /dev hides it (`import::base`).
 #[test]
-fn boots_through_an_absolute_symlink() {
+fn boots_with_its_own_dev_shm() {
     let bytes = fs::read(program("regs")).unwrap();
     let files = [
         ("prog", Content::File(&bytes, 0o755)),

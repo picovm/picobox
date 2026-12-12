@@ -4,7 +4,10 @@
 //! Runs on the host, once per layer; the VMM itself never parses images.
 
 use crate::store;
-use kernook_image::{Builder, DEV_NULL, DEV_RANDOM, DEV_URANDOM, DEV_ZERO, Kind, Node};
+use kernook_image::{
+    Builder, DEV_NULL, DEV_RANDOM, DEV_URANDOM, DEV_ZERO, Kind, Node, OPAQUE, PROC_CPUINFO,
+    PROC_EXE, PROC_FD, PROC_MAPS, PROC_TASK, PROC_VERSION, S_IFCHR, S_IFDIR, S_IFLNK, S_IFREG,
+};
 use serde_json::Value;
 use std::error::Error;
 use std::fs::File;
@@ -70,7 +73,7 @@ pub fn layer(data: &Path, descriptor: &Value, out: &mut File) -> Result<(), Box<
                 tree.insert(&path, node.ok_or_else(missing)?.clone());
                 continue;
             }
-            _ => continue, // devices and FIFOs: the base layer has /dev's
+            _ => continue, // devices and FIFOs: the kernel's layer has /dev's
         };
         let node =
             Node { kind, mode: mode & 0o7777, uid: uid as u32, gid: gid as u32, mtime, flags: 0 };
@@ -104,6 +107,17 @@ const DEVICES: [(&str, u32); 4] = [
     ("dev/urandom", DEV_URANDOM),
 ];
 
+/// /proc's files the kernel answers, by their types, modes and numbers;
+/// /proc/<pid> it makes as each is looked up.
+const PROC: [(&str, u32, u32, u32); 6] = [
+    ("proc/cpuinfo", S_IFREG, 0o444, PROC_CPUINFO),
+    ("proc/self/exe", S_IFLNK, 0o777, PROC_EXE),
+    ("proc/self/fd", S_IFDIR, 0o500, PROC_FD),
+    ("proc/self/maps", S_IFREG, 0o444, PROC_MAPS),
+    ("proc/self/task", S_IFDIR, 0o555, PROC_TASK),
+    ("proc/version", S_IFREG, 0o444, PROC_VERSION),
+];
+
 /// Links into /proc/self/fd: bash's `<(...)` hands a pipe on as /dev/fd/N.
 const FD_LINKS: [(&str, &[u8]); 4] = [
     ("dev/fd", b"/proc/self/fd"),
@@ -112,22 +126,28 @@ const FD_LINKS: [(&str, &[u8]); 4] = [
     ("dev/stderr", b"/proc/self/fd/2"),
 ];
 
-/// Write `out` the layer every image gets beneath its own: /dev's devices
-/// the kernel answers (`DEVICES`), /dev/shm (where glibc keeps POSIX
-/// semaphores: Python's multiprocessing), the links into /proc/self/fd,
-/// and /proc, empty, where the kernel names its files at boot. The oldest
-/// layer, so what an image has there wins.
+/// Write `out` the kernel's layer, which every image gets over its own:
+/// /dev's devices the kernel answers (`DEVICES`), /dev/shm (where glibc
+/// keeps POSIX semaphores: Python's multiprocessing), the links into
+/// /proc/self/fd, and /proc's files (`PROC`). /dev and /proc are opaque,
+/// as docker mounts its own over an image's: what an image has there is
+/// never seen.
 pub fn base(out: &mut File) -> io::Result<()> {
     let mut tree = Builder::new(BufWriter::new(out))?;
-    tree.insert("dev", Node::dir(0o755));
+    let opaque = Node { flags: OPAQUE, ..Node::dir(0o755) };
+    tree.insert("dev", opaque.clone());
     for (path, number) in DEVICES {
-        tree.insert(path, Node::new(Kind::Dev(number), 0o666));
+        tree.insert(path, Node::new(Kind::Kernel(S_IFCHR, number), 0o666));
     }
     tree.insert("dev/shm", Node::dir(0o1777));
     for (path, target) in FD_LINKS {
         tree.insert(path, Node::new(Kind::Symlink(target.into()), 0o777));
     }
-    tree.insert("proc", Node::dir(0o555));
+    tree.insert("proc", Node { mode: 0o555, ..opaque });
+    tree.insert("proc/self", Node::dir(0o555));
+    for (path, ty, mode, number) in PROC {
+        tree.insert(path, Node::new(Kind::Kernel(ty, number), mode));
+    }
     tree.finish()?;
     Ok(())
 }
@@ -138,7 +158,8 @@ pub fn base(out: &mut File) -> io::Result<()> {
 mod tests {
     use kernook_image::meta::{Dentry, Dinode, Meta, key};
     use kernook_image::{
-        At, IMPLIED, Merged, OPAQUE, S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, layer, merge, root,
+        At, IMPLIED, Merged, OPAQUE, PROC_FD, S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, is_kernel_file,
+        layer, merge, root,
     };
     use std::collections::HashMap;
     use std::fs;
@@ -310,9 +331,11 @@ mod tests {
                 let in_meta = (inode.mode, inode.uid, inode.gid, inode.mtime);
                 assert_eq!(in_meta, self.shown(m), "{name}");
                 match inode.mode & S_IFMT {
+                    _ if is_kernel_file(inode) => {
+                        assert_eq!(inode.off, self.inode(m.at).off, "{name}")
+                    }
                     S_IFDIR => self.check(m, e.ino, seen),
                     S_IFLNK => assert_eq!(meta.target(inode), self.data_of(m), "{name}"),
-                    S_IFCHR => assert_eq!(inode.off, self.inode(m.at).off, "{name}"),
                     _ => {
                         let on_disk = self.disk(inode.off as usize * PAGE, inode.size as usize);
                         assert_eq!(on_disk, self.data_of(m), "{name}");
@@ -330,7 +353,9 @@ mod tests {
             let mut parent = vec![None; meta.inodes.len()];
             parent[0] = Some(0);
             let mut dirs: Vec<u32> = (0..meta.inodes.len() as u32)
-                .filter(|&i| meta.inodes[i as usize].mode & S_IFMT == S_IFDIR)
+                .map(|i| (i, &meta.inodes[i as usize]))
+                .filter(|(_, d)| d.mode & S_IFMT == S_IFDIR && !is_kernel_file(d))
+                .map(|(i, _)| i)
                 .collect();
             dirs.sort_by_key(|&i| meta.inodes[i as usize].off);
             for dir in dirs {
@@ -727,28 +752,34 @@ mod tests {
         assert_eq!(own.data(&["etc", "resolv.conf"]), b"nameserver 8.8.8.8\nnameserver 8.8.4.4\n");
     }
 
-    /// /dev's devices, shm, and links, and /proc, are the kernel's beneath
-    /// every image: what an image has there wins, its whiteouts hide them,
-    /// and its own names join them.
+    /// /dev's devices, shm, and links, and /proc's files, are the kernel's
+    /// over every image, as docker's mounts are: what an image has under
+    /// /dev and /proc (a file, a whiteout, a name of its own) is hidden.
     #[test]
-    fn kernel_dev_beneath_the_image() {
+    fn kernel_dev_over_the_image() {
         let bare = build("dev-bare", GZIP, &[tar_layer(|t| file(t, "f", b"x"))]).unwrap();
         let dev = ["fd", "null", "random", "shm", "stderr", "stdin", "stdout", "urandom", "zero"];
         assert_eq!(bare.names(&["dev"]), dev);
-        assert!(bare.names(&["proc"]).is_empty());
+        assert_eq!(bare.names(&["proc"]), ["cpuinfo", "self", "version"]);
+        assert_eq!(bare.names(&["proc", "self"]), ["exe", "fd", "maps", "task"]);
         let null = bare.inode(bare.lookup(&["dev", "null"]).at);
         assert_eq!((null.mode, null.off), (S_IFCHR | 0o666, 0x103));
+        let fd = bare.inode(bare.lookup(&["proc", "self", "fd"]).at);
+        assert_eq!((fd.mode, fd.off), (S_IFDIR | 0o500, PROC_FD));
         assert_eq!(bare.shown(&bare.lookup(&["dev", "shm"])).0, S_IFDIR | 0o1777);
         assert_eq!(bare.data(&["dev", "stdin"]), b"/proc/self/fd/0");
         let own = tar_layer(|t| {
             file(t, "dev/null", b"a file");
             file(t, "dev/.wh.fd", b"");
             file(t, "dev/own", b"own");
+            file(t, "proc/self/environ", b"own");
+            file(t, "proc/version", b"own");
         });
         let own = build("dev-own", GZIP, &[own]).unwrap();
-        assert_eq!(own.data(&["dev", "null"]), b"a file");
-        let names = own.names(&["dev"]);
-        assert!(names.contains(&"own".into()) && !names.contains(&"fd".into()), "{names:?}");
+        for dir in [&["dev"][..], &["proc"], &["proc", "self"]] {
+            assert_eq!(own.names(dir), bare.names(dir), "{dir:?}");
+        }
+        assert_eq!(own.inode(own.lookup(&["dev", "null"]).at).off, 0x103);
     }
 
     #[test]

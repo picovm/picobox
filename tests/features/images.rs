@@ -219,9 +219,9 @@ fn directories_list_by_name() {
     assert!(lists[2].contains(&"0new") && lists[3].len() == 4, "{}", out.output);
 }
 
-/// The kernel's files, named at boot: /dev's devices and links and
-/// /dev/shm, but where the image has the name (its file stays: here
-/// /dev/zero, listed once); /proc's, its text files made as they are
+/// The kernel's files, from its layer over the image's: /dev's devices and
+/// links and /dev/shm, an image's own name there hidden (here /dev/zero,
+/// still the device); /proc's, its text files made as they are
 /// opened (no size, as Linux's); their directories' link counts, each
 /// subdirectory counted (find trusts them); and each file's parent, by
 /// which its path is printed (/dev/null's, through /proc/self/fd) and a
@@ -231,16 +231,16 @@ fn boot_files() {
     use kernook_tests::{Content::*, layer_of};
     let (_, image) = host::store::image(&host::store::data_dir(), &reference("busybox")).unwrap();
     let mut files = image.into_iter();
-    let [base, busybox, etc] = [(); 3].map(|_| files.next().unwrap());
+    let [busybox, base, etc] = [(); 3].map(|_| files.next().unwrap());
     let dev = layer_of("boot-dev", &[("dev/zero", File(b"the image's\n", 0o644))]);
-    let layers = with_meta("boot-dev", vec![base, busybox, dev, etc]);
-    let script = "ls /dev /proc /proc/self; cat /dev/zero /proc/version /proc/cpuinfo; \
+    let layers = with_meta("boot-dev", vec![busybox, dev, base, etc]);
+    let script = "ls /dev /proc /proc/self; stat -c %F /dev/zero; cat /proc/version /proc/cpuinfo; \
         stat -c '%h %A %s %n' /dev /dev/shm /dev/null /dev/fd /proc /proc/self /proc/version; \
         readlink /proc/self/fd/0 </dev/null; wc -c </dev/null; cd /proc/self && pwd -P";
     let out = vm(&layers, &["sh", "-c", script]);
     let expected = "/dev:\nfd\nnull\nrandom\nshm\nstderr\nstdin\nstdout\nurandom\nzero\n\n\
         /proc:\n1\n2\ncpuinfo\nself\nversion\n\n/proc/self:\nexe\nfd\nmaps\ntask\n\
-        the image's\nLinux version 6.8.0 #1 SMP\nprocessor\t: 0\nflags\t\t: pni\n\n\
+        character special file\nLinux version 6.8.0 #1 SMP\nprocessor\t: 0\nflags\t\t: pni\n\n\
         3 drwxr-xr-x 4096 /dev\n2 drwxrwxrwt 4096 /dev/shm\n1 crw-rw-rw- 0 /dev/null\n\
         1 lrwxrwxrwx 13 /dev/fd\n3 dr-xr-xr-x 4096 /proc\n4 dr-xr-xr-x 4096 /proc/self\n\
         1 -r--r--r-- 0 /proc/version\n/dev/null\n0\n/proc/self\n";

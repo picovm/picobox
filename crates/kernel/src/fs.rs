@@ -18,6 +18,7 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 use core::ops::{Bound, Range};
 use kernook_abi::Log;
+use kernook_image::PROC_FILES;
 use kernook_image::meta::{Dinode, Meta, key};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
@@ -146,8 +147,8 @@ impl<'a> core::borrow::Borrow<dyn Named + 'a> for (u64, Box<[u8]>) {
 }
 
 impl Dir {
-    /// A directory whose added names are `names` (/proc/self/fd as it is
-    /// read; boot's /dev and /proc, beside the image's).
+    /// A directory whose added names are `names` (/proc/self/fd's as it is
+    /// read; /proc's processes, beside its names in the metadata).
     pub fn of(names: impl Iterator<Item = (Box<[u8]>, InodeRef)>) -> Dir {
         let added = names.map(|(name, inode)| ((key(&name), name), inode)).collect();
         Dir { changes: Some(Box::new(Changes { added, ..Changes::default() })), ..Dir::default() }
@@ -432,8 +433,13 @@ pub fn link_target(inode: &InodeRef) -> Option<Cow<'static, [u8]>> {
 /// An inode made of the metadata's dinode `ino`, found by `dentry`, kept in `INODES`.
 fn from_image(ino: u32, dentry: u32, parent: Weak<RefCell<Inode>>) -> InodeRef {
     let meta = *META.get();
-    let dinode = meta.inodes[ino as usize];
+    let mut dinode = meta.inodes[ino as usize];
     let kind = match dinode.mode & S_IFMT {
+        // Its number taken from `off`, 0 then as a kernel-made inode's: no
+        // names in the metadata (/proc/self/fd's listing reads them).
+        _ if dinode.off >= PROC_FILES => {
+            Kind::Proc(ProcFile::numbered(core::mem::take(&mut dinode.off)))
+        }
         S_IFDIR => Kind::Dir(Dir::default()),
         S_IFLNK => Kind::Symlink(meta.target(&dinode).into()),
         S_IFCHR => Kind::Dev(Dev::numbered(dinode.off)),
@@ -722,21 +728,6 @@ pub fn create(w: &Walk, mode: u32, kind: Kind) -> Result<InodeRef> {
 /// The place of the walk's last name, if it names nothing.
 fn free(w: &Walk) -> Result<Place> {
     if w.inode.is_some() { Err(EEXIST) } else { w.place }
-}
-
-/// Name each of `inodes` in `dir`, a directory with no changes yet,
-/// skipping a name the image has there (its file stays): boot's /proc's
-/// (`pseudo::init_proc`), their map of added names built at once, where
-/// a walk and `create` a name looked each up and read the clock.
-pub fn name_all(dir: &InodeRef, inodes: impl IntoIterator<Item = (&'static [u8], InodeRef)>) {
-    let (mut d, meta, mut subdirs) = (dir.borrow_mut(), META.get(), 0);
-    let fresh = inodes.into_iter().filter(|(name, _)| meta.search(&d.dinode, name).is_err());
-    d.kind = Kind::Dir(Dir::of(fresh.map(|(name, inode)| {
-        subdirs += is_dir(&inode) as u32;
-        inode.borrow_mut().parent = Rc::downgrade(dir);
-        (name.into(), inode)
-    })));
-    d.dinode.nlink += subdirs;
 }
 
 pub fn touch(inode: &InodeRef) {

@@ -13,7 +13,8 @@
 //! layers/<hex>.<v>       our layer of the layer blob <hex>, as conversion
 //!                        version <v> (`LAYER`) writes it: a cache,
 //!                        rebuilt when it changes
-//! layers/base.<v>        the layer every image gets beneath (`import::base`)
+//! layers/base.<i>.<v>    the kernel's layer over every image (`import::base`),
+//!                        kept under `META` too, as only metadata reads it
 //! layers/etc.<v>         the layer every image gets on top (`import::etc`)
 //! layers/<hex>.meta.<v>.<i>   the metadata of the image of manifest <hex>:
 //!                        its layers merged (`kernook_image::write_meta`),
@@ -487,7 +488,7 @@ const LAYER: u32 = 10;
 
 /// What `write_meta` writes: bump it when that changes, since metadata
 /// files are kept under it (and `LAYER`, as they are made of the layers).
-const META: u32 = 14;
+const META: u32 = 15;
 
 /// Our layer of the layer blob `hex` (or `base`, or `etc`).
 fn converted(data: &Path, hex: &str) -> PathBuf {
@@ -500,13 +501,15 @@ fn meta_path(data: &Path, hex: &str) -> PathBuf {
 }
 
 /// Our files of the image of manifest `hex`, mapped, as a VM boots from
-/// them: the layer every image gets beneath (`import::base`), its layers,
-/// oldest first, then the one every image gets on top
-/// (`import::etc`), then its metadata (last, as the VMM lays them out in the
-/// guest); each made unless already there.
+/// them: its layers, oldest first, then the kernel's (`import::base`) and
+/// the one every image gets on top (`import::etc`), then its metadata
+/// (last, as the VMM lays them out in the guest); each made unless already
+/// there.
 pub fn layers(data: &Path, hex: &str) -> Result<Vec<Mmap>, Box<dyn Error>> {
     let manifest: Value = serde_json::from_slice(&fs::read(blob(data, hex))?)?;
-    let mut files = vec![base(data)?];
+    // First: it makes the layers' directory.
+    let base = base(data)?;
+    let mut files = Vec::new();
     for descriptor in manifest["layers"].as_array().unwrap() {
         let path = converted(data, sha256_hex(descriptor["digest"].as_str().unwrap())?);
         if !path.exists() {
@@ -515,6 +518,7 @@ pub fn layers(data: &Path, hex: &str) -> Result<Vec<Mmap>, Box<dyn Error>> {
         }
         files.push(Mmap::layer(&path)?);
     }
+    files.push(base);
     files.push(ours(data, "etc", import::etc)?);
     let meta = meta_path(data, hex);
     if !meta.exists() {
@@ -524,9 +528,11 @@ pub fn layers(data: &Path, hex: &str) -> Result<Vec<Mmap>, Box<dyn Error>> {
     Ok(files)
 }
 
-/// The layer every image gets beneath (`import::base`), mapped.
+/// The kernel's layer over every image (`import::base`), mapped: what it
+/// holds is the kernel's, so it changes with `META`, and no image's layer
+/// is converted again for it.
 pub fn base(data: &Path) -> Result<Mmap, Box<dyn Error>> {
-    ours(data, "base", import::base)
+    ours(data, &format!("base.{META}"), import::base)
 }
 
 /// Our layer `name`, the same for every image, mapped: written by `write`
@@ -796,9 +802,13 @@ mod tests {
             include_str!("../../image/src/meta.rs"),
             include_str!("import.rs"),
         ];
-        let meta =
-            [include_str!("../../image/src/meta.rs"), include_str!("../../image/src/merge.rs")];
-        assert_eq!((LAYER, digest(&layer).as_str()), (10, "86f7fce74722c1b6"));
-        assert_eq!((META, digest(&meta).as_str()), (14, "3f2c4be2dd61aa91"));
+        // import.rs too: the kernel's layer is kept under META (`base`).
+        let meta = [
+            include_str!("../../image/src/meta.rs"),
+            include_str!("../../image/src/merge.rs"),
+            include_str!("import.rs"),
+        ];
+        assert_eq!((LAYER, digest(&layer).as_str()), (10, "d6f71679472827cc"));
+        assert_eq!((META, digest(&meta).as_str()), (15, "f1ad85d2103bb610"));
     }
 }
