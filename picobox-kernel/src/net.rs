@@ -15,8 +15,8 @@
 //! - Waiting: what blocked threads await, and the POLL that asks for it.
 
 use crate::pipe::copy_front;
-use crate::sched::{self, BLOCK, Key, would_block};
 use crate::socket::Received;
+use crate::wait::{self, BLOCK, Key, would_block};
 use crate::{OneCpu, Result, Unchecked, hypercall, process};
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
@@ -271,7 +271,7 @@ impl Dialed {
     /// A datagram socket with no channel waits for a send to dial one.
     fn awaits_channel(&self) {
         if let Dialed::Datagram { ino, .. } = self {
-            sched::wait_on(Key::Object(*ino));
+            wait::wait_on(Key::Object(*ino));
         }
     }
 
@@ -446,7 +446,7 @@ impl Dialed {
                             DialKind::Udp { v6, to: *peer }
                         };
                         *channel = Some(dial(|channel| Hypercall::Dial { channel, kind })?);
-                        sched::wake(Key::Object(*ino), sched::Wake::Sync);
+                        wait::wake(Key::Object(*ino), wait::Wake::Sync);
                     }
                     channel.as_ref().unwrap().id
                 }
@@ -542,7 +542,7 @@ pub struct Await {
 
 /// The current syscall found `channel` not ready for `events` (or awaits
 /// its next EDGE): what its thread waits on if it blocks (`poll_host`), and
-/// so its key (`sched::enlist`).
+/// so its key (`wait::enlist`).
 pub fn await_channel(channel: Channel, events: u32) {
     process::current().waits.awaits.push(Await { channel, events });
 }
@@ -626,7 +626,7 @@ fn poll_channels(timeout: u64, wake: bool) -> Option<bool> {
         // the VMM won't respond to again: the edge is taken.
         let edge = events & EDGE != 0;
         if edge || (wake && events != 0) {
-            sched::wake(Key::Channel(id), sched::Wake::Sync);
+            wait::wake(Key::Channel(id), wait::Wake::Sync);
         }
         if edge {
             if !channel.gone {

@@ -10,7 +10,8 @@
 
 use crate::fd;
 use crate::file::{Backing, OpenFile, OpenFileRef};
-use crate::sched::{self, BLOCK, Key, would_block};
+use crate::sched;
+use crate::wait::{self, BLOCK, Key, would_block};
 use crate::{Result, net, signal, time, user};
 use alloc::collections::BTreeMap;
 use alloc::rc::{Rc, Weak};
@@ -160,7 +161,7 @@ fn found_or_wait(found: u64, timeout: Option<u64>, sigmask: u64) -> Result<u64> 
         if timeout == Some(0) {
             sched::yield_to_others();
         }
-        let waited = sched::wait_until(time::deadline(timeout, false, CLOCK_MONOTONIC));
+        let waited = wait::wait_until(time::deadline(timeout, false, CLOCK_MONOTONIC));
         if sigmask != 0 && waited == Err(BLOCK) {
             return signal::rt_sigsuspend(Some(user::read_struct(sigmask)?));
         }
@@ -226,7 +227,7 @@ impl Epoll {
     /// readable so (Electron's embed thread waits on libuv's). A change of
     /// its set wakes the look's waiters too.
     pub fn ready(&self, depth: usize) -> bool {
-        sched::wait_on(Key::Object(self.ino));
+        wait::wait_on(Key::Object(self.ino));
         // Its set held by its own wait: this look came back to it, a loop.
         let Ok(set) = self.interests.try_borrow() else { return false };
         if depth > MAX_NESTS {
@@ -289,7 +290,7 @@ pub fn epoll_ctl(epfd: u64, op: u64, fd: u64, event: u64) -> Result<u64> {
         EPOLL_CTL_DEL => drop(map.remove(&fd)),
         _ => return Err(EINVAL),
     }
-    sched::wake(Key::Object(ino), sched::Wake::Sync);
+    wait::wake(Key::Object(ino), wait::Wake::Sync);
     Ok(0)
 }
 
@@ -306,7 +307,7 @@ pub fn epoll_pwait(
     }
     let max = max as usize;
     let (set, ino) = interests(epfd)?;
-    sched::wait_on(Key::Object(ino));
+    wait::wait_on(Key::Object(ino));
     let mut set = set.borrow_mut();
     // EFAULT before any interest is marked reported, for NULL or past the
     // program's half (at a bad address in it, as it returns).
@@ -388,7 +389,7 @@ impl EventFd {
     pub fn read(&self, out: &mut [u8], nonblock: bool) -> Result<usize> {
         let out: &mut [u8; 8] = out.first_chunk_mut().ok_or(EINVAL)?;
         if self.count.get() == 0 {
-            sched::wait_on(Key::Object(self.ino));
+            wait::wait_on(Key::Object(self.ino));
             return Err(would_block(nonblock));
         }
         *out = self.count.take().to_le_bytes();
@@ -400,7 +401,7 @@ impl EventFd {
         let add = u64::from_le_bytes(*bytes.first_chunk().ok_or(EINVAL)?);
         self.count.set(self.count.get().checked_add(add).ok_or(EAGAIN)?);
         self.writes.set(self.writes.get() + 1);
-        sched::wake(Key::Object(self.ino), sched::Wake::Sync);
+        wait::wake(Key::Object(self.ino), wait::Wake::Sync);
         Ok(bytes.len())
     }
 
@@ -408,7 +409,7 @@ impl EventFd {
     /// readable, as an EPOLLET entry that reported it waits for its next
     /// write (mio's waker, which is never read).
     pub fn ready(&self) -> (bool, bool) {
-        sched::wait_on(Key::Object(self.ino));
+        wait::wait_on(Key::Object(self.ino));
         (self.count.get() > 0, true)
     }
 }

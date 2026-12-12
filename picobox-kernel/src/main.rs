@@ -49,6 +49,7 @@ mod signal;
 mod socket;
 mod time;
 mod user;
+mod wait;
 
 use alloc::vec::Vec;
 use arch::Regs;
@@ -224,7 +225,7 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
             Ok(0)
         }
         __NR_setgroups => Err(EPERM),
-        __NR_futex => sched::futex(a0, a1, a2, a3, a4, a5),
+        __NR_futex => wait::futex(a0, a1, a2, a3, a4, a5),
         __NR_sched_yield => sched::sched_yield(),
         __NR_clock_nanosleep => sched::clock_nanosleep(a0, a1, a2),
         __NR_nanosleep => sched::clock_nanosleep(CLOCK_MONOTONIC as u64, 0, a0),

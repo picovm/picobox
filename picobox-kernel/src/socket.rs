@@ -22,8 +22,8 @@ use crate::file::{Backing, OpenFileRef};
 use crate::fs::{self, Body};
 use crate::net::{self, Dialed, HostChannel};
 use crate::pipe::{self, Pipe, PipeEnds, PipeRef};
-use crate::sched::would_block;
-use crate::{OneCpu, Result, Unchecked, fd, sched, user};
+use crate::wait::{self, would_block};
+use crate::{OneCpu, Result, Unchecked, fd, user};
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::rc::{Rc, Weak};
 use alloc::vec::Vec;
@@ -256,7 +256,7 @@ pub fn accept4(fd: u64, addr: u64, addr_len: u64, flags: u64) -> Result<u64> {
     let (socket, nonblock) = socket_of(fd, 0)?;
     let s = &mut *socket.borrow_mut();
     let State::Listening { queue, host, .. } = &mut s.state else { return Err(EINVAL) };
-    sched::wait_on(sched::Key::Object(s.ino)); // a connect wakes it
+    wait::wait_on(wait::Key::Object(s.ino)); // a connect wakes it
     let conn = match queue.pop_front() {
         Some(conn) => conn,
         None => {
@@ -281,7 +281,7 @@ pub fn accept4(fd: u64, addr: u64, addr_len: u64, flags: u64) -> Result<u64> {
             Rc::new(RefCell::new(conn))
         }
     };
-    sched::wake(sched::Key::PipeRoom(s.ino), sched::Wake::Sync); // room for a connect
+    wait::wake(wait::Key::PipeRoom(s.ino), wait::Wake::Sync); // room for a connect
     if addr != 0 {
         user::write_with_len(&conn.borrow().peer().unwrap().bytes(), addr, addr_len)?;
     }
@@ -639,7 +639,7 @@ pub fn ready(socket: &SocketRef) -> ((bool, bool), u32) {
             (ends.ready(), rdhup | hup)
         }
         State::Listening { queue, host, .. } => {
-            sched::wait_on(sched::Key::Object(s.ino)); // a connect wakes it
+            wait::wait_on(wait::Key::Object(s.ino)); // a connect wakes it
             // A branch's copy: the host's listener is gone, the guest's
             // stays, readable for its queue alone (as accept4 finds it).
             if host.as_ref().is_some_and(HostChannel::lost) {
@@ -708,7 +708,7 @@ impl Drop for Socket {
     fn drop(&mut self) {
         // A connect waiting for room finds no listener now: refused.
         if matches!(self.state, State::Listening { .. }) {
-            sched::wake(sched::Key::PipeRoom(self.ino), sched::Wake::Sync);
+            wait::wake(wait::Key::PipeRoom(self.ino), wait::Wake::Sync);
         }
         let Some(Addr::Inet(at)) = &self.local else { return };
         let bound = BOUND.get();
@@ -849,7 +849,7 @@ fn connect_inside(
     };
     let bounded = s.family == AF_UNIX || !nonblock;
     if bounded && queue.len() > *backlog {
-        sched::wait_on(sched::Key::PipeRoom(l.ino));
+        wait::wait_on(wait::Key::PipeRoom(l.ino));
         return Err(would_block(nonblock));
     }
     if let Addr::Inet(to) = peer {
@@ -875,7 +875,7 @@ fn connect_inside(
     *connections += 1;
     let client_ends = PipeEnds::open(Some(&to_client), Some(&to_server));
     s.state = State::Connected { ends: client_ends, peer, cred: *cred };
-    sched::wake(sched::Key::Object(l.ino), sched::Wake::Sync);
+    wait::wake(wait::Key::Object(l.ino), wait::Wake::Sync);
     Ok(())
 }
 

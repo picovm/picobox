@@ -10,7 +10,7 @@
 
 use crate::fd::{self, install_backing};
 use crate::file::{Backing, OpenFileRef};
-use crate::sched::{self, Key, would_block};
+use crate::wait::{self, Key, would_block};
 use crate::{Result, Unchecked, process};
 use alloc::collections::VecDeque;
 use alloc::rc::Rc;
@@ -210,13 +210,13 @@ impl Drop for PipeEnds {
     fn drop(&mut self) {
         if let Some(rx) = &self.rx {
             *rx.borrow_mut().readers.as_mut().unwrap() -= 1;
-            sched::wake(rx.borrow().write_side(), sched::Wake::Sync);
-            sched::wake(rx.borrow().read_side(), sched::Wake::Sync);
+            wait::wake(rx.borrow().write_side(), wait::Wake::Sync);
+            wait::wake(rx.borrow().read_side(), wait::Wake::Sync);
         }
         if let Some(tx) = &self.tx {
             *tx.borrow_mut().writers.as_mut().unwrap() -= 1;
-            sched::wake(tx.borrow().read_side(), sched::Wake::Sync);
-            sched::wake(tx.borrow().write_side(), sched::Wake::Sync);
+            wait::wake(tx.borrow().read_side(), wait::Wake::Sync);
+            wait::wake(tx.borrow().write_side(), wait::Wake::Sync);
         }
     }
 }
@@ -284,7 +284,7 @@ impl PipeEnds {
             if pipe.no_writer() {
                 return Ok((0, Default::default()));
             }
-            sched::wait_on(pipe.read_side());
+            wait::wait_on(pipe.read_side());
             return Err(would_block(nonblock));
         }
         let room = pipe.write_side();
@@ -346,7 +346,7 @@ impl PipeEnds {
         }
         if writer_may_wait {
             pipe.reads += 1;
-            sched::wake(room, sched::Wake::Sync);
+            wait::wake(room, wait::Wake::Sync);
         }
         Ok((said, passed))
     }
@@ -374,7 +374,7 @@ impl PipeEnds {
     /// waited on whatever it finds (a poll's writable, a splice's room).
     pub fn room(&self) -> Result<usize> {
         let Some(tx) = &self.tx else { return Ok(0) };
-        sched::wait_on(tx.borrow().write_side());
+        wait::wait_on(tx.borrow().write_side());
         let p = tx.borrow();
         if p.no_reader() { Err(EPIPE) } else { Ok(CAPACITY.saturating_sub(p.buf.len())) }
     }
@@ -392,7 +392,7 @@ impl PipeEnds {
     /// `ended`, poll's hangup, apart.
     pub fn ready(&self) -> (bool, bool) {
         let read = self.rx.as_ref().is_some_and(|p| {
-            sched::wait_on(p.borrow().read_side());
+            wait::wait_on(p.borrow().read_side());
             !p.borrow().buf.is_empty()
         });
         (read, self.room().map_or(true, |room| room >= PIPE_BUF)) // EPIPE: a write fails
@@ -425,7 +425,7 @@ pub fn write(tx: &PipeRef, bytes: &[u8], files: Vec<OpenFileRef>, nonblock: bool
     let room = CAPACITY.saturating_sub(pipe.buf.len());
     let whole = packets || bytes.len() <= PIPE_BUF;
     if room == 0 || (whole && bytes.len() > room) {
-        sched::wait_on(pipe.write_side());
+        wait::wait_on(pipe.write_side());
         return Err(would_block(nonblock));
     }
     // A blocking write up to WHOLE_WRITE goes in whole once there is room,
@@ -442,6 +442,6 @@ pub fn write(tx: &PipeRef, bytes: &[u8], files: Vec<OpenFileRef>, nonblock: bool
         messages.push_back(Message { len: n, files, cred: process::ucred() });
     }
     pipe.writes += 1;
-    sched::wake(pipe.read_side(), sched::Wake::Sync);
+    wait::wake(pipe.read_side(), wait::Wake::Sync);
     Ok(n)
 }

@@ -15,8 +15,9 @@
 
 use crate::arch::{Context, Regs};
 use crate::pty::Pty;
-use crate::sched::{self, BLOCK, Key, Run, Waits, Wake, futex_key, futex_wake, unpark};
+use crate::sched;
 use crate::signal::{self, AltStack, ProcessSignals, ThreadSignals};
+use crate::wait::{self, BLOCK, Key, Run, Waits, Wake, futex_key, futex_wake, unpark};
 use crate::{Result, Unchecked, fd, hypercall, mm, paging, user};
 use alloc::rc::{Rc, Weak};
 use alloc::vec::Vec;
@@ -69,7 +70,7 @@ pub(crate) struct Thread {
     pub(crate) signals: ThreadSignals = ThreadSignals { .. },
     /// What its syscall waits on (sched.rs's).
     pub(crate) waits: Waits = Waits { .. },
-    /// Its last wait's number (`sched::enlist`; 0: none yet): its entries
+    /// Its last wait's number (`wait::enlist`; 0: none yet): its entries
     /// in the waiters' lists with another, or once it waits no more, are
     /// stale. 32 bits, so the thread fits 1,216 bytes: a wrap makes an
     /// older entry look live, which costs a retry, never a wrong wake, as
@@ -464,7 +465,7 @@ pub(crate) fn end_process(status: u32) -> Result<u64> {
         if signal::sigchld(parent, child) {
             TASKS.get().processes.retain(|c| c.get().pid != child.pid);
         }
-        sched::wake(Key::Process(parent), sched::Wake::Sync);
+        wait::wake(Key::Process(parent), wait::Wake::Sync);
     }
     Ok(0)
 }
@@ -493,7 +494,7 @@ pub(crate) fn wait_child(pid: i32, options: u32) -> Result<Option<ChildExit>> {
         } else if options & WNOHANG != 0 {
             Ok(None)
         } else {
-            sched::wait_on(Key::Process(me)); // a child's end wakes it
+            wait::wait_on(Key::Process(me)); // a child's end wakes it
             Err(BLOCK)
         };
     };

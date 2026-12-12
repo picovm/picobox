@@ -11,7 +11,7 @@
 use crate::file::{Backing, OpenFile, OpenFileRef, open_file};
 use crate::fs::{self, VnodeRef};
 use crate::process::{self, files};
-use crate::sched::{self, BLOCK, Key};
+use crate::wait::{self, BLOCK, Key};
 use crate::{Result, Unchecked, user};
 use alloc::vec::Vec;
 use core::mem::offset_of;
@@ -334,7 +334,7 @@ impl Drop for Fd {
         let pid = process::process().pid;
         let run = run_of(locks, ino);
         if locks.extract_if(run, |l| l.pid == pid).count() > 0 {
-            sched::wake(Key::Object(ino), sched::Wake::Sync);
+            wait::wake(Key::Object(ino), wait::Wake::Sync);
         }
     }
 }
@@ -410,7 +410,7 @@ fn record_lock(f: &OpenFile, cmd: u32, arg: u64) -> Result<u64> {
             Ok(0)
         }
         (F_SETLKW, Some(lock)) if l_type != F_UNLCK => {
-            sched::wait_on(Key::Object(lock.ino));
+            wait::wait_on(Key::Object(lock.ino));
             Err(BLOCK)
         }
         (_, Some(_)) if l_type != F_UNLCK => Err(EAGAIN),
@@ -431,7 +431,7 @@ fn record_lock(f: &OpenFile, cmd: u32, arg: u64) -> Result<u64> {
             if l_type != F_UNLCK {
                 locks.insert(run.start, Lock { ino, pid, start, end, write });
             }
-            sched::wake(Key::Object(ino), sched::Wake::Sync); // one let go, or made a read lock
+            wait::wake(Key::Object(ino), wait::Wake::Sync); // one let go, or made a read lock
             Ok(0)
         }
     }

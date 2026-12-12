@@ -5,7 +5,7 @@ starts. A syscall that must wait doesn't wait in the kernel: it rewinds to
 the `syscall` instruction and is retried when something has happened, so
 the kernel needs no threads of its own and one stack.
 
-## Processes and threads (`process.rs`, `sched.rs`, `arch.rs`)
+## Processes and threads (`process.rs`, `wait.rs`, `sched.rs`, `arch.rs`)
 
 One vCPU and cooperative scheduling: a thread runs until a syscall blocks
 or it exits. A blocking syscall (a read of an empty pipe, `wait4`, `poll`
@@ -18,8 +18,8 @@ wait past its deadline retries once more without waiting: a futex wait
 returns ETIMEDOUT before it reads its word, a poll reports what is ready
 by then, and select empties its sets). So there are no kernel threads and one kernel stack
 serves all. Which blocked threads are worth retrying comes from Linux's
-wait queues: a syscall's try names the keys (`sched::Key`) of what it
-looks at (`sched::wait_on`, onto `Thread.waits.keys`), a pipe's side, an
+wait queues: a syscall's try names the keys (`wait::Key`) of what it
+looks at (`wait::wait_on`, onto `Thread.waits.keys`), a pipe's side, an
 eventfd, the epoll an `epoll_wait` waits in, and a host channel (its
 key from the channel awaited, `Thread.waits.awaits`, one record of it) (a
 file's readiness names its keys whatever it finds: `kernel.md`,
@@ -28,9 +28,9 @@ its address: a waiter on an object another thread closed (its wait still
 live) would otherwise be woken by a new object the heap put in its place
 (`reused` in the syscalls tier), and which objects share a place depends
 on the heap's layout. If it blocks, `syscall_done` puts the thread in each key's
-list of 256, by a hash of the key (`Sched.waiters`), under a number for
+list of 256, by a hash of the key (`Wait.waiters`), under a number for
 this wait (`Thread.wait_id`). A change of the object wakes its key
-(`sched::wake`: a pipe or an eventfd written, a pipe read where a
+(`wait::wake`: a pipe or an eventfd written, a pipe read where a
 writer may lack room, a pipe's end closed, a socket ready, an epoll's
 set changed), which walks the one list and wakes the waiters on that
 key, each then out of the list. Nothing is removed otherwise: as the
@@ -64,7 +64,7 @@ connect and receive, a send's room, stdin), a datagram socket's
 channel still to come (its key the socket's number: its first send, another
 thread's, dials it), an epoll's set, a file's record locks (`F_SETLKW`'s
 `Key::Object` by the file's inode number: `files.md`). Woken (a blocked `Run`'s `woken`: by a change it waits on, or a
-switch to it), or past its deadline, it retries. Every `sched::wake`
+switch to it), or past its deadline, it retries. Every `wait::wake`
 (not an unpark) also moves the wake count, which only says whether anything happened, for a
 yield (below); epoll's edges are each file's own count (`files.md`). Waits with a timeout end when virtual time
 reaches it (a retried wait keeps its first deadline): a thread waiting
@@ -122,7 +122,7 @@ is (`Run`), which the scheduler and everything that wakes a thread match
 on: ready; blocked at a syscall to retry once woken (by a change it
 waits on, or once switched to) or past its deadline, with the deadline its
 retries keep (a sleep is such a wait, with only a deadline); parked,
-woken by name, with its syscall's result (`sched::unpark`): a futex
+woken by name, with its syscall's result (`wait::unpark`): a futex
 wait by a wake of its futex, a vfork parent by its child's exec or
 exit, with the child's pid (a futex wait also runs again past its
 deadline, to return ETIMEDOUT, or for a signal), in the list of its
@@ -147,7 +147,7 @@ beside its `Run`, the slice's count, and the signal and alarm check
 |---|---|---|
 | Yield | `sched_yield` | the others first; alone, it waits up to `YIELD_WAIT` (`sched::idle`) for the host channels others await, that time passing |
 | Idle | a `poll`, `select` or `epoll_wait` (and their `p` forms) with a zero timeout found nothing ready, another thread queued (`sched::yield_to_others`) | as Yield. A pipe write doesn't yield to the reader it wakes, so a poller spinning for another's write ran out its slice each handoff: LMbench's `benchmp` child, polling its pipe for its parent's bytes, reran its setup 263 times a process of `lat_mem_rd 64m` against 5 natively (`handoff.rs`: up to 995 polls a handoff before, one after). A lone poller goes on, as a yield with nothing else to run would wait `YIELD_WAIT` (`handoff.rs` times 100 such polls); a thread queued that can no longer run (it exited) makes the poller wait it once |
-| Handoff | it woke a futex waiter (`FUTEX_WAKE`: `sched::Wake::Handoff`; every other wake is `Wake::Sync`, named after Linux's `WF_SYNC`, which never preempts) | as Yield, the woken first, as Linux's wakeup preemption: without it, a waker that computes on without syscalls kept them waiting, and node ran twice the instructions, its optimizing compiler's thread never getting to run |
+| Handoff | it woke a futex waiter (`FUTEX_WAKE`: `wait::Wake::Handoff`; every other wake is `Wake::Sync`, named after Linux's `WF_SYNC`, which never preempts) | as Yield, the woken first, as Linux's wakeup preemption: without it, a waker that computes on without syscalls kept them waiting, and node ran twice the instructions, its optimizing compiler's thread never getting to run |
 | Block | it can't go on: blocked, parked, or exited | the next that can, or `idle` until one can |
 | Slice | 1,000 syscalls (`SLICE`; an emulated rdtsc or rdtscp, which moves time as one does, counts as one: `rdtsc_done`) since the host channels were last looked at | a look, without waiting, at the host channels blocked threads await (`sched::poll_blocked`), then the next thread, as Linux would preempt it |
 | Signal | a signal it doesn't block, or an alarm, is due | it goes on, and `signal::deliver` acts |
@@ -284,7 +284,7 @@ only. Nothing else reads them but `getuid` and the like, a socketpair's
 credentials (`process::ucred`), and no permission is checked against them: files'
 modes count only for execute (`faccessat`, `execve`).
 
-Signals (`signal.rs`, which sees the threads, as `process.rs` and `sched.rs` do) go
+Signals (`signal.rs`, which sees the threads, as `process.rs`, `wait.rs` and `sched.rs` do) go
 as far as programs have needed. `rt_sigaction` records a process's
 handlers (shared by its threads, copied by `fork`, reset by `exec` but
 for ignored ones, as is the alternate signal stack), with their
@@ -413,7 +413,7 @@ SIGCHLD: `wait4` returns the child), unless the handler asks it
 restarted (`SA_RESTART`) and the wait restarts. The blocked thread says
 which: a wait that returned `BLOCK` (a read, `wait4`) and a futex wait without
 a timeout restart; a futex wait with one and a wait through
-`sched::wait_until` (a sleep, a poll, `select`, `epoll_wait`,
+`wait::wait_until` (a sleep, a poll, `select`, `epoll_wait`,
 `rt_sigtimedwait`, `pause` and `rt_sigsuspend`) don't, as Linux's -ERESTARTNOHAND and
 -ERESTART_RESTARTBLOCK, and would wait on, or start their timeout
 again, otherwise. Timers:
