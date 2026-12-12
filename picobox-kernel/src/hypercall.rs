@@ -123,26 +123,18 @@ pub fn output(channel: Channel, bytes: &[u8]) {
 
 // ## The end of the run
 
-/// The program's end, `code` its exit status: like Linux, only the low 8
-/// bits count.
+/// The run's end, `code` the program's exit status (a byte, as a shell
+/// reports it) or `KERNEL_PANIC`: a halt with it in rax.
 pub fn exit(code: u64) -> ! {
-    end(code & 0xff)
-}
-
-/// The run's end, a program's or a panic's (`KERNEL_PANIC`): a halt with
-/// `code` in rax, which the VMM ends the VM at, so this never returns.
-fn end(code: u64) -> ! {
-    loop {
-        // SAFETY: with no interrupts, a halt is a VM exit to the VMM,
-        // which reads rax and touches nothing of ours.
-        unsafe { core::arch::asm!("hlt", in("rax") code, options(nomem, nostack)) };
-    }
+    // SAFETY: with no interrupts, a halt is a VM exit to the VMM, which
+    // reads rax, touches nothing of ours, and ends the VM, never resuming it.
+    unsafe { core::arch::asm!("hlt", in("rax") code, options(noreturn, nomem, nostack)) }
 }
 
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
     log!("kernel {info}");
-    end(picobox_abi::KERNEL_PANIC)
+    exit(picobox_abi::KERNEL_PANIC)
 }
 
 // ## The log
