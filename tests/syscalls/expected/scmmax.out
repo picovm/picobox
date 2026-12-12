@@ -1,0 +1,7 @@
+exit 0
+253 files: 1
+254 files: -22
+253 files over two messages: 1
+254 files over two messages: -22
+254, a bad one in the second: -22
+253, a bad one in the second: -9

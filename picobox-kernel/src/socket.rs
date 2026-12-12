@@ -1086,6 +1086,11 @@ const _: () = assert!(MAX_SEND > crate::pipe::CAPACITY);
 const CMSG_HEAD: usize = size_of::<cmsghdr>();
 /// An fd in SCM_RIGHTS' data: an int.
 const FD_SIZE: usize = size_of::<i32>();
+/// The most files one send passes, over all its SCM_RIGHTS messages
+/// (Linux's SCM_MAX_FD); one more is EINVAL. Each is a reference kept on
+/// the heap: with no cap, a control buffer over a gap reads as fd 0 times
+/// any number.
+const MAX_PASSED: usize = 253;
 
 /// Control messages start at multiples of this (Linux's CMSG_ALIGN, a
 /// long's size): each one's length rounds up to it.
@@ -1213,7 +1218,12 @@ fn send_msghdr(socket: &SocketRef, nonblock: bool, m: &msghdr, flags: u64) -> Re
             return Err(EINVAL);
         }
         if (head.cmsg_level as u32, head.cmsg_type as u32) == (SOL_SOCKET, SCM_RIGHTS) {
-            for fd in control[at + CMSG_HEAD..at + len].as_chunks::<FD_SIZE>().0 {
+            let fds = control[at + CMSG_HEAD..at + len].as_chunks::<FD_SIZE>().0;
+            // Counted before any is looked up, as Linux's: EINVAL before EBADF.
+            if files.len() + fds.len() > MAX_PASSED {
+                return Err(EINVAL);
+            }
+            for fd in fds {
                 files.push(fd::get(u32::from_le_bytes(*fd) as u64)?);
             }
         }
