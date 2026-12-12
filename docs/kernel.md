@@ -8,7 +8,7 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 
 | File | Job | Document |
 |---|---|---|
-| `main.rs` | `kmain`, and the syscall dispatch: a table of contents by subsystem (the machine and time, memory, processes, files, the network, as below), each group naming its files; what the files share (`phys`, `Global`, `Late`, `copy_front`, `xorshift` and `GOLDEN`, `Result`, `BLOCK`, `would_block`; above the modules, so that every file has them, the macros `log!` and `missing!`) | here |
+| `main.rs` | `kmain`, and the syscall dispatch: a table of contents by subsystem (the machine and time, memory, processes, files, the network, as below), each group naming its files; what the files share (`phys`, `Global`, `copy_front`, `xorshift` and `GOLDEN`, `Result`, `BLOCK`, `would_block`; above the modules, so that every file has them, the macros `log!` and `missing!`) | here |
 | **The machine** | depends on nothing above it but `main.rs`'s shared items, but where the CPU enters the kernel and where it reads the program's memory (below) | |
 | `arch.rs` | the x86-64 CPU: its setup (GDT, TSS, IDT with Linux's selectors, `syscall`, FPU and AVX state), and entering and leaving the kernel (syscalls, faults, the saved registers) | here, `processes.md` |
 | `paging.rs` | page tables | `memory.md` |
@@ -77,7 +77,7 @@ frame and ucontext (the layout is the interface, Go reads it); and a
 program's memory borrowed in place by a syscall rather than copied in and
 out (why hot paths don't allocate; its rule follows).
 
-`Global::get` (and `Late::get`) hands out `&'static mut`, and `user::bytes` `&'static`
+`Global::get` hands out `&'static mut`, and `user::bytes` `&'static`
 slices of the program's memory, on one rule the compiler doesn't check:
 no such reference is held across a call that can reach the same state,
 or across a copy to or from the program's memory (a fault there enters
@@ -110,10 +110,14 @@ and what they hold; "boot" is set at boot and never reset, only changed
 as the run goes. A state struct's fields carry their starting values
 (the unstable `default_field_values`: rust-toolchain.toml), so its static
 is `Global::new(Sched { .. })`; so do the fields of any struct whose
-start is constants (`AltStack`, its `Default` derived). What exists only
-once boot makes it (`FRAMES`, `FS`, the root, /proc's numbers) is a
-`Late`, set once, with no placeholder or
-`Option` before; boot sets each before anything reads it:
+start is constants (`AltStack`, its `Default` derived). What boot makes
+from the boot block and the image starts empty, a state the code
+handles as any other: `FRAMES` no RAM (an allocation is out of memory),
+`FS` the empty tree (`Tree::EMPTY`) and no inode slots, /proc's numbers
+0 (no inode); boot replaces each whole (their empty slices given at the
+static: rustc refuses `&mut []` as a field's default). The root is no
+field: boot makes its inode and holds it for good, so its slot in
+`Fs.inodes` always has it (`tree_root`):
 
 | State | File | Holds | Reset |
 |---|---|---|---|
@@ -125,7 +129,7 @@ once boot makes it (`FRAMES`, `FS`, the root, /proc's numbers) is a
 | Absorbed faults (`ABSORBED`) | `user.rs` | whether a syscall runs, the pages it absorbed with the entries they replaced, the scratch frame | as each syscall returns, and as a process ends |
 | Object numbers (`OBJECT_INO`) | `file.rs` | the last number given a pipe or a socket | boot; it only moves on |
 | Frames and the kernel heap (`FRAMES`, `HEAP`) | `frame.rs` | `Frames`: the frames never handed out (`unused`), RAM's and the image's end, the free frames, each frame's holders less one (`extra_refs`); the heap's free lists and pages | boot |
-| The file tree (`FS`, `LOOKUP`) | `fs.rs` | `Fs`: the image's metadata (`lower`), the root, the next inode number, the distinct modes and owners (`perms`), its inodes looked up (`inodes`, off the heap, after the frame lists); `Lookup`, a cache: the last image directories made (`recent`) and the hints of those none holds (`hints`) | boot; an inode goes with its last holder unless it changed (a directory's names or time too), a changed one's with its last name and holder |
+| The file tree (`FS`, `LOOKUP`) | `fs.rs` | `Fs`: the image's metadata (`lower`), the next inode number, the distinct modes and owners (`perms`), its inodes looked up (`inodes`, off the heap, after the frame lists); `Lookup`, a cache: the last image directories made (`recent`) and the hints of those none holds (`hints`) | boot; an inode goes with its last holder unless it changed (a directory's names or time too), a changed one's with its last name and holder |
 | `/proc` | `pseudo.rs` | its inode numbers and its own names | boot |
 | Pseudo-terminals | `pty.rs` | the next one's number | boot |
 | Sockets inside the guest | `socket.rs` | the sockets bound to ports (`BOUND`: by family and port; a Unix one's name holds it), the next ephemeral port | boot; an entry goes with its socket (`Drop`) |
@@ -139,7 +143,7 @@ once boot makes it (`FRAMES`, `FS`, the root, /proc's numbers) is a
 **unsafe.** Each unsafe operation is its own block with a `// SAFETY:`
 comment naming what it relies on; `main.rs` denies `unsafe_op_in_unsafe_fn`
 and clippy's `undocumented_unsafe_blocks`, so a new one without its comment
-fails the lints. A comment is a claim, not a proof: nothing checks it. 40
+fails the lints. A comment is a claim, not a proof: nothing checks it. 38
 blocks, by what they touch:
 
 - System registers and instructions, 11: `arch.rs` 8 (the boot setup of
@@ -152,14 +156,14 @@ blocks, by what they touch:
   absorbed) and `poll.rs` 2 (a program's pollfds by `read_head`).
 - The hypercall port, 2 (`hypercall.rs`: the call area as `Shared`, and the
   port's `out`; the response's head is read by abi's safe `Response::read`).
-- The statics, 2: `Global::get` and `Late::get` (`assume_init_mut`).
-- Raw pointers and plain data, 18: RAM through the direct map, 8
+- The statics, 1: `Global::get`.
+- Raw pointers and plain data, 17: RAM through the direct map, 8
   (`frame.rs`'s frame tables and `fs.rs`'s inode table, carved past
   FRAME_LISTS at boot, a frame's bytes, the give-back's counts in the
   free lists' unused slots; `paging.rs`'s page table; `hypercall.rs`'s
   boot block and `main.rs`'s image metadata); the heap's free lists, 2
   (`frame.rs`); the inode slots' raw `Rc` counts, 3 (`fs.rs`); C
-  structs zeroed or read as bytes, 5 (`file.rs` 2, `exec.rs` 2, `user.rs`'s `write_struct`).
+  structs zeroed or read as bytes, 4 (`file.rs` 2, `exec.rs` 1, `user.rs`'s `write_struct`).
 
 Besides: `unsafe impl Sync for Global` and `GlobalAlloc for KernelHeap`
 (its two `unsafe fn`s), `wrmsr` (unsafe: an MSR or value the CPU refuses
@@ -177,8 +181,6 @@ What nothing checks, stated plainly:
   every accessor built on one (`process()`, `files()`, `mm()`,
   `current()`) relies on it, and rustc marks a `&mut` argument `noalias`
   for LLVM, so a break is undefined behaviour the optimizer may act on.
-- `Late`'s: boot sets each before anything reads it (kmain's order); a
-  read before is undefined, in a debug build too.
 - The program's memory: a slice `user` hands out may cover memory no
   mapping allows, and two of one syscall may overlap (the rules above).
 

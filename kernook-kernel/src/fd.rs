@@ -53,10 +53,11 @@ pub struct Files {
 /// stderr.
 pub fn init() -> Files {
     let fd = |channel, cloexec| Some(Fd { file: crate::socket::boot_channel(channel), cloexec });
+    let root = fs::tree_root();
     Files {
         fds: alloc::vec![fd(CONTROL, true), fd(STDOUT, false), fd(STDERR, false)],
-        cwd: fs::tree_root(),
-        root: fs::tree_root(),
+        cwd: root.clone(),
+        root,
         umask: 0o022,
         nofile: SOFT_FDS,
     }

@@ -16,7 +16,7 @@
 //! they go back to the host while the program waits for input
 //! (`give_back`). docs/memory.md says why each is so.
 
-use crate::{Global, Late, paging, phys};
+use crate::{Global, paging, phys};
 use core::alloc::{GlobalAlloc, Layout};
 use core::ops::Range;
 use core::ptr;
@@ -50,11 +50,11 @@ const TOP: usize = 1;
 struct Frames {
     /// The frames never handed out: from the bottom's next up to the
     /// lowest the top has handed out (those past it are the top's).
-    unused: Range<u64>,
+    unused: Range<u64> = 0..0,
     /// RAM's size: where the image starts.
-    ram: u64,
+    ram: u64 = 0,
     /// The image's end, page-aligned.
-    image_end: u64,
+    image_end: u64 = 0,
     free: FreeLists,
     /// How many hold each frame, less one, from `image_end` down (the image's,
     /// then programs' from RAM's top): a file's frame counts the file
@@ -66,7 +66,9 @@ struct Frames {
     extra_refs: &'static mut [u32],
 }
 
-static FRAMES: Late<Frames> = Late::new();
+// No RAM until boot's: every allocation fails as out of memory.
+static FRAMES: Global<Frames> =
+    Global::new(Frames { free: FreeLists { slots: &mut [], .. }, extra_refs: &mut [], .. });
 const _: () = assert!(size_of::<u64>() + size_of::<u32>() == FRAME_LIST_BYTES as usize);
 
 /// The frames handed out so far, counted in debug builds only (0 in
@@ -81,9 +83,9 @@ pub static FRAMES_TAKEN: Global<u64> = Global::new(0);
 struct FreeLists {
     slots: &'static mut [u64],
     /// Each list's length, by end.
-    len: [usize; 2],
+    len: [usize; 2] = [0; 2],
     /// `freed`'s count.
-    freed: usize,
+    freed: usize = 0,
 }
 
 impl FreeLists {
@@ -138,8 +140,8 @@ pub fn init(ram: u64, image_len: u64, inodes: usize) -> (u64, usize) {
     let slots = unsafe { slice::from_raw_parts_mut(phys(list).cast(), frames) };
     let table = list + (frames * size_of::<u64>()) as u64;
     let start = (table + inodes as u64 * INODE_SLOT_BYTES).next_multiple_of(PAGE);
-    let free = FreeLists { slots, len: [0; 2], freed: 0 };
-    FRAMES.set(Frames { unused: start..ram, ram, image_end, free, extra_refs });
+    let free = FreeLists { slots, .. };
+    *FRAMES.get() = Frames { unused: start..ram, ram, image_end, free, extra_refs };
     // The large blocks' tables made before any address space copies the
     // top level: mapped later, they would be the boot tables' alone.
     paging::leaf_table(kernook_abi::BOOT_PAGE_TABLES.0, HEAP_VIRT);

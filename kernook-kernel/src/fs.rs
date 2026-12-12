@@ -24,7 +24,7 @@ use crate::file::as_inode;
 use crate::frame::{self, PAGE};
 use crate::pseudo::{self, ProcNode};
 use crate::time::SEC;
-use crate::{Global, Late, Result, fd, user};
+use crate::{Global, Result, fd, user};
 use alloc::borrow::Cow;
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -288,13 +288,11 @@ pub enum Pages {
 /// The tree, from the boot block (`init`).
 struct Fs {
     /// The image's metadata, where the boot block says.
-    lower: Tree<'static>,
-    /// Made of the rest, so set after it.
-    root: Late<InodeRef>,
-    next_ino: u64,
+    lower: Tree<'static> = Tree::EMPTY,
+    next_ino: u64 = 0,
     /// Each distinct (mode, uid, gid) an inode has, by index: the image's
     /// (its metadata's perms, copied at boot), then those a program made.
-    perms: Vec<Perm>,
+    perms: Vec<Perm> = Vec::new(),
     /// The inodes made of the image's dinodes, by their index in the
     /// metadata, their number (slot 0, no inode, unused), each there while
     /// it lives, so that a name's lookup finds the one inode of its file (a
@@ -308,7 +306,8 @@ struct Fs {
     inodes: &'static mut [Slot],
 }
 
-static FS: Late<Fs> = Late::new();
+// No files until boot's.
+static FS: Global<Fs> = Global::new(Fs { inodes: &mut [], .. });
 
 /// A place in `Fs.inodes`: the inode made of its dinode, while one lives.
 pub type Slot = Option<core::ptr::NonNull<RefCell<Inode>>>;
@@ -323,12 +322,14 @@ pub fn init(lower: Tree<'static>, (table, len): (u64, usize)) {
     let inodes = unsafe { core::slice::from_raw_parts_mut(crate::phys(table).cast(), len) };
     // The next number: the metadata's inodes' are their places (`from_lower`).
     let next_ino = lower.dinodes.len() as u64;
-    FS.set(Fs { lower, root: Late::new(), next_ino, perms: lower.perms.to_vec(), inodes });
-    FS.get().root.set(from_lower(kernook_image::tree::ROOT, Name::Root));
+    *FS.get() = Fs { lower, next_ino, perms: lower.perms.to_vec(), inodes };
+    // Held for good, so that its slot always has it (`tree_root`).
+    core::mem::forget(from_lower(kernook_image::tree::ROOT, Name::Root));
 }
 
 pub fn tree_root() -> InodeRef {
-    FS.get().root.get().clone()
+    let slot = FS.get().inodes[kernook_image::tree::ROOT as usize];
+    alive(slot.expect("the root lives (`init`)"))
 }
 
 /// An inode not (yet) in the tree, root's.

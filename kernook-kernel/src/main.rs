@@ -7,7 +7,7 @@
 //!
 //! Sections, in order:
 //! - The log macros, `log!` and `missing!`.
-//! - What the files share: `phys`, `Global`, `Late`, `copy_front`,
+//! - What the files share: `phys`, `Global`, `copy_front`,
 //!   `xorshift`, `GOLDEN`, `Result`, `BLOCK`, `would_block`.
 //! - Boot and the syscalls: `kmain`, and the syscall table by subsystem.
 
@@ -106,29 +106,6 @@ impl<T> Global<T> {
     pub fn get(&self) -> &mut T {
         // SAFETY: `Global`'s invariant (above).
         unsafe { &mut *self.0.get() }
-    }
-}
-
-/// State that exists only once boot makes it (`set`, once): what holds it
-/// needs no placeholder, nor an `Option` to unwrap. Not an `Option` read with
-/// `unwrap_unchecked`: its unreachable arm moved what the compiler inlined
-/// (fork +2.35%, startup +1.83%).
-pub struct Late<T>(Global<core::mem::MaybeUninit<T>>);
-
-#[allow(clippy::new_without_default, clippy::mut_from_ref)] // a static's; as `Global::get`
-impl<T> Late<T> {
-    pub const fn new() -> Self {
-        Late(Global::new(core::mem::MaybeUninit::uninit()))
-    }
-
-    pub fn set(&self, value: T) {
-        self.0.get().write(value);
-    }
-
-    pub fn get(&self) -> &mut T {
-        // SAFETY: boot sets every `Late` before anything reads it (kmain's
-        // order); then as `Global::get`.
-        unsafe { self.0.get().assume_init_mut() }
     }
 }
 

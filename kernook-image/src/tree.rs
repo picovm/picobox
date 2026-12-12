@@ -149,6 +149,10 @@ impl Header {
 }
 
 impl Tree<'static> {
+    /// No files: the kernel's tree until boot reads the image's.
+    pub const EMPTY: Tree<'static> =
+        Tree { dentries: &[], dinodes: &[], perms: &[], names: &[], len: 0 };
+
     /// The metadata at `at`.
     ///
     /// # Safety
