@@ -78,6 +78,9 @@ little memory, fast startup.
 
 ## Status
 
+How it works in detail: `docs/design.md`.
+
+
 - `crates/vmm`: maps a file system image read-only into the guest,
   copies the kernel and the command into guest RAM, and runs one vCPU.
   Its only devices are four MMIO registers: console, exit, panic, log.

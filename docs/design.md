@@ -1,0 +1,159 @@
+# Design
+
+How the code works today. The README has the goals and the reasoning
+behind them; the rest is left for later. Keep this in step with the code:
+change it in the same commit.
+
+## The boundary
+
+The VMM (`crates/vmm`) is the security boundary; the guest kernel
+(`crates/kernel`) is not. The kernel trusts the program: syscall pointers
+are not checked, and the program could take over the kernel. That is safe
+for the host, but a program that took over the kernel could break
+determinism, e.g. by reading the real time stamp counter.
+
+Everything the guest gets from the host is fixed before it starts: the
+kernel binary, the boot block (argv, envp), and the image. At run time the
+guest only writes: program output, kernel messages, the exit code, a panic.
+The VMM's whole interface is four MMIO registers (`crates/abi`):
+
+| Register | Meaning |
+|---|---|
+| `CONSOLE` | output: the u64 written is a length of `CONSOLE_BUF` (guest RAM) |
+| `LOG` | kernel messages, 1-8 bytes per write, to stderr |
+| `EXIT` | the program exited; the byte written is its code |
+| `PANIC` | the kernel panicked, after logging why |
+
+Any other exit (another address, port I/O, a read) ends the VM with an
+error. CPUID is the host's, minus RDRAND, RDSEED, and KVM's paravirtual
+leaves (on AMD, RDRAND still works; see the README's risks).
+
+## Memory map and boot
+
+Guest physical memory (`crates/abi`): RAM (256 MiB) at 0, MMIO at 1 GiB,
+the image at 4 GiB (a read-only memory slot; `wl run` maps the image file,
+so its pages load on first touch and VMs share them in the host's page
+cache). The VMM writes boot page tables at `PAGE_TABLES` that map the
+kernel at `KERNEL_VIRT` (the top 2 GiB) and all physical memory at
+`DIRECT_MAP`, and starts the vCPU in 64-bit mode at the kernel's entry.
+The lower half of every address space belongs to the program.
+
+The kernel (`main.rs`) installs its GDT, TSS, and IDT, enables `syscall`,
+sets up the heap, physical frames, the file tree, pid 1, and runs the
+command from the boot block. `CR4.TSD` makes `rdtsc` fault in user mode;
+the kernel emulates it from virtual time.
+
+## Physical memory (`frame.rs`)
+
+RAM below 16 MiB holds the boot page tables, the kernel and its stack, the
+boot block, and `CONSOLE_BUF`; then a 64 MiB kernel heap
+(`buddy_system_allocator`), which holds the file tree and written file
+data; the rest is page frames. Frames come off a LIFO free list, so the
+same run gets the same addresses, and carry a reference count, since fork
+shares them. The image's pages are mapped in place and never counted.
+Running out of frames panics.
+
+## Virtual memory (`mm.rs`, `arch/x86_64/paging.rs`)
+
+A process's address space (`Space`) is its page table plus a sorted `Vec`
+of VMAs: a range, its protection, and optionally a file and offset (for
+`mmap` of a file). Pages are allocated on first touch, in the page fault
+handler:
+
+- anonymous: a zeroed frame;
+- a file page whose data in the image is a whole, page-aligned page: the
+  image's own frame, mapped read-only (a write copies it);
+- any other file page: a copy of the data (the tail past the end of the
+  file reads as zero).
+
+`fork` shares every mapped page, read-only in both processes; a write fault
+on a shared page copies it, or just makes it writable if no one else maps
+it any more (copy-on-write). `mmap` places mappings top-down below an 8 MiB
+stack that ends at `0x7fff_ffff_f000` (or at a fixed address); `munmap`,
+`mprotect`, and `brk` split VMAs. Unmapping walks the page tables and skips
+missing ones; exit and exec free the page tables too.
+
+Layout: a program linked at a fixed address lives there; a
+position-independent one at `0x5555_5555_4000`, as Linux does without
+address randomization, with its brk heap after it; its ELF interpreter
+wherever `mmap` puts it.
+
+## Processes (`proc.rs`, `arch/x86_64/trap.rs`)
+
+One vCPU and cooperative scheduling: a process runs until a syscall blocks
+or it exits. A blocking syscall (a read of an empty pipe, `wait4`, `poll`
+with nothing ready) doesn't wait inside the kernel: it rewinds the
+program's instruction pointer to its `syscall` instruction and marks the
+process blocked; when the process runs again, it simply retries. So there
+are no kernel threads and one kernel stack serves all. Which blocked
+processes are worth retrying comes from an event count, bumped whenever a
+pipe is written or closed or a process exits; if no process can run, it is
+a deadlock and the kernel panics.
+
+The syscall entry saves all of the program's registers (`TrapFrame`); with
+the FPU and SSE state and the TLS pointer (`Cpu`), that is all of a
+process's CPU state. Switching processes swaps those, the address space,
+and the fd table. After each syscall, if the current process can't go on
+(blocked, exited, or a vfork parent), the next one that can runs, in
+round-robin order.
+
+`fork`, `vfork`, and `clone` without `CLONE_VM` create a process (threads
+are not supported); a vfork parent waits until its child execs or exits.
+`execve` replaces the program after checking it can (errors leave the old
+one); fds marked close-on-exec are closed. `exit` frees the process's
+memory and fds and leaves a zombie for `wait4`; when pid 1 exits, the VM
+does, as a container does with its main process. There are no signals yet,
+and a fault in a program panics the kernel.
+
+## Files (`fs.rs`, `file.rs`)
+
+One in-memory tree that starts as the image and fills in lazily: a
+directory's entries are read from the image the first time it is used, and
+a file's data points into the image until its first write copies it into
+the heap. Deleting removes the node, so there is no overlay and no
+whiteouts, and the tree, being guest memory, will fork with the VM. Inode
+numbers are image entry indices, then a counter; directory order is by
+name. `/dev/null` is added at boot.
+
+Open files are shared by `dup` and `fork`, offset included, as in Linux;
+each fd also has a close-on-exec flag. fd 0 is `/dev/null`; 1 and 2 share
+the console, which looks like a pipe, as under `docker run` without `-t`.
+Pipes have unbounded buffers, so writers never block; a read blocks while
+the pipe is empty and has writers. `ioctl` says nothing is a terminal.
+
+## Programs (`exec.rs`)
+
+`exec` finds the program (on `PATH` for the boot command), follows a `#!`
+line to its interpreter, and loads the ELF file: segments are copied in
+with their protections; if it names an interpreter (`PT_INTERP`, the
+image's own `ld.so`), that is loaded too and runs first, doing the dynamic
+linking with ordinary syscalls. The initial stack has argv, envp, and an
+auxv (`AT_PHDR`, `AT_BASE`, `AT_ENTRY`, `AT_RANDOM`, ...).
+
+## Syscalls (`main.rs`, `sys.rs`)
+
+`syscall` dispatches on the number; x86-64's older calls (`open`, `stat`,
+`fork`, `pipe`, ...) are first rewritten into the newer ones
+(`arch::translate`). A syscall returns a value or an errno, or `BLOCK`.
+Each one is real, a fixed answer (`uname`, `prlimit64`, uid 0), a no-op
+(`madvise`, `fsync`), or the error Linux would give in our situation
+(`rseq`, `socket`) when programs cope with it. Anything else returns
+`ENOSYS` and logs. Numbers, errno values, and structs come from
+`linux-raw-sys`.
+
+## Time and randomness (`sys.rs`)
+
+Time is virtual: one counter starts at 2026-01-01 and advances 1 µs per
+read (`clock_gettime`, `gettimeofday`, `time`, emulated `rdtsc`, a new
+file's mtime), so loops waiting for time to pass still end and every run
+sees the same times. There is no vDSO, so libc asks the kernel. The wall
+clock is the counter; every other clock counts from boot. `getrandom` and
+`AT_RANDOM` give the same bytes every run. Sleeping is not implemented.
+
+## Images (`crates/image`, `crates/vmm/src/{store,import}.rs`)
+
+`wl pull` fetches an image with skopeo into one shared OCI layout in
+`data/oci`, and flattens it into our read-only format in `data/images`:
+a file tree whose directories' children are sorted (lookup is a binary
+search) and whose larger files' data is page-aligned (so it can be mapped
+in place). The format is described in `crates/image/src/lib.rs`.

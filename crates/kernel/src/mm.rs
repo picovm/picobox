@@ -1,27 +1,18 @@
-//! The program's memory: virtual memory areas (VMAs) in its own page
-//! tables, with pages allocated on first touch. Physical RAM:
-//!
-//! ```text
-//! 0 .. HEAP_START   boot page tables, the kernel and its stack, the boot block
-//! HEAP_START        the kernel heap, HEAP_SIZE bytes
-//! FRAMES ..         page frames for programs and page tables
-//! ```
-//!
-//! The program has the lower half: a program linked at a fixed address
+//! A process's virtual memory: virtual memory areas (VMAs) in its own
+//! page tables, with pages allocated on first touch, shared copy-on-write
+//! after fork, and image pages mapped in place. The program has the lower
+//! half: a program linked at a fixed address
 //! (ET_EXEC) lives there, a position-independent one at PIE_BASE, with the
 //! brk heap after it; mmap grows down from below the stack.
 
-use crate::fs::{Kind, NodeRef};
+use crate::frame::{self, PAGE};
+use crate::fs::{Data, Kind, NodeRef};
 use crate::{Global, Result, arch, phys};
 use alloc::vec;
 use alloc::vec::Vec;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
-pub const PAGE: u64 = 4096;
-pub const HEAP_START: u64 = 16 << 20;
-pub const HEAP_SIZE: u64 = 64 << 20;
-const FRAMES: u64 = HEAP_START + HEAP_SIZE;
 /// Where Linux puts it without address randomization.
 pub const PIE_BASE: u64 = 0x5555_5555_4000;
 pub const STACK_TOP: u64 = 0x7fff_ffff_f000;
@@ -50,14 +41,8 @@ pub struct Space {
 
 /// The running process's address space; other processes keep theirs.
 static SPACE: Global<Space> = Global::new(Space::EMPTY);
-/// Free page frames; LIFO, so addresses are the same every run.
-static FREE: Global<Vec<u64>> = Global::new(Vec::new());
 
 pub fn init() {
-    *FREE.get() = (FRAMES / PAGE..worldline_abi::RAM_SIZE / PAGE)
-        .rev()
-        .map(|n| n * PAGE)
-        .collect();
     *SPACE.get() = Space::new();
     arch::activate(SPACE.get().pml4);
 }
@@ -88,8 +73,9 @@ impl Space {
 
     /// Free its pages and page tables. It must not be the active one.
     fn free(self) {
-        arch::unmap(self.pml4, 0, USER_END, true, &mut free_frame);
-        free_frame(self.pml4);
+        arch::unmap(self.pml4, 0, USER_END, &mut frame::release);
+        arch::free_tables(self.pml4, &mut frame::release);
+        frame::release(self.pml4);
     }
 }
 
@@ -102,8 +88,8 @@ pub fn swap(other: &mut Space) {
     }
 }
 
-/// A copy of the running process's space, for fork. Touched pages are
-/// copied now (copy-on-write would share them until written).
+/// A copy of the running process's space, for fork: both share its pages,
+/// read-only, until one of them writes.
 pub fn fork() -> Space {
     let cur = SPACE.get();
     let new = Space {
@@ -112,12 +98,15 @@ pub fn fork() -> Space {
         ..*cur
     };
     for v in &cur.vmas {
-        for page in (v.start..v.end).step_by(PAGE as usize) {
-            if let Some(frame) = arch::frame(cur.pml4, page) {
-                let copy = alloc_frame();
-                unsafe { phys(copy).copy_from_nonoverlapping(phys(frame), PAGE as usize) };
-                arch::map(new.pml4, page, copy, v.prot);
-            }
+        let mut pages = Vec::new();
+        arch::pages(cur.pml4, v.start, v.end, &mut |addr, frame| {
+            pages.push((addr, frame))
+        });
+        let read_only = v.prot & !PROT_WRITE;
+        for (addr, frame) in pages {
+            frame::share(frame);
+            arch::map(new.pml4, addr, frame, read_only);
+            arch::protect(cur.pml4, addr, read_only);
         }
     }
     new
@@ -137,25 +126,31 @@ pub fn exit() {
     core::mem::replace(SPACE.get(), Space::EMPTY).free();
 }
 
-fn free_frame(frame: u64) {
-    FREE.get().push(frame);
-}
-
-/// Write to another process's memory (for clone's CLONE_CHILD_SETTID).
-pub fn poke(space: &Space, addr: u64, bytes: &[u8]) {
-    for (i, b) in bytes.iter().enumerate() {
-        let a = addr + i as u64;
-        if let Some(frame) = arch::frame(space.pml4, a & !(PAGE - 1)) {
-            unsafe { *phys(frame + (a & (PAGE - 1))) = *b };
-        }
+/// Write a u32 to another process's memory (clone's CLONE_CHILD_SETTID).
+pub fn poke(space: &Space, addr: u64, value: u32) {
+    let page = addr & !(PAGE - 1);
+    let v = space.vmas.iter().find(|v| v.start <= addr && addr < v.end);
+    if let (Some(v), Some(frame)) = (v, arch::frame(space.pml4, page)) {
+        let frame = unshare(space.pml4, page, frame, v.prot);
+        unsafe {
+            phys(frame + addr % PAGE)
+                .cast::<u32>()
+                .write_unaligned(value)
+        };
     }
 }
 
-/// A zeroed page frame. Running out panics (there is no OOM killer).
-pub fn alloc_frame() -> u64 {
-    let frame = FREE.get().pop().expect("out of memory");
-    unsafe { phys(frame).write_bytes(0, PAGE as usize) };
-    frame
+/// The page at `page`, writable and this space's alone: copied if shared.
+fn unshare(pml4: u64, page: u64, frame: u64, prot: u32) -> u64 {
+    if !frame::shared(frame) {
+        arch::protect(pml4, page, prot);
+        return frame;
+    }
+    let copy = frame::alloc();
+    unsafe { phys(copy).copy_from_nonoverlapping(phys(frame), PAGE as usize) };
+    arch::map(pml4, page, copy, prot);
+    frame::release(frame);
+    copy
 }
 
 fn insert(start: u64, end: u64, prot: u32, file: Option<(NodeRef, u64)>) {
@@ -202,7 +197,7 @@ fn unmap(start: u64, end: u64) {
         .partition(|v| start <= v.start && v.end <= end);
     space.vmas = kept;
     for v in gone {
-        arch::unmap(space.pml4, v.start, v.end, false, &mut free_frame);
+        arch::unmap(space.pml4, v.start, v.end, &mut frame::release);
     }
 }
 
@@ -220,18 +215,45 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
     } else {
         PROT_READ | PROT_EXEC
     };
-    if v.prot & allowed == 0 || arch::frame(space.pml4, page).is_some() {
+    if v.prot & allowed == 0 {
         return false;
     }
-    let frame = alloc_frame();
-    if let Some((node, off)) = &v.file
-        && let Kind::File(data) = &node.borrow().kind
-    {
-        let data = data.bytes();
-        let from = ((off + page - v.start) as usize).min(data.len());
-        let n = (data.len() - from).min(PAGE as usize);
-        unsafe { phys(frame).copy_from_nonoverlapping(data[from..].as_ptr(), n) };
+    if let Some(frame) = arch::frame(space.pml4, page) {
+        // Present: a write to a page shared since fork, or from the image.
+        if !write {
+            return false;
+        }
+        unshare(space.pml4, page, frame, v.prot);
+        return true;
     }
+    let file = v
+        .file
+        .as_ref()
+        .map(|(node, off)| (node.borrow(), (off + page - v.start) as usize));
+    let frame = match file.as_ref().map(|(node, from)| (&node.kind, *from)) {
+        // A whole, page-aligned page of the image: map it in place, read
+        // only; a write copies it.
+        Some((Kind::File(Data::Image(data)), from))
+            if from + PAGE as usize <= data.len()
+                && (data.as_ptr() as usize + from).is_multiple_of(PAGE as usize) =>
+        {
+            let frame = data.as_ptr() as u64 + from as u64 - arch::DIRECT_MAP;
+            arch::map(space.pml4, page, frame, v.prot & !PROT_WRITE);
+            if write {
+                unshare(space.pml4, page, frame, v.prot);
+            }
+            return true;
+        }
+        Some((Kind::File(data), from)) => {
+            let frame = frame::alloc();
+            let data = data.bytes();
+            let from = from.min(data.len());
+            let n = (data.len() - from).min(PAGE as usize);
+            unsafe { phys(frame).copy_from_nonoverlapping(data[from..].as_ptr(), n) };
+            frame
+        }
+        _ => frame::alloc(),
+    };
     arch::map(space.pml4, page, frame, v.prot);
     true
 }
@@ -296,8 +318,18 @@ pub fn mprotect(addr: u64, len: u64, prot: u64) -> Result<u64> {
         .filter(|v| addr <= v.start && v.end <= end)
     {
         v.prot = prot as u32;
-        for page in (v.start..v.end).step_by(PAGE as usize) {
-            arch::protect(space.pml4, page, v.prot);
+        let mut pages = Vec::new();
+        arch::pages(space.pml4, v.start, v.end, &mut |addr, frame| {
+            pages.push((addr, frame))
+        });
+        for (addr, frame) in pages {
+            // Shared pages stay read-only: a write must copy them first.
+            let prot = if frame::shared(frame) {
+                v.prot & !PROT_WRITE
+            } else {
+                v.prot
+            };
+            arch::protect(space.pml4, addr, prot);
         }
     }
     Ok(0)

@@ -1,6 +1,6 @@
 //! fork, pipe, and wait4: the child writes to a pipe and exits with a
 //! code; the parent reads until EOF (the child's end closes when it exits)
-//! and collects the code. Then many short-lived children: their memory
+//! and collects the code; a variable both write stays separate. Then many short-lived children: their memory
 //! must be freed, or the VM runs out. Then many short-lived children: their memory
 //! must be freed, or the VM runs out.
 
@@ -12,16 +12,24 @@ use guest::{println, syscall3};
 
 guest::entry!(main);
 
+static mut VALUE: u64 = 1;
+
 fn main() -> u64 {
     let mut fds = [0u32; 2];
     syscall3(__NR_pipe2, fds.as_mut_ptr() as u64, 0, 0);
     let (r, w) = (fds[0] as u64, fds[1] as u64);
+    unsafe { VALUE = 2 };
     let pid = unsafe { guest::syscall6(__NR_clone, SIGCHLD as u64, 0, 0, 0, 0, 0) };
     if pid == 0 {
+        // After fork, writes are private: the child sees 2 whatever the
+        // parent writes, and the parent keeps its own value.
+        let seen = unsafe { VALUE };
+        unsafe { VALUE = 3 };
         guest::close(r);
         guest::write(w, b"from the child");
-        guest::exit(7);
+        guest::exit(seen + 5);
     }
+    unsafe { VALUE = 5 };
     guest::close(w);
     let mut buf = [0u8; 64];
     let mut n = 0;
@@ -32,6 +40,7 @@ fn main() -> u64 {
         }
     }
     println!("read {:?}", core::str::from_utf8(&buf[..n]).unwrap());
+    println!("parent's value: {}", unsafe { VALUE });
     let mut status = 0u32;
     let waited = unsafe {
         guest::syscall6(

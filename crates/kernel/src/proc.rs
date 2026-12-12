@@ -141,7 +141,7 @@ pub fn clone(
     }
     let space = mm::fork();
     if flags & CLONE_CHILD_SETTID != 0 {
-        mm::poke(&space, ctid, &pid.to_le_bytes());
+        mm::poke(&space, ctid, pid);
     }
     if flags & CLONE_PARENT_SETTID != 0 {
         user_bytes_mut(ptid, 4).copy_from_slice(&pid.to_le_bytes());

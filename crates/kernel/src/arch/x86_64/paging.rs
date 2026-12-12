@@ -12,7 +12,7 @@ const FRAME: u64 = 0x000f_ffff_ffff_f000;
 /// A new top-level page table: the kernel's half from the boot page
 /// tables, the lower half empty.
 pub fn new_page_table() -> u64 {
-    let pml4 = crate::mm::alloc_frame();
+    let pml4 = crate::frame::alloc();
     let boot = table(worldline_abi::PAGE_TABLES);
     table(pml4)[256..].copy_from_slice(&boot[256..]);
     pml4
@@ -35,7 +35,7 @@ fn entry(pml4: u64, addr: u64, create: bool) -> Option<&'static mut u64> {
             if !create {
                 return None;
             }
-            *e = crate::mm::alloc_frame() | PRESENT | WRITABLE | USER;
+            *e = crate::frame::alloc() | PRESENT | WRITABLE | USER;
         }
         t = *e & FRAME;
     }
@@ -57,6 +57,7 @@ fn flags(prot: u32) -> u64 {
 
 pub fn map(pml4: u64, addr: u64, frame: u64, prot: u32) {
     *entry(pml4, addr, true).unwrap() = frame | flags(prot);
+    unsafe { asm!("invlpg [{}]", in(reg) addr) }; // it may have been mapped
 }
 
 /// The frame mapped at `addr`, if any.
@@ -65,22 +66,9 @@ pub fn frame(pml4: u64, addr: u64) -> Option<u64> {
     Some(*e & FRAME)
 }
 
-/// Unmap the program's pages in [start, end), handing each frame to
-/// `free`, skipping tables that aren't there. With `tables`, free the page
-/// tables under the top level too (for a whole address space).
-pub fn unmap(pml4: u64, start: u64, end: u64, tables: bool, free: &mut dyn FnMut(u64)) {
-    walk(pml4, 3, 0, start, end, tables, free);
-}
-
-fn walk(
-    t: u64,
-    level: u32,
-    base: u64,
-    start: u64,
-    end: u64,
-    tables: bool,
-    free: &mut dyn FnMut(u64),
-) {
+/// Call `f` with the address and entry of each page mapped in [start,
+/// end) of the program's half, skipping tables that aren't there.
+fn walk(t: u64, level: u32, base: u64, start: u64, end: u64, f: &mut dyn FnMut(u64, &mut u64)) {
     let size = 1u64 << (12 + 9 * level);
     let entries = if level == 3 { 256 } else { 512 }; // the top level: the program's half
     for (i, e) in table(t)[..entries].iter_mut().enumerate() {
@@ -88,18 +76,43 @@ fn walk(
         if *e & PRESENT == 0 || lo + size <= start || lo >= end {
             continue;
         }
-        if level > 0 {
-            walk(*e & FRAME, level - 1, lo, start, end, tables, free);
-            if tables {
-                free(*e & FRAME);
-                *e = 0;
-            }
-        } else {
-            free(*e & FRAME);
-            *e = 0;
-            unsafe { asm!("invlpg [{}]", in(reg) lo) };
+        match level {
+            0 => f(lo, e),
+            _ => walk(*e & FRAME, level - 1, lo, start, end, f),
         }
     }
+}
+
+/// The address and frame of each page mapped in [start, end).
+pub fn pages(pml4: u64, start: u64, end: u64, f: &mut dyn FnMut(u64, u64)) {
+    walk(pml4, 3, 0, start, end, &mut |addr, e| f(addr, *e & FRAME));
+}
+
+/// Unmap the pages in [start, end), handing each frame to `free`.
+pub fn unmap(pml4: u64, start: u64, end: u64, free: &mut dyn FnMut(u64)) {
+    walk(pml4, 3, 0, start, end, &mut |addr, e| {
+        free(*e & FRAME);
+        *e = 0;
+        unsafe { asm!("invlpg [{}]", in(reg) addr) };
+    });
+}
+
+/// Free the tables of the program's half, once its pages are unmapped.
+pub fn free_tables(pml4: u64, free: &mut dyn FnMut(u64)) {
+    fn free_level(t: u64, level: u32, free: &mut dyn FnMut(u64)) {
+        let entries = if level == 3 { 256 } else { 512 };
+        for e in table(t)[..entries]
+            .iter_mut()
+            .filter(|e| **e & PRESENT != 0)
+        {
+            if level > 1 {
+                free_level(*e & FRAME, level - 1, free);
+            }
+            free(*e & FRAME);
+            *e = 0;
+        }
+    }
+    free_level(pml4, 3, free);
 }
 
 pub fn protect(pml4: u64, addr: u64, prot: u32) {

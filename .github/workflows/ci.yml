@@ -12,4 +12,4 @@ jobs:
           path: data/oci
           key: oci-${{ hashFiles('crates/vmm/tests/*.rs') }}
           restore-keys: oci-
-      - run: cargo test
+      - run: ./check.sh

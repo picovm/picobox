@@ -2,7 +2,7 @@
 //! stack.
 
 use crate::fs::{Kind, NodeRef};
-use crate::{Result, file, mm, user_bytes_mut};
+use crate::{Result, file, frame, mm, user_bytes_mut};
 use alloc::vec;
 use alloc::vec::Vec;
 use linux_raw_sys::auxvec::*;
@@ -170,8 +170,8 @@ fn load_elf(elf: &[u8], dyn_base: impl FnOnce(u64) -> u64) -> Loaded {
     let page_range = |ph: usize| {
         let start = u64_at(ph + 16);
         (
-            start & !(mm::PAGE - 1),
-            (start + u64_at(ph + 40)).next_multiple_of(mm::PAGE),
+            start & !(frame::PAGE - 1),
+            (start + u64_at(ph + 40)).next_multiple_of(frame::PAGE),
         )
     };
     let lo = loads().map(|ph| page_range(ph).0).min().unwrap();

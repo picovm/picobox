@@ -33,6 +33,7 @@ const BOOT: *mut u8 = phys(worldline_abi::BOOT);
 mod arch;
 mod exec;
 mod file;
+mod frame;
 mod fs;
 mod mm;
 mod proc;
@@ -80,8 +81,9 @@ extern "C" fn kmain() -> ! {
     arch::init();
     unsafe {
         HEAP.lock()
-            .init(phys(mm::HEAP_START) as usize, mm::HEAP_SIZE as usize)
+            .init(phys(frame::HEAP_START) as usize, frame::HEAP_SIZE as usize)
     };
+    frame::init();
     mm::init();
     fs::init();
     file::init();
