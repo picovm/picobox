@@ -9,7 +9,11 @@ use crate::time::SEC;
 
 /// Where a thread is: what the scheduler, and whatever wakes a thread,
 /// match on.
+// A tag of its own: without it the compiler hides the variant in
+// Blocked's `since` (40 bytes, not 48), and decoding that in each of the
+// scheduler's matches cost fork 0.3% of its guest instructions.
 #[derive(Clone, Copy, PartialEq)]
+#[repr(u8)]
 pub(super) enum Run {
     /// Running, or ready to.
     Ready,
