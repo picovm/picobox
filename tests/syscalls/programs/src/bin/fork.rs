@@ -7,7 +7,8 @@
 //! A pipe holds 64 KiB. Then a parent spinning on sched_yield must not keep a sleeping child
 //! from waking, and last, a vfork child ended by another of its threads
 //! must let its parent go on, and a futex in a shared file mapping wakes a
-//! waiter in another process. First, getpgid(0) answers as getpgrp, and FIONREAD on a
+//! waiter in another process. A child has its parent's pages on both sides
+//! of a page table's end. First, getpgid(0) answers as getpgrp, and FIONREAD on a
 //! pipe.
 
 #![no_std]
@@ -86,6 +87,20 @@ fn main() -> u64 {
     println!("the parent's page after the child read into it: {}", unsafe { SHARED.0[0] } as char);
     guest::close(r);
     guest::close(w);
+
+    // A mapping written either side of where one 2 MiB page table's pages
+    // end and the next's start: the child has both pages.
+    const TABLE: u64 = 2 << 20;
+    let (rw, private) = ((PROT_READ | PROT_WRITE) as u64, (MAP_PRIVATE | MAP_ANONYMOUS) as u64);
+    let room = guest::syscall6(__NR_mmap, 0, 2 * TABLE, rw, private, u64::MAX, 0) as u64;
+    let edge = (room + 4096).next_multiple_of(TABLE) as *mut u8;
+    unsafe { edge.sub(4096).write_volatile(1) };
+    unsafe { edge.write_volatile(2) };
+    let pid = guest::fork();
+    if pid == 0 {
+        guest::exit(unsafe { edge.sub(4096).read_volatile() * 10 + edge.read_volatile() } as u64);
+    }
+    println!("the child's pages either side of a page table's end: {}", guest::wait(pid) >> 8);
 
     let mut reaped = 0;
     for _ in 0..5000 {

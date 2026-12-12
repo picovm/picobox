@@ -175,7 +175,8 @@ zeroed, so that its mappings see the file if it grows again; an image
 page past the end is just no longer the file's (a known difference from Linux).
 
 `fork` shares every mapped page, read-only in both processes (but a
-shared mapping's, which stay writable), with one TLB flush; a write
+shared mapping's, which stay writable), with one TLB flush, in one walk
+of the parent's tables that fills the child's a leaf table at a time; a write
 fault on a shared page copies it, or just makes it writable if no one
 else maps it any more (copy-on-write). `mmap` places mappings top-down
 below an 8 MiB stack that ends at `0x7fff_ffff_f000`, or at a fixed

@@ -158,12 +158,18 @@ fn walk(t: u64, level: u32, base: u64, start: u64, end: u64, f: &mut dyn FnMut(u
 /// frame; read-only in both unless `writable` (a shared mapping), for fork,
 /// whose writes then copy. The caller flushes the TLB.
 pub fn share_pages(from: u64, to: u64, start: u64, end: u64, writable: bool) {
+    // `to`'s leaf table for the 2 MiB the last page was in: one walk of
+    // `to` a run, not one a page.
+    let (mut run, mut leaf) = (u64::MAX, 0);
     walk(from, TOP, 0, start, end, &mut |addr, e| {
         if !writable {
             *e &= !WRITABLE;
         }
         crate::frame::share(*e & ADDR_MASK);
-        *entry(to, addr, true).unwrap() = *e;
+        if addr / span(1) != run {
+            (run, leaf) = (addr / span(1), leaf_table(to, addr, true).unwrap());
+        }
+        table(leaf)[index(addr, 0)] = *e;
     });
 }
 
