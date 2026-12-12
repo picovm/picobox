@@ -56,6 +56,12 @@ fn main() -> u64 {
     guest::close(fd);
     show(c"data/w/a.txt");
     println!("excl: {}", -(new(c"data/w/a.txt", O_CREAT | O_EXCL | O_WRONLY) as i64));
+    // creat: open with O_CREAT | O_WRONLY | O_TRUNC (GNU tar makes its
+    // archive so), here over a.txt, emptying it.
+    let fd = syscall3(__NR_creat, c"data/w/a.txt".as_ptr() as u64, 0o644, 0);
+    println!("creat: {}", fd >= 0);
+    guest::close(fd as u64);
+    show(c"data/w/a.txt");
 
     // Writing a fixture file copies it; the original stays readable.
     let fd = new(c"data/hello.txt", O_WRONLY);

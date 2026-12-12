@@ -257,6 +257,7 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_exit_group => proc::exit_group(a0),
             // x86-64's older calls, as the ones that replaced them.
             __NR_open => file::openat(CWD, a0, a1, a2),
+            __NR_creat => file::openat(CWD, a0, (O_CREAT | O_WRONLY | O_TRUNC) as u64, a1),
             __NR_stat => file::newfstatat(CWD, a0, a1, 0),
             __NR_lstat => file::newfstatat(CWD, a0, a1, AT_SYMLINK_NOFOLLOW as u64),
             __NR_readlink => file::readlinkat(CWD, a0, a1, a2),

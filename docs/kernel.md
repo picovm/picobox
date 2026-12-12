@@ -17,7 +17,7 @@ programs may use; `arch/trap.rs` the entry points (`processes.md`);
 
 ## Syscalls (`main.rs`, `sys.rs`)
 
-`handle_syscall` dispatches on the number; x86-64's older calls (`open`,
+`handle_syscall` dispatches on the number; x86-64's older calls (`open`, `creat`,
 `stat`, `fork`, `pipe`, ...) are rows of the same table, calling the newer
 calls' handlers. A syscall returns a value or an errno, or `BLOCK`.
 Each one is real, a fixed answer (`uname`, `prlimit64`; `sysinfo` with
