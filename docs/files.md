@@ -252,7 +252,9 @@ one open only to write, is `EBADF`, as on Linux (SQLite, closing a
 read-only connection, deletes the WAL when it gets the lock), `statfs`
 describes a tmpfs, `fallocate` is unsupported (callers fall back), and
 `utimensat` sets the modification time and fails on a missing file
-(busybox's `touch` creates one then). `open` with `O_CREAT` through a
+(busybox's `touch` creates one then); `utimes` is the same with
+timevals (bullseye's apt sets each fetched file's time so:
+`programs.md`). `open` with `O_CREAT` through a
 dangling symlink makes the file at its target, followed from the link's
 directory; with `O_EXCL` too, the link's name is taken (`EEXIST`). With
 `O_CREAT`, a trailing slash is `EISDIR`, as Linux's.

@@ -533,5 +533,14 @@ fn main() -> u64 {
     let getfl = |fd| guest::syscall3(__NR_fcntl, fd, F_GETFL as u64, 0);
     println!("F_GETFL: made {:#o}, read {:#o}", getfl(made), getfl(read));
     guest::syscall3(__NR_unlinkat, AT_FDCWD as u64, path, 0);
+    // utimes: the modification time from timevals (bullseye's apt sets
+    // what it fetched so).
+    let (path, fd) = (c"data/utimes", guest::open(c"data/utimes", O_CREAT | O_WRONLY));
+    guest::close(fd as u64);
+    let times = [timeval { tv_sec: 1000, tv_usec: 0 }, timeval { tv_sec: 2000, tv_usec: 5 }];
+    let set = guest::syscall3(__NR_utimes, path.as_ptr() as u64, times.as_ptr() as u64, 0);
+    let st = guest::stat(path, 0).unwrap();
+    println!("utimes {set}: mtime {}.{:09}", st.st_mtime, st.st_mtime_nsec);
+    guest::syscall3(__NR_unlinkat, AT_FDCWD as u64, path.as_ptr() as u64, 0);
     0
 }

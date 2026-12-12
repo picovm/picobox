@@ -663,6 +663,19 @@ pub fn utimensat(dirfd: u64, path: u64, times: u64, flags: u64) -> Result<u64> {
     Ok(0)
 }
 
+/// utimes: utimensat's with timevals, at the working directory, no
+/// UTIME_* (bullseye's apt sets the time of what it fetched so).
+pub fn utimes(path: u64, times: u64) -> Result<u64> {
+    let inode = path_at(AT_FDCWD as u64, mm::path(path)?, true)?;
+    let mtime = match times {
+        0 => crate::time::realtime_ns(),
+        // The second timeval: modification.
+        _ => crate::time::timeval(times + size_of::<timeval>() as u64)?.unwrap() as i64,
+    };
+    fs::change(&inode).dinode.mtime = mtime;
+    Ok(0)
+}
+
 pub fn fchownat(dirfd: u64, path: u64, uid: u64, gid: u64, flags: u64) -> Result<u64> {
     chown(&lookup_at_flags(dirfd, path, flags)?, uid, gid)
 }
