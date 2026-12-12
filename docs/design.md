@@ -107,6 +107,15 @@ nothing else; any other
 VM exit ends the VM. There are no devices, no host mounts, no shared
 directories: the image is the only host data the guest reads. A program
 that took over our kernel could break its own determinism, not the host.
+Programs still run in user mode (ring 3), for Linux's behavior rather
+than for safety: a touch of a guard page (`PROT_NONE`, mapped without the
+user bit) or a wild write into the kernel faults, and the program gets
+`SIGSEGV` as on Linux, where in ring 0 it would corrupt the kernel; and
+a fault switches to the kernel's stack, sparing the 128 bytes below the
+program's stack pointer that x86-64 code may use. Ring 0 could keep the
+first with not-present pages and the second with a stack per exception
+(IST), but not the third without protection keys this hardware lacks,
+for some 15 lines and a few cycles a syscall.
 
 Owning the kernel is what makes the rest simple: the scheduler,
 the clock, the random source, the file system, and the address-space
