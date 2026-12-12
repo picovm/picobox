@@ -357,11 +357,17 @@ zygote child's pid in its credentials). The rest (`getsockname`,
 `getpeername`, `getsockopt`, `shutdown`, which Python's asyncio asks of
 its self-pipe's ends) is as for any socket.
 
-Some answers are fixed: `flock` and `fcntl`'s record locks (and open
-file descriptions', `F_OFD_*`) always succeed (one environment, few
-contenders; `F_GETLK`, which SQLite asks of a WAL database's `-shm`,
-finds nothing in the way; `F_OFD_GETLK`, which no traced program asks,
-is unsupported), but a write lock on a file open only to read, or a read lock on
+Record locks (`fcntl`'s `F_GETLK`, `F_SETLK`, `F_SETLKW`, `fd.rs`) lock
+against other processes, of the whole file whatever range is asked: a
+process's lock on a file of the tree holds while it has the file open
+(checked as a lock is asked for, so a close or an exit needs no
+bookkeeping), `F_GETLK` names the holder's type and pid (`wineserver -k`
+signals it; a second wineserver's `F_SETLK` is `EAGAIN` and it doesn't
+start), and `F_SETLKW` waits until an exit or a signal (a known difference from Linux).
+Some answers are fixed: `flock` and open file descriptions' locks
+(`F_OFD_*`) always succeed (one environment, few contenders;
+`F_OFD_GETLK`, which no traced program asks, is unsupported), but a
+write lock on a file open only to read, or a read lock on
 one open only to write, is `EBADF`, as on Linux (SQLite, closing a
 read-only connection, deletes the WAL when it gets the lock), `statfs`
 describes a tmpfs, `fallocate` is unsupported (callers fall back), and

@@ -2,10 +2,10 @@
 //! on an fd. As in Linux, a dup'd or inherited fd shares its open file
 //! (and offset) with the original.
 
-use crate::file::{FileRef, Target, open_file};
+use crate::file::{FileRef, OpenFile, Target, open_file};
 use crate::fs::{self, InodeRef};
-use crate::proc::files;
-use crate::{Result, mm};
+use crate::proc::{self, State, files};
+use crate::{BLOCK, Global, Result, mm};
 use alloc::vec::Vec;
 use kernook_abi::*;
 use linux_raw_sys::errno::*;
@@ -227,26 +227,80 @@ pub fn fcntl(fd: u64, cmd: u64, arg: u64) -> Result<u64> {
         }
         F_GETFL => Ok(f.borrow().flags as u64),
         F_SETOWN => Ok(0),
-        // Record locks (and open file descriptions', systemd's) are always
-        // granted, as flock's, but as on Linux a lock needs the matching
-        // access mode (SQLite deletes the WAL if a read-only connection gets
-        // a write lock as it closes).
-        F_SETLK | F_SETLKW | F_OFD_SETLK | F_OFD_SETLKW => {
+        F_SETLK | F_SETLKW | F_GETLK => record_lock(&f.borrow(), cmd as u32, arg),
+        // Open file descriptions' locks (systemd's) are always granted.
+        F_OFD_SETLK | F_OFD_SETLKW => {
             let l_type = mm::read_struct::<i16>(arg)? as u32; // flock's first field
-            let f = f.borrow();
-            match l_type {
-                F_WRLCK if !f.writable() => Err(EBADF),
-                F_RDLCK if !f.readable() => Err(EBADF),
-                _ => Ok(0),
-            }
-        }
-        // Nothing is in the way: l_type (flock's first field) becomes
-        // F_UNLCK. SQLite asks it of a WAL database's -shm at each open.
-        F_GETLK => {
-            mm::write_struct(arg, &(F_UNLCK as i16))?;
-            Ok(0)
+            access_for(&f.borrow(), l_type).map(|_| 0)
         }
         _ => Err(crate::unsupported!(EINVAL, "fcntl {cmd}")),
+    }
+}
+
+/// A lock needs the matching access mode, as on Linux (SQLite deletes the
+/// WAL if a read-only connection gets a write lock as it closes).
+fn access_for(f: &OpenFile, l_type: u32) -> Result<()> {
+    match l_type {
+        F_WRLCK if !f.writable() => Err(EBADF),
+        F_RDLCK if !f.readable() => Err(EBADF),
+        _ => Ok(()),
+    }
+}
+
+/// A process's record lock (fcntl's) on a file of the tree, by its inode
+/// number: of the whole file, whatever bytes it names (wineserver's lock
+/// is byte 0 of its lock file), and held while the process has the file
+/// open (`held`), where Linux's goes at the first close of it.
+#[derive(Clone, Copy)]
+struct Lock {
+    ino: u64,
+    pid: u32,
+    write: bool,
+}
+
+static LOCKS: Global<Vec<Lock>> = Global::new(Vec::new());
+
+/// Whether `lock`'s process still has its file open.
+fn held(lock: &Lock) -> bool {
+    let Some(State::Live { files, .. }) = proc::find(lock.pid).map(|p| &p.state) else {
+        return false;
+    };
+    let of_file = |fd: &Fd| fd.file.borrow().inode().is_some_and(|i| i.borrow().ino == lock.ino);
+    files.fds.iter().flatten().any(of_file)
+}
+
+/// F_GETLK, F_SETLK, and F_SETLKW: `wineserver -k` signals the pid that
+/// F_GETLK finds holding its server's lock, and a second server, whose
+/// F_SETLK fails, doesn't start. Another process's lock in the way makes
+/// F_SETLKW wait for any change (its exit wakes it). A file not of the
+/// tree is never locked.
+fn record_lock(f: &OpenFile, cmd: u32, arg: u64) -> Result<u64> {
+    let mut asked: flock = mm::read_struct(arg)?;
+    let l_type = asked.l_type as u32;
+    if cmd != F_GETLK {
+        access_for(f, l_type)?;
+    }
+    let (pid, ino) = (proc::process().pid, f.inode().map(|inode| inode.borrow().ino));
+    let write = l_type == F_WRLCK;
+    let locks = LOCKS.get();
+    locks.retain(held);
+    let theirs = |l: &&Lock| Some(l.ino) == ino && l.pid != pid && (l.write || write);
+    match (cmd, locks.iter().find(theirs)) {
+        (F_GETLK, found) => {
+            let held_as = |l: &Lock| if l.write { F_WRLCK } else { F_RDLCK };
+            asked.l_type = found.map_or(F_UNLCK, held_as) as i16;
+            asked.l_pid = found.map_or(asked.l_pid, |l| l.pid as i32);
+            mm::write_struct(arg, &asked).map(|_| 0)
+        }
+        (F_SETLKW, Some(_)) if l_type != F_UNLCK => Err(BLOCK),
+        (_, Some(_)) if l_type != F_UNLCK => Err(EAGAIN),
+        _ => {
+            locks.retain(|l| Some(l.ino) != ino || l.pid != pid);
+            if let Some(ino) = ino.filter(|_| l_type != F_UNLCK) {
+                locks.push(Lock { ino, pid, write });
+            }
+            Ok(0)
+        }
     }
 }
 
