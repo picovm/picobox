@@ -155,6 +155,56 @@ print(a.recvmsg_into([bytearray(100), bytearray(200000)])[0] > 65536)",
     drop(serving.join().unwrap());
 }
 
+/// A sendmsg copies no more of its buffers than one send takes (what a
+/// call to the VMM carries, what a pipe has room for), whatever their
+/// size: a 64 MiB buffer sent whole, a sendmsg at a time, to a server on
+/// the host and to a socketpair's reader, leaves the free memory
+/// (sysinfo's) where it was. Gathered whole, each call copied the rest of
+/// the buffer onto the kernel heap, which kept its 64 MiB (and a buffer
+/// larger than the heap could grow ended the run). Prints the MiB lost.
+#[test]
+fn a_sendmsg_copies_what_one_send_takes() {
+    const SIZE: usize = 64 << 20;
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let script = format!(
+        "import os, socket, threading
+SIZE = {SIZE}
+data = memoryview(b'x' * SIZE)
+def free():
+    return os.sysconf('SC_AVPHYS_PAGES') * 4 >> 10
+def send_all(s):
+    at = 0
+    while at < SIZE:
+        at += s.sendmsg([data[at:]])
+    s.close()
+def drain(s):
+    got = 0
+    while got < SIZE:
+        got += len(s.recv(1 << 16))
+    print(got == SIZE)
+before = free()
+send_all(socket.create_connection(('127.0.0.1', {})))
+a, b = socket.socketpair()
+reader = threading.Thread(target=drain, args=(b,))
+reader.start()
+send_all(a)
+reader.join()
+print(before - free())",
+        server.local_addr().unwrap().port()
+    );
+    let serving = thread::spawn(move || {
+        let mut all = Vec::new();
+        server.accept().unwrap().0.read_to_end(&mut all).unwrap();
+        all.len()
+    });
+    let got = vm(image(&reference("python")), &["python3", "-c", &script]);
+    assert_eq!(serving.join().unwrap(), SIZE);
+    let lines: Vec<&str> = got.output.lines().collect();
+    assert_eq!((lines.len(), lines[0], got.exit), (2, "True", Exit::Code(0)), "{}", got.output);
+    let lost: i64 = lines[1].parse().unwrap();
+    assert!(lost < 8, "sending 64 MiB took {lost} MiB");
+}
+
 /// The network: fetching from a server on the host with busybox's wget
 /// and Python's urllib (the server answers late, so the guest waits for
 /// its socket; the guest reaches wherever the host does), DNS lookups

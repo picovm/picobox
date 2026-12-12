@@ -95,7 +95,10 @@ A send can name an address and a receive reports the sender, so UDP
 works connected or not; `sendmmsg` and `recvmsg` (the resolvers' calls)
 are `sendto` and `recvfrom` over iovecs (`socket.rs`'s `sendmsg` and `recvmsg`,
 which also read
-and writes the control messages a Unix socket passes).
+and writes the control messages a Unix socket passes). A sendmsg gathers
+its iovecs only up to what one send takes, a pipe's 64 KiB and a byte
+(`MOST_SENT`): gathered whole, a 64 MiB buffer was copied onto the
+kernel heap at every call.
 
 The kernel keeps what programs see: the fd, the addresses, and, for
 readiness, a WAIT that doesn't wait, one for all the host channels a

@@ -597,10 +597,21 @@ fn send_msg(socket: &SocketRef, nonblock: bool, m: &msghdr, flags: u64) -> Resul
     let to = mm::bytes(m.msg_name as u64, len)?;
     let mut bytes = Vec::new();
     for v in mm::iovecs(m.msg_iov as u64, m.msg_iovlen)? {
-        bytes.extend_from_slice(mm::bytes(v.iov_base as u64, v.iov_len as usize)?);
+        let room = MOST_SENT - bytes.len();
+        if room == 0 {
+            break;
+        }
+        let iov = mm::bytes(v.iov_base as u64, v.iov_len as usize)?;
+        bytes.extend_from_slice(&iov[..iov.len().min(room)]);
     }
     send_to(socket, nonblock, &bytes, to, files, flags)
 }
+
+/// The most of its buffers a send gathers: what a pipe holds, and a byte
+/// more, so that a seqpacket message too large for it is still EMSGSIZE
+/// (one SEND to the host carries less, `vmm::MAX_SEND`). Gathered whole,
+/// a program's 64 MiB buffer was copied onto the heap at each call.
+const MOST_SENT: usize = crate::pipe::CAPACITY + 1;
 
 /// A struct cmsghdr's length, level, and type, before its data.
 const CMSG_HEAD: usize = size_of::<cmsghdr>();
