@@ -152,7 +152,11 @@ EPOLLET's edges, from an epoll per host socket (`network.md`). When the
 guest gives memory back is the host's call (`Live::give_back`,
 `memory.md`): a WAIT carries the frames freed since the last give-back,
 and the host may cut it short, for the kernel, finding nothing ready
-before its timeout, to RELEASE.
+before its timeout, to RELEASE. After a branch it answers the next WAIT
+at once (`AfterBranch`), and `Host::drop_released` (true only from that
+answer to the next call) has `release` drop the pages (`MADV_DONTNEED`), shared with the other
+copy, rather than free them lazily (`MADV_FREE`, which skips a page
+another process maps).
 
 The responses of all but WRITE_OUTPUT, RELEASE,
 EXIT, and PANIC come from outside the VM: those are the inputs a journal

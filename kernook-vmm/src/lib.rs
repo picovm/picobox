@@ -127,6 +127,12 @@ pub trait Host {
     /// whether the VM stops after it. The VMM checks it (`check`) and
     /// writes it.
     fn respond(&mut self, call: Hypercall, data: &mut [u8]) -> io::Result<(Response, usize, Then)>;
+    /// Whether RELEASE's pages go at once (`release`), not lazily: after a
+    /// branch, where they are shared with the other copy, which MADV_FREE
+    /// leaves (docs/memory.md).
+    fn drop_released(&self) -> bool {
+        false
+    }
 }
 
 /// Whether the VM goes on or stops after a `Host`'s response (for a branch
@@ -271,7 +277,7 @@ pub fn hypercall(
             (Response::to(&call, bytes.len() as i64, 0), Then::Run)
         }
         Hypercall::Release { pages } => {
-            release(pages, memory, ram);
+            release(pages, memory, ram, host.drop_released());
             (Response::to(&call, size_of_val(pages) as i64, 0), Then::Run)
         }
         Hypercall::Exit { code } => return Ok(Some(Ran::Exited(Exit::Code(code)))),
@@ -291,11 +297,14 @@ pub fn hypercall(
 /// them when it is short of memory, and until then the guest's next use
 /// costs no fault-in. So the guest zeroes a frame it reuses. Whole pages
 /// only: giving back part of one splits it into 4 KiB pages, which the next
-/// use pays for in EPT faults.
-fn release(pages: &[[u8; 8]], memory: &Mmap, ram: u64) {
+/// use pays for in EPT faults. `now`: dropped at once
+/// (MADV_DONTNEED), for pages a fork shares, which MADV_FREE leaves and
+/// a write then copies; the next use is a fresh page.
+fn release(pages: &[[u8; 8]], memory: &Mmap, ram: u64, now: bool) {
+    let advice = if now { libc::MADV_DONTNEED } else { libc::MADV_FREE };
     for run in runs(pages, ram) {
         let addr = unsafe { memory.ptr.add(run.start as usize) };
-        unsafe { libc::madvise(addr.cast(), (run.end - run.start) as usize, libc::MADV_FREE) };
+        unsafe { libc::madvise(addr.cast(), (run.end - run.start) as usize, advice) };
     }
 }
 

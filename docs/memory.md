@@ -267,6 +267,22 @@ page partial (`resident.rs`'s `a_file_written_beside_a_program_keeps_none_of_its
 pip's did). Asking for memory needs no request: the host gives a
 page the first time the guest touches it.
 
+A branch gives back at once, in each copy: fork shares the free
+frames, and a lazily freed page another process maps stays (MADV_FREE
+skips it), so each copy's first write to one copied it, 4 KiB at a time,
+splitting the host's 2 MiB page. So `env::serve` marks the host
+(`respond::AfterBranch`) before it forks for a branch or a snapshot
+(not a checkpoint, whose child exits); in each copy, the original too,
+the next WAIT with a timeout is answered at once, unpolled, with nothing
+ready and no time passed: the kernel gives back every whole free 2 MiB
+page, before its next command unless a thread still runs (it reads stdin
+only after a WAIT says so; a busy guest's polls, timeout 0, aren't cut),
+and until the next call the VMM drops them (`Host::drop_released`:
+`MADV_DONTNEED`), so the copy's next touch is a fresh page, one fault,
+not a copy. A replay's host never drops (the recorded answer still makes
+the kernel give back, lazily). A snapshot and a checkpoint still hold
+the free frames: the drop is after the fork.
+
 ## Virtual memory (`mm.rs`, `paging.rs`)
 
 A process's address space (`Mm`) is its page table plus a sorted

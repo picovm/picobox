@@ -33,7 +33,7 @@
 
 use crate::checkpoint;
 use crate::journal::Record;
-use crate::respond::{Live, Net, Source};
+use crate::respond::{AfterBranch, Live, Net, Source};
 use kernook_abi::Stream;
 use kernook_vmm::{Ran, Vm};
 use std::error::Error;
@@ -313,6 +313,11 @@ pub fn serve(mut vm: Vm, mut host: Served, record: Option<String>) -> Result<(),
         // A request that fails fails alone: its client, dropped
         // unanswered, hears so, and the environment goes on.
         let Ok((path, state)) = ready else { continue };
+        // Both copies give back their free memory at once, dropping it
+        // (`AfterBranch`); a checkpoint's child writes it out and exits.
+        if ask != b'c' {
+            host.host().after_branch = AfterBranch::Cut;
+        }
         if unsafe { libc::fork() } == 0 {
             respond(ask, vm.snapshot(state), host, record.clone(), path, client)
         } // the parent's client dropped: the child's responds, or none did

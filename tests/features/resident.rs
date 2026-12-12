@@ -4,6 +4,7 @@
 //! the other tests.
 
 use cli::journal::{self, Header, Record, Replay};
+use cli::respond::AfterBranch;
 use cli::{Exit, Live, Ran, Run, Source, Vm};
 use kernook_abi::Stream;
 use kernook_tests::{Captured, boot, image, kb, reference, smaps, test_run};
@@ -267,4 +268,46 @@ fn a_file_written_beside_a_program_keeps_none_of_its_memory() {
     // The file's 78 MiB, and what the program and the shell left.
     let held = resident(&vm) >> 20;
     assert!(held < 78 + 32, "the host holds {held} MiB:\n{}", smaps(&vm));
+}
+
+/// A branch's copy drops the free memory it shares with its original
+/// rather than copy it as it writes: a step frees 64 MiB, the VM
+/// forks as `env::serve` forks it (marked `AfterBranch::Cut`), and once
+/// the copy has run `true` the host holds at least 48 MiB less of it than
+/// of the original before the fork. (Lazily given back, the shared pages
+/// stay: MADV_FREE skips a page another process maps.) It forks with no
+/// other test running: test.sh runs resident's cases one at a time.
+#[test]
+fn a_branchs_copy_drops_its_free_memory() {
+    let busybox = image(&reference("busybox"));
+    let mut vm = cli::boot(busybox, &test_run(&["sh"], &["PATH=/bin"], "/"), true).unwrap();
+    let program = "dd if=/dev/zero of=/dev/null bs=64M count=1 2>/dev/null; echo $?\n";
+    let mut host = Captured::lines(&[program]);
+    assert_eq!(cli::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
+    assert_eq!(String::from_utf8_lossy(&host.source.output), "0\n");
+    let before = resident(&vm) >> 20;
+    let mut fds = [0; 2];
+    assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+    let cpu = vm.save().unwrap();
+    if unsafe { libc::fork() } == 0 {
+        // The copy's host as a live environment's, journaled; no panic
+        // here (not back into the harness): a copy that fails says none.
+        let mut live = Captured::lines(&["true\n"]);
+        live.after_branch = AfterBranch::Cut;
+        let header = Header { image: String::new(), run: test_run(&["sh"], &[], "/") };
+        let held = vm.snapshot(cpu).resume().ok().and_then(|mut copy| {
+            let mut host = Record::new(live, Vec::new(), &header).ok()?;
+            let stopped = cli::run(&mut copy, &mut host).ok()? == Ran::Stopped;
+            stopped.then(|| resident(&copy) >> 20)
+        });
+        let held = held.unwrap_or(usize::MAX);
+        unsafe { libc::write(fds[1], (&raw const held).cast(), size_of::<usize>()) };
+        unsafe { libc::_exit(0) };
+    }
+    unsafe { libc::close(fds[1]) }; // a copy gone unwritten reads as the end
+    let mut held = usize::MAX;
+    let read = unsafe { libc::read(fds[0], (&raw mut held).cast(), size_of::<usize>()) };
+    assert_eq!(read, size_of::<usize>() as isize, "the copy said nothing");
+    assert_ne!(held, usize::MAX, "the copy failed");
+    assert!(held + 48 <= before, "the copy holds {held} MiB, the original {before} MiB");
 }

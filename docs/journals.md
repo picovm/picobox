@@ -111,6 +111,11 @@ journal's full path (a checkpoint may be written anywhere). The parent
 may go on growing (a live environment appends after a branch), and the
 prefix up to the end never changes, since a journal only appends. The
 response count isn't stored: it is the reading's (`journal::responses`).
+After a live branch or snapshot, the original's and each copy's journal
+hold at most one response more than the run would have unbranched: the WAIT the
+host answers at once there for the guest to give back (
+`memory.md`), recorded and replayed like any, and counted in
+`Server::at`; a replay gives it as recorded.
 
 One reader, `journal::read`, gives a journal's bytes as one file
 holding it all would: the parent's, read so in turn (a branch of a

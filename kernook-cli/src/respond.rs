@@ -63,11 +63,26 @@ pub trait Source {
 /// (none in a new one: in a branch's or a restored VM, a call on a channel
 /// dialed before is ECONNRESET), and `give_back`, how long a WAIT idles
 /// before the host cuts it short for the guest's free memory
-/// (`Duration::MAX`: never; docs/memory.md).
+/// (`Duration::MAX`: never; docs/memory.md), and `after_branch`, a
+/// branch's give-back.
 pub struct Live<S> {
     pub source: S,
     pub net: Net,
     pub give_back: Duration,
+    pub after_branch: AfterBranch,
+}
+
+/// A live host after a branch (`env::serve` marks each copy): its next
+/// WAIT with a timeout is `Cut`, answered at once with nothing ready and
+/// none of the time passed, unpolled, so the guest gives back every free
+/// 2 MiB page before its next command; from that answer to the next call
+/// it is `Dropping`, and the VMM drops the pages (`Host::drop_released`)
+/// rather than leave them shared, for the next write to copy.
+#[derive(Clone, Copy, PartialEq)]
+pub enum AfterBranch {
+    No,
+    Cut,
+    Dropping,
 }
 
 /// Frames (32 MiB) a give-back waits for: a step that frees less doesn't
@@ -81,7 +96,8 @@ impl<S> Live<S> {
     /// toucher after 3 s idle took 275 ms, 147 with none), and memory still
     /// goes back soonest (the same 34 MB held after).
     pub fn new(source: S) -> Self {
-        Live { source, net: Net::default(), give_back: Duration::from_secs(10) }
+        let give_back = Duration::from_secs(10);
+        Live { source, net: Net::default(), give_back, after_branch: AfterBranch::No }
     }
 }
 
@@ -93,13 +109,26 @@ impl<S: Source> Host for Live<S> {
     /// A READ_STDIN, read by `stdin` (which may stop the VM), with the
     /// time from `now`; the rest from `net`, a WAIT polling `stdin_fd` for
     /// STDIN, cut short to `give_back` once at least `KEEP` frames were
-    /// freed: if nothing came by then, the guest gives back.
+    /// freed: if nothing came by then, the guest gives back; after a
+    /// branch, at once (`AfterBranch`).
     fn respond(
         &mut self,
         mut call: Hypercall,
         data: &mut [u8],
     ) -> io::Result<(Response, usize, Then)> {
         self.source.responded();
+        if self.after_branch == AfterBranch::Dropping {
+            self.after_branch = AfterBranch::No;
+        }
+        if let Hypercall::Wait { timeout, interests, .. } = call
+            && timeout > 0
+            && self.after_branch == AfterBranch::Cut
+        {
+            self.after_branch = AfterBranch::Dropping;
+            let len = 4 * interests.len();
+            data[..len].fill(0);
+            return Ok((Response::to(&call, 0, host_time()), len, Then::Run));
+        }
         if let Hypercall::Wait { timeout, freed, .. } = &mut call
             && *freed >= KEEP
             && Duration::from_nanos(*timeout) > self.give_back
@@ -128,6 +157,10 @@ impl<S: Source> Host for Live<S> {
         };
         data[..n].copy_from_slice(&bytes[..n]);
         Ok((Response::to(&call, n as i64, self.source.now()?), n, Then::Run))
+    }
+
+    fn drop_released(&self) -> bool {
+        self.after_branch == AfterBranch::Dropping
     }
 }
 

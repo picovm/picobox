@@ -148,6 +148,10 @@ impl<H: Host, W: Write> Host for Record<H, W> {
         self.end += record.len() as u64;
         Ok((head, n, then))
     }
+
+    fn drop_released(&self) -> bool {
+        self.host.drop_released()
+    }
 }
 
 /// The journal at `path` whole, as one file holding it all would: a

@@ -188,4 +188,8 @@ impl Host for Counted<'_> {
         self.responses += 1;
         self.host.respond(call, data)
     }
+
+    fn drop_released(&self) -> bool {
+        self.host.drop_released()
+    }
 }
