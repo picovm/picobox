@@ -50,34 +50,11 @@ it never does. Randomness, time, and scheduling are the kernel's, so even
 what programs mean to be random repeats.
 
 ```sh
-# Random numbers and UUIDs:
-./wl.sh run python:3-slim python3 -c 'import random, uuid; print(random.random(), uuid.uuid4())'
-
-# Things nobody chose to randomize: set order (hash seeds), memory
-# addresses (ASLR), bash's $RANDOM, /dev/urandom, temporary file names:
-./wl.sh run python:3-slim python3 -c 'print({"apple", "banana", "cherry"}, id(object()))'
-./wl.sh run python:3-slim bash -c 'echo $RANDOM $(head -c4 /dev/urandom | od -An -tx1)'
-./wl.sh run busybox:musl sh -c 'seq 5 | shuf | tr "\n" " "; mktemp'
-
-# How threads interleave (here the first runs to the end: threads switch
-# only at syscalls; under docker, a different order every run):
-./wl.sh run python:3-slim python3 -c 'import threading
-o = []
-f = lambda c: [o.append(c) for _ in range(10**6)]
-t = [threading.Thread(target=f, args=(c,)) for c in "ab"]
-[x.start() for x in t]; [x.join() for x in t]
-print("switches:", sum(a != b for a, b in zip(o, o[1:])))'
-
-# Time is virtual: every run starts at the same moment, and sleeping
-# takes no real time.
-./wl.sh run busybox:musl date                                     # Thu Jan  1 00:00:00 UTC 2026
-./wl.sh run python:3-slim python3 -c 'import time; time.sleep(3600); print("an hour later")'
-
-# So whole programs repeat: the same git commit hash every run (under
-# docker it changes with the clock):
-./wl.sh run --entrypoint sh alpine/git:latest -c 'cd /tmp && git init -q r && cd r &&
-  echo hi > f && git add f && git -c user.name=me -c user.email=me@x commit -qm first &&
-  git log --oneline'
+./wl.sh run python:3-slim python3 -c 'import random; print(random.random())'
+./wl.sh run python:3-slim python3 -c 'import uuid; print(uuid.uuid4())'
+./wl.sh run python:3-slim bash -c 'for i in 1 2 3; do echo $i & done; wait'   # the same order
+./wl.sh run busybox:musl date                     # Thu Jan  1 00:00:00 UTC 2026: time is virtual
+./wl.sh run python:3-slim python3 -c 'import time; time.sleep(3600); print("an hour later, at once")'
 ```
 
 ### Record and replay
@@ -105,19 +82,14 @@ addresses, and its localhost is its own. A recorded run replays offline.
 ### Live environments and fork
 
 As `docker run -d` and `docker exec`: start an environment and run
-commands in it, each seeing what the last left. Fork it, and the copy goes
-its own way.
+commands in it, each seeing what the last left. Fork it, and the copy
+starts with everything the original had.
 
 ```sh
 id=$(./wl.sh run -d python:3-slim)            # start one; prints its id
-./wl.sh exec $id sh -c 'echo hi > /tmp/note'
-./wl.sh exec $id cat /tmp/note                # hi: still there
-
+./wl.sh exec $id sh -c 'echo hi > /tmp/note'  # each command sees what the last left
 copy=$(./wl.sh fork $id)                      # copy it, in under a millisecond
-./wl.sh exec $copy sh -c 'echo bye > /tmp/note'
-./wl.sh exec $id cat /tmp/note                # hi: the original is unchanged
-./wl.sh exec $copy cat /tmp/note              # bye
-
+./wl.sh exec $copy cat /tmp/note              # hi
 ./wl.sh stop $id; ./wl.sh stop $copy
 ```
 
