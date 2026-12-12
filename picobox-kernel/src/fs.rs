@@ -1405,15 +1405,26 @@ pub fn utimensat(dirfd: u64, path: u64, times: u64, flags: u64) -> Result<u64> {
         0 => vnode_of_fd(dirfd)?,
         _ => vnode_at(dirfd, path, flags)?,
     };
+    set_mtime(vnode, times, |t: timespec| (t.tv_sec, t.tv_nsec))
+}
+
+/// utimes: utimensat's with timevals, at the working directory, no
+/// UTIME_* (bullseye's apt sets the time of what it fetched so).
+pub fn utimes(path: u64, times: u64) -> Result<u64> {
+    let vnode = lookup_at(AT_FDCWD as u64, user::path(path)?, true)?;
+    set_mtime(vnode, times, |t: timeval| (t.tv_sec, t.tv_usec.saturating_mul(1000)))
+}
+
+/// utimensat's and utimes's setter: `times` is two `T`s, access then
+/// modification, each seconds and nanoseconds by `modified`, or NULL for
+/// now.
+fn set_mtime<T>(vnode: VnodeRef, times: u64, modified: impl Fn(T) -> (i64, i64)) -> Result<u64> {
+    // The second: modification. Past the address space's top it wraps,
+    // to no address here (EFAULT), not "no times".
+    let second = times.wrapping_add(size_of::<T>() as u64);
     let (secs, nsec) = match times {
         0 => (0, UTIME_NOW as i64),
-        _ => {
-            // The second timespec: modification. Past the address space's
-            // top it wraps, to no address here (EFAULT), as utimes's.
-            let second = times.wrapping_add(size_of::<timespec>() as u64);
-            let t: timespec = user::read_struct(second)?;
-            (t.tv_sec, t.tv_nsec)
-        }
+        _ => modified(user::read_struct(second)?),
     };
     let mut n = change(&vnode);
     // On the whole i64: one past 32 bits is no UTIME_* (Linux's EINVAL,
@@ -1423,23 +1434,6 @@ pub fn utimensat(dirfd: u64, path: u64, times: u64, flags: u64) -> Result<u64> {
         ns if ns == UTIME_NOW as i64 => n.stat.mtime = crate::time::realtime_ns(),
         _ => n.stat.mtime = secs.saturating_mul(SEC as i64).saturating_add(nsec), // clamped, as Linux's
     }
-    Ok(0)
-}
-
-/// utimes: utimensat's with timevals, at the working directory, no
-/// UTIME_* (bullseye's apt sets the time of what it fetched so).
-pub fn utimes(path: u64, times: u64) -> Result<u64> {
-    let vnode = lookup_at(AT_FDCWD as u64, user::path(path)?, true)?;
-    let mtime = match times {
-        0 => crate::time::realtime_ns(),
-        // The second timeval: modification. Past the address space's top
-        // it wraps, to 0 too, which is no address here, not "no times".
-        _ => {
-            let second = times.wrapping_add(size_of::<timeval>() as u64);
-            crate::time::timeval(second)?.ok_or(EFAULT)? as i64
-        }
-    };
-    change(&vnode).stat.mtime = mtime;
     Ok(0)
 }
 

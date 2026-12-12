@@ -789,6 +789,10 @@ fn main() -> u64 {
     guest::syscall4(__NR_utimensat, AT_FDCWD as u64, at, times, 0);
     let mtime = guest::stat(path, 0).unwrap().st_mtime;
     println!("utimensat of nanoseconds 2^32 + UTIME_NOW: now {}", mtime > 2000);
+    // utimes of NULL: now, not an omitted time.
+    let now = guest::syscall3(__NR_utimes, path.as_ptr() as u64, 0, 0);
+    let mtime = guest::stat(path, 0).unwrap().st_mtime;
+    println!("utimes of NULL {now}: now {}", mtime > 2000);
     guest::syscall3(__NR_unlinkat, AT_FDCWD as u64, path.as_ptr() as u64, 0);
     // An image file's two names, nothing holding it: renaming one onto the
     // other does nothing, both stay. Execute permission of image files
