@@ -166,9 +166,14 @@ pub fn epoll_ctl(epfd: u64, op: u64, fd: u64, event: u64) -> Result<u64> {
     let mut map = set.borrow_mut();
     let file = Rc::downgrade(&fd::get(fd)?);
     let fd = fd as i32;
-    // A file closed for good left the set, as on Linux, though its entry
-    // stays until epoll_pwait's: its fd may be another file's now.
-    let exists = map.get(&fd).is_some_and(|i| i.file.strong_count() > 0);
+    // A file closed for good left the set, as on Linux. Its entry goes at
+    // the next epoll_pwait, or here once its fd, now another file's, is
+    // named: then every such entry goes, so a set never waited on doesn't
+    // keep them, and registering fresh fds sweeps nothing (the measurements).
+    if map.get(&fd).is_some_and(|i| i.file.strong_count() == 0) {
+        map.retain(|_, i| i.file.strong_count() > 0);
+    }
+    let exists = map.contains_key(&fd);
     match op as u32 {
         EPOLL_CTL_ADD if exists => return Err(EEXIST),
         EPOLL_CTL_MOD | EPOLL_CTL_DEL if !exists => return Err(ENOENT),

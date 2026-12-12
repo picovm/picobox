@@ -35,6 +35,8 @@ pub struct Socket {
     family: u32,
     /// Its own address, once bound.
     local: Option<Addr>,
+    /// Its key in `BOUND`, once bound (an accepted one has none).
+    bound: Option<Key>,
     state: State,
     /// Options set, by level and name: they change nothing here, but read
     /// back as set (gRPC checks TCP_NODELAY so).
@@ -65,7 +67,7 @@ const IPPROTO_IP_LEVEL: u32 = linux_raw_sys::net::IPPROTO_IP as u32;
 
 impl Socket {
     fn new(ty: u32, family: u32, state: State) -> Socket {
-        Socket { ty, family, local: None, state, options: BTreeMap::new() }
+        Socket { ty, family, local: None, bound: None, state, options: BTreeMap::new() }
     }
 
     /// The peer's address, once connected (or connecting).
@@ -506,16 +508,23 @@ fn socket_of(fd: u64, flags: u64) -> Result<(SocketRef, bool)> {
 // and a socketpair is connected at once. Each connection is a pair of
 // pipes (`Ends`), one each way.
 
-/// The guest's bound sockets, by family and port (a socket that is gone
-/// frees its port).
-type Ports = BTreeMap<(u32, u16), Weak<RefCell<Socket>>>;
-static PORTS: Global<Ports> = Global::new(BTreeMap::new());
+/// The guest's bound sockets, each until it drops, by family and port (a
+/// Unix one's: the socket file's inode).
+static BOUND: Global<BTreeMap<Key, Weak<RefCell<Socket>>>> = Global::new(BTreeMap::new());
+type Key = (u32, u64);
+
+impl Drop for Socket {
+    fn drop(&mut self) {
+        if let Some(key) = self.bound {
+            BOUND.get().remove(&key);
+        }
+    }
+}
+
 /// Linux's ephemeral ports, which a bind to port 0 picks from.
 const EPHEMERAL: Range<u16> = 32768..61000;
 /// Where `free_port`'s next search starts.
 static NEXT_PORT: Global<u16> = Global::new(EPHEMERAL.start);
-/// Unix sockets bound to a path, by the socket file's inode.
-static UNIX: Global<BTreeMap<u64, Weak<RefCell<Socket>>>> = Global::new(BTreeMap::new());
 
 /// Bind `socket` (whose fields are `s`) to a Unix socket's `addr`: a
 /// socket file at the path, which connects find the socket by.
@@ -528,7 +537,9 @@ fn bind_path(socket: &SocketRef, s: &mut Socket, addr: &[u8]) -> Result<()> {
     let new = |w: fs::Walk| fs::create(&w, mode, Kind::File(fs::Pages::Frames(Vec::new())));
     let inode = fs::walk_at(AT_FDCWD as u64, path, false, new)
         .map_err(|e| if e == EEXIST { EADDRINUSE } else { e })?;
-    UNIX.get().insert(inode.borrow().ino, Rc::downgrade(socket));
+    let key = (AF_UNIX, inode.borrow().ino);
+    BOUND.get().insert(key, Rc::downgrade(socket));
+    s.bound = Some(key);
     s.local = Some(Addr::Unix(path.to_vec()));
     Ok(())
 }
@@ -541,14 +552,16 @@ fn bind_port(socket: &SocketRef, s: &mut Socket, at: SocketAddr) -> Result<()> {
     }
     // Per family, as Linux keeps them when IPv6 is IPv6 only (Redis binds
     // 0.0.0.0 and [::] to one port).
-    let ports = PORTS.get();
-    let taken = |p: u16| ports.get(&(s.family, p)).is_some_and(|bound| bound.strong_count() > 0);
+    let bound = BOUND.get();
+    let taken = |p: u16| bound.contains_key(&(s.family, p as u64));
     let port = match at.port() {
         0 => free_port(taken)?,
         p if taken(p) => return Err(EADDRINUSE),
         p => p,
     };
-    ports.insert((s.family, port), Rc::downgrade(socket));
+    let key = (s.family, port as u64);
+    bound.insert(key, Rc::downgrade(socket));
+    s.bound = Some(key);
     s.local = Some(Addr::Inet(SocketAddr::new(at.ip(), port)));
     Ok(())
 }
@@ -592,7 +605,7 @@ fn unix_bound(addr: &[u8]) -> Result<Option<SocketRef>> {
         return Err(ECONNREFUSED);
     }
     let inode = fs::path_at(AT_FDCWD as u64, unix_path(addr)?, true)?;
-    Ok(UNIX.get().get(&inode.borrow().ino).and_then(Weak::upgrade))
+    Ok(BOUND.get().get(&(AF_UNIX, inode.borrow().ino)).and_then(Weak::upgrade))
 }
 
 /// The listener on `at`'s port, `at` being one of the guest's own
@@ -601,10 +614,10 @@ fn port_listener(socket: &SocketRef, at: SocketAddr) -> Option<SocketRef> {
     // An IPv6 listener takes IPv4 connections too, as Linux's do unless
     // IPv6 only.
     let families: &[u32] = if at.is_ipv4() { &[AF_INET, AF_INET6] } else { &[AF_INET6] };
-    let ports = PORTS.get();
+    let bound = BOUND.get();
     families
         .iter()
-        .filter_map(|&family| ports.get(&(family, at.port())).and_then(Weak::upgrade))
+        .filter_map(|&family| bound.get(&(family, at.port() as u64)).and_then(Weak::upgrade))
         .find(|listener| can_accept(socket, listener))
 }
 

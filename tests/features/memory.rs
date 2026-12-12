@@ -65,6 +65,97 @@ print(a - free())";
     assert!(kib < 1024, "the kernel kept {kib} KiB for 3,000 ended children");
 }
 
+/// A socket bound and closed leaves nothing bound (a daemon binding a
+/// socket file or a port per request): 1,000 Unix sockets bound at new
+/// paths (removed after) and 1,000 at port 0, closed, again and again
+/// after a first round, leave the free memory (sysinfo's) where it was;
+/// the bound sockets' table kept each one's entry and its socket's block.
+/// Prints the KiB lost.
+#[test]
+fn a_closed_socket_unbinds() {
+    let script = "import os, socket
+def free():
+    return os.sysconf('SC_AVPHYS_PAGES') * 4
+n = 0
+def binds(k):
+    global n
+    for _ in range(k):
+        n += 1
+        with socket.socket(socket.AF_UNIX) as u:
+            u.bind(f'/tmp/s{n}')
+        os.remove(f'/tmp/s{n}')
+        with socket.socket() as t:
+            t.bind(('127.0.0.1', 0))
+binds(1000)
+a = free()
+for _ in range(3):
+    binds(1000)
+print(a - free())";
+    let out = vm(image(&reference("python")), &["python3", "-c", script]);
+    let kib: i64 = out.output.trim().parse().unwrap();
+    assert!(kib < 256, "the kernel kept {kib} KiB for 6,000 closed sockets");
+}
+
+/// An epoll set never waited on doesn't keep the files closed in it (an
+/// event loop that adds and closes connections before its first wait):
+/// sets of 1,000 files each added, then all closed, then one more added,
+/// again and again after a first round, leave the free memory (sysinfo's)
+/// where it was; a set kept each closed file's entry until a wait. Prints
+/// the KiB lost.
+#[test]
+fn an_epoll_set_lets_closed_files_go() {
+    let script = "import os, select
+def free():
+    return os.sysconf('SC_AVPHYS_PAGES') * 4
+sets = []
+def adds(k):
+    for _ in range(k):
+        e = select.epoll()
+        fds = [os.open('/dev/null', os.O_RDONLY) for _ in range(1000)]
+        for fd in fds:
+            e.register(fd, select.EPOLLIN)
+        for fd in fds:
+            os.close(fd)
+        fd = os.open('/dev/null', os.O_RDONLY)
+        e.register(fd, select.EPOLLIN)
+        os.close(fd)
+        sets.append(e)
+adds(1)
+a = free()
+for _ in range(3):
+    adds(4)
+print(a - free())";
+    let out = vm(image(&reference("python")), &["python3", "-c", script]);
+    let kib: i64 = out.output.trim().parse().unwrap();
+    assert!(kib < 256, "the kernel kept {kib} KiB for 12 sets' closed files");
+}
+
+/// /proc's files take no slot in the table of files the run made (an
+/// htop-like reader of /proc for days): 20,000 reads of /proc/self/stat
+/// and then a file made, again after a first round, leave the free memory
+/// (sysinfo's) where it was; each read's inodes took numbers that the
+/// make then grew the table over, 8 bytes each. Prints the KiB lost.
+#[test]
+fn proc_reads_take_no_file_slots() {
+    let script = "import os
+def free():
+    return os.sysconf('SC_AVPHYS_PAGES') * 4
+def reads(k):
+    for _ in range(k):
+        with open('/proc/self/stat') as f:
+            f.read()
+    open('/tmp/f', 'w').close()
+    os.remove('/tmp/f')
+reads(1000)
+a = free()
+for _ in range(3):
+    reads(20000)
+print(a - free())";
+    let out = vm(image(&reference("python")), &["python3", "-c", script]);
+    let kib: i64 = out.output.trim().parse().unwrap();
+    assert!(kib < 256, "the kernel kept {kib} KiB for 60,000 reads of /proc");
+}
+
 /// A tree's directories and files are freed with it, though each holds its
 /// parent and a directory its added names: a tree of 1,500
 /// directories two deep with a file in each, made and removed; 1,000 files

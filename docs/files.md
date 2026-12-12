@@ -113,10 +113,9 @@ the metadata (`INODES`, 8 bytes for each of the metadata's dinodes, off the
 heap: `memory.md`), each there while it lives, so a hard link's names,
 one dinode, find one inode, and an inode made twice can't free its
 pages twice; the files the run made in the tree, past the image's
-numbers, are a second table by number on the heap (`MADE`, set when the
-file is created, cleared by its `Drop`; 8 bytes a number up to the last
-file made, a pipe's, a socket's, or another object's never set, so that
-startup, which makes three channels and no file, writes none), so every
+numbers, are a map by number on the heap (`MADE`, an entry set when the
+file is created and removed by its `Drop`: only the live ones, not 8
+bytes for every number the run's files and /proc's inodes ever took), so every
 live file of the tree is found from its number (nothing asks yet). A slot holds no count of its own: a file merely looked up
 (a call that took its inode and let go: `path_at`) is freed when its last holder (an open
 file, a mapping, a cwd, a directory's added names) lets go, its `Drop`
@@ -464,10 +463,12 @@ connection from a worker while its driver waits).
 `EPOLLONESHOT` entries report once (Chromium fails without them). An
 entry holds its file weakly: once the file is closed for good it is
 gone, so its fd, reused, can be added again. The dead entry is removed
-at the next `epoll_pwait`, which looks at every entry anyway; until then
-`epoll_ctl` takes it for none, rather than sweeping the set on every
-call (quadratic: Python's 500 pipes and their 1,000 registrations took
-21.0M guest instructions, 9.3M after: the measurements).
+at the next `epoll_pwait`, which looks at every entry anyway, or at an
+`epoll_ctl` naming its fd (another file's now), which then sweeps every
+dead entry out, so a set never waited on doesn't keep them; any other
+`epoll_ctl` sweeps nothing, as one sweeping the set on every call was
+quadratic (Python's 500 pipes and their 1,000 registrations took 21.0M
+guest instructions, 9.3M after: the measurements).
 
 ## Design notes: the file system's next steps
 

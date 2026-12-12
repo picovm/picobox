@@ -421,8 +421,8 @@ impl Drop for Inode {
             };
             debug_assert!(self.kept || (self.dinode == image() && !copied), "{} lost", self.ino);
             *slot = None;
-        } else if let Some(slot) = MADE.get().get_mut(made_of(self.ino)) {
-            *slot = None;
+        } else {
+            MADE.get().remove(&self.ino);
         }
     }
 }
@@ -456,12 +456,12 @@ static NEXT_INO: Global<u64> = Global::new(0);
 /// written is never backed.
 static INODES: Global<&mut [Slot]> = Global::new(&mut []);
 const _: () = assert!(size_of::<Slot>() == kernook_abi::INODE_SLOT_BYTES as usize);
-/// The files the run made in the tree, numbers past the image's
-/// (`made_of`), each there from its creation while it lives, as `INODES`
-/// holds the image's; a pipe's, a socket's, or another object's number is
-/// a slot never set. A slot a number, never reused, so 8 bytes of heap for
-/// each number up to the last file made.
-static MADE: Global<Vec<Slot>> = Global::new(Vec::new());
+/// The files the run made in the tree, by number, each there from its
+/// creation while it lives, as `INODES` holds the image's. A map, not a
+/// table by number: /proc's inodes take numbers too (`new_inode`), and a
+/// table grown to each new file's number grew 8 bytes for every one (an
+/// htop-like reader of /proc, 100 MB a day).
+static MADE: Global<BTreeMap<u64, *const RefCell<Inode>>> = Global::new(BTreeMap::new());
 
 /// The inode number of the metadata's dinode at `at`: its place there,
 /// from 1, since 0 is no inode (glibc's readdir skips an entry with 0).
@@ -473,11 +473,6 @@ fn ino_of(at: u32) -> u64 {
 /// kernel-made inode's is past the table's end).
 fn slot_of(ino: u64) -> usize {
     ino as usize - 1
-}
-
-/// A run-made inode's slot in `MADE`: its number past the image's.
-fn made_of(ino: u64) -> usize {
-    slot_of(ino) - INODES.get().len()
 }
 
 pub fn tree_root() -> InodeRef {
@@ -1005,12 +1000,9 @@ pub fn create(w: &Walk, mode: u32, kind: Kind) -> Result<InodeRef> {
     if inherit && mode & S_IFMT == S_IFDIR {
         n.dinode.mode |= S_ISGID;
     }
-    let at = made_of(n.ino);
-    drop(n);
     // Reachable by its number from now on (`MADE`).
-    let made = MADE.get();
-    made.resize(made.len().max(at + 1), None);
-    made[at] = core::ptr::NonNull::new(Rc::as_ptr(&inode).cast_mut());
+    MADE.get().insert(n.ino, Rc::as_ptr(&inode));
+    drop(n);
     name_it(&dir, w.name, place, inode.clone());
     Ok(inode)
 }
